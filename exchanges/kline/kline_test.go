@@ -46,6 +46,28 @@ func TestRemoveDuplicates(t *testing.T) {
 		{Time: start.Add(time.Second), Open: 3},
 	}, k.Candles, "RemoveDuplicates must keep the first candle for each timestamp in its original order")
 	assert.Same(t, backing, &k.Candles[0], "RemoveDuplicates should filter the slice in place")
+
+	t.Run("subsecond timestamps", func(t *testing.T) {
+		t.Parallel()
+		first := start.Add(100 * time.Millisecond)
+		second := start.Add(200 * time.Millisecond)
+		third := start.Add(300 * time.Millisecond)
+		k := &Item{Candles: []Candle{
+			{Time: first, Open: 1},
+			{Time: second, Open: 2},
+			{Time: first, Open: 4},
+			{Time: third, Open: 3},
+			{Time: second.In(time.FixedZone("UTC+10", 10*60*60)), Open: 5},
+		}}
+		backing := &k.Candles[0]
+		k.RemoveDuplicates()
+		require.Equal(t, []Candle{
+			{Time: first, Open: 1},
+			{Time: second, Open: 2},
+			{Time: third, Open: 3},
+		}, k.Candles, "RemoveDuplicates must keep the first candle for each distinct subsecond timestamp")
+		assert.Same(t, backing, &k.Candles[0], "RemoveDuplicates should filter the slice in place")
+	})
 }
 
 func TestValidateData(t *testing.T) {
