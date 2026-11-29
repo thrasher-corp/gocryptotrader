@@ -1,6 +1,8 @@
 package v24_test
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/buger/jsonparser"
@@ -133,6 +135,16 @@ func TestDowngradeConfig(t *testing.T) {
 
 func TestRegisteredMigration(t *testing.T) {
 	t.Parallel()
+
+	for _, path := range []string{"config_example.json", "testdata/configtest.json"} {
+		t.Run(path, func(t *testing.T) {
+			t.Parallel()
+			current, err := os.ReadFile(filepath.Join("..", "..", "..", path))
+			require.NoError(t, err, "the current fixture must be readable")
+			_, _, _, err = jsonparser.Get(current, "remoteControl", "gRPC", "timeInNanoSeconds")
+			require.ErrorIs(t, err, jsonparser.KeyPathNotFoundError, "the current fixture must omit the obsolete timestamp setting")
+		})
+	}
 
 	input := []byte(`{"version":23,"remoteControl":{"gRPC":{"enabled":true,"timeInNanoSeconds":true}},"exchanges":[{"name":"HTX"},{"name":"Okx","api":{"urlEndpoints":{"WebsocketSpotURL":"wss://ws.okx.com/ws/v5/public"}}}]}`)
 	upgraded, err := versions.Manager.Deploy(t.Context(), input, 24)
