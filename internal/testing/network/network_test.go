@@ -157,6 +157,7 @@ func TestReserveFreeAddress(t *testing.T) {
 		require.NoError(t, err, "Atoi must not error")
 		_, err = reserveFreeAddress(t, "127.0.0.1", PortRange{First: port, Count: 1})
 		assert.ErrorIs(t, err, errNoFreePort, "reserveFreeAddress should not hand out a port held for a running test")
+		assert.EqualError(t, err, "no free port on 127.0.0.1 in 100 draws from ports "+portText+" to "+portText, "reserveFreeAddress should wrap no listen error when every draw finds the port held")
 		_, held := reservedPorts.Load(port)
 		assert.True(t, held, "reserveFreeAddress should leave a running test's hold in place")
 	})
@@ -177,6 +178,9 @@ func TestReserveFreeAddress(t *testing.T) {
 		require.NoError(t, err, "Atoi must not error")
 		_, err = reserveFreeAddress(t, "127.0.0.1", PortRange{First: port, Count: 1})
 		assert.ErrorIs(t, err, errNoFreePort, "reserveFreeAddress should not hand out a port another listener holds")
+		var listenErr *net.OpError
+		assert.ErrorAs(t, err, &listenErr, "reserveFreeAddress should wrap the error from listening on a busy port")
+		assert.ErrorContains(t, err, "no free port on 127.0.0.1 in 100 draws from ports "+portText+" to "+portText+": listen tcp 127.0.0.1:"+portText, "reserveFreeAddress should name the host, the draws and the range before the error from listening on the busy port")
 		_, held := reservedPorts.Load(port)
 		assert.False(t, held, "reserveFreeAddress should release a port it could not listen on")
 		_, held = reservedPorts.Load(heldPort)
@@ -187,6 +191,9 @@ func TestReserveFreeAddress(t *testing.T) {
 		t.Parallel()
 		_, err := reserveFreeAddress(t, "127.0.0.1\x00", testPorts)
 		assert.ErrorIs(t, err, errNoFreePort, "reserveFreeAddress should not hand out an address on a host it cannot listen on")
+		var listenErr *net.OpError
+		assert.ErrorAs(t, err, &listenErr, "reserveFreeAddress should wrap the error from listening on the host")
+		assert.ErrorContains(t, err, "no free port on 127.0.0.1\x00 in 100 draws from ports "+strconv.Itoa(testPorts.First)+" to "+strconv.Itoa(testPorts.First+testPorts.Count-1)+": listen tcp", "reserveFreeAddress should name the host, the draws and the range before the error from listening on the host")
 	})
 
 	for _, tc := range []struct {
@@ -200,7 +207,7 @@ func TestReserveFreeAddress(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			_, err := reserveFreeAddress(t, "127.0.0.1", tc.ports)
-			assert.ErrorIs(t, err, errInvalidPortRange, "reserveFreeAddress should refuse a range reaching outside the TCP ports")
+			assert.ErrorIs(t, err, errInvalidPortRange, "reserveFreeAddress should refuse a range that holds no port or reaches outside the TCP ports")
 		})
 	}
 }
@@ -225,7 +232,7 @@ func TestPortRangeValid(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			assert.Equal(t, tc.valid, tc.ports.valid(), "valid should report whether every port of the range lies within 1 to 65535")
+			assert.Equal(t, tc.valid, tc.ports.valid(), "valid should report whether the range holds at least one port and every port lies within 1 to 65535")
 		})
 	}
 }
