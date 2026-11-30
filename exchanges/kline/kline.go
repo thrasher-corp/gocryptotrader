@@ -449,6 +449,8 @@ func durationToWord(in Interval) string {
 		return "tensec"
 	case FifteenSecond:
 		return "fifteensecond"
+	case ThirtySecond:
+		return "thirtysecond"
 	case OneMin:
 		return "onemin"
 	case ThreeMin:
@@ -465,16 +467,22 @@ func durationToWord(in Interval) string {
 		return "onehour"
 	case TwoHour:
 		return "twohour"
+	case ThreeHour:
+		return "threehour"
 	case FourHour:
 		return "fourhour"
 	case SixHour:
 		return "sixhour"
+	case SevenHour:
+		return "sevenhour"
 	case EightHour:
 		return "eighthour"
 	case TwelveHour:
 		return "twelvehour"
 	case OneDay:
 		return "oneday"
+	case TwoDay:
+		return "twoday"
 	case ThreeDay:
 		return "threeday"
 	case FiveDay:
@@ -485,12 +493,16 @@ func durationToWord(in Interval) string {
 		return "oneweek"
 	case TwoWeek:
 		return "twoweek"
+	case ThreeWeek:
+		return "threeweek"
 	case OneMonth:
 		return "onemonth"
 	case ThreeMonth:
 		return "threemonth"
 	case SixMonth:
 		return "sixmonth"
+	case NineMonth:
+		return "ninemonth"
 	case OneYear:
 		return "oneyear"
 	default:
