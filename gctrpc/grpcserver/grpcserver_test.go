@@ -8,13 +8,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math/rand/v2"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
-	"strconv"
-	"sync"
 	"testing"
 	"time"
 
@@ -24,6 +21,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/gctrpc"
 	"github.com/thrasher-corp/gocryptotrader/gctrpc/auth"
 	"github.com/thrasher-corp/gocryptotrader/gctrpc/grpcclient"
+	"github.com/thrasher-corp/gocryptotrader/internal/testing/network"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
@@ -214,73 +212,12 @@ func TestServerOptions(t *testing.T) {
 	})
 }
 
-// reservedPorts holds the ports reserveAddress has handed to running tests
-var reservedPorts sync.Map
-
-// reserveAddress returns a localhost address with a free port; localhost also exercises the certificate's DNS name
-// The port is below the ephemeral range, so a listener on port 0 or an outgoing connection cannot take it before use
-func reserveAddress(t *testing.T) string {
-	t.Helper()
-	listenConfig := net.ListenConfig{}
-	for range 100 {
-		port := 20000 + rand.IntN(10000) //nolint:gosec // a test port needs no cryptographic randomness
-		if _, taken := reservedPorts.LoadOrStore(port, struct{}{}); taken {
-			continue
-		}
-		address := net.JoinHostPort("localhost", strconv.Itoa(port))
-		lis, err := listenConfig.Listen(t.Context(), "tcp", address)
-		if err != nil {
-			reservedPorts.Delete(port)
-			continue
-		}
-		require.NoError(t, lis.Close(), "Close must not error")
-		t.Cleanup(func() { reservedPorts.Delete(port) })
-		return address
-	}
-	require.FailNow(t, "reserveAddress must find a free port")
-	return ""
-}
-
-// Serial, so the release can be checked once the subtest has ended
-func TestReserveAddress(t *testing.T) {
-	var port int
-	t.Run("holds a free port below the ephemeral range while its test runs", func(t *testing.T) {
-		address := reserveAddress(t)
-		host, portText, err := net.SplitHostPort(address)
-		require.NoError(t, err, "SplitHostPort must not error")
-		assert.Equal(t, "localhost", host, "reserveAddress should use localhost")
-		port, err = strconv.Atoi(portText)
-		require.NoError(t, err, "Atoi must not error")
-		assert.GreaterOrEqual(t, port, 20000, "reserveAddress should pick a port from 20000")
-		assert.Less(t, port, 30000, "reserveAddress should pick a port below 30000")
-		_, held := reservedPorts.Load(port)
-		assert.True(t, held, "reserveAddress should hold the port while its test runs")
-		listenConfig := net.ListenConfig{}
-		lis, err := listenConfig.Listen(t.Context(), "tcp", address)
-		require.NoError(t, err, "the reserved port must be free to listen on")
-		assert.NoError(t, lis.Close(), "Close should not error")
-	})
-	_, held := reservedPorts.Load(port)
-	assert.False(t, held, "reserveAddress should release the port once its test has ended")
-}
-
 // rpcContext bounds a test call, so a server that stops answering fails the test rather than hanging it
 func rpcContext(t *testing.T) context.Context {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	t.Cleanup(cancel)
 	return ctx
-}
-
-func canDial(t *testing.T, address string) bool {
-	t.Helper()
-	dialer := net.Dialer{Timeout: 100 * time.Millisecond}
-	conn, err := dialer.DialContext(t.Context(), "tcp", address)
-	if err != nil {
-		return false
-	}
-	assert.NoError(t, conn.Close(), "Close should not error")
-	return true
 }
 
 func TestStart(t *testing.T) {
@@ -305,8 +242,8 @@ func TestStart(t *testing.T) {
 		t.Parallel()
 		tlsDir := t.TempDir()
 		cfg := &Config{
-			ListenAddress:      reserveAddress(t),
-			ProxyListenAddress: reserveAddress(t),
+			ListenAddress:      network.ReserveAddress(t, "localhost", network.GRPCServerPorts),
+			ProxyListenAddress: network.ReserveAddress(t, "localhost", network.GRPCServerPorts),
 			TLSDir:             tlsDir,
 			Username:           testUsername,
 			Password:           testPassword,
@@ -316,7 +253,7 @@ func TestStart(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		t.Cleanup(cancel)
 		require.NoError(t, Start(ctx, cfg), "Start must not error")
-		require.Eventually(t, func() bool { return canDial(t, cfg.ProxyListenAddress) }, 5*time.Second, 10*time.Millisecond, "proxy must accept connections")
+		require.Eventually(t, func() bool { return network.CanDial(t, cfg.ProxyListenAddress) }, 5*time.Second, 10*time.Millisecond, "proxy must accept connections")
 
 		certFile := filepath.Join(tlsDir, "cert.pem")
 		conn, err := grpcclient.New(cfg.ListenAddress, certFile, testUsername, testPassword)
@@ -365,8 +302,8 @@ func TestStart(t *testing.T) {
 		assert.Equal(t, http.StatusBadRequest, code, "the proxy should refuse plain HTTP")
 
 		cancel()
-		assert.Eventually(t, func() bool { return !canDial(t, cfg.ListenAddress) }, 10*time.Second, 50*time.Millisecond, "gRPC listener should close once the context is done")
-		assert.Eventually(t, func() bool { return !canDial(t, cfg.ProxyListenAddress) }, 10*time.Second, 50*time.Millisecond, "proxy listener should close once the context is done")
+		assert.Eventually(t, func() bool { return !network.CanDial(t, cfg.ListenAddress) }, 10*time.Second, 50*time.Millisecond, "gRPC listener should close once the context is done")
+		assert.Eventually(t, func() bool { return !network.CanDial(t, cfg.ProxyListenAddress) }, 10*time.Second, 50*time.Millisecond, "proxy listener should close once the context is done")
 	})
 
 	t.Run("proxy and gateway use the key pair Start loaded", func(t *testing.T) {
@@ -377,8 +314,8 @@ func TestStart(t *testing.T) {
 		require.NoError(t, err, "ReadFile must not error")
 		var gatewayDone <-chan struct{}
 		cfg := &Config{
-			ListenAddress:      reserveAddress(t),
-			ProxyListenAddress: reserveAddress(t),
+			ListenAddress:      network.ReserveAddress(t, "localhost", network.GRPCServerPorts),
+			ProxyListenAddress: network.ReserveAddress(t, "localhost", network.GRPCServerPorts),
 			TLSDir:             tlsDir,
 			Username:           testUsername,
 			Password:           testPassword,
@@ -408,7 +345,7 @@ func TestStart(t *testing.T) {
 		require.NoError(t, resp.Body.Close(), "Close must not error")
 
 		cancel()
-		assert.Eventually(t, func() bool { return !canDial(t, cfg.ProxyListenAddress) }, 10*time.Second, 50*time.Millisecond, "proxy listener should close once the context is done")
+		assert.Eventually(t, func() bool { return !network.CanDial(t, cfg.ProxyListenAddress) }, 10*time.Second, 50*time.Millisecond, "proxy listener should close once the context is done")
 		select {
 		case <-gatewayDone:
 		case <-time.After(10 * time.Second):
@@ -419,8 +356,8 @@ func TestStart(t *testing.T) {
 	t.Run("proxy registration failure leaves nothing serving", func(t *testing.T) {
 		t.Parallel()
 		cfg := &Config{
-			ListenAddress:      reserveAddress(t),
-			ProxyListenAddress: reserveAddress(t),
+			ListenAddress:      network.ReserveAddress(t, "localhost", network.GRPCServerPorts),
+			ProxyListenAddress: network.ReserveAddress(t, "localhost", network.GRPCServerPorts),
 			TLSDir:             t.TempDir(),
 			Register:           registerTestService,
 			RegisterProxy: func(context.Context, *runtime.ServeMux, string, []grpc.DialOption) error {
@@ -428,8 +365,8 @@ func TestStart(t *testing.T) {
 			},
 		}
 		assert.ErrorIs(t, Start(t.Context(), cfg), errTestUnmapped, "Start should return the registration error")
-		assert.False(t, canDial(t, cfg.ListenAddress), "gRPC listener should be closed after a proxy failure")
-		assert.False(t, canDial(t, cfg.ProxyListenAddress), "proxy listener should be closed after a registration failure")
+		assert.False(t, network.CanDial(t, cfg.ListenAddress), "gRPC listener should be closed after a proxy failure")
+		assert.False(t, network.CanDial(t, cfg.ProxyListenAddress), "proxy listener should be closed after a registration failure")
 	})
 
 	t.Run("proxy bind failure leaves nothing serving", func(t *testing.T) {
@@ -439,14 +376,14 @@ func TestStart(t *testing.T) {
 		require.NoError(t, err, "Listen must not error")
 		t.Cleanup(func() { assert.NoError(t, occupied.Close(), "Close should not error") })
 		cfg := &Config{
-			ListenAddress:      reserveAddress(t),
+			ListenAddress:      network.ReserveAddress(t, "localhost", network.GRPCServerPorts),
 			ProxyListenAddress: occupied.Addr().String(),
 			TLSDir:             t.TempDir(),
 			Register:           registerTestService,
 			RegisterProxy:      gctrpc.RegisterGoCryptoTraderServiceHandlerFromEndpoint,
 		}
 		assert.ErrorContains(t, Start(t.Context(), cfg), "gRPC proxy listener failed to bind", "Start should report the proxy bind failure")
-		assert.False(t, canDial(t, cfg.ListenAddress), "gRPC listener should be closed after a proxy failure")
+		assert.False(t, network.CanDial(t, cfg.ListenAddress), "gRPC listener should be closed after a proxy failure")
 	})
 
 	t.Run("gRPC bind failure", func(t *testing.T) {
@@ -502,14 +439,14 @@ func TestStartProxy(t *testing.T) {
 		t.Parallel()
 		var gatewayDone <-chan struct{}
 		cfg := &Config{
-			ProxyListenAddress: reserveAddress(t),
+			ProxyListenAddress: network.ReserveAddress(t, "localhost", network.GRPCServerPorts),
 			RegisterProxy: func(ctx context.Context, _ *runtime.ServeMux, _ string, _ []grpc.DialOption) error {
 				gatewayDone = ctx.Done()
 				return errTestUnmapped
 			},
 		}
 		assert.ErrorIs(t, startProxy(t.Context(), cfg, &keyPair), errTestUnmapped, "startProxy should return the registration error")
-		assert.False(t, canDial(t, cfg.ProxyListenAddress), "proxy listener should be closed after a registration failure")
+		assert.False(t, network.CanDial(t, cfg.ProxyListenAddress), "proxy listener should be closed after a registration failure")
 		select {
 		case <-gatewayDone:
 		default:
@@ -521,7 +458,7 @@ func TestStartProxy(t *testing.T) {
 		t.Parallel()
 		var gatewayOptions []grpc.DialOption
 		cfg := &Config{
-			ProxyListenAddress: reserveAddress(t),
+			ProxyListenAddress: network.ReserveAddress(t, "localhost", network.GRPCServerPorts),
 			RegisterProxy: func(_ context.Context, _ *runtime.ServeMux, _ string, opts []grpc.DialOption) error {
 				gatewayOptions = opts
 				return nil
@@ -554,7 +491,7 @@ func TestStartProxy(t *testing.T) {
 		t.Parallel()
 		var gatewayDone <-chan struct{}
 		cfg := &Config{
-			ProxyListenAddress: reserveAddress(t),
+			ProxyListenAddress: network.ReserveAddress(t, "localhost", network.GRPCServerPorts),
 			Username:           testUsername,
 			Password:           testPassword,
 			RegisterProxy: func(ctx context.Context, mux *runtime.ServeMux, endpoint string, opts []grpc.DialOption) error {
@@ -595,7 +532,7 @@ func TestStartProxy(t *testing.T) {
 		}
 
 		cancel()
-		assert.Eventually(t, func() bool { return !canDial(t, cfg.ProxyListenAddress) }, 10*time.Second, 50*time.Millisecond, "proxy listener should close once the context is done")
+		assert.Eventually(t, func() bool { return !network.CanDial(t, cfg.ProxyListenAddress) }, 10*time.Second, 50*time.Millisecond, "proxy listener should close once the context is done")
 		select {
 		case <-gatewayDone:
 		case <-time.After(10 * time.Second):

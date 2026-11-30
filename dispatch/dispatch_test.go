@@ -449,7 +449,7 @@ func TestMuxPublish(t *testing.T) {
 	assert.NoError(t, err, "stop should not error")
 }
 
-func TestPipeWait(t *testing.T) {
+func TestWait(t *testing.T) {
 	t.Parallel()
 
 	waitContext := func(t *testing.T) context.Context {

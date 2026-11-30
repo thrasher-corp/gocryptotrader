@@ -1663,6 +1663,10 @@ func TestCandleHasData(t *testing.T) {
 		{name: "close only", candle: Candle{Time: start, Close: 1}, want: true},
 		{name: "volume only", candle: Candle{Time: start, Volume: 1}, want: true},
 		{name: "not a number", candle: Candle{Time: start, Open: math.NaN(), High: -1, Low: -1, Close: -1}, want: true},
+		{name: "high not a number", candle: Candle{Time: start, Open: -1, High: math.NaN(), Low: -1, Close: -1}, want: true},
+		{name: "low not a number", candle: Candle{Time: start, Open: -1, High: -1, Low: math.NaN(), Close: -1}, want: true},
+		{name: "close not a number", candle: Candle{Time: start, Open: -1, High: -1, Low: -1, Close: math.NaN()}, want: true},
+		{name: "volume not a number", candle: Candle{Time: start, Open: -1, High: -1, Low: -1, Close: -1, Volume: math.NaN()}, want: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

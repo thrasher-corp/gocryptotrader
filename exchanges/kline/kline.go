@@ -717,6 +717,7 @@ func (k *Item) GetClosePriceAtTime(t time.Time) (float64, error) {
 // HasData reports whether the candle carries market data: the empty candles addPadding inserts for intervals an
 // exchange did not supply have no price or volume above zero
 func (c *Candle) HasData() bool {
+	// Negated rather than an OR of > 0 checks, so that a NaN value, for which both <= 0 and > 0 are false, counts as data
 	return !(c.Low <= 0 && c.High <= 0 && c.Close <= 0 && c.Open <= 0 && c.Volume <= 0)
 }
 

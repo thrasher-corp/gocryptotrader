@@ -10,13 +10,10 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"math/rand/v2"
-	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -53,6 +50,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/trade"
 	"github.com/thrasher-corp/gocryptotrader/gctrpc"
 	"github.com/thrasher-corp/gocryptotrader/gctrpc/grpcserver"
+	"github.com/thrasher-corp/gocryptotrader/internal/testing/network"
 	"github.com/thrasher-corp/gocryptotrader/portfolio/banking"
 	"github.com/thrasher-corp/gocryptotrader/portfolio/withdraw"
 	"github.com/thrasher-corp/gocryptotrader/types/decimal"
@@ -2538,8 +2536,8 @@ func TestRPCServer_tickerResponse(t *testing.T) {
 	}
 }
 
+// Not parallel: RPCTestSetup replaces the global database connection, which some database repositories read without its lock
 func TestRPCServer_GetTicker_LastUpdatedNanos(t *testing.T) {
-	t.Parallel()
 	// Make a dummy pair we'll be using for this test.
 	pair := currency.NewPairWithDelimiter("XXXXX", "YYYYY", "")
 
@@ -2606,7 +2604,6 @@ func TestRPCServer_GetTicker_LastUpdatedNanos(t *testing.T) {
 	assert.Equal(t, "XXXXX", two.Pair.Base, "response pair should not alias the request")
 
 	t.Run("missing pair", func(t *testing.T) {
-		t.Parallel()
 		_, err := (&RPCServer{}).GetTicker(t.Context(), &gctrpc.GetTickerRequest{})
 		assert.ErrorIs(t, err, errCurrencyPairUnset, "GetTicker should reject a request without a pair")
 	})
@@ -4754,60 +4751,6 @@ func TestGetOpenInterest(t *testing.T) {
 	})
 }
 
-// reservedPorts holds the ports reserveAddress has handed to tests that are still running
-var reservedPorts sync.Map
-
-// reserveAddress returns an address on host with a free port for a server the test starts
-// Ports below the ephemeral range are never assigned to listeners on port 0 or to outgoing connections. That range starts
-// at 32768 on Linux and 49152 on macOS and Windows by default, so unless a host lowers it, none of those can take this
-// port before the test's server binds it
-func reserveAddress(t *testing.T, host string) string {
-	t.Helper()
-	listenConfig := net.ListenConfig{}
-	for range 100 {
-		port := 10000 + rand.IntN(10000) //nolint:gosec // a test port needs no cryptographic randomness
-		if _, taken := reservedPorts.LoadOrStore(port, struct{}{}); taken {
-			continue
-		}
-		address := net.JoinHostPort(host, strconv.Itoa(port))
-		lis, err := listenConfig.Listen(t.Context(), "tcp", address)
-		if err != nil {
-			reservedPorts.Delete(port)
-			continue
-		}
-		require.NoError(t, lis.Close(), "Close must not error")
-		t.Cleanup(func() { reservedPorts.Delete(port) })
-		return address
-	}
-	require.FailNow(t, "reserveAddress must find a free port")
-	return ""
-}
-
-// Serial, so each release can be checked once its subtest has ended
-func TestReserveAddress(t *testing.T) {
-	for _, host := range []string{"localhost", "127.0.0.1"} {
-		var port int
-		t.Run(host, func(t *testing.T) {
-			address := reserveAddress(t, host)
-			addressHost, portText, err := net.SplitHostPort(address)
-			require.NoError(t, err, "SplitHostPort must not error")
-			assert.Equal(t, host, addressHost, "reserveAddress should keep the host")
-			port, err = strconv.Atoi(portText)
-			require.NoError(t, err, "Atoi must not error")
-			assert.GreaterOrEqual(t, port, 10000, "reserveAddress should pick a port from 10000")
-			assert.Less(t, port, 20000, "reserveAddress should pick a port below 20000")
-			_, held := reservedPorts.Load(port)
-			assert.True(t, held, "reserveAddress should hold the port while its test runs")
-			listenConfig := net.ListenConfig{}
-			lis, err := listenConfig.Listen(t.Context(), "tcp", address)
-			require.NoError(t, err, "the reserved port must be free to listen on")
-			assert.NoError(t, lis.Close(), "Close should not error")
-		})
-		_, held := reservedPorts.Load(port)
-		assert.False(t, held, "reserveAddress should release the port once its test has ended")
-	}
-}
-
 func TestStartRPCRESTProxy(t *testing.T) {
 	t.Parallel()
 
@@ -4816,7 +4759,7 @@ func TestStartRPCRESTProxy(t *testing.T) {
 	require.NoError(t, grpcserver.CheckCerts(tempDirTLS), "CheckCerts must not error")
 
 	// The default configuration listens on localhost, which also verifies the TLS certificate's localhost DNS name
-	gRPCAddress, proxyAddress := reserveAddress(t, "localhost"), reserveAddress(t, "localhost")
+	gRPCAddress, proxyAddress := network.ReserveAddress(t, "localhost", network.EnginePorts), network.ReserveAddress(t, "localhost", network.EnginePorts)
 
 	em := NewExchangeManager()
 	exch, err := em.NewExchangeByName(testExchange)
@@ -4855,11 +4798,7 @@ func TestStartRPCRESTProxy(t *testing.T) {
 	t.Cleanup(cancel)
 	StartRPCServer(rpcCtx, e)
 
-	require.Eventually(t, func() bool {
-		dialer := net.Dialer{Timeout: 100 * time.Millisecond}
-		conn, err := dialer.DialContext(t.Context(), "tcp", proxyAddress)
-		return err == nil && conn.Close() == nil
-	}, 5*time.Second, 10*time.Millisecond, "gRPC proxy must accept TCP connections after startup")
+	require.Eventually(t, func() bool { return network.CanDial(t, proxyAddress) }, 5*time.Second, 10*time.Millisecond, "gRPC proxy must accept TCP connections after startup")
 
 	certFile := filepath.Join(tempDirTLS, "cert.pem")
 	caCert, err := os.ReadFile(certFile)
@@ -5045,7 +4984,7 @@ func TestStartRPCServerStopsListenerOnContextCancel(t *testing.T) {
 	require.NoError(t, os.MkdirAll(tempDirTLS, os.ModePerm), "MkdirAll must not error")
 	require.NoError(t, grpcserver.CheckCerts(tempDirTLS), "CheckCerts must not error")
 
-	listenAddress := reserveAddress(t, "127.0.0.1")
+	listenAddress := network.ReserveAddress(t, "127.0.0.1", network.EnginePorts)
 
 	e := &Engine{
 		Config: &config.Config{RemoteControl: config.RemoteControlConfig{
@@ -5060,19 +4999,9 @@ func TestStartRPCServerStopsListenerOnContextCancel(t *testing.T) {
 	rpcCtx, cancel := context.WithCancel(context.Background())
 	StartRPCServer(rpcCtx, e)
 
-	canDial := func() bool {
-		dialer := net.Dialer{Timeout: 100 * time.Millisecond}
-		conn, dialErr := dialer.DialContext(t.Context(), "tcp", listenAddress)
-		if dialErr != nil {
-			return false
-		}
-		_ = conn.Close()
-		return true
-	}
-
-	assert.Eventually(t, canDial, 5*time.Second, 100*time.Millisecond, "gRPC listener should accept TCP connections after startup")
+	assert.Eventually(t, func() bool { return network.CanDial(t, listenAddress) }, 5*time.Second, 100*time.Millisecond, "gRPC listener should accept TCP connections after startup")
 	cancel()
-	assert.Eventually(t, func() bool { return !canDial() }, 5*time.Second, 100*time.Millisecond, "gRPC listener should close after context cancellation")
+	assert.Eventually(t, func() bool { return !network.CanDial(t, listenAddress) }, 5*time.Second, 100*time.Millisecond, "gRPC listener should close after context cancellation")
 }
 
 func TestGetCurrencyTradeURL(t *testing.T) {

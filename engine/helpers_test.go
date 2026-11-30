@@ -23,6 +23,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/protocol"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/stats"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/ticker"
+	"github.com/thrasher-corp/gocryptotrader/internal/testing/network"
 	"github.com/thrasher-corp/gocryptotrader/log"
 )
 
@@ -863,7 +864,7 @@ func TestResolvePPROFListenAddress(t *testing.T) {
 func TestStartPPROF(t *testing.T) {
 	t.Parallel()
 	assert.NoError(t, StartPPROF(t.Context(), &config.Profiler{Enabled: false}), "StartPPROF with a disabled config should not error")
-	listenAddr := reserveAddress(t, "127.0.0.1")
+	listenAddr := network.ReserveAddress(t, "127.0.0.1", network.EnginePorts)
 
 	pprofConfig := &config.Profiler{
 		Enabled:              true,

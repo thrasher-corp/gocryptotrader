@@ -6,13 +6,10 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
-	"math/rand/v2"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
-	"strconv"
-	"sync"
 	"testing"
 	"time"
 
@@ -29,6 +26,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	gctkline "github.com/thrasher-corp/gocryptotrader/exchanges/kline"
+	"github.com/thrasher-corp/gocryptotrader/internal/testing/network"
 	"github.com/thrasher-corp/gocryptotrader/utils"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/protobuf/proto"
@@ -41,45 +39,11 @@ var dcaConfigPath = filepath.Join("..", "config", "strategyexamples", "dca-api-c
 func TestStartRPCServer(t *testing.T) {
 	t.Parallel()
 
-	// 30000-31999 lies below the default ephemeral ranges and apart from the ports gctrpc/grpcserver's tests reserve in
-	// their own process; the map stops a later reservation picking a port again until its subtest ends
-	var reservedPorts sync.Map
-	reserveAddress := func(t *testing.T) string {
-		t.Helper()
-		listenConfig := net.ListenConfig{}
-		for range 100 {
-			port := 30000 + rand.IntN(2000) //nolint:gosec // a test port needs no cryptographic randomness
-			if _, taken := reservedPorts.LoadOrStore(port, struct{}{}); taken {
-				continue
-			}
-			address := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
-			portListener, err := listenConfig.Listen(t.Context(), "tcp", address)
-			if err != nil {
-				reservedPorts.Delete(port)
-				continue
-			}
-			require.NoError(t, portListener.Close(), "Close must not error")
-			t.Cleanup(func() { reservedPorts.Delete(port) })
-			return address
-		}
-		require.FailNow(t, "reserveAddress must find a free port")
-		return ""
-	}
-	canDial := func(t *testing.T, address string) bool {
-		t.Helper()
-		dialer := net.Dialer{Timeout: 100 * time.Millisecond}
-		conn, err := dialer.DialContext(t.Context(), "tcp", address)
-		if err != nil {
-			return false
-		}
-		assert.NoError(t, conn.Close(), "Close should not error")
-		return true
-	}
 	newServer := func(t *testing.T) *GRPCServer {
 		t.Helper()
 		cfg, err := config.GenerateDefaultConfig()
 		require.NoError(t, err, "GenerateDefaultConfig must not error")
-		cfg.GRPC.ListenAddress = reserveAddress(t)
+		cfg.GRPC.ListenAddress = network.ReserveAddress(t, "127.0.0.1", network.BacktesterEnginePorts)
 		cfg.GRPC.TLSDir = t.TempDir()
 		cfg.GRPC.GRPCProxyEnabled = false
 		server, err := SetupRPCServer(cfg, NewTaskManager())
@@ -98,9 +62,9 @@ func TestStartRPCServer(t *testing.T) {
 		server := newServer(t)
 		rpcCtx, cancel := context.WithCancel(t.Context())
 		require.NoError(t, StartRPCServer(rpcCtx, server), "StartRPCServer must not error")
-		assert.Eventually(t, func() bool { return canDial(t, server.config.GRPC.ListenAddress) }, 5*time.Second, 100*time.Millisecond, "gRPC listener should accept TCP connections after startup")
+		assert.Eventually(t, func() bool { return network.CanDial(t, server.config.GRPC.ListenAddress) }, 5*time.Second, 100*time.Millisecond, "gRPC listener should accept TCP connections after startup")
 		cancel()
-		assert.Eventually(t, func() bool { return !canDial(t, server.config.GRPC.ListenAddress) }, 5*time.Second, 100*time.Millisecond, "gRPC listener should close after context cancellation")
+		assert.Eventually(t, func() bool { return !network.CanDial(t, server.config.GRPC.ListenAddress) }, 5*time.Second, 100*time.Millisecond, "gRPC listener should close after context cancellation")
 	})
 
 	t.Run("proxy failure stops listener", func(t *testing.T) {
@@ -115,19 +79,19 @@ func TestStartRPCServer(t *testing.T) {
 
 		err = StartRPCServer(t.Context(), server)
 		assert.ErrorContains(t, err, "gRPC proxy listener failed to bind", "StartRPCServer error should include proxy listener bind context")
-		assert.False(t, canDial(t, server.config.GRPC.ListenAddress), "gRPC listener should be closed when proxy setup fails")
+		assert.False(t, network.CanDial(t, server.config.GRPC.ListenAddress), "gRPC listener should be closed when proxy setup fails")
 	})
 
 	t.Run("REST proxy requires credentials over HTTPS", func(t *testing.T) {
 		t.Parallel()
 		server := newServer(t)
 		server.config.GRPC.GRPCProxyEnabled = true
-		server.config.GRPC.GRPCProxyListenAddress = reserveAddress(t)
+		server.config.GRPC.GRPCProxyListenAddress = network.ReserveAddress(t, "127.0.0.1", network.BacktesterEnginePorts)
 		rpcCtx, cancel := context.WithCancel(context.Background())
 		t.Cleanup(cancel)
 		require.NoError(t, StartRPCServer(rpcCtx, server), "StartRPCServer must not error")
 		proxyAddress := server.config.GRPC.GRPCProxyListenAddress
-		require.Eventually(t, func() bool { return canDial(t, proxyAddress) }, 5*time.Second, 10*time.Millisecond, "proxy must accept TCP connections after startup")
+		require.Eventually(t, func() bool { return network.CanDial(t, proxyAddress) }, 5*time.Second, 10*time.Millisecond, "proxy must accept TCP connections after startup")
 
 		caCert, err := os.ReadFile(filepath.Join(utils.GetTLSDir(server.config.GRPC.TLSDir), "cert.pem"))
 		require.NoError(t, err, "ReadFile must not error")
