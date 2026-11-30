@@ -1599,7 +1599,7 @@ var droppedDefaults = []struct {
 
 // droppedEndpointPaths returns the paths of the droppedDefaults endpoints that a config saved from data at the given
 // version must leave unset: below since every listed endpoint, and below before each that data holds at its default.
-// They come in the order the downgrade drops them, so deleting each in turn from data gives what the round trip restores
+// Deleting them from data gives the config the round trip is expected to restore
 func droppedEndpointPaths(t *testing.T, data []byte, version uint16) [][]string {
 	t.Helper()
 	names := savedExchangeNames(t, data)
