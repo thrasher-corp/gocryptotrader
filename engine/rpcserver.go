@@ -2075,13 +2075,13 @@ func (s *RPCServer) GetExchangeOrderbookStream(r *gctrpc.GetExchangeOrderbookStr
 	}()
 
 	for {
-		d, err := pipe.Wait[orderbook.Outbound](stream.Context())
+		o, err := pipe.Wait[orderbook.Outbound](stream.Context())
 		if err != nil {
 			return err
 		}
 
 		resp := &gctrpc.OrderbookResponse{}
-		ob, err := d.Retrieve()
+		ob, err := o.Retrieve()
 		if err != nil {
 			resp.Error = err.Error()
 			resp.LastUpdated = time.Now().UnixMicro()
@@ -2142,12 +2142,12 @@ func (s *RPCServer) GetTickerStream(r *gctrpc.GetTickerStreamRequest, stream gct
 	}()
 
 	for {
-		t, err := pipe.Wait[*ticker.Price](stream.Context())
+		tp, err := pipe.Wait[*ticker.Price](stream.Context())
 		if err != nil {
 			return err
 		}
 
-		if err := stream.Send(s.tickerResponse(t)); err != nil {
+		if err := stream.Send(s.tickerResponse(tp)); err != nil {
 			return err
 		}
 	}
@@ -2176,12 +2176,12 @@ func (s *RPCServer) GetExchangeTickerStream(r *gctrpc.GetExchangeTickerStreamReq
 	}()
 
 	for {
-		t, err := pipe.Wait[*ticker.Price](stream.Context())
+		tp, err := pipe.Wait[*ticker.Price](stream.Context())
 		if err != nil {
 			return err
 		}
 
-		if err := stream.Send(s.tickerResponse(t)); err != nil {
+		if err := stream.Send(s.tickerResponse(tp)); err != nil {
 			return err
 		}
 	}
