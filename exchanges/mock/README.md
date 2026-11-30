@@ -144,6 +144,7 @@ func TestDummyTest(t *testing.T) {
 
 + These lines change the exchange every test shares, so run only the test you are recording, such as with `go test -run '^TestDummyTest$'`
 + This will store the request and results in the freshly created `testdata/http.json`, when the package's directory is named after your exchange in lower case, as that is where the recorder looks for it
++ `e.Verbose` turns on verbose logging for every test that uses the exchange, including tests running in parallel. To log one call's requests instead, leave `e.Verbose` off and wrap that call's context with `request.WithVerbose`, such as `request.WithVerbose(t.Context())` in the example above. It applies only to requests sent with that context, or a context derived from it
 
 ## Validating
 
