@@ -2,7 +2,6 @@
 package comms
 
 import (
-	"fmt"
 	"net/http"
 	"time"
 
@@ -26,13 +25,8 @@ func UseTestHTTPClient() error {
 	return common.SetHTTPClient(standin.Client(unauthenticatedReply))
 }
 
-// unauthenticatedReply returns the reply Slack or Telegram sends a request without a token
-func unauthenticatedReply(r *http.Request) (standin.Reply, error) {
-	switch r.URL.Host {
-	case "slack.com":
-		return standin.Reply{Status: http.StatusOK, Body: slackUnauthenticatedReply}, nil
-	case "api.telegram.org":
-		return standin.Reply{Status: http.StatusNotFound, Body: telegramUnauthenticatedReply}, nil
-	}
-	return standin.Reply{}, fmt.Errorf("%w for host %q", standin.ErrNoReply, r.URL.Host)
-}
+// unauthenticatedReply answers each Slack or Telegram request with the reply that service sends a client without a token
+var unauthenticatedReply = standin.HostReplies(map[string]standin.Reply{
+	"slack.com":        {Status: http.StatusOK, Body: slackUnauthenticatedReply},
+	"api.telegram.org": {Status: http.StatusNotFound, Body: telegramUnauthenticatedReply},
+})

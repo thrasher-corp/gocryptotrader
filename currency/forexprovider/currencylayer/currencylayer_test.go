@@ -1,7 +1,6 @@
 package currencylayer
 
 import (
-	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -56,12 +55,9 @@ const missingAccessKeyReply = `{
 }`
 
 // noAccessKeyReply answers requests the way CurrencyLayer answers a client without an access key
-func noAccessKeyReply(r *http.Request) (standin.Reply, error) {
-	if r.URL.Host != "apilayer.net" {
-		return standin.Reply{}, fmt.Errorf("%w for host %q", standin.ErrNoReply, r.URL.Host)
-	}
-	return standin.Reply{Status: http.StatusUnauthorized, Body: missingAccessKeyReply}, nil
-}
+var noAccessKeyReply = standin.HostReplies(map[string]standin.Reply{
+	"apilayer.net": {Status: http.StatusUnauthorized, Body: missingAccessKeyReply},
+})
 
 func skipIfNoAPIKey(tb testing.TB) {
 	tb.Helper()

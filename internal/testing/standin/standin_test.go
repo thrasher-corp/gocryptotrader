@@ -151,6 +151,43 @@ func TestTransportRoundTrip(t *testing.T) {
 	})
 }
 
+func TestHostReplies(t *testing.T) {
+	t.Parallel()
+	apilayer := Reply{Status: http.StatusUnauthorized, Body: `{"success":false,"error":{"code":101}}`}
+	slack := Reply{Status: http.StatusOK, Body: `{"ok":false,"error":"not_authed"}`}
+	telegram := Reply{Status: http.StatusNotFound, Body: `{"ok":false,"error_code":404}`}
+	transport := HostReplies(map[string]Reply{"apilayer.net": apilayer, "slack.com": slack, "api.telegram.org": telegram})
+	for _, tc := range []struct {
+		name, method, url string
+		want              Reply
+		wantErr           error
+	}{
+		{name: "listed host", method: http.MethodPost, url: "https://slack.com/api/rtm.start", want: slack},
+		{name: "another listed host", method: http.MethodGet, url: "https://api.telegram.org/bot/getMe", want: telegram},
+		{name: "listed host with another method and path", method: http.MethodPost, url: "https://api.telegram.org/bot/getUpdates", want: telegram},
+		{name: "listed host with another path and query", method: http.MethodGet, url: "https://slack.com/api/chat.postMessage?channel=1", want: slack},
+		{name: "listed host over plain HTTP", method: http.MethodGet, url: "http://api.telegram.org/bot/getMe", want: telegram},
+		{name: "listed host over plain HTTP with an empty query value", method: http.MethodGet, url: "http://apilayer.net/api/list?access_key=", want: apilayer},
+		{name: "unlisted host", method: http.MethodGet, url: "https://example.com/api/rtm.start", wantErr: ErrNoReply},
+		{name: "unlisted host without a path", method: http.MethodGet, url: "https://example.com", wantErr: ErrNoReply},
+		{name: "no host", method: http.MethodGet, url: "0.0.0.0", wantErr: ErrNoReply},
+		{name: "listed host on another port", method: http.MethodGet, url: "https://slack.com:8443/api/rtm.start", wantErr: ErrNoReply},
+		{name: "subdomain of a listed host", method: http.MethodGet, url: "https://api.slack.com/api/rtm.start", wantErr: ErrNoReply},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			req, err := http.NewRequestWithContext(t.Context(), tc.method, tc.url, http.NoBody)
+			require.NoError(t, err, "NewRequestWithContext must not error")
+			got, err := transport(req)
+			assert.ErrorIs(t, err, tc.wantErr, "transport should return the expected error")
+			if tc.wantErr != nil {
+				assert.ErrorContains(t, err, req.URL.Host, "transport should name the host it refuses")
+			}
+			assert.Equal(t, tc.want, got, "transport should return the reply for the request's host")
+		})
+	}
+}
+
 var errCloseFailed = errors.New("close failed")
 
 type closeFailingBody struct{ io.Reader }

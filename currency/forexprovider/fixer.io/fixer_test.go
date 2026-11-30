@@ -1,7 +1,6 @@
 package fixer
 
 import (
-	"fmt"
 	"net/http"
 	"testing"
 
@@ -29,12 +28,9 @@ const missingAccessKeyReply = `{
 }`
 
 // noAccessKeyReply answers requests the way Fixer answers a client without an access key
-func noAccessKeyReply(r *http.Request) (standin.Reply, error) {
-	if r.URL.Host != "data.fixer.io" {
-		return standin.Reply{}, fmt.Errorf("%w for host %q", standin.ErrNoReply, r.URL.Host)
-	}
-	return standin.Reply{Status: http.StatusUnauthorized, Body: missingAccessKeyReply}, nil
-}
+var noAccessKeyReply = standin.HostReplies(map[string]standin.Reply{
+	"data.fixer.io": {Status: http.StatusUnauthorized, Body: missingAccessKeyReply},
+})
 
 func setup(t *testing.T) {
 	t.Helper()

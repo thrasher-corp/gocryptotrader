@@ -16,9 +16,10 @@ import (
 )
 
 func TestSimulate(t *testing.T) {
-	// Not parallel: UpdateOrderbook stores the book in the orderbook package's shared store
+	t.Parallel()
 	b := bitstamp.Exchange{}
 	b.SetDefaults()
+	b.Name = t.Name()
 	b.Verbose = false
 	b.CurrencyPairs = currency.PairsManager{
 		UseGlobalFormat: true,

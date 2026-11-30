@@ -4,6 +4,7 @@ package standin
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strconv"
@@ -51,4 +52,15 @@ func (t Transport) RoundTrip(r *http.Request) (resp *http.Response, err error) {
 // Client returns an HTTP client whose every request the transport answers
 func Client(t Transport) *http.Client {
 	return &http.Client{Transport: t}
+}
+
+// HostReplies returns a transport that answers each request with the reply for its URL's host, and refuses a request
+// to any other host with ErrNoReply
+func HostReplies(replies map[string]Reply) Transport {
+	return func(r *http.Request) (Reply, error) {
+		if reply, ok := replies[r.URL.Host]; ok {
+			return reply, nil
+		}
+		return Reply{}, fmt.Errorf("%w for host %q", ErrNoReply, r.URL.Host)
+	}
 }
