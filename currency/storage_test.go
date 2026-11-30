@@ -734,7 +734,14 @@ func TestHasRates(t *testing.T) {
 				go func() { done <- s.hasRates() }()
 				waitForBlockedReader(t, "hasRates")
 				if tc.seed {
-					require.NoError(t, s.updateExchangeRates(map[string]float64{"USDEUR": 1.25}), "updateExchangeRates must not error")
+					published := make(chan error, 1)
+					go func() { published <- s.updateExchangeRates(map[string]float64{"USDEUR": 1.25}) }()
+					select {
+					case updateErr := <-published:
+						require.NoError(t, updateErr, "updateExchangeRates must not error")
+					case <-time.After(5 * time.Second):
+						require.FailNow(t, "updateExchangeRates must not wait for the reader blocked in hasRates")
+					}
 				}
 				s.fxRefreshMtx.Unlock()
 				select {

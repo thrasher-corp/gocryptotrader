@@ -69,7 +69,14 @@ func TestGetDefaultExchangeRates(t *testing.T) {
 				assert.Zero(t, mock.calls.Load(), "getter should wait for the in-flight refresh before calling the provider")
 
 				if tc.seedDuring {
-					require.NoError(t, s.updateExchangeRates(map[string]float64{"USDEUR": 0.5}), "updateExchangeRates must not error")
+					published := make(chan error, 1)
+					go func() { published <- s.updateExchangeRates(map[string]float64{"USDEUR": 0.5}) }()
+					select {
+					case updateErr := <-published:
+						require.NoError(t, updateErr, "updateExchangeRates must not error")
+					case <-time.After(5 * time.Second):
+						require.FailNow(t, "updateExchangeRates must not wait for the getter blocked on fxRefreshMtx")
+					}
 				}
 				s.fxRefreshMtx.Unlock()
 
@@ -134,7 +141,14 @@ func TestGetExchangeRates(t *testing.T) {
 				assert.Zero(t, mock.calls.Load(), "getter should wait for the in-flight refresh before calling the provider")
 
 				if tc.seedDuring {
-					require.NoError(t, s.updateExchangeRates(map[string]float64{"USDEUR": 0.5, "USDCAD": 0.5}), "updateExchangeRates must not error")
+					published := make(chan error, 1)
+					go func() { published <- s.updateExchangeRates(map[string]float64{"USDEUR": 0.5, "USDCAD": 0.5}) }()
+					select {
+					case updateErr := <-published:
+						require.NoError(t, updateErr, "updateExchangeRates must not error")
+					case <-time.After(5 * time.Second):
+						require.FailNow(t, "updateExchangeRates must not wait for the getter blocked on fxRefreshMtx")
+					}
 				}
 				s.fxRefreshMtx.Unlock()
 
