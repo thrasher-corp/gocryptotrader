@@ -64,3 +64,15 @@ func HostReplies(replies map[string]Reply) Transport {
 		return Reply{}, fmt.Errorf("%w for host %q", ErrNoReply, r.URL.Host)
 	}
 }
+
+// CloseErrorReader is a request body that reads from its Reader and returns Err from Close, for tests of what code does
+// when closing a body fails
+type CloseErrorReader struct {
+	io.Reader
+	Err error
+}
+
+// Close returns Err
+func (c CloseErrorReader) Close() error {
+	return c.Err
+}

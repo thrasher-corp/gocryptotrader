@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -138,7 +139,7 @@ func TestTransportRoundTrip(t *testing.T) {
 				if tc.cancelled {
 					cancel()
 				}
-				req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://example.com"+tc.path, closeFailingBody{strings.NewReader(`{}`)})
+				req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://example.com"+tc.path, CloseErrorReader{Reader: strings.NewReader(`{}`), Err: errCloseFailed})
 				require.NoError(t, err, "NewRequestWithContext must not error")
 				resp, err := transport.RoundTrip(req)
 				if resp != nil {
@@ -181,18 +182,34 @@ func TestHostReplies(t *testing.T) {
 			got, err := transport(req)
 			assert.ErrorIs(t, err, tc.wantErr, "transport should return the expected error")
 			if tc.wantErr != nil {
-				assert.ErrorContains(t, err, req.URL.Host, "transport should name the host it refuses")
+				assert.EqualError(t, err, ErrNoReply.Error()+" for host "+strconv.Quote(req.URL.Host), "transport should name only the host it refuses")
 			}
 			assert.Equal(t, tc.want, got, "transport should return the reply for the request's host")
 		})
 	}
 }
 
+func TestCloseErrorReaderClose(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{name: "with an error", err: errCloseFailed},
+		{name: "without an error"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			body := CloseErrorReader{Reader: strings.NewReader("body"), Err: tc.err}
+			got, err := io.ReadAll(body)
+			require.NoError(t, err, "ReadAll must not error")
+			assert.Equal(t, "body", string(got), "CloseErrorReader should read from its reader")
+			assert.ErrorIs(t, body.Close(), tc.err, "Close should return the reader's error")
+		})
+	}
+}
+
 var errCloseFailed = errors.New("close failed")
-
-type closeFailingBody struct{ io.Reader }
-
-func (closeFailingBody) Close() error { return errCloseFailed }
 
 // fileBody returns an open file holding content: a request body that, once closed, can't be read
 func fileBody(t *testing.T, content string) *os.File {
