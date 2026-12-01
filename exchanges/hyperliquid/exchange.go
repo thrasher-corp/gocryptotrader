@@ -17,6 +17,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
+	"github.com/thrasher-corp/gocryptotrader/exchange/order/limits"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 )
@@ -1228,8 +1229,9 @@ func validateTransferAmount(amount float64) error {
 	return nil
 }
 
-// formatTokenTransferAmount formats a transfer amount of a spot token with up to as many decimals as the token holds,
-// eight at least, as other signed numbers take; UBTC, UETH and others hold more
+// formatTokenTransferAmount formats a positive, finite transfer amount of a spot token as the shortest text that reads
+// back as it, and refuses one with more decimals than the token holds, eight at least, as other signed numbers take;
+// UBTC, UETH and others hold more
 func formatTokenTransferAmount(amount float64, token *SpotTokenMetadata) (string, error) {
 	if err := validateTransferAmount(amount); err != nil {
 		return "", err
@@ -1238,31 +1240,24 @@ func formatTokenTransferAmount(amount float64, token *SpotTokenMetadata) (string
 	if token.WeiDecimals > 8 {
 		decimals = int(min(token.WeiDecimals, maximumTokenWeiDecimals))
 	}
-	// The shortest text that reads back as the amount is sent when it fits the places allowed, as formatting to more places
-	// than it needs can add the float's binary residue as digits
-	if shortest := strconv.FormatFloat(amount, 'f', -1, 64); gctmath.FractionalDigits(shortest) <= decimals {
-		return shortest, nil
-	}
-	formatted, err := floatToDecimals(amount, decimals)
-	if err != nil {
-		return "", fmt.Errorf("%s transfer amount: %w", token.Name, err)
+	// Fixed places can add the float's binary residue as digits, and rounding would send an amount the caller did not
+	// ask for
+	formatted := strconv.FormatFloat(amount, 'f', -1, 64)
+	if gctmath.FractionalDigits(formatted) > decimals {
+		return "", fmt.Errorf("%s transfer amount: %w: %v has more than %d decimal places", token.Name, limits.ErrAmountExceedsStep, amount, decimals)
 	}
 	return formatted, nil
 }
 
-// formatTransferAmount formats a positive, finite USDC transfer amount as the shortest text that reads back as it when
-// that has at most eight decimals, as formatTokenTransferAmount does a token's; one with more is rounded to eight when
-// that changes it by less than 1e-12 and leaves it above zero, as for a sum's binary residue, and refused otherwise
+// formatTransferAmount formats a positive, finite USDC transfer amount as formatTokenTransferAmount does a token's, with
+// at most eight decimals
 func formatTransferAmount(amount float64) (string, error) {
 	if err := validateTransferAmount(amount); err != nil {
 		return "", err
 	}
-	if shortest := strconv.FormatFloat(amount, 'f', -1, 64); gctmath.FractionalDigits(shortest) <= 8 {
-		return shortest, nil
-	}
-	formatted, err := floatToWire(amount)
-	if err != nil {
-		return "", fmt.Errorf("%w: %w", errTransferAmountInvalid, err)
+	formatted := strconv.FormatFloat(amount, 'f', -1, 64)
+	if gctmath.FractionalDigits(formatted) > 8 {
+		return "", fmt.Errorf("%w: %w: %v has more than 8 decimal places", errTransferAmountInvalid, limits.ErrAmountExceedsStep, amount)
 	}
 	return formatted, nil
 }

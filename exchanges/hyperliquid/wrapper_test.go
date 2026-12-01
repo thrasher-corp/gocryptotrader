@@ -25,6 +25,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
+	"github.com/thrasher-corp/gocryptotrader/exchange/order/limits"
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/fundingrate"
@@ -5376,6 +5377,37 @@ func TestWithdrawCryptocurrencyFunds(t *testing.T) {
 			tc.mutate(withdrawal)
 			_, err := e.WithdrawCryptocurrencyFunds(t.Context(), withdrawal)
 			assert.ErrorIsf(t, err, tc.err, "WithdrawCryptocurrencyFunds should reject %s", tc.name)
+		})
+	}
+	// Summed at run time, as constants would sum exactly, so the sum carries its binary residue
+	tenth, fifth := 0.1, 0.2
+	for _, tc := range []struct {
+		name   string
+		amount float64
+		exp    string
+		err    string
+	}{
+		// Eight places of this amount would end in its binary residue, 0.00000001 short of the amount written
+		{name: "amount with its binary residue in eight places", amount: 100000000.1, exp: "100000000.1"},
+		{name: "amount with nine decimals", amount: 0.123456789, err: "invalid transfer amount: amount is not divisible by its step: 0.123456789 has more than 8 decimal places"},
+		{name: "sum with more than eight decimals", amount: tenth + fifth, err: "invalid transfer amount: amount is not divisible by its step: 0.30000000000000004 has more than 8 decimal places"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var captured SignedActionRequest
+			withdrawal := newRequest()
+			withdrawal.Amount = tc.amount
+			response, err := newActionServerExchange(t, signingCredentials(), &captured, defaultActionResponse).WithdrawCryptocurrencyFunds(t.Context(), withdrawal)
+			if tc.err != "" {
+				require.ErrorIsf(t, err, limits.ErrAmountExceedsStep, "WithdrawCryptocurrencyFunds must refuse %v", tc.amount)
+				assert.EqualErrorf(t, err, tc.err, "WithdrawCryptocurrencyFunds should say why it refuses %v", tc.amount)
+				assert.Nilf(t, response, "WithdrawCryptocurrencyFunds should return no response for %v", tc.amount)
+				assert.Zerof(t, captured, "WithdrawCryptocurrencyFunds should send nothing for %v", tc.amount)
+				return
+			}
+			require.NoErrorf(t, err, "WithdrawCryptocurrencyFunds must not error for %v", tc.amount)
+			action, ok := captured.Action.(map[string]any)
+			require.Truef(t, ok, "WithdrawCryptocurrencyFunds must send an action object for %v", tc.amount)
+			assert.Equalf(t, tc.exp, action["amount"], "WithdrawCryptocurrencyFunds should send %v as written", tc.amount)
 		})
 	}
 	_, err = new(Exchange).WithdrawCryptocurrencyFunds(t.Context(), newRequest())

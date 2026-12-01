@@ -545,6 +545,7 @@ func TestFloatToWire(t *testing.T) {
 		{value: 1670.1, exp: "1670.1"},
 		{value: math.Copysign(0, -1), exp: "0"},
 		{value: 0.000012312312, err: errWireNumberRounding},
+		{value: 84.9371054562, err: errWireNumberRounding},
 		{value: 1e-13, err: errWireNumberRounding},
 		{value: -1e-13, err: errWireNumberRounding},
 		{value: math.NaN(), err: errWireNumberRounding},
@@ -555,28 +556,6 @@ func TestFloatToWire(t *testing.T) {
 			wire, err := floatToWire(tc.value)
 			require.ErrorIsf(t, err, tc.err, "floatToWire must return the expected error for %v", tc.value)
 			assert.Equalf(t, tc.exp, wire, "floatToWire should format %v", tc.value)
-		})
-	}
-}
-
-func TestFloatToDecimals(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		value    float64
-		decimals int
-		exp      string
-		err      error
-	}{
-		{value: 84.9371054562, decimals: 10, exp: "84.9371054562"},
-		{value: 0.0000000001, decimals: 10, exp: "0.0000000001"},
-		{value: 84.9371054562, decimals: 8, err: errWireNumberRounding},
-		{value: 0.00000000001, decimals: 10, err: errWireNumberRounding},
-	} {
-		t.Run(strconv.FormatFloat(tc.value, 'g', -1, 64)+" to "+strconv.Itoa(tc.decimals)+" places", func(t *testing.T) {
-			t.Parallel()
-			wire, err := floatToDecimals(tc.value, tc.decimals)
-			require.ErrorIsf(t, err, tc.err, "floatToDecimals must return the expected error for %v to %d places", tc.value, tc.decimals)
-			assert.Equalf(t, tc.exp, wire, "floatToDecimals should format %v to %d places", tc.value, tc.decimals)
 		})
 	}
 }

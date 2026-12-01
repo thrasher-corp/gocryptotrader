@@ -21,6 +21,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
+	"github.com/thrasher-corp/gocryptotrader/exchange/order/limits"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
@@ -1358,6 +1359,34 @@ func TestSendCoreUSDC(t *testing.T) {
 			assert.ErrorIsf(t, err, tc.err, "SendCoreUSDC should reject a request with %s", tc.name)
 		})
 	}
+	// Summed at run time, as constants would sum exactly, so the sum carries its binary residue
+	tenth, fifth := 0.1, 0.2
+	for _, tc := range []struct {
+		name   string
+		amount float64
+		exp    string
+		err    string
+	}{
+		// Eight places of this amount would end in its binary residue, 0.00000001 short of the amount written
+		{name: "amount with its binary residue in eight places", amount: 100000000.1, exp: "100000000.1"},
+		{name: "amount with nine decimals", amount: 0.123456789, err: "invalid transfer amount: amount is not divisible by its step: 0.123456789 has more than 8 decimal places"},
+		{name: "sum with more than eight decimals", amount: tenth + fifth, err: "invalid transfer amount: amount is not divisible by its step: 0.30000000000000004 has more than 8 decimal places"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var captured SignedActionRequest
+			_, err := newActionServerExchange(t, signingCredentials(), &captured, defaultActionResponse).SendCoreUSDC(t.Context(), &SendCoreUSDCRequest{Destination: testWithdrawalAddress, Amount: tc.amount})
+			if tc.err != "" {
+				require.ErrorIsf(t, err, limits.ErrAmountExceedsStep, "SendCoreUSDC must refuse %v", tc.amount)
+				assert.EqualErrorf(t, err, tc.err, "SendCoreUSDC should say why it refuses %v", tc.amount)
+				assert.Zerof(t, captured, "SendCoreUSDC should send nothing for %v", tc.amount)
+				return
+			}
+			require.NoErrorf(t, err, "SendCoreUSDC must not error for %v", tc.amount)
+			action, ok := captured.Action.(map[string]any)
+			require.Truef(t, ok, "SendCoreUSDC must send an action object for %v", tc.amount)
+			assert.Equalf(t, tc.exp, action["amount"], "SendCoreUSDC should send %v as written", tc.amount)
+		})
+	}
 	_, err := newActionServerExchange(t, subAccountCredentials(), new(SignedActionRequest), defaultActionResponse).SendCoreUSDC(t.Context(), &SendCoreUSDCRequest{Destination: testWithdrawalAddress, Amount: 1})
 	require.ErrorIs(t, err, errSubAccountUnsupported, "SendCoreUSDC must reject a configured subaccount")
 
@@ -1439,6 +1468,37 @@ func TestTransferUSDCBetweenSpotAndPerp(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := e.TransferUSDCBetweenSpotAndPerp(t.Context(), tc.arg)
 			assert.ErrorIsf(t, err, tc.err, "TransferUSDCBetweenSpotAndPerp should reject a request with %s", tc.name)
+		})
+	}
+	// Summed at run time, as constants would sum exactly, so the sum carries its binary residue
+	tenth, fifth := 0.1, 0.2
+	for _, tc := range []struct {
+		name        string
+		credentials *accounts.Credentials
+		amount      float64
+		exp         string
+		err         string
+	}{
+		// Eight places of this amount would end in its binary residue, 0.00000001 short of the amount written
+		{name: "amount with its binary residue in eight places", credentials: signingCredentials(), amount: 100000000.1, exp: "100000000.1"},
+		{name: "subaccount amount with its binary residue in eight places", credentials: subAccountCredentials(), amount: 100000000.1, exp: "100000000.1 subaccount:" + testSubAccountAddress},
+		{name: "amount with nine decimals", credentials: signingCredentials(), amount: 0.123456789, err: "invalid transfer amount: amount is not divisible by its step: 0.123456789 has more than 8 decimal places"},
+		{name: "sum with more than eight decimals", credentials: signingCredentials(), amount: tenth + fifth, err: "invalid transfer amount: amount is not divisible by its step: 0.30000000000000004 has more than 8 decimal places"},
+		{name: "subaccount sum with more than eight decimals", credentials: subAccountCredentials(), amount: tenth + fifth, err: "invalid transfer amount: amount is not divisible by its step: 0.30000000000000004 has more than 8 decimal places"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var captured SignedActionRequest
+			_, err := newActionServerExchange(t, tc.credentials, &captured, defaultActionResponse).TransferUSDCBetweenSpotAndPerp(t.Context(), &TransferUSDCBetweenSpotAndPerpRequest{Amount: tc.amount, ToPerpetual: true})
+			if tc.err != "" {
+				require.ErrorIsf(t, err, limits.ErrAmountExceedsStep, "TransferUSDCBetweenSpotAndPerp must refuse %v", tc.amount)
+				assert.EqualErrorf(t, err, tc.err, "TransferUSDCBetweenSpotAndPerp should say why it refuses %v", tc.amount)
+				assert.Zerof(t, captured, "TransferUSDCBetweenSpotAndPerp should send nothing for %v", tc.amount)
+				return
+			}
+			require.NoErrorf(t, err, "TransferUSDCBetweenSpotAndPerp must not error for %v", tc.amount)
+			action, ok := captured.Action.(map[string]any)
+			require.Truef(t, ok, "TransferUSDCBetweenSpotAndPerp must send an action object for %v", tc.amount)
+			assert.Equalf(t, tc.exp, action["amount"], "TransferUSDCBetweenSpotAndPerp should send %v as written", tc.amount)
 		})
 	}
 	valid := &TransferUSDCBetweenSpotAndPerpRequest{Amount: 1}
@@ -2963,46 +3023,43 @@ func TestGetBridgeChain(t *testing.T) {
 
 func TestFormatTransferAmount(t *testing.T) {
 	t.Parallel()
-	amount, err := formatTransferAmount(1.23)
-	require.NoError(t, err, "formatTransferAmount must not error")
-	assert.Equal(t, "1.23", amount, "formatTransferAmount should format the amount")
-	t.Run("amount with its binary residue in eight places", func(t *testing.T) {
-		t.Parallel()
-		// Eight places of this amount would end in its binary residue, 0.00000001 short of the amount written
-		amount, err := formatTransferAmount(100000000.1)
-		require.NoError(t, err, "formatTransferAmount must not error for an amount with its binary residue in eight places")
-		assert.Equal(t, "100000000.1", amount, "formatTransferAmount should format the amount as written")
-	})
-	t.Run("sum with more than eight decimals", func(t *testing.T) {
-		t.Parallel()
-		// Summed at run time, as constants would sum exactly, so the amount carries more than eight decimals
-		tenth, fifth := 0.1, 0.2
-		amount, err := formatTransferAmount(tenth + fifth)
-		require.NoError(t, err, "formatTransferAmount must not error for a sum with more than eight decimals")
-		assert.Equal(t, "0.3", amount, "formatTransferAmount should round a sum with more than eight decimals to eight")
-	})
-	t.Run("amount a float below its eighth decimal", func(t *testing.T) {
-		t.Parallel()
-		amount, err := formatTransferAmount(math.Nextafter(0.00000001, 0))
-		require.NoError(t, err, "formatTransferAmount must not error for an amount a float below its eighth decimal")
-		assert.Equal(t, "0.00000001", amount, "formatTransferAmount should round an amount a float below its eighth decimal up to it")
-	})
+	// Computed at run time, as constants would compute exactly, so the results carry their binary residue
+	tenth, fifth, sevenTenths := 0.1, 0.2, 0.7
 	for _, tc := range []struct {
+		name   string
 		amount float64
+		exp    string
+		err    error
 		reason string
 	}{
-		{amount: 0, reason: "0 is not positive and finite"},
-		{amount: -1, reason: "-1 is not positive and finite"},
-		{amount: math.NaN(), reason: "NaN is not positive and finite"},
-		{amount: math.Inf(1), reason: "+Inf is not positive and finite"},
-		{amount: 0.000000001, reason: "number cannot be represented with the decimal places allowed: 1e-09 to 8 places"},
-		{amount: 1e-13, reason: "number cannot be represented with the decimal places allowed: 1e-13 to 8 places"},
+		{name: "amount", amount: 1.23, exp: "1.23"},
+		{name: "whole amount", amount: 100, exp: "100"},
+		{name: "amount with eight decimals", amount: 1.12345678, exp: "1.12345678"},
+		{name: "smallest amount", amount: 0.00000001, exp: "0.00000001"},
+		// Eight places of this amount would end in its binary residue, 0.00000001 short of the amount written
+		{name: "amount with its binary residue in eight places", amount: 100000000.1, exp: "100000000.1"},
+		{name: "amount with nine decimals", amount: 0.000000001, err: limits.ErrAmountExceedsStep, reason: "amount is not divisible by its step: 1e-09 has more than 8 decimal places"},
+		{name: "amount with thirteen decimals", amount: 1e-13, err: limits.ErrAmountExceedsStep, reason: "amount is not divisible by its step: 1e-13 has more than 8 decimal places"},
+		{name: "sum with more than eight decimals", amount: tenth + fifth, err: limits.ErrAmountExceedsStep, reason: "amount is not divisible by its step: 0.30000000000000004 has more than 8 decimal places"},
+		{name: "product with more than eight decimals", amount: sevenTenths * sevenTenths, err: limits.ErrAmountExceedsStep, reason: "amount is not divisible by its step: 0.48999999999999994 has more than 8 decimal places"},
+		{name: "amount a float below its eighth decimal", amount: math.Nextafter(0.00000001, 0), err: limits.ErrAmountExceedsStep, reason: "amount is not divisible by its step: 9.999999999999999e-09 has more than 8 decimal places"},
+		{name: "amount a float below one", amount: math.Nextafter(1, 0), err: limits.ErrAmountExceedsStep, reason: "amount is not divisible by its step: 0.9999999999999999 has more than 8 decimal places"},
+		{name: "amount a float above an eight-place amount", amount: math.Nextafter(0.00000005, 1), err: limits.ErrAmountExceedsStep, reason: "amount is not divisible by its step: 5.0000000000000004e-08 has more than 8 decimal places"},
+		{name: "no amount", err: errTransferAmountInvalid, reason: "0 is not positive and finite"},
+		{name: "negative amount", amount: -1, err: errTransferAmountInvalid, reason: "-1 is not positive and finite"},
+		{name: "negative amount with nine decimals", amount: -0.123456789, err: errTransferAmountInvalid, reason: "-0.123456789 is not positive and finite"},
+		{name: "amount that is not a number", amount: math.NaN(), err: errTransferAmountInvalid, reason: "NaN is not positive and finite"},
+		{name: "infinite amount", amount: math.Inf(1), err: errTransferAmountInvalid, reason: "+Inf is not positive and finite"},
 	} {
-		t.Run(strconv.FormatFloat(tc.amount, 'g', -1, 64), func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			_, err := formatTransferAmount(tc.amount)
-			assert.ErrorIsf(t, err, errTransferAmountInvalid, "formatTransferAmount should reject %v", tc.amount)
-			assert.EqualErrorf(t, err, "invalid transfer amount: "+tc.reason, "formatTransferAmount should say why it rejects %v", tc.amount)
+			amount, err := formatTransferAmount(tc.amount)
+			require.ErrorIsf(t, err, tc.err, "formatTransferAmount must return the expected error for %v", tc.amount)
+			assert.Equalf(t, tc.exp, amount, "formatTransferAmount should format %v as its shortest text", tc.amount)
+			if tc.err != nil {
+				assert.ErrorIsf(t, err, errTransferAmountInvalid, "formatTransferAmount should report %v as an invalid transfer amount", tc.amount)
+				assert.EqualErrorf(t, err, "invalid transfer amount: "+tc.reason, "formatTransferAmount should say why it refuses %v", tc.amount)
+			}
 		})
 	}
 }
@@ -3156,18 +3213,23 @@ func TestFormatTokenTransferAmount(t *testing.T) {
 	purr := &SpotTokenMetadata{Name: currency.NewCode("PURR"), WeiDecimals: 5}
 	udoge := &SpotTokenMetadata{Name: currency.NewCode("UDOGE"), WeiDecimals: 9}
 	usdc := &SpotTokenMetadata{Name: currency.USDC, WeiDecimals: 8}
-	// Summed at run time, as constants would sum exactly, so the amount carries more decimals than the token has
-	tenth, fifth := 0.1, 0.2
+	wide := &SpotTokenMetadata{Name: currency.NewCode("WIDE"), WeiDecimals: 20}
+	// Computed at run time, as constants would compute exactly, so the results carry more decimals than the token has
+	tenth, fifth, sevenTenths := 0.1, 0.2, 0.7
 	for _, tc := range []struct {
 		name   string
 		token  *SpotTokenMetadata
 		amount float64
 		exp    string
 		err    error
+		text   string
 	}{
 		{name: "UBTC to ten decimals", token: ubtc, amount: 84.9371054562, exp: "84.9371054562"},
+		{name: "UBTC whole amount", token: ubtc, amount: 10, exp: "10"},
+		{name: "UBTC smallest amount", token: ubtc, amount: 0.0000000001, exp: "0.0000000001"},
 		{name: "UETH to nine decimals", token: ueth, amount: 3.933596798, exp: "3.933596798"},
 		{name: "PURR to eight decimals", token: purr, amount: 1.12345678, exp: "1.12345678"},
+		{name: "eighteen decimals of a token reporting more", token: wide, amount: 1e-18, exp: "0.000000000000000001"},
 		// Nine places of this amount would end in its binary residue, one wei short of the amount written
 		{name: "UDOGE as written", token: udoge, amount: 10000000.12345679, exp: "10000000.12345679"},
 		// Eight places of these amounts would end in their binary residue, 0.00000001 short of the amount written
@@ -3175,19 +3237,28 @@ func TestFormatTokenTransferAmount(t *testing.T) {
 		{name: "PURR as written", token: purr, amount: 100000000.1, exp: "100000000.1"},
 		// Ten places of this amount would end in its binary residue, one wei over the amount written
 		{name: "UBTC as written to nine places", token: ubtc, amount: 1000000.000000006, exp: "1000000.000000006"},
-		{name: "UBTC sum with more decimals than the token", token: ubtc, amount: tenth + fifth, exp: "0.3"},
-		{name: "USDC sum with more decimals than the token", token: usdc, amount: tenth + fifth, exp: "0.3"},
-		{name: "UBTC beyond ten decimals", token: ubtc, amount: 0.00000000001, err: errWireNumberRounding},
-		{name: "UETH beyond nine decimals", token: ueth, amount: 0.0000000001, err: errWireNumberRounding},
-		{name: "no amount", token: ubtc, err: errTransferAmountInvalid},
-		{name: "an amount that is not a number", token: ubtc, amount: math.NaN(), err: errTransferAmountInvalid},
-		{name: "an infinite amount", token: ubtc, amount: math.Inf(1), err: errTransferAmountInvalid},
+		{name: "UBTC sum with more decimals than the token", token: ubtc, amount: tenth + fifth, err: limits.ErrAmountExceedsStep, text: "UBTC transfer amount: amount is not divisible by its step: 0.30000000000000004 has more than 10 decimal places"},
+		{name: "USDC sum with more decimals than the token", token: usdc, amount: tenth + fifth, err: limits.ErrAmountExceedsStep, text: "USDC transfer amount: amount is not divisible by its step: 0.30000000000000004 has more than 8 decimal places"},
+		{name: "UBTC product with more decimals than the token", token: ubtc, amount: sevenTenths * sevenTenths, err: limits.ErrAmountExceedsStep, text: "UBTC transfer amount: amount is not divisible by its step: 0.48999999999999994 has more than 10 decimal places"},
+		{name: "UBTC beyond ten decimals", token: ubtc, amount: 0.00000000001, err: limits.ErrAmountExceedsStep, text: "UBTC transfer amount: amount is not divisible by its step: 1e-11 has more than 10 decimal places"},
+		{name: "UBTC a float below its tenth decimal", token: ubtc, amount: math.Nextafter(0.0000000001, 0), err: limits.ErrAmountExceedsStep, text: "UBTC transfer amount: amount is not divisible by its step: 9.999999999999999e-11 has more than 10 decimal places"},
+		{name: "UETH beyond nine decimals", token: ueth, amount: 0.0000000001, err: limits.ErrAmountExceedsStep, text: "UETH transfer amount: amount is not divisible by its step: 1e-10 has more than 9 decimal places"},
+		{name: "PURR beyond eight decimals", token: purr, amount: 0.000000001, err: limits.ErrAmountExceedsStep, text: "PURR transfer amount: amount is not divisible by its step: 1e-09 has more than 8 decimal places"},
+		{name: "beyond eighteen decimals of a token reporting more", token: wide, amount: 1e-19, err: limits.ErrAmountExceedsStep, text: "WIDE transfer amount: amount is not divisible by its step: 1e-19 has more than 18 decimal places"},
+		{name: "a float below the eighteenth decimal of a token reporting more", token: wide, amount: math.Nextafter(1e-18, 0), err: limits.ErrAmountExceedsStep, text: "WIDE transfer amount: amount is not divisible by its step: 9.999999999999999e-19 has more than 18 decimal places"},
+		{name: "no amount", token: ubtc, err: errTransferAmountInvalid, text: "invalid transfer amount: 0 is not positive and finite"},
+		{name: "a negative amount with more decimals than the token", token: ubtc, amount: -0.00000000001, err: errTransferAmountInvalid, text: "invalid transfer amount: -1e-11 is not positive and finite"},
+		{name: "an amount that is not a number", token: ubtc, amount: math.NaN(), err: errTransferAmountInvalid, text: "invalid transfer amount: NaN is not positive and finite"},
+		{name: "an infinite amount", token: ubtc, amount: math.Inf(1), err: errTransferAmountInvalid, text: "invalid transfer amount: +Inf is not positive and finite"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			amount, err := formatTokenTransferAmount(tc.amount, tc.token)
 			require.ErrorIsf(t, err, tc.err, "formatTokenTransferAmount must return the expected error for %v %s", tc.amount, tc.token.Name)
 			assert.Equalf(t, tc.exp, amount, "formatTokenTransferAmount should format %v %s to the token's decimals, eight at least", tc.amount, tc.token.Name)
+			if tc.err != nil {
+				assert.EqualErrorf(t, err, tc.text, "formatTokenTransferAmount should say why it refuses %v %s", tc.amount, tc.token.Name)
+			}
 		})
 	}
 }
@@ -3201,38 +3272,65 @@ func TestTokenTransferDecimals(t *testing.T) {
 	var amounts []string
 	ex := newInfoServerExchange(t, map[string]string{
 		"spotMeta": `{"universe":[],"tokens":[{"name":"USDC","index":0,"szDecimals":8,"weiDecimals":8,"tokenId":"0x6d1e7cde53ba9467b783cb7c530ce054"},` +
-			`{"name":"UBTC","index":197,"szDecimals":5,"weiDecimals":10,"tokenId":"0x8f254b963e8468305d409b33aa137c67"}]}`,
+			`{"name":"UBTC","index":197,"szDecimals":5,"weiDecimals":10,"tokenId":"0x8f254b963e8468305d409b33aa137c67"},` +
+			// A transfer from HyperCore takes UETH's nine HyperCore decimals, not the eighteen of its HyperEVM contract
+			`{"name":"UETH","index":221,"szDecimals":4,"weiDecimals":9,"tokenId":"0xe1edd30daaf5caac3fe63569e24748da","evmContract":{"address":"0xbe6727b535545c67d5caa73dea54865b92cf7907","evm_extra_wei_decimals":9}}]}`,
 	}, func(action map[string]any) string {
 		amount, _ := action["amount"].(string)
 		token, _ := action["token"].(string)
 		amounts = append(amounts, token+" "+amount)
 		return `{"status":"ok","response":{"type":"default"}}`
 	})
-	const amount = 84.9371054562
-	ubtc := currency.NewCode("UBTC")
+	ubtc, ueth := currency.NewCode("UBTC"), currency.NewCode("UETH")
+	// Summed at run time, as constants would sum exactly, so the sum carries its binary residue
+	tenth, fifth := 0.1, 0.2
 	// The cases share ex and amounts in turn, so each also checks that a send keeps nothing from the last
-	for name, send := range map[string]func() error{
-		"SendAsset": func() error {
-			_, err := ex.SendAsset(t.Context(), &SendAssetRequest{Destination: testTraderAddress, SourceDEX: "spot", DestinationDEX: "spot", Token: ubtc, Amount: amount})
+	for name, send := range map[string]func(token currency.Code, amount float64) error{
+		"SendAsset": func(token currency.Code, amount float64) error {
+			_, err := ex.SendAsset(t.Context(), &SendAssetRequest{Destination: testTraderAddress, SourceDEX: "spot", DestinationDEX: "spot", Token: token, Amount: amount})
 			return err
 		},
-		"AgentSendAsset": func() error {
-			_, err := ex.AgentSendAsset(t.Context(), &AgentSendAssetRequest{Destination: testAccountAddress, SourceDEX: "spot", DestinationDEX: "spot", Token: ubtc, Amount: amount})
+		"AgentSendAsset": func(token currency.Code, amount float64) error {
+			_, err := ex.AgentSendAsset(t.Context(), &AgentSendAssetRequest{Destination: testAccountAddress, SourceDEX: "spot", DestinationDEX: "spot", Token: token, Amount: amount})
 			return err
 		},
-		"SendToEVMWithData": func() error {
-			_, err := ex.SendToEVMWithData(t.Context(), &SendToEVMWithDataRequest{Token: ubtc, Amount: amount, SourceDEX: "spot", DestinationRecipient: testTraderAddress, AddressEncoding: AddressEncodingHex, DestinationChainID: 1, GasLimit: 1})
+		"SendToEVMWithData": func(token currency.Code, amount float64) error {
+			_, err := ex.SendToEVMWithData(t.Context(), &SendToEVMWithDataRequest{Token: token, Amount: amount, SourceDEX: "spot", DestinationRecipient: testTraderAddress, AddressEncoding: AddressEncodingHex, DestinationChainID: 1, GasLimit: 1})
 			return err
 		},
-		"SendCoreSpot": func() error {
-			_, err := ex.SendCoreSpot(t.Context(), &SendCoreSpotRequest{Destination: testTraderAddress, Token: ubtc, Amount: amount})
+		"SendCoreSpot": func(token currency.Code, amount float64) error {
+			_, err := ex.SendCoreSpot(t.Context(), &SendCoreSpotRequest{Destination: testTraderAddress, Token: token, Amount: amount})
 			return err
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			amounts = nil
-			require.NoErrorf(t, send(), "%s must not error for a UBTC amount of ten decimals", name)
-			assert.Equalf(t, []string{"UBTC:0x8f254b963e8468305d409b33aa137c67 84.9371054562"}, amounts, "%s should sign the amount with UBTC's ten decimals", name)
+			for _, tc := range []struct {
+				name   string
+				token  currency.Code
+				amount float64
+				exp    string
+				err    string
+			}{
+				{name: "ten decimals", token: ubtc, amount: 84.9371054562, exp: "UBTC:0x8f254b963e8468305d409b33aa137c67 84.9371054562"},
+				// Ten places of this amount would end in its binary residue, one wei over the amount written
+				{name: "amount with its binary residue in ten places", token: ubtc, amount: 1000000.000000006, exp: "UBTC:0x8f254b963e8468305d409b33aa137c67 1000000.000000006"},
+				{name: "eleven decimals", token: ubtc, amount: 84.93710545621, err: "UBTC transfer amount: amount is not divisible by its step: 84.93710545621 has more than 10 decimal places"},
+				{name: "sum with more than ten decimals", token: ubtc, amount: tenth + fifth, err: "UBTC transfer amount: amount is not divisible by its step: 0.30000000000000004 has more than 10 decimal places"},
+				{name: "ten decimals of a token holding nine", token: ueth, amount: 0.0000000001, err: "UETH transfer amount: amount is not divisible by its step: 1e-10 has more than 9 decimal places"},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					amounts = nil
+					err := send(tc.token, tc.amount)
+					if tc.err != "" {
+						require.ErrorIsf(t, err, limits.ErrAmountExceedsStep, "%s must refuse %v %s", name, tc.amount, tc.token)
+						assert.EqualErrorf(t, err, tc.err, "%s should say why it refuses %v %s", name, tc.amount, tc.token)
+						assert.Emptyf(t, amounts, "%s should send nothing for %v %s", name, tc.amount, tc.token)
+						return
+					}
+					require.NoErrorf(t, err, "%s must not error for %v %s", name, tc.amount, tc.token)
+					assert.Equalf(t, []string{tc.exp}, amounts, "%s should sign %v %s as written", name, tc.amount, tc.token)
+				})
+			}
 		})
 	}
 }
