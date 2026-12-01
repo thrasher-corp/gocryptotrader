@@ -240,6 +240,7 @@ type Detail struct {
 	InternalOrderID      uuid.UUID
 	OrderID              string
 	ClientOrderID        string
+	TriggeredOrderID     string
 	AccountID            string
 	ClientID             string
 	Type                 Type

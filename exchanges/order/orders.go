@@ -235,6 +235,10 @@ func (d *Detail) UpdateOrderFromDetail(m *Detail) error {
 		d.ClientOrderID = m.ClientOrderID
 		updated = true
 	}
+	if m.TriggeredOrderID != "" && m.TriggeredOrderID != d.TriggeredOrderID {
+		d.TriggeredOrderID = m.TriggeredOrderID
+		updated = true
+	}
 	if m.Type != UnknownType && m.Type != d.Type {
 		d.Type = m.Type
 		updated = true
