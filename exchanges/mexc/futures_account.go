@@ -265,6 +265,22 @@ func (e *Exchange) GetFuturesLeverage(ctx context.Context, symbol currency.Pair)
 	return resp, e.SendFuturesHTTPRequest(ctx, futuresLeverageEPL, http.MethodGet, "private/position/leverage", params, nil, &resp, true)
 }
 
+// GetFuturesSubAccountLeverage returns the leverage of each side of a sub-account's positions in a contract. The venue
+// answers only a master account's API key, and only for one of its own sub-accounts
+func (e *Exchange) GetFuturesSubAccountLeverage(ctx context.Context, subAccount string, symbol currency.Pair) ([]*FuturesSubAccountLeverageResponse, error) {
+	if subAccount == "" {
+		return nil, errInvalidSubAccountName
+	}
+	if symbol.IsEmpty() {
+		return nil, currency.ErrSymbolStringEmpty
+	}
+	params := url.Values{}
+	params.Set("subAccount", subAccount)
+	params.Set("symbol", symbol.String())
+	var resp []*FuturesSubAccountLeverageResponse
+	return resp, e.SendFuturesHTTPRequest(ctx, futuresSubAccountLeverageEPL, http.MethodGet, "private/position/leverage/subaccount", params, nil, &resp, true)
+}
+
 // ChangeFuturesLeverage sets the leverage of an open position, or of a contract's position side and margin mode
 // when no position is open
 func (e *Exchange) ChangeFuturesLeverage(ctx context.Context, req *FuturesChangeLeverageRequest) error {
@@ -292,6 +308,26 @@ func (e *Exchange) ChangeFuturesLeverage(ctx context.Context, req *FuturesChange
 func (e *Exchange) GetFuturesPositionMode(ctx context.Context) (uint8, error) {
 	var resp uint8
 	return resp, e.SendFuturesHTTPRequest(ctx, futuresPositionModeEPL, http.MethodGet, "private/position/position_mode", nil, nil, &resp, true)
+}
+
+// GetFuturesSubAccountPositionMode returns a sub-account's position mode. The venue answers only a master account's
+// API key. Its documentation lists the reply's fields but shows a list of leverage rows as its example, so the
+// sub-account's entry is read alone or as a list's only entry, and a reply carrying no hedge or one-way mode is refused
+// rather than read as one
+func (e *Exchange) GetFuturesSubAccountPositionMode(ctx context.Context, subAccount string) (*FuturesSubAccountPositionModeResponse, error) {
+	if subAccount == "" {
+		return nil, errInvalidSubAccountName
+	}
+	params := url.Values{}
+	params.Set("subAccount", subAccount)
+	var resp oneOrMany[*FuturesSubAccountPositionModeResponse]
+	if err := e.SendFuturesHTTPRequest(ctx, futuresSubAccountPositionModeEPL, http.MethodGet, "private/position/position_mode/subaccount", params, nil, &resp, true); err != nil {
+		return nil, err
+	}
+	if len(resp) != 1 || resp[0] == nil || (resp[0].PositionMode != FuturesPositionModeHedge && resp[0].PositionMode != FuturesPositionModeOneWay) {
+		return nil, fmt.Errorf("%w: sub-account %s's reply carries no single hedge or one-way mode", errInvalidPositionMode, subAccount)
+	}
+	return resp[0], nil
 }
 
 // ChangeFuturesPositionMode sets the account's position mode. The venue refuses a change while any order, plan

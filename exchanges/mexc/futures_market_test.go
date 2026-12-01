@@ -105,6 +105,7 @@ func TestGetFuturesContracts(t *testing.T) {
 			},
 			LiquidationFeeRate: 0.0004,
 			FeeRateMode:        "NORMAL",
+			LeverageFeeRates:   []FuturesLeverageFeeRate{},
 			TieredFeeRates:     []FuturesTieredFeeRate{},
 			PairType:           1,
 			FullName:           "BTC_USDT永续",
@@ -167,6 +168,34 @@ func TestGetFuturesContracts(t *testing.T) {
 			assert.Equal(t, []*FuturesContractResponse{tc.exp}, result, "GetFuturesContracts should decode only the flag sent as 1 as true")
 		})
 	}
+
+	t.Run("a leverage fee schedule", func(t *testing.T) {
+		t.Parallel()
+		ex := testExchangeFor(t, futuresHandler(t, futuresRoute{
+			method: http.MethodGet,
+			path:   "contract/detail/country",
+			query:  "symbol=BTC_USDT",
+			data:   futuresLeverageFeeReply,
+		}), liveUnavailable)
+		result, err := ex.GetFuturesContracts(t.Context(), futuresTradablePair)
+		require.NoError(t, err, "GetFuturesContracts must not error")
+		require.Len(t, result, 1, "the contract asked for must be returned")
+		require.NotNil(t, result[0], "the contract asked for must be decoded")
+		assert.Equal(t, futuresLeverageFeeBands, result[0].LeverageFeeRates, "every band of the leverage fee schedule should be kept")
+		assert.Equal(t, "LEVERAGE", result[0].FeeRateMode, "the fee rate mode should be decoded beside its schedule")
+	})
+}
+
+// futuresLeverageFeeReply is a contract, or its fee details, under a leverage fee schedule of two bands. MEXC's REST
+// documentation shows no band, so the second quotes its rates, as the venue's futures protobuf definitions declare them
+// strings
+const futuresLeverageFeeReply = `{"symbol":"BTC_USDT","feeRateMode":"LEVERAGE","leverageFeeRates":[{"minLeverage":1,` +
+	`"maxLeverage":20,"takerFeeRate":0.0004,"makerFeeRate":0.0001},{"minLeverage":21,"maxLeverage":500,` +
+	`"takerFeeRate":"0.0006","makerFeeRate":"0.0002"}],"tieredFeeRates":[]}`
+
+var futuresLeverageFeeBands = []FuturesLeverageFeeRate{
+	{MinLeverage: 1, MaxLeverage: 20, TakerFeeRate: 0.0004, MakerFeeRate: 0.0001},
+	{MinLeverage: 21, MaxLeverage: 500, TakerFeeRate: 0.0006, MakerFeeRate: 0.0002},
 }
 
 func TestGetFuturesTransferableCurrencies(t *testing.T) {

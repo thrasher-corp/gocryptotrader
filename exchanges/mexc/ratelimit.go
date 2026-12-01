@@ -124,8 +124,10 @@ const (
 	futuresChangeMarginEPL
 	futuresAutoAddMarginEPL
 	futuresLeverageEPL
+	futuresSubAccountLeverageEPL
 	futuresChangeLeverageEPL
 	futuresPositionModeEPL
+	futuresSubAccountPositionModeEPL
 	futuresChangePositionModeEPL
 	futuresMultiAssetModeEPL
 	futuresSelfTradePreventionGroupsEPL
@@ -307,8 +309,10 @@ var rateLimits = func() request.RateLimitDefinitions {
 		futuresChangeMarginEPL:                   request.NewRateLimitWithWeight(twoSecondsInterval, 20, 1),
 		futuresAutoAddMarginEPL:                  request.NewRateLimitWithWeight(twoSecondsInterval, 20, 1),
 		futuresLeverageEPL:                       request.NewRateLimitWithWeight(twoSecondsInterval, 20, 1),
+		futuresSubAccountLeverageEPL:             request.NewRateLimitWithWeight(twoSecondsInterval, 20, 1),
 		futuresChangeLeverageEPL:                 request.NewRateLimitWithWeight(tenSecondsInterval, 10, 1),
 		futuresPositionModeEPL:                   request.NewRateLimitWithWeight(twoSecondsInterval, 20, 1),
+		futuresSubAccountPositionModeEPL:         request.NewRateLimitWithWeight(twoSecondsInterval, 20, 1),
 		futuresChangePositionModeEPL:             request.NewRateLimitWithWeight(twoSecondsInterval, 20, 1),
 		futuresMultiAssetModeEPL:                 request.NewRateLimitWithWeight(twoSecondsInterval, 20, 1),
 		futuresSelfTradePreventionGroupsEPL:      request.NewRateLimitWithWeight(twoSecondsInterval, 20, 1),

@@ -205,7 +205,9 @@ func TestFuturesRateLimitsMatchDocumentation(t *testing.T) {
 		{"order book at 10 per 2 seconds", futuresOrderbookEPL, 5},
 		{"tickers at 10 per 2 seconds", futuresTickersEPL, 5},
 		{"open positions at 20 per 2 seconds", futuresOpenPositionsEPL, 10},
+		{"sub-account leverage at 20 per 2 seconds", futuresSubAccountLeverageEPL, 10},
 		{"leverage changes at 10 per 10 seconds", futuresChangeLeverageEPL, 1},
+		{"sub-account position mode at 20 per 2 seconds", futuresSubAccountPositionModeEPL, 10},
 		{"order placement at 4 per 2 seconds", futuresPlaceOrderEPL, 2},
 		{"order queries by ID at 5 per 2 seconds", futuresOrdersByIDEPL, 2.5},
 		{"take-profit and stop-loss placement at 5 per 2 seconds", futuresPlaceTakeProfitStopLossEPL, 2.5},
@@ -216,8 +218,12 @@ func TestFuturesRateLimitsMatchDocumentation(t *testing.T) {
 			limiter, ok := rateLimits[tc.epl]
 			require.Truef(t, ok, "%s must have a rate limiter", tc.name)
 			assert.Equalf(t, tc.rate, limiter.Limit(), "%s should be limited to %v requests per second", tc.name, tc.rate)
+			assert.Equalf(t, request.Weight(1), limiter.Weight(), "%s should count each request once", tc.name)
+			for epl, other := range rateLimits {
+				if epl != tc.epl {
+					assert.Falsef(t, limiter.SharesBudgetWith(other), "%s should not share its budget with endpoint %v", tc.name, epl)
+				}
+			}
 		})
 	}
-	assert.False(t, rateLimits[futuresPlaceOrderEPL].SharesBudgetWith(rateLimits[futuresBatchPlaceOrdersEPL]), "each futures endpoint should be limited on its own")
-	assert.False(t, rateLimits[futuresServerTimeEPL].SharesBudgetWith(rateLimits[systemTimeEPL]), "the futures API should be limited apart from the spot IP pool")
 }

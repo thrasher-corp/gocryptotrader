@@ -14,6 +14,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchange/order/limits"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
@@ -537,6 +538,21 @@ func TestGetFuturesRiskLimits(t *testing.T) {
 
 func TestGetFuturesFeeDetails(t *testing.T) {
 	t.Parallel()
+	t.Run("a leverage fee schedule", func(t *testing.T) {
+		t.Parallel()
+		ex := testExchangeFor(t, futuresHandler(t, futuresRoute{
+			method: http.MethodGet,
+			path:   "private/account/tiered_fee_rate/v2",
+			query:  "symbol=BTC_USDT",
+			data:   futuresLeverageFeeReply,
+		}), liveUnavailable)
+		result, err := ex.GetFuturesFeeDetails(t.Context(), futuresTradablePair)
+		require.NoError(t, err, "GetFuturesFeeDetails must not error")
+		require.NotNil(t, result, "the fee details must be returned")
+		assert.Equal(t, futuresLeverageFeeBands, result.LeverageFeeRates, "every band of the leverage fee schedule should be kept")
+		assert.Equal(t, "LEVERAGE", result.FeeRateMode, "the fee rate mode should be decoded beside its schedule")
+	})
+
 	ex := testExchangeFor(t, futuresHandler(t, futuresRoute{
 		method: http.MethodGet,
 		path:   "private/account/tiered_fee_rate/v2",
@@ -556,7 +572,6 @@ func TestGetFuturesFeeDetails(t *testing.T) {
 	if !mockTests {
 		return
 	}
-	// The leverage fee rates are set only in a fee mode the venue gives no example of, so they are not decoded
 	exp := &FuturesFeeDetailsResponse{
 		Symbol:                  "BTC_USDT",
 		OriginalMakerFee:        0.0001,
@@ -574,6 +589,7 @@ func TestGetFuturesFeeDetails(t *testing.T) {
 		Level:                   9999,
 		FeeType:                 1,
 		FeeRateMode:             "TIERED",
+		LeverageFeeRates:        []FuturesLeverageFeeRate{},
 		TieredDealAmount:        54,
 		TieredAppointContract:   true,
 		TieredExcludeContractID: true,
@@ -680,6 +696,121 @@ func TestGetFuturesLeverage(t *testing.T) {
 	assert.Equal(t, exp, result, "GetFuturesLeverage should decode both position sides")
 }
 
+func TestGetFuturesSubAccountLeverage(t *testing.T) {
+	t.Parallel()
+	t.Run("live", func(t *testing.T) {
+		t.Parallel()
+		ex := liveExchange(t, liveReadOnly)
+		skipWithoutSubAccount(t)
+		result, err := ex.GetFuturesSubAccountLeverage(t.Context(), liveSubAccount, futuresTradablePair)
+		require.NoError(t, err, "GetFuturesSubAccountLeverage must not error")
+		require.NotEmpty(t, result, "the sub-account's leverage must be returned")
+		for _, side := range result {
+			require.NotNil(t, side, "each position side must be returned")
+			assert.Equal(t, liveSubAccount, side.SubAccount, "each position side should name the sub-account asked for")
+			assert.Equal(t, futuresTradablePair.String(), side.Symbol, "each position side should name the contract asked for")
+			assert.Contains(t, []uint8{FuturesPositionTypeLong, FuturesPositionTypeShort}, side.PositionType, "each position side should be long or short")
+			assert.Positive(t, side.Leverage, "each position side should carry its leverage")
+		}
+	})
+
+	for _, tc := range []struct {
+		name       string
+		subAccount string
+		symbol     currency.Pair
+		cancelled  bool
+		err        error
+	}{
+		{name: "an empty sub-account is refused", symbol: futuresTradablePair, err: errInvalidSubAccountName},
+		{name: "an empty pair is refused", subAccount: "Mexc_Sub_01", symbol: currency.EMPTYPAIR, err: currency.ErrSymbolStringEmpty},
+		{name: "a cancelled call is abandoned", subAccount: "Mexc_Sub_01", symbol: futuresTradablePair, cancelled: true, err: context.Canceled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex, requests := newRefusingTestExchange(t)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if tc.cancelled {
+				cancel()
+			}
+			_, err := ex.GetFuturesSubAccountLeverage(ctx, tc.subAccount, tc.symbol)
+			assert.ErrorIs(t, err, tc.err, "GetFuturesSubAccountLeverage should return why the call was not sent")
+			assert.Zero(t, requests.Load(), "nothing should be sent")
+		})
+	}
+
+	ethUSDT := currency.NewPairWithDelimiter("ETH", "USDT", currency.UnderscoreDelimiter)
+	leverage := futuresRoute{
+		method: http.MethodGet,
+		path:   "private/position/leverage/subaccount",
+		query:  "subAccount=Mexc_Sub_01&symbol=ETH_USDT",
+		data: `[{"subAccount":"Mexc_Sub_01","subUid":"49910511","symbol":"ETH_USDT","level":6,"maxVol":4500000,"mmr":0.05,` +
+			`"imr":0.1,"positionType":1,"openType":1,"leverage":2,"limitBySys":false,"currentMmr":0.001,"maxLeverageView":500},` +
+			`{"subAccount":"Mexc_Sub_01","subUid":"49910511","symbol":"ETH_USDT","level":6,"maxVol":4500000,"mmr":0.05,"imr":0.1,` +
+			`"positionType":2,"openType":1,"leverage":3,"limitBySys":true,"currentMmr":0.001,"maxLeverageView":500}]`,
+	}
+
+	t.Run("the read draws on its own rate limit", func(t *testing.T) {
+		t.Parallel()
+		ex := testExchangeFor(t, futuresHandler(t, leverage), liveUnavailable)
+		// With no other endpoint's limiter held, a request drawing on another budget fails before it is sent
+		request.WithLimiter(request.RateLimitDefinitions{futuresSubAccountLeverageEPL: rateLimits[futuresSubAccountLeverageEPL]})(ex.Requester)
+		_, err := ex.GetFuturesSubAccountLeverage(t.Context(), "Mexc_Sub_01", ethUSDT)
+		require.NoError(t, err, "GetFuturesSubAccountLeverage must draw on its own rate limit")
+	})
+
+	t.Run("a venue refusal is returned", func(t *testing.T) {
+		t.Parallel()
+		ex := testExchangeFor(t, func(w http.ResponseWriter, r *http.Request) {
+			assert.Equal(t, "/api/v1/private/position/leverage/subaccount", r.URL.Path, "the leverage should be read from its path")
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"success":false,"code":1001,"message":"Contract does not exist"}`))
+		}, liveUnavailable)
+		result, err := ex.GetFuturesSubAccountLeverage(t.Context(), "Mexc_Sub_01", ethUSDT)
+		assert.ErrorIs(t, err, errFuturesRequestFailed, "the venue's refusal should be returned")
+		assert.Nil(t, result, "a refused request should return no leverage")
+	})
+
+	t.Run("both position sides", func(t *testing.T) {
+		t.Parallel()
+		ex := testExchangeFor(t, futuresHandler(t, leverage), liveUnavailable)
+		result, err := ex.GetFuturesSubAccountLeverage(t.Context(), "Mexc_Sub_01", ethUSDT)
+		require.NoError(t, err, "GetFuturesSubAccountLeverage must not error")
+		exp := []*FuturesSubAccountLeverageResponse{
+			{
+				SubAccount:                   "Mexc_Sub_01",
+				SubUID:                       "49910511",
+				Symbol:                       "ETH_USDT",
+				PositionType:                 FuturesPositionTypeLong,
+				OpenType:                     FuturesOpenTypeIsolated,
+				Leverage:                     2,
+				MaxLeverageView:              500,
+				Level:                        6,
+				MaxVolume:                    4500000,
+				MaintenanceMarginRate:        0.05,
+				InitialMarginRate:            0.1,
+				CurrentMaintenanceMarginRate: 0.001,
+			},
+			{
+				SubAccount:                   "Mexc_Sub_01",
+				SubUID:                       "49910511",
+				Symbol:                       "ETH_USDT",
+				PositionType:                 FuturesPositionTypeShort,
+				OpenType:                     FuturesOpenTypeIsolated,
+				Leverage:                     3,
+				MaxLeverageView:              500,
+				Level:                        6,
+				MaxVolume:                    4500000,
+				MaintenanceMarginRate:        0.05,
+				InitialMarginRate:            0.1,
+				LimitBySystem:                true,
+				CurrentMaintenanceMarginRate: 0.001,
+			},
+		}
+		assert.Equal(t, exp, result, "GetFuturesSubAccountLeverage should decode both position sides of the sub-account")
+	})
+}
+
 func TestChangeFuturesLeverage(t *testing.T) {
 	t.Parallel()
 	t.Run("live", func(t *testing.T) {
@@ -731,6 +862,119 @@ func TestGetFuturesPositionMode(t *testing.T) {
 		return
 	}
 	assert.EqualValues(t, FuturesPositionModeOneWay, result, "the position mode should be decoded")
+}
+
+func TestGetFuturesSubAccountPositionMode(t *testing.T) {
+	t.Parallel()
+	t.Run("live", func(t *testing.T) {
+		t.Parallel()
+		ex := liveExchange(t, liveReadOnly)
+		skipWithoutSubAccount(t)
+		result, err := ex.GetFuturesSubAccountPositionMode(t.Context(), liveSubAccount)
+		require.NoError(t, err, "GetFuturesSubAccountPositionMode must not error")
+		require.NotNil(t, result, "the sub-account's position mode must be returned")
+		assert.Equal(t, liveSubAccount, result.SubAccount, "the reply should name the sub-account asked for")
+		assert.Contains(t, []uint8{FuturesPositionModeHedge, FuturesPositionModeOneWay}, result.PositionMode, "the position mode should be hedge or one-way")
+	})
+
+	for _, tc := range []struct {
+		name       string
+		subAccount string
+		cancelled  bool
+		err        error
+	}{
+		{name: "an empty sub-account is refused", err: errInvalidSubAccountName},
+		{name: "a cancelled call is abandoned", subAccount: "Mexc_Sub_01", cancelled: true, err: context.Canceled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex, requests := newRefusingTestExchange(t)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if tc.cancelled {
+				cancel()
+			}
+			_, err := ex.GetFuturesSubAccountPositionMode(ctx, tc.subAccount)
+			assert.ErrorIs(t, err, tc.err, "GetFuturesSubAccountPositionMode should return why the call was not sent")
+			assert.Zero(t, requests.Load(), "nothing should be sent")
+		})
+	}
+
+	for _, tc := range []struct {
+		name string
+		data string
+		exp  *FuturesSubAccountPositionModeResponse
+		err  error
+	}{
+		{name: "a sub-account in hedge mode", data: `{"subAccount":"Mexc_Sub_01","positionMode":1}`, exp: &FuturesSubAccountPositionModeResponse{SubAccount: "Mexc_Sub_01", PositionMode: FuturesPositionModeHedge}},
+		{name: "a sub-account in one-way mode", data: `{"subAccount":"Mexc_Sub_01","positionMode":2}`, exp: &FuturesSubAccountPositionModeResponse{SubAccount: "Mexc_Sub_01", PositionMode: FuturesPositionModeOneWay}},
+		{name: "a list of the sub-account alone", data: `[{"subAccount":"Mexc_Sub_01","positionMode":1}]`, exp: &FuturesSubAccountPositionModeResponse{SubAccount: "Mexc_Sub_01", PositionMode: FuturesPositionModeHedge}},
+		{name: "a reply without a position mode is refused", data: `{"subAccount":"Mexc_Sub_01"}`, err: errInvalidPositionMode},
+		{name: "an unknown position mode is refused", data: `{"subAccount":"Mexc_Sub_01","positionMode":3}`, err: errInvalidPositionMode},
+		{name: "a reply without data is refused", err: errInvalidPositionMode},
+		{name: "an empty list is refused", data: `[]`, err: errInvalidPositionMode},
+		{name: "a list of null is refused", data: `[null]`, err: errInvalidPositionMode},
+		{name: "a list of two sub-accounts is refused", data: `[{"subAccount":"Mexc_Sub_01","positionMode":1},{"subAccount":"Mexc_Sub_02","positionMode":2}]`, err: errInvalidPositionMode},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := testExchangeFor(t, futuresHandler(t, futuresRoute{
+				method: http.MethodGet,
+				path:   "private/position/position_mode/subaccount",
+				query:  "subAccount=Mexc_Sub_01",
+				data:   tc.data,
+			}), liveUnavailable)
+			result, err := ex.GetFuturesSubAccountPositionMode(t.Context(), "Mexc_Sub_01")
+			require.ErrorIs(t, err, tc.err, "GetFuturesSubAccountPositionMode must read one sub-account's mode and refuse any other reply")
+			if tc.err != nil {
+				assert.ErrorContains(t, err, "Mexc_Sub_01", "the refusal should name the sub-account")
+			}
+			assert.Equal(t, tc.exp, result, "GetFuturesSubAccountPositionMode should decode the sub-account and its position mode")
+		})
+	}
+
+	t.Run("the read draws on its own rate limit", func(t *testing.T) {
+		t.Parallel()
+		ex := testExchangeFor(t, futuresHandler(t, futuresRoute{
+			method: http.MethodGet,
+			path:   "private/position/position_mode/subaccount",
+			query:  "subAccount=Mexc_Sub_01",
+			data:   `{"subAccount":"Mexc_Sub_01","positionMode":1}`,
+		}), liveUnavailable)
+		// With no other endpoint's limiter held, a request drawing on another budget fails before it is sent
+		request.WithLimiter(request.RateLimitDefinitions{futuresSubAccountPositionModeEPL: rateLimits[futuresSubAccountPositionModeEPL]})(ex.Requester)
+		_, err := ex.GetFuturesSubAccountPositionMode(t.Context(), "Mexc_Sub_01")
+		require.NoError(t, err, "GetFuturesSubAccountPositionMode must draw on its own rate limit")
+	})
+
+	t.Run("a venue refusal is returned", func(t *testing.T) {
+		t.Parallel()
+		ex := testExchangeFor(t, func(w http.ResponseWriter, r *http.Request) {
+			assert.Equal(t, "/api/v1/private/position/position_mode/subaccount", r.URL.Path, "the position mode should be read from its path")
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"success":false,"code":510,"message":"Requests are too frequent, please try again later"}`))
+		}, liveUnavailable)
+		result, err := ex.GetFuturesSubAccountPositionMode(t.Context(), "Mexc_Sub_01")
+		assert.ErrorIs(t, err, errFuturesRequestFailed, "the venue's refusal should be returned")
+		assert.Nil(t, result, "a refused request should return no position mode")
+	})
+
+	// The page's example shows leverage rows, which carry no position mode
+	t.Run("the page's example", func(t *testing.T) {
+		t.Parallel()
+		ex := testExchangeFor(t, futuresHandler(t, futuresRoute{
+			method: http.MethodGet,
+			path:   "private/position/position_mode/subaccount",
+			query:  "subAccount=hahahhahaha",
+			data: `[{"level":6,"maxVol":4500000,"subAccount":"hahahhahaha","mmr":0.05,"imr":0.1,"positionType":1,"openType":1,` +
+				`"leverage":2,"limitBySys":false,"currentMmr":0.001,"maxLeverageView":500},{"level":6,"maxVol":4500000,` +
+				`"subAccount":"hahahhahaha","mmr":0.05,"imr":0.1,"positionType":2,"openType":1,"leverage":2,"limitBySys":false,` +
+				`"currentMmr":0.001,"maxLeverageView":500}]`,
+		}), liveUnavailable)
+		result, err := ex.GetFuturesSubAccountPositionMode(t.Context(), "hahahhahaha")
+		assert.ErrorIs(t, err, errInvalidPositionMode, "a reply of leverage rows should be refused rather than read as a position mode")
+		assert.Nil(t, result, "a refused reply should return no position mode")
+	})
 }
 
 func TestChangeFuturesPositionMode(t *testing.T) {

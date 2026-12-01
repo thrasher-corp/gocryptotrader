@@ -73,7 +73,8 @@ func (f FuturesID) String() string {
 	return string(f)
 }
 
-// oneOrMany decodes a reply which is one object when a single symbol is asked for and a list otherwise
+// oneOrMany decodes a reply which is one object or a list of them, such as one which is an object when a single symbol
+// is asked for and a list otherwise
 type oneOrMany[T any] []T
 
 // UnmarshalJSON decodes a JSON object or list
@@ -171,36 +172,37 @@ type FuturesContractResponse struct {
 	IsHidden                           bool          `json:"isHidden"`
 	ConceptPlate                       []string      `json:"conceptPlate"`
 	// ConceptPlateID is signed, since the venue lists -1 among some contracts' sector IDs
-	ConceptPlateID             []int64                `json:"conceptPlateId"`
-	RiskLimitType              string                 `json:"riskLimitType"`
-	MaxNumberOfOrders          []uint64               `json:"maxNumOrders"`
-	MarketOrderMaxLevel        uint64                 `json:"marketOrderMaxLevel"`
-	MarketOrderPriceLimitRate1 float64                `json:"marketOrderPriceLimitRate1"`
-	MarketOrderPriceLimitRate2 float64                `json:"marketOrderPriceLimitRate2"`
-	TriggerProtect             float64                `json:"triggerProtect"`
-	Appraisal                  types.Boolean          `json:"appraisal"`
-	ShowAppraisalCountdown     types.Boolean          `json:"showAppraisalCountdown"`
-	AutomaticDelivery          types.Boolean          `json:"automaticDelivery"`
-	APIAllowed                 bool                   `json:"apiAllowed"`
-	DepthStepList              []types.Number         `json:"depthStepList"`
-	LimitMaxVolume             float64                `json:"limitMaxVol"`
-	Threshold                  uint64                 `json:"threshold"`
-	BaseCoinIconURL            string                 `json:"baseCoinIconUrl"`
-	ID                         uint64                 `json:"id"`
-	SettleCoinID               string                 `json:"vid"`
-	BaseCoinID                 string                 `json:"baseCoinId"`
-	CreateTime                 types.Time             `json:"createTime"`
-	OpeningTime                types.Time             `json:"openingTime"`
-	OpeningCountdownOption     uint8                  `json:"openingCountdownOption"`
-	ShowBeforeOpen             bool                   `json:"showBeforeOpen"`
-	IsMaxLeverage              bool                   `json:"isMaxLeverage"`
-	IsZeroFeeRate              bool                   `json:"isZeroFeeRate"`
-	RiskLimitMode              string                 `json:"riskLimitMode"`
-	IsZeroFeeSymbol            bool                   `json:"isZeroFeeSymbol"`
-	RiskLimitCustom            []FuturesRiskLimitTier `json:"riskLimitCustom"`
-	LiquidationFeeRate         float64                `json:"liquidationFeeRate"`
-	FeeRateMode                string                 `json:"feeRateMode"`
-	TieredFeeRates             []FuturesTieredFeeRate `json:"tieredFeeRates"`
+	ConceptPlateID             []int64                  `json:"conceptPlateId"`
+	RiskLimitType              string                   `json:"riskLimitType"`
+	MaxNumberOfOrders          []uint64                 `json:"maxNumOrders"`
+	MarketOrderMaxLevel        uint64                   `json:"marketOrderMaxLevel"`
+	MarketOrderPriceLimitRate1 float64                  `json:"marketOrderPriceLimitRate1"`
+	MarketOrderPriceLimitRate2 float64                  `json:"marketOrderPriceLimitRate2"`
+	TriggerProtect             float64                  `json:"triggerProtect"`
+	Appraisal                  types.Boolean            `json:"appraisal"`
+	ShowAppraisalCountdown     types.Boolean            `json:"showAppraisalCountdown"`
+	AutomaticDelivery          types.Boolean            `json:"automaticDelivery"`
+	APIAllowed                 bool                     `json:"apiAllowed"`
+	DepthStepList              []types.Number           `json:"depthStepList"`
+	LimitMaxVolume             float64                  `json:"limitMaxVol"`
+	Threshold                  uint64                   `json:"threshold"`
+	BaseCoinIconURL            string                   `json:"baseCoinIconUrl"`
+	ID                         uint64                   `json:"id"`
+	SettleCoinID               string                   `json:"vid"`
+	BaseCoinID                 string                   `json:"baseCoinId"`
+	CreateTime                 types.Time               `json:"createTime"`
+	OpeningTime                types.Time               `json:"openingTime"`
+	OpeningCountdownOption     uint8                    `json:"openingCountdownOption"`
+	ShowBeforeOpen             bool                     `json:"showBeforeOpen"`
+	IsMaxLeverage              bool                     `json:"isMaxLeverage"`
+	IsZeroFeeRate              bool                     `json:"isZeroFeeRate"`
+	RiskLimitMode              string                   `json:"riskLimitMode"`
+	IsZeroFeeSymbol            bool                     `json:"isZeroFeeSymbol"`
+	RiskLimitCustom            []FuturesRiskLimitTier   `json:"riskLimitCustom"`
+	LiquidationFeeRate         float64                  `json:"liquidationFeeRate"`
+	FeeRateMode                string                   `json:"feeRateMode"`
+	LeverageFeeRates           []FuturesLeverageFeeRate `json:"leverageFeeRates"`
+	TieredFeeRates             []FuturesTieredFeeRate   `json:"tieredFeeRates"`
 	// PairType is 1 for a normal pair and 2 for a suspended one
 	PairType                    uint8      `json:"type"`
 	StopOnlyFair                bool       `json:"stopOnlyFair"`
@@ -229,6 +231,15 @@ type FuturesRiskLimitTier struct {
 	MaintenanceMarginRate float64 `json:"mmr"`
 	InitialMarginRate     float64 `json:"imr"`
 	MaxLeverage           uint64  `json:"maxLeverage"`
+}
+
+// FuturesLeverageFeeRate is a band of a leverage fee schedule. MEXC's REST documentation gives no band's fields, so they
+// follow the ContractFeeRate message of its futures protobuf definitions, which declares the rates strings
+type FuturesLeverageFeeRate struct {
+	MinLeverage  uint64       `json:"minLeverage"`
+	MaxLeverage  uint64       `json:"maxLeverage"`
+	TakerFeeRate types.Number `json:"takerFeeRate"`
+	MakerFeeRate types.Number `json:"makerFeeRate"`
 }
 
 // FuturesTieredFeeRate is a band of a tiered fee schedule

@@ -159,6 +159,15 @@ func skipUnlessMarketMaker(t *testing.T) {
 	}
 }
 
+// skipWithoutSubAccount skips a live case of an endpoint MEXC serves only to a master account about one of its
+// sub-accounts, unless the test settings name one
+func skipWithoutSubAccount(t *testing.T) {
+	t.Helper()
+	if liveSubAccount == "" {
+		t.Skip("MEXC serves this endpoint only to a master account, about a sub-account liveSubAccount names")
+	}
+}
+
 // liveRestingBuyPrice is a BTC_USDT price far below the market, so a live post-only buy at it rests unfilled, or is
 // refused by the venue's price limits
 const liveRestingBuyPrice = 1000

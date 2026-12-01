@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -967,6 +968,106 @@ func TestFuturesWebsocketRequestResyncContextEnds(t *testing.T) {
 	})
 }
 
+func TestFuturesRequestSent(t *testing.T) {
+	t.Parallel()
+	match := websocket.NewMatch()
+	_, err := match.Set(futuresWebsocketReplySignature, 1)
+	require.NoError(t, err, "Set must not error")
+	_, collision := match.Set(futuresWebsocketReplySignature, 1)
+	require.Error(t, collision, "a second wait for the reply signature must be refused")
+	for _, tc := range []struct {
+		name string
+		err  error
+		sent bool
+	}{
+		{name: "reply timed out", err: fmt.Errorf("%s %w %v", "MEXC", websocket.ErrSignatureTimeout, futuresWebsocketReplySignature), sent: true},
+		{name: "deadline passed waiting for the reply", err: context.DeadlineExceeded, sent: true},
+		{name: "cancelled waiting for the reply", err: context.Canceled, sent: true},
+		{name: "deadline the rate limiter's delay would pass", err: fmt.Errorf("%s websocket connection: rate limit error: %w", "MEXC", fmt.Errorf("rate limit delay of %s will exceed deadline: %w", 100*time.Millisecond, context.DeadlineExceeded))},
+		{name: "deadline passed waiting for the rate limiter", err: fmt.Errorf("%s websocket connection: rate limit error: %w", "MEXC", context.DeadlineExceeded)},
+		{name: "cancelled waiting for the rate limiter", err: fmt.Errorf("%s websocket connection: rate limit error: %w", "MEXC", context.Canceled)},
+		{name: "deadline passed at the rate limit barrier", err: fmt.Errorf("%s websocket connection: rate limit barrier error: %w", "MEXC", context.DeadlineExceeded)},
+		{name: "cancelled at the rate limit barrier", err: fmt.Errorf("%s websocket connection: rate limit barrier error: %w", "MEXC", context.Canceled)},
+		{name: "delay the rate limiter may not take", err: fmt.Errorf("%s websocket connection: rate limit error: %w", "MEXC", request.ErrDelayNotAllowed)},
+		{name: "rejected at the rate limiter's barrier", err: fmt.Errorf("%s websocket connection: rate limit error: %w", "MEXC", request.ErrRateLimitBarrierRejected)},
+		{name: "barrier participant reused at the rate limiter", err: fmt.Errorf("%s websocket connection: rate limit error: %w", "MEXC", request.ErrRateLimitBarrierParticipantUsed)},
+		{name: "reply already awaited", err: collision},
+		{name: "disconnected", err: fmt.Errorf("%s websocket connection: cannot send message %w", "MEXC", errors.New("websocket connection is disconnected"))},
+		{name: "write failed", err: gws.ErrCloseSent},
+		{name: "no error"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.sent, futuresRequestSent(tc.err), "futuresRequestSent should report whether the failed request was sent")
+		})
+	}
+}
+
+func TestAwaitLateFuturesReply(t *testing.T) {
+	t.Parallel()
+	limit := exchange.DefaultWebsocketResponseMaxLimit
+	for _, tc := range []struct {
+		name string
+		// hold is how long the venue holds its reply to the request given up on; a negative hold is never answered
+		hold time.Duration
+		// contextEnds is how far into the wait its context ends; zero never ends it, and a negative one ends it before
+		contextEnds time.Duration
+		refused     bool
+		received    bool
+		// returned is when the wait returns, on the test's fake clock
+		returned time.Duration
+	}{
+		{name: "reply received", hold: 200 * time.Millisecond, received: true, returned: 200 * time.Millisecond},
+		{name: "refusal received", hold: 200 * time.Millisecond, refused: true, received: true, returned: 200 * time.Millisecond},
+		{name: "reply received after the context had ended", hold: 200 * time.Millisecond, contextEnds: -1, received: true, returned: 200 * time.Millisecond},
+		{name: "reply received after the context ends during the wait", hold: 200 * time.Millisecond, contextEnds: 50 * time.Millisecond, received: true, returned: 200 * time.Millisecond},
+		{name: "reply after the response limit", hold: limit + time.Second, returned: limit},
+		{name: "reply never sent", hold: -1, returned: limit},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				defer synctest.Sleep(time.Minute)
+				ex := newFuturesWebsocketTestExchange(t)
+				require.Equal(t, limit, ex.WebsocketResponseMaxLimit, "the test config must set the default response limit")
+				venue, symbol := &futuresLateReplyVenue{hold: tc.hold}, "BTC_USDT"
+				if tc.refused {
+					symbol = "BTC_USD"
+					venue.delays = map[string]time.Duration{symbol: tc.hold}
+				}
+				conn := dialFuturesTestVenue(t, ex, venue.handle)
+				require.NoError(t, conn.SendJSONMessage(t.Context(), request.Unset, &WebsocketFuturesRequest{Method: "sub.ticker", Param: &WebsocketFuturesChannelParams{Symbol: symbol}}),
+					"SendJSONMessage must not error")
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				switch {
+				case tc.contextEnds < 0:
+					cancel()
+				case tc.contextEnds > 0:
+					time.AfterFunc(tc.contextEnds, cancel)
+				}
+				start := time.Now()
+				assert.Equal(t, tc.received, awaitLateFuturesReply(ctx, conn), "awaitLateFuturesReply should report whether the late reply came")
+				assert.Equal(t, tc.returned, time.Since(start), "the wait should end at the reply or at the response limit")
+			})
+		})
+	}
+
+	t.Run("a wait already registered", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			defer synctest.Sleep(time.Minute)
+			ex := newFuturesWebsocketTestExchange(t)
+			conn := dialFuturesTestVenue(t, ex, new(futuresLateReplyVenue).handle)
+			_, err := conn.MatchReturnResponses(t.Context(), futuresWebsocketReplySignature, 1)
+			require.NoError(t, err, "MatchReturnResponses must not error")
+			start := time.Now()
+			assert.False(t, awaitLateFuturesReply(t.Context(), conn), "a wait the connection refuses should report no reply")
+			assert.Zero(t, time.Since(start), "a refused wait should return at once")
+		})
+	})
+}
+
 func TestResyncFuturesReplies(t *testing.T) {
 	t.Parallel()
 	const (
@@ -1023,6 +1124,77 @@ func TestResyncFuturesReplies(t *testing.T) {
 		assert.Equal(t, exp, conn.markers, "each marker should be numbered afresh")
 		assert.Equal(t, 1, state.repliesOwed, "the later marker, unanswered, should be owed")
 	})
+}
+
+// Replies the wait of marker 12 can read. Its symbol starts with marker 1's and differs from marker 11's only in its last
+// digit, so the refusals of those markers tell a match of the whole marker from a partial one
+const (
+	futuresMarkerRefusal           = `{"channel":"rs.error","data":"Contract [gct-resync-12] not exists","ts":1792842495741}`
+	futuresEarlierMarkerRefusal    = `{"channel":"rs.error","data":"Contract [gct-resync-1] not exists","ts":1792842495741}`
+	futuresPreviousMarkerRefusal   = `{"channel":"rs.error","data":"Contract [gct-resync-11] not exists","ts":1792842495741}`
+	futuresContractRefusal         = `{"channel":"rs.error","data":"Contract [BTC_USD] not exists","ts":1792842495741}`
+	futuresMethodRefusal           = `{"channel":"rs.error","data":"Not support method","ts":1792842495741}`
+	futuresSubscribeAcknowledged   = `{"channel":"rs.sub.ticker","data":"success","ts":1792842495741}`
+	futuresUnsubscribeAcknowledged = `{"channel":"rs.unsub.ticker","data":"success","ts":1792842495741}`
+)
+
+func TestFuturesResyncMarkerIsFinal(t *testing.T) {
+	t.Parallel()
+	marker := futuresResyncMarker(futuresResyncMarkerPrefix + "12")
+	for _, tc := range []struct {
+		name  string
+		reply string
+		final bool
+	}{
+		{name: "the marker's refusal", reply: futuresMarkerRefusal, final: true},
+		{name: "an earlier marker's refusal", reply: futuresEarlierMarkerRefusal},
+		{name: "the previous marker's refusal", reply: futuresPreviousMarkerRefusal},
+		{name: "a contract's refusal", reply: futuresContractRefusal},
+		{name: "a subscription's acknowledgement", reply: futuresSubscribeAcknowledged},
+		{name: "an unsubscription's acknowledgement", reply: futuresUnsubscribeAcknowledged},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.final, marker.IsFinal([]byte(tc.reply)), "only a reply naming the marker should end its wait")
+		})
+	}
+}
+
+func TestFuturesResyncInspectorIsFinal(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name            string
+		reply           string
+		final           bool
+		reportedRefusal string
+	}{
+		{name: "the marker's refusal", reply: futuresMarkerRefusal, final: true},
+		{name: "an earlier marker's refusal", reply: futuresEarlierMarkerRefusal},
+		{name: "the previous marker's refusal", reply: futuresPreviousMarkerRefusal},
+		{name: "a contract's refusal", reply: futuresContractRefusal, reportedRefusal: "Contract [BTC_USD] not exists"},
+		{name: "a method's refusal", reply: futuresMethodRefusal, reportedRefusal: "Not support method"},
+		{name: "a subscription's acknowledgement", reply: futuresSubscribeAcknowledged},
+		{name: "an unsubscription's acknowledgement", reply: futuresUnsubscribeAcknowledged},
+		{name: "a malformed reply", reply: `{"channel":`},
+		{name: "a null reply", reply: `null`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var reported []error
+			inspector := &futuresResyncInspector{
+				marker: futuresResyncMarker(futuresResyncMarkerPrefix + "12"),
+				report: func(err error) { reported = append(reported, err) },
+			}
+			assert.Equal(t, tc.final, inspector.IsFinal([]byte(tc.reply)), "only a reply naming the marker should end its wait")
+			if tc.reportedRefusal == "" {
+				assert.Empty(t, reported, "no refusal should be reported")
+				return
+			}
+			require.Len(t, reported, 1, "the refusal must be reported once")
+			assert.ErrorIs(t, reported[0], errFuturesWebsocketRejected, "the refusal should be reported as one")
+			assert.ErrorContains(t, reported[0], tc.reportedRefusal, "the report should carry the venue's message")
+		})
+	}
 }
 
 func TestFuturesConnectionState(t *testing.T) {

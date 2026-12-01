@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency"
+	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchange/order/limits"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
 	"github.com/thrasher-corp/gocryptotrader/types"
@@ -870,6 +871,33 @@ func TestFuturesOrderDealResponseWasTaker(t *testing.T) {
 	assert.True(t, (&FuturesOrderDealResponse{IsTaker: true}).WasTaker(), "a fill sent as isTaker should be a taker's")
 	assert.True(t, (&FuturesOrderDealResponse{Taker: true}).WasTaker(), "a fill sent as taker should be a taker's")
 	assert.False(t, (&FuturesOrderDealResponse{}).WasTaker(), "a maker fill should not be a taker's")
+}
+
+func TestFuturesOrderDealResponseDecodesOpponentUID(t *testing.T) {
+	t.Parallel()
+	var frame *WebsocketFuturesResponse
+	require.NoError(t, json.Unmarshal([]byte(futuresFillFrame), &frame), "Unmarshal must not error for the fill frame")
+	require.NotNil(t, frame, "the fill frame must decode")
+	for _, tc := range []struct {
+		name            string
+		data            string
+		opponentUID     string
+		opponentOrderID string
+	}{
+		{name: "the documented fill", data: string(frame.Data), opponentUID: "987654321"},
+		{name: "a user ID past 2^53", data: strings.Replace(string(frame.Data), `"opponentUid":987654321`, `"opponentUid":9007199254740993`, 1), opponentUID: "9007199254740993"},
+		{name: "a user ID beside the counterparty's order ID", data: `{"opponentOrderId":"739106551624717312","opponentUid":9007199254740993}`, opponentUID: "9007199254740993", opponentOrderID: "739106551624717312"},
+		{name: "no user ID", data: `{"id":987654321,"orderId":123456789}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var d *FuturesOrderDealResponse
+			require.NoError(t, json.Unmarshal([]byte(tc.data), &d), "Unmarshal must not error")
+			require.NotNil(t, d, "the fill must decode")
+			assert.Equal(t, tc.opponentUID, d.OpponentUID.String(), "the counterparty's user ID should keep every digit")
+			assert.Equal(t, tc.opponentOrderID, d.OpponentOrderID.String(), "the counterparty's order ID should decode apart from its user ID")
+		})
+	}
 }
 
 func TestGetFuturesOrderDealDetails(t *testing.T) {

@@ -265,6 +265,7 @@ type FuturesOrderDealResponse struct {
 	Category        uint8      `json:"category"`
 	OrderID         FuturesID  `json:"orderId"`
 	OpponentOrderID FuturesID  `json:"opponentOrderId"`
+	OpponentUID     FuturesID  `json:"opponentUid"`
 	ExternalOrderID string     `json:"externalOid"`
 	PositionMode    uint8      `json:"positionMode"`
 	ReduceOnly      bool       `json:"reduceOnly"`

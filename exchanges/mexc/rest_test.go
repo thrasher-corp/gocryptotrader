@@ -48,6 +48,9 @@ const (
 	// marketMakerAccount is for a market maker account, the only accounts MEXC serves batch futures orders and
 	// self-trade prevention groups to
 	marketMakerAccount = false
+	// liveSubAccount names a sub-account of a master test account, as MEXC serves a sub-account's futures leverage and
+	// position mode only to its master account
+	liveSubAccount = ""
 )
 
 var (

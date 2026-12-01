@@ -285,37 +285,38 @@ type FuturesRiskLimitResponse struct {
 
 // FuturesFeeDetailsResponse holds the account's fee rates
 type FuturesFeeDetailsResponse struct {
-	Symbol                  string                 `json:"symbol"`
-	OriginalMakerFee        float64                `json:"originalMakerFee"`
-	OriginalTakerFee        float64                `json:"originalTakerFee"`
-	JoinDiscount            bool                   `json:"joinDiscount"`
-	EnjoyDiscount           bool                   `json:"enjoyDiscount"`
-	JoinDeduct              bool                   `json:"joinDeduct"`
-	EnjoyDeduct             bool                   `json:"enjoyDeduct"`
-	RealMakerFee            float64                `json:"realMakerFee"`
-	RealTakerFee            float64                `json:"realTakerFee"`
-	DiscountRate            float64                `json:"discountRate"`
-	DeductRate              float64                `json:"deductRate"`
-	DealAmount              float64                `json:"dealAmount"`
-	WalletBalance           float64                `json:"walletBalance"`
-	InviterKYC              string                 `json:"inviterKyc"`
-	Level                   uint64                 `json:"level"`
-	FeeType                 uint8                  `json:"feeType"`
-	AgentFee                bool                   `json:"agentFee"`
-	FeeRateMode             string                 `json:"feeRateMode"`
-	TieredFeeRates          []FuturesTieredFeeRate `json:"tieredFeeRates"`
-	TieredDealAmount        float64                `json:"tieredDealAmount"`
-	TieredEffectiveDay      uint64                 `json:"tieredEffectiveDay"`
-	TieredAppointContract   bool                   `json:"tieredAppointContract"`
-	TieredExcludeContractID bool                   `json:"tieredExcludeContractId"`
-	TieredContractIDs       []uint64               `json:"tieredContractIds"`
-	TieredExcludeZeroFee    bool                   `json:"tieredExcludeZeroFee"`
-	StatisticType           string                 `json:"statisticType"`
-	FixedStartTime          types.Time             `json:"fixedStartTime"`
-	FixedEndTime            types.Time             `json:"fixedEndTime"`
-	MinLeverage             uint64                 `json:"minLeverage"`
-	MaxLeverage             uint64                 `json:"maxLeverage"`
-	IsMaxLeverage           bool                   `json:"isMaxLeverage"`
+	Symbol                  string                   `json:"symbol"`
+	OriginalMakerFee        float64                  `json:"originalMakerFee"`
+	OriginalTakerFee        float64                  `json:"originalTakerFee"`
+	JoinDiscount            bool                     `json:"joinDiscount"`
+	EnjoyDiscount           bool                     `json:"enjoyDiscount"`
+	JoinDeduct              bool                     `json:"joinDeduct"`
+	EnjoyDeduct             bool                     `json:"enjoyDeduct"`
+	RealMakerFee            float64                  `json:"realMakerFee"`
+	RealTakerFee            float64                  `json:"realTakerFee"`
+	DiscountRate            float64                  `json:"discountRate"`
+	DeductRate              float64                  `json:"deductRate"`
+	DealAmount              float64                  `json:"dealAmount"`
+	WalletBalance           float64                  `json:"walletBalance"`
+	InviterKYC              string                   `json:"inviterKyc"`
+	Level                   uint64                   `json:"level"`
+	FeeType                 uint8                    `json:"feeType"`
+	AgentFee                bool                     `json:"agentFee"`
+	FeeRateMode             string                   `json:"feeRateMode"`
+	LeverageFeeRates        []FuturesLeverageFeeRate `json:"leverageFeeRates"`
+	TieredFeeRates          []FuturesTieredFeeRate   `json:"tieredFeeRates"`
+	TieredDealAmount        float64                  `json:"tieredDealAmount"`
+	TieredEffectiveDay      uint64                   `json:"tieredEffectiveDay"`
+	TieredAppointContract   bool                     `json:"tieredAppointContract"`
+	TieredExcludeContractID bool                     `json:"tieredExcludeContractId"`
+	TieredContractIDs       []uint64                 `json:"tieredContractIds"`
+	TieredExcludeZeroFee    bool                     `json:"tieredExcludeZeroFee"`
+	StatisticType           string                   `json:"statisticType"`
+	FixedStartTime          types.Time               `json:"fixedStartTime"`
+	FixedEndTime            types.Time               `json:"fixedEndTime"`
+	MinLeverage             uint64                   `json:"minLeverage"`
+	MaxLeverage             uint64                   `json:"maxLeverage"`
+	IsMaxLeverage           bool                     `json:"isMaxLeverage"`
 }
 
 // FuturesChangeMarginRequest holds the parameters of a position margin change
@@ -347,6 +348,13 @@ type FuturesLeverageResponse struct {
 	CurrentMaintenanceMarginRate float64 `json:"currentMmr"`
 }
 
+// FuturesSubAccountLeverageResponse holds a sub-account's leverage on a position side
+type FuturesSubAccountLeverageResponse struct {
+	SubAccount string    `json:"subAccount"`
+	SubUID     FuturesID `json:"subUid"`
+	FuturesLeverageResponse
+}
+
 // FuturesChangeLeverageRequest holds the parameters of a leverage change. PositionID selects an open position;
 // without one, OpenType, Symbol and PositionType select the leverage to set for new positions
 type FuturesChangeLeverageRequest struct {
@@ -359,6 +367,13 @@ type FuturesChangeLeverageRequest struct {
 	LeverageMode     uint8 `json:"leverageMode,omitempty"`
 	MarginSelected   *bool `json:"marginSelected,omitempty"`
 	LeverageSelected *bool `json:"leverageSelected,omitempty"`
+}
+
+// FuturesSubAccountPositionModeResponse holds a sub-account's position mode, FuturesPositionModeHedge or
+// FuturesPositionModeOneWay
+type FuturesSubAccountPositionModeResponse struct {
+	SubAccount   string `json:"subAccount"`
+	PositionMode uint8  `json:"positionMode"`
 }
 
 // FuturesPositionModeRequest sets the account's position mode
