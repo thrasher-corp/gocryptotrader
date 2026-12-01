@@ -11,7 +11,8 @@ import (
 
 const recordFailuresTimeout = 10 * time.Second
 
-// FailureRecorder is a testing.TB that records the failures reported through it instead of failing its test
+// FailureRecorder is a testing.TB whose Errorf records failures instead of failing its test. Unlike testing.T's, its
+// Errorf is not safe for concurrent use.
 type FailureRecorder struct {
 	testing.TB
 	Failures []string
@@ -27,12 +28,17 @@ func (r *FailureRecorder) Errorf(format string, args ...any) {
 	}
 }
 
-// FailNow ends the calling goroutine, as testing.T's FailNow does, without failing the embedded test
+// FailNow ends the calling goroutine without failing the embedded test. Ending a test's goroutine this way can abort
+// the test binary, so require through a FailureRecorder belongs on a goroutine that runs no test, such as the one
+// RecordFailures starts.
 func (r *FailureRecorder) FailNow() {
 	runtime.Goexit()
 }
 
-// RecordFailures runs fn on its own goroutine, which a FailNow through it ends, and returns the failures fn reported
+// RecordFailures runs fn in a separate goroutine and returns any failure messages from assert or require.
+// Inside fn, use assert or require with the supplied testing.TB. Calling tb.Error
+// or tb.Fatal directly will fail the parent test.
+// Report from one goroutine at a time, as the supplied testing.TB's Errorf is not safe for concurrent use.
 func RecordFailures(tb testing.TB, fn func(testing.TB)) []string {
 	tb.Helper()
 	return recordFailures(tb, fn, recordFailuresTimeout)
