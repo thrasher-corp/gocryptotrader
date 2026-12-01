@@ -193,6 +193,32 @@ func TestGetActiveOrders(t *testing.T) {
 	assert.NotNil(t, result)
 }
 
+func TestGetActiveFuturesOrdersExecution(t *testing.T) {
+	t.Parallel()
+	server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, tradePathV3+"order/opens", r.URL.Path, "lookup should use the open futures orders endpoint")
+		_, err := w.Write([]byte(`{"code":200,"data":[{"ordId":"order-1","symbol":"BTC_USDT_PERP","side":"BUY","type":"LIMIT","state":"PARTIALLY_FILLED","px":"61000","sz":"5","execQty":"3","execAmt":"180.01","avgPx":"60000","cTime":1735720637000,"uTime":1735720638000}]}`))
+		assert.NoError(t, err, "writing the active orders response should not error")
+	}))
+	ex := new(Exchange)
+	require.NoError(t, testexch.Setup(ex), "Setup must not error")
+	require.NoError(t, ex.SetHTTPClient(server.Client()), "SetHTTPClient must not error")
+	require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestSpot.String(), server.URL), "SetRunningURL must not error")
+	ex.API.AuthenticatedSupport = true
+	ex.SetCredentials(&accounts.Credentials{Key: "key", Secret: "secret"})
+
+	got, err := ex.GetActiveOrders(t.Context(), &order.MultiOrderRequest{AssetType: asset.Futures, Side: order.AnySide, Type: order.AnyType})
+	require.NoError(t, err, "GetActiveOrders must not error")
+	require.Len(t, got, 1, "GetActiveOrders must return the fixture order")
+	assert.Equal(t, order.Detail{
+		OrderID: "order-1", Exchange: ex.Name, Pair: currency.NewPairWithDelimiter("BTC", "USDT_PERP", "_"),
+		AssetType: asset.Futures, Type: order.Limit, Side: order.Buy, Status: order.PartiallyFilled,
+		Price: 61000, Amount: 5, ExecutedAmount: 3, RemainingAmount: 2,
+		ExecutedQuoteAmount: 180.01, AverageExecutedPrice: 60000,
+		Date: time.UnixMilli(1735720637000), LastUpdated: time.UnixMilli(1735720638000),
+	}, got[0], "GetActiveOrders should retain the reported quote total and average price")
+}
+
 func TestGetOrderHistory(t *testing.T) {
 	t.Parallel()
 	_, err := e.GetOrderHistory(t.Context(), &order.MultiOrderRequest{

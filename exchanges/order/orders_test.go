@@ -1597,6 +1597,7 @@ func TestMatchFilter(t *testing.T) {
 		{"Exchange ✓", Filter{Exchange: "A"}, Detail{Exchange: "A"}, true},
 		{"Exchange 𐄂", Filter{Exchange: "A"}, Detail{Exchange: "B"}, false},
 		{"Exchange Empty", Filter{Exchange: "A"}, Detail{}, false},
+		{"Exchange name with different casing", Filter{Exchange: "Binance"}, Detail{Exchange: "binance"}, true},
 		{"InternalOrderID ✓", Filter{InternalOrderID: id}, Detail{InternalOrderID: id}, true},
 		{"InternalOrderID 𐄂", Filter{InternalOrderID: id}, Detail{InternalOrderID: uuid.NewV4()}, false},
 		{"InternalOrderID Empty", Filter{InternalOrderID: id}, Detail{}, false},

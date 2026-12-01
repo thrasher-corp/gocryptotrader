@@ -128,6 +128,10 @@ Never relay an empty batch.
   the order price, latest fill price or historical average: those prices do
   not establish the price of future fills. Such estimates belong in consuming
   applications, not exchange-reported order state.
+- An acknowledgement of a cancellation request should leave the order
+  eligible for later venue updates. Use a terminal cancellation status when
+  the venue confirms the outcome. Test venues where a cancelled order
+  disappears from the open list and no final report arrives.
 - Use the exchange's reported value before reconstructing an equivalent value.
   If the generic contract cannot represent an authoritative field without
   losing information, extend it or document exactly what is omitted and how a
@@ -149,7 +153,7 @@ Never relay an empty batch.
 
 ### TestMain usage
 
-- TestMain must avoid API calls, so that individual unit tests can run quickly. Use sync.Once or similar patterns to bootstrap common data without burdening all unit tests with the same overhaed. See `UpdatePairsOnce` for an example of this.
+- TestMain must avoid API calls, so that individual unit tests can run quickly. Use sync.Once or similar patterns to bootstrap common data without burdening all unit tests with the same overhead. See `UpdatePairsOnce` for an example of this.
 
 ### Struct Naming
 

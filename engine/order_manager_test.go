@@ -47,6 +47,20 @@ func (f gracefulShutdownCtxExchange) CancelOrder(ctx context.Context, _ *order.C
 
 var btcusdPair = currency.NewBTCUSD()
 
+var errCancelRefused = errors.New("cancel refused")
+
+// cancelHookExchange runs a callback before returning the venue's cancellation result.
+type cancelHookExchange struct {
+	exchange.IBotExchange
+	during func()
+	err    error
+}
+
+func (e cancelHookExchange) CancelOrder(context.Context, *order.Cancel) error {
+	e.during()
+	return e.err
+}
+
 // CancelOrder overrides testExchange's cancel order function
 // to do the bare minimum required with no API calls or credentials required
 func (f omfExchange) CancelOrder(_ context.Context, _ *order.Cancel) error {
@@ -104,6 +118,17 @@ func (f omfExchange) GetOrderInfo(_ context.Context, orderID string, pair curren
 			Status:      order.Cancelled,
 			LastUpdated: time.Now().Add(-time.Hour),
 			OrderID:     "Order2-active-to-inactive",
+		}, nil
+	case "unlisted-futures":
+		return &order.Detail{
+			Exchange:  testExchange,
+			OrderID:   orderID,
+			AssetType: assetType,
+			Pair:      pair,
+			Date:      time.Now().Add(-time.Hour),
+			Amount:    2,
+			Side:      order.Short,
+			Status:    order.Cancelled,
 		}, nil
 	}
 
@@ -479,7 +504,7 @@ func TestCancelOrder(t *testing.T) {
 	err = m.Cancel(t.Context(), cancel)
 	assert.NoError(t, err)
 	assert.False(t, o.LastUpdated.Before(beforeCancel), "successful local cancellation should stamp its update time")
-	assert.Equal(t, order.PendingCancel, o.Status, "the cancel acknowledgement should leave the order pending")
+	assert.Equal(t, order.Cancelling, o.Status, "the cancel acknowledgement should leave the order cancelling")
 	closeTime := beforeCancel.Add(-30 * time.Millisecond)
 	require.NoError(t, m.orderStore.updateExisting(&order.Detail{Exchange: testExchange, OrderID: "1337", Status: order.Cancelled, CloseTime: closeTime, LastUpdated: closeTime}), "older exchange confirmation must enrich the locally cancelled order")
 	assert.Equal(t, closeTime, o.CloseTime, "exchange confirmation should preserve its close time despite the newer local stamp")
@@ -488,25 +513,80 @@ func TestCancelOrder(t *testing.T) {
 		t.Error("Failed to cancel")
 	}
 
-	t.Run("cancel acknowledgement leaves the order eligible for polling", func(t *testing.T) {
-		for _, status := range []order.Status{order.Open, order.PartiallyFilled, order.PendingCancel, order.Cancelled, order.PartiallyCancelled} {
-			t.Run(status.String(), func(t *testing.T) {
-				manager := OrdersSetup(t)
-				entry := &order.Detail{Exchange: testExchange, OrderID: "1338", AssetType: asset.Spot, Pair: btcusdPair, Amount: 2, Status: order.Open}
-				require.NoError(t, manager.orderStore.add(entry), "the order must be stored")
-				require.NoError(t, manager.Cancel(t.Context(), &order.Cancel{Exchange: testExchange, OrderID: entry.OrderID, AssetType: asset.Spot, Pair: btcusdPair}), "Cancel must accept the venue acknowledgement")
-				assert.Equal(t, order.PendingCancel, entry.Status, "the acknowledged cancellation should be pending")
-				assert.True(t, entry.IsActive(), "the order should remain eligible for polling")
-				report := order.Detail{Exchange: testExchange, OrderID: entry.OrderID, Status: status, Amount: 2}
-				if status == order.PartiallyFilled || status == order.PartiallyCancelled {
-					report.ExecutedAmount, report.RemainingAmount = 0.5, 1.5
-				}
-				_, err := manager.UpsertOrder(&report)
-				require.NoError(t, err, "the venue report must merge")
-				assert.Equal(t, status, entry.Status, "the stored order should follow the venue status")
-				assert.Equal(t, !status.IsInactive(), entry.IsActive(), "polling eligibility should follow the venue status")
-			})
+	date := time.Now().Add(-time.Hour)
+	t.Run("the venue's report sets an acknowledged cancel's status", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			stored order.Detail
+		}{
+			{name: "unfilled spot market buy", stored: order.Detail{AssetType: asset.Spot, Type: order.Market, Side: order.Buy, Amount: 2, RemainingAmount: 2, Price: 61000, Status: order.Open}},
+			{name: "partly filled hidden spot market sell with a fee", stored: order.Detail{
+				AssetType: asset.Spot, Type: order.Market, Side: order.Sell, HiddenOrder: true, Amount: 0.3, ExecutedAmount: 0.1, RemainingAmount: 0.2,
+				ExecutedQuoteAmount: 6100.37, AverageExecutedPrice: 61003.6, Price: 61000, Fee: 0.03, FeeAsset: currency.NewCode("GT"), Status: order.PartiallyFilled,
+				Trades: []order.TradeHistory{{TID: "fill-1", Price: 61003.6, Amount: 0.1, Fee: 0.01, Side: order.Sell, Timestamp: date}},
+			}},
+			{name: "perpetual limit short", stored: order.Detail{AssetType: asset.PerpetualContract, Type: order.Limit, Side: order.Short, Amount: 2, RemainingAmount: 2, Price: 61000, Status: order.Open}},
+			{name: "spot stop limit buy the venue already reported pending cancel", stored: order.Detail{AssetType: asset.Spot, Type: order.StopLimit, Side: order.Buy, Amount: 2, RemainingAmount: 2, Price: 61000, TriggerPrice: 60500, Status: order.PendingCancel}},
+			{name: "pending spot market buy sized in the quote currency with its budget spent", stored: order.Detail{AssetType: asset.Spot, Type: order.Market, Side: order.Buy, QuoteAmount: 100, ExecutedQuoteAmount: 100, Status: order.Pending}},
+		} {
+			for _, status := range []order.Status{order.Open, order.PartiallyFilled, order.PendingCancel, order.Cancelled, order.PartiallyCancelled, order.Filled} {
+				t.Run(tc.name+"/"+status.String(), func(t *testing.T) {
+					manager := OrdersSetup(t)
+					entry := tc.stored
+					entry.Exchange, entry.OrderID, entry.Pair, entry.Date, entry.LastUpdated = testExchange, "1338", btcusdPair, date, date
+					require.NoError(t, manager.orderStore.add(&entry), "the order must be stored")
+					want := entry.Copy()
+					require.NoError(t, manager.Cancel(t.Context(), &order.Cancel{Exchange: testExchange, OrderID: entry.OrderID, AssetType: entry.AssetType, Pair: btcusdPair, Side: order.Buy}), "Cancel must accept the venue acknowledgement")
+					assert.True(t, entry.LastUpdated.After(date), "an acknowledged cancel should stamp the order's update time")
+					want.Status, want.LastUpdated = order.Cancelling, entry.LastUpdated
+					assert.Equal(t, want, entry, "an acknowledged cancel should change only the status and update time")
+					assert.False(t, entry.IsActive(), "an acknowledged cancel should leave the sweep")
+					report := order.Detail{Exchange: testExchange, OrderID: entry.OrderID, AssetType: entry.AssetType, Pair: btcusdPair, Type: entry.Type, Side: entry.Side, Date: date, Status: status, Amount: 2}
+					switch status {
+					case order.PartiallyFilled, order.PartiallyCancelled:
+						report.ExecutedAmount, report.RemainingAmount = 1, 1
+					case order.Filled:
+						report.ExecutedAmount = 2
+					}
+					_, err := manager.UpsertOrder(&report)
+					require.NoError(t, err, "the venue report must merge")
+					assert.Equal(t, status, entry.Status, "the stored order should follow the venue status")
+					assert.Equal(t, !status.IsInactive(), entry.IsActive(), "polling eligibility should follow the venue status")
+				})
+			}
 		}
+	})
+
+	// venueCall stores an open order on an exchange whose cancel call runs during, then answers with err
+	venueCall := func(t *testing.T, during func(*OrderManager, *order.Detail), err error) (*OrderManager, *order.Detail) {
+		t.Helper()
+		manager := OrdersSetup(t)
+		exch, getErr := manager.orderStore.exchangeManager.GetExchangeByName(testExchange)
+		require.NoError(t, getErr, "GetExchangeByName must find the test exchange")
+		entry := &order.Detail{Exchange: testExchange, OrderID: "1339", AssetType: asset.Spot, Pair: btcusdPair, Type: order.Limit, Side: order.Buy, Amount: 2, RemainingAmount: 2, Price: 61000, Status: order.Open, Date: date, LastUpdated: date}
+		hooked := NewExchangeManager()
+		require.NoError(t, hooked.Add(cancelHookExchange{IBotExchange: exch, during: func() { during(manager, entry) }, err: err}), "the hooked exchange must be added")
+		manager.orderStore.exchangeManager = hooked
+		require.NoError(t, manager.orderStore.add(entry), "the order must be stored")
+		return manager, entry
+	}
+
+	t.Run("a refused cancel leaves the order as it was", func(t *testing.T) {
+		manager, entry := venueCall(t, func(_ *OrderManager, entry *order.Detail) {
+			assert.Equal(t, order.Open, entry.Status, "the order should keep its status while the venue answers")
+		}, errCancelRefused)
+		want := entry.Copy()
+		require.ErrorIs(t, manager.Cancel(t.Context(), &order.Cancel{Exchange: testExchange, OrderID: entry.OrderID, AssetType: asset.Spot, Pair: btcusdPair}), errCancelRefused, "Cancel must return the venue's refusal")
+		assert.Equal(t, want, *entry, "a refused cancel should leave the stored order as it was")
+	})
+
+	t.Run("an acknowledged cancel keeps a change made while the venue answered", func(t *testing.T) {
+		manager, entry := venueCall(t, func(manager *OrderManager, entry *order.Detail) {
+			assert.NoError(t, manager.orderStore.updateExisting(&order.Detail{Exchange: testExchange, OrderID: entry.OrderID, Price: 61020}), "the amendment should merge")
+		}, nil)
+		require.NoError(t, manager.Cancel(t.Context(), &order.Cancel{Exchange: testExchange, OrderID: entry.OrderID, AssetType: asset.Spot, Pair: btcusdPair}), "Cancel must accept the venue acknowledgement")
+		assert.Equal(t, 61020.0, entry.Price, "the amendment made during the venue call should be kept")
+		assert.Equal(t, order.Cancelling, entry.Status, "the acknowledged cancel should leave the order cancelling")
 	})
 }
 
@@ -553,7 +633,7 @@ func TestCancelAllOrders(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if checkDeets.Status == order.Cancelled || checkDeets.Status == order.PendingCancel {
+	if checkDeets.Status != order.New {
 		t.Error("Order should not be cancelled")
 	}
 
@@ -568,8 +648,8 @@ func TestCancelAllOrders(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if checkDeets.Status != order.PendingCancel {
-		t.Error("Order should be pending cancellation", checkDeets.Status)
+	if checkDeets.Status != order.Cancelling {
+		t.Error("Order should be cancelling", checkDeets.Status)
 	}
 }
 
@@ -670,7 +750,7 @@ func TestOrderManagerStopCancelsOrdersOnShutdown(t *testing.T) {
 
 	checkDeets, err := m.orderStore.getByExchangeAndID(testExchange, orderID)
 	require.NoError(t, err)
-	assert.Equal(t, order.PendingCancel, checkDeets.Status)
+	assert.Equal(t, order.Cancelling, checkDeets.Status, "Stop should leave the acknowledged cancel cancelling")
 }
 
 func TestSubmit(t *testing.T) {
@@ -1022,13 +1102,18 @@ func TestProcessOrders(t *testing.T) {
 		Side:        order.Short,
 		Status:      order.Open,
 		LastUpdated: time.Now().Add(-time.Hour),
-		OrderID:     "4",
+		OrderID:     "unlisted-futures",
 		Date:        time.Now(),
 	}); err != nil {
 		t.Error(err)
 	}
 
 	m.processOrders(t.Context())
+
+	future, err := m.orderStore.getByExchangeAndID(testExchange, "unlisted-futures")
+	require.NoError(t, err, "the futures order must remain in the store")
+	assert.Equal(t, strings.ToLower(testExchange), future.Exchange, "the futures tracker should normalise the exchange name")
+	assert.Equal(t, order.Cancelled, future.Status, "the sweep should look up the unlisted futures order")
 
 	// Order1 is not returned by exch.GetActiveOrders()
 	// It will be fetched by exch.GetOrderInfo(), which will say it is active

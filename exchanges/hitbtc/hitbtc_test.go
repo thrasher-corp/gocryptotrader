@@ -1157,6 +1157,33 @@ func TestGetOrderInfo(t *testing.T) {
 	}
 }
 
+func TestGetOrderInfoFilledHistory(t *testing.T) {
+	t.Parallel()
+	pair := currency.NewBTCUSD()
+	ex := new(Exchange)
+	require.NoError(t, testexch.Setup(ex), "Setup must not error")
+	formatted, err := ex.FormatExchangeCurrency(pair, asset.Spot)
+	require.NoError(t, err, "FormatExchangeCurrency must not error")
+	server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/"+apiV2OrderHistory, r.URL.Path, "lookup should use order history for exchange IDs")
+		assert.Equal(t, formatted.String(), r.URL.Query().Get("symbol"), "lookup should filter by trading pair")
+		_, err := w.Write([]byte(`[{"id":9007199254740994,"symbol":"` + formatted.String() + `","status":"new"},{"id":9007199254740993,"clientOrderId":"client-123","symbol":"` + formatted.String() + `","side":"sell","status":"filled","price":"61","avgPrice":"60.25","quantity":"2","cumQuantity":"2","createdAt":"2023-11-14T22:13:20Z","updatedAt":"2023-11-14T22:14:20Z"}]`))
+		assert.NoError(t, err, "writing the order history response should not error")
+	}))
+	require.NoError(t, ex.SetHTTPClient(server.Client()), "SetHTTPClient must not error")
+	require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestSpot.String(), server.URL), "SetRunningURL must not error")
+	ex.API.AuthenticatedSupport = true
+	ex.SetCredentials(&accounts.Credentials{Key: "key", Secret: "secret"})
+
+	got, err := ex.GetOrderInfo(t.Context(), "9007199254740993", pair, asset.Spot)
+	require.NoError(t, err, "GetOrderInfo must not error")
+	assert.Equal(t, &order.Detail{
+		OrderID: "9007199254740993", ClientOrderID: "client-123", Pair: formatted, Exchange: ex.Name, AssetType: asset.Spot,
+		Status: order.Filled, Side: order.Sell, Price: 61, Amount: 2, ExecutedAmount: 2, AverageExecutedPrice: 60.25,
+		Date: time.Unix(1700000000, 0).UTC(), LastUpdated: time.Unix(1700000060, 0).UTC(),
+	}, got, "GetOrderInfo should return the matching filled order")
+}
+
 func TestFetchTradablePairs(t *testing.T) {
 	t.Parallel()
 

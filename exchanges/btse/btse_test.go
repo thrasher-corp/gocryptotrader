@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -628,6 +629,30 @@ func TestGetFee(t *testing.T) {
 
 func TestSubmitOrder(t *testing.T) {
 	t.Parallel()
+	t.Run("filled market order", func(t *testing.T) {
+		t.Parallel()
+		server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			assert.Equal(t, http.MethodPost, r.Method, "placement should use POST")
+			assert.True(t, strings.HasSuffix(r.URL.Path, "/"+btseOrder), "placement should use the order endpoint")
+			_, err := w.Write([]byte(`[{"orderID":"server-order","status":4,"originalSize":2,"size":0,"fillSize":2,"averageFillPrice":59.75,"remainingSize":0}]`))
+			assert.NoError(t, err, "writing the placement response should not error")
+		}))
+		ex := new(Exchange)
+		require.NoError(t, testexch.Setup(ex), "Setup must not error")
+		ex.SkipAuthCheck = true
+		ex.SetCredentials(&accounts.Credentials{Key: "key", Secret: "c2VjcmV0", ClientID: "account"})
+		require.NoError(t, ex.SetHTTPClient(server.Client()), "SetHTTPClient must not error")
+		require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestSpot.String(), server.URL), "SetRunningURL must not error")
+
+		got, err := ex.SubmitOrder(t.Context(), &order.Submit{Exchange: ex.Name, Pair: currency.NewBTCUSD(), AssetType: asset.Spot, Side: order.Buy, Type: order.Market, Amount: 1.9})
+		require.NoError(t, err, "SubmitOrder must not error")
+		assert.Equal(t, "server-order", got.OrderID, "SubmitOrder should keep the reported order ID")
+		assert.Equal(t, order.Filled, got.Status, "SubmitOrder should retain the reported fill status")
+		assert.Equal(t, 2.0, got.Amount, "SubmitOrder should retain the original size")
+		assert.Equal(t, 2.0, got.ExecutedAmount, "SubmitOrder should retain the filled size")
+		assert.Equal(t, 59.75, got.AverageExecutedPrice, "SubmitOrder should retain the average fill price")
+		assert.Zero(t, got.RemainingAmount, "SubmitOrder should retain the reported zero remainder")
+	})
 	t.Run("client order identifier on the wire", func(t *testing.T) {
 		t.Parallel()
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

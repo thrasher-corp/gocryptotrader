@@ -241,7 +241,8 @@ func (m *OrderManager) cancel(ctx context.Context, cancel *order.Cancel, require
 			cancel.Exchange, cancel.OrderID, err)
 		return err
 	}
-	od.Status = order.PendingCancel
+	// The venue acknowledged the request. Its next order update determines the final status.
+	od.Status = order.Cancelling
 	od.LastUpdated = time.Now()
 	err = m.orderStore.updateExisting(od)
 	if err != nil {
@@ -692,7 +693,7 @@ func (m *OrderManager) processOrders(ctx context.Context) {
 				continue
 			}
 
-			filter := &order.Filter{Exchange: exchanges[x].GetName()}
+			filter := &order.Filter{Exchange: exchanges[x].GetName(), AssetType: enabledAssets[y]}
 			orders := m.orderStore.getActiveOrders(filter)
 			order.FilterOrdersByPairs(&orders, pairs)
 			var result []order.Detail
@@ -1184,7 +1185,7 @@ func (s *store) getActiveOrders(f *order.Filter) []order.Detail {
 		// optimisation if Exchange is filtered
 		if e, ok := s.Orders[strings.ToLower(f.Exchange)]; ok {
 			for i := range e {
-				if e[i].Status != order.UnknownStatus && (!e[i].IsActive() || !e[i].MatchFilter(f)) {
+				if !e[i].MatchFilter(f) || (e[i].Status != order.UnknownStatus && !e[i].IsActive()) {
 					continue
 				}
 				orders = append(orders, e[i].Copy())
@@ -1193,7 +1194,7 @@ func (s *store) getActiveOrders(f *order.Filter) []order.Detail {
 	default:
 		for _, e := range s.Orders {
 			for i := range e {
-				if e[i].Status != order.UnknownStatus && (!e[i].IsActive() || !e[i].MatchFilter(f)) {
+				if !e[i].MatchFilter(f) || (e[i].Status != order.UnknownStatus && !e[i].IsActive()) {
 					continue
 				}
 				orders = append(orders, e[i].Copy())

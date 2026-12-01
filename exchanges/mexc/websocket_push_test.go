@@ -363,6 +363,28 @@ func TestWsHandlePrivateOrders(t *testing.T) {
 	assert.Equal(t, int64(1736409765000), detail.Date.UnixMilli(), "Date should come from createTime")
 	assert.Equal(t, int64(1736409765052), detail.LastUpdated.UnixMilli(), "LastUpdated should come from the push send time")
 	assert.Equal(t, asset.Spot, detail.AssetType, "AssetType should be correct")
+
+	t.Run("cumulative amount that is not the rounded average times the quantity", func(t *testing.T) {
+		for _, tc := range []struct {
+			side      string
+			tradeType int32
+		}{{"buy", 1}, {"sell", 2}} {
+			t.Run(tc.side, func(t *testing.T) {
+				drainData(t)
+				raw := wsPushFrame(t, "spot@"+channelPrivateOrdersAPI, 1736409765052,
+					&mexc_proto_types.PrivateOrdersV3Api{
+						Id: "o-5", ClientId: "c-5", Price: "102", AvgPrice: "101.0928",
+						Quantity: "10", RemainQuantity: "6", CumulativeQuantity: "4",
+						Amount: "1020", RemainAmount: "615.6287", CumulativeAmount: "404.3713",
+						OrderType: 1, TradeType: tc.tradeType, Status: 3, CreateTime: 1736409765000,
+					})
+				require.NoError(t, e.WsHandleData(t.Context(), nil, raw), "WsHandleData must not error")
+				detail := requireOneOf[*order.Detail](t)
+				assert.Equal(t, 404.3713, detail.ExecutedQuoteAmount, "ExecutedQuoteAmount should be the reported cumulative amount, not the average times the quantity")
+				assert.Equal(t, 101.0928, detail.AverageExecutedPrice, "AverageExecutedPrice should be the reported average")
+			})
+		}
+	})
 }
 
 // TestWsPrivateOrderTriggerPrice asserts a stop order's trigger price survives the websocket push.

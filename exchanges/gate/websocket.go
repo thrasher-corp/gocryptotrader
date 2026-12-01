@@ -504,37 +504,35 @@ func (e *Exchange) processSpotOrders(ctx context.Context, data []byte) error {
 		}
 		amount, quoteAmount, executed, remaining := spotOrderQuantities(a, side, orderType, o.Amount, o.Left, o.FilledAmount)
 		details[x] = order.Detail{
-			Amount:          amount,
-			QuoteAmount:     quoteAmount,
-			Exchange:        e.Name,
-			OrderID:         o.ID,
-			ClientOrderID:   getClientOrderIDFromText(o.Text),
-			Side:            side,
-			Type:            orderType,
-			TimeInForce:     tif,
-			Pair:            o.CurrencyPair,
-			AssetType:       a,
-			Price:           o.Price.Float64(),
-			ExecutedAmount:  executed,
-			RemainingAmount: remaining,
-			Date:            o.CreateTime.Time(),
-			LastUpdated:     o.UpdateTime.Time(),
+			Amount:               amount,
+			QuoteAmount:          quoteAmount,
+			Exchange:             e.Name,
+			OrderID:              o.ID,
+			ClientOrderID:        getClientOrderIDFromText(o.Text),
+			Side:                 side,
+			Type:                 orderType,
+			TimeInForce:          tif,
+			Pair:                 o.CurrencyPair,
+			AssetType:            a,
+			Price:                o.Price.Float64(),
+			ExecutedAmount:       executed,
+			RemainingAmount:      remaining,
+			ExecutedQuoteAmount:  o.FilledTotal.Float64(),
+			AverageExecutedPrice: o.AverageFillPrice.Float64(),
+			Fee:                  o.Fee.Float64(),
+			Date:                 o.CreateTime.Time(),
+			LastUpdated:          o.UpdateTime.Time(),
 		}
-		// Relay final status and totals on finish events so earlier pushes cannot replace them.
-		if o.Event != finishEvent {
-			continue
-		}
-		if o.FinishAs != "" {
-			if details[x].Status, err = orderStatusFromFinishAs(o.FinishAs); err != nil {
-				return err
-			}
-		}
-		details[x].ExecutedQuoteAmount = o.FilledTotal.Float64()
-		details[x].Fee = o.Fee.Float64()
 		if details[x].Fee > 0 { // The store keeps a stored fee when given none, so a lone currency would relabel it
 			details[x].FeeAsset = o.FeeCurrency
 		}
-		details[x].AverageExecutedPrice = o.AverageFillPrice.Float64()
+		// Put and update events report an order still open, so only a finish event carries a final status.
+		if o.Event != finishEvent || o.FinishAs == "" {
+			continue
+		}
+		if details[x].Status, err = orderStatusFromFinishAs(o.FinishAs); err != nil {
+			return err
+		}
 	}
 	return e.Websocket.DataHandler.Send(ctx, details)
 }

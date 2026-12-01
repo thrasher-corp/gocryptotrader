@@ -341,12 +341,6 @@ func TestGetOrderInfo(t *testing.T) {
 	}
 }
 
-func TestNonNegativeExecutedQuoteAmount(t *testing.T) {
-	t.Parallel()
-	assert.Zero(t, nonNegativeExecutedQuoteAmount(-1), "unavailable historical quote amount should be zero")
-	assert.Equal(t, 10.0, nonNegativeExecutedQuoteAmount(10), "available historical quote amount should be retained")
-}
-
 func TestGetOrderInfoExecutionQuoteMappings(t *testing.T) {
 	t.Parallel()
 	for _, cumulativeQuote := range []float64{120, 119.25, -1} {

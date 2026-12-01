@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -25,6 +26,7 @@ func TestWebsocketOrderFilledCumulativeExecution(t *testing.T) {
 		{"partial", "5.5", "1", "2.5", "1.5", 4.5, 1, 1.5, order.PartiallyFilled},
 		{"final", "5.5", "0", "1.5", "1.5", 5.5, 0, 1.5, order.Filled},
 		{"decimal", "0.03", "0.01", "0.02", "0.01", 0.02, 0.01, 0.01, order.PartiallyFilled},
+		{"decimal parts that do not add up in binary", "0.3", "0.1", "0.2", "0.1", 0.2, 0.1, 0.1, order.PartiallyFilled},
 		{"large exact", "200000000.00000003", "200000000.00000001", "200000000.00000002", "0.00000001", 0.00000002, 200000000.00000001, 0.00000001, order.PartiallyFilled},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -52,6 +54,9 @@ func TestWebsocketOrderFilledCumulativeExecution(t *testing.T) {
 			got, ok := (<-ex.Websocket.DataHandler.C).Data.(*order.Detail)
 			require.True(t, ok, "order_filled push must emit an order detail")
 			assert.Equal(t, tc.status, got.Status, "status should follow the nested order's open quantity")
+			quantity, err := strconv.ParseFloat(tc.quantity, 64)
+			require.NoError(t, err, "the test quantity must parse")
+			assert.Equal(t, quantity, got.Amount, "amount should be the nested order's quantity")
 			assert.Equal(t, tc.executed, got.ExecutedAmount, "execution should be the order's cumulative fill, not the latest fill")
 			assert.Equal(t, tc.remaining, got.RemainingAmount, "remaining quantity should come from the order")
 			require.Len(t, got.Trades, 1, "the latest fill must be its own trade")

@@ -746,6 +746,42 @@ func TestGetOrderInfo(t *testing.T) {
 	require.NoError(t, err, "GetOrderInfo must not error")
 }
 
+func TestGetOrderInfoFinalStatus(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		status   string
+		want     order.Status
+		quantity int
+	}{{"Completed", order.Filled, 2}, {"Cancel", order.PartiallyCancelled, 3}, {"Pending", order.PartiallyFilled, 3}} {
+		t.Run(tc.status, func(t *testing.T) {
+			t.Parallel()
+			server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, privateOrderDetail, r.URL.Path, "lookup should use the detail endpoint")
+				assert.NoError(t, r.ParseForm(), "lookup parameters should decode")
+				assert.Equal(t, "order-123", r.Form.Get("order_id"), "lookup should send the order ID")
+				assert.Equal(t, "BTC", r.Form.Get("order_currency"), "lookup should send the base currency")
+				assert.Equal(t, "KRW", r.Form.Get("payment_currency"), "lookup should send the quote currency")
+				_, err := fmt.Fprintf(w, `{"status":"0000","data":{"order_date":"1576661434072000","type":"bid","order_status":%q,"order_price":"60","order_qty":"%d","contract":[{"units":"1.25","total":"73.71"},{"units":"0.75","total":"44.29"}]}}`, tc.status, tc.quantity)
+				assert.NoError(t, err, "writing the order response should not error")
+			}))
+			ex := new(Exchange)
+			require.NoError(t, testexch.Setup(ex), "Setup must not error")
+			ex.API.AuthenticatedSupport = true
+			ex.SetCredentials(&accounts.Credentials{Key: "key", Secret: "secret"})
+			require.NoError(t, ex.SetHTTPClient(server.Client()), "SetHTTPClient must not error")
+			require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestSpot.String(), server.URL), "SetRunningURL must not error")
+
+			got, err := ex.GetOrderInfo(t.Context(), "order-123", testPair, asset.Spot)
+			require.NoError(t, err, "GetOrderInfo must not error")
+			assert.Equal(t, &order.Detail{
+				OrderID: "order-123", Exchange: ex.Name, AssetType: asset.Spot, Pair: testPair,
+				Status: tc.want, Side: order.Buy, Price: 60, Amount: float64(tc.quantity), Date: time.UnixMilli(1576661434072),
+				ExecutedAmount: 2, RemainingAmount: float64(tc.quantity - 2), ExecutedQuoteAmount: 118,
+			}, got, "GetOrderInfo should map the order status and cumulative fills")
+		})
+	}
+}
+
 func TestGetWithdrawalHistory(t *testing.T) {
 	t.Parallel()
 	sharedtestvalues.SkipTestIfCredentialsUnset(t, e)

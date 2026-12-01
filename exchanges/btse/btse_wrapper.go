@@ -456,11 +456,36 @@ func (e *Exchange) SubmitOrder(ctx context.Context, s *order.Submit) (*order.Sub
 		return nil, err
 	}
 
-	var orderID string
-	if len(r) > 0 {
-		orderID = r[0].OrderID
+	if len(r) == 0 {
+		return nil, order.ErrOrderIDNotSet
 	}
-	return s.DeriveSubmitResponse(orderID)
+	placed := r[0]
+	resp, err := s.DeriveSubmitResponse(placed.OrderID)
+	if err != nil {
+		return nil, err
+	}
+	switch placed.Status {
+	case 4: // ORDER_FULLY_TRANSACTED
+		resp.Status = order.Filled
+	case 5: // ORDER_PARTIALLY_TRANSACTED
+		resp.Status = order.PartiallyFilled
+	case 6: // ORDER_CANCELLED
+		resp.Status = order.Cancelled
+		if placed.FillSize > 0 {
+			resp.Status = order.PartiallyCancelled
+		}
+	case 15: // ORDER_REJECTED
+		resp.Status = order.Rejected
+	}
+	if placed.OriginalSize > 0 {
+		resp.Amount = placed.OriginalSize
+	}
+	resp.ExecutedAmount = placed.FillSize
+	resp.AverageExecutedPrice = placed.AverageFillPrice
+	if placed.RemainingSize != nil {
+		resp.RemainingAmount = *placed.RemainingSize
+	}
+	return resp, nil
 }
 
 // ModifyOrder modifies an existing order

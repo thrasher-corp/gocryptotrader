@@ -658,7 +658,7 @@ func TestProcessSpotOrders(t *testing.T) {
 			{
 				name:  "partly filled limit buy",
 				order: `{"id":"12","text":"apiv4","event":"update","finish_as":"open","currency_pair":"BTC_USDT","type":"limit","account":"margin","side":"buy","amount":"0.5","price":"60000","left":"0.125","filled_total":"22500","filled_amount":"0.375","avg_deal_price":"60000","fee":"0.000375","fee_currency":"BTC",` + times + `}`,
-				exp:   order.Detail{OrderID: "12", RemainingAmount: 0.125, Side: order.Buy, Type: order.Limit, AssetType: asset.Margin, Price: 60000, Amount: 0.5, ExecutedAmount: 0.375},
+				exp:   order.Detail{OrderID: "12", RemainingAmount: 0.125, Side: order.Buy, Type: order.Limit, AssetType: asset.Margin, Price: 60000, Amount: 0.5, ExecutedAmount: 0.375, AverageExecutedPrice: 60000, ExecutedQuoteAmount: 22500, Fee: 0.000375, FeeAsset: currency.BTC},
 			},
 			{
 				name:  "filled market buy",
@@ -756,6 +756,7 @@ func TestProcessSpotOrders(t *testing.T) {
 				Price:           10001,
 				ExecutedAmount:  0.75,
 				RemainingAmount: 0.25,
+				Fee:             0.5,
 				Date:            time.UnixMilli(1605175506123),
 				LastUpdated:     time.UnixMilli(1605175507123),
 			}}
@@ -826,6 +827,64 @@ func TestProcessSpotOrdersMerge(t *testing.T) {
 		require.NoError(t, stored.UpdateOrderFromDetail(finished), "UpdateOrderFromDetail must not error")
 		assert.Equal(t, 0.001, stored.Fee, "a finish without a fee should keep the stored fee")
 		assert.Equal(t, currency.BTC, stored.FeeAsset, "a finish without a fee should keep the stored fee's currency")
+	})
+
+	t.Run("each push relays the totals and fee Gate reports", func(t *testing.T) {
+		t.Parallel()
+		gt := currency.NewCode("GT")
+		type push struct {
+			event, finishAs, left, filledAmount, filledTotal, average, fee, extra string
+			executed, remaining, total, wantAverage, wantFee                      float64
+			feeAsset                                                              currency.Code
+			status                                                                order.Status
+		}
+		first := push{event: "update", finishAs: "open", left: "0.375", filledAmount: "0.125", filledTotal: "7500.61", average: "60004.9", fee: "0.03", executed: 0.125, remaining: 0.375, total: 7500.61, wantAverage: 60004.9, wantFee: 0.03, feeAsset: gt}
+		second := push{event: "update", finishAs: "open", left: "0.125", filledAmount: "0.375", filledTotal: "22501.37", average: "60003.7", fee: "0.09", executed: 0.375, remaining: 0.125, total: 22501.37, wantAverage: 60003.7, wantFee: 0.09, feeAsset: gt}
+		filled := push{event: "finish", finishAs: "filled", left: "0", filledAmount: "0.5", filledTotal: "30002.29", average: "60004.6", fee: "0.12", executed: 0.5, total: 30002.29, wantAverage: 60004.6, wantFee: 0.12, feeAsset: gt, status: order.Filled}
+		cancelled := push{event: "finish", finishAs: "cancelled", left: "0.1", filledAmount: "0.4", filledTotal: "24001.13", average: "60002.9", fee: "0.096", executed: 0.4, remaining: 0.1, total: 24001.13, wantAverage: 60002.9, wantFee: 0.096, feeAsset: gt, status: order.Cancelled}
+		selfTrade := second
+		selfTrade.event, selfTrade.finishAs, selfTrade.status = "finish", "stp", order.STP
+		rebated := first
+		rebated.extra = `"rebated_fee":"0.015","rebated_fee_currency":"USDT",`
+		for _, tc := range []struct {
+			name, fields, putLeft, putExtra string
+			pushes                          []push
+		}{
+			{name: "spot limit buy with a rebate", fields: `"type":"limit","account":"spot","side":"buy","amount":"0.5","price":"60010","fee_currency":"GT"`, putLeft: "0.5", pushes: []push{rebated, second, filled}},
+			{name: "margin limit sell cancelled after a third fill", fields: `"type":"limit","account":"margin","side":"sell","amount":"0.5","price":"59990","fee_currency":"GT"`, putLeft: "0.5", pushes: []push{first, second, cancelled}},
+			{name: "cross margin market sell ended by self-trade prevention", fields: `"type":"market","account":"cross_margin","side":"sell","amount":"0.5","price":"0","fee_currency":"GT"`, putLeft: "0.5", pushes: []push{first, second, selfTrade}},
+			{name: "post-only spot limit buy that would have taken", fields: `"type":"limit","account":"spot","side":"buy","time_in_force":"poc","amount":"0.5","price":"60010","fee_currency":"BTC"`, putLeft: "0.5", pushes: []push{
+				{event: "finish", finishAs: "poc", left: "0.5", filledAmount: "0", filledTotal: "0", average: "0", fee: "0", remaining: 0.5, status: order.Cancelled},
+			}},
+			{name: "unified limit borrow buy", fields: `"type":"limit_borrow","account":"unified","money":"USDT","side":"buy","amount":"0.5","price":"60010","fee_currency":"GT"`, putLeft: "0.5", pushes: []push{first, second, filled}},
+			{name: "spot market buy sized in the quote currency with a fee-free first fill", fields: `"type":"market","account":"spot","side":"buy","amount":"30010","price":"0","fee_currency":"BTC"`, putLeft: "30010", putExtra: `"gt_discount":true,`, pushes: []push{
+				{event: "update", finishAs: "open", left: "22509.39", filledAmount: "0.125", filledTotal: "7500.61", average: "60004.9", fee: "0", executed: 0.125, total: 7500.61, wantAverage: 60004.9},
+				{event: "update", finishAs: "open", left: "7508.63", filledAmount: "0.375", filledTotal: "22501.37", average: "60003.7", fee: "0.00001", executed: 0.375, total: 22501.37, wantAverage: 60003.7, wantFee: 0.00001, feeAsset: currency.BTC},
+			}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				ex := newExchange(t)
+				ctx := t.Context()
+				prefix := `{"id":"25","currency_pair":"BTC_USDT",` + tc.fields + ","
+				stored := relay(ctx, t, ex, prefix+tc.putExtra+`"event":"put","left":"`+tc.putLeft+`",`+times+`}`)
+				for _, p := range tc.pushes {
+					t.Run(p.event+" "+p.finishAs+" "+p.left, func(t *testing.T) {
+						fields := fmt.Sprintf(`"event":%q,"finish_as":%q,"left":%q,"filled_amount":%q,"filled_total":%q,"avg_deal_price":%q,"fee":%q,`,
+							p.event, p.finishAs, p.left, p.filledAmount, p.filledTotal, p.average, p.fee)
+						update := relay(ctx, t, ex, prefix+fields+p.extra+times+`}`)
+						require.NoError(t, stored.UpdateOrderFromDetail(update), "UpdateOrderFromDetail must not error")
+						assert.Equal(t, p.executed, stored.ExecutedAmount, "the order should take the push's executed amount")
+						assert.Equal(t, p.remaining, stored.RemainingAmount, "the order should take the push's remaining amount")
+						assert.Equal(t, p.total, stored.ExecutedQuoteAmount, "the order should take the push's filled total")
+						assert.Equal(t, p.wantAverage, stored.AverageExecutedPrice, "the order should take the push's average price")
+						assert.Equal(t, p.wantFee, stored.Fee, "the order should take the push's fee")
+						assert.Equal(t, p.feeAsset, stored.FeeAsset, "the order should take the push's fee currency")
+						assert.Equal(t, p.status, stored.Status, "only the finish push should set the order's status")
+					})
+				}
+			})
+		}
 	})
 
 	t.Run("a delayed earlier push does not put back an older fee, cost or average price", func(t *testing.T) {

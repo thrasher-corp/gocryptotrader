@@ -1077,6 +1077,8 @@ func TestSpotOrderExecutionMappings(t *testing.T) {
 			response = `{"error":[],"result":{"order-123":` + orderResponse + `}}`
 		case strings.HasSuffix(r.URL.Path, "/"+krakenClosedOrders):
 			response = `{"error":[],"result":{"closed":{"order-123":` + orderResponse + `},"count":1}}`
+		case strings.HasSuffix(r.URL.Path, "/"+krakenOpenOrders):
+			response = `{"error":[],"result":{"open":{"order-124":{"status":"open","opentm":1700000000,"descr":{"pair":"XBTUSD","type":"buy","ordertype":"limit","price":"61"},"vol":"2","vol_exec":"1.5","cost":"90.01","price":"60"}}}}`
 		default:
 			assert.Failf(t, "unexpected request", "path: %s", r.URL.Path)
 		}
@@ -1144,6 +1146,15 @@ func TestSpotOrderExecutionMappings(t *testing.T) {
 		Pair:                 currency.NewPairWithDelimiter("XBT", "USD", "_"),
 	}
 	assert.Equal(t, expHistory, gotHistory[0], "GetOrderHistory should map all order fields")
+
+	gotActive, err := ex.GetActiveOrders(t.Context(), &order.MultiOrderRequest{Type: order.AnyType, AssetType: asset.Spot, Side: order.AnySide})
+	require.NoError(t, err, "GetActiveOrders must not error")
+	require.Len(t, gotActive, 1, "GetActiveOrders must return the fixture order")
+	assert.Equal(t, order.Detail{
+		OrderID: "order-124", Exchange: ex.Name, Pair: currency.NewPairWithDelimiter("XBT", "USD", "_"),
+		AssetType: asset.Spot, Status: order.Open, Type: order.Limit, Side: order.Buy, Date: orderTime,
+		Price: 61, Amount: 2, RemainingAmount: 0.5, ExecutedAmount: 1.5, ExecutedQuoteAmount: 90.01, AverageExecutedPrice: 60,
+	}, gotActive[0], "GetActiveOrders should preserve the reported cost and rounded average")
 
 	t.Run("rounded average", func(t *testing.T) {
 		t.Parallel()

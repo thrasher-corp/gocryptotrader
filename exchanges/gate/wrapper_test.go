@@ -2612,6 +2612,28 @@ func TestSubmitOrder(t *testing.T) {
 		assert.Equal(t, 0.001, resp.Fee, "SubmitOrder should return the fee")
 	})
 
+	t.Run("an options placement reports its fills", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			side       order.Side
+			size, left string
+		}{
+			{side: order.Buy, size: "3", left: "1"},
+			{side: order.Sell, size: "-3", left: "-1"},
+		} {
+			t.Run(tc.side.String(), func(t *testing.T) {
+				t.Parallel()
+				ex := newFixedResponseExchange(t, "/api/v4/options/orders", `{"id":5,"contract":"BTC_USDT-20251231-100000-C","size":`+tc.size+`,"left":`+tc.left+`,"price":"0.05","fill_price":"0.049","status":"open","text":"t-options","create_time":1744150000.073}`)
+				resp, err := ex.SubmitOrder(t.Context(), &order.Submit{Exchange: ex.Name, AssetType: asset.Options, Pair: getPair(t, asset.Options), Type: order.Limit, Side: tc.side, Price: 0.05, Amount: 3})
+				require.NoError(t, err, "SubmitOrder must not error")
+				assert.Equal(t, 3.0, resp.Amount, "SubmitOrder should return the contracts ordered")
+				assert.Equal(t, 2.0, resp.ExecutedAmount, "SubmitOrder should return the contracts filled")
+				assert.Equal(t, 1.0, resp.RemainingAmount, "SubmitOrder should return the contracts left")
+				assert.Equal(t, 0.049, resp.AverageExecutedPrice, "SubmitOrder should return the fill price")
+			})
+		}
+	})
+
 	for _, a := range []asset.Item{asset.Spot, asset.Margin, asset.CrossMargin} {
 		t.Run(a.String()+" market buy", func(t *testing.T) {
 			t.Parallel()
@@ -5736,6 +5758,26 @@ func TestSpotOrderDetail(t *testing.T) {
 	badStatus.Status = "stopped"
 	_, err = e.spotOrderDetail(badStatus, pair, asset.Spot)
 	assert.ErrorContains(t, err, "STOPPED", "spotOrderDetail should reject an unknown status")
+
+	t.Run("market buy sized in the quote currency", func(t *testing.T) {
+		t.Parallel()
+		for _, a := range []asset.Item{asset.Spot, asset.Margin, asset.CrossMargin} {
+			t.Run(a.String(), func(t *testing.T) {
+				t.Parallel()
+				buy := newOrder()
+				buy.Type, buy.Status, buy.Price = "market", "closed", 0
+				buy.Amount, buy.RemainingAmount, buy.FilledAmount, buy.FilledTotal, buy.AverageFillPrice = 100, 0.19, 0.00150037, 99.77, 66496.9
+				got, err := e.spotOrderDetail(buy, pair, a)
+				require.NoError(t, err, "spotOrderDetail must not error for a market buy")
+				assert.Zero(t, got.Amount, "spotOrderDetail should leave a quote-sized order's base amount unknown")
+				assert.Equal(t, 100.0, got.QuoteAmount, "spotOrderDetail should report the quote budget")
+				assert.Equal(t, 0.00150037, got.ExecutedAmount, "spotOrderDetail should report the base amount filled")
+				assert.Zero(t, got.RemainingAmount, "spotOrderDetail should leave the remaining base amount unknown")
+				assert.Equal(t, 99.77, got.ExecutedQuoteAmount, "spotOrderDetail should report the quote total filled")
+				assert.Equal(t, 66496.9, got.AverageExecutedPrice, "spotOrderDetail should report the average fill price")
+			})
+		}
+	})
 }
 
 func TestFuturesOrderDetail(t *testing.T) {

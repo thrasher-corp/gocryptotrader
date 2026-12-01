@@ -1529,6 +1529,22 @@ func TestWSUserExecutionAmounts(t *testing.T) {
 	require.Len(t, got, 1, "websocket update must contain one order")
 	assert.Equal(t, 600.0, got[0].ExecutedQuoteAmount, "streamed order should retain filled_value")
 	assert.Equal(t, 60000.0, got[0].AverageExecutedPrice, "streamed order should retain avg_price rather than the limit price")
+
+	t.Run("filled value that is not the rounded average times the quantity", func(t *testing.T) {
+		t.Parallel()
+		ex := new(Exchange)
+		require.NoError(t, testexch.Setup(ex), "Test instance Setup must not error")
+		resp := &StandardWebsocketResponse{
+			Events: json.RawMessage(`[{"orders":[{"order_id":"order-2","product_id":"BTC-USD","product_type":"SPOT","order_type":"LIMIT_ORDER_TYPE","order_side":"BUY","status":"OPEN","time_in_force":"GOOD_UNTIL_CANCELLED","cumulative_quantity":"0.03","leaves_quantity":"0.02","filled_value":"1801.1234567","avg_price":"60037.44855667","total_fees":"7.2044938","total_value_after_fees":"1808.3279505","limit_price":"61000"}]}]`),
+		}
+		require.NoError(t, ex.wsProcessUser(t.Context(), resp), "wsProcessUser must not error")
+		require.Len(t, ex.Websocket.DataHandler.C, 1, "wsProcessUser must emit one order update")
+		got, ok := (<-ex.Websocket.DataHandler.C).Data.([]order.Detail)
+		require.True(t, ok, "websocket update must contain order details")
+		require.Len(t, got, 1, "websocket update must contain one order")
+		assert.Equal(t, 1801.1234567, got[0].ExecutedQuoteAmount, "streamed order should retain filled_value rather than rebuild it from the average or net out the fees")
+		assert.Equal(t, 60037.44855667, got[0].AverageExecutedPrice, "streamed order should retain avg_price")
+	})
 }
 
 func TestGetOrderRespToOrderDetail(t *testing.T) {

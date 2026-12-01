@@ -619,7 +619,7 @@ func (e *Exchange) GetOrderInfo(ctx context.Context, orderID string, pair curren
 		Side:                orderSide,
 		Type:                orderType,
 		Pair:                pair,
-		ExecutedQuoteAmount: nonNegativeExecutedQuoteAmount(resp.CumulativeQuoteQty),
+		ExecutedQuoteAmount: max(0, resp.CumulativeQuoteQty), // Binance.US reports a negative total when a historical order has none
 		AssetType:           assetType,
 		Status:              status,
 		Price:               resp.Price,
@@ -627,15 +627,6 @@ func (e *Exchange) GetOrderInfo(ctx context.Context, orderID string, pair curren
 		Date:                resp.Time.Time(),
 		LastUpdated:         resp.UpdateTime.Time(),
 	}, nil
-}
-
-// nonNegativeExecutedQuoteAmount returns zero for the negative total Binance.US
-// reports when it is unavailable for a historical order.
-func nonNegativeExecutedQuoteAmount(amount float64) float64 {
-	if amount < 0 {
-		return 0
-	}
-	return amount
 }
 
 // GetDepositAddress returns a deposit address for a specified currency

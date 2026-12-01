@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/thrasher-corp/gocryptotrader/common"
@@ -29,6 +31,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/trade"
 	"github.com/thrasher-corp/gocryptotrader/log"
 	"github.com/thrasher-corp/gocryptotrader/portfolio/withdraw"
+	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
 var errNotEnoughPairs = errors.New("at least one currency is required to fetch order history")
@@ -483,35 +486,66 @@ func (e *Exchange) GetOrderInfo(ctx context.Context, orderID string, pair curren
 	if pair.IsEmpty() {
 		return nil, currency.ErrCurrencyPairEmpty
 	}
-	orders, err := e.GetOrders(ctx, orderID, "", 0, time.Time{}, pair.Base, currency.EMPTYCODE)
-	if err != nil {
+	params := url.Values{
+		"order_id":         {orderID},
+		"order_currency":   {pair.Base.Upper().String()},
+		"payment_currency": {pair.Quote.Upper().String()},
+	}
+	var response struct {
+		Data *struct {
+			Date     types.Time `json:"order_date"`
+			Type     string     `json:"type"`
+			Status   string     `json:"order_status"`
+			Price    float64    `json:"order_price,string"`
+			Quantity float64    `json:"order_qty,string"`
+			Contract []struct {
+				Quantity float64 `json:"units,string"`
+				Total    float64 `json:"total,string"`
+			} `json:"contract"`
+		} `json:"data"`
+	}
+	if err := e.SendAuthenticatedHTTPRequest(ctx, exchange.RestSpot, privateOrderDetail, params, &response); err != nil {
 		return nil, err
 	}
-	for i := range orders.Data {
-		if orders.Data[i].OrderID != orderID {
-			continue
-		}
-		orderDetail := order.Detail{
-			Amount:          orders.Data[i].Units,
-			Exchange:        e.Name,
-			ExecutedAmount:  orders.Data[i].Units - orders.Data[i].UnitsRemaining,
-			OrderID:         orders.Data[i].OrderID,
-			Date:            orders.Data[i].OrderDate.Time(),
-			Price:           orders.Data[i].Price,
-			RemainingAmount: orders.Data[i].UnitsRemaining,
-			Pair:            pair,
-		}
-
-		switch orders.Data[i].Type {
-		case "bid":
-			orderDetail.Side = order.Buy
-		case "ask":
-			orderDetail.Side = order.Sell
-		}
-
-		return &orderDetail, nil
+	data := response.Data
+	if data == nil {
+		return nil, fmt.Errorf("%w %v", order.ErrOrderNotFound, orderID)
 	}
-	return nil, fmt.Errorf("%w %v", order.ErrOrderNotFound, orderID)
+	detail := &order.Detail{
+		Amount:    data.Quantity,
+		Exchange:  e.Name,
+		OrderID:   orderID,
+		Date:      data.Date.Time(),
+		Price:     data.Price,
+		Pair:      pair,
+		AssetType: asset.Spot,
+	}
+	switch data.Type {
+	case "bid":
+		detail.Side = order.Buy
+	case "ask":
+		detail.Side = order.Sell
+	}
+	for _, fill := range data.Contract {
+		detail.ExecutedAmount += fill.Quantity
+		detail.ExecutedQuoteAmount += fill.Total
+	}
+	detail.RemainingAmount = max(0, detail.Amount-detail.ExecutedAmount)
+	switch strings.ToLower(data.Status) {
+	case "pending":
+		detail.Status = order.Open
+		if detail.ExecutedAmount > 0 {
+			detail.Status = order.PartiallyFilled
+		}
+	case "completed":
+		detail.Status = order.Filled
+	case "cancel":
+		detail.Status = order.Cancelled
+		if detail.ExecutedAmount > 0 {
+			detail.Status = order.PartiallyCancelled
+		}
+	}
+	return detail, nil
 }
 
 // GetDepositAddress returns a deposit address for a specified currency

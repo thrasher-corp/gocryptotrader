@@ -1129,18 +1129,20 @@ func (e *Exchange) GetActiveOrders(ctx context.Context, req *order.MultiOrderReq
 				log.Errorf(log.ExchangeSys, "%s %v", e.Name, err)
 			}
 			orders = append(orders, order.Detail{
-				OrderID:         i,
-				Amount:          resp.Open[i].Volume,
-				RemainingAmount: resp.Open[i].Volume - resp.Open[i].VolumeExecuted,
-				ExecutedAmount:  resp.Open[i].VolumeExecuted,
-				Exchange:        e.Name,
-				Date:            resp.Open[i].OpenTime.Time(),
-				Price:           resp.Open[i].Description.Price,
-				Side:            side,
-				Type:            orderType,
-				Pair:            p,
-				AssetType:       asset.Spot,
-				Status:          order.Open,
+				OrderID:              i,
+				Amount:               resp.Open[i].Volume,
+				RemainingAmount:      resp.Open[i].Volume - resp.Open[i].VolumeExecuted,
+				ExecutedAmount:       resp.Open[i].VolumeExecuted,
+				ExecutedQuoteAmount:  resp.Open[i].Cost,
+				AverageExecutedPrice: resp.Open[i].Price,
+				Exchange:             e.Name,
+				Date:                 resp.Open[i].OpenTime.Time(),
+				Price:                resp.Open[i].Description.Price,
+				Side:                 side,
+				Type:                 orderType,
+				Pair:                 p,
+				AssetType:            asset.Spot,
+				Status:               order.Open,
 			})
 		}
 	case asset.Futures:
