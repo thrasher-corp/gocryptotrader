@@ -560,7 +560,7 @@ type FuturesAlgoUpdateOrder struct {
 	TimeInForce             TimeInForce             `json:"f"`
 	Quantity                types.Number            `json:"q"`
 	AlgoStatus              string                  `json:"X"`
-	OrderID                 string                  `json:"ai"`
+	OrderID                 string                  `json:"ai"` // the order a triggered algo order placed; empty until it triggers
 	AverageFillPrice        types.Number            `json:"ap"`
 	ExecutedQuantity        types.Number            `json:"aq"`
 	ActualOrderType         OrderType               `json:"act"`

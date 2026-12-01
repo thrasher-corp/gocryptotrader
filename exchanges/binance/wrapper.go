@@ -3240,7 +3240,7 @@ func (e *Exchange) futuresOrderInfo(ctx context.Context, orderID string, pair cu
 
 // algoOrderInfo converts pair's USDⓈ-M or COIN-M algo order as Query Algo Order returns it
 func (e *Exchange) algoOrderInfo(a asset.Item, algo *USDTMarginedFuturesAlgoOrderResponse, pair currency.Pair) (*order.Detail, error) {
-	d, err := e.algoOrderDetail(a, &algo.USDTMarginedFuturesAlgoOrderBase, algo.ActualPrice.Float64(), pair)
+	d, err := e.algoOrderDetail(a, algo, pair)
 	if err != nil {
 		return nil, fmt.Errorf("error converting %s order %s: %w", a, d.OrderID, err)
 	}
@@ -3688,11 +3688,12 @@ func (e *Exchange) usdtMarginedFuturesOrderDetail(o *USDTMarginedFuturesOrderRes
 	return d, err
 }
 
-// algoOrderDetail converts a USDⓈ-M or COIN-M algo order, identified by its algo order ID; actualPrice is the average
-// price of the order it triggered. An order that never triggered, or that the matching engine refused, has its whole
-// quantity remaining, while a triggering or triggered order's remainder is left unset, as only the single order query
-// reports what it executed. Values that cannot be converted are left unset and returned as the error
-func (e *Exchange) algoOrderDetail(a asset.Item, o *USDTMarginedFuturesAlgoOrderBase, actualPrice float64, pair currency.Pair) (order.Detail, error) {
+// algoOrderDetail converts a USDⓈ-M or COIN-M algo order as Query Algo Order, Current All Algo Open Orders and Query All
+// Algo Orders return it, identified by its algo order ID. An order that never triggered, or that the matching engine
+// refused, has its whole quantity remaining, while a triggering or triggered order's remainder is left unset, as only
+// the single order query reports what it executed. Values that cannot be converted are left unset and returned as the
+// error
+func (e *Exchange) algoOrderDetail(a asset.Item, o *USDTMarginedFuturesAlgoOrderResponse, pair currency.Pair) (order.Detail, error) {
 	vars, err := compatibleOrderVars(a, o.Side, "", o.OrderType, o.TimeInForce)
 	status, statusErr := algoOrderStatus(o.AlgoStatus)
 	d := order.Detail{
@@ -3701,10 +3702,11 @@ func (e *Exchange) algoOrderDetail(a asset.Item, o *USDTMarginedFuturesAlgoOrder
 		Price:                o.Price.Float64(),
 		Amount:               o.Quantity.Float64(),
 		TriggerPrice:         o.TriggerPrice.Float64(),
-		AverageExecutedPrice: actualPrice,
+		AverageExecutedPrice: o.ActualPrice.Float64(),
 		Exchange:             e.Name,
 		OrderID:              formatAlgoOrderID(o.AlgoID),
 		ClientOrderID:        o.ClientAlgoID,
+		TriggeredOrderID:     o.ActualOrderID,
 		Type:                 vars.OrderType,
 		Side:                 vars.Side,
 		Status:               status,
@@ -4054,7 +4056,7 @@ func (e *Exchange) usdtMarginedFuturesActiveOrders(ctx context.Context, req *ord
 			for i := range openAlgo {
 				o := &openAlgo[i]
 				orders = e.appendListedOrder(orders, asset.USDTMarginedFutures, formatAlgoOrderID(o.AlgoID), p, o.Symbol, func(pair currency.Pair) (order.Detail, error) {
-					return e.algoOrderDetail(asset.USDTMarginedFutures, &o.USDTMarginedFuturesAlgoOrderBase, o.ActualPrice.Float64(), pair)
+					return e.algoOrderDetail(asset.USDTMarginedFutures, o, pair)
 				})
 			}
 		}
@@ -4085,7 +4087,7 @@ func (e *Exchange) coinMarginedFuturesActiveOrders(ctx context.Context, req *ord
 			for i := range openAlgo {
 				o := &openAlgo[i]
 				orders = e.appendListedOrder(orders, asset.CoinMarginedFutures, formatAlgoOrderID(o.AlgoID), p, o.Symbol, func(pair currency.Pair) (order.Detail, error) {
-					return e.algoOrderDetail(asset.CoinMarginedFutures, &o.USDTMarginedFuturesAlgoOrderBase, o.ActualPrice.Float64(), pair)
+					return e.algoOrderDetail(asset.CoinMarginedFutures, o, pair)
 				})
 			}
 		}
@@ -4400,7 +4402,7 @@ func (e *Exchange) usdtMarginedFuturesOrderHistory(ctx context.Context, req *ord
 			for i := range algoHistory {
 				o := &algoHistory[i]
 				orders = e.appendListedOrder(orders, asset.USDTMarginedFutures, formatAlgoOrderID(o.AlgoID), p, o.Symbol, func(pair currency.Pair) (order.Detail, error) {
-					return e.algoOrderDetail(asset.USDTMarginedFutures, &o.USDTMarginedFuturesAlgoOrderBase, o.ActualPrice.Float64(), pair)
+					return e.algoOrderDetail(asset.USDTMarginedFutures, o, pair)
 				})
 			}
 		}
@@ -4438,7 +4440,7 @@ func (e *Exchange) coinMarginedFuturesOrderHistory(ctx context.Context, req *ord
 			for i := range algoHistory {
 				o := &algoHistory[i]
 				orders = e.appendListedOrder(orders, asset.CoinMarginedFutures, formatAlgoOrderID(o.AlgoID), p, o.Symbol, func(pair currency.Pair) (order.Detail, error) {
-					return e.algoOrderDetail(asset.CoinMarginedFutures, &o.USDTMarginedFuturesAlgoOrderBase, o.ActualPrice.Float64(), pair)
+					return e.algoOrderDetail(asset.CoinMarginedFutures, o, pair)
 				})
 			}
 		}
