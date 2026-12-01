@@ -224,6 +224,18 @@ func TestMatchSymbol(t *testing.T) {
 	_, err := p.matchSymbol("btcusd", asset.Spot, false)
 	require.ErrorIs(t, err, errPairMatcherIsNil, "matchSymbol must error without a matcher")
 	require.NoError(t, p.StorePairs(asset.Spot, Pairs{NewBTCUSD()}, false), "StorePairs must not error")
+	_, indexed := p.matcher[asset.Spot]
+	require.False(t, indexed, "StorePairs must leave the asset to be indexed on its first match")
+	_, err = p.matchSymbol("btcusd", asset.Spot, false)
+	require.NoError(t, err, "matchSymbol must not error")
+	_, indexed = p.matcher[asset.Spot]
+	require.True(t, indexed, "matchSymbol must index the asset on its first match")
+	for _, a := range []asset.Item{asset.Futures, asset.Item(200)} {
+		_, err = p.matchSymbol("BTCUSD", a, false)
+		require.ErrorIs(t, err, ErrPairNotFound, "matchSymbol must not find a pair for an asset without pairs")
+		require.ErrorContains(t, err, "btcusd", "matchSymbol's error must name the symbol's key")
+	}
+	require.Len(t, p.matcher, 1, "matchSymbol must not index assets without pairs")
 	for _, tc := range []struct {
 		name         string
 		symbol       string
@@ -252,6 +264,84 @@ func TestMatchSymbol(t *testing.T) {
 			assert.True(t, got.Equal(NewBTCUSD()), "matchSymbol should return the matching pair")
 		})
 	}
+}
+
+func TestIndexForMatch(t *testing.T) {
+	t.Parallel()
+
+	indexForMatch := func(p *PairsManager, a asset.Item) (map[string]*Pair, error) {
+		p.mutex.RLock()
+		defer p.mutex.RUnlock()
+		return p.indexForMatch(a)
+	}
+
+	t.Run("manager without a matcher", func(t *testing.T) {
+		t.Parallel()
+		p := &PairsManager{Pairs: FullStore{asset.Spot: {Available: Pairs{NewBTCUSD()}}}}
+		_, err := indexForMatch(p, asset.Spot)
+		assert.ErrorIs(t, err, errPairMatcherIsNil, "indexForMatch should error without a matcher")
+	})
+
+	t.Run("asset without pairs", func(t *testing.T) {
+		t.Parallel()
+		p := new(PairsManager)
+		require.NoError(t, p.StorePairs(asset.Spot, Pairs{NewBTCUSD()}, false), "StorePairs must not error")
+		symbols, err := indexForMatch(p, asset.Futures)
+		require.NoError(t, err, "indexForMatch must not error for an asset without pairs")
+		assert.Nil(t, symbols, "indexForMatch should return no index for an asset without pairs")
+		assert.NotContains(t, p.matcher, asset.Futures, "indexForMatch should not index an asset without pairs")
+	})
+
+	t.Run("indexes an unindexed asset", func(t *testing.T) {
+		t.Parallel()
+		p := new(PairsManager)
+		require.NoError(t, p.StorePairs(asset.Spot, Pairs{NewBTCUSD()}, false), "StorePairs must not error")
+		symbols, err := indexForMatch(p, asset.Spot)
+		require.NoError(t, err, "indexForMatch must not error")
+		require.Contains(t, symbols, "btcusd", "indexForMatch must return the asset's index")
+		assert.True(t, symbols["btcusd"].Equal(NewBTCUSD()), "indexForMatch should return the pair under its key")
+		assert.Contains(t, p.matcher, asset.Spot, "indexForMatch should keep the asset's index")
+	})
+}
+
+func TestIndexOnFirstMatch(t *testing.T) {
+	t.Parallel()
+
+	t.Run("manager without a matcher", func(t *testing.T) {
+		t.Parallel()
+		p := &PairsManager{Pairs: FullStore{asset.Spot: {Available: Pairs{NewBTCUSD()}}}}
+		p.indexOnFirstMatch(asset.Spot)
+		assert.Nil(t, p.matcher, "indexOnFirstMatch should not create a matcher")
+	})
+
+	t.Run("indexes an unindexed asset", func(t *testing.T) {
+		t.Parallel()
+		p := new(PairsManager)
+		require.NoError(t, p.StorePairs(asset.Spot, Pairs{NewBTCUSD()}, false), "StorePairs must not error")
+		p.indexOnFirstMatch(asset.Spot)
+		_, ok := matcherKey{Symbol: "btcusd", Asset: asset.Spot}.lookup(p)
+		assert.True(t, ok, "indexOnFirstMatch should index the asset")
+	})
+
+	t.Run("keeps an index built while it waited for the lock", func(t *testing.T) {
+		t.Parallel()
+		p := new(PairsManager)
+		require.NoError(t, p.StorePairs(asset.Spot, Pairs{NewBTCUSD()}, false), "StorePairs must not error")
+		sentinel := NewPairWithDelimiter("SENT", "INEL", "-")
+		p.matcher[asset.Spot] = map[string]*Pair{"sentinel": &sentinel}
+		p.indexOnFirstMatch(asset.Spot)
+		_, ok := matcherKey{Symbol: "sentinel", Asset: asset.Spot}.lookup(p)
+		assert.True(t, ok, "indexOnFirstMatch should not index an asset already indexed")
+	})
+
+	t.Run("asset without pairs", func(t *testing.T) {
+		t.Parallel()
+		p := new(PairsManager)
+		require.NoError(t, p.StorePairs(asset.Spot, Pairs{NewBTCUSD()}, false), "StorePairs must not error")
+		p.indexOnFirstMatch(asset.Futures)
+		_, indexed := p.matcher[asset.Futures]
+		assert.False(t, indexed, "indexOnFirstMatch should not index an asset without pairs")
+	})
 }
 
 func TestMatchKey(t *testing.T) {
@@ -397,9 +487,13 @@ func TestStore(t *testing.T) {
 	err = p.Store(asset.Futures, nil)
 	require.ErrorIs(t, err, errPairStoreIsNil)
 
-	t.Run("re-indexes only the stored asset", func(t *testing.T) {
+	t.Run("drops only the stored asset's index", func(t *testing.T) {
 		t.Parallel()
 		p := initTest(t)
+		for _, a := range []asset.Item{asset.Spot, asset.Futures} {
+			_, err := p.Match("ltcusd", a)
+			require.NoError(t, err, "Match must find a stored pair")
+		}
 		sentinel := NewPairWithDelimiter("SENT", "INEL", "-")
 		p.matcher[asset.Spot]["sentinel"] = &sentinel
 		require.NoError(t, p.Store(asset.Futures, &PairStore{Available: Pairs{NewPairWithDelimiter("ETH", "USD", "-")}}), "Store must not error")
@@ -408,25 +502,27 @@ func TestStore(t *testing.T) {
 		_, err = p.Match("ltcusd", asset.Futures)
 		assert.ErrorIs(t, err, ErrPairNotFound, "Match should not find a pair replaced by Store")
 		_, err = p.Match("sentinel", asset.Spot)
-		assert.NoError(t, err, "Store should leave other assets' matcher entries untouched")
+		assert.NoError(t, err, "Store should leave other assets' indexes untouched")
 	})
 
-	t.Run("re-indexes an emptied asset", func(t *testing.T) {
+	t.Run("drops the index of an emptied asset", func(t *testing.T) {
 		t.Parallel()
 		p := initTest(t)
-		require.NoError(t, p.Store(asset.Spot, &PairStore{}), "Store must not error")
 		_, err := p.Match("btcusd", asset.Spot)
+		require.NoError(t, err, "Match must find a stored pair")
+		require.NoError(t, p.Store(asset.Spot, &PairStore{}), "Store must not error")
+		_, err = p.Match("btcusd", asset.Spot)
 		assert.ErrorIs(t, err, ErrPairNotFound, "Match should not find a pair of an asset stored empty")
 	})
 
-	t.Run("indexes every asset of a manager without a matcher", func(t *testing.T) {
+	t.Run("a manager without a matcher matches every asset", func(t *testing.T) {
 		t.Parallel()
 		p := &PairsManager{Pairs: FullStore{asset.Spot: {Available: Pairs{NewBTCUSD(), NewPair(LTC, USD)}}}}
 		require.NoError(t, p.Store(asset.Futures, &PairStore{Available: Pairs{NewPairWithDelimiter("ETH", "USD", "-")}}), "Store must not error")
 		_, err := p.Match("ethusd", asset.Futures)
 		assert.NoError(t, err, "Match should find a pair stored by Store")
 		got, err := p.Match("ltcusd", asset.Spot)
-		require.NoError(t, err, "Store must index the other assets of a manager without a matcher")
+		require.NoError(t, err, "Match must find another asset's pair once Store has given the manager a matcher")
 		assert.Equal(t, NewPair(LTC, USD), got, "Match should return the other asset's stored pair")
 	})
 }
@@ -619,9 +715,13 @@ func TestStorePairs(t *testing.T) {
 		t.Errorf("TestStorePairs failed, unexpected result")
 	}
 
-	t.Run("available pairs re-index only their asset", func(t *testing.T) {
+	t.Run("available pairs drop only their asset's index", func(t *testing.T) {
 		t.Parallel()
 		p := initTest(t)
+		for _, a := range []asset.Item{asset.Spot, asset.Futures} {
+			_, err := p.Match("btcusd", a)
+			require.NoError(t, err, "Match must find a stored pair")
+		}
 		sentinel := NewPairWithDelimiter("SENT", "INEL", "-")
 		p.matcher[asset.Futures]["sentinel"] = &sentinel
 		require.NoError(t, p.StorePairs(asset.Spot, ethusdPairs, false), "StorePairs must not error")
@@ -630,10 +730,10 @@ func TestStorePairs(t *testing.T) {
 		_, err = p.Match("btcusd", asset.Spot)
 		assert.ErrorIs(t, err, ErrPairNotFound, "Match should not find a pair replaced by StorePairs")
 		_, err = p.Match("sentinel", asset.Futures)
-		assert.NoError(t, err, "StorePairs should leave other assets' matcher entries untouched")
+		assert.NoError(t, err, "StorePairs should leave other assets' indexes untouched")
 	})
 
-	t.Run("available pairs index every asset of a manager without a matcher", func(t *testing.T) {
+	t.Run("a manager without a matcher matches every asset after available pairs are stored", func(t *testing.T) {
 		t.Parallel()
 		btckrw := NewPairWithDelimiter("BTC", "KRW", "-")
 		p := &PairsManager{Pairs: FullStore{asset.Futures: {Available: Pairs{ethkrw, btckrw}}}}
@@ -641,13 +741,14 @@ func TestStorePairs(t *testing.T) {
 		_, err := p.Match("ethusd", asset.Spot)
 		assert.NoError(t, err, "Match should find a pair stored by StorePairs")
 		got, err := p.Match("btckrw", asset.Futures)
-		require.NoError(t, err, "StorePairs must index the other assets of a manager without a matcher")
+		require.NoError(t, err, "Match must find another asset's pair once StorePairs has given the manager a matcher")
 		assert.Equal(t, btckrw, got, "Match should return the other asset's stored pair")
 	})
 
 	t.Run("enabled pairs missing from the available pairs are not added", func(t *testing.T) {
 		t.Parallel()
 		p := initTest(t)
+		p.indexAsset(asset.Spot)
 		sentinel := NewPairWithDelimiter("SENT", "INEL", "-")
 		p.matcher[asset.Spot]["sentinel"] = &sentinel
 		input := Pairs{NewPairWithDelimiter("BTC", "USD", "-"), ethkrw}
@@ -663,7 +764,7 @@ func TestStorePairs(t *testing.T) {
 		_, err = p.Match("ethkrw", asset.Spot)
 		assert.ErrorIs(t, err, ErrPairNotFound, "Match should not find an enabled pair missing from the available pairs")
 		_, err = p.Match("sentinel", asset.Spot)
-		assert.NoError(t, err, "StorePairs should not re-index an asset when it stores enabled pairs")
+		assert.NoError(t, err, "StorePairs should keep an asset's index when it stores enabled pairs")
 	})
 
 	t.Run("enabled pairs enable their asset", func(t *testing.T) {
@@ -680,6 +781,7 @@ func TestStorePairs(t *testing.T) {
 	t.Run("enabled pairs already available leave the available pairs unchanged", func(t *testing.T) {
 		t.Parallel()
 		p := initTest(t)
+		p.indexAsset(asset.Spot)
 		sentinel := NewPairWithDelimiter("SENT", "INEL", "-")
 		p.matcher[asset.Spot]["sentinel"] = &sentinel
 		require.NoError(t, p.StorePairs(asset.Spot, Pairs{NewPairWithDelimiter("BTC", "USD", "-")}, true), "StorePairs must not error")
@@ -687,7 +789,85 @@ func TestStorePairs(t *testing.T) {
 		require.NoError(t, err, "GetPairs must not error for available pairs")
 		assert.Len(t, available, 2, "StorePairs should not add an enabled pair already available")
 		_, err = p.Match("sentinel", asset.Spot)
-		assert.NoError(t, err, "StorePairs should not re-index when every enabled pair is already available")
+		assert.NoError(t, err, "StorePairs should keep an asset's index when every enabled pair is already available")
+	})
+}
+
+func TestCopyAssetPairsFrom(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name string
+		src  *PairsManager
+		a    asset.Item
+		err  error
+	}{
+		{name: "invalid asset", src: new(PairsManager), a: asset.Empty, err: asset.ErrNotSupported},
+		{name: "nil source", a: asset.Spot, err: ErrPairManagerNotInitialised},
+		{name: "asset missing from the source", src: &PairsManager{Pairs: FullStore{}}, a: asset.Spot, err: asset.ErrNotSupported},
+		{name: "nil source pair store", src: &PairsManager{Pairs: FullStore{asset.Spot: nil}}, a: asset.Spot, err: errPairStoreIsNil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.ErrorIs(t, new(PairsManager).CopyAssetPairsFrom(tc.src, tc.a), tc.err, "CopyAssetPairsFrom should return the expected error")
+		})
+	}
+
+	t.Run("same manager", func(t *testing.T) {
+		t.Parallel()
+		p := initTest(t)
+		require.NoError(t, p.CopyAssetPairsFrom(p, asset.Futures), "CopyAssetPairsFrom must not error copying a manager onto itself")
+		available, err := p.GetPairs(asset.Futures, false)
+		require.NoError(t, err, "GetPairs must not error")
+		assert.Len(t, available, 2, "CopyAssetPairsFrom should keep the pairs of a manager copied onto itself")
+		assert.NoError(t, p.IsAssetEnabled(asset.Futures), "CopyAssetPairsFrom should enable a shared asset with enabled pairs, as StorePairs does")
+	})
+
+	t.Run("copies pairs and enabled state, keeping formats", func(t *testing.T) {
+		t.Parallel()
+		src := initTest(t)
+		dst := new(PairsManager)
+		reqFmt := &PairFormat{Uppercase: true}
+		cfgFmt := &PairFormat{Uppercase: true, Delimiter: "~"}
+		require.NoError(t, dst.StoreFormat(asset.Spot, reqFmt, false), "StoreFormat must not error")
+		require.NoError(t, dst.StoreFormat(asset.Spot, cfgFmt, true), "StoreFormat must not error")
+		require.NoError(t, dst.StorePairs(asset.Futures, Pairs{NewPairWithDelimiter("ETH", "USD", "-")}, false), "StorePairs must not error")
+		dst.indexAsset(asset.Futures)
+		sentinel := NewPairWithDelimiter("SENT", "INEL", "-")
+		dst.matcher[asset.Futures]["sentinel"] = &sentinel
+		dst.indexAsset(asset.Spot)
+
+		require.NoError(t, dst.CopyAssetPairsFrom(src, asset.Spot), "CopyAssetPairsFrom must not error")
+		assert.NoError(t, dst.IsAssetEnabled(asset.Spot), "CopyAssetPairsFrom should copy an enabled asset as enabled")
+		gotReqFmt, err := dst.GetFormat(asset.Spot, true)
+		require.NoError(t, err, "GetFormat must not error")
+		assert.Equal(t, *reqFmt, gotReqFmt, "CopyAssetPairsFrom should keep the request format")
+		gotCfgFmt, err := dst.GetFormat(asset.Spot, false)
+		require.NoError(t, err, "GetFormat must not error")
+		assert.Equal(t, *cfgFmt, gotCfgFmt, "CopyAssetPairsFrom should keep the config format")
+		enabled, err := dst.GetPairs(asset.Spot, true)
+		require.NoError(t, err, "GetPairs must not error")
+		assert.True(t, enabled.Equal(Pairs{NewBTCUSD()}), "CopyAssetPairsFrom should copy the enabled pairs")
+		_, indexed := dst.matcher[asset.Spot]
+		assert.False(t, indexed, "CopyAssetPairsFrom should drop the asset's index")
+		got, err := dst.Match("ltcusd", asset.Spot)
+		require.NoError(t, err, "Match must find a copied available pair")
+		assert.Equal(t, "LTC-USD", got.String(), "Match should return the copied pair")
+		_, err = dst.Match("sentinel", asset.Futures)
+		assert.NoError(t, err, "CopyAssetPairsFrom should leave other assets' indexes")
+
+		src.Pairs[asset.Spot].Available[0] = NewPair(XRP, USD)
+		available, err := dst.GetPairs(asset.Spot, false)
+		require.NoError(t, err, "GetPairs must not error")
+		assert.False(t, available.Contains(NewPair(XRP, USD), true), "CopyAssetPairsFrom should copy rather than share the pairs")
+	})
+
+	t.Run("copies a disabled asset as disabled", func(t *testing.T) {
+		t.Parallel()
+		src := initTest(t)
+		dst := new(PairsManager)
+		require.NoError(t, dst.CopyAssetPairsFrom(src, asset.Futures), "CopyAssetPairsFrom must not error")
+		assert.ErrorIs(t, dst.IsAssetEnabled(asset.Futures), asset.ErrNotEnabled, "CopyAssetPairsFrom should copy a disabled asset with enabled pairs as disabled")
 	})
 }
 
@@ -1027,7 +1207,11 @@ func TestLoad(t *testing.T) {
 		},
 	}
 
+	stale := NewPairWithDelimiter("OLD", "PAIR", "-")
+	base.matcher = map[asset.Item]map[string]*Pair{asset.Futures: {"oldpair": &stale}}
 	base.Load(&seed)
+	assert.Empty(t, base.matcher, "Load should drop the previous index")
+	assert.NotNil(t, base.matcher, "Load should leave a matcher, so the loaded pairs can be matched")
 	assert.True(t, base.Pairs[asset.Futures].AssetEnabled, "Futures AssetEnabled should be true")
 	assert.True(t, base.Pairs[asset.Futures].Available.Contains(p, true), "Futures Available Pairs should contain BTCUSDT")
 	assert.False(t, base.Pairs[asset.Options].AssetEnabled, "Options AssetEnabled should be false")
@@ -1039,119 +1223,30 @@ func TestLoad(t *testing.T) {
 	assert.Equal(t, p, found, "Should find the right pair")
 }
 
-func TestReindex(t *testing.T) {
+func TestClearIndex(t *testing.T) {
 	t.Parallel()
 
-	for _, tc := range []struct {
-		name           string
-		setup          func() *PairsManager
-		wantKeys       []matcherKey
-		wantAbsentKeys []matcherKey
-	}{
-		{
-			name: "indexes available pairs across multiple assets",
-			setup: func() *PairsManager {
-				return &PairsManager{
-					Pairs: FullStore{
-						asset.Spot: {
-							Available: Pairs{
-								NewPairWithDelimiter("BTC", "USD", "-"),
-								NewPairWithDelimiter("ETH", "USD", "-"),
-							},
-						},
-						asset.Futures: {
-							Available: Pairs{
-								NewPairWithDelimiter("BTC", "USD", "-"),
-							},
-						},
-					},
-				}
-			},
-			wantKeys: []matcherKey{
-				{Symbol: "btcusd", Asset: asset.Spot},
-				{Symbol: "ethusd", Asset: asset.Spot},
-				{Symbol: "btcusd", Asset: asset.Futures},
-			},
-		},
-		{
-			name: "skips nil pair stores without panic",
-			setup: func() *PairsManager {
-				return &PairsManager{
-					Pairs: FullStore{
-						asset.Spot:    nil,
-						asset.Futures: {Available: Pairs{NewBTCUSD()}},
-					},
-				}
-			},
-			wantKeys: []matcherKey{
-				{Symbol: "btcusd", Asset: asset.Futures},
-			},
-			wantAbsentKeys: []matcherKey{
-				{Symbol: "btcusd", Asset: asset.Spot},
-			},
-		},
-		{
-			name: "empty store produces empty matcher",
-			setup: func() *PairsManager {
-				return &PairsManager{
-					Pairs: FullStore{
-						asset.Spot: {Available: Pairs{}},
-					},
-				}
-			},
-		},
-		{
-			name: "drops the entries of assets no longer stored",
-			setup: func() *PairsManager {
-				return &PairsManager{
-					Pairs:   FullStore{},
-					matcher: map[asset.Item]map[string]*Pair{asset.Futures: {"btcusd": new(NewBTCUSD())}},
-				}
-			},
-			wantAbsentKeys: []matcherKey{{Symbol: "btcusd", Asset: asset.Futures}},
-		},
-		{
-			name: "replaces stale matcher entries on reindex",
-			setup: func() *PairsManager {
-				return &PairsManager{
-					Pairs: FullStore{
-						asset.Spot: {
-							Available: Pairs{NewPairWithDelimiter("BTC", "USD", "-")},
-						},
-					},
-					matcher: map[asset.Item]map[string]*Pair{
-						asset.Spot: {"oldpair": new(NewPairWithDelimiter("OLD", "PAIR", "-"))},
-					},
-				}
-			},
-			wantKeys: []matcherKey{
-				{Symbol: "btcusd", Asset: asset.Spot},
-			},
-			wantAbsentKeys: []matcherKey{
-				{Symbol: "oldpair", Asset: asset.Spot},
-			},
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
+	t.Run("creates the matcher of a manager without one", func(t *testing.T) {
+		t.Parallel()
+		pm := new(PairsManager)
+		pm.clearIndex(asset.Spot)
+		assert.NotNil(t, pm.matcher, "clearIndex should create the matcher")
+		assert.Empty(t, pm.matcher, "clearIndex should not index any asset")
+	})
 
-			pm := tc.setup()
-			assert.NotPanics(t, pm.reindex, "reindex should not panic")
-
-			for _, k := range tc.wantKeys {
-				p, ok := k.lookup(pm)
-				assert.Truef(t, ok, "matcher should contain key %v", k)
-				if ok {
-					assert.NotNilf(t, p, "matcher entry for key %v should not be nil", k)
-				}
-			}
-
-			for _, k := range tc.wantAbsentKeys {
-				_, ok := k.lookup(pm)
-				assert.Falsef(t, ok, "matcher should not contain key %v", k)
-			}
-		})
-	}
+	t.Run("drops only the asset's index", func(t *testing.T) {
+		t.Parallel()
+		btc, eth := NewBTCUSD(), NewPairWithDelimiter("ETH", "USD", "-")
+		pm := &PairsManager{matcher: map[asset.Item]map[string]*Pair{
+			asset.Spot:    {"btcusd": &btc},
+			asset.Futures: {"ethusd": &eth},
+		}}
+		pm.clearIndex(asset.Spot)
+		_, indexed := pm.matcher[asset.Spot]
+		assert.False(t, indexed, "clearIndex should drop the asset's index")
+		_, ok := matcherKey{Symbol: "ethusd", Asset: asset.Futures}.lookup(pm)
+		assert.True(t, ok, "clearIndex should leave other assets' indexes")
+	})
 }
 
 func TestIndexAsset(t *testing.T) {
@@ -1166,21 +1261,14 @@ func TestIndexAsset(t *testing.T) {
 		wantAbsentKeys []matcherKey
 	}{
 		{
-			name: "creates the matcher",
+			name: "indexes the asset's available pairs",
 			setup: func() *PairsManager {
-				return &PairsManager{Pairs: FullStore{asset.Spot: {Available: Pairs{NewBTCUSD()}}}}
+				return &PairsManager{
+					Pairs:   FullStore{asset.Spot: {Available: Pairs{NewBTCUSD(), eth}}},
+					matcher: map[asset.Item]map[string]*Pair{},
+				}
 			},
-			wantKeys: []matcherKey{{Symbol: "btcusd", Asset: asset.Spot}},
-		},
-		{
-			name: "indexes every asset without a matcher",
-			setup: func() *PairsManager {
-				return &PairsManager{Pairs: FullStore{
-					asset.Spot:    {Available: Pairs{NewBTCUSD()}},
-					asset.Futures: {Available: Pairs{eth, NewPairWithDelimiter("LTC", "USD", "-")}},
-				}}
-			},
-			wantKeys: []matcherKey{{Symbol: "btcusd", Asset: asset.Spot}, {Symbol: "ethusd", Asset: asset.Futures}, {Symbol: "ltcusd", Asset: asset.Futures}},
+			wantKeys: []matcherKey{{Symbol: "btcusd", Asset: asset.Spot}, {Symbol: "ethusd", Asset: asset.Spot}},
 		},
 		{
 			name: "replaces the asset's entries",
@@ -1271,9 +1359,13 @@ func TestSortAvailablePairs(t *testing.T) {
 		wantFuturesKey  bool
 		checkMatcherLen bool
 		wantMatcherLen  int
+
+		checkFuturesMatch  bool
+		wantFuturesMatched string
+		checkIndexDropped  bool
 	}{
 		{
-			name: "sorts and reindexes unsorted available pairs",
+			name: "sorts unsorted available pairs and drops their index",
 			setup: func() *PairsManager {
 				pm := &PairsManager{
 					Pairs: FullStore{
@@ -1286,16 +1378,18 @@ func TestSortAvailablePairs(t *testing.T) {
 						},
 					},
 				}
-				pm.reindex()
+				pm.matcher = map[asset.Item]map[string]*Pair{}
+				pm.indexAsset(asset.Spot)
 				return pm
 			},
-			checkAvailable: true,
-			wantAvailable:  "ADA-USD,BTC-USD,ETH-USD",
-			checkMatch:     true,
-			wantMatch:      "BTC-USD",
+			checkAvailable:    true,
+			wantAvailable:     "ADA-USD,BTC-USD,ETH-USD",
+			checkMatch:        true,
+			wantMatch:         "BTC-USD",
+			checkIndexDropped: true,
 		},
 		{
-			name: "sorting a manager without a matcher indexes every asset",
+			name: "sorting a manager without a matcher makes every asset matchable",
 			setup: func() *PairsManager {
 				return &PairsManager{
 					Pairs: FullStore{
@@ -1309,12 +1403,12 @@ func TestSortAvailablePairs(t *testing.T) {
 					},
 				}
 			},
-			checkAvailable:  true,
-			wantAvailable:   "BTC-USD,ETH-USD",
-			checkMatch:      true,
-			wantMatch:       "BTC-USD",
-			checkFuturesKey: true,
-			wantFuturesKey:  true,
+			checkAvailable:     true,
+			wantAvailable:      "BTC-USD,ETH-USD",
+			checkMatch:         true,
+			wantMatch:          "BTC-USD",
+			checkFuturesMatch:  true,
+			wantFuturesMatched: "BTCUSD",
 		},
 		{
 			name: "noop when no store has more than one available pair",
@@ -1385,6 +1479,11 @@ func TestSortAvailablePairs(t *testing.T) {
 				assert.Equal(t, tc.wantAvailable, got.Join(), "Available pairs should match expected ordering")
 			}
 
+			if tc.checkIndexDropped {
+				_, indexed := pm.matcher[asset.Spot]
+				assert.False(t, indexed, "SortAvailablePairs should drop the sorted asset's index")
+			}
+
 			if tc.checkMatch {
 				matched, err := pm.Match("btcusd", asset.Spot)
 				require.NoError(t, err, "Match must not error after sorting and reindexing available pairs")
@@ -1397,14 +1496,18 @@ func TestSortAvailablePairs(t *testing.T) {
 			}
 
 			if tc.checkFuturesKey {
-				p, ok := futuresKey.lookup(pm)
-				if assert.Equal(t, tc.wantFuturesKey, ok, "SortAvailablePairs should only adjust matcher entries when reindexing is required") && ok {
-					assert.Equal(t, "BTCUSD", p.String(), "the futures matcher entry should hold its stored pair")
-				}
+				_, ok := futuresKey.lookup(pm)
+				assert.Equal(t, tc.wantFuturesKey, ok, "SortAvailablePairs should not index an asset it leaves unsorted")
 			}
 
 			if tc.checkMatcherLen {
 				assert.Len(t, pm.matcher[asset.Spot], tc.wantMatcherLen, "Matcher length should remain unchanged when no reindex is required")
+			}
+
+			if tc.checkFuturesMatch {
+				matched, err := pm.Match("btcusd", asset.Futures)
+				require.NoError(t, err, "Match must not error for another asset after sorting")
+				assert.Equal(t, tc.wantFuturesMatched, matched.String(), "Match should return the other asset's stored pair")
 			}
 		})
 	}
@@ -1450,11 +1553,11 @@ func checkPairDelimiter(tb testing.TB, p *PairsManager, err error, d, msg string
 	}
 }
 
-// TestPairManagerSetDelimitersFromConfig tests behaviour expectations:
+// TestPairsManagerSetDelimitersFromConfig tests behaviour expectations:
 // * Should error with no ConfigFormat ( `CheckPairConsistency` catches that )
 // * Asset pair config should take precedent
 // * Global store pair config should apply when no Asset pair config
-func TestPairManagerSetDelimitersFromConfig(t *testing.T) {
+func TestPairsManagerSetDelimitersFromConfig(t *testing.T) {
 	t.Parallel()
 	p := new(PairsManager)
 
@@ -1477,6 +1580,26 @@ func TestPairManagerSetDelimitersFromConfig(t *testing.T) {
 	if assert.NoError(t, err, "UnmarshalJSON should not error") {
 		err := p.SetDelimitersFromConfig()
 		assert.ErrorIs(t, err, errDelimiterNotFound, "SetDelimitersFromConfig should error correctly")
+	}
+
+	for _, matchedBefore := range []bool{false, true} {
+		t.Run("pairs split by the configured delimiter match by their new currencies when matched before is "+strconv.FormatBool(matchedBefore), func(t *testing.T) {
+			t.Parallel()
+			pair, err := NewPairFromString("M_PIT-USD")
+			require.NoError(t, err, "NewPairFromString must not error")
+			pm := new(PairsManager)
+			require.NoError(t, pm.Store(asset.Spot, &PairStore{Available: Pairs{pair}, Enabled: Pairs{pair}, ConfigFormat: &PairFormat{Delimiter: DashDelimiter}}), "Store must not error")
+			if matchedBefore {
+				_, err = pm.Match("mpit-usd", asset.Spot)
+				require.NoError(t, err, "Match must find the pair by the currencies it was parsed into")
+			}
+			require.NoError(t, pm.SetDelimitersFromConfig(), "SetDelimitersFromConfig must not error")
+			got, err := pm.Match("m_pitusd", asset.Spot)
+			require.NoError(t, err, "Match must find the pair by the currencies the configured delimiter splits it into")
+			assert.Equal(t, "M_PIT", got.Base.String(), "Match should return the pair split by the configured delimiter")
+			_, err = pm.Match("mpit-usd", asset.Spot)
+			assert.ErrorIs(t, err, ErrPairNotFound, "Match should not find the pair by the currencies it was first parsed into")
+		})
 	}
 }
 
@@ -1581,6 +1704,9 @@ func BenchmarkMatch(b *testing.B) {
 	}
 	p := new(PairsManager)
 	if err := p.StorePairs(asset.Spot, pairs, false); err != nil {
+		b.Fatal(err)
+	}
+	if _, err := p.Match("bench1234usdt", asset.Spot); err != nil { // Indexes the pairs before matches are timed
 		b.Fatal(err)
 	}
 	for _, tc := range []struct {

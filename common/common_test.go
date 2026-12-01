@@ -802,6 +802,69 @@ func TestSeenCheckAndRecordStructKeys(t *testing.T) {
 	assert.Len(t, seen, 3, "CheckAndRecord should retain each distinct struct key")
 }
 
+// TestRegisterContextKey runs serially, as it replaces the package's registered keys
+func TestRegisterContextKey(t *testing.T) {
+	keys := contextKeys.Load()
+	t.Cleanup(func() { contextKeys.Store(keys) })
+	contextKeys.Store(nil)
+	type key string
+	k := key("TestRegisterContextKey")
+	RegisterContextKey(k)
+	before := contextKeys.Load()
+	require.NotNil(t, before, "RegisterContextKey must publish the keys")
+	assert.Contains(t, *before, k, "RegisterContextKey should publish the key")
+
+	RegisterContextKey(k)
+	assert.Same(t, before, contextKeys.Load(), "RegisterContextKey should not republish a key it already holds")
+
+	other := key("TestRegisterContextKeyOther")
+	RegisterContextKey(other)
+	after := contextKeys.Load()
+	assert.Contains(t, *after, other, "RegisterContextKey should publish a new key")
+	assert.NotContains(t, *before, other, "RegisterContextKey should leave keys already published unchanged")
+}
+
+// TestFreezeContext runs serially, as it replaces the package's registered keys
+func TestFreezeContext(t *testing.T) {
+	keys := contextKeys.Load()
+	t.Cleanup(func() { contextKeys.Store(keys) })
+	type key string
+	k := key("TestFreezeContext")
+	withValue := context.WithValue(context.Background(), k, "value")
+
+	contextKeys.Store(nil)
+	assert.Nil(t, FreezeContext(withValue), "FreezeContext should return nil when no key is registered")
+
+	RegisterContextKey(k)
+	assert.Nil(t, FreezeContext(context.Background()), "FreezeContext should return nil when the context holds no registered key")
+	assert.Equal(t, FrozenContext{k: "value"}, FreezeContext(withValue), "FreezeContext should capture the registered key's value")
+}
+
+func TestThawContext(t *testing.T) {
+	t.Parallel()
+	type key string
+	assert.Equal(t, context.Background(), ThawContext(nil), "ThawContext should return the background context for nothing frozen")
+	assert.Equal(t, "value", ThawContext(FrozenContext{key("k"): "value"}).Value(key("k")), "ThawContext should restore frozen values")
+}
+
+func TestMergeContext(t *testing.T) {
+	t.Parallel()
+	type key string
+	parent := context.WithValue(context.Background(), key("parent"), "parent value")
+	assert.Same(t, parent, MergeContext(parent, nil), "MergeContext should return the parent when nothing is frozen")
+	var nilParent context.Context
+	assert.IsType(t, &mergedContext{}, MergeContext(nilParent, nil), "MergeContext should still wrap a nil parent")
+
+	empty := FrozenContext{}
+	mergedEmpty := MergeContext(parent, empty)
+	empty[key("later")] = "later value"
+	assert.Equal(t, "later value", mergedEmpty.Value(key("later")), "MergeContext should observe values added to a frozen context after merging")
+
+	merged := MergeContext(parent, FrozenContext{key("frozen"): "frozen value"})
+	assert.Equal(t, "frozen value", merged.Value(key("frozen")), "MergeContext should expose frozen values")
+	assert.Equal(t, "parent value", merged.Value(key("parent")), "MergeContext should fall back to the parent's values")
+}
+
 func TestContextFunctions(t *testing.T) {
 	t.Parallel()
 

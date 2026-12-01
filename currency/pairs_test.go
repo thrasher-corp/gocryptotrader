@@ -2,6 +2,7 @@ package currency
 
 import (
 	"slices"
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -317,6 +318,60 @@ func TestContainsAll(t *testing.T) {
 
 	err = pairs.ContainsAll(duplication, false)
 	require.ErrorIs(t, err, ErrPairDuplication)
+
+	available := make(Pairs, 40, 42)
+	for i := range available {
+		available[i] = NewPair(testCode("CA"+strconv.Itoa(i)), USDT)
+	}
+	twice := NewPair(testCode("CATWICE"), USDT)
+	available = append(available, twice, twice)
+	for _, tc := range []struct {
+		name        string
+		extra       Pairs
+		errExact    error
+		errNotExact error
+	}{
+		{name: "every pair"},
+		{name: "a pair held twice requested twice", extra: Pairs{twice, twice}},
+		{name: "a pair held twice requested three times", extra: Pairs{twice, twice, twice}, errExact: ErrPairDuplication, errNotExact: ErrPairDuplication},
+		{name: "a pair requested twice", extra: Pairs{available[0]}, errExact: ErrPairDuplication, errNotExact: ErrPairDuplication},
+		{name: "a missing pair", extra: Pairs{NewPair(testCode("CAMISSING"), USDT)}, errExact: ErrPairNotContainedInAvailablePairs, errNotExact: ErrPairNotContainedInAvailablePairs},
+		{name: "a reversed pair", extra: Pairs{NewPair(USDT, available[39].Base)}, errExact: ErrPairNotContainedInAvailablePairs},
+		{name: "a reversed pair also requested the right way round", extra: Pairs{NewPair(USDT, available[0].Base)}, errExact: ErrPairNotContainedInAvailablePairs, errNotExact: ErrPairDuplication},
+		{name: "a pair held twice requested both ways round", extra: Pairs{twice, NewPair(USDT, twice.Base)}, errExact: ErrPairNotContainedInAvailablePairs},
+	} {
+		for _, n := range []int{32, 33} { // Either side of the length from which ContainsAll counts pairs in a map
+			check := append(slices.Clone(available[:n-len(tc.extra)]), tc.extra...)
+			t.Run(tc.name+" in "+strconv.Itoa(n)+" pairs", func(t *testing.T) {
+				t.Parallel()
+				assert.ErrorIs(t, available.ContainsAll(check, true), tc.errExact, "ContainsAll should return the expected error when exact")
+				assert.ErrorIs(t, available.ContainsAll(check, false), tc.errNotExact, "ContainsAll should return the expected error when not exact")
+			})
+		}
+	}
+}
+
+func TestMatches(t *testing.T) {
+	t.Parallel()
+	btcusd := NewBTCUSD()
+	for _, tc := range []struct {
+		name     string
+		other    Pair
+		exact    bool
+		notExact bool
+	}{
+		{name: "same pair", other: NewBTCUSD(), exact: true, notExact: true},
+		{name: "same pair with a delimiter in lower case", other: NewPairWithDelimiter("btc", "usd", DashDelimiter), exact: true, notExact: true},
+		{name: "reversed pair", other: NewPair(USD, BTC), notExact: true},
+		{name: "another base", other: NewPair(LTC, USD)},
+		{name: "another quote", other: NewBTCUSDT()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.exact, btcusd.matches(&tc.other, true), "matches should report whether the pairs match the same way round")
+			assert.Equal(t, tc.notExact, btcusd.matches(&tc.other, false), "matches should report whether the pairs hold the same currencies")
+		})
+	}
 }
 
 func TestDeriveFrom(t *testing.T) {
@@ -699,7 +754,7 @@ func TestValidateAndConform(t *testing.T) {
 	}
 }
 
-func TestPairs_GetFormatting(t *testing.T) {
+func TestPairsGetFormatting(t *testing.T) {
 	t.Parallel()
 	pFmt, err := Pairs{NewBTCUSDT()}.GetFormatting()
 	require.NoError(t, err)

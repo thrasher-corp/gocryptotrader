@@ -148,31 +148,79 @@ func (p Pairs) Contains(check Pair, exact bool) bool {
 }
 
 // ContainsAll checks to see if all pairs supplied are contained within the original pairs list
+// A pair supplied more than once must be contained as many times, or ErrPairDuplication is returned
 func (p Pairs) ContainsAll(check Pairs, exact bool) error {
 	if len(check) == 0 {
 		return ErrCurrencyPairsEmpty
 	}
 
-	comparative := slices.Clone(p)
-list:
-	for x := range check {
-		for y := range comparative {
-			if (exact && check[x].Equal(comparative[y])) ||
-				(!exact && check[x].EqualIncludeReciprocal(comparative[y])) {
-				// Reduce list size to decrease array traversal speed on iteration.
-				comparative[y] = comparative[len(comparative)-1]
-				comparative = comparative[:len(comparative)-1]
-				continue list
+	// Comparing each pair with the available ones is quicker than counting them in a map until the list is long
+	if len(check) > 32 {
+		counts := make(map[equalKey]int, len(check))
+		for i := range check {
+			counts[equalKey{Base: check[i].Base.Item, Quote: check[i].Quote.Item}] = 0
+		}
+		for i := range p {
+			k := equalKey{Base: p[i].Base.Item, Quote: p[i].Quote.Item}
+			n, ok := counts[k]
+			if !ok && !exact {
+				k = equalKey{Base: k.Quote, Quote: k.Base}
+				n, ok = counts[k]
+			}
+			if ok {
+				counts[k] = n + 1
 			}
 		}
+		for i := range check {
+			k := equalKey{Base: check[i].Base.Item, Quote: check[i].Quote.Item}
+			// Without exact matching, a pair can use matches the other way round once its own are used up
+			if counts[k] == 0 && !exact {
+				k = equalKey{Base: k.Quote, Quote: k.Base}
+			}
+			if counts[k] == 0 {
+				if p.Contains(check[i], exact) {
+					return fmt.Errorf("%s %w", check[i], ErrPairDuplication)
+				}
+				return fmt.Errorf("%s %w", check[i], ErrPairNotContainedInAvailablePairs)
+			}
+			counts[k]--
+		}
+		return nil
+	}
 
-		// Opted for in error original check for duplication.
-		if p.Contains(check[x], exact) {
+	for x := range check {
+		// Each earlier occurrence of the pair has used up one of its matches
+		need := 1
+		for j := range x {
+			if check[x].matches(&check[j], exact) {
+				need++
+			}
+		}
+		var have int
+		for y := range p {
+			if check[x].matches(&p[y], exact) {
+				have++
+				if have == need {
+					break
+				}
+			}
+		}
+		switch {
+		case have == 0:
+			return fmt.Errorf("%s %w", check[x], ErrPairNotContainedInAvailablePairs)
+		case have < need:
 			return fmt.Errorf("%s %w", check[x], ErrPairDuplication)
 		}
-		return fmt.Errorf("%s %w", check[x], ErrPairNotContainedInAvailablePairs)
 	}
 	return nil
+}
+
+// matches reports whether two pairs hold the same currencies, the same way round when exact
+func (p *Pair) matches(o *Pair, exact bool) bool {
+	if p.Base.Item == o.Base.Item && p.Quote.Item == o.Quote.Item {
+		return true
+	}
+	return !exact && p.Base.Item == o.Quote.Item && p.Quote.Item == o.Base.Item
 }
 
 // ContainsCurrency checks to see if a specified currency code exists inside a

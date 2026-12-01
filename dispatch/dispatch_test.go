@@ -221,6 +221,51 @@ func TestPublishReceive(t *testing.T) {
 	assert.Equal(t, "WOW", data, "Should get correct value from the pipe")
 }
 
+func TestRelayer(t *testing.T) {
+	t.Parallel()
+	d := NewDispatcher()
+	d.jobs = make(chan job, 4)
+	d.shutdown = make(chan struct{})
+	id, markerID := uuid.NewV4(), uuid.NewV4()
+	ready, notReading, stalled, marker := make(chan any, 1), make(chan any), make(chan any), make(chan any, 1)
+	d.routes[id] = []chan any{ready, notReading, stalled}
+	d.routes[markerID] = []chan any{marker}
+	d.wg.Add(1)
+	go d.relayer()
+
+	d.jobs <- job{ID: uuid.Nil()}
+	d.jobs <- job{Data: "ignored", ID: uuid.NewV4()}
+	d.jobs <- job{Data: "data", ID: id}
+	d.jobs <- job{Data: "marker", ID: markerID}
+	select {
+	case <-marker:
+	case <-time.After(5 * time.Second):
+		require.Fail(t, "relayer must relay the marker within 5 seconds")
+	}
+	// Jobs are relayed in turn, and a ready subscriber is sent to before the next job
+	select {
+	case got := <-ready:
+		assert.Equal(t, "data", got, "relayer should deliver the job to a ready subscriber")
+	default:
+		assert.Fail(t, "relayer should deliver to a ready subscriber before relaying the next job")
+	}
+	select {
+	case got := <-notReading:
+		assert.Equal(t, "data", got, "relayer should deliver the job to a subscriber once it reads")
+	case <-time.After(5 * time.Second):
+		assert.Fail(t, "relayer should deliver the job to a subscriber within 5 seconds of it reading")
+	}
+
+	close(d.shutdown)
+	done := make(chan struct{})
+	go func() { d.wg.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		assert.Fail(t, "relayer and its pending delivery to a stalled subscriber should return on shutdown within 5 seconds")
+	}
+}
+
 func TestGetNewID(t *testing.T) {
 	t.Parallel()
 	var d *Dispatcher
@@ -426,5 +471,26 @@ func BenchmarkSubscribe(b *testing.B) {
 		if err := pipe.Release(); err != nil {
 			b.Error(err)
 		}
+	}
+}
+
+// BenchmarkRelayer relays each job to a subscriber with room to receive it, as one waiting to read would be
+func BenchmarkRelayer(b *testing.B) {
+	d := NewDispatcher()
+	require.NoError(b, d.start(1, DefaultJobsLimit), "start must not error")
+	b.Cleanup(func() { assert.NoError(b, d.stop(), "stop should not error") })
+	id, err := d.getNewID(uuid.NewV4)
+	require.NoError(b, err, "getNewID must not error")
+	ready := make(chan any, 1)
+	d.routesMtx.Lock()
+	d.routes[id] = []chan any{ready}
+	d.routesMtx.Unlock()
+	data := new(int)
+	b.ReportAllocs()
+	for b.Loop() {
+		if err := d.publish(id, data); err != nil {
+			b.Fatal(err)
+		}
+		<-ready
 	}
 }

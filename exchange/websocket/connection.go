@@ -332,19 +332,30 @@ func (c *connection) ReadMessage() Response {
 	return Response{Raw: standardMessage, Type: mType}
 }
 
+// gzipReader decompresses GZIP frames; it is pooled because a new gzip.Reader allocates its decompression state,
+// over 40 KiB, for every frame
+type gzipReader struct {
+	src bytes.Reader
+	zr  gzip.Reader
+}
+
+var gzipReaders = sync.Pool{New: func() any { return new(gzipReader) }}
+
 // parseBinaryResponse decompresses GZIP frames and returns all other payloads unchanged
 func parseBinaryResponse(resp []byte) ([]byte, error) {
 	if len(resp) < 2 || resp[0] != 0x1f || resp[1] != 0x8b {
 		return resp, nil // non-GZIP response, return as-is
 	}
-	reader, err := gzip.NewReader(bytes.NewReader(resp))
-	if err != nil {
+	r := gzipReaders.Get().(*gzipReader) //nolint:forcetypeassert // Not necessary from a pool
+	defer func() {
+		r.src.Reset(nil) // The pool should not keep the frame
+		gzipReaders.Put(r)
+	}()
+	r.src.Reset(resp)
+	if err := r.zr.Reset(&r.src); err != nil {
 		return nil, err
 	}
-	msg, err := io.ReadAll(reader)
-	if closeErr := reader.Close(); err == nil {
-		err = closeErr
-	}
+	msg, err := io.ReadAll(&r.zr)
 	if err != nil {
 		return nil, err
 	}

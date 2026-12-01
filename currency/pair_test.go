@@ -419,16 +419,25 @@ func TestNewPairFromString(t *testing.T) {
 		"BTC-PERPETUAL":             {Base: NewCode("BTC"), Delimiter: DashDelimiter, Quote: NewCode("PERPETUAL")},
 		"SOL-21OCT22-20-C":          {Base: NewCode("SOL"), Delimiter: DashDelimiter, Quote: NewCode("21OCT22-20-C")},
 		"SOL-FS-30DEC22_28OCT22":    {Base: NewCode("SOL"), Delimiter: DashDelimiter, Quote: NewCode("FS-30DEC22_28OCT22")},
+		"BTC/USD":                   {Base: NewCode("BTC"), Delimiter: ForwardSlashDelimiter, Quote: NewCode("USD")},
+		"BTC:USD":                   {Base: NewCode("BTC"), Delimiter: ColonDelimiter, Quote: NewCode("USD")},
+		"BTC.USD":                   {Base: NewCode("BTC"), Delimiter: ".", Quote: NewCode("USD")},
 	}
 	for key, expectedPair := range pairMap {
-		pair, err = NewPairFromString(key)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !pair.Equal(expectedPair) || pair.Delimiter != expectedPair.Delimiter {
-			t.Errorf("Pair(): %s was not equal to expected value: %s", pair.String(), expectedPair.String())
-		}
+		t.Run(key, func(t *testing.T) {
+			t.Parallel()
+			pair, err := NewPairFromString(key)
+			require.NoError(t, err, "NewPairFromString must not error")
+			assert.True(t, pair.Equal(expectedPair), "NewPairFromString should return the expected currencies")
+			assert.Equal(t, expectedPair.Delimiter, pair.Delimiter, "NewPairFromString should return the expected delimiter")
+		})
 	}
+
+	t.Run("too short", func(t *testing.T) {
+		t.Parallel()
+		_, err := NewPairFromString("BT")
+		assert.ErrorIs(t, err, ErrCreatingPair, "NewPairFromString should error for a string too short to be a pair")
+	})
 }
 
 func TestNewPairFromFormattedPairs(t *testing.T) {
@@ -667,7 +676,7 @@ func TestMatchPairsWithNoDelimiter(t *testing.T) {
 	}
 }
 
-func TestPairFormat_Format(t *testing.T) {
+func TestPairFormatFormat(t *testing.T) {
 	type fields struct {
 		Uppercase bool
 		Delimiter string
@@ -857,7 +866,7 @@ func TestIsAssociated(t *testing.T) {
 	}
 }
 
-func TestPair_GetFormatting(t *testing.T) {
+func TestPairGetFormatting(t *testing.T) {
 	t.Parallel()
 	pFmt, err := NewBTCUSDT().GetFormatting()
 	require.NoError(t, err)

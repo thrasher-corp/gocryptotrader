@@ -3,6 +3,7 @@ package ticker
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 	"uuid"
@@ -197,7 +198,7 @@ func ProcessBatch(p []Price) ([]Price, error) {
 			errs = common.AppendError(errs, err)
 			continue
 		}
-		itemIDs, err := service.store(&p[i])
+		itemIDs, err := service.store(&p[i], nil)
 		if err != nil {
 			errs = common.AppendError(errs, err)
 			continue
@@ -221,8 +222,9 @@ func ProcessBatch(p []Price) ([]Price, error) {
 
 // update updates ticker price
 func (s *Service) update(p *Price) error {
+	var publishTo [2]uuid.UUID // A ticker's exchange and its own ID, held on the stack so publishing does not allocate
 	s.mu.Lock()
-	ids, err := s.store(p)
+	ids, err := s.store(p, publishTo[:0])
 	s.mu.Unlock()
 	if err != nil || len(ids) == 0 {
 		return err
@@ -230,9 +232,16 @@ func (s *Service) update(p *Price) error {
 	return s.mux.Publish(p, ids...)
 }
 
-// store updates a ticker while the caller holds the service lock.
-func (s *Service) store(p *Price) ([]uuid.UUID, error) {
-	name := strings.ToLower(p.ExchangeName)
+// store updates a ticker while the caller holds the service lock, and appends the IDs to publish the update to onto ids
+func (s *Service) store(p *Price, ids []uuid.UUID) ([]uuid.UUID, error) {
+	name, ok := s.lowerNames[p.ExchangeName]
+	if !ok {
+		name = strings.ToLower(p.ExchangeName)
+		if s.lowerNames == nil {
+			s.lowerNames = make(map[string]string)
+		}
+		s.lowerNames[p.ExchangeName] = name
+	}
 	mapKey := key.NewExchangeAssetPair(name, p.AssetType, p.Pair)
 	t, ok := s.Tickers[mapKey]
 	if !ok || t == nil {
@@ -245,10 +254,8 @@ func (s *Service) store(p *Price) ([]uuid.UUID, error) {
 	}
 
 	t.Price = *p
-	ids := make([]uuid.UUID, len(t.Assoc)+1)
-	copy(ids, t.Assoc)
-	ids[len(t.Assoc)] = t.Main
-	return ids, nil
+	ids = slices.Grow(ids, len(t.Assoc)+1)
+	return append(append(ids, t.Assoc...), t.Main), nil
 }
 
 // setItemID retrieves and sets dispatch mux publish IDs

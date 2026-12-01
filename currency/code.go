@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/internal/bsonwire"
@@ -189,6 +190,11 @@ func (b *BaseCodes) Register(c string, newRole Role) Code {
 	if c == "" {
 		return EMPTYCODE
 	}
+	if newRole == Unset {
+		if code, ok := b.lookup(c); ok {
+			return code
+		}
+	}
 
 	isUpperCase := strings.ContainsFunc(c, func(r rune) bool { return unicode.IsLetter(r) && unicode.IsUpper(r) })
 
@@ -222,6 +228,35 @@ func (b *BaseCodes) Register(c string, newRole Role) Code {
 	newItem := &Item{Symbol: c, Lower: strings.ToLower(c), Role: newRole}
 	b.Items[c] = append(b.Items[c], newItem)
 	return Code{Item: newItem, upperCase: isUpperCase}
+}
+
+// lookup returns the code already registered for c under a read lock, upper casing c on the stack, so that registering
+// a known code without a role neither allocates nor waits for other registrations; it reports false for codes it cannot
+// upper case that way
+func (b *BaseCodes) lookup(c string) (Code, bool) {
+	var upper [32]byte
+	if len(c) > len(upper) {
+		return EMPTYCODE, false
+	}
+	var isUpperCase bool
+	for i := range len(c) {
+		ch := c[i]
+		switch {
+		case ch >= utf8.RuneSelf:
+			return EMPTYCODE, false
+		case 'a' <= ch && ch <= 'z':
+			ch -= 'a' - 'A'
+		case 'A' <= ch && ch <= 'Z':
+			isUpperCase = true
+		}
+		upper[i] = ch
+	}
+	b.mtx.RLock()
+	defer b.mtx.RUnlock()
+	if stored := b.Items[string(upper[:len(c)])]; len(stored) != 0 {
+		return Code{Item: stored[0], upperCase: isUpperCase}, true
+	}
+	return EMPTYCODE, false
 }
 
 // LoadItem sets item data

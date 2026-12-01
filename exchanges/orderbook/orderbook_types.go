@@ -62,6 +62,19 @@ type store struct {
 	m               sync.RWMutex
 }
 
+// DepthSummary describes an orderbook depth without its levels, with each side's totals when requested
+type DepthSummary struct {
+	Exchange   string
+	Pair       currency.Pair
+	Asset      asset.Item
+	BidCount   int
+	AskCount   int
+	BidsAmount float64
+	BidsValue  float64
+	AsksAmount float64
+	AsksValue  float64
+}
+
 // Level contains an orderbook price and the aggregated order amount at that price.
 type Level struct {
 	Amount float64

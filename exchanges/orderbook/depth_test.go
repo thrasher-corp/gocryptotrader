@@ -114,6 +114,32 @@ func TestRetrieve(t *testing.T) {
 	assert.True(t, ob.ChecksumStringRequired, "Should have correct ChecksumStringRequired")
 }
 
+func TestSummary(t *testing.T) {
+	t.Parallel()
+	d := NewDepth(id)
+	d.options = options{
+		exchange: "Binance",
+		pair:     currency.NewBTCUSDT(),
+		asset:    asset.Spot,
+	}
+	d.bidLevels.load(Levels{{Price: 100, Amount: 2}, {Price: 99, Amount: 3}})
+	d.askLevels.load(Levels{{Price: 101, Amount: 4}})
+
+	exp := DepthSummary{Exchange: "Binance", Pair: currency.NewBTCUSDT(), Asset: asset.Spot, BidCount: 2, AskCount: 1}
+	got, err := d.Summary(false)
+	require.NoError(t, err, "Summary must not error")
+	assert.Equal(t, exp, got, "Summary should return the book's details without totals")
+
+	exp.BidsAmount, exp.BidsValue, exp.AsksAmount, exp.AsksValue = 5, 497, 4, 404
+	got, err = d.Summary(true)
+	require.NoError(t, err, "Summary must not error")
+	assert.Equal(t, exp, got, "Summary should return the book's details with totals")
+
+	require.ErrorIs(t, d.Invalidate(nil), ErrOrderbookInvalid, "Invalidate must return ErrOrderbookInvalid")
+	_, err = d.Summary(false)
+	assert.ErrorIs(t, err, ErrOrderbookInvalid, "Summary should return an invalid depth's error")
+}
+
 func TestTotalAmounts(t *testing.T) {
 	t.Parallel()
 	d := NewDepth(id)
@@ -304,7 +330,7 @@ func TestIsValid(t *testing.T) {
 	assert.False(t, d.IsValid(), "IsValid should return correct value after Invalidate")
 }
 
-func TestGetMidPrice_Depth(t *testing.T) {
+func TestGetMidPrice(t *testing.T) {
 	t.Parallel()
 	_, err := getInvalidDepth().GetMidPrice()
 	assert.ErrorIs(t, err, ErrOrderbookInvalid, "GetMidPrice should error correctly")
@@ -321,7 +347,7 @@ func TestGetMidPrice_Depth(t *testing.T) {
 	assert.Equal(t, 1336.5, mid, "Mid price should be correct")
 }
 
-func TestGetMidPriceNoLock_Depth(t *testing.T) {
+func TestGetMidPriceNoLock(t *testing.T) {
 	t.Parallel()
 	depth := NewDepth(id)
 	_, err := depth.getMidPriceNoLock()
@@ -341,31 +367,38 @@ func TestGetMidPriceNoLock_Depth(t *testing.T) {
 	assert.Equal(t, 1336.5, mid, "Mid price should be correct")
 }
 
-func TestGetBestBidASk_Depth(t *testing.T) {
+func TestGetBestBid(t *testing.T) {
 	t.Parallel()
 	_, err := getInvalidDepth().GetBestBid()
-	assert.ErrorIs(t, err, ErrOrderbookInvalid, "getInvalidDepth should error correctly")
-
-	_, err = getInvalidDepth().GetBestAsk()
-	assert.ErrorIs(t, err, ErrOrderbookInvalid, "getInvalidDepth should error correctly")
+	assert.ErrorIs(t, err, ErrOrderbookInvalid, "GetBestBid should error for an invalid depth")
 
 	depth := NewDepth(id)
 	_, err = depth.GetBestBid()
 	assert.ErrorIs(t, err, errNoLiquidity, "GetBestBid should error correctly")
 
+	err = depth.LoadSnapshot(&Book{Bids: bid, Asks: ask, LastUpdated: time.Now(), LastPushed: time.Now(), RestSnapshot: true})
+	require.NoError(t, err, "LoadSnapshot must not error")
+
+	price, err := depth.GetBestBid()
+	assert.NoError(t, err, "GetBestBid should not error")
+	assert.Equal(t, 1336.0, price, "GetBestBid should return the best bid price")
+}
+
+func TestGetBestAsk(t *testing.T) {
+	t.Parallel()
+	_, err := getInvalidDepth().GetBestAsk()
+	assert.ErrorIs(t, err, ErrOrderbookInvalid, "GetBestAsk should error for an invalid depth")
+
+	depth := NewDepth(id)
 	_, err = depth.GetBestAsk()
 	assert.ErrorIs(t, err, errNoLiquidity, "GetBestAsk should error correctly")
 
 	err = depth.LoadSnapshot(&Book{Bids: bid, Asks: ask, LastUpdated: time.Now(), LastPushed: time.Now(), RestSnapshot: true})
-	assert.NoError(t, err, "LoadSnapshot should not error")
+	require.NoError(t, err, "LoadSnapshot must not error")
 
-	mid, err := depth.GetBestBid()
-	assert.NoError(t, err, "GetBestBid should not error")
-	assert.Equal(t, 1336.0, mid, "Mid price should be correct")
-
-	mid, err = depth.GetBestAsk()
+	price, err := depth.GetBestAsk()
 	assert.NoError(t, err, "GetBestAsk should not error")
-	assert.Equal(t, 1337.0, mid, "Mid price should be correct")
+	assert.Equal(t, 1337.0, price, "GetBestAsk should return the best ask price")
 }
 
 func TestGetSpreadAmount(t *testing.T) {
@@ -416,7 +449,7 @@ func TestGetSpreadPercentage(t *testing.T) {
 	assert.Equal(t, 0.07479431563201197, spread, "spread should be correct")
 }
 
-func TestGetImbalance_Depth(t *testing.T) {
+func TestGetImbalance(t *testing.T) {
 	t.Parallel()
 	_, err := getInvalidDepth().GetImbalance()
 	assert.ErrorIs(t, err, ErrOrderbookInvalid, "GetImbalance should error correctly")

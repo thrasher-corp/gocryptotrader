@@ -290,7 +290,7 @@ func (b *Base) SetCurrencyPairFormat() error {
 
 	assetTypes := b.GetAssetTypes(false)
 	for x := range assetTypes {
-		if _, err := b.Config.CurrencyPairs.Get(assetTypes[x]); err != nil {
+		if !assetTypes[x].IsValid() || !b.Config.CurrencyPairs.IsAssetSupported(assetTypes[x]) {
 			ps, err := b.CurrencyPairs.Get(assetTypes[x])
 			if err != nil {
 				return err
@@ -320,24 +320,7 @@ func (b *Base) SetConfigPairs() error {
 			}
 		}
 
-		cfgPS, err := b.Config.CurrencyPairs.Get(a)
-		if err != nil {
-			return err
-		}
-		if err := b.CurrencyPairs.StorePairs(a, cfgPS.Available, false); err != nil {
-			return err
-		}
-		if err := b.CurrencyPairs.StorePairs(a, cfgPS.Enabled, true); err != nil {
-			return err
-		}
-
-		var enabledAsset bool
-		if b.Config.CurrencyPairs.IsAssetEnabled(a) == nil {
-			enabledAsset = true
-		}
-
-		// Must happen after StorePairs, which would have enabled the asset automatically
-		if err := b.CurrencyPairs.SetAssetEnabled(a, enabledAsset); err != nil {
+		if err := b.CurrencyPairs.CopyAssetPairsFrom(b.Config.CurrencyPairs, a); err != nil {
 			return err
 		}
 	}

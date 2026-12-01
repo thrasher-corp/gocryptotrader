@@ -185,6 +185,11 @@ func (d *Dispatcher) relayer() {
 			}
 			for i := range pipes {
 				p := pipes[i] // Snapshot before starting; unsubscribe may reslice pipes
+				select {
+				case p <- j.Data: // A ready subscriber needs no goroutine
+					continue
+				default:
+				}
 				d.wg.Go(func() {
 					select {
 					case p <- j.Data:
