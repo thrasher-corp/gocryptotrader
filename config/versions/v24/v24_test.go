@@ -134,6 +134,15 @@ func TestUpgradeExchange(t *testing.T) {
 			"upper case asset":          {with(custom, 3, `{"enabled":true,"channel":"candles","asset":"SPOT","interval":"1m"}`), with(custom, 3, `{"enabled":true,"channel":"candles","asset":"SPOT","interval":"5m"}`)},
 			"wildcard asset":            {with(custom, 3, `{"enabled":true,"channel":"candles","asset":"all","interval":"1m"}`), with(custom, 3, `{"enabled":true,"channel":"candles","asset":"all","interval":"5m"}`)},
 			"upper case wildcard":       {with(custom, 3, `{"enabled":true,"channel":"candles","asset":"ALL","interval":"1m"}`), with(custom, 3, `{"enabled":true,"channel":"candles","asset":"ALL","interval":"5m"}`)},
+			"wildcard without interval": {with(custom, 3, `{"enabled":true,"channel":"candles","asset":"all"}`), with(custom, 3, `{"enabled":true,"channel":"candles","asset":"all","interval":"5m"}`)},
+			"wildcard zero interval":    {with(custom, 3, `{"enabled":true,"channel":"candles","asset":"all","interval":"0s"}`), with(custom, 3, `{"enabled":true,"channel":"candles","asset":"all","interval":"5m"}`)},
+			"wildcard nanosecond zero":  {with(custom, 3, `{"enabled":true,"channel":"candles","asset":"all","interval":0}`), with(custom, 3, `{"enabled":true,"channel":"candles","asset":"all","interval":"5m"}`)},
+			"All without an interval":   {with(custom, 3, `{"enabled":true,"channel":"candles","asset":"All"}`), with(custom, 3, `{"enabled":true,"channel":"candles","asset":"All","interval":"5m"}`)},
+			"wildcard five minutes":     {with(custom, 3, `{"enabled":true,"channel":"candles","asset":"all","interval":"5m0s"}`), with(custom, 3, `{"enabled":true,"channel":"candles","asset":"all","interval":"5m0s"}`)},
+			"wildcard null interval":    {with(custom, 3, `{"enabled":true,"channel":"candles","asset":"all","interval":null}`), with(custom, 3, `{"enabled":true,"channel":"candles","asset":"all","interval":null}`)},
+			"wildcard with parameters":  {with(custom, 3, `{"enabled":true,"channel":"candles","asset":"all","params":{"custom":"keep"}}`), with(custom, 3, `{"enabled":true,"channel":"candles","asset":"all","params":{"custom":"keep"},"interval":"5m"}`)},
+			"disabled wildcard":         {with(custom, 3, `{"enabled":false,"channel":"candles","asset":"all"}`), with(custom, 3, `{"enabled":false,"channel":"candles","asset":"all"}`)},
+			"futures without interval":  {append(append([]string(nil), custom...), `{"enabled":true,"channel":"candles","asset":"futures"}`), append(append([]string(nil), custom...), `{"enabled":true,"channel":"candles","asset":"futures"}`)},
 			"futures":                   {append(append([]string(nil), custom...), `{"enabled":true,"channel":"candles","asset":"futures","interval":"1m"}`), append(append([]string(nil), custom...), `{"enabled":true,"channel":"candles","asset":"futures","interval":"5m"}`)},
 			"title case futures":        {append(append([]string(nil), custom...), `{"enabled":true,"channel":"candles","asset":"Futures","interval":"1m"}`), append(append([]string(nil), custom...), `{"enabled":true,"channel":"candles","asset":"Futures","interval":"5m"}`)},
 			"five minutes":              {with(custom, 3, fiveMinutes), with(custom, 3, fiveMinutes)},
@@ -155,8 +164,8 @@ func TestUpgradeExchange(t *testing.T) {
 			"candles with parameters":   {with(custom, 3, `{"enabled":true,"channel":"candles","asset":"spot","interval":"1m","params":{"custom":"keep"}}`), with(custom, 3, `{"enabled":true,"channel":"candles","asset":"spot","interval":"5m","params":{"custom":"keep"}}`)},
 			"candles with levels":       {with(custom, 3, `{"enabled":true,"channel":"candles","asset":"spot","interval":"1m","levels":10}`), with(custom, 3, `{"enabled":true,"channel":"candles","asset":"spot","interval":"5m","levels":10}`)},
 			"first entry":               {with(custom, 0, `{"enabled":true,"channel":"candles","asset":"spot","interval":"1m"}`), with(custom, 0, `{"enabled":true,"channel":"candles","asset":"spot","interval":"5m"}`)},
-			// The previous version requested a product channel without an asset for no products, which Coinbase refuses, so
-			// such an entry streamed nothing
+			// The previous version requested no products for a product channel without an asset or pairs, so the upgrade
+			// disables such an entry
 			"ticker without an asset":        {with(custom, 2, assetless), with(custom, 2, disabledAssetless)},
 			"empty asset":                    {with(custom, 2, `{"enabled":true,"channel":"ticker","asset":""}`), with(custom, 2, `{"enabled":false,"channel":"ticker","asset":""}`)},
 			"candles without an asset":       {with(custom, 3, `{"enabled":true,"channel":"candles","interval":"1m"}`), with(custom, 3, `{"enabled":false,"channel":"candles","interval":"1m"}`)},
@@ -213,11 +222,247 @@ func TestUpgradeExchange(t *testing.T) {
 		disabled := func(entries []string) string {
 			return strings.Replace(subscriptions(entries...), `{"name":"Coinbase",`, `{"name":"Coinbase","enabled":false,`, 1)
 		}
-		entries := append(with(previousDefaults, 3, field(spotCandles, `"interval":"1m"`)), `{"enabled":true,"channel":"ticker"}`)
-		exp := append(with(previousDefaults, 3, field(spotCandles, `"interval":"5m"`)), `{"enabled":false,"channel":"ticker"}`)
+		entries := append(with(previousDefaults, 3, field(spotCandles, `"interval":"1m"`)), `{"enabled":true,"channel":"ticker"}`,
+			`{"enabled":true,"channel":"orderbook","asset":"all","levels":50}`, `{"enabled":true,"channel":"candles","asset":"all"}`)
+		exp := append(with(previousDefaults, 3, field(spotCandles, `"interval":"5m"`)), `{"enabled":false,"channel":"ticker"}`,
+			`{"enabled":true,"channel":"orderbook","asset":"spot","levels":50}`, `{"enabled":true,"channel":"orderbook","asset":"futures","levels":50}`,
+			`{"enabled":true,"channel":"candles","asset":"all","interval":"5m"}`)
 		got, err := new(v24.Version).UpgradeExchange(t.Context(), []byte(disabled(entries)))
 		require.NoError(t, err, "UpgradeExchange must not error for a disabled exchange")
 		assert.JSONEq(t, disabled(exp), string(got), "UpgradeExchange should upgrade a disabled exchange's subscriptions as it does an enabled one's")
+	})
+
+	t.Run("moves product channels with pairs to their pairs' assets", func(t *testing.T) {
+		t.Parallel()
+		// The previous version requested a product channel without an asset for its pairs, whatever their asset
+		withPairs := func(pairs string, entries []string) string {
+			return strings.Replace(subscriptions(entries...), `{"name":"Coinbase",`, `{"name":"Coinbase","currencyPairs":{"pairs":`+pairs+`},`, 1)
+		}
+		listed := `{"spot":{"assetEnabled":true,"enabled":"BTC-USD","available":"BTC-USD,ETH-USD"},"futures":{"assetEnabled":true,"enabled":"BIP-20DEC30-CDE","available":"BIP-20DEC30-CDE,BIT-30OCT26-CDE"}}`
+		custom := with(previousDefaults, 7, strings.Replace(tickerBatch, `"enabled":true`, `"enabled":false`, 1))
+		extra := func(entries ...string) []string { return append(append([]string(nil), custom...), entries...) }
+		for name, tc := range map[string]struct {
+			pairs        string
+			entries, exp []string
+		}{
+			"enabled spot pair":      {listed, extra(`{"enabled":true,"channel":"ticker","pairs":"BTC-USD"}`), extra(`{"enabled":true,"channel":"ticker","pairs":"BTC-USD","asset":"spot"}`)},
+			"available spot pair":    {listed, extra(`{"enabled":true,"channel":"ticker","pairs":"ETH-USD"}`), extra(`{"enabled":true,"channel":"ticker","pairs":"ETH-USD","asset":"spot"}`)},
+			"enabled futures pair":   {listed, extra(`{"enabled":true,"channel":"ticker","pairs":"BIP-20DEC30-CDE"}`), extra(`{"enabled":true,"channel":"ticker","pairs":"BIP-20DEC30-CDE","asset":"futures"}`)},
+			"available futures pair": {listed, extra(`{"enabled":true,"channel":"ticker","pairs":"BIT-30OCT26-CDE"}`), extra(`{"enabled":true,"channel":"ticker","pairs":"BIT-30OCT26-CDE","asset":"futures"}`)},
+			"split by asset": {
+				listed,
+				extra(`{"enabled":true,"channel":"ticker","pairs":"DOGE-EUR,BIT-30OCT26-CDE,ETH-USD,BIP-20DEC30-CDE,BTC-USD"}`, spotTrades),
+				extra(`{"enabled":true,"channel":"ticker","pairs":"ETH-USD,BTC-USD","asset":"spot"}`, `{"enabled":true,"channel":"ticker","pairs":"BIT-30OCT26-CDE,BIP-20DEC30-CDE","asset":"futures"}`,
+					`{"enabled":false,"channel":"ticker","pairs":"DOGE-EUR"}`, spotTrades),
+			},
+			"first entry split": {
+				listed,
+				with(custom, 0, `{"enabled":true,"channel":"orderbook","pairs":"ETH-USD,BIT-30OCT26-CDE"}`),
+				append([]string{`{"enabled":true,"channel":"orderbook","pairs":"ETH-USD","asset":"spot"}`, `{"enabled":true,"channel":"orderbook","pairs":"BIT-30OCT26-CDE","asset":"futures"}`}, custom[1:]...),
+			},
+			"pairs neither list holds":   {listed, extra(`{"enabled":true,"channel":"ticker","pairs":"DOGE-EUR,BTCUSDC,BIT-30OCT26CDE"}`), extra(`{"enabled":false,"channel":"ticker","pairs":"DOGE-EUR,BTCUSDC,BIT-30OCT26CDE"}`)},
+			"pair enabled but unlisted":  {`{"spot":{"enabled":"BTC-USD,SOL-USD","available":"BTC-USD"}}`, extra(`{"enabled":true,"channel":"ticker","pairs":"SOL-USD"}`), extra(`{"enabled":false,"channel":"ticker","pairs":"SOL-USD"}`)},
+			"enabled pairs alone":        {`{"spot":{"enabled":"ETH-USD"},"futures":{"enabled":"BIT-30OCT26-CDE","available":null}}`, extra(`{"enabled":true,"channel":"ticker","pairs":"ETH-USD,BIT-30OCT26-CDE"}`), extra(`{"enabled":false,"channel":"ticker","pairs":"ETH-USD,BIT-30OCT26-CDE"}`)},
+			"configured delimiter":       {`{"spot":{"configFormat":{"delimiter":"::"},"available":"ETH::USD"}}`, extra(`{"enabled":true,"channel":"ticker","pairs":"ETH-USD"}`), extra(`{"enabled":true,"channel":"ticker","pairs":"ETH-USD","asset":"spot"}`)},
+			"disabled asset":             {`{"spot":{"assetEnabled":false,"available":"BTC-USD,ETH-USD"}}`, extra(`{"enabled":true,"channel":"ticker","pairs":"ETH-USD"}`), extra(`{"enabled":true,"channel":"ticker","pairs":"ETH-USD","asset":"spot"}`)},
+			"no pair lists":              {`null`, extra(`{"enabled":true,"channel":"ticker","pairs":"BTC-USD"}`), extra(`{"enabled":false,"channel":"ticker","pairs":"BTC-USD"}`)},
+			"spellings read alike":       {listed, extra(`{"enabled":true,"channel":"ticker","pairs":"btc_usd,ETHUSD,eth.usd,bit/30oct26-cde"}`), extra(`{"enabled":true,"channel":"ticker","pairs":"btc_usd,ETHUSD,eth.usd","asset":"spot"}`, `{"enabled":true,"channel":"ticker","pairs":"bit/30oct26-cde","asset":"futures"}`)},
+			"asset keys in any case":     {`{"Spot":{"available":"BTC-USD"},"FUTURES":{"available":"BIT-30OCT26-CDE"}}`, extra(`{"enabled":true,"channel":"ticker","pairs":"BIT-30OCT26-CDE,BTC-USD"}`), extra(`{"enabled":true,"channel":"ticker","pairs":"BTC-USD","asset":"spot"}`, `{"enabled":true,"channel":"ticker","pairs":"BIT-30OCT26-CDE","asset":"futures"}`)},
+			"asset keys in upper case":   {`{"SPOT":{"available":"BTC-USD"},"Futures":{"available":"BIT-30OCT26-CDE"}}`, extra(`{"enabled":true,"channel":"ticker","pairs":"BIT-30OCT26-CDE,BTC-USD"}`), extra(`{"enabled":true,"channel":"ticker","pairs":"BTC-USD","asset":"spot"}`, `{"enabled":true,"channel":"ticker","pairs":"BIT-30OCT26-CDE","asset":"futures"}`)},
+			"spot first where both list": {`{"spot":{"available":"BTC-USD"},"futures":{"available":"BTC-USD"}}`, extra(`{"enabled":true,"channel":"ticker","pairs":"BTC-USD"}`), extra(`{"enabled":true,"channel":"ticker","pairs":"BTC-USD","asset":"spot"}`)},
+			"candles": {
+				listed,
+				extra(`{"enabled":true,"channel":"candles","interval":"1m","pairs":"ETH-USD,BIT-30OCT26-CDE,DOGE-EUR"}`),
+				extra(`{"enabled":true,"channel":"candles","interval":"5m","pairs":"ETH-USD","asset":"spot"}`, `{"enabled":true,"channel":"candles","interval":"5m","pairs":"BIT-30OCT26-CDE","asset":"futures"}`,
+					`{"enabled":false,"channel":"candles","interval":"1m","pairs":"DOGE-EUR"}`),
+			},
+			"every product channel": {
+				listed,
+				extra(`{"enabled":true,"channel":"allTrades","pairs":"ETH-USD"}`, `{"enabled":true,"channel":"orderbook","pairs":"ETH-USD"}`, `{"enabled":true,"channel":"status","pairs":"BIT-30OCT26-CDE"}`, `{"enabled":true,"channel":"ticker_batch","pairs":"ETH-USD"}`),
+				extra(`{"enabled":true,"channel":"allTrades","pairs":"ETH-USD","asset":"spot"}`, `{"enabled":true,"channel":"orderbook","pairs":"ETH-USD","asset":"spot"}`, `{"enabled":true,"channel":"status","pairs":"BIT-30OCT26-CDE","asset":"futures"}`, `{"enabled":true,"channel":"ticker_batch","pairs":"ETH-USD","asset":"spot"}`),
+			},
+			"other fields kept": {
+				listed,
+				extra(`{"enabled":true,"channel":"orderbook","levels":10,"params":{"custom":"keep"},"authenticated":true,"note":"kept","pairs":"ETH-USD,DOGE-EUR,BIT-30OCT26-CDE"}`),
+				extra(`{"enabled":true,"channel":"orderbook","levels":10,"params":{"custom":"keep"},"authenticated":true,"note":"kept","pairs":"ETH-USD","asset":"spot"}`,
+					`{"enabled":true,"channel":"orderbook","levels":10,"params":{"custom":"keep"},"authenticated":true,"note":"kept","pairs":"BIT-30OCT26-CDE","asset":"futures"}`,
+					`{"enabled":false,"channel":"orderbook","levels":10,"params":{"custom":"keep"},"authenticated":true,"note":"kept","pairs":"DOGE-EUR"}`),
+			},
+			"empty asset":               {listed, extra(`{"enabled":true,"channel":"ticker","asset":"","pairs":"ETH-USD"}`), extra(`{"enabled":true,"channel":"ticker","asset":"spot","pairs":"ETH-USD"}`)},
+			"null asset":                {listed, extra(`{"enabled":true,"channel":"ticker","asset":null,"pairs":"ETH-USD"}`), extra(`{"enabled":true,"channel":"ticker","asset":"spot","pairs":"ETH-USD"}`)},
+			"all assets":                {listed, extra(`{"enabled":true,"channel":"ticker","asset":"all","pairs":"ETH-USD,BIT-30OCT26-CDE"}`), extra(`{"enabled":true,"channel":"ticker","asset":"all","pairs":"ETH-USD,BIT-30OCT26-CDE"}`)},
+			"capitalised pairs field":   {listed, extra(`{"enabled":true,"channel":"ticker","Pairs":"ETH-USD,BIT-30OCT26-CDE"}`), extra(`{"enabled":true,"channel":"ticker","Pairs":"ETH-USD,BIT-30OCT26-CDE","pairs":"ETH-USD","asset":"spot"}`, `{"enabled":true,"channel":"ticker","Pairs":"ETH-USD,BIT-30OCT26-CDE","pairs":"BIT-30OCT26-CDE","asset":"futures"}`)},
+			"empty pairs":               {listed, extra(`{"enabled":true,"channel":"ticker","pairs":""}`), extra(`{"enabled":false,"channel":"ticker","pairs":""}`)},
+			"null pairs":                {listed, extra(`{"enabled":true,"channel":"ticker","pairs":null}`), extra(`{"enabled":false,"channel":"ticker","pairs":null}`)},
+			"disabled":                  {listed, extra(`{"enabled":false,"channel":"ticker","pairs":"ETH-USD"}`), extra(`{"enabled":false,"channel":"ticker","pairs":"ETH-USD"}`)},
+			"enabled omitted":           {listed, extra(`{"channel":"ticker","pairs":"ETH-USD"}`), extra(`{"channel":"ticker","pairs":"ETH-USD"}`)},
+			"enabled null":              {listed, extra(`{"enabled":null,"channel":"candles","pairs":"ETH-USD"}`), extra(`{"enabled":null,"channel":"candles","pairs":"ETH-USD"}`)},
+			"account channel":           {listed, extra(`{"enabled":true,"channel":"myAccount","authenticated":true,"pairs":"ETH-USD"}`), extra(`{"enabled":true,"channel":"myAccount","authenticated":true,"pairs":"ETH-USD"}`)},
+			"spot pairs with an asset":  {listed, extra(`{"enabled":true,"channel":"ticker","asset":"futures","pairs":"ETH-USD"}`), extra(`{"enabled":true,"channel":"ticker","asset":"futures","pairs":"ETH-USD"}`)},
+			"defaults and one moved":    {listed, append(append([]string(nil), previousDefaults...), `{"enabled":true,"channel":"ticker","pairs":"ETH-USD"}`), append(append([]string(nil), previousDefaults...), `{"enabled":true,"channel":"ticker","pairs":"ETH-USD","asset":"spot"}`)},
+			"defaults and one unlisted": {listed, append(append([]string(nil), previousDefaults...), `{"enabled":true,"channel":"ticker","pairs":"DOGE-EUR"}`), append(append([]string(nil), currentDefaults...), `{"enabled":false,"channel":"ticker","pairs":"DOGE-EUR"}`)},
+			// Only a product channel without an asset but with pairs reads the pair lists
+			"pair lists unread": {`[]`, previousDefaults, currentDefaults},
+		} {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				version := new(v24.Version)
+				got, err := version.UpgradeExchange(t.Context(), []byte(withPairs(tc.pairs, tc.entries)))
+				require.NoError(t, err, "UpgradeExchange must not error")
+				assert.JSONEq(t, withPairs(tc.pairs, tc.exp), string(got), "UpgradeExchange should move a product channel without an asset to the assets holding its pairs")
+				again, err := version.UpgradeExchange(t.Context(), got)
+				require.NoError(t, err, "repeated UpgradeExchange must not error")
+				assert.Equal(t, got, again, "UpgradeExchange should be idempotent")
+			})
+		}
+	})
+
+	t.Run("moves all-asset entries the gateway refuses to spot and futures", func(t *testing.T) {
+		t.Parallel()
+		// The previous version streamed an entry on all assets on spot and futures, ignoring its interval and levels, as
+		// Advanced Trade does, where the gateway refuses settings it does not take; its pairs go to the assets listing them
+		listed := `{"spot":{"assetEnabled":true,"enabled":"BTC-USD","available":"BTC-USD,ETH-USD,ETH-USDC"},"futures":{"assetEnabled":true,"enabled":"BIP-20DEC30-CDE","available":"BIP-20DEC30-CDE,BIT-30OCT26-CDE"}}`
+		withPairs := func(entries []string) string {
+			return strings.Replace(subscriptions(entries...), `{"name":"Coinbase",`, `{"name":"Coinbase","currencyPairs":{"pairs":`+listed+`},`, 1)
+		}
+		custom := with(previousDefaults, 7, strings.Replace(tickerBatch, `"enabled":true`, `"enabled":false`, 1))
+		extra := func(entries ...string) []string { return append(append([]string(nil), custom...), entries...) }
+		scoped := func(entry string) []string {
+			return []string{strings.Replace(entry, `"asset":"all"`, `"asset":"spot"`, 1), strings.Replace(entry, `"asset":"all"`, `"asset":"futures"`, 1)}
+		}
+		for name, tc := range map[string]struct{ entries, exp []string }{
+			"ticker interval":               {extra(`{"enabled":true,"channel":"ticker","asset":"all","interval":"1m"}`), extra(scoped(`{"enabled":true,"channel":"ticker","asset":"all","interval":"1m"}`)...)},
+			"trades interval":               {extra(`{"enabled":true,"channel":"allTrades","asset":"all","interval":"1m"}`), extra(scoped(`{"enabled":true,"channel":"allTrades","asset":"all","interval":"1m"}`)...)},
+			"order book interval":           {extra(`{"enabled":true,"channel":"orderbook","asset":"all","interval":"1m"}`), extra(scoped(`{"enabled":true,"channel":"orderbook","asset":"all","interval":"1m"}`)...)},
+			"sub-second interval":           {extra(`{"enabled":true,"channel":"ticker","asset":"all","interval":"500ms"}`), extra(scoped(`{"enabled":true,"channel":"ticker","asset":"all","interval":"500ms"}`)...)},
+			"nanosecond interval":           {extra(`{"enabled":true,"channel":"ticker","asset":"all","interval":2000000000}`), extra(scoped(`{"enabled":true,"channel":"ticker","asset":"all","interval":2000000000}`)...)},
+			"order book levels":             {extra(`{"enabled":true,"channel":"orderbook","asset":"all","levels":50}`), extra(scoped(`{"enabled":true,"channel":"orderbook","asset":"all","levels":50}`)...)},
+			"negative levels":               {extra(`{"enabled":true,"channel":"orderbook","asset":"all","levels":-10}`), extra(scoped(`{"enabled":true,"channel":"orderbook","asset":"all","levels":-10}`)...)},
+			"grouping the gateway refuses":  {extra(`{"enabled":true,"channel":"orderbook","asset":"all","levels":10,"params":{"group":"3"}}`), extra(scoped(`{"enabled":true,"channel":"orderbook","asset":"all","levels":10,"params":{"group":"3"}}`)...)},
+			"grouping as a refused number":  {extra(`{"enabled":true,"channel":"orderbook","asset":"all","levels":20,"params":{"group":2.5}}`), extra(scoped(`{"enabled":true,"channel":"orderbook","asset":"all","levels":20,"params":{"group":2.5}}`)...)},
+			"levels with an interval taken": {extra(`{"enabled":true,"channel":"orderbook","asset":"all","levels":50,"interval":"1s"}`), extra(scoped(`{"enabled":true,"channel":"orderbook","asset":"all","levels":50,"interval":"1s"}`)...)},
+			"upper case wildcard": {
+				extra(`{"enabled":true,"channel":"ticker","asset":"ALL","interval":"1m"}`),
+				extra(`{"enabled":true,"channel":"ticker","asset":"spot","interval":"1m"}`, `{"enabled":true,"channel":"ticker","asset":"futures","interval":"1m"}`),
+			},
+			"pairs split by asset": {
+				extra(`{"enabled":true,"channel":"ticker","asset":"all","interval":"1m","params":{"custom":"keep"},"pairs":"BIT-30OCT26-CDE,DOGE-EUR,ETH-USD,XRP-EUR,BTC-USD"}`),
+				extra(`{"enabled":true,"channel":"ticker","asset":"spot","interval":"1m","params":{"custom":"keep"},"pairs":"ETH-USD,BTC-USD"}`,
+					`{"enabled":true,"channel":"ticker","asset":"futures","interval":"1m","params":{"custom":"keep"},"pairs":"BIT-30OCT26-CDE"}`,
+					`{"enabled":false,"channel":"ticker","asset":"all","interval":"1m","params":{"custom":"keep"},"pairs":"DOGE-EUR,XRP-EUR"}`),
+			},
+			"grouping refused with pairs": {
+				extra(`{"enabled":true,"channel":"orderbook","asset":"all","levels":10,"params":{"group":"3"},"pairs":"BTC-USD,BIT-30OCT26-CDE"}`),
+				extra(`{"enabled":true,"channel":"orderbook","asset":"spot","levels":10,"params":{"group":"3"},"pairs":"BTC-USD"}`,
+					`{"enabled":true,"channel":"orderbook","asset":"futures","levels":10,"params":{"group":"3"},"pairs":"BIT-30OCT26-CDE"}`),
+			},
+			"two entries split apart": {
+				extra(`{"enabled":true,"channel":"ticker","asset":"all","interval":"1m","pairs":"BTC-USD"}`, `{"enabled":true,"channel":"allTrades","asset":"all","interval":"1m","pairs":"BIT-30OCT26-CDE"}`),
+				extra(`{"enabled":true,"channel":"ticker","asset":"spot","interval":"1m","pairs":"BTC-USD"}`, `{"enabled":true,"channel":"allTrades","asset":"futures","interval":"1m","pairs":"BIT-30OCT26-CDE"}`),
+			},
+			"candles with pairs": {
+				extra(`{"enabled":true,"channel":"candles","asset":"all","pairs":"BTC-USD,BIT-30OCT26-CDE"}`),
+				extra(`{"enabled":true,"channel":"candles","asset":"all","pairs":"BTC-USD,BIT-30OCT26-CDE","interval":"5m"}`),
+			},
+			"one asset's pairs":   {extra(`{"enabled":true,"channel":"orderbook","asset":"ALL","levels":50,"pairs":"BIP-20DEC30-CDE,bit_30oct26-cde"}`), extra(`{"enabled":true,"channel":"orderbook","asset":"futures","levels":50,"pairs":"BIP-20DEC30-CDE,bit_30oct26-cde"}`)},
+			"a USDC alias's pair": {extra(`{"enabled":true,"channel":"ticker","asset":"all","interval":"1m","pairs":"ETH-USDC"}`), extra(`{"enabled":true,"channel":"ticker","asset":"spot","interval":"1m","pairs":"ETH-USDC"}`)},
+			"unlisted pairs":      {extra(`{"enabled":true,"channel":"allTrades","asset":"all","interval":"1m","pairs":"DOGE-EUR"}`), extra(`{"enabled":false,"channel":"allTrades","asset":"all","interval":"1m","pairs":"DOGE-EUR"}`)},
+			"empty pairs":         {extra(`{"enabled":true,"channel":"ticker","asset":"all","interval":"1m","pairs":""}`), extra(scoped(`{"enabled":true,"channel":"ticker","asset":"all","interval":"1m","pairs":""}`)...)},
+			"pairs the gateway's settings take": {
+				extra(`{"enabled":true,"channel":"ticker","asset":"all","pairs":"BIT-30OCT26-CDE,BTC-USD"}`),
+				extra(`{"enabled":true,"channel":"ticker","asset":"all","pairs":"BIT-30OCT26-CDE,BTC-USD"}`),
+			},
+			"other fields kept": {extra(`{"enabled":true,"channel":"orderbook","asset":"all","levels":50,"params":{"custom":"keep"},"authenticated":true,"note":"kept"}`), extra(scoped(`{"enabled":true,"channel":"orderbook","asset":"all","levels":50,"params":{"custom":"keep"},"authenticated":true,"note":"kept"}`)...)},
+			"trades fields kept": {
+				extra(`{"enabled":true,"channel":"allTrades","asset":"all","interval":"2s","levels":25,"params":{"custom":"my-feed"},"authenticated":true,"note":"kept"}`),
+				extra(scoped(`{"enabled":true,"channel":"allTrades","asset":"all","interval":"2s","levels":25,"params":{"custom":"my-feed"},"authenticated":true,"note":"kept"}`)...),
+			},
+			"ticker fields kept": {
+				extra(`{"enabled":true,"channel":"ticker","asset":"all","interval":"1m","levels":25,"params":{"group":"3"},"authenticated":true,"note":"kept","pairs":"BIP-20DEC30-CDE,ETH-USD"}`),
+				extra(`{"enabled":true,"channel":"ticker","asset":"spot","interval":"1m","levels":25,"params":{"group":"3"},"authenticated":true,"note":"kept","pairs":"ETH-USD"}`,
+					`{"enabled":true,"channel":"ticker","asset":"futures","interval":"1m","levels":25,"params":{"group":"3"},"authenticated":true,"note":"kept","pairs":"BIP-20DEC30-CDE"}`),
+			},
+			"five minute interval":       {extra(`{"enabled":true,"channel":"ticker","asset":"all","interval":"5m"}`), extra(scoped(`{"enabled":true,"channel":"ticker","asset":"all","interval":"5m"}`)...)},
+			"interval with levels taken": {extra(`{"enabled":true,"channel":"orderbook","asset":"all","interval":"2s","levels":10,"params":{"group":"5"}}`), extra(scoped(`{"enabled":true,"channel":"orderbook","asset":"all","interval":"2s","levels":10,"params":{"group":"5"}}`)...)},
+			"grouping as decimal text":   {extra(`{"enabled":true,"channel":"orderbook","asset":"all","levels":10,"params":{"group":"5.0"}}`), extra(scoped(`{"enabled":true,"channel":"orderbook","asset":"all","levels":10,"params":{"group":"5.0"}}`)...)},
+			"grouping false":             {extra(`{"enabled":true,"channel":"orderbook","asset":"all","levels":10,"params":{"group":false}}`), extra(scoped(`{"enabled":true,"channel":"orderbook","asset":"all","levels":10,"params":{"group":false}}`)...)},
+			"first entry": {
+				with(custom, 0, `{"enabled":true,"channel":"allTrades","asset":"all","interval":"1h"}`),
+				append(scoped(`{"enabled":true,"channel":"allTrades","asset":"all","interval":"1h"}`), custom[1:]...),
+			},
+			"with candles": {
+				extra(`{"enabled":true,"channel":"candles","asset":"all"}`, `{"enabled":true,"channel":"orderbook","asset":"all","levels":50}`),
+				extra(append([]string{`{"enabled":true,"channel":"candles","asset":"all","interval":"5m"}`}, scoped(`{"enabled":true,"channel":"orderbook","asset":"all","levels":50}`)...)...),
+			},
+			"defaults and one refused": {
+				append(append([]string(nil), previousDefaults...), `{"enabled":true,"channel":"ticker","asset":"all","interval":"1m"}`),
+				append(append([]string(nil), previousDefaults...), scoped(`{"enabled":true,"channel":"ticker","asset":"all","interval":"1m"}`)...),
+			},
+			// The disabled entry is set aside, as any disabled entry is, so the rest is the previous defaults
+			"defaults and one unlisted": {
+				append(append([]string(nil), previousDefaults...), `{"enabled":true,"channel":"orderbook","asset":"all","levels":50,"pairs":"DOGE-EUR"}`),
+				append(append([]string(nil), currentDefaults...), `{"enabled":false,"channel":"orderbook","asset":"all","levels":50,"pairs":"DOGE-EUR"}`),
+			},
+			// Each of these generates on the gateway's assets too
+			"intervals the gateway takes": {
+				extra(`{"enabled":true,"channel":"ticker","asset":"all","interval":"100ms"}`, `{"enabled":true,"channel":"allTrades","asset":"all","interval":"1s"}`, `{"enabled":true,"channel":"orderbook","asset":"all","interval":"raw"}`,
+					`{"enabled":true,"channel":"ticker","asset":"all","interval":-1}`, `{"enabled":true,"channel":"allTrades","asset":"all","interval":100000000}`, `{"enabled":true,"channel":"orderbook","asset":"all","interval":"0s"}`),
+				extra(`{"enabled":true,"channel":"ticker","asset":"all","interval":"100ms"}`, `{"enabled":true,"channel":"allTrades","asset":"all","interval":"1s"}`, `{"enabled":true,"channel":"orderbook","asset":"all","interval":"raw"}`,
+					`{"enabled":true,"channel":"ticker","asset":"all","interval":-1}`, `{"enabled":true,"channel":"allTrades","asset":"all","interval":100000000}`, `{"enabled":true,"channel":"orderbook","asset":"all","interval":"0s"}`),
+			},
+			"levels the gateway takes": {
+				extra(`{"enabled":true,"channel":"orderbook","asset":"all","levels":1}`, `{"enabled":true,"channel":"orderbook","asset":"all","levels":10}`, `{"enabled":true,"channel":"orderbook","asset":"all","levels":20}`,
+					`{"enabled":true,"channel":"orderbook","asset":"all","levels":0}`, `{"enabled":true,"channel":"orderbook","asset":"all","levels":null}`),
+				extra(`{"enabled":true,"channel":"orderbook","asset":"all","levels":1}`, `{"enabled":true,"channel":"orderbook","asset":"all","levels":10}`, `{"enabled":true,"channel":"orderbook","asset":"all","levels":20}`,
+					`{"enabled":true,"channel":"orderbook","asset":"all","levels":0}`, `{"enabled":true,"channel":"orderbook","asset":"all","levels":null}`),
+			},
+			"groupings the gateway takes": {
+				extra(`{"enabled":true,"channel":"orderbook","asset":"all","levels":10,"params":{"group":"25"}}`, `{"enabled":true,"channel":"orderbook","asset":"all","levels":1,"params":{"group":100}}`,
+					`{"enabled":true,"channel":"orderbook","asset":"all","levels":20,"params":{"group":"none"}}`, `{"enabled":true,"channel":"orderbook","asset":"all","params":{"group":"3"}}`,
+					`{"enabled":true,"channel":"orderbook","asset":"all","levels":10,"params":{"group":1e1}}`, `{"enabled":true,"channel":"orderbook","asset":"all","levels":10,"params":{"group":null}}`),
+				extra(`{"enabled":true,"channel":"orderbook","asset":"all","levels":10,"params":{"group":"25"}}`, `{"enabled":true,"channel":"orderbook","asset":"all","levels":1,"params":{"group":100}}`,
+					`{"enabled":true,"channel":"orderbook","asset":"all","levels":20,"params":{"group":"none"}}`, `{"enabled":true,"channel":"orderbook","asset":"all","params":{"group":"3"}}`,
+					`{"enabled":true,"channel":"orderbook","asset":"all","levels":10,"params":{"group":1e1}}`, `{"enabled":true,"channel":"orderbook","asset":"all","levels":10,"params":{"group":null}}`),
+			},
+			// The gateway reads levels only for its order book, and does not stream the status and ticker batch channels
+			"settings the gateway ignores": {
+				extra(`{"enabled":true,"channel":"ticker","asset":"all","levels":50}`, `{"enabled":true,"channel":"allTrades","asset":"all","levels":50}`,
+					`{"enabled":true,"channel":"status","asset":"all","interval":"1m","levels":50}`, `{"enabled":true,"channel":"ticker_batch","asset":"all","interval":"1m"}`),
+				extra(`{"enabled":true,"channel":"ticker","asset":"all","levels":50}`, `{"enabled":true,"channel":"allTrades","asset":"all","levels":50}`,
+					`{"enabled":true,"channel":"status","asset":"all","interval":"1m","levels":50}`, `{"enabled":true,"channel":"ticker_batch","asset":"all","interval":"1m"}`),
+			},
+			"on spot and futures": {
+				extra(`{"enabled":true,"channel":"ticker","asset":"spot","interval":"1m"}`, `{"enabled":true,"channel":"orderbook","asset":"futures","levels":50}`),
+				extra(`{"enabled":true,"channel":"ticker","asset":"spot","interval":"1m"}`, `{"enabled":true,"channel":"orderbook","asset":"futures","levels":50}`),
+			},
+			"disabled":        {extra(`{"enabled":false,"channel":"ticker","asset":"all","interval":"1m"}`), extra(`{"enabled":false,"channel":"ticker","asset":"all","interval":"1m"}`)},
+			"enabled omitted": {extra(`{"channel":"orderbook","asset":"all","levels":50}`), extra(`{"channel":"orderbook","asset":"all","levels":50}`)},
+			"enabled null":    {extra(`{"enabled":null,"channel":"orderbook","asset":"all","levels":50}`), extra(`{"enabled":null,"channel":"orderbook","asset":"all","levels":50}`)},
+			// The config loader refuses these, as the previous version's did
+			"interval the loader refuses": {extra(`{"enabled":true,"channel":"ticker","asset":"all","interval":"1y"}`), extra(`{"enabled":true,"channel":"ticker","asset":"all","interval":"1y"}`)},
+			"levels the loader refuses":   {extra(`{"enabled":true,"channel":"orderbook","asset":"all","levels":"50"}`), extra(`{"enabled":true,"channel":"orderbook","asset":"all","levels":"50"}`)},
+		} {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				version := new(v24.Version)
+				got, err := version.UpgradeExchange(t.Context(), []byte(withPairs(tc.entries)))
+				require.NoError(t, err, "UpgradeExchange must not error")
+				assert.JSONEq(t, withPairs(tc.exp), string(got), "UpgradeExchange should move an all-asset entry the gateway refuses to spot and futures")
+				again, err := version.UpgradeExchange(t.Context(), got)
+				require.NoError(t, err, "repeated UpgradeExchange must not error")
+				assert.Equal(t, got, again, "UpgradeExchange should be idempotent")
+			})
+		}
+	})
+
+	t.Run("reports pair lists it cannot decode", func(t *testing.T) {
+		t.Parallel()
+		input := []byte(`{"name":"Coinbase","currencyPairs":{"pairs":{"spot":{"available":["BTC-USD"]}}},"features":{"subscriptions":[{"enabled":true,"channel":"ticker","pairs":"BTC-USD"}]}}`)
+		got, err := new(v24.Version).UpgradeExchange(t.Context(), input)
+		var typeErr *json.UnmarshalTypeError
+		require.ErrorAs(t, err, &typeErr, "UpgradeExchange must wrap the decoding error")
+		assert.ErrorContains(t, err, "error decoding Coinbase pairs", "UpgradeExchange should report pair lists it cannot decode")
+		assert.Equal(t, input, got, "failed UpgradeExchange should preserve the input")
 	})
 }
 
@@ -274,6 +519,20 @@ func TestDowngradeExchange(t *testing.T) {
 			"disabled kept": {
 				entries: append(append([]string(nil), previousDefaults...), strings.Replace(balanceSummary, `"enabled":true`, `"enabled":false`, 1)),
 				exp:     append(append([]string(nil), previousDefaults...), strings.Replace(balanceSummary, `"enabled":true`, `"enabled":false`, 1)),
+			},
+			// The previous version requests a moved entry's pairs on its asset, when the asset is enabled with enabled pairs
+			"moved pairs kept": {
+				entries: append(append([]string(nil), previousDefaults...), `{"enabled":true,"channel":"ticker","pairs":"ETH-USD","asset":"spot"}`,
+					`{"enabled":true,"channel":"candles","interval":"5m","pairs":"BIT-30OCT26-CDE","asset":"futures"}`, `{"enabled":false,"channel":"ticker","pairs":"DOGE-EUR"}`),
+				exp: append(append([]string(nil), previousDefaults...), `{"enabled":true,"channel":"ticker","pairs":"ETH-USD","asset":"spot"}`,
+					`{"enabled":true,"channel":"candles","interval":"5m","pairs":"BIT-30OCT26-CDE","asset":"futures"}`, `{"enabled":false,"channel":"ticker","pairs":"DOGE-EUR"}`),
+			},
+			// The previous version streams entries moved from all assets on spot and futures, as it streamed the entry
+			"entries moved from all assets kept": {
+				entries: append(append([]string(nil), previousDefaults...), `{"enabled":true,"channel":"orderbook","asset":"spot","levels":50}`,
+					`{"enabled":true,"channel":"orderbook","asset":"futures","levels":50}`, `{"enabled":true,"channel":"candles","asset":"all","interval":"5m"}`),
+				exp: append(append([]string(nil), previousDefaults...), `{"enabled":true,"channel":"orderbook","asset":"spot","levels":50}`,
+					`{"enabled":true,"channel":"orderbook","asset":"futures","levels":50}`, `{"enabled":true,"channel":"candles","asset":"all","interval":"5m"}`),
 			},
 			"customised current defaults": {
 				entries: append(append([]string(nil), currentDefaults...), balanceSummary),
@@ -429,6 +688,8 @@ func TestMigrationRejectsMalformedConfigs(t *testing.T) {
 		"subscriptions object":  {input: `{"features":{"subscriptions":{}}}`, errContains: "error decoding Coinbase subscriptions"},
 		"subscription string":   {input: `{"features":{"subscriptions":["ticker","allTrades"]}}`, errContains: "error decoding Coinbase subscriptions"},
 		"params string":         {input: subscriptions(with(previousDefaults, 2, field(spotTicker, `"params":"BTC-USD"`))...), errContains: "error decoding Coinbase subscriptions"},
+		"pairs array":           {input: subscriptions(with(previousDefaults, 2, field(spotTicker, `"pairs":["BTC-USD"]`))...), errContains: "error decoding Coinbase subscriptions"},
+		"enabled string":        {input: `{"features":{"subscriptions":[{"enabled":"true","channel":"ticker"}]}}`, errContains: "error decoding Coinbase subscriptions"},
 		"subscriptions missing": {input: `{"features":{"subscriptions":}}`, errContains: "error getting Coinbase subscriptions"},
 	} {
 		for direction, migrate := range map[string]func(context.Context, []byte) ([]byte, error){
@@ -471,6 +732,42 @@ func TestRegisteredMigration(t *testing.T) {
 	reupgraded, err := versions.Manager.Deploy(t.Context(), downgraded, 24)
 	require.NoError(t, err, "Deploy must reapply v24")
 	assert.JSONEq(t, expected, string(reupgraded), "Reapplying v24 should reproduce the upgraded configuration")
+
+	t.Run("moved pairs", func(t *testing.T) {
+		t.Parallel()
+		pairs := `"currencyPairs":{"pairs":{"spot":{"enabled":"BTC-USD","available":"BTC-USD,ETH-USD"},"futures":{"enabled":"BIP-20DEC30-CDE","available":"BIP-20DEC30-CDE,BIT-30OCT26-CDE"}}}`
+		input := []byte(`{"version":23,"exchanges":[{"name":"Coinbase",` + pairs + `,"features":{"subscriptions":[` + previous + `,{"enabled":true,"channel":"candles","pairs":"ETH-USD,BIT-30OCT26-CDE,DOGE-EUR"}]}}]}`)
+		moved := `{"enabled":true,"channel":"candles","pairs":"ETH-USD","asset":"spot"},{"enabled":true,"channel":"candles","pairs":"BIT-30OCT26-CDE","asset":"futures"},{"enabled":false,"channel":"candles","pairs":"DOGE-EUR"}`
+		upgraded := `{"version":24,"exchanges":[{"name":"Coinbase",` + pairs + `,"features":{"subscriptions":[` + previous + `,` + moved + `]}}]}`
+		out, err := versions.Manager.Deploy(t.Context(), input, 24)
+		require.NoError(t, err, "Deploy must apply the registered v24 upgrade")
+		assert.JSONEq(t, upgraded, string(out), "Deploy should move the candles to the assets holding their pairs")
+		// The downgrade keeps the moved pairs for the previous version to request on their assets
+		downgraded, err := versions.Manager.Deploy(t.Context(), out, 23)
+		require.NoError(t, err, "Deploy must downgrade from v24")
+		assert.JSONEq(t, `{"version":23,"exchanges":[{"name":"Coinbase",`+pairs+`,"features":{"subscriptions":[`+previous+`,`+moved+`]}}]}`, string(downgraded), "Downgrade should keep the moved candles")
+		reupgraded, err := versions.Manager.Deploy(t.Context(), downgraded, 24)
+		require.NoError(t, err, "Deploy must reapply v24")
+		assert.JSONEq(t, upgraded, string(reupgraded), "Reapplying v24 should reproduce the upgraded configuration")
+	})
+
+	t.Run("all-asset entries the gateway refuses", func(t *testing.T) {
+		t.Parallel()
+		input := []byte(`{"version":23,"exchanges":[{"name":"Coinbase","features":{"subscriptions":[` + previous +
+			`,{"enabled":true,"channel":"orderbook","asset":"all","levels":50},{"enabled":true,"channel":"candles","asset":"all"}]}}]}`)
+		changed := `{"enabled":true,"channel":"orderbook","asset":"spot","levels":50},{"enabled":true,"channel":"orderbook","asset":"futures","levels":50},` +
+			`{"enabled":true,"channel":"candles","asset":"all","interval":"5m"}`
+		upgraded := `{"version":24,"exchanges":[{"name":"Coinbase","features":{"subscriptions":[` + previous + `,` + changed + `]}}]}`
+		out, err := versions.Manager.Deploy(t.Context(), input, 24)
+		require.NoError(t, err, "Deploy must apply the registered v24 upgrade")
+		assert.JSONEq(t, upgraded, string(out), "Deploy should move the order book to spot and futures and give the candles five minutes")
+		downgraded, err := versions.Manager.Deploy(t.Context(), out, 23)
+		require.NoError(t, err, "Deploy must downgrade from v24")
+		assert.JSONEq(t, `{"version":23,"exchanges":[{"name":"Coinbase","features":{"subscriptions":[`+previous+`,`+changed+`]}}]}`, string(downgraded), "Downgrade should keep the changed entries")
+		reupgraded, err := versions.Manager.Deploy(t.Context(), downgraded, 24)
+		require.NoError(t, err, "Deploy must reapply v24")
+		assert.JSONEq(t, upgraded, string(reupgraded), "Reapplying v24 should reproduce the upgraded configuration")
+	})
 }
 
 func TestMigrationRoundTripsDisabledEntries(t *testing.T) {

@@ -315,6 +315,13 @@ func TestWebsocketHandleLevel2(t *testing.T) {
 		require.NoError(t, s.SetState(subscription.ResubscribingState), "SetState must not error")
 		require.NoError(t, conn.Subscriptions().Add(s), "Add must not error")
 		assert.NoError(t, ex.wsHandleLevel2(t.Context(), conn, envelope), "wsHandleLevel2 should drop an update to a book awaiting its new snapshot")
+
+		// Coinbase streams a USDC alias's book as its USD product, so each of the product's books finds the alias's subscription
+		alias := &subscription.Subscription{Channel: subscription.OrderbookChannel, QualifiedChannel: wsChannelLevel2, Asset: asset.Spot, Pairs: currency.Pairs{testETHUSDC.Format(productIDFormat)}}
+		require.NoError(t, alias.SetState(subscription.ResubscribingState), "SetState must not error for the alias")
+		require.NoError(t, conn.Subscriptions().Add(alias), "Add must not error for the alias")
+		envelope.Events = json.RawMessage(`[{"type":"update","product_id":"ETH-USD","updates":[{"side":"bid","price_level":"1","new_quantity":"1"}]}]`)
+		assert.NoError(t, ex.wsHandleLevel2(t.Context(), conn, envelope), "wsHandleLevel2 should drop updates to the books a USDC alias's subscription streams while they await a snapshot")
 	})
 }
 
@@ -2881,6 +2888,35 @@ func TestWebsocketInvalidateBooks(t *testing.T) { //nolint:tparallel // the case
 	}
 	ex.wsInvalidateBooks(&subscription.Subscription{Asset: asset.Spot})
 	ex.wsInvalidateBooks(&subscription.Subscription{Asset: asset.Spot, Pairs: currency.Pairs{currency.NewPair(currency.XRP, currency.USD)}})
+
+	t.Run("a subscription labelled with another asset", func(t *testing.T) {
+		books := []struct {
+			a           asset.Item
+			p           currency.Pair
+			invalidated bool
+		}{
+			{asset.Spot, testETHUSD, true},
+			{asset.Spot, testETHUSDC, true},
+			{asset.Futures, testFuturesPair, true},
+			{asset.Spot, currency.NewBTCUSD(), false},
+			{asset.Futures, testETHUSD, false},
+		}
+		for _, b := range books {
+			require.NoErrorf(t, ex.Websocket.Orderbook.LoadSnapshot(t.Context(), &orderbook.Book{
+				Exchange: ex.Name, Pair: b.p, Asset: b.a, Bids: orderbook.Levels{{Price: 1, Amount: 1}}, Asks: orderbook.Levels{{Price: 2, Amount: 1}}, LastUpdated: time.Now(),
+			}), "LoadSnapshot must not error for %s %s", b.a, b.p)
+		}
+		ex.wsInvalidateBooks(&subscription.Subscription{Asset: asset.Futures, Pairs: currency.Pairs{testETHUSD}})
+		ex.wsInvalidateBooks(&subscription.Subscription{Asset: asset.Spot, Pairs: currency.Pairs{testFuturesPair}})
+		for _, b := range books {
+			_, err := ex.Websocket.Orderbook.GetOrderbook(b.p, b.a)
+			if b.invalidated {
+				assert.ErrorIsf(t, err, orderbook.ErrOrderbookInvalid, "wsInvalidateBooks should invalidate the %s %s book its product's messages load", b.a, b.p)
+			} else {
+				assert.NoErrorf(t, err, "wsInvalidateBooks should leave the %s %s book of another product", b.a, b.p)
+			}
+		}
+	})
 }
 
 // testGenerateSubscription returns the subscription a generator expands from a configured one, for comparison
@@ -3977,6 +4013,140 @@ func TestSetupFromVersion23CustomisedConfig(t *testing.T) {
 			assert.Truef(t, slices.ContainsFunc(marketData, func(s *subscription.Subscription) bool { return s.Channel == channel && s.Asset == asset.Spot }), "the upgraded configuration should subscribe spot's %s channel", channel)
 		})
 	}
+
+	t.Run("a product channel with pairs and no asset", func(t *testing.T) {
+		t.Parallel()
+		// The previous version requested candles without an asset for their pairs, whatever their asset, so the upgrade
+		// moves them to the assets whose available pairs hold them, and leaves a pair neither holds disabled
+		withPairs, err := jsonparser.Set(raw, []byte(`[{"enabled":true,"channel":"ticker","asset":"spot"},`+
+			`{"enabled":true,"channel":"candles","pairs":"BTC-USD,BIT-30OCT26-CDE,DOGE-EUR"}]`), "features", "subscriptions")
+		require.NoError(t, err, "jsonparser.Set must not error for the subscriptions")
+		withPairs, err = jsonparser.Set(withPairs, []byte(`{"bypassConfigFormatUpgrades":false,"requestFormat":{"uppercase":true,"delimiter":"-"},`+
+			`"configFormat":{"uppercase":true,"delimiter":"-"},"useGlobalFormat":true,"pairs":{`+
+			`"futures":{"assetEnabled":true,"enabled":"BIP-20DEC30-CDE,BIT-30OCT26-CDE","available":"BIP-20DEC30-CDE,BIT-30OCT26-CDE"},`+
+			`"spot":{"assetEnabled":true,"enabled":"BTC-USD","available":"BTC-USD,ETH-USD"}}}`), "currencyPairs")
+		require.NoError(t, err, "jsonparser.Set must not error for the pairs")
+		path := filepath.Join(t.TempDir(), "config.json")
+		require.NoError(t, os.WriteFile(path, []byte(`{"name":"test","version":23,"encryptConfig":-1,"exchanges":[`+string(withPairs)+`]}`), 0o600), "WriteFile must save the version 23 config")
+		var cfg config.Config
+		require.NoError(t, cfg.ReadConfigFromFile(path, true), "ReadConfigFromFile must upgrade the version 23 config")
+		exchCfg, err := cfg.GetExchangeConfig("Coinbase")
+		require.NoError(t, err, "GetExchangeConfig must not error")
+		ex := new(Exchange)
+		ex.SetDefaults()
+		ex.Websocket = sharedtestvalues.NewTestWebsocket()
+		ex.Accounts = accounts.MustNewAccounts(ex)
+		require.NoError(t, ex.Setup(exchCfg), "Setup must not error for the upgraded configuration")
+		ex.Name = t.Name()
+		marketData, err := ex.generateMarketDataSubscriptions(t.Context())
+		require.NoError(t, err, "generateMarketDataSubscriptions must not error for the upgraded configuration")
+		var candles []string
+		for _, s := range marketData {
+			if s.Channel == subscription.CandlesChannel {
+				candles = append(candles, s.Asset.String()+" "+s.Pairs.Join())
+			}
+		}
+		assert.ElementsMatch(t, []string{"spot BTC-USD", "futures BIT-30OCT26-CDE"}, candles, "the upgraded configuration should generate candles subscriptions for the pairs on their assets")
+	})
+
+	t.Run("all-asset entries the gateway refuses", func(t *testing.T) {
+		t.Parallel()
+		// The previous version streamed an entry on all assets on spot and futures, ignoring its interval and levels, so
+		// the upgrade keeps such an entry generating once a gateway pair is enabled, and one the gateway takes streams there
+		previous := `[{"enabled":true,"channel":"heartbeat"},{"enabled":true,"channel":"status","asset":"all"},` +
+			`{"enabled":true,"channel":"ticker","asset":"spot"},{"enabled":true,"channel":"candles","asset":"spot"},` +
+			`{"enabled":true,"channel":"allTrades","asset":"spot"},{"enabled":true,"channel":"orderbook","asset":"spot"},` +
+			`{"enabled":true,"channel":"myAccount","asset":"all","authenticated":true},{"enabled":false,"channel":"ticker_batch","asset":"spot"}]`
+		spotEntries := map[string]string{
+			subscription.TickerChannel:    `{"enabled":true,"channel":"ticker","asset":"spot"}`,
+			subscription.CandlesChannel:   `{"enabled":true,"channel":"candles","asset":"spot"}`,
+			subscription.AllTradesChannel: `{"enabled":true,"channel":"allTrades","asset":"spot"}`,
+			subscription.OrderbookChannel: `{"enabled":true,"channel":"orderbook","asset":"spot"}`,
+		}
+		withoutGateway := []asset.Item{asset.Spot, asset.Futures}
+		withGateway := []asset.Item{asset.Spot, asset.Futures, asset.USDCMarginedFutures}
+		for name, tc := range map[string]struct {
+			channel, entry string
+			assets         []asset.Item
+			products       []string
+		}{
+			"candles without an interval":         {subscription.CandlesChannel, `{"enabled":true,"channel":"candles","asset":"all"}`, withGateway, nil},
+			"candles with a zero interval":        {subscription.CandlesChannel, `{"enabled":true,"channel":"candles","asset":"ALL","interval":0}`, withGateway, nil},
+			"ticker interval":                     {subscription.TickerChannel, `{"enabled":true,"channel":"ticker","asset":"all","interval":"1m"}`, withoutGateway, nil},
+			"trades interval":                     {subscription.AllTradesChannel, `{"enabled":true,"channel":"allTrades","asset":"all","interval":"1m"}`, withoutGateway, nil},
+			"order book interval":                 {subscription.OrderbookChannel, `{"enabled":true,"channel":"orderbook","asset":"all","interval":"1m"}`, withoutGateway, nil},
+			"order book levels":                   {subscription.OrderbookChannel, `{"enabled":true,"channel":"orderbook","asset":"all","levels":50}`, withoutGateway, nil},
+			"order book grouping":                 {subscription.OrderbookChannel, `{"enabled":true,"channel":"orderbook","asset":"all","levels":10,"params":{"group":"3"}}`, withoutGateway, nil},
+			"order book levels the gateway takes": {subscription.OrderbookChannel, `{"enabled":true,"channel":"orderbook","asset":"all","levels":10,"params":{"group":5}}`, withGateway, nil},
+			"ticker interval the gateway takes":   {subscription.TickerChannel, `{"enabled":true,"channel":"ticker","asset":"all","interval":"1s"}`, withGateway, nil},
+			"explicit pairs split by asset": {
+				subscription.OrderbookChannel, `{"enabled":true,"channel":"orderbook","asset":"all","levels":50,"pairs":"BIT-30OCT26-CDE,BTC-USD"}`,
+				withoutGateway,
+				[]string{"spot BTC-USD", "futures BIT-30OCT26-CDE"},
+			},
+			"a USDC alias's pair": {subscription.TickerChannel, `{"enabled":true,"channel":"ticker","asset":"all","interval":"1m","pairs":"ETH-USDC"}`, []asset.Item{asset.Spot}, []string{"spot ETH-USDC"}},
+		} {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				entries := strings.Replace(previous, spotEntries[tc.channel], tc.entry, 1)
+				require.NotEqual(t, previous, entries, "the entry must replace the spot entry of its channel")
+				saved, err := jsonparser.Set(raw, []byte(entries), "features", "subscriptions")
+				require.NoError(t, err, "jsonparser.Set must not error for the subscriptions")
+				saved, err = jsonparser.Set(saved, []byte(`{"bypassConfigFormatUpgrades":false,"requestFormat":{"uppercase":true,"delimiter":"-"},`+
+					`"configFormat":{"uppercase":true,"delimiter":"-"},"useGlobalFormat":true,"pairs":{`+
+					`"futures":{"assetEnabled":true,"enabled":"BIP-20DEC30-CDE","available":"BIP-20DEC30-CDE,BIT-30OCT26-CDE"},`+
+					`"spot":{"assetEnabled":true,"enabled":"BTC-USD","available":"BTC-USD,ETH-USD,ETH-USDC"}}}`), "currencyPairs")
+				require.NoError(t, err, "jsonparser.Set must not error for the pairs")
+				path := filepath.Join(t.TempDir(), "config.json")
+				require.NoError(t, os.WriteFile(path, []byte(`{"name":"test","version":23,"encryptConfig":-1,"exchanges":[`+string(saved)+`]}`), 0o600), "WriteFile must save the version 23 config")
+				var cfg config.Config
+				require.NoError(t, cfg.ReadConfigFromFile(path, true), "ReadConfigFromFile must upgrade the version 23 config")
+				exchCfg, err := cfg.GetExchangeConfig("Coinbase")
+				require.NoError(t, err, "GetExchangeConfig must not error")
+				ex := new(Exchange)
+				ex.SetDefaults()
+				ex.Websocket = sharedtestvalues.NewTestWebsocket()
+				ex.Accounts = accounts.MustNewAccounts(ex)
+				require.NoError(t, ex.Setup(exchCfg), "Setup must not error for the upgraded configuration")
+				ex.Name = t.Name()
+				ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+				require.NoError(t, ex.CurrencyPairs.StorePairs(asset.USDCMarginedFutures, currency.Pairs{testUSDCPerpetual}, false), "StorePairs must not error for the available perpetual")
+				require.NoError(t, ex.CurrencyPairs.StorePairs(asset.USDCMarginedFutures, currency.Pairs{testUSDCPerpetual}, true), "StorePairs must not error for the enabled perpetual")
+				var subs subscription.List
+				for _, generator := range []struct {
+					name     string
+					generate func(context.Context) (subscription.List, error)
+				}{
+					{"market data", ex.generateMarketDataSubscriptions},
+					{"user", ex.generateUserSubscriptions},
+					{"gateway streams", ex.generateDerivativesStreamsSubscriptions},
+					{"gateway private", ex.generateDerivativesPrivateSubscriptions},
+				} {
+					generated, err := generator.generate(t.Context())
+					require.NoErrorf(t, err, "%s generation must not error once a gateway pair is enabled", generator.name)
+					subs = append(subs, generated...)
+				}
+				var assets []asset.Item
+				var products []string
+				for _, s := range subs {
+					if s.Channel != tc.channel {
+						continue
+					}
+					if !slices.Contains(assets, s.Asset) {
+						assets = append(assets, s.Asset)
+					}
+					products = append(products, s.Asset.String()+" "+s.Pairs.Join())
+					if tc.channel == subscription.CandlesChannel {
+						assert.Equalf(t, kline.FiveMin, s.Interval, "the upgraded configuration should subscribe five minute candles on %s", s.Asset)
+					}
+				}
+				assert.ElementsMatch(t, tc.assets, assets, "the upgraded entry should generate its channel on the assets the gateway's settings allow")
+				if tc.products != nil {
+					assert.ElementsMatch(t, tc.products, products, "the upgraded entry should generate each explicit pair on the asset listing it")
+				}
+			})
+		}
+	})
 }
 
 func TestWebsocketResubscribe(t *testing.T) {
@@ -4063,8 +4233,55 @@ func TestWebsocketResubscribeBook(t *testing.T) {
 		state := ex.wsConnections.get(conn)
 		claimed := state.claimResubscription(ex.Websocket.GetSubscriptions())
 		t.Cleanup(func() { state.releaseResubscription(claimed) })
-		assert.True(t, ex.wsResubscribeBook(t.Context(), conn, asset.Spot, "BTC-USD"), "wsResubscribeBook should handle an update for a book being resubscribed")
+		assert.True(t, ex.wsResubscribeBook(t.Context(), conn, "BTC-USD"), "wsResubscribeBook should handle an update for a book being resubscribed")
 		_, err = ex.Websocket.Orderbook.GetOrderbook(currency.NewBTCUSD(), asset.Spot)
 		assert.NoError(t, err, "wsResubscribeBook should leave a claimed book to the resubscription holding it")
+	})
+
+	t.Run("a subscription labelled with another asset", func(t *testing.T) {
+		t.Parallel()
+		venue := new(advancedTradeVenue)
+		ex, err := connectAdvancedTradeTestExchange(t, venue, subscription.List{{Enabled: true, Asset: asset.Spot, Channel: subscription.OrderbookChannel, Pairs: currency.Pairs{testFuturesPair}}})
+		require.NoError(t, err, "Connect must subscribe to the mock venue")
+		conn, err := ex.Websocket.GetConnection(websocketMarketDataConnection)
+		require.NoError(t, err, "GetConnection must not error")
+		require.Len(t, venue.requestsFor(wsChannelLevel2), 1, "the book must be subscribed once")
+		assert.True(t, ex.wsResubscribeBook(t.Context(), conn, "BIP-20DEC30-CDE"), "wsResubscribeBook should resubscribe the book streaming the product whatever asset labels it")
+		require.Eventually(t, func() bool { return len(venue.requestsFor(wsChannelLevel2)) == 3 }, 30*time.Second, time.Millisecond, "the book must be unsubscribed and subscribed again")
+	})
+
+	t.Run("only the level2 subscription streaming the product", func(t *testing.T) {
+		t.Parallel()
+		venue := new(advancedTradeVenue)
+		btcEUR := currency.NewPair(currency.BTC, currency.EUR)
+		ex, err := connectAdvancedTradeTestExchange(t, venue, subscription.List{
+			{Enabled: true, Asset: asset.Futures, Channel: subscription.OrderbookChannel, Pairs: currency.Pairs{currency.NewBTCUSD()}},
+			{Enabled: true, Asset: asset.Spot, Channel: subscription.OrderbookChannel, Pairs: currency.Pairs{btcEUR}},
+			{Enabled: true, Asset: asset.Spot, Channel: subscription.TickerChannel, Pairs: currency.Pairs{testETHUSD}},
+		})
+		require.NoError(t, err, "Connect must subscribe to the mock venue")
+		conn, err := ex.Websocket.GetConnection(websocketMarketDataConnection)
+		require.NoError(t, err, "GetConnection must not error")
+		books, tickers := len(venue.requestsFor(wsChannelLevel2)), len(venue.requestsFor(wsChannelTicker))
+		assert.False(t, ex.wsResubscribeBook(t.Context(), conn, "ETH-USD"), "wsResubscribeBook should leave a product only a ticker subscription streams")
+		assert.False(t, ex.wsResubscribeBook(t.Context(), conn, "BTC-GBP"), "wsResubscribeBook should leave a product no level2 subscription streams")
+		assert.True(t, ex.wsResubscribeBook(t.Context(), conn, "BTC-USD"), "wsResubscribeBook should resubscribe the futures-labelled book streaming the spot product")
+		require.Eventually(t, func() bool { return len(venue.requestsFor(wsChannelLevel2)) == books+2 }, 30*time.Second, time.Millisecond, "the book must be unsubscribed and subscribed again")
+		for _, r := range venue.requestsFor(wsChannelLevel2)[books:] {
+			assert.Equalf(t, []string{"BTC-USD"}, r.ProductIDs, "the %s request should name only the product resubscribed", r.Type)
+		}
+		assert.Len(t, venue.requestsFor(wsChannelTicker), tickers, "wsResubscribeBook should not resubscribe the ticker")
+	})
+
+	t.Run("a USDC alias's subscription", func(t *testing.T) {
+		t.Parallel()
+		venue := new(advancedTradeVenue)
+		ex, err := connectAdvancedTradeTestExchange(t, venue, subscription.List{{Enabled: true, Asset: asset.Spot, Channel: subscription.OrderbookChannel, Pairs: currency.Pairs{testETHUSDC}}})
+		require.NoError(t, err, "Connect must subscribe to the mock venue")
+		conn, err := ex.Websocket.GetConnection(websocketMarketDataConnection)
+		require.NoError(t, err, "GetConnection must not error")
+		require.Len(t, venue.requestsFor(wsChannelLevel2), 1, "the book must be subscribed once")
+		assert.True(t, ex.wsResubscribeBook(t.Context(), conn, "ETH-USD"), "wsResubscribeBook should resubscribe an alias's book for the USD product Coinbase streams it as")
+		require.Eventually(t, func() bool { return len(venue.requestsFor(wsChannelLevel2)) == 3 }, 30*time.Second, time.Millisecond, "the book must be unsubscribed and subscribed again")
 	})
 }

@@ -267,7 +267,7 @@ func (e *Exchange) wsHandleLevel2(ctx context.Context, conn websocket.Connection
 					UpdateTime: envelope.Timestamp,
 				})
 				if errors.Is(err, orderbook.ErrOrderbookInvalid) || errors.Is(err, orderbook.ErrDepthNotFound) {
-					if e.wsResubscribeBook(ctx, conn, a, ev.ProductID) {
+					if e.wsResubscribeBook(ctx, conn, ev.ProductID) {
 						// The book awaits its new snapshot
 						err = nil
 					}
@@ -299,11 +299,11 @@ func level2Levels(updates []WebsocketLevel2Update) (bids, asks orderbook.Levels,
 	return bids, asks, nil
 }
 
-// wsResubscribeBook resubscribes the connection's level2 subscription streaming a product, in the background, so
-// Coinbase sends a new snapshot of its book; it reports whether the subscription is resubscribing
-func (e *Exchange) wsResubscribeBook(ctx context.Context, conn websocket.Connection, a asset.Item, productID string) bool {
+// wsResubscribeBook resubscribes the connection's level2 subscription streaming a product, whatever asset labels it, in
+// the background, so Coinbase sends a new snapshot of its book; it reports whether the subscription is resubscribing
+func (e *Exchange) wsResubscribeBook(ctx context.Context, conn websocket.Connection, productID string) bool {
 	for _, s := range conn.Subscriptions().List() {
-		if s.QualifiedChannel != wsChannelLevel2 || s.Asset != a || len(s.Pairs) != 1 || e.websocketStreamProduct(a, s.Pairs[0]) != productID {
+		if s.QualifiedChannel != wsChannelLevel2 || len(s.Pairs) != 1 || e.websocketStreamProduct(s.Asset, s.Pairs[0]) != productID {
 			continue
 		}
 		if e.wsConnections.get(conn).isResubscribing(s) {
@@ -317,18 +317,19 @@ func (e *Exchange) wsResubscribeBook(ctx context.Context, conn websocket.Connect
 }
 
 // wsInvalidateBooks invalidates the books a level2 subscription streams, its pair's and its USDC aliases', until a new
-// snapshot loads them
+// snapshot loads them. They are invalidated for the asset its product's messages load them for, which a subscription
+// to all assets naming the product can label with another
 func (e *Exchange) wsInvalidateBooks(s *subscription.Subscription) {
 	if len(s.Pairs) != 1 {
 		return
 	}
-	_, pairs, err := e.websocketPairs(e.websocketStreamProduct(s.Asset, s.Pairs[0]))
+	a, pairs, err := e.websocketPairs(e.websocketStreamProduct(s.Asset, s.Pairs[0]))
 	if err != nil {
 		return
 	}
 	for _, p := range pairs {
 		// A book not yet loaded has nothing to invalidate
-		_ = e.Websocket.Orderbook.InvalidateOrderbook(p, s.Asset)
+		_ = e.Websocket.Orderbook.InvalidateOrderbook(p, a)
 	}
 }
 
