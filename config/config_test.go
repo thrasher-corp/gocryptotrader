@@ -1651,6 +1651,15 @@ func assertEndpointsDropped(t *testing.T, data, saved []byte, version uint16) {
 	}
 }
 
+// requireSavedVersion checks that a config saved at the given version holds that version, so a case that upgrades it
+// again starts from the version it names
+func requireSavedVersion(t *testing.T, saved []byte, version uint16) {
+	t.Helper()
+	savedVersion, err := jsonparser.GetInt(saved, "version")
+	require.NoError(t, err, "GetInt must read the saved config version")
+	require.EqualValuesf(t, version, savedVersion, "saved config must hold version %d", version)
+}
+
 // savedConfigAt returns the config fixture as the given version saves it, and the config the loader must make of it
 // unedited: the fixture as a round trip through that version restores it
 func savedConfigAt(t *testing.T, version uint16) (data []byte, expected *Config) {
@@ -1660,6 +1669,7 @@ func savedConfigAt(t *testing.T, version uint16) (data []byte, expected *Config)
 	expected = new(Config)
 	require.NoError(t, json.Unmarshal(restoredFixture(t, fixture, version), expected), "Unmarshal must decode the restored config fixture")
 	data = configversion.SavedConfig(t, version)
+	requireSavedVersion(t, data, version)
 	require.Equalf(t, expected, readSavedConfig(t, data), "ReadConfigFromFile must load the unedited version %d config as the restored fixture", version)
 	return data, expected
 }
@@ -1723,6 +1733,7 @@ func TestConfigFixturesRoundTrip(t *testing.T) {
 				t.Parallel()
 				saved, err := versions.Manager.Deploy(t.Context(), bytes.Clone(fixture), version)
 				require.NoErrorf(t, err, "Deploy must downgrade the config to version %d", version)
+				requireSavedVersion(t, saved, version)
 				assertEndpointsDropped(t, fixture, saved, version)
 				upgraded, err := versions.Manager.Deploy(t.Context(), saved, versions.UseLatestVersion)
 				require.NoErrorf(t, err, "Deploy must upgrade the config from version %d", version)
@@ -1775,6 +1786,7 @@ func TestConfigFixturesRoundTrip(t *testing.T) {
 					t.Parallel()
 					saved, err := versions.Manager.Deploy(t.Context(), bytes.Clone(customised), floor)
 					require.NoErrorf(t, err, "Deploy must save the config at version %d", floor)
+					requireSavedVersion(t, saved, floor)
 					assertEndpointsDropped(t, customised, saved, floor)
 					upgraded, err := versions.Manager.Deploy(t.Context(), bytes.Clone(saved), versions.UseLatestVersion)
 					require.NoErrorf(t, err, "Deploy must bring the config saved at version %d to the latest version", floor)
