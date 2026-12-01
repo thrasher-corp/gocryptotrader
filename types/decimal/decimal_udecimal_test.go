@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"math"
 	"math/big"
-	"math/bits"
 	"strconv"
 	"strings"
 	"testing"
@@ -498,15 +497,14 @@ func TestDecimalUnmarshalJSON(t *testing.T) {
 		"UnmarshalJSON should wrap the extended parser error")
 	// The parser limit counts the quotes. 200 bytes of quoted JSON still go to
 	// udecimal's parser, which keeps a trailing zero's precision, while 199 or
-	// 200 quoted digits go to NewFromString, which stores a small value in
-	// udecimal's u128 form.
+	// 200 quoted characters go to NewFromString, which drops it.
 	for _, tc := range []struct {
 		name, text   string
 		nativeParser bool
 	}{
 		{name: "quoted fraction at the parser limit", text: strings.Repeat("9", maxStringDigits-4) + ".0", nativeParser: true},
-		{name: "199 quoted digits", text: strings.Repeat("0", maxStringDigits-2) + "3"},
-		{name: "200 quoted digits", text: strings.Repeat("0", maxStringDigits-1) + "3"},
+		{name: "199 quoted characters", text: strings.Repeat("9", maxStringDigits-3) + ".0"},
+		{name: "200 quoted characters", text: strings.Repeat("9", maxStringDigits-2) + ".0"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -577,30 +575,45 @@ func TestDecimalUnmarshalText(t *testing.T) {
 
 func TestDecimalMarshalBinary(t *testing.T) {
 	t.Parallel()
-	// The native encoding stores the coefficient in whole machine words, so the
-	// most digits that fit its one-byte length depend on the word size.
-	maxEncodableNines := 597
-	if bits.UintSize == 32 {
-		maxEncodableNines = 606
-	}
+	smallest := MustFromString("0.0000000000000000001")
 	for _, tc := range []struct {
-		name, value string
-		expected    error
+		name     string
+		value    Decimal
+		expected error
 	}{
-		{name: "short value", value: "1.25"},
-		{name: "longest encodable value", value: strings.Repeat("9", maxEncodableNines)},
-		{name: "length byte overflow", value: strings.Repeat("9", maxEncodableNines+1), expected: udecimal.ErrInvalidBinaryData},
+		{name: "short value", value: MustFromString("1.25")},
+		{name: "longest readable integer", value: MustFromString(strings.Repeat("9", maxStringDigits))},
+		{name: "longest readable integer with stored fractional zeroes", value: MustFromString(strings.Repeat("9", maxStringDigits)).Add(smallest).Sub(smallest)},
+		{name: "longest readable fraction", value: MustFromString(strings.Repeat("1", maxStringDigits-maxPrecision-1) + "." + strings.Repeat("1", maxPrecision))},
+		{name: "longest readable negative fraction", value: MustFromString("-" + strings.Repeat("1", maxStringDigits-maxPrecision-2) + "." + strings.Repeat("1", maxPrecision))},
+		{name: "longest readable short fraction", value: MustFromString(strings.Repeat("9", maxStringDigits-2) + ".1")},
+		{name: "longest readable short fraction with stored zeroes", value: MustFromString(strings.Repeat("8", maxStringDigits-2) + ".1").Add(smallest).Sub(smallest)},
+		{name: "longest readable negative short fraction", value: MustFromString("-" + strings.Repeat("9", maxStringDigits-3) + ".9")},
+		{name: "integer past the decoder limit", value: MustFromString(strings.Repeat("9", maxStringDigits+1)), expected: udecimal.ErrInvalidBinaryData},
+		{name: "power of ten past the decoder limit", value: MustFromString("1" + strings.Repeat("0", maxStringDigits)), expected: udecimal.ErrInvalidBinaryData},
+		{name: "power of ten with stored zeroes past the decoder limit", value: MustFromString("1" + strings.Repeat("0", maxStringDigits)).Add(smallest).Sub(smallest), expected: udecimal.ErrInvalidBinaryData},
+		{name: "short fraction past the decoder limit", value: MustFromString("1" + strings.Repeat("0", maxStringDigits-2) + ".1"), expected: udecimal.ErrInvalidBinaryData},
+		{name: "negative integer past the decoder limit", value: MustFromString("-" + strings.Repeat("9", maxStringDigits)), expected: udecimal.ErrInvalidBinaryData},
+		{name: "negative fraction past the decoder limit", value: MustFromString("-" + strings.Repeat("1", maxStringDigits-maxPrecision-1) + "." + strings.Repeat("1", maxPrecision)), expected: udecimal.ErrInvalidBinaryData},
+		{name: "length byte overflow", value: MustFromString(strings.Repeat("9", 607)), expected: udecimal.ErrInvalidBinaryData},
+		// Only udecimal's PowInt32 precision wrap (quagmt/udecimal#63) holds more than 19 places.
+		{name: "precision past the decoder limit", value: MustFromString("0.001").Pow(NewFromInt(715827891)), expected: udecimal.ErrInvalidBinaryData},
+		{name: "precision past the native formatter", value: MustFromString("0.001").Pow(NewFromInt(715827896)), expected: udecimal.ErrInvalidBinaryData},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			data, err := MustFromString(tc.value).MarshalBinary()
+			data, err := tc.value.MarshalBinary()
 			require.ErrorIs(t, err, tc.expected, "MarshalBinary must return the expected error")
 			if tc.expected != nil {
+				assert.Nil(t, data, "MarshalBinary should not return data with an error")
 				return
 			}
+			native, err := tc.value.value.MarshalBinary()
+			require.NoError(t, err, "udecimal must encode the value")
+			assert.Equal(t, native, data, "MarshalBinary should write udecimal's native encoding")
 			var result Decimal
 			require.NoError(t, result.UnmarshalBinary(data), "UnmarshalBinary must parse native binary data")
-			assert.Equal(t, tc.value, result.String(), "MarshalBinary should round-trip the value")
+			assert.Equal(t, tc.value.String(), result.String(), "MarshalBinary should round-trip the value")
 		})
 	}
 }
@@ -609,10 +622,13 @@ func TestDecimalUnmarshalBinary(t *testing.T) {
 	t.Parallel()
 	seededData, err := NewFromInt(7).MarshalBinary()
 	require.NoError(t, err, "MarshalBinary must encode the seeded receiver")
+	pastDecoderLimit, err := MustFromString(strings.Repeat("9", maxStringDigits+1)).value.MarshalBinary()
+	require.NoError(t, err, "udecimal must encode a value past its decoder limit")
 	for _, tc := range []struct {
 		name string
 		data []byte
 	}{
+		{name: "value past the decoder limit", data: pastDecoderLimit},
 		{name: "short payload", data: []byte{1, 2}},
 		{name: "invalid native text", data: []byte("1.25")},
 		{name: "unsupported precision", data: []byte{0, 255, 11, 0, 0, 0, 0, 0, 0, 0, 125}},

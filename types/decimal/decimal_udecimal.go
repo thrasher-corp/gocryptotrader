@@ -272,7 +272,7 @@ func (d *Decimal) UnmarshalJSON(data []byte) error {
 	// udecimal's UnmarshalJSON would read the quoted string "null" as null too,
 	// so parse the unquoted text with its text decoder instead. The parser limit
 	// counts the JSON as received, quotes included.
-	if len(data) <= maxStringDigits && useNativeParser(text) {
+	if len(data) <= maxStringDigits {
 		if err := d.value.UnmarshalText(text); err == nil {
 			return nil
 		}
@@ -293,7 +293,7 @@ func (d Decimal) MarshalText() ([]byte, error) {
 // UnmarshalText implements encoding.TextUnmarshaler. As in the default build, d
 // is zero after a decoding failure.
 func (d *Decimal) UnmarshalText(data []byte) error {
-	if useNativeParser(data) {
+	if len(data) <= maxStringDigits {
 		if err := d.value.UnmarshalText(data); err == nil {
 			return nil
 		}
@@ -308,16 +308,18 @@ func (d *Decimal) UnmarshalText(data []byte) error {
 
 // MarshalBinary implements encoding.BinaryMarshaler using udecimal's native format.
 func (d Decimal) MarshalBinary() ([]byte, error) {
-	data, err := d.value.MarshalBinary()
-	if err != nil {
-		return nil, err
+	// The native decoder refuses more than maxPrecision places and text over its
+	// 200-character parser limit, so refuse both here rather than write bytes it
+	// cannot read back. A 128-bit coefficient within maxPrecision places has at
+	// most 41 characters, so only a larger one needs formatting to measure.
+	if precision := d.value.Prec(); precision > maxPrecision {
+		return nil, fmt.Errorf("%w: precision %d exceeds %d", udecimal.ErrInvalidBinaryData, precision, maxPrecision)
 	}
-	// The native format stores its total length in one byte. Refuse values that
-	// would otherwise produce an encoding its own decoder cannot read.
-	if len(data) > maxEncodedBinaryBytes {
-		return nil, fmt.Errorf("%w: encoded decimal exceeds %d bytes", udecimal.ErrInvalidBinaryData, maxEncodedBinaryBytes)
+	_, _, _, _, fitsU128 := d.value.ToHiLo() //nolint:dogsled // Only the 128-bit fit decides whether to measure the text.
+	if !fitsU128 && len(d.value.String()) > maxStringDigits {
+		return nil, fmt.Errorf("%w: decimal text exceeds %d characters", udecimal.ErrInvalidBinaryData, maxStringDigits)
 	}
-	return data, nil
+	return d.value.MarshalBinary()
 }
 
 // UnmarshalBinary implements encoding.BinaryUnmarshaler using udecimal's native format.
@@ -380,7 +382,7 @@ func (d *Decimal) Scan(value any) error {
 	if len(text) > 2 && text[0] == '"' && text[len(text)-1] == '"' {
 		text = text[1 : len(text)-1]
 	}
-	if useNativeParser(text) {
+	if len(text) <= maxStringDigits {
 		if err := d.value.Scan(text); err == nil {
 			return nil
 		}

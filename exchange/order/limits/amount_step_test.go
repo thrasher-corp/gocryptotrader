@@ -324,11 +324,13 @@ func TestAmountStepCommonBaseIncrement(t *testing.T) {
 		t.Parallel()
 		var fractionalZeros decimal.Decimal
 		require.NoError(t, fractionalZeros.UnmarshalText([]byte("2.0000000000000000000")), "UnmarshalText must keep the trailing zeros")
-		largeOdd := new(big.Int).Sub(new(big.Int).Lsh(big.NewInt(1), 1970), big.NewInt(1))
+		// Its common multiple has 200 digits, the most udecimal's binary decoder accepts.
+		largeOdd := new(big.Int).Sub(new(big.Int).Lsh(big.NewInt(1), 663), big.NewInt(1))
 		for _, tc := range []struct {
-			name          string
-			first, second AmountStep
-			expected      string
+			name           string
+			first, second  AmountStep
+			expected       string
+			storedAsParsed bool
 		}{
 			{
 				name:     "fraction padded past the decode exponent limit",
@@ -337,15 +339,17 @@ func TestAmountStepCommonBaseIncrement(t *testing.T) {
 				expected: "0.6",
 			},
 			{
-				name:     "large integer beside trailing fractional zeros",
-				first:    AmountStep{Increment: fractionalZeros, ContractMultiplier: decimal.NewFromInt(1)},
-				second:   AmountStep{Increment: decimal.MustFromString(largeOdd.String()), ContractMultiplier: decimal.NewFromInt(1)},
-				expected: new(big.Int).Lsh(largeOdd, 1).String(),
+				name:           "large integer beside trailing fractional zeros",
+				first:          AmountStep{Increment: fractionalZeros, ContractMultiplier: decimal.NewFromInt(1)},
+				second:         AmountStep{Increment: decimal.MustFromString(largeOdd.String()), ContractMultiplier: decimal.NewFromInt(1)},
+				expected:       new(big.Int).Lsh(largeOdd, 1).String(),
+				storedAsParsed: true,
 			},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
-				for _, operands := range [][2]AmountStep{{tc.first, tc.second}, {tc.second, tc.first}} {
+				var encodings [2][]byte
+				for i, operands := range [][2]AmountStep{{tc.first, tc.second}, {tc.second, tc.first}} {
 					result, err := operands[0].CommonBaseIncrement(operands[1])
 					require.NoError(t, err, "CommonBaseIncrement must accept valid inputs")
 					assert.Equal(t, tc.expected, result.String(), "CommonBaseIncrement should return the expected increment")
@@ -354,6 +358,13 @@ func TestAmountStepCommonBaseIncrement(t *testing.T) {
 					var decoded decimal.Decimal
 					require.NoError(t, decoded.UnmarshalBinary(data), "UnmarshalBinary must decode the encoded increment")
 					assert.True(t, decoded.Equal(result), "UnmarshalBinary should restore the increment")
+					encodings[i] = data
+				}
+				assert.Equal(t, encodings[0], encodings[1], "CommonBaseIncrement should store the common multiple alike in either order")
+				if tc.storedAsParsed {
+					expected, err := decimal.MustFromString(tc.expected).MarshalBinary()
+					require.NoError(t, err, "MarshalBinary must encode the expected increment")
+					assert.Equal(t, expected, encodings[0], "CommonBaseIncrement should store the common multiple as its parsed text")
 				}
 			})
 		}

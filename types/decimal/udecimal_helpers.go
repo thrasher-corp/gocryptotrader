@@ -18,9 +18,8 @@ import (
 const Implementation = "quagmt/udecimal"
 
 const (
-	maxPrecision          = 19
-	maxStringDigits       = 200
-	maxEncodedBinaryBytes = 255
+	maxPrecision    = 19
+	maxStringDigits = 200
 
 	// shopspringMaxDecodeExponent is shopspring's default MaxDecodeExponent.
 	// udecimal's precision and expansion bounds already reject large exponents
@@ -49,14 +48,6 @@ var (
 	// decimal128MaxCoefficient is 10^34 - 1, the largest Decimal128 coefficient.
 	decimal128MaxCoefficient = new(big.Int).Sub(new(big.Int).Exp(big.NewInt(10), big.NewInt(34), nil), big.NewInt(1))
 )
-
-// useNativeParser reports whether text may go to udecimal's own parser. Beyond
-// its u128 fast path, that parser removes a leading '-' and lets big.Int read
-// the rest, which accepts a second sign, so text starting "-+" or "--" goes to
-// NewFromString instead.
-func useNativeParser[T string | []byte](text T) bool {
-	return len(text) <= maxStringDigits && (len(text) < 2 || text[0] != '-' || (text[1] != '+' && text[1] != '-'))
-}
 
 // parseUdecimal reconstructs values beyond udecimal's 200-character parser
 // limit because internal arithmetic can produce larger values.
