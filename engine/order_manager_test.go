@@ -1211,6 +1211,31 @@ func TestProcessOrders(t *testing.T) {
 			})
 		}
 	})
+
+	t.Run("orders on pairs each enabled under one asset are looked up in one sweep", func(t *testing.T) {
+		// Shares the order manager with the other subtests, so it runs serially
+		unlisted := map[asset.Item]currency.Pair{
+			asset.Spot:    currency.NewPair(currency.LTC, currency.USD),
+			asset.Futures: currency.NewPair(currency.XRP, currency.USD),
+		}
+		for a, pair := range unlisted {
+			available, err := exch.GetBase().CurrencyPairs.GetPairs(a, false)
+			require.NoError(t, err, "GetPairs must not error")
+			require.NoError(t, exch.GetBase().CurrencyPairs.StorePairs(a, append(available, pair), false), "StorePairs must accept the pair")
+			require.NoError(t, exch.GetBase().CurrencyPairs.EnablePair(a, pair), "EnablePair must enable the pair")
+			require.NoError(t, m.orderStore.add(&order.Detail{
+				Exchange: testExchange, OrderID: "unlisted-only-" + a.String(), Pair: pair, Type: order.Limit, Side: order.Buy,
+				Price: 61000, Amount: 1, RemainingAmount: 1, Status: order.Open, LastUpdated: time.Now().Add(-time.Hour),
+			}), "order store must accept the order")
+		}
+		m.processOrders(t.Context())
+		for a := range unlisted {
+			stored, err := m.GetOrdersFiltered(&order.Filter{OrderID: "unlisted-only-" + a.String()})
+			require.NoError(t, err, "stored order lookup must not error")
+			require.Len(t, stored, 1, "order must remain in the store")
+			assert.Equalf(t, order.Cancelled, stored[0].Status, "sweep should look up the order with no asset type on the pair only %s enables", a)
+		}
+	})
 }
 
 func TestGetOrdersFiltered(t *testing.T) {
@@ -1421,6 +1446,36 @@ func TestFetchAndUpdateExchangeOrder(t *testing.T) {
 		require.NoError(t, err, "the position must remain open")
 		assert.True(t, position.LatestSize.Equal(decimal.NewFromInt(10)), "the tracked size should remain ten contracts")
 		assert.True(t, position.UnrealisedPNL.IsZero(), "the update should preserve unrealised PNL")
+	})
+
+	t.Run("futures listing can enrich an undated fill-only lookup", func(t *testing.T) {
+		m := OrdersSetup(t)
+		exch, err := m.orderStore.exchangeManager.GetExchangeByName(testExchange)
+		require.NoError(t, err, "the test exchange must be loaded")
+		seen := &order.Detail{OrderID: "futures-fill-only", Pair: btcusdPair}
+		require.NoError(t, m.FetchAndUpdateExchangeOrder(t.Context(), exch, seen, asset.Futures), "the fill-only lookup must be stored")
+		stored, err := m.GetByExchangeAndID(testExchange, seen.OrderID)
+		require.NoError(t, err, "the order must be available after the lookup")
+		assert.True(t, stored.Date.IsZero(), "the fill-only lookup should leave the order creation time unset")
+
+		placed := time.Unix(1700000000, 0).UTC()
+		listing := &order.Detail{
+			Exchange: testExchange, OrderID: seen.OrderID, AssetType: asset.Futures, Pair: btcusdPair,
+			Side: order.Long, Status: order.Open, Amount: 3, Price: 60, Date: placed,
+		}
+		upserted, err := m.UpsertOrder(listing)
+		require.NoError(t, err, "the open order listing must update and track the order")
+		assert.False(t, upserted.IsNewOrder, "the listing should enrich the existing order")
+		assert.Equal(t, placed, upserted.OrderDetails.Date, "the order should take its creation time from the listing")
+		assert.Equal(t, order.Open, upserted.OrderDetails.Status, "the order should take its status from the listing")
+		assert.Len(t, upserted.OrderDetails.Trades, 2, "the order should retain the fills")
+		position, err := m.orderStore.futuresPositionController.GetOpenPosition(testExchange, asset.Futures, btcusdPair)
+		require.NoError(t, err, "the position must be tracked")
+		assert.True(t, position.LatestSize.Equal(decimal.NewFromInt(3)), "the position should use the reported amount")
+		listing.Date = placed.Add(time.Second)
+		upserted, err = m.UpsertOrder(listing)
+		require.NoError(t, err, "the subsequent listing must update")
+		assert.Equal(t, placed, upserted.OrderDetails.Date, "the update should preserve the known creation time")
 	})
 }
 

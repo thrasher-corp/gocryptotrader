@@ -226,6 +226,51 @@ func TestTrackNewOrder(t *testing.T) {
 			})
 		}
 	})
+
+	t.Run("opening order fee update keeps the original price basis", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name    string
+			lag     time.Duration
+			mark    float64
+			wantPNL string
+		}{
+			{name: "original date", wantPNL: "-0.6"},
+			{name: "later date", lag: 5 * time.Millisecond, wantPNL: "-0.6"},
+			{name: "later date after a mark", lag: 5 * time.Millisecond, mark: 61, wantPNL: "10"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				trackerSetup := *setup
+				tracker, err := SetupPositionTracker(&trackerSetup)
+				require.NoError(t, err, "SetupPositionTracker must not error")
+				original := order.Detail{
+					Exchange: exch, AssetType: item, Pair: pair, OrderID: "fee-update",
+					Amount: 10, Price: 60, Side: order.Long, Status: order.Open,
+					Date: time.Unix(1700000000, 0),
+				}
+				require.NoError(t, tracker.TrackNewOrder(&original, true), "the original order must be tracked")
+				wantHistoryLength := 1
+				if tc.mark != 0 {
+					require.NoError(t, tracker.TrackPNLByTime(original.Date.Add(time.Second), tc.mark), "the market price must be tracked")
+					wantHistoryLength++
+				}
+				update := original
+				update.Status = order.Filled
+				update.ExecutedAmount = 10
+				update.Fee = 0.6
+				update.Date = update.Date.Add(tc.lag)
+				require.NoError(t, tracker.TrackNewOrder(&update, false), "the order fee must update")
+				require.Len(t, tracker.pnlHistory, wantHistoryLength, "the update must replace the original order entry")
+				entry := tracker.pnlHistory[0]
+				assert.Equal(t, original.Date, entry.Time, "the entry should retain the original date")
+				assert.True(t, entry.Exposure.Equal(decimal.NewFromInt(10)), "the update should keep exposure at ten contracts")
+				assert.True(t, entry.Fee.Equal(decimal.MustFromString("0.6")), "the history should carry the reported fee")
+				assert.True(t, entry.UnrealisedPNL.Equal(decimal.MustFromString("-0.6")), "the entry should show only the fee at the execution price")
+				assert.True(t, tracker.unrealisedPNL.Equal(decimal.MustFromString(tc.wantPNL)), "the current PNL should reflect the latest price basis")
+			})
+		}
+	})
 }
 
 func TestSetupMultiPositionTracker(t *testing.T) {

@@ -409,17 +409,17 @@ func (e *Exchange) PlaceTrade(ctx context.Context, orderCurrency, transactionTyp
 }
 
 // GetOrderDetails retrieves the order and its executions for a market.
-func (e *Exchange) GetOrderDetails(ctx context.Context, orderID, orderCurrency, paymentCurrency string) (*OrderDetailsResponse, error) {
+func (e *Exchange) GetOrderDetails(ctx context.Context, orderID string, orderCurrency, paymentCurrency currency.Code) (*OrderDetailsResponse, error) {
 	params := url.Values{
 		"order_id":         {orderID},
-		"order_currency":   {strings.ToUpper(orderCurrency)},
-		"payment_currency": {strings.ToUpper(paymentCurrency)},
+		"order_currency":   {orderCurrency.Upper().String()},
+		"payment_currency": {paymentCurrency.Upper().String()},
 	}
-	var response OrderDetailsResponse
-	if err := e.SendAuthenticatedHTTPRequest(ctx, exchange.RestSpot, "/info/order_detail", params, &response); err != nil {
+	var resp *OrderDetailsResponse
+	if err := e.SendAuthenticatedHTTPRequest(ctx, exchange.RestSpot, "/info/order_detail", params, &resp); err != nil {
 		return nil, err
 	}
-	return &response, nil
+	return resp, nil
 }
 
 // CancelTrade cancels a customer purchase/sales transaction

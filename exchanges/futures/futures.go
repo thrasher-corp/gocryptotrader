@@ -563,13 +563,7 @@ func (p *PositionTracker) TrackPNLByTime(t time.Time, currentPrice float64) erro
 		Price:  price,
 		Status: p.status,
 	}
-	if p.latestDirection.IsLong() {
-		diff := price.Sub(p.openingPrice)
-		result.UnrealisedPNL = p.exposure.Mul(diff)
-	} else if p.latestDirection.IsShort() {
-		diff := p.openingPrice.Sub(price)
-		result.UnrealisedPNL = p.exposure.Mul(diff)
-	}
+	result.UnrealisedPNL = p.unrealisedAtPrice(price)
 	if len(p.pnlHistory) > 0 {
 		latest := p.pnlHistory[len(p.pnlHistory)-1]
 		result.RealisedPNLBeforeFees = latest.RealisedPNLBeforeFees
@@ -584,6 +578,18 @@ func (p *PositionTracker) TrackPNLByTime(t time.Time, currentPrice float64) erro
 	p.lastUpdated = time.Now()
 
 	return err
+}
+
+// unrealisedAtPrice marks the current exposure against its opening price.
+func (p *PositionTracker) unrealisedAtPrice(price decimal.Decimal) decimal.Decimal {
+	switch {
+	case p.latestDirection.IsLong():
+		return p.exposure.Mul(price.Sub(p.openingPrice))
+	case p.latestDirection.IsShort():
+		return p.exposure.Mul(p.openingPrice.Sub(price))
+	default:
+		return decimal.Zero
+	}
 }
 
 // GetRealisedPNL returns the realised pnl if the order
@@ -761,7 +767,7 @@ func (p *PositionTracker) TrackNewOrder(d *order.Detail, isInitialOrder bool) er
 		p.openingDate = d.Date
 	}
 
-	var updated bool
+	var updated, replaceOpening bool
 	for _, positions := range [2][]order.Detail{p.shortPositions, p.longPositions} {
 		i := slices.IndexFunc(positions, func(o order.Detail) bool { return o.OrderID == d.OrderID })
 		if i == -1 {
@@ -780,6 +786,8 @@ func (p *PositionTracker) TrackNewOrder(d *order.Detail, isInitialOrder bool) er
 		if sameContribution && !p.useExchangePNLCalculation {
 			return nil
 		}
+		replaceOpening = !p.useExchangePNLCalculation &&
+			len(p.shortPositions)+len(p.longPositions) == 1 && merged.Date.Equal(p.openingDate)
 		d = &merged
 		updated = true
 		break
@@ -800,9 +808,13 @@ func (p *PositionTracker) TrackNewOrder(d *order.Detail, isInitialOrder bool) er
 		longSideAmount = longSideAmount.Add(decimal.MustFromFloat(p.longPositions[i].Amount))
 	}
 
-	if isInitialOrder {
+	if isInitialOrder || replaceOpening {
 		p.openingDirection = d.Side
 		p.latestDirection = d.Side
+	}
+	if replaceOpening {
+		p.openingPrice = decimal.MustFromFloat(d.Price)
+		p.openingSize = decimal.MustFromFloat(d.Amount)
 	}
 
 	var result *PNLResult
@@ -831,7 +843,7 @@ func (p *PositionTracker) TrackNewOrder(d *order.Detail, isInitialOrder bool) er
 		cal.PreviousPrice = p.pnlHistory[len(p.pnlHistory)-1].Price
 	}
 	switch {
-	case isInitialOrder:
+	case isInitialOrder || replaceOpening:
 		result = &PNLResult{
 			IsOrder:       true,
 			Time:          cal.Time,
@@ -908,6 +920,19 @@ func (p *PositionTracker) TrackNewOrder(d *order.Detail, isInitialOrder bool) er
 		p.exposure = longSideAmount.Sub(shortSideAmount)
 	} else {
 		p.exposure = shortSideAmount.Sub(longSideAmount)
+	}
+
+	// A restatement of the only order changes the basis for any recorded marks.
+	if replaceOpening {
+		for i := range p.pnlHistory {
+			mark := &p.pnlHistory[i]
+			if !mark.IsOrder && mark.Time.After(d.Date) {
+				mark.Exposure = p.exposure
+				mark.Direction = p.latestDirection
+				mark.UnrealisedPNL = p.unrealisedAtPrice(mark.Price)
+			}
+		}
+		p.unrealisedPNL = p.pnlHistory[len(p.pnlHistory)-1].UnrealisedPNL
 	}
 
 	if p.exposure.Equal(decimal.Zero) {

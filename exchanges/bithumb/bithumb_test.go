@@ -229,7 +229,7 @@ func TestGetOrderDetails(t *testing.T) {
 	t.Parallel()
 	sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
 
-	_, err := e.GetOrderDetails(t.Context(), "1337", testPair.Base.String(), testPair.Quote.String())
+	_, err := e.GetOrderDetails(t.Context(), "1337", testPair.Base, testPair.Quote)
 	require.NoError(t, err, "GetOrderDetails must not error")
 }
 
@@ -755,14 +755,18 @@ func TestGetOrderInfoFinalStatus(t *testing.T) {
 		want                                   order.Status
 		wantSide                               order.Side
 		amount, executed, remaining, quote     float64
+		fee                                    float64
+		feeAsset                               currency.Code
 	}{
-		{"Completed", "Completed", "bid", "2", twoFills, order.Filled, order.Buy, 2, 2, 0, 118},
-		{"Cancel", "Cancel", "bid", "3", twoFills, order.PartiallyCancelled, order.Buy, 3, 2, 1, 118},
-		{"Pending", "Pending", "bid", "3", twoFills, order.PartiallyFilled, order.Buy, 3, 2, 1, 118},
-		{"unfilled sell cancelled", "Cancel", "ask", "3", "[]", order.Cancelled, order.Sell, 3, 0, 3, 0},
-		{"unfilled sell pending", "Pending", "ask", "3", "[]", order.Open, order.Sell, 3, 0, 3, 0},
-		{"sell cancelled after one fill", "Cancel", "ask", "0.75", `[{"units":"0.25","total":"15"}]`, order.PartiallyCancelled, order.Sell, 0.75, 0.25, 0.5, 15},
-		{"buy filled in fills that sum past its quantity in binary", "Completed", "bid", "0.3", `[{"units":"0.1","total":"6"},{"units":"0.2","total":"12"}]`, order.Filled, order.Buy, 0.3, 0.3, 0, 18},
+		{"Completed", "Completed", "bid", "2", twoFills, order.Filled, order.Buy, 2, 2, 0, 118, 0, currency.EMPTYCODE},
+		{"Cancel", "Cancel", "bid", "3", twoFills, order.PartiallyCancelled, order.Buy, 3, 2, 1, 118, 0, currency.EMPTYCODE},
+		{"Pending", "Pending", "bid", "3", twoFills, order.PartiallyFilled, order.Buy, 3, 2, 1, 118, 0, currency.EMPTYCODE},
+		{"unfilled sell cancelled", "Cancel", "ask", "3", "[]", order.Cancelled, order.Sell, 3, 0, 3, 0, 0, currency.EMPTYCODE},
+		{"unfilled sell pending", "Pending", "ask", "3", "[]", order.Open, order.Sell, 3, 0, 3, 0, 0, currency.EMPTYCODE},
+		{"sell cancelled after one fill", "Cancel", "ask", "0.75", `[{"units":"0.25","total":"15"}]`, order.PartiallyCancelled, order.Sell, 0.75, 0.25, 0.5, 15, 0, currency.EMPTYCODE},
+		{"buy filled in fills that sum past its quantity in binary", "Completed", "bid", "0.3", `[{"units":"0.1","total":"6"},{"units":"0.2","total":"12"}]`, order.Filled, order.Buy, 0.3, 0.3, 0, 18, 0, currency.EMPTYCODE},
+		{"sell partly filled with exact totals", "Pending", "ask", "0.4", `[{"units":"0.1","total":"6.1","fee":"0.1","fee_currency":"KRW"},{"units":"0.2","total":"12.2","fee":"0.2","fee_currency":"KRW"}]`, order.PartiallyFilled, order.Sell, 0.4, 0.3, 0.1, 18.3, 0.3, currency.KRW},
+		{"fees in different currencies", "Completed", "ask", "0.3", `[{"units":"0.1","total":"6.1","fee":"0.1","fee_currency":"BTC"},{"units":"0.2","total":"12.2","fee":"0.2","fee_currency":"KRW"}]`, order.Filled, order.Sell, 0.3, 0.3, 0, 18.3, 0, currency.EMPTYCODE},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -792,7 +796,29 @@ func TestGetOrderInfoFinalStatus(t *testing.T) {
 				OrderID: "order-123", Exchange: ex.Name, AssetType: asset.Spot, Pair: testPair,
 				Status: tc.want, Side: tc.wantSide, Price: 60, Amount: tc.amount, Date: time.UnixMilli(1576661434072),
 				ExecutedAmount: tc.executed, RemainingAmount: tc.remaining, ExecutedQuoteAmount: tc.quote,
+				Fee: tc.fee, FeeAsset: tc.feeAsset,
 			}, got, "GetOrderInfo should map the order status and cumulative fills")
+		})
+	}
+
+	for _, tc := range []struct{ name, body string }{
+		{"empty data reports the order not found", `{"status":"0000","data":[]}`},
+		{"null reply reports the order not found", "null"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, err := w.Write([]byte(tc.body))
+				assert.NoError(t, err, "writing the order response should not error")
+			}))
+			ex := new(Exchange)
+			require.NoError(t, testexch.Setup(ex), "Setup must not error")
+			ex.API.AuthenticatedSupport = true
+			ex.SetCredentials(&accounts.Credentials{Key: "key", Secret: "secret"})
+			require.NoError(t, ex.SetHTTPClient(server.Client()), "SetHTTPClient must not error")
+			require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestSpot.String(), server.URL), "SetRunningURL must not error")
+			_, err := ex.GetOrderInfo(t.Context(), "order-123", testPair, asset.Spot)
+			assert.ErrorIs(t, err, order.ErrOrderNotFound, "GetOrderInfo should report an order Bithumb does not return")
 		})
 	}
 }

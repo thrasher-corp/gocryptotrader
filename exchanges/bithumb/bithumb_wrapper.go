@@ -485,11 +485,11 @@ func (e *Exchange) GetOrderInfo(ctx context.Context, orderID string, pair curren
 	if pair.IsEmpty() {
 		return nil, currency.ErrCurrencyPairEmpty
 	}
-	response, err := e.GetOrderDetails(ctx, orderID, pair.Base.String(), pair.Quote.String())
+	response, err := e.GetOrderDetails(ctx, orderID, pair.Base, pair.Quote)
 	if err != nil {
 		return nil, err
 	}
-	if len(response.Data) == 0 {
+	if response == nil || len(response.Data) == 0 {
 		return nil, fmt.Errorf("%w %v", order.ErrOrderNotFound, orderID)
 	}
 	data := &response.Data[0]
@@ -512,10 +512,27 @@ func (e *Exchange) GetOrderInfo(ctx context.Context, orderID string, pair curren
 	case "ask":
 		detail.Side = order.Sell
 	}
-	var executed, quote decimal.Decimal
+	var executed, quote, fee decimal.Decimal
+	var feeAsset currency.Code
+	var mixedFees bool
 	for _, fill := range data.Contract {
 		executed = executed.Add(fill.Quantity.Decimal())
 		quote = quote.Add(fill.Total.Decimal())
+		fillFee := fill.Fee.Decimal()
+		if fillFee.IsZero() {
+			continue
+		}
+		if fill.FeeCurrency.IsEmpty() || (!feeAsset.IsEmpty() && !feeAsset.Equal(fill.FeeCurrency)) {
+			mixedFees = true
+			continue
+		}
+		feeAsset = fill.FeeCurrency
+		fee = fee.Add(fillFee)
+	}
+	// Mixed-currency fees cannot fit in a single order fee. GetOrderDetails retains each fill's fee.
+	if !mixedFees {
+		detail.Fee = fee.InexactFloat64()
+		detail.FeeAsset = feeAsset
 	}
 	detail.ExecutedAmount = executed.InexactFloat64()
 	detail.ExecutedQuoteAmount = quote.InexactFloat64()

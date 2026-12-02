@@ -197,6 +197,10 @@ func (d *Detail) UpdateOrderFromDetail(m *Detail) error {
 	}
 
 	var updated bool
+	if d.Date.IsZero() && !m.Date.IsZero() {
+		d.Date = m.Date
+		updated = true
+	}
 	if m.TimeInForce != UnknownTIF && d.TimeInForce != m.TimeInForce {
 		d.TimeInForce = m.TimeInForce
 		updated = true

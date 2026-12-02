@@ -197,8 +197,8 @@ type OrderDetail struct {
 	TransactionDate types.Time          `json:"transaction_date"`
 	Type            string              `json:"type"`
 	Status          string              `json:"order_status"`
-	OrderCurrency   string              `json:"order_currency"`
-	PaymentCurrency string              `json:"payment_currency"`
+	OrderCurrency   currency.Code       `json:"order_currency"`
+	PaymentCurrency currency.Code       `json:"payment_currency"`
 	Price           types.Number        `json:"order_price"`
 	Quantity        types.PreciseNumber `json:"order_qty"`
 	Contract        []OrderDetailFill   `json:"contract"`
@@ -210,7 +210,7 @@ type OrderDetailFill struct {
 	Price           types.Number        `json:"price"`
 	Quantity        types.PreciseNumber `json:"units"`
 	FeeCurrency     currency.Code       `json:"fee_currency"`
-	Fee             types.Number        `json:"fee"`
+	Fee             types.PreciseNumber `json:"fee"`
 	Total           types.PreciseNumber `json:"total"`
 }
 
