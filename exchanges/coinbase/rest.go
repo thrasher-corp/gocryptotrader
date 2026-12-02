@@ -40,6 +40,7 @@ type Exchange struct {
 	pairAliases      pairAliases
 	derivativesToken derivativesAccessToken
 	wsConnections    websocketConnections
+	missedBooks      websocketMissedBooks
 	// orderSizes holds the sizes of the account's live Advanced Trade orders, which the user channel leaves out
 	orderSizes advancedTradeOrderSizes
 	// tickerMergeMu holds a ticker's merge with the stored one and its storing together, and guards

@@ -204,33 +204,48 @@ func (e *Exchange) websocketConnectionSetups(exch *config.Exchange) ([]*websocke
 // generateSubscriptions returns the configured subscriptions with their channels qualified, those carried by the
 // connections keep selects. A subscription to a channel that is not qualified per pair streams once whatever asset it
 // names, so it is held without an asset or pairs, once; a USDC pair other than USDT-USDC and EURC-USDC streams as its
-// USD pair, which Coinbase subscribes once for both, so a channel streaming both is subscribed once, for the USD pair
+// USD pair, which Coinbase subscribes once for both, so a channel streaming both is subscribed once, for the USD pair.
+// A subscription to all assets gets a pair it names only on the assets whose available pairs hold it, as a copy for
+// another asset can go unconfirmed or take the product's stream under the wrong asset
 func (e *Exchange) generateSubscriptions(keep func(*subscription.Subscription) bool) (subscription.List, error) {
-	expanded, err := e.Features.Subscriptions.ExpandTemplates(e)
-	if err != nil {
-		return nil, err
-	}
-	subs := make(subscription.List, 0, len(expanded))
-	streams := make(map[string]bool, len(expanded))
-	for _, s := range expanded {
-		if !keep(s) {
+	subs := subscription.List{}
+	streams := make(map[string]bool)
+	var errs error
+	for _, configured := range e.Features.Subscriptions {
+		expanded, err := subscription.List{configured}.ExpandTemplates(e)
+		if err != nil {
+			errs = common.AppendError(errs, err)
 			continue
 		}
-		if !subscriptionPerPair(s, s.Asset) {
-			s.Asset, s.Pairs = asset.Empty, nil
-			if streams[s.QualifiedChannel] {
+		pairsNamedForAllAssets := configured.Asset == asset.All && len(configured.Pairs) != 0
+		for _, s := range expanded {
+			if !keep(s) {
 				continue
 			}
-			streams[s.QualifiedChannel] = true
+			if !subscriptionPerPair(s, s.Asset) {
+				s.Asset, s.Pairs = asset.Empty, nil
+				if streams[s.QualifiedChannel] {
+					continue
+				}
+				streams[s.QualifiedChannel] = true
+				subs = append(subs, s)
+				continue
+			}
+			if pairsNamedForAllAssets {
+				if listed, err := e.CurrencyPairs.IsPairAvailable(s.Pairs[0], s.Asset); err != nil || !listed {
+					continue
+				}
+			}
+			stream := s.QualifiedChannel + " " + e.websocketStreamProduct(s.Asset, s.Pairs[0])
+			if streams[stream] {
+				continue
+			}
+			streams[stream] = true
 			subs = append(subs, s)
-			continue
 		}
-		stream := s.QualifiedChannel + " " + e.websocketStreamProduct(s.Asset, s.Pairs[0])
-		if streams[stream] {
-			continue
-		}
-		streams[stream] = true
-		subs = append(subs, s)
+	}
+	if errs != nil {
+		return nil, errs
 	}
 	return subs, nil
 }

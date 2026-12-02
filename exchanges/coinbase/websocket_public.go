@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 
 	"github.com/thrasher-corp/gocryptotrader/common"
+	"github.com/thrasher-corp/gocryptotrader/common/key"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchange/websocket"
@@ -36,21 +38,30 @@ func (e *Exchange) websocketProduct(productID string) (asset.Item, currency.Pair
 	return asset.Empty, currency.EMPTYPAIR, fmt.Errorf("%w: %s", errWebsocketUnknownProduct, productID)
 }
 
-// websocketPairs returns the asset of a product a message names and the enabled pairs it streams for: the product's
-// own pair and the USDC aliases sharing its book, which Coinbase streams under its ID
-func (e *Exchange) websocketPairs(productID string) (asset.Item, currency.Pairs, error) {
+// websocketProductPairs returns the asset of a product a message names and the pairs it streams for, enabled or not:
+// the product's own pair and the USDC aliases sharing its book, which Coinbase streams under its ID
+func (e *Exchange) websocketProductPairs(productID string) (asset.Item, currency.Pairs, error) {
 	a, p, err := e.websocketProduct(productID)
 	if err != nil {
 		return asset.Empty, nil, err
 	}
-	candidates := currency.Pairs{p}
+	pairs := currency.Pairs{p}
 	if a == asset.Spot {
 		if aliases := e.pairAliases.GetAlias(p); len(aliases) != 0 {
-			candidates = aliases
+			pairs = aliases
 		} else if p.Quote.Equal(currency.USD) && !p.Base.Equal(currency.USDT) && !p.Base.Equal(currency.EURC) {
 			// Until product data loads the aliases, the documented rule names them
-			candidates = append(candidates, currency.NewPairWithDelimiter(p.Base.String(), currency.USDC.String(), p.Delimiter))
+			pairs = append(pairs, currency.NewPairWithDelimiter(p.Base.String(), currency.USDC.String(), p.Delimiter))
 		}
+	}
+	return a, pairs, nil
+}
+
+// websocketPairs returns the asset of a product a message names and the enabled pairs it streams for
+func (e *Exchange) websocketPairs(productID string) (asset.Item, currency.Pairs, error) {
+	a, candidates, err := e.websocketProductPairs(productID)
+	if err != nil {
+		return asset.Empty, nil, err
 	}
 	pairs := make(currency.Pairs, 0, len(candidates))
 	for _, candidate := range candidates {
@@ -227,7 +238,8 @@ func takerSide(makerSide string) (order.Side, error) {
 
 // wsHandleLevel2 loads a book snapshot or applies an update, whose levels replace the book's, a zero quantity removing
 // one. A book an update cannot apply to is resubscribed, which sends a new snapshot; until it arrives its updates are
-// dropped
+// dropped. A disabled pair's book misses its product's messages, so it is invalidated, and once the pair is enabled
+// again its next update resubscribes the product unless a snapshot has loaded the book since
 func (e *Exchange) wsHandleLevel2(ctx context.Context, conn websocket.Connection, envelope *WebsocketEnvelope) error {
 	var events []WebsocketLevel2Event
 	if err := json.Unmarshal(envelope.Events, &events); err != nil {
@@ -236,7 +248,7 @@ func (e *Exchange) wsHandleLevel2(ctx context.Context, conn websocket.Connection
 	var errs error
 	for i := range events {
 		ev := &events[i]
-		a, pairs, err := e.websocketPairs(ev.ProductID)
+		a, pairs, err := e.websocketProductPairs(ev.ProductID)
 		if err != nil {
 			errs = common.AppendError(errs, err)
 			continue
@@ -247,8 +259,17 @@ func (e *Exchange) wsHandleLevel2(ctx context.Context, conn websocket.Connection
 			continue
 		}
 		for _, p := range pairs {
+			book := key.PairAsset{Base: p.Base.Item, Quote: p.Quote.Item, Asset: a}
+			if enabled, err := e.IsPairEnabled(p, a); err != nil || !enabled {
+				if e.missedBooks.set(book, true) {
+					// A book not yet loaded has nothing to invalidate
+					_ = e.Websocket.Orderbook.InvalidateOrderbook(p, a)
+				}
+				continue
+			}
 			switch ev.Type {
 			case wsEventSnapshot:
+				e.missedBooks.set(book, false)
 				errs = common.AppendError(errs, e.Websocket.Orderbook.LoadSnapshot(ctx, &orderbook.Book{
 					Exchange:          e.Name,
 					Pair:              p,
@@ -316,14 +337,15 @@ func (e *Exchange) wsResubscribeBook(ctx context.Context, conn websocket.Connect
 	return false
 }
 
-// wsInvalidateBooks invalidates the books a level2 subscription streams, its pair's and its USDC aliases', until a new
-// snapshot loads them. They are invalidated for the asset its product's messages load them for, which a subscription
-// to all assets naming the product can label with another
+// wsInvalidateBooks invalidates the books a level2 subscription streams, its pair's and its USDC aliases', enabled or
+// not, until a new snapshot loads them, as a disabled pair's book misses the messages a gap drops as well. They are
+// invalidated for the asset its product's messages load them for, which a subscription to all assets naming the product
+// can label with another
 func (e *Exchange) wsInvalidateBooks(s *subscription.Subscription) {
 	if len(s.Pairs) != 1 {
 		return
 	}
-	a, pairs, err := e.websocketPairs(e.websocketStreamProduct(s.Asset, s.Pairs[0]))
+	a, pairs, err := e.websocketProductPairs(e.websocketStreamProduct(s.Asset, s.Pairs[0]))
 	if err != nil {
 		return
 	}
@@ -331,6 +353,31 @@ func (e *Exchange) wsInvalidateBooks(s *subscription.Subscription) {
 		// A book not yet loaded has nothing to invalidate
 		_ = e.Websocket.Orderbook.InvalidateOrderbook(p, a)
 	}
+}
+
+// websocketMissedBooks holds the books of disabled pairs that missed their product's level2 messages, which only a new
+// snapshot brings up to date
+type websocketMissedBooks struct {
+	m     sync.Mutex
+	books map[key.PairAsset]struct{}
+}
+
+// set records whether a book missed messages, reporting whether that changed
+func (b *websocketMissedBooks) set(book key.PairAsset, missed bool) bool {
+	b.m.Lock()
+	defer b.m.Unlock()
+	if _, ok := b.books[book]; ok == missed {
+		return false
+	}
+	if !missed {
+		delete(b.books, book)
+		return true
+	}
+	if b.books == nil {
+		b.books = make(map[key.PairAsset]struct{})
+	}
+	b.books[book] = struct{}{}
+	return true
 }
 
 // wsHandleStatus relays products' trading status

@@ -24,6 +24,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/common"
+	"github.com/thrasher-corp/gocryptotrader/common/key"
 	"github.com/thrasher-corp/gocryptotrader/config"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
@@ -322,6 +323,211 @@ func TestWebsocketHandleLevel2(t *testing.T) {
 		require.NoError(t, conn.Subscriptions().Add(alias), "Add must not error for the alias")
 		envelope.Events = json.RawMessage(`[{"type":"update","product_id":"ETH-USD","updates":[{"side":"bid","price_level":"1","new_quantity":"1"}]}]`)
 		assert.NoError(t, ex.wsHandleLevel2(t.Context(), conn, envelope), "wsHandleLevel2 should drop updates to the books a USDC alias's subscription streams while they await a snapshot")
+	})
+
+	// level2Envelope returns a product's level2 snapshot or update of bid levels; a snapshot also offers 1 at 105
+	level2Envelope := func(productID, eventType string, bids orderbook.Levels) *WebsocketEnvelope {
+		updates := make([]string, 0, len(bids)+1)
+		for _, l := range bids {
+			updates = append(updates, `{"side":"bid","price_level":"`+strconv.FormatFloat(l.Price, 'f', -1, 64)+`","new_quantity":"`+strconv.FormatFloat(l.Amount, 'f', -1, 64)+`"}`)
+		}
+		if eventType == wsEventSnapshot {
+			updates = append(updates, `{"side":"offer","price_level":"105","new_quantity":"1"}`)
+		}
+		return &WebsocketEnvelope{Channel: wsChannelLevel2Data, Timestamp: time.Now(), Events: json.RawMessage(`[{"type":"` + eventType + `","product_id":"` + productID + `","updates":[` + strings.Join(updates, ",") + `]}]`)}
+	}
+	// connectToggled connects to a mock venue with a book following the enabled spot pairs and loads ETH-USD's book, and
+	// so its alias's, with bids at 100 and 98; it returns the exchange, the venue, the market data connection and a
+	// function handling an ETH-USD snapshot or update of bid levels
+	connectToggled := func(t *testing.T) (*Exchange, *advancedTradeVenue, websocket.Connection, func(eventType string, bids orderbook.Levels)) {
+		t.Helper()
+		venue := new(advancedTradeVenue)
+		ex, err := connectAdvancedTradeTestExchange(t, venue, subscription.List{{Enabled: true, Asset: asset.Spot, Channel: subscription.OrderbookChannel}})
+		require.NoError(t, err, "Connect must subscribe to the mock venue")
+		conn, err := ex.Websocket.GetConnection(websocketMarketDataConnection)
+		require.NoError(t, err, "GetConnection must not error")
+		handle := func(eventType string, bids orderbook.Levels) {
+			t.Helper()
+			require.NoErrorf(t, ex.wsHandleLevel2(t.Context(), conn, level2Envelope("ETH-USD", eventType, bids)), "wsHandleLevel2 must not error for an ETH-USD %s", eventType)
+		}
+		handle(wsEventSnapshot, orderbook.Levels{{Price: 100, Amount: 1}, {Price: 98, Amount: 1}})
+		return ex, venue, conn, handle
+	}
+	bidPrices := func(t *testing.T, ex *Exchange, p currency.Pair) []float64 {
+		t.Helper()
+		book, err := ex.Websocket.Orderbook.GetOrderbook(p, asset.Spot)
+		require.NoErrorf(t, err, "GetOrderbook must not error for %s", p)
+		prices := make([]float64, 0, len(book.Bids))
+		for _, l := range book.Bids {
+			prices = append(prices, l.Price)
+		}
+		return prices
+	}
+	togglePair := func(t *testing.T, ex *Exchange, p currency.Pair, enable bool) {
+		t.Helper()
+		toggle := ex.CurrencyPairs.DisablePair
+		if enable {
+			toggle = ex.CurrencyPairs.EnablePair
+		}
+		require.NoErrorf(t, toggle(asset.Spot, p), "toggling %s must not error", p)
+		require.NoErrorf(t, ex.Websocket.FlushChannels(t.Context()), "FlushChannels must not error after toggling %s", p)
+	}
+	// armResubscription has the venue hold its answer to its next level2 request until the returned function is
+	// called, and answer the next subscription of ETH-USD's book with a snapshot of bid levels over the connection
+	armResubscription := func(t *testing.T, venue *advancedTradeVenue, bids orderbook.Levels) func() {
+		t.Helper()
+		hold := make(chan struct{})
+		release := sync.OnceFunc(func() { close(hold) })
+		t.Cleanup(release)
+		venue.mu.Lock()
+		venue.holdOnce = map[string]chan struct{}{wsChannelLevel2: hold}
+		venue.snapshotOnce = map[string]*WebsocketEnvelope{"ETH-USD": level2Envelope("ETH-USD", wsEventSnapshot, bids)}
+		venue.mu.Unlock()
+		return release
+	}
+	// awaitResubscribed releases the venue's answer to a resubscription of ETH-USD's book after the requests it had and
+	// waits for the resubscription to end with the book subscribed, by when the reader has handled its snapshot
+	awaitResubscribed := func(t *testing.T, ex *Exchange, venue *advancedTradeVenue, conn websocket.Connection, requests int, release func()) {
+		t.Helper()
+		release()
+		require.Eventually(t, func() bool { return len(venue.requestsFor(wsChannelLevel2)) == requests+2 }, 30*time.Second, time.Millisecond, "ETH-USD's book must be unsubscribed and subscribed again")
+		for _, r := range venue.requestsFor(wsChannelLevel2)[requests:] {
+			assert.Equalf(t, []string{"ETH-USD"}, r.ProductIDs, "the %s request should name only ETH-USD", r.Type)
+		}
+		state := ex.wsConnections.get(conn)
+		// The subscription leaves the connection's subscriptions between the confirmations of its unsubscribe and
+		// subscribe, while the resubscription still holds it
+		require.Eventually(t, func() bool {
+			return slices.ContainsFunc(conn.Subscriptions().List(), func(s *subscription.Subscription) bool {
+				return s.QualifiedChannel == wsChannelLevel2 && len(s.Pairs) == 1 && s.Pairs[0].Equal(testETHUSD) && !state.isResubscribing(s)
+			})
+		}, 30*time.Second, time.Millisecond, "the resubscription must end with ETH-USD's book subscribed")
+	}
+
+	t.Run("a USDC alias disabled and enabled again", func(t *testing.T) {
+		t.Parallel()
+		ex, venue, conn, handle := connectToggled(t)
+		requests := len(venue.requestsFor(wsChannelLevel2))
+		handle(wsEventUpdate, orderbook.Levels{{Price: 98, Amount: 2}})
+		togglePair(t, ex, testETHUSDC, false)
+		handle(wsEventUpdate, orderbook.Levels{{Price: 100}})
+		_, err := ex.Websocket.Orderbook.GetOrderbook(testETHUSDC, asset.Spot)
+		require.ErrorIs(t, err, orderbook.ErrOrderbookInvalid, "the disabled alias's book must be invalid once it misses an update")
+		depth, err := orderbook.GetDepth(ex.Name, testETHUSDC, asset.Spot)
+		require.NoError(t, err, "GetDepth must not error for the alias's book")
+		// Invalidating a book notifies those waiting on it
+		kick := make(chan struct{})
+		notified := depth.Wait(kick)
+		handle(wsEventUpdate, orderbook.Levels{{Price: 97, Amount: 1}})
+		select {
+		case <-notified:
+			assert.Fail(t, "the disabled alias's book should be invalidated once, not at each update it misses")
+		case <-time.After(100 * time.Millisecond):
+			close(kick)
+			<-notified
+		}
+		togglePair(t, ex, testETHUSDC, true)
+		require.Len(t, venue.requestsFor(wsChannelLevel2), requests, "toggling the alias must send no level2 request")
+		release := armResubscription(t, venue, orderbook.Levels{{Price: 99, Amount: 1}, {Price: 98, Amount: 1}, {Price: 97, Amount: 1}})
+		handle(wsEventUpdate, orderbook.Levels{{Price: 99, Amount: 1}})
+		_, err = ex.Websocket.Orderbook.GetOrderbook(testETHUSDC, asset.Spot)
+		require.ErrorIs(t, err, orderbook.ErrOrderbookInvalid, "the alias's book must await a snapshot after its first update once enabled again")
+		awaitResubscribed(t, ex, venue, conn, requests, release)
+		assert.Equal(t, []float64{99, 98, 97}, bidPrices(t, ex, testETHUSD), "ETH-USD's book should be the resubscription's snapshot")
+		assert.Equal(t, []float64{99, 98, 97}, bidPrices(t, ex, testETHUSDC), "the alias's book should be the resubscription's snapshot")
+		togglePair(t, ex, testETHUSDC, false)
+		handle(wsEventUpdate, orderbook.Levels{{Price: 99}})
+		_, err = ex.Websocket.Orderbook.GetOrderbook(testETHUSDC, asset.Spot)
+		assert.ErrorIs(t, err, orderbook.ErrOrderbookInvalid, "the alias's book should be invalid again once it misses an update after it is disabled again")
+	})
+
+	t.Run("a USDC alias that missed a snapshot", func(t *testing.T) {
+		t.Parallel()
+		ex, venue, conn, handle := connectToggled(t)
+		requests := len(venue.requestsFor(wsChannelLevel2))
+		togglePair(t, ex, testETHUSDC, false)
+		handle(wsEventSnapshot, orderbook.Levels{{Price: 98, Amount: 1}, {Price: 97, Amount: 1}})
+		togglePair(t, ex, testETHUSDC, true)
+		release := armResubscription(t, venue, orderbook.Levels{{Price: 99, Amount: 1}, {Price: 98, Amount: 1}, {Price: 97, Amount: 1}})
+		handle(wsEventUpdate, orderbook.Levels{{Price: 99, Amount: 1}})
+		_, err := ex.Websocket.Orderbook.GetOrderbook(testETHUSDC, asset.Spot)
+		require.ErrorIs(t, err, orderbook.ErrOrderbookInvalid, "the alias's book must await a snapshot after missing one")
+		awaitResubscribed(t, ex, venue, conn, requests, release)
+		assert.Equal(t, []float64{99, 98, 97}, bidPrices(t, ex, testETHUSDC), "the alias's book should be the resubscription's snapshot")
+	})
+
+	t.Run("a USDC alias loaded by a REST fetch while disabled", func(t *testing.T) {
+		t.Parallel()
+		ex, venue, conn, handle := connectToggled(t)
+		requests := len(venue.requestsFor(wsChannelLevel2))
+		togglePair(t, ex, testETHUSDC, false)
+		handle(wsEventUpdate, orderbook.Levels{{Price: 100}})
+		rest := &orderbook.Book{Exchange: ex.Name, Pair: testETHUSDC, Asset: asset.Spot, Bids: orderbook.Levels{{Price: 98, Amount: 1}}, Asks: orderbook.Levels{{Price: 105, Amount: 1}}, LastUpdated: time.Now()}
+		require.NoError(t, rest.Process(), "Process must load the alias's book from a REST reply")
+		handle(wsEventUpdate, orderbook.Levels{{Price: 97, Amount: 1}})
+		togglePair(t, ex, testETHUSDC, true)
+		release := armResubscription(t, venue, orderbook.Levels{{Price: 99, Amount: 1}, {Price: 98, Amount: 1}, {Price: 97, Amount: 1}})
+		handle(wsEventUpdate, orderbook.Levels{{Price: 99, Amount: 1}})
+		_, err := ex.Websocket.Orderbook.GetOrderbook(testETHUSDC, asset.Spot)
+		require.ErrorIs(t, err, orderbook.ErrOrderbookInvalid, "the alias's book must await a snapshot although a REST fetch loaded it")
+		awaitResubscribed(t, ex, venue, conn, requests, release)
+		assert.Equal(t, []float64{99, 98, 97}, bidPrices(t, ex, testETHUSDC), "the alias's book should be the resubscription's snapshot")
+	})
+
+	t.Run("a USD pair disabled and enabled again", func(t *testing.T) {
+		t.Parallel()
+		ex, venue, _, handle := connectToggled(t)
+		requests := len(venue.requestsFor(wsChannelLevel2))
+		togglePair(t, ex, testETHUSD, false)
+		require.Len(t, venue.requestsFor(wsChannelLevel2), requests+2, "disabling ETH-USD must move the product's book to the alias's subscription")
+		handle(wsEventSnapshot, orderbook.Levels{{Price: 100, Amount: 1}, {Price: 98, Amount: 1}})
+		_, err := ex.Websocket.Orderbook.GetOrderbook(testETHUSD, asset.Spot)
+		assert.ErrorIs(t, err, orderbook.ErrOrderbookInvalid, "the disabled pair's book should be invalid once it misses a snapshot")
+		handle(wsEventUpdate, orderbook.Levels{{Price: 100}})
+		togglePair(t, ex, testETHUSD, true)
+		require.Len(t, venue.requestsFor(wsChannelLevel2), requests+4, "enabling ETH-USD must move the product's book back to its subscription")
+		handle(wsEventSnapshot, orderbook.Levels{{Price: 98, Amount: 1}})
+		handle(wsEventUpdate, orderbook.Levels{{Price: 99, Amount: 1}})
+		assert.Len(t, venue.requestsFor(wsChannelLevel2), requests+4, "an update after the subscription's snapshot should not resubscribe")
+		assert.Equal(t, []float64{99, 98}, bidPrices(t, ex, testETHUSD), "ETH-USD's book should take the update after its subscription's snapshot")
+		assert.Equal(t, []float64{99, 98}, bidPrices(t, ex, testETHUSDC), "the alias's book should take the update after the subscription's snapshot")
+	})
+
+	t.Run("a USDC alias whose snapshot loads but is not relayed", func(t *testing.T) {
+		t.Parallel()
+		ex := newWebsocketTestExchange(t)
+		conn, err := ex.Websocket.CreateTestConnection(websocketMarketDataConnection)
+		require.NoError(t, err, "CreateTestConnection must not error")
+		require.NoError(t, ex.wsHandleLevel2(t.Context(), conn, level2Envelope("ETH-USD", wsEventSnapshot, orderbook.Levels{{Price: 100, Amount: 1}, {Price: 98, Amount: 1}})), "wsHandleLevel2 must load the snapshot")
+		require.NoError(t, ex.CurrencyPairs.DisablePair(asset.Spot, testETHUSDC), "DisablePair must not error")
+		require.NoError(t, ex.wsHandleLevel2(t.Context(), conn, level2Envelope("ETH-USD", wsEventUpdate, orderbook.Levels{{Price: 100}})), "wsHandleLevel2 must not error for an update the alias misses")
+		require.NoError(t, ex.CurrencyPairs.EnablePair(asset.Spot, testETHUSDC), "EnablePair must not error")
+		relay := ex.Websocket.DataHandler
+		for range cap(relay.C) - len(relay.C) {
+			require.NoError(t, relay.Send(t.Context(), nil), "Send must not error until the data handler is full")
+		}
+		require.Error(t, ex.wsHandleLevel2(t.Context(), conn, level2Envelope("ETH-USD", wsEventSnapshot, orderbook.Levels{{Price: 99, Amount: 1}, {Price: 98, Amount: 1}})), "wsHandleLevel2 must report a snapshot it cannot relay")
+		require.Equal(t, []float64{99, 98}, bidPrices(t, ex, testETHUSDC), "the alias's book must hold the snapshot it could not relay")
+		for len(relay.C) != 0 {
+			<-relay.C
+		}
+		require.NoError(t, ex.CurrencyPairs.DisablePair(asset.Spot, testETHUSDC), "DisablePair must not error")
+		require.NoError(t, ex.wsHandleLevel2(t.Context(), conn, level2Envelope("ETH-USD", wsEventUpdate, orderbook.Levels{{Price: 99}})), "wsHandleLevel2 must not error for an update the alias misses")
+		_, err = ex.Websocket.Orderbook.GetOrderbook(testETHUSDC, asset.Spot)
+		assert.ErrorIs(t, err, orderbook.ErrOrderbookInvalid, "the alias's book should be invalid once it misses an update after a snapshot loaded it, relayed or not")
+	})
+
+	t.Run("a disabled future", func(t *testing.T) {
+		t.Parallel()
+		ex := newWebsocketTestExchange(t)
+		conn, err := ex.Websocket.CreateTestConnection(websocketMarketDataConnection)
+		require.NoError(t, err, "CreateTestConnection must not error")
+		productID := testFuturesPair.Format(productIDFormat).String()
+		require.NoError(t, ex.wsHandleLevel2(t.Context(), conn, level2Envelope(productID, wsEventSnapshot, orderbook.Levels{{Price: 100, Amount: 1}})), "wsHandleLevel2 must load the snapshot")
+		require.NoError(t, ex.CurrencyPairs.DisablePair(asset.Futures, testFuturesPair), "DisablePair must not error")
+		require.NoError(t, ex.wsHandleLevel2(t.Context(), conn, level2Envelope(productID, wsEventUpdate, orderbook.Levels{{Price: 100}})), "wsHandleLevel2 must not error for an update the future misses")
+		_, err = ex.Websocket.Orderbook.GetOrderbook(testFuturesPair, asset.Futures)
+		assert.ErrorIs(t, err, orderbook.ErrOrderbookInvalid, "the disabled future's book should be invalid once it misses an update")
 	})
 }
 
@@ -2396,14 +2602,14 @@ type relayLockContext struct {
 }
 
 // Value notes whether the relay lock is held, and returns the wrapped context's value
-func (c *relayLockContext) Value(key any) any {
+func (c *relayLockContext) Value(k any) any {
 	if c.lock.TryLock() {
 		c.lock.Unlock()
 		c.free.Add(1)
 	} else {
 		c.held.Add(1)
 	}
-	return c.Context.Value(key)
+	return c.Context.Value(k)
 }
 
 func TestProcessMergedTickers(t *testing.T) {
@@ -2837,6 +3043,42 @@ func TestWebsocketStreamProduct(t *testing.T) { //nolint:tparallel // the cases 
 	assert.Equal(t, "TGBP-USDC", ex.websocketStreamProduct(asset.Spot, usdc(tgbp)), "a USDC pair the product data does not alias should stream as itself")
 }
 
+func TestWebsocketProductPairs(t *testing.T) {
+	t.Parallel()
+	ex := newWebsocketTestExchange(t)
+	usdt, eurc, sol, btcEUR := currency.NewPair(currency.USDT, currency.USD), currency.NewPair(currency.EURC, currency.USD), currency.NewPair(currency.SOL, currency.USD), currency.NewPair(currency.BTC, currency.EUR)
+	require.NoError(t, ex.CurrencyPairs.StorePairs(asset.Spot, append(slices.Clone(testWebsocketPairs[asset.Spot]), usdt, eurc, sol, btcEUR), false), "StorePairs must not error for available spot pairs")
+	require.NoError(t, ex.CurrencyPairs.DisablePair(asset.Spot, testETHUSDC), "DisablePair must not error for the alias")
+	ex.pairAliases.Load(map[currency.Pair]currency.Pairs{sol: {sol}})
+	for _, tc := range []struct {
+		name, productID string
+		a               asset.Item
+		pairs           currency.Pairs
+	}{
+		{"a USD product and its disabled USDC alias", "ETH-USD", asset.Spot, currency.Pairs{testETHUSD, testETHUSDC}},
+		{"a USD product and its alias no list holds", "BTC-USD", asset.Spot, currency.Pairs{currency.NewBTCUSD(), currency.NewPair(currency.BTC, currency.USDC)}},
+		{"a USD product the product data gives no alias", "SOL-USD", asset.Spot, currency.Pairs{sol}},
+		{"USDT's USD product", "USDT-USD", asset.Spot, currency.Pairs{usdt}},
+		{"EURC's USD product", "EURC-USD", asset.Spot, currency.Pairs{eurc}},
+		{"a product quoted in another currency", "BTC-EUR", asset.Spot, currency.Pairs{btcEUR}},
+		{"a future", "BIP-20DEC30-CDE", asset.Futures, currency.Pairs{testFuturesPair}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			a, pairs, err := ex.websocketProductPairs(tc.productID)
+			require.NoErrorf(t, err, "websocketProductPairs must not error for %s", tc.productID)
+			assert.Equalf(t, tc.a, a, "websocketProductPairs should return %s's asset", tc.productID)
+			assert.Equalf(t, tc.pairs, pairs, "websocketProductPairs should return the pairs %s streams for, enabled or not", tc.productID)
+		})
+	}
+
+	t.Run("an unknown product", func(t *testing.T) {
+		t.Parallel()
+		_, _, err := ex.websocketProductPairs("NOPE-USD")
+		assert.ErrorIs(t, err, errWebsocketUnknownProduct, "websocketProductPairs should error for an unknown product")
+	})
+}
+
 func TestWebsocketPairs(t *testing.T) {
 	t.Parallel()
 	ex := newWebsocketTestExchange(t)
@@ -2870,7 +3112,7 @@ func TestLevel2Levels(t *testing.T) {
 	assert.ErrorIs(t, err, errLevel2SideUnknown, "level2Levels should error for an unknown side")
 }
 
-func TestWebsocketInvalidateBooks(t *testing.T) { //nolint:tparallel // the cases share ex's books in order
+func TestWebsocketInvalidateBooks(t *testing.T) {
 	t.Parallel()
 	ex := newWebsocketTestExchange(t)
 	for _, p := range []currency.Pair{testETHUSD, testETHUSDC} {
@@ -2917,6 +3159,36 @@ func TestWebsocketInvalidateBooks(t *testing.T) { //nolint:tparallel // the case
 			}
 		}
 	})
+
+	t.Run("a disabled alias", func(t *testing.T) {
+		t.Parallel()
+		ex := newWebsocketTestExchange(t)
+		for _, p := range []currency.Pair{testETHUSD, testETHUSDC} {
+			require.NoErrorf(t, ex.Websocket.Orderbook.LoadSnapshot(t.Context(), &orderbook.Book{
+				Exchange: ex.Name, Pair: p, Asset: asset.Spot, Bids: orderbook.Levels{{Price: 1, Amount: 1}}, Asks: orderbook.Levels{{Price: 2, Amount: 1}}, LastUpdated: time.Now(),
+			}), "LoadSnapshot must not error for %s", p)
+		}
+		require.NoError(t, ex.CurrencyPairs.DisablePair(asset.Spot, testETHUSDC), "DisablePair must not error")
+		ex.wsInvalidateBooks(&subscription.Subscription{Asset: asset.Spot, Pairs: currency.Pairs{testETHUSD}})
+		for _, p := range []currency.Pair{testETHUSD, testETHUSDC} {
+			_, err := ex.Websocket.Orderbook.GetOrderbook(p, asset.Spot)
+			assert.ErrorIsf(t, err, orderbook.ErrOrderbookInvalid, "wsInvalidateBooks should invalidate the %s book its subscription streams, enabled or not", p)
+		}
+	})
+}
+
+func TestWebsocketMissedBooksSet(t *testing.T) {
+	t.Parallel()
+	var books websocketMissedBooks
+	spot := key.PairAsset{Base: currency.ETH.Item, Quote: currency.USDC.Item, Asset: asset.Spot}
+	futures := key.PairAsset{Base: currency.ETH.Item, Quote: currency.USDC.Item, Asset: asset.Futures}
+	assert.False(t, books.set(spot, false), "set should report no change for a book never recorded")
+	assert.True(t, books.set(spot, true), "set should report recording a book that missed messages")
+	assert.False(t, books.set(spot, true), "set should report no change recording a book again")
+	assert.True(t, books.set(futures, true), "set should record another asset's book apart")
+	assert.True(t, books.set(spot, false), "set should report forgetting a recorded book")
+	assert.False(t, books.set(spot, false), "set should report no change forgetting a book again")
+	assert.False(t, books.set(futures, true), "set should keep another asset's book when forgetting one")
 }
 
 // testGenerateSubscription returns the subscription a generator expands from a configured one, for comparison
@@ -2924,7 +3196,7 @@ func testGenerateSubscription(channel, qualified string, a asset.Item, pairs cur
 	return &subscription.Subscription{Enabled: true, Channel: channel, QualifiedChannel: qualified, Asset: a, Pairs: pairs, Authenticated: authenticated}
 }
 
-func TestGenerateSubscriptions(t *testing.T) { //nolint:tparallel // the cases share ex in order, before its subscriptions change
+func TestGenerateSubscriptions(t *testing.T) {
 	t.Parallel()
 	ex := newWebsocketTestExchange(t)
 	ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
@@ -2998,6 +3270,107 @@ func TestGenerateSubscriptions(t *testing.T) { //nolint:tparallel // the cases s
 	ex.Features.Subscriptions = subscription.List{{Enabled: true, Asset: asset.All, Channel: subscription.CandlesChannel, Interval: kline.OneHour}}
 	_, err := ex.generateMarketDataSubscriptions(t.Context())
 	assert.ErrorIs(t, err, kline.ErrUnsupportedInterval, "generating subscriptions should error for Advanced Trade candles other than five minutes")
+
+	t.Run("errors from each subscription", func(t *testing.T) {
+		t.Parallel()
+		ex := newWebsocketTestExchange(t)
+		ex.Features.Subscriptions = subscription.List{
+			{Enabled: true, Asset: asset.Spot, Channel: subscription.TickerChannel},
+			{Enabled: true, Asset: asset.Spot, Channel: subscription.CandlesChannel, Interval: kline.OneHour},
+			{Enabled: true, Asset: asset.USDCMarginedFutures, Channel: subscription.OrderbookChannel, Levels: 50},
+			{Enabled: true, Asset: asset.Futures, Channel: subscription.CandlesChannel, Interval: kline.OneMin},
+			{Enabled: true, Asset: asset.Spot, Channel: subscription.AllTradesChannel},
+		}
+		subs, err := ex.generateMarketDataSubscriptions(t.Context())
+		assert.ErrorIs(t, err, kline.ErrUnsupportedInterval, "generating subscriptions should report the Advanced Trade candles' intervals")
+		assert.ErrorIs(t, err, subscription.ErrInvalidLevel, "generating subscriptions should also report the gateway book's depth")
+		var joined interface{ Unwrap() []error }
+		require.ErrorAs(t, err, &joined, "generating subscriptions must join the subscriptions' errors")
+		errs := joined.Unwrap()
+		require.Len(t, errs, 3, "generating subscriptions must report each subscription's error")
+		for i, want := range []struct {
+			sub *subscription.Subscription
+			err error
+		}{
+			{ex.Features.Subscriptions[1], kline.ErrUnsupportedInterval},
+			{ex.Features.Subscriptions[2], subscription.ErrInvalidLevel},
+			{ex.Features.Subscriptions[3], kline.ErrUnsupportedInterval},
+		} {
+			assert.ErrorIsf(t, errs[i], want.err, "error %d should give why %s cannot be generated", i, want.sub)
+			assert.Truef(t, strings.HasPrefix(errs[i].Error(), want.sub.String()+": "), "error %d should name %s", i, want.sub)
+		}
+		assert.Empty(t, subs, "generating subscriptions should return no subscriptions beside an error")
+	})
+
+	t.Run("pairs named by a subscription to all assets", func(t *testing.T) {
+		t.Parallel()
+		ex := newWebsocketTestExchange(t)
+		ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+		xrp := currency.NewPair(currency.XRP, currency.USD)
+		require.NoError(t, ex.CurrencyPairs.StorePairs(asset.Spot, append(slices.Clone(testWebsocketPairs[asset.Spot]), xrp), false), "StorePairs must not error for an available spot pair that is not enabled")
+		unlisted := currency.NewPairWithDelimiter("DOGE", "EUR", currency.DashDelimiter)
+		otherSpelling := currency.NewPairWithDelimiter("btc", "usd", currency.UnderscoreDelimiter)
+		reversed := currency.NewPairWithDelimiter("USD", "BTC", currency.DashDelimiter)
+		regrouped := currency.NewPairWithDelimiter("BTCU", "SD", currency.DashDelimiter)
+		ex.Features.Subscriptions = subscription.List{
+			{Enabled: true, Asset: asset.All, Channel: subscription.TickerChannel, Pairs: currency.Pairs{testETHUSDC, xrp, testFuturesPair, testUSDCPerpetual, unlisted, otherSpelling, reversed, regrouped}},
+			{Enabled: true, Asset: asset.Spot, Channel: subscription.CandlesChannel, Pairs: currency.Pairs{testFuturesPair, unlisted}},
+			{Enabled: true, Asset: asset.All, Channel: subscription.CandlesChannel, Interval: kline.FiveMin, Pairs: currency.Pairs{testFuturesPair}},
+			{Enabled: true, Asset: asset.All, Channel: subscription.AllTradesChannel, Pairs: currency.Pairs{testETHUSDC}},
+			{Enabled: true, Asset: asset.All, Channel: subscription.MyAccountChannel, Authenticated: true, Pairs: currency.Pairs{unlisted}},
+			{Enabled: true, Asset: asset.All, Channel: subscription.MyOrdersChannel, Authenticated: true, Pairs: currency.Pairs{currency.NewBTCUSD(), testUSDCPerpetual}},
+		}
+		// The tickers on all assets get each pair only on the asset listing it, and the spot candles subscription keeps both
+		// its pairs and claims the futures product's candles stream before the candles on all assets reach it
+		exp := map[string]subscription.List{
+			websocketMarketDataConnection: {
+				testGenerateSubscription(subscription.TickerChannel, wsChannelTicker, asset.Spot, currency.Pairs{testETHUSDC}, false),
+				testGenerateSubscription(subscription.TickerChannel, wsChannelTicker, asset.Spot, currency.Pairs{xrp}, false),
+				testGenerateSubscription(subscription.TickerChannel, wsChannelTicker, asset.Spot, currency.Pairs{otherSpelling}, false),
+				testGenerateSubscription(subscription.TickerChannel, wsChannelTicker, asset.Futures, currency.Pairs{testFuturesPair}, false),
+				testGenerateSubscription(subscription.CandlesChannel, wsChannelCandles, asset.Spot, currency.Pairs{testFuturesPair}, false),
+				testGenerateSubscription(subscription.CandlesChannel, wsChannelCandles, asset.Spot, currency.Pairs{unlisted}, false),
+				testGenerateSubscription(subscription.AllTradesChannel, wsChannelMarketTrades, asset.Spot, currency.Pairs{testETHUSDC}, false),
+			},
+			websocketUserConnection: {
+				testGenerateSubscription(subscription.MyAccountChannel, wsChannelUser, asset.Empty, nil, true),
+			},
+			derivativesStreamsConnection: {
+				testGenerateSubscription(subscription.TickerChannel, "ticker.BTC_USDC-PERPETUAL.100ms", asset.USDCMarginedFutures, currency.Pairs{testUSDCPerpetual}, false),
+			},
+			derivativesPrivateConnection: {
+				testGenerateSubscription(subscription.MyOrdersChannel, "user.orders.BTC_USDC-PERPETUAL.100ms", asset.USDCMarginedFutures, currency.Pairs{testUSDCPerpetual}, true),
+			},
+		}
+		for filter, generate := range map[string]func(context.Context) (subscription.List, error){
+			websocketMarketDataConnection: ex.generateMarketDataSubscriptions,
+			websocketUserConnection:       ex.generateUserSubscriptions,
+			derivativesStreamsConnection:  ex.generateDerivativesStreamsSubscriptions,
+			derivativesPrivateConnection:  ex.generateDerivativesPrivateSubscriptions,
+		} {
+			subs, err := generate(t.Context())
+			require.NoErrorf(t, err, "generating the %s connection's subscriptions must not error", filter)
+			assert.ElementsMatchf(t, exp[filter], subs, "the %s connection should carry an all-asset subscription's pairs on the assets listing them", filter)
+		}
+	})
+
+	t.Run("a pair named by a subscription to all assets with one asset enabled", func(t *testing.T) {
+		t.Parallel()
+		ex := newWebsocketTestExchange(t)
+		for _, a := range ex.GetAssetTypes(true) {
+			if a != asset.Spot {
+				require.NoErrorf(t, ex.CurrencyPairs.SetAssetEnabled(a, false), "SetAssetEnabled must not error for %s", a)
+			}
+		}
+		ex.Features.Subscriptions = subscription.List{
+			{Enabled: true, Asset: asset.All, Channel: subscription.TickerChannel, Pairs: currency.Pairs{currency.NewPairWithDelimiter("DOGE", "EUR", currency.DashDelimiter)}},
+			{Enabled: true, Asset: asset.All, Channel: subscription.AllTradesChannel, Pairs: currency.Pairs{testETHUSDC}},
+		}
+		subs, err := ex.generateMarketDataSubscriptions(t.Context())
+		require.NoError(t, err, "generating the market data connection's subscriptions must not error")
+		exp := subscription.List{testGenerateSubscription(subscription.AllTradesChannel, wsChannelMarketTrades, asset.Spot, currency.Pairs{testETHUSDC}, false)}
+		assert.ElementsMatch(t, exp, subs, "the market data connection should carry an all-asset subscription's pair only if spot lists it")
+	})
 }
 
 func TestSubscriptionTemplateFunctions(t *testing.T) {
@@ -3107,6 +3480,9 @@ type advancedTradeVenue struct {
 	holdOnce map[string]chan struct{}
 	// refuseOnce holds channels whose next request the venue refuses, with its refusal
 	refuseOnce map[string]string
+	// snapshotOnce holds products whose next level2 subscription the venue answers with their snapshot ahead of its
+	// confirmation, as Coinbase does
+	snapshotOnce map[string]*WebsocketEnvelope
 }
 
 // skipSequence has the venue skip sequence numbers before its next message
@@ -3205,12 +3581,17 @@ func (v *advancedTradeVenue) upgrader() func(testing.TB, []byte, *gws.Conn) erro
 			}
 			return conn.WriteJSON(map[string]string{"type": wsMessageError, "message": refusal})
 		}
+		var snapshots []*WebsocketEnvelope
 		for _, id := range req.ProductIDs {
 			if base, ok := strings.CutSuffix(id, "-USDC"); ok && req.Channel != wsChannelUser && base != "USDT" && base != "EURC" {
 				id = base + "-USD"
 			}
 			v.mu.Lock()
 			ignored := v.ignore[id]
+			if snapshot, ok := v.snapshotOnce[id]; ok && !ignored && req.Channel == wsChannelLevel2 && req.Type == wsRequestSubscribe {
+				delete(v.snapshotOnce, id)
+				snapshots = append(snapshots, snapshot)
+			}
 			v.mu.Unlock()
 			switch {
 			case ignored:
@@ -3237,6 +3618,17 @@ func (v *advancedTradeVenue) upgrader() func(testing.TB, []byte, *gws.Conn) erro
 			return err
 		}
 		sequence[conn] += skip
+		for _, snapshot := range snapshots {
+			snapshot.Sequence = sequence[conn]
+			sequence[conn]++
+			frame, err := json.Marshal(snapshot)
+			if err != nil {
+				return err
+			}
+			if err := conn.WriteMessage(gws.TextMessage, frame); err != nil {
+				return err
+			}
+		}
 		frame, err := json.Marshal(&WebsocketEnvelope{Channel: wsChannelSubscriptions, Sequence: sequence[conn], Events: events})
 		sequence[conn]++
 		if err != nil {
@@ -3329,6 +3721,40 @@ func TestWebsocketSubscribe(t *testing.T) {
 		subs := ex.Websocket.GetSubscriptions()
 		require.Len(t, subs, 1, "only the confirmed subscription must be recorded")
 		assert.Equal(t, currency.Pairs{currency.NewBTCUSD().Format(productIDFormat)}, subs[0].Pairs, "the confirmed product's subscription should be recorded")
+	})
+
+	t.Run("a USDC alias named by a subscription to all assets", func(t *testing.T) {
+		t.Parallel()
+		venue := new(advancedTradeVenue)
+		ex, err := connectAdvancedTradeTestExchange(t, venue, subscription.List{
+			{Enabled: true, Asset: asset.All, Channel: subscription.TickerChannel, Pairs: currency.Pairs{testETHUSDC}},
+		})
+		require.NoError(t, err, "Connect must subscribe the alias for spot, the asset listing it, alone")
+		tickers := venue.requestsFor(wsChannelTicker)
+		require.Len(t, tickers, 1, "the ticker channel must be subscribed in one request")
+		assert.Len(t, tickers[0].ProductIDs, 1, "the ticker request should name the alias's product once")
+		ex.Features.Subscriptions = append(ex.Features.Subscriptions, &subscription.Subscription{Enabled: true, Asset: asset.All, Channel: subscription.MyAccountChannel, Authenticated: true})
+		require.NoError(t, ex.Websocket.FlushChannels(t.Context()), "FlushChannels must not error")
+		assert.Len(t, venue.requestsFor(wsChannelUser), 1, "FlushChannels should go on to subscribe the user connection's channel")
+	})
+
+	t.Run("a USDC alias named by a subscription to all assets at the connection limit", func(t *testing.T) {
+		t.Parallel()
+		venue := new(advancedTradeVenue)
+		products := make(currency.Pairs, websocketMaxSubscriptionsPerConnection-1)
+		for i := range products {
+			products[i] = currency.NewPairWithDelimiter("T"+strconv.Itoa(i), "USD", currency.DashDelimiter)
+		}
+		ex, err := connectAdvancedTradeTestExchange(t, venue, subscription.List{
+			{Enabled: true, Asset: asset.Spot, Channel: subscription.TickerChannel, Pairs: products},
+			{Enabled: true, Asset: asset.All, Channel: subscription.OrderbookChannel, Pairs: currency.Pairs{testETHUSDC}},
+		})
+		require.NoError(t, err, "Connect must subscribe the alias's book for spot alone")
+		assert.Len(t, venue.requestsFor(wsChannelHeartbeats), 1, "the subscriptions should fill one connection")
+		books := venue.requestsFor(wsChannelLevel2)
+		require.Len(t, books, 1, "the level2 channel must be subscribed in one request")
+		assert.Len(t, books[0].ProductIDs, 1, "the level2 request should name the alias's product once")
+		assert.Len(t, ex.Websocket.GetSubscriptions(), websocketMaxSubscriptionsPerConnection, "every subscription should be recorded")
 	})
 }
 
@@ -4085,6 +4511,11 @@ func TestSetupFromVersion23CustomisedConfig(t *testing.T) {
 				[]string{"spot BTC-USD", "futures BIT-30OCT26-CDE"},
 			},
 			"a USDC alias's pair": {subscription.TickerChannel, `{"enabled":true,"channel":"ticker","asset":"all","interval":"1m","pairs":"ETH-USDC"}`, []asset.Item{asset.Spot}, []string{"spot ETH-USDC"}},
+			"explicit pairs the gateway takes": {
+				subscription.TickerChannel, `{"enabled":true,"channel":"ticker","asset":"all","pairs":"ETH-USDC,BIT-30OCT26-CDE"}`,
+				withoutGateway,
+				[]string{"spot ETH-USDC", "futures BIT-30OCT26-CDE"},
+			},
 		} {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
