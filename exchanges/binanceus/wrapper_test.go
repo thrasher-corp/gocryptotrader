@@ -3,7 +3,6 @@ package binanceus
 import (
 	"cmp"
 	"context"
-	"io"
 	"maps"
 	"math"
 	"net/http"
@@ -37,11 +36,13 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/deposit"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/kline"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/margin"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/mock"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/orderbook"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/ticker"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/trade"
+	"github.com/thrasher-corp/gocryptotrader/internal/testing/standin"
 	testutils "github.com/thrasher-corp/gocryptotrader/internal/testing/utils"
 	"github.com/thrasher-corp/gocryptotrader/portfolio/withdraw"
 	"github.com/thrasher-corp/gocryptotrader/types"
@@ -76,6 +77,16 @@ func reply(t *testing.T, exp url.Values, body string) http.HandlerFunc {
 	}
 }
 
+// replyInTurn returns a handler answering its requests with bodies in turn, and any later ones with the last, after
+// checking each query when exp is not nil
+func replyInTurn(t *testing.T, exp url.Values, bodies ...string) http.HandlerFunc {
+	t.Helper()
+	var requests atomic.Int32
+	return func(w http.ResponseWriter, r *http.Request) {
+		reply(t, exp, bodies[min(int(requests.Add(1)), len(bodies))-1])(w, r)
+	}
+}
+
 // replyError returns a handler answering every request with a Binance.US error
 func replyError(t *testing.T, code int, msg string) http.HandlerFunc {
 	t.Helper()
@@ -83,6 +94,88 @@ func replyError(t *testing.T, code int, msg string) http.HandlerFunc {
 		w.WriteHeader(http.StatusBadRequest)
 		writeResponse(t, w, `{"code":`+strconv.Itoa(code)+`,"msg":"`+msg+`"}`)
 	}
+}
+
+// recordedTickerReply returns the 24hr ticker response testdata/http.json records for query, matched as the mock server
+// matches requests
+func recordedTickerReply(t *testing.T, query url.Values) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("testdata", "http.json"))
+	require.NoError(t, err, "ReadFile must not error for the recorded responses")
+	var recorded mock.VCRMock
+	require.NoError(t, json.Unmarshal(data, &recorded), "the recorded responses must decode")
+	reply, err := mock.MatchAndGetResponse(recorded.Routes["/api/v3/ticker/24hr"][http.MethodGet], query, true)
+	require.NoErrorf(t, err, "testdata/http.json must record a 24hr ticker response for %s", query.Encode())
+	return string(reply)
+}
+
+// recordedSpotTickers are the symbols whose 24hr tickers testdata/http.json records, with the tickers those convert to,
+// less the exchange name, which each test takes from its own exchange
+var recordedSpotTickers = []struct {
+	name   string
+	symbol string
+	exp    ticker.Price
+}{
+	{
+		name:   "recorded reply",
+		symbol: "BTCUSDT",
+		exp: ticker.Price{
+			Last:                       73716.55,
+			LastSize:                   0.00198,
+			VolumeWeightedAveragePrice: 73982.27701898,
+			High:                       74797.33,
+			Low:                        73398.96,
+			Bid:                        73735.39,
+			BidSize:                    0.00626,
+			Ask:                        73735.4,
+			AskSize:                    0.02715,
+			BaseVolume:                 52.65434,
+			QuoteVolume:                3895487.9681315,
+			Open:                       73844.32,
+			PercentChange24Hour:        -0.173,
+			Close:                      73716.55,
+			PreviousClose:              73814.69,
+			Pair:                       currency.NewBTCUSDT(),
+			AssetType:                  asset.Spot,
+			LastUpdated:                time.UnixMilli(1794464780886),
+		},
+	},
+	{
+		name:   "recorded reply of a market sharing a base with BTCUSDT",
+		symbol: "BTCUSD",
+		exp: ticker.Price{
+			Last: 59910.86, LastSize: 0.00018, VolumeWeightedAveragePrice: 60468.52878059, High: 61443.55, Low: 59461.09,
+			Bid: 59914.25, BidSize: 0.00018, Ask: 59914.26, AskSize: 0.00114, BaseVolume: 151.89491, QuoteVolume: 9184861.7369608,
+			Open: 60848.57, PercentChange24Hour: -1.541, Close: 59910.86, PreviousClose: 60848.56, Pair: currency.NewBTCUSD(),
+			AssetType: asset.Spot, LastUpdated: time.UnixMilli(1796202915344),
+		},
+	},
+	{
+		name:   "recorded reply of a market without a trade in its window",
+		symbol: "FORTHUSDT",
+		exp: ticker.Price{
+			Bid: 0.1, BidSize: 19.23, Ask: 0.114, AskSize: 81.64, PreviousClose: 0.168, Pair: currency.NewPair(currency.FORTH, currency.USDT),
+			AssetType: asset.Spot, LastUpdated: time.UnixMilli(1796197264231),
+		},
+	},
+	{
+		name:   "recorded reply of a market in BREAK status without a previous close",
+		symbol: "LRCUSDT",
+		exp: ticker.Price{
+			Last: 0.01589, LastSize: 1410, VolumeWeightedAveragePrice: 0.06760783, High: 0.1265, Low: 0.01355,
+			BaseVolume: 3548137, QuoteVolume: 239881.82696, Open: 0.106, PercentChange24Hour: -85.009, Close: 0.01589,
+			Pair: currency.NewPair(currency.LRC, currency.USDT), AssetType: asset.Spot, LastUpdated: time.UnixMilli(1795059005332),
+		},
+	},
+	{
+		name:   "recorded reply of a market whose previous close equals its latest price",
+		symbol: "ICPUSD",
+		exp: ticker.Price{
+			Last: 1.985, LastSize: 103.59, VolumeWeightedAveragePrice: 1.985, High: 1.985, Low: 1.985, Bid: 1.944, BidSize: 206.08,
+			Ask: 1.96, AskSize: 2.5, BaseVolume: 103.59, QuoteVolume: 205.62615, Open: 1.985, Close: 1.985, PreviousClose: 1.985,
+			Pair: currency.NewPair(currency.ICP, currency.USD), AssetType: asset.Spot, LastUpdated: time.UnixMilli(1796202912447),
+		},
+	},
 }
 
 const testExchangeInfo = `{"timezone":"UTC","serverTime":1794466395184,"symbols":[` +
@@ -523,14 +616,14 @@ func TestSetup(t *testing.T) {
 				"AddSuccessfulSubscriptions must not error")
 			// The snapshot arrives 3 seconds after its request, which the order book synchronisation Setup builds sends 2
 			// seconds after the first update and waits up to 2 minutes for
-			require.NoError(t, ex.SetHTTPClient(&http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			require.NoError(t, ex.SetHTTPClient(standin.Client(func(r *http.Request) (standin.Reply, error) {
 				select {
 				case <-r.Context().Done():
-					return nil, r.Context().Err()
+					return standin.Reply{}, r.Context().Err()
 				case <-time.After(3 * time.Second):
 					return orderBookResponse(100), nil
 				}
-			})}), "SetHTTPClient must not error")
+			})), "SetHTTPClient must not error")
 			update := []byte(`{"stream":"btcusdt@depth@100ms","data":{"e":"depthUpdate","E":1641806714000,"s":"BTCUSDT","U":101,"u":101,"b":[["69999","3"]],"a":[]}}`)
 			require.NoError(t, ex.wsHandleData(t.Context(), nil, update), "wsHandleData must not error")
 			time.Sleep(10 * time.Second)
@@ -841,6 +934,57 @@ func TestUpdateTickers(t *testing.T) {
 		assert.NoError(t, err, "UpdateTickers should store the enabled pair's ticker")
 	})
 
+	for _, batch := range []struct {
+		name    string
+		tickers int
+	}{
+		{name: "recorded reply", tickers: 1},
+		{name: "recorded replies", tickers: len(recordedSpotTickers)},
+	} {
+		t.Run(batch.name, func(t *testing.T) {
+			t.Parallel()
+			recorded := recordedSpotTickers[:batch.tickers]
+			replies := make([]string, 0, len(recorded))
+			for _, tc := range recorded {
+				replies = append(replies, recordedTickerReply(t, url.Values{"symbol": {tc.symbol}}))
+			}
+			ex := routedTestExchange(t, map[string]http.HandlerFunc{
+				"GET /api/v3/ticker/24hr": reply(t, url.Values{}, "["+strings.Join(replies, ",")+"]"),
+			})
+			require.NoError(t, ex.UpdateTickers(t.Context(), asset.Spot), "UpdateTickers must not error")
+			for _, tc := range recorded {
+				t.Run(tc.name, func(t *testing.T) {
+					t.Parallel()
+					tick, err := ticker.GetTicker(ex.Name, tc.exp.Pair, asset.Spot)
+					require.NoError(t, err, "GetTicker must not error")
+					exp := tc.exp
+					exp.Pair.Delimiter = currency.DashDelimiter
+					exp.ExchangeName = ex.Name
+					assert.Equal(t, &exp, tick, "UpdateTickers should store the latest price as Close and the previous close as PreviousClose, under the configured available pair")
+				})
+			}
+		})
+	}
+
+	t.Run("later reply replaces the stored ticker", func(t *testing.T) {
+		t.Parallel()
+		ex := routedTestExchange(t, map[string]http.HandlerFunc{
+			"GET /api/v3/ticker/24hr": replyInTurn(t, url.Values{},
+				// Made up: any earlier ticker of the pair
+				`[{"symbol":"BTCUSDT","lastPrice":"70000","prevClosePrice":"69000","closeTime":1794464700000}]`,
+				"["+recordedTickerReply(t, url.Values{"symbol": {"BTCUSDT"}})+"]"),
+		})
+		for range 2 {
+			require.NoError(t, ex.UpdateTickers(t.Context(), asset.Spot), "UpdateTickers must not error")
+		}
+		tick, err := ticker.GetTicker(ex.Name, currency.NewBTCUSDT(), asset.Spot)
+		require.NoError(t, err, "GetTicker must not error")
+		exp := recordedSpotTickers[0].exp
+		exp.Pair.Delimiter = currency.DashDelimiter
+		exp.ExchangeName = ex.Name
+		assert.Equal(t, &exp, tick, "UpdateTickers should replace the stored ticker with the later reply's")
+	})
+
 	body := `[{"symbol":"BTCUSDT","lastPrice":"70000","bidPrice":"69999","askPrice":"70001","volume":"10","closeTime":1794466395184},` +
 		`{"symbol":"NOTAPAIR","lastPrice":"1","closeTime":1794466395184}]`
 	ex := routedTestExchange(t, map[string]http.HandlerFunc{"GET /api/v3/ticker/24hr": reply(t, url.Values{}, body)})
@@ -875,6 +1019,47 @@ func TestUpdateTicker(t *testing.T) {
 		assert.True(t, tick.Pair.Equal(spotTradablePair), "UpdateTicker should return the pair's ticker")
 	})
 
+	for _, tc := range recordedSpotTickers {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			query := url.Values{"symbol": {tc.symbol}}
+			ex := routedTestExchange(t, map[string]http.HandlerFunc{
+				"GET /api/v3/ticker/24hr": reply(t, query, recordedTickerReply(t, query)),
+			})
+			tick, err := ex.UpdateTicker(t.Context(), tc.exp.Pair, asset.Spot)
+			require.NoError(t, err, "UpdateTicker must not error")
+			exp := tc.exp
+			exp.ExchangeName = ex.Name
+			assert.Equal(t, &exp, tick, "UpdateTicker should return the latest price as Close and the previous close as PreviousClose")
+			stored, err := ticker.GetTicker(ex.Name, exp.Pair, asset.Spot)
+			require.NoError(t, err, "GetTicker must not error")
+			assert.Equal(t, &exp, stored, "UpdateTicker should store the ticker it returns")
+		})
+	}
+
+	t.Run("later reply replaces the stored ticker", func(t *testing.T) {
+		t.Parallel()
+		query := url.Values{"symbol": {"BTCUSDT"}}
+		ex := routedTestExchange(t, map[string]http.HandlerFunc{
+			"GET /api/v3/ticker/24hr": replyInTurn(t, query,
+				// Made up: any earlier ticker of the pair
+				`{"symbol":"BTCUSDT","lastPrice":"70000","prevClosePrice":"69000","closeTime":1794464700000}`,
+				recordedTickerReply(t, query)),
+		})
+		var tick *ticker.Price
+		for range 2 {
+			var err error
+			tick, err = ex.UpdateTicker(t.Context(), currency.NewBTCUSDT(), asset.Spot)
+			require.NoError(t, err, "UpdateTicker must not error")
+		}
+		exp := recordedSpotTickers[0].exp
+		exp.ExchangeName = ex.Name
+		assert.Equal(t, &exp, tick, "UpdateTicker should return the later reply's ticker")
+		stored, err := ticker.GetTicker(ex.Name, exp.Pair, asset.Spot)
+		require.NoError(t, err, "GetTicker must not error")
+		assert.Equal(t, &exp, stored, "UpdateTicker should replace the stored ticker with the later reply's")
+	})
+
 	ex := routedTestExchange(t, map[string]http.HandlerFunc{
 		"GET /api/v3/ticker/24hr": reply(t, url.Values{"symbol": {"BTCUSDT"}}, `{"symbol":"BTCUSDT","lastPrice":"70000","closeTime":1794466395184}`),
 	})
@@ -894,16 +1079,31 @@ func TestUpdateTicker(t *testing.T) {
 func TestSpotTickerPrice(t *testing.T) {
 	t.Parallel()
 	ex := &Exchange{Name: "test"}
-	stats := &PriceChangeStatisticsResponse{
-		PriceChangePercent: 1.5, WeightedAveragePrice: 69000, PreviousClosePrice: 68000, LastPrice: 70000, LastQuantity: 0.1,
-		BidPrice: 69999, BidQuantity: 1, AskPrice: 70001, AskQuantity: 2, OpenPrice: 68500, HighPrice: 71000, LowPrice: 67000,
-		Volume: 10, QuoteVolume: 700000, CloseTime: types.Time(time.UnixMilli(1794466395184)),
+	t.Run("every field", func(t *testing.T) {
+		t.Parallel()
+		stats := &PriceChangeStatisticsResponse{
+			PriceChangePercent: 1.5, WeightedAveragePrice: 69000, PreviousClosePrice: 68000, LastPrice: 70000, LastQuantity: 0.1,
+			BidPrice: 69999, BidQuantity: 1, AskPrice: 70001, AskQuantity: 2, OpenPrice: 68500, HighPrice: 71000, LowPrice: 67000,
+			Volume: 10, QuoteVolume: 700000, CloseTime: types.Time(time.UnixMilli(1794466395184)),
+		}
+		assert.Equal(t, ticker.Price{
+			Last: 70000, LastSize: 0.1, VolumeWeightedAveragePrice: 69000, High: 71000, Low: 67000, Bid: 69999, BidSize: 1,
+			Ask: 70001, AskSize: 2, BaseVolume: 10, QuoteVolume: 700000, Open: 68500, PercentChange24Hour: 1.5, Close: 70000,
+			PreviousClose: 68000, Pair: currency.NewBTCUSDT(), ExchangeName: "test", AssetType: asset.Spot,
+			LastUpdated: time.UnixMilli(1794466395184),
+		}, ex.spotTickerPrice(stats, currency.NewBTCUSDT()), "spotTickerPrice should convert every field")
+	})
+
+	for _, tc := range recordedSpotTickers {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var stats PriceChangeStatisticsResponse
+			require.NoError(t, json.Unmarshal([]byte(recordedTickerReply(t, url.Values{"symbol": {tc.symbol}})), &stats), "the recorded reply must decode")
+			exp := tc.exp
+			exp.ExchangeName = ex.Name
+			assert.Equal(t, exp, ex.spotTickerPrice(&stats, exp.Pair), "spotTickerPrice should take Close from the latest price and PreviousClose from the previous close")
+		})
 	}
-	assert.Equal(t, ticker.Price{
-		Last: 70000, LastSize: 0.1, VolumeWeightedAveragePrice: 69000, High: 71000, Low: 67000, Bid: 69999, BidSize: 1,
-		Ask: 70001, AskSize: 2, BaseVolume: 10, QuoteVolume: 700000, Open: 68500, PercentChange24Hour: 1.5, Close: 68000,
-		Pair: currency.NewBTCUSDT(), ExchangeName: "test", AssetType: asset.Spot, LastUpdated: time.UnixMilli(1794466395184),
-	}, ex.spotTickerPrice(stats, currency.NewBTCUSDT()), "spotTickerPrice should convert every field")
 }
 
 func TestUpdateOrderbook(t *testing.T) {
@@ -1111,7 +1311,7 @@ func TestUpdateOrderbook(t *testing.T) {
 			fetchingOnce, releaseOnce := sync.OnceFunc(func() { close(fetching) }), sync.OnceFunc(func() { close(release) })
 			t.Cleanup(releaseOnce)
 			var requests atomic.Int32
-			require.NoError(t, ex.SetHTTPClient(&http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+			require.NoError(t, ex.SetHTTPClient(standin.Client(func(*http.Request) (standin.Reply, error) {
 				if requests.Add(1) == 1 {
 					// The diff depth synchronisation's snapshot, held until the stream has stopped
 					fetchingOnce()
@@ -1119,7 +1319,7 @@ func TestUpdateOrderbook(t *testing.T) {
 					return orderBookResponse(11), nil
 				}
 				return orderBookResponse(12), nil
-			})}), "SetHTTPClient must not error")
+			})), "SetHTTPClient must not error")
 			streams := func() subscription.List {
 				return subscription.List{{Channel: subscription.OrderbookChannel, QualifiedChannel: "btcusdt@depth@100ms", Asset: asset.Spot, Pairs: currency.Pairs{p}}}
 			}
@@ -1208,28 +1408,20 @@ func orderBookReply(id int64) string {
 	return `{"lastUpdateId":` + strconv.FormatInt(id, 10) + `,"bids":[["69999","1"]],"asks":[["70001","2"]]}`
 }
 
-// orderBookResponse returns an HTTP response holding orderBookReply(id)
-func orderBookResponse(id int64) *http.Response {
-	return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(orderBookReply(id)))}
-}
-
-// roundTripFunc answers HTTP requests in memory
-type roundTripFunc func(*http.Request) (*http.Response, error)
-
-// RoundTrip answers r
-func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
-	return f(r)
+// orderBookResponse returns a stand-in reply holding orderBookReply(id)
+func orderBookResponse(id int64) standin.Reply {
+	return standin.Reply{Status: http.StatusOK, Body: orderBookReply(id)}
 }
 
 // orderBookClient returns an HTTP client answering every request with orderBookReply(id), after calling before when it
 // is not nil
 func orderBookClient(id int64, before func()) *http.Client {
-	return &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+	return standin.Client(func(*http.Request) (standin.Reply, error) {
 		if before != nil {
 			before()
 		}
 		return orderBookResponse(id), nil
-	})}
+	})
 }
 
 // loadWebsocketBook loads a book of p whose update ID is id, as the websocket loads one, and returns it

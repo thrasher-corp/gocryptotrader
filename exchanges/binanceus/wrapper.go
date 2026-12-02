@@ -432,7 +432,7 @@ func (e *Exchange) UpdateTicker(ctx context.Context, p currency.Pair, a asset.It
 	return ticker.GetTicker(e.Name, p, a)
 }
 
-// spotTickerPrice converts a 24hr ticker. Close is the previous close, as the ticker stream reports it
+// spotTickerPrice converts a 24hr ticker
 func (e *Exchange) spotTickerPrice(t *PriceChangeStatisticsResponse, pair currency.Pair) ticker.Price {
 	return ticker.Price{
 		Last:                       t.LastPrice.Float64(),
@@ -448,7 +448,8 @@ func (e *Exchange) spotTickerPrice(t *PriceChangeStatisticsResponse, pair curren
 		QuoteVolume:                t.QuoteVolume.Float64(),
 		Open:                       t.OpenPrice.Float64(),
 		PercentChange24Hour:        t.PriceChangePercent.Float64(),
-		Close:                      t.PreviousClosePrice.Float64(),
+		Close:                      t.LastPrice.Float64(),
+		PreviousClose:              t.PreviousClosePrice.Float64(),
 		Pair:                       pair,
 		ExchangeName:               e.Name,
 		AssetType:                  asset.Spot,

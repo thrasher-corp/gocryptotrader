@@ -276,12 +276,12 @@ func (e *Exchange) processTicker(ctx context.Context, data []byte) error {
 		QuoteVolume:                resp.TotalTradedQuoteAssetVolume.Float64(),
 		Open:                       resp.OpenPrice.Float64(),
 		PercentChange24Hour:        resp.PriceChangePercent.Float64(),
-		// Close is the previous close, as the REST ticker reports it
-		Close:        resp.PreviousClosePrice.Float64(),
-		Pair:         pair,
-		ExchangeName: e.Name,
-		AssetType:    asset.Spot,
-		LastUpdated:  resp.EventTime.Time(),
+		Close:                      resp.LastPrice.Float64(),
+		PreviousClose:              resp.PreviousClosePrice.Float64(),
+		Pair:                       pair,
+		ExchangeName:               e.Name,
+		AssetType:                  asset.Spot,
+		LastUpdated:                resp.EventTime.Time(),
 	}
 	if err := ticker.ProcessTicker(tick); err != nil {
 		return err

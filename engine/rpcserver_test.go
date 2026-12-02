@@ -2033,7 +2033,6 @@ func TestRPCServer_tickerResponse(t *testing.T) {
 		ExchangeName:               "Bitstamp",
 		AssetType:                  asset.Spot,
 		LastUpdated:                time.Unix(1643640186, 123456789),
-		Last:                       1,
 		LastSize:                   2,
 		VolumeWeightedAveragePrice: 3,
 		High:                       4,
@@ -2047,7 +2046,6 @@ func TestRPCServer_tickerResponse(t *testing.T) {
 		Open:                       14,
 		Open24Hour:                 15,
 		PercentChange24Hour:        16,
-		Close:                      17,
 		OpenInterest:               18,
 		OpenInterestValue:          19,
 		MarkPrice:                  20,
@@ -2059,15 +2057,24 @@ func TestRPCServer_tickerResponse(t *testing.T) {
 	}
 
 	for _, tc := range []struct {
-		name        string
-		nanoseconds bool
-		timestamp   int64
+		name          string
+		nanoseconds   bool
+		timestamp     int64
+		last          float64
+		closePrice    float64
+		previousClose float64
 	}{
-		{name: "seconds", timestamp: 1643640186},
-		{name: "nanoseconds", nanoseconds: true, timestamp: 1643640186123456789},
+		{name: "seconds", timestamp: 1643640186, last: 1, closePrice: 17, previousClose: 26},
+		{name: "nanoseconds", nanoseconds: true, timestamp: 1643640186123456789, last: 1, closePrice: 17, previousClose: 26},
+		{name: "no previous close", timestamp: 1643640186, last: 1, closePrice: 17},
+		{name: "no close", timestamp: 1643640186, last: 1, previousClose: 26},
+		{name: "no trade in the window", timestamp: 1643640186, previousClose: 26},
+		{name: "previous close equal to close", timestamp: 1643640186, last: 17, closePrice: 17, previousClose: 17},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
+			p := *price
+			p.Last, p.Close, p.PreviousClose = tc.last, tc.closePrice, tc.previousClose
 			s := &RPCServer{Engine: &Engine{Config: &config.Config{}}}
 			s.Config.RemoteControl.GRPC.TimeInNanoSeconds = tc.nanoseconds
 			want := &gctrpc.TickerResponse{
@@ -2077,7 +2084,7 @@ func TestRPCServer_tickerResponse(t *testing.T) {
 				},
 				LastUpdated:                tc.timestamp,
 				CurrencyPair:               "BTCUSD",
-				Last:                       1,
+				Last:                       tc.last,
 				LastSize:                   2,
 				VolumeWeightedAveragePrice: 3,
 				High:                       4,
@@ -2092,7 +2099,8 @@ func TestRPCServer_tickerResponse(t *testing.T) {
 				Open:                       14,
 				Open24Hour:                 15,
 				PercentChange24Hour:        16,
-				Close:                      17,
+				Close:                      tc.closePrice,
+				PreviousClose:              tc.previousClose,
 				OpenInterest:               18,
 				OpenInterestValue:          19,
 				MarkPrice:                  20,
@@ -2104,7 +2112,7 @@ func TestRPCServer_tickerResponse(t *testing.T) {
 				AskPeriod:                  24,
 				FlashReturnRateAmount:      25,
 			}
-			got := s.tickerResponse(price)
+			got := s.tickerResponse(&p)
 			assert.Equal(t, want, got, "ticker RPC response should contain every stored price field")
 
 			encoded, err := proto.Marshal(got)

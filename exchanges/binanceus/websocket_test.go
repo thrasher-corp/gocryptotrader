@@ -23,6 +23,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/config"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
+	"github.com/thrasher-corp/gocryptotrader/exchange/stream"
 	"github.com/thrasher-corp/gocryptotrader/exchange/websocket"
 	"github.com/thrasher-corp/gocryptotrader/exchange/websocket/orderbookmanager"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
@@ -51,17 +52,17 @@ var streamFrames = sync.OnceValues(func() ([][]byte, error) {
 })
 
 // streamFramesOf returns the recorded frames of a stream, in the order they arrived
-func streamFramesOf(tb testing.TB, stream string) [][]byte {
+func streamFramesOf(tb testing.TB, streamName string) [][]byte {
 	tb.Helper()
 	frames, err := streamFrames()
 	require.NoError(tb, err, "streamFrames must not error")
 	var of [][]byte
 	for _, frame := range frames {
-		if name, err := jsonparser.GetString(frame, "stream"); err == nil && name == stream {
+		if name, err := jsonparser.GetString(frame, "stream"); err == nil && name == streamName {
 			of = append(of, frame)
 		}
 	}
-	require.NotEmptyf(tb, of, "the fixture must hold %s frames", stream)
+	require.NotEmptyf(tb, of, "the fixture must hold %s frames", streamName)
 	return of
 }
 
@@ -397,15 +398,106 @@ func TestProcessTrade(t *testing.T) {
 
 func TestProcessTicker(t *testing.T) {
 	t.Parallel()
-	ex := newStreamTestExchange(t)
-	require.NoError(t, ex.processTicker(t.Context(), streamData(t, streamFramesOf(t, "btcusdt@ticker")[0])), "processTicker must not error")
-	tick, ok := relayed(t, ex).(*ticker.Price)
-	require.True(t, ok, "processTicker must relay a ticker")
-	assert.Equal(t, 73711.61, tick.Close, "processTicker should report the previous close as the close, as the REST ticker does")
-	stored, err := ticker.GetTicker(ex.Name, currency.NewBTCUSDT(), asset.Spot)
-	require.NoError(t, err, "processTicker must store the ticker before relaying it")
-	assert.Equal(t, tick.Last, stored.Last, "processTicker should store the ticker it relays")
+	forthUSDT := currency.NewPair(currency.FORTH, currency.USDT)
+	icpUSD := currency.NewPair(currency.ICP, currency.USD)
+	for _, tc := range []struct {
+		name string
+		data []byte
+		exp  ticker.Price
+		err  error
+	}{
+		{
+			name: "recorded frame",
+			data: streamData(t, streamFramesOf(t, "btcusdt@ticker")[0]),
+			exp: ticker.Price{
+				Last:                       73551.71,
+				LastSize:                   0.00197,
+				VolumeWeightedAveragePrice: 73984.37551106,
+				High:                       74797.33,
+				Low:                        73398.96,
+				Bid:                        73564.09,
+				BidSize:                    0.04675,
+				Ask:                        73564.1,
+				AskSize:                    0.06803,
+				BaseVolume:                 51.64019,
+				QuoteVolume:                3820567.2084224,
+				Open:                       73720.32,
+				PercentChange24Hour:        -0.229,
+				Close:                      73551.71,
+				PreviousClose:              73711.61,
+				Pair:                       currency.NewBTCUSDT(),
+				AssetType:                  asset.Spot,
+				LastUpdated:                time.UnixMilli(1794465815012),
+			},
+		},
+		{
+			name: "recorded frame of a market without a trade in its window",
+			data: streamData(t, streamFramesOf(t, "forthusdt@ticker")[0]),
+			exp: ticker.Price{
+				Bid: 0.114, BidSize: 25.98, Ask: 0.116, AskSize: 162.96, PreviousClose: 0.168, Pair: forthUSDT, AssetType: asset.Spot,
+				LastUpdated: time.UnixMilli(1796197092333),
+			},
+		},
+		{
+			name: "recorded frame of a market whose previous close equals its latest price",
+			data: streamData(t, streamFramesOf(t, "icpusd@ticker")[0]),
+			exp: ticker.Price{
+				Last: 1.985, LastSize: 103.59, VolumeWeightedAveragePrice: 1.985, High: 1.985, Low: 1.985, Bid: 1.944, BidSize: 233.68,
+				Ask: 1.96, AskSize: 2.5, BaseVolume: 103.59, QuoteVolume: 205.62615, Open: 1.985, Close: 1.985, PreviousClose: 1.985,
+				Pair: icpUSD, AssetType: asset.Spot, LastUpdated: time.UnixMilli(1796202971466),
+			},
+		},
+		{
+			// Made up: the streams recorded sent no frame without a previous close
+			name: "frame without a previous close",
+			data: []byte(`{"e":"24hrTicker","E":1796197092333,"s":"BTCUSDT","x":"0.00000000","c":"59848.35000000"}`),
+			exp: ticker.Price{
+				Last: 59848.35, Close: 59848.35, Pair: currency.NewBTCUSDT(), AssetType: asset.Spot, LastUpdated: time.UnixMilli(1796197092333),
+			},
+		},
+		{
+			// Made up: a locked book, which the ticker store refuses
+			name: "frame the ticker store refuses",
+			data: []byte(`{"e":"24hrTicker","E":1796197092333,"s":"BTCUSDT","b":"59848.35000000","a":"59848.35000000"}`),
+			err:  ticker.ErrBidEqualsAsk,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newStreamTestExchange(t)
+			pairs := currency.Pairs{currency.NewBTCUSDT(), forthUSDT, icpUSD}
+			require.NoError(t, ex.CurrencyPairs.StorePairs(asset.Spot, pairs, false), "StorePairs must not error")
+			require.NoError(t, ex.CurrencyPairs.StorePairs(asset.Spot, pairs, true), "StorePairs must not error")
+			err := ex.processTicker(t.Context(), tc.data)
+			if tc.err != nil {
+				assert.ErrorIs(t, err, tc.err, "processTicker should return the ticker store's error")
+				assert.Empty(t, ex.Websocket.DataHandler.C, "processTicker should not relay a ticker the store refuses")
+				return
+			}
+			require.NoError(t, err, "processTicker must not error")
+			tick, ok := relayed(t, ex).(*ticker.Price)
+			require.True(t, ok, "processTicker must relay a ticker")
+			exp := tc.exp
+			exp.ExchangeName = ex.Name
+			assert.Equal(t, &exp, tick, "processTicker should relay the latest price as Close and the previous close as PreviousClose")
+			stored, err := ticker.GetTicker(ex.Name, exp.Pair, asset.Spot)
+			require.NoError(t, err, "processTicker must store the ticker before relaying it")
+			assert.Equal(t, &exp, stored, "processTicker should store the ticker it relays")
+		})
+	}
 
+	t.Run("ticker stored before a full relay refuses it", func(t *testing.T) {
+		t.Parallel()
+		ex := newStreamTestExchange(t)
+		ex.Websocket.DataHandler = stream.NewRelay(1)
+		require.NoError(t, ex.Websocket.DataHandler.Send(t.Context(), nil), "Send must not error filling the relay")
+		assert.Error(t, ex.processTicker(t.Context(), streamData(t, streamFramesOf(t, "btcusdt@ticker")[0])), "processTicker should return the full relay's error")
+		stored, err := ticker.GetTicker(ex.Name, currency.NewBTCUSDT(), asset.Spot)
+		require.NoError(t, err, "processTicker must store the ticker before relaying it")
+		assert.Equal(t, 73551.71, stored.Close, "processTicker should store the frame's ticker")
+	})
+
+	ex := newStreamTestExchange(t)
 	require.NoError(t, ex.processTicker(t.Context(), []byte(`{"s":"ETHUSDT"}`)), "processTicker must not error for a pair that is not enabled")
 	assert.Empty(t, ex.Websocket.DataHandler.C, "a pair that is not enabled should relay nothing")
 	assert.Error(t, ex.processTicker(t.Context(), []byte(`{"s":1}`)), "processTicker should error for a payload that does not decode")
@@ -965,7 +1057,7 @@ func TestDepthUpdateIDsRecord(t *testing.T) {
 func TestFetchOrderbookSnapshot(t *testing.T) {
 	t.Parallel()
 	p := currency.NewBTCUSDT()
-	stream := func() *subscription.Subscription {
+	orderbookSubscription := func() *subscription.Subscription {
 		return &subscription.Subscription{Channel: subscription.OrderbookChannel, Asset: asset.Spot, Pairs: currency.Pairs{p}}
 	}
 	t.Run("live", func(t *testing.T) {
@@ -974,7 +1066,7 @@ func TestFetchOrderbookSnapshot(t *testing.T) {
 			t.Skip("mock tests serve the order book snapshots from a local server")
 		}
 		live := newWebsocketTestExchange(t)
-		require.NoError(t, live.Websocket.AddSuccessfulSubscriptions(nil, stream()), "AddSuccessfulSubscriptions must not error")
+		require.NoError(t, live.Websocket.AddSuccessfulSubscriptions(nil, orderbookSubscription()), "AddSuccessfulSubscriptions must not error")
 		book, err := live.fetchOrderbookSnapshot(t.Context(), p, asset.Spot)
 		require.NoError(t, err, "fetchOrderbookSnapshot must not error")
 		assert.Positive(t, book.LastUpdateID, "fetchOrderbookSnapshot should return the snapshot's update ID")
@@ -984,7 +1076,7 @@ func TestFetchOrderbookSnapshot(t *testing.T) {
 	ex := routedTestExchange(t, map[string]http.HandlerFunc{
 		"GET /api/v3/depth": reply(t, url.Values{"symbol": {"BTCUSDT"}, "limit": {"1000"}}, `{"lastUpdateId":42,"bids":[["1","2"]],"asks":[["3","4"]]}`),
 	})
-	require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(nil, stream()), "AddSuccessfulSubscriptions must not error")
+	require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(nil, orderbookSubscription()), "AddSuccessfulSubscriptions must not error")
 	book, err := ex.fetchOrderbookSnapshot(t.Context(), p, asset.Spot)
 	require.NoError(t, err, "fetchOrderbookSnapshot must not error")
 	assert.Equal(t, int64(42), book.LastUpdateID, "fetchOrderbookSnapshot should return the snapshot's update ID")
@@ -1001,7 +1093,7 @@ func TestFetchOrderbookSnapshot(t *testing.T) {
 	assert.ErrorIs(t, err, errOrderbookStreamStopped, "fetchOrderbookSnapshot should discard a snapshot for a pair no subscribed order book stream maintains")
 
 	restarted := newWebsocketTestExchange(t)
-	require.NoError(t, restarted.Websocket.AddSuccessfulSubscriptions(nil, stream()), "AddSuccessfulSubscriptions must not error")
+	require.NoError(t, restarted.Websocket.AddSuccessfulSubscriptions(nil, orderbookSubscription()), "AddSuccessfulSubscriptions must not error")
 	require.NoError(t, restarted.SetHTTPClient(orderBookClient(42, func() {
 		// The market data streams connect again while the snapshot is fetched
 		restarted.orderbookStreamGeneration.Add(1)
@@ -1010,7 +1102,7 @@ func TestFetchOrderbookSnapshot(t *testing.T) {
 	assert.ErrorIs(t, err, errOrderbookStreamStopped, "fetchOrderbookSnapshot should discard a snapshot fetched while the streams connected again")
 
 	subscribing := newWebsocketTestExchange(t)
-	require.NoError(t, subscribing.Websocket.AddSubscriptions(nil, stream()), "AddSubscriptions must not error")
+	require.NoError(t, subscribing.Websocket.AddSubscriptions(nil, orderbookSubscription()), "AddSubscriptions must not error")
 	require.NoError(t, subscribing.SetHTTPClient(orderBookClient(42, nil)), "SetHTTPClient must not error")
 	book, err = subscribing.fetchOrderbookSnapshot(t.Context(), p, asset.Spot)
 	require.NoError(t, err, "fetchOrderbookSnapshot must return the snapshot for a stream whose subscription is not yet answered")

@@ -458,6 +458,7 @@ func (s *RPCServer) tickerResponse(p *ticker.Price) *gctrpc.TickerResponse {
 		Open24Hour:                 p.Open24Hour,
 		PercentChange24Hour:        p.PercentChange24Hour,
 		Close:                      p.Close,
+		PreviousClose:              p.PreviousClose,
 		OpenInterest:               p.OpenInterest,
 		OpenInterestValue:          p.OpenInterestValue,
 		MarkPrice:                  p.MarkPrice,
