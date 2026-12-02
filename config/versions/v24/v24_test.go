@@ -7,11 +7,11 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/thrasher-corp/gocryptotrader/config/versions"
-	v24 "github.com/thrasher-corp/gocryptotrader/config/versions/v24"
+	migration "github.com/thrasher-corp/gocryptotrader/config/versions/v24"
+	"github.com/thrasher-corp/gocryptotrader/internal/testing/configversion"
 )
 
-// The v23 and v24 default subscriptions as the config saves them
+// The previous and current default subscriptions as the config saves them
 const (
 	tickerEntry    = `{"enabled":true,"channel":"ticker","asset":"all"}`
 	tradesEntry    = `{"enabled":true,"channel":"allTrades","asset":"all"}`
@@ -59,7 +59,7 @@ func replaced(entries []string, oldnew ...string) []string {
 
 func TestExchanges(t *testing.T) {
 	t.Parallel()
-	assert.Equal(t, []string{"*"}, new(v24.Version).Exchanges(), "Exchanges should list every exchange, leaving the migration to pick Bitfinex out in any case")
+	assert.Equal(t, []string{"*"}, new(migration.Version).Exchanges(), "Exchanges should list every exchange, leaving the migration to pick Bitfinex out in any case")
 }
 
 func TestMigrationLeavesOtherExchanges(t *testing.T) {
@@ -82,8 +82,8 @@ func TestMigrationLeavesOtherExchanges(t *testing.T) {
 		for exchangeName, field := range names {
 			input := strings.Replace(bitfinex, `"name":"Bitfinex",`, field, 1)
 			for name, migrate := range map[string]func(context.Context, []byte) ([]byte, error){
-				"UpgradeExchange":   new(v24.Version).UpgradeExchange,
-				"DowngradeExchange": new(v24.Version).DowngradeExchange,
+				"UpgradeExchange":   new(migration.Version).UpgradeExchange,
+				"DowngradeExchange": new(migration.Version).DowngradeExchange,
 			} {
 				t.Run(entriesName+"/"+exchangeName+"/"+name, func(t *testing.T) {
 					t.Parallel()
@@ -109,10 +109,10 @@ func TestMigrationFindsBitfinexAsTheLoaderDoes(t *testing.T) {
 			named := func(entries ...string) string {
 				return strings.Replace(subscriptions(entries...), `"name":"Bitfinex",`, name, 1)
 			}
-			got, err := new(v24.Version).UpgradeExchange(t.Context(), []byte(named(previousDefaults...)))
+			got, err := new(migration.Version).UpgradeExchange(t.Context(), []byte(named(previousDefaults...)))
 			require.NoErrorf(t, err, "UpgradeExchange must not error for %s", name)
 			assert.JSONEqf(t, named(currentDefaults...), string(got), "UpgradeExchange should migrate an exchange the config loader reads as Bitfinex: %s", name)
-			got, err = new(v24.Version).DowngradeExchange(t.Context(), []byte(named(currentDefaults...)))
+			got, err = new(migration.Version).DowngradeExchange(t.Context(), []byte(named(currentDefaults...)))
 			require.NoErrorf(t, err, "DowngradeExchange must not error for %s", name)
 			assert.JSONEqf(t, named(previousDefaults...), string(got), "DowngradeExchange should migrate an exchange the config loader reads as Bitfinex: %s", name)
 		})
@@ -141,7 +141,7 @@ func TestUpgradeExchangeSubscriptions(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			version := new(v24.Version)
+			version := new(migration.Version)
 			got, err := version.UpgradeExchange(t.Context(), []byte(subscriptions(entries...)))
 			require.NoError(t, err, "UpgradeExchange must not error")
 			assert.JSONEq(t, subscriptions(currentDefaults...), string(got), "UpgradeExchange should replace the previous defaults with the current defaults")
@@ -176,7 +176,7 @@ func TestDowngradeExchangeSubscriptions(t *testing.T) {
 		} {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
-				got, err := new(v24.Version).DowngradeExchange(t.Context(), []byte(subscriptions(tc.entries...)))
+				got, err := new(migration.Version).DowngradeExchange(t.Context(), []byte(subscriptions(tc.entries...)))
 				require.NoError(t, err, "DowngradeExchange must not error")
 				assert.JSONEq(t, subscriptions(tc.exp...), string(got), "DowngradeExchange should disable the status subscriptions the previous version cannot subscribe to")
 			})
@@ -190,7 +190,7 @@ func TestDowngradeExchangeSubscriptions(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			version := new(v24.Version)
+			version := new(migration.Version)
 			got, err := version.DowngradeExchange(t.Context(), []byte(subscriptions(entries...)))
 			require.NoError(t, err, "DowngradeExchange must not error")
 			assert.JSONEq(t, subscriptions(previousDefaults...), string(got), "DowngradeExchange should replace the current defaults with the previous defaults")
@@ -241,7 +241,7 @@ func TestMigrationPreservesCustomSubscriptions(t *testing.T) {
 		t.Run("upgrade/"+name, func(t *testing.T) {
 			t.Parallel()
 			input := subscriptions(entries...)
-			got, err := new(v24.Version).UpgradeExchange(t.Context(), []byte(input))
+			got, err := new(migration.Version).UpgradeExchange(t.Context(), []byte(input))
 			require.NoError(t, err, "UpgradeExchange must accept customised subscriptions")
 			assert.Equal(t, input, string(got), "UpgradeExchange should preserve customised subscriptions byte-for-byte")
 		})
@@ -256,7 +256,7 @@ func TestMigrationPreservesCustomSubscriptions(t *testing.T) {
 		t.Run("downgrade/"+name, func(t *testing.T) {
 			t.Parallel()
 			input := subscriptions(entries...)
-			got, err := new(v24.Version).DowngradeExchange(t.Context(), []byte(input))
+			got, err := new(migration.Version).DowngradeExchange(t.Context(), []byte(input))
 			require.NoError(t, err, "DowngradeExchange must accept customised subscriptions")
 			assert.Equal(t, input, string(got), "DowngradeExchange should preserve customised subscriptions byte-for-byte")
 		})
@@ -271,8 +271,8 @@ func TestMigrationWithoutSubscriptions(t *testing.T) {
 		"null subscriptions": `{"name":"Bitfinex","features":{"subscriptions":null}}`,
 	} {
 		for name, migrate := range map[string]func(context.Context, []byte) ([]byte, error){
-			"UpgradeExchange":   new(v24.Version).UpgradeExchange,
-			"DowngradeExchange": new(v24.Version).DowngradeExchange,
+			"UpgradeExchange":   new(migration.Version).UpgradeExchange,
+			"DowngradeExchange": new(migration.Version).DowngradeExchange,
 		} {
 			t.Run(inputName+"/"+name, func(t *testing.T) {
 				t.Parallel()
@@ -293,8 +293,8 @@ func TestMigrationRejectsMalformedConfigs(t *testing.T) {
 		"malformed exchange":   {input: `{"name":"Bitfinex","features":{"subscriptions":}}`, errContains: "error decoding exchange name"},
 	} {
 		for direction, migrate := range map[string]func(context.Context, []byte) ([]byte, error){
-			"upgrade":   new(v24.Version).UpgradeExchange,
-			"downgrade": new(v24.Version).DowngradeExchange,
+			"upgrade":   new(migration.Version).UpgradeExchange,
+			"downgrade": new(migration.Version).DowngradeExchange,
 		} {
 			t.Run(direction+"/"+name, func(t *testing.T) {
 				t.Parallel()
@@ -310,28 +310,28 @@ func TestRegisteredMigration(t *testing.T) {
 	t.Parallel()
 	previous := strings.Join(previousDefaults, ",")
 	current := strings.Join(currentDefaults, ",")
+	kraken := `{"name":"Kraken","features":{"subscriptions":[` + previous + `]}}`
+	// A configuration downgraded from this version keeps Bitfinex's enabled perpetual pair stores, which the migration
+	// leaves as they are in both directions
+	pairs := `"currencyPairs":{"pairs":{"usdtmarginedfutures":{"assetEnabled":true,"enabled":"BTCF0-USTF0"},"coinmarginedfutures":{"assetEnabled":true,"enabled":"ETHF0-BTCF0"}}}`
 	// The config loader finds Bitfinex's configuration whatever the case of its name
 	for _, name := range []string{"Bitfinex", "bitfinex", "BITFINEX"} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			// Other exchanges with the same subscriptions are not migrated
-			input := []byte(`{"version":23,"exchanges":[{"name":"` + name + `","features":{"subscriptions":[` + previous + `]}},{"name":"Kraken","features":{"subscriptions":[` + previous + `]}}]}`)
-			unchanged, err := versions.Manager.Deploy(t.Context(), input, 23)
-			require.NoError(t, err, "Deploy must leave an existing v23 configuration valid")
-			assert.Equal(t, input, unchanged, "Deploy should retain v23 Bitfinex subscriptions until the v24 upgrade")
-
-			out, err := versions.Manager.Deploy(t.Context(), input, 24)
-			require.NoError(t, err, "Deploy must apply the registered v24 upgrade")
-			expected := `{"version":24,"exchanges":[{"name":"` + name + `","features":{"subscriptions":[` + current + `]}},{"name":"Kraken","features":{"subscriptions":[` + previous + `]}}]}`
-			assert.JSONEq(t, expected, string(out), "Deploy should only migrate Bitfinex and advance to v24")
-
-			downgraded, err := versions.Manager.Deploy(t.Context(), out, 23)
-			require.NoError(t, err, "Deploy must downgrade from v24")
-			assert.JSONEq(t, string(input), string(downgraded), "Downgrade should restore the v23 Bitfinex subscriptions")
-
-			reupgraded, err := versions.Manager.Deploy(t.Context(), downgraded, 24)
-			require.NoError(t, err, "Deploy must reapply v24")
-			assert.JSONEq(t, expected, string(reupgraded), "Reapplying v24 should reproduce the upgraded configuration")
-		})
+		before := `{"name":"` + name + `",` + pairs + `,"features":{"subscriptions":[` + previous + `]}}`
+		after := `{"name":"` + name + `",` + pairs + `,"features":{"subscriptions":[` + current + `]}}`
+		// Kraken, holding the same subscriptions, is left unchanged; Bitfinex is migrated alone, ahead of Kraken and behind
+		// it, so no position in the exchange list is missed
+		for _, tc := range []struct {
+			order         string
+			before, after string
+		}{
+			{order: "alone", before: before, after: after},
+			{order: "first", before: before + "," + kraken, after: after + "," + kraken},
+			{order: "after Kraken", before: kraken + "," + before, after: kraken + "," + after},
+		} {
+			t.Run(name+" "+tc.order, func(t *testing.T) {
+				t.Parallel()
+				configversion.Migrate(t, new(migration.Version), `{"exchanges":[`+tc.before+`]}`, `{"exchanges":[`+tc.after+`]}`, `{"exchanges":[`+tc.before+`]}`)
+			})
+		}
 	}
 }

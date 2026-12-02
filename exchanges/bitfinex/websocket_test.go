@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -22,6 +23,8 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/common/key"
 	"github.com/thrasher-corp/gocryptotrader/config"
+	"github.com/thrasher-corp/gocryptotrader/config/versions"
+	migration "github.com/thrasher-corp/gocryptotrader/config/versions/v24"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
@@ -37,6 +40,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/ticker"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/trade"
+	"github.com/thrasher-corp/gocryptotrader/internal/testing/configversion"
 	testsubs "github.com/thrasher-corp/gocryptotrader/internal/testing/subscriptions"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
@@ -1581,22 +1585,49 @@ func TestGenerateSubscriptions(t *testing.T) { //nolint:tparallel // The cases s
 	assert.Equal(t, subscription.List{{Channel: subscription.MyAccountChannel, Authenticated: true, Asset: asset.All}}, accountSubs, "generateAccountSubscriptions should generate the account channel")
 }
 
-// version23Subscriptions are the default subscriptions a configuration saved before perpetual contracts holds
-const version23Subscriptions = `[{"enabled":true,"channel":"ticker","asset":"all"},{"enabled":true,"channel":"allTrades","asset":"all"},` +
-	`{"enabled":true,"channel":"candles","asset":"spot","interval":"1m"},{"enabled":true,"channel":"candles","asset":"margin","interval":"1m"},` +
-	`{"enabled":true,"channel":"candles","asset":"marginfunding","params":{"_period":"p30"},"interval":"1m"},` +
-	`{"enabled":true,"channel":"orderbook","asset":"all","params":{"prec":"R0"},"levels":100}]`
-
 func TestGenerateSubscriptionsFromMigratedConfig(t *testing.T) {
 	t.Parallel()
-	raw, err := testExchangeConfig()
-	require.NoError(t, err, "testExchangeConfig must not error")
-	withPerpetualPairs, err := jsonparser.Set(raw, []byte(version23Subscriptions), "features", "subscriptions")
-	require.NoError(t, err, "jsonparser.Set must not error")
-	// A configuration saved before perpetual contracts holds no perpetual pairs, and one downgraded from version 24 keeps them
+	latest, err := versions.Manager.Latest()
+	require.NoError(t, err, "Latest must not error")
+	withPerpetualPairs := configversion.SavedConfig(t, configversion.Number(t, new(migration.Version))-1)
+	var names []string
+	_, err = jsonparser.ArrayEach(withPerpetualPairs, func(exch []byte, _ jsonparser.ValueType, _ int, _ error) {
+		name, _ := jsonparser.GetString(exch, "name")
+		names = append(names, name)
+	}, "exchanges")
+	require.NoError(t, err, "ArrayEach must read the saved exchanges")
+	i := slices.IndexFunc(names, func(name string) bool { return strings.EqualFold(name, "Bitfinex") })
+	require.NotEqual(t, -1, i, "the saved configuration must hold Bitfinex")
+	bitfinex := []string{"exchanges", "[" + strconv.Itoa(i) + "]"}
+	rawSubscriptions, _, _, err := jsonparser.Get(withPerpetualPairs, slices.Concat(bitfinex, []string{"features", "subscriptions"})...)
+	require.NoError(t, err, "jsonparser.Get must read Bitfinex's saved subscriptions")
+	var savedSubscriptions subscription.List
+	require.NoError(t, json.Unmarshal(rawSubscriptions, &savedSubscriptions), "Unmarshal must decode Bitfinex's saved subscriptions")
+	previousDefaults := subscription.List{
+		{Enabled: true, Channel: subscription.TickerChannel, Asset: asset.All},
+		{Enabled: true, Channel: subscription.AllTradesChannel, Asset: asset.All},
+		{Enabled: true, Channel: subscription.CandlesChannel, Asset: asset.Spot, Interval: kline.OneMin},
+		{Enabled: true, Channel: subscription.CandlesChannel, Asset: asset.Margin, Interval: kline.OneMin},
+		{Enabled: true, Channel: subscription.CandlesChannel, Asset: asset.MarginFunding, Interval: kline.OneMin, Params: map[string]any{CandlesPeriodKey: "p30"}},
+		{Enabled: true, Channel: subscription.OrderbookChannel, Asset: asset.All, Levels: 100, Params: map[string]any{"prec": "R0"}},
+	}
+	require.ElementsMatch(t, previousDefaults, savedSubscriptions, "the configuration saved before the migration must hold the previous version's default subscriptions")
+	// A configuration saved before perpetual contracts holds no perpetual pairs, and one the migration downgrades keeps them.
+	// The config loader reads a pair store's asset in any case
+	pairStores := slices.Concat(bitfinex, []string{"currencyPairs", "pairs"})
+	var perpetualPairStores []string
+	perpetualAssets := make(map[asset.Item]bool)
+	require.NoError(t, jsonparser.ObjectEach(withPerpetualPairs, func(key, _ []byte, _ jsonparser.ValueType, _ int) error {
+		if a, parseErr := asset.New(string(key)); parseErr == nil && slices.Contains([]asset.Item{asset.USDTMarginedFutures, asset.CoinMarginedFutures}, a) {
+			perpetualPairStores = append(perpetualPairStores, string(key))
+			perpetualAssets[a] = true
+		}
+		return nil
+	}, pairStores...), "ObjectEach must read Bitfinex's saved pair stores")
+	require.Len(t, perpetualAssets, 2, "the saved configuration must hold both perpetual contracts' pair stores")
 	withoutPerpetualPairs := withPerpetualPairs
-	for _, a := range []asset.Item{asset.USDTMarginedFutures, asset.CoinMarginedFutures} {
-		withoutPerpetualPairs = jsonparser.Delete(withoutPerpetualPairs, "currencyPairs", "pairs", a.String())
+	for _, key := range perpetualPairStores {
+		withoutPerpetualPairs = jsonparser.Delete(withoutPerpetualPairs, slices.Concat(pairStores, []string{key})...)
 	}
 	// The config loader finds Bitfinex's configuration whatever the case of its name
 	for _, name := range []string{"Bitfinex", "bitfinex", "BITFINEX"} {
@@ -1610,13 +1641,13 @@ func TestGenerateSubscriptionsFromMigratedConfig(t *testing.T) {
 		} {
 			t.Run(name+" "+tc.pairs, func(t *testing.T) {
 				t.Parallel()
-				saved, err := jsonparser.Set(tc.saved, []byte(strconv.Quote(name)), "name")
+				saved, err := jsonparser.Set(tc.saved, []byte(strconv.Quote(name)), slices.Concat(bitfinex, []string{"name"})...)
 				require.NoError(t, err, "jsonparser.Set must not error")
 				path := filepath.Join(t.TempDir(), "config.json")
-				require.NoError(t, os.WriteFile(path, []byte(`{"version":23,"exchanges":[`+string(saved)+`]}`), 0o600), "WriteFile must not error")
+				require.NoError(t, os.WriteFile(path, saved, 0o600), "WriteFile must not error")
 				var cfg config.Config
-				require.NoError(t, cfg.ReadConfigFromFile(path, true), "ReadConfigFromFile must upgrade the version 23 configuration")
-				assert.Equal(t, 24, cfg.Version, "ReadConfigFromFile should advance the configuration to version 24")
+				require.NoError(t, cfg.ReadConfigFromFile(path, true), "ReadConfigFromFile must upgrade the configuration saved before the migration")
+				assert.EqualValues(t, latest, cfg.Version, "ReadConfigFromFile should advance the configuration to the latest version")
 				require.NoError(t, cfg.CheckExchangeConfigValues(), "CheckExchangeConfigValues must accept the upgraded configuration")
 				exchCfg, err := cfg.GetExchangeConfig("Bitfinex")
 				require.NoError(t, err, "GetExchangeConfig must not error")
@@ -1652,7 +1683,7 @@ func TestGenerateSubscriptionsFromMigratedConfig(t *testing.T) {
 					t.Run(a.String(), func(t *testing.T) {
 						enabled, err := ex.GetEnabledPairs(a)
 						require.NoErrorf(t, err, "GetEnabledPairs must not error for %s", a)
-						require.NotEmptyf(t, enabled, "the test config must enable %s pairs", a)
+						require.NotEmptyf(t, enabled, "the downgraded configuration must keep %s's enabled pairs", a)
 						// The cases share subs, which later cases search again
 						for _, channel := range []string{subscription.TickerChannel, subscription.AllTradesChannel, subscription.CandlesChannel, subscription.OrderbookChannel, wsStatusChannel} {
 							t.Run(channel, func(t *testing.T) {

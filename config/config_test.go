@@ -1741,10 +1741,15 @@ func TestConfigFixturesRoundTrip(t *testing.T) {
 			})
 		}
 		// Custom values for the dropped endpoints, paths ending in a slash on hosts of their own or on the default host, go
-		// through version 0, each since version and the version before the latest and before each entry's version and
-		// since, where no earlier downgrade can mend what that version's downgrade changes
+		// through version 0, each since version, each version from 22 to the one before the latest, and the versions before
+		// each entry's version and since, where no earlier downgrade can mend what that version's downgrade changes
 		names := savedExchangeNames(t, fixture)
-		floors := []uint16{0, latest - 1}
+		floors := []uint16{0}
+		// 22 was the version before the latest when these cases were added; each version since keeps its case as later
+		// versions are registered
+		for floor := uint16(22); floor < latest; floor++ {
+			floors = append(floors, floor)
+		}
 		for _, d := range droppedDefaults {
 			if d.before > 0 {
 				floors = append(floors, d.before-1)
