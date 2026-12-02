@@ -3,8 +3,6 @@ package engine
 import (
 	"context"
 	"errors"
-	"fmt"
-	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -20,7 +18,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/orderbook"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/ticker"
-	"github.com/thrasher-corp/gocryptotrader/log"
+	"github.com/thrasher-corp/gocryptotrader/internal/testing/logtest"
 )
 
 type syncTickerContextExchange struct {
@@ -244,18 +242,33 @@ func TestPrintTickerSummary(t *testing.T) {
 
 // TestPrintOrderbookSummary is not parallel, as it captures the process-wide logger
 func TestPrintOrderbookSummary(t *testing.T) {
-	logged := captureSyncLogs(t)
+	logged := logtest.Capture(t)
+	silent := func(t *testing.T, m *SyncManager, result *orderbook.Book, err error) {
+		t.Helper()
+		before := len(logged())
+		m.PrintOrderbookSummary(result, "REST", err)
+		assert.Len(t, logged(), before, "PrintOrderbookSummary should not log")
+	}
+
+	// The cases on m run in turn, with m changed between some of them, so later cases also cover what earlier calls left
+	// on it
 	var m *SyncManager
-	m.PrintOrderbookSummary(nil, "REST", nil)
+	t.Run("nil manager", func(t *testing.T) { silent(t, m, nil, nil) })
+
 	m = &SyncManager{config: config.SyncManagerConfig{SynchronizeOrderbook: true}}
-	m.PrintOrderbookSummary(&orderbook.Book{}, "REST", nil)
+	t.Run("stopped", func(t *testing.T) { silent(t, m, &orderbook.Book{}, nil) })
+	t.Run("stopped while logging sync update events", func(t *testing.T) {
+		silent(t, &SyncManager{config: config.SyncManagerConfig{SynchronizeOrderbook: true, LogSyncUpdateEvents: true}}, &orderbook.Book{}, nil)
+	})
+
 	m.started.Store(true)
 	m.config.SynchronizeOrderbook = false
-	m.PrintOrderbookSummary(&orderbook.Book{}, "REST", errors.New("test"))
-	m.config.SynchronizeOrderbook = true
-	m.PrintOrderbookSummary(&orderbook.Book{}, "REST", nil)
-	require.Empty(t, logged(), "PrintOrderbookSummary must not log unless it is started, synchronising orderbooks and logging sync update events or errors")
+	t.Run("not synchronising orderbooks", func(t *testing.T) { silent(t, m, &orderbook.Book{}, errors.New("test")) })
 
+	m.config.SynchronizeOrderbook = true
+	t.Run("not logging sync update events", func(t *testing.T) { silent(t, m, &orderbook.Book{}, nil) })
+
+	m.config.LogSyncUpdateEvents = true
 	result := &orderbook.Book{
 		Exchange: "Bitstamp",
 		Pair:     currency.NewBTCUSD(),
@@ -267,15 +280,14 @@ func TestPrintOrderbookSummary(t *testing.T) {
 		name   string
 		result *orderbook.Book
 		err    error
-		exp    logLine
+		exp    logtest.Line
 	}{
-		{name: "error without a result", err: errors.New("test"), exp: logLine{"[ERROR]", "ORDERBOOK", "Failed to get REST orderbook. Error: test"}},
-		{name: "not yet implemented", result: result, err: common.ErrNotYetImplemented, exp: logLine{"[WARN]", "ORDERBOOK", "Failed to get REST orderbook for Bitstamp BTCUSD spot. Error: " + common.ErrNotYetImplemented.Error()}},
-		{name: "error with a result", result: result, err: errors.New("test"), exp: logLine{"[ERROR]", "ORDERBOOK", "Failed to get REST orderbook for Bitstamp BTCUSD spot. Error: test"}},
-		{name: "summary", result: result, exp: logLine{"[INFO]", "SYNC", "Bitstamp REST btcusd SPOT ORDERBOOK: Bids len: 2 Amount: 1.500000 BTC. Total value: 149.5 Asks len: 1 Amount: 2.000000 BTC. Total value: 202"}},
+		{name: "error without a result", err: errors.New("test"), exp: logtest.Line{Header: "[ERROR]", SubLogger: "ORDERBOOK", Message: "Failed to get REST orderbook. Error: test"}},
+		{name: "not yet implemented", result: result, err: common.ErrNotYetImplemented, exp: logtest.Line{Header: "[WARN]", SubLogger: "ORDERBOOK", Message: "Failed to get REST orderbook for Bitstamp BTCUSD spot. Error: " + common.ErrNotYetImplemented.Error()}},
+		{name: "error with a result", result: result, err: errors.New("test"), exp: logtest.Line{Header: "[ERROR]", SubLogger: "ORDERBOOK", Message: "Failed to get REST orderbook for Bitstamp BTCUSD spot. Error: test"}},
+		{name: "summary", result: result, exp: logtest.Line{Header: "[INFO]", SubLogger: "SYNC", Message: "Bitstamp REST btcusd SPOT ORDERBOOK: Bids len: 2 Amount: 1.500000 BTC. Total value: 149.5 Asks len: 1 Amount: 2.000000 BTC. Total value: 202"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			m.config.LogSyncUpdateEvents = true
 			before := len(logged())
 			m.PrintOrderbookSummary(tc.result, "REST", tc.err)
 			lines := logged()
@@ -285,39 +297,9 @@ func TestPrintOrderbookSummary(t *testing.T) {
 	}
 }
 
-// logLine is a line captured from the process-wide logger
-type logLine struct {
-	header, subLogger, message string
-}
-
-// captureSyncLogs sends the process-wide logger's lines to the returned function until the test ends, when logging
-// is disabled again, as other tests in the package expect
-func captureSyncLogs(t *testing.T) func() []logLine {
-	t.Helper()
-	var mu sync.Mutex
-	var logged []logLine
-	require.NoError(t, log.SetGlobalLogConfig(log.GenDefaultSettings()), "SetGlobalLogConfig must not error")
-	require.NoError(t, log.SetupGlobalLogger(t.Name(), false), "SetupGlobalLogger must not error")
-	log.SetCustomLogHook(func(header, subLogger string, a ...any) bool {
-		mu.Lock()
-		logged = append(logged, logLine{header, subLogger, fmt.Sprint(a...)})
-		mu.Unlock()
-		return true
-	})
-	t.Cleanup(func() {
-		log.SetCustomLogHook(nil)
-		assert.NoError(t, log.SetGlobalLogConfig(&log.Config{}), "SetGlobalLogConfig should not error")
-	})
-	return func() []logLine {
-		mu.Lock()
-		defer mu.Unlock()
-		return slices.Clone(logged)
-	}
-}
-
 // TestHandleWebsocketDepth is not parallel, as it captures the process-wide logger
 func TestHandleWebsocketDepth(t *testing.T) {
-	logged := captureSyncLogs(t)
+	logged := logtest.Capture(t)
 	deploy := func(t *testing.T, p currency.Pair) *orderbook.Depth {
 		t.Helper()
 		snapshot := &orderbook.Book{
@@ -348,25 +330,45 @@ func TestHandleWebsocketDepth(t *testing.T) {
 	}
 
 	t.Run("not running", func(t *testing.T) {
+		before := len(logged())
 		var m *SyncManager
 		assert.NoError(t, m.handleWebsocketDepth("Bitstamp", deploy(t, currency.NewBTCUSDT())), "handleWebsocketDepth should accept a depth without a sync manager")
 		assert.NoError(t, new(SyncManager).handleWebsocketDepth("Bitstamp", deploy(t, currency.NewBTCUSDT())), "handleWebsocketDepth should accept a depth while stopped")
-		assert.Empty(t, logged(), "handleWebsocketDepth should not log while not running")
+		assert.Len(t, logged(), before, "handleWebsocketDepth should not log while not running")
 	})
+
+	for _, tc := range []struct {
+		name   string
+		adjust func(*SyncManager)
+	}{
+		{name: "configured but stopped", adjust: func(m *SyncManager) { m.started.Store(false) }},
+		{name: "ticker sync only", adjust: func(m *SyncManager) { m.config.SynchronizeOrderbook, m.config.SynchronizeTicker = false, true }},
+		{name: "trade sync only", adjust: func(m *SyncManager) { m.config.SynchronizeOrderbook, m.config.SynchronizeTrades = false, true }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, _ := newSyncer(true)
+			tc.adjust(m)
+			before := len(logged())
+			require.NoError(t, m.handleWebsocketDepth("Bitstamp", deploy(t, currency.NewBTCUSDT())), "handleWebsocketDepth must not error")
+			assert.Len(t, logged(), before, "handleWebsocketDepth should not log the depth")
+		})
+	}
 
 	t.Run("records the update", func(t *testing.T) {
 		m, tracker := newSyncer(false)
+		before := len(logged())
 		require.NoError(t, m.handleWebsocketDepth("Bitstamp", deploy(t, currency.NewBTCUSDT())), "handleWebsocketDepth must not error")
 		assert.True(t, tracker.IsUsingWebsocket, "handleWebsocketDepth should record a websocket orderbook update")
 		assert.False(t, tracker.LastUpdated.IsZero(), "handleWebsocketDepth should record when the orderbook updated")
-		assert.Empty(t, logged(), "handleWebsocketDepth should not log unless sync update events are logged")
+		assert.Len(t, logged(), before, "handleWebsocketDepth should not log unless sync update events are logged")
 	})
 
 	t.Run("logs the summary", func(t *testing.T) {
 		m, _ := newSyncer(true)
+		before := len(logged())
 		require.NoError(t, m.handleWebsocketDepth("Bitstamp", deploy(t, currency.NewBTCUSDT())), "handleWebsocketDepth must not error")
-		exp := logLine{"[INFO]", "SYNC", "Bitstamp websocket btcusdt SPOT ORDERBOOK: Bids len: 2 Amount: 1.500000 BTC. Total value: 149.5 Asks len: 1 Amount: 2.000000 BTC. Total value: 202"}
-		assert.Equal(t, []logLine{exp}, logged(), "handleWebsocketDepth should log the depth's summary with its totals")
+		exp := logtest.Line{Header: "[INFO]", SubLogger: "SYNC", Message: "Bitstamp websocket btcusdt SPOT ORDERBOOK: Bids len: 2 Amount: 1.500000 BTC. Total value: 149.5 Asks len: 1 Amount: 2.000000 BTC. Total value: 202"}
+		assert.Equal(t, []logtest.Line{exp}, logged()[before:], "handleWebsocketDepth should log the depth's summary with its totals")
 	})
 
 	t.Run("untracked pair", func(t *testing.T) {
@@ -387,7 +389,7 @@ func TestHandleWebsocketDepth(t *testing.T) {
 
 // TestLogOrderbookSummary is not parallel, as it captures the process-wide logger
 func TestLogOrderbookSummary(t *testing.T) {
-	logged := captureSyncLogs(t)
+	logged := logtest.Capture(t)
 	summary := orderbook.DepthSummary{
 		Exchange:   "Bitstamp",
 		Asset:      asset.Spot,
@@ -416,7 +418,7 @@ func TestLogOrderbookSummary(t *testing.T) {
 			m.logOrderbookSummary(&s, "websocket")
 			lines := logged()
 			require.Len(t, lines, before+1, "logOrderbookSummary must log one line")
-			assert.Equal(t, logLine{"[INFO]", "SYNC", tc.exp}, lines[before], "logOrderbookSummary should log the summary")
+			assert.Equal(t, logtest.Line{Header: "[INFO]", SubLogger: "SYNC", Message: tc.exp}, lines[before], "logOrderbookSummary should log the summary")
 		})
 	}
 }

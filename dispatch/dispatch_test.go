@@ -486,11 +486,18 @@ func BenchmarkRelayer(b *testing.B) {
 	d.routes[id] = []chan any{ready}
 	d.routesMtx.Unlock()
 	data := new(int)
+	deadline := time.NewTimer(5 * time.Second)
+	defer deadline.Stop()
 	b.ReportAllocs()
 	for b.Loop() {
 		if err := d.publish(id, data); err != nil {
 			b.Fatal(err)
 		}
-		<-ready
+		deadline.Reset(5 * time.Second)
+		select {
+		case <-ready:
+		case <-deadline.C:
+			require.Fail(b, "relayer must relay each job within 5 seconds")
+		}
 	}
 }

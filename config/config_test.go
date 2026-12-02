@@ -551,21 +551,31 @@ func TestGetExchangeAssetTypes(t *testing.T) {
 	}
 }
 
-func TestSupportsExchangeAssetType(t *testing.T) {
+func TestSupportsExchangeAssetType(t *testing.T) { //nolint:tparallel // The cases run in turn on one config, changed between them, so each case also covers what earlier queries left on it
 	t.Parallel()
 	var c Config
-	assert.ErrorIs(t, c.SupportsExchangeAssetType("void", asset.Spot), ErrExchangeNotFound, "SupportsExchangeAssetType should error for a non-existent exchange")
+	t.Run("non-existent exchange", func(t *testing.T) {
+		assert.ErrorIs(t, c.SupportsExchangeAssetType("void", asset.Spot), ErrExchangeNotFound, "SupportsExchangeAssetType should error for a non-existent exchange")
+	})
 
 	c.Exchanges = append(c.Exchanges, Exchange{
 		Name:          testFakeExchangeName,
 		CurrencyPairs: &currency.PairsManager{Pairs: map[asset.Item]*currency.PairStore{asset.Spot: new(currency.PairStore)}},
 	})
-	assert.NoError(t, c.SupportsExchangeAssetType(testFakeExchangeName, asset.Spot), "SupportsExchangeAssetType should accept a supported asset")
-	assert.ErrorContains(t, c.SupportsExchangeAssetType(testFakeExchangeName, asset.Empty), "invalid asset type", "SupportsExchangeAssetType should error for an invalid asset")
-	assert.ErrorContains(t, c.SupportsExchangeAssetType(testFakeExchangeName, asset.Futures), "unsupported asset type futures", "SupportsExchangeAssetType should error for an asset the exchange does not support")
+	t.Run("supported asset", func(t *testing.T) {
+		assert.NoError(t, c.SupportsExchangeAssetType(testFakeExchangeName, asset.Spot), "SupportsExchangeAssetType should accept a supported asset")
+	})
+	t.Run("invalid asset", func(t *testing.T) {
+		assert.ErrorContains(t, c.SupportsExchangeAssetType(testFakeExchangeName, asset.Empty), "invalid asset type", "SupportsExchangeAssetType should error for an invalid asset")
+	})
+	t.Run("asset the exchange does not support", func(t *testing.T) {
+		assert.ErrorContains(t, c.SupportsExchangeAssetType(testFakeExchangeName, asset.Futures), "unsupported asset type futures", "SupportsExchangeAssetType should error for an asset the exchange does not support")
+	})
 
 	c.Exchanges[0].CurrencyPairs = nil
-	assert.ErrorIs(t, c.SupportsExchangeAssetType(testFakeExchangeName, asset.Spot), errPairsManagerIsNil, "SupportsExchangeAssetType should error without a pair manager")
+	t.Run("pair manager removed", func(t *testing.T) {
+		assert.ErrorIs(t, c.SupportsExchangeAssetType(testFakeExchangeName, asset.Spot), errPairsManagerIsNil, "SupportsExchangeAssetType should error without a pair manager")
+	})
 }
 
 func TestSetPairs(t *testing.T) {

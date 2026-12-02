@@ -114,30 +114,69 @@ func TestRetrieve(t *testing.T) {
 	assert.True(t, ob.ChecksumStringRequired, "Should have correct ChecksumStringRequired")
 }
 
-func TestSummary(t *testing.T) {
+func TestSummary(t *testing.T) { //nolint:tparallel // The cases run in turn, as each depth is summarised without and then with totals before and after it is invalidated, so a stale summary fails
 	t.Parallel()
-	d := NewDepth(id)
-	d.options = options{
-		exchange: "Binance",
-		pair:     currency.NewBTCUSDT(),
-		asset:    asset.Spot,
+	newDepth := func() *Depth {
+		d := NewDepth(id)
+		d.options = options{
+			exchange: "Binance",
+			pair:     currency.NewBTCUSDT(),
+			asset:    asset.Spot,
+		}
+		d.bidLevels.load(Levels{{Price: 100, Amount: 2}, {Price: 99, Amount: 3}})
+		d.askLevels.load(Levels{{Price: 101, Amount: 4}})
+		return d
 	}
-	d.bidLevels.load(Levels{{Price: 100, Amount: 2}, {Price: 99, Amount: 3}})
-	d.askLevels.load(Levels{{Price: 101, Amount: 4}})
 
-	exp := DepthSummary{Exchange: "Binance", Pair: currency.NewBTCUSDT(), Asset: asset.Spot, BidCount: 2, AskCount: 1}
-	got, err := d.Summary(false)
-	require.NoError(t, err, "Summary must not error")
-	assert.Equal(t, exp, got, "Summary should return the book's details without totals")
+	// d runs the valid cases, is invalidated below, then runs the first invalid cases, so each case also covers what
+	// earlier calls left on it
+	d := newDepth()
+	withoutTotals := DepthSummary{Exchange: "Binance", Pair: currency.NewBTCUSDT(), Asset: asset.Spot, BidCount: 2, AskCount: 1}
+	withTotals := withoutTotals
+	withTotals.BidsAmount, withTotals.BidsValue, withTotals.AsksAmount, withTotals.AsksValue = 5, 497, 4, 404
+	for _, tc := range []struct {
+		name          string
+		includeTotals bool
+		exp           DepthSummary
+	}{
+		{name: "valid without totals", exp: withoutTotals},
+		{name: "valid with totals", includeTotals: true, exp: withTotals},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := d.Summary(tc.includeTotals)
+			require.NoError(t, err, "Summary must not error")
+			assert.Equal(t, tc.exp, got, "Summary should return the book's details")
+		})
+	}
+	stored := d.Invalidate(nil)
+	require.ErrorIs(t, stored, ErrOrderbookInvalid, "Invalidate must return ErrOrderbookInvalid")
 
-	exp.BidsAmount, exp.BidsValue, exp.AsksAmount, exp.AsksValue = 5, 497, 4, 404
-	got, err = d.Summary(true)
-	require.NoError(t, err, "Summary must not error")
-	assert.Equal(t, exp, got, "Summary should return the book's details with totals")
-
-	require.ErrorIs(t, d.Invalidate(nil), ErrOrderbookInvalid, "Invalidate must return ErrOrderbookInvalid")
-	_, err = d.Summary(false)
-	assert.ErrorIs(t, err, ErrOrderbookInvalid, "Summary should return an invalid depth's error")
+	withReason := newDepth()
+	for _, includeTotals := range []bool{false, true} {
+		_, err := withReason.Summary(includeTotals)
+		require.NoError(t, err, "Summary must not error before the depth is invalidated")
+	}
+	errReason := errors.New("test reason")
+	storedWithReason := withReason.Invalidate(errReason)
+	require.ErrorIs(t, storedWithReason, errReason, "Invalidate must keep its reason")
+	for _, tc := range []struct {
+		name          string
+		depth         *Depth
+		stored        error
+		includeTotals bool
+	}{
+		{name: "invalid without totals", depth: d, stored: stored},
+		{name: "invalid with totals", depth: d, stored: stored, includeTotals: true},
+		{name: "invalid with a reason, without totals", depth: withReason, stored: storedWithReason},
+		{name: "invalid with a reason, with totals", depth: withReason, stored: storedWithReason, includeTotals: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := tc.depth.Summary(tc.includeTotals)
+			assert.ErrorIs(t, err, ErrOrderbookInvalid, "Summary should return an invalid depth's error")
+			assert.Same(t, tc.stored, err, "Summary should return the error the depth was invalidated with")
+			assert.Zero(t, got, "Summary should return no details for an invalid depth")
+		})
+	}
 }
 
 func TestTotalAmounts(t *testing.T) {

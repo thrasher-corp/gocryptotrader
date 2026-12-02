@@ -1,6 +1,7 @@
 package currency
 
 import (
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -220,22 +221,33 @@ func TestPairsManagerMatchDelimited(t *testing.T) {
 func TestMatchSymbol(t *testing.T) {
 	t.Parallel()
 
+	// p runs the first match and the misses in turn, then the table's cases in parallel, which start from what those
+	// lookups left on it
 	p := new(PairsManager)
 	_, err := p.matchSymbol("btcusd", asset.Spot, false)
 	require.ErrorIs(t, err, errPairMatcherIsNil, "matchSymbol must error without a matcher")
 	require.NoError(t, p.StorePairs(asset.Spot, Pairs{NewBTCUSD()}, false), "StorePairs must not error")
-	_, indexed := p.matcher[asset.Spot]
-	require.False(t, indexed, "StorePairs must leave the asset to be indexed on its first match")
-	_, err = p.matchSymbol("btcusd", asset.Spot, false)
-	require.NoError(t, err, "matchSymbol must not error")
-	_, indexed = p.matcher[asset.Spot]
-	require.True(t, indexed, "matchSymbol must index the asset on its first match")
-	for _, a := range []asset.Item{asset.Futures, asset.Item(200)} {
-		_, err = p.matchSymbol("BTCUSD", a, false)
-		require.ErrorIs(t, err, ErrPairNotFound, "matchSymbol must not find a pair for an asset without pairs")
-		require.ErrorContains(t, err, "btcusd", "matchSymbol's error must name the symbol's key")
+	t.Run("first match indexes the asset", func(t *testing.T) {
+		require.NotContains(t, p.matcher, asset.Spot, "StorePairs must leave the asset to be indexed on its first match")
+		_, err := p.matchSymbol("btcusd", asset.Spot, false)
+		require.NoError(t, err, "matchSymbol must not error")
+		assert.Equal(t, []asset.Item{asset.Spot}, slices.Sorted(maps.Keys(p.matcher)), "matchSymbol should index only the asset it first matches")
+	})
+	for _, tc := range []struct {
+		name string
+		a    asset.Item
+	}{
+		{name: "supported asset without pairs", a: asset.Futures},
+		{name: "invalid asset", a: asset.Item(200)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			indexed := slices.Sorted(maps.Keys(p.matcher))
+			_, err := p.matchSymbol("BTCUSD", tc.a, false)
+			require.ErrorIs(t, err, ErrPairNotFound, "matchSymbol must not find a pair for an asset without pairs")
+			assert.ErrorContains(t, err, "btcusd", "matchSymbol's error should name the symbol's key")
+			assert.Equal(t, indexed, slices.Sorted(maps.Keys(p.matcher)), "matchSymbol should not index an asset without pairs")
+		})
 	}
-	require.Len(t, p.matcher, 1, "matchSymbol must not index assets without pairs")
 	for _, tc := range []struct {
 		name         string
 		symbol       string
@@ -1185,42 +1197,56 @@ func TestEnsureOnePairEnabled(t *testing.T) {
 
 func TestLoad(t *testing.T) {
 	t.Parallel()
-	base := PairsManager{}
 	fmt1 := &PairFormat{Uppercase: true}
 	fmt2 := &PairFormat{Uppercase: true, Delimiter: DashDelimiter}
 	p := NewBTCUSDT()
 	tt := int64(1337)
-	seed := PairsManager{
-		LastUpdated:     tt,
-		UseGlobalFormat: true,
-		ConfigFormat:    fmt1,
-		RequestFormat:   fmt2,
-		Pairs: map[asset.Item]*PairStore{
-			asset.Futures: {
-				AssetEnabled: true,
-				Available:    []Pair{p},
+	// newSeed gives each case a seed that no other case has loaded
+	newSeed := func() *PairsManager {
+		return &PairsManager{
+			LastUpdated:     tt,
+			UseGlobalFormat: true,
+			ConfigFormat:    fmt1,
+			RequestFormat:   fmt2,
+			Pairs: map[asset.Item]*PairStore{
+				asset.Futures: {
+					AssetEnabled: true,
+					Available:    []Pair{p},
+				},
+				asset.Options: {
+					AssetEnabled: false,
+					Available:    []Pair{},
+				},
 			},
-			asset.Options: {
-				AssetEnabled: false,
-				Available:    []Pair{},
-			},
-		},
+		}
 	}
 
 	stale := NewPairWithDelimiter("OLD", "PAIR", "-")
-	base.matcher = map[asset.Item]map[string]*Pair{asset.Futures: {"oldpair": &stale}}
-	base.Load(&seed)
-	assert.Empty(t, base.matcher, "Load should drop the previous index")
-	assert.NotNil(t, base.matcher, "Load should leave a matcher, so the loaded pairs can be matched")
-	assert.True(t, base.Pairs[asset.Futures].AssetEnabled, "Futures AssetEnabled should be true")
-	assert.True(t, base.Pairs[asset.Futures].Available.Contains(p, true), "Futures Available Pairs should contain BTCUSDT")
-	assert.False(t, base.Pairs[asset.Options].AssetEnabled, "Options AssetEnabled should be false")
-	assert.Equal(t, tt, base.LastUpdated, "Last Updated should be correct")
-	assert.Equal(t, fmt1.Uppercase, base.ConfigFormat.Uppercase, "ConfigFormat Uppercase should be correct")
-	assert.Equal(t, fmt2.Delimiter, base.RequestFormat.Delimiter, "RequestFormat Delimiter should be correct")
-	found, err := base.Match("BTCUSDT", asset.Futures)
-	require.NoError(t, err, "Match must not error")
-	assert.Equal(t, p, found, "Should find the right pair")
+	for _, tc := range []struct {
+		name    string
+		matcher map[asset.Item]map[string]*Pair
+	}{
+		{name: "new manager"},
+		{name: "previous index", matcher: map[asset.Item]map[string]*Pair{asset.Futures: {"oldpair": &stale}}},
+		{name: "previous index of an asset not loaded", matcher: map[asset.Item]map[string]*Pair{asset.Spot: {"oldpair": &stale}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			base := PairsManager{matcher: tc.matcher}
+			base.Load(newSeed())
+			assert.Empty(t, base.matcher, "Load should drop the previous index")
+			assert.NotNil(t, base.matcher, "Load should leave a matcher, so the loaded pairs can be matched")
+			assert.True(t, base.Pairs[asset.Futures].AssetEnabled, "Futures AssetEnabled should be true")
+			assert.True(t, base.Pairs[asset.Futures].Available.Contains(p, true), "Futures Available Pairs should contain BTCUSDT")
+			assert.False(t, base.Pairs[asset.Options].AssetEnabled, "Options AssetEnabled should be false")
+			assert.Equal(t, tt, base.LastUpdated, "Last Updated should be correct")
+			assert.Equal(t, fmt1.Uppercase, base.ConfigFormat.Uppercase, "ConfigFormat Uppercase should be correct")
+			assert.Equal(t, fmt2.Delimiter, base.RequestFormat.Delimiter, "RequestFormat Delimiter should be correct")
+			found, err := base.Match("BTCUSDT", asset.Futures)
+			require.NoError(t, err, "Match must not error")
+			assert.Equal(t, p, found, "Should find the right pair")
+		})
+	}
 }
 
 func TestClearIndex(t *testing.T) {

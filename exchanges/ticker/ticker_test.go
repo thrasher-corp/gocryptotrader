@@ -549,31 +549,64 @@ func TestValidateTicker(t *testing.T) {
 	}
 }
 
+// TestServiceUpdate is not parallel, as other tests publish through the package's dispatcher, whose pooled channels can
+// hand one test's update to another test's subscriber
 func TestServiceUpdate(t *testing.T) {
-	t.Parallel()
-	s := &Service{Tickers: make(map[key.ExchangeAssetPair]*Ticker), Exchange: make(map[string]uuid.UUID), mux: cpyMux}
 	p := &Price{ExchangeName: t.Name(), Pair: currency.NewBTCUSD(), AssetType: asset.Spot, Last: 1}
-	require.NoError(t, s.update(p), "update must create a ticker")
-	tick := s.Tickers[key.NewExchangeAssetPair(strings.ToLower(t.Name()), asset.Spot, p.Pair)]
-	require.NotNil(t, tick, "update must store a new ticker")
-	pipe, err := cpyMux.Subscribe(tick.Main)
-	require.NoError(t, err, "Subscribe must not error")
-	t.Cleanup(func() {
-		assert.NoError(t, pipe.Release(), "the subscriber should be released")
-	})
+	exchange := strings.ToLower(p.ExchangeName)
+	type route struct {
+		name string
+		id   uuid.UUID
+	}
+	tickerRoute := func(_ *Service, tick *Ticker) route { return route{name: "ticker's ID", id: tick.Main} }
+	exchangeRoute := func(s *Service, _ *Ticker) route { return route{name: "exchange's ID", id: s.Exchange[exchange]} }
+	test := t
+	// published creates a ticker on a service of its own, subscribes to the routes given and expects the ticker's next
+	// update on each. Cases calling it subscribe and publish for themselves, so a case that -run or -skip leaves out leaves
+	// no update unread for the dispatcher's pooled channels to hand to a later subscriber. The subscribers stay until the
+	// test ends, so in a whole run the no-mux case follows a service that has published with its subscriber still attached
+	published := func(t *testing.T, routes ...func(*Service, *Ticker) route) {
+		t.Helper()
+		s := &Service{Tickers: make(map[key.ExchangeAssetPair]*Ticker), Exchange: make(map[string]uuid.UUID), mux: cpyMux}
+		require.NoError(t, s.update(p), "update must create a ticker")
+		tick := s.Tickers[key.NewExchangeAssetPair(exchange, asset.Spot, p.Pair)]
+		require.NotNil(t, tick, "update must store a new ticker")
+		require.NotEqual(t, s.Exchange[exchange], tick.Main, "update must give a new ticker an ID of its own")
+		subscribed := make([]route, len(routes))
+		pipes := make([]dispatch.Pipe, len(routes))
+		for i, routeOf := range routes {
+			r := routeOf(s, tick)
+			pipe, err := cpyMux.Subscribe(r.id)
+			require.NoErrorf(t, err, "Subscribe must not error for the %s", r.name)
+			test.Cleanup(func() {
+				assert.NoErrorf(test, pipe.Release(), "the subscriber to the %s should be released", r.name)
+			})
+			subscribed[i], pipes[i] = r, pipe
+		}
 
-	update := *p
-	update.Last = 2
-	require.NoError(t, s.update(&update), "update must update an existing ticker")
-	select {
-	case data := <-pipe.Channel():
-		assert.Same(t, &update, data, "update should publish the updated ticker to the ticker's ID")
-	case <-time.After(time.Second):
-		require.Fail(t, "update must publish the updated ticker")
+		update := *p
+		update.Last = 2
+		require.NoError(t, s.update(&update), "update must update an existing ticker")
+		for i, r := range subscribed {
+			select {
+			case data := <-pipes[i].Channel():
+				assert.Samef(t, &update, data, "update should publish the updated ticker to the %s", r.name)
+			case <-time.After(time.Second):
+				require.Failf(t, "nothing published", "update must publish the updated ticker to the %s", r.name)
+			}
+		}
 	}
 
-	noMux := &Service{Tickers: make(map[key.ExchangeAssetPair]*Ticker), Exchange: make(map[string]uuid.UUID)}
-	assert.ErrorIs(t, noMux.update(p), common.ErrNilPointer, "update should report a ticker it cannot store")
+	t.Run("ticker's ID", func(t *testing.T) { published(t, tickerRoute) })
+
+	t.Run("no mux", func(t *testing.T) {
+		noMux := &Service{Tickers: make(map[key.ExchangeAssetPair]*Ticker), Exchange: make(map[string]uuid.UUID)}
+		assert.ErrorIs(t, noMux.update(p), common.ErrNilPointer, "update should report a ticker it cannot store")
+	})
+
+	t.Run("exchange's ID", func(t *testing.T) { published(t, exchangeRoute) })
+
+	t.Run("ticker's and exchange's IDs", func(t *testing.T) { published(t, tickerRoute, exchangeRoute) })
 }
 
 func TestServiceStore(t *testing.T) {
