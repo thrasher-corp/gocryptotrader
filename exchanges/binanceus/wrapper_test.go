@@ -934,24 +934,43 @@ func TestUpdateTickers(t *testing.T) {
 		assert.NoError(t, err, "UpdateTickers should store the enabled pair's ticker")
 	})
 
+	replies := make([]string, len(recordedSpotTickers))
+	for i, tc := range recordedSpotTickers {
+		replies[i] = recordedTickerReply(t, url.Values{"symbol": {tc.symbol}})
+	}
+	// Made up: rows shaped like Binance.US's for symbols that are not trading, which its reply lists ahead of and among trading ones
+	mixed := "[" +
+		`{"symbol":"BTCUSD4","lastPrice":"1","prevClosePrice":"0","volume":"11","count":21,"closeTime":1794466395184},` +
+		`{"symbol":"ETHUSD4","lastPrice":"2","prevClosePrice":"0","volume":"12","count":22,"closeTime":1794466395184},` +
+		`{"symbol":"XRPUSD4","lastPrice":"3","prevClosePrice":"0","volume":"13","count":23,"closeTime":1794466395184},` +
+		`{"symbol":"BCHUSD4","lastPrice":"4","prevClosePrice":"0","volume":"14","count":24,"closeTime":1794466395184},` +
+		`{"symbol":"LTCUSD4","lastPrice":"5","prevClosePrice":"0","volume":"15","count":25,"closeTime":1794466395184},` +
+		`{"symbol":"USDTUSD4","lastPrice":"6","prevClosePrice":"0","volume":"16","count":26,"closeTime":1794466395184},` +
+		replies[0] + "," +
+		replies[1] + "," +
+		`{"symbol":"LTCBTC","lastPrice":"7","prevClosePrice":"0","volume":"17","count":27,"closeTime":1794466395184},` +
+		`{"symbol":"BCHBTC","lastPrice":"8","prevClosePrice":"0","volume":"18","count":28,"closeTime":1794466395184},` +
+		replies[2] + "," +
+		`{"symbol":"XRPBTC","lastPrice":"9","prevClosePrice":"0","volume":"19","count":29,"closeTime":1794466395184},` +
+		replies[3] + "," +
+		replies[4] + "]"
 	for _, batch := range []struct {
 		name    string
+		reply   string
 		tickers int
 	}{
-		{name: "recorded reply", tickers: 1},
-		{name: "recorded replies", tickers: len(recordedSpotTickers)},
+		{name: "recorded reply", reply: "[" + replies[0] + "]", tickers: 1},
+		{name: "recorded replies", reply: "[" + strings.Join(replies, ",") + "]", tickers: len(recordedSpotTickers)},
+		{name: "symbols without an available pair among ones with a pair", reply: mixed, tickers: 5},
 	} {
 		t.Run(batch.name, func(t *testing.T) {
 			t.Parallel()
 			recorded := recordedSpotTickers[:batch.tickers]
-			replies := make([]string, 0, len(recorded))
-			for _, tc := range recorded {
-				replies = append(replies, recordedTickerReply(t, url.Values{"symbol": {tc.symbol}}))
-			}
-			ex := routedTestExchange(t, map[string]http.HandlerFunc{
-				"GET /api/v3/ticker/24hr": reply(t, url.Values{}, "["+strings.Join(replies, ",")+"]"),
-			})
+			ex := routedTestExchange(t, map[string]http.HandlerFunc{"GET /api/v3/ticker/24hr": reply(t, url.Values{}, batch.reply)})
 			require.NoError(t, ex.UpdateTickers(t.Context(), asset.Spot), "UpdateTickers must not error")
+			stored, err := ticker.GetExchangeTickers(ex.Name)
+			require.NoError(t, err, "GetExchangeTickers must not error")
+			assert.Len(t, stored, len(recorded), "UpdateTickers should store a ticker only for each symbol with an available pair")
 			for _, tc := range recorded {
 				t.Run(tc.name, func(t *testing.T) {
 					t.Parallel()
@@ -965,6 +984,42 @@ func TestUpdateTickers(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("every available pair among symbols without one", func(t *testing.T) {
+		t.Parallel()
+		routes := make(map[string]http.HandlerFunc)
+		ex := routedTestExchange(t, routes)
+		available, err := ex.GetAvailablePairs(asset.Spot)
+		require.NoError(t, err, "GetAvailablePairs must not error")
+		type closes struct{ Last, PreviousClose float64 }
+		exp := make(map[string]closes, len(available))
+		rows := make([]string, 0, 2*len(available))
+		// Made up: a numbered row for each available pair, every fourth with a one-sided book and every third after a row for a symbol that is not trading, as Binance.US's reply has such rows
+		for i, pair := range available {
+			symbol, err := ex.FormatSymbol(pair, asset.Spot)
+			require.NoError(t, err, "FormatSymbol must not error")
+			n := strconv.Itoa(i + 1)
+			if i%3 == 0 {
+				rows = append(rows, `{"symbol":"`+symbol+`4","lastPrice":"`+n+`.25","prevClosePrice":"0","volume":"1","count":1,"closeTime":1794466395184}`)
+			}
+			var book string
+			if i%4 == 0 {
+				book = `"bidPrice":"0","askPrice":"` + n + `.75",`
+			}
+			rows = append(rows, `{"symbol":"`+symbol+`","lastPrice":"`+n+`",`+book+`"prevClosePrice":"`+n+`.5","volume":"1","count":1,"closeTime":1794466395184}`)
+			exp[pair.String()] = closes{Last: float64(i + 1), PreviousClose: float64(i+1) + 0.5}
+		}
+		routes["GET /api/v3/ticker/24hr"] = reply(t, url.Values{}, "["+strings.Join(rows, ",")+"]")
+		require.NoError(t, ex.UpdateTickers(t.Context(), asset.Spot), "UpdateTickers must not error")
+		stored, err := ticker.GetExchangeTickers(ex.Name)
+		require.NoError(t, err, "GetExchangeTickers must not error")
+		assert.Len(t, stored, len(available), "UpdateTickers should store a ticker only for each available pair")
+		got := make(map[string]closes, len(stored))
+		for _, tick := range stored {
+			got[tick.Pair.String()] = closes{Last: tick.Last, PreviousClose: tick.PreviousClose}
+		}
+		assert.Equal(t, exp, got, "UpdateTickers should store each available pair's ticker from its own row")
+	})
 
 	t.Run("later reply replaces the stored ticker", func(t *testing.T) {
 		t.Parallel()
@@ -1007,6 +1062,39 @@ func TestTickerPair(t *testing.T) {
 	assert.False(t, ok, "tickerPair should report an unknown symbol")
 	_, _, err = ex.tickerPair("")
 	assert.ErrorIs(t, err, currency.ErrSymbolStringEmpty, "tickerPair should return an error other than an unknown symbol")
+
+	for _, tc := range []struct {
+		name   string
+		symbol string
+		pair   currency.Pair
+	}{
+		{name: "base longer than six letters", symbol: "VIRTUALUSDT", pair: currency.NewPair(currency.NewCode("VIRTUAL"), currency.USDT)},
+		{name: "base starting with digits", symbol: "1000MOGUSDT", pair: currency.NewPair(currency.NewCode("1000MOG"), currency.USDT)},
+		{name: "quote other than USD or USDT", symbol: "ETHBTC", pair: currency.NewPair(currency.ETH, currency.BTC)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newWebsocketTestExchange(t)
+			require.NoError(t, ex.CurrencyPairs.StorePairs(asset.Spot, currency.Pairs{currency.NewBTCUSDT(), tc.pair}, false), "StorePairs must not error")
+			pair, ok, err := ex.tickerPair(tc.symbol)
+			require.NoError(t, err, "tickerPair must not error")
+			assert.True(t, ok, "tickerPair should find the symbol's available pair")
+			assert.True(t, pair.Equal(tc.pair), "tickerPair should return the stored pair")
+		})
+	}
+
+	t.Run("pair only the configuration has available", func(t *testing.T) {
+		t.Parallel()
+		ex := newWebsocketTestExchange(t)
+		pair := currency.NewPair(currency.LTC, currency.USDT)
+		configured, err := ex.Config.CurrencyPairs.GetPairs(asset.Spot, false)
+		require.NoError(t, err, "GetPairs must not error")
+		require.True(t, configured.Contains(pair, true), "the test configuration must have the pair available")
+		require.NoError(t, ex.CurrencyPairs.StorePairs(asset.Spot, currency.Pairs{currency.NewBTCUSDT()}, false), "StorePairs must not error")
+		_, ok, err := ex.tickerPair("LTCUSDT")
+		require.NoError(t, err, "tickerPair must not error")
+		assert.False(t, ok, "tickerPair should report a symbol whose pair the exchange does not have available")
+	})
 }
 
 func TestUpdateTicker(t *testing.T) {
