@@ -433,7 +433,7 @@ func (s *RPCServer) GetExchangeInfo(_ context.Context, r *gctrpc.GenericExchange
 }
 
 // tickerResponse maps the stored ticker fields to their RPC representation.
-func (*RPCServer) tickerResponse(p *ticker.Price) *gctrpc.TickerResponse {
+func tickerResponse(p *ticker.Price) *gctrpc.TickerResponse {
 	return &gctrpc.TickerResponse{
 		Pair: &gctrpc.CurrencyPair{
 			Base:      p.Pair.Base.String(),
@@ -495,7 +495,7 @@ func (s *RPCServer) GetTicker(_ context.Context, r *gctrpc.GetTickerRequest) (*g
 		return nil, err
 	}
 
-	resp := s.tickerResponse(t)
+	resp := tickerResponse(t)
 	// GetTicker echoes the caller's pair format even when the cache uses another format.
 	resp.Pair = &gctrpc.CurrencyPair{
 		Base:      r.Pair.Base,
@@ -514,7 +514,7 @@ func (s *RPCServer) GetTickers(_ context.Context, _ *gctrpc.GetTickersRequest) (
 	for x := range activeTickers {
 		ticks := make([]*gctrpc.TickerResponse, len(activeTickers[x].ExchangeValues))
 		for y, val := range activeTickers[x].ExchangeValues {
-			ticks[y] = s.tickerResponse(val)
+			ticks[y] = tickerResponse(val)
 		}
 		tickers[x] = &gctrpc.Tickers{Exchange: activeTickers[x].ExchangeName, Tickers: ticks}
 	}
@@ -1141,8 +1141,7 @@ func (s *RPCServer) GetOrder(ctx context.Context, r *gctrpc.GetOrderRequest) (*g
 	if err != nil {
 		return nil, fmt.Errorf("error whilst trying to retrieve info for order %s: %w", r.OrderId, err)
 	}
-	// Preserve the wrapper's asset, even when unknown. Request validation checks enabled
-	// markets and pairs, not which market owns an order looked up by ID.
+	// The order ID can resolve to a different market than the request's.
 	trades := make([]*gctrpc.TradeHistory, len(result.Trades))
 	for i := range result.Trades {
 		trades[i] = &gctrpc.TradeHistory{
@@ -2254,7 +2253,7 @@ func (s *RPCServer) GetTickerStream(r *gctrpc.GetTickerStreamRequest, stream gct
 			return common.GetTypeAssertError("*ticker.Price", data)
 		}
 
-		err := stream.Send(s.tickerResponse(t))
+		err := stream.Send(tickerResponse(t))
 		if err != nil {
 			return err
 		}
@@ -2294,7 +2293,7 @@ func (s *RPCServer) GetExchangeTickerStream(r *gctrpc.GetExchangeTickerStreamReq
 			return common.GetTypeAssertError("*ticker.Price", data)
 		}
 
-		err := stream.Send(s.tickerResponse(t))
+		err := stream.Send(tickerResponse(t))
 		if err != nil {
 			return err
 		}

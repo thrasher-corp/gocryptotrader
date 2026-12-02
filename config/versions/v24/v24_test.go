@@ -136,8 +136,9 @@ func TestDowngradeConfig(t *testing.T) {
 func TestRegisteredMigration(t *testing.T) {
 	t.Parallel()
 
-	for _, path := range []string{"config_example.json", "testdata/configtest.json"} {
-		t.Run(path, func(t *testing.T) {
+	for _, parts := range [][]string{{"config_example.json"}, {"testdata", "configtest.json"}} {
+		path := filepath.Join(parts...)
+		t.Run(filepath.ToSlash(path), func(t *testing.T) {
 			t.Parallel()
 			current, err := os.ReadFile(filepath.Join("..", "..", "..", path))
 			require.NoError(t, err, "the current fixture must be readable")

@@ -1996,7 +1996,7 @@ func TestGetManagedOrders(t *testing.T) {
 	assert.Equal(t, "USDT", got.GetFeeCurrency(), "the managed order should carry its fee currency from the stored order")
 }
 
-func TestRPCServer_tickerResponse(t *testing.T) {
+func TestTickerResponse(t *testing.T) {
 	t.Parallel()
 
 	pair := currency.NewBTCUSD()
@@ -2030,7 +2030,6 @@ func TestRPCServer_tickerResponse(t *testing.T) {
 		FlashReturnRateAmount:      25,
 	}
 
-	s := &RPCServer{}
 	want := &gctrpc.TickerResponse{
 		Pair: &gctrpc.CurrencyPair{
 			Base:  "BTC",
@@ -2065,7 +2064,7 @@ func TestRPCServer_tickerResponse(t *testing.T) {
 		AskPeriod:                  24,
 		FlashReturnRateAmount:      25,
 	}
-	got := s.tickerResponse(price)
+	got := tickerResponse(price)
 	assert.Equal(t, want, got, "ticker RPC response should contain every stored price field")
 
 	encoded, err := proto.Marshal(got)
@@ -2203,7 +2202,9 @@ func orderFillTimes() map[string][]time.Time {
 }
 
 // partiallyFilledOrder returns an open order holding one trade at each of the given times
-func partiallyFilledOrder(exchangeName, orderID string, pair currency.Pair, a asset.Item, tradeTimes []time.Time) order.Detail {
+func partiallyFilledOrder(t *testing.T, exchangeName, orderID string, pair currency.Pair, a asset.Item, tradeTimes []time.Time) order.Detail {
+	t.Helper()
+	require.NotEmpty(t, tradeTimes, "a partially filled order must have at least one trade time")
 	trades := make([]order.TradeHistory, len(tradeTimes))
 	for i := range tradeTimes {
 		trades[i] = order.TradeHistory{TID: orderID + "-" + strconv.Itoa(i), Timestamp: tradeTimes[i], Type: order.Limit}
@@ -2277,8 +2278,8 @@ func TestRPCServer_OrderTrades_CreationTime(t *testing.T) {
 			require.NoError(t, em.Add(tradeTimeExchange{
 				IBotExchange: exch,
 				orders: []order.Detail{
-					partiallyFilledOrder(b.Name, "1", cp, reportedAsset, fills["1"]),
-					partiallyFilledOrder(b.Name, "2", cp, reportedAsset, fills["2"]),
+					partiallyFilledOrder(t, b.Name, "1", cp, reportedAsset, fills["1"]),
+					partiallyFilledOrder(t, b.Name, "2", cp, reportedAsset, fills["2"]),
 				},
 			}), "Add must not error")
 
@@ -2382,8 +2383,8 @@ func TestRPCServer_buildFuturePosition(t *testing.T) {
 		Pair:     cp,
 		Status:   order.Open,
 		Orders: []order.Detail{
-			partiallyFilledOrder(fakeExchangeName, "1", cp, asset.Futures, fills["1"]),
-			partiallyFilledOrder(fakeExchangeName, "2", cp, asset.Futures, fills["2"]),
+			partiallyFilledOrder(t, fakeExchangeName, "1", cp, asset.Futures, fills["1"]),
+			partiallyFilledOrder(t, fakeExchangeName, "2", cp, asset.Futures, fills["2"]),
 		},
 	}
 	response := new(RPCServer).buildFuturePosition(position, false, false, true, false)
