@@ -420,6 +420,20 @@ func waitForClose(t *testing.T, ch <-chan struct{}, msg string) {
 	}
 }
 
+type contentionMutex struct {
+	sync.Mutex
+	contended chan struct{}
+	once      sync.Once
+}
+
+func (m *contentionMutex) Lock() {
+	if m.Mutex.TryLock() {
+		return
+	}
+	m.once.Do(func() { close(m.contended) })
+	m.Mutex.Lock()
+}
+
 func TestSyncManagerSyncTicker(t *testing.T) {
 	t.Parallel()
 
@@ -540,11 +554,12 @@ func TestSyncManagerSyncTicker(t *testing.T) {
 		t.Parallel()
 		m := newManager(t, time.Minute)
 		batching := newBatching(exch)
+		lock := &contentionMutex{contended: make(chan struct{})}
+		m.getTickerBatchRefreshGuard(key.ExchangeAsset{Exchange: exch.GetName(), Asset: asset.Spot}).mux = lock
 		first := syncTicker(t, m, newAgent(exch.GetName(), asset.Spot, currency.NewBTCUSDT()), batching)
 		waitForClose(t, batching.started, "batch request must start")
 		second := syncTicker(t, m, newAgent(exch.GetName(), asset.Spot, currency.NewPair(currency.ETH, currency.USDT)), batching)
-		// Gives the second worker time to queue behind the batch request.
-		time.Sleep(20 * time.Millisecond)
+		waitForClose(t, lock.contended, "second worker must encounter the held batch lock")
 
 		looked := make(chan struct{})
 		go func() {
@@ -745,7 +760,7 @@ func (b *batchTickerFuncExchange) GetCachedTicker(currency.Pair, asset.Item) (*t
 	return &ticker.Price{}, nil
 }
 
-func TestSyncManagerGetTickerBatchState(t *testing.T) {
+func TestSyncManagerGetTickerBatchRefreshGuard(t *testing.T) {
 	t.Parallel()
 	spot := key.ExchangeAsset{Exchange: "Binance", Asset: asset.Spot}
 	for _, tc := range []struct {
@@ -760,23 +775,23 @@ func TestSyncManagerGetTickerBatchState(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			m := &SyncManager{}
-			var first, second, again *tickerBatchState
+			var first, second, again *tickerBatchRefreshGuard
 			done := make(chan struct{})
 			go func() {
 				defer close(done)
-				first = m.getTickerBatchState(spot)
-				second = m.getTickerBatchState(tc.other)
-				again = m.getTickerBatchState(spot)
+				first = m.getTickerBatchRefreshGuard(spot)
+				second = m.getTickerBatchRefreshGuard(tc.other)
+				again = m.getTickerBatchRefreshGuard(spot)
 			}()
-			waitForClose(t, done, "getTickerBatchState must return")
-			require.NotNil(t, first, "getTickerBatchState must return a state for a manager without one")
-			require.NotNil(t, second, "getTickerBatchState must return a state for every exchange and asset")
+			waitForClose(t, done, "getTickerBatchRefreshGuard must return")
+			require.NotNil(t, first, "getTickerBatchRefreshGuard must return a guard for a manager without one")
+			require.NotNil(t, second, "getTickerBatchRefreshGuard must return a guard for every exchange and asset")
 			if tc.same {
-				assert.Same(t, first, second, "getTickerBatchState should return the stored state")
+				assert.Same(t, first, second, "getTickerBatchRefreshGuard should return the stored guard")
 			} else {
-				assert.NotSame(t, first, second, "getTickerBatchState should keep each exchange and asset apart")
+				assert.NotSame(t, first, second, "getTickerBatchRefreshGuard should keep each exchange and asset apart")
 			}
-			assert.Same(t, first, again, "getTickerBatchState should keep a state once another is stored")
+			assert.Same(t, first, again, "getTickerBatchRefreshGuard should keep a guard once another is stored")
 		})
 	}
 
@@ -784,13 +799,13 @@ func TestSyncManagerGetTickerBatchState(t *testing.T) {
 		t.Parallel()
 		for round := range 64 {
 			m := &SyncManager{}
-			states := make([]*tickerBatchState, 16)
+			guards := make([]*tickerBatchRefreshGuard, 16)
 			start := make(chan struct{})
 			var wg sync.WaitGroup
-			for i := range states {
+			for i := range guards {
 				wg.Go(func() {
 					<-start
-					states[i] = m.getTickerBatchState(spot)
+					guards[i] = m.getTickerBatchRefreshGuard(spot)
 				})
 			}
 			close(start)
@@ -799,10 +814,10 @@ func TestSyncManagerGetTickerBatchState(t *testing.T) {
 				wg.Wait()
 				close(finished)
 			}()
-			waitForClose(t, finished, "getTickerBatchState must return")
-			require.NotNilf(t, states[0], "round %d must return a state", round)
-			for i := range states {
-				if !assert.Samef(t, states[0], states[i], "round %d caller %d should share the first caller's state", round, i) {
+			waitForClose(t, finished, "getTickerBatchRefreshGuard must return")
+			require.NotNilf(t, guards[0], "round %d must return a guard", round)
+			for i := range guards {
+				if !assert.Samef(t, guards[0], guards[i], "round %d caller %d should share the first caller's guard", round, i) {
 					return
 				}
 			}
