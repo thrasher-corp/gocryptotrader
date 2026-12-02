@@ -26,6 +26,8 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/common/key"
 	"github.com/thrasher-corp/gocryptotrader/config"
+	"github.com/thrasher-corp/gocryptotrader/config/versions"
+	migration "github.com/thrasher-corp/gocryptotrader/config/versions/v24"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
@@ -39,6 +41,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/ticker"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/trade"
+	"github.com/thrasher-corp/gocryptotrader/internal/testing/configversion"
 	testsubs "github.com/thrasher-corp/gocryptotrader/internal/testing/subscriptions"
 	mockws "github.com/thrasher-corp/gocryptotrader/internal/testing/websocket"
 	"github.com/thrasher-corp/gocryptotrader/types"
@@ -4328,29 +4331,65 @@ func TestTypesBooleanPostOnly(t *testing.T) {
 	assert.Equal(t, types.Boolean(true), o.PostOnly, "a post only flag sent as a string should decode")
 }
 
-func TestSetupFromVersion23Config(t *testing.T) {
-	t.Parallel()
-	raw, err := testExchangeConfig()
-	require.NoError(t, err, "testExchangeConfig must not error")
-	// A configuration the previous version saved: its default subscriptions, and spot and futures pairs alone, in the
-	// global format
-	saved, err := jsonparser.Set(raw, []byte(`[{"enabled":true,"channel":"heartbeat"},{"enabled":true,"channel":"status","asset":"all"},`+
-		`{"enabled":true,"channel":"ticker","asset":"spot"},{"enabled":true,"channel":"candles","asset":"spot"},`+
-		`{"enabled":true,"channel":"allTrades","asset":"spot"},{"enabled":true,"channel":"orderbook","asset":"spot"},`+
-		`{"enabled":true,"channel":"myAccount","asset":"all","authenticated":true},{"enabled":true,"channel":"ticker_batch","asset":"spot"}]`), "features", "subscriptions")
+// previousVersionPairs are the spot and futures pairs alone, as the version before Coinbase's migration saved them
+const previousVersionPairs = `{"futures":{"assetEnabled":true,"enabled":"BIP-20DEC30-CDE","available":"BIP-20DEC30-CDE,BIT-30OCT26-CDE"},` +
+	`"spot":{"assetEnabled":true,"enabled":"BTC-USD","available":"BTC-USD,ETH-USD"}}`
+
+// previousVersionConfig returns Coinbase's configuration as the config loader upgrades the test config saved by the
+// version before Coinbase's migration, with Coinbase's subscriptions and pairs replaced. That version saved the pairs
+// in the global format, so Setup must give each asset its own, such as USDC-margined futures' underscore delimiter
+func previousVersionConfig(t *testing.T, subscriptions, pairs string) *config.Exchange {
+	t.Helper()
+	saved := configversion.SavedConfig(t, configversion.Number(t, new(migration.Version))-1)
+	coinbase := -1
+	var i int
+	_, err := jsonparser.ArrayEach(saved, func(exch []byte, _ jsonparser.ValueType, _ int, _ error) {
+		// The entry GetExchangeConfig returns below
+		if name, _ := jsonparser.GetString(exch, "name"); coinbase == -1 && strings.EqualFold(name, "Coinbase") {
+			coinbase = i
+		}
+		i++
+	}, "exchanges")
+	require.NoError(t, err, "ArrayEach must read the saved exchanges")
+	require.NotEqual(t, -1, coinbase, "the saved config must hold Coinbase")
+	index := "[" + strconv.Itoa(coinbase) + "]"
+	saved, err = jsonparser.Set(saved, []byte(subscriptions), "exchanges", index, "features", "subscriptions")
 	require.NoError(t, err, "jsonparser.Set must not error for the subscriptions")
 	saved, err = jsonparser.Set(saved, []byte(`{"bypassConfigFormatUpgrades":false,"requestFormat":{"uppercase":true,"delimiter":"-"},`+
-		`"configFormat":{"uppercase":true,"delimiter":"-"},"useGlobalFormat":true,"pairs":{`+
-		`"futures":{"assetEnabled":true,"enabled":"BIP-20DEC30-CDE","available":"BIP-20DEC30-CDE,BIT-30OCT26-CDE"},`+
-		`"spot":{"assetEnabled":true,"enabled":"BTC-USD","available":"BTC-USD,ETH-USD"}}}`), "currencyPairs")
+		`"configFormat":{"uppercase":true,"delimiter":"-"},"useGlobalFormat":true,"pairs":`+pairs+`}`), "exchanges", index, "currencyPairs")
 	require.NoError(t, err, "jsonparser.Set must not error for the pairs")
-	path := filepath.Join(t.TempDir(), "config.json")
-	require.NoError(t, os.WriteFile(path, []byte(`{"name":"test","version":23,"encryptConfig":-1,"exchanges":[`+string(saved)+`]}`), 0o600), "WriteFile must save the version 23 config")
+	// A display format unlike Coinbase's, so that an upgrade taking one for the other cannot pass
+	saved, err = jsonparser.Set(saved, []byte(`{"uppercase":false,"delimiter":"/"}`), "currencyConfig", "currencyPairFormat")
+	require.NoError(t, err, "jsonparser.Set must not error for the display format")
+	latest, err := versions.Manager.Latest()
+	require.NoError(t, err, "Latest must not error")
+	// The previous version saved its configs indented, and one compacted by hand must upgrade alike
+	indented, compact := json.RawMessage(saved), json.RawMessage(bytes.Clone(saved))
+	require.NoError(t, indented.Indent(), "Indent must format the previous version's config")
+	require.NoError(t, compact.Compact(), "Compact must format the previous version's config")
+	loaded := make([]*config.Exchange, 0, 2)
+	for _, doc := range []json.RawMessage{indented, compact} {
+		path := filepath.Join(t.TempDir(), "config.json")
+		require.NoError(t, os.WriteFile(path, doc, 0o600), "WriteFile must save the previous version's config")
+		var cfg config.Config
+		require.NoError(t, cfg.ReadConfigFromFile(path, true), "ReadConfigFromFile must upgrade the previous version's config")
+		assert.Equal(t, int(latest), cfg.Version, "ReadConfigFromFile should upgrade the config to the latest version")
+		exchCfg, err := cfg.GetExchangeConfig("Coinbase")
+		require.NoError(t, err, "GetExchangeConfig must not error")
+		loaded = append(loaded, exchCfg)
+	}
+	require.Equal(t, loaded[0], loaded[1], "the indented and compact configs must upgrade alike")
+	return loaded[0]
+}
 
-	var cfg config.Config
-	require.NoError(t, cfg.ReadConfigFromFile(path, true), "ReadConfigFromFile must upgrade the version 23 config")
-	exchCfg, err := cfg.GetExchangeConfig("Coinbase")
-	require.NoError(t, err, "GetExchangeConfig must not error")
+func TestSetupFromPreviousVersionConfig(t *testing.T) {
+	t.Parallel()
+	// A configuration the previous version saved: its default subscriptions, and spot and futures pairs alone, in the
+	// global format
+	exchCfg := previousVersionConfig(t, `[{"enabled":true,"channel":"heartbeat"},{"enabled":true,"channel":"status","asset":"all"},`+
+		`{"enabled":true,"channel":"ticker","asset":"spot"},{"enabled":true,"channel":"candles","asset":"spot"},`+
+		`{"enabled":true,"channel":"allTrades","asset":"spot"},{"enabled":true,"channel":"orderbook","asset":"spot"},`+
+		`{"enabled":true,"channel":"myAccount","asset":"all","authenticated":true},{"enabled":true,"channel":"ticker_batch","asset":"spot"}]`, previousVersionPairs)
 	testsubs.EqualLists(t, defaultSubscriptions.Clone(), exchCfg.Features.Subscriptions.Clone())
 
 	ex := new(Exchange)
@@ -4392,30 +4431,15 @@ func TestSetupFromVersion23Config(t *testing.T) {
 	}
 }
 
-func TestSetupFromVersion23CustomisedConfig(t *testing.T) {
+func TestSetupFromPreviousVersionCustomisedConfig(t *testing.T) {
 	t.Parallel()
-	raw, err := testExchangeConfig()
-	require.NoError(t, err, "testExchangeConfig must not error")
 	// The previous version's subscriptions with two changes it streamed past: one minute candles, which it requested
 	// with no interval, and a ticker without an asset, which it requested for no products, which Coinbase refuses
-	saved, err := jsonparser.Set(raw, []byte(`[{"enabled":true,"channel":"heartbeat"},{"enabled":true,"channel":"status","asset":"all"},`+
+	exchCfg := previousVersionConfig(t, `[{"enabled":true,"channel":"heartbeat"},{"enabled":true,"channel":"status","asset":"all"},`+
 		`{"enabled":true,"channel":"ticker","asset":"spot"},{"enabled":true,"channel":"candles","asset":"spot","interval":"1m"},`+
 		`{"enabled":true,"channel":"allTrades","asset":"spot"},{"enabled":true,"channel":"orderbook","asset":"spot"},`+
 		`{"enabled":true,"channel":"myAccount","asset":"all","authenticated":true},{"enabled":true,"channel":"ticker_batch","asset":"spot"},`+
-		`{"enabled":true,"channel":"ticker"}]`), "features", "subscriptions")
-	require.NoError(t, err, "jsonparser.Set must not error for the subscriptions")
-	saved, err = jsonparser.Set(saved, []byte(`{"bypassConfigFormatUpgrades":false,"requestFormat":{"uppercase":true,"delimiter":"-"},`+
-		`"configFormat":{"uppercase":true,"delimiter":"-"},"useGlobalFormat":true,"pairs":{`+
-		`"futures":{"assetEnabled":true,"enabled":"BIP-20DEC30-CDE","available":"BIP-20DEC30-CDE,BIT-30OCT26-CDE"},`+
-		`"spot":{"assetEnabled":true,"enabled":"BTC-USD","available":"BTC-USD,ETH-USD"}}}`), "currencyPairs")
-	require.NoError(t, err, "jsonparser.Set must not error for the pairs")
-	path := filepath.Join(t.TempDir(), "config.json")
-	require.NoError(t, os.WriteFile(path, []byte(`{"name":"test","version":23,"encryptConfig":-1,"exchanges":[`+string(saved)+`]}`), 0o600), "WriteFile must save the version 23 config")
-
-	var cfg config.Config
-	require.NoError(t, cfg.ReadConfigFromFile(path, true), "ReadConfigFromFile must upgrade the version 23 config")
-	exchCfg, err := cfg.GetExchangeConfig("Coinbase")
-	require.NoError(t, err, "GetExchangeConfig must not error")
+		`{"enabled":true,"channel":"ticker"}]`, previousVersionPairs)
 	ex := new(Exchange)
 	ex.SetDefaults()
 	ex.Websocket = sharedtestvalues.NewTestWebsocket()
@@ -4444,20 +4468,10 @@ func TestSetupFromVersion23CustomisedConfig(t *testing.T) {
 		t.Parallel()
 		// The previous version requested candles without an asset for their pairs, whatever their asset, so the upgrade
 		// moves them to the assets whose available pairs hold them, and leaves a pair neither holds disabled
-		withPairs, err := jsonparser.Set(raw, []byte(`[{"enabled":true,"channel":"ticker","asset":"spot"},`+
-			`{"enabled":true,"channel":"candles","pairs":"BTC-USD,BIT-30OCT26-CDE,DOGE-EUR"}]`), "features", "subscriptions")
-		require.NoError(t, err, "jsonparser.Set must not error for the subscriptions")
-		withPairs, err = jsonparser.Set(withPairs, []byte(`{"bypassConfigFormatUpgrades":false,"requestFormat":{"uppercase":true,"delimiter":"-"},`+
-			`"configFormat":{"uppercase":true,"delimiter":"-"},"useGlobalFormat":true,"pairs":{`+
-			`"futures":{"assetEnabled":true,"enabled":"BIP-20DEC30-CDE,BIT-30OCT26-CDE","available":"BIP-20DEC30-CDE,BIT-30OCT26-CDE"},`+
-			`"spot":{"assetEnabled":true,"enabled":"BTC-USD","available":"BTC-USD,ETH-USD"}}}`), "currencyPairs")
-		require.NoError(t, err, "jsonparser.Set must not error for the pairs")
-		path := filepath.Join(t.TempDir(), "config.json")
-		require.NoError(t, os.WriteFile(path, []byte(`{"name":"test","version":23,"encryptConfig":-1,"exchanges":[`+string(withPairs)+`]}`), 0o600), "WriteFile must save the version 23 config")
-		var cfg config.Config
-		require.NoError(t, cfg.ReadConfigFromFile(path, true), "ReadConfigFromFile must upgrade the version 23 config")
-		exchCfg, err := cfg.GetExchangeConfig("Coinbase")
-		require.NoError(t, err, "GetExchangeConfig must not error")
+		exchCfg := previousVersionConfig(t, `[{"enabled":true,"channel":"ticker","asset":"spot"},`+
+			`{"enabled":true,"channel":"candles","pairs":"BTC-USD,BIT-30OCT26-CDE,DOGE-EUR"}]`,
+			`{"futures":{"assetEnabled":true,"enabled":"BIP-20DEC30-CDE,BIT-30OCT26-CDE","available":"BIP-20DEC30-CDE,BIT-30OCT26-CDE"},`+
+				`"spot":{"assetEnabled":true,"enabled":"BTC-USD","available":"BTC-USD,ETH-USD"}}`)
 		ex := new(Exchange)
 		ex.SetDefaults()
 		ex.Websocket = sharedtestvalues.NewTestWebsocket()
@@ -4521,19 +4535,8 @@ func TestSetupFromVersion23CustomisedConfig(t *testing.T) {
 				t.Parallel()
 				entries := strings.Replace(previous, spotEntries[tc.channel], tc.entry, 1)
 				require.NotEqual(t, previous, entries, "the entry must replace the spot entry of its channel")
-				saved, err := jsonparser.Set(raw, []byte(entries), "features", "subscriptions")
-				require.NoError(t, err, "jsonparser.Set must not error for the subscriptions")
-				saved, err = jsonparser.Set(saved, []byte(`{"bypassConfigFormatUpgrades":false,"requestFormat":{"uppercase":true,"delimiter":"-"},`+
-					`"configFormat":{"uppercase":true,"delimiter":"-"},"useGlobalFormat":true,"pairs":{`+
-					`"futures":{"assetEnabled":true,"enabled":"BIP-20DEC30-CDE","available":"BIP-20DEC30-CDE,BIT-30OCT26-CDE"},`+
-					`"spot":{"assetEnabled":true,"enabled":"BTC-USD","available":"BTC-USD,ETH-USD,ETH-USDC"}}}`), "currencyPairs")
-				require.NoError(t, err, "jsonparser.Set must not error for the pairs")
-				path := filepath.Join(t.TempDir(), "config.json")
-				require.NoError(t, os.WriteFile(path, []byte(`{"name":"test","version":23,"encryptConfig":-1,"exchanges":[`+string(saved)+`]}`), 0o600), "WriteFile must save the version 23 config")
-				var cfg config.Config
-				require.NoError(t, cfg.ReadConfigFromFile(path, true), "ReadConfigFromFile must upgrade the version 23 config")
-				exchCfg, err := cfg.GetExchangeConfig("Coinbase")
-				require.NoError(t, err, "GetExchangeConfig must not error")
+				exchCfg := previousVersionConfig(t, entries, `{"futures":{"assetEnabled":true,"enabled":"BIP-20DEC30-CDE","available":"BIP-20DEC30-CDE,BIT-30OCT26-CDE"},`+
+					`"spot":{"assetEnabled":true,"enabled":"BTC-USD","available":"BTC-USD,ETH-USD,ETH-USDC"}}`)
 				ex := new(Exchange)
 				ex.SetDefaults()
 				ex.Websocket = sharedtestvalues.NewTestWebsocket()

@@ -1,18 +1,22 @@
 package v24_test
 
 import (
+	"bytes"
 	"context"
+	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/buger/jsonparser"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/config/versions"
-	v24 "github.com/thrasher-corp/gocryptotrader/config/versions/v24"
+	migration "github.com/thrasher-corp/gocryptotrader/config/versions/v24"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
+	"github.com/thrasher-corp/gocryptotrader/internal/testing/configversion"
 )
 
-// The v23 and v24 default subscriptions as the config saves them
+// The previous and current default subscriptions as the config saves them
 const (
 	heartbeatEntry  = `{"enabled":true,"channel":"heartbeat"}`
 	statusEntry     = `{"enabled":true,"channel":"status","asset":"all"}`
@@ -33,7 +37,7 @@ const (
 var (
 	previousDefaults = []string{heartbeatEntry, statusEntry, spotTicker, spotCandles, spotTrades, spotOrderbook, accountEntry, tickerBatch}
 	currentDefaults  = []string{tickerEntry, candlesEntry, tradesEntry, orderbookEntry, statusEntry, accountEntry}
-	// previousExample is the subscription list the v23 config_example.json shipped
+	// previousExample is the subscription list the previous version's config_example.json shipped
 	previousExample = []string{heartbeatEntry, `{"enabled":false,"channel":"status","authenticated":true}`, spotTicker, spotCandles, spotTrades, spotOrderbook, `{"enabled":true,"channel":"account","authenticated":true}`, `{"enabled":false,"channel":"ticker_batch","asset":"spot"}`}
 )
 
@@ -66,7 +70,7 @@ func replaced(entries []string, oldnew ...string) []string {
 
 func TestExchanges(t *testing.T) {
 	t.Parallel()
-	assert.Equal(t, []string{"Coinbase"}, new(v24.Version).Exchanges(), "Exchanges should only list Coinbase")
+	assert.Equal(t, []string{"Coinbase"}, new(migration.Version).Exchanges(), "Exchanges should only list Coinbase")
 }
 
 func TestUpgradeExchange(t *testing.T) {
@@ -95,7 +99,7 @@ func TestUpgradeExchange(t *testing.T) {
 		} {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
-				version := new(v24.Version)
+				version := new(migration.Version)
 				got, err := version.UpgradeExchange(t.Context(), []byte(subscriptions(entries...)))
 				require.NoError(t, err, "UpgradeExchange must not error")
 				assert.JSONEq(t, subscriptions(currentDefaults...), string(got), "UpgradeExchange should replace the previous defaults with the current defaults")
@@ -205,7 +209,7 @@ func TestUpgradeExchange(t *testing.T) {
 		} {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
-				version := new(v24.Version)
+				version := new(migration.Version)
 				got, err := version.UpgradeExchange(t.Context(), []byte(subscriptions(tc.entries...)))
 				require.NoError(t, err, "UpgradeExchange must not error")
 				assert.JSONEq(t, subscriptions(tc.exp...), string(got), "UpgradeExchange should change only the subscriptions the current version cannot generate, before matching the defaults")
@@ -227,7 +231,7 @@ func TestUpgradeExchange(t *testing.T) {
 		exp := append(with(previousDefaults, 3, field(spotCandles, `"interval":"5m"`)), `{"enabled":false,"channel":"ticker"}`,
 			`{"enabled":true,"channel":"orderbook","asset":"spot","levels":50}`, `{"enabled":true,"channel":"orderbook","asset":"futures","levels":50}`,
 			`{"enabled":true,"channel":"candles","asset":"all","interval":"5m"}`)
-		got, err := new(v24.Version).UpgradeExchange(t.Context(), []byte(disabled(entries)))
+		got, err := new(migration.Version).UpgradeExchange(t.Context(), []byte(disabled(entries)))
 		require.NoError(t, err, "UpgradeExchange must not error for a disabled exchange")
 		assert.JSONEq(t, disabled(exp), string(got), "UpgradeExchange should upgrade a disabled exchange's subscriptions as it does an enabled one's")
 	})
@@ -306,7 +310,7 @@ func TestUpgradeExchange(t *testing.T) {
 		} {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
-				version := new(v24.Version)
+				version := new(migration.Version)
 				got, err := version.UpgradeExchange(t.Context(), []byte(withPairs(tc.pairs, tc.entries)))
 				require.NoError(t, err, "UpgradeExchange must not error")
 				assert.JSONEq(t, withPairs(tc.pairs, tc.exp), string(got), "UpgradeExchange should move a product channel without an asset to the assets holding its pairs")
@@ -444,7 +448,7 @@ func TestUpgradeExchange(t *testing.T) {
 		} {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
-				version := new(v24.Version)
+				version := new(migration.Version)
 				got, err := version.UpgradeExchange(t.Context(), []byte(withPairs(tc.entries)))
 				require.NoError(t, err, "UpgradeExchange must not error")
 				assert.JSONEq(t, withPairs(tc.exp), string(got), "UpgradeExchange should move an all-asset entry the gateway refuses to spot and futures")
@@ -458,7 +462,7 @@ func TestUpgradeExchange(t *testing.T) {
 	t.Run("reports pair lists it cannot decode", func(t *testing.T) {
 		t.Parallel()
 		input := []byte(`{"name":"Coinbase","currencyPairs":{"pairs":{"spot":{"available":["BTC-USD"]}}},"features":{"subscriptions":[{"enabled":true,"channel":"ticker","pairs":"BTC-USD"}]}}`)
-		got, err := new(v24.Version).UpgradeExchange(t.Context(), input)
+		got, err := new(migration.Version).UpgradeExchange(t.Context(), input)
 		var typeErr *json.UnmarshalTypeError
 		require.ErrorAs(t, err, &typeErr, "UpgradeExchange must wrap the decoding error")
 		assert.ErrorContains(t, err, "error decoding Coinbase pairs", "UpgradeExchange should report pair lists it cannot decode")
@@ -482,7 +486,7 @@ func TestDowngradeExchange(t *testing.T) {
 		} {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
-				version := new(v24.Version)
+				version := new(migration.Version)
 				got, err := version.DowngradeExchange(t.Context(), []byte(subscriptions(entries...)))
 				require.NoError(t, err, "DowngradeExchange must not error")
 				assert.JSONEq(t, subscriptions(previousDefaults...), string(got), "DowngradeExchange should replace the current defaults with the previous defaults")
@@ -559,7 +563,7 @@ func TestDowngradeExchange(t *testing.T) {
 		} {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
-				got, err := new(v24.Version).DowngradeExchange(t.Context(), []byte(subscriptions(tc.entries...)))
+				got, err := new(migration.Version).DowngradeExchange(t.Context(), []byte(subscriptions(tc.entries...)))
 				require.NoError(t, err, "DowngradeExchange must not error")
 				assert.JSONEq(t, subscriptions(tc.exp...), string(got), "DowngradeExchange should disable the subscriptions the previous version cannot generate")
 			})
@@ -602,7 +606,7 @@ func TestMigrationPreservesCustomSubscriptions(t *testing.T) {
 		t.Run("upgrade/"+name, func(t *testing.T) {
 			t.Parallel()
 			input := subscriptions(entries...)
-			got, err := new(v24.Version).UpgradeExchange(t.Context(), []byte(input))
+			got, err := new(migration.Version).UpgradeExchange(t.Context(), []byte(input))
 			require.NoError(t, err, "UpgradeExchange must accept customised subscriptions")
 			assert.Equal(t, input, string(got), "UpgradeExchange should preserve customised subscriptions byte-for-byte")
 		})
@@ -619,7 +623,7 @@ func TestMigrationPreservesCustomSubscriptions(t *testing.T) {
 		t.Run("downgrade/"+name, func(t *testing.T) {
 			t.Parallel()
 			input := subscriptions(entries...)
-			got, err := new(v24.Version).DowngradeExchange(t.Context(), []byte(input))
+			got, err := new(migration.Version).DowngradeExchange(t.Context(), []byte(input))
 			require.NoError(t, err, "DowngradeExchange must accept customised subscriptions")
 			assert.Equal(t, input, string(got), "DowngradeExchange should preserve customised subscriptions byte-for-byte")
 		})
@@ -632,22 +636,22 @@ func TestMigrationKeepsDisabledEntries(t *testing.T) {
 	omittedLevel2 := `{"channel":"level2","asset":"spot"}`
 	nullBook := `{"enabled":null,"channel":"book","asset":"usdcmarginedfutures"}`
 	for name, tc := range map[string]struct {
-		migrate func(*v24.Version, context.Context, []byte) ([]byte, error)
+		migrate func(*migration.Version, context.Context, []byte) ([]byte, error)
 		entries []string
 		exp     []string
 	}{
-		"upgrade explicitly disabled":   {(*v24.Version).UpgradeExchange, append(append([]string(nil), previousDefaults...), disabledSummary), append(append([]string(nil), currentDefaults...), disabledSummary)},
-		"upgrade enabled omitted":       {(*v24.Version).UpgradeExchange, append([]string{omittedLevel2}, previousDefaults...), append(append([]string(nil), currentDefaults...), omittedLevel2)},
-		"upgrade enabled null":          {(*v24.Version).UpgradeExchange, append(append([]string(nil), previousDefaults...), nullBook), append(append([]string(nil), currentDefaults...), nullBook)},
-		"upgrade with custom field":     {(*v24.Version).UpgradeExchange, append(append([]string(nil), previousDefaults...), field(disabledSummary, `"pairs":"BTC-USD"`)), append(append([]string(nil), currentDefaults...), field(disabledSummary, `"pairs":"BTC-USD"`))},
-		"downgrade explicitly disabled": {(*v24.Version).DowngradeExchange, append(append([]string(nil), currentDefaults...), disabledSummary), append(append([]string(nil), previousDefaults...), disabledSummary)},
+		"upgrade explicitly disabled":   {(*migration.Version).UpgradeExchange, append(append([]string(nil), previousDefaults...), disabledSummary), append(append([]string(nil), currentDefaults...), disabledSummary)},
+		"upgrade enabled omitted":       {(*migration.Version).UpgradeExchange, append([]string{omittedLevel2}, previousDefaults...), append(append([]string(nil), currentDefaults...), omittedLevel2)},
+		"upgrade enabled null":          {(*migration.Version).UpgradeExchange, append(append([]string(nil), previousDefaults...), nullBook), append(append([]string(nil), currentDefaults...), nullBook)},
+		"upgrade with custom field":     {(*migration.Version).UpgradeExchange, append(append([]string(nil), previousDefaults...), field(disabledSummary, `"pairs":"BTC-USD"`)), append(append([]string(nil), currentDefaults...), field(disabledSummary, `"pairs":"BTC-USD"`))},
+		"downgrade explicitly disabled": {(*migration.Version).DowngradeExchange, append(append([]string(nil), currentDefaults...), disabledSummary), append(append([]string(nil), previousDefaults...), disabledSummary)},
 		// A disabled default is the user's choice, which keeps the list
-		"upgrade disabled default": {(*v24.Version).UpgradeExchange, with(previousDefaults, 7, strings.Replace(tickerBatch, `"enabled":true`, `"enabled":false`, 1)), with(previousDefaults, 7, strings.Replace(tickerBatch, `"enabled":true`, `"enabled":false`, 1))},
-		"upgrade enabled extra":    {(*v24.Version).UpgradeExchange, append(append([]string(nil), previousDefaults...), balanceSummary), append(append([]string(nil), previousDefaults...), balanceSummary)},
+		"upgrade disabled default": {(*migration.Version).UpgradeExchange, with(previousDefaults, 7, strings.Replace(tickerBatch, `"enabled":true`, `"enabled":false`, 1)), with(previousDefaults, 7, strings.Replace(tickerBatch, `"enabled":true`, `"enabled":false`, 1))},
+		"upgrade enabled extra":    {(*migration.Version).UpgradeExchange, append(append([]string(nil), previousDefaults...), balanceSummary), append(append([]string(nil), previousDefaults...), balanceSummary)},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			version := new(v24.Version)
+			version := new(migration.Version)
 			got, err := tc.migrate(version, t.Context(), []byte(subscriptions(tc.entries...)))
 			require.NoError(t, err, "migration must not error")
 			assert.JSONEq(t, subscriptions(tc.exp...), string(got), "migration should keep disabled entries the defaults do not name")
@@ -668,8 +672,8 @@ func TestMigrationWithoutSubscriptions(t *testing.T) {
 		t.Run(inputName, func(t *testing.T) {
 			t.Parallel()
 			for name, migrate := range map[string]func(context.Context, []byte) ([]byte, error){
-				"UpgradeExchange":   new(v24.Version).UpgradeExchange,
-				"DowngradeExchange": new(v24.Version).DowngradeExchange,
+				"UpgradeExchange":   new(migration.Version).UpgradeExchange,
+				"DowngradeExchange": new(migration.Version).DowngradeExchange,
 			} {
 				t.Run(name, func(t *testing.T) {
 					t.Parallel()
@@ -693,8 +697,8 @@ func TestMigrationRejectsMalformedConfigs(t *testing.T) {
 		"subscriptions missing": {input: `{"features":{"subscriptions":}}`, errContains: "error getting Coinbase subscriptions"},
 	} {
 		for direction, migrate := range map[string]func(context.Context, []byte) ([]byte, error){
-			"upgrade":   new(v24.Version).UpgradeExchange,
-			"downgrade": new(v24.Version).DowngradeExchange,
+			"upgrade":   new(migration.Version).UpgradeExchange,
+			"downgrade": new(migration.Version).DowngradeExchange,
 		} {
 			t.Run(direction+"/"+name, func(t *testing.T) {
 				t.Parallel()
@@ -715,74 +719,119 @@ func TestRegisteredMigration(t *testing.T) {
 	previous := strings.Join(previousDefaults, ",")
 	current := strings.Join(currentDefaults, ",")
 	// Other exchanges with the same subscriptions are not migrated
-	input := []byte(`{"version":23,"exchanges":[{"name":"Coinbase","features":{"subscriptions":[` + previous + `]}},{"name":"Kraken","features":{"subscriptions":[` + previous + `]}}]}`)
-	unchanged, err := versions.Manager.Deploy(t.Context(), input, 23)
-	require.NoError(t, err, "Deploy must leave an existing v23 configuration valid")
-	assert.Equal(t, input, unchanged, "Deploy should retain v23 Coinbase subscriptions until the v24 upgrade")
-
-	out, err := versions.Manager.Deploy(t.Context(), input, 24)
-	require.NoError(t, err, "Deploy must apply the registered v24 upgrade")
-	expected := `{"version":24,"exchanges":[{"name":"Coinbase","features":{"subscriptions":[` + current + `]}},{"name":"Kraken","features":{"subscriptions":[` + previous + `]}}]}`
-	assert.JSONEq(t, expected, string(out), "Deploy should only migrate Coinbase and advance to v24")
-
-	downgraded, err := versions.Manager.Deploy(t.Context(), out, 23)
-	require.NoError(t, err, "Deploy must downgrade from v24")
-	assert.JSONEq(t, string(input), string(downgraded), "Downgrade should restore the v23 Coinbase subscriptions")
-
-	reupgraded, err := versions.Manager.Deploy(t.Context(), downgraded, 24)
-	require.NoError(t, err, "Deploy must reapply v24")
-	assert.JSONEq(t, expected, string(reupgraded), "Reapplying v24 should reproduce the upgraded configuration")
+	input := `{"exchanges":[{"name":"Coinbase","features":{"subscriptions":[` + previous + `]}},{"name":"Kraken","features":{"subscriptions":[` + previous + `]}}]}`
+	configversion.Migrate(t, new(migration.Version), input, `{"exchanges":[{"name":"Coinbase","features":{"subscriptions":[`+current+`]}},{"name":"Kraken","features":{"subscriptions":[`+previous+`]}}]}`, input)
 
 	t.Run("moved pairs", func(t *testing.T) {
 		t.Parallel()
 		pairs := `"currencyPairs":{"pairs":{"spot":{"enabled":"BTC-USD","available":"BTC-USD,ETH-USD"},"futures":{"enabled":"BIP-20DEC30-CDE","available":"BIP-20DEC30-CDE,BIT-30OCT26-CDE"}}}`
-		input := []byte(`{"version":23,"exchanges":[{"name":"Coinbase",` + pairs + `,"features":{"subscriptions":[` + previous + `,{"enabled":true,"channel":"candles","pairs":"ETH-USD,BIT-30OCT26-CDE,DOGE-EUR"}]}}]}`)
+		input := `{"exchanges":[{"name":"Coinbase",` + pairs + `,"features":{"subscriptions":[` + previous + `,{"enabled":true,"channel":"candles","pairs":"ETH-USD,BIT-30OCT26-CDE,DOGE-EUR"}]}}]}`
 		moved := `{"enabled":true,"channel":"candles","pairs":"ETH-USD","asset":"spot"},{"enabled":true,"channel":"candles","pairs":"BIT-30OCT26-CDE","asset":"futures"},{"enabled":false,"channel":"candles","pairs":"DOGE-EUR"}`
-		upgraded := `{"version":24,"exchanges":[{"name":"Coinbase",` + pairs + `,"features":{"subscriptions":[` + previous + `,` + moved + `]}}]}`
-		out, err := versions.Manager.Deploy(t.Context(), input, 24)
-		require.NoError(t, err, "Deploy must apply the registered v24 upgrade")
-		assert.JSONEq(t, upgraded, string(out), "Deploy should move the candles to the assets holding their pairs")
+		upgraded := `{"exchanges":[{"name":"Coinbase",` + pairs + `,"features":{"subscriptions":[` + previous + `,` + moved + `]}}]}`
 		// The downgrade keeps the moved pairs for the previous version to request on their assets
-		downgraded, err := versions.Manager.Deploy(t.Context(), out, 23)
-		require.NoError(t, err, "Deploy must downgrade from v24")
-		assert.JSONEq(t, `{"version":23,"exchanges":[{"name":"Coinbase",`+pairs+`,"features":{"subscriptions":[`+previous+`,`+moved+`]}}]}`, string(downgraded), "Downgrade should keep the moved candles")
-		reupgraded, err := versions.Manager.Deploy(t.Context(), downgraded, 24)
-		require.NoError(t, err, "Deploy must reapply v24")
-		assert.JSONEq(t, upgraded, string(reupgraded), "Reapplying v24 should reproduce the upgraded configuration")
+		configversion.Migrate(t, new(migration.Version), input, upgraded, upgraded)
 	})
 
 	t.Run("all-asset entries the gateway refuses", func(t *testing.T) {
 		t.Parallel()
-		input := []byte(`{"version":23,"exchanges":[{"name":"Coinbase","features":{"subscriptions":[` + previous +
-			`,{"enabled":true,"channel":"orderbook","asset":"all","levels":50},{"enabled":true,"channel":"candles","asset":"all"}]}}]}`)
+		input := `{"exchanges":[{"name":"Coinbase","features":{"subscriptions":[` + previous +
+			`,{"enabled":true,"channel":"orderbook","asset":"all","levels":50},{"enabled":true,"channel":"candles","asset":"all"}]}}]}`
 		changed := `{"enabled":true,"channel":"orderbook","asset":"spot","levels":50},{"enabled":true,"channel":"orderbook","asset":"futures","levels":50},` +
 			`{"enabled":true,"channel":"candles","asset":"all","interval":"5m"}`
-		upgraded := `{"version":24,"exchanges":[{"name":"Coinbase","features":{"subscriptions":[` + previous + `,` + changed + `]}}]}`
-		out, err := versions.Manager.Deploy(t.Context(), input, 24)
-		require.NoError(t, err, "Deploy must apply the registered v24 upgrade")
-		assert.JSONEq(t, upgraded, string(out), "Deploy should move the order book to spot and futures and give the candles five minutes")
-		downgraded, err := versions.Manager.Deploy(t.Context(), out, 23)
-		require.NoError(t, err, "Deploy must downgrade from v24")
-		assert.JSONEq(t, `{"version":23,"exchanges":[{"name":"Coinbase","features":{"subscriptions":[`+previous+`,`+changed+`]}}]}`, string(downgraded), "Downgrade should keep the changed entries")
-		reupgraded, err := versions.Manager.Deploy(t.Context(), downgraded, 24)
-		require.NoError(t, err, "Deploy must reapply v24")
-		assert.JSONEq(t, upgraded, string(reupgraded), "Reapplying v24 should reproduce the upgraded configuration")
+		upgraded := `{"exchanges":[{"name":"Coinbase","features":{"subscriptions":[` + previous + `,` + changed + `]}}]}`
+		// The previous version subscribes both channels, so the downgrade keeps the changed entries
+		configversion.Migrate(t, new(migration.Version), input, upgraded, upgraded)
 	})
+
+	t.Run("an exchange name in another case", func(t *testing.T) {
+		t.Parallel()
+		// The manager matches exchanges by name whatever its case, as the config loader does
+		input := `{"exchanges":[{"name":"coinbase","features":{"subscriptions":[` + previous + `]}}]}`
+		configversion.Migrate(t, new(migration.Version), input, `{"exchanges":[{"name":"coinbase","features":{"subscriptions":[`+current+`]}}]}`, input)
+	})
+
+	t.Run("downgrading the test config replaces only Coinbase's default subscriptions", func(t *testing.T) {
+		t.Parallel()
+		// SavedConfig builds the previous version's configs through this downgrade, so anything else it changed could
+		// hide an upgrade error from the tests loading them
+		n := configversion.Number(t, new(migration.Version))
+		saved := configversion.SavedConfig(t, n)
+		var coinbase []string
+		var i int
+		_, err := jsonparser.ArrayEach(saved, func(exch []byte, _ jsonparser.ValueType, _ int, _ error) {
+			// The manager migrates every entry it matches this way
+			if name, _ := jsonparser.GetString(exch, "name"); strings.EqualFold(name, "Coinbase") {
+				coinbase = append(coinbase, "["+strconv.Itoa(i)+"]")
+			}
+			i++
+		}, "exchanges")
+		require.NoError(t, err, "ArrayEach must read the saved exchanges")
+		require.NotEmpty(t, coinbase, "the saved config must hold Coinbase")
+		for _, index := range coinbase {
+			saved, err = jsonparser.Set(saved, []byte("["+current+"]"), "exchanges", index, "features", "subscriptions")
+			require.NoError(t, err, "jsonparser.Set must not error for Coinbase's subscriptions")
+		}
+		// Downgrading a copy of the snapshot, rather than reading the test config again, runs later versions' downgrades
+		// once, so this downgrade alone separates the two documents, and keeps the snapshot intact should a downgrade edit
+		// its input in place
+		downgraded, err := versions.Manager.Deploy(t.Context(), bytes.Clone(saved), n-1)
+		require.NoErrorf(t, err, "Deploy must downgrade the test config to version %d", n-1)
+		for _, index := range coinbase {
+			var got []byte
+			got, _, _, err = jsonparser.Get(downgraded, "exchanges", index, "features", "subscriptions")
+			require.NoError(t, err, "Get must find Coinbase's downgraded subscriptions")
+			assert.JSONEq(t, "["+previous+"]", string(got), "the downgrade should restore the previous defaults")
+			saved = jsonparser.Delete(saved, "exchanges", index, "features", "subscriptions")
+			downgraded = jsonparser.Delete(downgraded, "exchanges", index, "features", "subscriptions")
+		}
+		assert.Equal(t, jsonValue(t, jsonparser.Delete(saved, "version"), jsonparser.Object),
+			jsonValue(t, jsonparser.Delete(downgraded, "version"), jsonparser.Object),
+			"the downgrade should change nothing but the version and Coinbase's subscriptions")
+	})
+}
+
+// jsonValue returns a JSON value with each object's members by name and each scalar by its type and text, so that
+// documents compare by value whatever their layout, and numbers by every digit, which decoding to a float64 would round
+func jsonValue(t *testing.T, value []byte, valueType jsonparser.ValueType) any {
+	t.Helper()
+	switch valueType {
+	case jsonparser.Object:
+		members := make(map[string]any)
+		err := jsonparser.ObjectEach(value, func(name, member []byte, memberType jsonparser.ValueType, _ int) error {
+			members[string(name)] = jsonValue(t, member, memberType)
+			return nil
+		})
+		require.NoError(t, err, "ObjectEach must read the object")
+		return members
+	case jsonparser.Array:
+		elements := []any{}
+		_, err := jsonparser.ArrayEach(value, func(element []byte, elementType jsonparser.ValueType, _ int, _ error) {
+			elements = append(elements, jsonValue(t, element, elementType))
+		})
+		require.NoError(t, err, "ArrayEach must read the array")
+		return elements
+	case jsonparser.String:
+		s, err := jsonparser.ParseString(value)
+		require.NoError(t, err, "ParseString must read the string")
+		return valueType.String() + " " + s
+	default:
+		return valueType.String() + " " + string(value)
+	}
 }
 
 func TestMigrationRoundTripsDisabledEntries(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
 		from        []string
-		there, back func(*v24.Version, context.Context, []byte) ([]byte, error)
+		there, back func(*migration.Version, context.Context, []byte) ([]byte, error)
 	}{
 		// A disabled entry naming a channel the other version's defaults stream is set aside on the way back too
-		"upgrade then downgrade": {append(append([]string(nil), previousDefaults...), `{"enabled":false,"channel":"ticker","asset":"all"}`), (*v24.Version).UpgradeExchange, (*v24.Version).DowngradeExchange},
-		"downgrade then upgrade": {append(append([]string(nil), currentDefaults...), `{"enabled":false,"channel":"ticker","asset":"spot"}`), (*v24.Version).DowngradeExchange, (*v24.Version).UpgradeExchange},
+		"upgrade then downgrade": {append(append([]string(nil), previousDefaults...), `{"enabled":false,"channel":"ticker","asset":"all"}`), (*migration.Version).UpgradeExchange, (*migration.Version).DowngradeExchange},
+		"downgrade then upgrade": {append(append([]string(nil), currentDefaults...), `{"enabled":false,"channel":"ticker","asset":"spot"}`), (*migration.Version).DowngradeExchange, (*migration.Version).UpgradeExchange},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			version := new(v24.Version)
+			version := new(migration.Version)
 			there, err := tc.there(version, t.Context(), []byte(subscriptions(tc.from...)))
 			require.NoError(t, err, "migration must not error")
 			back, err := tc.back(version, t.Context(), there)
