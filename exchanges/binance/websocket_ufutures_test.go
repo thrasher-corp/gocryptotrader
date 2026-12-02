@@ -5185,7 +5185,7 @@ func TestWebsocketHandleUSDTMarginedFuturesUserData(t *testing.T) {
 		},
 		&order.Detail{
 			TimeInForce: order.GoodTillCancel, ReduceOnly: true, Price: 86750, Amount: 0.01, TriggerPrice: 86750, AverageExecutedPrice: 86750,
-			ExecutedAmount: 0.01, Exchange: ex.Name, OrderID: "algo-2148719", ClientOrderID: "Q5xaq5EGKgXXa0fD7fs0Ip", Type: order.TakeProfitLimit,
+			ExecutedAmount: 0.01, Exchange: ex.Name, OrderID: "algo-2148719", ClientOrderID: "Q5xaq5EGKgXXa0fD7fs0Ip", TriggeredOrderID: "8886776", Type: order.TakeProfitLimit,
 			Side: order.Sell, Status: order.Active, AssetType: asset.USDTMarginedFutures, Date: time.UnixMilli(1750515742297),
 			LastUpdated: time.UnixMilli(1750515742297), Pair: testUSDTMarginedFuturesPair,
 		},
@@ -6376,11 +6376,11 @@ func TestFuturesOrderTradeUpdateTrailingStop(t *testing.T) { //nolint:tparallel 
 func TestProcessFuturesAlgoUpdate(t *testing.T) { //nolint:tparallel // the cases share ex, so they run in order while the test runs in parallel
 	t.Parallel()
 	ex := newDerivativesTestExchange(t)
-	algoUpdate := func(symbol, side, orderType, timeInForce, status string) []byte {
-		return fmt.Appendf(nil, `{"e":"ALGO_UPDATE","T":1791300000000,"E":1791300000006,"o":{"caid":"stop-loss","aid":2148720,"at":"CONDITIONAL","o":%q,"s":%q,"S":%q,"ps":"BOTH","f":%q,"q":"0.01","X":%q,"ai":"","tp":"85000","p":"0","V":"EXPIRE_MAKER","wt":"MARK_PRICE","pm":"NONE","cp":false,"pP":true,"R":true,"tt":0,"gtd":0,"rm":"","ia":false}}`,
-			orderType, symbol, side, timeInForce, status)
+	algoUpdate := func(symbol, side, orderType, timeInForce, status, placedOrderID string) []byte {
+		return fmt.Appendf(nil, `{"e":"ALGO_UPDATE","T":1791300000000,"E":1791300000006,"o":{"caid":"stop-loss","aid":2148720,"at":"CONDITIONAL","o":%q,"s":%q,"S":%q,"ps":"BOTH","f":%q,"q":"0.01","X":%q,"ai":%q,"tp":"85000","p":"0","V":"EXPIRE_MAKER","wt":"MARK_PRICE","pm":"NONE","cp":false,"pP":true,"R":true,"tt":0,"gtd":0,"rm":"","ia":false}}`,
+			orderType, symbol, side, timeInForce, status, placedOrderID)
 	}
-	require.NoError(t, ex.processFuturesAlgoUpdate(t.Context(), algoUpdate("BTCUSDT", "SELL", "STOP_MARKET", "GTE_GTC", "CANCELED"), asset.USDTMarginedFutures), "processFuturesAlgoUpdate must not error")
+	require.NoError(t, ex.processFuturesAlgoUpdate(t.Context(), algoUpdate("BTCUSDT", "SELL", "STOP_MARKET", "GTE_GTC", "CANCELED", ""), asset.USDTMarginedFutures), "processFuturesAlgoUpdate must not error")
 	payloads := relayedPayloads(ex)
 	require.Len(t, payloads, 2, "processFuturesAlgoUpdate must relay the event and its algo order")
 	assert.IsType(t, &FuturesAlgoUpdate{}, payloads[0], "processFuturesAlgoUpdate should relay the event first")
@@ -6391,21 +6391,31 @@ func TestProcessFuturesAlgoUpdate(t *testing.T) { //nolint:tparallel // the case
 		CloseTime: time.UnixMilli(1791300000000), Pair: testUSDTMarginedFuturesPair,
 	}
 	assert.Equal(t, exp, payloads[1], "processFuturesAlgoUpdate should relay the algo order identified by its algo order ID")
-	rest, err := ex.algoOrderDetail(asset.USDTMarginedFutures, &USDTMarginedFuturesAlgoOrderBase{
+	rest, err := ex.algoOrderDetail(asset.USDTMarginedFutures, &USDTMarginedFuturesAlgoOrderResponse{
 		AlgoID: 2148720, ClientAlgoID: "stop-loss", AlgoType: "CONDITIONAL", OrderType: "STOP_MARKET", Symbol: "BTCUSDT", Side: "SELL",
 		PositionSide: "BOTH", TimeInForce: "GTE_GTC", Quantity: 0.01, AlgoStatus: "CANCELED", TriggerPrice: 85000, ReduceOnly: true,
 		CreateTime: types.Time(time.UnixMilli(1791300000000)), UpdateTime: types.Time(time.UnixMilli(1791300000000)),
-	}, 0, testUSDTMarginedFuturesPair)
+	}, testUSDTMarginedFuturesPair)
 	require.NoError(t, err, "algoOrderDetail must not error")
 	assert.Equal(t, &rest, payloads[1], "processFuturesAlgoUpdate should convert the algo order as the REST algo order queries do")
 
 	t.Run("open order", func(t *testing.T) {
-		require.NoError(t, ex.processFuturesAlgoUpdate(t.Context(), algoUpdate("BTCUSDT", "SELL", "STOP_MARKET", "GTC", "NEW"), asset.USDTMarginedFutures), "processFuturesAlgoUpdate must not error for a new algo order")
+		require.NoError(t, ex.processFuturesAlgoUpdate(t.Context(), algoUpdate("BTCUSDT", "SELL", "STOP_MARKET", "GTC", "NEW", ""), asset.USDTMarginedFutures), "processFuturesAlgoUpdate must not error for a new algo order")
 		openPayloads := relayedPayloads(ex)
 		require.Len(t, openPayloads, 2, "processFuturesAlgoUpdate must relay the event and its algo order")
 		d, ok := openPayloads[1].(*order.Detail)
 		require.True(t, ok, "the second payload must be an order detail")
 		assert.Zero(t, d.CloseTime, "an open algo order should carry no close time")
+		assert.Empty(t, d.TriggeredOrderID, "an algo order yet to trigger should carry no placed order ID")
+	})
+
+	t.Run("triggered order", func(t *testing.T) {
+		require.NoError(t, ex.processFuturesAlgoUpdate(t.Context(), algoUpdate("BTCUSDT", "SELL", "STOP_MARKET", "GTE_GTC", "TRIGGERED", "8886776"), asset.USDTMarginedFutures), "processFuturesAlgoUpdate must not error for a triggered algo order")
+		triggeredPayloads := relayedPayloads(ex)
+		require.Len(t, triggeredPayloads, 2, "processFuturesAlgoUpdate must relay the event and its algo order")
+		d, ok := triggeredPayloads[1].(*order.Detail)
+		require.True(t, ok, "the second payload must be an order detail")
+		assert.Equal(t, "8886776", d.TriggeredOrderID, "processFuturesAlgoUpdate should relay the order the triggered algo order placed")
 	})
 
 	// The order manager holds a conditional order SubmitOrder placed under its algo order ID, so the update reaches it
@@ -6440,6 +6450,7 @@ func TestProcessFuturesAlgoUpdate(t *testing.T) { //nolint:tparallel // the case
 			require.Truef(t, ok, "the second payload must be an order detail for %s of %s executed", tc.executed, tc.quantity)
 			assert.Equalf(t, tc.executed, strconv.FormatFloat(d.ExecutedAmount, 'f', -1, 64), "processFuturesAlgoUpdate should relay the executed amount %s", tc.executed)
 			assert.Equalf(t, tc.exp, d.RemainingAmount, "processFuturesAlgoUpdate should relay what remains of %s after %s executed", tc.quantity, tc.executed)
+			assert.Equal(t, "7", d.TriggeredOrderID, "processFuturesAlgoUpdate should relay the order the finished algo order placed")
 		})
 	}
 
@@ -6449,10 +6460,10 @@ func TestProcessFuturesAlgoUpdate(t *testing.T) { //nolint:tparallel // the case
 		data    []byte
 		wantErr error
 	}{
-		{"invalid side", algoUpdate("BTCUSDT", "UP", "STOP_MARKET", "GTC", "NEW"), order.ErrSideIsInvalid},
-		{"unknown order type", algoUpdate("BTCUSDT", "SELL", "ICEBERG", "GTC", "NEW"), order.ErrUnrecognisedOrderType},
-		{"unknown time in force", algoUpdate("BTCUSDT", "SELL", "STOP_MARKET", "DAY", "NEW"), order.ErrInvalidTimeInForce},
-		{"unknown status", algoUpdate("BTCUSDT", "SELL", "STOP_MARKET", "GTC", "SUSPENDED"), errUnknownOrderStatus},
+		{"invalid side", algoUpdate("BTCUSDT", "UP", "STOP_MARKET", "GTC", "NEW", ""), order.ErrSideIsInvalid},
+		{"unknown order type", algoUpdate("BTCUSDT", "SELL", "ICEBERG", "GTC", "NEW", ""), order.ErrUnrecognisedOrderType},
+		{"unknown time in force", algoUpdate("BTCUSDT", "SELL", "STOP_MARKET", "DAY", "NEW", ""), order.ErrInvalidTimeInForce},
+		{"unknown status", algoUpdate("BTCUSDT", "SELL", "STOP_MARKET", "GTC", "SUSPENDED", ""), errUnknownOrderStatus},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert.ErrorIsf(t, ex.processFuturesAlgoUpdate(t.Context(), tc.data, asset.USDTMarginedFutures), tc.wantErr, "processFuturesAlgoUpdate should reject %s", tc.data)
@@ -6462,7 +6473,7 @@ func TestProcessFuturesAlgoUpdate(t *testing.T) { //nolint:tparallel // the case
 		})
 	}
 
-	require.NoError(t, ex.processFuturesAlgoUpdate(t.Context(), algoUpdate("NEWCOINUSDT", "SELL", "STOP_MARKET", "GTC", "NEW"), asset.USDTMarginedFutures), "processFuturesAlgoUpdate must not error for a symbol without a pair")
+	require.NoError(t, ex.processFuturesAlgoUpdate(t.Context(), algoUpdate("NEWCOINUSDT", "SELL", "STOP_MARKET", "GTC", "NEW", ""), asset.USDTMarginedFutures), "processFuturesAlgoUpdate must not error for a symbol without a pair")
 	payloads = relayedPayloads(ex)
 	require.Len(t, payloads, 1, "processFuturesAlgoUpdate must relay only the event of a symbol without a pair")
 	assert.IsType(t, &FuturesAlgoUpdate{}, payloads[0], "processFuturesAlgoUpdate should relay the event of a symbol without a pair")
@@ -6473,7 +6484,7 @@ func TestProcessFuturesAlgoUpdate(t *testing.T) { //nolint:tparallel // the case
 	for len(ex.Websocket.DataHandler.C) < cap(ex.Websocket.DataHandler.C) {
 		require.NoError(t, ex.Websocket.DataHandler.Send(t.Context(), "backlog"), "DataHandler must accept the backlog")
 	}
-	assert.Error(t, ex.processFuturesAlgoUpdate(t.Context(), algoUpdate("BTCUSDT", "SELL", "STOP_MARKET", "GTC", "NEW"), asset.USDTMarginedFutures), "processFuturesAlgoUpdate should return the error of an event it cannot relay")
+	assert.Error(t, ex.processFuturesAlgoUpdate(t.Context(), algoUpdate("BTCUSDT", "SELL", "STOP_MARKET", "GTC", "NEW", ""), asset.USDTMarginedFutures), "processFuturesAlgoUpdate should return the error of an event it cannot relay")
 }
 
 func TestFuturesPayloadDecoding(t *testing.T) {

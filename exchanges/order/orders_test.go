@@ -987,31 +987,32 @@ func TestUpdateOrderFromDetail(t *testing.T) {
 	updated := time.Now()
 
 	om := &Detail{
-		TimeInForce:     GoodTillCancel | PostOnly,
-		HiddenOrder:     true,
-		Leverage:        1,
-		Price:           1,
-		Amount:          1,
-		LimitPriceUpper: 1,
-		LimitPriceLower: 1,
-		TriggerPrice:    1,
-		QuoteAmount:     1,
-		ExecutedAmount:  1,
-		RemainingAmount: 1,
-		Fee:             1,
-		Exchange:        "1",
-		InternalOrderID: id,
-		OrderID:         "1",
-		AccountID:       "1",
-		ClientID:        "1",
-		ClientOrderID:   "DukeOfWombleton",
-		Type:            1,
-		Side:            1,
-		Status:          1,
-		AssetType:       1,
-		LastUpdated:     updated,
-		Pair:            currency.NewBTCUSD(),
-		Trades:          []TradeHistory{},
+		TimeInForce:      GoodTillCancel | PostOnly,
+		HiddenOrder:      true,
+		Leverage:         1,
+		Price:            1,
+		Amount:           1,
+		LimitPriceUpper:  1,
+		LimitPriceLower:  1,
+		TriggerPrice:     1,
+		QuoteAmount:      1,
+		ExecutedAmount:   1,
+		RemainingAmount:  1,
+		Fee:              1,
+		Exchange:         "1",
+		InternalOrderID:  id,
+		OrderID:          "1",
+		AccountID:        "1",
+		ClientID:         "1",
+		ClientOrderID:    "DukeOfWombleton",
+		TriggeredOrderID: "8886776",
+		Type:             1,
+		Side:             1,
+		Status:           1,
+		AssetType:        1,
+		LastUpdated:      updated,
+		Pair:             currency.NewBTCUSD(),
+		Trades:           []TradeHistory{},
 	}
 
 	od = &Detail{Exchange: "test"}
@@ -1040,6 +1041,7 @@ func TestUpdateOrderFromDetail(t *testing.T) {
 	assert.Equal(t, "1", od.OrderID)
 	assert.Equal(t, "1", od.ClientID)
 	assert.Equal(t, "DukeOfWombleton", od.ClientOrderID)
+	assert.Equal(t, "8886776", od.TriggeredOrderID)
 	assert.Equal(t, Type(1), od.Type)
 	assert.Equal(t, Side(1), od.Side)
 	assert.Equal(t, Status(1), od.Status)
@@ -1110,6 +1112,11 @@ func TestUpdateOrderFromDetail(t *testing.T) {
 	assert.Equal(t, 12.0, od.Cost)
 	assert.Equal(t, nextCloseTime, od.CloseTime)
 	assert.Equal(t, lastUpdatedWithoutIncoming, od.LastUpdated)
+	assert.Equal(t, "8886776", od.TriggeredOrderID)
+
+	err = od.UpdateOrderFromDetail(&Detail{TriggeredOrderID: "22542187"})
+	require.NoError(t, err)
+	assert.Equal(t, "22542187", od.TriggeredOrderID)
 
 	id = uuid.NewV4()
 

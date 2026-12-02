@@ -1935,6 +1935,7 @@ func (e *Exchange) processFuturesAlgoUpdate(ctx context.Context, data []byte, a 
 		Exchange:             e.Name,
 		OrderID:              formatAlgoOrderID(o.AlgoID),
 		ClientOrderID:        o.ClientAlgoID,
+		TriggeredOrderID:     o.OrderID,
 		Type:                 vars.OrderType,
 		Side:                 vars.Side,
 		Status:               status,

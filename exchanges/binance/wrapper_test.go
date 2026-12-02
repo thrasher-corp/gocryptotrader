@@ -43,6 +43,7 @@ import (
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
 	gctlog "github.com/thrasher-corp/gocryptotrader/log"
 	"github.com/thrasher-corp/gocryptotrader/portfolio/withdraw"
+	"github.com/thrasher-corp/gocryptotrader/types"
 	"github.com/thrasher-corp/gocryptotrader/types/decimal"
 	"golang.org/x/time/rate"
 )
@@ -925,21 +926,22 @@ func TestGetActiveOrders(t *testing.T) {
 					Pair:                 currency.NewBTCUSDT(),
 				},
 				{
-					TimeInForce:   order.GoodTillCancel,
-					ReduceOnly:    true,
-					Price:         95000,
-					Amount:        0.002,
-					TriggerPrice:  94000,
-					Exchange:      "Binance",
-					OrderID:       "algo-2146764",
-					ClientOrderID: "gct-um-take-profit",
-					Type:          order.TakeProfitLimit,
-					Side:          order.Sell,
-					Status:        order.Active,
-					AssetType:     asset.USDTMarginedFutures,
-					Date:          time.Unix(1750485496, 0),
-					LastUpdated:   time.Unix(1750485497, 0),
-					Pair:          currency.NewBTCUSDT(),
+					TimeInForce:      order.GoodTillCancel,
+					ReduceOnly:       true,
+					Price:            95000,
+					Amount:           0.002,
+					TriggerPrice:     94000,
+					Exchange:         "Binance",
+					OrderID:          "algo-2146764",
+					ClientOrderID:    "gct-um-take-profit",
+					TriggeredOrderID: "20072994038",
+					Type:             order.TakeProfitLimit,
+					Side:             order.Sell,
+					Status:           order.Active,
+					AssetType:        asset.USDTMarginedFutures,
+					Date:             time.Unix(1750485496, 0),
+					LastUpdated:      time.Unix(1750485497, 0),
+					Pair:             currency.NewBTCUSDT(),
 				},
 			},
 		},
@@ -980,6 +982,7 @@ func TestGetActiveOrders(t *testing.T) {
 					Exchange:             "Binance",
 					OrderID:              "algo-2146760",
 					ClientOrderID:        "6B2I9XVcJpCjqPAJ4YoFX7",
+					TriggeredOrderID:     "20072994037",
 					Type:                 order.TakeProfitLimit,
 					Side:                 order.Sell,
 					Status:               order.New,
@@ -1022,21 +1025,22 @@ func TestGetActiveOrders(t *testing.T) {
 			req:  &order.MultiOrderRequest{AssetType: asset.USDTMarginedFutures, Type: order.TakeProfitLimit},
 			exp: []order.Detail{
 				{
-					TimeInForce:   order.GoodTillCancel,
-					ReduceOnly:    true,
-					Price:         95000,
-					Amount:        0.002,
-					TriggerPrice:  94000,
-					Exchange:      "Binance",
-					OrderID:       "algo-2146764",
-					ClientOrderID: "gct-um-take-profit",
-					Type:          order.TakeProfitLimit,
-					Side:          order.Sell,
-					Status:        order.Active,
-					AssetType:     asset.USDTMarginedFutures,
-					Date:          time.Unix(1750485496, 0),
-					LastUpdated:   time.Unix(1750485497, 0),
-					Pair:          currency.NewBTCUSDT(),
+					TimeInForce:      order.GoodTillCancel,
+					ReduceOnly:       true,
+					Price:            95000,
+					Amount:           0.002,
+					TriggerPrice:     94000,
+					Exchange:         "Binance",
+					OrderID:          "algo-2146764",
+					ClientOrderID:    "gct-um-take-profit",
+					TriggeredOrderID: "20072994038",
+					Type:             order.TakeProfitLimit,
+					Side:             order.Sell,
+					Status:           order.Active,
+					AssetType:        asset.USDTMarginedFutures,
+					Date:             time.Unix(1750485496, 0),
+					LastUpdated:      time.Unix(1750485497, 0),
+					Pair:             currency.NewBTCUSDT(),
 				},
 			},
 		},
@@ -1532,6 +1536,7 @@ func TestGetOrderHistory(t *testing.T) {
 						Exchange:             "Binance",
 						OrderID:              "algo-2146765",
 						ClientOrderID:        "gct-um-finished",
+						TriggeredOrderID:     "22542187",
 						Type:                 order.StopMarket,
 						Side:                 order.Sell,
 						Status:               order.Closed,
@@ -1592,6 +1597,7 @@ func TestGetOrderHistory(t *testing.T) {
 						Exchange:             "Binance",
 						OrderID:              "algo-3100002",
 						ClientOrderID:        "gct-cm-take-profit",
+						TriggeredOrderID:     "1573346964",
 						Type:                 order.TakeProfitMarket,
 						Side:                 order.Sell,
 						Status:               order.Closed,
@@ -5903,7 +5909,7 @@ func TestCoinMarginedAlgoOrders(t *testing.T) {
 		require.NoError(t, err, "GetOrderInfo must look an ID no order has up as an algo ID")
 		exp := &order.Detail{
 			TimeInForce: order.GoodTillCancel, ReduceOnly: true, Amount: 1, TriggerPrice: 70000, AverageExecutedPrice: 69990, ExecutedAmount: 1,
-			Exchange: ex.Name, OrderID: "algo-3100001", ClientOrderID: "gct-cm-stop", Type: order.StopMarket, Side: order.Sell, Status: order.Closed,
+			Exchange: ex.Name, OrderID: "algo-3100001", ClientOrderID: "gct-cm-stop", TriggeredOrderID: "1573346965", Type: order.StopMarket, Side: order.Sell, Status: order.Closed,
 			AssetType: asset.CoinMarginedFutures, Date: time.UnixMilli(1744120800000), LastUpdated: time.UnixMilli(1744120900000),
 			CloseTime: time.UnixMilli(1744120900000), Pair: pair,
 		}
@@ -6339,6 +6345,7 @@ func TestGetOrderInfo(t *testing.T) {
 				Exchange:             "Binance",
 				OrderID:              "algo-2146760",
 				ClientOrderID:        "6B2I9XVcJpCjqPAJ4YoFX7",
+				TriggeredOrderID:     "20072994037",
 				Type:                 order.TakeProfitLimit,
 				Side:                 order.Sell,
 				Status:               order.Closed,
@@ -6364,6 +6371,7 @@ func TestGetOrderInfo(t *testing.T) {
 				Exchange:             "Binance",
 				OrderID:              "algo-2146760",
 				ClientOrderID:        "6B2I9XVcJpCjqPAJ4YoFX7",
+				TriggeredOrderID:     "20072994037",
 				Type:                 order.TakeProfitLimit,
 				Side:                 order.Sell,
 				Status:               order.Closed,
@@ -6688,7 +6696,7 @@ func TestGetOrderInfo(t *testing.T) {
 			a:       asset.USDTMarginedFutures,
 			replies: map[string]string{"/fapi/v1/order": notFound, "/fapi/v1/algoOrder": `{"algoId":1930,"clientAlgoId":"gct-algo","algoType":"CONDITIONAL","orderType":"STOP_MARKET","symbol":"BTCUSDT","side":"SELL","positionSide":"BOTH","timeInForce":"GTC","quantity":"1","algoStatus":"FINISHED","actualOrderId":"7","actualPrice":"2990","actualType":"MARKET","actualQty":"0.4","triggerPrice":"3000","icebergQuantity":"null","createTime":1791284812300,"updateTime":1791284812400}`},
 			exp: &order.Detail{
-				TimeInForce: order.GoodTillCancel, Amount: 1, TriggerPrice: 3000, AverageExecutedPrice: 2990, ExecutedAmount: 0.4, RemainingAmount: 0.6, Exchange: "TestGetOrderInfo/USDⓈ-M_algo_order_part_filled", OrderID: "algo-1930", ClientOrderID: "gct-algo", Type: order.StopMarket, Side: order.Sell, Status: order.Closed, AssetType: asset.USDTMarginedFutures, Date: time.UnixMilli(1791284812300), LastUpdated: time.UnixMilli(1791284812400),
+				TimeInForce: order.GoodTillCancel, Amount: 1, TriggerPrice: 3000, AverageExecutedPrice: 2990, ExecutedAmount: 0.4, RemainingAmount: 0.6, Exchange: "TestGetOrderInfo/USDⓈ-M_algo_order_part_filled", OrderID: "algo-1930", ClientOrderID: "gct-algo", TriggeredOrderID: "7", Type: order.StopMarket, Side: order.Sell, Status: order.Closed, AssetType: asset.USDTMarginedFutures, Date: time.UnixMilli(1791284812300), LastUpdated: time.UnixMilli(1791284812400),
 				CloseTime: time.UnixMilli(1791284812400), Pair: currency.NewBTCUSDT(),
 			},
 		},
@@ -6697,7 +6705,7 @@ func TestGetOrderInfo(t *testing.T) {
 			a:       asset.USDTMarginedFutures,
 			replies: map[string]string{"/fapi/v1/order": notFound, "/fapi/v1/algoOrder": `{"algoId":1930,"clientAlgoId":"gct-algo","algoType":"CONDITIONAL","orderType":"STOP_MARKET","symbol":"BTCUSDT","side":"SELL","positionSide":"BOTH","timeInForce":"GTC","quantity":"0","algoStatus":"FINISHED","actualOrderId":"8","actualPrice":"2990","actualType":"MARKET","actualQty":"0.5","triggerPrice":"3000","icebergQuantity":"null","closePosition":true,"createTime":1791284812300,"updateTime":1791284812400}`},
 			exp: &order.Detail{
-				TimeInForce: order.GoodTillCancel, TriggerPrice: 3000, AverageExecutedPrice: 2990, ExecutedAmount: 0.5, Exchange: "TestGetOrderInfo/USDⓈ-M_close_position_algo_order_filled", OrderID: "algo-1930", ClientOrderID: "gct-algo", Type: order.StopMarket, Side: order.Sell, Status: order.Closed, AssetType: asset.USDTMarginedFutures, Date: time.UnixMilli(1791284812300), LastUpdated: time.UnixMilli(1791284812400),
+				TimeInForce: order.GoodTillCancel, TriggerPrice: 3000, AverageExecutedPrice: 2990, ExecutedAmount: 0.5, Exchange: "TestGetOrderInfo/USDⓈ-M_close_position_algo_order_filled", OrderID: "algo-1930", ClientOrderID: "gct-algo", TriggeredOrderID: "8", Type: order.StopMarket, Side: order.Sell, Status: order.Closed, AssetType: asset.USDTMarginedFutures, Date: time.UnixMilli(1791284812300), LastUpdated: time.UnixMilli(1791284812400),
 				CloseTime: time.UnixMilli(1791284812400), Pair: currency.NewBTCUSDT(),
 			},
 		},
@@ -11232,9 +11240,9 @@ func TestAlgoOrderDetail(t *testing.T) {
 					"NEW": 1, "CANCELED": 1, "REJECTED": 1, "EXPIRED": 1, "TRIGGERING": 0, "TRIGGERED": 0, "FINISHED": 0, "PAUSED": 0,
 				} {
 					t.Run(subtestName(status), func(t *testing.T) {
-						d, err := ex.algoOrderDetail(a, &USDTMarginedFuturesAlgoOrderBase{
+						d, err := ex.algoOrderDetail(a, &USDTMarginedFuturesAlgoOrderResponse{
 							AlgoID: 77, OrderType: OrderTypeStopMarket, Side: SideSell, TimeInForce: TimeInForceGoodTillCancel, Quantity: 1, AlgoStatus: status,
-						}, 0, currency.NewBTCUSDT())
+						}, currency.NewBTCUSDT())
 						if status == "PAUSED" {
 							assert.ErrorIsf(t, err, errUnknownOrderStatus, "algoOrderDetail should report the unknown %s status", a)
 						} else {
@@ -11244,6 +11252,30 @@ func TestAlgoOrderDetail(t *testing.T) {
 						assert.Equalf(t, exp, d.RemainingAmount, "algoOrderDetail should report the remaining amount of a %s %s order", a, status)
 					})
 				}
+			})
+		}
+	})
+	t.Run("placed order", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name, status, actualOrderID string
+			actualPrice                 float64
+		}{
+			{"triggered", "TRIGGERED", "8886776", 86750},
+			{"yet to trigger", "NEW", "", 0},
+		} {
+			t.Run(subtestName(tc.name), func(t *testing.T) {
+				t.Parallel()
+				ex := new(Exchange)
+				ex.Name = "Binance"
+				d, err := ex.algoOrderDetail(asset.USDTMarginedFutures, &USDTMarginedFuturesAlgoOrderResponse{
+					AlgoID: 2148719, OrderType: OrderTypeTakeProfit, Side: SideSell, TimeInForce: TimeInForceGoodTillCancel, Quantity: 0.01, AlgoStatus: tc.status,
+					ActualOrderID: tc.actualOrderID,
+					ActualPrice:   types.Number(tc.actualPrice),
+				}, currency.NewBTCUSDT())
+				require.NoErrorf(t, err, "algoOrderDetail must not error for an algo order that is %s", tc.name)
+				assert.Equalf(t, tc.actualOrderID, d.TriggeredOrderID, "algoOrderDetail should report the order placed by an algo order that is %s", tc.name)
+				assert.Equalf(t, tc.actualPrice, d.AverageExecutedPrice, "algoOrderDetail should report the average executed price of an algo order that is %s", tc.name)
 			})
 		}
 	})
