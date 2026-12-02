@@ -1590,13 +1590,7 @@ func TestGenerateSubscriptionsFromMigratedConfig(t *testing.T) {
 	latest, err := versions.Manager.Latest()
 	require.NoError(t, err, "Latest must not error")
 	withPerpetualPairs := configversion.SavedConfig(t, configversion.Number(t, new(migration.Version))-1)
-	var names []string
-	_, err = jsonparser.ArrayEach(withPerpetualPairs, func(exch []byte, _ jsonparser.ValueType, _ int, _ error) {
-		name, _ := jsonparser.GetString(exch, "name")
-		names = append(names, name)
-	}, "exchanges")
-	require.NoError(t, err, "ArrayEach must read the saved exchanges")
-	i := slices.IndexFunc(names, func(name string) bool { return strings.EqualFold(name, "Bitfinex") })
+	i := slices.IndexFunc(configversion.SavedExchangeNames(t, withPerpetualPairs), func(name string) bool { return strings.EqualFold(name, "Bitfinex") })
 	require.NotEqual(t, -1, i, "the saved configuration must hold Bitfinex")
 	bitfinex := []string{"exchanges", "[" + strconv.Itoa(i) + "]"}
 	rawSubscriptions, _, _, err := jsonparser.Get(withPerpetualPairs, slices.Concat(bitfinex, []string{"features", "subscriptions"})...)
@@ -1683,7 +1677,7 @@ func TestGenerateSubscriptionsFromMigratedConfig(t *testing.T) {
 					t.Run(a.String(), func(t *testing.T) {
 						enabled, err := ex.GetEnabledPairs(a)
 						require.NoErrorf(t, err, "GetEnabledPairs must not error for %s", a)
-						require.NotEmptyf(t, enabled, "the downgraded configuration must keep %s's enabled pairs", a)
+						require.NotEmptyf(t, enabled, "the upgraded configuration must enable %s pairs", a)
 						// The cases share subs, which later cases search again
 						for _, channel := range []string{subscription.TickerChannel, subscription.AllTradesChannel, subscription.CandlesChannel, subscription.OrderbookChannel, wsStatusChannel} {
 							t.Run(channel, func(t *testing.T) {

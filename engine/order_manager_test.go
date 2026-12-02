@@ -740,8 +740,7 @@ func TestSubmitOrderAlreadyInStore(t *testing.T) {
 
 func TestOrderManager_Modify(t *testing.T) {
 	// Parallel, so the scenarios run with the package's parallel tests once this test turns parallel below, as they did
-	// when they were tests of their own, and registered first, so they still run when this test's own cases cannot fetch
-	// Bitstamp's pairs. The failure cases run before the others, so no other modification falls between two of theirs
+	// when they were tests of their own, and registered first, so they still run when this test's own cases stop it early
 	t.Run("scenarios", func(t *testing.T) {
 		t.Parallel()
 

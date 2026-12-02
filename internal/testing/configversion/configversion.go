@@ -81,6 +81,18 @@ func SavedConfig(tb testing.TB, version uint16) []byte {
 	return saved
 }
 
+// SavedExchangeNames returns the names of a saved config's exchanges in the order it saves them
+func SavedExchangeNames(tb testing.TB, data []byte) []string {
+	tb.Helper()
+	var names []string
+	_, err := jsonparser.ArrayEach(data, func(exch []byte, _ jsonparser.ValueType, _ int, _ error) {
+		name, _ := jsonparser.GetString(exch, "name")
+		names = append(names, name)
+	}, "exchanges")
+	require.NoError(tb, err, "ArrayEach must read the saved exchanges")
+	return names
+}
+
 func withVersion(tb testing.TB, doc string, version uint16) []byte {
 	tb.Helper()
 	require.True(tb, json.Valid([]byte(doc)), "document must be valid JSON")
