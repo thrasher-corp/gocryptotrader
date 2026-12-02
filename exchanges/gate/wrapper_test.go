@@ -46,6 +46,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchange/ticker"
 	"github.com/thrasher-corp/gocryptotrader/exchange/trade"
 	"github.com/thrasher-corp/gocryptotrader/exchange/websocket"
+	"github.com/thrasher-corp/gocryptotrader/internal/testing/configversion"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
 	testutils "github.com/thrasher-corp/gocryptotrader/internal/testing/utils"
 	"github.com/thrasher-corp/gocryptotrader/portfolio/withdraw"
@@ -635,30 +636,23 @@ func TestSetupUpgradesLegacyRESTEndpoints(t *testing.T) {
 // loader, and sets up an exchange from the upgraded config
 func setupFromVersion21Endpoints(t *testing.T, endpoints map[string]any) *Exchange {
 	t.Helper()
-	root, err := testutils.RootPathFromCWD()
-	require.NoError(t, err, "RootPathFromCWD must not error")
-	raw, err := os.ReadFile(filepath.Join(root, "testdata", "configtest.json"))
-	require.NoError(t, err, "ReadFile must not error")
 	var cfgMap map[string]any
-	require.NoError(t, json.Unmarshal(raw, &cfgMap), "Unmarshal must not error")
-	cfgMap["version"] = 21
+	require.NoError(t, json.Unmarshal(configversion.SavedConfig(t, 21), &cfgMap), "Unmarshal must not error")
 	exchanges, ok := cfgMap["exchanges"].([]any)
 	require.True(t, ok, "config must hold an exchange list")
 	var found bool
 	for _, x := range exchanges {
 		exch, ok := x.(map[string]any)
 		require.True(t, ok, "exchange config must be an object")
-		if exch["name"] != "Gate" {
+		if exch["name"] != "GateIO" {
 			continue
 		}
-		// Configs before version 23 name the exchange GateIO
-		exch["name"] = "GateIO"
 		api, ok := exch["api"].(map[string]any)
-		require.True(t, ok, "Gate api config must be an object")
+		require.True(t, ok, "GateIO api config must be an object")
 		api["urlEndpoints"] = endpoints
 		found = true
 	}
-	require.True(t, found, "config must hold a Gate exchange")
+	require.True(t, found, "config must hold a GateIO exchange")
 	legacy, err := json.Marshal(cfgMap)
 	require.NoError(t, err, "Marshal must not error")
 	path := filepath.Join(t.TempDir(), "config.json")
