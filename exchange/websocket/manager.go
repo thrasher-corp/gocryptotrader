@@ -474,6 +474,19 @@ func (m *Manager) trackConnection(conn Connection, ws *websocket) {
 	}
 }
 
+// untrackConnection reverses trackConnection for a connection whose setup failed after it was tracked, so a dead
+// connection is not counted against subscription capacity or kept alive by flushing
+func (m *Manager) untrackConnection(conn Connection, ws *websocket) {
+	m.connectionManagerMu.Lock()
+	defer m.connectionManagerMu.Unlock()
+	if existing, ok := m.connections[conn]; ok && existing == ws {
+		delete(m.connections, conn)
+	}
+	if ws != nil {
+		ws.connections = slices.DeleteFunc(ws.connections, func(c Connection) bool { return c == conn })
+	}
+}
+
 // Connect initiates a websocket connection by using a package defined connection
 // function. Once running, the connection monitor retries a disconnected websocket while it is enabled, so callers
 // should not retry it themselves. It is not started when there is nothing to connect (no connector in single
@@ -736,7 +749,10 @@ func (m *Manager) createConnectAndSubscribe(ctx context.Context, ws *websocket, 
 
 	if ws.setup.Authenticate != nil && m.CanUseAuthenticatedEndpoints() {
 		if err := ws.setup.Authenticate(ctx, conn); err != nil {
-			return fmt.Errorf("%w %w: %w", common.ErrFatal, errFailedToAuthenticate, err)
+			// The connection cannot serve subscriptions without authenticating, so it is released rather than left
+			// tracked for flushing to count as in use
+			m.untrackConnection(conn, ws)
+			return fmt.Errorf("%w %w: %w", common.ErrFatal, errFailedToAuthenticate, common.AppendError(err, conn.Shutdown()))
 		}
 	}
 

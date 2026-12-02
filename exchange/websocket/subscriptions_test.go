@@ -815,6 +815,55 @@ func TestFlushChannels(t *testing.T) {
 	require.NoError(t, w.FlushChannels(t.Context()), "FlushChannels must not error")
 }
 
+// TestFlushChannelsContinuesAfterSetupFailure ensures a failing connection setup does not stop later setups from
+// being flushed, matching how Connect records the error and carries on
+func TestFlushChannelsContinuesAfterSetupFailure(t *testing.T) {
+	t.Parallel()
+
+	m := NewManager()
+	m.setEnabled(true)
+	m.setState(connectedState)
+	m.useMultiConnectionManagement = true
+	m.features.Subscribe = true
+	m.features.Unsubscribe = true
+
+	failingSub := &subscription.Subscription{Channel: "failing"}
+	healthySub := &subscription.Subscription{Channel: "healthy"}
+
+	failingWS := &websocket{
+		setup: &ConnectionSetup{
+			URL: "wss://failing.example/ws",
+			GenerateSubscriptions: func(context.Context) (subscription.List, error) {
+				return subscription.List{failingSub}, nil
+			},
+			Subscriber: func(context.Context, Connection, subscription.List) error { return errDastardlyReason },
+		},
+		subscriptions: subscription.NewStore(),
+	}
+	healthyWS := &websocket{
+		setup: &ConnectionSetup{
+			URL: "wss://healthy.example/ws",
+			GenerateSubscriptions: func(context.Context) (subscription.List, error) {
+				return subscription.List{healthySub}, nil
+			},
+			Subscriber: func(_ context.Context, conn Connection, subs subscription.List) error {
+				return m.AddSuccessfulSubscriptions(conn, subs...)
+			},
+		},
+		subscriptions: subscription.NewStore(),
+	}
+	m.connectionManager = []*websocket{failingWS, healthyWS}
+
+	m.trackConnection(&fakeConnection{subscriptions: subscription.NewStore()}, failingWS)
+	healthyConn := &fakeConnection{subscriptions: subscription.NewStore()}
+	m.trackConnection(healthyConn, healthyWS)
+
+	err := m.FlushChannels(t.Context())
+	require.ErrorIs(t, err, errDastardlyReason, "FlushChannels must surface the failing setup's error")
+	require.NotNil(t, healthyWS.subscriptions.Get(healthySub), "FlushChannels must continue through healthy setups after a failure")
+	require.NotNil(t, healthyConn.Subscriptions().Get(healthySub), "healthy connection must record the subscribed channel")
+}
+
 // fakeConnection is a minimal Connection implementation used in cleanup tests.
 type fakeConnection struct {
 	Connection

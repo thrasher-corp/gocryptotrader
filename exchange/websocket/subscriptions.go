@@ -332,7 +332,7 @@ func (m *Manager) flushChannels(ctx context.Context) error {
 	}
 
 	var subscriptionError error
-	for _, ws := range m.snapshotConnectionManager() {
+	for i, ws := range m.snapshotConnectionManager() {
 		if ws.setup.SubscriptionsNotRequired {
 			continue
 		}
@@ -350,7 +350,11 @@ func (m *Manager) flushChannels(ctx context.Context) error {
 		}
 
 		if err := m.scaleConnectionsToSubscriptions(ctx, ws, newSubs); err != nil {
-			return err
+			if errors.Is(err, common.ErrFatal) {
+				return err
+			}
+			subscriptionError = common.AppendError(subscriptionError, fmt.Errorf("subscription error on [conn:%d] [URL:%s]: %w ", i+1, ws.setup.URL, err))
+			continue
 		}
 	}
 	return subscriptionError
