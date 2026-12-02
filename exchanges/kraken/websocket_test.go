@@ -617,7 +617,7 @@ func TestGenerateSubscriptions(t *testing.T) {
 func TestDefaultSubscriptions(t *testing.T) {
 	t.Parallel()
 	ex := newTestExchange(t)
-	// Config version 24 migrates the previous default subscriptions to the defaults the config fixture holds
+	// Kraken's config migration turns the previous default subscriptions into the defaults the config fixture holds
 	testsubs.EqualLists(t, defaultSubscriptions.Clone(), ex.Config.Features.Subscriptions.Clone())
 	// EqualLists leaves out whether a subscription is enabled or authenticated, which the migration matches saved
 	// defaults on
@@ -634,7 +634,7 @@ func TestDefaultSubscriptions(t *testing.T) {
 	for _, s := range ex.Config.Features.Subscriptions {
 		saved = append(saved, savedDefault{s.Channel, s.Asset, s.Enabled, s.Authenticated})
 	}
-	assert.ElementsMatch(t, defaults, saved, "the config fixture should hold each default subscription enabled and authenticated as it is")
+	assert.ElementsMatch(t, defaults, saved, "the configured subscriptions should match the defaults by channel, asset, enabled and authenticated state")
 	useTestCredentials(ex)
 	ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
 	type feed struct {

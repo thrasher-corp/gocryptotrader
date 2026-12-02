@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	stdlog "log"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -1695,6 +1696,55 @@ func savedExchangeNames(t *testing.T, data []byte) []string {
 	return names
 }
 
+// orderMembers returns saved JSON compacted with each object's members in the order compare sorts their names, keeping
+// array elements in their saved order, strings by value and every other scalar as saved
+func orderMembers(t *testing.T, data []byte, compare func(a, b string) int) []byte {
+	t.Helper()
+	switch json.RawMessage(data).Kind() {
+	case '{':
+		var object map[string]json.RawMessage
+		require.NoError(t, json.Unmarshal(data, &object), "Unmarshal must decode a saved object")
+		// A repeated name would keep only its last value here, while a jsonparser lookup finds its first
+		var members int
+		require.NoError(t, jsonparser.ObjectEach(data, func([]byte, []byte, jsonparser.ValueType, int) error {
+			members++
+			return nil
+		}), "jsonparser.ObjectEach must read a saved object")
+		require.Len(t, object, members, "a saved object must not repeat a member name")
+		ordered := []byte{'{'}
+		for i, name := range slices.SortedFunc(maps.Keys(object), compare) {
+			if i > 0 {
+				ordered = append(ordered, ',')
+			}
+			encoded, err := json.Marshal(name)
+			require.NoError(t, err, "Marshal must encode a saved member name")
+			ordered = append(append(ordered, encoded...), ':')
+			ordered = append(ordered, orderMembers(t, object[name], compare)...)
+		}
+		return append(ordered, '}')
+	case '[':
+		var elements []json.RawMessage
+		require.NoError(t, json.Unmarshal(data, &elements), "Unmarshal must decode a saved array")
+		ordered := []byte{'['}
+		for i, element := range elements {
+			if i > 0 {
+				ordered = append(ordered, ',')
+			}
+			ordered = append(ordered, orderMembers(t, element, compare)...)
+		}
+		return append(ordered, ']')
+	case '"':
+		// Different JSON spellings can hold the same string, while a number's spelling decides whether an earlier
+		// release's integer fields accept it
+		var value string
+		require.NoError(t, json.Unmarshal(data, &value), "Unmarshal must decode a saved string")
+		encoded, err := json.Marshal(value)
+		require.NoError(t, err, "Marshal must encode a saved string")
+		return encoded
+	}
+	return bytes.TrimSpace(data)
+}
+
 // readSavedConfig loads data as a saved config file, which the loader must upgrade to the latest version
 func readSavedConfig(t *testing.T, data []byte) *Config {
 	t.Helper()
@@ -1911,60 +1961,90 @@ func TestReadPreviousVersionKrakenConfigFromFile(t *testing.T) {
 	t.Parallel()
 
 	version := configversion.Number(t, new(migration.Version))
-	data, expected := savedConfigAt(t, version-1)
-	// The previous version's config is built from the config as the migration's version saves it rather than taken from
-	// the downgrade, so a downgrade and an upgrade that agree on a wrong earlier form still fail, and later versions'
-	// changes are undone before it is built. Re-encoding it from maps sorts its members, unlike a saved config, so the
-	// upgrade cannot depend on their order
+	data, _ := savedConfigAt(t, version-1)
+
+	// The saved config comes from the registered downgrade, so it is checked against the config the migration's version
+	// saves, as a downgrade and an upgrade that agree on a wrong earlier form would otherwise load the fixture back
 	atVersion := configversion.SavedConfig(t, version)
-	i := slices.Index(savedExchangeNames(t, atVersion), "Kraken")
-	require.NotEqual(t, -1, i, "the config saved at the migration's version must hold Kraken")
-	var saved map[string]json.RawMessage
-	require.NoError(t, json.Unmarshal(atVersion, &saved), "Unmarshal must decode the config saved at the migration's version")
-	var exchanges []map[string]json.RawMessage
-	require.NoError(t, json.Unmarshal(saved["exchanges"], &exchanges), "Unmarshal must decode the saved exchanges")
-
-	var api map[string]json.RawMessage
-	require.NoError(t, json.Unmarshal(exchanges[i]["api"], &api), "Unmarshal must decode Kraken's API settings")
-	var endpoints map[string]string
-	require.NoError(t, json.Unmarshal(api["urlEndpoints"], &endpoints), "Unmarshal must decode Kraken's endpoints")
-	for key, endpoint := range map[string]string{"WebsocketSpotURL": "wss://ws.kraken.com", "WebsocketSpotSupplementaryURL": "wss://ws-auth.kraken.com"} {
-		require.Equalf(t, endpoint+"/v2", endpoints[key], "the config saved at the migration's version must use Kraken's websocket v2 %s", key)
-		endpoints[key] = endpoint
+	krakenIndex := func(saved []byte) string {
+		i := slices.IndexFunc(savedExchangeNames(t, saved), func(name string) bool { return strings.EqualFold(name, "Kraken") })
+		require.NotEqual(t, -1, i, "saved config must hold Kraken")
+		return "[" + strconv.Itoa(i) + "]"
 	}
-	var err error
-	api["urlEndpoints"], err = json.Marshal(endpoints)
-	require.NoError(t, err, "Marshal must encode Kraken's previous endpoints")
-	exchanges[i]["api"], err = json.Marshal(api)
-	require.NoError(t, err, "Marshal must encode Kraken's previous API settings")
+	previousKraken, currentKraken := krakenIndex(data), krakenIndex(atVersion)
+	endpoints := map[string]string{"WebsocketSpotURL": "wss://ws.kraken.com", "WebsocketSpotSupplementaryURL": "wss://ws-auth.kraken.com"}
+	for key, endpoint := range endpoints {
+		current, err := jsonparser.GetString(atVersion, "exchanges", currentKraken, "api", "urlEndpoints", key)
+		require.NoErrorf(t, err, "jsonparser.GetString must read Kraken's %s at the migration's version", key)
+		require.Equalf(t, endpoint+"/v2", current, "the config saved at the migration's version must use Kraken's websocket v2 %s", key)
+		previous, err := jsonparser.GetString(data, "exchanges", previousKraken, "api", "urlEndpoints", key)
+		require.NoErrorf(t, err, "jsonparser.GetString must read Kraken's previous %s", key)
+		assert.Equalf(t, endpoint, previous, "the previous version should save Kraken's websocket v1 %s", key)
+	}
+	// A later version's downgrade may restore members and subscriptions in any order, so the saved configs are compared
+	// with their members sorted, and Kraken's subscriptions, which the migration matches in any order, as sorted lists
+	sortedMembers := func(saved []byte) []byte { return orderMembers(t, saved, strings.Compare) }
+	subscriptions := func(saved []byte, kraken string) []string {
+		raw, _, _, err := jsonparser.Get(saved, "exchanges", kraken, "features", "subscriptions")
+		require.NoError(t, err, "jsonparser.Get must read Kraken's saved subscriptions")
+		var entries []json.RawMessage
+		require.NoError(t, json.Unmarshal(raw, &entries), "Unmarshal must decode Kraken's saved subscriptions")
+		subs := make([]string, len(entries))
+		for i, entry := range entries {
+			subs[i] = string(sortedMembers(entry))
+		}
+		slices.Sort(subs)
+		return subs
+	}
+	current := subscriptions(atVersion, currentKraken)
+	withoutFutures := slices.DeleteFunc(slices.Clone(current), func(sub string) bool {
+		a, err := jsonparser.GetString([]byte(sub), "asset")
+		return err == nil && strings.EqualFold(a, "futures")
+	})
+	require.Less(t, len(withoutFutures), len(current), "the config saved at the migration's version must hold at least one Kraken futures subscription")
+	assert.Equal(t, withoutFutures, subscriptions(data, previousKraken), "the previous version should save Kraken's subscriptions as the migration's version does, without the futures ones")
+	// Only the two endpoints checked above, Kraken's subscriptions and the version may differ between the saved configs
+	blank := func(saved []byte, kraken string) string {
+		saved = bytes.Clone(saved)
+		for key := range endpoints {
+			saved = setJSON(t, saved, `""`, "exchanges", kraken, "api", "urlEndpoints", key)
+		}
+		saved = setJSON(t, saved, "[]", "exchanges", kraken, "features", "subscriptions")
+		formatted := json.RawMessage(sortedMembers(setJSON(t, saved, "0", "version")))
+		require.NoError(t, formatted.Indent(), "Indent must format the saved config")
+		return string(formatted)
+	}
+	assert.Equal(t, blank(atVersion, currentKraken), blank(data, previousKraken), "the previous version should save the rest of the config as the migration's version does")
 
-	var features map[string]json.RawMessage
-	require.NoError(t, json.Unmarshal(exchanges[i]["features"], &features), "Unmarshal must decode Kraken's features")
-	var subs []json.RawMessage
-	require.NoError(t, json.Unmarshal(features["subscriptions"], &subs), "Unmarshal must decode Kraken's subscriptions")
-	require.GreaterOrEqual(t, len(subs), 6, "the config saved at the migration's version must hold at least six Kraken subscriptions")
-	// The previous default subscriptions are the spot and account ones, which come before the futures ones
-	features["subscriptions"], err = json.Marshal(subs[:6])
-	require.NoError(t, err, "Marshal must encode Kraken's previous default subscriptions")
-	exchanges[i]["features"], err = json.Marshal(features)
-	require.NoError(t, err, "Marshal must encode Kraken's previous features")
-
-	saved["exchanges"], err = json.Marshal(exchanges)
-	require.NoError(t, err, "Marshal must encode the previous exchanges")
-	saved["version"] = json.RawMessage(strconv.FormatUint(uint64(version-1), 10))
-	previous, err := json.Marshal(saved)
-	require.NoError(t, err, "Marshal must encode the previous version's config")
-	assert.JSONEq(t, string(previous), string(data), "saved config should be the config as the migration's version saves it, with Kraken's websocket v1 endpoints and previous default subscriptions")
-
-	expectedKraken, err := expected.GetExchangeConfig("Kraken")
-	require.NoError(t, err, "GetExchangeConfig must find Kraken in the config fixture")
-	// Kraken adds the futures and level 3 websocket endpoints a config saved before its migration lacks when it is set up
+	// Releases before Kraken's migration save no futures or level 3 websocket endpoint, which Kraken's setup supplies.
+	// Both configs lose them here, so a later version renaming either finds them missing from both
 	for _, key := range []string{"WebsocketFuturesURL", "WebsocketPrivateURL"} {
-		previous = jsonparser.Delete(previous, "exchanges", "["+strconv.Itoa(i)+"]", "api", "urlEndpoints", key)
-		delete(expectedKraken.API.Endpoints, key)
+		data = jsonparser.Delete(data, "exchanges", previousKraken, "api", "urlEndpoints", key)
+		atVersion = jsonparser.Delete(atVersion, "exchanges", currentKraken, "api", "urlEndpoints", key)
 	}
-	migrated := readSavedConfig(t, previous)
-	assert.Equal(t, expected.Exchanges, migrated.Exchanges, "ReadConfigFromFile should move Kraken to its websocket v2 endpoints and add the futures subscriptions, preserving all other exchange settings")
+	// The expected settings are decoded from the registry's output at the latest version rather than loaded, so a
+	// change only the loader makes to the exchange settings still shows
+	latest, err := versions.Manager.Latest()
+	require.NoError(t, err, "Latest must not error")
+	atLatest, err := versions.Manager.Deploy(t.Context(), atVersion, latest)
+	require.NoError(t, err, "Deploy must bring the migration's version's config to the latest version")
+	var expected Config
+	require.NoError(t, json.Unmarshal(atLatest, &expected), "Unmarshal must decode the config Deploy returns")
+	// The upgrade must not depend on the layout or the order of the saved members
+	compact := json.RawMessage(bytes.Clone(data))
+	require.NoError(t, compact.Compact(), "Compact must strip the whitespace from the previous version's config")
+	for name, saved := range map[string][]byte{
+		"as saved":                    data,
+		"compact":                     compact,
+		"with sorted members":         sortedMembers(data),
+		"with reverse-sorted members": orderMembers(t, data, func(a, b string) int { return strings.Compare(b, a) }),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			migrated := readSavedConfig(t, saved)
+			assert.Equal(t, expected.Exchanges, migrated.Exchanges, "ReadConfigFromFile should load the previous version's config to the exchange settings of the migration's version's config at the latest version")
+		})
+	}
 }
 
 // TestReadVersion19LbankEndpointFromFile checks a version 19 config saved with LBank's previous default REST host loads

@@ -9,8 +9,8 @@ import (
 	"github.com/buger/jsonparser"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/thrasher-corp/gocryptotrader/config/versions"
-	v24 "github.com/thrasher-corp/gocryptotrader/config/versions/v24"
+	migration "github.com/thrasher-corp/gocryptotrader/config/versions/v24"
+	"github.com/thrasher-corp/gocryptotrader/internal/testing/configversion"
 )
 
 // Kraken's default subscriptions as configs save them
@@ -62,7 +62,7 @@ func replaced(i int, sub string) []string {
 
 func TestExchanges(t *testing.T) {
 	t.Parallel()
-	assert.Equal(t, []string{"Kraken"}, new(v24.Version).Exchanges(), "Exchanges should return just Kraken")
+	assert.Equal(t, []string{"Kraken"}, new(migration.Version).Exchanges(), "Exchanges should return just Kraken")
 }
 
 func TestUpgradeExchange(t *testing.T) {
@@ -87,10 +87,10 @@ func TestUpgradeExchange(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			got, err := new(v24.Version).UpgradeExchange(t.Context(), []byte(tc.in))
+			got, err := new(migration.Version).UpgradeExchange(t.Context(), []byte(tc.in))
 			require.NoError(t, err, "UpgradeExchange must not error")
-			assert.JSONEq(t, tc.exp, string(got), "UpgradeExchange should move only Kraken's websocket v1 endpoints")
-			again, err := new(v24.Version).UpgradeExchange(t.Context(), bytes.Clone(got))
+			assert.JSONEq(t, tc.exp, string(got), "UpgradeExchange should move only Kraken's websocket v1 endpoints and add the futures subscriptions to the previous defaults")
+			again, err := new(migration.Version).UpgradeExchange(t.Context(), bytes.Clone(got))
 			require.NoError(t, err, "repeated UpgradeExchange must not error")
 			assert.Equal(t, got, again, "UpgradeExchange should be idempotent")
 		})
@@ -118,11 +118,11 @@ func TestUpgradeExchange(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
-				got, err := new(v24.Version).UpgradeExchange(t.Context(), []byte(subscriptions(tc.subs...)))
+				got, err := new(migration.Version).UpgradeExchange(t.Context(), []byte(subscriptions(tc.subs...)))
 				require.NoError(t, err, "UpgradeExchange must not error")
 				exp := subscriptions(append(tc.subs, futuresDefault)...)
 				assert.JSONEq(t, exp, string(got), "UpgradeExchange should add the futures subscriptions, keeping the saved ones")
-				again, err := new(v24.Version).UpgradeExchange(t.Context(), bytes.Clone(got))
+				again, err := new(migration.Version).UpgradeExchange(t.Context(), bytes.Clone(got))
 				require.NoError(t, err, "repeated UpgradeExchange must not error")
 				assert.Equal(t, got, again, "UpgradeExchange should be idempotent")
 			})
@@ -160,7 +160,7 @@ func TestUpgradeExchange(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
-				got, err := new(v24.Version).UpgradeExchange(t.Context(), []byte(tc.in))
+				got, err := new(migration.Version).UpgradeExchange(t.Context(), []byte(tc.in))
 				require.NoError(t, err, "UpgradeExchange must not error")
 				assert.JSONEq(t, tc.in, string(got), "UpgradeExchange should keep subscriptions other than the previous defaults")
 			})
@@ -169,13 +169,13 @@ func TestUpgradeExchange(t *testing.T) {
 
 	t.Run("malformed configs", func(t *testing.T) {
 		t.Parallel()
-		_, err := new(v24.Version).UpgradeExchange(t.Context(), []byte(`{"api":{"urlEndpoints":{"WebsocketSpotURL":"wss://ws.kraken.com`))
+		_, err := new(migration.Version).UpgradeExchange(t.Context(), []byte(`{"api":{"urlEndpoints":{"WebsocketSpotURL":"wss://ws.kraken.com`))
 		assert.ErrorIs(t, err, jsonparser.MalformedStringError, "UpgradeExchange should reject a malformed exchange config")
 		for _, subs := range []string{`{}`, `1`, `[1]`, `[{"levels":"1000"}]`} {
 			t.Run(subs, func(t *testing.T) {
 				t.Parallel()
 				var typeErr *json.UnmarshalTypeError
-				_, err := new(v24.Version).UpgradeExchange(t.Context(), []byte(`{"features":{"subscriptions":`+subs+`}}`))
+				_, err := new(migration.Version).UpgradeExchange(t.Context(), []byte(`{"features":{"subscriptions":`+subs+`}}`))
 				assert.ErrorAsf(t, err, &typeErr, "UpgradeExchange should reject subscriptions %s", subs)
 			})
 		}
@@ -198,9 +198,9 @@ func TestDowngradeExchange(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			got, err := new(v24.Version).DowngradeExchange(t.Context(), []byte(tc.in))
+			got, err := new(migration.Version).DowngradeExchange(t.Context(), []byte(tc.in))
 			require.NoError(t, err, "DowngradeExchange must not error")
-			assert.JSONEq(t, tc.exp, string(got), "DowngradeExchange should move only Kraken's websocket v2 endpoints")
+			assert.JSONEq(t, tc.exp, string(got), "DowngradeExchange should move only Kraken's websocket v2 endpoints and remove the futures subscriptions from the current defaults")
 		})
 	}
 
@@ -223,7 +223,7 @@ func TestDowngradeExchange(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
-				got, err := new(v24.Version).DowngradeExchange(t.Context(), []byte(tc.in))
+				got, err := new(migration.Version).DowngradeExchange(t.Context(), []byte(tc.in))
 				require.NoError(t, err, "DowngradeExchange must not error")
 				assert.JSONEq(t, tc.exp, string(got), "DowngradeExchange should remove the futures subscriptions only from the current defaults")
 			})
@@ -232,13 +232,13 @@ func TestDowngradeExchange(t *testing.T) {
 
 	t.Run("malformed configs", func(t *testing.T) {
 		t.Parallel()
-		_, err := new(v24.Version).DowngradeExchange(t.Context(), []byte(`{"api":{"urlEndpoints":{"WebsocketSpotURL":"wss://ws.kraken.com/v2`))
+		_, err := new(migration.Version).DowngradeExchange(t.Context(), []byte(`{"api":{"urlEndpoints":{"WebsocketSpotURL":"wss://ws.kraken.com/v2`))
 		assert.ErrorIs(t, err, jsonparser.MalformedStringError, "DowngradeExchange should reject a malformed exchange config")
 		for _, subs := range []string{`{}`, `1`, `[1]`, `[{"levels":"1000"}]`} {
 			t.Run(subs, func(t *testing.T) {
 				t.Parallel()
 				var typeErr *json.UnmarshalTypeError
-				_, err := new(v24.Version).DowngradeExchange(t.Context(), []byte(`{"features":{"subscriptions":`+subs+`}}`))
+				_, err := new(migration.Version).DowngradeExchange(t.Context(), []byte(`{"features":{"subscriptions":`+subs+`}}`))
 				assert.ErrorAsf(t, err, &typeErr, "DowngradeExchange should reject subscriptions %s", subs)
 			})
 		}
@@ -247,14 +247,34 @@ func TestDowngradeExchange(t *testing.T) {
 
 func TestRegisteredMigration(t *testing.T) {
 	t.Parallel()
+	named := func(name, exchange string) string {
+		return strings.Replace(exchange, `"name":"Kraken"`, `"name":"`+name+`"`, 1)
+	}
+	previous, current := downgraded(previousDefaults...), subscriptions(append(previousDefaults, futuresDefault)...)
+	// Exchanges other than Kraken are left unchanged, though Binance holds Kraken's previous public endpoint and
+	// subscriptions and Bitstamp is the previous Kraken entry under its own name
 	binance := `{"name":"Binance","api":{"urlEndpoints":{"WebsocketSpotURL":"wss://ws.kraken.com"}},"features":{"subscriptions":[` + strings.Join(previousDefaults, ",") + `]}}`
-	v23 := `{"version":23,"exchanges":[` + binance + `,` + kraken("wss://ws.kraken.com", "wss://ws-auth.kraken.com", previousDefaults...) + `]}`
-	upgraded := `{"version":24,"exchanges":[` + binance + `,` + kraken("wss://ws.kraken.com/v2", "wss://ws-auth.kraken.com/v2", append(previousDefaults, futuresDefault)...) + `]}`
-	got, err := versions.Manager.Deploy(t.Context(), []byte(v23), 24)
-	require.NoError(t, err, "Deploy must apply the registered v24 upgrade")
-	assert.JSONEq(t, upgraded, string(got), "Deploy should migrate only Kraken's websocket endpoints and subscriptions")
-
-	got, err = versions.Manager.Deploy(t.Context(), got, 23)
-	require.NoError(t, err, "Deploy must downgrade v24 to v23")
-	assert.JSONEq(t, v23, string(got), "Deploy should restore the websocket v1 endpoints and the previous subscriptions")
+	bitstamp := named("Bitstamp", previous)
+	config := func(exchanges ...string) string {
+		return `{"exchanges":[` + strings.Join(exchanges, ",") + `]}`
+	}
+	// The config loader finds Kraken's config whatever the case of its name
+	for _, name := range []string{"Kraken", "kraken", "KRAKEN"} {
+		before, after := named(name, previous), named(name, current)
+		// The registry writes each changed exchange back at its own index in the exchange list
+		for _, tc := range []struct {
+			order, before, after string
+		}{
+			{order: "alone", before: config(before), after: config(after)},
+			{order: "after Binance", before: config(binance, before), after: config(binance, after)},
+			{order: "first", before: config(before, binance, bitstamp), after: config(after, binance, bitstamp)},
+			{order: "between", before: config(binance, before, bitstamp), after: config(binance, after, bitstamp)},
+			{order: "last", before: config(binance, bitstamp, before), after: config(binance, bitstamp, after)},
+		} {
+			t.Run(name+" "+tc.order, func(t *testing.T) {
+				t.Parallel()
+				configversion.Migrate(t, new(migration.Version), tc.before, tc.after, tc.before)
+			})
+		}
+	}
 }
