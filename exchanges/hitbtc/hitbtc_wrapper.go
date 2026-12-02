@@ -533,7 +533,7 @@ func (e *Exchange) GetOrderInfo(ctx context.Context, orderID string, pair curren
 		if exchangeIDErr != nil {
 			values = url.Values{"clientOrderId": {orderID}}
 		}
-		history, err := e.getOrderHistory(ctx, values)
+		history, err := e.GetOrderHistoryByFilter(ctx, values)
 		if err != nil {
 			return nil, err
 		}

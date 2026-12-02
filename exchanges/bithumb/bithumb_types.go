@@ -1,6 +1,8 @@
 package bithumb
 
 import (
+	"bytes"
+
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/types"
@@ -166,19 +168,50 @@ type OrderPlace struct {
 	Message string `json:"message"`
 }
 
-// OrderDetails contains specific order information
-type OrderDetails struct {
-	Status string `json:"status"`
-	Data   []struct {
-		TransactionDate int64   `json:"transaction_date,string"`
-		Type            string  `json:"type"`
-		OrderCurrency   string  `json:"order_currency"`
-		PaymentCurrency string  `json:"payment_currency"`
-		UnitsTraded     float64 `json:"units_traded,string"`
-		Price           float64 `json:"price,string"`
-		Total           float64 `json:"total,string"`
-	} `json:"data"`
-	Message string `json:"message"`
+// OrderDetailsResponse contains the result of looking up an order by ID.
+type OrderDetailsResponse struct {
+	Status  string          `json:"status"`
+	Data    OrderDetailList `json:"data"`
+	Message string          `json:"message"`
+}
+
+// OrderDetailList accepts both the documented list and single-order replies.
+type OrderDetailList []OrderDetail
+
+// UnmarshalJSON decodes both order detail response shapes.
+func (d *OrderDetailList) UnmarshalJSON(data []byte) error {
+	if bytes.HasPrefix(bytes.TrimSpace(data), []byte("{")) {
+		var detail OrderDetail
+		if err := json.Unmarshal(data, &detail); err != nil {
+			return err
+		}
+		*d = []OrderDetail{detail}
+		return nil
+	}
+	return json.Unmarshal(data, (*[]OrderDetail)(d))
+}
+
+// OrderDetail holds the reported order size, state and matched executions.
+type OrderDetail struct {
+	OrderDate       types.Time          `json:"order_date"`
+	TransactionDate types.Time          `json:"transaction_date"`
+	Type            string              `json:"type"`
+	Status          string              `json:"order_status"`
+	OrderCurrency   string              `json:"order_currency"`
+	PaymentCurrency string              `json:"payment_currency"`
+	Price           types.Number        `json:"order_price"`
+	Quantity        types.PreciseNumber `json:"order_qty"`
+	Contract        []OrderDetailFill   `json:"contract"`
+}
+
+// OrderDetailFill represents one execution in an order detail reply.
+type OrderDetailFill struct {
+	TransactionDate types.Time          `json:"transaction_date"`
+	Price           types.Number        `json:"price"`
+	Quantity        types.PreciseNumber `json:"units"`
+	FeeCurrency     currency.Code       `json:"fee_currency"`
+	Fee             types.Number        `json:"fee"`
+	Total           types.PreciseNumber `json:"total"`
 }
 
 // ActionStatus holds the return status

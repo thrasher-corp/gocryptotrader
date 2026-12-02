@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -31,7 +30,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/trade"
 	"github.com/thrasher-corp/gocryptotrader/log"
 	"github.com/thrasher-corp/gocryptotrader/portfolio/withdraw"
-	"github.com/thrasher-corp/gocryptotrader/types"
+	"github.com/thrasher-corp/gocryptotrader/types/decimal"
 )
 
 var errNotEnoughPairs = errors.New("at least one currency is required to fetch order history")
@@ -486,37 +485,24 @@ func (e *Exchange) GetOrderInfo(ctx context.Context, orderID string, pair curren
 	if pair.IsEmpty() {
 		return nil, currency.ErrCurrencyPairEmpty
 	}
-	params := url.Values{
-		"order_id":         {orderID},
-		"order_currency":   {pair.Base.Upper().String()},
-		"payment_currency": {pair.Quote.Upper().String()},
-	}
-	var response struct {
-		Data *struct {
-			Date     types.Time `json:"order_date"`
-			Type     string     `json:"type"`
-			Status   string     `json:"order_status"`
-			Price    float64    `json:"order_price,string"`
-			Quantity float64    `json:"order_qty,string"`
-			Contract []struct {
-				Quantity float64 `json:"units,string"`
-				Total    float64 `json:"total,string"`
-			} `json:"contract"`
-		} `json:"data"`
-	}
-	if err := e.SendAuthenticatedHTTPRequest(ctx, exchange.RestSpot, privateOrderDetail, params, &response); err != nil {
+	response, err := e.GetOrderDetails(ctx, orderID, pair.Base.String(), pair.Quote.String())
+	if err != nil {
 		return nil, err
 	}
-	data := response.Data
-	if data == nil {
+	if len(response.Data) == 0 {
 		return nil, fmt.Errorf("%w %v", order.ErrOrderNotFound, orderID)
 	}
+	data := &response.Data[0]
+	date := data.OrderDate.Time()
+	if date.IsZero() {
+		date = data.TransactionDate.Time()
+	}
 	detail := &order.Detail{
-		Amount:    data.Quantity,
+		Amount:    data.Quantity.Float64(),
 		Exchange:  e.Name,
 		OrderID:   orderID,
-		Date:      data.Date.Time(),
-		Price:     data.Price,
+		Date:      date,
+		Price:     data.Price.Float64(),
 		Pair:      pair,
 		AssetType: asset.Spot,
 	}
@@ -526,11 +512,14 @@ func (e *Exchange) GetOrderInfo(ctx context.Context, orderID string, pair curren
 	case "ask":
 		detail.Side = order.Sell
 	}
+	var executed, quote decimal.Decimal
 	for _, fill := range data.Contract {
-		detail.ExecutedAmount += fill.Quantity
-		detail.ExecutedQuoteAmount += fill.Total
+		executed = executed.Add(fill.Quantity.Decimal())
+		quote = quote.Add(fill.Total.Decimal())
 	}
-	detail.RemainingAmount = max(0, detail.Amount-detail.ExecutedAmount)
+	detail.ExecutedAmount = executed.InexactFloat64()
+	detail.ExecutedQuoteAmount = quote.InexactFloat64()
+	detail.RemainingAmount = max(0, data.Quantity.Decimal().Sub(executed).InexactFloat64())
 	switch strings.ToLower(data.Status) {
 	case "pending":
 		detail.Status = order.Open

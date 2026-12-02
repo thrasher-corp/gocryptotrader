@@ -474,6 +474,8 @@ func (e *Exchange) SubmitOrder(ctx context.Context, s *order.Submit) (*order.Sub
 		if placed.FillSize > 0 {
 			resp.Status = order.PartiallyCancelled
 		}
+	case 8: // INSUFFICIENT_BALANCE
+		resp.Status = order.InsufficientBalance
 	case 15: // ORDER_REJECTED
 		resp.Status = order.Rejected
 	}
@@ -482,6 +484,9 @@ func (e *Exchange) SubmitOrder(ctx context.Context, s *order.Submit) (*order.Sub
 	}
 	resp.ExecutedAmount = placed.FillSize
 	resp.AverageExecutedPrice = placed.AverageFillPrice
+	if placed.ClientOrderID != "" {
+		resp.ClientOrderID = placed.ClientOrderID
+	}
 	if placed.RemainingSize != nil {
 		resp.RemainingAmount = *placed.RemainingSize
 	}

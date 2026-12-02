@@ -743,7 +743,8 @@ func (e *Exchange) SubmitOrder(ctx context.Context, s *order.Submit) (*order.Sub
 		}
 	case asset.Futures:
 		var fOrder FuturesSendOrderData
-		fOrder, err = e.FuturesSendOrder(ctx,
+		fOrder, err = e.FuturesSendOrder(
+			ctx,
 			s.Type,
 			s.Pair,
 			s.Side.Lower(),
@@ -953,33 +954,34 @@ func (e *Exchange) GetOrderInfo(ctx context.Context, orderID string, _ currency.
 		if err != nil {
 			return nil, err
 		}
+		// A recent fills page can omit earlier executions and does not report order state.
 		for y := range orderInfo.Fills {
-			if orderInfo.Fills[y].OrderID != orderID {
+			fill := &orderInfo.Fills[y]
+			if fill.OrderID != orderID {
 				continue
 			}
-			pair, err := currency.NewPairFromString(orderInfo.Fills[y].Symbol)
+			pair, err := currency.NewPairFromString(fill.Symbol)
 			if err != nil {
 				return nil, err
 			}
-			oSide, err := compatibleOrderSide(orderInfo.Fills[y].Side)
+			oSide, err := compatibleOrderSide(fill.Side)
 			if err != nil {
 				return nil, err
 			}
-			fillOrderType, err := compatibleFillOrderType(orderInfo.Fills[y].FillType)
+			fillOrderType, err := compatibleFillOrderType(fill.FillType)
 			if err != nil {
 				return nil, err
 			}
-			orderDetail = order.Detail{
-				OrderID:   orderID,
-				Price:     orderInfo.Fills[y].Price,
-				Amount:    orderInfo.Fills[y].Size,
-				Side:      oSide,
-				Type:      fillOrderType,
-				Date:      orderInfo.Fills[y].FillTime,
-				Pair:      pair,
-				Exchange:  e.Name,
-				AssetType: asset.Futures,
+			if orderDetail.OrderID == "" {
+				orderDetail = order.Detail{OrderID: orderID, Side: oSide, Pair: pair, Exchange: e.Name, AssetType: asset.Futures}
 			}
+			orderDetail.Trades = append(orderDetail.Trades, order.TradeHistory{
+				TID: fill.FillID, Price: fill.Price, Amount: fill.Size, Side: oSide,
+				Type: fillOrderType, Timestamp: fill.FillTime, Exchange: e.Name, IsMaker: fill.FillType == "maker",
+			})
+		}
+		if orderDetail.OrderID == "" {
+			return nil, fmt.Errorf("%w: %s", order.ErrOrderNotFound, orderID)
 		}
 	default:
 		return nil, fmt.Errorf("%w %v", asset.ErrNotSupported, assetType)

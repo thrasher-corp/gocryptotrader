@@ -1187,9 +1187,43 @@ func TestSpotOrderExecutionMappings(t *testing.T) {
 // TestGetOrderInfo exercises GetOrderInfo
 func TestGetOrderInfo(t *testing.T) {
 	t.Parallel()
-	sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	_, err := e.GetOrderInfo(t.Context(), "OZPTPJ-HVYHF-EDIGXS", currency.EMPTYPAIR, asset.Spot)
-	assert.ErrorContains(t, err, "order OZPTPJ-HVYHF-EDIGXS not found in response", "Should error that order was not found in response")
+	t.Run("live spot", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
+		_, err := e.GetOrderInfo(t.Context(), "OZPTPJ-HVYHF-EDIGXS", currency.EMPTYPAIR, asset.Spot)
+		assert.ErrorContains(t, err, "order OZPTPJ-HVYHF-EDIGXS not found in response", "the missing order should be reported")
+	})
+	t.Run("futures fills do not define the order", func(t *testing.T) {
+		t.Parallel()
+		server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			assert.Equal(t, "/api/v3/fills", r.URL.Path, "lookup should read recent futures fills")
+			_, err := fmt.Fprint(w, `{"result":"success","fills":[
+				{"fill_id":"first","symbol":"PI_XBTUSD","side":"buy","order_id":"order-123","size":7,"price":60,"fillTime":"2020-07-22T13:37:27.077Z","fillType":"maker"},
+				{"fill_id":"unrelated","symbol":"PI_XBTUSD","side":"sell","order_id":"other","size":42,"price":50,"fillTime":"2020-07-22T13:37:26.000Z","fillType":"taker"},
+				{"fill_id":"second","symbol":"PI_XBTUSD","side":"buy","order_id":"order-123","size":3,"price":61,"fillTime":"2020-07-22T13:37:25.077Z","fillType":"taker"}
+			]}`)
+			assert.NoError(t, err, "the fixture should be written")
+		}))
+		ex := new(Exchange)
+		require.NoError(t, testexch.Setup(ex), "Setup must not error")
+		ex.API.AuthenticatedSupport = true
+		ex.SetCredentials(&accounts.Credentials{Key: "key", Secret: "c2VjcmV0"})
+		require.NoError(t, ex.SetHTTPClient(server.Client()), "SetHTTPClient must not error")
+		require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestFutures.String(), server.URL), "SetRunningURL must not error")
+		got, err := ex.GetOrderInfo(t.Context(), "order-123", currency.EMPTYPAIR, asset.Futures)
+		require.NoError(t, err, "GetOrderInfo must return the matching fills")
+		pair, err := currency.NewPairFromString("PI_XBTUSD")
+		require.NoError(t, err, "the futures symbol must parse")
+		assert.Equal(t, &order.Detail{
+			OrderID: "order-123", Pair: pair, AssetType: asset.Futures, Exchange: ex.Name, Side: order.Buy,
+			Trades: []order.TradeHistory{
+				{TID: "first", Price: 60, Amount: 7, Timestamp: time.Date(2020, 7, 22, 13, 37, 27, 77_000_000, time.UTC), Exchange: ex.Name, Side: order.Buy, Type: order.Limit, IsMaker: true},
+				{TID: "second", Price: 61, Amount: 3, Timestamp: time.Date(2020, 7, 22, 13, 37, 25, 77_000_000, time.UTC), Exchange: ex.Name, Side: order.Buy, Type: order.Market},
+			},
+		}, got, "GetOrderInfo should preserve individual fills and leave unavailable order fields unknown")
+		_, err = ex.GetOrderInfo(t.Context(), "missing", currency.EMPTYPAIR, asset.Futures)
+		assert.ErrorIs(t, err, order.ErrOrderNotFound, "GetOrderInfo should report an ID absent from the fills page")
+	})
 }
 
 // Any tests below this line have the ability to impact your orders on the exchange. Enable canManipulateRealOrders to run them

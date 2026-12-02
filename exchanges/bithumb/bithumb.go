@@ -45,7 +45,6 @@ const (
 	privateOrders      = "/info/orders"
 	privateUserTrans   = "/info/user_transactions"
 	privatePlaceTrade  = "/trade/place"
-	privateOrderDetail = "/info/order_detail"
 	privateCancelTrade = "/trade/cancel"
 	privateBTCWithdraw = "/trade/btc_withdrawal"
 	privateKRWDeposit  = "/trade/krw_deposit"
@@ -409,22 +408,18 @@ func (e *Exchange) PlaceTrade(ctx context.Context, orderCurrency, transactionTyp
 		e.SendAuthenticatedHTTPRequest(ctx, exchange.RestSpot, privatePlaceTrade, params, &response)
 }
 
-// GetOrderDetails returns specific order details
-//
-// orderID: Order number registered for purchase/sales
-// transactionType: Transaction type(bid : purchase, ask : sales)
-// ccy: BTC, ETH, DASH, LTC, ETC, XRP, BCH, XMR, ZEC, QTUM, BTG, EOS
-// (default value: BTC)
-func (e *Exchange) GetOrderDetails(ctx context.Context, orderID, transactionType, ccy string) (OrderDetails, error) {
-	response := OrderDetails{}
-
-	params := url.Values{}
-	params.Set("order_id", strings.ToUpper(orderID))
-	params.Set("type", transactionType)
-	params.Set("currency", strings.ToUpper(ccy))
-
-	return response,
-		e.SendAuthenticatedHTTPRequest(ctx, exchange.RestSpot, privateOrderDetail, params, &response)
+// GetOrderDetails retrieves the order and its executions for a market.
+func (e *Exchange) GetOrderDetails(ctx context.Context, orderID, orderCurrency, paymentCurrency string) (*OrderDetailsResponse, error) {
+	params := url.Values{
+		"order_id":         {orderID},
+		"order_currency":   {strings.ToUpper(orderCurrency)},
+		"payment_currency": {strings.ToUpper(paymentCurrency)},
+	}
+	var response OrderDetailsResponse
+	if err := e.SendAuthenticatedHTTPRequest(ctx, exchange.RestSpot, "/info/order_detail", params, &response); err != nil {
+		return nil, err
+	}
+	return &response, nil
 }
 
 // CancelTrade cancels a customer purchase/sales transaction

@@ -762,32 +762,26 @@ func (p *PositionTracker) TrackNewOrder(d *order.Detail, isInitialOrder bool) er
 	}
 
 	var updated bool
-	for i := range p.shortPositions {
-		if p.shortPositions[i].OrderID != d.OrderID {
+	for _, positions := range [2][]order.Detail{p.shortPositions, p.longPositions} {
+		i := slices.IndexFunc(positions, func(o order.Detail) bool { return o.OrderID == d.OrderID })
+		if i == -1 {
 			continue
 		}
-		ord := p.shortPositions[i].Copy()
-		err = ord.UpdateOrderFromDetail(d)
-		if err != nil {
+		previous := &positions[i]
+		merged := previous.Copy()
+		if err := merged.UpdateOrderFromDetail(d); err != nil {
 			return err
 		}
-		p.shortPositions[i] = ord
-		updated = true
+		sameContribution := merged.Amount == previous.Amount && merged.Price == previous.Price &&
+			merged.Fee == previous.Fee && merged.Side == previous.Side
+		*previous = merged
 		p.lastUpdated = time.Now()
-		break
-	}
-	for i := range p.longPositions {
-		if p.longPositions[i].OrderID != d.OrderID {
-			continue
+		// The default calculator has already booked this order's contribution.
+		if sameContribution && !p.useExchangePNLCalculation {
+			return nil
 		}
-		ord := p.longPositions[i].Copy()
-		err = ord.UpdateOrderFromDetail(d)
-		if err != nil {
-			return err
-		}
-		p.longPositions[i] = ord
+		d = &merged
 		updated = true
-		p.lastUpdated = time.Now()
 		break
 	}
 

@@ -653,6 +653,56 @@ func TestSubmitOrder(t *testing.T) {
 		assert.Equal(t, 59.75, got.AverageExecutedPrice, "SubmitOrder should retain the average fill price")
 		assert.Zero(t, got.RemainingAmount, "SubmitOrder should retain the reported zero remainder")
 	})
+	t.Run("placement statuses", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name, reply, orderID                      string
+			orderType                                 order.Type
+			side                                      order.Side
+			status                                    order.Status
+			amount, executed, remaining, averagePrice float64
+		}{
+			{"inserted", `{"orderID":"o-2","clOrderID":"client-2","status":2,"price":60,"originalSize":2,"size":2,"fillSize":0,"averageFillPrice":0,"remainingSize":2}`, "o-2", order.Limit, order.Buy, order.New, 2, 0, 2, 0},
+			{"inserted without a remainder", `{"orderID":"o-2n","status":2,"price":60,"originalSize":2,"size":2,"fillSize":0,"averageFillPrice":0}`, "o-2n", order.Limit, order.Buy, order.New, 2, 0, 0, 0},
+			{"limit order filled", `{"orderID":"o-4","status":4,"price":60,"originalSize":2,"size":2,"fillSize":2,"averageFillPrice":59.75,"remainingSize":0}`, "o-4", order.Limit, order.Buy, order.Filled, 2, 2, 0, 59.75},
+			{"partly filled", `{"orderID":"o-5","status":5,"price":60,"originalSize":0.3,"size":0.3,"fillSize":0.1,"averageFillPrice":59.875,"remainingSize":0.2}`, "o-5", order.Limit, order.Buy, order.PartiallyFilled, 0.3, 0.1, 0.2, 59.875},
+			{"cancelled after a fill", `{"orderID":"o-6f","status":6,"price":60,"originalSize":2,"size":2,"fillSize":0.5,"averageFillPrice":59.625,"remainingSize":1.5}`, "o-6f", order.Limit, order.Buy, order.PartiallyCancelled, 2, 0.5, 1.5, 59.625},
+			{"cancelled unfilled", `{"orderID":"o-6","status":6,"price":60,"originalSize":2,"size":2,"fillSize":0,"averageFillPrice":0,"remainingSize":2}`, "o-6", order.Limit, order.Buy, order.Cancelled, 2, 0, 2, 0},
+			{"insufficient balance", `{"orderID":"o-8","status":8,"price":60,"originalSize":2,"size":2,"fillSize":0,"averageFillPrice":0,"remainingSize":2}`, "o-8", order.Limit, order.Buy, order.InsufficientBalance, 2, 0, 2, 0},
+			{"market sell with insufficient balance", `{"orderID":"o-8m","status":8,"price":0,"originalSize":2,"size":2,"fillSize":0,"averageFillPrice":0,"remainingSize":2}`, "o-8m", order.Market, order.Sell, order.InsufficientBalance, 2, 0, 2, 0},
+			{"rejected", `{"orderID":"o-15","status":15,"price":60,"originalSize":2,"size":2,"fillSize":0,"averageFillPrice":0,"remainingSize":2}`, "o-15", order.Limit, order.Buy, order.Rejected, 2, 0, 2, 0},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					_, err := w.Write([]byte("[" + tc.reply + "]"))
+					assert.NoError(t, err, "writing the placement response should not error")
+				}))
+				ex := new(Exchange)
+				require.NoError(t, testexch.Setup(ex), "Setup must not error")
+				ex.SkipAuthCheck = true
+				ex.SetCredentials(&accounts.Credentials{Key: "key", Secret: "c2VjcmV0", ClientID: "account"})
+				require.NoError(t, ex.SetHTTPClient(server.Client()), "SetHTTPClient must not error")
+				require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestSpot.String(), server.URL), "SetRunningURL must not error")
+
+				submit := &order.Submit{Exchange: ex.Name, Pair: currency.NewBTCUSD(), AssetType: asset.Spot, Side: tc.side, Type: tc.orderType, Amount: tc.amount}
+				if tc.orderType == order.Limit {
+					submit.Price = 60
+				}
+				got, err := ex.SubmitOrder(t.Context(), submit)
+				require.NoError(t, err, "SubmitOrder must not error")
+				assert.Equal(t, tc.orderID, got.OrderID, "SubmitOrder should keep the reported order ID")
+				if tc.orderID == "o-2" {
+					assert.Equal(t, "client-2", got.ClientOrderID, "SubmitOrder should keep the reported client order ID")
+				}
+				assert.Equal(t, tc.status, got.Status, "SubmitOrder should map the reported status")
+				assert.Equal(t, tc.amount, got.Amount, "SubmitOrder should retain the original size")
+				assert.Equal(t, tc.executed, got.ExecutedAmount, "SubmitOrder should retain the filled size")
+				assert.Equal(t, tc.remaining, got.RemainingAmount, "SubmitOrder should retain the reported remainder")
+				assert.Equal(t, tc.averagePrice, got.AverageExecutedPrice, "SubmitOrder should retain the average fill price")
+			})
+		}
+	})
 	t.Run("client order identifier on the wire", func(t *testing.T) {
 		t.Parallel()
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

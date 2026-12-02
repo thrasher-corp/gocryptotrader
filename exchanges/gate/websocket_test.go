@@ -861,6 +861,11 @@ func TestProcessSpotOrdersMerge(t *testing.T) {
 				{event: "update", finishAs: "open", left: "22509.39", filledAmount: "0.125", filledTotal: "7500.61", average: "60004.9", fee: "0", executed: 0.125, total: 7500.61, wantAverage: 60004.9},
 				{event: "update", finishAs: "open", left: "7508.63", filledAmount: "0.375", filledTotal: "22501.37", average: "60003.7", fee: "0.00001", executed: 0.375, total: 22501.37, wantAverage: 60003.7, wantFee: 0.00001, feeAsset: currency.BTC},
 			}},
+			{name: "spot limit buy with fees paid in points, GT and BTC", fields: `"type":"limit","account":"spot","side":"buy","amount":"0.5","price":"60010","fee_currency":"BTC"`, putLeft: "0.5", putExtra: `"gt_discount":true,`, pushes: []push{
+				{event: "update", finishAs: "open", left: "0.375", filledAmount: "0.125", filledTotal: "7500.61", average: "60004.9", fee: "0", extra: `"point_fee":"0.12","gt_discount":true,`, executed: 0.125, remaining: 0.375, total: 7500.61, wantAverage: 60004.9},
+				{event: "update", finishAs: "open", left: "0.125", filledAmount: "0.375", filledTotal: "22501.37", average: "60003.7", fee: "0.00075", extra: `"point_fee":"0.12","gt_fee":"0.0001","gt_discount":true,`, executed: 0.375, remaining: 0.125, total: 22501.37, wantAverage: 60003.7, wantFee: 0.00075, feeAsset: currency.BTC},
+				{event: "finish", finishAs: "filled", left: "0", filledAmount: "0.5", filledTotal: "30002.29", average: "60004.6", fee: "0.001", extra: `"point_fee":"0.12","gt_fee":"0.00012","gt_discount":true,`, executed: 0.5, total: 30002.29, wantAverage: 60004.6, wantFee: 0.001, feeAsset: currency.BTC, status: order.Filled},
+			}},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()

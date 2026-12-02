@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -228,7 +229,7 @@ func TestGetOrderDetails(t *testing.T) {
 	t.Parallel()
 	sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
 
-	_, err := e.GetOrderDetails(t.Context(), "1337", order.Bid.Lower(), testPair.Base.String())
+	_, err := e.GetOrderDetails(t.Context(), "1337", testPair.Base.String(), testPair.Quote.String())
 	require.NoError(t, err, "GetOrderDetails must not error")
 }
 
@@ -748,20 +749,34 @@ func TestGetOrderInfo(t *testing.T) {
 
 func TestGetOrderInfoFinalStatus(t *testing.T) {
 	t.Parallel()
+	const twoFills = `[{"units":"1.25","total":"73.71"},{"units":"0.75","total":"44.29"}]`
 	for _, tc := range []struct {
-		status   string
-		want     order.Status
-		quantity int
-	}{{"Completed", order.Filled, 2}, {"Cancel", order.PartiallyCancelled, 3}, {"Pending", order.PartiallyFilled, 3}} {
-		t.Run(tc.status, func(t *testing.T) {
+		name, status, side, quantity, contract string
+		want                                   order.Status
+		wantSide                               order.Side
+		amount, executed, remaining, quote     float64
+	}{
+		{"Completed", "Completed", "bid", "2", twoFills, order.Filled, order.Buy, 2, 2, 0, 118},
+		{"Cancel", "Cancel", "bid", "3", twoFills, order.PartiallyCancelled, order.Buy, 3, 2, 1, 118},
+		{"Pending", "Pending", "bid", "3", twoFills, order.PartiallyFilled, order.Buy, 3, 2, 1, 118},
+		{"unfilled sell cancelled", "Cancel", "ask", "3", "[]", order.Cancelled, order.Sell, 3, 0, 3, 0},
+		{"unfilled sell pending", "Pending", "ask", "3", "[]", order.Open, order.Sell, 3, 0, 3, 0},
+		{"sell cancelled after one fill", "Cancel", "ask", "0.75", `[{"units":"0.25","total":"15"}]`, order.PartiallyCancelled, order.Sell, 0.75, 0.25, 0.5, 15},
+		{"buy filled in fills that sum past its quantity in binary", "Completed", "bid", "0.3", `[{"units":"0.1","total":"6"},{"units":"0.2","total":"12"}]`, order.Filled, order.Buy, 0.3, 0.3, 0, 18},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				assert.Equal(t, privateOrderDetail, r.URL.Path, "lookup should use the detail endpoint")
+				assert.Equal(t, "/info/order_detail", r.URL.Path, "lookup should use the detail endpoint")
 				assert.NoError(t, r.ParseForm(), "lookup parameters should decode")
 				assert.Equal(t, "order-123", r.Form.Get("order_id"), "lookup should send the order ID")
 				assert.Equal(t, "BTC", r.Form.Get("order_currency"), "lookup should send the base currency")
 				assert.Equal(t, "KRW", r.Form.Get("payment_currency"), "lookup should send the quote currency")
-				_, err := fmt.Fprintf(w, `{"status":"0000","data":{"order_date":"1576661434072000","type":"bid","order_status":%q,"order_price":"60","order_qty":"%d","contract":[{"units":"1.25","total":"73.71"},{"units":"0.75","total":"44.29"}]}}`, tc.status, tc.quantity)
+				data := fmt.Sprintf(`{"order_date":"1576661434072000","type":%q,"order_status":%q,"order_price":"60","order_qty":%q,"contract":%s}`, tc.side, tc.status, tc.quantity, tc.contract)
+				if tc.name == "Completed" {
+					data = "[" + strings.Replace(data, `"order_date"`, `"transaction_date"`, 1) + "]"
+				}
+				_, err := fmt.Fprintf(w, `{"status":"0000","data":%s}`, data)
 				assert.NoError(t, err, "writing the order response should not error")
 			}))
 			ex := new(Exchange)
@@ -775,8 +790,8 @@ func TestGetOrderInfoFinalStatus(t *testing.T) {
 			require.NoError(t, err, "GetOrderInfo must not error")
 			assert.Equal(t, &order.Detail{
 				OrderID: "order-123", Exchange: ex.Name, AssetType: asset.Spot, Pair: testPair,
-				Status: tc.want, Side: order.Buy, Price: 60, Amount: float64(tc.quantity), Date: time.UnixMilli(1576661434072),
-				ExecutedAmount: 2, RemainingAmount: float64(tc.quantity - 2), ExecutedQuoteAmount: 118,
+				Status: tc.want, Side: tc.wantSide, Price: 60, Amount: tc.amount, Date: time.UnixMilli(1576661434072),
+				ExecutedAmount: tc.executed, RemainingAmount: tc.remaining, ExecutedQuoteAmount: tc.quote,
 			}, got, "GetOrderInfo should map the order status and cumulative fills")
 		})
 	}

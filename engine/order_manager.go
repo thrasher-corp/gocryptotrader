@@ -671,6 +671,10 @@ func (m *OrderManager) processOrders(ctx context.Context) {
 				exchanges[x].GetName())
 		}
 		enabledAssets := exchanges[x].GetAssetTypes(true)
+		var sweepPairs currency.Pairs
+		listed := make(map[uuid.UUID]struct{})
+		supportedFeatures := exchanges[x].GetSupportedFeatures()
+		getOrder := supportedFeatures.RESTCapabilities.GetOrder
 		for y := range enabledAssets {
 			var pairs currency.Pairs
 			pairs, err = exchanges[x].GetEnabledPairs(enabledAssets[y])
@@ -693,9 +697,6 @@ func (m *OrderManager) processOrders(ctx context.Context) {
 				continue
 			}
 
-			filter := &order.Filter{Exchange: exchanges[x].GetName(), AssetType: enabledAssets[y]}
-			orders := m.orderStore.getActiveOrders(filter)
-			order.FilterOrdersByPairs(&orders, pairs)
 			var result []order.Detail
 			result, err = exchanges[x].GetActiveOrders(ctx, &order.MultiOrderRequest{
 				Side:      order.AnySide,
@@ -711,6 +712,9 @@ func (m *OrderManager) processOrders(ctx context.Context) {
 					err)
 				continue
 			}
+			if getOrder {
+				sweepPairs = append(sweepPairs, pairs...)
+			}
 			for z := range result {
 				var upsertResponse *OrderUpsertResponse
 				upsertResponse, err = m.UpsertOrder(&result[z])
@@ -718,29 +722,18 @@ func (m *OrderManager) processOrders(ctx context.Context) {
 					log.Errorln(log.OrderMgr, err)
 					continue
 				}
-				for i := range orders {
-					if orders[i].InternalOrderID != upsertResponse.OrderDetails.InternalOrderID {
-						continue
-					}
-					orders[i] = orders[len(orders)-1]
-					orders = orders[:len(orders)-1]
-					break
+				if getOrder {
+					listed[upsertResponse.OrderDetails.InternalOrderID] = struct{}{}
 				}
 			}
 
-			if exchanges[x].GetBase().GetSupportedFeatures().RESTCapabilities.GetOrder {
-				wg.Add(1)
-				go m.processMatchingOrders(ctx, exchanges[x], orders, &wg)
-			}
-
-			supportedFeatures := exchanges[x].GetSupportedFeatures()
 			if m.activelyTrackFuturesPositions && enabledAssets[y].IsFutures() && supportedFeatures.FuturesCapabilities.OrderManagerPositionTracking {
 				var positions []futures.PositionResponse
 				var sd time.Time
 				sd, err = m.orderStore.futuresPositionController.LastUpdated()
 				if err != nil {
 					log.Errorln(log.OrderMgr, err)
-					return
+					continue
 				}
 				if sd.IsZero() {
 					sd = time.Now().Add(-m.futuresPositionSeekDuration)
@@ -755,7 +748,7 @@ func (m *OrderManager) processOrders(ctx context.Context) {
 					if !errors.Is(err, common.ErrNotYetImplemented) {
 						log.Errorln(log.OrderMgr, err)
 					}
-					return
+					continue
 				}
 				for z := range positions {
 					if len(positions[z].Orders) == 0 {
@@ -766,6 +759,20 @@ func (m *OrderManager) processOrders(ctx context.Context) {
 						log.Errorf(log.OrderMgr, "unable to process future positions for %v %v %v. err: %v", exchanges[x].GetName(), positions[z].Asset, positions[z].Pair, err)
 					}
 				}
+			}
+		}
+		if len(sweepPairs) != 0 {
+			// Orders may omit their asset or share a pair across assets. Check
+			// every successful listing before polling a missing ID once.
+			orders := m.orderStore.getActiveOrders(&order.Filter{Exchange: exchanges[x].GetName()})
+			order.FilterOrdersByPairs(&orders, sweepPairs)
+			orders = slices.DeleteFunc(orders, func(o order.Detail) bool {
+				_, ok := listed[o.InternalOrderID]
+				return ok
+			})
+			if len(orders) != 0 {
+				wg.Add(1)
+				go m.processMatchingOrders(ctx, exchanges[x], orders, &wg)
 			}
 		}
 	}
@@ -934,7 +941,8 @@ func (m *OrderManager) UpsertOrder(od *order.Detail) (resp *OrderUpsertResponse,
 	if err != nil {
 		msg = fmt.Sprintf(
 			"Exchange %s unable to upsert order ID=%v internal ID=%v pair=%v price=%.8f amount=%.8f side=%v type=%v status=%v: %s",
-			od.Exchange, od.OrderID, od.InternalOrderID, od.Pair, od.Price, od.Amount, od.Side, od.Type, od.Status, err)
+			od.Exchange, od.OrderID, od.InternalOrderID, od.Pair, od.Price, od.Amount, od.Side, od.Type, od.Status, err,
+		)
 		return nil, err
 	}
 
@@ -1053,12 +1061,6 @@ func (s *store) upsert(od *order.Detail) (*OrderUpsertResponse, error) {
 	}
 	s.m.Lock()
 	defer s.m.Unlock()
-	if od.AssetType.IsFutures() {
-		err = s.futuresPositionController.TrackNewOrder(od)
-		if err != nil && !errors.Is(err, futures.ErrPositionClosed) {
-			return nil, err
-		}
-	}
 	// TODO: Return pointer to slice because new orders we are accessing map
 	// twice for lookup.
 	exchangeOrders := s.Orders[lName]
@@ -1066,14 +1068,25 @@ func (s *store) upsert(od *order.Detail) (*OrderUpsertResponse, error) {
 		if exchangeOrders[x].OrderID != od.OrderID {
 			continue
 		}
-		err := exchangeOrders[x].UpdateOrderFromDetail(od)
-		if err != nil {
+		merged := exchangeOrders[x].Copy()
+		if err := merged.UpdateOrderFromDetail(od); err != nil {
 			return nil, err
 		}
+		if merged.AssetType.IsFutures() && merged.Amount > 0 {
+			if err := s.futuresPositionController.TrackNewOrder(&merged); err != nil && !errors.Is(err, futures.ErrPositionClosed) {
+				return nil, err
+			}
+		}
+		*exchangeOrders[x] = merged
 		return &OrderUpsertResponse{
 			OrderDetails: exchangeOrders[x].Copy(),
 			IsNewOrder:   false,
 		}, nil
+	}
+	if od.AssetType.IsFutures() && od.Amount > 0 {
+		if err := s.futuresPositionController.TrackNewOrder(od); err != nil && !errors.Is(err, futures.ErrPositionClosed) {
+			return nil, err
+		}
 	}
 	// Untracked websocket orders will not have internalIDs yet
 	od.GenerateInternalOrderID()

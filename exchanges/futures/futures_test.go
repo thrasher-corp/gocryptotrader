@@ -196,6 +196,36 @@ func TestTrackNewOrder(t *testing.T) {
 	var ptp *PositionTracker
 	err = ptp.TrackNewOrder(nil, false)
 	assert.ErrorIs(t, err, common.ErrNilPointer)
+
+	t.Run("repeated order does not book exposure again", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name string
+			lag  time.Duration
+		}{{"original date", 0}, {"later date", 5 * time.Millisecond}} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				trackerSetup := *setup
+				tracker, err := SetupPositionTracker(&trackerSetup)
+				require.NoError(t, err, "SetupPositionTracker must not error")
+				original := order.Detail{
+					Exchange: exch, AssetType: item, Pair: pair, OrderID: "repeated",
+					Amount: 10, Price: 60, Side: order.Long, Status: order.Open,
+					Date: time.Unix(1700000000, 0),
+				}
+				require.NoError(t, tracker.TrackNewOrder(&original, true), "the original order must be tracked")
+				update := original
+				update.Status = order.Filled
+				update.ExecutedAmount = 10
+				update.Date = update.Date.Add(tc.lag)
+				require.NoError(t, tracker.TrackNewOrder(&update, false), "the update must be merged")
+				assert.Equal(t, order.Filled, tracker.longPositions[0].Status, "the order status should be updated")
+				assert.True(t, tracker.unrealisedPNL.IsZero(), "the repeated order should leave PNL unchanged")
+				require.Len(t, tracker.pnlHistory, 1, "the repeated order must not create a new PNL entry")
+				assert.True(t, tracker.pnlHistory[0].Exposure.Equal(decimal.NewFromInt(10)), "the position should include the order only once")
+			})
+		}
+	})
 }
 
 func TestSetupMultiPositionTracker(t *testing.T) {
