@@ -73,6 +73,19 @@ func TestGetExchangeInfo(t *testing.T) {
 		}
 	})
 
+	t.Run("decodes the quote notional limit flags", func(t *testing.T) {
+		t.Parallel()
+		ex := newTestServerExchange(t, func(w http.ResponseWriter, _ *http.Request) {
+			// Made up: Binance.US sends both flags false for every symbol
+			writeResponse(t, w, `{"symbols":[{"symbol":"BTCUSDT","marketQuoteNotionalLimitAllowed":true,"limitQuoteNotionalLimitAllowed":false},{"symbol":"ETHUSDT","marketQuoteNotionalLimitAllowed":false,"limitQuoteNotionalLimitAllowed":true}]}`)
+		})
+		result, err := ex.GetExchangeInfo(t.Context(), nil)
+		require.NoError(t, err, "GetExchangeInfo must not error")
+		require.NotNil(t, result, "GetExchangeInfo must return a result")
+		exp := []SymbolInfo{{Symbol: "BTCUSDT", MarketQuoteNotionalLimitAllowed: true}, {Symbol: "ETHUSDT", LimitQuoteNotionalLimitAllowed: true}}
+		assert.Equal(t, exp, result.Symbols, "GetExchangeInfo should decode each symbol's quote notional limit flags")
+	})
+
 	ensureTradablePairs(t)
 	result, err := e.GetExchangeInfo(t.Context(), &ExchangeInfoRequest{Symbols: currency.Pairs{spotTradablePair}})
 	require.NoError(t, err, "GetExchangeInfo must not error")

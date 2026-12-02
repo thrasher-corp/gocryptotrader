@@ -42,6 +42,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/ticker"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/trade"
+	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
 	"github.com/thrasher-corp/gocryptotrader/internal/testing/standin"
 	testutils "github.com/thrasher-corp/gocryptotrader/internal/testing/utils"
 	"github.com/thrasher-corp/gocryptotrader/portfolio/withdraw"
@@ -929,8 +930,12 @@ func TestUpdateTickers(t *testing.T) {
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
 		skipUnlessLive(t, false)
-		require.NoError(t, e.UpdateTickers(t.Context(), asset.Spot), "UpdateTickers must not error")
-		_, err := ticker.GetTicker(e.Name, spotTradablePair, asset.Spot)
+		ex := new(Exchange)
+		require.NoError(t, testexch.Setup(ex), "Setup must not error")
+		testexch.UpdatePairsOnce(t, ex)
+		ex.Name = t.Name()
+		require.NoError(t, ex.UpdateTickers(t.Context(), asset.Spot), "UpdateTickers must not error")
+		_, err := ticker.GetTicker(ex.Name, spotTradablePair, asset.Spot)
 		assert.NoError(t, err, "UpdateTickers should store the enabled pair's ticker")
 	})
 

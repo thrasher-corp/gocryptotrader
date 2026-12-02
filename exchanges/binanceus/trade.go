@@ -164,11 +164,11 @@ func (e *Exchange) openOrders(ctx context.Context, pair currency.Pair, allSymbol
 
 // CancelExistingOrder cancels an active order by OrderID or OriginalClientOrderID. When both are set both are sent, and
 // Binance.US cancels the order only when they name the same one
-func (e *Exchange) CancelExistingOrder(ctx context.Context, req *CancelOrderRequest) (*CancelOrderResponse, error) {
+func (e *Exchange) CancelExistingOrder(ctx context.Context, req *CancelOrderRequest) (*CancelledOpenOrderResponse, error) {
 	return e.cancelExistingOrder(ctx, req, false)
 }
 
-func (e *Exchange) cancelExistingOrder(ctx context.Context, req *CancelOrderRequest, useWebsocket bool) (*CancelOrderResponse, error) {
+func (e *Exchange) cancelExistingOrder(ctx context.Context, req *CancelOrderRequest, useWebsocket bool) (*CancelledOpenOrderResponse, error) {
 	if err := common.NilGuard(req); err != nil {
 		return nil, err
 	}
@@ -193,7 +193,7 @@ func (e *Exchange) cancelExistingOrder(ctx context.Context, req *CancelOrderRequ
 	if req.CancelRestrictions != "" {
 		params.Set("cancelRestrictions", string(req.CancelRestrictions))
 	}
-	var resp *CancelOrderResponse
+	var resp *CancelledOpenOrderResponse
 	return resp, e.sendSignedRequest(ctx, useWebsocket, http.MethodDelete, "/api/v3/order", "order.cancel", params, cancelRate, &resp)
 }
 

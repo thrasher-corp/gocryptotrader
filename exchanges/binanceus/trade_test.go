@@ -125,6 +125,55 @@ func TestNewOrder(t *testing.T) {
 		assert.Equal(t, &NewOrderResponse{Symbol: "BTCUSDT", OrderID: 1}, result, "NewOrder should decode the response")
 	})
 
+	t.Run("decodes the matches self-trade prevention prevented", func(t *testing.T) {
+		t.Parallel()
+		// Binance.US's STP FAQ's taker orders, Scenario D's on BTCUSDT
+		for _, tc := range []struct {
+			name  string
+			mode  SelfTradePreventionMode
+			reply string
+			exp   *NewOrderResponse
+		}{
+			{
+				name:  "EXPIRE_MAKER against three orders",
+				mode:  SelfTradePreventionModeExpireMaker,
+				reply: `{"symbol":"BTCUSDT","orderId":5,"orderListId":-1,"clientOrderId":"WRzbhp257NhZsIJW4y2Nri","transactTime":1670217957498,"price":"1.000000","origQty":"3.000000","executedQty":"0.000000","cummulativeQuoteQty":"0.000000","status":"NEW","timeInForce":"GTC","type":"LIMIT","side":"SELL","workingTime":1670217957498,"fills":[],"preventedMatches":[{"preventedMatchId":0,"makerOrderId":2,"price":"1.200000","makerPreventedQuantity":"1.200000"},{"preventedMatchId":1,"makerOrderId":3,"price":"1.100000","makerPreventedQuantity":"1.300000"},{"preventedMatchId":2,"makerOrderId":4,"price":"1.000000","makerPreventedQuantity":"8.100000"}],"selfTradePreventionMode":"EXPIRE_MAKER"}`,
+				exp: &NewOrderResponse{
+					Symbol: "BTCUSDT", OrderID: 5, OrderListID: -1, ClientOrderID: "WRzbhp257NhZsIJW4y2Nri", TransactTime: types.Time(time.UnixMilli(1670217957498)),
+					Price: 1, OriginalQuantity: 3, Status: "NEW", TimeInForce: TimeInForceGoodTillCancel, Type: OrderTypeLimit, Side: SideSell,
+					WorkingTime: 1670217957498, SelfTradePreventionMode: SelfTradePreventionModeExpireMaker, Fills: []OrderFill{},
+					PreventedMatches: []OrderPreventedMatch{
+						{MakerOrderID: 2, Price: 1.2, MakerPreventedQuantity: 1.2},
+						{PreventedMatchID: 1, MakerOrderID: 3, Price: 1.1, MakerPreventedQuantity: 1.3},
+						{PreventedMatchID: 2, MakerOrderID: 4, Price: 1, MakerPreventedQuantity: 8.1},
+					},
+				},
+			},
+			{
+				name:  "EXPIRE_BOTH in a trade group",
+				mode:  SelfTradePreventionModeExpireBoth,
+				reply: `{"symbol":"BTCUSDT","orderId":5,"orderListId":-1,"clientOrderId":"qMaz8yrOXk2iUIz74cFkiZ","transactTime":1673842413170,"price":"1.000000","origQty":"3.000000","executedQty":"0.000000","cummulativeQuoteQty":"0.000000","status":"EXPIRED_IN_MATCH","timeInForce":"GTC","type":"LIMIT","side":"SELL","workingTime":1673842413170,"fills":[],"preventedMatches":[{"preventedMatchId":0,"makerOrderId":2,"price":"1.000000","takerPreventedQuantity":"3.000000","makerPreventedQuantity":"1.000000"}],"selfTradePreventionMode":"EXPIRE_BOTH","tradeGroupId":1,"preventedQuantity":"3.000000"}`,
+				exp: &NewOrderResponse{
+					Symbol: "BTCUSDT", OrderID: 5, OrderListID: -1, ClientOrderID: "qMaz8yrOXk2iUIz74cFkiZ", TransactTime: types.Time(time.UnixMilli(1673842413170)),
+					Price: 1, OriginalQuantity: 3, Status: "EXPIRED_IN_MATCH", TimeInForce: TimeInForceGoodTillCancel, Type: OrderTypeLimit, Side: SideSell,
+					WorkingTime: 1673842413170, SelfTradePreventionMode: SelfTradePreventionModeExpireBoth, Fills: []OrderFill{},
+					PreventedMatches:  []OrderPreventedMatch{{MakerOrderID: 2, Price: 1, TakerPreventedQuantity: 3, MakerPreventedQuantity: 1}},
+					TradeGroupID:      1,
+					PreventedQuantity: 3,
+				},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				params := url.Values{"symbol": {"BTCUSDT"}, "side": {"SELL"}, "type": {"LIMIT"}, "timeInForce": {"GTC"}, "quantity": {"3"}, "price": {"1"}, "selfTradePreventionMode": {string(tc.mode)}}
+				ex := signedRequestExchange(t, http.MethodPost, "/api/v3/order", params, tc.reply)
+				result, err := ex.NewOrder(t.Context(), &NewOrderRequest{Symbol: currency.NewBTCUSDT(), Side: SideSell, Type: OrderTypeLimit, TimeInForce: TimeInForceGoodTillCancel, Quantity: 3, Price: 1, SelfTradePreventionMode: tc.mode})
+				require.NoError(t, err, "NewOrder must not error")
+				assert.Equal(t, tc.exp, result, "NewOrder should decode the prevented matches and the trade group ID")
+			})
+		}
+	})
+
 	if !mockTests && !canManipulateRealOrders {
 		t.Skip("canManipulateRealOrders is false; skipping a live order")
 	}
@@ -281,6 +330,17 @@ func TestCancelExistingOrder(t *testing.T) {
 		require.NoError(t, err, "CancelExistingOrder must not error")
 	})
 
+	t.Run("returns no result when Binance.US refuses the cancellation", func(t *testing.T) {
+		t.Parallel()
+		ex := newTestServerExchange(t, func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusBadRequest)
+			writeResponse(t, w, `{"code":-2011,"msg":"Unknown order sent."}`)
+		})
+		result, err := ex.CancelExistingOrder(t.Context(), &CancelOrderRequest{Symbol: currency.NewBTCUSDT(), OrderID: 4})
+		require.ErrorIs(t, err, errAPIResponse, "CancelExistingOrder must return the refusal")
+		assert.Nil(t, result, "CancelExistingOrder should return no result with a refusal")
+	})
+
 	if !mockTests && !canManipulateRealOrders {
 		t.Skip("canManipulateRealOrders is false; skipping a live cancellation")
 	}
@@ -288,7 +348,7 @@ func TestCancelExistingOrder(t *testing.T) {
 	result, err := e.CancelExistingOrder(t.Context(), &CancelOrderRequest{Symbol: currency.NewBTCUSDT(), OrderID: 4, OriginalClientOrderID: "myOrder1", NewClientOrderID: "cancelMyOrder1", CancelRestrictions: CancelRestrictionsOnlyNew})
 	require.NoError(t, err, "CancelExistingOrder must not error")
 	if mockTests {
-		exp := &CancelOrderResponse{
+		exp := &CancelledOpenOrderResponse{
 			Symbol:                  "BTCUSDT",
 			OriginalClientOrderID:   "myOrder1",
 			OrderID:                 4,
@@ -469,6 +529,40 @@ func TestCancelExistingOrderAndSendNewOrder(t *testing.T) {
 		assert.Equal(t, &CancelAndReplaceResponse{CancelResult: "SUCCESS", NewOrderResult: "SUCCESS"}, result, "CancelExistingOrderAndSendNewOrder should decode the outcome")
 	})
 
+	t.Run("decodes the matches self-trade prevention prevented for the new order", func(t *testing.T) {
+		t.Parallel()
+		exp := url.Values{
+			"symbol": {"BTCUSDT"}, "side": {"SELL"}, "type": {"LIMIT"}, "cancelReplaceMode": {"STOP_ON_FAILURE"}, "timeInForce": {"GTC"},
+			"quantity": {"1"}, "price": {"1"}, "cancelOrderId": {"9"}, "selfTradePreventionMode": {"EXPIRE_TAKER"},
+		}
+		// The cancelled order is the docs' cancel-replace example's, and the new order is Binance.US's STP FAQ's Scenario E
+		// taker order, on BTCUSDT
+		ex := signedRequestExchange(t, http.MethodPost, "/api/v3/order/cancelReplace", exp, `{"cancelResult":"SUCCESS","newOrderResult":"SUCCESS","cancelResponse":{"symbol":"BTCUSDT","origClientOrderId":"DnLo3vTAQcjha43lAZhZ0y","orderId":9,"orderListId":-1,"clientOrderId":"osxN3JXAtJvKvCqGeMWMVR","price":"0.01000000","origQty":"0.000100","executedQty":"0.00000000","cummulativeQuoteQty":"0.00000000","status":"CANCELED","timeInForce":"GTC","type":"LIMIT","side":"SELL","selfTradePreventionMode":"NONE"},"newOrderResponse":{"symbol":"BTCUSDT","orderId":1,"orderListId":-1,"clientOrderId":"zxrvnNNm1RXC3rkPLUPrc1","transactTime":1670220800315,"price":"1.000000","origQty":"1.000000","executedQty":"0.000000","cummulativeQuoteQty":"0.000000","status":"EXPIRED_IN_MATCH","timeInForce":"GTC","type":"LIMIT","side":"SELL","workingTime":1670220800315,"fills":[],"preventedMatches":[{"preventedMatchId":0,"makerOrderId":0,"price":"1.000000","takerPreventedQuantity":"1.000000"}],"selfTradePreventionMode":"EXPIRE_TAKER","preventedQuantity":"1.000000"}}`)
+		result, err := ex.CancelExistingOrderAndSendNewOrder(t.Context(), &CancelReplaceOrderRequest{
+			Symbol: currency.NewBTCUSDT(), Side: SideSell, Type: OrderTypeLimit, CancelReplaceMode: CancelReplaceModeStopOnFailure, TimeInForce: TimeInForceGoodTillCancel,
+			Quantity: 1, Price: 1, CancelOrderID: 9, SelfTradePreventionMode: SelfTradePreventionModeExpireTaker,
+		})
+		require.NoError(t, err, "CancelExistingOrderAndSendNewOrder must not error")
+		cancelled := CancelOrderResponse{
+			Symbol: "BTCUSDT", OriginalClientOrderID: "DnLo3vTAQcjha43lAZhZ0y", OrderID: 9, OrderListID: -1, ClientOrderID: "osxN3JXAtJvKvCqGeMWMVR",
+			Price: 0.01, OriginalQuantity: 0.0001, Status: "CANCELED", TimeInForce: TimeInForceGoodTillCancel, Type: OrderTypeLimit, Side: SideSell,
+			SelfTradePreventionMode: SelfTradePreventionModeNone,
+		}
+		newOrder := NewOrderResponse{
+			Symbol: "BTCUSDT", OrderID: 1, OrderListID: -1, ClientOrderID: "zxrvnNNm1RXC3rkPLUPrc1", TransactTime: types.Time(time.UnixMilli(1670220800315)),
+			Price: 1, OriginalQuantity: 1, Status: "EXPIRED_IN_MATCH", TimeInForce: TimeInForceGoodTillCancel, Type: OrderTypeLimit, Side: SideSell,
+			WorkingTime: 1670220800315, SelfTradePreventionMode: SelfTradePreventionModeExpireTaker, Fills: []OrderFill{},
+			PreventedMatches:  []OrderPreventedMatch{{Price: 1, TakerPreventedQuantity: 1}},
+			PreventedQuantity: 1,
+		}
+		assert.Equal(t, &CancelAndReplaceResponse{
+			CancelResult:     "SUCCESS",
+			NewOrderResult:   "SUCCESS",
+			CancelResponse:   CancelReplaceCancelResponse{CancelOrderResponse: cancelled},
+			NewOrderResponse: CancelReplaceNewOrderResponse{NewOrderResponse: newOrder},
+		}, result, "CancelExistingOrderAndSendNewOrder should decode each half, the new order's prevented matches included")
+	})
+
 	t.Run("returns both halves' outcome with a partial failure", func(t *testing.T) {
 		t.Parallel()
 		ex := newTestServerExchange(t, func(w http.ResponseWriter, _ *http.Request) {
@@ -558,7 +652,11 @@ func TestGetPreventedMatches(t *testing.T) {
 		result, err := ex.GetPreventedMatches(t.Context(), &PreventedMatchesRequest{Symbol: currency.NewBTCUSDT(), PreventedMatchID: 8})
 		require.NoError(t, err, "GetPreventedMatches must not error for an account in no trade group")
 		require.Len(t, result, 1, "GetPreventedMatches must return the prevented match")
-		assert.Equal(t, int64(-1), result[0].TradeGroupID, "GetPreventedMatches should decode the trade group ID of an account in no trade group")
+		exp := PreventedMatchResponse{
+			Symbol: "BTCUSDT", PreventedMatchID: 8, TakerOrderID: 12, MakerOrderID: 10, TradeGroupID: -1, SelfTradePreventionMode: SelfTradePreventionModeExpireBoth,
+			Price: 50, TakerPreventedQuantity: 1, MakerPreventedQuantity: 10, TransactTime: types.Time(time.UnixMilli(1663190634060)),
+		}
+		assert.Equal(t, exp, result[0], "GetPreventedMatches should decode every field of a prevented match of an account in no trade group")
 	})
 
 	t.Run("decodes a prevented match of an account in a trade group", func(t *testing.T) {

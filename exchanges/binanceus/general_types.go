@@ -58,6 +58,8 @@ type SymbolInfo struct {
 	CancelReplaceAllowed            bool           `json:"cancelReplaceAllowed"`
 	AmendAllowed                    bool           `json:"amendAllowed"`
 	PegInstructionsAllowed          bool           `json:"pegInstructionsAllowed"`
+	MarketQuoteNotionalLimitAllowed bool           `json:"marketQuoteNotionalLimitAllowed"`
+	LimitQuoteNotionalLimitAllowed  bool           `json:"limitQuoteNotionalLimitAllowed"`
 	IsSpotTradingAllowed            bool           `json:"isSpotTradingAllowed"`
 	IsMarginTradingAllowed          bool           `json:"isMarginTradingAllowed"`
 	Filters                         []SymbolFilter `json:"filters"`

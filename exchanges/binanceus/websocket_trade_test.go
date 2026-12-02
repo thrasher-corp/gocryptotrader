@@ -5,9 +5,11 @@ import (
 	"testing"
 	"time"
 
+	gws "github.com/gorilla/websocket"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/currency"
+	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
@@ -139,13 +141,53 @@ func TestWebsocketAPIOpenOrders(t *testing.T) {
 
 func TestWebsocketAPICancelExistingOrder(t *testing.T) {
 	t.Parallel()
+	t.Run("an order of an OCO", func(t *testing.T) {
+		t.Parallel()
+		// The docs' result for cancelling an order of an OCO, held by the cancel open orders fixture as its order list
+		orderList := websocketAPIFixtureResult[[]json.RawMessage](t, "openOrders.cancelAll", 0)[1]
+		ex := newWebsocketTestExchange(t)
+		useMockWebsocket(t, ex, ex.websocketAPIConnectionSetup(ex.Config), func(tb testing.TB, msg []byte, w *gws.Conn) error {
+			tb.Helper()
+			var req WebsocketAPIRequest
+			require.NoError(tb, json.Unmarshal(msg, &req), "request must decode")
+			assert.Equal(tb, "order.cancel", req.Method, "CancelExistingOrder should send order.cancel")
+			assert.Equal(tb, "12569099453", req.Params["orderId"], "CancelExistingOrder should send the order ID")
+			return w.WriteMessage(gws.TextMessage, []byte(`{"id":"`+req.ID+`","status":200,"result":`+string(orderList)+`}`))
+		})
+		require.NoError(t, ex.Websocket.Connect(t.Context()), "Connect must not error")
+		result, err := ex.WebsocketAPI().CancelExistingOrder(t.Context(), &CancelOrderRequest{Symbol: currency.NewBTCUSDT(), OrderID: 12569099453})
+		require.NoError(t, err, "CancelExistingOrder must not error")
+		report := func(origClientOrderID string, orderID uint64, orderType OrderType, price, stopPrice float64) OrderResponse {
+			return OrderResponse{
+				Symbol: "BTCUSDT", OriginalClientOrderID: origClientOrderID, OrderID: orderID, OrderListID: 19431, ClientOrderID: "OFFXQtxVFZ6Nbcg4PgE2DA",
+				Price: types.Number(price), OriginalQuantity: 0.0085, Status: "CANCELED", TimeInForce: TimeInForceGoodTillCancel, Type: orderType,
+				Side: SideBuy, SelfTradePreventionMode: SelfTradePreventionModeNone, StopPrice: types.Number(stopPrice),
+			}
+		}
+		exp := &CancelledOpenOrderResponse{
+			Symbol:            "BTCUSDT",
+			OrderListID:       19431,
+			ContingencyType:   "OCO",
+			ListStatusType:    "ALL_DONE",
+			ListOrderStatus:   "ALL_DONE",
+			ListClientOrderID: "iuVNVJYYrByz6C4yGOPPK0",
+			TransactionTime:   types.Time(time.UnixMilli(1660803702431)),
+			Orders:            []OrderListOrder{{Symbol: "BTCUSDT", OrderID: 12569099453, ClientOrderID: "bX5wROblo6YeDwa9iTLeyY"}, {Symbol: "BTCUSDT", OrderID: 12569099454, ClientOrderID: "Tnu2IP0J5Y4mxw3IATBfmW"}},
+			OrderReports: []OrderResponse{
+				report("bX5wROblo6YeDwa9iTLeyY", 12569099453, OrderTypeStopLossLimit, 23450.5, 23430),
+				report("Tnu2IP0J5Y4mxw3IATBfmW", 12569099454, OrderTypeLimitMaker, 23400, 0),
+			},
+		}
+		assert.Equal(t, exp, result, "CancelExistingOrder should decode the cancelled order list")
+	})
+
 	ex := newWebsocketAPITestExchange(t, true, canManipulateRealOrders)
 	result, err := ex.WebsocketAPI().CancelExistingOrder(t.Context(), &CancelOrderRequest{Symbol: currency.NewBTCUSDT(), OrderID: 4, OriginalClientOrderID: "myOrder1", NewClientOrderID: "cancelMyOrder1", CancelRestrictions: CancelRestrictionsOnlyNew})
 	require.NoError(t, err, "CancelExistingOrder must not error")
 	if !mockTests {
 		return
 	}
-	exp := &CancelOrderResponse{
+	exp := &CancelledOpenOrderResponse{
 		Symbol:                     "BTCUSDT",
 		OriginalClientOrderID:      "4d96324ff9d44481926157",
 		OrderID:                    12569099453,

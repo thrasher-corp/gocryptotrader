@@ -20,6 +20,7 @@ type AccountResponse struct {
 	CanDeposit                    bool            `json:"canDeposit"`
 	Brokered                      bool            `json:"brokered"`
 	RequireSelfTradePrevention    bool            `json:"requireSelfTradePrevention"`
+	TradeGroupID                  int64           `json:"tradeGroupId"` // -1 when the account is in no trade group
 	UpdateTime                    types.Time      `json:"updateTime"`
 	AccountType                   string          `json:"accountType"`
 	Balances                      []Balance       `json:"balances"`

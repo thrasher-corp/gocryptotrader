@@ -92,9 +92,8 @@ func skipIfCredentialsUnset(t *testing.T) {
 	}
 }
 
-// skipUnlessLive skips a wrapper test's live case, which runs on the package's exchange: in mock mode, as the recorded
-// responses do not cover the wrapper's requests, and in live mode without the credentials or the permission to
-// manipulate orders the case needs
+// skipUnlessLive skips a wrapper test's live case: in mock mode, as the recorded responses do not cover the wrapper's
+// requests, and in live mode without the credentials or the permission to manipulate orders the case needs
 func skipUnlessLive(t *testing.T, authenticated bool, canManipulateOrders ...bool) {
 	t.Helper()
 	if mockTests {
@@ -682,15 +681,17 @@ func TestTimedOutRequestRetries(t *testing.T) {
 				_, err := io.Copy(io.Discard, r.Body)
 				assert.NoError(t, err, "reading the request body should not error")
 				if requests.Add(1) == 1 {
+					// Held well past the client's timeout, as a host stall can otherwise let this empty answer arrive first
 					select {
 					case <-r.Context().Done():
-					case <-time.After(time.Second):
+					case <-time.After(10 * time.Second):
 					}
 					return
 				}
 				w.WriteHeader(http.StatusBadRequest)
 			})
-			require.NoError(t, ex.SetHTTPClientTimeout(250*time.Millisecond), "SetHTTPClientTimeout must not error")
+			// Long enough to outlast a host stall, which could otherwise end a call before the server counts its request
+			require.NoError(t, ex.SetHTTPClientTimeout(2*time.Second), "SetHTTPClientTimeout must not error")
 			err := tc.call(t.Context(), ex)
 			if tc.retried {
 				assert.ErrorIsf(t, err, request.ErrBadStatus, "%s should return its retry's reply", tc.name)

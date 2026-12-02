@@ -63,7 +63,20 @@ type NewOrderResponse struct {
 	WorkingTime             int64                   `json:"workingTime"`
 	SelfTradePreventionMode SelfTradePreventionMode `json:"selfTradePreventionMode"`
 	Fills                   []OrderFill             `json:"fills"`
+	PreventedMatches        []OrderPreventedMatch   `json:"preventedMatches"`
+	TradeGroupID            int64                   `json:"tradeGroupId"` // Sent with a prevented match, for an account in a trade group; int64 as AccountResponse's can be -1
 	OrderConditionalFields
+}
+
+// OrderPreventedMatch holds a match that self-trade prevention (STP) prevented as an order was placed.
+// TakerPreventedQuantity is sent under EXPIRE_TAKER and EXPIRE_BOTH, MakerPreventedQuantity under EXPIRE_MAKER and
+// EXPIRE_BOTH
+type OrderPreventedMatch struct {
+	PreventedMatchID       uint64       `json:"preventedMatchId"`
+	MakerOrderID           uint64       `json:"makerOrderId"`
+	Price                  types.Number `json:"price"`
+	TakerPreventedQuantity types.Number `json:"takerPreventedQuantity"`
+	MakerPreventedQuantity types.Number `json:"makerPreventedQuantity"`
 }
 
 // OrderFill holds a fill of a new order
@@ -130,8 +143,8 @@ type CancelOrderResponse struct {
 	OrderConditionalFields
 }
 
-// CancelledOpenOrderResponse holds an entry of a cancel open orders response: a cancelled order, or a cancelled order
-// list with its list status, orders and order reports
+// CancelledOpenOrderResponse holds a cancelled order, or a cancelled order list with its list status, orders and order
+// reports: an entry of a cancel open orders response, or the WebSocket API's response to cancelling an order of an OCO
 type CancelledOpenOrderResponse struct {
 	CancelOrderResponse
 	ContingencyType   string           `json:"contingencyType"`
@@ -243,6 +256,7 @@ type PreventedMatchResponse struct {
 	TradeGroupID            int64                   `json:"tradeGroupId"` // -1 when the account is in no trade group
 	SelfTradePreventionMode SelfTradePreventionMode `json:"selfTradePreventionMode"`
 	Price                   types.Number            `json:"price"`
+	TakerPreventedQuantity  types.Number            `json:"takerPreventedQuantity"`
 	MakerPreventedQuantity  types.Number            `json:"makerPreventedQuantity"`
 	TransactTime            types.Time              `json:"transactTime"`
 }

@@ -35,8 +35,9 @@ func (w WebsocketAPI) OpenOrders(ctx context.Context, pair currency.Pair) ([]Tra
 }
 
 // CancelExistingOrder cancels an active order as Exchange.CancelExistingOrder does, over the WebSocket API. Unlike
-// REST, the WebSocket API ignores OriginalClientOrderID when OrderID is set
-func (w WebsocketAPI) CancelExistingOrder(ctx context.Context, req *CancelOrderRequest) (*CancelOrderResponse, error) {
+// REST, the WebSocket API ignores OriginalClientOrderID when OrderID is set. Cancelling an order of an OCO cancels the
+// whole OCO, and the response then holds the order list
+func (w WebsocketAPI) CancelExistingOrder(ctx context.Context, req *CancelOrderRequest) (*CancelledOpenOrderResponse, error) {
 	return w.e.cancelExistingOrder(ctx, req, true)
 }
 

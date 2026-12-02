@@ -16,6 +16,27 @@ import (
 
 func TestGetAccount(t *testing.T) {
 	t.Parallel()
+	t.Run("decodes the trade group ID", func(t *testing.T) {
+		t.Parallel()
+		// Made up from the STP FAQ: this reply carries tradeGroupId, -1 for an account in no trade group
+		for _, tc := range []struct {
+			name, reply  string
+			tradeGroupID int64
+		}{
+			{name: "an account in no trade group", reply: `{"accountType":"SPOT","tradeGroupId":-1}`, tradeGroupID: -1},
+			{name: "an account in a trade group", reply: `{"accountType":"SPOT","tradeGroupId":2}`, tradeGroupID: 2},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				ex := signedRequestExchange(t, http.MethodGet, "/api/v3/account", url.Values{}, tc.reply)
+				result, err := ex.GetAccount(t.Context())
+				require.NoError(t, err, "GetAccount must not error")
+				require.NotNil(t, result, "GetAccount must return a result")
+				assert.Equal(t, tc.tradeGroupID, result.TradeGroupID, "GetAccount should decode the trade group ID")
+			})
+		}
+	})
+
 	skipIfCredentialsUnset(t)
 	result, err := e.GetAccount(t.Context())
 	require.NoError(t, err, "GetAccount must not error")
