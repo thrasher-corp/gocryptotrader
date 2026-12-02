@@ -2,9 +2,7 @@ package engine
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"net/http"
 	"reflect"
 	"runtime/debug"
 	"strings"
@@ -18,6 +16,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/gctrpc"
+	"github.com/thrasher-corp/gocryptotrader/internal/testing/standin"
 	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/reflect/protoregistry"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -32,14 +31,6 @@ const (
 	fillIntegers
 	fillLevels
 )
-
-var errNoNetwork = errors.New("network access is disabled in this test")
-
-type noNetworkTransport struct{}
-
-func (noNetworkTransport) RoundTrip(*http.Request) (*http.Response, error) {
-	return nil, errNoNetwork
-}
 
 // TestRPCServerIncompleteRequests calls every unary handler with requests which leave fields out
 // A handler which reads an optional field before checking it panics here rather than in a running engine
@@ -72,7 +63,7 @@ func newIncompleteRequestServer(t *testing.T) (s *RPCServer, exchangeName string
 	t.Helper()
 	em := NewExchangeManager()
 	b := newFakeExchange(t, em, map[asset.Item]currency.Pairs{asset.Spot: {currency.NewBTCUSD()}})
-	require.NoError(t, b.SetHTTPClient(&http.Client{Transport: noNetworkTransport{}}), "SetHTTPClient must not error")
+	require.NoError(t, b.SetHTTPClient(standin.Client(standin.HostReplies(nil))), "SetHTTPClient must not error")
 	// LoadExchange always gives a running exchange its config, which handlers that toggle features write to
 	b.Config = &config.Exchange{Name: b.Name, Features: &config.FeaturesConfig{}}
 	return &RPCServer{Engine: &Engine{Config: &config.Config{}, ExchangeManager: em}}, b.Name

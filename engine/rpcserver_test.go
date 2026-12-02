@@ -312,6 +312,18 @@ func newCandleRequestRecorder(t *testing.T, em *ExchangeManager) (name string, r
 	return exch.GetName(), requested
 }
 
+// recentTradesRecorder records the currencies and asset of each recent trades request it passes on to the exchange it
+// wraps
+type recentTradesRecorder struct {
+	exchange.IBotExchange
+	requested *[]key.PairAsset
+}
+
+func (r recentTradesRecorder) GetRecentTrades(ctx context.Context, p currency.Pair, a asset.Item) ([]trade.Data, error) {
+	*r.requested = append(*r.requested, key.PairAsset{Base: p.Base.Item, Quote: p.Quote.Item, Asset: a})
+	return r.IBotExchange.GetRecentTrades(ctx, p, a)
+}
+
 func (f fExchange) GetCurrencyTradeURL(_ context.Context, _ asset.Item, _ currency.Pair) (string, error) {
 	return "https://google.com", nil
 }
@@ -873,9 +885,8 @@ func TestGetHistoricCandles(t *testing.T) {
 		ExRequest:    true,
 	})
 	require.NoError(t, err)
-	if len(results.Candle) == 0 {
-		t.Error("expected results")
-	}
+	require.Len(t, results.Candle, 1, "GetHistoricCandles must return one candle for the synced hour")
+	synced := results.Candle
 
 	// db run
 	results, err = s.GetHistoricCandles(t.Context(), &gctrpc.GetHistoricCandlesRequest{
@@ -894,38 +905,50 @@ func TestGetHistoricCandles(t *testing.T) {
 	if len(results.Candle) == 0 {
 		t.Error("expected results")
 	}
+	tradeTime := time.Date(2020, 0, 0, 2, 0, 0, 0, time.UTC)
 	err = trade.SaveTradesToDatabase(trade.Data{
 		TID:          "test123",
 		Exchange:     testExchange,
 		CurrencyPair: cp,
 		AssetType:    asset.Spot,
-		Price:        1337,
+		Price:        7331,
 		Amount:       1337,
 		Side:         order.Buy,
-		Timestamp:    time.Date(2020, 0, 0, 2, 0, 0, 0, time.UTC),
+		Timestamp:    tradeTime,
 	})
 	if err != nil {
 		t.Error(err)
 		return
 	}
-	// db run including trades
-	results, err = s.GetHistoricCandles(t.Context(), &gctrpc.GetHistoricCandlesRequest{
+	// db runs with the trade stored, which only FillMissingWithTrades turns into a candle after the synced one
+	request := &gctrpc.GetHistoricCandlesRequest{
 		Exchange: testExchange,
 		Pair: &gctrpc.CurrencyPair{
 			Base:  cp.Base.String(),
 			Quote: cp.Quote.String(),
 		},
-		AssetType:             asset.Spot.String(),
-		Start:                 defaultStart.Format(common.SimpleTimeFormatWithTimezone),
-		End:                   time.Date(2020, 0, 0, 3, 0, 0, 0, time.UTC).Format(common.SimpleTimeFormatWithTimezone),
-		TimeInterval:          int64(kline.OneHour.Duration()),
-		UseDb:                 true,
-		FillMissingWithTrades: true,
-	})
-	require.NoError(t, err)
-	if results.Candle[len(results.Candle)-1].Close != 1337 {
-		t.Error("expected fancy new candle based off fancy new trade data")
+		AssetType:    asset.Spot.String(),
+		Start:        defaultStart.Format(common.SimpleTimeFormatWithTimezone),
+		End:          time.Date(2020, 0, 0, 3, 0, 0, 0, time.UTC).Format(common.SimpleTimeFormatWithTimezone),
+		TimeInterval: int64(kline.OneHour.Duration()),
+		UseDb:        true,
 	}
+	stored, err := s.GetHistoricCandles(t.Context(), request)
+	require.NoError(t, err, "GetHistoricCandles must not error without FillMissingWithTrades")
+	candlesEqual := func(a, b *gctrpc.Candle) bool { return proto.Equal(a, b) }
+	assert.Truef(t, slices.EqualFunc(synced, stored.Candle, candlesEqual), "GetHistoricCandles should return the synced candle without FillMissingWithTrades: %v, not %v", synced, stored.Candle)
+	request.FillMissingWithTrades = true
+	results, err = s.GetHistoricCandles(t.Context(), request)
+	require.NoError(t, err)
+	want := append(slices.Clone(synced), &gctrpc.Candle{
+		Time:   tradeTime.Format(common.SimpleTimeFormatWithTimezone),
+		Open:   7331,
+		High:   7331,
+		Low:    7331,
+		Close:  7331,
+		Volume: 1337,
+	})
+	assert.Truef(t, slices.EqualFunc(want, results.Candle, candlesEqual), "GetHistoricCandles should return the synced candle and one filled from the stored trade: %v, not %v", want, results.Candle)
 
 	// Subtests run serially, as the deferred CleanRPCTest closes the shared database and removes its file
 	t.Run("range too large", func(t *testing.T) {
@@ -1333,7 +1356,13 @@ func TestGetRecentTrades(t *testing.T) {
 	})
 	assert.ErrorIs(t, err, ErrExchangeNotFound)
 
-	_, err = s.GetRecentTrades(t.Context(), &gctrpc.GetSavedTradesRequest{
+	exch, err := s.GetExchangeByName(testExchange)
+	require.NoError(t, err, "GetExchangeByName must not error")
+	var requested []key.PairAsset
+	em := NewExchangeManager()
+	require.NoError(t, em.Add(recentTradesRecorder{IBotExchange: exch, requested: &requested}), "Add must not error")
+	recorded := RPCServer{Engine: &Engine{ExchangeManager: em}}
+	_, err = recorded.GetRecentTrades(t.Context(), &gctrpc.GetSavedTradesRequest{
 		Exchange: testExchange,
 		Pair: &gctrpc.CurrencyPair{
 			Delimiter: currency.DashDelimiter,
@@ -1342,9 +1371,11 @@ func TestGetRecentTrades(t *testing.T) {
 		},
 		AssetType: asset.Spot.String(),
 	})
-	if err != nil {
-		t.Error(err)
-	}
+	assert.NoError(t, err, "GetRecentTrades should not error")
+	require.Len(t, requested, 1, "GetRecentTrades must request trades from the exchange once")
+	assert.Same(t, currency.BTC.Item, requested[0].Base, "GetRecentTrades should forward the requested base currency")
+	assert.Same(t, currency.USD.Item, requested[0].Quote, "GetRecentTrades should forward the requested quote currency")
+	assert.Equal(t, asset.Spot, requested[0].Asset, "GetRecentTrades should forward the requested asset")
 }
 
 // dummyServer implements a basic RPC server interface for deployment in a test
