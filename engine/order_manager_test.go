@@ -277,7 +277,7 @@ func OrdersSetup(t *testing.T) *OrderManager {
 }
 
 // newOrderStoreTestManager returns a started order manager holding the test exchange with only its defaults set, for a test
-// that needs no pairs, which OrdersSetup requests from the exchange
+// that needs none of the pairs OrdersSetup loads from the test config
 func newOrderStoreTestManager(t *testing.T) *OrderManager {
 	t.Helper()
 	em := NewExchangeManager()
@@ -376,8 +376,8 @@ func TestExists(t *testing.T) {
 }
 
 func TestStore_modifyExisting(t *testing.T) {
-	// The trailing stop limit cases are serial and first, as tparallel asks a test with a parallel subtest to be parallel
-	// itself, which this one is not, and so the live Bitstamp setup of the steps after them cannot stop them
+	// OrdersSetup below can make the first load of the test config, which can set the global database path, so this test
+	// is serial, and so is the trailing stop limit group, as tparallel would otherwise ask this test to be parallel
 	t.Run("trailing stop limit prices", func(t *testing.T) {
 		for _, tc := range []struct {
 			name        string
@@ -398,6 +398,7 @@ func TestStore_modifyExisting(t *testing.T) {
 			{name: "trailing stop limit without a side replied to without a type", orderType: order.TrailingStopLimit, storedPrice: 79900, expPrice: 79900, expType: order.TrailingStopLimit},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
 				m := newOrderStoreTestManager(t)
 				require.NoError(t, m.orderStore.add(&order.Detail{Exchange: testExchange, AssetType: asset.Spot, Pair: currency.NewBTCUSD(), OrderID: "0", Type: order.TrailingStopLimit, Side: order.Sell, Price: 40100, TriggerPrice: 40000, Amount: 3}), "orderStore.add must not error for the order ahead of the one edited")
 				neighbour, err := m.orderStore.getByExchangeAndID(testExchange, "0")
@@ -1024,8 +1025,8 @@ func newModifyTestOrderManager(t *testing.T, orderType order.Type, side order.Si
 }
 
 func TestOrderManager_Modify(t *testing.T) {
-	// This group is serial, as tparallel asks a test with a parallel subtest to be parallel itself, which master's
-	// TestOrderManager_Modify is not, and first, so the live Bitstamp setup of the steps after it cannot stop it
+	// OrdersSetup below can make the first load of the test config, which can set the global database path, so this test
+	// is serial, and so are its groups, as tparallel would otherwise ask this test to be parallel
 	t.Run("price sent with an edit of the amount", func(t *testing.T) {
 		for _, tc := range []struct {
 			name      string
@@ -1499,9 +1500,10 @@ func TestGetOrdersActive(t *testing.T) {
 	}
 }
 
-func TestProcessMatchingOrders(t *testing.T) { //nolint:tparallel // Serial for OrdersSetup's live Bitstamp setup; the futures case needs no venue
+func TestProcessMatchingOrders(t *testing.T) {
+	// OrdersSetup below can make the first load of the test config, which can set the global database path, so this test
+	// is serial, and so is the futures case, as tparallel would otherwise ask this test to be parallel
 	t.Run("futures orders looked up only when their status is unknown", func(t *testing.T) {
-		t.Parallel()
 		m := newOrderStoreTestManager(t)
 		exch, err := m.orderStore.exchangeManager.GetExchangeByName(testExchange)
 		require.NoError(t, err, "GetExchangeByName must not error")
