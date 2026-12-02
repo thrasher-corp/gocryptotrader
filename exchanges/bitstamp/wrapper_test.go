@@ -41,6 +41,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/ticker"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/trade"
+	"github.com/thrasher-corp/gocryptotrader/internal/testing/configversion"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
 	testsubs "github.com/thrasher-corp/gocryptotrader/internal/testing/subscriptions"
 	testutils "github.com/thrasher-corp/gocryptotrader/internal/testing/utils"
@@ -279,12 +280,8 @@ func TestSetup(t *testing.T) {
 // update keep that requirement and the default client ID placeholder, and hold no perpetual contract pairs
 func previousVersionConfig(t *testing.T, subscriptions string) string {
 	t.Helper()
-	root, err := testutils.RootPathFromCWD()
-	require.NoError(t, err, "RootPathFromCWD must not error")
-	data, err := os.ReadFile(filepath.Join(root, "testdata", "configtest.json"))
-	require.NoError(t, err, "ReadFile must not error")
 	var saved map[string]json.RawMessage
-	require.NoError(t, json.Unmarshal(data, &saved), "Unmarshal must not error for the config")
+	require.NoError(t, json.Unmarshal(configversion.SavedConfig(t, 20), &saved), "Unmarshal must not error for the config")
 	var exchanges []map[string]json.RawMessage
 	require.NoError(t, json.Unmarshal(saved["exchanges"], &exchanges), "Unmarshal must not error for the exchanges")
 	i := slices.IndexFunc(exchanges, func(e map[string]json.RawMessage) bool { return string(e["name"]) == `"Bitstamp"` })
@@ -295,6 +292,7 @@ func previousVersionConfig(t *testing.T, subscriptions string) string {
 	require.NoError(t, json.Unmarshal(exchanges[i]["currencyPairs"], &currencyPairs), "Unmarshal must not error for the currency pairs")
 	require.NoError(t, json.Unmarshal(currencyPairs["pairs"], &pairs), "Unmarshal must not error for the pairs")
 	delete(pairs, "perpetualcontract")
+	var err error
 	currencyPairs["pairs"], err = json.Marshal(pairs)
 	require.NoError(t, err, "Marshal must not error for the pairs")
 	api["authenticatedSupport"] = json.RawMessage(`true`)
@@ -308,8 +306,7 @@ func previousVersionConfig(t *testing.T, subscriptions string) string {
 	}
 	saved["exchanges"], err = json.Marshal(exchanges)
 	require.NoError(t, err, "Marshal must not error for the exchanges")
-	saved["version"] = json.RawMessage(`20`)
-	data, err = json.Marshal(saved)
+	data, err := json.Marshal(saved)
 	require.NoError(t, err, "Marshal must not error for the config")
 	path := filepath.Join(t.TempDir(), "config.json")
 	require.NoError(t, os.WriteFile(path, data, 0o600), "WriteFile must not error")
