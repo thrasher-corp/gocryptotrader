@@ -77,7 +77,7 @@ func newMultiConnectionSetupExchange(tb testing.TB, websocketURL string, dialer 
 		Connector: func(ctx context.Context, conn websocket.Connection) error {
 			return conn.Dial(ctx, dialer, nil, nil)
 		},
-		GenerateSubscriptions: func() (subscription.List, error) {
+		GenerateSubscriptions: func(context.Context) (subscription.List, error) {
 			return e.Base.Features.Subscriptions.Clone(), nil
 		},
 		Subscriber:    func(context.Context, websocket.Connection, subscription.List) error { return nil },
@@ -373,6 +373,16 @@ func BenchmarkSetup(b *testing.B) {
 	}
 }
 
+func TestSetupWithConfig(t *testing.T) {
+	b := new(binance.Exchange)
+	require.NoError(t, SetupWithConfig(b, func(c *config.Exchange) { c.Verbose = true }), "SetupWithConfig must not error")
+	assert.True(t, b.IsVerbose(), "SetupWithConfig should set the exchange up from the changed config")
+
+	b = new(binance.Exchange)
+	require.NoError(t, SetupWithConfig(b, nil), "SetupWithConfig must not error without a configure function")
+	assert.False(t, b.IsVerbose(), "SetupWithConfig should leave the test config unchanged without a configure function")
+}
+
 // TestMockHTTPInstance exercises MockHTTPInstance
 // It runs serially, as several cases change the working directory
 func TestMockHTTPInstance(t *testing.T) {
@@ -659,20 +669,6 @@ func TestMockWebsocketInstance(t *testing.T) {
 	})
 }
 
-// failureRecorder records the failures reported through it instead of failing its test
-type failureRecorder struct {
-	testing.TB
-	failures  []string
-	onFailure func()
-}
-
-func (r *failureRecorder) Errorf(format string, args ...any) {
-	r.failures = append(r.failures, fmt.Sprintf(format, args...))
-	if r.onFailure != nil {
-		r.onFailure()
-	}
-}
-
 func TestMockHandlersTrack(t *testing.T) {
 	t.Parallel()
 
@@ -755,8 +751,8 @@ func TestMockHandlersTrack(t *testing.T) {
 			entered, release, returned := make(chan struct{}), make(chan struct{}), make(chan struct{})
 			var stopped <-chan struct{}
 			var reportedAfterReturn bool
-			rec := &failureRecorder{TB: t}
-			rec.onFailure = func() {
+			rec := &testutils.FailureRecorder{TB: t}
+			rec.OnFailure = func() {
 				select {
 				case <-stopped:
 					reportedAfterReturn = true
@@ -789,12 +785,12 @@ func TestMockHandlersTrack(t *testing.T) {
 			}
 			assert.ErrorIs(t, escaped, http.ErrAbortHandler, "track should abort the response of a handler that panics")
 			if tc.report == "" {
-				assert.Empty(t, rec.failures, "track should not report an aborted response")
+				assert.Empty(t, rec.Failures, "track should not report an aborted response")
 				return
 			}
-			require.Len(t, rec.failures, 1, "track must report the panic once")
-			assert.Contains(t, rec.failures[0], "Mock handler should not panic", "track should say what the failure is")
-			assert.Contains(t, rec.failures[0], tc.report, "track should report the panic's value")
+			require.Len(t, rec.Failures, 1, "track must report the panic once")
+			assert.Contains(t, rec.Failures[0], "Mock handler should not panic", "track should say what the failure is")
+			assert.Contains(t, rec.Failures[0], tc.report, "track should report the panic's value")
 			assert.False(t, reportedAfterReturn, "track should report the panic before its handler stops counting as running")
 		})
 	}

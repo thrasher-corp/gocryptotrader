@@ -324,12 +324,15 @@ func (m *Manager) flushChannels(ctx context.Context) error {
 	}
 
 	if !m.useMultiConnectionManagement {
-		newSubs, err := m.GenerateSubs()
+		newSubs, err := m.GenerateSubs(ctx)
 		if err != nil {
 			return err
 		}
 		return m.updateChannelSubscriptions(ctx, m.subscriptions, newSubs)
 	}
+
+	// A flush can connect a setup that a reconnect left without connections after an outage
+	defer m.reportConnectionsRestored(ctx)
 
 	var subscriptionError error
 	for _, ws := range m.snapshotConnectionManager() {
@@ -337,7 +340,7 @@ func (m *Manager) flushChannels(ctx context.Context) error {
 			continue
 		}
 
-		newSubs, err := ws.setup.GenerateSubscriptions()
+		newSubs, err := ws.setup.GenerateSubscriptions(ctx)
 		var fatalErr error
 		subscriptionError, fatalErr = collectSubscriptionGenerationError(subscriptionError, err)
 		if fatalErr != nil {
