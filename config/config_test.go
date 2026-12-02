@@ -1568,6 +1568,48 @@ func TestReadConfigFromFile(t *testing.T) {
 		require.NoError(t, json.Unmarshal([]byte(subscriptions), &expected), "Unmarshal must decode the saved subscriptions")
 		assert.Equal(t, expected, exch.Features.Subscriptions, "ReadConfigFromFile should keep Bitstamp's customised subscriptions as saved")
 	})
+
+	t.Run("Binance default subscription migration", func(t *testing.T) {
+		t.Parallel()
+		// Releases before the options endpoint version saved Binance's previous default subscriptions
+		savedVersion := strconv.Itoa(int(configversion.Number(t, new(optionsendpoint.Version)) - 1))
+		load := func(t *testing.T, name, subscriptions string) subscription.List {
+			t.Helper()
+			cfg := readSavedConfig(t, []byte(`{"version":`+savedVersion+`,"exchanges":[{"name":"`+name+`","features":{"subscriptions":`+subscriptions+`}}]}`))
+			require.Len(t, cfg.Exchanges, 1, "Binance entry must survive loading")
+			require.NotNil(t, cfg.Exchanges[0].Features, "Binance features must load")
+			return cfg.Exchanges[0].Features.Subscriptions
+		}
+		current := make(subscription.List, 0, 16)
+		for _, a := range []asset.Item{asset.Spot, asset.USDTMarginedFutures, asset.CoinMarginedFutures, asset.Options} {
+			current = append(current,
+				&subscription.Subscription{Enabled: true, Channel: subscription.TickerChannel, Asset: a},
+				&subscription.Subscription{Enabled: true, Channel: subscription.AllTradesChannel, Asset: a},
+				&subscription.Subscription{Enabled: true, Channel: subscription.CandlesChannel, Asset: a, Interval: kline.OneMin},
+				&subscription.Subscription{Enabled: true, Channel: subscription.OrderbookChannel, Asset: a, Interval: kline.HundredMilliseconds},
+			)
+		}
+		for _, tc := range []struct {
+			name, exchange, subscriptions string
+		}{
+			{"previous defaults", "Binance", `[{"enabled":true,"channel":"ticker","asset":"spot"},{"enabled":true,"channel":"allTrades","asset":"spot"},{"enabled":true,"channel":"candles","asset":"spot","interval":"1m"},{"enabled":true,"channel":"orderbook","asset":"spot","interval":"100ms"}]`},
+			{"previous defaults under a lower case name", "binance", `[{"enabled":true,"channel":"ticker","asset":"spot"},{"enabled":true,"channel":"allTrades","asset":"spot"},{"enabled":true,"channel":"candles","asset":"spot","interval":"1m"},{"enabled":true,"channel":"orderbook","asset":"spot","interval":"100ms"}]`},
+			{"previous defaults saved before subscriptions had assets", "BINANCE", `[{"enabled":true,"channel":"ticker"},{"enabled":true,"channel":"allTrades"},{"enabled":true,"channel":"candles","interval":"1m"},{"enabled":true,"channel":"orderbook","interval":"100ms"}]`},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				assert.Equal(t, current, load(t, tc.exchange, tc.subscriptions), "previous defaults should load as every asset's defaults")
+			})
+		}
+		t.Run("customised subscriptions", func(t *testing.T) {
+			t.Parallel()
+			exp := subscription.List{
+				{Enabled: true, Channel: subscription.TickerChannel, Asset: asset.Spot},
+				{Enabled: true, Channel: subscription.OrderbookChannel, Asset: asset.Spot, Interval: kline.HundredMilliseconds},
+			}
+			assert.Equal(t, exp, load(t, "Binance", `[{"enabled":true,"channel":"ticker","asset":"spot"},{"enabled":true,"channel":"orderbook","asset":"spot","interval":"100ms"}]`), "customised subscriptions should load unchanged")
+		})
+	})
 }
 
 // latestConfigVersion returns the version the loader upgrades every config to
@@ -2029,49 +2071,6 @@ func TestReadConfigFromReader(t *testing.T) {
 				assert.Equal(t, "wss://ws.okx.com/ws/v5/business", cfg.Exchanges[0].API.Endpoints["WebsocketSpotSupplementaryURL"], "business endpoint should migrate")
 			})
 		}
-	})
-	t.Run("Binance default subscription migration", func(t *testing.T) {
-		t.Parallel()
-		// Releases before the options endpoint version saved Binance's previous default subscriptions
-		savedVersion := strconv.Itoa(int(configversion.Number(t, new(optionsendpoint.Version)) - 1))
-		load := func(t *testing.T, name, subscriptions string) subscription.List {
-			t.Helper()
-			var cfg Config
-			require.NoError(t, cfg.readConfig(strings.NewReader(`{"version":`+savedVersion+`,"exchanges":[{"name":"`+name+`","features":{"subscriptions":`+subscriptions+`}}]}`)), "saved configuration must load and migrate")
-			assert.Equal(t, latestConfigVersion(t), cfg.Version, "saved configuration should advance to the latest version")
-			require.Len(t, cfg.Exchanges, 1, "Binance entry must survive loading")
-			require.NotNil(t, cfg.Exchanges[0].Features, "Binance features must load")
-			return cfg.Exchanges[0].Features.Subscriptions
-		}
-		current := make(subscription.List, 0, 16)
-		for _, a := range []asset.Item{asset.Spot, asset.USDTMarginedFutures, asset.CoinMarginedFutures, asset.Options} {
-			current = append(current,
-				&subscription.Subscription{Enabled: true, Channel: subscription.TickerChannel, Asset: a},
-				&subscription.Subscription{Enabled: true, Channel: subscription.AllTradesChannel, Asset: a},
-				&subscription.Subscription{Enabled: true, Channel: subscription.CandlesChannel, Asset: a, Interval: kline.OneMin},
-				&subscription.Subscription{Enabled: true, Channel: subscription.OrderbookChannel, Asset: a, Interval: kline.HundredMilliseconds},
-			)
-		}
-		for _, tc := range []struct {
-			name, exchange, subscriptions string
-		}{
-			{"previous defaults", "Binance", `[{"enabled":true,"channel":"ticker","asset":"spot"},{"enabled":true,"channel":"allTrades","asset":"spot"},{"enabled":true,"channel":"candles","asset":"spot","interval":"1m"},{"enabled":true,"channel":"orderbook","asset":"spot","interval":"100ms"}]`},
-			{"previous defaults under a lower case name", "binance", `[{"enabled":true,"channel":"ticker","asset":"spot"},{"enabled":true,"channel":"allTrades","asset":"spot"},{"enabled":true,"channel":"candles","asset":"spot","interval":"1m"},{"enabled":true,"channel":"orderbook","asset":"spot","interval":"100ms"}]`},
-			{"previous defaults saved before subscriptions had assets", "BINANCE", `[{"enabled":true,"channel":"ticker"},{"enabled":true,"channel":"allTrades"},{"enabled":true,"channel":"candles","interval":"1m"},{"enabled":true,"channel":"orderbook","interval":"100ms"}]`},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				t.Parallel()
-				assert.Equal(t, current, load(t, tc.exchange, tc.subscriptions), "previous defaults should load as every asset's defaults")
-			})
-		}
-		t.Run("customised subscriptions", func(t *testing.T) {
-			t.Parallel()
-			exp := subscription.List{
-				{Enabled: true, Channel: subscription.TickerChannel, Asset: asset.Spot},
-				{Enabled: true, Channel: subscription.OrderbookChannel, Asset: asset.Spot, Interval: kline.HundredMilliseconds},
-			}
-			assert.Equal(t, exp, load(t, "Binance", `[{"enabled":true,"channel":"ticker","asset":"spot"},{"enabled":true,"channel":"orderbook","asset":"spot","interval":"100ms"}]`), "customised subscriptions should load unchanged")
-		})
 	})
 }
 

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -1114,10 +1115,6 @@ func TestUpdateOrderFromDetail(t *testing.T) {
 	assert.Equal(t, lastUpdatedWithoutIncoming, od.LastUpdated)
 	assert.Equal(t, "8886776", od.TriggeredOrderID)
 
-	err = od.UpdateOrderFromDetail(&Detail{TriggeredOrderID: "22542187"})
-	require.NoError(t, err)
-	assert.Equal(t, "22542187", od.TriggeredOrderID)
-
 	id = uuid.NewV4()
 
 	om = &Detail{
@@ -1127,6 +1124,70 @@ func TestUpdateOrderFromDetail(t *testing.T) {
 	err = od.UpdateOrderFromDetail(om)
 	require.NoError(t, err)
 	assert.NotEqual(t, id, od.InternalOrderID, "Should not be able to update the internal order ID after initialisation")
+
+	storedAt := time.UnixMilli(1750515742297)
+	incomingAt := storedAt.Add(time.Second)
+	openOrder := Detail{
+		Exchange:         "Binance",
+		OrderID:          "2146760",
+		ClientOrderID:    "algo-client",
+		TriggeredOrderID: "8886776",
+		Pair:             currency.NewBTCUSDT(),
+		AssetType:        asset.USDTMarginedFutures,
+		Type:             StopLimit,
+		Side:             Sell,
+		Status:           New,
+		Price:            99,
+		Amount:           2,
+		TriggerPrice:     100,
+		Date:             storedAt.Add(-time.Minute),
+		LastUpdated:      storedAt,
+	}
+	closedOrder := openOrder
+	closedOrder.Status = Closed
+	closedOrder.ExecutedAmount = 2
+	closedOrder.AverageExecutedPrice = 99
+	closedOrder.CloseTime = storedAt
+	closedOrder.Trades = []TradeHistory{
+		{TID: "1", Price: 99, Amount: 1.5, Side: Sell, Timestamp: storedAt.Add(-time.Second)},
+		{TID: "2", Price: 99, Amount: 0.5, Side: Sell, Timestamp: storedAt},
+	}
+	for _, tc := range []struct {
+		name, incoming, exp        string
+		incomingAt, expLastUpdated time.Time
+	}{
+		{name: "absent triggered order ID", exp: "8886776", incomingAt: incomingAt, expLastUpdated: storedAt},
+		{name: "repeated triggered order ID", incoming: "8886776", exp: "8886776", incomingAt: incomingAt, expLastUpdated: storedAt},
+		{name: "replaced triggered order ID", incoming: "22542187", exp: "22542187", incomingAt: incomingAt, expLastUpdated: incomingAt},
+		{name: "replaced triggered order ID without an update time", incoming: "22542187", exp: "22542187"},
+	} {
+		for _, s := range []struct {
+			name  string
+			order Detail
+		}{
+			{name: "an open order", order: openOrder},
+			{name: "a closed order with fills", order: closedOrder},
+		} {
+			t.Run(tc.name+" on "+s.name, func(t *testing.T) {
+				t.Parallel()
+				stored := s.order
+				stored.InternalOrderID = uuid.NewV4()
+				d := stored
+				d.Trades = slices.Clone(stored.Trades)
+				callStart := time.Now()
+				require.NoError(t, d.UpdateOrderFromDetail(&Detail{TriggeredOrderID: tc.incoming, LastUpdated: tc.incomingAt}), "UpdateOrderFromDetail must not error")
+				callEnd := time.Now()
+				assert.Equal(t, tc.exp, d.TriggeredOrderID, "UpdateOrderFromDetail should keep the stored triggered order ID unless the update carries another")
+				if tc.expLastUpdated.IsZero() {
+					assert.WithinRange(t, d.LastUpdated, callStart, callEnd, "replacing the triggered order ID without an update time should set LastUpdated to the time of the call")
+				} else {
+					assert.Equal(t, tc.expLastUpdated, d.LastUpdated, "with nothing else differing, UpdateOrderFromDetail should keep LastUpdated unless it replaces the triggered order ID, then take the update's time if later")
+				}
+				stored.TriggeredOrderID, stored.LastUpdated = d.TriggeredOrderID, d.LastUpdated
+				assert.Equal(t, stored, d, "UpdateOrderFromDetail should leave the stored order's other fields unchanged")
+			})
+		}
+	}
 }
 
 // TestUpdateOrderFromDetailMergesFeeAsset asserts the commission currency propagates through order

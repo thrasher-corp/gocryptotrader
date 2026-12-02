@@ -26,6 +26,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/config"
+	optionsendpoint "github.com/thrasher-corp/gocryptotrader/config/versions/v24"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
@@ -42,6 +43,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/ticker"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/trade"
+	"github.com/thrasher-corp/gocryptotrader/internal/testing/configversion"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
 	testsubs "github.com/thrasher-corp/gocryptotrader/internal/testing/subscriptions"
 	testutils "github.com/thrasher-corp/gocryptotrader/internal/testing/utils"
@@ -2336,15 +2338,10 @@ func TestSetup(t *testing.T) {
 	})
 	t.Run("streams a saved configuration's subscriptions and the derivatives defaults it leaves out", func(t *testing.T) {
 		t.Parallel()
-		root, err := testutils.RootPathFromCWD()
-		require.NoError(t, err, "RootPathFromCWD must not error")
-		saved, err := os.ReadFile(filepath.Join(root, "testdata", "configtest.json"))
-		require.NoError(t, err, "ReadFile must read the test configuration")
-		// Version 23 is the last before Binance had derivatives streams
-		saved, err = jsonparser.Set(saved, []byte("23"), "version")
-		require.NoError(t, err, "Set must replace the configuration's version")
+		// The version before the options endpoint version is the last before Binance had derivatives streams
+		saved := configversion.SavedConfig(t, configversion.Number(t, new(optionsendpoint.Version))-1)
 		binanceIndex, i := -1, 0
-		_, err = jsonparser.ArrayEach(saved, func(exch []byte, _ jsonparser.ValueType, _ int, _ error) {
+		_, err := jsonparser.ArrayEach(saved, func(exch []byte, _ jsonparser.ValueType, _ int, _ error) {
 			if name, _ := jsonparser.GetString(exch, "name"); name == "Binance" {
 				binanceIndex = i
 			}

@@ -7,7 +7,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	v25 "github.com/thrasher-corp/gocryptotrader/config/versions/v25"
+	migration "github.com/thrasher-corp/gocryptotrader/config/versions/v25"
+	"github.com/thrasher-corp/gocryptotrader/internal/testing/configversion"
 )
 
 func savedSubscription(channel, asset, interval string) string {
@@ -140,7 +141,7 @@ func customised(defaults []string) map[string]string {
 
 func TestExchanges(t *testing.T) {
 	t.Parallel()
-	assert.Equal(t, []string{"Binance"}, new(v25.Version).Exchanges())
+	assert.Equal(t, []string{"Binance"}, new(migration.Version).Exchanges())
 }
 
 func TestUpgradeExchange(t *testing.T) {
@@ -226,10 +227,10 @@ func TestUpgradeExchange(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			out, err := new(v25.Version).UpgradeExchange(t.Context(), []byte(tc.in))
+			out, err := new(migration.Version).UpgradeExchange(t.Context(), []byte(tc.in))
 			require.NoError(t, err, "UpgradeExchange must not error")
 			assert.Equal(t, tc.exp, string(out), "UpgradeExchange should return the expected configuration")
-			again, err := new(v25.Version).UpgradeExchange(t.Context(), out)
+			again, err := new(migration.Version).UpgradeExchange(t.Context(), out)
 			require.NoError(t, err, "UpgradeExchange must not error on its own output")
 			assert.Equal(t, tc.exp, string(again), "UpgradeExchange should leave its own output as it is")
 		})
@@ -263,7 +264,7 @@ func TestUpgradeExchange(t *testing.T) {
 	for name, in := range unchanged {
 		t.Run("customised: "+name, func(t *testing.T) {
 			t.Parallel()
-			out, err := new(v25.Version).UpgradeExchange(t.Context(), []byte(in))
+			out, err := new(migration.Version).UpgradeExchange(t.Context(), []byte(in))
 			require.NoError(t, err, "UpgradeExchange must not error")
 			assert.Equal(t, in, string(out), "UpgradeExchange should leave the configuration as saved")
 		})
@@ -327,7 +328,7 @@ func TestDowngradeExchange(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			out, err := new(v25.Version).DowngradeExchange(t.Context(), []byte(tc.in))
+			out, err := new(migration.Version).DowngradeExchange(t.Context(), []byte(tc.in))
 			require.NoError(t, err, "DowngradeExchange must not error")
 			assert.Equal(t, tc.exp, string(out), "DowngradeExchange should return the expected configuration")
 		})
@@ -335,9 +336,18 @@ func TestDowngradeExchange(t *testing.T) {
 	for name, in := range customised(currentDefaults) {
 		t.Run("customised: "+name, func(t *testing.T) {
 			t.Parallel()
-			out, err := new(v25.Version).DowngradeExchange(t.Context(), []byte(in))
+			out, err := new(migration.Version).DowngradeExchange(t.Context(), []byte(in))
 			require.NoError(t, err, "DowngradeExchange must not error")
 			assert.Equal(t, in, string(out), "DowngradeExchange should leave the configuration as saved")
 		})
 	}
+}
+
+func TestRegisteredMigration(t *testing.T) {
+	t.Parallel()
+	// Kraken saves the same subscriptions as Binance's previous defaults, which only Binance's entry may replace
+	saved := func(binanceSubscriptions []string) string {
+		return `{"exchanges":[` + binance(list(binanceSubscriptions)) + `,{"name":"Kraken","features":{"subscriptions":` + list(previousDefaults) + `}}]}`
+	}
+	configversion.Migrate(t, new(migration.Version), saved(previousDefaults), saved(currentDefaults), saved(previousDefaults))
 }
