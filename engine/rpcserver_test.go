@@ -28,6 +28,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/database"
 	"github.com/thrasher-corp/gocryptotrader/database/repository"
+	"github.com/thrasher-corp/gocryptotrader/database/repository/candle"
 	dbexchange "github.com/thrasher-corp/gocryptotrader/database/repository/exchange"
 	sqltrade "github.com/thrasher-corp/gocryptotrader/database/repository/trade"
 	"github.com/thrasher-corp/gocryptotrader/dispatch"
@@ -312,16 +313,24 @@ func newCandleRequestRecorder(t *testing.T, em *ExchangeManager) (name string, r
 	return exch.GetName(), requested
 }
 
-// recentTradesRecorder records the currencies and asset of each recent trades request it passes on to the exchange it
-// wraps
+// recentTradesRecorder records the currencies and asset of each recent trades request and the trades it returns: reply
+// when set, otherwise those of the exchange it wraps
 type recentTradesRecorder struct {
 	exchange.IBotExchange
+	reply     []trade.Data
 	requested *[]key.PairAsset
+	returned  *[]trade.Data
 }
 
 func (r recentTradesRecorder) GetRecentTrades(ctx context.Context, p currency.Pair, a asset.Item) ([]trade.Data, error) {
 	*r.requested = append(*r.requested, key.PairAsset{Base: p.Base.Item, Quote: p.Quote.Item, Asset: a})
-	return r.IBotExchange.GetRecentTrades(ctx, p, a)
+	if r.reply != nil {
+		*r.returned = append(*r.returned, r.reply...)
+		return slices.Clone(r.reply), nil
+	}
+	trades, err := r.IBotExchange.GetRecentTrades(ctx, p, a)
+	*r.returned = append(*r.returned, trades...)
+	return trades, err
 }
 
 func (f fExchange) GetCurrencyTradeURL(_ context.Context, _ asset.Item, _ currency.Pair) (string, error) {
@@ -598,9 +607,25 @@ func CleanRPCTest(t *testing.T, engerino *Engine) {
 	}
 }
 
+// btcUSDSpotTrade returns a BTC-USD spot trade on testExchange to save to the database
+func btcUSDSpotTrade(ts time.Time, price, amount float64, side order.Side) sqltrade.Data {
+	return sqltrade.Data{
+		Timestamp: ts,
+		Exchange:  testExchange,
+		Base:      currency.BTC.String(),
+		Quote:     currency.USD.String(),
+		AssetType: asset.Spot.String(),
+		Price:     price,
+		Amount:    amount,
+		Side:      side.String(),
+	}
+}
+
 func TestGetSavedTrades(t *testing.T) {
 	engerino := RPCTestSetup(t)
 	defer CleanRPCTest(t, engerino)
+	// Saving and reading trades caches each exchange's ID from this test's database, which later tests' databases lack
+	t.Cleanup(dbexchange.ResetExchangeCache)
 	s := RPCServer{Engine: engerino}
 	_, err := s.GetSavedTrades(t.Context(), &gctrpc.GetSavedTradesRequest{})
 	assert.ErrorIs(t, err, errInvalidArguments)
@@ -636,33 +661,96 @@ func TestGetSavedTrades(t *testing.T) {
 	if err.Error() != "request for Bitstamp spot trade data between 2019-11-30 00:00:00 UTC and 2020-01-01 01:01:01 UTC and returned no results" {
 		t.Error(err)
 	}
-	err = sqltrade.Insert(sqltrade.Data{
-		Timestamp: time.Date(2020, 0, 0, 0, 0, 1, 0, time.UTC),
-		Exchange:  testExchange,
-		Base:      currency.BTC.String(),
-		Quote:     currency.USD.String(),
-		AssetType: asset.Spot.String(),
-		Price:     1337,
-		Amount:    1337,
-		Side:      order.Buy.String(),
-	})
-	if err != nil {
-		t.Error(err)
-		return
+	inRange := []sqltrade.Data{
+		btcUSDSpotTrade(time.Date(2020, 0, 0, 0, 0, 0, 0, time.UTC), 5150, 0.5, order.Buy),
+		btcUSDSpotTrade(time.Date(2020, 0, 0, 0, 0, 1, 0, time.UTC), 1337, 1337, order.Buy),
+		btcUSDSpotTrade(time.Date(2019, 12, 15, 12, 34, 56, 0, time.UTC), 7331.5, 0.25, order.Sell),
 	}
-	_, err = s.GetSavedTrades(t.Context(), &gctrpc.GetSavedTradesRequest{
-		Exchange: testExchange,
-		Pair: &gctrpc.CurrencyPair{
-			Delimiter: currency.DashDelimiter,
-			Base:      currency.BTC.String(),
-			Quote:     currency.USD.String(),
+	otherQuote := btcUSDSpotTrade(time.Date(2019, 12, 10, 0, 0, 0, 0, time.UTC), 6100, 1, order.Sell)
+	otherQuote.Quote = currency.EUR.String()
+	otherBase := btcUSDSpotTrade(time.Date(2019, 12, 10, 0, 0, 0, 0, time.UTC), 310, 2, order.Buy)
+	otherBase.Base = currency.ETH.String()
+	otherAsset := btcUSDSpotTrade(time.Date(2019, 12, 10, 0, 0, 0, 0, time.UTC), 6200, 3, order.Sell)
+	otherAsset.AssetType = asset.PerpetualContract.String()
+	otherExchange := btcUSDSpotTrade(time.Date(2019, 12, 10, 0, 0, 0, 0, time.UTC), 6300, 4, order.Buy)
+	otherExchange.Exchange = "Binance"
+	// Trades outside a row's range, or in it for another quote, base, asset or exchange, must not be returned. The
+	// matching trades are saved newest first, so that a response in saving order differs from one in time order
+	err = sqltrade.Insert(
+		btcUSDSpotTrade(time.Date(2019, 11, 29, 23, 59, 59, 0, time.UTC), 4242, 3, order.Sell),
+		inRange[2],
+		otherQuote,
+		otherBase,
+		otherAsset,
+		otherExchange,
+		inRange[1],
+		inRange[0],
+		btcUSDSpotTrade(time.Date(2020, 1, 2, 0, 0, 0, 0, time.UTC), 2424, 4, order.Buy),
+	)
+	require.NoError(t, err, "Insert must not error")
+	saved := make([]*gctrpc.SavedTrades, len(inRange))
+	for i, d := range inRange {
+		saved[i] = &gctrpc.SavedTrades{
+			Price:     d.Price,
+			Amount:    d.Amount,
+			Side:      d.Side,
+			Timestamp: d.Timestamp.Format(common.SimpleTimeFormatWithTimezone),
+		}
+	}
+
+	// Subtests run serially, as the deferred CleanRPCTest closes the shared database and removes its file
+	for _, tc := range []struct {
+		name  string
+		start time.Time
+		end   time.Time
+		want  []*gctrpc.SavedTrades
+	}{
+		{
+			name:  "range holding one matching trade",
+			start: inRange[1].Timestamp,
+			end:   time.Date(2019, 12, 1, 0, 0, 0, 0, time.UTC),
+			want:  saved[1:2],
 		},
-		AssetType: asset.Spot.String(),
-		Start:     time.Date(2020, 0, 0, 0, 0, 0, 0, time.UTC).Format(common.SimpleTimeFormatWithTimezone),
-		End:       time.Date(2020, 1, 1, 1, 1, 1, 1, time.UTC).Format(common.SimpleTimeFormatWithTimezone),
-	})
-	if err != nil {
-		t.Error(err)
+		{
+			name:  "range starting on a matching trade and ending before the last",
+			start: inRange[0].Timestamp,
+			end:   time.Date(2019, 12, 1, 0, 0, 0, 0, time.UTC),
+			want:  saved[:2],
+		},
+		{
+			name:  "range ending on the last matching trade",
+			start: inRange[0].Timestamp,
+			end:   inRange[2].Timestamp,
+			want:  saved,
+		},
+		{
+			name:  "range holding every matching trade",
+			start: inRange[0].Timestamp,
+			end:   time.Date(2020, 1, 1, 1, 1, 1, 1, time.UTC),
+			want:  saved,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resp, err := s.GetSavedTrades(t.Context(), &gctrpc.GetSavedTradesRequest{
+				Exchange: testExchange,
+				Pair: &gctrpc.CurrencyPair{
+					Delimiter: currency.DashDelimiter,
+					Base:      currency.BTC.String(),
+					Quote:     currency.USD.String(),
+				},
+				AssetType: asset.Spot.String(),
+				Start:     tc.start.Format(common.SimpleTimeFormatWithTimezone),
+				End:       tc.end.Format(common.SimpleTimeFormatWithTimezone),
+			})
+			require.NoError(t, err, "GetSavedTrades must not error")
+			want := &gctrpc.SavedTradesResponse{
+				ExchangeName: testExchange,
+				Asset:        asset.Spot.String(),
+				Pair:         &gctrpc.CurrencyPair{Delimiter: currency.DashDelimiter, Base: currency.BTC.String(), Quote: currency.USD.String()},
+				Trades:       tc.want,
+			}
+			assert.Truef(t, proto.Equal(want, resp), "GetSavedTrades should return the trades saved in the requested range: %v, not %v", want, resp)
+		})
 	}
 }
 
@@ -704,99 +792,189 @@ func TestConvertTradesToCandles(t *testing.T) {
 	})
 	assert.ErrorIs(t, err, errNoTrades)
 
-	// add a trade
-	err = sqltrade.Insert(sqltrade.Data{
-		Timestamp: time.Date(2020, 0, 0, 0, 30, 0, 0, time.UTC),
-		Exchange:  testExchange,
-		Base:      currency.BTC.String(),
-		Quote:     currency.USD.String(),
-		AssetType: asset.Spot.String(),
-		Price:     1337,
-		Amount:    1337,
-		Side:      order.Buy.String(),
-	})
-	if err != nil {
-		t.Fatal(err)
+	candleTime := time.Date(2020, 0, 0, 0, 0, 0, 0, time.UTC)
+	syncDay := candleTime.AddDate(0, 0, 1)
+	rewriteDay := candleTime.AddDate(0, 0, 2)
+	overwriteDay := candleTime.AddDate(0, 0, 3)
+	twoHourDay := candleTime.AddDate(0, 0, 4)
+	keepDay := candleTime.AddDate(0, 0, 5)
+	oneTradeCandle := func(hour time.Time) *gctrpc.Candle {
+		return &gctrpc.Candle{Time: hour.Format(common.SimpleTimeFormatWithTimezone), Open: 1337, High: 1337, Low: 1337, Close: 1337, Volume: 1337}
+	}
+	candlesEqual := func(a, b *gctrpc.Candle) bool { return proto.Equal(a, b) }
+	convert := func(t *testing.T, start, end time.Time, sync, force bool) (*gctrpc.GetHistoricCandlesResponse, error) {
+		t.Helper()
+		return s.ConvertTradesToCandles(t.Context(), &gctrpc.ConvertTradesToCandlesRequest{
+			Exchange: testExchange,
+			Pair: &gctrpc.CurrencyPair{
+				Delimiter: currency.DashDelimiter,
+				Base:      currency.BTC.String(),
+				Quote:     currency.USD.String(),
+			},
+			AssetType:    asset.Spot.String(),
+			Start:        start.Format(common.SimpleTimeFormatWithTimezone),
+			End:          end.Format(common.SimpleTimeFormatWithTimezone),
+			TimeInterval: int64(kline.OneHour.Duration()),
+			Sync:         sync,
+			Force:        force,
+		})
 	}
 
-	// get candle from one trade
-	var candles *gctrpc.GetHistoricCandlesResponse
-	candles, err = s.ConvertTradesToCandles(t.Context(), &gctrpc.ConvertTradesToCandlesRequest{
-		Exchange: testExchange,
-		Pair: &gctrpc.CurrencyPair{
-			Delimiter: currency.DashDelimiter,
-			Base:      currency.BTC.String(),
-			Quote:     currency.USD.String(),
+	// Subtests run serially, as the deferred CleanRPCTest closes the shared database and removes its file. Each row
+	// converts trades on a day of its own, so no row reads or overwrites another row's trades or candles
+	for _, tc := range []struct {
+		name          string
+		start         time.Time
+		end           time.Time
+		storedCandles []kline.Candle
+		// syncedTrades are saved and converted with Sync before the row's trades are saved, so that the row's
+		// conversion runs over their saved candle
+		syncedTrades []sqltrade.Data
+		// convertedWithoutSync rows also convert their synced trades without Sync first, as a caller checking the
+		// candles before saving them would
+		convertedWithoutSync bool
+		trades               []sqltrade.Data
+		sync                 bool
+		force                bool
+		want                 []*gctrpc.Candle
+		// saved, when set, is what the database must hold for the range afterwards, rather than want
+		saved []*gctrpc.Candle
+	}{
+		{
+			name:   "conversion of one trade without Sync",
+			start:  candleTime,
+			end:    candleTime.Add(time.Hour),
+			trades: []sqltrade.Data{btcUSDSpotTrade(candleTime.Add(30*time.Minute), 1337, 1337, order.Buy)},
+			want:   []*gctrpc.Candle{oneTradeCandle(candleTime)},
 		},
-		AssetType:    asset.Spot.String(),
-		Start:        time.Date(2020, 0, 0, 0, 0, 0, 0, time.UTC).Format(common.SimpleTimeFormatWithTimezone),
-		End:          time.Date(2020, 0, 0, 1, 0, 0, 0, time.UTC).Format(common.SimpleTimeFormatWithTimezone),
-		TimeInterval: int64(kline.OneHour.Duration()),
-	})
-	if err != nil {
-		t.Error(err)
-	}
-	if len(candles.Candle) == 0 {
-		t.Error("no candles returned")
-	}
-
-	// save generated candle to database
-	_, err = s.ConvertTradesToCandles(t.Context(), &gctrpc.ConvertTradesToCandlesRequest{
-		Exchange: testExchange,
-		Pair: &gctrpc.CurrencyPair{
-			Delimiter: currency.DashDelimiter,
-			Base:      currency.BTC.String(),
-			Quote:     currency.USD.String(),
+		{
+			name:   "conversion of one trade with Sync",
+			start:  syncDay,
+			end:    syncDay.Add(time.Hour),
+			trades: []sqltrade.Data{btcUSDSpotTrade(syncDay.Add(30*time.Minute), 1337, 1337, order.Buy)},
+			sync:   true,
+			want:   []*gctrpc.Candle{oneTradeCandle(syncDay)},
 		},
-		AssetType:    asset.Spot.String(),
-		Start:        time.Date(2020, 0, 0, 0, 0, 0, 0, time.UTC).Format(common.SimpleTimeFormatWithTimezone),
-		End:          time.Date(2020, 0, 0, 1, 0, 0, 0, time.UTC).Format(common.SimpleTimeFormatWithTimezone),
-		TimeInterval: int64(kline.OneHour.Duration()),
-		Sync:         true,
-	})
-	if err != nil {
-		t.Error(err)
-	}
-
-	// forcefully remove previous candle and insert a new one
-	_, err = s.ConvertTradesToCandles(t.Context(), &gctrpc.ConvertTradesToCandlesRequest{
-		Exchange: testExchange,
-		Pair: &gctrpc.CurrencyPair{
-			Delimiter: currency.DashDelimiter,
-			Base:      currency.BTC.String(),
-			Quote:     currency.USD.String(),
+		{
+			name:                 "conversion of one trade with Sync and Force after conversions without and with Sync",
+			start:                rewriteDay,
+			end:                  rewriteDay.Add(time.Hour),
+			syncedTrades:         []sqltrade.Data{btcUSDSpotTrade(rewriteDay.Add(30*time.Minute), 1337, 1337, order.Buy)},
+			convertedWithoutSync: true,
+			sync:                 true,
+			force:                true,
+			want:                 []*gctrpc.Candle{oneTradeCandle(rewriteDay)},
 		},
-		AssetType:    asset.Spot.String(),
-		Start:        time.Date(2020, 0, 0, 0, 0, 0, 0, time.UTC).Format(common.SimpleTimeFormatWithTimezone),
-		End:          time.Date(2020, 0, 0, 1, 0, 0, 0, time.UTC).Format(common.SimpleTimeFormatWithTimezone),
-		TimeInterval: int64(kline.OneHour.Duration()),
-		Sync:         true,
-		Force:        true,
-	})
-	if err != nil {
-		t.Error(err)
-	}
-
-	// load the saved candle to verify that it was overwritten
-	candles, err = s.GetHistoricCandles(t.Context(), &gctrpc.GetHistoricCandlesRequest{
-		Exchange: testExchange,
-		Pair: &gctrpc.CurrencyPair{
-			Delimiter: currency.DashDelimiter,
-			Base:      currency.BTC.String(),
-			Quote:     currency.USD.String(),
+		{
+			name:         "conversion of five trades with Sync and Force over the candle saved from one of them",
+			start:        overwriteDay,
+			end:          overwriteDay.Add(time.Hour),
+			syncedTrades: []sqltrade.Data{btcUSDSpotTrade(overwriteDay.Add(30*time.Minute), 1337, 1337, order.Buy)},
+			trades: []sqltrade.Data{
+				btcUSDSpotTrade(overwriteDay.Add(5*time.Minute), 1350, 0.5, order.Buy),
+				btcUSDSpotTrade(overwriteDay.Add(40*time.Minute), 1500, 0.75, order.Sell),
+				btcUSDSpotTrade(overwriteDay.Add(45*time.Minute), 1200, 2, order.Sell),
+				btcUSDSpotTrade(overwriteDay.Add(55*time.Minute), 1550, 0.25, order.Buy),
+			},
+			sync:  true,
+			force: true,
+			want: []*gctrpc.Candle{{
+				Time:   overwriteDay.Format(common.SimpleTimeFormatWithTimezone),
+				Open:   1350,
+				High:   1550,
+				Low:    1200,
+				Close:  1550,
+				Volume: 1340.5,
+			}},
 		},
-		AssetType:    asset.Spot.String(),
-		Start:        time.Date(2020, 0, 0, 0, 0, 0, 0, time.UTC).Format(common.SimpleTimeFormatWithTimezone),
-		End:          time.Date(2020, 0, 0, 1, 0, 0, 0, time.UTC).Format(common.SimpleTimeFormatWithTimezone),
-		TimeInterval: int64(kline.OneHour.Duration()),
-		UseDb:        true,
-	})
-	if err != nil {
-		t.Error(err)
-	}
+		{
+			name:  "conversion of trades in two hours with Sync",
+			start: twoHourDay,
+			end:   twoHourDay.Add(2 * time.Hour),
+			trades: []sqltrade.Data{
+				btcUSDSpotTrade(twoHourDay.Add(10*time.Minute), 1600, 0.375, order.Buy),
+				btcUSDSpotTrade(twoHourDay.Add(80*time.Minute), 1650, 1.5, order.Sell),
+			},
+			sync: true,
+			want: []*gctrpc.Candle{
+				{Time: twoHourDay.Format(common.SimpleTimeFormatWithTimezone), Open: 1600, High: 1600, Low: 1600, Close: 1600, Volume: 0.375},
+				{Time: twoHourDay.Add(time.Hour).Format(common.SimpleTimeFormatWithTimezone), Open: 1650, High: 1650, Low: 1650, Close: 1650, Volume: 1.5},
+			},
+		},
+		{
+			name:          "conversion of trades with Sync around a saved candle in an hour without trades",
+			start:         keepDay,
+			end:           keepDay.Add(3 * time.Hour),
+			storedCandles: []kline.Candle{{Time: keepDay.Add(time.Hour), Open: 1700, High: 1750, Low: 1690, Close: 1720, Volume: 3}},
+			trades: []sqltrade.Data{
+				btcUSDSpotTrade(keepDay.Add(10*time.Minute), 1500, 1, order.Buy),
+				btcUSDSpotTrade(keepDay.Add(130*time.Minute), 1600, 2, order.Sell),
+			},
+			sync: true,
+			want: []*gctrpc.Candle{
+				{Time: keepDay.Format(common.SimpleTimeFormatWithTimezone), Open: 1500, High: 1500, Low: 1500, Close: 1500, Volume: 1},
+				{Time: keepDay.Add(2 * time.Hour).Format(common.SimpleTimeFormatWithTimezone), Open: 1600, High: 1600, Low: 1600, Close: 1600, Volume: 2},
+			},
+			saved: []*gctrpc.Candle{
+				{Time: keepDay.Format(common.SimpleTimeFormatWithTimezone), Open: 1500, High: 1500, Low: 1500, Close: 1500, Volume: 1},
+				{Time: keepDay.Add(time.Hour).Format(common.SimpleTimeFormatWithTimezone), Open: 1700, High: 1750, Low: 1690, Close: 1720, Volume: 3},
+				{Time: keepDay.Add(2 * time.Hour).Format(common.SimpleTimeFormatWithTimezone), Open: 1600, High: 1600, Low: 1600, Close: 1600, Volume: 2},
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if len(tc.storedCandles) > 0 {
+				_, err := kline.StoreInDatabase(&kline.Item{Exchange: testExchange, Pair: currency.NewBTCUSD(), Asset: asset.Spot, Interval: kline.OneHour, Candles: tc.storedCandles}, false)
+				require.NoError(t, err, "StoreInDatabase must not error")
+			}
+			if len(tc.syncedTrades) > 0 {
+				require.NoError(t, sqltrade.Insert(tc.syncedTrades...), "Insert must not error")
+				if tc.convertedWithoutSync {
+					_, err := convert(t, tc.start, tc.end, false, false)
+					require.NoError(t, err, "ConvertTradesToCandles must not error without Sync")
+				}
+				_, err := convert(t, tc.start, tc.end, true, false)
+				require.NoError(t, err, "ConvertTradesToCandles must not error with Sync")
+			}
+			if len(tc.trades) > 0 {
+				require.NoError(t, sqltrade.Insert(tc.trades...), "Insert must not error")
+			}
+			got, err := convert(t, tc.start, tc.end, tc.sync, tc.force)
+			require.NoError(t, err, "ConvertTradesToCandles must not error")
+			want := &gctrpc.GetHistoricCandlesResponse{
+				Exchange: testExchange,
+				Pair:     &gctrpc.CurrencyPair{Delimiter: currency.DashDelimiter, Base: currency.BTC.String(), Quote: currency.USD.String()},
+				Start:    tc.start.Format(common.SimpleTimeFormatWithTimezone),
+				End:      tc.end.Format(common.SimpleTimeFormatWithTimezone),
+				Interval: kline.OneHour.String(),
+				Candle:   tc.want,
+			}
+			assert.Truef(t, proto.Equal(want, got), "ConvertTradesToCandles should return %v, not %v", want, got)
 
-	if len(candles.Candle) != 1 {
-		t.Error("expected only one candle")
+			saved, err := s.GetHistoricCandles(t.Context(), &gctrpc.GetHistoricCandlesRequest{
+				Exchange: testExchange,
+				Pair: &gctrpc.CurrencyPair{
+					Delimiter: currency.DashDelimiter,
+					Base:      currency.BTC.String(),
+					Quote:     currency.USD.String(),
+				},
+				AssetType:    asset.Spot.String(),
+				Start:        tc.start.Format(common.SimpleTimeFormatWithTimezone),
+				End:          tc.end.Format(common.SimpleTimeFormatWithTimezone),
+				TimeInterval: int64(kline.OneHour.Duration()),
+				UseDb:        true,
+			})
+			if !tc.sync {
+				assert.ErrorIs(t, err, candle.ErrNoCandleDataFound, "GetHistoricCandles should find no candle saved without Sync")
+				return
+			}
+			require.NoError(t, err, "GetHistoricCandles must not error")
+			wantSaved := tc.want
+			if tc.saved != nil {
+				wantSaved = tc.saved
+			}
+			assert.Truef(t, slices.EqualFunc(wantSaved, saved.GetCandle(), candlesEqual), "GetHistoricCandles should read back the saved candles %v, not %v", wantSaved, saved.GetCandle())
+		})
 	}
 }
 
@@ -905,22 +1083,36 @@ func TestGetHistoricCandles(t *testing.T) {
 	if len(results.Candle) == 0 {
 		t.Error("expected results")
 	}
-	tradeTime := time.Date(2020, 0, 0, 2, 0, 0, 0, time.UTC)
-	err = trade.SaveTradesToDatabase(trade.Data{
-		TID:          "test123",
-		Exchange:     testExchange,
-		CurrencyPair: cp,
-		AssetType:    asset.Spot,
-		Price:        7331,
-		Amount:       1337,
-		Side:         order.Buy,
-		Timestamp:    tradeTime,
-	})
-	if err != nil {
-		t.Error(err)
-		return
+	storedTrade := func(tid string, ts time.Time, price, amount float64, side order.Side) trade.Data {
+		return trade.Data{TID: tid, Exchange: testExchange, CurrencyPair: cp, AssetType: asset.Spot, Price: price, Amount: amount, Side: side, Timestamp: ts}
 	}
-	// db runs with the trade stored, which only FillMissingWithTrades turns into a candle after the synced one
+	// The hours between the synced candle, tradeHour and lastTradeHour hold no trades, so the fill must leave them empty
+	tradeHour := time.Date(2020, 0, 0, 2, 0, 0, 0, time.UTC)
+	lastTradeHour := tradeHour.Add(3 * time.Hour)
+	// Another day holds a stored candle with prices of its own, which the fill must keep, and a single trade at the
+	// start of an hour
+	otherDay := time.Date(2020, 0, 2, 0, 0, 0, 0, time.UTC)
+	otherDayTradeHour := otherDay.Add(2 * time.Hour)
+	otherDayCandle := kline.Candle{Time: otherDay, Open: 8123, High: 8300, Low: 7900, Close: 8010, Volume: 2}
+	// A third day holds a stored candle between two hours with trades, so that the fill has a range either side of it
+	gapDay := time.Date(2020, 0, 3, 0, 0, 0, 0, time.UTC)
+	gapDayCandle := kline.Candle{Time: gapDay.Add(2 * time.Hour), Open: 8200, High: 8260, Low: 8150, Close: 8240, Volume: 1.5}
+	_, err = kline.StoreInDatabase(&kline.Item{Exchange: testExchange, Pair: cp, Asset: asset.Spot, Interval: kline.OneHour, Candles: []kline.Candle{otherDayCandle, gapDayCandle}}, false)
+	require.NoError(t, err, "StoreInDatabase must not error")
+	err = trade.SaveTradesToDatabase(
+		// a trade in the synced hour, which the fill must leave to the stored candle
+		storedTrade("test122", defaultStart.Add(30*time.Minute), 6900, 4, order.Sell),
+		storedTrade("test123", tradeHour.Add(17*time.Minute), 7331, 1337, order.Buy),
+		storedTrade("test124", tradeHour.Add(24*time.Minute), 7400, 0.25, order.Buy),
+		storedTrade("test125", tradeHour.Add(39*time.Minute), 7000, 0.5, order.Sell),
+		storedTrade("test126", tradeHour.Add(51*time.Minute), 7100, 2, order.Sell),
+		storedTrade("test127", lastTradeHour, 7500, 0.1, order.Buy),
+		storedTrade("test128", otherDayTradeHour, 7331, 1337, order.Buy),
+		storedTrade("test129", gapDay.Add(77*time.Minute), 7800, 0.5, order.Buy),
+		storedTrade("test130", gapDay.Add(197*time.Minute), 7900, 0.75, order.Sell),
+	)
+	require.NoError(t, err, "SaveTradesToDatabase must not error")
+	// db runs with trades stored, which only FillMissingWithTrades turns into candles after the stored ones
 	request := &gctrpc.GetHistoricCandlesRequest{
 		Exchange: testExchange,
 		Pair: &gctrpc.CurrencyPair{
@@ -928,29 +1120,147 @@ func TestGetHistoricCandles(t *testing.T) {
 			Quote: cp.Quote.String(),
 		},
 		AssetType:    asset.Spot.String(),
-		Start:        defaultStart.Format(common.SimpleTimeFormatWithTimezone),
-		End:          time.Date(2020, 0, 0, 3, 0, 0, 0, time.UTC).Format(common.SimpleTimeFormatWithTimezone),
 		TimeInterval: int64(kline.OneHour.Duration()),
 		UseDb:        true,
 	}
-	stored, err := s.GetHistoricCandles(t.Context(), request)
-	require.NoError(t, err, "GetHistoricCandles must not error without FillMissingWithTrades")
-	candlesEqual := func(a, b *gctrpc.Candle) bool { return proto.Equal(a, b) }
-	assert.Truef(t, slices.EqualFunc(synced, stored.Candle, candlesEqual), "GetHistoricCandles should return the synced candle without FillMissingWithTrades: %v, not %v", synced, stored.Candle)
-	request.FillMissingWithTrades = true
-	results, err = s.GetHistoricCandles(t.Context(), request)
-	require.NoError(t, err)
-	want := append(slices.Clone(synced), &gctrpc.Candle{
-		Time:   tradeTime.Format(common.SimpleTimeFormatWithTimezone),
+	fromTradeHour := &gctrpc.Candle{
+		Time:   tradeHour.Format(common.SimpleTimeFormatWithTimezone),
 		Open:   7331,
-		High:   7331,
-		Low:    7331,
-		Close:  7331,
-		Volume: 1337,
-	})
-	assert.Truef(t, slices.EqualFunc(want, results.Candle, candlesEqual), "GetHistoricCandles should return the synced candle and one filled from the stored trade: %v, not %v", want, results.Candle)
+		High:   7400,
+		Low:    7000,
+		Close:  7100,
+		Volume: 1339.75,
+	}
+	fromLastTradeHour := &gctrpc.Candle{
+		Time:   lastTradeHour.Format(common.SimpleTimeFormatWithTimezone),
+		Open:   7500,
+		High:   7500,
+		Low:    7500,
+		Close:  7500,
+		Volume: 0.1,
+	}
+	otherDayCandles := []*gctrpc.Candle{
+		{
+			Time:   otherDay.Format(common.SimpleTimeFormatWithTimezone),
+			Open:   otherDayCandle.Open,
+			High:   otherDayCandle.High,
+			Low:    otherDayCandle.Low,
+			Close:  otherDayCandle.Close,
+			Volume: otherDayCandle.Volume,
+		},
+		{
+			Time:   otherDayTradeHour.Format(common.SimpleTimeFormatWithTimezone),
+			Open:   7331,
+			High:   7331,
+			Low:    7331,
+			Close:  7331,
+			Volume: 1337,
+		},
+	}
+	gapDayCandles := []*gctrpc.Candle{
+		{Time: gapDay.Add(time.Hour).Format(common.SimpleTimeFormatWithTimezone), Open: 7800, High: 7800, Low: 7800, Close: 7800, Volume: 0.5},
+		{
+			Time:   gapDayCandle.Time.Format(common.SimpleTimeFormatWithTimezone),
+			Open:   gapDayCandle.Open,
+			High:   gapDayCandle.High,
+			Low:    gapDayCandle.Low,
+			Close:  gapDayCandle.Close,
+			Volume: gapDayCandle.Volume,
+		},
+		{Time: gapDay.Add(3 * time.Hour).Format(common.SimpleTimeFormatWithTimezone), Open: 7900, High: 7900, Low: 7900, Close: 7900, Volume: 0.75},
+	}
 
 	// Subtests run serially, as the deferred CleanRPCTest closes the shared database and removes its file
+	for _, tc := range []struct {
+		name                  string
+		start                 time.Time
+		end                   time.Time
+		quote                 string
+		fillMissingWithTrades bool
+		// inAnyOrder rows sort the response's candles by time before comparing them, as the fill appends its candles
+		// after the stored ones
+		inAnyOrder bool
+		want       []*gctrpc.Candle
+	}{
+		{
+			name:  "database read without FillMissingWithTrades",
+			start: defaultStart,
+			end:   tradeHour.Add(time.Hour),
+			want:  synced,
+		},
+		// the response shares the request's pair, so rewriting its quote in upper case would change the request too
+		{
+			name:  "database read with the quote in mixed case",
+			start: defaultStart,
+			end:   tradeHour.Add(time.Hour),
+			quote: "uSd",
+			want:  synced,
+		},
+		{
+			name:                  "database read with FillMissingWithTrades",
+			start:                 defaultStart,
+			end:                   tradeHour.Add(time.Hour),
+			fillMissingWithTrades: true,
+			want:                  append(slices.Clone(synced), fromTradeHour),
+		},
+		{
+			name:                  "database read with FillMissingWithTrades over two hours with trades",
+			start:                 defaultStart,
+			end:                   lastTradeHour.Add(time.Hour),
+			fillMissingWithTrades: true,
+			want:                  append(slices.Clone(synced), fromTradeHour, fromLastTradeHour),
+		},
+		// the hour before the synced candle forms a range of its own, which holds no trades
+		{
+			name:                  "database read with FillMissingWithTrades from the hour before the synced candle",
+			start:                 defaultStart.Add(-time.Hour),
+			end:                   lastTradeHour.Add(time.Hour),
+			fillMissingWithTrades: true,
+			want:                  append(slices.Clone(synced), fromTradeHour, fromLastTradeHour),
+		},
+		{
+			name:                  "database read with FillMissingWithTrades and one stored trade",
+			start:                 otherDay,
+			end:                   otherDayTradeHour.Add(time.Hour),
+			fillMissingWithTrades: true,
+			want:                  otherDayCandles,
+		},
+		{
+			name:                  "database read with FillMissingWithTrades around a stored candle",
+			start:                 gapDay,
+			end:                   gapDay.Add(4 * time.Hour),
+			fillMissingWithTrades: true,
+			inAnyOrder:            true,
+			want:                  gapDayCandles,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			databaseRequest := proto.CloneOf(request)
+			databaseRequest.Start = tc.start.Format(common.SimpleTimeFormatWithTimezone)
+			databaseRequest.End = tc.end.Format(common.SimpleTimeFormatWithTimezone)
+			if tc.quote != "" {
+				databaseRequest.Pair.Quote = tc.quote
+			}
+			databaseRequest.FillMissingWithTrades = tc.fillMissingWithTrades
+			sent := proto.CloneOf(databaseRequest)
+			got, err := s.GetHistoricCandles(t.Context(), databaseRequest)
+			assert.True(t, proto.Equal(sent, databaseRequest), "GetHistoricCandles should leave the request unchanged")
+			require.NoError(t, err, "GetHistoricCandles must not error")
+			if tc.inAnyOrder {
+				slices.SortFunc(got.GetCandle(), func(a, b *gctrpc.Candle) int { return cmp.Compare(a.GetTime(), b.GetTime()) })
+			}
+			want := &gctrpc.GetHistoricCandlesResponse{
+				Exchange: testExchange,
+				Pair:     sent.Pair,
+				Start:    sent.Start,
+				End:      sent.End,
+				Interval: kline.OneHour.Short(),
+				Candle:   tc.want,
+			}
+			assert.Truef(t, proto.Equal(want, got), "GetHistoricCandles should return %v, not %v", want, got)
+		})
+	}
+
 	t.Run("range too large", func(t *testing.T) {
 		_, err := s.GetHistoricCandles(t.Context(), &gctrpc.GetHistoricCandlesRequest{
 			Exchange:     testExchange,
@@ -1358,24 +1668,63 @@ func TestGetRecentTrades(t *testing.T) {
 
 	exch, err := s.GetExchangeByName(testExchange)
 	require.NoError(t, err, "GetExchangeByName must not error")
-	var requested []key.PairAsset
-	em := NewExchangeManager()
-	require.NoError(t, em.Add(recentTradesRecorder{IBotExchange: exch, requested: &requested}), "Add must not error")
-	recorded := RPCServer{Engine: &Engine{ExchangeManager: em}}
-	_, err = recorded.GetRecentTrades(t.Context(), &gctrpc.GetSavedTradesRequest{
-		Exchange: testExchange,
-		Pair: &gctrpc.CurrencyPair{
-			Delimiter: currency.DashDelimiter,
-			Base:      currency.BTC.String(),
-			Quote:     currency.USD.String(),
+	btcUSD := currency.NewBTCUSD()
+	ethEUR := currency.NewPair(currency.ETH, currency.EUR)
+	btcEUR := currency.NewPair(currency.BTC, currency.EUR)
+	require.NoError(t, exch.GetBase().CurrencyPairs.StorePairs(asset.Spot, currency.Pairs{btcUSD, ethEUR, btcEUR}, false), "StorePairs must not error for available pairs")
+	// Subtests run serially, as each enables its own pairs on the exchange RPCTestSetup shares between them
+	for _, tc := range []struct {
+		name    string
+		enabled currency.Pairs
+		pair    currency.Pair
+		reply   []trade.Data
+	}{
+		{name: "BTCUSD as the only enabled pair", enabled: currency.Pairs{btcUSD}, pair: btcUSD},
+		{name: "BTCUSD as the first of two enabled pairs", enabled: currency.Pairs{btcUSD, ethEUR}, pair: btcUSD},
+		{name: "ETHEUR as the second of two enabled pairs", enabled: currency.Pairs{btcUSD, ethEUR}, pair: ethEUR},
+		{name: "BTCEUR enabled after a pair with its base and another with its quote", enabled: currency.Pairs{btcUSD, ethEUR, btcEUR}, pair: btcEUR},
+		// the earlier trade has the higher price, so that trades in price order differ from the exchange's
+		{
+			name:    "BTCUSD with two trades from the exchange",
+			enabled: currency.Pairs{btcUSD},
+			pair:    btcUSD,
+			reply: []trade.Data{
+				{TID: "7331", Exchange: testExchange, CurrencyPair: btcUSD, AssetType: asset.Spot, Side: order.Sell, Price: 7400, Amount: 0.25, Timestamp: time.Date(2020, 1, 2, 3, 4, 5, 0, time.UTC)},
+				{TID: "7332", Exchange: testExchange, CurrencyPair: btcUSD, AssetType: asset.Spot, Side: order.Buy, Price: 7331.5, Amount: 2, Timestamp: time.Date(2020, 1, 2, 3, 4, 6, 0, time.UTC)},
+			},
 		},
-		AssetType: asset.Spot.String(),
-	})
-	assert.NoError(t, err, "GetRecentTrades should not error")
-	require.Len(t, requested, 1, "GetRecentTrades must request trades from the exchange once")
-	assert.Same(t, currency.BTC.Item, requested[0].Base, "GetRecentTrades should forward the requested base currency")
-	assert.Same(t, currency.USD.Item, requested[0].Quote, "GetRecentTrades should forward the requested quote currency")
-	assert.Equal(t, asset.Spot, requested[0].Asset, "GetRecentTrades should forward the requested asset")
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.NoError(t, exch.GetBase().CurrencyPairs.StorePairs(asset.Spot, tc.enabled, true), "StorePairs must not error for enabled pairs")
+			var requested []key.PairAsset
+			var returned []trade.Data
+			em := NewExchangeManager()
+			require.NoError(t, em.Add(recentTradesRecorder{IBotExchange: exch, reply: tc.reply, requested: &requested, returned: &returned}), "Add must not error")
+			recorded := RPCServer{Engine: &Engine{ExchangeManager: em}}
+			wantPair := &gctrpc.CurrencyPair{Delimiter: currency.DashDelimiter, Base: tc.pair.Base.String(), Quote: tc.pair.Quote.String()}
+			resp, err := recorded.GetRecentTrades(t.Context(), &gctrpc.GetSavedTradesRequest{
+				Exchange:  testExchange,
+				Pair:      proto.CloneOf(wantPair),
+				AssetType: asset.Spot.String(),
+			})
+			require.NoError(t, err, "GetRecentTrades must not error")
+			require.Len(t, requested, 1, "GetRecentTrades must request trades from the exchange once")
+			assert.Same(t, tc.pair.Base.Item, requested[0].Base, "GetRecentTrades should forward the requested base currency")
+			assert.Same(t, tc.pair.Quote.Item, requested[0].Quote, "GetRecentTrades should forward the requested quote currency")
+			assert.Equal(t, asset.Spot, requested[0].Asset, "GetRecentTrades should forward the requested asset")
+			want := &gctrpc.SavedTradesResponse{ExchangeName: testExchange, Asset: asset.Spot.String(), Pair: wantPair}
+			for i := range returned {
+				want.Trades = append(want.Trades, &gctrpc.SavedTrades{
+					Price:     returned[i].Price,
+					Amount:    returned[i].Amount,
+					Side:      returned[i].Side.String(),
+					Timestamp: returned[i].Timestamp.UTC().Format(common.SimpleTimeFormatWithTimezone),
+					TradeId:   returned[i].TID,
+				})
+			}
+			assert.Truef(t, proto.Equal(want, resp), "GetRecentTrades should return the requested pair with the trades the exchange returned: %v, not %v", want, resp)
+		})
+	}
 }
 
 // dummyServer implements a basic RPC server interface for deployment in a test

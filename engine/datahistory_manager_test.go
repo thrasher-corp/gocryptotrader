@@ -1612,98 +1612,182 @@ func loadSavedCandles(candles []kline.Candle, interval kline.Interval, from, unt
 	return &kline.Item{Interval: interval, Candles: found}, nil
 }
 
+// sourceRecorder records the name of the exchange each candle or trade request reaches
+type sourceRecorder struct {
+	exchange.IBotExchange
+	sources *[]string
+}
+
+func (r sourceRecorder) GetHistoricCandles(ctx context.Context, p currency.Pair, a asset.Item, interval kline.Interval, start, end time.Time) (*kline.Item, error) {
+	*r.sources = append(*r.sources, r.GetName())
+	return r.IBotExchange.GetHistoricCandles(ctx, p, a, interval, start, end)
+}
+
+func (r sourceRecorder) GetHistoricCandlesExtended(ctx context.Context, p currency.Pair, a asset.Item, interval kline.Interval, start, end time.Time) (*kline.Item, error) {
+	*r.sources = append(*r.sources, r.GetName())
+	return r.IBotExchange.GetHistoricCandlesExtended(ctx, p, a, interval, start, end)
+}
+
+func (r sourceRecorder) GetHistoricTrades(ctx context.Context, p currency.Pair, a asset.Item, start, end time.Time) ([]trade.Data, error) {
+	*r.sources = append(*r.sources, r.GetName())
+	return r.IBotExchange.GetHistoricTrades(ctx, p, a, start, end)
+}
+
+func (r sourceRecorder) GetRecentTrades(ctx context.Context, p currency.Pair, a asset.Item) ([]trade.Data, error) {
+	*r.sources = append(*r.sources, r.GetName())
+	return r.IBotExchange.GetRecentTrades(ctx, p, a)
+}
+
 func TestRunJob(t *testing.T) {
 	t.Parallel()
 	tt := time.Now().Truncate(kline.OneHour.Duration())
-	testCases := []*DataHistoryJob{
+	testCases := []struct {
+		job     *DataHistoryJob
+		sources []string
+	}{
 		{
-			Nickname:  "TestRunJobDataHistoryCandleDataType",
-			Exchange:  testExchange,
-			Asset:     asset.Spot,
-			Pair:      currency.NewBTCUSDT(),
-			StartDate: tt.Add(-kline.FifteenMin.Duration()),
-			EndDate:   tt,
-			Interval:  kline.FifteenMin,
-			DataType:  dataHistoryCandleDataType,
+			job: &DataHistoryJob{
+				Nickname:  "TestRunJobDataHistoryCandleDataType",
+				Exchange:  testExchange,
+				Asset:     asset.Spot,
+				Pair:      currency.NewBTCUSDT(),
+				StartDate: tt.Add(-kline.FifteenMin.Duration()),
+				EndDate:   tt,
+				Interval:  kline.FifteenMin,
+				DataType:  dataHistoryCandleDataType,
+			},
+			sources: []string{testExchange},
 		},
 		{
-			Nickname:  "TestRunJobDataHistoryTradeDataType",
-			Exchange:  testExchange,
-			Asset:     asset.Spot,
-			Pair:      currency.NewBTCUSDT(),
-			StartDate: tt.Add(-kline.OneMin.Duration()),
-			EndDate:   tt,
-			Interval:  kline.OneMin,
-			DataType:  dataHistoryTradeDataType,
+			job: &DataHistoryJob{
+				Nickname:                "TestRunJobDataHistoryCandleDataTypeWithSecondarySource",
+				Exchange:                testExchange,
+				Asset:                   asset.Spot,
+				Pair:                    currency.NewBTCUSDT(),
+				StartDate:               tt.Add(-kline.FifteenMin.Duration()),
+				EndDate:                 tt,
+				Interval:                kline.FifteenMin,
+				DataType:                dataHistoryCandleDataType,
+				SecondaryExchangeSource: "Binance",
+			},
+			sources: []string{testExchange},
 		},
 		{
-			Nickname:           "TestRunJobDataHistoryConvertCandlesDataType",
-			Exchange:           testExchange,
-			Asset:              asset.Spot,
-			Pair:               currency.NewBTCUSDT(),
-			StartDate:          tt.Add(-kline.OneHour.Duration()),
-			EndDate:            tt,
-			Interval:           kline.FifteenMin,
-			DataType:           dataHistoryConvertCandlesDataType,
-			ConversionInterval: kline.OneHour,
+			job: &DataHistoryJob{
+				Nickname:  "TestRunJobDataHistoryTradeDataType",
+				Exchange:  testExchange,
+				Asset:     asset.Spot,
+				Pair:      currency.NewBTCUSDT(),
+				StartDate: tt.Add(-kline.OneMin.Duration()),
+				EndDate:   tt,
+				Interval:  kline.OneMin,
+				DataType:  dataHistoryTradeDataType,
+			},
+			sources: []string{testExchange},
 		},
 		{
-			Nickname:           "TestRunJobDataHistoryConvertTradesDataType",
-			Exchange:           testExchange,
-			Asset:              asset.Spot,
-			Pair:               currency.NewBTCUSDT(),
-			StartDate:          tt.Add(-kline.OneHour.Duration()),
-			EndDate:            tt,
-			Interval:           kline.FifteenMin,
-			DataType:           dataHistoryConvertTradesDataType,
-			ConversionInterval: kline.OneHour,
+			job: &DataHistoryJob{
+				Nickname:           "TestRunJobDataHistoryConvertCandlesDataType",
+				Exchange:           testExchange,
+				Asset:              asset.Spot,
+				Pair:               currency.NewBTCUSDT(),
+				StartDate:          tt.Add(-kline.OneHour.Duration()),
+				EndDate:            tt,
+				Interval:           kline.FifteenMin,
+				DataType:           dataHistoryConvertCandlesDataType,
+				ConversionInterval: kline.OneHour,
+			},
 		},
 		{
-			Nickname:  "TestRunJobDataHistoryCandleValidationDataType",
-			Exchange:  testExchange,
-			Asset:     asset.Spot,
-			Pair:      currency.NewBTCUSDT(),
-			StartDate: tt.Add(-kline.OneHour.Duration()),
-			EndDate:   tt,
-			Interval:  kline.OneHour,
-			DataType:  dataHistoryCandleValidationDataType,
+			job: &DataHistoryJob{
+				Nickname:           "TestRunJobDataHistoryConvertTradesDataType",
+				Exchange:           testExchange,
+				Asset:              asset.Spot,
+				Pair:               currency.NewBTCUSDT(),
+				StartDate:          tt.Add(-kline.OneHour.Duration()),
+				EndDate:            tt,
+				Interval:           kline.FifteenMin,
+				DataType:           dataHistoryConvertTradesDataType,
+				ConversionInterval: kline.OneHour,
+			},
 		},
 		{
-			Nickname:                "TestRunJobDataHistoryCandleSecondaryValidationDataType",
-			Exchange:                testExchange,
-			Asset:                   asset.Spot,
-			Pair:                    currency.NewBTCUSDT(),
-			StartDate:               tt.Add(-kline.OneMin.Duration()),
-			EndDate:                 tt,
-			Interval:                kline.OneMin,
-			DataType:                dataHistoryCandleValidationSecondarySourceType,
-			SecondaryExchangeSource: "Binance",
+			job: &DataHistoryJob{
+				Nickname:  "TestRunJobDataHistoryCandleValidationDataType",
+				Exchange:  testExchange,
+				Asset:     asset.Spot,
+				Pair:      currency.NewBTCUSDT(),
+				StartDate: tt.Add(-kline.OneHour.Duration()),
+				EndDate:   tt,
+				Interval:  kline.OneHour,
+				DataType:  dataHistoryCandleValidationDataType,
+			},
+			sources: []string{testExchange},
+		},
+		{
+			job: &DataHistoryJob{
+				Nickname:                "TestRunJobDataHistoryCandleSecondaryValidationDataType",
+				Exchange:                testExchange,
+				Asset:                   asset.Spot,
+				Pair:                    currency.NewBTCUSDT(),
+				StartDate:               tt.Add(-kline.OneMin.Duration()),
+				EndDate:                 tt,
+				Interval:                kline.OneMin,
+				DataType:                dataHistoryCandleValidationSecondarySourceType,
+				SecondaryExchangeSource: "Binance",
+			},
+			sources: []string{"Binance"},
+		},
+		{
+			job: &DataHistoryJob{
+				Nickname:                "TestRunJobDataHistoryCandleSecondaryValidationDataTypeWithBinancePrimaryOverTwoRequests",
+				Exchange:                "Binance",
+				Asset:                   asset.Spot,
+				Pair:                    currency.NewBTCUSDT(),
+				StartDate:               tt.Add(-2 * kline.OneMin.Duration()),
+				EndDate:                 tt,
+				Interval:                kline.OneMin,
+				DataType:                dataHistoryCandleValidationSecondarySourceType,
+				SecondaryExchangeSource: testExchange,
+				RequestSizeLimit:        1,
+				RunBatchLimit:           2,
+			},
+			sources: []string{testExchange, testExchange},
 		},
 	}
 
 	for _, tc := range testCases {
-		t.Run(tc.Nickname, func(t *testing.T) {
+		t.Run(tc.job.Nickname, func(t *testing.T) {
 			t.Parallel()
 			m, _ := createDHM(t)
+			var sources []string
+			em := NewExchangeManager()
+			for _, name := range []string{testExchange, "Binance"} {
+				exch, err := m.exchangeManager.GetExchangeByName(name)
+				require.NoError(t, err, "GetExchangeByName must not error")
+				require.NoError(t, em.Add(sourceRecorder{IBotExchange: exch, sources: &sources}), "Add must not error")
+			}
+			m.exchangeManager = em
 			m.tradeSaver = dataHistoryTradeSaver
 			m.candleSaver = dataHistoryCandleSaver
 			m.tradeLoader = dataHistoryTraderLoader
-			err := m.UpsertJob(tc, false)
+			err := m.UpsertJob(tc.job, false)
 			assert.NoError(t, err)
 
-			tc.Status = dataHistoryIntervalIssuesFound
-			err = m.runJob(t.Context(), tc)
+			tc.job.Status = dataHistoryIntervalIssuesFound
+			err = m.runJob(t.Context(), tc.job)
 			assert.ErrorIs(t, err, errJobInvalid)
 
-			rh := tc.rangeHolder
-			tc.Status = dataHistoryStatusActive
-			tc.rangeHolder = nil
-			err = m.runJob(t.Context(), tc)
+			rh := tc.job.rangeHolder
+			tc.job.Status = dataHistoryStatusActive
+			tc.job.rangeHolder = nil
+			err = m.runJob(t.Context(), tc.job)
 			assert.ErrorIs(t, err, errJobInvalid)
 
-			tc.rangeHolder = rh
-			err = m.runJob(t.Context(), tc)
+			tc.job.rangeHolder = rh
+			err = m.runJob(t.Context(), tc.job)
 			assert.NoError(t, err)
+			assert.Equal(t, tc.sources, sources, "runJob should request data only from the job's source exchange")
 		})
 	}
 	var badM *DataHistoryManager
