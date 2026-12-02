@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -406,6 +405,7 @@ func TestDurationToWord(t *testing.T) {
 		{"thousandmillisec", ThousandMilliseconds},
 		{"tensec", TenSecond},
 		{"fifteensecond", FifteenSecond},
+		{"thirtysecond", ThirtySecond},
 		{"onemin", OneMin},
 		{"threemin", ThreeMin},
 		{"fivemin", FiveMin},
@@ -414,25 +414,30 @@ func TestDurationToWord(t *testing.T) {
 		{"thirtymin", ThirtyMin},
 		{"onehour", OneHour},
 		{"twohour", TwoHour},
+		{"threehour", ThreeHour},
 		{"fourhour", FourHour},
 		{"sixhour", SixHour},
+		{"sevenhour", SevenHour},
 		{"eighthour", OneHour * 8},
 		{"twelvehour", TwelveHour},
 		{"oneday", OneDay},
+		{"twoday", TwoDay},
 		{"threeday", ThreeDay},
 		{"fiveday", FiveDay},
 		{"fifteenday", FifteenDay},
 		{"oneweek", OneWeek},
 		{"twoweek", TwoWeek},
+		{"threeweek", ThreeWeek},
 		{"onemonth", OneMonth},
 		{"threemonth", ThreeMonth},
 		{"sixmonth", SixMonth},
+		{"ninemonth", NineMonth},
 		{"oneyear", OneYear},
 		{"notfound", Interval(time.Hour * 1337)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			assert.Equal(t, tc.name, strings.ToLower(tc.interval.Word()))
+			assert.Equal(t, tc.name, tc.interval.Word(), "interval word should match the expected spelling")
 		})
 	}
 }

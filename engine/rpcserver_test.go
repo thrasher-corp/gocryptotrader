@@ -50,6 +50,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/trade"
 	"github.com/thrasher-corp/gocryptotrader/gctrpc"
 	"github.com/thrasher-corp/gocryptotrader/gctrpc/grpcserver"
+	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
 	"github.com/thrasher-corp/gocryptotrader/internal/testing/network"
 	"github.com/thrasher-corp/gocryptotrader/portfolio/banking"
 	"github.com/thrasher-corp/gocryptotrader/portfolio/withdraw"
@@ -525,7 +526,7 @@ func RPCTestSetup(t *testing.T) *Engine {
 		ConfigFormat:  &currency.PairFormat{Uppercase: true},
 		RequestFormat: &currency.PairFormat{Uppercase: true},
 	}
-	err = em.Add(exch)
+	err = em.Add(testexch.OfflineIfMocked(exch))
 	require.NoError(t, err)
 
 	exch, err = em.NewExchangeByName("Binance")
@@ -543,7 +544,7 @@ func RPCTestSetup(t *testing.T) *Engine {
 		ConfigFormat:  &currency.PairFormat{Uppercase: true},
 		RequestFormat: &currency.PairFormat{Uppercase: true},
 	}
-	err = em.Add(exch)
+	err = em.Add(testexch.OfflineIfMocked(exch))
 	require.NoError(t, err)
 
 	engerino.ExchangeManager = em
