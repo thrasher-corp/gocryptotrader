@@ -2904,6 +2904,46 @@ func TestMonitorConnection(t *testing.T) {
 	ws.setState(connectedState)
 	ws.ReadMessageErrors <- errConnectionFault
 	require.False(t, innerShell())
+
+	for _, tc := range []struct {
+		name   string
+		holder func(*Manager) error // What the lock's holder does before it releases m.m
+		lost   bool
+	}{
+		{name: "reports a fault lost only once it holds m.m", holder: func(*Manager) error { return nil }, lost: true},
+		{name: "reports nothing for a fault after a shutdown made while it waits", holder: func(m *Manager) error { return m.shutdown() }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			m := NewManager()
+			m.defaultURL = "wss://default"
+			require.NoError(t, m.subscriptions.Add(&subscription.Subscription{Channel: "trades"}), "Add must not error")
+			m.setState(connectedState)
+			fault := fmt.Errorf("%w: %w", errDastardlyReason, errConnectionFault)
+			var exp []any
+			if tc.lost {
+				exp = []any{ConnectionLost{URL: "wss://default", Subscriptions: m.subscriptions.List(), Err: fault}}
+			}
+			m.ReadMessageErrors <- fault
+			m.m.Lock()
+			unlock := sync.OnceFunc(m.m.Unlock)
+			t.Cleanup(unlock) // Frees the observer if an assertion below ends the test while m.m is held
+			done := make(chan bool, 1)
+			go func() { done <- m.observeConnection(t.Context(), time.NewTimer(time.Hour)) }()
+			require.Eventually(t, func() bool { return len(m.ReadMessageErrors) == 0 }, time.Minute, time.Millisecond, "observeConnection must read the fault")
+			assert.Never(t, func() bool { return len(m.DataHandler.C) != 0 }, 100*time.Millisecond, time.Millisecond, "nothing should be reported while m.m is held")
+			require.NoError(t, tc.holder(m), "the lock's holder must not error")
+			unlock()
+			select {
+			case exit := <-done:
+				assert.False(t, exit, "observeConnection should keep monitoring after a fault")
+			case <-time.After(time.Minute):
+				require.FailNow(t, "observeConnection must return once m.m is released")
+			}
+			assert.Equal(t, exp, drainReports(m), "only what the observer finds once it holds m.m should be reported, with the fault's cause")
+			assert.False(t, m.IsConnected(), "the websocket should be shut down")
+		})
+	}
 }
 
 func TestConnectionReports(t *testing.T) {
@@ -3332,6 +3372,39 @@ func TestMonitorTraffic(t *testing.T) { //nolint:tparallel // top-level parallel
 		innerShell := ws.monitorTraffic(t.Context())
 		require.True(t, innerShell())
 	})
+
+	for _, tc := range []struct {
+		name   string
+		holder func(*Manager) error // What the lock's holder does before it releases m.m
+		lost   bool
+	}{
+		{name: "timeout reports the loss only once it holds m.m", holder: func(*Manager) error { return nil }, lost: true},
+		{name: "timeout reports nothing after a shutdown made while it waits", holder: func(m *Manager) error { return m.shutdown() }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := NewManager()
+			m.defaultURL = "wss://default"
+			require.NoError(t, m.subscriptions.Add(&subscription.Subscription{Channel: "trades"}), "Add must not error")
+			m.setState(connectedState)
+			var exp []any
+			if tc.lost {
+				exp = []any{ConnectionLost{URL: "wss://default", Subscriptions: m.subscriptions.List(), Err: errTrafficTimeout}}
+			}
+			m.m.Lock()
+			unlock := sync.OnceFunc(m.m.Unlock)
+			t.Cleanup(unlock) // Frees the timeout's shutdown if an assertion below ends the test while m.m is held
+			require.True(t, m.monitorTraffic(t.Context())(), "a traffic timeout must end the traffic monitor")
+			assert.Never(t, func() bool { return len(m.DataHandler.C) != 0 }, 100*time.Millisecond, time.Millisecond, "nothing should be reported while m.m is held")
+			require.NoError(t, tc.holder(m), "the lock's holder must not error")
+			unlock()
+			if tc.lost {
+				require.Eventually(t, func() bool { return !m.IsConnected() }, time.Minute, time.Millisecond, "the timeout must shut the websocket down")
+			} else {
+				assert.Never(t, func() bool { return len(m.DataHandler.C) != 0 }, 100*time.Millisecond, time.Millisecond, "nothing should be reported after the shutdown")
+			}
+			assert.Equal(t, exp, drainReports(m), "only what the timeout finds once it holds m.m should be reported")
+		})
+	}
 }
 
 func TestGetConnection(t *testing.T) {
