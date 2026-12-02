@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
-	"strconv"
 	"strings"
 	"text/template"
 	"time"
@@ -14,20 +13,13 @@ import (
 	"github.com/buger/jsonparser"
 	gws "github.com/gorilla/websocket"
 	"github.com/thrasher-corp/gocryptotrader/common"
-	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
-	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
 	"github.com/thrasher-corp/gocryptotrader/exchange/websocket"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
-	"github.com/thrasher-corp/gocryptotrader/exchanges/fill"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/kline"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/mexc/mexc_proto_types"
-	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
-	"github.com/thrasher-corp/gocryptotrader/exchanges/orderbook"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
-	"github.com/thrasher-corp/gocryptotrader/exchanges/ticker"
-	"github.com/thrasher-corp/gocryptotrader/exchanges/trade"
 	"github.com/thrasher-corp/gocryptotrader/log"
 	"google.golang.org/protobuf/proto"
 )
@@ -112,58 +104,6 @@ func (e *Exchange) wsDial(ctx context.Context, conn websocket.Connection, privat
 		go e.keepListenKeyAlive(ctx, conn, listenKey)
 	}
 	return nil
-}
-
-// listenKeyKeepAliveInterval renews the user data stream well within its 60-minute expiry. A variable
-// rather than a constant so tests can shorten it.
-var listenKeyKeepAliveInterval = 30 * time.Minute
-
-// listenKeyCloseTimeout bounds the request that releases a listen key once its renewer stops
-const listenKeyCloseTimeout = 5 * time.Second
-
-// keepListenKeyAlive renews one connection's user data stream on a timer for as long as the connection
-// lives. Each authenticated connection mints its own listen key, so the renewer is handed that key and
-// renews it: once subscriptions span more than one connection, a single shared slot would hold only
-// the last key minted and leave every other stream to expire after an hour, silently stopping the
-// private updates on it. The stream closes 60 minutes after creation unless a keepalive PUT is sent;
-// the PING handler keeps the socket open but does not touch the key. When the renewer stops it closes
-// the key, since the venue caps the listen keys an account may hold and every reconnect mints a new
-// one. The renewer stops when the manager shuts down or its context is cancelled; a connection lost on
-// its own is only noticed at the next renewal tick, so its key is released up to one interval later.
-func (e *Exchange) keepListenKeyAlive(ctx context.Context, conn websocket.Connection, listenKey string) {
-	e.Websocket.Wg.Add(1)
-	defer e.Websocket.Wg.Done()
-	defer e.releaseListenKey(ctx, listenKey)
-	renew := time.NewTicker(listenKeyKeepAliveInterval)
-	defer renew.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-e.Websocket.ShutdownC:
-			return
-		case <-renew.C:
-			// The manager can close one connection without closing ShutdownC: it rolls back the
-			// connections already made when a later one fails. Stop renewing a key whose socket is gone,
-			// so a rolled-back connection does not go on burning one of the account's listen keys.
-			if c, ok := conn.(interface{ IsConnected() bool }); ok && !c.IsConnected() {
-				return
-			}
-			if err := e.ExtendListenKey(ctx, listenKey); err != nil {
-				_ = e.Websocket.DataHandler.Send(ctx, err)
-			}
-		}
-	}
-}
-
-// releaseListenKey closes a connection's listen key. The connection's context is usually done by then,
-// so the request runs on a detached one.
-func (e *Exchange) releaseListenKey(ctx context.Context, listenKey string) {
-	closeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), listenKeyCloseTimeout)
-	defer cancel()
-	if err := e.CloseListenKey(closeCtx, listenKey); err != nil {
-		log.Warnf(log.WebsocketMgr, "%s: closing listen key: %v", e.Name, err)
-	}
 }
 
 // Subscribe subscribes to a channel
@@ -404,84 +344,6 @@ func (e *Exchange) handleSubscription(ctx context.Context, conn websocket.Connec
 	return err
 }
 
-// wsUpdateSpotTicker merges a partial spot ticker update into the cached ticker and publishes it.
-// MEXC splits the spot ticker over two channels, bookTicker carrying the best bid/offer only and
-// miniTicker carrying last/high/low/volume, so each update must be applied on top of the current
-// ticker instead of replacing it, otherwise every channel would blank the other one's fields.
-func (e *Exchange) wsUpdateSpotTicker(ctx context.Context, cp currency.Pair, updated time.Time, apply func(*ticker.Price)) error {
-	// bookTicker and miniTicker for one pair can land on different connections once subscriptions span
-	// more than one, so serialise the read-merge-write of the cached ticker or concurrent updates race
-	// and one is lost.
-	e.wsTickerMu.Lock()
-	defer e.wsTickerMu.Unlock()
-	tick, err := e.GetCachedTicker(cp, asset.Spot)
-	if err != nil {
-		tick = &ticker.Price{Pair: cp, ExchangeName: e.Name, AssetType: asset.Spot}
-	}
-	apply(tick)
-	tick.LastUpdated = updated
-	if err := ticker.ProcessTicker(tick); err != nil {
-		return err
-	}
-	return e.Websocket.DataHandler.Send(ctx, tick)
-}
-
-// wsUpdateSpotMiniTicker applies one miniTicker record to the cached spot ticker. The per-symbol
-// miniTicker channel and the all-symbols miniTickers channel push the same record, so both go through
-// here.
-func (e *Exchange) wsUpdateSpotMiniTicker(ctx context.Context, cp currency.Pair, updated time.Time, body *mexc_proto_types.PublicMiniTickerV3Api) error {
-	last, err := parseOptionalFloat(body.Price)
-	if err != nil {
-		return err
-	}
-	high, err := parseOptionalFloat(body.High)
-	if err != nil {
-		return err
-	}
-	low, err := parseOptionalFloat(body.Low)
-	if err != nil {
-		return err
-	}
-	// Measured against GET /api/v3/ticker/24hr for KASUSDT: miniTicker `quantity` is the base
-	// asset volume and `volume` is the quote volume, the opposite of the REST field naming.
-	baseVolume, err := parseOptionalFloat(body.Quantity)
-	if err != nil {
-		return err
-	}
-	quoteVolume, err := parseOptionalFloat(body.Volume)
-	if err != nil {
-		return err
-	}
-	return e.wsUpdateSpotTicker(ctx, cp, updated, func(t *ticker.Price) {
-		setIfNonZero(&t.Last, last)
-		setIfNonZero(&t.High, high)
-		setIfNonZero(&t.Low, low)
-		// Volume is legitimately zero on an idle symbol, so presence in the frame decides rather
-		// than the value: setIfNonZero cannot tell an explicit "0" from an omitted field.
-		if body.Quantity != "" {
-			t.BaseVolume = baseVolume
-		}
-		if body.Volume != "" {
-			t.QuoteVolume = quoteVolume
-		}
-	})
-}
-
-// parseOptionalFloat parses a numeric field which the exchange may omit entirely
-func parseOptionalFloat(v string) (float64, error) {
-	if v == "" {
-		return 0, nil
-	}
-	return strconv.ParseFloat(v, 64)
-}
-
-// setIfNonZero keeps the previously known value when an update omits the field
-func setIfNonZero(dst *float64, v float64) {
-	if v != 0 {
-		*dst = v
-	}
-}
-
 // wsSendTime returns the exchange send time of a push frame, falling back to local time when absent
 func wsSendTime(w *mexc_proto_types.PushDataV3ApiWrapper) time.Time {
 	if st := w.GetSendTime(); st != 0 {
@@ -496,43 +358,6 @@ func wsSendTime(w *mexc_proto_types.PushDataV3ApiWrapper) time.Time {
 func isSpotPongMessage(respRaw []byte) bool {
 	msg, err := jsonparser.GetString(respRaw, "msg")
 	return err == nil && strings.EqualFold(msg, wsPongMessage)
-}
-
-// privateOrderNumbers holds the decoded numeric fields of a private order push
-type privateOrderNumbers struct {
-	price, avgPrice            float64
-	quantity, remainQuantity   float64
-	amount, cumulativeQuantity float64
-	cumulativeAmount           float64
-	triggerPrice               float64
-}
-
-// parse decodes the numeric fields of a private order push, which the exchange sends as strings and
-// omits when they do not apply
-func (n *privateOrderNumbers) parse(body *mexc_proto_types.PrivateOrdersV3Api) error {
-	for _, f := range []struct {
-		name string
-		raw  string
-		dst  *float64
-	}{
-		{"price", body.Price, &n.price},
-		{"avgPrice", body.AvgPrice, &n.avgPrice},
-		{"quantity", body.Quantity, &n.quantity},
-		{"remainQuantity", body.RemainQuantity, &n.remainQuantity},
-		{"amount", body.Amount, &n.amount},
-		{"cumulativeQuantity", body.CumulativeQuantity, &n.cumulativeQuantity},
-		{"cumulativeAmount", body.CumulativeAmount, &n.cumulativeAmount},
-		// The stop trigger price is only present on stop orders; the REST order carries it as
-		// stopPrice, so a stop order pushed over the socket reports the same trigger the REST side does.
-		{"triggerPrice", body.GetTriggerPrice(), &n.triggerPrice},
-	} {
-		v, err := parseOptionalFloat(f.raw)
-		if err != nil {
-			return fmt.Errorf("private order field %s: %w", f.name, err)
-		}
-		*f.dst = v
-	}
-	return nil
 }
 
 // WsHandleData will read websocket raw data and pass to appropriate handler
@@ -555,422 +380,25 @@ func (e *Exchange) WsHandleData(ctx context.Context, conn websocket.Connection, 
 	}
 	switch wsChannelName(result.GetChannel()) {
 	case channelBookTiker:
-		body := result.GetPublicAggreBookTicker()
-		if body == nil {
-			return e.wsUnhandled(ctx, respRaw)
-		}
-		ask := orderbook.Level{}
-		var err error
-		// MEXC documents a valid book-ticker frame with one side empty (a bid with empty askPrice and
-		// askQuantity, or the reverse). parseOptionalFloat reads those as zero so the present side still
-		// applies and the absent side clears its cached values; a malformed non-empty number still errors.
-		ask.Price, err = parseOptionalFloat(body.AskPrice)
-		if err != nil {
-			return err
-		}
-		ask.Amount, err = parseOptionalFloat(body.AskQuantity)
-		if err != nil {
-			return err
-		}
-		bid := orderbook.Level{}
-		bid.Price, err = parseOptionalFloat(body.BidPrice)
-		if err != nil {
-			return err
-		}
-		bid.Amount, err = parseOptionalFloat(body.BidQuantity)
-		if err != nil {
-			return err
-		}
-		cp, err := e.MatchSymbolWithAvailablePairs(result.GetSymbol(), asset.Spot, false)
-		if err != nil {
-			return err
-		}
-		// The best bid/offer is published as a ticker fact only. It deliberately does not write to
-		// the orderbook: the depth channel owns that book, and a one-level update against a
-		// multi-level snapshot would insert a level the exchange never sent. Other exchanges in this
-		// repository keep the same separation by never enabling a BBO channel alongside a depth one.
-		return e.wsUpdateSpotTicker(ctx, cp, wsSendTime(result), func(t *ticker.Price) {
-			t.Bid, t.BidSize = bid.Price, bid.Amount
-			t.Ask, t.AskSize = ask.Price, ask.Amount
-		})
+		return e.wsHandleBookTicker(ctx, respRaw, result)
 	case channelMiniTickerV3:
-		body := result.GetPublicMiniTicker()
-		if body == nil {
-			return e.wsUnhandled(ctx, respRaw)
-		}
-		cp, err := e.MatchSymbolWithAvailablePairs(body.Symbol, asset.Spot, false)
-		if err != nil {
-			return err
-		}
-		return e.wsUpdateSpotMiniTicker(ctx, cp, wsSendTime(result), body)
+		return e.wsHandleMiniTicker(ctx, respRaw, result)
 	case channelMiniTickersV3:
-		body := result.GetPublicMiniTickers()
-		if body == nil {
-			return e.wsUnhandled(ctx, respRaw)
-		}
-		updated := wsSendTime(result)
-		var errs error
-		for _, item := range body.Items {
-			// The push covers every symbol whose price moved. Only enabled pairs are published: the
-			// engine's sync manager rejects a ticker for any pair it does not track.
-			cp, enabled, err := e.MatchSymbolCheckEnabled(item.Symbol, asset.Spot, false)
-			if err != nil || !enabled {
-				continue
-			}
-			// A symbol that fails, or whose ticker cannot be relayed, must not keep the rest of the frame out of the store
-			if err := e.wsUpdateSpotMiniTicker(ctx, cp, updated, item); err != nil {
-				errs = common.AppendError(errs, fmt.Errorf("%s: %w", item.Symbol, err))
-			}
-		}
-		return errs
+		return e.wsHandleMiniTickers(ctx, respRaw, result)
 	case channelAggreDealsV3:
-		// Read both trade settings per frame so a feed switched on after setup takes effect straight
-		// away; skip the work entirely when neither wants the trades. The private deals channel is
-		// separate and carries the account's own fills.
-		saveTradeData := e.IsSaveTradeDataEnabled()
-		tradeFeed := e.IsTradeFeedEnabled()
-		if !saveTradeData && !tradeFeed {
-			return nil
-		}
-		cp, err := e.MatchSymbolWithAvailablePairs(result.GetSymbol(), asset.Spot, false)
-		if err != nil {
-			return err
-		}
-		body := result.GetPublicAggreDeals()
-		if body == nil {
-			return e.wsUnhandled(ctx, respRaw)
-		}
-		tradesDetail := make([]trade.Data, len(body.Deals))
-		for t := range body.Deals {
-			price, err := strconv.ParseFloat(body.Deals[t].Price, 64)
-			if err != nil {
-				return err
-			}
-			amount, err := strconv.ParseFloat(body.Deals[t].Quantity, 64)
-			if err != nil {
-				return err
-			}
-			tradesDetail[t] = trade.Data{
-				TID:          body.Deals[t].TradeId,
-				Exchange:     e.Name,
-				CurrencyPair: cp,
-				AssetType:    asset.Spot,
-				Price:        price,
-				Amount:       amount,
-				Timestamp:    time.UnixMilli(body.Deals[t].Time),
-				Side: func() order.Side {
-					if body.Deals[t].TradeType == 1 {
-						return order.Buy
-					}
-					return order.Sell
-				}(),
-			}
-		}
-		if tradeFeed {
-			if err := e.Websocket.DataHandler.Send(ctx, tradesDetail); err != nil {
-				return err
-			}
-		}
-		if saveTradeData {
-			// AddTradesToBuffer writes to the trades it is given, so hand it its own copy rather than
-			// the slice already passed to the data handler.
-			return trade.AddTradesToBuffer(slices.Clone(tradesDetail)...)
-		}
-		return nil
+		return e.wsHandleAggreDeals(ctx, respRaw, result)
 	case channelKlineV3:
-		body := result.GetPublicSpotKline()
-		if body == nil {
-			return e.wsUnhandled(ctx, respRaw)
-		}
-		cp, err := e.MatchSymbolWithAvailablePairs(result.GetSymbol(), asset.Spot, false)
-		if err != nil {
-			return err
-		}
-		interval, err := IntervalFromString(body.Interval)
-		if err != nil {
-			return err
-		}
-		klineData := kline.Candle{}
-		// MEXC sends windowStart/windowEnd in whole seconds (measured live on BTCUSDT Min1:
-		// windowStart=1788890580 => 2026-09-08 18:03:00Z). Reading windowEnd as milliseconds put
-		// every candle near the Unix epoch. The candle is stamped with its open (windowStart), matching
-		// this repository's kline convention that Candle.Time is the interval start.
-		klineData.Time = time.Unix(body.WindowStart, 0)
-		// `volume` is the base-asset volume; `amount` is the quote turnover (measured live for one
-		// BTCUSDT candle: volume=0.11909876 base vs amount=9356.31 quote). Candle.Volume is base terms.
-		if klineData.Volume, err = strconv.ParseFloat(body.Volume, 64); err != nil {
-			return err
-		}
-		klineData.Low, err = strconv.ParseFloat(body.LowestPrice, 64)
-		if err != nil {
-			return err
-		}
-		klineData.High, err = strconv.ParseFloat(body.HighestPrice, 64)
-		if err != nil {
-			return err
-		}
-		klineData.Open, err = strconv.ParseFloat(body.OpeningPrice, 64)
-		if err != nil {
-			return err
-		}
-		klineData.Close, err = strconv.ParseFloat(body.ClosingPrice, 64)
-		if err != nil {
-			return err
-		}
-		// MEXC pushes a window repeatedly while it is open and never sends a closing frame, so every
-		// candle relayed here is still forming. The routine manager matches kline.Item by value.
-		klineData.ValidationIssues = kline.PartialCandle
-		return e.Websocket.DataHandler.Send(ctx, kline.Item{
-			Pair:     cp,
-			Exchange: e.Name,
-			Asset:    asset.Spot,
-			Interval: interval,
-			Candles:  []kline.Candle{klineData},
-		})
+		return e.wsHandleKline(ctx, respRaw, result)
 	case channelLimitDepthV3:
-		cp, err := e.MatchSymbolWithAvailablePairs(result.GetSymbol(), asset.Spot, false)
-		if err != nil {
-			return err
-		}
-		body := result.GetPublicLimitDepths()
-		if body == nil {
-			return e.wsUnhandled(ctx, respRaw)
-		}
-		asks := make(orderbook.Levels, len(body.Asks))
-		for a := range body.Asks {
-			asks[a].Price, err = strconv.ParseFloat(body.Asks[a].Price, 64)
-			if err != nil {
-				return err
-			}
-			asks[a].Amount, err = strconv.ParseFloat(body.Asks[a].Quantity, 64)
-			if err != nil {
-				return err
-			}
-		}
-		bids := make(orderbook.Levels, len(body.Bids))
-		for b := range body.Bids {
-			bids[b].Price, err = strconv.ParseFloat(body.Bids[b].Price, 64)
-			if err != nil {
-				return err
-			}
-			bids[b].Amount, err = strconv.ParseFloat(body.Bids[b].Quantity, 64)
-			if err != nil {
-				return err
-			}
-		}
-		// version is the book's update id, the same sequence the REST depth snapshot reports as lastUpdateId
-		var lastUpdateID int64
-		if body.Version != "" {
-			if lastUpdateID, err = strconv.ParseInt(body.Version, 10, 64); err != nil {
-				return err
-			}
-		}
-		return e.Websocket.Orderbook.LoadSnapshot(ctx, &orderbook.Book{
-			Exchange:          e.Name,
-			Asset:             asset.Spot,
-			Bids:              bids,
-			Asks:              asks,
-			Pair:              cp,
-			LastUpdated:       wsSendTime(result),
-			LastUpdateID:      lastUpdateID,
-			ValidateOrderbook: e.ValidateOrderbook,
-		})
+		return e.wsHandleLimitDepth(ctx, respRaw, result)
 	case channelBookTickerBatch:
-		cp, err := e.MatchSymbolWithAvailablePairs(result.GetSymbol(), asset.Spot, false)
-		if err != nil {
-			return err
-		}
-		body := result.GetPublicBookTickerBatch()
-		if body == nil {
-			return e.wsUnhandled(ctx, respRaw)
-		}
-		// Merge each item onto the cached ticker through the shared helper rather than sending fresh
-		// ticker.Price values: the batch frame carries only the best bid/offer, so replacing the ticker
-		// would blank the last/high/low/volume fields the miniTicker channel maintains.
-		for a := range body.Items {
-			// The batch frame uses the same representation as the single book-ticker, so a side can be
-			// empty; parseOptionalFloat keeps the present side and clears the absent one (see above).
-			bid, err := parseOptionalFloat(body.Items[a].BidPrice)
-			if err != nil {
-				return err
-			}
-			ask, err := parseOptionalFloat(body.Items[a].AskPrice)
-			if err != nil {
-				return err
-			}
-			bidSize, err := parseOptionalFloat(body.Items[a].BidQuantity)
-			if err != nil {
-				return err
-			}
-			askSize, err := parseOptionalFloat(body.Items[a].AskQuantity)
-			if err != nil {
-				return err
-			}
-			if err := e.wsUpdateSpotTicker(ctx, cp, wsSendTime(result), func(t *ticker.Price) {
-				t.Bid, t.BidSize = bid, bidSize
-				t.Ask, t.AskSize = ask, askSize
-			}); err != nil {
-				return err
-			}
-		}
-		return nil
+		return e.wsHandleBookTickerBatch(ctx, respRaw, result)
 	case channelAccountV3:
-		body := result.GetPrivateAccount()
-		if body == nil {
-			return e.wsUnhandled(ctx, respRaw)
-		}
-		balanceAmount, err := strconv.ParseFloat(body.BalanceAmount, 64)
-		if err != nil {
-			return err
-		}
-		frozenAmount, err := strconv.ParseFloat(body.FrozenAmount, 64)
-		if err != nil {
-			return err
-		}
-		code := currency.NewCode(body.VcoinName)
-		// balanceAmount is available and frozenAmount is frozen; total is their sum. This matches
-		// UpdateAccountBalances over REST (Total = free + locked).
-		balance, err := e.Accounts.UpdateBalance(ctx, "", asset.Spot, code, func(b *accounts.Balance) {
-			b.Total = balanceAmount + frozenAmount
-			b.Hold = frozenAmount
-			b.Free = balanceAmount
-		})
-		if err != nil {
-			return err
-		}
-		subAccount := accounts.NewSubAccount(asset.Spot, "")
-		subAccount.Balances.Set(code, balance)
-		return e.Websocket.DataHandler.Send(ctx, accounts.SubAccounts{subAccount})
+		return e.wsHandlePrivateAccount(ctx, respRaw, result)
 	case channelPrivateDealsV3:
-		cp, err := e.MatchSymbolWithAvailablePairs(result.GetSymbol(), asset.Spot, false)
-		if err != nil {
-			return err
-		}
-		body := result.GetPrivateDeals()
-		if body == nil {
-			return e.wsUnhandled(ctx, respRaw)
-		}
-		price, err := strconv.ParseFloat(body.Price, 64)
-		if err != nil {
-			return err
-		}
-		// The fill's base size is quantity; amount is the quote value (price*quantity). fill.Data.Amount
-		// is base terms, so it must come from quantity. The trade id is tradeId - orderId identifies the
-		// order, not the individual fill, and would collide across a partially filled order's fills.
-		quantity, err := strconv.ParseFloat(body.Quantity, 64)
-		if err != nil {
-			return err
-		}
-		// The account's own fills are published as fill.Data, as bybit and gate do, so that they are not
-		// mistaken for the market's trades and keep the order they belong to.
-		side := order.Sell
-		if body.TradeType == 1 {
-			side = order.Buy
-		}
-		return e.Websocket.DataHandler.Send(ctx, []fill.Data{{
-			ID:            body.TradeId,
-			TradeID:       body.TradeId,
-			Timestamp:     time.UnixMilli(body.Time),
-			Exchange:      e.Name,
-			AssetType:     asset.Spot,
-			CurrencyPair:  cp,
-			Side:          side,
-			OrderID:       body.OrderId,
-			ClientOrderID: body.ClientOrderId,
-			Price:         price,
-			Amount:        quantity,
-		}})
+		return e.wsHandlePrivateDeals(ctx, respRaw, result)
 	case channelPrivateOrdersAPI:
-		var oType order.Type
-		var tif order.TimeInForce
-		body := result.GetPrivateOrders()
-		if body == nil {
-			return e.wsUnhandled(ctx, respRaw)
-		}
-		switch body.OrderType {
-		case 1:
-			tif = order.GoodTillCancel
-			oType = order.Limit
-		case 2:
-			tif = order.PostOnly
-			oType = order.Limit
-		case 3:
-			tif = order.ImmediateOrCancel
-			oType = order.Limit
-		case 4:
-			oType = order.Limit
-			tif = order.FillOrKill
-		case 5:
-			oType = order.Market
-		case 100:
-			// Documented only as "Stop loss/take profit". The docs do not state whether the trigger
-			// executes at market or at a limit, so StopMarket is an assumption, not a documented mapping.
-			oType = order.StopMarket
-		default:
-			// An unrecognised order type must not sink the frame: report it as unknown, log the raw
-			// value for diagnosis and still publish the order.
-			oType = order.UnknownType
-			log.Warnf(log.ExchangeSys, "%s: unhandled private order type %d", e.Name, body.OrderType)
-		}
-		var oStatus order.Status
-		switch body.Status {
-		case 1:
-			oStatus = order.New
-		case 2:
-			oStatus = order.Filled
-		case 3:
-			oStatus = order.PartiallyFilled
-		case 4:
-			oStatus = order.Cancelled
-		case 5:
-			oStatus = order.PartiallyCancelled
-		default:
-			oStatus = order.UnknownStatus
-			log.Warnf(log.ExchangeSys, "%s: unhandled private order status %d", e.Name, body.Status)
-		}
-		cp, err := e.MatchSymbolWithAvailablePairs(result.GetSymbol(), asset.Spot, false)
-		if err != nil {
-			return err
-		}
-		// MEXC reports two parallel sets of figures: quantity/remainQuantity/cumulativeQuantity are
-		// base terms and amount/remainAmount/cumulativeAmount are quote terms. order.Detail.Amount,
-		// ExecutedAmount and RemainingAmount are base terms, so they must come from the quantity
-		// fields; mixing the two reported the same order in different units depending on the source,
-		// the same defect GetOrderInfo carried on the REST side.
-		var nums privateOrderNumbers
-		if err := nums.parse(body); err != nil {
-			return err
-		}
-		return e.Websocket.DataHandler.Send(ctx, &order.Detail{
-			Exchange:             e.Name,
-			Price:                nums.price,
-			Amount:               nums.quantity,
-			AverageExecutedPrice: nums.avgPrice,
-			TriggerPrice:         nums.triggerPrice,
-			QuoteAmount:          nums.amount,
-			// cumulativeAmount is the quote actually spent; without it a filled order reports a zero cost.
-			Cost:            nums.cumulativeAmount,
-			CostAsset:       cp.Quote,
-			ExecutedAmount:  nums.cumulativeQuantity,
-			RemainingAmount: nums.remainQuantity,
-			OrderID:         body.Id,
-			// clientId on the order push is the caller's own client order id; ClientID is the
-			// account-level identifier and does not belong here.
-			ClientOrderID: body.ClientId,
-			Type:          oType,
-			Side: func() order.Side {
-				if body.TradeType == 1 {
-					return order.Buy
-				}
-				return order.Sell
-			}(),
-			Status:      oStatus,
-			AssetType:   asset.Spot,
-			Date:        time.UnixMilli(body.CreateTime),
-			LastUpdated: wsSendTime(result),
-			Pair:        cp,
-			TimeInForce: tif,
-		})
+		return e.wsHandlePrivateOrders(ctx, respRaw, result)
 	default:
 		return e.wsUnhandled(ctx, respRaw)
 	}

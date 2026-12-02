@@ -255,7 +255,7 @@ type FuturesFeeRange struct {
 	Max float64 `json:"max"`
 }
 
-// FuturesFundingFeeResponse is a funding fee paid or received by a position
+// FuturesFundingFeeResponse is a funding fee, or a special dividend, paid or received by a position
 type FuturesFundingFeeResponse struct {
 	ID            uint64    `json:"id"`
 	Symbol        string    `json:"symbol"`
@@ -266,6 +266,8 @@ type FuturesFundingFeeResponse struct {
 	Funding    float64    `json:"funding"`
 	Rate       float64    `json:"rate"`
 	SettleTime types.Time `json:"settleTime"`
+	// FundingType is 0 for funding and 1 for a special dividend
+	FundingType uint8 `json:"fundingType"`
 }
 
 // FuturesRiskLimitResponse holds a position side's risk limit

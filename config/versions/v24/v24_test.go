@@ -7,8 +7,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/thrasher-corp/gocryptotrader/config/versions"
-	v24 "github.com/thrasher-corp/gocryptotrader/config/versions/v24"
+	migration "github.com/thrasher-corp/gocryptotrader/config/versions/v24"
+	"github.com/thrasher-corp/gocryptotrader/internal/testing/configversion"
 )
 
 // The v23 and v24 default subscriptions as the config saves them
@@ -80,7 +80,7 @@ func reversed(entries []string) []string {
 
 func TestExchanges(t *testing.T) {
 	t.Parallel()
-	assert.Equal(t, []string{"MEXC"}, new(v24.Version).Exchanges(), "Exchanges should only list MEXC")
+	assert.Equal(t, []string{"MEXC"}, new(migration.Version).Exchanges(), "Exchanges should only list MEXC")
 }
 
 func TestUpgradeExchangeSubscriptions(t *testing.T) {
@@ -107,7 +107,7 @@ func TestUpgradeExchangeSubscriptions(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			version := new(v24.Version)
+			version := new(migration.Version)
 			got, err := version.UpgradeExchange(t.Context(), []byte(subscriptions(entries...)))
 			require.NoError(t, err, "UpgradeExchange must not error")
 			assert.JSONEq(t, subscriptions(currentDefaults...), string(got), "UpgradeExchange should replace the previous defaults with the current defaults")
@@ -128,7 +128,7 @@ func TestDowngradeExchangeSubscriptions(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			version := new(v24.Version)
+			version := new(migration.Version)
 			got, err := version.DowngradeExchange(t.Context(), []byte(subscriptions(entries...)))
 			require.NoError(t, err, "DowngradeExchange must not error")
 			assert.JSONEq(t, subscriptions(previousDefaults...), string(got), "DowngradeExchange should replace the current defaults with the previous defaults")
@@ -175,7 +175,7 @@ func TestMigrationCarriesDisabledSubscriptions(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			version := new(v24.Version)
+			version := new(migration.Version)
 			upgraded, err := version.UpgradeExchange(t.Context(), []byte(subscriptions(tc.saved...)))
 			require.NoError(t, err, "UpgradeExchange must not error")
 			assert.JSONEq(t, subscriptions(plus(currentDefaults, tc.carried...)...), string(upgraded), "UpgradeExchange should replace the previous defaults and carry the disabled entries over")
@@ -238,7 +238,7 @@ func TestMigrationPreservesCustomSubscriptions(t *testing.T) {
 		t.Run("upgrade/"+name, func(t *testing.T) {
 			t.Parallel()
 			input := subscriptions(entries...)
-			got, err := new(v24.Version).UpgradeExchange(t.Context(), []byte(input))
+			got, err := new(migration.Version).UpgradeExchange(t.Context(), []byte(input))
 			require.NoError(t, err, "UpgradeExchange must accept customised subscriptions")
 			assert.Equal(t, input, string(got), "UpgradeExchange should preserve customised subscriptions byte-for-byte")
 		})
@@ -256,7 +256,7 @@ func TestMigrationPreservesCustomSubscriptions(t *testing.T) {
 		t.Run("downgrade/"+name, func(t *testing.T) {
 			t.Parallel()
 			input := subscriptions(entries...)
-			got, err := new(v24.Version).DowngradeExchange(t.Context(), []byte(input))
+			got, err := new(migration.Version).DowngradeExchange(t.Context(), []byte(input))
 			require.NoError(t, err, "DowngradeExchange must accept customised subscriptions")
 			assert.Equal(t, input, string(got), "DowngradeExchange should preserve customised subscriptions byte-for-byte")
 		})
@@ -273,8 +273,8 @@ func TestMigrationWithoutSubscriptions(t *testing.T) {
 		t.Run(input, func(t *testing.T) {
 			t.Parallel()
 			for name, migrate := range map[string]func(context.Context, []byte) ([]byte, error){
-				"UpgradeExchange":   new(v24.Version).UpgradeExchange,
-				"DowngradeExchange": new(v24.Version).DowngradeExchange,
+				"UpgradeExchange":   new(migration.Version).UpgradeExchange,
+				"DowngradeExchange": new(migration.Version).DowngradeExchange,
 			} {
 				t.Run(name, func(t *testing.T) {
 					t.Parallel()
@@ -325,8 +325,8 @@ func TestMigrationRejectsMalformedConfigs(t *testing.T) {
 			input string
 			run   func(context.Context, []byte) ([]byte, error)
 		}{
-			"upgrade":   {tc.upgrade, new(v24.Version).UpgradeExchange},
-			"downgrade": {tc.downgrade, new(v24.Version).DowngradeExchange},
+			"upgrade":   {tc.upgrade, new(migration.Version).UpgradeExchange},
+			"downgrade": {tc.downgrade, new(migration.Version).DowngradeExchange},
 		} {
 			t.Run(direction+"/"+name, func(t *testing.T) {
 				t.Parallel()
@@ -340,24 +340,21 @@ func TestMigrationRejectsMalformedConfigs(t *testing.T) {
 
 func TestRegisteredMigration(t *testing.T) {
 	t.Parallel()
-	previous := strings.Join(previousDefaults, ",")
-	current := strings.Join(currentDefaults, ",")
-	// Other exchanges with the same subscriptions are not migrated
-	input := []byte(`{"version":23,"exchanges":[{"name":"MEXC","features":{"subscriptions":[` + previous + `]}},{"name":"Kraken","features":{"subscriptions":[` + previous + `]}}]}`)
-	unchanged, err := versions.Manager.Deploy(t.Context(), input, 23)
-	require.NoError(t, err, "Deploy must leave an existing v23 configuration valid")
-	assert.Equal(t, input, unchanged, "Deploy should retain v23 MEXC subscriptions until the v24 upgrade")
-
-	out, err := versions.Manager.Deploy(t.Context(), input, 24)
-	require.NoError(t, err, "Deploy must apply the registered v24 upgrade")
-	expected := `{"version":24,"exchanges":[{"name":"MEXC","features":{"subscriptions":[` + current + `]}},{"name":"Kraken","features":{"subscriptions":[` + previous + `]}}]}`
-	assert.JSONEq(t, expected, string(out), "Deploy should only migrate MEXC and advance to v24")
-
-	downgraded, err := versions.Manager.Deploy(t.Context(), out, 23)
-	require.NoError(t, err, "Deploy must downgrade from v24")
-	assert.JSONEq(t, string(input), string(downgraded), "Downgrade should restore the v23 MEXC subscriptions")
-
-	reupgraded, err := versions.Manager.Deploy(t.Context(), downgraded, 24)
-	require.NoError(t, err, "Deploy must reapply v24")
-	assert.JSONEq(t, expected, string(reupgraded), "Reapplying v24 should reproduce the upgraded configuration")
+	// The futures pair store pins that the migration leaves the futures asset as the user saved it
+	const pairs = `"currencyPairs":{"pairs":{"futures":{"assetEnabled":false},"spot":{"assetEnabled":true}}}`
+	previous := `{"name":"MEXC",` + pairs + `,"features":{"subscriptions":[` + strings.Join(previousDefaults, ",") + `]}}`
+	current := `{"name":"MEXC",` + pairs + `,"features":{"subscriptions":[` + strings.Join(currentDefaults, ",") + `]}}`
+	// Another exchange with the same subscriptions is not migrated
+	kraken := `{"name":"Kraken","features":{"subscriptions":[` + strings.Join(previousDefaults, ",") + `]}}`
+	for name, tc := range map[string]struct{ before, after []string }{
+		"alone":                     {[]string{previous}, []string{current}},
+		"ahead of another exchange": {[]string{previous, kraken}, []string{current, kraken}},
+		"behind another exchange":   {[]string{kraken, previous}, []string{kraken, current}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			input := `{"exchanges":[` + strings.Join(tc.before, ",") + `]}`
+			configversion.Migrate(t, new(migration.Version), input, `{"exchanges":[`+strings.Join(tc.after, ",")+`]}`, input)
+		})
+	}
 }

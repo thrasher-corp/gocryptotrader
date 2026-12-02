@@ -2,16 +2,30 @@ package mexc
 
 import (
 	"cmp"
+	"context"
+	"errors"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
+	gws "github.com/gorilla/websocket"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/thrasher-corp/gocryptotrader/currency"
+	"github.com/thrasher-corp/gocryptotrader/encoding/json"
+	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
 	"github.com/thrasher-corp/gocryptotrader/exchange/websocket"
+	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/kline"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/mexc/mexc_proto_types"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/ticker"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
@@ -116,83 +130,6 @@ func drainTickers(tb testing.TB) []*ticker.Price {
 	}
 }
 
-// TestWsSpotTickerFromBookTicker asserts the spot best bid/offer reaches the ticker and not only
-// the orderbook: the websocket ticker used to be silently empty (zero SPOT TICKER lines in 15 min).
-func TestWsSpotTickerFromBookTicker(t *testing.T) {
-	drainTickers(t)
-	raw := wsPushFrame(t, "spot@"+channelBookTiker+"@100ms@BTCUSDT", 1736412092433,
-		&mexc_proto_types.PublicAggreBookTickerV3Api{
-			BidPrice: "93387.28", BidQuantity: "3.73485",
-			AskPrice: "93387.29", AskQuantity: "7.669875",
-		})
-	require.NoError(t, e.WsHandleData(t.Context(), nil, raw), "WsHandleData must not error")
-
-	ticks := drainTickers(t)
-	require.Len(t, ticks, 1, "exactly one ticker must be published")
-	got := ticks[0]
-	assert.Equal(t, 93387.28, got.Bid, "Bid should be correct")
-	assert.Equal(t, 3.73485, got.BidSize, "BidSize should be correct")
-	assert.Equal(t, 93387.29, got.Ask, "Ask should be correct")
-	assert.Equal(t, 7.669875, got.AskSize, "AskSize should be correct")
-	assert.Equal(t, asset.Spot, got.AssetType, "AssetType should be correct")
-	assert.Equal(t, e.Name, got.ExchangeName, "ExchangeName should be correct")
-	assert.Equal(t, int64(1736412092433), got.LastUpdated.UnixMilli(), "LastUpdated should come from the exchange send time")
-}
-
-// TestWsSpotTickerFromMiniTicker asserts last/high/low/volume arrive over the websocket and that the
-// two spot ticker channels merge instead of blanking each other's fields.
-func TestWsSpotTickerFromMiniTicker(t *testing.T) {
-	drainTickers(t)
-	bookRaw := wsPushFrame(t, "spot@"+channelBookTiker+"@100ms@BTCUSDT", 1736412092433,
-		&mexc_proto_types.PublicAggreBookTickerV3Api{
-			BidPrice: "93387.28", BidQuantity: "3.73485",
-			AskPrice: "93387.29", AskQuantity: "7.669875",
-		})
-	require.NoError(t, e.WsHandleData(t.Context(), nil, bookRaw), "WsHandleData must not error")
-
-	miniRaw := wsPushFrame(t, "spot@"+channelMiniTickerV3+"@BTCUSDT@"+miniTickerTimezone, 1736412092500,
-		&mexc_proto_types.PublicMiniTickerV3Api{
-			Symbol: "BTCUSDT", Price: "93390.11", High: "94000.5", Low: "92000.25",
-			Volume: "323169.867864", Quantity: "12058672.07",
-		})
-	require.NoError(t, e.WsHandleData(t.Context(), nil, miniRaw), "WsHandleData must not error")
-
-	ticks := drainTickers(t)
-	require.Len(t, ticks, 2, "both channels must publish a ticker")
-	got := ticks[1]
-	assert.Equal(t, 93390.11, got.Last, "Last should be correct")
-	assert.Equal(t, 94000.5, got.High, "High should be correct")
-	assert.Equal(t, 92000.25, got.Low, "Low should be correct")
-	assert.Equal(t, 12058672.07, got.BaseVolume, "BaseVolume should be the base asset volume (miniTicker quantity)")
-	assert.Equal(t, 323169.867864, got.QuoteVolume, "QuoteVolume should be the quote volume (miniTicker volume)")
-	assert.Equal(t, 93387.28, got.Bid, "Bid from the bookTicker channel should survive a miniTicker update")
-	assert.Equal(t, 93387.29, got.Ask, "Ask from the bookTicker channel should survive a miniTicker update")
-	assert.Equal(t, int64(1736412092500), got.LastUpdated.UnixMilli(), "LastUpdated should come from the exchange send time")
-}
-
-// TestWsMiniTickerVolumePresence pins that an explicit zero volume is applied and an omitted one keeps
-// the last known figure: idle symbols report "0", which setIfNonZero would discard.
-func TestWsMiniTickerVolumePresence(t *testing.T) {
-	drainTickers(t)
-	for i, tc := range []struct {
-		volume, quantity    string
-		wantQuote, wantBase float64
-	}{
-		{"323169.867864", "12058672.07", 323169.867864, 12058672.07},
-		{"0", "0", 0, 0},
-		{"777", "888", 777, 888},
-		{"", "", 777, 888},
-	} {
-		raw := wsPushFrame(t, "spot@"+channelMiniTickerV3+"@BTCUSDT@"+miniTickerTimezone, 1736412092500+int64(i),
-			&mexc_proto_types.PublicMiniTickerV3Api{Symbol: "BTCUSDT", Price: "93390.11", High: "94000.5", Low: "92000.25", Volume: tc.volume, Quantity: tc.quantity})
-		require.NoError(t, e.WsHandleData(t.Context(), nil, raw), "WsHandleData must not error")
-		ticks := drainTickers(t)
-		require.Len(t, ticks, 1, "exactly one ticker must be published")
-		assert.Equalf(t, tc.wantBase, ticks[0].BaseVolume, "frame %d base volume should match", i)
-		assert.Equalf(t, tc.wantQuote, ticks[0].QuoteVolume, "frame %d quote volume should match", i)
-	}
-}
-
 // TestWsHandleDataUndecodableFrame asserts a binary frame that is not a valid push frame is
 // reported rather than silently dropped. It used to be answered with an unhandled-message warning,
 // because the handler routed on the raw bytes and merely failed to find a separator in them; a
@@ -229,25 +166,6 @@ func TestIsSpotSubscription(t *testing.T) {
 	assert.False(t, isSpotSubscription(&subscription.Subscription{Asset: asset.Futures}), "a futures subscription should not be expanded with the spot template")
 }
 
-func TestGenerateSubscriptionsIncludesMiniTicker(t *testing.T) {
-	t.Parallel()
-	// A fresh instance: the live websocket tests' testexch.SetupWebsocket empties the shared one's subscriptions.
-	ex := new(Exchange)
-	require.NoError(t, testexch.Setup(ex), "Setup must not error")
-	require.NoError(t, ex.setEnabledPairs(spotTradablePair), "setEnabledPairs must not error")
-	subs, err := ex.generateSubscriptions(nil)
-	require.NoError(t, err, "generateSubscriptions must not error")
-	var found bool
-	for _, s := range subs {
-		if s.Channel != channelMiniTickerV3 {
-			continue
-		}
-		found = true
-		assert.Equal(t, "spot@"+channelMiniTickerV3+"@BTCUSDT@"+miniTickerTimezone, s.QualifiedChannel, "miniTicker should carry the mandatory timezone suffix; MEXC blocks the subscription without it")
-	}
-	assert.True(t, found, "the spot miniTicker channel should be subscribed")
-}
-
 func TestIsSymbolChannel(t *testing.T) {
 	t.Parallel()
 	assert.True(t, isSymbolChannel(channelBookTiker))
@@ -260,39 +178,6 @@ func TestWsIntervalString(t *testing.T) {
 	t.Parallel()
 	assert.Equal(t, "Min15", wsIntervalString(&subscription.Subscription{Interval: kline.FifteenMin}))
 	assert.Empty(t, wsIntervalString(&subscription.Subscription{Interval: kline.SixMonth}))
-}
-
-// TestAccountTypeMatches covers the case-insensitive account type comparison without credentials.
-// The live test that caught the original defect skips when no keys are set, so the regression it
-// guards against would otherwise be invisible to the standard run.
-func TestAccountTypeMatches(t *testing.T) {
-	t.Parallel()
-	assert.True(t, accountTypeMatches("SPOT", asset.Spot), "the exchange's upper-case SPOT should match asset.Spot")
-	assert.True(t, accountTypeMatches("spot", asset.Spot), "an already lower-case value should still match")
-	assert.True(t, accountTypeMatches("SPOT", asset.Empty), "an empty asset should match anything")
-	assert.False(t, accountTypeMatches("SPOT", asset.Futures), "a different account type should not match")
-}
-
-// TestWsSpotTickerFromMiniTickers applies each item of the all-symbols miniTickers push the way the
-// per-symbol miniTicker is applied, and skips a symbol that is not tracked instead of failing the frame.
-func TestWsSpotTickerFromMiniTickers(t *testing.T) {
-	drainTickers(t)
-	raw := wsPushFrameForSymbol(t, "", "spot@"+channelMiniTickersV3+"@"+miniTickerTimezone, 1736412093000,
-		&mexc_proto_types.PublicMiniTickersV3Api{Items: []*mexc_proto_types.PublicMiniTickerV3Api{
-			{Symbol: "NOTTRACKEDUSDT", Price: "1", High: "1", Low: "1", Volume: "1", Quantity: "1"},
-			{Symbol: wsTestSymbol, Price: "93391.5", High: "94001", Low: "92001", Volume: "0", Quantity: "0"},
-		}})
-	require.NoError(t, e.WsHandleData(t.Context(), nil, raw), "WsHandleData must not error on an untracked symbol")
-
-	ticks := drainTickers(t)
-	require.Len(t, ticks, 1, "only the tracked symbol must publish a ticker")
-	got := ticks[0]
-	assert.Equal(t, 93391.5, got.Last, "Last should be correct")
-	assert.Equal(t, 94001.0, got.High, "High should be correct")
-	assert.Equal(t, 92001.0, got.Low, "Low should be correct")
-	assert.Zero(t, got.BaseVolume, "an explicit zero base volume should be kept")
-	assert.Zero(t, got.QuoteVolume, "an explicit zero quote volume should be kept")
-	assert.Equal(t, int64(1736412093000), got.LastUpdated.UnixMilli(), "LastUpdated should come from the exchange send time")
 }
 
 // TestMiniTickersSubscription qualifies the all-symbols channel without a symbol but with the
@@ -310,6 +195,226 @@ func TestMiniTickersSubscription(t *testing.T) {
 
 func TestWebsocketDial(t *testing.T) {
 	t.Parallel()
+	// Connects through the websocket manager to a local venue: the private channels must go over the one
+	// connection dialled with a listen key, and the public channels over connections dialled without one.
+	t.Run("one listen key for the private channels", func(t *testing.T) {
+		t.Parallel()
+		var mu sync.Mutex
+		var minted int
+		// keyed records, for each channel subscribed, whether each subscription went over a connection with a key
+		keyed := make(map[string][]bool)
+		var upgrader gws.Upgrader
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.Contains(r.URL.Path, "userDataStream") {
+				mu.Lock()
+				if r.Method == http.MethodPost {
+					minted++
+				}
+				mu.Unlock()
+				_, _ = w.Write([]byte(`{"listenKey":"key-1"}`))
+				return
+			}
+			c, err := upgrader.Upgrade(w, r, nil)
+			if err != nil {
+				return
+			}
+			withKey := r.URL.Query().Get("listenKey") != ""
+			go func() {
+				defer c.Close()
+				for {
+					_, msg, err := c.ReadMessage()
+					if err != nil {
+						return
+					}
+					var req WsSubscriptionPayload
+					if json.Unmarshal(msg, &req) != nil || req.Method != "SUBSCRIPTION" || len(req.Params) != 1 {
+						continue
+					}
+					mu.Lock()
+					keyed[req.Params[0]] = append(keyed[req.Params[0]], withKey)
+					mu.Unlock()
+					resp, err := json.Marshal(&WsSubscriptionResponse{ID: req.ID, Message: req.Params[0]})
+					if err != nil || c.WriteMessage(gws.TextMessage, resp) != nil {
+						return
+					}
+				}
+			}()
+		}))
+		t.Cleanup(srv.Close)
+
+		ex := new(Exchange)
+		require.NoError(t, testexch.Setup(ex), "Setup must not error")
+		ex.Name = t.Name()
+		ex.SetCredentials(&accounts.Credentials{Key: testCredentialKey, Secret: testCredentialSecret})
+		ex.SkipAuthCheck = true
+		require.NoError(t, ex.SetHTTPClient(srv.Client()), "SetHTTPClient must not error")
+		require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestSpot.String(), srv.URL), "SetRunningURL must not error")
+		ex.API.AuthenticatedWebsocketSupport = true
+		ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+		require.NoError(t, ex.Websocket.SetAllConnectionURLs("ws"+strings.TrimPrefix(srv.URL, "http")), "SetAllConnectionURLs must not error")
+		ex.Features.Subscriptions = subscription.List{
+			{Enabled: true, Asset: asset.Spot, Channel: channelMiniTickerV3},
+			{Enabled: true, Asset: asset.Spot, Channel: subscription.MyOrdersChannel, Authenticated: true},
+			// A configured subscription can leave the Authenticated flag out, and the channel still needs the key
+			{Enabled: true, Asset: asset.Spot, Channel: subscription.MyTradesChannel},
+			{Enabled: true, Asset: asset.Spot, Channel: subscription.MyAccountChannel},
+		}
+		require.NoError(t, ex.Websocket.Connect(t.Context()), "Connect must not error")
+		t.Cleanup(func() {
+			assert.NoError(t, ex.Websocket.Shutdown(), "Shutdown should not error")
+			// Disabled too, or the connection monitor goes on redialling the closed venue after the test
+			assert.NoError(t, ex.Websocket.Disable(), "Disable should not error")
+		})
+
+		subs, err := ex.generateSubscriptions(nil)
+		require.NoError(t, err, "generateSubscriptions must not error")
+		want := make(map[string][]bool, len(subs))
+		for _, s := range subs {
+			want[s.QualifiedChannel] = []bool{strings.Contains(s.QualifiedChannel, "@private.")}
+		}
+		for _, channel := range []string{channelPrivateOrdersAPI, channelPrivateDealsV3, channelAccountV3} {
+			require.Containsf(t, want, "spot@"+channel, "the %s channel must be configured", channel)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		assert.Equal(t, 1, minted, "one listen key should be minted, for the private connection")
+		assert.Equal(t, want, keyed, "each channel should be subscribed once, over a connection with a listen key only if it is private")
+	})
+
+	// Connects through the websocket manager to a local venue that refuses every connection dialled without a
+	// listen key. The public connections are made first, so the connect fails before a key is minted: a key minted
+	// first would be held after the manager rolls the connect back, until its renewer next wakes, and every retry
+	// would mint another.
+	t.Run("no listen key when a public connection fails", func(t *testing.T) {
+		t.Parallel()
+		var minted atomic.Int64
+		var upgrader gws.Upgrader
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.Contains(r.URL.Path, "userDataStream") {
+				if r.Method == http.MethodPost {
+					minted.Add(1)
+				}
+				_, _ = w.Write([]byte(`{"listenKey":"key-1"}`))
+				return
+			}
+			if r.URL.Query().Get("listenKey") == "" {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			c, err := upgrader.Upgrade(w, r, nil)
+			if err != nil {
+				return
+			}
+			go func() {
+				defer c.Close()
+				for {
+					if _, _, err := c.ReadMessage(); err != nil {
+						return
+					}
+				}
+			}()
+		}))
+		t.Cleanup(srv.Close)
+
+		ex := new(Exchange)
+		require.NoError(t, testexch.Setup(ex), "Setup must not error")
+		ex.Name = t.Name()
+		ex.SetCredentials(&accounts.Credentials{Key: testCredentialKey, Secret: testCredentialSecret})
+		ex.SkipAuthCheck = true
+		require.NoError(t, ex.SetHTTPClient(srv.Client()), "SetHTTPClient must not error")
+		require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestSpot.String(), srv.URL), "SetRunningURL must not error")
+		ex.API.AuthenticatedWebsocketSupport = true
+		ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+		require.NoError(t, ex.Websocket.SetAllConnectionURLs("ws"+strings.TrimPrefix(srv.URL, "http")), "SetAllConnectionURLs must not error")
+		ex.Features.Subscriptions = subscription.List{
+			{Enabled: true, Asset: asset.Spot, Channel: channelMiniTickerV3},
+			{Enabled: true, Asset: asset.Spot, Channel: subscription.MyOrdersChannel, Authenticated: true},
+		}
+		// The failed Connect below starts the connection monitor, which retries until the websocket is disabled
+		t.Cleanup(func() { assert.NoError(t, ex.Websocket.Disable(), "Disable should not error") })
+		require.Error(t, ex.Websocket.Connect(t.Context()), "Connect must fail when the venue refuses the public connection")
+		assert.Zero(t, minted.Load(), "no listen key should be minted when a public connection fails")
+	})
+
+	// Connects through the websocket manager to a local venue whose listen key endpoint refuses, as it does once
+	// an account holds its 60 keys. The public connections are made first and the manager rolls them back when a
+	// later one fails, so the market data must not depend on the key.
+	t.Run("market data kept when no listen key can be minted", func(t *testing.T) {
+		t.Parallel()
+		var publicSubscribed, listenKeyRequests atomic.Int64
+		var upgrader gws.Upgrader
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.Contains(r.URL.Path, "userDataStream") {
+				listenKeyRequests.Add(1)
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"code":700003,"msg":"listen key limit reached"}`))
+				return
+			}
+			c, err := upgrader.Upgrade(w, r, nil)
+			if err != nil {
+				return
+			}
+			go func() {
+				defer c.Close()
+				for {
+					_, msg, err := c.ReadMessage()
+					if err != nil {
+						return
+					}
+					var req WsSubscriptionPayload
+					if json.Unmarshal(msg, &req) != nil || req.Method != "SUBSCRIPTION" || len(req.Params) != 1 {
+						continue
+					}
+					if !strings.Contains(req.Params[0], "@private.") {
+						publicSubscribed.Add(1)
+					}
+					resp, err := json.Marshal(&WsSubscriptionResponse{ID: req.ID, Message: req.Params[0]})
+					if err != nil || c.WriteMessage(gws.TextMessage, resp) != nil {
+						return
+					}
+				}
+			}()
+		}))
+		t.Cleanup(srv.Close)
+
+		ex := new(Exchange)
+		require.NoError(t, testexch.Setup(ex), "Setup must not error")
+		ex.Name = t.Name()
+		ex.SetCredentials(&accounts.Credentials{Key: testCredentialKey, Secret: testCredentialSecret})
+		ex.SkipAuthCheck = true
+		require.NoError(t, ex.SetHTTPClient(srv.Client()), "SetHTTPClient must not error")
+		require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestSpot.String(), srv.URL), "SetRunningURL must not error")
+		ex.API.AuthenticatedWebsocketSupport = true
+		ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+		require.NoError(t, ex.Websocket.SetAllConnectionURLs("ws"+strings.TrimPrefix(srv.URL, "http")), "SetAllConnectionURLs must not error")
+		ex.Features.Subscriptions = subscription.List{
+			{Enabled: true, Asset: asset.Spot, Channel: channelMiniTickerV3},
+			{Enabled: true, Asset: asset.Spot, Channel: subscription.MyOrdersChannel, Authenticated: true},
+		}
+		err := ex.Websocket.Connect(t.Context())
+		t.Cleanup(func() {
+			if ex.Websocket.IsConnected() {
+				assert.NoError(t, ex.Websocket.Shutdown(), "Shutdown should not error")
+			}
+			assert.NoError(t, ex.Websocket.Disable(), "Disable should not error")
+		})
+		assert.ErrorIs(t, err, websocket.ErrSubscriptionFailure, "the private channels should be reported as not subscribed")
+		assert.ErrorIs(t, err, errNoListenKey, "the missing listen key should be named")
+		require.True(t, ex.Websocket.IsConnected(), "the websocket must stay connected for the market data")
+		public, err := ex.generatePublicSubscriptions(t.Context())
+		require.NoError(t, err, "generatePublicSubscriptions must not error")
+		assert.Equal(t, int64(len(public)), publicSubscribed.Load(), "every public channel should be subscribed")
+		private, err := ex.generatePrivateSubscriptions(t.Context())
+		require.NoError(t, err, "generatePrivateSubscriptions must not error")
+		assert.Empty(t, private, "the private channels should be left out of later connects")
+
+		// A flush reconnects under the manager's lock, where the connection monitor can't redial first as it can between a
+		// Shutdown and a Connect
+		require.NoError(t, ex.Websocket.FlushChannels(t.Context()), "FlushChannels must not error, as it leaves the private channels out")
+		assert.Equal(t, 2*int64(len(public)), publicSubscribed.Load(), "every public channel should be subscribed again")
+		assert.Equal(t, int64(1), listenKeyRequests.Load(), "a refused listen key should not be asked for again")
+	})
+
 	var listenKeyRequests atomic.Int64
 	ex := newSignedTestExchange(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		listenKeyRequests.Add(1)
@@ -425,4 +530,409 @@ func TestGeneratePrivateSubscriptions(t *testing.T) {
 			assert.ElementsMatch(t, tc.channels, channels, "the private spot channels should be generated only while they can be used")
 		})
 	}
+}
+
+// TestWsHandleData checks both book-ticker formats keep the documented empty side: a frame carrying
+// only one side applies it and clears the other on top of a previously populated ticker.
+func TestWsHandleData(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name              string
+		batch, missingAsk bool
+	}{
+		{"single missing ask", false, true},
+		{"single missing bid", false, false},
+		{"batch missing ask", true, true},
+		{"batch missing bid", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newSignedTestExchange(t, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+			ex.Name = t.Name()
+			pair := currency.NewBTCUSDT()
+			require.NoError(t, ex.setEnabledPairs(pair))
+			require.NoError(t, ex.wsUpdateSpotTicker(t.Context(), pair, time.Now(), func(p *ticker.Price) {
+				p.Bid, p.BidSize, p.Ask, p.AskSize = 99, 2, 101, 3
+			}))
+			bid, bidQty, ask, askQty := "100", "4", "", ""
+			if !tc.missingAsk {
+				bid, bidQty, ask, askQty = "", "", "102", "5"
+			}
+			channel := "spot@" + channelBookTiker + "@BTCUSDT"
+			var body isPushBody = &mexc_proto_types.PublicAggreBookTickerV3Api{
+				BidPrice: bid, BidQuantity: bidQty, AskPrice: ask, AskQuantity: askQty,
+			}
+			if tc.batch {
+				channel = "spot@" + channelBookTickerBatch + "@BTCUSDT"
+				body = &mexc_proto_types.PublicBookTickerBatchV3Api{Items: []*mexc_proto_types.PublicBookTickerV3Api{
+					{BidPrice: bid, BidQuantity: bidQty, AskPrice: ask, AskQuantity: askQty},
+				}}
+			}
+			require.NoError(t, ex.WsHandleData(t.Context(), nil, wsPushFrame(t, channel, time.Now().UnixMilli(), body)))
+			got, err := ticker.GetTicker(ex.Name, pair, asset.Spot)
+			require.NoError(t, err)
+			if tc.missingAsk {
+				assert.Equal(t, float64(100), got.Bid)
+				assert.Equal(t, float64(4), got.BidSize)
+				assert.Zero(t, got.Ask)
+				assert.Zero(t, got.AskSize)
+			} else {
+				assert.Zero(t, got.Bid)
+				assert.Zero(t, got.BidSize)
+				assert.Equal(t, float64(102), got.Ask)
+				assert.Equal(t, float64(5), got.AskSize)
+			}
+		})
+	}
+
+	// Each channel's handler reports a frame it cannot read through WsHandleData
+	t.Run("a handler's error is returned", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			channel string
+			body    isPushBody
+		}{
+			{"spot@" + channelBookTiker + "@BTCUSDT", &mexc_proto_types.PublicAggreBookTickerV3Api{BidPrice: "x"}},
+			{"spot@" + channelMiniTickerV3 + "@BTCUSDT@UTC+8", &mexc_proto_types.PublicMiniTickerV3Api{Symbol: wsTestSymbol, Price: "x"}},
+			{"spot@" + channelMiniTickersV3 + "@UTC+8", &mexc_proto_types.PublicMiniTickersV3Api{Items: []*mexc_proto_types.PublicMiniTickerV3Api{{Symbol: wsTestSymbol, Price: "x"}}}},
+			{"spot@" + channelAggreDealsV3 + "@100ms@BTCUSDT", &mexc_proto_types.PublicAggreDealsV3Api{Deals: []*mexc_proto_types.PublicAggreDealsV3ApiItem{{Price: "x", Quantity: "1"}}}},
+			{"spot@" + channelKlineV3 + "@BTCUSDT@Min15", &mexc_proto_types.PublicSpotKlineV3Api{Interval: "Min15", Volume: "x"}},
+			{"spot@" + channelLimitDepthV3 + "@BTCUSDT@5", &mexc_proto_types.PublicLimitDepthsV3Api{Asks: []*mexc_proto_types.PublicLimitDepthV3ApiItem{{Price: "x", Quantity: "1"}}}},
+			{"spot@" + channelBookTickerBatch + "@BTCUSDT", &mexc_proto_types.PublicBookTickerBatchV3Api{Items: []*mexc_proto_types.PublicBookTickerV3Api{{BidPrice: "x"}}}},
+			{"spot@" + channelAccountV3, &mexc_proto_types.PrivateAccountV3Api{VcoinName: "USDT", BalanceAmount: "x"}},
+			{"spot@" + channelPrivateDealsV3, &mexc_proto_types.PrivateDealsV3Api{Price: "x"}},
+			{"spot@" + channelPrivateOrdersAPI, &mexc_proto_types.PrivateOrdersV3Api{OrderType: 1, Status: 1, Price: "x"}},
+		} {
+			t.Run(wsChannelName(tc.channel), func(t *testing.T) {
+				t.Parallel()
+				ex := newSignedTestExchange(t, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+				ex.Name = t.Name()
+				require.NoError(t, ex.setEnabledPairs(currency.NewBTCUSDT()), "setEnabledPairs must not error")
+				ex.SetTradeFeedStatus(true)
+				err := ex.WsHandleData(t.Context(), nil, wsPushFrame(t, tc.channel, time.Now().UnixMilli(), tc.body))
+				assert.ErrorIs(t, err, strconv.ErrSyntax, "WsHandleData should return the handler's error")
+			})
+		}
+	})
+}
+
+// TestHandleSubscription checks a rejected unsubscribe keeps its channel and surfaces the failure: the
+// accepted channel is removed, the refused one stays subscribed, and the caller sees ErrSubscriptionFailure.
+func TestHandleSubscription(t *testing.T) {
+	t.Parallel()
+	// Registers the accepted subscriptions when another in the same request is rejected, and names the rejected
+	// one in the error. A rejected subscription was never stored, so removing it failed with
+	// subscription.ErrNotFound before the accepted ones were added.
+	t.Run("accepted kept when one is rejected", func(t *testing.T) {
+		t.Parallel()
+		ex := newSignedTestExchange(t, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+		accepted := &subscription.Subscription{Channel: channelLimitDepthV3, Asset: asset.Spot, Pairs: currency.Pairs{currency.NewBTCUSDT()}, Levels: 5, QualifiedChannel: "spot@public.limit.depth.v3.api.pb@BTCUSDT@5"}
+		refused := &subscription.Subscription{Channel: channelLimitDepthV3, Asset: asset.Spot, Pairs: currency.Pairs{currency.NewPair(currency.ETH, currency.USDT)}, Levels: 50, QualifiedChannel: "spot@public.limit.depth.v3.api.pb@ETHUSDT@50"}
+		conn := &subscriptionTestConn{replies: map[string]string{
+			accepted.QualifiedChannel: `{"id":0,"code":0,"msg":"` + accepted.QualifiedChannel + `"}`,
+			refused.QualifiedChannel:  `{"id":0,"code":0,"msg":"Not Subscribed successfully! [` + refused.QualifiedChannel + `]. Reason: Blocked!"}`,
+		}}
+		err := ex.handleSubscription(t.Context(), conn, "SUBSCRIPTION", subscription.List{accepted, refused})
+		require.ErrorIs(t, err, websocket.ErrSubscriptionFailure, "a rejected subscription must be reported")
+		assert.ErrorContains(t, err, "ETH/USDT", "the error should name the rejected subscription")
+		assert.NotContains(t, err.Error(), "BTC/USDT", "the error should not name the accepted subscription")
+		got := ex.Websocket.GetSubscriptions()
+		require.Len(t, got, 1, "only the accepted subscription must be stored")
+		assert.Equal(t, accepted.QualifiedChannel, got[0].QualifiedChannel, "the accepted subscription should be stored")
+		assert.Equal(t, subscription.SubscribedState, got[0].State(), "the accepted subscription should be marked subscribed")
+	})
+
+	for _, tc := range []struct{ name, reply string }{
+		{"non-zero code", `{"code":1,"msg":"rejected"}`},
+		{"zero code without channel echo", `{"code":0,"msg":"Not Unsubscribed successfully!"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newSignedTestExchange(t, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+			accepted := &subscription.Subscription{Channel: channelLimitDepthV3, Asset: asset.Spot, Pairs: currency.Pairs{currency.NewBTCUSDT()}, Levels: 5, QualifiedChannel: "spot@public.limit.depth.v3.api.pb@BTCUSDT@5"}
+			refused := &subscription.Subscription{Channel: channelLimitDepthV3, Asset: asset.Spot, Pairs: currency.Pairs{currency.NewPair(currency.ETH, currency.USDT)}, Levels: 5, QualifiedChannel: "spot@public.limit.depth.v3.api.pb@ETHUSDT@5"}
+			conn := &subscriptionTestConn{replies: map[string]string{
+				accepted.QualifiedChannel: `{"code":0,"msg":"` + accepted.QualifiedChannel + `"}`,
+				refused.QualifiedChannel:  tc.reply,
+			}}
+			require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, accepted, refused))
+			err := ex.handleSubscription(t.Context(), conn, "UNSUBSCRIPTION", subscription.List{accepted, refused})
+			require.ErrorIs(t, err, websocket.ErrSubscriptionFailure)
+			got := ex.Websocket.GetSubscriptions()
+			require.Len(t, got, 1)
+			assert.Equal(t, refused.QualifiedChannel, got[0].QualifiedChannel)
+			assert.Equal(t, subscription.SubscribedState, got[0].State())
+		})
+	}
+}
+
+// drainData returns everything relayed to the data handler so far, whatever its concrete type.
+func drainData(tb testing.TB) []any {
+	tb.Helper()
+	var out []any
+	for {
+		select {
+		case p := <-e.Websocket.DataHandler.C:
+			out = append(out, p.Data)
+		default:
+			return out
+		}
+	}
+}
+
+// requireOneOf drains the data handler and asserts a single payload of the requested type arrived.
+func requireOneOf[T any](tb testing.TB) T {
+	tb.Helper()
+	got := drainData(tb)
+	require.Lenf(tb, got, 1, "exactly one payload must be relayed, got %#v", got)
+	typed, ok := got[0].(T)
+	require.Truef(tb, ok, "payload must be %T, got %T", *new(T), got[0])
+	return typed
+}
+
+// TestWsHandleUnknownChannel asserts an unrecognised channel is surfaced instead of dropped.
+func TestWsHandleUnknownChannel(t *testing.T) {
+	drainData(t)
+	raw := wsPushFrame(t, "spot@public.not.a.real.channel@100ms@BTCUSDT", 1,
+		&mexc_proto_types.PublicAggreBookTickerV3Api{BidPrice: "1", BidQuantity: "1", AskPrice: "1", AskQuantity: "1"})
+	require.NoError(t, e.WsHandleData(t.Context(), nil, raw), "WsHandleData must not error")
+
+	warning := requireOneOf[websocket.UnhandledMessageWarning](t)
+	assert.Contains(t, warning.Message, websocket.UnhandledMessage, "the warning should mark the message as unhandled")
+}
+
+// TestWsHandlePong asserts the acknowledgement of {"method":"PING"} is consumed silently: its id is
+// 0, which matches no pending request, so without the check it would be reported as unhandled.
+func TestWsHandlePong(t *testing.T) {
+	drainData(t)
+	require.NoError(t, e.WsHandleData(t.Context(), nil, []byte(`{"id":0,"code":0,"msg":"PONG"}`)), "a pong must not error")
+	assert.Empty(t, drainData(t), "a pong should not be relayed to the data handler")
+}
+
+// TestWsHandleJSONWithoutID asserts a JSON control frame carrying no id is ignored quietly.
+func TestWsHandleJSONWithoutID(t *testing.T) {
+	drainData(t)
+	require.NoError(t, e.WsHandleData(t.Context(), nil, []byte(`{"code":0,"msg":"no id here"}`)), "an id-less frame must not error")
+	assert.Empty(t, drainData(t), "an id-less JSON frame should not be relayed")
+}
+
+// TestWsChannelName asserts the channel name is taken from the decoded channel field. A private
+// channel is qualified as "spot@<name>" with nothing after the name, so the name has to survive
+// being the last element.
+func TestWsChannelName(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ qualified, expected string }{
+		{"spot@" + channelBookTiker + "@100ms@BTCUSDT", channelBookTiker},
+		{"spot@" + channelKlineV3 + "@BTCUSDT@Min15", channelKlineV3},
+		{"spot@" + channelLimitDepthV3 + "@BTCUSDT@5", channelLimitDepthV3},
+		{"spot@" + channelMiniTickerV3 + "@BTCUSDT@UTC+8", channelMiniTickerV3},
+		{"spot@" + channelAccountV3, channelAccountV3},
+		{"spot@" + channelPrivateDealsV3, channelPrivateDealsV3},
+		{"spot@" + channelPrivateOrdersAPI, channelPrivateOrdersAPI},
+		{"spot", ""},
+		{"", ""},
+	} {
+		assert.Equalf(t, tc.expected, wsChannelName(tc.qualified), "wsChannelName should return the channel name of %q", tc.qualified)
+	}
+}
+
+func TestGenerateSubscriptions(t *testing.T) {
+	t.Parallel()
+	t.Run("mini ticker is included", func(t *testing.T) {
+		t.Parallel()
+		// A fresh instance: the live websocket tests' testexch.SetupWebsocket empties the shared one's subscriptions.
+		ex := new(Exchange)
+		require.NoError(t, testexch.Setup(ex), "Setup must not error")
+		require.NoError(t, ex.setEnabledPairs(spotTradablePair), "setEnabledPairs must not error")
+		subs, err := ex.generateSubscriptions(nil)
+		require.NoError(t, err, "generateSubscriptions must not error")
+		var found bool
+		for _, s := range subs {
+			if s.Channel != channelMiniTickerV3 {
+				continue
+			}
+			found = true
+			assert.Equal(t, "spot@"+channelMiniTickerV3+"@BTCUSDT@"+miniTickerTimezone, s.QualifiedChannel, "miniTicker should carry the mandatory timezone suffix; MEXC blocks the subscription without it")
+		}
+		assert.True(t, found, "the spot miniTicker channel should be subscribed")
+	})
+
+	// generateSubscriptions expands the configured subscription list rather than a hardcoded default: clearing the
+	// configured list yields none, where returning the package defaults would still yield some.
+	t.Run("configured list is expanded", func(t *testing.T) {
+		t.Parallel()
+		ex := newSignedTestExchange(t, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+		ex.Features.Subscriptions = subscription.List{}
+		subs, err := ex.generateSubscriptions(nil)
+		require.NoError(t, err, "generateSubscriptions must not error")
+		assert.Empty(t, subs, "an empty configured list should expand to no subscriptions, not the hardcoded defaults")
+	})
+
+	// Puts the private channels on the connection that takes the listen key and the public ones on the connections
+	// that take none.
+	t.Run("private channels are split out", func(t *testing.T) {
+		t.Parallel()
+		ex := newSignedTestExchange(t, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+		ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+		all, err := ex.generateSubscriptions(nil)
+		require.NoError(t, err, "generateSubscriptions must not error")
+		public, err := ex.generatePublicSubscriptions(t.Context())
+		require.NoError(t, err, "generatePublicSubscriptions must not error")
+		private, err := ex.generatePrivateSubscriptions(t.Context())
+		require.NoError(t, err, "generatePrivateSubscriptions must not error")
+		futuresPublic, err := ex.generateFuturesPublicSubscriptions(t.Context())
+		require.NoError(t, err, "generateFuturesPublicSubscriptions must not error")
+		futuresPrivate, err := ex.generateFuturesPrivateSubscriptions(t.Context())
+		require.NoError(t, err, "generateFuturesPrivateSubscriptions must not error")
+		require.NotEmpty(t, public, "the public channels must be subscribed")
+		require.NotEmpty(t, private, "the private channels must be subscribed")
+		require.NotEmpty(t, futuresPublic, "the public futures channels must be subscribed")
+		require.NotEmpty(t, futuresPrivate, "the private futures channels must be subscribed")
+		assert.Len(t, all, len(public)+len(private)+len(futuresPublic)+len(futuresPrivate), "every channel should be on one connection")
+		for _, s := range public {
+			assert.Falsef(t, isPrivateChannel(s), "%s should be public to go on a public connection", s.QualifiedChannel)
+			assert.Equalf(t, asset.Spot, s.Asset, "%s should be spot to go on a spot connection", s.QualifiedChannel)
+		}
+		for _, s := range private {
+			assert.Truef(t, isPrivateChannel(s), "%s should be private to go on the private connection", s.QualifiedChannel)
+			assert.Equalf(t, asset.Spot, s.Asset, "%s should be spot to go on a spot connection", s.QualifiedChannel)
+		}
+
+		// A private channel is only served with the key, however it is configured: by its generic name or the venue's,
+		// already expanded, and without the Authenticated flag
+		for _, s := range []*subscription.Subscription{
+			{Enabled: true, Asset: asset.Spot, Channel: subscription.MyOrdersChannel},
+			{Enabled: true, Asset: asset.Spot, Channel: subscription.MyTradesChannel},
+			{Enabled: true, Asset: asset.Spot, Channel: subscription.MyAccountChannel},
+			{Enabled: true, Asset: asset.Spot, Channel: channelPrivateOrdersAPI},
+			{Enabled: true, Asset: asset.Spot, Channel: channelPrivateDealsV3},
+			{Enabled: true, Asset: asset.Spot, Channel: channelAccountV3},
+			{Enabled: true, Asset: asset.Spot, QualifiedChannel: "spot@" + channelPrivateOrdersAPI},
+			{Enabled: true, Asset: asset.Spot, QualifiedChannel: "spot@" + channelPrivateDealsV3},
+			{Enabled: true, Asset: asset.Spot, QualifiedChannel: "spot@" + channelAccountV3},
+		} {
+			ex.Features.Subscriptions = subscription.List{s}
+			private, err = ex.generatePrivateSubscriptions(t.Context())
+			require.NoError(t, err, "generatePrivateSubscriptions must not error")
+			public, err = ex.generatePublicSubscriptions(t.Context())
+			require.NoError(t, err, "generatePublicSubscriptions must not error")
+			assert.Lenf(t, private, 1, "%s%s should be on the private connection", s.Channel, s.QualifiedChannel)
+			assert.Emptyf(t, public, "%s%s should not be on a public connection", s.Channel, s.QualifiedChannel)
+		}
+
+		ex.Websocket.SetCanUseAuthenticatedEndpoints(false)
+		private, err = ex.generatePrivateSubscriptions(t.Context())
+		require.NoError(t, err, "generatePrivateSubscriptions must not error")
+		assert.Empty(t, private, "no private channel should be subscribed without the authenticated websocket")
+	})
+}
+
+func TestWebsocketConnectPrivate(t *testing.T) {
+	t.Parallel()
+	// Releases the listen key minted for a connection whose dial fails: no renewer owns it yet, and the monitor
+	// retries a failed connect every few seconds.
+	t.Run("listen key is released on a failed dial", func(t *testing.T) {
+		t.Parallel()
+		keys := []string{"KEY_A", "KEY_B", "KEY_C"}
+		var mu sync.Mutex
+		var minted, closed []string
+		ex := newSignedTestExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			defer mu.Unlock()
+			switch r.Method {
+			case http.MethodPost:
+				key := keys[len(minted)]
+				minted = append(minted, key)
+				_, _ = w.Write([]byte(`{"listenKey":"` + key + `"}`))
+			case http.MethodDelete:
+				closed = append(closed, r.URL.Query().Get("listenKey"))
+				_, _ = w.Write([]byte(`{}`))
+			}
+		}))
+		ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+		for range 3 {
+			assert.Error(t, ex.wsConnectPrivate(t.Context(), &failingDialConn{url: spotWebsocketURL}), "wsConnectPrivate should report the failed dial")
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		require.Len(t, minted, 3, "each attempt must mint a listen key")
+		assert.Equal(t, minted, closed, "each minted listen key should be released when its dial fails")
+	})
+}
+
+func TestWebsocketConnect(t *testing.T) {
+	t.Parallel()
+	// Dials a public connection without a listen key. The venue holds 60 keys per account, so a key minted for
+	// every connection ran out once the subscriptions needed more than 60 connections, and no connection could
+	// then be made.
+	t.Run("public connections take no listen key", func(t *testing.T) {
+		t.Parallel()
+		var minted atomic.Int64
+		ex := newSignedTestExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodPost {
+				minted.Add(1)
+			}
+			_, _ = w.Write([]byte(`{"listenKey":"key-1"}`))
+		}))
+		ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+		conn := &listenKeyTestConn{url: "wss://one"}
+		require.NoError(t, ex.WsConnect(t.Context(), conn), "WsConnect must not error")
+		assert.Equal(t, "wss://one", conn.url, "a public connection should dial without a listen key")
+		assert.Zero(t, minted.Load(), "a public connection should not mint a listen key")
+	})
+}
+
+// listenKeyTestConn stands in for a manager connection: a connector dials it, and its renewer asks whether
+// it is still connected.
+type listenKeyTestConn struct {
+	websocket.Connection
+	url    string
+	closed atomic.Bool
+	dials  atomic.Int64
+}
+
+func (c *listenKeyTestConn) SetURL(u string) { c.url = u }
+
+func (c *listenKeyTestConn) GetURL() string { return c.url }
+
+func (c *listenKeyTestConn) Dial(context.Context, *gws.Dialer, http.Header, url.Values) error {
+	c.dials.Add(1)
+	return nil
+}
+
+func (c *listenKeyTestConn) SetupPingHandler(request.EndpointLimit, websocket.PingHandler) {}
+
+func (c *listenKeyTestConn) IsConnected() bool { return !c.closed.Load() }
+
+// failingDialConn is a connection whose dial always fails
+type failingDialConn struct {
+	websocket.Connection
+	url string
+}
+
+func (c *failingDialConn) GetURL() string { return c.url }
+
+func (c *failingDialConn) SetURL(u string) { c.url = u }
+
+func (c *failingDialConn) Dial(context.Context, *gws.Dialer, http.Header, url.Values) error {
+	return errors.New("dial refused")
+}
+
+// subscriptionTestConn answers each subscription request with the reply configured for its channel.
+type subscriptionTestConn struct {
+	websocket.Connection
+	replies map[string]string
+	mu      sync.Mutex
+	sent    []string
+}
+
+func (c *subscriptionTestConn) SendMessageReturnResponse(_ context.Context, _ request.EndpointLimit, _, req any) ([]byte, error) {
+	p, ok := req.(*WsSubscriptionPayload)
+	if !ok || len(p.Params) != 1 {
+		return nil, errors.New("unexpected subscription payload")
+	}
+	c.mu.Lock()
+	c.sent = append(c.sent, p.Params[0])
+	c.mu.Unlock()
+	return []byte(c.replies[p.Params[0]]), nil
 }

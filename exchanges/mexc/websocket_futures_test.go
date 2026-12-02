@@ -26,6 +26,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/common/crypto"
 	"github.com/thrasher-corp/gocryptotrader/config"
+	migration "github.com/thrasher-corp/gocryptotrader/config/versions/v24"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
@@ -44,8 +45,8 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/ticker"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/trade"
+	"github.com/thrasher-corp/gocryptotrader/internal/testing/configversion"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
-	testutils "github.com/thrasher-corp/gocryptotrader/internal/testing/utils"
 	mockws "github.com/thrasher-corp/gocryptotrader/internal/testing/websocket"
 	"github.com/thrasher-corp/gocryptotrader/types/decimal"
 )
@@ -1882,19 +1883,18 @@ func TestWebsocketFuturesConnectUnservedSubscription(t *testing.T) {
 
 func TestMigratedSubscriptionsCoverFutures(t *testing.T) {
 	t.Parallel()
-	root, err := testutils.RootPathFromCWD()
-	require.NoError(t, err, "RootPathFromCWD must not error")
-	data, err := os.ReadFile(filepath.Join(root, "testdata", "configtest.json"))
-	require.NoError(t, err, "ReadFile must load the test config")
 	var saved map[string]json.RawMessage
-	require.NoError(t, json.Unmarshal(data, &saved), "Unmarshal must decode the test config")
+	require.NoError(t, json.Unmarshal(configversion.SavedConfig(t, configversion.Number(t, new(migration.Version))-1), &saved), "Unmarshal must decode the saved config")
 	var exchanges []map[string]json.RawMessage
 	require.NoError(t, json.Unmarshal(saved["exchanges"], &exchanges), "Unmarshal must decode the saved exchanges")
-	i := slices.IndexFunc(exchanges, func(e map[string]json.RawMessage) bool { return string(e["name"]) == `"MEXC"` })
-	require.NotEqual(t, -1, i, "the test config must hold MEXC")
+	i := slices.IndexFunc(exchanges, func(e map[string]json.RawMessage) bool {
+		var name string
+		return json.Unmarshal(e["name"], &name) == nil && strings.EqualFold(name, "MEXC")
+	})
+	require.NotEqual(t, -1, i, "the saved config must hold MEXC")
 	var features map[string]json.RawMessage
 	require.NoError(t, json.Unmarshal(exchanges[i]["features"], &features), "Unmarshal must decode MEXC's features")
-	// A version 23 config holds the spot defaults, here beside a disabled subscription which names no default
+	// Give MEXC the spot defaults saved before the migration, beside a disabled subscription which names no default
 	spotDefaults := slices.DeleteFunc(defaultSubscriptions.Clone(), func(s *subscription.Subscription) bool { return s.Asset != asset.Spot })
 	previous, err := json.Marshal(spotDefaults)
 	require.NoError(t, err, "Marshal must encode the spot defaults")
@@ -1904,14 +1904,13 @@ func TestMigratedSubscriptionsCoverFutures(t *testing.T) {
 	require.NoError(t, err, "Marshal must encode MEXC's features")
 	saved["exchanges"], err = json.Marshal(exchanges)
 	require.NoError(t, err, "Marshal must encode the saved exchanges")
-	saved["version"] = json.RawMessage(`23`)
-	data, err = json.Marshal(saved)
-	require.NoError(t, err, "Marshal must encode the version 23 config")
+	data, err := json.Marshal(saved)
+	require.NoError(t, err, "Marshal must encode the saved config")
 	path := filepath.Join(t.TempDir(), "config.json")
-	require.NoError(t, os.WriteFile(path, data, 0o600), "WriteFile must save the version 23 config")
+	require.NoError(t, os.WriteFile(path, data, 0o600), "WriteFile must save the config")
 
 	var cfg config.Config
-	require.NoError(t, cfg.ReadConfigFromFile(path, true), "ReadConfigFromFile must upgrade the version 23 config")
+	require.NoError(t, cfg.ReadConfigFromFile(path, true), "ReadConfigFromFile must upgrade the saved config")
 	exchCfg, err := cfg.GetExchangeConfig("MEXC")
 	require.NoError(t, err, "GetExchangeConfig must find MEXC")
 	ex := new(Exchange)

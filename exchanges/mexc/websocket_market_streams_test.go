@@ -9,11 +9,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/currency"
-	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
 	"github.com/thrasher-corp/gocryptotrader/exchange/stream"
-	"github.com/thrasher-corp/gocryptotrader/exchange/websocket"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
-	"github.com/thrasher-corp/gocryptotrader/exchanges/fill"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/kline"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/mexc/mexc_proto_types"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
@@ -23,54 +20,55 @@ import (
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
 )
 
-// drainData returns everything relayed to the data handler so far, whatever its concrete type.
-func drainData(tb testing.TB) []any {
-	tb.Helper()
-	var out []any
-	for {
-		select {
-		case p := <-e.Websocket.DataHandler.C:
-			out = append(out, p.Data)
-		default:
-			return out
-		}
-	}
-}
-
-// requireOneOf drains the data handler and asserts a single payload of the requested type arrived.
-func requireOneOf[T any](tb testing.TB) T {
-	tb.Helper()
-	got := drainData(tb)
-	require.Lenf(tb, got, 1, "exactly one payload must be relayed, got %#v", got)
-	typed, ok := got[0].(T)
-	require.Truef(tb, ok, "payload must be %T, got %T", *new(T), got[0])
-	return typed
-}
-
 // TestWsHandleAggreDeals asserts public trades are decoded with the side derived from tradeType, MEXC
 // using 1 for a buy and anything else for a sell, and with the trade id the venue sends.
 func TestWsHandleAggreDeals(t *testing.T) {
-	drainData(t)
-	raw := wsPushFrame(t, "spot@"+channelAggreDealsV3+"@100ms@BTCUSDT", 1736409765052,
-		&mexc_proto_types.PublicAggreDealsV3Api{
-			Deals: []*mexc_proto_types.PublicAggreDealsV3ApiItem{
-				{Price: "93220.00", Quantity: "0.04438243", TradeType: 1, Time: 1736409765051, TradeId: "731579883561406466X0_731579883561406467X0"},
-				{Price: "93221.50", Quantity: "1.5", TradeType: 2, Time: 1736409765099},
-			},
-		})
-	require.NoError(t, e.WsHandleData(t.Context(), nil, raw), "WsHandleData must not error")
+	// Serial, as it drains the shared exchange's data handler, which other tests use
+	t.Run("relays each deal", func(t *testing.T) {
+		drainData(t)
+		raw := wsPushFrame(t, "spot@"+channelAggreDealsV3+"@100ms@BTCUSDT", 1736409765052,
+			&mexc_proto_types.PublicAggreDealsV3Api{
+				Deals: []*mexc_proto_types.PublicAggreDealsV3ApiItem{
+					{Price: "93220.00", Quantity: "0.04438243", TradeType: 1, Time: 1736409765051, TradeId: "731579883561406466X0_731579883561406467X0"},
+					{Price: "93221.50", Quantity: "1.5", TradeType: 2, Time: 1736409765099},
+				},
+			})
+		require.NoError(t, e.WsHandleData(t.Context(), nil, raw), "WsHandleData must not error")
 
-	trades := requireOneOf[[]trade.Data](t)
-	require.Len(t, trades, 2, "both deals must be relayed")
-	assert.Equal(t, "731579883561406466X0_731579883561406467X0", trades[0].TID, "TID should be the deal's trade id")
-	assert.Equal(t, 93220.00, trades[0].Price, "Price should be correct")
-	assert.Equal(t, 0.04438243, trades[0].Amount, "Amount should be correct")
-	assert.Equal(t, order.Buy, trades[0].Side, "tradeType 1 should map to Buy")
-	assert.Equal(t, int64(1736409765051), trades[0].Timestamp.UnixMilli(), "Timestamp should come from the deal time")
-	assert.Equal(t, asset.Spot, trades[0].AssetType, "AssetType should be correct")
-	assert.Equal(t, e.Name, trades[0].Exchange, "Exchange should be correct")
-	assert.Equal(t, order.Sell, trades[1].Side, "any other tradeType should map to Sell")
-	assert.Equal(t, 1.5, trades[1].Amount, "Amount should be correct")
+		trades := requireOneOf[[]trade.Data](t)
+		require.Len(t, trades, 2, "both deals must be relayed")
+		assert.Equal(t, "731579883561406466X0_731579883561406467X0", trades[0].TID, "TID should be the deal's trade id")
+		assert.Equal(t, 93220.00, trades[0].Price, "Price should be correct")
+		assert.Equal(t, 0.04438243, trades[0].Amount, "Amount should be correct")
+		assert.Equal(t, order.Buy, trades[0].Side, "tradeType 1 should map to Buy")
+		assert.Equal(t, int64(1736409765051), trades[0].Timestamp.UnixMilli(), "Timestamp should come from the deal time")
+		assert.Equal(t, asset.Spot, trades[0].AssetType, "AssetType should be correct")
+		assert.Equal(t, e.Name, trades[0].Exchange, "Exchange should be correct")
+		assert.True(t, trades[0].CurrencyPair.Equal(currency.NewBTCUSDT()), "CurrencyPair should be the frame's pair")
+		assert.Equal(t, order.Sell, trades[1].Side, "any other tradeType should map to Sell")
+		assert.Equal(t, 1.5, trades[1].Amount, "Amount should be correct")
+	})
+
+	// Serial, as it switches the shared exchange's trade settings and drains its data handler, which other tests use
+	t.Run("honours trade settings", func(t *testing.T) {
+		saveWas, feedWas := e.IsSaveTradeDataEnabled(), e.IsTradeFeedEnabled()
+		t.Cleanup(func() { e.SetSaveTradeDataStatus(saveWas); e.SetTradeFeedStatus(feedWas) })
+		frame := wsPushFrame(t, "spot@"+channelAggreDealsV3+"@100ms@BTCUSDT", 1736409765052,
+			&mexc_proto_types.PublicAggreDealsV3Api{Deals: []*mexc_proto_types.PublicAggreDealsV3ApiItem{
+				{Price: "1", Quantity: "1", TradeType: 1, Time: 1736409765051},
+			}})
+
+		e.SetSaveTradeDataStatus(false)
+		e.SetTradeFeedStatus(false)
+		drainData(t)
+		require.NoError(t, e.WsHandleData(t.Context(), nil, frame), "WsHandleData must not error")
+		assert.Empty(t, drainData(t), "no trades should be relayed when both trade settings are off")
+
+		e.SetTradeFeedStatus(true)
+		drainData(t)
+		require.NoError(t, e.WsHandleData(t.Context(), nil, frame), "WsHandleData must not error")
+		assert.Len(t, drainData(t), 1, "the trade feed should relay trades once enabled")
+	})
 }
 
 // TestWsHandleKline asserts the candle is decoded, including that the candle time is the window
@@ -225,221 +223,6 @@ func TestWsBookTickerBatchPunctuatedSymbol(t *testing.T) {
 	assert.Equal(t, 4181.0, got.Ask, "Ask should come from the batch frame")
 }
 
-// TestWsHandleUnknownChannel asserts an unrecognised channel is surfaced instead of dropped.
-func TestWsHandleUnknownChannel(t *testing.T) {
-	drainData(t)
-	raw := wsPushFrame(t, "spot@public.not.a.real.channel@100ms@BTCUSDT", 1,
-		&mexc_proto_types.PublicAggreBookTickerV3Api{BidPrice: "1", BidQuantity: "1", AskPrice: "1", AskQuantity: "1"})
-	require.NoError(t, e.WsHandleData(t.Context(), nil, raw), "WsHandleData must not error")
-
-	warning := requireOneOf[websocket.UnhandledMessageWarning](t)
-	assert.Contains(t, warning.Message, websocket.UnhandledMessage, "the warning should mark the message as unhandled")
-}
-
-// TestWsHandlePong asserts the acknowledgement of {"method":"PING"} is consumed silently: its id is
-// 0, which matches no pending request, so without the check it would be reported as unhandled.
-func TestWsHandlePong(t *testing.T) {
-	drainData(t)
-	require.NoError(t, e.WsHandleData(t.Context(), nil, []byte(`{"id":0,"code":0,"msg":"PONG"}`)), "a pong must not error")
-	assert.Empty(t, drainData(t), "a pong should not be relayed to the data handler")
-}
-
-// TestWsHandleJSONWithoutID asserts a JSON control frame carrying no id is ignored quietly.
-func TestWsHandleJSONWithoutID(t *testing.T) {
-	drainData(t)
-	require.NoError(t, e.WsHandleData(t.Context(), nil, []byte(`{"code":0,"msg":"no id here"}`)), "an id-less frame must not error")
-	assert.Empty(t, drainData(t), "an id-less JSON frame should not be relayed")
-}
-
-// TestWsChannelName asserts the channel name is taken from the decoded channel field. A private
-// channel is qualified as "spot@<name>" with nothing after the name, so the name has to survive
-// being the last element.
-func TestWsChannelName(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct{ qualified, expected string }{
-		{"spot@" + channelBookTiker + "@100ms@BTCUSDT", channelBookTiker},
-		{"spot@" + channelKlineV3 + "@BTCUSDT@Min15", channelKlineV3},
-		{"spot@" + channelLimitDepthV3 + "@BTCUSDT@5", channelLimitDepthV3},
-		{"spot@" + channelMiniTickerV3 + "@BTCUSDT@UTC+8", channelMiniTickerV3},
-		{"spot@" + channelAccountV3, channelAccountV3},
-		{"spot@" + channelPrivateDealsV3, channelPrivateDealsV3},
-		{"spot@" + channelPrivateOrdersAPI, channelPrivateOrdersAPI},
-		{"spot", ""},
-		{"", ""},
-	} {
-		assert.Equalf(t, tc.expected, wsChannelName(tc.qualified), "wsChannelName should return the channel name of %q", tc.qualified)
-	}
-}
-
-// TestWsHandlePrivateAccount asserts a private account frame is routed, stored and relayed. The private
-// channels carry no symbol after the channel name, so routing on the raw bytes never reached them.
-func TestWsHandlePrivateAccount(t *testing.T) {
-	t.Parallel()
-	ex := new(Exchange)
-	require.NoError(t, testexch.Setup(ex), "Setup must not error")
-	ex.Name = t.Name()
-	ex.API.AuthenticatedSupport = true
-	ex.API.AuthenticatedWebsocketSupport = true
-	ex.SetCredentials(&accounts.Credentials{Key: "key", Secret: "secret"})
-	ex.Websocket.DataHandler = stream.NewRelay(10)
-	require.NoError(t, ex.Accounts.Save(t.Context(), accounts.SubAccounts{{
-		AssetType: asset.Spot,
-		Balances:  accounts.CurrencyBalances{currency.USDT: {Currency: currency.USDT, Total: 50, Free: 50}},
-	}}, true), "seeding the account store must not error")
-	raw := wsPushFrame(t, "spot@"+channelAccountV3, 1736409765052,
-		&mexc_proto_types.PrivateAccountV3Api{VcoinName: "USDT", BalanceAmount: "100.5", FrozenAmount: "0.5"})
-	require.NoError(t, ex.WsHandleData(t.Context(), nil, raw), "WsHandleData must not error")
-
-	// balanceAmount is the available balance and frozenAmount is the frozen part, so total is their
-	// sum, free is balanceAmount and hold is frozenAmount - matching UpdateAccountBalances over REST.
-	balances, err := ex.GetCachedCurrencyBalances(t.Context(), asset.Spot)
-	require.NoError(t, err, "GetCachedCurrencyBalances must not error")
-	stored := balances[currency.USDT]
-	assert.Equal(t, 101.0, stored.Total, "the stored total should be available plus frozen")
-	assert.Equal(t, 0.5, stored.Hold, "the stored hold should be the frozen amount")
-	assert.Equal(t, 100.5, stored.Free, "the stored free balance should be the available amount")
-
-	require.Len(t, ex.Websocket.DataHandler.C, 1, "one payload must be relayed")
-	payload := <-ex.Websocket.DataHandler.C
-	subAccounts, ok := payload.Data.(accounts.SubAccounts)
-	require.Truef(t, ok, "payload must be accounts.SubAccounts, got %T", payload.Data)
-	require.Len(t, subAccounts, 1, "one sub-account must be relayed")
-	assert.Equal(t, asset.Spot, subAccounts[0].AssetType, "AssetType should be correct")
-	assert.Equal(t, stored, subAccounts[0].Balances[currency.USDT], "the relayed balance should be the stored one")
-}
-
-// TestWsHandlePrivateDeals asserts a private fill is relayed as fill.Data with the base quantity as
-// Amount, the trade id as TradeID and the order id as OrderID. MEXC's private deals frame carries both a
-// base quantity and a quote amount, and both a tradeId and an orderId: the order id identifies the
-// order, not the fill, and would collide across a partially filled order's fills.
-func TestWsHandlePrivateDeals(t *testing.T) {
-	drainData(t)
-	raw := wsPushFrame(t, "spot@"+channelPrivateDealsV3, 1736409765052,
-		&mexc_proto_types.PrivateDealsV3Api{
-			Price: "93220.00", Quantity: "0.044", Amount: "4101.68", TradeId: "t-1", OrderId: "o-1", ClientOrderId: "c-1", TradeType: 1, Time: 1736409765051,
-		})
-	require.NoError(t, e.WsHandleData(t.Context(), nil, raw), "WsHandleData must not error")
-
-	fills := requireOneOf[[]fill.Data](t)
-	require.Len(t, fills, 1, "one fill must be relayed")
-	assert.Equal(t, "t-1", fills[0].TradeID, "TradeID should be the trade id, not the order id")
-	assert.Equal(t, "t-1", fills[0].ID, "ID should be the trade id")
-	assert.Equal(t, "o-1", fills[0].OrderID, "OrderID should name the order the fill belongs to")
-	assert.Equal(t, "c-1", fills[0].ClientOrderID, "ClientOrderID should carry the order's client id")
-	assert.Equal(t, 93220.00, fills[0].Price, "Price should be correct")
-	assert.Equal(t, 0.044, fills[0].Amount, "Amount should be the base quantity, not the quote amount")
-	assert.Equal(t, order.Buy, fills[0].Side, "tradeType 1 should map to Buy")
-	assert.Equal(t, int64(1736409765051), fills[0].Timestamp.UnixMilli(), "Timestamp should come from the deal time")
-}
-
-// TestWsHandlePrivateOrders asserts a private order frame is routed and that the base and quote
-// figures land in the matching order.Detail fields: MEXC sends quantity/remainQuantity/
-// cumulativeQuantity in base terms and amount/remainAmount/cumulativeAmount in quote terms.
-func TestWsHandlePrivateOrders(t *testing.T) {
-	drainData(t)
-	raw := wsPushFrame(t, "spot@"+channelPrivateOrdersAPI, 1736409765052,
-		&mexc_proto_types.PrivateOrdersV3Api{
-			Id: "o-2", ClientId: "c-2", Price: "100", AvgPrice: "101",
-			Quantity: "10", RemainQuantity: "6", CumulativeQuantity: "4",
-			Amount: "1000", RemainAmount: "600", CumulativeAmount: "404",
-			OrderType: 1, TradeType: 1, Status: 3, CreateTime: 1736409765000,
-		})
-	require.NoError(t, e.WsHandleData(t.Context(), nil, raw), "WsHandleData must not error")
-
-	detail := requireOneOf[*order.Detail](t)
-	assert.Equal(t, "o-2", detail.OrderID, "OrderID should be correct")
-	assert.Equal(t, "c-2", detail.ClientOrderID, "ClientOrderID should carry the order's client id")
-	assert.Equal(t, 100.0, detail.Price, "Price should be correct")
-	assert.Equal(t, 101.0, detail.AverageExecutedPrice, "AverageExecutedPrice should be correct")
-	assert.Equal(t, 10.0, detail.Amount, "Amount should be the base quantity")
-	assert.Equal(t, 1000.0, detail.QuoteAmount, "QuoteAmount should be the quote amount")
-	assert.Equal(t, 404.0, detail.Cost, "Cost should be the cumulative quote amount")
-	assert.Equal(t, detail.Pair.Quote, detail.CostAsset, "CostAsset should be the quote currency")
-	assert.False(t, detail.CostAsset.IsEmpty(), "CostAsset should be set")
-	assert.Equal(t, 4.0, detail.ExecutedAmount, "ExecutedAmount should be the base cumulative quantity")
-	assert.Equal(t, 6.0, detail.RemainingAmount, "RemainingAmount should be the base remaining quantity")
-	assert.Equal(t, order.Limit, detail.Type, "orderType 1 should map to a limit order")
-	assert.Equal(t, order.GoodTillCancel, detail.TimeInForce, "orderType 1 should map to GoodTillCancel")
-	assert.Equal(t, order.PartiallyFilled, detail.Status, "status 3 should map to PartiallyFilled")
-	assert.Equal(t, order.Buy, detail.Side, "tradeType 1 should map to Buy")
-	assert.Equal(t, int64(1736409765000), detail.Date.UnixMilli(), "Date should come from createTime")
-	assert.Equal(t, int64(1736409765052), detail.LastUpdated.UnixMilli(), "LastUpdated should come from the push send time")
-	assert.Equal(t, asset.Spot, detail.AssetType, "AssetType should be correct")
-}
-
-// TestWsPrivateOrderTriggerPrice asserts a stop order's trigger price survives the websocket push.
-// The REST mappers already report stopPrice, so the same order must not lose it over the socket.
-func TestWsPrivateOrderTriggerPrice(t *testing.T) {
-	drainData(t)
-	triggerPrice := "18000"
-	raw := wsPushFrame(t, "spot@"+channelPrivateOrdersAPI, 1736409765052,
-		&mexc_proto_types.PrivateOrdersV3Api{
-			Id: "o-4", ClientId: "c-4", Price: "19000", Quantity: "1",
-			OrderType: 100, TradeType: 2, Status: 1, CreateTime: 1736409765000,
-			TriggerPrice: &triggerPrice,
-		})
-	require.NoError(t, e.WsHandleData(t.Context(), nil, raw), "WsHandleData must not error")
-	detail := requireOneOf[*order.Detail](t)
-	assert.Equal(t, 18000.0, detail.TriggerPrice, "TriggerPrice should carry the push's trigger price")
-
-	// The field is optional: a push without one must stay at zero rather than fail to decode.
-	drainData(t)
-	raw = wsPushFrame(t, "spot@"+channelPrivateOrdersAPI, 1736409765052,
-		&mexc_proto_types.PrivateOrdersV3Api{
-			Id: "o-5", Price: "19000", Quantity: "1",
-			OrderType: 1, TradeType: 2, Status: 1, CreateTime: 1736409765000,
-		})
-	require.NoError(t, e.WsHandleData(t.Context(), nil, raw), "WsHandleData must not error without a trigger price")
-	detail = requireOneOf[*order.Detail](t)
-	assert.Zero(t, detail.TriggerPrice, "TriggerPrice should stay zero when the push omits it")
-}
-
-// TestWsHandlePrivateOrdersTypeMapping asserts the private order push maps MEXC's numeric order types
-// to the domain type and time-in-force. Types 2, 3 and 4 are limit orders (post-only, IOC and FOK):
-// the exchange carries the constraint in the order type field and the order still rests as a limit.
-func TestWsHandlePrivateOrdersTypeMapping(t *testing.T) {
-	for _, tc := range []struct {
-		name      string
-		orderType int32
-		wantType  order.Type
-		wantTIF   order.TimeInForce
-	}{
-		{"post-only", 2, order.Limit, order.PostOnly},
-		{"ioc", 3, order.Limit, order.ImmediateOrCancel},
-		{"fok", 4, order.Limit, order.FillOrKill},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			drainData(t)
-			raw := wsPushFrame(t, "spot@"+channelPrivateOrdersAPI, 1736409765052,
-				&mexc_proto_types.PrivateOrdersV3Api{
-					Id: "o-3", ClientId: "c-3", Price: "100", Quantity: "1",
-					OrderType: tc.orderType, TradeType: 1, Status: 1, CreateTime: 1736409765000,
-				})
-			require.NoError(t, e.WsHandleData(t.Context(), nil, raw), "WsHandleData must not error")
-			detail := requireOneOf[*order.Detail](t)
-			assert.Equal(t, tc.wantType, detail.Type, "order type mapping mismatch")
-			assert.Equal(t, tc.wantTIF, detail.TimeInForce, "time-in-force mapping mismatch")
-		})
-	}
-}
-
-// TestWsPrivateOrderUnknownTypePublishes asserts an unrecognised order type or status does not sink
-// the frame: the order is still published, reported as UnknownType/UnknownStatus rather than guessed
-// from a non-authoritative source or silently dropped.
-func TestWsPrivateOrderUnknownTypePublishes(t *testing.T) {
-	drainData(t)
-	raw := wsPushFrame(t, "spot@"+channelPrivateOrdersAPI, 1736409765052,
-		&mexc_proto_types.PrivateOrdersV3Api{
-			Id: "o-6", ClientId: "c-6", Price: "1", Quantity: "1",
-			OrderType: 101, TradeType: 1, Status: 9, CreateTime: 1736409765000,
-		})
-	require.NoError(t, e.WsHandleData(t.Context(), nil, raw), "an unknown order type or status must not error or drop the frame")
-	detail := requireOneOf[*order.Detail](t)
-	assert.Equal(t, "o-6", detail.OrderID, "the order should still be published")
-	assert.Equal(t, order.UnknownType, detail.Type, "an unrecognised order type should be reported as unknown, not guessed")
-	assert.Equal(t, order.UnknownStatus, detail.Status, "an unrecognised status should be reported as unknown, not guessed")
-}
-
 // TestWsBookTickerFeedsTickerNotOrderbook asserts the book ticker updates each pair's ticker and
 // leaves the orderbook alone. The channel is subscribed as subscription.TickerChannel, and the book
 // belongs to subscription.OrderbookChannel (public.limit.depth): a one-level update applied to that
@@ -502,28 +285,6 @@ func TestWsBookTickerFeedsTickerNotOrderbook(t *testing.T) {
 			assert.Errorf(t, err, "the book ticker should not create an orderbook for %s", pair)
 		}
 	}
-}
-
-// TestWsHandleAggreDealsHonorsTradeSettings asserts public trades are gated on the trade settings read
-// per frame: nothing is relayed when both are off, and a feed switched on takes effect straight away.
-func TestWsHandleAggreDealsHonorsTradeSettings(t *testing.T) {
-	saveWas, feedWas := e.IsSaveTradeDataEnabled(), e.IsTradeFeedEnabled()
-	t.Cleanup(func() { e.SetSaveTradeDataStatus(saveWas); e.SetTradeFeedStatus(feedWas) })
-	frame := wsPushFrame(t, "spot@"+channelAggreDealsV3+"@100ms@BTCUSDT", 1736409765052,
-		&mexc_proto_types.PublicAggreDealsV3Api{Deals: []*mexc_proto_types.PublicAggreDealsV3ApiItem{
-			{Price: "1", Quantity: "1", TradeType: 1, Time: 1736409765051},
-		}})
-
-	e.SetSaveTradeDataStatus(false)
-	e.SetTradeFeedStatus(false)
-	drainData(t)
-	require.NoError(t, e.WsHandleData(t.Context(), nil, frame), "WsHandleData must not error")
-	assert.Empty(t, drainData(t), "no trades should be relayed when both trade settings are off")
-
-	e.SetTradeFeedStatus(true)
-	drainData(t)
-	require.NoError(t, e.WsHandleData(t.Context(), nil, frame), "WsHandleData must not error")
-	assert.Len(t, drainData(t), 1, "the trade feed should relay trades once enabled")
 }
 
 // TestWsSpotTickerMergesAreSerialised merges into one cached ticker from several goroutines at once, as
@@ -648,4 +409,103 @@ func TestWsMiniTickersStoresEveryEntry(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestWebsocketHandleBookTicker asserts the spot best bid/offer reaches the ticker and not only
+// the orderbook: the websocket ticker used to be silently empty (zero SPOT TICKER lines in 15 min).
+func TestWebsocketHandleBookTicker(t *testing.T) {
+	drainTickers(t)
+	raw := wsPushFrame(t, "spot@"+channelBookTiker+"@100ms@BTCUSDT", 1736412092433,
+		&mexc_proto_types.PublicAggreBookTickerV3Api{
+			BidPrice: "93387.28", BidQuantity: "3.73485",
+			AskPrice: "93387.29", AskQuantity: "7.669875",
+		})
+	require.NoError(t, e.WsHandleData(t.Context(), nil, raw), "WsHandleData must not error")
+
+	ticks := drainTickers(t)
+	require.Len(t, ticks, 1, "exactly one ticker must be published")
+	got := ticks[0]
+	assert.Equal(t, 93387.28, got.Bid, "Bid should be correct")
+	assert.Equal(t, 3.73485, got.BidSize, "BidSize should be correct")
+	assert.Equal(t, 93387.29, got.Ask, "Ask should be correct")
+	assert.Equal(t, 7.669875, got.AskSize, "AskSize should be correct")
+	assert.Equal(t, asset.Spot, got.AssetType, "AssetType should be correct")
+	assert.Equal(t, e.Name, got.ExchangeName, "ExchangeName should be correct")
+	assert.Equal(t, int64(1736412092433), got.LastUpdated.UnixMilli(), "LastUpdated should come from the exchange send time")
+}
+
+// TestWebsocketHandleMiniTicker asserts last/high/low/volume arrive over the websocket and that the
+// two spot ticker channels merge instead of blanking each other's fields.
+func TestWebsocketHandleMiniTicker(t *testing.T) {
+	drainTickers(t)
+	bookRaw := wsPushFrame(t, "spot@"+channelBookTiker+"@100ms@BTCUSDT", 1736412092433,
+		&mexc_proto_types.PublicAggreBookTickerV3Api{
+			BidPrice: "93387.28", BidQuantity: "3.73485",
+			AskPrice: "93387.29", AskQuantity: "7.669875",
+		})
+	require.NoError(t, e.WsHandleData(t.Context(), nil, bookRaw), "WsHandleData must not error")
+
+	miniRaw := wsPushFrame(t, "spot@"+channelMiniTickerV3+"@BTCUSDT@"+miniTickerTimezone, 1736412092500,
+		&mexc_proto_types.PublicMiniTickerV3Api{
+			Symbol: "BTCUSDT", Price: "93390.11", High: "94000.5", Low: "92000.25",
+			Volume: "323169.867864", Quantity: "12058672.07",
+		})
+	require.NoError(t, e.WsHandleData(t.Context(), nil, miniRaw), "WsHandleData must not error")
+
+	ticks := drainTickers(t)
+	require.Len(t, ticks, 2, "both channels must publish a ticker")
+	got := ticks[1]
+	assert.Equal(t, 93390.11, got.Last, "Last should be correct")
+	assert.Equal(t, 94000.5, got.High, "High should be correct")
+	assert.Equal(t, 92000.25, got.Low, "Low should be correct")
+	assert.Equal(t, 12058672.07, got.BaseVolume, "BaseVolume should be the base asset volume (miniTicker quantity)")
+	assert.Equal(t, 323169.867864, got.QuoteVolume, "QuoteVolume should be the quote volume (miniTicker volume)")
+	assert.Equal(t, 93387.28, got.Bid, "Bid from the bookTicker channel should survive a miniTicker update")
+	assert.Equal(t, 93387.29, got.Ask, "Ask from the bookTicker channel should survive a miniTicker update")
+	assert.Equal(t, int64(1736412092500), got.LastUpdated.UnixMilli(), "LastUpdated should come from the exchange send time")
+}
+
+// TestWsMiniTickerVolumePresence pins that an explicit zero volume is applied and an omitted one keeps
+// the last known figure: idle symbols report "0", which setIfNonZero would discard.
+func TestWsMiniTickerVolumePresence(t *testing.T) {
+	drainTickers(t)
+	for i, tc := range []struct {
+		volume, quantity    string
+		wantQuote, wantBase float64
+	}{
+		{"323169.867864", "12058672.07", 323169.867864, 12058672.07},
+		{"0", "0", 0, 0},
+		{"777", "888", 777, 888},
+		{"", "", 777, 888},
+	} {
+		raw := wsPushFrame(t, "spot@"+channelMiniTickerV3+"@BTCUSDT@"+miniTickerTimezone, 1736412092500+int64(i),
+			&mexc_proto_types.PublicMiniTickerV3Api{Symbol: "BTCUSDT", Price: "93390.11", High: "94000.5", Low: "92000.25", Volume: tc.volume, Quantity: tc.quantity})
+		require.NoError(t, e.WsHandleData(t.Context(), nil, raw), "WsHandleData must not error")
+		ticks := drainTickers(t)
+		require.Len(t, ticks, 1, "exactly one ticker must be published")
+		assert.Equalf(t, tc.wantBase, ticks[0].BaseVolume, "frame %d base volume should match", i)
+		assert.Equalf(t, tc.wantQuote, ticks[0].QuoteVolume, "frame %d quote volume should match", i)
+	}
+}
+
+// TestWebsocketHandleMiniTickers applies each item of the all-symbols miniTickers push the way the
+// per-symbol miniTicker is applied, and skips a symbol that is not tracked instead of failing the frame.
+func TestWebsocketHandleMiniTickers(t *testing.T) {
+	drainTickers(t)
+	raw := wsPushFrameForSymbol(t, "", "spot@"+channelMiniTickersV3+"@"+miniTickerTimezone, 1736412093000,
+		&mexc_proto_types.PublicMiniTickersV3Api{Items: []*mexc_proto_types.PublicMiniTickerV3Api{
+			{Symbol: "NOTTRACKEDUSDT", Price: "1", High: "1", Low: "1", Volume: "1", Quantity: "1"},
+			{Symbol: wsTestSymbol, Price: "93391.5", High: "94001", Low: "92001", Volume: "0", Quantity: "0"},
+		}})
+	require.NoError(t, e.WsHandleData(t.Context(), nil, raw), "WsHandleData must not error on an untracked symbol")
+
+	ticks := drainTickers(t)
+	require.Len(t, ticks, 1, "only the tracked symbol must publish a ticker")
+	got := ticks[0]
+	assert.Equal(t, 93391.5, got.Last, "Last should be correct")
+	assert.Equal(t, 94001.0, got.High, "High should be correct")
+	assert.Equal(t, 92001.0, got.Low, "Low should be correct")
+	assert.Zero(t, got.BaseVolume, "an explicit zero base volume should be kept")
+	assert.Zero(t, got.QuoteVolume, "an explicit zero quote volume should be kept")
+	assert.Equal(t, int64(1736412093000), got.LastUpdated.UnixMilli(), "LastUpdated should come from the exchange send time")
 }

@@ -673,11 +673,11 @@ func withdrawalStatusToString(withdrawalStatus uint8) string {
 
 // GetAccountFundingHistory returns funding history, deposits and withdrawals
 func (e *Exchange) GetAccountFundingHistory(ctx context.Context) ([]exchange.FundingHistory, error) {
-	result, err := e.GetFundDepositHistory(ctx, currency.EMPTYCODE, "", time.Time{}, time.Time{}, 0)
+	result, err := e.GetFundDepositHistory(ctx, &FundDepositHistoryRequest{})
 	if err != nil {
 		return nil, err
 	}
-	withdrawals, err := e.GetWithdrawalHistory(ctx, currency.EMPTYCODE, time.Time{}, time.Time{}, 0, 0)
+	withdrawals, err := e.GetWithdrawalHistory(ctx, &WithdrawalHistoryRequest{})
 	if err != nil {
 		return nil, err
 	}
@@ -724,7 +724,7 @@ func withdrawalTxID(w *WithdrawalInfo) string {
 
 // GetWithdrawalsHistory returns previous withdrawals data
 func (e *Exchange) GetWithdrawalsHistory(ctx context.Context, c currency.Code, _ asset.Item) ([]exchange.WithdrawalHistory, error) {
-	withdrawals, err := e.GetWithdrawalHistory(ctx, c, time.Time{}, time.Time{}, 0, 0)
+	withdrawals, err := e.GetWithdrawalHistory(ctx, &WithdrawalHistoryRequest{Coin: c})
 	if err != nil {
 		return nil, err
 	}
@@ -987,7 +987,15 @@ func (e *Exchange) SubmitOrder(ctx context.Context, s *order.Submit) (*order.Sub
 		default:
 			return nil, fmt.Errorf("%w: %v", order.ErrSideIsInvalid, s.Side)
 		}
-		result, err := e.NewOrder(ctx, s.Pair, s.ClientOrderID, side, orderTypeString, s.Amount, s.QuoteAmount, s.Price)
+		result, err := e.NewOrder(ctx, &NewOrderRequest{
+			Symbol:             s.Pair,
+			NewClientOrderID:   s.ClientOrderID,
+			Side:               side,
+			OrderType:          orderTypeString,
+			Quantity:           s.Amount,
+			QuoteOrderQuantity: s.QuoteAmount,
+			Price:              s.Price,
+		})
 		if err != nil {
 			return nil, err
 		}
@@ -1454,7 +1462,7 @@ func (e *Exchange) tradesForOrder(ctx context.Context, pair currency.Pair, order
 	var page []*AccountTrade
 	for attempt := 0; ; attempt++ {
 		var err error
-		page, err = e.GetAccountTradeList(ctx, pair, orderID, time.Time{}, time.Time{}, accountTradesPageLimit)
+		page, err = e.GetAccountTradeList(ctx, &AccountTradeListRequest{Symbol: pair, OrderID: orderID, Limit: accountTradesPageLimit})
 		if err != nil {
 			log.Warnf(log.ExchangeSys, "%s: myTrades lookup failed for order %s (%s): %v", e.Name, orderID, pair, err)
 			return nil, 0, currency.EMPTYCODE
@@ -1519,7 +1527,7 @@ func (e *Exchange) tradesForOrder(ctx context.Context, pair currency.Pair, order
 			from = time.Time{}
 		}
 		var err error
-		if page, err = e.GetAccountTradeList(ctx, pair, orderID, from, end, accountTradesPageLimit); err != nil {
+		if page, err = e.GetAccountTradeList(ctx, &AccountTradeListRequest{Symbol: pair, OrderID: orderID, StartTime: from, EndTime: end, Limit: accountTradesPageLimit}); err != nil {
 			log.Warnf(log.ExchangeSys, "%s: myTrades lookup failed for order %s (%s) after %d fills: %v", e.Name, orderID, pair, len(fills), err)
 			break
 		}
@@ -1720,15 +1728,15 @@ func (e *Exchange) WithdrawCryptocurrencyFunds(ctx context.Context, withdrawRequ
 	if err := withdrawRequest.Validate(); err != nil {
 		return nil, err
 	}
-	resp, err := e.WithdrawCapital(ctx,
-		withdrawRequest.Amount,
-		withdrawRequest.Currency,
-		withdrawRequest.ClientOrderID,
-		withdrawRequest.Crypto.Chain,
-		"", // contract address
-		withdrawRequest.Crypto.Address,
-		withdrawRequest.Crypto.AddressTag,
-		withdrawRequest.Description)
+	resp, err := e.WithdrawCapital(ctx, &WithdrawCapitalRequest{
+		Amount:          withdrawRequest.Amount,
+		Coin:            withdrawRequest.Currency,
+		WithdrawOrderID: withdrawRequest.ClientOrderID,
+		Network:         withdrawRequest.Crypto.Chain,
+		Address:         withdrawRequest.Crypto.Address,
+		Memo:            withdrawRequest.Crypto.AddressTag,
+		Remark:          withdrawRequest.Description,
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -2082,7 +2090,7 @@ func (e *Exchange) GetHistoricCandles(ctx context.Context, pair currency.Pair, a
 		// Pass the request's aligned window: MEXC's klines endpoint drops a partially elapsed candle,
 		// so a start that is not on an interval boundary loses the first candle and ProcessResponse
 		// pads the gap with an all-zero candle indistinguishable from real data.
-		result, err := e.GetCandlestick(ctx, pair, intervalString, req.Start, req.End, 0)
+		result, err := e.GetCandlestick(ctx, &CandlestickRequest{Symbol: pair, Interval: intervalString, StartTime: req.Start, EndTime: req.End})
 		if err != nil {
 			return nil, err
 		}
@@ -2116,14 +2124,13 @@ func (e *Exchange) GetHistoricCandlesExtended(ctx context.Context, pair currency
 		}
 		timeSeries := make([]kline.Candle, 0, req.Size())
 		for x := range req.RangeHolder.Ranges {
-			result, err := e.GetCandlestick(
-				ctx,
-				pair.Format(pFormat),
-				intervalString,
-				req.RangeHolder.Ranges[x].Start.Time,
-				req.RangeHolder.Ranges[x].End.Time,
-				req.RequestLimit,
-			)
+			result, err := e.GetCandlestick(ctx, &CandlestickRequest{
+				Symbol:    pair.Format(pFormat),
+				Interval:  intervalString,
+				StartTime: req.RangeHolder.Ranges[x].Start.Time,
+				EndTime:   req.RangeHolder.Ranges[x].End.Time,
+				Limit:     req.RequestLimit,
+			})
 			if err != nil {
 				return nil, err
 			}

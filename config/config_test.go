@@ -23,6 +23,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/common/file"
 	"github.com/thrasher-corp/gocryptotrader/communications/base"
 	"github.com/thrasher-corp/gocryptotrader/config/versions"
+	migration "github.com/thrasher-corp/gocryptotrader/config/versions/v24"
 	"github.com/thrasher-corp/gocryptotrader/connchecker"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/database"
@@ -1925,6 +1926,9 @@ func TestReadVersion23MEXCSubscriptionsFromFile(t *testing.T) {
 			`{"enabled":true,"channel":"position","asset":"futures","authenticated":true}`
 	)
 	const disabled = `{"enabled":false,"channel":"public.bookTicker.batch.v3.api.pb","asset":"spot"}`
+	saved := configversion.SavedConfig(t, configversion.Number(t, new(migration.Version))-1)
+	mexc := slices.IndexFunc(savedExchangeNames(t, saved), func(name string) bool { return strings.EqualFold(name, "MEXC") })
+	require.NotEqual(t, -1, mexc, "the saved config must hold MEXC")
 	for name, tc := range map[string]struct{ saved, exp string }{
 		"previous defaults": {saved: "[" + spot + "]", exp: "[" + spot + "," + futures + "]"},
 		// A disabled entry which names no default subscribes to nothing, so it is carried over
@@ -1947,30 +1951,7 @@ func TestReadVersion23MEXCSubscriptionsFromFile(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			data, err := os.ReadFile(TestFile)
-			require.NoError(t, err, "ReadFile must load the current config fixture")
-			var saved map[string]json.RawMessage
-			require.NoError(t, json.Unmarshal(data, &saved), "Unmarshal must preserve saved config fields")
-			var exchanges []map[string]json.RawMessage
-			require.NoError(t, json.Unmarshal(saved["exchanges"], &exchanges), "Unmarshal must preserve saved exchanges")
-			i := slices.IndexFunc(exchanges, func(e map[string]json.RawMessage) bool { return string(e["name"]) == `"MEXC"` })
-			require.NotEqual(t, -1, i, "Config fixture must contain MEXC")
-			var features map[string]json.RawMessage
-			require.NoError(t, json.Unmarshal(exchanges[i]["features"], &features), "Unmarshal must preserve MEXC features")
-			features["subscriptions"] = json.RawMessage(tc.saved)
-			exchanges[i]["features"], err = json.Marshal(features)
-			require.NoError(t, err, "Marshal must encode MEXC features")
-			saved["exchanges"], err = json.Marshal(exchanges)
-			require.NoError(t, err, "Marshal must encode saved exchanges")
-			saved["version"] = json.RawMessage(`23`)
-			data, err = json.Marshal(saved)
-			require.NoError(t, err, "Marshal must encode the version 23 config")
-			path := filepath.Join(t.TempDir(), "config.json")
-			require.NoError(t, os.WriteFile(path, data, 0o600), "WriteFile must save the version 23 config")
-
-			var migrated Config
-			require.NoError(t, migrated.ReadConfigFromFile(path, true), "ReadConfigFromFile must upgrade the version 23 config")
-			assert.Equal(t, 24, migrated.Version, "ReadConfigFromFile should advance the config to version 24")
+			migrated := readSavedConfig(t, setJSON(t, saved, tc.saved, "exchanges", "["+strconv.Itoa(mexc)+"]", "features", "subscriptions"))
 			exch, err := migrated.GetExchangeConfig("MEXC")
 			require.NoError(t, err, "GetExchangeConfig must find MEXC")
 			var exp subscription.List

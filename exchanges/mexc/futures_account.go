@@ -196,8 +196,8 @@ func (e *Exchange) GetFuturesOpenPositions(ctx context.Context, symbol currency.
 	return resp, e.SendFuturesHTTPRequest(ctx, futuresOpenPositionsEPL, http.MethodGet, "private/position/open_positions", params, nil, &resp, true)
 }
 
-// GetFuturesFundingFees returns a page of the funding fees the account's positions paid or received; the page size
-// is at most 100
+// GetFuturesFundingFees returns a page of the funding fees and special dividends the account's positions paid or
+// received; the page size is at most 100
 func (e *Exchange) GetFuturesFundingFees(ctx context.Context, req *FuturesPositionsRequest) ([]*FuturesFundingFeeResponse, error) {
 	params, err := futuresPositionsParams(req)
 	if err != nil {
@@ -266,7 +266,8 @@ func (e *Exchange) GetFuturesLeverage(ctx context.Context, symbol currency.Pair)
 }
 
 // GetFuturesSubAccountLeverage returns the leverage of each side of a sub-account's positions in a contract. The venue
-// answers only a master account's API key, and only for one of its own sub-accounts
+// answers only a master account's API key, and only for one of its own sub-accounts. A reply naming another
+// sub-account or contract is refused; one leaving the names out is accepted
 func (e *Exchange) GetFuturesSubAccountLeverage(ctx context.Context, subAccount string, symbol currency.Pair) ([]*FuturesSubAccountLeverageResponse, error) {
 	if subAccount == "" {
 		return nil, errInvalidSubAccountName
@@ -278,7 +279,15 @@ func (e *Exchange) GetFuturesSubAccountLeverage(ctx context.Context, subAccount 
 	params.Set("subAccount", subAccount)
 	params.Set("symbol", symbol.String())
 	var resp []*FuturesSubAccountLeverageResponse
-	return resp, e.SendFuturesHTTPRequest(ctx, futuresSubAccountLeverageEPL, http.MethodGet, "private/position/leverage/subaccount", params, nil, &resp, true)
+	if err := e.SendFuturesHTTPRequest(ctx, futuresSubAccountLeverageEPL, http.MethodGet, "private/position/leverage/subaccount", params, nil, &resp, true); err != nil {
+		return nil, err
+	}
+	for _, side := range resp {
+		if side != nil && (!sameSubAccount(subAccount, side.SubAccount) || !sameContract(symbol, side.Symbol)) {
+			return nil, fmt.Errorf("%w: asked for sub-account %s's %s, the reply names sub-account %s's %s", errSubAccountReplyMismatch, subAccount, symbol, side.SubAccount, side.Symbol)
+		}
+	}
+	return resp, nil
 }
 
 // ChangeFuturesLeverage sets the leverage of an open position, or of a contract's position side and margin mode
@@ -313,7 +322,7 @@ func (e *Exchange) GetFuturesPositionMode(ctx context.Context) (uint8, error) {
 // GetFuturesSubAccountPositionMode returns a sub-account's position mode. The venue answers only a master account's
 // API key. Its documentation lists the reply's fields but shows a list of leverage rows as its example, so the
 // sub-account's entry is read alone or as a list's only entry, and a reply carrying no hedge or one-way mode is refused
-// rather than read as one
+// rather than read as one. A reply naming another sub-account is refused; one leaving the name out is accepted
 func (e *Exchange) GetFuturesSubAccountPositionMode(ctx context.Context, subAccount string) (*FuturesSubAccountPositionModeResponse, error) {
 	if subAccount == "" {
 		return nil, errInvalidSubAccountName
@@ -327,7 +336,28 @@ func (e *Exchange) GetFuturesSubAccountPositionMode(ctx context.Context, subAcco
 	if len(resp) != 1 || resp[0] == nil || (resp[0].PositionMode != FuturesPositionModeHedge && resp[0].PositionMode != FuturesPositionModeOneWay) {
 		return nil, fmt.Errorf("%w: sub-account %s's reply carries no single hedge or one-way mode", errInvalidPositionMode, subAccount)
 	}
+	if !sameSubAccount(subAccount, resp[0].SubAccount) {
+		return nil, fmt.Errorf("%w: asked for sub-account %s, the reply names %s", errSubAccountReplyMismatch, subAccount, resp[0].SubAccount)
+	}
 	return resp[0], nil
+}
+
+// sameSubAccount reports whether a reply names the sub-account asked for, ignoring case and surrounding spaces; a reply
+// leaving the name out does
+func sameSubAccount(requested, replied string) bool {
+	replied = strings.TrimSpace(replied)
+	return replied == "" || strings.EqualFold(strings.TrimSpace(requested), replied)
+}
+
+// sameContract reports whether a reply names the contract asked for, ignoring case, surrounding spaces and underscores,
+// hyphens or slashes; a reply leaving the name out does
+func sameContract(requested currency.Pair, replied string) bool {
+	replied = strings.TrimSpace(replied)
+	if replied == "" {
+		return true
+	}
+	undelimited := strings.NewReplacer("_", "", "-", "", "/", "")
+	return strings.EqualFold(undelimited.Replace(strings.TrimSpace(requested.String())), undelimited.Replace(replied))
 }
 
 // ChangeFuturesPositionMode sets the account's position mode. The venue refuses a change while any order, plan

@@ -465,7 +465,45 @@ func TestGetFuturesFundingFees(t *testing.T) {
 	_, err := e.GetFuturesFundingFees(t.Context(), &FuturesPositionsRequest{PositionType: 9})
 	require.ErrorIs(t, err, errInvalidPositionType)
 
-	// The venue's example for this endpoint shows a funding rate, so the record follows its field table
+	t.Run("the venue's example", func(t *testing.T) {
+		t.Parallel()
+		// The first record's fundingType is changed from 0, to check a special dividend
+		ex := testExchangeFor(t, futuresHandler(t, futuresRoute{
+			method: http.MethodGet,
+			path:   "private/position/funding_records",
+			query:  "page_num=1&position_type=1&symbol=TAO_USDT",
+			data: `{"pageSize":20,"totalCount":42,"totalPage":3,"currentPage":1,"resultList":[{"id":1884124797,` +
+				`"symbol":"TAO_USDT","positionType":1,"positionValue":5128,"funding":-0.2564,"rate":0.00005,` +
+				`"settleTime":1788840000000,"fundingType":1},{"id":1883838491,"symbol":"TAO_USDT","positionType":1,` +
+				`"positionValue":5197.4,"funding":-0.25987,"rate":0.00005,"settleTime":1788825600000,"fundingType":0}]}`,
+		}), liveUnavailable)
+		result, err := ex.GetFuturesFundingFees(t.Context(), &FuturesPositionsRequest{
+			Symbol:       currency.NewPairWithDelimiter("TAO", "USDT", currency.UnderscoreDelimiter),
+			PositionType: FuturesPositionTypeLong,
+		})
+		require.NoError(t, err, "GetFuturesFundingFees must not error")
+		exp := []*FuturesFundingFeeResponse{{
+			ID:            1884124797,
+			Symbol:        "TAO_USDT",
+			PositionType:  FuturesPositionTypeLong,
+			PositionValue: 5128,
+			Funding:       -0.2564,
+			Rate:          0.00005,
+			SettleTime:    types.Time(time.UnixMilli(1788840000000)),
+			FundingType:   1,
+		}, {
+			ID:            1883838491,
+			Symbol:        "TAO_USDT",
+			PositionType:  FuturesPositionTypeLong,
+			PositionValue: 5197.4,
+			Funding:       -0.25987,
+			Rate:          0.00005,
+			SettleTime:    types.Time(time.UnixMilli(1788825600000)),
+		}}
+		assert.Equal(t, exp, result, "GetFuturesFundingFees should decode every field")
+	})
+
+	// This record is constructed, to check positionId and an omitted fundingType
 	ex := testExchangeFor(t, futuresHandler(t, futuresRoute{
 		method: http.MethodGet,
 		path:   "private/position/funding_records",
@@ -707,8 +745,6 @@ func TestGetFuturesSubAccountLeverage(t *testing.T) {
 		require.NotEmpty(t, result, "the sub-account's leverage must be returned")
 		for _, side := range result {
 			require.NotNil(t, side, "each position side must be returned")
-			assert.Equal(t, liveSubAccount, side.SubAccount, "each position side should name the sub-account asked for")
-			assert.Equal(t, futuresTradablePair.String(), side.Symbol, "each position side should name the contract asked for")
 			assert.Contains(t, []uint8{FuturesPositionTypeLong, FuturesPositionTypeShort}, side.PositionType, "each position side should be long or short")
 			assert.Positive(t, side.Leverage, "each position side should carry its leverage")
 		}
@@ -748,6 +784,70 @@ func TestGetFuturesSubAccountLeverage(t *testing.T) {
 			`"imr":0.1,"positionType":1,"openType":1,"leverage":2,"limitBySys":false,"currentMmr":0.001,"maxLeverageView":500},` +
 			`{"subAccount":"Mexc_Sub_01","subUid":"49910511","symbol":"ETH_USDT","level":6,"maxVol":4500000,"mmr":0.05,"imr":0.1,` +
 			`"positionType":2,"openType":1,"leverage":3,"limitBySys":true,"currentMmr":0.001,"maxLeverageView":500}]`,
+	}
+
+	for _, tc := range []struct {
+		name string
+		data string
+		want []*FuturesSubAccountLeverageResponse
+		err  error
+	}{
+		{name: "a reply naming another sub-account is refused", data: `[{"subAccount":"Mexc_Sub_02","symbol":"ETH_USDT","positionType":1,"leverage":2}]`, err: errSubAccountReplyMismatch},
+		{name: "a reply naming another contract is refused", data: `[{"subAccount":"Mexc_Sub_01","symbol":"BTC_USDT","positionType":1,"leverage":2}]`, err: errSubAccountReplyMismatch},
+		{name: "a second side naming another sub-account is refused", data: `[{"subAccount":"Mexc_Sub_01","symbol":"ETH_USDT","positionType":1,"leverage":2},{"subAccount":"Mexc_Sub_02","symbol":"ETH_USDT","positionType":2,"leverage":3}]`, err: errSubAccountReplyMismatch},
+		{name: "a second side naming another contract is refused", data: `[{"subAccount":"Mexc_Sub_01","symbol":"ETH_USDT","positionType":1,"leverage":2},{"subAccount":"Mexc_Sub_01","symbol":"BTC_USDT","positionType":2,"leverage":3}]`, err: errSubAccountReplyMismatch},
+		{name: "a reply naming another contract without a sub-account is refused", data: `[{"symbol":"BTC_USDT","positionType":1,"leverage":2}]`, err: errSubAccountReplyMismatch},
+		{name: "a reply naming another sub-account without a contract is refused", data: `[{"subAccount":"Mexc_Sub_02","positionType":1,"leverage":2}]`, err: errSubAccountReplyMismatch},
+		{name: "a null side is passed over and a later side naming another sub-account refused", data: `[null,{"subAccount":"Mexc_Sub_02","symbol":"ETH_USDT","positionType":1,"leverage":2}]`, err: errSubAccountReplyMismatch},
+		{name: "a third side naming another contract is refused", data: `[{"subAccount":"Mexc_Sub_01","symbol":"ETH_USDT","positionType":1,"leverage":2},null,{"subAccount":"Mexc_Sub_01","symbol":"BTC_USDT","positionType":2,"leverage":3}]`, err: errSubAccountReplyMismatch},
+		{
+			name: "a null side before a matching one is accepted",
+			data: `[null,{"subAccount":"Mexc_Sub_01","symbol":"ETH_USDT","positionType":1,"leverage":2}]`,
+			want: []*FuturesSubAccountLeverageResponse{nil, {SubAccount: "Mexc_Sub_01", Symbol: "ETH_USDT", PositionType: FuturesPositionTypeLong, Leverage: 2}},
+		},
+		{
+			name: "a reply leaving the names out is accepted",
+			data: `[{"positionType":1,"leverage":2}]`,
+			want: []*FuturesSubAccountLeverageResponse{{PositionType: FuturesPositionTypeLong, Leverage: 2}},
+		},
+		{
+			name: "a reply naming only the sub-account is accepted",
+			data: `[{"subAccount":"Mexc_Sub_01","positionType":1,"leverage":2}]`,
+			want: []*FuturesSubAccountLeverageResponse{{SubAccount: "Mexc_Sub_01", PositionType: FuturesPositionTypeLong, Leverage: 2}},
+		},
+		{
+			name: "a reply naming only the contract is accepted",
+			data: `[{"symbol":"ETH_USDT","positionType":1,"leverage":2}]`,
+			want: []*FuturesSubAccountLeverageResponse{{Symbol: "ETH_USDT", PositionType: FuturesPositionTypeLong, Leverage: 2}},
+		},
+		{
+			name: "an empty reply is accepted",
+			data: `[]`,
+			want: []*FuturesSubAccountLeverageResponse{},
+		},
+		{
+			name: "names in another case or form are accepted",
+			data: `[{"subAccount":" mexc_sub_01","symbol":"ethusdt","positionType":1,"leverage":2}]`,
+			want: []*FuturesSubAccountLeverageResponse{{SubAccount: " mexc_sub_01", Symbol: "ethusdt", PositionType: FuturesPositionTypeLong, Leverage: 2}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := testExchangeFor(t, futuresHandler(t, futuresRoute{
+				method: http.MethodGet,
+				path:   "private/position/leverage/subaccount",
+				query:  "subAccount=Mexc_Sub_01&symbol=ETH_USDT",
+				data:   tc.data,
+			}), liveUnavailable)
+			result, err := ex.GetFuturesSubAccountLeverage(t.Context(), "Mexc_Sub_01", ethUSDT)
+			require.ErrorIs(t, err, tc.err, "GetFuturesSubAccountLeverage must refuse only a reply naming another sub-account or contract")
+			if tc.err != nil {
+				assert.ErrorContains(t, err, "Mexc_Sub_01", "the refusal should name the sub-account asked for")
+				assert.Nil(t, result, "a refused reply should return no leverage")
+				return
+			}
+			assert.Equal(t, tc.want, result, "GetFuturesSubAccountLeverage should return each position side as the venue sent it")
+		})
 	}
 
 	t.Run("the read draws on its own rate limit", func(t *testing.T) {
@@ -873,7 +973,6 @@ func TestGetFuturesSubAccountPositionMode(t *testing.T) {
 		result, err := ex.GetFuturesSubAccountPositionMode(t.Context(), liveSubAccount)
 		require.NoError(t, err, "GetFuturesSubAccountPositionMode must not error")
 		require.NotNil(t, result, "the sub-account's position mode must be returned")
-		assert.Equal(t, liveSubAccount, result.SubAccount, "the reply should name the sub-account asked for")
 		assert.Contains(t, []uint8{FuturesPositionModeHedge, FuturesPositionModeOneWay}, result.PositionMode, "the position mode should be hedge or one-way")
 	})
 
@@ -915,6 +1014,9 @@ func TestGetFuturesSubAccountPositionMode(t *testing.T) {
 		{name: "an empty list is refused", data: `[]`, err: errInvalidPositionMode},
 		{name: "a list of null is refused", data: `[null]`, err: errInvalidPositionMode},
 		{name: "a list of two sub-accounts is refused", data: `[{"subAccount":"Mexc_Sub_01","positionMode":1},{"subAccount":"Mexc_Sub_02","positionMode":2}]`, err: errInvalidPositionMode},
+		{name: "a reply naming another sub-account is refused", data: `{"subAccount":"Mexc_Sub_02","positionMode":1}`, err: errSubAccountReplyMismatch},
+		{name: "a reply leaving the sub-account out is accepted", data: `{"positionMode":2}`, exp: &FuturesSubAccountPositionModeResponse{PositionMode: FuturesPositionModeOneWay}},
+		{name: "the sub-account in another case is accepted", data: `{"subAccount":"mexc_sub_01 ","positionMode":1}`, exp: &FuturesSubAccountPositionModeResponse{SubAccount: "mexc_sub_01 ", PositionMode: FuturesPositionModeHedge}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -1142,4 +1244,66 @@ func TestDeleteFuturesSelfTradePreventionGroup(t *testing.T) {
 		body:   `{"configName":"stpconfi001"}`,
 	}), liveUnavailable)
 	require.NoError(t, ex.DeleteFuturesSelfTradePreventionGroup(t.Context(), "stpconfi001"), "DeleteFuturesSelfTradePreventionGroup must not error")
+}
+
+func TestSameSubAccount(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		requested, replied string
+		same               bool
+	}{
+		{requested: "Mexc_Sub_01", replied: "Mexc_Sub_01", same: true},
+		{requested: "Mexc_Sub_01", replied: "mexc_sub_01", same: true},
+		{requested: "Mexc_Sub_01", replied: " Mexc_Sub_01 ", same: true},
+		{requested: " Mexc_Sub_01 ", replied: "Mexc_Sub_01", same: true},
+		{requested: "Mexc_Sub_01", replied: "", same: true},
+		{requested: "Mexc_Sub_01", replied: "  ", same: true},
+		{requested: "Mexc_Sub_01", replied: "Mexc_Sub_02"},
+		{requested: "Mexc_Sub_01", replied: "MexcSub01"},
+		{requested: "Mexc_Sub_01", replied: "Mexc_Sub_012"},
+		{requested: "Mexc_Sub_012", replied: "Mexc_Sub_01"},
+	} {
+		t.Run(tc.requested+" and "+strconv.Quote(tc.replied), func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.same, sameSubAccount(tc.requested, tc.replied), "sameSubAccount should match the sub-account asked for or a reply leaving it out")
+		})
+	}
+}
+
+func TestSameContract(t *testing.T) {
+	t.Parallel()
+	ethUSDT := currency.NewPairWithDelimiter("ETH", "USDT", currency.UnderscoreDelimiter)
+	// Built from items rather than with NewCode, which would keep the padded codes in the shared currency store
+	padded := currency.Pair{
+		Base:      currency.Code{Item: &currency.Item{Symbol: " ETH", Lower: " eth"}},
+		Quote:     currency.Code{Item: &currency.Item{Symbol: "USDT ", Lower: "usdt "}},
+		Delimiter: currency.UnderscoreDelimiter,
+	}
+	for _, tc := range []struct {
+		requested currency.Pair
+		replied   string
+		same      bool
+	}{
+		{requested: ethUSDT, replied: "ETH_USDT", same: true},
+		{requested: ethUSDT, replied: "eth_usdt", same: true},
+		{requested: ethUSDT, replied: "ETHUSDT", same: true},
+		{requested: ethUSDT, replied: " ETH-USDT ", same: true},
+		{requested: ethUSDT, replied: "ETH/USDT", same: true},
+		{requested: currency.NewPair(currency.ETH, currency.USDT), replied: "ETH_USDT", same: true},
+		{requested: padded, replied: "ETH_USDT", same: true},
+		{requested: currency.NewPairWithDelimiter("ETH", "USDT", "/"), replied: "ETH_USDT", same: true},
+		{requested: ethUSDT, replied: "", same: true},
+		{requested: ethUSDT, replied: "  ", same: true},
+		{requested: ethUSDT, replied: "BTC_USDT"},
+		{requested: ethUSDT, replied: "ETH_USDC"},
+		{requested: ethUSDT, replied: "ETH_USDTX"},
+		{requested: ethUSDT, replied: "ETH_USD"},
+		{requested: ethUSDT, replied: "ETH.USDT"},
+		{requested: ethUSDT, replied: "ETH USDT"},
+	} {
+		t.Run(tc.requested.String()+" and "+strconv.Quote(tc.replied), func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.same, sameContract(tc.requested, tc.replied), "sameContract should match the contract asked for in any case or form, or a reply leaving it out")
+		})
+	}
 }

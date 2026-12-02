@@ -2,8 +2,10 @@ package mexc
 
 import (
 	"strings"
+	"time"
 
 	"github.com/thrasher-corp/gocryptotrader/currency"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
@@ -128,4 +130,26 @@ type BrokerSubAccountDepositDetail struct {
 	ConfirmTimes  types.Number  `json:"confirmTimes"`
 	InsertTime    types.Time    `json:"insertTime"`
 	Memo          string        `json:"memo"`
+}
+
+// BrokerUniversalTransferHistoryRequest holds the parameters of a broker universal transfer history request
+type BrokerUniversalTransferHistoryRequest struct {
+	FromAccountType asset.Item
+	ToAccountType   asset.Item
+	FromAccount     string
+	ToAccount       string
+	StartTime       time.Time
+	EndTime         time.Time
+	Page            uint64
+	Limit           uint64
+}
+
+// SubAccountDepositHistoryRequest holds the parameters of a broker sub-account deposit history request
+type SubAccountDepositHistoryRequest struct {
+	Coin      currency.Code
+	Status    string
+	StartTime time.Time
+	EndTime   time.Time
+	Limit     uint64
+	Page      uint64
 }
