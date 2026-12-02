@@ -88,7 +88,7 @@ func SetupSyncManager(c *config.SyncManagerConfig, exchangeManager iExchangeMana
 		websocketRoutineManagerEnabled: websocketRoutineManagerEnabled,
 		fiatDisplayCurrency:            c.FiatDisplayCurrency,
 		format:                         *c.PairFormatDisplay,
-		tickerBatchStates:              make(map[key.ExchangeAsset]*tickerBatchState),
+		tickerBatchRefreshGuards:       make(map[key.ExchangeAsset]*tickerBatchRefreshGuard),
 		restInFlight:                   make(map[string]*atomic.Int64),
 		currencyPairs:                  make(map[key.ExchangeAssetPair]*currencyPairSyncAgent),
 	}
@@ -255,19 +255,19 @@ func (m *SyncManager) get(k key.ExchangeAssetPair) *currencyPairSyncAgent {
 	return m.currencyPairs[k]
 }
 
-func (m *SyncManager) getTickerBatchState(k key.ExchangeAsset) *tickerBatchState {
+func (m *SyncManager) getTickerBatchRefreshGuard(k key.ExchangeAsset) *tickerBatchRefreshGuard {
 	m.mux.Lock()
 	defer m.mux.Unlock()
 
-	if m.tickerBatchStates == nil {
-		m.tickerBatchStates = make(map[key.ExchangeAsset]*tickerBatchState)
+	if m.tickerBatchRefreshGuards == nil {
+		m.tickerBatchRefreshGuards = make(map[key.ExchangeAsset]*tickerBatchRefreshGuard)
 	}
-	state, ok := m.tickerBatchStates[k]
+	guard, ok := m.tickerBatchRefreshGuards[k]
 	if !ok {
-		state = &tickerBatchState{}
-		m.tickerBatchStates[k] = state
+		guard = &tickerBatchRefreshGuard{mux: new(sync.Mutex)}
+		m.tickerBatchRefreshGuards[k] = guard
 	}
-	return state
+	return guard
 }
 
 func newCurrencyPairSyncAgent(k key.ExchangeAssetPair) *currencyPairSyncAgent {
@@ -577,14 +577,14 @@ func (m *SyncManager) syncTicker(ctx context.Context, c *currencyPairSyncAgent, 
 		var err error
 
 		if e.SupportsRESTTickerBatchUpdates() {
-			state := m.getTickerBatchState(key.ExchangeAsset{
+			guard := m.getTickerBatchRefreshGuard(key.ExchangeAsset{
 				Exchange: c.Key.Exchange,
 				Asset:    c.Key.Asset,
 			})
-			state.mux.Lock()
-			if state.lastRequested.IsZero() || time.Since(state.lastRequested) > m.config.TimeoutREST {
+			guard.mux.Lock()
+			if guard.lastRequested.IsZero() || time.Since(guard.lastRequested) > m.config.TimeoutREST {
 				if !admitted {
-					state.mux.Unlock()
+					guard.mux.Unlock()
 					return
 				}
 				if m.config.Verbose {
@@ -594,10 +594,10 @@ func (m *SyncManager) syncTicker(ctx context.Context, c *currencyPairSyncAgent, 
 				if err == nil {
 					result, err = e.GetCachedTicker(c.Pair, c.Key.Asset)
 				}
-				state.lastRequested = time.Now()
-				state.mux.Unlock()
+				guard.lastRequested = time.Now()
+				guard.mux.Unlock()
 			} else {
-				state.mux.Unlock()
+				guard.mux.Unlock()
 				if m.config.Verbose {
 					log.Debugf(log.SyncMgr, "%s Using recent batching cache", exchangeName)
 				}

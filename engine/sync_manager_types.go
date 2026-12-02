@@ -28,9 +28,9 @@ type currencyPairSyncAgent struct {
 	locks    []sync.Mutex
 }
 
-// tickerBatchState serialises batch ticker refreshes per exchange and asset.
-type tickerBatchState struct {
-	mux           sync.Mutex
+// tickerBatchRefreshGuard serialises batch ticker refreshes per exchange and asset.
+type tickerBatchRefreshGuard struct {
+	mux           sync.Locker
 	lastRequested time.Time
 }
 
@@ -48,11 +48,11 @@ type SyncManager struct {
 	initSyncWG                     sync.WaitGroup
 	inService                      sync.WaitGroup
 
-	currencyPairs     map[key.ExchangeAssetPair]*currencyPairSyncAgent
-	tickerBatchStates map[key.ExchangeAsset]*tickerBatchState
-	restInFlight      map[string]*atomic.Int64
-	restInFlightMu    sync.Mutex
-	exchangeCount     atomic.Int64
+	currencyPairs            map[key.ExchangeAssetPair]*currencyPairSyncAgent
+	tickerBatchRefreshGuards map[key.ExchangeAsset]*tickerBatchRefreshGuard
+	restInFlight             map[string]*atomic.Int64
+	restInFlightMu           sync.Mutex
+	exchangeCount            atomic.Int64
 
 	remoteConfig    *config.RemoteControlConfig
 	config          config.SyncManagerConfig
