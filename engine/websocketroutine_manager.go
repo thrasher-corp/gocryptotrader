@@ -352,7 +352,7 @@ func (m *WebsocketRoutineManager) websocketDataHandler(exchName string, data any
 	case websocket.UnhandledMessageWarning:
 		log.Warnf(log.WebsocketMgr, "%s unhandled message - %s", exchName, d.Message)
 	case websocket.ConnectionLost:
-		return fmt.Errorf("exchange %s websocket connection %s lost: %w", exchName, d.URL, d.Err)
+		return fmt.Errorf("%s websocket connection %s lost: %w", exchName, d.URL, d.Err)
 	case websocket.ConnectionRestored:
 		log.Infof(log.WebsocketMgr, "%s websocket connection %s restored after %s", exchName, d.URL, d.Downtime)
 	case []accounts.Change, accounts.Change:
