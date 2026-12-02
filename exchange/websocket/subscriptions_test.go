@@ -852,7 +852,7 @@ func TestFlushChannels(t *testing.T) {
 							URL:           wsURL,
 							MessageFilter: filter,
 							Connector:     func(ctx context.Context, conn Connection) error { return conn.Dial(ctx, dialer, nil, nil) },
-							GenerateSubscriptions: func() (subscription.List, error) {
+							GenerateSubscriptions: func(context.Context) (subscription.List, error) {
 								if filter == "dropped" && dropped.Load() {
 									return nil, nil
 								}
