@@ -13,7 +13,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/database"
 	dbexchange "github.com/thrasher-corp/gocryptotrader/database/repository/exchange"
 	dbwithdraw "github.com/thrasher-corp/gocryptotrader/database/repository/withdraw"
-	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
+	"github.com/thrasher-corp/gocryptotrader/exchange"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/okx"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
 	"github.com/thrasher-corp/gocryptotrader/portfolio"
