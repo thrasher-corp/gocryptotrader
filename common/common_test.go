@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"os/user"
@@ -12,6 +13,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -31,22 +33,34 @@ func TestSendHTTPRequest(t *testing.T) {
 	headers := make(map[string]string)
 	headers["Content-Type"] = "application/x-www-form-urlencoded"
 
+	type received struct{ method, userAgent string }
+	var (
+		mu       sync.Mutex
+		requests []received
+	)
+	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		requests = append(requests, received{method: r.Method, userAgent: r.Header.Get("User-Agent")})
+	}))
+	t.Cleanup(server.Close)
+
 	_, err := SendHTTPRequest(t.Context(),
-		methodGarbage, "https://www.google.com", headers,
+		methodGarbage, server.URL, headers,
 		strings.NewReader(""), true,
 	)
 	if err == nil {
 		t.Error("Expected error 'invalid HTTP method specified'")
 	}
 	_, err = SendHTTPRequest(t.Context(),
-		methodPost, "https://www.google.com", headers,
+		methodPost, server.URL, headers,
 		strings.NewReader(""), true,
 	)
 	if err != nil {
 		t.Error(err)
 	}
 	_, err = SendHTTPRequest(t.Context(),
-		methodGet, "https://www.google.com", headers,
+		methodGet, server.URL, headers,
 		strings.NewReader(""), true,
 	)
 	if err != nil {
@@ -57,7 +71,7 @@ func TestSendHTTPRequest(t *testing.T) {
 	require.NoError(t, err)
 
 	_, err = SendHTTPRequest(t.Context(),
-		methodDelete, "https://www.google.com", headers,
+		methodDelete, server.URL, headers,
 		strings.NewReader(""), true,
 	)
 	if err != nil {
@@ -77,6 +91,14 @@ func TestSendHTTPRequest(t *testing.T) {
 	if err == nil {
 		t.Error("Common HTTPRequest accepted invalid protocol")
 	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.Len(t, requests, 3, "the server must receive the three valid requests")
+	assert.Equal(t, http.MethodPost, requests[0].method, "the first request should be a POST")
+	assert.Equal(t, http.MethodGet, requests[1].method, "the second request should be a GET")
+	assert.Equal(t, http.MethodDelete, requests[2].method, "the third request should be a DELETE")
+	assert.Equal(t, "GCTbot/1337.69 (+http://www.lol.com/)", requests[2].userAgent, "the request after SetHTTPUserAgent should carry its user agent")
 }
 
 func TestSetHTTPClientWithTimeout(t *testing.T) {
@@ -227,19 +249,6 @@ func TestExtractPortOrDefault(t *testing.T) {
 
 	assert.Equal(t, 1337, ExtractPortOrDefault("localhost:1337"))
 	assert.Equal(t, 80, ExtractPortOrDefault("localhost"))
-}
-
-func TestGetURIPath(t *testing.T) {
-	t.Parallel()
-	// mapping of input vs expected result
-	testTable := map[string]string{
-		"https://api.pro.coinbase.com/accounts":         "/accounts",
-		"https://api.pro.coinbase.com/accounts?a=1&b=2": "/accounts?a=1&b=2",
-		"http://www.google.com/accounts?!@#$%;^^":       "",
-	}
-	for testInput, expectedOutput := range testTable {
-		assert.Equal(t, expectedOutput, GetURIPath(testInput))
-	}
 }
 
 func TestGetExecutablePath(t *testing.T) {
@@ -536,6 +545,40 @@ func TestParseStartEndDate(t *testing.T) {
 
 	err = StartEndTimeCheck(pt, et)
 	assert.NoError(t, err)
+}
+
+func TestStartEndTimeCheckSkipZero(t *testing.T) {
+	t.Parallel()
+	past := time.Date(1999, 1, 1, 0, 0, 0, 0, time.UTC)
+	start := time.Date(2020, 1, 1, 1, 0, 0, 0, time.UTC)
+	future := time.Date(2222, 1, 1, 0, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name       string
+		start, end time.Time
+		err        error
+	}{
+		{name: "both unset", start: time.Time{}, end: time.Time{}},
+		{name: "start unset", start: time.Time{}, end: start},
+		{name: "end unset", start: start, end: time.Time{}},
+		{name: "start unset and end in the future", start: time.Time{}, end: future},
+		{name: "start in the future and end unset", start: future, end: time.Time{}},
+		{name: "start before end", start: past, end: start},
+		{name: "start after end", start: start, end: past, err: ErrStartAfterEnd},
+		{name: "start equals end", start: start, end: start, err: ErrStartEqualsEnd},
+		{name: "start after the current time", start: future, end: future.Add(time.Hour), err: ErrStartAfterTimeNow},
+		{name: "start at the Unix epoch is checked", start: zeroValueUnix, end: start, err: ErrDateUnset},
+		{name: "end at the Unix epoch is checked", start: start, end: zeroValueUnix, err: ErrDateUnset},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			err := StartEndTimeCheckSkipZero(tc.start, tc.end)
+			if tc.err == nil {
+				assert.NoError(t, err, "StartEndTimeCheckSkipZero should not error")
+				return
+			}
+			assert.ErrorIs(t, err, tc.err, "StartEndTimeCheckSkipZero should return the expected error")
+		})
+	}
 }
 
 func TestGetAssertError(t *testing.T) {

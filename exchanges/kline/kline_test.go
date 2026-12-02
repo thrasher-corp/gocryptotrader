@@ -1,10 +1,10 @@
 package kline
 
 import (
+	"math"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -381,6 +381,7 @@ func TestDurationToWord(t *testing.T) {
 		{"thousandmillisec", ThousandMilliseconds},
 		{"tensec", TenSecond},
 		{"fifteensecond", FifteenSecond},
+		{"thirtysecond", ThirtySecond},
 		{"onemin", OneMin},
 		{"threemin", ThreeMin},
 		{"fivemin", FiveMin},
@@ -389,25 +390,30 @@ func TestDurationToWord(t *testing.T) {
 		{"thirtymin", ThirtyMin},
 		{"onehour", OneHour},
 		{"twohour", TwoHour},
+		{"threehour", ThreeHour},
 		{"fourhour", FourHour},
 		{"sixhour", SixHour},
+		{"sevenhour", SevenHour},
 		{"eighthour", OneHour * 8},
 		{"twelvehour", TwelveHour},
 		{"oneday", OneDay},
+		{"twoday", TwoDay},
 		{"threeday", ThreeDay},
 		{"fiveday", FiveDay},
 		{"fifteenday", FifteenDay},
 		{"oneweek", OneWeek},
 		{"twoweek", TwoWeek},
+		{"threeweek", ThreeWeek},
 		{"onemonth", OneMonth},
 		{"threemonth", ThreeMonth},
 		{"sixmonth", SixMonth},
+		{"ninemonth", NineMonth},
 		{"oneyear", OneYear},
 		{"notfound", Interval(time.Hour * 1337)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			assert.Equal(t, tc.name, strings.ToLower(tc.interval.Word()))
+			assert.Equal(t, tc.name, tc.interval.Word(), "interval word should match the expected spelling")
 		})
 	}
 }
@@ -567,6 +573,14 @@ func TestCalculateCandleDateRanges(t *testing.T) {
 	v, err = CalculateCandleDateRanges(start, end, OneDay, 0)
 	require.NoError(t, err)
 	assert.Equal(t, uint64(1), v.Limit)
+
+	t.Run("limit above the interval count gives one range", func(t *testing.T) {
+		t.Parallel()
+		v, err := CalculateCandleDateRanges(pt, et, OneWeek, math.MaxUint64)
+		require.NoError(t, err, "CalculateCandleDateRanges must not error")
+		require.Len(t, v.Ranges, 1, "CalculateCandleDateRanges must return one range")
+		assert.Len(t, v.Ranges[0].Intervals, 52, "the range should hold every interval")
+	})
 }
 
 func TestItem_SortCandlesByTimestamp(t *testing.T) {

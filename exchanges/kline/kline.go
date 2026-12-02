@@ -449,6 +449,8 @@ func durationToWord(in Interval) string {
 		return "tensec"
 	case FifteenSecond:
 		return "fifteensecond"
+	case ThirtySecond:
+		return "thirtysecond"
 	case OneMin:
 		return "onemin"
 	case ThreeMin:
@@ -465,16 +467,22 @@ func durationToWord(in Interval) string {
 		return "onehour"
 	case TwoHour:
 		return "twohour"
+	case ThreeHour:
+		return "threehour"
 	case FourHour:
 		return "fourhour"
 	case SixHour:
 		return "sixhour"
+	case SevenHour:
+		return "sevenhour"
 	case EightHour:
 		return "eighthour"
 	case TwelveHour:
 		return "twelvehour"
 	case OneDay:
 		return "oneday"
+	case TwoDay:
+		return "twoday"
 	case ThreeDay:
 		return "threeday"
 	case FiveDay:
@@ -485,12 +493,16 @@ func durationToWord(in Interval) string {
 		return "oneweek"
 	case TwoWeek:
 		return "twoweek"
+	case ThreeWeek:
+		return "threeweek"
 	case OneMonth:
 		return "onemonth"
 	case ThreeMonth:
 		return "threemonth"
 	case SixMonth:
 		return "sixmonth"
+	case NineMonth:
+		return "ninemonth"
 	case OneYear:
 		return "oneyear"
 	default:
@@ -652,13 +664,20 @@ func CalculateCandleDateRanges(start, end time.Time, interval Interval, limit ui
 		limit = count
 	}
 
-	h := &IntervalRangeHolder{
-		Start: CreateIntervalTime(start),
-		End:   CreateIntervalTime(end),
-		Limit: limit,
+	batchSize := len(intervals)
+	if limit < uint64(batchSize) {
+		batchSize = int(limit) //nolint:gosec // limit is below len(intervals) here
 	}
 
-	for _, b := range common.Batch(intervals, int(limit)) { //nolint:gosec // Ignore this warning as Batch requires int
+	h := &IntervalRangeHolder{
+		Start:  CreateIntervalTime(start),
+		End:    CreateIntervalTime(end),
+		Limit:  limit,
+		Ranges: make([]IntervalRange, 0, (len(intervals)+batchSize-1)/batchSize),
+	}
+
+	// intervals is not used again, so its chunks need no defensive copy
+	for b := range slices.Chunk(intervals, batchSize) {
 		h.Ranges = append(h.Ranges, IntervalRange{
 			Start:     b[0].Start,
 			End:       b[len(b)-1].End,
