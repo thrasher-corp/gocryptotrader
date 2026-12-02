@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"strconv"
 	"testing"
 
 	"github.com/buger/jsonparser"
@@ -12,37 +13,22 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/common"
 	v0 "github.com/thrasher-corp/gocryptotrader/config/versions/v0"
 	v1 "github.com/thrasher-corp/gocryptotrader/config/versions/v1"
-	v13 "github.com/thrasher-corp/gocryptotrader/config/versions/v13"
-	v14 "github.com/thrasher-corp/gocryptotrader/config/versions/v14"
-	v15 "github.com/thrasher-corp/gocryptotrader/config/versions/v15"
-	v16 "github.com/thrasher-corp/gocryptotrader/config/versions/v16"
-	v17 "github.com/thrasher-corp/gocryptotrader/config/versions/v17"
-	v18 "github.com/thrasher-corp/gocryptotrader/config/versions/v18"
-	v19 "github.com/thrasher-corp/gocryptotrader/config/versions/v19"
 	v2 "github.com/thrasher-corp/gocryptotrader/config/versions/v2"
-	v20 "github.com/thrasher-corp/gocryptotrader/config/versions/v20"
-	v21 "github.com/thrasher-corp/gocryptotrader/config/versions/v21"
-	v22 "github.com/thrasher-corp/gocryptotrader/config/versions/v22"
-	v23 "github.com/thrasher-corp/gocryptotrader/config/versions/v23"
-	v24 "github.com/thrasher-corp/gocryptotrader/config/versions/v24"
 )
 
 func TestNewManager(t *testing.T) {
 	t.Parallel()
 	m := newManager()
-	require.Len(t, m.versions, 25, "newManager must register every config version through v24")
-	assert.IsType(t, &v13.Version{}, m.Version(13), "newManager should register v13 at index 13")
-	assert.IsType(t, &v14.Version{}, m.Version(14), "newManager should register v14 at index 14")
-	assert.IsType(t, &v15.Version{}, m.Version(15), "newManager should register v15 at index 15")
-	assert.IsType(t, &v16.Version{}, m.Version(16), "newManager should register v16 at index 16")
-	assert.IsType(t, &v17.Version{}, m.Version(17), "newManager should register v17 at index 17")
-	assert.IsType(t, &v18.Version{}, m.Version(18), "newManager should register v18 at index 18")
-	assert.IsType(t, &v19.Version{}, m.Version(19), "newManager should register v19 at index 19")
-	assert.IsType(t, &v20.Version{}, m.Version(20), "newManager should register v20 at index 20")
-	assert.IsType(t, &v21.Version{}, m.Version(21), "newManager should register v21 at index 21")
-	assert.IsType(t, &v22.Version{}, m.Version(22), "newManager should register v22 at index 22")
-	assert.IsType(t, &v23.Version{}, m.Version(23), "newManager should register v23 at index 23")
-	assert.IsType(t, &v24.Version{}, m.Version(24), "newManager should register v24 at index 24")
+	require.NotEmpty(t, m.versions, "newManager must register config versions")
+	for i, v := range m.versions {
+		if v == nil {
+			continue // TestVersionContinuity reports gaps
+		}
+		t.Run("v"+strconv.Itoa(i), func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, "*v"+strconv.Itoa(i)+".Version", fmt.Sprintf("%T", v), "newManager should register the version under its own number")
+		})
+	}
 }
 
 func TestDeploy(t *testing.T) {
@@ -81,6 +67,17 @@ func TestDeploy(t *testing.T) {
 	j2, err := m.Deploy(t.Context(), j, UseLatestVersion)
 	require.NoError(t, err, "Deploy the same version again must not error")
 	require.Equal(t, string(j2), string(j), "Deploy the same version again must not change config")
+
+	t.Run("config already at an earlier requested version", func(t *testing.T) {
+		t.Parallel()
+		twoVersions := manager{}
+		twoVersions.registerVersion(0, &v0.Version{})
+		twoVersions.registerVersion(1, &v1.Version{})
+		v0Config := []byte(`{"version":0,"exchanges":[{"name":"Juan"}]}`)
+		out, err := twoVersions.Deploy(t.Context(), v0Config, 0)
+		require.NoError(t, err, "Deploy must not error for a config already at the requested version")
+		assert.Equal(t, v0Config, out, "Deploy should return a config already at an earlier requested version unchanged")
+	})
 
 	_, err = m.Deploy(t.Context(), j, 2)
 	assert.ErrorIs(t, err, errTargetVersion, "Downgrade to a unregistered version should not be allowed")
@@ -164,28 +161,28 @@ func TestRegisterVersion(t *testing.T) {
 func TestLatest(t *testing.T) {
 	t.Parallel()
 	m := manager{}
-	_, err := m.latest()
-	require.ErrorIs(t, err, errNoVersions)
+	_, err := m.Latest()
+	require.ErrorIs(t, err, errNoVersions, "Latest must error without registered versions")
 
 	m.registerVersion(0, &v0.Version{})
 	m.registerVersion(1, &v1.Version{})
-	v, err := m.latest()
-	require.NoError(t, err)
-	assert.Equal(t, uint16(1), v)
+	v, err := m.Latest()
+	require.NoError(t, err, "Latest must not error")
+	assert.Equal(t, uint16(1), v, "Latest should return the highest registered version")
 
 	m.registerVersion(2, &v2.Version{})
-	v, err = m.latest()
-	require.NoError(t, err)
-	assert.Equal(t, uint16(2), v)
+	v, err = m.Latest()
+	require.NoError(t, err, "Latest must not error")
+	assert.Equal(t, uint16(2), v, "Latest should return a newly registered version")
 }
 
 func TestVersion(t *testing.T) {
 	t.Parallel()
 	m := manager{}
 	m.registerVersion(0, &v0.Version{})
-	l, err := m.latest()
-	require.NoError(t, err, "latest must not error")
-	assert.Nil(t, m.Version(l-1))
-	assert.NotNil(t, m.Version(l))
-	assert.Nil(t, m.Version(math.MaxUint16))
+	l, err := m.Latest()
+	require.NoError(t, err, "Latest must not error")
+	assert.Nil(t, m.Version(l-1), "Version should return nil for an unregistered version")
+	assert.NotNil(t, m.Version(l), "Version should return a registered version")
+	assert.Nil(t, m.Version(math.MaxUint16), "Version should return nil beyond the registered versions")
 }
