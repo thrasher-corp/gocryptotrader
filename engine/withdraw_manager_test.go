@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -11,7 +12,6 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/database"
-	dbexchange "github.com/thrasher-corp/gocryptotrader/database/repository/exchange"
 	dbwithdraw "github.com/thrasher-corp/gocryptotrader/database/repository/withdraw"
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/okx"
@@ -133,9 +133,6 @@ func TestWithdrawEventByID(t *testing.T) {
 func TestWithdrawalEventByIDAfterSubmit(t *testing.T) {
 	engerino := RPCTestSetup(t)
 	defer CleanRPCTest(t, engerino)
-	// UUIDByName would otherwise return exchange IDs cached from an earlier test's database
-	dbexchange.ResetExchangeCache()
-	t.Cleanup(dbexchange.ResetExchangeCache)
 	exch, err := engerino.ExchangeManager.GetExchangeByName(testExchange)
 	require.NoError(t, err, "GetExchangeByName must not error")
 	em := NewExchangeManager()
@@ -156,6 +153,7 @@ func TestWithdrawalEventByIDAfterSubmit(t *testing.T) {
 
 	recorded, err := dbwithdraw.GetEventByUUID(resp.ID.String())
 	require.NoError(t, err, "GetEventByUUID must find the submitted withdrawal")
+	assert.Equal(t, strings.ToLower(testExchange), recorded.Exchange.Name, "GetEventByUUID should name the exchange the withdrawal was submitted to")
 	got, err := m.WithdrawalEventByID(resp.ID.String())
 	require.NoError(t, err, "WithdrawalEventByID must find the submitted withdrawal")
 	assert.Equal(t, recorded, got, "WithdrawalEventByID should report the withdrawal as the database recorded it")
