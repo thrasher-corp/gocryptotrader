@@ -81,9 +81,12 @@ type ConnectionSetup struct {
 	MaxSubscriptions int
 	// Optional lets the websocket connect without this connection when it cannot be established, so that a request-only
 	// connection such as an order API cannot take the market data connections down with it. While the websocket is
-	// connected, the connection monitor tries it again, and replaces it on its own when it is lost, once the lost
-	// connection's reader has returned; its handler therefore must not wait on the websocket's ShutdownC, which releasing
-	// the connection leaves open. Only a multi-connection setup without subscriptions can be optional
+	// connected, the connection monitor tries it again, and releases and replaces it on its own when it is lost, once the
+	// lost connection's reader has returned; its handler therefore must not wait on the websocket's ShutdownC, which
+	// shutting the connection down leaves open. If a fault dropped it, the monitor reports ConnectionLost as it releases
+	// it, and it reports ConnectionRestored once it replaces a connection reported lost, with the websocket or on its
+	// own; one shut down before a fault drops it is replaced unreported, as a websocket shut down is. Only a
+	// multi-connection setup without subscriptions can be optional
 	Optional bool
 
 	// URL defines the websocket server URL to connect to

@@ -183,7 +183,7 @@ type websocket struct {
 	// delay after the last attempt, so that one failing or lost soon after it connects is dialled at most once per delay;
 	// guarded by the manager's m
 	optionalRetryAt time.Time
-	// optionalReaderDone is closed when the reader of the optional connection's latest attempt returns; guarded by the
+	// optionalReaderDone is closed when the reader last started for the optional connection returns; guarded by the
 	// manager's m
 	optionalReaderDone chan struct{}
 }
@@ -843,13 +843,16 @@ func (m *Manager) connectOptional(ctx context.Context) {
 		}
 		if conns := m.snapshotManagedConnections(ws); len(conns) != 0 {
 			conn, ok := conns[0].(*connection)
-			if !ok || conn.IsConnected() {
+			// An empty fault queue tells a shutdown from a fault only once its reader has returned, as the reader relays the
+			// fault that marks it down before returning
+			if !ok || conn.IsConnected() || !ws.optionalReaderReturned() {
 				continue
 			}
 			var fault error
 			select {
 			case fault = <-conn.readMessageErrors:
-			default: // The connection was shut down rather than faulted
+				m.reportOptionalConnectionLost(ctx, ws, fault)
+			default: // Shut down rather than faulted, which, as for the websocket, is not reported
 			}
 			if err := m.dropOptionalConnection(ws, fault); err != nil {
 				log.Warnf(log.WebsocketMgr, "%s websocket: [URL:%s] optional connection lost: %v", m.exchangeName, ws.setup.URL, err)
@@ -857,14 +860,10 @@ func (m *Manager) connectOptional(ctx context.Context) {
 				log.Warnf(log.WebsocketMgr, "%s websocket: [URL:%s] optional connection lost", m.exchangeName, ws.setup.URL)
 			}
 		}
-		if done := ws.optionalReaderDone; done != nil {
-			// A replacement's connector may reset what the released connection's handler is still using, so its reader
-			// must return first, as shutting the websocket down waits for its readers before connecting again
-			select {
-			case <-done:
-			default:
-				continue
-			}
+		// A replacement's connector may reset what the released connection's handler is still using, so its reader must
+		// return first, as shutting the websocket down waits for its readers before connecting again
+		if !ws.optionalReaderReturned() {
+			continue
 		}
 		if time.Now().Before(ws.optionalRetryAt) {
 			continue
@@ -880,6 +879,44 @@ func (m *Manager) connectOptional(ctx context.Context) {
 			continue
 		}
 		log.Infof(log.WebsocketMgr, "%s websocket: [URL:%s] optional connection established", m.exchangeName, ws.setup.URL)
+		// A setup lost with the websocket that connecting it again could not establish is restored here
+		m.reportConnectionsRestored(ctx)
+	}
+}
+
+// optionalReaderReturned reports whether the reader last started for the optional connection has returned, true when none
+// has started; the caller holds the manager's m
+func (ws *websocket) optionalReaderReturned() bool {
+	if ws.optionalReaderDone == nil {
+		return true
+	}
+	select {
+	case <-ws.optionalReaderDone:
+		return true
+	default:
+		return false
+	}
+}
+
+// reportOptionalConnectionLost marks an optional connection's setup down when a fault drops the connection while the
+// websocket stays connected.
+// Informs DataHandler consumers of the outage.
+func (m *Manager) reportOptionalConnectionLost(ctx context.Context, ws *websocket, reason error) {
+	m.connectionManagerMu.Lock()
+	if len(ws.connections) == 0 || !ws.downSince.IsZero() {
+		m.connectionManagerMu.Unlock()
+		return
+	}
+	ws.downSince = time.Now()
+	report := ConnectionLost{
+		URL:           ws.setup.URL,
+		MessageFilter: ws.setup.MessageFilter,
+		Subscriptions: ws.subscriptions.List(),
+		Err:           reason,
+	}
+	m.connectionManagerMu.Unlock()
+	if err := m.DataHandler.Send(ctx, report); err != nil {
+		log.Errorf(log.WebsocketMgr, "%v websocket: reporting connection down: %s", m.exchangeName, err)
 	}
 }
 
