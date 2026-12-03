@@ -767,10 +767,11 @@ func (m *Manager) optionalRetryDelay(failures int) time.Duration {
 }
 
 // isolateConnectionFault handles a connection fault without reconnecting the other connections when the connection has
-// already been retired or belongs to an optional setup, which is retired and retried alone. The fault channel holds one
-// fault and drops the rest, so every managed connection is checked: a required setup's lost connection still needs the
-// reconnection, and an optional setup's is retired too. It reports whether it handled the fault
-func (m *Manager) isolateConnectionFault(err error) bool {
+// already been retired or belongs to an optional setup, which is reported lost, retired and retried alone. The fault
+// channel holds one fault and drops the rest, so every managed connection is checked: a required setup's lost connection
+// still needs the reconnection, and an optional setup's is reported and retired too. It reports whether it handled the
+// fault
+func (m *Manager) isolateConnectionFault(ctx context.Context, err error) bool {
 	var fault *connectionFaultError
 	if !m.useMultiConnectionManagement || !errors.As(err, &fault) {
 		return false
@@ -796,15 +797,40 @@ func (m *Manager) isolateConnectionFault(err error) bool {
 		switch {
 		case !ws.setup.Optional:
 		case ws == faulted:
+			m.reportSetupLost(ctx, ws, err)
 			log.Warnln(log.WebsocketMgr, m.optionalSetupFailed(i, ws, err))
 		case slices.ContainsFunc(m.snapshotManagedConnections(ws), lost):
+			m.reportSetupLost(ctx, ws, ErrNotConnected)
 			log.Warnln(log.WebsocketMgr, m.optionalSetupFailed(i, ws, ErrNotConnected))
 		}
 	}
 	return true
 }
 
-// retryOptionalSetups reconnects each optional setup whose connection failed once its retry is due
+// reportSetupLost reports one setup's connections lost, unless it has none or is down already, as an optional setup is
+// retired while the others stay up. The caller must hold m.m, so a retry or a flush cannot report the setup restored
+// before it is reported lost
+func (m *Manager) reportSetupLost(ctx context.Context, ws *websocket, reason error) {
+	m.connectionManagerMu.Lock()
+	if len(ws.connections) == 0 || !ws.downSince.IsZero() {
+		m.connectionManagerMu.Unlock()
+		return
+	}
+	ws.downSince = time.Now()
+	report := ConnectionLost{
+		URL:           ws.setup.URL,
+		MessageFilter: ws.setup.MessageFilter,
+		Subscriptions: ws.subscriptions.List(),
+		Err:           reason,
+	}
+	m.connectionManagerMu.Unlock()
+	if err := m.DataHandler.Send(ctx, report); err != nil {
+		log.Errorf(log.WebsocketMgr, "%v websocket: reporting connection down: %s", m.exchangeName, err)
+	}
+}
+
+// retryOptionalSetups reconnects each optional setup whose connection failed once its retry is due, and reports it
+// restored when it was reported lost
 func (m *Manager) retryOptionalSetups(ctx context.Context) {
 	m.m.Lock()
 	defer m.m.Unlock()
@@ -821,6 +847,7 @@ func (m *Manager) retryOptionalSetups(ctx context.Context) {
 			continue
 		}
 		ws.retryFailures, ws.retryAt = 0, time.Time{}
+		m.reportConnectionsRestored(ctx)
 		if subscriptionError != nil {
 			log.Errorln(log.WebsocketMgr, subscriptionError)
 		}
@@ -1436,7 +1463,7 @@ func (m *Manager) monitorConnection(ctx context.Context) func() bool {
 func (m *Manager) observeConnection(ctx context.Context, t *time.Timer) (exit bool) {
 	select {
 	case err := <-m.ReadMessageErrors:
-		if errors.Is(err, errConnectionFault) && !m.isolateConnectionFault(err) {
+		if errors.Is(err, errConnectionFault) && !m.isolateConnectionFault(ctx, err) {
 			log.Warnf(log.WebsocketMgr, "%v websocket has been disconnected. Reason: %v", m.exchangeName, err)
 			if m.IsConnected() {
 				if shutdownErr := m.shutdownLost(ctx, err); shutdownErr != nil {

@@ -407,6 +407,8 @@ func (m *Manager) SubscribeToSetup(ctx context.Context, messageFilter any, subs 
 	if err != nil {
 		return err
 	}
+	// Subscribing can connect a setup that was reported lost, as a flush can
+	defer m.reportConnectionsRestored(ctx)
 	if ws.setup.Subscriber == nil {
 		return fmt.Errorf("%s: %w: message filter '%v'", m.exchangeName, errSetupSubscribesNothing, messageFilter)
 	}
