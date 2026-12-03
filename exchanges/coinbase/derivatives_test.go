@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"slices"
 	"strconv"
@@ -757,6 +758,34 @@ func TestDerivativesQueryParams(t *testing.T) {
 	assert.Error(t, err, "derivativesQueryParams should error for params that cannot be marshalled")
 	_, err = derivativesQueryParams([]int{1})
 	assert.Error(t, err, "derivativesQueryParams should error for params that are not an object")
+
+	t.Run("returns no values for a typed nil request", func(t *testing.T) {
+		t.Parallel()
+		query, err := derivativesQueryParams((*DerivativesTradingViewChartDataWireRequest)(nil))
+		require.NoError(t, err, "derivativesQueryParams must not error for a typed nil request")
+		assert.Empty(t, query, "derivativesQueryParams should return no values for a typed nil request")
+	})
+
+	t.Run("errors for typed nil params that cannot be marshalled", func(t *testing.T) {
+		t.Parallel()
+		_, err := derivativesQueryParams(chan int(nil))
+		assert.Error(t, err, "derivativesQueryParams should error for typed nil params that cannot be marshalled")
+	})
+
+	t.Run("keeps zero values", func(t *testing.T) {
+		t.Parallel()
+		query, err := derivativesQueryParams(&DerivativesTradingViewChartDataWireRequest{InstrumentName: "BTC-PERPETUAL", Resolution: "60"})
+		require.NoError(t, err, "derivativesQueryParams must not error")
+		assert.Equal(t, "end_timestamp=0&instrument_name=BTC-PERPETUAL&resolution=60&start_timestamp=0", query.Encode(), "derivativesQueryParams should keep zero timestamps")
+	})
+
+	t.Run("keeps strings as they are and integers exact", func(t *testing.T) {
+		t.Parallel()
+		query, err := derivativesQueryParams(&DerivativesTradingViewChartDataWireRequest{InstrumentName: "BTC+USD PERP", EndTimestamp: math.MaxUint64, Resolution: "60"})
+		require.NoError(t, err, "derivativesQueryParams must not error")
+		assert.Equal(t, "BTC+USD PERP", query.Get("instrument_name"), "derivativesQueryParams should keep a string as it is")
+		assert.Equal(t, "18446744073709551615", query.Get("end_timestamp"), "derivativesQueryParams should keep an integer exact")
+	})
 }
 
 func TestDerivativesAccessToken(t *testing.T) {

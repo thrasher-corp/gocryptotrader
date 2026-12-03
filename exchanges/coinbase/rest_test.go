@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"sync"
@@ -494,6 +495,64 @@ func TestSendAuthenticatedHTTPRequest(t *testing.T) {
 		assert.ErrorIs(t, err, order.ErrOrderNotFound, "SendAuthenticatedHTTPRequest should return the failure the response reports")
 		assert.Equal(t, &CancelOrdersResponse{Results: []CancelOrderResult{{FailureReason: CancelFailureReasonUnknownOrder, OrderID: "a"}}}, resp, "SendAuthenticatedHTTPRequest should decode the response reporting the failure")
 	})
+
+	t.Run("sends only a non-nil body, as JSON", func(t *testing.T) {
+		t.Parallel()
+		for name, tc := range map[string]struct {
+			method string
+			body   any
+			want   [2]string
+		}{
+			"nil body":          {method: http.MethodPost, body: nil, want: [2]string{"", ""}},
+			"typed nil body":    {method: http.MethodPost, body: (*PortfolioNameWireRequest)(nil), want: [2]string{"application/json", "null"}},
+			"empty object body": {method: http.MethodPost, body: map[string]any{}, want: [2]string{"application/json", "{}"}},
+			"body with PUT":     {method: http.MethodPut, body: &PortfolioNameWireRequest{Name: "x"}, want: [2]string{"application/json", `{"name":"x"}`}},
+		} {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				sent := make(chan [2]string, 1)
+				err := newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					body, err := io.ReadAll(r.Body)
+					assert.NoError(t, err, "Reading the request body should not error")
+					select {
+					case sent <- [2]string{r.Header.Get("Content-Type"), string(body)}:
+					default:
+						assert.Fail(t, "SendAuthenticatedHTTPRequest should send one request")
+					}
+					_, err = w.Write([]byte(`{}`))
+					assert.NoError(t, err, "Writing the response should not error")
+				})).SendAuthenticatedHTTPRequest(t.Context(), advancedTradePrivateEPL, tc.method, advancedTradePath+"portfolios", nil, tc.body, nil)
+				require.NoError(t, err, "SendAuthenticatedHTTPRequest must not error")
+				require.Len(t, sent, 1, "SendAuthenticatedHTTPRequest must send the request")
+				assert.Equal(t, tc.want, <-sent, "SendAuthenticatedHTTPRequest should send only a non-nil body, as JSON")
+			})
+		}
+	})
+
+	t.Run("sends the body again when the request is retried", func(t *testing.T) {
+		t.Parallel()
+		sent := make(chan string, 2)
+		var requests atomic.Int32
+		err := newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			body, err := io.ReadAll(r.Body)
+			assert.NoError(t, err, "Reading the request body should not error")
+			select {
+			case sent <- string(body):
+			default:
+				assert.Fail(t, "SendAuthenticatedHTTPRequest should send the request twice")
+			}
+			if requests.Add(1) == 1 {
+				w.WriteHeader(http.StatusTooManyRequests)
+				return
+			}
+			_, err = w.Write([]byte(`{}`))
+			assert.NoError(t, err, "Writing the response should not error")
+		})).SendAuthenticatedHTTPRequest(t.Context(), advancedTradePrivateEPL, http.MethodPost, advancedTradePath+"portfolios", nil, &PortfolioNameWireRequest{Name: "x"}, nil)
+		require.NoError(t, err, "SendAuthenticatedHTTPRequest must not error once its retry succeeds")
+		require.Len(t, sent, 2, "SendAuthenticatedHTTPRequest must retry the request")
+		assert.JSONEq(t, `{"name":"x"}`, <-sent, "SendAuthenticatedHTTPRequest should send the body")
+		assert.JSONEq(t, `{"name":"x"}`, <-sent, "SendAuthenticatedHTTPRequest should send the body again when the request is retried")
+	})
 }
 
 func TestDecodeResponse(t *testing.T) {
@@ -533,6 +592,197 @@ func TestDecodeResponse(t *testing.T) {
 		require.Error(t, decodeResponse(json.RawMessage(`[{"order_id":"a"},{"order_id":"b","success":"yes"}]`), nil, advancedTradeError, &list), "decodeResponse must error for a list that does not decode")
 		assert.Nil(t, list, "decodeResponse should leave a list that does not decode unset")
 		assert.Error(t, decodeResponse(json.RawMessage(`{"a":1}`), nil, advancedTradeError, map[string]any{}), "decodeResponse should error for a result it cannot decode into")
+		for name, tc := range map[string]struct {
+			body   string
+			result any
+		}{
+			"map":             {body: `{"a":1,"b":"x"}`, result: new(map[string]int)},
+			"value":           {body: `{"results":[{"order_id":"a"},{"order_id":"b","success":"yes"}]}`, result: new(CancelOrdersResponse)},
+			"reused response": {body: `{"results":[{"order_id":"a","success":"yes"}]}`, result: new(&CancelOrdersResponse{Results: []CancelOrderResult{{OrderID: "b"}}})},
+			"invalid time":    {body: `{"iso":"not a time"}`, result: new(*ServerTimeResponse)},
+			"number":          {body: `42`, result: new(*Portfolio)},
+		} {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				decodeErr := json.Unmarshal([]byte(tc.body), reflect.New(reflect.TypeOf(tc.result).Elem()).Interface())
+				require.Error(t, decodeErr, "Decoding the body must error")
+				err := decodeResponse(json.RawMessage(tc.body), nil, advancedTradeError, tc.result)
+				require.Error(t, err, "decodeResponse must error for a body that does not decode")
+				assert.NotErrorIs(t, err, common.ErrNoResponse, "decodeResponse should not return no response for a body that does not decode")
+				assert.EqualError(t, err, decodeErr.Error(), "decodeResponse should return the decoding error")
+				assert.Zero(t, reflect.ValueOf(tc.result).Elem().Interface(), "decodeResponse should zero what the result points to when the body does not decode")
+			})
+		}
+	})
+
+	t.Run("errors for a typed nil result", func(t *testing.T) {
+		t.Parallel()
+		for name, tc := range map[string]struct {
+			typedNil any
+			body     string
+		}{
+			"response":  {typedNil: (*CancelOrdersResponse)(nil), body: `{"results":[]}`},
+			"portfolio": {typedNil: (*Portfolio)(nil), body: `{"name":"x"}`},
+			"list":      {typedNil: (*[]CancelOrderResult)(nil), body: `[{"order_id":"a"}]`},
+			"map":       {typedNil: (*map[string]any)(nil), body: `{"a":1}`},
+		} {
+			for bodyName, body := range map[string]string{"body": tc.body, "null body": `null`} {
+				t.Run(name+" and "+bodyName, func(t *testing.T) {
+					t.Parallel()
+					decodeErr := json.Unmarshal([]byte(body), tc.typedNil)
+					require.Error(t, decodeErr, "Decoding into a typed nil result must error")
+					err := decodeResponse(json.RawMessage(body), nil, advancedTradeError, tc.typedNil)
+					assert.NotErrorIs(t, err, common.ErrNoResponse, "decodeResponse should not return no response for a body and a typed nil result")
+					assert.EqualError(t, err, decodeErr.Error(), "decodeResponse should return the decoding error for a body and a typed nil result")
+				})
+			}
+		}
+		for name, body := range map[string]json.RawMessage{"nil body": nil, "empty body": {}, "whitespace body": json.RawMessage(" \t\r\n")} {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				assert.ErrorIs(t, decodeResponse(body, nil, advancedTradeError, (*CancelOrdersResponse)(nil)), common.ErrNoResponse, "decodeResponse should return no response for a blank body and a typed nil result")
+			})
+		}
+		for name, tc := range map[string]struct {
+			nilValue any
+			body     string
+		}{
+			"map value":  {nilValue: map[string]any(nil), body: `{"a":1}`},
+			"list value": {nilValue: []CancelOrderResult(nil), body: `[{"order_id":"a"}]`},
+		} {
+			for bodyName, body := range map[string]string{"body": tc.body, "null body": `null`} {
+				t.Run(name+" and "+bodyName, func(t *testing.T) {
+					t.Parallel()
+					assert.Error(t, decodeResponse(json.RawMessage(body), nil, advancedTradeError, tc.nilValue), "decodeResponse should error for a nil map or list passed by value, which it cannot decode into")
+				})
+			}
+		}
+	})
+
+	t.Run("never checks a successful body for an error", func(t *testing.T) {
+		t.Parallel()
+		for name, tc := range map[string]struct {
+			body   string
+			result any
+		}{
+			"text and no result":          {body: `OK`},
+			"error member and no result":  {body: `{"error":"NOT_FOUND","message":"not found"}`},
+			"error member and a response": {body: `{"error":"NOT_FOUND","message":"not found"}`, result: new(*Portfolio)},
+		} {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				var checked int
+				err := decodeResponse(json.RawMessage(tc.body), nil, func(body []byte) error {
+					checked++
+					return advancedTradeError(body)
+				}, tc.result)
+				assert.NoError(t, err, "decodeResponse should not error for a successful body")
+				assert.Zero(t, checked, "decodeResponse should not check a successful body for an error")
+			})
+		}
+	})
+
+	t.Run("returns a failed request's error or the one its body reports whatever the result", func(t *testing.T) {
+		t.Parallel()
+		requestError := func(authenticated bool) error {
+			err := fmt.Errorf("%w: 403", request.ErrBadStatus)
+			if authenticated {
+				return common.AppendError(err, request.ErrAuthRequestFailed)
+			}
+			return err
+		}
+		for name, newResult := range map[string]func() any{
+			"no result":        func() any { return nil },
+			"typed nil result": func() any { return (*CancelOrdersResponse)(nil) },
+			"unset result":     func() any { return new(*CancelOrdersResponse) },
+		} {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				for kind, authenticated := range map[string]bool{"refusal": false, "authenticated refusal": true} {
+					t.Run(kind, func(t *testing.T) {
+						t.Parallel()
+						err := decodeResponse(json.RawMessage(`{"error":"PERMISSION_DENIED","message":"refused","details":[{"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": "REFUSED"}]}`), requestError(authenticated), advancedTradeError, newResult())
+						apiErr, ok := errors.AsType[*APIError](err)
+						require.True(t, ok, "decodeResponse must return the error a failed request's body reports")
+						assert.Equal(t, &APIError{ErrorType: "PERMISSION_DENIED", Message: "refused", Details: []json.RawMessage{json.RawMessage(`{"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": "REFUSED"}`)}}, apiErr, "decodeResponse should return the error the body reports as it is")
+						assert.NotErrorIs(t, err, request.ErrBadStatus, "decodeResponse should return the body's error in place of the request's")
+						assert.Equal(t, authenticated, errors.Is(err, request.ErrAuthRequestFailed), "decodeResponse should mark only a failed authenticated request")
+					})
+				}
+				for kind, body := range map[string]string{"empty body": ``, "whitespace body": ` `, "null body": `null`, "empty object": `{}`, "text body": `Unauthorized`} {
+					for requestKind, authenticated := range map[string]bool{"request": false, "authenticated request": true} {
+						t.Run(requestKind+" and "+kind, func(t *testing.T) {
+							t.Parallel()
+							requestErr := requestError(authenticated)
+							assert.Same(t, requestErr, decodeResponse(json.RawMessage(body), requestErr, advancedTradeError, newResult()), "decodeResponse should return the request's own error as it is for a body reporting none")
+						})
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("returns every error a failed request's body reports", func(t *testing.T) {
+		t.Parallel()
+		err := decodeResponse(json.RawMessage(`{"errors":[{"id":"validation_error","message":"bad amount"},{"id":"validation_error","message":"bad currency"}]}`), fmt.Errorf("%w: 400", request.ErrBadStatus), appError, nil)
+		appErrs, ok := errors.AsType[AppErrors](err)
+		require.True(t, ok, "decodeResponse must return the errors a failed request's body reports")
+		assert.Equal(t, AppErrors{{ID: "validation_error", Message: "bad amount"}, {ID: "validation_error", Message: "bad currency"}}, appErrs, "decodeResponse should return every error the body reports")
+	})
+
+	t.Run("returns a typed nil request error", func(t *testing.T) {
+		t.Parallel()
+		var requestErr *APIError
+		var resp *CancelOrdersResponse
+		err := decodeResponse(json.RawMessage(`{"results":[]}`), requestErr, advancedTradeError, &resp)
+		assert.Equal(t, error(requestErr), err, "decodeResponse should return a typed nil request error")
+		assert.Nil(t, resp, "decodeResponse should not decode the body of a request that failed")
+	})
+
+	t.Run("decodes an empty object or list into an empty response", func(t *testing.T) {
+		t.Parallel()
+		t.Run("object", func(t *testing.T) {
+			t.Parallel()
+			var resp *Portfolio
+			require.NoError(t, decodeResponse(json.RawMessage(`{}`), nil, advancedTradeError, &resp), "decodeResponse must not error for an empty object")
+			assert.Equal(t, &Portfolio{}, resp, "decodeResponse should decode an empty object into an empty response")
+		})
+		t.Run("list", func(t *testing.T) {
+			t.Parallel()
+			var list []CancelOrderResult
+			require.NoError(t, decodeResponse(json.RawMessage(`[]`), nil, advancedTradeError, &list), "decodeResponse must not error for an empty list")
+			assert.Equal(t, []CancelOrderResult{}, list, "decodeResponse should decode an empty list into an empty, non-nil list")
+		})
+		t.Run("object reporting a failure", func(t *testing.T) {
+			t.Parallel()
+			var resp *CreateOrderResponse
+			assert.ErrorIs(t, decodeResponse(json.RawMessage(`{}`), nil, advancedTradeError, &resp), errOrderNotCreated, "decodeResponse should return the failure an empty response reports")
+			assert.Equal(t, &CreateOrderResponse{}, resp, "decodeResponse should decode an empty object into an empty response reporting a failure")
+		})
+	})
+
+	t.Run("leaves a list or a value answered with nothing unset", func(t *testing.T) {
+		t.Parallel()
+		for name, body := range map[string]string{"empty body": ``, "null body": `null`} {
+			t.Run("list and "+name, func(t *testing.T) {
+				t.Parallel()
+				var list []CancelOrderResult
+				require.NoError(t, decodeResponse(json.RawMessage(body), nil, advancedTradeError, &list), "decodeResponse must not error for a list answered with nothing")
+				assert.Nil(t, list, "decodeResponse should leave a list answered with nothing nil")
+			})
+			t.Run("portfolio and "+name, func(t *testing.T) {
+				t.Parallel()
+				var value Portfolio
+				require.NoError(t, decodeResponse(json.RawMessage(body), nil, advancedTradeError, &value), "decodeResponse must not error for a portfolio answered with nothing")
+				assert.Zero(t, value, "decodeResponse should leave a portfolio answered with nothing zero")
+			})
+			t.Run("order response and "+name, func(t *testing.T) {
+				t.Parallel()
+				var value CreateOrderResponse
+				assert.ErrorIs(t, decodeResponse(json.RawMessage(body), nil, advancedTradeError, &value), errOrderNotCreated, "decodeResponse should return the failure an order response answered with nothing reports")
+				assert.Zero(t, value, "decodeResponse should leave an order response answered with nothing zero")
+			})
+		}
 	})
 }
 
