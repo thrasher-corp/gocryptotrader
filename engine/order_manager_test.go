@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/common"
+	"github.com/thrasher-corp/gocryptotrader/communications/base"
 	"github.com/thrasher-corp/gocryptotrader/config"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
@@ -21,6 +22,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/protocol"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/ticker"
+	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
 	"github.com/thrasher-corp/gocryptotrader/types/decimal"
 )
 
@@ -259,15 +261,7 @@ func OrdersSetup(t *testing.T) *OrderManager {
 		t.Fatal(err)
 	}
 
-	cfg, err := exchange.GetDefaultConfig(t.Context(), exch)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	err = exch.Setup(cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, testexch.Setup(exch), "testexch.Setup must not error")
 	fakeExchange := omfExchange{
 		IBotExchange: exch,
 	}
@@ -440,7 +434,7 @@ func cancelRecordingSetup(t *testing.T) (*OrderManager, *cancelRecordingExchange
 	return m, fake
 }
 
-func TestCancelOrder(t *testing.T) {
+func TestOrderManagerCancel(t *testing.T) {
 	t.Parallel()
 	var nilManager *OrderManager
 	assert.ErrorIs(t, nilManager.Cancel(t.Context(), nil), ErrNilSubsystem, "Cancel should error for a nil order manager")
@@ -454,6 +448,53 @@ func TestCancelOrder(t *testing.T) {
 	assert.ErrorIs(t, m.Cancel(t.Context(), &order.Cancel{OrderID: "ID", Exchange: "unloaded"}), ErrExchangeNotFound, "Cancel should error for an exchange that is not loaded")
 	assert.ErrorIs(t, m.Cancel(t.Context(), &order.Cancel{OrderID: "ID", Exchange: testExchange, AssetType: asset.Binary}), asset.ErrNotSupported, "Cancel should error for an asset the exchange does not support")
 	assert.Empty(t, exch.cancelled, "Cancel should not send an invalid cancellation to the exchange")
+
+	comms := &testCommsManager{}
+	m.orderStore.commsManager = comms
+	unknown := &order.Cancel{
+		OrderID:   "Unknown",
+		Exchange:  strings.ToLower(testExchange),
+		AssetType: asset.Spot,
+	}
+	wantEvents := []base.Event{{Type: orderEventType, Message: "Exchange " + testExchange + " order ID=Unknown cancelled."}}
+	// The cases share the order manager and run in order, as the second needs the order added after the first
+	t.Run("order on an exchange the order manager holds no orders for", func(t *testing.T) {
+		require.NoError(t, m.Cancel(t.Context(), unknown), "Cancel must not error once the exchange has cancelled the order")
+		assert.Equal(t, wantEvents, comms.events, "Cancel should report the cancel and no error")
+	})
+
+	o := &order.Detail{
+		Exchange: testExchange,
+		OrderID:  "1337",
+		Status:   order.New,
+	}
+	err := m.orderStore.add(o)
+	if err != nil {
+		t.Error(err)
+	}
+
+	t.Run("order the order manager does not hold beside one it does", func(t *testing.T) {
+		comms.events = nil
+		require.NoError(t, m.Cancel(t.Context(), unknown), "Cancel must not error once the exchange has cancelled the order")
+		assert.Equal(t, order.New, o.Status, "Cancel should leave the orders the order manager holds as they were")
+		assert.Equal(t, wantEvents, comms.events, "Cancel should report the cancel and no error")
+	})
+
+	cancel := &order.Cancel{
+		Exchange:  testExchange,
+		OrderID:   "1337",
+		Side:      order.Sell,
+		AssetType: asset.Spot,
+		Pair:      btcusdPair,
+	}
+	comms.events = nil
+	err = m.Cancel(t.Context(), cancel)
+	assert.NoError(t, err)
+
+	if o.Status != order.Cancelled {
+		t.Error("Failed to cancel")
+	}
+	assert.Equal(t, []base.Event{{Type: orderEventType, Message: "Exchange " + testExchange + " order ID=1337 cancelled."}}, comms.events, "Cancel should report the held order's cancel")
 
 	stop := order.Detail{Exchange: testExchange, OrderID: "stop", Pair: btcusdPair, AssetType: asset.Spot, Type: order.StopLimit, Side: order.Sell, Status: order.New}
 	stored := []order.Detail{
@@ -491,7 +532,6 @@ func TestCancelOrder(t *testing.T) {
 			name:         "an order the store does not hold",
 			cancel:       order.Cancel{Exchange: testExchange, OrderID: "Unknown", AssetType: asset.Spot},
 			sent:         order.Cancel{Exchange: testExchange, OrderID: "Unknown", AssetType: asset.Spot},
-			err:          ErrOrderNotFound,
 			storedStatus: map[string]order.Status{"1337": order.New, "stop": order.New, "futures without a pair": order.New},
 		},
 		{
@@ -611,9 +651,7 @@ func TestOrderManagerGracefulShutdownUsesBoundedContextWhenRuntimeCancelled(t *t
 	exch, err := em.NewExchangeByName(testExchange)
 	require.NoError(t, err)
 
-	cfg, err := exchange.GetDefaultConfig(t.Context(), exch)
-	require.NoError(t, err)
-	require.NoError(t, exch.Setup(cfg))
+	require.NoError(t, testexch.Setup(exch), "testexch.Setup must not error")
 
 	seenCtx := make(chan gracefulShutdownCtxObservation, 1)
 	fakeExchange := gracefulShutdownCtxExchange{
@@ -654,9 +692,7 @@ func TestOrderManagerStopCancelsOrdersOnShutdown(t *testing.T) {
 	exch, err := em.NewExchangeByName(testExchange)
 	require.NoError(t, err)
 
-	cfg, err := exchange.GetDefaultConfig(t.Context(), exch)
-	require.NoError(t, err)
-	require.NoError(t, exch.Setup(cfg))
+	require.NoError(t, testexch.Setup(exch), "testexch.Setup must not error")
 
 	seenCtx := make(chan gracefulShutdownCtxObservation, 1)
 	fakeExchange := gracefulShutdownCtxExchange{

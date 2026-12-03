@@ -15,6 +15,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/thrasher-corp/gocryptotrader/internal/testing/standin"
 	gctlog "github.com/thrasher-corp/gocryptotrader/log"
 )
 
@@ -154,15 +155,6 @@ type partialErrorReader struct {
 	read    bool
 }
 
-type closeErrorReader struct {
-	io.Reader
-	err error
-}
-
-func (c closeErrorReader) Close() error {
-	return c.err
-}
-
 func (p *partialErrorReader) Read(b []byte) (int, error) {
 	if p.read {
 		return 0, p.err
@@ -270,7 +262,7 @@ func TestBodyForLogContentTypeAndUnchangedJSON(t *testing.T) {
 func TestDumpRequestForLogReplaysCloseFailure(t *testing.T) {
 	t.Parallel()
 	for _, closeErr := range []error{errors.New("close failure"), io.EOF, io.ErrUnexpectedEOF} {
-		body := closeErrorReader{Reader: strings.NewReader("key=secret-body&nonce=1"), err: closeErr}
+		body := standin.CloseErrorReader{Reader: strings.NewReader("key=secret-body&nonce=1"), Err: closeErr}
 		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "https://example.com/api", body)
 		require.NoError(t, err, "NewRequestWithContext must not error")
 		require.Nil(t, req.GetBody, "a plain ReadCloser must not be replayable")
