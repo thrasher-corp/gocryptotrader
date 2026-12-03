@@ -9,8 +9,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/common"
-	"github.com/thrasher-corp/gocryptotrader/config/versions"
-	v24 "github.com/thrasher-corp/gocryptotrader/config/versions/v24"
+	migration "github.com/thrasher-corp/gocryptotrader/config/versions/v24"
+	"github.com/thrasher-corp/gocryptotrader/internal/testing/configversion"
 )
 
 func TestUpgradeConfig(t *testing.T) {
@@ -44,7 +44,7 @@ func TestUpgradeConfig(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			output, err := new(v24.Version).UpgradeConfig(t.Context(), []byte(tc.input))
+			output, err := new(migration.Version).UpgradeConfig(t.Context(), []byte(tc.input))
 			require.NoError(t, err, "UpgradeConfig must not error")
 			assert.JSONEq(t, tc.expected, string(output), "UpgradeConfig should remove, and only remove, the obsolete timestamp setting")
 		})
@@ -118,7 +118,7 @@ func TestDowngradeConfig(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			output, err := new(v24.Version).DowngradeConfig(t.Context(), []byte(tc.input))
+			output, err := new(migration.Version).DowngradeConfig(t.Context(), []byte(tc.input))
 			if len(tc.errs) != 0 {
 				for _, want := range tc.errs {
 					require.ErrorIs(t, err, want, "DowngradeConfig must return the expected error")
@@ -147,12 +147,9 @@ func TestRegisteredMigration(t *testing.T) {
 		})
 	}
 
-	input := []byte(`{"version":23,"remoteControl":{"gRPC":{"enabled":true,"timeInNanoSeconds":true}},"exchanges":[{"name":"HTX"},{"name":"Okx","api":{"urlEndpoints":{"WebsocketSpotURL":"wss://ws.okx.com/ws/v5/public"}}}]}`)
-	upgraded, err := versions.Manager.Deploy(t.Context(), input, 24)
-	require.NoError(t, err, "Deploy must apply the registered v24 upgrade")
-	assert.JSONEq(t, `{"version":24,"remoteControl":{"gRPC":{"enabled":true}},"exchanges":[{"name":"HTX"},{"name":"Okx","api":{"urlEndpoints":{"WebsocketSpotURL":"wss://ws.okx.com/ws/v5/public"}}}]}`, string(upgraded), "Deploy should remove the obsolete setting, preserve HTX and OKX settings and set version 24")
-
-	downgraded, err := versions.Manager.Deploy(t.Context(), upgraded, 23)
-	require.NoError(t, err, "Deploy must apply the registered v24 downgrade")
-	assert.JSONEq(t, `{"version":23,"remoteControl":{"gRPC":{"enabled":true,"timeInNanoSeconds":false}},"exchanges":[{"name":"HTX"},{"name":"Okx","api":{"urlEndpoints":{"WebsocketSpotURL":"wss://ws.okx.com/ws/v5/public"}}}]}`, string(downgraded), "Deploy should restore the legacy default, preserve HTX and OKX settings and set version 23")
+	const exchanges = `"exchanges":[{"name":"HTX"},{"name":"Okx","api":{"urlEndpoints":{"WebsocketSpotURL":"wss://ws.okx.com/ws/v5/public"}}}]`
+	configversion.Migrate(t, new(migration.Version),
+		`{"remoteControl":{"gRPC":{"enabled":true,"timeInNanoSeconds":true}},`+exchanges+`}`,
+		`{"remoteControl":{"gRPC":{"enabled":true}},`+exchanges+`}`,
+		`{"remoteControl":{"gRPC":{"enabled":true,"timeInNanoSeconds":false}},`+exchanges+`}`)
 }

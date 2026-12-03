@@ -23,6 +23,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/common/file"
 	"github.com/thrasher-corp/gocryptotrader/communications/base"
 	"github.com/thrasher-corp/gocryptotrader/config/versions"
+	migration "github.com/thrasher-corp/gocryptotrader/config/versions/v24"
 	"github.com/thrasher-corp/gocryptotrader/connchecker"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/database"
@@ -1881,7 +1882,7 @@ func TestReadVersion22GateIOReferencesConfigFromFile(t *testing.T) {
 func TestReadLegacyTimestampPrecisionConfigFromFile(t *testing.T) {
 	t.Parallel()
 
-	data, expected := savedConfigAt(t, 23)
+	data, expected := savedConfigAt(t, configversion.Number(t, new(migration.Version))-1)
 	data = setJSON(t, data, `true`, "remoteControl", "gRPC", "timeInNanoSeconds")
 	migrated := readSavedConfig(t, data)
 	assert.Equal(t, expected.RemoteControl, migrated.RemoteControl, "ReadConfigFromFile should preserve current remote control settings")

@@ -3033,41 +3033,6 @@ func TestRPCServer_GetTicker(t *testing.T) {
 	})
 }
 
-func TestRPCServer_GetOrderbook(t *testing.T) {
-	t.Parallel()
-	em := NewExchangeManager()
-	exch, err := em.NewExchangeByName("binance")
-	require.NoError(t, err, "NewExchangeByName must not error")
-	exch.SetDefaults()
-	b := exch.GetBase()
-	b.Name = newUniqueFakeExchangeName()
-	b.Enabled = true
-	require.NoError(t, em.Add(fExchange{IBotExchange: exch}), "Add must not error")
-
-	pair := currency.NewPair(currency.BTC, currency.METAL)
-	depth, err := orderbook.DeployDepth(b.Name, pair, asset.Spot)
-	require.NoError(t, err, "DeployDepth must not error")
-	lastUpdated := time.Unix(1759200000, 123456789)
-	err = depth.LoadSnapshot(&orderbook.Book{
-		Bids:         []orderbook.Level{{Price: 10, Amount: 1}},
-		Asks:         []orderbook.Level{{Price: 11, Amount: 1}},
-		LastUpdated:  lastUpdated,
-		LastPushed:   lastUpdated,
-		RestSnapshot: true,
-	})
-	require.NoError(t, err, "LoadSnapshot must not error")
-
-	s := RPCServer{Engine: &Engine{ExchangeManager: em}}
-	response, err := s.GetOrderbook(t.Context(), &gctrpc.GetOrderbookRequest{
-		Exchange:  b.Name,
-		Pair:      &gctrpc.CurrencyPair{Base: pair.Base.String(), Quote: pair.Quote.String()},
-		AssetType: asset.Spot.String(),
-	})
-	require.NoError(t, err, "GetOrderbook must not error")
-	require.NotNil(t, response.LastUpdated, "LastUpdated must be populated")
-	assert.Equal(t, lastUpdated.UTC(), response.LastUpdated.AsTime(), "LastUpdated should preserve nanosecond precision")
-}
-
 // tradeTimeExchange serves orders to the order RPCs without API calls or credentials
 type tradeTimeExchange struct {
 	exchange.IBotExchange
@@ -3223,80 +3188,6 @@ func TestRPCServer_OrderTrades_CreationTime(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestRPCServer_GetOrderbooks(t *testing.T) {
-	t.Parallel()
-	em := NewExchangeManager()
-	pair := currency.NewBTCUSDT()
-	want := make(map[string]time.Time)
-	for i := range 2 {
-		exch, err := em.NewExchangeByName("binance")
-		require.NoError(t, err, "NewExchangeByName must not error")
-		exch.SetDefaults()
-		b := exch.GetBase()
-		b.Name = newUniqueFakeExchangeName()
-		b.Enabled = true
-		b.CurrencyPairs.Pairs = map[asset.Item]*currency.PairStore{
-			asset.Spot: {
-				Available: currency.Pairs{pair}, Enabled: currency.Pairs{pair}, AssetEnabled: true,
-				ConfigFormat: &currency.PairFormat{Uppercase: true}, RequestFormat: &currency.PairFormat{Uppercase: true},
-			},
-		}
-		require.NoError(t, em.Add(fExchange{IBotExchange: exch}), "Add must register each exchange independently")
-		lastUpdated := time.Unix(2_243_640_188+int64(i), 123_456_789).UTC()
-		want[b.Name] = lastUpdated
-		depth, err := orderbook.DeployDepth(b.Name, pair, asset.Spot)
-		require.NoError(t, err, "DeployDepth must register each exchange's book")
-		require.NoError(t, depth.LoadSnapshot(&orderbook.Book{
-			Exchange: b.Name, Pair: pair, Asset: asset.Spot, LastUpdated: lastUpdated,
-			Bids: orderbook.Levels{{Price: 100, Amount: 1}}, Asks: orderbook.Levels{{Price: 101, Amount: 1}},
-			RestSnapshot: true,
-		}), "LoadSnapshot must cache each exchange's book")
-	}
-	s := RPCServer{Engine: &Engine{ExchangeManager: em}}
-	response, err := s.GetOrderbooks(t.Context(), &gctrpc.GetOrderbooksRequest{})
-	require.NoError(t, err, "GetOrderbooks must not error")
-	require.Len(t, response.GetOrderbooks(), len(want), "GetOrderbooks must return both exchanges")
-	seen := make(common.Seen[string], len(want))
-	for _, entry := range response.GetOrderbooks() {
-		require.Contains(t, want, entry.GetExchange(), "GetOrderbooks must return a registered exchange")
-		assert.False(t, seen.CheckAndRecord(entry.GetExchange()), "GetOrderbooks should not repeat an exchange")
-		require.Len(t, entry.GetOrderbooks(), 1, "each exchange must contain only its own book")
-		book := entry.GetOrderbooks()[0]
-		assert.Equal(t, pair.Base.String(), book.GetPair().GetBase(), "book should retain its base currency")
-		assert.Equal(t, asset.Spot.String(), book.GetAssetType(), "book should retain its asset type")
-		require.NotNil(t, book.GetLastUpdated(), "book must have an update timestamp")
-		require.NoError(t, book.GetLastUpdated().CheckValid(), "book timestamp must be valid")
-		assert.Equal(t, want[entry.GetExchange()], book.GetLastUpdated().AsTime(), "book should retain its own exchange's nanosecond timestamp")
-	}
-}
-
-func TestRPCServer_buildFuturePosition(t *testing.T) {
-	t.Parallel()
-	fills := orderFillTimes()
-	cp := currency.NewBTCUSDT()
-	position := &futures.Position{
-		Exchange: fakeExchangeName,
-		Asset:    asset.Futures,
-		Pair:     cp,
-		Status:   order.Open,
-		Orders: []order.Detail{
-			partiallyFilledOrder(t, fakeExchangeName, "1", cp, asset.Futures, fills["1"]),
-			partiallyFilledOrder(t, fakeExchangeName, "2", cp, asset.Futures, fills["2"]),
-		},
-	}
-	response := new(RPCServer).buildFuturePosition(position, false, false, true, false)
-	assert.Equal(t, fills, orderTradeCreationTimes(t, response.GetOrders()), "buildFuturePosition should preserve each trade's timestamp nanoseconds")
-
-	t.Run("order amount differs from cost", func(t *testing.T) {
-		t.Parallel()
-		position := &futures.Position{Orders: []order.Detail{{Amount: 2, Cost: 52}}}
-		response := new(RPCServer).buildFuturePosition(position, false, false, true, false)
-		require.Len(t, response.GetOrders(), 1, "position must include its order")
-		assert.Equal(t, 2.0, response.GetOrders()[0].GetAmount(), "order amount should retain its quantity")
-		assert.Equal(t, 52.0, response.GetOrders()[0].GetCost(), "order cost should retain its separate value")
-	})
 }
 
 func TestUpdateDataHistoryJobPrerequisite(t *testing.T) {
@@ -5981,6 +5872,41 @@ func TestCancelBatchOrders(t *testing.T) {
 
 func TestGetOrderbook(t *testing.T) {
 	t.Parallel()
+	t.Run("nanosecond timestamp", func(t *testing.T) {
+		t.Parallel()
+		em := NewExchangeManager()
+		exch, err := em.NewExchangeByName("binance")
+		require.NoError(t, err, "NewExchangeByName must not error")
+		exch.SetDefaults()
+		b := exch.GetBase()
+		b.Name = newUniqueFakeExchangeName()
+		b.Enabled = true
+		require.NoError(t, em.Add(fExchange{IBotExchange: exch}), "Add must not error")
+
+		pair := currency.NewPair(currency.BTC, currency.METAL)
+		depth, err := orderbook.DeployDepth(b.Name, pair, asset.Spot)
+		require.NoError(t, err, "DeployDepth must not error")
+		lastUpdated := time.Unix(1759200000, 123456789)
+		err = depth.LoadSnapshot(&orderbook.Book{
+			Bids:         []orderbook.Level{{Price: 10, Amount: 1}},
+			Asks:         []orderbook.Level{{Price: 11, Amount: 1}},
+			LastUpdated:  lastUpdated,
+			LastPushed:   lastUpdated,
+			RestSnapshot: true,
+		})
+		require.NoError(t, err, "LoadSnapshot must not error")
+
+		s := RPCServer{Engine: &Engine{ExchangeManager: em}}
+		response, err := s.GetOrderbook(t.Context(), &gctrpc.GetOrderbookRequest{
+			Exchange:  b.Name,
+			Pair:      &gctrpc.CurrencyPair{Base: pair.Base.String(), Quote: pair.Quote.String()},
+			AssetType: asset.Spot.String(),
+		})
+		require.NoError(t, err, "GetOrderbook must not error")
+		require.NotNil(t, response.LastUpdated, "LastUpdated must be populated")
+		assert.Equal(t, lastUpdated.UTC(), response.LastUpdated.AsTime(), "LastUpdated should preserve nanosecond precision")
+	})
+
 	_, err := (&RPCServer{}).GetOrderbook(t.Context(), &gctrpc.GetOrderbookRequest{})
 	assert.ErrorIs(t, err, errCurrencyPairUnset, "GetOrderbook should reject a request without a pair")
 }
@@ -6383,6 +6309,53 @@ func buildFakeExchange(t *testing.T, em *ExchangeManager, pairs map[asset.Item]c
 
 func TestGetOrderbooks(t *testing.T) {
 	t.Parallel()
+	t.Run("nanosecond timestamp per exchange", func(t *testing.T) {
+		t.Parallel()
+		em := NewExchangeManager()
+		pair := currency.NewBTCUSDT()
+		want := make(map[string]time.Time)
+		for i := range 2 {
+			exch, err := em.NewExchangeByName("binance")
+			require.NoError(t, err, "NewExchangeByName must not error")
+			exch.SetDefaults()
+			b := exch.GetBase()
+			b.Name = newUniqueFakeExchangeName()
+			b.Enabled = true
+			b.CurrencyPairs.Pairs = map[asset.Item]*currency.PairStore{
+				asset.Spot: {
+					Available: currency.Pairs{pair}, Enabled: currency.Pairs{pair}, AssetEnabled: true,
+					ConfigFormat: &currency.PairFormat{Uppercase: true}, RequestFormat: &currency.PairFormat{Uppercase: true},
+				},
+			}
+			require.NoError(t, em.Add(fExchange{IBotExchange: exch}), "Add must register each exchange independently")
+			lastUpdated := time.Unix(2_243_640_188+int64(i), 123_456_789).UTC()
+			want[b.Name] = lastUpdated
+			depth, err := orderbook.DeployDepth(b.Name, pair, asset.Spot)
+			require.NoError(t, err, "DeployDepth must register each exchange's book")
+			require.NoError(t, depth.LoadSnapshot(&orderbook.Book{
+				Exchange: b.Name, Pair: pair, Asset: asset.Spot, LastUpdated: lastUpdated,
+				Bids: orderbook.Levels{{Price: 100, Amount: 1}}, Asks: orderbook.Levels{{Price: 101, Amount: 1}},
+				RestSnapshot: true,
+			}), "LoadSnapshot must cache each exchange's book")
+		}
+		s := RPCServer{Engine: &Engine{ExchangeManager: em}}
+		response, err := s.GetOrderbooks(t.Context(), &gctrpc.GetOrderbooksRequest{})
+		require.NoError(t, err, "GetOrderbooks must not error")
+		require.Len(t, response.GetOrderbooks(), len(want), "GetOrderbooks must return both exchanges")
+		seen := make(common.Seen[string], len(want))
+		for _, entry := range response.GetOrderbooks() {
+			require.Contains(t, want, entry.GetExchange(), "GetOrderbooks must return a registered exchange")
+			assert.False(t, seen.CheckAndRecord(entry.GetExchange()), "GetOrderbooks should not repeat an exchange")
+			require.Len(t, entry.GetOrderbooks(), 1, "each exchange must contain only its own book")
+			book := entry.GetOrderbooks()[0]
+			assert.Equal(t, pair.Base.String(), book.GetPair().GetBase(), "book should retain its base currency")
+			assert.Equal(t, asset.Spot.String(), book.GetAssetType(), "book should retain its asset type")
+			require.NotNil(t, book.GetLastUpdated(), "book must have an update timestamp")
+			require.NoError(t, book.GetLastUpdated().CheckValid(), "book timestamp must be valid")
+			assert.Equal(t, want[entry.GetExchange()], book.GetLastUpdated().AsTime(), "book should retain its own exchange's nanosecond timestamp")
+		}
+	})
+
 	em := NewExchangeManager()
 	want := make(map[string]currency.Pair)
 	for _, pair := range []currency.Pair{currency.NewBTCUSD(), currency.NewBTCUSDT()} {
@@ -6441,6 +6414,32 @@ func TestParseSingleEvents(t *testing.T) {
 
 func TestBuildFuturePosition(t *testing.T) {
 	t.Parallel()
+	t.Run("trade timestamps", func(t *testing.T) {
+		t.Parallel()
+		fills := orderFillTimes()
+		cp := currency.NewBTCUSDT()
+		position := &futures.Position{
+			Exchange: fakeExchangeName,
+			Asset:    asset.Futures,
+			Pair:     cp,
+			Status:   order.Open,
+			Orders: []order.Detail{
+				partiallyFilledOrder(t, fakeExchangeName, "1", cp, asset.Futures, fills["1"]),
+				partiallyFilledOrder(t, fakeExchangeName, "2", cp, asset.Futures, fills["2"]),
+			},
+		}
+		response := new(RPCServer).buildFuturePosition(position, false, false, true, false)
+		assert.Equal(t, fills, orderTradeCreationTimes(t, response.GetOrders()), "buildFuturePosition should preserve each trade's timestamp nanoseconds")
+	})
+	t.Run("order amount differs from cost", func(t *testing.T) {
+		t.Parallel()
+		position := &futures.Position{Orders: []order.Detail{{Amount: 2, Cost: 52}}}
+		response := new(RPCServer).buildFuturePosition(position, false, false, true, false)
+		require.Len(t, response.GetOrders(), 1, "position must include its order")
+		assert.Equal(t, 2.0, response.GetOrders()[0].GetAmount(), "order amount should retain its quantity")
+		assert.Equal(t, 52.0, response.GetOrders()[0].GetCost(), "order cost should retain its separate value")
+	})
+
 	position := &futures.Position{
 		Exchange: testExchange,
 		Asset:    asset.Futures,
