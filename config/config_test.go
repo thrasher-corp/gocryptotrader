@@ -1602,7 +1602,7 @@ var droppedDefaults = []struct {
 // Deleting them from data gives the config the round trip is expected to restore
 func droppedEndpointPaths(t *testing.T, data []byte, version uint16) [][]string {
 	t.Helper()
-	names := savedExchangeNames(t, data)
+	names := configversion.SavedExchangeNames(t, data)
 	remaining := bytes.Clone(data)
 	var paths [][]string
 	for _, d := range droppedDefaults {
@@ -1682,18 +1682,6 @@ func setJSON(t *testing.T, data []byte, value string, path ...string) []byte {
 	return data
 }
 
-// savedExchangeNames returns the names of a saved config's exchanges in the order it saves them
-func savedExchangeNames(t *testing.T, data []byte) []string {
-	t.Helper()
-	var names []string
-	_, err := jsonparser.ArrayEach(data, func(exch []byte, _ jsonparser.ValueType, _ int, _ error) {
-		name, _ := jsonparser.GetString(exch, "name")
-		names = append(names, name)
-	}, "exchanges")
-	require.NoError(t, err, "ArrayEach must read the saved exchanges")
-	return names
-}
-
 // readSavedConfig loads data as a saved config file, which the loader must upgrade to the latest version
 func readSavedConfig(t *testing.T, data []byte) *Config {
 	t.Helper()
@@ -1741,10 +1729,15 @@ func TestConfigFixturesRoundTrip(t *testing.T) {
 			})
 		}
 		// Custom values for the dropped endpoints, paths ending in a slash on hosts of their own or on the default host, go
-		// through version 0, each since version and the version before the latest and before each entry's version and
-		// since, where no earlier downgrade can mend what that version's downgrade changes
-		names := savedExchangeNames(t, fixture)
-		floors := []uint16{0, latest - 1}
+		// through version 0, each since version, each version from 22 to the one before the latest, and the versions before
+		// each entry's version and since, where no earlier downgrade can mend what that version's downgrade changes
+		names := configversion.SavedExchangeNames(t, fixture)
+		floors := []uint16{0}
+		// 22 was the version before the latest when these cases were added; each version since keeps its case as later
+		// versions are registered
+		for floor := uint16(22); floor < latest; floor++ {
+			floors = append(floors, floor)
+		}
 		for _, d := range droppedDefaults {
 			if d.before > 0 {
 				floors = append(floors, d.before-1)
@@ -1820,7 +1813,7 @@ func TestReadVersion14ConfigFromFile(t *testing.T) {
 	t.Parallel()
 
 	data, expected := savedConfigAt(t, 14)
-	data = setJSON(t, data, `{"name":"Bitmex","enabled":true,"api":{"credentials":{"key":"retired-key","secret":"retired-secret"}}}`, "exchanges", "["+strconv.Itoa(len(savedExchangeNames(t, data)))+"]")
+	data = setJSON(t, data, `{"name":"Bitmex","enabled":true,"api":{"credentials":{"key":"retired-key","secret":"retired-secret"}}}`, "exchanges", "["+strconv.Itoa(len(configversion.SavedExchangeNames(t, data)))+"]")
 	migrated := readSavedConfig(t, data)
 	assert.Equal(t, expected.Exchanges, migrated.Exchanges, "ReadConfigFromFile should remove BitMEX credentials while preserving all other exchanges")
 	assert.Equal(t, expected.Currency, migrated.Currency, "ReadConfigFromFile should preserve currency settings")
@@ -1829,7 +1822,7 @@ func TestReadVersion14ConfigFromFile(t *testing.T) {
 func TestReadVersion21GateIOEndpointsConfigFromFile(t *testing.T) {
 	t.Parallel()
 	data, _ := savedConfigAt(t, 21)
-	gate := slices.Index(savedExchangeNames(t, data), "GateIO")
+	gate := slices.Index(configversion.SavedExchangeNames(t, data), "GateIO")
 	require.NotEqual(t, -1, gate, "Version 21 config must contain GateIO")
 	// The engine finds an exchange by its name in any case, so a saved name in another case must migrate too
 	for _, name := range []string{"GateIO", "gateio", "GATEIO"} {
@@ -1856,7 +1849,7 @@ func TestReadVersion21GateIOEndpointsConfigFromFile(t *testing.T) {
 func TestReadVersion22GateIOReferencesConfigFromFile(t *testing.T) {
 	t.Parallel()
 	data, _ := savedConfigAt(t, 22)
-	require.Contains(t, savedExchangeNames(t, data), "GateIO", "Version 22 config must name the exchange GateIO")
+	require.Contains(t, configversion.SavedExchangeNames(t, data), "GateIO", "Version 22 config must name the exchange GateIO")
 	const wallet = "1JCe8z4jJVNXSjohjM4i9Hh813dLCNx2Sy"
 	// The ETH balance spells its keys in lower case, which the loader accepts as it reads keys in any case
 	data = setJSON(t, data, `{"addresses":[{"Address":"GateIO","CoinType":"BTC","Balance":1,"Description":"Exchange"},{"address":"GateIO","coinType":"ETH","balance":3,"description":"Exchange"},{"Address":"`+wallet+`","CoinType":"BTC","Balance":2,"Description":"Personal","SupportedExchanges":"Kraken,GateIO"}],"verbose":false}`, "portfolioAddresses")
@@ -1882,7 +1875,7 @@ func TestReadVersion16OrderbookBufferConfigFromFile(t *testing.T) {
 	t.Parallel()
 
 	data, expected := savedConfigAt(t, 16)
-	names := savedExchangeNames(t, data)
+	names := configversion.SavedExchangeNames(t, data)
 	require.GreaterOrEqual(t, len(names), 2, "Version 16 config must contain two exchanges")
 	for i, settings := range []map[string]string{
 		{"verificationBypass": "true", "websocketBufferEnabled": "true", "websocketBufferLimit": "0"},
@@ -1910,7 +1903,7 @@ func TestReadVersion19LbankEndpointFromFile(t *testing.T) {
 	t.Parallel()
 
 	data, expected := savedConfigAt(t, 19)
-	lbank := slices.Index(savedExchangeNames(t, data), "Lbank")
+	lbank := slices.Index(configversion.SavedExchangeNames(t, data), "Lbank")
 	require.NotEqual(t, -1, lbank, "Version 19 config must contain LBank")
 	for _, tc := range []struct {
 		name      string
