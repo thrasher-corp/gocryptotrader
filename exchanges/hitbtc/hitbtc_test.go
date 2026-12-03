@@ -2,6 +2,7 @@ package hitbtc
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/core"
 	"github.com/thrasher-corp/gocryptotrader/currency"
+	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
@@ -23,6 +25,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
 	testsubs "github.com/thrasher-corp/gocryptotrader/internal/testing/subscriptions"
+	mockws "github.com/thrasher-corp/gocryptotrader/internal/testing/websocket"
 	"github.com/thrasher-corp/gocryptotrader/portfolio/withdraw"
 )
 
@@ -280,26 +283,79 @@ func TestGetOrderHistory(t *testing.T) {
 // TestSubmitOrder and below can impact your orders on the exchange. Enable canManipulateRealOrders to run them
 func TestSubmitOrder(t *testing.T) {
 	t.Parallel()
-	sharedtestvalues.SkipTestIfCannotManipulateOrders(t, e, canManipulateRealOrders)
 
-	orderSubmission := &order.Submit{
-		Exchange: e.Name,
-		Pair: currency.Pair{
-			Base:  currency.DGD,
-			Quote: currency.BTC,
-		},
-		Side:      order.Buy,
-		Type:      order.Limit,
-		Price:     1,
-		Amount:    1,
-		ClientID:  "meowOrder",
-		AssetType: asset.Spot,
-	}
-	response, err := e.SubmitOrder(t.Context(), orderSubmission)
-	if sharedtestvalues.AreAPICredentialsSet(e) && (err != nil || response.Status != order.New) {
-		t.Errorf("Order failed to be placed: %v", err)
-	} else if !sharedtestvalues.AreAPICredentialsSet(e) && err == nil {
-		t.Error("Expecting an error when no keys are set")
+	t.Run("live API", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipTestIfCannotManipulateOrders(t, e, canManipulateRealOrders)
+
+		orderSubmission := &order.Submit{
+			Exchange: e.Name,
+			Pair: currency.Pair{
+				Base:  currency.DGD,
+				Quote: currency.BTC,
+			},
+			Side:      order.Buy,
+			Type:      order.Limit,
+			Price:     1,
+			Amount:    1,
+			ClientID:  "meowOrder",
+			AssetType: asset.Spot,
+		}
+		response, err := e.SubmitOrder(t.Context(), orderSubmission)
+		if sharedtestvalues.AreAPICredentialsSet(e) && (err != nil || response.Status != order.New) {
+			t.Errorf("Order failed to be placed: %v", err)
+		} else if !sharedtestvalues.AreAPICredentialsSet(e) && err == nil {
+			t.Error("Expecting an error when no keys are set")
+		}
+	})
+
+	for _, tc := range []struct {
+		name          string
+		clientOrderID string
+	}{
+		{name: "websocket with client order ID", clientOrderID: "57d5525562c945448e3cbd559bd068c4"},
+		{name: "websocket without client order ID"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := testexch.MockWebsocketInstance[Exchange](t, mockws.CurryWsMockUpgrader(t, func(tb testing.TB, msg []byte, c *gws.Conn) error {
+				tb.Helper()
+				var req WsSubmitOrderRequest
+				if err := json.Unmarshal(msg, &req); err != nil || req.Method != "newOrder" {
+					return err
+				}
+				assert.Equal(tb, 0.059837, req.Params.Price, "newOrder price should be the order price")
+				assert.Equal(tb, 0.015, req.Params.Quantity, "newOrder quantity should be the order amount")
+				assert.Equal(tb, "sell", req.Params.Side, "newOrder side should be the order side")
+				assert.NotEmpty(tb, req.Params.ClientOrderID, "newOrder clientOrderId should be set as the venue requires it")
+				if tc.clientOrderID != "" {
+					assert.Equal(tb, tc.clientOrderID, req.Params.ClientOrderID, "newOrder clientOrderId should be the submitted client order ID")
+				}
+				return c.WriteMessage(gws.TextMessage, fmt.Appendf(nil, `{"jsonrpc":"2.0","result":{"id":"4345947689","clientOrderId":%q,"symbol":%q,"side":"sell","status":"new","type":"limit","timeInForce":"GTC","quantity":"0.015","price":"0.059837","cumQuantity":"0.000","postOnly":false,"createdAt":"2017-10-20T12:29:43.166Z","updatedAt":"2017-10-20T12:29:43.166Z","reportType":"new"},"id":%q}`, req.Params.ClientOrderID, req.Params.Symbol, req.ID))
+			}))
+			ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+
+			resp, err := ex.SubmitOrder(t.Context(), &order.Submit{
+				Exchange:      ex.Name,
+				Pair:          currency.NewPair(currency.ETH, currency.BTC),
+				Side:          order.Sell,
+				Type:          order.Limit,
+				Price:         0.059837,
+				Amount:        0.015,
+				ClientOrderID: tc.clientOrderID,
+				AssetType:     asset.Spot,
+			})
+			require.NoError(t, err, "SubmitOrder must not error")
+			assert.Equal(t, "4345947689", resp.OrderID, "OrderID should be the venue's order ID")
+			if tc.clientOrderID != "" {
+				assert.Equal(t, tc.clientOrderID, resp.ClientOrderID, "ClientOrderID should be the submitted client order ID")
+			} else {
+				assert.NotEmpty(t, resp.ClientOrderID, "ClientOrderID should be the generated client order ID the venue echoes")
+			}
+			assert.Equal(t, 0.059837, resp.Price, "Price should be the order price")
+			assert.Equal(t, 0.015, resp.Amount, "Amount should be the order amount")
+			assert.Equal(t, order.New, resp.Status, "Status should be New with nothing executed")
+		})
 	}
 }
 
@@ -466,7 +522,7 @@ func TestWsPlaceOrder(t *testing.T) {
 	if !canManipulateRealOrders {
 		t.Skip("canManipulateRealOrders false, skipping test")
 	}
-	_, err := e.wsPlaceOrder(t.Context(), currency.NewPair(currency.LTC, currency.BTC), order.Buy.String(), 1, 1)
+	_, err := e.wsPlaceOrder(t.Context(), currency.NewPair(currency.LTC, currency.BTC), order.Buy.String(), "", 1, 1)
 	if err != nil {
 		t.Fatal(err)
 	}

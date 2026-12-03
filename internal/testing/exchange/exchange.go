@@ -223,7 +223,14 @@ func MockWebsocketInstance[T any, PT interface {
 	tb.Helper()
 
 	e := PT(new(T))
-	require.NoError(tb, Setup(e, verbose...), "Test exchange Setup must not error")
+	err := SetupWithConfig(e, func(exchConf *config.Exchange) {
+		// Some exchanges' test configs leave the websocket disabled, which would stop the mock from connecting
+		exchConf.Features.Enabled.Websocket = true
+		if len(verbose) > 0 {
+			exchConf.Verbose = verbose[0]
+		}
+	})
+	require.NoError(tb, err, "Test exchange Setup must not error")
 
 	var handlers mockHandlers
 	s := httptest.NewTestServer(tb, handlers.track(tb, h))
@@ -233,7 +240,7 @@ func MockWebsocketInstance[T any, PT interface {
 	b.SkipAuthCheck = true
 	// Mock sockets exercise authenticated requests on both legacy and managed connections.
 	b.API.AuthenticatedWebsocketSupport = true
-	err := b.API.Endpoints.SetRunningURL("RestSpotURL", s.URL)
+	err = b.API.Endpoints.SetRunningURL("RestSpotURL", s.URL)
 	require.NoError(tb, err, "Endpoints.SetRunningURL must not error for RestSpotURL")
 
 	wsURL := "ws" + strings.TrimPrefix(s.URL, "http")

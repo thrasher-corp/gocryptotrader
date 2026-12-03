@@ -410,15 +410,16 @@ func (e *Exchange) SubmitOrder(ctx context.Context, o *order.Submit) (*order.Sub
 		return nil, err
 	}
 
-	var orderID string
+	var orderID, clientOrderID string
 	status := order.New
 	if e.Websocket.IsConnected() && e.Websocket.CanUseAuthenticatedEndpoints() {
 		var response *WsSubmitOrderSuccessResponse
-		response, err = e.wsPlaceOrder(ctx, o.Pair, o.Side.String(), o.Amount, o.Price)
+		response, err = e.wsPlaceOrder(ctx, o.Pair, o.Side.String(), o.ClientOrderID, o.Price, o.Amount)
 		if err != nil {
 			return nil, err
 		}
-		orderID = response.ID
+		orderID = response.Result.ID
+		clientOrderID = response.Result.ClientOrderID
 		if response.Result.CumQuantity == o.Amount {
 			status = order.Filled
 		}
@@ -449,6 +450,9 @@ func (e *Exchange) SubmitOrder(ctx context.Context, o *order.Submit) (*order.Sub
 		return nil, err
 	}
 	resp.Status = status
+	if clientOrderID != "" {
+		resp.ClientOrderID = clientOrderID
+	}
 	return resp, nil
 }
 

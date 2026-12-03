@@ -630,12 +630,16 @@ func (e *Exchange) wsLogin(ctx context.Context) error {
 }
 
 // wsPlaceOrder sends a websocket message to submit an order
-func (e *Exchange) wsPlaceOrder(ctx context.Context, pair currency.Pair, side string, price, quantity float64) (*WsSubmitOrderSuccessResponse, error) {
+// The venue requires a client order ID, so the request ID is used when clientOrderID is empty
+func (e *Exchange) wsPlaceOrder(ctx context.Context, pair currency.Pair, side, clientOrderID string, price, quantity float64) (*WsSubmitOrderSuccessResponse, error) {
 	if !e.Websocket.CanUseAuthenticatedEndpoints() {
 		return nil, fmt.Errorf("%v not authenticated, cannot place order", e.Name)
 	}
 
 	id := e.MessageID()
+	if clientOrderID == "" {
+		clientOrderID = id
+	}
 	fPair, err := e.FormatExchangeCurrency(pair, asset.Spot)
 	if err != nil {
 		return nil, err
@@ -644,7 +648,7 @@ func (e *Exchange) wsPlaceOrder(ctx context.Context, pair currency.Pair, side st
 	req := WsSubmitOrderRequest{
 		Method: "newOrder",
 		Params: WsSubmitOrderRequestData{
-			ClientOrderID: id,
+			ClientOrderID: clientOrderID,
 			Symbol:        fPair.String(),
 			Side:          strings.ToLower(side),
 			Price:         price,
