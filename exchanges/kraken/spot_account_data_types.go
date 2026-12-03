@@ -2,6 +2,8 @@ package kraken
 
 import (
 	"errors"
+	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/thrasher-corp/gocryptotrader/currency"
@@ -91,8 +93,8 @@ type TradeBalanceRequest struct {
 	RebaseMultiplier string
 }
 
-// TradeBalanceResponse holds an account's collateral balances, margin position valuations, equity and margin level,
-// valued in the requested asset
+// TradeBalanceResponse holds an account's collateral balances, margin position valuations, equity and margin levels,
+// valued in the requested asset except the margin levels, which are computed from USD values
 type TradeBalanceResponse struct {
 	// EquivalentBalance is the combined balance of every currency
 	EquivalentBalance types.Number `json:"eb"`
@@ -103,16 +105,39 @@ type TradeBalanceResponse struct {
 	UnrealisedNetPNL types.Number `json:"n"`
 	CostBasis        types.Number `json:"c"`
 	Valuation        types.Number `json:"v"`
-	// Equity is TradeBalance plus UnrealisedNetPNL
+	// Equity is TradeBalance plus UnrealisedNetPNL, or for a unified account TradeBalance less CreditLiability plus
+	// UnifiedUnrealisedPNL
 	Equity types.Number `json:"e"`
 	// FreeMargin is equity less initial margin, the most margin available to open new positions
 	FreeMargin types.Number `json:"mf"`
 	// FreeMarginForOrders is the margin available to new orders
 	FreeMarginForOrders types.Number `json:"mfo"`
-	// MarginLevel is equity divided by initial margin, times 100; it is only sent while margin positions are open
+	// MarginLevel is equity divided by initial margin, times 100; it is only sent while margin positions are open, or
+	// for a unified account while any product's initial margin is positive
 	MarginLevel types.Number `json:"ml"`
 	// UnexecutedValue is the value of unfilled and partially filled orders
 	UnexecutedValue types.Number `json:"uv"`
+	// CreditLiability, UnifiedUnrealisedPNL, LiquidationMarginRequirement and LiquidationMarginByProduct are only sent
+	// for a unified account. CreditLiability is its outstanding credit line and FlexLine borrowing
+	CreditLiability types.Number `json:"cl"`
+	// UnifiedUnrealisedPNL is the unrealised profit or loss of spot margin and cross margined derivatives positions,
+	// excluding isolated ones; it includes UnrealisedNetPNL
+	UnifiedUnrealisedPNL types.Number `json:"upl"`
+	// LiquidationMarginRequirement is the liquidation margin every product requires together
+	LiquidationMarginRequirement types.Number `json:"lmr"`
+	// LiquidationMarginLevel is equity divided by LiquidationMarginRequirement, times 100; it is only sent for a unified
+	// account while LiquidationMarginRequirement is positive
+	LiquidationMarginLevel     types.Number                `json:"lml"`
+	LiquidationMarginByProduct *LiquidationMarginByProduct `json:"lmr_by_product"`
+}
+
+// LiquidationMarginByProduct holds the liquidation margin each product of a unified account requires
+type LiquidationMarginByProduct struct {
+	SpotMargin types.Number `json:"spot_margin"`
+	CreditLine types.Number `json:"credit_line"`
+	FlexLine   types.Number `json:"flexline"`
+	// Derivatives is the maintenance margin of open derivatives positions
+	Derivatives types.Number `json:"derivatives"`
 }
 
 // OpenOrdersRequest holds the parameters of Get Open Orders
@@ -182,6 +207,9 @@ type OrderInfoResponse struct {
 	// OriginalOrderID is the order an edit replaced
 	OriginalOrderID string `json:"link_id"`
 	ReduceOnly      bool   `json:"reduce_only"`
+	// StrategyID and StrategyType, such as twap, are only set for an order a strategy placed
+	StrategyID   string `json:"strategy_id"`
+	StrategyType string `json:"strategy_type"`
 	// Trigger is the price signal that triggers stop-loss and take-profit orders: last, the default, or index
 	Trigger string `json:"trigger"`
 	// Margin is set for an order funded on margin
@@ -716,10 +744,13 @@ type APIKeyInfoResponse struct {
 	IPAllowlist []string `json:"ip_allowlist"`
 	// LastUsed is zero for a key never used
 	LastUsed types.Time `json:"last_used"`
+	// SigningAlgorithm is the request signing scheme the key is bound to, v_1 for a spot key, which signs requests
+	// with its nonce
+	SigningAlgorithm string `json:"signing_alg"`
 }
 
-// apiKeyInfoCamelCaseNames maps the camelCase names of Kraken's Get API Key Info example response to the snake_case
-// names its schema documents
+// apiKeyInfoCamelCaseNames maps the camelCase names of an earlier Kraken Get API Key Info example response to the
+// snake_case names its schema documents
 var apiKeyInfoCamelCaseNames = map[string]string{
 	"apiKeyName":   "api_key_name",
 	"apiKey":       "api_key",
@@ -733,8 +764,8 @@ var apiKeyInfoCamelCaseNames = map[string]string{
 	"lastUsed":     "last_used",
 }
 
-// UnmarshalJSON decodes the snake_case names Kraken's schema documents, or the camelCase names of its example
-// response, since the two disagree
+// UnmarshalJSON decodes the snake_case names Kraken's schema documents, or the camelCase names of an earlier example
+// response, and a nonce window sent as a quoted or a bare integer, since Kraken has documented both
 func (a *APIKeyInfoResponse) UnmarshalJSON(data []byte) error {
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(data, &fields); err != nil {
@@ -745,6 +776,18 @@ func (a *APIKeyInfoResponse) UnmarshalJSON(data []byte) error {
 			delete(fields, camelCase)
 			fields[snakeCase] = value
 		}
+	}
+	if window := fields["nonce_window"]; window.Kind() == '"' {
+		var digits string
+		err := json.Unmarshal(window, &digits)
+		var value uint64
+		if err == nil {
+			value, err = strconv.ParseUint(digits, 10, 64)
+		}
+		if err != nil {
+			return fmt.Errorf("error parsing nonce window: %w", err)
+		}
+		fields["nonce_window"] = strconv.AppendUint(nil, value, 10)
 	}
 	normalised, err := json.Marshal(fields)
 	if err != nil {

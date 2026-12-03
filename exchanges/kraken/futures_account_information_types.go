@@ -160,6 +160,9 @@ type FuturesOpenPosition struct {
 	PNLCurrency currency.Code `json:"pnlCurrency"`
 	// MaximumFixedLeverage is set for an isolated position
 	MaximumFixedLeverage float64 `json:"maxFixedLeverage"`
+	// CrossMaximumLeverage is set for a cross margined position whose leverage is capped, its initial margin floored at
+	// 1 / CrossMaximumLeverage
+	CrossMaximumLeverage float64 `json:"crossMaxLeverage"`
 	// Greeks is set for an option position
 	Greeks *FuturesPositionGreeks `json:"greeks"`
 }

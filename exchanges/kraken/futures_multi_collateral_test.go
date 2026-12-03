@@ -146,8 +146,8 @@ func TestGetFuturesLeverageSettings(t *testing.T) {
 	if mockTests {
 		exp := &FuturesLeverageSettingsResponse{
 			LeveragePreferences: []FuturesLeverageSetting{
-				{Symbol: "PF_XBTUSD", MaximumLeverage: 10},
-				{Symbol: "PF_ETHUSD", MaximumLeverage: 25},
+				{Symbol: "PF_XBTUSD", MaximumLeverage: 10, MarginMode: "isolated"},
+				{Symbol: "PF_ETHUSD", MaximumLeverage: 12.5, MarginMode: "cross"},
 			},
 			ServerTime: futuresTradingTestTime(8, 42, 0, 300),
 		}
@@ -183,6 +183,16 @@ func TestSetFuturesLeverageSetting(t *testing.T) {
 			name: "isolated margin",
 			req:  &FuturesLeverageSettingRequest{Symbol: futuresTestPair, MaximumLeverage: 10},
 			exp:  &FuturesSetPreferenceResponse{ServerTime: futuresTradingTestTime(8, 43, 0, 400)},
+		},
+		{
+			name: "isolated margin named explicitly",
+			req:  &FuturesLeverageSettingRequest{Symbol: futuresTestPair, MaximumLeverage: 10, MarginMode: "isolated"},
+			exp:  &FuturesSetPreferenceResponse{ServerTime: futuresTradingTestTime(8, 43, 7, 425)},
+		},
+		{
+			name: "capped cross margin",
+			req:  &FuturesLeverageSettingRequest{Symbol: futuresTestPair, MaximumLeverage: 20, MarginMode: "cross"},
+			exp:  &FuturesSetPreferenceResponse{ServerTime: futuresTradingTestTime(8, 43, 15, 450)},
 		},
 		{
 			name: "cross margin",

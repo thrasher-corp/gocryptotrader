@@ -75,10 +75,10 @@ func (e *Exchange) GetFuturesLeverageSettings(ctx context.Context) (*FuturesLeve
 	return resp, e.SendFuturesAuthenticatedHTTPRequest(ctx, exchange.RestFutures, http.MethodGet, "/api/v3/leveragepreferences", nil, nil, &resp)
 }
 
-// SetFuturesLeverageSetting calls Set leverage settings, setting a contract to isolated margin at a maximum leverage,
-// or to cross margin without one. Kraken rejects a contract that does not exist (code 87) or is not multi-collateral
-// (88), a change that would cause liquidation (41), and any change while maker protection holds one of the account's
-// requests
+// SetFuturesLeverageSetting calls Set leverage settings, capping a contract's leverage at a maximum in isolated margin,
+// or in cross margin when MarginMode is cross, or setting it to plain cross margin without one. Kraken rejects a
+// contract that does not exist (code 87) or is not multi-collateral (88), a change that would cause liquidation (41),
+// and a cap in cross margin while Kraken has that setting disabled (393)
 func (e *Exchange) SetFuturesLeverageSetting(ctx context.Context, req *FuturesLeverageSettingRequest) (*FuturesSetPreferenceResponse, error) {
 	if err := common.NilGuard(req); err != nil {
 		return nil, err
@@ -94,6 +94,9 @@ func (e *Exchange) SetFuturesLeverageSetting(ctx context.Context, req *FuturesLe
 	params.Set("symbol", contract)
 	if req.MaximumLeverage != 0 {
 		params.Set("maxLeverage", strconv.FormatFloat(req.MaximumLeverage, 'f', -1, 64))
+	}
+	if req.MarginMode != "" {
+		params.Set("marginMode", req.MarginMode)
 	}
 	var resp *FuturesSetPreferenceResponse
 	return resp, e.SendFuturesAuthenticatedHTTPRequest(ctx, exchange.RestFutures, http.MethodPut, "/api/v3/leveragepreferences", params, nil, &resp)

@@ -345,7 +345,104 @@ func TestFetchTradablePairs(t *testing.T) {
 
 func TestUpdateTradablePairs(t *testing.T) {
 	t.Parallel()
-	assert.ErrorIs(t, newErrorReplyTestExchange(t).UpdateTradablePairs(t.Context()), errAPIResponse, "UpdateTradablePairs should return the request's error")
+
+	for _, tc := range []struct {
+		name        string
+		newExchange func(*testing.T) *Exchange
+		errs        []error
+	}{
+		{name: "every asset's request failing leaves the pairs as they were", newExchange: newErrorReplyTestExchange, errs: []error{errAPIResponse}},
+		{
+			name: "every asset returning no pairs leaves the pairs as they were",
+			newExchange: func(t *testing.T) *Exchange {
+				t.Helper()
+				return newRouteTestExchange(t, map[string][]byte{
+					"/0/public/AssetPairs":            []byte(`{"error":[],"result":{}}`),
+					"/derivatives/api/v3/instruments": []byte(`{"result":"success","instruments":[],"serverTime":"2026-10-09T00:34:13.523Z"}`),
+				})
+			},
+			errs: []error{currency.ErrCurrencyPairsEmpty},
+		},
+		{
+			name: "every asset failing for its own reason leaves the pairs as they were",
+			newExchange: func(t *testing.T) *Exchange {
+				t.Helper()
+				return newRouteTestExchange(t, map[string][]byte{
+					"/0/public/AssetPairs":            []byte(`{"error":["EService:Unavailable"]}`),
+					"/derivatives/api/v3/instruments": []byte(`{"result":"success","instruments":[],"serverTime":"2026-10-09T00:34:13.523Z"}`),
+				})
+			},
+			errs: []error{errAPIResponse, currency.ErrCurrencyPairsEmpty},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := tc.newExchange(t)
+			// With no pair enabled, a pair enabled from those still available would change the pairs though none updated
+			assets := ex.GetAssetTypes(false)
+			available := make(map[asset.Item]currency.Pairs, len(assets))
+			for _, a := range assets {
+				require.NoErrorf(t, ex.CurrencyPairs.StorePairs(a, nil, true), "StorePairs must not error for %s", a)
+				pairs, err := ex.GetAvailablePairs(a)
+				require.NoErrorf(t, err, "GetAvailablePairs must not error for %s", a)
+				require.NotEmptyf(t, pairs, "%s pairs must be available to enable", a)
+				available[a] = pairs
+			}
+			err := ex.UpdateTradablePairs(t.Context())
+			for _, want := range tc.errs {
+				assert.ErrorIsf(t, err, want, "UpdateTradablePairs should return the %v error", want)
+			}
+			for _, a := range assets {
+				assert.ErrorContainsf(t, err, a.String()+": ", "UpdateTradablePairs should return the %s error", a)
+				pairs, err := ex.GetAvailablePairs(a)
+				require.NoErrorf(t, err, "GetAvailablePairs must not error for %s", a)
+				assert.Equalf(t, available[a], pairs, "UpdateTradablePairs should leave the %s pairs available", a)
+				enabled, err := ex.GetEnabledPairs(a)
+				require.NoErrorf(t, err, "GetEnabledPairs must not error for %s", a)
+				assert.Emptyf(t, enabled, "UpdateTradablePairs should enable no %s pair", a)
+			}
+		})
+	}
+
+	t.Run("one asset failing still enables a pair from those updated", func(t *testing.T) {
+		t.Parallel()
+		ex := newRouteTestExchange(t, map[string][]byte{
+			"/0/public/AssetPairs":            []byte(`{"error":["EService:Unavailable"]}`),
+			"/derivatives/api/v3/instruments": recordedResponse(t, "/api/v3/instruments", ""),
+		})
+		// No spot pair is stored, so the pair enabled can only come from the futures pairs that updated
+		require.NoError(t, ex.CurrencyPairs.StorePairs(asset.Spot, nil, false), "StorePairs must not error")
+		for _, a := range ex.GetAssetTypes(false) {
+			require.NoErrorf(t, ex.CurrencyPairs.StorePairs(a, nil, true), "StorePairs must not error for %s", a)
+		}
+		err := ex.UpdateTradablePairs(t.Context())
+		assert.ErrorIs(t, err, errAPIResponse, "UpdateTradablePairs should return the spot request's error")
+		assert.ErrorContains(t, err, "spot: ", "UpdateTradablePairs should name the asset that failed")
+		enabled, err := ex.GetEnabledPairs(asset.Futures)
+		require.NoError(t, err, "GetEnabledPairs must not error")
+		require.Len(t, enabled, 1, "UpdateTradablePairs must enable a futures pair")
+		assert.Contains(t, currency.Pairs{pfAnthropicXUSDPair, pfEURUSDPair, piXBTUSDPair}, enabled[0], "UpdateTradablePairs should enable one of the futures pairs it updated")
+	})
+
+	t.Run("one asset failing returns its error though no pair could be enabled", func(t *testing.T) {
+		t.Parallel()
+		ex := newRouteTestExchange(t, map[string][]byte{
+			"/0/public/AssetPairs":            []byte(`{"error":["EService:Unavailable"]}`),
+			"/derivatives/api/v3/instruments": recordedResponse(t, "/api/v3/instruments", ""),
+		})
+		// No spot pair is stored and futures is disabled, so no pair can be enabled from the futures pairs that update
+		require.NoError(t, ex.CurrencyPairs.StorePairs(asset.Spot, nil, false), "StorePairs must not error")
+		for _, a := range ex.GetAssetTypes(false) {
+			require.NoErrorf(t, ex.CurrencyPairs.StorePairs(a, nil, true), "StorePairs must not error for %s", a)
+		}
+		require.NoError(t, ex.CurrencyPairs.SetAssetEnabled(asset.Futures, false), "SetAssetEnabled must not error")
+		err := ex.UpdateTradablePairs(t.Context())
+		assert.ErrorIs(t, err, errAPIResponse, "UpdateTradablePairs should return the spot request's error")
+		assert.NotErrorIs(t, err, currency.ErrCurrencyPairsEmpty, "UpdateTradablePairs should not return the error from enabling a pair")
+		pairs, err := ex.GetAvailablePairs(asset.Futures)
+		require.NoError(t, err, "GetAvailablePairs must not error")
+		assert.Equal(t, currency.Pairs{pfAnthropicXUSDPair, pfEURUSDPair, piXBTUSDPair}, sortedPairs(pairs), "UpdateTradablePairs should update the disabled futures pairs")
+	})
 
 	t.Run("spot in maintenance", func(t *testing.T) {
 		t.Parallel()

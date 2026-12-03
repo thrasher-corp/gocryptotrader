@@ -574,6 +574,8 @@ type APIError struct {
 	// Type is the problem type of a Funding (Beta) or Affiliate REST error, such as "tag:kraken.com,2025:InvalidKey", or
 	// the status of a Derivatives history error, such as "unauthorized"
 	Type string
+	// Side is the side, bid or ask, whose validation refused an RFQ offer, when the refusal names one
+	Side string
 }
 
 // Error returns the errors Kraken replied with
@@ -581,6 +583,9 @@ func (a *APIError) Error() string {
 	msg := errAPIResponse.Error() + ": " + strings.Join(a.Errors, ", ")
 	if a.Type != "" {
 		msg += " (" + a.Type + ")"
+	}
+	if a.Side != "" {
+		msg += " (" + a.Side + " side)"
 	}
 	return msg
 }

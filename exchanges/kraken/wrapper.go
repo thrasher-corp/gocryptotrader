@@ -374,6 +374,7 @@ func (e *Exchange) FetchTradablePairs(ctx context.Context, a asset.Item) (curren
 func (e *Exchange) UpdateTradablePairs(ctx context.Context) error {
 	// A failing asset, such as spot while maintenance takes every pair offline, does not stop the others from updating
 	var errs error
+	var updated bool
 	for _, a := range e.GetAssetTypes(false) {
 		pairs, err := e.FetchTradablePairs(ctx, a)
 		if err == nil {
@@ -381,10 +382,16 @@ func (e *Exchange) UpdateTradablePairs(ctx context.Context) error {
 		}
 		if err != nil {
 			errs = common.AppendError(errs, fmt.Errorf("%s: %w", a, err))
+			continue
 		}
+		updated = true
 	}
-	// A pair is still enabled from whatever did update, but once an asset has failed its error is the one returned: with
-	// nothing fetched there may be no pair to enable at all
+	// With no asset updated no pair is enabled, as it would be chosen from pairs no refresh confirmed
+	if !updated {
+		return errs
+	}
+	// Once an asset has updated EnsureOnePairEnabled runs, but a failed asset's error is the one returned, as the pairs
+	// it did not fetch may be why no pair could be enabled
 	if err := e.EnsureOnePairEnabled(); err != nil && errs == nil {
 		return err
 	}

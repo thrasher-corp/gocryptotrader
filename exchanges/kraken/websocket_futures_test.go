@@ -695,7 +695,8 @@ func TestWebsocketFuturesHandleData(t *testing.T) {
 
 	positions, ok := got[22].(*WebsocketFuturesPositions)
 	require.True(t, ok, "the open positions must be relayed")
-	assert.Len(t, positions.Positions, 3, "every open position should be relayed")
+	require.Len(t, positions.Positions, 3, "every open position must be relayed")
+	assert.Equal(t, time.Date(2023, 6, 21, 21, 40, 2, 118000000, time.UTC), positions.Positions[1].FillTime, "the position's latest fill time should be relayed")
 	notifications, ok := got[23].(*WebsocketFuturesNotifications)
 	require.True(t, ok, "the notifications must be relayed")
 	assert.Equal(t, []WebsocketFuturesNotification{{ID: 5, Type: "market", Priority: "low", Note: "A note describing the notification.", EffectiveTime: types.Time(time.UnixMilli(1520288300000))}}, notifications.Notifications, "the notification should be relayed")
@@ -1847,6 +1848,91 @@ func TestWebsocketFuturesProcessBalances(t *testing.T) {
 		require.NoError(t, ex.wsFuturesHandleData(t.Context(), nil, []byte(`{"feed":"balances_snapshot","account":"DemoUser","holding":{},"timestamp":1640995200003,"seq":4}`)), "wsFuturesHandleData must not error for a balances snapshot")
 		relayed(ex)
 		assert.Empty(t, stored("cash"), "a snapshot carrying an empty cash wallet should empty it")
+	})
+
+	t.Run("snapshot with a cash value and a portfolio margin breakdown", func(t *testing.T) {
+		t.Parallel()
+		ex := newTestExchange(t)
+		useTestCredentials(ex)
+		msg := `{"feed":"balances_snapshot","account":"DemoUser","holding":{},"futures":{"F-XBT:USD":{"name":"F-XBT:USD","pair":"XBT/USD","unit":"XBT",` +
+			`"portfolio_value":0.1221793845,"balance":0.1219368845,"maintenance_margin":0.0003344,"initial_margin":0.0006689,"available":0.1215104845,` +
+			`"unrealized_funding":0.0,"pnl":0.0002425,"cash_value":3645.9702}},"flex_futures":{"currencies":{"USD":{"quantity":5000.0,"value":5000.0,` +
+			`"collateral_value":5000.0,"available":5098.031,"haircut":0.0,"conversion_spread":0.0}},"balance_value":5000.0,"portfolio_value":5119.5604,` +
+			`"collateral_value":5000.0,"initial_margin":21.5294,"initial_margin_without_orders":21.5294,"maintenance_margin":10.7647,"pnl":119.56,` +
+			`"unrealized_funding":0.0004,"total_unrealized":119.5604,"total_unrealized_as_margin":119.5604,"margin_equity":5119.5604,` +
+			`"available_margin":5098.031,"total_position_size":1196.0324,"unified_balances":false,"isolated":{},"cross":{"balance_value":5000.0,` +
+			`"portfolio_value":5119.5604,"collateral_value":5000.0,"initial_margin":21.5294,"initial_margin_without_orders":21.5294,` +
+			`"maintenance_margin":10.7647,"pnl":119.56,"unrealized_funding":0.0004,"total_unrealized":119.5604,"total_unrealized_as_margin":119.5604,` +
+			`"margin_equity":5119.5604,"available_margin":5098.031,"effective_leverage":0.2336,"total_position_size":1196.0324,` +
+			`"portfolio_margin_breakdown":{"market_risk":35.12,"abs_options_delta":0.02,"net_position_delta":0.06,"futures_maintenance_margin":20.7634,` +
+			`"futures_cash_value":3645.9702,"futures_upnl_cash_value":3653.221}}},"timestamp":1687383625330,"seq":5}`
+		require.NoError(t, ex.wsFuturesProcessBalances(t.Context(), wsFuturesFeedBalancesSnapshot, []byte(msg)), "wsFuturesProcessBalances must not error")
+		got := relayed(ex)
+		require.NotEmpty(t, got, "wsFuturesProcessBalances must relay the message")
+		b, ok := got[len(got)-1].(*WebsocketFuturesBalances)
+		require.True(t, ok, "wsFuturesProcessBalances must relay the message last")
+		exp := &WebsocketFuturesBalances{
+			Feed:      wsFuturesFeedBalancesSnapshot,
+			Account:   "DemoUser",
+			Timestamp: types.Time(time.UnixMilli(1687383625330)),
+			Sequence:  5,
+			Holding:   map[string]float64{},
+			Futures: map[string]WebsocketFuturesMarginAccount{"F-XBT:USD": {
+				Name:              "F-XBT:USD",
+				Pair:              "XBT/USD",
+				Unit:              "XBT",
+				PortfolioValue:    0.1221793845,
+				Balance:           0.1219368845,
+				MaintenanceMargin: 0.0003344,
+				InitialMargin:     0.0006689,
+				Available:         0.1215104845,
+				PNL:               0.0002425,
+				CashValue:         3645.9702,
+			}},
+			FlexFutures: &WebsocketFuturesFlexAccount{
+				Currencies:                 map[string]WebsocketFuturesFlexCurrency{"USD": {Quantity: 5000, Value: 5000, CollateralValue: 5000, Available: 5098.031}},
+				BalanceValue:               5000,
+				PortfolioValue:             5119.5604,
+				CollateralValue:            5000,
+				InitialMargin:              21.5294,
+				InitialMarginWithoutOrders: 21.5294,
+				MaintenanceMargin:          10.7647,
+				PNL:                        119.56,
+				UnrealisedFunding:          0.0004,
+				TotalUnrealised:            119.5604,
+				TotalUnrealisedAsMargin:    119.5604,
+				MarginEquity:               5119.5604,
+				AvailableMargin:            5098.031,
+				TotalPositionSize:          1196.0324,
+				UnifiedBalances:            new(false),
+				Isolated:                   map[string]WebsocketFuturesFlexIsolatedMargin{},
+				Cross: &WebsocketFuturesFlexCrossMargin{
+					BalanceValue:               5000,
+					PortfolioValue:             5119.5604,
+					CollateralValue:            5000,
+					InitialMargin:              21.5294,
+					InitialMarginWithoutOrders: 21.5294,
+					MaintenanceMargin:          10.7647,
+					PNL:                        119.56,
+					UnrealisedFunding:          0.0004,
+					TotalUnrealised:            119.5604,
+					TotalUnrealisedAsMargin:    119.5604,
+					MarginEquity:               5119.5604,
+					AvailableMargin:            5098.031,
+					EffectiveLeverage:          0.2336,
+					TotalPositionSize:          1196.0324,
+					PortfolioMarginBreakdown: &WebsocketFuturesPortfolioMarginBreakdown{
+						MarketRisk:                    35.12,
+						AbsoluteOptionsDelta:          0.02,
+						NetPositionDelta:              0.06,
+						FuturesMaintenanceMargin:      20.7634,
+						FuturesCashValue:              3645.9702,
+						FuturesUnrealisedPNLCashValue: 3653.221,
+					},
+				},
+			},
+		}
+		assert.Equal(t, exp, b, "wsFuturesProcessBalances should relay the snapshot as sent")
 	})
 
 	t.Run("margin account stored under its REST name", func(t *testing.T) {

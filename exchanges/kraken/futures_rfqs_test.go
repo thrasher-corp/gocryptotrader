@@ -33,13 +33,14 @@ var (
 	futuresTestSpreadAskSide = []FuturesRFQLegPrice{{Symbol: "OF_XBTUSD_261225_90000_C", Price: 2862}, {Symbol: "OF_XBTUSD_261225_100000_P", Price: 18680.25}}
 )
 
-// futuresRequireRFQRefusal requires err to be the APIError an RFQ request Kraken refused for reason returns
-func futuresRequireRFQRefusal(t *testing.T, err error, reason string) {
+// futuresRequireRFQRefusal requires err to be the APIError an RFQ request Kraken refused for reason returns, naming the
+// refused side when Kraken names one
+func futuresRequireRFQRefusal(t *testing.T, err error, reason, side string) {
 	t.Helper()
 	require.ErrorIs(t, err, errAPIResponse, "a refused RFQ request must return an API error")
 	var apiErr *APIError
 	require.ErrorAs(t, err, &apiErr, "a refused RFQ request must return an APIError")
-	assert.Equal(t, &APIError{Errors: []string{reason}}, apiErr, "APIError should hold the refusal reason")
+	assert.Equal(t, &APIError{Errors: []string{reason}, Side: side}, apiErr, "APIError should hold the refusal reason and side")
 }
 
 func TestGetFuturesOpenRFQs(t *testing.T) {
@@ -215,10 +216,10 @@ func TestPlaceFuturesRFQOffer(t *testing.T) {
 		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
 	}
 	for _, tc := range []struct {
-		name   string
-		req    *FuturesPlaceRFQOfferRequest
-		exp    *FuturesPlaceRFQOfferResponse
-		reason string
+		name         string
+		req          *FuturesPlaceRFQOfferRequest
+		exp          *FuturesPlaceRFQOfferResponse
+		reason, side string
 	}{
 		{
 			name: "package",
@@ -238,13 +239,14 @@ func TestPlaceFuturesRFQOffer(t *testing.T) {
 			name:   "refused",
 			req:    &FuturesPlaceRFQOfferRequest{RFQUID: futuresTestSpreadRFQUID, Bid: new(0.0)},
 			reason: "priceTooFarFromMarket",
+			side:   "bid",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			result, err := e.PlaceFuturesRFQOffer(t.Context(), tc.req)
 			if tc.reason != "" {
-				futuresRequireRFQRefusal(t, err, tc.reason)
+				futuresRequireRFQRefusal(t, err, tc.reason, tc.side)
 				return
 			}
 			require.NoError(t, err, "PlaceFuturesRFQOffer must not error")
@@ -270,7 +272,7 @@ func TestCancelFuturesRFQOffer(t *testing.T) {
 	err = e.CancelFuturesRFQOffer(t.Context(), &FuturesCancelRFQOfferRequest{RFQUID: futuresTestSingleRFQUID, OfferUID: futuresTestOfferUID})
 	require.NoError(t, err, "CancelFuturesRFQOffer must not error")
 	err = e.CancelFuturesRFQOffer(t.Context(), &FuturesCancelRFQOfferRequest{RFQUID: futuresTestSpreadRFQUID})
-	futuresRequireRFQRefusal(t, err, "offerNotFound")
+	futuresRequireRFQRefusal(t, err, "offerNotFound", "")
 }
 
 func TestGetFuturesAccountOpenRFQs(t *testing.T) {
@@ -365,7 +367,7 @@ func TestCreateFuturesRFQ(t *testing.T) {
 			t.Parallel()
 			result, err := e.CreateFuturesRFQ(t.Context(), tc.req)
 			if tc.reason != "" {
-				futuresRequireRFQRefusal(t, err, tc.reason)
+				futuresRequireRFQRefusal(t, err, tc.reason, "")
 				return
 			}
 			require.NoError(t, err, "CreateFuturesRFQ must not error")
@@ -393,7 +395,7 @@ func TestCancelFuturesRFQ(t *testing.T) {
 		assert.Equal(t, exp, result, "CancelFuturesRFQ should decode every field")
 	}
 	_, err = e.CancelFuturesRFQ(t.Context(), "0d4c3b2a-1f0e-4d9c-8b7a-6f5e4d3c2b1a")
-	futuresRequireRFQRefusal(t, err, "rfqNotFound")
+	futuresRequireRFQRefusal(t, err, "rfqNotFound", "")
 }
 
 func TestAcceptFuturesRFQOffer(t *testing.T) { //nolint:tparallel // serial cases run before the later calls of the same method
@@ -426,7 +428,7 @@ func TestAcceptFuturesRFQOffer(t *testing.T) { //nolint:tparallel // serial case
 		assert.Equal(t, exp, result, "AcceptFuturesRFQOffer should decode every field")
 	}
 	_, err = e.AcceptFuturesRFQOffer(t.Context(), &FuturesAcceptRFQOfferRequest{RFQUID: futuresTestOwnRFQUID, Ask: new(1408.25)})
-	futuresRequireRFQRefusal(t, err, "offerNoLongerValid")
+	futuresRequireRFQRefusal(t, err, "offerNoLongerValid", "")
 }
 
 func TestFuturesRFQRequest(t *testing.T) {
@@ -435,6 +437,8 @@ func TestFuturesRFQRequest(t *testing.T) {
 		switch r.URL.Path {
 		case "/derivatives/api/v3/rfqs/open-rfqs/refused":
 			_, _ = w.Write([]byte(`{"result":"success","serverTime":"2026-10-09T00:52:46.815Z","reason":"rfqNotFound"}`))
+		case "/derivatives/api/v3/rfqs/place-offer/" + futuresTestSingleRFQUID:
+			_, _ = w.Write([]byte(`{"result":"success","status":"failed","serverTime":"2026-10-09T00:37:05.417Z","reason":"priceTooFarFromMarket","side":"ask"}`))
 		case "/derivatives/api/v3/rfqs/open-rfqs/array":
 			_, _ = w.Write([]byte(`[]`))
 		case "/derivatives/api/v3/rfqs/open-rfqs/forbidden":
@@ -453,7 +457,7 @@ func TestFuturesRFQRequest(t *testing.T) {
 	assert.NoError(t, ex.futuresRFQRequest(t.Context(), http.MethodDelete, "/api/v3/rfqs/open-rfqs/"+futuresTestOwnRFQUID, url.Values{}, nil), "futuresRFQRequest should accept a nil result")
 
 	err := ex.futuresRFQRequest(t.Context(), http.MethodDelete, "/api/v3/rfqs/open-rfqs/refused", nil, &result)
-	futuresRequireRFQRefusal(t, err, "rfqNotFound")
+	futuresRequireRFQRefusal(t, err, "rfqNotFound", "")
 
 	err = ex.futuresRFQRequest(t.Context(), http.MethodDelete, "/api/v3/rfqs/open-rfqs/array", nil, &result)
 	assert.Error(t, err, "futuresRFQRequest should reject a response that is not an object")
@@ -463,6 +467,12 @@ func TestFuturesRFQRequest(t *testing.T) {
 	require.ErrorAs(t, err, &apiErr, "futuresRFQRequest must return the API error of an error status")
 	assert.Equal(t, []string{"code 95: Account is not permitted to perform the requested trading operation"}, apiErr.Errors, "APIError should hold the coded error")
 	assert.ErrorIs(t, err, request.ErrBadStatus, "futuresRFQRequest should keep the status error")
+
+	t.Run("refusal naming the refused side", func(t *testing.T) {
+		t.Parallel()
+		err := ex.futuresRFQRequest(t.Context(), http.MethodPost, "/api/v3/rfqs/place-offer/"+futuresTestSingleRFQUID, url.Values{"ask": {"0"}}, nil)
+		futuresRequireRFQRefusal(t, err, "priceTooFarFromMarket", "ask")
+	})
 }
 
 func TestFuturesRFQCheckPackagePrices(t *testing.T) {

@@ -2,9 +2,11 @@ package kraken
 
 import (
 	"bytes"
+	"math"
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -149,6 +151,29 @@ var (
 		TradeIDs:        []string{"TJUW2K-FLX2N-AR2FLU", "TCWJEG-FL4SZ-3FKGH6"},
 		CloseTime:       types.Time(time.UnixMicro(1688592012233500)),
 	}
+	accountDataStrategyOrder = OrderInfoResponse{
+		Status:   "closed",
+		OpenTime: types.Time(time.UnixMicro(1781167300204100)),
+		Description: OrderDescription{
+			Pair:       "XBTUSD",
+			Side:       "sell",
+			OrderType:  "limit",
+			Price:      OrderPrice{Value: 67000},
+			Leverage:   "none",
+			Summary:    "sell 0.25000000 XBTUSD @ limit 67000.0",
+			AssetClass: "forex",
+		},
+		TimeInForce:    "ioc",
+		Volume:         0.25,
+		VolumeExecuted: 0.25,
+		Cost:           16762.525,
+		Fee:            26.82004,
+		AveragePrice:   67050.1,
+		StrategyID:     "ASMBA64-R23M2-J7JRJV",
+		StrategyType:   "twap",
+		OrderFlags:     "fciq",
+		CloseTime:      types.Time(time.UnixMicro(1781167300205900)),
+	}
 	accountDataClosingTrade = TradeInfoResponse{
 		OrderID:             "OQCLML-BW3P3-BUCMWZ",
 		PositionID:          "TF5GVO-T7ZZ2-6NBKBI",
@@ -292,17 +317,22 @@ func TestGetTradeBalance(t *testing.T) {
 	require.NoError(t, err, "GetTradeBalance must not error")
 	if mockTests {
 		exp := &TradeBalanceResponse{
-			EquivalentBalance:   1101.3425,
-			TradeBalance:        392.2264,
-			MarginAmount:        7.0354,
-			UnrealisedNetPNL:    -10.0232,
-			CostBasis:           21.1063,
-			Valuation:           31.1297,
-			Equity:              382.2032,
-			FreeMargin:          375.1678,
-			FreeMarginForOrders: 368.441,
-			MarginLevel:         5432.57,
-			UnexecutedValue:     15,
+			EquivalentBalance:            1101.3425,
+			TradeBalance:                 392.2264,
+			MarginAmount:                 7.0354,
+			UnrealisedNetPNL:             -10.0232,
+			CostBasis:                    21.1063,
+			Valuation:                    31.1297,
+			Equity:                       382.2032,
+			FreeMargin:                   375.1678,
+			FreeMarginForOrders:          368.441,
+			MarginLevel:                  5432.57,
+			UnexecutedValue:              15,
+			CreditLiability:              100,
+			UnifiedUnrealisedPNL:         89.9768,
+			LiquidationMarginRequirement: 81.0177,
+			LiquidationMarginLevel:       471.75,
+			LiquidationMarginByProduct:   &LiquidationMarginByProduct{SpotMargin: 3.5177, CreditLine: 25, FlexLine: 12.5, Derivatives: 40},
 		}
 		assert.Equal(t, exp, result, "GetTradeBalance should decode every field")
 		return
@@ -408,6 +438,11 @@ func TestGetClosedOrders(t *testing.T) {
 				Closed: map[string]OrderInfoResponse{"OMMDB2-FSB6Z-7W3HPO": accountDataFilledOrder},
 				Cursor: PageCursor{Next: "gqNrZXm-Q2xvc2VkMw"},
 			},
+		},
+		{
+			name: "strategy order",
+			req:  &ClosedOrdersRequest{Start: time.Unix(1781166400, 0), End: time.Unix(1781173600, 0)},
+			exp:  &ClosedOrdersResponse{Closed: map[string]OrderInfoResponse{"OT6WQ2-K7Q2M-RS8VNE": accountDataStrategyOrder}, Count: 1},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1190,19 +1225,20 @@ func TestGetAPIKeyInfo(t *testing.T) {
 	require.NoError(t, err, "GetAPIKeyInfo must not error")
 	if mockTests {
 		exp := &APIKeyInfoResponse{
-			Name:         "my-api-key",
-			Key:          "mock-api-key",
-			Nonce:        1772627060997,
-			NonceWindow:  5,
-			Permissions:  []string{"query-funds", "withdraw-funds", "query-open-trades", "modify-trades"},
-			IIBAN:        "AA88 N84G WOAK NMOI",
-			ValidUntil:   types.Time(time.Unix(1804163060, 0)),
-			QueryFrom:    types.Time(time.Unix(1767225600, 0)),
-			QueryTo:      types.Time(time.Unix(1798761600, 0)),
-			CreatedTime:  types.Time(time.Unix(1772542900, 0)),
-			ModifiedTime: types.Time(time.Unix(1772543095, 0)),
-			IPAllowlist:  []string{"203.0.113.0/24", "198.51.100.7"},
-			LastUsed:     types.Time(time.Unix(1772627061, 0)),
+			Name:             "my-api-key",
+			Key:              "mock-api-key",
+			Nonce:            1772627060997,
+			NonceWindow:      5,
+			Permissions:      []string{"query-funds", "withdraw-funds", "query-open-trades", "modify-trades"},
+			IIBAN:            "AA88 N84G WOAK NMOI",
+			ValidUntil:       types.Time(time.Unix(1804163060, 0)),
+			QueryFrom:        types.Time(time.Unix(1767225600, 0)),
+			QueryTo:          types.Time(time.Unix(1798761600, 0)),
+			CreatedTime:      types.Time(time.Unix(1772542900, 0)),
+			ModifiedTime:     types.Time(time.Unix(1772543095, 0)),
+			IPAllowlist:      []string{"203.0.113.0/24", "198.51.100.7"},
+			LastUsed:         types.Time(time.Unix(1772627061, 0)),
+			SigningAlgorithm: "v_1",
 		}
 		assert.Equal(t, exp, result, "GetAPIKeyInfo should decode every field")
 		return
@@ -1229,6 +1265,38 @@ func TestAPIKeyInfoResponseUnmarshalJSON(t *testing.T) {
 	assert.Equal(t, exp, result, "UnmarshalJSON should decode the camelCase names as the schema's")
 	assert.Error(t, result.UnmarshalJSON([]byte(`[]`)), "UnmarshalJSON should reject an array")
 	assert.Error(t, result.UnmarshalJSON([]byte(`{"nonce":"next"}`)), "UnmarshalJSON should reject a nonce that is not an integer")
+	for _, tc := range []struct {
+		name, body string
+		want       uint64
+		err        error
+	}{
+		{name: "quoted snake_case nonce window", body: `{"nonce_window":"5"}`, want: 5},
+		{name: "bare snake_case nonce window", body: `{"nonce_window":5}`, want: 5},
+		{name: "quoted camelCase nonce window", body: `{"nonceWindow":"5"}`, want: 5},
+		{name: "bare camelCase nonce window", body: `{"nonceWindow":5}`, want: 5},
+		{name: "quoted largest nonce window", body: `{"nonce_window":"18446744073709551615"}`, want: math.MaxUint64},
+		{name: "quoted nonce window with an escaped digit", body: `{"nonce_window":"\u0035"}`, want: 5},
+		{name: "quoted nonce window above the largest", body: `{"nonce_window":"18446744073709551616"}`, err: strconv.ErrRange},
+		{name: "quoted nonce window that is not an integer", body: `{"nonce_window":"none"}`, err: strconv.ErrSyntax},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var decoded APIKeyInfoResponse
+			err := decoded.UnmarshalJSON([]byte(tc.body))
+			if tc.err != nil {
+				assert.ErrorIs(t, err, tc.err, "UnmarshalJSON should reject the nonce window")
+				return
+			}
+			require.NoError(t, err, "UnmarshalJSON must not error")
+			assert.Equal(t, tc.want, decoded.NonceWindow, "UnmarshalJSON should decode the nonce window")
+		})
+	}
+	t.Run("nonce window marshalled as a number", func(t *testing.T) {
+		t.Parallel()
+		encoded, err := json.Marshal(APIKeyInfoResponse{NonceWindow: 5})
+		require.NoError(t, err, "Marshal must not error")
+		assert.Contains(t, string(encoded), `"nonce_window":5,`, "Marshal should encode the nonce window as a number")
+	})
 }
 
 func TestListWalletAccounts(t *testing.T) {

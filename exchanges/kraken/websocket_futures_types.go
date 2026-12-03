@@ -2,6 +2,7 @@ package kraken
 
 import (
 	"errors"
+	"time"
 
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
@@ -244,6 +245,8 @@ type WebsocketFuturesMarginAccount struct {
 	Available         float64 `json:"available"`
 	UnrealisedFunding float64 `json:"unrealized_funding"`
 	PNL               float64 `json:"pnl"`
+	// CashValue is the account's cash value in USD, which Kraken documents on a balances snapshot but not an update
+	CashValue float64 `json:"cash_value"`
 }
 
 // WebsocketFuturesFlexAccount is the multi-collateral wallet
@@ -304,6 +307,24 @@ type WebsocketFuturesFlexCrossMargin struct {
 	MarginEquity               float64 `json:"margin_equity"`
 	AvailableMargin            float64 `json:"available_margin"`
 	EffectiveLeverage          float64 `json:"effective_leverage"`
+	// TotalPositionSize is the USD size of the cross margin positions together
+	TotalPositionSize        float64                                   `json:"total_position_size"`
+	PortfolioMarginBreakdown *WebsocketFuturesPortfolioMarginBreakdown `json:"portfolio_margin_breakdown"`
+}
+
+// WebsocketFuturesPortfolioMarginBreakdown breaks the portfolio margin calculation of the cross margin positions down
+// into its components
+type WebsocketFuturesPortfolioMarginBreakdown struct {
+	// MarketRisk is the portfolio's non-delta market risk
+	MarketRisk           float64 `json:"market_risk"`
+	AbsoluteOptionsDelta float64 `json:"abs_options_delta"`
+	NetPositionDelta     float64 `json:"net_position_delta"`
+	// FuturesMaintenanceMargin is the maintenance margin of every futures position in the portfolio
+	FuturesMaintenanceMargin float64 `json:"futures_maintenance_margin"`
+	// FuturesCashValue is the USD cash value of the single-collateral wallets together, and FuturesUnrealisedPNLCashValue
+	// that value with their unrealised profit and loss
+	FuturesCashValue              float64 `json:"futures_cash_value"`
+	FuturesUnrealisedPNLCashValue float64 `json:"futures_upnl_cash_value"`
 }
 
 // WebsocketFuturesPositions holds the account's open futures positions
@@ -335,6 +356,8 @@ type WebsocketFuturesPosition struct {
 	// as AAPLx
 	PNLCurrency      string  `json:"pnl_currency"`
 	MaxFixedLeverage float64 `json:"max_fixed_leverage"`
+	// FillTime is when the position's latest fill occurred
+	FillTime time.Time `json:"fill_time"`
 	// ImpliedVolatility and the Greeks are sent for options positions
 	ImpliedVolatility float64 `json:"iv"`
 	Delta             float64 `json:"delta"`

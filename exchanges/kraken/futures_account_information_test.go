@@ -158,6 +158,16 @@ func TestGetFuturesOpenPositions(t *testing.T) {
 						Rho:               61.08,
 					},
 				},
+				{
+					Symbol:               "PF_ETHUSD",
+					Side:                 "long",
+					Size:                 0.5,
+					AverageEntryPrice:    2385.5,
+					UnrealisedPNL:        3.25,
+					UnrealisedFunding:    -0.0021,
+					PNLCurrency:          currency.USD,
+					CrossMaximumLeverage: 12.5,
+				},
 			},
 			ServerTime: futuresTradingTestTime(8, 31, 0, 375),
 		}

@@ -630,6 +630,13 @@ func TestAPIError(t *testing.T) {
 	err = &APIError{Errors: []string{"API: Invalid key"}, Type: "tag:kraken.com,2025:InvalidKey"}
 	assert.Equal(t, "API error response: API: Invalid key (tag:kraken.com,2025:InvalidKey)", err.Error(), "Error should name the problem type")
 	assert.ErrorIs(t, err, request.ErrAuthRequestFailed, "APIError should match the problem type's mapped error")
+
+	t.Run("refused RFQ offer side", func(t *testing.T) {
+		t.Parallel()
+		err := &APIError{Errors: []string{"priceTooFarFromMarket"}, Side: "bid"}
+		assert.Equal(t, "API error response: priceTooFarFromMarket (bid side)", err.Error(), "Error should name the side whose validation refused the offer")
+		assert.ErrorIs(t, err, errAPIResponse, "APIError should match errAPIResponse")
+	})
 }
 
 func TestDecodeErrorBody(t *testing.T) { //nolint:tparallel // the cases decode into one resp in order

@@ -479,6 +479,8 @@ type FundingDeposit struct {
 	// Fee is nil until the deposit completes
 	Fee          *FundingAmount `json:"fee"`
 	CreationTime time.Time      `json:"create_time"`
+	// OnChainTransaction is the deposit's blockchain transaction hash, when it has one
+	OnChainTransaction string `json:"onchain_transaction"`
 }
 
 // FundingMethodsRequest holds the parameters of List Funding Methods

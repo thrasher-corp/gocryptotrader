@@ -203,7 +203,7 @@ func (e *Exchange) futuresRFQRequest(ctx context.Context, method, path string, p
 		return err
 	}
 	if refusal.Reason != "" {
-		return &APIError{Errors: []string{refusal.Reason}}
+		return &APIError{Errors: []string{refusal.Reason}, Side: refusal.Side}
 	}
 	if result == nil {
 		return nil

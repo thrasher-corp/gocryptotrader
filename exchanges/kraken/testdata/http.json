@@ -807,6 +807,53 @@
      },
      "headers": {},
      "queryString": ""
+    },
+    {
+     "bodyParams": "{\"end\": 1781173600, \"nonce\": 1, \"start\": 1781166400}",
+     "data": {
+      "error": [],
+      "result": {
+       "closed": {
+        "OT6WQ2-K7Q2M-RS8VNE": {
+         "cl_ord_id": null,
+         "closetm": 1781167300.2059,
+         "cost": "16762.52500",
+         "descr": {
+          "aclass": "forex",
+          "close": "",
+          "leverage": "none",
+          "order": "sell 0.25000000 XBTUSD @ limit 67000.0",
+          "ordertype": "limit",
+          "pair": "XBTUSD",
+          "price": "67000.0",
+          "price2": "0",
+          "type": "sell"
+         },
+         "expiretm": 0,
+         "fee": "26.82004",
+         "limitprice": "0.00000",
+         "misc": "",
+         "oflags": "fciq",
+         "opentm": 1781167300.2041,
+         "price": "67050.1",
+         "reason": null,
+         "refid": null,
+         "starttm": 0,
+         "status": "closed",
+         "stopprice": "0.00000",
+         "strategy_id": "ASMBA64-R23M2-J7JRJV",
+         "strategy_type": "twap",
+         "time_in_force": "ioc",
+         "userref": null,
+         "vol": "0.25000000",
+         "vol_exec": "0.25000000"
+        }
+       },
+       "count": 1
+      }
+     },
+     "headers": {},
+     "queryString": ""
     }
    ]
   },
@@ -1766,7 +1813,7 @@
        "last_used": "1772627061",
        "modified_time": "1772543095",
        "nonce": "1772627060997",
-       "nonce_window": 5,
+       "nonce_window": "5",
        "permissions": [
         "query-funds",
         "withdraw-funds",
@@ -1775,6 +1822,7 @@
        ],
        "query_from": "1767225600",
        "query_to": "1798761600",
+       "signing_alg": "v_1",
        "valid_until": "1804163060"
       }
      },
@@ -2713,14 +2761,24 @@
       "error": [],
       "result": {
        "c": "21.1063",
+       "cl": "100.0000",
        "e": "382.2032",
        "eb": "1101.3425",
+       "lml": "471.75",
+       "lmr": "81.0177",
+       "lmr_by_product": {
+        "credit_line": "25.0000",
+        "derivatives": "40.0000",
+        "flexline": "12.5000",
+        "spot_margin": "3.5177"
+       },
        "m": "7.0354",
        "mf": "375.1678",
        "mfo": "368.4410",
        "ml": "5432.57",
        "n": "-10.0232",
        "tb": "392.2264",
+       "upl": "89.9768",
        "uv": "15.0000",
        "v": "31.1297"
       }
@@ -7392,11 +7450,13 @@
      "data": {
       "leveragePreferences": [
        {
+        "marginMode": "isolated",
         "maxLeverage": 10,
         "symbol": "PF_XBTUSD"
        },
        {
-        "maxLeverage": 25,
+        "marginMode": "cross",
+        "maxLeverage": 12.5,
         "symbol": "PF_ETHUSD"
        }
       ],
@@ -7425,6 +7485,24 @@
      },
      "headers": {},
      "queryString": "symbol=PF_XBTUSD"
+    },
+    {
+     "bodyParams": "",
+     "data": {
+      "result": "success",
+      "serverTime": "2026-10-09T08:43:15.450Z"
+     },
+     "headers": {},
+     "queryString": "marginMode=cross&maxLeverage=20&symbol=PF_XBTUSD"
+    },
+    {
+     "bodyParams": "",
+     "data": {
+      "result": "success",
+      "serverTime": "2026-10-09T08:43:07.425Z"
+     },
+     "headers": {},
+     "queryString": "marginMode=isolated&maxLeverage=10&symbol=PF_XBTUSD"
     }
    ]
   },
@@ -7546,6 +7624,17 @@
         "symbol": "OP_XBTUSD_261225_C_90000",
         "unrealizedFunding": null,
         "unrealizedPnl": 12.34
+       },
+       {
+        "crossMaxLeverage": 12.5,
+        "maxFixedLeverage": null,
+        "pnlCurrency": "USD",
+        "price": 2385.5,
+        "side": "long",
+        "size": 0.5,
+        "symbol": "PF_ETHUSD",
+        "unrealizedFunding": -0.0021,
+        "unrealizedPnl": 3.25
        }
       ],
       "result": "success",
@@ -8254,7 +8343,8 @@
      "data": {
       "offerUId": "0b8e1f37-5c2a-4d6e-a8f1-9e3c7b2d4a61",
       "result": "success",
-      "serverTime": "2026-10-09T00:36:20.512Z"
+      "serverTime": "2026-10-09T00:36:20.512Z",
+      "status": "placed"
      },
      "headers": {},
      "queryString": "ask=1408.25&bid=1395.5"
@@ -8268,7 +8358,8 @@
      "data": {
       "offerUId": "93d0c6a1-2e4b-4f8a-b7c5-1a6d9e3f0b28",
       "result": "success",
-      "serverTime": "2026-10-09T00:36:25.044Z"
+      "serverTime": "2026-10-09T00:36:25.044Z",
+      "status": "placed"
      },
      "headers": {},
      "queryString": "askSide=%5B%7B%22tradeable%22%3A%22OF_XBTUSD_261225_90000_C%22%2C%22price%22%3A2862%7D%2C%7B%22tradeable%22%3A%22OF_XBTUSD_261225_100000_P%22%2C%22price%22%3A18680.25%7D%5D&bidSide=%5B%7B%22tradeable%22%3A%22OF_XBTUSD_261225_90000_C%22%2C%22price%22%3A2835.5%7D%2C%7B%22tradeable%22%3A%22OF_XBTUSD_261225_100000_P%22%2C%22price%22%3A18720%7D%5D"
@@ -8278,7 +8369,9 @@
      "data": {
       "reason": "priceTooFarFromMarket",
       "result": "success",
-      "serverTime": "2026-10-09T00:36:26.318Z"
+      "serverTime": "2026-10-09T00:36:26.318Z",
+      "side": "bid",
+      "status": "failed"
      },
      "headers": {},
      "queryString": "bid=0"
@@ -10427,6 +10520,7 @@
         },
         "method_id": "3e7f8072-cc6d-4394-982a-5f4ca6ab27dd",
         "network_id": "b336ce74-8d60-42b8-8714-b1095e06b711",
+        "onchain_transaction": "0d0a8f941a1ee0caeca3396757c847e0a3fa326d6994c320b4f283db99cd5e48",
         "status": "success"
        },
        {
@@ -10441,6 +10535,7 @@
         "deposit_id": "FTAsxe1-PHt8Ni7NodvtOEw8FBvLAJ",
         "method_id": "a897bb0b-e7bc-4eff-969f-433bc811e4ad",
         "network_id": "b336ce74-8d60-42b8-8714-b1095e06b711",
+        "onchain_transaction": "0941a1d057c847e0a3fa326da8fee0caeca339676994c320283db99cdb4f5e48",
         "status": "pending"
        }
       ],

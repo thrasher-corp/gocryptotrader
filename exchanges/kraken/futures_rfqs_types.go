@@ -170,7 +170,9 @@ type futuresRFQCreationLeg struct {
 	Size      float64 `json:"size"`
 }
 
-// futuresRFQRefusal holds the reason Kraken gives, beside a success result, for refusing an RFQ request
+// futuresRFQRefusal holds the reason Kraken gives, beside a success result, for refusing an RFQ request, and the side,
+// bid or ask, whose validation refused an offer
 type futuresRFQRefusal struct {
 	Reason string `json:"reason"`
+	Side   string `json:"side"`
 }
