@@ -182,10 +182,16 @@ func (e *Exchange) StringToOrderTypeAndTimeInForce(oType string) (order.Type, or
 	}
 }
 
+// spotBatchOrderLimit is the most orders one batch request places
+const spotBatchOrderLimit = 20
+
 // CreateBatchOrder places up to 20 orders for one symbol in a single request.
 func (e *Exchange) CreateBatchOrder(ctx context.Context, args []BatchOrderCreationParam) ([]*OrderDetail, error) {
 	if len(args) == 0 {
 		return nil, common.ErrEmptyParams
+	}
+	if len(args) > spotBatchOrderLimit {
+		return nil, fmt.Errorf("%w: %d orders, at most %d", errTooManyOrders, len(args), spotBatchOrderLimit)
 	}
 	for i := range args {
 		if args[i] == (BatchOrderCreationParam{}) {
@@ -193,6 +199,11 @@ func (e *Exchange) CreateBatchOrder(ctx context.Context, args []BatchOrderCreati
 		}
 		if args[i].Symbol.IsEmpty() {
 			return nil, currency.ErrSymbolStringEmpty
+		}
+		// Compared as sent, since pairs equal as currencies can be written as different symbols, and pairs split
+		// differently as the same one
+		if args[i].Symbol.String() != args[0].Symbol.String() {
+			return nil, fmt.Errorf("%w: order %d is for %s, order 0 for %s", errMixedBatchSymbols, i, args[i].Symbol, args[0].Symbol)
 		}
 		if args[i].Side == "" {
 			return nil, order.ErrSideIsInvalid

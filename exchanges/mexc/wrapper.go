@@ -964,7 +964,8 @@ func (e *Exchange) GetServerTime(ctx context.Context, a asset.Item) (time.Time, 
 }
 
 // SubmitOrder submits a new order. Take-profit, stop-loss and stop entry settings, a slippage tolerance, a trigger price
-// and an end time are refused, since the order would be placed without them
+// and an end time are refused, since the order would be placed without them, and so are reduce-only, leverage and a
+// margin type on a spot order, which is a cash order
 func (e *Exchange) SubmitOrder(ctx context.Context, s *order.Submit) (*order.SubmitResponse, error) {
 	if err := s.Validate(e.GetTradingRequirements()); err != nil {
 		return nil, err
@@ -988,6 +989,15 @@ func (e *Exchange) SubmitOrder(ctx context.Context, s *order.Submit) (*order.Sub
 	}
 	switch s.AssetType {
 	case asset.Spot:
+		if s.ReduceOnly {
+			return nil, fmt.Errorf("%w on a %s order", errReduceOnlyUnsupported, s.AssetType)
+		}
+		if s.Leverage != 0 && s.Leverage != 1 {
+			return nil, fmt.Errorf("%w on a %s order: %v", order.ErrSubmitLeverageNotSupported, s.AssetType, s.Leverage)
+		}
+		if s.MarginType != margin.Unset && s.MarginType != margin.NoMargin {
+			return nil, fmt.Errorf("%w %s on a %s order", margin.ErrMarginTypeUnsupported, s.MarginType, s.AssetType)
+		}
 		orderTypeString, err := e.OrderTypeStringFromOrderTypeAndTimeInForce(s.Type, s.TimeInForce)
 		if err != nil {
 			return nil, err
@@ -1049,8 +1059,6 @@ func (e *Exchange) SubmitOrder(ctx context.Context, s *order.Submit) (*order.Sub
 			Type:            orderType,
 			Side:            orderSide,
 			AssetType:       asset.Spot,
-			Leverage:        s.Leverage,
-			ReduceOnly:      s.ReduceOnly,
 			Status:          ordStatus,
 			QuoteAmount:     s.QuoteAmount,
 			OrderID:         result.OrderID,
@@ -1932,8 +1940,10 @@ func (e *Exchange) appendFuturesOrders(ctx context.Context, details *[]order.Det
 
 // GetOrderHistory retrieves account order information
 // Can Limit response to specific order status. Without a start and end time the venue returns the
-// last 24 hours of spot orders, and it serves at most the last 7 days of them. Futures orders are read
-// in 90 day parts up to now, and without a start and end time the venue returns the last 7 days.
+// last 24 hours of spot orders, and it serves at most the last 7 days of them. A pair holding more spot
+// orders than one request returns is read in smaller windows, which needs a start and an end time.
+// Futures orders are read in 90 day parts up to now, and without a start and end time the venue returns
+// the last 7 days.
 func (e *Exchange) GetOrderHistory(ctx context.Context, getOrdersRequest *order.MultiOrderRequest) (order.FilteredOrders, error) {
 	if err := getOrdersRequest.Validate(); err != nil {
 		return nil, err
@@ -1948,18 +1958,16 @@ func (e *Exchange) GetOrderHistory(ctx context.Context, getOrdersRequest *order.
 			return nil, currency.ErrCurrencyPairsEmpty
 		}
 		var details []order.Detail
-		for p := range getOrdersRequest.Pairs {
-			pair := getOrdersRequest.Pairs[p].Format(pairFormat)
-			result, err := e.GetAllOrders(ctx, pair, getOrdersRequest.StartTime, getOrdersRequest.EndTime, 1000)
-			if err != nil {
-				return nil, err
+		// A pair asked for twice, in any format, is read once. Each pair keeps its own order IDs, which MEXC does not
+		// document as unique across symbols
+		symbols := make(common.Seen[string])
+		for _, p := range getOrdersRequest.Pairs {
+			pair := p.Format(pairFormat)
+			if symbols.CheckAndRecord(pair.String()) {
+				continue
 			}
-			for r := range result {
-				detail, err := e.orderDetailFromRESTOrder(result[r], pair)
-				if err != nil {
-					return nil, err
-				}
-				details = append(details, detail)
+			if err := e.spotOrderHistory(ctx, pair, getOrdersRequest.StartTime, getOrdersRequest.EndTime, make(common.Seen[string]), &details); err != nil {
+				return nil, err
 			}
 		}
 		// The request's side and type filters were ignored; apply them here so a caller asking for
@@ -2004,6 +2012,52 @@ func (e *Exchange) GetOrderHistory(ctx context.Context, getOrdersRequest *order.
 // historyWindow is a window of a history request
 type historyWindow struct {
 	start, end time.Time
+}
+
+// spotOrderHistoryPageLimit is the most orders allOrders returns for one request
+const spotOrderHistoryPageLimit = 1000
+
+// spotOrderHistory appends a pair's orders in a window to details. allOrders returns one page of orders and documents
+// neither their order nor whether its bounds are inclusive, so a full page is read again as two windows overlapping by
+// a millisecond, which misses no order between them whichever bounds the venue includes, and an order listed in both is
+// kept once
+func (e *Exchange) spotOrderHistory(ctx context.Context, pair currency.Pair, start, end time.Time, seen common.Seen[string], details *[]order.Detail) error {
+	orders, err := e.GetAllOrders(ctx, pair, start, end, spotOrderHistoryPageLimit)
+	if err != nil {
+		return err
+	}
+	if len(orders) < spotOrderHistoryPageLimit {
+		for _, o := range orders {
+			// Orders are kept once by their IDs, so one listed without an ID could not be told from another
+			if o == nil || o.OrderID == "" {
+				return fmt.Errorf("%w: %s's history lists an order without one", errOrderIDMissing, pair)
+			}
+			if seen.CheckAndRecord(o.OrderID) {
+				continue
+			}
+			detail, err := e.orderDetailFromRESTOrder(o, pair)
+			if err != nil {
+				return err
+			}
+			*details = append(*details, detail)
+		}
+		return nil
+	}
+	if start.IsZero() || end.IsZero() {
+		return fmt.Errorf("%w: %s has %d orders or more, and splitting them needs a start and an end time", errIncompleteOrderHistory, pair, spotOrderHistoryPageLimit)
+	}
+	from, to := start.UnixMilli(), end.UnixMilli()
+	if to-from < 3 {
+		return fmt.Errorf("%w: %s has %d orders or more between %s and %s", errIncompleteOrderHistory, pair, spotOrderHistoryPageLimit, start, end)
+	}
+	// The windows meet at the middle, or at now if that is earlier, as a window starting after now would be refused
+	// while the venue, whose clock times the orders, can list orders after now by this clock. They meet after the window
+	// starts, so that each is narrower than the window
+	middle := max(from+1, min(from+(to-from)/2, time.Now().UnixMilli()))
+	if err := e.spotOrderHistory(ctx, pair, start, time.UnixMilli(middle+1), seen, details); err != nil {
+		return err
+	}
+	return e.spotOrderHistory(ctx, pair, time.UnixMilli(middle), end, seen, details)
 }
 
 // futuresHistoryWindows splits a window into the 90 day windows the futures history endpoints serve. A window missing

@@ -890,6 +890,7 @@ func (e *Exchange) processFuturesPosition(ctx context.Context, data []byte) erro
 		Leverage:                  decimal.NewFromInt(int64(min(p.Leverage, math.MaxInt64))),
 		PositionMargin:            decimal.MustFromFloat(p.InitialMargin),
 		InitialMarginRequirement:  decimal.MustFromFloat(p.InitialMargin),
+		MaintenanceMarginFraction: decimal.MustFromFloat(p.MarginRatio),
 		EstimatedLiquidationPrice: decimal.MustFromFloat(p.LiquidatePrice),
 		UpdateID:                  int64(min(p.Version, math.MaxInt64)),
 		RealisedPNL:               decimal.MustFromFloat(p.RealisedPNL),

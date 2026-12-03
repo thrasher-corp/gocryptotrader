@@ -50,6 +50,9 @@ type Exchange struct {
 	// spotListenKeyRefused records that the venue refused a listen key, which only the private spot channels need,
 	// so that they are left out from then on while the private futures channels, which log in with the API key, are not
 	spotListenKeyRefused atomic.Bool
+	// pendingListenKey holds the listen key generatePrivateSubscriptions minted during a connect until wsDial dials the
+	// private connection with it
+	pendingListenKey atomic.Pointer[string]
 }
 
 const (
@@ -71,6 +74,7 @@ var (
 	errPaginationLimitIsRequired            = errors.New("limit is required")
 	errBatchOrderRejected                   = errors.New("batch order rejected")
 	errListenKeyRequired                    = errors.New("listen key is required")
+	errEmptyListenKey                       = errors.New("listen key reply holds no key")
 	errCancelAllOrdersFailed                = errors.New("cancel all orders failed")
 	errAccessKeyRequired                    = errors.New("access key is required")
 	errIPWhiteListRequired                  = errors.New("at least one whitelisted IP address is required")
@@ -121,6 +125,10 @@ var (
 	errSlippageToleranceUnsupported         = errors.New("a slippage tolerance is not supported")
 	errTriggerPriceUnsupported              = errors.New("a trigger price is not supported")
 	errEndTimeUnsupported                   = errors.New("an end time is not supported")
+	errReduceOnlyUnsupported                = errors.New("reduce-only is not supported")
+	errMixedBatchSymbols                    = errors.New("a batch places the orders of one symbol")
+	errIncompleteOrderHistory               = errors.New("the order history cannot be read in full")
+	errOrderIDMissing                       = errors.New("order id missing")
 	errNumberNotFinite                      = errors.New("number not finite")
 )
 

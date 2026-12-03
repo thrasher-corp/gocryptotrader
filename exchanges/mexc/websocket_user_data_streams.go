@@ -74,9 +74,8 @@ const listenKeyCloseTimeout = 5 * time.Second
 // the key, since the venue caps the listen keys an account may hold and every reconnect mints a new
 // one. The renewer stops when the manager shuts down or its context is cancelled; a connection lost on
 // its own is only noticed at the next renewal tick, so its key is released up to one interval later.
+// The caller counts the renewer in the manager's wait group.
 func (e *Exchange) keepListenKeyAlive(ctx context.Context, conn websocket.Connection, listenKey string) {
-	e.Websocket.Wg.Add(1)
-	defer e.Websocket.Wg.Done()
 	defer e.releaseListenKey(ctx, listenKey)
 	renew := time.NewTicker(listenKeyKeepAliveInterval)
 	defer renew.Stop()
@@ -98,6 +97,20 @@ func (e *Exchange) keepListenKeyAlive(ctx context.Context, conn websocket.Connec
 			}
 		}
 	}
+}
+
+// mintListenKey mints a listen key for the private spot connection. A refusal, or a reply without a key, is recorded so
+// that the private spot channels are left out from then on, and returned
+func (e *Exchange) mintListenKey(ctx context.Context) (string, error) {
+	listenKey, err := e.GenerateListenKey(ctx)
+	if err == nil && listenKey == "" {
+		err = errEmptyListenKey
+	}
+	if err != nil {
+		e.spotListenKeyRefused.Store(true)
+		return "", fmt.Errorf("%w: %w", errNoListenKey, err)
+	}
+	return listenKey, nil
 }
 
 // releaseListenKey closes a connection's listen key. The connection's context is usually done by then,

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"text/template"
@@ -20,7 +21,6 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/mexc/mexc_proto_types"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
-	"github.com/thrasher-corp/gocryptotrader/log"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -63,22 +63,48 @@ func (e *Exchange) wsConnectPrivate(ctx context.Context, conn websocket.Connecti
 }
 
 func (e *Exchange) wsDial(ctx context.Context, conn websocket.Connection, private bool) error {
+	var listenKey string
+	if private {
+		// Taken before anything can return, so that a key minted for this dial is released rather than left behind
+		if pending := e.pendingListenKey.Swap(nil); pending != nil {
+			listenKey = *pending
+		}
+	}
 	if !e.Websocket.IsEnabled() || !e.IsEnabled() {
+		if listenKey != "" {
+			e.releaseListenKey(ctx, listenKey)
+		}
 		return websocket.ErrWebsocketNotEnabled
 	}
-	var listenKey string
-	if private && e.spotPrivateChannelsUsable() {
-		var err error
-		if listenKey, err = e.GenerateListenKey(ctx); err != nil {
-			// The manager rolls the public connections back when this one fails, so failing here with the private
-			// channels still enabled would take the market data down on every retry. Carry on without the private
-			// channels instead, as binance does. The private futures channels log in with the API key, so the
-			// authenticated websocket stays usable for them.
-			e.spotListenKeyRefused.Store(true)
-			log.Errorf(log.WebsocketMgr, "%s: private channels unavailable, no listen key: %v", e.Name, err)
-		} else {
-			conn.SetURL(conn.GetURL() + "?listenKey=" + listenKey)
+	// Without the authenticated websocket the private channels are left out, so the manager dials the private connection
+	// only when it connects every connection without subscriptions, as tests do, and it is dialled as a public one, as
+	// the manager skips a connection's login then
+	if private && listenKey == "" && e.Websocket.CanUseAuthenticatedEndpoints() {
+		// Dialled without a key, the connection would hold no subscription, and MEXC closes such a connection after 30
+		// seconds, which the manager answers by reconnecting every connection
+		if e.spotListenKeyRefused.Load() {
+			return errNoListenKey
 		}
+		var err error
+		if listenKey, err = e.mintListenKey(ctx); err != nil {
+			return err
+		}
+	}
+	if listenKey != "" {
+		// Added to any query the configured URL carries, where appending another query would leave the key out. The query
+		// is parsed strictly, as a lenient parse drops what it can't read, which the URL would then lose
+		u, err := url.Parse(conn.GetURL())
+		var query url.Values
+		if err == nil {
+			query, err = url.ParseQuery(u.RawQuery)
+		}
+		if err != nil {
+			e.releaseListenKey(ctx, listenKey)
+			return fmt.Errorf("error parsing the private websocket URL: %w", err)
+		}
+		query.Set("listenKey", listenKey)
+		u.RawQuery = query.Encode()
+		conn.SetURL(u.String())
 	}
 	if err := conn.Dial(ctx, &gws.Dialer{
 		EnableCompression: true,
@@ -100,8 +126,9 @@ func (e *Exchange) wsDial(ctx context.Context, conn websocket.Connection, privat
 	if listenKey != "" {
 		// The stream closes 60 minutes after creation unless a keepalive is sent; renew this
 		// connection's own key on a timer, but only once the connection is up so a failed dial does
-		// not leak the renewer.
-		go e.keepListenKeyAlive(ctx, conn, listenKey)
+		// not leak the renewer. Counted before it starts, so that a shutdown racing its start waits for
+		// it to release the key.
+		e.Websocket.Wg.Go(func() { e.keepListenKeyAlive(ctx, conn, listenKey) })
 	}
 	return nil
 }
@@ -227,13 +254,28 @@ func (e *Exchange) generatePublicSubscriptions(_ context.Context) (subscription.
 }
 
 // generatePrivateSubscriptions returns the configured subscriptions to the private spot channels, none unless they can
-// be used, and reports the spot subscriptions with the Authenticated flag which can't be expanded
-func (e *Exchange) generatePrivateSubscriptions(_ context.Context) (subscription.List, error) {
+// be used, and reports the spot subscriptions with the Authenticated flag which can't be expanded. A connect dials the
+// private connection only for the subscriptions this returns, so during one it also mints the listen key that
+// connection needs, and a key MEXC refuses leaves the connection undialled rather than dialled without one
+func (e *Exchange) generatePrivateSubscriptions(ctx context.Context) (subscription.List, error) {
 	if !e.spotPrivateChannelsUsable() {
 		return nil, nil
 	}
 	subs, err := e.generateSubscriptions(func(s *subscription.Subscription) bool { return isSpotSubscription(s) && s.Authenticated })
-	return slices.DeleteFunc(subs, func(s *subscription.Subscription) bool { return s.Asset != asset.Spot || !isPrivateChannel(s) }), err
+	subs = slices.DeleteFunc(subs, func(s *subscription.Subscription) bool { return s.Asset != asset.Spot || !isPrivateChannel(s) })
+	if len(subs) == 0 || !e.Websocket.IsConnecting() {
+		return subs, err
+	}
+	// A key left from an earlier connect is released before another is minted, as MEXC caps the keys an account holds
+	if stale := e.pendingListenKey.Swap(nil); stale != nil {
+		e.releaseListenKey(ctx, *stale)
+	}
+	listenKey, keyErr := e.mintListenKey(ctx)
+	if keyErr != nil {
+		return nil, common.AppendError(err, fmt.Errorf("%w: %w", websocket.ErrSubscriptionPartial, keyErr))
+	}
+	e.pendingListenKey.Store(&listenKey)
+	return subs, err
 }
 
 // GetSubscriptionTemplate returns a subscription channel template

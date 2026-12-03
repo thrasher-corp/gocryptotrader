@@ -752,6 +752,7 @@ func TestProcessFuturesPosition(t *testing.T) {
 		Leverage:                  decimal.NewFromInt(20),
 		PositionMargin:            decimal.MustFromFloat(2250.025),
 		InitialMarginRequirement:  decimal.MustFromFloat(2250.025),
+		MaintenanceMarginFraction: decimal.MustFromFloat(0.2),
 		EstimatedLiquidationPrice: decimal.MustFromFloat(50000),
 		UpdateID:                  3,
 		RealisedPNL:               decimal.MustFromFloat(-0.1125),
@@ -773,6 +774,179 @@ func TestProcessFuturesPosition(t *testing.T) {
 	// A closed position closes at its update
 	exp[0].Status, exp[0].CloseDate = order.Closed, time.UnixMilli(1760942213000)
 	assert.Equal(t, exp, positions, "the closed position should be relayed")
+
+	// Each state MEXC documents, isolated and cross-margin, long and short, at the contract's 1x and 500x bounds and the
+	// leverages MEXC's examples use between them, with a ratio of more places and significant figures than a rounding
+	// would keep. A closed position holds nothing
+	open := exp[0]
+	open.Status, open.CloseDate = order.Open, time.Time{}
+	for _, state := range []struct {
+		name, field string
+		contracts   float64
+		status      order.Status
+		closeDate   time.Time
+	}{
+		{"held", `"state":1,`, 10, order.Open, time.Time{}},
+		{"in system custody", `"state":2,`, 10, order.Open, time.Time{}},
+		{"closed", `"state":3,`, 0, order.Closed, time.UnixMilli(1760942213000)},
+	} {
+		for _, mode := range []struct{ name, field string }{{"isolated", `"openType":1,`}, {"cross-margin", `"openType":2,`}} {
+			for _, side := range []struct {
+				name, field string
+				direction   order.Side
+			}{{"long", `"positionType":1,`, order.Long}, {"short", `"positionType":2,`, order.Short}} {
+				for _, leverage := range []int64{1, 2, 20, 500} {
+					t.Run(fmt.Sprintf("%s %s position %s at %dx", mode.name, side.name, state.name, leverage), func(t *testing.T) {
+						t.Parallel()
+						frame := futuresPositionFrame
+						for _, field := range [][2]string{
+							{`"state":1,`, state.field},
+							{`"holdVol":10,`, `"holdVol":` + strconv.FormatFloat(state.contracts, 'f', -1, 64) + `,`},
+							{`"openType":1,`, mode.field},
+							{`"positionType":2,`, side.field},
+							{`"leverage":20,`, `"leverage":` + strconv.FormatInt(leverage, 10) + `,`},
+							{`"marginRatio":0.2,`, `"marginRatio":0.00027134567891234565,`},
+						} {
+							require.Containsf(t, frame, field[0], "the position frame must carry %s", field[0])
+							frame = strings.Replace(frame, field[0], field[1], 1)
+						}
+						ex := newFuturesWebsocketTestExchange(t)
+						subscribeFuturesPrivate(t, ex, FuturesPositionsChannel)
+						require.NoError(t, ex.WebsocketFuturesHandleData(t.Context(), nil, []byte(frame)), "WebsocketFuturesHandleData must not error")
+						positions, ok := relayed(t, ex).([]futures.Position)
+						require.True(t, ok, "the position must be relayed")
+						want := open
+						want.Exchange = ex.Name
+						want.Status, want.CloseDate = state.status, state.closeDate
+						want.OpeningDirection, want.LatestDirection = side.direction, side.direction
+						want.Leverage = decimal.NewFromInt(leverage)
+						want.LatestSize = decimal.MustFromFloat(state.contracts)
+						want.MaintenanceMarginFraction = decimal.MustFromFloat(0.00027134567891234565)
+						assert.Equal(t, []futures.Position{want}, positions, "the position should be relayed with its own margin ratio")
+					})
+				}
+			}
+		}
+	}
+
+	t.Run("MEXC's documented push", func(t *testing.T) {
+		t.Parallel()
+		ex := newFuturesWebsocketTestExchange(t)
+		subscribeFuturesPrivate(t, ex, FuturesPositionsChannel)
+		const frame = `{"channel":"push.personal.position","data":{"positionId":123456789,"symbol":"BTC_USDT","holdVol":10,` +
+			`"positionType":1,"openType":1,"state":1,"frozenVol":0,"closeVol":0,"holdAvgPrice":45000.5,` +
+			`"holdAvgPriceFullyScale":"45000.500000000000000000","closeAvgPrice":0,"openAvgPrice":45000.5,` +
+			`"openAvgPriceFullyScale":"45000.500000000000000000","liquidatePrice":40000.0,"oim":2250.025,"adlLevel":1,` +
+			`"im":2250.025,"holdFee":0,"realised":0,"leverage":20,"autoAddIm":false,"pnl":100.5,"marginRatio":0.2,` +
+			`"newOpenAvgPrice":45000.5,"newCloseAvgPrice":0,"closeProfitLoss":0,"fee":0,` +
+			`"deductFeeList":[{"currency":"USDT","deductFee":0.1125,"convertSettleFee":0.1125}],"makerFeeRate":0.0002,` +
+			`"takerFeeRate":0.0004,"createTime":1760942212000,"updateTime":1760942212000,"version":1},"ts":1760942212000}`
+		require.NoError(t, ex.WebsocketFuturesHandleData(t.Context(), nil, []byte(frame)), "WebsocketFuturesHandleData must not error")
+		positions, ok := relayed(t, ex).([]futures.Position)
+		require.True(t, ok, "the position must be relayed")
+		assert.Equal(t, []futures.Position{{
+			Exchange:                  ex.Name,
+			Asset:                     asset.Futures,
+			Pair:                      futuresTradablePair,
+			Underlying:                currency.BTC,
+			CollateralCurrency:        currency.USDT,
+			Leverage:                  decimal.NewFromInt(20),
+			PositionMargin:            decimal.MustFromFloat(2250.025),
+			InitialMarginRequirement:  decimal.MustFromFloat(2250.025),
+			MaintenanceMarginFraction: decimal.MustFromFloat(0.2),
+			EstimatedLiquidationPrice: decimal.MustFromFloat(40000),
+			UpdateID:                  1,
+			RealisedPNL:               decimal.MustFromFloat(0),
+			UnrealisedPNL:             decimal.MustFromFloat(100.5),
+			Status:                    order.Open,
+			OpeningDate:               time.UnixMilli(1760942212000),
+			OpeningPrice:              decimal.MustFromFloat(45000.5),
+			OpeningDirection:          order.Long,
+			LatestSize:                decimal.MustFromFloat(10),
+			LatestDirection:           order.Long,
+			LastUpdated:               time.UnixMilli(1760942212000),
+		}}, positions, "MEXC's documented push should be relayed in full")
+	})
+
+	t.Run("a zero margin ratio", func(t *testing.T) {
+		t.Parallel()
+		require.Contains(t, futuresPositionFrame, `"marginRatio":0.2,`, "the position frame must carry its margin ratio")
+		ex := newFuturesWebsocketTestExchange(t)
+		subscribeFuturesPrivate(t, ex, FuturesPositionsChannel)
+		frame := strings.Replace(futuresPositionFrame, `"marginRatio":0.2,`, `"marginRatio":0,"profitRatio":0.07,`, 1)
+		require.NoError(t, ex.WebsocketFuturesHandleData(t.Context(), nil, []byte(frame)), "WebsocketFuturesHandleData must not error")
+		positions, ok := relayed(t, ex).([]futures.Position)
+		require.True(t, ok, "the position must be relayed")
+		require.Len(t, positions, 1, "one position must be relayed")
+		assert.Truef(t, positions[0].MaintenanceMarginFraction.IsZero(), "a zero margin ratio should be relayed as zero, not %s", positions[0].MaintenanceMarginFraction)
+	})
+
+	for _, contract := range []struct {
+		symbol string
+		pair   currency.Pair
+		settle currency.Code
+	}{
+		{"BTC_USD", futuresInversePair, currency.BTC},
+		{"ETH_USD", currency.NewPairWithDelimiter("ETH", "USD", currency.UnderscoreDelimiter), currency.ETH},
+	} {
+		t.Run("an inverse contract's position on "+contract.symbol, func(t *testing.T) {
+			t.Parallel()
+			require.Contains(t, futuresPositionFrame, `"symbol":"BTC_USDT",`, "the position frame must carry its symbol")
+			ex := newFuturesWebsocketTestExchange(t)
+			ex.storeFuturesContracts([]*FuturesContractResponse{{Symbol: "ETH_USD", BaseCoin: currency.ETH, QuoteCoin: currency.USD, SettleCoin: currency.ETH, ContractSize: 10}})
+			subscribeFuturesPrivate(t, ex, FuturesPositionsChannel)
+			frame := strings.Replace(futuresPositionFrame, `"symbol":"BTC_USDT",`, `"symbol":"`+contract.symbol+`",`, 1)
+			require.NoError(t, ex.WebsocketFuturesHandleData(t.Context(), nil, []byte(frame)), "WebsocketFuturesHandleData must not error")
+			positions, ok := relayed(t, ex).([]futures.Position)
+			require.True(t, ok, "the position must be relayed")
+			want := open
+			want.Exchange, want.Pair, want.Underlying, want.CollateralCurrency = ex.Name, contract.pair, contract.pair.Base, contract.settle
+			assert.Equal(t, []futures.Position{want}, positions, "the position should be collateralised in the contract's settlement currency")
+		})
+	}
+
+	// Every number the position type decodes is distinct, so that a field read in place of another is relayed wrong
+	t.Run("a push carrying every field the position decodes", func(t *testing.T) {
+		t.Parallel()
+		ex := newFuturesWebsocketTestExchange(t)
+		subscribeFuturesPrivate(t, ex, FuturesPositionsChannel)
+		const frame = `{"channel":"push.personal.position","data":{"positionId":123456789,"symbol":"BTC_USDT","holdVol":11,` +
+			`"positionType":2,"openType":1,"state":3,"frozenVol":5,"closeVol":4,"holdAvgPrice":45001.5,` +
+			`"holdAvgPriceFullyScale":"45002.5","closeAvgPrice":45003.5,"openAvgPrice":45004.5,"openAvgPriceFullyScale":"45005.5",` +
+			`"liquidatePrice":50006.5,"oim":2250.75,"im":2251.25,"adlLevel":6,"holdFee":0.375,"realised":-0.125,"leverage":25,` +
+			`"marginRatio":0.0625,"autoAddIm":true,"profitRatio":0.07,"newOpenAvgPrice":45007.5,"newCloseAvgPrice":45008.5,` +
+			`"closeProfitLoss":1.5,"fee":0.25,"totalFee":0.5,` +
+			`"deductFeeList":[{"currency":"USDT","deductFee":0.625,"convertSettleFee":0.875}],"positionShowStatus":"CLOSING",` +
+			`"positionDrop":true,"lowSaveTotalFee":"1.125","feeRates":{"min":0.0001,"max":0.0006},"unRealizedPnl":99.5,` +
+			`"pnl":100.5,"zeroSaveTotalFeeBinance":1.25,"zeroTradeTotalFeeBinance":1.375,"version":7,` +
+			`"createTime":1760942211000,"updateTime":1760942214000},"ts":1760942214000}`
+		require.NoError(t, ex.WebsocketFuturesHandleData(t.Context(), nil, []byte(frame)), "WebsocketFuturesHandleData must not error")
+		positions, ok := relayed(t, ex).([]futures.Position)
+		require.True(t, ok, "the position must be relayed")
+		assert.Equal(t, []futures.Position{{
+			Exchange:                  ex.Name,
+			Asset:                     asset.Futures,
+			Pair:                      futuresTradablePair,
+			Underlying:                currency.BTC,
+			CollateralCurrency:        currency.USDT,
+			Leverage:                  decimal.NewFromInt(25),
+			PositionMargin:            decimal.MustFromFloat(2251.25),
+			InitialMarginRequirement:  decimal.MustFromFloat(2251.25),
+			MaintenanceMarginFraction: decimal.MustFromFloat(0.0625),
+			EstimatedLiquidationPrice: decimal.MustFromFloat(50006.5),
+			UpdateID:                  7,
+			RealisedPNL:               decimal.MustFromFloat(-0.125),
+			UnrealisedPNL:             decimal.MustFromFloat(99.5),
+			Status:                    order.Closed,
+			OpeningDate:               time.UnixMilli(1760942211000),
+			OpeningPrice:              decimal.MustFromFloat(45004.5),
+			OpeningDirection:          order.Short,
+			LatestSize:                decimal.MustFromFloat(11),
+			LatestDirection:           order.Short,
+			LastUpdated:               time.UnixMilli(1760942214000),
+			CloseDate:                 time.UnixMilli(1760942214000),
+		}}, positions, "each field should be relayed from its own field of the push")
+	})
 }
 
 //nolint:tparallel // the cases share ex in order
@@ -2088,11 +2262,13 @@ func TestGenerateFuturesSubscriptions(t *testing.T) {
 		require.NoError(t, err, "generatePrivateSubscriptions must not error")
 		require.NotEmpty(t, spotPrivate, "the private spot channels must be generated before a listen key is refused")
 
-		// The refusal holds whether the next private dial fails or not, and across the public dials around it
+		// The refusal holds across the public dials around it, and no private connection is dialled without a key
 		require.NoError(t, refusing.WebsocketConnect(t.Context(), &listenKeyTestConn{url: "wss://public"}), "WebsocketConnect must not error")
-		require.Error(t, refusing.wsConnectPrivate(t.Context(), &failingDialConn{url: "wss://private"}), "wsConnectPrivate must report its failed dial")
+		require.ErrorIs(t, refusing.wsConnectPrivate(t.Context(), &failingDialConn{url: "wss://private"}), errNoListenKey, "wsConnectPrivate must return the refusal before dialling")
 		require.NoError(t, refusing.WebsocketConnect(t.Context(), &listenKeyTestConn{url: "wss://public"}), "WebsocketConnect must not error")
-		require.NoError(t, refusing.wsConnectPrivate(t.Context(), &listenKeyTestConn{url: "wss://private"}), "wsConnectPrivate must not error")
+		privateConn := &listenKeyTestConn{url: "wss://private"}
+		require.ErrorIs(t, refusing.wsConnectPrivate(t.Context(), privateConn), errNoListenKey, "wsConnectPrivate must not dial without a listen key")
+		assert.Zero(t, privateConn.dials.Load(), "the private connection should not be dialled")
 		assert.Len(t, listenKeyRequests, 1, "a refused listen key should not be asked for again")
 
 		// The venue would accept every channel here, so a private one sent without a listen key would be stored
@@ -2138,7 +2314,7 @@ func TestGenerateFuturesSubscriptions(t *testing.T) {
 		left, err = refusing.generatePrivateSubscriptions(t.Context())
 		require.NoError(t, err, "generatePrivateSubscriptions must not error")
 		assert.Empty(t, left, "the private spot channels should stay left out")
-		require.NoError(t, refusing.wsConnectPrivate(t.Context(), &listenKeyTestConn{url: "wss://private"}), "wsConnectPrivate must not error")
+		require.ErrorIs(t, refusing.wsConnectPrivate(t.Context(), &listenKeyTestConn{url: "wss://private"}), errNoListenKey, "wsConnectPrivate must not dial without a listen key")
 		assert.Len(t, listenKeyRequests, 1, "a refused listen key should not be asked for again")
 	})
 
@@ -2175,7 +2351,9 @@ func TestGenerateFuturesSubscriptions(t *testing.T) {
 				failing.Features.Subscriptions = defaultSubscriptions.Clone()
 				failing.API.AuthenticatedWebsocketSupport = true
 				failing.Websocket.SetCanUseAuthenticatedEndpoints(true)
-				require.NoError(t, failing.wsConnectPrivate(t.Context(), &listenKeyTestConn{url: "wss://private"}), "wsConnectPrivate must not error")
+				privateConn := &listenKeyTestConn{url: "wss://private"}
+				require.ErrorIs(t, failing.wsConnectPrivate(t.Context(), privateConn), errNoListenKey, "wsConnectPrivate must not dial without a listen key")
+				assert.Zero(t, privateConn.dials.Load(), "the private connection should not be dialled")
 				left, err := failing.generatePrivateSubscriptions(t.Context())
 				require.NoError(t, err, "generatePrivateSubscriptions must not error")
 				assert.Empty(t, left, "the private spot channels should be left out once the listen key request fails")

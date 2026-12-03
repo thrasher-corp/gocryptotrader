@@ -18,6 +18,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/fill"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/mexc/mexc_proto_types"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 )
 
 // The listen key replies below, and the pushes of the cases named "the documented push", are the venue's documented
@@ -189,8 +190,8 @@ func TestKeepListenKeyAlive(t *testing.T) {
 		}))
 		ctx, cancel := context.WithCancel(t.Context())
 		t.Cleanup(cancel)
-		go ex.keepListenKeyAlive(ctx, nil, "KEY_A")
-		go ex.keepListenKeyAlive(ctx, nil, "KEY_B")
+		ex.Websocket.Wg.Go(func() { ex.keepListenKeyAlive(ctx, nil, "KEY_A") })
+		ex.Websocket.Wg.Go(func() { ex.keepListenKeyAlive(ctx, nil, "KEY_B") })
 		require.Eventually(t, func() bool {
 			mu.Lock()
 			defer mu.Unlock()
@@ -282,6 +283,55 @@ func TestKeepListenKeyAlive(t *testing.T) {
 		ex.keepListenKeyAlive(ctx, nil, listenKey)
 		assert.NotContains(t, websocketLiveListenKeys(t.Context(), t, ex), listenKey, "the renewer should close its listen key when it stops")
 	})
+}
+
+func TestMintListenKey(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		status    int
+		reply     string
+		listenKey string
+		err       error
+		refusal   *tradeVenueRefusal
+	}{
+		{name: "a minted key is returned", status: http.StatusOK, reply: `{"listenKey":"` + websocketDocumentedListenKey + `"}`, listenKey: websocketDocumentedListenKey},
+		{
+			name: "a refusal is returned", status: http.StatusBadRequest, reply: `{"code":700003,"msg":"listen key limit reached"}`,
+			err: request.ErrBadStatus, refusal: &tradeVenueRefusal{Code: 700003, Message: "listen key limit reached"},
+		},
+		{name: "a reply with an empty key is refused", status: http.StatusOK, reply: `{"listenKey":""}`, err: errEmptyListenKey},
+		{name: "a reply without a key is refused", status: http.StatusOK, reply: `{}`, err: errEmptyListenKey},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var requests atomic.Int64
+			ex := newSignedTestExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+				assert.Equal(t, http.MethodPost, r.Method, "a listen key should be minted with a POST")
+				assert.Equal(t, "/api/v3/userDataStream", r.URL.Path, "a listen key should be minted at the user data stream endpoint")
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.reply))
+			}))
+			listenKey, err := ex.mintListenKey(t.Context())
+			assert.Equal(t, int64(1), requests.Load(), "one listen key should be asked for")
+			assert.Equal(t, tc.listenKey, listenKey, "mintListenKey should return the minted key and nothing on a refusal")
+			if tc.err == nil {
+				require.NoError(t, err, "mintListenKey must not error")
+				assert.False(t, ex.spotListenKeyRefused.Load(), "a minted key should not be recorded as refused")
+				return
+			}
+			assert.ErrorIs(t, err, errNoListenKey, "the missing listen key should be named")
+			assert.ErrorIs(t, err, tc.err, "why there is no listen key should be returned")
+			if tc.refusal != nil {
+				refusal, ok := tradeRefusal(err)
+				assert.True(t, ok, "the venue's refusal should be returned")
+				assert.Equal(t, *tc.refusal, refusal, "the refusal should carry the venue's code and message")
+			}
+			assert.True(t, ex.spotListenKeyRefused.Load(), "the refusal should be recorded")
+		})
+	}
 }
 
 func TestWebsocketHandlePrivateAccount(t *testing.T) {

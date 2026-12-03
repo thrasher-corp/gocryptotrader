@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -880,11 +881,68 @@ func TestCreateBatchOrder(t *testing.T) {
 		}
 	})
 
+	// MEXC places up to 20 orders, all for one symbol, in a batch
+	batch := make([]BatchOrderCreationParam, 21)
+	for i := range batch {
+		batch[i] = BatchOrderCreationParam{Symbol: currency.NewBTCUSDT(), Side: order.Buy.String(), OrderType: typeLimit, Quantity: 1, Price: 20000 + types.Number(i)}
+	}
+	symbolAt := func(i int, symbol currency.Pair) []BatchOrderCreationParam {
+		orders := slices.Clone(batch[:20])
+		orders[i].Symbol = symbol
+		return orders
+	}
+	for _, tc := range []struct {
+		name   string
+		orders []BatchOrderCreationParam
+		symbol string
+	}{
+		{"the most orders a batch takes", slices.Clone(batch[:20]), "BTCUSDT"},
+		{"one symbol written from pairs split differently", []BatchOrderCreationParam{
+			{Symbol: currency.NewPair(currency.MX, currency.USDT), Side: order.Buy.String(), OrderType: typeLimit, Quantity: 1, Price: 2},
+			{Symbol: currency.NewPair(currency.NewCode("MXU"), currency.NewCode("SDT")), Side: order.Buy.String(), OrderType: typeLimit, Quantity: 1, Price: 3},
+		}, "MXUSDT"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			wantSent := make([]map[string]string, len(tc.orders))
+			wantPlaced := make([]*OrderDetail, len(tc.orders))
+			placed := make([]string, len(tc.orders))
+			for i := range tc.orders {
+				price := strconv.FormatFloat(tc.orders[i].Price.Float64(), 'f', -1, 64)
+				wantSent[i] = map[string]string{"type": "LIMIT", "price": price, "quantity": "1", "symbol": tc.symbol, "side": "BUY"}
+				wantPlaced[i] = &OrderDetail{Symbol: tc.symbol, OrderID: "o" + price, OrderListID: -1}
+				placed[i] = `{"symbol":"` + tc.symbol + `","orderId":"o` + price + `","orderListId":-1}`
+			}
+			var mu sync.Mutex
+			var batches []string
+			ex := newSignedTestExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				batches = append(batches, r.URL.Query().Get("batchOrders"))
+				mu.Unlock()
+				_, _ = w.Write([]byte("[" + strings.Join(placed, ",") + "]"))
+			}))
+			result, err := ex.CreateBatchOrder(t.Context(), tc.orders)
+			require.NoError(t, err, "CreateBatchOrder must not error")
+			assert.Equal(t, wantPlaced, result, "every placed order should be returned, in order")
+			mu.Lock()
+			defer mu.Unlock()
+			require.Len(t, batches, 1, "the batch must be sent in one request")
+			var sent []map[string]string
+			require.NoError(t, json.Unmarshal([]byte(batches[0]), &sent), "the batch must be a JSON array of orders")
+			assert.Equal(t, wantSent, sent, "every order should be sent, in order, for the one symbol")
+		})
+	}
+
 	for _, tc := range []struct {
 		name   string
 		orders []BatchOrderCreationParam
 		err    error
 	}{
+		{"21 orders", slices.Clone(batch), errTooManyOrders},
+		{"a second order for another symbol", symbolAt(1, currency.NewPair(currency.ETH, currency.USDT)), errMixedBatchSymbols},
+		{"a 20th order for another symbol", symbolAt(19, currency.NewPair(currency.ETH, currency.USDT)), errMixedBatchSymbols},
+		{"a second order for another quote currency", symbolAt(1, currency.NewPair(currency.BTC, currency.USDC)), errMixedBatchSymbols},
+		{"a second order for the pair written with a delimiter", symbolAt(1, currency.NewPairWithDelimiter("BTC", "USDT", "-")), errMixedBatchSymbols},
 		{"no orders", nil, common.ErrEmptyParams},
 		{"an empty list", make([]BatchOrderCreationParam, 0, 1), common.ErrEmptyParams},
 		{"an empty order", []BatchOrderCreationParam{{}}, common.ErrEmptyParams},

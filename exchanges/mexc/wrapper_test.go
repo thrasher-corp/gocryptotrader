@@ -2814,14 +2814,16 @@ func fundingRatePage(newest time.Time, first, n int, rate float64) string {
 func TestGetOrderHistory(t *testing.T) {
 	t.Parallel()
 	// assertLiveSpotOrders checks a live listing holds each order once, on a pair asked for and placed within the seven
-	// days the venue serves
+	// days the venue serves. Orders are told apart by pair and ID, as MEXC does not document spot order IDs as unique
+	// across symbols
 	assertLiveSpotOrders := func(t *testing.T, orders []order.Detail, before time.Time, pairs ...currency.Pair) {
 		t.Helper()
 		listed := make(map[string]bool, len(orders))
 		for i := range orders {
 			o := &orders[i]
-			assert.Falsef(t, listed[o.OrderID], "order %s should be listed once", o.OrderID)
-			listed[o.OrderID] = true
+			key := o.Pair.String() + " " + o.OrderID
+			assert.Falsef(t, listed[key], "order %s should be listed once for %s", o.OrderID, o.Pair)
+			listed[key] = true
 			assert.Equalf(t, "MEXC", o.Exchange, "order %s should name the exchange", o.OrderID)
 			assert.Equalf(t, asset.Spot, o.AssetType, "order %s should be a spot order", o.OrderID)
 			assert.Truef(t, slices.ContainsFunc(pairs, o.Pair.Equal), "order %s should be on a pair asked for, not %s", o.OrderID, o.Pair)
@@ -2870,8 +2872,7 @@ func TestGetOrderHistory(t *testing.T) {
 		assert.Equal(t, exp, orders, "the REST listing mapper should report stopPrice as the trigger price")
 	})
 
-	// All Orders returns 500 orders unless asked for up to 1000, and a pair's orders beyond the page are dropped without
-	// an error, so the route serves only a request for the largest page
+	// All Orders returns 500 orders unless asked for up to 1000, so the route serves only a request for the largest page
 	t.Run("asks for a full page", func(t *testing.T) {
 		t.Parallel()
 		ex := newPrivateTestExchange(t, spotHandler(t, allOrders("BTCUSDT", "[]")))
@@ -2971,6 +2972,78 @@ func TestGetOrderHistory(t *testing.T) {
 		testOrderListingValidatesAndFilters(t, func(e *Exchange, r *order.MultiOrderRequest) (order.FilteredOrders, error) {
 			return e.GetOrderHistory(t.Context(), r)
 		})
+	})
+
+	// A pair's orders beyond one page are read in smaller windows, and a full page from a request without a window to
+	// split is refused rather than taken for every order
+	t.Run("orders beyond a page", func(t *testing.T) {
+		t.Parallel()
+		start := time.UnixMilli(1793491200000)
+		end := start.Add(8 * time.Second)
+		v := &allOrdersVenue{t: t, placed: placedFrom(start, append(offsetsUpTo(1000), 7999)...), startIncluded: true, endIncluded: true}
+		ex := newPrivateTestExchange(t, v.serve)
+		pairFormat, err := ex.GetPairFormat(asset.Spot, true)
+		require.NoError(t, err, "GetPairFormat must not error")
+		v.symbol = spotTradablePair.Format(pairFormat).String()
+		orders, err := ex.GetOrderHistory(t.Context(), &order.MultiOrderRequest{
+			AssetType: asset.Spot, Pairs: currency.Pairs{spotTradablePair}, Side: order.AnySide, Type: order.AnyType, StartTime: start, EndTime: end,
+		})
+		require.NoError(t, err, "GetOrderHistory must not error")
+		slices.SortFunc(orders, func(a, b order.Detail) int { return strings.Compare(a.OrderID, b.OrderID) })
+		v.requireOrdersRead(t, ex.Name, v.within(start.UnixMilli(), end.UnixMilli()), orders)
+
+		_, err = ex.GetOrderHistory(t.Context(), &order.MultiOrderRequest{AssetType: asset.Spot, Pairs: currency.Pairs{spotTradablePair}, Side: order.AnySide, Type: order.AnyType})
+		assert.ErrorIs(t, err, errIncompleteOrderHistory, "a full page without a window should be refused")
+	})
+
+	// Pairs sharing a base or a quote, each listing an order with the same ID
+	t.Run("spot pairs listing the same order ID", func(t *testing.T) {
+		t.Parallel()
+		start := time.UnixMilli(1793491200000)
+		end := start.Add(8 * time.Second)
+		pairs := currency.Pairs{spotTradablePair, currency.NewPair(currency.BTC, currency.USDC), currency.NewPair(currency.ETH, currency.USDT)}
+		venues := make(map[string]*allOrdersVenue, len(pairs))
+		ex := newPrivateTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+			if v, ok := venues[r.URL.Query().Get("symbol")]; ok {
+				v.serve(w, r)
+				return
+			}
+			t.Errorf("unexpected request for symbol %q", r.URL.Query().Get("symbol"))
+			http.Error(w, "unexpected symbol", http.StatusNotFound)
+		})
+		pairFormat, err := ex.GetPairFormat(asset.Spot, true)
+		require.NoError(t, err, "GetPairFormat must not error")
+		want := make(order.FilteredOrders, len(pairs))
+		for i, p := range pairs {
+			v := &allOrdersVenue{t: t, symbol: p.Format(pairFormat).String(), placed: placedFrom(start, 1000*int64(i+1)), startIncluded: true, endIncluded: true}
+			venues[v.symbol] = v
+			want[i] = v.placedOrders(ex.Name, []string{"o0"})[0]
+			want[i].Pair, want[i].CostAsset = p, p.Quote
+		}
+		orders, err := ex.GetOrderHistory(t.Context(), &order.MultiOrderRequest{
+			AssetType: asset.Spot, Pairs: pairs, Side: order.AnySide, Type: order.AnyType, StartTime: start, EndTime: end,
+		})
+		require.NoError(t, err, "GetOrderHistory must not error")
+		assert.Equal(t, want, orders, "each pair's order should be listed, though all carry the same ID")
+	})
+
+	t.Run("a spot pair asked for twice", func(t *testing.T) {
+		t.Parallel()
+		start := time.UnixMilli(1793491200000)
+		end := start.Add(8 * time.Second)
+		v := &allOrdersVenue{t: t, placed: placedFrom(start, 1000, 2000, 3000), startIncluded: true, endIncluded: true}
+		ex := newPrivateTestExchange(t, v.serve)
+		pairFormat, err := ex.GetPairFormat(asset.Spot, true)
+		require.NoError(t, err, "GetPairFormat must not error")
+		v.symbol = spotTradablePair.Format(pairFormat).String()
+		delimited := currency.NewPairWithDelimiter(spotTradablePair.Base.String(), spotTradablePair.Quote.String(), "-")
+		orders, err := ex.GetOrderHistory(t.Context(), &order.MultiOrderRequest{
+			AssetType: asset.Spot, Pairs: currency.Pairs{spotTradablePair, delimited}, Side: order.AnySide, Type: order.AnyType, StartTime: start, EndTime: end,
+		})
+		require.NoError(t, err, "GetOrderHistory must not error")
+		slices.SortFunc(orders, func(a, b order.Detail) int { return strings.Compare(a.OrderID, b.OrderID) })
+		v.requireOrdersRead(t, ex.Name, v.within(start.UnixMilli(), end.UnixMilli()), orders)
+		assert.Len(t, v.asked(), 1, "the pair should be asked for once")
 	})
 
 	t.Run("futures live", func(t *testing.T) {
@@ -3154,6 +3227,395 @@ func TestGetOrderHistory(t *testing.T) {
 		})
 		require.NoError(t, err, "GetOrderHistory must not error")
 		assert.Equal(t, order.FilteredOrders(futuresOrderPageDetails(5000, 1, 80000)), orders, "an order read for each form of a pair should be returned once, as first listed")
+	})
+}
+
+// orderRevision is the state an order is listed in. The order is priced 1, so its quantity executed is also the quote
+// spent
+type orderRevision struct {
+	status, executed string
+	updated          int64
+}
+
+// allOrdersVenue serves allOrders from orders placed at the given milliseconds, as MEXC might: those placed in the
+// window asked for, oldest or newest first, each bound included or not, a page at a time
+type allOrdersVenue struct {
+	t                          *testing.T
+	symbol                     string
+	placed                     []int64
+	newestFirst                bool
+	startIncluded, endIncluded bool
+	// refuses reports whether the venue refuses a request for a window
+	refuses func(from, to int64) bool
+	// unreadable holds the indices of orders listed with a type no order maps to
+	unreadable map[int]bool
+	// revisions holds, by index, orders the venue updates between reads: the venue's nth request lists such an order in
+	// its nth revision, or its last once they run out
+	revisions map[int][]orderRevision
+
+	mu      sync.Mutex
+	windows [][2]int64
+}
+
+// holds reports whether the venue lists an order placed at a millisecond in a window, missing bounds unbounded
+func (v *allOrdersVenue) holds(at, from, to int64) bool {
+	return (at > from || v.startIncluded && at == from) && (at < to || v.endIncluded && at == to)
+}
+
+// within returns the IDs of every order the venue holds in a window, with no page limit, in ID order
+func (v *allOrdersVenue) within(from, to int64) []string {
+	var ids []string
+	for i, at := range v.placed {
+		if v.holds(at, from, to) {
+			ids = append(ids, "o"+strconv.Itoa(i))
+		}
+	}
+	slices.Sort(ids)
+	return ids
+}
+
+// orderIDs returns the details' order IDs, in turn, so that a check of which orders were read names them rather than
+// diffing every detail
+func orderIDs(details []order.Detail) []string {
+	ids := make([]string, len(details))
+	for i := range details {
+		ids[i] = details[i].OrderID
+	}
+	return ids
+}
+
+// asked returns the windows asked for, in turn
+func (v *allOrdersVenue) asked() [][2]int64 {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return slices.Clone(v.windows)
+}
+
+func (v *allOrdersVenue) serve(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	if r.Method != http.MethodGet || !strings.HasSuffix(r.URL.Path, "/allOrders") || q.Get("limit") != "1000" || q.Get("symbol") != v.symbol {
+		// Named without its query, which holds the request's signature
+		v.t.Errorf("unexpected request %s %s for symbol %q with limit %q", r.Method, r.URL.Path, q.Get("symbol"), q.Get("limit"))
+		http.Error(w, "unexpected request", http.StatusNotFound)
+		return
+	}
+	bound := func(name string, unset int64) int64 {
+		if q.Get(name) == "" {
+			return unset
+		}
+		ms, err := strconv.ParseInt(q.Get(name), 10, 64)
+		assert.NoErrorf(v.t, err, "%s should be milliseconds", name)
+		return ms
+	}
+	from, to := bound("startTime", math.MinInt64), bound("endTime", math.MaxInt64)
+	v.mu.Lock()
+	v.windows = append(v.windows, [2]int64{from, to})
+	nth := len(v.windows)
+	v.mu.Unlock()
+	if v.refuses != nil && v.refuses(from, to) {
+		http.Error(w, `{"code":10072,"msg":"Api key info invalid"}`, http.StatusBadRequest)
+		return
+	}
+	turn := make([]int, len(v.placed))
+	for i := range turn {
+		turn[i] = i
+	}
+	slices.SortStableFunc(turn, func(a, b int) int { return cmp.Compare(v.placed[a], v.placed[b]) })
+	if v.newestFirst {
+		slices.Reverse(turn)
+	}
+	page := make([]string, 0, spotOrderHistoryPageLimit)
+	for _, i := range turn {
+		if len(page) == spotOrderHistoryPageLimit {
+			break
+		}
+		if at := v.placed[i]; v.holds(at, from, to) {
+			orderType := "LIMIT"
+			if v.unreadable[i] {
+				orderType = "TRAILING_STOP"
+			}
+			state := orderRevision{status: "NEW", executed: "0", updated: at}
+			if revisions := v.revisions[i]; len(revisions) != 0 {
+				state = revisions[min(nth, len(revisions))-1]
+			}
+			page = append(page, `{"symbol":"`+v.symbol+`","orderId":"o`+strconv.Itoa(i)+`","price":"1","origQty":"1","executedQty":"`+state.executed+`",`+
+				`"cummulativeQuoteQty":"`+state.executed+`","type":"`+orderType+`","side":"BUY","status":"`+state.status+`",`+
+				`"time":`+strconv.FormatInt(at, 10)+`,"updateTime":`+strconv.FormatInt(state.updated, 10)+`}`)
+		}
+	}
+	_, _ = w.Write([]byte("[" + strings.Join(page, ",") + "]"))
+}
+
+// placedOrders returns the details of the venue's orders with the IDs given, in ID order
+func (v *allOrdersVenue) placedOrders(exchangeName string, ids []string) []order.Detail {
+	details := make([]order.Detail, 0, len(ids))
+	for _, id := range ids {
+		i, err := strconv.Atoi(strings.TrimPrefix(id, "o"))
+		require.NoErrorf(v.t, err, "order ID %s must carry its index", id)
+		details = append(details, order.Detail{
+			TimeInForce:     order.GoodTillCancel,
+			Price:           1,
+			Amount:          1,
+			CostAsset:       spotTradablePair.Quote,
+			RemainingAmount: 1,
+			Exchange:        exchangeName,
+			OrderID:         id,
+			Type:            order.Limit,
+			Side:            order.Buy,
+			Status:          order.New,
+			AssetType:       asset.Spot,
+			Date:            time.UnixMilli(v.placed[i]),
+			LastUpdated:     time.UnixMilli(v.placed[i]),
+			Pair:            spotTradablePair,
+		})
+	}
+	slices.SortFunc(details, func(a, b order.Detail) int { return strings.Compare(a.OrderID, b.OrderID) })
+	return details
+}
+
+// requireOrdersRead requires the details read, in ID order, to be the venue's orders with the IDs given, as placed
+func (v *allOrdersVenue) requireOrdersRead(t *testing.T, exchangeName string, ids []string, details []order.Detail) {
+	t.Helper()
+	requireDetails(t, v.placedOrders(exchangeName, ids), details)
+}
+
+// requireDetails requires the details read to be those expected. The details are compared one at a time, up to the
+// first that differs, as a diff of a thousand of them takes minutes
+func requireDetails(t *testing.T, want, details []order.Detail) {
+	t.Helper()
+	require.Equal(t, orderIDs(want), orderIDs(details), "every order in the window must be read once")
+	for i := range want {
+		if !assert.Equalf(t, want[i], details[i], "order %s should be read in full", want[i].OrderID) {
+			return
+		}
+	}
+}
+
+// placedFrom returns milliseconds from a start, one for each offset
+func placedFrom(start time.Time, offsets ...int64) []int64 {
+	placed := make([]int64, len(offsets))
+	for i, offset := range offsets {
+		placed[i] = start.UnixMilli() + offset
+	}
+	return placed
+}
+
+// offsetsUpTo returns the offsets from 0 up to but not including n
+func offsetsUpTo(n int64) []int64 {
+	offsets := make([]int64, n)
+	for i := range offsets {
+		offsets[i] = int64(i)
+	}
+	return offsets
+}
+
+func TestSpotOrderHistory(t *testing.T) {
+	t.Parallel()
+	start := time.UnixMilli(1793491200000)
+	end := start.Add(8 * time.Second)
+	read := func(t *testing.T, v *allOrdersVenue, from, to time.Time) (*Exchange, []order.Detail, error) {
+		t.Helper()
+		v.t = t
+		ex := newPrivateTestExchange(t, v.serve)
+		pairFormat, err := ex.GetPairFormat(asset.Spot, true)
+		require.NoError(t, err, "GetPairFormat must not error")
+		pair := spotTradablePair.Format(pairFormat)
+		v.symbol = pair.String()
+		var details []order.Detail
+		err = ex.spotOrderHistory(t.Context(), pair, from, to, make(common.Seen[string]), &details)
+		slices.SortFunc(details, func(a, b order.Detail) int { return strings.Compare(a.OrderID, b.OrderID) })
+		return ex, details, err
+	}
+	requireDistinctWindows := func(t *testing.T, windows [][2]int64) {
+		t.Helper()
+		seen := make(map[[2]int64]bool, len(windows))
+		for _, w := range windows {
+			require.Falsef(t, seen[w], "window %v must be asked for once", w)
+			seen[w] = true
+		}
+	}
+
+	// A full page is read again as two windows until each holds less than a page, so every order the venue holds in the
+	// window is read once, however the venue orders its pages and whichever of its bounds it includes
+	for _, fixture := range []struct {
+		name    string
+		offsets []int64
+	}{
+		{"orders on the bounds and two in the middle millisecond", append(offsetsUpTo(1000), 4000, 4000, 4001, 8000)},
+		{"a single order after a full page", append(offsetsUpTo(1001)[1:], 7999)},
+	} {
+		for _, ordering := range []struct {
+			name        string
+			newestFirst bool
+		}{{"oldest first", false}, {"newest first", true}} {
+			for _, bounds := range []struct {
+				name                       string
+				startIncluded, endIncluded bool
+			}{
+				{"both bounds included", true, true},
+				{"the end excluded", true, false},
+				{"the start excluded", false, true},
+				{"both bounds excluded", false, false},
+			} {
+				t.Run(fixture.name+", "+ordering.name+", "+bounds.name, func(t *testing.T) {
+					t.Parallel()
+					v := &allOrdersVenue{placed: placedFrom(start, fixture.offsets...), newestFirst: ordering.newestFirst, startIncluded: bounds.startIncluded, endIncluded: bounds.endIncluded}
+					ex, details, err := read(t, v, start, end)
+					require.NoError(t, err, "spotOrderHistory must not error")
+					want := v.within(start.UnixMilli(), end.UnixMilli())
+					require.Greater(t, len(want), spotOrderHistoryPageLimit, "the venue must hold more orders than a page")
+					v.requireOrdersRead(t, ex.Name, want, details)
+					requireDistinctWindows(t, v.asked())
+				})
+			}
+		}
+	}
+
+	t.Run("a full page without a start or an end time", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name     string
+			from, to time.Time
+		}{
+			{"no window", time.Time{}, time.Time{}},
+			{"a start alone", start, time.Time{}},
+			{"an end alone", time.Time{}, end},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				v := &allOrdersVenue{placed: placedFrom(start, offsetsUpTo(1000)...), startIncluded: true, endIncluded: true}
+				_, details, err := read(t, v, tc.from, tc.to)
+				require.ErrorIs(t, err, errIncompleteOrderHistory, "spotOrderHistory must refuse a full page it cannot split")
+				assert.Empty(t, details, "no order should be read")
+				assert.Len(t, v.asked(), 1, "one page should be asked for")
+			})
+		}
+	})
+
+	t.Run("a full page within three milliseconds", func(t *testing.T) {
+		t.Parallel()
+		offsets := make([]int64, spotOrderHistoryPageLimit)
+		for i := range offsets {
+			offsets[i] = 4000 + int64(i%2)
+		}
+		v := &allOrdersVenue{placed: placedFrom(start, offsets...), startIncluded: true, endIncluded: true}
+		_, _, err := read(t, v, start, end)
+		require.ErrorIs(t, err, errIncompleteOrderHistory, "spotOrderHistory must refuse a full page it cannot split")
+		windows := v.asked()
+		require.NotEmpty(t, windows, "a page must have been asked for")
+		requireDistinctWindows(t, windows)
+		last := windows[len(windows)-1]
+		assert.Less(t, last[1]-last[0], int64(3), "the window refused should be too narrow to split")
+	})
+
+	// The narrowest window split is three milliseconds wide, each of whose two windows takes the orders at one end
+	t.Run("a full page three milliseconds wide", func(t *testing.T) {
+		t.Parallel()
+		offsets := make([]int64, spotOrderHistoryPageLimit)
+		for i := range offsets {
+			offsets[i] = 3 * int64(i%2)
+		}
+		v := &allOrdersVenue{placed: placedFrom(start, offsets...), startIncluded: true, endIncluded: true}
+		ex, details, err := read(t, v, start, start.Add(3*time.Millisecond))
+		require.NoError(t, err, "spotOrderHistory must split a full page three milliseconds wide")
+		v.requireOrdersRead(t, ex.Name, v.within(math.MinInt64, math.MaxInt64), details)
+	})
+
+	// A refusal of any request, the first or either half's, is returned rather than the orders read before it
+	t.Run("a refused request", func(t *testing.T) {
+		t.Parallel()
+		from, middle, to := start.UnixMilli(), start.UnixMilli()+4000, end.UnixMilli()
+		for _, tc := range []struct {
+			name   string
+			window [2]int64
+		}{
+			{"the first page", [2]int64{from, to}},
+			{"the earlier half", [2]int64{from, middle + 1}},
+			{"the later half", [2]int64{middle, to}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				v := &allOrdersVenue{
+					placed: placedFrom(start, append(offsetsUpTo(1000), 7999)...), startIncluded: true, endIncluded: true,
+					refuses: func(from, to int64) bool { return [2]int64{from, to} == tc.window },
+				}
+				_, _, err := read(t, v, start, end)
+				require.ErrorIs(t, err, request.ErrBadStatus, "spotOrderHistory must return the refusal")
+				assert.ErrorContains(t, err, "Api key info invalid", "the refusal should carry the venue's message")
+				assert.Contains(t, v.asked(), tc.window, "the refused window should have been asked for")
+			})
+		}
+	})
+
+	t.Run("an order the listing cannot read", func(t *testing.T) {
+		t.Parallel()
+		v := &allOrdersVenue{placed: placedFrom(start, append(offsetsUpTo(1000), 7999)...), startIncluded: true, endIncluded: true, unreadable: map[int]bool{1000: true}}
+		_, _, err := read(t, v, start, end)
+		assert.ErrorIs(t, err, order.ErrUnsupportedOrderType, "spotOrderHistory should return why it cannot read an order")
+	})
+
+	// Orders are kept once by their IDs, so one listed without an ID could not be told from another
+	for _, tc := range []struct{ name, reply string }{
+		{"a null order", `[null]`},
+		{"orders without IDs", `[{"symbol":"BTCUSDT","price":"1","origQty":"1","type":"LIMIT","side":"BUY","status":"NEW","time":1793491201000},` +
+			`{"symbol":"BTCUSDT","price":"2","origQty":"1","type":"LIMIT","side":"BUY","status":"NEW","time":1793491202000}]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newPrivateTestExchange(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(tc.reply)) })
+			var details []order.Detail
+			err := ex.spotOrderHistory(t.Context(), spotTradablePair, start, end, make(common.Seen[string]), &details)
+			require.ErrorIs(t, err, errOrderIDMissing, "spotOrderHistory must refuse an order without an ID")
+			assert.Empty(t, details, "no order should be read")
+		})
+	}
+
+	t.Run("a window ending after now", func(t *testing.T) {
+		t.Parallel()
+		from := time.Now().Add(-8 * time.Second)
+		v := &allOrdersVenue{placed: placedFrom(from, append(offsetsUpTo(1000), 7000)...), startIncluded: true, endIncluded: true}
+		ex, details, err := read(t, v, from, time.Now().Add(time.Hour))
+		require.NoError(t, err, "spotOrderHistory must not ask for a window starting after now")
+		v.requireOrdersRead(t, ex.Name, v.within(math.MinInt64, math.MaxInt64), details)
+	})
+
+	// The venue's clock times the orders, and running ahead of this one, it can list an order after now
+	t.Run("an order listed after now", func(t *testing.T) {
+		t.Parallel()
+		from := time.Now().Add(-2 * time.Second)
+		v := &allOrdersVenue{placed: placedFrom(from, append(offsetsUpTo(1000), (90*time.Minute).Milliseconds())...), startIncluded: true, endIncluded: true}
+		ex, details, err := read(t, v, from, from.Add(2*time.Hour))
+		require.NoError(t, err, "spotOrderHistory must not ask for a window starting after now")
+		v.requireOrdersRead(t, ex.Name, v.within(math.MinInt64, math.MaxInt64), details)
+	})
+
+	// An order at the millisecond both windows take is listed by each, and can change between the two reads
+	t.Run("an order listed by both windows keeps its first read", func(t *testing.T) {
+		t.Parallel()
+		middle := start.UnixMilli() + (end.UnixMilli()-start.UnixMilli())/2
+		placed := append(placedFrom(start, offsetsUpTo(500)...), middle)
+		// After the page is listed, the order fills in part, and after the earlier window is listed, in full
+		v := &allOrdersVenue{
+			placed:        append(placed, placedFrom(time.UnixMilli(middle+2), offsetsUpTo(499)...)...),
+			startIncluded: true,
+			endIncluded:   true,
+			revisions: map[int][]orderRevision{500: {
+				{status: "NEW", executed: "0", updated: middle},
+				{status: "PARTIALLY_FILLED", executed: "0.5", updated: middle + 600},
+				{status: "FILLED", executed: "1", updated: middle + 700},
+			}},
+		}
+		ex, details, err := read(t, v, start, end)
+		require.NoError(t, err, "spotOrderHistory must not error")
+		assert.Equal(t, [][2]int64{{start.UnixMilli(), end.UnixMilli()}, {start.UnixMilli(), middle + 1}, {middle, end.UnixMilli()}}, v.asked(),
+			"the page should be asked for, then its earlier window and its later one")
+		ids := v.within(start.UnixMilli(), end.UnixMilli())
+		want := v.placedOrders(ex.Name, ids)
+		partlyFilled := &want[slices.Index(ids, "o500")]
+		partlyFilled.Status, partlyFilled.LastUpdated = order.PartiallyFilled, time.UnixMilli(middle+600)
+		partlyFilled.ExecutedAmount, partlyFilled.RemainingAmount, partlyFilled.AverageExecutedPrice = 0.5, 0.5, 1
+		partlyFilled.QuoteAmount, partlyFilled.Cost = 0.5, 0.5
+		requireDetails(t, want, details)
 	})
 }
 
@@ -7070,6 +7532,24 @@ func TestSubmitOrder(t *testing.T) {
 				},
 			},
 			{
+				name:   "a limit order at 1x leverage",
+				submit: order.Submit{Pair: currency.NewBTCUSDT(), AssetType: asset.Spot, Side: order.Buy, Type: order.Limit, Amount: 0.5, Price: 25000, Leverage: 1},
+				params: url.Values{"symbol": {"BTCUSDT"}, "side": {"BUY"}, "type": {"LIMIT"}, "quantity": {"0.5"}, "price": {"25000"}},
+				reply:  `{"symbol":"BTCUSDT","orderId":"1","type":"LIMIT","side":"BUY","status":"NEW"}`,
+				exp: order.SubmitResponse{
+					Type: order.Limit, Side: order.Buy, Pair: currency.NewBTCUSDT(), AssetType: asset.Spot, Status: order.New, OrderID: "1", TimeInForce: order.GoodTillCancel,
+				},
+			},
+			{
+				name:   "a market order without margin",
+				submit: order.Submit{Pair: currency.NewBTCUSDT(), AssetType: asset.Spot, Side: order.Sell, Type: order.Market, Amount: 0.5, MarginType: margin.NoMargin},
+				params: url.Values{"symbol": {"BTCUSDT"}, "side": {"SELL"}, "type": {"MARKET"}, "quantity": {"0.5"}},
+				reply:  `{"symbol":"BTCUSDT","orderId":"1","origQty":"0.5","type":"MARKET","side":"SELL","status":"NEW"}`,
+				exp: order.SubmitResponse{
+					Type: order.Market, Side: order.Sell, Pair: currency.NewBTCUSDT(), AssetType: asset.Spot, Status: order.New, OrderID: "1", Amount: 0.5, RemainingAmount: 0.5,
+				},
+			},
+			{
 				name:   "the documented acknowledgement",
 				submit: order.Submit{Pair: currency.NewPair(currency.MX, currency.USDT), AssetType: asset.Spot, Side: order.Buy, Type: order.Limit, Amount: 50, Price: 0.1},
 				params: url.Values{"symbol": {"MXUSDT"}, "side": {"BUY"}, "type": {"LIMIT"}, "quantity": {"50"}, "price": {"0.1"}},
@@ -7354,8 +7834,28 @@ func TestSubmitOrder(t *testing.T) {
 			refusals[kind+" order with a slippage tolerance"] = refusal{s: withSlippage, err: errSlippageToleranceUnsupported}
 			refusals[kind+" order with a trigger price"] = refusal{s: withTriggerPrice, err: errTriggerPriceUnsupported}
 			refusals[kind+" order with an end time"] = refusal{s: withEndTime, err: errEndTimeUnsupported}
+			reduceOnly, leveraged, isolated := s, s, s
+			reduceOnly.ReduceOnly, leveraged.Leverage, isolated.MarginType = true, 2, margin.Isolated
+			refusals["reduce-only "+kind+" order"] = refusal{s: reduceOnly, err: errReduceOnlyUnsupported}
+			refusals[kind+" order at 2x leverage"] = refusal{s: leveraged, err: order.ErrSubmitLeverageNotSupported}
+			refusals["isolated margin "+kind+" order"] = refusal{s: isolated, err: margin.ErrMarginTypeUnsupported}
+		}
+		for _, leverage := range []float64{-1, 0.5, 1.000001, 500, math.NaN()} {
+			refusals[fmt.Sprintf("leverage %v", leverage)] = refusal{
+				s:   order.Submit{Side: order.Buy, Type: order.Limit, Price: 45000, Amount: 0.001, Leverage: leverage},
+				err: order.ErrSubmitLeverageNotSupported,
+			}
+		}
+		for _, marginType := range []margin.Type{margin.Isolated, margin.Multi, margin.SpotIsolated, margin.Unknown} {
+			refusals[marginType.String()+" margin type"] = refusal{
+				s:   order.Submit{Side: order.Sell, Type: order.Market, Amount: 0.001, MarginType: marginType},
+				err: margin.ErrMarginTypeUnsupported,
+			}
 		}
 		maps.Copy(refusals, map[string]refusal{
+			"reduce-only market buy by quote amount":        {s: order.Submit{Side: order.Buy, Type: order.Market, QuoteAmount: 100, ReduceOnly: true}, err: errReduceOnlyUnsupported},
+			"market buy by quote amount at 2x leverage":     {s: order.Submit{Side: order.Buy, Type: order.Market, QuoteAmount: 100, Leverage: 2}, err: order.ErrSubmitLeverageNotSupported},
+			"isolated margin market buy by quote amount":    {s: order.Submit{Side: order.Buy, Type: order.Market, QuoteAmount: 100, MarginType: margin.Isolated}, err: margin.ErrMarginTypeUnsupported},
 			"negative trigger price":                        {s: order.Submit{Side: order.Sell, Type: order.Market, Amount: 0.001, TriggerPrice: -44000}, err: errTriggerPriceUnsupported},
 			"trigger price on the index price":              {s: order.Submit{Side: order.Buy, Type: order.Limit, Price: 45000, Amount: 0.001, TriggerPrice: 44000, TriggerPriceType: order.IndexPrice}, err: errTriggerPriceUnsupported},
 			"end time at the Unix epoch":                    {s: order.Submit{Side: order.Buy, Type: order.Limit, Price: 45000, Amount: 0.001, EndTime: time.Unix(0, 0)}, err: errEndTimeUnsupported},
