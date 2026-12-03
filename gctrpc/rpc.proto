@@ -140,6 +140,7 @@ message TickerResponse {
   double bid_period = 28;
   double ask_period = 29;
   double flash_return_rate_amount = 30;
+  double previous_close = 31;
 }
 
 message GetTickersRequest {}
