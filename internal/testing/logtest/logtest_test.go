@@ -62,6 +62,8 @@ func TestCapture(t *testing.T) {
 		assert.Equal(t, []Line{{Header: "[INFO]", SubLogger: "LOG", Message: "own"}}, logged(), "Capture should keep its caller's line and drop the named subtest's")
 	})
 
+	t.Run("keeps a named caller's lines around other goroutines' lines", captureFromNamedFunction)
+
 	t.Run("returns a copy of the lines", func(t *testing.T) {
 		logged := Capture(t)
 		log.Infoln(log.Global, "first")
@@ -97,6 +99,13 @@ func TestCapture(t *testing.T) {
 	})
 }
 
+// TestCaptureFromTopLevelTest is not parallel, as it captures the process-wide logger. It runs the case of TestCapture's
+// captureFromNamedFunction subtest as a top-level test, as the tests that use Capture call it in their top-level test
+// function with that test's T
+func TestCaptureFromTopLevelTest(t *testing.T) {
+	logAroundWorkers(t, Capture(t))
+}
+
 // logElsewhere gives the capture test a named function to start with go, so that its log call has no matching frame
 // of the test, like the sync workers that other tests leave running
 func logElsewhere(done chan<- struct{}) {
@@ -108,6 +117,62 @@ func logElsewhere(done chan<- struct{}) {
 // that the subtest's goroutine has no frame named after the capturing test
 func logInSubtest(*testing.T) {
 	log.Infoln(log.Global, "named subtest")
+}
+
+// captureWorker gives the capture test's other goroutines a pointer method on their stacks, like the sync workers that
+// other tests leave running
+type captureWorker struct{}
+
+// run recurses depth times and then waits for stop, logging its shutdown from a deferred function literal as the sync
+// workers do
+func (w *captureWorker) run(depth int, stop <-chan struct{}, done chan<- struct{}) {
+	if depth > 0 {
+		w.run(depth-1, stop, done)
+		return
+	}
+	shutdown := func() {
+		log.Infoln(log.Global, "elsewhere")
+		close(done)
+	}
+	defer shutdown()
+	<-stop
+}
+
+// stopWorker starts a captureWorker depth calls deep and stops it, so that the capture test can place the worker's
+// shutdown line among its own
+func stopWorker(t *testing.T, depth int) {
+	t.Helper()
+	stop, done := make(chan struct{}), make(chan struct{})
+	go new(captureWorker).run(depth, stop, done)
+	close(stop)
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		require.FailNow(t, "captureWorker must log its shutdown within 5 seconds")
+	}
+}
+
+// captureFromNamedFunction gives Capture a caller that is a named function, as the tests that use it are
+func captureFromNamedFunction(t *testing.T) {
+	logAroundWorkers(t, Capture(t))
+}
+
+// logAroundWorkers stops one worker before Capture's caller logs and one on each side of a read of the lines, as the
+// sync workers that other tests leave running can log at any point of the engine tests that use Capture, which read a
+// baseline before each check. The first worker's stack is shallow, as the sync workers' are, and the others' go beyond
+// running's first read
+func logAroundWorkers(t *testing.T, logged func() []Line) {
+	t.Helper()
+	stopWorker(t, 0)
+	log.Infoln(log.Global, "before")
+	stopWorker(t, 1000)
+	require.Equal(t, []Line{{Header: "[INFO]", SubLogger: "LOG", Message: "before"}}, logged(), "Capture must keep its caller's first line and drop the first two workers'")
+	stopWorker(t, 1000)
+	log.Infoln(log.Global, "after")
+	assert.Equal(t, []Line{
+		{Header: "[INFO]", SubLogger: "LOG", Message: "before"},
+		{Header: "[INFO]", SubLogger: "LOG", Message: "after"},
+	}, logged(), "Capture should keep its caller's lines and drop every worker's")
 }
 
 func TestRunning(t *testing.T) {

@@ -1,6 +1,7 @@
 package ticker
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log"
@@ -588,12 +589,11 @@ func TestServiceUpdate(t *testing.T) {
 		update.Last = 2
 		require.NoError(t, s.update(&update), "update must update an existing ticker")
 		for i, r := range subscribed {
-			select {
-			case data := <-pipes[i].Channel():
-				assert.Samef(t, &update, data, "update should publish the updated ticker to the %s", r.name)
-			case <-time.After(time.Second):
-				require.Failf(t, "nothing published", "update must publish the updated ticker to the %s", r.name)
-			}
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			data, err := pipes[i].Wait[*Price](ctx)
+			cancel()
+			require.NoErrorf(t, err, "update must publish the updated ticker to the %s", r.name)
+			assert.Samef(t, &update, data, "update should publish the updated ticker to the %s", r.name)
 		}
 	}
 
