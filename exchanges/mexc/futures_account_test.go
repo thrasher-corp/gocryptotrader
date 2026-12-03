@@ -2,7 +2,9 @@ package mexc
 
 import (
 	"context"
+	"math"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -28,8 +30,8 @@ func TestSetFuturesTimeWindow(t *testing.T) {
 	require.NoError(t, setFuturesTimeWindow(params, start, start.Add(futuresHistoryWindow)), "a 90 day window must be accepted")
 	assert.Equal(t, map[string][]string{"start_time": {"1761000000000"}, "end_time": {"1768776000000"}}, params, "the window should be sent in milliseconds")
 
-	assert.ErrorIs(t, setFuturesTimeWindow(params, start, start.Add(futuresHistoryWindow+time.Millisecond)), errHistoryWindowTooWide)
-	assert.ErrorIs(t, setFuturesTimeWindow(params, start, start.Add(-time.Second)), common.ErrStartAfterEnd)
+	assert.ErrorIs(t, setFuturesTimeWindow(params, start, start.Add(futuresHistoryWindow+time.Millisecond)), errHistoryWindowTooWide, "a window wider than 90 days should be refused")
+	assert.ErrorIs(t, setFuturesTimeWindow(params, start, start.Add(-time.Second)), common.ErrStartAfterEnd, "a window ending before it starts should be refused")
 
 	params = make(map[string][]string)
 	require.NoError(t, setFuturesTimeWindow(params, time.Time{}, start), "an open start must be accepted")
@@ -48,6 +50,12 @@ func TestGetFuturesAccountAssets(t *testing.T) {
 	result, err := ex.GetFuturesAccountAssets(t.Context())
 	require.NoError(t, err, "GetFuturesAccountAssets must not error")
 	if !mockTests {
+		currencies := make(map[string]bool, len(result))
+		for _, a := range result {
+			assertLiveFuturesAsset(t, a)
+			assert.Falsef(t, currencies[a.Currency.Upper().String()], "%s should be listed once", a.Currency)
+			currencies[a.Currency.Upper().String()] = true
+		}
 		return
 	}
 	exp := []*FuturesAccountAssetResponse{{
@@ -64,10 +72,37 @@ func TestGetFuturesAccountAssets(t *testing.T) {
 	assert.Equal(t, exp, result, "GetFuturesAccountAssets should decode every field")
 }
 
+// assertLiveFuturesAsset checks a live futures balance names its currency and holds no negative amount
+func assertLiveFuturesAsset(t *testing.T, a *FuturesAccountAssetResponse) {
+	t.Helper()
+	require.NotNil(t, a, "each asset must be returned")
+	assert.False(t, a.Currency.IsEmpty(), "each asset should name its currency")
+	for name, amount := range map[string]float64{
+		"position margin": a.PositionMargin, "frozen balance": a.FrozenBalance, "available balance": a.AvailableBalance,
+		"cash balance": a.CashBalance, "available cash": a.AvailableCash, "balance available to open": a.AvailableOpen,
+	} {
+		assert.GreaterOrEqualf(t, amount, 0.0, "%s's %s should not be negative", a.Currency, name)
+	}
+}
+
 func TestGetFuturesAccountAsset(t *testing.T) {
 	t.Parallel()
+	t.Run("live", func(t *testing.T) {
+		t.Parallel()
+		ex := liveExchange(t, liveReadOnly)
+		assets, err := ex.GetFuturesAccountAssets(t.Context())
+		require.NoError(t, err, "GetFuturesAccountAssets must not error")
+		if len(assets) == 0 {
+			t.Skip("the account holds no futures asset to read back")
+		}
+		require.NotNil(t, assets[0], "the first asset listed must be returned")
+		result, err := ex.GetFuturesAccountAsset(t.Context(), assets[0].Currency)
+		require.NoError(t, err, "GetFuturesAccountAsset must not error")
+		assertLiveFuturesAsset(t, result)
+		assert.True(t, assets[0].Currency.Equal(result.Currency), "the currency asked for should be returned")
+	})
 	_, err := e.GetFuturesAccountAsset(t.Context(), currency.EMPTYCODE)
-	require.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty)
+	require.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "GetFuturesAccountAsset must refuse an empty currency")
 
 	ex := testExchangeFor(t, futuresHandler(t, futuresRoute{
 		method: http.MethodGet,
@@ -75,12 +110,9 @@ func TestGetFuturesAccountAsset(t *testing.T) {
 		data: `{"currency":"MX","positionMargin":0,"availableBalance":0.9964714959772486,"cashBalance":0.99647149,"frozenBalance":0,` +
 			`"equity":0.99647149,"unrealized":0,"bonus":0,"availableCash":0.9964714959772486,"availableOpen":0.9964714959772486,` +
 			`"debtAmount":0,"contributeMarginAmount":0,"vcoinId":"8c1e92655f9a4064808ce03ec1a48d38"}`,
-	}), liveReadOnly)
+	}), liveUnavailable)
 	result, err := ex.GetFuturesAccountAsset(t.Context(), currency.NewCode("mx"))
 	require.NoError(t, err, "GetFuturesAccountAsset must not error")
-	if !mockTests {
-		return
-	}
 	exp := &FuturesAccountAssetResponse{
 		Currency:         currency.MX,
 		AvailableBalance: 0.9964714959772486,
@@ -96,9 +128,25 @@ func TestGetFuturesAccountAsset(t *testing.T) {
 func TestGetFuturesAssetTransferRecords(t *testing.T) {
 	t.Parallel()
 	_, err := e.GetFuturesAssetTransferRecords(t.Context(), nil)
-	require.ErrorIs(t, err, common.ErrNilPointer)
+	require.ErrorIs(t, err, common.ErrNilPointer, "GetFuturesAssetTransferRecords must refuse a nil request")
 	_, err = e.GetFuturesAssetTransferRecords(t.Context(), &FuturesTransferRecordsRequest{PageSize: futuresDefaultPageSizeLimit + 1})
-	require.ErrorIs(t, err, errInvalidLimit)
+	require.ErrorIs(t, err, errInvalidLimit, "GetFuturesAssetTransferRecords must refuse a page size over 100")
+	_, err = e.GetFuturesAssetTransferRecords(t.Context(), &FuturesTransferRecordsRequest{PageSize: math.MaxUint64})
+	require.ErrorIs(t, err, errInvalidLimit, "GetFuturesAssetTransferRecords must refuse a page size above 2^63")
+
+	t.Run("a page number above 2^63 sent exactly", func(t *testing.T) {
+		t.Parallel()
+		ex := testExchangeFor(t, futuresHandler(t, futuresRoute{
+			method: http.MethodGet,
+			path:   "private/account/transfer_record",
+			query:  "page_num=18446744073709551615",
+			data:   `{"pageSize":20,"totalCount":1,"totalPage":1,"currentPage":18446744073709551615,"resultList":[]}`,
+		}), liveUnavailable)
+		result, err := ex.GetFuturesAssetTransferRecords(t.Context(), &FuturesTransferRecordsRequest{PageNumber: math.MaxUint64})
+		require.NoError(t, err, "GetFuturesAssetTransferRecords must send the page number's exact decimal")
+		exp := &FuturesPageResponse[FuturesTransferRecordResponse]{PageSize: 20, TotalCount: 1, TotalPage: 1, CurrentPage: math.MaxUint64, ResultList: []FuturesTransferRecordResponse{}}
+		assert.Equal(t, exp, result, "GetFuturesAssetTransferRecords should decode the page past the last")
+	})
 
 	ex := testExchangeFor(t, futuresHandler(t, futuresRoute{
 		method: http.MethodGet,
@@ -116,6 +164,14 @@ func TestGetFuturesAssetTransferRecords(t *testing.T) {
 	})
 	require.NoError(t, err, "GetFuturesAssetTransferRecords must not error")
 	if !mockTests {
+		assertLiveFuturesPage(t, result, 20)
+		for i, r := range result.ResultList {
+			assert.Truef(t, currency.USDT.Equal(r.Currency), "record %d should be of the currency asked for", i)
+			assert.Equalf(t, "SUCCESS", r.State, "record %d should be in the state asked for", i)
+			assert.Equalf(t, "IN", r.Type, "record %d should be of the type asked for", i)
+			assert.Positivef(t, r.Amount, "record %d should move an amount", i)
+			assert.Falsef(t, r.CreateTime.Time().After(time.Now()), "record %d should not be made in the future", i)
+		}
 		return
 	}
 	exp := &FuturesPageResponse[FuturesTransferRecordResponse]{
@@ -140,7 +196,7 @@ func TestGetFuturesAssetTransferRecords(t *testing.T) {
 func TestGetFuturesProfitRate(t *testing.T) {
 	t.Parallel()
 	_, err := e.GetFuturesProfitRate(t.Context(), 3)
-	require.ErrorIs(t, err, errInvalidProfitRateType)
+	require.ErrorIs(t, err, errInvalidProfitRateType, "GetFuturesProfitRate must refuse an unknown period")
 
 	ex := testExchangeFor(t, futuresHandler(t, futuresRoute{
 		method: http.MethodGet,
@@ -150,6 +206,8 @@ func TestGetFuturesProfitRate(t *testing.T) {
 	result, err := ex.GetFuturesProfitRate(t.Context(), FuturesProfitRateWeek)
 	require.NoError(t, err, "GetFuturesProfitRate must not error")
 	if !mockTests {
+		require.NotNil(t, result, "the profit rate must be returned")
+		assert.False(t, result.StatisticTime.Time().After(time.Now().Add(time.Minute)), "the profit rate should not be reckoned in the future")
 		return
 	}
 	assert.Equal(t, &FuturesProfitRateResponse{ProfitRate: 0.0125, StatisticTime: types.Time(time.UnixMilli(1666612800000))}, result,
@@ -166,6 +224,13 @@ func TestGetFuturesFeeDeductionConfigs(t *testing.T) {
 	result, err := ex.GetFuturesFeeDeductionConfigs(t.Context())
 	require.NoError(t, err, "GetFuturesFeeDeductionConfigs must not error")
 	if !mockTests {
+		for _, c := range result {
+			require.NotNil(t, c, "each configuration must be returned")
+			assert.False(t, c.DeductCoin.IsEmpty(), "each configuration should name the currency deducted")
+			assert.Falsef(t, c.SettleCoin.IsEmpty(), "%s's configuration should name the settlement currency", c.DeductCoin)
+			assert.Positivef(t, c.DiscountRatio, "%s's discount ratio should be positive", c.DeductCoin)
+			assert.LessOrEqualf(t, c.DiscountRatio, 1.0, "%s's discount ratio should be at most 1", c.DeductCoin)
+		}
 		return
 	}
 	exp := []*FuturesFeeDeductionConfigResponse{
@@ -187,6 +252,17 @@ func TestGetFuturesSpotDiscountConfigs(t *testing.T) {
 	result, err := ex.GetFuturesSpotDiscountConfigs(t.Context())
 	require.NoError(t, err, "GetFuturesSpotDiscountConfigs must not error")
 	if !mockTests {
+		for _, c := range result {
+			require.NotNil(t, c, "each configuration must be returned")
+			assert.False(t, c.Currency.IsEmpty(), "each configuration should name its currency")
+			assert.Positivef(t, c.ID, "%s's configuration should carry its ID", c.Currency)
+			assert.Falsef(t, c.UpdateTime.Time().Before(c.CreateTime.Time()), "%s's configuration should not be updated before it was made", c.Currency)
+			for _, tier := range slices.Concat(c.DiscountConfig, c.IneffectiveDiscountConfig) {
+				assert.LessOrEqualf(t, tier.VolumeMin, tier.VolumeMax, "%s's band %d should not start above its end", c.Currency, tier.Level)
+				assert.Positivef(t, tier.Discount, "%s's band %d should carry a discount", c.Currency, tier.Level)
+				assert.LessOrEqualf(t, tier.Discount, 1.0, "%s's band %d should discount at most the whole fee", c.Currency, tier.Level)
+			}
+		}
 		return
 	}
 	// The discount bands are held in a string, which is empty where there are none
@@ -228,20 +304,41 @@ func TestGetFuturesFeeDeductionDetails(t *testing.T) {
 		ex := liveExchange(t, liveReadOnly)
 		result, err := ex.GetFuturesFeeDeductionDetails(t.Context(), &FuturesFeeDeductionDetailsRequest{Symbol: futuresTradablePair})
 		require.NoError(t, err, "GetFuturesFeeDeductionDetails must not error")
-		for _, deal := range result {
-			assert.NotEmpty(t, deal.ID, "every deal should carry its ID")
-			assert.False(t, deal.FeeCurrency.IsEmpty(), "every deal should carry its fee currency")
+		now := time.Now()
+		assert.LessOrEqual(t, len(result), 20, "no more deals should be returned than a default page holds")
+		for i, deal := range result {
+			require.NotNilf(t, deal, "deal %d must be returned", i)
+			assert.NotEmptyf(t, deal.ID, "deal %d should carry its ID", i)
+			assert.NotEmptyf(t, deal.OrderID, "deal %d should carry its order's ID", i)
+			assert.Falsef(t, deal.FeeCurrency.IsEmpty(), "deal %d should carry its fee currency", i)
+			assert.Containsf(t, []float64{0, 1, 2}, deal.DeductType.Float64(), "deal %d should carry a documented deduction type", i)
+			assert.WithinRangef(t, deal.Timestamp.Time(), now.AddDate(0, 0, -7).Add(-time.Minute), now.Add(time.Minute), "deal %d should be made within the default week", i)
 		}
 	})
 	start := time.UnixMilli(1761800000000)
 	_, err := e.GetFuturesFeeDeductionDetails(t.Context(), nil)
-	require.ErrorIs(t, err, common.ErrNilPointer)
+	require.ErrorIs(t, err, common.ErrNilPointer, "GetFuturesFeeDeductionDetails must refuse a nil request")
 	_, err = e.GetFuturesFeeDeductionDetails(t.Context(), &FuturesFeeDeductionDetailsRequest{})
-	require.ErrorIs(t, err, currency.ErrSymbolStringEmpty)
+	require.ErrorIs(t, err, currency.ErrSymbolStringEmpty, "GetFuturesFeeDeductionDetails must refuse a request without a symbol")
 	_, err = e.GetFuturesFeeDeductionDetails(t.Context(), &FuturesFeeDeductionDetailsRequest{Symbol: futuresTradablePair, DealIDs: make([]string, futuresFeeDeductionDealsLimit+1)})
-	require.ErrorIs(t, err, errTooManyOrders)
+	require.ErrorIs(t, err, errTooManyOrders, "GetFuturesFeeDeductionDetails must refuse more than 20 deals")
 	_, err = e.GetFuturesFeeDeductionDetails(t.Context(), &FuturesFeeDeductionDetailsRequest{Symbol: futuresTradablePair, StartTime: start, EndTime: start.Add(futuresHistoryWindow + time.Hour)})
-	require.ErrorIs(t, err, errHistoryWindowTooWide)
+	require.ErrorIs(t, err, errHistoryWindowTooWide, "GetFuturesFeeDeductionDetails must refuse a window wider than 90 days")
+	_, err = e.GetFuturesFeeDeductionDetails(t.Context(), &FuturesFeeDeductionDetailsRequest{Symbol: futuresTradablePair, PageSize: math.MaxUint64})
+	require.ErrorIs(t, err, errInvalidLimit, "GetFuturesFeeDeductionDetails must refuse a page size above 2^63")
+
+	t.Run("a page number above 2^63 sent exactly", func(t *testing.T) {
+		t.Parallel()
+		ex := testExchangeFor(t, futuresHandler(t, futuresRoute{
+			method: http.MethodGet,
+			path:   "private/order/fee_details",
+			query:  "page_num=18446744073709551615&symbol=BTC_USDT",
+			data:   "[]",
+		}), liveUnavailable)
+		result, err := ex.GetFuturesFeeDeductionDetails(t.Context(), &FuturesFeeDeductionDetailsRequest{Symbol: futuresTradablePair, PageNumber: math.MaxUint64})
+		require.NoError(t, err, "GetFuturesFeeDeductionDetails must send the page number's exact decimal")
+		assert.Equal(t, []*FuturesFeeDeductionDetailResponse{}, result, "GetFuturesFeeDeductionDetails should decode a page past the last")
+	})
 
 	ex := testExchangeFor(t, futuresHandler(t, futuresRoute{
 		method: http.MethodGet,
@@ -294,8 +391,9 @@ func TestGetFuturesFeeDeductionDetails(t *testing.T) {
 			}
 			handler(w, r)
 		}, liveUnavailable)
-		_, err := ex.GetFuturesFeeDeductionDetails(t.Context(), &FuturesFeeDeductionDetailsRequest{Symbol: futuresTradablePair, DealIDs: deals[:20]})
+		result, err := ex.GetFuturesFeeDeductionDetails(t.Context(), &FuturesFeeDeductionDetailsRequest{Symbol: futuresTradablePair, DealIDs: deals[:20]})
 		require.NoError(t, err, "GetFuturesFeeDeductionDetails must send the 20 deals MEXC takes in one request")
+		assert.Equal(t, []*FuturesFeeDeductionDetailResponse{}, result, "GetFuturesFeeDeductionDetails should decode a reply of no deals")
 		_, err = ex.GetFuturesFeeDeductionDetails(t.Context(), &FuturesFeeDeductionDetailsRequest{Symbol: futuresTradablePair, DealIDs: deals})
 		require.ErrorIs(t, err, errTooManyOrders, "GetFuturesFeeDeductionDetails must refuse a 21st deal before sending")
 		assert.Len(t, requests, 1, "the 20 should go in one request, and the 21 in none")
@@ -312,6 +410,8 @@ func TestGetFuturesDiscountType(t *testing.T) {
 	result, err := ex.GetFuturesDiscountType(t.Context())
 	require.NoError(t, err, "GetFuturesDiscountType must not error")
 	if !mockTests {
+		// Either flag may be set, so there is no value to check beyond the reply
+		require.NotNil(t, result, "the discount usage must be returned")
 		return
 	}
 	assert.Equal(t, &FuturesDiscountTypeResponse{UseFeeDiscount: true}, result, "GetFuturesDiscountType should decode both flags")
@@ -327,6 +427,9 @@ func TestGetFuturesFeeStatistics(t *testing.T) {
 	result, err := ex.GetFuturesFeeStatistics(t.Context())
 	require.NoError(t, err, "GetFuturesFeeStatistics must not error")
 	if !mockTests {
+		require.NotNil(t, result, "the fee statistics must be returned")
+		assert.GreaterOrEqual(t, result.TotalFee, 0.0, "the fees paid should not be negative")
+		assert.GreaterOrEqual(t, result.SaveFee, 0.0, "the fees saved should not be negative")
 		return
 	}
 	assert.Equal(t, &FuturesFeeStatisticsResponse{TotalFee: 1.2345, SaveFee: 0.1}, result, "GetFuturesFeeStatistics should decode every field")
@@ -335,11 +438,20 @@ func TestGetFuturesFeeStatistics(t *testing.T) {
 func TestFuturesPositionsParams(t *testing.T) {
 	t.Parallel()
 	_, err := futuresPositionsParams(nil)
-	require.ErrorIs(t, err, common.ErrNilPointer)
+	require.ErrorIs(t, err, common.ErrNilPointer, "futuresPositionsParams must refuse a nil request")
 	_, err = futuresPositionsParams(&FuturesPositionsRequest{PositionType: 3})
-	require.ErrorIs(t, err, errInvalidPositionType)
+	require.ErrorIs(t, err, errInvalidPositionType, "futuresPositionsParams must refuse an unknown position type")
 	_, err = futuresPositionsParams(&FuturesPositionsRequest{PageSize: futuresDefaultPageSizeLimit + 1})
-	require.ErrorIs(t, err, errInvalidLimit)
+	require.ErrorIs(t, err, errInvalidLimit, "futuresPositionsParams must refuse a page size over 100")
+	_, err = futuresPositionsParams(&FuturesPositionsRequest{PageSize: math.MaxUint64})
+	require.ErrorIs(t, err, errInvalidLimit, "futuresPositionsParams must refuse a page size above 2^63")
+
+	t.Run("a page number above 2^63 sent exactly", func(t *testing.T) {
+		t.Parallel()
+		params, err := futuresPositionsParams(&FuturesPositionsRequest{PageNumber: math.MaxUint64})
+		require.NoError(t, err, "futuresPositionsParams must not error")
+		assert.Equal(t, "page_num=18446744073709551615", params.Encode(), "the page number should be sent exactly")
+	})
 
 	params, err := futuresPositionsParams(&FuturesPositionsRequest{
 		Symbol:       futuresTradablePair,
@@ -357,7 +469,7 @@ func TestFuturesPositionsParams(t *testing.T) {
 func TestGetFuturesHistoricalPositions(t *testing.T) {
 	t.Parallel()
 	_, err := e.GetFuturesHistoricalPositions(t.Context(), nil)
-	require.ErrorIs(t, err, common.ErrNilPointer)
+	require.ErrorIs(t, err, common.ErrNilPointer, "GetFuturesHistoricalPositions must refuse a nil request")
 
 	ex := testExchangeFor(t, futuresHandler(t, futuresRoute{
 		method: http.MethodGet,
@@ -373,6 +485,12 @@ func TestGetFuturesHistoricalPositions(t *testing.T) {
 	result, err := ex.GetFuturesHistoricalPositions(t.Context(), &FuturesPositionsRequest{Symbol: futuresTradablePair})
 	require.NoError(t, err, "GetFuturesHistoricalPositions must not error")
 	if !mockTests {
+		assert.LessOrEqual(t, len(result), 20, "no more positions should be returned than a default page holds")
+		for _, p := range result {
+			assertLiveFuturesPosition(t, p)
+			assert.Containsf(t, []uint8{FuturesPositionStateHolding, FuturesPositionStateSystemHeld, FuturesPositionStateClosed}, p.State,
+				"position %s should be in a documented state", p.PositionID)
+		}
 		return
 	}
 	exp := []*FuturesPositionResponse{{
@@ -406,6 +524,20 @@ func TestGetFuturesHistoricalPositions(t *testing.T) {
 	assert.Equal(t, exp, result, "GetFuturesHistoricalPositions should decode every field")
 }
 
+// assertLiveFuturesPosition checks a live BTC_USDT position's documented enums, leverage and times
+func assertLiveFuturesPosition(t *testing.T, p *FuturesPositionResponse) {
+	t.Helper()
+	require.NotNil(t, p, "each position must be returned")
+	assert.Equalf(t, futuresTradablePair.String(), p.Symbol, "position %s should be of the contract asked for", p.PositionID)
+	assert.Containsf(t, []uint8{FuturesPositionTypeLong, FuturesPositionTypeShort}, p.PositionType, "position %s should be long or short", p.PositionID)
+	assert.Containsf(t, []uint8{FuturesOpenTypeIsolated, FuturesOpenTypeCross}, p.OpenType, "position %s should be isolated or cross", p.PositionID)
+	assert.Positivef(t, p.Leverage, "position %s should carry its leverage", p.PositionID)
+	assert.GreaterOrEqualf(t, p.HoldVolume, 0.0, "position %s should hold no negative volume", p.PositionID)
+	assert.GreaterOrEqualf(t, p.CloseVolume, 0.0, "position %s should have closed no negative volume", p.PositionID)
+	assert.Falsef(t, p.CreateTime.Time().After(time.Now()), "position %s should not be opened in the future", p.PositionID)
+	assert.Falsef(t, p.UpdateTime.Time().Before(p.CreateTime.Time()), "position %s should not be updated before it was opened", p.PositionID)
+}
+
 func TestGetFuturesOpenPositions(t *testing.T) {
 	t.Parallel()
 	ex := testExchangeFor(t, futuresHandler(t, futuresRoute{
@@ -423,6 +555,12 @@ func TestGetFuturesOpenPositions(t *testing.T) {
 	result, err := ex.GetFuturesOpenPositions(t.Context(), futuresTradablePair, "")
 	require.NoError(t, err, "GetFuturesOpenPositions must not error")
 	if !mockTests {
+		for _, p := range result {
+			assertLiveFuturesPosition(t, p)
+			assert.Containsf(t, []uint8{FuturesPositionStateHolding, FuturesPositionStateSystemHeld}, p.State, "position %s should be held", p.PositionID)
+			assert.Positivef(t, p.HoldVolume, "position %s should hold contracts", p.PositionID)
+			assert.Positivef(t, p.HoldAveragePrice, "position %s should be held at a price", p.PositionID)
+		}
 		return
 	}
 	exp := []*FuturesPositionResponse{{
@@ -463,7 +601,7 @@ func TestFuturesPositionResponseUnrealisedPNL(t *testing.T) {
 func TestGetFuturesFundingFees(t *testing.T) {
 	t.Parallel()
 	_, err := e.GetFuturesFundingFees(t.Context(), &FuturesPositionsRequest{PositionType: 9})
-	require.ErrorIs(t, err, errInvalidPositionType)
+	require.ErrorIs(t, err, errInvalidPositionType, "GetFuturesFundingFees must refuse an unknown position type")
 
 	t.Run("the venue's example", func(t *testing.T) {
 		t.Parallel()
@@ -515,6 +653,15 @@ func TestGetFuturesFundingFees(t *testing.T) {
 	result, err := ex.GetFuturesFundingFees(t.Context(), &FuturesPositionsRequest{Symbol: futuresTradablePair, PositionType: FuturesPositionTypeLong})
 	require.NoError(t, err, "GetFuturesFundingFees must not error")
 	if !mockTests {
+		assert.LessOrEqual(t, len(result), 20, "no more fees should be returned than a default page holds")
+		for i, f := range result {
+			require.NotNilf(t, f, "fee %d must be returned", i)
+			assert.Equalf(t, futuresTradablePair.String(), f.Symbol, "fee %d should be of the contract asked for", i)
+			assert.EqualValuesf(t, FuturesPositionTypeLong, f.PositionType, "fee %d should be of the position side asked for", i)
+			assert.Containsf(t, []uint8{0, 1}, f.FundingType, "fee %d should be a funding fee or a special dividend", i)
+			assert.GreaterOrEqualf(t, f.PositionValue, 0.0, "fee %d should be charged on no negative position value", i)
+			assert.Falsef(t, f.SettleTime.Time().After(time.Now()), "fee %d should be settled already", i)
+		}
 		return
 	}
 	// A paid funding fee is negative
@@ -544,6 +691,17 @@ func TestGetFuturesRiskLimits(t *testing.T) {
 	result, err := ex.GetFuturesRiskLimits(t.Context(), futuresTradablePair)
 	require.NoError(t, err, "GetFuturesRiskLimits must not error")
 	if !mockTests {
+		for symbol, tiers := range result {
+			assert.Equal(t, futuresTradablePair.String(), symbol, "only the contract asked for should be returned")
+			for i, l := range tiers {
+				require.NotNilf(t, l, "%s's risk limit %d must be returned", symbol, i)
+				assert.Equalf(t, symbol, l.Symbol, "%s's risk limit %d should name its contract", symbol, i)
+				assert.Containsf(t, []uint8{FuturesPositionTypeLong, FuturesPositionTypeShort}, l.PositionType, "%s's risk limit %d should be long or short", symbol, i)
+				assert.Containsf(t, []uint8{FuturesOpenTypeIsolated, FuturesOpenTypeCross}, l.OpenType, "%s's risk limit %d should be isolated or cross", symbol, i)
+				assert.LessOrEqualf(t, l.MaintenanceMarginRate, l.InitialMarginRate, "%s's risk limit %d should keep its maintenance margin within its initial", symbol, i)
+				assert.LessOrEqualf(t, l.Leverage, l.MaxLeverage, "%s's risk limit %d should set a leverage within its most", symbol, i)
+			}
+		}
 		return
 	}
 	exp := map[string][]*FuturesRiskLimitResponse{"BTC_USDT": {
@@ -586,9 +744,8 @@ func TestGetFuturesFeeDetails(t *testing.T) {
 		}), liveUnavailable)
 		result, err := ex.GetFuturesFeeDetails(t.Context(), futuresTradablePair)
 		require.NoError(t, err, "GetFuturesFeeDetails must not error")
-		require.NotNil(t, result, "the fee details must be returned")
-		assert.Equal(t, futuresLeverageFeeBands, result.LeverageFeeRates, "every band of the leverage fee schedule should be kept")
-		assert.Equal(t, "LEVERAGE", result.FeeRateMode, "the fee rate mode should be decoded beside its schedule")
+		exp := &FuturesFeeDetailsResponse{Symbol: "BTC_USDT", FeeRateMode: "LEVERAGE", LeverageFeeRates: futuresLeverageFeeBands, TieredFeeRates: []FuturesTieredFeeRate{}}
+		assert.Equal(t, exp, result, "GetFuturesFeeDetails should keep every band of the leverage fee schedule beside its mode")
 	})
 
 	ex := testExchangeFor(t, futuresHandler(t, futuresRoute{
@@ -608,6 +765,12 @@ func TestGetFuturesFeeDetails(t *testing.T) {
 	result, err := ex.GetFuturesFeeDetails(t.Context(), futuresTradablePair)
 	require.NoError(t, err, "GetFuturesFeeDetails must not error")
 	if !mockTests {
+		require.NotNil(t, result, "the fee details must be returned")
+		assert.Equal(t, futuresTradablePair.String(), result.Symbol, "the contract asked for should be returned")
+		assert.Contains(t, []string{"NORMAL", "LEVERAGE", "TIERED"}, result.FeeRateMode, "the fee mode should be a documented one")
+		assert.LessOrEqual(t, result.RealTakerFee, result.OriginalTakerFee, "the taker fee charged should not pass the original")
+		assert.LessOrEqual(t, result.RealMakerFee, result.OriginalMakerFee, "the maker fee charged should not pass the original")
+		assert.LessOrEqual(t, result.MinLeverage, result.MaxLeverage, "the least leverage should not pass the most")
 		return
 	}
 	exp := &FuturesFeeDetailsResponse{
@@ -648,6 +811,13 @@ func TestGetFuturesFeeDetails(t *testing.T) {
 
 func TestChangeFuturesPositionMargin(t *testing.T) {
 	t.Parallel()
+	t.Run("a venue refusal is returned", func(t *testing.T) {
+		t.Parallel()
+		assertFuturesRefusalReturned(t, func(ex *Exchange) error {
+			return ex.ChangeFuturesPositionMargin(t.Context(), &FuturesChangeMarginRequest{PositionID: 1109973831, Amount: 1.5, Type: FuturesMarginSubtract})
+		})
+	})
+
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
 		ex := liveExchange(t, liveManipulatesOrders)
@@ -656,22 +826,31 @@ func TestChangeFuturesPositionMargin(t *testing.T) {
 		err := ex.ChangeFuturesPositionMargin(t.Context(), &FuturesChangeMarginRequest{PositionID: futuresExamplePositionID, Amount: 1, Type: FuturesMarginAdd})
 		require.NoError(t, answeredOnMerits(err), "ChangeFuturesPositionMargin must be answered on its merits")
 	})
-	require.ErrorIs(t, e.ChangeFuturesPositionMargin(t.Context(), nil), common.ErrNilPointer)
-	require.ErrorIs(t, e.ChangeFuturesPositionMargin(t.Context(), &FuturesChangeMarginRequest{Amount: 1, Type: FuturesMarginAdd}), errPositionIDRequired)
-	require.ErrorIs(t, e.ChangeFuturesPositionMargin(t.Context(), &FuturesChangeMarginRequest{PositionID: 1, Type: FuturesMarginAdd}), limits.ErrAmountBelowMin)
-	require.ErrorIs(t, e.ChangeFuturesPositionMargin(t.Context(), &FuturesChangeMarginRequest{PositionID: 1, Amount: 1, Type: "add"}), errInvalidMarginChangeType)
+	require.ErrorIs(t, e.ChangeFuturesPositionMargin(t.Context(), nil), common.ErrNilPointer, "ChangeFuturesPositionMargin must refuse a nil request")
+	require.ErrorIs(t, e.ChangeFuturesPositionMargin(t.Context(), &FuturesChangeMarginRequest{Amount: 1, Type: FuturesMarginAdd}), errPositionIDRequired, "ChangeFuturesPositionMargin must refuse a request without a position ID")
+	require.ErrorIs(t, e.ChangeFuturesPositionMargin(t.Context(), &FuturesChangeMarginRequest{PositionID: 1, Type: FuturesMarginAdd}), limits.ErrAmountBelowMin, "ChangeFuturesPositionMargin must refuse a request without an amount")
+	require.ErrorIs(t, e.ChangeFuturesPositionMargin(t.Context(), &FuturesChangeMarginRequest{PositionID: 1, Amount: 1, Type: "add"}), errInvalidMarginChangeType, "ChangeFuturesPositionMargin must refuse a change type other than ADD or SUB")
 
-	ex := testExchangeFor(t, futuresHandler(t, futuresRoute{
+	handler, requests := countRequests(futuresHandler(t, futuresRoute{
 		method: http.MethodPost,
 		path:   "private/position/change_margin",
 		body:   `{"positionId":1109973831,"amount":1.5,"type":"SUB"}`,
-	}), liveUnavailable)
+	}))
+	ex := testExchangeFor(t, handler, liveUnavailable)
 	require.NoError(t, ex.ChangeFuturesPositionMargin(t.Context(), &FuturesChangeMarginRequest{PositionID: 1109973831, Amount: 1.5, Type: FuturesMarginSubtract}),
 		"ChangeFuturesPositionMargin must not error")
+	assert.EqualValues(t, 1, requests.Load(), "ChangeFuturesPositionMargin should send one request")
 }
 
 func TestSetFuturesAutoAddMargin(t *testing.T) {
 	t.Parallel()
+	t.Run("a venue refusal is returned", func(t *testing.T) {
+		t.Parallel()
+		assertFuturesRefusalReturned(t, func(ex *Exchange) error {
+			return ex.SetFuturesAutoAddMargin(t.Context(), 1109973831, true)
+		})
+	})
+
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
 		ex := liveExchange(t, liveManipulatesOrders)
@@ -679,20 +858,22 @@ func TestSetFuturesAutoAddMargin(t *testing.T) {
 		// The account holds no position of the example's ID, checked above, so there is no setting to change
 		require.NoError(t, answeredOnMerits(ex.SetFuturesAutoAddMargin(t.Context(), futuresExamplePositionID, true)), "SetFuturesAutoAddMargin must be answered on its merits")
 	})
-	require.ErrorIs(t, e.SetFuturesAutoAddMargin(t.Context(), 0, true), errPositionIDRequired)
+	require.ErrorIs(t, e.SetFuturesAutoAddMargin(t.Context(), 0, true), errPositionIDRequired, "SetFuturesAutoAddMargin must refuse a request without a position ID")
 
-	ex := testExchangeFor(t, futuresHandler(t, futuresRoute{
+	handler, requests := countRequests(futuresHandler(t, futuresRoute{
 		method: http.MethodPost,
 		path:   "private/position/change_auto_add_im",
 		body:   `{"positionId":1109973831,"isEnabled":true}`,
-	}), liveUnavailable)
+	}))
+	ex := testExchangeFor(t, handler, liveUnavailable)
 	require.NoError(t, ex.SetFuturesAutoAddMargin(t.Context(), 1109973831, true), "SetFuturesAutoAddMargin must not error")
+	assert.EqualValues(t, 1, requests.Load(), "SetFuturesAutoAddMargin should send one request")
 }
 
 func TestGetFuturesLeverage(t *testing.T) {
 	t.Parallel()
 	_, err := e.GetFuturesLeverage(t.Context(), currency.EMPTYPAIR)
-	require.ErrorIs(t, err, currency.ErrSymbolStringEmpty)
+	require.ErrorIs(t, err, currency.ErrSymbolStringEmpty, "GetFuturesLeverage must refuse an empty pair")
 
 	ex := testExchangeFor(t, futuresHandler(t, futuresRoute{
 		method: http.MethodGet,
@@ -705,6 +886,16 @@ func TestGetFuturesLeverage(t *testing.T) {
 	result, err := ex.GetFuturesLeverage(t.Context(), futuresTradablePair)
 	require.NoError(t, err, "GetFuturesLeverage must not error")
 	if !mockTests {
+		require.NotEmpty(t, result, "the leverage of each position side must be returned")
+		type sideKey struct{ positionType, openType uint8 }
+		sides := make(map[sideKey]bool, len(result))
+		for _, side := range result {
+			require.NotNil(t, side, "each position side must be returned")
+			assertLiveFuturesLeverage(t, side)
+			key := sideKey{side.PositionType, side.OpenType}
+			assert.Falsef(t, sides[key], "position side %d should be returned once for margin type %d", side.PositionType, side.OpenType)
+			sides[key] = true
+		}
 		return
 	}
 	exp := []*FuturesLeverageResponse{
@@ -734,6 +925,16 @@ func TestGetFuturesLeverage(t *testing.T) {
 	assert.Equal(t, exp, result, "GetFuturesLeverage should decode both position sides")
 }
 
+// assertLiveFuturesLeverage checks a live position side's documented enums, leverage and margin rates
+func assertLiveFuturesLeverage(t *testing.T, l *FuturesLeverageResponse) {
+	t.Helper()
+	assert.Contains(t, []uint8{FuturesPositionTypeLong, FuturesPositionTypeShort}, l.PositionType, "each position side should be long or short")
+	assert.Containsf(t, []uint8{FuturesOpenTypeIsolated, FuturesOpenTypeCross}, l.OpenType, "position side %d should be isolated or cross", l.PositionType)
+	assert.Positivef(t, l.Leverage, "position side %d should carry its leverage", l.PositionType)
+	assert.LessOrEqualf(t, l.Leverage, l.MaxLeverageView, "position side %d's leverage should not pass its most", l.PositionType)
+	assert.LessOrEqualf(t, l.MaintenanceMarginRate, l.InitialMarginRate, "position side %d should keep its maintenance margin within its initial", l.PositionType)
+}
+
 func TestGetFuturesSubAccountLeverage(t *testing.T) {
 	t.Parallel()
 	t.Run("live", func(t *testing.T) {
@@ -742,11 +943,19 @@ func TestGetFuturesSubAccountLeverage(t *testing.T) {
 		skipWithoutSubAccount(t)
 		result, err := ex.GetFuturesSubAccountLeverage(t.Context(), liveSubAccount, futuresTradablePair)
 		require.NoError(t, err, "GetFuturesSubAccountLeverage must not error")
-		require.NotEmpty(t, result, "the sub-account's leverage must be returned")
+		var populated int
 		for _, side := range result {
-			require.NotNil(t, side, "each position side must be returned")
-			assert.Contains(t, []uint8{FuturesPositionTypeLong, FuturesPositionTypeShort}, side.PositionType, "each position side should be long or short")
-			assert.Positive(t, side.Leverage, "each position side should carry its leverage")
+			// The method keeps a null side the venue sends, which names no leverage
+			if side == nil {
+				continue
+			}
+			populated++
+			assert.Truef(t, sameContract(futuresTradablePair, side.Symbol), "position side %d should be of the contract asked for, not %q", side.PositionType, side.Symbol)
+			assert.Truef(t, sameSubAccount(liveSubAccount, side.SubAccount), "position side %d should be of the sub-account asked for, not %q", side.PositionType, side.SubAccount)
+			assertLiveFuturesLeverage(t, &side.FuturesLeverageResponse)
+		}
+		if populated == 0 {
+			t.Skip("the sub-account holds no leverage for the contract to check")
 		}
 	})
 
@@ -868,6 +1077,7 @@ func TestGetFuturesSubAccountLeverage(t *testing.T) {
 		}, liveUnavailable)
 		result, err := ex.GetFuturesSubAccountLeverage(t.Context(), "Mexc_Sub_01", ethUSDT)
 		assert.ErrorIs(t, err, errFuturesRequestFailed, "the venue's refusal should be returned")
+		assert.ErrorContains(t, err, "code 1001: Contract does not exist", "the refusal should carry the venue's code and message")
 		assert.Nil(t, result, "a refused request should return no leverage")
 	})
 
@@ -913,6 +1123,13 @@ func TestGetFuturesSubAccountLeverage(t *testing.T) {
 
 func TestChangeFuturesLeverage(t *testing.T) {
 	t.Parallel()
+	t.Run("a venue refusal is returned", func(t *testing.T) {
+		t.Parallel()
+		assertFuturesRefusalReturned(t, func(ex *Exchange) error {
+			return ex.ChangeFuturesLeverage(t.Context(), &FuturesChangeLeverageRequest{PositionID: futuresExamplePositionID, Leverage: 20})
+		})
+	})
+
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
 		ex := liveExchange(t, liveManipulatesOrders)
@@ -921,31 +1138,47 @@ func TestChangeFuturesLeverage(t *testing.T) {
 		err := ex.ChangeFuturesLeverage(t.Context(), &FuturesChangeLeverageRequest{PositionID: futuresExamplePositionID, Leverage: 20})
 		require.NoError(t, answeredOnMerits(err), "ChangeFuturesLeverage must be answered on its merits")
 	})
-	require.ErrorIs(t, e.ChangeFuturesLeverage(t.Context(), nil), common.ErrNilPointer)
-	require.ErrorIs(t, e.ChangeFuturesLeverage(t.Context(), &FuturesChangeLeverageRequest{PositionID: 1}), errInvalidLeverage)
-	require.ErrorIs(t, e.ChangeFuturesLeverage(t.Context(), &FuturesChangeLeverageRequest{Leverage: 2, OpenType: FuturesOpenTypeIsolated, PositionType: FuturesPositionTypeLong}), currency.ErrSymbolStringEmpty)
-	require.ErrorIs(t, e.ChangeFuturesLeverage(t.Context(), &FuturesChangeLeverageRequest{Leverage: 2, Symbol: "BTC_USDT", PositionType: FuturesPositionTypeLong}), errInvalidOpenType)
-	require.ErrorIs(t, e.ChangeFuturesLeverage(t.Context(), &FuturesChangeLeverageRequest{Leverage: 2, Symbol: "BTC_USDT", OpenType: FuturesOpenTypeCross}), errInvalidPositionType)
+	require.ErrorIs(t, e.ChangeFuturesLeverage(t.Context(), nil), common.ErrNilPointer, "ChangeFuturesLeverage must refuse a nil request")
+	for name, tc := range map[string]struct {
+		req *FuturesChangeLeverageRequest
+		err error
+	}{
+		"a position change without a leverage":           {&FuturesChangeLeverageRequest{PositionID: 1}, errInvalidLeverage},
+		"a position side change without a symbol":        {&FuturesChangeLeverageRequest{Leverage: 2, OpenType: FuturesOpenTypeIsolated, PositionType: FuturesPositionTypeLong}, currency.ErrSymbolStringEmpty},
+		"a position side change without an open type":    {&FuturesChangeLeverageRequest{Leverage: 2, Symbol: "BTC_USDT", PositionType: FuturesPositionTypeLong}, errInvalidOpenType},
+		"a position side change without a position type": {&FuturesChangeLeverageRequest{Leverage: 2, Symbol: "BTC_USDT", OpenType: FuturesOpenTypeCross}, errInvalidPositionType},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ex, requests := newRefusingTestExchange(t)
+			assert.ErrorIsf(t, ex.ChangeFuturesLeverage(t.Context(), tc.req), tc.err, "ChangeFuturesLeverage should refuse %s", name)
+			assert.Zero(t, requests.Load(), "nothing should be sent")
+		})
+	}
 
-	ex := testExchangeFor(t, futuresHandler(t, futuresRoute{
+	handler, requests := countRequests(futuresHandler(t, futuresRoute{
 		method: http.MethodPost,
 		path:   "private/position/change_leverage",
 		body:   `{"leverage":20,"openType":2,"symbol":"BTC_USDT","positionType":2}`,
-	}), liveUnavailable)
+	}))
+	ex := testExchangeFor(t, handler, liveUnavailable)
 	require.NoError(t, ex.ChangeFuturesLeverage(t.Context(), &FuturesChangeLeverageRequest{
 		Leverage:     20,
 		OpenType:     FuturesOpenTypeCross,
 		Symbol:       "BTC_USDT",
 		PositionType: FuturesPositionTypeShort,
 	}), "ChangeFuturesLeverage must not error for a position side")
+	assert.EqualValues(t, 1, requests.Load(), "ChangeFuturesLeverage should send one request")
 
-	ex = testExchangeFor(t, futuresHandler(t, futuresRoute{
+	handler, requests = countRequests(futuresHandler(t, futuresRoute{
 		method: http.MethodPost,
 		path:   "private/position/change_leverage",
 		body:   `{"positionId":1109973831,"leverage":5}`,
-	}), liveUnavailable)
+	}))
+	ex = testExchangeFor(t, handler, liveUnavailable)
 	require.NoError(t, ex.ChangeFuturesLeverage(t.Context(), &FuturesChangeLeverageRequest{PositionID: 1109973831, Leverage: 5}),
 		"ChangeFuturesLeverage must not error for an open position")
+	assert.EqualValues(t, 1, requests.Load(), "ChangeFuturesLeverage should send one request")
 }
 
 func TestGetFuturesPositionMode(t *testing.T) {
@@ -973,6 +1206,7 @@ func TestGetFuturesSubAccountPositionMode(t *testing.T) {
 		result, err := ex.GetFuturesSubAccountPositionMode(t.Context(), liveSubAccount)
 		require.NoError(t, err, "GetFuturesSubAccountPositionMode must not error")
 		require.NotNil(t, result, "the sub-account's position mode must be returned")
+		assert.Truef(t, sameSubAccount(liveSubAccount, result.SubAccount), "the sub-account asked for should be returned, not %q", result.SubAccount)
 		assert.Contains(t, []uint8{FuturesPositionModeHedge, FuturesPositionModeOneWay}, result.PositionMode, "the position mode should be hedge or one-way")
 	})
 
@@ -1058,6 +1292,7 @@ func TestGetFuturesSubAccountPositionMode(t *testing.T) {
 		}, liveUnavailable)
 		result, err := ex.GetFuturesSubAccountPositionMode(t.Context(), "Mexc_Sub_01")
 		assert.ErrorIs(t, err, errFuturesRequestFailed, "the venue's refusal should be returned")
+		assert.ErrorContains(t, err, "code 510: Requests are too frequent, please try again later", "the refusal should carry the venue's code and message")
 		assert.Nil(t, result, "a refused request should return no position mode")
 	})
 
@@ -1081,6 +1316,13 @@ func TestGetFuturesSubAccountPositionMode(t *testing.T) {
 
 func TestChangeFuturesPositionMode(t *testing.T) {
 	t.Parallel()
+	t.Run("a venue refusal is returned", func(t *testing.T) {
+		t.Parallel()
+		assertFuturesRefusalReturned(t, func(ex *Exchange) error {
+			return ex.ChangeFuturesPositionMode(t.Context(), FuturesPositionModeHedge)
+		})
+	})
+
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
 		ex := liveExchange(t, liveManipulatesOrders)
@@ -1089,30 +1331,46 @@ func TestChangeFuturesPositionMode(t *testing.T) {
 		// The mode just read, so the setting is left as it was
 		require.NoError(t, answeredOnMerits(ex.ChangeFuturesPositionMode(t.Context(), mode)), "ChangeFuturesPositionMode must be answered on its merits")
 	})
-	require.ErrorIs(t, e.ChangeFuturesPositionMode(t.Context(), 0), errInvalidPositionMode)
+	require.ErrorIs(t, e.ChangeFuturesPositionMode(t.Context(), 0), errInvalidPositionMode, "ChangeFuturesPositionMode must refuse an unknown position mode")
 
-	ex := testExchangeFor(t, futuresHandler(t, futuresRoute{
+	handler, requests := countRequests(futuresHandler(t, futuresRoute{
 		method: http.MethodPost,
 		path:   "private/position/change_position_mode",
 		body:   `{"positionMode":1}`,
-	}), liveUnavailable)
+	}))
+	ex := testExchangeFor(t, handler, liveUnavailable)
 	require.NoError(t, ex.ChangeFuturesPositionMode(t.Context(), FuturesPositionModeHedge), "ChangeFuturesPositionMode must not error")
+	assert.EqualValues(t, 1, requests.Load(), "ChangeFuturesPositionMode should send one request")
 }
 
 func TestChangeFuturesMultiAssetMode(t *testing.T) {
 	t.Parallel()
+	t.Run("a venue refusal is returned", func(t *testing.T) {
+		t.Parallel()
+		assertFuturesRefusalReturned(t, func(ex *Exchange) error {
+			return ex.ChangeFuturesMultiAssetMode(t.Context(), true)
+		})
+	})
+
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
 		ex := liveExchange(t, liveManipulatesOrders)
 		// There is no read of this mode to restore it from, so this switches multi-asset margin off
 		require.NoError(t, answeredOnMerits(ex.ChangeFuturesMultiAssetMode(t.Context(), false)), "ChangeFuturesMultiAssetMode must be answered on its merits")
 	})
-	replay := futuresHandler(t, futuresRoute{method: http.MethodPost, path: "private/multiAssets/changeMultiAssetMode/true"})
-	ex := testExchangeFor(t, func(w http.ResponseWriter, r *http.Request) {
-		assert.Equal(t, "application/x-www-form-urlencoded", r.Header.Get("Content-Type"), "ChangeFuturesMultiAssetMode should send a form request, as the venue documents")
-		replay(w, r)
-	}, liveUnavailable)
-	require.NoError(t, ex.ChangeFuturesMultiAssetMode(t.Context(), true), "ChangeFuturesMultiAssetMode must not error")
+	for _, enabled := range []bool{true, false} {
+		t.Run(strconv.FormatBool(enabled), func(t *testing.T) {
+			t.Parallel()
+			replay := futuresHandler(t, futuresRoute{method: http.MethodPost, path: "private/multiAssets/changeMultiAssetMode/" + strconv.FormatBool(enabled)})
+			handler, requests := countRequests(func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, "application/x-www-form-urlencoded", r.Header.Get("Content-Type"), "ChangeFuturesMultiAssetMode should send a form request, as the venue documents")
+				replay(w, r)
+			})
+			ex := testExchangeFor(t, handler, liveUnavailable)
+			require.NoError(t, ex.ChangeFuturesMultiAssetMode(t.Context(), enabled), "ChangeFuturesMultiAssetMode must not error")
+			assert.EqualValues(t, 1, requests.Load(), "ChangeFuturesMultiAssetMode should send one request")
+		})
+	}
 }
 
 func TestGetFuturesSelfTradePreventionGroups(t *testing.T) {
@@ -1124,7 +1382,10 @@ func TestGetFuturesSelfTradePreventionGroups(t *testing.T) {
 		result, err := ex.GetFuturesSelfTradePreventionGroups(t.Context(), "")
 		require.NoError(t, answeredOnMerits(err), "GetFuturesSelfTradePreventionGroups must be answered on its merits")
 		for _, group := range result {
+			require.NotNil(t, group, "each group must be returned")
 			assert.NotEmpty(t, group.GroupName, "every group should carry its name")
+			assert.NotEmptyf(t, group.BlackList, "group %s should hold its members", group.GroupName)
+			assert.Falsef(t, group.CreateTime.Time().After(time.Now()), "group %s should not be made in the future", group.GroupName)
 		}
 	})
 	ex := testExchangeFor(t, futuresHandler(t, futuresRoute{
@@ -1154,6 +1415,8 @@ func TestGetFuturesSelfTradePreventionGroup(t *testing.T) {
 		require.NoError(t, answeredOnMerits(err), "GetFuturesSelfTradePreventionGroup must be answered on its merits")
 		if err == nil && result != nil {
 			assert.NotEmpty(t, result.GroupName, "the account's group should carry its name")
+			assert.NotEmpty(t, result.BlackList, "the account's group should hold its members")
+			assert.False(t, result.CreateTime.Time().After(time.Now()), "the account's group should not be made in the future")
 		}
 	})
 	ex := testExchangeFor(t, futuresHandler(t, futuresRoute{
@@ -1185,15 +1448,21 @@ func TestCreateFuturesSelfTradePreventionGroup(t *testing.T) {
 			assert.NoError(t, answeredOnMerits(ex.DeleteFuturesSelfTradePreventionGroup(ctx, name)), "DeleteFuturesSelfTradePreventionGroup should be answered on its merits")
 		})
 		assert.Positive(t, id, "the created group's ID should be positive")
+		groups, err := ex.GetFuturesSelfTradePreventionGroups(t.Context(), name)
+		require.NoError(t, err, "GetFuturesSelfTradePreventionGroups must not error")
+		require.Len(t, groups, 1, "the created group must be found by its name")
+		require.NotNil(t, groups[0], "the created group must be returned")
+		assert.Equal(t, name, groups[0].GroupName, "the created group should carry its name")
+		assert.ElementsMatch(t, []FuturesID{"45359845", "72009483"}, groups[0].BlackList, "the created group should hold its members")
 	})
 	_, err := e.CreateFuturesSelfTradePreventionGroup(t.Context(), nil)
-	require.ErrorIs(t, err, common.ErrNilPointer)
+	require.ErrorIs(t, err, common.ErrNilPointer, "CreateFuturesSelfTradePreventionGroup must refuse a nil request")
 	_, err = e.CreateFuturesSelfTradePreventionGroup(t.Context(), &FuturesSelfTradePreventionGroupRequest{Blacklist: []uint64{1, 2}})
-	require.ErrorIs(t, err, errSelfTradePreventionGroupNameRequired)
+	require.ErrorIs(t, err, errSelfTradePreventionGroupNameRequired, "CreateFuturesSelfTradePreventionGroup must refuse a group without a name")
 	_, err = e.CreateFuturesSelfTradePreventionGroup(t.Context(), &FuturesSelfTradePreventionGroupRequest{ConfigName: "stp"})
-	require.ErrorIs(t, err, errUIDRequired)
+	require.ErrorIs(t, err, errUIDRequired, "CreateFuturesSelfTradePreventionGroup must refuse a group without members")
 	_, err = e.CreateFuturesSelfTradePreventionGroup(t.Context(), &FuturesSelfTradePreventionGroupRequest{ConfigName: "stp", Blacklist: []uint64{1}})
-	require.ErrorIs(t, err, errSelfTradePreventionUIDsShort)
+	require.ErrorIs(t, err, errSelfTradePreventionUIDsShort, "CreateFuturesSelfTradePreventionGroup must refuse a group of one member")
 
 	ex := testExchangeFor(t, futuresHandler(t, futuresRoute{
 		method: http.MethodPost,
@@ -1208,6 +1477,13 @@ func TestCreateFuturesSelfTradePreventionGroup(t *testing.T) {
 
 func TestUpdateFuturesSelfTradePreventionGroup(t *testing.T) {
 	t.Parallel()
+	t.Run("a venue refusal is returned", func(t *testing.T) {
+		t.Parallel()
+		assertFuturesRefusalReturned(t, func(ex *Exchange) error {
+			return ex.UpdateFuturesSelfTradePreventionGroup(t.Context(), &FuturesSelfTradePreventionGroupRequest{ConfigName: "stpconfi001", Blacklist: []uint64{45359845}})
+		})
+	})
+
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
 		ex := liveExchange(t, liveManipulatesOrders)
@@ -1216,19 +1492,28 @@ func TestUpdateFuturesSelfTradePreventionGroup(t *testing.T) {
 		err := ex.UpdateFuturesSelfTradePreventionGroup(t.Context(), &FuturesSelfTradePreventionGroupRequest{ConfigName: absentGroupName(t, ex), Blacklist: []uint64{45359845}})
 		require.NoError(t, answeredOnMerits(err), "UpdateFuturesSelfTradePreventionGroup must be answered on its merits")
 	})
-	require.ErrorIs(t, e.UpdateFuturesSelfTradePreventionGroup(t.Context(), &FuturesSelfTradePreventionGroupRequest{ConfigName: "stp"}), errUIDRequired)
+	require.ErrorIs(t, e.UpdateFuturesSelfTradePreventionGroup(t.Context(), &FuturesSelfTradePreventionGroupRequest{ConfigName: "stp"}), errUIDRequired, "UpdateFuturesSelfTradePreventionGroup must refuse a group without members")
 
-	ex := testExchangeFor(t, futuresHandler(t, futuresRoute{
+	handler, requests := countRequests(futuresHandler(t, futuresRoute{
 		method: http.MethodPost,
 		path:   "private/market_maker/self_trade/blacklist/update",
 		body:   `{"configName":"stpconfi001","blacklist":[45359845]}`,
-	}), liveUnavailable)
+	}))
+	ex := testExchangeFor(t, handler, liveUnavailable)
 	require.NoError(t, ex.UpdateFuturesSelfTradePreventionGroup(t.Context(), &FuturesSelfTradePreventionGroupRequest{ConfigName: "stpconfi001", Blacklist: []uint64{45359845}}),
 		"UpdateFuturesSelfTradePreventionGroup must not error")
+	assert.EqualValues(t, 1, requests.Load(), "UpdateFuturesSelfTradePreventionGroup should send one request")
 }
 
 func TestDeleteFuturesSelfTradePreventionGroup(t *testing.T) {
 	t.Parallel()
+	t.Run("a venue refusal is returned", func(t *testing.T) {
+		t.Parallel()
+		assertFuturesRefusalReturned(t, func(ex *Exchange) error {
+			return ex.DeleteFuturesSelfTradePreventionGroup(t.Context(), "stpconfi001")
+		})
+	})
+
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
 		ex := liveExchange(t, liveManipulatesOrders)
@@ -1236,14 +1521,16 @@ func TestDeleteFuturesSelfTradePreventionGroup(t *testing.T) {
 		// The account holds no group of the made-up name, checked as it is made, so there is none to delete
 		require.NoError(t, answeredOnMerits(ex.DeleteFuturesSelfTradePreventionGroup(t.Context(), absentGroupName(t, ex))), "DeleteFuturesSelfTradePreventionGroup must be answered on its merits")
 	})
-	require.ErrorIs(t, e.DeleteFuturesSelfTradePreventionGroup(t.Context(), ""), errSelfTradePreventionGroupNameRequired)
+	require.ErrorIs(t, e.DeleteFuturesSelfTradePreventionGroup(t.Context(), ""), errSelfTradePreventionGroupNameRequired, "DeleteFuturesSelfTradePreventionGroup must refuse an empty group name")
 
-	ex := testExchangeFor(t, futuresHandler(t, futuresRoute{
+	handler, requests := countRequests(futuresHandler(t, futuresRoute{
 		method: http.MethodPost,
 		path:   "private/market_maker/self_trade/blacklist/delete",
 		body:   `{"configName":"stpconfi001"}`,
-	}), liveUnavailable)
+	}))
+	ex := testExchangeFor(t, handler, liveUnavailable)
 	require.NoError(t, ex.DeleteFuturesSelfTradePreventionGroup(t.Context(), "stpconfi001"), "DeleteFuturesSelfTradePreventionGroup must not error")
+	assert.EqualValues(t, 1, requests.Load(), "DeleteFuturesSelfTradePreventionGroup should send one request")
 }
 
 func TestSameSubAccount(t *testing.T) {

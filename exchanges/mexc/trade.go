@@ -15,21 +15,23 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchange/order/limits"
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
 // NewTestOrder creates and validates a new order but does not send it into the matching engine.
 func (e *Exchange) NewTestOrder(ctx context.Context, req *NewOrderRequest) (*OrderDetail, error) {
-	return e.sendSpotOrder(ctx, req, "order/test")
+	return e.sendSpotOrder(ctx, req, "order/test", testNewOrderEPL)
 }
 
 // NewOrder creates a new order
 func (e *Exchange) NewOrder(ctx context.Context, req *NewOrderRequest) (*OrderDetail, error) {
-	return e.sendSpotOrder(ctx, req, "order")
+	return e.sendSpotOrder(ctx, req, "order", newOrderEPL)
 }
 
-// sendSpotOrder sends a new order to path, where order places it and order/test only validates it
-func (e *Exchange) sendSpotOrder(ctx context.Context, req *NewOrderRequest, path string) (*OrderDetail, error) {
+// sendSpotOrder sends a new order to path, where order places it and order/test only validates it, drawing on the
+// path's rate limit
+func (e *Exchange) sendSpotOrder(ctx context.Context, req *NewOrderRequest, path string, epl request.EndpointLimit) (*OrderDetail, error) {
 	if err := common.NilGuard(req); err != nil {
 		return nil, err
 	}
@@ -63,8 +65,11 @@ func (e *Exchange) sendSpotOrder(ctx context.Context, req *NewOrderRequest, path
 	if req.NewClientOrderID != "" {
 		params.Set("newClientOrderId", req.NewClientOrderID)
 	}
+	if req.SelfTradePreventionMode != "" {
+		params.Set("stpMode", req.SelfTradePreventionMode)
+	}
 	var resp *OrderDetail
-	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, newOrderEPL, http.MethodPost, path, params, nil, &resp, true)
+	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, epl, http.MethodPost, path, params, nil, &resp, true)
 }
 
 // validateSpotOrderParams checks the amounts an order type requires before it is sent. It is shared by
@@ -316,7 +321,7 @@ func (e *Exchange) GetOpenOrders(ctx context.Context, symbol currency.Pair) ([]*
 
 // GetAllOrders retrieves all account orders including active, cancelled or completed orders. Without a
 // time window the venue returns the last 24 hours; at most the last 7 days can be queried.
-func (e *Exchange) GetAllOrders(ctx context.Context, symbol currency.Pair, startTime, endTime time.Time, limit int64) ([]*OrderDetail, error) {
+func (e *Exchange) GetAllOrders(ctx context.Context, symbol currency.Pair, startTime, endTime time.Time, limit uint64) ([]*OrderDetail, error) {
 	if symbol.IsEmpty() {
 		return nil, currency.ErrSymbolStringEmpty
 	}
@@ -335,7 +340,7 @@ func (e *Exchange) GetAllOrders(ctx context.Context, symbol currency.Pair, start
 	}
 
 	if limit > 0 {
-		params.Set("limit", strconv.FormatInt(limit, 10))
+		params.Set("limit", strconv.FormatUint(limit, 10))
 	}
 	var resp []*OrderDetail
 	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, allOrdersEPL, http.MethodGet, "allOrders", params, nil, &resp, true)

@@ -629,7 +629,7 @@ func TestFuturesWebsocketRequest(t *testing.T) {
 		select {
 		case <-awaiting:
 		case err := <-done:
-			require.Failf(t, "futuresWebsocketRequest returned early", "the request must wait for its late reply, not return %v", err)
+			require.Failf(t, "futuresWebsocketRequest must not return early", "the request must wait for its late reply, not return %v", err)
 		case <-time.After(time.Minute):
 			require.FailNow(t, "the request must reach its wait for a late reply")
 		}
@@ -1377,11 +1377,11 @@ func TestFuturesChannelRequest(t *testing.T) {
 		})
 	}
 	_, _, err := futuresChannelRequest(&subscription.Subscription{Channel: subscription.TickerChannel})
-	assert.ErrorIs(t, err, subscription.ErrNotSinglePair)
+	assert.ErrorIs(t, err, subscription.ErrNotSinglePair, "a ticker subscription without one pair should be refused")
 	_, _, err = futuresChannelRequest(&subscription.Subscription{Channel: subscription.MyOrdersChannel, Pairs: pair})
-	assert.ErrorIs(t, err, subscription.ErrNotSupported)
+	assert.ErrorIs(t, err, subscription.ErrNotSupported, "a channel with no public futures stream should be refused")
 	_, _, err = futuresChannelRequest(&subscription.Subscription{Channel: subscription.CandlesChannel, Pairs: pair, Interval: kline.TenMin})
-	assert.ErrorIs(t, err, kline.ErrUnsupportedInterval)
+	assert.ErrorIs(t, err, kline.ErrUnsupportedInterval, "a candle interval the venue lacks should be refused")
 }
 
 func TestFuturesQualifiedChannel(t *testing.T) {
@@ -1488,9 +1488,9 @@ func TestGenerateFuturesSubscriptions(t *testing.T) {
 		require.NotEmpty(t, spotPrivate, "the private spot channels must be generated before a listen key is refused")
 
 		// The refusal holds whether the next private dial fails or not, and across the public dials around it
-		require.NoError(t, refusing.WsConnect(t.Context(), &listenKeyTestConn{url: "wss://public"}), "WsConnect must not error")
+		require.NoError(t, refusing.WebsocketConnect(t.Context(), &listenKeyTestConn{url: "wss://public"}), "WebsocketConnect must not error")
 		require.Error(t, refusing.wsConnectPrivate(t.Context(), &failingDialConn{url: "wss://private"}), "wsConnectPrivate must report its failed dial")
-		require.NoError(t, refusing.WsConnect(t.Context(), &listenKeyTestConn{url: "wss://public"}), "WsConnect must not error")
+		require.NoError(t, refusing.WebsocketConnect(t.Context(), &listenKeyTestConn{url: "wss://public"}), "WebsocketConnect must not error")
 		require.NoError(t, refusing.wsConnectPrivate(t.Context(), &listenKeyTestConn{url: "wss://private"}), "wsConnectPrivate must not error")
 		assert.Len(t, listenKeyRequests, 1, "a refused listen key should not be asked for again")
 
@@ -2071,10 +2071,6 @@ func connectFuturesVenue(t *testing.T, ex *Exchange, venue *futuresVenue, subs s
 	return ex.Websocket.Connect(context.WithoutCancel(t.Context()))
 }
 
-// liveFuturesPublicMu serialises the live cases which subscribe on the live exchange's futures public connection, as
-// one of them checks the replies that connection still owes
-var liveFuturesPublicMu sync.Mutex
-
 func TestWebsocketFuturesSubscribe(t *testing.T) {
 	t.Parallel()
 	ex := newFuturesWebsocketTestExchange(t)
@@ -2113,10 +2109,7 @@ func TestWebsocketFuturesSubscribe(t *testing.T) {
 
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
-		live := liveExchange(t, livePublic)
-		liveFuturesPublicMu.Lock()
-		defer liveFuturesPublicMu.Unlock()
-		testexch.SetupWebsocket(t, live)
+		live := newLiveWebsocketExchange(t, livePublic)
 		conn, err := live.Websocket.GetConnection(futuresPublicConnection)
 		require.NoError(t, err, "GetConnection must not error")
 		sub := &subscription.Subscription{Enabled: true, Asset: asset.Futures, Channel: subscription.TickerChannel, Pairs: currency.Pairs{futuresTradablePair}, QualifiedChannel: "ticker@BTC_USDT"}
@@ -2225,10 +2218,7 @@ func TestWebsocketFuturesUnsubscribe(t *testing.T) {
 
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
-		live := liveExchange(t, livePublic)
-		liveFuturesPublicMu.Lock()
-		defer liveFuturesPublicMu.Unlock()
-		testexch.SetupWebsocket(t, live)
+		live := newLiveWebsocketExchange(t, livePublic)
 		conn, err := live.Websocket.GetConnection(futuresPublicConnection)
 		require.NoError(t, err, "GetConnection must not error")
 		sub := tickerSubscription("ETH_USDT")
@@ -2510,8 +2500,7 @@ func TestWebsocketFuturesSubscribePrivate(t *testing.T) {
 
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
-		live := liveExchange(t, liveReadOnly)
-		testexch.SetupWebsocket(t, live)
+		live := newLiveWebsocketExchange(t, liveReadOnly)
 		conn, err := live.Websocket.GetConnection(futuresPrivateConnection)
 		require.NoError(t, err, "GetConnection must not error")
 		sub := &subscription.Subscription{Enabled: true, Asset: asset.Futures, Channel: subscription.MyAccountChannel, Authenticated: true, QualifiedChannel: futuresChannelAsset}

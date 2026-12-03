@@ -116,6 +116,7 @@ type SymbolCommissionFee struct {
 
 // CommissionRate holds a symbol's maker and taker commission rates
 type CommissionRate struct {
-	MakerCommission float64 `json:"makerCommission"`
-	TakerCommission float64 `json:"takerCommission"`
+	MakerCommission    float64 `json:"makerCommission"`
+	TakerCommission    float64 `json:"takerCommission"`
+	RPIMakerCommission float64 `json:"rpiMakerCommission"`
 }

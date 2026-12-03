@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/thrasher-corp/gocryptotrader/currency"
+	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
@@ -60,6 +61,24 @@ type BrokerSubAccountAPIKey struct {
 	SecretKey   string     `json:"secretKey"`
 	CreateTime  types.Time `json:"createTime"`
 	IP          string     `json:"ip"`
+}
+
+// UnmarshalJSON decodes a BrokerSubAccountAPIKey, reading its creation time from createTime, as the creation reply
+// sends it, or creatTime, as MEXC documents the query reply
+func (k *BrokerSubAccountAPIKey) UnmarshalJSON(data []byte) error {
+	type alias BrokerSubAccountAPIKey
+	var key struct {
+		alias
+		CreatTime types.Time `json:"creatTime"`
+	}
+	if err := json.Unmarshal(data, &key); err != nil {
+		return err
+	}
+	*k = BrokerSubAccountAPIKey(key.alias)
+	if k.CreateTime.Time().IsZero() {
+		k.CreateTime = key.CreatTime
+	}
+	return nil
 }
 
 // BrokerSubAccountAPIKeyParams holds a broker subaccount API key creation parameters
@@ -134,14 +153,15 @@ type BrokerSubAccountDepositDetail struct {
 
 // BrokerUniversalTransferHistoryRequest holds the parameters of a broker universal transfer history request
 type BrokerUniversalTransferHistoryRequest struct {
-	FromAccountType asset.Item
-	ToAccountType   asset.Item
-	FromAccount     string
-	ToAccount       string
-	StartTime       time.Time
-	EndTime         time.Time
-	Page            uint64
-	Limit           uint64
+	ClientTransactionID string
+	FromAccountType     asset.Item
+	ToAccountType       asset.Item
+	FromAccount         string
+	ToAccount           string
+	StartTime           time.Time
+	EndTime             time.Time
+	Page                uint64
+	Limit               uint64
 }
 
 // SubAccountDepositHistoryRequest holds the parameters of a broker sub-account deposit history request

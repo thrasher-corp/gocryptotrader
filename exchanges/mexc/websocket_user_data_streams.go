@@ -278,6 +278,12 @@ func (e *Exchange) wsHandlePrivateOrders(ctx context.Context, respRaw []byte, re
 	if err := nums.parse(body); err != nil {
 		return err
 	}
+	// MEXC's documented push carries no id, and its clientId, which the field table calls the order ID, holds the ID
+	// the deals push gives as orderId
+	orderID, clientOrderID := body.Id, body.ClientId
+	if orderID == "" {
+		orderID, clientOrderID = body.ClientId, ""
+	}
 	return e.Websocket.DataHandler.Send(ctx, &order.Detail{
 		Exchange:             e.Name,
 		Price:                nums.price,
@@ -290,10 +296,10 @@ func (e *Exchange) wsHandlePrivateOrders(ctx context.Context, respRaw []byte, re
 		CostAsset:       cp.Quote,
 		ExecutedAmount:  nums.cumulativeQuantity,
 		RemainingAmount: nums.remainQuantity,
-		OrderID:         body.Id,
-		// clientId on the order push is the caller's own client order id; ClientID is the
+		OrderID:         orderID,
+		// clientId on a push carrying an id is the caller's own client order id; ClientID is the
 		// account-level identifier and does not belong here.
-		ClientOrderID: body.ClientId,
+		ClientOrderID: clientOrderID,
 		Type:          oType,
 		Side: func() order.Side {
 			if body.TradeType == 1 {

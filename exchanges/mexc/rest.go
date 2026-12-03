@@ -66,6 +66,7 @@ var (
 	errAddressRequired                      = errors.New("address is required")
 	errNetworkNameRequired                  = errors.New("network name required")
 	errAccountTypeRequired                  = errors.New("account type information required")
+	errInvalidTransferAccountType           = errors.New("invalid transfer account type")
 	errTransactionIDRequired                = errors.New("missing transaction ID")
 	errPaginationLimitIsRequired            = errors.New("limit is required")
 	errBatchOrderRejected                   = errors.New("batch order rejected")
@@ -197,14 +198,14 @@ func (e *Exchange) SendHTTPRequest(ctx context.Context, ep exchange.URL, epl req
 	}, authType)
 }
 
-// futuresResponse is the envelope of every futures REST reply; Data decodes into the caller's result. Success is nil
-// when a reply leaves it out
+// futuresResponse is the envelope of every futures REST reply. Data is kept raw until the reply is known to succeed,
+// as a refusal's data need not have the caller's type. Success is nil when a reply leaves it out
 type futuresResponse struct {
-	Success *bool  `json:"success"`
-	Code    uint64 `json:"code"`
-	Message string `json:"message"`
-	Msg     string `json:"msg"`
-	Data    any    `json:"data"`
+	Success *bool           `json:"success"`
+	Code    uint64          `json:"code"`
+	Message string          `json:"message"`
+	Msg     string          `json:"msg"`
+	Data    json.RawMessage `json:"data"`
 }
 
 // encodeFuturesValues renders query values as the futures API signs them: sorted by key and URL encoded, with a
@@ -216,10 +217,12 @@ func encodeFuturesValues(values url.Values) string {
 // SendFuturesHTTPRequest sends a request to the futures REST API. GET and DELETE requests carry values in the query
 // and POST requests carry body as JSON; an authenticated request signs whichever of the two it carries
 func (e *Exchange) SendFuturesHTTPRequest(ctx context.Context, epl request.EndpointLimit, method, requestPath string, values url.Values, body, result any, authenticated bool) error {
-	return e.sendFuturesHTTPRequest(ctx, epl, method, requestPath, "application/json", values, body, result, authenticated)
+	return e.sendFuturesHTTPRequestWithContentType(ctx, epl, method, requestPath, "application/json", values, body, result, authenticated)
 }
 
-func (e *Exchange) sendFuturesHTTPRequest(ctx context.Context, epl request.EndpointLimit, method, requestPath, contentType string, values url.Values, body, result any, authenticated bool) error {
+// sendFuturesHTTPRequestWithContentType sends a futures REST request declaring contentType, for the endpoints which
+// document a form request rather than JSON
+func (e *Exchange) sendFuturesHTTPRequestWithContentType(ctx context.Context, epl request.EndpointLimit, method, requestPath, contentType string, values url.Values, body, result any, authenticated bool) error {
 	ePoint, err := e.API.Endpoints.GetURL(exchange.RestFutures)
 	if err != nil {
 		return err
@@ -243,7 +246,7 @@ func (e *Exchange) sendFuturesHTTPRequest(ctx context.Context, epl request.Endpo
 			return err
 		}
 	}
-	resp := &futuresResponse{Data: result}
+	resp := new(futuresResponse)
 	if err := e.SendPayload(ctx, epl, func() (*request.Item, error) {
 		headers := map[string]string{"Content-Type": contentType}
 		if authenticated {
@@ -284,6 +287,12 @@ func (e *Exchange) sendFuturesHTTPRequest(ctx context.Context, epl request.Endpo
 			message = resp.Msg
 		}
 		return fmt.Errorf("%w: code %d: %s", errFuturesRequestFailed, resp.Code, message)
+	}
+	if result == nil || len(resp.Data) == 0 {
+		return nil
+	}
+	if err := json.Unmarshal(resp.Data, result); err != nil {
+		return fmt.Errorf("error decoding %s reply data: %w", requestPath, err)
 	}
 	return nil
 }

@@ -54,28 +54,28 @@ func (e *Exchange) GetSymbols(ctx context.Context, symbols []string) (*ExchangeC
 }
 
 // GetOrderbook retrieves orderbook data of a symbol
-func (e *Exchange) GetOrderbook(ctx context.Context, symbol currency.Pair, limit int64) (*Orderbook, error) {
+func (e *Exchange) GetOrderbook(ctx context.Context, symbol currency.Pair, limit uint64) (*Orderbook, error) {
 	if symbol.IsEmpty() {
 		return nil, currency.ErrSymbolStringEmpty
 	}
 	params := url.Values{}
 	params.Set("symbol", symbol.String())
 	if limit > 0 {
-		params.Set("limit", strconv.FormatInt(limit, 10))
+		params.Set("limit", strconv.FormatUint(limit, 10))
 	}
 	var resp *Orderbook
 	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, orderbooksEPL, http.MethodGet, "depth", params, nil, &resp)
 }
 
 // GetRecentTradesList retrieves recent trades list
-func (e *Exchange) GetRecentTradesList(ctx context.Context, symbol currency.Pair, limit int64) ([]TradeDetail, error) {
+func (e *Exchange) GetRecentTradesList(ctx context.Context, symbol currency.Pair, limit uint64) ([]TradeDetail, error) {
 	if symbol.IsEmpty() {
 		return nil, currency.ErrSymbolStringEmpty
 	}
 	params := url.Values{}
 	params.Set("symbol", symbol.String())
 	if limit > 0 {
-		params.Set("limit", strconv.FormatInt(limit, 10))
+		params.Set("limit", strconv.FormatUint(limit, 10))
 	}
 	var resp []TradeDetail
 	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, recentTradesListEPL, http.MethodGet, "trades", params, nil, &resp)
@@ -124,8 +124,6 @@ var intervalsList = []*struct {
 	{i: kline.OneDay, str: "Day1", isWebsocket: true},
 	{i: kline.OneWeek, str: "Week1", isWebsocket: true},
 	{i: kline.OneMonth, str: "Month1", isWebsocket: true},
-	{i: kline.HundredMilliseconds, str: "100ms"},
-	{i: kline.TenMilliseconds, str: "10ms"},
 	{i: kline.OneMin, str: "1m"},
 	{i: kline.FiveMin, str: "5m"},
 	{i: kline.FifteenMin, str: "15m"},

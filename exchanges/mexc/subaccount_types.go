@@ -80,22 +80,24 @@ type SubAccountAssetBalances struct {
 
 // SubAccountUniversalTransferRequest holds the parameters of a sub-account universal transfer request
 type SubAccountUniversalTransferRequest struct {
-	FromAccount     string
-	ToAccount       string
-	FromAccountType asset.Item
-	ToAccountType   asset.Item
-	Currency        currency.Code
-	Amount          float64
+	ClientTransactionID string
+	FromAccount         string
+	ToAccount           string
+	FromAccountType     asset.Item
+	ToAccountType       asset.Item
+	Currency            currency.Code
+	Amount              float64
 }
 
 // SubAccountUniversalTransferHistoryRequest holds the parameters of a sub-account universal transfer history request
 type SubAccountUniversalTransferHistoryRequest struct {
-	FromAccount     string
-	ToAccount       string
-	FromAccountType asset.Item
-	ToAccountType   asset.Item
-	StartTime       time.Time
-	EndTime         time.Time
-	Page            uint64
-	Limit           uint64
+	ClientTransactionID string
+	FromAccount         string
+	ToAccount           string
+	FromAccountType     asset.Item
+	ToAccountType       asset.Item
+	StartTime           time.Time
+	EndTime             time.Time
+	Page                uint64
+	Limit               uint64
 }

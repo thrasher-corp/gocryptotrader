@@ -25,7 +25,8 @@ type UniversalTransferHistoryData struct {
 
 // AccountBalanceInfo represents an account balance information
 type AccountBalanceInfo struct {
-	Asset  currency.Code `json:"asset"`
-	Free   types.Number  `json:"free"`
-	Locked types.Number  `json:"locked"`
+	Asset     currency.Code `json:"asset"`
+	Free      types.Number  `json:"free"`
+	Locked    types.Number  `json:"locked"`
+	Available types.Number  `json:"available"`
 }

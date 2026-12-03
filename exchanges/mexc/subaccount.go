@@ -30,7 +30,7 @@ func (e *Exchange) CreateSubAccount(ctx context.Context, subAccountName, note st
 }
 
 // GetSubAccountList get details of the sub-account list
-func (e *Exchange) GetSubAccountList(ctx context.Context, subAccountName string, isFreeze bool, page, limit int64) (*SubAccounts, error) {
+func (e *Exchange) GetSubAccountList(ctx context.Context, subAccountName string, isFreeze bool, page, limit uint64) (*SubAccounts, error) {
 	params := url.Values{}
 	if subAccountName != "" {
 		params.Set("subAccount", subAccountName)
@@ -39,10 +39,10 @@ func (e *Exchange) GetSubAccountList(ctx context.Context, subAccountName string,
 		params.Set("isFreeze", "true")
 	}
 	if page > 0 {
-		params.Set("page", strconv.FormatInt(page, 10))
+		params.Set("page", strconv.FormatUint(page, 10))
 	}
 	if limit > 0 {
-		params.Set("limit", strconv.FormatInt(limit, 10))
+		params.Set("limit", strconv.FormatUint(limit, 10))
 	}
 	var resp *SubAccounts
 	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, subAccountListEPL, http.MethodGet, "sub-account/list", params, nil, &resp, true)
@@ -118,6 +118,9 @@ func (e *Exchange) SubAccountUniversalTransfer(ctx context.Context, req *SubAcco
 		return nil, limits.ErrAmountBelowMin
 	}
 	params := url.Values{}
+	if req.ClientTransactionID != "" {
+		params.Set("clientTranId", req.ClientTransactionID)
+	}
 	params.Set("fromAccountType", accountTypeParam(req.FromAccountType))
 	params.Set("toAccountType", accountTypeParam(req.ToAccountType))
 	params.Set("asset", req.Currency.String())
@@ -156,6 +159,9 @@ func (e *Exchange) GetSubAccountUniversalTransferHistory(ctx context.Context, re
 		params.Set("endTime", strconv.FormatInt(req.EndTime.UnixMilli(), 10))
 	}
 
+	if req.ClientTransactionID != "" {
+		params.Set("clientTranId", req.ClientTransactionID)
+	}
 	params.Set("fromAccountType", accountTypeParam(req.FromAccountType))
 	params.Set("toAccountType", accountTypeParam(req.ToAccountType))
 	if req.FromAccount != "" {

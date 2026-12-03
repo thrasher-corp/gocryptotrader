@@ -372,7 +372,7 @@ func (e *Exchange) ChangeFuturesPositionMode(ctx context.Context, positionMode u
 
 // ChangeFuturesMultiAssetMode turns the multi-asset margin mode on or off
 func (e *Exchange) ChangeFuturesMultiAssetMode(ctx context.Context, enabled bool) error {
-	return e.sendFuturesHTTPRequest(ctx, futuresMultiAssetModeEPL, http.MethodPost, "private/multiAssets/changeMultiAssetMode/"+strconv.FormatBool(enabled), "application/x-www-form-urlencoded", nil, nil, nil, true)
+	return e.sendFuturesHTTPRequestWithContentType(ctx, futuresMultiAssetModeEPL, http.MethodPost, "private/multiAssets/changeMultiAssetMode/"+strconv.FormatBool(enabled), "application/x-www-form-urlencoded", nil, nil, nil, true)
 }
 
 // GetFuturesSelfTradePreventionGroups returns the market maker account's self-trade prevention groups, one when

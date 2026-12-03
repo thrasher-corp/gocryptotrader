@@ -114,6 +114,9 @@ type NewOrderRequest struct {
 	Quantity           float64
 	QuoteOrderQuantity float64
 	Price              float64
+	// SelfTradePreventionMode selects self-trade prevention for the order: CANCEL_MAKER, CANCEL_TAKER or
+	// CANCEL_BOTH. Left empty the venue applies no self-trade restriction
+	SelfTradePreventionMode string
 }
 
 // AccountTradeListRequest holds the parameters of an account trade list request

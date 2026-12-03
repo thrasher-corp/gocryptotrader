@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"reflect"
 	"regexp"
 	"slices"
@@ -33,10 +34,12 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/kline"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/margin"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/mock"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
+	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
 // Please supply your own keys here to do authenticated endpoint testing
@@ -302,7 +305,6 @@ func TestSendFuturesHTTPRequest(t *testing.T) {
 		})
 	}
 
-	// The statements after the loop also call SendFuturesHTTPRequest, so the cases run before them, in order
 	for reply, exp := range map[string]struct {
 		err     error
 		message string
@@ -321,6 +323,7 @@ func TestSendFuturesHTTPRequest(t *testing.T) {
 		`{"code":200,"msg":"success"}`:                   {},
 	} {
 		t.Run(reply, func(t *testing.T) {
+			t.Parallel()
 			ex := newPrivateTestExchange(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(reply)) })
 			err := ex.SendFuturesHTTPRequest(t.Context(), futuresServerTimeEPL, http.MethodGet, "contract/ping", nil, nil, nil, false)
 			assert.ErrorIsf(t, err, exp.err, "the reply %s should be read", reply)
@@ -330,31 +333,118 @@ func TestSendFuturesHTTPRequest(t *testing.T) {
 		})
 	}
 
-	ex := newPrivateTestExchange(t, func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusUnauthorized)
-		_, _ = w.Write([]byte(`{"success":false,"code":401,"message":"Not logged in"}`))
-	})
-	err := ex.SendFuturesHTTPRequest(t.Context(), futuresAccountAssetsEPL, http.MethodGet, "private/account/assets", nil, nil, nil, true)
-	assert.ErrorIs(t, err, request.ErrAuthRequestFailed, "a refused key should fail the authenticated request")
+	// Place TP/SL by position documents a refusal whose data is a list of plan orders, where its success carries an ID
+	for _, tc := range []struct {
+		name    string
+		reply   string
+		exp     FuturesID
+		err     error
+		message string
+	}{
+		{
+			name:    "a refusal's data is not decoded",
+			reply:   `{"success":false,"code":0,"message":"","data":[{"id":0,"symbol":"","leverage":0,"side":0,"triggerPrice":0.0,"price":0.0,"vol":0.0,"openType":0,"triggerType":0,"state":0,"executeCycle":0,"trend":0,"orderType":0,"orderId":0,"errorCode":0,"createTime":"","updateTime":""}]}`,
+			err:     errFuturesRequestFailed,
+			message: "code 0: ",
+		},
+		{name: "success decodes the data", reply: `{"success":true,"code":0,"data":357859177}`, exp: "357859177"},
+		{name: "null data leaves the result empty", reply: `{"success":true,"code":0,"data":null}`},
+		{name: "absent data leaves the result empty", reply: `{"success":true,"code":0}`},
+		{
+			name:    "success data of another type fails the decode",
+			reply:   `{"success":true,"code":0,"data":[357859177]}`,
+			err:     errInvalidFuturesID,
+			message: "error decoding private/stoporder/place reply data",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newPrivateTestExchange(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(tc.reply)) })
+			var result FuturesID
+			err := ex.SendFuturesHTTPRequest(t.Context(), futuresPlaceTakeProfitStopLossEPL, http.MethodPost, "private/stoporder/place", nil, nil, &result, true)
+			if tc.err == nil {
+				require.NoError(t, err, "SendFuturesHTTPRequest must not error")
+			} else {
+				require.ErrorIs(t, err, tc.err, "SendFuturesHTTPRequest must return the expected error")
+				assert.ErrorContains(t, err, tc.message, "the error should carry its cause")
+			}
+			assert.Equal(t, tc.exp, result, "the result should hold the data of a successful reply only")
+		})
+	}
 
-	// A retry is signed afresh, since the venue refuses a request time outside its window
-	var mu sync.Mutex
-	var times, signatures []string
-	ex = newPrivateTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		times, signatures = append(times, r.Header.Get("Request-Time")), append(signatures, r.Header.Get("Signature"))
-		attempt := len(times)
-		mu.Unlock()
-		if attempt == 1 {
-			w.WriteHeader(http.StatusTooManyRequests)
-			return
-		}
-		_, _ = w.Write([]byte(`{"success":true,"code":0}`))
+	t.Run("a refused key fails the authenticated request", func(t *testing.T) {
+		t.Parallel()
+		ex := newPrivateTestExchange(t, func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"success":false,"code":401,"message":"Not logged in"}`))
+		})
+		err := ex.SendFuturesHTTPRequest(t.Context(), futuresAccountAssetsEPL, http.MethodGet, "private/account/assets", nil, nil, nil, true)
+		assert.ErrorIs(t, err, request.ErrAuthRequestFailed, "a refused key should fail the authenticated request")
 	})
-	require.NoError(t, ex.SendFuturesHTTPRequest(t.Context(), futuresAccountAssetsEPL, http.MethodGet, "private/account/assets", nil, nil, nil, true), "a retried request must succeed")
-	require.Len(t, times, 2, "the request must be retried once")
-	assert.NotEqual(t, times[0], times[1], "the retry should carry a new request time")
-	assert.NotEqual(t, signatures[0], signatures[1], "the retry should be signed again")
+
+	// The venue refuses a request time outside its window
+	t.Run("a retry is signed afresh", func(t *testing.T) {
+		t.Parallel()
+		var mu sync.Mutex
+		var times, signatures []string
+		ex := newPrivateTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			times, signatures = append(times, r.Header.Get("Request-Time")), append(signatures, r.Header.Get("Signature"))
+			attempt := len(times)
+			mu.Unlock()
+			if attempt == 1 {
+				w.WriteHeader(http.StatusTooManyRequests)
+				return
+			}
+			_, _ = w.Write([]byte(`{"success":true,"code":0}`))
+		})
+		require.NoError(t, ex.SendFuturesHTTPRequest(t.Context(), futuresAccountAssetsEPL, http.MethodGet, "private/account/assets", nil, nil, nil, true), "a retried request must succeed")
+		require.Len(t, times, 2, "the request must be retried once")
+		assert.NotEqual(t, times[0], times[1], "the retry should carry a new request time")
+		assert.NotEqual(t, signatures[0], signatures[1], "the retry should be signed again")
+	})
+
+	t.Run("live public", func(t *testing.T) {
+		t.Parallel()
+		ex := liveExchange(t, livePublic)
+		var serverTime types.Time
+		before := time.Now()
+		require.NoError(t, ex.SendFuturesHTTPRequest(t.Context(), futuresServerTimeEPL, http.MethodGet, "contract/ping", nil, nil, &serverTime, false), "SendFuturesHTTPRequest must not error")
+		assert.WithinRange(t, serverTime.Time(), before.Add(-10*time.Second), time.Now().Add(10*time.Second), "the server time should be within 10 seconds of the local time")
+	})
+
+	t.Run("live signed", func(t *testing.T) {
+		t.Parallel()
+		ex := liveExchange(t, liveReadOnly)
+		var assets []*FuturesAccountAssetResponse
+		require.NoError(t, ex.SendFuturesHTTPRequest(t.Context(), futuresAccountAssetsEPL, http.MethodGet, "private/account/assets", nil, nil, &assets, true), "SendFuturesHTTPRequest must not error")
+		for _, a := range assets {
+			require.NotNil(t, a, "an asset must not be null")
+			assert.False(t, a.Currency.IsEmpty(), "an asset should name its currency")
+			assert.GreaterOrEqualf(t, a.AvailableBalance, 0.0, "%s available balance should not be negative", a.Currency)
+		}
+	})
+}
+
+func TestSendFuturesHTTPRequestWithContentType(t *testing.T) {
+	t.Parallel()
+	for _, contentType := range []string{"application/x-www-form-urlencoded", "application/json"} {
+		t.Run(contentType, func(t *testing.T) {
+			t.Parallel()
+			ex := newPrivateTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+				sent, err := io.ReadAll(r.Body)
+				assert.NoError(t, err, "reading the request body should not error")
+				assert.Empty(t, sent, "a POST without a body should send none")
+				assert.Equal(t, contentType, r.Header.Get("Content-Type"), "the request should declare the content type asked for")
+				mac, err := crypto.GetHMAC(crypto.HashSHA256, []byte("test-key"+r.Header.Get("Request-Time")), []byte("test-secret"))
+				assert.NoError(t, err, "GetHMAC should not error")
+				assert.Equal(t, hex.EncodeToString(mac), r.Header.Get("Signature"), "the request should be signed over its empty payload")
+				_, _ = w.Write([]byte(`{"success":true,"code":0}`))
+			})
+			err := ex.sendFuturesHTTPRequestWithContentType(t.Context(), futuresMultiAssetModeEPL, http.MethodPost, "private/multiAssets/changeMultiAssetMode/true", contentType, nil, nil, nil, true)
+			require.NoError(t, err, "sendFuturesHTTPRequestWithContentType must not error")
+		})
+	}
 }
 
 func TestSendHTTPRequest(t *testing.T) {
@@ -386,11 +476,11 @@ func TestSendHTTPRequest(t *testing.T) {
 	t.Run("private endpoints are signed and versioned", func(t *testing.T) {
 		t.Parallel()
 		for _, tc := range []struct {
-			name         string
-			call         func(ctx context.Context, e *Exchange) error
-			method       string
-			pathContains string
-			body         string
+			name   string
+			call   func(ctx context.Context, e *Exchange) error
+			method string
+			path   string
+			body   string
 		}{
 			{"CreateBrokerSubAccount", func(ctx context.Context, e *Exchange) error {
 				_, err := e.CreateBrokerSubAccount(ctx, &BrokerSubAccountCreationParams{SubAccount: "sub1", Note: "note"})
@@ -435,21 +525,26 @@ func TestSendHTTPRequest(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
-				var gotMethod, gotPath, gotAPIKey, gotSignature string
+				var gotMethod, gotPath, gotAPIKey, gotQuery, gotBody string
 				e := newSignedTestExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					gotMethod = r.Method
 					gotPath = r.URL.Path
 					gotAPIKey = r.Header.Get("X-MEXC-APIKEY")
-					gotSignature = r.URL.Query().Get("signature")
+					gotQuery = r.URL.RawQuery
+					body, err := io.ReadAll(r.Body)
+					assert.NoError(t, err, "reading the request body should not error")
+					gotBody = string(body)
 					_, _ = w.Write([]byte(tc.body))
 				}))
-				err := tc.call(t.Context(), e)
-				require.NoError(t, err)
+				require.NoError(t, tc.call(t.Context(), e), "the call must not error")
 				assert.Equal(t, tc.method, gotMethod, "request method should match the documented endpoint")
-				assert.Contains(t, gotPath, tc.pathContains, "request path should target the documented endpoint")
-				assert.Truef(t, strings.HasPrefix(gotPath, "/api/v3/"), "spot and broker endpoints should be versioned under /api/v3/, got %s", gotPath)
-				assert.NotEmpty(t, gotAPIKey, "X-MEXC-APIKEY header should be set on an authenticated request")
-				assert.NotEmpty(t, gotSignature, "signature query parameter should be set on an authenticated request")
+				assert.Equal(t, "/api/v3"+tc.path, gotPath, "request path should be the documented endpoint under /api/v3")
+				assert.Equal(t, testCredentialKey, gotAPIKey, "X-MEXC-APIKEY header should carry the API key")
+				signed, signature, found := strings.Cut(gotQuery, "&signature=")
+				require.True(t, found, "the signature must follow the other query parameters")
+				mac, err := crypto.GetHMAC(crypto.HashSHA256, []byte(signed+gotBody), []byte(testCredentialSecret))
+				require.NoError(t, err, "GetHMAC must not error")
+				assert.Equal(t, hex.EncodeToString(mac), signature, "the signature should be the HMAC-SHA256 of the query sent before it and the body")
 			})
 		}
 	})
@@ -575,8 +670,8 @@ const (
 	liveReadOnly
 	// liveManipulatesOrders tests place, cancel or withdraw and also need canManipulateRealOrders
 	liveManipulatesOrders
-	// liveUnavailable tests replay recorded replies only, since they name records, such as order IDs, which no live
-	// account holds
+	// liveUnavailable tests run against a local venue only, as no live account gives their replies: records it doesn't
+	// hold, a refusal, or nothing at all for a request which must never be sent
 	liveUnavailable
 )
 
@@ -596,7 +691,7 @@ func testExchangeFor(t *testing.T, handler http.HandlerFunc, access liveAccess) 
 	case liveManipulatesOrders:
 		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
 	case liveUnavailable:
-		t.Skip("the test names records which only its recorded replies hold")
+		t.Skip("the case needs replies only a local venue gives")
 	}
 	return e
 }
@@ -608,6 +703,36 @@ func countRequests(handler http.HandlerFunc) (http.HandlerFunc, *atomic.Int32) {
 		requests.Add(1)
 		handler(w, r)
 	}, requests
+}
+
+// assertFuturesRefusalReturned checks call, sending one request to a futures venue that refuses it, returns the refusal
+// with its code and message
+func assertFuturesRefusalReturned(t *testing.T, call func(*Exchange) error) {
+	t.Helper()
+	handler, requests := countRequests(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"success":false,"code":602,"message":"Signature verification failed!"}`))
+	})
+	err := call(testExchangeFor(t, handler, liveUnavailable))
+	assert.ErrorIs(t, err, errFuturesRequestFailed, "the venue's refusal should be returned")
+	assert.ErrorContains(t, err, "code 602: Signature verification failed!", "the refusal should carry the venue's code and message")
+	assert.EqualValues(t, 1, requests.Load(), "the refused request should be sent once")
+}
+
+// assertSpotRefusalReturned checks call, sending one request to a spot venue that refuses it, returns the refusal with
+// its code and message
+func assertSpotRefusalReturned(t *testing.T, call func(*Exchange) error) {
+	t.Helper()
+	handler, requests := countRequests(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"code":700002,"msg":"Signature for this request is not valid"}`))
+	})
+	err := call(testExchangeFor(t, handler, liveUnavailable))
+	refusal, ok := tradeRefusal(err)
+	assert.Truef(t, ok, "the venue's refusal should be returned, not %v", err)
+	assert.Equal(t, tradeVenueRefusal{Code: 700002, Message: "Signature for this request is not valid"}, refusal, "the refusal should carry the venue's code and message")
+	assert.EqualValues(t, 1, requests.Load(), "the refused request should be sent once")
 }
 
 // newRefusingTestExchange returns an isolated exchange whose venue refuses every request, and the count of the
@@ -976,10 +1101,15 @@ type futuresRoute struct {
 	method string
 	// path follows /api/v1/
 	path string
-	// query is the request's encoded query
+	// query is the request's encoded query; a request to a route without one carries none, unless anyQuery is set
 	query string
-	// body is the request's JSON body, compared as JSON
+	// anyQuery serves the route's requests whatever their query, for a test that checks it another way or not at all
+	anyQuery bool
+	// body is the request's JSON body, compared as JSON; a request to a route without one carries none, unless anyBody
+	// is set
 	body string
+	// anyBody serves the route's requests whatever their body, for a test that checks it another way or not at all
+	anyBody bool
 	// data is the reply's data member; a reply without one carries none
 	data string
 }
@@ -987,11 +1117,14 @@ type futuresRoute struct {
 // matches reports whether the route serves a request
 func (f *futuresRoute) matches(t *testing.T, r *http.Request, body []byte) bool {
 	t.Helper()
-	if r.Method != f.method || r.URL.Path != "/api/v1/"+f.path || (f.query != "" && r.URL.RawQuery != f.query) {
+	if r.Method != f.method || r.URL.Path != "/api/v1/"+f.path || (!f.anyQuery && r.URL.RawQuery != f.query) {
 		return false
 	}
-	if f.body == "" {
+	if f.anyBody {
 		return true
+	}
+	if f.body == "" {
+		return len(body) == 0
 	}
 	// The handler runs off the test's goroutine, where a require would not stop the test
 	want, err := exactJSON([]byte(f.body))
@@ -1082,25 +1215,230 @@ func futuresHandler(t *testing.T, routes ...futuresRoute) http.HandlerFunc {
 	}
 }
 
-func TestFuturesRouteMatches(t *testing.T) {
+// spotRoute is a documented spot reply to a request. A route serves the requests of its method and path which carry
+// exactly its parameters, besides those signing a private request, and its body, where it names one
+type spotRoute struct {
+	method string
+	// path follows /api/v3/
+	path string
+	// params are the request's query parameters, besides those signing it
+	params url.Values
+	// body is the request's JSON body, compared as JSON
+	body string
+	// public routes serve requests sent without a key or signature
+	public bool
+	// reply is the reply's body
+	reply string
+}
+
+// matches reports whether the route serves a request
+func (s *spotRoute) matches(r *http.Request, body []byte) bool {
+	if r.Method != s.method || r.URL.EscapedPath() != "/api/v3/"+s.path {
+		return false
+	}
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		return false
+	}
+	if !s.public {
+		for _, key := range []string{"signature", "timestamp", "recvWindow"} {
+			delete(query, key)
+		}
+	}
+	if !maps.EqualFunc(query, s.params, slices.Equal) {
+		return false
+	}
+	if s.body == "" {
+		return len(body) == 0
+	}
+	want, err := exactJSON([]byte(s.body))
+	if err != nil {
+		return false
+	}
+	got, err := exactJSON(body)
+	return err == nil && reflect.DeepEqual(want, got)
+}
+
+// recordedData returns the data member of the reply testdata/http.json records to a public GET of path with query
+func recordedData(t *testing.T, path, query string) string {
+	t.Helper()
+	contents, err := os.ReadFile("testdata/http.json")
+	require.NoError(t, err, "ReadFile must not error")
+	var recorded mock.VCRMock
+	require.NoError(t, json.Unmarshal(contents, &recorded), "Unmarshal must not error for the recorded replies")
+	for _, reply := range recorded.Routes[path][http.MethodGet] {
+		if reply.QueryString != query {
+			continue
+		}
+		var envelope struct {
+			Data json.RawMessage `json:"data"`
+		}
+		require.NoError(t, json.Unmarshal(reply.Data, &envelope), "Unmarshal must not error for a recorded reply")
+		return string(envelope.Data)
+	}
+	require.FailNowf(t, "the reply must be recorded", "testdata/http.json must record GET %s?%s", path, query)
+	return ""
+}
+
+// spotHandler serves documented spot replies and reports a request no route serves. It checks each private request
+// carries the API key once, a receive window of 5000 ms, a millisecond timestamp MEXC's time check accepts and a hex
+// HMAC-SHA256 signature of the query string before it and the body
+func spotHandler(t *testing.T, routes ...spotRoute) http.HandlerFunc {
+	t.Helper()
+	return func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if !assert.NoError(t, err, "reading the request body should not error") {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		i := slices.IndexFunc(routes, func(s spotRoute) bool { return s.matches(r, body) })
+		if i == -1 {
+			t.Errorf("unexpected request %s %s %s", r.Method, r.URL, body)
+			http.Error(w, "unexpected request", http.StatusNotFound)
+			return
+		}
+		if routes[i].public {
+			assert.Emptyf(t, r.Header.Values("X-MEXC-APIKEY"), "%s should carry no API key", routes[i].path)
+		} else {
+			assertSpotSigned(t, r, body)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(routes[i].reply))
+	}
+}
+
+// assertSpotSigned checks a private spot request carries the test key once, a timestamp MEXC's time check accepts and
+// the signature of its query string and body
+func assertSpotSigned(t *testing.T, r *http.Request, body []byte) {
+	t.Helper()
+	assert.Equal(t, []string{"test-key"}, r.Header.Values("X-MEXC-APIKEY"), "a private request should carry the API key once")
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if !assert.NoError(t, err, "the request's query should parse") {
+		return
+	}
+	for _, key := range []string{"signature", "timestamp", "recvWindow"} {
+		assert.Lenf(t, query[key], 1, "the request should send one %s", key)
+	}
+	assert.Equal(t, "5000", query.Get("recvWindow"), "the request should send MEXC's receive window of 5000 ms")
+	timestamp, err := strconv.ParseInt(query.Get("timestamp"), 10, 64)
+	if assert.NoError(t, err, "the timestamp should be a number") {
+		now := time.Now()
+		assert.Truef(t, spotTimestampAccepted(now, timestamp), "the timestamp should be the request's time in milliseconds, within MEXC's receive window, not %d ms old", now.UnixMilli()-timestamp)
+	}
+	signed, signature, found := strings.Cut(r.URL.RawQuery, "&signature=")
+	if !assert.True(t, found, "the signature should follow the request's other parameters") {
+		return
+	}
+	mac, err := crypto.GetHMAC(crypto.HashSHA256, append([]byte(signed), body...), []byte("test-secret"))
+	if assert.NoError(t, err, "GetHMAC should not error") {
+		assert.Equal(t, hex.EncodeToString(mac), signature, "the signature should be the HMAC of the query string sent before it and the body")
+	}
+}
+
+// spotTimestampAccepted reports whether MEXC's time check, which compares whole milliseconds, accepts a request stamped
+// at timestamp when its clock reads now: one a second or more ahead, or older than the 5000 ms receive window, is refused
+func spotTimestampAccepted(now time.Time, timestamp int64) bool {
+	age := now.UnixMilli() - timestamp
+	return age > -1000 && age <= 5000
+}
+
+func TestSpotTimestampAccepted(t *testing.T) {
 	t.Parallel()
-	route := &futuresRoute{method: http.MethodPost, path: "private/planorder/cancel", body: `[{"symbol":"BTC_USDT","orderId":739206374277809664}]`}
+	// Half a millisecond into MEXC's millisecond, where a finer comparison misjudges both edges
+	now := time.UnixMilli(1764720000000).Add(500 * time.Microsecond)
 	for name, tc := range map[string]struct {
-		body string
-		exp  bool
+		timestamp int64
+		exp       bool
 	}{
-		"identical body":            {`[{"symbol":"BTC_USDT","orderId":739206374277809664}]`, true},
-		"reordered with spaces":     {`[ { "orderId" : 739206374277809664, "symbol" : "BTC_USDT" } ]`, true},
-		"order ID in exponent form": {`[{"symbol":"BTC_USDT","orderId":7.39206374277809664e17}]`, true},
-		"next order ID":             {`[{"symbol":"BTC_USDT","orderId":739206374277809665}]`, false},
-		"quoted order ID":           {`[{"symbol":"BTC_USDT","orderId":"739206374277809664"}]`, false},
-		"extra member":              {`[{"symbol":"BTC_USDT","orderId":739206374277809664,"x":1}]`, false},
-		"truncated body":            {`[{"symbol":"BTC_USDT","orderId":739206374277809664`, false},
+		"stamped now":                   {1764720000000, true},
+		"999 ms ahead":                  {1764720000999, true},
+		"a second ahead":                {1764720001000, false},
+		"as old as the window":          {1764719995000, true},
+		"a millisecond past the window": {1764719994999, false},
+		"in seconds":                    {1764720000, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/private/planorder/cancel", http.NoBody)
-			assert.Equalf(t, tc.exp, route.matches(t, r, []byte(tc.body)), "matching %s should report %t", tc.body, tc.exp)
+			assert.Equal(t, tc.exp, spotTimestampAccepted(now, tc.timestamp), "spotTimestampAccepted should agree with MEXC's time check")
+		})
+	}
+}
+
+func TestSpotRouteMatches(t *testing.T) {
+	t.Parallel()
+	query := &spotRoute{method: http.MethodGet, path: "capital/withdraw/address", params: url.Values{"coin": {"USDT"}, "page": {"2"}}}
+	signedBody := &spotRoute{method: http.MethodPost, path: "broker/sub-account/apiKey", body: `{"subAccount":"sub","permissions":"SPOT_DEAL_READ"}`}
+	public := &spotRoute{method: http.MethodGet, path: "depth", params: url.Values{"symbol": {"BTCUSDT"}}, public: true}
+	for name, tc := range map[string]struct {
+		route  *spotRoute
+		method string
+		target string
+		body   string
+		exp    bool
+	}{
+		"exact parameters":                  {query, http.MethodGet, "/api/v3/capital/withdraw/address?coin=USDT&page=2", "", true},
+		"signed and reordered":              {query, http.MethodGet, "/api/v3/capital/withdraw/address?page=2&coin=USDT&recvWindow=5000&timestamp=1&signature=ab", "", true},
+		"another method":                    {query, http.MethodPost, "/api/v3/capital/withdraw/address?coin=USDT&page=2", "", false},
+		"another path":                      {query, http.MethodGet, "/api/v3/capital/withdraw/history?coin=USDT&page=2", "", false},
+		"escaped path":                      {query, http.MethodGet, "/api/v3/capital%2Fwithdraw/address?coin=USDT&page=2", "", false},
+		"a missing parameter":               {query, http.MethodGet, "/api/v3/capital/withdraw/address?coin=USDT", "", false},
+		"an extra parameter":                {query, http.MethodGet, "/api/v3/capital/withdraw/address?coin=USDT&page=2&limit=1", "", false},
+		"another value":                     {query, http.MethodGet, "/api/v3/capital/withdraw/address?coin=USDC&page=2", "", false},
+		"a repeated parameter":              {query, http.MethodGet, "/api/v3/capital/withdraw/address?coin=USDT&coin=USDT&page=2", "", false},
+		"a malformed query":                 {query, http.MethodGet, "/api/v3/capital/withdraw/address?coin=USDT&page=2&%ZZ", "", false},
+		"an unexpected body":                {query, http.MethodGet, "/api/v3/capital/withdraw/address?coin=USDT&page=2", `{}`, false},
+		"identical body":                    {signedBody, http.MethodPost, "/api/v3/broker/sub-account/apiKey?timestamp=1&recvWindow=5000&signature=ab", `{"subAccount":"sub","permissions":"SPOT_DEAL_READ"}`, true},
+		"reordered body":                    {signedBody, http.MethodPost, "/api/v3/broker/sub-account/apiKey", `{ "permissions" : "SPOT_DEAL_READ", "subAccount" : "sub" }`, true},
+		"another body":                      {signedBody, http.MethodPost, "/api/v3/broker/sub-account/apiKey", `{"subAccount":"other","permissions":"SPOT_DEAL_READ"}`, false},
+		"no body":                           {signedBody, http.MethodPost, "/api/v3/broker/sub-account/apiKey", "", false},
+		"public request":                    {public, http.MethodGet, "/api/v3/depth?symbol=BTCUSDT", "", true},
+		"public request carrying signature": {public, http.MethodGet, "/api/v3/depth?symbol=BTCUSDT&timestamp=1&signature=ab", "", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := httptest.NewRequestWithContext(t.Context(), tc.method, tc.target, http.NoBody)
+			assert.Equalf(t, tc.exp, tc.route.matches(r, []byte(tc.body)), "matching %s %s should report %t", tc.target, tc.body, tc.exp)
+		})
+	}
+}
+
+func TestFuturesRouteMatches(t *testing.T) {
+	t.Parallel()
+	const cancel = "/api/v1/private/planorder/cancel"
+	withBody := &futuresRoute{method: http.MethodPost, path: "private/planorder/cancel", body: `[{"symbol":"BTC_USDT","orderId":739206374277809664}]`}
+	bodiless := &futuresRoute{method: http.MethodPost, path: "private/multiAssets/changeMultiAssetMode/true"}
+	anyBody := &futuresRoute{method: http.MethodPost, path: "private/order/create", anyBody: true}
+	withQuery := &futuresRoute{method: http.MethodGet, path: "private/position/open_positions", query: "symbol=BTC_USDT"}
+	queryless := &futuresRoute{method: http.MethodGet, path: "private/position/position_mode"}
+	anyQuery := &futuresRoute{method: http.MethodGet, path: "contract/kline/BTC_USDT", anyQuery: true}
+	for name, tc := range map[string]struct {
+		route  *futuresRoute
+		target string
+		body   string
+		exp    bool
+	}{
+		"identical body":                         {withBody, cancel, `[{"symbol":"BTC_USDT","orderId":739206374277809664}]`, true},
+		"reordered with spaces":                  {withBody, cancel, `[ { "orderId" : 739206374277809664, "symbol" : "BTC_USDT" } ]`, true},
+		"order ID in exponent form":              {withBody, cancel, `[{"symbol":"BTC_USDT","orderId":7.39206374277809664e17}]`, true},
+		"next order ID":                          {withBody, cancel, `[{"symbol":"BTC_USDT","orderId":739206374277809665}]`, false},
+		"quoted order ID":                        {withBody, cancel, `[{"symbol":"BTC_USDT","orderId":"739206374277809664"}]`, false},
+		"extra member":                           {withBody, cancel, `[{"symbol":"BTC_USDT","orderId":739206374277809664,"x":1}]`, false},
+		"truncated body":                         {withBody, cancel, `[{"symbol":"BTC_USDT","orderId":739206374277809664`, false},
+		"a query beside the body":                {withBody, cancel + "?symbol=ETH_USDT", `[{"symbol":"BTC_USDT","orderId":739206374277809664}]`, false},
+		"no body where the route names none":     {bodiless, "/api/v1/private/multiAssets/changeMultiAssetMode/true", "", true},
+		"a body where the route names none":      {bodiless, "/api/v1/private/multiAssets/changeMultiAssetMode/true", `{"multiAssetMode":false}`, false},
+		"any body where the route takes any":     {anyBody, "/api/v1/private/order/create", `{"symbol":"BTC_USDT"}`, true},
+		"the query the route names":              {withQuery, "/api/v1/private/position/open_positions?symbol=BTC_USDT", "", true},
+		"another query":                          {withQuery, "/api/v1/private/position/open_positions?symbol=ETH_USDT", "", false},
+		"no query where the route names one":     {withQuery, "/api/v1/private/position/open_positions", "", false},
+		"a query where the route names none":     {queryless, "/api/v1/private/position/position_mode?symbol=ETH_USDT", "", false},
+		"any query where the route takes any":    {anyQuery, "/api/v1/contract/kline/BTC_USDT?interval=Min60", "", true},
+		"no query where the route takes any one": {anyQuery, "/api/v1/contract/kline/BTC_USDT", "", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := httptest.NewRequestWithContext(t.Context(), tc.route.method, tc.target, http.NoBody)
+			assert.Equalf(t, tc.exp, tc.route.matches(t, r, []byte(tc.body)), "matching %s %s should report %t", tc.target, tc.body, tc.exp)
 		})
 	}
 }
@@ -1125,43 +1463,6 @@ func newSignedTestExchange(t *testing.T, handler http.Handler) *Exchange {
 		require.NoErrorf(t, ex.API.Endpoints.SetRunningURL(k, server.URL), "SetRunningURL must not error for %s", k)
 	}
 	return ex
-}
-
-// documentedEndpoint is the documented example of an endpoint: the request call must send, the reply MEXC documents
-// and call's checks of the decoded reply. When built with -tags mock_test_off live runs instead, to check the shape
-// of the venue's answer; an endpoint without one changes account settings, so it runs against the documented reply
-// only
-type documentedEndpoint struct {
-	method string
-	path   string
-	query  url.Values
-	body   string
-	call   func(context.Context, *testing.T, *Exchange)
-	live   func(context.Context, *testing.T)
-}
-
-// testDocumentedEndpoint checks an endpoint against its documented example
-func testDocumentedEndpoint(t *testing.T, tc *documentedEndpoint) {
-	t.Helper()
-	if !mockTests {
-		if tc.live == nil {
-			t.Skip("changes account settings, so it runs against the recorded response only")
-		}
-		tc.live(t.Context(), t)
-		return
-	}
-	var method, path string
-	var query url.Values
-	e := newSignedTestExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		method, path, query = r.Method, r.URL.Path, r.URL.Query()
-		_, _ = w.Write([]byte(tc.body))
-	}))
-	tc.call(t.Context(), t, e)
-	assert.Equal(t, tc.method, method, "the request method should match the documented endpoint")
-	assert.Equal(t, tc.path, path, "the request path should match the documented endpoint")
-	for k := range tc.query {
-		assert.Equalf(t, tc.query.Get(k), query.Get(k), "%s should be sent", k)
-	}
 }
 
 // newUnsentTestExchange returns an exchange whose local venue fails the test on any request, for a check that a

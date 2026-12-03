@@ -52,8 +52,8 @@ const privateConnection = "private"
 
 var errNoListenKey = errors.New("the private channels need a listen key")
 
-// WsConnect initiates a public websocket connection
-func (e *Exchange) WsConnect(ctx context.Context, conn websocket.Connection) error {
+// WebsocketConnect initiates a public websocket connection
+func (e *Exchange) WebsocketConnect(ctx context.Context, conn websocket.Connection) error {
 	return e.wsDial(ctx, conn, false)
 }
 
@@ -310,7 +310,7 @@ func (e *Exchange) handleSubscription(ctx context.Context, conn websocket.Connec
 	var confirmed, rejected subscription.List
 	for s := range subs {
 		id := e.MessageSequence()
-		data, err := conn.SendMessageReturnResponse(ctx, request.UnAuth, id, &WsSubscriptionPayload{
+		data, err := conn.SendMessageReturnResponse(ctx, request.UnAuth, id, &WebsocketSubscriptionRequest{
 			ID:     id,
 			Method: method,
 			Params: []string{subs[s].QualifiedChannel},
@@ -318,7 +318,7 @@ func (e *Exchange) handleSubscription(ctx context.Context, conn websocket.Connec
 		if err != nil {
 			return err
 		}
-		var resp *WsSubscriptionResponse
+		var resp *WebsocketSubscriptionResponse
 		if err := json.Unmarshal(data, &resp); err != nil {
 			return err
 		} else if resp.Code != 0 || !subscriptionAccepted(method, subs[s].QualifiedChannel, resp.Message) {
@@ -360,8 +360,8 @@ func isSpotPongMessage(respRaw []byte) bool {
 	return err == nil && strings.EqualFold(msg, wsPongMessage)
 }
 
-// WsHandleData will read websocket raw data and pass to appropriate handler
-func (e *Exchange) WsHandleData(ctx context.Context, conn websocket.Connection, respRaw []byte) error {
+// WebsocketHandleData will read websocket raw data and pass to appropriate handler
+func (e *Exchange) WebsocketHandleData(ctx context.Context, conn websocket.Connection, respRaw []byte) error {
 	if strings.HasPrefix(string(respRaw), "{") {
 		if isSpotPongMessage(respRaw) {
 			return nil

@@ -1,10 +1,10 @@
 package mexc
 
 import (
+	"fmt"
 	"time"
 
 	"github.com/thrasher-corp/gocryptotrader/currency"
-	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
@@ -226,10 +226,31 @@ type WithdrawalHistoryRequest struct {
 	Limit  uint64
 }
 
+// TransferAccountType is an account a user universal transfer moves funds from or to
+type TransferAccountType string
+
+// The accounts MEXC documents for user universal transfers and their history
+const (
+	TransferAccountSpot    TransferAccountType = "SPOT"
+	TransferAccountFutures TransferAccountType = "FUTURES"
+	TransferAccountOTC     TransferAccountType = "OTC"
+)
+
+// validate refuses an account other than the three, spelt in upper case, the user universal transfer endpoints document
+func (a TransferAccountType) validate() error {
+	switch a {
+	case TransferAccountSpot, TransferAccountFutures, TransferAccountOTC:
+		return nil
+	case "":
+		return errAccountTypeRequired
+	}
+	return fmt.Errorf("%w: %q", errInvalidTransferAccountType, a)
+}
+
 // UniversalTransferHistoryRequest holds the parameters of a universal transfer history request
 type UniversalTransferHistoryRequest struct {
-	FromAccountType asset.Item
-	ToAccountType   asset.Item
+	FromAccountType TransferAccountType
+	ToAccountType   TransferAccountType
 	StartTime       time.Time
 	EndTime         time.Time
 	Page            uint64

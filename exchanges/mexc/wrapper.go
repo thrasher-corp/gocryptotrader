@@ -204,11 +204,11 @@ func (e *Exchange) Setup(exch *config.Exchange) error {
 		ResponseCheckTimeout:  exch.WebsocketResponseCheckTimeout,
 		ResponseMaxLimit:      time.Second * 3,
 		RateLimit:             request.NewRateLimitWithWeight(time.Second, 2, 1),
-		Connector:             e.WsConnect,
+		Connector:             e.WebsocketConnect,
 		Subscriber:            e.Subscribe,
 		Unsubscriber:          e.Unsubscribe,
 		GenerateSubscriptions: e.generatePublicSubscriptions,
-		Handler:               e.WsHandleData,
+		Handler:               e.WebsocketHandleData,
 		MessageFilter:         asset.Spot,
 	}); err != nil {
 		return err
@@ -258,7 +258,7 @@ func (e *Exchange) Setup(exch *config.Exchange) error {
 		Subscriber:            e.Subscribe,
 		Unsubscriber:          e.Unsubscribe,
 		GenerateSubscriptions: e.generatePrivateSubscriptions,
-		Handler:               e.WsHandleData,
+		Handler:               e.WebsocketHandleData,
 		MessageFilter:         privateConnection,
 	})
 }

@@ -3149,6 +3149,62 @@
     }
    ]
   },
+  "/api/v3/announcements": {
+   "GET": [
+    {
+     "data": {
+      "code": 0,
+      "data": [
+       {
+        "details": [
+         {
+          "language": "en-US",
+          "postTime": 1796212373000,
+          "title": "MEXC to List 奶蛙USDT Futures in Innovation Zone on Dec 2, 2026, 12:00 (UTC)",
+          "url": "https://www.mexc.com/announcements/article/mexc-to-list-奶蛙usdt-futures-in-innovation-zone-on-dec-2-2026-12-17827791540065"
+         },
+         {
+          "language": "en-US",
+          "postTime": 1796211617000,
+          "title": "Maximum Leverage Adjusted for GOLD(XAU)USDT, GOLD(XAUT)USDT And SILVER(XAG)USDT Futures [Dec 4, 2026 (UTC)]",
+          "url": "https://www.mexc.com/announcements/article/maximum-leverage-adjusted-for-gold-xau-usdt-gold-xaut-usdt-and-silver-xag-usdt-futures-dec-4-2026-utc-17827791540064"
+         },
+         {
+          "language": "en-US",
+          "postTime": 1796210147000,
+          "title": "Maximum Leverage Adjusted for MEMEUSDT Futures [Dec 2, 2026, 11:10 (UTC)]",
+          "url": "https://www.mexc.com/announcements/article/maximum-leverage-adjusted-for-memeusdt-futures-dec-2-2026-11-17827791540063"
+         },
+         {
+          "language": "en-US",
+          "postTime": 1796207218000,
+          "title": "First in Market: MEXC to List JEM and FOXCONN Stock Futures on TBD",
+          "url": "https://www.mexc.com/announcements/article/first-in-market-17827791540062"
+         },
+         {
+          "language": "en-US",
+          "postTime": 1796205817000,
+          "title": "MEXC Announcement on ST Warning (December 2026)",
+          "url": "https://www.mexc.com/announcements/article/mexc-announcement-on-st-warning-december-2026-17827791540061"
+         }
+        ],
+        "totalPage": 5730
+       }
+      ],
+      "msg": "success",
+      "timestamp": 1796236495850,
+      "traceId": "6b1064cff3ab911b6b933aba1ed2605c"
+     },
+     "queryString": "language=en-US&limit=5&page=2",
+     "bodyParams": "",
+     "headers": {
+      "Content-Type": [
+       "application/json"
+      ]
+     }
+    }
+   ]
+  },
   "/api/v3/avgPrice": {
    "GET": [
     {
@@ -5815,6 +5871,50 @@
       ]
      ],
      "queryString": "endTime=1767204000000&interval=60m&limit=500&startTime=1767196800000&symbol=BTCUSDT",
+     "bodyParams": "",
+     "headers": {
+      "Content-Type": [
+       "application/json"
+      ]
+     }
+    }
+   ]
+  },
+  "/api/v3/symbol/offline": {
+   "GET": [
+    {
+     "data": {
+      "code": 0,
+      "data": [
+       {
+        "state": 3,
+        "symbol": "RUNOLD1USDT"
+       },
+       {
+        "offlineTime": 1785420307000,
+        "state": 3,
+        "symbol": "EDOMUSDT"
+       },
+       {
+        "offlineTime": 1782482766000,
+        "state": 3,
+        "symbol": "NATUSDT"
+       },
+       {
+        "offlineTime": 1771510084000,
+        "state": 3,
+        "symbol": "索拉拉USDT"
+       },
+       {
+        "offlineTime": 1787407604000,
+        "state": 3,
+        "symbol": "DEVVEUSDT"
+       }
+      ],
+      "msg": "success",
+      "timestamp": 1796236495588
+     },
+     "queryString": "",
      "bodyParams": "",
      "headers": {
       "Content-Type": [

@@ -38,6 +38,7 @@ const (
 	getKYCStatusEPL
 	selfSymbolsEPL
 	newOrderEPL
+	testNewOrderEPL
 	createBatchOrdersEPL
 	cancelTradeOrderEPL
 	cancelAllOpenOrdersBySymbolEPL
@@ -215,6 +216,7 @@ var rateLimits = func() request.RateLimitDefinitions {
 		getKYCStatusEPL:                    request.GetRateLimiterWithWeight(ipModeRate, 1),
 		selfSymbolsEPL:                     request.GetRateLimiterWithWeight(ipModeRate, 1),
 		newOrderEPL:                        request.GetRateLimiterWithWeight(orderRate, 1),
+		testNewOrderEPL:                    request.GetRateLimiterWithWeight(ipModeRate, 1), // only validated, so outside the order budget
 		createBatchOrdersEPL:               request.GetRateLimiterWithWeight(orderRate, 1),
 		cancelTradeOrderEPL:                request.GetRateLimiterWithWeight(orderRate, 1),
 		cancelAllOpenOrdersBySymbolEPL:     request.GetRateLimiterWithWeight(orderRate, 1),

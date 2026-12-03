@@ -138,7 +138,7 @@ type AffiliateCommissionDetail struct {
 	State          uint8         `json:"state"`
 	Date           types.Time    `json:"date"`
 	UID            string        `json:"uid"`
-	Rate           float64       `json:"rate"`
+	Rate           types.Number  `json:"rate"`
 	Symbol         string        `json:"symbol"`
 	TakerAmount    types.Number  `json:"takerAmount"`
 	MakerAmount    types.Number  `json:"makerAmount"`
@@ -252,6 +252,7 @@ type SubAffiliate struct {
 type AffiliateCommissionRecordRequest struct {
 	StartTime  time.Time
 	EndTime    time.Time
+	UID        string
 	InviteCode string
 	Page       uint64
 	PageSize   uint64
@@ -261,9 +262,10 @@ type AffiliateCommissionRecordRequest struct {
 type AffiliateCommissionDetailRecordRequest struct {
 	StartTime  time.Time
 	EndTime    time.Time
+	UID        string
 	InviteCode string
-	// CommissionType is 1 for spot, 2 for futures or 3 for ETF
-	CommissionType string
+	// CommissionType is 1 for spot, 2 for futures or 3 for ETF; 0 asks for every type
+	CommissionType uint64
 	Page           uint64
 	PageSize       uint64
 }
@@ -282,6 +284,7 @@ type AffiliateReferralDataRequest struct {
 type SubAffiliateDataRequest struct {
 	StartTime  time.Time
 	EndTime    time.Time
+	UID        string
 	InviteCode string
 	Page       uint64
 	PageSize   uint64

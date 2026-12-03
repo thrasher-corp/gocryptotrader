@@ -29,16 +29,16 @@ func (e *Exchange) CreateBrokerSubAccount(ctx context.Context, arg *BrokerSubAcc
 }
 
 // GetBrokerAccountSubAccountList represents a list of broker sub-accounts and their details of the broker account
-func (e *Exchange) GetBrokerAccountSubAccountList(ctx context.Context, subAccount string, page, limit int64) (*BrokerSubAccounts, error) {
+func (e *Exchange) GetBrokerAccountSubAccountList(ctx context.Context, subAccount string, page, limit uint64) (*BrokerSubAccounts, error) {
 	params := url.Values{}
 	if subAccount != "" {
 		params.Set("subAccount", subAccount)
 	}
 	if page > 0 {
-		params.Set("page", strconv.FormatInt(page, 10))
+		params.Set("page", strconv.FormatUint(page, 10))
 	}
 	if limit > 0 {
-		params.Set("limit", strconv.FormatInt(limit, 10))
+		params.Set("limit", strconv.FormatUint(limit, 10))
 	}
 	var resp *BrokerSubAccounts
 	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, brokerEPL, http.MethodGet, "broker/sub-account/list", params, nil, &resp, true)
@@ -186,6 +186,9 @@ func (e *Exchange) GetBrokerUniversalTransferHistory(ctx context.Context, req *B
 		}
 	}
 	params := url.Values{}
+	if req.ClientTransactionID != "" {
+		params.Set("clientTranId", req.ClientTransactionID)
+	}
 	params.Set("fromAccountType", accountTypeParam(req.FromAccountType))
 	params.Set("toAccountType", accountTypeParam(req.ToAccountType))
 	if req.FromAccount != "" {

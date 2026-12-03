@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"time"
 
@@ -98,8 +99,10 @@ func (e *Exchange) GetFuturesContracts(ctx context.Context, symbol currency.Pair
 	if err := e.SendFuturesHTTPRequest(ctx, futuresContractsEPL, http.MethodGet, "contract/detail/country", params, nil, &resp, false); err != nil {
 		return nil, err
 	}
-	e.storeFuturesContracts(resp)
-	return resp, nil
+	// A null entry describes no contract, and the callers read each entry's fields
+	contracts := slices.DeleteFunc([]*FuturesContractResponse(resp), func(c *FuturesContractResponse) bool { return c == nil })
+	e.storeFuturesContracts(contracts)
+	return contracts, nil
 }
 
 // GetFuturesTransferableCurrencies returns the currencies which can be transferred to and from the futures account

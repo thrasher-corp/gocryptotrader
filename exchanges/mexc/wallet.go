@@ -13,7 +13,6 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/exchange/order/limits"
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
-	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
 )
 
@@ -165,28 +164,28 @@ func (e *Exchange) GetDepositAddressOfCoin(ctx context.Context, coin currency.Co
 }
 
 // GetWithdrawalAddress retrieves a list of previously used deposit addresses
-func (e *Exchange) GetWithdrawalAddress(ctx context.Context, coin currency.Code, page, limit int64) (*WithdrawalAddressesDetail, error) {
+func (e *Exchange) GetWithdrawalAddress(ctx context.Context, coin currency.Code, page, limit uint64) (*WithdrawalAddressesDetail, error) {
 	params := url.Values{}
 	if !coin.IsEmpty() {
 		params.Set("coin", coin.String())
 	}
 	if page > 0 {
-		params.Set("page", strconv.FormatInt(page, 10))
+		params.Set("page", strconv.FormatUint(page, 10))
 	}
 	if limit > 0 {
-		params.Set("limit", strconv.FormatInt(limit, 10))
+		params.Set("limit", strconv.FormatUint(limit, 10))
 	}
 	var resp *WithdrawalAddressesDetail
 	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, getWithdrawalAddressEPL, http.MethodGet, "capital/withdraw/address", params, nil, &resp, true)
 }
 
 // UserUniversalTransfer transfers an asset transfer between account types of same account
-func (e *Exchange) UserUniversalTransfer(ctx context.Context, fromAccountType, toAccountType asset.Item, ccy currency.Code, amount float64) ([]*UserUniversalTransferResponse, error) {
-	if !fromAccountType.IsValid() {
-		return nil, fmt.Errorf("%w, fromAccountType is required", asset.ErrInvalidAsset)
+func (e *Exchange) UserUniversalTransfer(ctx context.Context, fromAccountType, toAccountType TransferAccountType, ccy currency.Code, amount float64) ([]*UserUniversalTransferResponse, error) {
+	if err := fromAccountType.validate(); err != nil {
+		return nil, fmt.Errorf("fromAccountType: %w", err)
 	}
-	if !toAccountType.IsValid() {
-		return nil, fmt.Errorf("%w, toAccountType is required", asset.ErrInvalidAsset)
+	if err := toAccountType.validate(); err != nil {
+		return nil, fmt.Errorf("toAccountType: %w", err)
 	}
 	if ccy.IsEmpty() {
 		return nil, currency.ErrCurrencyCodeEmpty
@@ -196,8 +195,8 @@ func (e *Exchange) UserUniversalTransfer(ctx context.Context, fromAccountType, t
 	}
 	params := url.Values{}
 	params.Set("amount", strconv.FormatFloat(amount, 'f', -1, 64))
-	params.Set("fromAccountType", accountTypeParam(fromAccountType))
-	params.Set("toAccountType", accountTypeParam(toAccountType))
+	params.Set("fromAccountType", string(fromAccountType))
+	params.Set("toAccountType", string(toAccountType))
 	params.Set("asset", ccy.String())
 	var resp []*UserUniversalTransferResponse
 	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, userUniversalTransferEPL, http.MethodPost, "capital/transfer", params, nil, &resp, true)
@@ -208,11 +207,11 @@ func (e *Exchange) GetUniversalTransferHistory(ctx context.Context, req *Univers
 	if err := common.NilGuard(req); err != nil {
 		return nil, err
 	}
-	if !req.FromAccountType.IsValid() {
-		return nil, fmt.Errorf("%w, fromAccountType is required", asset.ErrInvalidAsset)
+	if err := req.FromAccountType.validate(); err != nil {
+		return nil, fmt.Errorf("fromAccountType: %w", err)
 	}
-	if !req.ToAccountType.IsValid() {
-		return nil, fmt.Errorf("%w, toAccountType is required", asset.ErrInvalidAsset)
+	if err := req.ToAccountType.validate(); err != nil {
+		return nil, fmt.Errorf("toAccountType: %w", err)
 	}
 	if !req.StartTime.IsZero() && !req.EndTime.IsZero() {
 		if err := common.StartEndTimeCheck(req.StartTime, req.EndTime); err != nil {
@@ -220,8 +219,8 @@ func (e *Exchange) GetUniversalTransferHistory(ctx context.Context, req *Univers
 		}
 	}
 	params := url.Values{}
-	params.Set("fromAccountType", accountTypeParam(req.FromAccountType))
-	params.Set("toAccountType", accountTypeParam(req.ToAccountType))
+	params.Set("fromAccountType", string(req.FromAccountType))
+	params.Set("toAccountType", string(req.ToAccountType))
 	if !req.StartTime.IsZero() {
 		params.Set("startTime", strconv.FormatInt(req.StartTime.UnixMilli(), 10))
 	}
@@ -282,16 +281,16 @@ func (e *Exchange) DustConvert(ctx context.Context, assets []currency.Code) (*Du
 }
 
 // DustLog retrieves a dust conversion history
-func (e *Exchange) DustLog(ctx context.Context, startTime, endTime time.Time, page, limit int64) (*DustLogDetail, error) {
+func (e *Exchange) DustLog(ctx context.Context, startTime, endTime time.Time, page, limit uint64) (*DustLogDetail, error) {
 	if !startTime.IsZero() && !endTime.IsZero() {
 		if err := common.StartEndTimeCheck(startTime, endTime); err != nil {
 			return nil, err
 		}
 	}
 	// MEXC documents limit as optional (default 1), but this wrapper requires the caller to state it
-	// rather than lean on a server-side default that the venue can change, so a non-positive limit is
-	// rejected here.
-	if limit <= 0 {
+	// rather than lean on a server-side default that the venue can change, so a zero limit is rejected
+	// here.
+	if limit == 0 {
 		return nil, errPaginationLimitIsRequired
 	}
 	params := url.Values{}
@@ -303,9 +302,9 @@ func (e *Exchange) DustLog(ctx context.Context, startTime, endTime time.Time, pa
 	}
 
 	if page > 0 {
-		params.Set("page", strconv.FormatInt(page, 10))
+		params.Set("page", strconv.FormatUint(page, 10))
 	}
-	params.Set("limit", strconv.FormatInt(limit, 10))
+	params.Set("limit", strconv.FormatUint(limit, 10))
 	var resp *DustLogDetail
 	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, dustLogEPL, http.MethodGet, "capital/convert", params, nil, &resp, true)
 }
