@@ -34,6 +34,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
 	"github.com/thrasher-corp/gocryptotrader/exchange/websocket"
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	testutils "github.com/thrasher-corp/gocryptotrader/internal/testing/utils"
@@ -110,6 +111,10 @@ func setupTestExchange(ex *Exchange) error {
 		return err
 	}
 	ex.SetDefaults()
+	// Tests run exchanges side by side against local servers and mock venues, so each takes rate limit budgets of its own
+	// rather than waiting on the ones every instance shares
+	ex.rateLimits = newRateLimits()
+	request.WithLimiter(ex.rateLimits)(ex.Requester)
 	ex.Websocket = sharedtestvalues.NewTestWebsocket()
 	// Assigned before Setup so SetupDefaults does not register the exchange in the global accounts store, which never
 	// releases it
@@ -232,6 +237,19 @@ func newResponseServerExchange(t *testing.T, body string) *Exchange {
 	}))
 }
 
+// newNoResponseServerExchange returns an exchange whose REST requests are answered with no response: a null body, or
+// no content for http.StatusNoContent
+func newNoResponseServerExchange(t *testing.T, status int) *Exchange {
+	t.Helper()
+	return newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(status)
+		if status != http.StatusNoContent {
+			_, err := w.Write([]byte(`null`))
+			assert.NoError(t, err, "Writing the response should not error")
+		}
+	}))
+}
+
 // newUnavailableServerExchange returns an exchange whose REST requests all fail without a body Coinbase would send
 func newUnavailableServerExchange(t *testing.T) *Exchange {
 	t.Helper()
@@ -319,6 +337,21 @@ func TestSetupTestExchange(t *testing.T) {
 		runtime.GC()
 		return exch.Value() == nil
 	}, 10*time.Second, 10*time.Millisecond, "setupTestExchange should not keep the exchange reachable once the caller drops it")
+
+	t.Run("gives each exchange rate limit budgets of its own", func(t *testing.T) {
+		t.Parallel()
+		first, second := new(Exchange), new(Exchange)
+		require.NoError(t, setupTestExchange(first), "setupTestExchange must not error")
+		require.NoError(t, setupTestExchange(second), "setupTestExchange must not error")
+		limits := first.Requester.GetRateLimiterDefinitions()
+		require.Len(t, limits, len(rateLimits), "setupTestExchange must install every endpoint limit")
+		websocketLimits := first.websocketManagerSetup(nil).RateLimitDefinitions
+		for epl, limiter := range limits {
+			assert.Truef(t, limiter.SharesBudgetWith(websocketLimits[epl]), "the requester and websocket should share endpoint limit %v", epl)
+			assert.Falsef(t, limiter.SharesBudgetWith(rateLimits[epl]), "endpoint limit %v should not draw on the budget every instance shares", epl)
+			assert.Falsef(t, limiter.SharesBudgetWith(second.rateLimits[epl]), "endpoint limit %v should not draw on another test exchange's budget", epl)
+		}
+	})
 }
 
 func TestSendHTTPRequest(t *testing.T) {
@@ -387,6 +420,15 @@ func TestSendHTTPRequest(t *testing.T) {
 	ex.API.Endpoints = ex.NewEndpoints()
 	err = ex.SendHTTPRequest(t.Context(), exchange.RestSpot, advancedTradePublicEPL, advancedTradePath+"time", nil, &product)
 	assert.ErrorIs(t, err, exchange.ErrEndpointPathNotFound, "SendHTTPRequest should error without an endpoint")
+
+	t.Run("returns no response for a null body or no content", func(t *testing.T) {
+		t.Parallel()
+		for _, status := range []int{http.StatusOK, http.StatusNoContent} {
+			var resp *ProductResponse
+			err := newNoResponseServerExchange(t, status).SendHTTPRequest(t.Context(), exchange.RestSpot, advancedTradePublicEPL, advancedTradePath+"market/products/BTC-USD", nil, &resp)
+			assert.ErrorIsf(t, err, common.ErrNoResponse, "SendHTTPRequest should return no response for status %d", status)
+		}
+	})
 }
 
 func TestSendAuthenticatedHTTPRequest(t *testing.T) {
@@ -434,6 +476,24 @@ func TestSendAuthenticatedHTTPRequest(t *testing.T) {
 	assert.ErrorIs(t, err, request.ErrAuthRequestFailed, "SendAuthenticatedHTTPRequest should mark a failed authenticated request")
 	_, ok := errors.AsType[AppErrors](err)
 	assert.True(t, ok, "SendAuthenticatedHTTPRequest should return the errors the Coinbase App API reports")
+
+	t.Run("returns no response for a null body or no content", func(t *testing.T) {
+		t.Parallel()
+		for _, status := range []int{http.StatusOK, http.StatusNoContent} {
+			var resp *CancelOrdersResponse
+			err := newNoResponseServerExchange(t, status).SendAuthenticatedHTTPRequest(t.Context(), advancedTradePrivateEPL, http.MethodPost, advancedTradePath+"orders/batch_cancel", nil, &CancelOrdersWireRequest{OrderIDs: []string{"a"}}, &resp)
+			assert.ErrorIsf(t, err, common.ErrNoResponse, "SendAuthenticatedHTTPRequest should return no response for status %d", status)
+		}
+	})
+
+	t.Run("returns a failure the response reports with the response", func(t *testing.T) {
+		t.Parallel()
+		var resp *CancelOrdersResponse
+		err := newResponseServerExchange(t, `{"results":[{"success":false,"failure_reason":"UNKNOWN_CANCEL_ORDER","order_id":"a"}]}`).
+			SendAuthenticatedHTTPRequest(t.Context(), advancedTradePrivateEPL, http.MethodPost, advancedTradePath+"orders/batch_cancel", nil, &CancelOrdersWireRequest{OrderIDs: []string{"a"}}, &resp)
+		assert.ErrorIs(t, err, order.ErrOrderNotFound, "SendAuthenticatedHTTPRequest should return the failure the response reports")
+		assert.Equal(t, &CancelOrdersResponse{Results: []CancelOrderResult{{FailureReason: CancelFailureReasonUnknownOrder, OrderID: "a"}}}, resp, "SendAuthenticatedHTTPRequest should decode the response reporting the failure")
+	})
 }
 
 func TestDecodeResponse(t *testing.T) {
@@ -447,6 +507,67 @@ func TestDecodeResponse(t *testing.T) {
 	assert.NoError(t, decodeResponse(json.RawMessage(`{"error":"NOT_FOUND"}`), nil, advancedTradeError, &result), "decodeResponse should not read a successful response as an error")
 	assert.ErrorIs(t, decodeResponse(json.RawMessage(`Unauthorized`), request.ErrBadStatus, advancedTradeError, &result), request.ErrBadStatus, "decodeResponse should return the request error for a body reporting none")
 	assert.Error(t, decodeResponse(json.RawMessage(`{`), nil, advancedTradeError, &result), "decodeResponse should error for an undecodable response")
+
+	t.Run("returns no response for a body leaving the response nil", func(t *testing.T) {
+		t.Parallel()
+		for _, body := range []string{``, ` `, `null`} {
+			var resp *CancelOrdersResponse
+			assert.ErrorIsf(t, decodeResponse(json.RawMessage(body), nil, advancedTradeError, &resp), common.ErrNoResponse, "decodeResponse should return no response for the body %q", body)
+		}
+	})
+
+	t.Run("returns a failure the response reports with the response", func(t *testing.T) {
+		t.Parallel()
+		var resp *CancelOrdersResponse
+		err := decodeResponse(json.RawMessage(`{"results":[{"success":false,"failure_reason":"ORDER_IS_FULLY_FILLED","order_id":"a"}]}`), nil, advancedTradeError, &resp)
+		assert.ErrorIs(t, err, errCancelOrderFailed, "decodeResponse should return the failure the response reports")
+		assert.Equal(t, &CancelOrdersResponse{Results: []CancelOrderResult{{FailureReason: "ORDER_IS_FULLY_FILLED", OrderID: "a"}}}, resp, "decodeResponse should decode the response reporting the failure")
+	})
+
+	t.Run("leaves a response that does not decode unset", func(t *testing.T) {
+		t.Parallel()
+		var resp *CancelOrdersResponse
+		require.Error(t, decodeResponse(json.RawMessage(`{"results":[{"order_id":"a","success":"yes"}]}`), nil, advancedTradeError, &resp), "decodeResponse must error for a response that does not decode")
+		assert.Nil(t, resp, "decodeResponse should leave a response that does not decode unset")
+		var list []CancelOrderResult
+		require.Error(t, decodeResponse(json.RawMessage(`[{"order_id":"a"},{"order_id":"b","success":"yes"}]`), nil, advancedTradeError, &list), "decodeResponse must error for a list that does not decode")
+		assert.Nil(t, list, "decodeResponse should leave a list that does not decode unset")
+		assert.Error(t, decodeResponse(json.RawMessage(`{"a":1}`), nil, advancedTradeError, map[string]any{}), "decodeResponse should error for a result it cannot decode into")
+	})
+}
+
+func TestResultError(t *testing.T) {
+	t.Parallel()
+	failed := &CancelOrdersResponse{Results: []CancelOrderResult{{FailureReason: CancelFailureReasonUnknownOrder, OrderID: "a"}}}
+	submitted := &CancelOrdersResponse{Results: []CancelOrderResult{{Success: true, OrderID: "a"}}}
+	var unset *CancelOrdersResponse
+	var unsetValue *float64
+	var unsetList []CancelOrderResult
+	for _, tc := range []struct {
+		name   string
+		result any
+		err    error
+	}{
+		{name: "no result wanted"},
+		{name: "a response left nil", result: &unset, err: common.ErrNoResponse},
+		{name: "a response pointer left nil", result: unset, err: common.ErrNoResponse},
+		{name: "a response left nil beneath another pointer", result: new(&unset), err: common.ErrNoResponse},
+		{name: "a value left nil", result: &unsetValue, err: common.ErrNoResponse},
+		{name: "a response reporting a failure", result: &failed, err: order.ErrOrderNotFound},
+		{name: "a response reporting a failure through its own pointer", result: failed, err: order.ErrOrderNotFound},
+		{name: "a response reporting none", result: &submitted},
+		{name: "a value", result: new(float64)},
+		{name: "a list left nil", result: &unsetList},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if tc.err == nil {
+				assert.NoError(t, resultError(tc.result), "resultError should find nothing to report")
+				return
+			}
+			assert.ErrorIs(t, resultError(tc.result), tc.err, "resultError should return the expected error")
+		})
+	}
 }
 
 func TestErrorStrings(t *testing.T) {

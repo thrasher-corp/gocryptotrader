@@ -107,7 +107,7 @@ func TestWebsocketAPIGetLeverage(t *testing.T) {
 	assert.ErrorIs(t, err, errDerivativesWebsocketNotAuthenticated, "WebsocketAPI.GetLeverage should refuse an unauthenticated connection")
 }
 
-func TestWebsocketAPIGetPMEParams(t *testing.T) {
+func TestWebsocketAPIGetPortfolioMarginParams(t *testing.T) {
 	t.Parallel()
 	skipLiveWithoutCredentials(t)
 	ex, _ := newDerivativesWebsocketTestExchange(t)
@@ -115,15 +115,15 @@ func TestWebsocketAPIGetPMEParams(t *testing.T) {
 	if !mockTests {
 		ccy = currency.USDC
 	}
-	resp, err := ex.WebsocketAPI().GetPMEParams(t.Context(), ccy)
-	require.NoError(t, err, "WebsocketAPI.GetPMEParams must not error")
+	resp, err := ex.WebsocketAPI().GetPortfolioMarginParams(t.Context(), ccy)
+	require.NoError(t, err, "WebsocketAPI.GetPortfolioMarginParams must not error")
 	if mockTests {
-		assert.Equal(t, testDerivativesPMEParams(), resp, "WebsocketAPI.GetPMEParams should decode every field")
+		assert.Equal(t, testDerivativesPortfolioMarginParams(), resp, "WebsocketAPI.GetPortfolioMarginParams should decode every field")
 	}
 
 	unauthenticated, _ := newUnauthenticatedDerivativesWebsocketTestExchange(t)
-	_, err = unauthenticated.WebsocketAPI().GetPMEParams(t.Context(), ccy)
-	assert.ErrorIs(t, err, errDerivativesWebsocketNotAuthenticated, "WebsocketAPI.GetPMEParams should refuse an unauthenticated connection")
+	_, err = unauthenticated.WebsocketAPI().GetPortfolioMarginParams(t.Context(), ccy)
+	assert.ErrorIs(t, err, errDerivativesWebsocketNotAuthenticated, "WebsocketAPI.GetPortfolioMarginParams should refuse an unauthenticated connection")
 }
 
 func TestWebsocketAPIGetPosition(t *testing.T) {
@@ -277,7 +277,7 @@ func TestWebsocketAPIGetUserLocks(t *testing.T) {
 	assert.ErrorIs(t, err, errDerivativesWebsocketNotAuthenticated, "WebsocketAPI.GetUserLocks should refuse an unauthenticated connection")
 }
 
-func TestWebsocketAPIPMESimulate(t *testing.T) {
+func TestWebsocketAPIPortfolioMarginSimulate(t *testing.T) {
 	t.Parallel()
 	skipLiveWithoutCredentials(t)
 	ex, _ := newDerivativesWebsocketTestExchange(t)
@@ -285,17 +285,17 @@ func TestWebsocketAPIPMESimulate(t *testing.T) {
 	if !mockTests {
 		arg.Currency = currency.USDC
 	}
-	resp, err := ex.WebsocketAPI().PMESimulate(t.Context(), arg)
-	require.NoError(t, err, "WebsocketAPI.PMESimulate must not error")
+	resp, err := ex.WebsocketAPI().PortfolioMarginSimulate(t.Context(), arg)
+	require.NoError(t, err, "WebsocketAPI.PortfolioMarginSimulate must not error")
 	if mockTests {
-		assert.Equal(t, testDerivativesPMESimulation(), resp, "WebsocketAPI.PMESimulate should decode every field")
+		assert.Equal(t, testDerivativesPortfolioMarginSimulation(), resp, "WebsocketAPI.PortfolioMarginSimulate should decode every field")
 	} else {
-		assert.NotEmpty(t, resp.Margins, "WebsocketAPI.PMESimulate should return the simulated margins")
+		assert.NotEmpty(t, resp.Margins, "WebsocketAPI.PortfolioMarginSimulate should return the simulated margins")
 	}
 
 	unauthenticated, _ := newUnauthenticatedDerivativesWebsocketTestExchange(t)
-	_, err = unauthenticated.WebsocketAPI().PMESimulate(t.Context(), arg)
-	assert.ErrorIs(t, err, errDerivativesWebsocketNotAuthenticated, "WebsocketAPI.PMESimulate should refuse an unauthenticated connection")
+	_, err = unauthenticated.WebsocketAPI().PortfolioMarginSimulate(t.Context(), arg)
+	assert.ErrorIs(t, err, errDerivativesWebsocketNotAuthenticated, "WebsocketAPI.PortfolioMarginSimulate should refuse an unauthenticated connection")
 }
 
 func TestWebsocketAPISimulatePortfolio(t *testing.T) {

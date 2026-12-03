@@ -156,10 +156,10 @@ type DerivativesAccountDetails struct {
 	SystemName string `json:"system_name"`
 	Email      string `json:"email"`
 	// LoginEnabled is set when a subaccount can log in with its email and password
-	LoginEnabled              bool `json:"login_enabled"`
-	SecurityKeysEnabled       bool `json:"security_keys_enabled"`
-	MMPEnabled                bool `json:"mmp_enabled"`
-	InterUserTransfersEnabled bool `json:"interuser_transfers_enabled"`
+	LoginEnabled                 bool `json:"login_enabled"`
+	SecurityKeysEnabled          bool `json:"security_keys_enabled"`
+	MarketMakerProtectionEnabled bool `json:"mmp_enabled"`
+	InterUserTransfersEnabled    bool `json:"interuser_transfers_enabled"`
 	// ReferrerID identifies the affiliate link the account registered with, as the suffix of its path after /reg-
 	ReferrerID        string     `json:"referrer_id"`
 	CreationTimestamp types.Time `json:"creation_timestamp"`
@@ -168,9 +168,9 @@ type DerivativesAccountDetails struct {
 	// SelfTradingExtendedToSubaccounts is documented as a string and sent as a boolean in the example, so either is
 	// accepted
 	SelfTradingExtendedToSubaccounts types.Boolean `json:"self_trading_extended_to_subaccounts"`
-	// BlockRFQSelfMatchPrevention stops Block RFQ trades between accounts of the same legal entity, apart from self
-	// trading prevention
-	BlockRFQSelfMatchPrevention bool `json:"block_rfq_self_match_prevention"`
+	// BlockRequestForQuoteSelfMatchPrevention stops Block RFQ trades between accounts of the same legal entity, apart from
+	// self trading prevention
+	BlockRequestForQuoteSelfMatchPrevention bool `json:"block_rfq_self_match_prevention"`
 }
 
 // DerivativesGetAccountSummaryRequest requests the summary of the account or a subaccount in one currency
@@ -446,9 +446,9 @@ func (d *DerivativesLeverages) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// DerivativesPMEParamsResponse is the account's portfolio margin open order restrictions and risk limits in a
-// currency; only Enabled is sent when portfolio margin is disabled
-type DerivativesPMEParamsResponse struct {
+// DerivativesPortfolioMarginParamsResponse is the account's portfolio margin open order restrictions and risk limits in
+// a currency; only Enabled is sent when portfolio margin is disabled
+type DerivativesPortfolioMarginParamsResponse struct {
 	Enabled                     bool    `json:"enabled"`
 	MaximumFutureOpenOrders     uint64  `json:"max_future_open_orders"`
 	MaximumFutureOpenOrdersSize float64 `json:"max_future_open_orders_size"`
@@ -749,7 +749,7 @@ type DerivativesTransactionLogEntry struct {
 	// TotalInterestProfitLoss the session's funding since the daily settlement at 08:00 UTC
 	InterestProfitLoss      float64 `json:"interest_pl"`
 	TotalInterestProfitLoss float64 `json:"total_interest_pl"`
-	BlockRFQID              uint64  `json:"block_rfq_id"`
+	BlockRequestForQuoteID  uint64  `json:"block_rfq_id"`
 	// IP is the address the trade was placed from
 	IP string `json:"ip"`
 	// The Starbase fields are only sent for trades matched in Starbase; StarbaseTimestamp is in nanoseconds
@@ -770,10 +770,10 @@ type DerivativesUserLockResponse struct {
 }
 
 // DerivativesSimulatePortfolioRequest simulates the margins of the account's portfolio, optionally with simulated
-// positions, for SimulatePortfolio and PMESimulate
+// positions, for SimulatePortfolio and PortfolioMarginSimulate
 type DerivativesSimulatePortfolioRequest struct {
 	// Currency is BTC, ETH, USDC, USDT or EURR for SimulatePortfolio, and BTC, ETH, USDC, USDT or CROSS, the cross
-	// collateral portfolio, for PMESimulate
+	// collateral portfolio, for PortfolioMarginSimulate
 	Currency currency.Code
 	// AddPositions adds the simulated positions to the account's positions when nil or true, as the gateway defaults
 	// to, and simulates them alone when false
@@ -790,35 +790,35 @@ type DerivativesSimulatePortfolioWireRequest struct {
 	SimulatedPositions map[string]float64 `json:"simulated_positions,omitempty"`
 }
 
-// DerivativesPMESimulateResponse is a portfolio margin simulation: the model's parameters, the risk vectors of each
-// instrument and currency, the resulting margins, and the portfolio, index prices and tickers simulated; the schema
-// documents an object, so its fields follow the documented example
-type DerivativesPMESimulateResponse struct {
-	ModelParameters DerivativesPMEModelParameters `json:"model_params"`
+// DerivativesPortfolioMarginSimulateResponse is a portfolio margin simulation: the model's parameters, the risk vectors
+// of each instrument and currency, the resulting margins, and the portfolio, index prices and tickers simulated; the
+// schema documents an object, so its fields follow the documented example
+type DerivativesPortfolioMarginSimulateResponse struct {
+	ModelParameters DerivativesPortfolioMarginModelParameters `json:"model_params"`
 	// AggregatedRiskVectors is keyed by base and settlement currency, such as btc_btc
-	AggregatedRiskVectors map[string]DerivativesPMERiskVectors `json:"aggregated_risk_vectors"`
+	AggregatedRiskVectors map[string]DerivativesPortfolioMarginRiskVectors `json:"aggregated_risk_vectors"`
 	// InitialRiskVectors is keyed by instrument
-	InitialRiskVectors map[string]DerivativesPMERiskVectors `json:"initial_risk_vectors"`
+	InitialRiskVectors map[string]DerivativesPortfolioMarginRiskVectors `json:"initial_risk_vectors"`
 	// Margins is keyed by lower case settlement currency
-	Margins   map[string]DerivativesPMEMargins `json:"margins"`
-	Portfolio DerivativesPMEPortfolio          `json:"portfolio"`
+	Margins   map[string]DerivativesPortfolioMarginMargins `json:"margins"`
+	Portfolio DerivativesPortfolioMarginPortfolio          `json:"portfolio"`
 	// IndexPrices is keyed by index name, such as btc_usd
 	IndexPrices map[string]float64 `json:"index_price"`
 	// Tickers is keyed by instrument
-	Tickers map[string]DerivativesPMETicker `json:"ticker"`
+	Tickers map[string]DerivativesPortfolioMarginTicker `json:"ticker"`
 }
 
-// DerivativesPMEModelParameters are the portfolio margin model's parameters
-type DerivativesPMEModelParameters struct {
+// DerivativesPortfolioMarginModelParameters are the portfolio margin model's parameters
+type DerivativesPortfolioMarginModelParameters struct {
 	// CurrencyPairs is keyed by index name, such as btc_usd
-	CurrencyPairs map[string]DerivativesPMECurrencyPairParameters `json:"currency_pair"`
+	CurrencyPairs map[string]DerivativesPortfolioMarginCurrencyPairParameters `json:"currency_pair"`
 	// Currencies is keyed by lower case currency
-	Currencies map[string]DerivativesPMECurrencyParameters `json:"currency"`
-	General    DerivativesPMEGeneralParameters             `json:"general"`
+	Currencies map[string]DerivativesPortfolioMarginCurrencyParameters `json:"currency"`
+	General    DerivativesPortfolioMarginGeneralParameters             `json:"general"`
 }
 
-// DerivativesPMECurrencyPairParameters are a currency pair's portfolio margin parameters
-type DerivativesPMECurrencyPairParameters struct {
+// DerivativesPortfolioMarginCurrencyPairParameters are a currency pair's portfolio margin parameters
+type DerivativesPortfolioMarginCurrencyPairParameters struct {
 	// PriceRange is the largest price move the main risk matrix simulates
 	PriceRange          float64 `json:"price_range"`
 	ExtendedTableFactor float64 `json:"extended_table_factor"`
@@ -835,8 +835,8 @@ type DerivativesPMECurrencyPairParameters struct {
 	MaximumDeltaShock                 float64 `json:"max_delta_shock"`
 }
 
-// DerivativesPMECurrencyParameters are a currency's portfolio margin parameters
-type DerivativesPMECurrencyParameters struct {
+// DerivativesPortfolioMarginCurrencyParameters are a currency's portfolio margin parameters
+type DerivativesPortfolioMarginCurrencyParameters struct {
 	// AnnualisedMoveRisk and MinimumAnnualisedMove, the minimum expiry delta shock, set the roll shock
 	AnnualisedMoveRisk    float64 `json:"annualised_move_risk"`
 	MinimumAnnualisedMove float64 `json:"min_annualised_move"`
@@ -851,8 +851,8 @@ type DerivativesPMECurrencyParameters struct {
 	CorrelationSet              bool    `json:"correlation_set"`
 }
 
-// DerivativesPMEGeneralParameters are the portfolio margin model's general parameters
-type DerivativesPMEGeneralParameters struct {
+// DerivativesPortfolioMarginGeneralParameters are the portfolio margin model's general parameters
+type DerivativesPortfolioMarginGeneralParameters struct {
 	// MaintenanceMarginFactor is the share of the initial margin held as maintenance margin
 	MaintenanceMarginFactor  float64    `json:"mm_factor"`
 	BucketsCount             uint64     `json:"buckets_count"`
@@ -860,41 +860,41 @@ type DerivativesPMEGeneralParameters struct {
 	Timestamp                types.Time `json:"timestamp"`
 }
 
-// DerivativesPMERiskVectors are the simulated profit and loss of the main risk matrix, each price move's volatility
-// scenarios in turn, and of the extended table's larger price moves
-type DerivativesPMERiskVectors struct {
+// DerivativesPortfolioMarginRiskVectors are the simulated profit and loss of the main risk matrix, each price move's
+// volatility scenarios in turn, and of the extended table's larger price moves
+type DerivativesPortfolioMarginRiskVectors struct {
 	Standard []float64 `json:"standard"`
 	Extended []float64 `json:"extended"`
 }
 
-// DerivativesPMEMargins are a settlement currency's simulated margins
-type DerivativesPMEMargins struct {
-	InitialMargin        float64                            `json:"initial_margin"`
-	MaintenanceMargin    float64                            `json:"maintenance_margin"`
-	InitialMarginDetails DerivativesPMEInitialMarginDetails `json:"initial_margin_details"`
+// DerivativesPortfolioMarginMargins are a settlement currency's simulated margins
+type DerivativesPortfolioMarginMargins struct {
+	InitialMargin        float64                                        `json:"initial_margin"`
+	MaintenanceMargin    float64                                        `json:"maintenance_margin"`
+	InitialMarginDetails DerivativesPortfolioMarginInitialMarginDetails `json:"initial_margin_details"`
 }
 
-// DerivativesPMEInitialMarginDetails are the components of a simulated initial margin
-type DerivativesPMEInitialMarginDetails struct {
-	RiskMatrixMargin        float64                               `json:"risk_matrix_margin"`
-	RiskMatrixMarginDetails DerivativesPMERiskMatrixMarginDetails `json:"risk_matrix_margin_details"`
-	SpotMargin              float64                               `json:"spot_margin"`
-	MMPMargin               float64                               `json:"mmp_margin"`
-	OpenOrdersMargin        float64                               `json:"open_orders_margin"`
+// DerivativesPortfolioMarginInitialMarginDetails are the components of a simulated initial margin
+type DerivativesPortfolioMarginInitialMarginDetails struct {
+	RiskMatrixMargin            float64                                           `json:"risk_matrix_margin"`
+	RiskMatrixMarginDetails     DerivativesPortfolioMarginRiskMatrixMarginDetails `json:"risk_matrix_margin_details"`
+	SpotMargin                  float64                                           `json:"spot_margin"`
+	MarketMakerProtectionMargin float64                                           `json:"mmp_margin"`
+	OpenOrdersMargin            float64                                           `json:"open_orders_margin"`
 }
 
-// DerivativesPMERiskMatrixMarginDetails are the components of a simulated risk matrix margin
-type DerivativesPMERiskMatrixMarginDetails struct {
+// DerivativesPortfolioMarginRiskMatrixMarginDetails are the components of a simulated risk matrix margin
+type DerivativesPortfolioMarginRiskMatrixMarginDetails struct {
 	// WorstCaseLoss is the loss of the worst case scenario, which WorstCaseBucket locates
-	WorstCaseLoss          float64                       `json:"worst_case"`
-	WorstCaseBucket        DerivativesPMEWorstCaseBucket `json:"worst_case_bucket"`
-	DeltaShock             float64                       `json:"delta_shock"`
-	RollShock              float64                       `json:"roll_shock"`
-	CorrelationContingency float64                       `json:"correlation_contingency"`
+	WorstCaseLoss          float64                                   `json:"worst_case"`
+	WorstCaseBucket        DerivativesPortfolioMarginWorstCaseBucket `json:"worst_case_bucket"`
+	DeltaShock             float64                                   `json:"delta_shock"`
+	RollShock              float64                                   `json:"roll_shock"`
+	CorrelationContingency float64                                   `json:"correlation_contingency"`
 }
 
-// DerivativesPMEWorstCaseBucket locates the worst case scenario of a risk matrix
-type DerivativesPMEWorstCaseBucket struct {
+// DerivativesPortfolioMarginWorstCaseBucket locates the worst case scenario of a risk matrix
+type DerivativesPortfolioMarginWorstCaseBucket struct {
 	// Source is the risk vector, standard or extended, and Index the scenario's position in it
 	Source string `json:"source"`
 	Index  uint64 `json:"index"`
@@ -903,16 +903,16 @@ type DerivativesPMEWorstCaseBucket struct {
 	Side string `json:"side"`
 }
 
-// DerivativesPMEPortfolio is the simulated portfolio
-type DerivativesPMEPortfolio struct {
+// DerivativesPortfolioMarginPortfolio is the simulated portfolio
+type DerivativesPortfolioMarginPortfolio struct {
 	// Currencies holds each currency's simulated amount, keyed by currency
 	Currencies map[string]float64 `json:"currency"`
 	// Positions holds each instrument's position size
 	Positions map[string]float64 `json:"position"`
 }
 
-// DerivativesPMETicker is an instrument's prices in a simulation
-type DerivativesPMETicker struct {
+// DerivativesPortfolioMarginTicker is an instrument's prices in a simulation
+type DerivativesPortfolioMarginTicker struct {
 	MarkPrice  float64 `json:"mark_price"`
 	IndexPrice float64 `json:"index_price"`
 }

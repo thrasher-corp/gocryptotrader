@@ -315,15 +315,15 @@ func testDerivativesETHAccountSummary() DerivativesAccountSummary {
 // the recording adds holding the documented ETH summary
 func testDerivativesAccountSummaries() *DerivativesAccountSummariesResponse {
 	return &DerivativesAccountSummariesResponse{
-		ID:                          10,
-		Type:                        "main",
-		Username:                    "user",
-		SystemName:                  "user",
-		Email:                       "user@example.com",
-		CreationTimestamp:           types.Time(time.UnixMilli(1687352432143)),
-		SelfTradingRejectMode:       "cancel_maker",
-		BlockRFQSelfMatchPrevention: true,
-		Summaries:                   []DerivativesAccountSummary{testDerivativesBTCAccountSummary(), testDerivativesETHAccountSummary()},
+		ID:                                      10,
+		Type:                                    "main",
+		Username:                                "user",
+		SystemName:                              "user",
+		Email:                                   "user@example.com",
+		CreationTimestamp:                       types.Time(time.UnixMilli(1687352432143)),
+		SelfTradingRejectMode:                   "cancel_maker",
+		BlockRequestForQuoteSelfMatchPrevention: true,
+		Summaries:                               []DerivativesAccountSummary{testDerivativesBTCAccountSummary(), testDerivativesETHAccountSummary()},
 		IsolatedAccountSummaries: []DerivativesIsolatedAccountSummaries{
 			{
 				ID:        testDerivativesAccountIsolatedSubaccountID,
@@ -339,15 +339,15 @@ func testDerivativesAccountSummary() *DerivativesAccountSummaryResponse {
 	summary := testDerivativesBTCAccountSummary()
 	summary.OptionsThetaByIndex = map[string]float64{"btc_usd": 15.97071}
 	return &DerivativesAccountSummaryResponse{
-		DerivativesAccountSummary:   summary,
-		ID:                          10,
-		Type:                        "main",
-		Username:                    "user",
-		SystemName:                  "user",
-		Email:                       "user@example.com",
-		CreationTimestamp:           types.Time(time.UnixMilli(1687352432143)),
-		SelfTradingRejectMode:       "cancel_maker",
-		BlockRFQSelfMatchPrevention: true,
+		DerivativesAccountSummary:               summary,
+		ID:                                      10,
+		Type:                                    "main",
+		Username:                                "user",
+		SystemName:                              "user",
+		Email:                                   "user@example.com",
+		CreationTimestamp:                       types.Time(time.UnixMilli(1687352432143)),
+		SelfTradingRejectMode:                   "cancel_maker",
+		BlockRequestForQuoteSelfMatchPrevention: true,
 	}
 }
 
@@ -362,9 +362,9 @@ func testDerivativesLeverages() []DerivativesLeverageResponse {
 	}
 }
 
-// testDerivativesPMEParams is the documented portfolio margin restrictions
-func testDerivativesPMEParams() *DerivativesPMEParamsResponse {
-	return &DerivativesPMEParamsResponse{
+// testDerivativesPortfolioMarginParams is the documented portfolio margin restrictions
+func testDerivativesPortfolioMarginParams() *DerivativesPortfolioMarginParamsResponse {
+	return &DerivativesPortfolioMarginParamsResponse{
 		Enabled:                     true,
 		MaximumFutureOpenOrders:     200,
 		MaximumFutureOpenOrdersSize: 1000000,
@@ -757,11 +757,11 @@ func testDerivativesUserLocks() []DerivativesUserLockResponse {
 	}
 }
 
-// testDerivativesPMESimulation is the documented BTC portfolio margin simulation
-func testDerivativesPMESimulation() *DerivativesPMESimulateResponse {
-	return &DerivativesPMESimulateResponse{
-		ModelParameters: DerivativesPMEModelParameters{
-			CurrencyPairs: map[string]DerivativesPMECurrencyPairParameters{
+// testDerivativesPortfolioMarginSimulation is the documented BTC portfolio margin simulation
+func testDerivativesPortfolioMarginSimulation() *DerivativesPortfolioMarginSimulateResponse {
+	return &DerivativesPortfolioMarginSimulateResponse{
+		ModelParameters: DerivativesPortfolioMarginModelParameters{
+			CurrencyPairs: map[string]DerivativesPortfolioMarginCurrencyPairParameters{
 				"btc_usd": {
 					PriceRange:                        0.16,
 					ExtendedTableFactor:               1,
@@ -775,7 +775,7 @@ func testDerivativesPMESimulation() *DerivativesPMESimulateResponse {
 					MaximumDeltaShock:                 0.1,
 				},
 			},
-			Currencies: map[string]DerivativesPMECurrencyParameters{
+			Currencies: map[string]DerivativesPortfolioMarginCurrencyParameters{
 				"btc": {
 					AnnualisedMoveRisk:    0.075,
 					MinimumAnnualisedMove: 0.01,
@@ -789,14 +789,14 @@ func testDerivativesPMESimulation() *DerivativesPMESimulateResponse {
 					EquitySideImpact:      "none",
 				},
 			},
-			General: DerivativesPMEGeneralParameters{
+			General: DerivativesPortfolioMarginGeneralParameters{
 				MaintenanceMarginFactor:  0.8,
 				BucketsCount:             4,
 				VolatilityScenariosCount: 3,
 				Timestamp:                types.Time(time.UnixMilli(1718619740501)),
 			},
 		},
-		AggregatedRiskVectors: map[string]DerivativesPMERiskVectors{
+		AggregatedRiskVectors: map[string]DerivativesPortfolioMarginRiskVectors{
 			"btc_btc": {
 				Standard: []float64{
 					-0.05968587238095239, -0.05968587238095239, -0.05968587238095239,
@@ -808,7 +808,7 @@ func testDerivativesPMESimulation() *DerivativesPMESimulateResponse {
 				Extended: []float64{0, 0, 0, 0, 0, 0, 0, 0},
 			},
 		},
-		InitialRiskVectors: map[string]DerivativesPMERiskVectors{
+		InitialRiskVectors: map[string]DerivativesPortfolioMarginRiskVectors{
 			"BTC-28JUN24": {
 				Standard: []float64{
 					0.0002261969523809524, 0.0002261969523809524, 0.0002261969523809524,
@@ -846,15 +846,15 @@ func testDerivativesPMESimulation() *DerivativesPMESimulateResponse {
 				},
 			},
 		},
-		Margins: map[string]DerivativesPMEMargins{
+		Margins: map[string]DerivativesPortfolioMarginMargins{
 			"btc": {
 				InitialMargin:     0.122861343,
 				MaintenanceMargin: 0.050274504784,
-				InitialMarginDetails: DerivativesPMEInitialMarginDetails{
+				InitialMarginDetails: DerivativesPortfolioMarginInitialMarginDetails{
 					RiskMatrixMargin: 0.06284313098,
-					RiskMatrixMarginDetails: DerivativesPMERiskMatrixMarginDetails{
+					RiskMatrixMarginDetails: DerivativesPortfolioMarginRiskMatrixMarginDetails{
 						WorstCaseLoss: 0.05968587238095239,
-						WorstCaseBucket: DerivativesPMEWorstCaseBucket{
+						WorstCaseBucket: DerivativesPortfolioMarginWorstCaseBucket{
 							Source: "standard",
 							Index:  1,
 							Bucket: 1,
@@ -862,12 +862,12 @@ func testDerivativesPMESimulation() *DerivativesPMESimulateResponse {
 						},
 						RollShock: 0.00315725898,
 					},
-					MMPMargin:        0.06,
-					OpenOrdersMargin: 0.000018212,
+					MarketMakerProtectionMargin: 0.06,
+					OpenOrdersMargin:            0.000018212,
 				},
 			},
 		},
-		Portfolio: DerivativesPMEPortfolio{
+		Portfolio: DerivativesPortfolioMarginPortfolio{
 			Currencies: map[string]float64{},
 			Positions: map[string]float64{
 				"BTC-28JUN24":   -0.001187534,
@@ -877,7 +877,7 @@ func testDerivativesPMESimulation() *DerivativesPMESimulateResponse {
 		IndexPrices: map[string]float64{
 			"btc_usd": 65666.19,
 		},
-		Tickers: map[string]DerivativesPMETicker{
+		Tickers: map[string]DerivativesPortfolioMarginTicker{
 			"BTC-28JUN24": {
 				MarkPrice:  67371.75,
 				IndexPrice: 65666.19,
@@ -965,12 +965,12 @@ func TestDerivativesAccountCurrency(t *testing.T) {
 	}
 	assert.Equal(t, []string{"BTC", "ETH", "USDC", "USDT", "EURR"}, codes(derivativesAccountCurrencies), "derivativesAccountCurrencies should hold the currency schema's currencies")
 	assert.Equal(t, []string{"BTC", "ETH", "STETH", "ETHW", "USDC", "USDT", "EURR", "SOL", "XRP", "USYC", "PAXG", "BNB", "USDE"}, codes(derivativesWalletCurrencies), "derivativesWalletCurrencies should hold the wallet_currency schema's currencies")
-	assert.Equal(t, []string{"BTC", "ETH", "USDC", "USDT", "CROSS"}, codes(derivativesPMECurrencies), "derivativesPMECurrencies should hold the pme_currency schema's currencies")
+	assert.Equal(t, []string{"BTC", "ETH", "USDC", "USDT", "CROSS"}, codes(derivativesPortfolioMarginCurrencies), "derivativesPortfolioMarginCurrencies should hold the pme_currency schema's currencies")
 
 	ccy, err := derivativesAccountCurrency(currency.NewCode("usdc"), derivativesAccountCurrencies)
 	require.NoError(t, err, "derivativesAccountCurrency must accept a documented currency in any case")
 	assert.Equal(t, "USDC", ccy, "derivativesAccountCurrency should return the currency in upper case")
-	ccy, err = derivativesAccountCurrency(currency.NewCode("cross"), derivativesPMECurrencies)
+	ccy, err = derivativesAccountCurrency(currency.NewCode("cross"), derivativesPortfolioMarginCurrencies)
 	require.NoError(t, err, "derivativesAccountCurrency must accept CROSS for a portfolio margin simulation")
 	assert.Equal(t, "CROSS", ccy, "derivativesAccountCurrency should return CROSS in upper case")
 	_, err = derivativesAccountCurrency(currency.EMPTYCODE, derivativesAccountCurrencies)
@@ -1272,12 +1272,12 @@ func TestDerivativesLeveragesUnmarshalJSON(t *testing.T) {
 	}
 }
 
-func TestGlobalDerivativesGetPMEParams(t *testing.T) { //nolint:tparallel // the live case runs before the cases on local servers
+func TestGlobalDerivativesAPIGetPortfolioMarginParams(t *testing.T) { //nolint:tparallel // the live case runs before the cases on local servers
 	t.Parallel()
-	_, err := e.GlobalDerivatives().GetPMEParams(t.Context(), currency.EMPTYCODE)
-	require.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "GetPMEParams must require a currency")
-	_, err = e.GlobalDerivatives().GetPMEParams(t.Context(), currency.SOL)
-	require.ErrorIs(t, err, errDerivativesInvalidAccountCurrency, "GetPMEParams must refuse a currency the method does not document")
+	_, err := e.GlobalDerivatives().GetPortfolioMarginParams(t.Context(), currency.EMPTYCODE)
+	require.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "GetPortfolioMarginParams must require a currency")
+	_, err = e.GlobalDerivatives().GetPortfolioMarginParams(t.Context(), currency.SOL)
+	require.ErrorIs(t, err, errDerivativesInvalidAccountCurrency, "GetPortfolioMarginParams must refuse a currency the method does not document")
 
 	// The live case runs first, as the cases on local servers after it call the same method
 	t.Run("returns the portfolio margin parameters", func(t *testing.T) {
@@ -1286,22 +1286,22 @@ func TestGlobalDerivativesGetPMEParams(t *testing.T) { //nolint:tparallel // the
 		if !mockTests {
 			ccy = currency.USDC
 		}
-		resp, err := e.GlobalDerivatives().GetPMEParams(t.Context(), ccy)
-		require.NoError(t, err, "GetPMEParams must not error")
+		resp, err := e.GlobalDerivatives().GetPortfolioMarginParams(t.Context(), ccy)
+		require.NoError(t, err, "GetPortfolioMarginParams must not error")
 		if mockTests {
-			assert.Equal(t, testDerivativesPMEParams(), resp, "GetPMEParams should decode every field")
+			assert.Equal(t, testDerivativesPortfolioMarginParams(), resp, "GetPortfolioMarginParams should decode every field")
 		} else if resp.Enabled {
-			assert.Positive(t, resp.MaximumTotalOpenOrders, "GetPMEParams should return the open order limit with portfolio margin enabled")
+			assert.Positive(t, resp.MaximumTotalOpenOrders, "GetPortfolioMarginParams should return the open order limit with portfolio margin enabled")
 		}
 	})
 
-	resp, err := newResponseServerExchange(t, `{"jsonrpc":"2.0","result":{"enabled":false}}`).GlobalDerivatives().GetPMEParams(t.Context(), currency.USDC)
-	require.NoError(t, err, "GetPMEParams must not error with portfolio margin disabled")
-	assert.Equal(t, &DerivativesPMEParamsResponse{}, resp, "GetPMEParams should decode a disabled portfolio margin")
-	_, err = newResponseServerExchange(t, `{"jsonrpc":"2.0","result":null}`).GlobalDerivatives().GetPMEParams(t.Context(), currency.BTC)
-	assert.ErrorIs(t, err, common.ErrNoResponse, "GetPMEParams should error for a null result")
-	_, err = newUnavailableServerExchange(t).GlobalDerivatives().GetPMEParams(t.Context(), currency.BTC)
-	assert.ErrorIs(t, err, request.ErrBadStatus, "GetPMEParams should return the request failure")
+	resp, err := newResponseServerExchange(t, `{"jsonrpc":"2.0","result":{"enabled":false}}`).GlobalDerivatives().GetPortfolioMarginParams(t.Context(), currency.USDC)
+	require.NoError(t, err, "GetPortfolioMarginParams must not error with portfolio margin disabled")
+	assert.Equal(t, &DerivativesPortfolioMarginParamsResponse{}, resp, "GetPortfolioMarginParams should decode a disabled portfolio margin")
+	_, err = newResponseServerExchange(t, `{"jsonrpc":"2.0","result":null}`).GlobalDerivatives().GetPortfolioMarginParams(t.Context(), currency.BTC)
+	assert.ErrorIs(t, err, common.ErrNoResponse, "GetPortfolioMarginParams should error for a null result")
+	_, err = newUnavailableServerExchange(t).GlobalDerivatives().GetPortfolioMarginParams(t.Context(), currency.BTC)
+	assert.ErrorIs(t, err, request.ErrBadStatus, "GetPortfolioMarginParams should return the request failure")
 }
 
 func TestGlobalDerivativesGetPosition(t *testing.T) { //nolint:tparallel // the live case runs before the cases on local servers
@@ -1595,14 +1595,14 @@ func TestGlobalDerivativesGetUserLocks(t *testing.T) { //nolint:tparallel // the
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetUserLocks should return the request failure")
 }
 
-func TestGlobalDerivativesPMESimulate(t *testing.T) { //nolint:tparallel // the live case runs before the cases on local servers
+func TestGlobalDerivativesAPIPortfolioMarginSimulate(t *testing.T) { //nolint:tparallel // the live case runs before the cases on local servers
 	t.Parallel()
-	_, err := e.GlobalDerivatives().PMESimulate(t.Context(), nil)
-	require.ErrorIs(t, err, common.ErrNilPointer, "PMESimulate must reject a nil request")
-	_, err = e.GlobalDerivatives().PMESimulate(t.Context(), &DerivativesSimulatePortfolioRequest{})
-	require.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "PMESimulate must require a currency")
-	_, err = e.GlobalDerivatives().PMESimulate(t.Context(), &DerivativesSimulatePortfolioRequest{Currency: currency.EURR})
-	require.ErrorIs(t, err, errDerivativesInvalidAccountCurrency, "PMESimulate must refuse a currency the method does not document")
+	_, err := e.GlobalDerivatives().PortfolioMarginSimulate(t.Context(), nil)
+	require.ErrorIs(t, err, common.ErrNilPointer, "PortfolioMarginSimulate must reject a nil request")
+	_, err = e.GlobalDerivatives().PortfolioMarginSimulate(t.Context(), &DerivativesSimulatePortfolioRequest{})
+	require.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "PortfolioMarginSimulate must require a currency")
+	_, err = e.GlobalDerivatives().PortfolioMarginSimulate(t.Context(), &DerivativesSimulatePortfolioRequest{Currency: currency.EURR})
+	require.ErrorIs(t, err, errDerivativesInvalidAccountCurrency, "PortfolioMarginSimulate must refuse a currency the method does not document")
 
 	arg := &DerivativesSimulatePortfolioRequest{Currency: currency.BTC}
 	// The live case runs first and may set arg, which the cases on local servers then use, as one test ran them in turn
@@ -1611,26 +1611,26 @@ func TestGlobalDerivativesPMESimulate(t *testing.T) { //nolint:tparallel // the 
 		if !mockTests {
 			arg.Currency = currency.USDC
 		}
-		resp, err := e.GlobalDerivatives().PMESimulate(t.Context(), arg)
-		require.NoError(t, err, "PMESimulate must not error")
+		resp, err := e.GlobalDerivatives().PortfolioMarginSimulate(t.Context(), arg)
+		require.NoError(t, err, "PortfolioMarginSimulate must not error")
 		if mockTests {
-			assert.Equal(t, testDerivativesPMESimulation(), resp, "PMESimulate should decode every field")
+			assert.Equal(t, testDerivativesPortfolioMarginSimulation(), resp, "PortfolioMarginSimulate should decode every field")
 		} else {
-			assert.NotEmpty(t, resp.Margins, "PMESimulate should return the simulated margins")
+			assert.NotEmpty(t, resp.Margins, "PortfolioMarginSimulate should return the simulated margins")
 		}
 	})
 
 	ex, sent := newDerivativesAccountParamsServer(t, `{}`)
-	_, err = ex.GlobalDerivatives().PMESimulate(t.Context(), &DerivativesSimulatePortfolioRequest{Currency: currency.NewCode("cross"), AddPositions: new(false), SimulatedPositions: map[string]float64{"BTC_USDC-PERPETUAL": -1}})
-	require.NoError(t, err, "PMESimulate must not error for the cross collateral portfolio")
+	_, err = ex.GlobalDerivatives().PortfolioMarginSimulate(t.Context(), &DerivativesSimulatePortfolioRequest{Currency: currency.NewCode("cross"), AddPositions: new(false), SimulatedPositions: map[string]float64{"BTC_USDC-PERPETUAL": -1}})
+	require.NoError(t, err, "PortfolioMarginSimulate must not error for the cross collateral portfolio")
 	params := sent()
-	require.Len(t, params, 1, "PMESimulate must send one request")
-	assert.JSONEq(t, `{"currency":"CROSS","add_positions":false,"simulated_positions":{"BTC_USDC-PERPETUAL":-1}}`, params[0], "PMESimulate should send CROSS and simulate the positions alone")
+	require.Len(t, params, 1, "PortfolioMarginSimulate must send one request")
+	assert.JSONEq(t, `{"currency":"CROSS","add_positions":false,"simulated_positions":{"BTC_USDC-PERPETUAL":-1}}`, params[0], "PortfolioMarginSimulate should send CROSS and simulate the positions alone")
 
-	_, err = newResponseServerExchange(t, `{"jsonrpc":"2.0","result":null}`).GlobalDerivatives().PMESimulate(t.Context(), arg)
-	assert.ErrorIs(t, err, common.ErrNoResponse, "PMESimulate should error for a null result")
-	_, err = newUnavailableServerExchange(t).GlobalDerivatives().PMESimulate(t.Context(), arg)
-	assert.ErrorIs(t, err, request.ErrBadStatus, "PMESimulate should return the request failure")
+	_, err = newResponseServerExchange(t, `{"jsonrpc":"2.0","result":null}`).GlobalDerivatives().PortfolioMarginSimulate(t.Context(), arg)
+	assert.ErrorIs(t, err, common.ErrNoResponse, "PortfolioMarginSimulate should error for a null result")
+	_, err = newUnavailableServerExchange(t).GlobalDerivatives().PortfolioMarginSimulate(t.Context(), arg)
+	assert.ErrorIs(t, err, request.ErrBadStatus, "PortfolioMarginSimulate should return the request failure")
 }
 
 func TestGlobalDerivativesSimulatePortfolio(t *testing.T) { //nolint:tparallel // the live case runs before the cases on local servers
@@ -1640,7 +1640,7 @@ func TestGlobalDerivativesSimulatePortfolio(t *testing.T) { //nolint:tparallel /
 	_, err = e.GlobalDerivatives().SimulatePortfolio(t.Context(), &DerivativesSimulatePortfolioRequest{})
 	require.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "SimulatePortfolio must require a currency")
 	_, err = e.GlobalDerivatives().SimulatePortfolio(t.Context(), &DerivativesSimulatePortfolioRequest{Currency: currency.NewCode("CROSS")})
-	require.ErrorIs(t, err, errDerivativesInvalidAccountCurrency, "SimulatePortfolio must refuse CROSS, which only PMESimulate takes")
+	require.ErrorIs(t, err, errDerivativesInvalidAccountCurrency, "SimulatePortfolio must refuse CROSS, which only PortfolioMarginSimulate takes")
 
 	// The live case runs first, as the cases on local servers after it call the same method
 	t.Run("simulates the portfolio", func(t *testing.T) {

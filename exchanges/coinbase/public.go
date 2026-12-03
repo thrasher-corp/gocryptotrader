@@ -38,9 +38,6 @@ func (e *Exchange) GetPublicMarketTrades(ctx context.Context, req *MarketTradesR
 	if err := e.SendHTTPRequest(ctx, exchange.RestSpot, advancedTradePublicEPL, advancedTradePath+"market/products/"+req.ProductID+"/ticker", params, &resp); err != nil {
 		return nil, err
 	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
 	return resp, nil
 }
 
@@ -52,9 +49,6 @@ func (e *Exchange) GetPublicProduct(ctx context.Context, productID string) (*Pro
 	var resp *ProductResponse
 	if err := e.SendHTTPRequest(ctx, exchange.RestSpot, advancedTradePublicEPL, advancedTradePath+"market/products/"+productID, nil, &resp); err != nil {
 		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
 	}
 	return resp, nil
 }
@@ -69,9 +63,6 @@ func (e *Exchange) GetPublicProductBook(ctx context.Context, req *ProductBookReq
 	if err := e.SendHTTPRequest(ctx, exchange.RestSpot, advancedTradePublicEPL, advancedTradePath+"market/product_book", params, &resp); err != nil {
 		return nil, err
 	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
 	return resp, nil
 }
 
@@ -85,9 +76,6 @@ func (e *Exchange) GetPublicProductCandles(ctx context.Context, req *ProductCand
 	if err := e.SendHTTPRequest(ctx, exchange.RestSpot, advancedTradePublicEPL, advancedTradePath+"market/products/"+req.ProductID+"/candles", params, &resp); err != nil {
 		return nil, err
 	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
 	return resp.Candles, nil
 }
 
@@ -96,9 +84,6 @@ func (e *Exchange) GetPublicServerTime(ctx context.Context) (*ServerTimeResponse
 	var resp *ServerTimeResponse
 	if err := e.SendHTTPRequest(ctx, exchange.RestSpot, advancedTradePublicEPL, advancedTradePath+"time", nil, &resp); err != nil {
 		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
 	}
 	return resp, nil
 }
@@ -111,9 +96,6 @@ func (e *Exchange) ListPublicProducts(ctx context.Context, req *ListProductsRequ
 	var resp *ProductsResponse
 	if err := e.SendHTTPRequest(ctx, exchange.RestSpot, advancedTradePublicEPL, advancedTradePath+"market/products", productsParams(req, false), &resp); err != nil {
 		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
 	}
 	return resp, nil
 }

@@ -25,7 +25,7 @@ func (e *Exchange) CreatePortfolio(ctx context.Context, name string) (*Portfolio
 	if err := e.SendAuthenticatedHTTPRequest(ctx, advancedTradePrivateEPL, http.MethodPost, advancedTradePath+"portfolios", nil, &PortfolioNameWireRequest{Name: name}, &resp); err != nil {
 		return nil, err
 	}
-	if resp == nil || resp.Portfolio == nil {
+	if resp.Portfolio == nil {
 		return nil, common.ErrNoResponse
 	}
 	return resp.Portfolio, nil
@@ -55,7 +55,7 @@ func (e *Exchange) EditPortfolio(ctx context.Context, req *EditPortfolioRequest)
 	if err := e.SendAuthenticatedHTTPRequest(ctx, advancedTradePrivateEPL, http.MethodPut, advancedTradePath+"portfolios/"+req.PortfolioUUID, nil, &PortfolioNameWireRequest{Name: req.Name}, &resp); err != nil {
 		return nil, err
 	}
-	if resp == nil || resp.Portfolio == nil {
+	if resp.Portfolio == nil {
 		return nil, common.ErrNoResponse
 	}
 	return resp.Portfolio, nil
@@ -78,7 +78,7 @@ func (e *Exchange) GetPortfolioBreakdown(ctx context.Context, req *PortfolioBrea
 	if err := e.SendAuthenticatedHTTPRequest(ctx, advancedTradePrivateEPL, http.MethodGet, advancedTradePath+"portfolios/"+req.PortfolioUUID, params, nil, &resp); err != nil {
 		return nil, err
 	}
-	if resp == nil || resp.Breakdown == nil {
+	if resp.Breakdown == nil {
 		return nil, common.ErrNoResponse
 	}
 	return resp.Breakdown, nil
@@ -98,9 +98,6 @@ func (e *Exchange) ListPortfolios(ctx context.Context, portfolioType string) ([]
 	var resp *PortfoliosResponse
 	if err := e.SendAuthenticatedHTTPRequest(ctx, advancedTradePrivateEPL, http.MethodGet, advancedTradePath+"portfolios", params, nil, &resp); err != nil {
 		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
 	}
 	return resp.Portfolios, nil
 }
@@ -132,9 +129,6 @@ func (e *Exchange) MovePortfolioFunds(ctx context.Context, req *MovePortfolioFun
 	var resp *MovePortfolioFundsResponse
 	if err := e.SendAuthenticatedHTTPRequest(ctx, advancedTradePrivateEPL, http.MethodPost, advancedTradePath+"portfolios/move_funds", nil, body, &resp); err != nil {
 		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
 	}
 	return resp, nil
 }

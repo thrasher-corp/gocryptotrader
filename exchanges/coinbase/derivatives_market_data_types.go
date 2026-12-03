@@ -667,10 +667,10 @@ type DerivativesPublicTrade struct {
 	IndexPrice        float64 `json:"index_price"`
 	ImpliedVolatility float64 `json:"iv"`
 	// Liquidation is M, T or MT when the maker, the taker or both were being liquidated
-	Liquidation        string `json:"liquidation"`
-	BlockTradeID       string `json:"block_trade_id"`
-	BlockTradeLegCount uint64 `json:"block_trade_leg_count"`
-	BlockRFQID         uint64 `json:"block_rfq_id"`
+	Liquidation            string `json:"liquidation"`
+	BlockTradeID           string `json:"block_trade_id"`
+	BlockTradeLegCount     uint64 `json:"block_trade_leg_count"`
+	BlockRequestForQuoteID uint64 `json:"block_rfq_id"`
 	// ComboID and ComboTradeID identify the combo trade a leg trade belongs to
 	ComboID      string `json:"combo_id"`
 	ComboTradeID string `json:"combo_trade_id"`

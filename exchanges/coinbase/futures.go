@@ -26,9 +26,6 @@ func (e *Exchange) CancelPendingFuturesSweep(ctx context.Context) error {
 	if err := e.SendAuthenticatedHTTPRequest(ctx, advancedTradePrivateEPL, http.MethodDelete, advancedTradePath+"cfm/sweeps", nil, nil, &resp); err != nil {
 		return err
 	}
-	if resp == nil {
-		return common.ErrNoResponse
-	}
 	if !resp.Success {
 		return errFuturesSweepNotCancelled
 	}
@@ -50,9 +47,6 @@ func (e *Exchange) GetCurrentMarginWindow(ctx context.Context, marginProfileType
 	if err := e.SendAuthenticatedHTTPRequest(ctx, advancedTradePrivateEPL, http.MethodGet, advancedTradePath+"cfm/intraday/current_margin_window", params, nil, &resp); err != nil {
 		return nil, err
 	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
 	return resp, nil
 }
 
@@ -63,7 +57,7 @@ func (e *Exchange) GetFuturesBalanceSummary(ctx context.Context) (*FuturesBalanc
 	if err := e.SendAuthenticatedHTTPRequest(ctx, advancedTradePrivateEPL, http.MethodGet, advancedTradePath+"cfm/balance_summary", nil, nil, &resp); err != nil {
 		return nil, err
 	}
-	if resp == nil || resp.BalanceSummary == nil {
+	if resp.BalanceSummary == nil {
 		return nil, common.ErrNoResponse
 	}
 	return resp.BalanceSummary, nil
@@ -78,7 +72,7 @@ func (e *Exchange) GetFuturesPosition(ctx context.Context, productID string) (*F
 	if err := e.SendAuthenticatedHTTPRequest(ctx, advancedTradePrivateEPL, http.MethodGet, advancedTradePath+"cfm/positions/"+productID, nil, nil, &resp); err != nil {
 		return nil, err
 	}
-	if resp == nil || resp.Position == nil {
+	if resp.Position == nil {
 		return nil, common.ErrNoResponse
 	}
 	return resp.Position, nil
@@ -91,9 +85,6 @@ func (e *Exchange) GetIntradayMarginSetting(ctx context.Context) (string, error)
 	if err := e.SendAuthenticatedHTTPRequest(ctx, advancedTradePrivateEPL, http.MethodGet, advancedTradePath+"cfm/intraday/margin_setting", nil, nil, &resp); err != nil {
 		return "", err
 	}
-	if resp == nil {
-		return "", common.ErrNoResponse
-	}
 	return resp.Setting, nil
 }
 
@@ -102,9 +93,6 @@ func (e *Exchange) ListFuturesPositions(ctx context.Context) ([]FuturesPosition,
 	var resp *FuturesPositionsResponse
 	if err := e.SendAuthenticatedHTTPRequest(ctx, advancedTradePrivateEPL, http.MethodGet, advancedTradePath+"cfm/positions", nil, nil, &resp); err != nil {
 		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
 	}
 	return resp.Positions, nil
 }
@@ -115,9 +103,6 @@ func (e *Exchange) ListFuturesSweeps(ctx context.Context) ([]FuturesSweep, error
 	var resp *FuturesSweepsResponse
 	if err := e.SendAuthenticatedHTTPRequest(ctx, advancedTradePrivateEPL, http.MethodGet, advancedTradePath+"cfm/sweeps", nil, nil, &resp); err != nil {
 		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
 	}
 	return resp.Sweeps, nil
 }
@@ -138,9 +123,6 @@ func (e *Exchange) ScheduleFuturesSweep(ctx context.Context, usdAmount float64) 
 	var resp *FuturesSweepResponse
 	if err := e.SendAuthenticatedHTTPRequest(ctx, advancedTradePrivateEPL, http.MethodPost, advancedTradePath+"cfm/sweeps/schedule", nil, body, &resp); err != nil {
 		return err
-	}
-	if resp == nil {
-		return common.ErrNoResponse
 	}
 	if !resp.Success {
 		return errFuturesSweepNotScheduled

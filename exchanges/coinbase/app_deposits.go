@@ -112,7 +112,7 @@ func (a AppAPI) sendTransferRequest(ctx context.Context, path string, body any) 
 	if err := a.e.SendAuthenticatedHTTPRequest(ctx, appEPL, http.MethodPost, appPath+path, nil, body, &resp); err != nil {
 		return nil, err
 	}
-	if resp == nil || resp.Transfer == nil {
+	if resp.Transfer == nil {
 		return nil, common.ErrNoResponse
 	}
 	return resp.Transfer, nil

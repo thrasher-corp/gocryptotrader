@@ -34,10 +34,10 @@ func (w WebsocketAPI) GetLeverage(ctx context.Context, req *DerivativesGetLevera
 	return w.e.GlobalDerivatives().getLeverage(ctx, true, req)
 }
 
-// GetPMEParams returns the account's portfolio margin restrictions as GlobalDerivativesAPI.GetPMEParams does, over the
-// websocket
-func (w WebsocketAPI) GetPMEParams(ctx context.Context, ccy currency.Code) (*DerivativesPMEParamsResponse, error) {
-	return w.e.GlobalDerivatives().getPMEParams(ctx, true, ccy)
+// GetPortfolioMarginParams returns the account's portfolio margin restrictions as
+// GlobalDerivativesAPI.GetPortfolioMarginParams does, over the websocket
+func (w WebsocketAPI) GetPortfolioMarginParams(ctx context.Context, ccy currency.Code) (*DerivativesPortfolioMarginParamsResponse, error) {
+	return w.e.GlobalDerivatives().getPortfolioMarginParams(ctx, true, ccy)
 }
 
 // GetPosition returns the account's position in an instrument as GlobalDerivativesAPI.GetPosition does, over the
@@ -85,9 +85,10 @@ func (w WebsocketAPI) GetUserLocks(ctx context.Context) ([]DerivativesUserLockRe
 	return w.e.GlobalDerivatives().getUserLocks(ctx, true)
 }
 
-// PMESimulate calculates a portfolio margin simulation as GlobalDerivativesAPI.PMESimulate does, over the websocket
-func (w WebsocketAPI) PMESimulate(ctx context.Context, req *DerivativesSimulatePortfolioRequest) (*DerivativesPMESimulateResponse, error) {
-	return w.e.GlobalDerivatives().pmeSimulate(ctx, true, req)
+// PortfolioMarginSimulate calculates a portfolio margin simulation as GlobalDerivativesAPI.PortfolioMarginSimulate
+// does, over the websocket
+func (w WebsocketAPI) PortfolioMarginSimulate(ctx context.Context, req *DerivativesSimulatePortfolioRequest) (*DerivativesPortfolioMarginSimulateResponse, error) {
+	return w.e.GlobalDerivatives().portfolioMarginSimulate(ctx, true, req)
 }
 
 // SimulatePortfolio calculates the margins of a simulated portfolio as GlobalDerivativesAPI.SimulatePortfolio does,

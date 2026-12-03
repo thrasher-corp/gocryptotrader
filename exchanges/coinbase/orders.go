@@ -80,13 +80,8 @@ func (e *Exchange) CancelOrders(ctx context.Context, orderIDs []string) (*Cancel
 		return nil, errOrderIDRequired
 	}
 	var resp *CancelOrdersResponse
-	if err := e.SendAuthenticatedHTTPRequest(ctx, advancedTradePrivateEPL, http.MethodPost, advancedTradePath+"orders/batch_cancel", nil, &CancelOrdersWireRequest{OrderIDs: orderIDs}, &resp); err != nil {
-		return nil, orderNotFoundError(err)
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, resp.Err()
+	err := e.SendAuthenticatedHTTPRequest(ctx, advancedTradePrivateEPL, http.MethodPost, advancedTradePath+"orders/batch_cancel", nil, &CancelOrdersWireRequest{OrderIDs: orderIDs}, &resp)
+	return resp, orderNotFoundError(err)
 }
 
 // ClosePosition places an order closing the account's open position in a US derivative product, Size contracts of
@@ -107,13 +102,8 @@ func (e *Exchange) ClosePosition(ctx context.Context, req *ClosePositionRequest)
 	}
 	body := &ClosePositionWireRequest{ClientOrderID: req.ClientOrderID, ProductID: req.ProductID, Size: orderDecimalParam(req.Size)}
 	var resp *CreateOrderResponse
-	if err := e.SendAuthenticatedHTTPRequest(ctx, advancedTradePrivateEPL, http.MethodPost, advancedTradePath+"orders/close_position", nil, body, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, resp.Err()
+	err := e.SendAuthenticatedHTTPRequest(ctx, advancedTradePrivateEPL, http.MethodPost, advancedTradePath+"orders/close_position", nil, body, &resp)
+	return resp, err
 }
 
 // CreateOrder places an order; a client order ID already used returns the order it identifies rather than creating
@@ -128,13 +118,8 @@ func (e *Exchange) CreateOrder(ctx context.Context, req *CreateOrderRequest) (*C
 		return nil, err
 	}
 	var resp *CreateOrderResponse
-	if err := e.SendAuthenticatedHTTPRequest(ctx, advancedTradePrivateEPL, http.MethodPost, advancedTradePath+"orders", nil, body, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, resp.Err()
+	err = e.SendAuthenticatedHTTPRequest(ctx, advancedTradePrivateEPL, http.MethodPost, advancedTradePath+"orders", nil, body, &resp)
+	return resp, err
 }
 
 // EditOrder changes an open order's price and size, and its attached take profit/stop loss order. When Coinbase does
@@ -147,13 +132,7 @@ func (e *Exchange) EditOrder(ctx context.Context, req *EditOrderRequest) (*EditO
 	}
 	var resp *EditOrderResponse
 	if err := e.SendAuthenticatedHTTPRequest(ctx, advancedTradePrivateEPL, http.MethodPost, advancedTradePath+"orders/edit", nil, body, &resp); err != nil {
-		return nil, orderNotFoundError(err)
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	if err := resp.Err(); err != nil {
-		return resp, err
+		return resp, orderNotFoundError(err)
 	}
 	// The user channel reports no order's size, so the edited size is recorded for its updates
 	e.orderSizes.set(req.OrderID, req.Size, 0)
@@ -169,13 +148,8 @@ func (e *Exchange) EditOrderPreview(ctx context.Context, req *EditOrderRequest) 
 		return nil, err
 	}
 	var resp *EditOrderPreviewResponse
-	if err := e.SendAuthenticatedHTTPRequest(ctx, advancedTradePrivateEPL, http.MethodPost, advancedTradePath+"orders/edit_preview", nil, body, &resp); err != nil {
-		return nil, orderNotFoundError(err)
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, resp.Err()
+	err = e.SendAuthenticatedHTTPRequest(ctx, advancedTradePrivateEPL, http.MethodPost, advancedTradePath+"orders/edit_preview", nil, body, &resp)
+	return resp, orderNotFoundError(err)
 }
 
 // GetOrder returns an order by its ID; an order Coinbase does not know returns order.ErrOrderNotFound
@@ -187,7 +161,7 @@ func (e *Exchange) GetOrder(ctx context.Context, orderID string) (*Order, error)
 	if err := e.SendAuthenticatedHTTPRequest(ctx, advancedTradePrivateEPL, http.MethodGet, advancedTradePath+"orders/historical/"+orderID, nil, nil, &resp); err != nil {
 		return nil, orderNotFoundError(err)
 	}
-	if resp == nil || resp.Order == nil {
+	if resp.Order == nil {
 		return nil, common.ErrNoResponse
 	}
 	return resp.Order, nil
@@ -204,9 +178,6 @@ func (e *Exchange) ListFills(ctx context.Context, req *ListFillsRequest) (*ListF
 	if err := e.SendAuthenticatedHTTPRequest(ctx, advancedTradePrivateEPL, http.MethodGet, advancedTradePath+"orders/historical/fills", params, nil, &resp); err != nil {
 		return nil, err
 	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
 	return resp, nil
 }
 
@@ -222,9 +193,6 @@ func (e *Exchange) ListOrders(ctx context.Context, req *ListOrdersRequest) (*Lis
 	if err := e.SendAuthenticatedHTTPRequest(ctx, advancedTradePrivateEPL, http.MethodGet, advancedTradePath+"orders/historical/batch", params, nil, &resp); err != nil {
 		return nil, err
 	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
 	return resp, nil
 }
 
@@ -236,13 +204,8 @@ func (e *Exchange) PreviewOrder(ctx context.Context, req *PreviewOrderRequest) (
 		return nil, err
 	}
 	var resp *PreviewOrderResponse
-	if err := e.SendAuthenticatedHTTPRequest(ctx, advancedTradePrivateEPL, http.MethodPost, advancedTradePath+"orders/preview", nil, body, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, resp.Err()
+	err = e.SendAuthenticatedHTTPRequest(ctx, advancedTradePrivateEPL, http.MethodPost, advancedTradePath+"orders/preview", nil, body, &resp)
+	return resp, err
 }
 
 // orderNotFoundError marks the error Coinbase reports for an order it does not know with order.ErrOrderNotFound,

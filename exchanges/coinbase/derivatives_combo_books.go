@@ -29,9 +29,6 @@ func (g GlobalDerivativesAPI) createCombo(ctx context.Context, overWebsocket boo
 	if err := g.sendRequest(ctx, overWebsocket, derivativesMatchingEPL, "private/create_combo", &DerivativesCreateComboWireRequest{Trades: trades}, &resp); err != nil {
 		return nil, err
 	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
 	return resp, nil
 }
 
@@ -51,9 +48,6 @@ func (g GlobalDerivativesAPI) getLegPrices(ctx context.Context, overWebsocket bo
 	var resp *DerivativesLegPricesResponse
 	if err := g.sendRequest(ctx, overWebsocket, derivativesNonMatchingEPL, "private/get_leg_prices", &DerivativesLegPricesWireRequest{Legs: req.Legs, Price: req.Price}, &resp); err != nil {
 		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
 	}
 	return resp, nil
 }
@@ -90,9 +84,6 @@ func (g GlobalDerivativesAPI) getComboDetails(ctx context.Context, overWebsocket
 	var resp *DerivativesComboResponse
 	if err := g.sendRequest(ctx, overWebsocket, derivativesNonMatchingEPL, "public/get_combo_details", &DerivativesComboIDWireRequest{ComboID: comboID}, &resp); err != nil {
 		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
 	}
 	return resp, nil
 }

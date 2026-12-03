@@ -19,7 +19,7 @@ func (e *Exchange) GetPaymentMethod(ctx context.Context, paymentMethodID string)
 	if err := e.SendAuthenticatedHTTPRequest(ctx, advancedTradePrivateEPL, http.MethodGet, advancedTradePath+"payment_methods/"+paymentMethodID, nil, nil, &resp); err != nil {
 		return nil, err
 	}
-	if resp == nil || resp.PaymentMethod == nil {
+	if resp.PaymentMethod == nil {
 		return nil, common.ErrNoResponse
 	}
 	return resp.PaymentMethod, nil
@@ -31,9 +31,6 @@ func (e *Exchange) ListPaymentMethods(ctx context.Context) ([]PaymentMethod, err
 	var resp *PaymentMethodsResponse
 	if err := e.SendAuthenticatedHTTPRequest(ctx, advancedTradePrivateEPL, http.MethodGet, advancedTradePath+"payment_methods", nil, nil, &resp); err != nil {
 		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
 	}
 	return resp.PaymentMethods, nil
 }

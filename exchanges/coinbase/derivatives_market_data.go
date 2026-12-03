@@ -84,9 +84,6 @@ func (g GlobalDerivativesAPI) getContractSize(ctx context.Context, overWebsocket
 	if err := g.sendRequest(ctx, overWebsocket, derivativesNonMatchingEPL, "public/get_contract_size", &DerivativesInstrumentNameWireRequest{InstrumentName: instrumentName}, &resp); err != nil {
 		return nil, err
 	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
 	return resp, nil
 }
 
@@ -118,9 +115,6 @@ func (g GlobalDerivativesAPI) getDeliveryPrices(ctx context.Context, overWebsock
 	if err := g.sendRequest(ctx, overWebsocket, derivativesNonMatchingEPL, "public/get_delivery_prices", params, &resp); err != nil {
 		return nil, err
 	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
 	return resp, nil
 }
 
@@ -144,9 +138,6 @@ func (g GlobalDerivativesAPI) getExpirations(ctx context.Context, overWebsocket 
 	var resp *DerivativesExpirationsResponse
 	if err := g.sendRequest(ctx, overWebsocket, derivativesNonMatchingEPL, "public/get_expirations", params, &resp); err != nil {
 		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
 	}
 	return resp, nil
 }
@@ -173,9 +164,6 @@ func (g GlobalDerivativesAPI) getFundingChartData(ctx context.Context, overWebso
 	var resp *DerivativesFundingChartDataResponse
 	if err := g.sendRequest(ctx, overWebsocket, derivativesNonMatchingEPL, "public/get_funding_chart_data", params, &resp); err != nil {
 		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
 	}
 	return resp, nil
 }
@@ -208,9 +196,6 @@ func (g GlobalDerivativesAPI) getFundingRateValue(ctx context.Context, overWebso
 	var resp *float64
 	if err := g.sendRequest(ctx, overWebsocket, derivativesNonMatchingEPL, "public/get_funding_rate_value", params, &resp); err != nil {
 		return 0, err
-	}
-	if resp == nil {
-		return 0, common.ErrNoResponse
 	}
 	return *resp, nil
 }
@@ -287,9 +272,6 @@ func (g GlobalDerivativesAPI) getIndexPrice(ctx context.Context, overWebsocket b
 	if err := g.sendRequest(ctx, overWebsocket, derivativesNonMatchingEPL, "public/get_index_price", &DerivativesIndexNameWireRequest{IndexName: indexName}, &resp); err != nil {
 		return nil, err
 	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
 	return resp, nil
 }
 
@@ -316,9 +298,6 @@ func (g GlobalDerivativesAPI) getInstrument(ctx context.Context, overWebsocket b
 	var resp *DerivativesInstrumentResponse
 	if err := g.sendRequest(ctx, overWebsocket, derivativesNonMatchingEPL, "public/get_instrument", &DerivativesInstrumentNameWireRequest{InstrumentName: instrumentName}, &resp); err != nil {
 		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
 	}
 	return resp, nil
 }
@@ -383,9 +362,6 @@ func (g GlobalDerivativesAPI) getLastSettlementsByCurrency(ctx context.Context, 
 	if err := g.sendRequest(ctx, overWebsocket, derivativesNonMatchingEPL, "public/get_last_settlements_by_currency", params, &resp); err != nil {
 		return nil, err
 	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
 	return resp, nil
 }
 
@@ -422,9 +398,6 @@ func (g GlobalDerivativesAPI) getLastSettlementsByInstrument(ctx context.Context
 	var resp *DerivativesSettlementsResponse
 	if err := g.sendRequest(ctx, overWebsocket, derivativesNonMatchingEPL, "public/get_last_settlements_by_instrument", params, &resp); err != nil {
 		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
 	}
 	return resp, nil
 }
@@ -469,9 +442,6 @@ func (g GlobalDerivativesAPI) getLastTradesByCurrency(ctx context.Context, overW
 	if err := g.sendRequest(ctx, overWebsocket, derivativesNonMatchingEPL, "public/get_last_trades_by_currency", params, &resp); err != nil {
 		return nil, err
 	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
 	return resp, nil
 }
 
@@ -513,9 +483,6 @@ func (g GlobalDerivativesAPI) getLastTradesByCurrencyAndTime(ctx context.Context
 	if err := g.sendRequest(ctx, overWebsocket, derivativesNonMatchingEPL, "public/get_last_trades_by_currency_and_time", params, &resp); err != nil {
 		return nil, err
 	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
 	return resp, nil
 }
 
@@ -555,9 +522,6 @@ func (g GlobalDerivativesAPI) getLastTradesByInstrument(ctx context.Context, ove
 	if err := g.sendRequest(ctx, overWebsocket, derivativesNonMatchingEPL, "public/get_last_trades_by_instrument", params, &resp); err != nil {
 		return nil, err
 	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
 	return resp, nil
 }
 
@@ -594,9 +558,6 @@ func (g GlobalDerivativesAPI) getLastTradesByInstrumentAndTime(ctx context.Conte
 	var resp *DerivativesLastTradesResponse
 	if err := g.sendRequest(ctx, overWebsocket, derivativesNonMatchingEPL, "public/get_last_trades_by_instrument_and_time", params, &resp); err != nil {
 		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
 	}
 	return resp, nil
 }
@@ -636,9 +597,6 @@ func (g GlobalDerivativesAPI) getOrderBook(ctx context.Context, overWebsocket bo
 	if err := g.sendRequest(ctx, overWebsocket, derivativesNonMatchingEPL, "public/get_order_book", &DerivativesOrderBookWireRequest{InstrumentName: req.InstrumentName, Depth: req.Depth}, &resp); err != nil {
 		return nil, err
 	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
 	return resp, nil
 }
 
@@ -661,9 +619,6 @@ func (g GlobalDerivativesAPI) getOrderBookByInstrumentID(ctx context.Context, ov
 	var resp *DerivativesOrderBookResponse
 	if err := g.sendRequest(ctx, overWebsocket, derivativesNonMatchingEPL, "public/get_order_book_by_instrument_id", &DerivativesOrderBookByInstrumentIDWireRequest{InstrumentID: req.InstrumentID, Depth: req.Depth}, &resp); err != nil {
 		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
 	}
 	return resp, nil
 }
@@ -737,9 +692,6 @@ func (g GlobalDerivativesAPI) getTradingViewChartData(ctx context.Context, overW
 	if err := g.sendRequest(ctx, overWebsocket, derivativesNonMatchingEPL, "public/get_tradingview_chart_data", params, &resp); err != nil {
 		return nil, err
 	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
 	return resp, nil
 }
 
@@ -789,9 +741,6 @@ func (g GlobalDerivativesAPI) getVolatilityIndexData(ctx context.Context, overWe
 	if err := g.sendRequest(ctx, overWebsocket, derivativesNonMatchingEPL, "public/get_volatility_index_data", params, &resp); err != nil {
 		return nil, err
 	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
 	return resp, nil
 }
 
@@ -820,9 +769,6 @@ func (g GlobalDerivativesAPI) getTicker(ctx context.Context, overWebsocket bool,
 	var resp *DerivativesTickerResponse
 	if err := g.sendRequest(ctx, overWebsocket, derivativesNonMatchingEPL, "public/ticker", &DerivativesInstrumentNameWireRequest{InstrumentName: instrumentName}, &resp); err != nil {
 		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
 	}
 	return resp, nil
 }

@@ -31,7 +31,7 @@ func (e *Exchange) CommitConvertTrade(ctx context.Context, req *ConvertTradeRequ
 	if err := e.SendAuthenticatedHTTPRequest(ctx, advancedTradePrivateEPL, http.MethodPost, advancedTradePath+"convert/trade/"+req.TradeID, nil, &ConvertAccountsWireRequest{FromAccount: req.FromAccount, ToAccount: req.ToAccount}, &resp); err != nil {
 		return nil, err
 	}
-	if resp == nil || resp.Trade == nil {
+	if resp.Trade == nil {
 		return nil, common.ErrNoResponse
 	}
 	return resp.Trade, nil
@@ -57,7 +57,7 @@ func (e *Exchange) CreateConvertQuote(ctx context.Context, req *CreateConvertQuo
 	if err := e.SendAuthenticatedHTTPRequest(ctx, advancedTradePrivateEPL, http.MethodPost, advancedTradePath+"convert/quote", nil, body, &resp); err != nil {
 		return nil, err
 	}
-	if resp == nil || resp.Trade == nil {
+	if resp.Trade == nil {
 		return nil, common.ErrNoResponse
 	}
 	return resp.Trade, nil
@@ -81,7 +81,7 @@ func (e *Exchange) GetConvertTrade(ctx context.Context, req *ConvertTradeRequest
 	if err := e.SendAuthenticatedHTTPRequest(ctx, advancedTradePrivateEPL, http.MethodGet, advancedTradePath+"convert/trade/"+req.TradeID, params, nil, &resp); err != nil {
 		return nil, err
 	}
-	if resp == nil || resp.Trade == nil {
+	if resp.Trade == nil {
 		return nil, common.ErrNoResponse
 	}
 	return resp.Trade, nil

@@ -54,8 +54,12 @@ const (
 	websocketMessageRate = 8
 )
 
-// GetRateLimits returns Coinbase's rate limits
-func GetRateLimits() request.RateLimitDefinitions {
+// rateLimits holds Coinbase's rate limits, which every Exchange instance shares so that together they stay within the
+// limits Coinbase sets per API key and IP
+var rateLimits = newRateLimits()
+
+// newRateLimits returns Coinbase's rate limits with budgets of their own
+func newRateLimits() request.RateLimitDefinitions {
 	return request.RateLimitDefinitions{
 		advancedTradePrivateEPL:         request.NewRateLimitWithWeight(time.Second, advancedTradePrivateRate, 1),
 		advancedTradePublicEPL:          request.NewRateLimitWithWeight(time.Second, advancedTradePublicRate, 1),

@@ -78,9 +78,6 @@ func (g GlobalDerivativesAPI) submitTransferBetweenSubaccounts(ctx context.Conte
 	if err := g.sendRequest(ctx, overWebsocket, derivativesNonMatchingEPL, "private/submit_transfer_between_subaccounts", params, &resp); err != nil {
 		return nil, err
 	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
 	return resp, nil
 }
 

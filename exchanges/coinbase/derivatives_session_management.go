@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-
-	"github.com/thrasher-corp/gocryptotrader/common"
 )
 
 // Gateway cancel on disconnect scopes: the connection scope applies to one websocket connection, and is only usable
@@ -30,9 +28,6 @@ func (g GlobalDerivativesAPI) getCancelOnDisconnect(ctx context.Context, overWeb
 	var resp *DerivativesCancelOnDisconnectResponse
 	if err := g.sendRequest(ctx, overWebsocket, derivativesNonMatchingEPL, "private/get_cancel_on_disconnect", &DerivativesCancelOnDisconnectWireRequest{Scope: scope}, &resp); err != nil {
 		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
 	}
 	return resp, nil
 }

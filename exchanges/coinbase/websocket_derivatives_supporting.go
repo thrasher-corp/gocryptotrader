@@ -29,9 +29,6 @@ func (w WebsocketAPI) Hello(ctx context.Context, req *DerivativesHelloRequest) (
 	if err := w.SendRequest(ctx, derivativesNonMatchingEPL, "public/hello", params, &resp); err != nil {
 		return nil, err
 	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
 	return resp, nil
 }
 

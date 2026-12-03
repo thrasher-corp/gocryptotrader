@@ -77,9 +77,6 @@ func (g GlobalDerivativesAPI) placeOrder(ctx context.Context, overWebsocket bool
 	if err := g.sendRequest(ctx, overWebsocket, derivativesMatchingEPL, method, params, &resp); err != nil {
 		return nil, err
 	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
 	return resp, nil
 }
 
@@ -100,9 +97,6 @@ func (g GlobalDerivativesAPI) cancelOrderByID(ctx context.Context, overWebsocket
 	if err := g.sendRequest(ctx, overWebsocket, derivativesMatchingEPL, "private/cancel", req, &resp); err != nil {
 		return nil, err
 	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
 	return resp, nil
 }
 
@@ -119,9 +113,6 @@ func (g GlobalDerivativesAPI) cancelAll(ctx context.Context, overWebsocket bool,
 	var resp *DerivativesCancelAllResponse
 	if err := g.sendRequest(ctx, overWebsocket, derivativesMatchingEPL, "private/cancel_all", req, &resp); err != nil {
 		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
 	}
 	return resp, nil
 }
@@ -150,9 +141,6 @@ func (g GlobalDerivativesAPI) cancelAllByCurrency(ctx context.Context, overWebso
 	if err := g.sendRequest(ctx, overWebsocket, derivativesMatchingEPL, "private/cancel_all_by_currency", params, &resp); err != nil {
 		return nil, err
 	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
 	return resp, nil
 }
 
@@ -179,9 +167,6 @@ func (g GlobalDerivativesAPI) cancelAllByCurrencyPair(ctx context.Context, overW
 	if err := g.sendRequest(ctx, overWebsocket, derivativesMatchingEPL, "private/cancel_all_by_currency_pair", req, &resp); err != nil {
 		return nil, err
 	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
 	return resp, nil
 }
 
@@ -204,9 +189,6 @@ func (g GlobalDerivativesAPI) cancelAllByInstrument(ctx context.Context, overWeb
 	var resp *DerivativesCancelAllResponse
 	if err := g.sendRequest(ctx, overWebsocket, derivativesMatchingEPL, "private/cancel_all_by_instrument", req, &resp); err != nil {
 		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
 	}
 	return resp, nil
 }
@@ -236,9 +218,6 @@ func (g GlobalDerivativesAPI) cancelAllByKindOrType(ctx context.Context, overWeb
 	if err := g.sendRequest(ctx, overWebsocket, derivativesMatchingEPL, "private/cancel_all_by_kind_or_type", params, &resp); err != nil {
 		return nil, err
 	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
 	return resp, nil
 }
 
@@ -263,9 +242,6 @@ func (g GlobalDerivativesAPI) cancelByLabel(ctx context.Context, overWebsocket b
 	if err := g.sendRequest(ctx, overWebsocket, derivativesMatchingEPL, "private/cancel_by_label", params, &resp); err != nil {
 		return nil, err
 	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
 	return resp, nil
 }
 
@@ -288,9 +264,6 @@ func (g GlobalDerivativesAPI) closePosition(ctx context.Context, overWebsocket b
 	var resp *DerivativesOrderTradesResponse
 	if err := g.sendRequest(ctx, overWebsocket, derivativesMatchingEPL, "private/close_position", req, &resp); err != nil {
 		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
 	}
 	return resp, nil
 }
@@ -321,9 +294,6 @@ func (g GlobalDerivativesAPI) editOrder(ctx context.Context, overWebsocket bool,
 	if err := g.sendRequest(ctx, overWebsocket, derivativesMatchingEPL, "private/edit", params, &resp); err != nil {
 		return nil, err
 	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
 	return resp, nil
 }
 
@@ -353,9 +323,6 @@ func (g GlobalDerivativesAPI) editOrderByLabel(ctx context.Context, overWebsocke
 	if err := g.sendRequest(ctx, overWebsocket, derivativesMatchingEPL, "private/edit_by_label", params, &resp); err != nil {
 		return nil, err
 	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
 	return resp, nil
 }
 
@@ -378,9 +345,6 @@ func (g GlobalDerivativesAPI) getMargins(ctx context.Context, overWebsocket bool
 	var resp *DerivativesMarginsResponse
 	if err := g.sendRequest(ctx, overWebsocket, derivativesNonMatchingEPL, "private/get_margins", req, &resp); err != nil {
 		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
 	}
 	return resp, nil
 }
@@ -411,9 +375,6 @@ func (g GlobalDerivativesAPI) getMaxOrderSize(ctx context.Context, overWebsocket
 	var resp *DerivativesMaxOrderSizeResponse
 	if err := g.sendRequest(ctx, overWebsocket, derivativesNonMatchingEPL, "private/get_max_order_size", req, &resp); err != nil {
 		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
 	}
 	return resp, nil
 }
@@ -524,9 +485,6 @@ func (g GlobalDerivativesAPI) getOrderHistoryByCurrency(ctx context.Context, ove
 	if err := g.sendRequest(ctx, overWebsocket, derivativesNonMatchingEPL, "private/get_order_history_by_currency", params, &resp); err != nil {
 		return nil, err
 	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
 	return resp, nil
 }
 
@@ -549,9 +507,6 @@ func (g GlobalDerivativesAPI) getOrderHistoryByInstrument(ctx context.Context, o
 	var resp *DerivativesOrderHistoryResponse
 	if err := g.sendRequest(ctx, overWebsocket, derivativesNonMatchingEPL, "private/get_order_history_by_instrument", req, &resp); err != nil {
 		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
 	}
 	return resp, nil
 }
@@ -594,9 +549,6 @@ func (g GlobalDerivativesAPI) getOrderState(ctx context.Context, overWebsocket b
 	var resp *DerivativesOrderResponse
 	if err := g.sendRequest(ctx, overWebsocket, derivativesNonMatchingEPL, "private/get_order_state", req, &resp); err != nil {
 		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
 	}
 	return resp, nil
 }
@@ -652,9 +604,6 @@ func (g GlobalDerivativesAPI) getSettlementHistoryByCurrency(ctx context.Context
 	if err := g.sendRequest(ctx, overWebsocket, derivativesNonMatchingEPL, "private/get_settlement_history_by_currency", params, &resp); err != nil {
 		return nil, err
 	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
 	return resp, nil
 }
 
@@ -687,9 +636,6 @@ func (g GlobalDerivativesAPI) getSettlementHistoryByInstrument(ctx context.Conte
 	if err := g.sendRequest(ctx, overWebsocket, derivativesNonMatchingEPL, "private/get_settlement_history_by_instrument", params, &resp); err != nil {
 		return nil, err
 	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
 	return resp, nil
 }
 
@@ -713,9 +659,6 @@ func (g GlobalDerivativesAPI) getTriggerOrderHistory(ctx context.Context, overWe
 	var resp *DerivativesTriggerOrderHistoryResponse
 	if err := g.sendRequest(ctx, overWebsocket, derivativesNonMatchingEPL, "private/get_trigger_order_history", params, &resp); err != nil {
 		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
 	}
 	return resp, nil
 }
@@ -750,9 +693,6 @@ func (g GlobalDerivativesAPI) getUserTradesByCurrency(ctx context.Context, overW
 	var resp *DerivativesUserTradesResponse
 	if err := g.sendRequest(ctx, overWebsocket, derivativesNonMatchingEPL, "private/get_user_trades_by_currency", params, &resp); err != nil {
 		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
 	}
 	return resp, nil
 }
@@ -791,9 +731,6 @@ func (g GlobalDerivativesAPI) getUserTradesByCurrencyAndTime(ctx context.Context
 	if err := g.sendRequest(ctx, overWebsocket, derivativesNonMatchingEPL, "private/get_user_trades_by_currency_and_time", params, &resp); err != nil {
 		return nil, err
 	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
 	return resp, nil
 }
 
@@ -824,9 +761,6 @@ func (g GlobalDerivativesAPI) getUserTradesByInstrument(ctx context.Context, ove
 	var resp *DerivativesUserTradesResponse
 	if err := g.sendRequest(ctx, overWebsocket, derivativesNonMatchingEPL, "private/get_user_trades_by_instrument", params, &resp); err != nil {
 		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
 	}
 	return resp, nil
 }
@@ -861,9 +795,6 @@ func (g GlobalDerivativesAPI) getUserTradesByInstrumentAndTime(ctx context.Conte
 	var resp *DerivativesUserTradesResponse
 	if err := g.sendRequest(ctx, overWebsocket, derivativesNonMatchingEPL, "private/get_user_trades_by_instrument_and_time", params, &resp); err != nil {
 		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
 	}
 	return resp, nil
 }
@@ -911,18 +842,16 @@ func (g GlobalDerivativesAPI) setLeverage(ctx context.Context, overWebsocket boo
 	if req.Leverage != nil && *req.Leverage < 1 {
 		return 0, fmt.Errorf("%w: %v", errDerivativesInvalidLeverage, *req.Leverage)
 	}
-	var resp *float64
+	var resp float64
 	if err := g.sendRequest(ctx, overWebsocket, derivativesNonMatchingEPL, "private/set_leverage", req, &resp); err != nil {
 		return 0, err
 	}
-	if resp == nil {
-		// The gateway answers null once a custom leverage is removed, which is no answer to setting one
-		if req.Leverage != nil {
-			return 0, common.ErrNoResponse
-		}
-		return 0, nil
+	// The gateway answers null once a custom leverage is removed, which leaves resp zero, and stores a leverage of at
+	// least 1, so zero is no answer to setting one
+	if req.Leverage != nil && resp == 0 {
+		return 0, common.ErrNoResponse
 	}
-	return *resp, nil
+	return resp, nil
 }
 
 // validate checks an order request carries an instrument, a size and documented enum values, that a trigger order

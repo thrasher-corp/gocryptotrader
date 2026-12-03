@@ -19,9 +19,6 @@ func (e *Exchange) GetBestBidAsk(ctx context.Context, productIDs []string) ([]Pr
 	if err := e.SendAuthenticatedHTTPRequest(ctx, advancedTradePrivateEPL, http.MethodGet, advancedTradePath+"best_bid_ask", params, nil, &resp); err != nil {
 		return nil, err
 	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
 	return resp.PriceBooks, nil
 }
 
@@ -35,9 +32,6 @@ func (e *Exchange) GetMarketTrades(ctx context.Context, req *MarketTradesRequest
 	var resp *MarketTradesResponse
 	if err := e.SendAuthenticatedHTTPRequest(ctx, advancedTradePrivateEPL, http.MethodGet, advancedTradePath+"products/"+req.ProductID+"/ticker", params, nil, &resp); err != nil {
 		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
 	}
 	return resp, nil
 }
@@ -59,9 +53,6 @@ func (e *Exchange) GetProduct(ctx context.Context, req *ProductRequest) (*Produc
 	if err := e.SendAuthenticatedHTTPRequest(ctx, advancedTradePrivateEPL, http.MethodGet, advancedTradePath+"products/"+req.ProductID, params, nil, &resp); err != nil {
 		return nil, err
 	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
 	return resp, nil
 }
 
@@ -75,9 +66,6 @@ func (e *Exchange) GetProductBook(ctx context.Context, req *ProductBookRequest) 
 	var resp *ProductBookResponse
 	if err := e.SendAuthenticatedHTTPRequest(ctx, advancedTradePrivateEPL, http.MethodGet, advancedTradePath+"product_book", params, nil, &resp); err != nil {
 		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
 	}
 	return resp, nil
 }
@@ -93,9 +81,6 @@ func (e *Exchange) GetProductCandles(ctx context.Context, req *ProductCandlesReq
 	if err := e.SendAuthenticatedHTTPRequest(ctx, advancedTradePrivateEPL, http.MethodGet, advancedTradePath+"products/"+req.ProductID+"/candles", params, nil, &resp); err != nil {
 		return nil, err
 	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
 	return resp.Candles, nil
 }
 
@@ -109,9 +94,6 @@ func (e *Exchange) ListProducts(ctx context.Context, req *ListProductsRequest) (
 	var resp *ProductsResponse
 	if err := e.SendAuthenticatedHTTPRequest(ctx, advancedTradePrivateEPL, http.MethodGet, advancedTradePath+"products", productsParams(req, true), nil, &resp); err != nil {
 		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
 	}
 	return resp, nil
 }

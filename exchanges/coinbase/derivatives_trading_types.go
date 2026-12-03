@@ -103,8 +103,9 @@ type DerivativesOrderRequest struct {
 	Trigger string `json:"trigger,omitempty"`
 	// Advanced is usd or implv for an option order priced in USD or in implied volatility; linear options take no usd
 	Advanced string `json:"advanced,omitempty"`
-	// MMP subjects a limit order to market maker protection, which the gateway exposes no configuration methods for
-	MMP bool `json:"mmp,omitempty"`
+	// MarketMakerProtection subjects a limit order to market maker protection, which the gateway exposes no configuration
+	// methods for
+	MarketMakerProtection bool `json:"mmp,omitempty"`
 	// ValidUntil makes the gateway reject the order with timed_out unless its matching engine starts on it before then
 	ValidUntil time.Time `json:"-"`
 	// LinkedOrderType links the order to the secondary orders in OTOCOConfig: one_triggers_other takes one or more,
@@ -211,17 +212,17 @@ type DerivativesUserTradeResponse struct {
 	// Label is the order's client order ID, sent only when the order has one
 	Label string `json:"label"`
 	// State is the order's state: open, filled, rejected, cancelled, untriggered or archive
-	State              string `json:"state"`
-	BlockTradeID       string `json:"block_trade_id"`
-	BlockTradeLegCount uint64 `json:"block_trade_leg_count"`
-	BlockRFQID         uint64 `json:"block_rfq_id"`
-	BlockRFQQuoteID    uint64 `json:"block_rfq_quote_id"`
+	State                       string `json:"state"`
+	BlockTradeID                string `json:"block_trade_id"`
+	BlockTradeLegCount          uint64 `json:"block_trade_leg_count"`
+	BlockRequestForQuoteID      uint64 `json:"block_rfq_id"`
+	BlockRequestForQuoteQuoteID uint64 `json:"block_rfq_quote_id"`
 	// ReduceOnly and PostOnly are documented as strings and sent as booleans, so either form is accepted
-	ReduceOnly   types.Boolean `json:"reduce_only"`
-	PostOnly     types.Boolean `json:"post_only"`
-	MMP          bool          `json:"mmp"`
-	RiskReducing bool          `json:"risk_reducing"`
-	API          bool          `json:"api"`
+	ReduceOnly            types.Boolean `json:"reduce_only"`
+	PostOnly              types.Boolean `json:"post_only"`
+	MarketMakerProtection bool          `json:"mmp"`
+	RiskReducing          bool          `json:"risk_reducing"`
+	API                   bool          `json:"api"`
 	// Legs holds a combo trade's leg trades, which the gateway includes only when combo trades alone are requested
 	Legs             []DerivativesUserTradeResponse `json:"legs"`
 	ComboID          string                         `json:"combo_id"`
@@ -445,8 +446,9 @@ type DerivativesEditOrderRequest struct {
 	Advanced      string  `json:"advanced,omitempty"`
 	TriggerPrice  float64 `json:"trigger_price,omitempty"`
 	TriggerOffset float64 `json:"trigger_offset,omitempty"`
-	// MMP is left out when false, as the gateway rejects a change to an order's MMP flag and keeps it when left out
-	MMP bool `json:"mmp,omitempty"`
+	// MarketMakerProtection is left out when false, as the gateway rejects a change to an order's market maker protection
+	// flag and keeps it when left out
+	MarketMakerProtection bool `json:"mmp,omitempty"`
 	// ValidUntil makes the gateway reject the edit with timed_out unless its matching engine starts on it before then
 	ValidUntil    time.Time `json:"-"`
 	DisplayAmount float64   `json:"display_amount,omitempty"`
@@ -481,8 +483,9 @@ type DerivativesEditOrderByLabelRequest struct {
 	// Advanced is usd or implv, and must be set again to edit an advanced option order
 	Advanced     string  `json:"advanced,omitempty"`
 	TriggerPrice float64 `json:"trigger_price,omitempty"`
-	// MMP is left out when false, as the gateway rejects a change to an order's MMP flag and keeps it when left out
-	MMP bool `json:"mmp,omitempty"`
+	// MarketMakerProtection is left out when false, as the gateway rejects a change to an order's market maker protection
+	// flag and keeps it when left out
+	MarketMakerProtection bool `json:"mmp,omitempty"`
 	// ValidUntil makes the gateway reject the edit with timed_out unless its matching engine starts on it before then
 	ValidUntil time.Time `json:"-"`
 	// Isolated edits an order of the isolated margin subaccount that owns it, from the main account

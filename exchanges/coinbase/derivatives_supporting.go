@@ -42,9 +42,6 @@ func (g GlobalDerivativesAPI) getStatus(ctx context.Context, overWebsocket bool)
 	if err := g.sendRequest(ctx, overWebsocket, derivativesNonMatchingEPL, "public/status", nil, &resp); err != nil {
 		return nil, err
 	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
 	return resp, nil
 }
 
@@ -67,9 +64,6 @@ func (g GlobalDerivativesAPI) testConnection(ctx context.Context, overWebsocket 
 	var resp *DerivativesTestConnectionResponse
 	if err := g.sendRequest(ctx, overWebsocket, derivativesNonMatchingEPL, "public/test", params, &resp); err != nil {
 		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
 	}
 	return resp, nil
 }

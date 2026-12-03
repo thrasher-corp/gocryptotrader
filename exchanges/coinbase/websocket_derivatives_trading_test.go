@@ -7,6 +7,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 )
 
@@ -689,4 +690,12 @@ func TestWebsocketAPISetLeverage(t *testing.T) {
 	unauthenticated, _ := newUnauthenticatedDerivativesWebsocketTestExchange(t)
 	_, err = unauthenticated.WebsocketAPI().SetLeverage(t.Context(), mockDerivativesSetLeverageRequest())
 	assert.ErrorIs(t, err, errDerivativesWebsocketNotAuthenticated, "WebsocketAPI.SetLeverage should refuse an unauthenticated connection")
+
+	t.Run("returns no response for a null result to setting a leverage", func(t *testing.T) {
+		t.Parallel()
+		answered, venue := newDerivativesWebsocketTestExchange(t)
+		venue.override("private/set_leverage", []byte(`{"result":null}`))
+		_, err := answered.WebsocketAPI().SetLeverage(t.Context(), mockDerivativesSetLeverageRequest())
+		assert.ErrorIs(t, err, common.ErrNoResponse, "WebsocketAPI.SetLeverage should error for a null result to setting a leverage")
+	})
 }

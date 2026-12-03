@@ -17,6 +17,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/url"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -35,7 +36,7 @@ import (
 type Exchange struct {
 	exchange.Base
 	// rateLimits are the limiters the requester and the websocket share, so the gateway's credits are counted once
-	// across HTTP and the websocket
+	// across HTTP and the websocket; SetDefaults gives each instance the ones every instance shares
 	rateLimits       request.RateLimitDefinitions
 	pairAliases      pairAliases
 	derivativesToken derivativesAccessToken
@@ -199,8 +200,10 @@ func errorParserForPath(path string) errorParser {
 }
 
 // decodeResponse returns the error a failed request's body reports, else the request's error, else decodes the body
-// into result. A response body is only checked for an error when the request failed, as Coinbase reports failures
-// with an error status
+// into result and returns what resultError finds in it. A response body is only checked for an error when the request
+// failed, as Coinbase reports failures with an error status. A body that fails to decode zeroes what result points to
+// rather than leave it partly decoded, so a caller returning a fresh result with the error returns either nothing or a
+// response reporting a failure of its own
 func decodeResponse(body json.RawMessage, requestErr error, parse errorParser, result any) error {
 	if requestErr != nil {
 		apiErr := parse(body)
@@ -213,10 +216,39 @@ func decodeResponse(body json.RawMessage, requestErr error, parse errorParser, r
 		}
 		return apiErr
 	}
-	if result == nil || len(bytes.TrimSpace(body)) == 0 {
+	if result == nil {
 		return nil
 	}
-	return json.Unmarshal(body, result)
+	if len(bytes.TrimSpace(body)) != 0 {
+		if err := json.Unmarshal(body, result); err != nil {
+			if v := reflect.ValueOf(result); v.Kind() == reflect.Pointer && !v.IsNil() {
+				v.Elem().SetZero()
+			}
+			return err
+		}
+	}
+	return resultError(result)
+}
+
+// failureReporter is a response reporting a failure Coinbase answers with a success status, such as an order it did
+// not create
+type failureReporter interface {
+	Err() error
+}
+
+// resultError returns common.ErrNoResponse when a response is decoded into a pointer left nil, as Coinbase sent none,
+// else the failure a failureReporter response reports. Responses are decoded through a pointer to their own pointer,
+// so each pointer is checked in turn
+func resultError(result any) error {
+	for v := reflect.ValueOf(result); v.Kind() == reflect.Pointer; v = v.Elem() {
+		if v.IsNil() {
+			return common.ErrNoResponse
+		}
+		if reporter, ok := reflect.TypeAssert[failureReporter](v); ok {
+			return reporter.Err()
+		}
+	}
+	return nil
 }
 
 // endpointURL returns an endpoint's URL without the trailing slash saved configurations may hold

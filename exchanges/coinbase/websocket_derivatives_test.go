@@ -13,6 +13,7 @@ import (
 	gws "github.com/gorilla/websocket"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchange/websocket"
@@ -286,8 +287,10 @@ type requestConnection struct {
 	websocket.Connection
 	result       json.RawMessage
 	gatewayError *DerivativesError
-	err          error
-	requests     []JSONRPCRequest
+	// gatewayErrors, when set, answers only that many requests with gatewayError and the rest with result
+	gatewayErrors int
+	err           error
+	requests      []JSONRPCRequest
 }
 
 // SendMessageReturnResponse records a request and answers it with the connection's result or gateway error, or
@@ -304,7 +307,7 @@ func (c *requestConnection) SendMessageReturnResponse(_ context.Context, _ reque
 	if c.err != nil {
 		return nil, c.err
 	}
-	if c.gatewayError != nil {
+	if c.gatewayError != nil && (c.gatewayErrors == 0 || len(c.requests) <= c.gatewayErrors) {
 		return json.Marshal(map[string]any{"jsonrpc": "2.0", "id": req.ID, "error": c.gatewayError})
 	}
 	return json.Marshal(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": c.result})
@@ -367,7 +370,9 @@ func TestWebsocketDerivativesAuthenticateFailure(t *testing.T) {
 	assert.Len(t, conn.requests, 1, "a refused gateway authentication should be sent once")
 
 	conn = &requestConnection{result: json.RawMessage(`null`)}
-	assert.ErrorIs(t, ex.wsDerivativesSendAuth(t.Context(), conn), errDerivativesWebsocketAuthentication, "wsDerivativesSendAuth should error when no session is issued")
+	err := ex.wsDerivativesSendAuth(t.Context(), conn)
+	assert.ErrorIs(t, err, errDerivativesWebsocketAuthentication, "wsDerivativesSendAuth should error when no session is issued")
+	assert.ErrorIs(t, err, common.ErrNoResponse, "wsDerivativesSendAuth should report that no session is issued")
 	assert.Len(t, conn.requests, 1, "an authentication issuing no session should be sent once")
 	assert.Empty(t, ex.derivativesSessions.authenticatedKey(conn), "an authentication issuing no session should leave the connection unauthenticated")
 	ex.SetCredentials(nil)

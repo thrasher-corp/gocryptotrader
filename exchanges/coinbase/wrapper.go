@@ -234,7 +234,7 @@ func (e *Exchange) SetDefaults() {
 		Subscriptions: defaultSubscriptions.Clone(),
 	}
 
-	e.rateLimits = GetRateLimits()
+	e.rateLimits = rateLimits
 	var err error
 	if e.Requester, err = request.New(e.Name, common.NewHTTPClientWithTimeout(exchange.DefaultHTTPTimeout), request.WithLimiter(e.rateLimits)); err != nil {
 		log.Errorln(log.ExchangeSys, err)

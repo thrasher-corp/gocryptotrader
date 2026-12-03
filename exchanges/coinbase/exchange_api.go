@@ -3,7 +3,6 @@ package coinbase
 import (
 	"context"
 
-	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 )
@@ -27,9 +26,6 @@ func (e *Exchange) GetCurrency(ctx context.Context, code currency.Code) (*Exchan
 	var resp *ExchangeCurrencyResponse
 	if err := e.SendHTTPRequest(ctx, exchange.RestSpotSupplementary, exchangeAPIPublicEPL, "/currencies/"+code.Upper().String(), nil, &resp); err != nil {
 		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
 	}
 	return resp, nil
 }

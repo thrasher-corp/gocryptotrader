@@ -186,9 +186,9 @@ const (
 
 // Fill sources, the venue mechanism a fill came from: the central limit order book or a request for quote
 const (
-	FillSourceUnknown = "FILL_SOURCE_UNKNOWN"
-	FillSourceCLOB    = "FILL_SOURCE_CLOB"
-	FillSourceRFQ     = "FILL_SOURCE_RFQ"
+	FillSourceUnknown         = "FILL_SOURCE_UNKNOWN"
+	FillSourceCLOB            = "FILL_SOURCE_CLOB"
+	FillSourceRequestForQuote = "FILL_SOURCE_RFQ"
 )
 
 // Order data sources, the backend system that served an order or fill

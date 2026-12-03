@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -687,7 +688,7 @@ func TestGlobalDerivativesBuy(t *testing.T) { //nolint:tparallel // the live cas
 	assert.Equal(t, "private/buy", sent.Method, "Buy should call private/buy")
 	exp := `{"instrument_name":"SOL_USDC-PERPETUAL","contracts":10,"type":"limit","label":"gct","price":100,"time_in_force":"good_til_cancelled","display_amount":1,"post_only":true,"reject_post_only":true,"valid_until":1792368000000,"isolated":true,"allocated_margin":25}`
 	assert.JSONEq(t, exp, string(sent.Params), "Buy should send an isolated order's margin and the valid until time in Unix milliseconds")
-	_, err = ex.GlobalDerivatives().Buy(t.Context(), &DerivativesOrderRequest{InstrumentName: "BTC-27NOV26-90000-C", Amount: 1, Price: 50, ReduceOnly: true, Advanced: DerivativesAdvancedImpliedVolatility, MMP: true})
+	_, err = ex.GlobalDerivatives().Buy(t.Context(), &DerivativesOrderRequest{InstrumentName: "BTC-27NOV26-90000-C", Amount: 1, Price: 50, ReduceOnly: true, Advanced: DerivativesAdvancedImpliedVolatility, MarketMakerProtection: true})
 	require.NoError(t, err, "Buy must not error for an advanced option order")
 	exp = `{"instrument_name":"BTC-27NOV26-90000-C","amount":1,"price":50,"post_only":false,"reduce_only":true,"advanced":"implv","mmp":true}`
 	assert.JSONEq(t, exp, string(lastRequest().Params), "Buy should always send post_only, which the gateway defaults to true")
@@ -1013,7 +1014,7 @@ func TestGlobalDerivativesEditOrder(t *testing.T) { //nolint:tparallel // the li
 	sent := lastRequest()
 	assert.Equal(t, "private/edit", sent.Method, "EditOrder should call private/edit")
 	exp := `{"order_id":"94166","contracts":15,"price":50000,"post_only":false,"trigger_offset":10,"valid_until":1792368000000,"display_amount":5,"isolated":true,"allocated_margin":12.5}`
-	assert.JSONEq(t, exp, string(sent.Params), "EditOrder should always send post_only and leave an unset MMP flag out, which the gateway refuses changing")
+	assert.JSONEq(t, exp, string(sent.Params), "EditOrder should always send post_only and leave an unset market maker protection flag out, which the gateway refuses changing")
 
 	req := mockDerivativesEditOrderRequest()
 	// The live case runs first and may set req, which the cases on local servers then use, as one test ran them in turn
@@ -1839,6 +1840,24 @@ func TestGlobalDerivativesSetLeverage(t *testing.T) {
 		assert.Equal(t, 1.0, leverage, "SetLeverage should return the leverage stored")
 		assert.JSONEq(t, `{"instrument_name":"SOL_USDC-PERPETUAL","leverage":1}`, string(lastRequest().Params), "SetLeverage should send a leverage of 1")
 	})
+
+	t.Run("returns a failure to authenticate removing the leverage", func(t *testing.T) {
+		t.Parallel()
+		var removals atomic.Int64
+		ex := newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/api/v2/public/auth" {
+				writeJSONRPC(t, w, derivativesTradingNullResult)
+				return
+			}
+			removals.Add(1)
+			writeJSONRPC(t, w, derivativesTradingNullResult)
+		}))
+		ex.derivativesToken.clear(testAPIKey, testDerivativesAccessToken)
+		_, err := ex.GlobalDerivatives().SetLeverage(t.Context(), mockDerivativesRemoveLeverageRequest())
+		assert.ErrorIs(t, err, request.ErrAuthRequestFailed, "SetLeverage should return the failure to authenticate")
+		assert.ErrorIs(t, err, common.ErrNoResponse, "SetLeverage should return why authenticating failed")
+		assert.Zero(t, removals.Load(), "SetLeverage should not send the removal without an access token")
+	})
 }
 
 func TestDerivativesCancelAllResponseUnmarshalJSON(t *testing.T) { //nolint:tparallel // the refusals decode into one resp in order
@@ -1922,47 +1941,47 @@ func TestDerivativesUserTradeUnmarshal(t *testing.T) {
 	var trade DerivativesUserTradeResponse
 	require.NoError(t, json.Unmarshal([]byte(data), &trade), "Unmarshal must not error")
 	exp := DerivativesUserTradeResponse{
-		TradeID:               "USDC-7",
-		TradeSequence:         42,
-		InstrumentName:        "BTC_USDC-PERPETUAL",
-		Timestamp:             types.Time(time.UnixMilli(1792368000000)),
-		StarbaseTimestamp:     types.Time(time.Unix(0, 1792368000000123456)),
-		StarbaseOrderID:       103148386170,
-		StarbaseClientOrderID: "client-1",
-		StarbaseMatchID:       55,
-		OrderType:             "limit",
-		OriginalOrderType:     "market",
-		Advanced:              "usd",
-		OrderID:               "USDC-9",
-		Direction:             "buy",
-		TickDirection:         2,
-		IndexPrice:            82000.5,
-		Price:                 82001,
-		MarkPrice:             82000.75,
-		Amount:                0.001,
-		Contracts:             10,
-		ImpliedVolatility:     45.5,
-		UnderlyingPrice:       82002,
-		Liquidation:           "MT",
-		Liquidity:             "M",
-		Fee:                   0.0025,
-		FeeCurrency:           currency.USDC,
-		ProfitLoss:            1.25,
-		Label:                 "gct",
-		State:                 "filled",
-		BlockTradeID:          "154",
-		BlockTradeLegCount:    3,
-		BlockRFQID:            12,
-		BlockRFQQuoteID:       34,
-		ReduceOnly:            true,
-		MMP:                   true,
-		RiskReducing:          true,
-		API:                   true,
-		Legs:                  []DerivativesUserTradeResponse{{TradeID: "USDC-8", Direction: "sell"}},
-		ComboID:               "BTC-FS-27NOV26_PERP",
-		ComboTradeID:          "USDC-6",
-		QuoteSetID:            "set",
-		QuoteID:               "quote",
+		TradeID:                     "USDC-7",
+		TradeSequence:               42,
+		InstrumentName:              "BTC_USDC-PERPETUAL",
+		Timestamp:                   types.Time(time.UnixMilli(1792368000000)),
+		StarbaseTimestamp:           types.Time(time.Unix(0, 1792368000000123456)),
+		StarbaseOrderID:             103148386170,
+		StarbaseClientOrderID:       "client-1",
+		StarbaseMatchID:             55,
+		OrderType:                   "limit",
+		OriginalOrderType:           "market",
+		Advanced:                    "usd",
+		OrderID:                     "USDC-9",
+		Direction:                   "buy",
+		TickDirection:               2,
+		IndexPrice:                  82000.5,
+		Price:                       82001,
+		MarkPrice:                   82000.75,
+		Amount:                      0.001,
+		Contracts:                   10,
+		ImpliedVolatility:           45.5,
+		UnderlyingPrice:             82002,
+		Liquidation:                 "MT",
+		Liquidity:                   "M",
+		Fee:                         0.0025,
+		FeeCurrency:                 currency.USDC,
+		ProfitLoss:                  1.25,
+		Label:                       "gct",
+		State:                       "filled",
+		BlockTradeID:                "154",
+		BlockTradeLegCount:          3,
+		BlockRequestForQuoteID:      12,
+		BlockRequestForQuoteQuoteID: 34,
+		ReduceOnly:                  true,
+		MarketMakerProtection:       true,
+		RiskReducing:                true,
+		API:                         true,
+		Legs:                        []DerivativesUserTradeResponse{{TradeID: "USDC-8", Direction: "sell"}},
+		ComboID:                     "BTC-FS-27NOV26_PERP",
+		ComboTradeID:                "USDC-6",
+		QuoteSetID:                  "set",
+		QuoteID:                     "quote",
 		TradeAllocations: []DerivativesTradeAllocation{
 			{UserID: 5, Amount: 0.0005, Fee: 0.001, ClientInfo: &DerivativesTradeAllocationClientInfo{ClientID: 1, ClientLinkID: 2, Name: "desk"}},
 		},

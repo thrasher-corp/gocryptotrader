@@ -63,9 +63,9 @@ var (
 		currency.BTC, currency.ETH, currency.STETH, currency.ETHW, currency.USDC, currency.USDT, currency.EURR, currency.SOL,
 		currency.XRP, currency.NewCode("USYC"), currency.PAXG, currency.BNB, currency.USDE,
 	}
-	// derivativesPMECurrencies are the currencies private/pme/simulate takes, CROSS simulating the cross collateral
-	// portfolio
-	derivativesPMECurrencies = []currency.Code{currency.BTC, currency.ETH, currency.USDC, currency.USDT, currency.NewCode("CROSS")}
+	// derivativesPortfolioMarginCurrencies are the currencies private/pme/simulate takes, CROSS simulating the cross
+	// collateral portfolio
+	derivativesPortfolioMarginCurrencies = []currency.Code{currency.BTC, currency.ETH, currency.USDC, currency.USDT, currency.NewCode("CROSS")}
 )
 
 // derivativesAccountCurrency checks a currency is one a gateway account method documents, and returns it in the upper
@@ -116,9 +116,6 @@ func (g GlobalDerivativesAPI) getAccessLog(ctx context.Context, overWebsocket bo
 	if err := g.sendRequest(ctx, overWebsocket, derivativesNonMatchingEPL, "private/get_access_log", &DerivativesAccessLogWireRequest{Offset: req.Offset, Count: req.Count}, &resp); err != nil {
 		return nil, err
 	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
 	return resp, nil
 }
 
@@ -136,9 +133,6 @@ func (g GlobalDerivativesAPI) getAccountSummaries(ctx context.Context, overWebso
 	var resp *DerivativesAccountSummariesResponse
 	if err := g.sendRequest(ctx, overWebsocket, derivativesNonMatchingEPL, "private/get_account_summaries", params, &resp); err != nil {
 		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
 	}
 	return resp, nil
 }
@@ -163,9 +157,6 @@ func (g GlobalDerivativesAPI) getAccountSummary(ctx context.Context, overWebsock
 	if err := g.sendRequest(ctx, overWebsocket, derivativesNonMatchingEPL, "private/get_account_summary", params, &resp); err != nil {
 		return nil, err
 	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
 	return resp, nil
 }
 
@@ -185,23 +176,20 @@ func (g GlobalDerivativesAPI) getLeverage(ctx context.Context, overWebsocket boo
 	return resp, g.sendRequest(ctx, overWebsocket, derivativesNonMatchingEPL, "private/get_leverage", params, &resp)
 }
 
-// GetPMEParams returns the account's portfolio margin open order restrictions and risk limits in BTC, ETH, USDC, USDT
-// or EURR; with portfolio margin disabled, only Enabled is set
-func (g GlobalDerivativesAPI) GetPMEParams(ctx context.Context, ccy currency.Code) (*DerivativesPMEParamsResponse, error) {
-	return g.getPMEParams(ctx, false, ccy)
+// GetPortfolioMarginParams returns the account's portfolio margin open order restrictions and risk limits in BTC, ETH,
+// USDC, USDT or EURR; with portfolio margin disabled, only Enabled is set
+func (g GlobalDerivativesAPI) GetPortfolioMarginParams(ctx context.Context, ccy currency.Code) (*DerivativesPortfolioMarginParamsResponse, error) {
+	return g.getPortfolioMarginParams(ctx, false, ccy)
 }
 
-func (g GlobalDerivativesAPI) getPMEParams(ctx context.Context, overWebsocket bool, ccy currency.Code) (*DerivativesPMEParamsResponse, error) {
+func (g GlobalDerivativesAPI) getPortfolioMarginParams(ctx context.Context, overWebsocket bool, ccy currency.Code) (*DerivativesPortfolioMarginParamsResponse, error) {
 	code, err := derivativesAccountCurrency(ccy, derivativesAccountCurrencies)
 	if err != nil {
 		return nil, err
 	}
-	var resp *DerivativesPMEParamsResponse
+	var resp *DerivativesPortfolioMarginParamsResponse
 	if err := g.sendRequest(ctx, overWebsocket, derivativesNonMatchingEPL, "private/get_pme_params", &DerivativesCurrencyWireRequest{Currency: code}, &resp); err != nil {
 		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
 	}
 	return resp, nil
 }
@@ -223,9 +211,6 @@ func (g GlobalDerivativesAPI) getPosition(ctx context.Context, overWebsocket boo
 	var resp *DerivativesPositionResponse
 	if err := g.sendRequest(ctx, overWebsocket, derivativesNonMatchingEPL, "private/get_position", &DerivativesPositionWireRequest{InstrumentName: req.InstrumentName, IncludeIsolated: req.IncludeIsolated}, &resp); err != nil {
 		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
 	}
 	return resp, nil
 }
@@ -272,9 +257,6 @@ func (g GlobalDerivativesAPI) getRiskProfile(ctx context.Context, overWebsocket 
 	var resp *DerivativesRiskProfileResponse
 	if err := g.sendRequest(ctx, overWebsocket, derivativesNonMatchingEPL, "private/get_risk_profile", nil, &resp); err != nil {
 		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
 	}
 	return resp, nil
 }
@@ -328,9 +310,6 @@ func (g GlobalDerivativesAPI) getTradingLimits(ctx context.Context, overWebsocke
 	if err := g.sendRequest(ctx, overWebsocket, derivativesNonMatchingEPL, "private/get_trading_limits", &DerivativesCurrencyWireRequest{Currency: code}, &resp); err != nil {
 		return nil, err
 	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
 	return resp, nil
 }
 
@@ -370,9 +349,6 @@ func (g GlobalDerivativesAPI) getTransactionLog(ctx context.Context, overWebsock
 	if err := g.sendRequest(ctx, overWebsocket, derivativesTransactionLogEPL, "private/get_transaction_log", params, &resp); err != nil {
 		return nil, err
 	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
 	return resp, nil
 }
 
@@ -387,24 +363,21 @@ func (g GlobalDerivativesAPI) getUserLocks(ctx context.Context, overWebsocket bo
 	return resp, g.sendRequest(ctx, overWebsocket, derivativesNonMatchingEPL, "private/get_user_locks", nil, &resp)
 }
 
-// PMESimulate calculates a portfolio margin account's extended risk matrix and margins in BTC, ETH, USDC or USDT, or
-// for its cross collateral portfolio with the currency CROSS, optionally with simulated positions sized in the base
-// currency
-func (g GlobalDerivativesAPI) PMESimulate(ctx context.Context, req *DerivativesSimulatePortfolioRequest) (*DerivativesPMESimulateResponse, error) {
-	return g.pmeSimulate(ctx, false, req)
+// PortfolioMarginSimulate calculates a portfolio margin account's extended risk matrix and margins in BTC, ETH, USDC or
+// USDT, or for its cross collateral portfolio with the currency CROSS, optionally with simulated positions sized in the
+// base currency
+func (g GlobalDerivativesAPI) PortfolioMarginSimulate(ctx context.Context, req *DerivativesSimulatePortfolioRequest) (*DerivativesPortfolioMarginSimulateResponse, error) {
+	return g.portfolioMarginSimulate(ctx, false, req)
 }
 
-func (g GlobalDerivativesAPI) pmeSimulate(ctx context.Context, overWebsocket bool, req *DerivativesSimulatePortfolioRequest) (*DerivativesPMESimulateResponse, error) {
-	params, err := derivativesSimulatePortfolio(req, derivativesPMECurrencies)
+func (g GlobalDerivativesAPI) portfolioMarginSimulate(ctx context.Context, overWebsocket bool, req *DerivativesSimulatePortfolioRequest) (*DerivativesPortfolioMarginSimulateResponse, error) {
+	params, err := derivativesSimulatePortfolio(req, derivativesPortfolioMarginCurrencies)
 	if err != nil {
 		return nil, err
 	}
-	var resp *DerivativesPMESimulateResponse
+	var resp *DerivativesPortfolioMarginSimulateResponse
 	if err := g.sendRequest(ctx, overWebsocket, derivativesSimulatePortfolioEPL, "private/pme/simulate", params, &resp); err != nil {
 		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
 	}
 	return resp, nil
 }
@@ -424,9 +397,6 @@ func (g GlobalDerivativesAPI) simulatePortfolio(ctx context.Context, overWebsock
 	var resp *DerivativesSimulatePortfolioResponse
 	if err := g.sendRequest(ctx, overWebsocket, derivativesSimulatePortfolioEPL, "private/simulate_portfolio", params, &resp); err != nil {
 		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
 	}
 	return resp, nil
 }

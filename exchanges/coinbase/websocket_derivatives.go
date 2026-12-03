@@ -462,9 +462,6 @@ func (e *Exchange) wsDerivativesSendAuth(ctx context.Context, conn websocket.Con
 	if err := e.WebsocketAPI().sendRequestOnConnection(ctx, conn, derivativesNonMatchingEPL, derivativesAuthMethod, &DerivativesAuthWireRequest{GrantType: derivativesGrantType, Token: jwt}, &resp); err != nil {
 		return fmt.Errorf("%w: %w", errDerivativesWebsocketAuthentication, err)
 	}
-	if resp == nil {
-		return fmt.Errorf("%w: no session issued", errDerivativesWebsocketAuthentication)
-	}
 	authentication := e.derivativesSessions.authenticated(conn, creds.Key)
 	if resp.ExpiresIn > 0 {
 		e.wsDerivativesScheduleReauthentication(ctx, conn, authentication, resp.ExpiresIn.Duration())

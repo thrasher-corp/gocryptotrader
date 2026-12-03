@@ -18,7 +18,7 @@ func (e *Exchange) GetAccount(ctx context.Context, accountUUID string) (*Account
 	if err := e.SendAuthenticatedHTTPRequest(ctx, advancedTradePrivateEPL, http.MethodGet, advancedTradePath+"accounts/"+accountUUID, nil, nil, &resp); err != nil {
 		return nil, err
 	}
-	if resp == nil || resp.Account == nil {
+	if resp.Account == nil {
 		return nil, common.ErrNoResponse
 	}
 	return resp.Account, nil
@@ -33,9 +33,6 @@ func (e *Exchange) ListAccounts(ctx context.Context, req *ListAccountsRequest) (
 	var resp *AccountsResponse
 	if err := e.SendAuthenticatedHTTPRequest(ctx, advancedTradePrivateEPL, http.MethodGet, advancedTradePath+"accounts", req.params(), nil, &resp); err != nil {
 		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
 	}
 	return resp, nil
 }

@@ -33,9 +33,6 @@ func (a AppAPI) GetPersonalDetails(ctx context.Context) (*AppPersonalDetailsResp
 	if err := a.e.SendAuthenticatedHTTPRequest(ctx, appEPL, http.MethodGet, appPath+"user/personal-details", nil, nil, &resp); err != nil {
 		return nil, err
 	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
 	return resp, nil
 }
 

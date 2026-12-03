@@ -246,7 +246,10 @@ func (g GlobalDerivativesAPI) Authenticate(ctx context.Context) (*DerivativesAut
 	if err := g.e.sendDerivativesHTTPRequest(ctx, derivativesNonMatchingEPL, derivativesAuthMethod, &DerivativesAuthWireRequest{GrantType: derivativesGrantType, Token: jwt}, &resp, ""); err != nil {
 		return nil, err
 	}
-	if resp == nil || resp.AccessToken == "" {
+	if err := resultError(&resp); err != nil {
+		return nil, err
+	}
+	if resp.AccessToken == "" {
 		return nil, errDerivativesAccessToken
 	}
 	return resp, nil
@@ -277,18 +280,24 @@ func (g GlobalDerivativesAPI) accessToken(ctx context.Context) (apiKey, token st
 	return creds.Key, resp.AccessToken, nil
 }
 
-// SendHTTPRequest sends a JSON-RPC request for a public gateway method over HTTP and decodes its result
+// SendHTTPRequest sends a JSON-RPC request for a public gateway method over HTTP and decodes its result, returning what
+// resultError finds in it once the gateway stops asking for the request to be retried, so a failure the result reports
+// is never taken for the gateway's own error
 func (g GlobalDerivativesAPI) SendHTTPRequest(ctx context.Context, epl request.EndpointLimit, method string, params, result any) error {
-	return derivativesRetry(ctx, func() error {
+	if err := derivativesRetry(ctx, func() error {
 		return g.e.sendDerivativesHTTPRequest(ctx, epl, method, params, result, "")
-	})
+	}); err != nil {
+		return err
+	}
+	return resultError(result)
 }
 
 // SendAuthenticatedHTTPRequest sends a JSON-RPC request for a private gateway method over HTTP, with an access token
-// for the configured credentials, and decodes its result. An access token the gateway no longer accepts is replaced
-// once
+// for the configured credentials, and decodes its result, checking it as SendHTTPRequest does. An access token the
+// gateway no longer accepts is replaced once, even under request.WithRetryNotAllowed, as the gateway refuses a request
+// with such a token before acting on it
 func (g GlobalDerivativesAPI) SendAuthenticatedHTTPRequest(ctx context.Context, epl request.EndpointLimit, method string, params, result any) error {
-	return derivativesRetry(ctx, func() error {
+	if err := derivativesRetry(ctx, func() error {
 		for attempt := 0; ; attempt++ {
 			apiKey, token, err := g.accessToken(ctx)
 			if err != nil {
@@ -301,7 +310,10 @@ func (g GlobalDerivativesAPI) SendAuthenticatedHTTPRequest(ctx context.Context, 
 			}
 			return err
 		}
-	})
+	}); err != nil {
+		return err
+	}
+	return resultError(result)
 }
 
 // sendRequest sends a gateway request over the websocket or HTTP, with an access token for a private method over
@@ -415,13 +427,18 @@ func isDerivativesPrivateMethod(method string) bool {
 	return strings.HasPrefix(method, derivativesPrivatePrefix)
 }
 
-// derivativesRetry sends a request until the gateway stops asking for it to be retried, backing off between attempts
+// derivativesRetry sends a request until the gateway stops asking for it to be retried, backing off between attempts; a
+// context marked by request.WithRetryNotAllowed sends it once
 func derivativesRetry(ctx context.Context, send func() error) error {
 	backoff := request.DefaultBackoff()
+	maximumAttempts := derivativesMaximumRequestAttempts
+	if request.HasRetryNotAllowed(ctx) {
+		maximumAttempts = 1
+	}
 	for attempt := 1; ; attempt++ {
 		err := send()
 		derivativesErr, ok := errors.AsType[*DerivativesError](err)
-		if attempt == derivativesMaximumRequestAttempts || !ok || derivativesErr.Code != derivativesErrorCodeRetry {
+		if attempt == maximumAttempts || !ok || derivativesErr.Code != derivativesErrorCodeRetry {
 			return err
 		}
 		timer := time.NewTimer(backoff(attempt))
@@ -486,9 +503,10 @@ func (w WebsocketAPI) connection(ctx context.Context, method string) (websocket.
 	return conn, nil
 }
 
-// sendRequestOnConnection sends a JSON-RPC request on a gateway websocket connection and decodes its result
+// sendRequestOnConnection sends a JSON-RPC request on a gateway websocket connection and decodes its result, checking it
+// as GlobalDerivativesAPI.SendHTTPRequest does
 func (w WebsocketAPI) sendRequestOnConnection(ctx context.Context, conn websocket.Connection, epl request.EndpointLimit, method string, params, result any) error {
-	return derivativesRetry(ctx, func() error {
+	if err := derivativesRetry(ctx, func() error {
 		req := &JSONRPCRequest{JSONRPC: jsonRPCVersion, ID: w.e.derivativesRequestID(), Method: method, Params: params}
 		raw, err := conn.SendMessageReturnResponse(ctx, epl, req.ID, req)
 		if err != nil {
@@ -502,5 +520,8 @@ func (w WebsocketAPI) sendRequestOnConnection(ctx context.Context, conn websocke
 			return resp.Error
 		}
 		return nil
-	})
+	}); err != nil {
+		return err
+	}
+	return resultError(result)
 }

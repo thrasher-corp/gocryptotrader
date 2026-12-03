@@ -197,6 +197,24 @@ func TestSetDefaults(t *testing.T) {
 			})
 		}
 	})
+
+	// Instances with limiters of their own would together exceed the limits Coinbase sets per API key and IP
+	t.Run("rate limits shared across instances", func(t *testing.T) {
+		t.Parallel()
+		first, second := new(Exchange), new(Exchange)
+		first.SetDefaults()
+		second.SetDefaults()
+		firstLimits := first.Requester.GetRateLimiterDefinitions()
+		secondLimits := second.Requester.GetRateLimiterDefinitions()
+		require.Len(t, firstLimits, len(rateLimits), "SetDefaults must install every endpoint limit")
+		require.Len(t, secondLimits, len(rateLimits), "SetDefaults must install every endpoint limit")
+		websocketLimits := first.websocketManagerSetup(nil).RateLimitDefinitions
+		for epl, limiter := range rateLimits {
+			assert.Truef(t, limiter.SharesBudgetWith(firstLimits[epl]), "Endpoint limit %v should draw on the budget every instance shares", epl)
+			assert.Truef(t, firstLimits[epl].SharesBudgetWith(secondLimits[epl]), "Endpoint limit %v should draw on the same budget in both instances", epl)
+			assert.Truef(t, firstLimits[epl].SharesBudgetWith(websocketLimits[epl]), "Endpoint limit %v should draw on the same budget over HTTP and the websocket", epl)
+		}
+	})
 }
 
 // testUpdateTradablePairsGatewayOutage updates the tradable pairs while the gateway answers with an outage
@@ -4606,6 +4624,13 @@ func TestCancelOrder(t *testing.T) {
 		assert.ErrorIs(t, ex.CancelOrder(t.Context(), &order.Cancel{OrderID: testUnknownOrderID, AssetType: asset.Spot}), order.ErrOrderNotFound, "CancelOrder should report an order Coinbase does not know")
 		assert.NoError(t, ex.CancelOrder(t.Context(), &order.Cancel{OrderID: gatewayID, AssetType: asset.USDCMarginedFutures}), "CancelOrder should not error for a gateway order")
 	})
+	t.Run("reports an Advanced Trade answer that does not decode", func(t *testing.T) {
+		t.Parallel()
+		err := newResponseServerExchange(t, `{"results":[{"order_id":"order-0","success":"yes"}]}`).CancelOrder(t.Context(), &order.Cancel{OrderID: "order-0", AssetType: asset.Spot})
+		require.Error(t, err, "CancelOrder must error for an answer that does not decode")
+		assert.NotErrorIs(t, err, errCancelOrderFailed, "CancelOrder should not read an answer that does not decode as the order's refusal")
+		assert.NotErrorIs(t, err, errCancelOrderNotAnswered, "CancelOrder should not read an answer that does not decode as one leaving the order out")
+	})
 }
 
 func TestCancelBatchOrders(t *testing.T) {
@@ -4623,6 +4648,13 @@ func TestCancelBatchOrders(t *testing.T) {
 	assert.ErrorIs(t, err, asset.ErrNotSupported, "CancelBatchOrders should refuse an asset Coinbase does not trade")
 	_, err = ex.CancelBatchOrders(t.Context(), []order.Cancel{{AssetType: asset.Spot}})
 	assert.ErrorIs(t, err, order.ErrOrderIDNotSet, "CancelBatchOrders should refuse an order without an ID")
+	t.Run("reports an Advanced Trade answer that does not decode", func(t *testing.T) {
+		t.Parallel()
+		resp, err := newResponseServerExchange(t, `{"results":[{"order_id":"order-0","success":"yes"}]}`).CancelBatchOrders(t.Context(), []order.Cancel{{OrderID: "order-0", AssetType: asset.Spot}})
+		require.Error(t, err, "CancelBatchOrders must error for an answer that does not decode")
+		require.NotNil(t, resp, "CancelBatchOrders must return its response")
+		assert.Empty(t, resp.Status, "CancelBatchOrders should record no status from an answer that does not decode")
+	})
 	t.Run("cancels an Advanced Trade order", func(t *testing.T) {
 		t.Parallel()
 		skipLiveUnlessCanManipulate(t)

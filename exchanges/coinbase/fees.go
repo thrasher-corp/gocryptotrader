@@ -31,9 +31,6 @@ func (e *Exchange) GetTransactionSummary(ctx context.Context, req *TransactionSu
 	if err := e.SendAuthenticatedHTTPRequest(ctx, advancedTradePrivateEPL, http.MethodGet, advancedTradePath+"transaction_summary", params, nil, &resp); err != nil {
 		return nil, err
 	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
 	return resp, nil
 }
 

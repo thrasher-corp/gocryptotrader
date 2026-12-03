@@ -173,7 +173,7 @@ func newOrderNotFoundServerExchange(t *testing.T) *Exchange {
 	}))
 }
 
-func TestCancelOrders(t *testing.T) { //nolint:tparallel // the live case runs before the cases on local servers
+func TestCancelOrders(t *testing.T) {
 	t.Parallel()
 	_, err := e.CancelOrders(t.Context(), nil)
 	require.ErrorIs(t, err, errOrderIDRequired, "CancelOrders must require an order ID")
@@ -228,6 +228,13 @@ func TestCancelOrders(t *testing.T) { //nolint:tparallel // the live case runs b
 	assert.ErrorIs(t, err, common.ErrNoResponse, "CancelOrders should error for a null response")
 	_, err = newUnavailableServerExchange(t).CancelOrders(t.Context(), []string{testSandboxOrderID})
 	assert.ErrorIs(t, err, request.ErrBadStatus, "CancelOrders should return the request failure")
+
+	t.Run("returns no response with an answer that does not decode", func(t *testing.T) {
+		t.Parallel()
+		resp, err := newResponseServerExchange(t, `{"results":[{"order_id":"`+testSandboxOrderID+`","success":"yes"}]}`).CancelOrders(t.Context(), []string{testSandboxOrderID})
+		assert.Error(t, err, "CancelOrders should error for an answer that does not decode")
+		assert.Nil(t, resp, "CancelOrders should return no response with an answer that does not decode")
+	})
 }
 
 func TestClosePosition(t *testing.T) { //nolint:tparallel // the live case runs before the cases on local servers
