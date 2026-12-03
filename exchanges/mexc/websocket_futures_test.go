@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -38,6 +39,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/futures"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/kline"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/margin"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/mexc/futurespb"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/orderbook"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
@@ -49,26 +51,36 @@ import (
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
 	mockws "github.com/thrasher-corp/gocryptotrader/internal/testing/websocket"
 	"github.com/thrasher-corp/gocryptotrader/types/decimal"
+	"google.golang.org/protobuf/encoding/protowire"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
-// The public frames below were pushed by the venue on 2026-10-24; the private ones are its documented examples
+// The market pushes below were pushed by the venue as protobuf on 2026-12-03, kept here in hex. futuresDealPush is of a
+// subscription with merging off and futuresMergedDealPush of one without; futuresKlinePush is of an inverse contract and
+// futuresLinearKlinePush of a linear one. The private frames are the venue's documented examples
 const (
-	futuresTickerFrame = `{"symbol":"BTC_USDT","data":{"symbol":"BTC_USDT","lastPrice":80591.4,"riseFallRate":-0.0129,` +
-		`"fairPrice":80591.5,"indexPrice":80628.1,"volume24":361800379,"amount24":2939324762.13142,"maxBidPrice":88690.9,` +
-		`"minAskPrice":72565.2,"lower24Price":80409.4,"high24Price":82032.7,"timestamp":1792842497019,"bid1":80590,` +
-		`"ask1":80590.1,"holdVol":489668514,"riseFallValue":-1059.8,"fundingRate":0.000034,"zone":"UTC+8",` +
-		`"riseFallRates":[-0.0129,-0.0089,-0.0401,0.2562,0.0331,-0.2662],"riseFallRatesOfTimezone":[-0.0130,-0.0070,-0.0129]},` +
-		`"channel":"push.ticker","ts":1792842497019}`
-	futuresDealsFrame = `{"symbol":"BTC_USDT","data":[{"p":80585.5,"v":7739,"T":2,"O":1,"M":2,"t":1792842498973,` +
-		`"i":"16745103311","cts":"1792842498973"},{"p":80590.1,"v":4,"T":1,"O":3,"M":1,"t":1792842498334,"i":"16745103221",` +
-		`"cts":"1792842498334"}],"channel":"push.deal","ts":1792842498973}`
-	futuresDealFrame = `{"symbol":"BTC_USDT","data":{"p":80590,"v":5,"T":2,"O":3,"M":1,"t":1792842497333,"i":"16745103083",` +
-		`"cts":"1792842497333"},"channel":"push.deal","ts":1792842497333}`
-	futuresDepthFrame = `{"symbol":"BTC_USDT","data":{"cts":1792842498876,"asks":[[80590.1,46440,12],[80590.4,184,1]],` +
-		`"bids":[[80590.0,1074,2],[80589.8,184,1]],"version":42904820315},"channel":"push.depth.full","ts":1792842498880}`
-	futuresKlineFrame = `{"symbol":"BTC_USD","data":{"symbol":"BTC_USD","interval":"Min15","t":1792842300,"o":80479.5,` +
-		`"c":80490.8,"h":80490.8,"l":80479.4,"a":0.0708234966710365,"q":57,"ro":80479.4,"rc":80490.8,"rh":80490.8,` +
-		`"rl":80479.4},"channel":"push.kline","ts":1792842500159}`
+	futuresTickerPush = "0a084254435f55534454120b707573682e7469636b65721891c4ced6a3348a7e8a020a084254435f55534454120735363339372e321a072d" +
+		"302e30353438220735363338342e342a0735363431312e3332093630393330393930333a10333538363031333732372e3633323936420736" +
+		"323035322e344a0735303737302e31520735353833352e345a0736303732372e376091c4ced6a3346a0735363339372e3272073536333937" +
+		"2e337a093839393534323038308201072d333236392e398a0108302e3030303030319201055554432b389a01072d302e303534389a01072d" +
+		"302e303332389a01072d302e323732309a01072d302e333036349a01072d302e303636339a01072d302e33373839a201072d302e30353738" +
+		"a201072d302e30343234a201072d302e30353438"
+	futuresDealPush = "0a084254435f555344541209707573682e6465616c18fcd0ced6a334aa7d270a0735363335382e311202393118012003280230f1d0ced6a3" +
+		"3438f0fca8a74040f1d0ced6a334"
+	futuresMergedDealPush = "0a084254435f555344541209707573682e6465616c18968cc9d5a334aa7d210a05353639373412043137353518012003280230968cc9d5a3" +
+		"3440968cc9d5a334"
+	futuresDepthPush = "0a084254435f55534454120f707573682e64657074682e66756c6c18c9d2ced6a334fa7dd5010a130a0735363335312e3312063233313938" +
+		"3718010a120a0735363335312e341205323738343018010a130a0735363335312e35120631343434323018010a120a0735363335312e3612" +
+		"05313132373818010a120a0735363335312e3712053133313037180112130a0735363335312e321206323030393738180112110a07353633" +
+		"35312e31120437313235180112110a0735363335312e30120437313532180112110a0735363335302e39120437313335180112110a073536" +
+		"3335302e3812043732373818011884868aaaa40120c4d2ced6a334"
+	futuresKlinePush = "0a074254435f555344120a707573682e6b6c696e6518cae0ced6a334aa8301730a074254435f555344100418f8b4c4d80622053536313939" +
+		"2a0735363237382e37320735363332342e343a0735353736392e31421333332e343438333435363533313232323237384a05313837373452" +
+		"0735363137382e375a0735363237382e37620735363332342e346a0735353736392e31"
+	futuresLinearKlinePush = "0a084254435f55534454120a707573682e6b6c696e6518998cc9d5a334aa8301670a084254435f55534454100218f8a5c4d8062207353639" +
+		"36362e382a053536393734320535363937343a0735363935352e39420c3131323635392e38333039334a053139373736520735363936362e" +
+		"395a053536393734620535363937346a0735363935352e39"
 	futuresOrderFrame = `{"channel":"push.personal.order","data":{"orderId":123456789,"symbol":"BTC_USDT","positionId":987654321,` +
 		`"price":45000.5,"vol":10,"leverage":20,"side":1,"category":1,"orderType":1,"dealAvgPrice":45000.0,"dealVol":5,` +
 		`"orderMargin":2250.0,"usedMargin":1125.0,"takerFee":0.1125,"makerFee":0.09,"profit":0,"feeCurrency":"USDT",` +
@@ -88,24 +100,70 @@ const (
 		`"version":3},"ts":1760942212000}`
 )
 
-// futuresTickerFramePrice returns futuresTickerFrame as an exchange stores it. The fair price is the mark price, and
-// the base volume and open interest are the contracts times their size
-func futuresTickerFramePrice(exchangeName string) *ticker.Price {
+// futuresTickerPushPrice returns futuresTickerPush as an exchange stores it. The fair price is the mark price, and the
+// base volume and open interest are the contracts times their size
+func futuresTickerPushPrice(exchangeName string) *ticker.Price {
+	contractSize := 0.0001
 	return &ticker.Price{
-		Last:         80591.4,
-		High:         82032.7,
-		Low:          80409.4,
-		Bid:          80590,
-		Ask:          80590.1,
-		BaseVolume:   36180.0379,
-		QuoteVolume:  2939324762.13142,
-		OpenInterest: 48966.8514,
-		MarkPrice:    80591.5,
-		IndexPrice:   80628.1,
+		Last:         56397.2,
+		High:         60727.7,
+		Low:          55835.4,
+		Bid:          56397.2,
+		Ask:          56397.3,
+		BaseVolume:   609309903 * contractSize,
+		QuoteVolume:  3586013727.63296,
+		OpenInterest: 899542080 * contractSize,
+		MarkPrice:    56384.4,
+		IndexPrice:   56411.3,
 		Pair:         futuresTradablePair,
 		ExchangeName: exchangeName,
 		AssetType:    asset.Futures,
-		LastUpdated:  time.UnixMilli(1792842497019),
+		LastUpdated:  time.UnixMilli(1796283277841),
+	}
+}
+
+func futuresPush(t *testing.T, pushHex string) []byte {
+	t.Helper()
+	push, err := hex.DecodeString(pushHex)
+	require.NoError(t, err, "the push's hex must decode")
+	return push
+}
+
+func decodeFuturesPush(t *testing.T, pushHex string) *futurespb.ContractWrapper {
+	t.Helper()
+	push := new(futurespb.ContractWrapper)
+	require.NoError(t, proto.Unmarshal(futuresPush(t, pushHex), push), "the push must decode")
+	return push
+}
+
+func futuresPushWith(t *testing.T, pushHex string, edit func(*futurespb.ContractWrapper)) []byte {
+	t.Helper()
+	push := decodeFuturesPush(t, pushHex)
+	edit(push)
+	b, err := proto.Marshal(push)
+	require.NoError(t, err, "the changed push must encode")
+	return b
+}
+
+// assertFuturesPushNumbersNamed checks that a malformed number in each of the given fields of a push's member is
+// refused, naming the field
+func assertFuturesPushNumbersNamed(t *testing.T, pushHex string, member func(*futurespb.ContractWrapper) proto.Message, fields ...string) {
+	t.Helper()
+	for _, field := range fields {
+		t.Run(field, func(t *testing.T) {
+			t.Parallel()
+			var name string
+			push := futuresPushWith(t, pushHex, func(w *futurespb.ContractWrapper) {
+				m := member(w).ProtoReflect()
+				fd := m.Descriptor().Fields().ByName(protoreflect.Name(field))
+				require.NotNilf(t, fd, "%s must be a field of %s", field, m.Descriptor().Name())
+				m.Set(fd, protoreflect.ValueOfString("x"))
+				name = string(m.Descriptor().Name()) + "." + field
+			})
+			err := newFuturesWebsocketTestExchange(t).WebsocketFuturesHandleData(t.Context(), nil, push)
+			require.ErrorIs(t, err, strconv.ErrSyntax, "WebsocketFuturesHandleData must refuse a malformed number")
+			assert.ErrorContains(t, err, "futures push field "+name+":", "the refusal should name the field")
+		})
 	}
 }
 
@@ -185,39 +243,195 @@ func requireNothingRelayed(t *testing.T, ex *Exchange) {
 
 func TestProcessFuturesTicker(t *testing.T) {
 	t.Parallel()
-	ex := newFuturesWebsocketTestExchange(t)
-	require.NoError(t, ex.WebsocketFuturesHandleData(t.Context(), nil, []byte(futuresTickerFrame)), "WebsocketFuturesHandleData must not error")
+	for _, tc := range []struct {
+		name string
+		edit func(*futurespb.ContractWrapper)
+		// update changes the ticker stored from the push as it is
+		update  func(*ticker.Price)
+		stamped bool
+		err     error
+		field   string
+	}{
+		{name: "pushed ticker"},
+		{
+			// The capture's best bid is its last price
+			name:   "the bid read from the best bid",
+			edit:   func(w *futurespb.ContractWrapper) { w.GetTickerDetail().Bid1 = "56396.9" },
+			update: func(p *ticker.Price) { p.Bid = 56396.9 },
+		},
+		{
+			// The capture's wrapper repeats the ticker's time and contract
+			name: "the ticker's own time and contract",
+			edit: func(w *futurespb.ContractWrapper) { w.Ts, w.Symbol = 1796283277999, "ETH_USDT" },
+		},
+		{
+			name:    "a ticker without a time, stamped when stored",
+			edit:    func(w *futurespb.ContractWrapper) { w.GetTickerDetail().Timestamp = 0 },
+			stamped: true,
+		},
+		{
+			// An inverse contract's base volume is its turnover, and its quote volume and open interest are its
+			// contracts times their size
+			name: "an inverse contract's ticker",
+			edit: func(w *futurespb.ContractWrapper) { w.Symbol, w.GetTickerDetail().Symbol = "BTC_USD", "BTC_USD" },
+			update: func(p *ticker.Price) {
+				p.Pair, p.BaseVolume, p.QuoteVolume, p.OpenInterest = futuresInversePair, 3586013727.63296, 609309903*100, 899542080*100
+			},
+		},
+		{
+			name: "a ticker the store refuses",
+			edit: func(w *futurespb.ContractWrapper) { w.GetTickerDetail().Bid1 = "56397.3" },
+			err:  ticker.ErrBidEqualsAsk,
+		},
+		{
+			name:  "a malformed number",
+			edit:  func(w *futurespb.ContractWrapper) { w.GetTickerDetail().LastPrice = "56397,2" },
+			err:   strconv.ErrSyntax,
+			field: "TickerDetail.lastPrice",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newFuturesWebsocketTestExchange(t)
+			push := futuresPush(t, futuresTickerPush)
+			if tc.edit != nil {
+				push = futuresPushWith(t, futuresTickerPush, tc.edit)
+			}
+			exp := futuresTickerPushPrice(ex.Name)
+			if tc.update != nil {
+				tc.update(exp)
+			}
+			before := time.Now()
+			err := ex.WebsocketFuturesHandleData(t.Context(), nil, push)
+			if tc.err != nil {
+				require.ErrorIs(t, err, tc.err, "WebsocketFuturesHandleData must refuse the push")
+				if tc.field != "" {
+					assert.ErrorContains(t, err, "futures push field "+tc.field+":", "the refusal should name the field")
+				}
+				requireNothingRelayed(t, ex)
+				_, err = ticker.GetTicker(ex.Name, exp.Pair, asset.Futures)
+				assert.ErrorIs(t, err, ticker.ErrTickerNotFound, "no ticker should be stored")
+				return
+			}
+			require.NoError(t, err, "WebsocketFuturesHandleData must not error")
+			tick, ok := relayed(t, ex).(*ticker.Price)
+			require.True(t, ok, "a ticker must be relayed")
+			require.NotNil(t, tick, "the relayed ticker must not be nil")
+			stored, err := ticker.GetTicker(ex.Name, exp.Pair, asset.Futures)
+			require.NoError(t, err, "the ticker must be stored before it is relayed")
+			assert.Equal(t, tick, stored, "the relayed ticker should be the stored one")
+			if tc.stamped {
+				assert.WithinRange(t, tick.LastUpdated, before, time.Now(), "the ticker should be stamped with the time it is stored")
+				exp.LastUpdated = tick.LastUpdated
+			}
+			assert.Equal(t, exp, tick, "the ticker should be mapped")
+		})
+	}
 
-	tick, ok := relayed(t, ex).(*ticker.Price)
-	require.True(t, ok, "a ticker must be relayed")
-	stored, err := ticker.GetTicker(ex.Name, futuresTradablePair, asset.Futures)
-	require.NoError(t, err, "the ticker must be stored before it is relayed")
-	assert.Equal(t, tick, stored, "the relayed ticker should be the stored one")
-	assert.Equal(t, futuresTickerFramePrice(ex.Name), tick, "the ticker should be mapped")
+	t.Run("a malformed number names its field", func(t *testing.T) {
+		t.Parallel()
+		assertFuturesPushNumbersNamed(t, futuresTickerPush, func(w *futurespb.ContractWrapper) proto.Message { return w.GetTickerDetail() },
+			"lastPrice", "high24Price", "lower24Price", "bid1", "ask1", "volume24", "amount24", "holdVol", "fairPrice", "indexPrice")
+	})
 }
 
 func TestProcessFuturesOrderbook(t *testing.T) {
 	t.Parallel()
-	ex := newFuturesWebsocketTestExchange(t)
-	require.NoError(t, ex.WebsocketFuturesHandleData(t.Context(), nil, []byte(futuresDepthFrame)), "WebsocketFuturesHandleData must not error")
-
-	book, err := orderbook.Get(ex.Name, futuresTradablePair, asset.Futures)
-	require.NoError(t, err, "the snapshot must be loaded")
-	assert.False(t, book.InsertedAt.IsZero(), "the book should record when it was loaded")
-	book.InsertedAt = time.Time{}
-	// The version is the update ID, the matching engine's time the update time, and the push's time is recorded
-	exp := &orderbook.Book{
-		Bids:              orderbook.Levels{{Price: 80590, Amount: 1074, OrderCount: 2}, {Price: 80589.8, Amount: 184, OrderCount: 1}},
-		Asks:              orderbook.Levels{{Price: 80590.1, Amount: 46440, OrderCount: 12}, {Price: 80590.4, Amount: 184, OrderCount: 1}},
-		Exchange:          ex.Name,
-		Pair:              futuresTradablePair,
-		Asset:             asset.Futures,
-		LastUpdated:       time.UnixMilli(1792842498876),
-		LastPushed:        time.UnixMilli(1792842498880),
-		LastUpdateID:      42904820315,
-		ValidateOrderbook: true,
+	for _, tc := range []struct {
+		name string
+		edit func(*futurespb.ContractWrapper)
+		// update changes the book loaded from the push as it is
+		update func(*orderbook.Book)
+		err    error
+		field  string
+		// deployed marks a push refused as its snapshot is loaded, after the manager has deployed the contract's empty
+		// book; a push refused before then leaves no book
+		deployed bool
+	}{
+		{name: "pushed book"},
+		{
+			name:   "a push without the matching engine's time is stamped with its own",
+			edit:   func(w *futurespb.ContractWrapper) { w.GetDepthInfo().Cts = 0 },
+			update: func(b *orderbook.Book) { b.LastUpdated = b.LastPushed },
+		},
+		{
+			name:     "a push without a time",
+			edit:     func(w *futurespb.ContractWrapper) { w.Ts, w.GetDepthInfo().Cts = 0, 0 },
+			err:      orderbook.ErrLastUpdatedNotSet,
+			deployed: true,
+		},
+		{
+			name:  "a malformed bid",
+			edit:  func(w *futurespb.ContractWrapper) { w.GetDepthInfo().Bids[2].Price = "56351,0" },
+			err:   strconv.ErrSyntax,
+			field: "DepthInfo.bids.price",
+		},
+		{
+			name:  "a malformed ask",
+			edit:  func(w *futurespb.ContractWrapper) { w.GetDepthInfo().Asks[0].Vol = "231987 contracts" },
+			err:   strconv.ErrSyntax,
+			field: "DepthInfo.asks.vol",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newFuturesWebsocketTestExchange(t)
+			push := futuresPush(t, futuresDepthPush)
+			if tc.edit != nil {
+				push = futuresPushWith(t, futuresDepthPush, tc.edit)
+			}
+			err := ex.WebsocketFuturesHandleData(t.Context(), nil, push)
+			if tc.err != nil {
+				require.ErrorIs(t, err, tc.err, "WebsocketFuturesHandleData must refuse the push")
+				if tc.field != "" {
+					assert.ErrorContains(t, err, "futures push field "+tc.field+":", "the refusal should name the field")
+				}
+				requireNothingRelayed(t, ex)
+				book, err := orderbook.Get(ex.Name, futuresTradablePair, asset.Futures)
+				if !tc.deployed {
+					assert.ErrorIs(t, err, orderbook.ErrOrderbookNotFound, "no book should be deployed for a push refused before it is loaded")
+					return
+				}
+				require.NoError(t, err, "the contract's book must be readable")
+				assert.Empty(t, book.Bids, "no bids should be loaded")
+				assert.Empty(t, book.Asks, "no asks should be loaded")
+				return
+			}
+			require.NoError(t, err, "WebsocketFuturesHandleData must not error")
+			book, err := orderbook.Get(ex.Name, futuresTradablePair, asset.Futures)
+			require.NoError(t, err, "the snapshot must be loaded")
+			assert.False(t, book.InsertedAt.IsZero(), "the book should record when it was loaded")
+			book.InsertedAt = time.Time{}
+			// The version is the update ID, the matching engine's time the update time, and the push's time is recorded
+			exp := &orderbook.Book{
+				Bids: orderbook.Levels{
+					{Price: 56351.2, Amount: 200978, OrderCount: 1},
+					{Price: 56351.1, Amount: 7125, OrderCount: 1},
+					{Price: 56351, Amount: 7152, OrderCount: 1},
+					{Price: 56350.9, Amount: 7135, OrderCount: 1},
+					{Price: 56350.8, Amount: 7278, OrderCount: 1},
+				},
+				Asks: orderbook.Levels{
+					{Price: 56351.3, Amount: 231987, OrderCount: 1},
+					{Price: 56351.4, Amount: 27840, OrderCount: 1},
+					{Price: 56351.5, Amount: 144420, OrderCount: 1},
+					{Price: 56351.6, Amount: 11278, OrderCount: 1},
+					{Price: 56351.7, Amount: 13107, OrderCount: 1},
+				},
+				Exchange:          ex.Name,
+				Pair:              futuresTradablePair,
+				Asset:             asset.Futures,
+				LastUpdated:       time.UnixMilli(1796283279684),
+				LastPushed:        time.UnixMilli(1796283279689),
+				LastUpdateID:      44111659780,
+				ValidateOrderbook: true,
+			}
+			if tc.update != nil {
+				tc.update(exp)
+			}
+			assert.Equal(t, exp, book, "the snapshot should be loaded")
+		})
 	}
-	assert.Equal(t, exp, book, "the snapshot should be loaded")
 }
 
 func TestProcessFuturesOrder(t *testing.T) {
@@ -270,58 +484,224 @@ func TestProcessFuturesAsset(t *testing.T) {
 
 func TestProcessFuturesTrades(t *testing.T) {
 	t.Parallel()
-	ex := newFuturesWebsocketTestExchange(t)
-	ex.SetSaveTradeDataStatus(false)
-	ex.SetTradeFeedStatus(false)
-	require.NoError(t, ex.WebsocketFuturesHandleData(t.Context(), nil, []byte(futuresDealsFrame)), "WebsocketFuturesHandleData must not error")
-	requireNothingRelayed(t, ex)
-
-	ex.SetTradeFeedStatus(true)
-	require.NoError(t, ex.WebsocketFuturesHandleData(t.Context(), nil, []byte(futuresDealsFrame)), "WebsocketFuturesHandleData must not error")
-	trades, ok := relayed(t, ex).([]trade.Data)
-	require.True(t, ok, "trades must be relayed")
-	// A taker sell is a sell and a taker buy a buy, and the amounts are in contracts
-	exp := []trade.Data{
-		{TID: "16745103311", Exchange: ex.Name, CurrencyPair: futuresTradablePair, AssetType: asset.Futures, Side: order.Sell, Price: 80585.5, Amount: 7739, Timestamp: time.UnixMilli(1792842498973)},
-		{TID: "16745103221", Exchange: ex.Name, CurrencyPair: futuresTradablePair, AssetType: asset.Futures, Side: order.Buy, Price: 80590.1, Amount: 4, Timestamp: time.UnixMilli(1792842498334)},
+	// A taker buy is a buy and the amounts are in contracts; a trade pushed with merging off carries its trade ID
+	unmerged := trade.Data{TID: "17262329456", CurrencyPair: futuresTradablePair, AssetType: asset.Futures, Side: order.Buy, Price: 56358.1, Amount: 91, Timestamp: time.UnixMilli(1796283279473)}
+	merged := trade.Data{CurrencyPair: futuresTradablePair, AssetType: asset.Futures, Side: order.Buy, Price: 56974, Amount: 1755, Timestamp: time.UnixMilli(1796281091606)}
+	listed := func(deals ...*futurespb.Deal) func(*futurespb.ContractWrapper) {
+		return func(w *futurespb.ContractWrapper) {
+			w.Data = &futurespb.ContractWrapper_Deals{Deals: &futurespb.Deals{Deals: deals}}
+		}
 	}
-	assert.Equal(t, exp, trades, "every merged trade should be relayed")
+	malformed := decodeFuturesPush(t, futuresDealPush).GetDeal()
+	malformed.V = new("91 contracts")
+	for _, tc := range []struct {
+		name    string
+		pushHex string
+		edit    func(*futurespb.ContractWrapper)
+		feedOff bool
+		saveOn  bool
+		exp     []trade.Data
+		err     error
+		field   string
+	}{
+		{name: "trade feed and saving off", pushHex: futuresDealPush, feedOff: true},
+		{name: "a trade pushed with merging off", pushHex: futuresDealPush, exp: []trade.Data{unmerged}},
+		{name: "a merged trade, which has no trade ID", pushHex: futuresMergedDealPush, exp: []trade.Data{merged}},
+		{
+			name:    "a taker sell",
+			pushHex: futuresDealPush,
+			edit:    func(w *futurespb.ContractWrapper) { w.GetDeal().T = new(int32(2)) },
+			exp:     []trade.Data{{TID: unmerged.TID, CurrencyPair: futuresTradablePair, AssetType: asset.Futures, Side: order.Sell, Price: 56358.1, Amount: 91, Timestamp: unmerged.Timestamp}},
+		},
+		{
+			// The capture's matching time is the trade's time
+			name:    "a trade's own time rather than its matching time",
+			pushHex: futuresDealPush,
+			edit:    func(w *futurespb.ContractWrapper) { w.GetDeal().Cts = 1796283279999 },
+			exp:     []trade.Data{unmerged},
+		},
+		{
+			name:    "a trade whose ID is 0, which marks none",
+			pushHex: futuresDealPush,
+			edit:    func(w *futurespb.ContractWrapper) { w.GetDeal().I = new(int64(0)) },
+			exp:     []trade.Data{{CurrencyPair: futuresTradablePair, AssetType: asset.Futures, Side: order.Buy, Price: 56358.1, Amount: 91, Timestamp: unmerged.Timestamp}},
+		},
+		{
+			name:    "a trade without a time",
+			pushHex: futuresDealPush,
+			edit:    func(w *futurespb.ContractWrapper) { w.GetDeal().Ts = nil },
+			exp:     []trade.Data{{TID: unmerged.TID, CurrencyPair: futuresTradablePair, AssetType: asset.Futures, Side: order.Buy, Price: 56358.1, Amount: 91}},
+		},
+		{
+			name:    "a list of trades",
+			pushHex: futuresDealPush,
+			edit:    listed(decodeFuturesPush(t, futuresDealPush).GetDeal(), decodeFuturesPush(t, futuresMergedDealPush).GetDeal()),
+			exp:     []trade.Data{unmerged, merged},
+		},
+		{name: "an empty list of trades", pushHex: futuresDealPush, edit: listed()},
+		{
+			name:    "a malformed volume",
+			pushHex: futuresDealPush,
+			edit:    func(w *futurespb.ContractWrapper) { w.GetDeal().V = new("91 contracts") },
+			err:     strconv.ErrSyntax,
+			field:   "Deal.v",
+		},
+		{
+			name:    "a malformed volume after a valid trade while only saving is on",
+			pushHex: futuresDealPush,
+			edit:    listed(decodeFuturesPush(t, futuresDealPush).GetDeal(), malformed),
+			feedOff: true,
+			saveOn:  true,
+			err:     strconv.ErrSyntax,
+			field:   "Deal.v",
+		},
+		{
+			name:    "a malformed volume before a valid trade while only saving is on",
+			pushHex: futuresDealPush,
+			edit:    listed(malformed, decodeFuturesPush(t, futuresDealPush).GetDeal()),
+			feedOff: true,
+			saveOn:  true,
+			err:     strconv.ErrSyntax,
+			field:   "Deal.v",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newFuturesWebsocketTestExchange(t)
+			ex.SetSaveTradeDataStatus(tc.saveOn)
+			ex.SetTradeFeedStatus(!tc.feedOff)
+			push := futuresPush(t, tc.pushHex)
+			if tc.edit != nil {
+				push = futuresPushWith(t, tc.pushHex, tc.edit)
+			}
+			err := ex.WebsocketFuturesHandleData(t.Context(), nil, push)
+			if tc.err != nil {
+				require.ErrorIs(t, err, tc.err, "WebsocketFuturesHandleData must refuse the push")
+				assert.ErrorContains(t, err, "futures push field "+tc.field+":", "the refusal should name the field")
+				requireNothingRelayed(t, ex)
+				return
+			}
+			require.NoError(t, err, "WebsocketFuturesHandleData must not error")
+			if tc.exp == nil {
+				requireNothingRelayed(t, ex)
+				return
+			}
+			trades, ok := relayed(t, ex).([]trade.Data)
+			require.True(t, ok, "trades must be relayed")
+			exp := slices.Clone(tc.exp)
+			for i := range exp {
+				exp[i].Exchange = ex.Name
+			}
+			assert.Equal(t, exp, trades, "every pushed trade should be relayed in order")
+		})
+	}
 
-	require.NoError(t, ex.WebsocketFuturesHandleData(t.Context(), nil, []byte(futuresDealFrame)), "WebsocketFuturesHandleData must not error for an unmerged trade")
-	trades, ok = relayed(t, ex).([]trade.Data)
-	require.True(t, ok, "an unmerged trade must be relayed")
-	exp = []trade.Data{{TID: "16745103083", Exchange: ex.Name, CurrencyPair: futuresTradablePair, AssetType: asset.Futures, Side: order.Sell, Price: 80590, Amount: 5, Timestamp: time.UnixMilli(1792842497333)}}
-	assert.Equal(t, exp, trades, "the unmerged trade should be relayed")
+	t.Run("a malformed number names its field", func(t *testing.T) {
+		t.Parallel()
+		assertFuturesPushNumbersNamed(t, futuresDealPush, func(w *futurespb.ContractWrapper) proto.Message { return w.GetDeal() }, "p", "v")
+	})
 }
 
 func TestProcessFuturesCandle(t *testing.T) {
 	t.Parallel()
-	ex := newFuturesWebsocketTestExchange(t)
-	require.NoError(t, ex.WebsocketFuturesHandleData(t.Context(), nil, []byte(futuresKlineFrame)), "WebsocketFuturesHandleData must not error")
-
-	item, ok := relayed(t, ex).(kline.Item)
-	require.True(t, ok, "a candle must be relayed")
-	// The candle is stamped with its open in seconds, an inverse contract's base volume is its turnover, and a candle
-	// still forming is marked partial
-	exp := kline.Item{
-		Exchange: ex.Name,
-		Pair:     futuresInversePair,
-		Asset:    asset.Futures,
-		Interval: kline.FifteenMin,
-		Candles: []kline.Candle{{
-			Time:             time.Unix(1792842300, 0),
-			Open:             80479.5,
-			High:             80490.8,
-			Low:              80479.4,
-			Close:            80490.8,
-			Volume:           0.0708234966710365,
-			ValidationIssues: kline.PartialCandle,
-		}},
+	for _, tc := range []struct {
+		name    string
+		pushHex string
+		edit    func(*futurespb.ContractWrapper)
+		exp     kline.Item
+		err     error
+		field   string
+	}{
+		{
+			// An inverse contract's base volume is its turnover
+			name:    "an inverse contract's candle",
+			pushHex: futuresKlinePush,
+			exp: kline.Item{
+				Pair:     futuresInversePair,
+				Interval: kline.FifteenMin,
+				Candles:  []kline.Candle{{Time: time.Unix(1796283000, 0), Open: 56199, High: 56324.4, Low: 55769.1, Close: 56278.7, Volume: 33.4483456531222278}},
+			},
+		},
+		{
+			// A linear contract's base volume is its contracts times their size
+			name:    "a linear contract's candle",
+			pushHex: futuresLinearKlinePush,
+			exp: kline.Item{
+				Pair:     futuresTradablePair,
+				Interval: kline.OneMin,
+				Candles:  []kline.Candle{{Time: time.Unix(1796281080, 0), Open: 56966.8, High: 56974, Low: 56955.9, Close: 56974, Volume: 1.9776}},
+			},
+		},
+		{
+			// The capture's real closing, high and low prices are its own, and its wrapper repeats its contract
+			name:    "a candle's own prices and contract",
+			pushHex: futuresLinearKlinePush,
+			edit: func(w *futurespb.ContractWrapper) {
+				k := w.GetWsKline()
+				k.Rc, k.Rh, k.Rl, w.Symbol = new("56970.1"), new("56980.2"), new("56950.3"), "ETH_USDT"
+			},
+			exp: kline.Item{
+				Pair:     futuresTradablePair,
+				Interval: kline.OneMin,
+				Candles:  []kline.Candle{{Time: time.Unix(1796281080, 0), Open: 56966.8, High: 56974, Low: 56955.9, Close: 56974, Volume: 1.9776}},
+			},
+		},
+		{
+			name:    "a candle without a window start",
+			pushHex: futuresLinearKlinePush,
+			edit:    func(w *futurespb.ContractWrapper) { w.GetWsKline().T = 0 },
+			exp: kline.Item{
+				Pair:     futuresTradablePair,
+				Interval: kline.OneMin,
+				Candles:  []kline.Candle{{Open: 56966.8, High: 56974, Low: 56955.9, Close: 56974, Volume: 1.9776}},
+			},
+		},
+		{
+			name:    "an interval GoCryptoTrader does not subscribe to",
+			pushHex: futuresKlinePush,
+			edit:    func(w *futurespb.ContractWrapper) { w.GetWsKline().Interval = futurespb.Interval_Second1 },
+			err:     kline.ErrInvalidInterval,
+			field:   "Second1",
+		},
+		{
+			name:    "a malformed number",
+			pushHex: futuresKlinePush,
+			edit:    func(w *futurespb.ContractWrapper) { w.GetWsKline().O = "fifty-six thousand" },
+			err:     strconv.ErrSyntax,
+			field:   "WsKLine.o",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newFuturesWebsocketTestExchange(t)
+			push := futuresPush(t, tc.pushHex)
+			if tc.edit != nil {
+				push = futuresPushWith(t, tc.pushHex, tc.edit)
+			}
+			err := ex.WebsocketFuturesHandleData(t.Context(), nil, push)
+			if tc.err != nil {
+				require.ErrorIs(t, err, tc.err, "WebsocketFuturesHandleData must refuse the push")
+				assert.ErrorContains(t, err, tc.field, "the refusal should name what it refuses")
+				requireNothingRelayed(t, ex)
+				return
+			}
+			require.NoError(t, err, "WebsocketFuturesHandleData must not error")
+			item, ok := relayed(t, ex).(kline.Item)
+			require.True(t, ok, "a candle must be relayed")
+			// The candle is stamped with its open in seconds, and a candle still forming is marked partial
+			exp := tc.exp
+			exp.Exchange, exp.Asset = ex.Name, asset.Futures
+			exp.Candles = slices.Clone(exp.Candles)
+			exp.Candles[0].ValidationIssues = kline.PartialCandle
+			assert.Equal(t, exp, item, "the candle should be relayed")
+		})
 	}
-	assert.Equal(t, exp, item, "the candle should be relayed")
 
-	err := ex.WebsocketFuturesHandleData(t.Context(), nil, []byte(strings.Replace(futuresKlineFrame, `"interval":"Min15"`, `"interval":"Min3"`, 1)))
-	assert.ErrorIs(t, err, kline.ErrInvalidInterval, "an unknown interval should be refused")
+	t.Run("a malformed number names its field", func(t *testing.T) {
+		t.Parallel()
+		assertFuturesPushNumbersNamed(t, futuresKlinePush, func(w *futurespb.ContractWrapper) proto.Message { return w.GetWsKline() },
+			"o", "c", "h", "l", "a", "q")
+	})
 }
 
 func TestProcessFuturesFill(t *testing.T) {
@@ -413,8 +793,13 @@ func TestWebsocketFuturesHandleData(t *testing.T) {
 	}
 	requireNothingRelayed(t, ex)
 
-	// The cases share ex in order, each taking the next payload it relays
-	for _, frame := range []string{`{"channel":"push.unknown","data":{}}`, `{"channel":"surprise"}`, `null`} {
+	// The cases share ex in order, each taking the next payload it relays. The venue pushes market data as protobuf, so
+	// a market push in JSON is not read
+	for _, frame := range []string{
+		`{"channel":"push.unknown","data":{}}`,
+		`{"channel":"surprise"}`,
+		`{"symbol":"BTC_USDT","data":{"symbol":"BTC_USDT","lastPrice":80591.4,"bid1":80590,"ask1":80590.1},"channel":"push.ticker","ts":1792842497019}`,
+	} {
 		t.Run(frame, func(t *testing.T) {
 			require.NoErrorf(t, ex.WebsocketFuturesHandleData(t.Context(), nil, []byte(frame)), "WebsocketFuturesHandleData must not error for %s", frame)
 			warning, ok := relayed(t, ex).(websocket.UnhandledMessageWarning)
@@ -426,6 +811,181 @@ func TestWebsocketFuturesHandleData(t *testing.T) {
 	err := ex.WebsocketFuturesHandleData(t.Context(), &futuresReplyConnection{}, []byte(`{"channel":"rs.error","data":"Contract [FOO_BAR] not exists"}`))
 	assert.ErrorIs(t, err, errFuturesWebsocketRejected, "a refusal no request waits for should be reported")
 	assert.Error(t, ex.WebsocketFuturesHandleData(t.Context(), nil, []byte(`{"channel":`)), "a malformed frame should be refused")
+	assert.ErrorIs(t, ex.WebsocketFuturesHandleData(t.Context(), nil, []byte(`null`)), proto.Error, "a frame neither a JSON object nor protobuf should be refused")
+}
+
+func TestHandleFuturesMarketPush(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		pushHex string
+		relayed any
+		stored  bool
+	}{
+		{"ticker", futuresTickerPush, (*ticker.Price)(nil), true},
+		{"deal", futuresDealPush, []trade.Data(nil), false},
+		{"kline", futuresKlinePush, kline.Item{}, false},
+	} {
+		t.Run(tc.name+" is relayed", func(t *testing.T) {
+			t.Parallel()
+			ex := newFuturesWebsocketTestExchange(t)
+			require.NoError(t, ex.handleFuturesMarketPush(t.Context(), futuresPush(t, tc.pushHex)), "handleFuturesMarketPush must not error")
+			assert.IsType(t, tc.relayed, relayed(t, ex), "the push should be relayed by its handler")
+		})
+
+		t.Run(tc.name+" refused by a full relay and relayed once it has room", func(t *testing.T) {
+			t.Parallel()
+			ex := newFuturesWebsocketTestExchange(t)
+			ex.Websocket.DataHandler = stream.NewRelay(1)
+			require.NoError(t, ex.Websocket.DataHandler.Send(t.Context(), "filler"), "filling the relay must not error")
+			// The relay's error is unexported, so it is taken from a refusal of its own
+			refusal := errors.Unwrap(ex.Websocket.DataHandler.Send(t.Context(), "filler"))
+			require.Error(t, refusal, "the full relay must refuse a payload")
+			err := ex.handleFuturesMarketPush(t.Context(), futuresPush(t, tc.pushHex))
+			assert.ErrorIs(t, err, refusal, "handleFuturesMarketPush should return the relay's refusal")
+			if tc.stored {
+				_, err := ticker.GetTicker(ex.Name, futuresTradablePair, asset.Futures)
+				assert.NoError(t, err, "the ticker should be stored before the relay refuses it")
+			}
+			assert.Equal(t, "filler", relayed(t, ex), "the relay should hold only the filler")
+			require.NoError(t, ex.handleFuturesMarketPush(t.Context(), futuresPush(t, tc.pushHex)), "handleFuturesMarketPush must not error once the relay has room")
+			assert.IsType(t, tc.relayed, relayed(t, ex), "the next push should be relayed")
+		})
+	}
+
+	t.Run("depth is loaded", func(t *testing.T) {
+		t.Parallel()
+		ex := newFuturesWebsocketTestExchange(t)
+		require.NoError(t, ex.handleFuturesMarketPush(t.Context(), futuresPush(t, futuresDepthPush)), "handleFuturesMarketPush must not error")
+		_, err := orderbook.Get(ex.Name, futuresTradablePair, asset.Futures)
+		assert.NoError(t, err, "the pushed book should be loaded")
+	})
+
+	for _, tc := range []struct {
+		name string
+		edit func(*futurespb.ContractWrapper)
+	}{
+		{name: "a push without data its channel's decoder reads", edit: func(w *futurespb.ContractWrapper) { w.Data = nil }},
+		{name: "a push whose data the package's schema leaves out", edit: func(w *futurespb.ContractWrapper) {
+			w.Data = nil
+			// MEXC's schema carries a fair price as member 2013, which the package's trimmed copy leaves out
+			fairPrice := protowire.AppendString(protowire.AppendTag(nil, 1, protowire.BytesType), "BTC_USDT")
+			fairPrice = protowire.AppendString(protowire.AppendTag(fairPrice, 2, protowire.BytesType), "56358.1")
+			w.ProtoReflect().SetUnknown(protowire.AppendBytes(protowire.AppendTag(nil, 2013, protowire.BytesType), fairPrice))
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newFuturesWebsocketTestExchange(t)
+			push := futuresPushWith(t, futuresTickerPush, func(w *futurespb.ContractWrapper) {
+				w.Channel = "push.fair.price"
+				tc.edit(w)
+			})
+			require.NoError(t, ex.handleFuturesMarketPush(t.Context(), push), "handleFuturesMarketPush must not error")
+			warning, ok := relayed(t, ex).(websocket.UnhandledMessageWarning)
+			require.True(t, ok, "the push must be reported as unhandled")
+			assert.Contains(t, warning.Message, "push.fair.price "+hex.EncodeToString(push), "the warning should carry the push's channel and the push in hex")
+		})
+	}
+
+	t.Run("a truncated push", func(t *testing.T) {
+		t.Parallel()
+		ex := newFuturesWebsocketTestExchange(t)
+		err := ex.handleFuturesMarketPush(t.Context(), futuresPush(t, futuresTickerPush)[:20])
+		assert.ErrorIs(t, err, proto.Error, "handleFuturesMarketPush should refuse a push it cannot decode")
+		requireNothingRelayed(t, ex)
+	})
+}
+
+func TestParseFuturesPushNumbers(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		values []string
+		exp    []float64
+		err    error
+		field  string
+	}{
+		{name: "no fields", exp: []float64{}},
+		{name: "numbers", values: []string{"56358.1", "91"}, exp: []float64{56358.1, 91}},
+		{name: "an omitted number is zero", values: []string{"56358.1", ""}, exp: []float64{56358.1, 0}},
+		{name: "a malformed number", values: []string{"56358.1", "91 contracts"}, err: strconv.ErrSyntax, field: "field1"},
+		{name: "a number out of range", values: []string{"1e400"}, err: strconv.ErrRange, field: "field0"},
+		{name: "not a number", values: []string{"NaN"}, err: errNumberNotFinite, field: "field0"},
+		{name: "an infinity", values: []string{"56358.1", "+Inf"}, err: errNumberNotFinite, field: "field1"},
+		{name: "a negative infinity", values: []string{"-Infinity"}, err: errNumberNotFinite, field: "field0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := make([]float64, len(tc.values))
+			fields := make([]futuresPushNumber, len(tc.values))
+			for i, v := range tc.values {
+				// A destination starting non-zero shows an omitted number is written as zero rather than skipped
+				got[i] = -1
+				fields[i] = futuresPushNumber{"field" + strconv.Itoa(i), v, &got[i]}
+			}
+			err := parseFuturesPushNumbers(fields...)
+			if tc.err != nil {
+				require.ErrorIs(t, err, tc.err, "parseFuturesPushNumbers must refuse the number")
+				assert.ErrorContains(t, err, "futures push field "+tc.field+":", "the refusal should name the field")
+				// Each row's refused number is its last
+				assert.ErrorContains(t, err, strconv.Quote(tc.values[len(tc.values)-1]), "the refusal should quote the number")
+				return
+			}
+			require.NoError(t, err, "parseFuturesPushNumbers must not error")
+			assert.Equal(t, tc.exp, got, "the numbers should be parsed")
+		})
+	}
+}
+
+func TestFuturesPushTime(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		ms   int64
+		exp  time.Time
+	}{
+		{name: "an omitted time is unset", exp: time.Time{}},
+		{name: "a time in milliseconds", ms: 1796283279684, exp: time.UnixMilli(1796283279684)},
+		{name: "the millisecond after the epoch", ms: 1, exp: time.UnixMilli(1)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.exp, futuresPushTime(tc.ms), "the push's time should be read from milliseconds")
+		})
+	}
+}
+
+func TestFuturesPushLevels(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		items []*futurespb.DepthItem
+		exp   orderbook.Levels
+		err   error
+		field string
+	}{
+		{name: "no levels", exp: orderbook.Levels{}},
+		{
+			name:  "levels",
+			items: []*futurespb.DepthItem{{Price: "56351.3", Vol: "231987", Count: 1}, {Price: "56351.4", Vol: "27840", Count: 3}},
+			exp:   orderbook.Levels{{Price: 56351.3, Amount: 231987, OrderCount: 1}, {Price: 56351.4, Amount: 27840, OrderCount: 3}},
+		},
+		{name: "a malformed price", items: []*futurespb.DepthItem{{Price: "56351,3", Vol: "231987", Count: 1}}, err: strconv.ErrSyntax, field: "DepthInfo.asks.price"},
+		{name: "a malformed volume", items: []*futurespb.DepthItem{{Price: "56351.3", Vol: "many", Count: 1}}, err: strconv.ErrSyntax, field: "DepthInfo.asks.vol"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			levels, err := futuresPushLevels("DepthInfo.asks", tc.items)
+			if tc.err != nil {
+				require.ErrorIs(t, err, tc.err, "futuresPushLevels must refuse the level")
+				assert.ErrorContains(t, err, "futures push field "+tc.field+":", "the refusal should name the side and field")
+				return
+			}
+			require.NoError(t, err, "futuresPushLevels must not error")
+			assert.Equal(t, tc.exp, levels, "the levels should be read in order")
+		})
+	}
 }
 
 // futuresReplyConnection answers each futures websocket request with a recorded reply, or fails to send it with err,
@@ -1351,6 +1911,41 @@ func TestWebsocketFuturesLogin(t *testing.T) {
 	require.ErrorIs(t, ex.websocketFuturesLogin(t.Context(), refused), errFuturesWebsocketRejected, "a refused login must be returned")
 	require.ErrorIs(t, ex.websocketFuturesLogin(t.Context(), refused), errFuturesWebsocketRejected, "a refused login must be tried again")
 	assert.Len(t, refused.sent, 2, "a refused login should not be remembered")
+
+	t.Run("stamps and signs each login with the time it is attempted", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			ex := newFuturesWebsocketTestExchange(t)
+			ex.API.AuthenticatedWebsocketSupport = true
+			// The credentials travel only in the login's context, so a login reading them without it is refused
+			ctx := accounts.DeployCredentialsToContext(t.Context(), &accounts.Credentials{Key: "test-key", Secret: "test-secret"})
+			refused := &futuresReplyConnection{reply: []byte(`{"channel":"rs.error","data":"Apikey doesn't exist!","ts":1792842495741}`)}
+			accepted := &futuresReplyConnection{reply: []byte(`{"channel":"rs.login","data":"success","ts":"1587442022003"}`)}
+			reconnected := &futuresReplyConnection{reply: []byte(`{"channel":"rs.login","data":"success","ts":"1587442023004"}`)}
+			// A millisecond over a second apart, so a reused time, or one cut to hundredths, tenths or whole seconds, differs
+			for i, login := range []struct {
+				conn *futuresReplyConnection
+				err  error
+			}{{refused, errFuturesWebsocketRejected}, {refused, errFuturesWebsocketRejected}, {accepted, nil}, {reconnected, nil}} {
+				requestTime := strconv.FormatInt(time.Now().UnixMilli(), 10)
+				require.ErrorIsf(t, ex.websocketFuturesLogin(ctx, login.conn), login.err, "login %d must be answered as the venue answers it", i+1)
+				require.NotEmptyf(t, login.conn.sent, "login %d must be sent", i+1)
+				// Marshalled as the connection marshals it, so a time sent as a number, quoted twice or under another key differs
+				payload, err := json.Marshal(login.conn.sent[len(login.conn.sent)-1])
+				require.NoErrorf(t, err, "login %d must marshal", i+1)
+				var sent map[string]any
+				require.NoErrorf(t, json.Unmarshal(payload, &sent), "login %d must decode", i+1)
+				mac, err := crypto.GetHMAC(crypto.HashSHA256, []byte("test-key"+requestTime), []byte("test-secret"))
+				require.NoError(t, err, "GetHMAC must not error")
+				exp := map[string]any{
+					"method": futuresMethodLogin,
+					"param":  map[string]any{"apiKey": "test-key", "reqTime": requestTime, "signature": hex.EncodeToString(mac)},
+				}
+				assert.Equalf(t, exp, sent, "login %d should be sent whole, stamped and signed with the time it is attempted, in milliseconds", i+1)
+				time.Sleep(time.Second + time.Millisecond)
+			}
+		})
+	})
 }
 
 func TestFuturesChannelRequest(t *testing.T) {
@@ -1361,12 +1956,15 @@ func TestFuturesChannelRequest(t *testing.T) {
 		sub    *subscription.Subscription
 		method string
 		params WebsocketFuturesChannelParams
+		// wire is the parameters as the venue is sent them
+		wire string
 	}{
-		{"ticker", &subscription.Subscription{Channel: subscription.TickerChannel, Pairs: pair}, "ticker", WebsocketFuturesChannelParams{Symbol: "BTC_USDT"}},
-		{"trades", &subscription.Subscription{Channel: subscription.AllTradesChannel, Pairs: pair}, "deal", WebsocketFuturesChannelParams{Symbol: "BTC_USDT"}},
-		{"orderbook", &subscription.Subscription{Channel: subscription.OrderbookChannel, Pairs: pair}, "depth.full", WebsocketFuturesChannelParams{Symbol: "BTC_USDT", Limit: 20}},
-		{"orderbook of 5 levels", &subscription.Subscription{Channel: subscription.OrderbookChannel, Pairs: pair, Levels: 5}, "depth.full", WebsocketFuturesChannelParams{Symbol: "BTC_USDT", Limit: 5}},
-		{"candles", &subscription.Subscription{Channel: subscription.CandlesChannel, Pairs: pair, Interval: kline.FourHour}, "kline", WebsocketFuturesChannelParams{Symbol: "BTC_USDT", Interval: "Hour4"}},
+		{"ticker", &subscription.Subscription{Channel: subscription.TickerChannel, Pairs: pair}, "ticker", WebsocketFuturesChannelParams{Symbol: "BTC_USDT"}, `{"symbol":"BTC_USDT"}`},
+		// The protobuf pushes merge a period's trades into one unless the subscription turns merging off
+		{"trades", &subscription.Subscription{Channel: subscription.AllTradesChannel, Pairs: pair}, "deal", WebsocketFuturesChannelParams{Symbol: "BTC_USDT", Reduce: new(false)}, `{"symbol":"BTC_USDT","reduce":false}`},
+		{"orderbook", &subscription.Subscription{Channel: subscription.OrderbookChannel, Pairs: pair}, "depth.full", WebsocketFuturesChannelParams{Symbol: "BTC_USDT", Limit: 20}, `{"symbol":"BTC_USDT","limit":20}`},
+		{"orderbook of 5 levels", &subscription.Subscription{Channel: subscription.OrderbookChannel, Pairs: pair, Levels: 5}, "depth.full", WebsocketFuturesChannelParams{Symbol: "BTC_USDT", Limit: 5}, `{"symbol":"BTC_USDT","limit":5}`},
+		{"candles", &subscription.Subscription{Channel: subscription.CandlesChannel, Pairs: pair, Interval: kline.FourHour}, "kline", WebsocketFuturesChannelParams{Symbol: "BTC_USDT", Interval: "Hour4"}, `{"symbol":"BTC_USDT","interval":"Hour4"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -1374,6 +1972,9 @@ func TestFuturesChannelRequest(t *testing.T) {
 			require.NoErrorf(t, err, "futuresChannelRequest must not error for %s", tc.sub.Channel)
 			assert.Equalf(t, tc.method, method, "%s should be the venue's %s channel", tc.sub.Channel, tc.method)
 			assert.Equalf(t, tc.params, *params, "%s should carry its parameters", tc.sub.Channel)
+			wire, err := json.Marshal(params)
+			require.NoError(t, err, "the parameters must encode")
+			assert.JSONEqf(t, tc.wire, string(wire), "%s should be sent the venue its parameters", tc.sub.Channel)
 		})
 	}
 	_, _, err := futuresChannelRequest(&subscription.Subscription{Channel: subscription.TickerChannel})
@@ -1940,17 +2541,20 @@ func TestMigratedSubscriptionsCoverFutures(t *testing.T) {
 
 // futuresVenue is a mock futures websocket venue. It acknowledges subscriptions and logins, refuses the contract or API
 // key it is told to, and a marker request's symbol, as no contract has it, and answers an unsubscription only to refuse
-// one. It pushes a frame after a subscription to a channel it holds one for, and beforeLogin ahead of its reply to an
-// accepted login, and records what it is sent
+// one. It pushes a binary frame after a subscription to a channel and contract it holds one for, as the venue pushes
+// market data as protobuf, and beforeLogin ahead of its reply to an accepted login, and records what it is sent
 type futuresVenue struct {
-	refuse      string
-	pushes      map[string]string
+	refuse string
+	// pushes holds the frame pushed after a subscription, by its method and contract
+	pushes      map[string][]byte
 	beforeLogin string
 	// atLogin is called when a login is accepted, before anything is written
 	atLogin func()
 	mu      sync.Mutex
 	conn    *gws.Conn
 	sent    []string
+	// requests holds each request's method and parameters as the venue reads them
+	requests []string
 }
 
 // delist makes the venue refuse a contract from now on, as it does one it no longer lists
@@ -1960,12 +2564,17 @@ func (v *futuresVenue) delist(symbol string) {
 	v.refuse = symbol
 }
 
-// write sends a frame, one at a time
+// write sends a text frame, one at a time
 func (v *futuresVenue) write(conn *gws.Conn, frame string) error {
+	return v.writeMessage(conn, gws.TextMessage, []byte(frame))
+}
+
+// writeMessage sends a frame of a websocket message type, one at a time
+func (v *futuresVenue) writeMessage(conn *gws.Conn, messageType int, frame []byte) error {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	v.conn = conn
-	return conn.WriteMessage(gws.TextMessage, []byte(frame))
+	return conn.WriteMessage(messageType, frame)
 }
 
 // push sends a frame to the connection the venue last wrote to
@@ -1984,6 +2593,13 @@ func (v *futuresVenue) methods() []string {
 	return slices.Clone(v.sent)
 }
 
+// requested returns the requests the venue has been sent
+func (v *futuresVenue) requested() []string {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return slices.Clone(v.requests)
+}
+
 // handle answers a request sent to the venue
 func (v *futuresVenue) handle(_ testing.TB, msg []byte, conn *gws.Conn) error {
 	var req struct {
@@ -1995,6 +2611,7 @@ func (v *futuresVenue) handle(_ testing.TB, msg []byte, conn *gws.Conn) error {
 	}
 	v.mu.Lock()
 	v.sent = append(v.sent, req.Method)
+	v.requests = append(v.requests, req.Method+" "+string(req.Param))
 	refuse := v.refuse
 	v.mu.Unlock()
 	switch {
@@ -2041,8 +2658,8 @@ func (v *futuresVenue) handle(_ testing.TB, msg []byte, conn *gws.Conn) error {
 		if err := v.write(conn, `{"channel":"rs.`+req.Method+`","data":"success","ts":1792842495741}`); err != nil {
 			return err
 		}
-		if push, ok := v.pushes[req.Method]; ok {
-			return v.write(conn, push)
+		if push, ok := v.pushes[req.Method+" "+params.Symbol]; ok {
+			return v.writeMessage(conn, gws.BinaryMessage, push)
 		}
 		return nil
 	}
@@ -2074,7 +2691,7 @@ func connectFuturesVenue(t *testing.T, ex *Exchange, venue *futuresVenue, subs s
 func TestWebsocketFuturesSubscribe(t *testing.T) {
 	t.Parallel()
 	ex := newFuturesWebsocketTestExchange(t)
-	venue := &futuresVenue{pushes: map[string]string{"sub.ticker": futuresTickerFrame, "sub.depth.full": futuresDepthFrame}}
+	venue := &futuresVenue{pushes: map[string][]byte{"sub.ticker BTC_USDT": futuresPush(t, futuresTickerPush), "sub.depth.full BTC_USDT": futuresPush(t, futuresDepthPush)}}
 	require.NoError(t, connectFuturesVenue(t, ex, venue, subscription.List{
 		{Enabled: true, Asset: asset.Futures, Channel: subscription.TickerChannel},
 		{Enabled: true, Asset: asset.Futures, Channel: subscription.OrderbookChannel, Levels: 5},
@@ -2087,7 +2704,10 @@ func TestWebsocketFuturesSubscribe(t *testing.T) {
 		got = append(got, s.QualifiedChannel)
 	}
 	assert.ElementsMatch(t, []string{"ticker@BTC_USDT", "ticker@BTC_USD", "depth.full@BTC_USDT@5", "depth.full@BTC_USD@5"}, got, "every acknowledged subscription should be recorded")
-	assert.ElementsMatch(t, []string{"sub.ticker", "sub.ticker", "sub.depth.full", "sub.depth.full"}, venue.methods(), "each subscription should be requested once")
+	assert.ElementsMatch(t, []string{
+		`sub.ticker {"symbol":"BTC_USDT"}`, `sub.ticker {"symbol":"BTC_USD"}`,
+		`sub.depth.full {"symbol":"BTC_USDT","limit":5}`, `sub.depth.full {"symbol":"BTC_USD","limit":5}`,
+	}, venue.requested(), "each subscription should be requested once, for its own contract")
 
 	require.Eventually(t, func() bool {
 		_, err := orderbook.Get(ex.Name, futuresTradablePair, asset.Futures)
@@ -2095,7 +2715,7 @@ func TestWebsocketFuturesSubscribe(t *testing.T) {
 	}, 5*time.Second, 10*time.Millisecond, "the pushed book must be loaded")
 	tick, err := ticker.GetTicker(ex.Name, futuresTradablePair, asset.Futures)
 	require.NoError(t, err, "the pushed ticker must be stored")
-	assert.Equal(t, futuresTickerFramePrice(ex.Name), tick, "the pushed ticker should be stored")
+	assert.Equal(t, futuresTickerPushPrice(ex.Name), tick, "the pushed ticker should be stored")
 
 	conn, err := ex.Websocket.GetConnection(futuresPublicConnection)
 	require.NoError(t, err, "GetConnection must not error")
@@ -2107,15 +2727,113 @@ func TestWebsocketFuturesSubscribe(t *testing.T) {
 		return slices.Contains(venue.methods(), futuresUnsubscribePrefix+method)
 	}, 5*time.Second, 10*time.Millisecond, "the unsubscription must reach the venue")
 
+	for _, tc := range []struct {
+		name string
+		sub  *subscription.Subscription
+		exp  []string
+	}{
+		{
+			name: "trades subscribed and unsubscribed with merging off",
+			sub:  &subscription.Subscription{Enabled: true, Asset: asset.Futures, Channel: subscription.AllTradesChannel, Pairs: currency.Pairs{futuresTradablePair}},
+			exp:  []string{`sub.deal {"symbol":"BTC_USDT","reduce":false}`, `unsub.deal {"symbol":"BTC_USDT","reduce":false}`, `sub.ticker {"symbol":"gct-resync-1"}`},
+		},
+		{
+			name: "a book subscribed and unsubscribed with its depth",
+			sub:  &subscription.Subscription{Enabled: true, Asset: asset.Futures, Channel: subscription.OrderbookChannel, Pairs: currency.Pairs{futuresTradablePair}, Levels: 5},
+			exp:  []string{`sub.depth.full {"symbol":"BTC_USDT","limit":5}`, `unsub.depth.full {"symbol":"BTC_USDT","limit":5}`, `sub.ticker {"symbol":"gct-resync-1"}`},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newFuturesWebsocketTestExchange(t)
+			venue := &futuresVenue{}
+			require.NoError(t, connectFuturesVenue(t, ex, venue, subscription.List{tc.sub}), "Connect must not error")
+			conn, err := ex.Websocket.GetConnection(futuresPublicConnection)
+			require.NoError(t, err, "GetConnection must not error")
+			require.NoError(t, ex.Websocket.UnsubscribeChannels(t.Context(), conn, ex.Websocket.GetSubscriptions()), "UnsubscribeChannels must not error")
+			requests := func() []string {
+				// A ping falls due only on a connection outliving its interval
+				return slices.DeleteFunc(venue.requested(), func(r string) bool { return strings.HasPrefix(r, "ping ") })
+			}
+			require.Eventually(t, func() bool { return len(requests()) == len(tc.exp) }, 5*time.Second, 10*time.Millisecond, "the unsubscription must reach the venue")
+			assert.Equal(t, tc.exp, requests(), "the contract should be subscribed and unsubscribed with the same parameters, followed by the unsubscription's marker")
+		})
+	}
+
+	t.Run("a JSON acknowledgement followed by a binary ticker", func(t *testing.T) {
+		t.Parallel()
+		ex := newFuturesWebsocketTestExchange(t)
+		venue := &futuresVenue{pushes: map[string][]byte{"sub.ticker BTC_USDT": futuresPush(t, futuresTickerPush)}}
+		require.NoError(t, connectFuturesVenue(t, ex, venue, subscription.List{
+			{Enabled: true, Asset: asset.Futures, Channel: subscription.TickerChannel, Pairs: currency.Pairs{futuresTradablePair}},
+		}), "Connect must not error")
+		assert.Equal(t, []string{"sub.ticker"}, venue.methods(), "the one subscription should be requested")
+
+		tick, ok := relayed(t, ex).(*ticker.Price)
+		require.True(t, ok, "the pushed ticker must be relayed")
+		assert.Equal(t, futuresTickerPushPrice(ex.Name), tick, "the relayed ticker should be the push's")
+		stored, err := ticker.GetTicker(ex.Name, futuresTradablePair, asset.Futures)
+		require.NoError(t, err, "the pushed ticker must be stored")
+		assert.Equal(t, tick, stored, "the stored ticker should be the relayed one")
+	})
+
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
 		live := newLiveWebsocketExchange(t, livePublic)
+		live.SetSaveTradeDataStatus(false)
+		live.SetTradeFeedStatus(true)
 		conn, err := live.Websocket.GetConnection(futuresPublicConnection)
 		require.NoError(t, err, "GetConnection must not error")
-		sub := &subscription.Subscription{Enabled: true, Asset: asset.Futures, Channel: subscription.TickerChannel, Pairs: currency.Pairs{futuresTradablePair}, QualifiedChannel: "ticker@BTC_USDT"}
-		require.NoError(t, live.WebsocketFuturesSubscribe(t.Context(), conn, subscription.List{sub}), "WebsocketFuturesSubscribe must subscribe on the venue")
-		assert.Equal(t, subscription.SubscribedState, sub.State(), "the subscription should be subscribed once the venue acknowledges it")
-		require.NoError(t, live.WebsocketFuturesUnsubscribe(t.Context(), conn, subscription.List{sub}), "WebsocketFuturesUnsubscribe must not error")
+		pairs := currency.Pairs{futuresTradablePair}
+		subs := subscription.List{
+			{Enabled: true, Asset: asset.Futures, Channel: subscription.TickerChannel, Pairs: pairs, QualifiedChannel: "ticker@BTC_USDT"},
+			{Enabled: true, Asset: asset.Futures, Channel: subscription.AllTradesChannel, Pairs: pairs, QualifiedChannel: "deal@BTC_USDT"},
+			{Enabled: true, Asset: asset.Futures, Channel: subscription.OrderbookChannel, Pairs: pairs, Levels: 5, QualifiedChannel: "depth.full@BTC_USDT@5"},
+			{Enabled: true, Asset: asset.Futures, Channel: subscription.CandlesChannel, Pairs: pairs, Interval: kline.OneMin, QualifiedChannel: "kline@BTC_USDT@Min1"},
+		}
+		require.NoError(t, live.WebsocketFuturesSubscribe(t.Context(), conn, subs), "WebsocketFuturesSubscribe must subscribe on the venue")
+		for _, s := range subs {
+			assert.Equalf(t, subscription.SubscribedState, s.State(), "%s should be subscribed once the venue acknowledges it", s.QualifiedChannel)
+		}
+
+		// The venue pushes each channel of a busy contract within seconds; a book is loaded rather than relayed
+		var (
+			tick       *ticker.Price
+			trades     []trade.Data
+			candle     *kline.Item
+			bookLoaded bool
+		)
+		deadline := time.After(30 * time.Second)
+		poll := time.NewTicker(50 * time.Millisecond)
+		defer poll.Stop()
+		for tick == nil || len(trades) == 0 || candle == nil || !bookLoaded {
+			select {
+			case p := <-live.Websocket.DataHandler.C:
+				switch d := p.Data.(type) {
+				case error:
+					require.NoError(t, d, "each push must be handled")
+				case *ticker.Price:
+					tick = d
+				case []trade.Data:
+					trades = d
+				case kline.Item:
+					candle = &d
+				}
+			case <-poll.C:
+				_, err := orderbook.Get(live.Name, futuresTradablePair, asset.Futures)
+				bookLoaded = err == nil
+			case <-deadline:
+				require.FailNowf(t, "each channel must be handled", "ticker %t, trades %t, candle %t, book %t", tick != nil, len(trades) != 0, candle != nil, bookLoaded)
+			}
+		}
+		assert.Equal(t, futuresTradablePair, tick.Pair, "the relayed ticker should be the subscribed contract's")
+		assert.Positive(t, tick.Last, "the relayed ticker should carry a last price")
+		_, err = ticker.GetTicker(live.Name, futuresTradablePair, asset.Futures)
+		assert.NoError(t, err, "the pushed ticker should be stored")
+		assert.NotEmpty(t, trades[0].TID, "a trade pushed with merging off should carry its trade ID")
+		assert.Positive(t, trades[0].Amount, "a relayed trade should carry its amount")
+		assert.Equal(t, kline.OneMin, candle.Interval, "the relayed candle should be of the subscribed interval")
+		require.NoError(t, live.WebsocketFuturesUnsubscribe(t.Context(), conn, subs), "WebsocketFuturesUnsubscribe must not error")
 	})
 }
 

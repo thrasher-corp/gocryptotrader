@@ -121,6 +121,7 @@ var (
 	errSlippageToleranceUnsupported         = errors.New("a slippage tolerance is not supported")
 	errTriggerPriceUnsupported              = errors.New("a trigger price is not supported")
 	errEndTimeUnsupported                   = errors.New("an end time is not supported")
+	errNumberNotFinite                      = errors.New("number not finite")
 )
 
 // accountTypeParam renders an asset for the transfer endpoints. They accept SPOT and FUTURES in

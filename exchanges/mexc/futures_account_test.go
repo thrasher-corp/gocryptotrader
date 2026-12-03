@@ -242,12 +242,36 @@ func TestGetFuturesFeeDeductionConfigs(t *testing.T) {
 
 func TestGetFuturesSpotDiscountConfigs(t *testing.T) {
 	t.Parallel()
+	// MEXC's example omits the contracts a configuration excludes, which its field table lists
+	t.Run("contracts excluded from the discount", func(t *testing.T) {
+		t.Parallel()
+		ex := testExchangeFor(t, futuresHandler(t, futuresRoute{
+			method:   http.MethodGet,
+			path:     "private/account/config/contractFeeDiscountConfig",
+			data:     `[{"id":1,"currency":"MX","state":"ENABLED","discountConfig":"","createTime":1699775818000,"updateTime":1732982217000,"enabled":true,"blackContractIdSet":[42,73]}]`,
+			envelope: `"success":true,"code":200,"message":"success"`,
+		}), liveUnavailable)
+		result, err := ex.GetFuturesSpotDiscountConfigs(t.Context())
+		require.NoError(t, err, "GetFuturesSpotDiscountConfigs must not error")
+		exp := []*FuturesDiscountConfigResponse{{
+			ID:                 1,
+			Currency:           currency.MX,
+			State:              "ENABLED",
+			CreateTime:         types.Time(time.UnixMilli(1699775818000)),
+			UpdateTime:         types.Time(time.UnixMilli(1732982217000)),
+			Enabled:            true,
+			BlackContractIDSet: []uint64{42, 73},
+		}}
+		assert.Equal(t, exp, result, "the contracts the configuration excludes should be decoded")
+	})
+
 	ex := testExchangeFor(t, futuresHandler(t, futuresRoute{
 		method: http.MethodGet,
 		path:   "private/account/config/contractFeeDiscountConfig",
 		data: `[{"id":1,"currency":"MX","state":"ENABLED","discountConfig":"[{\"day\":1,\"discount\":0.5,\"level\":1,` +
 			`\"volMax\":2147483647,\"volMin\":500}]","ineffectiveDiscountConfig":"","operator":"","createTime":1699775818000,` +
 			`"updateTime":1732982217000,"enabled":true}]`,
+		envelope: `"success":true,"code":200,"message":"success"`,
 	}), liveReadOnly)
 	result, err := ex.GetFuturesSpotDiscountConfigs(t.Context())
 	require.NoError(t, err, "GetFuturesSpotDiscountConfigs must not error")
@@ -858,16 +882,22 @@ func TestSetFuturesAutoAddMargin(t *testing.T) {
 		// The account holds no position of the example's ID, checked above, so there is no setting to change
 		require.NoError(t, answeredOnMerits(ex.SetFuturesAutoAddMargin(t.Context(), futuresExamplePositionID, true)), "SetFuturesAutoAddMargin must be answered on its merits")
 	})
-	require.ErrorIs(t, e.SetFuturesAutoAddMargin(t.Context(), 0, true), errPositionIDRequired, "SetFuturesAutoAddMargin must refuse a request without a position ID")
-
-	handler, requests := countRequests(futuresHandler(t, futuresRoute{
-		method: http.MethodPost,
-		path:   "private/position/change_auto_add_im",
-		body:   `{"positionId":1109973831,"isEnabled":true}`,
-	}))
-	ex := testExchangeFor(t, handler, liveUnavailable)
-	require.NoError(t, ex.SetFuturesAutoAddMargin(t.Context(), 1109973831, true), "SetFuturesAutoAddMargin must not error")
-	assert.EqualValues(t, 1, requests.Load(), "SetFuturesAutoAddMargin should send one request")
+	for _, enabled := range []bool{true, false} {
+		t.Run(strconv.FormatBool(enabled), func(t *testing.T) {
+			t.Parallel()
+			handler, requests := countRequests(futuresHandler(t, futuresRoute{
+				method: http.MethodPost,
+				path:   "private/position/change_auto_add_im",
+				body:   `{"positionId":1109973831,"isEnabled":` + strconv.FormatBool(enabled) + `}`,
+			}))
+			// Refused locally, so checked in a live build too, which skips the request below
+			require.ErrorIs(t, newPrivateTestExchange(t, handler).SetFuturesAutoAddMargin(t.Context(), 0, enabled), errPositionIDRequired, "SetFuturesAutoAddMargin must refuse a request without a position ID")
+			assert.Zero(t, requests.Load(), "nothing should be sent without a position ID")
+			ex := testExchangeFor(t, handler, liveUnavailable)
+			require.NoError(t, ex.SetFuturesAutoAddMargin(t.Context(), 1109973831, enabled), "SetFuturesAutoAddMargin must not error")
+			assert.EqualValues(t, 1, requests.Load(), "SetFuturesAutoAddMargin should send one request")
+		})
+	}
 }
 
 func TestGetFuturesLeverage(t *testing.T) {

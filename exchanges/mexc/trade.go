@@ -26,7 +26,7 @@ func (e *Exchange) NewTestOrder(ctx context.Context, req *NewOrderRequest) (*Ord
 
 // NewOrder creates a new order
 func (e *Exchange) NewOrder(ctx context.Context, req *NewOrderRequest) (*OrderDetail, error) {
-	return e.sendSpotOrder(ctx, req, "order", newOrderEPL)
+	return e.sendSpotOrder(request.WithRetryNotAllowed(ctx), req, "order", newOrderEPL)
 }
 
 // sendSpotOrder sends a new order to path, where order places it and order/test only validates it, drawing on the
@@ -214,7 +214,7 @@ func (e *Exchange) CreateBatchOrder(ctx context.Context, args []BatchOrderCreati
 	// code+msg in place of the order fields. Decoding into []*OrderDetail turned a rejected entry into
 	// a zero-value order the caller could not tell from a success.
 	var raw []BatchOrderResult
-	if err := e.SendHTTPRequest(ctx, exchange.RestSpot, createBatchOrdersEPL, http.MethodPost, "batchOrders", params, nil, &raw, true); err != nil {
+	if err := e.SendHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestSpot, createBatchOrdersEPL, http.MethodPost, "batchOrders", params, nil, &raw, true); err != nil {
 		return nil, err
 	}
 	resp := make([]*OrderDetail, 0, len(raw))
@@ -257,7 +257,7 @@ func (e *Exchange) CancelTradeOrder(ctx context.Context, symbol currency.Pair, o
 		params.Set("newClientOrderId", newClientOrderID)
 	}
 	var resp *OrderDetail
-	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, cancelTradeOrderEPL, http.MethodDelete, "order", params, nil, &resp, true)
+	return resp, e.SendHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestSpot, cancelTradeOrderEPL, http.MethodDelete, "order", params, nil, &resp, true)
 }
 
 // CancelAllOpenOrdersBySymbol cancel all pending orders for a single symbol, including OCO pending orders.
@@ -268,14 +268,14 @@ func (e *Exchange) CancelAllOpenOrdersBySymbol(ctx context.Context, symbol curre
 	params := url.Values{}
 	params.Set("symbol", symbol.String())
 	var resp []*OrderDetail
-	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, cancelAllOpenOrdersBySymbolEPL, http.MethodDelete, "openOrders", params, nil, &resp, true)
+	return resp, e.SendHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestSpot, cancelAllOpenOrdersBySymbolEPL, http.MethodDelete, "openOrders", params, nil, &resp, true)
 }
 
 // CancelAllOpenOrders cancels every open order of the account across all symbols. The venue confirms
 // with code 200 and does not name the cancelled orders.
 func (e *Exchange) CancelAllOpenOrders(ctx context.Context) error {
 	var resp *CancelAllOrdersResponse
-	if err := e.SendHTTPRequest(ctx, exchange.RestSpot, cancelAllOrdersEPL, http.MethodDelete, "order/all", nil, nil, &resp, true); err != nil {
+	if err := e.SendHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestSpot, cancelAllOrdersEPL, http.MethodDelete, "order/all", nil, nil, &resp, true); err != nil {
 		return err
 	}
 	if resp == nil {

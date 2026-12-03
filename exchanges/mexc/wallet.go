@@ -14,6 +14,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchange/order/limits"
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 )
 
 // GetCurrencyInformation get currency information
@@ -57,7 +58,7 @@ func (e *Exchange) WithdrawCapital(ctx context.Context, req *WithdrawCapitalRequ
 		params.Set("remark", req.Remark)
 	}
 	var resp *IDResponse
-	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, withdrawCapitalEPL, http.MethodPost, "capital/withdraw", params, nil, &resp, true)
+	return resp, e.SendHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestSpot, withdrawCapitalEPL, http.MethodPost, "capital/withdraw", params, nil, &resp, true)
 }
 
 // CancelWithdrawal cancels an pending withdrawal order
@@ -68,7 +69,7 @@ func (e *Exchange) CancelWithdrawal(ctx context.Context, id string) (*IDResponse
 	params := url.Values{}
 	params.Set("id", id)
 	var resp *IDResponse
-	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, cancelWithdrawalEPL, http.MethodDelete, "capital/withdraw", params, nil, &resp, true)
+	return resp, e.SendHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestSpot, cancelWithdrawalEPL, http.MethodDelete, "capital/withdraw", params, nil, &resp, true)
 }
 
 // GetFundDepositHistory retrieves a list of fund deposit transaction details
@@ -146,7 +147,7 @@ func (e *Exchange) GenerateDepositAddress(ctx context.Context, coin currency.Cod
 	params.Set("coin", coin.String())
 	params.Set("network", network)
 	var resp []*DepositAddressInfo
-	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, generateDepositAddressEPL, http.MethodPost, "capital/deposit/address", params, nil, &resp, true)
+	return resp, e.SendHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestSpot, generateDepositAddressEPL, http.MethodPost, "capital/deposit/address", params, nil, &resp, true)
 }
 
 // GetDepositAddressOfCoin retrieves a deposit address detail of an asset
@@ -199,7 +200,7 @@ func (e *Exchange) UserUniversalTransfer(ctx context.Context, fromAccountType, t
 	params.Set("toAccountType", string(toAccountType))
 	params.Set("asset", ccy.String())
 	var resp []*UserUniversalTransferResponse
-	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, userUniversalTransferEPL, http.MethodPost, "capital/transfer", params, nil, &resp, true)
+	return resp, e.SendHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestSpot, userUniversalTransferEPL, http.MethodPost, "capital/transfer", params, nil, &resp, true)
 }
 
 // GetUniversalTransferHistory retrieves users universal asset transfer history
@@ -277,7 +278,7 @@ func (e *Exchange) DustConvert(ctx context.Context, assets []currency.Code) (*Du
 	params := url.Values{}
 	params.Set("asset", strings.Join(codes, ","))
 	var resp *DustConvertResponse
-	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, dustConvertEPL, http.MethodPost, "capital/convert", params, nil, &resp, true)
+	return resp, e.SendHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestSpot, dustConvertEPL, http.MethodPost, "capital/convert", params, nil, &resp, true)
 }
 
 // DustLog retrieves a dust conversion history
@@ -335,7 +336,7 @@ func (e *Exchange) InternalTransfer(ctx context.Context, req *InternalTransferRe
 		params.Set("areaCode", req.AreaCode)
 	}
 	var resp *InternalTransferResponse
-	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, internalTransferEPL, http.MethodPost, "capital/transfer/internal", params, nil, &resp, true)
+	return resp, e.SendHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestSpot, internalTransferEPL, http.MethodPost, "capital/transfer/internal", params, nil, &resp, true)
 }
 
 // GetInternalTransferHistory retrieves an internal asset transfer history

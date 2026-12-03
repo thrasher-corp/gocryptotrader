@@ -27,6 +27,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/common/crypto"
+	"github.com/thrasher-corp/gocryptotrader/core"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
@@ -317,6 +318,7 @@ func TestSendFuturesHTTPRequest(t *testing.T) {
 		`{"success":false,"code":200,"msg":"refused"}`:   {errFuturesRequestFailed, "code 200: refused"},
 		`{"success":false}`:                              {errFuturesRequestFailed, "code 0: "},
 		`{"code":500,"message":"system error"}`:          {errFuturesRequestFailed, "code 500: system error"},
+		`{"code":201,"message":"created"}`:               {errFuturesRequestFailed, "code 201: created"},
 		`{"success":true,"code":200,"msg":"success"}`:    {},
 		`{"success":true,"code":0}`:                      {},
 		`{"code":0}`:                                     {},
@@ -385,23 +387,48 @@ func TestSendFuturesHTTPRequest(t *testing.T) {
 	// The venue refuses a request time outside its window
 	t.Run("a retry is signed afresh", func(t *testing.T) {
 		t.Parallel()
-		var mu sync.Mutex
-		var times, signatures []string
-		ex := newPrivateTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
-			mu.Lock()
-			times, signatures = append(times, r.Header.Get("Request-Time")), append(signatures, r.Header.Get("Signature"))
-			attempt := len(times)
-			mu.Unlock()
-			if attempt == 1 {
-				w.WriteHeader(http.StatusTooManyRequests)
-				return
-			}
-			_, _ = w.Write([]byte(`{"success":true,"code":0}`))
-		})
-		require.NoError(t, ex.SendFuturesHTTPRequest(t.Context(), futuresAccountAssetsEPL, http.MethodGet, "private/account/assets", nil, nil, nil, true), "a retried request must succeed")
-		require.Len(t, times, 2, "the request must be retried once")
-		assert.NotEqual(t, times[0], times[1], "the retry should carry a new request time")
-		assert.NotEqual(t, signatures[0], signatures[1], "the retry should be signed again")
+		for _, tc := range []struct {
+			name   string
+			route  futuresRoute
+			values url.Values
+			body   any
+		}{
+			{name: "a read without parameters", route: futuresRoute{method: http.MethodGet, path: "private/account/assets"}},
+			{
+				name:   "a read with parameters",
+				route:  futuresRoute{method: http.MethodGet, path: "private/order/list/open_orders/BTC_USDT", query: "page_num=1"},
+				values: url.Values{"page_num": {"1"}},
+			},
+			{
+				name:  "a read sent as a POST",
+				route: futuresRoute{method: http.MethodPost, path: "private/order/batch_query_with_external", body: `[{"symbol":"BTC_USDT","externalOid":"ext_001"}]`},
+				body:  []map[string]string{{"symbol": "BTC_USDT", "externalOid": "ext_001"}},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				var mu sync.Mutex
+				var times, signatures []string
+				venue := futuresHandler(t, tc.route)
+				ex := newPrivateTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+					mu.Lock()
+					times, signatures = append(times, r.Header.Get("Request-Time")), append(signatures, r.Header.Get("Signature"))
+					attempt := len(times)
+					mu.Unlock()
+					if attempt == 1 {
+						// Checked as the venue checks every attempt, but answered as a rate limited request
+						venue(httptest.NewRecorder(), r)
+						w.WriteHeader(http.StatusTooManyRequests)
+						return
+					}
+					venue(w, r)
+				})
+				require.NoError(t, ex.SendFuturesHTTPRequest(t.Context(), futuresAccountAssetsEPL, tc.route.method, tc.route.path, tc.values, tc.body, nil, true), "a retried request must succeed")
+				require.Len(t, times, 2, "the request must be retried once")
+				assert.NotEqual(t, times[0], times[1], "the retry should carry a new request time")
+				assert.NotEqual(t, signatures[0], signatures[1], "the retry should be signed again")
+			})
+		}
 	})
 
 	t.Run("live public", func(t *testing.T) {
@@ -628,9 +655,298 @@ func TestSendHTTPRequest(t *testing.T) {
 	})
 }
 
+// droppedAnswerError is the timeout dropAnswerTransport reports in place of the venue's answer
+type droppedAnswerError struct{}
+
+func (droppedAnswerError) Error() string { return "timed out awaiting the venue's answer" }
+
+// Timeout makes the requester take the error for a timeout, which it retries
+func (droppedAnswerError) Timeout() bool { return true }
+
+// dropAnswerTransport delivers every request to the venue but drops the venue's first answer, reporting a timeout in its
+// place, as when an answer to a request the venue has acted on is lost
+type dropAnswerTransport struct {
+	next    http.RoundTripper
+	dropped atomic.Bool
+}
+
+func (tr *dropAnswerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	resp, err := tr.next.RoundTrip(r)
+	if err != nil || tr.dropped.Swap(true) {
+		return resp, err
+	}
+	if err := resp.Body.Close(); err != nil {
+		return nil, err
+	}
+	return nil, droppedAnswerError{}
+}
+
+func TestTimedOutRequestRetries(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		// retried marks a request sent again when its answer times out: one that changes nothing, or the listen key's
+		// keepalive, which sent twice only moves the key's expiry
+		retried bool
+		call    func(context.Context, *Exchange) error
+	}{
+		{name: "SetAPIKeyInfo", call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.SetAPIKeyInfo(ctx, "the-key", []string{"1.1.1.1"}, "note")
+			return err
+		}},
+		{name: "EnableMXDeduct", call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.EnableMXDeduct(ctx, true)
+			return err
+		}},
+		{name: "CreateSelfTradePreventionGroup", call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.CreateSelfTradePreventionGroup(ctx, "tradeGroupOne")
+			return err
+		}},
+		{name: "DeleteSelfTradePreventionGroup", call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.DeleteSelfTradePreventionGroup(ctx, "92")
+			return err
+		}},
+		{name: "AddSelfTradePreventionGroupUIDs", call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.AddSelfTradePreventionGroupUIDs(ctx, "92", []string{"49910594", "49910595"})
+			return err
+		}},
+		{name: "DeleteSelfTradePreventionGroupUIDs", call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.DeleteSelfTradePreventionGroupUIDs(ctx, "92", []string{"49910594", "49910595"})
+			return err
+		}},
+		{name: "CreateBrokerSubAccount", call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.CreateBrokerSubAccount(ctx, &BrokerSubAccountCreationParams{SubAccount: "mexc1", Note: "note1"})
+			return err
+		}},
+		{name: "CreateBrokerSubAccountAPIKey", call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.CreateBrokerSubAccountAPIKey(ctx, &BrokerSubAccountAPIKeyParams{SubAccount: "mexc1", Permissions: []string{"SPOT_ACCOUNT_READ"}, Note: "note1"})
+			return err
+		}},
+		{name: "DeleteBrokerAPIKeySubAccount", call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.DeleteBrokerAPIKeySubAccount(ctx, &BrokerSubAccountAPIKeyDeletionParams{SubAccount: "mexc1", APIKey: "the-key"})
+			return err
+		}},
+		{name: "GenerateBrokerSubAccountDepositAddress", call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.GenerateBrokerSubAccountDepositAddress(ctx, &BrokerSubAccountDepositAddressCreationParams{Coin: currency.ETH, Network: "ERC20"})
+			return err
+		}},
+		{name: "CreateSubAccount", call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.CreateSubAccount(ctx, "mexc1", "note1")
+			return err
+		}},
+		{name: "CreateAPIKeyForSubAccount", call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.CreateAPIKeyForSubAccount(ctx, "mexc1", "note1", "SPOT_ACCOUNT_READ", "")
+			return err
+		}},
+		{name: "DeleteAPIKeySubAccount", call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.DeleteAPIKeySubAccount(ctx, "mexc1", "the-key")
+			return err
+		}},
+		{name: "SubAccountUniversalTransfer", call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.SubAccountUniversalTransfer(ctx, &SubAccountUniversalTransferRequest{ToAccount: "mexc1", FromAccountType: asset.Spot, ToAccountType: asset.Spot, Currency: currency.USDT, Amount: 1})
+			return err
+		}},
+		{name: "NewOrder", call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.NewOrder(ctx, &NewOrderRequest{Symbol: spotTradablePair, Side: "SELL", OrderType: typeLimit, Quantity: 1, Price: 123456.78})
+			return err
+		}},
+		{name: "NewTestOrder", retried: true, call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.NewTestOrder(ctx, &NewOrderRequest{Symbol: spotTradablePair, Side: "SELL", OrderType: typeLimit, Quantity: 1, Price: 123456.78})
+			return err
+		}},
+		{name: "CreateBatchOrder", call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.CreateBatchOrder(ctx, []BatchOrderCreationParam{{OrderType: "limit", Price: 20000, Quantity: 0.0003, Symbol: currency.NewBTCUSDT(), Side: "BUY"}})
+			return err
+		}},
+		{name: "CancelTradeOrder", call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.CancelTradeOrder(ctx, currency.NewBTCUSDT(), "1196315350023612316", "", "")
+			return err
+		}},
+		{name: "CancelAllOpenOrdersBySymbol", call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.CancelAllOpenOrdersBySymbol(ctx, spotTradablePair)
+			return err
+		}},
+		{name: "CancelAllOpenOrders", call: func(ctx context.Context, ex *Exchange) error {
+			return ex.CancelAllOpenOrders(ctx)
+		}},
+		{name: "WithdrawCapital", call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.WithdrawCapital(ctx, &WithdrawCapitalRequest{Amount: 1.2, Coin: currency.BTC, Network: "BNB", Address: core.BitcoinDonationAddress})
+			return err
+		}},
+		{name: "CancelWithdrawal", call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.CancelWithdrawal(ctx, "ca7bd51895134fb5bd749f1cf875b8af")
+			return err
+		}},
+		{name: "GenerateDepositAddress", call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.GenerateDepositAddress(ctx, currency.USDT, "TRC20")
+			return err
+		}},
+		{name: "UserUniversalTransfer", call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.UserUniversalTransfer(ctx, TransferAccountFutures, TransferAccountSpot, currency.USDT, 1000)
+			return err
+		}},
+		{name: "DustConvert", call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.DustConvert(ctx, []currency.Code{currency.BTC, currency.ETH})
+			return err
+		}},
+		{name: "InternalTransfer", call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.InternalTransfer(ctx, &InternalTransferRequest{ToAccountType: "EMAIL", ToAccount: "someone@example.com", Currency: currency.USDT, Amount: 1})
+			return err
+		}},
+		{name: "GenerateListenKey", call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.GenerateListenKey(ctx)
+			return err
+		}},
+		{name: "ExtendListenKey", retried: true, call: func(ctx context.Context, ex *Exchange) error {
+			return ex.ExtendListenKey(ctx, websocketDocumentedListenKey)
+		}},
+		{name: "CloseListenKey", call: func(ctx context.Context, ex *Exchange) error {
+			return ex.CloseListenKey(ctx, websocketDocumentedListenKey)
+		}},
+		{name: "GetAccountInformation", retried: true, call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.GetAccountInformation(ctx)
+			return err
+		}},
+		{name: "ChangeFuturesPositionMargin", call: func(ctx context.Context, ex *Exchange) error {
+			return ex.ChangeFuturesPositionMargin(ctx, &FuturesChangeMarginRequest{PositionID: futuresExamplePositionID, Amount: 1, Type: FuturesMarginAdd})
+		}},
+		{name: "SetFuturesAutoAddMargin", call: func(ctx context.Context, ex *Exchange) error {
+			return ex.SetFuturesAutoAddMargin(ctx, futuresExamplePositionID, true)
+		}},
+		{name: "ChangeFuturesLeverage", call: func(ctx context.Context, ex *Exchange) error {
+			return ex.ChangeFuturesLeverage(ctx, &FuturesChangeLeverageRequest{PositionID: futuresExamplePositionID, Leverage: 20})
+		}},
+		{name: "ChangeFuturesPositionMode", call: func(ctx context.Context, ex *Exchange) error {
+			return ex.ChangeFuturesPositionMode(ctx, FuturesPositionModeHedge)
+		}},
+		{name: "ChangeFuturesMultiAssetMode", call: func(ctx context.Context, ex *Exchange) error {
+			return ex.ChangeFuturesMultiAssetMode(ctx, true)
+		}},
+		{name: "CreateFuturesSelfTradePreventionGroup", call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.CreateFuturesSelfTradePreventionGroup(ctx, &FuturesSelfTradePreventionGroupRequest{ConfigName: "stpconfi001", Blacklist: []uint64{45359845, 72009483}})
+			return err
+		}},
+		{name: "UpdateFuturesSelfTradePreventionGroup", call: func(ctx context.Context, ex *Exchange) error {
+			return ex.UpdateFuturesSelfTradePreventionGroup(ctx, &FuturesSelfTradePreventionGroupRequest{ConfigName: "stpconfi001", Blacklist: []uint64{45359845}})
+		}},
+		{name: "DeleteFuturesSelfTradePreventionGroup", call: func(ctx context.Context, ex *Exchange) error {
+			return ex.DeleteFuturesSelfTradePreventionGroup(ctx, "stpconfi001")
+		}},
+		{name: "PlaceFuturesOrder", call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.PlaceFuturesOrder(ctx, &FuturesOrderRequest{Symbol: "BTC_USDT", Price: 50000, Volume: 1, Leverage: 20, Side: FuturesSideOpenLong, Type: FuturesOrderTypePostOnly, OpenType: FuturesOpenTypeIsolated})
+			return err
+		}},
+		{name: "PlaceFuturesBatchOrders", call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.PlaceFuturesBatchOrders(ctx, []FuturesOrderRequest{{Symbol: "BTC_USDT", Price: 50000, Volume: 1, Leverage: 20, Side: FuturesSideOpenLong, Type: FuturesOrderTypePostOnly, OpenType: FuturesOpenTypeIsolated}})
+			return err
+		}},
+		{name: "ChaseFuturesOrder", call: func(ctx context.Context, ex *Exchange) error {
+			return ex.ChaseFuturesOrder(ctx, 739204819784386560)
+		}},
+		{name: "ModifyFuturesOrder", call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.ModifyFuturesOrder(ctx, &FuturesModifyOrderRequest{OrderID: 739204819784386560, Price: 51000, Volume: 2})
+			return err
+		}},
+		{name: "CancelFuturesOrders", call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.CancelFuturesOrders(ctx, []uint64{739204819784386560})
+			return err
+		}},
+		{name: "CancelFuturesOrdersByExternalID", call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.CancelFuturesOrdersByExternalID(ctx, []FuturesExternalOrderRequest{{Symbol: "BTC_USDT", ExternalOrderID: "ext_11"}})
+			return err
+		}},
+		{name: "CancelFuturesOrderByExternalID", call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.CancelFuturesOrderByExternalID(ctx, futuresTradablePair, "gct-1")
+			return err
+		}},
+		{name: "CancelAllFuturesOrders", call: func(ctx context.Context, ex *Exchange) error {
+			return ex.CancelAllFuturesOrders(ctx, futuresTradablePair)
+		}},
+		{name: "ReverseFuturesPosition", call: func(ctx context.Context, ex *Exchange) error {
+			return ex.ReverseFuturesPosition(ctx, &FuturesReversePositionRequest{Symbol: "BTC_USDT", PositionID: futuresExamplePositionID, Volume: 5})
+		}},
+		{name: "CloseAllFuturesPositions", call: func(ctx context.Context, ex *Exchange) error {
+			return ex.CloseAllFuturesPositions(ctx)
+		}},
+		{name: "GetFuturesOrdersByExternalID", retried: true, call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.GetFuturesOrdersByExternalID(ctx, []FuturesExternalOrderRequest{{Symbol: "BTC_USDT", ExternalOrderID: "gct-1"}})
+			return err
+		}},
+		{name: "PlaceFuturesPlanOrder", call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.PlaceFuturesPlanOrder(ctx, &FuturesPlanOrderRequest{Symbol: "BTC_USDT", Price: 50000, Volume: 1, Leverage: 20, Side: FuturesSideOpenLong, OpenType: FuturesOpenTypeIsolated, TriggerPrice: 50000, TriggerType: FuturesTriggerLessOrEqual, ExecuteCycle: FuturesExecuteCycle24Hours, OrderType: FuturesOrderTypeLimit, Trend: FuturesPriceTypeLatest})
+			return err
+		}},
+		{name: "ModifyFuturesPlanOrder", call: func(ctx context.Context, ex *Exchange) error {
+			return ex.ModifyFuturesPlanOrder(ctx, &FuturesModifyPlanOrderRequest{Symbol: "BTC_USDT", OrderID: 739206374277809664, TriggerPrice: 101000, Price: 101500, OrderType: FuturesOrderTypeLimit, TriggerType: FuturesTriggerGreaterOrEqual, Trend: FuturesPriceTypeFair})
+		}},
+		{name: "CancelFuturesPlanOrders", call: func(ctx context.Context, ex *Exchange) error {
+			return ex.CancelFuturesPlanOrders(ctx, []FuturesCancelPlanOrderRequest{{Symbol: "BTC_USDT", OrderID: "1"}})
+		}},
+		{name: "CancelAllFuturesPlanOrders", call: func(ctx context.Context, ex *Exchange) error {
+			return ex.CancelAllFuturesPlanOrders(ctx, futuresTradablePair)
+		}},
+		{name: "PlaceFuturesTakeProfitStopLossOrder", call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.PlaceFuturesTakeProfitStopLossOrder(ctx, &FuturesTakeProfitStopLossRequest{PositionID: futuresExamplePositionID, Volume: 5, LossTrend: FuturesPriceTypeLatest, ProfitTrend: FuturesPriceTypeFair, StopLossPrice: 100000, TakeProfitPrice: 120000})
+			return err
+		}},
+		{name: "CancelFuturesTakeProfitStopLossOrders", call: func(ctx context.Context, ex *Exchange) error {
+			return ex.CancelFuturesTakeProfitStopLossOrders(ctx, []FuturesCancelTakeProfitStopLossRequest{{Symbol: "BTC_USDT", StopPlanOrderID: 1}})
+		}},
+		{name: "CancelAllFuturesTakeProfitStopLossOrders", call: func(ctx context.Context, ex *Exchange) error {
+			return ex.CancelAllFuturesTakeProfitStopLossOrders(ctx, 0, futuresTradablePair)
+		}},
+		{name: "ModifyFuturesLimitOrderTakeProfitStopLoss", call: func(ctx context.Context, ex *Exchange) error {
+			return ex.ModifyFuturesLimitOrderTakeProfitStopLoss(ctx, &FuturesModifyTakeProfitStopLossRequest{OrderID: 739204819784386560, StopLossPrice: 100000})
+		}},
+		{name: "ModifyFuturesTakeProfitStopLossOrder", call: func(ctx context.Context, ex *Exchange) error {
+			return ex.ModifyFuturesTakeProfitStopLossOrder(ctx, &FuturesModifyTakeProfitStopLossRequest{StopPlanOrderID: 357859177, TakeProfitPrice: 125000, ProfitTrend: FuturesPriceTypeIndex})
+		}},
+		{name: "ModifyFuturesPlanOrderTakeProfitStopLoss", call: func(ctx context.Context, ex *Exchange) error {
+			return ex.ModifyFuturesPlanOrderTakeProfitStopLoss(ctx, &FuturesModifyPlanOrderTakeProfitStopLossRequest{Symbol: "BTC_USDT", OrderID: 739206374277809664, LossTrend: FuturesPriceTypeLatest, StopLossPrice: 95000})
+		}},
+		{name: "PlaceFuturesTrailingOrder", call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.PlaceFuturesTrailingOrder(ctx, &FuturesTrailingOrderRequest{Symbol: "BTC_USDT", Leverage: 20, Side: FuturesSideOpenLong, Volume: 1, OpenType: FuturesOpenTypeIsolated, Trend: FuturesPriceTypeLatest, BackType: FuturesCallbackPercentage, BackValue: 0.02, PositionMode: FuturesPositionModeHedge})
+			return err
+		}},
+		{name: "CancelFuturesTrailingOrder", call: func(ctx context.Context, ex *Exchange) error {
+			return ex.CancelFuturesTrailingOrder(ctx, futuresTradablePair, 739628779353703936)
+		}},
+		{name: "ModifyFuturesTrailingOrder", call: func(ctx context.Context, ex *Exchange) error {
+			return ex.ModifyFuturesTrailingOrder(ctx, &FuturesModifyTrailingOrderRequest{Symbol: "DOGE_USDT", TrackOrderID: 739628779353703936, Trend: FuturesPriceTypeFair, ActivePrice: 0.19, BackType: FuturesCallbackAbsolute, BackValue: 0.001, Volume: 50})
+		}},
+		{name: "GetFuturesAccountAssets", retried: true, call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.GetFuturesAccountAssets(ctx)
+			return err
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newPrivateTestExchange(t, func(http.ResponseWriter, *http.Request) {
+				assert.Fail(t, "no request should reach the venue the answers are not dropped from")
+			})
+			handler, requests := countRequests(func(w http.ResponseWriter, _ *http.Request) {
+				http.Error(w, "refused", http.StatusTeapot)
+			})
+			venue := httptest.NewTestServer(t, handler)
+			require.NoError(t, ex.SetHTTPClient(&http.Client{Transport: &dropAnswerTransport{next: venue.Client().Transport}}), "SetHTTPClient must not error")
+			for _, ep := range []exchange.URL{exchange.RestSpot, exchange.RestFutures} {
+				require.NoErrorf(t, ex.API.Endpoints.SetRunningURL(ep.String(), venue.URL), "SetRunningURL must not error for %s", ep)
+			}
+			err := tc.call(t.Context(), ex)
+			if tc.retried {
+				assert.ErrorIs(t, err, request.ErrBadStatus, "the call should return the answer to the request sent again")
+				assert.EqualValues(t, 2, requests.Load(), "a request changing nothing more when sent twice should be sent again when its answer times out")
+				return
+			}
+			assert.ErrorIs(t, err, droppedAnswerError{}, "the call should return the timeout")
+			assert.EqualValues(t, 1, requests.Load(), "a request changing the account should be sent once, as the venue may have acted on it")
+		})
+	}
+}
+
 // newPrivateTestExchange builds an isolated Exchange whose spot and futures REST endpoints point at a local
 // httptest server returning recorded (fixture) MEXC responses, so the private response mapping is exercised without
-// live keys. The credentials are dummy; the spot handlers ignore the signature, which futuresHandler checks
+// live keys. The credentials are dummy; spotHandler and futuresHandler check the private requests are signed with them
 func newPrivateTestExchange(t *testing.T, handler http.HandlerFunc) *Exchange {
 	t.Helper()
 	ex := new(Exchange)
@@ -1112,6 +1428,8 @@ type futuresRoute struct {
 	anyBody bool
 	// data is the reply's data member; a reply without one carries none
 	data string
+	// envelope is the reply's members besides data, for an endpoint whose documented reply differs from the default
+	envelope string
 }
 
 // matches reports whether the route serves a request
@@ -1197,6 +1515,10 @@ func futuresHandler(t *testing.T, routes ...futuresRoute) http.HandlerFunc {
 			return
 		}
 		if strings.HasPrefix(routes[i].path, "private/") {
+			requestTime, err := strconv.ParseInt(r.Header.Get("Request-Time"), 10, 64)
+			if assert.NoErrorf(t, err, "%s's request time should be a number", routes[i].path) {
+				assert.InDeltaf(t, time.Now().UnixMilli(), requestTime, 10000, "%s should be stamped with the current time in milliseconds, as MEXC by default refuses one more than 10 seconds off its clock", routes[i].path)
+			}
 			signed := r.URL.RawQuery
 			if r.Method == http.MethodPost {
 				signed = string(body)
@@ -1206,9 +1528,13 @@ func futuresHandler(t *testing.T, routes ...futuresRoute) http.HandlerFunc {
 			assert.Equalf(t, "test-key", r.Header.Get("ApiKey"), "%s should carry the API key", routes[i].path)
 			assert.Equalf(t, hex.EncodeToString(mac), r.Header.Get("Signature"), "%s should be signed over the key, the request time and its parameters", routes[i].path)
 		}
-		reply := `{"success":true,"code":0}`
+		envelope := `"success":true,"code":0`
+		if routes[i].envelope != "" {
+			envelope = routes[i].envelope
+		}
+		reply := `{` + envelope + `}`
 		if routes[i].data != "" {
-			reply = `{"success":true,"code":0,"data":` + routes[i].data + `}`
+			reply = `{` + envelope + `,"data":` + routes[i].data + `}`
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(reply))
@@ -1227,8 +1553,7 @@ type spotRoute struct {
 	body string
 	// public routes serve requests sent without a key or signature
 	public bool
-	// reply is the reply's body
-	reply string
+	reply  string
 }
 
 // matches reports whether the route serves a request

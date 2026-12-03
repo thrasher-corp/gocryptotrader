@@ -11,6 +11,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 )
 
 // CreateBrokerSubAccount creates a virtual sub-account under the broker account
@@ -25,7 +26,7 @@ func (e *Exchange) CreateBrokerSubAccount(ctx context.Context, arg *BrokerSubAcc
 		return nil, errInvalidSubAccountNote
 	}
 	var resp *BrokerSubAccounts
-	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, brokerEPL, http.MethodPost, "broker/sub-account/virtualSubAccount", nil, arg, &resp, true)
+	return resp, e.SendHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestSpot, brokerEPL, http.MethodPost, "broker/sub-account/virtualSubAccount", nil, arg, &resp, true)
 }
 
 // GetBrokerAccountSubAccountList represents a list of broker sub-accounts and their details of the broker account
@@ -70,7 +71,7 @@ func (e *Exchange) CreateBrokerSubAccountAPIKey(ctx context.Context, arg *Broker
 		return nil, errInvalidSubAccountNote
 	}
 	var resp *BrokerSubAccountAPIKey
-	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, brokerEPL, http.MethodPost, "broker/sub-account/apiKey", nil, arg, &resp, true)
+	return resp, e.SendHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestSpot, brokerEPL, http.MethodPost, "broker/sub-account/apiKey", nil, arg, &resp, true)
 }
 
 // GetBrokerSubAccountAPIKey holds a subaccount API Key information
@@ -98,7 +99,7 @@ func (e *Exchange) DeleteBrokerAPIKeySubAccount(ctx context.Context, arg *Broker
 	var resp struct {
 		SubAccount string `json:"subAccount"`
 	}
-	return resp.SubAccount, e.SendHTTPRequest(ctx, exchange.RestSpot, brokerEPL, http.MethodDelete, "broker/sub-account/apiKey", nil, &arg, &resp, true)
+	return resp.SubAccount, e.SendHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestSpot, brokerEPL, http.MethodDelete, "broker/sub-account/apiKey", nil, &arg, &resp, true)
 }
 
 // GenerateBrokerSubAccountDepositAddress creates a new deposit address for a broker sub-account
@@ -113,7 +114,7 @@ func (e *Exchange) GenerateBrokerSubAccountDepositAddress(ctx context.Context, a
 		return nil, errNetworkNameRequired
 	}
 	var resp *BrokerSubAccountDepositAddress
-	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, brokerEPL, http.MethodPost, "broker/capital/deposit/subAddress", nil, &arg, &resp, true)
+	return resp, e.SendHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestSpot, brokerEPL, http.MethodPost, "broker/capital/deposit/subAddress", nil, &arg, &resp, true)
 }
 
 // GetBrokerSubAccountDepositAddress retrieves a broker sub-account deposit address

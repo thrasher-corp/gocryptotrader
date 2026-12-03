@@ -26,6 +26,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/fill"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/futures"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/kline"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/mexc/futurespb"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/orderbook"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
@@ -34,10 +35,14 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/trade"
 	"github.com/thrasher-corp/gocryptotrader/log"
 	"github.com/thrasher-corp/gocryptotrader/types/decimal"
+	"google.golang.org/protobuf/proto"
 )
 
 const (
-	futuresWebsocketURL = "wss://contract.mexc.com/edge"
+	// futuresWebsocketURL pushes market data as protobuf; requests, their replies and pongs stay JSON
+	futuresWebsocketURL = "wss://contract.mexc.com/edge?Trans-Protocol=Protobuf"
+	// futuresPrivateWebsocketURL pushes the private channels, which the venue sends as JSON
+	futuresPrivateWebsocketURL = "wss://contract.mexc.com/edge"
 
 	// futuresPublicConnection and futuresPrivateConnection filter the futures connections
 	futuresPublicConnection  = "futuresPublic"
@@ -280,6 +285,8 @@ func futuresChannelRequest(s *subscription.Subscription) (string, *WebsocketFutu
 	case subscription.TickerChannel:
 		return futuresChannelTicker, params, nil
 	case subscription.AllTradesChannel:
+		// Turns off the merging of a period's trades into one, which the protobuf pushes apply by default
+		params.Reduce = new(false)
 		return futuresChannelDeal, params, nil
 	case subscription.OrderbookChannel:
 		params.Limit = uint64(max(s.Levels, 0))
@@ -504,15 +511,17 @@ func (e *Exchange) futuresPrivateChannelSubscribed(channel string) bool {
 	return e.Websocket.GetSubscription(subscription.IgnoringPairsKey{Subscription: &subscription.Subscription{Channel: channel, Asset: asset.Futures}}) != nil
 }
 
-// WebsocketFuturesHandleData routes a frame from a futures connection
+// WebsocketFuturesHandleData routes a frame from a futures connection. The venue pushes market data as protobuf, and
+// sends its replies, pongs and private pushes as JSON objects
 func (e *Exchange) WebsocketFuturesHandleData(ctx context.Context, conn websocket.Connection, respRaw []byte) error {
+	if !bytes.HasPrefix(respRaw, []byte("{")) {
+		return e.handleFuturesMarketPush(ctx, respRaw)
+	}
 	var resp *WebsocketFuturesResponse
 	if err := json.Unmarshal(respRaw, &resp); err != nil {
 		return err
 	}
 	switch {
-	case resp == nil:
-		return e.wsUnhandled(ctx, respRaw)
 	case resp.Channel == futuresChannelPong:
 		return nil
 	case strings.HasPrefix(resp.Channel, futuresChannelReplyPrefix):
@@ -530,14 +539,6 @@ func (e *Exchange) WebsocketFuturesHandleData(ctx context.Context, conn websocke
 		return e.wsUnhandled(ctx, respRaw)
 	}
 	switch strings.TrimPrefix(resp.Channel, futuresChannelPushPrefix) {
-	case futuresChannelTicker:
-		return e.processFuturesTicker(ctx, resp.Data)
-	case futuresChannelDeal:
-		return e.processFuturesTrades(ctx, resp.Symbol, resp.Data)
-	case futuresChannelDepthFull:
-		return e.processFuturesOrderbook(ctx, resp.Symbol, resp.Timestamp.Time(), resp.Data)
-	case futuresChannelKline:
-		return e.processFuturesCandle(ctx, resp.Data)
 	case futuresChannelOrder:
 		if !e.futuresPrivateChannelSubscribed(subscription.MyOrdersChannel) {
 			return nil
@@ -566,36 +567,101 @@ func (e *Exchange) WebsocketFuturesHandleData(ctx context.Context, conn websocke
 	return e.wsUnhandled(ctx, respRaw)
 }
 
+// handleFuturesMarketPush routes a market push, which the venue sends as protobuf
+func (e *Exchange) handleFuturesMarketPush(ctx context.Context, respRaw []byte) error {
+	push := new(futurespb.ContractWrapper)
+	if err := proto.Unmarshal(respRaw, push); err != nil {
+		return fmt.Errorf("decoding a futures market push: %w", err)
+	}
+	switch data := push.GetData().(type) {
+	case *futurespb.ContractWrapper_TickerDetail:
+		return e.processFuturesTicker(ctx, data.TickerDetail)
+	case *futurespb.ContractWrapper_Deal:
+		return e.processFuturesTrades(ctx, push.GetSymbol(), data.Deal)
+	case *futurespb.ContractWrapper_Deals:
+		return e.processFuturesTrades(ctx, push.GetSymbol(), data.Deals.GetDeals()...)
+	case *futurespb.ContractWrapper_DepthInfo:
+		return e.processFuturesOrderbook(ctx, push.GetSymbol(), futuresPushTime(push.GetTs()), data.DepthInfo)
+	case *futurespb.ContractWrapper_WsKline:
+		return e.processFuturesCandle(ctx, data.WsKline)
+	}
+	// The frame is binary, so it is reported by its channel and in hex
+	return e.wsUnhandled(ctx, []byte(push.GetChannel()+" "+hex.EncodeToString(respRaw)))
+}
+
+// futuresPushNumber is a numeric field of a futures market push, which the venue sends as a decimal string
+type futuresPushNumber struct {
+	name  string
+	value string
+	dst   *float64
+}
+
+// parseFuturesPushNumbers parses the numeric fields of a futures market push, reading an omitted one as zero. NaN and
+// infinities, which parse as floats but are no decimal the venue sends, are refused
+func parseFuturesPushNumbers(fields ...futuresPushNumber) error {
+	for _, f := range fields {
+		v, err := parseOptionalFloat(f.value)
+		if err != nil {
+			return fmt.Errorf("futures push field %s: %w", f.name, err)
+		}
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			return fmt.Errorf("futures push field %s: %q: %w", f.name, f.value, errNumberNotFinite)
+		}
+		*f.dst = v
+	}
+	return nil
+}
+
+// futuresPushTime returns a push's time from milliseconds, an omitted one being unset rather than the epoch, so that
+// the ticker store stamps its own time and the trade buffer and order book refuse an entry without one
+func futuresPushTime(ms int64) time.Time {
+	if ms == 0 {
+		return time.Time{}
+	}
+	return time.UnixMilli(ms)
+}
+
 // processFuturesTicker stores a contract's pushed ticker and relays it
-func (e *Exchange) processFuturesTicker(ctx context.Context, data []byte) error {
-	var t WebsocketFuturesTicker
-	if err := json.Unmarshal(data, &t); err != nil {
+func (e *Exchange) processFuturesTicker(ctx context.Context, t *futurespb.TickerDetail) error {
+	var last, high, low, bid, ask, contracts, turnover, holdVolume, fairPrice, indexPrice float64
+	if err := parseFuturesPushNumbers(
+		futuresPushNumber{"TickerDetail.lastPrice", t.GetLastPrice(), &last},
+		futuresPushNumber{"TickerDetail.high24Price", t.GetHigh24Price(), &high},
+		futuresPushNumber{"TickerDetail.lower24Price", t.GetLower24Price(), &low},
+		futuresPushNumber{"TickerDetail.bid1", t.GetBid1(), &bid},
+		futuresPushNumber{"TickerDetail.ask1", t.GetAsk1(), &ask},
+		futuresPushNumber{"TickerDetail.volume24", t.GetVolume24(), &contracts},
+		futuresPushNumber{"TickerDetail.amount24", t.GetAmount24(), &turnover},
+		futuresPushNumber{"TickerDetail.holdVol", t.GetHoldVol(), &holdVolume},
+		futuresPushNumber{"TickerDetail.fairPrice", t.GetFairPrice(), &fairPrice},
+		futuresPushNumber{"TickerDetail.indexPrice", t.GetIndexPrice(), &indexPrice},
+	); err != nil {
 		return err
 	}
-	pair, err := e.MatchSymbolWithAvailablePairs(t.Symbol, asset.Futures, true)
+	pair, err := e.MatchSymbolWithAvailablePairs(t.GetSymbol(), asset.Futures, true)
 	if err != nil {
 		return err
 	}
-	contract, err := e.futuresContract(ctx, t.Symbol)
+	contract, err := e.futuresContract(ctx, t.GetSymbol())
 	if err != nil {
 		return err
 	}
-	baseVolume, quoteVolume := futuresVolumes(contract, t.Volume24Hour, t.Amount24Hour)
+	baseVolume, quoteVolume := futuresVolumes(contract, contracts, turnover)
 	tick := &ticker.Price{
 		Pair:         pair,
 		ExchangeName: e.Name,
 		AssetType:    asset.Futures,
-		Last:         t.LastPrice,
-		High:         t.High24Hour,
-		Low:          t.Low24Hour,
-		Bid:          t.BestBidPrice,
-		Ask:          t.BestAskPrice,
+		Last:         last,
+		High:         high,
+		Low:          low,
+		Bid:          bid,
+		Ask:          ask,
 		BaseVolume:   baseVolume,
 		QuoteVolume:  quoteVolume,
-		OpenInterest: t.HoldVolume * contract.ContractSize,
-		MarkPrice:    t.FairPrice,
-		IndexPrice:   t.IndexPrice,
-		LastUpdated:  t.Timestamp.Time(),
+		OpenInterest: holdVolume * contract.ContractSize,
+		MarkPrice:    fairPrice,
+		IndexPrice:   indexPrice,
+		LastUpdated:  futuresPushTime(t.GetTimestamp()),
 	}
 	if err := ticker.ProcessTicker(tick); err != nil {
 		return err
@@ -603,9 +669,9 @@ func (e *Exchange) processFuturesTicker(ctx context.Context, data []byte) error 
 	return e.Websocket.DataHandler.Send(ctx, tick)
 }
 
-// processFuturesTrades relays a contract's pushed trades. The venue merges trades by default and pushes them as a
-// list, or one at a time when merging is turned off; volumes are in contracts
-func (e *Exchange) processFuturesTrades(ctx context.Context, symbol string, data []byte) error {
+// processFuturesTrades relays a contract's pushed trades; volumes are in contracts. The venue merges the trades of a
+// period into one unless a subscription turns merging off, as GoCryptoTrader's does
+func (e *Exchange) processFuturesTrades(ctx context.Context, symbol string, deals ...*futurespb.Deal) error {
 	saveTradeData := e.IsSaveTradeDataEnabled()
 	tradeFeed := e.IsTradeFeedEnabled()
 	if !saveTradeData && !tradeFeed {
@@ -615,25 +681,23 @@ func (e *Exchange) processFuturesTrades(ctx context.Context, symbol string, data
 	if err != nil {
 		return err
 	}
-	var deals oneOrMany[*FuturesTradeResponse]
-	if err := json.Unmarshal(data, &deals); err != nil {
-		return err
-	}
-	trades := make([]trade.Data, 0, len(deals))
-	for _, d := range deals {
-		if d == nil {
-			continue
+	trades := make([]trade.Data, len(deals))
+	for i, d := range deals {
+		if err := parseFuturesPushNumbers(
+			futuresPushNumber{"Deal.p", d.GetP(), &trades[i].Price},
+			futuresPushNumber{"Deal.v", d.GetV(), &trades[i].Amount},
+		); err != nil {
+			return err
 		}
-		trades = append(trades, trade.Data{
-			TID:          d.TradeID.String(),
-			Exchange:     e.Name,
-			CurrencyPair: pair,
-			AssetType:    asset.Futures,
-			Side:         futuresTradeSide(d.Side),
-			Price:        d.Price,
-			Amount:       d.Volume,
-			Timestamp:    d.Time.Time(),
-		})
+		trades[i].Exchange = e.Name
+		trades[i].CurrencyPair = pair
+		trades[i].AssetType = asset.Futures
+		trades[i].Side = futuresTradeSide(d.GetT())
+		trades[i].Timestamp = futuresPushTime(d.GetTs())
+		// A merged trade carries no trade ID, and the venue sends an ID of 0 where there is none
+		if id := d.GetI(); id != 0 {
+			trades[i].TID = strconv.FormatInt(id, 10)
+		}
 	}
 	if len(trades) == 0 {
 		return nil
@@ -650,63 +714,91 @@ func (e *Exchange) processFuturesTrades(ctx context.Context, symbol string, data
 	return nil
 }
 
+// futuresPushLevels returns a side of a pushed order book, named for its errors, as order book levels; amounts are in
+// contracts
+func futuresPushLevels(side string, items []*futurespb.DepthItem) (orderbook.Levels, error) {
+	levels := make(orderbook.Levels, len(items))
+	for i, item := range items {
+		if err := parseFuturesPushNumbers(
+			futuresPushNumber{side + ".price", item.GetPrice(), &levels[i].Price},
+			futuresPushNumber{side + ".vol", item.GetVol(), &levels[i].Amount},
+		); err != nil {
+			return nil, err
+		}
+		levels[i].OrderCount = int64(item.GetCount())
+	}
+	return levels, nil
+}
+
 // processFuturesOrderbook loads a contract's pushed order book, a full snapshot of its levels in contracts
-func (e *Exchange) processFuturesOrderbook(ctx context.Context, symbol string, pushed time.Time, data []byte) error {
+func (e *Exchange) processFuturesOrderbook(ctx context.Context, symbol string, pushed time.Time, depth *futurespb.DepthInfo) error {
 	pair, err := e.MatchSymbolWithAvailablePairs(symbol, asset.Futures, true)
 	if err != nil {
 		return err
 	}
-	var depth FuturesDepthSnapshotResponse
-	if err := json.Unmarshal(data, &depth); err != nil {
+	bids, err := futuresPushLevels("DepthInfo.bids", depth.GetBids())
+	if err != nil {
 		return err
 	}
-	lastUpdated := depth.MatchingEngineTime.Time()
-	if lastUpdated.IsZero() {
-		lastUpdated = pushed
+	asks, err := futuresPushLevels("DepthInfo.asks", depth.GetAsks())
+	if err != nil {
+		return err
+	}
+	lastUpdated := pushed
+	if cts := depth.GetCts(); cts != 0 {
+		lastUpdated = time.UnixMilli(cts)
 	}
 	return e.Websocket.Orderbook.LoadSnapshot(ctx, &orderbook.Book{
 		Exchange:          e.Name,
 		Asset:             asset.Futures,
 		Pair:              pair,
-		Bids:              depth.Bids.Levels(),
-		Asks:              depth.Asks.Levels(),
+		Bids:              bids,
+		Asks:              asks,
 		LastUpdated:       lastUpdated,
 		LastPushed:        pushed,
-		LastUpdateID:      int64(min(depth.Version, math.MaxInt64)),
+		LastUpdateID:      depth.GetVersion(),
 		ValidateOrderbook: e.ValidateOrderbook,
 	})
 }
 
 // processFuturesCandle relays a contract's forming candle; its volume is restated from contracts in the base currency
-func (e *Exchange) processFuturesCandle(ctx context.Context, data []byte) error {
-	var c WebsocketFuturesCandle
-	if err := json.Unmarshal(data, &c); err != nil {
+func (e *Exchange) processFuturesCandle(ctx context.Context, c *futurespb.WsKLine) error {
+	var open, closePrice, high, low, turnover, contracts float64
+	if err := parseFuturesPushNumbers(
+		futuresPushNumber{"WsKLine.o", c.GetO(), &open},
+		futuresPushNumber{"WsKLine.c", c.GetC(), &closePrice},
+		futuresPushNumber{"WsKLine.h", c.GetH(), &high},
+		futuresPushNumber{"WsKLine.l", c.GetL(), &low},
+		futuresPushNumber{"WsKLine.a", c.GetA(), &turnover},
+		futuresPushNumber{"WsKLine.q", c.GetQ(), &contracts},
+	); err != nil {
 		return err
 	}
-	pair, err := e.MatchSymbolWithAvailablePairs(c.Symbol, asset.Futures, true)
+	pair, err := e.MatchSymbolWithAvailablePairs(c.GetSymbol(), asset.Futures, true)
 	if err != nil {
 		return err
 	}
-	interval, err := futuresIntervalFromString(c.Interval)
+	// The protobuf interval's names are the venue's JSON names
+	interval, err := futuresIntervalFromString(c.GetInterval().String())
 	if err != nil {
 		return err
 	}
-	contract, err := e.futuresContract(ctx, c.Symbol)
+	contract, err := e.futuresContract(ctx, c.GetSymbol())
 	if err != nil {
 		return err
 	}
-	baseVolume, _ := futuresVolumes(contract, c.Volume, c.Amount)
+	baseVolume, _ := futuresVolumes(contract, contracts, turnover)
 	return e.Websocket.DataHandler.Send(ctx, kline.Item{
 		Pair:     pair,
 		Exchange: e.Name,
 		Asset:    asset.Futures,
 		Interval: interval,
 		Candles: []kline.Candle{{
-			Time:   c.StartTime.Time(),
-			Open:   c.Open,
-			High:   c.High,
-			Low:    c.Low,
-			Close:  c.Close,
+			Time:   futuresPushTime(c.GetT() * 1000),
+			Open:   open,
+			High:   high,
+			Low:    low,
+			Close:  closePrice,
 			Volume: baseVolume,
 			// The venue pushes a window repeatedly while it is open and sends no closing frame
 			ValidationIssues: kline.PartialCandle,

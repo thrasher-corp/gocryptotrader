@@ -29,27 +29,51 @@ func TestWebsocketHandleAggreDeals(t *testing.T) {
 			},
 		})
 	for _, tc := range []struct {
-		name      string
-		tradeFeed bool
+		name       string
+		tradeFeeds []bool
 	}{
-		{name: "relays each deal while the trade feed is on", tradeFeed: true},
-		{name: "relays nothing while both trade settings are off"},
+		{name: "relays each deal while the trade feed is on", tradeFeeds: []bool{true}},
+		{name: "relays nothing while both trade settings are off", tradeFeeds: []bool{false}},
+		{name: "relays the next frame once the trade feed is switched on", tradeFeeds: []bool{false, true}},
+		{name: "relays nothing once the trade feed is switched off", tradeFeeds: []bool{true, false}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			ex := newSpotWebsocketTestExchange(t)
 			ex.SetSaveTradeDataStatus(false)
-			ex.SetTradeFeedStatus(tc.tradeFeed)
-			require.NoError(t, ex.WebsocketHandleData(t.Context(), nil, frame), "WebsocketHandleData must not error")
-			var exp []any
-			if tc.tradeFeed {
-				// MEXC sends tradeType 1 for a buy and anything else for a sell
-				exp = []any{[]trade.Data{
-					{TID: "731579883561406466X0_731579883561406467X0", Exchange: ex.Name, CurrencyPair: spotTradablePair, AssetType: asset.Spot, Side: order.Buy, Price: 93220, Amount: 0.04438243, Timestamp: time.UnixMilli(1736409765051)},
-					{Exchange: ex.Name, CurrencyPair: spotTradablePair, AssetType: asset.Spot, Side: order.Sell, Price: 93221.5, Amount: 1.5, Timestamp: time.UnixMilli(1736409765099)},
-				}}
+			for i, tradeFeed := range tc.tradeFeeds {
+				ex.SetTradeFeedStatus(tradeFeed)
+				require.NoError(t, ex.WebsocketHandleData(t.Context(), nil, frame), "WebsocketHandleData must not error")
+				var exp []any
+				if tradeFeed {
+					// MEXC sends tradeType 1 for a buy and anything else for a sell
+					exp = []any{[]trade.Data{
+						{TID: "731579883561406466X0_731579883561406467X0", Exchange: ex.Name, CurrencyPair: spotTradablePair, AssetType: asset.Spot, Side: order.Buy, Price: 93220, Amount: 0.04438243, Timestamp: time.UnixMilli(1736409765051)},
+						{Exchange: ex.Name, CurrencyPair: spotTradablePair, AssetType: asset.Spot, Side: order.Sell, Price: 93221.5, Amount: 1.5, Timestamp: time.UnixMilli(1736409765099)},
+					}}
+				}
+				assert.Equalf(t, exp, drainData(t, ex), "frame %d's deals should be relayed with their trade IDs, sides and times only while the trade feed is on", i+1)
 			}
-			assert.Equal(t, exp, drainData(t, ex), "the deals should be relayed with their trade IDs, sides and times only while the trade feed is on")
+		})
+	}
+
+	valid := &mexc_proto_types.PublicAggreDealsV3ApiItem{Price: "93220.00", Quantity: "0.04438243", TradeType: 1, Time: 1736409765051}
+	malformed := &mexc_proto_types.PublicAggreDealsV3ApiItem{Price: "93220,00", Quantity: "0.04438243", TradeType: 1, Time: 1736409765051}
+	for _, tc := range []struct {
+		name  string
+		deals []*mexc_proto_types.PublicAggreDealsV3ApiItem
+	}{
+		{name: "refuses a malformed deal after a valid one while only saving is on", deals: []*mexc_proto_types.PublicAggreDealsV3ApiItem{valid, malformed}},
+		{name: "refuses a malformed deal before a valid one while only saving is on", deals: []*mexc_proto_types.PublicAggreDealsV3ApiItem{malformed, valid}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newSpotWebsocketTestExchange(t)
+			ex.SetSaveTradeDataStatus(true)
+			ex.SetTradeFeedStatus(false)
+			pushed := wsPushFrame(t, "spot@"+channelAggreDealsV3+"@100ms@BTCUSDT", 1736409765052, &mexc_proto_types.PublicAggreDealsV3Api{Deals: tc.deals})
+			assert.ErrorIs(t, ex.WebsocketHandleData(t.Context(), nil, pushed), strconv.ErrSyntax, "a malformed deal should be refused while only saving is on")
+			assert.Empty(t, drainData(t, ex), "nothing should be relayed while the trade feed is off")
 		})
 	}
 }

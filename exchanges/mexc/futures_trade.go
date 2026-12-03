@@ -13,6 +13,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/exchange/order/limits"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 )
 
 const (
@@ -124,7 +125,7 @@ func (e *Exchange) PlaceFuturesOrder(ctx context.Context, req *FuturesOrderReque
 		return nil, err
 	}
 	var resp *FuturesOrderPlacementResponse
-	return resp, e.SendFuturesHTTPRequest(ctx, futuresPlaceOrderEPL, http.MethodPost, "private/order/create", nil, req, &resp, true)
+	return resp, e.SendFuturesHTTPRequest(request.WithRetryNotAllowed(ctx), futuresPlaceOrderEPL, http.MethodPost, "private/order/create", nil, req, &resp, true)
 }
 
 // PlaceFuturesBatchOrders places up to 50 futures orders in one request. Only market maker accounts can use it,
@@ -142,7 +143,7 @@ func (e *Exchange) PlaceFuturesBatchOrders(ctx context.Context, orders []Futures
 		}
 	}
 	var resp []*FuturesBatchOrderResponse
-	return resp, e.SendFuturesHTTPRequest(ctx, futuresBatchPlaceOrdersEPL, http.MethodPost, "private/order/submit_batch", nil, orders, &resp, true)
+	return resp, e.SendFuturesHTTPRequest(request.WithRetryNotAllowed(ctx), futuresBatchPlaceOrdersEPL, http.MethodPost, "private/order/submit_batch", nil, orders, &resp, true)
 }
 
 // ChaseFuturesOrder moves a limit order's price to the best price on its side of the book
@@ -151,7 +152,7 @@ func (e *Exchange) ChaseFuturesOrder(ctx context.Context, orderID uint64) error 
 		return order.ErrOrderIDNotSet
 	}
 	body := &FuturesChaseOrderRequest{OrderID: orderID}
-	return e.SendFuturesHTTPRequest(ctx, futuresChaseOrderEPL, http.MethodPost, "private/order/chase_limit_order", nil, body, nil, true)
+	return e.SendFuturesHTTPRequest(request.WithRetryNotAllowed(ctx), futuresChaseOrderEPL, http.MethodPost, "private/order/chase_limit_order", nil, body, nil, true)
 }
 
 // ModifyFuturesOrder changes an unfilled limit order's price and volume and returns the order's ID
@@ -169,7 +170,7 @@ func (e *Exchange) ModifyFuturesOrder(ctx context.Context, req *FuturesModifyOrd
 		return "", fmt.Errorf("%w: volume %v", limits.ErrAmountBelowMin, req.Volume)
 	}
 	var resp FuturesID
-	return resp, e.SendFuturesHTTPRequest(ctx, futuresModifyOrderEPL, http.MethodPost, "private/order/change_limit_order", nil, req, &resp, true)
+	return resp, e.SendFuturesHTTPRequest(request.WithRetryNotAllowed(ctx), futuresModifyOrderEPL, http.MethodPost, "private/order/change_limit_order", nil, req, &resp, true)
 }
 
 // CancelFuturesOrders cancels up to 50 orders; each order's outcome is reported separately
@@ -184,7 +185,7 @@ func (e *Exchange) CancelFuturesOrders(ctx context.Context, orderIDs []uint64) (
 		return nil, order.ErrOrderIDNotSet
 	}
 	var resp []*FuturesCancelOrderResponse
-	return resp, e.SendFuturesHTTPRequest(ctx, futuresCancelOrdersEPL, http.MethodPost, "private/order/cancel", nil, orderIDs, &resp, true)
+	return resp, e.SendFuturesHTTPRequest(request.WithRetryNotAllowed(ctx), futuresCancelOrdersEPL, http.MethodPost, "private/order/cancel", nil, orderIDs, &resp, true)
 }
 
 // validateExternalOrders checks orders named by contract and external order ID
@@ -213,7 +214,7 @@ func (e *Exchange) CancelFuturesOrdersByExternalID(ctx context.Context, orders [
 		return nil, err
 	}
 	var resp []*FuturesCancelOrderResponse
-	return resp, e.SendFuturesHTTPRequest(ctx, futuresBatchCancelByExternalIDEPL, http.MethodPost, "private/order/batch_cancel_with_external", nil, orders, &resp, true)
+	return resp, e.SendFuturesHTTPRequest(request.WithRetryNotAllowed(ctx), futuresBatchCancelByExternalIDEPL, http.MethodPost, "private/order/batch_cancel_with_external", nil, orders, &resp, true)
 }
 
 // CancelFuturesOrderByExternalID cancels an open order named by contract and external order ID
@@ -227,7 +228,7 @@ func (e *Exchange) CancelFuturesOrderByExternalID(ctx context.Context, symbol cu
 	// MEXC's legacy contract docs give one object; the current page repeats the batch endpoint's list example
 	body := &FuturesExternalOrderRequest{Symbol: symbol.String(), ExternalOrderID: externalOrderID}
 	var resp oneOrMany[*FuturesCancelOrderResponse]
-	return resp, e.SendFuturesHTTPRequest(ctx, futuresCancelByExternalIDEPL, http.MethodPost, "private/order/cancel_with_external", nil, body, &resp, true)
+	return resp, e.SendFuturesHTTPRequest(request.WithRetryNotAllowed(ctx), futuresCancelByExternalIDEPL, http.MethodPost, "private/order/cancel_with_external", nil, body, &resp, true)
 }
 
 // CancelAllFuturesOrders cancels every open order of a contract, or of every contract when symbol is unset
@@ -237,7 +238,7 @@ func (e *Exchange) CancelAllFuturesOrders(ctx context.Context, symbol currency.P
 	if !symbol.IsEmpty() {
 		body.Symbol = symbol.String()
 	}
-	return e.SendFuturesHTTPRequest(ctx, futuresCancelAllOrdersEPL, http.MethodPost, "private/order/cancel_all", nil, body, nil, true)
+	return e.SendFuturesHTTPRequest(request.WithRetryNotAllowed(ctx), futuresCancelAllOrdersEPL, http.MethodPost, "private/order/cancel_all", nil, body, nil, true)
 }
 
 // ReverseFuturesPosition closes a position and opens one of the same volume on the other side
@@ -254,12 +255,12 @@ func (e *Exchange) ReverseFuturesPosition(ctx context.Context, req *FuturesRever
 	if req.Volume <= 0 {
 		return fmt.Errorf("%w: volume %v", limits.ErrAmountBelowMin, req.Volume)
 	}
-	return e.SendFuturesHTTPRequest(ctx, futuresReversePositionEPL, http.MethodPost, "private/position/reverse", nil, req, nil, true)
+	return e.SendFuturesHTTPRequest(request.WithRetryNotAllowed(ctx), futuresReversePositionEPL, http.MethodPost, "private/position/reverse", nil, req, nil, true)
 }
 
 // CloseAllFuturesPositions closes every open position at the market price
 func (e *Exchange) CloseAllFuturesPositions(ctx context.Context) error {
-	return e.SendFuturesHTTPRequest(ctx, futuresCloseAllPositionsEPL, http.MethodPost, "private/position/close_all", nil, struct{}{}, nil, true)
+	return e.SendFuturesHTTPRequest(request.WithRetryNotAllowed(ctx), futuresCloseAllPositionsEPL, http.MethodPost, "private/position/close_all", nil, struct{}{}, nil, true)
 }
 
 // GetFuturesOpenOrderCounts returns the numbers of the account's open orders by kind
@@ -478,7 +479,7 @@ func (e *Exchange) PlaceFuturesPlanOrder(ctx context.Context, req *FuturesPlanOr
 		return "", fmt.Errorf("%w: trigger %d, stop-loss %d, take-profit %d", errInvalidPriceType, req.Trend, req.LossTrend, req.ProfitTrend)
 	}
 	var resp FuturesID
-	return resp, e.SendFuturesHTTPRequest(ctx, futuresPlacePlanOrderEPL, http.MethodPost, "private/planorder/place/v2", nil, req, &resp, true)
+	return resp, e.SendFuturesHTTPRequest(request.WithRetryNotAllowed(ctx), futuresPlacePlanOrderEPL, http.MethodPost, "private/planorder/place/v2", nil, req, &resp, true)
 }
 
 // ModifyFuturesPlanOrder changes a plan order's trigger and execution
@@ -510,7 +511,7 @@ func (e *Exchange) ModifyFuturesPlanOrder(ctx context.Context, req *FuturesModif
 	if !validFuturesPriceType(req.Trend, false) {
 		return fmt.Errorf("%w: %d", errInvalidPriceType, req.Trend)
 	}
-	return e.SendFuturesHTTPRequest(ctx, futuresModifyPlanOrderEPL, http.MethodPost, "private/planorder/change_price", nil, req, nil, true)
+	return e.SendFuturesHTTPRequest(request.WithRetryNotAllowed(ctx), futuresModifyPlanOrderEPL, http.MethodPost, "private/planorder/change_price", nil, req, nil, true)
 }
 
 // CancelFuturesPlanOrders cancels up to 50 plan orders
@@ -529,7 +530,7 @@ func (e *Exchange) CancelFuturesPlanOrders(ctx context.Context, orders []Futures
 			return order.ErrOrderIDNotSet
 		}
 	}
-	return e.SendFuturesHTTPRequest(ctx, futuresCancelPlanOrdersEPL, http.MethodPost, "private/planorder/cancel", nil, orders, nil, true)
+	return e.SendFuturesHTTPRequest(request.WithRetryNotAllowed(ctx), futuresCancelPlanOrdersEPL, http.MethodPost, "private/planorder/cancel", nil, orders, nil, true)
 }
 
 // CancelAllFuturesPlanOrders cancels every plan order of a contract, or of every contract when symbol is unset
@@ -538,7 +539,7 @@ func (e *Exchange) CancelAllFuturesPlanOrders(ctx context.Context, symbol curren
 	if !symbol.IsEmpty() {
 		body.Symbol = symbol.String()
 	}
-	return e.SendFuturesHTTPRequest(ctx, futuresCancelAllPlanOrdersEPL, http.MethodPost, "private/planorder/cancel_all", nil, body, nil, true)
+	return e.SendFuturesHTTPRequest(request.WithRetryNotAllowed(ctx), futuresCancelAllPlanOrdersEPL, http.MethodPost, "private/planorder/cancel_all", nil, body, nil, true)
 }
 
 // PlaceFuturesTakeProfitStopLossOrder places a take-profit and stop-loss order on a position and returns its ID.
@@ -560,7 +561,7 @@ func (e *Exchange) PlaceFuturesTakeProfitStopLossOrder(ctx context.Context, req 
 		return "", fmt.Errorf("%w: stop-loss %d, take-profit %d", errInvalidPriceType, req.LossTrend, req.ProfitTrend)
 	}
 	var resp FuturesID
-	return resp, e.SendFuturesHTTPRequest(ctx, futuresPlaceTakeProfitStopLossEPL, http.MethodPost, "private/stoporder/place", nil, req, &resp, true)
+	return resp, e.SendFuturesHTTPRequest(request.WithRetryNotAllowed(ctx), futuresPlaceTakeProfitStopLossEPL, http.MethodPost, "private/stoporder/place", nil, req, &resp, true)
 }
 
 // CancelFuturesTakeProfitStopLossOrders cancels up to 50 take-profit and stop-loss orders
@@ -579,7 +580,7 @@ func (e *Exchange) CancelFuturesTakeProfitStopLossOrders(ctx context.Context, or
 			return errStopPlanOrderIDRequired
 		}
 	}
-	return e.SendFuturesHTTPRequest(ctx, futuresCancelTakeProfitStopLossEPL, http.MethodPost, "private/stoporder/cancel", nil, orders, nil, true)
+	return e.SendFuturesHTTPRequest(request.WithRetryNotAllowed(ctx), futuresCancelTakeProfitStopLossEPL, http.MethodPost, "private/stoporder/cancel", nil, orders, nil, true)
 }
 
 // CancelAllFuturesTakeProfitStopLossOrders cancels the take-profit and stop-loss orders of a position when
@@ -589,7 +590,7 @@ func (e *Exchange) CancelAllFuturesTakeProfitStopLossOrders(ctx context.Context,
 	if !symbol.IsEmpty() {
 		body.Symbol = symbol.String()
 	}
-	return e.SendFuturesHTTPRequest(ctx, futuresCancelAllTakeProfitStopLossEPL, http.MethodPost, "private/stoporder/cancel_all", nil, body, nil, true)
+	return e.SendFuturesHTTPRequest(request.WithRetryNotAllowed(ctx), futuresCancelAllTakeProfitStopLossEPL, http.MethodPost, "private/stoporder/cancel_all", nil, body, nil, true)
 }
 
 // ModifyFuturesLimitOrderTakeProfitStopLoss changes a limit order's take-profit and stop-loss prices; leaving both
@@ -606,7 +607,7 @@ func (e *Exchange) ModifyFuturesLimitOrderTakeProfitStopLoss(ctx context.Context
 	}
 	body := *req
 	body.StopPlanOrderID = 0
-	return e.SendFuturesHTTPRequest(ctx, futuresModifyLimitOrderTakeProfitStopLossEPL, http.MethodPost, "private/stoporder/change_price", nil, &body, nil, true)
+	return e.SendFuturesHTTPRequest(request.WithRetryNotAllowed(ctx), futuresModifyLimitOrderTakeProfitStopLossEPL, http.MethodPost, "private/stoporder/change_price", nil, &body, nil, true)
 }
 
 // ModifyFuturesTakeProfitStopLossOrder changes a take-profit and stop-loss order's prices; at least one must be set
@@ -625,7 +626,7 @@ func (e *Exchange) ModifyFuturesTakeProfitStopLossOrder(ctx context.Context, req
 	}
 	body := *req
 	body.OrderID = 0
-	return e.SendFuturesHTTPRequest(ctx, futuresModifyTakeProfitStopLossEPL, http.MethodPost, "private/stoporder/change_plan_price", nil, &body, nil, true)
+	return e.SendFuturesHTTPRequest(request.WithRetryNotAllowed(ctx), futuresModifyTakeProfitStopLossEPL, http.MethodPost, "private/stoporder/change_plan_price", nil, &body, nil, true)
 }
 
 // ModifyFuturesPlanOrderTakeProfitStopLoss changes a plan order's take-profit and stop-loss prices; a zero price
@@ -643,7 +644,7 @@ func (e *Exchange) ModifyFuturesPlanOrderTakeProfitStopLoss(ctx context.Context,
 	if !validFuturesPriceType(req.LossTrend, true) || !validFuturesPriceType(req.ProfitTrend, true) {
 		return fmt.Errorf("%w: stop-loss %d, take-profit %d", errInvalidPriceType, req.LossTrend, req.ProfitTrend)
 	}
-	return e.SendFuturesHTTPRequest(ctx, futuresModifyPlanOrderTakeProfitStopLossEPL, http.MethodPost, "private/planorder/change_stop_order", nil, req, nil, true)
+	return e.SendFuturesHTTPRequest(request.WithRetryNotAllowed(ctx), futuresModifyPlanOrderTakeProfitStopLossEPL, http.MethodPost, "private/planorder/change_stop_order", nil, req, nil, true)
 }
 
 // GetFuturesTakeProfitStopLossOrders returns a page of the account's take-profit and stop-loss orders; the page size
@@ -733,7 +734,7 @@ func (e *Exchange) PlaceFuturesTrailingOrder(ctx context.Context, req *FuturesTr
 		return "", err
 	}
 	var resp FuturesID
-	return resp, e.SendFuturesHTTPRequest(ctx, futuresPlaceTrailingOrderEPL, http.MethodPost, "private/trackorder/place", nil, req, &resp, true)
+	return resp, e.SendFuturesHTTPRequest(request.WithRetryNotAllowed(ctx), futuresPlaceTrailingOrderEPL, http.MethodPost, "private/trackorder/place", nil, req, &resp, true)
 }
 
 // CancelFuturesTrailingOrder cancels a trailing order
@@ -745,7 +746,7 @@ func (e *Exchange) CancelFuturesTrailingOrder(ctx context.Context, symbol curren
 	if !symbol.IsEmpty() {
 		body.Symbol = symbol.String()
 	}
-	return e.SendFuturesHTTPRequest(ctx, futuresCancelTrailingOrderEPL, http.MethodPost, "private/trackorder/cancel", nil, body, nil, true)
+	return e.SendFuturesHTTPRequest(request.WithRetryNotAllowed(ctx), futuresCancelTrailingOrderEPL, http.MethodPost, "private/trackorder/cancel", nil, body, nil, true)
 }
 
 // ModifyFuturesTrailingOrder changes a trailing order
@@ -765,7 +766,7 @@ func (e *Exchange) ModifyFuturesTrailingOrder(ctx context.Context, req *FuturesM
 	if err := validateTrailing(req.Trend, req.BackType, req.BackValue); err != nil {
 		return err
 	}
-	return e.SendFuturesHTTPRequest(ctx, futuresModifyTrailingOrderEPL, http.MethodPost, "private/trackorder/change_order", nil, req, nil, true)
+	return e.SendFuturesHTTPRequest(request.WithRetryNotAllowed(ctx), futuresModifyTrailingOrderEPL, http.MethodPost, "private/trackorder/change_order", nil, req, nil, true)
 }
 
 // GetFuturesTrailingOrders returns a page of the account's trailing orders in the states asked for

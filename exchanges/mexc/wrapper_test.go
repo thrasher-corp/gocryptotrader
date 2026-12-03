@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"fmt"
 	"io"
 	"maps"
 	"math"
@@ -21,6 +22,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/common/key"
+	"github.com/thrasher-corp/gocryptotrader/config"
 	"github.com/thrasher-corp/gocryptotrader/core"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
@@ -39,6 +41,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/ticker"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/trade"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
+	"github.com/thrasher-corp/gocryptotrader/log"
 	"github.com/thrasher-corp/gocryptotrader/portfolio/withdraw"
 	"github.com/thrasher-corp/gocryptotrader/types"
 	"github.com/thrasher-corp/gocryptotrader/types/decimal"
@@ -169,6 +172,83 @@ func futuresFilledOrderDetail(exchangeName string) *order.Detail {
 const futuresOpenPositionReply = `{"positionId":1109973831,"symbol":"BTC_USDT","positionType":1,"openType":1,"state":1,` +
 	`"holdVol":5,"holdAvgPrice":109777.5,"openAvgPrice":109777.5,"liquidatePrice":55020.5,"oim":27.444375,"im":27.444375,` +
 	`"realised":-0.0329,"leverage":2,"createTime":1761887133854,"updateTime":1761887133854,"version":1,"unRealizedPnl":-0.0039}`
+
+func TestSetDefaults(t *testing.T) {
+	t.Parallel()
+	ex := new(Exchange)
+	ex.SetDefaults()
+	for endpoint, exp := range map[exchange.URL]string{
+		exchange.WebsocketFutures:        "wss://contract.mexc.com/edge?Trans-Protocol=Protobuf",
+		exchange.WebsocketFuturesPrivate: "wss://contract.mexc.com/edge",
+	} {
+		t.Run(endpoint.String(), func(t *testing.T) {
+			t.Parallel()
+			got, err := ex.API.Endpoints.GetURL(endpoint)
+			require.NoErrorf(t, err, "GetURL must not error for %s", endpoint)
+			assert.Equalf(t, exp, got, "%s should default to MEXC's endpoint", endpoint)
+		})
+	}
+}
+
+func TestSetup(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		endpoints map[string]string
+		// withoutPrivateEndpoint leaves the private futures websocket endpoint out of the exchange's defaults
+		withoutPrivateEndpoint bool
+		exp                    map[string]string
+		err                    error
+	}{
+		{
+			name: "futures connections dial the protobuf market data and JSON private endpoints",
+			exp: map[string]string{
+				futuresPublicConnection:  "wss://contract.mexc.com/edge?Trans-Protocol=Protobuf",
+				futuresPrivateConnection: "wss://contract.mexc.com/edge",
+			},
+		},
+		{
+			name: "futures connections dial the endpoints the configuration sets",
+			endpoints: map[string]string{
+				exchange.WebsocketFutures.String():        "wss://public.example.com/edge",
+				exchange.WebsocketFuturesPrivate.String(): "wss://private.example.com/edge",
+			},
+			exp: map[string]string{
+				futuresPublicConnection:  "wss://public.example.com/edge",
+				futuresPrivateConnection: "wss://private.example.com/edge",
+			},
+		},
+		{name: "an exchange without the private futures endpoint", withoutPrivateEndpoint: true, err: exchange.ErrEndpointPathNotFound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := new(Exchange)
+			err := testexch.SetupWithConfig(ex, func(exchConf *config.Exchange) {
+				exchConf.API.Endpoints = tc.endpoints
+				if !tc.withoutPrivateEndpoint {
+					return
+				}
+				defaults := ex.API.Endpoints.GetURLMap()
+				ex.API.Endpoints = ex.NewEndpoints()
+				for endpoint, u := range defaults {
+					if endpoint != exchange.WebsocketFuturesPrivate.String() {
+						require.NoErrorf(t, ex.API.Endpoints.SetRunningURL(endpoint, u), "SetRunningURL must not error for %s", endpoint)
+					}
+				}
+			})
+			if tc.err != nil {
+				require.ErrorIs(t, err, tc.err, "Setup must refuse an exchange without an endpoint it dials")
+				return
+			}
+			require.NoError(t, err, "Setup must not error")
+			for filter, exp := range tc.exp {
+				conn, err := ex.Websocket.CreateTestConnection(filter)
+				require.NoErrorf(t, err, "CreateTestConnection must not error for %s", filter)
+				assert.Equalf(t, exp, conn.GetURL(), "the %s connection should dial its endpoint", filter)
+			}
+		})
+	}
+}
 
 func TestGetFuturesContractDetails(t *testing.T) {
 	t.Parallel()
@@ -757,9 +837,15 @@ func TestGetHistoricalFundingRates(t *testing.T) {
 			{name: "a null current rate", settlements: 1, reply: `{"success":true,"code":0,"data":[null]}`, reads: 1, err: fundingrate.ErrNoFundingRatesFound, mention: "BTC_USDT"},
 			{name: "the contract's current rate and another", settlements: 1, reply: `{"success":true,"code":0,"data":[` + current("BTC_USDT") + `,` + current("ETH_USDT") + `]}`, reads: 1, err: fundingrate.ErrNoFundingRatesFound, mention: "BTC_USDT"},
 			{name: "another contract's current rate and the contract's", settlements: 1, reply: `{"success":true,"code":0,"data":[` + current("ETH_USDT") + `,` + current("BTC_USDT") + `]}`, reads: 1, err: fundingrate.ErrNoFundingRatesFound, mention: "BTC_USDT"},
+			{name: "another contract's current rate", settlements: 1, reply: `{"success":true,"code":0,"data":` + current("ETH_USDT") + `}`, reads: 1, err: fundingrate.ErrNoFundingRatesFound, mention: "BTC_USDT"},
+			{name: "a null current rate and another contract's", settlements: 1, reply: `{"success":true,"code":0,"data":[null,` + current("ETH_USDT") + `]}`, reads: 1, err: fundingrate.ErrNoFundingRatesFound, mention: "BTC_USDT"},
+			{name: "the contract's current rate twice", settlements: 1, reply: `{"success":true,"code":0,"data":[` + current("BTC_USDT") + `,` + current("BTC_USDT") + `]}`, reads: 1, err: fundingrate.ErrNoFundingRatesFound, mention: "BTC_USDT"},
 			{name: "the current rate read refused", settlements: 1, reply: `{"success":false,"code":510,"message":"Requests are too frequent, please try again later"}`, reads: 1, err: errFuturesRequestFailed, mention: "510"},
 			{name: "no rate settled", err: fundingrate.ErrNoFundingRatesFound},
 			{name: "the only rate settled after the window", settlements: 1, end: time.UnixMilli(1792800000000).Add(-time.Hour), err: fundingrate.ErrNoFundingRatesFound},
+			{name: "the contract's current rate", settlements: 1, reply: `{"success":true,"code":0,"data":` + current("BTC_USDT") + `}`, reads: 1},
+			{name: "a null current rate before the contract's", settlements: 1, reply: `{"success":true,"code":0,"data":[null,` + current("BTC_USDT") + `]}`, reads: 1},
+			{name: "a null current rate after the contract's", settlements: 1, reply: `{"success":true,"code":0,"data":[` + current("BTC_USDT") + `,null]}`, reads: 1},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
@@ -781,11 +867,19 @@ func TestGetHistoricalFundingRates(t *testing.T) {
 					_, _ = w.Write([]byte(tc.reply))
 				}, liveUnavailable)
 				result, err := ex.GetHistoricalFundingRates(t.Context(), &fundingrate.HistoricalRatesRequest{Asset: asset.Futures, Pair: futuresTradablePair, EndDate: tc.end, IncludePredictedRate: true})
+				assert.Equal(t, tc.reads, reads.Load(), "the current rate should be read once a rate has settled within the window, and only then")
+				if tc.err == nil {
+					require.NoError(t, err, "GetHistoricalFundingRates must not error")
+					next := time.UnixMilli(1792828800000).UTC()
+					assert.Equal(t, next, result.TimeOfNextRate.UTC(), "the next funding should be the contract's")
+					assert.Equal(t, next, result.PredictedUpcomingRate.Time.UTC(), "the predicted rate should be settled at the contract's next funding")
+					assert.Equal(t, decimal.MustFromFloat(0.0002), result.PredictedUpcomingRate.Rate, "the predicted rate should be the contract's current rate")
+					return
+				}
 				if assert.ErrorIs(t, err, tc.err, "GetHistoricalFundingRates should return the error expected") && tc.mention != "" {
 					assert.ErrorContains(t, err, tc.mention, "the error should carry the contract or the refusal")
 				}
 				assert.Nil(t, result, "no rates should be returned with an error")
-				assert.Equal(t, tc.reads, reads.Load(), "the current rate should be read once a rate has settled within the window, and only then")
 			})
 		}
 	})
@@ -980,29 +1074,37 @@ func TestGetOpenInterest(t *testing.T) {
 		assert.ErrorIs(t, err, errFuturesRequestFailed, "GetOpenInterest should return the venue's refusal")
 		assert.Empty(t, result, "no open interest should be returned with the refusal")
 	})
+	detailsOfBTCUSD := `[{"symbol":"BTC_USD","baseCoin":"BTC","quoteCoin":"USD","settleCoin":"BTC","contractSize":100,"state":0,"apiAllowed":true}]`
+	detailsOfETHUSDT := `[{"symbol":"ETH_USDT","baseCoin":"ETH","quoteCoin":"USDT","settleCoin":"USDT","contractSize":0.01,"state":0,"apiAllowed":true}]`
 	for _, tc := range []struct {
-		name       string
-		keys       []key.PairAsset
-		refused    bool
+		name string
+		keys []key.PairAsset
+		// catalogue is the venue's contract catalogue, which it refuses when empty
+		catalogue  string
 		readBefore []string
+		// missing is the error expected when the venue gives its catalogue, naming each contract without details in the
+		// order the venue lists the contracts' tickers
+		missing string
 	}{
-		{"0 contracts asked for, the venue giving no details of BTC_USDT", nil, false, nil},
-		{"BTC_USDT asked for alone, the venue giving no details of it", []key.PairAsset{linear}, false, nil},
-		{"2 contracts asked for, the venue giving no details of BTC_USDT", []key.PairAsset{linear, inverse}, false, nil},
-		{"0 contracts asked for, the venue refusing its catalogue", nil, true, nil},
-		{"BTC_USDT asked for alone, the venue refusing its catalogue", []key.PairAsset{linear}, true, nil},
-		{"2 contracts asked for, the venue refusing its catalogue", []key.PairAsset{linear, inverse}, true, nil},
-		{"2 contracts asked for, BTC_USDT read before and the venue refusing its catalogue", []key.PairAsset{linear, inverse}, true, []string{"BTC_USDT"}},
+		{name: "0 contracts asked for, the venue giving no details of BTC_USDT", catalogue: detailsOfBTCUSD, missing: "futures contract not found: BTC_USDT"},
+		{name: "BTC_USDT asked for alone, the venue giving no details of it", keys: []key.PairAsset{linear}, catalogue: detailsOfBTCUSD, missing: "futures contract not found: BTC_USDT"},
+		{name: "2 contracts asked for, the venue giving no details of BTC_USDT", keys: []key.PairAsset{linear, inverse}, catalogue: detailsOfBTCUSD, missing: "futures contract not found: BTC_USDT"},
+		{name: "0 contracts asked for, the venue giving details of neither", catalogue: detailsOfETHUSDT, missing: "futures contract not found: BTC_USD, futures contract not found: BTC_USDT"},
+		{name: "2 contracts asked for, the venue giving details of neither", keys: []key.PairAsset{linear, inverse}, catalogue: detailsOfETHUSDT, missing: "futures contract not found: BTC_USD, futures contract not found: BTC_USDT"},
+		{name: "0 contracts asked for, the venue refusing its catalogue"},
+		{name: "BTC_USDT asked for alone, the venue refusing its catalogue", keys: []key.PairAsset{linear}},
+		{name: "2 contracts asked for, the venue refusing its catalogue", keys: []key.PairAsset{linear, inverse}},
+		{name: "2 contracts asked for, BTC_USDT read before and the venue refusing its catalogue", keys: []key.PairAsset{linear, inverse}, readBefore: []string{"BTC_USDT"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			details := futuresHandler(t,
 				futuresRoute{method: http.MethodGet, path: "contract/ticker", query: "symbol=BTC_USDT", data: `{"symbol":"BTC_USDT","holdVol":490217124}`},
 				futuresRoute{method: http.MethodGet, path: "contract/ticker", data: `[{"symbol":"BTC_USD","holdVol":1724933},{"symbol":"BTC_USDT","holdVol":490217124}]`},
-				futuresRoute{method: http.MethodGet, path: "contract/detail/country", data: `[{"symbol":"BTC_USD","baseCoin":"BTC","quoteCoin":"USD","settleCoin":"BTC","contractSize":100,"state":0,"apiAllowed":true}]`},
+				futuresRoute{method: http.MethodGet, path: "contract/detail/country", data: tc.catalogue},
 			)
 			venue, reads := countCatalogueReads(t, func(w http.ResponseWriter, r *http.Request) {
-				if tc.refused && r.URL.Path == "/api/v1/contract/detail/country" {
+				if tc.catalogue == "" && r.URL.Path == "/api/v1/contract/detail/country" {
 					http.Error(w, "refused", http.StatusTeapot)
 					return
 				}
@@ -1013,12 +1115,12 @@ func TestGetOpenInterest(t *testing.T) {
 				ex.storeFuturesContracts([]*FuturesContractResponse{{Symbol: symbol, ContractSize: 0.0001}})
 			}
 			result, err := ex.GetOpenInterest(t.Context(), tc.keys...)
-			if tc.refused {
+			if tc.catalogue == "" {
 				assert.ErrorIsf(t, err, request.ErrBadStatus, "GetOpenInterest should return the venue's refusal for %s", tc.name)
 				assert.ErrorContainsf(t, err, "418", "the venue's status should be kept in the error for %s", tc.name)
 			} else {
 				assert.ErrorIsf(t, err, errContractNotFound, "GetOpenInterest should not guess a contract's size for %s", tc.name)
-				assert.ErrorContainsf(t, err, "BTC_USDT", "the error should name the contract without details for %s", tc.name)
+				assert.EqualErrorf(t, err, tc.missing, "the error should name each contract without details for %s", tc.name)
 			}
 			assert.Emptyf(t, result, "no open interest should be returned with the error for %s", tc.name)
 			assert.Equalf(t, int32(1), reads.Load(), "the contract catalogue should be read once for %s", tc.name)
@@ -1289,6 +1391,41 @@ func TestFuturesQuoteCost(t *testing.T) {
 		t.Run(tc.contract.SettleCoin.String()+" margined", func(t *testing.T) {
 			t.Parallel()
 			assert.InDeltaf(t, tc.exp, futuresQuoteCost(tc.contract, 5, 100000), 1e-9, "five %s margined contracts at 100000 should cost %v %s", tc.contract.SettleCoin, tc.exp, tc.contract.QuoteCoin)
+		})
+	}
+}
+
+func TestFuturesEntryFor(t *testing.T) {
+	t.Parallel()
+	own := &FuturesTickerResponse{Symbol: "BTC_USDT"}
+	ownAgain := &FuturesTickerResponse{Symbol: "BTC_USDT"}
+	other := &FuturesTickerResponse{Symbol: "ETH_USDT"}
+	unnamed := &FuturesTickerResponse{}
+	for _, tc := range []struct {
+		name    string
+		entries []*FuturesTickerResponse
+		exp     *FuturesTickerResponse
+	}{
+		{name: "no entries"},
+		{name: "an empty list", entries: []*FuturesTickerResponse{}},
+		{name: "a null entry", entries: []*FuturesTickerResponse{nil}},
+		{name: "the contract's entry", entries: []*FuturesTickerResponse{own}, exp: own},
+		{name: "a null entry before the contract's", entries: []*FuturesTickerResponse{nil, own}, exp: own},
+		{name: "a null entry after the contract's", entries: []*FuturesTickerResponse{own, nil}, exp: own},
+		{name: "the contract's entry between null entries", entries: []*FuturesTickerResponse{nil, own, nil}, exp: own},
+		{name: "another contract's entry", entries: []*FuturesTickerResponse{other}},
+		{name: "an entry naming the contract in lower case", entries: []*FuturesTickerResponse{{Symbol: "btc_usdt"}}},
+		{name: "an entry naming no contract", entries: []*FuturesTickerResponse{unnamed}},
+		{name: "the contract's entry before another's", entries: []*FuturesTickerResponse{own, other}},
+		{name: "another contract's entry before the contract's", entries: []*FuturesTickerResponse{other, own}},
+		{name: "a null entry and another contract's", entries: []*FuturesTickerResponse{nil, other}},
+		{name: "the contract's entry twice", entries: []*FuturesTickerResponse{own, ownAgain}},
+		{name: "the contract's entry twice beside a null entry", entries: []*FuturesTickerResponse{own, nil, ownAgain}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			result := futuresEntryFor(tc.entries, "BTC_USDT", func(t *FuturesTickerResponse) string { return t.Symbol })
+			assert.Same(t, tc.exp, result, "the contract's entry should be returned only when it is the reply's one entry besides null ones")
 		})
 	}
 }
@@ -4186,6 +4323,8 @@ func TestUpdateTicker(t *testing.T) {
 		{name: "a reply without a ticker", pair: futuresTradablePair, symbol: "BTC_USDT", reply: listed("null"), err: ticker.ErrTickerNotFound, mention: "BTC_USDT"},
 		{name: "a reply listing no ticker", pair: futuresTradablePair, symbol: "BTC_USDT", reply: listed("[]"), err: ticker.ErrTickerNotFound, mention: "BTC_USDT"},
 		{name: "a reply listing a null ticker", pair: futuresTradablePair, symbol: "BTC_USDT", reply: listed("[null]"), err: ticker.ErrTickerNotFound, mention: "BTC_USDT"},
+		{name: "a reply listing a null ticker and another contract's", pair: futuresTradablePair, symbol: "BTC_USDT", reply: listed("[null," + ethUSDTTicker + "]"), err: ticker.ErrTickerNotFound, mention: "BTC_USDT"},
+		{name: "a reply listing the contract's ticker twice", pair: futuresTradablePair, symbol: "BTC_USDT", reply: listed("[" + btcUSDTTicker + "," + btcUSDTTicker + "]"), err: ticker.ErrTickerNotFound, mention: "BTC_USDT"},
 		{name: "a reply listing the contract's ticker and another", pair: futuresTradablePair, symbol: "BTC_USDT", reply: listed("[" + btcUSDTTicker + "," + ethUSDTTicker + "]"), err: ticker.ErrTickerNotFound, mention: "BTC_USDT"},
 		{name: "a reply listing another contract's ticker and the contract's", pair: futuresTradablePair, symbol: "BTC_USDT", reply: listed("[" + ethUSDTTicker + "," + btcUSDTTicker + "]"), err: ticker.ErrTickerNotFound, mention: "BTC_USDT"},
 		{name: "a reply for another contract", pair: futuresTradablePair, symbol: "BTC_USDT", reply: listed(ethUSDTTicker), err: ticker.ErrTickerNotFound, mention: "BTC_USDT"},
@@ -4240,31 +4379,40 @@ func TestUpdateTicker(t *testing.T) {
 		})
 	}
 
-	t.Run("a contract asked for outside the venue's format", func(t *testing.T) {
-		t.Parallel()
-		pair := currency.NewPairWithDelimiter("btc", "usdt", currency.DashDelimiter)
-		ex := newPrivateTestExchange(t, futuresHandler(t,
-			futuresRoute{method: http.MethodGet, path: "contract/ticker", query: "symbol=BTC_USDT", data: btcUSDTTicker},
-			futuresRoute{method: http.MethodGet, path: "contract/detail/country", data: catalogue},
-		))
-		ex.Name = t.Name()
-		result, err := ex.UpdateTicker(t.Context(), pair, asset.Futures)
-		require.NoError(t, err, "UpdateTicker must not error for a pair outside the venue's format")
-		exp := &ticker.Price{
-			Last:         59859.1,
-			BaseVolume:   52882.7621,
-			OpenInterest: 63995.6119,
-			Pair:         pair,
-			ExchangeName: ex.Name,
-			AssetType:    asset.Futures,
-			LastUpdated:  time.UnixMilli(1795806950938),
-		}
-		assert.Equal(t, exp, result, "the contract's ticker should be returned under the pair asked for")
-		stored, err := ticker.GetTicker(ex.Name, pair, asset.Futures)
-		if assert.NoError(t, err, "GetTicker should not error for the pair asked for") {
-			assert.Equal(t, result, stored, "the ticker returned should be the one stored")
-		}
-	})
+	for _, tc := range []struct {
+		name string
+		pair currency.Pair
+		data string
+	}{
+		{name: "a contract asked for outside the venue's format", pair: currency.NewPairWithDelimiter("btc", "usdt", currency.DashDelimiter), data: btcUSDTTicker},
+		{name: "a reply listing a null ticker before the contract's", pair: futuresTradablePair, data: "[null," + btcUSDTTicker + "]"},
+		{name: "a reply listing a null ticker after the contract's", pair: futuresTradablePair, data: "[" + btcUSDTTicker + ",null]"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newPrivateTestExchange(t, futuresHandler(t,
+				futuresRoute{method: http.MethodGet, path: "contract/ticker", query: "symbol=BTC_USDT", data: tc.data},
+				futuresRoute{method: http.MethodGet, path: "contract/detail/country", data: catalogue},
+			))
+			ex.Name = t.Name()
+			result, err := ex.UpdateTicker(t.Context(), tc.pair, asset.Futures)
+			require.NoError(t, err, "UpdateTicker must not error")
+			exp := &ticker.Price{
+				Last:         59859.1,
+				BaseVolume:   52882.7621,
+				OpenInterest: 63995.6119,
+				Pair:         tc.pair,
+				ExchangeName: ex.Name,
+				AssetType:    asset.Futures,
+				LastUpdated:  time.UnixMilli(1795806950938),
+			}
+			assert.Equal(t, exp, result, "the contract's ticker should be returned under the pair asked for")
+			stored, err := ticker.GetTicker(ex.Name, tc.pair, asset.Futures)
+			if assert.NoError(t, err, "GetTicker should not error for the pair asked for") {
+				assert.Equal(t, result, stored, "the ticker returned should be the one stored")
+			}
+		})
+	}
 
 	t.Run("an empty futures pair", func(t *testing.T) {
 		t.Parallel()
@@ -4296,8 +4444,34 @@ func assertWrapperLiveFuturesTicker(t *testing.T, result *ticker.Price, exchange
 	assert.WithinDurationf(t, time.Now(), result.LastUpdated, time.Minute, "the %s ticker should carry the venue's recent time", pair)
 }
 
-func TestUpdateTickers(t *testing.T) {
-	t.Parallel()
+func TestUpdateTickers(t *testing.T) { //nolint:tparallel // The log hook and log config are process-wide, so the test runs apart from the package's others while its cases run together
+	type logLine struct{ header, subLogger, message string }
+	var logMu sync.Mutex
+	var logged []logLine
+	require.NoError(t, log.SetGlobalLogConfig(log.GenDefaultSettings()), "SetGlobalLogConfig must not error")
+	require.NoError(t, log.SetupGlobalLogger(t.Name(), false), "SetupGlobalLogger must not error")
+	log.SetCustomLogHook(func(header, subLogger string, a ...any) bool {
+		logMu.Lock()
+		logged = append(logged, logLine{header: header, subLogger: subLogger, message: fmt.Sprint(a...)})
+		logMu.Unlock()
+		return true
+	})
+	t.Cleanup(func() {
+		log.SetCustomLogHook(nil)
+		assert.NoError(t, log.SetGlobalLogConfig(&log.Config{}), "SetGlobalLogConfig should not error")
+	})
+	loggedBy := func(prefix string) []logLine {
+		logMu.Lock()
+		defer logMu.Unlock()
+		var lines []logLine
+		for _, line := range logged {
+			if strings.HasPrefix(line.message, prefix) {
+				lines = append(lines, line)
+			}
+		}
+		return lines
+	}
+
 	for k, v := range assetsAndErrors {
 		t.Run(k.String(), func(t *testing.T) {
 			t.Parallel()
@@ -4449,8 +4623,9 @@ func TestUpdateTickers(t *testing.T) {
 		name    string
 		held    currency.Pairs
 		enabled currency.Pairs
-		// dropped is a contract no longer held whose ticker was stored before
-		dropped currency.Pair
+		// storedBefore is a contract whose ticker was stored before the polls, which leave it as it was: one no longer
+		// held, or one held whose tickers fail processing
+		storedBefore currency.Pair
 		// refused has the venue refuse every catalogue read
 		refused bool
 		// refusedTickers is the status with which the venue refuses each poll's ticker list read, http.StatusOK being its
@@ -4462,13 +4637,16 @@ func TestUpdateTickers(t *testing.T) {
 		// err is the error each poll whose ticker list read is answered returns, carrying each of mentions
 		err      error
 		mentions []string
+		// reported lists the contracts held but not enabled whose tickers each poll answered skips and logs, in the order
+		// the venue lists them, and which its error leaves out
+		reported []string
 		// stored holds the contracts whose tickers carry the quotes of the last poll answered
 		stored currency.Pairs
 	}{
 		{name: "contracts listed but not held", held: currency.Pairs{futuresInversePair, ethUSDT}, enabled: currency.Pairs{futuresInversePair, ethUSDT}, reads: [2]int32{1, 1}, stored: currency.Pairs{futuresInversePair, ethUSDT}},
 		{name: "no contracts held", held: currency.Pairs{}, enabled: currency.Pairs{}},
 		{name: "a contract held but not enabled and one enabled but not held", held: currency.Pairs{futuresInversePair, ethUSDT}, enabled: currency.Pairs{futuresInversePair, btcUSDC}, reads: [2]int32{1, 1}, stored: currency.Pairs{futuresInversePair, ethUSDT}},
-		{name: "a contract no longer held with its ticker stored", held: currency.Pairs{futuresInversePair}, enabled: currency.Pairs{futuresInversePair}, dropped: ethUSD, reads: [2]int32{1, 1}, stored: currency.Pairs{futuresInversePair}},
+		{name: "a contract no longer held with its ticker stored", held: currency.Pairs{futuresInversePair}, enabled: currency.Pairs{futuresInversePair}, storedBefore: ethUSD, reads: [2]int32{1, 1}, stored: currency.Pairs{futuresInversePair}},
 		{name: "contracts held which the catalogue leaves out", held: currency.Pairs{futuresInversePair, tonUSDT, ethUSDT, stethUSDT}, enabled: currency.Pairs{futuresInversePair, tonUSDT, ethUSDT, stethUSDT}, reads: [2]int32{1, 2}, err: errContractNotFound, mentions: []string{"TON_USDT", "STETH_USDT"}, stored: currency.Pairs{futuresInversePair, ethUSDT}},
 		{name: "a held contract quoted with an equal bid and ask", held: currency.Pairs{futuresInversePair, btcUSDC}, enabled: currency.Pairs{futuresInversePair, btcUSDC}, reads: [2]int32{1, 1}, err: ticker.ErrBidEqualsAsk, mentions: []string{"BTC_USDC"}, stored: currency.Pairs{futuresInversePair}},
 		{name: "the only held contract quoted with an equal bid and ask", held: currency.Pairs{btcUSDC}, enabled: currency.Pairs{btcUSDC}, reads: [2]int32{1, 1}, err: ticker.ErrBidEqualsAsk, mentions: []string{"BTC_USDC"}},
@@ -4476,6 +4654,12 @@ func TestUpdateTickers(t *testing.T) {
 		{name: "a contract the catalogue leaves out and one quoted with an equal bid and ask, listed before another held contract", held: currency.Pairs{tonUSDT, btcUSDC, ethUSD}, enabled: currency.Pairs{tonUSDT, btcUSDC, ethUSD}, reads: [2]int32{1, 2}, err: ticker.ErrBidEqualsAsk, mentions: []string{"TON_USDT", "BTC_USDC"}, stored: currency.Pairs{ethUSD}},
 		{name: "a held contract quoted with an equal bid and ask listed before one the catalogue leaves out", held: currency.Pairs{btcUSDC, stethUSDT}, enabled: currency.Pairs{btcUSDC, stethUSDT}, reads: [2]int32{1, 2}, err: ticker.ErrBidEqualsAsk, mentions: []string{"BTC_USDC", "STETH_USDT"}},
 		{name: "a held contract quoted with an equal bid and ask listed between two other held contracts", held: currency.Pairs{futuresInversePair, btcUSDC, ethUSD}, enabled: currency.Pairs{futuresInversePair, btcUSDC, ethUSD}, reads: [2]int32{1, 1}, err: ticker.ErrBidEqualsAsk, mentions: []string{"BTC_USDC"}, stored: currency.Pairs{futuresInversePair, ethUSD}},
+		{name: "a contract held but not enabled quoted with an equal bid and ask", held: currency.Pairs{futuresInversePair, btcUSDC, ethUSD}, enabled: currency.Pairs{futuresInversePair, ethUSD}, reads: [2]int32{1, 1}, reported: []string{"BTC_USDC"}, stored: currency.Pairs{futuresInversePair, ethUSD}},
+		{name: "the only held contract quoted with an equal bid and ask, not enabled", held: currency.Pairs{btcUSDC}, enabled: currency.Pairs{}, reads: [2]int32{1, 1}, reported: []string{"BTC_USDC"}},
+		{name: "a contract held but not enabled quoted with an equal bid and ask, with its ticker stored", held: currency.Pairs{futuresInversePair, btcUSDC}, enabled: currency.Pairs{futuresInversePair}, storedBefore: btcUSDC, reads: [2]int32{1, 1}, reported: []string{"BTC_USDC"}, stored: currency.Pairs{futuresInversePair}},
+		{name: "contracts held but not enabled which the catalogue leaves out", held: currency.Pairs{futuresInversePair, tonUSDT, ethUSDT, stethUSDT}, enabled: currency.Pairs{futuresInversePair, ethUSDT}, reads: [2]int32{1, 2}, reported: []string{"TON_USDT", "STETH_USDT"}, stored: currency.Pairs{futuresInversePair, ethUSDT}},
+		{name: "an enabled contract the catalogue leaves out and one held but not enabled quoted with an equal bid and ask", held: currency.Pairs{tonUSDT, btcUSDC, ethUSD}, enabled: currency.Pairs{tonUSDT, ethUSD}, reads: [2]int32{1, 2}, err: errContractNotFound, mentions: []string{"TON_USDT"}, reported: []string{"BTC_USDC"}, stored: currency.Pairs{ethUSD}},
+		{name: "an enabled contract quoted with an equal bid and ask and one held but not enabled the catalogue leaves out", held: currency.Pairs{btcUSDC, ethUSD, stethUSDT}, enabled: currency.Pairs{btcUSDC, ethUSD}, reads: [2]int32{1, 2}, err: ticker.ErrBidEqualsAsk, mentions: []string{"BTC_USDC"}, reported: []string{"STETH_USDT"}, stored: currency.Pairs{ethUSD}},
 		{name: "the catalogue read refused", held: currency.Pairs{futuresInversePair, ethUSDT}, enabled: currency.Pairs{futuresInversePair, ethUSDT}, refused: true, reads: [2]int32{1, 2}, err: request.ErrBadStatus, mentions: []string{"418"}},
 		{name: "the ticker list read refused in the venue's reply", held: currency.Pairs{futuresInversePair, ethUSDT}, enabled: currency.Pairs{futuresInversePair, ethUSDT}, refusedTickers: [2]int{http.StatusOK, http.StatusOK}},
 		{name: "the ticker list read refused by status", held: currency.Pairs{futuresInversePair, ethUSDT}, enabled: currency.Pairs{futuresInversePair, ethUSDT}, refusedTickers: [2]int{http.StatusTeapot, http.StatusTeapot}},
@@ -4518,11 +4702,11 @@ func TestUpdateTickers(t *testing.T) {
 			ex.Name = t.Name()
 			require.NoError(t, ex.CurrencyPairs.StorePairs(asset.Futures, tc.held, false), "StorePairs must not error")
 			require.NoError(t, ex.CurrencyPairs.StorePairs(asset.Futures, tc.enabled, true), "StorePairs must not error")
-			var dropped *ticker.Price
-			if !tc.dropped.IsEmpty() {
-				require.NoError(t, ticker.ProcessTicker(&ticker.Price{Pair: tc.dropped, ExchangeName: ex.Name, AssetType: asset.Futures, Last: 1}), "ProcessTicker must not error")
+			var before *ticker.Price
+			if !tc.storedBefore.IsEmpty() {
+				require.NoError(t, ticker.ProcessTicker(&ticker.Price{Pair: tc.storedBefore, ExchangeName: ex.Name, AssetType: asset.Futures, Last: 1}), "ProcessTicker must not error")
 				var err error
-				dropped, err = ticker.GetTicker(ex.Name, tc.dropped, asset.Futures)
+				before, err = ticker.GetTicker(ex.Name, tc.storedBefore, asset.Futures)
 				require.NoError(t, err, "GetTicker must not error for the ticker stored")
 			}
 			kept := make(map[currency.Pair]*ticker.Price, len(tc.stored))
@@ -4545,6 +4729,9 @@ func TestUpdateTickers(t *testing.T) {
 						for _, text := range tc.mentions {
 							assert.ErrorContainsf(t, err, text, "the error on poll %d should carry %s", poll+1, text)
 						}
+						for _, symbol := range tc.reported {
+							assert.NotContainsf(t, err.Error(), symbol, "the error on poll %d should leave out %s, which is not enabled", poll+1, symbol)
+						}
 					}
 				}
 				assert.Equalf(t, int32(poll+1), polls.Load(), "the ticker list should be read once on each poll, by poll %d", poll+1)
@@ -4564,9 +4751,9 @@ func TestUpdateTickers(t *testing.T) {
 						exp.ExchangeName = ex.Name
 						assert.Equalf(t, &exp, result, "the %s ticker should carry poll %d's quote", p, poll+1)
 						kept[p] = result
-					case p.Equal(tc.dropped):
+					case p.Equal(tc.storedBefore):
 						if assert.NoErrorf(t, err, "the ticker stored for %s should be kept on poll %d", p, poll+1) {
-							assert.Equalf(t, dropped, result, "the ticker stored for %s should be left as it was on poll %d, as the exchange no longer holds it", p, poll+1)
+							assert.Equalf(t, before, result, "the ticker stored for %s before the polls should be left as it was on poll %d", p, poll+1)
 						}
 					case tc.held.Contains(p, true):
 						assert.ErrorIsf(t, err, ticker.ErrTickerNotFound, "no ticker should be stored for %s on poll %d, held but failing on each poll", p, poll+1)
@@ -4575,6 +4762,21 @@ func TestUpdateTickers(t *testing.T) {
 					}
 				}
 			}
+			reasons := map[string]string{
+				"BTC_USDC":   ex.Name + " BTC_USDC " + ticker.ErrBidEqualsAsk.Error(),
+				"TON_USDT":   errContractNotFound.Error() + ": TON_USDT",
+				"STETH_USDT": errContractNotFound.Error() + ": STETH_USDT",
+			}
+			var reports []logLine
+			for poll := range 2 {
+				if tc.refusedTickers[poll] != 0 {
+					continue
+				}
+				for _, symbol := range tc.reported {
+					reports = append(reports, logLine{header: "[WARN]", subLogger: "EXCHANGE", message: ex.Name + ": futures ticker for " + symbol + ", which is not enabled, failed processing: " + reasons[symbol]})
+				}
+			}
+			assert.Equal(t, reports, loggedBy(ex.Name+": "), "each poll answered should warn of the tickers it skips of the contracts held but not enabled, and log nothing else")
 		})
 	}
 }
@@ -6110,7 +6312,6 @@ func TestGetOrderInfo(t *testing.T) {
 			Date: time.UnixMilli(1736409765000), LastUpdated: time.UnixMilli(1736409770000), Pair: kas, TimeInForce: order.GoodTillCancel,
 		}
 	}
-	// kasTrade returns the trade a fill of a hundred KAS sold at 0.035 is reported as
 	kasTrade := func(exchangeName, id string, fee float64, feeAsset string, maker bool, ms int64) order.TradeHistory {
 		return order.TradeHistory{
 			Price: 0.035, Amount: 100, Fee: fee, Exchange: exchangeName, TID: id, Side: order.Sell, Timestamp: time.UnixMilli(ms), IsMaker: maker,
@@ -7676,6 +7877,16 @@ func TestCancelAllOrders(t *testing.T) {
 		assert.Equal(t, cancelledOrders, resp, "the symbol cancel should report the orders it cancelled")
 	})
 
+	t.Run("a symbol with nothing open", func(t *testing.T) {
+		t.Parallel()
+		nothingOpen := cancelledBySymbol
+		nothingOpen.reply = `[]`
+		ex := testExchangeFor(t, spotHandler(t, nothingOpen), liveUnavailable)
+		resp, err := ex.CancelAllOrders(t.Context(), &order.Cancel{AssetType: asset.Spot, Pair: spotTradablePair})
+		require.NoError(t, err, "a symbol-wide cancel answered with no orders must not error")
+		assert.Equal(t, order.CancelAllResponse{Status: map[string]string{}}, resp, "a symbol-wide cancel answered with no orders should report none")
+	})
+
 	t.Run("futures live", func(t *testing.T) {
 		t.Parallel()
 		ex := liveExchange(t, liveManipulatesOrders)
@@ -7978,6 +8189,64 @@ func TestGetFeeByType(t *testing.T) {
 		}
 		assert.Equal(t, 12.5, taker, "taker fee should be rate * price * quantity")
 		assert.EqualValues(t, 1, requests.Load(), "the account's rates should be read from the venue")
+	})
+
+	// The documented rates are the offline estimate's, so the rows at other rates show which rate a fee was computed with
+	t.Run("uses the account's rates", func(t *testing.T) {
+		t.Parallel()
+		otherRates := spotRoute{
+			method: http.MethodGet,
+			path:   "tradeFee",
+			params: url.Values{"symbol": {"BTCUSDT"}},
+			reply:  `{"data":{"makerCommission":0.0002,"takerCommission":0.0008,"rpiMakerCommission":0.0001},"code":0,"msg":"success","timestamp":1781149594924}`,
+		}
+		for _, tc := range []struct {
+			name    string
+			route   spotRoute
+			isMaker bool
+			price   float64
+			// contextCredentials passes the credentials in the call's context, leaving the exchange without any
+			contextCredentials bool
+			exp                float64
+		}{
+			{name: "a maker trade at the documented rates", route: commission, isMaker: true, price: 67234.56},
+			{name: "a maker trade at other rates", route: otherRates, isMaker: true, price: 67234.56, exp: 0.01660101967872},
+			{name: "a taker trade at other rates", route: otherRates, price: 67234.56, exp: 0.06640407871488},
+			{name: "a taker trade at a price finer than a cent", route: otherRates, price: 67234.5678, exp: 0.0664040864185344},
+			{name: "a taker trade with the credentials in the call's context", route: otherRates, price: 67234.56, contextCredentials: true, exp: 0.06640407871488},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				ex := testExchangeFor(t, spotHandler(t, tc.route), liveUnavailable)
+				ctx := t.Context()
+				if tc.contextCredentials {
+					ex.SetCredentials(&accounts.Credentials{})
+					ctx = accounts.DeployCredentialsToContext(ctx, &accounts.Credentials{Key: "test-key", Secret: "test-secret"})
+				}
+				fee, err := ex.GetFeeByType(ctx, &exchange.FeeBuilder{
+					FeeType:       exchange.CryptocurrencyTradeFee,
+					Pair:          spotTradablePair,
+					IsMaker:       tc.isMaker,
+					PurchasePrice: tc.price,
+					Amount:        0.00123456,
+				})
+				require.NoErrorf(t, err, "GetFeeByType must not error for %s", tc.name)
+				assert.InDeltaf(t, tc.exp, fee, 1e-9, "%s should be charged its rate read from the venue on its value", tc.name)
+			})
+		}
+	})
+
+	t.Run("a venue refusal is returned", func(t *testing.T) {
+		t.Parallel()
+		for name, isMaker := range map[string]bool{"a taker trade": false, "a maker trade": true} {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				assertSpotRefusalReturned(t, func(ex *Exchange) error {
+					_, err := ex.GetFeeByType(t.Context(), &exchange.FeeBuilder{FeeType: exchange.CryptocurrencyTradeFee, Pair: spotTradablePair, IsMaker: isMaker, PurchasePrice: 67234.56, Amount: 0.00123456})
+					return err
+				})
+			})
+		}
 	})
 
 	// Pins the symbol the authenticated fee request puts on the wire: MEXC rejects the delimited config-format

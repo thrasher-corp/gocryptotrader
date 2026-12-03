@@ -16,6 +16,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/fill"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/mexc/mexc_proto_types"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/log"
 )
 
@@ -24,7 +25,7 @@ func (e *Exchange) GenerateListenKey(ctx context.Context) (string, error) {
 	var resp struct {
 		ListenKey string `json:"listenKey"`
 	}
-	return resp.ListenKey, e.SendHTTPRequest(ctx, exchange.RestSpot, listenKeyEPL, http.MethodPost, "userDataStream", nil, nil, &resp, true)
+	return resp.ListenKey, e.SendHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestSpot, listenKeyEPL, http.MethodPost, "userDataStream", nil, nil, &resp, true)
 }
 
 // GetListenKeys retrieves the account's valid listen keys, their total and how many more can be made
@@ -42,6 +43,8 @@ func (e *Exchange) ExtendListenKey(ctx context.Context, listenKey string) error 
 	}
 	values := url.Values{}
 	values.Set("listenKey", listenKey)
+	// Retried, unlike the other writes: a keepalive applied twice only sets the key's expiry 60 minutes after the
+	// second, while one MEXC never applied would leave the key to expire as the renewer's next keepalive falls due
 	return e.SendHTTPRequest(ctx, exchange.RestSpot, listenKeyEPL, http.MethodPut, "userDataStream", values, nil, nil, true)
 }
 
@@ -52,7 +55,7 @@ func (e *Exchange) CloseListenKey(ctx context.Context, listenKey string) error {
 	}
 	values := url.Values{}
 	values.Set("listenKey", listenKey)
-	return e.SendHTTPRequest(ctx, exchange.RestSpot, listenKeyEPL, http.MethodDelete, "userDataStream", values, nil, nil, true)
+	return e.SendHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestSpot, listenKeyEPL, http.MethodDelete, "userDataStream", values, nil, nil, true)
 }
 
 // listenKeyKeepAliveInterval renews the user data stream well within its 60-minute expiry. A variable

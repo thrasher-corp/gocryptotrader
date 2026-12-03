@@ -12,6 +12,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/exchange/order/limits"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 )
 
 const (
@@ -242,7 +243,7 @@ func (e *Exchange) ChangeFuturesPositionMargin(ctx context.Context, req *Futures
 	if req.Type != FuturesMarginAdd && req.Type != FuturesMarginSubtract {
 		return fmt.Errorf("%w: %q", errInvalidMarginChangeType, req.Type)
 	}
-	return e.SendFuturesHTTPRequest(ctx, futuresChangeMarginEPL, http.MethodPost, "private/position/change_margin", nil, req, nil, true)
+	return e.SendFuturesHTTPRequest(request.WithRetryNotAllowed(ctx), futuresChangeMarginEPL, http.MethodPost, "private/position/change_margin", nil, req, nil, true)
 }
 
 // SetFuturesAutoAddMargin turns the automatic addition of margin to an isolated position on or off
@@ -251,7 +252,7 @@ func (e *Exchange) SetFuturesAutoAddMargin(ctx context.Context, positionID uint6
 		return errPositionIDRequired
 	}
 	body := &FuturesAutoAddMarginRequest{PositionID: positionID, IsEnabled: enabled}
-	return e.SendFuturesHTTPRequest(ctx, futuresAutoAddMarginEPL, http.MethodPost, "private/position/change_auto_add_im", nil, body, nil, true)
+	return e.SendFuturesHTTPRequest(request.WithRetryNotAllowed(ctx), futuresAutoAddMarginEPL, http.MethodPost, "private/position/change_auto_add_im", nil, body, nil, true)
 }
 
 // GetFuturesLeverage returns the leverage of each side of a contract's positions
@@ -310,7 +311,7 @@ func (e *Exchange) ChangeFuturesLeverage(ctx context.Context, req *FuturesChange
 			return fmt.Errorf("%w: %d", errInvalidPositionType, req.PositionType)
 		}
 	}
-	return e.SendFuturesHTTPRequest(ctx, futuresChangeLeverageEPL, http.MethodPost, "private/position/change_leverage", nil, req, nil, true)
+	return e.SendFuturesHTTPRequest(request.WithRetryNotAllowed(ctx), futuresChangeLeverageEPL, http.MethodPost, "private/position/change_leverage", nil, req, nil, true)
 }
 
 // GetFuturesPositionMode returns the account's position mode, FuturesPositionModeHedge or FuturesPositionModeOneWay
@@ -367,12 +368,12 @@ func (e *Exchange) ChangeFuturesPositionMode(ctx context.Context, positionMode u
 		return fmt.Errorf("%w: %d", errInvalidPositionMode, positionMode)
 	}
 	body := &FuturesPositionModeRequest{PositionMode: positionMode}
-	return e.SendFuturesHTTPRequest(ctx, futuresChangePositionModeEPL, http.MethodPost, "private/position/change_position_mode", nil, body, nil, true)
+	return e.SendFuturesHTTPRequest(request.WithRetryNotAllowed(ctx), futuresChangePositionModeEPL, http.MethodPost, "private/position/change_position_mode", nil, body, nil, true)
 }
 
 // ChangeFuturesMultiAssetMode turns the multi-asset margin mode on or off
 func (e *Exchange) ChangeFuturesMultiAssetMode(ctx context.Context, enabled bool) error {
-	return e.sendFuturesHTTPRequestWithContentType(ctx, futuresMultiAssetModeEPL, http.MethodPost, "private/multiAssets/changeMultiAssetMode/"+strconv.FormatBool(enabled), "application/x-www-form-urlencoded", nil, nil, nil, true)
+	return e.sendFuturesHTTPRequestWithContentType(request.WithRetryNotAllowed(ctx), futuresMultiAssetModeEPL, http.MethodPost, "private/multiAssets/changeMultiAssetMode/"+strconv.FormatBool(enabled), "application/x-www-form-urlencoded", nil, nil, nil, true)
 }
 
 // GetFuturesSelfTradePreventionGroups returns the market maker account's self-trade prevention groups, one when
@@ -399,7 +400,7 @@ func (e *Exchange) CreateFuturesSelfTradePreventionGroup(ctx context.Context, re
 		return 0, err
 	}
 	var resp int64
-	return resp, e.SendFuturesHTTPRequest(ctx, futuresCreateSelfTradePreventionGroupEPL, http.MethodPost, "private/market_maker/self_trade/blacklist/create", nil, req, &resp, true)
+	return resp, e.SendFuturesHTTPRequest(request.WithRetryNotAllowed(ctx), futuresCreateSelfTradePreventionGroupEPL, http.MethodPost, "private/market_maker/self_trade/blacklist/create", nil, req, &resp, true)
 }
 
 // UpdateFuturesSelfTradePreventionGroup replaces the members of a self-trade prevention group
@@ -407,7 +408,7 @@ func (e *Exchange) UpdateFuturesSelfTradePreventionGroup(ctx context.Context, re
 	if err := validateSelfTradePreventionGroup(req, false); err != nil {
 		return err
 	}
-	return e.SendFuturesHTTPRequest(ctx, futuresUpdateSelfTradePreventionGroupEPL, http.MethodPost, "private/market_maker/self_trade/blacklist/update", nil, req, nil, true)
+	return e.SendFuturesHTTPRequest(request.WithRetryNotAllowed(ctx), futuresUpdateSelfTradePreventionGroupEPL, http.MethodPost, "private/market_maker/self_trade/blacklist/update", nil, req, nil, true)
 }
 
 // DeleteFuturesSelfTradePreventionGroup deletes a self-trade prevention group
@@ -416,7 +417,7 @@ func (e *Exchange) DeleteFuturesSelfTradePreventionGroup(ctx context.Context, co
 		return errSelfTradePreventionGroupNameRequired
 	}
 	body := &FuturesSelfTradePreventionGroupRequest{ConfigName: configName}
-	return e.SendFuturesHTTPRequest(ctx, futuresDeleteSelfTradePreventionGroupEPL, http.MethodPost, "private/market_maker/self_trade/blacklist/delete", nil, body, nil, true)
+	return e.SendFuturesHTTPRequest(request.WithRetryNotAllowed(ctx), futuresDeleteSelfTradePreventionGroupEPL, http.MethodPost, "private/market_maker/self_trade/blacklist/delete", nil, body, nil, true)
 }
 
 // validateSelfTradePreventionGroup checks a self-trade prevention group request; a new group needs at least two

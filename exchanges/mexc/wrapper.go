@@ -159,10 +159,11 @@ func (e *Exchange) SetDefaults() {
 
 	e.API.Endpoints = e.NewEndpoints()
 	if err := e.API.Endpoints.SetDefaultEndpoints(map[exchange.URL]string{
-		exchange.RestSpot:         spotAPIURL,
-		exchange.RestFutures:      futuresAPIURL,
-		exchange.WebsocketSpot:    spotWebsocketURL,
-		exchange.WebsocketFutures: futuresWebsocketURL,
+		exchange.RestSpot:                spotAPIURL,
+		exchange.RestFutures:             futuresAPIURL,
+		exchange.WebsocketSpot:           spotWebsocketURL,
+		exchange.WebsocketFutures:        futuresWebsocketURL,
+		exchange.WebsocketFuturesPrivate: futuresPrivateWebsocketURL,
 	}); err != nil {
 		log.Errorln(log.ExchangeSys, err)
 	}
@@ -231,10 +232,14 @@ func (e *Exchange) Setup(exch *config.Exchange) error {
 	}); err != nil {
 		return err
 	}
+	futuresPrivateWSURL, err := e.API.Endpoints.GetURL(exchange.WebsocketFuturesPrivate)
+	if err != nil {
+		return err
+	}
 	// The private futures pushes follow a login on a connection of their own, so the public ones are not lost when
 	// a login is refused
 	if err := e.Websocket.SetupNewConnection(&websocket.ConnectionSetup{
-		URL:                   futuresWSURL,
+		URL:                   futuresPrivateWSURL,
 		ResponseCheckTimeout:  exch.WebsocketResponseCheckTimeout,
 		ResponseMaxLimit:      exch.WebsocketResponseMaxLimit,
 		RateLimit:             request.NewRateLimitWithWeight(time.Second, 10, 1),
@@ -375,14 +380,15 @@ func (e *Exchange) UpdateTicker(ctx context.Context, p currency.Pair, assetType 
 		if err != nil {
 			return nil, err
 		}
-		if len(tickers) != 1 || tickers[0] == nil || tickers[0].Symbol != fPair.String() {
+		t := futuresEntryFor(tickers, fPair.String(), func(t *FuturesTickerResponse) string { return t.Symbol })
+		if t == nil {
 			return nil, fmt.Errorf("%w for currency pair: %s", ticker.ErrTickerNotFound, p)
 		}
 		contract, err := e.futuresContract(ctx, fPair.String())
 		if err != nil {
 			return nil, err
 		}
-		if err := ticker.ProcessTicker(e.futuresTickerPrice(tickers[0], contract, p)); err != nil {
+		if err := ticker.ProcessTicker(e.futuresTickerPrice(t, contract, p)); err != nil {
 			return nil, err
 		}
 	default:
@@ -470,16 +476,18 @@ func (e *Exchange) UpdateTickers(ctx context.Context, assetType asset.Item) erro
 		// The venue lists every contract; one not held as an available pair is skipped, as on spot
 		available := make([]*FuturesTickerResponse, 0, len(tickers))
 		pairs := make([]currency.Pair, 0, len(tickers))
+		enabled := make([]bool, 0, len(tickers))
 		for _, t := range tickers {
 			if t == nil {
 				continue
 			}
-			pair, err := e.MatchSymbolWithAvailablePairs(t.Symbol, assetType, true)
+			pair, isEnabled, err := e.MatchSymbolCheckEnabled(t.Symbol, assetType, true)
 			if err != nil {
 				continue
 			}
 			available = append(available, t)
 			pairs = append(pairs, pair)
+			enabled = append(enabled, isEnabled)
 		}
 		contracts, err := e.futuresContractsFor(ctx, available)
 		if err != nil {
@@ -487,13 +495,21 @@ func (e *Exchange) UpdateTickers(ctx context.Context, assetType asset.Item) erro
 		}
 		var errs error
 		for i, t := range available {
-			c, ok := contracts[t.Symbol]
-			if !ok {
-				errs = common.AppendError(errs, fmt.Errorf("%w: %s", errContractNotFound, t.Symbol))
-				continue
+			var err error
+			if c, ok := contracts[t.Symbol]; ok {
+				err = ticker.ProcessTicker(e.futuresTickerPrice(t, c, pairs[i]))
+			} else {
+				err = fmt.Errorf("%w: %s", errContractNotFound, t.Symbol)
 			}
-			if err := ticker.ProcessTicker(e.futuresTickerPrice(t, c, pairs[i])); err != nil {
+			switch {
+			case err == nil:
+			case enabled[i]:
 				errs = common.AppendError(errs, err)
+			default:
+				// The sync manager calls this to sync enabled contracts only and counts an error against the pair
+				// whose sync made the call, even when that pair's ticker was stored, so a failure for a contract that
+				// is not enabled is only reported
+				log.Warnf(log.ExchangeSys, "%s: futures ticker for %s, which is not enabled, failed processing: %v", e.Name, pairs[i], err)
 			}
 		}
 		return errs
@@ -791,7 +807,7 @@ func (e *Exchange) GetRecentTrades(ctx context.Context, p currency.Pair, assetTy
 				Exchange:     e.Name,
 				CurrencyPair: p,
 				AssetType:    assetType,
-				Side:         futuresTradeSide(t.Side),
+				Side:         futuresTradeSide(int32(t.Side)),
 				Price:        t.Price,
 				Amount:       t.Volume,
 				Timestamp:    t.Time.Time(),
@@ -804,7 +820,7 @@ func (e *Exchange) GetRecentTrades(ctx context.Context, p currency.Pair, assetTy
 }
 
 // futuresTradeSide returns the taker's side of a public futures trade, 1 for a buy and 2 for a sell
-func futuresTradeSide(side uint8) order.Side {
+func futuresTradeSide(side int32) order.Side {
 	switch side {
 	case 1:
 		return order.Buy
@@ -2405,13 +2421,14 @@ func (e *Exchange) GetHistoricalFundingRates(ctx context.Context, r *fundingrate
 		if err != nil {
 			return nil, err
 		}
-		if len(current) != 1 || current[0] == nil {
+		rate := futuresEntryFor(current, fPair.String(), func(r *FuturesFundingRateResponse) string { return r.Symbol })
+		if rate == nil {
 			return nil, fmt.Errorf("%w: %s", fundingrate.ErrNoFundingRatesFound, fPair)
 		}
-		resp.TimeOfNextRate = current[0].NextSettleTime.Time()
+		resp.TimeOfNextRate = rate.NextSettleTime.Time()
 		resp.PredictedUpcomingRate = fundingrate.Rate{
-			Time: current[0].NextSettleTime.Time(),
-			Rate: decimal.MustFromFloat(current[0].FundingRate),
+			Time: rate.NextSettleTime.Time(),
+			Rate: decimal.MustFromFloat(rate.FundingRate),
 		}
 	}
 	return resp, nil
@@ -2487,15 +2504,20 @@ func (e *Exchange) GetOpenInterest(ctx context.Context, keys ...key.PairAsset) (
 		return nil, err
 	}
 	resp := make([]futures.OpenInterest, 0, len(wanted))
+	var missing error
 	for i, t := range wanted {
 		c, ok := contracts[t.Symbol]
 		if !ok {
-			return nil, fmt.Errorf("%w: %s", errContractNotFound, t.Symbol)
+			missing = common.AppendError(missing, fmt.Errorf("%w: %s", errContractNotFound, t.Symbol))
+			continue
 		}
 		resp = append(resp, futures.OpenInterest{
 			Key:          key.NewExchangeAssetPair(e.Name, asset.Futures, pairs[i]),
 			OpenInterest: t.HoldVolume * c.ContractSize,
 		})
+	}
+	if missing != nil {
+		return nil, missing
 	}
 	return resp, nil
 }
@@ -3233,6 +3255,23 @@ func futuresTradeHistory(exchangeName string, deals []*FuturesOrderDealResponse)
 		})
 	}
 	return trades
+}
+
+// futuresEntryFor returns the entry the venue's reply to a read of one contract holds for it, or nil when the reply
+// holds none, another contract's or more than one. The reply is a list, whose null entries are skipped as UpdateTickers
+// skips them
+func futuresEntryFor[T any](entries []*T, symbol string, symbolOf func(*T) string) *T {
+	var found *T
+	for _, entry := range entries {
+		switch {
+		case entry == nil:
+		case found != nil || symbolOf(entry) != symbol:
+			return nil
+		default:
+			found = entry
+		}
+	}
+	return found
 }
 
 // futuresContractsFor returns the details of the contracts behind tickers, reading every contract's once when one is

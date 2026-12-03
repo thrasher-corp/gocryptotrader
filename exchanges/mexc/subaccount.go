@@ -12,6 +12,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchange/order/limits"
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 )
 
 // CreateSubAccount create a sub-account from the master account.
@@ -26,7 +27,7 @@ func (e *Exchange) CreateSubAccount(ctx context.Context, subAccountName, note st
 	params.Set("subAccount", subAccountName)
 	params.Set("note", note)
 	var resp *SubAccountCreationResponse
-	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, createSubAccountEPL, http.MethodPost, "sub-account/virtualSubAccount", params, nil, &resp, true)
+	return resp, e.SendHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestSpot, createSubAccountEPL, http.MethodPost, "sub-account/virtualSubAccount", params, nil, &resp, true)
 }
 
 // GetSubAccountList get details of the sub-account list
@@ -69,7 +70,7 @@ func (e *Exchange) CreateAPIKeyForSubAccount(ctx context.Context, subAccountName
 		params.Set("ip", ip)
 	}
 	var resp *SubAccountAPIDetail
-	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, createAPIKeyForSubAccountEPL, http.MethodPost, "sub-account/apiKey", params, nil, &resp, true)
+	return resp, e.SendHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestSpot, createAPIKeyForSubAccountEPL, http.MethodPost, "sub-account/apiKey", params, nil, &resp, true)
 }
 
 // GetSubAccountAPIKey applies to master accounts only
@@ -97,7 +98,7 @@ func (e *Exchange) DeleteAPIKeySubAccount(ctx context.Context, subAccountName, a
 	var resp struct {
 		SubAccount string `json:"subAccount"`
 	}
-	return resp.SubAccount, e.SendHTTPRequest(ctx, exchange.RestSpot, deleteSubAccountAPIKeyEPL, http.MethodDelete, "sub-account/apiKey", params, nil, &resp, true)
+	return resp.SubAccount, e.SendHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestSpot, deleteSubAccountAPIKeyEPL, http.MethodDelete, "sub-account/apiKey", params, nil, &resp, true)
 }
 
 // SubAccountUniversalTransfer requires SPOT_TRANSFER_WRITE permission
@@ -132,7 +133,7 @@ func (e *Exchange) SubAccountUniversalTransfer(ctx context.Context, req *SubAcco
 		params.Set("toAccount", req.ToAccount)
 	}
 	var resp *AssetTransferResponse
-	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, subAccountUniversalTransferEPL, http.MethodPost, "capital/sub-account/universalTransfer", params, nil, &resp, true)
+	return resp, e.SendHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestSpot, subAccountUniversalTransferEPL, http.MethodPost, "capital/sub-account/universalTransfer", params, nil, &resp, true)
 }
 
 // GetSubAccountUniversalTransferHistory retrieves universal assets transfer history of master account

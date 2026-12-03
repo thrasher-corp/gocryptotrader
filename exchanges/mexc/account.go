@@ -9,6 +9,7 @@ import (
 
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 )
 
 // GetKYCStatus retrieves accounts KYC(know your customer) status
@@ -55,7 +56,7 @@ func (e *Exchange) SetAPIKeyInfo(ctx context.Context, apiKey string, ipWhiteList
 		params.Set("note", note)
 	}
 	var resp *APIKeyInfo
-	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, setAPIKeyInfoEPL, http.MethodPost, "apiKeyInfo", params, nil, &resp, true)
+	return resp, e.SendHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestSpot, setAPIKeyInfoEPL, http.MethodPost, "apiKeyInfo", params, nil, &resp, true)
 }
 
 // UseAPIDefaultSymbols retrieves a default user API symbols
@@ -81,7 +82,7 @@ func (e *Exchange) EnableMXDeduct(ctx context.Context, mxDeductEnable bool) (*MX
 		params.Set("mxDeductEnable", "false")
 	}
 	var resp *MXDeductResponse
-	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, enableMXDeductEPL, http.MethodPost, "mxDeduct/enable", params, nil, &resp, true)
+	return resp, e.SendHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestSpot, enableMXDeductEPL, http.MethodPost, "mxDeduct/enable", params, nil, &resp, true)
 }
 
 // GetMXDeductStatus retrieves MX deduct status detail
@@ -112,7 +113,7 @@ func (e *Exchange) CreateSelfTradePreventionGroup(ctx context.Context, name stri
 	var resp struct {
 		Data *SelfTradePreventionGroup `json:"data"`
 	}
-	return resp.Data, e.SendHTTPRequest(ctx, exchange.RestSpot, createSelfTradePreventionGroupEPL, http.MethodPost, "strategy/group", params, nil, &resp, true)
+	return resp.Data, e.SendHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestSpot, createSelfTradePreventionGroupEPL, http.MethodPost, "strategy/group", params, nil, &resp, true)
 }
 
 // GetSelfTradePreventionGroup retrieves the self-trade prevention groups with the given name
@@ -139,7 +140,7 @@ func (e *Exchange) DeleteSelfTradePreventionGroup(ctx context.Context, groupID s
 	var resp struct {
 		Data bool `json:"data"`
 	}
-	return resp.Data, e.SendHTTPRequest(ctx, exchange.RestSpot, deleteSelfTradePreventionGroupEPL, http.MethodDelete, "strategy/group", params, nil, &resp, true)
+	return resp.Data, e.SendHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestSpot, deleteSelfTradePreventionGroupEPL, http.MethodDelete, "strategy/group", params, nil, &resp, true)
 }
 
 // AddSelfTradePreventionGroupUIDs adds uids to a self-trade prevention group
@@ -151,7 +152,7 @@ func (e *Exchange) AddSelfTradePreventionGroupUIDs(ctx context.Context, groupID 
 	var resp struct {
 		Data *SelfTradePreventionGroup `json:"data"`
 	}
-	return resp.Data, e.SendHTTPRequest(ctx, exchange.RestSpot, addSelfTradePreventionGroupUIDsEPL, http.MethodPost, "strategy/group/uid", params, nil, &resp, true)
+	return resp.Data, e.SendHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestSpot, addSelfTradePreventionGroupUIDsEPL, http.MethodPost, "strategy/group/uid", params, nil, &resp, true)
 }
 
 // DeleteSelfTradePreventionGroupUIDs removes uids from a self-trade prevention group and reports whether
@@ -164,7 +165,7 @@ func (e *Exchange) DeleteSelfTradePreventionGroupUIDs(ctx context.Context, group
 	var resp struct {
 		Data bool `json:"data"`
 	}
-	return resp.Data, e.SendHTTPRequest(ctx, exchange.RestSpot, deleteSelfTradePreventionGroupUIDsEPL, http.MethodDelete, "strategy/group/uid", params, nil, &resp, true)
+	return resp.Data, e.SendHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestSpot, deleteSelfTradePreventionGroupUIDsEPL, http.MethodDelete, "strategy/group/uid", params, nil, &resp, true)
 }
 
 // selfTradePreventionGroupUIDParams builds the group id and comma-separated uid list the self-trade
