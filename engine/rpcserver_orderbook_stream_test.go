@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"context"
 	"errors"
 	"testing"
 	"testing/synctest"
@@ -20,8 +21,11 @@ var errStopOrderbookStream = errors.New("stop orderbook stream")
 // orderbookStreamRecorder records the first frame and makes Send fail so a handler must return.
 type orderbookStreamRecorder struct {
 	gctrpc.GoCryptoTraderService_GetOrderbookStreamServer
-	sent *gctrpc.OrderbookResponse
+	context func() context.Context
+	sent    *gctrpc.OrderbookResponse
 }
+
+func (r *orderbookStreamRecorder) Context() context.Context { return r.context() }
 
 func (r *orderbookStreamRecorder) Send(resp *gctrpc.OrderbookResponse) error {
 	r.sent = resp
@@ -70,11 +74,10 @@ func requireOrderbookStreamStops(t *testing.T, errs <-chan error) {
 	}
 }
 
-func TestGetOrderbookStream(t *testing.T) {
-	t.Parallel()
+// testOrderbookStreamTimestamps checks source and error timestamps on a single book stream.
+func testOrderbookStreamTimestamps(t *testing.T) {
 	for name, invalid := range map[string]bool{"valid book": false, "invalid book": true} {
 		t.Run(name, func(t *testing.T) {
-			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
 				// Move off the whole-second start so truncated error timestamps fall outside the expected window.
 				time.Sleep(123_456_789 * time.Nanosecond)
@@ -83,7 +86,7 @@ func TestGetOrderbookStream(t *testing.T) {
 					require.ErrorIs(t, depth.Invalidate(errors.New("test invalidation")), orderbook.ErrOrderbookInvalid, "Invalidate must report the invalid book")
 				}
 				before := time.Now()
-				stream := new(orderbookStreamRecorder)
+				stream := &orderbookStreamRecorder{context: t.Context}
 				errs := make(chan error, 1)
 				go func() { errs <- s.GetOrderbookStream(request, stream) }()
 				requireOrderbookStreamStops(t, errs)
@@ -102,18 +105,20 @@ func TestGetOrderbookStream(t *testing.T) {
 	}
 }
 
-func TestGetExchangeOrderbookStream(t *testing.T) {
-	// The orderbook store uses the global dispatcher, so finish before parallel engine tests change its lifecycle.
+// testExchangeOrderbookStreamTimestamps checks source and error timestamps on the exchange-wide stream.
+func testExchangeOrderbookStreamTimestamps(t *testing.T) {
 	for name, invalid := range map[string]bool{"valid book": false, "invalid book": true} {
 		t.Run(name, func(t *testing.T) {
-			require.NoError(t, dispatch.Start(1, 16), "dispatcher must start")
-			defer func() { assert.NoError(t, dispatch.Stop(), "dispatcher should stop") }()
+			if !dispatch.IsRunning() {
+				require.NoError(t, dispatch.Start(1, 16), "dispatcher must start")
+				t.Cleanup(func() { assert.NoError(t, dispatch.Stop(), "dispatcher should stop") })
+			}
 			s, depth, request, lastUpdated := setupOrderbookStream(t)
 			if invalid {
 				require.ErrorIs(t, depth.Invalidate(errors.New("test invalidation")), orderbook.ErrOrderbookInvalid, "Invalidate must report the invalid book")
 			}
 			before := time.Now()
-			stream := new(orderbookStreamRecorder)
+			stream := &orderbookStreamRecorder{context: t.Context}
 			errs := make(chan error, 1)
 			go func() {
 				errs <- s.GetExchangeOrderbookStream(&gctrpc.GetExchangeOrderbookStreamRequest{Exchange: request.Exchange}, stream)
