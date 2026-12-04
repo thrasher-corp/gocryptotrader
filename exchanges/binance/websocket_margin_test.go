@@ -91,7 +91,7 @@ func TestWebsocketHandleMarginUserData(t *testing.T) {
 			LastAccountUpdateTime: types.Time(time.UnixMilli(1791285058230)),
 			Balances:              []WebsocketAccountBalance{{Asset: currency.BTC, Free: 0.5, Locked: 0.02}},
 		},
-		&WebsocketBalanceUpdate{
+		&MarginBalanceUpdate{
 			EventType:    "balanceUpdate",
 			EventTime:    types.Time(time.UnixMilli(1573200697110)),
 			Asset:        currency.BTC,
@@ -208,6 +208,35 @@ func TestWebsocketHandleMarginUserData(t *testing.T) {
 			assert.Equal(t, &DerivativesStreamRequest{Method: "SUBSCRIBE", Params: []any{testMarginListenKey}, ID: req.ID}, req, "the renewal should subscribe the margin listen key")
 		})
 	}
+
+	t.Run("relays a withdrawal as a margin balance update", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			asset currency.Code
+			delta string
+			want  types.Number
+		}{
+			{currency.BTC, "-12.34567891", -12.34567891},
+			{currency.ETH, "-0.00000029", -0.00000029},
+		} {
+			t.Run(tc.delta+" "+tc.asset.String(), func(t *testing.T) {
+				t.Parallel()
+				ex := newDerivativesTestExchange(t)
+				frame := `{"stream":"` + testMarginListenKey + `","data":{"e":"balanceUpdate","E":1791285058331,"a":"` + tc.asset.String() + `","d":"` + tc.delta + `","T":1791285058329}}`
+				require.NoError(t, ex.wsHandleMarginUserData(t.Context(), nil, []byte(frame)), "wsHandleMarginUserData must not error")
+				payloads := relayedPayloads(ex)
+				require.Len(t, payloads, 1, "wsHandleMarginUserData must relay the balance update")
+				assert.Equal(t, &MarginBalanceUpdate{
+					EventType:    "balanceUpdate",
+					EventTime:    types.Time(time.UnixMilli(1791285058331)),
+					Asset:        tc.asset,
+					BalanceDelta: tc.want,
+					ClearTime:    types.Time(time.UnixMilli(1791285058329)),
+				}, payloads[0], "a margin withdrawal should be relayed with its asset and negative delta")
+				assert.IsNotType(t, &WebsocketBalanceUpdate{}, payloads[0], "a margin balance update should not share the spot account's type")
+			})
+		}
+	})
 }
 
 func TestProcessMarginStreamTerminated(t *testing.T) {

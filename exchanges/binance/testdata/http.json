@@ -15559,28 +15559,6 @@
     }
    ]
   },
-  "/sapi/v1/asset/ledger-transfer/cloud-mining/queryByPage": {
-   "GET": [
-    {
-     "data": {
-      "total": 1,
-      "rows": [
-       {
-        "createTime": 1744110000000,
-        "tranId": 1232313,
-        "type": 248,
-        "asset": "BTC",
-        "amount": "0.0025",
-        "status": "S"
-       }
-      ]
-     },
-     "queryString": "asset=BTC\u0026clientTranId=1234\u0026endTime=1744190254944\u0026recvWindow=5000\u0026signature=x\u0026startTime=1744103854944\u0026timestamp=1\u0026tranId=1232313",
-     "bodyParams": "",
-     "headers": {}
-    }
-   ]
-  },
   "/sapi/v1/asset/tradeFee": {
    "GET": [
     {

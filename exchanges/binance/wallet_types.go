@@ -234,33 +234,6 @@ type AssetConvertibleToBNB struct {
 	Exchange         types.Number  `json:"exchange"`
 }
 
-// CloudMiningHistoryRequest holds the parameters for a cloud-mining payment and refund history query
-type CloudMiningHistoryRequest struct {
-	TransactionID       uint64
-	ClientTransactionID string
-	Asset               currency.Code
-	StartTime           time.Time
-	EndTime             time.Time
-	Current             uint64
-	Size                uint64 // Up to 100, default 10
-}
-
-// CloudMiningHistoryResponse holds cloud-mining payments and refunds
-type CloudMiningHistoryResponse struct {
-	Total uint64                `json:"total"`
-	Rows  []CloudMiningTransfer `json:"rows"`
-}
-
-// CloudMiningTransfer holds one cloud-mining payment or refund
-type CloudMiningTransfer struct {
-	CreateTime    types.Time    `json:"createTime"`
-	TransactionID uint64        `json:"tranId"`
-	Type          uint64        `json:"type"` // 248 payment, 249 refund
-	Asset         currency.Code `json:"asset"`
-	Amount        types.Number  `json:"amount"`
-	Status        string        `json:"status"`
-}
-
 // UserDelegationHistoryRequest holds the parameters for a user delegation history query
 type UserDelegationHistoryRequest struct {
 	Email     string

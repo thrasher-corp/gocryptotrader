@@ -750,7 +750,8 @@ type WebsocketAccountBalance struct {
 	Locked types.Number  `json:"l"`
 }
 
-// WebsocketBalanceUpdate is the balanceUpdate event, sent on deposits, withdrawals and transfers between accounts
+// WebsocketBalanceUpdate is the spot account's balanceUpdate event, sent on deposits, withdrawals and transfers between
+// accounts
 type WebsocketBalanceUpdate struct {
 	EventType    string        `json:"e"`
 	EventTime    types.Time    `json:"E"`
@@ -861,6 +862,10 @@ type WebsocketEventStreamTerminated struct {
 	EventType string     `json:"e"`
 	EventTime types.Time `json:"E"`
 }
+
+// MarginBalanceUpdate is the margin user data stream's balanceUpdate event, a type of its own so a margin account's
+// balance change can be told from a spot one
+type MarginBalanceUpdate WebsocketBalanceUpdate
 
 // MarginLevelChange is the margin user data stream's marginLevelChange event, which only the cross margin account
 // receives

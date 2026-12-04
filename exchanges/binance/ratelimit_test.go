@@ -211,7 +211,6 @@ func TestEndpointCosts(t *testing.T) { //nolint:tparallel // Each case marks see
 		{dailyAccountSnapshotRate, sapiIPPool, 2400, "GET /sapi/v1/accountSnapshot"},
 		{assetDividendRecordRate, sapiIPPool, 10, "GET /sapi/v1/asset/assetDividend"},
 		{dustTransferRate, sapiUIDPool, 10, "POST /sapi/v1/asset/dust"},
-		{cloudMiningPaymentAndRefundHistoryRate, sapiUIDPool, 600, "GET /sapi/v1/asset/ledger-transfer/cloud-mining/queryByPage"},
 		{getUserDelegationHistoryRate, sapiIPPool, 60, "GET /sapi/v1/asset/custody/transfer-history"},
 		{userUniversalTransferRate, sapiUIDPool, 300, "POST /sapi/v1/asset/transfer"},
 		{getUserWalletBalanceRate, sapiIPPool, 60, "GET /sapi/v1/asset/wallet/balance"},

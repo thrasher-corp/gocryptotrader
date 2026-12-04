@@ -454,47 +454,6 @@ func TestGetAssetsThatCanBeConvertedIntoBNB(t *testing.T) {
 	assert.NotNil(t, result, "GetAssetsThatCanBeConvertedIntoBNB should return convertible assets")
 }
 
-func TestGetCloudMiningPaymentAndRefundHistory(t *testing.T) {
-	t.Parallel()
-	_, err := e.GetCloudMiningPaymentAndRefundHistory(t.Context(), nil)
-	require.ErrorIs(t, err, common.ErrNilPointer, "GetCloudMiningPaymentAndRefundHistory must reject a nil request")
-	_, err = e.GetCloudMiningPaymentAndRefundHistory(t.Context(), &CloudMiningHistoryRequest{})
-	require.ErrorIs(t, err, common.ErrDateUnset, "GetCloudMiningPaymentAndRefundHistory must reject an unset time window")
-	startTime, endTime := getTime()
-	_, err = e.GetCloudMiningPaymentAndRefundHistory(t.Context(), &CloudMiningHistoryRequest{StartTime: endTime, EndTime: startTime})
-	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetCloudMiningPaymentAndRefundHistory must reject a start after the end")
-
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
-	result, err := e.GetCloudMiningPaymentAndRefundHistory(t.Context(), &CloudMiningHistoryRequest{
-		TransactionID:       1232313,
-		ClientTransactionID: "1234",
-		Asset:               currency.BTC,
-		StartTime:           startTime,
-		EndTime:             endTime,
-	})
-	require.NoError(t, err, "GetCloudMiningPaymentAndRefundHistory must not error")
-	if mockTests {
-		exp := &CloudMiningHistoryResponse{
-			Total: 1,
-			Rows: []CloudMiningTransfer{
-				{
-					CreateTime:    types.Time(time.Unix(1744110000, 0)),
-					TransactionID: 1232313,
-					Type:          248,
-					Asset:         currency.BTC,
-					Amount:        0.0025,
-					Status:        "S",
-				},
-			},
-		}
-		assert.Equal(t, exp, result, "GetCloudMiningPaymentAndRefundHistory should decode every field")
-		return
-	}
-	assert.NotNil(t, result, "GetCloudMiningPaymentAndRefundHistory should return a history")
-}
-
 func TestGetUserDelegationHistory(t *testing.T) {
 	t.Parallel()
 	_, err := e.GetUserDelegationHistory(t.Context(), nil)

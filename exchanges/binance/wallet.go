@@ -178,36 +178,6 @@ func (e *Exchange) GetAssetsThatCanBeConvertedIntoBNB(ctx context.Context, accou
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpotSupplementary, http.MethodPost, "/sapi/v1/asset/dust-btc", params, sapiDefaultRate, &resp)
 }
 
-// GetCloudMiningPaymentAndRefundHistory returns the successful Cloud-Mining payments and refunds in a time window
-func (e *Exchange) GetCloudMiningPaymentAndRefundHistory(ctx context.Context, req *CloudMiningHistoryRequest) (*CloudMiningHistoryResponse, error) {
-	if err := common.NilGuard(req); err != nil {
-		return nil, err
-	}
-	if err := common.StartEndTimeCheck(req.StartTime, req.EndTime); err != nil {
-		return nil, err
-	}
-	params := url.Values{}
-	if req.TransactionID != 0 {
-		params.Set("tranId", strconv.FormatUint(req.TransactionID, 10))
-	}
-	if req.ClientTransactionID != "" {
-		params.Set("clientTranId", req.ClientTransactionID)
-	}
-	if !req.Asset.IsEmpty() {
-		params.Set("asset", req.Asset.Upper().String())
-	}
-	params.Set("startTime", strconv.FormatInt(req.StartTime.UnixMilli(), 10))
-	params.Set("endTime", strconv.FormatInt(req.EndTime.UnixMilli(), 10))
-	if req.Current > 0 {
-		params.Set("current", strconv.FormatUint(req.Current, 10))
-	}
-	if req.Size > 0 {
-		params.Set("size", strconv.FormatUint(req.Size, 10))
-	}
-	var resp *CloudMiningHistoryResponse
-	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpotSupplementary, http.MethodGet, "/sapi/v1/asset/ledger-transfer/cloud-mining/queryByPage", params, cloudMiningPaymentAndRefundHistoryRate, &resp)
-}
-
 // GetUserDelegationHistory returns the User Delegation History (For Master Account) of a sub-account
 func (e *Exchange) GetUserDelegationHistory(ctx context.Context, req *UserDelegationHistoryRequest) (*UserDelegationHistoryResponse, error) {
 	if err := common.NilGuard(req); err != nil {

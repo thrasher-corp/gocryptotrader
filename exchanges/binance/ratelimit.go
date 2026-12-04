@@ -240,7 +240,6 @@ const (
 	dailyAccountSnapshotRate
 	assetDividendRecordRate
 	dustTransferRate
-	cloudMiningPaymentAndRefundHistoryRate
 	getUserDelegationHistoryRate
 	userUniversalTransferRate
 	getUserWalletBalanceRate
@@ -669,22 +668,21 @@ var endpointCosts = map[request.EndpointLimit]endpointCost{
 	maxTransferOutRate:                            {sapiIPPool, 50},
 
 	// Wallet
-	dailyAccountSnapshotRate:               {sapiIPPool, 2400},
-	assetDividendRecordRate:                {sapiIPPool, 10},
-	dustTransferRate:                       {sapiUIDPool, 10},
-	cloudMiningPaymentAndRefundHistoryRate: {sapiUIDPool, 600},
-	getUserDelegationHistoryRate:           {sapiIPPool, 60},
-	userUniversalTransferRate:              {sapiUIDPool, 300},
-	getUserWalletBalanceRate:               {sapiIPPool, 60},
-	userAssetsRate:                         {sapiIPPool, 5},
-	allCoinInfoRate:                        {sapiIPPool, 10},
-	depositAddressesRate:                   {sapiIPPool, 10},
-	getDepositAddressListInNetworkRate:     {sapiIPPool, 10},
-	withdrawAddressListRate:                {sapiIPPool, 10},
-	fundWithdrawalRate:                     {sapiUIDPool, 900},
-	withdrawalHistoryRate:                  {withdrawalHistoryPool, 1},
-	symbolDelistScheduleForSpotRate:        {sapiIPPool, 100},
-	depositQuestionnaireRate:               {sapiUIDPool, 600},
+	dailyAccountSnapshotRate:           {sapiIPPool, 2400},
+	assetDividendRecordRate:            {sapiIPPool, 10},
+	dustTransferRate:                   {sapiUIDPool, 10},
+	getUserDelegationHistoryRate:       {sapiIPPool, 60},
+	userUniversalTransferRate:          {sapiUIDPool, 300},
+	getUserWalletBalanceRate:           {sapiIPPool, 60},
+	userAssetsRate:                     {sapiIPPool, 5},
+	allCoinInfoRate:                    {sapiIPPool, 10},
+	depositAddressesRate:               {sapiIPPool, 10},
+	getDepositAddressListInNetworkRate: {sapiIPPool, 10},
+	withdrawAddressListRate:            {sapiIPPool, 10},
+	fundWithdrawalRate:                 {sapiUIDPool, 900},
+	withdrawalHistoryRate:              {withdrawalHistoryPool, 1},
+	symbolDelistScheduleForSpotRate:    {sapiIPPool, 100},
+	depositQuestionnaireRate:           {sapiUIDPool, 600},
 
 	// Sub-account
 	getFuturesPositionRiskOfSubAccountV1Rate: {sapiIPPool, 10},

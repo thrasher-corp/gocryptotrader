@@ -2857,6 +2857,36 @@ func TestWebsocketHandleSpotAPIData(t *testing.T) {
 		err = ex.wsHandleSpotAPIData(t.Context(), conn, []byte(`{"id":"unrequested","status":200,"result":{}}`))
 		assert.ErrorIs(t, err, websocket.ErrSignatureNotMatched, "wsHandleSpotAPIData should error for a response nothing requested")
 	})
+
+	t.Run("relays a withdrawal as a spot balance update", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			asset currency.Code
+			delta string
+			want  types.Number
+		}{
+			{currency.USDC, "-12.34567891", -12.34567891},
+			{currency.BNB, "-0.00000029", -0.00000029},
+		} {
+			t.Run(tc.delta+" "+tc.asset.String(), func(t *testing.T) {
+				t.Parallel()
+				ex := newTestExchange(t)
+				ex.userData.expect("spot", asset.Spot)
+				ex.userData.recordResponse("spot", []byte(`{"id":"spot","status":200,"result":{"subscriptionId":7}}`))
+				frame := `{"subscriptionId":7,"event":{"e":"balanceUpdate","E":1791285058331,"a":"` + tc.asset.String() + `","d":"` + tc.delta + `","T":1791285058329}}`
+				require.NoError(t, ex.wsHandleSpotAPIData(t.Context(), nil, []byte(frame)), "wsHandleSpotAPIData must not error")
+				payloads := relayedPayloads(ex)
+				require.Len(t, payloads, 1, "wsHandleSpotAPIData must relay the balance update")
+				assert.Equal(t, &WebsocketBalanceUpdate{
+					EventType:    "balanceUpdate",
+					EventTime:    types.Time(time.UnixMilli(1791285058331)),
+					Asset:        tc.asset,
+					BalanceDelta: tc.want,
+					ClearTime:    types.Time(time.UnixMilli(1791285058329)),
+				}, payloads[0], "a spot withdrawal should be relayed with its asset and negative delta")
+			})
+		}
+	})
 }
 
 func TestSpotBalancesOrderedByAccountUpdateTime(t *testing.T) {

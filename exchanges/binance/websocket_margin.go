@@ -39,7 +39,7 @@ func (e *Exchange) wsHandleMarginUserData(ctx context.Context, conn websocket.Co
 	case "outboundAccountPosition":
 		return e.processAccountPosition(ctx, asset.Margin, data)
 	case "balanceUpdate":
-		return sendDecoded[WebsocketBalanceUpdate](ctx, e, data)
+		return sendDecoded[MarginBalanceUpdate](ctx, e, data)
 	case "executionReport":
 		return e.processExecutionReport(ctx, asset.Margin, data)
 	case "listStatus":
