@@ -6,6 +6,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -330,8 +331,16 @@ func TestSubmitOrder(t *testing.T) {
 				assert.NotEmpty(tb, req.Params.ClientOrderID, "newOrder clientOrderId should be set as the venue requires it")
 				if tc.clientOrderID != "" {
 					assert.Equal(tb, tc.clientOrderID, req.Params.ClientOrderID, "newOrder clientOrderId should be the submitted client order ID")
+				} else {
+					assert.Equal(tb, strings.ReplaceAll(req.ID, "-", ""), req.Params.ClientOrderID, "newOrder clientOrderId should be the request ID without its dashes")
+					assert.Len(tb, req.Params.ClientOrderID, 32, "newOrder clientOrderId should be within the venue's 32 character limit")
 				}
-				return c.WriteMessage(gws.TextMessage, fmt.Appendf(nil, `{"jsonrpc":"2.0","result":{"id":"4345947689","clientOrderId":%q,"symbol":%q,"side":"sell","status":"new","type":"limit","timeInForce":"GTC","quantity":"0.015","price":"0.059837","cumQuantity":"0.000","postOnly":false,"createdAt":"2017-10-20T12:29:43.166Z","updatedAt":"2017-10-20T12:29:43.166Z","reportType":"new"},"id":%q}`, req.Params.ClientOrderID, req.Params.Symbol, req.ID))
+				orderData := fmt.Appendf(nil, `{"id":"4345947689","clientOrderId":%q,"symbol":%q,"side":"sell","status":"new","type":"limit","timeInForce":"GTC","quantity":"0.015","price":"0.059837","cumQuantity":"0.000","postOnly":false,"createdAt":"2017-10-20T12:29:43.166Z","updatedAt":"2017-10-20T12:29:43.166Z","reportType":"new"}`, req.Params.ClientOrderID, req.Params.Symbol)
+				// The venue sends the order's report before the newOrder result
+				if err := c.WriteMessage(gws.TextMessage, fmt.Appendf(nil, `{"jsonrpc":"2.0","method":"report","params":%s}`, orderData)); err != nil {
+					return err
+				}
+				return c.WriteMessage(gws.TextMessage, fmt.Appendf(nil, `{"jsonrpc":"2.0","result":%s,"id":%q}`, orderData, req.ID))
 			}))
 			ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
 
@@ -355,6 +364,16 @@ func TestSubmitOrder(t *testing.T) {
 			assert.Equal(t, 0.059837, resp.Price, "Price should be the order price")
 			assert.Equal(t, 0.015, resp.Amount, "Amount should be the order amount")
 			assert.Equal(t, order.New, resp.Status, "Status should be New with nothing executed")
+
+			select {
+			case p := <-ex.Websocket.DataHandler.C:
+				report, ok := p.Data.(*order.Detail)
+				require.Truef(t, ok, "order report must be an *order.Detail, not %T", p.Data)
+				assert.Equal(t, resp.OrderID, report.OrderID, "order report OrderID should match SubmitOrder's")
+				assert.Equal(t, resp.ClientOrderID, report.ClientOrderID, "order report ClientOrderID should match SubmitOrder's")
+			default:
+				require.Fail(t, "order report must reach the data handler before SubmitOrder returns")
+			}
 		})
 	}
 }
@@ -518,14 +537,41 @@ func TestWsCancelOrder(t *testing.T) {
 }
 
 func TestWsPlaceOrder(t *testing.T) {
-	setupWsAuth(t)
-	if !canManipulateRealOrders {
-		t.Skip("canManipulateRealOrders false, skipping test")
-	}
-	_, err := e.wsPlaceOrder(t.Context(), currency.NewPair(currency.LTC, currency.BTC), order.Buy.String(), "", 1, 1)
-	if err != nil {
-		t.Fatal(err)
-	}
+	// Serial, as the live API case connects the shared exchange through setupWsAuth
+	t.Run("nil request", func(t *testing.T) {
+		_, err := e.wsPlaceOrder(t.Context(), nil)
+		assert.ErrorIs(t, err, common.ErrNilPointer, "wsPlaceOrder should error on a nil request")
+	})
+
+	t.Run("mocked", func(t *testing.T) {
+		ex := testexch.MockWebsocketInstance[Exchange](t, mockws.CurryWsMockUpgrader(t, func(tb testing.TB, msg []byte, c *gws.Conn) error {
+			tb.Helper()
+			var req WsSubmitOrderRequest
+			if err := json.Unmarshal(msg, &req); err != nil || req.Method != "newOrder" {
+				return err
+			}
+			assert.Equal(tb, "ETHBTC", req.Params.Symbol, "newOrder symbol should be in the venue's format")
+			assert.Equal(tb, "buy", req.Params.Side, "newOrder side should be the lower-case order side")
+			assert.Equal(tb, 0.059837, req.Params.Price, "newOrder price should be the request price")
+			assert.Equal(tb, 0.015, req.Params.Quantity, "newOrder quantity should be the request quantity")
+			assert.Equal(tb, "manual-order-0001", req.Params.ClientOrderID, "newOrder clientOrderId should be the request's client order ID")
+			return c.WriteMessage(gws.TextMessage, fmt.Appendf(nil, `{"jsonrpc":"2.0","result":{"id":"4345947689","clientOrderId":%q,"symbol":"ETHBTC","side":"buy","status":"new","type":"limit","timeInForce":"GTC","quantity":"0.015","price":"0.059837","cumQuantity":"0.000","postOnly":false,"createdAt":"2017-10-20T12:29:43.166Z","updatedAt":"2017-10-20T12:29:43.166Z","reportType":"new"},"id":%q}`, req.Params.ClientOrderID, req.ID))
+		}))
+		ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+		_, err := ex.wsPlaceOrder(t.Context(), &WebsocketPlaceOrderRequest{Pair: currency.NewPairWithDelimiter("eth", "btc", "-"), Side: order.Buy, ClientOrderID: "manual-order-0001", Price: 0.059837, Quantity: 0.015})
+		require.NoError(t, err, "wsPlaceOrder must not error")
+	})
+
+	t.Run("live API", func(t *testing.T) {
+		setupWsAuth(t)
+		if !canManipulateRealOrders {
+			t.Skip("canManipulateRealOrders false, skipping test")
+		}
+		_, err := e.wsPlaceOrder(t.Context(), &WebsocketPlaceOrderRequest{Pair: currency.NewPair(currency.LTC, currency.BTC), Side: order.Buy, Price: 1, Quantity: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+	})
 }
 
 func TestWsReplaceOrder(t *testing.T) {
@@ -578,6 +624,9 @@ func TestWsGetCurrencies(t *testing.T) {
 }
 
 func TestWsGetActiveOrdersJSON(t *testing.T) {
+	t.Parallel()
+	ex := new(Exchange)
+	require.NoError(t, testexch.Setup(ex), "Setup must not error")
 	pressXToJSON := []byte(`{
   "jsonrpc": "2.0",
   "method": "activeOrders",
@@ -600,10 +649,15 @@ func TestWsGetActiveOrdersJSON(t *testing.T) {
     }
   ]
 }`)
-	err := e.wsHandleData(t.Context(), pressXToJSON)
-	if err != nil {
-		t.Error(err)
-	}
+	require.NoError(t, ex.wsHandleData(t.Context(), pressXToJSON), "wsHandleData must not error")
+	require.Len(t, ex.Websocket.DataHandler.C, 1, "wsHandleData must relay the active order")
+	p := <-ex.Websocket.DataHandler.C
+	d, ok := p.Data.(*order.Detail)
+	require.Truef(t, ok, "relayed data must be an *order.Detail, not %T", p.Data)
+	assert.Equal(t, ex.Name, d.Exchange, "Exchange should be the exchange's name")
+	assert.Equal(t, "4345613661", d.OrderID, "OrderID should be the active order's id")
+	assert.Equal(t, "57d5525562c945448e3cbd559bd068c3", d.ClientOrderID, "ClientOrderID should be the active order's clientOrderId")
+	assert.Empty(t, d.ClientID, "ClientID should not take the client order ID")
 }
 
 func TestWsGetCurrenciesJSON(t *testing.T) {
@@ -752,7 +806,16 @@ func TestWsOrderbook(t *testing.T) {
 }
 
 func TestWsOrderNotification(t *testing.T) {
-	pressXToJSON := []byte(`{
+	t.Parallel()
+	for _, tc := range []struct {
+		name          string
+		message       string
+		orderID       string
+		clientOrderID string
+	}{
+		{
+			name: "trade",
+			message: `{
   "jsonrpc": "2.0",
   "method": "report",
   "params": {
@@ -775,10 +838,55 @@ func TestWsOrderNotification(t *testing.T) {
     "tradeId": 55051694,
     "tradeFee": "-0.000000005"
   }
-}`)
-	err := e.wsHandleData(t.Context(), pressXToJSON)
-	if err != nil {
-		t.Error(err)
+}`,
+			orderID:       "4345697765",
+			clientOrderID: "53b7cf917963464a811a4af426102c19",
+		},
+		{
+			name:          "new",
+			message:       `{"jsonrpc":"2.0","method":"report","params":{"id":"4345947689","clientOrderId":"57d5525562c945448e3cbd559bd068c4","symbol":"BTCUSD","side":"sell","status":"new","type":"limit","timeInForce":"GTC","quantity":"0.001","price":"0.093837","cumQuantity":"0.000","postOnly":false,"createdAt":"2017-10-20T12:29:43.166Z","updatedAt":"2017-10-20T12:29:43.166Z","reportType":"new"}}`,
+			orderID:       "4345947689",
+			clientOrderID: "57d5525562c945448e3cbd559bd068c4",
+		},
+		{
+			name:          "cancelled",
+			message:       `{"jsonrpc":"2.0","method":"report","params":{"id":"4345947689","clientOrderId":"57d5525562c945448e3cbd559bd068c4","symbol":"BTCUSD","side":"sell","status":"canceled","type":"limit","timeInForce":"GTC","quantity":"0.001","price":"0.093837","cumQuantity":"0.000","postOnly":false,"createdAt":"2017-10-20T12:29:43.166Z","updatedAt":"2017-10-20T12:31:26.174Z","reportType":"canceled"}}`,
+			orderID:       "4345947689",
+			clientOrderID: "57d5525562c945448e3cbd559bd068c4",
+		},
+		{
+			name:          "expired",
+			message:       `{"jsonrpc":"2.0","method":"report","params":{"id":"4345947689","clientOrderId":"57d5525562c945448e3cbd559bd068c4","symbol":"BTCUSD","side":"sell","status":"expired","type":"limit","timeInForce":"IOC","quantity":"0.001","price":"0.093837","cumQuantity":"0.000","postOnly":false,"createdAt":"2017-10-20T12:29:43.166Z","updatedAt":"2017-10-20T12:29:43.166Z","reportType":"expired"}}`,
+			orderID:       "4345947689",
+			clientOrderID: "57d5525562c945448e3cbd559bd068c4",
+		},
+		{
+			name:          "replaced",
+			message:       `{"jsonrpc":"2.0","method":"report","params":{"id":"4346371528","clientOrderId":"9cbe79cb6f864b71a811402a48d4b5b2","symbol":"BTCUSD","side":"sell","status":"new","type":"limit","timeInForce":"GTC","quantity":"0.002","price":"0.083837","cumQuantity":"0.000","postOnly":false,"createdAt":"2017-10-20T12:47:07.942Z","updatedAt":"2017-10-20T12:50:34.488Z","reportType":"replaced","originalRequestClientOrderId":"9cbe79cb6f864b71a811402a48d4b5b1"}}`,
+			orderID:       "4346371528",
+			clientOrderID: "9cbe79cb6f864b71a811402a48d4b5b2",
+		},
+		{
+			name:          "status",
+			message:       `{"jsonrpc":"2.0","method":"report","params":{"id":"4345613661","clientOrderId":"manual-order-0001","symbol":"BTCUSD","side":"sell","status":"new","type":"limit","timeInForce":"GTC","quantity":"0.013","price":"0.100000","cumQuantity":"0.000","postOnly":false,"createdAt":"2017-10-20T12:17:12.245Z","updatedAt":"2017-10-20T12:17:12.245Z","reportType":"status"}}`,
+			orderID:       "4345613661",
+			clientOrderID: "manual-order-0001",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := new(Exchange)
+			require.NoError(t, testexch.Setup(ex), "Setup must not error")
+			require.NoError(t, ex.wsHandleData(t.Context(), []byte(tc.message)), "wsHandleData must not error")
+			require.Len(t, ex.Websocket.DataHandler.C, 1, "wsHandleData must relay one update")
+			p := <-ex.Websocket.DataHandler.C
+			d, ok := p.Data.(*order.Detail)
+			require.Truef(t, ok, "relayed data must be an *order.Detail, not %T", p.Data)
+			assert.Equal(t, ex.Name, d.Exchange, "Exchange should be the exchange's name")
+			assert.Equal(t, tc.orderID, d.OrderID, "OrderID should be the report's id")
+			assert.Equal(t, tc.clientOrderID, d.ClientOrderID, "ClientOrderID should be the report's clientOrderId")
+			assert.Empty(t, d.ClientID, "ClientID should not take the client order ID")
+		})
 	}
 }
 

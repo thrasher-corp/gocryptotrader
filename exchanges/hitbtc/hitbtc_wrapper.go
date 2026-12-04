@@ -414,7 +414,13 @@ func (e *Exchange) SubmitOrder(ctx context.Context, o *order.Submit) (*order.Sub
 	status := order.New
 	if e.Websocket.IsConnected() && e.Websocket.CanUseAuthenticatedEndpoints() {
 		var response *WsSubmitOrderSuccessResponse
-		response, err = e.wsPlaceOrder(ctx, o.Pair, o.Side.String(), o.ClientOrderID, o.Price, o.Amount)
+		response, err = e.wsPlaceOrder(ctx, &WebsocketPlaceOrderRequest{
+			Pair:          o.Pair,
+			Side:          o.Side,
+			ClientOrderID: o.ClientOrderID,
+			Price:         o.Price,
+			Quantity:      o.Amount,
+		})
 		if err != nil {
 			return nil, err
 		}
