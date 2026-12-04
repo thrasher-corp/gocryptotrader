@@ -1,0 +1,29 @@
+syntax = "proto3";
+
+package mexc.futures;
+
+import "Deal.proto";
+import "DepthInfo.proto";
+import "TickerDetail.proto";
+import "WsKLine.proto";
+
+option go_package = "github.com/thrasher-corp/gocryptotrader/exchanges/mexc/futurespb";
+option java_multiple_files = true;
+option java_outer_classname = "ContractWrapperProto";
+option java_package = "com.mxc.quotation.common.data.vo.pb";
+option optimize_for = SPEED;
+
+message ContractWrapper {
+  string symbol = 1;
+  string channel = 2;
+  int64 ts = 3;
+
+  oneof data {
+    Deal deal = 2005;
+    Deals deals = 2006;
+
+    WsKLine wsKline = 2101;
+    DepthInfo depthInfo = 2015;
+    TickerDetail tickerDetail = 2017;
+  }
+}

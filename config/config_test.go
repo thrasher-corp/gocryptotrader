@@ -23,6 +23,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/common/file"
 	"github.com/thrasher-corp/gocryptotrader/communications/base"
 	"github.com/thrasher-corp/gocryptotrader/config/versions"
+	migration "github.com/thrasher-corp/gocryptotrader/config/versions/v24"
 	"github.com/thrasher-corp/gocryptotrader/connchecker"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/database"
@@ -1902,6 +1903,62 @@ func TestReadVersion16OrderbookBufferConfigFromFile(t *testing.T) {
 	require.NoError(t, migrated.Save(func() (io.Writer, error) { return &output, nil }), "Save must serialise the migrated config")
 	assert.NotContains(t, output.String(), `"websocketBufferEnabled"`, "Save should omit removed buffer enabled settings")
 	assert.NotContains(t, output.String(), `"websocketBufferLimit"`, "Save should omit removed buffer limit settings")
+}
+
+func TestReadVersion23MEXCSubscriptionsFromFile(t *testing.T) {
+	t.Parallel()
+	const (
+		spot = `{"enabled":true,"channel":"orderbook","asset":"spot","levels":20},` +
+			`{"enabled":true,"channel":"candles","asset":"spot","interval":"15m"},` +
+			`{"enabled":true,"channel":"ticker","asset":"spot","interval":"100ms"},` +
+			`{"enabled":true,"channel":"public.miniTicker.v3.api.pb","asset":"spot"},` +
+			`{"enabled":true,"channel":"allTrades","asset":"spot","interval":"100ms"},` +
+			`{"enabled":true,"channel":"myTrades","asset":"spot","authenticated":true},` +
+			`{"enabled":true,"channel":"myOrders","asset":"spot","authenticated":true},` +
+			`{"enabled":true,"channel":"myAccount","asset":"spot","authenticated":true}`
+		futures = `{"enabled":true,"channel":"ticker","asset":"futures"},` +
+			`{"enabled":true,"channel":"orderbook","asset":"futures","levels":20},` +
+			`{"enabled":true,"channel":"allTrades","asset":"futures"},` +
+			`{"enabled":true,"channel":"candles","asset":"futures","interval":"15m"},` +
+			`{"enabled":true,"channel":"myOrders","asset":"futures","authenticated":true},` +
+			`{"enabled":true,"channel":"myTrades","asset":"futures","authenticated":true},` +
+			`{"enabled":true,"channel":"myAccount","asset":"futures","authenticated":true},` +
+			`{"enabled":true,"channel":"position","asset":"futures","authenticated":true}`
+	)
+	const disabled = `{"enabled":false,"channel":"public.bookTicker.batch.v3.api.pb","asset":"spot"}`
+	saved := configversion.SavedConfig(t, configversion.Number(t, new(migration.Version))-1)
+	mexc := slices.IndexFunc(savedExchangeNames(t, saved), func(name string) bool { return strings.EqualFold(name, "MEXC") })
+	require.NotEqual(t, -1, mexc, "the saved config must hold MEXC")
+	for name, tc := range map[string]struct{ saved, exp string }{
+		"previous defaults": {saved: "[" + spot + "]", exp: "[" + spot + "," + futures + "]"},
+		// A disabled entry which names no default subscribes to nothing, so it is carried over
+		"previous defaults and a disabled entry": {saved: "[" + spot + "," + disabled + "]", exp: "[" + spot + "," + futures + "," + disabled + "]"},
+		"previous defaults and an entry whose asset is nulled": {
+			saved: "[" + spot + `,{"enabled":false,"channel":"ticker","asset":"spot","asset":null}]`,
+			exp:   "[" + spot + "," + futures + `,{"enabled":false,"channel":"ticker"}]`,
+		},
+		"previous defaults and an entry without an asset": {
+			saved: "[" + spot + `,{"enabled":false,"channel":"myOrders"}]`,
+			exp:   "[" + spot + "," + futures + `,{"enabled":false,"channel":"myOrders"}]`,
+		},
+		// A null leaves an earlier enabled field as it was, so this extra subscription is enabled and the list customised
+		"previous defaults and an enabled entry": {
+			saved: "[" + spot + `,{"enabled":true,"enabled":null,"channel":"public.bookTicker.batch.v3.api.pb","asset":"spot"}]`,
+			exp:   "[" + spot + `,{"enabled":true,"channel":"public.bookTicker.batch.v3.api.pb","asset":"spot"}]`,
+		},
+		// A list which differs from the previous defaults is the user's choice
+		"customised": {saved: "[" + strings.Replace(spot, `"levels":20`, `"levels":5`, 1) + "]", exp: "[" + strings.Replace(spot, `"levels":20`, `"levels":5`, 1) + "]"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			migrated := readSavedConfig(t, setJSON(t, saved, tc.saved, "exchanges", "["+strconv.Itoa(mexc)+"]", "features", "subscriptions"))
+			exch, err := migrated.GetExchangeConfig("MEXC")
+			require.NoError(t, err, "GetExchangeConfig must find MEXC")
+			var exp subscription.List
+			require.NoError(t, json.Unmarshal([]byte(tc.exp), &exp), "Unmarshal must decode the expected subscriptions")
+			assert.Equal(t, exp, exch.Features.Subscriptions, "ReadConfigFromFile should load the migrated MEXC subscriptions")
+		})
+	}
 }
 
 // TestReadVersion19LbankEndpointFromFile checks a version 19 config saved with LBank's previous default REST host loads

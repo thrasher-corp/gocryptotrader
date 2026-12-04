@@ -1,0 +1,3602 @@
+package mexc
+
+import (
+	"cmp"
+	"context"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	gws "github.com/gorilla/websocket"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"github.com/thrasher-corp/gocryptotrader/common"
+	"github.com/thrasher-corp/gocryptotrader/common/crypto"
+	"github.com/thrasher-corp/gocryptotrader/config"
+	migration "github.com/thrasher-corp/gocryptotrader/config/versions/v24"
+	"github.com/thrasher-corp/gocryptotrader/currency"
+	"github.com/thrasher-corp/gocryptotrader/encoding/json"
+	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
+	"github.com/thrasher-corp/gocryptotrader/exchange/stream"
+	"github.com/thrasher-corp/gocryptotrader/exchange/websocket"
+	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/fill"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/futures"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/kline"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/margin"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/mexc/futurespb"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/orderbook"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/ticker"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/trade"
+	"github.com/thrasher-corp/gocryptotrader/internal/testing/configversion"
+	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
+	mockws "github.com/thrasher-corp/gocryptotrader/internal/testing/websocket"
+	"github.com/thrasher-corp/gocryptotrader/types/decimal"
+	"google.golang.org/protobuf/encoding/protowire"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
+)
+
+// The market pushes below were pushed by the venue as protobuf on 2026-12-03, kept here in hex. futuresDealPush is of a
+// subscription with merging off and futuresMergedDealPush of one without; futuresKlinePush is of an inverse contract and
+// futuresLinearKlinePush of a linear one. The private frames are the venue's documented examples
+const (
+	futuresTickerPush = "0a084254435f55534454120b707573682e7469636b65721891c4ced6a3348a7e8a020a084254435f55534454120735363339372e321a072d" +
+		"302e30353438220735363338342e342a0735363431312e3332093630393330393930333a10333538363031333732372e3633323936420736" +
+		"323035322e344a0735303737302e31520735353833352e345a0736303732372e376091c4ced6a3346a0735363339372e3272073536333937" +
+		"2e337a093839393534323038308201072d333236392e398a0108302e3030303030319201055554432b389a01072d302e303534389a01072d" +
+		"302e303332389a01072d302e323732309a01072d302e333036349a01072d302e303636339a01072d302e33373839a201072d302e30353738" +
+		"a201072d302e30343234a201072d302e30353438"
+	futuresDealPush = "0a084254435f555344541209707573682e6465616c18fcd0ced6a334aa7d270a0735363335382e311202393118012003280230f1d0ced6a3" +
+		"3438f0fca8a74040f1d0ced6a334"
+	futuresMergedDealPush = "0a084254435f555344541209707573682e6465616c18968cc9d5a334aa7d210a05353639373412043137353518012003280230968cc9d5a3" +
+		"3440968cc9d5a334"
+	futuresDepthPush = "0a084254435f55534454120f707573682e64657074682e66756c6c18c9d2ced6a334fa7dd5010a130a0735363335312e3312063233313938" +
+		"3718010a120a0735363335312e341205323738343018010a130a0735363335312e35120631343434323018010a120a0735363335312e3612" +
+		"05313132373818010a120a0735363335312e3712053133313037180112130a0735363335312e321206323030393738180112110a07353633" +
+		"35312e31120437313235180112110a0735363335312e30120437313532180112110a0735363335302e39120437313335180112110a073536" +
+		"3335302e3812043732373818011884868aaaa40120c4d2ced6a334"
+	futuresKlinePush = "0a074254435f555344120a707573682e6b6c696e6518cae0ced6a334aa8301730a074254435f555344100418f8b4c4d80622053536313939" +
+		"2a0735363237382e37320735363332342e343a0735353736392e31421333332e343438333435363533313232323237384a05313837373452" +
+		"0735363137382e375a0735363237382e37620735363332342e346a0735353736392e31"
+	futuresLinearKlinePush = "0a084254435f55534454120a707573682e6b6c696e6518998cc9d5a334aa8301670a084254435f55534454100218f8a5c4d8062207353639" +
+		"36362e382a053536393734320535363937343a0735363935352e39420c3131323635392e38333039334a053139373736520735363936362e" +
+		"395a053536393734620535363937346a0735363935352e39"
+	futuresOrderFrame = `{"channel":"push.personal.order","data":{"orderId":123456789,"symbol":"BTC_USDT","positionId":987654321,` +
+		`"price":45000.5,"vol":10,"leverage":20,"side":1,"category":1,"orderType":1,"dealAvgPrice":45000.0,"dealVol":5,` +
+		`"orderMargin":2250.0,"usedMargin":1125.0,"takerFee":0.1125,"makerFee":0.09,"profit":0,"feeCurrency":"USDT",` +
+		`"openType":1,"state":2,"errorCode":0,"externalOid":"ext_001","createTime":1760942212000,"updateTime":1760942213000,` +
+		`"remainVol":5,"positionMode":1,"reduceOnly":false,"bboTypeNum":0,"makerFeeRate":0.0002,"takerFeeRate":0.0004},` +
+		`"ts":1760942212000}`
+	futuresFillFrame = `{"channel":"push.personal.order.deal","data":{"id":987654321,"symbol":"BTC_USDT","side":4,"vol":10,` +
+		`"price":45000.5,"feeCurrency":"USDT","fee":0.225,"timestamp":1760942212000,"profit":0,"isTaker":true,"category":1,` +
+		`"orderId":123456789,"isSelf":false,"externalOid":"ext_001","positionMode":1,"reduceOnly":false,"opponentUid":987654321},` +
+		`"ts":1760942212000}`
+	futuresAssetFrame = `{"channel":"push.personal.asset","data":{"currency":"USDT","positionMargin":5000.0,` +
+		`"frozenBalance":1000.0,"availableBalance":9000.0,"bonus":100.0},"ts":1760942212000}`
+	futuresPositionFrame = `{"channel":"push.personal.position","data":{"positionId":123456789,"symbol":"BTC_USDT",` +
+		`"holdVol":10,"positionType":2,"openType":1,"state":1,"frozenVol":0,"closeVol":0,"holdAvgPrice":45000.5,` +
+		`"openAvgPrice":45000.5,"liquidatePrice":50000.0,"oim":2250.025,"adlLevel":1,"im":2250.025,"holdFee":0,"realised":-0.1125,` +
+		`"leverage":20,"autoAddIm":false,"pnl":100.5,"marginRatio":0.2,"createTime":1760942212000,"updateTime":1760942213000,` +
+		`"version":3},"ts":1760942212000}`
+)
+
+// futuresTickerPushPrice returns futuresTickerPush as an exchange stores it. The fair price is the mark price, and the
+// base volume and open interest are the contracts times their size
+func futuresTickerPushPrice(exchangeName string) *ticker.Price {
+	contractSize := 0.0001
+	return &ticker.Price{
+		Last:         56397.2,
+		High:         60727.7,
+		Low:          55835.4,
+		Bid:          56397.2,
+		Ask:          56397.3,
+		BaseVolume:   609309903 * contractSize,
+		QuoteVolume:  3586013727.63296,
+		OpenInterest: 899542080 * contractSize,
+		MarkPrice:    56384.4,
+		IndexPrice:   56411.3,
+		Pair:         futuresTradablePair,
+		ExchangeName: exchangeName,
+		AssetType:    asset.Futures,
+		LastUpdated:  time.UnixMilli(1796283277841),
+	}
+}
+
+func futuresPush(t *testing.T, pushHex string) []byte {
+	t.Helper()
+	push, err := hex.DecodeString(pushHex)
+	require.NoError(t, err, "the push's hex must decode")
+	return push
+}
+
+func decodeFuturesPush(t *testing.T, pushHex string) *futurespb.ContractWrapper {
+	t.Helper()
+	push := new(futurespb.ContractWrapper)
+	require.NoError(t, proto.Unmarshal(futuresPush(t, pushHex), push), "the push must decode")
+	return push
+}
+
+func futuresPushWith(t *testing.T, pushHex string, edit func(*futurespb.ContractWrapper)) []byte {
+	t.Helper()
+	push := decodeFuturesPush(t, pushHex)
+	edit(push)
+	b, err := proto.Marshal(push)
+	require.NoError(t, err, "the changed push must encode")
+	return b
+}
+
+// assertFuturesPushNumbersNamed checks that a malformed number in each of the given fields of a push's member is
+// refused, naming the field
+func assertFuturesPushNumbersNamed(t *testing.T, pushHex string, member func(*futurespb.ContractWrapper) proto.Message, fields ...string) {
+	t.Helper()
+	for _, field := range fields {
+		t.Run(field, func(t *testing.T) {
+			t.Parallel()
+			var name string
+			push := futuresPushWith(t, pushHex, func(w *futurespb.ContractWrapper) {
+				m := member(w).ProtoReflect()
+				fd := m.Descriptor().Fields().ByName(protoreflect.Name(field))
+				require.NotNilf(t, fd, "%s must be a field of %s", field, m.Descriptor().Name())
+				m.Set(fd, protoreflect.ValueOfString("x"))
+				name = string(m.Descriptor().Name()) + "." + field
+			})
+			err := newFuturesWebsocketTestExchange(t).WebsocketFuturesHandleData(t.Context(), nil, push)
+			require.ErrorIs(t, err, strconv.ErrSyntax, "WebsocketFuturesHandleData must refuse a malformed number")
+			assert.ErrorContains(t, err, "futures push field "+name+":", "the refusal should name the field")
+		})
+	}
+}
+
+// futuresOrderFrameDetail returns futuresOrderFrame as an exchange relays it. An open order with fills is partially
+// filled, its cost is the filled contracts' value, and its fee is its taker and maker fees so far
+func futuresOrderFrameDetail(exchangeName string) *order.Detail {
+	return &order.Detail{
+		TimeInForce:          order.GoodTillCancel,
+		Leverage:             20,
+		Price:                45000.5,
+		Amount:               10,
+		ContractAmount:       10,
+		AverageExecutedPrice: 45000,
+		ExecutedAmount:       5,
+		RemainingAmount:      5,
+		Cost:                 22.5,
+		CostAsset:            currency.USDT,
+		Fee:                  0.2025,
+		FeeAsset:             currency.USDT,
+		Exchange:             exchangeName,
+		OrderID:              "123456789",
+		ClientOrderID:        "ext_001",
+		Type:                 order.Limit,
+		Side:                 order.Buy,
+		Status:               order.PartiallyFilled,
+		AssetType:            asset.Futures,
+		Date:                 time.UnixMilli(1760942212000),
+		LastUpdated:          time.UnixMilli(1760942213000),
+		Pair:                 futuresTradablePair,
+		MarginType:           margin.Isolated,
+	}
+}
+
+// newFuturesWebsocketTestExchange returns an exchange named for the test which holds the futures contracts' details,
+// so its handlers read no contract over REST
+func newFuturesWebsocketTestExchange(t *testing.T) *Exchange {
+	t.Helper()
+	ex := new(Exchange)
+	require.NoError(t, testexch.Setup(ex), "Setup must not error")
+	ex.Name = t.Name()
+	require.NoError(t, ex.setEnabledPairs(spotTradablePair), "setEnabledPairs must not error")
+	var contracts []*FuturesContractResponse
+	require.NoError(t, json.Unmarshal([]byte(futuresContractsReply), &contracts), "the contracts must decode")
+	ex.storeFuturesContracts(contracts)
+	return ex
+}
+
+// subscribeFuturesPrivate records a subscription to a private futures channel, which the handler checks before
+// relaying the channel's pushes
+func subscribeFuturesPrivate(t *testing.T, ex *Exchange, channel string) {
+	t.Helper()
+	require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(nil, &subscription.Subscription{Channel: channel, Asset: asset.Futures, Authenticated: true}),
+		"AddSuccessfulSubscriptions must not error")
+}
+
+// relayed returns the next payload relayed by an exchange's websocket
+func relayed(t *testing.T, ex *Exchange) any {
+	t.Helper()
+	select {
+	case p := <-ex.Websocket.DataHandler.C:
+		return p.Data
+	case <-time.After(5 * time.Second):
+		require.FailNow(t, "a payload must be relayed")
+		return nil
+	}
+}
+
+// requireNothingRelayed checks an exchange's websocket has relayed nothing
+func requireNothingRelayed(t *testing.T, ex *Exchange) {
+	t.Helper()
+	select {
+	case p := <-ex.Websocket.DataHandler.C:
+		require.FailNowf(t, "nothing must be relayed", "relayed %T: %+v", p.Data, p.Data)
+	default:
+	}
+}
+
+func TestProcessFuturesTicker(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		edit func(*futurespb.ContractWrapper)
+		// update changes the ticker stored from the push as it is
+		update  func(*ticker.Price)
+		stamped bool
+		err     error
+		field   string
+	}{
+		{name: "pushed ticker"},
+		{
+			// The capture's best bid is its last price
+			name:   "the bid read from the best bid",
+			edit:   func(w *futurespb.ContractWrapper) { w.GetTickerDetail().Bid1 = "56396.9" },
+			update: func(p *ticker.Price) { p.Bid = 56396.9 },
+		},
+		{
+			// The capture's wrapper repeats the ticker's time and contract
+			name: "the ticker's own time and contract",
+			edit: func(w *futurespb.ContractWrapper) { w.Ts, w.Symbol = 1796283277999, "ETH_USDT" },
+		},
+		{
+			name:    "a ticker without a time, stamped when stored",
+			edit:    func(w *futurespb.ContractWrapper) { w.GetTickerDetail().Timestamp = 0 },
+			stamped: true,
+		},
+		{
+			// An inverse contract's base volume is its turnover, and its quote volume and open interest are its
+			// contracts times their size
+			name: "an inverse contract's ticker",
+			edit: func(w *futurespb.ContractWrapper) { w.Symbol, w.GetTickerDetail().Symbol = "BTC_USD", "BTC_USD" },
+			update: func(p *ticker.Price) {
+				p.Pair, p.BaseVolume, p.QuoteVolume, p.OpenInterest = futuresInversePair, 3586013727.63296, 609309903*100, 899542080*100
+			},
+		},
+		{
+			name: "a ticker the store refuses",
+			edit: func(w *futurespb.ContractWrapper) { w.GetTickerDetail().Bid1 = "56397.3" },
+			err:  ticker.ErrBidEqualsAsk,
+		},
+		{
+			name:  "a malformed number",
+			edit:  func(w *futurespb.ContractWrapper) { w.GetTickerDetail().LastPrice = "56397,2" },
+			err:   strconv.ErrSyntax,
+			field: "TickerDetail.lastPrice",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newFuturesWebsocketTestExchange(t)
+			push := futuresPush(t, futuresTickerPush)
+			if tc.edit != nil {
+				push = futuresPushWith(t, futuresTickerPush, tc.edit)
+			}
+			exp := futuresTickerPushPrice(ex.Name)
+			if tc.update != nil {
+				tc.update(exp)
+			}
+			before := time.Now()
+			err := ex.WebsocketFuturesHandleData(t.Context(), nil, push)
+			if tc.err != nil {
+				require.ErrorIs(t, err, tc.err, "WebsocketFuturesHandleData must refuse the push")
+				if tc.field != "" {
+					assert.ErrorContains(t, err, "futures push field "+tc.field+":", "the refusal should name the field")
+				}
+				requireNothingRelayed(t, ex)
+				_, err = ticker.GetTicker(ex.Name, exp.Pair, asset.Futures)
+				assert.ErrorIs(t, err, ticker.ErrTickerNotFound, "no ticker should be stored")
+				return
+			}
+			require.NoError(t, err, "WebsocketFuturesHandleData must not error")
+			tick, ok := relayed(t, ex).(*ticker.Price)
+			require.True(t, ok, "a ticker must be relayed")
+			require.NotNil(t, tick, "the relayed ticker must not be nil")
+			stored, err := ticker.GetTicker(ex.Name, exp.Pair, asset.Futures)
+			require.NoError(t, err, "the ticker must be stored before it is relayed")
+			assert.Equal(t, tick, stored, "the relayed ticker should be the stored one")
+			if tc.stamped {
+				assert.WithinRange(t, tick.LastUpdated, before, time.Now(), "the ticker should be stamped with the time it is stored")
+				exp.LastUpdated = tick.LastUpdated
+			}
+			assert.Equal(t, exp, tick, "the ticker should be mapped")
+		})
+	}
+
+	t.Run("a malformed number names its field", func(t *testing.T) {
+		t.Parallel()
+		assertFuturesPushNumbersNamed(t, futuresTickerPush, func(w *futurespb.ContractWrapper) proto.Message { return w.GetTickerDetail() },
+			"lastPrice", "high24Price", "lower24Price", "bid1", "ask1", "volume24", "amount24", "holdVol", "fairPrice", "indexPrice")
+	})
+}
+
+func TestProcessFuturesOrderbook(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		edit func(*futurespb.ContractWrapper)
+		// update changes the book loaded from the push as it is
+		update func(*orderbook.Book)
+		err    error
+		field  string
+		// deployed marks a push refused as its snapshot is loaded, after the manager has deployed the contract's empty
+		// book; a push refused before then leaves no book
+		deployed bool
+	}{
+		{name: "pushed book"},
+		{
+			name:   "a push without the matching engine's time is stamped with its own",
+			edit:   func(w *futurespb.ContractWrapper) { w.GetDepthInfo().Cts = 0 },
+			update: func(b *orderbook.Book) { b.LastUpdated = b.LastPushed },
+		},
+		{
+			name:     "a push without a time",
+			edit:     func(w *futurespb.ContractWrapper) { w.Ts, w.GetDepthInfo().Cts = 0, 0 },
+			err:      orderbook.ErrLastUpdatedNotSet,
+			deployed: true,
+		},
+		{
+			name:  "a malformed bid",
+			edit:  func(w *futurespb.ContractWrapper) { w.GetDepthInfo().Bids[2].Price = "56351,0" },
+			err:   strconv.ErrSyntax,
+			field: "DepthInfo.bids.price",
+		},
+		{
+			name:  "a malformed ask",
+			edit:  func(w *futurespb.ContractWrapper) { w.GetDepthInfo().Asks[0].Vol = "231987 contracts" },
+			err:   strconv.ErrSyntax,
+			field: "DepthInfo.asks.vol",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newFuturesWebsocketTestExchange(t)
+			push := futuresPush(t, futuresDepthPush)
+			if tc.edit != nil {
+				push = futuresPushWith(t, futuresDepthPush, tc.edit)
+			}
+			err := ex.WebsocketFuturesHandleData(t.Context(), nil, push)
+			if tc.err != nil {
+				require.ErrorIs(t, err, tc.err, "WebsocketFuturesHandleData must refuse the push")
+				if tc.field != "" {
+					assert.ErrorContains(t, err, "futures push field "+tc.field+":", "the refusal should name the field")
+				}
+				requireNothingRelayed(t, ex)
+				book, err := orderbook.Get(ex.Name, futuresTradablePair, asset.Futures)
+				if !tc.deployed {
+					assert.ErrorIs(t, err, orderbook.ErrOrderbookNotFound, "no book should be deployed for a push refused before it is loaded")
+					return
+				}
+				require.NoError(t, err, "the contract's book must be readable")
+				assert.Empty(t, book.Bids, "no bids should be loaded")
+				assert.Empty(t, book.Asks, "no asks should be loaded")
+				return
+			}
+			require.NoError(t, err, "WebsocketFuturesHandleData must not error")
+			book, err := orderbook.Get(ex.Name, futuresTradablePair, asset.Futures)
+			require.NoError(t, err, "the snapshot must be loaded")
+			assert.False(t, book.InsertedAt.IsZero(), "the book should record when it was loaded")
+			book.InsertedAt = time.Time{}
+			// The version is the update ID, the matching engine's time the update time, and the push's time is recorded
+			exp := &orderbook.Book{
+				Bids: orderbook.Levels{
+					{Price: 56351.2, Amount: 200978, OrderCount: 1},
+					{Price: 56351.1, Amount: 7125, OrderCount: 1},
+					{Price: 56351, Amount: 7152, OrderCount: 1},
+					{Price: 56350.9, Amount: 7135, OrderCount: 1},
+					{Price: 56350.8, Amount: 7278, OrderCount: 1},
+				},
+				Asks: orderbook.Levels{
+					{Price: 56351.3, Amount: 231987, OrderCount: 1},
+					{Price: 56351.4, Amount: 27840, OrderCount: 1},
+					{Price: 56351.5, Amount: 144420, OrderCount: 1},
+					{Price: 56351.6, Amount: 11278, OrderCount: 1},
+					{Price: 56351.7, Amount: 13107, OrderCount: 1},
+				},
+				Exchange:          ex.Name,
+				Pair:              futuresTradablePair,
+				Asset:             asset.Futures,
+				LastUpdated:       time.UnixMilli(1796283279684),
+				LastPushed:        time.UnixMilli(1796283279689),
+				LastUpdateID:      44111659780,
+				ValidateOrderbook: true,
+			}
+			if tc.update != nil {
+				tc.update(exp)
+			}
+			assert.Equal(t, exp, book, "the snapshot should be loaded")
+		})
+	}
+}
+
+func TestProcessFuturesOrder(t *testing.T) {
+	t.Parallel()
+	ex := newFuturesWebsocketTestExchange(t)
+	require.NoError(t, ex.WebsocketFuturesHandleData(t.Context(), nil, []byte(futuresOrderFrame)), "WebsocketFuturesHandleData must not error")
+	requireNothingRelayed(t, ex)
+
+	subscribeFuturesPrivate(t, ex, subscription.MyOrdersChannel)
+	require.NoError(t, ex.WebsocketFuturesHandleData(t.Context(), nil, []byte(futuresOrderFrame)), "WebsocketFuturesHandleData must not error")
+	detail, ok := relayed(t, ex).(*order.Detail)
+	require.True(t, ok, "an order must be relayed")
+	assert.Equal(t, futuresOrderFrameDetail(ex.Name), detail, "the order should be mapped")
+
+	// The order store takes only a pushed fee and remaining amount which are set
+	stored := &order.Detail{Exchange: ex.Name, OrderID: detail.OrderID, Amount: 10, RemainingAmount: 10}
+	require.NoError(t, stored.UpdateOrderFromDetail(detail), "UpdateOrderFromDetail must not error")
+	assert.Equal(t, 5.0, stored.RemainingAmount, "the stored order should have five contracts left")
+	assert.InDelta(t, 0.2025, stored.Fee, 1e-12, "the stored order should carry the fees so far")
+}
+
+func TestProcessFuturesAsset(t *testing.T) {
+	t.Parallel()
+	ex := newFuturesWebsocketTestExchange(t)
+	// Balances are stored by the account's credentials
+	ex.API.AuthenticatedWebsocketSupport = true
+	ex.SetCredentials(&accounts.Credentials{Key: "test-key", Secret: "test-secret"})
+	require.NoError(t, ex.WebsocketFuturesHandleData(t.Context(), nil, []byte(futuresAssetFrame)), "WebsocketFuturesHandleData must not error")
+	requireNothingRelayed(t, ex)
+
+	subscribeFuturesPrivate(t, ex, subscription.MyAccountChannel)
+	require.NoError(t, ex.WebsocketFuturesHandleData(t.Context(), nil, []byte(futuresAssetFrame)), "WebsocketFuturesHandleData must not error")
+	subAccounts, ok := relayed(t, ex).(accounts.SubAccounts)
+	require.True(t, ok, "the balance must be relayed")
+	require.Len(t, subAccounts, 1, "the futures account must be relayed")
+	b := subAccounts[0].Balances[currency.USDT]
+	assert.False(t, b.UpdatedAt.IsZero(), "the balance should record when it was updated")
+	b.UpdatedAt = time.Time{}
+	subAccounts[0].Balances[currency.USDT] = b
+	// Frozen funds and position margin are held, and the total is what is free and held
+	exp := accounts.SubAccounts{{
+		AssetType: asset.Futures,
+		Balances:  accounts.CurrencyBalances{currency.USDT: {Currency: currency.USDT, Total: 15000, Hold: 6000, Free: 9000}},
+	}}
+	assert.Equal(t, exp, subAccounts, "the balance should be relayed")
+
+	err := ex.WebsocketFuturesHandleData(t.Context(), nil, []byte(strings.Replace(futuresAssetFrame, `"currency":"USDT"`, `"currency":""`, 1)))
+	assert.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "a balance without a currency should be refused")
+}
+
+func TestProcessFuturesTrades(t *testing.T) {
+	t.Parallel()
+	// A taker buy is a buy and the amounts are in contracts; a trade pushed with merging off carries its trade ID
+	unmerged := trade.Data{TID: "17262329456", CurrencyPair: futuresTradablePair, AssetType: asset.Futures, Side: order.Buy, Price: 56358.1, Amount: 91, Timestamp: time.UnixMilli(1796283279473)}
+	merged := trade.Data{CurrencyPair: futuresTradablePair, AssetType: asset.Futures, Side: order.Buy, Price: 56974, Amount: 1755, Timestamp: time.UnixMilli(1796281091606)}
+	listed := func(deals ...*futurespb.Deal) func(*futurespb.ContractWrapper) {
+		return func(w *futurespb.ContractWrapper) {
+			w.Data = &futurespb.ContractWrapper_Deals{Deals: &futurespb.Deals{Deals: deals}}
+		}
+	}
+	malformed := decodeFuturesPush(t, futuresDealPush).GetDeal()
+	malformed.V = new("91 contracts")
+	for _, tc := range []struct {
+		name    string
+		pushHex string
+		edit    func(*futurespb.ContractWrapper)
+		feedOff bool
+		saveOn  bool
+		exp     []trade.Data
+		err     error
+		field   string
+	}{
+		{name: "trade feed and saving off", pushHex: futuresDealPush, feedOff: true},
+		{name: "a trade pushed with merging off", pushHex: futuresDealPush, exp: []trade.Data{unmerged}},
+		{name: "a merged trade, which has no trade ID", pushHex: futuresMergedDealPush, exp: []trade.Data{merged}},
+		{
+			name:    "a taker sell",
+			pushHex: futuresDealPush,
+			edit:    func(w *futurespb.ContractWrapper) { w.GetDeal().T = new(int32(2)) },
+			exp:     []trade.Data{{TID: unmerged.TID, CurrencyPair: futuresTradablePair, AssetType: asset.Futures, Side: order.Sell, Price: 56358.1, Amount: 91, Timestamp: unmerged.Timestamp}},
+		},
+		{
+			// The capture's matching time is the trade's time
+			name:    "a trade's own time rather than its matching time",
+			pushHex: futuresDealPush,
+			edit:    func(w *futurespb.ContractWrapper) { w.GetDeal().Cts = 1796283279999 },
+			exp:     []trade.Data{unmerged},
+		},
+		{
+			name:    "a trade whose ID is 0, which marks none",
+			pushHex: futuresDealPush,
+			edit:    func(w *futurespb.ContractWrapper) { w.GetDeal().I = new(int64(0)) },
+			exp:     []trade.Data{{CurrencyPair: futuresTradablePair, AssetType: asset.Futures, Side: order.Buy, Price: 56358.1, Amount: 91, Timestamp: unmerged.Timestamp}},
+		},
+		{
+			name:    "a trade without a time",
+			pushHex: futuresDealPush,
+			edit:    func(w *futurespb.ContractWrapper) { w.GetDeal().Ts = nil },
+			exp:     []trade.Data{{TID: unmerged.TID, CurrencyPair: futuresTradablePair, AssetType: asset.Futures, Side: order.Buy, Price: 56358.1, Amount: 91}},
+		},
+		{
+			name:    "a list of trades",
+			pushHex: futuresDealPush,
+			edit:    listed(decodeFuturesPush(t, futuresDealPush).GetDeal(), decodeFuturesPush(t, futuresMergedDealPush).GetDeal()),
+			exp:     []trade.Data{unmerged, merged},
+		},
+		{name: "an empty list of trades", pushHex: futuresDealPush, edit: listed()},
+		{
+			name:    "a malformed volume",
+			pushHex: futuresDealPush,
+			edit:    func(w *futurespb.ContractWrapper) { w.GetDeal().V = new("91 contracts") },
+			err:     strconv.ErrSyntax,
+			field:   "Deal.v",
+		},
+		{
+			name:    "a malformed volume after a valid trade while only saving is on",
+			pushHex: futuresDealPush,
+			edit:    listed(decodeFuturesPush(t, futuresDealPush).GetDeal(), malformed),
+			feedOff: true,
+			saveOn:  true,
+			err:     strconv.ErrSyntax,
+			field:   "Deal.v",
+		},
+		{
+			name:    "a malformed volume before a valid trade while only saving is on",
+			pushHex: futuresDealPush,
+			edit:    listed(malformed, decodeFuturesPush(t, futuresDealPush).GetDeal()),
+			feedOff: true,
+			saveOn:  true,
+			err:     strconv.ErrSyntax,
+			field:   "Deal.v",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newFuturesWebsocketTestExchange(t)
+			ex.SetSaveTradeDataStatus(tc.saveOn)
+			ex.SetTradeFeedStatus(!tc.feedOff)
+			push := futuresPush(t, tc.pushHex)
+			if tc.edit != nil {
+				push = futuresPushWith(t, tc.pushHex, tc.edit)
+			}
+			err := ex.WebsocketFuturesHandleData(t.Context(), nil, push)
+			if tc.err != nil {
+				require.ErrorIs(t, err, tc.err, "WebsocketFuturesHandleData must refuse the push")
+				assert.ErrorContains(t, err, "futures push field "+tc.field+":", "the refusal should name the field")
+				requireNothingRelayed(t, ex)
+				return
+			}
+			require.NoError(t, err, "WebsocketFuturesHandleData must not error")
+			if tc.exp == nil {
+				requireNothingRelayed(t, ex)
+				return
+			}
+			trades, ok := relayed(t, ex).([]trade.Data)
+			require.True(t, ok, "trades must be relayed")
+			exp := slices.Clone(tc.exp)
+			for i := range exp {
+				exp[i].Exchange = ex.Name
+			}
+			assert.Equal(t, exp, trades, "every pushed trade should be relayed in order")
+		})
+	}
+
+	t.Run("a malformed number names its field", func(t *testing.T) {
+		t.Parallel()
+		assertFuturesPushNumbersNamed(t, futuresDealPush, func(w *futurespb.ContractWrapper) proto.Message { return w.GetDeal() }, "p", "v")
+	})
+}
+
+func TestProcessFuturesCandle(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		pushHex string
+		edit    func(*futurespb.ContractWrapper)
+		exp     kline.Item
+		err     error
+		field   string
+	}{
+		{
+			// An inverse contract's base volume is its turnover
+			name:    "an inverse contract's candle",
+			pushHex: futuresKlinePush,
+			exp: kline.Item{
+				Pair:     futuresInversePair,
+				Interval: kline.FifteenMin,
+				Candles:  []kline.Candle{{Time: time.Unix(1796283000, 0), Open: 56199, High: 56324.4, Low: 55769.1, Close: 56278.7, Volume: 33.4483456531222278}},
+			},
+		},
+		{
+			// A linear contract's base volume is its contracts times their size
+			name:    "a linear contract's candle",
+			pushHex: futuresLinearKlinePush,
+			exp: kline.Item{
+				Pair:     futuresTradablePair,
+				Interval: kline.OneMin,
+				Candles:  []kline.Candle{{Time: time.Unix(1796281080, 0), Open: 56966.8, High: 56974, Low: 56955.9, Close: 56974, Volume: 1.9776}},
+			},
+		},
+		{
+			// The capture's real closing, high and low prices are its own, and its wrapper repeats its contract
+			name:    "a candle's own prices and contract",
+			pushHex: futuresLinearKlinePush,
+			edit: func(w *futurespb.ContractWrapper) {
+				k := w.GetWsKline()
+				k.Rc, k.Rh, k.Rl, w.Symbol = new("56970.1"), new("56980.2"), new("56950.3"), "ETH_USDT"
+			},
+			exp: kline.Item{
+				Pair:     futuresTradablePair,
+				Interval: kline.OneMin,
+				Candles:  []kline.Candle{{Time: time.Unix(1796281080, 0), Open: 56966.8, High: 56974, Low: 56955.9, Close: 56974, Volume: 1.9776}},
+			},
+		},
+		{
+			name:    "a candle without a window start",
+			pushHex: futuresLinearKlinePush,
+			edit:    func(w *futurespb.ContractWrapper) { w.GetWsKline().T = 0 },
+			exp: kline.Item{
+				Pair:     futuresTradablePair,
+				Interval: kline.OneMin,
+				Candles:  []kline.Candle{{Open: 56966.8, High: 56974, Low: 56955.9, Close: 56974, Volume: 1.9776}},
+			},
+		},
+		{
+			name:    "an interval GoCryptoTrader does not subscribe to",
+			pushHex: futuresKlinePush,
+			edit:    func(w *futurespb.ContractWrapper) { w.GetWsKline().Interval = futurespb.Interval_Second1 },
+			err:     kline.ErrInvalidInterval,
+			field:   "Second1",
+		},
+		{
+			name:    "a malformed number",
+			pushHex: futuresKlinePush,
+			edit:    func(w *futurespb.ContractWrapper) { w.GetWsKline().O = "fifty-six thousand" },
+			err:     strconv.ErrSyntax,
+			field:   "WsKLine.o",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newFuturesWebsocketTestExchange(t)
+			push := futuresPush(t, tc.pushHex)
+			if tc.edit != nil {
+				push = futuresPushWith(t, tc.pushHex, tc.edit)
+			}
+			err := ex.WebsocketFuturesHandleData(t.Context(), nil, push)
+			if tc.err != nil {
+				require.ErrorIs(t, err, tc.err, "WebsocketFuturesHandleData must refuse the push")
+				assert.ErrorContains(t, err, tc.field, "the refusal should name what it refuses")
+				requireNothingRelayed(t, ex)
+				return
+			}
+			require.NoError(t, err, "WebsocketFuturesHandleData must not error")
+			item, ok := relayed(t, ex).(kline.Item)
+			require.True(t, ok, "a candle must be relayed")
+			// The candle is stamped with its open in seconds, and a candle still forming is marked partial
+			exp := tc.exp
+			exp.Exchange, exp.Asset = ex.Name, asset.Futures
+			exp.Candles = slices.Clone(exp.Candles)
+			exp.Candles[0].ValidationIssues = kline.PartialCandle
+			assert.Equal(t, exp, item, "the candle should be relayed")
+		})
+	}
+
+	t.Run("a malformed number names its field", func(t *testing.T) {
+		t.Parallel()
+		assertFuturesPushNumbersNamed(t, futuresKlinePush, func(w *futurespb.ContractWrapper) proto.Message { return w.GetWsKline() },
+			"o", "c", "h", "l", "a", "q")
+	})
+}
+
+func TestProcessFuturesFill(t *testing.T) {
+	t.Parallel()
+	ex := newFuturesWebsocketTestExchange(t)
+	require.NoError(t, ex.WebsocketFuturesHandleData(t.Context(), nil, []byte(futuresFillFrame)), "WebsocketFuturesHandleData must not error")
+	requireNothingRelayed(t, ex)
+
+	subscribeFuturesPrivate(t, ex, subscription.MyTradesChannel)
+	require.NoError(t, ex.WebsocketFuturesHandleData(t.Context(), nil, []byte(futuresFillFrame)), "WebsocketFuturesHandleData must not error")
+	fills, ok := relayed(t, ex).([]fill.Data)
+	require.True(t, ok, "fills must be relayed")
+	// Closing a long is a sell, and the amount is in contracts
+	exp := []fill.Data{{
+		ID:            "987654321",
+		Timestamp:     time.UnixMilli(1760942212000),
+		Exchange:      ex.Name,
+		AssetType:     asset.Futures,
+		CurrencyPair:  futuresTradablePair,
+		Side:          order.Sell,
+		OrderID:       "123456789",
+		ClientOrderID: "ext_001",
+		TradeID:       "987654321",
+		Price:         45000.5,
+		Amount:        10,
+	}}
+	assert.Equal(t, exp, fills, "the fill should be relayed")
+}
+
+func TestProcessFuturesPosition(t *testing.T) {
+	t.Parallel()
+	ex := newFuturesWebsocketTestExchange(t)
+	require.NoError(t, ex.WebsocketFuturesHandleData(t.Context(), nil, []byte(futuresPositionFrame)), "WebsocketFuturesHandleData must not error")
+	requireNothingRelayed(t, ex)
+
+	subscribeFuturesPrivate(t, ex, FuturesPositionsChannel)
+	require.NoError(t, ex.WebsocketFuturesHandleData(t.Context(), nil, []byte(futuresPositionFrame)), "WebsocketFuturesHandleData must not error")
+	positions, ok := relayed(t, ex).([]futures.Position)
+	require.True(t, ok, "the position must be relayed")
+	// A held short position is open and short, its size is in contracts, its unrealised PNL is read from the push's
+	// pnl, its version is the update ID and its collateral the settlement currency
+	exp := []futures.Position{{
+		Exchange:                  ex.Name,
+		Asset:                     asset.Futures,
+		Pair:                      futuresTradablePair,
+		Underlying:                currency.BTC,
+		CollateralCurrency:        currency.USDT,
+		Leverage:                  decimal.NewFromInt(20),
+		PositionMargin:            decimal.MustFromFloat(2250.025),
+		InitialMarginRequirement:  decimal.MustFromFloat(2250.025),
+		MaintenanceMarginFraction: decimal.MustFromFloat(0.2),
+		EstimatedLiquidationPrice: decimal.MustFromFloat(50000),
+		UpdateID:                  3,
+		RealisedPNL:               decimal.MustFromFloat(-0.1125),
+		UnrealisedPNL:             decimal.MustFromFloat(100.5),
+		Status:                    order.Open,
+		OpeningDate:               time.UnixMilli(1760942212000),
+		OpeningPrice:              decimal.MustFromFloat(45000.5),
+		OpeningDirection:          order.Short,
+		LatestSize:                decimal.MustFromFloat(10),
+		LatestDirection:           order.Short,
+		LastUpdated:               time.UnixMilli(1760942213000),
+	}}
+	assert.Equal(t, exp, positions, "the open position should be relayed")
+
+	require.NoError(t, ex.WebsocketFuturesHandleData(t.Context(), nil, []byte(strings.Replace(futuresPositionFrame, `"state":1`, `"state":3`, 1))),
+		"WebsocketFuturesHandleData must not error for a closed position")
+	positions, ok = relayed(t, ex).([]futures.Position)
+	require.True(t, ok, "the closed position must be relayed")
+	// A closed position closes at its update
+	exp[0].Status, exp[0].CloseDate = order.Closed, time.UnixMilli(1760942213000)
+	assert.Equal(t, exp, positions, "the closed position should be relayed")
+
+	// Each state MEXC documents, isolated and cross-margin, long and short, at the contract's 1x and 500x bounds and the
+	// leverages MEXC's examples use between them, with a ratio of more places and significant figures than a rounding
+	// would keep. A closed position holds nothing
+	open := exp[0]
+	open.Status, open.CloseDate = order.Open, time.Time{}
+	for _, state := range []struct {
+		name, field string
+		contracts   float64
+		status      order.Status
+		closeDate   time.Time
+	}{
+		{"held", `"state":1,`, 10, order.Open, time.Time{}},
+		{"in system custody", `"state":2,`, 10, order.Open, time.Time{}},
+		{"closed", `"state":3,`, 0, order.Closed, time.UnixMilli(1760942213000)},
+	} {
+		for _, mode := range []struct{ name, field string }{{"isolated", `"openType":1,`}, {"cross-margin", `"openType":2,`}} {
+			for _, side := range []struct {
+				name, field string
+				direction   order.Side
+			}{{"long", `"positionType":1,`, order.Long}, {"short", `"positionType":2,`, order.Short}} {
+				for _, leverage := range []int64{1, 2, 20, 500} {
+					t.Run(fmt.Sprintf("%s %s position %s at %dx", mode.name, side.name, state.name, leverage), func(t *testing.T) {
+						t.Parallel()
+						frame := futuresPositionFrame
+						for _, field := range [][2]string{
+							{`"state":1,`, state.field},
+							{`"holdVol":10,`, `"holdVol":` + strconv.FormatFloat(state.contracts, 'f', -1, 64) + `,`},
+							{`"openType":1,`, mode.field},
+							{`"positionType":2,`, side.field},
+							{`"leverage":20,`, `"leverage":` + strconv.FormatInt(leverage, 10) + `,`},
+							{`"marginRatio":0.2,`, `"marginRatio":0.00027134567891234565,`},
+						} {
+							require.Containsf(t, frame, field[0], "the position frame must carry %s", field[0])
+							frame = strings.Replace(frame, field[0], field[1], 1)
+						}
+						ex := newFuturesWebsocketTestExchange(t)
+						subscribeFuturesPrivate(t, ex, FuturesPositionsChannel)
+						require.NoError(t, ex.WebsocketFuturesHandleData(t.Context(), nil, []byte(frame)), "WebsocketFuturesHandleData must not error")
+						positions, ok := relayed(t, ex).([]futures.Position)
+						require.True(t, ok, "the position must be relayed")
+						want := open
+						want.Exchange = ex.Name
+						want.Status, want.CloseDate = state.status, state.closeDate
+						want.OpeningDirection, want.LatestDirection = side.direction, side.direction
+						want.Leverage = decimal.NewFromInt(leverage)
+						want.LatestSize = decimal.MustFromFloat(state.contracts)
+						want.MaintenanceMarginFraction = decimal.MustFromFloat(0.00027134567891234565)
+						assert.Equal(t, []futures.Position{want}, positions, "the position should be relayed with its own margin ratio")
+					})
+				}
+			}
+		}
+	}
+
+	t.Run("MEXC's documented push", func(t *testing.T) {
+		t.Parallel()
+		ex := newFuturesWebsocketTestExchange(t)
+		subscribeFuturesPrivate(t, ex, FuturesPositionsChannel)
+		const frame = `{"channel":"push.personal.position","data":{"positionId":123456789,"symbol":"BTC_USDT","holdVol":10,` +
+			`"positionType":1,"openType":1,"state":1,"frozenVol":0,"closeVol":0,"holdAvgPrice":45000.5,` +
+			`"holdAvgPriceFullyScale":"45000.500000000000000000","closeAvgPrice":0,"openAvgPrice":45000.5,` +
+			`"openAvgPriceFullyScale":"45000.500000000000000000","liquidatePrice":40000.0,"oim":2250.025,"adlLevel":1,` +
+			`"im":2250.025,"holdFee":0,"realised":0,"leverage":20,"autoAddIm":false,"pnl":100.5,"marginRatio":0.2,` +
+			`"newOpenAvgPrice":45000.5,"newCloseAvgPrice":0,"closeProfitLoss":0,"fee":0,` +
+			`"deductFeeList":[{"currency":"USDT","deductFee":0.1125,"convertSettleFee":0.1125}],"makerFeeRate":0.0002,` +
+			`"takerFeeRate":0.0004,"createTime":1760942212000,"updateTime":1760942212000,"version":1},"ts":1760942212000}`
+		require.NoError(t, ex.WebsocketFuturesHandleData(t.Context(), nil, []byte(frame)), "WebsocketFuturesHandleData must not error")
+		positions, ok := relayed(t, ex).([]futures.Position)
+		require.True(t, ok, "the position must be relayed")
+		assert.Equal(t, []futures.Position{{
+			Exchange:                  ex.Name,
+			Asset:                     asset.Futures,
+			Pair:                      futuresTradablePair,
+			Underlying:                currency.BTC,
+			CollateralCurrency:        currency.USDT,
+			Leverage:                  decimal.NewFromInt(20),
+			PositionMargin:            decimal.MustFromFloat(2250.025),
+			InitialMarginRequirement:  decimal.MustFromFloat(2250.025),
+			MaintenanceMarginFraction: decimal.MustFromFloat(0.2),
+			EstimatedLiquidationPrice: decimal.MustFromFloat(40000),
+			UpdateID:                  1,
+			RealisedPNL:               decimal.MustFromFloat(0),
+			UnrealisedPNL:             decimal.MustFromFloat(100.5),
+			Status:                    order.Open,
+			OpeningDate:               time.UnixMilli(1760942212000),
+			OpeningPrice:              decimal.MustFromFloat(45000.5),
+			OpeningDirection:          order.Long,
+			LatestSize:                decimal.MustFromFloat(10),
+			LatestDirection:           order.Long,
+			LastUpdated:               time.UnixMilli(1760942212000),
+		}}, positions, "MEXC's documented push should be relayed in full")
+	})
+
+	t.Run("a zero margin ratio", func(t *testing.T) {
+		t.Parallel()
+		require.Contains(t, futuresPositionFrame, `"marginRatio":0.2,`, "the position frame must carry its margin ratio")
+		ex := newFuturesWebsocketTestExchange(t)
+		subscribeFuturesPrivate(t, ex, FuturesPositionsChannel)
+		frame := strings.Replace(futuresPositionFrame, `"marginRatio":0.2,`, `"marginRatio":0,"profitRatio":0.07,`, 1)
+		require.NoError(t, ex.WebsocketFuturesHandleData(t.Context(), nil, []byte(frame)), "WebsocketFuturesHandleData must not error")
+		positions, ok := relayed(t, ex).([]futures.Position)
+		require.True(t, ok, "the position must be relayed")
+		require.Len(t, positions, 1, "one position must be relayed")
+		assert.Truef(t, positions[0].MaintenanceMarginFraction.IsZero(), "a zero margin ratio should be relayed as zero, not %s", positions[0].MaintenanceMarginFraction)
+	})
+
+	for _, contract := range []struct {
+		symbol string
+		pair   currency.Pair
+		settle currency.Code
+	}{
+		{"BTC_USD", futuresInversePair, currency.BTC},
+		{"ETH_USD", currency.NewPairWithDelimiter("ETH", "USD", currency.UnderscoreDelimiter), currency.ETH},
+	} {
+		t.Run("an inverse contract's position on "+contract.symbol, func(t *testing.T) {
+			t.Parallel()
+			require.Contains(t, futuresPositionFrame, `"symbol":"BTC_USDT",`, "the position frame must carry its symbol")
+			ex := newFuturesWebsocketTestExchange(t)
+			ex.storeFuturesContracts([]*FuturesContractResponse{{Symbol: "ETH_USD", BaseCoin: currency.ETH, QuoteCoin: currency.USD, SettleCoin: currency.ETH, ContractSize: 10}})
+			subscribeFuturesPrivate(t, ex, FuturesPositionsChannel)
+			frame := strings.Replace(futuresPositionFrame, `"symbol":"BTC_USDT",`, `"symbol":"`+contract.symbol+`",`, 1)
+			require.NoError(t, ex.WebsocketFuturesHandleData(t.Context(), nil, []byte(frame)), "WebsocketFuturesHandleData must not error")
+			positions, ok := relayed(t, ex).([]futures.Position)
+			require.True(t, ok, "the position must be relayed")
+			want := open
+			want.Exchange, want.Pair, want.Underlying, want.CollateralCurrency = ex.Name, contract.pair, contract.pair.Base, contract.settle
+			assert.Equal(t, []futures.Position{want}, positions, "the position should be collateralised in the contract's settlement currency")
+		})
+	}
+
+	// Every number the position type decodes is distinct, so that a field read in place of another is relayed wrong
+	t.Run("a push carrying every field the position decodes", func(t *testing.T) {
+		t.Parallel()
+		ex := newFuturesWebsocketTestExchange(t)
+		subscribeFuturesPrivate(t, ex, FuturesPositionsChannel)
+		const frame = `{"channel":"push.personal.position","data":{"positionId":123456789,"symbol":"BTC_USDT","holdVol":11,` +
+			`"positionType":2,"openType":1,"state":3,"frozenVol":5,"closeVol":4,"holdAvgPrice":45001.5,` +
+			`"holdAvgPriceFullyScale":"45002.5","closeAvgPrice":45003.5,"openAvgPrice":45004.5,"openAvgPriceFullyScale":"45005.5",` +
+			`"liquidatePrice":50006.5,"oim":2250.75,"im":2251.25,"adlLevel":6,"holdFee":0.375,"realised":-0.125,"leverage":25,` +
+			`"marginRatio":0.0625,"autoAddIm":true,"profitRatio":0.07,"newOpenAvgPrice":45007.5,"newCloseAvgPrice":45008.5,` +
+			`"closeProfitLoss":1.5,"fee":0.25,"totalFee":0.5,` +
+			`"deductFeeList":[{"currency":"USDT","deductFee":0.625,"convertSettleFee":0.875}],"positionShowStatus":"CLOSING",` +
+			`"positionDrop":true,"lowSaveTotalFee":"1.125","feeRates":{"min":0.0001,"max":0.0006},"unRealizedPnl":99.5,` +
+			`"pnl":100.5,"zeroSaveTotalFeeBinance":1.25,"zeroTradeTotalFeeBinance":1.375,"version":7,` +
+			`"createTime":1760942211000,"updateTime":1760942214000},"ts":1760942214000}`
+		require.NoError(t, ex.WebsocketFuturesHandleData(t.Context(), nil, []byte(frame)), "WebsocketFuturesHandleData must not error")
+		positions, ok := relayed(t, ex).([]futures.Position)
+		require.True(t, ok, "the position must be relayed")
+		assert.Equal(t, []futures.Position{{
+			Exchange:                  ex.Name,
+			Asset:                     asset.Futures,
+			Pair:                      futuresTradablePair,
+			Underlying:                currency.BTC,
+			CollateralCurrency:        currency.USDT,
+			Leverage:                  decimal.NewFromInt(25),
+			PositionMargin:            decimal.MustFromFloat(2251.25),
+			InitialMarginRequirement:  decimal.MustFromFloat(2251.25),
+			MaintenanceMarginFraction: decimal.MustFromFloat(0.0625),
+			EstimatedLiquidationPrice: decimal.MustFromFloat(50006.5),
+			UpdateID:                  7,
+			RealisedPNL:               decimal.MustFromFloat(-0.125),
+			UnrealisedPNL:             decimal.MustFromFloat(99.5),
+			Status:                    order.Closed,
+			OpeningDate:               time.UnixMilli(1760942211000),
+			OpeningPrice:              decimal.MustFromFloat(45004.5),
+			OpeningDirection:          order.Short,
+			LatestSize:                decimal.MustFromFloat(11),
+			LatestDirection:           order.Short,
+			LastUpdated:               time.UnixMilli(1760942214000),
+			CloseDate:                 time.UnixMilli(1760942214000),
+		}}, positions, "each field should be relayed from its own field of the push")
+	})
+}
+
+//nolint:tparallel // the cases share ex in order
+func TestWebsocketFuturesHandleData(t *testing.T) {
+	t.Parallel()
+	ex := newFuturesWebsocketTestExchange(t)
+	// The cases share ex in order, and the check after them finds that none of them relayed anything
+	for name, frame := range map[string]string{
+		"pong":                               `{"channel":"pong","data":1792842501046,"ts":1792842501046}`,
+		"unsubscribable push":                `{"channel":"push.personal.leverage.mode","data":{"leverageMode":1},"ts":1760942212000}`,
+		"late subscription ack":              `{"channel":"rs.sub.ticker","data":"success","ts":1792842495741}`,
+		"late marker refusal":                `{"channel":"rs.error","data":"Contract [gct-resync-1] not exists","ts":1792842495741}`,
+		"late marker refusal in other words": `{"channel":"rs.error","data":"marker gct-resync-234 refused","ts":1792842495741}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			require.NoErrorf(t, ex.WebsocketFuturesHandleData(t.Context(), &futuresReplyConnection{}, []byte(frame)), "WebsocketFuturesHandleData must not error for a %s", name)
+		})
+	}
+	requireNothingRelayed(t, ex)
+
+	// The cases share ex in order, each taking the next payload it relays. The venue pushes market data as protobuf, so
+	// a market push in JSON is not read
+	for _, frame := range []string{
+		`{"channel":"push.unknown","data":{}}`,
+		`{"channel":"surprise"}`,
+		`{"symbol":"BTC_USDT","data":{"symbol":"BTC_USDT","lastPrice":80591.4,"bid1":80590,"ask1":80590.1},"channel":"push.ticker","ts":1792842497019}`,
+	} {
+		t.Run(frame, func(t *testing.T) {
+			require.NoErrorf(t, ex.WebsocketFuturesHandleData(t.Context(), nil, []byte(frame)), "WebsocketFuturesHandleData must not error for %s", frame)
+			warning, ok := relayed(t, ex).(websocket.UnhandledMessageWarning)
+			require.Truef(t, ok, "%s must be reported as unhandled", frame)
+			assert.Containsf(t, warning.Message, frame, "the warning should carry %s", frame)
+		})
+	}
+
+	err := ex.WebsocketFuturesHandleData(t.Context(), &futuresReplyConnection{}, []byte(`{"channel":"rs.error","data":"Contract [FOO_BAR] not exists"}`))
+	assert.ErrorIs(t, err, errFuturesWebsocketRejected, "a refusal no request waits for should be reported")
+	assert.Error(t, ex.WebsocketFuturesHandleData(t.Context(), nil, []byte(`{"channel":`)), "a malformed frame should be refused")
+	assert.ErrorIs(t, ex.WebsocketFuturesHandleData(t.Context(), nil, []byte(`null`)), proto.Error, "a frame neither a JSON object nor protobuf should be refused")
+}
+
+func TestHandleFuturesMarketPush(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		pushHex string
+		relayed any
+		stored  bool
+	}{
+		{"ticker", futuresTickerPush, (*ticker.Price)(nil), true},
+		{"deal", futuresDealPush, []trade.Data(nil), false},
+		{"kline", futuresKlinePush, kline.Item{}, false},
+	} {
+		t.Run(tc.name+" is relayed", func(t *testing.T) {
+			t.Parallel()
+			ex := newFuturesWebsocketTestExchange(t)
+			require.NoError(t, ex.handleFuturesMarketPush(t.Context(), futuresPush(t, tc.pushHex)), "handleFuturesMarketPush must not error")
+			assert.IsType(t, tc.relayed, relayed(t, ex), "the push should be relayed by its handler")
+		})
+
+		t.Run(tc.name+" refused by a full relay and relayed once it has room", func(t *testing.T) {
+			t.Parallel()
+			ex := newFuturesWebsocketTestExchange(t)
+			ex.Websocket.DataHandler = stream.NewRelay(1)
+			require.NoError(t, ex.Websocket.DataHandler.Send(t.Context(), "filler"), "filling the relay must not error")
+			// The relay's error is unexported, so it is taken from a refusal of its own
+			refusal := errors.Unwrap(ex.Websocket.DataHandler.Send(t.Context(), "filler"))
+			require.Error(t, refusal, "the full relay must refuse a payload")
+			err := ex.handleFuturesMarketPush(t.Context(), futuresPush(t, tc.pushHex))
+			assert.ErrorIs(t, err, refusal, "handleFuturesMarketPush should return the relay's refusal")
+			if tc.stored {
+				_, err := ticker.GetTicker(ex.Name, futuresTradablePair, asset.Futures)
+				assert.NoError(t, err, "the ticker should be stored before the relay refuses it")
+			}
+			assert.Equal(t, "filler", relayed(t, ex), "the relay should hold only the filler")
+			require.NoError(t, ex.handleFuturesMarketPush(t.Context(), futuresPush(t, tc.pushHex)), "handleFuturesMarketPush must not error once the relay has room")
+			assert.IsType(t, tc.relayed, relayed(t, ex), "the next push should be relayed")
+		})
+	}
+
+	t.Run("depth is loaded", func(t *testing.T) {
+		t.Parallel()
+		ex := newFuturesWebsocketTestExchange(t)
+		require.NoError(t, ex.handleFuturesMarketPush(t.Context(), futuresPush(t, futuresDepthPush)), "handleFuturesMarketPush must not error")
+		_, err := orderbook.Get(ex.Name, futuresTradablePair, asset.Futures)
+		assert.NoError(t, err, "the pushed book should be loaded")
+	})
+
+	for _, tc := range []struct {
+		name string
+		edit func(*futurespb.ContractWrapper)
+	}{
+		{name: "a push without data its channel's decoder reads", edit: func(w *futurespb.ContractWrapper) { w.Data = nil }},
+		{name: "a push whose data the package's schema leaves out", edit: func(w *futurespb.ContractWrapper) {
+			w.Data = nil
+			// MEXC's schema carries a fair price as member 2013, which the package's trimmed copy leaves out
+			fairPrice := protowire.AppendString(protowire.AppendTag(nil, 1, protowire.BytesType), "BTC_USDT")
+			fairPrice = protowire.AppendString(protowire.AppendTag(fairPrice, 2, protowire.BytesType), "56358.1")
+			w.ProtoReflect().SetUnknown(protowire.AppendBytes(protowire.AppendTag(nil, 2013, protowire.BytesType), fairPrice))
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newFuturesWebsocketTestExchange(t)
+			push := futuresPushWith(t, futuresTickerPush, func(w *futurespb.ContractWrapper) {
+				w.Channel = "push.fair.price"
+				tc.edit(w)
+			})
+			require.NoError(t, ex.handleFuturesMarketPush(t.Context(), push), "handleFuturesMarketPush must not error")
+			warning, ok := relayed(t, ex).(websocket.UnhandledMessageWarning)
+			require.True(t, ok, "the push must be reported as unhandled")
+			assert.Contains(t, warning.Message, "push.fair.price "+hex.EncodeToString(push), "the warning should carry the push's channel and the push in hex")
+		})
+	}
+
+	t.Run("a truncated push", func(t *testing.T) {
+		t.Parallel()
+		ex := newFuturesWebsocketTestExchange(t)
+		err := ex.handleFuturesMarketPush(t.Context(), futuresPush(t, futuresTickerPush)[:20])
+		assert.ErrorIs(t, err, proto.Error, "handleFuturesMarketPush should refuse a push it cannot decode")
+		requireNothingRelayed(t, ex)
+	})
+}
+
+func TestParseFuturesPushNumbers(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		values []string
+		exp    []float64
+		err    error
+		field  string
+	}{
+		{name: "no fields", exp: []float64{}},
+		{name: "numbers", values: []string{"56358.1", "91"}, exp: []float64{56358.1, 91}},
+		{name: "an omitted number is zero", values: []string{"56358.1", ""}, exp: []float64{56358.1, 0}},
+		{name: "a malformed number", values: []string{"56358.1", "91 contracts"}, err: strconv.ErrSyntax, field: "field1"},
+		{name: "a number out of range", values: []string{"1e400"}, err: strconv.ErrRange, field: "field0"},
+		{name: "not a number", values: []string{"NaN"}, err: errNumberNotFinite, field: "field0"},
+		{name: "an infinity", values: []string{"56358.1", "+Inf"}, err: errNumberNotFinite, field: "field1"},
+		{name: "a negative infinity", values: []string{"-Infinity"}, err: errNumberNotFinite, field: "field0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := make([]float64, len(tc.values))
+			fields := make([]futuresPushNumber, len(tc.values))
+			for i, v := range tc.values {
+				// A destination starting non-zero shows an omitted number is written as zero rather than skipped
+				got[i] = -1
+				fields[i] = futuresPushNumber{"field" + strconv.Itoa(i), v, &got[i]}
+			}
+			err := parseFuturesPushNumbers(fields...)
+			if tc.err != nil {
+				require.ErrorIs(t, err, tc.err, "parseFuturesPushNumbers must refuse the number")
+				assert.ErrorContains(t, err, "futures push field "+tc.field+":", "the refusal should name the field")
+				// Each row's refused number is its last
+				assert.ErrorContains(t, err, strconv.Quote(tc.values[len(tc.values)-1]), "the refusal should quote the number")
+				return
+			}
+			require.NoError(t, err, "parseFuturesPushNumbers must not error")
+			assert.Equal(t, tc.exp, got, "the numbers should be parsed")
+		})
+	}
+}
+
+func TestFuturesPushTime(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		ms   int64
+		exp  time.Time
+	}{
+		{name: "an omitted time is unset", exp: time.Time{}},
+		{name: "a time in milliseconds", ms: 1796283279684, exp: time.UnixMilli(1796283279684)},
+		{name: "the millisecond after the epoch", ms: 1, exp: time.UnixMilli(1)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.exp, futuresPushTime(tc.ms), "the push's time should be read from milliseconds")
+		})
+	}
+}
+
+func TestFuturesPushLevels(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		items []*futurespb.DepthItem
+		exp   orderbook.Levels
+		err   error
+		field string
+	}{
+		{name: "no levels", exp: orderbook.Levels{}},
+		{
+			name:  "levels",
+			items: []*futurespb.DepthItem{{Price: "56351.3", Vol: "231987", Count: 1}, {Price: "56351.4", Vol: "27840", Count: 3}},
+			exp:   orderbook.Levels{{Price: 56351.3, Amount: 231987, OrderCount: 1}, {Price: 56351.4, Amount: 27840, OrderCount: 3}},
+		},
+		{name: "a malformed price", items: []*futurespb.DepthItem{{Price: "56351,3", Vol: "231987", Count: 1}}, err: strconv.ErrSyntax, field: "DepthInfo.asks.price"},
+		{name: "a malformed volume", items: []*futurespb.DepthItem{{Price: "56351.3", Vol: "many", Count: 1}}, err: strconv.ErrSyntax, field: "DepthInfo.asks.vol"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			levels, err := futuresPushLevels("DepthInfo.asks", tc.items)
+			if tc.err != nil {
+				require.ErrorIs(t, err, tc.err, "futuresPushLevels must refuse the level")
+				assert.ErrorContains(t, err, "futures push field "+tc.field+":", "the refusal should name the side and field")
+				return
+			}
+			require.NoError(t, err, "futuresPushLevels must not error")
+			assert.Equal(t, tc.exp, levels, "the levels should be read in order")
+		})
+	}
+}
+
+// futuresReplyConnection answers each futures websocket request with a recorded reply, or fails to send it with err,
+// and routes no reply to a waiting request
+type futuresReplyConnection struct {
+	websocket.Connection
+	mu    sync.Mutex
+	reply []byte
+	err   error
+	sent  []*WebsocketFuturesRequest
+	// late, when set, holds the late reply which is awaited until the test sends it, and lateErr refuses the wait.
+	// awaiting, when set, is closed once the late reply is awaited
+	late     chan websocket.MatchedResponse
+	lateErr  error
+	awaited  bool
+	awaiting chan struct{}
+	// hold, when set, holds each request until it is closed
+	hold chan struct{}
+	// markerReplies are the replies to each marker request, which is recorded in markers with the number of replies
+	// its wait expects in expected
+	markerReplies [][]byte
+	markers       []*WebsocketFuturesRequest
+	expected      []int
+}
+
+// SendMessageReturnResponsesWithInspector records a marker request and returns the recorded replies to it, or fails to
+// send it
+func (c *futuresReplyConnection) SendMessageReturnResponsesWithInspector(_ context.Context, _ request.EndpointLimit, signature, payload any, expected int, _ websocket.Inspector) ([][]byte, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if signature != futuresWebsocketReplySignature {
+		return nil, common.ErrTypeAssertFailure
+	}
+	req, ok := payload.(*WebsocketFuturesRequest)
+	if !ok {
+		return nil, common.ErrTypeAssertFailure
+	}
+	c.expected = append(c.expected, expected)
+	if c.err != nil {
+		return nil, c.err
+	}
+	c.markers = append(c.markers, req)
+	return c.markerReplies, nil
+}
+
+// SendMessageReturnResponse records a request and returns the recorded reply, or fails to send it
+func (c *futuresReplyConnection) SendMessageReturnResponse(_ context.Context, _ request.EndpointLimit, signature, payload any) ([]byte, error) {
+	c.mu.Lock()
+	hold := c.hold
+	c.mu.Unlock()
+	if hold != nil {
+		<-hold
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if signature != futuresWebsocketReplySignature {
+		return nil, common.ErrTypeAssertFailure
+	}
+	req, ok := payload.(*WebsocketFuturesRequest)
+	if !ok {
+		return nil, common.ErrTypeAssertFailure
+	}
+	if c.err != nil {
+		return nil, c.err
+	}
+	c.sent = append(c.sent, req)
+	return c.reply, nil
+}
+
+// MatchReturnResponses records that a late reply is waited for, and ends the wait at once without one
+func (c *futuresReplyConnection) MatchReturnResponses(context.Context, any, int) (<-chan websocket.MatchedResponse, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.awaited = true
+	if c.lateErr != nil {
+		return nil, c.lateErr
+	}
+	if c.late != nil {
+		if c.awaiting != nil {
+			close(c.awaiting)
+			c.awaiting = nil
+		}
+		return c.late, nil
+	}
+	matched := make(chan websocket.MatchedResponse, 1)
+	matched <- websocket.MatchedResponse{Err: websocket.ErrSignatureTimeout}
+	return matched, nil
+}
+
+// IncomingWithData reports that no request waits for a reply
+func (*futuresReplyConnection) IncomingWithData(any, []byte) bool {
+	return false
+}
+
+func TestFuturesWebsocketRequest(t *testing.T) {
+	t.Parallel()
+	ex := newFuturesWebsocketTestExchange(t)
+	req := &WebsocketFuturesRequest{Method: "sub.ticker", Param: &WebsocketFuturesChannelParams{Symbol: "BTC_USDT"}}
+	// The cases share ex and req in order, so each also checks that a request keeps nothing from the last
+	for name, tc := range map[string]struct {
+		reply string
+		err   error
+	}{
+		"acknowledged":                 {`{"channel":"rs.sub.ticker","data":"success","ts":1792842495741}`, nil},
+		"refused":                      {`{"channel":"rs.error","data":"Contract [FOO_BAR] not exists","ts":1792842495741}`, errFuturesWebsocketRejected},
+		"unsuccessful acknowledgement": {`{"channel":"rs.sub.ticker","data":"Not support interval","ts":1792842495741}`, errFuturesWebsocketRejected},
+		"another channel acknowledged": {`{"channel":"rs.sub.deal","data":"success","ts":1792842495741}`, errFuturesWebsocketRejected},
+		"refusal object":               {`{"channel":"rs.sub.ticker","data":{"code":1,"msg":"refused"},"ts":1792842495741}`, errFuturesWebsocketRejected},
+		"null":                         {`null`, common.ErrNoResponse},
+	} {
+		t.Run(name, func(t *testing.T) {
+			err := ex.futuresWebsocketRequest(t.Context(), &futuresReplyConnection{reply: []byte(tc.reply)}, req)
+			assert.ErrorIsf(t, err, tc.err, "the reply %s should be read", tc.reply)
+		})
+	}
+	assert.Error(t, ex.futuresWebsocketRequest(t.Context(), &futuresReplyConnection{reply: []byte(`{"channel":`)}, req), "a malformed reply should be refused")
+
+	t.Run("holds the request lock", func(t *testing.T) {
+		t.Parallel()
+		ex := newFuturesWebsocketTestExchange(t)
+		req := &WebsocketFuturesRequest{Method: "sub.ticker", Param: &WebsocketFuturesChannelParams{Symbol: "BTC_USDT"}}
+		acknowledging := &futuresReplyConnection{reply: []byte(`{"channel":"rs.sub.ticker","data":"success"}`)}
+		ctx := &lockCheckingContext{Context: t.Context(), lock: &ex.futuresConnectionState(acknowledging).mu}
+		require.NoError(t, ex.futuresWebsocketRequest(ctx, acknowledging, req), "futuresWebsocketRequest must not error")
+		require.NotEmpty(t, ctx.held, "the request's context must be checked before it is sent")
+		assert.NotContains(t, ctx.held, false, "the request's context should be checked under the request lock, so that one ending while it waits for the lock is not sent")
+
+		synctest.Test(t, func(t *testing.T) {
+			ex := newFuturesWebsocketTestExchange(t)
+			conn := &futuresReplyConnection{err: websocket.ErrSignatureTimeout, late: make(chan websocket.MatchedResponse, 1)}
+			done := make(chan error, 1)
+			// Taken before the request starts, as a lookup waiting on a lock the request holds would hang the bubble
+			state := ex.futuresConnectionState(conn)
+			go func() { done <- ex.futuresWebsocketRequest(t.Context(), conn, req) }()
+			synctest.Wait()
+			held := !state.mu.TryLock()
+			if !held {
+				state.mu.Unlock()
+			}
+			conn.late <- websocket.MatchedResponse{Err: websocket.ErrSignatureTimeout}
+			require.ErrorIs(t, <-done, websocket.ErrSignatureTimeout, "futuresWebsocketRequest must return the timeout")
+			assert.True(t, conn.awaited, "the late reply should be awaited")
+			assert.True(t, held, "the request lock should be held until the late reply is read, so that no other request is sent meanwhile")
+			assert.Equal(t, map[websocket.Connection]int{conn: 1}, futuresRepliesOwed(ex), "a connection whose late reply did not come should owe it")
+		})
+
+		synctest.Test(t, func(t *testing.T) {
+			ex := newFuturesWebsocketTestExchange(t)
+			hold := make(chan struct{})
+			conn := &futuresReplyConnection{reply: []byte(`{"channel":"rs.sub.ticker","data":"success"}`), hold: hold}
+			state := ex.futuresConnectionState(conn)
+			done := make(chan error, 1)
+			go func() { done <- ex.futuresWebsocketRequest(t.Context(), conn, req) }()
+			synctest.Wait()
+			held := !state.mu.TryLock()
+			if !held {
+				state.mu.Unlock()
+			}
+			close(hold)
+			require.NoError(t, <-done, "futuresWebsocketRequest must not error")
+			assert.True(t, held, "the request lock should be held while the request waits for its reply, so that no other request is sent meanwhile")
+		})
+	})
+
+	t.Run("keeps its connection's count exact across concurrent requests", func(t *testing.T) {
+		t.Parallel()
+		ex := newFuturesWebsocketTestExchange(t)
+		req := &WebsocketFuturesRequest{Method: "sub.ticker", Param: &WebsocketFuturesChannelParams{Symbol: "BTC_USDT"}}
+		conn := new(unansweredFuturesConnection)
+		const callers, requests = 4, 250
+		var wg sync.WaitGroup
+		for range callers {
+			wg.Go(func() {
+				for range requests {
+					assert.ErrorIs(t, ex.futuresWebsocketRequest(t.Context(), conn, req), websocket.ErrSignatureTimeout, "each request should go unanswered")
+				}
+			})
+		}
+		finished := make(chan struct{})
+		go func() {
+			wg.Wait()
+			close(finished)
+		}()
+		select {
+		case <-finished:
+		case <-time.After(time.Minute):
+			require.FailNow(t, "every concurrent request must return")
+		}
+		assert.Equal(t, int64(callers*requests-1), conn.markers.Load(), "every request after the first should resync the reply the one before it owes")
+		assert.Equal(t, map[websocket.Connection]int{conn: 1}, futuresRepliesOwed(ex), "only the last request's reply should be owed")
+	})
+
+	t.Run("holds its own connection's lock alone", func(t *testing.T) {
+		t.Parallel()
+		ex := newFuturesWebsocketTestExchange(t)
+		req := &WebsocketFuturesRequest{Method: "sub.ticker", Param: &WebsocketFuturesChannelParams{Symbol: "BTC_USDT"}}
+		awaiting := make(chan struct{})
+		waiting := &futuresReplyConnection{err: websocket.ErrSignatureTimeout, late: make(chan websocket.MatchedResponse, 1), awaiting: awaiting}
+		done := make(chan error, 1)
+		go func() { done <- ex.futuresWebsocketRequest(t.Context(), waiting, req) }()
+		select {
+		case <-awaiting:
+		case err := <-done:
+			require.Failf(t, "futuresWebsocketRequest must not return early", "the request must wait for its late reply, not return %v", err)
+		case <-time.After(time.Minute):
+			require.FailNow(t, "the request must reach its wait for a late reply")
+		}
+		// A request held up by the other connection's lock is let through when the late reply comes, a minute later
+		release := time.AfterFunc(time.Minute, func() { waiting.late <- websocket.MatchedResponse{Err: websocket.ErrSignatureTimeout} })
+		other := &futuresReplyConnection{reply: []byte(`{"channel":"rs.sub.ticker","data":"success"}`)}
+		require.NoError(t, ex.futuresWebsocketRequest(t.Context(), other, req), "a request on another connection must be answered")
+		if assert.True(t, release.Stop(), "a request on another connection should not wait for one awaiting its late reply") {
+			waiting.late <- websocket.MatchedResponse{Err: websocket.ErrSignatureTimeout}
+		}
+		select {
+		case err := <-done:
+			require.ErrorIs(t, err, websocket.ErrSignatureTimeout, "futuresWebsocketRequest must return the timeout")
+		case <-time.After(time.Minute):
+			require.FailNow(t, "the request must return once its late reply is read")
+		}
+		assert.Equal(t, map[websocket.Connection]int{waiting: 1}, futuresRepliesOwed(ex), "only the connection whose late reply did not come should owe it")
+	})
+
+	t.Run("send failure", func(t *testing.T) {
+		t.Parallel()
+		ex := newFuturesWebsocketTestExchange(t)
+		errSendFailed := errors.New("websocket connection: cannot send message")
+		conn := &futuresReplyConnection{err: errSendFailed}
+		err := ex.futuresWebsocketRequest(t.Context(), conn, &WebsocketFuturesRequest{Method: "sub.ticker", Param: &WebsocketFuturesChannelParams{Symbol: "BTC_USDT"}})
+		require.ErrorIs(t, err, errSendFailed, "a request which could not be sent must return why")
+		assert.False(t, conn.awaited, "a request which was never sent should not wait for a reply")
+		assert.Empty(t, futuresRepliesOwed(ex), "a request which was never sent should leave no reply owed")
+	})
+
+	t.Run("late reply wait refused", func(t *testing.T) {
+		t.Parallel()
+		ex := newFuturesWebsocketTestExchange(t)
+		conn := &futuresReplyConnection{err: websocket.ErrSignatureTimeout, lateErr: errors.New("signature collision")}
+		err := ex.futuresWebsocketRequest(t.Context(), conn, &WebsocketFuturesRequest{Method: "sub.ticker", Param: &WebsocketFuturesChannelParams{Symbol: "BTC_USDT"}})
+		require.ErrorIs(t, err, websocket.ErrSignatureTimeout, "futuresWebsocketRequest must return the timeout")
+		assert.True(t, conn.awaited, "the late reply should be waited for")
+		assert.Equal(t, 1, futuresRepliesOwed(ex)[conn], "a connection whose late reply could not be waited for should owe it")
+	})
+
+	t.Run("owed reply", func(t *testing.T) {
+		t.Parallel()
+		const (
+			owed    = `{"channel":"rs.sub.ticker","data":"success","ts":1792842495741}`
+			refusal = `{"channel":"rs.error","data":"Contract [gct-resync-1] not exists","ts":1792842495741}`
+		)
+		errSendFailed := errors.New("websocket connection: cannot send message")
+		req := &WebsocketFuturesRequest{Method: "sub.ticker", Param: &WebsocketFuturesChannelParams{Symbol: "BTC_USDT"}}
+		for _, tc := range []struct {
+			name    string
+			replies []string
+			sendErr error
+			err     error
+			// owedAfter is how many replies the connection owes after a failed marker: the one it owed, and the
+			// marker's own when the marker was sent
+			owedAfter int
+		}{
+			{name: "marker answered", replies: []string{refusal}},
+			{name: "marker answered after the reply owed", replies: []string{owed, refusal}},
+			{name: "marker refused in other words", replies: []string{`{"channel":"rs.error","data":"marker gct-resync-1 refused"}`}},
+			{name: "marker unanswered after its replies", replies: []string{owed, owed}, err: errFuturesWebsocketOutOfStep, owedAfter: 2},
+			{name: "no replies", err: errFuturesWebsocketOutOfStep, owedAfter: 2},
+			{name: "marker not sent", sendErr: errSendFailed, err: errSendFailed, owedAfter: 1},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				ex := newFuturesWebsocketTestExchange(t)
+				conn := &futuresReplyConnection{reply: []byte(`{"channel":"rs.sub.ticker","data":"success"}`), err: tc.sendErr}
+				for _, r := range tc.replies {
+					conn.markerReplies = append(conn.markerReplies, []byte(r))
+				}
+				ex.futuresConnectionState(conn).repliesOwed = 1
+				err := ex.futuresWebsocketRequest(t.Context(), conn, req)
+				if tc.err != nil {
+					require.ErrorIs(t, err, tc.err, "futuresWebsocketRequest must return why the connection is out of step")
+					assert.ErrorIs(t, err, errFuturesWebsocketOutOfStep, "the request should fail as out of step")
+					assert.Empty(t, conn.sent, "a request should not be sent until a marker is answered")
+					assert.Equal(t, tc.owedAfter, futuresRepliesOwed(ex)[conn], "the connection should still owe its reply, and a marker's when one was sent")
+					return
+				}
+				require.NoError(t, err, "futuresWebsocketRequest must not error")
+				assert.Equal(t, []*WebsocketFuturesRequest{req}, conn.sent, "the request should be sent once a marker is answered")
+				assert.Empty(t, futuresRepliesOwed(ex), "no reply should be owed once a marker is answered")
+				exp := []*WebsocketFuturesRequest{{Method: "sub.ticker", Param: &WebsocketFuturesChannelParams{Symbol: "gct-resync-1"}}}
+				assert.Equal(t, exp, conn.markers, "the marker should be a subscription to a symbol no contract has")
+			})
+		}
+	})
+}
+
+type lockCheckingContext struct {
+	context.Context //nolint:containedctx // lockCheckingContext implements context.Context
+	lock            *sync.Mutex
+	held            []bool
+}
+
+func (c *lockCheckingContext) Err() error {
+	held := !c.lock.TryLock()
+	if !held {
+		c.lock.Unlock()
+	}
+	c.held = append(c.held, held)
+	return c.Context.Err()
+}
+
+// futuresLateReplyVenue is a mock futures venue which acknowledges a BTC_USDT subscription once its hold has passed, or
+// never when the hold is negative, refuses any other once the symbol's delay has passed, never when that is negative,
+// and records the symbols it is sent
+type futuresLateReplyVenue struct {
+	hold    time.Duration
+	delays  map[string]time.Duration
+	mu      sync.Mutex
+	symbols []string
+}
+
+func (v *futuresLateReplyVenue) handle(_ testing.TB, msg []byte, conn *gws.Conn) error {
+	var req struct {
+		Param WebsocketFuturesChannelParams `json:"param"`
+	}
+	if err := json.Unmarshal(msg, &req); err != nil {
+		return err
+	}
+	v.mu.Lock()
+	v.symbols = append(v.symbols, req.Param.Symbol)
+	v.mu.Unlock()
+	if delay, ok := v.delays[req.Param.Symbol]; ok {
+		if delay < 0 {
+			return nil
+		}
+		time.Sleep(delay)
+	}
+	reply := `{"channel":"rs.error","data":"Contract [` + req.Param.Symbol + `] not exists","ts":1792842495741}`
+	if req.Param.Symbol == "BTC_USDT" {
+		if v.hold < 0 {
+			return nil
+		}
+		time.Sleep(v.hold)
+		reply = `{"channel":"rs.sub.ticker","data":"success","ts":1792842495741}`
+	}
+	return conn.WriteMessage(gws.TextMessage, []byte(reply))
+}
+
+func (v *futuresLateReplyVenue) sent() []string {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return slices.Clone(v.symbols)
+}
+
+// dialFuturesTestVenue dials a venue in memory, so that a synctest bubble can wait on the connection, and handles what
+// the venue sends until the test ends
+func dialFuturesTestVenue(t *testing.T, ex *Exchange, handle mockws.WsMockFunc) websocket.Connection {
+	t.Helper()
+	server, dialer := mockws.NewTestServer(t, mockws.CurryWsMockUpgrader(t, handle))
+	conn, err := ex.Websocket.CreateTestConnection(futuresPublicConnection)
+	require.NoError(t, err, "CreateTestConnection must not error")
+	conn.SetURL("ws" + strings.TrimPrefix(server.URL, "http"))
+	require.NoError(t, conn.Dial(t.Context(), dialer, http.Header{}, nil), "Dial must not error")
+	read := make(chan struct{})
+	go func() {
+		defer close(read)
+		for resp := conn.ReadMessage(); resp.Raw != nil; resp = conn.ReadMessage() {
+			assert.NoError(t, ex.WebsocketFuturesHandleData(t.Context(), conn, resp.Raw), "WebsocketFuturesHandleData should not error")
+		}
+	}()
+	t.Cleanup(func() {
+		assert.NoError(t, conn.Shutdown(), "Shutdown should not error")
+		<-read
+	})
+	return conn
+}
+
+func TestFuturesWebsocketRequestAwaitsLateReply(t *testing.T) {
+	t.Parallel()
+	limit := exchange.DefaultWebsocketResponseMaxLimit
+	for _, tc := range []struct {
+		name string
+		// hold is how long the venue holds the first request's reply; a negative hold is never answered
+		hold time.Duration
+		ctx  func(context.Context) (context.Context, context.CancelFunc)
+		err  error
+		// returned is when the first request returns, on the test's fake clock
+		returned time.Duration
+		sent     []string
+	}{
+		{
+			name: "deadline passed while waiting",
+			hold: 200 * time.Millisecond,
+			ctx: func(ctx context.Context) (context.Context, context.CancelFunc) {
+				return context.WithTimeout(ctx, 50*time.Millisecond)
+			},
+			err:      context.DeadlineExceeded,
+			returned: 200 * time.Millisecond,
+			sent:     []string{"BTC_USDT", "BTC_USD"},
+		},
+		{
+			name: "cancelled while waiting",
+			hold: 200 * time.Millisecond,
+			ctx: func(ctx context.Context) (context.Context, context.CancelFunc) {
+				ctx, cancel := context.WithCancel(ctx)
+				time.AfterFunc(50*time.Millisecond, cancel)
+				return ctx, cancel
+			},
+			err:      context.Canceled,
+			returned: 200 * time.Millisecond,
+			sent:     []string{"BTC_USDT", "BTC_USD"},
+		},
+		{
+			name:     "signature timeout",
+			hold:     limit + time.Second,
+			ctx:      context.WithCancel,
+			err:      websocket.ErrSignatureTimeout,
+			returned: limit + time.Second,
+			sent:     []string{"BTC_USDT", "BTC_USD"},
+		},
+		{
+			name:     "reply after both wait limits",
+			hold:     2*limit + time.Second,
+			ctx:      context.WithCancel,
+			err:      websocket.ErrSignatureTimeout,
+			returned: 2 * limit,
+			sent:     []string{"BTC_USDT", "gct-resync-1", "BTC_USD"},
+		},
+		{
+			name: "never answered",
+			hold: -1,
+			ctx: func(ctx context.Context) (context.Context, context.CancelFunc) {
+				return context.WithTimeout(ctx, 50*time.Millisecond)
+			},
+			err:      context.DeadlineExceeded,
+			returned: 50*time.Millisecond + limit,
+			sent:     []string{"BTC_USDT", "gct-resync-1", "BTC_USD"},
+		},
+		{
+			name: "deadline passed before sending",
+			hold: 200 * time.Millisecond,
+			ctx: func(ctx context.Context) (context.Context, context.CancelFunc) {
+				return context.WithDeadline(ctx, time.Now())
+			},
+			err:  context.DeadlineExceeded,
+			sent: []string{"BTC_USD"},
+		},
+		{
+			name: "cancelled before sending",
+			hold: 200 * time.Millisecond,
+			ctx: func(ctx context.Context) (context.Context, context.CancelFunc) {
+				ctx, cancel := context.WithCancel(ctx)
+				cancel()
+				return ctx, cancel
+			},
+			err:  context.Canceled,
+			sent: []string{"BTC_USD"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				// Lets a held reply and a wait for one end, should a failed assertion end the case early
+				defer synctest.Sleep(time.Minute)
+				ex := newFuturesWebsocketTestExchange(t)
+				require.Equal(t, limit, ex.WebsocketResponseMaxLimit, "the test config must set the default response limit")
+				venue := &futuresLateReplyVenue{hold: tc.hold}
+				conn := dialFuturesTestVenue(t, ex, venue.handle)
+				ctx, cancel := tc.ctx(t.Context())
+				defer cancel()
+				start := time.Now()
+				err := ex.futuresWebsocketRequest(ctx, conn, &WebsocketFuturesRequest{Method: "sub.ticker", Param: &WebsocketFuturesChannelParams{Symbol: "BTC_USDT"}})
+				require.ErrorIs(t, err, tc.err, "the unacknowledged request must return why it was given up on")
+				assert.Equal(t, tc.returned, time.Since(start), "the request should return once its late reply is read, or its wait for one ends")
+				err = ex.futuresWebsocketRequest(t.Context(), conn, &WebsocketFuturesRequest{Method: "sub.ticker", Param: &WebsocketFuturesChannelParams{Symbol: "BTC_USD"}})
+				assert.ErrorIs(t, err, errFuturesWebsocketRejected, "the next request should be answered by its own reply, not the late one")
+				assert.Equal(t, tc.sent, venue.sent(), "only a request whose context has not ended should be sent, after a marker while a reply is owed")
+				assert.Empty(t, futuresRepliesOwed(ex), "no reply should be owed once the next request is answered")
+			})
+		})
+	}
+}
+
+func TestFuturesWebsocketRequestResync(t *testing.T) {
+	t.Parallel()
+	limit := exchange.DefaultWebsocketResponseMaxLimit
+	for _, tc := range []struct {
+		name string
+		// gap is how long after the first marker's wait ends the next request is sent; the venue refuses that marker a
+		// second after its wait ends, and the next a second after it is sent, so that their refusals arrive apart
+		gap time.Duration
+	}{
+		{name: "late marker refusal during the next marker's wait"},
+		{name: "late marker refusal while no request waits", gap: 2 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				defer synctest.Sleep(time.Minute)
+				ex := newFuturesWebsocketTestExchange(t)
+				venue := &futuresLateReplyVenue{hold: -1, delays: map[string]time.Duration{"gct-resync-1": 2*limit + time.Second, "gct-resync-2": time.Second}}
+				conn := dialFuturesTestVenue(t, ex, venue.handle)
+				subscribe := func(symbol string) error {
+					return ex.futuresWebsocketRequest(t.Context(), conn, &WebsocketFuturesRequest{Method: "sub.ticker", Param: &WebsocketFuturesChannelParams{Symbol: symbol}})
+				}
+				require.ErrorIs(t, subscribe("BTC_USDT"), websocket.ErrSignatureTimeout, "an unanswered request must time out")
+				start := time.Now()
+				err := subscribe("BTC_USD")
+				require.ErrorIs(t, err, errFuturesWebsocketOutOfStep, "a request must fail when the marker before it goes unanswered")
+				assert.ErrorIs(t, err, websocket.ErrSignatureTimeout, "the failure should carry the marker's timeout")
+				assert.Equal(t, 2*limit, time.Since(start), "an unanswered marker should be waited for twice the response limit")
+				assert.Equal(t, []string{"BTC_USDT", "gct-resync-1"}, venue.sent(), "a request should not be sent until a marker is answered")
+				assert.Equal(t, 2, futuresRepliesOwed(ex)[conn], "the connection should owe the request's reply and the marker's")
+				synctest.Sleep(tc.gap)
+				err = subscribe("BTC_USD")
+				assert.ErrorIs(t, err, errFuturesWebsocketRejected, "a request should be answered once a later marker is")
+				assert.ErrorContains(t, err, "Contract [BTC_USD]", "the request should be answered by its own reply, not an earlier marker's")
+				assert.Equal(t, []string{"BTC_USDT", "gct-resync-1", "gct-resync-2", "BTC_USD"}, venue.sent(), "each resync should send a marker of its own")
+				assert.Empty(t, futuresRepliesOwed(ex), "no reply should be owed once a marker is answered")
+			})
+		})
+	}
+}
+
+func TestFuturesWebsocketRequestResyncContextEnds(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		defer synctest.Sleep(time.Minute)
+		ex := newFuturesWebsocketTestExchange(t)
+		venue := &futuresLateReplyVenue{hold: -1, delays: map[string]time.Duration{"gct-resync-1": -1}}
+		conn := dialFuturesTestVenue(t, ex, venue.handle)
+		err := ex.futuresWebsocketRequest(t.Context(), conn, &WebsocketFuturesRequest{Method: "sub.ticker", Param: &WebsocketFuturesChannelParams{Symbol: "BTC_USDT"}})
+		require.ErrorIs(t, err, websocket.ErrSignatureTimeout, "an unanswered request must time out")
+		ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+		defer cancel()
+		start := time.Now()
+		err = ex.futuresWebsocketRequest(ctx, conn, &WebsocketFuturesRequest{Method: "sub.ticker", Param: &WebsocketFuturesChannelParams{Symbol: "BTC_USD"}})
+		require.ErrorIs(t, err, errFuturesWebsocketOutOfStep, "a request whose context ends during the marker's wait must fail as out of step")
+		assert.ErrorIs(t, err, context.DeadlineExceeded, "the failure should carry the context's error")
+		assert.Equal(t, 50*time.Millisecond, time.Since(start), "the request should return when its context ends")
+		assert.Equal(t, []string{"BTC_USDT", "gct-resync-1"}, venue.sent(), "a request should not be sent until a marker is answered")
+		assert.Equal(t, 2, futuresRepliesOwed(ex)[conn], "the connection should owe the request's reply and the marker's")
+	})
+}
+
+func TestFuturesRequestSent(t *testing.T) {
+	t.Parallel()
+	match := websocket.NewMatch()
+	_, err := match.Set(futuresWebsocketReplySignature, 1)
+	require.NoError(t, err, "Set must not error")
+	_, collision := match.Set(futuresWebsocketReplySignature, 1)
+	require.Error(t, collision, "a second wait for the reply signature must be refused")
+	for _, tc := range []struct {
+		name string
+		err  error
+		sent bool
+	}{
+		{name: "reply timed out", err: fmt.Errorf("%s %w %v", "MEXC", websocket.ErrSignatureTimeout, futuresWebsocketReplySignature), sent: true},
+		{name: "deadline passed waiting for the reply", err: context.DeadlineExceeded, sent: true},
+		{name: "cancelled waiting for the reply", err: context.Canceled, sent: true},
+		{name: "deadline the rate limiter's delay would pass", err: fmt.Errorf("%s websocket connection: rate limit error: %w", "MEXC", fmt.Errorf("rate limit delay of %s will exceed deadline: %w", 100*time.Millisecond, context.DeadlineExceeded))},
+		{name: "deadline passed waiting for the rate limiter", err: fmt.Errorf("%s websocket connection: rate limit error: %w", "MEXC", context.DeadlineExceeded)},
+		{name: "cancelled waiting for the rate limiter", err: fmt.Errorf("%s websocket connection: rate limit error: %w", "MEXC", context.Canceled)},
+		{name: "deadline passed at the rate limit barrier", err: fmt.Errorf("%s websocket connection: rate limit barrier error: %w", "MEXC", context.DeadlineExceeded)},
+		{name: "cancelled at the rate limit barrier", err: fmt.Errorf("%s websocket connection: rate limit barrier error: %w", "MEXC", context.Canceled)},
+		{name: "delay the rate limiter may not take", err: fmt.Errorf("%s websocket connection: rate limit error: %w", "MEXC", request.ErrDelayNotAllowed)},
+		{name: "rejected at the rate limiter's barrier", err: fmt.Errorf("%s websocket connection: rate limit error: %w", "MEXC", request.ErrRateLimitBarrierRejected)},
+		{name: "barrier participant reused at the rate limiter", err: fmt.Errorf("%s websocket connection: rate limit error: %w", "MEXC", request.ErrRateLimitBarrierParticipantUsed)},
+		{name: "reply already awaited", err: collision},
+		{name: "disconnected", err: fmt.Errorf("%s websocket connection: cannot send message %w", "MEXC", errors.New("websocket connection is disconnected"))},
+		{name: "write failed", err: gws.ErrCloseSent},
+		{name: "no error"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.sent, futuresRequestSent(tc.err), "futuresRequestSent should report whether the failed request was sent")
+		})
+	}
+}
+
+func TestAwaitLateFuturesReply(t *testing.T) {
+	t.Parallel()
+	limit := exchange.DefaultWebsocketResponseMaxLimit
+	for _, tc := range []struct {
+		name string
+		// hold is how long the venue holds its reply to the request given up on; a negative hold is never answered
+		hold time.Duration
+		// contextEnds is how far into the wait its context ends; zero never ends it, and a negative one ends it before
+		contextEnds time.Duration
+		refused     bool
+		received    bool
+		// returned is when the wait returns, on the test's fake clock
+		returned time.Duration
+	}{
+		{name: "reply received", hold: 200 * time.Millisecond, received: true, returned: 200 * time.Millisecond},
+		{name: "refusal received", hold: 200 * time.Millisecond, refused: true, received: true, returned: 200 * time.Millisecond},
+		{name: "reply received after the context had ended", hold: 200 * time.Millisecond, contextEnds: -1, received: true, returned: 200 * time.Millisecond},
+		{name: "reply received after the context ends during the wait", hold: 200 * time.Millisecond, contextEnds: 50 * time.Millisecond, received: true, returned: 200 * time.Millisecond},
+		{name: "reply after the response limit", hold: limit + time.Second, returned: limit},
+		{name: "reply never sent", hold: -1, returned: limit},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				defer synctest.Sleep(time.Minute)
+				ex := newFuturesWebsocketTestExchange(t)
+				require.Equal(t, limit, ex.WebsocketResponseMaxLimit, "the test config must set the default response limit")
+				venue, symbol := &futuresLateReplyVenue{hold: tc.hold}, "BTC_USDT"
+				if tc.refused {
+					symbol = "BTC_USD"
+					venue.delays = map[string]time.Duration{symbol: tc.hold}
+				}
+				conn := dialFuturesTestVenue(t, ex, venue.handle)
+				require.NoError(t, conn.SendJSONMessage(t.Context(), request.Unset, &WebsocketFuturesRequest{Method: "sub.ticker", Param: &WebsocketFuturesChannelParams{Symbol: symbol}}),
+					"SendJSONMessage must not error")
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				switch {
+				case tc.contextEnds < 0:
+					cancel()
+				case tc.contextEnds > 0:
+					time.AfterFunc(tc.contextEnds, cancel)
+				}
+				start := time.Now()
+				assert.Equal(t, tc.received, awaitLateFuturesReply(ctx, conn), "awaitLateFuturesReply should report whether the late reply came")
+				assert.Equal(t, tc.returned, time.Since(start), "the wait should end at the reply or at the response limit")
+			})
+		})
+	}
+
+	t.Run("a wait already registered", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			defer synctest.Sleep(time.Minute)
+			ex := newFuturesWebsocketTestExchange(t)
+			conn := dialFuturesTestVenue(t, ex, new(futuresLateReplyVenue).handle)
+			_, err := conn.MatchReturnResponses(t.Context(), futuresWebsocketReplySignature, 1)
+			require.NoError(t, err, "MatchReturnResponses must not error")
+			start := time.Now()
+			assert.False(t, awaitLateFuturesReply(t.Context(), conn), "a wait the connection refuses should report no reply")
+			assert.Zero(t, time.Since(start), "a refused wait should return at once")
+		})
+	})
+}
+
+func TestResyncFuturesReplies(t *testing.T) {
+	t.Parallel()
+	const (
+		owed    = `{"channel":"rs.sub.ticker","data":"success","ts":1792842495741}`
+		refusal = `{"channel":"rs.error","data":"Contract [gct-resync-1] not exists","ts":1792842495741}`
+	)
+	errSendFailed := errors.New("websocket connection: cannot send message")
+	marker := []*WebsocketFuturesRequest{{Method: "sub.ticker", Param: &WebsocketFuturesChannelParams{Symbol: "gct-resync-1"}}}
+	for _, tc := range []struct {
+		name    string
+		replies []string
+		sendErr error
+		err     error
+		// owedAfter is how many replies the connection owes afterwards, from the two it owed before
+		owedAfter int
+		markers   []*WebsocketFuturesRequest
+	}{
+		{name: "marker answered after the replies owed", replies: []string{owed, owed, refusal}, markers: marker},
+		{name: "marker unanswered after the replies owed", replies: []string{owed, owed}, err: errFuturesWebsocketOutOfStep, owedAfter: 3, markers: marker},
+		{name: "no replies", err: errFuturesWebsocketOutOfStep, owedAfter: 3, markers: marker},
+		{name: "marker's wait ended", sendErr: websocket.ErrSignatureTimeout, err: websocket.ErrSignatureTimeout, owedAfter: 3},
+		{name: "marker not sent", sendErr: errSendFailed, err: errSendFailed, owedAfter: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newFuturesWebsocketTestExchange(t)
+			conn := &futuresReplyConnection{err: tc.sendErr}
+			for _, r := range tc.replies {
+				conn.markerReplies = append(conn.markerReplies, []byte(r))
+			}
+			state := ex.futuresConnectionState(conn)
+			state.repliesOwed = 2
+			err := ex.resyncFuturesReplies(t.Context(), conn, state)
+			if tc.err != nil {
+				require.ErrorIs(t, err, tc.err, "resyncFuturesReplies must return why the connection is still out of step")
+				assert.ErrorIs(t, err, errFuturesWebsocketOutOfStep, "the connection should be reported out of step")
+			} else {
+				require.NoError(t, err, "resyncFuturesReplies must not error")
+			}
+			assert.Equal(t, tc.owedAfter, state.repliesOwed, "the connection should owe the replies still to come, and the marker's when it was sent and went unanswered")
+			assert.Equal(t, []int{3}, conn.expected, "the marker's wait should expect the replies owed and its own")
+			assert.Equal(t, tc.markers, conn.markers, "the marker should be a subscription to a symbol no contract has")
+		})
+	}
+
+	t.Run("an earlier marker's refusal does not answer a later marker", func(t *testing.T) {
+		t.Parallel()
+		ex := newFuturesWebsocketTestExchange(t)
+		conn := &futuresReplyConnection{markerReplies: [][]byte{[]byte(refusal)}}
+		state := ex.futuresConnectionState(conn)
+		require.NoError(t, ex.resyncFuturesReplies(t.Context(), conn, state), "resyncFuturesReplies must not error when its marker is answered")
+		assert.ErrorIs(t, ex.resyncFuturesReplies(t.Context(), conn, state), errFuturesWebsocketOutOfStep, "a later marker should not be answered by an earlier one's refusal")
+		exp := []*WebsocketFuturesRequest{marker[0], {Method: "sub.ticker", Param: &WebsocketFuturesChannelParams{Symbol: "gct-resync-2"}}}
+		assert.Equal(t, exp, conn.markers, "each marker should be numbered afresh")
+		assert.Equal(t, 1, state.repliesOwed, "the later marker, unanswered, should be owed")
+	})
+}
+
+// Replies the wait of marker 12 can read. Its symbol starts with marker 1's and differs from marker 11's only in its last
+// digit, so the refusals of those markers tell a match of the whole marker from a partial one
+const (
+	futuresMarkerRefusal           = `{"channel":"rs.error","data":"Contract [gct-resync-12] not exists","ts":1792842495741}`
+	futuresEarlierMarkerRefusal    = `{"channel":"rs.error","data":"Contract [gct-resync-1] not exists","ts":1792842495741}`
+	futuresPreviousMarkerRefusal   = `{"channel":"rs.error","data":"Contract [gct-resync-11] not exists","ts":1792842495741}`
+	futuresContractRefusal         = `{"channel":"rs.error","data":"Contract [BTC_USD] not exists","ts":1792842495741}`
+	futuresMethodRefusal           = `{"channel":"rs.error","data":"Not support method","ts":1792842495741}`
+	futuresSubscribeAcknowledged   = `{"channel":"rs.sub.ticker","data":"success","ts":1792842495741}`
+	futuresUnsubscribeAcknowledged = `{"channel":"rs.unsub.ticker","data":"success","ts":1792842495741}`
+)
+
+func TestFuturesResyncMarkerIsFinal(t *testing.T) {
+	t.Parallel()
+	marker := futuresResyncMarker(futuresResyncMarkerPrefix + "12")
+	for _, tc := range []struct {
+		name  string
+		reply string
+		final bool
+	}{
+		{name: "the marker's refusal", reply: futuresMarkerRefusal, final: true},
+		{name: "an earlier marker's refusal", reply: futuresEarlierMarkerRefusal},
+		{name: "the previous marker's refusal", reply: futuresPreviousMarkerRefusal},
+		{name: "a contract's refusal", reply: futuresContractRefusal},
+		{name: "a subscription's acknowledgement", reply: futuresSubscribeAcknowledged},
+		{name: "an unsubscription's acknowledgement", reply: futuresUnsubscribeAcknowledged},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.final, marker.IsFinal([]byte(tc.reply)), "only a reply naming the marker should end its wait")
+		})
+	}
+}
+
+func TestFuturesResyncInspectorIsFinal(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name            string
+		reply           string
+		final           bool
+		reportedRefusal string
+	}{
+		{name: "the marker's refusal", reply: futuresMarkerRefusal, final: true},
+		{name: "an earlier marker's refusal", reply: futuresEarlierMarkerRefusal},
+		{name: "the previous marker's refusal", reply: futuresPreviousMarkerRefusal},
+		{name: "a contract's refusal", reply: futuresContractRefusal, reportedRefusal: "Contract [BTC_USD] not exists"},
+		{name: "a method's refusal", reply: futuresMethodRefusal, reportedRefusal: "Not support method"},
+		{name: "a subscription's acknowledgement", reply: futuresSubscribeAcknowledged},
+		{name: "an unsubscription's acknowledgement", reply: futuresUnsubscribeAcknowledged},
+		{name: "a malformed reply", reply: `{"channel":`},
+		{name: "a null reply", reply: `null`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var reported []error
+			inspector := &futuresResyncInspector{
+				marker: futuresResyncMarker(futuresResyncMarkerPrefix + "12"),
+				report: func(err error) { reported = append(reported, err) },
+			}
+			assert.Equal(t, tc.final, inspector.IsFinal([]byte(tc.reply)), "only a reply naming the marker should end its wait")
+			if tc.reportedRefusal == "" {
+				assert.Empty(t, reported, "no refusal should be reported")
+				return
+			}
+			require.Len(t, reported, 1, "the refusal must be reported once")
+			assert.ErrorIs(t, reported[0], errFuturesWebsocketRejected, "the refusal should be reported as one")
+			assert.ErrorContains(t, reported[0], tc.reportedRefusal, "the report should carry the venue's message")
+		})
+	}
+}
+
+func TestFuturesConnectionState(t *testing.T) {
+	t.Parallel()
+	ex := newFuturesWebsocketTestExchange(t)
+	undialled, err := ex.Websocket.CreateTestConnection(futuresPublicConnection)
+	require.NoError(t, err, "CreateTestConnection must not error")
+	_, ok := undialled.(interface{ IsConnected() bool })
+	require.True(t, ok, "a futures connection must report whether it is connected, so that a closed one is forgotten")
+	server, dialer := mockws.NewTestServer(t, mockws.CurryWsMockUpgrader(t, new(futuresLateReplyVenue).handle))
+	closed, err := ex.Websocket.CreateTestConnection(futuresPublicConnection)
+	require.NoError(t, err, "CreateTestConnection must not error")
+	closed.SetURL("ws" + strings.TrimPrefix(server.URL, "http"))
+	require.NoError(t, closed.Dial(t.Context(), dialer, http.Header{}, nil), "Dial must not error")
+	require.NoError(t, closed.Shutdown(), "Shutdown must not error")
+	open := dialFuturesTestVenue(t, ex, new(futuresLateReplyVenue).handle)
+	unknown := &futuresReplyConnection{}
+	for _, conn := range []websocket.Connection{undialled, closed, open, unknown} {
+		ex.futuresConnectionState(conn).repliesOwed++
+	}
+	ex.futuresConnectionState(open).repliesOwed += 2
+	assert.Equal(t, map[websocket.Connection]int{open: 3, unknown: 1}, futuresRepliesOwed(ex),
+		"a connection never dialled or shut down should be forgotten, and an open one or one which does not report it kept, owing every reply recorded")
+	state := ex.futuresConnectionState(open)
+	assert.Same(t, state, ex.futuresConnectionState(open), "a connection should keep one request state, and so one request lock")
+	ex.futuresConnectionState(closed).repliesOwed++
+	assert.Zero(t, ex.futuresConnectionState(closed).repliesOwed, "a closed connection's replies should be forgotten when it is asked for again, as they can no longer arrive")
+}
+
+// unansweredFuturesConnection leaves every request unanswered, even after a wait for a late reply, answers each marker
+// request with the venue's refusal of its symbol, and counts the markers
+type unansweredFuturesConnection struct {
+	websocket.Connection
+	markers atomic.Int64
+}
+
+// SendMessageReturnResponse leaves the request unanswered
+func (*unansweredFuturesConnection) SendMessageReturnResponse(context.Context, request.EndpointLimit, any, any) ([]byte, error) {
+	return nil, websocket.ErrSignatureTimeout
+}
+
+// MatchReturnResponses ends the wait for a late reply at once without one
+func (*unansweredFuturesConnection) MatchReturnResponses(context.Context, any, int) (<-chan websocket.MatchedResponse, error) {
+	matched := make(chan websocket.MatchedResponse, 1)
+	matched <- websocket.MatchedResponse{Err: websocket.ErrSignatureTimeout}
+	return matched, nil
+}
+
+// SendMessageReturnResponsesWithInspector counts a marker request and answers it with its refusal
+func (c *unansweredFuturesConnection) SendMessageReturnResponsesWithInspector(_ context.Context, _ request.EndpointLimit, _, payload any, _ int, _ websocket.Inspector) ([][]byte, error) {
+	req, ok := payload.(*WebsocketFuturesRequest)
+	if !ok {
+		return nil, common.ErrTypeAssertFailure
+	}
+	params, ok := req.Param.(*WebsocketFuturesChannelParams)
+	if !ok {
+		return nil, common.ErrTypeAssertFailure
+	}
+	c.markers.Add(1)
+	return [][]byte{[]byte(`{"channel":"rs.error","data":"Contract [` + params.Symbol + `] not exists"}`)}, nil
+}
+
+// futuresRepliesOwed returns each futures connection's count of the replies it may still owe, where that isn't zero
+func futuresRepliesOwed(ex *Exchange) map[websocket.Connection]int {
+	ex.futuresConnectionsMu.Lock()
+	states := maps.Clone(ex.futuresConnections)
+	ex.futuresConnectionsMu.Unlock()
+	owed := make(map[websocket.Connection]int)
+	for conn, state := range states {
+		state.mu.Lock()
+		if state.repliesOwed != 0 {
+			owed[conn] = state.repliesOwed
+		}
+		state.mu.Unlock()
+	}
+	return owed
+}
+
+func TestFuturesWebsocketRequestRateLimited(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		ctx  func(context.Context) (context.Context, context.CancelFunc)
+		err  error
+		// returned is when the request returns, on the test's fake clock
+		returned time.Duration
+	}{
+		{
+			name: "cancelled while rate limited",
+			ctx: func(ctx context.Context) (context.Context, context.CancelFunc) {
+				ctx, cancel := context.WithCancel(ctx)
+				time.AfterFunc(50*time.Millisecond, cancel)
+				return ctx, cancel
+			},
+			err:      context.Canceled,
+			returned: 50 * time.Millisecond,
+		},
+		{
+			name: "deadline before its turn",
+			ctx: func(ctx context.Context) (context.Context, context.CancelFunc) {
+				return context.WithTimeout(ctx, 50*time.Millisecond)
+			},
+			err: context.DeadlineExceeded,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				defer synctest.Sleep(time.Minute)
+				ex := newFuturesWebsocketTestExchange(t)
+				venue := &futuresLateReplyVenue{}
+				conn := dialFuturesTestVenue(t, ex, venue.handle)
+				// The first request takes the connection's rate limit token, so the next waits about 100 ms for its turn
+				require.NoError(t, ex.futuresWebsocketRequest(t.Context(), conn, &WebsocketFuturesRequest{Method: "sub.ticker", Param: &WebsocketFuturesChannelParams{Symbol: "BTC_USDT"}}),
+					"futuresWebsocketRequest must not error")
+				ctx, cancel := tc.ctx(t.Context())
+				defer cancel()
+				start := time.Now()
+				err := ex.futuresWebsocketRequest(ctx, conn, &WebsocketFuturesRequest{Method: "sub.ticker", Param: &WebsocketFuturesChannelParams{Symbol: "BTC_USD"}})
+				require.ErrorIs(t, err, tc.err, "a request whose context ends before its turn must return why")
+				assert.Equal(t, tc.returned, time.Since(start), "a request which was never sent should not wait for a reply")
+				assert.Equal(t, []string{"BTC_USDT"}, venue.sent(), "a request whose context ends before its turn should not be sent")
+				assert.Empty(t, futuresRepliesOwed(ex), "a request which was never sent should leave no reply owed")
+			})
+		})
+	}
+}
+
+func TestWebsocketFuturesLogin(t *testing.T) {
+	t.Parallel()
+	ex := newFuturesWebsocketTestExchange(t)
+	ex.API.AuthenticatedWebsocketSupport = true
+	conn := &futuresReplyConnection{reply: []byte(`{"channel":"rs.login","data":"success","ts":"1587442022003"}`)}
+	require.ErrorIs(t, ex.websocketFuturesLogin(t.Context(), conn), exchange.ErrCredentialsAreEmpty, "a login without credentials must be refused before it is sent")
+	require.Empty(t, conn.sent, "a login without credentials must not be sent")
+
+	ex.SetCredentials(&accounts.Credentials{Key: "test-key", Secret: "test-secret"})
+	for range 2 {
+		require.NoError(t, ex.websocketFuturesLogin(t.Context(), conn), "websocketFuturesLogin must not error")
+	}
+	require.Len(t, conn.sent, 1, "a connection must be logged in once")
+	params, ok := conn.sent[0].Param.(*WebsocketFuturesLoginParams)
+	require.True(t, ok, "the login parameters must be sent")
+	mac, err := crypto.GetHMAC(crypto.HashSHA256, []byte("test-key"+params.RequestTime), []byte("test-secret"))
+	require.NoError(t, err, "GetHMAC must not error")
+	exp := &WebsocketFuturesRequest{
+		Method: futuresMethodLogin,
+		Param:  &WebsocketFuturesLoginParams{APIKey: "test-key", RequestTime: params.RequestTime, Signature: hex.EncodeToString(mac)},
+	}
+	assert.Equal(t, exp, conn.sent[0], "the login should be signed over the key and the request time")
+
+	refused := &futuresReplyConnection{reply: []byte(`{"channel":"rs.error","data":"Apikey doesn't exist!","ts":1792842495741}`)}
+	require.ErrorIs(t, ex.websocketFuturesLogin(t.Context(), refused), errFuturesWebsocketRejected, "a refused login must be returned")
+	require.ErrorIs(t, ex.websocketFuturesLogin(t.Context(), refused), errFuturesWebsocketRejected, "a refused login must be tried again")
+	assert.Len(t, refused.sent, 2, "a refused login should not be remembered")
+
+	t.Run("stamps and signs each login with the time it is attempted", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			ex := newFuturesWebsocketTestExchange(t)
+			ex.API.AuthenticatedWebsocketSupport = true
+			// The credentials travel only in the login's context, so a login reading them without it is refused
+			ctx := accounts.DeployCredentialsToContext(t.Context(), &accounts.Credentials{Key: "test-key", Secret: "test-secret"})
+			refused := &futuresReplyConnection{reply: []byte(`{"channel":"rs.error","data":"Apikey doesn't exist!","ts":1792842495741}`)}
+			accepted := &futuresReplyConnection{reply: []byte(`{"channel":"rs.login","data":"success","ts":"1587442022003"}`)}
+			reconnected := &futuresReplyConnection{reply: []byte(`{"channel":"rs.login","data":"success","ts":"1587442023004"}`)}
+			// A millisecond over a second apart, so a reused time, or one cut to hundredths, tenths or whole seconds, differs
+			for i, login := range []struct {
+				conn *futuresReplyConnection
+				err  error
+			}{{refused, errFuturesWebsocketRejected}, {refused, errFuturesWebsocketRejected}, {accepted, nil}, {reconnected, nil}} {
+				requestTime := strconv.FormatInt(time.Now().UnixMilli(), 10)
+				require.ErrorIsf(t, ex.websocketFuturesLogin(ctx, login.conn), login.err, "login %d must be answered as the venue answers it", i+1)
+				require.NotEmptyf(t, login.conn.sent, "login %d must be sent", i+1)
+				// Marshalled as the connection marshals it, so a time sent as a number, quoted twice or under another key differs
+				payload, err := json.Marshal(login.conn.sent[len(login.conn.sent)-1])
+				require.NoErrorf(t, err, "login %d must marshal", i+1)
+				var sent map[string]any
+				require.NoErrorf(t, json.Unmarshal(payload, &sent), "login %d must decode", i+1)
+				mac, err := crypto.GetHMAC(crypto.HashSHA256, []byte("test-key"+requestTime), []byte("test-secret"))
+				require.NoError(t, err, "GetHMAC must not error")
+				exp := map[string]any{
+					"method": futuresMethodLogin,
+					"param":  map[string]any{"apiKey": "test-key", "reqTime": requestTime, "signature": hex.EncodeToString(mac)},
+				}
+				assert.Equalf(t, exp, sent, "login %d should be sent whole, stamped and signed with the time it is attempted, in milliseconds", i+1)
+				time.Sleep(time.Second + time.Millisecond)
+			}
+		})
+	})
+}
+
+func TestFuturesChannelRequest(t *testing.T) {
+	t.Parallel()
+	pair := currency.Pairs{currency.NewBTCUSDT()}
+	for _, tc := range []struct {
+		name   string
+		sub    *subscription.Subscription
+		method string
+		params WebsocketFuturesChannelParams
+		// wire is the parameters as the venue is sent them
+		wire string
+	}{
+		{"ticker", &subscription.Subscription{Channel: subscription.TickerChannel, Pairs: pair}, "ticker", WebsocketFuturesChannelParams{Symbol: "BTC_USDT"}, `{"symbol":"BTC_USDT"}`},
+		// The protobuf pushes merge a period's trades into one unless the subscription turns merging off
+		{"trades", &subscription.Subscription{Channel: subscription.AllTradesChannel, Pairs: pair}, "deal", WebsocketFuturesChannelParams{Symbol: "BTC_USDT", Reduce: new(false)}, `{"symbol":"BTC_USDT","reduce":false}`},
+		{"orderbook", &subscription.Subscription{Channel: subscription.OrderbookChannel, Pairs: pair}, "depth.full", WebsocketFuturesChannelParams{Symbol: "BTC_USDT", Limit: 20}, `{"symbol":"BTC_USDT","limit":20}`},
+		{"orderbook of 5 levels", &subscription.Subscription{Channel: subscription.OrderbookChannel, Pairs: pair, Levels: 5}, "depth.full", WebsocketFuturesChannelParams{Symbol: "BTC_USDT", Limit: 5}, `{"symbol":"BTC_USDT","limit":5}`},
+		{"candles", &subscription.Subscription{Channel: subscription.CandlesChannel, Pairs: pair, Interval: kline.FourHour}, "kline", WebsocketFuturesChannelParams{Symbol: "BTC_USDT", Interval: "Hour4"}, `{"symbol":"BTC_USDT","interval":"Hour4"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			method, params, err := futuresChannelRequest(tc.sub)
+			require.NoErrorf(t, err, "futuresChannelRequest must not error for %s", tc.sub.Channel)
+			assert.Equalf(t, tc.method, method, "%s should be the venue's %s channel", tc.sub.Channel, tc.method)
+			assert.Equalf(t, tc.params, *params, "%s should carry its parameters", tc.sub.Channel)
+			wire, err := json.Marshal(params)
+			require.NoError(t, err, "the parameters must encode")
+			assert.JSONEqf(t, tc.wire, string(wire), "%s should be sent the venue its parameters", tc.sub.Channel)
+		})
+	}
+	_, _, err := futuresChannelRequest(&subscription.Subscription{Channel: subscription.TickerChannel})
+	assert.ErrorIs(t, err, subscription.ErrNotSinglePair, "a ticker subscription without one pair should be refused")
+	_, _, err = futuresChannelRequest(&subscription.Subscription{Channel: subscription.MyOrdersChannel, Pairs: pair})
+	assert.ErrorIs(t, err, subscription.ErrNotSupported, "a channel with no public futures stream should be refused")
+	_, _, err = futuresChannelRequest(&subscription.Subscription{Channel: subscription.CandlesChannel, Pairs: pair, Interval: kline.TenMin})
+	assert.ErrorIs(t, err, kline.ErrUnsupportedInterval, "a candle interval the venue lacks should be refused")
+}
+
+func TestFuturesQualifiedChannel(t *testing.T) {
+	t.Parallel()
+	pair := currency.NewBTCUSDT()
+	for _, tc := range []struct {
+		sub *subscription.Subscription
+		exp string
+	}{
+		{&subscription.Subscription{Channel: subscription.TickerChannel}, "ticker@BTC_USDT"},
+		{&subscription.Subscription{Channel: subscription.OrderbookChannel, Levels: 5}, "depth.full@BTC_USDT@5"},
+		{&subscription.Subscription{Channel: subscription.CandlesChannel, Interval: kline.FourHour}, "kline@BTC_USDT@Hour4"},
+		{&subscription.Subscription{Channel: subscription.MyOrdersChannel}, "personal.order"},
+	} {
+		t.Run(tc.sub.Channel, func(t *testing.T) {
+			t.Parallel()
+			qualified, err := futuresQualifiedChannel(tc.sub, pair)
+			require.NoErrorf(t, err, "futuresQualifiedChannel must not error for %s", tc.sub.Channel)
+			assert.Equalf(t, tc.exp, qualified, "%s should be qualified as the venue names it", tc.sub.Channel)
+		})
+	}
+	for _, tc := range []struct {
+		name string
+		sub  *subscription.Subscription
+		err  error
+	}{
+		{"10 minute candles", &subscription.Subscription{Channel: subscription.CandlesChannel, Interval: kline.TenMin}, kline.ErrUnsupportedInterval},
+		{"my wallet", &subscription.Subscription{Channel: subscription.MyWalletChannel}, subscription.ErrNotSupported},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			qualified, err := futuresQualifiedChannel(tc.sub, pair)
+			assert.ErrorIsf(t, err, tc.err, "futuresQualifiedChannel should return why the venue does not serve %s", tc.sub.Channel)
+			assert.Emptyf(t, qualified, "futuresQualifiedChannel should qualify no channel for %s", tc.sub.Channel)
+		})
+	}
+}
+
+func TestGenerateFuturesSubscriptions(t *testing.T) {
+	t.Parallel()
+	ex := newFuturesWebsocketTestExchange(t)
+	ex.Features.Subscriptions = defaultSubscriptions.Clone()
+
+	public, err := ex.generateFuturesPublicSubscriptions(t.Context())
+	require.NoError(t, err, "generateFuturesPublicSubscriptions must not error")
+	got := make([]string, 0, len(public))
+	for _, s := range public {
+		require.Equalf(t, asset.Futures, s.Asset, "%s must be a futures subscription", s.QualifiedChannel)
+		require.Lenf(t, s.Pairs, 1, "%s must carry its pair", s.QualifiedChannel)
+		got = append(got, s.QualifiedChannel)
+	}
+	assert.ElementsMatch(t, []string{
+		"ticker@BTC_USDT", "ticker@BTC_USD",
+		"depth.full@BTC_USDT@20", "depth.full@BTC_USD@20",
+		"deal@BTC_USDT", "deal@BTC_USD",
+		"kline@BTC_USDT@Min15", "kline@BTC_USD@Min15",
+	}, got, "every public channel should be subscribed for each contract")
+
+	private, err := ex.generateFuturesPrivateSubscriptions(t.Context())
+	require.NoError(t, err, "generateFuturesPrivateSubscriptions must not error")
+	assert.Empty(t, private, "no private channel should be subscribed without the authenticated websocket")
+
+	ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+	private, err = ex.generateFuturesPrivateSubscriptions(t.Context())
+	require.NoError(t, err, "generateFuturesPrivateSubscriptions must not error")
+	got = got[:0]
+	for _, s := range private {
+		got = append(got, s.QualifiedChannel)
+	}
+	assert.ElementsMatch(t, []string{"personal.order", "personal.order.deal", "personal.asset", "personal.position"}, got,
+		"every private channel should be subscribed once")
+
+	spot, err := ex.generatePublicSubscriptions(t.Context())
+	require.NoError(t, err, "generatePublicSubscriptions must not error")
+	for _, s := range spot {
+		assert.Equalf(t, asset.Spot, s.Asset, "the spot connection should not carry %s", s.QualifiedChannel)
+	}
+
+	t.Run("private channels kept once a spot listen key is refused", func(t *testing.T) {
+		t.Parallel()
+		listenKeyRequests := make(chan struct{}, 8)
+		refusing := newPrivateTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodPost || r.URL.Path != "/api/v3/userDataStream" {
+				t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			}
+			select {
+			case listenKeyRequests <- struct{}{}:
+			default:
+			}
+			// MEXC documents SPOT_ACCOUNT_READ as required for a listen key, which a key made for futures alone lacks
+			http.Error(w, `{"code":700007,"msg":"No permission to access the endpoint"}`, http.StatusForbidden)
+		})
+		var contracts []*FuturesContractResponse
+		require.NoError(t, json.Unmarshal([]byte(futuresContractsReply), &contracts), "the contracts must decode")
+		refusing.storeFuturesContracts(contracts)
+		refusing.Features.Subscriptions = defaultSubscriptions.Clone()
+		refusing.API.AuthenticatedWebsocketSupport = true
+		refusing.Websocket.SetCanUseAuthenticatedEndpoints(true)
+		spotPublic, err := refusing.generatePublicSubscriptions(t.Context())
+		require.NoError(t, err, "generatePublicSubscriptions must not error")
+		require.NotEmpty(t, spotPublic, "the public spot channels must be generated")
+		spotPrivate, err := refusing.generatePrivateSubscriptions(t.Context())
+		require.NoError(t, err, "generatePrivateSubscriptions must not error")
+		require.NotEmpty(t, spotPrivate, "the private spot channels must be generated before a listen key is refused")
+
+		// The refusal holds across the public dials around it, and no private connection is dialled without a key
+		require.NoError(t, refusing.WebsocketConnect(t.Context(), &listenKeyTestConn{url: "wss://public"}), "WebsocketConnect must not error")
+		require.ErrorIs(t, refusing.wsConnectPrivate(t.Context(), &failingDialConn{url: "wss://private"}), errNoListenKey, "wsConnectPrivate must return the refusal before dialling")
+		require.NoError(t, refusing.WebsocketConnect(t.Context(), &listenKeyTestConn{url: "wss://public"}), "WebsocketConnect must not error")
+		privateConn := &listenKeyTestConn{url: "wss://private"}
+		require.ErrorIs(t, refusing.wsConnectPrivate(t.Context(), privateConn), errNoListenKey, "wsConnectPrivate must not dial without a listen key")
+		assert.Zero(t, privateConn.dials.Load(), "the private connection should not be dialled")
+		assert.Len(t, listenKeyRequests, 1, "a refused listen key should not be asked for again")
+
+		// The venue would accept every channel here, so a private one sent without a listen key would be stored
+		replies := map[string]string{spotPublic[0].QualifiedChannel: `{"id":0,"code":0,"msg":"` + spotPublic[0].QualifiedChannel + `"}`}
+		for _, s := range spotPrivate {
+			replies[s.QualifiedChannel] = `{"id":0,"code":0,"msg":"` + s.QualifiedChannel + `"}`
+		}
+		conn := &subscriptionTestConn{replies: replies}
+		assert.ErrorIs(t, refusing.Subscribe(t.Context(), conn, subscription.List{spotPublic[0], spotPrivate[0]}), errNoListenKey,
+			"a batch carrying a private spot channel should be refused whole")
+		assert.NoError(t, refusing.Subscribe(t.Context(), conn, spotPublic[:1]), "a public spot channel should still be subscribed")
+		assert.ErrorIs(t, refusing.Subscribe(t.Context(), conn, spotPrivate), errNoListenKey, "the private spot channels should be refused without a listen key")
+		unflagged := spotPrivate[0].Clone()
+		unflagged.Authenticated = false
+		assert.ErrorIs(t, refusing.Subscribe(t.Context(), conn, subscription.List{unflagged}), errNoListenKey,
+			"a private spot channel configured without the Authenticated flag should be refused too")
+		stored := refusing.Websocket.GetSubscriptions()
+		require.Len(t, stored, 1, "only the public spot channel must be subscribed")
+		assert.Equal(t, spotPublic[0].QualifiedChannel, stored[0].QualifiedChannel, "only the public spot channel should be subscribed")
+		left, err := refusing.generatePrivateSubscriptions(t.Context())
+		require.NoError(t, err, "generatePrivateSubscriptions must not error")
+		assert.Empty(t, left, "the private spot channels should be left out once a listen key is refused")
+		refusing.Features.Subscriptions = append(defaultSubscriptions.Clone(), &subscription.Subscription{Enabled: true, Asset: asset.Spot, Channel: unflagged.Channel})
+		left, err = refusing.generatePrivateSubscriptions(t.Context())
+		require.NoError(t, err, "generatePrivateSubscriptions must not error")
+		assert.Empty(t, left, "a private spot channel configured without the Authenticated flag should be left out too")
+
+		futuresPrivate, err := refusing.generateFuturesPrivateSubscriptions(t.Context())
+		require.NoError(t, err, "generateFuturesPrivateSubscriptions must not error")
+		channels := make([]string, 0, len(futuresPrivate))
+		for _, s := range futuresPrivate {
+			channels = append(channels, s.QualifiedChannel)
+		}
+		assert.ElementsMatch(t, []string{"personal.order", "personal.order.deal", "personal.asset", "personal.position"}, channels,
+			"the private futures channels, which log in with the API key, should be kept")
+		venue := new(futuresVenue)
+		futuresConn := dialFuturesTestVenue(t, refusing, venue.handle)
+		require.NoError(t, refusing.websocketFuturesSubscribePrivate(t.Context(), futuresConn, futuresPrivate), "websocketFuturesSubscribePrivate must not error")
+		assert.Equal(t, []string{futuresMethodLogin}, venue.methods(), "the private futures connection should log in")
+
+		// Neither the futures login nor an unsubscription lifts the refusal
+		assert.NoError(t, refusing.Unsubscribe(t.Context(), conn, spotPublic[:1]), "the public spot channel should be unsubscribed")
+		left, err = refusing.generatePrivateSubscriptions(t.Context())
+		require.NoError(t, err, "generatePrivateSubscriptions must not error")
+		assert.Empty(t, left, "the private spot channels should stay left out")
+		require.ErrorIs(t, refusing.wsConnectPrivate(t.Context(), &listenKeyTestConn{url: "wss://private"}), errNoListenKey, "wsConnectPrivate must not dial without a listen key")
+		assert.Len(t, listenKeyRequests, 1, "a refused listen key should not be asked for again")
+	})
+
+	t.Run("private channels kept once a spot listen key request fails", func(t *testing.T) {
+		t.Parallel()
+		for _, failure := range []string{"timed out", "connection dropped", "malformed reply"} {
+			t.Run(failure, func(t *testing.T) {
+				t.Parallel()
+				failing := newPrivateTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+					if r.Method != http.MethodPost || r.URL.Path != "/api/v3/userDataStream" {
+						t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+					}
+					switch failure {
+					case "timed out":
+						<-r.Context().Done()
+					case "connection dropped":
+						hijacker, ok := w.(http.Hijacker)
+						if !assert.True(t, ok, "the test server should let a handler take its connection") {
+							return
+						}
+						if conn, _, err := hijacker.Hijack(); assert.NoError(t, err, "Hijack should not error") {
+							_ = conn.Close()
+						}
+					case "malformed reply":
+						_, _ = w.Write([]byte("<html>"))
+					}
+				})
+				if failure == "timed out" {
+					require.NoError(t, failing.Requester.SetHTTPClientTimeout(50*time.Millisecond), "SetHTTPClientTimeout must not error")
+				}
+				var contracts []*FuturesContractResponse
+				require.NoError(t, json.Unmarshal([]byte(futuresContractsReply), &contracts), "the contracts must decode")
+				failing.storeFuturesContracts(contracts)
+				failing.Features.Subscriptions = defaultSubscriptions.Clone()
+				failing.API.AuthenticatedWebsocketSupport = true
+				failing.Websocket.SetCanUseAuthenticatedEndpoints(true)
+				privateConn := &listenKeyTestConn{url: "wss://private"}
+				require.ErrorIs(t, failing.wsConnectPrivate(t.Context(), privateConn), errNoListenKey, "wsConnectPrivate must not dial without a listen key")
+				assert.Zero(t, privateConn.dials.Load(), "the private connection should not be dialled")
+				left, err := failing.generatePrivateSubscriptions(t.Context())
+				require.NoError(t, err, "generatePrivateSubscriptions must not error")
+				assert.Empty(t, left, "the private spot channels should be left out once the listen key request fails")
+				futuresPrivate, err := failing.generateFuturesPrivateSubscriptions(t.Context())
+				require.NoError(t, err, "generateFuturesPrivateSubscriptions must not error")
+				assert.Len(t, futuresPrivate, 4, "the private futures channels should be kept")
+			})
+		}
+	})
+
+	t.Run("private futures channels kept across flushes once a spot listen key is refused", func(t *testing.T) {
+		t.Parallel()
+		listenKeyRequests := make(chan struct{}, 8)
+		ex := newPrivateTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodPost || r.URL.Path != "/api/v3/userDataStream" {
+				t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			}
+			select {
+			case listenKeyRequests <- struct{}{}:
+			default:
+			}
+			http.Error(w, `{"code":700007,"msg":"No permission to access the endpoint"}`, http.StatusForbidden)
+		})
+		var contracts []*FuturesContractResponse
+		require.NoError(t, json.Unmarshal([]byte(futuresContractsReply), &contracts), "the contracts must decode")
+		ex.storeFuturesContracts(contracts)
+		// Credentials are checked, with REST authentication off, so the futures login rests on the websocket's own
+		// authenticated support
+		ex.SkipAuthCheck = false
+		ex.API.AuthenticatedSupport = false
+		ex.API.AuthenticatedWebsocketSupport = true
+		ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+		venue := &futuresVenue{beforeLogin: futuresAssetFrame}
+		require.ErrorIs(t, connectFuturesVenue(t, ex, venue, subscription.List{
+			{Enabled: true, Asset: asset.Futures, Channel: subscription.TickerChannel},
+			{Enabled: true, Asset: asset.Futures, Channel: subscription.MyAccountChannel, Authenticated: true},
+			{Enabled: true, Asset: asset.Futures, Channel: FuturesPositionsChannel, Authenticated: true},
+			{Enabled: true, Asset: asset.Spot, Channel: subscription.MyAccountChannel, Authenticated: true},
+		}), errNoListenKey, "the first connect must report the private spot channel it couldn't subscribe")
+		_, ok := relayed(t, ex).(accounts.SubAccounts)
+		require.True(t, ok, "the first connect's futures login must deliver an asset push")
+
+		// A flush reconnects under the manager's lock, where the connection monitor can't redial first as it can between a
+		// Shutdown and a Connect
+		require.NoError(t, ex.Websocket.FlushChannels(context.WithoutCancel(t.Context())), "FlushChannels must not error")
+		require.NoError(t, ex.Websocket.FlushChannels(context.WithoutCancel(t.Context())), "FlushChannels must not error")
+		var logins int
+		for _, m := range venue.methods() {
+			if m == futuresMethodLogin {
+				logins++
+			}
+		}
+		assert.Equal(t, 3, logins, "the futures connection should log in at every connect")
+		var private []string
+		for _, s := range ex.Websocket.GetSubscriptions() {
+			if s.Authenticated {
+				private = append(private, s.Asset.String()+" "+s.QualifiedChannel)
+			}
+		}
+		assert.ElementsMatch(t, []string{"futures personal.asset", "futures personal.position"}, private,
+			"the private futures subscriptions should be kept, and the private spot one left out")
+		assert.Len(t, listenKeyRequests, 1, "a refused listen key should not be asked for again")
+	})
+}
+
+func TestGenerateFuturesSubscriptionsUnserved(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		sub *subscription.Subscription
+		err error
+	}{
+		{sub: &subscription.Subscription{Enabled: true, Asset: asset.Futures, Channel: subscription.CandlesChannel, Interval: kline.TenMin}, err: kline.ErrUnsupportedInterval},
+		{sub: &subscription.Subscription{Enabled: true, Asset: asset.Futures, Channel: subscription.MyWalletChannel}, err: subscription.ErrNotSupported},
+	} {
+		t.Run(tc.sub.Channel, func(t *testing.T) {
+			t.Parallel()
+			// Both cases hand tc.sub itself to the generators, which could change it, so they run in order
+			for _, pairs := range []currency.Pairs{{futuresTradablePair}, {futuresTradablePair, futuresInversePair}} {
+				t.Run(pairs.Join(), func(t *testing.T) {
+					ex := newFuturesWebsocketTestExchange(t)
+					require.NoError(t, ex.CurrencyPairs.StorePairs(asset.Futures, pairs, true), "StorePairs must not error")
+					ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+					ex.Features.Subscriptions = subscription.List{
+						{Enabled: true, Asset: asset.Spot, Channel: subscription.TickerChannel, Interval: kline.HundredMilliseconds},
+						{Enabled: true, Asset: asset.Futures, Channel: subscription.TickerChannel},
+						tc.sub,
+					}
+					public, err := ex.generateFuturesPublicSubscriptions(t.Context())
+					require.ErrorIsf(t, err, websocket.ErrSubscriptionPartial, "a %s subscription the venue does not serve must leave the others for %s", tc.sub.Channel, pairs.Join())
+					assert.ErrorIsf(t, err, tc.err, "the expansion should say why the venue does not serve %s", tc.sub.Channel)
+					exp := make([]string, len(pairs))
+					for i, p := range pairs {
+						exp[i] = "ticker@" + p.String()
+					}
+					got := make([]string, len(public))
+					for i, s := range public {
+						got[i] = s.QualifiedChannel
+					}
+					assert.ElementsMatchf(t, exp, got, "the futures ticker should still be subscribed for %s", pairs.Join())
+					_, err = ex.generateFuturesPrivateSubscriptions(t.Context())
+					assert.NoError(t, err, "the private futures connection should not report a public subscription")
+					spot, err := ex.generatePublicSubscriptions(t.Context())
+					assert.NoError(t, err, "the spot connection should not report a futures subscription")
+					assert.Len(t, spot, 1, "the spot ticker should still be subscribed")
+					_, err = ex.generatePrivateSubscriptions(t.Context())
+					assert.NoError(t, err, "the private spot connection should not report a futures subscription")
+				})
+			}
+		})
+	}
+}
+
+func TestGeneratePublicSubscriptions(t *testing.T) {
+	t.Parallel()
+	t.Run("subscription for every asset", func(t *testing.T) {
+		t.Parallel()
+		ex := newFuturesWebsocketTestExchange(t)
+		ex.Features.Subscriptions = subscription.List{
+			{Enabled: true, Asset: asset.All, Channel: channelMiniTickerV3},
+			{Enabled: true, Asset: asset.Futures, Channel: subscription.CandlesChannel, Interval: kline.TenMin},
+		}
+		spot, err := ex.generatePublicSubscriptions(t.Context())
+		require.NoError(t, err, "the spot connection must not report a futures subscription")
+		require.Len(t, spot, 1, "a subscription for every asset must still be expanded for spot")
+		assert.Equal(t, "spot@"+channelMiniTickerV3+"@BTCUSDT@"+miniTickerTimezone, spot[0].QualifiedChannel, "the spot mini ticker should be subscribed")
+	})
+	t.Run("an interval the venue doesn't serve is reported and the other subscriptions kept", func(t *testing.T) {
+		t.Parallel()
+		ex := newFuturesWebsocketTestExchange(t)
+		ex.Features.Subscriptions = subscription.List{
+			{Enabled: true, Asset: asset.Spot, Channel: subscription.TickerChannel, Interval: kline.FiftyMilliseconds},
+			{Enabled: true, Asset: asset.Spot, Channel: subscription.AllTradesChannel, Interval: kline.TwentyMilliseconds},
+			{Enabled: true, Asset: asset.Spot, Channel: subscription.CandlesChannel, Interval: kline.FiftyMilliseconds},
+		}
+		spot, err := ex.generatePublicSubscriptions(t.Context())
+		require.ErrorIs(t, err, websocket.ErrSubscriptionPartial, "the spot connection must report the subscriptions which can't be expanded")
+		assert.ErrorIs(t, err, kline.ErrUnsupportedInterval, "the spot connection should say why the subscriptions can't be expanded")
+		assert.ErrorContains(t, err, kline.TwentyMilliseconds.String(), "the spot connection should name the trades' interval")
+		assert.ErrorContains(t, err, channelKlineV3, "the spot connection should name the candles' channel")
+		require.Len(t, spot, 1, "the other subscription must still be expanded")
+		assert.Equal(t, "spot@"+channelBookTiker+"@50ms@BTCUSDT", spot[0].QualifiedChannel, "the spot ticker should be subscribed at 50 ms")
+	})
+}
+
+func TestGenerateSubscriptionsFailureReportedOnce(t *testing.T) {
+	t.Parallel()
+	// A subscription for every asset to a channel without a symbol yields one record where spot and futures need one
+	// each, so it can't be expanded with both enabled; the venue serves no 10 minute futures candles
+	for _, tc := range []struct {
+		name     string
+		sub      *subscription.Subscription
+		auth     bool
+		reporter string
+	}{
+		{name: "every asset", sub: &subscription.Subscription{Enabled: true, Asset: asset.All, Channel: channelMiniTickersV3}, auth: true, reporter: "spot public"},
+		{name: "every asset without authentication", sub: &subscription.Subscription{Enabled: true, Asset: asset.All, Channel: channelMiniTickersV3}, reporter: "spot public"},
+		{name: "every asset authenticated", sub: &subscription.Subscription{Enabled: true, Asset: asset.All, Channel: channelAccountV3, Authenticated: true}, auth: true, reporter: "spot private"},
+		{name: "every asset authenticated without authentication", sub: &subscription.Subscription{Enabled: true, Asset: asset.All, Channel: channelAccountV3, Authenticated: true}},
+		{name: "every asset private without the authenticated flag", sub: &subscription.Subscription{Enabled: true, Asset: asset.All, Channel: channelAccountV3}, reporter: "spot public"},
+		{name: "futures", sub: &subscription.Subscription{Enabled: true, Asset: asset.Futures, Channel: subscription.CandlesChannel, Interval: kline.TenMin}, auth: true, reporter: "futures public"},
+		{name: "futures authenticated", sub: &subscription.Subscription{Enabled: true, Asset: asset.Futures, Channel: subscription.CandlesChannel, Interval: kline.TenMin, Authenticated: true}, auth: true, reporter: "futures private"},
+		{name: "futures authenticated without authentication", sub: &subscription.Subscription{Enabled: true, Asset: asset.Futures, Channel: subscription.CandlesChannel, Interval: kline.TenMin, Authenticated: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			for _, pairs := range []currency.Pairs{nil, {futuresTradablePair}} {
+				t.Run(cmp.Or(pairs.Join(), "no explicit pairs"), func(t *testing.T) {
+					t.Parallel()
+					ex := newFuturesWebsocketTestExchange(t)
+					ex.Websocket.SetCanUseAuthenticatedEndpoints(tc.auth)
+					sub := tc.sub.Clone()
+					sub.Pairs = pairs
+					ex.Features.Subscriptions = subscription.List{
+						{Enabled: true, Asset: asset.Spot, Channel: subscription.TickerChannel, Interval: kline.HundredMilliseconds},
+						sub,
+					}
+					// The generators share ex in order, so each also checks that a generation keeps nothing from the last
+					for _, g := range connectionGenerators(ex) {
+						t.Run(g.name, func(t *testing.T) {
+							subs, err := g.generate(t.Context())
+							if g.name == "spot public" {
+								assert.Lenf(t, subs, 1, "the spot ticker should still be subscribed with %d explicit pairs", len(pairs))
+							}
+							if g.name != tc.reporter {
+								assert.NoErrorf(t, err, "the %s connection should not report a failure %q reports, with %d explicit pairs", g.name, tc.reporter, len(pairs))
+								return
+							}
+							assert.ErrorIsf(t, err, websocket.ErrSubscriptionPartial, "the %s connection should report the subscription which can't be expanded, with %d explicit pairs", g.name, len(pairs))
+							assert.ErrorContainsf(t, err, sub.Channel, "the %s connection should name the subscription which can't be expanded, with %d explicit pairs", g.name, len(pairs))
+						})
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestGenerateSubscriptionsPairListFailureReportedOnce(t *testing.T) {
+	t.Parallel()
+	// Without a request format the futures pairs can't be listed, which fails a futures subscription before its template
+	// is executed, a private channel's included
+	for _, tc := range []struct {
+		name          string
+		authenticated bool
+		auth          bool
+		reporter      string
+	}{
+		{name: "unflagged", reporter: "futures public"},
+		{name: "unflagged with authentication", auth: true, reporter: "futures public"},
+		{name: "authenticated", authenticated: true, auth: true, reporter: "futures private"},
+		{name: "authenticated without authentication", authenticated: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newFuturesWebsocketTestExchange(t)
+			ex.Websocket.SetCanUseAuthenticatedEndpoints(tc.auth)
+			futuresStore := *ex.CurrencyPairs.Pairs[asset.Futures]
+			futuresStore.RequestFormat = nil
+			ex.CurrencyPairs.Pairs[asset.Futures] = &futuresStore
+			ex.Features.Subscriptions = subscription.List{
+				{Enabled: true, Asset: asset.Spot, Channel: subscription.TickerChannel, Interval: kline.HundredMilliseconds},
+				{Enabled: true, Asset: asset.Futures, Channel: subscription.MyOrdersChannel, Authenticated: tc.authenticated},
+			}
+			// The generators share ex in order, so each also checks that a generation keeps nothing from the last
+			for _, g := range connectionGenerators(ex) {
+				t.Run(g.name, func(t *testing.T) {
+					_, err := g.generate(t.Context())
+					if g.name != tc.reporter {
+						assert.NoErrorf(t, err, "the %s connection should not report a failure %q reports", g.name, tc.reporter)
+						return
+					}
+					assert.ErrorIsf(t, err, websocket.ErrSubscriptionPartial, "the %s connection should report the subscription which can't be expanded", g.name)
+					assert.ErrorIsf(t, err, currency.ErrPairFormatIsNil, "the %s connection should say why the subscription can't be expanded", g.name)
+				})
+			}
+		})
+	}
+}
+
+// connectionGenerator is one of an exchange's connections' subscription generators, by the connection's name
+type connectionGenerator struct {
+	name     string
+	generate func(context.Context) (subscription.List, error)
+}
+
+// connectionGenerators returns the subscription generators of an exchange's four connections
+func connectionGenerators(ex *Exchange) []connectionGenerator {
+	return []connectionGenerator{
+		{name: "spot public", generate: ex.generatePublicSubscriptions},
+		{name: "spot private", generate: ex.generatePrivateSubscriptions},
+		{name: "futures public", generate: ex.generateFuturesPublicSubscriptions},
+		{name: "futures private", generate: ex.generateFuturesPrivateSubscriptions},
+	}
+}
+
+var errDialRefused = errors.New("dial refused")
+
+// dialSpy counts dials without reaching a venue, and fails a dial with a cancelled context as a websocket dial does,
+// or else with err. dialling, when set, runs as each dial starts, for a test of what precedes the dial
+type dialSpy struct {
+	websocket.Connection
+	dials    atomic.Int32
+	dialling func()
+	err      error
+}
+
+func (d *dialSpy) Dial(ctx context.Context, _ *gws.Dialer, _ http.Header, _ url.Values) error {
+	d.dials.Add(1)
+	if d.dialling != nil {
+		d.dialling()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return d.err
+}
+
+func (d *dialSpy) SetupPingHandler(request.EndpointLimit, websocket.PingHandler) {}
+
+func TestWebsocketFuturesConnect(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name             string
+		websocketEnabled bool
+		exchangeEnabled  bool
+	}{
+		{name: "websocket disabled", exchangeEnabled: true},
+		{name: "exchange disabled", websocketEnabled: true},
+		{name: "websocket and exchange disabled"},
+	} {
+		for held, when := range map[bool]string{false: " without the contract details held", true: " with the contract details held"} {
+			t.Run(tc.name+when, func(t *testing.T) {
+				t.Parallel()
+				// Contract details not yet held come from the venue, so a read before the check is counted
+				handler, requests := countRequests(futuresHandler(t))
+				ex := newPrivateTestExchange(t, handler)
+				if held {
+					var contracts []*FuturesContractResponse
+					require.NoError(t, json.Unmarshal([]byte(futuresContractsReply), &contracts), "the contracts must decode")
+					ex.storeFuturesContracts(contracts)
+				}
+				if !tc.websocketEnabled {
+					require.NoError(t, ex.Websocket.Disable(), "Disable must not error")
+				}
+				ex.SetEnabled(tc.exchangeEnabled)
+				require.Equal(t, tc.websocketEnabled, ex.Websocket.IsEnabled(), "the websocket must be enabled as the case sets")
+				conn := new(dialSpy)
+				err := ex.WebsocketFuturesConnect(t.Context(), conn)
+				assert.ErrorIs(t, err, websocket.ErrWebsocketNotEnabled, "WebsocketFuturesConnect should refuse to dial")
+				assert.Zero(t, conn.dials.Load(), "the connection should not be dialled")
+				assert.Zero(t, requests.Load(), "the venue should not be asked for anything")
+			})
+		}
+	}
+
+	// The pushes are restated with each contract's size, so unless the exchange holds any contract's details already,
+	// every contract's details are read with the connect's context before the connection is dialled
+	for name, connect := range map[string]func(*Exchange, context.Context, websocket.Connection) error{
+		"public":  (*Exchange).WebsocketFuturesConnect,
+		"private": (*Exchange).websocketFuturesConnectPrivate,
+	} {
+		for _, tc := range []struct {
+			when string
+			// held has the exchange hold the venue's first contract's details before the connect, and heldEmpty the
+			// empty collection an empty reply leaves
+			held, heldEmpty bool
+			// cancel cancels the connect's context before the connect, and cancelReading as the venue receives the read
+			cancel, cancelReading bool
+			// refuse has the dial refused, and writing has the venue's second contract's details written as the connect
+			// starts
+			refuse, writing bool
+			err             error
+			requests        int32
+			// heldAfter is how many of the venue's contracts the exchange holds the details of from the dial on
+			heldAfter int
+		}{
+			{when: " holding no contract's details reads every contract's before the dial", requests: 1, heldAfter: 2},
+			{when: " holding an empty collection reads every contract's before the dial", heldEmpty: true, requests: 1, heldAfter: 2},
+			{when: " holding a contract's details dials without reading", held: true, heldAfter: 1},
+			{when: " with a cancelled context reads nothing", cancel: true, err: context.Canceled},
+			{when: " holding a contract's details with a cancelled context keeps them", held: true, cancel: true, err: context.Canceled, heldAfter: 1},
+			{when: " cancelled during the read holds nothing", cancelReading: true, err: context.Canceled, requests: 1},
+			{when: " holding no contract's details whose dial is refused keeps every contract's read", refuse: true, err: errDialRefused, requests: 1, heldAfter: 2},
+			{when: " holding a contract's details whose dial is refused keeps them", held: true, refuse: true, err: errDialRefused, heldAfter: 1},
+			{when: " holding a contract's details waits for those being written", held: true, writing: true, heldAfter: 2},
+		} {
+			t.Run("an enabled "+name+" connection"+tc.when, func(t *testing.T) {
+				t.Parallel()
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				venue := futuresHandler(t, futuresContractsRoute)
+				handler, requests := countRequests(func(w http.ResponseWriter, r *http.Request) {
+					if tc.cancelReading {
+						cancel()
+						// A read the cancellation does not end gets its reply, after a wait for the read to end
+						select {
+						case <-r.Context().Done():
+							return
+						case <-time.After(time.Second):
+						}
+					}
+					venue(w, r)
+				})
+				ex := newPrivateTestExchange(t, handler)
+				require.True(t, ex.Websocket.IsEnabled(), "the websocket must be enabled")
+				require.True(t, ex.IsEnabled(), "the exchange must be enabled")
+				var contracts []*FuturesContractResponse
+				require.NoError(t, json.Unmarshal([]byte(futuresContractsReply), &contracts), "the contracts must decode")
+				switch {
+				case tc.held:
+					ex.storeFuturesContracts(contracts[:1])
+				case tc.heldEmpty:
+					ex.storeFuturesContracts(nil)
+				}
+				// Decoded again, so that a change to the details the exchange holds shows
+				var venueContracts []*FuturesContractResponse
+				require.NoError(t, json.Unmarshal([]byte(futuresContractsReply), &venueContracts), "the contracts must decode")
+				exp := make(map[string]*FuturesContractResponse, tc.heldAfter)
+				for _, c := range venueContracts[:tc.heldAfter] {
+					exp[c.Symbol] = c
+				}
+				// The dialling hook runs on the connect's goroutine, so waiting on a lock the connect holds across its dial
+				// would never end: give up after a second, which leaves another holder time to finish. Locking for writing
+				// fails on a read lock held across the dial or left behind too
+				lock := func() bool {
+					for deadline := time.Now().Add(time.Second); !ex.futuresContractsMu.TryLock(); {
+						if time.Now().After(deadline) {
+							return false
+						}
+						time.Sleep(5 * time.Millisecond)
+					}
+					return true
+				}
+				held := func() (map[string]*FuturesContractResponse, bool) {
+					if !lock() {
+						return nil, false
+					}
+					defer ex.futuresContractsMu.Unlock()
+					held := make(map[string]*FuturesContractResponse, len(ex.futuresContracts))
+					for symbol, contract := range ex.futuresContracts {
+						if contract != nil {
+							contract = new(*contract)
+						}
+						held[symbol] = contract
+					}
+					return held, true
+				}
+				if tc.cancel {
+					cancel()
+				}
+				// The hook only records what it sees, as the row may have stopped waiting for the connect when it runs
+				var dialRequests int32
+				var dialHeld map[string]*FuturesContractResponse
+				var dialUnlocked bool
+				conn := &dialSpy{dialling: func() {
+					dialRequests = requests.Load()
+					dialHeld, dialUnlocked = held()
+				}}
+				if tc.refuse {
+					conn.err = errDialRefused
+				}
+				if tc.writing {
+					require.True(t, lock(), "the contracts' details must not stay locked once stored")
+				}
+				connected := make(chan error, 1)
+				go func() { connected <- connect(ex, ctx, conn) }()
+				if tc.writing {
+					time.Sleep(100 * time.Millisecond)
+					dialledWhileWriting := conn.dials.Load()
+					ex.futuresContracts[contracts[1].Symbol] = contracts[1]
+					ex.futuresContractsMu.Unlock()
+					assert.Zero(t, dialledWhileWriting, "the connection should not be dialled while the contracts' details are written")
+				}
+				select {
+				case err := <-connected:
+					assert.ErrorIs(t, err, tc.err, "the connect should return the expected error")
+				case <-time.After(5 * time.Second):
+					require.FailNow(t, "the connect must return")
+				}
+				if conn.dials.Load() > 0 {
+					assert.Equal(t, tc.requests, dialRequests, "every contract's details should be read before the dial, unless any are held or the connect is cancelled")
+					if assert.True(t, dialUnlocked, "the contracts' details should not stay locked as the connection is dialled") {
+						assert.Equal(t, exp, dialHeld, "the contracts' details should be held as the connection is dialled")
+					}
+				}
+				if tc.cancel || tc.cancelReading {
+					assert.LessOrEqual(t, conn.dials.Load(), int32(1), "a cancelled connect should dial the connection at most once")
+				} else {
+					assert.EqualValues(t, 1, conn.dials.Load(), "the connection should be dialled once unless the connect is cancelled")
+				}
+				assert.Equal(t, tc.requests, requests.Load(), "nothing more should be asked of the venue")
+				details, ok := held()
+				require.True(t, ok, "the contracts' details must not stay locked after the connect")
+				assert.Equal(t, exp, details, "the contracts' details should be held after the connect")
+			})
+		}
+	}
+}
+
+func TestWebsocketFuturesConnectUnservedSubscription(t *testing.T) {
+	t.Parallel()
+	for _, pairs := range []currency.Pairs{{futuresTradablePair}, {futuresTradablePair, futuresInversePair}} {
+		t.Run(pairs.Join(), func(t *testing.T) {
+			t.Parallel()
+			ex := newFuturesWebsocketTestExchange(t)
+			require.NoError(t, ex.CurrencyPairs.StorePairs(asset.Futures, pairs, true), "StorePairs must not error")
+			err := connectFuturesVenue(t, ex, new(futuresVenue), subscription.List{
+				{Enabled: true, Asset: asset.Futures, Channel: subscription.TickerChannel},
+				{Enabled: true, Asset: asset.Futures, Channel: subscription.CandlesChannel, Interval: kline.TenMin},
+			})
+			require.ErrorIs(t, err, websocket.ErrSubscriptionPartial, "Connect must report the subscription the venue does not serve")
+			assert.ErrorIs(t, err, kline.ErrUnsupportedInterval, "Connect should say why the venue does not serve it")
+			assert.True(t, ex.Websocket.IsConnected(), "the websocket should stay connected for the subscriptions the venue serves")
+			assert.Len(t, ex.Websocket.GetSubscriptions(), len(pairs), "the futures ticker should be subscribed for each contract")
+		})
+	}
+}
+
+func TestMigratedSubscriptionsCoverFutures(t *testing.T) {
+	t.Parallel()
+	var saved map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(configversion.SavedConfig(t, configversion.Number(t, new(migration.Version))-1), &saved), "Unmarshal must decode the saved config")
+	var exchanges []map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(saved["exchanges"], &exchanges), "Unmarshal must decode the saved exchanges")
+	i := slices.IndexFunc(exchanges, func(e map[string]json.RawMessage) bool {
+		var name string
+		return json.Unmarshal(e["name"], &name) == nil && strings.EqualFold(name, "MEXC")
+	})
+	require.NotEqual(t, -1, i, "the saved config must hold MEXC")
+	var features map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(exchanges[i]["features"], &features), "Unmarshal must decode MEXC's features")
+	// Give MEXC the spot defaults saved before the migration, beside a disabled subscription which names no default
+	spotDefaults := slices.DeleteFunc(defaultSubscriptions.Clone(), func(s *subscription.Subscription) bool { return s.Asset != asset.Spot })
+	previous, err := json.Marshal(spotDefaults)
+	require.NoError(t, err, "Marshal must encode the spot defaults")
+	features["subscriptions"] = json.RawMessage(strings.TrimSuffix(string(previous), "]") +
+		`,{"enabled":false,"channel":"public.bookTicker.batch.v3.api.pb","asset":"spot"}]`)
+	exchanges[i]["features"], err = json.Marshal(features)
+	require.NoError(t, err, "Marshal must encode MEXC's features")
+	saved["exchanges"], err = json.Marshal(exchanges)
+	require.NoError(t, err, "Marshal must encode the saved exchanges")
+	data, err := json.Marshal(saved)
+	require.NoError(t, err, "Marshal must encode the saved config")
+	path := filepath.Join(t.TempDir(), "config.json")
+	require.NoError(t, os.WriteFile(path, data, 0o600), "WriteFile must save the config")
+
+	var cfg config.Config
+	require.NoError(t, cfg.ReadConfigFromFile(path, true), "ReadConfigFromFile must upgrade the saved config")
+	exchCfg, err := cfg.GetExchangeConfig("MEXC")
+	require.NoError(t, err, "GetExchangeConfig must find MEXC")
+	ex := new(Exchange)
+	ex.SetDefaults()
+	ex.Websocket = sharedtestvalues.NewTestWebsocket()
+	require.NoError(t, ex.Setup(exchCfg), "Setup must accept the upgraded config")
+	assert.Len(t, ex.Config.Features.Subscriptions, len(defaultSubscriptions)+1, "the upgraded config should hold every default and the disabled subscription")
+
+	public, err := ex.generateFuturesPublicSubscriptions(t.Context())
+	require.NoError(t, err, "generateFuturesPublicSubscriptions must not error")
+	got := make([]string, 0, len(public))
+	for _, s := range public {
+		got = append(got, s.QualifiedChannel)
+	}
+	assert.ElementsMatch(t, []string{
+		"ticker@BTC_USDT", "ticker@ETH_USDT",
+		"depth.full@BTC_USDT@20", "depth.full@ETH_USDT@20",
+		"deal@BTC_USDT", "deal@ETH_USDT",
+		"kline@BTC_USDT@Min15", "kline@ETH_USDT@Min15",
+	}, got, "the upgraded config should subscribe to every public futures channel for each enabled contract")
+	spot, err := ex.generatePublicSubscriptions(t.Context())
+	require.NoError(t, err, "generatePublicSubscriptions must not error")
+	for _, s := range spot {
+		assert.NotContainsf(t, s.QualifiedChannel, "bookTicker.batch", "the disabled subscription should not subscribe, but %s does", s.QualifiedChannel)
+	}
+}
+
+// futuresVenue is a mock futures websocket venue. It acknowledges subscriptions and logins, refuses the contract or API
+// key it is told to, and a marker request's symbol, as no contract has it, and answers an unsubscription only to refuse
+// one. It pushes a binary frame after a subscription to a channel and contract it holds one for, as the venue pushes
+// market data as protobuf, and beforeLogin ahead of its reply to an accepted login, and records what it is sent
+type futuresVenue struct {
+	refuse string
+	// pushes holds the frame pushed after a subscription, by its method and contract
+	pushes      map[string][]byte
+	beforeLogin string
+	// atLogin is called when a login is accepted, before anything is written
+	atLogin func()
+	mu      sync.Mutex
+	conn    *gws.Conn
+	sent    []string
+	// requests holds each request's method and parameters as the venue reads them
+	requests []string
+}
+
+// delist makes the venue refuse a contract from now on, as it does one it no longer lists
+func (v *futuresVenue) delist(symbol string) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.refuse = symbol
+}
+
+// write sends a text frame, one at a time
+func (v *futuresVenue) write(conn *gws.Conn, frame string) error {
+	return v.writeMessage(conn, gws.TextMessage, []byte(frame))
+}
+
+// writeMessage sends a frame of a websocket message type, one at a time
+func (v *futuresVenue) writeMessage(conn *gws.Conn, messageType int, frame []byte) error {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.conn = conn
+	return conn.WriteMessage(messageType, frame)
+}
+
+// push sends a frame to the connection the venue last wrote to
+func (v *futuresVenue) push(t *testing.T, frame string) {
+	t.Helper()
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	require.NotNil(t, v.conn, "the venue must have a connection to push to")
+	require.NoError(t, v.conn.WriteMessage(gws.TextMessage, []byte(frame)), "the venue must push the frame")
+}
+
+// methods returns the methods the venue has been sent
+func (v *futuresVenue) methods() []string {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return slices.Clone(v.sent)
+}
+
+// requested returns the requests the venue has been sent
+func (v *futuresVenue) requested() []string {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return slices.Clone(v.requests)
+}
+
+// handle answers a request sent to the venue
+func (v *futuresVenue) handle(_ testing.TB, msg []byte, conn *gws.Conn) error {
+	var req struct {
+		Method string          `json:"method"`
+		Param  json.RawMessage `json:"param"`
+	}
+	if err := json.Unmarshal(msg, &req); err != nil {
+		return err
+	}
+	v.mu.Lock()
+	v.sent = append(v.sent, req.Method)
+	v.requests = append(v.requests, req.Method+" "+string(req.Param))
+	refuse := v.refuse
+	v.mu.Unlock()
+	switch {
+	case req.Method == "ping":
+		return v.write(conn, `{"channel":"pong","data":1792842501046,"ts":1792842501046}`)
+	case strings.HasPrefix(req.Method, futuresUnsubscribePrefix):
+		var params WebsocketFuturesChannelParams
+		if err := json.Unmarshal(req.Param, &params); err != nil {
+			return err
+		}
+		if params.Symbol == refuse {
+			return v.write(conn, `{"channel":"rs.error","data":"Contract [`+params.Symbol+`] not exists","ts":1792842495741}`)
+		}
+		return nil
+	case req.Method == futuresMethodLogin:
+		var login WebsocketFuturesLoginParams
+		if err := json.Unmarshal(req.Param, &login); err != nil {
+			return err
+		}
+		mac, err := crypto.GetHMAC(crypto.HashSHA256, []byte(login.APIKey+login.RequestTime), []byte("test-secret"))
+		if err != nil {
+			return err
+		}
+		if login.APIKey != "test-key" || login.Signature != hex.EncodeToString(mac) || login.APIKey == refuse {
+			return v.write(conn, `{"channel":"rs.error","data":"Apikey doesn't exist!","ts":1792842495741}`)
+		}
+		if v.atLogin != nil {
+			v.atLogin()
+		}
+		if v.beforeLogin != "" {
+			if err := v.write(conn, v.beforeLogin); err != nil {
+				return err
+			}
+		}
+		return v.write(conn, `{"channel":"rs.login","data":"success","ts":"1587442022003"}`)
+	case strings.HasPrefix(req.Method, futuresSubscribePrefix):
+		var params WebsocketFuturesChannelParams
+		if err := json.Unmarshal(req.Param, &params); err != nil {
+			return err
+		}
+		if params.Symbol == refuse || strings.HasPrefix(params.Symbol, futuresResyncMarkerPrefix) {
+			return v.write(conn, `{"channel":"rs.error","data":"Contract [`+params.Symbol+`] not exists","ts":1792842495741}`)
+		}
+		if err := v.write(conn, `{"channel":"rs.`+req.Method+`","data":"success","ts":1792842495741}`); err != nil {
+			return err
+		}
+		if push, ok := v.pushes[req.Method+" "+params.Symbol]; ok {
+			return v.writeMessage(conn, gws.BinaryMessage, push)
+		}
+		return nil
+	}
+	return v.write(conn, `{"channel":"rs.error","data":"Not support method","ts":1792842495741}`)
+}
+
+// connectFuturesVenue connects an exchange's futures websocket connections to a mock venue, subscribing to subs
+func connectFuturesVenue(t *testing.T, ex *Exchange, venue *futuresVenue, subs subscription.List) error {
+	t.Helper()
+	server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mockws.WsMockUpgrader(t, w, r, venue.handle)
+	}))
+	// The exchange's connector dials with its own dialer, which reaches a listening server only
+	server.Start()
+	require.NoError(t, ex.Websocket.SetAllConnectionURLs("ws"+strings.TrimPrefix(server.URL, "http")), "SetAllConnectionURLs must not error")
+	ex.Features.Subscriptions = subs
+	t.Cleanup(func() {
+		if ex.Websocket.IsConnected() {
+			assert.NoError(t, ex.Websocket.Shutdown(), "Shutdown should not error")
+		}
+		// Disabled too, or the connection monitor goes on redialling the closed venue after the test
+		assert.NoError(t, ex.Websocket.Disable(), "Disable should not error")
+	})
+	// The connection monitors outlive a cancelled context by reconnecting with it, so the connection is shut down by
+	// the cleanup rather than by the test's context
+	return ex.Websocket.Connect(context.WithoutCancel(t.Context()))
+}
+
+func TestWebsocketFuturesSubscribe(t *testing.T) {
+	t.Parallel()
+	ex := newFuturesWebsocketTestExchange(t)
+	venue := &futuresVenue{pushes: map[string][]byte{"sub.ticker BTC_USDT": futuresPush(t, futuresTickerPush), "sub.depth.full BTC_USDT": futuresPush(t, futuresDepthPush)}}
+	require.NoError(t, connectFuturesVenue(t, ex, venue, subscription.List{
+		{Enabled: true, Asset: asset.Futures, Channel: subscription.TickerChannel},
+		{Enabled: true, Asset: asset.Futures, Channel: subscription.OrderbookChannel, Levels: 5},
+	}), "Connect must not error")
+
+	subs := ex.Websocket.GetSubscriptions()
+	got := make([]string, 0, len(subs))
+	for _, s := range subs {
+		assert.Equalf(t, subscription.SubscribedState, s.State(), "%s should be subscribed", s.QualifiedChannel)
+		got = append(got, s.QualifiedChannel)
+	}
+	assert.ElementsMatch(t, []string{"ticker@BTC_USDT", "ticker@BTC_USD", "depth.full@BTC_USDT@5", "depth.full@BTC_USD@5"}, got, "every acknowledged subscription should be recorded")
+	assert.ElementsMatch(t, []string{
+		`sub.ticker {"symbol":"BTC_USDT"}`, `sub.ticker {"symbol":"BTC_USD"}`,
+		`sub.depth.full {"symbol":"BTC_USDT","limit":5}`, `sub.depth.full {"symbol":"BTC_USD","limit":5}`,
+	}, venue.requested(), "each subscription should be requested once, for its own contract")
+
+	require.Eventually(t, func() bool {
+		_, err := orderbook.Get(ex.Name, futuresTradablePair, asset.Futures)
+		return err == nil
+	}, 5*time.Second, 10*time.Millisecond, "the pushed book must be loaded")
+	tick, err := ticker.GetTicker(ex.Name, futuresTradablePair, asset.Futures)
+	require.NoError(t, err, "the pushed ticker must be stored")
+	assert.Equal(t, futuresTickerPushPrice(ex.Name), tick, "the pushed ticker should be stored")
+
+	conn, err := ex.Websocket.GetConnection(futuresPublicConnection)
+	require.NoError(t, err, "GetConnection must not error")
+	method, _, err := futuresChannelRequest(subs[0])
+	require.NoError(t, err, "futuresChannelRequest must not error")
+	require.NoError(t, ex.Websocket.UnsubscribeChannels(t.Context(), conn, subs[:1]), "UnsubscribeChannels must not error")
+	assert.Len(t, ex.Websocket.GetSubscriptions(), 3, "the unsubscribed channel should be removed")
+	require.Eventually(t, func() bool {
+		return slices.Contains(venue.methods(), futuresUnsubscribePrefix+method)
+	}, 5*time.Second, 10*time.Millisecond, "the unsubscription must reach the venue")
+
+	for _, tc := range []struct {
+		name string
+		sub  *subscription.Subscription
+		exp  []string
+	}{
+		{
+			name: "trades subscribed and unsubscribed with merging off",
+			sub:  &subscription.Subscription{Enabled: true, Asset: asset.Futures, Channel: subscription.AllTradesChannel, Pairs: currency.Pairs{futuresTradablePair}},
+			exp:  []string{`sub.deal {"symbol":"BTC_USDT","reduce":false}`, `unsub.deal {"symbol":"BTC_USDT","reduce":false}`, `sub.ticker {"symbol":"gct-resync-1"}`},
+		},
+		{
+			name: "a book subscribed and unsubscribed with its depth",
+			sub:  &subscription.Subscription{Enabled: true, Asset: asset.Futures, Channel: subscription.OrderbookChannel, Pairs: currency.Pairs{futuresTradablePair}, Levels: 5},
+			exp:  []string{`sub.depth.full {"symbol":"BTC_USDT","limit":5}`, `unsub.depth.full {"symbol":"BTC_USDT","limit":5}`, `sub.ticker {"symbol":"gct-resync-1"}`},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newFuturesWebsocketTestExchange(t)
+			venue := &futuresVenue{}
+			require.NoError(t, connectFuturesVenue(t, ex, venue, subscription.List{tc.sub}), "Connect must not error")
+			conn, err := ex.Websocket.GetConnection(futuresPublicConnection)
+			require.NoError(t, err, "GetConnection must not error")
+			require.NoError(t, ex.Websocket.UnsubscribeChannels(t.Context(), conn, ex.Websocket.GetSubscriptions()), "UnsubscribeChannels must not error")
+			requests := func() []string {
+				// A ping falls due only on a connection outliving its interval
+				return slices.DeleteFunc(venue.requested(), func(r string) bool { return strings.HasPrefix(r, "ping ") })
+			}
+			require.Eventually(t, func() bool { return len(requests()) == len(tc.exp) }, 5*time.Second, 10*time.Millisecond, "the unsubscription must reach the venue")
+			assert.Equal(t, tc.exp, requests(), "the contract should be subscribed and unsubscribed with the same parameters, followed by the unsubscription's marker")
+		})
+	}
+
+	t.Run("a JSON acknowledgement followed by a binary ticker", func(t *testing.T) {
+		t.Parallel()
+		ex := newFuturesWebsocketTestExchange(t)
+		venue := &futuresVenue{pushes: map[string][]byte{"sub.ticker BTC_USDT": futuresPush(t, futuresTickerPush)}}
+		require.NoError(t, connectFuturesVenue(t, ex, venue, subscription.List{
+			{Enabled: true, Asset: asset.Futures, Channel: subscription.TickerChannel, Pairs: currency.Pairs{futuresTradablePair}},
+		}), "Connect must not error")
+		assert.Equal(t, []string{"sub.ticker"}, venue.methods(), "the one subscription should be requested")
+
+		tick, ok := relayed(t, ex).(*ticker.Price)
+		require.True(t, ok, "the pushed ticker must be relayed")
+		assert.Equal(t, futuresTickerPushPrice(ex.Name), tick, "the relayed ticker should be the push's")
+		stored, err := ticker.GetTicker(ex.Name, futuresTradablePair, asset.Futures)
+		require.NoError(t, err, "the pushed ticker must be stored")
+		assert.Equal(t, tick, stored, "the stored ticker should be the relayed one")
+	})
+
+	t.Run("live", func(t *testing.T) {
+		t.Parallel()
+		live := newLiveWebsocketExchange(t, livePublic)
+		live.SetSaveTradeDataStatus(false)
+		live.SetTradeFeedStatus(true)
+		conn, err := live.Websocket.GetConnection(futuresPublicConnection)
+		require.NoError(t, err, "GetConnection must not error")
+		pairs := currency.Pairs{futuresTradablePair}
+		subs := subscription.List{
+			{Enabled: true, Asset: asset.Futures, Channel: subscription.TickerChannel, Pairs: pairs, QualifiedChannel: "ticker@BTC_USDT"},
+			{Enabled: true, Asset: asset.Futures, Channel: subscription.AllTradesChannel, Pairs: pairs, QualifiedChannel: "deal@BTC_USDT"},
+			{Enabled: true, Asset: asset.Futures, Channel: subscription.OrderbookChannel, Pairs: pairs, Levels: 5, QualifiedChannel: "depth.full@BTC_USDT@5"},
+			{Enabled: true, Asset: asset.Futures, Channel: subscription.CandlesChannel, Pairs: pairs, Interval: kline.OneMin, QualifiedChannel: "kline@BTC_USDT@Min1"},
+		}
+		require.NoError(t, live.WebsocketFuturesSubscribe(t.Context(), conn, subs), "WebsocketFuturesSubscribe must subscribe on the venue")
+		for _, s := range subs {
+			assert.Equalf(t, subscription.SubscribedState, s.State(), "%s should be subscribed once the venue acknowledges it", s.QualifiedChannel)
+		}
+
+		// The venue pushes each channel of a busy contract within seconds; a book is loaded rather than relayed
+		var (
+			tick       *ticker.Price
+			trades     []trade.Data
+			candle     *kline.Item
+			bookLoaded bool
+		)
+		deadline := time.After(30 * time.Second)
+		poll := time.NewTicker(50 * time.Millisecond)
+		defer poll.Stop()
+		for tick == nil || len(trades) == 0 || candle == nil || !bookLoaded {
+			select {
+			case p := <-live.Websocket.DataHandler.C:
+				switch d := p.Data.(type) {
+				case error:
+					require.NoError(t, d, "each push must be handled")
+				case *ticker.Price:
+					tick = d
+				case []trade.Data:
+					trades = d
+				case kline.Item:
+					candle = &d
+				}
+			case <-poll.C:
+				_, err := orderbook.Get(live.Name, futuresTradablePair, asset.Futures)
+				bookLoaded = err == nil
+			case <-deadline:
+				require.FailNowf(t, "each channel must be handled", "ticker %t, trades %t, candle %t, book %t", tick != nil, len(trades) != 0, candle != nil, bookLoaded)
+			}
+		}
+		assert.Equal(t, futuresTradablePair, tick.Pair, "the relayed ticker should be the subscribed contract's")
+		assert.Positive(t, tick.Last, "the relayed ticker should carry a last price")
+		_, err = ticker.GetTicker(live.Name, futuresTradablePair, asset.Futures)
+		assert.NoError(t, err, "the pushed ticker should be stored")
+		assert.NotEmpty(t, trades[0].TID, "a trade pushed with merging off should carry its trade ID")
+		assert.Positive(t, trades[0].Amount, "a relayed trade should carry its amount")
+		assert.Equal(t, kline.OneMin, candle.Interval, "the relayed candle should be of the subscribed interval")
+		require.NoError(t, live.WebsocketFuturesUnsubscribe(t.Context(), conn, subs), "WebsocketFuturesUnsubscribe must not error")
+	})
+}
+
+func TestWebsocketFuturesSubscribeRefused(t *testing.T) {
+	t.Parallel()
+	ex := newFuturesWebsocketTestExchange(t)
+	venue := &futuresVenue{refuse: "BTC_USD"}
+	err := connectFuturesVenue(t, ex, venue, subscription.List{{Enabled: true, Asset: asset.Futures, Channel: subscription.TickerChannel}})
+	require.ErrorIs(t, err, errFuturesWebsocketRejected, "a refused subscription must be reported")
+	require.ErrorIs(t, err, websocket.ErrSubscriptionFailure, "a refused subscription must fail the subscription")
+
+	subs := ex.Websocket.GetSubscriptions()
+	require.Len(t, subs, 1, "only the accepted subscription must be recorded")
+	assert.Equal(t, "ticker@BTC_USDT", subs[0].QualifiedChannel, "the accepted subscription should be recorded")
+}
+
+func TestWebsocketFuturesUnsubscribeRefused(t *testing.T) {
+	t.Parallel()
+	ex := newFuturesWebsocketTestExchange(t)
+	venue := new(futuresVenue)
+	require.NoError(t, connectFuturesVenue(t, ex, venue, subscription.List{{Enabled: true, Asset: asset.Futures, Channel: subscription.TickerChannel}}), "Connect must not error")
+	conn, err := ex.Websocket.GetConnection(futuresPublicConnection)
+	require.NoError(t, err, "GetConnection must not error")
+	var delisted subscription.List
+	for _, s := range ex.Websocket.GetSubscriptions() {
+		if s.QualifiedChannel == "ticker@BTC_USD" {
+			delisted = append(delisted, s)
+		}
+	}
+	require.Len(t, delisted, 1, "the subscription to the contract to delist must be recorded")
+
+	// The venue refuses to unsubscribe from a contract it no longer lists, and the refusal comes before the reply to a
+	// subscription sent after it on the connection
+	venue.delist("BTC_USD")
+	require.NoError(t, ex.Websocket.UnsubscribeChannels(t.Context(), conn, delisted), "UnsubscribeChannels must not error when the venue holds no such subscription")
+	next := &subscription.Subscription{Enabled: true, Asset: asset.Futures, Channel: subscription.AllTradesChannel, Pairs: currency.Pairs{futuresTradablePair}, QualifiedChannel: "deal@BTC_USDT"}
+	require.NoError(t, ex.Websocket.SubscribeToChannels(t.Context(), conn, subscription.List{next}), "a subscription after a refused unsubscription must be answered by its own reply")
+	got := make([]string, 0, 2)
+	for _, s := range ex.Websocket.GetSubscriptions() {
+		assert.Equalf(t, subscription.SubscribedState, s.State(), "%s should be subscribed", s.QualifiedChannel)
+		got = append(got, s.QualifiedChannel)
+	}
+	assert.ElementsMatch(t, []string{"ticker@BTC_USDT", "deal@BTC_USDT"}, got, "the refused unsubscription should be removed and the next subscription recorded")
+	assert.Equal(t, []string{"sub.ticker", "sub.ticker", "unsub.ticker", "sub.ticker", "sub.deal"}, venue.methods(),
+		"the unsubscription should be followed by a marker request before the next subscription")
+	err = relayedError(t, ex)
+	assert.ErrorIs(t, err, errFuturesWebsocketRejected, "the refused unsubscription should be reported")
+	assert.ErrorContains(t, err, "Contract [BTC_USD]", "the refusal reported should be the unsubscription's")
+}
+
+// relayedError returns the next error relayed by an exchange's websocket
+func relayedError(t *testing.T, ex *Exchange) error {
+	t.Helper()
+	err, ok := relayed(t, ex).(error)
+	require.True(t, ok, "an error must be relayed")
+	return err
+}
+
+func TestWebsocketFuturesUnsubscribe(t *testing.T) {
+	t.Parallel()
+	tickerSubscription := func(symbol string) *subscription.Subscription {
+		pair := currency.NewPairWithDelimiter(strings.TrimSuffix(symbol, "_USDT"), "USDT", currency.UnderscoreDelimiter)
+		return &subscription.Subscription{Enabled: true, Asset: asset.Futures, Channel: subscription.TickerChannel, Pairs: currency.Pairs{pair}, QualifiedChannel: "ticker@" + symbol}
+	}
+	// serve answers a marker request with the frames given, then the marker's refusal unless told to leave it
+	// unanswered, answers nothing else, and records each request's method and symbol
+	serve := func(beforeMarker []string, refuseMarker bool) (mockws.WsMockFunc, func() []string) {
+		var mu sync.Mutex
+		var requests []string
+		return func(_ testing.TB, msg []byte, conn *gws.Conn) error {
+				var req struct {
+					Method string                        `json:"method"`
+					Param  WebsocketFuturesChannelParams `json:"param"`
+				}
+				if err := json.Unmarshal(msg, &req); err != nil {
+					return err
+				}
+				mu.Lock()
+				requests = append(requests, req.Method+" "+req.Param.Symbol)
+				mu.Unlock()
+				if !strings.HasPrefix(req.Param.Symbol, futuresResyncMarkerPrefix) {
+					return nil
+				}
+				for _, frame := range beforeMarker {
+					if err := conn.WriteMessage(gws.TextMessage, []byte(frame)); err != nil {
+						return err
+					}
+				}
+				if !refuseMarker {
+					return nil
+				}
+				return conn.WriteMessage(gws.TextMessage, []byte(`{"channel":"rs.error","data":"Contract [`+req.Param.Symbol+`] not exists","ts":1792842495741}`))
+			}, func() []string {
+				mu.Lock()
+				defer mu.Unlock()
+				return slices.Clone(requests)
+			}
+	}
+	const refusal = `{"channel":"rs.error","data":"Contract [BTC_USDT] not exists","ts":1792842495741}`
+
+	t.Run("live", func(t *testing.T) {
+		t.Parallel()
+		live := newLiveWebsocketExchange(t, livePublic)
+		conn, err := live.Websocket.GetConnection(futuresPublicConnection)
+		require.NoError(t, err, "GetConnection must not error")
+		sub := tickerSubscription("ETH_USDT")
+		require.NoError(t, live.WebsocketFuturesSubscribe(t.Context(), conn, subscription.List{sub}), "WebsocketFuturesSubscribe must subscribe on the venue")
+		require.NoError(t, live.WebsocketFuturesUnsubscribe(t.Context(), conn, subscription.List{sub}), "WebsocketFuturesUnsubscribe must not error")
+		assert.Nil(t, live.Websocket.GetSubscription(sub), "the unsubscribed channel should be removed")
+		assert.NotContains(t, futuresRepliesOwed(live), conn, "the venue should answer the unsubscription's marker, so the connection owes no reply")
+	})
+
+	t.Run("nothing to send", func(t *testing.T) {
+		t.Parallel()
+		ex := newFuturesWebsocketTestExchange(t)
+		handle, requests := serve(nil, true)
+		conn := dialFuturesTestVenue(t, ex, handle)
+		unpaired := tickerSubscription("BTC_USDT")
+		unpaired.Pairs = nil
+		err := ex.WebsocketFuturesUnsubscribe(t.Context(), conn, subscription.List{unpaired})
+		assert.ErrorIs(t, err, subscription.ErrNotSinglePair, "an unsubscription the venue can't take should be returned")
+		assert.Empty(t, requests(), "no marker should follow when no unsubscription was sent")
+	})
+
+	t.Run("holds its own connection's lock alone", func(t *testing.T) {
+		t.Parallel()
+		ex := newFuturesWebsocketTestExchange(t)
+		waitingHandle, waitingRequests := serve(nil, false)
+		waiting := dialFuturesTestVenue(t, ex, waitingHandle)
+		answeredHandle, answeredRequests := serve(nil, true)
+		answered := dialFuturesTestVenue(t, ex, answeredHandle)
+		waitingSub, answeredSub := tickerSubscription("BTC_USDT"), tickerSubscription("ETH_USDT")
+		require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(waiting, waitingSub), "AddSuccessfulSubscriptions must not error")
+		require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(answered, answeredSub), "AddSuccessfulSubscriptions must not error")
+		// The waiting connection's marker goes unanswered, so its unsubscription holds that connection's lock for twice
+		// the response limit, or until the test cancels it
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		done := make(chan error, 1)
+		go func() { done <- ex.WebsocketFuturesUnsubscribe(ctx, waiting, subscription.List{waitingSub}) }()
+		require.Eventually(t, func() bool { return len(waitingRequests()) == 2 }, 10*time.Second, time.Millisecond, "the waiting connection's marker must be sent")
+		require.NoError(t, ex.WebsocketFuturesUnsubscribe(t.Context(), answered, subscription.List{answeredSub}), "WebsocketFuturesUnsubscribe must not error")
+		select {
+		case <-done:
+			assert.Fail(t, "an unsubscription on another connection should not wait for one awaiting its marker's reply")
+		default:
+			cancel()
+			select {
+			case err := <-done:
+				require.NoError(t, err, "an unsubscription whose marker goes unanswered must still succeed")
+			case <-time.After(time.Minute):
+				require.FailNow(t, "the unsubscription must return once its context is cancelled")
+			}
+		}
+		requests := answeredRequests()
+		require.Len(t, requests, 2, "the other connection must be sent its unsubscription and a marker")
+		assert.Equal(t, "unsub.ticker ETH_USDT", requests[0], "the other connection should be sent its unsubscription")
+		assert.True(t, strings.HasPrefix(requests[1], "sub.ticker "+futuresResyncMarkerPrefix), "the other connection's unsubscription should be followed by its own marker")
+		assert.Equal(t, map[websocket.Connection]int{waiting: 2}, futuresRepliesOwed(ex), "only the connection whose marker went unanswered should owe replies")
+	})
+
+	// A reply owed by an earlier request comes before the unsubscription's refusal and the marker's, and all are drained
+	t.Run("reply owed", func(t *testing.T) {
+		t.Parallel()
+		ex := newFuturesWebsocketTestExchange(t)
+		handle, requests := serve([]string{`{"channel":"rs.sub.ticker","data":"success","ts":1792842495741}`, refusal}, true)
+		conn := dialFuturesTestVenue(t, ex, handle)
+		sub := tickerSubscription("BTC_USDT")
+		require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, sub), "AddSuccessfulSubscriptions must not error")
+		ex.futuresConnectionState(conn).repliesOwed = 1
+		require.NoError(t, ex.WebsocketFuturesUnsubscribe(t.Context(), conn, subscription.List{sub}), "WebsocketFuturesUnsubscribe must not error once the marker is answered")
+		assert.Empty(t, futuresRepliesOwed(ex), "no reply should be owed once the marker is answered")
+		assert.Empty(t, ex.Websocket.GetSubscriptions(), "the unsubscribed channel should be removed")
+		assert.Equal(t, []string{"unsub.ticker BTC_USDT", "sub.ticker gct-resync-1"}, requests(), "the unsubscription should be followed by one marker")
+		err := relayedError(t, ex)
+		assert.ErrorIs(t, err, errFuturesWebsocketRejected, "the unsubscription's refusal should be reported")
+		assert.ErrorContains(t, err, "Contract [BTC_USDT]", "the refusal reported should be the unsubscription's")
+		requireNothingRelayed(t, ex)
+	})
+
+	// The marker's wait can end at its context's deadline, after the replies it waits for or with none, and each refusal
+	// it read is reported all the same
+	for name, beforeMarker := range map[string][]string{
+		"marker unanswered":                   nil,
+		"marker unanswered after a refusal":   {refusal},
+		"marker unanswered after its replies": {refusal, `{"channel":"rs.sub.ticker","data":"success","ts":1792842495741}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				defer synctest.Sleep(time.Minute)
+				ex := newFuturesWebsocketTestExchange(t)
+				handle, requests := serve(beforeMarker, false)
+				conn := dialFuturesTestVenue(t, ex, handle)
+				sub := tickerSubscription("BTC_USDT")
+				require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, sub), "AddSuccessfulSubscriptions must not error")
+				// Long enough for the connection's rate limiter to let the marker follow the unsubscription
+				ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+				defer cancel()
+				done := make(chan error, 1)
+				// Taken before the unsubscription starts, as a lookup waiting on a lock it holds would hang the bubble
+				state := ex.futuresConnectionState(conn)
+				go func() { done <- ex.WebsocketFuturesUnsubscribe(ctx, conn, subscription.List{sub}) }()
+				synctest.Wait()
+				held := !state.mu.TryLock()
+				if !held {
+					state.mu.Unlock()
+				}
+				require.NoError(t, <-done, "an unsubscription whose marker goes unanswered must still succeed, leaving the replies owed")
+				assert.True(t, held, "the request lock should be held until the marker's wait ends, so that no other request is sent meanwhile")
+				assert.Equal(t, 2, futuresRepliesOwed(ex)[conn], "the connection should owe the unsubscription's reply and the marker's")
+				assert.Empty(t, ex.Websocket.GetSubscriptions(), "the unsubscription was sent, so its channel should be removed")
+				assert.Equal(t, []string{"unsub.ticker BTC_USDT", "sub.ticker gct-resync-1"}, requests(), "the unsubscription should be followed by one marker")
+				if beforeMarker != nil {
+					err := relayedError(t, ex)
+					assert.ErrorIs(t, err, errFuturesWebsocketRejected, "a refusal the marker's wait collected should be reported")
+					assert.ErrorContains(t, err, "Contract [BTC_USDT]", "the refusal reported should be the unsubscription's")
+				}
+				assert.ErrorIs(t, relayedError(t, ex), errFuturesWebsocketOutOfStep, "the unanswered marker should be reported")
+				requireNothingRelayed(t, ex)
+			})
+		})
+	}
+
+	// The replies to unsubscriptions and their marker can come after the marker's wait ends; the next request then
+	// drains them all before it is sent, and gets its own reply
+	t.Run("replies after the marker's wait", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			defer synctest.Sleep(time.Minute)
+			ex := newFuturesWebsocketTestExchange(t)
+			var mu sync.Mutex
+			var requests []string
+			conn := dialFuturesTestVenue(t, ex, func(_ testing.TB, msg []byte, c *gws.Conn) error {
+				var req struct {
+					Method string                        `json:"method"`
+					Param  WebsocketFuturesChannelParams `json:"param"`
+				}
+				if err := json.Unmarshal(msg, &req); err != nil {
+					return err
+				}
+				mu.Lock()
+				requests = append(requests, req.Method+" "+req.Param.Symbol)
+				mu.Unlock()
+				// Every request is answered 400 ms after it is read: a listed contract's subscription is acknowledged, and
+				// any other request refused
+				time.Sleep(400 * time.Millisecond)
+				reply := `{"channel":"rs.error","data":"Contract [` + req.Param.Symbol + `] not exists","ts":1792842495741}`
+				if req.Param.Symbol == "BTC_USDT" {
+					reply = `{"channel":"rs.` + req.Method + `","data":"success","ts":1792842495741}`
+				}
+				return c.WriteMessage(gws.TextMessage, []byte(reply))
+			})
+			delisted := subscription.List{tickerSubscription("NOPE_USDT"), tickerSubscription("GONE_USDT")}
+			require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, delisted...), "AddSuccessfulSubscriptions must not error")
+			ctx, cancel := context.WithTimeout(t.Context(), 250*time.Millisecond)
+			defer cancel()
+			require.NoError(t, ex.WebsocketFuturesUnsubscribe(ctx, conn, delisted), "an unsubscription whose marker's wait ends must still succeed")
+			assert.Equal(t, 3, futuresRepliesOwed(ex)[conn], "the connection should owe both refusals and the marker's")
+			assert.ErrorIs(t, relayedError(t, ex), errFuturesWebsocketOutOfStep, "the marker's ended wait should be reported")
+			err := ex.futuresWebsocketRequest(t.Context(), conn, &WebsocketFuturesRequest{Method: "sub.deal", Param: &WebsocketFuturesChannelParams{Symbol: "BTC_USDT"}})
+			require.NoError(t, err, "the next request must be answered by its own reply once the replies owed are drained")
+			assert.Empty(t, futuresRepliesOwed(ex), "no reply should be owed once a marker is answered")
+			// The refusals drained are reported, and the earlier marker's refusal, drained with them, is not
+			for _, symbol := range []string{"NOPE_USDT", "GONE_USDT"} {
+				err := relayedError(t, ex)
+				assert.ErrorIsf(t, err, errFuturesWebsocketRejected, "the refused unsubscription from %s should be reported", symbol)
+				assert.ErrorContainsf(t, err, "Contract ["+symbol+"]", "the refusal reported should be %s's", symbol)
+			}
+			requireNothingRelayed(t, ex)
+			mu.Lock()
+			defer mu.Unlock()
+			assert.Equal(t, []string{"unsub.ticker NOPE_USDT", "unsub.ticker GONE_USDT", "sub.ticker gct-resync-1", "sub.ticker gct-resync-2", "sub.deal BTC_USDT"}, requests,
+				"the next request should be sent after one marker drains the replies owed")
+		})
+	})
+}
+
+func TestReportFuturesWebsocketError(t *testing.T) {
+	t.Parallel()
+	ex := newFuturesWebsocketTestExchange(t)
+	ex.Websocket.DataHandler = stream.NewRelay(1)
+	relayedFirst := errors.New("relayed")
+	ex.reportFuturesWebsocketError(t.Context(), relayedFirst)
+	// The relay is full, so the next error is logged rather than relayed, without waiting for room
+	ex.reportFuturesWebsocketError(t.Context(), errors.New("logged"))
+	assert.Equal(t, relayedFirst, relayed(t, ex), "the error reported while the relay had room should be relayed")
+	requireNothingRelayed(t, ex)
+}
+
+func TestWebsocketFuturesSubscribePrivate(t *testing.T) {
+	t.Parallel()
+
+	t.Run("logs in once and relays the pushes of the channels subscribed", func(t *testing.T) {
+		t.Parallel()
+		ex := newFuturesWebsocketTestExchange(t)
+		ex.SetCredentials(&accounts.Credentials{Key: "test-key", Secret: "test-secret"})
+		ex.API.AuthenticatedWebsocketSupport = true
+		ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+		venue := new(futuresVenue)
+		require.NoError(t, connectFuturesVenue(t, ex, venue, subscription.List{
+			{Enabled: true, Asset: asset.Futures, Channel: subscription.MyOrdersChannel, Authenticated: true},
+			{Enabled: true, Asset: asset.Futures, Channel: subscription.MyAccountChannel, Authenticated: true},
+		}), "Connect must not error")
+		assert.Equal(t, []string{futuresMethodLogin}, venue.methods(), "the connection should log in once and subscribe to nothing, as the venue pushes every private channel")
+		assert.Len(t, ex.Websocket.GetSubscriptions(), 2, "the private subscriptions should be recorded")
+
+		venue.push(t, futuresOrderFrame)
+		detail, ok := relayed(t, ex).(*order.Detail)
+		require.True(t, ok, "the pushed order must be relayed")
+		assert.Equal(t, futuresOrderFrameDetail(ex.Name), detail, "the pushed order should be relayed")
+	})
+
+	t.Run("relays a push that comes with the login's reply", func(t *testing.T) {
+		t.Parallel()
+		ex := newFuturesWebsocketTestExchange(t)
+		ex.SetCredentials(&accounts.Credentials{Key: "test-key", Secret: "test-secret"})
+		ex.API.AuthenticatedWebsocketSupport = true
+		ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+		// The venue pushes the private channels once a login is accepted, so a push can come no later than its reply
+		venue := &futuresVenue{beforeLogin: futuresOrderFrame}
+		atLogin := make(chan []subscription.State, 1)
+		venue.atLogin = func() {
+			subs := ex.Websocket.GetSubscriptions()
+			states := make([]subscription.State, 0, len(subs))
+			for _, s := range subs {
+				states = append(states, s.State())
+			}
+			atLogin <- states
+		}
+		require.NoError(t, connectFuturesVenue(t, ex, venue, subscription.List{
+			{Enabled: true, Asset: asset.Futures, Channel: subscription.MyOrdersChannel, Authenticated: true},
+		}), "Connect must not error")
+		select {
+		case states := <-atLogin:
+			assert.Equal(t, []subscription.State{subscription.SubscribingState}, states, "the private subscription should be recorded, as subscribing, before the login is sent")
+		default:
+			require.Fail(t, "the login must reach the venue")
+		}
+		detail, ok := relayed(t, ex).(*order.Detail)
+		require.True(t, ok, "the order pushed with the login's reply must be relayed")
+		assert.Equal(t, futuresOrderFrameDetail(ex.Name), detail, "the order pushed with the login's reply should be relayed")
+		subs := ex.Websocket.GetSubscriptions()
+		require.Len(t, subs, 1, "the private subscription must be recorded")
+		assert.Equal(t, subscription.SubscribedState, subs[0].State(), "the private subscription should be subscribed once the login is accepted")
+	})
+
+	t.Run("refuses a subscription already held", func(t *testing.T) {
+		t.Parallel()
+		ex := newFuturesWebsocketTestExchange(t)
+		ex.SetCredentials(&accounts.Credentials{Key: "test-key", Secret: "test-secret"})
+		ex.API.AuthenticatedWebsocketSupport = true
+		ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+		venue := new(futuresVenue)
+		conn := dialFuturesTestVenue(t, ex, venue.handle)
+		held := &subscription.Subscription{Enabled: true, Asset: asset.Futures, Channel: subscription.MyOrdersChannel, Authenticated: true, QualifiedChannel: futuresChannelOrder}
+		require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, held), "AddSuccessfulSubscriptions must not error")
+		err := ex.websocketFuturesSubscribePrivate(t.Context(), conn, subscription.List{held})
+		require.ErrorIs(t, err, websocket.ErrSubscriptionFailure, "a subscription already held must fail to subscribe")
+		assert.ErrorIs(t, err, subscription.ErrDuplicate, "the failure should say the subscription is held already")
+		assert.Empty(t, venue.methods(), "nothing should be sent when no subscription could be recorded")
+		assert.Equal(t, subscription.SubscribedState, held.State(), "the subscription already held should stay subscribed")
+	})
+
+	t.Run("keeps the public subscriptions when the login is refused", func(t *testing.T) {
+		t.Parallel()
+		ex := newFuturesWebsocketTestExchange(t)
+		ex.SetCredentials(&accounts.Credentials{Key: "test-key", Secret: "test-secret"})
+		ex.API.AuthenticatedWebsocketSupport = true
+		ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+		err := connectFuturesVenue(t, ex, &futuresVenue{refuse: "test-key"}, subscription.List{
+			{Enabled: true, Asset: asset.Futures, Channel: subscription.TickerChannel},
+			{Enabled: true, Asset: asset.Futures, Channel: subscription.MyOrdersChannel, Authenticated: true},
+		})
+		require.ErrorIs(t, err, errFuturesWebsocketRejected, "a refused login must be reported")
+		subs := ex.Websocket.GetSubscriptions()
+		require.Len(t, subs, 2, "the public subscriptions must survive a refused login")
+		for _, s := range subs {
+			assert.Equalf(t, subscription.TickerChannel, s.Channel, "%s should not be recorded after a refused login", s.QualifiedChannel)
+		}
+	})
+
+	t.Run("live", func(t *testing.T) {
+		t.Parallel()
+		live := newLiveWebsocketExchange(t, liveReadOnly)
+		conn, err := live.Websocket.GetConnection(futuresPrivateConnection)
+		require.NoError(t, err, "GetConnection must not error")
+		sub := &subscription.Subscription{Enabled: true, Asset: asset.Futures, Channel: subscription.MyAccountChannel, Authenticated: true, QualifiedChannel: futuresChannelAsset}
+		require.NoError(t, live.websocketFuturesSubscribePrivate(t.Context(), conn, subscription.List{sub}), "websocketFuturesSubscribePrivate must log in on the venue")
+		assert.Equal(t, subscription.SubscribedState, sub.State(), "the private subscription should be subscribed once the venue accepts the login")
+		assert.NoError(t, live.websocketFuturesUnsubscribePrivate(t.Context(), conn, subscription.List{sub}), "websocketFuturesUnsubscribePrivate should not error")
+		assert.Nil(t, live.Websocket.GetSubscription(sub), "the private subscription should be removed")
+	})
+}
+
+func TestWebsocketFuturesUnsubscribePrivate(t *testing.T) {
+	t.Parallel()
+	ex := newFuturesWebsocketTestExchange(t)
+	venue := new(futuresVenue)
+	conn := dialFuturesTestVenue(t, ex, venue.handle)
+	orders := &subscription.Subscription{Enabled: true, Asset: asset.Futures, Channel: subscription.MyOrdersChannel, Authenticated: true, QualifiedChannel: futuresChannelOrder}
+	account := &subscription.Subscription{Enabled: true, Asset: asset.Futures, Channel: subscription.MyAccountChannel, Authenticated: true, QualifiedChannel: futuresChannelAsset}
+	require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, orders, account), "AddSuccessfulSubscriptions must not error")
+
+	require.NoError(t, ex.websocketFuturesUnsubscribePrivate(t.Context(), conn, subscription.List{orders}), "websocketFuturesUnsubscribePrivate must not error")
+	assert.Equal(t, subscription.UnsubscribedState, orders.State(), "the unsubscribed channel should be unsubscribed")
+	assert.Nil(t, ex.Websocket.GetSubscription(orders), "the unsubscribed channel should be removed")
+	assert.Same(t, account, ex.Websocket.GetSubscription(account), "the channel still subscribed should be kept")
+	assert.Empty(t, venue.methods(), "nothing should be sent, as the venue has no private unsubscription")
+
+	require.NoError(t, ex.WebsocketFuturesHandleData(t.Context(), conn, []byte(futuresOrderFrame)), "WebsocketFuturesHandleData must not error")
+	requireNothingRelayed(t, ex)
+
+	err := ex.websocketFuturesUnsubscribePrivate(t.Context(), conn, subscription.List{orders})
+	assert.ErrorIs(t, err, subscription.ErrNotFound, "a channel no longer subscribed should not be unsubscribed again")
+}
