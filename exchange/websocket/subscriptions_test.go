@@ -2574,6 +2574,15 @@ func TestUnsubscribeFromSetup(t *testing.T) {
 	})
 }
 
+type subscribeToSetupContextKey string
+
+const subscribeToSetupCallerKey subscribeToSetupContextKey = "subscribe-to-setup"
+
+// The context key registry is process-wide, so the key is registered before any test runs
+func init() {
+	common.RegisterContextKey(subscribeToSetupCallerKey)
+}
+
 func TestSubscribeToSetup(t *testing.T) {
 	t.Parallel()
 	legacy := NewManager()
@@ -2880,19 +2889,16 @@ func TestSubscribeToSetup(t *testing.T) {
 
 		t.Run("optional setup retired alone, its restore relayed with its caller's context values", func(t *testing.T) {
 			t.Parallel()
-			type contextKey string
-			const key contextKey = "subscribe-to-setup"
-			common.RegisterContextKey(key)
 			m := newOptionalReportManager(t, nil, "account")
 			account := m.connectionManager[1]
 			require.True(t, m.isolateConnectionFault(t.Context(), optionalFault(m.snapshotManagedConnections(account)[0])), "isolateConnectionFault must handle the optional setup's fault")
 			require.Len(t, drainReports(m), 1, "the optional setup must be reported lost")
 			retryDue(m, account)
-			require.NoError(t, m.SubscribeToSetup(context.WithValue(t.Context(), key, "caller"), "account", subscription.List{{Channel: "runtime"}}), "SubscribeToSetup must reconnect the optional setup")
+			require.NoError(t, m.SubscribeToSetup(context.WithValue(t.Context(), subscribeToSetupCallerKey, "caller"), "account", subscription.List{{Channel: "runtime"}}), "SubscribeToSetup must reconnect the optional setup")
 			require.Len(t, m.DataHandler.C, 1, "SubscribeToSetup must relay one report")
 			payload := <-m.DataHandler.C
 			require.IsType(t, ConnectionRestored{}, payload.Data, "SubscribeToSetup must report a restore")
-			assert.Equal(t, "caller", payload.Ctx[key], "SubscribeToSetup should relay the restore with its caller's context values")
+			assert.Equal(t, "caller", payload.Ctx[subscribeToSetupCallerKey], "SubscribeToSetup should relay the restore with its caller's context values")
 		})
 
 		t.Run("setup a reconnect left without connections", func(t *testing.T) {
@@ -2945,7 +2951,14 @@ func TestSubscribeToSetup(t *testing.T) {
 		// The setup is reported lost before its retirement waits on the disconnect hook, so it still holds its connection
 		lost := requireConnectionReport[ConnectionLost](t, m)
 		require.Equal(t, "account", lost.MessageFilter, "the optional setup must be reported lost")
-		require.ErrorIs(t, m.SubscribeToSetup(t.Context(), "public", subscription.List{nil}), common.ErrNilPointer, "SubscribeToSetup must refuse a nil subscription")
+		refused := make(chan error, 1)
+		go func() { refused <- m.SubscribeToSetup(t.Context(), "public", subscription.List{nil}) }()
+		select {
+		case err := <-refused:
+			require.ErrorIs(t, err, common.ErrNilPointer, "SubscribeToSetup must refuse a nil subscription")
+		case <-time.After(5 * time.Second):
+			require.FailNow(t, "SubscribeToSetup must refuse a nil subscription without waiting on the retirement")
+		}
 		assert.Empty(t, drainReports(m), "SubscribeToSetup should report nothing for a call it refuses")
 		close(release)
 		select {

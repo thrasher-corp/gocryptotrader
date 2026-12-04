@@ -4276,8 +4276,18 @@ func TestIsolateConnectionFault(t *testing.T) {
 		}), accountSetup)
 		require.NoError(t, m.Connect(t.Context()), "Connect must not error")
 		account := m.connectionManager[1]
-		require.True(t, m.isolateConnectionFault(t.Context(), optionalFault(m.snapshotManagedConnections(account)[0])), "isolateConnectionFault must handle the optional setup's fault")
-		reports := drainReports(m)
+		fault := optionalFault(m.snapshotManagedConnections(account)[0])
+		type isolated struct {
+			handled bool
+			reports []any
+		}
+		got, ok := lifecycleWithin(t, func() isolated {
+			handled := m.isolateConnectionFault(t.Context(), fault)
+			return isolated{handled: handled, reports: drainReports(m)}
+		})
+		require.True(t, ok, "isolateConnectionFault must return within five seconds")
+		require.True(t, got.handled, "isolateConnectionFault must handle the optional setup's fault")
+		reports := got.reports
 		require.Len(t, reports, 2, "the loss and the disconnect hook's payload must be relayed")
 		assert.IsType(t, ConnectionLost{}, reports[0], "isolateConnectionFault should report the setup lost before its disconnect hook runs")
 		assert.Equal(t, "disconnected", reports[1], "the disconnect hook should run as the setup is retired")
