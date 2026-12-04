@@ -1,9 +1,13 @@
 package fixer
 
 import (
+	"net/http"
 	"testing"
 
+	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/currency/forexprovider/base"
+	"github.com/thrasher-corp/gocryptotrader/internal/testing/livetest"
+	"github.com/thrasher-corp/gocryptotrader/internal/testing/standin"
 )
 
 // Please set API key and apikey subscription level for correct due diligence
@@ -13,12 +17,30 @@ var f Fixer
 
 var isSetup bool
 
+// missingAccessKeyReply is apilayer's reply to a request without an access key, captured live
+const missingAccessKeyReply = `{
+  "success": false,
+  "error": {
+    "code": 101,
+    "type": "missing_access_key",
+    "info": "You have not supplied an API Access Key. [Required format: access_key=YOUR_ACCESS_KEY]"
+  }
+}`
+
+// noAccessKeyReply answers requests the way Fixer answers a client without an access key
+var noAccessKeyReply = standin.HostReplies(map[string]standin.Reply{
+	"data.fixer.io": {Status: http.StatusUnauthorized, Body: missingAccessKeyReply},
+})
+
 func setup(t *testing.T) {
 	t.Helper()
 	if !isSetup {
 		err := f.Setup(base.Settings{})
 		if err != nil {
 			t.Fatal("Setup error", err)
+		}
+		if livetest.Mock {
+			require.NoError(t, f.Requester.SetHTTPClient(standin.Client(noAccessKeyReply)), "SetHTTPClient must not error")
 		}
 		isSetup = true
 	}

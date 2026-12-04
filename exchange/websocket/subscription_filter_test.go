@@ -90,7 +90,7 @@ func TestSetSubscriptionFilter(t *testing.T) {
 		replacementDone := make(chan struct{})
 		generate := setup.GenerateSubscriptions
 		startReplacement := true
-		setup.GenerateSubscriptions = func() (subscription.List, error) {
+		setup.GenerateSubscriptions = func(ctx context.Context) (subscription.List, error) {
 			if startReplacement {
 				startReplacement = false
 				go func() {
@@ -106,7 +106,7 @@ func TestSetSubscriptionFilter(t *testing.T) {
 				case <-time.After(100 * time.Millisecond):
 				}
 			}
-			return generate()
+			return generate(ctx)
 		}
 		require.NoError(t, m.Setup(setup), "manager setup must succeed")
 		// Exercise the refresh without starting the connection monitors.
@@ -158,7 +158,7 @@ func TestSetSubscriptionFilter(t *testing.T) {
 					conn.SetURL(cfg.url + "/session")
 					return conn.Dial(ctx, dialer, nil, nil)
 				},
-				GenerateSubscriptions: func() (subscription.List, error) { return cfg.subs.Clone(), nil },
+				GenerateSubscriptions: func(context.Context) (subscription.List, error) { return cfg.subs.Clone(), nil },
 				Subscriber:            currySimpleSubConn(m),
 				Unsubscriber:          currySimpleUnsubConn(m),
 				Handler:               func(context.Context, Connection, []byte) error { return nil },
