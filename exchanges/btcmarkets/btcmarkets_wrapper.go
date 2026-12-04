@@ -201,7 +201,7 @@ func (e *Exchange) UpdateTradablePairs(ctx context.Context) error {
 
 // UpdateTickers updates the ticker for all currency pairs of a given asset type
 func (e *Exchange) UpdateTickers(ctx context.Context, a asset.Item) error {
-	allPairs, err := e.GetEnabledPairs(a)
+	allPairs, err := e.GetAvailablePairs(a)
 	if err != nil {
 		return err
 	}
@@ -211,12 +211,12 @@ func (e *Exchange) UpdateTickers(ctx context.Context, a asset.Item) error {
 		return err
 	}
 
-	if len(allPairs) != len(tickers) {
-		return errors.New("enabled pairs differ from returned tickers")
-	}
-
+	prices := make([]ticker.Price, 0, len(tickers))
 	for x := range tickers {
-		if err := ticker.ProcessTicker(&ticker.Price{
+		if !allPairs.Contains(tickers[x].MarketID, true) {
+			continue
+		}
+		prices = append(prices, ticker.Price{
 			Pair:         tickers[x].MarketID,
 			Last:         tickers[x].LastPrice,
 			High:         tickers[x].High24Hour,
@@ -227,11 +227,9 @@ func (e *Exchange) UpdateTickers(ctx context.Context, a asset.Item) error {
 			LastUpdated:  time.Now(),
 			ExchangeName: e.Name,
 			AssetType:    a,
-		}); err != nil {
-			return err
-		}
+		})
 	}
-	return nil
+	return e.ProcessRESTTickers(a, prices)
 }
 
 // UpdateTicker updates and returns the ticker for a currency pair

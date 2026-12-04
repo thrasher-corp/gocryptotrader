@@ -239,11 +239,11 @@ func (e *Exchange) UpdateTradablePairs(ctx context.Context) error {
 
 // UpdateTickers updates the ticker for all currency pairs of a given asset type
 func (e *Exchange) UpdateTickers(ctx context.Context, a asset.Item) error {
-	enabled, err := e.GetEnabledPairs(a)
+	available, err := e.GetAvailablePairs(a)
 	if err != nil {
 		return err
 	}
-	var tickers []*ticker.Price
+	var tickers []ticker.Price
 	switch a {
 	case asset.Spot:
 		standard, err := e.GetTickers(ctx, currency.EMPTYPAIR)
@@ -255,7 +255,7 @@ func (e *Exchange) UpdateTickers(ctx context.Context, a asset.Item) error {
 		if err != nil {
 			return err
 		}
-		tickers, err = e.spotTickers(slices.Concat(standard, leveraged), enabled)
+		tickers, err = e.spotTickers(slices.Concat(standard, leveraged), available)
 		if err != nil {
 			return err
 		}
@@ -264,34 +264,28 @@ func (e *Exchange) UpdateTickers(ctx context.Context, a asset.Item) error {
 		if err != nil {
 			return err
 		}
-		if tickers, err = e.contractTickers(data, enabled); err != nil {
+		if tickers, err = e.contractTickers(data, available); err != nil {
 			return err
 		}
 	default:
 		return fmt.Errorf("%w: %q", asset.ErrNotSupported, a)
 	}
-	var errs error
-	for _, t := range tickers {
-		if err := ticker.ProcessTicker(t); err != nil {
-			errs = common.AppendError(errs, err)
-		}
-	}
-	return errs
+	return e.ProcessRESTTickers(a, tickers)
 }
 
 // spotTickers returns the tickers of the pairs given
-func (e *Exchange) spotTickers(data []TickerResponse, pairs currency.Pairs) ([]*ticker.Price, error) {
+func (e *Exchange) spotTickers(data []TickerResponse, pairs currency.Pairs) ([]ticker.Price, error) {
 	wanted, err := e.symbolPairs(pairs, asset.Spot)
 	if err != nil {
 		return nil, err
 	}
-	tickers := make([]*ticker.Price, 0, len(pairs))
+	tickers := make([]ticker.Price, 0, len(pairs))
 	for i := range data {
 		pair, ok := wanted[data[i].Symbol]
 		if !ok {
 			continue
 		}
-		tickers = append(tickers, &ticker.Price{
+		tickers = append(tickers, ticker.Price{
 			ExchangeName:        e.Name,
 			Pair:                pair,
 			AssetType:           asset.Spot,
@@ -308,18 +302,18 @@ func (e *Exchange) spotTickers(data []TickerResponse, pairs currency.Pairs) ([]*
 }
 
 // contractTickers returns the tickers of the pairs given
-func (e *Exchange) contractTickers(data []ContractMarketDataResponse, pairs currency.Pairs) ([]*ticker.Price, error) {
+func (e *Exchange) contractTickers(data []ContractMarketDataResponse, pairs currency.Pairs) ([]ticker.Price, error) {
 	wanted, err := e.symbolPairs(pairs, asset.USDTMarginedFutures)
 	if err != nil {
 		return nil, err
 	}
-	tickers := make([]*ticker.Price, 0, len(pairs))
+	tickers := make([]ticker.Price, 0, len(pairs))
 	for i := range data {
 		pair, ok := wanted[data[i].Symbol]
 		if !ok {
 			continue
 		}
-		tickers = append(tickers, &ticker.Price{
+		tickers = append(tickers, ticker.Price{
 			ExchangeName: e.Name,
 			Pair:         pair,
 			AssetType:    asset.USDTMarginedFutures,
@@ -355,7 +349,7 @@ func (e *Exchange) UpdateTicker(ctx context.Context, p currency.Pair, a asset.It
 	if p.IsEmpty() {
 		return nil, currency.ErrCurrencyPairEmpty
 	}
-	var tickers []*ticker.Price
+	var tickers []ticker.Price
 	switch a {
 	case asset.Spot:
 		data, err := e.GetTickers(ctx, p)
@@ -383,7 +377,7 @@ func (e *Exchange) UpdateTicker(ctx context.Context, p currency.Pair, a asset.It
 	if len(tickers) == 0 {
 		return nil, fmt.Errorf("%w: %s %s", ticker.ErrTickerNotFound, p, a)
 	}
-	if err := ticker.ProcessTicker(tickers[0]); err != nil {
+	if err := ticker.ProcessTicker(&tickers[0]); err != nil {
 		return nil, err
 	}
 	return ticker.GetTicker(e.Name, p, a)
