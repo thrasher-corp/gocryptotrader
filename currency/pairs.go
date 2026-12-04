@@ -153,8 +153,10 @@ func (p Pairs) Contains(check Pair, exact bool) bool {
 // allocations, and pulls ahead as the list grows
 const containsAllLinearMax = 64
 
-// ContainsAll checks to see if all pairs supplied are contained within the original pairs list
-// A pair supplied more than once must be contained as many times, or ErrPairDuplication is returned
+// ContainsAll checks to see if all pairs supplied are contained within the original pairs list, and returns
+// ErrCurrencyPairsEmpty if no pairs are supplied. In the order supplied, each pair uses up one match in the list: the
+// first with none left returns ErrPairDuplication, or ErrPairNotContainedInAvailablePairs if the list has no match for
+// it at all
 func (p Pairs) ContainsAll(check Pairs, exact bool) error {
 	if len(check) == 0 {
 		return ErrCurrencyPairsEmpty

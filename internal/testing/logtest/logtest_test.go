@@ -1,6 +1,7 @@
 package logtest
 
 import (
+	"cmp"
 	"reflect"
 	"runtime"
 	"slices"
@@ -52,6 +53,62 @@ func TestCapture(t *testing.T) {
 		}
 		log.Infoln(log.Global, "own")
 		assert.Equal(t, []Line{{Header: "[INFO]", SubLogger: "LOG", Message: "own"}}, logged(), "Capture should keep its caller's line and drop the other goroutine's")
+	})
+
+	// logFromSiblingLiteral is a function literal of TestCapture, as the subtests' are, so that the literal it starts with
+	// go in a range-over-func loop logs from a frame named after TestCapture that belongs to no subtest
+	logFromSiblingLiteral := func(t *testing.T) {
+		t.Helper()
+		done := make(chan struct{})
+		for range slices.Values([]int{0}) {
+			go func() {
+				log.Infoln(log.Global, "elsewhere")
+				close(done)
+			}()
+		}
+		waitForLiteral(t, done)
+	}
+
+	t.Run("keeps a literal its caller starts with go in a range-over-func loop", func(t *testing.T) {
+		logged := Capture(t)
+		done := make(chan struct{})
+		for range slices.Values([]int{0}) {
+			go func() {
+				log.Infoln(log.Global, "started with go")
+				close(done)
+			}()
+		}
+		waitForLiteral(t, done)
+		logFromSiblingLiteral(t)
+		assertStartedWithGo(t, logged)
+	})
+
+	t.Run("keeps a literal a named caller starts with go in a range-over-func loop", func(t *testing.T) {
+		captureFromRange(t, logFromSiblingLiteral)
+	})
+
+	t.Run("keeps a literal a pointer method caller starts with go in a range-over-func loop", func(t *testing.T) {
+		new(methodCaller).captureFromRange(t, logFromSiblingLiteral)
+	})
+
+	t.Run("keeps a literal a value method caller starts with go in a range-over-func loop", func(t *testing.T) {
+		valueMethodCaller{}.captureFromRange(t, logFromSiblingLiteral)
+	})
+
+	t.Run("keeps a literal its caller starts with go in its second range-over-func loop", func(t *testing.T) {
+		logged := Capture(t)
+		for range slices.Values([]int{0}) {
+			logFromSiblingLiteral(t)
+		}
+		done := make(chan struct{})
+		for range slices.Values([]int{0}) {
+			go func() {
+				log.Infoln(log.Global, "started with go")
+				close(done)
+			}()
+		}
+		waitForLiteral(t, done)
+		assertStartedWithGo(t, logged)
 	})
 
 	t.Run("drops a subtest run as a named function", func(t *testing.T) {
@@ -156,6 +213,81 @@ func captureFromNamedFunction(t *testing.T) {
 	logAroundWorkers(t, Capture(t))
 }
 
+// captureFromRange runs the range-over-func literal case from a named caller, as the tests outside logtest call
+// Capture, with the loop and its go statement in the caller, as they give the literal's frame its name. It logs the
+// sibling literal's line first, where the literal subtest logs it last, so that each order starts on a fresh capture,
+// and starts its own literal from one called in the loop, so that the literal's frame continues the loop body's name
+// past one literal: captureFromRange-range1.1.1, or captureFromRange-range1.func1.1 when the loop body is inlined, which
+// renames the literal called in it, where the subtest's is TestCapture.funcN-range1.1
+func captureFromRange(t *testing.T, logElsewhere func(*testing.T)) {
+	t.Helper()
+	logged := Capture(t)
+	logElsewhere(t)
+	done := make(chan struct{})
+	for range slices.Values([]int{0}) {
+		func() {
+			go func() {
+				log.Infoln(log.Global, "started with go")
+				close(done)
+			}()
+		}()
+	}
+	waitForLiteral(t, done)
+	assertStartedWithGo(t, logged)
+}
+
+// methodCaller gives the range-over-func literal case a pointer method as Capture's caller, whose name holds its
+// receiver's type, (*methodCaller), where a function's does not
+type methodCaller struct{}
+
+func (*methodCaller) captureFromRange(t *testing.T, logElsewhere func(*testing.T)) {
+	t.Helper()
+	logged := Capture(t)
+	logElsewhere(t)
+	done := make(chan struct{})
+	for range slices.Values([]int{0}) {
+		go func() {
+			log.Infoln(log.Global, "started with go")
+			close(done)
+		}()
+	}
+	waitForLiteral(t, done)
+	assertStartedWithGo(t, logged)
+}
+
+// valueMethodCaller gives the range-over-func literal case a method with a value receiver as Capture's caller, whose
+// name holds its receiver's type without the parentheses and star of a pointer method's
+type valueMethodCaller struct{}
+
+func (valueMethodCaller) captureFromRange(t *testing.T, logElsewhere func(*testing.T)) {
+	t.Helper()
+	logged := Capture(t)
+	logElsewhere(t)
+	done := make(chan struct{})
+	for range slices.Values([]int{0}) {
+		go func() {
+			log.Infoln(log.Global, "started with go")
+			close(done)
+		}()
+	}
+	waitForLiteral(t, done)
+	assertStartedWithGo(t, logged)
+}
+
+func waitForLiteral(t *testing.T, done <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		require.FailNow(t, "the literal must log within 5 seconds")
+	}
+}
+
+func assertStartedWithGo(t *testing.T, logged func() []Line) {
+	t.Helper()
+	assert.Equal(t, []Line{{Header: "[INFO]", SubLogger: "LOG", Message: "started with go"}}, logged(), "Capture should keep the line of a literal its caller starts with go in a range-over-func loop and drop the other literal's")
+}
+
 // logAroundWorkers stops one worker before Capture's caller logs and one on each side of a read of the lines, as the
 // sync workers that other tests leave running can log at any point of the engine tests that use Capture, which read a
 // baseline before each check. The first worker's stack is shallow, as the sync workers' are, and the others' go beyond
@@ -241,6 +373,7 @@ func TestBelongsTo(t *testing.T) {
 	const function = "example.com/owner.TestOwner"
 	for _, tc := range []struct {
 		name    string
+		owner   string
 		frame   string
 		belongs bool
 	}{
@@ -254,7 +387,15 @@ func TestBelongsTo(t *testing.T) {
 		{name: "range-over-func loop body in a function literal", frame: function + ".func1-range1", belongs: true},
 		{name: "range-over-func loop body in a function literal in a range-over-func loop", frame: function + "-range1.1-range1", belongs: true},
 		{name: "another function", frame: "example.com/owner.TestOther"},
+		{name: "frame without a name", frame: ""},
+		{name: "literal's suffix without a function name", frame: ".func1"},
+		{name: "name in another letter case", frame: "example.com/owner.testOwner"},
+		{name: "name continued by an underscore", frame: function + "_worker"},
+		{name: "name continued by func without a dot", frame: function + "func1"},
+		{name: "name continued by range without a hyphen", frame: function + "range1"},
+		{name: "name continued by range in another letter case", frame: function + "-Range1"},
 		{name: "prefix without a dot boundary", frame: function + "s"},
+		{name: "tenth function literal with the first as the owner", owner: function + ".func1", frame: function + ".func10"},
 		{name: "name continued by a dot and a package path", frame: function + ".x/child.report"},
 		{name: "name continued by a dot and a nested package path", frame: function + ".x/child/grandchild.report"},
 		{name: "name continued by two dotted segments and a package path", frame: function + ".x.y/child.report"},
@@ -268,7 +409,8 @@ func TestBelongsTo(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			assert.Equalf(t, tc.belongs, belongsTo(tc.frame, function), "belongsTo should report %t for a frame named %s", tc.belongs, tc.frame)
+			owner := cmp.Or(tc.owner, function)
+			assert.Equalf(t, tc.belongs, belongsTo(tc.frame, owner), "belongsTo should report %t for a frame named %s and the function %s", tc.belongs, tc.frame, owner)
 		})
 	}
 }
