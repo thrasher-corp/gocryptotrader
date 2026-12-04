@@ -720,7 +720,7 @@ func TestSyncManagerSyncTicker(t *testing.T) {
 		go func() {
 			updated <- m.WebsocketUpdate(exch.GetName(), pair, asset.Spot, SyncItemTicker, nil)
 		}()
-		// Gives the update time to reach the pair's lock before the worker moves on to the batch state.
+		// Gives the update time to reach the pair's lock before the worker moves on to the batch refresh guard.
 		time.Sleep(20 * time.Millisecond)
 		openGate()
 		waitForClose(t, done, "syncTicker must return while a websocket update waits on its pair")
@@ -795,7 +795,7 @@ func TestSyncManagerGetTickerBatchRefreshGuard(t *testing.T) {
 		})
 	}
 
-	t.Run("concurrent first callers share one state", func(t *testing.T) {
+	t.Run("concurrent first callers share one guard", func(t *testing.T) {
 		t.Parallel()
 		for round := range 64 {
 			m := &SyncManager{}
