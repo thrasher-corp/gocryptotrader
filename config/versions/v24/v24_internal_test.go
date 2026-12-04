@@ -281,6 +281,7 @@ func TestGatewayBookGroup(t *testing.T) {
 		takes bool
 	}{
 		"unset":                  {nil, true},
+		"a nil pointer":          {(*string)(nil), false},
 		"a grouping as a number": {float64(100), true},
 		"two as a number":        {float64(2), true},
 		"an exponent":            {1e1, true},

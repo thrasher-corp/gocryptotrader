@@ -2639,6 +2639,11 @@ func (e *Exchange) orderTrades(ctx context.Context, d *order.Detail) ([]order.Tr
 			if f.SizeInQuote && price != 0 {
 				amount /= price
 			}
+			var total float64
+			// A US futures fill sized in contracts has no total: price times amount leaves out the contract's size
+			if d.AssetType != asset.Futures || f.SizeInQuote {
+				total = price * amount
+			}
 			trades = append(trades, order.TradeHistory{
 				Price:     price,
 				Amount:    amount,
@@ -2649,7 +2654,7 @@ func (e *Exchange) orderTrades(ctx context.Context, d *order.Detail) ([]order.Tr
 				Side:      d.Side,
 				Timestamp: f.TradeTime,
 				IsMaker:   f.LiquidityIndicator == LiquidityIndicatorMaker,
-				Total:     price * amount,
+				Total:     total,
 			})
 		}
 		if resp.Cursor == "" || len(resp.Fills) == 0 {

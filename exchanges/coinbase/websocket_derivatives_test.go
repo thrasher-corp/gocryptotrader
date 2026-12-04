@@ -146,7 +146,7 @@ func TestDerivativesBookGroup(t *testing.T) {
 			assert.Equalf(t, tc.exp, group, "derivativesBookGroup should name group %v", tc.value)
 		})
 	}
-	for name, value := range map[string]any{"unsupported group": "3", "boolean": true} {
+	for name, value := range map[string]any{"unsupported group": "3", "boolean": true, "a nil pointer": (*string)(nil)} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			_, err := derivativesBookGroup(map[string]any{"group": value})
@@ -166,6 +166,11 @@ func TestDerivativesChannelParameter(t *testing.T) {
 	assert.ErrorIs(t, err, errDerivativesChannelParameter, "derivativesChannelParameter should error for an empty parameter")
 	_, err = derivativesChannelParameter(map[string]any{"kind": 1}, "kind", derivativesChannelAny)
 	assert.ErrorIs(t, err, errDerivativesChannelParameter, "derivativesChannelParameter should error for a parameter that is not a string")
+	t.Run("a nil pointer", func(t *testing.T) {
+		t.Parallel()
+		_, err := derivativesChannelParameter(map[string]any{"kind": (*string)(nil)}, "kind", derivativesChannelAny)
+		assert.ErrorIs(t, err, errDerivativesChannelParameter, "derivativesChannelParameter should error for a nil pointer")
+	})
 }
 
 func TestDerivativesChannelCurrency(t *testing.T) {
@@ -187,7 +192,7 @@ func TestDerivativesChannelCurrency(t *testing.T) {
 			assert.Equalf(t, tc.exp, ccy, "derivativesChannelCurrency should name currency %v", tc.value)
 		})
 	}
-	for name, value := range map[string]any{"empty": "", "dotted": "B.TC", "float": 1.5} {
+	for name, value := range map[string]any{"empty": "", "dotted": "B.TC", "float": 1.5, "a nil pointer": (*string)(nil)} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			_, err := derivativesChannelCurrency(map[string]any{"currency": value})

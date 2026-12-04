@@ -6042,6 +6042,103 @@ func TestGetOrderInfo(t *testing.T) {
 		assert.Equal(t, "t2", d.Trades[0].TID, "GetOrderInfo should keep the fill no reversal undoes")
 		assert.Equal(t, 0.25, d.Trades[0].Amount, "GetOrderInfo should report the fill's own size")
 	})
+	t.Run("totals spot fills and leaves US futures fills sized in contracts without one", func(t *testing.T) {
+		t.Parallel()
+		const spotOrderID = "37f17b89-cd9e-41eb-9187-2df6aa72f895"
+		spotPrice, spotSize := 70000.44, 0.00137199
+		// A futures fill is of contracts, each 0.01 BTC, priced per BTC
+		futureFill := func(orderID, entryID, tradeID, productID, price, size, liquidity, side string) string {
+			return `{"entry_id":"` + entryID + `","trade_id":"` + tradeID + `","order_id":"` + orderID + `","trade_time":"2026-10-18T00:00:00Z","trade_type":"FILL","price":"` + price + `","size":"` + size +
+				`","commission":"0.2","product_id":"` + productID + `","liquidity_indicator":"` + liquidity + `","size_in_quote":false,"side":"` + side + `"}`
+		}
+		tradeTime := time.Date(2026, 10, 18, 0, 0, 0, 0, time.UTC)
+		for _, tc := range []struct {
+			name    string
+			orderID string
+			order   string
+			fills   []string
+			pair    currency.Pair
+			a       asset.Item
+			want    []order.TradeHistory
+		}{
+			{
+				name:    "a recorded spot fill",
+				orderID: spotOrderID,
+				order:   `{"order_id":"` + spotOrderID + `","product_id":"BTC-USD","product_type":"SPOT","side":"SELL","status":"FILLED","order_type":"LIMIT","time_in_force":"GOOD_UNTIL_CANCELLED","filled_size":"0.00137199","average_filled_price":"70000.44","filled_value":"96.0399036756","total_fees":"0.3841596147024","order_configuration":{"limit_limit_gtc":{"base_size":"0.00137199","quote_size":"96.0399036756","limit_price":"70000.44"}}}`,
+				fills:   []string{`{"entry_id":"f8b3aa2ba0825457bad20056c52cbe51177af5dd2f66dc55445640f95658f1f3","trade_id":"d006d1e0-cf64-4cdf-8fe1-8441221cd96f","order_id":"` + spotOrderID + `","trade_time":"2024-06-27T20:32:06.568973Z","trade_type":"FILL","price":"70000.44","size":"0.00137199","commission":"0.3841596147024","product_id":"BTC-USD","sequence_timestamp":"2024-06-27T20:32:06.574070Z","liquidity_indicator":"MAKER","size_in_quote":false,"user_id":"eec99928-3d46-5b38-a1ca-122d0e5fb7f0","side":"SELL","retail_portfolio_id":"eec99928-3d46-5b38-a1ca-122d0e5fb7f0","fillSource":"FILL_SOURCE_UNKNOWN","commission_detail_total":null,"option_legs":[],"order_data_source":"ORDER_DATA_SOURCE_UNKNOWN","future_legs":[],"realized_pl":"","product_type":"UNKNOWN_PRODUCT_TYPE"}`},
+				pair:    currency.NewBTCUSD(),
+				a:       asset.Spot,
+				want: []order.TradeHistory{
+					{Price: spotPrice, Amount: spotSize, Fee: 0.3841596147024, TID: "d006d1e0-cf64-4cdf-8fe1-8441221cd96f", Type: order.Limit, Side: order.Sell, Timestamp: time.Date(2024, 6, 27, 20, 32, 6, 568973000, time.UTC), IsMaker: true, Total: spotPrice * spotSize},
+				},
+			},
+			{
+				name:    "a perpetual style US futures contract's fills",
+				orderID: "ffffffff-0000-1111-2222-666666666666",
+				order:   `{"order_id":"ffffffff-0000-1111-2222-666666666666","product_id":"BIP-20DEC30-CDE","product_type":"FUTURE","side":"BUY","status":"FILLED","order_type":"LIMIT","time_in_force":"GOOD_UNTIL_CANCELLED","filled_size":"3","average_filled_price":"80003.33333333","filled_value":"2400.1","total_fees":"0.4","order_configuration":{"limit_limit_gtc":{"base_size":"3","limit_price":"80010"}}}`,
+				fills: []string{
+					futureFill("ffffffff-0000-1111-2222-666666666666", "e1", "t1", "BIP-20DEC30-CDE", "80000", "2", LiquidityIndicatorTaker, "BUY"),
+					futureFill("ffffffff-0000-1111-2222-666666666666", "e2", "t2", "BIP-20DEC30-CDE", "80010", "1", LiquidityIndicatorMaker, "BUY"),
+				},
+				pair: testFuturesPair,
+				a:    asset.Futures,
+				want: []order.TradeHistory{
+					{Price: 80000, Amount: 2, Fee: 0.2, TID: "t1", Type: order.Limit, Side: order.Buy, Timestamp: tradeTime},
+					{Price: 80010, Amount: 1, Fee: 0.2, TID: "t2", Type: order.Limit, Side: order.Buy, Timestamp: tradeTime, IsMaker: true},
+				},
+			},
+			{
+				name:    "a cancelled dated US futures order's fills",
+				orderID: "ffffffff-0000-1111-2222-888888888888",
+				order:   `{"order_id":"ffffffff-0000-1111-2222-888888888888","product_id":"BIT-30OCT26-CDE","product_type":"FUTURE","side":"SELL","status":"CANCELLED","order_type":"LIMIT","time_in_force":"GOOD_UNTIL_CANCELLED","filled_size":"2","average_filled_price":"82105","filled_value":"1642.1","total_fees":"0.4","order_configuration":{"limit_limit_gtc":{"base_size":"3","limit_price":"82100"}}}`,
+				fills: []string{
+					futureFill("ffffffff-0000-1111-2222-888888888888", "e3", "t3", "BIT-30OCT26-CDE", "82110", "1", LiquidityIndicatorTaker, "SELL"),
+					futureFill("ffffffff-0000-1111-2222-888888888888", "e4", "t4", "BIT-30OCT26-CDE", "82100", "1", LiquidityIndicatorMaker, "SELL"),
+				},
+				pair: currency.NewPairWithDelimiter("BIT", "30OCT26-CDE", currency.DashDelimiter),
+				a:    asset.Futures,
+				want: []order.TradeHistory{
+					{Price: 82110, Amount: 1, Fee: 0.2, TID: "t3", Type: order.Limit, Side: order.Sell, Timestamp: tradeTime},
+					{Price: 82100, Amount: 1, Fee: 0.2, TID: "t4", Type: order.Limit, Side: order.Sell, Timestamp: tradeTime, IsMaker: true},
+				},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				ex := newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if !assert.Equal(t, http.MethodGet, r.Method, "GetOrderInfo should only read the order and its fills") {
+						http.NotFound(w, r)
+						return
+					}
+					var body string
+					switch r.URL.Path {
+					case "/api/v3/brokerage/orders/historical/" + tc.orderID:
+						body = `{"order":` + tc.order + `}`
+					case "/api/v3/brokerage/orders/historical/fills":
+						q, err := url.ParseQuery(r.URL.RawQuery)
+						if !assert.NoError(t, err, "GetOrderInfo should send a well-formed query") || !assert.Equal(t, []string{tc.orderID}, q["order_ids"], "GetOrderInfo should list only the order's fills") || !assert.Empty(t, q["cursor"], "GetOrderInfo should list the fills from their first page") {
+							http.NotFound(w, r)
+							return
+						}
+						body = `{"fills":[` + strings.Join(tc.fills, ",") + `],"cursor":""}`
+					default:
+						assert.Failf(t, "GetOrderInfo should only read the order and its fills", "requested %s", r.URL.Path)
+						http.NotFound(w, r)
+						return
+					}
+					_, err := w.Write([]byte(body))
+					assert.NoError(t, err, "writing the response should not error")
+				}))
+				d, err := ex.GetOrderInfo(t.Context(), tc.orderID, tc.pair, tc.a)
+				require.NoError(t, err, "GetOrderInfo must not error")
+				want := slices.Clone(tc.want)
+				for i := range want {
+					want[i].Exchange = ex.Name
+				}
+				assert.Equal(t, want, d.Trades, "GetOrderInfo should report each fill's trade and total")
+			})
+		}
+	})
 	t.Run("finds a closed gateway order in the history", func(t *testing.T) {
 		t.Parallel()
 		closedOrder := func(id string) string {
@@ -6464,6 +6561,180 @@ func TestGetOrderInfo(t *testing.T) {
 			})
 		}
 	})
+}
+
+func TestOrderTrades(t *testing.T) {
+	t.Parallel()
+	const (
+		spotOrderID      = "ffffffff-0000-1111-2222-555555555555"
+		stopLimitOrderID = "ffffffff-0000-1111-2222-777777777777"
+		marketBuyOrderID = "ffffffff-0000-1111-2222-888888888888"
+		etherOrderID     = "ffffffff-0000-1111-2222-999999999999"
+		quoteOrderID     = "ffffffff-0000-1111-2222-aaaaaaaaaaaa"
+	)
+	// The constructed US futures fills name no product and the stop-limit sell no pair, so only its asset tells its
+	// fills from spot ones
+	fill := func(orderID, productID, entryID, tradeID, tradeType, price, size, liquidity, side string, sizeInQuote bool) string {
+		var product string
+		if productID != "" {
+			product = `,"product_id":"` + productID + `"`
+		}
+		return `{"entry_id":"` + entryID + `","trade_id":"` + tradeID + `","order_id":"` + orderID + `","trade_time":"2026-10-18T00:00:00Z"` + tradeType + `,"price":"` + price + `","size":"` + size +
+			`","commission":"0.2"` + product + `,"liquidity_indicator":"` + liquidity + `","size_in_quote":` + strconv.FormatBool(sizeInQuote) + `,"side":"` + side + `"}`
+	}
+	const tradeTypeFill = `,"trade_type":"FILL"`
+	// listFills serves each page of an order's fills once: the first for no cursor, and each after it only for the cursor
+	// the page before it sent back
+	listFills := func(t *testing.T, orderID string, pages []string) *Exchange {
+		t.Helper()
+		cursor := func(page int) string { return "page-" + strconv.Itoa(page) }
+		var (
+			mu     sync.Mutex
+			served int
+		)
+		return newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodGet || r.URL.Path != "/api/v3/brokerage/orders/historical/fills" {
+				assert.Failf(t, "orderTrades should only list fills", "requested %s %s", r.Method, r.URL)
+				http.NotFound(w, r)
+				return
+			}
+			q, err := url.ParseQuery(r.URL.RawQuery)
+			if !assert.NoError(t, err, "orderTrades should send a well-formed query") || !assert.Equal(t, []string{orderID}, q["order_ids"], "orderTrades should list only the order's fills") {
+				http.NotFound(w, r)
+				return
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			var sent []string
+			if served > 0 {
+				sent = []string{cursor(served)}
+			}
+			if !assert.Less(t, served, len(pages), "orderTrades should stop at the last page") || !assert.Equal(t, sent, q["cursor"], "orderTrades should send back only the cursor the last page sent") {
+				http.NotFound(w, r)
+				return
+			}
+			page := pages[served]
+			served++
+			var next string
+			if served < len(pages) {
+				next = cursor(served)
+			}
+			_, err = w.Write([]byte(`{"fills":[` + page + `],"cursor":"` + next + `"}`))
+			assert.NoError(t, err, "writing the response should not error")
+		}))
+	}
+	filled := []order.Status{order.Filled}
+	// An order executed in part is open, has its cancellation queued, is cancelled or has expired
+	partlyExecuted := []order.Status{order.PartiallyFilled, order.PendingCancel, order.PartiallyFilledCancelled, order.Expired}
+	spotPrice, spotSize := 70000.44, 0.00137199
+	openPrice, openFilled := 99900.83, 0.01
+	type fillTotal struct {
+		tradeID string
+		total   float64
+	}
+	for _, tc := range []struct {
+		name    string
+		orderID string
+		// statuses holds each status the order can hold with its figures
+		statuses []order.Status
+		// d holds the order's execution figures too, which no fill's total takes
+		d order.Detail
+		// pages holds each page's fills, joined by commas
+		pages []string
+		want  []fillTotal
+	}{
+		{
+			name:     "a recorded spot sell's fill totals its price and amount",
+			orderID:  "37f17b89-cd9e-41eb-9187-2df6aa72f895",
+			statuses: filled,
+			d:        order.Detail{Pair: currency.NewBTCUSD(), AssetType: asset.Spot, Side: order.Sell, Type: order.Limit, Price: spotPrice, Amount: spotSize, ExecutedAmount: spotSize, AverageExecutedPrice: spotPrice, Cost: 96.0399036756, Fee: 0.3841596147024},
+			pages:    []string{`{"entry_id":"f8b3aa2ba0825457bad20056c52cbe51177af5dd2f66dc55445640f95658f1f3","trade_id":"d006d1e0-cf64-4cdf-8fe1-8441221cd96f","order_id":"37f17b89-cd9e-41eb-9187-2df6aa72f895","trade_time":"2024-06-27T20:32:06.568973Z","trade_type":"FILL","price":"70000.44","size":"0.00137199","commission":"0.3841596147024","product_id":"BTC-USD","sequence_timestamp":"2024-06-27T20:32:06.574070Z","liquidity_indicator":"MAKER","size_in_quote":false,"user_id":"eec99928-3d46-5b38-a1ca-122d0e5fb7f0","side":"SELL","retail_portfolio_id":"eec99928-3d46-5b38-a1ca-122d0e5fb7f0","fillSource":"FILL_SOURCE_UNKNOWN","commission_detail_total":null,"option_legs":[],"order_data_source":"ORDER_DATA_SOURCE_UNKNOWN","future_legs":[],"realized_pl":"","product_type":"UNKNOWN_PRODUCT_TYPE"}`},
+			want:     []fillTotal{{"d006d1e0-cf64-4cdf-8fe1-8441221cd96f", spotPrice * spotSize}},
+		},
+		{
+			name:     "a recorded spot buy of one BTC totals its price and amount",
+			orderID:  "439e8aa4-47ab-48f6-bb44-33907960e92f",
+			statuses: filled,
+			d:        order.Detail{Pair: currency.NewBTCUSD(), AssetType: asset.Spot, Side: order.Buy, Type: order.Limit, Price: 60100, Amount: 1, ExecutedAmount: 1, AverageExecutedPrice: 60000.44, Cost: 60000.44, Fee: 480.00352},
+			pages:    []string{`{"entry_id":"49e5397c27030f629a3f02c8a359022fa295b96681e1a630b4dd94eca3837582","trade_id":"0b639999-60d1-4b9c-bf2e-90b3b5f48dfd","order_id":"439e8aa4-47ab-48f6-bb44-33907960e92f","trade_time":"2024-06-18T19:59:10.102220957Z","trade_type":"FILL","price":"60000.44","size":"1","commission":"480.00352","product_id":"BTC-USD","sequence_timestamp":"2024-06-18T19:59:10.111915Z","liquidity_indicator":"UNKNOWN_LIQUIDITY_INDICATOR","size_in_quote":false,"user_id":"eec99928-3d46-5b38-a1ca-122d0e5fb7f0","side":"BUY","retail_portfolio_id":"eec99928-3d46-5b38-a1ca-122d0e5fb7f0","fillSource":"FILL_SOURCE_UNKNOWN","commission_detail_total":null,"option_legs":[],"order_data_source":"ORDER_DATA_SOURCE_UNKNOWN","future_legs":[],"realized_pl":"","product_type":"UNKNOWN_PRODUCT_TYPE"}`},
+			want:     []fillTotal{{"0b639999-60d1-4b9c-bf2e-90b3b5f48dfd", 60000.44}},
+		},
+		{
+			name:     "a spot market buy's fills over two pages each total their own price and amount",
+			orderID:  spotOrderID,
+			statuses: filled,
+			d:        order.Detail{Pair: currency.NewPair(currency.BTC, currency.USDC), AssetType: asset.Spot, Side: order.Buy, Type: order.Market, Amount: 1, ExecutedAmount: 1, AverageExecutedPrice: 60075, Cost: 60075, Fee: 0.6},
+			pages: []string{
+				fill(spotOrderID, "BTC-USDC", "e1", "t1", tradeTypeFill, "60000", "0.5", LiquidityIndicatorTaker, "BUY", false) + "," + fill(spotOrderID, "BTC-USDC", "e2", "t2", tradeTypeFill, "60100", "0.25", LiquidityIndicatorTaker, "BUY", false),
+				fill(spotOrderID, "BTC-USDC", "e3", "t3", tradeTypeFill, "60200", "0.25", LiquidityIndicatorTaker, "BUY", false),
+			},
+			want: []fillTotal{{"t1", 30000}, {"t2", 15025}, {"t3", 15050}},
+		},
+		{
+			// testdata's open order c6981abf, 0.01 of its 0.05 BTC filled in one fill, rebuilt here from the order's figures,
+			// which report a cost a float64 step from its average price times its filled size
+			name:     "a recorded partly executed spot limit buy's only fill totals its price and amount",
+			orderID:  "c6981abf-a8b4-4209-b33f-2aa6ee8cd72f",
+			statuses: partlyExecuted,
+			d:        order.Detail{Pair: currency.NewBTCUSD(), AssetType: asset.Spot, Side: order.Buy, Type: order.Limit, Price: openPrice, Amount: 0.05, ExecutedAmount: openFilled, RemainingAmount: 0.04, AverageExecutedPrice: openPrice, Cost: 999.0083, Fee: 0.69930581},
+			pages:    []string{`{"entry_id":"e4","trade_id":"t4","order_id":"c6981abf-a8b4-4209-b33f-2aa6ee8cd72f","trade_time":"2024-12-11T18:36:14.410774Z","trade_type":"FILL","price":"99900.83","size":"0.01","commission":"0.69930581","product_id":"BTC-USD","liquidity_indicator":"MAKER","size_in_quote":false,"side":"BUY"}`},
+			want:     []fillTotal{{"t4", openPrice * openFilled}},
+		},
+		{
+			name:     "a partly executed US futures stop-limit sell's fills sized in contracts have no total",
+			orderID:  stopLimitOrderID,
+			statuses: partlyExecuted,
+			d:        order.Detail{AssetType: asset.Futures, Side: order.Sell, Type: order.StopLimit, Price: 82110, TriggerPrice: 82150, Amount: 4, ExecutedAmount: 3, RemainingAmount: 1, AverageExecutedPrice: 82110, Cost: 2463.3, Fee: 0.4},
+			pages: []string{
+				fill(stopLimitOrderID, "", "e5", "t5", "", "82110", "1", LiquidityIndicatorMaker, "SELL", false),
+				fill(stopLimitOrderID, "", "e6", "t6", tradeTypeFill, "82110", "2", LiquidityIndicatorMaker, "SELL", false),
+			},
+			want: []fillTotal{{"t5", 0}, {"t6", 0}},
+		},
+		{
+			name:     "a US futures market buy's only fill sized in contracts has no total",
+			orderID:  marketBuyOrderID,
+			statuses: filled,
+			d:        order.Detail{Pair: testFuturesPair, AssetType: asset.Futures, Side: order.Buy, Type: order.Market, Amount: 2, ExecutedAmount: 2, AverageExecutedPrice: 80000, Cost: 1600, Fee: 0.2},
+			pages:    []string{fill(marketBuyOrderID, "", "e7", "t7", tradeTypeFill, "80000", "2", LiquidityIndicatorTaker, "BUY", false)},
+			want:     []fillTotal{{"t7", 0}},
+		},
+		{
+			name:     "a US futures market sell's only fill of an ether contract has no total",
+			orderID:  etherOrderID,
+			statuses: filled,
+			d:        order.Detail{Pair: currency.NewPairWithDelimiter("ET", "30OCT26-CDE", currency.DashDelimiter), AssetType: asset.Futures, Side: order.Sell, Type: order.Market, Amount: 1, ExecutedAmount: 1, AverageExecutedPrice: 2450, Cost: 245, Fee: 0.2},
+			pages:    []string{fill(etherOrderID, "", "e8", "t8", tradeTypeFill, "2450", "1", LiquidityIndicatorTaker, "SELL", false)},
+			want:     []fillTotal{{"t8", 0}},
+		},
+		{
+			name:     "a quote-sized US futures market buy's fills total their quote sizes",
+			orderID:  quoteOrderID,
+			statuses: filled,
+			d:        order.Detail{Pair: testFuturesPair, AssetType: asset.Futures, Side: order.Buy, Type: order.Market, QuoteAmount: 40010, Amount: 0.5, ExecutedAmount: 0.5, AverageExecutedPrice: 80020, Cost: 40010, Fee: 0.4},
+			pages:    []string{fill(quoteOrderID, "", "e9", "t9", tradeTypeFill, "80000", "20000", LiquidityIndicatorTaker, "BUY", true) + "," + fill(quoteOrderID, "", "e10", "t10", tradeTypeFill, "80040", "20010", LiquidityIndicatorTaker, "BUY", true)},
+			want:     []fillTotal{{"t9", 20000}, {"t10", 20010}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			for _, status := range tc.statuses {
+				t.Run(status.String(), func(t *testing.T) {
+					t.Parallel()
+					ex := listFills(t, tc.orderID, tc.pages)
+					d := tc.d
+					d.OrderID, d.Status = tc.orderID, status
+					trades, err := ex.orderTrades(t.Context(), &d)
+					require.NoError(t, err, "orderTrades must not error")
+					got := make([]fillTotal, len(trades))
+					for i := range trades {
+						got[i] = fillTotal{trades[i].TID, trades[i].Total}
+					}
+					assert.Equal(t, tc.want, got, "orderTrades should report each fill's trade ID and total")
+				})
+			}
+		})
+	}
 }
 
 func TestOrderConfigurationValues(t *testing.T) {
