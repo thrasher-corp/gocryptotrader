@@ -30,6 +30,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/binance"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/bybit"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/hitbtc"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/protocol"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
@@ -558,6 +559,17 @@ func TestMockWebsocketInstance(t *testing.T) {
 		b := MockWebsocketInstance[binance.Exchange](t, mockws.CurryWsMockUpgrader(t, func(_ testing.TB, _ []byte, _ *gws.Conn) error { return nil }), true)
 		require.NotNil(t, b, "MockWebsocketInstance must not be nil when verbose is overridden")
 		assert.True(t, b.IsVerbose(), "MockWebsocketInstance should honour the verbose override")
+	})
+
+	t.Run("websocket disabled in the test config", func(t *testing.T) {
+		cfg, err := testConfig()
+		require.NoError(t, err, "testConfig must not error")
+		exchCfg, err := cfg.GetExchangeConfig("HitBTC")
+		require.NoError(t, err, "GetExchangeConfig must not error for HitBTC")
+		require.False(t, exchCfg.Features.Enabled.Websocket, "HitBTC's test config must leave its websocket disabled for this case")
+		b := MockWebsocketInstance[hitbtc.Exchange](t, mockws.CurryWsMockUpgrader(t, func(_ testing.TB, _ []byte, _ *gws.Conn) error { return nil }))
+		require.NotNil(t, b, "MockWebsocketInstance must not be nil for an exchange whose test config disables its websocket")
+		assert.True(t, b.Websocket.IsConnected(), "Websocket should be connected for an exchange whose test config disables it")
 	})
 
 	t.Run("multi-connection management", func(t *testing.T) {
