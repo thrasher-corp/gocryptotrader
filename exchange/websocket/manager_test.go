@@ -5019,9 +5019,9 @@ func TestIsolateConnectionFault(t *testing.T) {
 		faultFirst        bool
 		secondRequestOnly bool
 	}{
-		{name: "reports each lost optional setup, whose fault was dropped too", faultFirst: true},
+		{name: "reports a lost optional setup registered after the faulted one", faultFirst: true},
 		{name: "reports a lost optional setup registered before the faulted one", faultFirst: false},
-		{name: "reports a lost request-only optional setup, whose fault was dropped too", faultFirst: true, secondRequestOnly: true},
+		{name: "reports a lost request-only optional setup registered after the faulted one", faultFirst: true, secondRequestOnly: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
