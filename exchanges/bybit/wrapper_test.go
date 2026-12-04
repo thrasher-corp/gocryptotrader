@@ -1350,6 +1350,9 @@ const marketErrorReply = `{"retCode":10001,"retMsg":"params error","result":{},"
 // btcOptionBaseCoinsReply is Bybit's reply listing the base coins of crypto options, trimmed to BTC
 const btcOptionBaseCoinsReply = `{"retCode":0,"retMsg":"success","result":{"list":[{"baseCoin":"BTC","quoteCoin":"USDT","settleCoin":"USDT","optionShowName":"BTC-Options","optionOnlineTime":1739952000000,"hasSymbol":1,"underlyingType":0}]},"retExtInfo":{},"time":1791899082770}`
 
+// btcETHOptionBaseCoinsReply is Bybit's reply listing BTC and ETH as the base coins of crypto options
+const btcETHOptionBaseCoinsReply = `{"retCode":0,"retMsg":"success","result":{"list":[{"baseCoin":"BTC","hasSymbol":1,"underlyingType":0},{"baseCoin":"ETH","hasSymbol":1,"underlyingType":0}]},"retExtInfo":{},"time":1760000000000}`
+
 // marketReplyInstance returns an exchange of its own, named for the test, whose REST requests are answered with the
 // reply keyed by their path and query; any other request fails the test
 func marketReplyInstance(t *testing.T, replies map[string]string) *Exchange {
@@ -1362,6 +1365,254 @@ func marketReplyInstance(t *testing.T, replies map[string]string) *Exchange {
 		_, err := fmt.Fprint(w, reply)
 		assert.NoError(t, err, "writing the reply should not error")
 	})
+}
+
+// newInstrumentPagingTestExchange returns an exchange whose server answers the first request for each base coin and
+// cursor in pages with that page, provided the rest of its query is query, and lists BTC and ETH as the option base
+// coins once, when pages are keyed by base coin. Any other request is refused, and it or a page never asked for fails
+// the test, so a listing that stops short, pages on past its last page or asks for other instruments fails rather than
+// asking forever
+func newInstrumentPagingTestExchange(t *testing.T, query string, pages map[string]map[string]string) *Exchange {
+	t.Helper()
+	listing, err := url.ParseQuery(query)
+	require.NoError(t, err, "ParseQuery must not error")
+	byBaseCoin := pages[""] == nil
+	var (
+		mu             sync.Mutex
+		baseCoinsAsked bool
+		asked          = make(map[string]bool)
+	)
+	t.Cleanup(func() {
+		mu.Lock()
+		defer mu.Unlock()
+		if byBaseCoin {
+			assert.True(t, baseCoinsAsked, "the option base coins should be asked for")
+		}
+		for baseCoin, cursors := range pages {
+			for cursor := range cursors {
+				assert.Truef(t, asked[baseCoin+"/"+cursor], "page %q of base coin %q should be asked for", cursor, baseCoin)
+			}
+		}
+	})
+	ex := newTransportTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+		reply := marketErrorReply
+		if r.URL.Path == "/v5/market/option-base-coins" {
+			mu.Lock()
+			again := baseCoinsAsked
+			baseCoinsAsked = true
+			mu.Unlock()
+			if assert.Equal(t, http.MethodGet+" underlyingType=0", r.Method+" "+r.URL.RawQuery, "the request should be for the base coins of crypto options") &&
+				assert.True(t, byBaseCoin && !again, "the option base coins should be asked for once, by a listing by base coin") {
+				reply = btcETHOptionBaseCoinsReply
+			}
+		} else {
+			q := r.URL.Query()
+			baseCoin, cursor := q.Get("baseCoin"), q.Get("cursor")
+			exp := maps.Clone(listing)
+			if baseCoin != "" {
+				exp.Set("baseCoin", baseCoin)
+			}
+			if cursor != "" {
+				exp.Set("cursor", cursor)
+			}
+			mu.Lock()
+			again := asked[baseCoin+"/"+cursor]
+			asked[baseCoin+"/"+cursor] = true
+			mu.Unlock()
+			page, ok := pages[baseCoin][cursor]
+			if assert.Equal(t, http.MethodGet+" /v5/market/instruments-info?"+exp.Encode(), r.Method+" "+r.URL.Path+"?"+q.Encode(), "the request should be for the listing's instruments") &&
+				assert.Truef(t, ok && !again, "page %q of base coin %q should be a page of the listing, asked for once", cursor, baseCoin) {
+				reply = page
+			}
+		}
+		_, err := fmt.Fprint(w, reply)
+		assert.NoError(t, err, "writing the reply should not error")
+	})
+	require.NoError(t, ex.DisableRateLimiter(), "DisableRateLimiter must not error")
+	return ex
+}
+
+func instrumentsPage(category, nextPageCursor string, instruments ...string) string {
+	return `{"retCode":0,"retMsg":"OK","result":{"category":"` + category + `","list":[` + strings.Join(instruments, ",") + `],"nextPageCursor":"` + nextPageCursor + `"},"retExtInfo":{},"time":1760000000000}`
+}
+
+func tradingInstrument(symbol, baseCoin, quoteCoin, tickSize string) string {
+	return `{"symbol":"` + symbol + `","status":"Trading","baseCoin":"` + baseCoin + `","quoteCoin":"` + quoteCoin + `","priceFilter":{"tickSize":"` + tickSize + `"}}`
+}
+
+// Instrument cursors in the escaped forms Bybit sends: symbol bounds for linear and inverse listings, and offsets for
+// options, the same for every base coin
+const (
+	symbolsCursor1 = "first%3DBTCUSDT%26last%3DETHUSDT"
+	symbolsCursor2 = "first%3DBTCPERP%26last%3DBTCPERP"
+	offsetsCursor1 = "0%2C1000"
+	offsetsCursor2 = "1000%2C2000"
+)
+
+// instrumentListingEnds holds listings of the instruments of each asset Bybit lists a page at a time, ending at a page
+// without a cursor, a page repeating the cursor it was asked with or a page without instruments, whatever cursor the
+// latter holds, with the pairs listed up to there and their price steps. Pages are keyed by base coin, which only
+// options are listed by, and cursor. A linear listing ending without a cursor holds a page of the other quote's
+// instruments only, first for USDT and in the middle for USDC, a repeating page holds two instruments, the inverse one
+// repeating its second cursor, ETH options page with BTC's cursors, and one BTC listing holds no instruments, so a
+// listing that stops at a page adding none of its pairs, cuts a page short, checks only its first cursor for a repeat,
+// mixes up base coins or stops at a base coin without instruments shows. Spot is left out, as Bybit lists it in one
+// page
+var instrumentListingEnds = []struct {
+	name      string
+	asset     asset.Item
+	category  string
+	pages     map[string]map[string]string
+	pairs     currency.Pairs
+	tickSizes []float64
+	// otherQuotePair matches the other quote's instrument, which loads no limits even when the pair is available
+	otherQuotePair currency.Pair
+}{
+	{
+		name: "a page without a cursor", asset: asset.CoinMarginedFutures, category: "inverse",
+		pages: map[string]map[string]string{"": {
+			"":             instrumentsPage("inverse", symbolsCursor1, tradingInstrument("BTCUSD", "BTC", "USD", "0.5")),
+			symbolsCursor1: instrumentsPage("inverse", symbolsCursor2, tradingInstrument("ETHUSD", "ETH", "USD", "0.05")),
+			symbolsCursor2: instrumentsPage("inverse", "", tradingInstrument("SOLUSD", "SOL", "USD", "0.005")),
+		}},
+		pairs:     currency.Pairs{currency.NewPairWithDelimiter("BTC", "USD", "_"), currency.NewPairWithDelimiter("ETH", "USD", "_"), currency.NewPairWithDelimiter("SOL", "USD", "_")},
+		tickSizes: []float64{0.5, 0.05, 0.005},
+	},
+	{
+		name: "a page repeating its cursor", asset: asset.CoinMarginedFutures, category: "inverse",
+		pages: map[string]map[string]string{"": {
+			"":             instrumentsPage("inverse", symbolsCursor1, tradingInstrument("BTCUSD", "BTC", "USD", "0.5")),
+			symbolsCursor1: instrumentsPage("inverse", symbolsCursor2, tradingInstrument("ETHUSD", "ETH", "USD", "0.05")),
+			symbolsCursor2: instrumentsPage("inverse", symbolsCursor2, tradingInstrument("SOLUSD", "SOL", "USD", "0.005"), tradingInstrument("XRPUSD", "XRP", "USD", "0.0001")),
+		}},
+		pairs:     currency.Pairs{currency.NewPairWithDelimiter("BTC", "USD", "_"), currency.NewPairWithDelimiter("ETH", "USD", "_"), currency.NewPairWithDelimiter("SOL", "USD", "_"), currency.NewPairWithDelimiter("XRP", "USD", "_")},
+		tickSizes: []float64{0.5, 0.05, 0.005, 0.0001},
+	},
+	{
+		name: "a page without instruments", asset: asset.CoinMarginedFutures, category: "inverse",
+		pages: map[string]map[string]string{"": {
+			"":             instrumentsPage("inverse", symbolsCursor1, tradingInstrument("BTCUSD", "BTC", "USD", "0.5")),
+			symbolsCursor1: instrumentsPage("inverse", symbolsCursor2),
+		}},
+		pairs:     currency.Pairs{currency.NewPairWithDelimiter("BTC", "USD", "_")},
+		tickSizes: []float64{0.5},
+	},
+	{
+		name: "a page without a cursor", asset: asset.USDCMarginedFutures, category: "linear",
+		pages: map[string]map[string]string{"": {
+			"":             instrumentsPage("linear", symbolsCursor1, tradingInstrument("BTCPERP", "BTC", "USDC", "0.5"), tradingInstrument("ETHPERP", "ETH", "USDC", "0.05")),
+			symbolsCursor1: instrumentsPage("linear", symbolsCursor2, tradingInstrument("BTCUSDT", "BTC", "USDT", "0.1")),
+			symbolsCursor2: instrumentsPage("linear", "", tradingInstrument("SOLPERP", "SOL", "USDC", "0.005")),
+		}},
+		pairs:          currency.Pairs{currency.NewPairWithDelimiter("BTC", "PERP", "-"), currency.NewPairWithDelimiter("ETH", "PERP", "-"), currency.NewPairWithDelimiter("SOL", "PERP", "-")},
+		tickSizes:      []float64{0.5, 0.05, 0.005},
+		otherQuotePair: currency.NewPairWithDelimiter("BTC", "USDT", "-"),
+	},
+	{
+		name: "a page repeating its cursor", asset: asset.USDCMarginedFutures, category: "linear",
+		pages: map[string]map[string]string{"": {
+			"":             instrumentsPage("linear", symbolsCursor1, tradingInstrument("BTCPERP", "BTC", "USDC", "0.5")),
+			symbolsCursor1: instrumentsPage("linear", symbolsCursor1, tradingInstrument("ETHPERP", "ETH", "USDC", "0.05"), tradingInstrument("SOLPERP", "SOL", "USDC", "0.005")),
+		}},
+		pairs:     currency.Pairs{currency.NewPairWithDelimiter("BTC", "PERP", "-"), currency.NewPairWithDelimiter("ETH", "PERP", "-"), currency.NewPairWithDelimiter("SOL", "PERP", "-")},
+		tickSizes: []float64{0.5, 0.05, 0.005},
+	},
+	{
+		name: "a page without instruments", asset: asset.USDCMarginedFutures, category: "linear",
+		pages: map[string]map[string]string{"": {
+			"":             instrumentsPage("linear", symbolsCursor1, tradingInstrument("BTCPERP", "BTC", "USDC", "0.5")),
+			symbolsCursor1: instrumentsPage("linear", symbolsCursor2),
+		}},
+		pairs:     currency.Pairs{currency.NewPairWithDelimiter("BTC", "PERP", "-")},
+		tickSizes: []float64{0.5},
+	},
+	{
+		name: "a page without a cursor", asset: asset.USDTMarginedFutures, category: "linear",
+		pages: map[string]map[string]string{"": {
+			"":             instrumentsPage("linear", symbolsCursor1, tradingInstrument("BTCPERP", "BTC", "USDC", "0.5")),
+			symbolsCursor1: instrumentsPage("linear", symbolsCursor2, tradingInstrument("BTCUSDT", "BTC", "USDT", "0.1"), tradingInstrument("ETHUSDT", "ETH", "USDT", "0.01")),
+			symbolsCursor2: instrumentsPage("linear", "", tradingInstrument("SOLUSDT", "SOL", "USDT", "0.001")),
+		}},
+		pairs:          currency.Pairs{currency.NewPairWithDelimiter("BTC", "USDT", "_"), currency.NewPairWithDelimiter("ETH", "USDT", "_"), currency.NewPairWithDelimiter("SOL", "USDT", "_")},
+		tickSizes:      []float64{0.1, 0.01, 0.001},
+		otherQuotePair: currency.NewPairWithDelimiter("BTC", "PERP", "_"),
+	},
+	{
+		name: "a page repeating its cursor", asset: asset.USDTMarginedFutures, category: "linear",
+		pages: map[string]map[string]string{"": {
+			"":             instrumentsPage("linear", symbolsCursor1, tradingInstrument("BTCUSDT", "BTC", "USDT", "0.1")),
+			symbolsCursor1: instrumentsPage("linear", symbolsCursor1, tradingInstrument("ETHUSDT", "ETH", "USDT", "0.01"), tradingInstrument("SOLUSDT", "SOL", "USDT", "0.001")),
+		}},
+		pairs:     currency.Pairs{currency.NewPairWithDelimiter("BTC", "USDT", "_"), currency.NewPairWithDelimiter("ETH", "USDT", "_"), currency.NewPairWithDelimiter("SOL", "USDT", "_")},
+		tickSizes: []float64{0.1, 0.01, 0.001},
+	},
+	{
+		name: "a page without instruments", asset: asset.USDTMarginedFutures, category: "linear",
+		pages: map[string]map[string]string{"": {
+			"":             instrumentsPage("linear", symbolsCursor1, tradingInstrument("BTCUSDT", "BTC", "USDT", "0.1")),
+			symbolsCursor1: instrumentsPage("linear", symbolsCursor2),
+		}},
+		pairs:     currency.Pairs{currency.NewPairWithDelimiter("BTC", "USDT", "_")},
+		tickSizes: []float64{0.1},
+	},
+	{
+		name: "a page without a cursor", asset: asset.Options, category: "option",
+		pages: map[string]map[string]string{
+			"BTC": {
+				"":             instrumentsPage("option", offsetsCursor1, tradingInstrument("BTC-14MAR26-95000-C", "BTC", "USDC", "5")),
+				offsetsCursor1: instrumentsPage("option", offsetsCursor2, tradingInstrument("BTC-14MAR26-90000-P", "BTC", "USDC", "2"), tradingInstrument("BTC-24SEP27-170000-C-USDT", "BTC", "USDT", "10")),
+				offsetsCursor2: instrumentsPage("option", "", tradingInstrument("BTC-14MAR26-85000-C", "BTC", "USDC", "1")),
+			},
+			"ETH": {
+				"":             instrumentsPage("option", offsetsCursor1, tradingInstrument("ETH-14MAR26-3000-C", "ETH", "USDC", "0.1")),
+				offsetsCursor1: instrumentsPage("option", "", tradingInstrument("ETH-14MAR26-2800-P", "ETH", "USDC", "0.05")),
+			},
+		},
+		pairs:     currency.Pairs{currency.NewPairWithDelimiter("BTC", "14MAR26-95000-C", "-"), currency.NewPairWithDelimiter("BTC", "14MAR26-90000-P", "-"), currency.NewPairWithDelimiter("BTC", "24SEP27-170000-C-USDT", "-"), currency.NewPairWithDelimiter("BTC", "14MAR26-85000-C", "-"), currency.NewPairWithDelimiter("ETH", "14MAR26-3000-C", "-"), currency.NewPairWithDelimiter("ETH", "14MAR26-2800-P", "-")},
+		tickSizes: []float64{5, 2, 10, 1, 0.1, 0.05},
+	},
+	{
+		name: "a page repeating its cursor", asset: asset.Options, category: "option",
+		pages: map[string]map[string]string{
+			"BTC": {
+				"":             instrumentsPage("option", offsetsCursor1, tradingInstrument("BTC-14MAR26-95000-C", "BTC", "USDC", "5")),
+				offsetsCursor1: instrumentsPage("option", offsetsCursor1, tradingInstrument("BTC-14MAR26-90000-P", "BTC", "USDC", "2"), tradingInstrument("BTC-14MAR26-85000-C", "BTC", "USDC", "1")),
+			},
+			"ETH": {
+				"":             instrumentsPage("option", offsetsCursor1, tradingInstrument("ETH-14MAR26-3000-C", "ETH", "USDC", "0.1")),
+				offsetsCursor1: instrumentsPage("option", "", tradingInstrument("ETH-14MAR26-2800-P", "ETH", "USDC", "0.05")),
+			},
+		},
+		pairs:     currency.Pairs{currency.NewPairWithDelimiter("BTC", "14MAR26-95000-C", "-"), currency.NewPairWithDelimiter("BTC", "14MAR26-90000-P", "-"), currency.NewPairWithDelimiter("BTC", "14MAR26-85000-C", "-"), currency.NewPairWithDelimiter("ETH", "14MAR26-3000-C", "-"), currency.NewPairWithDelimiter("ETH", "14MAR26-2800-P", "-")},
+		tickSizes: []float64{5, 2, 1, 0.1, 0.05},
+	},
+	{
+		name: "a page without instruments", asset: asset.Options, category: "option",
+		pages: map[string]map[string]string{
+			"BTC": {
+				"":             instrumentsPage("option", offsetsCursor1, tradingInstrument("BTC-14MAR26-95000-C", "BTC", "USDC", "5")),
+				offsetsCursor1: instrumentsPage("option", offsetsCursor2),
+			},
+			"ETH": {
+				"":             instrumentsPage("option", offsetsCursor1, tradingInstrument("ETH-14MAR26-3000-C", "ETH", "USDC", "0.1")),
+				offsetsCursor1: instrumentsPage("option", "", tradingInstrument("ETH-14MAR26-2800-P", "ETH", "USDC", "0.05")),
+			},
+		},
+		pairs:     currency.Pairs{currency.NewPairWithDelimiter("BTC", "14MAR26-95000-C", "-"), currency.NewPairWithDelimiter("ETH", "14MAR26-3000-C", "-"), currency.NewPairWithDelimiter("ETH", "14MAR26-2800-P", "-")},
+		tickSizes: []float64{5, 0.1, 0.05},
+	},
+	{
+		name: "a first page without instruments", asset: asset.Options, category: "option",
+		pages: map[string]map[string]string{
+			"BTC": {"": instrumentsPage("option", offsetsCursor1)},
+			"ETH": {
+				"":             instrumentsPage("option", offsetsCursor1, tradingInstrument("ETH-14MAR26-3000-C", "ETH", "USDC", "0.1")),
+				offsetsCursor1: instrumentsPage("option", "", tradingInstrument("ETH-14MAR26-2800-P", "ETH", "USDC", "0.05")),
+			},
+		},
+		pairs:     currency.Pairs{currency.NewPairWithDelimiter("ETH", "14MAR26-3000-C", "-"), currency.NewPairWithDelimiter("ETH", "14MAR26-2800-P", "-")},
+		tickSizes: []float64{0.1, 0.05},
+	},
 }
 
 func TestFetchTradablePairs(t *testing.T) {
@@ -1426,6 +1677,16 @@ func TestFetchTradablePairs(t *testing.T) {
 			t.Parallel()
 			_, err := marketReplyInstance(t, tc.replies).FetchTradablePairs(t.Context(), tc.asset)
 			assert.ErrorIs(t, err, tc.err, "FetchTradablePairs should return the error")
+		})
+	}
+
+	for _, tc := range instrumentListingEnds {
+		t.Run(tc.asset.String()+" "+tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newInstrumentPagingTestExchange(t, "category="+tc.category+"&limit=1000&status=Trading", tc.pages)
+			pairs, err := ex.FetchTradablePairs(t.Context(), tc.asset)
+			require.NoError(t, err, "FetchTradablePairs must stop at the last page")
+			assert.Equal(t, tc.pairs, pairs, "FetchTradablePairs should return the pairs of each page up to the last")
 		})
 	}
 }
@@ -5353,18 +5614,30 @@ func TestUpdateOrderExecutionLimits(t *testing.T) {
 		name    string
 		asset   asset.Item
 		replies map[string]string
+		errText string
 	}{
 		{name: "instruments refused", asset: asset.Spot, replies: map[string]string{"/v5/market/instruments-info?category=spot&limit=1000": marketErrorReply}},
 		{name: "option base coins refused", asset: asset.Options, replies: map[string]string{"/v5/market/option-base-coins?underlyingType=0": marketErrorReply}},
 		{
-			name: "option instruments refused", asset: asset.Options,
+			name: "option instruments refused", asset: asset.Options, errText: " - BTC",
 			replies: map[string]string{"/v5/market/option-base-coins?underlyingType=0": btcOptionBaseCoinsReply, "/v5/market/instruments-info?baseCoin=BTC&category=option&limit=1000&status=Trading": marketErrorReply},
+		},
+		{
+			name: "option instruments of a later base coin refused", asset: asset.Options, errText: " - ETH",
+			replies: map[string]string{
+				"/v5/market/option-base-coins?underlyingType=0":                                      btcETHOptionBaseCoinsReply,
+				"/v5/market/instruments-info?baseCoin=BTC&category=option&limit=1000&status=Trading": instrumentsPage("option", "", tradingInstrument("BTC-14MAR26-95000-C", "BTC", "USDC", "5")),
+				"/v5/market/instruments-info?baseCoin=ETH&category=option&limit=1000&status=Trading": marketErrorReply,
+			},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			err := marketReplyInstance(t, tc.replies).UpdateOrderExecutionLimits(t.Context(), tc.asset)
 			assert.ErrorIs(t, err, errAPIResponse, "UpdateOrderExecutionLimits should return the error of a refused request")
+			if tc.errText != "" {
+				assert.ErrorContains(t, err, tc.errText, "UpdateOrderExecutionLimits should name the base coin whose instruments were refused")
+			}
 		})
 	}
 
@@ -5408,6 +5681,39 @@ func TestUpdateOrderExecutionLimits(t *testing.T) {
 			assert.Equal(t, exp, l, "UpdateOrderExecutionLimits should load the listed pair's limits")
 			_, err = ex.GetOrderExecutionLimits(asset.Spot, currency.NewPair(currency.ETH, currency.USDT))
 			assert.ErrorIs(t, err, limits.ErrOrderLimitNotFound, "UpdateOrderExecutionLimits should load no limits for a pair the exchange does not list")
+		})
+	}
+
+	for _, tc := range instrumentListingEnds {
+		t.Run(tc.asset.String()+" "+tc.name, func(t *testing.T) {
+			t.Parallel()
+			query := "category=" + tc.category + "&limit=1000"
+			if tc.asset == asset.Options {
+				query += "&status=Trading"
+			}
+			ex := newInstrumentPagingTestExchange(t, query, tc.pages)
+			available := tc.pairs
+			if !tc.otherQuotePair.IsEmpty() {
+				available = slices.Concat(tc.pairs, currency.Pairs{tc.otherQuotePair})
+			}
+			require.NoError(t, ex.CurrencyPairs.StorePairs(tc.asset, available, false), "StorePairs must not error")
+			stale := make([]limits.MinMaxLevel, len(tc.pairs))
+			for i, p := range tc.pairs {
+				stale[i] = limits.MinMaxLevel{Key: key.NewExchangeAssetPair(ex.Name, tc.asset, p), PriceStepIncrementSize: 1000}
+			}
+			require.NoError(t, limits.Load(stale), "Load must not error")
+			require.NoError(t, ex.UpdateOrderExecutionLimits(t.Context(), tc.asset), "UpdateOrderExecutionLimits must stop at the last page")
+			for i, p := range tc.pairs {
+				l, err := ex.GetOrderExecutionLimits(tc.asset, p)
+				require.NoErrorf(t, err, "GetOrderExecutionLimits must not error for %s", p)
+				l.UpdatedAt = time.Time{}
+				exp := limits.MinMaxLevel{Key: key.NewExchangeAssetPair(ex.Name, tc.asset, p), PriceStepIncrementSize: tc.tickSizes[i], PriceDivisor: 1, MultiplierDecimal: 1}
+				assert.Equalf(t, exp, l, "UpdateOrderExecutionLimits should replace the limits of %s", p)
+			}
+			if !tc.otherQuotePair.IsEmpty() {
+				_, err := ex.GetOrderExecutionLimits(tc.asset, tc.otherQuotePair)
+				assert.ErrorIs(t, err, limits.ErrOrderLimitNotFound, "UpdateOrderExecutionLimits should load no limits from an instrument of the other quote")
+			}
 		})
 	}
 
@@ -5751,18 +6057,17 @@ func TestInstruments(t *testing.T) {
 		name       string
 		secondPage string
 		exp        []string
+		err        error
 	}{
 		{name: "empty page", secondPage: `{"retCode":0,"retMsg":"OK","result":{"category":"linear","list":[],"nextPageCursor":"first%3DETHPERP%26last%3DETHPERP"},"retExtInfo":{},"time":1791897742730}`, exp: []string{"BTCPERP"}},
 		{name: "repeated cursor", secondPage: `{"retCode":0,"retMsg":"OK","result":{"category":"linear","list":[{"symbol":"ETHPERP","contractType":"LinearPerpetual","status":"Trading"}],"nextPageCursor":"first%3DBTCPERP%26last%3DBTCPERP"},"retExtInfo":{},"time":1791897742730}`, exp: []string{"BTCPERP", "ETHPERP"}},
+		{name: "refused page", secondPage: marketErrorReply, exp: []string{}, err: errAPIResponse},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			ex := marketReplyInstance(t, map[string]string{
-				"/v5/market/instruments-info?category=linear&limit=1000":                                               firstPage,
-				"/v5/market/instruments-info?category=linear&cursor=first%253DBTCPERP%2526last%253DBTCPERP&limit=1000": tc.secondPage,
-			})
+			ex := newInstrumentPagingTestExchange(t, "category=linear&limit=1000", map[string]map[string]string{"": {"": firstPage, "first%3DBTCPERP%26last%3DBTCPERP": tc.secondPage}})
 			infos, err := ex.instruments(t.Context(), &InstrumentInfoRequest{Category: cLinear})
-			require.NoError(t, err, "instruments must not error")
+			require.ErrorIs(t, err, tc.err, "instruments must return the expected error")
 			assert.Equal(t, tc.exp, symbols(infos), "instruments should stop paging")
 		})
 	}

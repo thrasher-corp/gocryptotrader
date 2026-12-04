@@ -637,16 +637,9 @@ func (e *Exchange) FetchTradablePairs(ctx context.Context, a asset.Item) (curren
 	switch a {
 	case asset.Spot, asset.CoinMarginedFutures, asset.USDCMarginedFutures, asset.USDTMarginedFutures:
 		category = getCategoryName(a)
-		for {
-			response, err = e.GetInstrumentInfo(ctx, &InstrumentInfoRequest{Category: category, Status: tradingStatus, Cursor: nextPageCursor, Limit: 1000})
-			if err != nil {
-				return nil, err
-			}
-			allPairs = append(allPairs, response.List...)
-			nextPageCursor = response.NextPageCursor
-			if nextPageCursor == "" {
-				break
-			}
+		allPairs, err = e.instruments(ctx, &InstrumentInfoRequest{Category: category, Status: tradingStatus})
+		if err != nil {
+			return nil, err
 		}
 	case asset.Options:
 		category = getCategoryName(a)
@@ -2080,39 +2073,30 @@ func (i *InstrumentInfo) transformSymbol(a asset.Item) string {
 
 // UpdateOrderExecutionLimits sets exchange executions for a required asset type
 func (e *Exchange) UpdateOrderExecutionLimits(ctx context.Context, a asset.Item) error {
-	var (
-		allInstrumentsInfo InstrumentsInfoResponse
-		nextPageCursor     string
-	)
+	var allInstrumentsInfo InstrumentsInfoResponse
 	switch a {
 	case asset.Spot, asset.USDTMarginedFutures, asset.USDCMarginedFutures, asset.CoinMarginedFutures:
-		for {
-			instrumentInfo, err := e.GetInstrumentInfo(ctx, &InstrumentInfoRequest{Category: getCategoryName(a), Cursor: nextPageCursor, Limit: 1000})
-			if err != nil {
-				return err
-			}
-			switch a {
-			case asset.USDTMarginedFutures:
-				for i := range instrumentInfo.List {
-					if instrumentInfo.List[i].QuoteCoin.String() != "USDT" {
-						continue
-					}
-					allInstrumentsInfo.List = append(allInstrumentsInfo.List, instrumentInfo.List[i])
+		instruments, err := e.instruments(ctx, &InstrumentInfoRequest{Category: getCategoryName(a)})
+		if err != nil {
+			return err
+		}
+		switch a {
+		case asset.USDTMarginedFutures:
+			for i := range instruments {
+				if instruments[i].QuoteCoin.String() != "USDT" {
+					continue
 				}
-			case asset.USDCMarginedFutures:
-				for i := range instrumentInfo.List {
-					if instrumentInfo.List[i].QuoteCoin.String() != "USDC" {
-						continue
-					}
-					allInstrumentsInfo.List = append(allInstrumentsInfo.List, instrumentInfo.List[i])
+				allInstrumentsInfo.List = append(allInstrumentsInfo.List, instruments[i])
+			}
+		case asset.USDCMarginedFutures:
+			for i := range instruments {
+				if instruments[i].QuoteCoin.String() != "USDC" {
+					continue
 				}
-			default:
-				allInstrumentsInfo.List = append(allInstrumentsInfo.List, instrumentInfo.List...)
+				allInstrumentsInfo.List = append(allInstrumentsInfo.List, instruments[i])
 			}
-			nextPageCursor = instrumentInfo.NextPageCursor
-			if nextPageCursor == "" {
-				break
-			}
+		default:
+			allInstrumentsInfo.List = append(allInstrumentsInfo.List, instruments...)
 		}
 	case asset.Options:
 		baseCoins, err := e.optionBaseCoins(ctx)
@@ -2120,18 +2104,11 @@ func (e *Exchange) UpdateOrderExecutionLimits(ctx context.Context, a asset.Item)
 			return err
 		}
 		for _, baseCoin := range baseCoins {
-			nextPageCursor = ""
-			for {
-				instrumentInfo, err := e.GetInstrumentInfo(ctx, &InstrumentInfoRequest{Category: getCategoryName(a), Status: tradingStatus, BaseCoin: baseCoin.String(), Cursor: nextPageCursor, Limit: 1000})
-				if err != nil {
-					return fmt.Errorf("%w - %v", err, baseCoin)
-				}
-				allInstrumentsInfo.List = append(allInstrumentsInfo.List, instrumentInfo.List...)
-				nextPageCursor = instrumentInfo.NextPageCursor
-				if nextPageCursor == "" {
-					break
-				}
+			instruments, err := e.instruments(ctx, &InstrumentInfoRequest{Category: getCategoryName(a), Status: tradingStatus, BaseCoin: baseCoin.String()})
+			if err != nil {
+				return fmt.Errorf("%w - %v", err, baseCoin)
 			}
+			allInstrumentsInfo.List = append(allInstrumentsInfo.List, instruments...)
 		}
 	default:
 		return fmt.Errorf("%s %w", a, asset.ErrNotSupported)
