@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -53,6 +54,10 @@ func TestWebsocketOrderFilledCumulativeExecution(t *testing.T) {
 			require.Len(t, ex.Websocket.DataHandler.C, 1, "order_filled push must emit one order")
 			got, ok := (<-ex.Websocket.DataHandler.C).Data.(*order.Detail)
 			require.True(t, ok, "order_filled push must emit an order detail")
+			created := time.UnixMicro(1735720637000000)
+			filled := time.UnixMicro(1735720640000000)
+			assert.Equal(t, created, got.Date, "the order date should come from the nested order timestamp")
+			assert.Equal(t, filled, got.LastUpdated, "the order update should keep the push timestamp")
 			assert.Equal(t, tc.status, got.Status, "status should follow the nested order's open quantity")
 			quantity, err := strconv.ParseFloat(tc.quantity, 64)
 			require.NoError(t, err, "the test quantity must parse")
@@ -61,9 +66,35 @@ func TestWebsocketOrderFilledCumulativeExecution(t *testing.T) {
 			assert.Equal(t, tc.remaining, got.RemainingAmount, "remaining quantity should come from the order")
 			require.Len(t, got.Trades, 1, "the latest fill must be its own trade")
 			assert.Equal(t, tc.latest, got.Trades[0].Amount, "the trade should keep the latest fill's quantity")
+			assert.Equal(t, filled, got.Trades[0].Timestamp, "the trade should keep the fill timestamp")
 			require.NoError(t, stored.UpdateOrderFromDetail(got), "cumulative push must merge into the REST snapshot")
 			assert.Equal(t, tc.status, stored.Status, "the order manager should retain the push's lifecycle state")
 			assert.Equal(t, tc.executed, stored.ExecutedAmount, "the order manager should retain cumulative execution")
 		})
 	}
+
+	t.Run("fill supplies the creation time for an undated accepted order", func(t *testing.T) {
+		t.Parallel()
+		ex := new(Exchange)
+		require.NoError(t, testexch.Setup(ex), "exchange setup must not error")
+		ex.instrumentMap.Seed("BTCUSD", 123)
+		pair := currency.NewBTCUSD()
+		require.NoError(t, ex.CurrencyPairs.StorePairs(asset.Spot, currency.Pairs{pair}, false), "available pairs setup must not error")
+		require.NoError(t, ex.CurrencyPairs.StorePairs(asset.Spot, currency.Pairs{pair}, true), "enabled pairs setup must not error")
+		accepted := []byte(`{"reply":"order_accepted","status":["OK"],"order_id":42,"inst_id":123,"side":"BUY","qty":"2","price":"100","open_qty":"2"}`)
+		require.NoError(t, ex.wsHandleData(t.Context(), accepted), "order_accepted push must decode")
+		require.Len(t, ex.Websocket.DataHandler.C, 1, "order_accepted push must emit one order")
+		stored, ok := (<-ex.Websocket.DataHandler.C).Data.(*order.Detail)
+		require.True(t, ok, "order_accepted push must emit an order detail")
+		require.True(t, stored.Date.IsZero(), "the accepted order must start undated")
+
+		fill := []byte(`{"reply":"order_filled","status":["OK"],"fill_price":"100","fill_qty":"2","timestamp":1735720640000000,"trans_id":1,"order":{"order_id":42,"inst_id":123,"side":"BUY","qty":"2","open_qty":"0","timestamp":1735720637123456}}`)
+		require.NoError(t, ex.wsHandleData(t.Context(), fill), "order_filled push must decode")
+		require.Len(t, ex.Websocket.DataHandler.C, 1, "order_filled push must emit one order")
+		got, ok := (<-ex.Websocket.DataHandler.C).Data.(*order.Detail)
+		require.True(t, ok, "order_filled push must emit an order detail")
+		require.NoError(t, stored.UpdateOrderFromDetail(got), "the fill must merge into the accepted order")
+		assert.Equal(t, time.UnixMicro(1735720637123456), stored.Date, "the stored order should take the reported creation time")
+		assert.Equal(t, order.Filled, stored.Status, "the stored order should be filled")
+	})
 }

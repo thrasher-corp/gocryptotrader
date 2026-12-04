@@ -1285,6 +1285,22 @@ func TestUpdateOrderFromDetail(t *testing.T) {
 			assert.Equal(t, 0.1, stored.Fee, "fee-only update should retain the incoming fee")
 		}
 	})
+
+	t.Run("undated order takes a filled update's creation time", func(t *testing.T) {
+		t.Parallel()
+		created := time.Date(2019, 10, 31, 4, 53, 23, 668315000, time.UTC)
+		closed := created.Add(time.Second)
+		updated := closed.Add(time.Second)
+		stored := Detail{Amount: 0.007, ExecutedAmount: 0.005, Status: PartiallyFilled, AssetType: asset.Spot}
+		update := Detail{
+			Amount: 0.007, ExecutedAmount: 0.007, Status: Filled, AssetType: asset.Spot,
+			Date: created, CloseTime: closed, LastUpdated: updated,
+		}
+		require.NoError(t, stored.UpdateOrderFromDetail(&update), "the dated update must merge")
+		assert.Equal(t, created, stored.Date, "an undated order should take the update's creation time")
+		assert.Equal(t, closed, stored.CloseTime, "the order should retain the separate close time")
+		assert.Equal(t, updated, stored.LastUpdated, "the order should retain the separate update time")
+	})
 }
 
 // TestUpdateOrderFromDetailMergesFeeAsset asserts the commission currency propagates through order

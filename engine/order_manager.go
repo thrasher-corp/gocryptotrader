@@ -182,8 +182,8 @@ func (m *OrderManager) cancelAllOrders(ctx context.Context, exchanges []exchange
 	}
 }
 
-// Cancel sends a cancel request to the exchange and, once the exchange has cancelled the order, marks the order
-// cancelled when the OrderManager holds it
+// Cancel sends a cancel request to the exchange and, once the exchange accepts it, marks a held order cancelling unless
+// its status is already final
 func (m *OrderManager) Cancel(ctx context.Context, cancel *order.Cancel) error {
 	return m.cancel(ctx, cancel, true)
 }

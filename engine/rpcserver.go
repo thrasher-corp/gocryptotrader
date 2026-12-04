@@ -1329,7 +1329,7 @@ func (s *RPCServer) CancelOrder(ctx context.Context, r *gctrpc.CancelOrderReques
 	}
 	return &gctrpc.GenericResponse{
 		Status: MsgStatusSuccess,
-		Data:   fmt.Sprintf("order %s cancelled", r.OrderId),
+		Data:   "cancellation request accepted for order " + r.OrderId,
 	}, nil
 }
 

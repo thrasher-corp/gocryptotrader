@@ -486,7 +486,7 @@ func TestOrderManagerCancel(t *testing.T) {
 	wantEvents := []base.Event{{Type: orderEventType, Message: "Exchange " + testExchange + " accepted cancellation request for order ID=Unknown."}}
 	// The cases share the order manager and run in order, as the second needs the order added after the first
 	t.Run("order on an exchange the order manager holds no orders for", func(t *testing.T) {
-		require.NoError(t, m.Cancel(t.Context(), unknown), "Cancel must not error once the exchange has cancelled the order")
+		require.NoError(t, m.Cancel(t.Context(), unknown), "Cancel must not error for an accepted request to cancel an order it does not hold")
 		assert.Equal(t, wantEvents, comms.events, "Cancel should report the cancel and no error")
 	})
 
@@ -503,7 +503,7 @@ func TestOrderManagerCancel(t *testing.T) {
 
 	t.Run("order the order manager does not hold beside one it does", func(t *testing.T) {
 		comms.events = nil
-		require.NoError(t, m.Cancel(t.Context(), unknown), "Cancel must not error once the exchange has cancelled the order")
+		require.NoError(t, m.Cancel(t.Context(), unknown), "Cancel must not error for an accepted request to cancel an order it does not hold")
 		assert.Equal(t, order.New, o.Status, "Cancel should leave the orders the order manager holds as they were")
 		assert.Equal(t, wantEvents, comms.events, "Cancel should report the cancel and no error")
 	})
@@ -519,10 +519,10 @@ func TestOrderManagerCancel(t *testing.T) {
 	beforeCancel := time.Now()
 	err = m.Cancel(t.Context(), cancel)
 	assert.NoError(t, err)
-	assert.False(t, o.LastUpdated.Before(beforeCancel), "successful local cancellation should stamp its update time")
+	assert.False(t, o.LastUpdated.Before(beforeCancel), "an accepted cancellation request should stamp the order's update time")
 	assert.Equal(t, order.Cancelling, o.Status, "the cancel acknowledgement should leave the order cancelling")
 	closeTime := beforeCancel.Add(-30 * time.Millisecond)
-	require.NoError(t, m.orderStore.updateExisting(&order.Detail{Exchange: testExchange, OrderID: "1337", Status: order.Cancelled, CloseTime: closeTime, LastUpdated: closeTime}), "older exchange confirmation must enrich the locally cancelled order")
+	require.NoError(t, m.orderStore.updateExisting(&order.Detail{Exchange: testExchange, OrderID: "1337", Status: order.Cancelled, CloseTime: closeTime, LastUpdated: closeTime}), "older exchange confirmation must enrich the cancelling order")
 	assert.Equal(t, closeTime, o.CloseTime, "exchange confirmation should preserve its close time despite the newer local stamp")
 
 	if o.Status != order.Cancelled {

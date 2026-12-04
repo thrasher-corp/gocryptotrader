@@ -6908,8 +6908,8 @@ func TestRPCServerCancelOrder(t *testing.T) {
 			})
 			assert.Equal(t, tc.wantCancelled, exch.cancelled, "CancelOrder should send the exchange only a checked request")
 			if tc.wantCode == codes.OK {
-				require.NoError(t, err, "CancelOrder must not error once the exchange has cancelled the order")
-				assert.Equal(t, "order 1 cancelled", resp.Data, "CancelOrder should report the order cancelled")
+				require.NoError(t, err, "CancelOrder must not error for an accepted cancellation request")
+				assert.Equal(t, "cancellation request accepted for order 1", resp.Data, "CancelOrder should report that the cancellation request was accepted")
 				for _, id := range held {
 					od, err := s.OrderManager.orderStore.getByExchangeAndID(exch.GetName(), id)
 					require.NoErrorf(t, err, "getByExchangeAndID must not error for order %s", id)

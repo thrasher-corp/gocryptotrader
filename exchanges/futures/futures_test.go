@@ -227,17 +227,21 @@ func TestTrackNewOrder(t *testing.T) {
 		}
 	})
 
-	t.Run("opening order fee update keeps the original price basis", func(t *testing.T) {
+	t.Run("opening order update uses the order's price as the price basis", func(t *testing.T) {
 		t.Parallel()
 		for _, tc := range []struct {
-			name    string
-			lag     time.Duration
-			mark    float64
-			wantPNL string
+			name              string
+			lag               time.Duration
+			orderType         order.Type
+			initialPrice, fee float64
+			mark              float64
+			wantPNL           string
 		}{
-			{name: "original date", wantPNL: "-0.6"},
-			{name: "later date", lag: 5 * time.Millisecond, wantPNL: "-0.6"},
-			{name: "later date after a mark", lag: 5 * time.Millisecond, mark: 61, wantPNL: "10"},
+			{name: "original date", initialPrice: 60, fee: 0.6, wantPNL: "-0.6"},
+			{name: "later date", initialPrice: 60, fee: 0.6, lag: 5 * time.Millisecond, wantPNL: "-0.6"},
+			{name: "later date after a mark", initialPrice: 60, fee: 0.6, lag: 5 * time.Millisecond, mark: 61, wantPNL: "10"},
+			{name: "market price first reported without a mark", orderType: order.Market, wantPNL: "0"},
+			{name: "market price first reported after a mark", orderType: order.Market, mark: 61, wantPNL: "10"},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
@@ -246,7 +250,7 @@ func TestTrackNewOrder(t *testing.T) {
 				require.NoError(t, err, "SetupPositionTracker must not error")
 				original := order.Detail{
 					Exchange: exch, AssetType: item, Pair: pair, OrderID: "fee-update",
-					Amount: 10, Price: 60, Side: order.Long, Status: order.Open,
+					Amount: 10, Price: tc.initialPrice, Side: order.Long, Type: tc.orderType, Status: order.Open,
 					Date: time.Unix(1700000000, 0),
 				}
 				require.NoError(t, tracker.TrackNewOrder(&original, true), "the original order must be tracked")
@@ -256,17 +260,23 @@ func TestTrackNewOrder(t *testing.T) {
 					wantHistoryLength++
 				}
 				update := original
+				update.Price = 60
 				update.Status = order.Filled
 				update.ExecutedAmount = 10
-				update.Fee = 0.6
+				update.Fee = tc.fee
 				update.Date = update.Date.Add(tc.lag)
-				require.NoError(t, tracker.TrackNewOrder(&update, false), "the order fee must update")
+				require.NoError(t, tracker.TrackNewOrder(&update, false), "the restated order must be tracked")
 				require.Len(t, tracker.pnlHistory, wantHistoryLength, "the update must replace the original order entry")
 				entry := tracker.pnlHistory[0]
+				assert.True(t, tracker.openingPrice.Equal(decimal.NewFromInt(60)), "the opening price should be the order's price")
+				assert.True(t, entry.Price.Equal(decimal.NewFromInt(60)), "the entry should carry the order's price")
 				assert.Equal(t, original.Date, entry.Time, "the entry should retain the original date")
 				assert.True(t, entry.Exposure.Equal(decimal.NewFromInt(10)), "the update should keep exposure at ten contracts")
-				assert.True(t, entry.Fee.Equal(decimal.MustFromString("0.6")), "the history should carry the reported fee")
-				assert.True(t, entry.UnrealisedPNL.Equal(decimal.MustFromString("-0.6")), "the entry should show only the fee at the execution price")
+				assert.True(t, entry.Fee.Equal(decimal.MustFromFloat(tc.fee)), "the history should carry the reported fee")
+				assert.True(t, entry.UnrealisedPNL.Equal(decimal.MustFromFloat(-tc.fee)), "the opening entry should show only the reported fee")
+				if tc.mark != 0 {
+					assert.True(t, tracker.pnlHistory[1].UnrealisedPNL.Equal(decimal.MustFromString(tc.wantPNL)), "the mark should be valued against the order's price")
+				}
 				assert.True(t, tracker.unrealisedPNL.Equal(decimal.MustFromString(tc.wantPNL)), "the current PNL should reflect the latest price basis")
 			})
 		}

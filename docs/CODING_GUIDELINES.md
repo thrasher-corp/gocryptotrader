@@ -130,7 +130,8 @@ Never relay an empty batch.
   applications, not exchange-reported order state.
 - An acknowledgement of a cancellation request should leave the order
   eligible for later venue updates. Use a terminal cancellation status when
-  the venue confirms the outcome. Test venues where a cancelled order
+  the venue confirms the outcome. Describe an acknowledgement as acceptance in
+  user-facing messages. Test venues where a cancelled order
   disappears from the open list and no final report arrives.
 - Use the exchange's reported value before reconstructing an equivalent value.
   If the generic contract cannot represent an authoritative field without
@@ -366,6 +367,9 @@ Use `require` and `assert` appropriately:
 - Do not order snapshots by mixed local/venue clocks or timestamp resolutions.
     Use authoritative ordering or execution and lifecycle state. Test clock skew,
     coarse timestamps, terminal enrichment and explicit local-change timestamps.
+- Keep order creation, fill, close and update timestamps distinct. When an
+    update supplies a previously unknown creation time, test with a fractional
+    timestamp and different event times.
 - Scale subtraction-rounding allowances to both operands in both snapshots,
     not a fixed epsilon. Test growing/shrinking amendments, modify replies before
     venue updates and repeated ingestion; old rounding must not suppress confirmations.

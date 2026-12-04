@@ -428,6 +428,7 @@ func (e *Exchange) parseOrderContainer(oContainer *wsOrderContainer) (*order.Det
 		o.Amount = oContainer.Order.Quantity.Float64()
 		o.ExecutedAmount = oContainer.Order.Quantity.Decimal().Sub(oContainer.Order.OpenQuantity.Decimal()).InexactFloat64()
 		o.OrderID = strconv.FormatInt(oContainer.Order.OrderID, 10)
+		o.Date = oContainer.Order.Timestamp.Time()
 		o.LastUpdated = oContainer.Timestamp.Time()
 		o.Pair, o.AssetType, err = e.GetRequestFormattedPairAndAssetType(e.instrumentMap.LookupInstrument(oContainer.Order.InstrumentID))
 		if err != nil {
