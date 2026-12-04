@@ -430,6 +430,10 @@ func TestWebsocketDial(t *testing.T) {
 			ex.Websocket.SetCanUseAuthenticatedEndpoints(tc.authenticated)
 			testexch.SetupWebsocket(t, ex)
 			assert.Equal(t, tc.dialled, venue.dialled(), "each connection should be dialled once, in setup order, with a key only for the private channels")
+			// A new exchange holds no contract details and the venue serves none, so each futures connection asks for
+			// all of them
+			contractDetails := http.MethodGet + " /futures/api/v1/contract/detail/country"
+			assert.Equal(t, []string{contractDetails, contractDetails}, venue.notFoundRequests(), "each futures connection should ask the venue's futures REST URL for every contract's details")
 			assert.Equal(t, tc.minted, minted.Load(), "a listen key should be minted only when the private channels can be used")
 			shutDownWebsocket(t, ex)
 			assert.Equal(t, tc.minted, released.Load(), "the minted listen key should be released as the websocket shuts down")
@@ -544,13 +548,15 @@ func TestWebsocketDial(t *testing.T) {
 	})
 }
 
-// listenKeyVenue is a local spot venue for a connect through the websocket manager. It upgrades every websocket request
-// and acknowledges every subscription, recording the listen key each connection was dialled with, empty for none, and
-// each channel subscribed
+// listenKeyVenue is a local venue for a connect through the websocket manager. It upgrades every websocket request and
+// acknowledges each spot subscription to one channel, recording the listen key each connection was dialled with, empty
+// for none, and each channel subscribed. listenKeys answers any request whose path names userDataStream, and any other
+// request is answered 404 and recorded
 type listenKeyVenue struct {
 	mu         sync.Mutex
 	dials      []string
 	channels   []string
+	notFound   []string
 	listenKeys http.HandlerFunc
 }
 
@@ -568,9 +574,25 @@ func (v *listenKeyVenue) subscribed() []string {
 	return slices.Clone(v.channels)
 }
 
+// notFoundRequests returns the method and the path with any query of each request the venue answered 404 itself, in
+// order
+func (v *listenKeyVenue) notFoundRequests() []string {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return slices.Clone(v.notFound)
+}
+
 func (v *listenKeyVenue) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if strings.Contains(r.URL.Path, "userDataStream") {
 		v.listenKeys(w, r)
+		return
+	}
+	// Not counted as a dial: the futures connections read the contract details over REST before dialling
+	if !gws.IsWebSocketUpgrade(r) {
+		v.mu.Lock()
+		v.notFound = append(v.notFound, r.Method+" "+r.URL.RequestURI())
+		v.mu.Unlock()
+		http.NotFound(w, r)
 		return
 	}
 	// Recorded before the handshake completes, so that a dial is recorded by the time it returns
@@ -605,8 +627,9 @@ func (v *listenKeyVenue) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 // newListenKeyVenueExchange returns an exchange with credentials whose REST and websocket endpoints are a local
-// listenKeyVenue, its listen key requests answered by listenKeys. The websocket is shut down and disabled once the test
-// ends
+// listenKeyVenue, its listen key requests answered by listenKeys. The futures REST URL is the venue's /futures path, so
+// that a request the venue records shows which REST URL it was sent to. The websocket is shut down and disabled once
+// the test ends
 func newListenKeyVenueExchange(t *testing.T, listenKeys http.HandlerFunc) (*Exchange, *listenKeyVenue) {
 	t.Helper()
 	venue := &listenKeyVenue{listenKeys: listenKeys}
@@ -622,6 +645,7 @@ func newListenKeyVenueExchange(t *testing.T, listenKeys http.HandlerFunc) (*Exch
 	require.NoError(t, ex.Requester.DisableRateLimiter(), "DisableRateLimiter must not error")
 	require.NoError(t, ex.SetHTTPClient(srv.Client()), "SetHTTPClient must not error")
 	require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestSpot.String(), srv.URL), "SetRunningURL must not error")
+	require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestFutures.String(), srv.URL+"/futures"), "SetRunningURL must not error")
 	ex.API.AuthenticatedWebsocketSupport = true
 	ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
 	require.NoError(t, ex.Websocket.SetAllConnectionURLs("ws"+strings.TrimPrefix(srv.URL, "http")), "SetAllConnectionURLs must not error")

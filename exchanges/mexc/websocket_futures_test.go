@@ -2593,16 +2593,23 @@ func connectionGenerators(ex *Exchange) []connectionGenerator {
 	}
 }
 
-// dialSpy counts dials and refuses each, so a connection dialled in error never reaches a venue
+// dialSpy counts dials without reaching a venue, and fails a dial with a cancelled context as a websocket dial does.
+// dialling, when set, runs as each dial starts, for a test of what precedes the dial
 type dialSpy struct {
 	websocket.Connection
-	dials atomic.Int32
+	dials    atomic.Int32
+	dialling func()
 }
 
-func (d *dialSpy) Dial(context.Context, *gws.Dialer, http.Header, url.Values) error {
+func (d *dialSpy) Dial(ctx context.Context, _ *gws.Dialer, _ http.Header, _ url.Values) error {
 	d.dials.Add(1)
-	return errors.New("dialled")
+	if d.dialling != nil {
+		d.dialling()
+	}
+	return ctx.Err()
 }
+
+func (d *dialSpy) SetupPingHandler(request.EndpointLimit, websocket.PingHandler) {}
 
 func TestWebsocketFuturesConnect(t *testing.T) {
 	t.Parallel()
@@ -2636,6 +2643,90 @@ func TestWebsocketFuturesConnect(t *testing.T) {
 				assert.ErrorIs(t, err, websocket.ErrWebsocketNotEnabled, "WebsocketFuturesConnect should refuse to dial")
 				assert.Zero(t, conn.dials.Load(), "the connection should not be dialled")
 				assert.Zero(t, requests.Load(), "the venue should not be asked for anything")
+			})
+		}
+	}
+
+	// The pushes are restated with each contract's size, so unless the exchange holds any contract's details already,
+	// every contract's details are read with the connect's context before the connection is dialled
+	for name, connect := range map[string]func(*Exchange, context.Context, websocket.Connection) error{
+		"public":  (*Exchange).WebsocketFuturesConnect,
+		"private": (*Exchange).websocketFuturesConnectPrivate,
+	} {
+		for _, tc := range []struct {
+			when string
+			// held has the exchange hold the venue's first contract's details before the connect, and heldEmpty the
+			// empty collection an empty reply leaves
+			held, heldEmpty bool
+			// cancel cancels the connect's context before the connect, and cancelReading as the venue receives the read
+			cancel, cancelReading bool
+			err                   error
+			requests              int32
+			// heldAfter is how many of the venue's contracts the exchange holds the details of from the dial on
+			heldAfter int
+		}{
+			{when: " holding no contract's details reads every contract's before the dial", requests: 1, heldAfter: 2},
+			{when: " holding an empty collection reads every contract's before the dial", heldEmpty: true, requests: 1, heldAfter: 2},
+			{when: " holding a contract's details dials without reading", held: true, heldAfter: 1},
+			{when: " with a cancelled context reads nothing", cancel: true, err: context.Canceled},
+			{when: " holding a contract's details with a cancelled context keeps them", held: true, cancel: true, err: context.Canceled, heldAfter: 1},
+			{when: " cancelled during the read holds nothing", cancelReading: true, err: context.Canceled, requests: 1},
+		} {
+			t.Run("an enabled "+name+" connection"+tc.when, func(t *testing.T) {
+				t.Parallel()
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				venue := futuresHandler(t, futuresContractsRoute)
+				handler, requests := countRequests(func(w http.ResponseWriter, r *http.Request) {
+					if tc.cancelReading {
+						cancel()
+						// A read the cancellation does not end gets its reply, after a wait for the read to end
+						select {
+						case <-r.Context().Done():
+							return
+						case <-time.After(time.Second):
+						}
+					}
+					venue(w, r)
+				})
+				ex := newPrivateTestExchange(t, handler)
+				require.True(t, ex.Websocket.IsEnabled(), "the websocket must be enabled")
+				require.True(t, ex.IsEnabled(), "the exchange must be enabled")
+				var contracts []*FuturesContractResponse
+				require.NoError(t, json.Unmarshal([]byte(futuresContractsReply), &contracts), "the contracts must decode")
+				switch {
+				case tc.held:
+					ex.storeFuturesContracts(contracts[:1])
+				case tc.heldEmpty:
+					ex.storeFuturesContracts(nil)
+				}
+				// Decoded again, so that a change to the details the exchange holds shows
+				var venueContracts []*FuturesContractResponse
+				require.NoError(t, json.Unmarshal([]byte(futuresContractsReply), &venueContracts), "the contracts must decode")
+				exp := make(map[string]*FuturesContractResponse, tc.heldAfter)
+				for _, c := range venueContracts[:tc.heldAfter] {
+					exp[c.Symbol] = c
+				}
+				held := func() map[string]*FuturesContractResponse {
+					ex.futuresContractsMu.RLock()
+					defer ex.futuresContractsMu.RUnlock()
+					held := make(map[string]*FuturesContractResponse, len(ex.futuresContracts))
+					maps.Copy(held, ex.futuresContracts)
+					return held
+				}
+				if tc.cancel {
+					cancel()
+				}
+				conn := &dialSpy{dialling: func() {
+					assert.Equal(t, tc.requests, requests.Load(), "every contract's details should be read before the dial, unless any are held or the connect is cancelled")
+					assert.Equal(t, exp, held(), "the contracts' details should be held as the connection is dialled")
+				}}
+				assert.ErrorIs(t, connect(ex, ctx, conn), tc.err, "the connect should return the expected error")
+				if tc.err == nil {
+					assert.EqualValues(t, 1, conn.dials.Load(), "the connection should be dialled once")
+				}
+				assert.Equal(t, tc.requests, requests.Load(), "nothing more should be asked of the venue")
+				assert.Equal(t, exp, held(), "the contracts' details should be held after the connect")
 			})
 		}
 	}

@@ -306,6 +306,35 @@ func TestSendFuturesHTTPRequest(t *testing.T) {
 		})
 	}
 
+	// The spot and futures REST URLs default to the same host, so here the futures URL differs from the spot URL in
+	// scheme, host and path, and a request sent with any part of the spot URL shows. The test server's client sends a
+	// request for any host to the server, and one for https over TLS
+	for _, tc := range []struct {
+		name          string
+		method        string
+		path          string
+		values        url.Values
+		body          any
+		authenticated bool
+	}{
+		{name: "a public GET with a query", method: http.MethodGet, path: "contract/detail/country", values: url.Values{"symbol": {"BTC_USDT"}}},
+		{name: "a signed GET", method: http.MethodGet, path: "private/account/assets", authenticated: true},
+		{name: "a signed POST", method: http.MethodPost, path: "private/position/change_position_mode", body: map[string]any{"positionMode": 1}, authenticated: true},
+	} {
+		t.Run(tc.name+" is sent to the futures REST URL", func(t *testing.T) {
+			t.Parallel()
+			handler, requests := countRequests(func(w http.ResponseWriter, r *http.Request) {
+				assert.NotNil(t, r.TLS, "the request should be sent over TLS, as the futures REST URL is https")
+				assert.Equal(t, "futures.example.com/futures/api/v1/"+tc.path, r.Host+r.URL.Path, "the request should be sent to the futures REST URL")
+				_, _ = w.Write([]byte(`{"success":true,"code":0}`))
+			})
+			ex := newPrivateTestExchange(t, handler)
+			require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestFutures.String(), "https://futures.example.com/futures"), "SetRunningURL must not error")
+			require.NoError(t, ex.SendFuturesHTTPRequest(t.Context(), futuresServerTimeEPL, tc.method, tc.path, tc.values, tc.body, nil, tc.authenticated), "SendFuturesHTTPRequest must not error")
+			assert.EqualValues(t, 1, requests.Load(), "the request should be sent once")
+		})
+	}
+
 	for reply, exp := range map[string]struct {
 		err     error
 		message string
