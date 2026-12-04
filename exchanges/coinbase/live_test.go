@@ -94,6 +94,20 @@ func newDerivativesWebsocketTestExchange(t *testing.T) (*Exchange, *derivativesV
 	return ex, nil
 }
 
+// checkDerivativesWebsocketAttemptLimits skips the test, as only the mock of the gateway's websocket can be made to ask
+// for a request again
+func checkDerivativesWebsocketAttemptLimits(t *testing.T, _, _ string, _ [3]int, _ func(context.Context, WebsocketAPI) error) {
+	t.Helper()
+	t.Skip("only the mock of the gateway's websocket can be made to ask for a request again")
+}
+
+// checkDerivativesWebsocketRefusal skips the test, as only the mock of the gateway's websocket can show that a refused
+// request never reaches it
+func checkDerivativesWebsocketRefusal(t *testing.T, _ string, _ derivativesRateLimitRefusal, _ func(context.Context, WebsocketAPI) error) {
+	t.Helper()
+	t.Skip("only the mock of the gateway's websocket can show that a refused request never reaches it")
+}
+
 // newDedicatedDerivativesWebsocketTestExchange returns a live exchange of the test's own connected to the gateway's
 // websocket, authenticated when the credentials above are set, for the session calls that would end, unsubscribe or
 // authenticate again the connections the other live tests share. It is shut down when the test ends; nothing records

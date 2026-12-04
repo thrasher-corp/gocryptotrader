@@ -183,11 +183,13 @@ func derivativesOrderType(orderType string) (order.Type, error) {
 	}
 }
 
-// derivativesOrderStatus converts a gateway order state; an open or cancelled order that has started filling is
-// partially filled, and a triggered trigger order is closed, as the order it placed carries on under its own ID
+// derivativesOrderStatus converts a gateway order state; an open order that has started filling is partially filled,
+// a cancelled one partially filled and cancelled, and a triggered trigger order is closed, as the order it placed
+// carries on under its own ID. An open order listing can report speed_bumped while an order waits out its speed bump
+// to enter the book, so it converts as an open order does
 func derivativesOrderStatus(state string, filledAmount float64) (order.Status, error) {
 	switch state {
-	case DerivativesOrderStateOpen:
+	case DerivativesOrderStateOpen, DerivativesOrderStateSpeedBumped:
 		if filledAmount > 0 {
 			return order.PartiallyFilled, nil
 		}

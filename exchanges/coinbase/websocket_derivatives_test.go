@@ -296,14 +296,19 @@ type requestConnection struct {
 	gatewayErrors int
 	err           error
 	requests      []JSONRPCRequest
+	// sent, when set, is called with the endpoint limit each request is sent on
+	sent func(request.EndpointLimit)
 }
 
 // SendMessageReturnResponse records a request and answers it with the connection's result or gateway error, or
 // refuses it past the limit
-func (c *requestConnection) SendMessageReturnResponse(_ context.Context, _ request.EndpointLimit, _, payload any) ([]byte, error) {
+func (c *requestConnection) SendMessageReturnResponse(_ context.Context, epl request.EndpointLimit, _, payload any) ([]byte, error) {
 	req, ok := payload.(*JSONRPCRequest)
 	if !ok {
 		return nil, errors.New("not a JSON-RPC request")
+	}
+	if c.sent != nil {
+		c.sent(epl)
 	}
 	c.requests = append(c.requests, *req)
 	if len(c.requests) > reauthConnectionRequestLimit {

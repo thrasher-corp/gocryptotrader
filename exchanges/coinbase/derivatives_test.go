@@ -317,6 +317,201 @@ func TestGlobalDerivativesSendHTTPRequest(t *testing.T) {
 	})
 }
 
+// newRateLimitedServerExchange returns an exchange whose REST requests the handler serves and whose requester and
+// websocket connections wait on the rate limits given, as an exchange's wait on the limits they share
+func newRateLimitedServerExchange(t *testing.T, limits request.RateLimitDefinitions, handler http.HandlerFunc) *Exchange {
+	t.Helper()
+	ex := newTestServerExchange(t, handler)
+	ex.rateLimits = limits
+	request.WithLimiter(limits)(ex.Requester)
+	require.NoError(t, ex.EnableRateLimiter(), "EnableRateLimiter must not error")
+	return ex
+}
+
+// checkDerivativesHTTPAttemptLimits checks that each attempt of the requests send makes over HTTP is posted to the
+// method's path with params and waits on the limits want counts, each once, before the server receives it: the
+// non-matching limit, the ticker and order book limit and every other limit together. It checks the first attempt, the
+// requester's retries of three 429s and the gateway's resends of four 10040s, the most of each a request is sent
+// again, then a request it may not retry, and that a request waits on no limit once the requester stops limiting
+// requests, as the engine's HTTP rate limiter switch does, nor on any once the server has received it
+func checkDerivativesHTTPAttemptLimits(t *testing.T, method, params, result string, want [3]int, send func(context.Context, GlobalDerivativesAPI) error) {
+	t.Helper()
+	limits, admitted := newCountingDerivativesRateLimits()
+	firstAttempts := request.DefaultMaxRetryAttempts + derivativesMaximumRequestAttempts
+	var mu sync.Mutex
+	var admittedAtAttempt [][3]int
+	ex := newRateLimitedServerExchange(t, limits, func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, http.MethodPost, r.Method, "each attempt should be posted")
+		assert.Equal(t, "/api/v2/"+method, r.URL.Path, "each attempt should be sent to the method's path")
+		if req, ok := readJSONRPC(t, r); ok {
+			assert.Equal(t, method, req.Method, "each attempt should name the method")
+			assert.JSONEq(t, params, string(req.Params), "each attempt should send the request's params")
+		}
+		mu.Lock()
+		admittedAtAttempt = append(admittedAtAttempt, admitted())
+		attempt := len(admittedAtAttempt)
+		mu.Unlock()
+		switch {
+		case attempt <= request.DefaultMaxRetryAttempts:
+			http.Error(w, "too many requests", http.StatusTooManyRequests)
+		case attempt < firstAttempts:
+			writeJSONRPC(t, w, `{"jsonrpc":"2.0","error":{"code":10040,"message":"retry"}}`)
+		default:
+			writeJSONRPC(t, w, result)
+		}
+	})
+	attempts := func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(admittedAtAttempt)
+	}
+	// A counting limit taken past its burst would wait an hour, which the deadline refuses at once
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	g := ex.GlobalDerivatives()
+	require.NoErrorf(t, send(ctx, g), "%s must not error once the gateway answers", method)
+	require.Equalf(t, firstAttempts, attempts(), "%s must be retried after each 429 and sent again after each 10040", method)
+	require.NoErrorf(t, send(request.WithRetryNotAllowed(ctx), g), "%s must not error for a request it may not retry", method)
+	require.Equalf(t, firstAttempts+1, attempts(), "%s must be sent once when it may not be retried", method)
+	require.NoError(t, ex.DisableRateLimiter(), "DisableRateLimiter must not error")
+	require.NoErrorf(t, send(ctx, g), "%s must not error once the requester stops limiting requests", method)
+	require.Equalf(t, firstAttempts+2, attempts(), "%s must be sent once the requester stops limiting requests", method)
+	wantAtAttempt := make([][3]int, firstAttempts+2)
+	for i := range firstAttempts + 1 {
+		wantAtAttempt[i] = [3]int{want[0] * (i + 1), want[1] * (i + 1), want[2] * (i + 1)}
+	}
+	wantAtAttempt[firstAttempts+1] = wantAtAttempt[firstAttempts]
+	mu.Lock()
+	defer mu.Unlock()
+	assert.Equal(t, wantAtAttempt, admittedAtAttempt, "each attempt should wait on its limits once before reaching the gateway, and on none once the requester stops limiting requests")
+	assert.Equal(t, wantAtAttempt[firstAttempts+1], admitted(), "no request should wait on a limit once the gateway has received it")
+}
+
+func TestSendDerivativesHTTPRequest(t *testing.T) {
+	t.Parallel()
+	const instrument = "BTC_USDC-PERPETUAL"
+	tickerResult := `{"jsonrpc":"2.0","result":{"instrument_name":"BTC_USDC-PERPETUAL","mark_price":95000}}`
+	bookResult := `{"jsonrpc":"2.0","result":{"instrument_name":"BTC_USDC-PERPETUAL","bids":[[82429.8,1.323]],"asks":[[82429.9,5.1821]]}}`
+	t.Run("waits on both limits before each attempt of a request on the ticker and order book limit", func(t *testing.T) {
+		t.Parallel()
+		checkDerivativesHTTPAttemptLimits(t, "public/ticker", `{"instrument_name":"BTC_USDC-PERPETUAL"}`, tickerResult, [3]int{1, 1, 0}, func(ctx context.Context, g GlobalDerivativesAPI) error {
+			var resp *DerivativesTickerResponse
+			return g.SendHTTPRequest(ctx, derivativesTickerOrderBookEPL, "public/ticker", &DerivativesInstrumentNameWireRequest{InstrumentName: instrument}, &resp)
+		})
+	})
+
+	t.Run("waits on the ticker and order book limit for each of concurrent ticker and order book requests", func(t *testing.T) {
+		t.Parallel()
+		const interval = 100 * time.Millisecond
+		limits := newRateLimits()
+		limits[derivativesTickerOrderBookEPL] = request.NewWeightedRateLimitByDuration(interval)
+		var requests atomic.Int64
+		ex := newRateLimitedServerExchange(t, limits, func(w http.ResponseWriter, r *http.Request) {
+			requests.Add(1)
+			if req, ok := readJSONRPC(t, r); ok && req.Method == "public/ticker" {
+				writeJSONRPC(t, w, tickerResult)
+				return
+			}
+			writeJSONRPC(t, w, bookResult)
+		})
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		g := ex.GlobalDerivatives()
+		getTicker := func() error {
+			_, err := g.GetTicker(ctx, instrument)
+			return err
+		}
+		sends := []func() error{getTicker, getTicker, func() error {
+			_, err := g.GetOrderBook(ctx, &DerivativesOrderBookRequest{InstrumentName: instrument, Depth: 1})
+			return err
+		}, func() error {
+			_, err := g.GetOrderBookByInstrumentID(ctx, &DerivativesOrderBookByInstrumentIDRequest{InstrumentID: testMarketDataPerpetualID, Depth: 1})
+			return err
+		}}
+		start := time.Now()
+		var wg sync.WaitGroup
+		for _, send := range sends {
+			wg.Go(func() { assert.NoError(t, send(), "each concurrent request should not error") })
+		}
+		wg.Wait()
+		assert.Equal(t, int64(len(sends)), requests.Load(), "each concurrent request should reach the gateway")
+		// The limit admits one request at once and each other one an interval after the one before it
+		assert.GreaterOrEqual(t, time.Since(start), time.Duration(len(sends)-1)*interval-time.Millisecond, "each concurrent request should wait for an admission of its own from the ticker and order book limit")
+	})
+
+	for _, tc := range []struct {
+		name, method, params string
+		send                 func(context.Context, GlobalDerivativesAPI) error
+	}{
+		{"GetTickersByCurrency", "public/tickers_by_currency", `{"currency":"USDC","kind":["future"]}`, func(ctx context.Context, g GlobalDerivativesAPI) error {
+			_, err := g.GetTickersByCurrency(ctx, &DerivativesTickersByCurrencyRequest{Currency: currency.USDC, Kinds: []string{DerivativesKindFuture}})
+			return err
+		}},
+		{"GetBookSummaryByInstrument", "public/get_book_summary_by_instrument", `{"instrument_name":"BTC_USDC-PERPETUAL"}`, func(ctx context.Context, g GlobalDerivativesAPI) error {
+			_, err := g.GetBookSummaryByInstrument(ctx, instrument)
+			return err
+		}},
+		{"GetBookSummaryByCurrency", "public/get_book_summary_by_currency", `{"currency":"USDC","kind":"future"}`, func(ctx context.Context, g GlobalDerivativesAPI) error {
+			_, err := g.GetBookSummaryByCurrency(ctx, &DerivativesBookSummaryByCurrencyRequest{Currency: currency.USDC, Kind: DerivativesKindFuture})
+			return err
+		}},
+	} {
+		t.Run(tc.name+" waits on the non-matching limit alone before each attempt", func(t *testing.T) {
+			t.Parallel()
+			checkDerivativesHTTPAttemptLimits(t, tc.method, tc.params, `{"jsonrpc":"2.0","result":[{"instrument_name":"BTC_USDC-PERPETUAL","mark_price":95000}]}`, [3]int{1, 0, 0}, tc.send)
+		})
+	}
+
+	for _, tc := range []struct {
+		name string
+		send func(context.Context, GlobalDerivativesAPI) error
+	}{
+		{"GetTicker", func(ctx context.Context, g GlobalDerivativesAPI) error {
+			_, err := g.GetTicker(ctx, instrument)
+			return err
+		}},
+		{"GetOrderBook", func(ctx context.Context, g GlobalDerivativesAPI) error {
+			_, err := g.GetOrderBook(ctx, &DerivativesOrderBookRequest{InstrumentName: instrument, Depth: 1})
+			return err
+		}},
+		{"GetOrderBookByInstrumentID", func(ctx context.Context, g GlobalDerivativesAPI) error {
+			_, err := g.GetOrderBookByInstrumentID(ctx, &DerivativesOrderBookByInstrumentIDRequest{InstrumentID: testMarketDataPerpetualID, Depth: 1})
+			return err
+		}},
+	} {
+		for _, refusal := range derivativesRateLimitRefusals() {
+			t.Run(tc.name+" sends no request when "+refusal.name, func(t *testing.T) {
+				t.Parallel()
+				limits, admitted := newCountingDerivativesRateLimits()
+				var requests atomic.Int64
+				ex := newRateLimitedServerExchange(t, limits, func(w http.ResponseWriter, _ *http.Request) {
+					requests.Add(1)
+					writeJSONRPC(t, w, tickerResult)
+				})
+				drainRateLimit(t, limits[refusal.limit])
+				drained := admitted()
+				ctx, cancel := context.WithTimeout(refusal.context(t.Context()), time.Minute)
+				defer cancel()
+				assert.ErrorIsf(t, tc.send(ctx, ex.GlobalDerivatives()), refusal.err, "%s should return the refusal when %s", tc.name, refusal.name)
+				assert.Equalf(t, refusal.admitted, admittedSince(admitted, drained), "%s should wait on the limits before the refusing one and on none after it when %s", tc.name, refusal.name)
+				assert.Zerof(t, requests.Load(), "%s should not send a request when %s", tc.name, refusal.name)
+			})
+		}
+	}
+
+	t.Run("sends a ticker request when the requester has no rate limits", func(t *testing.T) {
+		t.Parallel()
+		ex := newRateLimitedServerExchange(t, nil, func(w http.ResponseWriter, _ *http.Request) {
+			writeJSONRPC(t, w, tickerResult)
+		})
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		resp, err := ex.GlobalDerivatives().GetTicker(ctx, instrument)
+		require.NoError(t, err, "GetTicker must not error when the requester has no rate limits")
+		assert.Equal(t, instrument, resp.InstrumentName, "GetTicker should decode the ticker")
+	})
+}
+
 func TestGlobalDerivativesSendAuthenticatedHTTPRequest(t *testing.T) {
 	t.Parallel()
 	var auths, refusals atomic.Int64
@@ -923,6 +1118,137 @@ func TestWebsocketAPISendRequestOnConnection(t *testing.T) {
 			assert.Len(t, conn.requests, derivativesMaximumRequestAttempts, "sendRequestOnConnection should send a request the gateway asks to retry until its attempts run out")
 		})
 	})
+	for _, tc := range []struct {
+		method string
+		params any
+		result string
+	}{
+		{"public/ticker", &DerivativesInstrumentNameWireRequest{InstrumentName: testMarketDataPerpetual}, `{"instrument_name":"BTC_USDC-PERPETUAL","mark_price":95000}`},
+		{"public/get_order_book", &DerivativesOrderBookWireRequest{InstrumentName: testMarketDataPerpetual, Depth: 1}, `{"instrument_name":"BTC_USDC-PERPETUAL","bids":[[82429.8,1.323]],"asks":[[82429.9,5.1821]]}`},
+		{"public/get_order_book_by_instrument_id", &DerivativesOrderBookByInstrumentIDWireRequest{InstrumentID: testMarketDataPerpetualID, Depth: 1}, `{"instrument_name":"BTC_USDC-PERPETUAL","bids":[[82429.8,1.323]],"asks":[[82429.9,5.1821]]}`},
+	} {
+		t.Run("waits on the non-matching limit before each "+tc.method+" attempt it sends on the ticker and order book limit", func(t *testing.T) {
+			t.Parallel()
+			ex := newTestExchange(t)
+			synctest.Test(t, func(t *testing.T) {
+				limits, admitted := newCountingDerivativesRateLimits()
+				ex.rateLimits = limits
+				type send struct {
+					limit    request.EndpointLimit
+					admitted [3]int
+				}
+				var sends []send
+				conn := &requestConnection{gatewayError: &DerivativesError{Code: derivativesErrorCodeRetry, Message: "retry"}, gatewayErrors: derivativesMaximumRequestAttempts - 1, result: json.RawMessage(tc.result), sent: func(epl request.EndpointLimit) {
+					sends = append(sends, send{epl, admitted()})
+				}}
+				ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+				defer cancel()
+				var result json.RawMessage
+				require.NoErrorf(t, ex.WebsocketAPI().sendRequestOnConnection(ctx, conn, derivativesTickerOrderBookEPL, tc.method, tc.params, &result), "sendRequestOnConnection must send a %s request the gateway asks to retry again until it answers", tc.method)
+				want := make([]send, derivativesMaximumRequestAttempts)
+				for i := range want {
+					want[i] = send{derivativesTickerOrderBookEPL, [3]int{i + 1, 0, 0}}
+				}
+				assert.Equalf(t, want, sends, "each %s attempt should wait on the non-matching limit and be sent on the ticker and order book limit, which the connection waits on", tc.method)
+				for _, req := range conn.requests {
+					assert.Equalf(t, tc.method, req.Method, "each attempt should name %s", tc.method)
+					assert.Equalf(t, tc.params, req.Params, "each %s attempt should send the request's params", tc.method)
+				}
+				assert.JSONEqf(t, tc.result, string(result), "sendRequestOnConnection should decode the %s result", tc.method)
+			})
+		})
+		for _, refusal := range derivativesRateLimitRefusals() {
+			// The fake connection sends without the wait on the ticker and order book limit a connection makes
+			if refusal.limit != derivativesNonMatchingEPL {
+				continue
+			}
+			t.Run("sends no "+tc.method+" request when "+refusal.name, func(t *testing.T) {
+				t.Parallel()
+				ex := newTestExchange(t)
+				limits, admitted := newCountingDerivativesRateLimits()
+				ex.rateLimits = limits
+				drainRateLimit(t, limits[refusal.limit])
+				drained := admitted()
+				conn := &requestConnection{result: json.RawMessage(tc.result)}
+				ctx, cancel := context.WithTimeout(refusal.context(t.Context()), time.Minute)
+				defer cancel()
+				var result json.RawMessage
+				err := ex.WebsocketAPI().sendRequestOnConnection(ctx, conn, derivativesTickerOrderBookEPL, tc.method, tc.params, &result)
+				assert.ErrorIsf(t, err, refusal.err, "sendRequestOnConnection should return the refusal of a %s request when %s", tc.method, refusal.name)
+				assert.Equalf(t, refusal.admitted, admittedSince(admitted, drained), "sendRequestOnConnection should take no other limit for a %s request when %s", tc.method, refusal.name)
+				assert.Emptyf(t, conn.requests, "sendRequestOnConnection should not send a %s request when %s", tc.method, refusal.name)
+			})
+		}
+	}
+	for _, tc := range []struct {
+		method string
+		params any
+		result string
+	}{
+		{"public/tickers_by_currency", &DerivativesTickersByCurrencyWireRequest{Currency: "USDC", Kinds: []string{DerivativesKindFuture}}, `[{"instrument_name":"BTC_USDC-PERPETUAL","mark_price":95000}]`},
+		{"public/get_book_summary_by_instrument", &DerivativesInstrumentNameWireRequest{InstrumentName: testMarketDataPerpetual}, `[{"instrument_name":"BTC_USDC-PERPETUAL","mark_price":95000}]`},
+		{"public/get_book_summary_by_currency", &DerivativesBookSummaryByCurrencyWireRequest{Currency: "USDC", Kind: DerivativesKindFuture}, `[{"instrument_name":"BTC_USDC-PERPETUAL","mark_price":95000}]`},
+		{"public/test", nil, `{"version":"1.2.26"}`},
+	} {
+		t.Run("sends "+tc.method+" on its own limit alone", func(t *testing.T) {
+			t.Parallel()
+			ex := newTestExchange(t)
+			limits, admitted := newCountingDerivativesRateLimits()
+			ex.rateLimits = limits
+			var sentOn []request.EndpointLimit
+			conn := &requestConnection{result: json.RawMessage(tc.result), sent: func(epl request.EndpointLimit) { sentOn = append(sentOn, epl) }}
+			var result json.RawMessage
+			require.NoErrorf(t, ex.WebsocketAPI().sendRequestOnConnection(t.Context(), conn, derivativesNonMatchingEPL, tc.method, tc.params, &result), "sendRequestOnConnection must not error for %s", tc.method)
+			assert.Equalf(t, []request.EndpointLimit{derivativesNonMatchingEPL}, sentOn, "sendRequestOnConnection should send %s on its own limit", tc.method)
+			assert.Equalf(t, [3]int{0, 0, 0}, admitted(), "sendRequestOnConnection should leave %s's own limit to the connection and wait on no other", tc.method)
+		})
+	}
+	for _, tc := range []struct {
+		name, method string
+		send         func(context.Context, WebsocketAPI) error
+	}{
+		{"GetTicker", "public/ticker", func(ctx context.Context, w WebsocketAPI) error {
+			_, err := w.GetTicker(ctx, testMarketDataPerpetual)
+			return err
+		}},
+		{"GetOrderBook", "public/get_order_book", func(ctx context.Context, w WebsocketAPI) error {
+			_, err := w.GetOrderBook(ctx, &DerivativesOrderBookRequest{InstrumentName: testMarketDataPerpetual, Depth: 5})
+			return err
+		}},
+		{"GetOrderBookByInstrumentID", "public/get_order_book_by_instrument_id", func(ctx context.Context, w WebsocketAPI) error {
+			_, err := w.GetOrderBookByInstrumentID(ctx, &DerivativesOrderBookByInstrumentIDRequest{InstrumentID: testMarketDataPerpetualID, Depth: 1})
+			return err
+		}},
+	} {
+		for _, refusal := range derivativesRateLimitRefusals() {
+			t.Run(tc.name+" sends no request when "+refusal.name, func(t *testing.T) {
+				t.Parallel()
+				checkDerivativesWebsocketRefusal(t, tc.method, refusal, tc.send)
+			})
+		}
+	}
+	for _, tc := range []struct {
+		name, method, params string
+		send                 func(context.Context, WebsocketAPI) error
+	}{
+		{"GetTickersByCurrency", "public/tickers_by_currency", `{"currency":"USDC","kind":["future"],"depth":3}`, func(ctx context.Context, w WebsocketAPI) error {
+			_, err := w.GetTickersByCurrency(ctx, testMarketDataTickersByCurrencyRequest())
+			return err
+		}},
+		{"GetBookSummaryByInstrument", "public/get_book_summary_by_instrument", `{"instrument_name":"BTC_USDC-PERPETUAL"}`, func(ctx context.Context, w WebsocketAPI) error {
+			_, err := w.GetBookSummaryByInstrument(ctx, testMarketDataPerpetual)
+			return err
+		}},
+		{"GetBookSummaryByCurrency", "public/get_book_summary_by_currency", `{"currency":"USDC","kind":"future"}`, func(ctx context.Context, w WebsocketAPI) error {
+			_, err := w.GetBookSummaryByCurrency(ctx, &DerivativesBookSummaryByCurrencyRequest{Currency: currency.USDC, Kind: DerivativesKindFuture})
+			return err
+		}},
+	} {
+		t.Run(tc.name+" waits on the non-matching limit alone before each attempt", func(t *testing.T) {
+			t.Parallel()
+			checkDerivativesWebsocketAttemptLimits(t, tc.method, tc.params, [3]int{1, 0, 0}, tc.send)
+		})
+	}
 	t.Run("returns a failure the result reports without sending the request again", func(t *testing.T) {
 		t.Parallel()
 		ws := newTestExchange(t).WebsocketAPI()

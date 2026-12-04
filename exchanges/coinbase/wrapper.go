@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"uuid"
 
@@ -2415,7 +2416,17 @@ func (e *Exchange) GetOrderInfo(ctx context.Context, orderID string, p currency.
 		if detail, err = e.orderDetail(o, listed); err != nil {
 			return nil, err
 		}
-		if detail.Trades, err = e.orderTrades(ctx, detail); err != nil {
+		contractSize := sync.OnceValues(func() (float64, error) {
+			product, err := e.GetPublicProduct(ctx, o.ProductID)
+			if err != nil {
+				return 0, fmt.Errorf("reading the contract size of %s: %w", o.ProductID, err)
+			}
+			if d := product.FutureProductDetails; d != nil {
+				return d.ContractSize.Float64(), nil
+			}
+			return 0, nil
+		})
+		if detail.Trades, err = e.orderTrades(ctx, detail, contractSize); err != nil {
 			return nil, err
 		}
 	case isDerivativesAsset(a):
@@ -2612,8 +2623,9 @@ func (e *Exchange) orderDetail(o *Order, listed listStamp) (*order.Detail, error
 
 // orderTrades returns an Advanced Trade order's fills as its trades, a page at a time. The fills Coinbase adjusts a
 // fill with share its trade ID and are left out, as the fill they adjust is already counted, but a fill a reversal
-// undoes is left out too
-func (e *Exchange) orderTrades(ctx context.Context, d *order.Detail) ([]order.TradeHistory, error) {
+// undoes is left out too. A US futures fill sized in contracts has its total scaled by the contract size contractSize
+// returns, which is asked for only when such a fill is found
+func (e *Exchange) orderTrades(ctx context.Context, d *order.Detail, contractSize func() (float64, error)) ([]order.TradeHistory, error) {
 	req := &ListFillsRequest{OrderIDs: []string{d.OrderID}, Limit: fillsPageLimit}
 	var trades []order.TradeHistory
 	reversed := make(map[string]bool)
@@ -2639,10 +2651,13 @@ func (e *Exchange) orderTrades(ctx context.Context, d *order.Detail) ([]order.Tr
 			if f.SizeInQuote && price != 0 {
 				amount /= price
 			}
-			var total float64
-			// A US futures fill sized in contracts has no total: price times amount leaves out the contract's size
-			if d.AssetType != asset.Futures || f.SizeInQuote {
-				total = price * amount
+			total := price * amount
+			if d.AssetType == asset.Futures && !f.SizeInQuote {
+				multiplier, err := contractSize()
+				if err != nil {
+					return nil, err
+				}
+				total *= multiplier
 			}
 			trades = append(trades, order.TradeHistory{
 				Price:     price,

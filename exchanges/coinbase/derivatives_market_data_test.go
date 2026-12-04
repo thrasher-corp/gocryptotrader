@@ -1828,6 +1828,14 @@ func TestGlobalDerivativesGetOrderBook(t *testing.T) {
 	assert.ErrorIs(t, err, common.ErrNoResponse, "GetOrderBook should error for a null result")
 	_, err = newUnavailableServerExchange(t).GlobalDerivatives().GetOrderBook(t.Context(), arg)
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetOrderBook should return the request failure")
+
+	t.Run("waits on the non-matching and the ticker and order book limits before each attempt", func(t *testing.T) {
+		t.Parallel()
+		checkDerivativesHTTPAttemptLimits(t, "public/get_order_book", `{"instrument_name":"BTC_USDC-PERPETUAL","depth":1}`, `{"jsonrpc":"2.0","result":{"instrument_name":"BTC_USDC-PERPETUAL","bids":[[82429.8,1.323]],"asks":[[82429.9,5.1821]]}}`, [3]int{1, 1, 0}, func(ctx context.Context, g GlobalDerivativesAPI) error {
+			_, err := g.GetOrderBook(ctx, &DerivativesOrderBookRequest{InstrumentName: testMarketDataPerpetual, Depth: 1})
+			return err
+		})
+	})
 }
 
 // mockMarketDataOrderBookByID is the mock order book of testMarketDataPerpetualID, 1 level deep
@@ -1888,6 +1896,14 @@ func TestGlobalDerivativesGetOrderBookByInstrumentID(t *testing.T) {
 	assert.ErrorIs(t, err, common.ErrNoResponse, "GetOrderBookByInstrumentID should error for a null result")
 	_, err = newUnavailableServerExchange(t).GlobalDerivatives().GetOrderBookByInstrumentID(t.Context(), arg)
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetOrderBookByInstrumentID should return the request failure")
+
+	t.Run("waits on the non-matching and the ticker and order book limits before each attempt", func(t *testing.T) {
+		t.Parallel()
+		checkDerivativesHTTPAttemptLimits(t, "public/get_order_book_by_instrument_id", `{"instrument_id":211704,"depth":1}`, `{"jsonrpc":"2.0","result":{"instrument_name":"BTC_USDC-PERPETUAL","bids":[[82429.8,1.323]],"asks":[[82429.9,5.1821]]}}`, [3]int{1, 1, 0}, func(ctx context.Context, g GlobalDerivativesAPI) error {
+			_, err := g.GetOrderBookByInstrumentID(ctx, &DerivativesOrderBookByInstrumentIDRequest{InstrumentID: testMarketDataPerpetualID, Depth: 1})
+			return err
+		})
+	})
 }
 
 func TestValidateDerivativesOrderBookDepth(t *testing.T) {
@@ -2253,7 +2269,7 @@ func mockMarketDataTickers() map[string]*DerivativesTickerResponse {
 	}
 }
 
-func TestGlobalDerivativesGetTicker(t *testing.T) { //nolint:tparallel // the cases run in order before the unknown instrument after them
+func TestGlobalDerivativesGetTicker(t *testing.T) {
 	t.Parallel()
 	_, err := e.GlobalDerivatives().GetTicker(t.Context(), "")
 	require.ErrorIs(t, err, errInstrumentNameRequired, "GetTicker must require an instrument name")
@@ -2288,6 +2304,14 @@ func TestGlobalDerivativesGetTicker(t *testing.T) { //nolint:tparallel // the ca
 	assert.ErrorIs(t, err, common.ErrNoResponse, "GetTicker should error for a null result")
 	_, err = newUnavailableServerExchange(t).GlobalDerivatives().GetTicker(t.Context(), testMarketDataPerpetual)
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetTicker should return the request failure")
+
+	t.Run("waits on the non-matching and the ticker and order book limits before each attempt", func(t *testing.T) {
+		t.Parallel()
+		checkDerivativesHTTPAttemptLimits(t, "public/ticker", `{"instrument_name":"BTC_USDC-PERPETUAL"}`, `{"jsonrpc":"2.0","result":{"instrument_name":"BTC_USDC-PERPETUAL","mark_price":82430.52}}`, [3]int{1, 1, 0}, func(ctx context.Context, g GlobalDerivativesAPI) error {
+			_, err := g.GetTicker(ctx, testMarketDataPerpetual)
+			return err
+		})
+	})
 }
 
 // testMarketDataTickersByCurrencyRequest requests USDC futures' tickers with 3 levels of their books

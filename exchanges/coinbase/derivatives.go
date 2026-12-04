@@ -365,7 +365,16 @@ func (e *Exchange) sendDerivativesHTTPRequest(ctx context.Context, epl request.E
 		requestType = request.AuthenticatedRequest
 	}
 	resp := &JSONRPCResponse{Result: result}
-	err = e.SendPayload(ctx, epl, func() (*request.Item, error) {
+	limits := derivativesAttemptRateLimits(epl)
+	err = e.SendPayload(ctx, limits[0], func() (*request.Item, error) {
+		// The requester waits on the first limit before each attempt, and sends without limits when it has none
+		if e.Requester.GetRateLimiterDefinitions() != nil {
+			for _, limit := range limits[1:] {
+				if err := e.Requester.InitiateRateLimit(ctx, limit); err != nil {
+					return nil, fmt.Errorf("failed to rate limit HTTP request: %w", err)
+				}
+			}
+		}
 		item := &request.Item{
 			Method:                 http.MethodGet,
 			Path:                   path,
@@ -506,9 +515,17 @@ func (w WebsocketAPI) connection(ctx context.Context, method string) (websocket.
 // sendRequestOnConnection sends a JSON-RPC request on a gateway websocket connection and decodes its result, checking it
 // as GlobalDerivativesAPI.SendHTTPRequest does
 func (w WebsocketAPI) sendRequestOnConnection(ctx context.Context, conn websocket.Connection, epl request.EndpointLimit, method string, params, result any) error {
+	limits := derivativesAttemptRateLimits(epl)
 	if err := derivativesRetry(ctx, func() error {
+		// The connection waits on the last limit as it sends. The others come from the limits it shares, not the
+		// requester, which the engine can stop limiting for HTTP alone
+		for _, limit := range limits[:len(limits)-1] {
+			if err := w.e.rateLimits[limit].RateLimit(ctx); err != nil {
+				return fmt.Errorf("failed to rate limit websocket request: %w", err)
+			}
+		}
 		req := &JSONRPCRequest{JSONRPC: jsonRPCVersion, ID: w.e.derivativesRequestID(), Method: method, Params: params}
-		raw, err := conn.SendMessageReturnResponse(ctx, epl, req.ID, req)
+		raw, err := conn.SendMessageReturnResponse(ctx, limits[len(limits)-1], req.ID, req)
 		if err != nil {
 			return err
 		}

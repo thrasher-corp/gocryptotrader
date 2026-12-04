@@ -1,6 +1,7 @@
 package coinbase
 
 import (
+	"context"
 	"errors"
 	"testing"
 
@@ -357,6 +358,14 @@ func TestWebsocketAPIGetOrderBook(t *testing.T) {
 
 	_, err = newTestExchange(t).WebsocketAPI().GetOrderBook(t.Context(), arg)
 	assert.ErrorIs(t, err, websocket.ErrNotConnected, "WebsocketAPI.GetOrderBook should error without a connection")
+
+	t.Run("waits on the non-matching and the ticker and order book limits before each attempt", func(t *testing.T) {
+		t.Parallel()
+		checkDerivativesWebsocketAttemptLimits(t, "public/get_order_book", `{"instrument_name":"BTC_USDC-PERPETUAL","depth":5}`, [3]int{1, 1, 0}, func(ctx context.Context, w WebsocketAPI) error {
+			_, err := w.GetOrderBook(ctx, &DerivativesOrderBookRequest{InstrumentName: testMarketDataPerpetual, Depth: 5})
+			return err
+		})
+	})
 }
 
 func TestWebsocketAPIGetOrderBookByInstrumentID(t *testing.T) {
@@ -373,6 +382,14 @@ func TestWebsocketAPIGetOrderBookByInstrumentID(t *testing.T) {
 
 	_, err = newTestExchange(t).WebsocketAPI().GetOrderBookByInstrumentID(t.Context(), arg)
 	assert.ErrorIs(t, err, websocket.ErrNotConnected, "WebsocketAPI.GetOrderBookByInstrumentID should error without a connection")
+
+	t.Run("waits on the non-matching and the ticker and order book limits before each attempt", func(t *testing.T) {
+		t.Parallel()
+		checkDerivativesWebsocketAttemptLimits(t, "public/get_order_book_by_instrument_id", `{"instrument_id":211704,"depth":1}`, [3]int{1, 1, 0}, func(ctx context.Context, w WebsocketAPI) error {
+			_, err := w.GetOrderBookByInstrumentID(ctx, &DerivativesOrderBookByInstrumentIDRequest{InstrumentID: testMarketDataPerpetualID, Depth: 1})
+			return err
+		})
+	})
 }
 
 func TestWebsocketAPIGetSupportedIndexNames(t *testing.T) {
@@ -451,6 +468,14 @@ func TestWebsocketAPIGetTicker(t *testing.T) {
 
 	_, err = newTestExchange(t).WebsocketAPI().GetTicker(t.Context(), testMarketDataPerpetual)
 	assert.ErrorIs(t, err, websocket.ErrNotConnected, "WebsocketAPI.GetTicker should error without a connection")
+
+	t.Run("waits on the non-matching and the ticker and order book limits before each attempt", func(t *testing.T) {
+		t.Parallel()
+		checkDerivativesWebsocketAttemptLimits(t, "public/ticker", `{"instrument_name":"BTC_USDC-PERPETUAL"}`, [3]int{1, 1, 0}, func(ctx context.Context, w WebsocketAPI) error {
+			_, err := w.GetTicker(ctx, testMarketDataPerpetual)
+			return err
+		})
+	})
 }
 
 func TestWebsocketAPIGetTickersByCurrency(t *testing.T) {

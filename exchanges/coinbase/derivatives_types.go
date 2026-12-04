@@ -67,6 +67,7 @@ const (
 	DerivativesOrderStateCancelled   = "cancelled"
 	DerivativesOrderStateUntriggered = "untriggered"
 	DerivativesOrderStateTriggered   = "triggered"
+	DerivativesOrderStateSpeedBumped = "speed_bumped"
 )
 
 // Gateway result sorting
@@ -124,7 +125,8 @@ func (o *DerivativesOrderPrice) UnmarshalJSON(data []byte) error {
 // it
 type DerivativesOrderResponse struct {
 	OrderID string `json:"order_id"`
-	// OrderState is open, filled, rejected, cancelled, untriggered or triggered
+	// OrderState is the order's state, such as open, filled, rejected, cancelled, untriggered or triggered; an open
+	// order listing can also report speed_bumped while the order waits out its speed bump
 	OrderState string `json:"order_state"`
 	// OrderType is limit, market, stop_limit, stop_market, take_limit, take_market or trailing_stop
 	OrderType string `json:"order_type"`

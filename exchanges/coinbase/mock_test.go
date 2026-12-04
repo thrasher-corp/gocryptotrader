@@ -5,9 +5,11 @@
 package coinbase
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -28,6 +30,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/mock"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
 	mockws "github.com/thrasher-corp/gocryptotrader/internal/testing/websocket"
@@ -77,9 +80,94 @@ func newTestExchange(tb testing.TB) *Exchange {
 // the requests it receives
 func newDerivativesWebsocketTestExchange(t *testing.T) (*Exchange, *derivativesVenue) {
 	t.Helper()
-	ex, venue := connectDerivativesWebsocketTestExchange(t, true)
+	ex, venue := connectDerivativesWebsocketTestExchange(t, true, nil)
 	require.True(t, ex.Websocket.CanUseAuthenticatedEndpoints(), "the mock gateway websocket must authenticate the connection")
 	return ex, venue
+}
+
+// derivativesWebsocketHeartbeatsAdmitted waits for each connected gateway connection to ask the mock for heartbeats,
+// which a connection does in the background once connected, and returns what the limits have admitted by then
+func derivativesWebsocketHeartbeatsAdmitted(t *testing.T, ex *Exchange, venue *derivativesVenue, admitted func() [3]int) [3]int {
+	t.Helper()
+	var connected int
+	for _, filter := range []string{derivativesStreamsConnection, derivativesPrivateConnection} {
+		if conn, err := ex.Websocket.GetConnection(filter); err == nil && isConnected(conn) {
+			connected++
+		}
+	}
+	require.Positive(t, connected, "a gateway connection must be connected")
+	require.Eventually(t, func() bool { return len(venue.requestsFor("public/set_heartbeat")) == connected }, 10*time.Second, time.Millisecond, "each gateway connection must ask the mock for heartbeats")
+	return admitted()
+}
+
+// checkDerivativesWebsocketAttemptLimits checks that each attempt of the requests send makes over the websocket sends
+// params and waits on the limits want counts, each once, before the mock gateway websocket receives it: the
+// non-matching limit, the ticker and order book limit and every other limit together. It checks the first attempt and
+// the resends of four 10040s, the most a request is sent again, then a request it may not retry and, once the
+// requester limits HTTP requests, one sent again after a 10040, and that no request waits on a limit once the mock has
+// received it
+func checkDerivativesWebsocketAttemptLimits(t *testing.T, method, params string, want [3]int, send func(context.Context, WebsocketAPI) error) {
+	t.Helper()
+	limits, admitted := newCountingDerivativesRateLimits()
+	ex, venue := connectDerivativesWebsocketTestExchange(t, false, limits)
+	connecting := derivativesWebsocketHeartbeatsAdmitted(t, ex, venue, admitted)
+	var mu sync.Mutex
+	var admittedAtAttempt [][3]int
+	venue.respondWith(func(m string, p []byte) ([]byte, bool) {
+		if m != method {
+			return nil, false
+		}
+		assert.JSONEq(t, params, string(p), "each attempt should send the request's params")
+		mu.Lock()
+		defer mu.Unlock()
+		admittedAtAttempt = append(admittedAtAttempt, admittedSince(admitted, connecting))
+		// The first request is answered on its last attempt, and the last request on its second
+		if attempt := len(admittedAtAttempt); attempt < derivativesMaximumRequestAttempts || attempt == derivativesMaximumRequestAttempts+2 {
+			return []byte(`{"error":{"code":10040,"message":"retry"}}`), true
+		}
+		return nil, false
+	})
+	attempts := func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(admittedAtAttempt)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	w := ex.WebsocketAPI()
+	require.NoErrorf(t, send(ctx, w), "%s must not error once the gateway answers", method)
+	require.Equalf(t, derivativesMaximumRequestAttempts, attempts(), "%s must be sent again after each 10040", method)
+	require.NoErrorf(t, send(request.WithRetryNotAllowed(ctx), w), "%s must not error for a request it may not retry", method)
+	require.Equalf(t, derivativesMaximumRequestAttempts+1, attempts(), "%s must be sent once when it may not be retried", method)
+	// The mock exchange's requester starts with its limits off, as the engine's HTTP rate limiter switch can leave it
+	require.NoError(t, ex.EnableRateLimiter(), "EnableRateLimiter must not error")
+	require.NoErrorf(t, send(ctx, w), "%s must not error once the requester limits HTTP requests", method)
+	require.Equalf(t, derivativesMaximumRequestAttempts+3, attempts(), "%s must be sent again after a 10040 once the requester limits HTTP requests", method)
+	wantAtAttempt := make([][3]int, derivativesMaximumRequestAttempts+3)
+	for i := range wantAtAttempt {
+		wantAtAttempt[i] = [3]int{want[0] * (i + 1), want[1] * (i + 1), want[2] * (i + 1)}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	assert.Equal(t, wantAtAttempt, admittedAtAttempt, "each attempt should wait on its limits once before reaching the gateway, whether or not the requester limits HTTP requests")
+	assert.Equal(t, wantAtAttempt[len(wantAtAttempt)-1], admittedSince(admitted, connecting), "no request should wait on a limit once the gateway has received it")
+}
+
+// checkDerivativesWebsocketRefusal checks that a request send makes over the websocket, which one of the limits it
+// waits on refuses as refusal describes, waits on the limits before that one alone and returns the refusal without
+// reaching the mock gateway websocket
+func checkDerivativesWebsocketRefusal(t *testing.T, method string, refusal derivativesRateLimitRefusal, send func(context.Context, WebsocketAPI) error) {
+	t.Helper()
+	limits, admitted := newCountingDerivativesRateLimits()
+	ex, venue := connectDerivativesWebsocketTestExchange(t, false, limits)
+	derivativesWebsocketHeartbeatsAdmitted(t, ex, venue, admitted)
+	drainRateLimit(t, limits[refusal.limit])
+	drained := admitted()
+	ctx, cancel := context.WithTimeout(refusal.context(t.Context()), time.Minute)
+	defer cancel()
+	assert.ErrorIsf(t, send(ctx, ex.WebsocketAPI()), refusal.err, "%s should return the refusal when %s", method, refusal.name)
+	assert.Equalf(t, refusal.admitted, admittedSince(admitted, drained), "%s should wait on the limits before the refusing one and on none after it when %s", method, refusal.name)
+	assert.Emptyf(t, venue.requestsFor(method), "%s should not reach the gateway when %s", method, refusal.name)
 }
 
 // newDedicatedDerivativesWebsocketTestExchange returns a mock exchange of the test's own, as
@@ -94,21 +182,22 @@ func newDedicatedDerivativesWebsocketTestExchange(t *testing.T) (*Exchange, *der
 // private websocket connection is connected to a new mock of the gateway's websocket without authenticating
 func newUnauthenticatedDerivativesWebsocketTestExchange(t *testing.T) (*Exchange, *derivativesVenue) {
 	t.Helper()
-	ex, venue := connectDerivativesWebsocketTestExchange(t, false)
+	ex, venue := connectDerivativesWebsocketTestExchange(t, false, nil)
 	require.False(t, ex.Websocket.CanUseAuthenticatedEndpoints(), "the connection must not be authenticated")
 	return ex, venue
 }
 
 // connectDerivativesWebsocketTestExchange connects a new mock exchange's websocket to a new mock of the gateway's
-// websocket, authenticating when authenticated is set. The websocket is disabled and shut down when the test ends,
-// so its connection monitor does not redial the closed mock
-func connectDerivativesWebsocketTestExchange(t *testing.T, authenticated bool) (*Exchange, *derivativesVenue) {
+// websocket, authenticating when authenticated is set, with any rate limits given in place of its own. The websocket is
+// disabled and shut down when the test ends, so its connection monitor does not redial the closed mock
+func connectDerivativesWebsocketTestExchange(t *testing.T, authenticated bool, limits request.RateLimitDefinitions) (*Exchange, *derivativesVenue) {
 	t.Helper()
 	venue := new(derivativesVenue)
 	server := httptest.NewTestServer(t, mockws.CurryWsMockUpgrader(t, venue.answer))
 	// The exchange dials with its own dialer, which reaches a listener but not the in-memory network
 	server.Start()
 	ex := newTestExchange(t)
+	maps.Copy(ex.rateLimits, limits)
 	require.NoError(t, setupDerivativesWebsocket(ex), "setupDerivativesWebsocket must not error")
 	require.NoError(t, ex.Websocket.SetAllConnectionURLs("ws"+strings.TrimPrefix(server.URL, "http")), "SetAllConnectionURLs must not error")
 	ex.Features.Subscriptions = subscription.List{}

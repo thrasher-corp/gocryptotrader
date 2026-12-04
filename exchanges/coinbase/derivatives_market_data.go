@@ -594,7 +594,7 @@ func (g GlobalDerivativesAPI) getOrderBook(ctx context.Context, overWebsocket bo
 		return nil, err
 	}
 	var resp *DerivativesOrderBookResponse
-	if err := g.sendRequest(ctx, overWebsocket, derivativesNonMatchingEPL, "public/get_order_book", &DerivativesOrderBookWireRequest{InstrumentName: req.InstrumentName, Depth: req.Depth}, &resp); err != nil {
+	if err := g.sendRequest(ctx, overWebsocket, derivativesTickerOrderBookEPL, "public/get_order_book", &DerivativesOrderBookWireRequest{InstrumentName: req.InstrumentName, Depth: req.Depth}, &resp); err != nil {
 		return nil, err
 	}
 	return resp, nil
@@ -617,7 +617,7 @@ func (g GlobalDerivativesAPI) getOrderBookByInstrumentID(ctx context.Context, ov
 		return nil, err
 	}
 	var resp *DerivativesOrderBookResponse
-	if err := g.sendRequest(ctx, overWebsocket, derivativesNonMatchingEPL, "public/get_order_book_by_instrument_id", &DerivativesOrderBookByInstrumentIDWireRequest{InstrumentID: req.InstrumentID, Depth: req.Depth}, &resp); err != nil {
+	if err := g.sendRequest(ctx, overWebsocket, derivativesTickerOrderBookEPL, "public/get_order_book_by_instrument_id", &DerivativesOrderBookByInstrumentIDWireRequest{InstrumentID: req.InstrumentID, Depth: req.Depth}, &resp); err != nil {
 		return nil, err
 	}
 	return resp, nil
@@ -767,7 +767,7 @@ func (g GlobalDerivativesAPI) getTicker(ctx context.Context, overWebsocket bool,
 		return nil, errInstrumentNameRequired
 	}
 	var resp *DerivativesTickerResponse
-	if err := g.sendRequest(ctx, overWebsocket, derivativesNonMatchingEPL, "public/ticker", &DerivativesInstrumentNameWireRequest{InstrumentName: instrumentName}, &resp); err != nil {
+	if err := g.sendRequest(ctx, overWebsocket, derivativesTickerOrderBookEPL, "public/ticker", &DerivativesInstrumentNameWireRequest{InstrumentName: instrumentName}, &resp); err != nil {
 		return nil, err
 	}
 	return resp, nil

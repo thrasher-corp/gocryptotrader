@@ -515,21 +515,13 @@ func newDerivativesTradingParamsServer(t *testing.T, body string) (ex *Exchange,
 	}
 }
 
-// derivativesTradingLiveTicker is the live instrument's mark price and the prices the gateway clamps sell and buy
-// orders to
-type derivativesTradingLiveTicker struct {
-	MarkPrice    float64 `json:"mark_price"`
-	MinimumPrice float64 `json:"min_price"`
-	MaximumPrice float64 `json:"max_price"`
-}
-
-// getDerivativesTradingLiveTicker returns the live instrument's prices, which live tests price their orders from
-func getDerivativesTradingLiveTicker(t *testing.T) *derivativesTradingLiveTicker {
+// getDerivativesTradingLiveTicker returns the live instrument's ticker, whose mark price and the prices the gateway
+// clamps sell and buy orders to live tests price their orders from
+func getDerivativesTradingLiveTicker(t *testing.T) *DerivativesTickerResponse {
 	t.Helper()
-	var ticker *derivativesTradingLiveTicker
-	err := e.GlobalDerivatives().SendHTTPRequest(t.Context(), derivativesNonMatchingEPL, "public/ticker", &DerivativesInstrumentNameWireRequest{InstrumentName: derivativesTradingLiveInstrument}, &ticker)
-	require.NoError(t, err, "public/ticker must not error")
-	require.NotNil(t, ticker, "public/ticker must return the ticker")
+	ticker, err := e.GlobalDerivatives().GetTicker(t.Context(), derivativesTradingLiveInstrument)
+	require.NoError(t, err, "GetTicker must not error")
+	require.NotNil(t, ticker, "GetTicker must return the ticker")
 	return ticker
 }
 

@@ -215,6 +215,8 @@ func TestDerivativesOrderStatus(t *testing.T) {
 	}{
 		{"open", DerivativesOrderStateOpen, 0, order.Open},
 		{"open with a fill", DerivativesOrderStateOpen, 1, order.PartiallyFilled},
+		{"speed bumped", DerivativesOrderStateSpeedBumped, 0, order.Open},
+		{"speed bumped with a fill", DerivativesOrderStateSpeedBumped, 1, order.PartiallyFilled},
 		{"triggered", DerivativesOrderStateTriggered, 0, order.Closed},
 		{"triggered with a fill", DerivativesOrderStateTriggered, 1, order.Closed},
 		{"untriggered", DerivativesOrderStateUntriggered, 0, order.Pending},

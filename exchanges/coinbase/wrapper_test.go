@@ -6042,7 +6042,7 @@ func TestGetOrderInfo(t *testing.T) {
 		assert.Equal(t, "t2", d.Trades[0].TID, "GetOrderInfo should keep the fill no reversal undoes")
 		assert.Equal(t, 0.25, d.Trades[0].Amount, "GetOrderInfo should report the fill's own size")
 	})
-	t.Run("totals spot fills and leaves US futures fills sized in contracts without one", func(t *testing.T) {
+	t.Run("totals spot fills and values US futures fills' contracts at their contract size", func(t *testing.T) {
 		t.Parallel()
 		const spotOrderID = "37f17b89-cd9e-41eb-9187-2df6aa72f895"
 		spotPrice, spotSize := 70000.44, 0.00137199
@@ -6051,15 +6051,40 @@ func TestGetOrderInfo(t *testing.T) {
 			return `{"entry_id":"` + entryID + `","trade_id":"` + tradeID + `","order_id":"` + orderID + `","trade_time":"2026-10-18T00:00:00Z","trade_type":"FILL","price":"` + price + `","size":"` + size +
 				`","commission":"0.2","product_id":"` + productID + `","liquidity_indicator":"` + liquidity + `","size_in_quote":false,"side":"` + side + `"}`
 		}
+		// The product lists its base increment, one contract, beside its contract size, as Coinbase lists them
+		const btcContract = `{"product_type":"FUTURE","base_increment":"1","quote_increment":"0.01","future_product_details":{"contract_size":"0.01"}}`
 		tradeTime := time.Date(2026, 10, 18, 0, 0, 0, 0, time.UTC)
+		// A filled order of 3 contracts, filled at two prices
+		const perpetualOrderID = "ffffffff-0000-1111-2222-666666666666"
+		perpetualOrder := `{"order_id":"` + perpetualOrderID + `","product_id":"BIP-20DEC30-CDE","product_type":"FUTURE","side":"BUY","status":"FILLED","order_type":"LIMIT","time_in_force":"GOOD_UNTIL_CANCELLED","filled_size":"3","average_filled_price":"80003.33333333","filled_value":"2400.1","total_fees":"0.4","order_configuration":{"limit_limit_gtc":{"base_size":"3","limit_price":"80010"}}}`
+		perpetualFills := []string{
+			futureFill(perpetualOrderID, "e1", "t1", "BIP-20DEC30-CDE", "80000", "2", LiquidityIndicatorTaker, "BUY"),
+			futureFill(perpetualOrderID, "e2", "t2", "BIP-20DEC30-CDE", "80010", "1", LiquidityIndicatorMaker, "BUY"),
+		}
+		perpetualTrades := []order.TradeHistory{
+			{Price: 80000, Amount: 2, Fee: 0.2, TID: "t1", Type: order.Limit, Side: order.Buy, Timestamp: tradeTime, Total: 80000 * 2 * 0.01},
+			{Price: 80010, Amount: 1, Fee: 0.2, TID: "t2", Type: order.Limit, Side: order.Buy, Timestamp: tradeTime, IsMaker: true, Total: 80010 * 1 * 0.01},
+		}
+		unsizedPerpetualTrades := slices.Clone(perpetualTrades)
+		for i := range unsizedPerpetualTrades {
+			unsizedPerpetualTrades[i].Total = 0
+		}
+		// A filled order of 2 contracts, for the products that give no contract size
+		const unsizedOrderID = "ffffffff-0000-1111-2222-aaaaaaaaaaaa"
+		unsizedOrder := `{"order_id":"` + unsizedOrderID + `","product_id":"BIP-20DEC30-CDE","product_type":"FUTURE","side":"BUY","status":"FILLED","order_type":"LIMIT","time_in_force":"GOOD_UNTIL_CANCELLED","filled_size":"2","average_filled_price":"80000","filled_value":"1600","total_fees":"0.2","order_configuration":{"limit_limit_gtc":{"base_size":"2","limit_price":"80000"}}}`
+		unsizedFills := []string{futureFill(unsizedOrderID, "e5", "t5", "BIP-20DEC30-CDE", "80000", "2", LiquidityIndicatorTaker, "BUY")}
+		unsizedTrades := []order.TradeHistory{{Price: 80000, Amount: 2, Fee: 0.2, TID: "t5", Type: order.Limit, Side: order.Buy, Timestamp: tradeTime}}
 		for _, tc := range []struct {
 			name    string
 			orderID string
 			order   string
-			fills   []string
-			pair    currency.Pair
-			a       asset.Item
-			want    []order.TradeHistory
+			// fills holds the first page of the order's fills, and moreFills a second page, nil where there is none
+			fills, moreFills []string
+			pair             currency.Pair
+			a                asset.Item
+			// product is the body the order's product, productID, is read with; productID is empty where none is to be read
+			product, productID string
+			want               []order.TradeHistory
 		}{
 			{
 				name:    "a recorded spot fill",
@@ -6072,21 +6097,8 @@ func TestGetOrderInfo(t *testing.T) {
 					{Price: spotPrice, Amount: spotSize, Fee: 0.3841596147024, TID: "d006d1e0-cf64-4cdf-8fe1-8441221cd96f", Type: order.Limit, Side: order.Sell, Timestamp: time.Date(2024, 6, 27, 20, 32, 6, 568973000, time.UTC), IsMaker: true, Total: spotPrice * spotSize},
 				},
 			},
-			{
-				name:    "a perpetual style US futures contract's fills",
-				orderID: "ffffffff-0000-1111-2222-666666666666",
-				order:   `{"order_id":"ffffffff-0000-1111-2222-666666666666","product_id":"BIP-20DEC30-CDE","product_type":"FUTURE","side":"BUY","status":"FILLED","order_type":"LIMIT","time_in_force":"GOOD_UNTIL_CANCELLED","filled_size":"3","average_filled_price":"80003.33333333","filled_value":"2400.1","total_fees":"0.4","order_configuration":{"limit_limit_gtc":{"base_size":"3","limit_price":"80010"}}}`,
-				fills: []string{
-					futureFill("ffffffff-0000-1111-2222-666666666666", "e1", "t1", "BIP-20DEC30-CDE", "80000", "2", LiquidityIndicatorTaker, "BUY"),
-					futureFill("ffffffff-0000-1111-2222-666666666666", "e2", "t2", "BIP-20DEC30-CDE", "80010", "1", LiquidityIndicatorMaker, "BUY"),
-				},
-				pair: testFuturesPair,
-				a:    asset.Futures,
-				want: []order.TradeHistory{
-					{Price: 80000, Amount: 2, Fee: 0.2, TID: "t1", Type: order.Limit, Side: order.Buy, Timestamp: tradeTime},
-					{Price: 80010, Amount: 1, Fee: 0.2, TID: "t2", Type: order.Limit, Side: order.Buy, Timestamp: tradeTime, IsMaker: true},
-				},
-			},
+			{name: "a perpetual style US futures contract's fills", orderID: perpetualOrderID, order: perpetualOrder, fills: perpetualFills, pair: testFuturesPair, a: asset.Futures, product: btcContract, productID: "BIP-20DEC30-CDE", want: perpetualTrades},
+			{name: "a perpetual style US futures contract's fills over two pages, whose product is read once", orderID: perpetualOrderID, order: perpetualOrder, fills: perpetualFills[:1], moreFills: perpetualFills[1:], pair: testFuturesPair, a: asset.Futures, product: btcContract, productID: "BIP-20DEC30-CDE", want: perpetualTrades},
 			{
 				name:    "a cancelled dated US futures order's fills",
 				orderID: "ffffffff-0000-1111-2222-888888888888",
@@ -6095,41 +6107,131 @@ func TestGetOrderInfo(t *testing.T) {
 					futureFill("ffffffff-0000-1111-2222-888888888888", "e3", "t3", "BIT-30OCT26-CDE", "82110", "1", LiquidityIndicatorTaker, "SELL"),
 					futureFill("ffffffff-0000-1111-2222-888888888888", "e4", "t4", "BIT-30OCT26-CDE", "82100", "1", LiquidityIndicatorMaker, "SELL"),
 				},
-				pair: currency.NewPairWithDelimiter("BIT", "30OCT26-CDE", currency.DashDelimiter),
+				pair:      currency.NewPairWithDelimiter("BIT", "30OCT26-CDE", currency.DashDelimiter),
+				a:         asset.Futures,
+				product:   btcContract,
+				productID: "BIT-30OCT26-CDE",
+				want: []order.TradeHistory{
+					{Price: 82110, Amount: 1, Fee: 0.2, TID: "t3", Type: order.Limit, Side: order.Sell, Timestamp: tradeTime, Total: 82110 * 1 * 0.01},
+					{Price: 82100, Amount: 1, Fee: 0.2, TID: "t4", Type: order.Limit, Side: order.Sell, Timestamp: tradeTime, IsMaker: true, Total: 82100 * 1 * 0.01},
+				},
+			},
+			{
+				name:    "an unfilled US futures order, whose product is left unread",
+				orderID: "ffffffff-0000-1111-2222-999999999999",
+				order:   `{"order_id":"ffffffff-0000-1111-2222-999999999999","product_id":"BIP-20DEC30-CDE","product_type":"FUTURE","side":"BUY","status":"OPEN","order_type":"LIMIT","time_in_force":"GOOD_UNTIL_CANCELLED","filled_size":"0","order_configuration":{"limit_limit_gtc":{"base_size":"3","limit_price":"79000"}}}`,
+				pair:    testFuturesPair,
+				a:       asset.Futures,
+			},
+			{name: "a US futures contract's fill, whose product has no future details", orderID: unsizedOrderID, order: unsizedOrder, fills: unsizedFills, pair: testFuturesPair, a: asset.Futures, product: `{"product_type":"FUTURE"}`, productID: "BIP-20DEC30-CDE", want: unsizedTrades},
+			{name: "a US futures contract's fill, whose product's future details give no contract size", orderID: unsizedOrderID, order: unsizedOrder, fills: unsizedFills, pair: testFuturesPair, a: asset.Futures, product: `{"product_type":"FUTURE","future_product_details":{}}`, productID: "BIP-20DEC30-CDE", want: unsizedTrades},
+			{name: "a perpetual style US futures contract's fills, whose product gives no contract size, read once", orderID: perpetualOrderID, order: perpetualOrder, fills: perpetualFills, pair: testFuturesPair, a: asset.Futures, product: `{"product_type":"FUTURE","future_product_details":{}}`, productID: "BIP-20DEC30-CDE", want: unsizedPerpetualTrades},
+			{
+				name:      "a US futures contract's fill looked up without its pair, valued by the order's own product",
+				orderID:   unsizedOrderID,
+				order:     unsizedOrder,
+				fills:     unsizedFills,
+				a:         asset.Futures,
+				product:   btcContract,
+				productID: "BIP-20DEC30-CDE",
+				want:      []order.TradeHistory{{Price: 80000, Amount: 2, Fee: 0.2, TID: "t5", Type: order.Limit, Side: order.Buy, Timestamp: tradeTime, Total: 80000 * 2 * 0.01}},
+			},
+			{
+				name:      "a US futures contract's fill looked up by its pair in another spelling, valued by the order's own product",
+				orderID:   unsizedOrderID,
+				order:     unsizedOrder,
+				fills:     unsizedFills,
+				pair:      currency.NewPairWithDelimiter("BIP", "20DEC30-CDE", currency.UnderscoreDelimiter),
+				a:         asset.Futures,
+				product:   btcContract,
+				productID: "BIP-20DEC30-CDE",
+				want:      []order.TradeHistory{{Price: 80000, Amount: 2, Fee: 0.2, TID: "t5", Type: order.Limit, Side: order.Buy, Timestamp: tradeTime, Total: 80000 * 2 * 0.01}},
+			},
+			{
+				name:      "a US futures contract's fill looked up by its pair in lower case, valued by the order's own product",
+				orderID:   unsizedOrderID,
+				order:     unsizedOrder,
+				fills:     unsizedFills,
+				pair:      currency.NewPairWithDelimiter("bip", "20dec30-cde", currency.DashDelimiter),
+				a:         asset.Futures,
+				product:   btcContract,
+				productID: "BIP-20DEC30-CDE",
+				want:      []order.TradeHistory{{Price: 80000, Amount: 2, Fee: 0.2, TID: "t5", Type: order.Limit, Side: order.Buy, Timestamp: tradeTime, Total: 80000 * 2 * 0.01}},
+			},
+			{
+				name:    "a filled quote-sized US futures market buy's fills, whose product is left unread",
+				orderID: "ffffffff-0000-1111-2222-bbbbbbbbbbbb",
+				order:   `{"order_id":"ffffffff-0000-1111-2222-bbbbbbbbbbbb","product_id":"BIP-20DEC30-CDE","product_type":"FUTURE","side":"BUY","status":"FILLED","order_type":"MARKET","time_in_force":"IMMEDIATE_OR_CANCEL","filled_size":"0.5","average_filled_price":"80020","filled_value":"40010","total_fees":"0.4","size_in_quote":true,"order_configuration":{"market_market_ioc":{"quote_size":"40010"}}}`,
+				fills: []string{
+					`{"entry_id":"e9","trade_id":"t9","order_id":"ffffffff-0000-1111-2222-bbbbbbbbbbbb","trade_time":"2026-10-18T00:00:00Z","trade_type":"FILL","price":"80000","size":"20000","commission":"0.2","product_id":"BIP-20DEC30-CDE","liquidity_indicator":"TAKER","size_in_quote":true,"side":"BUY"}`,
+					`{"entry_id":"e10","trade_id":"t10","order_id":"ffffffff-0000-1111-2222-bbbbbbbbbbbb","trade_time":"2026-10-18T00:00:00Z","trade_type":"FILL","price":"80040","size":"20010","commission":"0.2","product_id":"BIP-20DEC30-CDE","liquidity_indicator":"TAKER","size_in_quote":true,"side":"BUY"}`,
+				},
+				pair: testFuturesPair,
 				a:    asset.Futures,
 				want: []order.TradeHistory{
-					{Price: 82110, Amount: 1, Fee: 0.2, TID: "t3", Type: order.Limit, Side: order.Sell, Timestamp: tradeTime},
-					{Price: 82100, Amount: 1, Fee: 0.2, TID: "t4", Type: order.Limit, Side: order.Sell, Timestamp: tradeTime, IsMaker: true},
+					{Price: 80000, Amount: 0.25, Fee: 0.2, TID: "t9", Type: order.Market, Side: order.Buy, Timestamp: tradeTime, Total: 20000},
+					{Price: 80040, Amount: 0.25, Fee: 0.2, TID: "t10", Type: order.Market, Side: order.Buy, Timestamp: tradeTime, Total: 20010},
 				},
 			},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
+				var mu sync.Mutex
+				reads := make(map[string]int)
 				ex := newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					if !assert.Equal(t, http.MethodGet, r.Method, "GetOrderInfo should only read the order and its fills") {
+					if !assert.Equal(t, http.MethodGet, r.Method, "GetOrderInfo should only send GET requests") {
 						http.NotFound(w, r)
 						return
 					}
-					var body string
-					switch r.URL.Path {
-					case "/api/v3/brokerage/orders/historical/" + tc.orderID:
-						body = `{"order":` + tc.order + `}`
-					case "/api/v3/brokerage/orders/historical/fills":
+					var read, body string
+					productID, isProduct := strings.CutPrefix(r.URL.Path, "/api/v3/brokerage/market/products/")
+					switch {
+					case isProduct:
+						read, body = "product "+productID, tc.product
+					case r.URL.Path == "/api/v3/brokerage/orders/historical/"+tc.orderID:
+						read, body = "order", `{"order":`+tc.order+`}`
+					case r.URL.Path == "/api/v3/brokerage/orders/historical/fills":
 						q, err := url.ParseQuery(r.URL.RawQuery)
-						if !assert.NoError(t, err, "GetOrderInfo should send a well-formed query") || !assert.Equal(t, []string{tc.orderID}, q["order_ids"], "GetOrderInfo should list only the order's fills") || !assert.Empty(t, q["cursor"], "GetOrderInfo should list the fills from their first page") {
+						if !assert.NoError(t, err, "GetOrderInfo should send a well-formed query") || !assert.Equal(t, []string{tc.orderID}, q["order_ids"], "GetOrderInfo should list only the order's fills") {
 							http.NotFound(w, r)
 							return
 						}
-						body = `{"fills":[` + strings.Join(tc.fills, ",") + `],"cursor":""}`
+						switch q.Get("cursor") {
+						case "":
+							var cursor string
+							if tc.moreFills != nil {
+								cursor = "page-2"
+							}
+							read, body = "fills", `{"fills":[`+strings.Join(tc.fills, ",")+`],"cursor":"`+cursor+`"}`
+						case "page-2":
+							read, body = "fills page-2", `{"fills":[`+strings.Join(tc.moreFills, ",")+`],"cursor":""}`
+						default:
+							assert.Failf(t, "GetOrderInfo should list the fills from their first page, then from the cursor each page gives", "cursor %q", q.Get("cursor"))
+							http.NotFound(w, r)
+							return
+						}
 					default:
-						assert.Failf(t, "GetOrderInfo should only read the order and its fills", "requested %s", r.URL.Path)
+						assert.Failf(t, "GetOrderInfo should only read the order, its fills and a US futures order's product", "requested %s", r.URL.Path)
 						http.NotFound(w, r)
 						return
 					}
+					mu.Lock()
+					reads[read]++
+					mu.Unlock()
 					_, err := w.Write([]byte(body))
 					assert.NoError(t, err, "writing the response should not error")
 				}))
 				d, err := ex.GetOrderInfo(t.Context(), tc.orderID, tc.pair, tc.a)
+				wantReads := map[string]int{"order": 1, "fills": 1}
+				if tc.moreFills != nil {
+					wantReads["fills page-2"] = 1
+				}
+				if tc.productID != "" {
+					wantReads["product "+tc.productID] = 1
+				}
+				mu.Lock()
+				assert.Equal(t, wantReads, reads, "GetOrderInfo should read the order, each page of its fills and, for a US futures fill sized in contracts, the order's own product, each once")
+				mu.Unlock()
 				require.NoError(t, err, "GetOrderInfo must not error")
 				want := slices.Clone(tc.want)
 				for i := range want {
@@ -6205,16 +6307,27 @@ func TestGetOrderInfo(t *testing.T) {
 			return `{"order":{"order_id":"` + orderID + `","product_id":"BTC-USD","product_type":"` + productType + `","side":"BUY","status":"OPEN","order_type":"LIMIT","time_in_force":"GOOD_UNTIL_CANCELLED","filled_size":"0.25","order_configuration":{"limit_limit_gtc":{"base_size":"1","limit_price":"80000"}}}}`
 		}
 		const fill = `{"entry_id":"t1","trade_id":"t1","order_id":"` + orderID + `","trade_time":"2026-10-18T00:00:00Z","trade_type":"FILL","price":"80000","size":"0.25","commission":"0.1","product_id":"BTC-USD","liquidity_indicator":"MAKER","side":"BUY"}`
+		// A partly filled US futures order whose first page of fills lists the reversal of a fill sized in contracts, which
+		// needs no contract size, ahead of the fill
+		const futureOrder = `{"order":{"order_id":"` + orderID + `","product_id":"BIP-20DEC30-CDE","product_type":"FUTURE","side":"BUY","status":"OPEN","order_type":"LIMIT","time_in_force":"GOOD_UNTIL_CANCELLED","filled_size":"1","order_configuration":{"limit_limit_gtc":{"base_size":"2","limit_price":"80000"}}}}`
+		const futureReversal = `{"entry_id":"t2REVERSAL","trade_id":"t2","order_id":"` + orderID + `","trade_time":"2026-10-18T00:01:00Z","trade_type":"REVERSAL","price":"80000","size":"1","commission":"0","product_id":"BIP-20DEC30-CDE","liquidity_indicator":"TAKER","size_in_quote":false,"side":"BUY"}`
 		for _, tc := range []struct {
-			name     string
-			order    string
+			name  string
+			order string
+			// fills is the first page of the order's fills
+			fills    string
+			pair     currency.Pair
+			a        asset.Item
 			refuse   string
 			err      error
 			requests []string
 		}{
-			{"order read", listed(ProductTypeSpot), "order", request.ErrAuthRequestFailed, []string{"order"}},
-			{"order conversion", listed("UNKNOWN_PRODUCT_TYPE"), "", errUnknownProductType, []string{"order"}},
-			{"fills page", listed(ProductTypeSpot), "fills page-2", request.ErrAuthRequestFailed, []string{"order", "fills", "fills page-2"}},
+			{"order read", listed(ProductTypeSpot), fill, currency.NewBTCUSD(), asset.Spot, "order", request.ErrAuthRequestFailed, []string{"order"}},
+			{"order conversion", listed("UNKNOWN_PRODUCT_TYPE"), fill, currency.NewBTCUSD(), asset.Spot, "", errUnknownProductType, []string{"order"}},
+			{"fills page", listed(ProductTypeSpot), fill, currency.NewBTCUSD(), asset.Spot, "fills page-2", request.ErrAuthRequestFailed, []string{"order", "fills", "fills page-2"}},
+			{"US futures fills page", futureOrder, futureReversal, testFuturesPair, asset.Futures, "fills page-2", request.ErrAuthRequestFailed, []string{"order", "fills", "fills page-2"}},
+			// A spot order looked up as a US futures order is valued as the spot order it is, then not found
+			{"asset check", listed(ProductTypeSpot), fill, currency.NewBTCUSD(), asset.Futures, "", order.ErrOrderNotFound, []string{"order", "fills", "fills page-2"}},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
@@ -6226,7 +6339,7 @@ func TestGetOrderInfo(t *testing.T) {
 					case r.URL.Path == "/api/v3/brokerage/orders/historical/"+orderID:
 						name, body = "order", tc.order
 					case r.URL.Path == "/api/v3/brokerage/orders/historical/fills" && r.URL.Query().Get("cursor") == "":
-						name, body = "fills", `{"fills":[`+fill+`],"cursor":"page-2"}`
+						name, body = "fills", `{"fills":[`+tc.fills+`],"cursor":"page-2"}`
 					case r.URL.Path == "/api/v3/brokerage/orders/historical/fills" && r.URL.Query().Get("cursor") == "page-2":
 						name, body = "fills page-2", `{"fills":[],"cursor":""}`
 					default:
@@ -6244,13 +6357,92 @@ func TestGetOrderInfo(t *testing.T) {
 					_, err := w.Write([]byte(body))
 					assert.NoError(t, err, "writing the response should not error")
 				}))
-				d, err := ex.GetOrderInfo(t.Context(), orderID, currency.NewBTCUSD(), asset.Spot)
+				d, err := ex.GetOrderInfo(t.Context(), orderID, tc.pair, tc.a)
 				assert.ErrorIsf(t, err, tc.err, "GetOrderInfo should return the failed %s's error", tc.name)
 				assert.Nilf(t, d, "GetOrderInfo should return no order after the failed %s", tc.name)
 				mu.Lock()
 				defer mu.Unlock()
 				assert.Equalf(t, tc.requests, requests, "GetOrderInfo should send nothing after the failed %s", tc.name)
 			})
+		}
+	})
+	t.Run("returns a failed product read's error for a US futures fill sized in contracts", func(t *testing.T) {
+		t.Parallel()
+		const orderID = "eeeeeeee-ffff-0000-1111-777777777777"
+		const productDetail = `{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"MISSING_SCOPE"}`
+		for _, tc := range []struct {
+			name   string
+			status int
+			body   string
+			// refusal is the refusal Coinbase sends, and err the error returned without one, nil where there is none
+			refusal *APIError
+			err     error
+		}{
+			{"refused", http.StatusServiceUnavailable, `{"error":"UNAVAILABLE","message":"try again"}`, &APIError{ErrorType: "UNAVAILABLE", Message: "try again"}, nil},
+			{"refused with details", http.StatusForbidden, `{"error":"PERMISSION_DENIED","code":7,"message":"permission denied","error_details":"missing required scopes","details":[` + productDetail + `]}`, &APIError{ErrorType: "PERMISSION_DENIED", Code: 7, Message: "permission denied", ErrorDetails: "missing required scopes", Details: []json.RawMessage{json.RawMessage(productDetail)}}, nil},
+			{"not found", http.StatusNotFound, `{"error":"NOT_FOUND","error_details":"Product BIP-20DEC30-CDE not supported","message":"Product BIP-20DEC30-CDE not supported"}`, &APIError{ErrorType: "NOT_FOUND", Message: "Product BIP-20DEC30-CDE not supported", ErrorDetails: "Product BIP-20DEC30-CDE not supported"}, nil},
+			{"answered with no product", http.StatusOK, `null`, nil, common.ErrNoResponse},
+			{"answered with a malformed product", http.StatusOK, `{`, nil, nil},
+		} {
+			for _, lookup := range []struct {
+				name string
+				pair currency.Pair
+			}{
+				{"by its pair", testFuturesPair},
+				{"without its pair", currency.EMPTYPAIR},
+			} {
+				t.Run(tc.name+", looked up "+lookup.name, func(t *testing.T) {
+					t.Parallel()
+					var mu sync.Mutex
+					var requests []string
+					ex := newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						if !assert.Equal(t, http.MethodGet, r.Method, "GetOrderInfo should only send GET requests") {
+							http.NotFound(w, r)
+							return
+						}
+						var name, body string
+						switch r.URL.Path {
+						case "/api/v3/brokerage/orders/historical/" + orderID:
+							name, body = "order", `{"order":{"order_id":"`+orderID+`","product_id":"BIP-20DEC30-CDE","product_type":"FUTURE","side":"BUY","status":"FILLED","order_type":"LIMIT","time_in_force":"GOOD_UNTIL_CANCELLED","filled_size":"2","order_configuration":{"limit_limit_gtc":{"base_size":"2","limit_price":"80000"}}}}`
+						case "/api/v3/brokerage/orders/historical/fills":
+							name, body = "fills", `{"fills":[{"entry_id":"e1","trade_id":"t1","order_id":"`+orderID+`","trade_time":"2026-10-18T00:00:00Z","trade_type":"FILL","price":"80000","size":"2","commission":"0.2","product_id":"BIP-20DEC30-CDE","liquidity_indicator":"TAKER","size_in_quote":false,"side":"BUY"}],"cursor":""}`
+						case "/api/v3/brokerage/market/products/BIP-20DEC30-CDE":
+							name, body = "product", tc.body
+						default:
+							assert.Failf(t, "GetOrderInfo should only request the order, its fills and its product", "requested %s", r.URL.Path)
+							http.NotFound(w, r)
+							return
+						}
+						mu.Lock()
+						requests = append(requests, name)
+						mu.Unlock()
+						if name == "product" && tc.status != http.StatusOK {
+							http.Error(w, tc.body, tc.status)
+							return
+						}
+						_, err := w.Write([]byte(body))
+						assert.NoError(t, err, "writing the response should not error")
+					}))
+					d, err := ex.GetOrderInfo(t.Context(), orderID, lookup.pair, asset.Futures)
+					require.ErrorContains(t, err, "reading the contract size of BIP-20DEC30-CDE", "GetOrderInfo must return the failed product read's error, naming the order's product")
+					apiErr, refused := errors.AsType[*APIError](err)
+					if tc.refusal != nil {
+						require.True(t, refused, "GetOrderInfo must return the refusal Coinbase sent")
+						assert.Equal(t, tc.refusal, apiErr, "GetOrderInfo should return the refusal Coinbase sent, with its code, message and details")
+					} else {
+						assert.False(t, refused, "GetOrderInfo should not return a refusal Coinbase did not send")
+					}
+					if tc.err != nil {
+						assert.ErrorIs(t, err, tc.err, "GetOrderInfo should return the product read's error")
+					} else {
+						assert.NotErrorIs(t, err, common.ErrNoResponse, "GetOrderInfo should not report an answered product read as answered with no product")
+					}
+					assert.Nil(t, d, "GetOrderInfo should return no order after a failed product read")
+					mu.Lock()
+					defer mu.Unlock()
+					assert.Equal(t, []string{"order", "fills", "product"}, requests, "GetOrderInfo should read the order, its fills and the product once each, and nothing once the product read fails")
+				})
+			}
 		}
 	})
 	t.Run("reports a quote-sized order's fills in its base currency", func(t *testing.T) {
@@ -6641,7 +6833,9 @@ func TestOrderTrades(t *testing.T) {
 		d order.Detail
 		// pages holds each page's fills, joined by commas
 		pages []string
-		want  []fillTotal
+		// contract is the contract size given for a US futures fill sized in contracts, and 0 where none is to be asked for
+		contract float64
+		want     []fillTotal
 	}{
 		{
 			name:     "a recorded spot sell's fill totals its price and amount",
@@ -6681,7 +6875,7 @@ func TestOrderTrades(t *testing.T) {
 			want:     []fillTotal{{"t4", openPrice * openFilled}},
 		},
 		{
-			name:     "a partly executed US futures stop-limit sell's fills sized in contracts have no total",
+			name:     "a partly executed US futures stop-limit sell's fills total their contracts' value",
 			orderID:  stopLimitOrderID,
 			statuses: partlyExecuted,
 			d:        order.Detail{AssetType: asset.Futures, Side: order.Sell, Type: order.StopLimit, Price: 82110, TriggerPrice: 82150, Amount: 4, ExecutedAmount: 3, RemainingAmount: 1, AverageExecutedPrice: 82110, Cost: 2463.3, Fee: 0.4},
@@ -6689,23 +6883,35 @@ func TestOrderTrades(t *testing.T) {
 				fill(stopLimitOrderID, "", "e5", "t5", "", "82110", "1", LiquidityIndicatorMaker, "SELL", false),
 				fill(stopLimitOrderID, "", "e6", "t6", tradeTypeFill, "82110", "2", LiquidityIndicatorMaker, "SELL", false),
 			},
-			want: []fillTotal{{"t5", 0}, {"t6", 0}},
+			contract: 0.01,
+			want:     []fillTotal{{"t5", 82110 * 1 * 0.01}, {"t6", 82110 * 2 * 0.01}},
 		},
 		{
-			name:     "a US futures market buy's only fill sized in contracts has no total",
+			name:     "a US futures market buy's only fill totals its contracts' value",
 			orderID:  marketBuyOrderID,
 			statuses: filled,
 			d:        order.Detail{Pair: testFuturesPair, AssetType: asset.Futures, Side: order.Buy, Type: order.Market, Amount: 2, ExecutedAmount: 2, AverageExecutedPrice: 80000, Cost: 1600, Fee: 0.2},
 			pages:    []string{fill(marketBuyOrderID, "", "e7", "t7", tradeTypeFill, "80000", "2", LiquidityIndicatorTaker, "BUY", false)},
-			want:     []fillTotal{{"t7", 0}},
+			contract: 0.01,
+			want:     []fillTotal{{"t7", 1600}},
 		},
 		{
-			name:     "a US futures market sell's only fill of an ether contract has no total",
+			name:     "a US futures market buy's only fill of whole BNB contracts totals its price and contracts",
+			orderID:  marketBuyOrderID,
+			statuses: filled,
+			d:        order.Detail{Pair: currency.NewPairWithDelimiter("BNB", "20DEC30-CDE", currency.DashDelimiter), AssetType: asset.Futures, Side: order.Buy, Type: order.Market, Amount: 4, ExecutedAmount: 4, AverageExecutedPrice: 507.4, Cost: 2029.6, Fee: 0.2},
+			pages:    []string{fill(marketBuyOrderID, "", "e7", "t7", tradeTypeFill, "507.4", "4", LiquidityIndicatorTaker, "BUY", false)},
+			contract: 1,
+			want:     []fillTotal{{"t7", 507.4 * 4}},
+		},
+		{
+			name:     "a US futures market sell's only fill of an ether contract totals its value",
 			orderID:  etherOrderID,
 			statuses: filled,
 			d:        order.Detail{Pair: currency.NewPairWithDelimiter("ET", "30OCT26-CDE", currency.DashDelimiter), AssetType: asset.Futures, Side: order.Sell, Type: order.Market, Amount: 1, ExecutedAmount: 1, AverageExecutedPrice: 2450, Cost: 245, Fee: 0.2},
 			pages:    []string{fill(etherOrderID, "", "e8", "t8", tradeTypeFill, "2450", "1", LiquidityIndicatorTaker, "SELL", false)},
-			want:     []fillTotal{{"t8", 0}},
+			contract: 0.1,
+			want:     []fillTotal{{"t8", 2450 * 0.1}},
 		},
 		{
 			name:     "a quote-sized US futures market buy's fills total their quote sizes",
@@ -6724,7 +6930,10 @@ func TestOrderTrades(t *testing.T) {
 					ex := listFills(t, tc.orderID, tc.pages)
 					d := tc.d
 					d.OrderID, d.Status = tc.orderID, status
-					trades, err := ex.orderTrades(t.Context(), &d)
+					trades, err := ex.orderTrades(t.Context(), &d, func() (float64, error) {
+						assert.NotZero(t, tc.contract, "orderTrades should ask for a contract size only for a US futures fill sized in contracts")
+						return tc.contract, nil
+					})
 					require.NoError(t, err, "orderTrades must not error")
 					got := make([]fillTotal, len(trades))
 					for i := range trades {
@@ -6966,6 +7175,16 @@ func TestGetActiveOrders(t *testing.T) {
 				}
 			})
 		}
+	})
+	t.Run("lists an order held in its speed bump as open", func(t *testing.T) {
+		t.Parallel()
+		ex, _ := newDerivativesMethodServer(t, func(receivedJSONRPC) string {
+			return `{"jsonrpc":"2.0","result":[{"order_id":"USDC-11","order_state":"speed_bumped","order_type":"limit","time_in_force":"good_til_cancelled","instrument_name":"BTC_USDC-PERPETUAL","direction":"buy","price":95000,"amount":0.001,"creation_timestamp":1792281600000,"last_update_timestamp":1792281600000}]}`
+		})
+		orders, err := ex.GetActiveOrders(t.Context(), &order.MultiOrderRequest{AssetType: asset.USDCMarginedFutures, Side: order.AnySide, Type: order.AnyType})
+		require.NoError(t, err, "GetActiveOrders must not error for an order held in its speed bump")
+		require.Len(t, orders, 1, "GetActiveOrders must return the order held in its speed bump")
+		assert.Equal(t, order.Open, orders[0].Status, "GetActiveOrders should report an order held in its speed bump as open")
 	})
 	t.Run("filters the gateway's open orders", func(t *testing.T) {
 		t.Parallel()

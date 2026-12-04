@@ -19,6 +19,9 @@ const (
 	// The Global Derivatives gateway runs Deribit's credit system: one limit for matching engine requests (orders), one
 	// for the rest, and their own for a few costly methods
 	derivativesNonMatchingEPL
+	// derivativesTickerOrderBookEPL is the limit public/ticker, public/get_order_book and
+	// public/get_order_book_by_instrument_id share, which the gateway charges on top of the non-matching limit
+	derivativesTickerOrderBookEPL
 	derivativesMatchingEPL
 	derivativesGetInstrumentsEPL
 	derivativesSubscribeEPL
@@ -41,8 +44,10 @@ const (
 	exchangeAPIPublicRate = 10
 	// The gateway's default credits refill 20 non-matching and 5 matching engine requests a second, one
 	// public/get_instruments, private/get_transaction_log and private/simulate_portfolio request a second, and 10
-	// subscriptions every 3 seconds; accounts with more trading volume get more
+	// subscriptions every 3 seconds; accounts with more trading volume get more. The ticker and order book methods
+	// share one request a second
 	derivativesNonMatchingRate       = 20
+	derivativesTickerOrderBookRate   = 1
 	derivativesMatchingRate          = 5
 	derivativesGetInstrumentsRate    = 1
 	derivativesTransactionLogRate    = 1
@@ -66,6 +71,7 @@ func newRateLimits() request.RateLimitDefinitions {
 		appEPL:                          request.NewRateLimitWithWeight(time.Hour, appRate, 1),
 		exchangeAPIPublicEPL:            request.NewRateLimitWithWeight(time.Second, exchangeAPIPublicRate, 1),
 		derivativesNonMatchingEPL:       request.NewRateLimitWithWeight(time.Second, derivativesNonMatchingRate, 1),
+		derivativesTickerOrderBookEPL:   request.NewRateLimitWithWeight(time.Second, derivativesTickerOrderBookRate, 1),
 		derivativesMatchingEPL:          request.NewRateLimitWithWeight(time.Second, derivativesMatchingRate, 1),
 		derivativesGetInstrumentsEPL:    request.NewRateLimitWithWeight(time.Second, derivativesGetInstrumentsRate, 1),
 		derivativesSubscribeEPL:         request.NewRateLimitWithWeight(derivativesSubscribeInterval, derivativesSubscribeRate, 1),
@@ -74,4 +80,14 @@ func newRateLimits() request.RateLimitDefinitions {
 		websocketConnectEPL:             request.NewRateLimitWithWeight(time.Second, websocketConnectRate, 1),
 		websocketMessageEPL:             request.NewRateLimitWithWeight(time.Second, websocketMessageRate, 1),
 	}
+}
+
+// derivativesAttemptRateLimits returns the endpoint limits each attempt of a gateway request under epl waits on, in
+// turn. The gateway charges a ticker or order book request to the non-matching limit as well as their shared one, which
+// comes last so that no other limit's wait falls between its admission and the request being sent
+func derivativesAttemptRateLimits(epl request.EndpointLimit) []request.EndpointLimit {
+	if epl == derivativesTickerOrderBookEPL {
+		return []request.EndpointLimit{derivativesNonMatchingEPL, derivativesTickerOrderBookEPL}
+	}
+	return []request.EndpointLimit{epl}
 }
