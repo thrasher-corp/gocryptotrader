@@ -2941,7 +2941,9 @@ func TestSubscribeToSetup(t *testing.T) {
 		}), accountSetup)
 		// Runs before the manager's cleanup, so a failure before the release cannot leave the shutdown waiting on the hook
 		t.Cleanup(func() { closeChanNoPanic(release) })
-		require.NoError(t, m.Connect(t.Context()), "Connect must not error")
+		err, ok := lifecycleWithin(t, func() error { return m.Connect(t.Context()) })
+		require.True(t, ok, "Connect must return within five seconds")
+		require.NoError(t, err, "Connect must not error")
 		account := m.connectionManager[1]
 		drop(t, m.snapshotManagedConnections(account)[0])
 		timer := time.NewTimer(time.Hour)

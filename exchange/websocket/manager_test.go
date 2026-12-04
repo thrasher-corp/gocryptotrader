@@ -4749,7 +4749,15 @@ func TestOnDisconnect(t *testing.T) {
 	setup := lifecycleTestSetup(&m, wsURL, "only", dial, func(context.Context) (subscription.List, error) {
 		return subscription.List{{Channel: "only"}}, nil
 	})
-	setup.OnDisconnect = func(_ context.Context, conn Connection) { disconnected <- conn }
+	var overflow atomic.Bool
+	t.Cleanup(func() { assert.False(t, overflow.Load(), "OnDisconnect should be called once for each connection") })
+	setup.OnDisconnect = func(_ context.Context, conn Connection) {
+		select {
+		case disconnected <- conn:
+		default:
+			overflow.Store(true)
+		}
+	}
 	m = newLifecycleTestManager(t, setup)
 	shutdown := func() {
 		t.Helper()
