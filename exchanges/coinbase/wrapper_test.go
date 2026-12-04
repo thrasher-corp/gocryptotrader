@@ -416,7 +416,7 @@ func TestUpdateTickers(t *testing.T) {
 			PercentChange24Hour: 0.95019084427705,
 			LastUpdated:         tick.LastUpdated,
 		}, tick, "UpdateTickers should store BTC-USD's day statistics as the product list reports them and its top of book")
-		// missing, below, stores its tickers under ex's name, so the cases read ex's tickers before it, in order
+		// The cases run in order before the unlisted pair below, as one loop ran them
 		for _, tc := range []struct {
 			a      asset.Item
 			p      currency.Pair
@@ -3433,8 +3433,8 @@ func TestModifyOrder(t *testing.T) {
 				assert.Equalf(t, before+1, edits.Load(), "ModifyOrder should edit %s", tc.orderID)
 			})
 		}
-		// A time in force the edit cannot apply is still refused before anything is sent. The cases share ex and edits, which
-		// each reads before and after its edit, so they run in order
+		// A time in force the edit cannot apply is still refused before the edit is sent. The cases share ex and edits, which
+		// each reads before and after calling ModifyOrder, so they run in order
 		for _, tc := range []struct {
 			name    string
 			orderID string

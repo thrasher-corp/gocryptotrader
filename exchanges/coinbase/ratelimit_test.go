@@ -69,8 +69,8 @@ func drainRateLimit(t *testing.T, limit *request.RateLimiterWithWeight) {
 }
 
 // derivativesRateLimitRefusal is a way one of the limits a ticker or order book request waits on refuses it: limit
-// admits nothing more at once and the context returned by context either allows no wait or ends before the wait
-// would. admitted is what the limits have admitted for the request once it is refused
+// admits nothing more at once and either the context returned by context allows no wait or the wait would outlast the
+// deadline the test gives the request. admitted is what the limits have admitted for the request once it is refused
 type derivativesRateLimitRefusal struct {
 	name     string
 	limit    request.EndpointLimit

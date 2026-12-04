@@ -317,8 +317,9 @@ func TestGlobalDerivativesSendHTTPRequest(t *testing.T) {
 	})
 }
 
-// newRateLimitedServerExchange returns an exchange whose REST requests the handler serves and whose requester and
-// websocket connections wait on the rate limits given, as an exchange's wait on the limits they share
+// newRateLimitedServerExchange returns an exchange whose REST requests the handler serves and whose requester waits on
+// the rate limits given. The exchange holds them too, as an exchange shares its limits with its requester, so the
+// limits given count a wait on the exchange's limits as well as one on the requester's
 func newRateLimitedServerExchange(t *testing.T, limits request.RateLimitDefinitions, handler http.HandlerFunc) *Exchange {
 	t.Helper()
 	ex := newTestServerExchange(t, handler)

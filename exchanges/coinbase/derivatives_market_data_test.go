@@ -2274,7 +2274,7 @@ func TestGlobalDerivativesGetTicker(t *testing.T) {
 	_, err := e.GlobalDerivatives().GetTicker(t.Context(), "")
 	require.ErrorIs(t, err, errInstrumentNameRequired, "GetTicker must require an instrument name")
 
-	// The cases run in order before the unknown instrument below, as one loop ran them
+	// The cases run in order before the null result and the request failure below, as one loop ran them
 	for name, exp := range mockMarketDataTickers() {
 		t.Run(subtestName(name), func(t *testing.T) {
 			switch name {
