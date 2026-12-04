@@ -35,7 +35,6 @@ const (
 	apiV2CryptoAddress  = "api/2/account/crypto/address"
 	apiV2CryptoWithdraw = "api/2/account/crypto/withdraw"
 	apiV2TradeHistory   = "api/2/history/trades"
-	apiV2OrderHistory   = "api/2/history/order"
 	apiv2OpenOrders     = "api/2/order"
 	apiV2FeeInfo        = "api/2/trading/fee"
 	apiOrder            = "api/2/order"
@@ -286,13 +285,15 @@ func (e *Exchange) GetTradeHistoryForAllCurrencies(ctx context.Context, start, e
 
 // GetOrders List of your order history.
 func (e *Exchange) GetOrders(ctx context.Context, symbol string) ([]OrderHistoryResponse, error) {
-	values := url.Values{}
-	values.Set("symbol", symbol)
-	var result []OrderHistoryResponse
+	return e.GetOrderHistoryByFilter(ctx, url.Values{"symbol": {symbol}})
+}
 
+// GetOrderHistoryByFilter lists historical orders matching the API query filters.
+func (e *Exchange) GetOrderHistoryByFilter(ctx context.Context, values url.Values) ([]OrderHistoryResponse, error) {
+	var result []OrderHistoryResponse
 	return result, e.SendAuthenticatedHTTPRequest(ctx, exchange.RestSpot, http.MethodGet,
-		apiV2OrderHistory,
-		values,
+		common.EncodeURLValues("api/2/history/order", values),
+		nil,
 		tradingRequests,
 		&result)
 }

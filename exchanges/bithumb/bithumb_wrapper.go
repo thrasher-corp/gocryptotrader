@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/thrasher-corp/gocryptotrader/common"
@@ -29,6 +30,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/trade"
 	"github.com/thrasher-corp/gocryptotrader/log"
 	"github.com/thrasher-corp/gocryptotrader/portfolio/withdraw"
+	"github.com/thrasher-corp/gocryptotrader/types/decimal"
 )
 
 var errNotEnoughPairs = errors.New("at least one currency is required to fetch order history")
@@ -483,35 +485,73 @@ func (e *Exchange) GetOrderInfo(ctx context.Context, orderID string, pair curren
 	if pair.IsEmpty() {
 		return nil, currency.ErrCurrencyPairEmpty
 	}
-	orders, err := e.GetOrders(ctx, orderID, "", 0, time.Time{}, pair.Base, currency.EMPTYCODE)
+	response, err := e.GetOrderDetails(ctx, orderID, pair.Base, pair.Quote)
 	if err != nil {
 		return nil, err
 	}
-	for i := range orders.Data {
-		if orders.Data[i].OrderID != orderID {
+	if response == nil || len(response.Data) == 0 {
+		return nil, fmt.Errorf("%w %v", order.ErrOrderNotFound, orderID)
+	}
+	data := &response.Data[0]
+	date := data.OrderDate.Time()
+	if date.IsZero() {
+		date = data.TransactionDate.Time()
+	}
+	detail := &order.Detail{
+		Amount:    data.Quantity.Float64(),
+		Exchange:  e.Name,
+		OrderID:   orderID,
+		Date:      date,
+		Price:     data.Price.Float64(),
+		Pair:      pair,
+		AssetType: asset.Spot,
+	}
+	switch data.Type {
+	case "bid":
+		detail.Side = order.Buy
+	case "ask":
+		detail.Side = order.Sell
+	}
+	var executed, quote, fee decimal.Decimal
+	var feeAsset currency.Code
+	var mixedFees bool
+	for _, fill := range data.Contract {
+		executed = executed.Add(fill.Quantity.Decimal())
+		quote = quote.Add(fill.Total.Decimal())
+		fillFee := fill.Fee.Decimal()
+		if fillFee.IsZero() {
 			continue
 		}
-		orderDetail := order.Detail{
-			Amount:          orders.Data[i].Units,
-			Exchange:        e.Name,
-			ExecutedAmount:  orders.Data[i].Units - orders.Data[i].UnitsRemaining,
-			OrderID:         orders.Data[i].OrderID,
-			Date:            orders.Data[i].OrderDate.Time(),
-			Price:           orders.Data[i].Price,
-			RemainingAmount: orders.Data[i].UnitsRemaining,
-			Pair:            pair,
+		if fill.FeeCurrency.IsEmpty() || (!feeAsset.IsEmpty() && !feeAsset.Equal(fill.FeeCurrency)) {
+			mixedFees = true
+			continue
 		}
-
-		switch orders.Data[i].Type {
-		case "bid":
-			orderDetail.Side = order.Buy
-		case "ask":
-			orderDetail.Side = order.Sell
-		}
-
-		return &orderDetail, nil
+		feeAsset = fill.FeeCurrency
+		fee = fee.Add(fillFee)
 	}
-	return nil, fmt.Errorf("%w %v", order.ErrOrderNotFound, orderID)
+	// Mixed-currency fees cannot fit in a single order fee. GetOrderDetails retains each fill's fee.
+	if !mixedFees {
+		detail.Fee = fee.InexactFloat64()
+		detail.FeeAsset = feeAsset
+	}
+	detail.ExecutedAmount = executed.InexactFloat64()
+	detail.ExecutedQuoteAmount = quote.InexactFloat64()
+	detail.RemainingAmount = max(0, data.Quantity.Decimal().Sub(executed).InexactFloat64())
+	switch strings.ToLower(data.Status) {
+	case "pending":
+		detail.Status = order.Open
+		if detail.ExecutedAmount > 0 {
+			detail.Status = order.PartiallyFilled
+		}
+	case "completed":
+		detail.Status = order.Filled
+	case "cancel":
+		detail.Status = order.Cancelled
+		if detail.ExecutedAmount > 0 {
+			detail.Status = order.PartiallyCancelled
+		}
+	}
+	return detail, nil
 }
 
 // GetDepositAddress returns a deposit address for a specified currency
@@ -680,31 +720,27 @@ func (e *Exchange) GetOrderHistory(ctx context.Context, req *order.MultiOrderReq
 				continue
 			}
 
-			orderDetail := order.Detail{
-				Amount:          resp.Data[i].Units,
-				ExecutedAmount:  resp.Data[i].Units - resp.Data[i].UnitsRemaining,
-				RemainingAmount: resp.Data[i].UnitsRemaining,
-				Exchange:        e.Name,
-				OrderID:         resp.Data[i].OrderID,
-				Date:            resp.Data[i].OrderDate.Time(),
-				Price:           resp.Data[i].Price,
-				Pair: currency.NewPairWithDelimiter(resp.Data[i].OrderCurrency,
-					resp.Data[i].PaymentCurrency,
-					format.Delimiter),
-			}
-
-			switch resp.Data[i].Type {
-			case "bid":
-				orderDetail.Side = order.Buy
-			case "ask":
-				orderDetail.Side = order.Sell
-			}
-
-			orderDetail.InferCostsAndTimes()
+			orderDetail := orderDataToDetail(&resp.Data[i], format.Delimiter, e.Name)
 			orders = append(orders, orderDetail)
 		}
 	}
 	return req.Filter(e.Name, orders), nil
+}
+
+func orderDataToDetail(data *OrderData, delimiter, exchangeName string) order.Detail {
+	detail := order.Detail{
+		Amount: data.Units, ExecutedAmount: data.Units - data.UnitsRemaining, RemainingAmount: data.UnitsRemaining,
+		Exchange: exchangeName, OrderID: data.OrderID, Date: data.OrderDate.Time(), Price: data.Price,
+		Pair: currency.NewPairWithDelimiter(data.OrderCurrency, data.PaymentCurrency, delimiter),
+	}
+	switch data.Type {
+	case "bid":
+		detail.Side = order.Buy
+	case "ask":
+		detail.Side = order.Sell
+	}
+	detail.InferExecutionAndTimes()
+	return detail
 }
 
 // ValidateAPICredentials validates current credentials used for wrapper functionality

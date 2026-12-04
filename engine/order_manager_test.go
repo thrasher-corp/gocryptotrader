@@ -29,6 +29,7 @@ import (
 // we're not testing an actual exchange's implemented functions
 type omfExchange struct {
 	exchange.IBotExchange
+	onLookup func(string, asset.Item)
 }
 
 type gracefulShutdownCtxObservation struct {
@@ -48,6 +49,20 @@ func (f gracefulShutdownCtxExchange) CancelOrder(ctx context.Context, _ *order.C
 }
 
 var btcusdPair = currency.NewBTCUSD()
+
+var errCancelRefused = errors.New("cancel refused")
+
+// cancelHookExchange runs a callback before returning the venue's cancellation result.
+type cancelHookExchange struct {
+	exchange.IBotExchange
+	during func()
+	err    error
+}
+
+func (e cancelHookExchange) CancelOrder(context.Context, *order.Cancel) error {
+	e.during()
+	return e.err
+}
 
 // CancelOrder overrides testExchange's cancel order function
 // to do the bare minimum required with no API calls or credentials required
@@ -82,6 +97,9 @@ func (f omfExchange) GetCachedTicker(p currency.Pair, a asset.Item) (*ticker.Pri
 // GetOrderInfo overrides testExchange's get order function
 // to do the bare minimum required with no API calls or credentials required
 func (f omfExchange) GetOrderInfo(_ context.Context, orderID string, pair currency.Pair, assetType asset.Item) (*order.Detail, error) {
+	if f.onLookup != nil {
+		f.onLookup(orderID, assetType)
+	}
 	switch orderID {
 	case "":
 		return nil, errors.New("")
@@ -106,6 +124,22 @@ func (f omfExchange) GetOrderInfo(_ context.Context, orderID string, pair curren
 			Status:      order.Cancelled,
 			LastUpdated: time.Now().Add(-time.Hour),
 			OrderID:     "Order2-active-to-inactive",
+		}, nil
+	case "unlisted-futures":
+		return &order.Detail{
+			Exchange:  testExchange,
+			OrderID:   orderID,
+			AssetType: assetType,
+			Pair:      pair,
+			Date:      time.Now().Add(-time.Hour),
+			Amount:    2,
+			Side:      order.Short,
+			Status:    order.Cancelled,
+		}, nil
+	case "futures-fill-only":
+		return &order.Detail{
+			Exchange: testExchange, OrderID: orderID, AssetType: assetType, Pair: pair, Side: order.Long,
+			Trades: []order.TradeHistory{{TID: "first", Amount: 7, Price: 60}, {TID: "second", Amount: 3, Price: 61}},
 		}, nil
 	}
 
@@ -449,17 +483,18 @@ func TestOrderManagerCancel(t *testing.T) {
 		Exchange:  strings.ToLower(testExchange),
 		AssetType: asset.Spot,
 	}
-	wantEvents := []base.Event{{Type: orderEventType, Message: "Exchange " + testExchange + " order ID=Unknown cancelled."}}
+	wantEvents := []base.Event{{Type: orderEventType, Message: "Exchange " + testExchange + " accepted cancellation request for order ID=Unknown."}}
 	// The cases share the order manager and run in order, as the second needs the order added after the first
 	t.Run("order on an exchange the order manager holds no orders for", func(t *testing.T) {
-		require.NoError(t, m.Cancel(t.Context(), unknown), "Cancel must not error once the exchange has cancelled the order")
+		require.NoError(t, m.Cancel(t.Context(), unknown), "Cancel must not error for an accepted request to cancel an order it does not hold")
 		assert.Equal(t, wantEvents, comms.events, "Cancel should report the cancel and no error")
 	})
 
 	o := &order.Detail{
-		Exchange: testExchange,
-		OrderID:  "1337",
-		Status:   order.New,
+		Exchange:    testExchange,
+		OrderID:     "1337",
+		Status:      order.New,
+		LastUpdated: time.Now().Add(-time.Hour),
 	}
 	err = m.orderStore.add(o)
 	if err != nil {
@@ -468,7 +503,7 @@ func TestOrderManagerCancel(t *testing.T) {
 
 	t.Run("order the order manager does not hold beside one it does", func(t *testing.T) {
 		comms.events = nil
-		require.NoError(t, m.Cancel(t.Context(), unknown), "Cancel must not error once the exchange has cancelled the order")
+		require.NoError(t, m.Cancel(t.Context(), unknown), "Cancel must not error for an accepted request to cancel an order it does not hold")
 		assert.Equal(t, order.New, o.Status, "Cancel should leave the orders the order manager holds as they were")
 		assert.Equal(t, wantEvents, comms.events, "Cancel should report the cancel and no error")
 	})
@@ -481,13 +516,95 @@ func TestOrderManagerCancel(t *testing.T) {
 		Pair:      btcusdPair,
 	}
 	comms.events = nil
+	beforeCancel := time.Now()
 	err = m.Cancel(t.Context(), cancel)
 	assert.NoError(t, err)
+	assert.False(t, o.LastUpdated.Before(beforeCancel), "an accepted cancellation request should stamp the order's update time")
+	assert.Equal(t, order.Cancelling, o.Status, "the cancel acknowledgement should leave the order cancelling")
+	closeTime := beforeCancel.Add(-30 * time.Millisecond)
+	require.NoError(t, m.orderStore.updateExisting(&order.Detail{Exchange: testExchange, OrderID: "1337", Status: order.Cancelled, CloseTime: closeTime, LastUpdated: closeTime}), "older exchange confirmation must enrich the cancelling order")
+	assert.Equal(t, closeTime, o.CloseTime, "exchange confirmation should preserve its close time despite the newer local stamp")
 
 	if o.Status != order.Cancelled {
 		t.Error("Failed to cancel")
 	}
-	assert.Equal(t, []base.Event{{Type: orderEventType, Message: "Exchange " + testExchange + " order ID=1337 cancelled."}}, comms.events, "Cancel should report the held order's cancel")
+	assert.Equal(t, []base.Event{{Type: orderEventType, Message: "Exchange " + testExchange + " accepted cancellation request for order ID=1337."}}, comms.events, "Cancel should report the held order's cancellation acknowledgement")
+
+	date := time.Now().Add(-time.Hour)
+	t.Run("the venue's report sets an acknowledged cancel's status", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			stored order.Detail
+		}{
+			{name: "unfilled spot market buy", stored: order.Detail{AssetType: asset.Spot, Type: order.Market, Side: order.Buy, Amount: 2, RemainingAmount: 2, Price: 61000, Status: order.Open}},
+			{name: "partly filled hidden spot market sell with a fee", stored: order.Detail{
+				AssetType: asset.Spot, Type: order.Market, Side: order.Sell, HiddenOrder: true, Amount: 0.3, ExecutedAmount: 0.1, RemainingAmount: 0.2,
+				ExecutedQuoteAmount: 6100.37, AverageExecutedPrice: 61003.6, Price: 61000, Fee: 0.03, FeeAsset: currency.NewCode("GT"), Status: order.PartiallyFilled,
+				Trades: []order.TradeHistory{{TID: "fill-1", Price: 61003.6, Amount: 0.1, Fee: 0.01, Side: order.Sell, Timestamp: date}},
+			}},
+			{name: "perpetual limit short", stored: order.Detail{AssetType: asset.PerpetualContract, Type: order.Limit, Side: order.Short, Amount: 2, RemainingAmount: 2, Price: 61000, Status: order.Open}},
+			{name: "spot stop limit buy the venue already reported pending cancel", stored: order.Detail{AssetType: asset.Spot, Type: order.StopLimit, Side: order.Buy, Amount: 2, RemainingAmount: 2, Price: 61000, TriggerPrice: 60500, Status: order.PendingCancel}},
+			{name: "pending spot market buy sized in the quote currency with its budget spent", stored: order.Detail{AssetType: asset.Spot, Type: order.Market, Side: order.Buy, QuoteAmount: 100, ExecutedQuoteAmount: 100, Status: order.Pending}},
+		} {
+			for _, status := range []order.Status{order.Open, order.PartiallyFilled, order.PendingCancel, order.Cancelled, order.PartiallyCancelled, order.Filled} {
+				t.Run(tc.name+"/"+status.String(), func(t *testing.T) {
+					manager := OrdersSetup(t)
+					entry := tc.stored
+					entry.Exchange, entry.OrderID, entry.Pair, entry.Date, entry.LastUpdated = testExchange, "1338", btcusdPair, date, date
+					require.NoError(t, manager.orderStore.add(&entry), "the order must be stored")
+					want := entry.Copy()
+					require.NoError(t, manager.Cancel(t.Context(), &order.Cancel{Exchange: testExchange, OrderID: entry.OrderID, AssetType: entry.AssetType, Pair: btcusdPair, Side: order.Buy}), "Cancel must accept the venue acknowledgement")
+					assert.True(t, entry.LastUpdated.After(date), "an acknowledged cancel should stamp the order's update time")
+					want.Status, want.LastUpdated = order.Cancelling, entry.LastUpdated
+					assert.Equal(t, want, entry, "an acknowledged cancel should change only the status and update time")
+					assert.False(t, entry.IsActive(), "an acknowledged cancel should leave the sweep")
+					report := order.Detail{Exchange: testExchange, OrderID: entry.OrderID, AssetType: entry.AssetType, Pair: btcusdPair, Type: entry.Type, Side: entry.Side, Date: date, Status: status, Amount: 2}
+					switch status {
+					case order.PartiallyFilled, order.PartiallyCancelled:
+						report.ExecutedAmount, report.RemainingAmount = 1, 1
+					case order.Filled:
+						report.ExecutedAmount = 2
+					}
+					_, err := manager.UpsertOrder(&report)
+					require.NoError(t, err, "the venue report must merge")
+					assert.Equal(t, status, entry.Status, "the stored order should follow the venue status")
+					assert.Equal(t, !status.IsInactive(), entry.IsActive(), "polling eligibility should follow the venue status")
+				})
+			}
+		}
+	})
+
+	// venueCall stores an open order on an exchange whose cancel call runs during, then answers with err
+	venueCall := func(t *testing.T, during func(*OrderManager, *order.Detail), err error) (*OrderManager, *order.Detail) {
+		t.Helper()
+		manager := OrdersSetup(t)
+		exch, getErr := manager.orderStore.exchangeManager.GetExchangeByName(testExchange)
+		require.NoError(t, getErr, "GetExchangeByName must find the test exchange")
+		entry := &order.Detail{Exchange: testExchange, OrderID: "1339", AssetType: asset.Spot, Pair: btcusdPair, Type: order.Limit, Side: order.Buy, Amount: 2, RemainingAmount: 2, Price: 61000, Status: order.Open, Date: date, LastUpdated: date}
+		hooked := NewExchangeManager()
+		require.NoError(t, hooked.Add(cancelHookExchange{IBotExchange: exch, during: func() { during(manager, entry) }, err: err}), "the hooked exchange must be added")
+		manager.orderStore.exchangeManager = hooked
+		require.NoError(t, manager.orderStore.add(entry), "the order must be stored")
+		return manager, entry
+	}
+
+	t.Run("a refused cancel leaves the order as it was", func(t *testing.T) {
+		manager, entry := venueCall(t, func(_ *OrderManager, entry *order.Detail) {
+			assert.Equal(t, order.Open, entry.Status, "the order should keep its status while the venue answers")
+		}, errCancelRefused)
+		want := entry.Copy()
+		require.ErrorIs(t, manager.Cancel(t.Context(), &order.Cancel{Exchange: testExchange, OrderID: entry.OrderID, AssetType: asset.Spot, Pair: btcusdPair}), errCancelRefused, "Cancel must return the venue's refusal")
+		assert.Equal(t, want, *entry, "a refused cancel should leave the stored order as it was")
+	})
+
+	t.Run("an acknowledged cancel keeps a change made while the venue answered", func(t *testing.T) {
+		manager, entry := venueCall(t, func(manager *OrderManager, entry *order.Detail) {
+			assert.NoError(t, manager.orderStore.updateExisting(&order.Detail{Exchange: testExchange, OrderID: entry.OrderID, Price: 61020}), "the amendment should merge")
+		}, nil)
+		require.NoError(t, manager.Cancel(t.Context(), &order.Cancel{Exchange: testExchange, OrderID: entry.OrderID, AssetType: asset.Spot, Pair: btcusdPair}), "Cancel must accept the venue acknowledgement")
+		assert.Equal(t, 61020.0, entry.Price, "the amendment made during the venue call should be kept")
+		assert.Equal(t, order.Cancelling, entry.Status, "the acknowledged cancel should leave the order cancelling")
+	})
 }
 
 func TestGetOrderInfo(t *testing.T) {
@@ -533,7 +650,7 @@ func TestCancelAllOrders(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if checkDeets.Status == order.Cancelled {
+	if checkDeets.Status != order.New {
 		t.Error("Order should not be cancelled")
 	}
 
@@ -548,8 +665,8 @@ func TestCancelAllOrders(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if checkDeets.Status != order.Cancelled {
-		t.Error("Order should be cancelled", checkDeets.Status)
+	if checkDeets.Status != order.Cancelling {
+		t.Error("Order should be cancelling", checkDeets.Status)
 	}
 }
 
@@ -646,7 +763,7 @@ func TestOrderManagerStopCancelsOrdersOnShutdown(t *testing.T) {
 
 	checkDeets, err := m.orderStore.getByExchangeAndID(testExchange, orderID)
 	require.NoError(t, err)
-	assert.Equal(t, order.Cancelled, checkDeets.Status)
+	assert.Equal(t, order.Cancelling, checkDeets.Status, "Stop should leave the acknowledged cancel cancelling")
 }
 
 func TestSubmit(t *testing.T) {
@@ -753,6 +870,31 @@ func TestSubmitOrderAlreadyInStore(t *testing.T) {
 	}
 }
 
+func TestOrderManagerModifyReplacementExecution(t *testing.T) {
+	m := OrdersSetup(t)
+	require.NoError(t, m.orderStore.add(&order.Detail{
+		Exchange: testExchange, AssetType: asset.Spot, Pair: btcusdPair, OrderID: "original", Price: 100,
+		Amount: 10, ExecutedAmount: 6, RemainingAmount: 4, ExecutedQuoteAmount: 600,
+		AverageExecutedPrice: 100, Fee: 0.6, FeeAsset: currency.USD,
+		Trades: []order.TradeHistory{{TID: "old-fill", Amount: 6}}, Status: order.PartiallyFilled,
+	}), "original partially filled order must be stored")
+	response, err := m.Modify(t.Context(), &order.Modify{Exchange: testExchange, OrderID: "original", AssetType: asset.Spot, Type: order.Limit, Price: 100, Amount: 10})
+	require.NoError(t, err, "order manager modification must succeed")
+	stored, err := m.orderStore.getByExchangeAndID(testExchange, response.OrderID)
+	require.NoError(t, err, "replacement must be reachable under its new order ID")
+	assert.Zero(t, stored.ExecutedAmount, "replacement should start its own execution history")
+	assert.Zero(t, stored.ExecutedQuoteAmount, "replacement should not inherit the old quote total")
+	assert.Zero(t, stored.AverageExecutedPrice, "replacement should not inherit the old average")
+	assert.Zero(t, stored.Fee, "replacement should not inherit the old fee")
+	assert.True(t, stored.FeeAsset.IsEmpty(), "replacement should not inherit the old fee currency")
+	assert.Empty(t, stored.Trades, "replacement should not inherit the old trades")
+	require.NoError(t, m.orderStore.updateExisting(&order.Detail{Exchange: testExchange, OrderID: response.OrderID, Amount: 10, ExecutedAmount: 1, RemainingAmount: 9, Status: order.Cancelled}), "replacement cancellation with a smaller cumulative fill must merge")
+	stored, err = m.orderStore.getByExchangeAndID(testExchange, response.OrderID)
+	require.NoError(t, err, "updated replacement must remain reachable")
+	assert.Equal(t, order.Cancelled, stored.Status, "replacement should reach its own terminal state")
+	assert.Equal(t, 1.0, stored.ExecutedAmount, "replacement should retain only its own cumulative execution")
+}
+
 func TestOrderManager_Modify(t *testing.T) {
 	pair := currency.Pair{
 		Base:  currency.NewCode("XXXXX"),
@@ -850,8 +992,15 @@ func TestProcessOrders(t *testing.T) {
 		t.Fatal(err)
 	}
 	exch.SetDefaults()
+	var lookupMu sync.Mutex
+	lookups := make(map[string][]asset.Item)
 	fakeExchange := omfExchange{
 		IBotExchange: exch,
+		onLookup: func(id string, a asset.Item) {
+			lookupMu.Lock()
+			lookups[id] = append(lookups[id], a)
+			lookupMu.Unlock()
+		},
 	}
 	err = em.Add(fakeExchange)
 	require.NoError(t, err)
@@ -973,13 +1122,18 @@ func TestProcessOrders(t *testing.T) {
 		Side:        order.Short,
 		Status:      order.Open,
 		LastUpdated: time.Now().Add(-time.Hour),
-		OrderID:     "4",
+		OrderID:     "unlisted-futures",
 		Date:        time.Now(),
 	}); err != nil {
 		t.Error(err)
 	}
 
 	m.processOrders(t.Context())
+
+	future, err := m.orderStore.getByExchangeAndID(testExchange, "unlisted-futures")
+	require.NoError(t, err, "the futures order must remain in the store")
+	assert.Equal(t, strings.ToLower(testExchange), future.Exchange, "the futures tracker should normalise the exchange name")
+	assert.Equal(t, order.Cancelled, future.Status, "the sweep should look up the unlisted futures order")
 
 	// Order1 is not returned by exch.GetActiveOrders()
 	// It will be fetched by exch.GetOrderInfo(), which will say it is active
@@ -1018,6 +1172,85 @@ func TestProcessOrders(t *testing.T) {
 	if res[0].Status != order.Active {
 		t.Errorf("Order 3 should be active, but status is %s", res[0].Status)
 	}
+	t.Run("quote-sized orders absent from pending list", func(t *testing.T) {
+		for _, tc := range []struct {
+			name          string
+			filled, spent float64
+		}{
+			{"unfilled", 0, 0}, {"partially filled", 100000, 5}, {"quote budget spent", 3, 10},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				id := "quote-sized-" + tc.name
+				require.NoError(t, m.orderStore.add(&order.Detail{
+					Exchange: testExchange, OrderID: id, Pair: pairs[0], AssetType: asset.Spot,
+					Type: order.Market, Side: order.Buy, Status: order.PartiallyFilled,
+					QuoteAmount: 10, ExecutedAmount: tc.filled, ExecutedQuoteAmount: tc.spent, LastUpdated: time.Now().Add(-time.Hour),
+				}), "order store must accept a quote-sized order")
+				m.processOrders(t.Context())
+				stored, err := m.GetOrdersFiltered(&order.Filter{OrderID: id})
+				require.NoError(t, err, "stored order lookup must not error")
+				require.Len(t, stored, 1, "order must remain in the store")
+				assert.Equal(t, order.Cancelled, stored[0].Status, "sweep should fetch final status after the order leaves the pending list")
+			})
+		}
+	})
+
+	t.Run("orders outside their own asset's pass are looked up", func(t *testing.T) {
+		// Each row sweeps the shared order manager, so the rows run serially
+		futuresOnly := currency.NewPair(currency.ETH, currency.USD)
+		for _, tc := range []struct {
+			name string
+			a    asset.Item
+			pair currency.Pair
+		}{
+			{"no asset type", asset.Empty, pairs[0]},
+			{"asset type not enabled", asset.Margin, pairs[0]},
+			{"pair enabled only under another asset", asset.Spot, futuresOnly},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				if tc.pair.Equal(futuresOnly) {
+					require.NoError(t, exch.GetBase().CurrencyPairs.StorePairs(asset.Futures, currency.Pairs{pairs[0], futuresOnly}, false), "StorePairs must accept the futures pair")
+					require.NoError(t, exch.GetBase().CurrencyPairs.EnablePair(asset.Futures, futuresOnly), "EnablePair must enable the futures pair")
+				}
+				id := "unlisted-" + tc.name
+				require.NoError(t, m.orderStore.add(&order.Detail{
+					Exchange: testExchange, OrderID: id, Pair: tc.pair, AssetType: tc.a, Type: order.Limit, Side: order.Buy,
+					Price: 61000, Amount: 1, RemainingAmount: 1, Status: order.Open, LastUpdated: time.Now().Add(-time.Hour),
+				}), "order store must accept the order")
+				m.processOrders(t.Context())
+				stored, err := m.GetOrdersFiltered(&order.Filter{OrderID: id})
+				require.NoError(t, err, "stored order lookup must not error")
+				require.Len(t, stored, 1, "order must remain in the store")
+				assert.Equal(t, order.Cancelled, stored[0].Status, "sweep should fetch final status after the order leaves the open-order list")
+				assert.Equal(t, []asset.Item{tc.a}, lookups[id], "the sweep should look up each order once using its stored asset")
+			})
+		}
+	})
+
+	t.Run("orders on pairs each enabled under one asset are looked up in one sweep", func(t *testing.T) {
+		// Shares the order manager with the other subtests, so it runs serially
+		unlisted := map[asset.Item]currency.Pair{
+			asset.Spot:    currency.NewPair(currency.LTC, currency.USD),
+			asset.Futures: currency.NewPair(currency.XRP, currency.USD),
+		}
+		for a, pair := range unlisted {
+			available, err := exch.GetBase().CurrencyPairs.GetPairs(a, false)
+			require.NoError(t, err, "GetPairs must not error")
+			require.NoError(t, exch.GetBase().CurrencyPairs.StorePairs(a, append(available, pair), false), "StorePairs must accept the pair")
+			require.NoError(t, exch.GetBase().CurrencyPairs.EnablePair(a, pair), "EnablePair must enable the pair")
+			require.NoError(t, m.orderStore.add(&order.Detail{
+				Exchange: testExchange, OrderID: "unlisted-only-" + a.String(), Pair: pair, Type: order.Limit, Side: order.Buy,
+				Price: 61000, Amount: 1, RemainingAmount: 1, Status: order.Open, LastUpdated: time.Now().Add(-time.Hour),
+			}), "order store must accept the order")
+		}
+		m.processOrders(t.Context())
+		for a := range unlisted {
+			stored, err := m.GetOrdersFiltered(&order.Filter{OrderID: "unlisted-only-" + a.String()})
+			require.NoError(t, err, "stored order lookup must not error")
+			require.Len(t, stored, 1, "order must remain in the store")
+			assert.Equalf(t, order.Cancelled, stored[0].Status, "sweep should look up the order with no asset type on the pair only %s enables", a)
+		}
+	})
 }
 
 func TestGetOrdersFiltered(t *testing.T) {
@@ -1207,6 +1440,58 @@ func TestFetchAndUpdateExchangeOrder(t *testing.T) {
 	if len(res) != 1 {
 		t.Errorf("Expected 1 result, got: %d", len(res))
 	}
+
+	t.Run("futures fill-only update preserves tracked order terms", func(t *testing.T) {
+		m := OrdersSetup(t)
+		exch, err := m.orderStore.exchangeManager.GetExchangeByName(testExchange)
+		require.NoError(t, err, "the test exchange must be loaded")
+		original := &order.Detail{
+			Exchange: testExchange, OrderID: "futures-fill-only", AssetType: asset.Futures, Pair: btcusdPair,
+			Side: order.Long, Status: order.Open, Amount: 10, Price: 60, Date: time.Unix(1700000000, 0),
+		}
+		require.NoError(t, m.Add(original), "the order must be tracked")
+		require.NoError(t, m.FetchAndUpdateExchangeOrder(t.Context(), exch, original, asset.Futures), "the fills must merge into the stored order")
+		stored, err := m.GetByExchangeAndID(testExchange, original.OrderID)
+		require.NoError(t, err, "the order must remain in the store")
+		assert.Equal(t, 10.0, stored.Amount, "the stored amount should be retained")
+		assert.Equal(t, 60.0, stored.Price, "the order price should be retained")
+		assert.Equal(t, order.Open, stored.Status, "the fill-only lookup should leave order status unchanged")
+		assert.Len(t, stored.Trades, 2, "the order should contain both fills")
+		position, err := m.orderStore.futuresPositionController.GetOpenPosition(testExchange, asset.Futures, btcusdPair)
+		require.NoError(t, err, "the position must remain open")
+		assert.True(t, position.LatestSize.Equal(decimal.NewFromInt(10)), "the tracked size should remain ten contracts")
+		assert.True(t, position.UnrealisedPNL.IsZero(), "the update should preserve unrealised PNL")
+	})
+
+	t.Run("futures listing can enrich an undated fill-only lookup", func(t *testing.T) {
+		m := OrdersSetup(t)
+		exch, err := m.orderStore.exchangeManager.GetExchangeByName(testExchange)
+		require.NoError(t, err, "the test exchange must be loaded")
+		seen := &order.Detail{OrderID: "futures-fill-only", Pair: btcusdPair}
+		require.NoError(t, m.FetchAndUpdateExchangeOrder(t.Context(), exch, seen, asset.Futures), "the fill-only lookup must be stored")
+		stored, err := m.GetByExchangeAndID(testExchange, seen.OrderID)
+		require.NoError(t, err, "the order must be available after the lookup")
+		assert.True(t, stored.Date.IsZero(), "the fill-only lookup should leave the order creation time unset")
+
+		placed := time.Unix(1700000000, 0).UTC()
+		listing := &order.Detail{
+			Exchange: testExchange, OrderID: seen.OrderID, AssetType: asset.Futures, Pair: btcusdPair,
+			Side: order.Long, Status: order.Open, Amount: 3, Price: 60, Date: placed,
+		}
+		upserted, err := m.UpsertOrder(listing)
+		require.NoError(t, err, "the open order listing must update and track the order")
+		assert.False(t, upserted.IsNewOrder, "the listing should enrich the existing order")
+		assert.Equal(t, placed, upserted.OrderDetails.Date, "the order should take its creation time from the listing")
+		assert.Equal(t, order.Open, upserted.OrderDetails.Status, "the order should take its status from the listing")
+		assert.Len(t, upserted.OrderDetails.Trades, 2, "the order should retain the fills")
+		position, err := m.orderStore.futuresPositionController.GetOpenPosition(testExchange, asset.Futures, btcusdPair)
+		require.NoError(t, err, "the position must be tracked")
+		assert.True(t, position.LatestSize.Equal(decimal.NewFromInt(3)), "the position should use the reported amount")
+		listing.Date = placed.Add(time.Second)
+		upserted, err = m.UpsertOrder(listing)
+		require.NoError(t, err, "the subsequent listing must update")
+		assert.Equal(t, placed, upserted.OrderDetails.Date, "the update should preserve the known creation time")
+	})
 }
 
 func TestGetActiveOrders(t *testing.T) {
