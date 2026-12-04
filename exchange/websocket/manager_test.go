@@ -3842,10 +3842,10 @@ func newLifecycleTestManager(t *testing.T, setups ...*ConnectionSetup) *Manager 
 	return m
 }
 
-// lifecycleWithin returns what call returns, and false once call has not returned within five seconds: a call that
-// retires connections waits for their readers while holding the manager's lock, so a reader that never reports it has
-// stopped would otherwise block the test until go test's timeout. Call reads whatever the test checks before it returns,
-// so the bound gives the manager's goroutines no extra time to change it
+// lifecycleWithin returns what call returns, and false once call has not returned within five seconds: shutting the
+// manager down waits for its readers while holding the manager's lock, so a reader that never reports it has stopped
+// would otherwise block the test until go test's timeout. If the test needs the state as call saw it,
+// have call return a snapshot
 func lifecycleWithin[T any](t *testing.T, call func() T) (T, bool) {
 	t.Helper()
 	result := make(chan T, 1)
@@ -4073,6 +4073,7 @@ func TestConnectRollbackLeavesHandlersUnawaited(t *testing.T) {
 	dial := func(ctx context.Context, conn Connection) error { return conn.Dial(ctx, dialer, nil, nil) }
 	handling, abandon := make(chan struct{}), make(chan struct{})
 	var once sync.Once
+	var failingStarted atomic.Bool
 	var m *Manager
 	feeds := lifecycleTestSetup(&m, wsURL, "feeds", dial, func(context.Context) (subscription.List, error) {
 		return subscription.List{{Channel: "feeds"}}, nil
@@ -4093,6 +4094,7 @@ func TestConnectRollbackLeavesHandlersUnawaited(t *testing.T) {
 		return nil
 	}
 	m = newLifecycleTestManager(t, feeds, lifecycleTestSetup(&m, wsURL, "failing", func(context.Context, Connection) error {
+		failingStarted.Store(true)
 		// Abandoning ends this wait too, so a greeting that never reaches the handler fails the test rather than
 		// holding Connect until go test's timeout
 		select {
@@ -4110,11 +4112,21 @@ func TestConnectRollbackLeavesHandlersUnawaited(t *testing.T) {
 	case err := <-connected:
 		assert.ErrorIs(t, err, errDastardlyReason, "Connect should return the required connection's failure")
 	case <-time.After(5 * time.Second):
+		// Once the failing connector has started, read handling here, as abandoning can let a held-back greeting reach
+		// the handler before the check below
+		report := handling
+		if failingStarted.Load() {
+			select {
+			case <-handling:
+			default:
+				report = nil
+			}
+		}
 		close(abandon)
 		_, returned := lifecycleWithin(t, func() error { return <-connected })
 		require.True(t, returned, "Connect must return once its handler and connector are abandoned")
 		select {
-		case <-handling:
+		case <-report:
 			assert.Fail(t, "Connect should not wait for a reader whose handler waits on the manager's lock")
 		default:
 			assert.Fail(t, "The feeds connection's reader should hand its greeting to the handler")
@@ -4732,7 +4744,7 @@ func TestRetryOptionalSetups(t *testing.T) {
 
 	// An optional setup whose connection comes up while its subscriptions are refused: the retry counts as a recovery,
 	// keeping the connection and clearing the retry, and the refused subscriptions wait for the next flush or reconnection
-	t.Run("keeps a partly subscribed connection", func(t *testing.T) {
+	t.Run("keeps a connection whose subscriptions were refused", func(t *testing.T) {
 		t.Parallel()
 		wsURL, dial := lifecycleTestServer(t)
 		var accountUp atomic.Bool
@@ -4809,8 +4821,8 @@ func socketClosed(c *connection) bool {
 	}
 }
 
-// TestConnectVerboseSetups connects, with verbose logging on, a setup split over connections whose second batch is
-// tracked on the first connection, a setup without subscriptions, one generating none, one whose subscriptions are all
+// TestConnectVerboseSetups connects, with verbose logging on, a setup split into two batches whose second is tracked on
+// the first batch's connection, a setup without subscriptions, one generating none, one whose subscriptions are all
 // tracked on a connection it already has, and an optional setup whose retry is not due
 func TestConnectVerboseSetups(t *testing.T) {
 	t.Parallel()
