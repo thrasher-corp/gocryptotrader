@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -813,55 +814,146 @@ func TestFlushChannels(t *testing.T) {
 		return currySimpleUnsubConn(w)(ctx, c, s)
 	}
 	require.NoError(t, w.FlushChannels(t.Context()), "FlushChannels must not error")
-}
 
-// TestFlushChannelsContinuesAfterSetupFailure ensures a failing connection setup does not stop later setups from
-// being flushed, matching how Connect records the error and carries on
-func TestFlushChannelsContinuesAfterSetupFailure(t *testing.T) {
-	t.Parallel()
-
-	m := NewManager()
-	m.setEnabled(true)
-	m.setState(connectedState)
-	m.useMultiConnectionManagement = true
-	m.features.Subscribe = true
-	m.features.Unsubscribe = true
-
-	failingSub := &subscription.Subscription{Channel: "failing"}
-	healthySub := &subscription.Subscription{Channel: "healthy"}
-
-	failingWS := &websocket{
-		setup: &ConnectionSetup{
-			URL: "wss://failing.example/ws",
-			GenerateSubscriptions: func(context.Context) (subscription.List, error) {
-				return subscription.List{failingSub}, nil
-			},
-			Subscriber: func(context.Context, Connection, subscription.List) error { return errDastardlyReason },
+	errLaterGeneration := errors.New("later generation failed")
+	for _, tc := range []struct {
+		name                 string
+		holdsConnection      bool
+		generationError      error
+		connector            func(context.Context, Connection) error
+		failsLogin           bool
+		subscriber           func(context.Context, Connection, subscription.List) error
+		cancelsFlush         bool
+		laterGenerationError error
+		wantErrs             []error
+		flushesLaterSetups   bool
+	}{
+		{
+			name:               "subscription error carries on to later setups",
+			holdsConnection:    true,
+			subscriber:         func(context.Context, Connection, subscription.List) error { return errDastardlyReason },
+			wantErrs:           []error{errDastardlyReason},
+			flushesLaterSetups: true,
 		},
-		subscriptions: subscription.NewStore(),
-	}
-	healthyWS := &websocket{
-		setup: &ConnectionSetup{
-			URL: "wss://healthy.example/ws",
-			GenerateSubscriptions: func(context.Context) (subscription.List, error) {
-				return subscription.List{healthySub}, nil
-			},
-			Subscriber: func(_ context.Context, conn Connection, subs subscription.List) error {
-				return m.AddSuccessfulSubscriptions(conn, subs...)
-			},
+		{
+			name:               "failed login carries on to later setups",
+			generationError:    ErrSubscriptionPartial,
+			failsLogin:         true,
+			wantErrs:           []error{ErrSubscriptionPartial, errDastardlyReason, errFailedToAuthenticate},
+			flushesLaterSetups: true,
 		},
-		subscriptions: subscription.NewStore(),
+		{
+			name:            "fatal connection error stops later setups",
+			generationError: ErrSubscriptionPartial,
+			connector:       func(context.Context, Connection) error { return errDastardlyReason },
+			wantErrs:        []error{ErrSubscriptionPartial, errDastardlyReason, common.ErrFatal},
+		},
+		{
+			name:                 "failed generation keeps earlier errors",
+			generationError:      ErrSubscriptionPartial,
+			failsLogin:           true,
+			laterGenerationError: errLaterGeneration,
+			wantErrs:             []error{ErrSubscriptionPartial, errDastardlyReason, errFailedToAuthenticate, errLaterGeneration},
+		},
+		{
+			name:            "cancelled flush stops later setups after a failed subscription",
+			holdsConnection: true,
+			generationError: ErrSubscriptionPartial,
+			subscriber:      func(context.Context, Connection, subscription.List) error { return errDastardlyReason },
+			cancelsFlush:    true,
+			wantErrs:        []error{ErrSubscriptionPartial, errDastardlyReason, context.Canceled},
+		},
+		{
+			name:            "cancelled flush stops later setups after a successful subscription",
+			holdsConnection: true,
+			cancelsFlush:    true,
+			wantErrs:        []error{context.Canceled},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+
+			m := NewManager()
+			m.setEnabled(true)
+			m.setState(connectedState)
+			m.useMultiConnectionManagement = true
+			m.features.Subscribe = true
+			m.features.Unsubscribe = true
+			m.SetCanUseAuthenticatedEndpoints(true)
+
+			failingSub := &subscription.Subscription{Channel: "failing"}
+			healthySub := &subscription.Subscription{Channel: "healthy"}
+
+			failingWS := &websocket{
+				setup: &ConnectionSetup{
+					URL: "wss://failing.example/ws",
+					GenerateSubscriptions: func(context.Context) (subscription.List, error) {
+						return subscription.List{failingSub}, tc.generationError
+					},
+					Connector:  tc.connector,
+					Subscriber: tc.subscriber,
+				},
+				subscriptions: subscription.NewStore(),
+			}
+			wsURL, dialer, openConnections := newConnectionCountingServer(t)
+			if tc.failsLogin {
+				failingWS.setup.URL = wsURL
+				failingWS.setup.Handler = func(context.Context, Connection, []byte) error { return nil }
+				failingWS.setup.Connector = func(ctx context.Context, conn Connection) error { return conn.Dial(ctx, dialer, nil, nil) }
+				failingWS.setup.Authenticate = func(context.Context, Connection) error { return errDastardlyReason }
+			}
+			if tc.cancelsFlush {
+				failingWS.setup.Subscriber = func(ctx context.Context, conn Connection, subs subscription.List) error {
+					cancel()
+					if tc.subscriber != nil {
+						return tc.subscriber(ctx, conn, subs)
+					}
+					return m.AddSuccessfulSubscriptions(conn, subs...)
+				}
+			}
+			healthyWS := &websocket{
+				setup: &ConnectionSetup{
+					URL: "wss://healthy.example/ws",
+					GenerateSubscriptions: func(context.Context) (subscription.List, error) {
+						return subscription.List{healthySub}, tc.laterGenerationError
+					},
+					Subscriber: func(_ context.Context, conn Connection, subs subscription.List) error {
+						return m.AddSuccessfulSubscriptions(conn, subs...)
+					},
+				},
+				subscriptions: subscription.NewStore(),
+			}
+			m.connectionManager = []*websocket{failingWS, healthyWS}
+
+			if tc.holdsConnection {
+				m.trackConnection(&fakeConnection{subscriptions: subscription.NewStore()}, failingWS)
+			}
+			healthyConn := &fakeConnection{subscriptions: subscription.NewStore()}
+			m.trackConnection(healthyConn, healthyWS)
+
+			err := m.FlushChannels(ctx)
+			var readersDone atomic.Bool
+			go func() {
+				m.Wg.Wait()
+				readersDone.Store(true)
+			}()
+			require.Eventually(t, func() bool {
+				return openConnections.Load() == 0 && readersDone.Load()
+			}, 5*time.Second, 10*time.Millisecond, "FlushChannels must close a failed login's connection and stop its reader")
+			if tc.flushesLaterSetups {
+				require.NotNil(t, healthyWS.subscriptions.Get(healthySub), "FlushChannels must continue through healthy setups after a failure")
+				require.NotNil(t, healthyConn.Subscriptions().Get(healthySub), "healthy connection must record the subscribed channel")
+			} else {
+				assert.Nil(t, healthyWS.subscriptions.Get(healthySub), "FlushChannels should not flush later setups")
+			}
+			for _, want := range tc.wantErrs {
+				assert.ErrorIsf(t, err, want, "FlushChannels should return an error wrapping %v", want)
+			}
+		})
 	}
-	m.connectionManager = []*websocket{failingWS, healthyWS}
-
-	m.trackConnection(&fakeConnection{subscriptions: subscription.NewStore()}, failingWS)
-	healthyConn := &fakeConnection{subscriptions: subscription.NewStore()}
-	m.trackConnection(healthyConn, healthyWS)
-
-	err := m.FlushChannels(t.Context())
-	require.ErrorIs(t, err, errDastardlyReason, "FlushChannels must surface the failing setup's error")
-	require.NotNil(t, healthyWS.subscriptions.Get(healthySub), "FlushChannels must continue through healthy setups after a failure")
-	require.NotNil(t, healthyConn.Subscriptions().Get(healthySub), "healthy connection must record the subscribed channel")
 }
 
 // fakeConnection is a minimal Connection implementation used in cleanup tests.

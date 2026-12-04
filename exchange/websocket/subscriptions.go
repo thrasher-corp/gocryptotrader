@@ -333,6 +333,9 @@ func (m *Manager) flushChannels(ctx context.Context) error {
 
 	var subscriptionError error
 	for i, ws := range m.snapshotConnectionManager() {
+		if err := ctx.Err(); err != nil {
+			return common.AppendError(subscriptionError, err)
+		}
 		if ws.setup.SubscriptionsNotRequired {
 			continue
 		}
@@ -341,7 +344,7 @@ func (m *Manager) flushChannels(ctx context.Context) error {
 		var fatalErr error
 		subscriptionError, fatalErr = collectSubscriptionGenerationError(subscriptionError, err)
 		if fatalErr != nil {
-			return fatalErr
+			return common.AppendError(subscriptionError, fatalErr)
 		}
 
 		// Case if there is nothing to unsubscribe from and the connection is nil
@@ -350,8 +353,13 @@ func (m *Manager) flushChannels(ctx context.Context) error {
 		}
 
 		if err := m.scaleConnectionsToSubscriptions(ctx, ws, newSubs); err != nil {
+			// A failed login must not stop later setups from flushing
+			if errors.Is(err, errFailedToAuthenticate) {
+				subscriptionError = common.AppendError(subscriptionError, err)
+				continue
+			}
 			if errors.Is(err, common.ErrFatal) {
-				return err
+				return common.AppendError(subscriptionError, err)
 			}
 			subscriptionError = common.AppendError(subscriptionError, fmt.Errorf("subscription error on [conn:%d] [URL:%s]: %w ", i+1, ws.setup.URL, err))
 			continue

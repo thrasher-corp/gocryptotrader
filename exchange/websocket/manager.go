@@ -474,8 +474,8 @@ func (m *Manager) trackConnection(conn Connection, ws *websocket) {
 	}
 }
 
-// untrackConnection reverses trackConnection for a connection whose setup failed after it was tracked, so a dead
-// connection is not counted against subscription capacity or kept alive by flushing
+// untrackConnection reverses trackConnection for a connection whose setup failed after it was tracked, so later
+// flushes and requests cannot reuse it
 func (m *Manager) untrackConnection(conn Connection, ws *websocket) {
 	m.connectionManagerMu.Lock()
 	defer m.connectionManagerMu.Unlock()
@@ -749,8 +749,7 @@ func (m *Manager) createConnectAndSubscribe(ctx context.Context, ws *websocket, 
 
 	if ws.setup.Authenticate != nil && m.CanUseAuthenticatedEndpoints() {
 		if err := ws.setup.Authenticate(ctx, conn); err != nil {
-			// The connection cannot serve subscriptions without authenticating, so it is released rather than left
-			// tracked for flushing to count as in use
+			// Released so a later flush or request cannot reuse the connection without a login
 			m.untrackConnection(conn, ws)
 			return fmt.Errorf("%w %w: %w", common.ErrFatal, errFailedToAuthenticate, common.AppendError(err, conn.Shutdown()))
 		}
