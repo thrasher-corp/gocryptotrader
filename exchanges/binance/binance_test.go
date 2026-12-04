@@ -31,6 +31,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/orderbook"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/ticker"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
 	testsubs "github.com/thrasher-corp/gocryptotrader/internal/testing/subscriptions"
 	mockws "github.com/thrasher-corp/gocryptotrader/internal/testing/websocket"
@@ -155,6 +156,56 @@ func TestUpdateTickers(t *testing.T) {
 	err = e.UpdateTickers(t.Context(), asset.USDTMarginedFutures)
 	if err != nil {
 		t.Error(err)
+	}
+}
+
+func TestUpdateFuturesTickersAvailablePairs(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		asset    asset.Item
+		endpoint exchange.URL
+		path     string
+		response string
+		pairs    currency.Pairs
+	}{
+		{
+			asset:    asset.CoinMarginedFutures,
+			endpoint: exchange.RestCoinMargined,
+			path:     "/dapi/v1/ticker/24hr",
+			response: `[{"symbol":"DOGEUSD_PERP","lastPrice":"3"},{"symbol":"BTCUSD_261225","lastPrice":"2"},{"symbol":"BTCUSD_PERP","lastPrice":"1"}]`,
+			pairs:    currency.Pairs{currency.NewPair(currency.NewCode("BTCUSD"), currency.NewCode("PERP")), currency.NewPair(currency.NewCode("BTCUSD"), currency.NewCode("261225"))},
+		},
+		{
+			asset:    asset.USDTMarginedFutures,
+			endpoint: exchange.RestUSDTMargined,
+			path:     "/fapi/v1/ticker/24hr",
+			response: `[{"symbol":"DOGEUSDT","lastPrice":"3"},{"symbol":"BTCUSDT_261225","lastPrice":"2"},{"symbol":"BTCUSDT","lastPrice":"1"}]`,
+			pairs:    currency.Pairs{currency.NewBTCUSDT(), currency.NewPair(currency.NewCode("BTCUSDT"), currency.NewCode("261225"))},
+		},
+	} {
+		t.Run(tc.asset.String(), func(t *testing.T) {
+			t.Parallel()
+			e := new(Exchange)
+			require.NoError(t, testexch.Setup(e), "Setup must not error")
+			e.Name = t.Name()
+			require.NoError(t, e.CurrencyPairs.StorePairs(tc.asset, tc.pairs[:1], true), "the enabled contract must be configured")
+			require.NoError(t, e.CurrencyPairs.StorePairs(tc.asset, tc.pairs, false), "the available contracts must be configured")
+			server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, tc.path, r.URL.Path, "the refresh should request the asset's ticker endpoint")
+				_, err := w.Write([]byte(tc.response))
+				assert.NoError(t, err, "the mock response should be written")
+			}))
+			require.NoError(t, e.SetHTTPClient(server.Client()), "SetHTTPClient must not error")
+			require.NoError(t, e.API.Endpoints.SetRunningURL(tc.endpoint.String(), server.URL), "SetRunningURL must not error")
+			require.NoError(t, e.UpdateTickers(t.Context(), tc.asset), "UpdateTickers must not error")
+			stored, err := ticker.GetExchangeTickers(e.Name)
+			require.NoError(t, err, "the exchange ticker cache must be readable")
+			actual := make(map[currency.Pair]float64, len(stored))
+			for _, price := range stored {
+				actual[price.Pair] = price.Last
+			}
+			assert.Equal(t, map[currency.Pair]float64{tc.pairs[0]: 1, tc.pairs[1]: 2}, actual, "the cache should contain both configured contracts with their prices")
+		})
 	}
 }
 

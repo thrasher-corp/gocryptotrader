@@ -15,6 +15,7 @@ import (
 var (
 	ErrNotRunning               = errors.New("dispatcher not running")
 	ErrDispatcherAlreadyRunning = errors.New("dispatcher already running")
+	ErrDispatcherJobsAtLimit    = errors.New("dispatcher jobs at limit")
 )
 
 var (
@@ -23,7 +24,6 @@ var (
 	errTypeAssertionFailure              = errors.New("type assertion failure")
 	errChannelNotFoundInUUIDRef          = errors.New("dispatcher channel not found in uuid reference slice")
 	errUUIDCollision                     = errors.New("dispatcher collision detected, uuid already exists")
-	errDispatcherJobsAtLimit             = errors.New("dispatcher jobs at limit")
 	errChannelIsNil                      = errors.New("channel is nil")
 	errUUIDGeneratorFunctionIsNil        = errors.New("UUID generator function is nil")
 
@@ -221,7 +221,7 @@ func (d *Dispatcher) publish(id uuid.UUID, data any) error {
 	case d.jobs <- job{data, id}: // Push job into job channel.
 		return nil
 	default:
-		return fmt.Errorf(limitMessage, errDispatcherJobsAtLimit, len(d.jobs), d.maxWorkers)
+		return fmt.Errorf(limitMessage, ErrDispatcherJobsAtLimit, len(d.jobs), d.maxWorkers)
 	}
 }
 

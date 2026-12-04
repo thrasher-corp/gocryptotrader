@@ -328,6 +328,7 @@ func (e *Exchange) UpdateTradablePairs(ctx context.Context) error {
 
 // UpdateTickers updates the ticker for all currency pairs of a given asset type
 func (e *Exchange) UpdateTickers(ctx context.Context, a asset.Item) error {
+	var prices []ticker.Price
 	switch a {
 	case asset.Spot, asset.Margin:
 		tick, err := e.GetTickers(ctx)
@@ -335,6 +336,7 @@ func (e *Exchange) UpdateTickers(ctx context.Context, a asset.Item) error {
 			return err
 		}
 
+		prices = make([]ticker.Price, 0, len(tick))
 		for y := range tick {
 			pair, err := e.MatchSymbolWithAvailablePairs(tick[y].Symbol, a, true)
 			if err != nil {
@@ -344,7 +346,7 @@ func (e *Exchange) UpdateTickers(ctx context.Context, a asset.Item) error {
 				continue
 			}
 
-			err = ticker.ProcessTicker(&ticker.Price{
+			prices = append(prices, ticker.Price{
 				Last:         tick[y].LastPrice.Float64(),
 				High:         tick[y].HighPrice.Float64(),
 				Low:          tick[y].LowPrice.Float64(),
@@ -358,9 +360,6 @@ func (e *Exchange) UpdateTickers(ctx context.Context, a asset.Item) error {
 				ExchangeName: e.Name,
 				AssetType:    a,
 			})
-			if err != nil {
-				return err
-			}
 		}
 	case asset.USDTMarginedFutures:
 		tick, err := e.U24HTickerPriceChangeStats(ctx, currency.EMPTYPAIR)
@@ -368,12 +367,16 @@ func (e *Exchange) UpdateTickers(ctx context.Context, a asset.Item) error {
 			return err
 		}
 
+		prices = make([]ticker.Price, 0, len(tick))
 		for y := range tick {
-			cp, err := currency.NewPairFromString(tick[y].Symbol)
+			cp, err := e.MatchSymbolWithAvailablePairs(tick[y].Symbol, a, true)
+			if errors.Is(err, currency.ErrPairNotFound) {
+				continue
+			}
 			if err != nil {
 				return err
 			}
-			err = ticker.ProcessTicker(&ticker.Price{
+			prices = append(prices, ticker.Price{
 				Last:         tick[y].LastPrice.Float64(),
 				High:         tick[y].HighPrice.Float64(),
 				Low:          tick[y].LowPrice.Float64(),
@@ -384,9 +387,6 @@ func (e *Exchange) UpdateTickers(ctx context.Context, a asset.Item) error {
 				ExchangeName: e.Name,
 				AssetType:    a,
 			})
-			if err != nil {
-				return err
-			}
 		}
 	case asset.CoinMarginedFutures:
 		tick, err := e.GetFuturesSwapTickerChangeStats(ctx, currency.EMPTYPAIR, "")
@@ -394,12 +394,16 @@ func (e *Exchange) UpdateTickers(ctx context.Context, a asset.Item) error {
 			return err
 		}
 
+		prices = make([]ticker.Price, 0, len(tick))
 		for y := range tick {
-			cp, err := currency.NewPairFromString(tick[y].Symbol)
+			cp, err := e.MatchSymbolWithAvailablePairs(tick[y].Symbol, a, true)
+			if errors.Is(err, currency.ErrPairNotFound) {
+				continue
+			}
 			if err != nil {
 				return err
 			}
-			err = ticker.ProcessTicker(&ticker.Price{
+			prices = append(prices, ticker.Price{
 				Last:         tick[y].LastPrice.Float64(),
 				High:         tick[y].HighPrice.Float64(),
 				Low:          tick[y].LowPrice.Float64(),
@@ -409,14 +413,11 @@ func (e *Exchange) UpdateTickers(ctx context.Context, a asset.Item) error {
 				ExchangeName: e.Name,
 				AssetType:    a,
 			})
-			if err != nil {
-				return err
-			}
 		}
 	default:
 		return fmt.Errorf("%w %q", asset.ErrNotSupported, a)
 	}
-	return nil
+	return e.ProcessRESTTickers(a, prices)
 }
 
 // UpdateTicker updates and returns the ticker for a currency pair

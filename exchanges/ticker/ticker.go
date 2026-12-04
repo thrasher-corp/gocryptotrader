@@ -12,6 +12,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/dispatch"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
+	"github.com/thrasher-corp/gocryptotrader/log"
 )
 
 // Public errors
@@ -187,34 +188,76 @@ func validateTicker(p *Price) error {
 
 // ProcessBatch stores valid tickers and returns only those that succeeded.
 func ProcessBatch(p []Price) ([]Price, error) {
-	processed := make([]Price, 0, len(p))
-	indexes := make([]int, 0, len(p))
-	ids := make([][]uuid.UUID, 0, len(p))
+	return service.processBatch(p, nil)
+}
+
+// ProcessRESTBatch stores valid tickers and publishes updates for enabled pairs.
+// Locked or crossed quotes on disabled pairs are skipped. A full dispatcher
+// queue does not invalidate the prices already stored.
+func ProcessRESTBatch(p []Price, enabled currency.Pairs) error {
+	enabledPairs := make(map[[2]*currency.Item]struct{}, len(enabled))
+	for i := range enabled {
+		enabledPairs[[2]*currency.Item{enabled[i].Base.Item, enabled[i].Quote.Item}] = struct{}{}
+	}
+	_, err := service.processBatch(p, enabledPairs)
+	return err
+}
+
+func (s *Service) processBatch(p []Price, enabledPairs map[[2]*currency.Item]struct{}) ([]Price, error) {
+	websocketBatch := enabledPairs == nil
+	notificationCapacity := min(len(p), len(enabledPairs))
+	var processed []Price
+	if websocketBatch {
+		processed = make([]Price, 0, len(p))
+		notificationCapacity = len(p)
+	}
+	type notification struct {
+		index int
+		ids   []uuid.UUID
+	}
+	notifications := make([]notification, 0, notificationCapacity)
 	var errs error
-	service.mu.Lock()
+	s.mu.Lock()
 	for i := range p {
+		pair := p[i].Pair
+		_, enabled := enabledPairs[[2]*currency.Item{pair.Base.Item, pair.Quote.Item}]
+		publish := websocketBatch || enabled
 		if err := validateTicker(&p[i]); err != nil {
-			errs = common.AppendError(errs, err)
+			if publish || (!errors.Is(err, ErrBidEqualsAsk) && !errors.Is(err, errBidGreaterThanAsk)) {
+				errs = common.AppendError(errs, err)
+			}
 			continue
 		}
-		itemIDs, err := service.store(&p[i])
+		itemIDs, err := s.store(&p[i], publish)
 		if err != nil {
 			errs = common.AppendError(errs, err)
 			continue
 		}
-		indexes = append(indexes, i)
-		ids = append(ids, itemIDs)
+		if websocketBatch || len(itemIDs) > 0 {
+			notifications = append(notifications, notification{index: i, ids: itemIDs})
+		}
 	}
-	service.mu.Unlock()
+	s.mu.Unlock()
 
-	for i, index := range indexes {
-		if len(ids[i]) > 0 {
-			if err := service.mux.Publish(&p[index], ids[i]...); err != nil {
+	var reportedOverflow bool
+	for _, notification := range notifications {
+		price := &p[notification.index]
+		if len(notification.ids) > 0 {
+			if err := s.mux.Publish(price, notification.ids...); err != nil {
+				if !websocketBatch && errors.Is(err, dispatch.ErrDispatcherJobsAtLimit) {
+					if !reportedOverflow {
+						log.Warnf(log.Ticker, "%s %s REST ticker notifications dropped: %v", price.ExchangeName, price.AssetType, err)
+						reportedOverflow = true
+					}
+					continue
+				}
 				errs = common.AppendError(errs, err)
 				continue
 			}
 		}
-		processed = append(processed, p[index])
+		if websocketBatch {
+			processed = append(processed, *price)
+		}
 	}
 	return processed, errs
 }
@@ -222,7 +265,7 @@ func ProcessBatch(p []Price) ([]Price, error) {
 // update updates ticker price
 func (s *Service) update(p *Price) error {
 	s.mu.Lock()
-	ids, err := s.store(p)
+	ids, err := s.store(p, true)
 	s.mu.Unlock()
 	if err != nil || len(ids) == 0 {
 		return err
@@ -231,7 +274,7 @@ func (s *Service) update(p *Price) error {
 }
 
 // store updates a ticker while the caller holds the service lock.
-func (s *Service) store(p *Price) ([]uuid.UUID, error) {
+func (s *Service) store(p *Price, publish bool) ([]uuid.UUID, error) {
 	name := strings.ToLower(p.ExchangeName)
 	mapKey := key.NewExchangeAssetPair(name, p.AssetType, p.Pair)
 	t, ok := s.Tickers[mapKey]
@@ -245,6 +288,9 @@ func (s *Service) store(p *Price) ([]uuid.UUID, error) {
 	}
 
 	t.Price = *p
+	if !publish {
+		return nil, nil
+	}
 	ids := make([]uuid.UUID, len(t.Assoc)+1)
 	copy(ids, t.Assoc)
 	ids[len(t.Assoc)] = t.Main

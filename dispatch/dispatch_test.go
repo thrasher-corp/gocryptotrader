@@ -185,7 +185,7 @@ func TestPublish(t *testing.T) {
 			break
 		}
 	}
-	assert.ErrorIs(t, err, errDispatcherJobsAtLimit, "publish should eventually error at limit")
+	assert.ErrorIs(t, err, ErrDispatcherJobsAtLimit, "publish should eventually error at limit")
 }
 
 func TestPublishReceive(t *testing.T) {
@@ -381,7 +381,7 @@ func TestMuxPublish(t *testing.T) {
 			break
 		}
 	}
-	assert.ErrorIs(t, err, errDispatcherJobsAtLimit, "Publish should error when more published than expected")
+	assert.ErrorIs(t, err, ErrDispatcherJobsAtLimit, "Publish should error when more published than expected")
 	runtime.UnlockOSThread()
 
 	err = mux.Unsubscribe(itemID, pipe.c)

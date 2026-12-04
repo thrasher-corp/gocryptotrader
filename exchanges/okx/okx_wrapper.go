@@ -476,6 +476,7 @@ func (e *Exchange) UpdateTicker(ctx context.Context, p currency.Pair, a asset.It
 
 // UpdateTickers updates all currency pairs of a given asset type
 func (e *Exchange) UpdateTickers(ctx context.Context, assetType asset.Item) error {
+	var prices []ticker.Price
 	switch assetType {
 	case asset.Spread:
 		return common.ErrFunctionNotSupported
@@ -490,12 +491,15 @@ func (e *Exchange) UpdateTickers(ctx context.Context, assetType asset.Item) erro
 		}
 
 		for y := range ticks {
-			pair, err := e.GetPairFromInstrumentID(ticks[y].InstrumentID.String())
+			pair, err := e.MatchSymbolWithAvailablePairs(ticks[y].InstrumentID.String(), assetType, true)
+			if errors.Is(err, currency.ErrPairNotFound) {
+				continue
+			}
 			if err != nil {
 				return err
 			}
 			baseVolume, quoteVolume := tickerVolumes(&ticks[y], assetType)
-			err = ticker.ProcessTicker(&ticker.Price{
+			prices = append(prices, ticker.Price{
 				Last:         ticks[y].LastTradePrice.Float64(),
 				High:         ticks[y].HighestPrice24Hour.Float64(),
 				Low:          ticks[y].LowestPrice24Hour.Float64(),
@@ -511,14 +515,11 @@ func (e *Exchange) UpdateTickers(ctx context.Context, assetType asset.Item) erro
 				ExchangeName: e.Name,
 				AssetType:    assetType,
 			})
-			if err != nil {
-				return err
-			}
 		}
 	default:
 		return fmt.Errorf("%w %v", asset.ErrNotSupported, assetType)
 	}
-	return nil
+	return e.ProcessRESTTickers(assetType, prices)
 }
 
 // UpdateOrderbook updates and returns the orderbook for a currency pair

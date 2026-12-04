@@ -515,6 +515,7 @@ func tickerVolumes(t *TickerCommon, a asset.Item) (baseVolume, quoteVolume float
 
 // UpdateTickers updates the ticker for all currency pairs of a given asset type
 func (e *Exchange) UpdateTickers(ctx context.Context, assetType asset.Item) error {
+	var prices []ticker.Price
 	format, err := e.GetPairFormat(assetType, false)
 	if err != nil {
 		return err
@@ -535,7 +536,7 @@ func (e *Exchange) UpdateTickers(ctx context.Context, assetType asset.Item) erro
 				continue
 			}
 			baseVolume, quoteVolume := tickerVolumes(&ticks.List[x].TickerCommon, assetType)
-			err = ticker.ProcessTicker(&ticker.Price{
+			prices = append(prices, ticker.Price{
 				Last:         ticks.List[x].LastPrice.Float64(),
 				High:         ticks.List[x].HighPrice24Hour.Float64(),
 				Low:          ticks.List[x].LowPrice24Hour.Float64(),
@@ -549,9 +550,6 @@ func (e *Exchange) UpdateTickers(ctx context.Context, assetType asset.Item) erro
 				ExchangeName: e.Name,
 				AssetType:    assetType,
 			})
-			if err != nil {
-				return err
-			}
 		}
 	case asset.Options:
 		for x := range supportedOptionsTypes {
@@ -566,7 +564,7 @@ func (e *Exchange) UpdateTickers(ctx context.Context, assetType asset.Item) erro
 					continue
 				}
 				baseVolume, quoteVolume := tickerVolumes(&ticks.List[x].TickerCommon, assetType)
-				err = ticker.ProcessTicker(&ticker.Price{
+				prices = append(prices, ticker.Price{
 					Last:         ticks.List[x].LastPrice.Float64(),
 					High:         ticks.List[x].HighPrice24Hour.Float64(),
 					Low:          ticks.List[x].LowPrice24Hour.Float64(),
@@ -580,15 +578,12 @@ func (e *Exchange) UpdateTickers(ctx context.Context, assetType asset.Item) erro
 					ExchangeName: e.Name,
 					AssetType:    assetType,
 				})
-				if err != nil {
-					return err
-				}
 			}
 		}
 	default:
 		return fmt.Errorf("%s %w", assetType, asset.ErrNotSupported)
 	}
-	return nil
+	return e.ProcessRESTTickers(assetType, prices)
 }
 
 // UpdateTicker updates and returns the ticker for a currency pair
