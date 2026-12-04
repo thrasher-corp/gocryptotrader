@@ -23,6 +23,8 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/bitfinex"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/bitstamp"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
+	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
+	"github.com/thrasher-corp/gocryptotrader/internal/testing/livetest"
 	"github.com/thrasher-corp/gocryptotrader/portfolio/withdraw"
 )
 
@@ -120,6 +122,9 @@ func TestStartStopDoesNotCausePanic(t *testing.T) {
 			// there is no need to load all exchanges for this test
 			botOne.Config.Exchanges[i].Enabled = false
 		}
+	}
+	if livetest.Mock {
+		botOne.ExchangeManager.Builder = testexch.OfflineBuilder{New: NewSupportedExchangeByName}
 	}
 	if err = botOne.Start(); err != nil {
 		t.Error(err)
@@ -531,7 +536,7 @@ func TestUnloadExchange(t *testing.T) {
 func TestDryRunParamInteraction(t *testing.T) {
 	t.Parallel()
 	bot := &Engine{
-		ExchangeManager: NewExchangeManager(),
+		ExchangeManager: newTestExchangeManager(),
 		Settings:        Settings{},
 		Config: &config.Config{
 			Exchanges: []config.Exchange{
@@ -736,14 +741,16 @@ func TestGetDefaultConfigurations(t *testing.T) {
 			exch, err := em.NewExchangeByName(name)
 			require.NoError(t, err, "NewExchangeByName must not error")
 
-			if isCITest() && slices.Contains(blockedCIExchanges, name) {
+			switch {
+			case livetest.Mock:
+				// Only a live run can download the exchange's pairs, and only that download needs the restrictions below
+				exch.SetDefaults()
+				exch.GetBase().Features.Supports.RESTCapabilities.AutoPairUpdates = false
+			case isCITest() && slices.Contains(blockedCIExchanges, name):
 				t.Skipf("skipping %s due to CI test restrictions", name)
-			}
-
-			if slices.Contains(unsupportedDefaultConfigExchanges, name) {
+			case slices.Contains(unsupportedDefaultConfigExchanges, name):
 				t.Skipf("skipping %s unsupported", name)
 			}
-
 			defaultCfg, err := exchange.GetDefaultConfig(t.Context(), exch)
 			require.NoError(t, err, "GetDefaultConfig must not error")
 			require.NotNil(t, defaultCfg)
@@ -850,7 +857,7 @@ func TestSetupExchanges(t *testing.T) {
 			e.Config.Exchanges = append(e.Config.Exchanges, *cfg)
 		}
 
-		e.ExchangeManager = NewExchangeManager()
+		e.ExchangeManager = newTestExchangeManager()
 		exchLoader(new(bitstamp.Exchange))
 		exchLoader(new(bitfinex.Exchange))
 		assert.ElementsMatch(t, []string{"Bitstamp", "Bitfinex"}, e.Config.GetEnabledExchanges())
@@ -883,7 +890,11 @@ func TestValidateSettingsWithdrawCacheSize(t *testing.T) {
 
 	for _, size := range []uint64{1, 3, 26} {
 		withdraw.Cache = cache.New(oldSize)
+		original := withdraw.Cache
+		original.Add("retained", "withdrawal")
 		validateSettings(&Engine{Config: &config.Config{}}, &Settings{WithdrawCacheSize: size}, FlagSet{"withdrawcachesize": true})
+		assert.Same(t, original, withdraw.Cache, "resizing should retain the cache pointer")
+		assert.Equal(t, "withdrawal", withdraw.Cache.Get("retained"), "resizing should retain cached withdrawals")
 		assert.Equal(t, size, withdraw.CacheSize, "CacheSize should take the flag's value")
 		for i := range size + 1 {
 			withdraw.Cache.Add(i, i)
