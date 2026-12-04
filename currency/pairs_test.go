@@ -319,33 +319,96 @@ func TestContainsAll(t *testing.T) {
 	err = pairs.ContainsAll(duplication, false)
 	require.ErrorIs(t, err, ErrPairDuplication)
 
-	available := make(Pairs, 40, 42)
+	available := make(Pairs, containsAllLinearMax+8, containsAllLinearMax+13)
 	for i := range available {
 		available[i] = NewPair(testCode("CA"+strconv.Itoa(i)), USDT)
 	}
+	unchecked := available[len(available)-1] // Beyond the pairs each check list below takes from the start
 	twice := NewPair(testCode("CATWICE"), USDT)
-	available = append(available, twice, twice)
+	reversedTwice := NewPair(USDT, twice.Base)
+	both := NewPair(testCode("CABOTH"), USDT)
+	selfCode := testCode("CASELF")
+	self := NewPair(selfCode, selfCode)
+	available = append(available, twice, both, self, twice, NewPair(USDT, both.Base)) // twice's copies sit apart, as each copy counts wherever it sits
+	missing := NewPair(testCode("CAMISSING"), USDT)
+	otherBase := NewPair(testCode(unchecked.Base.Item.Symbol), USDT)
+	otherQuote := NewPair(unchecked.Base, testCode(unchecked.Quote.Item.Symbol))
+	recased := NewPair(available[0].Base.Upper(), available[0].Quote.Lower())
+	reversedRecased := NewPair(unchecked.Quote.Lower(), unchecked.Base.Upper())
 	for _, tc := range []struct {
 		name        string
 		extra       Pairs
 		errExact    error
 		errNotExact error
+		errPair     Pair
 	}{
 		{name: "every pair"},
 		{name: "a pair held twice requested twice", extra: Pairs{twice, twice}},
-		{name: "a pair held twice requested three times", extra: Pairs{twice, twice, twice}, errExact: ErrPairDuplication, errNotExact: ErrPairDuplication},
-		{name: "a pair requested twice", extra: Pairs{available[0]}, errExact: ErrPairDuplication, errNotExact: ErrPairDuplication},
-		{name: "a missing pair", extra: Pairs{NewPair(testCode("CAMISSING"), USDT)}, errExact: ErrPairNotContainedInAvailablePairs, errNotExact: ErrPairNotContainedInAvailablePairs},
-		{name: "a reversed pair", extra: Pairs{NewPair(USDT, available[39].Base)}, errExact: ErrPairNotContainedInAvailablePairs},
-		{name: "a reversed pair also requested the right way round", extra: Pairs{NewPair(USDT, available[0].Base)}, errExact: ErrPairNotContainedInAvailablePairs, errNotExact: ErrPairDuplication},
-		{name: "a pair held twice requested both ways round", extra: Pairs{twice, NewPair(USDT, twice.Base)}, errExact: ErrPairNotContainedInAvailablePairs},
+		{name: "a pair held twice requested three times", extra: Pairs{twice, twice, twice}, errExact: ErrPairDuplication, errNotExact: ErrPairDuplication, errPair: twice},
+		{name: "a pair requested twice", extra: Pairs{available[0]}, errExact: ErrPairDuplication, errNotExact: ErrPairDuplication, errPair: available[0]},
+		{name: "a pair requested again in another letter case", extra: Pairs{recased}, errExact: ErrPairDuplication, errNotExact: ErrPairDuplication, errPair: recased},
+		{name: "a missing pair", extra: Pairs{missing}, errExact: ErrPairNotContainedInAvailablePairs, errNotExact: ErrPairNotContainedInAvailablePairs, errPair: missing},
+		{name: "a missing pair requested before and after another", extra: Pairs{missing, NewPair(testCode("CAMISSINGTOO"), USDT), missing}, errExact: ErrPairNotContainedInAvailablePairs, errNotExact: ErrPairNotContainedInAvailablePairs, errPair: missing},
+		{name: "a pair requested twice before a missing pair", extra: Pairs{available[0], missing}, errExact: ErrPairDuplication, errNotExact: ErrPairDuplication, errPair: available[0]},
+		{name: "a missing pair before a pair requested twice", extra: Pairs{missing, available[0]}, errExact: ErrPairNotContainedInAvailablePairs, errNotExact: ErrPairNotContainedInAvailablePairs, errPair: missing},
+		{name: "a pair of another base code with the same symbol", extra: Pairs{otherBase}, errExact: ErrPairNotContainedInAvailablePairs, errNotExact: ErrPairNotContainedInAvailablePairs, errPair: otherBase},
+		{name: "a pair of another quote code with the same symbol", extra: Pairs{otherQuote}, errExact: ErrPairNotContainedInAvailablePairs, errNotExact: ErrPairNotContainedInAvailablePairs, errPair: otherQuote},
+		{name: "a pair in lower case", extra: Pairs{unchecked.Lower()}},
+		{name: "a pair in upper case", extra: Pairs{unchecked.Upper()}},
+		{name: "a pair with each code in another letter case", extra: Pairs{NewPair(unchecked.Base.Upper(), unchecked.Quote.Lower())}},
+		{name: "a reversed pair", extra: Pairs{NewPair(USDT, unchecked.Base)}, errExact: ErrPairNotContainedInAvailablePairs, errPair: NewPair(USDT, unchecked.Base)},
+		{name: "a reversed pair with each code in another letter case", extra: Pairs{reversedRecased}, errExact: ErrPairNotContainedInAvailablePairs, errPair: reversedRecased},
+		{name: "a reversed pair also requested the right way round", extra: Pairs{NewPair(USDT, available[0].Base)}, errExact: ErrPairNotContainedInAvailablePairs, errNotExact: ErrPairDuplication, errPair: NewPair(USDT, available[0].Base)},
+		{name: "a pair held twice requested both ways round", extra: Pairs{twice, reversedTwice}, errExact: ErrPairNotContainedInAvailablePairs, errPair: reversedTwice},
+		{name: "a pair held twice requested twice the other way round", extra: Pairs{reversedTwice, reversedTwice}, errExact: ErrPairNotContainedInAvailablePairs, errPair: reversedTwice},
+		{name: "a pair held twice requested once its own way round and twice the other", extra: Pairs{twice, reversedTwice, reversedTwice}, errExact: ErrPairNotContainedInAvailablePairs, errNotExact: ErrPairDuplication, errPair: reversedTwice},
+		{name: "a pair held both ways round requested twice", extra: Pairs{both, both}, errExact: ErrPairDuplication, errPair: both},
+		{name: "a pair with the same base and quote requested twice", extra: Pairs{self, self}, errExact: ErrPairDuplication, errNotExact: ErrPairDuplication, errPair: self},
 	} {
-		for _, n := range []int{32, 33} { // Either side of the length from which ContainsAll counts pairs in a map
+		for _, n := range []int{containsAllLinearMax, containsAllLinearMax + 1} { // Either side of the length from which ContainsAll counts pairs in a map
 			check := append(slices.Clone(available[:n-len(tc.extra)]), tc.extra...)
 			t.Run(tc.name+" in "+strconv.Itoa(n)+" pairs", func(t *testing.T) {
 				t.Parallel()
-				assert.ErrorIs(t, available.ContainsAll(check, true), tc.errExact, "ContainsAll should return the expected error when exact")
-				assert.ErrorIs(t, available.ContainsAll(check, false), tc.errNotExact, "ContainsAll should return the expected error when not exact")
+				err := available.ContainsAll(check, true)
+				assert.ErrorIs(t, err, tc.errExact, "ContainsAll should return the expected error when exact")
+				if tc.errExact != nil {
+					assert.EqualError(t, err, tc.errPair.String()+" "+tc.errExact.Error(), "ContainsAll's error should name only the pair it stopped at when exact")
+				}
+				err = available.ContainsAll(check, false)
+				assert.ErrorIs(t, err, tc.errNotExact, "ContainsAll should return the expected error when not exact")
+				if tc.errNotExact != nil {
+					assert.EqualError(t, err, tc.errPair.String()+" "+tc.errNotExact.Error(), "ContainsAll's error should name only the pair it stopped at when not exact")
+				}
+			})
+		}
+	}
+}
+
+// BenchmarkContainsAll checks 1,000 available pairs for the most pairs ContainsAll searches for in turn, and for one
+// more, which it counts in a map
+func BenchmarkContainsAll(b *testing.B) {
+	available := make(Pairs, 1000)
+	for i := range available {
+		available[i] = NewPair(testCode("CA"+strconv.Itoa(i)), USDT)
+	}
+	for _, tc := range []struct {
+		name string
+		n    int
+	}{
+		{name: "linear search", n: containsAllLinearMax},
+		{name: "map", n: containsAllLinearMax + 1},
+	} {
+		check := make(Pairs, tc.n)
+		for i := range check {
+			check[i] = available[i*len(available)/tc.n] // Spread out, so that the search does not find each near the start
+		}
+		for _, exact := range []bool{true, false} {
+			b.Run(tc.name+"/exact="+strconv.FormatBool(exact), func(b *testing.B) {
+				for b.Loop() {
+					if err := available.ContainsAll(check, exact); err != nil {
+						b.Fatal(err)
+					}
+				}
 			})
 		}
 	}

@@ -147,6 +147,12 @@ func (p Pairs) Contains(check Pair, exact bool) bool {
 	return false
 }
 
+// containsAllLinearMax is the most pairs ContainsAll checks by searching the available pairs for each in turn. A search
+// stops at its match, while counting them in a map reads every available pair once, so with the checked pairs spread
+// through the available ones and exact matching, as GetPairs checks, the map catches up at about this many despite its
+// allocations, and pulls ahead as the list grows
+const containsAllLinearMax = 64
+
 // ContainsAll checks to see if all pairs supplied are contained within the original pairs list
 // A pair supplied more than once must be contained as many times, or ErrPairDuplication is returned
 func (p Pairs) ContainsAll(check Pairs, exact bool) error {
@@ -154,36 +160,39 @@ func (p Pairs) ContainsAll(check Pairs, exact bool) error {
 		return ErrCurrencyPairsEmpty
 	}
 
-	// Comparing each pair with the available ones is quicker than counting them in a map until the list is long
-	if len(check) > 32 {
-		counts := make(map[equalKey]int, len(check))
+	if len(check) > containsAllLinearMax {
+		// Each count is reached through a pointer, so that a match updates it without writing to the map
+		counts := make([]int, len(check))
+		countOf := make(map[equalKey]*int, len(check))
 		for i := range check {
-			counts[equalKey{Base: check[i].Base.Item, Quote: check[i].Quote.Item}] = 0
+			countOf[equalKey{Base: check[i].Base.Item, Quote: check[i].Quote.Item}] = &counts[i]
 		}
 		for i := range p {
 			k := equalKey{Base: p[i].Base.Item, Quote: p[i].Quote.Item}
-			n, ok := counts[k]
+			c, ok := countOf[k]
 			if !ok && !exact {
-				k = equalKey{Base: k.Quote, Quote: k.Base}
-				n, ok = counts[k]
+				c, ok = countOf[equalKey{Base: k.Quote, Quote: k.Base}]
 			}
 			if ok {
-				counts[k] = n + 1
+				*c++
 			}
 		}
 		for i := range check {
 			k := equalKey{Base: check[i].Base.Item, Quote: check[i].Quote.Item}
+			c := countOf[k]
 			// Without exact matching, a pair can use matches the other way round once its own are used up
-			if counts[k] == 0 && !exact {
-				k = equalKey{Base: k.Quote, Quote: k.Base}
+			if *c == 0 && !exact {
+				if reversed, ok := countOf[equalKey{Base: k.Quote, Quote: k.Base}]; ok {
+					c = reversed
+				}
 			}
-			if counts[k] == 0 {
+			if *c == 0 {
 				if p.Contains(check[i], exact) {
 					return fmt.Errorf("%s %w", check[i], ErrPairDuplication)
 				}
 				return fmt.Errorf("%s %w", check[i], ErrPairNotContainedInAvailablePairs)
 			}
-			counts[k]--
+			*c--
 		}
 		return nil
 	}

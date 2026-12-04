@@ -58,10 +58,7 @@ func Capture(tb testing.TB) func() []Line {
 	}
 }
 
-// running reports whether one of running's callers on the current goroutine has the given name, or that name followed
-// by a dot or "-range" and no slash, so that a subtest written as a function literal in the named function, which t.Run
-// runs on a goroutine of its own, can count as that function, while a frame whose name continues the given name into a
-// package path does not
+// running reports whether a frame of one of running's callers on the current goroutine belongs to the named function
 func running(function string) bool {
 	pcs := make([]uintptr, 64)
 	n := runtime.Callers(2, pcs)
@@ -72,12 +69,20 @@ func running(function string) bool {
 	frames := runtime.CallersFrames(pcs[:n])
 	for {
 		frame, more := frames.Next()
-		rest, found := strings.CutPrefix(frame.Function, function)
-		if found && !strings.Contains(rest, "/") && (rest == "" || rest[0] == '.' || strings.HasPrefix(rest, "-range")) {
+		if belongsTo(frame.Function, function) {
 			return true
 		}
 		if !more {
 			return false
 		}
 	}
+}
+
+// belongsTo reports whether a frame named name has the given function's name, or that name followed by a dot or
+// "-range" and no slash, so that a subtest written as a function literal in the function, which t.Run runs on a
+// goroutine of its own, can count as that function, while a frame whose name continues the function's name into a
+// package path does not
+func belongsTo(name, function string) bool {
+	rest, found := strings.CutPrefix(name, function)
+	return found && !strings.Contains(rest, "/") && (rest == "" || rest[0] == '.' || strings.HasPrefix(rest, "-range"))
 }

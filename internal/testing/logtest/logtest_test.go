@@ -6,7 +6,6 @@ import (
 	"slices"
 	"testing"
 	"time"
-	_ "unsafe" // for go:linkname
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -196,29 +195,6 @@ func TestRunning(t *testing.T) {
 		assert.False(t, running(self[:len(self)-1]), "running should not match a prefix that ends inside the function's name")
 	})
 
-	for _, tc := range []struct {
-		name    string
-		report  func(string, chan<- bool)
-		matches bool
-	}{
-		{name: "lookalike range-over-func literal", report: reportAsRangeLiteral, matches: true},
-		{name: "lookalike name continued by a dot and a package path", report: reportAsDotPath},
-		{name: "lookalike name continued by -range and a package path", report: reportAsRangePath},
-		{name: "lookalike name continued by another hyphen", report: reportAsHyphen},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			found := make(chan bool, 1)
-			go tc.report(lookalikeOwner, found)
-			select {
-			case f := <-found:
-				assert.Equalf(t, tc.matches, f, "running should report %t for a frame named %s", tc.matches, runtime.FuncForPC(reflect.ValueOf(tc.report).Pointer()).Name())
-			case <-time.After(5 * time.Second):
-				require.FailNow(t, "the lookalike must report within 5 seconds")
-			}
-		})
-	}
-
 	for name := range slices.Values([]string{"closure in a range-over-func loop"}) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -260,27 +236,39 @@ func runningBelow(function string, depth int) bool {
 	return runningBelow(function, depth-1)
 }
 
-// lookalikeOwner is the function name that go:linkname names the reporters below after, so that TestRunning can give
-// running frames whose names continue a function's name with a package path or with a hyphen other than "-range",
-// which no function in this module has
-const lookalikeOwner = "example.com/owner.TestOwner"
-
-//go:linkname reportAsRangeLiteral example.com/owner.TestOwner-range1.func1
-func reportAsRangeLiteral(function string, found chan<- bool) {
-	found <- running(function)
-}
-
-//go:linkname reportAsDotPath example.com/owner.TestOwner.x/child.report
-func reportAsDotPath(function string, found chan<- bool) {
-	found <- running(function)
-}
-
-//go:linkname reportAsRangePath example.com/owner.TestOwner-ranger/child.report
-func reportAsRangePath(function string, found chan<- bool) {
-	found <- running(function)
-}
-
-//go:linkname reportAsHyphen example.com/owner.TestOwner-worker
-func reportAsHyphen(function string, found chan<- bool) {
-	found <- running(function)
+func TestBelongsTo(t *testing.T) {
+	t.Parallel()
+	const function = "example.com/owner.TestOwner"
+	for _, tc := range []struct {
+		name    string
+		frame   string
+		belongs bool
+	}{
+		{name: "the function itself", frame: function, belongs: true},
+		{name: "function literal", frame: function + ".func1", belongs: true},
+		{name: "range-over-func loop body", frame: function + "-range1", belongs: true},
+		{name: "function literal in a range-over-func loop", frame: function + "-range1.1", belongs: true},
+		{name: "second range-over-func loop body", frame: function + "-range2", belongs: true},
+		{name: "tenth range-over-func loop body", frame: function + "-range10", belongs: true},
+		{name: "range-over-func loop body nested in another", frame: function + "-range1-range1", belongs: true},
+		{name: "range-over-func loop body in a function literal", frame: function + ".func1-range1", belongs: true},
+		{name: "range-over-func loop body in a function literal in a range-over-func loop", frame: function + "-range1.1-range1", belongs: true},
+		{name: "another function", frame: "example.com/owner.TestOther"},
+		{name: "prefix without a dot boundary", frame: function + "s"},
+		{name: "name continued by a dot and a package path", frame: function + ".x/child.report"},
+		{name: "name continued by a dot and a nested package path", frame: function + ".x/child/grandchild.report"},
+		{name: "name continued by two dotted segments and a package path", frame: function + ".x.y/child.report"},
+		{name: "name continued by -range and a package path", frame: function + "-ranger/child.report"},
+		{name: "function literal's name continued by a package path", frame: function + ".func1/child.report"},
+		{name: "function literal's name continued by a package path and a function literal in it", frame: function + ".func1/child.report.func1"},
+		{name: "range-over-func loop body's name continued by a package path", frame: function + "-range1/child.report"},
+		{name: "range-over-func loop body's name continued by a package path and a loop body in it", frame: function + "-range1/child.report-range1"},
+		{name: "name continued by another hyphen", frame: function + "-worker"},
+		{name: "name inside a longer package path", frame: "example.com/vendor/" + function},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equalf(t, tc.belongs, belongsTo(tc.frame, function), "belongsTo should report %t for a frame named %s", tc.belongs, tc.frame)
+		})
+	}
 }
