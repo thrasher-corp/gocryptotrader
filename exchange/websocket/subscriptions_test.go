@@ -1140,6 +1140,109 @@ func TestFlushChannels(t *testing.T) {
 		assert.True(t, optional.retryAt.After(time.Now()), "FlushChannels should schedule the setup's next retry")
 	})
 
+	// An optional setup lost while the others stay up: a flush that leaves it unconnected keeps it marked down since its
+	// loss, so the flush that connects it reports the whole outage
+	t.Run("keeps a lost optional setup marked down until a flush connects it", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name    string
+			empty   bool
+			partial bool
+			// failFrom is the first of the first flush's two dials to fail, or zero when none fails
+			failFrom        int32
+			generationFails bool
+			notDue          bool
+		}{
+			{name: "nothing to subscribe", empty: true},
+			{name: "nothing to subscribe with a partial subscription error", empty: true, partial: true},
+			{name: "a failed dial", failFrom: 1},
+			{name: "a partly failed dial", failFrom: 2},
+			{name: "a failed generation", generationFails: true},
+			{name: "a retry not yet due", notDue: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				wsURL, dial := lifecycleTestServer(t)
+				var dials, failFrom atomic.Int32
+				var empty, partial, generationFails atomic.Bool
+				var m *Manager
+				account := lifecycleTestSetup(&m, wsURL, "account", func(ctx context.Context, conn Connection) error {
+					if from := failFrom.Load(); from != 0 && dials.Add(1) >= from {
+						return errDastardlyReason
+					}
+					return dial(ctx, conn)
+				}, func(context.Context) (subscription.List, error) {
+					if generationFails.Load() {
+						return nil, errDastardlyReason
+					}
+					if empty.Load() {
+						if partial.Load() {
+							return nil, ErrSubscriptionPartial
+						}
+						return nil, nil
+					}
+					return subscription.List{{Channel: "one"}, {Channel: "two"}}, nil
+				})
+				account.Optional, account.MaxSubscriptions = true, 1
+				m = newLifecycleTestManager(t, lifecycleTestSetup(&m, wsURL, "public", dial, func(context.Context) (subscription.List, error) {
+					return subscription.List{{Channel: "public"}}, nil
+				}), account)
+				optional := m.connectionManager[1]
+				require.NoError(t, m.Connect(t.Context()), "Connect must not error")
+				connections := m.snapshotManagedConnections(optional)
+				require.Len(t, connections, 2, "Connect must connect the optional setup on a connection for each subscription")
+				handled, returned := lifecycleWithin(t, func() bool {
+					return m.isolateConnectionFault(t.Context(), &connectionFaultError{connection: connections[0], err: errConnectionFault})
+				})
+				require.True(t, returned, "isolateConnectionFault must return within five seconds")
+				require.True(t, handled, "isolateConnectionFault must handle the optional setup's fault")
+				require.Len(t, drainReports(m), 1, "the optional setup must be reported lost")
+				lossAt := optional.downSince
+				flush := func(due bool) error {
+					t.Helper()
+					flushErr, flushed := lifecycleWithin(t, func() error {
+						if due {
+							m.m.Lock()
+							optional.retryAt = time.Now().Add(-time.Second)
+							m.m.Unlock()
+						}
+						return m.FlushChannels(t.Context())
+					})
+					require.True(t, flushed, "FlushChannels must return within five seconds")
+					return flushErr
+				}
+
+				empty.Store(tc.empty)
+				partial.Store(tc.partial)
+				failFrom.Store(tc.failFrom)
+				generationFails.Store(tc.generationFails)
+				if flushErr := flush(!tc.notDue); tc.partial {
+					require.ErrorIs(t, flushErr, ErrSubscriptionPartial, "FlushChannels must return the partial subscription error")
+				} else {
+					require.NoError(t, flushErr, "FlushChannels must not error for an optional setup it leaves unconnected")
+				}
+				assert.Empty(t, drainReports(m), "FlushChannels should report nothing for a setup it leaves unconnected")
+				assert.Empty(t, m.snapshotManagedConnections(optional), "FlushChannels should leave the setup unconnected")
+				assert.Equal(t, lossAt, optional.downSince, "FlushChannels should keep a setup it leaves unconnected marked down since its loss")
+
+				empty.Store(false)
+				partial.Store(false)
+				failFrom.Store(0)
+				generationFails.Store(false)
+				earliest := time.Since(lossAt)
+				require.NoError(t, flush(true), "FlushChannels must not error")
+				reports := drainReports(m)
+				require.Len(t, reports, 1, "FlushChannels must report the setup restored once it connects it")
+				restored, ok := reports[0].(ConnectionRestored)
+				require.True(t, ok, "the report must be a ConnectionRestored")
+				assert.Equal(t, "account", restored.MessageFilter, "the restored report should carry the setup's message filter")
+				assert.GreaterOrEqual(t, restored.Downtime, earliest, "the restored report should count the time since the loss")
+				assert.True(t, optional.downSince.IsZero(), "the setup's down time should be cleared once it is reported restored")
+				assert.Len(t, m.snapshotManagedConnections(optional), 2, "FlushChannels should connect the setup on a connection for each subscription")
+			})
+		}
+	})
+
 	t.Run("reports a lost setup restored when a flush connects it", func(t *testing.T) {
 		t.Parallel()
 		// The error rows fail the flush after it has reconnected "dropped", so its report must still go out
