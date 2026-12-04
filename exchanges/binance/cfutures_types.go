@@ -603,9 +603,8 @@ type CoinMarginedFuturesModifyOrderRequest struct {
 	OrigClientOrderID string
 	Side              Side
 	Quantity          float64
-	Price             float64    // required unless PriceMatch is set, and cannot be sent with it
-	PriceMatch        PriceMatch // Modify Multiple Orders does not take it
-	ModifyID          uint64     // returned unchanged in the reply
+	Price             float64
+	ModifyID          uint64 // returned unchanged in the reply
 }
 
 // CoinMarginedFuturesModifyOrderResponse holds a coin margined futures order as Modify Order returns it

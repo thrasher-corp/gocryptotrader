@@ -2255,16 +2255,5 @@
     "subscriptionId": 1
    }
   }
- ],
- "userDataStream.subscribe.listenToken": [
-  {
-   "params": {
-    "listenToken": "6xXxePXwZRjVSHKhzUCCGnmN3fkvMTXru+pYJS8RwijXk9Vcyr3rkwfVOTcP2OkONqciYA"
-   },
-   "result": {
-    "subscriptionId": 2,
-    "expirationTime": 1749094553955907
-   }
-  }
  ]
 }

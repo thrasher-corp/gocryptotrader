@@ -2,6 +2,7 @@ package binance
 
 import (
 	"net/http"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -10,6 +11,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/exchange/order/limits"
+	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/margin"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
@@ -835,6 +837,63 @@ func TestGetMarginPriceIndex(t *testing.T) {
 		return
 	}
 	assert.Positive(t, result.Price.Float64(), "GetMarginPriceIndex should return a price")
+}
+
+func TestKeepaliveMarginUserDataStream(t *testing.T) {
+	t.Parallel()
+	if !mockTests {
+		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
+		// Keeps the close tests from invalidating the listen key between its start and keepalive
+		liveListenKeys.RLock()
+		defer liveListenKeys.RUnlock()
+		_, err := e.StartMarginUserDataStream(t.Context())
+		require.NoError(t, err, "StartMarginUserDataStream must not error")
+	}
+	assert.NoError(t, e.KeepaliveMarginUserDataStream(t.Context()), "KeepaliveMarginUserDataStream should not error")
+}
+
+func TestStartMarginUserDataStream(t *testing.T) {
+	t.Parallel()
+	if !mockTests {
+		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
+	}
+	result, err := e.StartMarginUserDataStream(t.Context())
+	require.NoError(t, err, "StartMarginUserDataStream must not error")
+	if mockTests {
+		exp := &MarginListenKeyResponse{ListenKey: "T3ee22BIYuWqmvne0HNq2A2WsFlEtLhvWCtItw6ffhhd"}
+		assert.Equal(t, exp, result, "StartMarginUserDataStream should decode every field")
+		return
+	}
+	assert.NotEmpty(t, result.ListenKey, "StartMarginUserDataStream should return a listen key")
+}
+
+func TestCloseMarginUserDataStream(t *testing.T) {
+	t.Parallel()
+	t.Run("closes the v2 listen key", func(t *testing.T) {
+		t.Parallel()
+		var requests atomic.Int32
+		ex := newTradingTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+			requests.Add(1)
+			assert.Equal(t, http.MethodDelete+" /sapi/v2/margin/listen-key", r.Method+" "+r.URL.Path, "CloseMarginUserDataStream should close the v2 listen key")
+			assert.Equal(t, "listen-key.test", r.Host, "CloseMarginUserDataStream should be sent to the spot supplementary endpoint")
+			assert.Equal(t, "test-key", r.Header.Get("X-MBX-APIKEY"), "CloseMarginUserDataStream should send the API key")
+			_, err := w.Write([]byte(`{}`))
+			assert.NoError(t, err, "Write should not error")
+		})
+		require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestSpotSupplementary.String(), "http://listen-key.test"), "SetRunningURL must not error")
+		require.NoError(t, ex.CloseMarginUserDataStream(t.Context()), "CloseMarginUserDataStream must not error")
+		assert.Equal(t, int32(1), requests.Load(), "CloseMarginUserDataStream should send one request")
+	})
+	t.Run("closes the stream", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests {
+			// Closing invalidates the listen key every client of the account shares
+			sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
+			liveListenKeys.Lock()
+			defer liveListenKeys.Unlock()
+		}
+		assert.NoError(t, e.CloseMarginUserDataStream(t.Context()), "CloseMarginUserDataStream should not error")
+	})
 }
 
 func TestGetForceLiquidationRecord(t *testing.T) {
@@ -1780,40 +1839,4 @@ func TestGetMaxTransferOutAmount(t *testing.T) {
 		return
 	}
 	assert.NotNil(t, result, "GetMaxTransferOutAmount should return the amount")
-}
-
-func TestCreateMarginListenToken(t *testing.T) {
-	t.Parallel()
-	_, err := e.CreateMarginListenToken(t.Context(), nil)
-	require.ErrorIs(t, err, common.ErrNilPointer, "CreateMarginListenToken must reject a nil request")
-	_, err = e.CreateMarginListenToken(t.Context(), &MarginListenTokenRequest{IsIsolated: true})
-	require.ErrorIs(t, err, currency.ErrCurrencyPairEmpty, "CreateMarginListenToken must reject an isolated request without a symbol")
-
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
-	result, err := e.CreateMarginListenToken(t.Context(), &MarginListenTokenRequest{})
-	require.NoError(t, err, "CreateMarginListenToken must not error for the cross margin account")
-	if mockTests {
-		exp := &MarginListenTokenResponse{
-			Token:          "6xXxePXwZRjVSHKhzUCCGnmN3fkvMTXru+pYJS8RwijXk9Vcyr3rkwfVOTcP2OkONqciYA",
-			ExpirationTime: types.Time(time.UnixMilli(1758792204196)),
-		}
-		assert.Equal(t, exp, result, "CreateMarginListenToken should return the cross margin listen token")
-	} else {
-		assert.NotEmpty(t, result.Token, "CreateMarginListenToken should return a token")
-	}
-
-	ensureTradablePairs(t)
-	result, err = e.CreateMarginListenToken(t.Context(), &MarginListenTokenRequest{Symbol: marginTradablePair, IsIsolated: true, Validity: time.Hour})
-	require.NoError(t, err, "CreateMarginListenToken must not error for an isolated margin account")
-	if mockTests {
-		exp := &MarginListenTokenResponse{
-			Token:          "Kp3vQw7ZtRb2NcYx9LmHs4DfGjUaE8WoXi1TeVkPn6BqzCyJr5AgMd0OuSlFh",
-			ExpirationTime: types.Time(time.UnixMilli(1758709404196)),
-		}
-		assert.Equal(t, exp, result, "CreateMarginListenToken should return the isolated margin listen token")
-	} else {
-		assert.NotEmpty(t, result.Token, "CreateMarginListenToken should return a token")
-	}
 }

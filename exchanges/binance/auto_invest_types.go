@@ -41,7 +41,6 @@ type AutoInvestAllAssetsResponse struct {
 // AutoInvestSourceAssetListRequest holds the parameters of GetSourceAssetList
 type AutoInvestSourceAssetListRequest struct {
 	TargetAsset          currency.Code
-	IndexID              uint64
 	UsageType            SourceAssetUsageType // RECURRING or ONE_TIME
 	FlexibleAllowedToUse bool
 	SourceType           AutoInvestSourceType // MAIN_SITE for Binance or TR for Binance Turkey
@@ -85,8 +84,7 @@ type PortfolioDetail struct {
 type InvestmentPlanCreationRequest struct {
 	SourceType AutoInvestSourceType // MAIN_SITE for Binance or TR for Binance Turkey
 	RequestID  string               // the source type followed by a unique string, such as TR12354859
-	PlanType   AutoInvestPlanType   // SINGLE, PORTFOLIO or INDEX
-	IndexID    uint64               // INDEX plans only
+	PlanType   AutoInvestPlanType   // SINGLE or PORTFOLIO
 	InvestmentPlanSchedule
 }
 
@@ -164,7 +162,7 @@ type AutoInvestPlanHoldingResponse struct {
 }
 
 // AutoInvestPlanHoldingDetail holds an Auto-Invest plan's holding of a target asset; the available and redeemed
-// amounts and the asset value are for INDEX plans only
+// amounts and the asset value were for INDEX plans only, which Binance retired on 2025-11-27
 type AutoInvestPlanHoldingDetail struct {
 	TargetAsset         currency.Code `json:"targetAsset"`
 	AveragePriceInUSD   types.Number  `json:"averagePriceInUSD"`
@@ -215,55 +213,14 @@ type AutoInvestSubscriptionTransactionResponse struct {
 	SubscriptionCycle   SubscriptionCycle  `json:"subscriptionCycle"`
 }
 
-// AutoInvestIndexDetailResponse holds an Auto-Invest index and its asset allocation
-type AutoInvestIndexDetailResponse struct {
-	IndexID         uint64                      `json:"indexId"`
-	IndexName       string                      `json:"indexName"`
-	Status          string                      `json:"status"`
-	AssetAllocation []AutoInvestAssetAllocation `json:"assetAllocation"`
-}
-
-// AutoInvestAssetAllocation holds a target asset's percentage of an index
-type AutoInvestAssetAllocation struct {
-	TargetAsset currency.Code `json:"targetAsset"`
-	Allocation  types.Number  `json:"allocation"`
-}
-
-// IndexLinkedPlanPositionResponse holds the account's position in an index-linked plan
-type IndexLinkedPlanPositionResponse struct {
-	IndexID              uint64                      `json:"indexId"`
-	TotalInvestedInUSD   types.Number                `json:"totalInvestedInUSD"`
-	CurrentInvestedInUSD types.Number                `json:"currentInvestedInUSD"`
-	PNLInUSD             types.Number                `json:"pnlInUSD"`
-	ReturnOnInvestment   types.Number                `json:"roi"`
-	AssetAllocation      []AutoInvestAssetAllocation `json:"assetAllocation"`
-	Details              []IndexLinkedPlanAsset      `json:"details"`
-}
-
-// IndexLinkedPlanAsset holds an index-linked plan's holding of a target asset
-type IndexLinkedPlanAsset struct {
-	TargetAsset          currency.Code `json:"targetAsset"`
-	AveragePriceInUSD    types.Number  `json:"averagePriceInUSD"`
-	TotalInvestedInUSD   types.Number  `json:"totalInvestedInUSD"`
-	CurrentInvestedInUSD types.Number  `json:"currentInvestedInUSD"`
-	PurchasedAmount      types.Number  `json:"purchasedAmount"`
-	PNLInUSD             types.Number  `json:"pnlInUSD"`
-	ReturnOnInvestment   types.Number  `json:"roi"`
-	Percentage           types.Number  `json:"percentage"`
-	AvailableAmount      types.Number  `json:"availableAmount"`
-	RedeemedAmount       types.Number  `json:"redeemedAmount"`
-	AssetValueInUSD      types.Number  `json:"assetValueInUSD"`
-}
-
-// OneTimeTransactionRequest holds the parameters of OneTimeTransaction; one of PlanID, IndexID and Details is required
+// OneTimeTransactionRequest holds the parameters of OneTimeTransaction; PlanID or Details is required
 type OneTimeTransactionRequest struct {
 	SourceType           AutoInvestSourceType // MAIN_SITE for Binance or TR for Binance Turkey
 	RequestID            string               // the source type followed by a unique string, such as TR12354859
 	SubscriptionAmount   float64
 	SourceAsset          currency.Code
 	FlexibleAllowedToUse bool
-	PlanID               uint64 // a PORTFOLIO plan
-	IndexID              uint64
+	PlanID               uint64            // a PORTFOLIO plan
 	Details              []PortfolioDetail // percentages must sum to 100
 }
 
@@ -278,51 +235,4 @@ type AutoInvestOneTimeTransactionResponse struct {
 type AutoInvestOneTimeTransactionStatusResponse struct {
 	TransactionID uint64 `json:"transactionId"`
 	Status        string `json:"status"`
-}
-
-// AutoInvestRedemptionResponse holds the identifier of an index-linked plan redemption
-type AutoInvestRedemptionResponse struct {
-	RedemptionID uint64 `json:"redemptionId"`
-}
-
-// IndexLinkedPlanRedemptionHistoryRequest holds the parameters of GetIndexLinkedPlanRedemption
-type IndexLinkedPlanRedemptionHistoryRequest struct {
-	RequestID string
-	StartTime time.Time
-	EndTime   time.Time
-	Current   uint64
-	Asset     currency.Code
-	Size      uint64
-}
-
-// IndexLinkedPlanRedemptionResponse holds an index-linked plan redemption
-type IndexLinkedPlanRedemptionResponse struct {
-	IndexID            uint64        `json:"indexId"`
-	IndexName          string        `json:"indexName"`
-	RedemptionID       uint64        `json:"redemptionId"`
-	Status             string        `json:"status"`
-	Asset              currency.Code `json:"asset"`
-	Amount             types.Number  `json:"amount"`
-	RedemptionDateTime types.Time    `json:"redemptionDateTime"`
-	TransactionFee     types.Number  `json:"transactionFee"`
-	TransactionFeeUnit currency.Code `json:"transactionFeeUnit"`
-}
-
-// IndexLinkedPlanRebalanceResponse holds an index-linked plan rebalance
-type IndexLinkedPlanRebalanceResponse struct {
-	IndexID            uint64                                `json:"indexId"`
-	IndexName          string                                `json:"indexName"`
-	RebalanceID        uint64                                `json:"rebalanceId"`
-	Status             string                                `json:"status"`
-	RebalanceFee       types.Number                          `json:"rebalanceFee"`
-	RebalanceFeeUnit   currency.Code                         `json:"rebalanceFeeUnit"`
-	TransactionDetails []IndexLinkedPlanRebalanceTransaction `json:"transactionDetails"`
-}
-
-// IndexLinkedPlanRebalanceTransaction holds the trade of one asset in an index-linked plan rebalance
-type IndexLinkedPlanRebalanceTransaction struct {
-	Asset               currency.Code `json:"asset"`
-	TransactionDateTime types.Time    `json:"transactionDateTime"`
-	RebalanceDirection  Side          `json:"rebalanceDirection"`
-	RebalanceAmount     types.Number  `json:"rebalanceAmount"`
 }

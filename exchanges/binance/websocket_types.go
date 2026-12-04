@@ -734,13 +734,6 @@ type WebsocketUserDataStreamSubscriptionResponse struct {
 	SubscriptionID uint64 `json:"subscriptionId"`
 }
 
-// WebsocketListenTokenSubscriptionResponse is the userDataStream.subscribe.listenToken result
-type WebsocketListenTokenSubscriptionResponse struct {
-	SubscriptionID uint64 `json:"subscriptionId"`
-	// ExpirationTime is when the subscription ends unless it is extended with a new listen token
-	ExpirationTime types.Time `json:"expirationTime"`
-}
-
 // WebsocketAccountPosition is the outboundAccountPosition event, sent whenever an account balance changes with the
 // balances the change may have affected
 type WebsocketAccountPosition struct {
@@ -862,9 +855,34 @@ type WebsocketExternalLockUpdate struct {
 	TransactionTime types.Time    `json:"T"`
 }
 
-// WebsocketEventStreamTerminated is the eventStreamTerminated event, sent when a User Data Stream subscription ends: a
-// listen token expired or the subscription was stopped
+// WebsocketEventStreamTerminated is the eventStreamTerminated event, sent when a User Data Stream subscription ends or
+// the margin user data stream's listen key is closed
 type WebsocketEventStreamTerminated struct {
 	EventType string     `json:"e"`
 	EventTime types.Time `json:"E"`
+}
+
+// MarginLevelChange is the margin user data stream's marginLevelChange event, which only the cross margin account
+// receives
+type MarginLevelChange struct {
+	EventType         string       `json:"e"`
+	EventTime         types.Time   `json:"E"`
+	MarginLevel       types.Number `json:"l"`
+	MarginLevelStatus string       `json:"s"`
+}
+
+// MarginLiabilityChange is the margin user data stream's liabilityChange event, which only the cross margin account
+// receives
+type MarginLiabilityChange struct {
+	EventType   string            `json:"e"`
+	EventTime   types.Time        `json:"E"`
+	ChangeType  string            `json:"t"` // BORROW, REPAY, INTEREST or DEBT_CHANGE
+	Liabilities []MarginLiability `json:"L"`
+}
+
+// MarginLiability holds an asset's liability in a liabilityChange event
+type MarginLiability struct {
+	Asset     currency.Code `json:"a"`
+	Principal types.Number  `json:"p"`
+	Interest  types.Number  `json:"i"`
 }

@@ -753,18 +753,7 @@ type MaxTransferOutAmountResponse struct {
 	Amount types.Number `json:"amount"`
 }
 
-// MarginListenTokenRequest holds the parameters of the Create Margin Account listenToken request; a cross margin token
-// is created unless IsIsolated is set
-type MarginListenTokenRequest struct {
-	// Symbol is required for an isolated margin account
-	Symbol     currency.Pair
-	IsIsolated bool
-	// Validity is how long the token lasts: 24 hours when zero, which is also the maximum
-	Validity time.Duration
-}
-
-// MarginListenTokenResponse is the Create Margin Account listenToken response
-type MarginListenTokenResponse struct {
-	Token          string     `json:"token"`
-	ExpirationTime types.Time `json:"expirationTime"`
+// MarginListenKeyResponse holds the listen key of the margin user data stream
+type MarginListenKeyResponse struct {
+	ListenKey string `json:"listenKey"`
 }

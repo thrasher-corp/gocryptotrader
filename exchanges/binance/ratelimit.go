@@ -49,7 +49,6 @@ const (
 	autoInvestPlanStatusPool
 	autoInvestPlanListPool
 	autoInvestOneTimeTransactionPool
-	autoInvestRedemptionPool
 	flexibleLoanLTVAdjustmentHistoryPool
 	vipLoanApplicationStatusPool
 	brokerCreateAPIKeyPool
@@ -113,9 +112,8 @@ var poolBudgets = map[rateLimitPool]rateLimitBudget{
 	autoInvestPlanStatusPool:             {3 * time.Second, 1},
 	autoInvestPlanListPool:               {3 * time.Second, 1},
 	autoInvestOneTimeTransactionPool:     {3 * time.Second, 1},
-	autoInvestRedemptionPool:             {3 * time.Second, 1},
 	flexibleLoanLTVAdjustmentHistoryPool: {time.Second, 5}, // GET /sapi/v2/loan/flexible/ltv/adjustment/history
-	vipLoanApplicationStatusPool:         {time.Second, 5}, // GET /sapi/v1/loan/vip/request/data
+	vipLoanApplicationStatusPool:         {time.Second, 1}, // GET /sapi/v1/loan/vip/request/data
 	// Binance allows one API key a second per sub-account; one a second across all sub-accounts is stricter
 	brokerCreateAPIKeyPool:         {time.Second, 1},
 	brokerDeleteAPIKeyPool:         {time.Second, 1},
@@ -336,7 +334,6 @@ const (
 	autoInvestPlanStatusRate
 	autoInvestPlanListRate
 	autoInvestOneTimeTransactionRate
-	autoInvestRedemptionRate
 
 	// Crypto Loan
 	checkCollateralRepayRate
@@ -350,10 +347,6 @@ const (
 	flexibleLoanLTVAdjustmentHistoryRate
 	getFlexibleLoanOngoingOrdersRate
 	flexibleLoanRepaymentHistoryRate
-	cryptoLoansIncomeHistoryRate
-	getLoanBorrowHistoryRate
-	getLoanLTVAdjustmentHistoryRate
-	repaymentHistoryRate
 
 	// VIP Loan
 	getVIPBorrowInterestRate
@@ -385,11 +378,10 @@ const (
 	placeVPOrderRate
 	spotTWAPNewOrderRate
 
-	// Fiat, Pay, Rebate and NFT
+	// Fiat, Pay and Rebate
 	fiatDepositWithdrawHistRate
 	payTradeHistoryRate
 	spotRebateHistoryRate
-	nftRate
 
 	// Binance Link (CAAS)
 	createAPIKeyForSubAccountRate
@@ -774,7 +766,6 @@ var endpointCosts = map[request.EndpointLimit]endpointCost{
 	autoInvestPlanStatusRate:         {autoInvestPlanStatusPool, 1},
 	autoInvestPlanListRate:           {autoInvestPlanListPool, 1},
 	autoInvestOneTimeTransactionRate: {autoInvestOneTimeTransactionPool, 1},
-	autoInvestRedemptionRate:         {autoInvestRedemptionPool, 1},
 
 	// Crypto Loan
 	checkCollateralRepayRate:             {sapiIPPool, 6000},
@@ -788,10 +779,6 @@ var endpointCosts = map[request.EndpointLimit]endpointCost{
 	flexibleLoanLTVAdjustmentHistoryRate: {flexibleLoanLTVAdjustmentHistoryPool, 1},
 	getFlexibleLoanOngoingOrdersRate:     {sapiIPPool, 300},
 	flexibleLoanRepaymentHistoryRate:     {sapiIPPool, 400},
-	cryptoLoansIncomeHistoryRate:         {sapiUIDPool, 6000},
-	getLoanBorrowHistoryRate:             {sapiIPPool, 400},
-	getLoanLTVAdjustmentHistoryRate:      {sapiIPPool, 400},
-	repaymentHistoryRate:                 {sapiIPPool, 400},
 
 	// VIP Loan
 	getVIPBorrowInterestRate:                 {sapiIPPool, 400},
@@ -823,11 +810,10 @@ var endpointCosts = map[request.EndpointLimit]endpointCost{
 	placeVPOrderRate:                {sapiUIDPool, 300},
 	spotTWAPNewOrderRate:            {sapiUIDPool, 3000},
 
-	// Fiat, Pay, Rebate and NFT
+	// Fiat, Pay and Rebate
 	fiatDepositWithdrawHistRate: {sapiUIDPool, 45000},
 	payTradeHistoryRate:         {sapiUIDPool, 3000},
 	spotRebateHistoryRate:       {sapiUIDPool, 12000},
-	nftRate:                     {sapiUIDPool, 3000},
 
 	// Binance Link (CAAS)
 	createAPIKeyForSubAccountRate:              {brokerCreateAPIKeyPool, 1},

@@ -199,58 +199,6 @@ func (e *Exchange) FlexibleLoanRepayHistory(ctx context.Context, req *FlexibleLo
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpotSupplementary, http.MethodGet, "/sapi/v2/loan/flexible/repay/history", params, flexibleLoanRepaymentHistoryRate, &resp)
 }
 
-// CryptoLoanIncomeHistory returns the asset movements of stable rate crypto loans
-func (e *Exchange) CryptoLoanIncomeHistory(ctx context.Context, req *CryptoLoanIncomeHistoryRequest) ([]CryptoLoanIncomeResponse, error) {
-	if err := common.NilGuard(req); err != nil {
-		return nil, err
-	}
-	params := url.Values{}
-	if err := setTimeRangeParams(params, req.StartTime, req.EndTime); err != nil {
-		return nil, err
-	}
-	if !req.Asset.IsEmpty() {
-		params.Set("asset", req.Asset.Upper().String())
-	}
-	if req.Type != "" {
-		params.Set("type", string(req.Type))
-	}
-	if req.Limit > 0 {
-		params.Set("limit", strconv.FormatUint(req.Limit, 10))
-	}
-	var resp []CryptoLoanIncomeResponse
-	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpotSupplementary, http.MethodGet, "/sapi/v1/loan/income", params, cryptoLoansIncomeHistoryRate, &resp)
-}
-
-// CryptoLoanBorrowHistory returns stable rate crypto loan borrows
-func (e *Exchange) CryptoLoanBorrowHistory(ctx context.Context, req *CryptoLoanHistoryRequest) (*CryptoLoanBorrowHistoryResponse, error) {
-	params, err := cryptoLoanHistoryParams(req)
-	if err != nil {
-		return nil, err
-	}
-	var resp *CryptoLoanBorrowHistoryResponse
-	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpotSupplementary, http.MethodGet, "/sapi/v1/loan/borrow/history", params, getLoanBorrowHistoryRate, &resp)
-}
-
-// CryptoLoanLTVAdjustmentHistory returns stable rate crypto loan LTV adjustments
-func (e *Exchange) CryptoLoanLTVAdjustmentHistory(ctx context.Context, req *CryptoLoanHistoryRequest) (*CryptoLoanLTVAdjustmentHistoryResponse, error) {
-	params, err := cryptoLoanHistoryParams(req)
-	if err != nil {
-		return nil, err
-	}
-	var resp *CryptoLoanLTVAdjustmentHistoryResponse
-	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpotSupplementary, http.MethodGet, "/sapi/v1/loan/ltv/adjustment/history", params, getLoanLTVAdjustmentHistoryRate, &resp)
-}
-
-// CryptoLoanRepaymentHistory returns stable rate crypto loan repayments
-func (e *Exchange) CryptoLoanRepaymentHistory(ctx context.Context, req *CryptoLoanHistoryRequest) (*CryptoLoanRepaymentHistoryResponse, error) {
-	params, err := cryptoLoanHistoryParams(req)
-	if err != nil {
-		return nil, err
-	}
-	var resp *CryptoLoanRepaymentHistoryResponse
-	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpotSupplementary, http.MethodGet, "/sapi/v1/loan/repay/history", params, repaymentHistoryRate, &resp)
-}
-
 // flexibleLoanHistoryParams builds the query shared by the flexible loan history endpoints
 func flexibleLoanHistoryParams(req *FlexibleLoanHistoryRequest) (url.Values, error) {
 	if err := common.NilGuard(req); err != nil {
@@ -259,33 +207,6 @@ func flexibleLoanHistoryParams(req *FlexibleLoanHistoryRequest) (url.Values, err
 	params := url.Values{}
 	if err := setTimeRangeParams(params, req.StartTime, req.EndTime); err != nil {
 		return nil, err
-	}
-	if !req.LoanCoin.IsEmpty() {
-		params.Set("loanCoin", req.LoanCoin.Upper().String())
-	}
-	if !req.CollateralCoin.IsEmpty() {
-		params.Set("collateralCoin", req.CollateralCoin.Upper().String())
-	}
-	if req.Current > 0 {
-		params.Set("current", strconv.FormatUint(req.Current, 10))
-	}
-	if req.Limit > 0 {
-		params.Set("limit", strconv.FormatUint(req.Limit, 10))
-	}
-	return params, nil
-}
-
-// cryptoLoanHistoryParams builds the query shared by the stable rate crypto loan history endpoints
-func cryptoLoanHistoryParams(req *CryptoLoanHistoryRequest) (url.Values, error) {
-	if err := common.NilGuard(req); err != nil {
-		return nil, err
-	}
-	params := url.Values{}
-	if err := setTimeRangeParams(params, req.StartTime, req.EndTime); err != nil {
-		return nil, err
-	}
-	if req.OrderID > 0 {
-		params.Set("orderId", strconv.FormatUint(req.OrderID, 10))
 	}
 	if !req.LoanCoin.IsEmpty() {
 		params.Set("loanCoin", req.LoanCoin.Upper().String())

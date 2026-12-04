@@ -1,6 +1,7 @@
 package binance
 
 import (
+	"net/http"
 	"testing"
 	"time"
 
@@ -112,35 +113,37 @@ func TestGetSourceAssetList(t *testing.T) {
 	_, err = e.GetSourceAssetList(t.Context(), &AutoInvestSourceAssetListRequest{TargetAsset: currency.BTC})
 	require.ErrorIs(t, err, errUsageTypeRequired, "GetSourceAssetList must reject an empty usage type")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
-	result, err := e.GetSourceAssetList(t.Context(), &AutoInvestSourceAssetListRequest{
-		TargetAsset:          currency.BTC,
-		IndexID:              1,
-		UsageType:            "RECURRING",
-		FlexibleAllowedToUse: true,
-		SourceType:           "MAIN_SITE",
-	})
-	require.NoError(t, err, "GetSourceAssetList must not error")
-	if mockTests {
-		exp := &AutoInvestSourceAssetListResponse{
-			FeeRate: 0.002,
-			TaxRate: 0.001,
-			SourceAssets: []AutoInvestSourceAsset{
-				{
-					SourceAsset:        currency.USDT,
-					AssetMinimumAmount: 0.1,
-					AssetMaximumAmount: 1000000,
-					Scale:              2,
-					FlexibleAmount:     1111,
-				},
-			},
+	t.Run("lists the source assets", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests {
+			sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
 		}
-		assert.Equal(t, exp, result, "GetSourceAssetList should decode every field")
-		return
-	}
-	assert.NotNil(t, result, "GetSourceAssetList should return a result")
+		result, err := e.GetSourceAssetList(t.Context(), &AutoInvestSourceAssetListRequest{
+			TargetAsset:          currency.BTC,
+			UsageType:            "RECURRING",
+			FlexibleAllowedToUse: true,
+			SourceType:           "MAIN_SITE",
+		})
+		require.NoError(t, err, "GetSourceAssetList must not error")
+		if mockTests {
+			exp := &AutoInvestSourceAssetListResponse{
+				FeeRate: 0.002,
+				TaxRate: 0.001,
+				SourceAssets: []AutoInvestSourceAsset{
+					{
+						SourceAsset:        currency.USDT,
+						AssetMinimumAmount: 0.1,
+						AssetMaximumAmount: 1000000,
+						Scale:              2,
+						FlexibleAmount:     1111,
+					},
+				},
+			}
+			assert.Equal(t, exp, result, "GetSourceAssetList should decode every field")
+			return
+		}
+		assert.NotNil(t, result, "GetSourceAssetList should return a result")
+	})
 }
 
 func TestInvestmentPlanCreation(t *testing.T) {
@@ -426,84 +429,7 @@ func TestGetSubscriptionsTransactionHistory(t *testing.T) {
 	assert.NotNil(t, result, "GetSubscriptionsTransactionHistory should return a result")
 }
 
-func TestGetIndexDetail(t *testing.T) {
-	t.Parallel()
-	_, err := e.GetIndexDetail(t.Context(), 0)
-	require.ErrorIs(t, err, errIndexIDIsRequired, "GetIndexDetail must reject an empty index ID")
-
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
-	result, err := e.GetIndexDetail(t.Context(), 1)
-	require.NoError(t, err, "GetIndexDetail must not error")
-	if mockTests {
-		exp := &AutoInvestIndexDetailResponse{
-			IndexID:   1,
-			IndexName: "BINANCE TOP 10 EW",
-			Status:    "RUNNING",
-			AssetAllocation: []AutoInvestAssetAllocation{
-				{
-					TargetAsset: currency.ADA,
-					Allocation:  10,
-				},
-				{
-					TargetAsset: currency.BTC,
-					Allocation:  10,
-				},
-			},
-		}
-		assert.Equal(t, exp, result, "GetIndexDetail should decode every field")
-		return
-	}
-	assert.NotEmpty(t, result.AssetAllocation, "GetIndexDetail should return the asset allocation")
-}
-
-func TestGetIndexLinkedPlanPositionDetails(t *testing.T) {
-	t.Parallel()
-	_, err := e.GetIndexLinkedPlanPositionDetails(t.Context(), 0)
-	require.ErrorIs(t, err, errIndexIDIsRequired, "GetIndexLinkedPlanPositionDetails must reject an empty index ID")
-
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
-	result, err := e.GetIndexLinkedPlanPositionDetails(t.Context(), 1)
-	require.NoError(t, err, "GetIndexLinkedPlanPositionDetails must not error")
-	if mockTests {
-		exp := &IndexLinkedPlanPositionResponse{
-			IndexID:              1,
-			TotalInvestedInUSD:   114.555,
-			CurrentInvestedInUSD: 101.2,
-			PNLInUSD:             -13.355,
-			ReturnOnInvestment:   -0.1166,
-			AssetAllocation: []AutoInvestAssetAllocation{
-				{
-					TargetAsset: currency.ADA,
-					Allocation:  10,
-				},
-			},
-			Details: []IndexLinkedPlanAsset{
-				{
-					TargetAsset:          currency.ADA,
-					AveragePriceInUSD:    0.64,
-					TotalInvestedInUSD:   11.4555,
-					CurrentInvestedInUSD: 10.12,
-					PurchasedAmount:      17.89,
-					PNLInUSD:             -1.3355,
-					ReturnOnInvestment:   -0.1166,
-					Percentage:           10,
-					AvailableAmount:      15.89,
-					RedeemedAmount:       2,
-					AssetValueInUSD:      10.12,
-				},
-			},
-		}
-		assert.Equal(t, exp, result, "GetIndexLinkedPlanPositionDetails should decode every field")
-		return
-	}
-	assert.NotNil(t, result, "GetIndexLinkedPlanPositionDetails should return a result")
-}
-
-func TestOneTimeTransaction(t *testing.T) { //nolint:tparallel // The cases run in order before the transaction, which calls the same method
+func TestOneTimeTransaction(t *testing.T) {
 	t.Parallel()
 	_, err := e.OneTimeTransaction(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "OneTimeTransaction must reject a nil request")
@@ -516,7 +442,7 @@ func TestOneTimeTransaction(t *testing.T) { //nolint:tparallel // The cases run 
 		{"source type", &OneTimeTransactionRequest{SubscriptionAmount: 12, SourceAsset: currency.USDT, Details: testPortfolio}, errSourceTypeRequired},
 		{"subscription amount", &OneTimeTransactionRequest{SourceType: "MAIN_SITE", SourceAsset: currency.USDT, Details: testPortfolio}, limits.ErrAmountBelowMin},
 		{"source asset", &OneTimeTransactionRequest{SourceType: "MAIN_SITE", SubscriptionAmount: 12, Details: testPortfolio}, currency.ErrCurrencyCodeEmpty},
-		{"plan, index or details", &OneTimeTransactionRequest{SourceType: "MAIN_SITE", SubscriptionAmount: 12, SourceAsset: currency.USDT}, errPortfolioDetailRequired},
+		{"plan or details", &OneTimeTransactionRequest{SourceType: "MAIN_SITE", SubscriptionAmount: 12, SourceAsset: currency.USDT}, errPortfolioDetailRequired},
 		{"detail percentage", &OneTimeTransactionRequest{SourceType: "MAIN_SITE", SubscriptionAmount: 12, SourceAsset: currency.USDT, Details: []PortfolioDetail{{TargetAsset: currency.BTC}}}, errInvalidPercentageAmount},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -525,25 +451,38 @@ func TestOneTimeTransaction(t *testing.T) { //nolint:tparallel // The cases run 
 		})
 	}
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
-	result, err := e.OneTimeTransaction(t.Context(), &OneTimeTransactionRequest{
-		SourceType:         "MAIN_SITE",
-		SubscriptionAmount: 12,
-		SourceAsset:        currency.USDT,
-		Details:            testPortfolio,
+	t.Run("plan without details", func(t *testing.T) {
+		t.Parallel()
+		ex := newTradingTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+			assert.Equal(t, "17", r.URL.Query().Get("planId"), "OneTimeTransaction should send the plan ID")
+			_, err := w.Write([]byte(`{"transactionId":12345,"waitSecond":5}`))
+			assert.NoError(t, err, "Write should not error")
+		})
+		_, err := ex.OneTimeTransaction(t.Context(), &OneTimeTransactionRequest{SourceType: "MAIN_SITE", SubscriptionAmount: 12, SourceAsset: currency.USDT, PlanID: 17})
+		assert.NoError(t, err, "OneTimeTransaction should accept a plan without details")
 	})
-	require.NoError(t, err, "OneTimeTransaction must not error")
-	if mockTests {
-		exp := &AutoInvestOneTimeTransactionResponse{
-			TransactionID: 12345,
-			WaitTime:      types.DurationSeconds(5 * time.Second),
+	t.Run("places the transaction", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests {
+			sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
 		}
-		assert.Equal(t, exp, result, "OneTimeTransaction should decode every field")
-		return
-	}
-	assert.NotZero(t, result.TransactionID, "OneTimeTransaction should return a transaction ID")
+		result, err := e.OneTimeTransaction(t.Context(), &OneTimeTransactionRequest{
+			SourceType:         "MAIN_SITE",
+			SubscriptionAmount: 12,
+			SourceAsset:        currency.USDT,
+			Details:            testPortfolio,
+		})
+		require.NoError(t, err, "OneTimeTransaction must not error")
+		if mockTests {
+			exp := &AutoInvestOneTimeTransactionResponse{
+				TransactionID: 12345,
+				WaitTime:      types.DurationSeconds(5 * time.Second),
+			}
+			assert.Equal(t, exp, result, "OneTimeTransaction should decode every field")
+			return
+		}
+		assert.NotZero(t, result.TransactionID, "OneTimeTransaction should return a transaction ID")
+	})
 }
 
 func TestGetOneTimeTransactionStatus(t *testing.T) {
@@ -565,111 +504,4 @@ func TestGetOneTimeTransactionStatus(t *testing.T) {
 		return
 	}
 	assert.NotEmpty(t, result.Status, "GetOneTimeTransactionStatus should return a status")
-}
-
-func TestIndexLinkedPlanRedemption(t *testing.T) {
-	t.Parallel()
-	_, err := e.IndexLinkedPlanRedemption(t.Context(), 0, 30, "")
-	require.ErrorIs(t, err, errIndexIDIsRequired, "IndexLinkedPlanRedemption must reject an empty index ID")
-	_, err = e.IndexLinkedPlanRedemption(t.Context(), 1, 0, "")
-	require.ErrorIs(t, err, errInvalidPercentageAmount, "IndexLinkedPlanRedemption must reject a zero percentage")
-
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
-	result, err := e.IndexLinkedPlanRedemption(t.Context(), 1, 30, "")
-	require.NoError(t, err, "IndexLinkedPlanRedemption must not error")
-	if mockTests {
-		exp := &AutoInvestRedemptionResponse{
-			RedemptionID: 19,
-		}
-		assert.Equal(t, exp, result, "IndexLinkedPlanRedemption should decode every field")
-		return
-	}
-	assert.NotZero(t, result.RedemptionID, "IndexLinkedPlanRedemption should return a redemption ID")
-}
-
-func TestGetIndexLinkedPlanRedemption(t *testing.T) {
-	t.Parallel()
-	_, err := e.GetIndexLinkedPlanRedemption(t.Context(), nil)
-	require.ErrorIs(t, err, common.ErrNilPointer, "GetIndexLinkedPlanRedemption must reject a nil request")
-	_, err = e.GetIndexLinkedPlanRedemption(t.Context(), &IndexLinkedPlanRedemptionHistoryRequest{Asset: currency.ETH})
-	require.ErrorIs(t, err, errRequestIDRequired, "GetIndexLinkedPlanRedemption must reject an empty request ID")
-	startTime, endTime := getTime()
-	_, err = e.GetIndexLinkedPlanRedemption(t.Context(), &IndexLinkedPlanRedemptionHistoryRequest{RequestID: "123123", StartTime: endTime, EndTime: startTime})
-	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetIndexLinkedPlanRedemption must reject a start after the end")
-
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
-	result, err := e.GetIndexLinkedPlanRedemption(t.Context(), &IndexLinkedPlanRedemptionHistoryRequest{
-		RequestID: "123123",
-		StartTime: startTime,
-		EndTime:   endTime,
-		Asset:     currency.ETH,
-		Size:      10,
-	})
-	require.NoError(t, err, "GetIndexLinkedPlanRedemption must not error")
-	if mockTests {
-		exp := []IndexLinkedPlanRedemptionResponse{
-			{
-				IndexID:            1,
-				IndexName:          "BINANCE TOP 10 EW",
-				RedemptionID:       11,
-				Status:             "SUCCESS",
-				Asset:              currency.ETH,
-				Amount:             0.005,
-				RedemptionDateTime: types.Time(time.Unix(1744156800, 0)),
-				TransactionFee:     0.00001,
-				TransactionFeeUnit: currency.ETH,
-			},
-		}
-		assert.Equal(t, exp, result, "GetIndexLinkedPlanRedemption should decode every field")
-		return
-	}
-	assert.NotNil(t, result, "GetIndexLinkedPlanRedemption should return a result")
-}
-
-func TestGetIndexLinkedPlanRebalanceDetails(t *testing.T) {
-	t.Parallel()
-	_, err := e.GetIndexLinkedPlanRebalanceDetails(t.Context(), nil)
-	require.ErrorIs(t, err, common.ErrNilPointer, "GetIndexLinkedPlanRebalanceDetails must reject a nil request")
-	startTime, endTime := getTime()
-	_, err = e.GetIndexLinkedPlanRebalanceDetails(t.Context(), &EarnHistoryRequest{StartTime: endTime, EndTime: startTime})
-	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetIndexLinkedPlanRebalanceDetails must reject a start after the end")
-
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
-	result, err := e.GetIndexLinkedPlanRebalanceDetails(t.Context(), &EarnHistoryRequest{StartTime: startTime, EndTime: endTime, Current: 1, Size: 100})
-	require.NoError(t, err, "GetIndexLinkedPlanRebalanceDetails must not error")
-	if mockTests {
-		exp := []IndexLinkedPlanRebalanceResponse{
-			{
-				IndexID:          1,
-				IndexName:        "BINANCE TOP 10 EW",
-				RebalanceID:      11,
-				Status:           "SUCCESS",
-				RebalanceFee:     10,
-				RebalanceFeeUnit: currency.USDT,
-				TransactionDetails: []IndexLinkedPlanRebalanceTransaction{
-					{
-						Asset:               currency.BTC,
-						TransactionDateTime: types.Time(time.Unix(1744156800, 0)),
-						RebalanceDirection:  "BUY",
-						RebalanceAmount:     0.005,
-					},
-					{
-						Asset:               currency.ETH,
-						TransactionDateTime: types.Time(time.Unix(1744156800, 0)),
-						RebalanceDirection:  "SELL",
-						RebalanceAmount:     0.05,
-					},
-				},
-			},
-		}
-		assert.Equal(t, exp, result, "GetIndexLinkedPlanRebalanceDetails should decode every field")
-		return
-	}
-	assert.NotNil(t, result, "GetIndexLinkedPlanRebalanceDetails should return a result")
 }

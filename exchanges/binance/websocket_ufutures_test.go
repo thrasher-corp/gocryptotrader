@@ -3987,34 +3987,77 @@ func TestNextUserDataRetryWait(t *testing.T) {
 	}
 }
 
-func TestStartUserDataStream(t *testing.T) { //nolint:tparallel // the cases share active and empty, so they run in order while the test runs in parallel
+func TestStartUserDataStream(t *testing.T) {
 	t.Parallel()
-	serve := func(listenKey string) http.HandlerFunc {
-		return func(w http.ResponseWriter, r *http.Request) {
-			switch r.URL.Path {
-			case "/fapi/v1/listenKey", "/dapi/v1/listenKey", "/eapi/v1/listenKey":
-				if r.Method == http.MethodPost {
-					_, _ = fmt.Fprintf(w, `{"listenKey":%q}`, listenKey)
-					return
-				}
+	for _, tc := range []struct {
+		a        asset.Item
+		endpoint exchange.URL
+		path     string
+	}{
+		{asset.USDTMarginedFutures, exchange.RestUSDTMargined, "/fapi/v1/listenKey"},
+		{asset.CoinMarginedFutures, exchange.RestCoinMargined, "/dapi/v1/listenKey"},
+		{asset.Options, exchange.RestOptions, "/eapi/v1/listenKey"},
+		{asset.Margin, exchange.RestSpotSupplementary, "/sapi/v2/margin/listen-key"},
+	} {
+		t.Run(tc.a.String(), func(t *testing.T) {
+			t.Parallel()
+			serve := func(listenKey string) *Exchange {
+				ex := newTradingTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+					assert.Equalf(t, http.MethodPost+" "+tc.path, r.Method+" "+r.URL.Path, "startUserDataStream should request a %s listen key", tc.a)
+					assert.Equalf(t, "listen-key.test", r.Host, "startUserDataStream should request the %s listen key from its endpoint", tc.a)
+					assert.Equalf(t, "test-key", r.Header.Get("X-MBX-APIKEY"), "%s %s should send the API key", r.Method, r.URL.Path)
+					_, err := fmt.Fprintf(w, `{"listenKey":%q}`, listenKey)
+					assert.NoError(t, err, "Fprintf should not error")
+				})
+				require.NoError(t, ex.API.Endpoints.SetRunningURL(tc.endpoint.String(), "http://listen-key.test"), "SetRunningURL must not error")
+				return ex
 			}
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}
-	active := newTradingTestExchange(t, serve(testListenKey))
-	empty := newTradingTestExchange(t, serve(""))
-	// The cases share active and empty, which the statement after them calls too, so they run in order
-	for _, a := range []asset.Item{asset.USDTMarginedFutures, asset.CoinMarginedFutures, asset.Options} {
-		t.Run(a.String(), func(t *testing.T) {
-			listenKey, err := active.startUserDataStream(t.Context(), a)
-			require.NoErrorf(t, err, "startUserDataStream must not error for %s", a)
-			assert.Equalf(t, testListenKey, listenKey, "startUserDataStream should return the %s listen key", a)
-			_, err = empty.startUserDataStream(t.Context(), a)
-			assert.ErrorIsf(t, err, errListenKeyEmpty, "startUserDataStream should reject an empty %s listen key", a)
+			listenKey, err := serve(testListenKey).startUserDataStream(t.Context(), tc.a)
+			require.NoErrorf(t, err, "startUserDataStream must not error for %s", tc.a)
+			assert.Equalf(t, testListenKey, listenKey, "startUserDataStream should return the %s listen key", tc.a)
+			_, err = serve("").startUserDataStream(t.Context(), tc.a)
+			assert.ErrorIsf(t, err, errListenKeyEmpty, "startUserDataStream should reject an empty %s listen key", tc.a)
 		})
 	}
-	_, err := active.startUserDataStream(t.Context(), asset.Spot)
-	assert.ErrorIs(t, err, asset.ErrNotSupported, "startUserDataStream should reject an asset without user data streams")
+	t.Run("asset without user data streams", func(t *testing.T) {
+		t.Parallel()
+		_, err := e.startUserDataStream(t.Context(), asset.Spot)
+		assert.ErrorIs(t, err, asset.ErrNotSupported, "startUserDataStream should reject an asset without user data streams")
+	})
+}
+
+func TestKeepaliveUserDataStream(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		a        asset.Item
+		endpoint exchange.URL
+		path     string
+	}{
+		{asset.USDTMarginedFutures, exchange.RestUSDTMargined, "/fapi/v1/listenKey"},
+		{asset.CoinMarginedFutures, exchange.RestCoinMargined, "/dapi/v1/listenKey"},
+		{asset.Options, exchange.RestOptions, "/eapi/v1/listenKey"},
+		{asset.Margin, exchange.RestSpotSupplementary, "/sapi/v2/margin/listen-key"},
+	} {
+		t.Run(tc.a.String(), func(t *testing.T) {
+			t.Parallel()
+			var requests atomic.Int32
+			ex := newTradingTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+				assert.Equalf(t, http.MethodPut+" "+tc.path, r.Method+" "+r.URL.Path, "the %s keepalive should extend its listen key", tc.a)
+				assert.Equalf(t, "listen-key.test", r.Host, "the %s keepalive should be sent to its endpoint", tc.a)
+				assert.Equalf(t, "test-key", r.Header.Get("X-MBX-APIKEY"), "the %s keepalive should send the API key", tc.a)
+				_, err := w.Write([]byte(`{}`))
+				assert.NoError(t, err, "Write should not error")
+			})
+			require.NoError(t, ex.API.Endpoints.SetRunningURL(tc.endpoint.String(), "http://listen-key.test"), "SetRunningURL must not error")
+			require.NoErrorf(t, ex.keepaliveUserDataStream(t.Context(), tc.a), "keepaliveUserDataStream must not error for %s", tc.a)
+			assert.Equalf(t, int32(1), requests.Load(), "keepaliveUserDataStream should send one request for %s", tc.a)
+		})
+	}
+	t.Run("asset without user data streams", func(t *testing.T) {
+		t.Parallel()
+		assert.ErrorIs(t, e.keepaliveUserDataStream(t.Context(), asset.Spot), asset.ErrNotSupported, "keepaliveUserDataStream should reject an asset without user data streams")
+	})
 }
 
 func TestKeepaliveUserDataSubscription(t *testing.T) { //nolint:tparallel // the cases share ex, conn and the recorder, so they run in order while the test runs in parallel
@@ -4070,6 +4113,7 @@ func TestProcessListenKeyExpired(t *testing.T) { //nolint:tparallel // the cases
 		{asset.USDTMarginedFutures, usdtmPrivateFilter, "testdata/wsUFuturesUserData.jsonl", ex.wsHandleUSDTMarginedFuturesUserData, &ListenKeyExpired{EventType: "listenKeyExpired", EventTime: fixtureTime(1736996475556), ListenKey: testListenKey}},
 		{asset.CoinMarginedFutures, coinmPrivateFilter, "testdata/wsCFuturesUserData.jsonl", ex.wsHandleCoinMarginedFuturesUserData, &ListenKeyExpired{EventType: "listenKeyExpired", EventTime: fixtureTime(1576653824250), ListenKey: testListenKey}},
 		{asset.Options, optionsPrivateFilter, "testdata/wsOptionsUserData.jsonl", ex.wsHandleOptionsUserData, &ListenKeyExpired{EventType: "listenKeyExpired", EventTime: fixtureTime(1736996475556), ListenKey: testListenKey}},
+		{asset.Margin, marginPrivateFilter, "testdata/wsMarginUserData.jsonl", ex.wsHandleMarginUserData, &ListenKeyExpired{EventType: "listenKeyExpired", EventTime: fixtureTime(1736996475556), ListenKey: testMarginListenKey}},
 	}
 	// A listen key expires on a connection subscribed to its user data stream. A failed renewal of a subscribed stream is
 	// tried again, which the test's counts leave out by waiting longer than the test lasts
@@ -4094,10 +4138,14 @@ func TestProcessListenKeyExpired(t *testing.T) { //nolint:tparallel // the cases
 			assert.Equalf(t, []any{tc.exp}, relayedPayloads(ex), "listenKeyExpired should be relayed for %s", tc.filter)
 		})
 	}
-	require.Eventually(t, func() bool { return len(recorder.recorded()) == 3 }, time.Second*30, time.Millisecond*10, "each expiry must renew its stream")
+	require.Eventually(t, func() bool { return len(recorder.recorded()) == len(expiries) }, time.Second*30, time.Millisecond*10, "each expiry must renew its stream")
+	var renewed []any
 	for _, req := range recorder.recorded() {
-		assert.Equal(t, DerivativesStreamRequest{Method: "SUBSCRIBE", Params: []any{testListenKey}, ID: req.ID}, req, "the renewal should subscribe the new listen key")
+		assert.Equal(t, "SUBSCRIBE", req.Method, "the renewal should subscribe the new listen key")
+		assert.Len(t, req.Params, 1, "the renewal should subscribe one listen key")
+		renewed = append(renewed, req.Params...)
 	}
+	assert.ElementsMatch(t, []any{testListenKey, testListenKey, testListenKey, testMarginListenKey}, renewed, "each renewal should subscribe its product's new listen key")
 	assert.Empty(t, relayedPayloads(ex), "a successful renewal should relay nothing")
 
 	// A renewal whose listen key request fails relays the failure as the expiry's, beside the expiry itself, in either
@@ -4108,7 +4156,7 @@ func TestProcessListenKeyExpired(t *testing.T) { //nolint:tparallel // the cases
 		assert.NoError(t, err, "Write should not error")
 	}))
 	failing.Start()
-	for _, u := range []exchange.URL{exchange.RestUSDTMargined, exchange.RestCoinMargined, exchange.RestOptions} {
+	for _, u := range []exchange.URL{exchange.RestUSDTMargined, exchange.RestCoinMargined, exchange.RestOptions, exchange.RestSpotSupplementary} {
 		require.NoError(t, ex.API.Endpoints.SetRunningURL(u.String(), failing.URL), "SetRunningURL must not error")
 	}
 	for _, tc := range expiries {
@@ -4133,7 +4181,7 @@ func TestProcessListenKeyExpired(t *testing.T) { //nolint:tparallel // the cases
 	}
 	assert.Equal(t, len(expiries), failed, "each failed renewal should relay its error")
 	assert.Equal(t, len(expiries), expired, "each expiry should be relayed")
-	assert.Len(t, recorder.recorded(), 3, "a failed renewal should subscribe nothing")
+	assert.Len(t, recorder.recorded(), len(expiries), "a failed renewal should subscribe nothing")
 }
 
 // newRenewalTestExchange returns an exchange whose USDⓈ-M private connection has subscribed its user data stream, its

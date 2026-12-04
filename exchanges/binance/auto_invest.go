@@ -14,8 +14,9 @@ import (
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 )
 
-// Binance dropped Auto-Invest from its API reference without a retirement notice and its routes still answer, so
-// these endpoints follow the last published reference (developers.binance.com/docs/auto_invest, 2025-02)
+// Binance dropped Auto-Invest from its API reference without retiring it, apart from the Index-Linked Plan it retired on
+// 2025-11-27, and its routes still answer, so these endpoints follow the last published reference
+// (developers.binance.com/docs/auto_invest, 2025-02)
 
 var errHistoricalReturnOnInvestmentTypeRequired = errors.New("historical ROI type is required")
 
@@ -64,9 +65,6 @@ func (e *Exchange) GetSourceAssetList(ctx context.Context, req *AutoInvestSource
 	if !req.TargetAsset.IsEmpty() {
 		params.Set("targetAsset", req.TargetAsset.Upper().String())
 	}
-	if req.IndexID > 0 {
-		params.Set("indexId", strconv.FormatUint(req.IndexID, 10))
-	}
 	params.Set("usageType", string(req.UsageType))
 	if req.FlexibleAllowedToUse {
 		params.Set("flexibleAllowedToUse", "true")
@@ -95,9 +93,6 @@ func (e *Exchange) InvestmentPlanCreation(ctx context.Context, req *InvestmentPl
 		params.Set("requestId", req.RequestID)
 	}
 	params.Set("planType", string(req.PlanType))
-	if req.IndexID > 0 {
-		params.Set("indexId", strconv.FormatUint(req.IndexID, 10))
-	}
 	if err := setInvestmentPlanParams(params, &req.InvestmentPlanSchedule); err != nil {
 		return nil, err
 	}
@@ -183,29 +178,7 @@ func (e *Exchange) GetSubscriptionsTransactionHistory(ctx context.Context, req *
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpotSupplementary, http.MethodGet, "/sapi/v1/lending/auto-invest/history/list", params, sapiDefaultRate, &resp)
 }
 
-// GetIndexDetail returns an Auto-Invest index and its asset allocation
-func (e *Exchange) GetIndexDetail(ctx context.Context, indexID uint64) (*AutoInvestIndexDetailResponse, error) {
-	if indexID == 0 {
-		return nil, errIndexIDIsRequired
-	}
-	params := url.Values{}
-	params.Set("indexId", strconv.FormatUint(indexID, 10))
-	var resp *AutoInvestIndexDetailResponse
-	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpotSupplementary, http.MethodGet, "/sapi/v1/lending/auto-invest/index/info", params, sapiDefaultRate, &resp)
-}
-
-// GetIndexLinkedPlanPositionDetails returns the account's position in an index-linked Auto-Invest plan
-func (e *Exchange) GetIndexLinkedPlanPositionDetails(ctx context.Context, indexID uint64) (*IndexLinkedPlanPositionResponse, error) {
-	if indexID == 0 {
-		return nil, errIndexIDIsRequired
-	}
-	params := url.Values{}
-	params.Set("indexId", strconv.FormatUint(indexID, 10))
-	var resp *IndexLinkedPlanPositionResponse
-	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpotSupplementary, http.MethodGet, "/sapi/v1/lending/auto-invest/index/user-summary", params, sapiDefaultRate, &resp)
-}
-
-// OneTimeTransaction makes a one-time Auto-Invest purchase for a portfolio plan, an index or a set of target assets
+// OneTimeTransaction makes a one-time Auto-Invest purchase for a portfolio plan or a set of target assets
 func (e *Exchange) OneTimeTransaction(ctx context.Context, req *OneTimeTransactionRequest) (*AutoInvestOneTimeTransactionResponse, error) {
 	if err := common.NilGuard(req); err != nil {
 		return nil, err
@@ -219,8 +192,8 @@ func (e *Exchange) OneTimeTransaction(ctx context.Context, req *OneTimeTransacti
 	if req.SourceAsset.IsEmpty() {
 		return nil, fmt.Errorf("%w: source asset", currency.ErrCurrencyCodeEmpty)
 	}
-	if req.PlanID == 0 && req.IndexID == 0 && len(req.Details) == 0 {
-		return nil, fmt.Errorf("%w: give a plan ID, an index ID or portfolio details", errPortfolioDetailRequired)
+	if req.PlanID == 0 && len(req.Details) == 0 {
+		return nil, fmt.Errorf("%w: give a plan ID or portfolio details", errPortfolioDetailRequired)
 	}
 	params := url.Values{}
 	params.Set("sourceType", string(req.SourceType))
@@ -234,9 +207,6 @@ func (e *Exchange) OneTimeTransaction(ctx context.Context, req *OneTimeTransacti
 	}
 	if req.PlanID > 0 {
 		params.Set("planId", strconv.FormatUint(req.PlanID, 10))
-	}
-	if req.IndexID > 0 {
-		params.Set("indexId", strconv.FormatUint(req.IndexID, 10))
 	}
 	if err := setPortfolioDetailParams(params, req.Details); err != nil {
 		return nil, err
@@ -260,57 +230,6 @@ func (e *Exchange) GetOneTimeTransactionStatus(ctx context.Context, transactionI
 	}
 	var resp *AutoInvestOneTimeTransactionStatusResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpotSupplementary, http.MethodGet, "/sapi/v1/lending/auto-invest/one-off/status", params, sapiDefaultRate, &resp)
-}
-
-// IndexLinkedPlanRedemption redeems a percentage, such as 10, 20 or 100, of an index-linked plan's holdings
-func (e *Exchange) IndexLinkedPlanRedemption(ctx context.Context, indexID, redemptionPercentage uint64, requestID string) (*AutoInvestRedemptionResponse, error) {
-	if indexID == 0 {
-		return nil, errIndexIDIsRequired
-	}
-	if redemptionPercentage == 0 {
-		return nil, errInvalidPercentageAmount
-	}
-	params := url.Values{}
-	params.Set("indexId", strconv.FormatUint(indexID, 10))
-	if requestID != "" {
-		params.Set("requestId", requestID)
-	}
-	params.Set("redemptionPercentage", strconv.FormatUint(redemptionPercentage, 10))
-	var resp *AutoInvestRedemptionResponse
-	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpotSupplementary, http.MethodPost, "/sapi/v1/lending/auto-invest/redeem", params, autoInvestRedemptionRate, &resp)
-}
-
-// GetIndexLinkedPlanRedemption returns the redemptions of an index-linked plan redemption request
-func (e *Exchange) GetIndexLinkedPlanRedemption(ctx context.Context, req *IndexLinkedPlanRedemptionHistoryRequest) ([]IndexLinkedPlanRedemptionResponse, error) {
-	if err := common.NilGuard(req); err != nil {
-		return nil, err
-	}
-	if req.RequestID == "" {
-		return nil, errRequestIDRequired
-	}
-	params, err := historyPageParams(req.StartTime, req.EndTime, req.Current, req.Size)
-	if err != nil {
-		return nil, err
-	}
-	params.Set("requestId", req.RequestID)
-	if !req.Asset.IsEmpty() {
-		params.Set("asset", req.Asset.Upper().String())
-	}
-	var resp []IndexLinkedPlanRedemptionResponse
-	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpotSupplementary, http.MethodGet, "/sapi/v1/lending/auto-invest/redeem/history", params, sapiDefaultRate, &resp)
-}
-
-// GetIndexLinkedPlanRebalanceDetails returns index-linked plan rebalances
-func (e *Exchange) GetIndexLinkedPlanRebalanceDetails(ctx context.Context, req *EarnHistoryRequest) ([]IndexLinkedPlanRebalanceResponse, error) {
-	if err := common.NilGuard(req); err != nil {
-		return nil, err
-	}
-	params, err := historyPageParams(req.StartTime, req.EndTime, req.Current, req.Size)
-	if err != nil {
-		return nil, err
-	}
-	var resp []IndexLinkedPlanRebalanceResponse
-	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpotSupplementary, http.MethodGet, "/sapi/v1/lending/auto-invest/rebalance/history", params, sapiDefaultRate, &resp)
 }
 
 // setInvestmentPlanParams validates and sets the subscription schedule and portfolio shared by plan creation and

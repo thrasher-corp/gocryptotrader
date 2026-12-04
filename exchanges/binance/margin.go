@@ -464,6 +464,25 @@ func (e *Exchange) GetMarginPriceIndex(ctx context.Context, symbol currency.Pair
 	return resp, e.SendAPIKeyHTTPRequest(ctx, exchange.RestSpotSupplementary, http.MethodGet, common.EncodeURLValues("/sapi/v1/margin/priceIndex", params), getPriceMarginIndexRate, &resp)
 }
 
+// KeepaliveMarginUserDataStream extends the validity of the margin user data stream's listen key by 60 minutes
+// (Keepalive User Data Stream V2)
+func (e *Exchange) KeepaliveMarginUserDataStream(ctx context.Context) error {
+	return e.SendAPIKeyHTTPRequest(ctx, exchange.RestSpotSupplementary, http.MethodPut, "/sapi/v2/margin/listen-key", sapiDefaultRate, nil)
+}
+
+// StartMarginUserDataStream starts a user data stream for the cross and isolated margin accounts and returns its listen
+// key (Start User Data Stream V2)
+func (e *Exchange) StartMarginUserDataStream(ctx context.Context) (*MarginListenKeyResponse, error) {
+	var resp *MarginListenKeyResponse
+	return resp, e.SendAPIKeyHTTPRequest(ctx, exchange.RestSpotSupplementary, http.MethodPost, "/sapi/v2/margin/listen-key", sapiDefaultRate, &resp)
+}
+
+// CloseMarginUserDataStream closes the margin user data stream, which ends with an eventStreamTerminated event (Close
+// User Data Stream V2)
+func (e *Exchange) CloseMarginUserDataStream(ctx context.Context) error {
+	return e.SendAPIKeyHTTPRequest(ctx, exchange.RestSpotSupplementary, http.MethodDelete, "/sapi/v2/margin/listen-key", sapiDefaultRate, nil)
+}
+
 // GetForceLiquidationRecord returns the force liquidation records, newest first, of cross margin or of one isolated
 // symbol
 func (e *Exchange) GetForceLiquidationRecord(ctx context.Context, req *ForceLiquidationRecordRequest) (*ForceLiquidationRecordResponse, error) {
@@ -1079,31 +1098,4 @@ func (e *Exchange) GetMaxTransferOutAmount(ctx context.Context, assetName curren
 	}
 	var resp *MaxTransferOutAmountResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpotSupplementary, http.MethodGet, "/sapi/v1/margin/maxTransferable", params, maxTransferOutRate, &resp)
-}
-
-// CreateMarginListenToken creates a listen token that subscribes a WebSocket API connection to the margin account's
-// User Data Stream with WebsocketSubscribeUserDataStreamWithListenToken (Create Margin Account listenToken)
-func (e *Exchange) CreateMarginListenToken(ctx context.Context, arg *MarginListenTokenRequest) (*MarginListenTokenResponse, error) {
-	if err := common.NilGuard(arg); err != nil {
-		return nil, err
-	}
-	if arg.IsIsolated && arg.Symbol.IsEmpty() {
-		return nil, currency.ErrCurrencyPairEmpty
-	}
-	params := url.Values{}
-	if !arg.Symbol.IsEmpty() {
-		symbol, err := e.FormatSymbol(arg.Symbol, asset.Margin)
-		if err != nil {
-			return nil, err
-		}
-		params.Set("symbol", symbol)
-	}
-	if arg.IsIsolated {
-		params.Set("isIsolated", "true")
-	}
-	if arg.Validity > 0 {
-		params.Set("validity", strconv.FormatInt(arg.Validity.Milliseconds(), 10))
-	}
-	var resp *MarginListenTokenResponse
-	return resp, e.SendAPIKeyHTTPRequest(ctx, exchange.RestSpotSupplementary, http.MethodPost, common.EncodeURLValues("/sapi/v1/userListenToken", params), sapiUIDDefaultRate, &resp)
 }

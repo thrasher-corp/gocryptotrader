@@ -23,7 +23,6 @@ import (
 )
 
 var (
-	errBatchModifyPriceMatch          = errors.New("modify multiple orders takes no price match")
 	errBatchClosePosition             = errors.New("place multiple orders takes no close position orders")
 	errSymbolOrPairRequired           = errors.New("symbol or pair is required")
 	errSymbolAndPairMutuallyExclusive = errors.New("symbol and pair cannot be sent together")
@@ -657,9 +656,9 @@ func (e *Exchange) CoinMarginedFuturesCancelAllOpenOrders(ctx context.Context, s
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestCoinMargined, http.MethodDelete, "/dapi/v1/allOpenOrders", params, coinMarginedFuturesCancelRate, &resp)
 }
 
-// CoinMarginedFuturesModifyMultipleOrders modifies up to five coin margined futures limit orders through Modify
-// Multiple Orders, which takes no price match; an entry Binance rejects carries its error code and message instead of
-// the order
+// CoinMarginedFuturesModifyMultipleOrders modifies the prices and quantities of up to five coin margined futures limit
+// orders through Modify Multiple Orders; an entry Binance rejects carries its error code and message instead of the
+// order
 func (e *Exchange) CoinMarginedFuturesModifyMultipleOrders(ctx context.Context, orders []CoinMarginedFuturesModifyOrderRequest) ([]CoinMarginedFuturesModifyBatchOrderResponse, error) {
 	if len(orders) == 0 {
 		return nil, common.ErrEmptyParams
@@ -669,9 +668,6 @@ func (e *Exchange) CoinMarginedFuturesModifyMultipleOrders(ctx context.Context, 
 	}
 	batch := make([]map[string]string, len(orders))
 	for i := range orders {
-		if orders[i].PriceMatch != "" {
-			return nil, errBatchModifyPriceMatch
-		}
 		params, err := e.futuresModifyOrderParams(&orders[i])
 		if err != nil {
 			return nil, err
@@ -836,20 +832,12 @@ func (e *Exchange) futuresModifyOrderParams(req *CoinMarginedFuturesModifyOrderR
 	if req.Quantity <= 0 {
 		return nil, limits.ErrAmountBelowMin
 	}
-	if req.PriceMatch != "" && req.Price != 0 {
-		return nil, errPriceMatchWithPrice
-	}
-	if req.PriceMatch == "" && req.Price <= 0 {
+	if req.Price <= 0 {
 		return nil, limits.ErrPriceBelowMin
 	}
 	params.Set("side", string(req.Side))
 	params.Set("quantity", strconv.FormatFloat(req.Quantity, 'f', -1, 64))
-	if req.Price != 0 {
-		params.Set("price", strconv.FormatFloat(req.Price, 'f', -1, 64))
-	}
-	if req.PriceMatch != "" {
-		params.Set("priceMatch", string(req.PriceMatch))
-	}
+	params.Set("price", strconv.FormatFloat(req.Price, 'f', -1, 64))
 	if req.ModifyID != 0 {
 		params.Set("modifyId", strconv.FormatUint(req.ModifyID, 10))
 	}

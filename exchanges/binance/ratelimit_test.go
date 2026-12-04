@@ -53,9 +53,8 @@ func TestPoolBudgets(t *testing.T) {
 		{"auto-invest plan status", autoInvestPlanStatusPool, 3 * time.Second, 1, false},
 		{"auto-invest plan list", autoInvestPlanListPool, 3 * time.Second, 1, false},
 		{"auto-invest one-time transaction", autoInvestOneTimeTransactionPool, 3 * time.Second, 1, false},
-		{"auto-invest redemption", autoInvestRedemptionPool, 3 * time.Second, 1, false},
 		{"flexible loan LTV adjustment history", flexibleLoanLTVAdjustmentHistoryPool, time.Second, 5, false},
-		{"VIP loan application status", vipLoanApplicationStatusPool, time.Second, 5, false},
+		{"VIP loan application status", vipLoanApplicationStatusPool, time.Second, 1, false},
 		{"broker API key creation", brokerCreateAPIKeyPool, time.Second, 1, false},
 		{"broker API key deletion", brokerDeleteAPIKeyPool, time.Second, 1, false},
 		{"broker futures transfer", brokerFuturesTransferPool, time.Minute, 5000, false},
@@ -169,10 +168,10 @@ func TestEndpointCosts(t *testing.T) { //nolint:tparallel // Each case marks see
 		{getOpenOneCancelsTheOtherListRate, spotIPPool, 6, "GET /api/v3/openOrderList, WS openOrderLists.status"},
 		{currentOrderCountUsageRate, spotIPPool, 40, "GET /api/v3/rateLimit/order, WS account.rateLimits.orders"},
 		{wsSessionRate, spotIPPool, 2, "WS session.status and session.logout"},
-		{userDataStreamSubscribeRate, spotIPPool, 2, "WS userDataStream.subscribe.signature and userDataStream.subscribe.listenToken"},
+		{userDataStreamSubscribeRate, spotIPPool, 2, "WS userDataStream.subscribe.signature"},
 		// /sapi weight-1 defaults, used by every SAPI family
-		{sapiDefaultRate, sapiIPPool, 1, "weight-1 /sapi IP endpoints, and undocumented ones, which default to 1"},
-		{sapiUIDDefaultRate, sapiUIDPool, 1, "DELETE /sapi/v1/margin/orderList, GET /sapi/v1/managed-subaccount/deposit/address, POST /sapi/v1/userListenToken"},
+		{sapiDefaultRate, sapiIPPool, 1, "weight-1 /sapi IP endpoints, such as /sapi/v2/margin/listen-key, and undocumented ones, which default to 1"},
+		{sapiUIDDefaultRate, sapiUIDPool, 1, "DELETE /sapi/v1/margin/orderList, GET /sapi/v1/managed-subaccount/deposit/address"},
 		// Margin
 		{adjustCrossMarginMaxLeverageRate, marginMaxLeveragePool, 1, "POST /sapi/v1/margin/max-leverage: UID 3000 and 1 request per minute"},
 		{getIsolatedMarginAccountInfoRate, sapiIPPool, 10, "GET /sapi/v1/margin/isolated/account"},
@@ -301,7 +300,6 @@ func TestEndpointCosts(t *testing.T) { //nolint:tparallel // Each case marks see
 		{autoInvestPlanStatusRate, autoInvestPlanStatusPool, 1, "POST /sapi/v1/lending/auto-invest/plan/edit-status: one request every 3 seconds when last documented"},
 		{autoInvestPlanListRate, autoInvestPlanListPool, 1, "GET /sapi/v1/lending/auto-invest/plan/list: one request every 3 seconds when last documented"},
 		{autoInvestOneTimeTransactionRate, autoInvestOneTimeTransactionPool, 1, "POST /sapi/v1/lending/auto-invest/one-off: one request every 3 seconds when last documented"},
-		{autoInvestRedemptionRate, autoInvestRedemptionPool, 1, "POST /sapi/v1/lending/auto-invest/redeem: one request every 3 seconds when last documented"},
 		// Crypto Loan
 		{checkCollateralRepayRate, sapiIPPool, 6000, "GET /sapi/v2/loan/flexible/repay/rate"},
 		{adjustFlexibleLoanRate, sapiUIDPool, 6000, "POST /sapi/v2/loan/flexible/adjust/ltv"},
@@ -314,10 +312,6 @@ func TestEndpointCosts(t *testing.T) { //nolint:tparallel // Each case marks see
 		{flexibleLoanLTVAdjustmentHistoryRate, flexibleLoanLTVAdjustmentHistoryPool, 1, "GET /sapi/v2/loan/flexible/ltv/adjustment/history: UID 400, 5 a second"},
 		{getFlexibleLoanOngoingOrdersRate, sapiIPPool, 300, "GET /sapi/v2/loan/flexible/ongoing/orders"},
 		{flexibleLoanRepaymentHistoryRate, sapiIPPool, 400, "GET /sapi/v2/loan/flexible/repay/history"},
-		{cryptoLoansIncomeHistoryRate, sapiUIDPool, 6000, "GET /sapi/v1/loan/income"},
-		{getLoanBorrowHistoryRate, sapiIPPool, 400, "GET /sapi/v1/loan/borrow/history"},
-		{getLoanLTVAdjustmentHistoryRate, sapiIPPool, 400, "GET /sapi/v1/loan/ltv/adjustment/history"},
-		{repaymentHistoryRate, sapiIPPool, 400, "GET /sapi/v1/loan/repay/history"},
 		// VIP Loan
 		{getVIPBorrowInterestRate, sapiIPPool, 400, "GET /sapi/v1/loan/vip/request/interestRate"},
 		{getCollateralAssetDataRate, sapiIPPool, 400, "GET /sapi/v1/loan/vip/collateral/data"},
@@ -330,7 +324,7 @@ func TestEndpointCosts(t *testing.T) { //nolint:tparallel // Each case marks see
 		{getVIPLoanAccruedInterestRate, sapiIPPool, 400, "GET /sapi/v1/loan/vip/accruedInterest"},
 		{getVIPLoanOngoingOrdersRate, sapiIPPool, 400, "GET /sapi/v1/loan/vip/ongoing/orders"},
 		{getVIPLoanRepaymentHistoryRate, sapiIPPool, 400, "GET /sapi/v1/loan/vip/repay/history"},
-		{getApplicationStatusRate, vipLoanApplicationStatusPool, 1, "GET /sapi/v1/loan/vip/request/data: UID 400, 5 a second"},
+		{getApplicationStatusRate, vipLoanApplicationStatusPool, 1, "GET /sapi/v1/loan/vip/request/data: UID 400, 1 a second"},
 		// Convert
 		{getAllConvertPairsRate, sapiIPPool, 3000, "GET /sapi/v1/convert/exchangeInfo"},
 		{getOrderQuantityPrecisionPerAssetRate, sapiIPPool, 100, "GET /sapi/v1/convert/assetInfo"},
@@ -345,11 +339,10 @@ func TestEndpointCosts(t *testing.T) { //nolint:tparallel // Each case marks see
 		{placeTWAveragePriceNewOrderRate, sapiUIDPool, 3000, "POST /sapi/v1/algo/futures/newOrderTwap"},
 		{placeVPOrderRate, sapiUIDPool, 300, "POST /sapi/v1/algo/futures/newOrderVp"},
 		{spotTWAPNewOrderRate, sapiUIDPool, 3000, "POST /sapi/v1/algo/spot/newOrderTwap"},
-		// Fiat, Pay, Rebate and NFT
+		// Fiat, Pay and Rebate
 		{fiatDepositWithdrawHistRate, sapiUIDPool, 45000, "GET /sapi/v1/fiat/orders"},
 		{payTradeHistoryRate, sapiUIDPool, 3000, "GET /sapi/v1/pay/transactions"},
 		{spotRebateHistoryRate, sapiUIDPool, 12000, "GET /sapi/v1/rebate/taxQuery"},
-		{nftRate, sapiUIDPool, 3000, "GET /sapi/v1/nft endpoints, no longer documented"},
 		// Binance Link (CAAS)
 		{createAPIKeyForSubAccountRate, brokerCreateAPIKeyPool, 1, "POST /sapi/v1/broker/subAccountApi: IP 8, 1 key per sub-account a second"},
 		{deleteAPIKeyForSubAccountRate, brokerDeleteAPIKeyPool, 1, "DELETE /sapi/v1/broker/subAccountApi: 1 key per sub-account a second"},

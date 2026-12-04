@@ -16,6 +16,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/exchange/order/limits"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/kline"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/margin"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
@@ -1718,50 +1719,59 @@ func TestCoinMarginedFuturesModifyMultipleOrders(t *testing.T) {
 	_, err := e.CoinMarginedFuturesModifyMultipleOrders(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrEmptyParams, "CoinMarginedFuturesModifyMultipleOrders must reject no orders")
 	ensureTradablePairs(t)
-	_, err = e.CoinMarginedFuturesModifyMultipleOrders(t.Context(), []CoinMarginedFuturesModifyOrderRequest{{Symbol: coinmTradablePair, OrderID: 1, Side: SideBuy, Quantity: 1, PriceMatch: "QUEUE"}})
-	require.ErrorIs(t, err, errBatchModifyPriceMatch, "CoinMarginedFuturesModifyMultipleOrders must reject a price match")
 	_, err = e.CoinMarginedFuturesModifyMultipleOrders(t.Context(), []CoinMarginedFuturesModifyOrderRequest{{Symbol: coinmTradablePair, OrderID: 1, Side: SideBuy}})
 	require.ErrorIs(t, err, limits.ErrAmountBelowMin, "CoinMarginedFuturesModifyMultipleOrders must reject an order without a quantity")
-
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
-	result, err := e.CoinMarginedFuturesModifyMultipleOrders(t.Context(), []CoinMarginedFuturesModifyOrderRequest{
-		{Symbol: coinmTradablePair, OrderID: 20072994037, Side: SideBuy, Quantity: 2, Price: 30005, ModifyID: 1},
-		{Symbol: coinmTradablePair, OrigClientOrderID: "myOrder1", Side: SideSell, Quantity: 1, Price: 30006},
+	t.Run("rejects an order without a price", func(t *testing.T) {
+		t.Parallel()
+		_, err := e.CoinMarginedFuturesModifyMultipleOrders(t.Context(), []CoinMarginedFuturesModifyOrderRequest{
+			{Symbol: coinmTradablePair, OrderID: 20072994037, Side: SideBuy, Quantity: 2, Price: 30005},
+			{Symbol: coinmTradablePair, OrderID: 1, Side: SideBuy, Quantity: 1},
+		})
+		require.ErrorIs(t, err, limits.ErrPriceBelowMin, "CoinMarginedFuturesModifyMultipleOrders must reject an order without a price")
 	})
-	require.NoError(t, err, "CoinMarginedFuturesModifyMultipleOrders must not error")
-	if mockTests {
-		exp := []CoinMarginedFuturesModifyBatchOrderResponse{
-			{
-				OrderID:                 20072994037,
-				Symbol:                  "BTCUSD_PERP",
-				Pair:                    "BTCUSD",
-				Status:                  "PARTIALLY_FILLED",
-				ClientOrderID:           "LJ9R4QZDihCaS8UAOOLpgW",
-				ModifyID:                1,
-				Price:                   30005,
-				OriginalQuantity:        2,
-				ExecutedQuantity:        1,
-				CumulativeQuantity:      1,
-				TimeInForce:             "GTX",
-				OrderType:               "LIMIT",
-				ReduceOnly:              true,
-				ClosePosition:           true,
-				Side:                    "BUY",
-				PositionSide:            "LONG",
-				StopPrice:               29000,
-				WorkingType:             "MARK_PRICE",
-				PriceProtect:            true,
-				OriginalType:            "LIMIT",
-				PriceMatch:              "QUEUE",
-				SelfTradePreventionMode: "EXPIRE_MAKER",
-				UpdateTime:              types.Time(time.UnixMilli(1629182711600)),
-			},
-			{Code: -2022, Message: "ReduceOnly Order is rejected."},
+
+	t.Run("modifies the orders", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests {
+			sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
 		}
-		assert.Equal(t, exp, result, "CoinMarginedFuturesModifyMultipleOrders should decode every field and each rejection")
-	}
+		result, err := e.CoinMarginedFuturesModifyMultipleOrders(t.Context(), []CoinMarginedFuturesModifyOrderRequest{
+			{Symbol: coinmTradablePair, OrderID: 20072994037, Side: SideBuy, Quantity: 2, Price: 30005, ModifyID: 1},
+			{Symbol: coinmTradablePair, OrigClientOrderID: "myOrder1", Side: SideSell, Quantity: 1, Price: 30006},
+		})
+		require.NoError(t, err, "CoinMarginedFuturesModifyMultipleOrders must not error")
+		if mockTests {
+			exp := []CoinMarginedFuturesModifyBatchOrderResponse{
+				{
+					OrderID:                 20072994037,
+					Symbol:                  "BTCUSD_PERP",
+					Pair:                    "BTCUSD",
+					Status:                  "PARTIALLY_FILLED",
+					ClientOrderID:           "LJ9R4QZDihCaS8UAOOLpgW",
+					ModifyID:                1,
+					Price:                   30005,
+					OriginalQuantity:        2,
+					ExecutedQuantity:        1,
+					CumulativeQuantity:      1,
+					TimeInForce:             "GTX",
+					OrderType:               "LIMIT",
+					ReduceOnly:              true,
+					ClosePosition:           true,
+					Side:                    "BUY",
+					PositionSide:            "LONG",
+					StopPrice:               29000,
+					WorkingType:             "MARK_PRICE",
+					PriceProtect:            true,
+					OriginalType:            "LIMIT",
+					PriceMatch:              "QUEUE",
+					SelfTradePreventionMode: "EXPIRE_MAKER",
+					UpdateTime:              types.Time(time.UnixMilli(1629182711600)),
+				},
+				{Code: -2022, Message: "ReduceOnly Order is rejected."},
+			}
+			assert.Equal(t, exp, result, "CoinMarginedFuturesModifyMultipleOrders should decode every field and each rejection")
+		}
+	})
 }
 
 func TestCoinMarginedFuturesBatchOrder(t *testing.T) {
@@ -1944,46 +1954,79 @@ func TestCoinMarginedFuturesModifyOrder(t *testing.T) {
 	require.ErrorIs(t, err, limits.ErrAmountBelowMin, "CoinMarginedFuturesModifyOrder must reject an empty quantity")
 	req.Quantity = 2
 	_, err = e.CoinMarginedFuturesModifyOrder(t.Context(), req)
-	require.ErrorIs(t, err, limits.ErrPriceBelowMin, "CoinMarginedFuturesModifyOrder must reject an empty price without a price match")
+	require.ErrorIs(t, err, limits.ErrPriceBelowMin, "CoinMarginedFuturesModifyOrder must reject an empty price")
 	req.Price = 30005
-	req.PriceMatch = "QUEUE"
-	_, err = e.CoinMarginedFuturesModifyOrder(t.Context(), req)
-	require.ErrorIs(t, err, errPriceMatchWithPrice, "CoinMarginedFuturesModifyOrder must reject a price match with a price")
-	req.PriceMatch = ""
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
-	req.ModifyID = 1
-	result, err := e.CoinMarginedFuturesModifyOrder(t.Context(), req)
-	require.NoError(t, err, "CoinMarginedFuturesModifyOrder must not error")
-	if mockTests {
-		exp := &CoinMarginedFuturesModifyOrderResponse{
-			OrderID:                 20072994037,
-			Symbol:                  "BTCUSD_PERP",
-			Pair:                    "BTCUSD",
-			Status:                  "PARTIALLY_FILLED",
-			ClientOrderID:           "LJ9R4QZDihCaS8UAOOLpgW",
-			ModifyID:                1,
-			Price:                   30005,
-			OriginalQuantity:        2,
-			ExecutedQuantity:        1,
-			CumulativeQuantity:      1,
-			TimeInForce:             "GTX",
-			OrderType:               "LIMIT",
-			ReduceOnly:              true,
-			ClosePosition:           true,
-			Side:                    "BUY",
-			PositionSide:            "LONG",
-			StopPrice:               29000,
-			WorkingType:             "MARK_PRICE",
-			PriceProtect:            true,
-			OriginalType:            "LIMIT",
-			PriceMatch:              "QUEUE",
-			SelfTradePreventionMode: "EXPIRE_MAKER",
-			UpdateTime:              types.Time(time.UnixMilli(1629182711600)),
+	t.Run("modifies the order", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests {
+			sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
 		}
-		assert.Equal(t, exp, result, "CoinMarginedFuturesModifyOrder should decode every field")
+		req.ModifyID = 1
+		result, err := e.CoinMarginedFuturesModifyOrder(t.Context(), req)
+		require.NoError(t, err, "CoinMarginedFuturesModifyOrder must not error")
+		if mockTests {
+			exp := &CoinMarginedFuturesModifyOrderResponse{
+				OrderID:                 20072994037,
+				Symbol:                  "BTCUSD_PERP",
+				Pair:                    "BTCUSD",
+				Status:                  "PARTIALLY_FILLED",
+				ClientOrderID:           "LJ9R4QZDihCaS8UAOOLpgW",
+				ModifyID:                1,
+				Price:                   30005,
+				OriginalQuantity:        2,
+				ExecutedQuantity:        1,
+				CumulativeQuantity:      1,
+				TimeInForce:             "GTX",
+				OrderType:               "LIMIT",
+				ReduceOnly:              true,
+				ClosePosition:           true,
+				Side:                    "BUY",
+				PositionSide:            "LONG",
+				StopPrice:               29000,
+				WorkingType:             "MARK_PRICE",
+				PriceProtect:            true,
+				OriginalType:            "LIMIT",
+				PriceMatch:              "QUEUE",
+				SelfTradePreventionMode: "EXPIRE_MAKER",
+				UpdateTime:              types.Time(time.UnixMilli(1629182711600)),
+			}
+			assert.Equal(t, exp, result, "CoinMarginedFuturesModifyOrder should decode every field")
+		}
+	})
+}
+
+func TestFuturesModifyOrderParams(t *testing.T) {
+	t.Parallel()
+	ensureTradablePairs(t)
+	symbol, err := e.FormatSymbol(coinmTradablePair, asset.CoinMarginedFutures)
+	require.NoError(t, err, "FormatSymbol must not error")
+	for _, tc := range []struct {
+		name string
+		req  *CoinMarginedFuturesModifyOrderRequest
+		exp  url.Values
+		err  error
+	}{
+		{name: "nil request", err: common.ErrNilPointer},
+		{name: "without a price", req: &CoinMarginedFuturesModifyOrderRequest{Symbol: coinmTradablePair, OrderID: 1, Side: SideBuy, Quantity: 2}, err: limits.ErrPriceBelowMin},
+		{name: "with a negative price", req: &CoinMarginedFuturesModifyOrderRequest{Symbol: coinmTradablePair, OrderID: 1, Side: SideBuy, Quantity: 2, Price: -1}, err: limits.ErrPriceBelowMin},
+		{
+			name: "with a price and quantity",
+			req:  &CoinMarginedFuturesModifyOrderRequest{Symbol: coinmTradablePair, OrderID: 20072994037, Side: SideBuy, Quantity: 2, Price: 30005.5},
+			exp:  url.Values{"symbol": {symbol}, "orderId": {"20072994037"}, "side": {"BUY"}, "quantity": {"2"}, "price": {"30005.5"}},
+		},
+		{
+			name: "with a modify ID",
+			req:  &CoinMarginedFuturesModifyOrderRequest{Symbol: coinmTradablePair, OrigClientOrderID: "myOrder1", Side: SideSell, Quantity: 1, Price: 30006, ModifyID: 7},
+			exp:  url.Values{"symbol": {symbol}, "origClientOrderId": {"myOrder1"}, "side": {"SELL"}, "quantity": {"1"}, "price": {"30006"}, "modifyId": {"7"}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			params, err := e.futuresModifyOrderParams(tc.req)
+			require.ErrorIs(t, err, tc.err, "futuresModifyOrderParams must return the expected error")
+			assert.Equal(t, tc.exp, params, "futuresModifyOrderParams should send the price and quantity Binance requires")
+		})
 	}
 }
 

@@ -305,10 +305,12 @@ func (e *Exchange) Setup(exch *config.Exchange) error {
 	// - Options public, private and market
 	// - USDⓈ-M public, private and market
 	// - COIN-M private and market
+	// - Margin private, which Binance serves from the USDⓈ-M host's /private route
 	// A generator returns nothing for a disabled asset, or for a private connection when not authenticated
 	// so the manager skips that connection instead of failing all
 	// Binance documents each product's market stream limit, 1024 streams a connection for USDⓈ-M and COIN-M and 200 for
-	// options; a private connection, carrying its account's listen key, takes its product's limit
+	// options; a private connection, carrying its account's listen key, takes its product's limit, and margin's takes
+	// the USDⓈ-M limit of its host
 	for _, c := range []struct {
 		filter                 string
 		url                    string
@@ -325,6 +327,7 @@ func (e *Exchange) Setup(exch *config.Exchange) error {
 		{optionsPublicFilter, urlConf[exchange.WebsocketOptions] + fstreamPublicRoute, e.generateOptionsPublicSubscriptions, e.SubscribeDerivatives, e.UnsubscribeDerivatives, e.wsHandleOptionsData, 200},
 		{optionsMarketFilter, urlConf[exchange.WebsocketOptions] + fstreamMarketRoute, e.generateOptionsMarketSubscriptions, e.SubscribeDerivatives, e.UnsubscribeDerivatives, e.wsHandleOptionsData, 200},
 		{optionsPrivateFilter, urlConf[exchange.WebsocketOptions] + fstreamPrivateRoute, e.generateOptionsUserDataSubscriptions, e.SubscribeUserData, e.UnsubscribeUserData, e.wsHandleOptionsUserData, 200},
+		{marginPrivateFilter, urlConf[exchange.WebsocketUSDTMargined] + fstreamPrivateRoute, e.generateMarginUserDataSubscriptions, e.SubscribeUserData, e.UnsubscribeUserData, e.wsHandleMarginUserData, 1024},
 	} {
 		if err := e.Websocket.SetupNewConnection(&websocket.ConnectionSetup{
 			MessageFilter:         c.filter,
@@ -345,12 +348,12 @@ func (e *Exchange) Setup(exch *config.Exchange) error {
 	// The WebSocket API connects after the market data connections, so a slow WebSocket API host does not hold them
 	// back. A WebSocket API connection kept from an earlier setup must not serve requests once this one connects
 	e.wsAPI.set(nil, 0)
-	// The WebSocket API serves order requests, the spot and margin User Data Streams and market data requests. It is
-	// an optional connection, so an outage of it leaves the market data streams up, with orders going over REST, while
-	// the connection monitor tries it again. Spot orders go over it while it is connected and authenticated websocket use
-	// is on, and over REST otherwise. It is registered only when spot or margin is enabled here, and with authenticated
-	// websocket use it subscribes, each time it connects, the User Data Streams of the accounts then enabled, so an
-	// account enabled later gets its stream when the connection next connects, or after a restart when neither was
+	// The WebSocket API serves order requests, the spot User Data Stream and market data requests. It is an optional
+	// connection, so an outage of it leaves the market data streams up, with orders going over REST, while the
+	// connection monitor tries it again. Spot orders go over it while it is connected and authenticated websocket use is
+	// on, and over REST otherwise. It is registered only when spot or margin is enabled here, and with authenticated
+	// websocket use it subscribes, each time it connects, the spot account's User Data Stream when spot is then enabled,
+	// so spot enabled later gets its stream when the connection next connects, or after a restart when neither was
 	// enabled here, with polls standing in for its stream until then
 	if e.CurrencyPairs.IsAssetEnabled(asset.Spot) == nil || e.CurrencyPairs.IsAssetEnabled(asset.Margin) == nil {
 		apiSetup := e.spotWebsocketAPIConnectionSetup(exch)

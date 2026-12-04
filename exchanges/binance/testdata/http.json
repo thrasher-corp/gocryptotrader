@@ -17677,67 +17677,6 @@
     }
    ]
   },
-  "/sapi/v1/lending/auto-invest/index/info": {
-   "GET": [
-    {
-     "data": {
-      "indexId": 1,
-      "indexName": "BINANCE TOP 10 EW",
-      "status": "RUNNING",
-      "assetAllocation": [
-       {
-        "targetAsset": "ADA",
-        "allocation": "10"
-       },
-       {
-        "targetAsset": "BTC",
-        "allocation": "10"
-       }
-      ]
-     },
-     "queryString": "indexId=1\u0026recvWindow=5000\u0026signature=x\u0026timestamp=1",
-     "bodyParams": "",
-     "headers": {}
-    }
-   ]
-  },
-  "/sapi/v1/lending/auto-invest/index/user-summary": {
-   "GET": [
-    {
-     "data": {
-      "indexId": 1,
-      "totalInvestedInUSD": "114.555",
-      "currentInvestedInUSD": "101.2",
-      "pnlInUSD": "-13.355",
-      "roi": "-0.1166",
-      "assetAllocation": [
-       {
-        "targetAsset": "ADA",
-        "allocation": "10"
-       }
-      ],
-      "details": [
-       {
-        "targetAsset": "ADA",
-        "averagePriceInUSD": "0.64",
-        "totalInvestedInUSD": "11.4555",
-        "currentInvestedInUSD": "10.12",
-        "purchasedAmount": "17.89",
-        "pnlInUSD": "-1.3355",
-        "roi": "-0.1166",
-        "percentage": "10",
-        "availableAmount": "15.89",
-        "redeemedAmount": "2",
-        "assetValueInUSD": "10.12"
-       }
-      ]
-     },
-     "queryString": "indexId=1\u0026recvWindow=5000\u0026signature=x\u0026timestamp=1",
-     "bodyParams": "",
-     "headers": {}
-    }
-   ]
-  },
   "/sapi/v1/lending/auto-invest/one-off": {
    "POST": [
     {
@@ -17912,73 +17851,6 @@
     }
    ]
   },
-  "/sapi/v1/lending/auto-invest/rebalance/history": {
-   "GET": [
-    {
-     "data": [
-      {
-       "indexId": 1,
-       "indexName": "BINANCE TOP 10 EW",
-       "rebalanceId": 11,
-       "status": "SUCCESS",
-       "rebalanceFee": "10",
-       "rebalanceFeeUnit": "USDT",
-       "transactionDetails": [
-        {
-         "asset": "BTC",
-         "transactionDateTime": 1744156800000,
-         "rebalanceDirection": "BUY",
-         "rebalanceAmount": "0.005"
-        },
-        {
-         "asset": "ETH",
-         "transactionDateTime": 1744156800000,
-         "rebalanceDirection": "SELL",
-         "rebalanceAmount": "0.05"
-        }
-       ]
-      }
-     ],
-     "queryString": "current=1\u0026endTime=1744190254944\u0026recvWindow=5000\u0026signature=x\u0026size=100\u0026startTime=1744103854944\u0026timestamp=1",
-     "bodyParams": "",
-     "headers": {}
-    }
-   ]
-  },
-  "/sapi/v1/lending/auto-invest/redeem": {
-   "POST": [
-    {
-     "data": {
-      "redemptionId": 19
-     },
-     "queryString": "indexId=1\u0026recvWindow=5000\u0026redemptionPercentage=30\u0026signature=x\u0026timestamp=1",
-     "bodyParams": "",
-     "headers": {}
-    }
-   ]
-  },
-  "/sapi/v1/lending/auto-invest/redeem/history": {
-   "GET": [
-    {
-     "data": [
-      {
-       "indexId": 1,
-       "indexName": "BINANCE TOP 10 EW",
-       "redemptionId": 11,
-       "status": "SUCCESS",
-       "asset": "ETH",
-       "amount": "0.005",
-       "redemptionDateTime": 1744156800000,
-       "transactionFee": "0.00001",
-       "transactionFeeUnit": "ETH"
-      }
-     ],
-     "queryString": "asset=ETH\u0026endTime=1744190254944\u0026recvWindow=5000\u0026requestId=123123\u0026signature=x\u0026size=10\u0026startTime=1744103854944\u0026timestamp=1",
-     "bodyParams": "",
-     "headers": {}
-    }
-   ]
-  },
   "/sapi/v1/lending/auto-invest/source-asset/list": {
    "GET": [
     {
@@ -17995,7 +17867,7 @@
        }
       ]
      },
-     "queryString": "flexibleAllowedToUse=true\u0026indexId=1\u0026recvWindow=5000\u0026signature=x\u0026sourceType=MAIN_SITE\u0026targetAsset=BTC\u0026timestamp=1\u0026usageType=RECURRING",
+     "queryString": "flexibleAllowedToUse=true\u0026recvWindow=5000\u0026signature=x\u0026sourceType=MAIN_SITE\u0026targetAsset=BTC\u0026timestamp=1\u0026usageType=RECURRING",
      "bodyParams": "",
      "headers": {}
     }
@@ -18046,98 +17918,6 @@
       }
      ],
      "queryString": "hisRoiType=THREE_YEAR\u0026recvWindow=5000\u0026signature=x\u0026targetAsset=ETH\u0026timestamp=1",
-     "bodyParams": "",
-     "headers": {}
-    }
-   ]
-  },
-  "/sapi/v1/loan/borrow/history": {
-   "GET": [
-    {
-     "data": {
-      "rows": [
-       {
-        "orderId": 100000001,
-        "loanCoin": "USDT",
-        "initialLoanAmount": "10000",
-        "hourlyInterestRate": "0.000057",
-        "loanTerm": "7",
-        "collateralCoin": "BTC",
-        "initialCollateralAmount": "0.2",
-        "borrowTime": 1744156800000,
-        "status": "Repaid"
-       }
-      ],
-      "total": 1
-     },
-     "queryString": "collateralCoin=BTC\u0026current=1\u0026endTime=1744190254944\u0026limit=100\u0026loanCoin=USDT\u0026recvWindow=5000\u0026signature=x\u0026startTime=1744103854944\u0026timestamp=1",
-     "bodyParams": "",
-     "headers": {}
-    }
-   ]
-  },
-  "/sapi/v1/loan/income": {
-   "GET": [
-    {
-     "data": [
-      {
-       "asset": "USDT",
-       "type": "borrowIn",
-       "amount": "100",
-       "timestamp": 1744156800000,
-       "tranId": "80423589583"
-      }
-     ],
-     "queryString": "asset=USDT\u0026endTime=1744190254944\u0026limit=100\u0026recvWindow=5000\u0026signature=x\u0026startTime=1744103854944\u0026timestamp=1",
-     "bodyParams": "",
-     "headers": {}
-    }
-   ]
-  },
-  "/sapi/v1/loan/ltv/adjustment/history": {
-   "GET": [
-    {
-     "data": {
-      "rows": [
-       {
-        "loanCoin": "USDT",
-        "collateralCoin": "BTC",
-        "direction": "ADDITIONAL",
-        "amount": "0.01",
-        "preLTV": "0.78",
-        "afterLTV": "0.56",
-        "adjustTime": 1744156800000,
-        "orderId": 756783308056935434
-       }
-      ],
-      "total": 1
-     },
-     "queryString": "collateralCoin=BTC\u0026current=1\u0026endTime=1744190254944\u0026limit=100\u0026loanCoin=USDT\u0026recvWindow=5000\u0026signature=x\u0026startTime=1744103854944\u0026timestamp=1",
-     "bodyParams": "",
-     "headers": {}
-    }
-   ]
-  },
-  "/sapi/v1/loan/repay/history": {
-   "GET": [
-    {
-     "data": {
-      "rows": [
-       {
-        "loanCoin": "USDT",
-        "repayAmount": "10000",
-        "collateralCoin": "BTC",
-        "collateralUsed": "0.0123",
-        "collateralReturn": "0.1877",
-        "repayType": "2",
-        "repayStatus": "Repaid",
-        "repayTime": 1744156800000,
-        "orderId": 756783308056935434
-       }
-      ],
-      "total": 1
-     },
-     "queryString": "collateralCoin=BTC\u0026current=1\u0026endTime=1744190254944\u0026limit=100\u0026loanCoin=USDT\u0026recvWindow=5000\u0026signature=x\u0026startTime=1744103854944\u0026timestamp=1",
      "bodyParams": "",
      "headers": {}
     }
@@ -20703,430 +20483,6 @@
     }
    ]
   },
-  "/sapi/v1/mining/hash-transfer/config": {
-   "POST": [
-    {
-     "data": {
-      "code": 0,
-      "msg": "",
-      "data": 171
-     },
-     "queryString": "algo=sha256\u0026endDate=1744190254944\u0026hashRate=600000000000\u0026recvWindow=5000\u0026signature=x\u0026startDate=1744103854944\u0026timestamp=1\u0026toPoolUser=S19pro\u0026userName=sams",
-     "bodyParams": "",
-     "headers": {}
-    }
-   ]
-  },
-  "/sapi/v1/mining/hash-transfer/config/cancel": {
-   "POST": [
-    {
-     "data": {
-      "code": 0,
-      "msg": "",
-      "data": true
-     },
-     "queryString": "configId=189\u0026recvWindow=5000\u0026signature=x\u0026timestamp=1\u0026userName=sams",
-     "bodyParams": "",
-     "headers": {}
-    }
-   ]
-  },
-  "/sapi/v1/mining/hash-transfer/config/details/list": {
-   "GET": [
-    {
-     "data": {
-      "code": 0,
-      "msg": "",
-      "data": {
-       "configDetails": [
-        {
-         "configId": 168,
-         "poolUsername": "sams",
-         "toPoolUsername": "S19pro",
-         "algoName": "sha256",
-         "hashRate": 600000000000,
-         "startDay": 20250408,
-         "endDay": 20250409,
-         "status": 1,
-         "type": 1
-        }
-       ],
-       "totalNum": 21,
-       "pageSize": 20
-      }
-     },
-     "queryString": "pageIndex=10\u0026pageSize=20\u0026recvWindow=5000\u0026signature=x\u0026timestamp=1",
-     "bodyParams": "",
-     "headers": {}
-    }
-   ]
-  },
-  "/sapi/v1/mining/hash-transfer/profit/details": {
-   "GET": [
-    {
-     "data": {
-      "code": 0,
-      "msg": "",
-      "data": {
-       "profitTransferDetails": [
-        {
-         "poolUsername": "sams",
-         "toPoolUsername": "S19pro",
-         "algoName": "sha256",
-         "hashRate": 600000000000,
-         "day": 20250408,
-         "amount": 0.2256872,
-         "coinName": "BTC"
-        }
-       ],
-       "totalNum": 8,
-       "pageSize": 20
-      }
-     },
-     "queryString": "configId=168\u0026pageIndex=10\u0026pageSize=20\u0026recvWindow=5000\u0026signature=x\u0026timestamp=1",
-     "bodyParams": "",
-     "headers": {}
-    }
-   ]
-  },
-  "/sapi/v1/mining/payment/list": {
-   "GET": [
-    {
-     "data": {
-      "code": 0,
-      "msg": "",
-      "data": {
-       "accountProfits": [
-        {
-         "time": 1744156800000,
-         "type": 31,
-         "hashTransfer": 200000000000,
-         "transferAmount": 0.02180958,
-         "dayHashRate": 129129903378244,
-         "profitAmount": 8.6083060304,
-         "coinName": "BTC",
-         "status": 2
-        }
-       ],
-       "totalNum": 3,
-       "pageSize": 100
-      }
-     },
-     "queryString": "algo=sha256\u0026coin=BTC\u0026endDate=1744190254944\u0026pageIndex=1\u0026pageSize=100\u0026recvWindow=5000\u0026signature=x\u0026startDate=1744103854944\u0026timestamp=1\u0026userName=sams",
-     "bodyParams": "",
-     "headers": {}
-    }
-   ]
-  },
-  "/sapi/v1/mining/payment/other": {
-   "GET": [
-    {
-     "data": {
-      "code": 0,
-      "msg": "",
-      "data": {
-       "otherProfits": [
-        {
-         "time": 1744156800000,
-         "coinName": "BTC",
-         "type": 4,
-         "profitAmount": 0.0011859,
-         "status": 2
-        }
-       ],
-       "totalNum": 3,
-       "pageSize": 10
-      }
-     },
-     "queryString": "algo=sha256\u0026coin=BTC\u0026endDate=1744190254944\u0026pageIndex=1\u0026pageSize=10\u0026recvWindow=5000\u0026signature=x\u0026startDate=1744103854944\u0026timestamp=1\u0026userName=sams",
-     "bodyParams": "",
-     "headers": {}
-    }
-   ]
-  },
-  "/sapi/v1/mining/payment/uid": {
-   "GET": [
-    {
-     "data": {
-      "code": 0,
-      "msg": "",
-      "data": {
-       "accountProfits": [
-        {
-         "time": 1744156800000,
-         "coinName": "BTC",
-         "type": 2,
-         "puid": 59985472,
-         "subName": "sams",
-         "amount": 0.09186957
-        }
-       ],
-       "totalNum": 3,
-       "pageSize": 100
-      }
-     },
-     "queryString": "algo=sha256\u0026endDate=1744190254944\u0026pageIndex=1\u0026pageSize=100\u0026recvWindow=5000\u0026signature=x\u0026startDate=1744103854944\u0026timestamp=1",
-     "bodyParams": "",
-     "headers": {}
-    }
-   ]
-  },
-  "/sapi/v1/mining/pub/algoList": {
-   "GET": [
-    {
-     "data": {
-      "code": 0,
-      "msg": "",
-      "data": [
-       {
-        "algoName": "sha256",
-        "algoId": 1,
-        "poolIndex": 0,
-        "unit": "h/s"
-       },
-       {
-        "algoName": "Ethash",
-        "algoId": 2,
-        "poolIndex": 1,
-        "unit": "h/s"
-       }
-      ]
-     },
-     "queryString": "",
-     "bodyParams": "",
-     "headers": {}
-    }
-   ]
-  },
-  "/sapi/v1/mining/pub/coinList": {
-   "GET": [
-    {
-     "data": {
-      "code": 0,
-      "msg": "",
-      "data": [
-       {
-        "coinName": "BTC",
-        "coinId": 1,
-        "poolIndex": 0,
-        "algoId": 1,
-        "algoName": "sha256"
-       },
-       {
-        "coinName": "BCH",
-        "coinId": 2,
-        "poolIndex": 1,
-        "algoId": 1,
-        "algoName": "sha256"
-       }
-      ]
-     },
-     "queryString": "",
-     "bodyParams": "",
-     "headers": {}
-    }
-   ]
-  },
-  "/sapi/v1/mining/statistics/user/list": {
-   "GET": [
-    {
-     "data": {
-      "code": 0,
-      "msg": "",
-      "data": [
-       {
-        "type": "H_hashrate",
-        "userName": "sams",
-        "list": [
-         {
-          "time": 1744106400000,
-          "hashrate": "1268999325463.58",
-          "reject": "0.0021"
-         }
-        ]
-       }
-      ]
-     },
-     "queryString": "algo=sha256\u0026recvWindow=5000\u0026signature=x\u0026timestamp=1\u0026userName=sams",
-     "bodyParams": "",
-     "headers": {}
-    }
-   ]
-  },
-  "/sapi/v1/mining/statistics/user/status": {
-   "GET": [
-    {
-     "data": {
-      "code": 0,
-      "msg": "",
-      "data": {
-       "fifteenMinHashRate": "457835490067496409.00000000",
-       "dayHashRate": "214289268068874127.65000000",
-       "validNum": 3,
-       "invalidNum": 17562,
-       "profitToday": {
-        "BTC": "0.00314332",
-        "BCH": "106.61586001"
-       },
-       "profitYesterday": {
-        "BTC": "0.00314332",
-        "BCH": "106.61586001"
-       },
-       "userName": "sams",
-       "unit": "h/s",
-       "algo": "sha256"
-      }
-     },
-     "queryString": "algo=sha256\u0026recvWindow=5000\u0026signature=x\u0026timestamp=1\u0026userName=sams",
-     "bodyParams": "",
-     "headers": {}
-    }
-   ]
-  },
-  "/sapi/v1/mining/worker/detail": {
-   "GET": [
-    {
-     "data": {
-      "code": 0,
-      "msg": "",
-      "data": [
-       {
-        "workerName": "bhdc1.16A10404B",
-        "type": "H_hashrate",
-        "hashrateDatas": [
-         {
-          "time": 1744106400000,
-          "hashrate": "1268999325463",
-          "reject": 1
-         }
-        ]
-       }
-      ]
-     },
-     "queryString": "algo=sha256\u0026recvWindow=5000\u0026signature=x\u0026timestamp=1\u0026userName=sams\u0026workerName=bhdc1.16A10404B",
-     "bodyParams": "",
-     "headers": {}
-    }
-   ]
-  },
-  "/sapi/v1/mining/worker/list": {
-   "GET": [
-    {
-     "data": {
-      "code": 0,
-      "msg": "",
-      "data": {
-       "workerDatas": [
-        {
-         "workerId": "1420554439452400131",
-         "workerName": "2X73",
-         "status": 1,
-         "hashRate": 13421772800000,
-         "dayHashRate": 12697781298013.66,
-         "rejectRate": 0.01,
-         "lastShareTime": 1744190000000
-        }
-       ],
-       "totalNum": 18530,
-       "pageSize": 20
-      }
-     },
-     "queryString": "algo=sha256\u0026recvWindow=5000\u0026signature=x\u0026sort=1\u0026sortColumn=2\u0026timestamp=1\u0026userName=sams\u0026workerStatus=1",
-     "bodyParams": "",
-     "headers": {}
-    }
-   ]
-  },
-  "/sapi/v1/nft/history/deposit": {
-   "GET": [
-    {
-     "data": {
-      "total": 1,
-      "list": [
-       {
-        "network": "ETH",
-        "txID": "0x5759dfe9983a4c7619bce9bc736bb6c26f804091753bf66fa91e7cd5cfeebafd",
-        "contractAdrress": "0xe507c961ee127d4439977a61af39c34eafee0dc6",
-        "tokenId": "10014",
-        "timestamp": 1744150000000
-       }
-      ]
-     },
-     "queryString": "endTime=1744190254944\u0026limit=10\u0026page=40\u0026recvWindow=5000\u0026signature=x\u0026startTime=1744103854944\u0026timestamp=1",
-     "bodyParams": "",
-     "headers": {}
-    }
-   ]
-  },
-  "/sapi/v1/nft/history/transactions": {
-   "GET": [
-    {
-     "data": {
-      "total": 1,
-      "list": [
-       {
-        "orderNo": "1_470502070600699904",
-        "tokens": [
-         {
-          "network": "BSC",
-          "tokenId": "216000000496",
-          "contractAddress": "MYSTERY_BOX0000087"
-         }
-        ],
-        "tradeTime": 1744150000000,
-        "tradeAmount": "19.60000000",
-        "tradeCurrency": "BNB"
-       }
-      ]
-     },
-     "queryString": "endTime=1744190254944\u0026limit=10\u0026orderType=1\u0026page=40\u0026recvWindow=5000\u0026signature=x\u0026startTime=1744103854944\u0026timestamp=1",
-     "bodyParams": "",
-     "headers": {}
-    }
-   ]
-  },
-  "/sapi/v1/nft/history/withdraw": {
-   "GET": [
-    {
-     "data": {
-      "total": 178,
-      "list": [
-       {
-        "network": "ETH",
-        "txID": "0x2be5eed31d787fdb4880bc631c8e76bdfb6150e137f5cf1732e0416ea206f57f",
-        "contractAdrress": "0xe507c961ee127d4439977a61af39c34eafee0dc6",
-        "tokenId": "1000001247",
-        "timestamp": 1744150000000,
-        "fee": 0.1,
-        "feeAsset": "ETH"
-       }
-      ]
-     },
-     "queryString": "endTime=1744190254944\u0026limit=10\u0026page=40\u0026recvWindow=5000\u0026signature=x\u0026startTime=1744103854944\u0026timestamp=1",
-     "bodyParams": "",
-     "headers": {}
-    }
-   ]
-  },
-  "/sapi/v1/nft/user/getAsset": {
-   "GET": [
-    {
-     "data": {
-      "total": 347,
-      "list": [
-       {
-        "network": "BSC",
-        "contractAddress": "REGULAR11234567891779",
-        "tokenId": "100900000017"
-       }
-      ]
-     },
-     "queryString": "limit=10\u0026page=20\u0026recvWindow=5000\u0026signature=x\u0026timestamp=1",
-     "bodyParams": "",
-     "headers": {}
-    }
-   ]
-  },
   "/sapi/v1/pay/transactions": {
    "GET": [
     {
@@ -22768,28 +22124,6 @@
     }
    ]
   },
-  "/sapi/v1/userListenToken": {
-   "POST": [
-    {
-     "data": {
-      "token": "6xXxePXwZRjVSHKhzUCCGnmN3fkvMTXru+pYJS8RwijXk9Vcyr3rkwfVOTcP2OkONqciYA",
-      "expirationTime": 1758792204196
-     },
-     "queryString": "",
-     "bodyParams": "",
-     "headers": {}
-    },
-    {
-     "data": {
-      "token": "Kp3vQw7ZtRb2NcYx9LmHs4DfGjUaE8WoXi1TeVkPn6BqzCyJr5AgMd0OuSlFh",
-      "expirationTime": 1758709404196
-     },
-     "queryString": "isIsolated=true\u0026symbol=BTCUSDT\u0026validity=3600000",
-     "bodyParams": "",
-     "headers": {}
-    }
-   ]
-  },
   "/sapi/v2/broker/subAccountApi/ipRestriction": {
    "POST": [
     {
@@ -23157,6 +22491,34 @@
       }
      ],
      "queryString": "coin=USDT\u0026endTime=1744190254944\u0026network=ETH\u0026recvWindow=5000\u0026signature=x\u0026startTime=1744103854944\u0026timestamp=1\u0026travelRuleStatus=0\u0026withdrawOrderId=WITHDRAWtest123",
+     "bodyParams": "",
+     "headers": {}
+    }
+   ]
+  },
+  "/sapi/v2/margin/listen-key": {
+   "DELETE": [
+    {
+     "data": {},
+     "queryString": "",
+     "bodyParams": "",
+     "headers": {}
+    }
+   ],
+   "POST": [
+    {
+     "data": {
+      "listenKey": "T3ee22BIYuWqmvne0HNq2A2WsFlEtLhvWCtItw6ffhhd"
+     },
+     "queryString": "",
+     "bodyParams": "",
+     "headers": {}
+    }
+   ],
+   "PUT": [
+    {
+     "data": {},
+     "queryString": "",
      "bodyParams": "",
      "headers": {}
     }

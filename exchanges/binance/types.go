@@ -416,20 +416,6 @@ const (
 	LTVAdjustmentDirectionReduced    LTVAdjustmentDirection = "REDUCED"
 )
 
-// CryptoLoanIncomeType is the type parameter of the crypto loan income history, and the type its records report
-type CryptoLoanIncomeType string
-
-// Crypto loan income types, in Binance's camel case
-const (
-	CryptoLoanIncomeTypeBorrowIn                         CryptoLoanIncomeType = "borrowIn"
-	CryptoLoanIncomeTypeCollateralSpent                  CryptoLoanIncomeType = "collateralSpent"
-	CryptoLoanIncomeTypeRepayAmount                      CryptoLoanIncomeType = "repayAmount"
-	CryptoLoanIncomeTypeCollateralReturn                 CryptoLoanIncomeType = "collateralReturn"
-	CryptoLoanIncomeTypeAddCollateral                    CryptoLoanIncomeType = "addCollateral"
-	CryptoLoanIncomeTypeRemoveCollateral                 CryptoLoanIncomeType = "removeCollateral"
-	CryptoLoanIncomeTypeCollateralReturnAfterLiquidation CryptoLoanIncomeType = "collateralReturnAfterLiquidation"
-)
-
 // ConvertWalletType is the walletType parameter of convert quotes and limit orders, the wallets paid from
 type ConvertWalletType string
 
@@ -493,7 +479,8 @@ const (
 // AutoInvestPlanType is the planType parameter of the auto-invest endpoints, and the plan type plans report
 type AutoInvestPlanType string
 
-// Auto-invest plan types; ALL is for the subscription transaction history only
+// Auto-invest plan types; ALL is for the subscription transaction history only, and Binance retired INDEX plans on
+// 2025-11-27
 const (
 	AutoInvestPlanTypeSingle    AutoInvestPlanType = "SINGLE"
 	AutoInvestPlanTypePortfolio AutoInvestPlanType = "PORTFOLIO"
@@ -716,11 +703,7 @@ var (
 	errProductIDRequired           = errors.New("product ID is required")
 	errProjectIDRequired           = errors.New("project ID is required")
 	errPlanIDRequired              = errors.New("plan ID  is required")
-	errIndexIDIsRequired           = errors.New("index ID is required")
-	errTransferAlgorithmRequired   = errors.New("transfer algorithm is required")
-	errUsernameRequired            = errors.New("user name is required")
 	errTransferTypeRequired        = errors.New("transfer type is required")
-	errNameRequired                = errors.New("name is required")
 	errPositionIDRequired          = errors.New("position ID is required")
 	errPositionDirectionRequired   = errors.New("position direction is required")
 	errRedemptionAccountRequired   = errors.New("redemption account not specified")
@@ -730,20 +713,16 @@ var (
 	errPlanTypeRequired            = errors.New("planType is required")
 	errTransactionIDRequired       = errors.New("transaction ID is required")
 	errQuestionnaireRequired       = errors.New("questionnaire payload missing")
-	errRequestIDRequired           = errors.New("request ID is required")
 	errStartTimeRequired           = errors.New("start time is required")
 	errStrategyTypeRequired        = errors.New("strategy type is required")
 	errReferenceNumberRequired     = errors.New("reference number is required")
 	errExpiredTypeRequired         = errors.New("expiredType is required")
 	errQuoteIDRequired             = errors.New("quote ID is required")
 	errAccountIDRequired           = errors.New("account ID is required")
-	errAccountRequired             = errors.New("account information required")
-	errConfigIDRequired            = errors.New("config ID is required")
 	errLendingTypeRequired         = errors.New("lending type is required")
 	errEmptyCurrencyCodes          = errors.New("assetNames are required")
 	errSourceTypeRequired          = errors.New("source type required")
 	errInvalidPercentageAmount     = errors.New("invalid percentage amount")
-	errHashRateRequired            = errors.New("hash rate is required")
 	errCodeRequired                = errors.New("code is required")
 	errAddressRequired             = errors.New("address is required")
 	errInvalidSubscriptionCycle    = errors.New("invalid subscription cycle")

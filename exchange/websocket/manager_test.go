@@ -224,6 +224,55 @@ func TestReportOptionalConnectionLost(t *testing.T) {
 		m.reportOptionalConnectionLost(t.Context(), first, errDastardlyReason)
 		assert.Equal(t, exp, drainReports(m), "a loss after a restore should be reported again")
 	})
+
+	t.Run("leaves a required setup holding subscriptions up", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			m, idle, first, second := newReportingManager(t)
+			m.setState(connectedState)
+			// as on Binance, a required setup holding a subscribed connection is registered before an optional one
+			// holding one connection and no subscriptions, and connectOptional reports that connection lost once its
+			// reader returns with a fault, drops it and reports the restore once a connected replacement is tracked
+			first.setup.Optional, first.setup.SubscriptionsNotRequired = true, true
+			api, market := &connection{subscriptions: subscription.NewStore()}, &connection{subscriptions: subscription.NewStore()}
+			first.connections, first.subscriptions, second.connections = []Connection{api}, subscription.NewStore(), []Connection{market}
+			sub := second.subscriptions.List()[0]
+			require.NoError(t, sub.SetState(subscription.SubscribedState), "SetState must not error")
+			require.NoError(t, market.subscriptions.Add(sub), "Add must not error")
+			m.connectionManager = []*websocket{second, idle, first}
+			m.connections[api], m.connections[market] = first, second
+			market.setConnectedStatus(true)
+			othersUp := func(when string) {
+				assert.Truef(t, second.downSince.IsZero(), "a required setup should not be marked down %s", when)
+				assert.Equalf(t, []Connection{market}, second.connections, "a required setup should keep its connection %s", when)
+				assert.Samef(t, second, m.connections[market], "a required setup's connection should stay registered to it %s", when)
+				assert.Truef(t, market.IsConnected(), "a required setup's connection should stay connected %s", when)
+				assert.Equalf(t, subscription.List{sub}, second.subscriptions.List(), "a required setup should keep its subscription %s", when)
+				assert.Equalf(t, subscription.List{sub}, market.subscriptions.List(), "a required setup's connection should keep its subscription %s", when)
+				assert.Equalf(t, subscription.SubscribedState, sub.State(), "a required setup's subscription should stay subscribed %s", when)
+				assert.Truef(t, idle.downSince.IsZero(), "a setup without connections should not be marked down %s", when)
+			}
+			lost := []any{ConnectionLost{URL: "wss://first", MessageFilter: "first", Subscriptions: first.subscriptions.List(), Err: errDastardlyReason}}
+			m.reportOptionalConnectionLost(t.Context(), first, errDastardlyReason)
+			assert.Equal(t, lost, drainReports(m), "the optional setup's loss should be reported")
+			othersUp("with an optional one")
+			m.m.Lock()
+			assert.ErrorIs(t, m.dropOptionalConnection(first, errDastardlyReason), errDastardlyReason, "dropping the lost connection should return its fault")
+			m.m.Unlock()
+			time.Sleep(time.Minute)
+			replacement := &connection{subscriptions: subscription.NewStore()}
+			replacement.setConnectedStatus(true)
+			m.trackConnection(replacement, first)
+			m.reportConnectionsRestored(t.Context())
+			exp := []any{ConnectionRestored{URL: "wss://first", MessageFilter: "first", Subscriptions: first.subscriptions.List(), Downtime: time.Minute}}
+			assert.Equal(t, exp, drainReports(m), "only the optional setup should be reported restored")
+			othersUp("once the optional one is replaced")
+			replacement.setConnectedStatus(false)
+			m.reportOptionalConnectionLost(t.Context(), first, errDastardlyReason)
+			assert.Equal(t, lost, drainReports(m), "a loss after a restore should be reported again")
+			othersUp("after a later optional loss")
+		})
+	})
 }
 
 func TestOptionalReaderReturned(t *testing.T) {

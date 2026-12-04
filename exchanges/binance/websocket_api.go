@@ -44,7 +44,6 @@ var (
 	errWebsocketAPIRequestFailed         = errors.New("websocket API request failed")
 	errOrderListIDRequired               = errors.New("order list ID or client order list ID required")
 	errStopPriceOrTrailingDeltaRequired  = errors.New("stop price or trailing delta required")
-	errListenTokenRequired               = errors.New("listen token required")
 	errUserDataEventWithoutSubscription  = errors.New("user data event without a subscription ID")
 	errUnknownUserDataStreamSubscription = errors.New("unknown user data stream subscription")
 )
@@ -337,9 +336,9 @@ func (e *Exchange) setSymbol(params wsParams, pair currency.Pair) error {
 }
 
 // spotWebsocketAPIConnectionSetup returns the setup of the spot WebSocket API connection, which also delivers the spot
-// and margin accounts' User Data Streams. Binance limits WebSocket API requests by the weight pools they share with
-// REST, not by a message rate, so the connection has no rate limit of its own and a SIGNED request that has already
-// waited for its pool is sent at once
+// account's User Data Stream. Binance limits WebSocket API requests by the weight pools they share with REST, not by a
+// message rate, so the connection has no rate limit of its own and a SIGNED request that has already waited for its
+// pool is sent at once
 func (e *Exchange) spotWebsocketAPIConnectionSetup(exch *config.Exchange) *websocket.ConnectionSetup {
 	return &websocket.ConnectionSetup{
 		URL:                      binanceWebsocketAPIURL,
@@ -379,41 +378,29 @@ func (e *Exchange) WebsocketConnectAPI(ctx context.Context, conn websocket.Conne
 	return nil
 }
 
-// WebsocketAuthenticateAPI subscribes the WebSocket API connection to the User Data Streams of the enabled spot and
-// margin accounts. Failures are reported instead of returned, and tried again in the background: an authentication
-// error would take every connection down, while this connection still serves requests without user data
+// WebsocketAuthenticateAPI subscribes the WebSocket API connection to the spot account's User Data Stream when spot is
+// enabled. A failure is reported instead of returned, and tried again in the background: an authentication error would
+// take every connection down, while this connection still serves requests without user data
 func (e *Exchange) WebsocketAuthenticateAPI(ctx context.Context, conn websocket.Connection) error {
-	for _, a := range []asset.Item{asset.Spot, asset.Margin} {
-		if e.CurrencyPairs.IsAssetEnabled(a) != nil {
-			continue
-		}
-		if err := e.subscribeAccountUserDataStream(ctx, conn, a); err != nil {
-			e.reportUserDataStreamError(ctx, a, err)
-			e.retryAccountUserDataStream(ctx, conn, a, false)
+	if e.CurrencyPairs.IsAssetEnabled(asset.Spot) == nil {
+		if _, err := e.subscribeUserDataStream(ctx, conn); err != nil {
+			e.reportUserDataStreamError(ctx, asset.Spot, err)
+			e.retrySpotUserDataStream(ctx, conn, false)
 		}
 	}
 	return nil
 }
 
-// subscribeAccountUserDataStream subscribes the connection to the spot or margin account's User Data Stream
-func (e *Exchange) subscribeAccountUserDataStream(ctx context.Context, conn websocket.Connection, a asset.Item) error {
-	if a == asset.Margin {
-		return e.subscribeMarginUserDataStream(ctx, conn)
-	}
-	_, err := e.subscribeUserDataStream(ctx, conn)
-	return err
-}
-
-// retryAccountUserDataStream subscribes the WebSocket API connection to the spot or margin account's User Data Stream
-// in the background, and again after each failure, while the connection is kept for requests and the account is enabled
-// with usable credentials, and until a subscription, or a request for one awaiting its response, is recorded
-func (e *Exchange) retryAccountUserDataStream(ctx context.Context, conn websocket.Connection, a asset.Item, immediately bool) {
-	e.retryUserDataSubscription(ctx, conn, a, a, immediately, func(ctx context.Context) (bool, error) {
-		enabled := e.CurrencyPairs.IsAssetEnabled(a) == nil
-		if e.wsAPI.get() != conn || !enabled || !e.AreCredentialsValid(ctx) || e.userData.has(a) {
+// retrySpotUserDataStream subscribes the WebSocket API connection to the spot account's User Data Stream in the
+// background, and again after each failure, while the connection is kept for requests and spot is enabled with usable
+// credentials, and until a subscription, or a request for one awaiting its response, is recorded
+func (e *Exchange) retrySpotUserDataStream(ctx context.Context, conn websocket.Connection, immediately bool) {
+	e.retryUserDataSubscription(ctx, conn, asset.Spot, asset.Spot, immediately, func(ctx context.Context) (bool, error) {
+		enabled := e.CurrencyPairs.IsAssetEnabled(asset.Spot) == nil
+		if e.wsAPI.get() != conn || !enabled || !e.AreCredentialsValid(ctx) || e.userData.has(asset.Spot) {
 			return true, nil
 		}
-		err := e.subscribeAccountUserDataStream(ctx, conn, a)
+		_, err := e.subscribeUserDataStream(ctx, conn)
 		return err == nil, err
 	})
 }
@@ -495,7 +482,7 @@ func (e *Exchange) wsHandleSpotAPIData(ctx context.Context, conn websocket.Conne
 		log.Warnf(log.WebsocketMgr, "%s %s user data stream ended at %s, resubscribing", e.Name, a, resp.EventTime.Time())
 		// A subscription request waits for its response, which this reader has to deliver, so it is made in the
 		// background, and made again should it fail
-		e.retryAccountUserDataStream(ctx, conn, a, true)
+		e.retrySpotUserDataStream(ctx, conn, true)
 		return nil
 	default:
 		return fmt.Errorf("%w: %s", errUnhandledMessage, respRaw)
@@ -1582,36 +1569,4 @@ func (e *Exchange) subscribeUserDataStream(ctx context.Context, conn websocket.C
 	}
 	var resp *WebsocketUserDataStreamSubscriptionResponse
 	return resp, e.sendUserDataStreamSubscription(ctx, conn, asset.Spot, wsConnectionMessageRate, "userDataStream.subscribe.signature", params, &resp)
-}
-
-// WebsocketSubscribeUserDataStreamWithListenToken subscribes the WebSocket API connection to the margin account User
-// Data Stream a listen token from CreateMarginListenToken gives access to (userDataStream.subscribe.listenToken). The
-// subscription ends when the token expires unless it is renewed with a new token
-func (e *Exchange) WebsocketSubscribeUserDataStreamWithListenToken(ctx context.Context, listenToken string) (*WebsocketListenTokenSubscriptionResponse, error) {
-	conn, release, err := e.acquireWsAPIConnection()
-	if err != nil {
-		return nil, err
-	}
-	defer release()
-	return e.subscribeListenToken(ctx, conn, listenToken)
-}
-
-func (e *Exchange) subscribeListenToken(ctx context.Context, conn websocket.Connection, listenToken string) (*WebsocketListenTokenSubscriptionResponse, error) {
-	if listenToken == "" {
-		return nil, errListenTokenRequired
-	}
-	var resp *WebsocketListenTokenSubscriptionResponse
-	return resp, e.sendUserDataStreamSubscription(ctx, conn, asset.Margin, userDataStreamSubscribeRate, "userDataStream.subscribe.listenToken", wsParams{"listenToken": listenToken}, &resp)
-}
-
-// subscribeMarginUserDataStream subscribes the connection to the cross margin account's User Data Stream with a new
-// listen token. The token's default validity of 24 hours matches the connection's lifetime, and a subscription that
-// ends first is renewed when its eventStreamTerminated event arrives
-func (e *Exchange) subscribeMarginUserDataStream(ctx context.Context, conn websocket.Connection) error {
-	token, err := e.CreateMarginListenToken(ctx, &MarginListenTokenRequest{})
-	if err != nil {
-		return err
-	}
-	_, err = e.subscribeListenToken(ctx, conn, token.Token)
-	return err
 }

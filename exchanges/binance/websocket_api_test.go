@@ -425,16 +425,18 @@ func TestUserDataStreamsEndWithConnection(t *testing.T) {
 		return len(ex.userData.pending)
 	}
 
+	conn, err := ex.Websocket.GetConnection(spotWebsocketAPI)
+	require.NoError(t, err, "GetConnection must not error")
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	_, err := ex.WebsocketSubscribeUserDataStreamWithListenToken(ctx, "listen-token")
-	require.ErrorIs(t, err, context.Canceled, "WebsocketSubscribeUserDataStreamWithListenToken must return the cancellation")
+	err = ex.sendUserDataStreamSubscription(ctx, conn, asset.Spot, wsConnectionMessageRate, "userDataStream.subscribe.signature", wsParams{}, nil)
+	require.ErrorIs(t, err, context.Canceled, "sendUserDataStreamSubscription must return the cancellation")
 	assert.Zero(t, pending(), "a subscription request cancelled before it was sent should not be pending")
 
 	// The connection reconnects without authenticating, so only the new connection can end the last one's state
 	ex.userData.expect("answered", asset.Spot)
 	ex.userData.recordResponse("answered", []byte(`{"id":"answered","status":200,"result":{"subscriptionId":3}}`))
-	ex.userData.expect("unanswered", asset.Margin)
+	ex.userData.expect("unanswered", asset.Spot)
 	require.NoError(t, ex.Websocket.Shutdown(), "Shutdown must not error")
 	require.NoError(t, ex.Websocket.Connect(t.Context()), "Connect must not error")
 	assert.Zero(t, pending(), "a new connection should end the last one's subscription requests")
@@ -2165,32 +2167,6 @@ func TestWebsocketSubscribeUserDataStream(t *testing.T) {
 	assert.Equal(t, map[uint64]asset.Item{got.SubscriptionID: asset.Spot}, userDataAssets(ex), "the subscription should deliver the spot account's events")
 }
 
-func TestWebsocketSubscribeUserDataStreamWithListenToken(t *testing.T) {
-	t.Parallel()
-	_, err := e.WebsocketSubscribeUserDataStreamWithListenToken(t.Context(), "6xXxePXwZRjVSHKhzUCCGnmN3fkvMTXru+pYJS8RwijXk9Vcyr3rkwfVOTcP2OkONqciYA")
-	require.ErrorIs(t, err, websocket.ErrNotConnected, "WebsocketSubscribeUserDataStreamWithListenToken must error without a connection")
-
-	ex := newWsAPITestExchange(t, true)
-	_, err = ex.WebsocketSubscribeUserDataStreamWithListenToken(t.Context(), "")
-	require.ErrorIs(t, err, errListenTokenRequired, "WebsocketSubscribeUserDataStreamWithListenToken must require a listen token")
-	listenToken := "6xXxePXwZRjVSHKhzUCCGnmN3fkvMTXru+pYJS8RwijXk9Vcyr3rkwfVOTcP2OkONqciYA"
-	if !mockTests {
-		token, err := ex.CreateMarginListenToken(t.Context(), &MarginListenTokenRequest{})
-		require.NoError(t, err, "CreateMarginListenToken must not error")
-		listenToken = token.Token
-	}
-	got, err := ex.WebsocketSubscribeUserDataStreamWithListenToken(t.Context(), listenToken)
-	require.NoError(t, err, "WebsocketSubscribeUserDataStreamWithListenToken must not error")
-	if mockTests {
-		exp := &WebsocketListenTokenSubscriptionResponse{
-			SubscriptionID: 2,
-			ExpirationTime: types.Time(time.UnixMicro(1749094553955907)),
-		}
-		assert.Equal(t, exp, got, "WebsocketSubscribeUserDataStreamWithListenToken should return the subscription")
-	}
-	assert.Equal(t, map[uint64]asset.Item{got.SubscriptionID: asset.Margin}, userDataAssets(ex), "the subscription should deliver the margin account's events")
-}
-
 func TestWebsocketAPIConnectionDuringFlush(t *testing.T) {
 	t.Parallel()
 	// Order requests look the WebSocket API connection up each time, so the lookup must not wait while the websocket
@@ -2463,26 +2439,35 @@ func TestSpotWebsocketAPIConnectionSetup(t *testing.T) { //nolint:tparallel // T
 
 func TestWebsocketAuthenticateAPI(t *testing.T) {
 	t.Parallel()
-	t.Run("with credentials", func(t *testing.T) {
-		t.Parallel()
-		ex := newTestExchange(t)
-		if !mockTests {
-			sharedtestvalues.SkipTestIfCredentialsUnset(t, ex)
-		}
-		setup := ex.spotWebsocketAPIConnectionSetup(ex.Config)
-		if mockTests {
-			useMockWebsocket(t, ex, setup, wsAPIMock)
-		} else {
-			useWebsocket(t, ex, setup)
-		}
-		ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
-		require.NoError(t, ex.Websocket.Connect(t.Context()), "Connect must not error")
-		if mockTests {
-			assert.Equal(t, map[uint64]asset.Item{1: asset.Spot, 2: asset.Margin}, userDataAssets(ex), "Authenticate should subscribe to the spot and margin accounts' User Data Streams")
-		} else {
-			assert.Contains(t, slices.Collect(maps.Values(userDataAssets(ex))), asset.Spot, "Authenticate should subscribe to the spot account's User Data Stream")
-		}
-	})
+	for _, tc := range []struct {
+		name   string
+		margin bool
+	}{
+		{"with credentials", true},
+		{"with credentials and margin disabled", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newTestExchange(t)
+			if !mockTests {
+				sharedtestvalues.SkipTestIfCredentialsUnset(t, ex)
+			}
+			require.NoError(t, ex.CurrencyPairs.SetAssetEnabled(asset.Margin, tc.margin), "SetAssetEnabled must not error")
+			setup := ex.spotWebsocketAPIConnectionSetup(ex.Config)
+			if mockTests {
+				useMockWebsocket(t, ex, setup, wsAPIMock)
+			} else {
+				useWebsocket(t, ex, setup)
+			}
+			ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+			require.NoError(t, ex.Websocket.Connect(t.Context()), "Connect must not error")
+			if mockTests {
+				assert.Equal(t, map[uint64]asset.Item{1: asset.Spot}, userDataAssets(ex), "Authenticate should subscribe to the spot account's User Data Stream alone, as margin's has its own connection")
+			} else {
+				assert.Equal(t, []asset.Item{asset.Spot}, slices.Collect(maps.Values(userDataAssets(ex))), "Authenticate should subscribe to the spot account's User Data Stream alone, as margin's has its own connection")
+			}
+		})
+	}
 
 	ex := newTestExchange(t)
 	ex.SkipAuthCheck = false
@@ -2493,33 +2478,41 @@ func TestWebsocketAuthenticateAPI(t *testing.T) {
 	require.NoError(t, ex.Websocket.Connect(t.Context()), "Connect must not error when the User Data Streams are unavailable")
 	assert.True(t, ex.IsAPIStreamConnected(), "the WebSocket API should stay connected without User Data Streams")
 	assert.Empty(t, userDataAssets(ex), "Authenticate should not record failed subscriptions")
-	// The cases take ex's relayed errors in turn, so they run in order
-	for _, a := range []asset.Item{asset.Spot, asset.Margin} {
-		t.Run(a.String(), func(t *testing.T) {
-			require.NotEmptyf(t, ex.Websocket.DataHandler.C, "relay must hold the %s User Data Stream error", a)
-			err, ok := (<-ex.Websocket.DataHandler.C).Data.(error)
-			require.Truef(t, ok, "relay must hold an error for %s", a)
-			assert.ErrorIsf(t, err, exchange.ErrCredentialsAreEmpty, "the %s User Data Stream error should be the missing credentials", a)
-			assert.ErrorContainsf(t, err, a.String(), "the error should name %s", a)
+	payloads := relayedPayloads(ex)
+	require.Len(t, payloads, 1, "relay must hold the spot User Data Stream error alone, as margin's stream has its own connection")
+	err, ok := payloads[0].(error)
+	require.True(t, ok, "relay must hold an error")
+	assert.ErrorIs(t, err, exchange.ErrCredentialsAreEmpty, "the spot User Data Stream error should be the missing credentials")
+	assert.ErrorContains(t, err, asset.Spot.String(), "the error should name spot")
+
+	for _, tc := range []struct {
+		name   string
+		margin bool
+	}{
+		{"spot disabled", true},
+		{"spot and margin disabled", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newTestExchange(t)
+			require.NoError(t, ex.CurrencyPairs.SetAssetEnabled(asset.Spot, false), "SetAssetEnabled must not error")
+			require.NoError(t, ex.CurrencyPairs.SetAssetEnabled(asset.Margin, tc.margin), "SetAssetEnabled must not error")
+			require.NoError(t, ex.WebsocketAuthenticateAPI(t.Context(), failingSendConnection{}), "WebsocketAuthenticateAPI must not error with spot disabled")
+			assert.Empty(t, userDataAssets(ex), "WebsocketAuthenticateAPI should subscribe nothing with spot disabled, as margin's stream has its own connection")
+			assert.Empty(t, relayedPayloads(ex), "WebsocketAuthenticateAPI should send no subscription request with spot disabled")
 		})
 	}
-
-	ex = newTestExchange(t)
-	require.NoError(t, ex.CurrencyPairs.SetAssetEnabled(asset.Spot, false), "SetAssetEnabled must not error")
-	require.NoError(t, ex.CurrencyPairs.SetAssetEnabled(asset.Margin, false), "SetAssetEnabled must not error")
-	require.NoError(t, ex.WebsocketAuthenticateAPI(t.Context(), nil), "WebsocketAuthenticateAPI must not error with spot and margin disabled")
-	assert.Empty(t, userDataAssets(ex), "WebsocketAuthenticateAPI should not subscribe for disabled assets")
 }
 
 func TestWebsocketAPIRuntimeChanges(t *testing.T) {
 	t.Parallel()
-	// Spot orders follow authenticated websocket use as it changes, while the User Data Streams of the accounts enabled
-	// are subscribed each time the WebSocket API connects
+	// Spot orders follow authenticated websocket use as it changes, while the spot account's User Data Stream is
+	// subscribed each time the WebSocket API connects with spot enabled
 	if !mockTests {
 		t.Skip("the subscription IDs Binance assigns cannot be predicted")
 	}
 	ex := newTestExchange(t)
-	require.NoError(t, ex.CurrencyPairs.SetAssetEnabled(asset.Margin, false), "SetAssetEnabled must not error")
+	require.NoError(t, ex.CurrencyPairs.SetAssetEnabled(asset.Spot, false), "SetAssetEnabled must not error")
 	useMockWebsocket(t, ex, ex.spotWebsocketAPIConnectionSetup(ex.Config), wsAPIMock)
 	require.NoError(t, ex.Websocket.Connect(t.Context()), "Connect must not error")
 	require.True(t, ex.IsAPIStreamConnected(), "the WebSocket API must be connected")
@@ -2528,16 +2521,17 @@ func TestWebsocketAPIRuntimeChanges(t *testing.T) {
 
 	ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
 	assert.True(t, ex.canUseWebsocketAPIForOrders(), "spot orders should go over the WebSocket API once authenticated websocket use is on")
-	assert.Empty(t, userDataAssets(ex), "the User Data Streams should wait for the connection to connect again")
+	assert.Empty(t, userDataAssets(ex), "the User Data Stream should wait for the connection to connect again")
 	require.NoError(t, ex.Websocket.Shutdown(), "Shutdown must not error")
 	require.NoError(t, ex.Websocket.Connect(t.Context()), "Connect must not error")
-	assert.Equal(t, map[uint64]asset.Item{1: asset.Spot}, userDataAssets(ex), "connecting again should subscribe the enabled spot account")
+	require.NoError(t, ex.CurrencyPairs.IsAssetEnabled(asset.Margin), "margin must be enabled")
+	assert.Empty(t, userDataAssets(ex), "connecting again with spot disabled should subscribe nothing, as margin's stream has its own connection")
 
-	require.NoError(t, ex.CurrencyPairs.SetAssetEnabled(asset.Margin, true), "SetAssetEnabled must not error")
-	assert.Equal(t, map[uint64]asset.Item{1: asset.Spot}, userDataAssets(ex), "an account enabled later should wait for the connection to connect again")
+	require.NoError(t, ex.CurrencyPairs.SetAssetEnabled(asset.Spot, true), "SetAssetEnabled must not error")
+	assert.Empty(t, userDataAssets(ex), "spot enabled later should wait for the connection to connect again")
 	require.NoError(t, ex.Websocket.Shutdown(), "Shutdown must not error")
 	require.NoError(t, ex.Websocket.Connect(t.Context()), "Connect must not error")
-	assert.Equal(t, map[uint64]asset.Item{1: asset.Spot, 2: asset.Margin}, userDataAssets(ex), "connecting again should subscribe the accounts then enabled")
+	assert.Equal(t, map[uint64]asset.Item{1: asset.Spot}, userDataAssets(ex), "connecting again should subscribe the spot account then enabled")
 
 	ex.Websocket.SetCanUseAuthenticatedEndpoints(false)
 	assert.False(t, ex.canUseWebsocketAPIForOrders(), "spot orders should go over REST once authenticated websocket use is off")
@@ -3920,50 +3914,41 @@ func testCancelAllSpotOrdersListingRateWebsocketAPI(t *testing.T, limit func(req
 	assert.Equal(t, map[string]string{"11": "CANCELED"}, resp.Status, "CancelAllOrders should cancel every symbol's open orders")
 }
 
-// retriedUserDataMock answers WebSocket API User Data Stream subscriptions, failing the first failures signature
-// subscriptions with -1001 and holding every later one while hold is closed, and counts the signature subscriptions it
-// receives
+// retriedUserDataMock answers WebSocket API User Data Stream subscriptions, failing the first failures with -1001 and
+// holding every later one while hold is closed, and counts the subscriptions it receives
 func retriedUserDataMock(signatures *atomic.Int32, failures int32, hold <-chan struct{}) mockws.WsMockFunc {
 	return func(_ testing.TB, msg []byte, w *gws.Conn) error {
 		var req WebsocketAPIRequest
 		if err := json.Unmarshal(msg, &req); err != nil {
 			return err
 		}
-		switch req.Method {
-		case "userDataStream.subscribe.signature":
-			if signatures.Add(1) <= failures {
-				return w.WriteMessage(gws.TextMessage, fmt.Appendf(nil, `{"id":%q,"status":400,"error":{"code":-1001,"msg":"Internal error; unable to process your request. Please try again."}}`, req.ID))
-			}
-			select {
-			case <-hold:
-				return nil
-			default:
-			}
-			return w.WriteMessage(gws.TextMessage, fmt.Appendf(nil, `{"id":%q,"status":200,"result":{"subscriptionId":1}}`, req.ID))
-		case "userDataStream.subscribe.listenToken":
-			return w.WriteMessage(gws.TextMessage, fmt.Appendf(nil, `{"id":%q,"status":200,"result":{"subscriptionId":2,"expirationTime":1749094553955907}}`, req.ID))
+		if req.Method != "userDataStream.subscribe.signature" {
+			return w.WriteMessage(gws.TextMessage, fmt.Appendf(nil, `{"id":%q,"status":400,"error":{"code":-1,"msg":"unexpected request"}}`, req.ID))
 		}
-		return w.WriteMessage(gws.TextMessage, fmt.Appendf(nil, `{"id":%q,"status":400,"error":{"code":-1,"msg":"unexpected request"}}`, req.ID))
+		if signatures.Add(1) <= failures {
+			return w.WriteMessage(gws.TextMessage, fmt.Appendf(nil, `{"id":%q,"status":400,"error":{"code":-1001,"msg":"Internal error; unable to process your request. Please try again."}}`, req.ID))
+		}
+		select {
+		case <-hold:
+			return nil
+		default:
+		}
+		return w.WriteMessage(gws.TextMessage, fmt.Appendf(nil, `{"id":%q,"status":200,"result":{"subscriptionId":1}}`, req.ID))
 	}
 }
 
-// newRetriedUserDataTestExchange returns an exchange whose margin listen token requests fail first with -1001, counted
-// by tokens, and whose failed User Data Stream subscriptions are tried again after a millisecond
-func newRetriedUserDataTestExchange(t *testing.T, tokens *atomic.Int32) *Exchange {
+// newRetriedUserDataTestExchange returns an exchange with spot and margin enabled whose failed User Data Stream
+// subscriptions are tried again after a millisecond. It fails any REST request, as the WebSocket API subscribes the spot
+// account's stream with a signature alone
+func newRetriedUserDataTestExchange(t *testing.T) *Exchange {
 	t.Helper()
 	ex := newTradingTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
-		if !assert.Equal(t, "/sapi/v1/userListenToken", r.URL.Path, "only margin listen tokens should be requested") {
-			return
-		}
-		if tokens.Add(1) == 1 {
-			w.WriteHeader(http.StatusBadRequest)
-			_, err := w.Write([]byte(`{"code":-1001,"msg":"Internal error; unable to process your request. Please try again."}`))
-			assert.NoError(t, err, "Write should not error")
-			return
-		}
-		_, err := w.Write([]byte(`{"token":"retried-token","expirationTime":1791285058231}`))
-		assert.NoError(t, err, "Write should not error")
+		assert.Failf(t, "no REST request should be sent", "%s %s", r.Method, r.URL.Path)
+		w.WriteHeader(http.StatusNotFound)
 	})
+	for _, a := range []asset.Item{asset.Spot, asset.Margin} {
+		require.NoErrorf(t, ex.CurrencyPairs.IsAssetEnabled(a), "%s must be enabled", a)
+	}
 	ex.userDataRetry.delay = time.Millisecond
 	return ex
 }
@@ -3972,16 +3957,15 @@ func TestUserDataStreamSubscriptionRetried(t *testing.T) {
 	t.Parallel()
 	// A User Data Stream subscription failing while the WebSocket API connects is tried again in the background, rather
 	// than leaving the account without its stream for as long as the connection stays up
-	var tokens, signatures atomic.Int32
-	ex := newRetriedUserDataTestExchange(t, &tokens)
+	var signatures atomic.Int32
+	ex := newRetriedUserDataTestExchange(t)
 	useMockWebsocket(t, ex, ex.spotWebsocketAPIConnectionSetup(ex.Config), retriedUserDataMock(&signatures, 2, nil))
 	ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
 	require.NoError(t, ex.Websocket.Connect(t.Context()), "Connect must not error")
 	assert.Eventually(t, func() bool {
-		return maps.Equal(map[uint64]asset.Item{1: asset.Spot, 2: asset.Margin}, userDataAssets(ex))
-	}, 30*time.Second, time.Millisecond, "the failed subscriptions should be made again")
+		return maps.Equal(map[uint64]asset.Item{1: asset.Spot}, userDataAssets(ex))
+	}, 30*time.Second, time.Millisecond, "the failed subscription should be made again")
 	assert.Equal(t, int32(3), signatures.Load(), "the spot subscription should be made again until it is made")
-	assert.Equal(t, int32(2), tokens.Load(), "the margin listen token should be requested again once")
 	// Each failure is reported, the connection's and each failed retry's
 	reported := map[asset.Item]int{}
 	for _, payload := range relayedPayloads(ex) {
@@ -3993,14 +3977,14 @@ func TestUserDataStreamSubscriptionRetried(t *testing.T) {
 			}
 		}
 	}
-	assert.Equal(t, map[asset.Item]int{asset.Spot: 2, asset.Margin: 1}, reported, "each failed subscription should be reported")
+	assert.Equal(t, map[asset.Item]int{asset.Spot: 2}, reported, "each failed spot subscription should be reported, and margin's stream has its own connection")
 }
 
-func TestRetryAccountUserDataStream(t *testing.T) {
+func TestRetrySpotUserDataStream(t *testing.T) {
 	t.Parallel()
 	// A retry sends no subscription request while the account is subscribed or a request for its subscription awaits
-	// its response, once the connection is retired or no longer kept for requests, or while the account is disabled or
-	// its credentials are unusable
+	// its response, once the connection is retired or no longer kept for requests, or while spot is disabled or the
+	// credentials are unusable
 	for _, tc := range []struct {
 		name string
 		seed func(*testing.T, *Exchange)
@@ -4012,24 +3996,52 @@ func TestRetryAccountUserDataStream(t *testing.T) {
 		{"subscription request awaiting its response", func(_ *testing.T, ex *Exchange) { ex.userData.expect("seeded", asset.Spot) }},
 		{"connection no longer kept for requests", func(_ *testing.T, ex *Exchange) { ex.wsAPI.set(&keptConnection{}, time.Minute) }},
 		{"connection retired", func(_ *testing.T, ex *Exchange) { ex.wsAPI.retire(ex.wsAPI.get()) }},
-		{"account disabled", func(t *testing.T, ex *Exchange) {
+		{"spot disabled", func(t *testing.T, ex *Exchange) {
 			t.Helper()
 			require.NoError(t, ex.CurrencyPairs.SetAssetEnabled(asset.Spot, false), "SetAssetEnabled must not error")
+		}},
+		{"spot and margin disabled", func(t *testing.T, ex *Exchange) {
+			t.Helper()
+			for _, a := range []asset.Item{asset.Spot, asset.Margin} {
+				require.NoErrorf(t, ex.CurrencyPairs.SetAssetEnabled(a, false), "SetAssetEnabled must not error for %s", a)
+			}
 		}},
 		{"credentials unusable", func(_ *testing.T, ex *Exchange) { ex.SetCredentials(&accounts.Credentials{}) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			var tokens, signatures atomic.Int32
-			ex := newRetriedUserDataTestExchange(t, &tokens)
-			require.NoError(t, ex.CurrencyPairs.SetAssetEnabled(asset.Margin, false), "SetAssetEnabled must not error")
+			var signatures atomic.Int32
+			ex := newRetriedUserDataTestExchange(t)
 			useMockWebsocket(t, ex, ex.spotWebsocketAPIConnectionSetup(ex.Config), retriedUserDataMock(&signatures, 0, nil))
 			require.NoError(t, ex.Websocket.Connect(t.Context()), "Connect must not error")
 			conn := ex.wsAPI.get()
 			require.NotNil(t, conn, "the WebSocket API connection must be kept")
 			tc.seed(t, ex)
-			ex.retryAccountUserDataStream(t.Context(), conn, asset.Spot, true)
+			ex.retrySpotUserDataStream(t.Context(), conn, true)
 			assert.Never(t, func() bool { return signatures.Load() > 0 }, 200*time.Millisecond, time.Millisecond, "the retry should send no subscription request")
+		})
+	}
+
+	for _, tc := range []struct {
+		name   string
+		margin bool
+	}{
+		{"subscribes an unsubscribed spot account", true},
+		{"subscribes an unsubscribed spot account with margin disabled", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var signatures atomic.Int32
+			ex := newRetriedUserDataTestExchange(t)
+			require.NoError(t, ex.CurrencyPairs.SetAssetEnabled(asset.Margin, tc.margin), "SetAssetEnabled must not error")
+			useMockWebsocket(t, ex, ex.spotWebsocketAPIConnectionSetup(ex.Config), retriedUserDataMock(&signatures, 0, nil))
+			require.NoError(t, ex.Websocket.Connect(t.Context()), "Connect must not error")
+			conn := ex.wsAPI.get()
+			require.NotNil(t, conn, "the WebSocket API connection must be kept")
+			ex.retrySpotUserDataStream(t.Context(), conn, true)
+			require.Eventually(t, func() bool { return len(userDataAssets(ex)) > 0 }, 30*time.Second, time.Millisecond, "the retry must subscribe the spot account")
+			assert.Equal(t, map[uint64]asset.Item{1: asset.Spot}, userDataAssets(ex), "the retry should subscribe the spot account's stream")
+			assert.Equal(t, int32(1), signatures.Load(), "the retry should send one subscription request")
 		})
 	}
 }
@@ -4066,46 +4078,35 @@ func TestSendUserDataStreamSubscription(t *testing.T) {
 
 func TestUserDataStreamRetryStartsOnce(t *testing.T) {
 	t.Parallel()
-	// A second retry for the account and connection a retry is running for is not started, as both would pass the
-	// subscription check while the first one's listen token was being requested
-	var tokens atomic.Int32
-	second := make(chan struct{})
-	ex := newTradingTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
-		if !assert.Equal(t, "/sapi/v1/userListenToken", r.URL.Path, "only margin listen tokens should be requested") {
-			return
-		}
-		if tokens.Add(1) == 2 {
-			close(second)
-		} else {
-			// Held long enough for a second retry's request to arrive alongside it
-			select {
-			case <-second:
-			case <-time.After(300 * time.Millisecond):
-			}
-		}
-		_, err := w.Write([]byte(`{"token":"retried-token","expirationTime":1791285058231}`))
-		assert.NoError(t, err, "Write should not error")
-	})
-	require.NoError(t, ex.CurrencyPairs.SetAssetEnabled(asset.Spot, false), "SetAssetEnabled must not error")
+	// A second retry for the account and connection a retry is running for is not started, as both could pass the
+	// subscription check before either recorded its request
 	var signatures atomic.Int32
-	useMockWebsocket(t, ex, ex.spotWebsocketAPIConnectionSetup(ex.Config), retriedUserDataMock(&signatures, 1, nil))
+	ex := newRetriedUserDataTestExchange(t)
+	useMockWebsocket(t, ex, ex.spotWebsocketAPIConnectionSetup(ex.Config), retriedUserDataMock(&signatures, 0, nil))
 	require.NoError(t, ex.Websocket.Connect(t.Context()), "Connect must not error")
 	conn := ex.wsAPI.get()
 	require.NotNil(t, conn, "the WebSocket API connection must be kept")
-	ex.retryAccountUserDataStream(t.Context(), conn, asset.Margin, true)
-	ex.retryAccountUserDataStream(t.Context(), conn, asset.Margin, true)
+	// Each attempt waits on the spent subscription pool after its subscription check, so a second retry started beside
+	// the first would pass the check before either recorded its request
+	if err := ex.EnableRateLimiter(); err != nil {
+		require.ErrorIs(t, err, request.ErrRateLimiterAlreadyEnabled, "EnableRateLimiter must only fail for a rate limiter already enabled")
+	}
+	spent := request.NewRateLimitWithWeight(time.Second, 1, 1)
+	require.NoError(t, spent.RateLimit(t.Context()), "RateLimit must take the limiter's only token")
+	ex.Requester.GetRateLimiterDefinitions()[userDataStreamSubscribeRate] = spent
+	ex.retrySpotUserDataStream(t.Context(), conn, true)
+	ex.retrySpotUserDataStream(t.Context(), conn, true)
 	require.Eventually(t, func() bool { return len(userDataAssets(ex)) > 0 }, 30*time.Second, time.Millisecond, "the retry must subscribe the account")
-	assert.Never(t, func() bool { return tokens.Load() > 1 }, 500*time.Millisecond, time.Millisecond, "one retry should run for the account and connection")
-	assert.Equal(t, map[uint64]asset.Item{2: asset.Margin}, userDataAssets(ex), "the account should be subscribed once")
+	assert.Never(t, func() bool { return signatures.Load() > 1 }, 1500*time.Millisecond, time.Millisecond, "one retry should run for the account and connection")
+	assert.Equal(t, map[uint64]asset.Item{1: asset.Spot}, userDataAssets(ex), "the account should be subscribed once")
 }
 
 func TestUserDataStreamRetryStopsOnShutdown(t *testing.T) {
 	t.Parallel()
 	// A retry waiting on its response when the websocket shuts down is cancelled, rather than holding the shutdown up
 	// for the response limit
-	var tokens, signatures atomic.Int32
-	ex := newRetriedUserDataTestExchange(t, &tokens)
-	require.NoError(t, ex.CurrencyPairs.SetAssetEnabled(asset.Margin, false), "SetAssetEnabled must not error")
+	var signatures atomic.Int32
+	ex := newRetriedUserDataTestExchange(t)
 	hold := make(chan struct{})
 	close(hold)
 	useMockWebsocket(t, ex, ex.spotWebsocketAPIConnectionSetup(ex.Config), retriedUserDataMock(&signatures, 1, hold))
@@ -4135,14 +4136,10 @@ func TestEventStreamTerminatedResubscribes(t *testing.T) {
 	conn, err := ex.Websocket.GetConnection(spotWebsocketAPI)
 	require.NoError(t, err, "GetConnection must not error")
 	ex.userData.expect("spot", asset.Spot)
-	ex.userData.expect("margin", asset.Margin)
 	ex.userData.recordResponse("spot", []byte(`{"id":"spot","status":200,"result":{"subscriptionId":5}}`))
-	ex.userData.recordResponse("margin", []byte(`{"id":"margin","status":200,"result":{"subscriptionId":6}}`))
-	for _, id := range []int{5, 6} {
-		frame := fmt.Appendf(nil, `{"subscriptionId":%d,"event":{"e":"eventStreamTerminated","E":1728973001334}}`, id)
-		require.NoErrorf(t, ex.wsHandleSpotAPIData(t.Context(), conn, frame), "wsHandleSpotAPIData must not error ending subscription %d", id)
-	}
+	frame := []byte(`{"subscriptionId":5,"event":{"e":"eventStreamTerminated","E":1728973001334}}`)
+	require.NoError(t, ex.wsHandleSpotAPIData(t.Context(), conn, frame), "wsHandleSpotAPIData must not error ending the subscription")
 	assert.Eventually(t, func() bool {
-		return maps.Equal(map[uint64]asset.Item{1: asset.Spot, 2: asset.Margin}, userDataAssets(ex))
-	}, 30*time.Second, 10*time.Millisecond, "ended subscriptions should be replaced by new ones for the same accounts")
+		return maps.Equal(map[uint64]asset.Item{1: asset.Spot}, userDataAssets(ex))
+	}, 30*time.Second, 10*time.Millisecond, "the ended subscription should be replaced by a new one for the spot account")
 }

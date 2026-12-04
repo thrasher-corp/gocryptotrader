@@ -27,7 +27,7 @@ type ETHStakingProfit struct {
 	AmountFromBETH  types.Number `json:"amountFromBETH"`  // distributed as BETH to the spot wallet
 }
 
-// EarnHistoryRequest holds the time range and paging of a staking or Auto-Invest history query
+// EarnHistoryRequest holds the time range and paging of a staking history query
 type EarnHistoryRequest struct {
 	StartTime time.Time
 	EndTime   time.Time

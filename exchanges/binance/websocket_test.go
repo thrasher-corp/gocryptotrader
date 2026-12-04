@@ -2191,6 +2191,7 @@ func TestSetup(t *testing.T) {
 			{"options public", optionsPublicFilter, "/public/stream", testnetFstreamHost, productionFstreamHost, exchange.WebsocketOptions},
 			{"options market", optionsMarketFilter, "/market/stream", testnetFstreamHost, productionFstreamHost, exchange.WebsocketOptions},
 			{"options private", optionsPrivateFilter, "/private/stream", testnetFstreamHost, productionFstreamHost, exchange.WebsocketOptions},
+			{"margin private on the USD-M host", marginPrivateFilter, "/private/stream", testnetFstreamHost, productionFstreamHost, exchange.WebsocketUSDTMargined},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
@@ -2237,6 +2238,7 @@ func TestSetup(t *testing.T) {
 				{"options public", optionsPublicFilter, 200},
 				{"options market", optionsMarketFilter, 200},
 				{"options private at the options market stream limit", optionsPrivateFilter, 200},
+				{"margin private at the USD-M limit of its host", marginPrivateFilter, 1024},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
 					t.Parallel()
@@ -2867,5 +2869,72 @@ func TestSetup(t *testing.T) {
 			}
 		}
 		assert.Equal(t, exp, ex.Features.Subscriptions, "Setup should add the derivatives defaults, which a later enabled asset or websocket streams")
+	})
+	t.Run("streams the margin account over the margin private connection", func(t *testing.T) {
+		t.Parallel()
+		ex := newTradingTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+			if !assert.Equal(t, "/sapi/v2/margin/listen-key", r.URL.Path, "only the margin listen key should be requested") {
+				return
+			}
+			_, err := fmt.Fprintf(w, `{"listenKey":%q}`, testMarginListenKey)
+			assert.NoError(t, err, "Write should not error")
+		})
+		for _, a := range ex.GetAssetTypes(false) {
+			require.NoErrorf(t, ex.CurrencyPairs.SetAssetEnabled(a, a == asset.Margin), "SetAssetEnabled must not error for %s", a)
+		}
+		ex.Features.Subscriptions = subscription.List{}
+		ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+		marginLevel := fixtureFrame(t, "testdata/wsMarginUserData.jsonl", "marginLevelChange")
+		var mu sync.Mutex
+		var requests []DerivativesStreamRequest
+		s := httptest.NewTestServer(t, mockws.CurryWsMockUpgrader(t, func(_ testing.TB, msg []byte, w *gws.Conn) error {
+			var req DerivativesStreamRequest
+			if err := json.Unmarshal(msg, &req); err != nil {
+				return err
+			}
+			mu.Lock()
+			requests = append(requests, req)
+			mu.Unlock()
+			if err := w.WriteMessage(gws.TextMessage, fmt.Appendf(nil, `{"result":null,"id":%d}`, req.ID)); err != nil {
+				return err
+			}
+			if req.Method != "SUBSCRIBE" {
+				return nil
+			}
+			return w.WriteMessage(gws.TextMessage, marginLevel)
+		}))
+		s.Start()
+		recorded := func() []DerivativesStreamRequest {
+			mu.Lock()
+			defer mu.Unlock()
+			return slices.Clone(requests)
+		}
+		require.NoError(t, ex.Websocket.SetAllConnectionURLs("ws"+strings.TrimPrefix(s.URL, "http")), "SetAllConnectionURLs must not error")
+		t.Cleanup(func() {
+			// Disabled first, as the connection monitor would otherwise redial the closed mock server
+			assert.NoError(t, ex.Websocket.Disable(), "Disable should not error")
+			if err := ex.Websocket.Shutdown(); err != nil {
+				assert.ErrorIs(t, err, websocket.ErrNotConnected, "Shutdown should only fail once the monitor has shut the websocket down")
+			}
+		})
+		require.NoError(t, ex.Websocket.Connect(t.Context()), "Connect must not error")
+		_, err := ex.Websocket.GetConnection(marginPrivateFilter)
+		require.NoError(t, err, "the margin private connection must be connected")
+		got := recorded()
+		require.Len(t, got, 1, "the margin private connection must subscribe once")
+		assert.Equal(t, DerivativesStreamRequest{Method: "SUBSCRIBE", Params: []any{testMarginListenKey}, ID: got[0].ID}, got[0], "the margin private connection should subscribe the margin listen key")
+		var relayed []any
+		require.Eventually(t, func() bool {
+			relayed = append(relayed, relayedPayloads(ex)...)
+			return len(relayed) > 0
+		}, 30*time.Second, 10*time.Millisecond, "the margin level change must be relayed")
+		exp := &MarginLevelChange{EventType: "marginLevelChange", EventTime: fixtureTime(1789055758837), MarginLevel: 1.2, MarginLevelStatus: "MARGIN_CALL"}
+		assert.Equal(t, []any{exp}, relayed, "the margin private connection should hand its frames to the margin handler")
+
+		require.NoError(t, ex.CurrencyPairs.SetAssetEnabled(asset.Margin, false), "SetAssetEnabled must not error")
+		require.NoError(t, ex.Websocket.FlushChannels(t.Context()), "FlushChannels must not error")
+		got = recorded()
+		require.Len(t, got, 2, "the flush must unsubscribe the margin stream")
+		assert.Equal(t, DerivativesStreamRequest{Method: "UNSUBSCRIBE", Params: []any{testMarginListenKey}, ID: got[1].ID}, got[1], "the flush should unsubscribe the margin listen key")
 	})
 }

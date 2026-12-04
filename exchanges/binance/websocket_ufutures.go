@@ -473,6 +473,12 @@ func (e *Exchange) startUserDataStream(ctx context.Context, a asset.Item) (strin
 			return "", err
 		}
 		listenKey = resp.ListenKey
+	case asset.Margin:
+		resp, err := e.StartMarginUserDataStream(ctx)
+		if err != nil {
+			return "", err
+		}
+		listenKey = resp.ListenKey
 	default:
 		return "", fmt.Errorf("%w: %s user data stream", asset.ErrNotSupported, a)
 	}
@@ -493,6 +499,8 @@ func (e *Exchange) keepaliveUserDataStream(ctx context.Context, a asset.Item) er
 		return err
 	case asset.Options:
 		return e.KeepaliveOptionsUserDataStream(ctx)
+	case asset.Margin:
+		return e.KeepaliveMarginUserDataStream(ctx)
 	default:
 		return fmt.Errorf("%w: %s user data stream", asset.ErrNotSupported, a)
 	}
@@ -605,7 +613,7 @@ const (
 // and a retry on a replaced connection cannot end its successor's
 type userDataRetries struct {
 	mu sync.Mutex
-	// running tracks subscription retries by what they try again: a derivatives subscription, or a spot or margin
+	// running tracks subscription retries by what they try again: a stream connection's subscription, or the spot
 	// account's asset
 	running map[any]*userDataRetry
 	// renewing tracks, by asset, the renewals of expired listen keys being tried again, as running tracks subscriptions
