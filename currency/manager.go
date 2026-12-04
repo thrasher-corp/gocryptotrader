@@ -95,10 +95,13 @@ func (p *PairsManager) matchSymbol(symbol string, a asset.Item, hasDelimiter boo
 	}
 	p.mutex.RLock()
 	defer p.mutex.RUnlock()
-	if p.matcher == nil {
-		return EMPTYPAIR, errPairMatcherIsNil
+	symbols, indexed := p.matcher[a]
+	if !indexed {
+		var err error
+		if symbols, err = p.indexForMatch(a); err != nil {
+			return EMPTYPAIR, err
+		}
 	}
-	symbols := p.matcher[a]
 	mask := keyByteChanges
 	if hasDelimiter {
 		mask |= keyByteDelimits
@@ -112,6 +115,35 @@ func (p *PairsManager) matchSymbol(symbol string, a asset.Item, hasDelimiter boo
 		return *pair, nil
 	}
 	return EMPTYPAIR, fmt.Errorf("%w for %v %v", ErrPairNotFound, symbol, a)
+}
+
+// indexForMatch returns an asset's match index, indexing its pairs first if no match has. The caller holds the read
+// lock, which is released while indexing. Kept out of matchSymbol, where this loop slows every match
+func (p *PairsManager) indexForMatch(a asset.Item) (map[string]*Pair, error) {
+	for {
+		if p.matcher == nil {
+			return nil, errPairMatcherIsNil
+		}
+		if p.Pairs[a] == nil {
+			return nil, nil // Nothing to index, so the symbol is not found
+		}
+		p.mutex.RUnlock()
+		p.indexOnFirstMatch(a)
+		p.mutex.RLock()
+		if symbols, indexed := p.matcher[a]; indexed {
+			return symbols, nil
+		}
+	}
+}
+
+// indexOnFirstMatch indexes an asset's pairs unless another match has done so; pairs are indexed when first matched
+// rather than whenever they are stored, since most stored pairs, including every pair the config keeps, are never matched
+func (p *PairsManager) indexOnFirstMatch(a asset.Item) {
+	p.mutex.Lock()
+	defer p.mutex.Unlock()
+	if _, indexed := p.matcher[a]; !indexed && p.matcher != nil && p.Pairs[a] != nil {
+		p.indexAsset(a)
+	}
 }
 
 // matchKey matches a symbol whose bytes from i on need lower casing or its delimiter dropping. It builds an ASCII
@@ -171,7 +203,7 @@ func (p *PairsManager) Store(a asset.Item, ps *PairStore) error {
 		p.Pairs = FullStore{}
 	}
 	p.Pairs[a] = ps.clone()
-	p.indexAsset(a)
+	p.clearIndex(a)
 	return nil
 }
 
@@ -307,9 +339,39 @@ func (p *PairsManager) StorePairs(a asset.Item, pairs Pairs, enabled bool) error
 		pairStore.Enabled = slices.Clone(pairs)
 	} else {
 		pairStore.Available = slices.Clone(pairs)
-		p.indexAsset(a)
+		p.clearIndex(a)
 	}
 
+	return nil
+}
+
+// CopyAssetPairsFrom stores an asset's available and enabled pairs from src without changing its formats, and enables
+// or disables the asset as src has it
+func (p *PairsManager) CopyAssetPairsFrom(src *PairsManager, a asset.Item) error {
+	if src == nil {
+		return ErrPairManagerNotInitialised
+	}
+	ps, err := src.Get(a)
+	if err != nil {
+		return err
+	}
+	if ps == nil {
+		return errPairStoreIsNil
+	}
+	// Storing enabled pairs enables their asset, as StorePairs does, which a config sharing this manager relies on
+	enabled := ps.AssetEnabled || (p == src && len(ps.Enabled) != 0)
+	p.mutex.Lock()
+	defer p.mutex.Unlock()
+	if p.Pairs == nil {
+		p.Pairs = make(FullStore)
+	}
+	dst := p.Pairs[a]
+	if dst == nil {
+		dst = new(PairStore)
+		p.Pairs[a] = dst
+	}
+	dst.Available, dst.Enabled, dst.AssetEnabled = ps.Available, ps.Enabled, enabled
+	p.clearIndex(a)
 	return nil
 }
 
@@ -505,26 +567,21 @@ func (p *PairsManager) Load(seed *PairsManager) {
 	p.Pairs = seed.Pairs.clone()
 	p.RequestFormat = seed.RequestFormat.clone()
 	p.ConfigFormat = seed.ConfigFormat.clone()
-	p.reindex()
-}
-
-// reindex re-indexes the matcher for Available pairs and all assets
-// This method does not lock for concurrency
-func (p *PairsManager) reindex() {
 	p.matcher = make(map[asset.Item]map[string]*Pair, len(p.Pairs))
-	for a := range p.Pairs {
-		p.indexAsset(a)
-	}
 }
 
-// indexAsset re-indexes the matcher for one asset's Available pairs, leaving other assets' entries untouched
-// A manager without a matcher, such as one decoded from JSON, has every asset indexed instead
+// clearIndex drops an asset's index, so that its next match indexes its pairs again
+// This method does not lock for concurrency
+func (p *PairsManager) clearIndex(a asset.Item) {
+	if p.matcher == nil {
+		p.matcher = make(map[asset.Item]map[string]*Pair)
+	}
+	delete(p.matcher, a)
+}
+
+// indexAsset indexes an asset's Available pairs by their lower case symbols, leaving other assets' entries untouched
 // This method does not lock for concurrency
 func (p *PairsManager) indexAsset(a asset.Item) {
-	if p.matcher == nil {
-		p.reindex()
-		return
-	}
 	fs := p.Pairs[a]
 	if fs == nil {
 		delete(p.matcher, a)
@@ -557,6 +614,8 @@ func (p *PairsManager) getPairStoreRequiresLock(a asset.Item) (*PairStore, error
 // SetDelimitersFromConfig ensures that the pairs adhere to the configured delimiters
 // Pairs.Unmarshal doesn't know what the delimiter is, so uses the first punctuation rune
 func (p *PairsManager) SetDelimitersFromConfig() error {
+	p.mutex.Lock()
+	defer p.mutex.Unlock()
 	for a, s := range p.Pairs {
 		cf := s.ConfigFormat
 		if cf == nil {
@@ -565,18 +624,20 @@ func (p *PairsManager) SetDelimitersFromConfig() error {
 		if cf == nil {
 			return errPairConfigFormatNil
 		}
-		for i, p := range []Pairs{s.Enabled, s.Available} {
-			for j := range p {
-				if cf.Delimiter == "" || p[j].Delimiter == cf.Delimiter {
+		for i, pairs := range []Pairs{s.Enabled, s.Available} {
+			for j := range pairs {
+				if cf.Delimiter == "" || pairs[j].Delimiter == cf.Delimiter {
 					continue
 				}
-				nP, err := NewPairDelimiter(p[j].String(), cf.Delimiter)
+				nP, err := NewPairDelimiter(pairs[j].String(), cf.Delimiter)
 				if err != nil {
-					return fmt.Errorf("%s.%s.%s: %w", a, []string{"enabled", "available"}[i], p[j], err)
+					return fmt.Errorf("%s.%s.%s: %w", a, []string{"enabled", "available"}[i], pairs[j], err)
 				}
-				p[j] = nP
+				pairs[j] = nP
 			}
 		}
+		// The configured delimiter can split a pair into other currencies, so its next match indexes it again
+		delete(p.matcher, a)
 	}
 	return nil
 }
@@ -602,7 +663,7 @@ func (p *PairsManager) SortAvailablePairs() {
 			continue
 		}
 		slices.SortFunc(pairStore.Available, cmp)
-		p.indexAsset(a)
+		p.clearIndex(a)
 	}
 }
 

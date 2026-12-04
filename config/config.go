@@ -373,7 +373,7 @@ func (c *Config) SupportsExchangeAssetType(exchName string, assetType asset.Item
 			assetType)
 	}
 
-	if !exchCfg.CurrencyPairs.GetAssetTypes(false).Contains(assetType) {
+	if !exchCfg.CurrencyPairs.IsAssetSupported(assetType) {
 		return fmt.Errorf("exchange %s unsupported asset type %s",
 			exchName,
 			assetType)
@@ -631,26 +631,11 @@ func (c *Config) GetPairFormat(exchName string, assetType asset.Item) (currency.
 		return *exchCfg.CurrencyPairs.ConfigFormat, nil
 	}
 
-	p, err := exchCfg.CurrencyPairs.Get(assetType)
+	pairFmt, err := exchCfg.CurrencyPairs.GetFormat(assetType, false)
 	if err != nil {
-		return currency.EMPTYFORMAT, err
+		return currency.EMPTYFORMAT, fmt.Errorf("exchange %s %s pair config format: %w", exchName, assetType, err)
 	}
-
-	if p == nil {
-		return currency.EMPTYFORMAT,
-			fmt.Errorf("exchange %s pair store for asset type %s is nil",
-				exchName,
-				assetType)
-	}
-
-	if p.ConfigFormat == nil {
-		return currency.EMPTYFORMAT,
-			fmt.Errorf("exchange %s pair config format for asset type %s is nil",
-				exchName,
-				assetType)
-	}
-
-	return *p.ConfigFormat, nil
+	return pairFmt, nil
 }
 
 // GetAvailablePairs returns a list of currency pairs for a specific exchange

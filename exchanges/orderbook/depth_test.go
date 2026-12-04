@@ -4,6 +4,7 @@ import (
 	"errors"
 	"math"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -112,6 +113,94 @@ func TestRetrieve(t *testing.T) {
 	assert.True(t, ob.IDAlignment, "Should have correct IDAligned")
 	assert.Equal(t, 10, ob.MaxDepth, "Should have correct MaxDepth")
 	assert.True(t, ob.ChecksumStringRequired, "Should have correct ChecksumStringRequired")
+}
+
+func TestSummary(t *testing.T) { //nolint:tparallel // The cases run in turn, as each depth is summarised without and then with totals before and after it is invalidated, so a stale summary fails
+	t.Parallel()
+	newDepth := func() *Depth {
+		d := NewDepth(id)
+		d.options = options{
+			exchange: "Binance",
+			pair:     currency.NewBTCUSDT(),
+			asset:    asset.Spot,
+		}
+		d.bidLevels.load(Levels{{Price: 100, Amount: 2}, {Price: 99, Amount: 3}})
+		d.askLevels.load(Levels{{Price: 101, Amount: 4}})
+		return d
+	}
+
+	// d runs the valid cases, is invalidated below, then runs the first invalid cases, so each case also covers what
+	// earlier calls left on it
+	d := newDepth()
+	withoutTotals := DepthSummary{Exchange: "Binance", Pair: currency.NewBTCUSDT(), Asset: asset.Spot, BidCount: 2, AskCount: 1}
+	withTotals := withoutTotals
+	withTotals.BidsAmount, withTotals.BidsValue, withTotals.AsksAmount, withTotals.AsksValue = 5, 497, 4, 404
+	for _, tc := range []struct {
+		name          string
+		includeTotals bool
+		exp           DepthSummary
+	}{
+		{name: "valid without totals", exp: withoutTotals},
+		{name: "valid with totals", includeTotals: true, exp: withTotals},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := d.Summary(tc.includeTotals)
+			require.NoError(t, err, "Summary must not error")
+			assert.Equal(t, tc.exp, got, "Summary should return the book's details")
+		})
+	}
+	stored := d.Invalidate(nil)
+	require.ErrorIs(t, stored, ErrOrderbookInvalid, "Invalidate must return ErrOrderbookInvalid")
+
+	withReason := newDepth()
+	for _, includeTotals := range []bool{false, true} {
+		_, err := withReason.Summary(includeTotals)
+		require.NoError(t, err, "Summary must not error before the depth is invalidated")
+	}
+	errReason := errors.New("test reason")
+	storedWithReason := withReason.Invalidate(errReason)
+	require.ErrorIs(t, storedWithReason, errReason, "Invalidate must keep its reason")
+	for _, tc := range []struct {
+		name          string
+		depth         *Depth
+		stored        error
+		includeTotals bool
+	}{
+		{name: "invalid without totals", depth: d, stored: stored},
+		{name: "invalid with totals", depth: d, stored: stored, includeTotals: true},
+		{name: "invalid with a reason, without totals", depth: withReason, stored: storedWithReason},
+		{name: "invalid with a reason, with totals", depth: withReason, stored: storedWithReason, includeTotals: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := tc.depth.Summary(tc.includeTotals)
+			assert.ErrorIs(t, err, ErrOrderbookInvalid, "Summary should return an invalid depth's error")
+			assert.Same(t, tc.stored, err, "Summary should return the error the depth was invalidated with")
+			assert.Zero(t, got, "Summary should return no details for an invalid depth")
+		})
+	}
+}
+
+// BenchmarkSummary summarises a depth of 1,000 levels a side, as the engine does for each websocket orderbook update
+func BenchmarkSummary(b *testing.B) {
+	bids := make(Levels, 1000)
+	asks := make(Levels, 1000)
+	for i := range 1000 {
+		bids[i] = Level{Price: 50000 - float64(i), Amount: 1}
+		asks[i] = Level{Price: 50001 + float64(i), Amount: 1}
+	}
+	d := NewDepth(id)
+	d.options = options{exchange: "Binance", pair: currency.NewBTCUSDT(), asset: asset.Spot}
+	d.bidLevels.load(bids)
+	d.askLevels.load(asks)
+	for _, includeTotals := range []bool{false, true} {
+		b.Run("includeTotals="+strconv.FormatBool(includeTotals), func(b *testing.B) {
+			for b.Loop() {
+				if _, err := d.Summary(includeTotals); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
 }
 
 func TestTotalAmounts(t *testing.T) {
@@ -304,7 +393,7 @@ func TestIsValid(t *testing.T) {
 	assert.False(t, d.IsValid(), "IsValid should return correct value after Invalidate")
 }
 
-func TestGetMidPrice_Depth(t *testing.T) {
+func TestGetMidPrice(t *testing.T) {
 	t.Parallel()
 	_, err := getInvalidDepth().GetMidPrice()
 	assert.ErrorIs(t, err, ErrOrderbookInvalid, "GetMidPrice should error correctly")
@@ -321,7 +410,7 @@ func TestGetMidPrice_Depth(t *testing.T) {
 	assert.Equal(t, 1336.5, mid, "Mid price should be correct")
 }
 
-func TestGetMidPriceNoLock_Depth(t *testing.T) {
+func TestGetMidPriceNoLock(t *testing.T) {
 	t.Parallel()
 	depth := NewDepth(id)
 	_, err := depth.getMidPriceNoLock()
@@ -341,31 +430,38 @@ func TestGetMidPriceNoLock_Depth(t *testing.T) {
 	assert.Equal(t, 1336.5, mid, "Mid price should be correct")
 }
 
-func TestGetBestBidASk_Depth(t *testing.T) {
+func TestGetBestBid(t *testing.T) {
 	t.Parallel()
 	_, err := getInvalidDepth().GetBestBid()
-	assert.ErrorIs(t, err, ErrOrderbookInvalid, "getInvalidDepth should error correctly")
-
-	_, err = getInvalidDepth().GetBestAsk()
-	assert.ErrorIs(t, err, ErrOrderbookInvalid, "getInvalidDepth should error correctly")
+	assert.ErrorIs(t, err, ErrOrderbookInvalid, "GetBestBid should error for an invalid depth")
 
 	depth := NewDepth(id)
 	_, err = depth.GetBestBid()
 	assert.ErrorIs(t, err, errNoLiquidity, "GetBestBid should error correctly")
 
+	err = depth.LoadSnapshot(&Book{Bids: bid, Asks: ask, LastUpdated: time.Now(), LastPushed: time.Now(), RestSnapshot: true})
+	require.NoError(t, err, "LoadSnapshot must not error")
+
+	price, err := depth.GetBestBid()
+	assert.NoError(t, err, "GetBestBid should not error")
+	assert.Equal(t, 1336.0, price, "GetBestBid should return the best bid price")
+}
+
+func TestGetBestAsk(t *testing.T) {
+	t.Parallel()
+	_, err := getInvalidDepth().GetBestAsk()
+	assert.ErrorIs(t, err, ErrOrderbookInvalid, "GetBestAsk should error for an invalid depth")
+
+	depth := NewDepth(id)
 	_, err = depth.GetBestAsk()
 	assert.ErrorIs(t, err, errNoLiquidity, "GetBestAsk should error correctly")
 
 	err = depth.LoadSnapshot(&Book{Bids: bid, Asks: ask, LastUpdated: time.Now(), LastPushed: time.Now(), RestSnapshot: true})
-	assert.NoError(t, err, "LoadSnapshot should not error")
+	require.NoError(t, err, "LoadSnapshot must not error")
 
-	mid, err := depth.GetBestBid()
-	assert.NoError(t, err, "GetBestBid should not error")
-	assert.Equal(t, 1336.0, mid, "Mid price should be correct")
-
-	mid, err = depth.GetBestAsk()
+	price, err := depth.GetBestAsk()
 	assert.NoError(t, err, "GetBestAsk should not error")
-	assert.Equal(t, 1337.0, mid, "Mid price should be correct")
+	assert.Equal(t, 1337.0, price, "GetBestAsk should return the best ask price")
 }
 
 func TestGetSpreadAmount(t *testing.T) {
@@ -416,7 +512,7 @@ func TestGetSpreadPercentage(t *testing.T) {
 	assert.Equal(t, 0.07479431563201197, spread, "spread should be correct")
 }
 
-func TestGetImbalance_Depth(t *testing.T) {
+func TestGetImbalance(t *testing.T) {
 	t.Parallel()
 	_, err := getInvalidDepth().GetImbalance()
 	assert.ErrorIs(t, err, ErrOrderbookInvalid, "GetImbalance should error correctly")

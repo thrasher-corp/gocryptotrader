@@ -112,6 +112,32 @@ func TestValidate(t *testing.T) {
 	b.Bids = []Level{{Price: 100, Amount: 1}, {Price: 0, Amount: 100}}
 	err = b.Validate()
 	require.ErrorIs(t, err, ErrPriceZero)
+
+	t.Run("validate", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name       string
+			bids, asks Levels
+			err        error
+			errText    string
+		}{
+			{name: "valid", bids: Levels{{Price: 2, Amount: 1}, {Price: 1, Amount: 1}}, asks: Levels{{Price: 3, Amount: 1}, {Price: 4, Amount: 1}}},
+			{name: "empty sides"},
+			{name: "bids out of order", bids: Levels{{Price: 1, Amount: 1}, {Price: 2, Amount: 1}}, asks: Levels{{Price: 3, Amount: 1}}, err: errPriceOutOfOrder, errText: "for Bids"},
+			{name: "asks out of order", bids: Levels{{Price: 2, Amount: 1}}, asks: Levels{{Price: 4, Amount: 1}, {Price: 3, Amount: 1}}, err: errPriceOutOfOrder, errText: "for Asks"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				err := validate(&Book{Exchange: "test", Pair: currency.NewBTCUSD(), Asset: asset.Spot, Bids: tc.bids, Asks: tc.asks})
+				if tc.err == nil {
+					assert.NoError(t, err, "validate should accept a valid book")
+					return
+				}
+				assert.ErrorIs(t, err, tc.err, "validate should return the side's error")
+				assert.ErrorContains(t, err, tc.errText, "validate should name the side that failed")
+			})
+		}
+	})
 }
 
 func TestTotalBidsAmount(t *testing.T) {
@@ -593,25 +619,42 @@ func TestReverse(t *testing.T) {
 
 func TestCheckAlignment(t *testing.T) {
 	t.Parallel()
-	itemWithFunding := Levels{{Amount: 1337, Price: 0, Period: 1337}}
-	err := checkAlignment(itemWithFunding, true, true, false, false, isDsc, "Bitfinex")
-	if err != nil {
-		t.Error(err)
+	withStrings := func(l Level) Level {
+		l.StrAmount, l.StrPrice = "1337.0000000", "1337.0000000"
+		return l
 	}
-	err = checkAlignment(itemWithFunding, false, true, false, false, isDsc, "Bitfinex")
-	require.ErrorIs(t, err, ErrPriceZero)
-
-	err = checkAlignment(itemWithFunding, true, true, false, false, isDsc, "Binance")
-	require.ErrorIs(t, err, ErrPriceZero)
-
-	itemWithFunding[0].Price = 1337
-	err = checkAlignment(itemWithFunding, true, true, false, true, isDsc, "Binance")
-	require.ErrorIs(t, err, errChecksumStringNotSet)
-
-	itemWithFunding[0].StrAmount = "1337.0000000"
-	itemWithFunding[0].StrPrice = "1337.0000000"
-	err = checkAlignment(itemWithFunding, true, true, false, true, isDsc, "Binance")
-	require.NoError(t, err)
+	for _, tc := range []struct {
+		name                                                     string
+		depth                                                    Levels
+		fundingRate, priceDuplication, idAligned, checksumString bool
+		ascending                                                bool
+		exch                                                     string
+		err                                                      error
+	}{
+		{name: "zero funding rate on Bitfinex", depth: Levels{{Amount: 1337, Period: 1337}}, fundingRate: true, priceDuplication: true, exch: "Bitfinex"},
+		{name: "zero price on Bitfinex", depth: Levels{{Amount: 1337, Period: 1337}}, priceDuplication: true, exch: "Bitfinex", err: ErrPriceZero},
+		{name: "zero funding rate elsewhere", depth: Levels{{Amount: 1337, Period: 1337}}, fundingRate: true, priceDuplication: true, exch: "Binance", err: ErrPriceZero},
+		{name: "checksum strings missing", depth: Levels{{Price: 1337, Amount: 1337, Period: 1337}}, fundingRate: true, priceDuplication: true, checksumString: true, exch: "Binance", err: errChecksumStringNotSet},
+		{name: "checksum strings set", depth: Levels{withStrings(Level{Price: 1337, Amount: 1337, Period: 1337})}, fundingRate: true, priceDuplication: true, checksumString: true, exch: "Binance"},
+		{name: "checksum price string missing", depth: Levels{{Price: 1337, Amount: 1337, StrAmount: "1337"}}, checksumString: true, err: errChecksumStringNotSet},
+		{name: "checksum amount string missing", depth: Levels{{Price: 1337, Amount: 1337, StrPrice: "1337"}}, checksumString: true, err: errChecksumStringNotSet},
+		{name: "amount not positive", depth: Levels{{Price: 1}}, err: errAmountInvalid},
+		{name: "funding rate period unset", depth: Levels{{Price: 1, Amount: 1}}, fundingRate: true, err: errPeriodUnset},
+		{name: "asks in order", depth: Levels{{Price: 1, Amount: 1}, {Price: 2, Amount: 1}}, ascending: true},
+		{name: "asks out of order", depth: Levels{{Price: 2, Amount: 1}, {Price: 1, Amount: 1}}, ascending: true, err: errPriceOutOfOrder},
+		{name: "bids in order", depth: Levels{{Price: 2, Amount: 1}, {Price: 1, Amount: 1}}},
+		{name: "bids out of order", depth: Levels{{Price: 1, Amount: 1}, {Price: 2, Amount: 1}}, err: errPriceOutOfOrder},
+		{name: "IDs out of order", depth: Levels{{Price: 1, Amount: 1, ID: 2}, {Price: 2, Amount: 1, ID: 1}}, idAligned: true, ascending: true, err: errIDOutOfOrder},
+		{name: "duplicate price", depth: Levels{{Price: 1, Amount: 1}, {Price: 1, Amount: 1}}, ascending: true, err: errDuplication},
+		{name: "duplicate price allowed", depth: Levels{{Price: 1, Amount: 1, ID: 1}, {Price: 1, Amount: 1, ID: 2}}, priceDuplication: true, ascending: true},
+		{name: "duplicate ID", depth: Levels{{Price: 1, Amount: 1, ID: 1}, {Price: 2, Amount: 1, ID: 1}}, ascending: true, err: errIDDuplication},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			err := checkAlignment(tc.depth, tc.fundingRate, tc.priceDuplication, tc.idAligned, tc.checksumString, tc.ascending, tc.exch)
+			assert.ErrorIs(t, err, tc.err, "checkAlignment should return the expected error")
+		})
+	}
 }
 
 func TestLevelsArrayPriceAmountUnmarshalJSON(t *testing.T) {

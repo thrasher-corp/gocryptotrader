@@ -697,17 +697,23 @@ func SetIfZero[T comparable](p *T, def T) bool {
 	return true
 }
 
+// contextKeys is replaced rather than appended to, so FreezeContext can read it without a lock on every message
 var (
-	contextKeys   []any
-	contextKeysMu sync.RWMutex
+	contextKeys   atomic.Pointer[[]any]
+	contextKeysMu sync.Mutex
 )
 
 // RegisterContextKey registers a key to be captured by FreezeContext
 func RegisterContextKey(key any) {
 	contextKeysMu.Lock()
 	defer contextKeysMu.Unlock()
-	if !slices.Contains(contextKeys, key) {
-		contextKeys = append(contextKeys, key)
+	var keys []any
+	if p := contextKeys.Load(); p != nil {
+		keys = *p
+	}
+	if !slices.Contains(keys, key) {
+		keys = append(slices.Clip(keys), key)
+		contextKeys.Store(&keys)
 	}
 }
 
@@ -715,13 +721,18 @@ func RegisterContextKey(key any) {
 type FrozenContext map[any]any
 
 // FreezeContext captures values from the context for registered keys
+// It returns nil when the context holds none of them
 func FreezeContext(ctx context.Context) FrozenContext {
-	contextKeysMu.RLock()
-	defer contextKeysMu.RUnlock()
-
-	values := make(FrozenContext, len(contextKeys))
-	for _, key := range contextKeys {
+	keys := contextKeys.Load()
+	if keys == nil {
+		return nil
+	}
+	var values FrozenContext
+	for _, key := range *keys {
 		if val := ctx.Value(key); val != nil {
+			if values == nil {
+				values = make(FrozenContext, len(*keys))
+			}
 			values[key] = val
 		}
 	}
@@ -735,6 +746,9 @@ func ThawContext(fc FrozenContext) context.Context {
 
 // MergeContext adds the frozen values to an existing context
 func MergeContext(ctx context.Context, fc FrozenContext) context.Context {
+	if fc == nil && ctx != nil {
+		return ctx
+	}
 	return &mergedContext{Context: ctx, frozen: fc}
 }
 

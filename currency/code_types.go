@@ -30,7 +30,7 @@ type Role uint8
 type BaseCodes struct {
 	Items          map[string][]*Item
 	LastMainUpdate time.Time
-	mtx            sync.Mutex
+	mtx            sync.RWMutex
 }
 
 // Code defines an ISO 4217 fiat currency or unofficial cryptocurrency code

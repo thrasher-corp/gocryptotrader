@@ -79,9 +79,22 @@ func NewPairFromString(currencyPair string) (Pair, error) {
 
 	for x := range currencyPair {
 		if unicode.IsPunct(rune(currencyPair[x])) {
+			var delim string
+			switch currencyPair[x] {
+			case '-':
+				delim = DashDelimiter
+			case '_':
+				delim = UnderscoreDelimiter
+			case '/':
+				delim = ForwardSlashDelimiter
+			case ':':
+				delim = ColonDelimiter
+			default:
+				delim = string(currencyPair[x])
+			}
 			return Pair{
 				Base:      NewCode(currencyPair[:x]),
-				Delimiter: string(currencyPair[x]),
+				Delimiter: delim,
 				Quote:     NewCode(currencyPair[x+1:]),
 			}, nil
 		}

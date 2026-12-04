@@ -551,40 +551,31 @@ func TestGetExchangeAssetTypes(t *testing.T) {
 	}
 }
 
-func TestSupportsExchangeAssetType(t *testing.T) {
+func TestSupportsExchangeAssetType(t *testing.T) { //nolint:tparallel // The cases run in turn on one config, changed between them, so each case also covers what earlier queries left on it
 	t.Parallel()
 	var c Config
-	err := c.SupportsExchangeAssetType("void", asset.Spot)
-	if err == nil {
-		t.Error("Expected error for non-existent exchange")
-	}
+	t.Run("non-existent exchange", func(t *testing.T) {
+		assert.ErrorIs(t, c.SupportsExchangeAssetType("void", asset.Spot), ErrExchangeNotFound, "SupportsExchangeAssetType should error for a non-existent exchange")
+	})
 
-	c.Exchanges = append(c.Exchanges,
-		Exchange{
-			Name: testFakeExchangeName,
-			CurrencyPairs: &currency.PairsManager{
-				Pairs: map[asset.Item]*currency.PairStore{
-					asset.Spot: new(currency.PairStore),
-				},
-			},
-		},
-	)
-
-	err = c.SupportsExchangeAssetType(testFakeExchangeName, asset.Spot)
-	if err != nil {
-		t.Error(err)
-	}
-
-	err = c.SupportsExchangeAssetType(testFakeExchangeName, asset.Empty)
-	if err == nil {
-		t.Error("Expected error from invalid asset item")
-	}
+	c.Exchanges = append(c.Exchanges, Exchange{
+		Name:          testFakeExchangeName,
+		CurrencyPairs: &currency.PairsManager{Pairs: map[asset.Item]*currency.PairStore{asset.Spot: new(currency.PairStore)}},
+	})
+	t.Run("supported asset", func(t *testing.T) {
+		assert.NoError(t, c.SupportsExchangeAssetType(testFakeExchangeName, asset.Spot), "SupportsExchangeAssetType should accept a supported asset")
+	})
+	t.Run("invalid asset", func(t *testing.T) {
+		assert.ErrorContains(t, c.SupportsExchangeAssetType(testFakeExchangeName, asset.Empty), "invalid asset type", "SupportsExchangeAssetType should error for an invalid asset")
+	})
+	t.Run("asset the exchange does not support", func(t *testing.T) {
+		assert.ErrorContains(t, c.SupportsExchangeAssetType(testFakeExchangeName, asset.Futures), "unsupported asset type futures", "SupportsExchangeAssetType should error for an asset the exchange does not support")
+	})
 
 	c.Exchanges[0].CurrencyPairs = nil
-	err = c.SupportsExchangeAssetType(testFakeExchangeName, asset.Spot)
-	if err == nil {
-		t.Error("Expected error from nil pair manager")
-	}
+	t.Run("pair manager removed", func(t *testing.T) {
+		assert.ErrorIs(t, c.SupportsExchangeAssetType(testFakeExchangeName, asset.Spot), errPairsManagerIsNil, "SupportsExchangeAssetType should error without a pair manager")
+	})
 }
 
 func TestSetPairs(t *testing.T) {
@@ -875,97 +866,46 @@ func TestGetPairFormat(t *testing.T) {
 
 	var c Config
 	_, err := c.GetPairFormat("meow", asset.Spot)
-	if err == nil {
-		t.Error("Expected error from non-existent exchange")
-	}
+	assert.ErrorIs(t, err, ErrExchangeNotFound, "GetPairFormat should error for a non-existent exchange")
 
-	c.Exchanges = append(c.Exchanges,
-		Exchange{
-			Name: testFakeExchangeName,
-		},
-	)
+	c.Exchanges = append(c.Exchanges, Exchange{Name: testFakeExchangeName})
 	_, err = c.GetPairFormat(testFakeExchangeName, asset.Spot)
-	if err == nil {
-		t.Error("Expected error from nil pair manager")
-	}
+	assert.ErrorIs(t, err, errPairsManagerIsNil, "GetPairFormat should error without a pair manager")
 
 	c.Exchanges[0].CurrencyPairs = &currency.PairsManager{
-		UseGlobalFormat: false,
-		RequestFormat: &currency.PairFormat{
-			Uppercase: false,
-			Delimiter: "_",
-		},
-		ConfigFormat: &currency.PairFormat{
-			Uppercase: true,
-			Delimiter: "_",
-		},
-		Pairs: map[asset.Item]*currency.PairStore{
-			asset.Spot: nil,
-		},
+		RequestFormat: &currency.PairFormat{Delimiter: "_"},
+		ConfigFormat:  &currency.PairFormat{Uppercase: true, Delimiter: "_"},
+		Pairs:         map[asset.Item]*currency.PairStore{asset.Spot: nil},
 	}
-
 	_, err = c.GetPairFormat(testFakeExchangeName, asset.Spot)
-	if err == nil {
-		t.Error("Expected error from nil pair manager")
-	}
+	assert.ErrorContains(t, err, "currency store is nil", "GetPairFormat should error for a nil pair store")
+	assert.ErrorContains(t, err, testFakeExchangeName, "GetPairFormat's error should name the exchange")
 
 	c.Exchanges[0].CurrencyPairs = &currency.PairsManager{
 		UseGlobalFormat: true,
-		RequestFormat: &currency.PairFormat{
-			Uppercase: false,
-			Delimiter: "_",
-		},
-		ConfigFormat: &currency.PairFormat{
-			Uppercase: true,
-			Delimiter: "_",
-		},
-		Pairs: map[asset.Item]*currency.PairStore{
-			asset.Spot: new(currency.PairStore),
-		},
+		RequestFormat:   &currency.PairFormat{Delimiter: "_"},
+		ConfigFormat:    &currency.PairFormat{Uppercase: true, Delimiter: "_"},
+		Pairs:           map[asset.Item]*currency.PairStore{asset.Spot: new(currency.PairStore)},
 	}
 	_, err = c.GetPairFormat(testFakeExchangeName, asset.Empty)
-	if err == nil {
-		t.Error("Expected error from non-existent asset item")
-	}
-
+	assert.ErrorContains(t, err, "invalid asset type", "GetPairFormat should error for an invalid asset")
 	_, err = c.GetPairFormat(testFakeExchangeName, asset.Futures)
-	if err == nil {
-		t.Error("Expected error from valid but non supported asset type")
-	}
+	assert.ErrorContains(t, err, "unsupported asset type", "GetPairFormat should error for an unsupported asset")
 
-	var p currency.PairFormat
-	p, err = c.GetPairFormat(testFakeExchangeName, asset.Spot)
-	if err != nil {
-		t.Error(err)
-	}
+	p, err := c.GetPairFormat(testFakeExchangeName, asset.Spot)
+	require.NoError(t, err, "GetPairFormat must not error for the global format")
+	assert.Equal(t, currency.PairFormat{Uppercase: true, Delimiter: "_"}, p, "GetPairFormat should return the global config format")
 
-	if !p.Uppercase && p.Delimiter != "_" {
-		t.Error("unexpected results")
-	}
-
-	// Test nil pair store
 	c.Exchanges[0].CurrencyPairs.UseGlobalFormat = false
 	_, err = c.GetPairFormat(testFakeExchangeName, asset.Spot)
-	if err == nil {
-		t.Error("Expected error")
-	}
+	assert.ErrorIs(t, err, currency.ErrPairFormatIsNil, "GetPairFormat should error for a pair store without a config format")
 
 	c.Exchanges[0].CurrencyPairs.Pairs = map[asset.Item]*currency.PairStore{
-		asset.Spot: {
-			ConfigFormat: &currency.PairFormat{
-				Uppercase: true,
-				Delimiter: "~",
-			},
-		},
+		asset.Spot: {ConfigFormat: &currency.PairFormat{Uppercase: true, Delimiter: "~"}},
 	}
 	p, err = c.GetPairFormat(testFakeExchangeName, asset.Spot)
-	if err != nil {
-		t.Error(err)
-	}
-
-	if p.Delimiter != "~" && !p.Uppercase {
-		t.Error("unexpected results")
-	}
+	require.NoError(t, err, "GetPairFormat must not error for an asset's format")
+	assert.Equal(t, currency.PairFormat{Uppercase: true, Delimiter: "~"}, p, "GetPairFormat should return the asset's config format")
 }
 
 func TestGetAvailablePairs(t *testing.T) {

@@ -1,6 +1,8 @@
 package orderbook
 
 import (
+	stdmath "math"
+	"slices"
 	"testing"
 	"time"
 
@@ -99,6 +101,7 @@ func TestLoad(t *testing.T) {
 }
 
 func TestUpdateInsertByPrice(t *testing.T) {
+	t.Parallel()
 	a := askLevels{}
 	asksSnapshot := Levels{
 		{Price: 1, Amount: 1},
@@ -232,6 +235,141 @@ func TestUpdateInsertByPrice(t *testing.T) {
 	}, 0)
 
 	Check(t, b, 6, 36, 6)
+
+	t.Run("deep book", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name      string
+			ascending bool
+		}{
+			{name: "ascending prices", ascending: true},
+			{name: "descending prices", ascending: false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				book := make(Levels, 64)
+				for i := range book {
+					book[i] = Level{Price: float64(i + 1), Amount: 1}
+				}
+				if !tc.ascending {
+					slices.Reverse(book)
+				}
+				at := func(price float64) int {
+					return slices.IndexFunc(book, func(l Level) bool { return l.Price == price })
+				}
+				exp := slices.Clone(book)
+				exp[at(41)].Amount, exp[at(41)].StrAmount = 5, "5"
+				exp[0].Amount = 9
+				insertAt := at(30) + 1
+				if !tc.ascending {
+					insertAt = at(31) + 1
+				}
+				exp = slices.Insert(exp, insertAt, Level{Price: 30.5, Amount: 2})
+				exp = slices.DeleteFunc(exp, func(l Level) bool { return l.Price == 51 })
+
+				levels := slices.Clone(book)
+				levels.updateInsertByPrice(Levels{
+					{Price: 41, Amount: 5, StrAmount: "5"}, // amends a level below the top of the book
+					{Price: book[0].Price, Amount: 9},      // amends the best level
+					{Price: 30.5, Amount: 2},               // inserts below the top of the book
+					{Price: 51, Amount: 0},                 // deletes below the top of the book
+					{Price: 70, Amount: 0},                 // deletes a price beyond the book
+					{Price: 0.5, Amount: 0},                // deletes a price before the book
+				}, 0, tc.ascending)
+				assert.Equal(t, exp, levels, "updateInsertByPrice should apply updates across the book")
+
+				levels.updateInsertByPrice(Levels{{Price: stdmath.NaN(), Amount: 1}}, 0, tc.ascending)
+				require.Len(t, levels, len(exp)+1, "updateInsertByPrice must insert a NaN priced level")
+				require.True(t, stdmath.IsNaN(levels[len(levels)-1].Price), "updateInsertByPrice must append a NaN priced level")
+				worst := levels[len(levels)-2].Price
+				levels.updateInsertByPrice(Levels{{Price: worst, Amount: 7}}, 0, tc.ascending)
+				require.Len(t, levels, len(exp)+1, "updateInsertByPrice must amend the level before a NaN priced one rather than insert it again")
+				assert.Equal(t, 7.0, levels[len(levels)-2].Amount, "updateInsertByPrice should amend the level before a NaN priced one")
+
+				// Validation lets a NaN priced level through anywhere in a book; this one is where the search first halves it
+				levels = slices.Insert(slices.Clone(book), 36, Level{Price: stdmath.NaN(), Amount: 1})
+				levels.updateInsertByPrice(Levels{{Price: book[50].Price, Amount: 8}}, 0, tc.ascending)
+				require.Len(t, levels, len(book)+1, "updateInsertByPrice must amend a level beyond a NaN priced one rather than insert it again")
+				assert.Equal(t, 8.0, levels[51].Amount, "updateInsertByPrice should amend the level beyond a NaN priced one")
+			})
+		}
+	})
+}
+
+func TestSearchPrice(t *testing.T) {
+	t.Parallel()
+	asks := make(Levels, 20)
+	for i := range asks {
+		asks[i] = Level{Price: float64(i + 1)}
+	}
+	bids := slices.Clone(asks)
+	slices.Reverse(bids)
+	nan := Level{Price: stdmath.NaN()}
+	for _, tc := range []struct {
+		name      string
+		levels    Levels
+		price     float64
+		ascending bool
+		exp       int
+	}{
+		{name: "empty book", price: 1, ascending: true},
+		{name: "ask before the book", levels: asks, price: 0.5, ascending: true},
+		{name: "best ask", levels: asks, price: 1, ascending: true},
+		{name: "ask near the top", levels: asks, price: 5, ascending: true, exp: 4},
+		{name: "ask between the scanned and searched levels", levels: asks, price: 8.5, ascending: true, exp: 8},
+		{name: "first searched ask", levels: asks, price: 9, ascending: true, exp: 8},
+		{name: "deep ask", levels: asks, price: 15, ascending: true, exp: 14},
+		{name: "new deep ask", levels: asks, price: 15.5, ascending: true, exp: 15},
+		{name: "ask beyond the book", levels: asks, price: 25, ascending: true, exp: 20},
+		{name: "NaN ask", levels: asks, price: stdmath.NaN(), ascending: true, exp: 20},
+		{name: "ask after a NaN priced best level", levels: slices.Insert(slices.Clone(asks), 0, nan), price: 1, ascending: true, exp: 1},
+		{name: "ask before a NaN priced level near the top", levels: slices.Insert(slices.Clone(asks), 3, nan), price: 3, ascending: true, exp: 2},
+		{name: "ask after a NaN priced level near the top", levels: slices.Insert(slices.Clone(asks), 3, nan), price: 4, ascending: true, exp: 4},
+		{name: "ask before a NaN priced deep level", levels: slices.Insert(slices.Clone(asks), 10, nan), price: 10, ascending: true, exp: 9},
+		{name: "ask after a NaN priced deep level", levels: slices.Insert(slices.Clone(asks), 10, nan), price: 11, ascending: true, exp: 11},
+		{name: "new ask after a NaN priced deep level", levels: slices.Insert(slices.Clone(asks), 10, nan), price: 10.5, ascending: true, exp: 11},
+		{name: "ask beyond a NaN priced last level", levels: append(slices.Clone(asks), nan), price: 25, ascending: true, exp: 21},
+		{name: "last ask before a NaN priced last level", levels: append(slices.Clone(asks), nan), price: 20, ascending: true, exp: 19},
+		{name: "bid before the book", levels: bids, price: 25},
+		{name: "best bid", levels: bids, price: 20},
+		{name: "deep bid", levels: bids, price: 5, exp: 15},
+		{name: "new deep bid", levels: bids, price: 5.5, exp: 15},
+		{name: "bid beyond the book", levels: bids, price: 0.5, exp: 20},
+		{name: "NaN bid", levels: bids, price: stdmath.NaN(), exp: 20},
+		{name: "bid after a NaN priced deep level", levels: slices.Insert(slices.Clone(bids), 10, nan), price: 10, exp: 11},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.exp, tc.levels.searchPrice(tc.price, tc.ascending), "searchPrice should return the expected index")
+		})
+	}
+}
+
+func TestAtOrBeyond(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		level     float64
+		price     float64
+		ascending bool
+		exp       bool
+	}{
+		{name: "ask beyond price", level: 5, price: 4, ascending: true, exp: true},
+		{name: "ask at price", level: 5, price: 5, ascending: true, exp: true},
+		{name: "ask better than price", level: 5, price: 6, ascending: true},
+		{name: "bid beyond price", level: 5, price: 6, exp: true},
+		{name: "bid at price", level: 5, price: 5, exp: true},
+		{name: "bid better than price", level: 5, price: 4},
+		{name: "NaN ask level", level: stdmath.NaN(), price: 5, ascending: true, exp: true},
+		{name: "NaN bid level", level: stdmath.NaN(), price: 5, exp: true},
+		{name: "NaN price", level: 5, price: stdmath.NaN(), exp: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			lvl := Level{Price: tc.level}
+			assert.Equal(t, tc.exp, lvl.atOrBeyond(tc.price, tc.ascending), "atOrBeyond should report whether the level is at or beyond the price")
+		})
+	}
 }
 
 func TestUpdateByID(t *testing.T) {
