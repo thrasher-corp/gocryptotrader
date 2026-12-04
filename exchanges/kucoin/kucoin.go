@@ -19,7 +19,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchange/order/limits"
-	"github.com/thrasher-corp/gocryptotrader/exchange/websocket/buffer"
+	"github.com/thrasher-corp/gocryptotrader/exchange/websocket/orderbookmanager"
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/kline"
@@ -31,7 +31,7 @@ import (
 // Exchange implements exchange.IBotExchange and contains additional specific api methods for interacting with Kucoin
 type Exchange struct {
 	exchange.Base
-	wsOBUpdateMgr *buffer.UpdateManager
+	wsOBUpdateMgr *orderbookmanager.UpdateManager
 }
 
 const (
@@ -138,8 +138,8 @@ func (e *Exchange) GetOrderbook(ctx context.Context, symbol string) (*Orderbook,
 	return &Orderbook{Asks: o.Asks, Bids: o.Bids, Time: o.Time.Time(), Sequence: o.Sequence.Int64()}, nil
 }
 
-// GetOrderbookAuthenticatedV1 fetches a spot or futures orderbook using the authenticated V1 endpoint
-// For spot: limit options are 20, 50, FULL
+// GetOrderbookAuthenticatedV1 fetches a spot, margin or futures orderbook using the authenticated V1 endpoint
+// For spot and margin: limit options are 20, 50, FULL
 // For futures: limit options are 20, 100, FULL
 func (e *Exchange) GetOrderbookAuthenticatedV1(ctx context.Context, symbol string, a asset.Item, limit string) (*Orderbook, error) {
 	if symbol == "" {
@@ -148,7 +148,7 @@ func (e *Exchange) GetOrderbookAuthenticatedV1(ctx context.Context, symbol strin
 
 	var tradeType string
 	switch a {
-	case asset.Spot:
+	case asset.Spot, asset.Margin:
 		if limit != "20" && limit != "50" && limit != "FULL" {
 			return nil, fmt.Errorf("%w: %s", errInvalidLimit, limit)
 		}
@@ -1790,12 +1790,13 @@ func populateParams(ccy currency.Code, direction, bizType string, lastID, limit 
 // bizType possible values: 'DEPOSIT' -deposit, 'WITHDRAW' -withdraw, 'TRANSFER' -transfer, 'SUB_TRANSFER' -subaccount transfer,'TRADE_EXCHANGE' -trade, 'MARGIN_EXCHANGE' -margin trade, 'KUCOIN_BONUS' -bonus
 func (e *Exchange) GetAccountLedgers(ctx context.Context, ccy currency.Code, direction, bizType string, startAt, endAt time.Time) (*AccountLedgerResponse, error) {
 	params := populateParams(ccy, direction, bizType, 0, 0, time.Time{}, time.Time{})
-	if !startAt.IsZero() && !endAt.IsZero() {
-		err := common.StartEndTimeCheck(startAt, endAt)
-		if err != nil {
-			return nil, err
-		}
+	if err := common.StartEndTimeCheckSkipZero(startAt, endAt); err != nil {
+		return nil, err
+	}
+	if !startAt.IsZero() {
 		params.Set("startAt", strconv.FormatInt(startAt.UnixMilli(), 10))
+	}
+	if !endAt.IsZero() {
 		params.Set("endAt", strconv.FormatInt(endAt.UnixMilli(), 10))
 	}
 	var resp *AccountLedgerResponse
@@ -1828,12 +1829,13 @@ func (e *Exchange) GetFuturesAccountLedgers(ctx context.Context, ccy currency.Co
 	if forward {
 		params.Set("forward", "true")
 	}
-	if !startAt.IsZero() && !endAt.IsZero() {
-		err := common.StartEndTimeCheck(startAt, endAt)
-		if err != nil {
-			return nil, err
-		}
+	if err := common.StartEndTimeCheckSkipZero(startAt, endAt); err != nil {
+		return nil, err
+	}
+	if !startAt.IsZero() {
 		params.Set("startAt", strconv.FormatInt(startAt.UnixMilli(), 10))
+	}
+	if !endAt.IsZero() {
 		params.Set("endAt", strconv.FormatInt(endAt.UnixMilli(), 10))
 	}
 	if offset != 0 {

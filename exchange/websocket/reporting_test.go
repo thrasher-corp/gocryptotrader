@@ -19,10 +19,6 @@ func (d *DummyConnection) ReadMessage() Response {
 	return Response{Raw: <-d.ch}
 }
 
-func (d *DummyConnection) Push(data []byte) {
-	d.ch <- data
-}
-
 func (d *DummyConnection) GetURL() string {
 	if d.u != "" {
 		return d.u
@@ -30,24 +26,43 @@ func (d *DummyConnection) GetURL() string {
 	return "ws://test"
 }
 
-func ProcessWithSomeSweetLag(context.Context, Connection, []byte) error {
-	time.Sleep(time.Millisecond)
-	return nil
+type readerReporter struct {
+	startedAt time.Time
+	messages  []string
+	closed    bool
 }
 
-func TestDefaultProcessReporter(t *testing.T) {
-	t.Parallel()
-	w := &Manager{}
-	reporterManager := defaultProcessReporterManager{period: time.Millisecond * 10}
-	w.SetProcessReportManager(&reporterManager)
-	conn := &DummyConnection{ch: make(chan []byte)}
-	w.Wg.Add(1)
-	go w.Reader(t.Context(), conn, ProcessWithSomeSweetLag)
+func (r *readerReporter) New(Connection) ProcessReporter {
+	return r
+}
 
-	for range 100 {
-		conn.Push([]byte("test"))
-	}
-	conn.Push(nil)
+func (r *readerReporter) Report(startedAt time.Time, data []byte, _ error) {
+	r.startedAt = startedAt
+	r.messages = append(r.messages, string(data))
+}
+
+func (r *readerReporter) Close() { r.closed = true }
+
+func TestReader(t *testing.T) {
+	t.Parallel()
+	t.Run("reports only handled messages and closes reporter", func(t *testing.T) {
+		t.Parallel()
+		manager := new(Manager)
+		reporter := new(readerReporter)
+		manager.SetProcessReportManager(reporter)
+		conn := &DummyConnection{ch: make(chan []byte, 2)}
+		conn.ch <- []byte("test")
+		close(conn.ch)
+		manager.Wg.Add(1)
+		manager.Reader(t.Context(), conn, func(_ context.Context, _ Connection, message []byte) error {
+			assert.Equal(t, "test", string(message), "the handler should receive the message")
+			assert.Empty(t, reporter.messages, "the reporter should record the message after the handler")
+			return nil
+		})
+		assert.Equal(t, []string{"test"}, reporter.messages, "the reporter should record exactly one message")
+		assert.False(t, reporter.startedAt.IsZero(), "the report should carry the start time")
+		assert.True(t, reporter.closed, "the reporter should close when the connection ends")
+	})
 }
 
 func TestDefaultProcessReporterManagerConnectionIDs(t *testing.T) {

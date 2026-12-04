@@ -14,7 +14,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
 	"github.com/thrasher-corp/gocryptotrader/exchange/order/limits"
 	"github.com/thrasher-corp/gocryptotrader/exchange/websocket"
-	"github.com/thrasher-corp/gocryptotrader/exchange/websocket/buffer"
+	"github.com/thrasher-corp/gocryptotrader/exchange/websocket/orderbookmanager"
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/collateral"
@@ -167,13 +167,12 @@ func (e *Exchange) SetDefaults() {
 	e.Websocket = websocket.NewManager()
 	e.WebsocketResponseMaxLimit = exchange.DefaultWebsocketResponseMaxLimit
 	e.WebsocketResponseCheckTimeout = exchange.DefaultWebsocketResponseCheckTimeout
-	e.WebsocketOrderbookBufferLimit = exchange.DefaultWebsocketOrderbookBufferLimit
-	e.wsOBUpdateMgr = buffer.NewUpdateManager(&buffer.UpdateManagerParams{
-		FetchDelay:         buffer.DefaultWSOrderbookUpdateTimeDelay,
-		FetchDeadline:      buffer.DefaultWSOrderbookUpdateDeadline,
+	e.wsOBUpdateMgr = orderbookmanager.NewUpdateManager(&orderbookmanager.UpdateManagerParams{
+		FetchDelay:         orderbookmanager.DefaultWSOrderbookUpdateTimeDelay,
+		FetchDeadline:      orderbookmanager.DefaultWSOrderbookUpdateDeadline,
 		FetchOrderbook:     e.fetchWSOrderbookSnapshot,
 		CheckPendingUpdate: checkPendingUpdate,
-		BufferInstance:     &e.Websocket.Orderbook,
+		Orderbook:          &e.Websocket.Orderbook,
 	})
 }
 
@@ -190,7 +189,9 @@ func (e *Exchange) Setup(exch *config.Exchange) error {
 		return err
 	}
 
-	e.checkSubscriptions()
+	if err := e.checkSubscriptions(); err != nil {
+		return err
+	}
 
 	if err := e.Websocket.Setup(&websocket.ManagerSetup{
 		ExchangeConfig:                         exch,
@@ -289,6 +290,16 @@ func (e *Exchange) UpdateTicker(ctx context.Context, p currency.Pair, assetType 
 	return ticker.GetTicker(e.Name, p, assetType)
 }
 
+// contractVolumes maps a futures contract's two volume figures onto base and quote. KuCoin reports
+// volumeOf24h in the base currency and turnoverOf24h in the quote, except on an inverse contract,
+// which is worth one unit of its quote currency, where the two swap over
+func contractVolumes(c *Contract) (baseVolume, quoteVolume float64) {
+	if c.IsInverse {
+		return c.TurnoverOf24Hour, c.VolumeOf24Hour
+	}
+	return c.VolumeOf24Hour, c.TurnoverOf24Hour
+}
+
 // UpdateTickers updates all currency pairs of a given asset type
 func (e *Exchange) UpdateTickers(ctx context.Context, assetType asset.Item) error {
 	var errs error
@@ -308,11 +319,13 @@ func (e *Exchange) UpdateTickers(ctx context.Context, assetType asset.Item) erro
 			if !pairs.Contains(pair, true) {
 				continue
 			}
+			baseVolume, quoteVolume := contractVolumes(&ticks[x])
 			err = ticker.ProcessTicker(&ticker.Price{
 				Last:         ticks[x].LastTradePrice,
 				High:         ticks[x].HighPrice,
 				Low:          ticks[x].LowPrice,
-				BaseVolume:   ticks[x].VolumeOf24Hour,
+				BaseVolume:   baseVolume,
+				QuoteVolume:  quoteVolume,
 				OpenInterest: ticks[x].OpenInterest.Float64(),
 				Pair:         pair,
 				ExchangeName: e.Name,
@@ -337,12 +350,16 @@ func (e *Exchange) UpdateTickers(ctx context.Context, assetType asset.Item) erro
 			}
 
 			err = ticker.ProcessTicker(&ticker.Price{
-				Last:         ticks.Tickers[t].Last,
-				High:         ticks.Tickers[t].High,
-				Low:          ticks.Tickers[t].Low,
-				BaseVolume:   ticks.Tickers[t].Volume,
-				Ask:          ticks.Tickers[t].Sell,
-				Bid:          ticks.Tickers[t].Buy,
+				Last:         ticks.Tickers[t].Last.Float64(),
+				LastSize:     ticks.Tickers[t].LastSize.Float64(),
+				High:         ticks.Tickers[t].High.Float64(),
+				Low:          ticks.Tickers[t].Low.Float64(),
+				BaseVolume:   ticks.Tickers[t].Volume.Float64(),
+				QuoteVolume:  ticks.Tickers[t].VolumeValue.Float64(),
+				Ask:          ticks.Tickers[t].Sell.Float64(),
+				AskSize:      ticks.Tickers[t].BestAskSize.Float64(),
+				Bid:          ticks.Tickers[t].Buy.Float64(),
+				BidSize:      ticks.Tickers[t].BestBidSize.Float64(),
 				Pair:         pair,
 				ExchangeName: e.Name,
 				AssetType:    assetType,
@@ -600,6 +617,9 @@ func (e *Exchange) GetHistoricTrades(_ context.Context, _ currency.Pair, _ asset
 // For OCO (One Cancels the Other) orders, the StopLoss parameters under the order submission argument field RiskManagementModes are treated as stop values,
 // and the TakeProfit parameters are treated as limit order.
 func (e *Exchange) SubmitOrder(ctx context.Context, s *order.Submit) (*order.SubmitResponse, error) {
+	if s == nil {
+		return nil, order.ErrSubmissionIsNil
+	}
 	sideString, err := e.OrderSideString(s.Side)
 	if err != nil {
 		return nil, err
@@ -1991,11 +2011,8 @@ func (e *Exchange) GetHistoricalFundingRates(ctx context.Context, r *fundingrate
 		return nil, currency.ErrCurrencyPairEmpty
 	}
 
-	if !r.StartDate.IsZero() && !r.EndDate.IsZero() {
-		err := common.StartEndTimeCheck(r.StartDate, r.EndDate)
-		if err != nil {
-			return nil, err
-		}
+	if err := common.StartEndTimeCheckSkipZero(r.StartDate, r.EndDate); err != nil {
+		return nil, err
 	}
 	var err error
 	r.Pair, err = e.FormatExchangeCurrency(r.Pair, r.Asset)

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -23,7 +24,6 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/trade"
-	gctscript "github.com/thrasher-corp/gocryptotrader/gctscript/vm"
 	gctlog "github.com/thrasher-corp/gocryptotrader/log"
 	"github.com/thrasher-corp/gocryptotrader/portfolio/withdraw"
 	"github.com/thrasher-corp/gocryptotrader/utils"
@@ -43,7 +43,6 @@ type Engine struct {
 	ntpManager               *ntpManager
 	OrderManager             *OrderManager
 	portfolioManager         *portfolioManager
-	gctScriptManager         *gctscript.GctScriptManager
 	WebsocketRoutineManager  *WebsocketRoutineManager
 	WithdrawManager          *WithdrawManager
 	dataHistoryManager       *DataHistoryManager
@@ -114,11 +113,6 @@ func NewFromSettings(settings *Settings, flagSet map[string]bool) (*Engine, erro
 		return nil, fmt.Errorf("unable to adjust runtime GOMAXPROCS value. Err: %w", err)
 	}
 
-	b.gctScriptManager, err = gctscript.NewManager(&b.Config.GCTScript)
-	if err != nil {
-		return nil, fmt.Errorf("failed to create script manager. Err: %w", err)
-	}
-
 	b.ExchangeManager = NewExchangeManager()
 
 	validateSettings(&b, settings, flagSet)
@@ -170,16 +164,17 @@ func validateSettings(b *Engine, s *Settings, flagSet FlagSet) {
 	flagSet.WithBool("coinmarketcap", &b.Settings.EnableCoinmarketcapAnalysis, b.Config.Currency.CryptocurrencyProvider.Enabled)
 	flagSet.WithBool("ordermanager", &b.Settings.EnableOrderManager, b.Config.OrderManager.Enabled)
 
+	flagSet.WithBool("allratestoday", &b.Settings.EnableAllRatesToday, b.Config.Currency.ForexProviders.IsEnabled("allratestoday"))
 	flagSet.WithBool("currencyconverter", &b.Settings.EnableCurrencyConverter, b.Config.Currency.ForexProviders.IsEnabled("currencyconverter"))
 
 	flagSet.WithBool("currencylayer", &b.Settings.EnableCurrencyLayer, b.Config.Currency.ForexProviders.IsEnabled("currencylayer"))
 	flagSet.WithBool("exchangerates", &b.Settings.EnableExchangeRates, b.Config.Currency.ForexProviders.IsEnabled("exchangerates"))
 	flagSet.WithBool("fixer", &b.Settings.EnableFixer, b.Config.Currency.ForexProviders.IsEnabled("fixer"))
+	flagSet.WithBool("fxmacrodata", &b.Settings.EnableFXMacroData, b.Config.Currency.ForexProviders.IsEnabled("fxmacrodata"))
 	flagSet.WithBool("openexchangerates", &b.Settings.EnableOpenExchangeRates, b.Config.Currency.ForexProviders.IsEnabled("openexchangerates"))
 
 	flagSet.WithBool("datahistorymanager", &b.Settings.EnableDataHistoryManager, b.Config.DataHistoryManager.Enabled)
 	flagSet.WithBool("currencystatemanager", &b.Settings.EnableCurrencyStateManager, b.Config.CurrencyStateManager.Enabled != nil && *b.Config.CurrencyStateManager.Enabled)
-	flagSet.WithBool("gctscriptmanager", &b.Settings.EnableGCTScriptManager, b.Config.GCTScript.Enabled)
 
 	flagSet.WithBool("tickersync", &b.Settings.EnableTickerSyncing, b.Config.SyncManagerConfig.SynchronizeTicker)
 	flagSet.WithBool("orderbooksync", &b.Settings.EnableOrderbookSyncing, b.Config.SyncManagerConfig.SynchronizeOrderbook)
@@ -201,12 +196,9 @@ func validateSettings(b *Engine, s *Settings, flagSet FlagSet) {
 		go b.waitForGPRCShutdown()
 	}
 
-	if flagSet["maxvirtualmachines"] {
-		b.gctScriptManager.MaxVirtualMachines = new(b.Settings.MaxVirtualMachines)
-	}
-
 	if flagSet["withdrawcachesize"] {
 		withdraw.CacheSize = b.Settings.WithdrawCacheSize
+		withdraw.Cache.SetCapacity(withdraw.CacheSize)
 	}
 
 	if b.Settings.EnableEventManager && b.Settings.EventManagerDelay <= 0 {
@@ -409,11 +401,13 @@ func (bot *Engine) Start() error {
 
 	if err := currency.RunStorageUpdater(
 		currency.BotOverrides{
+			AllRatesToday:     bot.Settings.EnableAllRatesToday,
 			Coinmarketcap:     bot.Settings.EnableCoinmarketcapAnalysis,
 			CurrencyConverter: bot.Settings.EnableCurrencyConverter,
 			CurrencyLayer:     bot.Settings.EnableCurrencyLayer,
 			ExchangeRates:     bot.Settings.EnableExchangeRates,
 			Fixer:             bot.Settings.EnableFixer,
+			FXMacroData:       bot.Settings.EnableFXMacroData,
 			OpenExchangeRates: bot.Settings.EnableOpenExchangeRates,
 		},
 		&bot.Config.Currency,
@@ -422,22 +416,7 @@ func (bot *Engine) Start() error {
 		gctlog.Errorf(gctlog.Global, "Currency Converter system failed to start %s", err)
 	}
 
-	if bot.Settings.EnableGRPC {
-		go StartRPCServer(runtimeCtx, bot)
-	}
-
-	if bot.Settings.EnablePortfolioManager {
-		if bot.portfolioManager == nil {
-			if p, err := setupPortfolioManager(bot.ExchangeManager, bot.Settings.PortfolioManagerDelay, bot.Config.Portfolio); err != nil {
-				gctlog.Errorf(gctlog.Global, "portfolio manager unable to setup: %s", err)
-			} else {
-				bot.portfolioManager = p
-				if err := bot.portfolioManager.Start(runtimeCtx, &bot.ServicesWG); err != nil {
-					gctlog.Errorf(gctlog.Global, "portfolio manager unable to start: %s", err)
-				}
-			}
-		}
-	}
+	bot.initPortfolioManager(runtimeCtx)
 
 	if bot.Settings.EnableDataHistoryManager {
 		if bot.dataHistoryManager == nil {
@@ -472,7 +451,8 @@ func (bot *Engine) Start() error {
 			bot.ExchangeManager,
 			bot.CommunicationsManager,
 			&bot.ServicesWG,
-			&bot.Config.OrderManager); err != nil {
+			&bot.Config.OrderManager,
+		); err != nil {
 			gctlog.Errorf(gctlog.Global, "Order manager unable to setup: %s", err)
 		} else {
 			bot.OrderManager = o
@@ -541,17 +521,6 @@ func (bot *Engine) Start() error {
 		}
 	}
 
-	if bot.Settings.EnableGCTScriptManager {
-		if g, err := gctscript.NewManager(&bot.Config.GCTScript); err != nil {
-			gctlog.Errorf(gctlog.Global, "failed to create script manager. Err: %s", err)
-		} else {
-			bot.gctScriptManager = g
-			if err := bot.gctScriptManager.Start(&bot.ServicesWG); err != nil {
-				gctlog.Errorf(gctlog.Global, "GCTScript manager unable to start: %s", err)
-			}
-		}
-	}
-
 	if bot.Settings.EnableCurrencyStateManager {
 		if c, err := SetupCurrencyStateManager(
 			bot.Config.CurrencyStateManager.Delay,
@@ -572,8 +541,33 @@ func (bot *Engine) Start() error {
 		}
 	}
 
+	// Started last so that requests never see subsystems which are still being set up
+	if bot.Settings.EnableGRPC {
+		go StartRPCServer(runtimeCtx, bot)
+	}
+
 	startSuccessful = true
 	return nil
+}
+
+// initPortfolioManager sets up the portfolio manager even when it is disabled, so that the withdraw manager holds the
+// instance which a later enable starts
+func (bot *Engine) initPortfolioManager(ctx context.Context) {
+	if bot.portfolioManager != nil {
+		return
+	}
+	p, err := setupPortfolioManager(bot.ExchangeManager, bot.Settings.PortfolioManagerDelay, bot.Config.Portfolio)
+	if err != nil {
+		gctlog.Errorf(gctlog.Global, "portfolio manager unable to setup: %s", err)
+		return
+	}
+	bot.portfolioManager = p
+	if !bot.Settings.EnablePortfolioManager {
+		return
+	}
+	if err := p.Start(ctx, &bot.ServicesWG); err != nil {
+		gctlog.Errorf(gctlog.Global, "portfolio manager unable to start: %s", err)
+	}
 }
 
 func (bot *Engine) getRuntimeContext() context.Context {
@@ -687,11 +681,6 @@ func (bot *Engine) Stop() {
 		bot.Config.Portfolio = bot.portfolioManager.GetPortfolio()
 	}
 
-	if bot.gctScriptManager.IsRunning() {
-		if err := bot.gctScriptManager.Stop(); err != nil {
-			gctlog.Errorf(gctlog.Global, "GCTScript manager unable to stop. Error: %v", err)
-		}
-	}
 	if bot.OrderManager.IsRunning() {
 		if err := bot.OrderManager.Stop(); err != nil {
 			gctlog.Errorf(gctlog.Global, "Order manager unable to stop. Error: %v", err)
@@ -794,7 +783,7 @@ func (bot *Engine) UnloadExchange(exchName string) error {
 		return err
 	}
 
-	exchCfg.Enabled = false
+	exchCfg.SetEnabled(false)
 	return nil
 }
 
@@ -873,12 +862,12 @@ func (bot *Engine) LoadExchange(name string) error {
 		}
 	}
 
-	// NOTE: This will standardize name to default and apply it to the config.
-	exchCfg.Name = exch.GetName()
+	// NOTE: This will standardise name to default and apply it to the config.
+	exchCfg.SetName(exch.GetName())
 
-	exchCfg.Enabled = true
+	exchCfg.SetEnabled(true)
 	if err := exch.Setup(exchCfg); err != nil {
-		exchCfg.Enabled = false
+		exchCfg.SetEnabled(false)
 		return err
 	}
 
@@ -891,24 +880,14 @@ func (bot *Engine) LoadExchange(name string) error {
 	b := exch.GetBase()
 	if b.API.AuthenticatedSupport || b.API.AuthenticatedWebsocketSupport {
 		enabledAssets := b.CurrencyPairs.GetAssetTypes(true)
-		var preferredAsset asset.Item
-		switch {
-		case enabledAssets.Contains(asset.Spot): // prioritise validating credentials with spot due to wide usage across GCT
-			preferredAsset = asset.Spot
-		default:
-			for _, a := range enabledAssets { // second priority to futures if spot isn't available
-				if a.IsFutures() {
-					preferredAsset = a
-					break
-				}
-			}
-			if preferredAsset == 0 {
-				preferredAsset = enabledAssets[0] // last resort pick first available
-			}
+		// Structurally unusable credentials fail identically for every account
+		// type, so establish that once rather than once per asset.
+		_, err := exch.GetCredentials(ctx)
+		if err == nil {
+			err = validateAPICredentials(ctx, b.Name, enabledAssets, exch.ValidateAPICredentials)
 		}
-
-		if err := exch.ValidateAPICredentials(ctx, preferredAsset); err != nil {
-			gctlog.Warnf(gctlog.ExchangeSys, "%s: Error validating credentials: %v for %s", b.Name, err, preferredAsset)
+		if err != nil {
+			gctlog.Warnf(gctlog.ExchangeSys, "%s: Credential validation failed, disabling authenticated support: %v", b.Name, err)
 			b.API.AuthenticatedSupport = false
 			b.API.AuthenticatedWebsocketSupport = false
 			if b.Websocket != nil {
@@ -918,6 +897,46 @@ func (bot *Engine) LoadExchange(name string) error {
 	}
 
 	return exchange.Bootstrap(ctx, exch)
+}
+
+func validateAPICredentials(ctx context.Context, exchangeName string, enabledAssets asset.Items, validate func(context.Context, asset.Item) error) error {
+	// Spot covers the widest set of GCT functionality, followed by futures;
+	// other account types are fallbacks, and the first successful validation wins.
+	// This assumes validation is asset-specific; global validators repeat the same request.
+	assets := make(asset.Items, 0, len(enabledAssets))
+	if enabledAssets.Contains(asset.Spot) {
+		assets = append(assets, asset.Spot)
+	}
+	for _, a := range enabledAssets {
+		if a != asset.Spot && a.IsFutures() {
+			assets = append(assets, a)
+		}
+	}
+	for _, a := range enabledAssets {
+		if a != asset.Spot && !a.IsFutures() {
+			assets = append(assets, a)
+		}
+	}
+	if len(assets) == 0 {
+		return fmt.Errorf("%s: %w", exchangeName, asset.ErrNotEnabled)
+	}
+
+	var errs error
+	for _, a := range assets {
+		if err := validate(ctx, a); err != nil {
+			errs = common.AppendError(errs, fmt.Errorf("%s: %w", a, err))
+			// A transport failure means the venue is unreachable, so no other account can answer either.
+			if _, ok := errors.AsType[net.Error](err); ok || errors.Is(err, exchange.ErrCredentialsAreEmpty) || errors.Is(err, exchange.ErrAuthenticationSupportNotEnabled) {
+				break
+			}
+			continue
+		}
+		if errs != nil { // the caller only logs errs when every account fails, so surface the recovered ones here
+			gctlog.Warnf(gctlog.ExchangeSys, "%s: Authenticated support retained on %s after earlier failures: %v", exchangeName, a, errs)
+		}
+		return nil
+	}
+	return errs
 }
 
 func (bot *Engine) dryRunParamInteraction(param string) {

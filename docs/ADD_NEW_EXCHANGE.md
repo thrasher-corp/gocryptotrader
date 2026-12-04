@@ -1,6 +1,6 @@
 # GoCryptoTrader ADD NEW EXCHANGE
 
-<img src="/docs/assets/page-logo.png" width="350px" height="350px" hspace="70" alt="GoCryptoTrader project logo">
+<img src="../docs/assets/page-logo.png" width="350px" height="350px" hspace="70" alt="GoCryptoTrader project logo">
 
 [![Build Status](https://github.com/thrasher-corp/gocryptotrader/actions/workflows/tests.yml/badge.svg?branch=master)](https://github.com/thrasher-corp/gocryptotrader/actions/workflows/tests.yml)
 [![Software License](https://img.shields.io/badge/License-MIT-orange.svg?style=flat-square)](https://github.com/thrasher-corp/gocryptotrader/blob/master/LICENSE)
@@ -90,30 +90,30 @@ Similar to the configs, spot support is inbuilt but other asset types will need 
 
 ```go
     fmt1 := currency.PairStore{
-		AssetEnabled:  true,
-		RequestFormat: &currency.PairFormat{Uppercase: true, Delimiter: "_"},
-		ConfigFormat:  &currency.PairFormat{Uppercase: true, Delimiter: "_"},
-	}
+        AssetEnabled:  true,
+        RequestFormat: &currency.PairFormat{Uppercase: true, Delimiter: "_"},
+        ConfigFormat:  &currency.PairFormat{Uppercase: true, Delimiter: "_"},
+    }
 
-	fmt2 := currency.PairStore{
-		AssetEnabled:  true,
-		RequestFormat: &currency.PairFormat{Uppercase: true, Delimiter: "-"},
-		ConfigFormat:  &currency.PairFormat{Uppercase: true, Delimiter: "_"},
-	}
+    fmt2 := currency.PairStore{
+        AssetEnabled:  true,
+        RequestFormat: &currency.PairFormat{Uppercase: true, Delimiter: "-"},
+        ConfigFormat:  &currency.PairFormat{Uppercase: true, Delimiter: "_"},
+    }
 
-	if err := e.SetAssetPairStore(asset.Spot, fmt1); err != nil {
-		log.Errorf(log.ExchangeSys, "%s error storing %q default asset formats: %s", e.Name, asset.Spot, err)
-	}
-	if err := e.SetAssetPairStore(asset.Futures, fmt2); err != nil {
-		log.Errorf(log.ExchangeSys, "%s error storing %q default asset formats: %s", e.Name, asset.Futures, err)
-	}
+    if err := e.SetAssetPairStore(asset.Spot, fmt1); err != nil {
+        log.Errorf(log.ExchangeSys, "%s error storing %q default asset formats: %s", e.Name, asset.Spot, err)
+    }
+    if err := e.SetAssetPairStore(asset.Futures, fmt2); err != nil {
+        log.Errorf(log.ExchangeSys, "%s error storing %q default asset formats: %s", e.Name, asset.Futures, err)
+    }
 ```
 
 ### Document the addition of the new exchange (Binance exchange is used as an example below)
 
 **Yes** means supported, **No** means not yet implemented and **NA** means protocol unsupported by the exchange
 
-#### Add exchange to the [root README template](/cmd/documentation/root_templates/root_readme.tmpl) file
+#### Add exchange to the [root README template](../cmd/documentation/root_templates/root_readme.tmpl) file
 
 ```go
 | Exchange | REST API | Websocket API | FIX API |
@@ -122,7 +122,6 @@ Similar to the configs, spot support is inbuilt but other asset types will need 
 | Bitfinex | Yes  | Yes        | NA  |
 | Bitflyer | Yes  | No      | NA  |
 | Bithumb | Yes  | NA       | NA  |
-| BitMEX | Yes | Yes | NA |
 | Bitstamp | Yes  | Yes       | No  |
 | BTCMarkets | Yes | No       | NA  |
 | BTSE | Yes | Yes | NA |
@@ -130,13 +129,14 @@ Similar to the configs, spot support is inbuilt but other asset types will need 
 | COINUT | Yes | Yes | NA |
 | Deribit | Yes | Yes | NA |
 | Coinbase | Yes | Yes | No|
-| GateIO | Yes | Yes | NA |
+| Gate | Yes | Yes | NA |
 | Gemini | Yes | Yes | No |
 | HitBTC | Yes | Yes | No |
-| Huobi.Pro | Yes | Yes | NA |
+| HTX | Yes | Yes | NA |
 | Kraken | Yes | Yes | NA |
 | Kucoin | Yes | Yes | No |
-| Lbank | Yes | No | NA |
+| Lbank | Yes | Yes | NA |
+| MEXC | Yes | Yes | NA |
 | Okx | Yes | Yes | NA |
 | Poloniex | Yes | Yes | NA |
 | Yobit | Yes | NA | NA |
@@ -150,7 +150,6 @@ var Exchanges = []string{
     "bitfinex",
     "bitflyer",
     "bithumb",
-    "bitmex",
     "bitstamp",
     "btc markets",
     "btse",
@@ -158,13 +157,14 @@ var Exchanges = []string{
     "coinbase",
     "coinut",
     "deribit",
-    "gateio",
+    "gate",
     "gemini",
     "hitbtc",
-    "huobi",
+    "htx",
     "kraken",
     "kucoin",
     "lbank",
+    "mexc",
     "okx",
     "poloniex",
     "yobit",
@@ -181,7 +181,7 @@ var Exchanges = []string{
 {{template "header" .}}
 ## Okx Exchange
 
-#### Current Features
+### Current Features
 
 + REST Support // if websocket or fix are supported, add that in too
 ```
@@ -223,7 +223,7 @@ This will generate a readme file for the exchange which can be found in the new 
 
 ### Code Consistency Guidelines
 
-Please refer to our [coding guidelines](/docs/CODING_GUIDELINES.md).
+Please refer to our [coding guidelines](../docs/CODING_GUIDELINES.md).
 
 ### Create functions supported by the exchange
 
@@ -341,9 +341,9 @@ Ensure each endpoint is implemented and has an associated test to improve test c
 
 #### Message IDs
 
-* e.MessageID() to get a UUIDv7 if the exchange supports unique string IDs
-* e.MessageSequence() to get a simple integer ID if uniqueness is not critical
-* Otherwise override MessageID with a suitable alternative
+- e.MessageID() to get a UUIDv7 if the exchange supports unique string IDs
+- e.MessageSequence() to get a simple integer ID if uniqueness is not critical
+- Otherwise override MessageID with a suitable alternative
 
 #### Authenticated functions
 
@@ -711,7 +711,7 @@ func (e *Exchange) KeepAuthKeyAlive(ctx context.Context) {
 
 ```go
 // generateSubscriptions generates default subscription
-func (e *Exchange) generateSubscriptions() (subscription.List, error) {
+func (e *Exchange) generateSubscriptions(_ context.Context) (subscription.List, error) {
     for _, s := range e.Features.Subscriptions {
         if s.Asset == asset.Empty {
             // Handle backwards compatibility with config without assets, all binance subs are spot
@@ -868,7 +868,7 @@ If a suitable struct does not exist in wshandler, wrapper types are the next pre
         if err := json.Unmarshal(respRaw, &resultData);err != nil {
             return err
         }
-        return e.Websocket.DataHandler.Send(ctx, &ticker.Price{
+        tickPrice := &ticker.Price{
             ExchangeName: e.Name,
             Bid:          resultData.Ticker.Bid,
             Ask:          resultData.Ticker.Ask,
@@ -876,7 +876,11 @@ If a suitable struct does not exist in wshandler, wrapper types are the next pre
             LastUpdated:  resultData.Ticker.Time,
             Pair:         p,
             AssetType:    a,
-        })
+        }
+        if err := ticker.ProcessTicker(tickPrice); err != nil {
+            return err
+        }
+        return e.Websocket.DataHandler.Send(ctx, tickPrice)
     }
 ```
 
@@ -1019,12 +1023,6 @@ func (e *Exchange) Setup(exch *config.Exchange) error {
         // appropriately if we have a pair/asset enable/disable change. This is 
         // outlined below.
         Features:               &e.Features.Supports.WebsocketCapabilities, 
-
-        // Orderbook buffer specific variables for processing orderbook updates 
-        // via websocket feed: 
-        // SortBuffer            bool 
-        // SortBufferByUpdateIDs bool 
-        // UpdateEntriesByID     bool 
     })
     if err != nil {
         return err

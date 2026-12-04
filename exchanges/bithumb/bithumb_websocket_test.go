@@ -54,20 +54,22 @@ func TestWsHandleData(t *testing.T) {
 
 	welcomeMsg := []byte(`{"status":"0000","resmsg":"Connected Successfully"}`)
 	err := dummy.wsHandleData(t.Context(), welcomeMsg)
-	require.NoError(t, err)
+	require.NoError(t, err, "wsHandleData must not error for the welcome message")
 
 	err = dummy.wsHandleData(t.Context(), []byte(`{"status":"1336","resmsg":"Failed"}`))
-	require.ErrorIs(t, err, websocket.ErrSubscriptionFailure)
+	require.ErrorIs(t, err, websocket.ErrSubscriptionFailure, "wsHandleData must return a subscription failure for a failed status")
 
 	err = dummy.wsHandleData(t.Context(), wsTransResp)
-	require.NoError(t, err)
+	require.NoError(t, err, "wsHandleData must not error for a transaction")
 
 	err = dummy.wsHandleData(t.Context(), wsOrderbookResp)
-	require.NoError(t, err)
+	require.NoError(t, err, "wsHandleData must not error for an orderbook")
 
 	err = dummy.wsHandleData(t.Context(), wsTickerResp)
-	require.NoError(t, err)
-	assert.IsType(t, new(ticker.Price), (<-dummy.Websocket.DataHandler.C).Data, "ticker should send a price to the DataHandler")
+	require.NoError(t, err, "wsHandleData must not error for a ticker")
+	tick, ok := (<-dummy.Websocket.DataHandler.C).Data.(*ticker.Price)
+	require.True(t, ok, "ticker must send a price to the DataHandler")
+	assert.Equal(t, 34010.0, tick.Last, "Last should be the latest close rather than the previous day's")
 }
 
 func TestSubToReq(t *testing.T) {
@@ -97,7 +99,7 @@ func TestGenerateSubscriptions(t *testing.T) {
 	p := currency.Pairs{currency.NewPairWithDelimiter("BTC", "KRW", "_"), currency.NewPairWithDelimiter("ETH", "KRW", "_")}
 	require.NoError(t, e.CurrencyPairs.StorePairs(asset.Spot, p, false))
 	require.NoError(t, e.CurrencyPairs.StorePairs(asset.Spot, p, true))
-	subs, err := e.generateSubscriptions()
+	subs, err := e.generateSubscriptions(t.Context())
 	require.NoError(t, err)
 	exp := subscription.List{
 		{Asset: asset.Spot, Channel: subscription.AllTradesChannel, Pairs: p, QualifiedChannel: `{"type":"transaction","symbols":["BTC_KRW","ETH_KRW"]}`},

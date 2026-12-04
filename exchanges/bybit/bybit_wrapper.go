@@ -14,7 +14,6 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
 	"github.com/thrasher-corp/gocryptotrader/exchange/order/limits"
 	"github.com/thrasher-corp/gocryptotrader/exchange/websocket"
-	"github.com/thrasher-corp/gocryptotrader/exchange/websocket/buffer"
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/deposit"
@@ -210,7 +209,6 @@ func (e *Exchange) SetDefaults() {
 	e.Websocket = websocket.NewManager()
 	e.WebsocketResponseMaxLimit = exchange.DefaultWebsocketResponseMaxLimit
 	e.WebsocketResponseCheckTimeout = exchange.DefaultWebsocketResponseCheckTimeout
-	e.WebsocketOrderbookBufferLimit = exchange.DefaultWebsocketOrderbookBufferLimit
 }
 
 // Setup takes in the supplied exchange configuration details and sets params
@@ -229,7 +227,6 @@ func (e *Exchange) Setup(exch *config.Exchange) error {
 	if err := e.Websocket.Setup(&websocket.ManagerSetup{
 		ExchangeConfig:               exch,
 		Features:                     &e.Features.Supports.WebsocketCapabilities,
-		OrderbookBufferConfig:        buffer.Config{SortBuffer: true, SortBufferByUpdateIDs: true},
 		TradeFeed:                    e.Features.Enabled.TradeFeed,
 		UseMultiConnectionManagement: true,
 		RateLimitDefinitions:         rateLimits,
@@ -290,7 +287,7 @@ func (e *Exchange) Setup(exch *config.Exchange) error {
 		ResponseCheckTimeout: exch.WebsocketResponseCheckTimeout,
 		ResponseMaxLimit:     exch.WebsocketResponseMaxLimit,
 		Connector:            e.WsConnect,
-		GenerateSubscriptions: func() (subscription.List, error) {
+		GenerateSubscriptions: func(context.Context) (subscription.List, error) {
 			return e.GenerateLinearDefaultSubscriptions(asset.USDTMarginedFutures)
 		},
 		Subscriber: func(ctx context.Context, conn websocket.Connection, sub subscription.List) error {
@@ -318,7 +315,7 @@ func (e *Exchange) Setup(exch *config.Exchange) error {
 		ResponseCheckTimeout: exch.WebsocketResponseCheckTimeout,
 		ResponseMaxLimit:     exch.WebsocketResponseMaxLimit,
 		Connector:            e.WsConnect,
-		GenerateSubscriptions: func() (subscription.List, error) {
+		GenerateSubscriptions: func(context.Context) (subscription.List, error) {
 			return e.GenerateLinearDefaultSubscriptions(asset.USDCMarginedFutures)
 		},
 		Subscriber: func(ctx context.Context, conn websocket.Connection, sub subscription.List) error {
@@ -506,6 +503,16 @@ func (e *Exchange) UpdateTradablePairs(ctx context.Context) error {
 	return e.EnsureOnePairEnabled()
 }
 
+// tickerVolumes maps a ticker's two volume figures onto base and quote. Bybit reports volume24h in
+// the base currency and turnover24h in the quote, except on the inverse category, where a contract
+// is worth one unit of the quote currency and the two swap over
+func tickerVolumes(t *TickerCommon, a asset.Item) (baseVolume, quoteVolume float64) {
+	if a == asset.CoinMarginedFutures {
+		return t.Turnover24Hour.Float64(), t.Volume24Hour.Float64()
+	}
+	return t.Volume24Hour.Float64(), t.Turnover24Hour.Float64()
+}
+
 // UpdateTickers updates the ticker for all currency pairs of a given asset type
 func (e *Exchange) UpdateTickers(ctx context.Context, assetType asset.Item) error {
 	enabled, err := e.GetEnabledPairs(assetType)
@@ -534,6 +541,7 @@ func (e *Exchange) UpdateTickers(ctx context.Context, assetType asset.Item) erro
 			if !enabled.Contains(pair, true) {
 				continue
 			}
+			baseVolume, quoteVolume := tickerVolumes(&ticks.List[x].TickerCommon, assetType)
 			err = ticker.ProcessTicker(&ticker.Price{
 				Last:         ticks.List[x].LastPrice.Float64(),
 				High:         ticks.List[x].HighPrice24Hour.Float64(),
@@ -542,7 +550,8 @@ func (e *Exchange) UpdateTickers(ctx context.Context, assetType asset.Item) erro
 				BidSize:      ticks.List[x].Bid1Size.Float64(),
 				Ask:          ticks.List[x].Ask1Price.Float64(),
 				AskSize:      ticks.List[x].Ask1Size.Float64(),
-				BaseVolume:   ticks.List[x].Volume24Hour.Float64(),
+				BaseVolume:   baseVolume,
+				QuoteVolume:  quoteVolume,
 				Pair:         pair.Format(format),
 				ExchangeName: e.Name,
 				AssetType:    assetType,
@@ -566,6 +575,7 @@ func (e *Exchange) UpdateTickers(ctx context.Context, assetType asset.Item) erro
 				if !enabled.Contains(pair, true) {
 					continue
 				}
+				baseVolume, quoteVolume := tickerVolumes(&ticks.List[x].TickerCommon, assetType)
 				err = ticker.ProcessTicker(&ticker.Price{
 					Last:         ticks.List[x].LastPrice.Float64(),
 					High:         ticks.List[x].HighPrice24Hour.Float64(),
@@ -574,7 +584,8 @@ func (e *Exchange) UpdateTickers(ctx context.Context, assetType asset.Item) erro
 					BidSize:      ticks.List[x].Bid1Size.Float64(),
 					Ask:          ticks.List[x].Ask1Price.Float64(),
 					AskSize:      ticks.List[x].Ask1Size.Float64(),
-					BaseVolume:   ticks.List[x].Volume24Hour.Float64(),
+					BaseVolume:   baseVolume,
+					QuoteVolume:  quoteVolume,
 					Pair:         pair.Format(format),
 					ExchangeName: e.Name,
 					AssetType:    assetType,
@@ -1400,6 +1411,9 @@ func (e *Exchange) GetOrderHistory(ctx context.Context, req *order.MultiOrderReq
 
 // GetFeeByType returns an estimate of fee based on the type of transaction
 func (e *Exchange) GetFeeByType(ctx context.Context, feeBuilder *exchange.FeeBuilder) (float64, error) {
+	if feeBuilder == nil {
+		return 0, fmt.Errorf("%T %w", feeBuilder, common.ErrNilPointer)
+	}
 	if feeBuilder.Pair.IsEmpty() {
 		return 0, currency.ErrCurrencyPairEmpty
 	}

@@ -59,11 +59,6 @@
    "secret": "Secret",
    "otpSecret": "-"
   },
-  "bitmex": {
-   "key": "Key",
-   "secret": "Secret",
-   "otpSecret": "-"
-  },
   "bitstamp": {
    "key": "Key",
    "secret": "Secret",
@@ -106,7 +101,7 @@
     "secret": "Secret",
     "otpSecret": "-"
    },
-  "gateio": {
+  "gate": {
    "key": "Key",
    "secret": "Secret",
    "otpSecret": "-"
@@ -121,7 +116,7 @@
    "secret": "Secret",
    "otpSecret": "-"
   },
-  "huobi": {
+  "htx": {
    "key": "Key",
    "secret": "Secret",
    "otpSecret": "-"

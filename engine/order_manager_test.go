@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/common"
+	"github.com/thrasher-corp/gocryptotrader/communications/base"
 	"github.com/thrasher-corp/gocryptotrader/config"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
@@ -20,6 +21,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/protocol"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/ticker"
+	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
 	"github.com/thrasher-corp/gocryptotrader/types/decimal"
 )
 
@@ -62,7 +64,6 @@ func (f omfExchange) GetCachedTicker(p currency.Pair, a asset.Item) (*ticker.Pri
 		Ask:                   1337,
 		BaseVolume:            1337,
 		QuoteVolume:           1337,
-		PriceATH:              1337,
 		Open:                  1337,
 		Close:                 1337,
 		Pair:                  p,
@@ -259,15 +260,7 @@ func OrdersSetup(t *testing.T) *OrderManager {
 		t.Fatal(err)
 	}
 
-	cfg, err := exchange.GetDefaultConfig(t.Context(), exch)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	err = exch.Setup(cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, testexch.Setup(exch), "testexch.Setup must not error")
 	fakeExchange := omfExchange{
 		IBotExchange: exch,
 	}
@@ -413,7 +406,7 @@ func TestStore_modifyOrder(t *testing.T) {
 	}
 }
 
-func TestCancelOrder(t *testing.T) {
+func TestOrderManagerCancel(t *testing.T) {
 	m := OrdersSetup(t)
 
 	err := m.Cancel(t.Context(), nil)
@@ -449,6 +442,20 @@ func TestCancelOrder(t *testing.T) {
 		t.Error("Expected error due to bad asset type")
 	}
 
+	comms := &testCommsManager{}
+	m.orderStore.commsManager = comms
+	unknown := &order.Cancel{
+		OrderID:   "Unknown",
+		Exchange:  strings.ToLower(testExchange),
+		AssetType: asset.Spot,
+	}
+	wantEvents := []base.Event{{Type: orderEventType, Message: "Exchange " + testExchange + " order ID=Unknown cancelled."}}
+	// The cases share the order manager and run in order, as the second needs the order added after the first
+	t.Run("order on an exchange the order manager holds no orders for", func(t *testing.T) {
+		require.NoError(t, m.Cancel(t.Context(), unknown), "Cancel must not error once the exchange has cancelled the order")
+		assert.Equal(t, wantEvents, comms.events, "Cancel should report the cancel and no error")
+	})
+
 	o := &order.Detail{
 		Exchange: testExchange,
 		OrderID:  "1337",
@@ -459,14 +466,12 @@ func TestCancelOrder(t *testing.T) {
 		t.Error(err)
 	}
 
-	err = m.Cancel(t.Context(), &order.Cancel{
-		OrderID:   "Unknown",
-		Exchange:  testExchange,
-		AssetType: asset.Spot,
+	t.Run("order the order manager does not hold beside one it does", func(t *testing.T) {
+		comms.events = nil
+		require.NoError(t, m.Cancel(t.Context(), unknown), "Cancel must not error once the exchange has cancelled the order")
+		assert.Equal(t, order.New, o.Status, "Cancel should leave the orders the order manager holds as they were")
+		assert.Equal(t, wantEvents, comms.events, "Cancel should report the cancel and no error")
 	})
-	if err == nil {
-		t.Error("Expected error due to no order found")
-	}
 
 	cancel := &order.Cancel{
 		Exchange:  testExchange,
@@ -475,12 +480,14 @@ func TestCancelOrder(t *testing.T) {
 		AssetType: asset.Spot,
 		Pair:      btcusdPair,
 	}
+	comms.events = nil
 	err = m.Cancel(t.Context(), cancel)
 	assert.NoError(t, err)
 
 	if o.Status != order.Cancelled {
 		t.Error("Failed to cancel")
 	}
+	assert.Equal(t, []base.Event{{Type: orderEventType, Message: "Exchange " + testExchange + " order ID=1337 cancelled."}}, comms.events, "Cancel should report the held order's cancel")
 }
 
 func TestGetOrderInfo(t *testing.T) {
@@ -552,9 +559,7 @@ func TestOrderManagerGracefulShutdownUsesBoundedContextWhenRuntimeCancelled(t *t
 	exch, err := em.NewExchangeByName(testExchange)
 	require.NoError(t, err)
 
-	cfg, err := exchange.GetDefaultConfig(t.Context(), exch)
-	require.NoError(t, err)
-	require.NoError(t, exch.Setup(cfg))
+	require.NoError(t, testexch.Setup(exch), "testexch.Setup must not error")
 
 	seenCtx := make(chan gracefulShutdownCtxObservation, 1)
 	fakeExchange := gracefulShutdownCtxExchange{
@@ -595,9 +600,7 @@ func TestOrderManagerStopCancelsOrdersOnShutdown(t *testing.T) {
 	exch, err := em.NewExchangeByName(testExchange)
 	require.NoError(t, err)
 
-	cfg, err := exchange.GetDefaultConfig(t.Context(), exch)
-	require.NoError(t, err)
-	require.NoError(t, exch.Setup(cfg))
+	require.NoError(t, testexch.Setup(exch), "testexch.Setup must not error")
 
 	seenCtx := make(chan gracefulShutdownCtxObservation, 1)
 	fakeExchange := gracefulShutdownCtxExchange{

@@ -1,8 +1,12 @@
 package engine
 
 import (
+	"net/http"
+	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"uuid"
@@ -36,6 +40,8 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/database"
 	"github.com/thrasher-corp/gocryptotrader/database/drivers"
+	"github.com/thrasher-corp/gocryptotrader/database/repository"
+	exchangeDB "github.com/thrasher-corp/gocryptotrader/database/repository/exchange"
 	"github.com/thrasher-corp/gocryptotrader/engine"
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
 	gctexchange "github.com/thrasher-corp/gocryptotrader/exchanges"
@@ -43,13 +49,28 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/binance"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/binanceus"
 	gctkline "github.com/thrasher-corp/gocryptotrader/exchanges/kline"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/okx"
 	gctorder "github.com/thrasher-corp/gocryptotrader/exchanges/order"
+	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
+	"github.com/thrasher-corp/gocryptotrader/internal/testing/livetest"
 	"github.com/thrasher-corp/gocryptotrader/types/decimal"
+	"github.com/thrasher-corp/goose"
 )
 
 const testExchange = "binanceus"
 
 var leet = decimal.NewFromInt(1337)
+
+func TestMain(m *testing.M) {
+	if livetest.Mock {
+		newExchangeManager = func() *engine.ExchangeManager {
+			em := engine.NewExchangeManager()
+			em.Builder = testexch.OfflineBuilder{New: engine.NewSupportedExchangeByName}
+			return em
+		}
+	}
+	os.Exit(m.Run())
+}
 
 func TestSetupFromConfig(t *testing.T) {
 	t.Parallel()
@@ -68,12 +89,13 @@ func TestSetupFromConfig(t *testing.T) {
 	assert.ErrorIs(t, err, base.ErrStrategyNotFound)
 
 	const testExchange = "okx"
+	require.NoError(t, bt.exchangeManager.Add(newMockOKX(t)), "adding the mock OKX exchange must not error")
 
 	cfg.CurrencySettings = []config.CurrencySettings{
 		{
 			ExchangeName: testExchange,
 			Base:         currency.BTC,
-			Quote:        currency.USD,
+			Quote:        currency.USDT,
 			Asset:        asset.Spot,
 		},
 	}
@@ -102,7 +124,7 @@ func TestSetupFromConfig(t *testing.T) {
 	err = bt.SetupFromConfig(cfg, "", "", false)
 	assert.ErrorIs(t, err, gctcommon.ErrDateUnset)
 
-	cfg.DataSettings.APIData.StartDate = time.Now().Truncate(gctkline.OneMin.Duration()).Add(-gctkline.OneMin.Duration() * 10)
+	cfg.DataSettings.APIData.StartDate = time.Date(2026, time.September, 1, 0, 0, 0, 0, time.UTC)
 	cfg.DataSettings.APIData.EndDate = cfg.DataSettings.APIData.StartDate.Add(gctkline.OneMin.Duration() * 5)
 	cfg.DataSettings.APIData.InclusiveEndDate = true
 	err = bt.SetupFromConfig(cfg, "", "", false)
@@ -113,13 +135,198 @@ func TestSetupFromConfig(t *testing.T) {
 		{
 			ExchangeName: testExchange,
 			Asset:        asset.Spot,
-			Currency:     currency.USD,
+			Currency:     currency.USDT,
 			InitialFunds: leet,
 			TransferFee:  leet,
 		},
 	}
 	err = bt.SetupFromConfig(cfg, "", "", false)
 	assert.NoError(t, err)
+
+	// newCSVTask returns a backtester holding its own mock OKX exchange and a strategy config for one pair whose
+	// candles come from a CSV file, so setup sends no requests
+	newCSVTask := func(t *testing.T, a asset.Item, cp currency.Pair) (*BackTest, *config.Config) {
+		t.Helper()
+		task, err := NewBacktester()
+		require.NoError(t, err, "NewBacktester must not error")
+		require.NoError(t, task.exchangeManager.Add(newMockOKX(t)), "adding the mock OKX exchange must not error")
+		t.Cleanup(func() {
+			if task.orderManager != nil && task.orderManager.IsRunning() {
+				assert.NoError(t, task.orderManager.Stop(), "order manager Stop should not error")
+			}
+		})
+		csvPath := filepath.Join(t.TempDir(), "candles.csv")
+		require.NoError(t, os.WriteFile(csvPath, []byte("1609459200,1,10,10,10,10\n1609459260,1,10,10,10,10\n"), 0o600), "writing the candles must not error")
+		return task, &config.Config{
+			DataSettings: config.DataSettings{
+				Interval: gctkline.OneMin,
+				DataType: common.CandleStr,
+				CSVData:  &config.CSVData{FullPath: csvPath},
+			},
+			StrategySettings: config.StrategySettings{Name: dollarcostaverage.Name, DisableUSDTracking: true},
+			CurrencySettings: []config.CurrencySettings{{
+				ExchangeName: testExchange,
+				Asset:        a,
+				Base:         cp.Base,
+				Quote:        cp.Quote,
+				MakerFee:     &decimal.Zero,
+				TakerFee:     &decimal.Zero,
+				SpotDetails:  &config.SpotDetails{InitialQuoteFunds: &leet},
+			}},
+		}
+	}
+
+	t.Run("a strategy pair the exchange doesn't list matches after setup", func(t *testing.T) {
+		t.Parallel()
+		cp := currency.NewPair(currency.NewCode("GCTTEST"), currency.USDT)
+		task, cfg := newCSVTask(t, asset.Spot, cp)
+		require.NoError(t, task.SetupFromConfig(cfg, "", "", false), "SetupFromConfig must not error")
+		exch, err := task.exchangeManager.GetExchangeByName(testExchange)
+		require.NoError(t, err, "GetExchangeByName must not error")
+		enabled, err := exch.GetEnabledPairs(asset.Spot)
+		require.NoError(t, err, "GetEnabledPairs must not error")
+		assert.True(t, enabled.Contains(cp, true), "SetupFromConfig should enable the strategy's pair")
+		matched, err := exch.MatchSymbolWithAvailablePairs("GCTTEST-USDT", asset.Spot, true)
+		require.NoError(t, err, "SetupFromConfig must leave the strategy's pair matchable")
+		assert.Equal(t, "GCTTEST-USDT", matched.String(), "the strategy's pair should match in the exchange's format")
+	})
+
+	t.Run("USD tracking enables each tracking pair", func(t *testing.T) {
+		t.Parallel()
+		task, cfg := newCSVTask(t, asset.Spot, currency.NewPair(currency.ETH, currency.BTC))
+		cfg.StrategySettings.DisableUSDTracking = false
+		exch, err := task.exchangeManager.GetExchangeByName(testExchange)
+		require.NoError(t, err, "GetExchangeByName must not error")
+		ethusdt := currency.NewPairWithDelimiter("ETH", "USDT", currency.DashDelimiter)
+		btcusdt := currency.NewPairWithDelimiter("BTC", "USDT", currency.DashDelimiter)
+		pm := &exch.GetBase().CurrencyPairs
+		require.NoError(t, pm.StorePairs(asset.Spot, currency.Pairs{ethusdt, btcusdt}, false), "StorePairs must not error for available pairs")
+		require.NoError(t, pm.StorePairs(asset.Spot, currency.Pairs{btcusdt}, true), "StorePairs must not error for enabled pairs")
+		require.NoError(t, task.SetupFromConfig(cfg, "", "", false), "SetupFromConfig must not error")
+		enabled, err := exch.GetEnabledPairs(asset.Spot)
+		require.NoError(t, err, "GetEnabledPairs must not error")
+		for _, cp := range []currency.Pair{ethusdt, btcusdt} {
+			assert.Truef(t, enabled.Contains(cp, true), "SetupFromConfig should enable tracking pair %s", cp)
+		}
+	})
+
+	t.Run("a strategy asset the exchange doesn't support", func(t *testing.T) {
+		t.Parallel()
+		task, cfg := newCSVTask(t, asset.Binary, currency.NewBTCUSDT())
+		assert.ErrorIs(t, task.SetupFromConfig(cfg, "", "", false), asset.ErrNotSupported, "SetupFromConfig should refuse an asset the exchange doesn't support")
+	})
+
+	t.Run("a PostgreSQL task's setup does not switch the driver under a SQLite load", func(t *testing.T) {
+		t.Parallel()
+		cp := currency.NewBTCUSDT()
+		start := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+		dbConfig := database.Config{
+			Enabled:  true,
+			Driver:   database.DBSQLite3,
+			Database: "setup.db",
+		}
+		dataPath := t.TempDir()
+		seedCandleDatabase(t, dataPath, &dbConfig, cp, start)
+		exch, err := newExchangeManager().NewExchangeByName("binanceus")
+		require.NoError(t, err, "NewExchangeByName must not error")
+		exch.SetDefaults()
+
+		postgresTask := &config.Config{DataSettings: config.DataSettings{
+			Interval:     gctkline.OneHour,
+			DatabaseData: &config.DatabaseData{Config: database.Config{Enabled: true, Driver: database.DBPostgreSQL}},
+		}}
+		loadsDone := make(chan struct{})
+		setupsDone := make(chan struct{})
+		go func() {
+			defer close(setupsDone)
+			for {
+				select {
+				case <-loadsDone:
+					return
+				default:
+				}
+				task, err := NewBacktester()
+				if !assert.NoError(t, err, "NewBacktester should not error") {
+					return
+				}
+				// The task stops for want of a strategy, after setting up its database manager and starting its order manager
+				assert.ErrorIs(t, task.SetupFromConfig(postgresTask, "", "", false), base.ErrStrategyNotFound, "SetupFromConfig should fail for want of a strategy")
+				assert.NotNil(t, task.databaseManager, "SetupFromConfig should set up the task's database manager")
+				assert.NoError(t, task.orderManager.Stop(), "order manager Stop should not error")
+			}
+		}()
+		t.Cleanup(func() {
+			close(loadsDone)
+			select {
+			case <-setupsDone:
+			case <-time.After(time.Minute):
+				assert.Fail(t, "PostgreSQL task setups should stop")
+			}
+		})
+
+		loadErrs := make(chan []error, 1)
+		go func() {
+			var errs []error
+			for range 200 {
+				loader := &BackTest{Reports: &report.Data{}, shutdown: make(chan struct{})}
+				var err error
+				if loader.databaseManager, err = engine.SetupDatabaseConnectionManager(&dbConfig); err == nil {
+					_, err = loader.loadData(&config.Config{DataSettings: config.DataSettings{
+						DataType: common.CandleStr,
+						Interval: gctkline.OneHour,
+						DatabaseData: &config.DatabaseData{
+							Config:    dbConfig,
+							StartDate: start,
+							EndDate:   start.Add(time.Hour),
+							Path:      dataPath,
+						},
+					}}, exch, cp, asset.Spot, false)
+				}
+				if err != nil {
+					errs = append(errs, err)
+				}
+			}
+			loadErrs <- errs
+		}()
+		select {
+		case errs := <-loadErrs:
+			assert.Empty(t, errs, "SQLite loads should not query with the PostgreSQL task's driver")
+		case <-time.After(time.Minute):
+			require.FailNow(t, "SQLite loads must finish beside the PostgreSQL task's setups")
+		}
+	})
+}
+
+// newMockOKX returns an OKX exchange whose REST requests reach a local server, so that a test does not
+// depend on the network or on OKX still listing a pair. It is built from OKX's standard config rather
+// than testdata/configtest.json, which cmd/exchange_template's test rewrites while other packages'
+// tests run. The server answers every candle request with OKX's one-minute BTC-USDT candles from
+// 2026-09-01 00:00 to 00:06 UTC; the exchange drops those outside the requested range.
+func newMockOKX(t *testing.T) *okx.Exchange {
+	t.Helper()
+	server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/api/v5/market/history-candles", r.URL.Path, "the request path should be candle history")
+		assert.Equal(t, "BTC-USDT", r.URL.Query().Get("instId"), "instId should be the configured pair")
+		assert.Equal(t, "1m", r.URL.Query().Get("bar"), "bar should be the configured interval")
+		_, err := w.Write([]byte(`{"code":"0","msg":"","data":[
+			["1788221160000","78676.7","78676.7","78618.7","78618.7","2.7867378","219156.404915931","219156.404915931","1"],
+			["1788221100000","78645","78690.5","78645","78677.4","2.76639104","217637.28375909","217637.28375909","1"],
+			["1788221040000","78628.9","78645.8","78615.1","78645.8","0.3852116","30290.504560427","30290.504560427","1"],
+			["1788220980000","78602.5","78633.9","78601.7","78630.1","2.9811496","234361.292366974","234361.292366974","1"],
+			["1788220920000","78584.1","78603.5","78572.4","78602.5","1.33334246","104796.487666947","104796.487666947","1"],
+			["1788220860000","78560.1","78584.5","78560.1","78584.5","0.53752658","42233.722015053","42233.722015053","1"],
+			["1788220800000","78582.2","78582.2","78552.9","78560.1","4.17043622","327637.068724681","327637.068724681","1"]
+		]}`))
+		assert.NoError(t, err, "writing the candles response should not error")
+	}))
+	ex := new(okx.Exchange)
+	ex.SetDefaults()
+	cfg, err := ex.GetStandardConfig()
+	require.NoError(t, err, "GetStandardConfig must not error")
+	require.NoError(t, ex.Setup(cfg), "Setup must not error")
+	require.NoError(t, ex.SetHTTPClient(server.Client()), "SetHTTPClient must not error")
+	require.NoError(t, ex.API.Endpoints.SetRunningURL(gctexchange.RestSpot.String(), server.URL+"/api/v5/"), "SetRunningURL must not error")
+	return ex
 }
 
 func TestLoadDataAPI(t *testing.T) {
@@ -155,7 +362,7 @@ func TestLoadDataAPI(t *testing.T) {
 			},
 		},
 	}
-	em := engine.ExchangeManager{}
+	em := newExchangeManager()
 	exch, err := em.NewExchangeByName(testExchange)
 	if err != nil {
 		t.Fatal(err)
@@ -303,6 +510,98 @@ func TestLoadDataDatabase(t *testing.T) {
 	}
 }
 
+func TestLoadDataDatabaseConcurrently(t *testing.T) {
+	t.Parallel()
+	cp := currency.NewBTCUSDT()
+	start := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+	dbConfig := database.Config{
+		Enabled:  true,
+		Driver:   database.DBSQLite3,
+		Database: "concurrent.db",
+	}
+	dataPath := t.TempDir()
+	seedCandleDatabase(t, dataPath, &dbConfig, cp, start)
+
+	em := newExchangeManager()
+	exch, err := em.NewExchangeByName(testExchange)
+	require.NoError(t, err, "NewExchangeByName must not error")
+	exch.SetDefaults()
+
+	loads := make(chan error, 16)
+	var wg sync.WaitGroup
+	for range cap(loads) {
+		wg.Go(func() {
+			bt := &BackTest{Reports: &report.Data{}, shutdown: make(chan struct{})}
+			var err error
+			if bt.databaseManager, err = engine.SetupDatabaseConnectionManager(&dbConfig); err != nil {
+				loads <- err
+				return
+			}
+			cfg := &config.Config{
+				DataSettings: config.DataSettings{
+					DataType: common.CandleStr,
+					Interval: gctkline.OneHour,
+					DatabaseData: &config.DatabaseData{
+						Config:    dbConfig,
+						StartDate: start,
+						EndDate:   start.Add(time.Hour),
+						Path:      dataPath,
+					},
+				},
+			}
+			_, err = bt.loadData(cfg, exch, cp, asset.Spot, false)
+			loads <- err
+		})
+	}
+	loadsFinished := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(loadsFinished)
+	}()
+	select {
+	case <-loadsFinished:
+	case <-time.After(time.Minute):
+		require.FailNow(t, "concurrent database loads must finish")
+	}
+	close(loads)
+	for err := range loads {
+		assert.NoError(t, err, "concurrent database loads should not interfere")
+	}
+}
+
+// seedCandleDatabase migrates the SQLite database cfg names in dataPath and stores one hourly candle at start
+func seedCandleDatabase(t *testing.T, dataPath string, cfg *database.Config, pair currency.Pair, start time.Time) {
+	t.Helper()
+	locked := make(chan struct{})
+	go func() {
+		databaseLoadMu.Lock()
+		close(locked)
+	}()
+	select {
+	case <-locked:
+	case <-time.After(time.Minute):
+		require.FailNow(t, "seedCandleDatabase must take the database load mutex within a minute")
+	}
+	defer databaseLoadMu.Unlock()
+	database.DB.DataPath = dataPath
+	require.NoError(t, database.DB.SetConfig(cfg), "SetConfig must not error")
+	m, err := engine.SetupDatabaseConnectionManager(cfg)
+	require.NoError(t, err, "SetupDatabaseConnectionManager must not error")
+	require.NoError(t, m.Start(&sync.WaitGroup{}), "Start must not error")
+	defer func() { assert.NoError(t, m.Stop(), "Stop should not error") }()
+	err = goose.Run("up", database.DB.SQL, repository.GetSQLDialect(), filepath.Join("..", "..", "database", "migrations"), "")
+	require.NoError(t, err, "goose.Run must not error")
+	require.NoError(t, exchangeDB.InsertMany([]exchangeDB.Details{{Name: testExchange}}), "InsertMany must not error")
+	_, err = gctkline.StoreInDatabase(&gctkline.Item{
+		Exchange: testExchange,
+		Pair:     pair,
+		Asset:    asset.Spot,
+		Interval: gctkline.OneHour,
+		Candles:  []gctkline.Candle{{Time: start, Open: 1, High: 1, Low: 1, Close: 1, Volume: 1}},
+	}, true)
+	require.NoError(t, err, "StoreInDatabase must not error")
+}
+
 func TestLoadDataLive(t *testing.T) {
 	t.Parallel()
 	bt := BackTest{
@@ -310,7 +609,7 @@ func TestLoadDataLive(t *testing.T) {
 		Funding:         &funding.FundManager{},
 		DataHolder:      &data.HandlerHolder{},
 		Statistic:       &fakeStats{},
-		exchangeManager: engine.NewExchangeManager(),
+		exchangeManager: newExchangeManager(),
 		shutdown:        make(chan struct{}),
 	}
 
@@ -982,7 +1281,7 @@ func TestProcessFillEvent(t *testing.T) {
 	ev := &fill.Fill{
 		Base: de.Base,
 	}
-	em := engine.NewExchangeManager()
+	em := newExchangeManager()
 	exch, err := em.NewExchangeByName(testExchange)
 	if err != nil {
 		t.Fatal(err)
@@ -1080,7 +1379,7 @@ func TestProcessFuturesFillEvent(t *testing.T) {
 	ev := &fill.Fill{
 		Base: de.Base,
 	}
-	em := engine.NewExchangeManager()
+	em := newExchangeManager()
 	exch, err := em.NewExchangeByName(testExchange)
 	require.NoError(t, err)
 	exch.SetDefaults()
@@ -1352,6 +1651,22 @@ func TestLiveLoop(t *testing.T) {
 	}()
 	close(bt.shutdown)
 	assert.NoError(t, <-liveCheckErr)
+}
+
+func TestLiveCheckStopsDataCheckerWhenRunFails(t *testing.T) {
+	t.Parallel()
+	dc := &dataChecker{eventTimeout: time.Hour, dataCheckInterval: time.Millisecond}
+	bt := &BackTest{shutdown: make(chan struct{}), LiveDataHandler: dc}
+	require.NoError(t, dc.Start(), "Start must not error")
+	checked := make(chan error, 1)
+	go func() { checked <- bt.liveCheck() }()
+	select {
+	case err := <-checked:
+		require.ErrorIs(t, err, errNotSetup, "liveCheck must return Run's error")
+	case <-time.After(time.Second * 5):
+		require.FailNow(t, "liveCheck must return when Run fails")
+	}
+	assert.False(t, dc.IsRunning(), "liveCheck should stop the data checker when Run fails")
 }
 
 func TestSetExchangeCredentials(t *testing.T) {
@@ -1767,4 +2082,82 @@ func TestProcessSingleDataEvent(t *testing.T) {
 
 	err = bt.processSingleDataEvent(ev, collateral)
 	assert.NoError(t, err)
+}
+
+func TestEnableStrategyPair(t *testing.T) {
+	t.Parallel()
+
+	requestFormat := &currency.PairFormat{Uppercase: true}
+	configFormat := &currency.PairFormat{Uppercase: true, Delimiter: currency.DashDelimiter}
+	ltcusdt := currency.NewPair(currency.LTC, currency.USDT)
+	newManager := func(t *testing.T, ps *currency.PairStore) *currency.PairsManager {
+		t.Helper()
+		pm := new(currency.PairsManager)
+		require.NoError(t, pm.Store(asset.Spot, ps), "Store must not error")
+		return pm
+	}
+
+	t.Run("adds a new pair", func(t *testing.T) {
+		t.Parallel()
+		pm := newManager(t, &currency.PairStore{Available: currency.Pairs{currency.NewBTCUSDT()}, RequestFormat: requestFormat, ConfigFormat: configFormat})
+		require.NoError(t, enableStrategyPair(pm, asset.Spot, currency.NewPairWithDelimiter("ltc", "usdt", currency.DashDelimiter)), "enableStrategyPair must not error")
+		assert.NoError(t, pm.IsAssetEnabled(asset.Spot), "enableStrategyPair should enable the asset")
+		available, err := pm.GetPairs(asset.Spot, false)
+		require.NoError(t, err, "GetPairs must not error for available pairs")
+		assert.Equal(t, "BTCUSDT,LTCUSDT", available.Join(), "enableStrategyPair should add the pair in the request format")
+		enabled, err := pm.GetPairs(asset.Spot, true)
+		require.NoError(t, err, "GetPairs must not error for enabled pairs")
+		assert.Equal(t, "LTCUSDT", enabled.Join(), "enableStrategyPair should enable the pair")
+		matched, err := pm.Match("LTCUSDT", asset.Spot)
+		require.NoError(t, err, "Match must find the strategy's pair")
+		assert.Equal(t, "LTCUSDT", matched.String(), "Match should return the strategy's pair")
+	})
+
+	t.Run("enables an available pair once", func(t *testing.T) {
+		t.Parallel()
+		pm := newManager(t, &currency.PairStore{
+			Available:     currency.Pairs{currency.NewBTCUSDT(), ltcusdt},
+			Enabled:       currency.Pairs{ltcusdt},
+			RequestFormat: requestFormat,
+			ConfigFormat:  configFormat,
+		})
+		for range 2 {
+			require.NoError(t, enableStrategyPair(pm, asset.Spot, currency.NewBTCUSDT()), "enableStrategyPair must not error")
+		}
+		assert.NoError(t, pm.IsAssetEnabled(asset.Spot), "enableStrategyPair should enable the asset")
+		available, err := pm.GetPairs(asset.Spot, false)
+		require.NoError(t, err, "GetPairs must not error for available pairs")
+		assert.Equal(t, "BTCUSDT,LTCUSDT", available.Join(), "enableStrategyPair should leave the available pairs unchanged")
+		enabled, err := pm.GetPairs(asset.Spot, true)
+		require.NoError(t, err, "GetPairs must not error for enabled pairs")
+		assert.Equal(t, "LTCUSDT,BTCUSDT", enabled.Join(), "enableStrategyPair should add the pair to the enabled pairs once")
+	})
+
+	t.Run("formats with the exchange's request format", func(t *testing.T) {
+		t.Parallel()
+		pm := &currency.PairsManager{
+			UseGlobalFormat: true,
+			RequestFormat:   &currency.PairFormat{Uppercase: true, Delimiter: currency.UnderscoreDelimiter},
+			ConfigFormat:    configFormat,
+		}
+		require.NoError(t, pm.Store(asset.Spot, &currency.PairStore{RequestFormat: requestFormat, ConfigFormat: configFormat}), "Store must not error")
+		require.NoError(t, enableStrategyPair(pm, asset.Spot, ltcusdt), "enableStrategyPair must not error")
+		available, err := pm.GetPairs(asset.Spot, false)
+		require.NoError(t, err, "GetPairs must not error for available pairs")
+		assert.Equal(t, "LTC_USDT", available.Join(), "enableStrategyPair should use the global request format")
+	})
+
+	t.Run("refuses an asset without a request format", func(t *testing.T) {
+		t.Parallel()
+		pm := newManager(t, &currency.PairStore{Available: currency.Pairs{currency.NewBTCUSDT()}})
+		assert.ErrorIs(t, enableStrategyPair(pm, asset.Spot, ltcusdt), currency.ErrPairFormatIsNil, "enableStrategyPair should refuse an asset without a request format")
+	})
+
+	t.Run("refuses an asset without a pair store", func(t *testing.T) {
+		t.Parallel()
+		pm := newManager(t, &currency.PairStore{RequestFormat: requestFormat, ConfigFormat: configFormat})
+		assert.ErrorIs(t, enableStrategyPair(pm, asset.Futures, ltcusdt), asset.ErrNotSupported, "enableStrategyPair should refuse an asset without a pair store")
+		pm = &currency.PairsManager{Pairs: currency.FullStore{asset.Futures: nil}}
+		assert.ErrorIs(t, enableStrategyPair(pm, asset.Futures, ltcusdt), asset.ErrNotSupported, "enableStrategyPair should refuse a nil pair store")
+	})
 }

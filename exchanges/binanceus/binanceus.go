@@ -152,9 +152,9 @@ func (e *Exchange) GetServerTime(ctx context.Context, _ asset.Item) (time.Time, 
 }
 
 // GetSystemStatus endpoint to fetch whether the system status is normal or under maintenance.
-func (e *Exchange) GetSystemStatus(ctx context.Context) (int, error) {
+func (e *Exchange) GetSystemStatus(ctx context.Context) (uint64, error) {
 	resp := struct {
-		Status int `json:"status"`
+		Status uint64 `json:"status"`
 	}{}
 	return resp.Status, e.SendAuthHTTPRequest(
 		ctx, exchange.RestSpotSupplementary,
@@ -212,7 +212,7 @@ func (e *Exchange) GetAggregateTrades(ctx context.Context, agg *AggregatedTradeR
 	needBatch := true // Need to batch unless user has specified a limit
 	if agg.Limit > 0 && agg.Limit <= 1000 {
 		needBatch = false
-		params.Set("limit", strconv.Itoa(agg.Limit))
+		params.Set("limit", strconv.FormatUint(agg.Limit, 10))
 	}
 	if agg.FromID != 0 {
 		params.Set("fromId", strconv.FormatInt(agg.FromID, 10))
@@ -286,7 +286,7 @@ func (e *Exchange) batchAggregateTrades(ctx context.Context, args *AggregatedTra
 	params.Del("startTime")
 	params.Del("endTime")
 outer:
-	for ; args.Limit == 0 || len(resp) < args.Limit; fromID = resp[len(resp)-1].ATradeID {
+	for ; args.Limit == 0 || uint64(len(resp)) < args.Limit; fromID = resp[len(resp)-1].ATradeID {
 		// Keep requesting new data after last retrieved trade
 		params.Set("fromId", strconv.FormatInt(fromID, 10))
 		path := aggregatedTrades + "?" + params.Encode()
@@ -311,7 +311,7 @@ outer:
 		}
 		resp = append(resp, additionalTrades...)
 	}
-	if args.Limit > 0 && len(resp) > args.Limit {
+	if args.Limit > 0 && uint64(len(resp)) > args.Limit {
 		resp = resp[:args.Limit]
 	}
 	return resp, nil
@@ -750,7 +750,7 @@ func (e *Exchange) GetSubaccountInformation(ctx context.Context, page, limit uin
 		subaccountsInformation,
 		params,
 		spotDefaultRate,
-		resp)
+		&resp)
 }
 
 // GetSubaccountTransferHistory to fetch sub-account asset transfer history.
@@ -789,7 +789,7 @@ func (e *Exchange) GetSubaccountTransferHistory(ctx context.Context, email strin
 		subaccountTransferHistory,
 		params,
 		spotDefaultRate,
-		resp)
+		&resp)
 }
 
 // ExecuteSubAccountTransfer to execute sub-account asset transfers.
@@ -811,7 +811,7 @@ func (e *Exchange) ExecuteSubAccountTransfer(ctx context.Context, arg *SubAccoun
 	params.Set("fromEmail", arg.FromEmail)
 	params.Set("toEmail", arg.ToEmail)
 	params.Set("asset", arg.Asset)
-	params.Set("amount", strconv.FormatFloat(arg.Amount, 'f', 0, 64))
+	params.Set("amount", strconv.FormatFloat(arg.Amount, 'f', -1, 64))
 	params.Set("timestamp", strconv.FormatInt(time.Now().UnixMilli(), 10))
 	return &response, e.SendAuthHTTPRequest(ctx, exchange.RestSpotSupplementary, http.MethodPost, subaccountTransfer, params, spotDefaultRate, &response)
 }
@@ -835,17 +835,17 @@ func (e *Exchange) GetSubaccountAssets(ctx context.Context, email string) (*SubA
 }
 
 // GetMasterAccountTotalUSDValue this endpoint to get the total value of assets in the master account in USD.
-func (e *Exchange) GetMasterAccountTotalUSDValue(ctx context.Context, email string, page, size int) (*SpotUSDMasterAccounts, error) {
+func (e *Exchange) GetMasterAccountTotalUSDValue(ctx context.Context, email string, page, size uint64) (*SpotUSDMasterAccounts, error) {
 	var response SpotUSDMasterAccounts
 	params := url.Values{}
 	if email != "" {
 		params.Set("email", email)
 	}
 	if page > 0 {
-		params.Set("page", strconv.Itoa(page))
+		params.Set("page", strconv.FormatUint(page, 10))
 	}
 	if size > 0 {
-		params.Set("size", strconv.Itoa(size))
+		params.Set("size", strconv.FormatUint(size, 10))
 	}
 	params.Set("timestamp", strconv.FormatInt(time.Now().UnixMilli(), 10))
 	return &response, e.SendAuthHTTPRequest(ctx, exchange.RestSpotSupplementary,
@@ -1028,7 +1028,7 @@ func (e *Exchange) CancelOpenOrdersForSymbol(ctx context.Context, symbol string)
 	var response []Order
 	return response, e.SendAuthHTTPRequest(ctx, exchange.RestSpotSupplementary,
 		http.MethodDelete, openOrders,
-		params, spotOrderRate, response)
+		params, spotOrderRate, &response)
 }
 
 // GetTrades to get trade data for a specific account and token symbol.
@@ -1357,7 +1357,7 @@ func (e *Exchange) WithdrawCrypto(ctx context.Context, arg *withdraw.Request) (s
 	if arg.Amount <= 0 {
 		return "", errAmountValueMustBeGreaterThan0
 	}
-	params.Set("amount", strconv.FormatFloat(arg.Amount, 'f', 0, 64))
+	params.Set("amount", strconv.FormatFloat(arg.Amount, 'f', -1, 64))
 	var response WithdrawalResponse
 	if err := e.SendAuthHTTPRequest(ctx,
 		exchange.RestSpotSupplementary,
@@ -1370,7 +1370,7 @@ func (e *Exchange) WithdrawCrypto(ctx context.Context, arg *withdraw.Request) (s
 
 // WithdrawalHistory gets the status of recent withdrawals
 // status `param` used as string to prevent default value 0 (for int) interpreting as EmailSent status
-func (e *Exchange) WithdrawalHistory(ctx context.Context, c currency.Code, status string, startTime, endTime time.Time, offset, limit int) ([]WithdrawStatusResponse, error) {
+func (e *Exchange) WithdrawalHistory(ctx context.Context, c currency.Code, status string, startTime, endTime time.Time, offset, limit uint64) ([]WithdrawStatusResponse, error) {
 	params := url.Values{}
 	if !c.IsEmpty() {
 		params.Set("coin", c.String())
@@ -1394,10 +1394,10 @@ func (e *Exchange) WithdrawalHistory(ctx context.Context, c currency.Code, statu
 		params.Set("endTime", strconv.FormatInt(endTime.Unix(), 10))
 	}
 	if offset != 0 {
-		params.Set("offset", strconv.Itoa(offset))
+		params.Set("offset", strconv.FormatUint(offset, 10))
 	}
 	if limit != 0 {
-		params.Set("limit", strconv.Itoa(limit))
+		params.Set("limit", strconv.FormatUint(limit, 10))
 	}
 	var withdrawStatus []WithdrawStatusResponse
 	if err := e.SendAuthHTTPRequest(ctx,
@@ -1416,8 +1416,11 @@ func (e *Exchange) WithdrawalHistory(ctx context.Context, c currency.Code, statu
 // returns FiatAssetHistory containing list of fiat asset records.
 func (e *Exchange) FiatWithdrawalHistory(ctx context.Context, arg *FiatWithdrawalRequestParams) (FiatAssetsHistory, error) {
 	var response FiatAssetsHistory
+	if arg == nil {
+		return response, common.ErrNilPointer
+	}
 	params := url.Values{}
-	if !arg.EndTime.IsZero() && !arg.EndTime.Before(time.Now()) {
+	if !arg.EndTime.IsZero() && !arg.EndTime.After(time.Now()) {
 		params.Set("endTime", strconv.FormatInt(arg.EndTime.UnixMilli(), 10))
 	}
 	if !arg.StartTime.IsZero() && !arg.StartTime.After(time.Now()) {
@@ -1434,6 +1437,9 @@ func (e *Exchange) FiatWithdrawalHistory(ctx context.Context, arg *FiatWithdrawa
 	}
 	if arg.PaymentMethod != "" {
 		params.Set("paymentMethod", arg.PaymentMethod)
+	}
+	if arg.OrderID != "" {
+		params.Set("orderId", arg.OrderID)
 	}
 	params.Set("timestamp", strconv.FormatInt(time.Now().UnixMilli(), 10))
 	return response, e.SendAuthHTTPRequest(ctx,
@@ -1499,7 +1505,7 @@ func (e *Exchange) GetDepositAddressForCurrency(ctx context.Context, coin, chain
 
 // DepositHistory returns the deposit history based on the supplied params
 // status `param` used as string to prevent default value 0 (for int) interpreting as EmailSent status
-func (e *Exchange) DepositHistory(ctx context.Context, coin currency.Code, status uint8, startTime, endTime time.Time, offset, limit int) ([]DepositHistory, error) {
+func (e *Exchange) DepositHistory(ctx context.Context, coin currency.Code, status uint8, startTime, endTime time.Time, offset, limit uint64) ([]DepositHistory, error) {
 	var response []DepositHistory
 	params := url.Values{}
 	if !coin.IsEmpty() {
@@ -1523,11 +1529,11 @@ func (e *Exchange) DepositHistory(ctx context.Context, coin currency.Code, statu
 	}
 
 	if offset != 0 {
-		params.Set("offset", strconv.Itoa(offset))
+		params.Set("offset", strconv.FormatUint(offset, 10))
 	}
 
 	if limit != 0 {
-		params.Set("limit", strconv.Itoa(limit))
+		params.Set("limit", strconv.FormatUint(limit, 10))
 	}
 
 	if err := e.SendAuthHTTPRequest(ctx,
@@ -1545,8 +1551,11 @@ func (e *Exchange) DepositHistory(ctx context.Context, coin currency.Code, statu
 
 // FiatDepositHistory fetch your fiat (USD) deposit history as Fiat Assets History
 func (e *Exchange) FiatDepositHistory(ctx context.Context, arg *FiatWithdrawalRequestParams) (FiatAssetsHistory, error) {
+	if arg == nil {
+		return FiatAssetsHistory{}, common.ErrNilPointer
+	}
 	params := url.Values{}
-	if !arg.EndTime.IsZero() && !arg.EndTime.Before(time.Now()) {
+	if !arg.EndTime.IsZero() && !arg.EndTime.After(time.Now()) {
 		params.Set("endTime", strconv.FormatInt(arg.EndTime.UnixMilli(), 10))
 	}
 	if !arg.StartTime.IsZero() && !arg.StartTime.After(time.Now()) {
@@ -1563,6 +1572,9 @@ func (e *Exchange) FiatDepositHistory(ctx context.Context, arg *FiatWithdrawalRe
 	}
 	if arg.PaymentMethod != "" {
 		params.Set("paymentMethod", arg.PaymentMethod)
+	}
+	if arg.OrderID != "" {
+		params.Set("orderId", arg.OrderID)
 	}
 	params.Set("timestamp", strconv.FormatInt(time.Now().UnixMilli(), 10))
 	var response FiatAssetsHistory
@@ -1586,8 +1598,9 @@ func (e *Exchange) GetSubAccountDepositAddress(ctx context.Context, arg SubAccou
 		subAccountDepositAddress, params, spotDefaultRate, &response)
 }
 
-// GetSubAccountDepositHistory retrieves sub-account deposit history.
-func (e *Exchange) GetSubAccountDepositHistory(ctx context.Context, email string, coin currency.Code, status int, startTime, endTime time.Time, limit, offset int) ([]SubAccountDepositItem, error) {
+// GetSubAccountDepositHistory retrieves sub-account deposit history. status is signed because 0 is
+// Pending: a status other than 0, 1 or 6, such as -1, sends no status filter
+func (e *Exchange) GetSubAccountDepositHistory(ctx context.Context, email string, coin currency.Code, status int64, startTime, endTime time.Time, limit, offset uint64) ([]SubAccountDepositItem, error) {
 	params := url.Values{}
 	if !common.MatchesEmailPattern(email) {
 		return nil, errMissingSubAccountEmail
@@ -1597,7 +1610,7 @@ func (e *Exchange) GetSubAccountDepositHistory(ctx context.Context, email string
 		params.Set("coin", coin.String())
 	}
 	if status == 0 || status == 6 || status == 1 {
-		params.Set("status", strconv.Itoa(status))
+		params.Set("status", strconv.FormatInt(status, 10))
 	}
 	if !startTime.IsZero() && startTime.Unix() != 0 && startTime.Before(time.Now()) {
 		params.Set("startTime", strconv.FormatInt(startTime.UnixMilli(), 10))
@@ -1606,10 +1619,10 @@ func (e *Exchange) GetSubAccountDepositHistory(ctx context.Context, email string
 		params.Set("endTime", strconv.FormatInt(endTime.UnixMilli(), 10))
 	}
 	if limit > 0 {
-		params.Set("limit", strconv.Itoa(limit))
+		params.Set("limit", strconv.FormatUint(limit, 10))
 	}
 	if offset > 0 {
-		params.Set("offset", strconv.Itoa(offset))
+		params.Set("offset", strconv.FormatUint(offset, 10))
 	}
 	var response []SubAccountDepositItem
 	return response, e.SendAuthHTTPRequest(ctx, exchange.RestSpotSupplementary, http.MethodGet,
@@ -1619,19 +1632,19 @@ func (e *Exchange) GetSubAccountDepositHistory(ctx context.Context, email string
 // Referral Endpoints
 
 // GetReferralRewardHistory retrieves the user’s referral reward history.
-func (e *Exchange) GetReferralRewardHistory(ctx context.Context, userBusinessType, page, rows int) (*ReferralRewardHistoryResponse, error) {
+func (e *Exchange) GetReferralRewardHistory(ctx context.Context, userBusinessType, page, rows uint64) (*ReferralRewardHistoryResponse, error) {
 	params := url.Values{}
 	switch {
 	case userBusinessType != 0 && userBusinessType != 1:
 		return nil, errInvalidUserBusinessType
 	case page == 0:
 		return nil, errMissingPageNumber
-	case rows < 1 || rows > 200:
+	case rows == 0 || rows > 200:
 		return nil, errInvalidRowNumber
 	}
-	params.Set("userBizType", strconv.Itoa(userBusinessType))
-	params.Set("page", strconv.Itoa(page))
-	params.Set("rows", strconv.Itoa(rows))
+	params.Set("userBizType", strconv.FormatUint(userBusinessType, 10))
+	params.Set("page", strconv.FormatUint(page, 10))
+	params.Set("rows", strconv.FormatUint(rows, 10))
 	params.Set("timestamp", strconv.FormatInt(time.Now().UnixMilli(), 10))
 	var response ReferralRewardHistoryResponse
 	return &response, e.SendAuthHTTPRequest(ctx, exchange.RestSpotSupplementary, http.MethodGet, referralRewardHistory, params, spotDefaultRate, &response)

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"slices"
 	"strings"
@@ -15,7 +16,6 @@ import (
 	"uuid"
 
 	gws "github.com/gorilla/websocket"
-	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/common"
@@ -41,6 +41,7 @@ import (
 	testsubs "github.com/thrasher-corp/gocryptotrader/internal/testing/subscriptions"
 	"github.com/thrasher-corp/gocryptotrader/portfolio/withdraw"
 	"github.com/thrasher-corp/gocryptotrader/types"
+	"github.com/thrasher-corp/gocryptotrader/types/decimal"
 )
 
 // Please supply your own keys here to do authenticated endpoint testing
@@ -3278,41 +3279,6 @@ func TestPositionCollateralCurrency(t *testing.T) {
 	}
 }
 
-func TestWsWalletCurrentUnifiedPayload(t *testing.T) {
-	t.Parallel()
-	payload := []byte(`{"id":"wallet-update","topic":"wallet","creationTime":1787197420650,"data":[{"accountIMRate":"0.01","accountMMRate":"0.005","totalEquity":"120","totalWalletBalance":"100","totalMarginBalance":"110","totalAvailableBalance":"75","totalPerpUPL":"10","totalInitialMargin":"25","totalMaintenanceMargin":"5","coin":[{"coin":"USDT","equity":"120","usdValue":"120","walletBalance":"100","availableToWithdraw":"","availableToBorrow":"","borrowAmount":"0","accruedInterest":"0","totalOrderIM":"5","totalPositionIM":"20","totalPositionMM":"5","unrealisedPnl":"10","cumRealisedPnl":"2","bonus":"0","spotHedgingQty":"0"}],"accountType":"UNIFIED","accountLTV":""}]}`)
-	var wallet WebsocketWallet
-	decoder := json.NewDecoder(bytes.NewReader(payload))
-	decoder.DisallowUnknownFields()
-	require.NoError(t, decoder.Decode(&wallet), "current UNIFIED wallet payload must unmarshal without unknown fields")
-	require.Len(t, wallet.Data, 1, "current UNIFIED wallet payload must contain one account")
-	require.Len(t, wallet.Data[0].Coin, 1, "current UNIFIED wallet payload must contain one coin")
-	assert.True(t, wallet.Data[0].Coin[0].AvailableToWithdraw.Decimal().IsZero(),
-		"empty deprecated withdrawal availability should decode as zero")
-
-	ex := testInstance()
-	seed := accounts.NewSubAccount(asset.Spot, "")
-	seed.Balances.Set(currency.USDT, accounts.Balance{Total: 100, Hold: 25, Free: 75, Borrowed: 10})
-	require.NoError(t, ex.Accounts.Save(t.Context(), accounts.SubAccounts{seed}, true),
-		"Accounts.Save must seed fields absent from the websocket mapping")
-	startedAt := time.Now()
-	require.NoError(t, ex.wsProcessWalletPushData(t.Context(), payload),
-		"wsProcessWalletPushData must process current UNIFIED wallet payload")
-	message := <-ex.Websocket.DataHandler.C
-	subAccounts, ok := message.Data.(accounts.SubAccounts)
-	require.True(t, ok, "wallet handler must emit canonical subaccounts")
-	require.Len(t, subAccounts, 1, "wallet handler must emit one subaccount")
-	balance, ok := subAccounts[0].Balances[currency.USDT]
-	require.True(t, ok, "wallet handler must emit the USDT balance")
-	assert.Equal(t, 100.0, balance.Total, "wallet balance should be correct")
-	assert.Equal(t, 75.0, balance.Free, "wallet update should preserve spendable funds from the REST snapshot")
-	assert.Equal(t, 25.0, balance.Hold, "wallet update should preserve held funds from the REST snapshot")
-	assert.Equal(t, 10.0, balance.Borrowed, "wallet update should preserve borrowed funds from the REST snapshot")
-	assert.False(t, balance.UpdatedAt.Before(startedAt), "wallet update should use local arrival order")
-	assert.Zero(t, balance.AvailableWithoutBorrow,
-		"coin availability should remain zero when the deprecated field is empty")
-}
-
 func TestWSHandleAuthenticatedData(t *testing.T) {
 	t.Parallel()
 
@@ -3338,7 +3304,7 @@ func TestWSHandleAuthenticatedData(t *testing.T) {
 		currency.NewBTCUSDT(),
 	})
 	storeFixturePairs(asset.Options, currency.Pairs{optionsTradablePair})
-	fErrs := testexch.FixtureToDataHandlerWithErrors(t, "testdata/wsAuth.json", func(ctx context.Context, r []byte) error {
+	fErrs := testexch.FixtureToDataHandlerWithErrors(t, "testdata/wsAuth.jsonl", func(ctx context.Context, r []byte) error {
 		if bytes.Contains(r, []byte("%s")) {
 			r = fmt.Appendf(nil, string(r), formattedOptionsPair.String())
 		}
@@ -3381,17 +3347,17 @@ func TestWSHandleAuthenticatedData(t *testing.T) {
 			assert.Equal(t, currency.XRP, v[0].Underlying, "underlying should be correct")
 			assert.Equal(t, currency.USDT, v[0].CollateralCurrency, "collateral currency should be correct")
 			assert.True(t, v[0].Leverage.Equal(decimal.NewFromInt(10)), "leverage should be correct")
-			assert.True(t, v[0].NotionalSize.Equal(decimal.NewFromFloat(27.1125)), "notional size should be correct")
-			assert.True(t, v[0].PositionMargin.Equal(decimal.NewFromFloat(2.72589075)), "position margin should be correct")
-			assert.True(t, v[0].InitialMarginRequirement.Equal(decimal.NewFromFloat(2.72589075)), "initial margin should be correct")
-			assert.True(t, v[0].MaintenanceMarginRequirement.Equal(decimal.NewFromFloat(0.28576575)), "maintenance margin should be correct")
+			assert.True(t, v[0].NotionalSize.Equal(decimal.MustFromFloat(27.1125)), "notional size should be correct")
+			assert.True(t, v[0].PositionMargin.Equal(decimal.MustFromFloat(2.72589075)), "position margin should be correct")
+			assert.True(t, v[0].InitialMarginRequirement.Equal(decimal.MustFromFloat(2.72589075)), "initial margin should be correct")
+			assert.True(t, v[0].MaintenanceMarginRequirement.Equal(decimal.MustFromFloat(0.28576575)), "maintenance margin should be correct")
 			assert.Equal(t, order.Open, v[0].Status, "status should identify an open position")
 			assert.Equal(t, order.Long, v[0].OpeningDirection, "opening direction should be correct")
 			assert.Equal(t, order.Long, v[0].LatestDirection, "latest direction should be correct")
 			assert.True(t, v[0].LatestSize.Equal(decimal.NewFromInt(75)), "size should be correct")
-			assert.True(t, v[0].OpeningPrice.Equal(decimal.NewFromFloat(0.3615)), "entry price should be correct")
-			assert.True(t, v[0].LatestPrice.Equal(decimal.NewFromFloat(0.3374)), "mark price should be correct")
-			assert.True(t, v[0].UnrealisedPNL.Equal(decimal.NewFromFloat(-1.8075)), "unrealised PnL should be correct")
+			assert.True(t, v[0].OpeningPrice.Equal(decimal.MustFromFloat(0.3615)), "entry price should be correct")
+			assert.True(t, v[0].LatestPrice.Equal(decimal.MustFromFloat(0.3374)), "mark price should be correct")
+			assert.True(t, v[0].UnrealisedPNL.Equal(decimal.MustFromFloat(-1.8075)), "unrealised PnL should be correct")
 			assert.Equal(t, int64(42), v[0].UpdateID, "update ID should be correct")
 			assert.Equal(t, time.UnixMilli(1672207582216), v[0].OpeningDate, "opening date should use position open time")
 			assert.Equal(t, time.UnixMilli(1672364174449), v[0].LastUpdated, "updated time should be correct")
@@ -3436,11 +3402,11 @@ func TestWSHandleAuthenticatedData(t *testing.T) {
 			assert.Equal(t, asset.Spot, v[0].AssetType, "Asset type should be correct")
 			exp := accounts.CurrencyBalances{}
 			exp.Set(currency.ETH, accounts.Balance{UpdatedAt: time.UnixMilli(1672364262482)})
-			exp.Set(currency.USDT, accounts.Balance{UpdatedAt: time.UnixMilli(1672364262482), Total: 11728.54414904, AvailableWithoutBorrow: 11723.92075829})
-			exp.Set(currency.EOS3L, accounts.Balance{UpdatedAt: time.UnixMilli(1672364262482), Total: 215.0570412, AvailableWithoutBorrow: 215.0570412})
-			exp.Set(currency.BIT, accounts.Balance{UpdatedAt: time.UnixMilli(1672364262482), Total: 1.82, AvailableWithoutBorrow: 1.82})
+			exp.Set(currency.USDT, accounts.Balance{UpdatedAt: time.UnixMilli(1672364262482), Total: 11728.54414904})
+			exp.Set(currency.EOS3L, accounts.Balance{UpdatedAt: time.UnixMilli(1672364262482), Total: 215.0570412})
+			exp.Set(currency.BIT, accounts.Balance{UpdatedAt: time.UnixMilli(1672364262482), Total: 1.82})
 			exp.Set(currency.USDC, accounts.Balance{UpdatedAt: time.UnixMilli(1672364262482), Total: 201.34882644})
-			exp.Set(currency.BTC, accounts.Balance{UpdatedAt: time.UnixMilli(1672364262482), Total: 0.06488393, AvailableWithoutBorrow: 0.06488393})
+			exp.Set(currency.BTC, accounts.Balance{UpdatedAt: time.UnixMilli(1672364262482), Total: 0.06488393})
 			for code, balance := range v[0].Balances {
 				assert.False(t, balance.UpdatedAt.IsZero(), "balance arrival timestamp should be populated")
 				expected := exp[code]
@@ -3516,7 +3482,7 @@ func TestWsTicker(t *testing.T) {
 		asset.USDCMarginedFutures, asset.USDCMarginedFutures, asset.CoinMarginedFutures, asset.CoinMarginedFutures,
 	}
 	routingIndex := 0
-	testexch.FixtureToDataHandler(t, "testdata/wsTicker.json", func(_ context.Context, r []byte) error {
+	testexch.FixtureToDataHandler(t, "testdata/wsTicker.jsonl", func(_ context.Context, r []byte) error {
 		require.Less(t, routingIndex, len(assetRouting), "routingIndex must stay within ticker fixture asset routing bounds")
 		a := assetRouting[routingIndex]
 		routingIndex++
@@ -3626,7 +3592,10 @@ func TestWsTicker(t *testing.T) {
 				assert.Equal(t, 61894.0, v.Last, "Last should be correct")
 				assert.Equal(t, 62265.5, v.High, "High should be correct")
 				assert.Equal(t, 61029.5, v.Low, "Low should be correct")
-				assert.Equal(t, 391976479.0, v.BaseVolume, "Volume should be correct")
+				// inverse: turnover24h is the base currency and volume24h the quote, so 6363.5775
+				// BTC at 61894 accounts for the 391,976,479 USD figure
+				assert.Equal(t, 6363.5775, v.BaseVolume, "BaseVolume should be correct")
+				assert.Equal(t, 391976479.0, v.QuoteVolume, "QuoteVolume should be correct")
 				assert.Equal(t, 61891.5, v.Bid, "Bid should be correct")
 				assert.Equal(t, 12667.0, v.BidSize, "BidSize should be correct")
 				assert.Equal(t, 61892.0, v.Ask, "Ask should be correct")
@@ -3642,7 +3611,10 @@ func TestWsTicker(t *testing.T) {
 				assert.Equal(t, 61894.0, v.Last, "Last should be correct")
 				assert.Equal(t, 62265.5, v.High, "High should be correct")
 				assert.Equal(t, 61029.5, v.Low, "Low should be correct")
-				assert.Equal(t, 391976479.0, v.BaseVolume, "Volume should be correct")
+				// inverse: turnover24h is the base currency and volume24h the quote, so 6363.5775
+				// BTC at 61894 accounts for the 391,976,479 USD figure
+				assert.Equal(t, 6363.5775, v.BaseVolume, "BaseVolume should be correct")
+				assert.Equal(t, 391976479.0, v.QuoteVolume, "QuoteVolume should be correct")
 				assert.Equal(t, 61891.5, v.Bid, "Bid should be correct")
 				assert.Equal(t, 27634.0, v.BidSize, "BidSize should be correct")
 				assert.Equal(t, 61892.0, v.Ask, "Ask should be correct")
@@ -3663,6 +3635,9 @@ func TestWsTicker(t *testing.T) {
 
 func TestGetFeeByTypeOfflineTradeFee(t *testing.T) {
 	t.Parallel()
+	_, err := e.GetFeeByType(t.Context(), nil)
+	assert.ErrorIs(t, err, common.ErrNilPointer, "GetFeeByType should error for a nil fee builder")
+
 	feeBuilder := &exchange.FeeBuilder{
 		Amount:              1,
 		FeeType:             exchange.CryptocurrencyTradeFee,
@@ -3671,7 +3646,7 @@ func TestGetFeeByTypeOfflineTradeFee(t *testing.T) {
 		FiatCurrency:        currency.USD,
 		BankTransactionType: exchange.WireTransfer,
 	}
-	_, err := e.GetFeeByType(t.Context(), feeBuilder)
+	_, err = e.GetFeeByType(t.Context(), feeBuilder)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -3775,7 +3750,7 @@ func TestDeltaUpdateOrderbook(t *testing.T) {
 	var wsResponse WebsocketResponse
 	err = json.Unmarshal(update, &wsResponse)
 	require.NoError(t, err, "Unmarshal must not error")
-	err = e.wsProcessOrderbook(asset.Spot, &wsResponse)
+	err = e.wsProcessOrderbook(t.Context(), asset.Spot, &wsResponse)
 	require.NoError(t, err, "wsProcessOrderbook must not error")
 }
 
@@ -4034,17 +4009,15 @@ func TestGenerateSubscriptions(t *testing.T) {
 	require.NoError(t, testexch.Setup(e), "Test instance Setup must not error")
 
 	e.Websocket.SetCanUseAuthenticatedEndpoints(true)
-	subs, err := e.generateSubscriptions()
+	subs, err := e.generateSubscriptions(t.Context())
 	require.NoError(t, err, "generateSubscriptions must not error")
 	require.NotEmpty(t, subs, "generateSubscriptions must return subscriptions")
 
-	seenQualifiedChannels := make(map[string]struct{}, len(subs))
+	seenQualifiedChannels := make(common.Seen[string], len(subs))
 	for _, sub := range subs {
 		assert.NotEmpty(t, sub.QualifiedChannel, "QualifiedChannel should not be empty")
 		assert.Len(t, sub.Pairs, 1, "Pairs should contain a single symbol per generated subscription")
-		_, found := seenQualifiedChannels[sub.QualifiedChannel]
-		assert.Falsef(t, found, "QualifiedChannel should be unique, got duplicate %q", sub.QualifiedChannel)
-		seenQualifiedChannels[sub.QualifiedChannel] = struct{}{}
+		assert.Falsef(t, seenQualifiedChannels.CheckAndRecord(sub.QualifiedChannel), "QualifiedChannel should be unique, got duplicate %q", sub.QualifiedChannel)
 	}
 
 	expectedBaseSubscriptions := subscription.List{
@@ -4099,12 +4072,12 @@ func TestAuthSubscribe(t *testing.T) {
 	require.NoError(t, testexch.Setup(e), "Test instance Setup must not error")
 	require.NoError(t, e.authSubscribe(t.Context(), &FixtureConnection{}, subscription.List{}))
 
-	authsubs, err := e.generateAuthSubscriptions()
+	authsubs, err := e.generateAuthSubscriptions(t.Context())
 	require.NoError(t, err, "generateAuthSubscriptions must not error")
 	require.Empty(t, authsubs, "generateAuthSubscriptions must not return subs")
 
 	e.Websocket.SetCanUseAuthenticatedEndpoints(true)
-	authsubs, err = e.generateAuthSubscriptions()
+	authsubs, err = e.generateAuthSubscriptions(t.Context())
 	require.NoError(t, err, "generateAuthSubscriptions must not error")
 	require.NotEmpty(t, authsubs, "generateAuthSubscriptions must return subs")
 	var positionSubscriptions subscription.List
@@ -4118,6 +4091,28 @@ func TestAuthSubscribe(t *testing.T) {
 
 	require.NoError(t, e.authSubscribe(t.Context(), &FixtureConnection{}, authsubs))
 	require.NoError(t, e.authUnsubscribe(t.Context(), &FixtureConnection{}, authsubs))
+}
+
+func TestDirectSubscriptionPayloadPrivateChannels(t *testing.T) {
+	t.Parallel()
+	e := new(Exchange)
+	require.NoError(t, testexch.Setup(e), "Test instance Setup must not error")
+	e.Websocket.SetCanUseAuthenticatedEndpoints(true)
+	subs, err := e.generateAuthSubscriptions(t.Context())
+	require.NoError(t, err, "generateAuthSubscriptions must not error")
+	repeated := &subscription.Subscription{Channel: chanOrder, Asset: asset.Spot}
+	payloads, err := e.directSubscriptionPayload(asset.Spot, "subscribe", append(subs, repeated))
+	require.NoError(t, err, "directSubscriptionPayload must not error")
+	require.Len(t, payloads, 1, "directSubscriptionPayload must return one private payload")
+	assert.NotEmpty(t, payloads[0].RequestID, "directSubscriptionPayload should set a request ID")
+	payloads[0].RequestID = ""
+	expected := SubscriptionArgument{
+		auth:           true,
+		Operation:      "subscribe",
+		Arguments:      []string{chanPositions, chanExecution, chanOrder, chanWallet},
+		associatedSubs: subs,
+	}
+	assert.Equal(t, expected, payloads[0], "directSubscriptionPayload should send each private channel once with its first subscription")
 }
 
 func TestWebsocketAuthenticatePrivateConnection(t *testing.T) {
@@ -4272,4 +4267,111 @@ func TestHandleNoTopicWebsocketResponse(t *testing.T) {
 			assert.ErrorIs(t, err, tc.error, "handleNoTopicWebsocketResponse should return expected error")
 		})
 	}
+}
+
+// TestTickerVolumes pins which currency each of Bybit's two volume figures carries. An inverse
+// contract is worth one unit of its quote currency, so volume24h counts that currency there while
+// turnover24h carries the base, the reverse of every other category
+func TestTickerVolumes(t *testing.T) {
+	t.Parallel()
+	// figures from GET /v5/market/tickers, one symbol per category
+	for _, tc := range []struct {
+		name                string
+		asset               asset.Item
+		tick                TickerCommon
+		wantBase, wantQuote float64
+	}{
+		{
+			name:      "inverse reports the quote currency in volume24h",
+			asset:     asset.CoinMarginedFutures,
+			tick:      TickerCommon{Volume24Hour: 147122986, Turnover24Hour: 1873.7925},
+			wantBase:  1873.7925,
+			wantQuote: 147122986,
+		},
+		{
+			name:      "linear reports the base currency in volume24h",
+			asset:     asset.USDTMarginedFutures,
+			tick:      TickerCommon{Volume24Hour: 52633.7910, Turnover24Hour: 4129941840.8562},
+			wantBase:  52633.7910,
+			wantQuote: 4129941840.8562,
+		},
+		{
+			name:      "spot reports the base currency in volume24h",
+			asset:     asset.Spot,
+			tick:      TickerCommon{Volume24Hour: 8125.606399, Turnover24Hour: 638025011.4045},
+			wantBase:  8125.606399,
+			wantQuote: 638025011.4045,
+		},
+		{
+			name:      "options report the base currency in volume24h",
+			asset:     asset.Options,
+			tick:      TickerCommon{Volume24Hour: 0.08, Turnover24Hour: 6269.45554303},
+			wantBase:  0.08,
+			wantQuote: 6269.45554303,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			baseVolume, quoteVolume := tickerVolumes(&tc.tick, tc.asset)
+			assert.Equal(t, tc.wantBase, baseVolume, "tickerVolumes should return the base currency volume")
+			assert.Equal(t, tc.wantQuote, quoteVolume, "tickerVolumes should return the quote currency volume")
+		})
+	}
+}
+
+// TestUpdateTickerInverseVolumes covers the websocket path, which merges partial updates into the
+// cached ticker and so has to map the pair the same way the REST path does
+func TestUpdateTickerInverseVolumes(t *testing.T) {
+	t.Parallel()
+	wsTicker := func(volume24Hour, turnover24Hour types.Number) *TickerWebsocket {
+		t := new(TickerWebsocket)
+		t.Volume24Hour, t.Turnover24Hour = volume24Hour, turnover24Hour
+		return t
+	}
+
+	tick := &ticker.Price{AssetType: asset.CoinMarginedFutures}
+	updateTicker(tick, wsTicker(147122986, 1873.7925))
+	assert.Equal(t, 1873.7925, tick.BaseVolume, "an inverse ticker's turnover24h should be recorded as the base volume")
+	assert.Equal(t, 147122986.0, tick.QuoteVolume, "an inverse ticker's volume24h should be recorded as the quote volume")
+
+	// a delta carrying only the volumes must not overwrite the base figure with the quote one
+	updateTicker(tick, wsTicker(140241671, 1787.3508))
+	assert.Equal(t, 1787.3508, tick.BaseVolume, "a later update should keep mapping turnover24h to the base volume")
+	assert.Equal(t, 140241671.0, tick.QuoteVolume, "a later update should keep mapping volume24h to the quote volume")
+
+	linear := &ticker.Price{AssetType: asset.USDTMarginedFutures}
+	updateTicker(linear, wsTicker(52633.7910, 4129941840.8562))
+	assert.Equal(t, 52633.7910, linear.BaseVolume, "a linear ticker's volume24h should be recorded as the base volume")
+	assert.Equal(t, 4129941840.8562, linear.QuoteVolume, "a linear ticker's turnover24h should be recorded as the quote volume")
+}
+
+// TestUpdateTickersInverseVolumesReachTheStore runs the REST ticker path end to end, so a mapping
+// that reaches the store wrongly is caught even where tickerVolumes itself stays correct
+func TestUpdateTickersInverseVolumesReachTheStore(t *testing.T) {
+	t.Parallel()
+
+	ex := new(Exchange)
+	require.NoError(t, testexch.Setup(ex), "Setup must not error")
+	ex.Name = t.Name()
+
+	server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		// trimmed from GET /v5/market/tickers?category=inverse
+		_, err := fmt.Fprint(w, `{"retCode":0,"retMsg":"OK","result":{"category":"inverse","list":[
+			{"symbol":"BTCUSD","lastPrice":"78596.70","volume24h":"147122986.0000","turnover24h":"1873.7925"}
+		]}}`)
+		assert.NoError(t, err, "writing the ticker response should not error")
+	}))
+	require.NoError(t, ex.SetHTTPClient(server.Client()), "SetHTTPClient must not error")
+	require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestSpot.String(), server.URL), "SetRunningURL must not error")
+
+	pair := currency.NewBTCUSD()
+	require.NoError(t, ex.CurrencyPairs.StorePairs(asset.CoinMarginedFutures, currency.Pairs{pair}, false), "StorePairs must not error")
+	require.NoError(t, ex.CurrencyPairs.StorePairs(asset.CoinMarginedFutures, currency.Pairs{pair}, true), "StorePairs must not error")
+
+	require.NoError(t, ex.UpdateTickers(t.Context(), asset.CoinMarginedFutures), "UpdateTickers must not error")
+
+	tick, err := ticker.GetTicker(ex.Name, pair, asset.CoinMarginedFutures)
+	require.NoError(t, err, "GetTicker must not error")
+	assert.Equal(t, 1873.7925, tick.BaseVolume, "the inverse ticker's turnover24h should reach the store as base volume")
+	assert.Equal(t, 147122986.0, tick.QuoteVolume, "the inverse ticker's volume24h should reach the store as quote volume")
 }

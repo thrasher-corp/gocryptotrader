@@ -1,6 +1,7 @@
 package websocket
 
 import (
+	"net/url"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -25,11 +26,10 @@ type ProcessReporter interface {
 	Close()
 }
 
-// SetProcessReportManager sets the ProcessReporterManager for the Websocket instance which will be used to create new ProcessReporter instances.
-// This will track metrics for processing websocket data.
+// SetProcessReportManager sets the reporter factory for future connection readers
 func (m *Manager) SetProcessReportManager(rm ProcessReporterManager) {
-	m.m.Lock()
-	defer m.m.Unlock()
+	m.processReporterMu.Lock()
+	defer m.processReporterMu.Unlock()
 	m.processReporter = rm
 }
 
@@ -50,7 +50,11 @@ func (d *defaultProcessReporterManager) New(conn Connection) ProcessReporter {
 		ch:           make(chan struct{}),
 		connectionID: d.nextID.Add(1),
 	}
-	go reporter.collectMetrics(conn, d.period)
+	var host string
+	if endpoint, err := url.Parse(conn.GetURL()); err == nil {
+		host = endpoint.Host
+	}
+	go reporter.collectMetrics(host, d.period)
 	return reporter
 }
 
@@ -61,14 +65,13 @@ type defaultProcessReporter struct {
 	errors              int64
 	totalProcessingTime time.Duration
 	peakProcessingTime  time.Duration
-	peakCause           []byte
 	connectionID        int64
 	ch                  chan struct{}
 	m                   sync.Mutex
 }
 
 // Report logs the processing time for a received data packet and updates metrics.
-func (r *defaultProcessReporter) Report(read time.Time, data []byte, err error) {
+func (r *defaultProcessReporter) Report(read time.Time, _ []byte, err error) {
 	processingDuration := time.Since(read)
 	r.m.Lock()
 	defer r.m.Unlock()
@@ -79,7 +82,6 @@ func (r *defaultProcessReporter) Report(read time.Time, data []byte, err error) 
 	r.totalProcessingTime += processingDuration
 	if processingDuration > r.peakProcessingTime {
 		r.peakProcessingTime = processingDuration
-		r.peakCause = data
 	}
 }
 
@@ -91,10 +93,7 @@ func (r *defaultProcessReporter) Close() {
 }
 
 // collectMetrics runs in a separate goroutine to periodically log aggregated metrics.
-func (r *defaultProcessReporter) collectMetrics(conn Connection, period time.Duration) {
-	if period == 0 {
-		panic("period duration for collecting metrics must be greater than 0")
-	}
+func (r *defaultProcessReporter) collectMetrics(host string, period time.Duration) {
 	windowStart := time.Now()
 	timer := time.NewTimer(time.Until(time.Now().Truncate(period).Add(period)))
 	defer timer.Stop()
@@ -110,16 +109,12 @@ func (r *defaultProcessReporter) collectMetrics(conn Connection, period time.Dur
 				avgOperationsPerSecond := operationsPerSecond(r.operations, windowStart, windowEnd)
 				avgProcessingTime := r.totalProcessingTime / time.Duration(r.operations)
 				peakTime := r.peakProcessingTime
-				peakCause := r.peakCause
 				errors := r.errors
 				// Reset metrics for the next interval.
-				r.operations, r.totalProcessingTime, r.peakProcessingTime, r.peakCause, r.errors = 0, 0, 0, nil, 0
+				r.operations, r.totalProcessingTime, r.peakProcessingTime, r.errors = 0, 0, 0, 0
 				r.m.Unlock()
-				if len(peakCause) > 100 {
-					peakCause = append(peakCause[:100], []byte("...")...)
-				}
 				// Log metrics outside of the critical section to avoid blocking other threads.
-				log.Debugf(log.WebsocketMgr, "Connection: %v #%d Operations/Second: %.2f, Avg Processing/Operation: %v, Errors: %v Peak: %v Cause: %v", conn.GetURL(), r.connectionID, avgOperationsPerSecond, avgProcessingTime, errors, peakTime, string(peakCause))
+				log.Debugf(log.WebsocketMgr, "Connection: %s #%d Operations/Second: %.2f, Avg Processing/Operation: %v, Errors: %v Peak: %v", host, r.connectionID, avgOperationsPerSecond, avgProcessingTime, errors, peakTime)
 			} else {
 				r.m.Unlock()
 			}

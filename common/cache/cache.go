@@ -7,11 +7,11 @@ func New(capacity uint64) *LRUCache {
 	}
 }
 
-// Add new entry to Cache return true if entry removed
+// Add adds a new entry to the Cache.
 func (l *LRUCache) Add(k, v any) {
 	l.m.Lock()
+	defer l.m.Unlock()
 	l.lru.Add(k, v)
-	l.m.Unlock()
 }
 
 // Get looks up a key's value from the cache.
@@ -72,4 +72,15 @@ func (l *LRUCache) Len() uint64 {
 	l.m.Lock()
 	defer l.m.Unlock()
 	return l.lru.Len()
+}
+
+// SetCapacity resizes the cache in place, evicting the least recently used entries.
+// A zero capacity removes all entries and prevents new entries being retained.
+func (l *LRUCache) SetCapacity(capacity uint64) {
+	l.m.Lock()
+	defer l.m.Unlock()
+	l.lru.Cap = capacity
+	for l.lru.Len() > capacity {
+		l.lru.removeOldestEntry()
+	}
 }

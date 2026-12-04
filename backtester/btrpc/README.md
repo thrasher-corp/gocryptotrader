@@ -1,13 +1,11 @@
 # GoCryptoTrader Backtester: Btrpc package
 
-<img src="/backtester/common/backtester.png?raw=true" width="350px" height="350px" hspace="70">
-
+<img src="../../backtester/common/backtester.png" alt="GoCryptoTrader backtester logo" width="350px" height="350px" hspace="70">
 
 [![Build Status](https://github.com/thrasher-corp/gocryptotrader/actions/workflows/tests.yml/badge.svg?branch=master)](https://github.com/thrasher-corp/gocryptotrader/actions/workflows/tests.yml)
 [![Software License](https://img.shields.io/badge/License-MIT-orange.svg?style=flat-square)](https://github.com/thrasher-corp/gocryptotrader/blob/master/LICENSE)
 [![GoDoc](https://godoc.org/github.com/thrasher-corp/gocryptotrader?status.svg)](https://godoc.org/github.com/thrasher-corp/gocryptotrader/backtester/btrpc)
 [![Coverage Status](https://codecov.io/gh/thrasher-corp/gocryptotrader/graph/badge.svg?token=41784B23TS)](https://codecov.io/gh/thrasher-corp/gocryptotrader)
-
 
 This btrpc package is part of the GoCryptoTrader codebase.
 
@@ -19,14 +17,15 @@ Join our slack to discuss all things related to GoCryptoTrader! [GoCryptoTrader 
 
 ## Btrpc overview
 
-
 The GoCryptoTrader Backtester utilises gRPC for client/server interaction. Authentication is done
 by a self signed TLS cert, which only supports connections from localhost and also
 through basic authorisation specified by the users config file.
 
 The GoCryptoTrader Backtester also supports a gRPC JSON proxy service for applications which can
 be toggled on or off depending on the users preference. This can be found in your config file
-under `grpcProxyEnabled` `grpcProxyListenAddress`. See `btrpc.swagger.json` for endpoint definitions
+under `grpcProxyEnabled` `grpcProxyListenAddress`. The proxy serves HTTPS with the same TLS cert
+and requires the same basic authorisation credentials as the gRPC server. See `btrpc.swagger.json`
+for endpoint definitions
 
 ## Installation
 
@@ -74,8 +73,8 @@ If any changes were made, ensure that the `rpc.proto` file is formatted correctl
 
 ## Donations
 
-<img src="/docs/assets/donate.png" hspace="70">
+<img src="../../docs/assets/donate.png" alt="Donate to GoCryptoTrader" hspace="70">
 
 If this framework helped you in any way, or you would like to support the developers working on it, please donate Bitcoin to:
 
-***bc1qk0jareu4jytc0cfrhr5wgshsq8282awpavfahc***
+`bc1qk0jareu4jytc0cfrhr5wgshsq8282awpavfahc`

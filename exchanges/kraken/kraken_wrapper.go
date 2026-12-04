@@ -17,7 +17,6 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
 	"github.com/thrasher-corp/gocryptotrader/exchange/order/limits"
 	"github.com/thrasher-corp/gocryptotrader/exchange/websocket"
-	"github.com/thrasher-corp/gocryptotrader/exchange/websocket/buffer"
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/deposit"
@@ -173,7 +172,6 @@ func (e *Exchange) SetDefaults() {
 	e.Websocket = websocket.NewManager()
 	e.WebsocketResponseMaxLimit = exchange.DefaultWebsocketResponseMaxLimit
 	e.WebsocketResponseCheckTimeout = exchange.DefaultWebsocketResponseCheckTimeout
-	e.WebsocketOrderbookBufferLimit = exchange.DefaultWebsocketOrderbookBufferLimit
 }
 
 // Setup sets current exchange configuration
@@ -204,7 +202,6 @@ func (e *Exchange) Setup(exch *config.Exchange) error {
 		Unsubscriber:          e.Unsubscribe,
 		GenerateSubscriptions: e.generateSubscriptions,
 		Features:              &e.Features.Supports.WebsocketCapabilities,
-		OrderbookBufferConfig: buffer.Config{SortBuffer: true},
 	})
 	if err != nil {
 		return err
@@ -430,13 +427,15 @@ func (e *Exchange) UpdateTickers(ctx context.Context, a asset.Item) error {
 			return err
 		}
 		for x := range t.Tickers {
-			err = ticker.ProcessTicker(&ticker.Price{
+			baseVolume, quoteVolume := futuresTickerVolumes(&t.Tickers[x])
+			if err := ticker.ProcessTicker(&ticker.Price{
 				Last:         t.Tickers[x].Last,
 				Bid:          t.Tickers[x].Bid,
 				BidSize:      t.Tickers[x].BidSize,
 				Ask:          t.Tickers[x].Ask,
 				AskSize:      t.Tickers[x].AskSize,
-				BaseVolume:   t.Tickers[x].Volume24Hour,
+				BaseVolume:   baseVolume,
+				QuoteVolume:  quoteVolume,
 				Open:         t.Tickers[x].Open24Hour,
 				OpenInterest: t.Tickers[x].OpenInterest,
 				MarkPrice:    t.Tickers[x].MarkPrice,
@@ -444,8 +443,7 @@ func (e *Exchange) UpdateTickers(ctx context.Context, a asset.Item) error {
 				Pair:         t.Tickers[x].Symbol,
 				ExchangeName: e.Name,
 				AssetType:    a,
-			})
-			if err != nil {
+			}); err != nil {
 				return err
 			}
 		}
@@ -453,6 +451,29 @@ func (e *Exchange) UpdateTickers(ctx context.Context, a asset.Item) error {
 		return fmt.Errorf("%w %q", asset.ErrNotSupported, a)
 	}
 	return nil
+}
+
+// futuresTickerVolumes maps a futures ticker's two volume figures onto base and quote. volumeQuote
+// is the quote currency on every contract, while vol24h is the base currency only on a flexible
+// one: an inverse contract is worth one unit of its quote currency, so Kraken reports vol24h
+// identically to volumeQuote and publishes no base figure at all
+func futuresTickerVolumes(t *FuturesTicker) (baseVolume, quoteVolume float64) {
+	if inverseFuturesContract(t.Symbol) {
+		return 0, t.VolumeQuote
+	}
+	return t.Volume24Hour, t.VolumeQuote
+}
+
+// inverseFuturesContract reports whether a futures symbol names an inverse contract. Kraken encodes
+// the contract type in the symbol's first segment, PI and FI being inverse against PF and FF, and
+// the ticker payload carries no type of its own; every symbol /instruments reports as
+// futures_inverse takes one of those two prefixes
+func inverseFuturesContract(symbol currency.Pair) bool {
+	switch symbol.Base.Upper().String() {
+	case "PI", "FI":
+		return true
+	}
+	return false
 }
 
 // UpdateTicker updates and returns the ticker for a currency pair

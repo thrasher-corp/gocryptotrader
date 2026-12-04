@@ -193,6 +193,20 @@ func TestConvertTradesToCandles(t *testing.T) {
 	if candles.Interval != kline.FifteenSecond {
 		t.Error("expected fifteen seconds")
 	}
+
+	t.Run("candles are in time order", func(t *testing.T) {
+		t.Parallel()
+		trades := make([]Data, 24)
+		for i := range trades {
+			trades[i] = Data{Timestamp: startDate.Add(time.Duration(i) * time.Hour), Exchange: "test!", CurrencyPair: cp, AssetType: asset.Spot, Price: 1, Amount: 1, Side: order.Buy}
+		}
+		candles, err := ConvertTradesToCandles(kline.OneHour, trades...)
+		require.NoError(t, err, "ConvertTradesToCandles must not error")
+		require.Len(t, candles.Candles, len(trades), "ConvertTradesToCandles must return a candle per hour")
+		for i := range candles.Candles {
+			assert.Truef(t, candles.Candles[i].Time.Equal(trades[i].Timestamp), "candle %d should be for %s", i, trades[i].Timestamp)
+		}
+	})
 }
 
 func TestShutdown(t *testing.T) {
@@ -204,7 +218,19 @@ func TestShutdown(t *testing.T) {
 		p.mutex.Unlock()
 		var wg sync.WaitGroup
 		wg.Add(1)
-		go p.Run(&wg)
+		stopped := make(chan struct{})
+		go func() {
+			defer close(stopped)
+			p.Run(&wg)
+		}()
+		// a failed assertion would otherwise leave Run working, which panics the bubble and aborts the package; the
+		// bound stops a processor that never returns from hanging the test until it times out
+		defer func() {
+			select {
+			case <-stopped:
+			case <-time.After(time.Minute):
+			}
+		}()
 		wg.Wait()
 		assert.True(t, p.started.Load(), "Run should report the processor started")
 		// returns once the processor has drained an empty buffer and stopped its ticker
@@ -245,4 +271,37 @@ func TestGetTradesInRange(t *testing.T) {
 	if err != nil && err.Error() != "invalid arguments received" {
 		t.Error(err)
 	}
+}
+
+func TestSortByDate(t *testing.T) {
+	t.Parallel()
+	base := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
+	trades := []Data{
+		{
+			TID:       "later",
+			Timestamp: base.Add(time.Hour),
+		},
+		{
+			TID:       "equal first",
+			Timestamp: base,
+		},
+		{
+			TID:       "earliest",
+			Timestamp: base.Add(-time.Hour),
+		},
+		{
+			TID:       "equal second",
+			Timestamp: base,
+		},
+	}
+	SortByDate(trades)
+
+	got := make([]time.Time, len(trades))
+	for i := range trades {
+		got[i] = trades[i].Timestamp
+	}
+	assert.Equal(t, []time.Time{base.Add(-time.Hour), base, base, base.Add(time.Hour)}, got,
+		"SortByDate should order oldest first")
+
+	assert.NotPanics(t, func() { SortByDate(nil) }, "SortByDate should accept a nil slice")
 }

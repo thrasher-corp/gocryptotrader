@@ -47,7 +47,10 @@ const (
 
 )
 
-var errLookupInstrumentID = errors.New("unable to lookup instrument ID")
+var (
+	errLookupInstrumentID   = errors.New("unable to lookup instrument ID")
+	errInvalidClientOrderID = errors.New("client order ID must be an unsigned 32-bit number")
+)
 
 // Exchange implements exchange.IBotExchange and contains additional specific api methods for interacting with COINUT
 type Exchange struct {
@@ -126,7 +129,10 @@ func (e *Exchange) NewOrder(ctx context.Context, instrumentID int64, quantity, p
 	}
 	params["client_ord_id"] = orderID
 
-	return result, e.SendHTTPRequest(ctx, exchange.RestSpot, coinutOrder, params, true, &result)
+	if err := e.SendHTTPRequest(ctx, exchange.RestSpot, coinutOrder, params, true, &result); err != nil {
+		return nil, err
+	}
+	return result, nil
 }
 
 // NewOrders places multiple orders on the exchange
@@ -221,14 +227,14 @@ func (e *Exchange) GetOptionChain(ctx context.Context, a, secType string) (Optio
 }
 
 // GetPositionHistory returns position history
-func (e *Exchange) GetPositionHistory(ctx context.Context, secType string, start, limit int) (PositionHistory, error) {
+func (e *Exchange) GetPositionHistory(ctx context.Context, secType string, start, limit uint64) (PositionHistory, error) {
 	var result PositionHistory
 	params := make(map[string]any)
 	params["sec_type"] = secType
-	if start >= 0 {
+	if start != 0 {
 		params["start"] = start
 	}
-	if limit >= 0 {
+	if limit != 0 {
 		params["limit"] = limit
 	}
 
@@ -236,7 +242,7 @@ func (e *Exchange) GetPositionHistory(ctx context.Context, secType string, start
 }
 
 // GetOpenPositionsForInstrument returns all your current opened positions
-func (e *Exchange) GetOpenPositionsForInstrument(ctx context.Context, instrumentID int) ([]OpenPosition, error) {
+func (e *Exchange) GetOpenPositionsForInstrument(ctx context.Context, instrumentID uint64) ([]OpenPosition, error) {
 	type Response struct {
 		Positions []OpenPosition `json:"positions"`
 	}

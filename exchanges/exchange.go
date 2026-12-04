@@ -12,7 +12,6 @@ import (
 	"strings"
 	"text/template"
 	"time"
-	"unicode"
 	"uuid"
 
 	"github.com/thrasher-corp/gocryptotrader/common"
@@ -49,8 +48,6 @@ const (
 	DefaultWebsocketResponseCheckTimeout = time.Millisecond * 50
 	// DefaultWebsocketResponseMaxLimit is the default max wait for an expected websocket response before a timeout
 	DefaultWebsocketResponseMaxLimit = time.Second * 7
-	// DefaultWebsocketOrderbookBufferLimit is the maximum number of orderbook updates that get stored before being applied
-	DefaultWebsocketOrderbookBufferLimit = 5
 )
 
 // Public Errors
@@ -742,15 +739,14 @@ func (b *Base) UpdatePairs(incoming currency.Pairs, a asset.Item, enabled bool) 
 		return err
 	}
 
-	check := make(map[string]bool)
+	check := make(common.Seen[string])
 	var target int
 	for x := range enabledPairs {
 		pairNoFmt := currency.EMPTYFORMAT.Format(enabledPairs[x])
-		if check[pairNoFmt] {
+		if check.CheckAndRecord(pairNoFmt) {
 			diff.Remove = diff.Remove.Add(enabledPairs[x])
 			continue
 		}
-		check[pairNoFmt] = true
 
 		if !diff.Remove.Contains(enabledPairs[x], true) {
 			enabledPairs[target] = enabledPairs[x].Format(pFmt)
@@ -1365,6 +1361,10 @@ func (u URL) String() string {
 		return websocketFuturesURL
 	case WebsocketFuturesPrivate:
 		return websocketFuturesPrivateURL
+	case WebsocketCoinMarginedPrivate:
+		return websocketCoinMarginedPrivateURL
+	case WebsocketUSDTMarginedPrivate:
+		return websocketUSDTMarginedPrivateURL
 	case ChainAnalysis:
 		return chainAnalysisURL
 	case EdgeCase1:
@@ -1419,6 +1419,10 @@ func getURLTypeFromString(ep string) (URL, error) {
 		return WebsocketFutures, nil
 	case websocketFuturesPrivateURL:
 		return WebsocketFuturesPrivate, nil
+	case websocketCoinMarginedPrivateURL:
+		return WebsocketCoinMarginedPrivate, nil
+	case websocketUSDTMarginedPrivateURL:
+		return WebsocketUSDTMarginedPrivate, nil
 	case chainAnalysisURL:
 		return ChainAnalysis, nil
 	case edgeCase1URL:
@@ -1597,9 +1601,13 @@ func (b *Base) GetKlineExtendedRequest(pair currency.Pair, a asset.Item, interva
 }
 
 // Shutdown closes active websocket connections if available and then cleans up
-// a REST requester instance.
+// a REST requester instance. It disables the websocket first, because the
+// connection monitor keeps reconnecting it until it is disabled.
 func (b *Base) Shutdown() error {
 	if b.Websocket != nil {
+		if err := b.Websocket.Disable(); err != nil && !errors.Is(err, websocket.ErrAlreadyDisabled) {
+			return err
+		}
 		err := b.Websocket.Shutdown()
 		if err != nil && !errors.Is(err, websocket.ErrNotConnected) {
 			return err
@@ -1736,12 +1744,7 @@ func (b *Base) GetLeverage(_ context.Context, _ asset.Item, _ currency.Pair, _ m
 // will attempt to screen it out.
 func (b *Base) MatchSymbolWithAvailablePairs(symbol string, a asset.Item, hasDelimiter bool) (currency.Pair, error) {
 	if hasDelimiter {
-		for x := range symbol {
-			if unicode.IsPunct(rune(symbol[x])) {
-				symbol = symbol[:x] + symbol[x+1:]
-				break
-			}
-		}
+		return b.CurrencyPairs.MatchDelimited(symbol, a)
 	}
 	return b.CurrencyPairs.Match(symbol, a)
 }
@@ -1953,6 +1956,16 @@ func (*Base) WebsocketModifyOrder(context.Context, *order.Modify) (*order.Modify
 // WebsocketCancelOrder cancels an order via the websocket connection
 func (*Base) WebsocketCancelOrder(context.Context, *order.Cancel) error {
 	return common.ErrFunctionNotSupported
+}
+
+// WebsocketCancelBatchOrders cancels a batch of orders via the websocket connection
+func (*Base) WebsocketCancelBatchOrders(_ context.Context, _ []order.Cancel) (*order.CancelBatchResponse, error) {
+	return nil, common.ErrFunctionNotSupported
+}
+
+// WebsocketCancelAllOrders cancels all orders via the websocket connection
+func (*Base) WebsocketCancelAllOrders(_ context.Context, _ *order.Cancel) (order.CancelAllResponse, error) {
+	return order.CancelAllResponse{}, common.ErrFunctionNotSupported
 }
 
 // MessageID returns a universally unique id using UUID V7

@@ -2,20 +2,11 @@ package engine
 
 import (
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
-	"crypto/x509"
-	"crypto/x509/pkix"
-	"encoding/pem"
 	"errors"
 	"fmt"
-	"math/big"
 	"net"
 	"net/http"
 	"net/http/pprof"
-	"os"
-	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -23,7 +14,6 @@ import (
 
 	"github.com/pquerna/otp/totp"
 	"github.com/thrasher-corp/gocryptotrader/common"
-	"github.com/thrasher-corp/gocryptotrader/common/file"
 	"github.com/thrasher-corp/gocryptotrader/config"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/dispatch"
@@ -34,7 +24,6 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/bitfinex"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/bitflyer"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/bithumb"
-	"github.com/thrasher-corp/gocryptotrader/exchanges/bitmex"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/bitstamp"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/btcmarkets"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/btse"
@@ -43,26 +32,23 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/coinut"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/deposit"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/deribit"
-	"github.com/thrasher-corp/gocryptotrader/exchanges/gateio"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/gate"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/gemini"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/hitbtc"
-	"github.com/thrasher-corp/gocryptotrader/exchanges/huobi"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/htx"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/kraken"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/kucoin"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/lbank"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/mexc"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/okx"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/poloniex"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/stats"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/ticker"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/yobit"
-	"github.com/thrasher-corp/gocryptotrader/gctscript/vm"
 	"github.com/thrasher-corp/gocryptotrader/log"
 )
 
 var (
-	errCertExpired            = errors.New("gRPC TLS certificate has expired")
-	errCertDataIsNil          = errors.New("gRPC TLS certificate PEM data is nil")
-	errCertTypeInvalid        = errors.New("gRPC TLS certificate type is invalid")
 	errSubsystemNotFound      = errors.New("subsystem not found")
 	errGRPCManagementFault    = errors.New("cannot manage GRPC subsystem via GRPC. Please manually change your config")
 	errRuntimeShutdownRequest = errors.New("cannot enable subsystem while engine shutdown is in progress")
@@ -85,7 +71,6 @@ func (bot *Engine) GetSubsystemsStatus() map[string]bool {
 		SyncManagerName:               bot.Settings.EnableExchangeSyncManager,
 		grpcName:                      bot.Settings.EnableGRPC,
 		grpcProxyName:                 bot.Settings.EnableGRPCProxy,
-		vm.Name:                       bot.gctScriptManager.IsRunning(),
 		dispatch.Name:                 dispatch.IsRunning(),
 		dataHistoryManagerName:        bot.dataHistoryManager.IsRunning(),
 		CurrencyStateManagementName:   bot.currencyStateManager.IsRunning(),
@@ -186,7 +171,8 @@ func (bot *Engine) SetSubsystem(subSystemName string, enable bool) error {
 			if bot.ntpManager == nil {
 				bot.ntpManager, err = setupNTPManager(
 					&bot.Config.NTPClient,
-					*bot.Config.Logging.Enabled)
+					*bot.Config.Logging.Enabled,
+				)
 				if err != nil {
 					return err
 				}
@@ -231,7 +217,8 @@ func (bot *Engine) SetSubsystem(subSystemName string, enable bool) error {
 					&cfg,
 					bot.ExchangeManager,
 					&bot.Config.RemoteControl,
-					bot.Settings.EnableWebsocketRoutine)
+					bot.Settings.EnableWebsocketRoutine,
+				)
 				if err != nil {
 					return err
 				}
@@ -257,23 +244,13 @@ func (bot *Engine) SetSubsystem(subSystemName string, enable bool) error {
 			return bot.dataHistoryManager.Start(runtimeCtx)
 		}
 		return bot.dataHistoryManager.Stop()
-	case vm.Name:
-		if enable {
-			if bot.gctScriptManager == nil {
-				bot.gctScriptManager, err = vm.NewManager(&bot.Config.GCTScript)
-				if err != nil {
-					return err
-				}
-			}
-			return bot.gctScriptManager.Start(&bot.ServicesWG)
-		}
-		return bot.gctScriptManager.Stop()
 	case strings.ToLower(CurrencyStateManagementName):
 		if enable {
 			if bot.currencyStateManager == nil {
 				bot.currencyStateManager, err = SetupCurrencyStateManager(
 					bot.Config.CurrencyStateManager.Delay,
-					bot.ExchangeManager)
+					bot.ExchangeManager,
+				)
 				if err != nil {
 					return err
 				}
@@ -758,8 +735,8 @@ type EnabledExchangeCurrencies struct {
 
 // GetAllActiveTickers returns all enabled exchange tickers
 func (bot *Engine) GetAllActiveTickers() []EnabledExchangeCurrencies {
-	var tickerData []EnabledExchangeCurrencies
 	exchanges := bot.GetExchanges()
+	tickerData := make([]EnabledExchangeCurrencies, 0, len(exchanges))
 	for x := range exchanges {
 		assets := exchanges[x].GetAssetTypes(true)
 		exchName := exchanges[x].GetName()
@@ -780,134 +757,10 @@ func (bot *Engine) GetAllActiveTickers() []EnabledExchangeCurrencies {
 				}
 				exchangeTicker.ExchangeValues = append(exchangeTicker.ExchangeValues, tp)
 			}
-			tickerData = append(tickerData, exchangeTicker)
 		}
+		tickerData = append(tickerData, exchangeTicker)
 	}
 	return tickerData
-}
-
-func verifyCert(pemData []byte) error {
-	var pemBlock *pem.Block
-	pemBlock, _ = pem.Decode(pemData)
-	if pemBlock == nil {
-		return errCertDataIsNil
-	}
-
-	if pemBlock.Type != "CERTIFICATE" {
-		return errCertTypeInvalid
-	}
-
-	cert, err := x509.ParseCertificate(pemBlock.Bytes)
-	if err != nil {
-		return err
-	}
-
-	if time.Now().After(cert.NotAfter) {
-		return errCertExpired
-	}
-	return nil
-}
-
-// CheckCerts checks and verifies RPC server certificates
-func CheckCerts(certDir string) error {
-	certFile := filepath.Join(certDir, "cert.pem")
-	keyFile := filepath.Join(certDir, "key.pem")
-
-	if !file.Exists(certFile) || !file.Exists(keyFile) {
-		log.Warnln(log.Global, "gRPC certificate/key file missing, recreating...")
-		return genCert(certDir)
-	}
-
-	pemData, err := os.ReadFile(certFile)
-	if err != nil {
-		return fmt.Errorf("unable to open TLS cert file: %s", err)
-	}
-
-	if err = verifyCert(pemData); err != nil {
-		if err != errCertExpired {
-			return err
-		}
-		log.Warnln(log.Global, "gRPC certificate has expired, regenerating...")
-		return genCert(certDir)
-	}
-
-	log.Infoln(log.Global, "gRPC TLS certificate and key files exist, will use them.")
-	return nil
-}
-
-func genCert(targetDir string) error {
-	privKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		return fmt.Errorf("failed to generate ecdsa private key: %s", err)
-	}
-
-	serialNumberLimit := new(big.Int).Lsh(big.NewInt(1), 128)
-	serialNumber, err := rand.Int(rand.Reader, serialNumberLimit)
-	if err != nil {
-		return fmt.Errorf("failed to generate serial number: %s", err)
-	}
-
-	host, err := os.Hostname()
-	if err != nil {
-		return fmt.Errorf("failed to get hostname: %s", err)
-	}
-
-	dnsNames := []string{host}
-	if host != "localhost" {
-		dnsNames = append(dnsNames, "localhost")
-	}
-
-	template := x509.Certificate{
-		SerialNumber: serialNumber,
-		Subject: pkix.Name{
-			Organization: []string{"gocryptotrader"},
-			CommonName:   host,
-		},
-		NotBefore:             time.Now(),
-		NotAfter:              time.Now().Add(time.Hour * 24 * 365),
-		IsCA:                  true,
-		BasicConstraintsValid: true,
-		KeyUsage:              x509.KeyUsageKeyEncipherment | x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
-		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-		IPAddresses: []net.IP{
-			net.ParseIP("127.0.0.1"),
-			net.ParseIP("::1"),
-		},
-		DNSNames: dnsNames,
-	}
-
-	derBytes, err := x509.CreateCertificate(rand.Reader, &template, &template, &privKey.PublicKey, privKey)
-	if err != nil {
-		return fmt.Errorf("failed to create certificate: %s", err)
-	}
-
-	certData := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: derBytes})
-	if certData == nil {
-		return errors.New("cert data is nil")
-	}
-
-	b, err := x509.MarshalECPrivateKey(privKey)
-	if err != nil {
-		return fmt.Errorf("failed to marshal ECDSA private key: %s", err)
-	}
-
-	keyData := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: b})
-	if keyData == nil {
-		return errors.New("key pem data is nil")
-	}
-
-	err = file.Write(filepath.Join(targetDir, "key.pem"), keyData)
-	if err != nil {
-		return fmt.Errorf("failed to write key.pem file %s", err)
-	}
-
-	err = file.Write(filepath.Join(targetDir, "cert.pem"), certData)
-	if err != nil {
-		return fmt.Errorf("failed to write cert.pem file %s", err)
-	}
-
-	log.Infof(log.Global, "gRPC TLS key.pem and cert.pem files written to %s\n", targetDir)
-	return nil
 }
 
 // NewSupportedExchangeByName helps create a new exchange to be loaded that is
@@ -925,8 +778,6 @@ func NewSupportedExchangeByName(name string) (exchange.IBotExchange, error) {
 		return new(bitflyer.Exchange), nil
 	case "bithumb":
 		return new(bithumb.Exchange), nil
-	case "bitmex":
-		return new(bitmex.Exchange), nil
 	case "bitstamp":
 		return new(bitstamp.Exchange), nil
 	case "btc markets":
@@ -941,20 +792,22 @@ func NewSupportedExchangeByName(name string) (exchange.IBotExchange, error) {
 		return new(deribit.Exchange), nil
 	case "coinbase":
 		return new(coinbase.Exchange), nil
-	case "gateio":
-		return new(gateio.Exchange), nil
+	case "gate":
+		return new(gate.Exchange), nil
 	case "gemini":
 		return new(gemini.Exchange), nil
 	case "hitbtc":
 		return new(hitbtc.Exchange), nil
-	case "huobi":
-		return new(huobi.Exchange), nil
+	case "htx":
+		return new(htx.Exchange), nil
 	case "kraken":
 		return new(kraken.Exchange), nil
 	case "kucoin":
 		return new(kucoin.Exchange), nil
 	case "lbank":
 		return new(lbank.Exchange), nil
+	case "mexc":
+		return new(mexc.Exchange), nil
 	case "okx":
 		return new(okx.Exchange), nil
 	case "poloniex":

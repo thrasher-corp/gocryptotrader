@@ -11,6 +11,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/engine"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	gctkline "github.com/thrasher-corp/gocryptotrader/exchanges/kline"
+	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
 )
 
 const testExchange = "okx"
@@ -23,6 +24,7 @@ func TestLoadCandles(t *testing.T) {
 	em := engine.NewExchangeManager()
 	exch, err := em.NewExchangeByName(testExchange)
 	require.NoError(t, err, "NewExchangeByName must not error")
+	exch = testexch.OfflineIfMocked(exch)
 	pFormat := &currency.PairFormat{Uppercase: true}
 	b := exch.GetBase()
 	exch.SetDefaults()
@@ -49,6 +51,7 @@ func TestLoadTrades(t *testing.T) {
 	em := engine.NewExchangeManager()
 	exch, err := em.NewExchangeByName(testExchange)
 	require.NoError(t, err, "NewExchangeByName must not error")
+	exch = testexch.OfflineIfMocked(exch)
 	pFormat := &currency.PairFormat{Uppercase: true}
 	b := exch.GetBase()
 	exch.SetDefaults()
@@ -60,7 +63,7 @@ func TestLoadTrades(t *testing.T) {
 		RequestFormat: pFormat,
 		ConfigFormat:  pFormat,
 	}
-	data, err := LoadData(t.Context(), time.Now().Add(-interval.Duration()*60), exch, common.DataTrade, interval.Duration(), cp, currency.EMPTYPAIR, a, true)
+	data, err := LoadData(t.Context(), time.Now(), exch, common.DataTrade, interval.Duration(), cp, currency.EMPTYPAIR, a, true)
 	require.NoError(t, err, "LoadData must not error")
 	assert.NotEmpty(t, data.Candles, "Candles should not be empty")
 }

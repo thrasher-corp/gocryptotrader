@@ -2,8 +2,11 @@ package binance
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"reflect"
 	"testing"
@@ -17,6 +20,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/core"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
+	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/collateral"
@@ -2064,26 +2068,84 @@ func TestGetDepositAddress(t *testing.T) {
 	}
 }
 
-func BenchmarkWsHandleData(bb *testing.B) {
-	bb.ReportAllocs()
-	ap, err := e.CurrencyPairs.GetPairs(asset.Spot, false)
-	require.NoError(bb, err)
-	err = e.CurrencyPairs.StorePairs(asset.Spot, ap, true)
-	require.NoError(bb, err)
+// BenchmarkWsHandleData measures each message type separately, so a regression names its handler
+func BenchmarkWsHandleData(b *testing.B) {
+	e := new(Exchange)
+	require.NoError(b, testexch.Setup(e), "Test instance Setup must not error")
 
-	data, err := os.ReadFile("testdata/wsHandleData.json")
-	require.NoError(bb, err)
+	pair, err := e.MatchSymbolWithAvailablePairs("BNBBTC", asset.Spot, false)
+	require.NoError(b, err, "MatchSymbolWithAvailablePairs must not error")
+	// Only the fixture's pair is enabled. ExecutionReport still pays for Pairs.ContainsAll cloning every
+	// available pair, as production does.
+	require.NoError(b, e.CurrencyPairs.StorePairs(asset.Spot, currency.Pairs{pair}, true), "StorePairs must not error")
+	// Other enabled assets would make the work per iteration vary with map order
+	for _, a := range e.CurrencyPairs.GetAssetTypes(true) {
+		if a != asset.Spot {
+			require.NoErrorf(b, e.CurrencyPairs.SetAssetEnabled(a, false), "SetAssetEnabled must not error for %s", a)
+		}
+	}
+
+	// Built directly, since setupOrderbookManager starts REST sync workers that outlive the benchmark and
+	// print into its output. Seeded mid-sync at lastUpdateID 156, as the fixture's update starts at 157.
+	depth := &update{
+		buffer:       make(chan *WebsocketDepthStream, 1),
+		fetchingBook: true,
+		lastUpdateID: 156,
+	}
+	e.obm = &orderbookManager{
+		state: map[currency.Code]map[currency.Code]map[asset.Item]*update{
+			pair.Base: {pair.Quote: {asset.Spot: depth}},
+		},
+		jobs: make(chan job, maxWSOrderbookJobs),
+	}
+
+	data, err := os.ReadFile("testdata/wsHandleData.jsonl")
+	require.NoError(b, err, "ReadFile must not error")
 	lines := bytes.Split(data, []byte("\n"))
-	require.Len(bb, lines, 8)
-	go func() {
-		for {
-			<-e.Websocket.DataHandler.C
-		}
-	}()
-	for bb.Loop() {
-		for x := range lines {
-			assert.NoError(bb, e.wsHandleData(bb.Context(), lines[x]))
-		}
+	require.Len(b, lines, 8, "the fixture must hold one line per message type")
+
+	for _, tc := range []struct {
+		name   string
+		line   []byte
+		relays bool
+		depth  bool
+	}{
+		{name: "Ticker", line: lines[0], relays: true},
+		{name: "Kline", line: lines[1], relays: true},
+		// Trades relay only when trade saving or streaming is enabled
+		{name: "Trade", line: lines[2]},
+		{name: "Depth", line: lines[3], depth: true},
+		{name: "BalanceUpdate", line: lines[4], relays: true},
+		{name: "ListStatus", line: lines[5], relays: true},
+		{name: "ExecutionReport", line: lines[6], relays: true},
+		{name: "OutboundAccountPosition", line: lines[7], relays: true},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			ctx := b.Context()
+			for b.Loop() {
+				require.NoError(b, e.wsHandleData(ctx, tc.line), "wsHandleData must not error")
+				if tc.depth {
+					select {
+					case <-depth.buffer:
+					default:
+						b.Fatal("wsHandleData must stage the depth update")
+					}
+					depth.lastUpdateID = 156
+				}
+				// Relay.Send has queued the payload by the time it returns, so a non-blocking
+				// receive is safe, and draining keeps the relay from filling
+				select {
+				case <-e.Websocket.DataHandler.C:
+					if !tc.relays {
+						b.Fatal("wsHandleData must not relay this message")
+					}
+				default:
+					if tc.relays {
+						b.Fatal("wsHandleData must relay this message")
+					}
+				}
+			}
+		})
 	}
 }
 
@@ -2091,7 +2153,7 @@ func TestSubscribe(t *testing.T) {
 	t.Parallel()
 	e := new(Exchange)
 	require.NoError(t, testexch.Setup(e), "Test instance Setup must not error")
-	channels, err := e.generateSubscriptions() // Note: We grab this before it's overwritten by MockWsInstance below
+	channels, err := e.generateSubscriptions(t.Context()) // Note: We grab this before it's overwritten by MockWebsocketInstance below
 	require.NoError(t, err, "generateSubscriptions must not error")
 	if mockTests {
 		exp := []string{"btcusdt@depth@100ms", "btcusdt@kline_1m", "btcusdt@ticker", "btcusdt@trade", "dogeusdt@depth@100ms", "dogeusdt@kline_1m", "dogeusdt@ticker", "dogeusdt@trade"}
@@ -2102,9 +2164,10 @@ func TestSubscribe(t *testing.T) {
 			require.ElementsMatch(tb, req.Params, exp, "Params must have correct channels")
 			return w.WriteMessage(gws.TextMessage, fmt.Appendf(nil, `{"result":null,"id":"%s"}`, req.ID))
 		}
-		e = testexch.MockWsInstance[Exchange](t, mockws.CurryWsMockUpgrader(t, mock))
+		e = testexch.MockWebsocketInstance[Exchange](t, mockws.CurryWsMockUpgrader(t, mock))
 	} else {
-		testexch.SetupWs(t, e)
+		t.Cleanup(func() { assert.NoError(t, e.Shutdown(), "Shutdown should not error") })
+		testexch.SetupWebsocket(t, e)
 	}
 	err = e.Subscribe(channels)
 	require.NoError(t, err, "Subscribe must not error")
@@ -2124,7 +2187,7 @@ func TestSubscribeBadResp(t *testing.T) {
 		require.NoError(tb, err, "Unmarshal must not error")
 		return w.WriteMessage(gws.TextMessage, fmt.Appendf(nil, `{"result":{"error":"carrots"},"id":"%s"}`, req.ID))
 	}
-	b := testexch.MockWsInstance[Exchange](t, mockws.CurryWsMockUpgrader(t, mock))
+	b := testexch.MockWebsocketInstance[Exchange](t, mockws.CurryWsMockUpgrader(t, mock))
 	err := b.Subscribe(channels)
 	assert.ErrorIs(t, err, common.ErrUnknownError, "Subscribe should error correctly")
 	assert.ErrorContains(t, err, "carrots", "Subscribe should error containing the carrots")
@@ -2132,7 +2195,7 @@ func TestSubscribeBadResp(t *testing.T) {
 
 func TestWsTickerUpdate(t *testing.T) {
 	t.Parallel()
-	pressXToJSON := []byte(`{"stream":"btcusdt@ticker","data":{"e":"24hrTicker","E":1580254809477,"s":"ETHBTC","p":"420.97000000","P":"4.720","w":"9058.27981278","x":"8917.98000000","c":"9338.96000000","Q":"0.17246300","b":"9338.03000000","B":"0.18234600","a":"9339.70000000","A":"0.14097600","o":"8917.99000000","h":"9373.19000000","l":"8862.40000000","v":"72229.53692000","q":"654275356.16896672","O":1580168409456,"C":1580254809456,"F":235294268,"L":235894703,"n":600436}}`)
+	pressXToJSON := []byte(`{"stream":"btcusdt@ticker","data":{"e":"24hrTicker","E":1580254809477,"s":"BTCUSDT","p":"420.97000000","P":"4.720","w":"9058.27981278","x":"8917.98000000","c":"9338.96000000","Q":"0.17246300","b":"9338.03000000","B":"0.18234600","a":"9339.70000000","A":"0.14097600","o":"8917.99000000","h":"9373.19000000","l":"8862.40000000","v":"72229.53692000","q":"654275356.16896672","O":1580168409456,"C":1580254809456,"F":235294268,"L":235894703,"n":600436}}`)
 	err := e.wsHandleData(t.Context(), pressXToJSON)
 	if err != nil {
 		t.Error(err)
@@ -2141,33 +2204,66 @@ func TestWsTickerUpdate(t *testing.T) {
 
 func TestWsKlineUpdate(t *testing.T) {
 	t.Parallel()
-	pressXToJSON := []byte(`{"stream":"btcusdt@kline_1m","data":{
-	  "e": "kline",
-	  "E": 1234567891,   
-	  "s": "ETHBTC",    
-	  "k": {
-		"t": 1234000001, 
-		"T": 1234600001, 
-		"s": "BTCUSDT",  
-		"i": "1m",      
-		"f": 100,       
-		"L": 200,       
-		"o": "0.0010",  
-		"c": "0.0020",  
-		"h": "0.0025",  
-		"l": "0.0015",  
-		"v": "1000",    
-		"n": 100,       
-		"x": false,     
-		"q": "1.0000",  
-		"V": "500",     
-		"Q": "0.500",   
-		"B": "123456"   
-	  }
-	}}`)
-	err := e.wsHandleData(t.Context(), pressXToJSON)
-	if err != nil {
-		t.Error(err)
+	tests := []struct {
+		name           string
+		klineClosed    string
+		expectedIssues string
+	}{
+		{name: "StillForming", klineClosed: "false", expectedIssues: kline.PartialCandle},
+		{name: "Closed", klineClosed: "true", expectedIssues: ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			e := new(Exchange)
+			require.NoError(t, testexch.Setup(e), "Test instance Setup must not error")
+			pressXToJSON := fmt.Appendf(nil, `{"stream":"btcusdt@kline_1m","data":{
+			  "e": "kline",
+			  "E": 1234567891,
+			  "s": "BTCUSDT",
+			  "k": {
+				"t": 1234000001,
+				"T": 1234600001,
+				"s": "BTCUSDT",
+				"i": "1m",
+				"f": 100,
+				"L": 200,
+				"o": "0.0010",
+				"c": "0.0020",
+				"h": "0.0025",
+				"l": "0.0015",
+				"v": "1000",
+				"n": 100,
+				"x": %s,
+				"q": "1.0000",
+				"V": "500",
+				"Q": "0.500",
+				"B": "123456"
+			  }
+			}}`, tt.klineClosed)
+			require.NoError(t, e.wsHandleData(t.Context(), pressXToJSON), "wsHandleData must not error")
+			require.Len(t, e.Websocket.DataHandler.C, 1, "wsHandleData must relay one payload")
+			res := <-e.Websocket.DataHandler.C
+			require.IsType(t, kline.Item{}, res.Data, "Relay payload must be a kline.Item")
+			k, _ := res.Data.(kline.Item)
+			require.Len(t, k.Candles, 1, "kline.Item must carry a single candle")
+			exp := kline.Item{
+				Pair:     currency.NewPairWithDelimiter("BTC", "USDT", "-"),
+				Asset:    asset.Spot,
+				Exchange: e.Name,
+				Interval: kline.OneMin,
+				Candles: []kline.Candle{{
+					Time:             time.Unix(1234000001, 0),
+					Open:             0.001,
+					Close:            0.002,
+					High:             0.0025,
+					Low:              0.0015,
+					Volume:           1000,
+					ValidationIssues: tt.expectedIssues,
+				}},
+			}
+			assert.Equal(t, exp, res.Data, "Relayed kline should match")
+		})
 	}
 }
 
@@ -2175,9 +2271,9 @@ func TestWsTradeUpdate(t *testing.T) {
 	t.Parallel()
 	e.SetSaveTradeDataStatus(true)
 	pressXToJSON := []byte(`{"stream":"btcusdt@trade","data":{
-	  "e": "trade",     
-	  "E": 1234567891,   
-	  "s": "ETHBTC",    
+	  "e": "trade",
+	  "E": 1234567891,
+	  "s": "BTCUSDT",
 	  "t": 12345,       
 	  "p": "0.001",     
 	  "q": "100",       
@@ -2242,7 +2338,7 @@ func TestWsDepthUpdate(t *testing.T) {
 	}}`)
 
 	p := currency.NewPairWithDelimiter("BTC", "USDT", "-")
-	if err := e.SeedLocalCacheWithBook(p, &book); err != nil {
+	if err := e.SeedLocalCacheWithBook(t.Context(), p, &book); err != nil {
 		t.Fatal(err)
 	}
 
@@ -2537,7 +2633,7 @@ func TestGenerateSubscriptions(t *testing.T) {
 			exp = append(exp, sub)
 		}
 	}
-	subs, err := e.generateSubscriptions()
+	subs, err := e.generateSubscriptions(t.Context())
 	require.NoError(t, err, "generateSubscriptions must not error")
 	testsubs.EqualLists(t, exp, subs)
 }
@@ -2590,6 +2686,50 @@ func TestProcessOrderbookUpdate(t *testing.T) {
 	e.obm.state[currency.BTC][currency.USDT][asset.Spot].lastUpdateID = 0
 }
 
+func TestSynchroniseWebsocketOrderbook(t *testing.T) {
+	t.Parallel()
+	// With no pairs set, each job fails before it sends a request
+	e := &Exchange{obm: &orderbookManager{jobs: make(chan job, maxWSOrderbookJobs)}}
+	e.Websocket = sharedtestvalues.NewTestWebsocket()
+	requireStopped := func(msg string) {
+		t.Helper()
+		stopped := make(chan struct{})
+		go func() {
+			e.Websocket.Wg.Wait()
+			close(stopped)
+		}()
+		select {
+		case <-stopped:
+		case <-time.After(time.Second * 5):
+			require.FailNow(t, msg)
+		}
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	e.SynchroniseWebsocketOrderbook(ctx)
+	for range 2 {
+		e.obm.jobs <- job{}
+		require.Eventually(t, func() bool { return len(e.obm.jobs) == 0 }, time.Second*5, time.Millisecond, "SynchroniseWebsocketOrderbook must keep taking jobs")
+	}
+	cancel()
+	requireStopped("SynchroniseWebsocketOrderbook must stop when its context ends")
+
+	for range cap(e.obm.jobs) {
+		e.obm.jobs <- job{}
+	}
+	e.SynchroniseWebsocketOrderbook(ctx)
+	requireStopped("SynchroniseWebsocketOrderbook must stop when its context has ended")
+	require.Empty(t, e.obm.jobs, "SynchroniseWebsocketOrderbook must drain pending jobs when its context has ended")
+
+	for range cap(e.obm.jobs) {
+		e.obm.jobs <- job{}
+	}
+	close(e.Websocket.ShutdownC)
+	e.SynchroniseWebsocketOrderbook(t.Context())
+	requireStopped("SynchroniseWebsocketOrderbook must stop when the websocket shuts down")
+	assert.Empty(t, e.obm.jobs, "SynchroniseWebsocketOrderbook should drain pending jobs when the websocket shuts down")
+}
+
 func TestUFuturesHistoricalTrades(t *testing.T) {
 	t.Parallel()
 	sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
@@ -2634,15 +2774,6 @@ func TestWsOrderExecutionReport(t *testing.T) {
 		Date:                 time.UnixMilli(1616627567900),
 		LastUpdated:          time.UnixMilli(1616627567900),
 		Pair:                 currency.NewBTCUSDT(),
-	}
-	// empty the channel. otherwise mock_test will fail
-drain:
-	for {
-		select {
-		case <-e.Websocket.DataHandler.C:
-		default:
-			break drain
-		}
 	}
 
 	err := e.wsHandleData(t.Context(), payload)
@@ -3483,4 +3614,189 @@ func TestGetCurrencyTradeURL(t *testing.T) {
 		require.NoError(t, err)
 		assert.NotEmpty(t, resp)
 	}
+}
+
+func TestUpdateAccountBalancesMocked(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		asset asset.Item
+		path  string
+		input string
+		alias string
+		want  accounts.Balance
+	}{
+		{
+			asset: asset.Spot,
+			path:  accountInfo,
+			input: `{
+  "balances": [
+    {
+      "asset": "USDT",
+      "free": "3.5",
+      "locked": "1.25"
+    }
+  ]
+}`,
+			want: accounts.Balance{
+				Currency: currency.USDT,
+				Total:    4.75,
+				Hold:     1.25,
+				Free:     3.5,
+			},
+		},
+		{
+			asset: asset.CoinMarginedFutures,
+			path:  cfuturesAccountInfo,
+			input: `{
+  "assets": [
+    {
+      "asset": "BTC",
+      "walletBalance": "5.5",
+      "availableBalance": "4.25"
+    }
+  ]
+}`,
+			want: accounts.Balance{
+				Currency: currency.BTC,
+				Total:    5.5,
+				Hold:     1.25,
+				Free:     4.25,
+			},
+		},
+		{
+			asset: asset.USDTMarginedFutures,
+			path:  ufuturesAccountBalance,
+			input: `[
+  {
+    "accountAlias": "test-account",
+    "asset": "USDT",
+    "balance": 125.5,
+    "availableBalance": 115.75
+  }
+]`,
+			alias: "test-account",
+			want: accounts.Balance{
+				Currency: currency.USDT,
+				Total:    125.5,
+				Hold:     9.75,
+				Free:     115.75,
+			},
+		},
+		{
+			asset: asset.Margin,
+			path:  marginAccountInfo,
+			input: `{
+  "userAssets": [
+    {
+      "asset": "USDT",
+      "free": "5.5",
+      "locked": "1.25",
+      "borrowed": "2.25"
+    }
+  ]
+}`,
+			want: accounts.Balance{
+				Currency:               currency.USDT,
+				Total:                  6.75,
+				Hold:                   1.25,
+				Free:                   5.5,
+				AvailableWithoutBorrow: 3.25,
+				Borrowed:               2.25,
+			},
+		},
+	} {
+		for _, mode := range []string{"balances", "empty", "error"} {
+			t.Run(tc.asset.String()+"/"+mode, func(t *testing.T) {
+				t.Parallel()
+				e := new(Exchange)
+				require.NoError(t, testexch.Setup(e), "Setup must not error")
+				e.SkipAuthCheck = true
+				e.SetCredentials(&accounts.Credentials{
+					Key:    "test-key",
+					Secret: "test-secret",
+				})
+				server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					assert.Equal(t, http.MethodGet, r.Method, "balances should use GET")
+					assert.Equal(t, tc.path, r.URL.Path, "balances should use the asset endpoint")
+					body := tc.input
+					switch mode {
+					case "error":
+						body = `{
+  "code": -1,
+  "msg": "balance rejected"
+}`
+					case "empty":
+						body = `{}`
+						if tc.asset == asset.USDTMarginedFutures {
+							body = `[]`
+						}
+					}
+					_, err := w.Write([]byte(body))
+					assert.NoError(t, err, "the mock response should be written")
+				}))
+				require.NoError(t, e.SetHTTPClient(server.Client()), "SetHTTPClient must not error")
+				for endpoint := range e.API.Endpoints.GetURLMap() {
+					require.NoError(t, e.API.Endpoints.SetRunningURL(endpoint, server.URL), "SetRunningURL must not error")
+				}
+				started := time.Now()
+				got, err := e.UpdateAccountBalances(t.Context(), tc.asset)
+				if mode == "error" {
+					assert.ErrorContains(t, err, "balance rejected", "UpdateAccountBalances should propagate the API error")
+					assert.Nil(t, got, "a failed request should return no balances")
+					return
+				}
+				require.NoError(t, err, "UpdateAccountBalances must not error")
+				if mode == "empty" {
+					exp := accounts.SubAccounts{accounts.NewSubAccount(tc.asset, tc.alias)}
+					if tc.asset == asset.USDTMarginedFutures {
+						exp = accounts.SubAccounts{}
+					}
+					assert.Equal(t, exp, got, "UpdateAccountBalances should accept empty balances")
+					return
+				}
+				require.Len(t, got, 1, "UpdateAccountBalances must return one account")
+				want := tc.want
+				want.UpdatedAt = got[0].Balances[want.Currency].UpdatedAt
+				assert.WithinRange(t, want.UpdatedAt, started, time.Now(), "the balance timestamp should reflect this update")
+				exp := accounts.SubAccounts{{
+					ID:        tc.alias,
+					AssetType: tc.asset,
+					Balances:  accounts.CurrencyBalances{want.Currency: want},
+				}}
+				assert.Equal(t, exp, got, "UpdateAccountBalances should preserve the decoded balances")
+				if tc.asset == asset.USDTMarginedFutures {
+					e.Accounts = nil
+					_, err = e.UpdateAccountBalances(t.Context(), tc.asset)
+					assert.ErrorIs(t, err, common.ErrNilPointer, "UpdateAccountBalances should propagate a save failure")
+				}
+			})
+		}
+	}
+
+	t.Run("validation", func(t *testing.T) {
+		t.Parallel()
+		e := new(Exchange)
+		require.NoError(t, testexch.Setup(e), "Setup must not error")
+		server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			assert.Fail(t, "validation should not make HTTP requests")
+			w.WriteHeader(http.StatusBadRequest)
+		}))
+		require.NoError(t, e.SetHTTPClient(server.Client()), "SetHTTPClient must not error")
+		for endpoint := range e.API.Endpoints.GetURLMap() {
+			require.NoError(t, e.API.Endpoints.SetRunningURL(endpoint, server.URL), "SetRunningURL must not error")
+		}
+		e.LoadedByConfig = false
+		e.SetCredentials(&accounts.Credentials{})
+		_, err := e.UpdateAccountBalances(t.Context(), asset.Spot)
+		assert.ErrorIs(t, err, exchange.ErrCredentialsAreEmpty, "UpdateAccountBalances should reject missing credentials")
+		e.SkipAuthCheck = true
+		e.SetCredentials(&accounts.Credentials{
+			Key:        "test-key",
+			SubAccount: "test-subaccount",
+		})
+		_, err = e.UpdateAccountBalances(t.Context(), asset.Spot)
+		assert.ErrorIs(t, err, common.ErrNotYetImplemented, "UpdateAccountBalances should reject spot subaccounts")
+		_, err = e.UpdateAccountBalances(t.Context(), asset.Options)
+		assert.ErrorIs(t, err, asset.ErrNotSupported, "UpdateAccountBalances should reject unsupported assets")
+	})
 }

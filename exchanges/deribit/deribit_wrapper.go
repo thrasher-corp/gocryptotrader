@@ -16,7 +16,6 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
 	"github.com/thrasher-corp/gocryptotrader/exchange/order/limits"
 	"github.com/thrasher-corp/gocryptotrader/exchange/websocket"
-	"github.com/thrasher-corp/gocryptotrader/exchange/websocket/buffer"
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/deposit"
@@ -154,7 +153,6 @@ func (e *Exchange) SetDefaults() {
 	e.Websocket = websocket.NewManager()
 	e.WebsocketResponseMaxLimit = exchange.DefaultWebsocketResponseMaxLimit
 	e.WebsocketResponseCheckTimeout = exchange.DefaultWebsocketResponseCheckTimeout
-	e.WebsocketOrderbookBufferLimit = exchange.DefaultWebsocketOrderbookBufferLimit
 }
 
 // Setup takes in the supplied exchange configuration details and sets params
@@ -180,10 +178,6 @@ func (e *Exchange) Setup(exch *config.Exchange) error {
 		Unsubscriber:          e.Unsubscribe,
 		GenerateSubscriptions: e.generateSubscriptions,
 		Features:              &e.Features.Supports.WebsocketCapabilities,
-		OrderbookBufferConfig: buffer.Config{
-			SortBuffer:            true,
-			SortBufferByUpdateIDs: true,
-		},
 	})
 	if err != nil {
 		return err
@@ -242,6 +236,16 @@ func (e *Exchange) UpdateTickers(_ context.Context, _ asset.Item) error {
 	return common.ErrFunctionNotSupported
 }
 
+// quoteVolume returns the 24 hour volume in the instrument's quote currency. Deribit serves
+// volume_notional in that currency wherever it applies, while volume_usd is the USD premium
+// turnover, which a BTC or ETH quoted option must not report as its own
+func quoteVolume(volumeUSD, volumeNotional float64, a asset.Item) float64 {
+	if volumeNotional != 0 || a == asset.Options || a == asset.OptionCombo {
+		return volumeNotional
+	}
+	return volumeUSD
+}
+
 // UpdateTicker updates and returns the ticker for a currency pair
 func (e *Exchange) UpdateTicker(ctx context.Context, p currency.Pair, assetType asset.Item) (*ticker.Price, error) {
 	if !e.SupportsAsset(assetType) {
@@ -276,7 +280,9 @@ func (e *Exchange) UpdateTicker(ctx context.Context, p currency.Pair, assetType 
 		Close:        tickerData.LastPrice,
 		IndexPrice:   tickerData.IndexPrice,
 		MarkPrice:    tickerData.MarkPrice,
-		QuoteVolume:  tickerData.Stats.VolumeUSD,
+		OpenInterest: tickerData.OpenInterest,
+		LastUpdated:  tickerData.Timestamp.Time(),
+		QuoteVolume:  quoteVolume(tickerData.Stats.VolumeUSD, tickerData.Stats.VolumeNotional, assetType),
 	}
 	err = ticker.ProcessTicker(&resp)
 	if err != nil {
@@ -661,6 +667,9 @@ func (e *Exchange) ModifyOrder(ctx context.Context, action *order.Modify) (*orde
 
 // CancelOrder cancels an order by its corresponding ID number
 func (e *Exchange) CancelOrder(ctx context.Context, ord *order.Cancel) error {
+	if ord == nil {
+		return order.ErrCancelOrderIsNil
+	}
 	if !e.SupportsAsset(ord.AssetType) {
 		return fmt.Errorf("%s: %w - %s", e.Name, asset.ErrNotSupported, ord.AssetType)
 	}
@@ -1373,10 +1382,9 @@ func (e *Exchange) GetCurrencyTradeURL(_ context.Context, a asset.Item, cp curre
 	case asset.Options:
 		baseString := cp.Base.Upper().String()
 		quoteString := cp.Quote.Upper().String()
-		quoteSplit := strings.Split(quoteString, currency.DashDelimiter)
-		if len(quoteSplit) > 1 &&
-			(quoteSplit[len(quoteSplit)-1] == "C" || quoteSplit[len(quoteSplit)-1] == "P") {
-			return tradeBaseURL + tradeOptions + baseString + "/" + baseString + currency.DashDelimiter + quoteSplit[0], nil
+		if _, optionType, found := strings.CutLast(quoteString, currency.DashDelimiter); found && (optionType == "C" || optionType == "P") {
+			expiry, _, _ := strings.Cut(quoteString, currency.DashDelimiter)
+			return tradeBaseURL + tradeOptions + baseString + "/" + baseString + currency.DashDelimiter + expiry, nil
 		}
 		return tradeBaseURL + tradeOptions + baseString, nil
 	case asset.FutureCombo:
@@ -1465,11 +1473,8 @@ func (e *Exchange) GetHistoricalFundingRates(ctx context.Context, r *fundingrate
 		return nil, currency.ErrCurrencyPairEmpty
 	}
 
-	if !r.StartDate.IsZero() && !r.EndDate.IsZero() {
-		err := common.StartEndTimeCheck(r.StartDate, r.EndDate)
-		if err != nil {
-			return nil, err
-		}
+	if err := common.StartEndTimeCheckSkipZero(r.StartDate, r.EndDate); err != nil {
+		return nil, err
 	}
 	if r.IncludePayments {
 		return nil, fmt.Errorf("include payments %w", common.ErrNotYetImplemented)
@@ -1483,7 +1488,7 @@ func (e *Exchange) GetHistoricalFundingRates(ctx context.Context, r *fundingrate
 	ed := r.EndDate
 
 	var fundingRates []fundingrate.Rate
-	mfr := make(map[int64]struct{})
+	mfr := make(common.Seen[int64])
 	for ed.After(r.StartDate) {
 		var records []FundingRateHistory
 		if e.Websocket.IsConnected() {
@@ -1494,7 +1499,7 @@ func (e *Exchange) GetHistoricalFundingRates(ctx context.Context, r *fundingrate
 		if err != nil {
 			return nil, err
 		}
-		if len(records) == 0 || ed.Equal(records[0].Timestamp.Time()) {
+		if len(records) == 0 {
 			break
 		}
 		for i := range records {
@@ -1502,16 +1507,20 @@ func (e *Exchange) GetHistoricalFundingRates(ctx context.Context, r *fundingrate
 			if rt.Before(r.StartDate) || rt.After(r.EndDate) {
 				continue
 			}
-			if _, ok := mfr[rt.UnixMilli()]; ok {
+			if mfr.CheckAndRecord(rt.UnixMilli()) {
 				continue
 			}
 			fundingRates = append(fundingRates, fundingrate.Rate{
 				Rate: decimal.MustFromFloat(records[i].Interest1Hour),
 				Time: rt,
 			})
-			mfr[rt.UnixMilli()] = struct{}{}
 		}
-		ed = records[0].Timestamp.Time()
+		nextEnd := records[0].Timestamp.Time()
+		// Retain an unseen boundary record before stopping a page that cannot advance.
+		if !nextEnd.Before(ed) {
+			break
+		}
+		ed = nextEnd
 	}
 	if len(fundingRates) == 0 {
 		return nil, fundingrate.ErrNoFundingRatesFound

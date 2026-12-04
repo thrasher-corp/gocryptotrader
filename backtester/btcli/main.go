@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -13,11 +14,10 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/core"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
-	"github.com/thrasher-corp/gocryptotrader/gctrpc/auth"
+	"github.com/thrasher-corp/gocryptotrader/gctrpc/grpcclient"
 	"github.com/thrasher-corp/gocryptotrader/signaler"
 	"github.com/urfave/cli/v2"
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials"
 )
 
 const (
@@ -36,6 +36,24 @@ var (
 
 const defaultTimeout = time.Second * 30
 
+var errPositionalArgument = errors.New("unexpected positional argument; use named flags")
+
+func rejectPositionalArguments(commands []*cli.Command) {
+	for _, command := range commands {
+		before := command.Before
+		command.Before = func(c *cli.Context) error {
+			if c.NArg() > 0 && c.Command.Command(c.Args().First()) == nil {
+				return fmt.Errorf("%w: %q", errPositionalArgument, c.Args().First())
+			}
+			if before != nil {
+				return before(c)
+			}
+			return nil
+		}
+		rejectPositionalArguments(command.Subcommands)
+	}
+}
+
 func jsonOutput(in any) {
 	j, err := json.MarshalIndent(in, "", " ")
 	if err != nil {
@@ -45,26 +63,24 @@ func jsonOutput(in any) {
 }
 
 func setupClient(c *cli.Context) (*grpc.ClientConn, context.CancelFunc, error) {
-	creds, err := credentials.NewClientTLSFromFile(certPath, "")
+	conn, err := grpcclient.New(host, certPath, username, password)
 	if err != nil {
 		return nil, nil, err
 	}
 
-	opts := []grpc.DialOption{
-		grpc.WithTransportCredentials(creds),
-		grpc.WithPerRPCCredentials(auth.BasicAuth{
-			Username: username,
-			Password: password,
-		}),
-	}
-
 	var cancel context.CancelFunc
 	c.Context, cancel = context.WithTimeout(c.Context, timeout)
-	conn, err := grpc.NewClient(host, opts...)
-	return conn, cancel, err
+	return conn, cancel, nil
 }
 
 func main() {
+	flagString := cli.FlagStringer
+	cli.FlagStringer = func(f cli.Flag) string {
+		if required, ok := f.(cli.RequiredFlag); ok && required.IsRequired() {
+			return flagString(f) + " (required)"
+		}
+		return flagString(f)
+	}
 	version := core.Version(true)
 	version = strings.Replace(version, "GoCryptoTrader", "GoCryptoTrader Backtester", 1)
 	app := cli.NewApp()
@@ -121,6 +137,8 @@ func main() {
 		clearTaskCommand,
 		clearAllTasksCommand,
 	}
+
+	rejectPositionalArguments(app.Commands)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() {

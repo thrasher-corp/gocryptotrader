@@ -11,6 +11,9 @@ import (
 	"github.com/quagmt/udecimal" //nolint:depguard // Selected implementation for the udecimal_on build.
 )
 
+// MaxFractionalDigits is the fractional precision retained by udecimal arithmetic.
+const MaxFractionalDigits = maxPrecision
+
 // Zero is the zero-value Decimal.
 var Zero Decimal
 
@@ -157,6 +160,13 @@ func (d Decimal) IsPositive() bool {
 // IsNegative reports whether d is less than zero.
 func (d Decimal) IsNegative() bool {
 	return d.value.IsNeg()
+}
+
+// IsInteger reports whether d has no fractional component.
+func (d Decimal) IsInteger() bool {
+	// Zero precision guarantees an integer and avoids truncation; nonzero
+	// precision may still represent one when the fractional digits are zero.
+	return d.value.Prec() == 0 || d.Equal(d.Truncate(0))
 }
 
 // Round rounds d half away from zero to places fractional digits. Negative

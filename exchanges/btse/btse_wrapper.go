@@ -147,7 +147,6 @@ func (e *Exchange) SetDefaults() {
 	e.Websocket = websocket.NewManager()
 	e.WebsocketResponseMaxLimit = exchange.DefaultWebsocketResponseMaxLimit
 	e.WebsocketResponseCheckTimeout = exchange.DefaultWebsocketResponseCheckTimeout
-	e.WebsocketOrderbookBufferLimit = exchange.DefaultWebsocketOrderbookBufferLimit
 }
 
 // Setup takes in the supplied exchange configuration details and sets params
@@ -442,7 +441,7 @@ func (e *Exchange) SubmitOrder(ctx context.Context, s *order.Submit) (*order.Sub
 	}
 
 	r, err := e.CreateOrder(ctx,
-		s.ClientID, 0.0,
+		s.ClientOrderID, 0.0,
 		false,
 		s.Price,
 		s.Side.String(),
@@ -523,7 +522,7 @@ func (e *Exchange) CancelAllOrders(ctx context.Context, orderCancellation *order
 	return resp, nil
 }
 
-func orderIntToType(i int) order.Type {
+func orderIntToType(i uint64) order.Type {
 	switch i {
 	case 77:
 		return order.Market
@@ -778,7 +777,7 @@ func (e *Exchange) GetActiveOrders(ctx context.Context, req *order.MultiOrderReq
 	return req.Filter(e.Name, orders), nil
 }
 
-func matchType(input int, required order.Type) bool {
+func matchType(input uint64, required order.Type) bool {
 	if (required == order.AnyType) || (input == 76 && required == order.Limit) || input == 77 && required == order.Market {
 		return true
 	}
@@ -826,7 +825,7 @@ func (e *Exchange) GetOrderHistory(ctx context.Context, getOrdersRequest *order.
 			}
 			tempOrder := order.Detail{
 				OrderID:              currentOrder[y].OrderID,
-				ClientID:             currentOrder[y].ClOrderID,
+				ClientID:             currentOrder[y].ClientOrderID,
 				Exchange:             e.Name,
 				Price:                currentOrder[y].Price,
 				AverageExecutedPrice: currentOrder[y].AverageFillPrice,
@@ -880,7 +879,7 @@ func (e *Exchange) GetHistoricCandles(ctx context.Context, pair currency.Pair, a
 		return nil, err
 	}
 
-	intervalInt, err := strconv.Atoi(e.FormatExchangeKlineInterval(req.ExchangeInterval))
+	intervalInt, err := strconv.ParseUint(e.FormatExchangeKlineInterval(req.ExchangeInterval), 10, 64)
 	if err != nil {
 		return nil, err
 	}
@@ -921,7 +920,7 @@ func (e *Exchange) GetHistoricCandlesExtended(ctx context.Context, pair currency
 		return nil, err
 	}
 
-	intervalInt, err := strconv.Atoi(e.FormatExchangeKlineInterval(req.ExchangeInterval))
+	intervalInt, err := strconv.ParseUint(e.FormatExchangeKlineInterval(req.ExchangeInterval), 10, 64)
 	if err != nil {
 		return nil, err
 	}

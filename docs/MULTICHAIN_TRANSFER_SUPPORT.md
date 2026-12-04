@@ -42,26 +42,26 @@ $ ./gctcli withdrawcryptofunds --exchange=binance --currency=USDT --address=TJU9
 
 | Exchange | Deposits | Withdrawals | Notes|
 |----------|----------|-------------|------|
-| Binance.US | Yes  | Yes        | | 
+| Binance.US | Yes  | Yes        | |
 | Binance | Yes | Yes | |
 | Bitfinex | Yes | Yes | Only supports USDT |
 | Bitflyer | No | No | |
 | Bithumb | No | No | |
-| BitMEX | No | No | Supports BTC only |
-| Bitstamp | No | No | |
+| Bitstamp | Yes | Yes | |
 | BTCMarkets | No | No| NA  |
 | BTSE | No | No | Only through website |
 | Bybit | Yes | Yes | |
 | Coinbase | No | No | No|
 | COINUT | No | No | NA |
 | Deribit | Yes | Yes | |
-| GateIO | Yes | Yes | |
+| Gate | Yes | Yes | |
 | Gemini | No | No | |
 | HitBTC | No | No | |
-| Huobi.Pro | Yes | Yes | |
+| HTX | Yes | Yes | |
 | Kraken | Yes | Yes | Front-end and API don't match total available transfer chains |
 | Kucoin |  Yes | Yes | |
-| Lbank | No | No | |
+| Lbank | Yes | Yes | |
+| MEXC | No | Yes | |
 | Okx | Yes | Yes | |
 | Poloniex | Yes | Yes | |
 | Yobit | No | No | |
