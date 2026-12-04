@@ -207,8 +207,13 @@ func TestReportOptionalConnectionLost(t *testing.T) {
 	t.Run("reports a setup holding connections once until restored", func(t *testing.T) {
 		t.Parallel()
 		m, idle, first, second := newReportingManager(t)
+		m.setState(connectedState)
+		for _, ws := range []*websocket{idle, first, second} {
+			ws.setup.Optional, ws.setup.SubscriptionsNotRequired = true, true
+		}
 		m.reportOptionalConnectionLost(t.Context(), idle, errDastardlyReason)
 		require.Empty(t, drainReports(m), "a setup without connections must not be reported lost")
+		assert.True(t, idle.downSince.IsZero(), "a setup without connections should not be marked down")
 		exp := []any{ConnectionLost{URL: "wss://first", MessageFilter: "first", Subscriptions: first.subscriptions.List(), Err: errDastardlyReason}}
 		m.reportOptionalConnectionLost(t.Context(), first, errDastardlyReason)
 		m.reportOptionalConnectionLost(t.Context(), first, errDastardlyReason)
@@ -1140,6 +1145,28 @@ func TestOptionalConnection(t *testing.T) {
 		}
 	})
 
+	t.Run("a required setup without subscriptions is not tried with the optional ones", func(t *testing.T) {
+		t.Parallel()
+		m, optional, dialOptional := newManager(t, time.Hour)
+		var dials atomic.Int32
+		require.NoError(t, m.SetupNewConnection(&ConnectionSetup{
+			URL: mockURL, MessageFilter: "unsubscribed", Handler: noopHandler,
+			Connector: func(ctx context.Context, conn Connection) error {
+				dials.Add(1)
+				return conn.Dial(ctx, dialer, nil, nil)
+			},
+			GenerateSubscriptions: func(context.Context) (subscription.List, error) { return nil, nil },
+			Subscriber:            func(context.Context, Connection, subscription.List) error { return nil },
+			Unsubscriber:          func(context.Context, Connection, subscription.List) error { return nil },
+		}), "SetupNewConnection must not error")
+		require.ErrorIs(t, m.Connect(t.Context()), errRefused, "Connect must report the optional connection's failure")
+		dialOptional.Store(true)
+		retryNow(m, optional)
+		m.connectOptional(t.Context())
+		require.Equal(t, 1, connections(m, optional), "a due attempt must establish the optional connection")
+		assert.Zero(t, dials.Load(), "a required setup without subscriptions should not be dialled")
+	})
+
 	t.Run("failing to connect leaves the others connected", func(t *testing.T) {
 		t.Parallel()
 		m, optional, dialOptional := newManager(t, time.Hour)
@@ -1223,6 +1250,13 @@ func TestOptionalConnection(t *testing.T) {
 				dialled.stopRoutines() // Shutting the websocket down waits for the routine
 			}
 		}
+
+		released := dialled
+		readerReturned(t, latestReader(m, optional))
+		retryNow(m, optional)
+		m.connectOptional(t.Context())
+		require.NotSame(t, released, dialled, "a due retry must dial a new connection")
+		assert.Zero(t, connections(m, optional), "a retry that fails to authenticate should release its connection")
 	})
 
 	t.Run("a retry after failing to authenticate waits for the released connection's reader", func(t *testing.T) {
@@ -1523,6 +1557,8 @@ func TestOptionalConnection(t *testing.T) {
 			ConnectionLost{URL: mockURL, MessageFilter: "optional", Subscriptions: optional.subscriptions.List(), Err: errDastardlyReason},
 		}
 		require.Equal(t, exp, drainReports(m), "both setups must be reported lost with the websocket")
+		// Shutting down can return before the optional reader marks itself returned, which connectOptional needs to replace it
+		readerReturned(t, latestReader(m, optional))
 		// An hour back tells a downtime run from the loss apart from one restarted when connecting again fails
 		m.connectionManagerMu.Lock()
 		optional.downSince = optional.downSince.Add(-time.Hour)
@@ -1597,9 +1633,11 @@ func TestOptionalConnection(t *testing.T) {
 		assert.Equal(t, scheduled, retryAt(m, optional), "an attempt should wait until it is due")
 
 		retryNow(m, optional)
+		attempted := time.Now()
 		m.connectOptional(t.Context())
+		failed := time.Now()
 		assert.Zero(t, connections(m, optional), "a failed attempt should keep no connection")
-		assert.True(t, retryAt(m, optional).After(time.Now()), "a failed attempt should schedule the next")
+		assert.WithinRange(t, retryAt(m, optional), attempted.Add(optionalConnectionRetryDelay), failed.Add(optionalConnectionRetryDelay), "a failed attempt should schedule the next a retry delay later")
 
 		dialOptional.Store(true)
 		handled := make(chan error, 1)
@@ -1632,25 +1670,51 @@ func TestOptionalConnection(t *testing.T) {
 
 	t.Run("only the dial is bounded", func(t *testing.T) {
 		t.Parallel()
-		m, optional, dialOptional := newManager(t, time.Hour)
-		require.ErrorIs(t, m.Connect(t.Context()), errRefused, "Connect must report the optional connection's failure")
-		dialOptional.Store(true)
-		var dialBounded, authenticationBounded bool
-		connector := optional.setup.Connector
-		optional.setup.Connector = func(ctx context.Context, conn Connection) error {
-			_, dialBounded = ctx.Deadline()
-			return connector(ctx, conn)
+		for _, tc := range []struct {
+			name  string
+			retry bool
+		}{
+			{name: "first dial"},
+			{name: "retry", retry: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				m, optional, dialOptional := newManager(t, time.Hour)
+				if tc.retry {
+					require.ErrorIs(t, m.Connect(t.Context()), errRefused, "Connect must report the optional connection's failure")
+					retryNow(m, optional)
+				}
+				dialOptional.Store(true)
+				var deadline time.Time
+				var dialErr error
+				var dialBounded, authenticated, authenticationBounded bool
+				connector := optional.setup.Connector
+				optional.setup.Connector = func(ctx context.Context, conn Connection) error {
+					deadline, dialBounded = ctx.Deadline()
+					dialErr = ctx.Err()
+					return connector(ctx, conn)
+				}
+				optional.setup.Authenticate = func(ctx context.Context, _ Connection) error {
+					_, authenticationBounded = ctx.Deadline()
+					authenticated = true
+					return nil
+				}
+				m.SetCanUseAuthenticatedEndpoints(true)
+				called := time.Now()
+				if tc.retry {
+					m.connectOptional(t.Context())
+				} else {
+					require.NoError(t, m.Connect(t.Context()), "Connect must not error")
+				}
+				returned := time.Now()
+				require.Equal(t, 1, connections(m, optional), "the optional connection must be established")
+				assert.True(t, dialBounded, "the dial should be bounded")
+				assert.NoError(t, dialErr, "the dial should start under a live context")
+				assert.WithinRange(t, deadline, called.Add(optionalConnectionDialTimeout), returned.Add(optionalConnectionDialTimeout), "the dial should be bounded by the optional dial timeout")
+				require.True(t, authenticated, "the optional connection must be authenticated")
+				assert.False(t, authenticationBounded, "authentication should wait on its requests' own response limits rather than the dial's")
+			})
 		}
-		optional.setup.Authenticate = func(ctx context.Context, _ Connection) error {
-			_, authenticationBounded = ctx.Deadline()
-			return nil
-		}
-		m.SetCanUseAuthenticatedEndpoints(true)
-		retryNow(m, optional)
-		m.connectOptional(t.Context())
-		require.Equal(t, 1, connections(m, optional), "a due attempt must establish the optional connection")
-		assert.True(t, dialBounded, "the dial should be bounded")
-		assert.False(t, authenticationBounded, "authentication should wait on its requests' own response limits rather than the dial's")
 	})
 
 	t.Run("connection monitor", func(t *testing.T) {
@@ -1714,6 +1778,7 @@ func TestOptionalConnectionFirstDialBounded(t *testing.T) {
 	assert.ErrorIs(t, err, errStalled, "Connect should report the optional connection's failure")
 	require.True(t, bounded, "the optional connection's first dial must have a deadline")
 	assert.WithinRange(t, deadline, called.Add(optionalConnectionDialTimeout), returned.Add(optionalConnectionDialTimeout), "the first dial should be bounded as the retries are")
+	assert.Less(t, deadline.Sub(called), defaultHandshakeTimeout, "the first dial should end before a whole handshake timeout")
 }
 
 func TestCreateConnectAndSubscribe(t *testing.T) {
