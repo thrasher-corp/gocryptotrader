@@ -41,7 +41,7 @@ func TestRESTTickerRefreshAvailablePairs(t *testing.T) {
 		{"Bybit", "/market/tickers", `{"retCode":0,"result":{"category":"spot","list":[{"symbol":"DOGEUSDT","lastPrice":"3"},{"symbol":"ETHUSDT","lastPrice":"2"},{"symbol":"BTCUSDT","lastPrice":"1"}]}}`, new(bybit.Exchange), currency.USDT},
 		{"HitBTC", "/api/2/public/ticker", `[{"symbol":"DOGEUSDT","last":"3"},{"symbol":"ETHUSDT","last":"2"},{"symbol":"BTCUSDT","last":"1"}]`, new(hitbtc.Exchange), currency.USDT},
 		{"KuCoin", "/v1/market/allTickers", `{"code":"200000","data":{"ticker":[{"symbol":"DOGE-USDT","last":"3"},{"symbol":"ETH-USDT","last":"2"},{"symbol":"BTC-USDT","last":"1"}]}}`, new(kucoin.Exchange), currency.USDT},
-		{"LBank", "/v2/ticker.do", `{"result":true,"data":[{"symbol":"doge_usdt","ticker":{"latest":3}},{"symbol":"eth_usdt","ticker":{"latest":2}},{"symbol":"btc_usdt","ticker":{"latest":1}}]}`, new(lbank.Exchange), currency.USDT},
+		{"LBank", "/v2/ticker/24hr.do", `{"result":"true","data":[{"symbol":"doge_usdt","ticker":{"latest":3}},{"symbol":"eth_usdt","ticker":{"latest":2}},{"symbol":"btc_usdt","ticker":{"latest":1}}]}`, new(lbank.Exchange), currency.USDT},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -55,11 +55,20 @@ func TestRESTTickerRefreshAvailablePairs(t *testing.T) {
 			require.NoError(t, base.CurrencyPairs.StorePairs(asset.Spot, currency.Pairs{btc, eth}, false), "the available pairs must be stored")
 			require.NoError(t, base.SetHTTPClient(&http.Client{Transport: tickerMockTransport(func(req *http.Request) (*http.Response, error) {
 				assert.Equal(t, http.MethodGet, req.Method, "ticker refresh should use GET")
-				assert.True(t, strings.HasSuffix(req.URL.Path, tc.path), "ticker refresh should use the expected endpoint")
+				response := tc.response
+				path := tc.path
+				if tc.name == "LBank" {
+					assert.Equal(t, "all", req.URL.Query().Get("symbol"), "ticker refresh should request every market from the endpoint")
+					if strings.HasSuffix(req.URL.Path, "/v2/etfTicker/24hr.do") {
+						path = "/v2/etfTicker/24hr.do"
+						response = `{"result":"true","data":[]}`
+					}
+				}
+				assert.True(t, strings.HasSuffix(req.URL.Path, path), "ticker refresh should use the expected endpoint")
 				if tc.name == "BTC Markets" {
 					assert.ElementsMatch(t, []string{"BTC-AUD", "ETH-AUD"}, req.URL.Query()["marketId"], "the request should include both available markets")
 				}
-				return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Request: req, Body: io.NopCloser(strings.NewReader(tc.response))}, nil
+				return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Request: req, Body: io.NopCloser(strings.NewReader(response))}, nil
 			})}), "the mock HTTP client must install")
 
 			require.NoError(t, ex.UpdateTickers(t.Context(), asset.Spot), "UpdateTickers must not error")

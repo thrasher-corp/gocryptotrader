@@ -15,6 +15,10 @@ This document outlines the coding, formatting, and testing standards for impleme
     reports an American spelling, use the replacement in the
     [custom dictionary](../contrib/spellcheck/codespell_custom_dictionary.txt)
     unless an external contract requires the original spelling.
+- Before adding a package-local helper for a general task, such as converting
+    times, numbers or currencies, check `common`, `types` and `currency` for
+    one. When a second package needs a helper, move it to a shared package
+    rather than copying it.
 
 ### External dependencies
 
@@ -69,6 +73,7 @@ limits, request the enabled pairs.
   - If the API always returns a number as a bare JSON number, use `float64`.
   - If the API returns a number as a quoted JSON string, or may return either a string or a bare number, use `types.Number` — **do not** use `float64` with the `json:",string"` tag.
   - For timestamps, use `time.Time` if Go's JSON unmarshalling supports the format directly; otherwise use `types.Time` for Unix timestamps that require custom unmarshalling.
+  - For durations the API sends as a number of seconds or milliseconds, use `types.DurationSeconds` or `types.DurationMilliseconds`, which hold a `time.Duration`.
 - Always use full and descriptive field names for clarity and consistency. Avoid short API-provided aliases unless compatibility requires it.
 - Default to `uint64` for exchange API parameters and structs for integers where appropriate.
   - Avoid `int` (size varies by architecture) or `int64` (allows negatives where they don't make sense).
@@ -118,6 +123,20 @@ limits, request the enabled pairs.
 - Use pointer structs for passing request parameters.
 - Use idiomatic Go types (e.g., `time.Time`) in the parameter definition and convert them within the method as needed when preparing the request.
 - Time related requests should default to UTC.
+
+### Batch Operations
+
+- Batch endpoints carry a documented maximum number of entries per request.
+    Wrapper methods over such endpoints, such as `CancelBatchOrders` and
+    `WebsocketSubmitOrders`, send one batch request and must enforce that
+    maximum, rejecting a longer list with an error rather than silently
+    chunking it: the caller is responsible for supplying a batch within the
+    maximum.
+- An asset or order kind the endpoint cannot batch at all is rejected as
+    unsupported. Return `common.ErrFunctionNotSupported` when the venue has no
+    batch endpoint for an asset, rather than sending one request per item.
+- Flows that legitimately exceed the maximum, such as a cancel-all crawling
+    every open order, dispatch explicitly sized batches at the call site.
 
 ### Path Construction
 
@@ -174,7 +193,7 @@ limits, request the enabled pairs.
 
 ## Configuration Migrations
 
-Migration code lives in [config/versions](../config/versions), with each version in its own `vN` package. Start with the package instructions and the `ExchangeVersion` and `ConfigVersion` interfaces in [config/versions/versions.go](../config/versions/versions.go). Register new versions in [config/versions/register.go](../config/versions/register.go). For an exchange-specific example, see [config/versions/v14/v14.go](../config/versions/v14/v14.go) and its tests in [config/versions/v14/v14_test.go](../config/versions/v14/v14_test.go).
+Migration code lives in [config/versions](../config/versions), with each version in its own `vN` package. Start with the package instructions and the `ExchangeVersion` and `ConfigVersion` interfaces in [config/versions/versions.go](../config/versions/versions.go). Register new versions in [config/versions/register.go](../config/versions/register.go). For an exchange-specific example, see [config/versions/v21/v21.go](../config/versions/v21/v21.go) and its tests in [config/versions/v21/v21_test.go](../config/versions/v21/v21_test.go).
 
 - Add a new version for subsequent configuration changes rather than rewriting historical migrations to match new types. Keep migration-specific types local to the version package instead of depending on evolving types in the config package.
 - When merging branches that independently claim the same migration version, preserve the version already on the base branch and move the other migration to the next unused version. Update its registration, package and tests, current-version fixtures and defaults; test upgrade from the base branch's latest version and downgrade back to it. Do not combine unrelated migrations under the existing version merely to resolve the conflict.
@@ -193,6 +212,15 @@ Migration code lives in [config/versions](../config/versions), with each version
 - Test both sides of each guard: a configuration that must remain unchanged and a minimally different configuration that must migrate. Exercise upgrade and downgrade when the guard is shared, and verify unrelated entries remain unchanged.
 - Validate migrated configurations through the real downstream loading, expansion and validation paths. Assert that the result remains usable, preserves the intended coverage and introduces no conflicting or exclusive entries.
 - Account for version advancement when a migration makes no changes. Do not assume a skipped transformation will be retried after the user changes their configuration.
+
+### Migration Tests
+
+- A new version adds its `vN` package, registers it in [config/versions/register.go](../config/versions/register.go) and migrates `config_example.json` and `testdata/configtest.json` to it: it sets their `version` and makes the upgrade's changes, such as removing a retired block. `TestNewManager` and `TestVersionsRegistered` check every registered version, and `TestConfigFixturesUseLatestVersion` and `TestConfigFixturesRoundTrip` check both files, so do not add per-version assertions to shared tests.
+- `TestConfigFixturesRoundTrip` downgrades both files to every earlier version and upgrades them back, which must reproduce them apart from the endpoints listed in the config package tests' `droppedDefaults`, and checks that each downgraded copy leaves those endpoints unset where the downgrade drops them. A version whose downgrade drops endpoints equal to its defaults, which its upgrade does not restore, lists them there with those defaults. When a downgrade drops them whatever they hold, as earlier versions cannot use them, the entry's `since` names that downgrade's version, and no copy saved below it may hold them. The test also saves copies with custom values for those endpoints at version 0, at each `since` version and at the version before the latest, before each entry's version and before each `since`. A round trip must keep the custom values from their `since` version, or from version 0 without one, and drop them below it, and the real loader must load each of those copies as the round trip restores it.
+- Do not hard-code the latest version outside a version's own package. Compare against `versions.Manager.Latest()`, or `latestConfigVersion` in the config package tests, so adding a version leaves existing tests unchanged.
+- Test a version's registered upgrade, downgrade and repeated upgrade with `configversion.Migrate` from [internal/testing/configversion](../internal/testing/configversion). It sets each document's version from the registry, so renumbering a migration leaves its test bodies unchanged. It expects the repeated upgrade to reproduce the first, so give it a configuration the downgrade loses nothing from, and test a downgrade that drops what its upgrade cannot restore, such as an endpoint at its default, by calling the version's downgrade with explicit expectations. In a pull request adding a version, import that version in its tests under a name that leaves out its number, such as `migration`, so that renumbering it changes package clauses and import paths but no test bodies.
+- Build a configuration saved at an earlier version, such as for an exchange's test of a configuration saved before its migration, with `configversion.SavedConfig`, which downgrades `testdata/configtest.json` through the registered versions. In a pull request adding a version, take the version before it from the registry wherever a test outside the version's own package needs it, as merging master can renumber it: `configversion.Number(t, new(migration.Version)) - 1`.
+- Load saved configurations in config package tests with `readSavedConfig`. A representative configuration from the previous version needs only the fields the migration reads, and keeping it that small stops later schema changes from invalidating it. When a test must also show that the rest of a full configuration is preserved, start from `savedConfigAt`, edited with `setJSON`. It returns `configversion.SavedConfig`'s configuration and, to compare against, the fixture decoded without the `droppedDefaults` endpoints that the downgrade to that version drops, which it requires the loader to make of the unedited copy. Find exchanges in the saved document with `savedExchangeNames`, by the names that version saves, rather than by their position in that configuration.
 
 ## Testing Guidelines
 
