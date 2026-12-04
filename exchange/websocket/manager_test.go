@@ -1185,7 +1185,7 @@ func TestCreateConnectAndSubscribe(t *testing.T) {
 	require.NoError(t, ws.connections[0].Shutdown())
 	delete(mgr.connections, ws.connections[0])
 	ws.connections = nil
-	mgr.Wg.Wait()
+	resetManagerForNextConnectAttempt(t, mgr)
 
 	t.Run("connection subscription limit overrides manager limit", func(t *testing.T) {
 		t.Parallel()
@@ -4093,26 +4093,32 @@ func TestObserveConnection(t *testing.T) {
 		require.NoError(t, m.Connect(t.Context()), "Connect must not error")
 		publicConnections := m.snapshotManagedConnections(public)
 		accountConnections := m.snapshotManagedConnections(optional)
+		require.Len(t, publicConnections, 1, "Connect must connect the required setup")
 		require.Len(t, accountConnections, 1, "Connect must connect the optional setup")
 		timer := time.NewTimer(time.Hour)
 		t.Cleanup(func() { timer.Stop() })
-		fault := func(conn Connection) error {
-			return &connectionFaultError{connection: conn, err: fmt.Errorf("%w: %w", errDastardlyReason, errConnectionFault)}
+		sendFault := func(conn Connection) {
+			t.Helper()
+			select {
+			case m.ReadMessageErrors <- optionalFault(conn):
+			default:
+				require.FailNow(t, "ReadMessageErrors must have room for the next fault")
+			}
 		}
 
-		m.ReadMessageErrors <- fault(accountConnections[0])
+		sendFault(accountConnections[0])
 		assert.False(t, observeWithin(t, m, timer), "observeConnection should keep monitoring")
 		assert.Empty(t, m.snapshotManagedConnections(optional), "observeConnection should retire the lost connection of an optional setup")
 		assert.Equal(t, 1, optional.retryFailures, "observeConnection should retry an optional setup that lost its connection")
 		assert.True(t, m.IsConnected(), "observeConnection should leave the manager connected when an optional connection is lost")
 		assert.Equal(t, publicConnections, m.snapshotManagedConnections(public), "observeConnection should leave the other setups' connections up")
 
-		m.ReadMessageErrors <- fault(accountConnections[0])
+		sendFault(accountConnections[0])
 		assert.False(t, observeWithin(t, m, timer), "observeConnection should keep monitoring")
 		assert.Equal(t, 1, optional.retryFailures, "observeConnection should ignore the fault of a connection already retired")
 		assert.Equal(t, publicConnections, m.snapshotManagedConnections(public), "observeConnection should not reconnect for a connection already retired")
 
-		m.ReadMessageErrors <- fault(publicConnections[0])
+		sendFault(publicConnections[0])
 		assert.False(t, observeWithin(t, m, timer), "observeConnection should keep monitoring")
 		assert.True(t, m.IsConnected(), "observeConnection should reconnect when a required connection is lost")
 		assert.NotEqual(t, publicConnections, m.snapshotManagedConnections(public), "observeConnection should replace a lost required connection")
