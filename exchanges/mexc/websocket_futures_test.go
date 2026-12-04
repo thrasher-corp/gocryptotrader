@@ -2480,6 +2480,22 @@ func TestGeneratePublicSubscriptions(t *testing.T) {
 		require.Len(t, spot, 1, "a subscription for every asset must still be expanded for spot")
 		assert.Equal(t, "spot@"+channelMiniTickerV3+"@BTCUSDT@"+miniTickerTimezone, spot[0].QualifiedChannel, "the spot mini ticker should be subscribed")
 	})
+	t.Run("an interval the venue doesn't serve is reported and the other subscriptions kept", func(t *testing.T) {
+		t.Parallel()
+		ex := newFuturesWebsocketTestExchange(t)
+		ex.Features.Subscriptions = subscription.List{
+			{Enabled: true, Asset: asset.Spot, Channel: subscription.TickerChannel, Interval: kline.FiftyMilliseconds},
+			{Enabled: true, Asset: asset.Spot, Channel: subscription.AllTradesChannel, Interval: kline.TwentyMilliseconds},
+			{Enabled: true, Asset: asset.Spot, Channel: subscription.CandlesChannel, Interval: kline.FiftyMilliseconds},
+		}
+		spot, err := ex.generatePublicSubscriptions(t.Context())
+		require.ErrorIs(t, err, websocket.ErrSubscriptionPartial, "the spot connection must report the subscriptions which can't be expanded")
+		assert.ErrorIs(t, err, kline.ErrUnsupportedInterval, "the spot connection should say why the subscriptions can't be expanded")
+		assert.ErrorContains(t, err, kline.TwentyMilliseconds.String(), "the spot connection should name the trades' interval")
+		assert.ErrorContains(t, err, channelKlineV3, "the spot connection should name the candles' channel")
+		require.Len(t, spot, 1, "the other subscription must still be expanded")
+		assert.Equal(t, "spot@"+channelBookTiker+"@50ms@BTCUSDT", spot[0].QualifiedChannel, "the spot ticker should be subscribed at 50 ms")
+	})
 }
 
 func TestGenerateSubscriptionsFailureReportedOnce(t *testing.T) {
@@ -2593,12 +2609,15 @@ func connectionGenerators(ex *Exchange) []connectionGenerator {
 	}
 }
 
-// dialSpy counts dials without reaching a venue, and fails a dial with a cancelled context as a websocket dial does.
-// dialling, when set, runs as each dial starts, for a test of what precedes the dial
+var errDialRefused = errors.New("dial refused")
+
+// dialSpy counts dials without reaching a venue, and fails a dial with a cancelled context as a websocket dial does,
+// or else with err. dialling, when set, runs as each dial starts, for a test of what precedes the dial
 type dialSpy struct {
 	websocket.Connection
 	dials    atomic.Int32
 	dialling func()
+	err      error
 }
 
 func (d *dialSpy) Dial(ctx context.Context, _ *gws.Dialer, _ http.Header, _ url.Values) error {
@@ -2606,7 +2625,10 @@ func (d *dialSpy) Dial(ctx context.Context, _ *gws.Dialer, _ http.Header, _ url.
 	if d.dialling != nil {
 		d.dialling()
 	}
-	return ctx.Err()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return d.err
 }
 
 func (d *dialSpy) SetupPingHandler(request.EndpointLimit, websocket.PingHandler) {}
@@ -2660,8 +2682,11 @@ func TestWebsocketFuturesConnect(t *testing.T) {
 			held, heldEmpty bool
 			// cancel cancels the connect's context before the connect, and cancelReading as the venue receives the read
 			cancel, cancelReading bool
-			err                   error
-			requests              int32
+			// refuse has the dial refused, and writing has the venue's second contract's details written as the connect
+			// starts
+			refuse, writing bool
+			err             error
+			requests        int32
 			// heldAfter is how many of the venue's contracts the exchange holds the details of from the dial on
 			heldAfter int
 		}{
@@ -2671,6 +2696,9 @@ func TestWebsocketFuturesConnect(t *testing.T) {
 			{when: " with a cancelled context reads nothing", cancel: true, err: context.Canceled},
 			{when: " holding a contract's details with a cancelled context keeps them", held: true, cancel: true, err: context.Canceled, heldAfter: 1},
 			{when: " cancelled during the read holds nothing", cancelReading: true, err: context.Canceled, requests: 1},
+			{when: " holding no contract's details whose dial is refused keeps every contract's read", refuse: true, err: errDialRefused, requests: 1, heldAfter: 2},
+			{when: " holding a contract's details whose dial is refused keeps them", held: true, refuse: true, err: errDialRefused, heldAfter: 1},
+			{when: " holding a contract's details waits for those being written", held: true, writing: true, heldAfter: 2},
 		} {
 			t.Run("an enabled "+name+" connection"+tc.when, func(t *testing.T) {
 				t.Parallel()
@@ -2707,26 +2735,79 @@ func TestWebsocketFuturesConnect(t *testing.T) {
 				for _, c := range venueContracts[:tc.heldAfter] {
 					exp[c.Symbol] = c
 				}
-				held := func() map[string]*FuturesContractResponse {
-					ex.futuresContractsMu.RLock()
-					defer ex.futuresContractsMu.RUnlock()
+				// The dialling hook runs on the connect's goroutine, so waiting on a lock the connect holds across its dial
+				// would never end: give up after a second, which leaves another holder time to finish. Locking for writing
+				// fails on a read lock held across the dial or left behind too
+				lock := func() bool {
+					for deadline := time.Now().Add(time.Second); !ex.futuresContractsMu.TryLock(); {
+						if time.Now().After(deadline) {
+							return false
+						}
+						time.Sleep(5 * time.Millisecond)
+					}
+					return true
+				}
+				held := func() (map[string]*FuturesContractResponse, bool) {
+					if !lock() {
+						return nil, false
+					}
+					defer ex.futuresContractsMu.Unlock()
 					held := make(map[string]*FuturesContractResponse, len(ex.futuresContracts))
-					maps.Copy(held, ex.futuresContracts)
-					return held
+					for symbol, contract := range ex.futuresContracts {
+						if contract != nil {
+							contract = new(*contract)
+						}
+						held[symbol] = contract
+					}
+					return held, true
 				}
 				if tc.cancel {
 					cancel()
 				}
+				// The hook only records what it sees, as the row may have stopped waiting for the connect when it runs
+				var dialRequests int32
+				var dialHeld map[string]*FuturesContractResponse
+				var dialUnlocked bool
 				conn := &dialSpy{dialling: func() {
-					assert.Equal(t, tc.requests, requests.Load(), "every contract's details should be read before the dial, unless any are held or the connect is cancelled")
-					assert.Equal(t, exp, held(), "the contracts' details should be held as the connection is dialled")
+					dialRequests = requests.Load()
+					dialHeld, dialUnlocked = held()
 				}}
-				assert.ErrorIs(t, connect(ex, ctx, conn), tc.err, "the connect should return the expected error")
-				if tc.err == nil {
-					assert.EqualValues(t, 1, conn.dials.Load(), "the connection should be dialled once")
+				if tc.refuse {
+					conn.err = errDialRefused
+				}
+				if tc.writing {
+					require.True(t, lock(), "the contracts' details must not stay locked once stored")
+				}
+				connected := make(chan error, 1)
+				go func() { connected <- connect(ex, ctx, conn) }()
+				if tc.writing {
+					time.Sleep(100 * time.Millisecond)
+					dialledWhileWriting := conn.dials.Load()
+					ex.futuresContracts[contracts[1].Symbol] = contracts[1]
+					ex.futuresContractsMu.Unlock()
+					assert.Zero(t, dialledWhileWriting, "the connection should not be dialled while the contracts' details are written")
+				}
+				select {
+				case err := <-connected:
+					assert.ErrorIs(t, err, tc.err, "the connect should return the expected error")
+				case <-time.After(5 * time.Second):
+					require.FailNow(t, "the connect must return")
+				}
+				if conn.dials.Load() > 0 {
+					assert.Equal(t, tc.requests, dialRequests, "every contract's details should be read before the dial, unless any are held or the connect is cancelled")
+					if assert.True(t, dialUnlocked, "the contracts' details should not stay locked as the connection is dialled") {
+						assert.Equal(t, exp, dialHeld, "the contracts' details should be held as the connection is dialled")
+					}
+				}
+				if tc.cancel || tc.cancelReading {
+					assert.LessOrEqual(t, conn.dials.Load(), int32(1), "a cancelled connect should dial the connection at most once")
+				} else {
+					assert.EqualValues(t, 1, conn.dials.Load(), "the connection should be dialled once unless the connect is cancelled")
 				}
 				assert.Equal(t, tc.requests, requests.Load(), "nothing more should be asked of the venue")
-				assert.Equal(t, exp, held(), "the contracts' details should be held after the connect")
+				details, ok := held()
+				require.True(t, ok, "the contracts' details must not stay locked after the connect")
+				assert.Equal(t, exp, details, "the contracts' details should be held after the connect")
 			})
 		}
 	}

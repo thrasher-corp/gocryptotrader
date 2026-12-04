@@ -444,6 +444,8 @@ func durationToWord(in Interval) string {
 		return "tenmillisec"
 	case TwentyMilliseconds:
 		return "twentymillisec"
+	case FiftyMilliseconds:
+		return "fiftymillisec"
 	case HundredMilliseconds:
 		return "hundredmillisec"
 	case TwoHundredAndFiftyMilliseconds:

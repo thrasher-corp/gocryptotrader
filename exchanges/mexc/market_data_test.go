@@ -481,6 +481,7 @@ func TestIntervalToString(t *testing.T) {
 		err       error
 	}{
 		{interval: kline.HundredMilliseconds, err: kline.ErrUnsupportedInterval},
+		{interval: kline.FiftyMilliseconds, err: kline.ErrUnsupportedInterval},
 		{interval: kline.TenMilliseconds, err: kline.ErrUnsupportedInterval},
 		{interval: kline.OneMin, exp: "1m"},
 		{interval: kline.FiveMin, exp: "5m"},
@@ -494,6 +495,7 @@ func TestIntervalToString(t *testing.T) {
 		{interval: kline.OneMonth, exp: "1M"},
 		{interval: kline.TenMin, err: kline.ErrUnsupportedInterval},
 		{interval: kline.HundredMilliseconds, websocket: true, exp: "100ms"},
+		{interval: kline.FiftyMilliseconds, websocket: true, exp: "50ms"},
 		{interval: kline.TenMilliseconds, websocket: true, exp: "10ms"},
 		{interval: kline.OneMin, websocket: true, exp: "Min1"},
 		{interval: kline.FiveMin, websocket: true, exp: "Min5"},
@@ -515,6 +517,9 @@ func TestIntervalToString(t *testing.T) {
 			t.Parallel()
 			result, err := intervalToString(tc.interval, tc.websocket)
 			require.ErrorIs(t, err, tc.err, "intervalToString must return the expected error")
+			if tc.err != nil {
+				assert.ErrorContains(t, err, tc.interval.String(), "intervalToString should name the interval it refuses")
+			}
 			assert.Equal(t, tc.exp, result, "intervalToString should return the venue's name for the interval")
 		})
 	}
@@ -534,6 +539,7 @@ func TestIntervalFromString(t *testing.T) {
 		err   error
 	}{
 		{input: "100ms", exp: kline.HundredMilliseconds},
+		{input: "50ms", exp: kline.FiftyMilliseconds},
 		{input: "10ms", exp: kline.TenMilliseconds},
 		{input: "Min1", exp: kline.OneMin},
 		{input: "Min5", exp: kline.FiveMin},

@@ -113,6 +113,7 @@ var intervalsList = []*struct {
 	isWebsocket bool
 }{
 	{i: kline.HundredMilliseconds, str: "100ms", isWebsocket: true},
+	{i: kline.FiftyMilliseconds, str: "50ms", isWebsocket: true},
 	{i: kline.TenMilliseconds, str: "10ms", isWebsocket: true},
 	{i: kline.OneMin, str: "Min1", isWebsocket: true},
 	{i: kline.FiveMin, str: "Min5", isWebsocket: true},
@@ -142,7 +143,7 @@ func intervalToString(interval kline.Interval, isWebsocket ...bool) (string, err
 			return val.str, nil
 		}
 	}
-	return "", kline.ErrUnsupportedInterval
+	return "", fmt.Errorf("%w: %s", kline.ErrUnsupportedInterval, interval)
 }
 
 // IntervalFromString returns a kline.Interval from string input.

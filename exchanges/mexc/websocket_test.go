@@ -204,8 +204,39 @@ func TestIsSymbolChannel(t *testing.T) {
 
 func TestWebsocketIntervalString(t *testing.T) {
 	t.Parallel()
-	assert.Equal(t, "Min15", wsIntervalString(&subscription.Subscription{Interval: kline.FifteenMin}), "a served interval should be named as the venue names it")
-	assert.Empty(t, wsIntervalString(&subscription.Subscription{Interval: kline.SixMonth}), "an interval the venue doesn't serve should be named by none")
+	for _, tc := range []struct {
+		channel   string
+		interval  kline.Interval
+		exp       string
+		err       error
+		refusedBy string
+	}{
+		{channel: subscription.TickerChannel, interval: kline.HundredMilliseconds, exp: "100ms"},
+		{channel: subscription.AllTradesChannel, interval: kline.FiftyMilliseconds, exp: "50ms"},
+		{channel: subscription.TickerChannel, interval: kline.TenMilliseconds, exp: "10ms"},
+		{channel: subscription.CandlesChannel, interval: kline.OneMin, exp: "Min1"},
+		{channel: subscription.CandlesChannel, interval: kline.FifteenMin, exp: "Min15"},
+		{channel: channelKlineV3, interval: kline.OneHour, exp: "Min60"},
+		{channel: subscription.TickerChannel, interval: kline.TwentyMilliseconds, err: kline.ErrUnsupportedInterval},
+		{channel: subscription.CandlesChannel, interval: kline.SixMonth, err: kline.ErrUnsupportedInterval},
+		{channel: subscription.CandlesChannel, interval: kline.FiftyMilliseconds, err: kline.ErrUnsupportedInterval, refusedBy: channelKlineV3},
+		{channel: channelKlineV3, interval: kline.HundredMilliseconds, err: kline.ErrUnsupportedInterval, refusedBy: channelKlineV3},
+		{channel: subscription.TickerChannel, interval: kline.FifteenMin, err: kline.ErrUnsupportedInterval, refusedBy: channelBookTiker},
+		{channel: subscription.AllTradesChannel, interval: kline.OneMin, err: kline.ErrUnsupportedInterval, refusedBy: channelAggreDealsV3},
+	} {
+		t.Run(tc.channel+" at "+tc.interval.Short(), func(t *testing.T) {
+			t.Parallel()
+			result, err := wsIntervalString(&subscription.Subscription{Asset: asset.Spot, Channel: tc.channel, Interval: tc.interval})
+			require.ErrorIs(t, err, tc.err, "wsIntervalString must return the expected error")
+			if tc.err != nil {
+				assert.ErrorContains(t, err, tc.interval.String(), "wsIntervalString should name the interval it refuses")
+			}
+			if tc.refusedBy != "" {
+				assert.ErrorContains(t, err, " for "+tc.refusedBy, "wsIntervalString should name the channel refusing an interval of the wrong kind")
+			}
+			assert.Equal(t, tc.exp, result, "wsIntervalString should name the interval as the channel does")
+		})
+	}
 }
 
 func TestGetSubscriptionTemplate(t *testing.T) {
@@ -217,6 +248,38 @@ func TestGetSubscriptionTemplate(t *testing.T) {
 		require.Len(t, subs, 1, "the all-symbols channel must expand to a single subscription")
 		assert.Equal(t, "spot@"+channelMiniTickersV3+"@"+miniTickerTimezone, subs[0].QualifiedChannel, "the channel should carry no symbol and the timezone suffix")
 	})
+	for interval, name := range map[kline.Interval]string{kline.HundredMilliseconds: "100ms", kline.FiftyMilliseconds: "50ms", kline.TenMilliseconds: "10ms"} {
+		t.Run("ticker and trades at "+name, func(t *testing.T) {
+			t.Parallel()
+			subs, err := subscription.List{
+				{Enabled: true, Asset: asset.Spot, Channel: subscription.TickerChannel, Interval: interval},
+				{Enabled: true, Asset: asset.Spot, Channel: subscription.AllTradesChannel, Interval: interval},
+			}.ExpandTemplates(newSpotWebsocketTestExchange(t))
+			require.NoError(t, err, "ExpandTemplates must not error")
+			qualified := make([]string, 0, len(subs))
+			for _, s := range subs {
+				qualified = append(qualified, s.QualifiedChannel)
+			}
+			assert.ElementsMatch(t, []string{"spot@" + channelBookTiker + "@" + name + "@BTCUSDT", "spot@" + channelAggreDealsV3 + "@" + name + "@BTCUSDT"}, qualified, "the channels should carry the update interval")
+		})
+	}
+	for _, tc := range []struct {
+		channel  string
+		interval kline.Interval
+	}{
+		{channel: subscription.TickerChannel, interval: kline.TwentyMilliseconds},
+		{channel: subscription.AllTradesChannel, interval: kline.TwoHundredAndFiftyMilliseconds},
+		{channel: subscription.CandlesChannel, interval: kline.TenMin},
+		{channel: subscription.CandlesChannel, interval: kline.FiftyMilliseconds},
+		{channel: subscription.TickerChannel, interval: kline.FifteenMin},
+	} {
+		t.Run(tc.channel+" at "+tc.interval.Short()+" is refused", func(t *testing.T) {
+			t.Parallel()
+			subs, err := subscription.List{{Enabled: true, Asset: asset.Spot, Channel: tc.channel, Interval: tc.interval}}.ExpandTemplates(newSpotWebsocketTestExchange(t))
+			require.ErrorIs(t, err, kline.ErrUnsupportedInterval, "ExpandTemplates must refuse an interval the venue doesn't serve")
+			assert.Empty(t, subs, "no channel should be subscribed without its interval")
+		})
+	}
 }
 
 func TestWebsocketDial(t *testing.T) {

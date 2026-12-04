@@ -295,12 +295,14 @@ func (e *Exchange) GetSubscriptionTemplate(s *subscription.Subscription) (*templ
 		Parse(subTplText)
 }
 
-func wsIntervalString(s *subscription.Subscription) string {
-	intervalString, err := intervalToString(s.Interval, true)
-	if err != nil {
-		return ""
+// wsIntervalString returns the spot websocket's name for a subscription's interval. It refuses an interval with no
+// websocket name, one of less than a minute for the kline channel, whose candles last a minute or more, and one of a
+// minute or more for any other channel, as the book ticker and deals channels take update intervals
+func wsIntervalString(s *subscription.Subscription) (string, error) {
+	if name := channelName(s); (name == channelKlineV3) != (s.Interval >= kline.OneMin) {
+		return "", fmt.Errorf("%w: %s for %s", kline.ErrUnsupportedInterval, s.Interval, name)
 	}
-	return intervalString
+	return intervalToString(s.Interval, true)
 }
 
 // wsChannelName returns the channel name of a qualified push channel. MEXC qualifies a channel as
