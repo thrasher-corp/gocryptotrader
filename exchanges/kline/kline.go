@@ -393,10 +393,10 @@ func (k *Item) addPadding(start, exclusiveEnd time.Time, purgeOnPartial bool) er
 // in this function for optimisation and to keep the slice reference pointer the
 // same, if changed ExtendedRequest ConvertCandles functionality will break.
 func (k *Item) RemoveDuplicates() {
-	lookup := make(common.Seen[int64])
+	lookup := make(common.Seen[time.Time])
 	target := 0
 	for _, keep := range k.Candles {
-		if !lookup.CheckAndRecord(keep.Time.Unix()) {
+		if !lookup.CheckAndRecord(keep.Time.UTC()) {
 			k.Candles[target] = keep
 			target++
 		}
