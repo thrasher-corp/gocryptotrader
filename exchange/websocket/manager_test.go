@@ -450,6 +450,29 @@ func TestSetup(t *testing.T) {
 	websocketSetup.ExchangeConfig.WebsocketTrafficTimeout = time.Minute
 	err = w.Setup(websocketSetup)
 	assert.NoError(t, err, "Setup should not error")
+
+	t.Run("metrics logging", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name           string
+			enabled, multi bool
+			wantReporter   bool
+		}{
+			{name: "disabled", multi: true},
+			{name: "legacy connection", enabled: true},
+			{name: "managed connections", enabled: true, multi: true, wantReporter: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				manager := NewManager()
+				setup := newDefaultSetup()
+				setup.ExchangeConfig.WebsocketMetricsLogging = tc.enabled
+				setup.UseMultiConnectionManagement = tc.multi
+				require.NoError(t, manager.Setup(setup), "Setup must not error")
+				assert.Equal(t, tc.wantReporter, manager.processReporter != nil, "Setup should install a reporter only when enabled for managed connections")
+			})
+		}
+	})
 }
 
 func TestConnectionMessageErrors(t *testing.T) { //nolint:tparallel // top-level parallel is safe; serial subtests limit websocket CI contention

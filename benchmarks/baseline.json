@@ -165,6 +165,14 @@
     "allocs": 64,
     "bytes": 1064
   },
+  "exchange/websocket.BenchmarkReader/reporting=off": {
+    "allocs": 0,
+    "bytes": 0
+  },
+  "exchange/websocket.BenchmarkReader/reporting=on": {
+    "allocs": 0,
+    "bytes": 0
+  },
   "exchange/websocket/orderbookmanager.BenchmarkApplyPendingUpdates/1": {
     "allocs": 3,
     "bytes": 120
