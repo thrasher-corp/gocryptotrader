@@ -28,7 +28,7 @@ func (d *DummyConnection) GetURL() string {
 
 type readerReporter struct {
 	startedAt time.Time
-	messages  []string
+	reports   int
 	closed    bool
 }
 
@@ -36,9 +36,9 @@ func (r *readerReporter) New(Connection) ProcessReporter {
 	return r
 }
 
-func (r *readerReporter) Report(startedAt time.Time, data []byte, _ error) {
+func (r *readerReporter) Report(startedAt time.Time, _ error) {
 	r.startedAt = startedAt
-	r.messages = append(r.messages, string(data))
+	r.reports++
 }
 
 func (r *readerReporter) Close() { r.closed = true }
@@ -56,13 +56,69 @@ func TestReader(t *testing.T) {
 		manager.Wg.Add(1)
 		manager.Reader(t.Context(), conn, func(_ context.Context, _ Connection, message []byte) error {
 			assert.Equal(t, "test", string(message), "the handler should receive the message")
-			assert.Empty(t, reporter.messages, "the reporter should record the message after the handler")
+			assert.Zero(t, reporter.reports, "the reporter should record the message after the handler")
 			return nil
 		})
-		assert.Equal(t, []string{"test"}, reporter.messages, "the reporter should record exactly one message")
+		assert.Equal(t, 1, reporter.reports, "the reporter should record exactly one message")
 		assert.False(t, reporter.startedAt.IsZero(), "the report should carry the start time")
 		assert.True(t, reporter.closed, "the reporter should close when the connection ends")
 	})
+}
+
+type benchmarkReaderConnection struct {
+	Connection
+	remaining int
+	message   []byte
+}
+
+func (c *benchmarkReaderConnection) ReadMessage() Response {
+	if c.remaining == 0 {
+		return Response{}
+	}
+	c.remaining--
+	return Response{Raw: c.message}
+}
+
+type benchmarkReaderReporter struct {
+	defaultProcessReporter
+}
+
+func (r *benchmarkReaderReporter) New(Connection) ProcessReporter {
+	// Keep the default per-message aggregation without starting a wall-clock logging timer.
+	return &r.defaultProcessReporter
+}
+
+func BenchmarkReader(b *testing.B) {
+	for _, tc := range []struct {
+		name      string
+		reporting bool
+	}{
+		{name: "reporting=off"},
+		{name: "reporting=on", reporting: true},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			manager := new(Manager)
+			reporter := new(benchmarkReaderReporter)
+			if tc.reporting {
+				reporter.ch = make(chan struct{})
+				manager.SetProcessReportManager(reporter)
+			}
+			conn := &benchmarkReaderConnection{remaining: b.N, message: []byte("message")}
+			ctx := b.Context()
+			handler := func(context.Context, Connection, []byte) error { return nil }
+			manager.Wg.Add(1)
+			b.ReportAllocs()
+			b.ResetTimer()
+			manager.Reader(ctx, conn, handler)
+			b.StopTimer()
+			if conn.remaining != 0 {
+				b.Fatalf("reader left %d messages unprocessed", conn.remaining)
+			}
+			if tc.reporting && reporter.operations != int64(b.N) {
+				b.Fatalf("reported %d messages, want %d", reporter.operations, b.N)
+			}
+		})
+	}
 }
 
 func TestDefaultProcessReporterManagerConnectionIDs(t *testing.T) {

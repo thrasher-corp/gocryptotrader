@@ -17,11 +17,8 @@ type ProcessReporterManager interface {
 
 // ProcessReporter defines an interface for reporting processed data from a connection
 type ProcessReporter interface {
-	// Report logs the processing time for a received data packet and updates metrics.
-	// read is the time the data was read from the connection.
-	// data is the raw data received from the connection.
-	// err is any error that occurred while processing the data.
-	Report(read time.Time, data []byte, err error)
+	// Report records processing time from read and any error returned by the handler.
+	Report(read time.Time, err error)
 	// Close closes the process reporter and handles any cleanup.
 	Close()
 }
@@ -71,7 +68,7 @@ type defaultProcessReporter struct {
 }
 
 // Report logs the processing time for a received data packet and updates metrics.
-func (r *defaultProcessReporter) Report(read time.Time, _ []byte, err error) {
+func (r *defaultProcessReporter) Report(read time.Time, err error) {
 	processingDuration := time.Since(read)
 	r.m.Lock()
 	defer r.m.Unlock()

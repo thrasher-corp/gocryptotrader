@@ -1242,7 +1242,7 @@ func (m *Manager) Reader(ctx context.Context, conn Connection, handler func(ctx 
 			}
 		}
 		if reporter != nil {
-			reporter.Report(readAt, resp.Raw, err)
+			reporter.Report(readAt, err)
 		}
 	}
 }

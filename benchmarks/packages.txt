@@ -17,6 +17,7 @@ currency
 dispatch
 encoding/json
 exchange/order/limits
+exchange/websocket
 exchange/websocket/orderbookmanager
 exchanges/alert
 exchanges/binance
