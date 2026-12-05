@@ -36,6 +36,10 @@ func TestGetTranslation(t *testing.T) {
 	if actual = GetTranslation(NewCode("btc")); !XBT.Equal(actual) {
 		t.Errorf("received: '%v', but expected: '%v'", actual, XBT)
 	}
+
+	// Nano is listed as NANO on some exchanges (e.g. Kraken) and as XNO on others (e.g. Binance, Bybit, Kucoin)
+	assert.Equal(t, XNO, GetTranslation(NANO), "GetTranslation should return XNO for NANO")
+	assert.Equal(t, NANO, GetTranslation(XNO), "GetTranslation should return NANO for XNO")
 }
 
 func TestNewTranslations(t *testing.T) {
