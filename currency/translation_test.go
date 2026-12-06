@@ -38,8 +38,12 @@ func TestGetTranslation(t *testing.T) {
 	}
 
 	// Nano is listed as NANO on some exchanges (e.g. Kraken) and as XNO on others (e.g. Binance, Bybit, Kucoin)
-	assert.Equal(t, XNO, GetTranslation(NANO), "GetTranslation should return XNO for NANO")
-	assert.Equal(t, NANO, GetTranslation(XNO), "GetTranslation should return NANO for XNO")
+	t.Run("NANO translates to XNO", func(t *testing.T) {
+		assert.Equal(t, XNO, GetTranslation(NANO), "GetTranslation should return XNO for NANO")
+	})
+	t.Run("XNO translates to NANO", func(t *testing.T) {
+		assert.Equal(t, NANO, GetTranslation(XNO), "GetTranslation should return NANO for XNO")
+	})
 }
 
 func TestNewTranslations(t *testing.T) {
