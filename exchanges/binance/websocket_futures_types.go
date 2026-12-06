@@ -579,8 +579,8 @@ type FuturesAlgoUpdateOrder struct {
 	IsActivated             bool                    `json:"ia"` // only meaningful for trailing stop orders
 }
 
-// ListenKeyExpired is the listenKeyExpired user data event, after which no user data arrives until a valid listen key
-// is subscribed.
+// ListenKeyExpired is the listenKeyExpired user data event, or the margin user data stream's eventStreamTerminated, after
+// which no user data arrives until a valid listen key is subscribed.
 type ListenKeyExpired struct {
 	EventType string     `json:"e"`
 	EventTime types.Time `json:"E"` // options sends the event time as a string

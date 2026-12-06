@@ -856,8 +856,7 @@ type WebsocketExternalLockUpdate struct {
 	TransactionTime types.Time    `json:"T"`
 }
 
-// WebsocketEventStreamTerminated is the eventStreamTerminated event, sent when a User Data Stream subscription ends or
-// the margin user data stream's listen key is closed
+// WebsocketEventStreamTerminated is the eventStreamTerminated event, sent when a User Data Stream subscription ends
 type WebsocketEventStreamTerminated struct {
 	EventType string     `json:"e"`
 	EventTime types.Time `json:"E"`
