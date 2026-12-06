@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/backtester/common"
 	"github.com/thrasher-corp/gocryptotrader/backtester/data"
 	"github.com/thrasher-corp/gocryptotrader/backtester/eventhandlers/portfolio"
@@ -726,7 +727,22 @@ func TestCalculateTheResults(t *testing.T) {
 	assert.NoError(t, err)
 }
 
+// drawdownTests hold daily closes with the largest peak to trough drawdown expected from them
+var drawdownTests = []struct {
+	name    string
+	closes  []int64
+	highest int64
+	lowest  int64
+	percent int64
+}{
+	{name: "final close returns to the close before the last high", closes: []int64{80, 90, 100, 90}, highest: 100, lowest: 90, percent: -10},
+	{name: "final close returns to an earlier swing low", closes: []int64{100, 50, 200, 50}, highest: 200, lowest: 50, percent: -75},
+	{name: "final close is a new high", closes: []int64{100, 50, 200}, highest: 100, lowest: 50, percent: -50},
+	{name: "no new high after the first close", closes: []int64{100, 90, 80}, highest: 100, lowest: 80, percent: -20},
+}
+
 func TestCalculateBiggestEventDrawdown(t *testing.T) {
+	t.Parallel()
 	tt1 := time.Now().Add(-gctkline.OneDay.Duration() * 7).Round(gctkline.OneDay.Duration())
 	exch := testExchange
 	a := asset.Spot
@@ -829,15 +845,63 @@ func TestCalculateBiggestEventDrawdown(t *testing.T) {
 	}
 	_, err = CalculateBiggestEventDrawdown(bogusEvent)
 	assert.ErrorIs(t, err, gctcommon.ErrDateUnset)
+
+	start := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
+	for _, tc := range drawdownTests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			closes := make([]data.Event, len(tc.closes))
+			for i, c := range tc.closes {
+				price := decimal.NewFromInt(c)
+				closes[i] = &kline.Kline{
+					Base: &event.Base{
+						Exchange:     exch,
+						Time:         start.Add(gctkline.OneDay.Duration() * time.Duration(i)),
+						Interval:     gctkline.OneDay,
+						CurrencyPair: p,
+						AssetType:    a,
+					},
+					Close: price,
+					High:  price,
+					Low:   price,
+				}
+			}
+			resp, err := CalculateBiggestEventDrawdown(closes)
+			require.NoError(t, err, "CalculateBiggestEventDrawdown must not error")
+			assert.Truef(t, resp.Highest.Value.Equal(decimal.NewFromInt(tc.highest)), "highest value should be %d, got %s", tc.highest, resp.Highest.Value)
+			assert.Truef(t, resp.Lowest.Value.Equal(decimal.NewFromInt(tc.lowest)), "lowest value should be %d, got %s", tc.lowest, resp.Lowest.Value)
+			assert.Truef(t, resp.DrawdownPercent.Equal(decimal.NewFromInt(tc.percent)), "drawdown percent should be %d, got %s", tc.percent, resp.DrawdownPercent)
+		})
+	}
 }
 
 func TestCalculateBiggestValueAtTimeDrawdown(t *testing.T) {
+	t.Parallel()
 	var interval gctkline.Interval
 	_, err := CalculateBiggestValueAtTimeDrawdown(nil, interval)
 	assert.ErrorIs(t, err, errReceivedNoData)
 
 	_, err = CalculateBiggestValueAtTimeDrawdown(nil, interval)
 	assert.ErrorIs(t, err, errReceivedNoData)
+
+	start := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
+	for _, tc := range drawdownTests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			values := make([]ValueAtTime, len(tc.closes))
+			for i, c := range tc.closes {
+				values[i] = ValueAtTime{
+					Time:  start.Add(gctkline.OneDay.Duration() * time.Duration(i)),
+					Value: decimal.NewFromInt(c),
+				}
+			}
+			resp, err := CalculateBiggestValueAtTimeDrawdown(values, gctkline.OneDay)
+			require.NoError(t, err, "CalculateBiggestValueAtTimeDrawdown must not error")
+			assert.Truef(t, resp.Highest.Value.Equal(decimal.NewFromInt(tc.highest)), "highest value should be %d, got %s", tc.highest, resp.Highest.Value)
+			assert.Truef(t, resp.Lowest.Value.Equal(decimal.NewFromInt(tc.lowest)), "lowest value should be %d, got %s", tc.lowest, resp.Lowest.Value)
+			assert.Truef(t, resp.DrawdownPercent.Equal(decimal.NewFromInt(tc.percent)), "drawdown percent should be %d, got %s", tc.percent, resp.DrawdownPercent)
+		})
+	}
 }
 
 func TestAddPNLForTime(t *testing.T) {
