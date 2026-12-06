@@ -710,11 +710,22 @@ func (m *Manager) subscribeAndRecord(ctx context.Context, conn Connection, subs 
 	if err != nil {
 		return err
 	}
+	// A resubscribing subscription can still be held by this connection, so it is not added again
+	// Its state is read before subscribing, as the subscriber may change it
+	resubscribing := make(map[*subscription.Subscription]bool)
+	for _, s := range subs {
+		if s.State() == subscription.ResubscribingState && store.Get(s) == s {
+			resubscribing[s] = true
+		}
+	}
 	if err := m.subscribeToChannels(ctx, conn, subs); err != nil {
 		return common.AppendError(err, recordConnectionSubscriptions(store, managerStore, pending))
 	}
 
 	for _, s := range subs {
+		if resubscribing[s] {
+			continue
+		}
 		if err := store.Add(s); err != nil {
 			return err
 		}

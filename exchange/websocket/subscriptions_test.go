@@ -152,6 +152,38 @@ func TestSubscribeUnsubscribe(t *testing.T) {
 		assert.NoError(t, m.SubscribeToChannels(t.Context(), conn, subscription.List{overLimit}), "SubscribeToChannels should not error once capacity is freed")
 	})
 
+	t.Run("direct resubscribe of a subscription held by a managed connection", func(t *testing.T) {
+		t.Parallel()
+		m, conn := newManagedSubscriptionTestManager(t)
+		held := &subscription.Subscription{Channel: "held"}
+		require.NoError(t, m.SubscribeToChannels(t.Context(), conn, subscription.List{held}), "SubscribeToChannels must not error")
+		// Like Kraken, keep a resubscribing subscription in the store instead of adding it again
+		m.connections[conn].setup.Subscriber = func(_ context.Context, conn Connection, subs subscription.List) error {
+			for _, s := range subs {
+				if s.State() == subscription.ResubscribingState {
+					if err := s.SetState(subscription.SubscribedState); err != nil {
+						return err
+					}
+					continue
+				}
+				if err := m.AddSuccessfulSubscriptions(conn, s); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+
+		require.NoError(t, held.SetState(subscription.ResubscribingState), "SetState must not error")
+		require.NoError(t, m.SubscribeToChannels(t.Context(), conn, subscription.List{held}), "SubscribeToChannels must not error for a subscription the connection already holds")
+		assert.Same(t, held, conn.Subscriptions().Get(held), "connection store should still hold the subscription")
+		assert.Equal(t, 1, conn.Subscriptions().Len(), "connection store should hold one subscription")
+
+		equal := &subscription.Subscription{Channel: "held"}
+		require.NoError(t, equal.SetState(subscription.ResubscribingState), "SetState must not error")
+		assert.ErrorIs(t, m.SubscribeToChannels(t.Context(), conn, subscription.List{equal}), subscription.ErrDuplicate, "SubscribeToChannels should error for an equal subscription with a different instance")
+		assert.Same(t, held, conn.Subscriptions().Get(held), "connection store should keep the original subscription")
+	})
+
 	t.Run("direct calls on a managed connection without a connection store", func(t *testing.T) {
 		t.Parallel()
 		m, conn := newManagedSubscriptionTestManager(t)
