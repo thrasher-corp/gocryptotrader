@@ -3,6 +3,7 @@ package binance
 import (
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/orderbook"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
@@ -578,12 +579,18 @@ type FuturesAlgoUpdateOrder struct {
 	IsActivated             bool                    `json:"ia"` // only meaningful for trailing stop orders
 }
 
-// ListenKeyExpired is the listenKeyExpired user data event, after which no user data arrives until a valid listen key
-// is subscribed. Options sends the event time as a string
+// ListenKeyExpired is the listenKeyExpired user data event, or the margin user data stream's eventStreamTerminated, after
+// which no user data arrives until a valid listen key is subscribed.
 type ListenKeyExpired struct {
 	EventType string     `json:"e"`
-	EventTime types.Time `json:"E"`
+	EventTime types.Time `json:"E"` // options sends the event time as a string
 	ListenKey string     `json:"listenKey"`
+	Asset     asset.Item `json:"-"` // added so it can be sent on to consumers
+}
+
+// ListenKeyRenewed reports that a user data stream's listen key has been renewed.
+type ListenKeyRenewed struct {
+	Asset asset.Item
 }
 
 // OptionsDepthUpdate is an order book update from the options diff and partial book depth streams

@@ -176,8 +176,8 @@ func TestWebsocketHandleMarginUserData(t *testing.T) {
 		event string
 		exp   any
 	}{
-		{"listenKeyExpired", &ListenKeyExpired{EventType: "listenKeyExpired", EventTime: fixtureTime(1736996475556), ListenKey: testMarginListenKey}},
-		{"eventStreamTerminated", &WebsocketEventStreamTerminated{EventType: "eventStreamTerminated", EventTime: fixtureTime(1793646860552)}},
+		{"listenKeyExpired", &ListenKeyExpired{EventType: "listenKeyExpired", EventTime: fixtureTime(1736996475556), ListenKey: testMarginListenKey, Asset: asset.Margin}},
+		{"eventStreamTerminated", &ListenKeyExpired{EventType: "eventStreamTerminated", EventTime: fixtureTime(1793646860552), Asset: asset.Margin}},
 	} {
 		t.Run(tc.event+" renews the stream once on its connection", func(t *testing.T) {
 			t.Parallel()
@@ -199,7 +199,9 @@ func TestWebsocketHandleMarginUserData(t *testing.T) {
 			require.NoError(t, s.SetState(subscription.SubscribedState), "SetState must not error")
 			conn := &streamCommandConnection{Connection: private}
 			require.NoErrorf(t, ex.wsHandleMarginUserData(t.Context(), conn, fixtureFrame(t, "testdata/wsMarginUserData.jsonl", tc.event)), "wsHandleMarginUserData must not error for %s", tc.event)
-			assert.Equalf(t, []any{tc.exp}, relayedPayloads(ex), "%s should be relayed", tc.event)
+			// The renewal runs in the background, so its ListenKeyRenewed may already be relayed
+			relayed := slices.DeleteFunc(relayedPayloads(ex), func(p any) bool { _, ok := p.(ListenKeyRenewed); return ok })
+			assert.Equalf(t, []any{tc.exp}, relayed, "%s should be relayed", tc.event)
 			require.Eventuallyf(t, func() bool { return len(conn.sent()) > 0 }, 30*time.Second, 10*time.Millisecond, "%s must renew the stream on the connection it arrived on", tc.event)
 			assert.Neverf(t, func() bool { return len(conn.sent()) > 1 || listenKeyRequests.Load() > 1 }, 200*time.Millisecond, 10*time.Millisecond, "%s should renew the stream once", tc.event)
 			assert.Emptyf(t, recorder.recorded(), "%s should renew the stream on its connection alone", tc.event)
@@ -239,7 +241,7 @@ func TestWebsocketHandleMarginUserData(t *testing.T) {
 	})
 }
 
-func TestProcessMarginStreamTerminated(t *testing.T) {
+func TestMarginStreamTerminated(t *testing.T) {
 	t.Parallel()
 	recorder := &streamRequestRecorder{}
 	ex := newDerivativesWsTestExchange(t, recorder)
@@ -250,14 +252,25 @@ func TestProcessMarginStreamTerminated(t *testing.T) {
 	ex.userDataRetry.mu.Unlock()
 	conn, err := ex.Websocket.GetConnection(marginPrivateFilter)
 	require.NoError(t, err, "GetConnection must not error")
-	data := fixtureFrameData(t, "testdata/wsMarginUserData.jsonl", "eventStreamTerminated")
-	terminated := &WebsocketEventStreamTerminated{EventType: "eventStreamTerminated", EventTime: types.Time(time.UnixMilli(1793646860552))}
+	data := fixtureFrame(t, "testdata/wsMarginUserData.jsonl", "eventStreamTerminated")
+	terminated := &ListenKeyExpired{EventType: "eventStreamTerminated", EventTime: types.Time(time.UnixMilli(1793646860552)), Asset: asset.Margin}
+	// requireRenewed waits for the end of the stream and its renewal to be relayed, in either order, as the renewal runs in
+	// the background
+	requireRenewed := func(t *testing.T) {
+		t.Helper()
+		var relayed []any
+		require.Eventually(t, func() bool {
+			relayed = append(relayed, relayedPayloads(ex)...)
+			return len(relayed) >= 2
+		}, 30*time.Second, 10*time.Millisecond, "the end of the stream and its renewal must be relayed")
+		assert.ElementsMatch(t, []any{terminated, ListenKeyRenewed{Asset: asset.Margin}}, relayed, "the end of the stream and its renewal should be relayed")
+	}
 	// The renewal outlives the case that starts it, so the cases give the handler the test's context
 	ctx := t.Context()
 
 	// The cases share ex, its relayed payloads and the recorder, so they run in order
 	t.Run("undecodable event", func(t *testing.T) {
-		assert.Error(t, ex.processMarginStreamTerminated(ctx, conn, []byte(`{"e":"eventStreamTerminated","E":"invalid"}`)), "processMarginStreamTerminated should reject an undecodable event")
+		assert.Error(t, ex.wsHandleMarginUserData(ctx, conn, []byte(`{"data":{"e":"eventStreamTerminated","E":"invalid"}}`)), "wsHandleMarginUserData should reject an undecodable event")
 		assert.Empty(t, relayedPayloads(ex), "an undecodable event should relay nothing")
 	})
 	s := &subscription.Subscription{Channel: userDataStreamChannel, Asset: asset.Margin, Authenticated: true}
@@ -265,12 +278,11 @@ func TestProcessMarginStreamTerminated(t *testing.T) {
 	require.NoError(t, s.SetState(subscription.SubscribedState), "SetState must not error")
 	t.Run("subscribed stream", func(t *testing.T) {
 		before := len(recorder.recorded())
-		require.NoError(t, ex.processMarginStreamTerminated(ctx, conn, data), "processMarginStreamTerminated must not error")
-		assert.Equal(t, []any{terminated}, relayedPayloads(ex), "the end of the stream should be relayed")
-		require.Eventually(t, func() bool { return len(recorder.recorded()) == before+1 }, 30*time.Second, 10*time.Millisecond, "the stream must be renewed")
+		require.NoError(t, ex.wsHandleMarginUserData(ctx, conn, data), "wsHandleMarginUserData must not error")
+		requireRenewed(t)
+		require.Len(t, recorder.recorded(), before+1, "the stream must be renewed")
 		req := recorder.recorded()[before]
 		assert.Equal(t, DerivativesStreamRequest{Method: "SUBSCRIBE", Params: []any{testMarginListenKey}, ID: req.ID}, req, "the renewal should subscribe the margin listen key")
-		assert.Empty(t, relayedPayloads(ex), "a successful renewal should relay nothing")
 	})
 	t.Run("renewal fails", func(t *testing.T) {
 		before := len(recorder.recorded())
@@ -281,7 +293,7 @@ func TestProcessMarginStreamTerminated(t *testing.T) {
 		}))
 		failing.Start()
 		require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestSpotSupplementary.String(), failing.URL), "SetRunningURL must not error")
-		require.NoError(t, ex.processMarginStreamTerminated(ctx, conn, data), "processMarginStreamTerminated must not error")
+		require.NoError(t, ex.wsHandleMarginUserData(ctx, conn, data), "wsHandleMarginUserData must not error")
 		var relayed []any
 		require.Eventually(t, func() bool {
 			relayed = append(relayed, relayedPayloads(ex)...)
@@ -292,7 +304,7 @@ func TestProcessMarginStreamTerminated(t *testing.T) {
 		for _, p := range relayed {
 			if err, ok := p.(error); ok {
 				failed++
-				assert.ErrorIs(t, err, errUserDataStreamTerminated, "a failed renewal should relay its error as the end of the stream's")
+				assert.ErrorIs(t, err, errListenKeyExpired, "a failed renewal should relay its error as the listen key expiry's")
 				var apiErr *APIError
 				if assert.ErrorAs(t, err, &apiErr, "a failed renewal should relay the listen key request's refusal") {
 					assert.Equal(t, int64(-1001), apiErr.Code, "a failed renewal should relay Binance's error code")
@@ -327,7 +339,7 @@ func TestProcessMarginStreamTerminated(t *testing.T) {
 		holding.Start()
 		require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestSpotSupplementary.String(), holding.URL), "SetRunningURL must not error")
 		returned := make(chan error, 1)
-		go func() { returned <- ex.processMarginStreamTerminated(ctx, conn, data) }()
+		go func() { returned <- ex.wsHandleMarginUserData(ctx, conn, data) }()
 		select {
 		case <-held:
 		case <-time.After(30 * time.Second):
@@ -336,13 +348,13 @@ func TestProcessMarginStreamTerminated(t *testing.T) {
 		select {
 		case err := <-returned:
 			close(release)
-			require.NoError(t, err, "processMarginStreamTerminated must not error")
+			require.NoError(t, err, "wsHandleMarginUserData must not error")
 		case <-time.After(5 * time.Second):
 			close(release)
-			require.FailNow(t, "processMarginStreamTerminated must return while its renewal waits for the listen key")
+			require.FailNow(t, "wsHandleMarginUserData must return while its renewal waits for the listen key")
 		}
-		assert.Equal(t, []any{terminated}, relayedPayloads(ex), "the end of the stream should be relayed")
-		require.Eventually(t, func() bool { return len(recorder.recorded()) == before+1 }, 30*time.Second, 10*time.Millisecond, "the stream must be renewed once the listen key arrives")
+		requireRenewed(t)
+		require.Len(t, recorder.recorded(), before+1, "the stream must be renewed once the listen key arrives")
 		req := recorder.recorded()[before]
 		assert.Equal(t, DerivativesStreamRequest{Method: "SUBSCRIBE", Params: []any{testMarginListenKey}, ID: req.ID}, req, "the renewal should subscribe the margin listen key")
 	})
@@ -355,7 +367,7 @@ func TestProcessMarginStreamTerminated(t *testing.T) {
 		private, err := ex.Websocket.GetConnection(marginPrivateFilter)
 		require.NoError(t, err, "GetConnection must not error")
 		conn := &streamCommandConnection{Connection: private}
-		require.NoError(t, ex.processMarginStreamTerminated(t.Context(), conn, data), "processMarginStreamTerminated must not error")
+		require.NoError(t, ex.wsHandleMarginUserData(t.Context(), conn, data), "wsHandleMarginUserData must not error")
 		// Shutting down waits for the renewal, so a subscription it makes has been sent by the time it returns
 		require.NoError(t, shutdownWithin(ex), "Shutdown must not error")
 		assert.Empty(t, conn.sent(), "a stream no longer subscribed should not be renewed")
@@ -376,7 +388,7 @@ func TestProcessMarginStreamTerminated(t *testing.T) {
 		s := &subscription.Subscription{Channel: userDataStreamChannel, Asset: asset.Margin, Authenticated: true}
 		require.NoError(t, ex.Websocket.AddSubscriptions(conn, s), "AddSubscriptions must not error")
 		require.NoError(t, s.SetState(subscription.SubscribedState), "SetState must not error")
-		require.NoError(t, ex.processMarginStreamTerminated(t.Context(), conn, data), "processMarginStreamTerminated must not error")
+		require.NoError(t, ex.wsHandleMarginUserData(t.Context(), conn, data), "wsHandleMarginUserData must not error")
 		var relayed []any
 		require.Eventually(t, func() bool {
 			relayed = append(relayed, relayedPayloads(ex)...)
@@ -387,7 +399,7 @@ func TestProcessMarginStreamTerminated(t *testing.T) {
 		for _, p := range relayed {
 			if err, ok := p.(error); ok {
 				failed++
-				assert.ErrorIs(t, err, errUserDataStreamTerminated, "a refused renewal should relay its error as the end of the stream's")
+				assert.ErrorIs(t, err, errListenKeyExpired, "a refused renewal should relay its error as the listen key expiry's")
 				assert.ErrorIs(t, err, errStreamRequestRejected, "a refused renewal should relay the refusal")
 				continue
 			}
