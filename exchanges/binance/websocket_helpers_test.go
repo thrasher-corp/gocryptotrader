@@ -4,12 +4,14 @@ import (
 	"bufio"
 	"context"
 	"os"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/buger/jsonparser"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
@@ -96,6 +98,26 @@ func fixtureFrameData(tb testing.TB, path, streamOrEvent string) []byte {
 	data, _, _, err := jsonparser.Get(fixtureFrame(tb, path, streamOrEvent), "data")
 	require.NoError(tb, err, "Fixture frame data must exist")
 	return data
+}
+
+// relayPauseKey is the context key a relayPauseContext pauses on, registered for FreezeContext, which DataHandler.Send
+// calls before it queues a relay
+type relayPauseKey struct{}
+
+var registerRelayPauseKey = sync.OnceFunc(func() { common.RegisterContextKey(relayPauseKey{}) })
+
+// relayPauseContext calls pause when asked for relayPauseKey, so a relay sent with it pauses before it is queued
+type relayPauseContext struct {
+	context.Context //nolint:containedctx // relayPauseContext implements context.Context
+	pause           func()
+}
+
+// Value calls pause for relayPauseKey, and otherwise returns the parent context's value
+func (c *relayPauseContext) Value(key any) any {
+	if _, ok := key.(relayPauseKey); ok {
+		c.pause()
+	}
+	return c.Context.Value(key)
 }
 
 // relayedPayloads drains what has been relayed so far, leaving out order book depth pointers, which the order book

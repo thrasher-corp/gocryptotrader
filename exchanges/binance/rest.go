@@ -38,6 +38,8 @@ type Exchange struct {
 	wsAPI wsAPIConnection
 	// userDataRetry tries failed user data stream subscriptions again
 	userDataRetry userDataRetries
+	// listenKeyExpiries holds the user data stream expiries awaiting a ListenKeyRenewed
+	listenKeyExpiries listenKeyExpiries
 }
 
 const (

@@ -397,13 +397,13 @@ func (e *Exchange) subscribeUserDataKeptAlive(ctx, keepAliveCtx context.Context,
 // stream subscription, and keeps the key alive under keepAliveCtx. A subscription unsubscribed or replaced while its
 // listen key is requested, through it or an equivalent subscription, is left as it is, as subscribing then would undo
 // the unsubscription, and one unsubscribed or replaced while Binance's acknowledgement is awaited is neither marked
-// subscribed nor kept alive
+// subscribed nor kept alive. One marked subscribed answers the awaiting expiries its key replaces
 func (e *Exchange) subscribeListenKey(ctx, keepAliveCtx context.Context, conn websocket.Connection, s *subscription.Subscription) error {
 	// An unsubscription removes the registered subscription matching the one it is given, which may be another object
 	ended := func() bool {
 		return isUnsubscribedState(s.State()) || e.Websocket.GetSubscription(s) != s
 	}
-	listenKey, err := e.startUserDataStream(ctx, s.Asset)
+	listenKey, req, err := e.requestListenKey(ctx, s.Asset)
 	if err == nil {
 		if ended() {
 			return nil
@@ -419,6 +419,7 @@ func (e *Exchange) subscribeListenKey(ctx, keepAliveCtx context.Context, conn we
 	if err := s.SetState(subscription.SubscribedState); err != nil {
 		return err
 	}
+	e.relayListenKeyRenewed(ctx, conn, s.Asset, listenKey, req, func() bool { return !ended() })
 	e.keepUserDataStreamAlive(keepAliveCtx, conn, s)
 	return nil
 }
@@ -486,6 +487,36 @@ func (e *Exchange) startUserDataStream(ctx context.Context, a asset.Item) (strin
 		return "", fmt.Errorf("%w: %s", errListenKeyEmpty, a)
 	}
 	return listenKey, nil
+}
+
+// requestListenKey returns the account's active listen key for an asset, for a subscription of it, and what the request
+// found before it was made, which tells the expiries the subscription recovers from
+func (e *Exchange) requestListenKey(ctx context.Context, a asset.Item) (string, listenKeyRequest, error) {
+	ctx, creds, err := e.pinCredentials(ctx)
+	if err != nil {
+		return "", listenKeyRequest{}, err
+	}
+	req := e.listenKeyExpiries.requesting(creds.Key)
+	listenKey, err := e.startUserDataStream(ctx, a)
+	if err != nil {
+		return "", req, err
+	}
+	e.listenKeyExpiries.returned(a, listenKey, req)
+	return listenKey, req, nil
+}
+
+// pinCredentials returns ctx carrying the credentials a request under it signs with, and those credentials, so that
+// what the reply records is kept for the account that signed the request should the exchange's credentials change
+// meanwhile. A context carrying credentials already keeps them
+func (e *Exchange) pinCredentials(ctx context.Context) (context.Context, *accounts.Credentials, error) {
+	creds, err := e.GetCredentials(ctx)
+	if err != nil {
+		return ctx, nil, err
+	}
+	if ctx.Value(accounts.ContextCredentialsFlag) != nil {
+		return ctx, creds, nil
+	}
+	return accounts.DeployCredentialsToContext(ctx, creds), creds, nil
 }
 
 // keepaliveUserDataStream extends the validity of the account's listen key for an asset
@@ -585,21 +616,153 @@ func (e *Exchange) renewUserDataStream(ctx context.Context, conn websocket.Conne
 
 // renewListenKey subscribes a connection to the account's active listen key for an asset, unless wanted reports once
 // the key arrives that the stream is no longer wanted, as subscribing then would undo an unsubscription made meanwhile.
-// Once an expired key has been renewed, it relays ListenKeyRenewed to DataHandler consumers.
+// A stream still wanted once subscribed answers the awaiting expiries its key replaces, whatever the renewal's reason
 func (e *Exchange) renewListenKey(ctx context.Context, conn websocket.Connection, a asset.Item, reason error, wanted func() bool) error {
-	listenKey, err := e.startUserDataStream(ctx, a)
+	listenKey, req, err := e.requestListenKey(ctx, a)
 	if err == nil && wanted() {
 		err = e.sendDerivativesStreamCommand(ctx, conn, wsSubscribeMethod, []any{listenKey})
-		if err == nil && errors.Is(reason, errListenKeyExpired) {
-			if errSend := e.Websocket.DataHandler.Send(ctx, ListenKeyRenewed{Asset: a}); errSend != nil {
-				log.Errorf(log.WebsocketMgr, "%s %s: %s", e.Name, errSend, errListenKeyExpired)
-			}
+		if err == nil {
+			e.relayListenKeyRenewed(ctx, conn, a, listenKey, req, wanted)
 		}
 	}
 	if err != nil {
 		return fmt.Errorf("%s user data stream renewal after %w failed: %w", a, reason, err)
 	}
 	return nil
+}
+
+// maxReturnedListenKeys is how many of the listen keys Binance last returned for an asset are kept to answer expiries.
+// An asset has one active key at a time, so only the last few can still be ending, and an expiry of an older key awaits
+// a subscription requested after it was recorded instead
+const maxReturnedListenKeys = 8
+
+// listenKeyExpiries holds an account's relayed user data stream expiries awaiting a ListenKeyRenewed and the listen
+// keys Binance last returned for each asset, numbered in one sequence that places each listen key request among them,
+// which together tell the expiries a subscription recovers from. Binance never returns a listen key that has ended: it
+// returns the active key, which USDⓈ-M, COIN-M and options reuse, or a new one. A request made for another account
+// drops the previous account's expiries and keys
+type listenKeyExpiries struct {
+	// relayMu is held from answering expiries until their notices are relayed, so that notices are relayed in the order
+	// the expiries were recorded
+	relayMu  sync.Mutex
+	mu       sync.Mutex
+	account  string
+	numbered uint64
+	// keys holds each asset's last returned listen keys, each numbered as first returned, oldest first
+	keys map[asset.Item][]listenKeyEvent
+	// awaiting holds each asset's awaiting expiries in the order they were recorded
+	awaiting map[asset.Item][]listenKeyEvent
+}
+
+// listenKeyEvent is a listen key Binance returned, or an expiry of one awaiting a ListenKeyRenewed, with its number
+type listenKeyEvent struct {
+	listenKey string
+	number    uint64
+}
+
+// listenKeyRequest is what a subscription's listen key request found before it was made: the account it was made for,
+// by its API key, and the number of the last listen key returned or expiry recorded
+type listenKeyRequest struct {
+	account string
+	number  uint64
+}
+
+// requesting returns what a listen key request for an account finds before it is made, first dropping the expiries
+// and keys of any other account
+func (l *listenKeyExpiries) requesting(account string) listenKeyRequest {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if account != l.account {
+		l.account, l.keys, l.awaiting = account, nil, nil
+	}
+	return listenKeyRequest{account: account, number: l.numbered}
+}
+
+// returned records a listen key Binance returned for an asset to a request, unless the request was made for an account
+// other than the current one, keeping the number of the key's first return
+func (l *listenKeyExpiries) returned(a asset.Item, listenKey string, req listenKeyRequest) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	keys := l.keys[a]
+	if req.account != l.account || slices.ContainsFunc(keys, func(k listenKeyEvent) bool { return k.listenKey == listenKey }) {
+		return
+	}
+	if l.keys == nil {
+		l.keys = make(map[asset.Item][]listenKeyEvent)
+	}
+	l.numbered++
+	keys = append(keys, listenKeyEvent{listenKey: listenKey, number: l.numbered})
+	l.keys[a] = keys[max(len(keys)-maxReturnedListenKeys, 0):]
+}
+
+// add records that an asset's relayed expiry of a listen key awaits a ListenKeyRenewed. An expiry naming no key awaits
+// none, as no notice could name it
+func (l *listenKeyExpiries) add(a asset.Item, listenKey string) {
+	if listenKey == "" {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.awaiting == nil {
+		l.awaiting = make(map[asset.Item][]listenKeyEvent)
+	}
+	l.numbered++
+	l.awaiting[a] = append(l.awaiting[a], listenKeyEvent{listenKey: listenKey, number: l.numbered})
+}
+
+// answer removes the awaiting expiries of an asset that a subscription of listenKey recovers from, given what its
+// request found, and returns their listen keys in the order they were recorded. A subscription recovers from no expiry
+// of its own key, and from any other expiry recorded before its request was made, or of a key Binance had returned by
+// then, as Binance returned another key since. Expiries are answered in the order they were recorded, so the first that
+// awaits keeps those after it awaiting too. A request made before the account changed finds none of these, as the
+// change dropped all that was recorded before it
+func (l *listenKeyExpiries) answer(a asset.Item, listenKey string, req listenKeyRequest) []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	awaiting := l.awaiting[a]
+	n := 0
+	for _, expiry := range awaiting {
+		if expiry.listenKey == listenKey {
+			break
+		}
+		if expiry.number > req.number && !slices.ContainsFunc(l.keys[a], func(k listenKeyEvent) bool {
+			return k.listenKey == expiry.listenKey && k.number <= req.number
+		}) {
+			break
+		}
+		n++
+	}
+	if n == 0 {
+		return nil
+	}
+	answered := make([]string, n)
+	for i := range answered {
+		answered[i] = awaiting[i].listenKey
+	}
+	if n == len(awaiting) {
+		delete(l.awaiting, a)
+	} else {
+		l.awaiting[a] = slices.Clone(awaiting[n:])
+	}
+	return answered
+}
+
+// relayListenKeyRenewed relays a ListenKeyRenewed for each awaiting expiry of an asset that a subscription of listenKey
+// recovers from, given what its request found, while its connection is up and wanted reports its stream still wanted,
+// which it checks once the relays before it have been sent, as it may wait for them. A notice DataHandler refuses is
+// logged, as other events are
+func (e *Exchange) relayListenKeyRenewed(ctx context.Context, conn websocket.Connection, a asset.Item, listenKey string, req listenKeyRequest, wanted func() bool) {
+	l := &e.listenKeyExpiries
+	l.relayMu.Lock()
+	defer l.relayMu.Unlock()
+	if !isConnected(conn) || !wanted() {
+		return
+	}
+	for _, expired := range l.answer(a, listenKey, req) {
+		if err := e.Websocket.DataHandler.Send(ctx, ListenKeyRenewed{Asset: a, ExpiredListenKey: expired}); err != nil {
+			log.Errorf(log.WebsocketMgr, "%s %s: %s listen key renewed", e.Name, err, a)
+		}
+	}
 }
 
 // isSubscribedUserDataStream reports whether a user data stream subscription is subscribed or being subscribed again
@@ -664,8 +827,9 @@ func (e *Exchange) retryUserDataSubscription(ctx context.Context, conn websocket
 	e.retryUserData(ctx, conn, key, a, immediately, false, subscribe)
 }
 
-// retryUserData runs retryUserDataSubscription's retries of subscribe, tracking them apart for a renewal of an expired
-// listen key, which is not asked again
+// retryUserData runs retryUserDataSubscription's retries of subscribe, tracking those of a renewal of an expired listen
+// key apart. A renewal asked for while one runs has it make another attempt too, as the attempt under way may have
+// requested its key before the expiry that asked was recorded
 func (e *Exchange) retryUserData(ctx context.Context, conn websocket.Connection, key any, a asset.Item, immediately, renewal bool, subscribe func(context.Context) (done bool, err error)) {
 	// A connection already down has nothing to try again on, and tracking a retry for it would untrack its successor's
 	if !isConnected(conn) {
@@ -675,9 +839,7 @@ func (e *Exchange) retryUserData(ctx context.Context, conn websocket.Connection,
 	r.mu.Lock()
 	tracked := r.tracker(renewal)
 	if running := tracked[key]; running != nil && running.conn == conn {
-		if !renewal {
-			running.again = true
-		}
+		running.again = true
 		r.mu.Unlock()
 		return
 	}
@@ -1316,24 +1478,39 @@ func (e *Exchange) handleFuturesUserData(ctx context.Context, conn websocket.Con
 	case "ALGO_UPDATE":
 		return e.processFuturesAlgoUpdate(ctx, data, a)
 	case "listenKeyExpired":
-		return e.processListenKeyExpired(ctx, conn, data, a)
+		return e.processListenKeyExpired(ctx, conn, respRaw, a)
 	default:
 		return fmt.Errorf("%w %q on the %s user data stream", errUnhandledStreamEvent, event, a)
 	}
 }
 
-// processListenKeyExpired relays the expiry and renews the stream in the background, as the reply to the new
-// subscription arrives through this same handler
-func (e *Exchange) processListenKeyExpired(ctx context.Context, conn websocket.Connection, data []byte, a asset.Item) error {
+// processListenKeyExpired relays the expiry in a user data frame and renews the stream in the background, as the reply
+// to the new subscription arrives through this same handler. The frame's stream name is the listen key, which
+// eventStreamTerminated does not name. A relayed expiry awaits a ListenKeyRenewed from before the renewal starts, so
+// that the renewal cannot finish first
+func (e *Exchange) processListenKeyExpired(ctx context.Context, conn websocket.Connection, frame []byte, a asset.Item) error {
+	data, _, _, err := jsonparser.Get(frame, "data")
+	if err != nil {
+		return fmt.Errorf("%w: %s user data frame without data: %w", errUnhandledStreamEvent, a, err)
+	}
 	var resp *ListenKeyExpired
 	if err := json.Unmarshal(data, &resp); err != nil {
 		return err
 	}
 	resp.Asset = a
+	if resp.ListenKey == "" {
+		resp.ListenKey, _ = jsonparser.GetString(frame, "stream")
+	}
+	// Read before relaying, as a consumer may change the event it receives
+	listenKey := resp.ListenKey
+	err = e.Websocket.DataHandler.Send(ctx, resp)
+	if err == nil {
+		e.listenKeyExpiries.add(a, listenKey)
+	}
 	e.Websocket.Wg.Go(func() {
 		e.renewUserDataStream(ctx, conn, a, errListenKeyExpired)
 	})
-	return e.Websocket.DataHandler.Send(ctx, resp)
+	return err
 }
 
 // userDataPair returns the pair of a user data symbol. A COIN-M or options symbol listed since the available pairs were

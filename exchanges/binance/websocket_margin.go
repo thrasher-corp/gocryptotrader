@@ -46,7 +46,7 @@ func (e *Exchange) wsHandleMarginUserData(ctx context.Context, conn websocket.Co
 		return sendDecoded[MarginLiabilityChange](ctx, e, data)
 	// Closing the listen key ends the stream as its expiry does, so both are relayed as ListenKeyExpired and renewed alike
 	case "listenKeyExpired", "eventStreamTerminated":
-		return e.processListenKeyExpired(ctx, conn, data, asset.Margin)
+		return e.processListenKeyExpired(ctx, conn, respRaw, asset.Margin)
 	default:
 		return fmt.Errorf("%w %q on the %s user data stream", errUnhandledStreamEvent, event, asset.Margin)
 	}

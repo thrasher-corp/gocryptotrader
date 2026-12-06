@@ -253,7 +253,7 @@ func (e *Exchange) wsHandleOptionsUserData(ctx context.Context, conn websocket.C
 	case "RISK_LEVEL_CHANGE":
 		return sendDecoded[OptionsRiskLevelChange](ctx, e, data)
 	case "listenKeyExpired":
-		return e.processListenKeyExpired(ctx, conn, data, asset.Options)
+		return e.processListenKeyExpired(ctx, conn, respRaw, asset.Options)
 	default:
 		return fmt.Errorf("%w %q on the %s user data stream", errUnhandledStreamEvent, event, asset.Options)
 	}

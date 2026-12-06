@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/buger/jsonparser"
 	gws "github.com/gorilla/websocket"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -2337,7 +2338,7 @@ func TestUnsubscribeUserData(t *testing.T) {
 			assert.NotSame(t, s, fresh, "the flush should subscribe a new subscription")
 			assert.Equal(t, subscription.SubscribedState, fresh.State(), "the stream should be subscribed again")
 			assert.Eventually(t, func() bool { return keepalives.Load() >= 2 }, 30*time.Second, time.Millisecond, "the listen key of the stream subscribed again should be kept alive")
-			require.NoError(t, ex.processListenKeyExpired(t.Context(), conn, []byte(`{"e":"listenKeyExpired","E":1791284812500,"listenKey":"expired"}`), asset.USDTMarginedFutures), "the expiry must be handled")
+			require.NoError(t, ex.processListenKeyExpired(t.Context(), conn, listenKeyExpiredFrame("expired"), asset.USDTMarginedFutures), "the expiry must be handled")
 			assert.Eventually(t, func() bool { return len(recorder.recorded()) == 3 }, 30*time.Second, time.Millisecond, "the renewal after the expiry should subscribe the stream's new listen key")
 			methods := make([]string, 0, 3)
 			for _, req := range recorder.recorded() {
@@ -2518,6 +2519,17 @@ func waitFor(t *testing.T, c <-chan struct{}, msg string) {
 	}
 }
 
+// receiveNoError requires c to deliver a nil error within 30 seconds, failing with msg otherwise
+func receiveNoError(t *testing.T, c <-chan error, msg string) {
+	t.Helper()
+	select {
+	case err := <-c:
+		require.NoError(t, err, msg)
+	case <-time.After(30 * time.Second):
+		require.FailNow(t, msg)
+	}
+}
+
 // userDataRetryVenue answers a product's listen key requests and its private connection's stream requests, each numbered
 // from 1, refusing those refuseKey and refuseStream name and holding those in heldKeys and heldStreams, and counts the
 // keepalives it is sent
@@ -2525,8 +2537,10 @@ type userDataRetryVenue struct {
 	refuseKey, refuseStream func(n int32) bool
 	heldKeys, heldStreams   map[int32]*heldRequest
 	// heldKeepalive holds the first keepalive, and refuseKeepalive refuses every keepalive
-	heldKeepalive          *heldRequest
-	refuseKeepalive        bool
+	heldKeepalive   *heldRequest
+	refuseKeepalive bool
+	// listenKey returns the listen key that listen key request n is answered with, testListenKey when unset
+	listenKey              func(n int32) string
 	listenKeys, keepalives atomic.Int32
 	streams                atomic.Int32
 	recorder               streamRequestRecorder
@@ -2538,6 +2552,34 @@ func (h *heldRequest) hold() {
 	select {
 	case <-h.release:
 	case <-time.After(30 * time.Second):
+	}
+}
+
+// serveListenKeys returns a handler answering the listen key requests on path as v sets out
+func (v *userDataRetryVenue) serveListenKeys(t *testing.T, path string) func(http.ResponseWriter, *http.Request) {
+	t.Helper()
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !assert.Equal(t, path, r.URL.Path, "only listen keys should be requested") {
+			return
+		}
+		if r.Method == http.MethodPut {
+			if v.keepalives.Add(1) == 1 && v.heldKeepalive != nil {
+				v.heldKeepalive.hold()
+			}
+			writeListenKeyReply(t, w, v.refuseKeepalive)
+			return
+		}
+		n := v.listenKeys.Add(1)
+		if h := v.heldKeys[n]; h != nil {
+			h.hold()
+		}
+		refused := v.refuseKey != nil && v.refuseKey(n)
+		if refused || v.listenKey == nil {
+			writeListenKeyReply(t, w, refused)
+			return
+		}
+		_, err := fmt.Fprintf(w, `{"listenKey":%q}`, v.listenKey(n))
+		assert.NoError(t, err, "Write should not error")
 	}
 }
 
@@ -2556,23 +2598,7 @@ func (v *userDataRetryVenue) methods() []string {
 // subscriptions tried again after delay
 func newUserDataRetryExchange(t *testing.T, p userDataRetryProduct, v *userDataRetryVenue, delay time.Duration) *Exchange {
 	t.Helper()
-	ex := newTradingTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
-		if !assert.Equal(t, p.keyPath, r.URL.Path, "only listen keys should be requested") {
-			return
-		}
-		if r.Method == http.MethodPut {
-			if v.keepalives.Add(1) == 1 && v.heldKeepalive != nil {
-				v.heldKeepalive.hold()
-			}
-			writeListenKeyReply(t, w, v.refuseKeepalive)
-			return
-		}
-		n := v.listenKeys.Add(1)
-		if h := v.heldKeys[n]; h != nil {
-			h.hold()
-		}
-		writeListenKeyReply(t, w, v.refuseKey != nil && v.refuseKey(n))
-	})
+	ex := newTradingTestExchange(t, v.serveListenKeys(t, p.keyPath))
 	ex.userDataRetry.delay = delay
 	v.recorder.reply = func(req *DerivativesStreamRequest) []byte {
 		n := v.streams.Add(1)
@@ -3448,23 +3474,7 @@ func TestSubscribeUserDataKeptAlive(t *testing.T) {
 // by v, and that connection
 func newUserDataVenueConnection(t *testing.T, v *userDataRetryVenue) (*Exchange, websocket.Connection) {
 	t.Helper()
-	ex := newTradingTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
-		if !assert.Equal(t, "/fapi/v1/listenKey", r.URL.Path, "only listen keys should be requested") {
-			return
-		}
-		if r.Method == http.MethodPut {
-			if v.keepalives.Add(1) == 1 && v.heldKeepalive != nil {
-				v.heldKeepalive.hold()
-			}
-			writeListenKeyReply(t, w, v.refuseKeepalive)
-			return
-		}
-		n := v.listenKeys.Add(1)
-		if h := v.heldKeys[n]; h != nil {
-			h.hold()
-		}
-		writeListenKeyReply(t, w, v.refuseKey != nil && v.refuseKey(n))
-	})
+	ex := newTradingTestExchange(t, v.serveListenKeys(t, "/fapi/v1/listenKey"))
 	v.recorder.reply = func(req *DerivativesStreamRequest) []byte {
 		n := v.streams.Add(1)
 		if h := v.heldStreams[n]; h != nil {
@@ -3513,6 +3523,50 @@ func TestSubscribeListenKey(t *testing.T) {
 		assert.Eventually(t, func() bool { return v.keepalives.Load() > 0 }, 30*time.Second, time.Millisecond, "the listen key should be kept alive")
 	})
 
+	t.Run("answers an expiry awaiting a ListenKeyRenewed once subscribed", func(t *testing.T) {
+		t.Parallel()
+		v := &userDataRetryVenue{}
+		ex, conn := newUserDataVenueConnection(t, v)
+		awaitListenKeyExpiry(t, ex)
+		s := register(t, ex, conn)
+		require.NoError(t, ex.subscribeListenKey(t.Context(), t.Context(), conn, s), "subscribeListenKey must not error")
+		requests := v.recorder.recorded()
+		require.Len(t, requests, 1, "the subscription must send one stream request")
+		assert.Equal(t, DerivativesStreamRequest{Method: "SUBSCRIBE", Params: []any{testListenKey}, ID: requests[0].ID}, requests[0], "the subscription should subscribe the listen key")
+		assert.Equal(t, []any{ListenKeyRenewed{Asset: asset.USDTMarginedFutures, ExpiredListenKey: "expired"}}, relayedPayloads(ex), "the subscription should answer the awaiting expiry once")
+		assert.Empty(t, awaitingListenKeys(&ex.listenKeyExpiries, asset.USDTMarginedFutures), "the answered expiry should no longer await a ListenKeyRenewed")
+	})
+
+	for _, tc := range []struct {
+		name string
+		// expired is the listen key of the expiry recorded during the subscription's listen key request, which
+		// Binance returned before it
+		expired  string
+		relayed  []any
+		awaiting []string
+	}{
+		{name: "answers an expiry of the key it replaces recorded during its request", expired: "expired", relayed: []any{ListenKeyRenewed{Asset: asset.USDTMarginedFutures, ExpiredListenKey: "expired"}}},
+		{name: "leaves an expiry of the key it subscribes recorded during its request awaiting", expired: testListenKey, awaiting: []string{testListenKey}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			held := newHeldRequest()
+			v := &userDataRetryVenue{heldKeys: map[int32]*heldRequest{1: held}}
+			ex, conn := newUserDataVenueConnection(t, v)
+			returnListenKey(t, ex, asset.USDTMarginedFutures, tc.expired)
+			s := register(t, ex, conn)
+			subscribed := make(chan error, 1)
+			go func() { subscribed <- ex.subscribeListenKey(t.Context(), t.Context(), conn, s) }()
+			waitFor(t, held.entered, "the subscription must request its listen key")
+			ex.listenKeyExpiries.add(asset.USDTMarginedFutures, tc.expired)
+			close(held.release)
+			receiveNoError(t, subscribed, "subscribeListenKey must not error")
+			assert.Equal(t, []string{"SUBSCRIBE"}, v.methods(), "the listen key should be subscribed")
+			assert.Equal(t, tc.relayed, relayedPayloads(ex), "the subscription should answer only an expiry its key replaces")
+			assert.Equal(t, tc.awaiting, awaitingListenKeys(&ex.listenKeyExpiries, asset.USDTMarginedFutures), "an expiry of the key subscribed should await a replacement")
+		})
+	}
+
 	for _, tc := range []struct {
 		name      string
 		refuseKey bool
@@ -3527,10 +3581,13 @@ func TestSubscribeListenKey(t *testing.T) {
 				refuseStream: func(int32) bool { return !tc.refuseKey },
 			}
 			ex, conn := newUserDataVenueConnection(t, v)
+			awaitListenKeyExpiry(t, ex)
 			s := register(t, ex, conn)
 			assert.ErrorIs(t, ex.subscribeListenKey(t.Context(), t.Context(), conn, s), websocket.ErrSubscriptionFailure, "subscribeListenKey should report the refusal")
 			assert.Same(t, s, ex.Websocket.GetSubscription(s), "the subscription should stay registered")
 			assert.Equal(t, subscription.SubscribingState, s.State(), "the subscription should stay being subscribed")
+			assert.Empty(t, relayedPayloads(ex), "a refused subscription should relay nothing")
+			assert.Equal(t, []string{"expired"}, awaitingListenKeys(&ex.listenKeyExpiries, asset.USDTMarginedFutures), "the expiry should await the stream's next subscription")
 		})
 	}
 
@@ -3539,6 +3596,7 @@ func TestSubscribeListenKey(t *testing.T) {
 		held := newHeldRequest()
 		v := &userDataRetryVenue{heldKeys: map[int32]*heldRequest{1: held}}
 		ex, conn := newUserDataVenueConnection(t, v)
+		awaitListenKeyExpiry(t, ex)
 		s := register(t, ex, conn)
 		subscribed := make(chan error, 1)
 		go func() { subscribed <- ex.subscribeListenKey(t.Context(), t.Context(), conn, s) }()
@@ -3553,6 +3611,8 @@ func TestSubscribeListenKey(t *testing.T) {
 		}
 		assert.Equal(t, []string{"UNSUBSCRIBE"}, v.methods(), "the stream unsubscribed during the request should not be subscribed")
 		assert.Equal(t, subscription.UnsubscribedState, s.State(), "the subscription should stay unsubscribed")
+		assert.Empty(t, relayedPayloads(ex), "a stream unsubscribed during its listen key request should relay nothing")
+		assert.Equal(t, []string{"expired"}, awaitingListenKeys(&ex.listenKeyExpiries, asset.USDTMarginedFutures), "the expiry should await the stream's next subscription")
 	})
 
 	t.Run("subscribes a registered subscription being resubscribed", func(t *testing.T) {
@@ -3582,6 +3642,7 @@ func TestSubscribeListenKey(t *testing.T) {
 			v := &userDataRetryVenue{heldStreams: map[int32]*heldRequest{1: held}}
 			ex, conn := newUserDataVenueConnection(t, v)
 			ex.userDataRetry.keepalive = 20 * time.Millisecond
+			awaitListenKeyExpiry(t, ex)
 			s := register(t, ex, conn)
 			subscribed := make(chan error, 1)
 			go func() { subscribed <- ex.subscribeListenKey(t.Context(), t.Context(), conn, s) }()
@@ -3605,6 +3666,8 @@ func TestSubscribeListenKey(t *testing.T) {
 			}
 			assert.Equal(t, state, s.State(), "the subscription should keep its state")
 			assert.Never(t, func() bool { return v.keepalives.Load() != 0 }, 100*time.Millisecond, time.Millisecond, "the subscription should not be kept alive")
+			assert.Empty(t, relayedPayloads(ex), "a subscription no longer wanted when Binance acknowledges it should relay nothing")
+			assert.Equal(t, []string{"expired"}, awaitingListenKeys(&ex.listenKeyExpiries, asset.USDTMarginedFutures), "the expiry should await the stream's next subscription")
 		})
 	}
 }
@@ -3809,23 +3872,35 @@ func TestRetryUserData(t *testing.T) {
 	}
 	const a = asset.USDTMarginedFutures
 
-	t.Run("makes another attempt when asked again during its own", func(t *testing.T) {
-		t.Parallel()
-		ex := newDerivativesTestExchange(t)
-		ex.userDataRetry.delay = time.Millisecond
-		conn := newFakeRetryConnection()
-		key := new(subscription.Subscription)
-		entered, release := make(chan struct{}, 2), make(chan struct{})
-		runs, first := attempt(true, entered, release)
-		otherRuns, other := attempt(true, nil, nil)
-		ex.retryUserData(t.Context(), conn, key, a, true, false, first)
-		waitFor(t, entered, "the retry must make its first attempt")
-		ex.retryUserData(t.Context(), conn, key, a, true, false, other)
-		close(release)
-		require.Eventually(t, func() bool { return !running(ex, key) }, 30*time.Second, time.Millisecond, "the retry must end")
-		assert.Equal(t, int32(2), runs.Load(), "the retry should make another attempt when asked again during its own")
-		assert.Zero(t, otherRuns.Load(), "asking again should start no second retry")
-	})
+	for _, tc := range []struct {
+		name    string
+		renewal bool
+	}{
+		{name: "makes another attempt when asked again during its own"},
+		{name: "a renewal makes another attempt when asked again during its own", renewal: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newDerivativesTestExchange(t)
+			ex.userDataRetry.delay = time.Millisecond
+			conn := newFakeRetryConnection()
+			var key any = new(subscription.Subscription)
+			tracked := running
+			if tc.renewal {
+				key, tracked = a, renewing
+			}
+			entered, release := make(chan struct{}, 2), make(chan struct{})
+			runs, first := attempt(true, entered, release)
+			otherRuns, other := attempt(true, nil, nil)
+			ex.retryUserData(t.Context(), conn, key, a, true, tc.renewal, first)
+			waitFor(t, entered, "the retry must make its first attempt")
+			ex.retryUserData(t.Context(), conn, key, a, true, tc.renewal, other)
+			close(release)
+			require.Eventually(t, func() bool { return !tracked(ex, key) }, 30*time.Second, time.Millisecond, "the retry must end")
+			assert.Equal(t, int32(2), runs.Load(), "the retry should make another attempt when asked again during its own")
+			assert.Zero(t, otherRuns.Load(), "asking again should start no second retry")
+		})
+	}
 
 	t.Run("an attempt covers asking again before it", func(t *testing.T) {
 		t.Parallel()
@@ -3861,21 +3936,6 @@ func TestRetryUserData(t *testing.T) {
 		close(release)
 		assert.Never(t, func() bool { return runs.Load() > 1 }, 50*time.Millisecond, time.Millisecond, "the retry should wait before another attempt")
 		assert.True(t, running(ex, key), "the retry should keep waiting to make another attempt")
-	})
-
-	t.Run("a renewal is not asked again", func(t *testing.T) {
-		t.Parallel()
-		ex := newDerivativesTestExchange(t)
-		ex.userDataRetry.delay = time.Millisecond
-		conn := newFakeRetryConnection()
-		entered, release := make(chan struct{}, 2), make(chan struct{})
-		runs, first := attempt(true, entered, release)
-		ex.retryUserData(t.Context(), conn, a, a, true, true, first)
-		waitFor(t, entered, "the renewal must make its first attempt")
-		ex.retryUserData(t.Context(), conn, a, a, true, true, first)
-		close(release)
-		require.Eventually(t, func() bool { return !renewing(ex, a) }, 30*time.Second, time.Millisecond, "the renewal must end")
-		assert.Never(t, func() bool { return runs.Load() > 1 }, 50*time.Millisecond, time.Millisecond, "the renewal should make no other attempt")
 	})
 
 	t.Run("subscriptions are tried again apart", func(t *testing.T) {
@@ -4060,7 +4120,7 @@ func TestKeepaliveUserDataStream(t *testing.T) {
 	})
 }
 
-func TestKeepaliveUserDataSubscription(t *testing.T) { //nolint:tparallel // the cases share ex, conn and the recorder, so they run in order while the test runs in parallel
+func TestKeepaliveUserDataSubscription(t *testing.T) {
 	t.Parallel()
 	recorder := &streamRequestRecorder{}
 	ex := newDerivativesWsTestExchange(t, recorder)
@@ -4097,55 +4157,62 @@ func TestKeepaliveUserDataSubscription(t *testing.T) { //nolint:tparallel // the
 	relayedErr, ok := payloads[0].(error)
 	require.True(t, ok, "the relayed payload must be an error")
 	assert.ErrorIs(t, relayedErr, asset.ErrNotSupported, "the renewal error should carry its cause")
-	for _, payload := range payloads {
-		_, ok := payload.(ListenKeyRenewed)
-		assert.False(t, ok, "a failed keepalive's renewal should not relay ListenKeyRenewed")
-	}
 
-	t.Run("failed keepalive renewal", func(t *testing.T) {
-		ex := newTradingTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
-			if !assert.Equal(t, "/fapi/v1/listenKey", r.URL.Path, "only listen keys should be requested") {
-				return
+	for _, tc := range []struct {
+		name     string
+		awaiting bool
+		relayed  []any
+	}{
+		{name: "renewal after a failed keepalive is not reported"},
+		{name: "renewal after a failed keepalive answers an awaiting expiry", awaiting: true, relayed: []any{ListenKeyRenewed{Asset: asset.USDTMarginedFutures, ExpiredListenKey: "expired"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newTradingTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+				if !assert.Equal(t, "/fapi/v1/listenKey", r.URL.Path, "only listen keys should be requested") {
+					return
+				}
+				switch r.Method {
+				case http.MethodPut:
+					w.WriteHeader(http.StatusBadRequest)
+					_, err := w.Write([]byte(`{"code":-1125,"msg":"This listenKey does not exist."}`))
+					assert.NoError(t, err, "Write should not error")
+				case http.MethodPost:
+					_, err := fmt.Fprintf(w, `{"listenKey":%q}`, testListenKey)
+					assert.NoError(t, err, "Write should not error")
+				default:
+					w.WriteHeader(http.StatusMethodNotAllowed)
+				}
+			})
+			recorder := &streamRequestRecorder{}
+			useMockWebsocket(t, ex, &websocket.ConnectionSetup{
+				MessageFilter:            usdtmPrivateFilter,
+				Connector:                ex.WebsocketDerivativesConnect,
+				Handler:                  ex.wsHandleUSDTMarginedFuturesUserData,
+				ResponseCheckTimeout:     ex.Config.WebsocketResponseCheckTimeout,
+				ResponseMaxLimit:         ex.Config.WebsocketResponseMaxLimit,
+				SubscriptionsNotRequired: true,
+			}, recorder.handle)
+			require.NoError(t, ex.Websocket.Connect(t.Context()), "Connect must not error")
+			conn, err := ex.Websocket.GetConnection(usdtmPrivateFilter)
+			require.NoError(t, err, "GetConnection must not error")
+			s := &subscription.Subscription{Channel: userDataStreamChannel, Asset: asset.USDTMarginedFutures, Authenticated: true}
+			require.NoError(t, ex.Websocket.AddSubscriptions(conn, s), "AddSubscriptions must not error")
+			require.NoError(t, s.SetState(subscription.SubscribedState), "SetState must not error")
+			if tc.awaiting {
+				awaitListenKeyExpiry(t, ex)
 			}
-			switch r.Method {
-			case http.MethodPut:
-				w.WriteHeader(http.StatusBadRequest)
-				_, err := w.Write([]byte(`{"code":-1125,"msg":"This listenKey does not exist."}`))
-				assert.NoError(t, err, "Write should not error")
-			case http.MethodPost:
-				_, err := fmt.Fprintf(w, `{"listenKey":%q}`, testListenKey)
-				assert.NoError(t, err, "Write should not error")
-			default:
-				w.WriteHeader(http.StatusMethodNotAllowed)
-			}
+			// The renewal is made before the keepalive returns, so everything it relays has been relayed by then
+			assert.True(t, ex.keepaliveUserDataSubscription(t.Context(), conn, s), "keepaliveUserDataSubscription should keep the stream alive")
+			requests := recorder.recorded()
+			require.Len(t, requests, 1, "the renewal must subscribe the new listen key")
+			assert.Equal(t, DerivativesStreamRequest{Method: "SUBSCRIBE", Params: []any{testListenKey}, ID: requests[0].ID}, requests[0], "the renewal should subscribe the new listen key")
+			assert.Equal(t, tc.relayed, relayedPayloads(ex), "a failed keepalive's renewal should relay only a ListenKeyRenewed for an awaiting expiry")
 		})
-		recorder := &streamRequestRecorder{}
-		useMockWebsocket(t, ex, &websocket.ConnectionSetup{
-			MessageFilter:            usdtmPrivateFilter,
-			Connector:                ex.WebsocketDerivativesConnect,
-			Handler:                  ex.wsHandleUSDTMarginedFuturesUserData,
-			ResponseCheckTimeout:     ex.Config.WebsocketResponseCheckTimeout,
-			ResponseMaxLimit:         ex.Config.WebsocketResponseMaxLimit,
-			SubscriptionsNotRequired: true,
-		}, recorder.handle)
-		require.NoError(t, ex.Websocket.Connect(t.Context()), "Connect must not error")
-		conn, err := ex.Websocket.GetConnection(usdtmPrivateFilter)
-		require.NoError(t, err, "GetConnection must not error")
-		s := &subscription.Subscription{Channel: userDataStreamChannel, Asset: asset.USDTMarginedFutures, Authenticated: true}
-		require.NoError(t, ex.Websocket.AddSubscriptions(conn, s), "AddSubscriptions must not error")
-		require.NoError(t, s.SetState(subscription.SubscribedState), "SetState must not error")
-		assert.True(t, ex.keepaliveUserDataSubscription(t.Context(), conn, s), "keepaliveUserDataSubscription should keep the stream alive")
-		requests := recorder.recorded()
-		require.Len(t, requests, 1, "the renewal must subscribe the new listen key")
-		assert.Equal(t, "SUBSCRIBE", requests[0].Method, "the renewal should subscribe the new listen key")
-		for _, payload := range relayedPayloads(ex) {
-			_, ok := payload.(ListenKeyRenewed)
-			assert.False(t, ok, "a failed keepalive's renewal should not relay ListenKeyRenewed")
-		}
-	})
+	}
 }
 
-func TestProcessListenKeyExpired(t *testing.T) { //nolint:tparallel // the cases share ex and the recorder, so they run in order while the test runs in parallel
+func TestProcessListenKeyExpired(t *testing.T) {
 	t.Parallel()
 	recorder := &streamRequestRecorder{}
 	ex := newDerivativesWsTestExchange(t, recorder)
@@ -4155,14 +4222,17 @@ func TestProcessListenKeyExpired(t *testing.T) { //nolint:tparallel // the cases
 		fixture string
 		handle  func(context.Context, websocket.Connection, []byte) error
 		exp     *ListenKeyExpired
+		// listenKey is the listen key Binance returns for the renewal
+		listenKey string
 	}{
-		{asset.USDTMarginedFutures, usdtmPrivateFilter, "testdata/wsUFuturesUserData.jsonl", ex.wsHandleUSDTMarginedFuturesUserData, &ListenKeyExpired{EventType: "listenKeyExpired", EventTime: fixtureTime(1736996475556), ListenKey: testListenKey, Asset: asset.USDTMarginedFutures}},
-		{asset.CoinMarginedFutures, coinmPrivateFilter, "testdata/wsCFuturesUserData.jsonl", ex.wsHandleCoinMarginedFuturesUserData, &ListenKeyExpired{EventType: "listenKeyExpired", EventTime: fixtureTime(1576653824250), ListenKey: testListenKey, Asset: asset.CoinMarginedFutures}},
-		{asset.Options, optionsPrivateFilter, "testdata/wsOptionsUserData.jsonl", ex.wsHandleOptionsUserData, &ListenKeyExpired{EventType: "listenKeyExpired", EventTime: fixtureTime(1736996475556), ListenKey: testListenKey, Asset: asset.Options}},
-		{asset.Margin, marginPrivateFilter, "testdata/wsMarginUserData.jsonl", ex.wsHandleMarginUserData, &ListenKeyExpired{EventType: "listenKeyExpired", EventTime: fixtureTime(1736996475556), ListenKey: testMarginListenKey, Asset: asset.Margin}},
+		{asset.USDTMarginedFutures, usdtmPrivateFilter, "testdata/wsUFuturesUserData.jsonl", ex.wsHandleUSDTMarginedFuturesUserData, &ListenKeyExpired{EventType: "listenKeyExpired", EventTime: fixtureTime(1736996475556), ListenKey: testListenKey, Asset: asset.USDTMarginedFutures}, renewedListenKeys["/fapi/v1/listenKey"]},
+		{asset.CoinMarginedFutures, coinmPrivateFilter, "testdata/wsCFuturesUserData.jsonl", ex.wsHandleCoinMarginedFuturesUserData, &ListenKeyExpired{EventType: "listenKeyExpired", EventTime: fixtureTime(1576653824250), ListenKey: testListenKey, Asset: asset.CoinMarginedFutures}, renewedListenKeys["/dapi/v1/listenKey"]},
+		{asset.Options, optionsPrivateFilter, "testdata/wsOptionsUserData.jsonl", ex.wsHandleOptionsUserData, &ListenKeyExpired{EventType: "listenKeyExpired", EventTime: fixtureTime(1736996475556), ListenKey: testListenKey, Asset: asset.Options}, renewedListenKeys["/eapi/v1/listenKey"]},
+		{asset.Margin, marginPrivateFilter, "testdata/wsMarginUserData.jsonl", ex.wsHandleMarginUserData, &ListenKeyExpired{EventType: "listenKeyExpired", EventTime: fixtureTime(1736996475556), ListenKey: testMarginListenKey, Asset: asset.Margin}, renewedListenKeys["/sapi/v2/margin/listen-key"]},
 	}
+	serveRenewedListenKeys(t, ex)
 	// A listen key expires on a connection subscribed to its user data stream. A failed renewal of a subscribed stream is
-	// tried again, which the test's counts leave out by waiting longer than the test lasts
+	// tried again, which the test leaves out by waiting longer than the test lasts
 	ex.userDataRetry.mu.Lock()
 	ex.userDataRetry.delay = time.Hour
 	ex.userDataRetry.mu.Unlock()
@@ -4172,50 +4242,31 @@ func TestProcessListenKeyExpired(t *testing.T) { //nolint:tparallel // the cases
 		s := &subscription.Subscription{Channel: userDataStreamChannel, Asset: tc.a, Authenticated: true}
 		require.NoErrorf(t, ex.Websocket.AddSubscriptions(conn, s), "AddSubscriptions must not error for %s", tc.a)
 		require.NoErrorf(t, s.SetState(subscription.SubscribedState), "SetState must not error for %s", tc.a)
+		returnListenKey(t, ex, tc.a, tc.exp.ListenKey)
 	}
-	// Each expiry starts a renewal that outlives its case, so the cases give the handlers the test's context
+	// Each expiry starts a renewal in the background, so the cases give the handlers the test's context
 	ctx := t.Context()
-	renewed := make(map[asset.Item]bool, len(expiries))
-	// The cases share ex and the recorder, whose renewals are counted after them, so they run in order
+	// The cases share ex and the recorder, and each waits for what its renewal relays, so they run in order, and a
+	// payload a renewal relays late is among the next case's, or left once the websocket has shut down
 	for _, tc := range expiries {
 		t.Run(subtestName(tc.filter), func(t *testing.T) {
 			conn, err := ex.Websocket.GetConnection(tc.filter)
 			require.NoErrorf(t, err, "GetConnection must not error for %s", tc.filter)
+			before := len(recorder.recorded())
 			require.NoErrorf(t, tc.handle(ctx, conn, fixtureFrame(t, tc.fixture, "listenKeyExpired")), "handling listenKeyExpired must not error for %s", tc.filter)
-			payloads := relayedPayloads(ex)
-			remaining := make([]any, 0, len(payloads))
-			for _, payload := range payloads {
-				if event, ok := payload.(ListenKeyRenewed); ok {
-					renewed[event.Asset] = true
-					continue
-				}
-				remaining = append(remaining, payload)
-			}
-			assert.Equalf(t, []any{tc.exp}, remaining, "listenKeyExpired should be relayed for %s", tc.filter)
+			var relayed []any
+			require.Eventuallyf(t, func() bool {
+				relayed = append(relayed, relayedPayloads(ex)...)
+				return len(relayed) >= 2
+			}, 30*time.Second, time.Millisecond, "the expiry and its answer must be relayed for %s", tc.filter)
+			assert.Equalf(t, []any{tc.exp, ListenKeyRenewed{Asset: tc.a, ExpiredListenKey: tc.exp.ListenKey}}, relayed, "the expiry and then its answer alone should be relayed for %s", tc.filter)
+			requests := recorder.recorded()[before:]
+			require.Lenf(t, requests, 1, "the renewal must send one stream request for %s", tc.filter)
+			assert.Equalf(t, DerivativesStreamRequest{Method: "SUBSCRIBE", Params: []any{tc.listenKey}, ID: requests[0].ID}, requests[0], "the renewal should subscribe the new listen key for %s", tc.filter)
 		})
 	}
-	require.Eventually(t, func() bool { return len(recorder.recorded()) == len(expiries) }, time.Second*30, time.Millisecond*10, "each expiry must renew its stream")
-	var subscribed []any
-	for _, req := range recorder.recorded() {
-		assert.Equal(t, "SUBSCRIBE", req.Method, "the renewal should subscribe the new listen key")
-		assert.Len(t, req.Params, 1, "the renewal should subscribe one listen key")
-		subscribed = append(subscribed, req.Params...)
-	}
-	assert.ElementsMatch(t, []any{testListenKey, testListenKey, testListenKey, testMarginListenKey}, subscribed, "each renewal should subscribe its product's new listen key")
-	require.Eventually(t, func() bool {
-		for _, payload := range relayedPayloads(ex) {
-			if event, ok := payload.(ListenKeyRenewed); ok {
-				renewed[event.Asset] = true
-			}
-		}
-		return len(renewed) == len(expiries)
-	}, time.Second*30, time.Millisecond*10, "each successful renewal must relay ListenKeyRenewed")
-	for _, tc := range expiries {
-		assert.Truef(t, renewed[tc.a], "the successful renewal should relay ListenKeyRenewed for %s", tc.a)
-	}
 
-	// A renewal whose listen key request fails relays the failure as the expiry's, beside the expiry itself, in either
-	// order, as the renewal runs in the background
+	// A renewal whose listen key request fails relays the failure as the expiry's, after the expiry
 	failing := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusBadRequest)
 		_, err := w.Write([]byte(`{"code":-1001,"msg":"Internal error; unable to process your request. Please try again."}`))
@@ -4225,32 +4276,241 @@ func TestProcessListenKeyExpired(t *testing.T) { //nolint:tparallel // the cases
 	for _, u := range []exchange.URL{exchange.RestUSDTMargined, exchange.RestCoinMargined, exchange.RestOptions, exchange.RestSpotSupplementary} {
 		require.NoError(t, ex.API.Endpoints.SetRunningURL(u.String(), failing.URL), "SetRunningURL must not error")
 	}
+	subscribed := len(recorder.recorded())
 	for _, tc := range expiries {
-		conn, err := ex.Websocket.GetConnection(tc.filter)
-		require.NoErrorf(t, err, "GetConnection must not error for %s", tc.filter)
-		require.NoErrorf(t, tc.handle(t.Context(), conn, fixtureFrame(t, tc.fixture, "listenKeyExpired")), "handling listenKeyExpired must not error for %s", tc.filter)
+		t.Run(subtestName(tc.filter)+" renewal fails", func(t *testing.T) {
+			conn, err := ex.Websocket.GetConnection(tc.filter)
+			require.NoErrorf(t, err, "GetConnection must not error for %s", tc.filter)
+			require.NoErrorf(t, tc.handle(ctx, conn, fixtureFrame(t, tc.fixture, "listenKeyExpired")), "handling listenKeyExpired must not error for %s", tc.filter)
+			var relayed []any
+			require.Eventuallyf(t, func() bool {
+				relayed = append(relayed, relayedPayloads(ex)...)
+				return len(relayed) >= 2
+			}, 30*time.Second, time.Millisecond, "the expiry and its failed renewal must be relayed for %s", tc.filter)
+			require.Lenf(t, relayed, 2, "the expiry and its failed renewal alone must be relayed for %s", tc.filter)
+			assert.Equalf(t, tc.exp, relayed[0], "the expiry should be relayed first for %s", tc.filter)
+			failure, ok := relayed[1].(error)
+			require.Truef(t, ok, "the failed renewal must relay an error for %s", tc.filter)
+			assert.ErrorIsf(t, failure, errListenKeyExpired, "a failed renewal should relay its error as the listen key expiry's for %s", tc.filter)
+			var apiErr *APIError
+			if assert.ErrorAsf(t, failure, &apiErr, "a failed renewal should relay the listen key request's refusal for %s", tc.filter) {
+				assert.Equalf(t, int64(-1001), apiErr.Code, "a failed renewal should relay Binance's error code for %s", tc.filter)
+			}
+			assert.Truef(t, strings.HasPrefix(failure.Error(), tc.a.String()+" user data stream renewal"), "a failed renewal should name its asset for %s", tc.filter)
+		})
 	}
-	var relayed []any
-	require.Eventually(t, func() bool {
-		relayed = append(relayed, relayedPayloads(ex)...)
-		return len(relayed) >= 2*len(expiries)
-	}, time.Second*30, time.Millisecond*10, "each expiry and its failed renewal must be relayed")
-	var expired, failed, unexpectedRenewed int
-	for _, p := range relayed {
-		switch payload := p.(type) {
-		case error:
-			failed++
-			assert.ErrorIs(t, payload, errListenKeyExpired, "a failed renewal should relay its error as the listen key expiry's")
-		case *ListenKeyExpired:
-			expired++
-		case ListenKeyRenewed:
-			unexpectedRenewed++
+	// Shutting down waits for the renewals, so whatever they relay has been relayed by the time it returns
+	require.NoError(t, shutdownWithin(ex), "Shutdown must not error")
+	assert.Empty(t, relayedPayloads(ex), "a failed renewal should relay nothing beside its error")
+	assert.Len(t, recorder.recorded(), subscribed, "a failed renewal should subscribe nothing")
+
+	t.Run("a frame without data is refused", func(t *testing.T) {
+		t.Parallel()
+		ex, conn, _, recorder, requests := newRenewalTestExchange(t, func(_ int32, w http.ResponseWriter, _ *http.Request) {
+			writeListenKeyReply(t, w, false)
+		})
+		err := ex.processListenKeyExpired(t.Context(), conn, []byte(`{"stream":"expired"}`), asset.USDTMarginedFutures)
+		require.ErrorIs(t, err, errUnhandledStreamEvent, "processListenKeyExpired must refuse a frame without data")
+		assert.ErrorIs(t, err, jsonparser.KeyPathNotFoundError, "processListenKeyExpired should wrap the missing data's error")
+		assert.Empty(t, relayedPayloads(ex), "a refused frame should relay nothing")
+		assert.Empty(t, awaitingListenKeys(&ex.listenKeyExpiries, asset.USDTMarginedFutures), "a refused frame should leave no expiry awaiting")
+		assert.Never(t, func() bool { return requests.Load() > 1 || len(recorder.recorded()) > 1 }, 100*time.Millisecond, time.Millisecond, "a refused frame should renew nothing")
+	})
+
+	for _, tc := range []struct {
+		name, frame, listenKey string
+	}{
+		{name: "an event naming no listen key takes its stream's", frame: `{"stream":"closed","data":{"e":"eventStreamTerminated","E":1793646860552}}`, listenKey: "closed"},
+		{name: "an event with an empty listen key takes its stream's", frame: `{"stream":"closed","data":{"e":"eventStreamTerminated","E":1793646860552,"listenKey":""}}`, listenKey: "closed"},
+		{name: "an event's listen key is taken over its stream's", frame: `{"stream":"closed","data":{"e":"eventStreamTerminated","E":1793646860552,"listenKey":"named"}}`, listenKey: "named"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex, conn, _, recorder, _ := newRenewalTestExchange(t, func(_ int32, w http.ResponseWriter, _ *http.Request) {
+				writeListenKeyReply(t, w, false)
+			})
+			require.NoError(t, ex.processListenKeyExpired(t.Context(), conn, []byte(tc.frame), asset.USDTMarginedFutures), "the end of the stream must be handled")
+			require.Eventually(t, func() bool { return len(recorder.recorded()) == 2 }, 30*time.Second, time.Millisecond, "the renewal must subscribe the new listen key")
+			var relayed []any
+			require.Eventually(t, func() bool {
+				relayed = append(relayed, relayedPayloads(ex)...)
+				return len(relayed) >= 2
+			}, 30*time.Second, time.Millisecond, "the end of the stream and its answer must be relayed")
+			ended := &ListenKeyExpired{EventType: "eventStreamTerminated", EventTime: fixtureTime(1793646860552), ListenKey: tc.listenKey, Asset: asset.USDTMarginedFutures}
+			assert.Equal(t, []any{ended, ListenKeyRenewed{Asset: asset.USDTMarginedFutures, ExpiredListenKey: tc.listenKey}}, relayed, "the end of the stream and its answer should carry the listen key that ended")
+		})
+	}
+
+	t.Run("an expiry a consumer changes awaits a ListenKeyRenewed for the key that expired", func(t *testing.T) {
+		t.Parallel()
+		held := newHeldRequest()
+		ex, conn, _, recorder, _ := newRenewalTestExchange(t, func(n int32, w http.ResponseWriter, _ *http.Request) {
+			if n == 2 {
+				held.hold()
+			}
+			writeListenKeyReply(t, w, false)
+		})
+		relayedPayloads(ex)
+		changed := make(chan struct{})
+		go func() {
+			defer close(changed)
+			select {
+			case p := <-ex.Websocket.DataHandler.C:
+				if expiry, ok := p.Data.(*ListenKeyExpired); assert.True(t, ok, "the expiry should be relayed first") {
+					expiry.ListenKey = "changed"
+				}
+			case <-t.Context().Done():
+			}
+		}()
+		require.NoError(t, ex.processListenKeyExpired(t.Context(), conn, listenKeyExpiredFrame("expired"), asset.USDTMarginedFutures), "the expiry must be handled")
+		waitFor(t, changed, "the consumer must change the expiry it receives")
+		waitFor(t, held.entered, "the renewal must request its listen key")
+		assert.Equal(t, []string{"expired"}, awaitingListenKeys(&ex.listenKeyExpiries, asset.USDTMarginedFutures), "the expiry should await a ListenKeyRenewed for the key that expired")
+		close(held.release)
+		require.Eventually(t, func() bool { return len(recorder.recorded()) == 2 }, 30*time.Second, time.Millisecond, "the renewal must subscribe the new listen key")
+		var relayed []any
+		require.Eventually(t, func() bool {
+			relayed = append(relayed, relayedPayloads(ex)...)
+			return len(relayed) > 0
+		}, 30*time.Second, time.Millisecond, "the renewal must relay a ListenKeyRenewed")
+		assert.Equal(t, []any{ListenKeyRenewed{Asset: asset.USDTMarginedFutures, ExpiredListenKey: "expired"}}, relayed, "the renewal should answer the key that expired")
+	})
+
+	t.Run("an expiry DataHandler refuses awaits no ListenKeyRenewed", func(t *testing.T) {
+		t.Parallel()
+		held := newHeldRequest()
+		ex, conn, _, recorder, _ := newRenewalTestExchange(t, func(n int32, w http.ResponseWriter, _ *http.Request) {
+			if n == 2 {
+				held.hold()
+			}
+			writeListenKeyReply(t, w, false)
+		})
+		var filled int
+		for ex.Websocket.DataHandler.Send(t.Context(), filled) == nil {
+			filled++
 		}
+		require.Error(t, ex.processListenKeyExpired(t.Context(), conn, listenKeyExpiredFrame("expired"), asset.USDTMarginedFutures), "processListenKeyExpired must report the expiry DataHandler refused")
+		waitFor(t, held.entered, "the refused expiry must still renew the stream")
+		assert.Empty(t, awaitingListenKeys(&ex.listenKeyExpiries, asset.USDTMarginedFutures), "an expiry consumers did not receive should await no ListenKeyRenewed")
+		close(held.release)
+		require.Eventually(t, func() bool { return len(recorder.recorded()) == 2 }, 30*time.Second, time.Millisecond, "the renewal must subscribe the new listen key")
+	})
+
+	t.Run("an expiry awaits its ListenKeyRenewed before its renewal starts", func(t *testing.T) {
+		t.Parallel()
+		ex, conn, _, recorder, requests := newRenewalTestExchange(t, func(_ int32, w http.ResponseWriter, _ *http.Request) {
+			writeListenKeyReply(t, w, false)
+		})
+		relayedPayloads(ex)
+		// The handler parks recording the expiry while the lock is held, and a renewal started before then reads its
+		// credentials meanwhile, as its listen key request does before taking the lock
+		renewalStarted := make(chan struct{})
+		ctx := credentialsWatchingContext{Context: t.Context(), onCredentials: sync.OnceFunc(func() { close(renewalStarted) })}
+		ex.listenKeyExpiries.mu.Lock()
+		unlock := sync.OnceFunc(ex.listenKeyExpiries.mu.Unlock)
+		defer unlock()
+		processed := make(chan error, 1)
+		go func() {
+			processed <- ex.processListenKeyExpired(ctx, conn, listenKeyExpiredFrame("expired"), asset.USDTMarginedFutures)
+		}()
+		require.Eventually(t, func() bool { return len(ex.Websocket.DataHandler.C) == 1 }, 30*time.Second, time.Millisecond, "the expiry must be relayed")
+		assert.Never(t, func() bool {
+			select {
+			case <-renewalStarted:
+				return true
+			default:
+				return false
+			}
+		}, 100*time.Millisecond, time.Millisecond, "the renewal should not start before the expiry awaits its ListenKeyRenewed")
+		assert.Equal(t, int32(1), requests.Load(), "the renewal should request no listen key before the expiry awaits its ListenKeyRenewed")
+		unlock()
+		receiveNoError(t, processed, "the expiry must be handled")
+		require.Eventually(t, func() bool { return len(recorder.recorded()) == 2 }, 30*time.Second, time.Millisecond, "the renewal must subscribe the new listen key")
+		var relayed []any
+		require.Eventually(t, func() bool {
+			relayed = append(relayed, relayedPayloads(ex)...)
+			return len(listenKeyRenewals(relayed)) > 0
+		}, 30*time.Second, time.Millisecond, "the renewal must relay a ListenKeyRenewed")
+		expired := &ListenKeyExpired{EventType: "listenKeyExpired", EventTime: fixtureTime(1791284812500), ListenKey: "expired", Asset: asset.USDTMarginedFutures}
+		assert.Equal(t, []any{expired, ListenKeyRenewed{Asset: asset.USDTMarginedFutures, ExpiredListenKey: "expired"}}, relayed, "the renewal should answer the expiry relayed before it")
+	})
+
+	t.Run("each expiry before a renewal is answered once", func(t *testing.T) {
+		t.Parallel()
+		// Listen key request 1 is the first subscription's, 2 the first expiry's renewal's, held until the second
+		// expiry's renewal has subscribed, and 3 the second's
+		held := newHeldRequest()
+		ex, conn, _, recorder, _ := newRenewalTestExchange(t, func(n int32, w http.ResponseWriter, _ *http.Request) {
+			if n == 2 {
+				held.hold()
+			}
+			writeListenKeyReply(t, w, false)
+		})
+		expiry := listenKeyExpiredFrame("expired")
+		require.NoError(t, ex.processListenKeyExpired(t.Context(), conn, expiry, asset.USDTMarginedFutures), "the first expiry must be handled")
+		waitFor(t, held.entered, "the first expiry's renewal must request its listen key")
+		require.NoError(t, ex.processListenKeyExpired(t.Context(), conn, expiry, asset.USDTMarginedFutures), "the second expiry must be handled")
+		require.Eventually(t, func() bool { return len(recorder.recorded()) == 2 }, 30*time.Second, time.Millisecond, "the second expiry's renewal must subscribe")
+		close(held.release)
+		require.Eventually(t, func() bool { return len(recorder.recorded()) == 3 }, 30*time.Second, time.Millisecond, "the first expiry's renewal must subscribe")
+		var relayed []any
+		require.Eventually(t, func() bool {
+			relayed = append(relayed, relayedPayloads(ex)...)
+			return len(relayed) >= 4
+		}, 30*time.Second, time.Millisecond, "both expiries and their answers must be relayed")
+		assert.Never(t, func() bool { return len(ex.Websocket.DataHandler.C) > 0 }, 100*time.Millisecond, time.Millisecond, "the first expiry's renewal should relay nothing once the second has answered both")
+		expired := &ListenKeyExpired{EventType: "listenKeyExpired", EventTime: fixtureTime(1791284812500), ListenKey: "expired", Asset: asset.USDTMarginedFutures}
+		renewed := ListenKeyRenewed{Asset: asset.USDTMarginedFutures, ExpiredListenKey: "expired"}
+		assert.Equal(t, []any{expired, expired, renewed, renewed}, relayed, "both expiries should be relayed, then each answered once")
+	})
+
+	for _, tc := range []struct {
+		name      string
+		subscribe func(*testing.T, *Exchange, asset.Item)
+	}{
+		{"an expiry its renewal leaves unanswered is answered by a later flush's subscription", func(t *testing.T, ex *Exchange, a asset.Item) {
+			t.Helper()
+			ex.Websocket.SetCanUseAuthenticatedEndpoints(false)
+			require.NoError(t, ex.Websocket.FlushChannels(t.Context()), "a flush without the stream must not error")
+			require.Nil(t, ex.Websocket.GetSubscription(&subscription.Subscription{Channel: userDataStreamChannel, Asset: a}), "the flush must unsubscribe the stream")
+			ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+			require.NoError(t, ex.Websocket.FlushChannels(t.Context()), "a flush wanting the stream must not error")
+		}},
+		{"an expiry its renewal leaves unanswered is answered once connected again", func(t *testing.T, ex *Exchange, _ asset.Item) {
+			t.Helper()
+			require.NoError(t, shutdownWithin(ex), "Shutdown must not error with the renewal's retry pending")
+			require.NoError(t, ex.Websocket.Connect(t.Context()), "Connect must not error")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			// Listen key request 1 is the connection's subscription's and 2 the renewal's, refused, whose retry waits longer
+			// than the case lasts; the stream is then subscribed again with a new key
+			product := userDataRetryProducts[0]
+			v := &userDataRetryVenue{refuseKey: func(n int32) bool { return n == 2 }, listenKey: func(n int32) string {
+				if n == 1 {
+					return testListenKey
+				}
+				return "renewedListenKey"
+			}}
+			ex := newUserDataRetryExchange(t, product, v, time.Hour)
+			require.NoError(t, ex.Websocket.Connect(t.Context()), "Connect must not error")
+			conn, err := ex.Websocket.GetConnection(product.filter)
+			require.NoError(t, err, "GetConnection must not error")
+			require.NoError(t, product.handle(ex, t.Context(), conn, fixtureFrame(t, "testdata/wsUFuturesUserData.jsonl", "listenKeyExpired")), "the expiry must be handled")
+			var relayed []any
+			require.Eventually(t, func() bool {
+				relayed = append(relayed, relayedPayloads(ex)...)
+				return slices.ContainsFunc(relayed, func(p any) bool {
+					err, ok := p.(error)
+					return ok && errors.Is(err, errListenKeyExpired)
+				})
+			}, 30*time.Second, time.Millisecond, "the refused renewal must be reported")
+			tc.subscribe(t, ex, product.a)
+			assert.Equal(t, []any{ListenKeyRenewed{Asset: product.a, ExpiredListenKey: testListenKey}}, listenKeyRenewals(append(relayed, relayedPayloads(ex)...)), "the later subscription should answer the expiry once")
+			assert.Empty(t, awaitingListenKeys(&ex.listenKeyExpiries, product.a), "the answered expiry should no longer await a ListenKeyRenewed")
+		})
 	}
-	assert.Equal(t, len(expiries), failed, "each failed renewal should relay its error")
-	assert.Equal(t, len(expiries), expired, "each expiry should be relayed")
-	assert.Zero(t, unexpectedRenewed, "a failed renewal should relay no ListenKeyRenewed")
-	assert.Len(t, recorder.recorded(), len(expiries), "a failed renewal should subscribe nothing")
 }
 
 // newRenewalTestExchange returns an exchange whose USDⓈ-M private connection has subscribed its user data stream, its
@@ -4297,6 +4557,88 @@ func writeListenKeyReply(t *testing.T, w http.ResponseWriter, fail bool) {
 	assert.NoError(t, err, "Write should not error")
 }
 
+// renewedListenKeys are the listen keys serveRenewedListenKeys returns, by request path, each a key other than the
+// fixtures' as Binance returns once a key has ended
+var renewedListenKeys = map[string]string{
+	"/fapi/v1/listenKey":         "renewedUSDTMarginedListenKey",
+	"/dapi/v1/listenKey":         "renewedCoinMarginedListenKey",
+	"/eapi/v1/listenKey":         "renewedOptionsListenKey",
+	"/sapi/v2/margin/listen-key": "renewedMarginListenKey",
+}
+
+// serveRenewedListenKeys serves ex's listen key requests itself, as the mock fixtures return the keys the tests expire
+func serveRenewedListenKeys(t *testing.T, ex *Exchange) {
+	t.Helper()
+	s := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		listenKey, ok := renewedListenKeys[r.URL.Path]
+		if !assert.Truef(t, ok, "only listen key requests should be served, not %s", r.URL.Path) {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		_, err := fmt.Fprintf(w, `{"listenKey":%q}`, listenKey)
+		assert.NoError(t, err, "Write should not error")
+	}))
+	s.Start()
+	for _, u := range []exchange.URL{exchange.RestUSDTMargined, exchange.RestCoinMargined, exchange.RestOptions, exchange.RestSpotSupplementary} {
+		require.NoErrorf(t, ex.API.Endpoints.SetRunningURL(u.String(), s.URL), "SetRunningURL must not error for %s", u)
+	}
+}
+
+// awaitListenKeyExpiry records an expiry of the USDⓈ-M listen key "expired" after a request for ex's account returned
+// it, as for an earlier subscription's stream
+func awaitListenKeyExpiry(t *testing.T, ex *Exchange) {
+	t.Helper()
+	returnListenKey(t, ex, asset.USDTMarginedFutures, "expired")
+	ex.listenKeyExpiries.add(asset.USDTMarginedFutures, "expired")
+}
+
+// listenKeyExpiredFrame returns a user data frame of the listenKeyExpired event for listenKey, on its stream
+func listenKeyExpiredFrame(listenKey string) []byte {
+	return []byte(`{"stream":"` + listenKey + `","data":{"e":"listenKeyExpired","E":1791284812500,"listenKey":"` + listenKey + `"}}`)
+}
+
+// accountKey returns the API key of the credentials ex signs with, the account its listen key requests are made for
+func accountKey(t *testing.T, ex *Exchange) string {
+	t.Helper()
+	creds, err := ex.GetCredentials(t.Context())
+	require.NoError(t, err, "GetCredentials must not error")
+	return creds.Key
+}
+
+// returnListenKey records listenKey as returned for an asset to a request made for ex's account, as an earlier
+// subscription's request would
+func returnListenKey(t *testing.T, ex *Exchange, a asset.Item, listenKey string) {
+	t.Helper()
+	ex.listenKeyExpiries.returned(a, listenKey, ex.listenKeyExpiries.requesting(accountKey(t, ex)))
+}
+
+// awaitingListenKeys returns the listen keys of an asset's expiries awaiting a ListenKeyRenewed, in the order they were
+// recorded, or nil when none awaits
+func awaitingListenKeys(l *listenKeyExpiries, a asset.Item) []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	expiries := l.awaiting[a]
+	if len(expiries) == 0 {
+		return nil
+	}
+	listenKeys := make([]string, len(expiries))
+	for i := range expiries {
+		listenKeys[i] = expiries[i].listenKey
+	}
+	return listenKeys
+}
+
+// listenKeyRenewals returns the ListenKeyRenewed events among payloads, in order
+func listenKeyRenewals(payloads []any) []any {
+	var renewals []any
+	for _, payload := range payloads {
+		if renewal, ok := payload.(ListenKeyRenewed); ok {
+			renewals = append(renewals, renewal)
+		}
+	}
+	return renewals
+}
+
 // TestRenewUserDataStream ensures that a failed renewal of an expired listen key is tried again while the stream is
 // subscribed, as no user data arrives until one succeeds, beside any subscription retry of the asset, and that the
 // retries end once one has succeeded or the stream is no longer subscribed, without undoing an unsubscription made
@@ -4311,8 +4653,9 @@ func TestRenewUserDataStream(t *testing.T) {
 	}
 	expire := func(t *testing.T, ex *Exchange, conn websocket.Connection) {
 		t.Helper()
-		require.NoError(t, ex.processListenKeyExpired(t.Context(), conn, []byte(`{"e":"listenKeyExpired","E":1791284812500,"listenKey":"expired"}`), asset.USDTMarginedFutures), "the expiry must be handled")
+		require.NoError(t, ex.processListenKeyExpired(t.Context(), conn, listenKeyExpiredFrame("expired"), asset.USDTMarginedFutures), "the expiry must be handled")
 	}
+	expired := &ListenKeyExpired{EventType: "listenKeyExpired", EventTime: fixtureTime(1791284812500), ListenKey: "expired", Asset: asset.USDTMarginedFutures}
 	for _, tc := range []struct {
 		name  string
 		fails func(n int32) bool
@@ -4349,51 +4692,99 @@ func TestRenewUserDataStream(t *testing.T) {
 			expire(t, ex, conn)
 			if tc.end == nil {
 				require.Eventually(t, func() bool { return len(recorder.recorded()) == 2 }, 30*time.Second, time.Millisecond, "the renewed listen key must be subscribed")
-				renewalEvents := 0
-				require.Eventually(t, func() bool {
-					for _, payload := range relayedPayloads(ex) {
-						if _, ok := payload.(ListenKeyRenewed); ok {
-							renewalEvents++
-						}
-					}
-					return renewalEvents == 1
-				}, 30*time.Second, time.Millisecond, "a renewal that succeeds on a retry must relay one ListenKeyRenewed")
 			} else {
 				require.Eventually(t, func() bool { return requests.Load() >= 4 }, 30*time.Second, time.Millisecond, "the failed renewal must be tried again")
 				tc.end(t, ex, conn, s)
 			}
 			require.Eventually(t, func() bool { return !renewing(ex) }, 30*time.Second, time.Millisecond, "the renewal must stop being tried")
-			if tc.end != nil {
+			// The retry has ended, so every relay it makes has been made: the expiry, the failure of each attempt and, once
+			// one succeeds, the expiry's answer
+			relayed := relayedPayloads(ex)
+			require.NotEmpty(t, relayed, "the expiry must be relayed")
+			assert.Equal(t, expired, relayed[0], "the expiry should be relayed first")
+			failures := relayed[1:]
+			if tc.end == nil {
+				require.Len(t, relayed, 3, "the expiry, the renewal's failure and the expiry's answer alone must be relayed")
+				assert.Equal(t, ListenKeyRenewed{Asset: asset.USDTMarginedFutures, ExpiredListenKey: "expired"}, relayed[2], "a renewal that succeeds on a retry should answer the expiry once")
+				failures = relayed[1:2]
+				assert.Equal(t, int32(3), requests.Load(), "the renewal should be tried until it succeeds, and no more")
+				requests := recorder.recorded()
+				require.Len(t, requests, 2, "the renewed listen key must be subscribed once")
+				assert.Equal(t, DerivativesStreamRequest{Method: "SUBSCRIBE", Params: []any{testListenKey}, ID: requests[1].ID}, requests[1], "the retry should subscribe the new listen key")
+				assert.Empty(t, awaitingListenKeys(&ex.listenKeyExpiries, asset.USDTMarginedFutures), "the answered expiry should no longer await a ListenKeyRenewed")
+			} else {
 				assert.Len(t, recorder.recorded(), 1, "a stream no longer subscribed should not be subscribed again")
-				for _, payload := range relayedPayloads(ex) {
-					_, ok := payload.(ListenKeyRenewed)
-					assert.False(t, ok, "a renewal that does not subscribe should relay no ListenKeyRenewed")
-				}
-				return
+				assert.Equal(t, []string{"expired"}, awaitingListenKeys(&ex.listenKeyExpiries, asset.USDTMarginedFutures), "the expiry should await the stream's next subscription")
 			}
-			assert.Equal(t, int32(3), requests.Load(), "the renewal should be tried until it succeeds, and no more")
-			assert.Len(t, recorder.recorded(), 2, "the renewed listen key should be subscribed once")
+			require.NotEmpty(t, failures, "the failed attempts must be relayed")
+			for _, payload := range failures {
+				err, ok := payload.(error)
+				if assert.True(t, ok, "a failed attempt should relay an error") {
+					assert.ErrorIs(t, err, errListenKeyExpired, "a failed attempt should relay its failure as the expiry's renewal's")
+				}
+			}
 		})
 	}
 
 	t.Run("tried again after the context that asked for it ends", func(t *testing.T) {
 		t.Parallel()
-		// Listen key request 1 is the first subscription's, 2 the renewal's and 3 its retry's
+		// A keepalive loop's context ends with the loop, which a replacement of its subscription ends while the stream stays
+		// wanted
+		ctx, cancel := context.WithCancel(t.Context())
+		// Listen key request 1 is the first subscription's, 2 the renewal's and 3 and 4 its retry's. The retry makes one
+		// request at a time, so holding request 3 until ctx is cancelled after the check keeps it from succeeding before
+		// then, and failing request 3 leaves its success to a request made after cancellation. If the hold's 30 s deadline
+		// ends it instead, the case fails
 		ex, conn, _, recorder, requests := newRenewalTestExchange(t, func(n int32, w http.ResponseWriter, _ *http.Request) {
-			writeListenKeyReply(t, w, n == 2)
+			if n == 3 {
+				select {
+				case <-ctx.Done():
+				case <-time.After(30 * time.Second):
+					assert.Fail(t, "the retry's listen key request should be released once the renewal has been checked")
+				}
+			}
+			writeListenKeyReply(t, w, n == 2 || n == 3)
 		})
 		ex.userDataRetry.mu.Lock()
 		ex.userDataRetry.delay = 50 * time.Millisecond
 		ex.userDataRetry.mu.Unlock()
-		// A keepalive loop's context ends with the loop, which a replacement of its subscription ends while the stream stays
-		// wanted
-		ctx, cancel := context.WithCancel(t.Context())
 		ex.renewUserDataStream(ctx, conn, asset.USDTMarginedFutures, errTestRetryAttempt)
 		require.True(t, renewing(ex), "the failed renewal must be tried again")
 		cancel()
 		require.Eventually(t, func() bool { return len(recorder.recorded()) == 2 }, 30*time.Second, time.Millisecond, "the renewal must be tried again after the context that asked for it ends")
 		require.Eventually(t, func() bool { return !renewing(ex) }, 30*time.Second, time.Millisecond, "the renewal must stop being tried")
-		assert.Equal(t, int32(3), requests.Load(), "the renewal should be tried until it succeeds, and no more")
+		assert.Equal(t, int32(4), requests.Load(), "the renewal should be tried until it succeeds, and no more")
+		// The retry has ended, so every relay it makes has been made: the renewal's failure and its first retry's, and no
+		// ListenKeyRenewed, as no expiry awaits one
+		relayed := relayedPayloads(ex)
+		require.Len(t, relayed, 2, "the two failed attempts alone must be relayed")
+		for _, payload := range relayed {
+			err, ok := payload.(error)
+			if assert.True(t, ok, "a failed attempt should relay an error") {
+				assert.ErrorIs(t, err, errTestRetryAttempt, "a failed attempt should relay its failure as the renewal's")
+			}
+		}
+	})
+
+	t.Run("a ListenKeyRenewed DataHandler refuses neither fails nor repeats the renewal", func(t *testing.T) {
+		t.Parallel()
+		ex, conn, _, recorder, requests := newRenewalTestExchange(t, func(_ int32, w http.ResponseWriter, _ *http.Request) {
+			writeListenKeyReply(t, w, false)
+		})
+		awaitListenKeyExpiry(t, ex)
+		var filled int
+		for ex.Websocket.DataHandler.Send(t.Context(), filled) == nil {
+			filled++
+		}
+		// A successful renewal returns once it has relayed, so it is checked as it returns
+		ex.renewUserDataStream(t.Context(), conn, asset.USDTMarginedFutures, errListenKeyExpired)
+		assert.False(t, renewing(ex), "the renewal should not be tried again")
+		assert.Equal(t, int32(2), requests.Load(), "the renewal should request one listen key")
+		assert.Len(t, recorder.recorded(), 2, "the renewal should subscribe once")
+		assert.Empty(t, awaitingListenKeys(&ex.listenKeyExpiries, asset.USDTMarginedFutures), "the expiry should be answered though its ListenKeyRenewed was refused")
+		relayed := relayedPayloads(ex)
+		assert.Len(t, relayed, filled, "DataHandler should hold only what filled it")
+		assert.Empty(t, listenKeyRenewals(relayed), "the refused ListenKeyRenewed should not be relayed later")
 	})
 
 	t.Run("requests no listen key once the stream is no longer subscribed", func(t *testing.T) {
@@ -4514,6 +4905,7 @@ func TestRenewUserDataStream(t *testing.T) {
 				writeListenKeyReply(t, w, n > 1 && n < tc.held)
 			})
 			// The renewal is run here rather than from an expiry, so that the test can wait for it to return
+			awaitListenKeyExpiry(t, ex)
 			renewed := make(chan struct{})
 			go func() {
 				defer close(renewed)
@@ -4561,10 +4953,500 @@ func TestRenewUserDataStream(t *testing.T) {
 				methods = append(methods, req.Method)
 			}
 			assert.Equal(t, []string{"SUBSCRIBE", "UNSUBSCRIBE"}, methods, "the renewal should not subscribe the stream unsubscribed during its request")
-			for _, payload := range relayedPayloads(ex) {
-				_, ok := payload.(ListenKeyRenewed)
-				assert.False(t, ok, "a renewal whose key arrives after the stream was unsubscribed should relay no ListenKeyRenewed")
+			assert.Empty(t, listenKeyRenewals(relayedPayloads(ex)), "a renewal whose key arrives after the stream was unsubscribed should relay no ListenKeyRenewed")
+			assert.Equal(t, []string{"expired"}, awaitingListenKeys(&ex.listenKeyExpiries, asset.USDTMarginedFutures), "the expiry should await the stream's next subscription")
+		})
+	}
+
+	t.Run("an expiry joining a retry for another reason is answered when the retry succeeds", func(t *testing.T) {
+		t.Parallel()
+		// Listen key request 1 is the first subscription's, 2 the keepalive renewal's, refused, 3 its retry's, held until
+		// the expiry of the first subscription's key has been handled and its renewal, 4, has been refused too, and then
+		// answered with the key that replaces it
+		held := newHeldRequest()
+		ex, conn, _, _, _ := newRenewalTestExchange(t, func(n int32, w http.ResponseWriter, _ *http.Request) {
+			if n == 3 {
+				held.hold()
+				_, err := w.Write([]byte(`{"listenKey":"renewed"}`))
+				assert.NoError(t, err, "Write should not error")
+				return
 			}
+			writeListenKeyReply(t, w, n == 2 || n == 4)
+		})
+		ex.renewUserDataStream(t.Context(), conn, asset.USDTMarginedFutures, errTestRetryAttempt)
+		waitFor(t, held.entered, "the failed renewal must be tried again")
+		require.NoError(t, ex.processListenKeyExpired(t.Context(), conn, listenKeyExpiredFrame(testListenKey), asset.USDTMarginedFutures), "the expiry must be handled")
+		var relayed []any
+		require.Eventually(t, func() bool {
+			relayed = append(relayed, relayedPayloads(ex)...)
+			return slices.ContainsFunc(relayed, func(p any) bool {
+				err, ok := p.(error)
+				return ok && errors.Is(err, errListenKeyExpired)
+			})
+		}, 30*time.Second, time.Millisecond, "the expiry's refused renewal must be reported")
+		close(held.release)
+		require.Eventually(t, func() bool { return !renewing(ex) }, 30*time.Second, time.Millisecond, "the retry must stop being tried once it succeeds")
+		assert.Equal(t, []any{ListenKeyRenewed{Asset: asset.USDTMarginedFutures, ExpiredListenKey: testListenKey}}, listenKeyRenewals(append(relayed, relayedPayloads(ex)...)), "the retry's subscription, whose key replaces the one that ended, should answer the expiry once")
+	})
+}
+
+func TestRenewListenKey(t *testing.T) {
+	t.Parallel()
+	refused := func(req *DerivativesStreamRequest) []byte {
+		return fmt.Appendf(nil, `{"error":{"code":2,"msg":"Invalid request"},"id":%d}`, req.ID)
+	}
+	for _, tc := range []struct {
+		name   string
+		a      asset.Item
+		reason error
+		reply  func(*DerivativesStreamRequest) []byte
+		// returned is a listen key Binance returned for the asset before the renewal, if any
+		returned string
+		// awaiting are the listen keys of the expiries awaiting a ListenKeyRenewed before the renewal
+		awaiting []string
+		// acknowledged runs once Binance has acknowledged the renewal's subscription, before the renewal takes the
+		// acknowledgement, as when the reader handles an expiry that arrived after it, given the account's API key
+		acknowledged func(ex *Exchange, account string)
+		// wanted answers the renewal's checks in turn, once its listen key arrives and once its subscription is
+		// acknowledged, each answering true when unset
+		wanted []bool
+		// fullRelay fills DataHandler before the renewal
+		fullRelay     bool
+		err           error
+		subscribed    bool
+		renewed       []string
+		awaitingAfter []string
+	}{
+		{name: "an awaiting expiry is answered", a: asset.USDTMarginedFutures, reason: errListenKeyExpired, awaiting: []string{"expired"}, subscribed: true, renewed: []string{"expired"}},
+		{name: "a renewal for another reason answers an awaiting expiry", a: asset.USDTMarginedFutures, reason: errTestRetryAttempt, awaiting: []string{"expired"}, subscribed: true, renewed: []string{"expired"}},
+		{name: "each awaiting expiry is answered once in order", a: asset.USDTMarginedFutures, reason: errListenKeyExpired, awaiting: []string{"first", "second"}, subscribed: true, renewed: []string{"first", "second"}},
+		{name: "a renewal with no expiry awaiting is not reported", a: asset.USDTMarginedFutures, reason: errListenKeyExpired, subscribed: true},
+		{name: "an expiry of the key it subscribed recorded as acknowledged awaits a replacement", a: asset.USDTMarginedFutures, reason: errTestRetryAttempt, returned: testListenKey, acknowledged: func(ex *Exchange, _ string) { ex.listenKeyExpiries.add(asset.USDTMarginedFutures, testListenKey) }, subscribed: true, awaitingAfter: []string{testListenKey}},
+		{name: "an expiry of the key it replaces recorded as acknowledged is answered", a: asset.USDTMarginedFutures, reason: errTestRetryAttempt, returned: "expired", acknowledged: func(ex *Exchange, _ string) { ex.listenKeyExpiries.add(asset.USDTMarginedFutures, "expired") }, subscribed: true, renewed: []string{"expired"}},
+		{name: "an expiry of a key returned since it requested its own awaits a replacement", a: asset.USDTMarginedFutures, reason: errTestRetryAttempt, returned: "expired", acknowledged: func(ex *Exchange, account string) {
+			ex.listenKeyExpiries.returned(asset.USDTMarginedFutures, "newer", ex.listenKeyExpiries.requesting(account))
+			ex.listenKeyExpiries.add(asset.USDTMarginedFutures, "newer")
+		}, subscribed: true, awaitingAfter: []string{"newer"}},
+		{name: "an earlier expiry is answered while one of the key it subscribed awaits", a: asset.USDTMarginedFutures, reason: errListenKeyExpired, returned: testListenKey, awaiting: []string{"expired"}, acknowledged: func(ex *Exchange, _ string) { ex.listenKeyExpiries.add(asset.USDTMarginedFutures, testListenKey) }, subscribed: true, renewed: []string{"expired"}, awaitingAfter: []string{testListenKey}},
+		{name: "a stream no longer wanted is neither subscribed nor reported", a: asset.USDTMarginedFutures, reason: errListenKeyExpired, awaiting: []string{"expired"}, wanted: []bool{false}, awaitingAfter: []string{"expired"}},
+		{name: "a stream no longer wanted once subscribed is not reported", a: asset.USDTMarginedFutures, reason: errListenKeyExpired, awaiting: []string{"expired"}, wanted: []bool{true, false}, subscribed: true, awaitingAfter: []string{"expired"}},
+		{name: "a renewal without a listen key is not reported", a: asset.Spot, reason: errListenKeyExpired, awaiting: []string{"expired"}, err: asset.ErrNotSupported, awaitingAfter: []string{"expired"}},
+		{name: "a refused subscription is not reported", a: asset.USDTMarginedFutures, reason: errListenKeyExpired, awaiting: []string{"expired"}, reply: refused, err: errStreamRequestRejected, subscribed: true, awaitingAfter: []string{"expired"}},
+		{name: "a full DataHandler does not fail the renewal", a: asset.USDTMarginedFutures, reason: errListenKeyExpired, awaiting: []string{"expired"}, fullRelay: true, subscribed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			// The stream server reads ex and account only once the renewal has sent its subscription, after both are set
+			var ex *Exchange
+			var account string
+			recorder := &streamRequestRecorder{reply: func(req *DerivativesStreamRequest) []byte {
+				if tc.acknowledged != nil {
+					tc.acknowledged(ex, account)
+				}
+				if tc.reply != nil {
+					return tc.reply(req)
+				}
+				return nil
+			}}
+			ex = newDerivativesWsTestExchange(t, recorder)
+			conn, err := ex.Websocket.GetConnection(usdtmPrivateFilter)
+			require.NoError(t, err, "GetConnection must not error")
+			account = accountKey(t, ex)
+			ex.listenKeyExpiries.requesting(account)
+			if tc.returned != "" {
+				returnListenKey(t, ex, tc.a, tc.returned)
+			}
+			for _, listenKey := range tc.awaiting {
+				ex.listenKeyExpiries.add(tc.a, listenKey)
+			}
+			var filled int
+			if tc.fullRelay {
+				for ex.Websocket.DataHandler.Send(t.Context(), filled) == nil {
+					filled++
+				}
+			}
+			var checks int
+			wanted := func() bool {
+				checks++
+				return checks > len(tc.wanted) || tc.wanted[checks-1]
+			}
+			err = ex.renewListenKey(t.Context(), conn, tc.a, tc.reason, wanted)
+			if tc.err != nil {
+				require.ErrorIs(t, err, tc.err, "renewListenKey must return the cause of the failed renewal")
+				assert.ErrorIs(t, err, tc.reason, "renewListenKey should return the failure as the renewal's after its reason")
+			} else {
+				require.NoError(t, err, "renewListenKey must not error")
+			}
+			requests := recorder.recorded()
+			if tc.subscribed {
+				require.Len(t, requests, 1, "the renewal must subscribe once")
+				assert.Equal(t, DerivativesStreamRequest{Method: "SUBSCRIBE", Params: []any{testListenKey}, ID: requests[0].ID}, requests[0], "the renewal should subscribe the new listen key")
+			} else {
+				assert.Empty(t, requests, "the renewal should subscribe nothing")
+			}
+			relayed := relayedPayloads(ex)
+			if tc.fullRelay {
+				assert.Len(t, relayed, filled, "a full DataHandler should keep only what filled it")
+				relayed = slices.DeleteFunc(relayed, func(p any) bool { _, ok := p.(int); return ok })
+			}
+			if len(tc.renewed) == 0 {
+				assert.Empty(t, relayed, "the renewal should report nothing")
+			} else {
+				renewals := make([]any, len(tc.renewed))
+				for i, listenKey := range tc.renewed {
+					renewals[i] = ListenKeyRenewed{Asset: tc.a, ExpiredListenKey: listenKey}
+				}
+				assert.Equal(t, renewals, relayed, "the renewal should answer each expiry its key replaces once, in order")
+			}
+			assert.Equal(t, tc.awaitingAfter, awaitingListenKeys(&ex.listenKeyExpiries, tc.a), "an expiry should await a ListenKeyRenewed until one is relayed for it")
+		})
+	}
+}
+
+func TestPinCredentials(t *testing.T) {
+	t.Parallel()
+	t.Run("pins the exchange's credentials", func(t *testing.T) {
+		t.Parallel()
+		ex := newTradingTestExchange(t, func(http.ResponseWriter, *http.Request) {})
+		ctx, creds, err := ex.pinCredentials(t.Context())
+		require.NoError(t, err, "pinCredentials must not error")
+		assert.Equal(t, "test-key", creds.Key, "pinCredentials should return the exchange's credentials")
+		ex.SetCredentials(&accounts.Credentials{Key: "other-key", Secret: "other-secret"})
+		pinned, err := ex.GetCredentials(ctx)
+		require.NoError(t, err, "GetCredentials must not error")
+		assert.Equal(t, "test-key", pinned.Key, "a request under the context should sign with the credentials pinned")
+	})
+
+	t.Run("keeps a context's credentials", func(t *testing.T) {
+		t.Parallel()
+		ex := newTradingTestExchange(t, func(http.ResponseWriter, *http.Request) {})
+		parent := accounts.DeployCredentialsToContext(t.Context(), &accounts.Credentials{Key: "other-key", Secret: "other-secret"})
+		ctx, creds, err := ex.pinCredentials(parent)
+		require.NoError(t, err, "pinCredentials must not error")
+		assert.Same(t, parent, ctx, "pinCredentials should keep a context carrying credentials")
+		assert.Equal(t, "other-key", creds.Key, "pinCredentials should return the context's credentials")
+	})
+
+	t.Run("refuses without credentials", func(t *testing.T) {
+		t.Parallel()
+		ex := newTradingTestExchange(t, func(http.ResponseWriter, *http.Request) {})
+		ex.SkipAuthCheck, ex.API.AuthenticatedSupport = false, true
+		ex.SetCredentials(&accounts.Credentials{})
+		_, _, err := ex.pinCredentials(t.Context())
+		assert.ErrorIs(t, err, exchange.ErrCredentialsAreEmpty, "pinCredentials should refuse without credentials")
+	})
+}
+
+func TestRequestListenKey(t *testing.T) {
+	t.Parallel()
+	t.Run("a returned key is numbered after what the request found", func(t *testing.T) {
+		t.Parallel()
+		ex := newTradingTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+			assert.Equal(t, "/fapi/v1/listenKey", r.URL.Path, "the request should manage a listen key")
+			writeListenKeyReply(t, w, false)
+		})
+		awaitListenKeyExpiry(t, ex)
+		listenKey, req, err := ex.requestListenKey(t.Context(), asset.USDTMarginedFutures)
+		require.NoError(t, err, "requestListenKey must not error")
+		assert.Equal(t, testListenKey, listenKey, "requestListenKey should return the listen key Binance returned")
+		assert.Equal(t, listenKeyRequest{account: "test-key", number: 2}, req, "requestListenKey should return what was recorded before the request")
+		assert.Equal(t, []listenKeyEvent{{listenKey: "expired", number: 1}, {listenKey: testListenKey, number: 3}}, ex.listenKeyExpiries.keys[asset.USDTMarginedFutures], "the returned key should be recorded after the request")
+	})
+
+	t.Run("a failed request records no key", func(t *testing.T) {
+		t.Parallel()
+		ex := newTradingTestExchange(t, func(w http.ResponseWriter, _ *http.Request) {
+			writeListenKeyReply(t, w, true)
+		})
+		returnListenKey(t, ex, asset.USDTMarginedFutures, "expired")
+		listenKey, req, err := ex.requestListenKey(t.Context(), asset.USDTMarginedFutures)
+		var apiErr *APIError
+		require.ErrorAs(t, err, &apiErr, "requestListenKey must return the refusal")
+		assert.Equal(t, int64(-1001), apiErr.Code, "requestListenKey should return Binance's error code")
+		assert.Empty(t, listenKey, "requestListenKey should return no listen key")
+		assert.Equal(t, listenKeyRequest{account: "test-key", number: 1}, req, "requestListenKey should return what was recorded before the request")
+		assert.Equal(t, []listenKeyEvent{{listenKey: "expired", number: 1}}, ex.listenKeyExpiries.keys[asset.USDTMarginedFutures], "a failed request should record no key")
+	})
+
+	t.Run("a request for another account drops the previous account's expiries", func(t *testing.T) {
+		t.Parallel()
+		ex := newTradingTestExchange(t, func(w http.ResponseWriter, _ *http.Request) {
+			writeListenKeyReply(t, w, false)
+		})
+		awaitListenKeyExpiry(t, ex)
+		ctx := accounts.DeployCredentialsToContext(t.Context(), &accounts.Credentials{Key: "other-key", Secret: "other-secret"})
+		_, req, err := ex.requestListenKey(ctx, asset.USDTMarginedFutures)
+		require.NoError(t, err, "requestListenKey must not error")
+		assert.Equal(t, listenKeyRequest{account: "other-key", number: 2}, req, "requestListenKey should make the request for the context's account")
+		assert.Empty(t, awaitingListenKeys(&ex.listenKeyExpiries, asset.USDTMarginedFutures), "another account's request should drop the previous account's expiries")
+		assert.Equal(t, []listenKeyEvent{{listenKey: testListenKey, number: 3}}, ex.listenKeyExpiries.keys[asset.USDTMarginedFutures], "another account's request should keep only its own key")
+	})
+
+	t.Run("a request without credentials leaves the expiries", func(t *testing.T) {
+		t.Parallel()
+		ex := newTradingTestExchange(t, func(http.ResponseWriter, *http.Request) {
+			assert.Fail(t, "nothing should be requested without credentials")
+		})
+		awaitListenKeyExpiry(t, ex)
+		ex.SkipAuthCheck, ex.API.AuthenticatedSupport = false, true
+		ex.SetCredentials(&accounts.Credentials{})
+		_, _, err := ex.requestListenKey(t.Context(), asset.USDTMarginedFutures)
+		require.ErrorIs(t, err, exchange.ErrCredentialsAreEmpty, "requestListenKey must refuse a request without credentials")
+		assert.Equal(t, []string{"expired"}, awaitingListenKeys(&ex.listenKeyExpiries, asset.USDTMarginedFutures), "a refused request should leave the account's expiries awaiting")
+	})
+
+	t.Run("an asset without user data streams is refused", func(t *testing.T) {
+		t.Parallel()
+		ex := newTradingTestExchange(t, func(http.ResponseWriter, *http.Request) {
+			assert.Fail(t, "nothing should be requested for an asset without user data streams")
+		})
+		_, _, err := ex.requestListenKey(t.Context(), asset.Spot)
+		require.ErrorIs(t, err, asset.ErrNotSupported, "requestListenKey must refuse an asset without user data streams")
+		assert.Empty(t, ex.listenKeyExpiries.keys, "a refused request should record no key")
+	})
+}
+
+func TestListenKeyExpiriesRequesting(t *testing.T) {
+	t.Parallel()
+	var expiries listenKeyExpiries
+	assert.Equal(t, listenKeyRequest{account: "account"}, expiries.requesting("account"), "requesting should find nothing before anything is recorded")
+	expiries.returned(asset.USDTMarginedFutures, "first", listenKeyRequest{account: "account"})
+	expiries.add(asset.Margin, "margin")
+	assert.Equal(t, listenKeyRequest{account: "account", number: 2}, expiries.requesting("account"), "requesting should count every asset's returned keys and expiries")
+	assert.Equal(t, []string{"margin"}, awaitingListenKeys(&expiries, asset.Margin), "a request for the same account should keep its expiries")
+	assert.Equal(t, listenKeyRequest{account: "other", number: 2}, expiries.requesting("other"), "requesting should keep numbering for another account")
+	assert.Empty(t, expiries.awaiting, "a request for another account should drop the previous account's expiries")
+	assert.Empty(t, expiries.keys, "a request for another account should drop the previous account's keys")
+}
+
+func TestListenKeyExpiriesReturned(t *testing.T) {
+	t.Parallel()
+	t.Run("keys are kept per asset, numbered as first returned", func(t *testing.T) {
+		t.Parallel()
+		var expiries listenKeyExpiries
+		req := expiries.requesting("account")
+		expiries.returned(asset.USDTMarginedFutures, "first", req)
+		expiries.returned(asset.Margin, "margin", req)
+		expiries.returned(asset.USDTMarginedFutures, "second", req)
+		expiries.returned(asset.USDTMarginedFutures, "first", req)
+		assert.Equal(t, map[asset.Item][]listenKeyEvent{
+			asset.USDTMarginedFutures: {{listenKey: "first", number: 1}, {listenKey: "second", number: 3}},
+			asset.Margin:              {{listenKey: "margin", number: 2}},
+		}, expiries.keys, "returned should keep each asset's keys in order, numbered as first returned")
+		assert.Empty(t, expiries.awaiting, "returned should record no expiry")
+	})
+
+	t.Run("a request for another account records nothing", func(t *testing.T) {
+		t.Parallel()
+		var expiries listenKeyExpiries
+		req := expiries.requesting("account")
+		expiries.requesting("other")
+		expiries.returned(asset.USDTMarginedFutures, "first", req)
+		assert.Empty(t, expiries.keys, "returned should record no key of a request for an account other than the current one")
+	})
+
+	t.Run("only the last keys are kept", func(t *testing.T) {
+		t.Parallel()
+		var expiries listenKeyExpiries
+		req := expiries.requesting("account")
+		want := make([]listenKeyEvent, 0, maxReturnedListenKeys)
+		for i := range maxReturnedListenKeys + 1 {
+			listenKey := "key" + strconv.Itoa(i)
+			expiries.returned(asset.USDTMarginedFutures, listenKey, req)
+			if i > 0 {
+				want = append(want, listenKeyEvent{listenKey: listenKey, number: uint64(i) + 1})
+			}
+		}
+		assert.Equal(t, want, expiries.keys[asset.USDTMarginedFutures], "returned should keep only the last keys, oldest first")
+	})
+}
+
+func TestListenKeyExpiriesAdd(t *testing.T) {
+	t.Parallel()
+	var expiries listenKeyExpiries
+	expiries.add(asset.USDTMarginedFutures, "first")
+	expiries.add(asset.Margin, "margin")
+	expiries.add(asset.USDTMarginedFutures, "")
+	expiries.add(asset.USDTMarginedFutures, "first")
+	expiries.add(asset.USDTMarginedFutures, "second")
+	assert.Equal(t, map[asset.Item][]listenKeyEvent{
+		asset.USDTMarginedFutures: {{listenKey: "first", number: 1}, {listenKey: "first", number: 3}, {listenKey: "second", number: 4}},
+		asset.Margin:              {{listenKey: "margin", number: 2}},
+	}, expiries.awaiting, "add should keep each expiry naming a key, numbered across assets, in order")
+	assert.Equal(t, uint64(4), expiries.numbered, "add should number only the expiries it keeps")
+}
+
+func TestListenKeyExpiriesAnswer(t *testing.T) {
+	t.Parallel()
+	evicted := make([]string, maxReturnedListenKeys+1)
+	for i := range evicted {
+		evicted[i] = "key" + strconv.Itoa(i)
+	}
+	for _, tc := range []struct {
+		name string
+		// returned are the listen keys Binance returned before the subscription's request, and returnedSince those
+		// returned since, in order
+		returned, returnedSince []string
+		// before and since are the listen keys of the expiries recorded before the request and since
+		before, since []string
+		// otherAccount makes a request for another account after the subscription's
+		otherAccount bool
+		listenKey    string
+		answered     []string
+		awaiting     []string
+	}{
+		{name: "nothing awaits", listenKey: "new"},
+		{name: "expiries recorded before the request are answered in order", before: []string{"older", "old"}, listenKey: "new", answered: []string{"older", "old"}},
+		{name: "an expiry of a key returned before the request is answered", returned: []string{"old"}, since: []string{"old"}, listenKey: "new", answered: []string{"old"}},
+		{name: "an expiry of a key returned before an older key is returned again is answered", returned: []string{"older", "old", "older"}, returnedSince: []string{"older"}, since: []string{"old"}, listenKey: "new", answered: []string{"old"}},
+		{name: "an expiry of a key returned before the request and again since is answered", returned: []string{"old"}, returnedSince: []string{"old"}, since: []string{"old"}, listenKey: "new", answered: []string{"old"}},
+		{name: "an expiry of the key it subscribed awaits", returned: []string{"old"}, since: []string{"old"}, listenKey: "old", awaiting: []string{"old"}},
+		{name: "an expiry of the key it subscribed recorded before the request awaits", before: []string{"old"}, listenKey: "old", awaiting: []string{"old"}},
+		{name: "an expiry of a key returned since the request awaits", returned: []string{"old"}, returnedSince: []string{"newer"}, since: []string{"newer"}, listenKey: "new", awaiting: []string{"newer"}},
+		{name: "an expiry of a key not returned before the request awaits", since: []string{"unknown"}, listenKey: "new", awaiting: []string{"unknown"}},
+		{name: "an expiry of a key no longer kept as returned awaits", returned: evicted, since: []string{evicted[0]}, listenKey: "new", awaiting: []string{evicted[0]}},
+		{name: "an expiry of the oldest key kept as returned is answered", returned: evicted, since: []string{evicted[1]}, listenKey: "new", answered: []string{evicted[1]}},
+		{name: "earlier expiries are answered while one of the key it subscribed awaits", returned: []string{"old"}, before: []string{"older"}, since: []string{"old", "new"}, listenKey: "new", answered: []string{"older", "old"}, awaiting: []string{"new"}},
+		{name: "an awaiting expiry keeps a later one it would answer awaiting", returned: []string{"old"}, since: []string{"unknown", "old"}, listenKey: "new", awaiting: []string{"unknown", "old"}},
+		{name: "a partial answer keeps every later expiry awaiting in order", returned: []string{"old"}, before: []string{"older"}, since: []string{"new", "unknown", "old"}, listenKey: "new", answered: []string{"older"}, awaiting: []string{"new", "unknown", "old"}},
+		{name: "a request for another account answers nothing", before: []string{"old"}, otherAccount: true, since: []string{"other"}, listenKey: "new", awaiting: []string{"other"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var expiries listenKeyExpiries
+			first := expiries.requesting("account")
+			for _, listenKey := range tc.returned {
+				expiries.returned(asset.USDTMarginedFutures, listenKey, first)
+			}
+			for _, listenKey := range tc.before {
+				expiries.add(asset.USDTMarginedFutures, listenKey)
+			}
+			if !tc.otherAccount {
+				expiries.add(asset.Margin, "margin")
+			}
+			req := expiries.requesting("account")
+			if tc.otherAccount {
+				expiries.requesting("other")
+			}
+			for _, listenKey := range tc.returnedSince {
+				expiries.returned(asset.USDTMarginedFutures, listenKey, expiries.requesting(expiries.account))
+			}
+			for _, listenKey := range tc.since {
+				expiries.add(asset.USDTMarginedFutures, listenKey)
+			}
+			assert.Equal(t, tc.answered, expiries.answer(asset.USDTMarginedFutures, tc.listenKey, req), "answer should return the listen keys of the expiries the subscription recovers from, in order")
+			assert.Equal(t, tc.awaiting, awaitingListenKeys(&expiries, asset.USDTMarginedFutures), "answer should leave the other expiries awaiting, in order")
+			_, kept := expiries.awaiting[asset.USDTMarginedFutures]
+			assert.Equal(t, len(tc.awaiting) != 0, kept, "answer should keep the asset only while an expiry awaits")
+			if !tc.otherAccount {
+				assert.Equal(t, []string{"margin"}, awaitingListenKeys(&expiries, asset.Margin), "answer should leave another asset's expiries")
+			}
+		})
+	}
+}
+
+func TestRelayListenKeyRenewed(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name         string
+		awaiting     []string
+		disconnected bool
+		// fullRelay fills DataHandler before the relay
+		fullRelay     bool
+		relayed       []any
+		awaitingAfter []string
+	}{
+		{name: "nothing is relayed while no expiry awaits"},
+		{name: "each awaiting expiry is answered once in order", awaiting: []string{"first", "second"}, relayed: []any{ListenKeyRenewed{Asset: asset.USDTMarginedFutures, ExpiredListenKey: "first"}, ListenKeyRenewed{Asset: asset.USDTMarginedFutures, ExpiredListenKey: "second"}}},
+		{name: "a connection down leaves the expiries awaiting", awaiting: []string{"first"}, disconnected: true, awaitingAfter: []string{"first"}},
+		{name: "a full DataHandler loses the notices", awaiting: []string{"first", "second"}, fullRelay: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newTestExchange(t)
+			conn := newFakeRetryConnection()
+			conn.connected.Store(!tc.disconnected)
+			ex.listenKeyExpiries.requesting("account")
+			for _, listenKey := range tc.awaiting {
+				ex.listenKeyExpiries.add(asset.USDTMarginedFutures, listenKey)
+			}
+			ex.listenKeyExpiries.add(asset.Margin, "margin")
+			var filled int
+			if tc.fullRelay {
+				for ex.Websocket.DataHandler.Send(t.Context(), filled) == nil {
+					filled++
+				}
+			}
+			req := ex.listenKeyExpiries.requesting("account")
+			wanted := func() bool { return true }
+			ex.relayListenKeyRenewed(t.Context(), conn, asset.USDTMarginedFutures, testListenKey, req, wanted)
+			ex.relayListenKeyRenewed(t.Context(), conn, asset.USDTMarginedFutures, testListenKey, req, wanted)
+			var relayed []any
+			var fillers int
+			for _, p := range relayedPayloads(ex) {
+				if _, ok := p.(int); ok {
+					fillers++
+					continue
+				}
+				relayed = append(relayed, p)
+			}
+			assert.Equal(t, filled, fillers, "DataHandler should keep what filled it")
+			assert.Equal(t, tc.relayed, relayed, "relayListenKeyRenewed should relay one ListenKeyRenewed for each awaiting expiry of its asset the subscription recovers from")
+			assert.Equal(t, tc.awaitingAfter, awaitingListenKeys(&ex.listenKeyExpiries, asset.USDTMarginedFutures), "relayListenKeyRenewed should take only the expiries it answers or loses")
+			assert.Equal(t, []string{"margin"}, awaitingListenKeys(&ex.listenKeyExpiries, asset.Margin), "relayListenKeyRenewed should leave another asset's expiries awaiting")
+		})
+	}
+
+	first := ListenKeyRenewed{Asset: asset.USDTMarginedFutures, ExpiredListenKey: "first"}
+	second := ListenKeyRenewed{Asset: asset.USDTMarginedFutures, ExpiredListenKey: "second"}
+	for _, tc := range []struct {
+		name string
+		// down and unwanted end the second relay's connection or stream while it waits for the first relay
+		down, unwanted bool
+		relayed        []any
+		awaitingAfter  []string
+	}{
+		{name: "overlapping relays send their notices in the order the expiries were recorded", relayed: []any{first, second}},
+		{name: "a relay waiting for another answers nothing once its connection is down", down: true, relayed: []any{first}, awaitingAfter: []string{"second"}},
+		{name: "a relay waiting for another answers nothing once its stream is not wanted", unwanted: true, relayed: []any{first}, awaitingAfter: []string{"second"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			registerRelayPauseKey()
+			ex := newTestExchange(t)
+			conn, waiting := newFakeRetryConnection(), newFakeRetryConnection()
+			conn.connected.Store(true)
+			waiting.connected.Store(true)
+			var unwanted atomic.Bool
+			ex.listenKeyExpiries.requesting("account")
+			ex.listenKeyExpiries.add(asset.USDTMarginedFutures, "first")
+			paused, resume := make(chan struct{}), make(chan struct{})
+			ctx := &relayPauseContext{Context: t.Context(), pause: sync.OnceFunc(func() {
+				close(paused)
+				select {
+				case <-resume:
+				case <-t.Context().Done():
+				}
+			})}
+			firstDone, secondDone := make(chan struct{}), make(chan struct{})
+			go func() {
+				defer close(firstDone)
+				ex.relayListenKeyRenewed(ctx, conn, asset.USDTMarginedFutures, "new", ex.listenKeyExpiries.requesting("account"), func() bool { return true })
+			}()
+			waitFor(t, paused, "the first relay must start relaying its notice")
+			ex.listenKeyExpiries.add(asset.USDTMarginedFutures, "second")
+			go func() {
+				defer close(secondDone)
+				ex.relayListenKeyRenewed(t.Context(), waiting, asset.USDTMarginedFutures, "newer", ex.listenKeyExpiries.requesting("account"), func() bool { return !unwanted.Load() })
+			}()
+			assert.Never(t, func() bool { return len(awaitingListenKeys(&ex.listenKeyExpiries, asset.USDTMarginedFutures)) == 0 }, 100*time.Millisecond, time.Millisecond, "the second relay should not answer while the first relays its notice")
+			waiting.connected.Store(!tc.down)
+			unwanted.Store(tc.unwanted)
+			close(resume)
+			waitFor(t, firstDone, "the first relay must finish")
+			waitFor(t, secondDone, "the second relay must finish")
+			assert.Equal(t, tc.relayed, relayedPayloads(ex), "the notices should be relayed in the order their expiries were recorded, by relays still wanted on a connection that is up")
+			assert.Equal(t, tc.awaitingAfter, awaitingListenKeys(&ex.listenKeyExpiries, asset.USDTMarginedFutures), "a relay no longer wanted or connected should leave its expiries awaiting")
 		})
 	}
 }

@@ -583,14 +583,18 @@ type FuturesAlgoUpdateOrder struct {
 // which no user data arrives until a valid listen key is subscribed.
 type ListenKeyExpired struct {
 	EventType string     `json:"e"`
-	EventTime types.Time `json:"E"` // options sends the event time as a string
-	ListenKey string     `json:"listenKey"`
-	Asset     asset.Item `json:"-"` // added so it can be sent on to consumers
+	EventTime types.Time `json:"E"`         // options sends the event time as a string
+	ListenKey string     `json:"listenKey"` // set from the stream name, which is the key, where the event names none
+	Asset     asset.Item `json:"-"`         // set from the stream the event arrived on, as the payload names no asset
 }
 
-// ListenKeyRenewed reports that a user data stream's listen key has been renewed.
+// ListenKeyRenewed answers a ListenKeyExpired once its asset's user data stream is subscribed with a listen key that
+// replaces the one that ended, by whichever renewal or subscription of the stream subscribes such a key first. Each
+// ListenKeyExpired is answered once, so a later one may have ended the stream again by the time this arrives
 type ListenKeyRenewed struct {
 	Asset asset.Item
+	// ExpiredListenKey is the listen key of the ListenKeyExpired this answers
+	ExpiredListenKey string
 }
 
 // OptionsDepthUpdate is an order book update from the options diff and partial book depth streams
