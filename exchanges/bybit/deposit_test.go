@@ -104,6 +104,7 @@ func TestGetDepositRecords(t *testing.T) {
 					DepositType:         "0",
 					FromAddress:         "TJ7hhYhVhaxNx6BPyq7yFpqZrQULL3JSdb",
 					TaxDepositRecordsID: "0",
+					RequestID:           "d54a802dfc364921a68684389a2c72bd",
 				},
 				{
 					ID:                  "160237245",
@@ -207,6 +208,7 @@ func TestGetSubDepositRecords(t *testing.T) {
 					DepositType:         "0",
 					FromAddress:         "0x99ced129603abc771c0dabe935c326ff6c86645d",
 					TaxDepositRecordsID: "0",
+					RequestID:           "7c1e9a4d2b3f4e5a8b6c0d1e2f3a4b5c",
 				},
 				{
 					ID:                  "160237301",

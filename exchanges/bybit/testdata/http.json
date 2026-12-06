@@ -4195,6 +4195,7 @@
          "taxDepositRecordsId": "0",
          "taxStatus": 0,
          "id": "160237231",
+         "requestId": "d54a802dfc364921a68684389a2c72bd",
          "travelRuleStatus": 0
         },
         {
@@ -4320,6 +4321,7 @@
          "fromAddress": "0x99ced129603abc771c0dabe935c326ff6c86645d",
          "taxDepositRecordsId": "0",
          "taxStatus": 0,
+         "requestId": "7c1e9a4d2b3f4e5a8b6c0d1e2f3a4b5c",
          "travelRuleStatus": 0
         },
         {
@@ -23770,6 +23772,86 @@
      "queryString": "category=option\u0026orderId=b551f227-7059-4fb5-a6a6-699c04dbd2f2\u0026symbol=BTC-26NOV24-92000-C",
      "bodyParams": "",
      "headers": {}
+    },
+    {
+     "data": {
+      "retCode": 0,
+      "retMsg": "OK",
+      "result": {
+       "category": "spot",
+       "nextPageCursor": "",
+       "list": []
+      },
+      "retExtInfo": {},
+      "time": 1791885200000
+     },
+     "queryString": "category=spot\u0026limit=50\u0026orderStatus=Cancelled%2CRejected%2CDeactivated",
+     "bodyParams": "",
+     "headers": {}
+    },
+    {
+     "data": {
+      "retCode": 0,
+      "retMsg": "OK",
+      "result": {
+       "category": "linear",
+       "nextPageCursor": "",
+       "list": []
+      },
+      "retExtInfo": {},
+      "time": 1791885200000
+     },
+     "queryString": "category=linear\u0026limit=50\u0026orderStatus=Cancelled%2CRejected%2CDeactivated\u0026settleCoin=USDC",
+     "bodyParams": "",
+     "headers": {}
+    },
+    {
+     "data": {
+      "retCode": 0,
+      "retMsg": "OK",
+      "result": {
+       "category": "inverse",
+       "nextPageCursor": "",
+       "list": []
+      },
+      "retExtInfo": {},
+      "time": 1791885200000
+     },
+     "queryString": "category=inverse\u0026limit=50\u0026orderStatus=Cancelled%2CRejected%2CDeactivated",
+     "bodyParams": "",
+     "headers": {}
+    },
+    {
+     "data": {
+      "retCode": 0,
+      "retMsg": "OK",
+      "result": {
+       "category": "option",
+       "nextPageCursor": "",
+       "list": []
+      },
+      "retExtInfo": {},
+      "time": 1791885200000
+     },
+     "queryString": "category=option\u0026limit=50\u0026orderStatus=Cancelled%2CRejected%2CDeactivated",
+     "bodyParams": "",
+     "headers": {}
+    },
+    {
+     "data": {
+      "retCode": 0,
+      "retMsg": "OK",
+      "result": {
+       "category": "option",
+       "nextPageCursor": "",
+       "list": []
+      },
+      "retExtInfo": {},
+      "time": 1791885200000
+     },
+     "queryString": "category=option\u0026orderId=b551f227-7059-4fb5-a6a6-699c04dbd2f2\u0026orderStatus=Cancelled%2CRejected%2CDeactivated\u0026symbol=BTC-26NOV24-92000-C",
+     "bodyParams": "",
+     "headers": {}
     }
    ]
   },
@@ -32285,6 +32367,7 @@
         "Affiliate": [],
         "FiatP2P": [],
         "FiatConvertBroker": [],
+        "FiatBitPay": [],
         "NFT": [],
         "CopyTrading": []
        }
@@ -32326,6 +32409,7 @@
         "Affiliate": [],
         "FiatP2P": [],
         "FiatConvertBroker": [],
+        "FiatBitPay": [],
         "NFT": [],
         "CopyTrading": []
        }
@@ -32617,6 +32701,7 @@
         "Derivatives": [
          "DerivativesTrade"
         ],
+        "Compliance": [],
         "CopyTrading": [],
         "BlockTrade": [
          "BlockTrade"
@@ -32758,6 +32843,9 @@
           "Exchange": [
            "ExchangeHistory"
           ],
+          "FiatBitPay": [
+           "FaitPayOrder"
+          ],
           "NFT": [],
           "Affiliate": [],
           "Earn": [
@@ -32847,6 +32935,7 @@
         "Derivatives": [
          "DerivativesTrade"
         ],
+        "Compliance": [],
         "CopyTrading": [],
         "BlockTrade": [],
         "Exchange": [
@@ -32920,6 +33009,7 @@
         "Affiliate": [],
         "FiatP2P": [],
         "FiatConvertBroker": [],
+        "FiatBitPay": [],
         "NFT": [],
         "CopyTrading": []
        },
@@ -32972,6 +33062,7 @@
         "Affiliate": [],
         "FiatP2P": [],
         "FiatConvertBroker": [],
+        "FiatBitPay": [],
         "NFT": [],
         "CopyTrading": []
        },
@@ -33024,6 +33115,7 @@
         "Affiliate": [],
         "FiatP2P": [],
         "FiatConvertBroker": [],
+        "FiatBitPay": [],
         "NFT": [],
         "CopyTrading": []
        },

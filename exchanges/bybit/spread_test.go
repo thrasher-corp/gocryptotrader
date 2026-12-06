@@ -1,6 +1,7 @@
 package bybit
 
 import (
+	"sync"
 	"testing"
 	"time"
 
@@ -22,11 +23,38 @@ var (
 	spreadTestEnd   = time.UnixMilli(1791331200000)
 )
 
+// spreadListing holds Bybit's reply to skipWhileNoSpreadInstruments, which asks for a spread instrument once
+var spreadListing struct {
+	once sync.Once
+	resp *SpreadInstrumentsInfoResponse
+	err  error
+}
+
+// skipWhileNoSpreadInstruments skips a live spread case while Bybit lists no spread instrument, as it has since
+// suspending its Spread Trading API on 1 December 2026. Bybit is asked once, on first use rather than in TestMain
+func skipWhileNoSpreadInstruments(tb testing.TB) {
+	tb.Helper()
+	if mockTests {
+		return
+	}
+	spreadListing.once.Do(func() {
+		spreadListing.resp, spreadListing.err = e.GetSpreadInstrumentsInfo(tb.Context(), &SpreadInstrumentsInfoRequest{Limit: 1})
+	})
+	require.NoError(tb, spreadListing.err, "GetSpreadInstrumentsInfo must not error")
+	require.NotNil(tb, spreadListing.resp, "GetSpreadInstrumentsInfo must return a reply")
+	// Bybit sends an empty list while suspended, so a reply without a list fails rather than skips
+	require.NotNil(tb, spreadListing.resp.List, "GetSpreadInstrumentsInfo must return a list of spread instruments")
+	if len(spreadListing.resp.List) == 0 {
+		tb.Skip("Bybit lists no spread instrument while its Spread Trading API is suspended")
+	}
+}
+
 func TestGetSpreadInstrumentsInfo(t *testing.T) {
 	t.Parallel()
 	_, err := e.GetSpreadInstrumentsInfo(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetSpreadInstrumentsInfo must reject a nil request")
 
+	skipWhileNoSpreadInstruments(t)
 	result, err := e.GetSpreadInstrumentsInfo(t.Context(), &SpreadInstrumentsInfoRequest{BaseCoin: currency.BTC, Limit: 2})
 	require.NoError(t, err, "GetSpreadInstrumentsInfo must not error")
 	if mockTests {
@@ -110,6 +138,7 @@ func TestGetSpreadOrderbook(t *testing.T) {
 	_, err := e.GetSpreadOrderbook(t.Context(), "", 25)
 	require.ErrorIs(t, err, errSymbolMissing, "GetSpreadOrderbook must reject an empty symbol")
 
+	skipWhileNoSpreadInstruments(t)
 	result, err := e.GetSpreadOrderbook(t.Context(), spreadTestSymbol, 25)
 	require.NoError(t, err, "GetSpreadOrderbook must not error")
 	if mockTests {
@@ -133,6 +162,7 @@ func TestGetSpreadTickers(t *testing.T) {
 	_, err := e.GetSpreadTickers(t.Context(), "")
 	require.ErrorIs(t, err, errSymbolMissing, "GetSpreadTickers must reject an empty symbol")
 
+	skipWhileNoSpreadInstruments(t)
 	result, err := e.GetSpreadTickers(t.Context(), spreadTestSymbol)
 	require.NoError(t, err, "GetSpreadTickers must not error")
 	if mockTests {
@@ -164,6 +194,7 @@ func TestGetSpreadRecentPublicTrades(t *testing.T) {
 	_, err := e.GetSpreadRecentPublicTrades(t.Context(), "", 2)
 	require.ErrorIs(t, err, errSymbolMissing, "GetSpreadRecentPublicTrades must reject an empty symbol")
 
+	skipWhileNoSpreadInstruments(t)
 	result, err := e.GetSpreadRecentPublicTrades(t.Context(), spreadTestSymbol, 2)
 	require.NoError(t, err, "GetSpreadRecentPublicTrades must not error")
 	if mockTests {
@@ -211,6 +242,7 @@ func TestCreateSpreadOrder(t *testing.T) {
 
 	if !mockTests {
 		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
+		skipWhileNoSpreadInstruments(t)
 	}
 	price := -44.9
 	result, err := e.CreateSpreadOrder(t.Context(), &CreateSpreadOrderRequest{
@@ -243,6 +275,7 @@ func TestAmendSpreadOrder(t *testing.T) {
 
 	if !mockTests {
 		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
+		skipWhileNoSpreadInstruments(t)
 	}
 	price := 0.0
 	result, err := e.AmendSpreadOrder(t.Context(), &AmendSpreadOrderRequest{
@@ -267,6 +300,7 @@ func TestCancelSpreadOrder(t *testing.T) {
 
 	if !mockTests {
 		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
+		skipWhileNoSpreadInstruments(t)
 	}
 	result, err := e.CancelSpreadOrder(t.Context(), "1b00b997-d825-465e-ad1d-80b0eb1955af", "spread-gct-001")
 	require.NoError(t, err, "CancelSpreadOrder must not error")
@@ -281,6 +315,7 @@ func TestCancelAllSpreadOrders(t *testing.T) {
 	t.Parallel()
 	if !mockTests {
 		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
+		skipWhileNoSpreadInstruments(t)
 	}
 	result, err := e.CancelAllSpreadOrders(t.Context(), spreadTestSymbol, true)
 	require.NoError(t, err, "CancelAllSpreadOrders must not error")
@@ -305,6 +340,7 @@ func TestGetSpreadOpenOrders(t *testing.T) {
 
 	if !mockTests {
 		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
+		skipWhileNoSpreadInstruments(t)
 	}
 	result, err := e.GetSpreadOpenOrders(t.Context(), &SpreadOpenOrdersRequest{
 		Symbol:      spreadTestSymbol,
@@ -350,6 +386,7 @@ func TestGetSpreadOrderHistory(t *testing.T) {
 
 	if !mockTests {
 		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
+		skipWhileNoSpreadInstruments(t)
 	}
 	result, err := e.GetSpreadOrderHistory(t.Context(), &SpreadOrderHistoryRequest{
 		Symbol:      spreadTestSymbol,
@@ -409,6 +446,7 @@ func TestGetSpreadTradeHistory(t *testing.T) {
 
 	if !mockTests {
 		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
+		skipWhileNoSpreadInstruments(t)
 	}
 	result, err := e.GetSpreadTradeHistory(t.Context(), &SpreadTradeHistoryRequest{
 		Symbol:      spreadTestSymbol,
@@ -480,6 +518,7 @@ func TestGetSpreadMaxQuantity(t *testing.T) {
 
 	if !mockTests {
 		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
+		skipWhileNoSpreadInstruments(t)
 	}
 	result, err := e.GetSpreadMaxQuantity(t.Context(), &SpreadMaxQuantityRequest{Symbol: spreadTestSymbol, Side: "1", OrderPrice: -44.9})
 	require.NoError(t, err, "GetSpreadMaxQuantity must not error")

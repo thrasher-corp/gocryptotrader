@@ -91,6 +91,7 @@ func TestCreateSubUIDAPIKey(t *testing.T) {
 				Derivatives:       []string{},
 				Exchange:          []string{},
 				Earn:              []string{},
+				FiatBitPay:        []string{},
 				BlockTrade:        []string{},
 				Affiliate:         []string{},
 				FiatP2P:           []string{},
@@ -247,6 +248,7 @@ func TestGetAPIKeyInformation(t *testing.T) {
 				ByXPost:           []string{"ByXPost"},
 				Affiliate:         []string{},
 				BlockTrade:        []string{"BlockTrade"},
+				Compliance:        []string{},
 				NFT:               []string{},
 				CopyTrading:       []string{},
 				FiatGlobalPay:     []string{},
@@ -311,6 +313,7 @@ func TestGetSubAccountAllAPIKeys(t *testing.T) {
 						Derivatives:   []string{"DerivativesTrade"},
 						Exchange:      []string{"ExchangeHistory"},
 						Earn:          []string{"Earn"},
+						FiatBitPay:    []string{"FaitPayOrder"},
 						Affiliate:     []string{},
 						BlockTrade:    []string{},
 						NFT:           []string{},
@@ -397,6 +400,7 @@ func TestModifyMasterAPIKey(t *testing.T) {
 				Options:           []string{"OptionsTrade"},
 				Derivatives:       []string{"DerivativesTrade"},
 				BlockTrade:        []string{},
+				Compliance:        []string{},
 				Exchange:          []string{"ExchangeHistory"},
 				Earn:              []string{"Earn"},
 				Affiliate:         []string{},
@@ -453,6 +457,7 @@ func TestModifySubAPIKey(t *testing.T) {
 					Derivatives:       []string{"DerivativesTrade"},
 					Exchange:          []string{"ExchangeHistory"},
 					Earn:              []string{"Earn"},
+					FiatBitPay:        []string{},
 					BlockTrade:        []string{},
 					Affiliate:         []string{},
 					FiatP2P:           []string{},
@@ -479,6 +484,7 @@ func TestModifySubAPIKey(t *testing.T) {
 					Derivatives:       []string{"DerivativesTrade"},
 					Exchange:          []string{"ExchangeHistory"},
 					Earn:              []string{"Earn"},
+					FiatBitPay:        []string{},
 					BlockTrade:        []string{},
 					Affiliate:         []string{},
 					FiatP2P:           []string{},
@@ -503,23 +509,24 @@ func TestModifySubAPIKey(t *testing.T) {
 	}
 }
 
-func TestAPIKeyPermissionsRequestBody(t *testing.T) {
+func TestCreateSubUIDAPIKeyPermissionsRequestBody(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name string
-		body map[string]any
+		req  *CreateSubUIDAPIKeyPermissionsRequest
 		exp  map[string]any
 	}{
 		{
-			name: "create sub UID API key",
-			body: (&CreateSubUIDAPIKeyPermissionsRequest{
+			name: "every permission",
+			req: &CreateSubUIDAPIKeyPermissionsRequest{
 				ContractTrade: []string{"Order", "Position"},
 				Spot:          []string{"SpotTrade"},
 				Options:       []string{"OptionsTrade"},
 				Wallet:        []string{"AccountTransfer", "SubMemberTransferList"},
 				Exchange:      []string{"ExchangeHistory"},
 				Earn:          []string{},
-			}).body(),
+				FiatBitPay:    []string{"FaitPayOrder"},
+			},
 			exp: map[string]any{
 				"ContractTrade": []string{"Order", "Position"},
 				"Spot":          []string{"SpotTrade"},
@@ -527,11 +534,37 @@ func TestAPIKeyPermissionsRequestBody(t *testing.T) {
 				"Wallet":        []string{"AccountTransfer", "SubMemberTransferList"},
 				"Exchange":      []string{"ExchangeHistory"},
 				"Earn":          []string{},
+				"FiatBitPay":    []string{"FaitPayOrder"},
 			},
 		},
 		{
-			name: "modify master API key",
-			body: (&ModifyMasterAPIKeyPermissionsRequest{
+			name: "Bybit Pay alone",
+			req:  &CreateSubUIDAPIKeyPermissionsRequest{FiatBitPay: []string{"FaitPayOrder"}},
+			exp:  map[string]any{"FiatBitPay": []string{"FaitPayOrder"}},
+		},
+		{
+			name: "nil lists are not sent",
+			req:  &CreateSubUIDAPIKeyPermissionsRequest{},
+			exp:  map[string]any{},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.exp, tc.req.body(), "body should send every permission list that is not nil")
+		})
+	}
+}
+
+func TestModifyMasterAPIKeyPermissionsRequestBody(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		req  *ModifyMasterAPIKeyPermissionsRequest
+		exp  map[string]any
+	}{
+		{
+			name: "every permission",
+			req: &ModifyMasterAPIKeyPermissionsRequest{
 				ContractTrade:     []string{"Order", "Position"},
 				Spot:              []string{"SpotTrade"},
 				Wallet:            []string{"AccountTransfer", "SubMemberTransfer"},
@@ -546,7 +579,8 @@ func TestAPIKeyPermissionsRequestBody(t *testing.T) {
 				Affiliate:         []string{"Affiliate"},
 				Derivatives:       []string{"DerivativesTrade"},
 				BlockTrade:        []string{},
-			}).body(),
+				Compliance:        []string{"ComplianceAppeal"},
+			},
 			exp: map[string]any{
 				"ContractTrade":     []string{"Order", "Position"},
 				"Spot":              []string{"SpotTrade"},
@@ -562,11 +596,37 @@ func TestAPIKeyPermissionsRequestBody(t *testing.T) {
 				"Affiliate":         []string{"Affiliate"},
 				"Derivatives":       []string{"DerivativesTrade"},
 				"BlockTrade":        []string{},
+				"Compliance":        []string{"ComplianceAppeal"},
 			},
 		},
 		{
-			name: "modify sub API key",
-			body: (&ModifySubAPIKeyPermissionsRequest{
+			name: "compliance revoked",
+			req:  &ModifyMasterAPIKeyPermissionsRequest{Compliance: []string{}},
+			exp:  map[string]any{"Compliance": []string{}},
+		},
+		{
+			name: "nil lists are not sent",
+			req:  &ModifyMasterAPIKeyPermissionsRequest{},
+			exp:  map[string]any{},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.exp, tc.req.body(), "body should send every permission list that is not nil")
+		})
+	}
+}
+
+func TestModifySubAPIKeyPermissionsRequestBody(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		req  *ModifySubAPIKeyPermissionsRequest
+		exp  map[string]any
+	}{
+		{
+			name: "every permission",
+			req: &ModifySubAPIKeyPermissionsRequest{
 				ContractTrade: []string{"Order", "Position"},
 				Spot:          []string{"SpotTrade"},
 				Wallet:        []string{"AccountTransfer", "SubMemberTransferList"},
@@ -574,7 +634,8 @@ func TestAPIKeyPermissionsRequestBody(t *testing.T) {
 				Derivatives:   []string{"DerivativesTrade"},
 				Exchange:      []string{"ExchangeHistory"},
 				Earn:          []string{},
-			}).body(),
+				FiatBitPay:    []string{},
+			},
 			exp: map[string]any{
 				"ContractTrade": []string{"Order", "Position"},
 				"Spot":          []string{"SpotTrade"},
@@ -583,17 +644,23 @@ func TestAPIKeyPermissionsRequestBody(t *testing.T) {
 				"Derivatives":   []string{"DerivativesTrade"},
 				"Exchange":      []string{"ExchangeHistory"},
 				"Earn":          []string{},
+				"FiatBitPay":    []string{},
 			},
 		},
 		{
+			name: "Bybit Pay granted",
+			req:  &ModifySubAPIKeyPermissionsRequest{FiatBitPay: []string{"FaitPayOrder"}},
+			exp:  map[string]any{"FiatBitPay": []string{"FaitPayOrder"}},
+		},
+		{
 			name: "nil lists are not sent",
-			body: (&ModifySubAPIKeyPermissionsRequest{}).body(),
+			req:  &ModifySubAPIKeyPermissionsRequest{},
 			exp:  map[string]any{},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			assert.Equal(t, tc.exp, tc.body, "body should send every permission list that is not nil")
+			assert.Equal(t, tc.exp, tc.req.body(), "body should send every permission list that is not nil")
 		})
 	}
 }

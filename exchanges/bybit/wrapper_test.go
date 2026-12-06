@@ -3972,6 +3972,132 @@ func TestGetOrderInfo(t *testing.T) {
 	notOpen := restReplyTestInstance(t, map[string]string{"/v5/order/realtime": `{"retCode":0,"retMsg":"OK","result":{"category":"spot","nextPageCursor":"","list":[]},"retExtInfo":{},"time":1760000000000}`})
 	_, err = notOpen.GetOrderInfo(t.Context(), "1321003749386327552", currency.NewBTCUSDT(), asset.Spot)
 	require.ErrorIs(t, err, errAPIResponse, "GetOrderInfo must return Bybit's refusal to list the order history")
+	// Order history lists an unfilled cancelled, rejected or deactivated order only when its status is asked for. listed
+	// and listedByState name the status of the order each lookup lists
+	created := time.Now().Add(-2 * time.Hour).UnixMilli()
+	historyOrder := func(symbol, status, timeInForce string) string {
+		executed := `"avgPrice":"","cumExecQty":"0","cumExecValue":"0"`
+		if status == "Filled" {
+			executed = `"avgPrice":"100","cumExecQty":"0.1","cumExecValue":"10"`
+		}
+		if timeInForce == "" {
+			timeInForce = "GTC"
+		}
+		return `{"orderId":"1321003749386327552","orderLinkId":"","symbol":"` + symbol + `","side":"Buy","orderType":"Limit","timeInForce":"` + timeInForce + `","orderStatus":"` + status + `","qty":"0.1","price":"100",` + executed + `,"leavesQty":"0","createdTime":"` + strconv.FormatInt(created, 10) + `","updatedTime":"` + strconv.FormatInt(created+1000, 10) + `","cumFeeDetail":{}}`
+	}
+	for _, tc := range []struct {
+		name             string
+		asset            asset.Item
+		pair             currency.Pair
+		symbol           string
+		listed           string
+		listedByState    string
+		timeInForce      string
+		refusedByState   bool
+		cancelledByState bool
+		status           order.Status
+		executed         float64
+		err              error
+		requests         int
+	}{
+		{name: "filled order", listed: "Filled", status: order.Filled, executed: 0.1, requests: 1},
+		{name: "cancelled order", listedByState: "Cancelled", status: order.Cancelled, requests: 2},
+		{name: "cancelled USDT margined order", asset: asset.USDTMarginedFutures, pair: currency.NewBTCUSDT(), symbol: "BTCUSDT", listedByState: "Cancelled", status: order.Cancelled, requests: 2},
+		{name: "cancelled USDC margined order", asset: asset.USDCMarginedFutures, pair: currency.NewPair(currency.BTC, currency.PERP), symbol: "BTCPERP", listedByState: "Cancelled", status: order.Cancelled, requests: 2},
+		{name: "cancelled coin margined order", asset: asset.CoinMarginedFutures, pair: currency.NewBTCUSD(), symbol: "BTCUSD", listedByState: "Cancelled", status: order.Cancelled, requests: 2},
+		{name: "cancelled option", asset: asset.Options, pair: currency.NewPairWithDelimiter("BTC", "16OCT26-70000-C", currency.DashDelimiter), symbol: "BTC-16OCT26-70000-C", listedByState: "Cancelled", status: order.Cancelled, requests: 2},
+		{name: "rejected order", listedByState: "Rejected", status: order.Rejected, requests: 2},
+		{name: "deactivated order", listedByState: "Deactivated", status: order.Cancelled, requests: 2},
+		{name: "missing order", err: order.ErrOrderNotFound, requests: 2},
+		{name: "unreadable cancelled order", listedByState: "Cancelled", timeInForce: "Forever", err: order.ErrInvalidTimeInForce, requests: 2},
+		{name: "lookup by status refused", refusedByState: true, err: errAPIResponse, requests: 2},
+		{name: "lookup by status cancelled by the caller", listedByState: "Cancelled", cancelledByState: true, err: context.Canceled, requests: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			// A caller may name a pair with a delimiter, which Bybit's symbol does not carry
+			a, pair, symbol := asset.Spot, currency.NewPairWithDelimiter("BTC", "USDT", currency.DashDelimiter), "BTCUSDT"
+			if tc.asset != asset.Empty {
+				a, pair, symbol = tc.asset, tc.pair, tc.symbol
+			}
+			category := getCategoryName(a)
+			ctx, cancel := context.WithCancel(accounts.DeployCredentialsToContext(t.Context(), &accounts.Credentials{Key: "caller-key", Secret: "caller-secret"}))
+			defer cancel()
+			var mu sync.Mutex
+			var realtime, queries []url.Values
+			var realtimeKeys, keys []string
+			ex := newTransportTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+				query := r.URL.Query()
+				var listed string
+				var cancelling bool
+				mu.Lock()
+				// A lookup past the expected ones is refused, so one that keeps asking fails rather than waits
+				refused := true
+				switch r.URL.Path {
+				case "/v5/order/realtime":
+					realtime = append(realtime, query)
+					realtimeKeys = append(realtimeKeys, r.Header.Get("X-BAPI-API-KEY"))
+					refused = len(realtime) > 1
+				case "/v5/order/history":
+					queries = append(queries, query)
+					keys = append(keys, r.Header.Get("X-BAPI-API-KEY"))
+					status := query.Get("orderStatus")
+					refused = len(queries) > tc.requests || (status != "" && tc.refusedByState)
+					cancelling = status != "" && tc.cancelledByState
+					switch status {
+					case "":
+						listed = tc.listed
+					case "Cancelled,Rejected,Deactivated":
+						listed = tc.listedByState
+					}
+				}
+				mu.Unlock()
+				if cancelling {
+					cancel()
+					// The lookup is answered only if it outlives the caller's cancellation
+					select {
+					case <-r.Context().Done():
+						return
+					case <-time.After(time.Second):
+					}
+				}
+				reply := `{"retCode":10001,"retMsg":"params error","result":{},"retExtInfo":{},"time":` + strconv.FormatInt(time.Now().UnixMilli(), 10) + `}`
+				if !refused {
+					list := ""
+					if listed != "" {
+						list = historyOrder(symbol, listed, tc.timeInForce)
+					}
+					reply = `{"retCode":0,"retMsg":"OK","result":{"category":"` + category + `","nextPageCursor":"","list":[` + list + `]},"retExtInfo":{},"time":` + strconv.FormatInt(time.Now().UnixMilli(), 10) + `}`
+				}
+				_, err := fmt.Fprint(w, reply)
+				assert.NoError(t, err, "writing the reply should not error")
+			})
+			require.NoError(t, ex.DisableRateLimiter(), "DisableRateLimiter must not error")
+			got, err := ex.GetOrderInfo(ctx, "1321003749386327552", pair, a)
+			require.ErrorIsf(t, err, tc.err, "GetOrderInfo must return the expected error for a %s", tc.name)
+			mu.Lock()
+			lookup := url.Values{"category": {category}, "symbol": {symbol}, "orderId": {"1321003749386327552"}}
+			assert.Equalf(t, []url.Values{lookup}, realtime, "GetOrderInfo should look for the order among the open orders once for a %s", tc.name)
+			assert.Equalf(t, []string{"caller-key"}, realtimeKeys, "GetOrderInfo should look among the open orders with the caller's credentials for a %s", tc.name)
+			require.Lenf(t, queries, tc.requests, "GetOrderInfo must ask the order history the expected number of times for a %s", tc.name)
+			assert.Equalf(t, slices.Repeat([]string{"caller-key"}, tc.requests), keys, "GetOrderInfo should sign each history lookup with the caller's credentials for a %s", tc.name)
+			assert.Equalf(t, lookup, queries[0], "GetOrderInfo should first ask the order history for the order without a status for a %s", tc.name)
+			if len(queries) == 2 {
+				byStatus := queries[1]
+				assert.Equalf(t, "Cancelled,Rejected,Deactivated", byStatus.Get("orderStatus"), "GetOrderInfo should ask for the statuses the order history leaves out for a %s", tc.name)
+				byStatus.Del("orderStatus")
+				assert.Equalf(t, lookup, byStatus, "GetOrderInfo should otherwise repeat its first lookup for a %s", tc.name)
+			}
+			mu.Unlock()
+			if tc.err != nil {
+				return
+			}
+			assert.Equalf(t, tc.status, got.Status, "GetOrderInfo should return the status of a %s", tc.name)
+			assert.Equalf(t, tc.executed, got.ExecutedAmount, "GetOrderInfo should return the executed amount of a %s", tc.name)
+			assert.Equalf(t, "1321003749386327552", got.OrderID, "GetOrderInfo should return the order ID of a %s", tc.name)
+			assert.Equalf(t, a, got.AssetType, "GetOrderInfo should return the asset of a %s", tc.name)
+		})
+	}
 
 	// An order whose contract has expired or been delisted since keeps the pair it was requested by, though its symbol is
 	// no longer an available pair; one of another symbol does not
@@ -4842,53 +4968,372 @@ func TestGetOrderHistory(t *testing.T) {
 	// Bybit returns only the week after a start time given alone, so the weeks up to now are requested one by one
 	var mu sync.Mutex
 	var queries []url.Values
+	expected := 4
 	startOnly := newTransportTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		queries = append(queries, r.URL.Query())
+		refused := len(queries) > expected
 		mu.Unlock()
-		_, err := fmt.Fprint(w, `{"retCode":0,"retMsg":"OK","result":{"category":"linear","nextPageCursor":"","list":[]},"retExtInfo":{},"time":1760000000000}`)
+		reply := `{"retCode":0,"retMsg":"OK","result":{"category":"linear","nextPageCursor":"","list":[]},"retExtInfo":{},"time":1760000000000}`
+		// A request past the ones the case expects is refused, so a listing that keeps asking fails rather than waits
+		if refused {
+			reply = `{"retCode":10001,"retMsg":"params error","result":{},"retExtInfo":{},"time":1760000000000}`
+		}
+		_, err := fmt.Fprint(w, reply)
 		assert.NoError(t, err, "writing the reply should not error")
 	})
 	require.NoError(t, startOnly.DisableRateLimiter(), "DisableRateLimiter must not error")
 	requested := time.Now()
 	start := requested.Add(-20 * 24 * time.Hour)
 	_, err = startOnly.GetOrderHistory(t.Context(), &order.MultiOrderRequest{AssetType: asset.USDTMarginedFutures, Side: order.AnySide, Type: order.AnyType, StartTime: start})
+	answered := time.Now()
 	require.NoError(t, err, "GetOrderHistory must not error for a start time alone")
 	mu.Lock()
-	require.Len(t, queries, 3, "GetOrderHistory must request each week from the start time to now")
+	require.Len(t, queries, 4, "GetOrderHistory must request each week from the start time to now, then the past 24 hours by status")
 	assert.Equal(t, strconv.FormatInt(start.UnixMilli(), 10), queries[0].Get("startTime"), "GetOrderHistory should start at the start time")
 	lastEnd, err := strconv.ParseInt(queries[2].Get("endTime"), 10, 64)
 	require.NoError(t, err, "ParseInt must not error for the last week's end time")
 	assert.GreaterOrEqual(t, lastEnd, requested.UnixMilli(), "GetOrderHistory should fetch up to the time it was asked")
-	for i, q := range queries {
+	for i, q := range queries[:3] {
 		assert.NotEmptyf(t, q.Get("endTime"), "GetOrderHistory should bound week %d with an end time", i)
+		assert.Emptyf(t, q.Get("orderStatus"), "GetOrderHistory should request week %d without a status", i)
 		if i > 0 {
 			assert.Equalf(t, queries[i-1].Get("endTime"), q.Get("startTime"), "GetOrderHistory should start week %d where the one before it ended", i)
 		}
 	}
+	assert.Equal(t, "Cancelled,Rejected,Deactivated", queries[3].Get("orderStatus"), "GetOrderHistory should request the statuses Bybit otherwise leaves out")
+	for _, key := range []string{"category", "settleCoin", "orderId", "limit"} {
+		assert.Equalf(t, queries[2].Get(key), queries[3].Get(key), "GetOrderHistory should request by status with the listing's %s", key)
+	}
+	excludedStart, err := strconv.ParseInt(queries[3].Get("startTime"), 10, 64)
+	require.NoError(t, err, "ParseInt must not error for the start time of the request by status")
+	assert.GreaterOrEqual(t, excludedStart, requested.Add(-24*time.Hour).UnixMilli(), "GetOrderHistory should request by status no further back than 24 hours")
+	assert.LessOrEqual(t, excludedStart, answered.Add(-24*time.Hour).UnixMilli(), "GetOrderHistory should request by status from 24 hours before it was asked")
+	excludedEnd, err := strconv.ParseInt(queries[3].Get("endTime"), 10, 64)
+	require.NoError(t, err, "ParseInt must not error for the end time of the request by status")
+	assert.GreaterOrEqual(t, excludedEnd, requested.UnixMilli(), "GetOrderHistory should request by status up to the time it was asked")
+	assert.LessOrEqual(t, excludedEnd, answered.UnixMilli(), "GetOrderHistory should request by status no later than it answered")
 	// A range of exactly two weeks is two requests, the second ending at the range's end
-	queries = nil
+	queries, expected = nil, 2
 	mu.Unlock()
 	end := start.Add(2 * orderHistoryWindow)
 	_, err = startOnly.GetOrderHistory(t.Context(), &order.MultiOrderRequest{AssetType: asset.USDTMarginedFutures, Side: order.AnySide, Type: order.AnyType, StartTime: start, EndTime: end})
 	require.NoError(t, err, "GetOrderHistory must not error for a two week range")
 	mu.Lock()
+	// The range ended more than 24 hours ago, so no request asks by status
 	require.Len(t, queries, 2, "GetOrderHistory must request a two week range a week at a time")
 	assert.Equal(t, strconv.FormatInt(end.UnixMilli(), 10), queries[1].Get("endTime"), "GetOrderHistory should end the last week at the range's end")
 	// A range that ends in the future is fetched up to now, so no week starts after now
-	queries = nil
+	queries, expected = nil, 2
 	mu.Unlock()
 	requested = time.Now()
 	start = requested.Add(time.Hour - orderHistoryWindow)
 	_, err = startOnly.GetOrderHistory(t.Context(), &order.MultiOrderRequest{AssetType: asset.USDTMarginedFutures, Side: order.AnySide, Type: order.AnyType, StartTime: start, EndTime: requested.Add(2 * time.Hour)})
+	answered = time.Now()
 	require.NoError(t, err, "GetOrderHistory must not error for a range ending in the future")
 	mu.Lock()
-	require.Len(t, queries, 1, "GetOrderHistory must request the week up to now alone")
+	require.Len(t, queries, 2, "GetOrderHistory must request the week up to now, then the past 24 hours by status")
+	assert.Equal(t, "Cancelled,Rejected,Deactivated", queries[1].Get("orderStatus"), "GetOrderHistory should request the past 24 hours by status")
 	lastEnd, err = strconv.ParseInt(queries[0].Get("endTime"), 10, 64)
 	require.NoError(t, err, "ParseInt must not error for the week's end time")
 	assert.GreaterOrEqual(t, lastEnd, requested.UnixMilli(), "GetOrderHistory should fetch the week up to the time it was asked")
 	assert.Less(t, lastEnd, requested.Add(time.Hour).UnixMilli(), "GetOrderHistory should end the week at the time it was asked")
+	excludedEnd, err = strconv.ParseInt(queries[1].Get("endTime"), 10, 64)
+	require.NoError(t, err, "ParseInt must not error for the end time of the request by status")
+	assert.GreaterOrEqual(t, excludedEnd, requested.UnixMilli(), "GetOrderHistory should request by status up to the time it was asked")
+	assert.LessOrEqual(t, excludedEnd, answered.UnixMilli(), "GetOrderHistory should request by status no later than it answered")
+	excludedStart, err = strconv.ParseInt(queries[1].Get("startTime"), 10, 64)
+	require.NoError(t, err, "ParseInt must not error for the start time of the request by status")
+	assert.GreaterOrEqual(t, excludedStart, requested.Add(-24*time.Hour).UnixMilli(), "GetOrderHistory should request by status no further back than 24 hours")
+	assert.LessOrEqual(t, excludedStart, answered.Add(-24*time.Hour).UnixMilli(), "GetOrderHistory should request by status from 24 hours before it was asked")
+	// An end time alone leaves Bybit the week before it, of which the past 24 hours are requested by status
+	queries, expected = nil, 2
 	mu.Unlock()
+	requested = time.Now()
+	end = requested.Add(-2 * time.Hour)
+	_, err = startOnly.GetOrderHistory(t.Context(), &order.MultiOrderRequest{AssetType: asset.USDTMarginedFutures, Side: order.AnySide, Type: order.AnyType, EndTime: end})
+	answered = time.Now()
+	require.NoError(t, err, "GetOrderHistory must not error for an end time alone")
+	mu.Lock()
+	require.Len(t, queries, 2, "GetOrderHistory must request the week before the end time, then its past 24 hours by status")
+	assert.Equal(t, "Cancelled,Rejected,Deactivated", queries[1].Get("orderStatus"), "GetOrderHistory should request the past 24 hours by status")
+	assert.Empty(t, queries[0].Get("startTime"), "GetOrderHistory should leave the week before an end time given alone to Bybit")
+	assert.Equal(t, strconv.FormatInt(end.UnixMilli(), 10), queries[1].Get("endTime"), "GetOrderHistory should request by status up to the end time")
+	excludedStart, err = strconv.ParseInt(queries[1].Get("startTime"), 10, 64)
+	require.NoError(t, err, "ParseInt must not error for the start time of the request by status")
+	assert.GreaterOrEqual(t, excludedStart, requested.Add(-24*time.Hour).UnixMilli(), "GetOrderHistory should request by status no further back than 24 hours")
+	assert.LessOrEqual(t, excludedStart, answered.Add(-24*time.Hour).UnixMilli(), "GetOrderHistory should request by status from 24 hours before it was asked")
+	mu.Unlock()
+
+	// listing returns an order of 0.1 of the symbol at 100 as Bybit lists it in the order history, created two hours ago,
+	// with the quantities executed and left open, and last updated at the given time
+	created := time.Now().Add(-2 * time.Hour).Truncate(time.Millisecond)
+	executedValues := map[string]string{"0": "0", "0.04": "4", "0.07": "7", "0.1": "10"}
+	listing := func(symbol, id, status, executed, remaining string, updated time.Time) string {
+		averagePrice := "100"
+		if executed == "0" {
+			averagePrice = ""
+		}
+		return `{"orderId":"` + id + `","orderLinkId":"","symbol":"` + symbol + `","side":"Buy","orderType":"Limit","timeInForce":"GTC","orderStatus":"` + status + `","qty":"0.1","price":"100","avgPrice":"` + averagePrice + `","cumExecQty":"` + executed + `","cumExecValue":"` + executedValues[executed] + `","leavesQty":"` + remaining + `","createdTime":"` + strconv.FormatInt(created.UnixMilli(), 10) + `","updatedTime":"` + strconv.FormatInt(updated.UnixMilli(), 10) + `","cumFeeDetail":{}}`
+	}
+	listingReply := func(category, cursor string, orders ...string) string {
+		return `{"retCode":0,"retMsg":"OK","result":{"category":"` + category + `","nextPageCursor":"` + cursor + `","list":[` + strings.Join(orders, ",") + `]},"retExtInfo":{},"time":` + strconv.FormatInt(time.Now().UnixMilli(), 10) + `}`
+	}
+	refusal := func() string {
+		return `{"retCode":10001,"retMsg":"params error","result":{},"retExtInfo":{},"time":` + strconv.FormatInt(time.Now().UnixMilli(), 10) + `}`
+	}
+	// Bybit's cursors are opaque and hold characters a query escapes
+	second, third := "1792108800000%3A0%2C1792108800000%3A1", "1792108800000%3A2%2C1792108800000%3A3"
+	t.Run("orders listed by status", func(t *testing.T) {
+		t.Parallel()
+		// Bybit lists unfilled cancelled, rejected and deactivated orders only when asked for by status. The moving order
+		// is cancelled between the two listings, so both list it
+		statuses := map[string]order.Status{"filled": order.Filled, "moving": order.Cancelled, "cancelled": order.Cancelled, "rejected": order.Rejected, "deactivated": order.Cancelled}
+		every := []string{"moving", "filled", "cancelled", "rejected", "deactivated"}
+		listingQuery := url.Values{"category": {"linear"}, "settleCoin": {"USDT"}, "limit": {"50"}}
+		from, to := created.Add(-time.Hour), created.Add(time.Hour)
+		for _, tc := range []struct {
+			name     string
+			req      *order.MultiOrderRequest
+			query    url.Values
+			ids      []string
+			byStatus int
+		}{
+			{name: "no time range", req: &order.MultiOrderRequest{AssetType: asset.USDTMarginedFutures, Side: order.AnySide, Type: order.AnyType}, query: listingQuery, ids: every, byStatus: 3},
+			{name: "one pair", req: &order.MultiOrderRequest{AssetType: asset.USDTMarginedFutures, Side: order.AnySide, Type: order.AnyType, Pairs: currency.Pairs{currency.NewBTCUSDT()}}, query: listingQuery, ids: every, byStatus: 3},
+			{
+				name:     "range within the past day for one order ID",
+				req:      &order.MultiOrderRequest{AssetType: asset.USDTMarginedFutures, Side: order.AnySide, Type: order.AnyType, StartTime: from, EndTime: to, FromOrderID: "moving"},
+				query:    url.Values{"category": {"linear"}, "settleCoin": {"USDT"}, "orderId": {"moving"}, "startTime": {strconv.FormatInt(from.UnixMilli(), 10)}, "endTime": {strconv.FormatInt(to.UnixMilli(), 10)}, "limit": {"50"}},
+				ids:      []string{"moving"},
+				byStatus: 2,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				var mu sync.Mutex
+				var plain, byStatus []url.Values
+				var keys []string
+				var cancelled time.Time
+				// Each listing's first page is offered without a cursor, and each later page by the cursor of the page before
+				offered := map[[2]string]bool{{"", ""}: true, {"Cancelled,Rejected,Deactivated", ""}: true}
+				asked := make(map[[2]string]bool)
+				statusListing := newTransportTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+					query := r.URL.Query()
+					key := [2]string{query.Get("orderStatus"), query.Get("cursor")}
+					var orders []string
+					var next string
+					mu.Lock()
+					// A request off the listing's path, for a page never offered or for one asked for already is refused, so a
+					// listing that keeps asking fails rather than waits
+					refused := r.URL.Path != "/v5/order/history" || !offered[key] || asked[key]
+					asked[key] = true
+					keys = append(keys, r.Header.Get("X-BAPI-API-KEY"))
+					switch key {
+					case [2]string{"", ""}:
+						plain = append(plain, query)
+						orders = []string{listing("BTCUSDT", "moving", "New", "0", "0.1", created.Add(time.Second)), listing("BTCUSDT", "filled", "Filled", "0.1", "0", created.Add(time.Second))}
+					case [2]string{"Cancelled,Rejected,Deactivated", ""}:
+						byStatus = append(byStatus, query)
+						cancelled = time.Now().Truncate(time.Millisecond)
+						orders, next = []string{listing("BTCUSDT", "moving", "Cancelled", "0", "0", cancelled)}, second
+					case [2]string{"Cancelled,Rejected,Deactivated", second}:
+						byStatus = append(byStatus, query)
+						orders, next = []string{listing("BTCUSDT", "cancelled", "Cancelled", "0", "0", created.Add(time.Second))}, third
+					case [2]string{"Cancelled,Rejected,Deactivated", third}:
+						// The last page repeats the cursor it was asked with
+						byStatus = append(byStatus, query)
+						orders, next = []string{listing("BTCUSDT", "rejected", "Rejected", "0", "0", created.Add(time.Second)), listing("BTCUSDT", "deactivated", "Deactivated", "0", "0", created.Add(time.Second))}, third
+					}
+					if !refused && next != "" {
+						offered[[2]string{key[0], next}] = true
+					}
+					mu.Unlock()
+					if id := query.Get("orderId"); id != "" {
+						orders = slices.DeleteFunc(orders, func(o string) bool { return !strings.Contains(o, `"orderId":"`+id+`"`) })
+					}
+					reply := listingReply("linear", next, orders...)
+					if refused {
+						reply = refusal()
+					}
+					_, err := fmt.Fprint(w, reply)
+					assert.NoError(t, err, "writing the reply should not error")
+				})
+				require.NoError(t, statusListing.DisableRateLimiter(), "DisableRateLimiter must not error")
+				ctx := accounts.DeployCredentialsToContext(t.Context(), &accounts.Credentials{Key: "caller-key", Secret: "caller-secret"})
+				listed, err := statusListing.GetOrderHistory(ctx, tc.req)
+				require.NoError(t, err, "GetOrderHistory must not error for orders listed by status")
+				ids := make([]string, len(listed))
+				for i := range listed {
+					ids[i] = listed[i].OrderID
+					assert.Equalf(t, statuses[listed[i].OrderID], listed[i].Status, "GetOrderHistory should return the status of order %s", listed[i].OrderID)
+				}
+				require.Equal(t, tc.ids, ids, "GetOrderHistory must list each order once, where it was first listed")
+				moving := listed[slices.Index(ids, "moving")]
+				assert.Zero(t, moving.RemainingAmount, "GetOrderHistory should keep the remaining amount of the later listing")
+				mu.Lock()
+				defer mu.Unlock()
+				assert.Equal(t, cancelled.UnixMilli(), moving.LastUpdated.UnixMilli(), "GetOrderHistory should keep the update time of the later listing")
+				assert.Equal(t, slices.Repeat([]string{"caller-key"}, len(keys)), keys, "GetOrderHistory should list the orders with the caller's credentials")
+				require.Len(t, plain, 1, "GetOrderHistory must list the orders without a status once")
+				assert.Equal(t, tc.query, plain[0], "GetOrderHistory should list the orders with the request's parameters")
+				require.Len(t, byStatus, tc.byStatus, "GetOrderHistory must ask by status for each page")
+				for i, q := range byStatus {
+					assert.Equalf(t, []string{"", second, third}[i], q.Get("cursor"), "GetOrderHistory should ask by status for page %d with the cursor offered for it", i)
+					q.Del("orderStatus")
+					q.Del("cursor")
+					assert.Equalf(t, tc.query, q, "GetOrderHistory should ask by status for page %d with the listing's other parameters", i)
+				}
+			})
+		}
+	})
+	t.Run("order listed by two weeks", func(t *testing.T) {
+		t.Parallel()
+		// Adjacent weeks share the millisecond one ends and the next starts, so both list an order created then, the later
+		// with more of it filled
+		var mu sync.Mutex
+		var weeks []url.Values
+		var listings, byStatus int
+		boundary := newTransportTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+			query := r.URL.Query()
+			var orders []string
+			mu.Lock()
+			defer mu.Unlock()
+			if query.Get("orderStatus") != "" {
+				byStatus++
+			} else {
+				weeks = append(weeks, query)
+				start, errStart := strconv.ParseInt(query.Get("startTime"), 10, 64)
+				end, errEnd := strconv.ParseInt(query.Get("endTime"), 10, 64)
+				if errStart == nil && errEnd == nil && start <= created.UnixMilli() && created.UnixMilli() <= end {
+					listings++
+					orders = []string{listing("BTCUSDT", "boundary", "PartiallyFilled", "0.04", "0.06", created.Add(time.Second))}
+					if listings == 2 {
+						orders = []string{listing("BTCUSDT", "boundary", "PartiallyFilled", "0.07", "0.03", created.Add(2*time.Second))}
+					}
+				}
+			}
+			reply := listingReply("linear", "", orders...)
+			// A request off the listing's path, or one past its last page, is refused rather than answered forever
+			if r.URL.Path != "/v5/order/history" || len(weeks) > 2 || byStatus > 1 {
+				reply = refusal()
+			}
+			_, err := fmt.Fprint(w, reply)
+			assert.NoError(t, err, "writing the reply should not error")
+		})
+		require.NoError(t, boundary.DisableRateLimiter(), "DisableRateLimiter must not error")
+		listed, err := boundary.GetOrderHistory(t.Context(), &order.MultiOrderRequest{AssetType: asset.USDTMarginedFutures, Side: order.AnySide, Type: order.AnyType, StartTime: created.Add(-orderHistoryWindow)})
+		require.NoError(t, err, "GetOrderHistory must not error for an order listed by two weeks")
+		require.Len(t, listed, 1, "GetOrderHistory must list an order listed by two weeks once")
+		assert.Equal(t, order.PartiallyFilled, listed[0].Status, "GetOrderHistory should keep the later week's status")
+		assert.Equal(t, 0.07, listed[0].ExecutedAmount, "GetOrderHistory should keep the later week's executed amount")
+		assert.Equal(t, 0.03, listed[0].RemainingAmount, "GetOrderHistory should keep the later week's remaining amount")
+		assert.Equal(t, created.Add(2*time.Second).UnixMilli(), listed[0].LastUpdated.UnixMilli(), "GetOrderHistory should keep the later week's update time")
+		mu.Lock()
+		defer mu.Unlock()
+		require.Len(t, weeks, 2, "GetOrderHistory must list each of the two weeks once")
+		assert.Equal(t, strconv.FormatInt(created.UnixMilli(), 10), weeks[0].Get("endTime"), "GetOrderHistory should end the first week a week after the start time")
+		assert.Equal(t, weeks[0].Get("endTime"), weeks[1].Get("startTime"), "GetOrderHistory should start the second week where the first ended")
+		assert.Equal(t, 2, listings, "GetOrderHistory should list the order in both weeks")
+		assert.Equal(t, 1, byStatus, "GetOrderHistory should ask by status once")
+	})
+	t.Run("listing by status refused", func(t *testing.T) {
+		t.Parallel()
+		// A refusal fails the listing, though the orders listed without a status have been fetched. The orders are of the
+		// pair the request names, so each asset's would otherwise be returned
+		for _, p := range []struct {
+			asset  asset.Item
+			pair   currency.Pair
+			symbol string
+		}{
+			{asset: asset.Spot, pair: currency.NewBTCUSDT(), symbol: "BTCUSDT"},
+			{asset: asset.USDTMarginedFutures, pair: currency.NewBTCUSDT(), symbol: "BTCUSDT"},
+			{asset: asset.USDCMarginedFutures, pair: currency.NewPair(currency.BTC, currency.PERP), symbol: "BTCPERP"},
+			{asset: asset.CoinMarginedFutures, pair: currency.NewBTCUSD(), symbol: "BTCUSD"},
+			{asset: asset.Options, pair: currency.NewPairWithDelimiter("BTC", "16OCT26-70000-C", currency.DashDelimiter), symbol: "BTC-16OCT26-70000-C"},
+		} {
+			for _, tc := range []struct {
+				name     string
+				later    bool
+				byStatus int
+			}{
+				{name: "first page", byStatus: 1},
+				{name: "later page", later: true, byStatus: 2},
+			} {
+				t.Run(p.asset.String()+" "+tc.name, func(t *testing.T) {
+					t.Parallel()
+					var mu sync.Mutex
+					var plain, byStatus, unexpected int
+					var offered bool
+					category := getCategoryName(p.asset)
+					refused := newTransportTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+						query := r.URL.Query()
+						status, page := query.Get("orderStatus"), query.Get("cursor")
+						reply := refusal()
+						mu.Lock()
+						// The page under test is refused, and so is any request the listing does not expect, which is
+						// counted, so a listing that keeps asking fails rather than waits
+						switch {
+						case r.URL.Path != "/v5/order/history":
+							unexpected++
+						case status == "" && page == "" && plain == 0:
+							plain++
+							reply = listingReply(category, "", listing(p.symbol, "filled", "Filled", "0.1", "0", created.Add(time.Second)))
+						case status == "Cancelled,Rejected,Deactivated" && page == "" && byStatus == 0:
+							byStatus++
+							if tc.later {
+								offered = true
+								reply = listingReply(category, second, listing(p.symbol, "cancelled", "Cancelled", "0", "0", created.Add(time.Second)))
+							}
+						case status == "Cancelled,Rejected,Deactivated" && page == second && offered && byStatus == 1:
+							byStatus++
+						default:
+							unexpected++
+						}
+						mu.Unlock()
+						_, err := fmt.Fprint(w, reply)
+						assert.NoError(t, err, "writing the reply should not error")
+					})
+					require.NoError(t, refused.DisableRateLimiter(), "DisableRateLimiter must not error")
+					listed, err := refused.GetOrderHistory(t.Context(), &order.MultiOrderRequest{AssetType: p.asset, Side: order.AnySide, Type: order.AnyType, Pairs: currency.Pairs{p.pair}})
+					require.ErrorIs(t, err, errAPIResponse, "GetOrderHistory must return Bybit's refusal to list orders by status")
+					assert.Empty(t, listed, "GetOrderHistory should return no orders with the refusal")
+					mu.Lock()
+					defer mu.Unlock()
+					assert.Zero(t, unexpected, "GetOrderHistory should make only the requests the listing expects")
+					assert.Equal(t, 1, plain, "GetOrderHistory should list the orders without a status once")
+					assert.Equal(t, tc.byStatus, byStatus, "GetOrderHistory should ask by status up to the refused page")
+				})
+			}
+		}
+	})
+	t.Run("unreadable order listed by status", func(t *testing.T) {
+		t.Parallel()
+		var mu sync.Mutex
+		var asked int
+		unreadable := newTransportTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+			query := r.URL.Query()
+			mu.Lock()
+			asked++
+			// No listing asks more than twice, so one that keeps asking is refused rather than answered forever
+			reply := refusal()
+			if r.URL.Path == "/v5/order/history" && asked <= 2 && query.Get("cursor") == "" {
+				switch query.Get("orderStatus") {
+				case "":
+					reply = listingReply("spot", "", listing("BTCUSDT", "filled", "Filled", "0.1", "0", created.Add(time.Second)))
+				case "Cancelled,Rejected,Deactivated":
+					reply = listingReply("spot", "", strings.Replace(listing("BTCUSDT", "cancelled", "Cancelled", "0", "0", created.Add(time.Second)), `"timeInForce":"GTC"`, `"timeInForce":"Forever"`, 1))
+				}
+			}
+			mu.Unlock()
+			_, err := fmt.Fprint(w, reply)
+			assert.NoError(t, err, "writing the reply should not error")
+		})
+		require.NoError(t, unreadable.DisableRateLimiter(), "DisableRateLimiter must not error")
+		listed, err := unreadable.GetOrderHistory(t.Context(), &order.MultiOrderRequest{AssetType: asset.Spot, Side: order.AnySide, Type: order.AnyType})
+		require.ErrorIs(t, err, order.ErrInvalidTimeInForce, "GetOrderHistory must reject an order listed by status whose time in force it does not know")
+		assert.Empty(t, listed, "GetOrderHistory should return no orders with the error")
+	})
 
 	// An order of a requested pair whose contract has expired or been delisted since keeps that pair, as GetOrderInfo's
 	// does, though its symbol is no longer an available pair, and an order of a listed pair keeps its own match
@@ -4910,7 +5355,25 @@ func TestGetOrderHistory(t *testing.T) {
 		historyOrders = append(historyOrders, fmt.Sprintf(historyOrder, o[0], o[1]))
 	}
 	expiredReply := `{"retCode":0,"retMsg":"OK","result":{"category":"linear","nextPageCursor":"","list":[` + strings.Join(historyOrders, ",") + `]},"retExtInfo":{},"time":1792700000000}`
-	expiredContract := restReplyTestInstance(t, map[string]string{"/v5/order/history": expiredReply})
+	var expiredMu sync.Mutex
+	var expiredAsked int
+	expiredContract := newTransportTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+		reply := expiredReply
+		if r.URL.Query().Get("orderStatus") != "" {
+			reply = listingReply("linear", "")
+		}
+		expiredMu.Lock()
+		expiredAsked++
+		// Each case lists once without a status and once by status, so a listing that keeps asking is refused rather than
+		// answered forever
+		if expiredAsked > 2 || r.URL.Path != "/v5/order/history" {
+			reply = refusal()
+		}
+		expiredMu.Unlock()
+		_, err := fmt.Fprint(w, reply)
+		assert.NoError(t, err, "writing the reply should not error")
+	})
+	require.NoError(t, expiredContract.DisableRateLimiter(), "DisableRateLimiter must not error")
 	// Only perpetuals and an option of another expiry remain available, so no dated symbol above is an available pair
 	for a, available := range map[asset.Item]currency.Pairs{
 		asset.USDTMarginedFutures: {currency.NewBTCUSDT()},
@@ -4962,6 +5425,9 @@ func TestGetOrderHistory(t *testing.T) {
 		{name: "a USDT margined pair of the USDC perpetual's symbol", asset: asset.USDTMarginedFutures, pairs: currency.Pairs{currency.NewPair(currency.BTC, currency.PERP)}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			expiredMu.Lock()
+			expiredAsked = 0
+			expiredMu.Unlock()
 			got, err := expiredContract.GetOrderHistory(ctx, &order.MultiOrderRequest{AssetType: tc.asset, Side: order.AnySide, Type: order.AnyType, Pairs: tc.pairs})
 			require.NoErrorf(t, err, "GetOrderHistory must not error for %s", tc.name)
 			require.Lenf(t, got, len(tc.exp), "GetOrderHistory must return the expected orders for %s", tc.name)
@@ -5024,6 +5490,60 @@ func TestGetOrderHistory(t *testing.T) {
 			got, err := e.GetOrderHistory(t.Context(), tc.req)
 			require.NoError(t, err, "GetOrderHistory must not error")
 			assert.Equal(t, tc.exp, got, "GetOrderHistory should return the closed orders")
+		})
+	}
+}
+
+func TestExcludedOrdersRange(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	day := now.Add(-24 * time.Hour)
+	// Sydney's clocks go forward an hour on 4 October 2026, so a calendar day or week spanning that is an hour short
+	sydney, err := time.LoadLocation("Australia/Sydney")
+	require.NoError(t, err, "LoadLocation must not error")
+	forward := time.Date(2026, 10, 4, 12, 0, 0, 0, sydney)
+	beforeForward := time.Date(2026, 9, 29, 12, 0, 0, 0, sydney)
+	midnight := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name       string
+		now        time.Time
+		start, end time.Time
+		from, to   time.Time
+		ok         bool
+	}{
+		{name: "no time range", ok: true},
+		{name: "start time alone, weeks ago", start: now.Add(-20 * 24 * time.Hour), from: day, to: now, ok: true},
+		{name: "start time alone, within the day", start: now.Add(-time.Hour), from: now.Add(-time.Hour), to: now, ok: true},
+		{name: "start time alone, in the future", start: now.Add(time.Hour)},
+		{name: "end time alone, now", end: now, from: day, to: now, ok: true},
+		{name: "end time alone, within the day", end: now.Add(-time.Hour), from: day, to: now.Add(-time.Hour), ok: true},
+		{name: "end time alone, a day ago", end: day},
+		{name: "end time alone, in the future", end: now.Add(time.Hour), from: day, to: now, ok: true},
+		{name: "end time alone, six and a half days ahead", end: now.Add(156 * time.Hour), from: now.Add(-12 * time.Hour), to: now, ok: true},
+		{name: "end time alone, over a week ahead", end: now.Add(8 * 24 * time.Hour)},
+		{name: "range within the day", start: now.Add(-3 * time.Hour), end: now.Add(-time.Hour), from: now.Add(-3 * time.Hour), to: now.Add(-time.Hour), ok: true},
+		{name: "range starting before the day", start: now.Add(-48 * time.Hour), end: now.Add(-time.Hour), from: day, to: now.Add(-time.Hour), ok: true},
+		{name: "range ending in the future", start: now.Add(-time.Hour), end: now.Add(time.Hour), from: now.Add(-time.Hour), to: now, ok: true},
+		{name: "range ending a day ago", start: now.Add(-48 * time.Hour), end: day},
+		{name: "range ending before the day", start: now.Add(-48 * time.Hour), end: now.Add(-30 * time.Hour)},
+		{name: "range ending before it starts", start: now.Add(-time.Hour), end: now.Add(-3 * time.Hour)},
+		{name: "range within the day, before midnight UTC", now: midnight.Add(time.Hour), start: midnight.Add(-2 * time.Hour), end: midnight.Add(-time.Hour), from: midnight.Add(-2 * time.Hour), to: midnight.Add(-time.Hour), ok: true},
+		{name: "start time alone, weeks ago, on the day clocks go forward", now: forward, start: forward.Add(-20 * 24 * time.Hour), from: forward.Add(-24 * time.Hour), to: forward, ok: true},
+		{name: "end time alone, six and a half days ahead, across clocks going forward", now: beforeForward, end: beforeForward.Add(156 * time.Hour), from: beforeForward.Add(-12 * time.Hour), to: beforeForward, ok: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			at := now
+			if !tc.now.IsZero() {
+				at = tc.now
+			}
+			from, to, ok := excludedOrdersRange(tc.start, tc.end, at)
+			require.Equalf(t, tc.ok, ok, "excludedOrdersRange must report whether the range reaches the past 24 hours for %q", tc.name)
+			if !ok {
+				return
+			}
+			assert.Truef(t, tc.from.Equal(from), "excludedOrdersRange should start at %s for %q, not %s", tc.from, tc.name, from)
+			assert.Truef(t, tc.to.Equal(to), "excludedOrdersRange should end at %s for %q, not %s", tc.to, tc.name, to)
 		})
 	}
 }

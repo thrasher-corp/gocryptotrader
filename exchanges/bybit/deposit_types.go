@@ -65,6 +65,7 @@ type DepositRecord struct {
 	TaxStatus           uint64 `json:"taxStatus"`
 	// TravelRuleStatus is 0 approved, 1 counterparty information required, 2 under review or 3 rejected
 	TravelRuleStatus uint64 `json:"travelRuleStatus"`
+	RequestID        string `json:"requestId"`
 }
 
 // SubDepositRecordsRequest holds the Get Sub Deposit Records (on-chain) filters; SubMemberID is required and a window

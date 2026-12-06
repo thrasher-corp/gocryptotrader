@@ -65,6 +65,9 @@ type CreateSubUIDAPIKeyPermissionsRequest struct {
 	Exchange []string
 	// Earn takes Earn
 	Earn []string
+	// FiatBitPay takes FaitPayOrder, which only a read-only key of a standard subaccount whose master account is on
+	// Bybit Pay's allowlist can hold
+	FiatBitPay []string
 }
 
 // CreateSubUIDAPIKeyResponse holds the API key created; Secret cannot be queried again
@@ -87,6 +90,7 @@ type SubAPIKeyPermissions struct {
 	Derivatives       []string `json:"Derivatives"`
 	Exchange          []string `json:"Exchange"`
 	Earn              []string `json:"Earn"`
+	FiatBitPay        []string `json:"FiatBitPay"`
 	BlockTrade        []string `json:"BlockTrade"`
 	Affiliate         []string `json:"Affiliate"`
 	FiatP2P           []string `json:"FiatP2P"`
@@ -171,9 +175,9 @@ type APIKeyInformationResponse struct {
 	AffiliateIDInt64 string `json:"affiliateIDInt64"`
 }
 
-// APIKeyInformationPermissions holds the permissions of an API key. FiatP2P, FiatBitPay, FiatConvertBroker, BitCard,
-// ByXPost and BlockTrade do not apply to subaccounts, Affiliate only applies to affiliates, and NFT and CopyTrading are
-// deprecated and always empty
+// APIKeyInformationPermissions holds the permissions of an API key. FiatP2P, FiatConvertBroker, BitCard, ByXPost and
+// BlockTrade do not apply to subaccounts, a subaccount key can hold FiatBitPay only when read-only, Affiliate only
+// applies to affiliates, and NFT and CopyTrading are deprecated and always empty
 type APIKeyInformationPermissions struct {
 	ContractTrade     []string `json:"ContractTrade"`
 	Spot              []string `json:"Spot"`
@@ -191,6 +195,8 @@ type APIKeyInformationPermissions struct {
 	BlockTrade        []string `json:"BlockTrade"`
 	NFT               []string `json:"NFT"`
 	CopyTrading       []string `json:"CopyTrading"`
+	// Compliance only applies to read and write keys of Bybit global master accounts
+	Compliance []string `json:"Compliance"`
 	// FiatGlobalPay is returned in Bybit's example response but not documented in its parameter table
 	FiatGlobalPay []string `json:"FiatGlobalPay"`
 }
@@ -242,6 +248,7 @@ type SubAccountAPIKeyPermissions struct {
 	Derivatives   []string `json:"Derivatives"`
 	Exchange      []string `json:"Exchange"`
 	Earn          []string `json:"Earn"`
+	FiatBitPay    []string `json:"FiatBitPay"`
 	Affiliate     []string `json:"Affiliate"`
 	BlockTrade    []string `json:"BlockTrade"`
 	NFT           []string `json:"NFT"`
@@ -300,6 +307,9 @@ type ModifyMasterAPIKeyPermissionsRequest struct {
 	Derivatives []string
 	// BlockTrade takes BlockTrade
 	BlockTrade []string
+	// Compliance takes ComplianceAppeal, which only a read and write key of a Bybit global master account can hold; send
+	// its current value to keep it when changing other permissions, and clear it before making the key read-only
+	Compliance []string
 }
 
 // ModifyMasterAPIKeyResponse holds the master account API key's new settings
@@ -331,6 +341,7 @@ type MasterAPIKeyPermissions struct {
 	FiatConvertBroker []string `json:"FiatConvertBroker"`
 	NFT               []string `json:"NFT"`
 	CopyTrading       []string `json:"CopyTrading"`
+	Compliance        []string `json:"Compliance"`
 }
 
 // ModifySubAPIKeyRequest holds the parameters of ModifySubAPIKey
@@ -362,6 +373,9 @@ type ModifySubAPIKeyPermissionsRequest struct {
 	Exchange []string
 	// Earn takes Earn
 	Earn []string
+	// FiatBitPay takes FaitPayOrder, which only a read-only key can hold; Bybit asks a request changing it to set
+	// ReadOnly to true and to send every other permission the key is to keep
+	FiatBitPay []string
 }
 
 // ModifySubAPIKeyResponse holds the sub account API key's new settings

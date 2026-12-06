@@ -292,6 +292,7 @@ func (p *CreateSubUIDAPIKeyPermissionsRequest) body() map[string]any {
 	addPermission(permissions, "Wallet", p.Wallet)
 	addPermission(permissions, "Exchange", p.Exchange)
 	addPermission(permissions, "Earn", p.Earn)
+	addPermission(permissions, "FiatBitPay", p.FiatBitPay)
 	return permissions
 }
 
@@ -312,6 +313,7 @@ func (p *ModifyMasterAPIKeyPermissionsRequest) body() map[string]any {
 	addPermission(permissions, "Affiliate", p.Affiliate)
 	addPermission(permissions, "Derivatives", p.Derivatives)
 	addPermission(permissions, "BlockTrade", p.BlockTrade)
+	addPermission(permissions, "Compliance", p.Compliance)
 	return permissions
 }
 
@@ -325,5 +327,6 @@ func (p *ModifySubAPIKeyPermissionsRequest) body() map[string]any {
 	addPermission(permissions, "Derivatives", p.Derivatives)
 	addPermission(permissions, "Exchange", p.Exchange)
 	addPermission(permissions, "Earn", p.Earn)
+	addPermission(permissions, "FiatBitPay", p.FiatBitPay)
 	return permissions
 }

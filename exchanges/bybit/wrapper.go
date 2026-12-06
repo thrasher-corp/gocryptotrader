@@ -250,6 +250,13 @@ func (e *Exchange) deriveCancelOrderArguments(ord *order.Cancel) (*CancelOrderRe
 // orderHistoryWindow is the longest time range Get Order History serves in one request
 const orderHistoryWindow = 7 * 24 * time.Hour
 
+// Get Order History leaves out unfilled cancelled, rejected and deactivated orders unless a request names their
+// statuses, and then lists only those of the past 24 hours
+const (
+	excludedOrderStatuses = "Cancelled,Rejected,Deactivated"
+	excludedOrderWindow   = 24 * time.Hour
+)
+
 // cryptoUnderlying is the option underlying type of crypto coins, as opposed to stocks, commodities, forex and oil,
 // which need TradFi agreements
 const cryptoUnderlying = 0
@@ -489,7 +496,8 @@ func (e *Exchange) Setup(exch *config.Exchange) error {
 		}
 	}
 
-	// Every URL has resolved before any connection is registered, so a configuration error registers none
+	// Every URL has resolved before any connection is registered, so a missing URL or one that cannot be built
+	// registers none
 	for _, setup := range []*websocket.ConnectionSetup{
 		// Spot - Inbound public data.
 		{
@@ -1421,7 +1429,8 @@ const (
 )
 
 // GetOrderInfo returns order information based on order ID. Open orders and the most recent 500 closed ones per
-// category come from Get Open & Closed Orders, and older orders from Get Order History
+// category come from Get Open & Closed Orders, and older orders from Get Order History, which keeps an unfilled
+// cancelled, rejected or deactivated order for only 24 hours
 func (e *Exchange) GetOrderInfo(ctx context.Context, orderID string, pair currency.Pair, assetType asset.Item) (*order.Detail, error) {
 	if orderID == "" {
 		return nil, order.ErrOrderIDNotSet
@@ -1450,6 +1459,12 @@ func (e *Exchange) GetOrderInfo(ctx context.Context, orderID string, pair curren
 	history, err := e.GetTradeOrderHistory(ctx, &OrderHistoryRequest{Category: category, Symbol: symbol, OrderID: orderID})
 	if err != nil {
 		return nil, err
+	}
+	if len(history.List) == 0 {
+		history, err = e.GetTradeOrderHistory(ctx, &OrderHistoryRequest{Category: category, Symbol: symbol, OrderID: orderID, OrderStatus: excludedOrderStatuses})
+		if err != nil {
+			return nil, fmt.Errorf("error fetching cancelled, rejected or deactivated order %s: %w", orderID, err)
+		}
 	}
 	if len(history.List) == 0 {
 		return nil, fmt.Errorf("%w: %s", order.ErrOrderNotFound, orderID)
@@ -1772,7 +1787,8 @@ func (e *Exchange) ConstructOrderDetails(tradeOrders []OpenOrder, assetType asse
 // GetOrderHistory returns an asset's closed orders, those of req.Pairs when it lists any. Bybit returns at most 7 days
 // of orders per request, so a longer time range is fetched a week at a time, and a start time alone, or a range that
 // ends in the future, is fetched up to now; an end time alone returns the 7 days before it, and no time range the last
-// 7 days
+// 7 days. Bybit keeps unfilled cancelled, rejected and deactivated orders for only 24 hours, so the range's part before
+// that returns none of them, and lists only the most recent 10,000, so a busier account needs a narrower range
 func (e *Exchange) GetOrderHistory(ctx context.Context, req *order.MultiOrderRequest) (order.FilteredOrders, error) {
 	if err := req.Validate(); err != nil {
 		return nil, err
@@ -1811,12 +1827,13 @@ func (e *Exchange) GetOrderHistory(ctx context.Context, req *order.MultiOrderReq
 		}
 	}
 	var orders []order.Detail
-	for _, w := range windows {
+	positions := make(map[string]int)
+	fetch := func(status string, start, end time.Time) error {
 		var cursor string
 		for {
-			resp, err := e.GetTradeOrderHistory(ctx, &OrderHistoryRequest{Category: category, SettleCoin: orderSettleCoin(req.AssetType), OrderID: req.FromOrderID, StartTime: w[0], EndTime: w[1], Limit: 50, Cursor: cursor})
+			resp, err := e.GetTradeOrderHistory(ctx, &OrderHistoryRequest{Category: category, SettleCoin: orderSettleCoin(req.AssetType), OrderID: req.FromOrderID, OrderStatus: status, StartTime: start, EndTime: end, Limit: 50, Cursor: cursor})
 			if err != nil {
-				return nil, err
+				return err
 			}
 			for i := range resp.List {
 				d, err := e.orderDetail(&resp.List[i].OpenOrder, req.AssetType, requested[resp.List[i].Symbol])
@@ -1824,18 +1841,55 @@ func (e *Exchange) GetOrderHistory(ctx context.Context, req *order.MultiOrderReq
 					if errors.Is(err, currency.ErrPairNotFound) {
 						continue
 					}
-					return nil, err
+					return err
 				}
+				// An order cancelled between the listings, or created where two weeks meet, can be listed twice; its last
+				// listing is kept
+				if at, ok := positions[d.OrderID]; ok {
+					orders[at] = *d
+					continue
+				}
+				positions[d.OrderID] = len(orders)
 				orders = append(orders, *d)
 			}
 			if resp.NextPageCursor == "" || resp.NextPageCursor == cursor || len(resp.List) == 0 {
-				break
+				return nil
 			}
 			cursor = resp.NextPageCursor
 		}
 	}
+	for _, w := range windows {
+		if err := fetch("", w[0], w[1]); err != nil {
+			return nil, err
+		}
+	}
+	if start, end, ok := excludedOrdersRange(req.StartTime, req.EndTime, time.Now()); ok {
+		if err := fetch(excludedOrderStatuses, start, end); err != nil {
+			return nil, fmt.Errorf("error fetching cancelled, rejected and deactivated orders: %w", err)
+		}
+	}
 	order.FilterOrdersByPairs(&orders, req.Pairs)
 	return req.Filter(e.Name, orders), nil
+}
+
+// excludedOrdersRange returns the part of an order history request's time range, as GetOrderHistory requests it, that
+// falls in the 24 hours before now, in which Bybit lists cancelled, rejected and deactivated orders asked for by status,
+// and whether there is one. A request without a time range takes Bybit's default, the last 7 days, so its part is
+// requested without times too
+func excludedOrdersRange(start, end, now time.Time) (from, to time.Time, ok bool) {
+	if start.IsZero() && end.IsZero() {
+		return time.Time{}, time.Time{}, true
+	}
+	if start.IsZero() {
+		start = end.Add(-orderHistoryWindow)
+	}
+	if end.IsZero() || end.After(now) {
+		end = now
+	}
+	if earliest := now.Add(-excludedOrderWindow); start.Before(earliest) {
+		start = earliest
+	}
+	return start, end, start.Before(end)
 }
 
 // GetFeeByType returns an estimate of the fee of a trade of feeBuilder's pair: the account's fee rate when credentials

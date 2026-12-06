@@ -672,6 +672,7 @@ func TestWebsocketHandleSpreadPublicData(t *testing.T) {
 	handle := func(ctx context.Context, b []byte) error { return ex.wsHandleSpreadPublicData(ctx, conn, b) }
 
 	if !mockTests {
+		skipWhileNoSpreadInstruments(t)
 		topics := []string{"orderbook.25." + spreadTestSymbol, "tickers." + spreadTestSymbol, "publicTrade." + spreadTestSymbol}
 		replies, err := conn.match.Set(commandSignature(topics), 1)
 		require.NoError(t, err, "match.Set must not error")
@@ -926,6 +927,7 @@ func TestWebsocketHandleSpreadPrivateData(t *testing.T) {
 	t.Parallel()
 	if !mockTests {
 		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
+		skipWhileNoSpreadInstruments(t)
 		reply := livePrivateSubscribe(t, []string{ChannelSpreadOrder, ChannelSpreadExecution})
 		assert.Truef(t, reply.Success, "the private stream should accept the spread topics: %s", reply.ReturnMessage)
 		return

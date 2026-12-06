@@ -159,19 +159,25 @@ func newTransportTestExchange(t *testing.T, handler http.HandlerFunc) *Exchange 
 
 // newPagingTestExchange returns an exchange whose server answers the first request for each cursor in pages with that
 // page as the result, and refuses any other request, so a listing that pages on past its last page fails rather than
-// asking forever
+// asking forever. Each listing by order status is answered once with an empty page, as Bybit leaves the pages' open
+// orders out of it
 func newPagingTestExchange(t *testing.T, pages map[string]string) *Exchange {
 	t.Helper()
 	var mu sync.Mutex
-	asked := make(map[string]bool)
+	asked := make(map[[2]string]bool)
 	ex := newTransportTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
 		cursor := r.URL.Query().Get("cursor")
+		key := [2]string{r.URL.Query().Get("orderStatus"), cursor}
 		mu.Lock()
-		again := asked[cursor]
-		asked[cursor] = true
+		again := asked[key]
+		asked[key] = true
 		mu.Unlock()
+		page, ok := pages[cursor]
+		if key[0] != "" {
+			page, ok = `{"nextPageCursor":"","list":[]}`, cursor == ""
+		}
 		reply := `{"retCode":10001,"retMsg":"params error","result":{},"retExtInfo":{},"time":1760000000000}`
-		if page, ok := pages[cursor]; ok && !again {
+		if ok && !again {
 			reply = `{"retCode":0,"retMsg":"success","result":` + page + `,"retExtInfo":{},"time":1760000000000}`
 		}
 		_, err := fmt.Fprint(w, reply)

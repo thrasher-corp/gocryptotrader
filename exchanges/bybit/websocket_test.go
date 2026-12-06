@@ -452,7 +452,9 @@ func TestAuxiliaryStreamSubscriptions(t *testing.T) {
 				return ex.SpreadPublicConnectionSetup(ex.Config, streamURL)
 			},
 			reply: commandReply,
-			subscriptions: func(*testing.T) (subscription.List, []string) {
+			subscriptions: func(t *testing.T) (subscription.List, []string) {
+				t.Helper()
+				skipWhileNoSpreadInstruments(t)
 				symbol := map[string]any{"symbol": spreadTestSymbol}
 				return subscription.List{
 					{Enabled: true, Channel: ChannelSpreadOrderbook, Params: symbol},
