@@ -1,6 +1,6 @@
 {
  "name": "Skynet",
- "version": 24,
+ "version": 23,
  "dataDirectory": "",
  "encryptConfig": 0,
  "globalHTTPTimeout": 15000000000,

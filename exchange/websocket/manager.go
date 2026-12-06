@@ -120,8 +120,8 @@ type Manager struct {
 	Conn                          Connection // Public connection
 	AuthConn                      Connection // Authenticated Private connection
 	ExchangeLevelReporter         Reporter   // Latency reporter
-	processReporterMu             sync.RWMutex
-	processReporter               ProcessReporterManager
+	processReporterManagerMu      sync.RWMutex
+	processReporterManager        ProcessReporterManager
 	MaxSubscriptionsPerConnection int
 
 	// connectionManager stores all *potential* connections for the exchange, organised within websocket structs.
@@ -325,7 +325,7 @@ func (m *Manager) Setup(s *ManagerSetup) error {
 	m.rateLimitDefinitions = s.RateLimitDefinitions
 	if s.ExchangeConfig.WebsocketMetricsLogging {
 		if s.UseMultiConnectionManagement {
-			m.SetProcessReportManager(NewDefaultProcessReporterManager())
+			m.SetProcessReporterManager(NewDefaultProcessReporterManager())
 		} else {
 			log.Warnf(log.WebsocketMgr, "%s websocket: metrics logging requires multi-connection management", m.exchangeName)
 		}
@@ -1215,9 +1215,9 @@ func checkWebsocketURL(s string) error {
 // Reader reads and handles data from a specific connection
 func (m *Manager) Reader(ctx context.Context, conn Connection, handler func(ctx context.Context, conn Connection, message []byte) error) {
 	defer m.Wg.Done()
-	m.processReporterMu.RLock()
-	reporterManager := m.processReporter
-	m.processReporterMu.RUnlock()
+	m.processReporterManagerMu.RLock()
+	reporterManager := m.processReporterManager
+	m.processReporterManagerMu.RUnlock()
 	var reporter ProcessReporter
 	if reporterManager != nil {
 		reporter = reporterManager.New(conn)

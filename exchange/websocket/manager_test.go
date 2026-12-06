@@ -469,7 +469,7 @@ func TestSetup(t *testing.T) {
 				setup.ExchangeConfig.WebsocketMetricsLogging = tc.enabled
 				setup.UseMultiConnectionManagement = tc.multi
 				require.NoError(t, manager.Setup(setup), "Setup must not error")
-				assert.Equal(t, tc.wantReporter, manager.processReporter != nil, "Setup should install a reporter only when enabled for managed connections")
+				assert.Equal(t, tc.wantReporter, manager.processReporterManager != nil, "Setup should install a reporter only when enabled for managed connections")
 			})
 		}
 	})

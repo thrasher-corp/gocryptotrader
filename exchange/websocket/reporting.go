@@ -9,9 +9,9 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/log"
 )
 
-// ProcessReporterManager defines an interface for managing ProcessReporter instances across connections, this will
-// create a new ProcessReporter instance for each new connection reader as they spawn.
+// ProcessReporterManager chooses the reporter for each connection reader as it starts.
 type ProcessReporterManager interface {
+	// New returns the reporter for a connection reader, or nil to leave the connection unreported.
 	New(conn Connection) ProcessReporter
 }
 
@@ -23,11 +23,11 @@ type ProcessReporter interface {
 	Close()
 }
 
-// SetProcessReportManager sets the reporter factory for future connection readers
-func (m *Manager) SetProcessReportManager(rm ProcessReporterManager) {
-	m.processReporterMu.Lock()
-	defer m.processReporterMu.Unlock()
-	m.processReporter = rm
+// SetProcessReporterManager sets the reporter factory for future connection readers
+func (m *Manager) SetProcessReporterManager(rm ProcessReporterManager) {
+	m.processReporterManagerMu.Lock()
+	defer m.processReporterManagerMu.Unlock()
+	m.processReporterManager = rm
 }
 
 // NewDefaultProcessReporterManager returns a new defaultProcessReporterManager instance
@@ -35,13 +35,13 @@ func NewDefaultProcessReporterManager() ProcessReporterManager {
 	return &defaultProcessReporterManager{period: time.Minute}
 }
 
-// defaultProcessReporterManager is a default implementation of ProcessReporter
+// defaultProcessReporterManager creates reporters that aggregate and log metrics.
 type defaultProcessReporterManager struct {
 	period time.Duration
 	nextID atomic.Int64
 }
 
-// New returns a new DefaultProcessReporter instance for a connection
+// New starts collecting processing metrics for the connection.
 func (d *defaultProcessReporterManager) New(conn Connection) ProcessReporter {
 	reporter := &defaultProcessReporter{
 		ch:           make(chan struct{}),
@@ -51,12 +51,12 @@ func (d *defaultProcessReporterManager) New(conn Connection) ProcessReporter {
 	if endpoint, err := url.Parse(conn.GetURL()); err == nil {
 		host = endpoint.Host
 	}
-	go reporter.collectMetrics(host, d.period)
+	windowStart := time.Now()
+	reporter.collector.Go(func() { reporter.collectMetrics(host, d.period, windowStart) })
 	return reporter
 }
 
-// DefaultProcessReporter provides a thread-safe implementation of the ProcessReporter interface.
-// It tracks operation metrics, including the number of operations, average processing time, and peak processing time.
+// defaultProcessReporter aggregates processing durations and errors for each reporting window.
 type defaultProcessReporter struct {
 	operations          int64
 	errors              int64
@@ -64,10 +64,11 @@ type defaultProcessReporter struct {
 	peakProcessingTime  time.Duration
 	connectionID        int64
 	ch                  chan struct{}
+	collector           sync.WaitGroup
 	m                   sync.Mutex
 }
 
-// Report logs the processing time for a received data packet and updates metrics.
+// Report records the processing time and outcome of a received message.
 func (r *defaultProcessReporter) Report(read time.Time, err error) {
 	processingDuration := time.Since(read)
 	r.m.Lock()
@@ -82,42 +83,41 @@ func (r *defaultProcessReporter) Report(read time.Time, err error) {
 	}
 }
 
-// Close closes the process reporter
+// Close stops the metrics collector and returns once it has logged the final window's operations, if any.
 func (r *defaultProcessReporter) Close() {
-	r.m.Lock()
 	close(r.ch)
-	r.m.Unlock()
+	r.collector.Wait()
 }
 
-// collectMetrics runs in a separate goroutine to periodically log aggregated metrics.
-func (r *defaultProcessReporter) collectMetrics(host string, period time.Duration) {
-	windowStart := time.Now()
-	timer := time.NewTimer(time.Until(time.Now().Truncate(period).Add(period)))
+// collectMetrics logs the metrics of each window with operations. A window ends when the collector sees the next
+// period boundary pass or the reporter close, whichever it sees first.
+func (r *defaultProcessReporter) collectMetrics(host string, period time.Duration, windowStart time.Time) {
+	timer := time.NewTimer(time.Until(windowStart.Truncate(period).Add(period)))
 	defer timer.Stop()
 
-	for {
+	for closed := false; !closed; {
 		select {
 		case <-r.ch:
-			return
+			closed = true
 		case <-timer.C:
-			r.m.Lock()
-			windowEnd := time.Now()
-			if r.operations > 0 {
-				avgOperationsPerSecond := operationsPerSecond(r.operations, windowStart, windowEnd)
-				avgProcessingTime := r.totalProcessingTime / time.Duration(r.operations)
-				peakTime := r.peakProcessingTime
-				errors := r.errors
-				// Reset metrics for the next interval.
-				r.operations, r.totalProcessingTime, r.peakProcessingTime, r.errors = 0, 0, 0, 0
-				r.m.Unlock()
-				// Log metrics outside of the critical section to avoid blocking other threads.
-				log.Debugf(log.WebsocketMgr, "Connection: %s #%d Operations/Second: %.2f, Avg Processing/Operation: %v, Errors: %v Peak: %v", host, r.connectionID, avgOperationsPerSecond, avgProcessingTime, errors, peakTime)
-			} else {
-				r.m.Unlock()
-			}
-			windowStart = windowEnd
 			timer.Reset(time.Until(time.Now().Truncate(period).Add(period)))
 		}
+		r.m.Lock()
+		windowEnd := time.Now()
+		if r.operations > 0 {
+			avgOperationsPerSecond := operationsPerSecond(r.operations, windowStart, windowEnd)
+			avgProcessingTime := r.totalProcessingTime / time.Duration(r.operations)
+			peakTime := r.peakProcessingTime
+			errors := r.errors
+			// Reset metrics for the next interval.
+			r.operations, r.totalProcessingTime, r.peakProcessingTime, r.errors = 0, 0, 0, 0
+			r.m.Unlock()
+			// Log metrics outside of the critical section to avoid blocking other threads.
+			log.Debugf(log.WebsocketMgr, "Connection: %s #%d Operations/Second: %.2f, Avg Processing/Operation: %v, Errors: %v Peak: %v", host, r.connectionID, avgOperationsPerSecond, avgProcessingTime, errors, peakTime)
+		} else {
+			r.m.Unlock()
+		}
+		windowStart = windowEnd
 	}
 }
 
