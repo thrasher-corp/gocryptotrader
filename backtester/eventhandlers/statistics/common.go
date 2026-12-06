@@ -168,7 +168,7 @@ func CalculateBiggestValueAtTimeDrawdown(closePrices []ValueAtTime, interval gct
 	}
 	intervals, err := gctkline.CalculateCandleDateRanges(highestTime, lowestTime, interval, 0)
 	if err != nil {
-		log.Errorln(common.CurrencyStatistics, err)
+		return Swing{}, fmt.Errorf("cannot close out max drawdown calculation: %w", err)
 	}
 	drawdownPercent := decimal.Zero
 	if highestPrice.GreaterThan(decimal.Zero) {

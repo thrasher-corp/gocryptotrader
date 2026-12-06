@@ -727,7 +727,6 @@ func TestCalculateTheResults(t *testing.T) {
 	assert.NoError(t, err)
 }
 
-// drawdownTests hold daily closes with the largest peak to trough drawdown expected from them
 var drawdownTests = []struct {
 	name    string
 	closes  []int64
@@ -873,6 +872,41 @@ func TestCalculateBiggestEventDrawdown(t *testing.T) {
 			assert.Truef(t, resp.DrawdownPercent.Equal(decimal.NewFromInt(tc.percent)), "drawdown percent should be %d, got %s", tc.percent, resp.DrawdownPercent)
 		})
 	}
+
+	t.Run("final candle sets a new high and a new low", func(t *testing.T) {
+		t.Parallel()
+		candles := []data.Event{
+			&kline.Kline{
+				Base: &event.Base{
+					Exchange:     exch,
+					Time:         start,
+					Interval:     gctkline.OneDay,
+					CurrencyPair: p,
+					AssetType:    a,
+				},
+				Close: decimal.NewFromInt(100),
+				High:  decimal.NewFromInt(100),
+				Low:   decimal.NewFromInt(100),
+			},
+			&kline.Kline{
+				Base: &event.Base{
+					Exchange:     exch,
+					Time:         start.Add(gctkline.OneDay.Duration()),
+					Interval:     gctkline.OneDay,
+					CurrencyPair: p,
+					AssetType:    a,
+				},
+				Close: decimal.NewFromInt(150),
+				High:  decimal.NewFromInt(200),
+				Low:   decimal.NewFromInt(50),
+			},
+		}
+		resp, err := CalculateBiggestEventDrawdown(candles)
+		require.NoError(t, err, "CalculateBiggestEventDrawdown must not error")
+		assert.Truef(t, resp.Highest.Value.Equal(decimal.NewFromInt(200)), "highest value should be 200, got %s", resp.Highest.Value)
+		assert.Truef(t, resp.Lowest.Value.Equal(decimal.NewFromInt(50)), "lowest value should be 50, got %s", resp.Lowest.Value)
+		assert.Truef(t, resp.DrawdownPercent.Equal(decimal.NewFromInt(-75)), "drawdown percent should be -75, got %s", resp.DrawdownPercent)
+	})
 }
 
 func TestCalculateBiggestValueAtTimeDrawdown(t *testing.T) {
@@ -885,6 +919,18 @@ func TestCalculateBiggestValueAtTimeDrawdown(t *testing.T) {
 	assert.ErrorIs(t, err, errReceivedNoData)
 
 	start := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
+	_, err = CalculateBiggestValueAtTimeDrawdown([]ValueAtTime{
+		{Time: start, Value: decimal.NewFromInt(100)},
+		{Time: start.Add(time.Hour), Value: decimal.NewFromInt(50)},
+	}, gctkline.OneDay)
+	assert.ErrorIs(t, err, gctcommon.ErrStartEqualsEnd)
+
+	_, err = CalculateBiggestValueAtTimeDrawdown([]ValueAtTime{
+		{Time: start, Value: decimal.NewFromInt(100)},
+		{Time: start.Add(gctkline.OneDay.Duration() * 2), Value: decimal.NewFromInt(50)},
+	}, 0)
+	assert.ErrorIs(t, err, gctkline.ErrInvalidInterval)
+
 	for _, tc := range drawdownTests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
