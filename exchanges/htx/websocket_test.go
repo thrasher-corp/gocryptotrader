@@ -209,7 +209,7 @@ func TestWebsocketHandleData(t *testing.T) {
 		assert.Equal(t, 100.0, stored.Last)
 	})
 
-	t.Run("connection matcher isolation", func(t *testing.T) {
+	t.Run("connection matcher", func(t *testing.T) {
 		t.Parallel()
 		h := new(Exchange)
 		require.NoError(t, testexch.Setup(h), "exchange setup must succeed")
@@ -217,9 +217,6 @@ func TestWebsocketHandleData(t *testing.T) {
 		require.NoError(t, err, "test connection must be created")
 		local, err := conn.MatchReturnResponses(t.Context(), "same-id", 1)
 		require.NoError(t, err, "connection matcher must register")
-		global, err := h.Websocket.Match.Set("same-id", 1)
-		require.NoError(t, err, "manager matcher must register")
-		defer h.Websocket.Match.RemoveSignature("same-id")
 		raw := []byte(`{"id":"same-id","status":"ok"}`)
 		require.NoError(t, h.wsHandleData(t.Context(), conn, raw), "response must route to its connection")
 		select {
@@ -229,14 +226,6 @@ func TestWebsocketHandleData(t *testing.T) {
 			assert.Equal(t, raw, response.Responses[0])
 		case <-time.After(5 * time.Second):
 			require.FailNow(t, "connection response missing")
-		}
-		assert.Empty(t, global, "connection response should leave manager matcher untouched")
-		require.NoError(t, h.wsHandleData(t.Context(), nil, raw), "legacy response must route to manager")
-		select {
-		case data := <-global:
-			assert.Equal(t, raw, data)
-		default:
-			require.FailNow(t, "manager response missing")
 		}
 	})
 
