@@ -50,6 +50,13 @@ func TestGetOrderInfoReportedAsset(t *testing.T) {
 			},
 		},
 		{
+			name: "btse_unfilled", newExchange: func() exchange.IBotExchange { return new(btse.Exchange) }, wantAsset: asset.Spot,
+			responses: map[string]string{
+				"/spot/api/v3.2/user/open_orders":   `[{"orderID":"1","symbol":"BTC-USD","side":"BUY","orderState":"open","orderType":1}]`,
+				"/spot/api/v3.2/user/trade_history": `[]`,
+			},
+		},
+		{
 			name: "bithumb", newExchange: func() exchange.IBotExchange { return new(bithumb.Exchange) }, wantAsset: asset.Spot,
 			responses: map[string]string{"/info/orders": `{"status":"0000","data":[{"order_id":"1","type":"bid"}]}`},
 		},
