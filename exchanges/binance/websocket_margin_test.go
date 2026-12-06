@@ -176,7 +176,7 @@ func TestWebsocketHandleMarginUserData(t *testing.T) {
 		event string
 		exp   any
 	}{
-		{"listenKeyExpired", &ListenKeyExpired{EventType: "listenKeyExpired", EventTime: fixtureTime(1736996475556), ListenKey: testMarginListenKey}},
+		{"listenKeyExpired", &ListenKeyExpired{EventType: "listenKeyExpired", EventTime: fixtureTime(1736996475556), ListenKey: testMarginListenKey, Asset: asset.Margin}},
 		{"eventStreamTerminated", &WebsocketEventStreamTerminated{EventType: "eventStreamTerminated", EventTime: fixtureTime(1793646860552)}},
 	} {
 		t.Run(tc.event+" renews the stream once on its connection", func(t *testing.T) {
@@ -199,7 +199,9 @@ func TestWebsocketHandleMarginUserData(t *testing.T) {
 			require.NoError(t, s.SetState(subscription.SubscribedState), "SetState must not error")
 			conn := &streamCommandConnection{Connection: private}
 			require.NoErrorf(t, ex.wsHandleMarginUserData(t.Context(), conn, fixtureFrame(t, "testdata/wsMarginUserData.jsonl", tc.event)), "wsHandleMarginUserData must not error for %s", tc.event)
-			assert.Equalf(t, []any{tc.exp}, relayedPayloads(ex), "%s should be relayed", tc.event)
+			// The renewal runs in the background, so its ListenKeyRenewed may already be relayed
+			relayed := slices.DeleteFunc(relayedPayloads(ex), func(p any) bool { _, ok := p.(ListenKeyRenewed); return ok })
+			assert.Equalf(t, []any{tc.exp}, relayed, "%s should be relayed", tc.event)
 			require.Eventuallyf(t, func() bool { return len(conn.sent()) > 0 }, 30*time.Second, 10*time.Millisecond, "%s must renew the stream on the connection it arrived on", tc.event)
 			assert.Neverf(t, func() bool { return len(conn.sent()) > 1 || listenKeyRequests.Load() > 1 }, 200*time.Millisecond, 10*time.Millisecond, "%s should renew the stream once", tc.event)
 			assert.Emptyf(t, recorder.recorded(), "%s should renew the stream on its connection alone", tc.event)
