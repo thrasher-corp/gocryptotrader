@@ -3997,17 +3997,18 @@ func TestGetOrderInfo(t *testing.T) {
 		cancelledByState bool
 		status           order.Status
 		executed         float64
+		remaining        float64
 		err              error
 		requests         int
 	}{
 		{name: "filled order", listed: "Filled", status: order.Filled, executed: 0.1, requests: 1},
-		{name: "cancelled order", listedByState: "Cancelled", status: order.Cancelled, requests: 2},
-		{name: "cancelled USDT margined order", asset: asset.USDTMarginedFutures, pair: currency.NewBTCUSDT(), symbol: "BTCUSDT", listedByState: "Cancelled", status: order.Cancelled, requests: 2},
-		{name: "cancelled USDC margined order", asset: asset.USDCMarginedFutures, pair: currency.NewPair(currency.BTC, currency.PERP), symbol: "BTCPERP", listedByState: "Cancelled", status: order.Cancelled, requests: 2},
-		{name: "cancelled coin margined order", asset: asset.CoinMarginedFutures, pair: currency.NewBTCUSD(), symbol: "BTCUSD", listedByState: "Cancelled", status: order.Cancelled, requests: 2},
-		{name: "cancelled option", asset: asset.Options, pair: currency.NewPairWithDelimiter("BTC", "16OCT26-70000-C", currency.DashDelimiter), symbol: "BTC-16OCT26-70000-C", listedByState: "Cancelled", status: order.Cancelled, requests: 2},
-		{name: "rejected order", listedByState: "Rejected", status: order.Rejected, requests: 2},
-		{name: "deactivated order", listedByState: "Deactivated", status: order.Cancelled, requests: 2},
+		{name: "cancelled order", listedByState: "Cancelled", status: order.Cancelled, remaining: 0.1, requests: 2},
+		{name: "cancelled USDT margined order", asset: asset.USDTMarginedFutures, pair: currency.NewBTCUSDT(), symbol: "BTCUSDT", listedByState: "Cancelled", status: order.Cancelled, remaining: 0.1, requests: 2},
+		{name: "cancelled USDC margined order", asset: asset.USDCMarginedFutures, pair: currency.NewPair(currency.BTC, currency.PERP), symbol: "BTCPERP", listedByState: "Cancelled", status: order.Cancelled, remaining: 0.1, requests: 2},
+		{name: "cancelled coin margined order", asset: asset.CoinMarginedFutures, pair: currency.NewBTCUSD(), symbol: "BTCUSD", listedByState: "Cancelled", status: order.Cancelled, remaining: 0.1, requests: 2},
+		{name: "cancelled option", asset: asset.Options, pair: currency.NewPairWithDelimiter("BTC", "16OCT26-70000-C", currency.DashDelimiter), symbol: "BTC-16OCT26-70000-C", listedByState: "Cancelled", status: order.Cancelled, remaining: 0.1, requests: 2},
+		{name: "rejected order", listedByState: "Rejected", status: order.Rejected, remaining: 0.1, requests: 2},
+		{name: "deactivated order", listedByState: "Deactivated", status: order.Cancelled, remaining: 0.1, requests: 2},
 		{name: "missing order", err: order.ErrOrderNotFound, requests: 2},
 		{name: "unreadable cancelled order", listedByState: "Cancelled", timeInForce: "Forever", err: order.ErrInvalidTimeInForce, requests: 2},
 		{name: "lookup by status refused", refusedByState: true, err: errAPIResponse, requests: 2},
@@ -4094,6 +4095,7 @@ func TestGetOrderInfo(t *testing.T) {
 			}
 			assert.Equalf(t, tc.status, got.Status, "GetOrderInfo should return the status of a %s", tc.name)
 			assert.Equalf(t, tc.executed, got.ExecutedAmount, "GetOrderInfo should return the executed amount of a %s", tc.name)
+			assert.Equalf(t, tc.remaining, got.RemainingAmount, "GetOrderInfo should return the remaining amount of a %s", tc.name)
 			assert.Equalf(t, "1321003749386327552", got.OrderID, "GetOrderInfo should return the order ID of a %s", tc.name)
 			assert.Equalf(t, a, got.AssetType, "GetOrderInfo should return the asset of a %s", tc.name)
 		})
@@ -4164,6 +4166,76 @@ func TestGetOrderInfo(t *testing.T) {
 			assert.Equalf(t, tc.pair, got.Pair, "GetOrderInfo should return the %s order with the pair it was requested by", tc.name)
 			assert.Equalf(t, order.Filled, got.Status, "GetOrderInfo should return the %s order's status", tc.name)
 			assert.Equalf(t, 0.1, got.ExecutedAmount, "GetOrderInfo should return the %s order's executed amount", tc.name)
+		})
+	}
+
+	// Get Open & Closed Orders lists an order that has recently ended, and Get Order History an older one, and Bybit can
+	// report its leavesQty as zero in either
+	partFilled := `{"orderId":"5bf6aa3e-0c07-4a1f-a3a3-1cb5e3bf8f30","orderLinkId":"test-000004","symbol":"ETHUSDT","price":"1600.00","qty":"0.20","side":"Buy","positionIdx":1,"orderStatus":"Cancelled","cancelType":"CancelByUser","rejectReason":"EC_NoError","avgPrice":"1600.00","leavesQty":"0","leavesValue":"0","cumExecQty":"0.10","cumExecValue":"160","cumExecFee":"0.0352","timeInForce":"GTC","orderType":"Limit","stopOrderType":"UNKNOWN","createdTime":"1684738540559","updatedTime":"1684738600000","cumFeeDetail":{"USDT":"0.0352"}}`
+	for _, tc := range []struct {
+		name      string
+		pair      currency.Pair
+		orderID   string
+		order     string
+		history   bool
+		executed  float64
+		remaining float64
+	}{
+		{
+			name:      "cancelled order listed with open orders",
+			pair:      currency.NewBTCUSDT(),
+			orderID:   "14bad3a1-6454-43d8-bcf2-5345896cf74d",
+			order:     `{"orderId":"14bad3a1-6454-43d8-bcf2-5345896cf74d","orderLinkId":"YLxaWKMiHU","symbol":"BTCUSDT","price":"26864.40","qty":"0.003","side":"Buy","positionIdx":1,"orderStatus":"Cancelled","cancelType":"UNKNOWN","rejectReason":"EC_PostOnlyWillTakeLiquidity","avgPrice":"0","leavesQty":"0.000","leavesValue":"0","cumExecQty":"0.000","cumExecValue":"0","cumExecFee":"0","timeInForce":"PostOnly","orderType":"Limit","stopOrderType":"UNKNOWN","createdTime":"1684476068369","updatedTime":"1684476068372","cumFeeDetail":{"MNT":"0.00242968"}}`,
+			remaining: 0.003,
+		},
+		{
+			name:      "partially filled order cancelled, listed with open orders",
+			pair:      currency.NewPair(currency.ETH, currency.USDT),
+			orderID:   "5bf6aa3e-0c07-4a1f-a3a3-1cb5e3bf8f30",
+			order:     partFilled,
+			executed:  0.1,
+			remaining: 0.1,
+		},
+		{
+			name:      "cancelled take profit order listed with open orders",
+			pair:      currency.NewPair(currency.ETH, currency.USDT),
+			orderID:   "fd4300ae-7847-404e-b947-b46980a4d140",
+			order:     `{"orderId":"fd4300ae-7847-404e-b947-b46980a4d140","orderLinkId":"test-000005","symbol":"ETHUSDT","price":"2450.00","qty":"0.10","side":"Sell","positionIdx":1,"orderStatus":"Cancelled","cancelType":"CancelByTpSlTsClear","rejectReason":"EC_NoError","avgPrice":"0","leavesQty":"0","leavesValue":"0","cumExecQty":"0.00","cumExecValue":"0","cumExecFee":"0","timeInForce":"GTC","orderType":"Limit","stopOrderType":"PartialTakeProfit","triggerPrice":"2500.00","reduceOnly":true,"closeOnTrigger":true,"createdTime":"1684738540600","updatedTime":"1684738600001","cumFeeDetail":{}}`,
+			remaining: 0.1,
+		},
+		{
+			name:      "take profit order cancelled part filled, listed with open orders",
+			pair:      currency.NewPair(currency.ETH, currency.USDT),
+			orderID:   "fd4300ae-7847-404e-b947-b46980a4d141",
+			order:     `{"orderId":"fd4300ae-7847-404e-b947-b46980a4d141","orderLinkId":"test-000006","symbol":"ETHUSDT","price":"2450.00","qty":"0.10","side":"Sell","positionIdx":1,"orderStatus":"Cancelled","cancelType":"CancelByUser","rejectReason":"EC_NoError","avgPrice":"2450.00","leavesQty":"0","leavesValue":"0","cumExecQty":"0.05","cumExecValue":"122.5","cumExecFee":"0.067375","timeInForce":"GTC","orderType":"Limit","stopOrderType":"PartialTakeProfit","triggerPrice":"2500.00","reduceOnly":true,"closeOnTrigger":true,"createdTime":"1684738540600","updatedTime":"1684738660000","cumFeeDetail":{"USDT":"0.067375"}}`,
+			executed:  0.05,
+			remaining: 0.05,
+		},
+		{
+			name:      "partially filled order cancelled, listed in the order history",
+			pair:      currency.NewPair(currency.ETH, currency.USDT),
+			orderID:   "5bf6aa3e-0c07-4a1f-a3a3-1cb5e3bf8f30",
+			order:     partFilled,
+			history:   true,
+			executed:  0.1,
+			remaining: 0.1,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			list := func(orders string) string {
+				return `{"retCode":0,"retMsg":"OK","result":{"category":"linear","nextPageCursor":"","list":[` + orders + `]},"retExtInfo":{},"time":1684766282976}`
+			}
+			replies := map[string]string{"/v5/order/realtime": list(tc.order)}
+			if tc.history {
+				replies = map[string]string{"/v5/order/realtime": list(""), "/v5/order/history": list(tc.order)}
+			}
+			ex := restReplyTestInstance(t, replies)
+			got, err := ex.GetOrderInfo(t.Context(), tc.orderID, tc.pair, asset.USDTMarginedFutures)
+			require.NoErrorf(t, err, "GetOrderInfo must not error for the %s", tc.name)
+			assert.Equalf(t, order.Cancelled, got.Status, "GetOrderInfo should return the status of the %s", tc.name)
+			assert.Equalf(t, tc.executed, got.ExecutedAmount, "GetOrderInfo should return the executed amount of the %s", tc.name)
+			assert.Equalf(t, tc.remaining, got.RemainingAmount, "GetOrderInfo should return the remaining amount of the %s", tc.name)
 		})
 	}
 
@@ -4367,6 +4439,92 @@ func TestOrderDetail(t *testing.T) { //nolint:tparallel // The cases share ex an
 			fees: mustFees(t, order.FeeAmount{Currency: currency.BTC, Amount: 0.00000096}),
 		},
 		{
+			name:  "spot limit order cancelled part filled",
+			asset: asset.Spot,
+			order: OpenOrder{
+				OrderID: "1321003749386327573", OrderLinkID: "spot-test-08", Symbol: "BTCUSDT", Price: 15600, Quantity: 0.1, Side: "Buy", OrderStatus: "PartiallyFilledCanceled",
+				AveragePrice: 15600, CumulativeExecutedQuantity: 0.05, CumulativeExecutedValue: 780, CumulativeExecutedFee: 0.00005, TimeInForce: "IOC", OrderType: "Limit",
+				CreatedTime: types.Time(time.UnixMilli(1684738540559)), UpdatedTime: types.Time(time.UnixMilli(1684738540561)),
+				CumulativeFeeDetail: map[currency.Code]types.Number{currency.BTC: 0.00005},
+			},
+			exp: order.Detail{
+				Exchange: ex.Name, OrderID: "1321003749386327573", ClientOrderID: "spot-test-08", Pair: currency.NewPairWithDelimiter("BTC", "USDT", "_"), AssetType: asset.Spot,
+				Type: order.Limit, Side: order.Buy, Status: order.PartiallyFilledCancelled, TimeInForce: order.ImmediateOrCancel, Price: 15600, Amount: 0.1, AverageExecutedPrice: 15600,
+				ExecutedAmount: 0.05, RemainingAmount: 0.05, Cost: 780, CostAsset: currency.USDT, Date: time.UnixMilli(1684738540559), LastUpdated: time.UnixMilli(1684738540561),
+			},
+			fees: mustFees(t, order.FeeAmount{Currency: currency.BTC, Amount: 0.00005}),
+		},
+		{
+			// A spot market buy sized by value knows its base amount only from what it bought, so ending part filled leaves
+			// none of it
+			name:  "spot market buy by value cancelled part filled",
+			asset: asset.Spot,
+			order: OpenOrder{
+				OrderID: "1321003749386327572", OrderLinkID: "spot-test-07", Symbol: "BTCUSDT", Quantity: 25, Side: "Buy", OrderStatus: "PartiallyFilledCanceled", AveragePrice: 26040.57,
+				CumulativeExecutedQuantity: 0.0005, CumulativeExecutedValue: 13.020285, TimeInForce: "IOC", OrderType: "Market", MarketUnit: "quoteCoin",
+				CreatedTime: types.Time(time.UnixMilli(1693087635000)), UpdatedTime: types.Time(time.UnixMilli(1693087635012)),
+				CumulativeFeeDetail: map[currency.Code]types.Number{currency.BTC: 0.0000005},
+			},
+			exp: order.Detail{
+				Exchange: ex.Name, OrderID: "1321003749386327572", ClientOrderID: "spot-test-07", Pair: currency.NewPairWithDelimiter("BTC", "USDT", "_"), AssetType: asset.Spot,
+				Type: order.Market, Side: order.Buy, Status: order.PartiallyFilledCancelled, TimeInForce: order.ImmediateOrCancel, Amount: 0.0005, QuoteAmount: 25,
+				AverageExecutedPrice: 26040.57, ExecutedAmount: 0.0005, Cost: 13.020285, CostAsset: currency.USDT, Date: time.UnixMilli(1693087635000),
+				LastUpdated: time.UnixMilli(1693087635012),
+			},
+			fees: mustFees(t, order.FeeAmount{Currency: currency.BTC, Amount: 0.0000005}),
+		},
+		{
+			// A spot market sell is sized by value too when its marketUnit is quoteCoin
+			name:  "spot market sell by value cancelled part filled",
+			asset: asset.Spot,
+			order: OpenOrder{
+				OrderID: "1321003749386327574", OrderLinkID: "spot-test-09", Symbol: "BTCUSDT", Quantity: 50, Side: "Sell", OrderStatus: "PartiallyFilledCanceled", AveragePrice: 26040.57,
+				CumulativeExecutedQuantity: 0.00096, CumulativeExecutedValue: 24.9989472, TimeInForce: "IOC", OrderType: "Market", MarketUnit: "quoteCoin",
+				CreatedTime: types.Time(time.UnixMilli(1693087635000)), UpdatedTime: types.Time(time.UnixMilli(1693087635012)),
+				CumulativeFeeDetail: map[currency.Code]types.Number{currency.USDT: 0.0249989472},
+			},
+			exp: order.Detail{
+				Exchange: ex.Name, OrderID: "1321003749386327574", ClientOrderID: "spot-test-09", Pair: currency.NewPairWithDelimiter("BTC", "USDT", "_"), AssetType: asset.Spot,
+				Type: order.Market, Side: order.Sell, Status: order.PartiallyFilledCancelled, TimeInForce: order.ImmediateOrCancel, Amount: 0.00096, QuoteAmount: 50,
+				AverageExecutedPrice: 26040.57, ExecutedAmount: 0.00096, Cost: 24.9989472, CostAsset: currency.USDT, Date: time.UnixMilli(1693087635000),
+				LastUpdated: time.UnixMilli(1693087635012),
+			},
+			fees: mustFees(t, order.FeeAmount{Currency: currency.USDT, Amount: 0.0249989472}),
+		},
+		{
+			// A spot market sell is sized in the base coin unless its marketUnit says otherwise
+			name:  "spot market sell cancelled part filled",
+			asset: asset.Spot,
+			order: OpenOrder{
+				OrderID: "1321003749386327576", OrderLinkID: "spot-test-14", Symbol: "BTCUSDT", Quantity: 0.004, Side: "Sell", OrderStatus: "PartiallyFilledCanceled", AveragePrice: 26040.57,
+				CumulativeExecutedQuantity: 0.001, CumulativeExecutedValue: 26.04057, TimeInForce: "IOC", OrderType: "Market",
+				CreatedTime: types.Time(time.UnixMilli(1693087635000)), UpdatedTime: types.Time(time.UnixMilli(1693087635012)),
+				CumulativeFeeDetail: map[currency.Code]types.Number{currency.USDT: 0.02604057},
+			},
+			exp: order.Detail{
+				Exchange: ex.Name, OrderID: "1321003749386327576", ClientOrderID: "spot-test-14", Pair: currency.NewPairWithDelimiter("BTC", "USDT", "_"), AssetType: asset.Spot,
+				Type: order.Market, Side: order.Sell, Status: order.PartiallyFilledCancelled, TimeInForce: order.ImmediateOrCancel, Amount: 0.004, AverageExecutedPrice: 26040.57,
+				ExecutedAmount: 0.001, RemainingAmount: 0.003, Cost: 26.04057, CostAsset: currency.USDT, Date: time.UnixMilli(1693087635000), LastUpdated: time.UnixMilli(1693087635012),
+			},
+			fees: mustFees(t, order.FeeAmount{Currency: currency.USDT, Amount: 0.02604057}),
+		},
+		{
+			name:  "spot market buy by quantity cancelled part filled",
+			asset: asset.Spot,
+			order: OpenOrder{
+				OrderID: "1321003749386327583", OrderLinkID: "spot-test-15", Symbol: "BTCUSDT", Quantity: 0.007, Side: "Buy", OrderStatus: "PartiallyFilledCanceled", AveragePrice: 26040.57,
+				CumulativeExecutedQuantity: 0.002, CumulativeExecutedValue: 52.08114, TimeInForce: "IOC", OrderType: "Market", MarketUnit: "baseCoin",
+				CreatedTime: types.Time(time.UnixMilli(1693087635000)), UpdatedTime: types.Time(time.UnixMilli(1693087635012)),
+				CumulativeFeeDetail: map[currency.Code]types.Number{currency.BTC: 0.000002},
+			},
+			exp: order.Detail{
+				Exchange: ex.Name, OrderID: "1321003749386327583", ClientOrderID: "spot-test-15", Pair: currency.NewPairWithDelimiter("BTC", "USDT", "_"), AssetType: asset.Spot,
+				Type: order.Market, Side: order.Buy, Status: order.PartiallyFilledCancelled, TimeInForce: order.ImmediateOrCancel, Amount: 0.007, AverageExecutedPrice: 26040.57,
+				ExecutedAmount: 0.002, RemainingAmount: 0.005, Cost: 52.08114, CostAsset: currency.USDT, Date: time.UnixMilli(1693087635000), LastUpdated: time.UnixMilli(1693087635012),
+			},
+			fees: mustFees(t, order.FeeAmount{Currency: currency.BTC, Amount: 0.000002}),
+		},
+		{
 			// An untriggered take profit has charged nothing, which an empty cumFeeDetail reports
 			name:  "USDT margined dated contract take profit",
 			asset: asset.USDTMarginedFutures,
@@ -4399,6 +4557,41 @@ func TestOrderDetail(t *testing.T) { //nolint:tparallel // The cases share ex an
 				Date: time.UnixMilli(1791884000000), LastUpdated: time.UnixMilli(1791884000000),
 			},
 			fees: mustFees(t),
+		},
+		{
+			// An order placed with a quantity of zero, reduceOnly and closeOnTrigger closes the whole position
+			name:  "USDT margined order closing a whole position cancelled part filled",
+			asset: asset.USDTMarginedFutures,
+			order: OpenOrder{
+				OrderID: "5bf6aa3e-0c07-4a1f-a3a3-1cb5e3bf8f40", OrderLinkID: "linear-close-all-001", Symbol: "BTCUSDT", Side: "Sell", OrderStatus: "Cancelled", AveragePrice: 82600,
+				CumulativeExecutedQuantity: 0.1, CumulativeExecutedValue: 8260, TimeInForce: "IOC", OrderType: "Market", ReduceOnly: true, CloseOnTrigger: true,
+				CreatedTime: types.Time(time.UnixMilli(1791884000000)), UpdatedTime: types.Time(time.UnixMilli(1791884000005)),
+				CumulativeFeeDetail: map[currency.Code]types.Number{currency.USDT: 4.543},
+			},
+			exp: order.Detail{
+				Exchange: ex.Name, OrderID: "5bf6aa3e-0c07-4a1f-a3a3-1cb5e3bf8f40", ClientOrderID: "linear-close-all-001", Pair: currency.NewPairWithDelimiter("BTC", "USDT", "_"),
+				AssetType: asset.USDTMarginedFutures, Type: order.Market, Side: order.Sell, Status: order.Cancelled, TimeInForce: order.ImmediateOrCancel, ReduceOnly: true,
+				AverageExecutedPrice: 82600, ExecutedAmount: 0.1, Cost: 8260, CostAsset: currency.USDT, SettlementCurrency: currency.USDT,
+				Date: time.UnixMilli(1791884000000), LastUpdated: time.UnixMilli(1791884000005),
+			},
+			fees: mustFees(t, order.FeeAmount{Currency: currency.USDT, Amount: 4.543}),
+		},
+		{
+			name:  "USDT margined reduce-only market order cancelled part filled",
+			asset: asset.USDTMarginedFutures,
+			order: OpenOrder{
+				OrderID: "5bf6aa3e-0c07-4a1f-a3a3-1cb5e3bf8f42", OrderLinkID: "linear-reduce-001", Symbol: "BTCUSDT", Quantity: 0.5, Side: "Sell", OrderStatus: "Cancelled", CancelType: "CancelByReduceOnly",
+				AveragePrice: 82600, CumulativeExecutedQuantity: 0.124991, CumulativeExecutedValue: 10324.2566, TimeInForce: "IOC", OrderType: "Market", ReduceOnly: true,
+				CreatedTime: types.Time(time.UnixMilli(1791884000000)), UpdatedTime: types.Time(time.UnixMilli(1791884000005)),
+				CumulativeFeeDetail: map[currency.Code]types.Number{currency.USDT: 5.67834113},
+			},
+			exp: order.Detail{
+				Exchange: ex.Name, OrderID: "5bf6aa3e-0c07-4a1f-a3a3-1cb5e3bf8f42", ClientOrderID: "linear-reduce-001", Pair: currency.NewPairWithDelimiter("BTC", "USDT", "_"),
+				AssetType: asset.USDTMarginedFutures, Type: order.Market, Side: order.Sell, Status: order.Cancelled, TimeInForce: order.ImmediateOrCancel, ReduceOnly: true,
+				Amount: 0.5, AverageExecutedPrice: 82600, ExecutedAmount: 0.124991, RemainingAmount: 0.375009, Cost: 10324.2566, CostAsset: currency.USDT,
+				SettlementCurrency: currency.USDT, Date: time.UnixMilli(1791884000000), LastUpdated: time.UnixMilli(1791884000005),
+			},
+			fees: mustFees(t, order.FeeAmount{Currency: currency.USDT, Amount: 5.67834113}),
 		},
 		{
 			// An order from before cumFeeDetail lacks it, and reports its fees in cumExecFee, in the settle coin
@@ -4494,7 +4687,7 @@ func TestOrderDetail(t *testing.T) { //nolint:tparallel // The cases share ex an
 			exp: order.Detail{
 				Exchange: ex.Name, OrderID: "8d3a3cbd-14ac-4f3e-a72b-3a5b1a4d1f9a", ClientOrderID: "option-test-001", Pair: currency.NewPairWithDelimiter("BTC", "13MAR26-48000-C-USDT", "-"),
 				AssetType: asset.Options, Type: order.Limit, Side: order.Sell, Status: order.Cancelled, TimeInForce: order.GoodTillCancel, Price: 3500, Amount: 0.5,
-				AverageExecutedPrice: 3500, ExecutedAmount: 0.3, Cost: 1050, CostAsset: currency.USDT, SettlementCurrency: currency.USDT,
+				AverageExecutedPrice: 3500, ExecutedAmount: 0.3, RemainingAmount: 0.2, Cost: 1050, CostAsset: currency.USDT, SettlementCurrency: currency.USDT,
 				Date: time.UnixMilli(1772000000000), LastUpdated: time.UnixMilli(1772000005000),
 			},
 			fees: mustFees(t, order.FeeAmount{Currency: currency.USDT, Amount: 0.6}),
@@ -4947,6 +5140,50 @@ func TestGetOrderHistory(t *testing.T) {
 	require.ErrorIs(t, err, order.ErrUnrecognisedOrderType, "GetOrderHistory must require an order type")
 	_, err = e.GetOrderHistory(t.Context(), &order.MultiOrderRequest{AssetType: asset.Margin, Side: order.AnySide, Type: order.AnyType})
 	require.ErrorIs(t, err, asset.ErrNotSupported, "GetOrderHistory must reject an asset Bybit does not trade")
+	rangeStart, now := time.Date(2026, time.November, 1, 0, 0, 0, 0, time.UTC), time.Now()
+	future := now.Add(time.Hour).Truncate(time.Second)
+	// Sydney's clocks go back an hour at 03:00 on 5 April 2026, so its 02:30 comes twice, an hour apart
+	sydney, err := time.LoadLocation("Australia/Sydney")
+	require.NoError(t, err, "LoadLocation must not error")
+	for _, tc := range []struct {
+		name    string
+		asset   asset.Item
+		orderID string
+		start   time.Time
+		end     time.Time
+		err     error
+	}{
+		{name: "range that ends before it starts", asset: asset.Spot, start: rangeStart, end: rangeStart.Add(-time.Hour), err: common.ErrStartAfterEnd},
+		{name: "range that ends half a second before it starts", asset: asset.Spot, start: rangeStart.Add(700 * time.Millisecond), end: rangeStart.Add(200 * time.Millisecond), err: common.ErrStartAfterEnd},
+		{name: "range that ends a nanosecond before it starts", asset: asset.Spot, start: rangeStart.Add(time.Nanosecond), end: rangeStart, err: common.ErrStartAfterEnd},
+		{name: "range that ends before it starts, given in another time zone", asset: asset.Spot, start: rangeStart, end: rangeStart.Add(-time.Hour).In(time.FixedZone("UTC+11", 11*60*60)), err: common.ErrStartAfterEnd},
+		{name: "range that ends before it starts at the same Sydney clock time", asset: asset.Spot, start: time.Date(2026, time.April, 4, 16, 30, 0, 0, time.UTC).In(sydney), end: time.Date(2026, time.April, 4, 15, 30, 0, 0, time.UTC).In(sydney), err: common.ErrStartAfterEnd},
+		{name: "USDC margined range that ends before it starts", asset: asset.USDCMarginedFutures, start: rangeStart, end: rangeStart.Add(-time.Hour), err: common.ErrStartAfterEnd},
+		{name: "coin margined range that ends before it starts", asset: asset.CoinMarginedFutures, start: rangeStart, end: rangeStart.Add(-time.Hour), err: common.ErrStartAfterEnd},
+		{name: "options range that ends before it starts", asset: asset.Options, start: rangeStart, end: rangeStart.Add(-time.Hour), err: common.ErrStartAfterEnd},
+		{name: "range that ends as it starts", asset: asset.Spot, start: rangeStart, end: rangeStart, err: common.ErrStartEqualsEnd},
+		{name: "range that ends as it starts, given in another time zone", asset: asset.Spot, start: rangeStart, end: rangeStart.In(time.FixedZone("UTC+11", 11*60*60)), err: common.ErrStartEqualsEnd},
+		{name: "USDT margined range in the past day that ends before it starts", asset: asset.USDTMarginedFutures, start: now.Add(-time.Hour), end: now.Add(-2 * time.Hour), err: common.ErrStartAfterEnd},
+		{name: "range for one order that ends as it starts", asset: asset.Spot, orderID: "1321003749386327552", start: rangeStart, end: rangeStart, err: common.ErrStartEqualsEnd},
+		// Bybit takes times in milliseconds, so a range shorter than a second is still a range
+		{name: "range yet to start, shorter than a second", asset: asset.Spot, start: future, end: future.Add(500 * time.Millisecond)},
+		{name: "start yet to come without an end", asset: asset.Spot, start: future},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			req := &order.MultiOrderRequest{AssetType: tc.asset, FromOrderID: tc.orderID, Side: order.AnySide, Type: order.AnyType, StartTime: tc.start, EndTime: tc.end}
+			got, err := e.GetOrderHistory(t.Context(), req)
+			require.ErrorIsf(t, err, tc.err, "GetOrderHistory must return the expected error for a %s", tc.name)
+			for _, other := range []error{common.ErrStartAfterEnd, common.ErrStartEqualsEnd} {
+				if other != tc.err {
+					assert.NotErrorIsf(t, err, other, "GetOrderHistory should not return %v for a %s", other, tc.name)
+				}
+			}
+			assert.Emptyf(t, got, "GetOrderHistory should return no orders for a %s", tc.name)
+			assert.Equalf(t, tc.start, req.StartTime, "GetOrderHistory should leave the start time of a %s as given", tc.name)
+			assert.Equalf(t, tc.end, req.EndTime, "GetOrderHistory should leave the end time of a %s as given", tc.name)
+		})
+	}
 	_, err = restReplyTestInstance(t, nil).GetOrderHistory(t.Context(), &order.MultiOrderRequest{AssetType: asset.Spot, Side: order.AnySide, Type: order.AnyType})
 	require.ErrorIs(t, err, errAPIResponse, "GetOrderHistory must return Bybit's refusal")
 	// An order it cannot interpret fails the request rather than being reported wrongly
@@ -5064,6 +5301,62 @@ func TestGetOrderHistory(t *testing.T) {
 	assert.GreaterOrEqual(t, excludedStart, requested.Add(-24*time.Hour).UnixMilli(), "GetOrderHistory should request by status no further back than 24 hours")
 	assert.LessOrEqual(t, excludedStart, answered.Add(-24*time.Hour).UnixMilli(), "GetOrderHistory should request by status from 24 hours before it was asked")
 	mu.Unlock()
+	// recorded returns the queries a USDT margined listing of the range sends, each answered with no orders. A request
+	// past limit is refused, so a listing that keeps asking fails rather than waits
+	recorded := func(t *testing.T, start, end time.Time, limit int) []url.Values {
+		t.Helper()
+		var mu sync.Mutex
+		var queries []url.Values
+		ex := newTransportTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			queries = append(queries, r.URL.Query())
+			refused := len(queries) > limit
+			mu.Unlock()
+			reply := `{"retCode":0,"retMsg":"OK","result":{"category":"linear","nextPageCursor":"","list":[]},"retExtInfo":{},"time":1760000000000}`
+			if refused {
+				reply = `{"retCode":10001,"retMsg":"params error","result":{},"retExtInfo":{},"time":1760000000000}`
+			}
+			_, err := fmt.Fprint(w, reply)
+			assert.NoError(t, err, "writing the reply should not error")
+		})
+		require.NoError(t, ex.DisableRateLimiter(), "DisableRateLimiter must not error")
+		req := &order.MultiOrderRequest{AssetType: asset.USDTMarginedFutures, Side: order.AnySide, Type: order.AnyType, StartTime: start, EndTime: end}
+		got, err := ex.GetOrderHistory(t.Context(), req)
+		require.NoError(t, err, "GetOrderHistory must not error")
+		assert.Empty(t, got, "GetOrderHistory should return no orders from empty pages")
+		assert.Equal(t, start, req.StartTime, "GetOrderHistory should leave the request's start time as given")
+		assert.Equal(t, end, req.EndTime, "GetOrderHistory should leave the request's end time as given")
+		mu.Lock()
+		defer mu.Unlock()
+		return queries
+	}
+	t.Run("past range shorter than a second", func(t *testing.T) {
+		t.Parallel()
+		// Bybit takes times in milliseconds, so a range shorter than a second still gets a request
+		start := time.Now().Add(-48 * time.Hour).Truncate(time.Second).Add(200 * time.Millisecond)
+		end := start.Add(500 * time.Millisecond)
+		queries := recorded(t, start, end, 1)
+		require.Len(t, queries, 1, "GetOrderHistory must request a past range shorter than a second once")
+		assert.Equal(t, strconv.FormatInt(start.UnixMilli(), 10), queries[0].Get("startTime"), "GetOrderHistory should start the request at the range's start")
+		assert.Equal(t, strconv.FormatInt(end.UnixMilli(), 10), queries[0].Get("endTime"), "GetOrderHistory should end the request at the range's end")
+	})
+	t.Run("end time alone more than a week ago", func(t *testing.T) {
+		t.Parallel()
+		end := time.Now().Add(-10 * 24 * time.Hour)
+		queries := recorded(t, time.Time{}, end, 1)
+		require.Len(t, queries, 1, "GetOrderHistory must request the week before an end time more than a week ago once")
+		assert.Empty(t, queries[0].Get("startTime"), "GetOrderHistory should leave the week before an end time given alone to Bybit")
+		assert.Equal(t, strconv.FormatInt(end.UnixMilli(), 10), queries[0].Get("endTime"), "GetOrderHistory should request up to the end time")
+	})
+	t.Run("range ending in the year 9999", func(t *testing.T) {
+		t.Parallel()
+		start := time.Now().Add(-2 * time.Hour)
+		queries := recorded(t, start, time.Date(9999, time.December, 31, 0, 0, 0, 0, time.UTC), 2)
+		require.Len(t, queries, 2, "GetOrderHistory must request a range ending in the year 9999 up to now, then the past 24 hours by status")
+		assert.Equal(t, strconv.FormatInt(start.UnixMilli(), 10), queries[0].Get("startTime"), "GetOrderHistory should start at the range's start")
+		assert.Equal(t, "Cancelled,Rejected,Deactivated", queries[1].Get("orderStatus"), "GetOrderHistory should request the past 24 hours by status")
+		assert.Equal(t, strconv.FormatInt(start.UnixMilli(), 10), queries[1].Get("startTime"), "GetOrderHistory should request by status from the range's start, within the past 24 hours")
+	})
 
 	// listing returns an order of 0.1 of the symbol at 100 as Bybit lists it in the order history, created two hours ago,
 	// with the quantities executed and left open, and last updated at the given time
@@ -5170,7 +5463,7 @@ func TestGetOrderHistory(t *testing.T) {
 				}
 				require.Equal(t, tc.ids, ids, "GetOrderHistory must list each order once, where it was first listed")
 				moving := listed[slices.Index(ids, "moving")]
-				assert.Zero(t, moving.RemainingAmount, "GetOrderHistory should keep the remaining amount of the later listing")
+				assert.Equal(t, 0.1, moving.RemainingAmount, "GetOrderHistory should keep what the cancelled order never executed as its remaining amount")
 				mu.Lock()
 				defer mu.Unlock()
 				assert.Equal(t, cancelled.UnixMilli(), moving.LastUpdated.UnixMilli(), "GetOrderHistory should keep the update time of the later listing")
@@ -7111,7 +7404,7 @@ func newOrderFixtures(tb testing.TB) *orderFixtures {
 		},
 		spotCancelled: order.Detail{
 			Exchange: e.Name, OrderID: "1321003749386327571", ClientOrderID: "spot-test-06", Pair: currency.NewPairWithDelimiter("BTC", "USDT", "_"), AssetType: asset.Spot,
-			Type: order.Limit, Side: order.Sell, Status: order.Cancelled, TimeInForce: order.GoodTillCancel, Price: 27000, Amount: 0.01, CostAsset: currency.USDT,
+			Type: order.Limit, Side: order.Sell, Status: order.Cancelled, TimeInForce: order.GoodTillCancel, Price: 27000, Amount: 0.01, RemainingAmount: 0.01, CostAsset: currency.USDT,
 			Date: time.UnixMilli(1693087700000), LastUpdated: time.UnixMilli(1693091300000),
 		},
 		linearTakeProfit: order.Detail{
@@ -7135,7 +7428,7 @@ func newOrderFixtures(tb testing.TB) *orderFixtures {
 		},
 		linearCancelled: order.Detail{
 			Exchange: e.Name, OrderID: "0b9f2a6e-34d1-4e8a-9f0c-6d2e1a7b5c43", ClientOrderID: "linear-003", Pair: ladys, AssetType: asset.USDTMarginedFutures,
-			Type: order.Limit, Side: order.Buy, Status: order.Cancelled, TimeInForce: order.GoodTillCancel, Price: 0.0004, Amount: 200000,
+			Type: order.Limit, Side: order.Buy, Status: order.Cancelled, TimeInForce: order.GoodTillCancel, Price: 0.0004, Amount: 200000, RemainingAmount: 200000,
 			CostAsset: currency.USDT, SettlementCurrency: currency.USDT, Date: time.UnixMilli(1788912000000), LastUpdated: time.UnixMilli(1788915600000),
 		},
 		linearInfoFilled: order.Detail{
@@ -7395,6 +7688,36 @@ func TestQuoteSized(t *testing.T) {
 		t.Run(fmt.Sprintf("%s %s %s with market unit %q", tc.asset, tc.orderType, tc.side, tc.marketUnit), func(t *testing.T) {
 			t.Parallel()
 			assert.Equalf(t, tc.exp, quoteSized(tc.asset, tc.orderType, tc.side, tc.marketUnit), "quoteSized should report whether a %s %s %s order with market unit %q is sized by value", tc.asset, tc.orderType, tc.side, tc.marketUnit)
+		})
+	}
+}
+
+func TestOrderRemaining(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		detail order.Detail
+		exp    float64
+	}{
+		{name: "open order", detail: order.Detail{Status: order.PartiallyFilled, Amount: 0.1, ExecutedAmount: 0.04, RemainingAmount: 0.06}, exp: 0.06},
+		{name: "filled order", detail: order.Detail{Status: order.Filled, Amount: 0.5, ExecutedAmount: 0.5}},
+		{name: "filled order without its executed amount", detail: order.Detail{Status: order.Filled, Amount: 0.5}},
+		{name: "cancelled order", detail: order.Detail{Status: order.Cancelled, Amount: 0.5}, exp: 0.5},
+		{name: "order cancelled part filled", detail: order.Detail{Status: order.Cancelled, Amount: 0.5, ExecutedAmount: 0.3}, exp: 0.2},
+		{name: "order cancelled part filled reporting what it never executed", detail: order.Detail{Status: order.Cancelled, Amount: 0.1, ExecutedAmount: 0.04, RemainingAmount: 0.06}, exp: 0.06},
+		{name: "rejected order", detail: order.Detail{Status: order.Rejected, Amount: 0.5}, exp: 0.5},
+		{name: "order closing a whole position cancelled part filled", detail: order.Detail{Status: order.Cancelled, ReduceOnly: true, ExecutedAmount: 0.1}},
+		{name: "fill or kill order cancelled", detail: order.Detail{Status: order.Cancelled, TimeInForce: order.FillOrKill, Amount: 0.25}, exp: 0.25},
+		{name: "post-only order cancelled part filled", detail: order.Detail{Status: order.Cancelled, TimeInForce: order.PostOnly, Amount: 0.5, ExecutedAmount: 0.125}, exp: 0.375},
+		{name: "OCO order deactivated before it triggered", detail: order.Detail{Type: order.OCO, Status: order.Cancelled, Amount: 0.02}, exp: 0.02},
+		{name: "order reporting more executed than its amount", detail: order.Detail{Status: order.Cancelled, Amount: 0.09, ExecutedAmount: 0.1}},
+		{name: "spot order cancelled part filled", detail: order.Detail{Status: order.PartiallyFilledCancelled, Amount: 0.1, ExecutedAmount: 0.05}, exp: 0.05},
+		{name: "spot market buy by value cancelled part filled", detail: order.Detail{Status: order.PartiallyFilledCancelled, Amount: 0.0005, QuoteAmount: 25, ExecutedAmount: 0.0005}},
+		{name: "spot market sell by value cancelled part filled", detail: order.Detail{Side: order.Sell, Status: order.PartiallyFilledCancelled, Amount: 0.00096, QuoteAmount: 50, ExecutedAmount: 0.00096, Cost: 24.9989472}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equalf(t, tc.exp, orderRemaining(&tc.detail), "orderRemaining should return what is left of the %s", tc.name)
 		})
 	}
 }

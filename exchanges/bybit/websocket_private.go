@@ -343,6 +343,7 @@ func (e *Exchange) wsProcessOrder(ctx context.Context, respRaw []byte) error {
 		if quoteSized(a, o.OrderType, o.Side, o.MarketUnit) {
 			d.QuoteAmount, d.Amount = d.Amount, d.ExecutedAmount
 		}
+		d.RemainingAmount = orderRemaining(&d)
 		d.SetFees(fees)
 		details = append(details, d)
 	}

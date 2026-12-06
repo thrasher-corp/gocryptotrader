@@ -1166,6 +1166,139 @@ func TestWebsocketProcessOrder(t *testing.T) { //nolint:tparallel // Subtests sh
 	conditional.Type = order.StopMarket
 	assert.Equal(t, []any{[]order.Detail{conditional}}, relayed(ex), "wsProcessOrder should relay a conditional market order as a stop market order")
 
+	// Bybit can report leavesQty as zero on a cancelled order, so an order cancelled part filled keeps what it never
+	// executed, and a spot market buy sized by value, whose base amount is what it bought, keeps none
+	t.Run("orders that end part filled", func(t *testing.T) {
+		cancelledLinear := []byte(strings.NewReplacer(`"orderStatus":"PartiallyFilled"`, `"orderStatus":"Cancelled"`, `"leavesQty":"0.2"`, `"leavesQty":"0"`, `"leavesValue":"16520"`, `"leavesValue":"0"`).Replace(string(frames[0])))
+		require.NoError(t, ex.wsProcessOrder(t.Context(), cancelledLinear), "wsProcessOrder must not error for an order cancelled part filled")
+		cancelledSpot := bytes.Replace(frames[1], []byte(`"orderStatus":"Filled"`), []byte(`"orderStatus":"PartiallyFilledCanceled"`), 1)
+		require.NoError(t, ex.wsProcessOrder(t.Context(), cancelledSpot), "wsProcessOrder must not error for a spot market buy by value cancelled part filled")
+		linearCancelled, spotCancelled := linear, spot
+		linearCancelled.Status = order.Cancelled
+		spotCancelled.Status = order.PartiallyFilledCancelled
+		assert.Equal(t, []any{[]order.Detail{linearCancelled}, []order.Detail{spotCancelled}}, relayed(ex), "wsProcessOrder should relay what an order that ends part filled never executed as its remaining amount")
+	})
+
+	t.Run("remaining amount", func(t *testing.T) {
+		cancelled := `{"category":"linear","symbol":"BTCUSDT","orderId":"14bad3a1-6454-43d8-bcf2-5345896cf74d","orderLinkId":"YLxaWKMiHU","side":"Buy","positionIdx":1,"orderStatus":"Cancelled","cancelType":"UNKNOWN","rejectReason":"EC_PostOnlyWillTakeLiquidity","timeInForce":"PostOnly","price":"26864.40","qty":"0.003","avgPrice":"0","leavesQty":"0.000","leavesValue":"0","cumExecQty":"0.000","cumExecValue":"0","cumExecFee":"0","orderType":"Limit","stopOrderType":"UNKNOWN","marketUnit":"","createdTime":"1684476068369","updatedTime":"1684476068372","cumFeeDetail":{"MNT":"0.00242968"}}`
+		for _, tc := range []struct {
+			name      string
+			frame     []byte
+			status    order.Status
+			remaining []float64
+		}{
+			{
+				name:      "partially filled order reporting what it has left",
+				frame:     []byte(strings.NewReplacer(`"qty":"0.5"`, `"qty":"0.4"`, `"leavesQty":"0.2"`, `"leavesQty":"0.1"`, `"leavesValue":"16520"`, `"leavesValue":"8260"`).Replace(string(frames[0]))),
+				status:    order.PartiallyFilled,
+				remaining: []float64{0.1},
+			},
+			{
+				name:      "cancelled order",
+				frame:     []byte(`{"topic":"order","creationTime":1684476068380,"data":[` + cancelled + `]}`),
+				status:    order.Cancelled,
+				remaining: []float64{0.003},
+			},
+			{
+				name:      "push of two cancelled orders",
+				frame:     []byte(strings.NewReplacer(`"data":[`, `"data":[`+cancelled+`,`, `"orderStatus":"PartiallyFilled"`, `"orderStatus":"Cancelled"`, `"leavesQty":"0.2"`, `"leavesQty":"0"`, `"leavesValue":"16520"`, `"leavesValue":"0"`).Replace(string(frames[0]))),
+				status:    order.Cancelled,
+				remaining: []float64{0.003, 0.2},
+			},
+			{
+				name:      "rejected order",
+				frame:     []byte(`{"topic":"order","creationTime":1733778525920,"data":[{"category":"linear","symbol":"BTCUSDT","orderId":"8f2d4b36-5c51-4f0e-9a43-0b6f3c2e1a77","orderLinkId":"linear-rejected-001","side":"Buy","positionIdx":1,"orderStatus":"Rejected","cancelType":"UNKNOWN","rejectReason":"EC_LimitOrderInvalidPrice","timeInForce":"GTC","price":"90900","qty":"0.5","avgPrice":"","leavesQty":"0","leavesValue":"0","cumExecQty":"0","cumExecValue":"0","cumExecFee":"0","orderType":"Limit","stopOrderType":"","marketUnit":"","createdTime":"1733778525913","updatedTime":"1733778525915","cumFeeDetail":{}}]}`),
+				status:    order.Rejected,
+				remaining: []float64{0.5},
+			},
+			{
+				name:      "deactivated order reporting what it never executed",
+				frame:     []byte(`{"topic":"order","creationTime":1788390100005,"data":[{"category":"spot","symbol":"BTCUSDT","orderId":"1321003749386327571","orderLinkId":"spot-test-06","side":"Sell","positionIdx":0,"orderStatus":"Deactivated","cancelType":"UNKNOWN","rejectReason":"EC_NoError","timeInForce":"GTC","price":"16000","qty":"0.01","avgPrice":"","leavesQty":"0.01","leavesValue":"160","cumExecQty":"0","cumExecValue":"0","cumExecFee":"0","orderType":"Limit","stopOrderType":"Stop","triggerPrice":"15900","marketUnit":"","createdTime":"1788300100000","updatedTime":"1788390100000","cumFeeDetail":{}}]}`),
+				status:    order.Cancelled,
+				remaining: []float64{0.01},
+			},
+			{
+				name:      "spot market buy by quantity cancelled part filled",
+				frame:     []byte(strings.NewReplacer(`"orderStatus":"Filled"`, `"orderStatus":"PartiallyFilledCanceled"`, `"marketUnit":"quoteCoin"`, `"marketUnit":"baseCoin"`, `"qty":"29"`, `"qty":"0.000702"`, `"stopOrderType":"OcoOrder"`, `"stopOrderType":""`, `"ocoTriggerBy":"OcoTriggerByTp"`, `"ocoTriggerBy":"OcoTriggerByUnknown"`).Replace(string(frames[1]))),
+				status:    order.PartiallyFilledCancelled,
+				remaining: []float64{0.000351},
+			},
+			{
+				name:      "spot market sell by value cancelled part filled",
+				frame:     []byte(`{"topic":"order","creationTime":1791535765240,"data":[{"category":"spot","symbol":"BTCUSDT","orderId":"2290000000123456790","orderLinkId":"spot-sell-001","side":"Sell","positionIdx":0,"orderStatus":"PartiallyFilledCanceled","cancelType":"UNKNOWN","rejectReason":"EC_NoError","timeInForce":"IOC","price":"82530","qty":"50","avgPrice":"82590.5","leavesQty":"0","leavesValue":"0","cumExecQty":"0.000351","cumExecValue":"28.9892655","cumExecFee":"0.0289892655","orderType":"Market","stopOrderType":"","marketUnit":"quoteCoin","createdTime":"1791535765230","updatedTime":"1791535765238","feeCurrency":"USDT","cumFeeDetail":{"USDT":"0.0289892655"}}]}`),
+				status:    order.PartiallyFilledCancelled,
+				remaining: []float64{0},
+			},
+			{
+				name:      "spot market sell cancelled part filled",
+				frame:     []byte(`{"topic":"order","creationTime":1791535765240,"data":[{"category":"spot","symbol":"BTCUSDT","orderId":"2290000000123456792","orderLinkId":"spot-sell-002","side":"Sell","positionIdx":0,"orderStatus":"PartiallyFilledCanceled","cancelType":"UNKNOWN","rejectReason":"EC_NoError","timeInForce":"IOC","price":"82530","qty":"0.000702","avgPrice":"82590.5","leavesQty":"0","leavesValue":"0","cumExecQty":"0.000351","cumExecValue":"28.9892655","cumExecFee":"0.0289892655","orderType":"Market","stopOrderType":"","marketUnit":"","createdTime":"1791535765230","updatedTime":"1791535765238","feeCurrency":"USDT","cumFeeDetail":{"USDT":"0.0289892655"}}]}`),
+				status:    order.PartiallyFilledCancelled,
+				remaining: []float64{0.000351},
+			},
+			{
+				name:      "spot market sell by quantity cancelled part filled",
+				frame:     []byte(`{"topic":"order","creationTime":1791535765240,"data":[{"category":"spot","symbol":"BTCUSDT","orderId":"2290000000123456793","orderLinkId":"spot-sell-003","side":"Sell","positionIdx":0,"orderStatus":"PartiallyFilledCanceled","cancelType":"UNKNOWN","rejectReason":"EC_NoError","timeInForce":"IOC","price":"82530","qty":"0.000702","avgPrice":"82590.5","leavesQty":"0","leavesValue":"0","cumExecQty":"0.000351","cumExecValue":"28.9892655","cumExecFee":"0.0289892655","orderType":"Market","stopOrderType":"","marketUnit":"baseCoin","createdTime":"1791535765230","updatedTime":"1791535765238","feeCurrency":"USDT","cumFeeDetail":{"USDT":"0.0289892655"}}]}`),
+				status:    order.PartiallyFilledCancelled,
+				remaining: []float64{0.000351},
+			},
+			{
+				name:      "deactivated order",
+				frame:     []byte(`{"topic":"order","creationTime":1788390100005,"data":[{"category":"spot","symbol":"BTCUSDT","orderId":"1321003749386327582","orderLinkId":"spot-test-16","side":"Sell","positionIdx":0,"orderStatus":"Deactivated","cancelType":"UNKNOWN","rejectReason":"EC_NoError","timeInForce":"GTC","price":"16000","qty":"0.01","avgPrice":"","leavesQty":"0","leavesValue":"0","cumExecQty":"0","cumExecValue":"0","cumExecFee":"0","orderType":"Limit","stopOrderType":"Stop","triggerPrice":"15900","marketUnit":"","createdTime":"1788300100000","updatedTime":"1788390100000","cumFeeDetail":{}}]}`),
+				status:    order.Cancelled,
+				remaining: []float64{0.01},
+			},
+			{
+				name:      "order closing a whole position cancelled part filled",
+				frame:     []byte(`{"topic":"order","creationTime":1791884000010,"data":[{"category":"linear","symbol":"BTCUSDT","orderId":"5bf6aa3e-0c07-4a1f-a3a3-1cb5e3bf8f41","orderLinkId":"linear-close-all-002","side":"Sell","positionIdx":0,"orderStatus":"Cancelled","cancelType":"CancelByUser","rejectReason":"EC_NoError","timeInForce":"IOC","price":"82000","qty":"0","avgPrice":"82600","leavesQty":"0","leavesValue":"0","cumExecQty":"0.1","cumExecValue":"8260","cumExecFee":"4.543","orderType":"Market","stopOrderType":"","reduceOnly":true,"closeOnTrigger":true,"createdTime":"1791884000000","updatedTime":"1791884000005","cumFeeDetail":{"USDT":"4.543"}}]}`),
+				status:    order.Cancelled,
+				remaining: []float64{0},
+			},
+			{
+				name:      "USDT margined market order cancelled part filled",
+				frame:     []byte(`{"topic":"order","creationTime":1791884000010,"data":[{"category":"linear","symbol":"BTCUSDT","orderId":"5bf6aa3e-0c07-4a1f-a3a3-1cb5e3bf8f43","orderLinkId":"linear-market-001","side":"Buy","positionIdx":0,"orderStatus":"Cancelled","cancelType":"UNKNOWN","rejectReason":"EC_NoError","timeInForce":"IOC","price":"84100","qty":"0.5","avgPrice":"82600","leavesQty":"0","leavesValue":"0","cumExecQty":"0.125","cumExecValue":"10325","cumExecFee":"5.67875","orderType":"Market","stopOrderType":"","createdTime":"1791884000000","updatedTime":"1791884000005","cumFeeDetail":{"USDT":"5.67875"}}]}`),
+				status:    order.Cancelled,
+				remaining: []float64{0.375},
+			},
+			{
+				name:      "coin margined order cancelled part filled",
+				frame:     []byte(`{"topic":"order","creationTime":1791535765240,"data":[{"category":"inverse","symbol":"BTCUSD","orderId":"9c3f2a4e-7b1d-4e8a-a6c5-2d0f8b1e4c37","orderLinkId":"inverse-test-001","side":"Buy","positionIdx":0,"orderStatus":"Cancelled","cancelType":"CancelByUser","rejectReason":"EC_NoError","timeInForce":"GTC","price":"97000","qty":"400","avgPrice":"97000","leavesQty":"0","leavesValue":"0","cumExecQty":"100","cumExecValue":"0.00103093","cumExecFee":"0.00000057","orderType":"Limit","stopOrderType":"","marketUnit":"","createdTime":"1791535765230","updatedTime":"1791535765238"}]}`),
+				status:    order.Cancelled,
+				remaining: []float64{300},
+			},
+			{
+				name:      "option order cancelled part filled",
+				frame:     []byte(strings.NewReplacer(`"orderStatus":"Filled"`, `"orderStatus":"Cancelled"`, `"qty":"0.01"`, `"qty":"0.02"`).Replace(string(frames[2]))),
+				status:    order.Cancelled,
+				remaining: []float64{0.01},
+			},
+			{
+				name:      "cancelled take profit order",
+				frame:     []byte(`{"topic":"order","creationTime":1684738600010,"data":[{"category":"linear","symbol":"BTCUSDT","orderId":"fd4300ae-7847-404e-b947-b46980a4d140","orderLinkId":"test-000005","side":"Sell","positionIdx":1,"orderStatus":"Cancelled","cancelType":"CancelByTpSlTsClear","rejectReason":"EC_NoError","timeInForce":"GTC","price":"26800.00","qty":"0.10","avgPrice":"0","leavesQty":"0","leavesValue":"0","cumExecQty":"0.00","cumExecValue":"0","cumExecFee":"0","orderType":"Limit","stopOrderType":"PartialTakeProfit","triggerPrice":"27000.00","reduceOnly":true,"closeOnTrigger":true,"createdTime":"1684738540600","updatedTime":"1684738600001","cumFeeDetail":{}}]}`),
+				status:    order.Cancelled,
+				remaining: []float64{0.1},
+			},
+			{
+				name:      "take profit order cancelled part filled",
+				frame:     []byte(`{"topic":"order","creationTime":1684738660010,"data":[{"category":"linear","symbol":"BTCUSDT","orderId":"fd4300ae-7847-404e-b947-b46980a4d141","orderLinkId":"test-000006","side":"Sell","positionIdx":1,"orderStatus":"Cancelled","cancelType":"CancelByUser","rejectReason":"EC_NoError","timeInForce":"GTC","price":"26800.00","qty":"0.10","avgPrice":"26800.00","leavesQty":"0","leavesValue":"0","cumExecQty":"0.05","cumExecValue":"1340","cumExecFee":"0.737","orderType":"Limit","stopOrderType":"PartialTakeProfit","triggerPrice":"27000.00","reduceOnly":true,"closeOnTrigger":true,"createdTime":"1684738540600","updatedTime":"1684738660000","cumFeeDetail":{"USDT":"0.737"}}]}`),
+				status:    order.Cancelled,
+				remaining: []float64{0.05},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				require.NoErrorf(t, ex.wsProcessOrder(t.Context(), tc.frame), "wsProcessOrder must not error for the %s", tc.name)
+				got := relayed(ex)
+				require.Lenf(t, got, 1, "wsProcessOrder must relay one payload for the %s", tc.name)
+				details, ok := got[0].([]order.Detail)
+				require.Truef(t, ok, "wsProcessOrder must relay the %s as order details", tc.name)
+				require.Lenf(t, details, len(tc.remaining), "wsProcessOrder must relay each order of the %s", tc.name)
+				for i := range details {
+					assert.Equalf(t, tc.status, details[i].Status, "wsProcessOrder should relay the status of the %s", tc.name)
+					assert.Equalf(t, tc.remaining[i], details[i].RemainingAmount, "wsProcessOrder should relay the remaining amount of the %s", tc.name)
+				}
+			})
+		}
+	})
+
 	// An order from before cumFeeDetail reports its fees in cumExecFee, in the settle coin if linear, and unreported if spot
 	t.Run("orders without cumFeeDetail", func(t *testing.T) {
 		legacyLinear := bytes.Replace(bytes.Replace(frames[0], []byte(`,"cumFeeDetail":{"USDT":"13.629"}`), nil, 1), []byte(`"cumExecFee":"13.629"`), []byte(`"cumExecFee":"13.7"`), 1)

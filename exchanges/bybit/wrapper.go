@@ -1576,6 +1576,7 @@ func (e *Exchange) orderDetail(o *OpenOrder, a asset.Item, known currency.Pair) 
 	if quoteSized(a, o.OrderType, o.Side, o.MarketUnit) {
 		d.QuoteAmount, d.Amount = d.Amount, d.ExecutedAmount
 	}
+	d.RemainingAmount = orderRemaining(d)
 	d.SetFees(fees)
 	return d, nil
 }
@@ -1607,6 +1608,16 @@ func quoteSized(a asset.Item, orderType, side, marketUnit string) bool {
 		return false
 	}
 	return side == sideBuy
+}
+
+// orderRemaining returns what is left of an order to execute. Bybit can report leavesQty as zero once an order ends,
+// such as when it is cancelled, so an order that ends before it fills keeps what it never executed, but never less
+// than zero, as an order that closes a whole position can be placed with a quantity of zero
+func orderRemaining(d *order.Detail) float64 {
+	if d.RemainingAmount != 0 || d.Status == order.Filled {
+		return d.RemainingAmount
+	}
+	return max(d.Amount-d.ExecutedAmount, 0)
 }
 
 // conditionalOrderType returns the type of a conditional order, which Bybit reports as the type it takes once
@@ -1796,6 +1807,14 @@ func (e *Exchange) GetOrderHistory(ctx context.Context, req *order.MultiOrderReq
 	category := getCategoryName(req.AssetType)
 	if category == "" {
 		return nil, fmt.Errorf("%s %w", req.AssetType, asset.ErrNotSupported)
+	}
+	if !req.StartTime.IsZero() && !req.EndTime.IsZero() {
+		switch {
+		case req.StartTime.After(req.EndTime):
+			return nil, common.ErrStartAfterEnd
+		case req.StartTime.Equal(req.EndTime):
+			return nil, common.ErrStartEqualsEnd
+		}
 	}
 	// An order of a requested pair keeps that pair once its contract has expired or been delisted, as GetOrderInfo's
 	// does, unless unequal requested pairs share its symbol. The empty pair, which asks for every pair, names no symbol
