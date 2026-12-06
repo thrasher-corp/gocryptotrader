@@ -1,6 +1,7 @@
 package futures
 
 import (
+	"cmp"
 	"context"
 	"testing"
 	"time"
@@ -233,6 +234,7 @@ func TestTrackNewOrder(t *testing.T) {
 			name              string
 			lag               time.Duration
 			orderType         order.Type
+			side              order.Side
 			initialPrice, fee float64
 			mark              float64
 			wantPNL           string
@@ -242,6 +244,8 @@ func TestTrackNewOrder(t *testing.T) {
 			{name: "later date after a mark", initialPrice: 60, fee: 0.6, lag: 5 * time.Millisecond, mark: 61, wantPNL: "10"},
 			{name: "market price first reported without a mark", orderType: order.Market, wantPNL: "0"},
 			{name: "market price first reported after a mark", orderType: order.Market, mark: 61, wantPNL: "10"},
+			{name: "short market price first reported after an adverse mark", orderType: order.Market, side: order.Short, mark: 61, wantPNL: "-10"},
+			{name: "short market price first reported after a favourable mark", orderType: order.Market, side: order.Short, mark: 59, wantPNL: "10"},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
@@ -250,7 +254,7 @@ func TestTrackNewOrder(t *testing.T) {
 				require.NoError(t, err, "SetupPositionTracker must not error")
 				original := order.Detail{
 					Exchange: exch, AssetType: item, Pair: pair, OrderID: "fee-update",
-					Amount: 10, Price: tc.initialPrice, Side: order.Long, Type: tc.orderType, Status: order.Open,
+					Amount: 10, Price: tc.initialPrice, Side: cmp.Or(tc.side, order.Long), Type: tc.orderType, Status: order.Open,
 					Date: time.Unix(1700000000, 0),
 				}
 				require.NoError(t, tracker.TrackNewOrder(&original, true), "the original order must be tracked")

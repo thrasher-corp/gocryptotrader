@@ -136,10 +136,15 @@ func (f omfExchange) GetOrderInfo(_ context.Context, orderID string, pair curren
 			Side:      order.Short,
 			Status:    order.Cancelled,
 		}, nil
-	case "futures-fill-only":
+	case "futures-fill-only", "futures-fill-only-with-times":
+		trades := []order.TradeHistory{{TID: "first", Amount: 7, Price: 60}, {TID: "second", Amount: 3, Price: 61}}
+		if orderID == "futures-fill-only-with-times" {
+			trades[0].Timestamp = time.Unix(1700000001, 1000).UTC()
+			trades[1].Timestamp = time.Unix(1700000002, 2000).UTC()
+		}
 		return &order.Detail{
 			Exchange: testExchange, OrderID: orderID, AssetType: assetType, Pair: pair, Side: order.Long,
-			Trades: []order.TradeHistory{{TID: "first", Amount: 7, Price: 60}, {TID: "second", Amount: 3, Price: 61}},
+			Trades: trades,
 		}, nil
 	}
 
@@ -1491,6 +1496,31 @@ func TestFetchAndUpdateExchangeOrder(t *testing.T) {
 		upserted, err = m.UpsertOrder(listing)
 		require.NoError(t, err, "the subsequent listing must update")
 		assert.Equal(t, placed, upserted.OrderDetails.Date, "the update should preserve the known creation time")
+	})
+
+	t.Run("futures listing keeps creation, fill and update times apart", func(t *testing.T) {
+		m := OrdersSetup(t)
+		exch, err := m.orderStore.exchangeManager.GetExchangeByName(testExchange)
+		require.NoError(t, err, "the test exchange must be loaded")
+		seen := &order.Detail{OrderID: "futures-fill-only-with-times", Pair: btcusdPair}
+		require.NoError(t, m.FetchAndUpdateExchangeOrder(t.Context(), exch, seen, asset.Futures), "the dated fills must be stored")
+		stored, err := m.GetByExchangeAndID(testExchange, seen.OrderID)
+		require.NoError(t, err, "the order must be available after the lookup")
+		assert.True(t, stored.Date.IsZero(), "the fills should leave the order creation time unset")
+		require.Len(t, stored.Trades, 2, "the lookup must retain both dated fills")
+		assert.Equal(t, time.Unix(1700000001, 1000).UTC(), stored.Trades[0].Timestamp, "the first fill should keep its timestamp")
+		assert.Equal(t, time.Unix(1700000002, 2000).UTC(), stored.Trades[1].Timestamp, "the second fill should keep its timestamp")
+		require.False(t, stored.LastUpdated.IsZero(), "the lookup must record an update time")
+
+		placed := time.Unix(1700000000, 123456789).UTC()
+		upserted, err := m.UpsertOrder(&order.Detail{
+			Exchange: testExchange, OrderID: seen.OrderID, AssetType: asset.Futures, Pair: btcusdPair,
+			Side: order.Long, Status: order.Open, Amount: 3, Price: 60, Date: placed, LastUpdated: stored.LastUpdated.Add(-time.Second),
+		})
+		require.NoError(t, err, "the open order listing must update the order")
+		assert.Equal(t, placed, upserted.OrderDetails.Date, "the order should take its creation time from the listing")
+		assert.WithinDuration(t, stored.LastUpdated, upserted.OrderDetails.LastUpdated, 0, "an older listing should keep the lookup's update time")
+		assert.Equal(t, stored.Trades, upserted.OrderDetails.Trades, "the listing should preserve the stored fills and their timestamps")
 	})
 }
 
