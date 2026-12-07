@@ -619,7 +619,7 @@ func TestWebsocketConnectionSetups(t *testing.T) {
 					assert.NotNilf(t, fn, "setup %d should have a %s", i, name)
 				})
 			}
-			subs, err := s.GenerateSubscriptions()
+			subs, err := s.GenerateSubscriptions(t.Context())
 			require.NoErrorf(t, err, "setup %d GenerateSubscriptions must not error", i)
 			assert.Lenf(t, subs, exp.subscriptions, "setup %d should generate its enabled pair's market subscriptions, and no account ones without authentication", i)
 		})

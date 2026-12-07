@@ -27,7 +27,7 @@ var Exchanges = []string{
 	"coinbase",
 	"coinut",
 	"deribit",
-	"gateio",
+	"gate",
 	"gemini",
 	"hitbtc",
 	"htx",

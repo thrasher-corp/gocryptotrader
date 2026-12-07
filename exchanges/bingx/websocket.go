@@ -265,7 +265,7 @@ func (e *Exchange) wsConnectionSetups(exch *config.Exchange) ([]*websocket.Conne
 				Connector: func(ctx context.Context, conn websocket.Connection) error {
 					return e.wsConnectMarket(ctx, conn, p.serialRequests)
 				},
-				GenerateSubscriptions: func() (subscription.List, error) { return e.wsGenerateMarketSubscriptions(p.asset) },
+				GenerateSubscriptions: func(context.Context) (subscription.List, error) { return e.wsGenerateMarketSubscriptions(p.asset) },
 				Subscriber:            e.wsSubscribe,
 				Unsubscriber:          e.wsUnsubscribe,
 				Handler:               p.marketHandler,
@@ -278,12 +278,14 @@ func (e *Exchange) wsConnectionSetups(exch *config.Exchange) ([]*websocket.Conne
 				Connector: func(ctx context.Context, conn websocket.Connection) error {
 					return e.wsConnectAccount(ctx, conn, p.asset, p.restURL)
 				},
-				GenerateSubscriptions: func() (subscription.List, error) { return e.wsGenerateAccountSubscriptions(p.asset, p.restURL) },
-				Subscriber:            p.accountSubscriber,
-				Unsubscriber:          p.accountUnsubscriber,
-				Handler:               p.accountHandler,
-				ResponseCheckTimeout:  exch.WebsocketResponseCheckTimeout,
-				ResponseMaxLimit:      exch.WebsocketResponseMaxLimit,
+				GenerateSubscriptions: func(context.Context) (subscription.List, error) {
+					return e.wsGenerateAccountSubscriptions(p.asset, p.restURL)
+				},
+				Subscriber:           p.accountSubscriber,
+				Unsubscriber:         p.accountUnsubscriber,
+				Handler:              p.accountHandler,
+				ResponseCheckTimeout: exch.WebsocketResponseCheckTimeout,
+				ResponseMaxLimit:     exch.WebsocketResponseMaxLimit,
 			})
 	}
 	return setups, nil

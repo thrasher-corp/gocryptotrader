@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -76,6 +77,16 @@ func copyExchangeConfig(src *config.Exchange) (*config.Exchange, error) {
 // Setup takes an empty exchange instance, sets it up with its own copy of its testdata/configtest.json config and
 // attaches a NewTestWebsocket
 func Setup(e exchange.IBotExchange, verbose ...bool) error {
+	return SetupWithConfig(e, func(exchConf *config.Exchange) {
+		if len(verbose) > 0 {
+			exchConf.Verbose = verbose[0]
+		}
+	})
+}
+
+// SetupWithConfig is Setup with configure applied to the exchange's own copy of its test config before the exchange is
+// set up, such as to turn on useSandbox
+func SetupWithConfig(e exchange.IBotExchange, configure func(*config.Exchange)) error {
 	cfg, err := testConfig()
 	if err != nil {
 		return err
@@ -90,8 +101,8 @@ func Setup(e exchange.IBotExchange, verbose ...bool) error {
 	if err != nil {
 		return fmt.Errorf("%s %w", eName, err)
 	}
-	if len(verbose) > 0 {
-		exchConf.Verbose = verbose[0]
+	if configure != nil {
+		configure(exchConf)
 	}
 
 	b := e.GetBase()
@@ -198,6 +209,51 @@ func MockHTTPInstance(e exchange.IBotExchange, optionalPathPostfix ...string) er
 	log.Printf(sharedtestvalues.MockTesting, e.GetName())
 
 	return nil
+}
+
+var errRecordingRequestRefused = errors.New("request refused while recording")
+
+// refusingTransport refuses every request, so that one sent while recording never reaches the recorder, and keeps each
+// request's method and escaped path
+type refusingTransport struct {
+	mu   sync.Mutex
+	sent []string
+}
+
+func (r *refusingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	r.mu.Lock()
+	r.sent = append(r.sent, req.Method+" "+req.URL.EscapedPath())
+	r.mu.Unlock()
+	if req.Body == nil {
+		return nil, errRecordingRequestRefused
+	}
+	// A RoundTripper closes the request body, even when it refuses the request
+	return nil, errors.Join(errRecordingRequestRefused, req.Body.Close())
+}
+
+// RequestsWhileRecording runs tests as subtests of t with HTTPRecording set on e, as the mock README's recording lines
+// set it, and returns the requests they send through e as "METHOD /path", in the order sent. Each one is refused before
+// it leaves, so nothing is sent or recorded. It changes e, so no other test, and no other call of it, may use e until t
+// ends; then HTTPRecording is cleared and MockHTTPInstance reinstalls e's mock HTTP client with optionalPathPostfix
+func RequestsWhileRecording(t *testing.T, e exchange.IBotExchange, tests map[string]func(*testing.T), optionalPathPostfix ...string) []string {
+	t.Helper()
+	b := e.GetBase()
+	refuse := new(refusingTransport)
+	require.NoError(t, b.SetHTTPClient(&http.Client{Transport: refuse}), "SetHTTPClient must not error")
+	b.HTTPRecording = true
+	t.Cleanup(func() {
+		b.HTTPRecording = false
+		assert.NoError(t, MockHTTPInstance(e, optionalPathPostfix...), "MockHTTPInstance should reinstall the mock HTTP client")
+	})
+	// Not parallel, as the requests are read once every test, parallel ones included, has finished
+	t.Run("while recording", func(t *testing.T) {
+		for _, name := range slices.Sorted(maps.Keys(tests)) {
+			t.Run(name, tests[name])
+		}
+	})
+	refuse.mu.Lock()
+	defer refuse.mu.Unlock()
+	return slices.Clone(refuse.sent)
 }
 
 // MockWebsocketInstance creates a new Exchange instance with a mock websocket instance and HTTP server
