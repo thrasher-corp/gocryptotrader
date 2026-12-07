@@ -252,6 +252,49 @@ func relayed(t *testing.T, ex *Exchange) any {
 	}
 }
 
+// assertRelayedConcurrently runs handle on its own goroutine, as the websocket reader runs beside the data handler's
+// consumer, and compares the payload it relays with exp on receipt, so under the race detector a handler that changes
+// the payload after relaying it fails
+func assertRelayedConcurrently(t *testing.T, ex *Exchange, exp any, msg string, handle func(context.Context) error) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	errs, done := make(chan error, 1), make(chan struct{})
+	go func() {
+		defer close(done)
+		if err := handle(ctx); err != nil {
+			errs <- err
+		}
+	}()
+	deadline := time.NewTimer(5 * time.Second)
+	defer deadline.Stop()
+	// Comparing before waiting for the handler to return leaves the comparison unordered with anything it does after
+	// relaying
+	select {
+	case payload := <-ex.Websocket.DataHandler.C:
+		assert.Equal(t, exp, payload.Data, msg)
+	case err := <-errs:
+		require.NoError(t, err, "the handler must not error")
+	case <-deadline.C:
+		select {
+		case <-done:
+			require.Fail(t, "the data handler must hold a payload")
+		default:
+			require.Fail(t, "the handler must return")
+		}
+	}
+	select {
+	case <-done:
+	case <-deadline.C:
+		require.Fail(t, "the handler must return")
+	}
+	select {
+	case err := <-errs:
+		require.NoError(t, err, "the handler must not error")
+	default:
+	}
+}
+
 // assertNothingRelayed checks an exchange's data handler holds no payload
 func assertNothingRelayed(t *testing.T, ex *Exchange) {
 	t.Helper()
@@ -620,7 +663,12 @@ func TestWebsocketHandleNotification(t *testing.T) { //nolint:tparallel // Its n
 		{
 			channel: "perpetual.BTC-PERPETUAL.100ms",
 			data:    `{"index_price":82119.87,"interest":3.70194509563518e-05,"timestamp":1792107433899}`,
-			exp:     &WebsocketPerpetualInterest{Timestamp: types.Time(time.UnixMilli(1792107433899)), IndexPrice: 82119.87, Interest: 3.70194509563518e-05},
+			exp:     &WebsocketPerpetualInterest{InstrumentName: "BTC-PERPETUAL", Timestamp: types.Time(time.UnixMilli(1792107433899)), IndexPrice: 82119.87, Interest: 3.70194509563518e-05},
+		},
+		{
+			channel: "perpetual.ETH_USDC-PERPETUAL.100ms",
+			data:    `{"index_price":1488.04,"interest":0.0,"timestamp":1796623720460}`,
+			exp:     &WebsocketPerpetualInterest{InstrumentName: "ETH_USDC-PERPETUAL", Timestamp: types.Time(time.UnixMilli(1796623720460)), IndexPrice: 1488.04},
 		},
 		{
 			channel: "deribit_price_index.btc_usd",
@@ -635,9 +683,23 @@ func TestWebsocketHandleNotification(t *testing.T) { //nolint:tparallel // Its n
 		{
 			channel: "deribit_price_ranking.btc_usd",
 			data:    `[{"enabled":false,"timestamp":1792107431589,"identifier":"binance","price":82134.55,"weight":0.0,"original_price":82134.55},{"enabled":true,"timestamp":1792107433000,"identifier":"coinbase","price":82120.08,"weight":20.0,"original_price":82120.08}]`,
-			exp: &[]WebsocketPriceRanking{
-				{Identifier: "binance", Timestamp: types.Time(time.UnixMilli(1792107431589)), OriginalPrice: 82134.55, Price: 82134.55},
-				{Identifier: "coinbase", Enabled: true, Timestamp: types.Time(time.UnixMilli(1792107433000)), OriginalPrice: 82120.08, Price: 82120.08, Weight: 20},
+			exp: &WebsocketPriceRankings{
+				IndexName: "btc_usd",
+				Components: []WebsocketPriceRanking{
+					{Identifier: "binance", Timestamp: types.Time(time.UnixMilli(1792107431589)), OriginalPrice: 82134.55, Price: 82134.55},
+					{Identifier: "coinbase", Enabled: true, Timestamp: types.Time(time.UnixMilli(1792107433000)), OriginalPrice: 82120.08, Price: 82120.08, Weight: 20},
+				},
+			},
+		},
+		{
+			channel: "deribit_price_ranking.drbfix-btc_usdc",
+			data:    `[{"enabled":true,"timestamp":1796623719556,"identifier":"binance","price":47942.21,"original_price":47942.21,"weight":16.666667},{"enabled":false,"timestamp":1796623719767,"identifier":"htx","price":48356.19,"original_price":48356.19,"weight":0.0}]`,
+			exp: &WebsocketPriceRankings{
+				IndexName: "drbfix-btc_usdc",
+				Components: []WebsocketPriceRanking{
+					{Identifier: "binance", Enabled: true, Timestamp: types.Time(time.UnixMilli(1796623719556)), OriginalPrice: 47942.21, Price: 47942.21, Weight: 16.666667},
+					{Identifier: "htx", Timestamp: types.Time(time.UnixMilli(1796623719767)), OriginalPrice: 48356.19, Price: 48356.19},
+				},
 			},
 		},
 		{
@@ -658,7 +720,12 @@ func TestWebsocketHandleNotification(t *testing.T) { //nolint:tparallel // Its n
 		{
 			channel: "estimated_expiration_price.btc_usd",
 			data:    `{"seconds":30164,"timestamp":1792107436016,"price":82119.57,"is_estimated":false}`,
-			exp:     &WebsocketEstimatedExpirationPrice{Timestamp: types.Time(time.UnixMilli(1792107436016)), TimeToExpiry: types.DurationSeconds(30164 * time.Second), Price: 82119.57},
+			exp:     &WebsocketEstimatedExpirationPrice{IndexName: "btc_usd", Timestamp: types.Time(time.UnixMilli(1792107436016)), TimeToExpiry: types.DurationSeconds(30164 * time.Second), Price: 82119.57},
+		},
+		{
+			channel: "estimated_expiration_price.eth_usdc",
+			data:    `{"seconds":6676,"timestamp":1796623724061,"price":1487.51,"is_estimated":false}`,
+			exp:     &WebsocketEstimatedExpirationPrice{IndexName: "eth_usdc", Timestamp: types.Time(time.UnixMilli(1796623724061)), TimeToExpiry: types.DurationSeconds(6676 * time.Second), Price: 1487.51},
 		},
 		{
 			channel: "instrument.state.any.any",
@@ -851,6 +918,12 @@ func TestWebsocketHandleNotification(t *testing.T) { //nolint:tparallel // Its n
 				assert.Equalf(t, exp, relayed(t, ex), "wsHandleNotification should relay what %s carries before its data", tc.channel)
 			}
 			assert.Equalf(t, tc.exp, relayed(t, ex), "wsHandleNotification should relay %s's data", tc.channel)
+			assertNothingRelayed(t, ex)
+		})
+	}
+	for _, channel := range []string{"perpetual.BTC-PERPETUAL", "deribit_price_ranking.", "estimated_expiration_price."} {
+		t.Run(channel, func(t *testing.T) {
+			assert.ErrorIsf(t, ex.wsHandleNotification(t.Context(), nil, channel, notification(channel, `{}`)), errMalformedNotification, "wsHandleNotification should return the refusal of channel %s", channel)
 			assertNothingRelayed(t, ex)
 		})
 	}

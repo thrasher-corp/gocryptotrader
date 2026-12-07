@@ -487,3 +487,58 @@ func resolutionToInterval(resolution string) (kline.Interval, error) {
 	}
 	return interval, nil
 }
+
+// wsHandlePerpetual relays a perpetual notification's interest rate with the perpetual its channel names
+func (e *Exchange) wsHandlePerpetual(ctx context.Context, channel string, respRaw []byte) error {
+	// perpetual.{instrument}.{interval}
+	params, err := channelParams(channel, ChannelPerpetual, 2)
+	if err != nil {
+		return err
+	}
+	data := &WebsocketPerpetualInterest{}
+	if err := decodeNotification(respRaw, data); err != nil {
+		return err
+	}
+	data.InstrumentName = params[0]
+	return e.Websocket.DataHandler.Send(ctx, data)
+}
+
+// wsHandlePriceRanking relays a deribit_price_ranking notification's component exchange prices with the index its
+// channel names
+func (e *Exchange) wsHandlePriceRanking(ctx context.Context, channel string, respRaw []byte) error {
+	params, err := channelParams(channel, ChannelPriceRanking, 1)
+	if err != nil {
+		return err
+	}
+	data := &WebsocketPriceRankings{IndexName: params[0]}
+	if err := decodeNotification(respRaw, &data.Components); err != nil {
+		return err
+	}
+	return e.Websocket.DataHandler.Send(ctx, data)
+}
+
+// wsHandleEstimatedExpirationPrice relays an estimated_expiration_price notification's price with the index its channel
+// names
+func (e *Exchange) wsHandleEstimatedExpirationPrice(ctx context.Context, channel string, respRaw []byte) error {
+	params, err := channelParams(channel, ChannelEstimatedExpirationPrice, 1)
+	if err != nil {
+		return err
+	}
+	data := &WebsocketEstimatedExpirationPrice{}
+	if err := decodeNotification(respRaw, data); err != nil {
+		return err
+	}
+	data.IndexName = params[0]
+	return e.Websocket.DataHandler.Send(ctx, data)
+}
+
+// channelParams returns the parameters a notification's channel names after the channel, such as BTC-PERPETUAL and 100ms
+// in perpetual.BTC-PERPETUAL.100ms, when it names as many as the channel takes
+func channelParams(channel, name string, count int) ([]string, error) {
+	params, ok := strings.CutPrefix(channel, name+".")
+	split := strings.Split(params, ".")
+	if !ok || len(split) != count || slices.Contains(split, "") {
+		return nil, fmt.Errorf("%w: %s", errMalformedNotification, channel)
+	}
+	return split, nil
+}

@@ -1458,3 +1458,149 @@ func TestResolutionToInterval(t *testing.T) {
 	_, err = resolutionToInterval("1W")
 	assert.ErrorIs(t, err, kline.ErrInvalidInterval, "resolutionToInterval should reject a resolution that is not a number of minutes")
 }
+
+func TestWebsocketHandlePerpetual(t *testing.T) { //nolint:tparallel // Its cases run serially on one exchange
+	t.Parallel()
+	ex := newTestExchange(t)
+	// The cases run serially on ex, so each reads its own relay, and a refusal that leaves something behind for the next
+	// fails
+	for _, tc := range []struct{ channel, instrument string }{
+		{channel: "perpetual.BTC-PERPETUAL.100ms", instrument: "BTC-PERPETUAL"},
+		{channel: "perpetual.ETH_USDC-PERPETUAL.raw", instrument: "ETH_USDC-PERPETUAL"},
+		{channel: "perpetual.BTC-PERPETUAL.agg2", instrument: "BTC-PERPETUAL"},
+	} {
+		t.Run(tc.channel, func(t *testing.T) {
+			exp := &WebsocketPerpetualInterest{InstrumentName: tc.instrument, Timestamp: types.Time(time.UnixMilli(1792107433899)), IndexPrice: 82119.87, Interest: 3.70194509563518e-05}
+			assertRelayedConcurrently(t, ex, exp, "wsHandlePerpetual should relay the interest rate with the perpetual its channel names", func(ctx context.Context) error {
+				// Trimmed from a live perpetual.BTC-PERPETUAL.100ms notification
+				return ex.wsHandlePerpetual(ctx, tc.channel, notification(tc.channel, `{"index_price":82119.87,"interest":3.70194509563518e-05,"timestamp":1792107433899}`))
+			})
+		})
+	}
+	for _, channel := range []string{"perpetual", "perpetual.BTC-PERPETUAL", "perpetual..100ms", "perpetual.BTC-PERPETUAL.100ms.", "perpetual.BTC-PERPETUAL.100ms.raw", "ticker.BTC-PERPETUAL.100ms"} {
+		t.Run(channel, func(t *testing.T) {
+			err := ex.wsHandlePerpetual(t.Context(), channel, notification(channel, `{}`))
+			assert.ErrorIsf(t, err, errMalformedNotification, "wsHandlePerpetual should reject channel %s", channel)
+			assert.ErrorContainsf(t, err, channel, "wsHandlePerpetual should name the channel %s it rejects", channel)
+			assertNothingRelayed(t, ex)
+		})
+	}
+	t.Run("malformed data", func(t *testing.T) {
+		const channel = "perpetual.BTC-PERPETUAL.100ms"
+		assert.ErrorIs(t, ex.wsHandlePerpetual(t.Context(), channel, notification(channel, `[]`)), errMalformedNotification, "wsHandlePerpetual should reject a malformed interest rate")
+		assertNothingRelayed(t, ex)
+	})
+}
+
+func TestWebsocketHandlePriceRanking(t *testing.T) { //nolint:tparallel // Its cases run serially on one exchange
+	t.Parallel()
+	ex := newTestExchange(t)
+	// The cases run serially on ex, so each reads its own relay, and a refusal that leaves something behind for the next
+	// fails
+	for _, tc := range []struct{ channel, index string }{
+		{channel: "deribit_price_ranking.btc_usd", index: "btc_usd"},
+		{channel: "deribit_price_ranking.eth_usdc", index: "eth_usdc"},
+		{channel: "deribit_price_ranking.drbfix-btc_usdc", index: "drbfix-btc_usdc"},
+	} {
+		t.Run(tc.channel, func(t *testing.T) {
+			exp := &WebsocketPriceRankings{
+				IndexName: tc.index,
+				Components: []WebsocketPriceRanking{
+					{Identifier: "binance", Timestamp: types.Time(time.UnixMilli(1792107431589)), OriginalPrice: 82134.55, Price: 82134.55},
+					{Identifier: "coinbase", Enabled: true, Timestamp: types.Time(time.UnixMilli(1792107433000)), OriginalPrice: 82120.08, Price: 82120.08, Weight: 20},
+				},
+			}
+			assertRelayedConcurrently(t, ex, exp, "wsHandlePriceRanking should relay the component exchanges' prices with the index its channel names", func(ctx context.Context) error {
+				// Trimmed from a live deribit_price_ranking.btc_usd notification
+				return ex.wsHandlePriceRanking(ctx, tc.channel, notification(tc.channel, `[{"enabled":false,"timestamp":1792107431589,"identifier":"binance","price":82134.55,"weight":0.0,"original_price":82134.55},{"enabled":true,"timestamp":1792107433000,"identifier":"coinbase","price":82120.08,"weight":20.0,"original_price":82120.08}]`))
+			})
+		})
+	}
+	for _, channel := range []string{"deribit_price_ranking", "deribit_price_ranking.", "deribit_price_ranking.btc_usd.", "deribit_price_ranking.btc_usd.100ms", "deribit_price_index.btc_usd"} {
+		t.Run(channel, func(t *testing.T) {
+			err := ex.wsHandlePriceRanking(t.Context(), channel, notification(channel, `[]`))
+			assert.ErrorIsf(t, err, errMalformedNotification, "wsHandlePriceRanking should reject channel %s", channel)
+			assert.ErrorContainsf(t, err, channel, "wsHandlePriceRanking should name the channel %s it rejects", channel)
+			assertNothingRelayed(t, ex)
+		})
+	}
+	t.Run("malformed data", func(t *testing.T) {
+		const channel = "deribit_price_ranking.btc_usd"
+		assert.ErrorIs(t, ex.wsHandlePriceRanking(t.Context(), channel, notification(channel, `{}`)), errMalformedNotification, "wsHandlePriceRanking should reject malformed prices")
+		assertNothingRelayed(t, ex)
+	})
+}
+
+func TestWebsocketHandleEstimatedExpirationPrice(t *testing.T) { //nolint:tparallel // Its cases run serially on one exchange
+	t.Parallel()
+	ex := newTestExchange(t)
+	// The cases run serially on ex, so each reads its own relay, and a refusal that leaves something behind for the next
+	// fails
+	for _, tc := range []struct{ channel, index string }{
+		{channel: "estimated_expiration_price.btc_usd", index: "btc_usd"},
+		{channel: "estimated_expiration_price.eth_usdc", index: "eth_usdc"},
+		{channel: "estimated_expiration_price.drbfix-btc_usdc", index: "drbfix-btc_usdc"},
+	} {
+		t.Run(tc.channel, func(t *testing.T) {
+			exp := &WebsocketEstimatedExpirationPrice{IndexName: tc.index, Timestamp: types.Time(time.UnixMilli(1792107436016)), TimeToExpiry: types.DurationSeconds(30164 * time.Second), Price: 82119.57}
+			assertRelayedConcurrently(t, ex, exp, "wsHandleEstimatedExpirationPrice should relay the price with the index its channel names", func(ctx context.Context) error {
+				// Trimmed from a live estimated_expiration_price.btc_usd notification
+				return ex.wsHandleEstimatedExpirationPrice(ctx, tc.channel, notification(tc.channel, `{"seconds":30164,"timestamp":1792107436016,"price":82119.57,"is_estimated":false}`))
+			})
+		})
+	}
+	for _, channel := range []string{"estimated_expiration_price", "estimated_expiration_price.", "estimated_expiration_price.btc_usd.", "estimated_expiration_price.btc_usd.100ms", "deribit_price_index.btc_usd"} {
+		t.Run(channel, func(t *testing.T) {
+			err := ex.wsHandleEstimatedExpirationPrice(t.Context(), channel, notification(channel, `{}`))
+			assert.ErrorIsf(t, err, errMalformedNotification, "wsHandleEstimatedExpirationPrice should reject channel %s", channel)
+			assert.ErrorContainsf(t, err, channel, "wsHandleEstimatedExpirationPrice should name the channel %s it rejects", channel)
+			assertNothingRelayed(t, ex)
+		})
+	}
+	t.Run("malformed data", func(t *testing.T) {
+		const channel = "estimated_expiration_price.btc_usd"
+		assert.ErrorIs(t, ex.wsHandleEstimatedExpirationPrice(t.Context(), channel, notification(channel, `[]`)), errMalformedNotification, "wsHandleEstimatedExpirationPrice should reject a malformed price")
+		assertNothingRelayed(t, ex)
+	})
+}
+
+func TestChannelParams(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name        string
+		channel     string
+		channelName string
+		count       int
+		exp         []string
+	}{
+		{name: "one parameter", channel: "deribit_price_ranking.btc_usd", channelName: ChannelPriceRanking, count: 1, exp: []string{"btc_usd"}},
+		{name: "two parameters", channel: "perpetual.BTC-PERPETUAL.100ms", channelName: ChannelPerpetual, count: 2, exp: []string{"BTC-PERPETUAL", "100ms"}},
+		{name: "three parameters", channel: "trades.future.BTC.100ms", channelName: ChannelTrades, count: 3, exp: []string{"future", "BTC", "100ms"}},
+		{name: "a channel name with a dot", channel: "chart.trades.BTC-PERPETUAL.1", channelName: ChannelChartTrades, count: 2, exp: []string{"BTC-PERPETUAL", "1"}},
+		{name: "the channel alone", channel: "deribit_price_ranking", channelName: ChannelPriceRanking, count: 1},
+		{name: "an empty parameter", channel: "deribit_price_ranking.", channelName: ChannelPriceRanking, count: 1},
+		{name: "an empty first parameter", channel: "perpetual..100ms", channelName: ChannelPerpetual, count: 2},
+		{name: "an empty last parameter", channel: "perpetual.BTC-PERPETUAL.", channelName: ChannelPerpetual, count: 2},
+		{name: "an empty middle parameter", channel: "trades.future..100ms", channelName: ChannelTrades, count: 3},
+		{name: "a trailing dot after the last parameter", channel: "perpetual.BTC-PERPETUAL.100ms.", channelName: ChannelPerpetual, count: 2},
+		{name: "a doubled dot between parameters", channel: "perpetual.BTC-PERPETUAL..100ms", channelName: ChannelPerpetual, count: 2},
+		{name: "too few parameters", channel: "perpetual.BTC-PERPETUAL", channelName: ChannelPerpetual, count: 2},
+		{name: "too many parameters", channel: "deribit_price_ranking.btc_usd.100ms", channelName: ChannelPriceRanking, count: 1},
+		{name: "another channel", channel: "deribit_price_index.btc_usd", channelName: ChannelPriceRanking, count: 1},
+		{name: "a longer channel name", channel: "deribit_price_rankings.btc_usd", channelName: ChannelPriceRanking, count: 1},
+		{name: "another channel containing the channel name", channel: "user.trades.BTC-PERPETUAL.raw", channelName: ChannelTrades, count: 2},
+		{name: "another channel sharing the channel name's first part", channel: "user.trades.BTC-PERPETUAL.raw", channelName: ChannelUserOrders, count: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			params, err := channelParams(tc.channel, tc.channelName, tc.count)
+			if tc.exp == nil {
+				assert.ErrorIsf(t, err, errMalformedNotification, "channelParams should reject %s", tc.channel)
+				assert.ErrorContainsf(t, err, tc.channel, "channelParams should name the channel %s it rejects", tc.channel)
+				return
+			}
+			require.NoErrorf(t, err, "channelParams must not error for %s", tc.channel)
+			assert.Equalf(t, tc.exp, params, "channelParams should return the parameters %s names", tc.channel)
+		})
+	}
+}

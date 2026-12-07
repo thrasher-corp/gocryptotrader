@@ -134,9 +134,11 @@ type WebsocketIncrementalTickerGreeks struct {
 
 // WebsocketPerpetualInterest contains a perpetual's current interest rate
 type WebsocketPerpetualInterest struct {
-	Timestamp  types.Time `json:"timestamp"`
-	IndexPrice float64    `json:"index_price"`
-	Interest   float64    `json:"interest"`
+	// InstrumentName is the perpetual the notification's channel names, as its data leaves it out
+	InstrumentName string     `json:"-"`
+	Timestamp      types.Time `json:"timestamp"`
+	IndexPrice     float64    `json:"index_price"`
+	Interest       float64    `json:"interest"`
 }
 
 // WebsocketQuote contains an instrument's best bid and ask
@@ -157,6 +159,13 @@ type WebsocketPriceIndex struct {
 	// MDASource and MDAVersion are undocumented, and sent only for some indexes, such as sol_usdc
 	MDASource  string `json:"mda_source"`
 	MDAVersion uint64 `json:"mda_version"`
+}
+
+// WebsocketPriceRankings contains the prices of an index's component exchanges
+type WebsocketPriceRankings struct {
+	// IndexName is the index the notification's channel names, as its data is only the list of prices
+	IndexName  string
+	Components []WebsocketPriceRanking
 }
 
 // WebsocketPriceRanking contains one component exchange's price of an index
@@ -199,6 +208,8 @@ type WebsocketMarkPriceOption struct {
 // WebsocketEstimatedExpirationPrice contains an index's current price, or its estimated expiration price when
 // IsEstimated is set
 type WebsocketEstimatedExpirationPrice struct {
+	// IndexName is the index the notification's channel names, as its data leaves it out
+	IndexName string     `json:"-"`
 	Timestamp types.Time `json:"timestamp"`
 	// TimeToExpiry is the time left until the nearest expiry
 	TimeToExpiry types.DurationSeconds `json:"seconds"`

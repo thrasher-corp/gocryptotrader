@@ -317,6 +317,19 @@ func testMembers() *MembersResponse {
 	}
 }
 
+// blankAccessLogData blanks each entry's data, which holds an API key's client ID for the key's actions, as a recording
+// compares the account's own log
+func blankAccessLogData(logs ...*AccessLogResponse) {
+	for _, accessLog := range logs {
+		if accessLog == nil {
+			continue
+		}
+		for i := range accessLog.Entries {
+			accessLog.Entries[i].Data = nil
+		}
+	}
+}
+
 // testAccessLog returns the documented access log page the mock request returns
 func testAccessLog() *AccessLogResponse {
 	return &AccessLogResponse{
@@ -496,6 +509,16 @@ func testPositions() []PositionResponse {
 		RealisedFunding:    -0.00000001,
 		InterestValue:      1.7362511643080387,
 	}}
+}
+
+// blankProofIDs blanks each account's proof of liabilities ID and signature, as a recording compares the account's own
+// subaccounts
+func blankProofIDs(lists ...[]SubaccountResponse) {
+	for _, accounts := range lists {
+		for i := range accounts {
+			accounts[i].ProofID, accounts[i].ProofIDSignature = "", ""
+		}
+	}
 }
 
 // testSubaccounts returns the documented accounts the mock subaccounts request returns; the mock recording blanks
@@ -731,6 +754,16 @@ func testUserLocks() []UserLockResponse {
 	}
 }
 
+// blankAPIKeyCredentials blanks each key's client ID, secret and public key, as a recording compares the account's own
+// keys
+func blankAPIKeyCredentials(lists ...[]APIKeyResponse) {
+	for _, keys := range lists {
+		for i := range keys {
+			keys[i].ClientID, keys[i].ClientSecret, keys[i].PublicKey = "", "", ""
+		}
+	}
+}
+
 // testAPIKeys returns the documented API keys the mock list returns; the mock recording blanks their names
 func testAPIKeys() []APIKeyResponse {
 	return []APIKeyResponse{
@@ -752,6 +785,16 @@ func testAPIKeys() []APIKeyResponse {
 			Default:         true,
 			EnabledFeatures: []string{},
 		},
+	}
+}
+
+// blankCustodyClientIDs blanks each custody account's API key client ID, as a recording compares the account's own
+// custody accounts
+func blankCustodyClientIDs(lists ...[]CustodyAccountResponse) {
+	for _, accounts := range lists {
+		for i := range accounts {
+			accounts[i].ClientID = ""
+		}
 	}
 }
 
@@ -952,7 +995,7 @@ func TestChangeMarginModel(t *testing.T) {
 
 	t.Run("mocked", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
 		result, err := e.ChangeMarginModel(t.Context(), testChangeMarginModelRequest())
@@ -1343,7 +1386,11 @@ func TestGetAccessLog(t *testing.T) {
 		}
 		result, err := e.GetAccessLog(t.Context(), &GetAccessLogRequest{Count: mockAccessLogCount})
 		require.NoError(t, err, "GetAccessLog must not error")
-		assert.Equal(t, testAccessLog(), result, "GetAccessLog should decode every field")
+		exp := testAccessLog()
+		if e.HTTPRecording {
+			blankAccessLogData(exp, result)
+		}
+		assert.Equal(t, exp, result, "GetAccessLog should decode every field")
 	})
 
 	_, err = newResponseServerExchange(t, `{"jsonrpc":"2.0","result":null}`).GetAccessLog(t.Context(), &GetAccessLogRequest{})
@@ -1762,7 +1809,11 @@ func TestGetSubaccounts(t *testing.T) {
 		}
 		result, err := e.GetSubaccounts(t.Context(), true)
 		require.NoError(t, err, "GetSubaccounts must not error")
-		assert.Equal(t, testSubaccounts(), result, "GetSubaccounts should decode every field")
+		exp := testSubaccounts()
+		if e.HTTPRecording {
+			blankProofIDs(exp, result)
+		}
+		assert.Equal(t, exp, result, "GetSubaccounts should decode every field")
 	})
 
 	_, err := newUnavailableServerExchange(t).GetSubaccounts(t.Context(), true)
@@ -1917,7 +1968,11 @@ func TestListAPIKeys(t *testing.T) {
 		}
 		result, err := e.ListAPIKeys(t.Context())
 		require.NoError(t, err, "ListAPIKeys must not error")
-		assert.Equal(t, testAPIKeys(), result, "ListAPIKeys should decode every field")
+		exp := testAPIKeys()
+		if e.HTTPRecording {
+			blankAPIKeyCredentials(exp, result)
+		}
+		assert.Equal(t, exp, result, "ListAPIKeys should decode every field")
 	})
 
 	_, err := newUnavailableServerExchange(t).ListAPIKeys(t.Context())
@@ -1997,7 +2052,11 @@ func TestListCustodyAccounts(t *testing.T) {
 		}
 		result, err := e.ListCustodyAccounts(t.Context(), currency.BTC)
 		require.NoError(t, err, "ListCustodyAccounts must not error")
-		assert.Equal(t, testCustodyAccounts(), result, "ListCustodyAccounts should decode every field")
+		exp := testCustodyAccounts()
+		if e.HTTPRecording {
+			blankCustodyClientIDs(exp, result)
+		}
+		assert.Equal(t, exp, result, "ListCustodyAccounts should decode every field")
 	})
 
 	_, err = newUnavailableServerExchange(t).ListCustodyAccounts(t.Context(), currency.BTC)

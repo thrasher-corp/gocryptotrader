@@ -403,13 +403,13 @@ func (e *Exchange) wsHandleNotification(ctx context.Context, conn websocket.Conn
 	case ChannelUserTrades, ChannelUserComboTrades:
 		return e.wsHandleUserTrades(ctx, respRaw)
 	case ChannelPerpetual:
-		return wsRelay[WebsocketPerpetualInterest](ctx, e, respRaw)
+		return e.wsHandlePerpetual(ctx, channel, respRaw)
 	case ChannelQuote:
 		return e.wsHandleQuote(ctx, respRaw)
 	case ChannelPriceIndex:
 		return wsRelay[WebsocketPriceIndex](ctx, e, respRaw)
 	case ChannelPriceRanking:
-		return wsRelay[[]WebsocketPriceRanking](ctx, e, respRaw)
+		return e.wsHandlePriceRanking(ctx, channel, respRaw)
 	case ChannelPriceStatistics:
 		return wsRelay[WebsocketPriceStatistics](ctx, e, respRaw)
 	case ChannelVolatilityIndex:
@@ -417,7 +417,7 @@ func (e *Exchange) wsHandleNotification(ctx context.Context, conn websocket.Conn
 	case ChannelMarkPriceOptions:
 		return wsRelay[[]WebsocketMarkPriceOption](ctx, e, respRaw)
 	case ChannelEstimatedExpirationPrice:
-		return wsRelay[WebsocketEstimatedExpirationPrice](ctx, e, respRaw)
+		return e.wsHandleEstimatedExpirationPrice(ctx, channel, respRaw)
 	case ChannelInstrumentState:
 		return wsRelay[WebsocketInstrumentState](ctx, e, respRaw)
 	case ChannelPlatformState:

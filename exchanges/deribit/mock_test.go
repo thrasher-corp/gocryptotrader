@@ -95,6 +95,7 @@ func TestRecordingSkipsMockOnlySubtests(t *testing.T) {
 		"TestCancelTransferByID":                      TestCancelTransferByID,
 		"TestCancelWithdrawal":                        TestCancelWithdrawal,
 		"TestChangeAPIKeyName":                        TestChangeAPIKeyName,
+		"TestChangeMarginModel":                       TestChangeMarginModel,
 		"TestChangeScopeInAPIKey":                     TestChangeScopeInAPIKey,
 		"TestChangeSubaccountName":                    TestChangeSubaccountName,
 		"TestClosePosition":                           TestClosePosition,
