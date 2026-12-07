@@ -99,9 +99,7 @@ func TestAddOrder(t *testing.T) {
 		})
 	}
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	for _, tc := range []struct {
 		name string
 		req  *AddOrderRequest
@@ -240,9 +238,7 @@ func TestAmendOrder(t *testing.T) {
 	_, err = new(Exchange).AmendOrder(t.Context(), &AmendOrderRequest{TransactionID: "OHYO67-6LP66-HMQ437", Pair: spotTestPair})
 	require.ErrorIs(t, err, currency.ErrPairManagerNotInitialised, "AmendOrder must return the error formatting the pair")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	for _, tc := range []struct {
 		name string
 		req  *AmendOrderRequest
@@ -331,9 +327,7 @@ func TestEditOrder(t *testing.T) {
 		})
 	}
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	for _, tc := range []struct {
 		name string
 		req  *EditOrderRequest
@@ -407,9 +401,7 @@ func TestCancelExistingOrder(t *testing.T) {
 	_, err = e.CancelExistingOrder(t.Context(), &CancelExistingOrderRequest{UserReference: 1680953421, ClientOrderID: "arb-20240509-00010"})
 	require.ErrorIs(t, err, errMultipleOrderIdentifiers, "CancelExistingOrder must reject a user reference with a client order ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	for _, tc := range []struct {
 		name string
 		req  *CancelExistingOrderRequest
@@ -434,9 +426,7 @@ func TestCancelExistingOrder(t *testing.T) {
 
 func TestCancelAllOpenOrders(t *testing.T) {
 	// Serial, so cancelling every open order cannot cancel one that a parallel test placed
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CancelAllOpenOrders(t.Context())
 	require.NoError(t, err, "CancelAllOpenOrders must not error")
 	if mockTests {
@@ -455,9 +445,7 @@ func TestCancelAllOrdersAfter(t *testing.T) {
 		})
 	}
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	// The cases run in order, as disabling the switch last leaves it off after a live run
 	for _, tc := range []struct {
 		name    string
@@ -522,9 +510,7 @@ func TestAddOrderBatch(t *testing.T) {
 	require.ErrorIs(t, err, order.ErrSideIsInvalid, "AddOrderBatch must reject an invalid order")
 	assert.ErrorContains(t, err, "order 1", "AddOrderBatch should name the invalid order")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	for _, tc := range []struct {
 		name     string
 		req      *AddOrderBatchRequest
@@ -725,9 +711,7 @@ func TestCancelOrderBatch(t *testing.T) {
 
 func TestGetWebsocketToken(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetWebsocketToken(t.Context())
 	require.NoError(t, err, "GetWebsocketToken must not error")
 	if mockTests {

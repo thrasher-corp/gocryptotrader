@@ -20,9 +20,7 @@ func TestCreateSubaccount(t *testing.T) {
 	_, err = e.CreateSubaccount(t.Context(), "abc123", "")
 	require.ErrorIs(t, err, errSubaccountEmailRequired, "CreateSubaccount must reject an empty email address")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	created, err := e.CreateSubaccount(t.Context(), "abc123", "abc123@example.com")
 	require.NoError(t, err, "CreateSubaccount must not error")
 	assert.True(t, created, "CreateSubaccount should report the subaccount created")
@@ -46,9 +44,7 @@ func TestAccountTransfer(t *testing.T) { //nolint:tparallel // serial cases run 
 	_, err = e.AccountTransfer(t.Context(), &SubaccountTransferRequest{Asset: currency.XBT, Amount: 2.54, FromAccountID: "ABCD 1234 EFGH 5678"})
 	require.ErrorIs(t, err, errSubaccountAccountIDRequired, "AccountTransfer must reject an empty destination account")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.AccountTransfer(t.Context(), &SubaccountTransferRequest{
 		Asset:         currency.XBT,
 		AssetClass:    "currency",

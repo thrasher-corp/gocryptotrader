@@ -11,9 +11,7 @@ import (
 
 func TestGetFuturesNotifications(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFuturesNotifications(t.Context())
 	require.NoError(t, err, "GetFuturesNotifications must not error")
 	if mockTests {

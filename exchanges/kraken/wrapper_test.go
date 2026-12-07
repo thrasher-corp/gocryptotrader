@@ -1673,9 +1673,7 @@ func TestUpdateAccountBalances(t *testing.T) {
 	t.Run("spot", func(t *testing.T) {
 		t.Parallel()
 		ex := newTestExchange(t)
-		if !mockTests {
-			sharedtestvalues.SkipTestIfCredentialsUnset(t, ex)
-		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, ex, mockTests)
 		started := time.Now()
 		result, err := ex.UpdateAccountBalances(t.Context(), asset.Spot)
 		require.NoError(t, err, "UpdateAccountBalances must not error")
@@ -1812,9 +1810,7 @@ func TestUpdateAccountBalances(t *testing.T) {
 	t.Run("futures", func(t *testing.T) {
 		t.Parallel()
 		ex := newTestExchange(t)
-		if !mockTests {
-			sharedtestvalues.SkipTestIfCredentialsUnset(t, ex)
-		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, ex, mockTests)
 		reportSeparateFlexWallet(ex)
 		started := time.Now()
 		result, err := ex.UpdateAccountBalances(t.Context(), asset.Futures)
@@ -2694,9 +2690,7 @@ func TestGetAccountFundingHistory(t *testing.T) {
 	})
 
 	ex := newTestExchange(t)
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, ex)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, ex, mockTests)
 	result, err := ex.GetAccountFundingHistory(t.Context())
 	require.NoError(t, err, "GetAccountFundingHistory must not error")
 	if !mockTests {
@@ -2795,9 +2789,7 @@ func TestGetWithdrawalsHistory(t *testing.T) {
 	t.Run("every asset", func(t *testing.T) {
 		t.Parallel()
 		ex := newTestExchange(t)
-		if !mockTests {
-			sharedtestvalues.SkipTestIfCredentialsUnset(t, ex)
-		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, ex, mockTests)
 		result, err := ex.GetWithdrawalsHistory(t.Context(), currency.EMPTYCODE, asset.Spot)
 		require.NoError(t, err, "GetWithdrawalsHistory must not error")
 		if !mockTests {
@@ -2850,9 +2842,7 @@ func TestGetWithdrawalsHistory(t *testing.T) {
 	})
 
 	ex := newTestExchange(t)
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, ex)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, ex, mockTests)
 	result, err := ex.GetWithdrawalsHistory(t.Context(), currency.XBT, asset.Spot)
 	require.NoError(t, err, "GetWithdrawalsHistory must not error")
 	if !mockTests {
@@ -2945,7 +2935,7 @@ func TestGetDepositAddress(t *testing.T) {
 		}
 	})
 
-	if !mockTests {
+	if !mockTests || e.HTTPRecording {
 		// GetDepositAddress generates an address for a method without one, which changes the account
 		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
 		result, err := e.GetDepositAddress(t.Context(), currency.XBT, "", "")
@@ -3012,9 +3002,7 @@ func accountTestWithdrawal(t *testing.T, name string, withdrawFunds func(*Exchan
 		assert.Equalf(t, &withdraw.ExchangeResponse{ID: referenceID}, result, "%s should return the reference ID", name)
 	})
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := withdrawFunds(e, t.Context(), req)
 	require.NoErrorf(t, err, "%s must not error", name)
 	if mockTests {
@@ -3129,8 +3117,8 @@ func TestGetFeeByType(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			requested := tc.builder.FeeType != exchange.OfflineTradeFee && tc.builder.FeeType != exchange.BankFee
-			if !mockTests && requested {
-				sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
+			if requested {
+				sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 			}
 			result, err := e.GetFeeByType(t.Context(), tc.builder)
 			if tc.err != nil {
@@ -3278,9 +3266,7 @@ func TestValidateAPICredentials(t *testing.T) {
 	// The cases share ex in order, so each also checks that a call keeps nothing from the last
 	for _, a := range []asset.Item{asset.Spot, asset.Futures} {
 		t.Run(a.String(), func(t *testing.T) {
-			if !mockTests {
-				sharedtestvalues.SkipTestIfCredentialsUnset(t, ex)
-			}
+			sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, ex, mockTests)
 			assert.NoErrorf(t, ex.ValidateAPICredentials(t.Context(), a), "ValidateAPICredentials should accept the %s credentials", a)
 		})
 	}
@@ -3303,9 +3289,7 @@ func TestAuthenticateWebsocket(t *testing.T) {
 	}
 
 	ex := newTestExchange(t)
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, ex)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, ex, mockTests)
 	// Authenticating replaces a token held already, which may have expired
 	ex.wsToken = "expired-token"
 	require.NoError(t, ex.AuthenticateWebsocket(t.Context()), "AuthenticateWebsocket must not error")
@@ -3557,9 +3541,7 @@ func TestSubmitOrder(t *testing.T) {
 
 	t.Run("live API", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
-			sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		for _, tc := range []struct {
 			name   string
 			submit *order.Submit
@@ -4561,9 +4543,7 @@ func TestSubmitSpotOrder(t *testing.T) {
 
 	t.Run("live API", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
-			sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		for _, tc := range []struct {
 			name   string
 			submit *order.Submit
@@ -4652,7 +4632,7 @@ func TestSubmitSpotOrder(t *testing.T) {
 				assert.Equal(t, tc.exp, resp, "submitSpotOrder should place the order over REST")
 			})
 		}
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			return
 		}
 		_, err := e.submitSpotOrder(t.Context(), &order.Submit{Exchange: e.Name, Pair: spotTestPair, AssetType: asset.Spot, Type: order.Stop, Side: order.Sell, TriggerPrice: 75000, Amount: 25})
@@ -4754,9 +4734,7 @@ func TestSubmitFuturesOrder(t *testing.T) {
 	t.Parallel()
 	t.Run("live API", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
-			sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		for _, tc := range []struct {
 			name   string
 			submit *order.Submit
@@ -4837,7 +4815,7 @@ func TestSubmitFuturesOrder(t *testing.T) {
 				assert.Equal(t, tc.exp, resp, "submitFuturesOrder should place the order")
 			})
 		}
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			return
 		}
 		_, err := e.submitFuturesOrder(t.Context(), &order.Submit{
@@ -5096,9 +5074,7 @@ func TestModifyOrder(t *testing.T) {
 
 	t.Run("live API", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
-			sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		for _, tc := range []struct {
 			name   string
 			modify *order.Modify
@@ -5169,7 +5145,7 @@ func TestModifyOrder(t *testing.T) {
 				assert.Equal(t, &sent, tc.modify, "ModifyOrder should leave the caller's modification as it was")
 			})
 		}
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			return
 		}
 		t.Run("spot order Kraken does not know over REST", func(t *testing.T) {
@@ -5575,9 +5551,7 @@ func TestCancelOrder(t *testing.T) {
 
 	t.Run("live API", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
-			sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		for _, tc := range []struct {
 			name   string
 			cancel *order.Cancel
@@ -6252,9 +6226,7 @@ func TestCancelBatchOrders(t *testing.T) {
 
 	t.Run("live API", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
-			sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		spotOrders := []order.Cancel{
 			{AssetType: asset.Spot, Pair: spotTestPair, OrderID: "OP5V2Y-RYKVL-ET3V3B"},
 			{AssetType: asset.Spot, Pair: spotTestPair, OrderID: "OP5V2Y-7YKVL-ET3V3B"},
@@ -6693,7 +6665,7 @@ func TestCancelSpotOrders(t *testing.T) {
 		})
 	})
 
-	if !mockTests {
+	if !mockTests || e.HTTPRecording {
 		return
 	}
 	t.Run("order Kraken does not know cancelled on its own over REST", func(t *testing.T) {
@@ -6720,9 +6692,7 @@ func TestCancelAllOrders(t *testing.T) { //nolint:tparallel // serial, so cancel
 
 	t.Run("live API", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
-			sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		for _, tc := range []struct {
 			name   string
 			cancel *order.Cancel

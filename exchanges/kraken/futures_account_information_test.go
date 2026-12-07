@@ -16,9 +16,7 @@ var futuresTradingTestOptionPair = currency.NewPairWithDelimiter("OP", "XBTUSD_2
 
 func TestGetFuturesAccounts(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFuturesAccounts(t.Context())
 	require.NoError(t, err, "GetFuturesAccounts must not error")
 	if mockTests {
@@ -116,9 +114,7 @@ func TestFuturesAccountsUnmarshalJSON(t *testing.T) { //nolint:tparallel // the 
 
 func TestGetFuturesOpenPositions(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFuturesOpenPositions(t.Context())
 	require.NoError(t, err, "GetFuturesOpenPositions must not error")
 	if mockTests {
@@ -179,9 +175,7 @@ func TestGetFuturesOpenPositions(t *testing.T) {
 
 func TestGetFuturesUnwindQueue(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFuturesUnwindQueue(t.Context())
 	require.NoError(t, err, "GetFuturesUnwindQueue must not error")
 	if mockTests {

@@ -56,9 +56,7 @@ func TestSendFuturesOrder(t *testing.T) {
 	_, err = new(Exchange).SendFuturesOrder(t.Context(), &FuturesSendOrderRequest{Symbol: futuresTestPair, Side: "buy", OrderType: "lmt", Size: 0.001, LimitPrice: 81500})
 	require.ErrorIs(t, err, currency.ErrPairManagerNotInitialised, "SendFuturesOrder must return the error formatting the symbol")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	for _, tc := range []struct {
 		name string
 		req  *FuturesSendOrderRequest
@@ -279,9 +277,7 @@ func TestEditFuturesOrder(t *testing.T) {
 		})
 	}
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	orderBeforeEdit := &FuturesOrder{
 		OrderID:        futuresTradingLimitOrderID,
 		ClientOrderID:  "gct-limit-1",
@@ -386,9 +382,7 @@ func TestCancelFuturesOrder(t *testing.T) {
 	_, err = e.CancelFuturesOrder(t.Context(), &FuturesCancelOrderRequest{})
 	require.ErrorIs(t, err, order.ErrOrderIDNotSet, "CancelFuturesOrder must reject a request without an order ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	for _, tc := range []struct {
 		name string
 		req  *FuturesCancelOrderRequest
@@ -488,9 +482,7 @@ func TestCancelAllFuturesOrders(t *testing.T) {
 			require.ErrorIsf(t, err, currency.ErrCurrencyCodeEmpty, "CancelAllFuturesOrders must reject %q, which lacks a base or a quote", pair)
 		})
 	}
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	for _, tc := range []struct {
 		name string
 		req  *FuturesCancelAllOrdersRequest
@@ -570,9 +562,7 @@ func TestCancelAllFuturesOrdersAfter(t *testing.T) {
 		})
 	}
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	// The cases run in order, as disabling the switch last leaves it off after a live run
 	for _, tc := range []struct {
 		name string
@@ -656,9 +646,7 @@ func TestFuturesBatchOrder(t *testing.T) {
 		})
 	}
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	batchLimitBeforeEdit := &FuturesOrder{
 		OrderID:        futuresTradingBatchLimitID,
 		ClientOrderID:  "gct-batch-1",
@@ -932,9 +920,7 @@ func TestFuturesBatchOrder(t *testing.T) {
 
 func TestGetFuturesOpenOrders(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFuturesOpenOrders(t.Context())
 	require.NoError(t, err, "GetFuturesOpenOrders must not error")
 	if mockTests {
@@ -989,9 +975,7 @@ func TestGetFuturesOrdersStatus(t *testing.T) {
 	_, err = e.GetFuturesOrdersStatus(t.Context(), &FuturesOrdersStatusRequest{OrderIDs: []string{futuresTradingBatchLimitID}, ClientOrderIDs: []string{""}})
 	require.ErrorIs(t, err, order.ErrOrderIDNotSet, "GetFuturesOrdersStatus must reject an empty ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFuturesOrdersStatus(t.Context(), &FuturesOrdersStatusRequest{
 		OrderIDs:       []string{futuresTradingBatchLimitID, futuresTradingBatchStopID},
 		ClientOrderIDs: []string{"gct-trailing-3"},

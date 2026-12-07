@@ -114,9 +114,7 @@ func TestGetFuturesRFQ(t *testing.T) {
 
 func TestGetFuturesOpenRFQOffers(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFuturesOpenRFQOffers(t.Context())
 	require.NoError(t, err, "GetFuturesOpenRFQOffers must not error")
 	if mockTests {
@@ -151,9 +149,7 @@ func TestGetFuturesOpenRFQOffers(t *testing.T) {
 
 func TestGetFuturesClosedRFQOffers(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFuturesClosedRFQOffers(t.Context())
 	require.NoError(t, err, "GetFuturesClosedRFQOffers must not error")
 	if mockTests {
@@ -212,9 +208,7 @@ func TestPlaceFuturesRFQOffer(t *testing.T) {
 	_, err = e.PlaceFuturesRFQOffer(t.Context(), &FuturesPlaceRFQOfferRequest{RFQUID: futuresTestSingleRFQUID, AskSide: []FuturesRFQOfferLeg{{Contract: futuresTestCall85000, Price: math.NaN()}}})
 	require.Error(t, err, "PlaceFuturesRFQOffer must reject a leg price JSON cannot encode")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	for _, tc := range []struct {
 		name         string
 		req          *FuturesPlaceRFQOfferRequest
@@ -266,9 +260,7 @@ func TestCancelFuturesRFQOffer(t *testing.T) {
 	err = e.CancelFuturesRFQOffer(t.Context(), &FuturesCancelRFQOfferRequest{OfferUID: futuresTestOfferUID})
 	require.ErrorIs(t, err, errFuturesRFQUIDEmpty, "CancelFuturesRFQOffer must reject an empty RFQ UID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	err = e.CancelFuturesRFQOffer(t.Context(), &FuturesCancelRFQOfferRequest{RFQUID: futuresTestSingleRFQUID, OfferUID: futuresTestOfferUID})
 	require.NoError(t, err, "CancelFuturesRFQOffer must not error")
 	err = e.CancelFuturesRFQOffer(t.Context(), &FuturesCancelRFQOfferRequest{RFQUID: futuresTestSpreadRFQUID})
@@ -277,9 +269,7 @@ func TestCancelFuturesRFQOffer(t *testing.T) {
 
 func TestGetFuturesAccountOpenRFQs(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFuturesAccountOpenRFQs(t.Context())
 	require.NoError(t, err, "GetFuturesAccountOpenRFQs must not error")
 	if mockTests {
@@ -340,9 +330,7 @@ func TestCreateFuturesRFQ(t *testing.T) {
 	_, err = e.CreateFuturesRFQ(t.Context(), &FuturesCreateRFQRequest{Legs: []FuturesRFQRequestedLeg{{Contract: futuresTestCall85000, Size: math.Inf(1)}}})
 	require.Error(t, err, "CreateFuturesRFQ must reject a leg size JSON cannot encode")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	for _, tc := range []struct {
 		name   string
 		req    *FuturesCreateRFQRequest
@@ -385,9 +373,7 @@ func TestCancelFuturesRFQ(t *testing.T) {
 	_, err := e.CancelFuturesRFQ(t.Context(), "")
 	require.ErrorIs(t, err, errFuturesRFQUIDEmpty, "CancelFuturesRFQ must reject an empty RFQ UID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CancelFuturesRFQ(t.Context(), futuresTestOwnRFQUID)
 	require.NoError(t, err, "CancelFuturesRFQ must not error")
 	if mockTests {
@@ -418,9 +404,7 @@ func TestAcceptFuturesRFQOffer(t *testing.T) { //nolint:tparallel // serial case
 		})
 	}
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.AcceptFuturesRFQOffer(t.Context(), &FuturesAcceptRFQOfferRequest{RFQUID: futuresTestOwnRFQUID, Bid: new(1395.5)})
 	require.NoError(t, err, "AcceptFuturesRFQOffer must not error")
 	if mockTests {

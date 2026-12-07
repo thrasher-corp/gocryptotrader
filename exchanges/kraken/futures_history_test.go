@@ -32,9 +32,7 @@ func TestGetFuturesExecutionEvents(t *testing.T) {
 	_, err := e.GetFuturesExecutionEvents(t.Context(), &FuturesHistoryExecutionEventsRequest{Since: futuresHistoryTestBefore, Before: futuresHistoryTestSince})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetFuturesExecutionEvents must reject a reversed window")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	order := FuturesHistoryOrder{
 		UID:                   "a2efb3f4-c1c5-4ddb-ba1d-c02d4dde1a7f",
 		AccountUID:            futuresHistoryTestAccount,
@@ -144,9 +142,7 @@ func TestGetFuturesOrderEvents(t *testing.T) {
 	_, err := e.GetFuturesOrderEvents(t.Context(), &FuturesHistoryOrderEventsRequest{Since: futuresHistoryTestBefore, Before: futuresHistoryTestSince})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetFuturesOrderEvents must reject a reversed window")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	placed := FuturesHistoryOrder{
 		UID:                   "7a1b2c3d-4e5f-4a6b-9c7d-8e9f0a1b2c3d",
 		AccountUID:            futuresHistoryTestAccount,
@@ -299,9 +295,7 @@ func TestGetFuturesTriggerEvents(t *testing.T) {
 	_, err := e.GetFuturesTriggerEvents(t.Context(), &FuturesHistoryTriggerEventsRequest{Since: futuresHistoryTestBefore, Before: futuresHistoryTestSince})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetFuturesTriggerEvents must reject a reversed window")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	stop := FuturesHistoryTrigger{
 		UID:            "5d2e8f1a-3b4c-4d5e-9f6a-7b8c9d0e1f2a",
 		AccountID:      4815162342,
@@ -445,9 +439,7 @@ func TestGetFuturesPositionEvents(t *testing.T) {
 	_, err := e.GetFuturesPositionEvents(t.Context(), &FuturesHistoryPositionEventsRequest{Since: futuresHistoryTestBefore, Before: futuresHistoryTestSince})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetFuturesPositionEvents must reject a reversed window")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	for _, tc := range []struct {
 		name string
 		req  *FuturesHistoryPositionEventsRequest
@@ -572,9 +564,7 @@ func TestGetFuturesAccountLog(t *testing.T) {
 	_, err = e.GetFuturesAccountLog(t.Context(), &FuturesHistoryAccountLogRequest{FromID: 10, ToID: 9})
 	require.ErrorIs(t, err, errInvalidAccountLogRange, "GetFuturesAccountLog must reject a reversed ID range")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	for _, tc := range []struct {
 		name string
 		req  *FuturesHistoryAccountLogRequest

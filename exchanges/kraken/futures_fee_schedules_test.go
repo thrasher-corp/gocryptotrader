@@ -40,9 +40,7 @@ func TestGetFuturesFeeSchedules(t *testing.T) {
 
 func TestGetFuturesFeeScheduleVolumes(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFuturesFeeScheduleVolumes(t.Context())
 	require.NoError(t, err, "GetFuturesFeeScheduleVolumes must not error")
 	if mockTests {

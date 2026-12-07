@@ -247,9 +247,7 @@ var (
 
 func TestGetAccountBalance(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetAccountBalance(t.Context(), &BalanceRequest{RebaseMultiplier: "base"})
 	require.NoError(t, err, "GetAccountBalance must not error")
 	if mockTests {
@@ -262,9 +260,7 @@ func TestGetAccountBalance(t *testing.T) {
 
 func TestGetExtendedBalance(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetExtendedBalance(t.Context(), &BalanceRequest{RebaseMultiplier: "rebased"})
 	require.NoError(t, err, "GetExtendedBalance must not error")
 	if mockTests {
@@ -280,9 +276,7 @@ func TestGetExtendedBalance(t *testing.T) {
 
 func TestGetCreditLines(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetCreditLines(t.Context(), &BalanceRequest{RebaseMultiplier: "base"})
 	require.NoError(t, err, "GetCreditLines must not error")
 	if mockTests {
@@ -310,9 +304,7 @@ func TestGetCreditLines(t *testing.T) {
 
 func TestGetTradeBalance(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetTradeBalance(t.Context(), &TradeBalanceRequest{Asset: currency.ZUSD, RebaseMultiplier: "base"})
 	require.NoError(t, err, "GetTradeBalance must not error")
 	if mockTests {
@@ -347,9 +339,7 @@ func TestGetOpenOrders(t *testing.T) {
 	_, err = e.GetOpenOrders(t.Context(), &OpenOrdersRequest{Cursor: "gqNrZXm-T3BlbjI"})
 	require.ErrorIs(t, err, errCursorWithoutPaging, "GetOpenOrders must reject a cursor without cursor pagination")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	for _, tc := range []struct {
 		name string
 		req  *OpenOrdersRequest
@@ -402,9 +392,7 @@ func TestGetClosedOrders(t *testing.T) {
 	_, err = e.GetClosedOrders(t.Context(), &ClosedOrdersRequest{Cursor: "gqNrZXm-Q2xvc2VkMg"})
 	require.ErrorIs(t, err, errCursorWithoutPaging, "GetClosedOrders must reject a cursor without cursor pagination")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	for _, tc := range []struct {
 		name string
 		req  *ClosedOrdersRequest
@@ -469,9 +457,7 @@ func TestQueryOrdersInfo(t *testing.T) {
 	_, err = e.QueryOrdersInfo(t.Context(), &QueryOrdersRequest{OrderIDs: slices.Repeat([]string{"OQCLML-BW3P3-BUCMWZ"}, 51)})
 	require.ErrorIs(t, err, errTooManyIDs, "QueryOrdersInfo must reject more than 50 order IDs")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	for _, tc := range []struct {
 		name string
 		req  *QueryOrdersRequest
@@ -518,9 +504,7 @@ func TestGetOrderAmends(t *testing.T) {
 	_, err = e.GetOrderAmends(t.Context(), &OrderAmendsRequest{})
 	require.ErrorIs(t, err, order.ErrOrderIDNotSet, "GetOrderAmends must reject an empty order ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetOrderAmends(t.Context(), &OrderAmendsRequest{OrderID: "OQCLML-BW3P3-BUCMWZ", RebaseMultiplier: "base"})
 	require.NoError(t, err, "GetOrderAmends must not error")
 	if mockTests {
@@ -584,9 +568,7 @@ func TestGetTradesHistory(t *testing.T) {
 		})
 	}
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	for _, tc := range []struct {
 		name string
 		req  *TradesHistoryRequest
@@ -649,9 +631,7 @@ func TestQueryTradesInfo(t *testing.T) {
 	_, err = e.QueryTradesInfo(t.Context(), &QueryTradesRequest{TradeIDs: slices.Repeat([]string{"THVRQM-33VKH-UCI7BS"}, 21)})
 	require.ErrorIs(t, err, errTooManyIDs, "QueryTradesInfo must reject more than 20 trade IDs")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.QueryTradesInfo(t.Context(), &QueryTradesRequest{
 		TradeIDs:         []string{"THVRQM-33VKH-UCI7BS", "TCWJEG-FL4SZ-3FKGH6"},
 		IncludeTrades:    true,
@@ -672,9 +652,7 @@ func TestGetOpenPositions(t *testing.T) {
 	_, err := e.GetOpenPositions(t.Context(), &OpenPositionsRequest{TradeIDs: []string{""}})
 	require.ErrorIs(t, err, errTradeIDEmpty, "GetOpenPositions must reject an empty trade ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetOpenPositions(t.Context(), &OpenPositionsRequest{
 		TradeIDs:            []string{"TF5GVO-T7ZZ2-6NBKBI", "T24DOR-TAFLM-ID3NYP"},
 		IncludeCalculations: true,
@@ -733,9 +711,7 @@ func TestGetConsolidatedOpenPositions(t *testing.T) {
 	_, err := e.GetConsolidatedOpenPositions(t.Context(), &OpenPositionsRequest{TradeIDs: []string{""}})
 	require.ErrorIs(t, err, errTradeIDEmpty, "GetConsolidatedOpenPositions must reject an empty trade ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetConsolidatedOpenPositions(t.Context(), &OpenPositionsRequest{
 		TradeIDs:            []string{"TF5GVO-T7ZZ2-6NBKBI", "T24DOR-TAFLM-ID3NYP"},
 		IncludeCalculations: true,
@@ -825,9 +801,7 @@ func TestGetLedgers(t *testing.T) {
 	}
 	assert.Equal(t, exp, result, "GetLedgers should decode the classified assets' entries")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	for _, tc := range []struct {
 		name string
 		req  *LedgersRequest
@@ -883,9 +857,7 @@ func TestQueryLedgers(t *testing.T) {
 	_, err = e.QueryLedgers(t.Context(), &QueryLedgersRequest{LedgerIDs: slices.Repeat([]string{"L4UESK-KG3EQ-UFO4T5"}, 21)})
 	require.ErrorIs(t, err, errTooManyIDs, "QueryLedgers must reject more than 20 ledger IDs")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.QueryLedgers(t.Context(), &QueryLedgersRequest{
 		LedgerIDs:        []string{"L4UESK-KG3EQ-UFO4T5", "LTKOJ5-JWDZ4-3EQOER"},
 		IncludeTrades:    true,
@@ -948,9 +920,7 @@ func TestGetTradeVolume(t *testing.T) {
 	}
 	assert.Equal(t, exp, result, "GetTradeVolume should decode the classified pairs' fees")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err = e.GetTradeVolume(t.Context(), &TradeVolumeRequest{
 		Pairs:            currency.Pairs{spotTestPair, currency.NewPair(currency.ETH, currency.USD)},
 		FeeInfo:          true,
@@ -1035,9 +1005,7 @@ func TestRequestExportReport(t *testing.T) {
 	_, err = e.RequestExportReport(t.Context(), &ExportReportRequest{Report: "trades", Description: "my_trades_1", Start: end, End: start})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "RequestExportReport must reject a reversed range")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.RequestExportReport(t.Context(), &ExportReportRequest{
 		Report:      "trades",
 		Format:      "TSV",
@@ -1059,9 +1027,7 @@ func TestGetExportReportStatus(t *testing.T) {
 	_, err := e.GetExportReportStatus(t.Context(), "")
 	require.ErrorIs(t, err, errExportReportTypeEmpty, "GetExportReportStatus must reject an empty report type")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetExportReportStatus(t.Context(), "trades")
 	require.NoError(t, err, "GetExportReportStatus must not error")
 	if mockTests {
@@ -1193,9 +1159,7 @@ func TestDeleteExportReport(t *testing.T) {
 	_, err = e.DeleteExportReport(t.Context(), "VSKC", "")
 	require.ErrorIs(t, err, errExportRemovalTypeEmpty, "DeleteExportReport must reject an empty removal type")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	for _, tc := range []struct {
 		id, removalType string
 		exp             *DeleteExportReportResponse
@@ -1218,9 +1182,7 @@ func TestDeleteExportReport(t *testing.T) {
 
 func TestGetAPIKeyInfo(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetAPIKeyInfo(t.Context(), &APIKeyInfoRequest{OneTimePassword: "123456"})
 	require.NoError(t, err, "GetAPIKeyInfo must not error")
 	if mockTests {
@@ -1301,9 +1263,7 @@ func TestAPIKeyInfoResponseUnmarshalJSON(t *testing.T) {
 
 func TestListWalletAccounts(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.ListWalletAccounts(t.Context())
 	require.NoError(t, err, "ListWalletAccounts must not error")
 	if mockTests {

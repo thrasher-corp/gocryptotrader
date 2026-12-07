@@ -44,9 +44,7 @@ func TestListEarnStrategies(t *testing.T) {
 
 	t.Run("listed strategies", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
-			sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		for _, tc := range []struct {
 			name string
 			req  *EarnStrategiesRequest
@@ -154,9 +152,7 @@ func TestListEarnStrategies(t *testing.T) {
 
 func TestListEarnAllocations(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	for _, tc := range []struct {
 		name string
 		req  *EarnAllocationsRequest
@@ -273,9 +269,7 @@ func TestAllocateEarnFunds(t *testing.T) { //nolint:tparallel // serial cases ru
 		})
 	}
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.AllocateEarnFunds(t.Context(), "ESRFUO3-Q62XD-WIOIL7", 4.3)
 	require.NoError(t, err, "AllocateEarnFunds must not error")
 	assert.True(t, result, "AllocateEarnFunds should report the allocation was dispatched")
@@ -293,9 +287,7 @@ func TestDeallocateEarnFunds(t *testing.T) { //nolint:tparallel // serial cases 
 		})
 	}
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.DeallocateEarnFunds(t.Context(), "ESRFUO3-Q62XD-WIOIL7", 1.25)
 	require.NoError(t, err, "DeallocateEarnFunds must not error")
 	assert.True(t, result, "DeallocateEarnFunds should report the deallocation was dispatched")
@@ -306,9 +298,7 @@ func TestGetEarnAllocationStatus(t *testing.T) {
 	_, err := e.GetEarnAllocationStatus(t.Context(), "")
 	require.ErrorIs(t, err, errEarnStrategyIDRequired, "GetEarnAllocationStatus must reject an empty strategy ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetEarnAllocationStatus(t.Context(), "ESRFUO3-Q62XD-WIOIL7")
 	require.NoError(t, err, "GetEarnAllocationStatus must not error")
 	if mockTests {
@@ -323,9 +313,7 @@ func TestGetEarnDeallocationStatus(t *testing.T) {
 	_, err := e.GetEarnDeallocationStatus(t.Context(), "")
 	require.ErrorIs(t, err, errEarnStrategyIDRequired, "GetEarnDeallocationStatus must reject an empty strategy ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetEarnDeallocationStatus(t.Context(), "ESDQCOL-WTZEU-NU55QF")
 	require.NoError(t, err, "GetEarnDeallocationStatus must not error")
 	if mockTests {

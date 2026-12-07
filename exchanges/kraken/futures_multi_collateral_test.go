@@ -15,9 +15,7 @@ import (
 
 func TestGetFuturesPNLCurrencyPreferences(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFuturesPNLCurrencyPreferences(t.Context())
 	require.NoError(t, err, "GetFuturesPNLCurrencyPreferences must not error")
 	if mockTests {
@@ -47,9 +45,7 @@ func TestSetFuturesPNLCurrencyPreference(t *testing.T) {
 	_, err := e.SetFuturesPNLCurrencyPreference(t.Context(), futuresTestPair, currency.EMPTYCODE)
 	require.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "SetFuturesPNLCurrencyPreference must reject an empty currency")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	for _, tc := range []struct {
 		name        string
 		symbol      currency.Pair
@@ -83,9 +79,7 @@ func TestDeleteFuturesPNLCurrencyPreference(t *testing.T) {
 		})
 	}
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	for _, tc := range []struct {
 		name   string
 		symbol currency.Pair
@@ -138,9 +132,7 @@ func TestFuturesPNLPreferenceParams(t *testing.T) { //nolint:tparallel // the ca
 
 func TestGetFuturesLeverageSettings(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFuturesLeverageSettings(t.Context())
 	require.NoError(t, err, "GetFuturesLeverageSettings must not error")
 	if mockTests {
@@ -171,9 +163,7 @@ func TestSetFuturesLeverageSetting(t *testing.T) {
 		})
 	}
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	for _, tc := range []struct {
 		name string
 		req  *FuturesLeverageSettingRequest

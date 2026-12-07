@@ -26,9 +26,7 @@ func TestFuturesWalletTransfer(t *testing.T) {
 	err = e.FuturesWalletTransfer(t.Context(), &FuturesWalletTransferRequest{FromWallet: "fi_ethusd", ToWallet: "flex", Currency: currency.ETH})
 	require.ErrorIs(t, err, limits.ErrAmountBelowMin, "FuturesWalletTransfer must reject an amount that is not positive")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	err = e.FuturesWalletTransfer(t.Context(), &FuturesWalletTransferRequest{FromWallet: "fi_ethusd", ToWallet: "flex", Currency: currency.ETH, Amount: 0.1})
 	assert.NoError(t, err, "FuturesWalletTransfer should not error")
 }
@@ -51,9 +49,7 @@ func TestFuturesSubaccountTransfer(t *testing.T) {
 	err = e.FuturesSubaccountTransfer(t.Context(), &FuturesSubaccountTransferRequest{FromUser: futuresTestMasterAccountUID, ToUser: futuresTestSubaccountUID})
 	require.ErrorIs(t, err, errFuturesWalletEmpty, "FuturesSubaccountTransfer must reject an empty wallet")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	req.FromUser, req.ToUser = futuresTestAccountUIDs(t)
 	assert.NoError(t, e.FuturesSubaccountTransfer(t.Context(), req), "FuturesSubaccountTransfer should not error")
 }
@@ -72,9 +68,7 @@ func TestFuturesWithdrawToSpotWallet(t *testing.T) {
 		})
 	}
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	for _, tc := range []struct {
 		name string
 		req  *FuturesWithdrawToSpotWalletRequest

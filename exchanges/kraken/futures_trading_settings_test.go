@@ -13,9 +13,7 @@ import (
 
 func TestGetFuturesSelfTradeStrategy(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFuturesSelfTradeStrategy(t.Context())
 	require.NoError(t, err, "GetFuturesSelfTradeStrategy must not error")
 	if mockTests {
@@ -34,9 +32,7 @@ func TestUpdateFuturesSelfTradeStrategy(t *testing.T) {
 	_, err := e.UpdateFuturesSelfTradeStrategy(t.Context(), "")
 	require.ErrorIs(t, err, errFuturesSelfTradeStrategyEmpty, "UpdateFuturesSelfTradeStrategy must reject an empty strategy")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.UpdateFuturesSelfTradeStrategy(t.Context(), "CANCEL_MAKER_SELF")
 	require.NoError(t, err, "UpdateFuturesSelfTradeStrategy must not error")
 	if mockTests {
@@ -52,9 +48,7 @@ func TestUpdateFuturesSelfTradeStrategy(t *testing.T) {
 
 func TestGetFuturesOffBookMaxLeverageCap(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFuturesOffBookMaxLeverageCap(t.Context())
 	require.NoError(t, err, "GetFuturesOffBookMaxLeverageCap must not error")
 	if mockTests {
@@ -78,9 +72,7 @@ func TestSetFuturesOffBookMaxLeverageCap(t *testing.T) {
 		})
 	}
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	for _, tc := range []struct {
 		name        string
 		maxLeverage float64
@@ -111,8 +103,6 @@ func TestSetFuturesOffBookMaxLeverageCap(t *testing.T) {
 
 func TestClearFuturesOffBookMaxLeverageCap(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	assert.NoError(t, e.ClearFuturesOffBookMaxLeverageCap(t.Context()), "ClearFuturesOffBookMaxLeverageCap should not error")
 }

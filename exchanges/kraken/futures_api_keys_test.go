@@ -11,9 +11,7 @@ import (
 
 func TestCheckFuturesAPIKey(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.CheckFuturesAPIKey(t.Context())
 	require.NoError(t, err, "CheckFuturesAPIKey must not error")
 	if mockTests {

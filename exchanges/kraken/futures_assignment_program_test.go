@@ -53,9 +53,7 @@ var (
 
 func TestGetFuturesAssignmentPrograms(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFuturesAssignmentPrograms(t.Context())
 	require.NoError(t, err, "GetFuturesAssignmentPrograms must not error")
 	if mockTests {
@@ -108,9 +106,7 @@ func TestAddFuturesAssignmentPreference(t *testing.T) {
 	_, err = new(Exchange).AddFuturesAssignmentPreference(t.Context(), &FuturesAddAssignmentPreferenceRequest{ContractType: "flex", TimeFrame: "ALL", Contract: futuresTestPair})
 	require.ErrorIs(t, err, currency.ErrPairManagerNotInitialised, "AddFuturesAssignmentPreference must return the error formatting the contract")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	for _, tc := range []struct {
 		name string
 		req  *FuturesAddAssignmentPreferenceRequest
@@ -201,7 +197,7 @@ func TestDeleteFuturesAssignmentPreference(t *testing.T) {
 	require.ErrorIs(t, err, errFuturesAssignmentIDEmpty, "DeleteFuturesAssignmentPreference must reject an empty ID")
 
 	id := uint64(4522)
-	if !mockTests {
+	if !mockTests || e.HTTPRecording {
 		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
 		// A disabled preference opting one contract out is harmless to add, so the test never deletes a real preference
 		added, err := e.AddFuturesAssignmentPreference(t.Context(), &FuturesAddAssignmentPreferenceRequest{ContractType: "flex", Contract: futuresTestPair, MaxPosition: new(0.0), TimeFrame: "ALL"})
@@ -210,7 +206,7 @@ func TestDeleteFuturesAssignmentPreference(t *testing.T) {
 	}
 	result, err := e.DeleteFuturesAssignmentPreference(t.Context(), id)
 	require.NoError(t, err, "DeleteFuturesAssignmentPreference must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &FuturesAssignmentPreferenceResponse{
 			ID:          4522,
 			Participant: futuresTestWalletPreference,
@@ -224,9 +220,7 @@ func TestDeleteFuturesAssignmentPreference(t *testing.T) {
 
 func TestGetFuturesAssignmentPreferencesHistory(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFuturesAssignmentPreferencesHistory(t.Context())
 	require.NoError(t, err, "GetFuturesAssignmentPreferencesHistory must not error")
 	if mockTests {

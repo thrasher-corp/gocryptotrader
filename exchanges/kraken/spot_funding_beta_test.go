@@ -61,9 +61,7 @@ func TestCalculateFundingFees(t *testing.T) {
 		})
 	}
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	aapl := currency.NewCode("AAPLx")
 	for _, tc := range []struct {
 		name string
@@ -118,9 +116,7 @@ func TestClaimFundingDepositAddress(t *testing.T) {
 	_, err = e.ClaimFundingDepositAddress(t.Context(), &FundingDepositAddressRequest{AccountID: fundingTestAccountID})
 	require.ErrorIs(t, err, errFundingMethodIDEmpty, "ClaimFundingDepositAddress must reject an empty method ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	for _, tc := range []struct {
 		name, methodID, accountID, query, response string
 		exp                                        *FundingDepositAddressResponse
@@ -220,9 +216,7 @@ func TestCreateFundingAddress(t *testing.T) {
 		})
 	}
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	for _, tc := range []struct {
 		name                  string
 		req                   *FundingAddressRequest
@@ -324,9 +318,7 @@ func TestCreateFundingWithdrawal(t *testing.T) {
 		})
 	}
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	aapl, tsla := currency.NewCode("AAPLx"), currency.NewCode("TSLAx")
 	for _, tc := range []struct {
 		name                  string
@@ -429,9 +421,7 @@ func TestDeleteFundingAddress(t *testing.T) {
 	_, err = e.DeleteFundingAddress(t.Context(), &FundingAddressDeletionRequest{AccountID: fundingTestAccountID})
 	require.ErrorIs(t, err, errFundingAddressIDEmpty, "DeleteFundingAddress must reject an empty address ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.DeleteFundingAddress(t.Context(), &FundingAddressDeletionRequest{AddressID: "ABSXEMA-3FXQS-T7Q2FG", AccountID: fundingTestAccountID})
 	require.NoError(t, err, "DeleteFundingAddress must not error")
 	assert.Equal(t, &FundingAddressDeletionResponse{Deleted: true}, result, "DeleteFundingAddress should report the address deleted")
@@ -446,9 +436,7 @@ func TestListFundingAddresses(t *testing.T) {
 	_, err = e.ListFundingAddresses(t.Context(), &FundingAddressesRequest{Scope: FundingScope{NetworkGroupID: fundingTestEVMGroup}, Cursor: "gqNrZXm-QUJTWEVNQS0zRlhRUy1UN1EyRkc"})
 	require.ErrorIs(t, err, errFundingCursorWithFilters, "ListFundingAddresses must reject a scope with a cursor")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	for _, tc := range []struct {
 		name string
 		req  *FundingAddressesRequest
@@ -620,9 +608,7 @@ func TestListFundingAssets(t *testing.T) {
 	_, err = e.ListFundingAssets(t.Context(), &FundingAssetsRequest{Direction: "withdrawal"})
 	require.ErrorIs(t, err, errInvalidFundingDirection, "ListFundingAssets must reject an undocumented direction")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	for _, tc := range []struct {
 		name string
 		req  *FundingAssetsRequest
@@ -666,9 +652,7 @@ func TestListFundingClaimedAddresses(t *testing.T) {
 	_, err = e.ListFundingClaimedAddresses(t.Context(), &FundingClaimedAddressesRequest{Asset: FundingAsset{Class: "currency"}, Cursor: "gqNrZXm-RlRrM1J6OC1XbTVOcDJRczdUdjRYeTlCYzZEZjFH"})
 	require.ErrorIs(t, err, errFundingCursorWithFilters, "ListFundingClaimedAddresses must reject an asset filter with a cursor")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	sharedEVMAddress := FundingClaimedAddress{
 		MethodID:       "a001231f-488e-48c0-b36c-6e0d2c1ee247",
 		ID:             "FTb7N2c-Qx4Zk9Lm2Pw8Rt6Vy1Ns3H",
@@ -773,9 +757,7 @@ func TestListFundingDepositLimits(t *testing.T) {
 	_, err = e.ListFundingDepositLimits(t.Context(), &FundingLimitsRequest{Asset: FundingAsset{Class: "currency", Name: currency.USDC}, PreferredAsset: FundingAsset{Class: "currency"}})
 	require.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "ListFundingDepositLimits must reject a preferred asset class without its name")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.ListFundingDepositLimits(t.Context(), &FundingLimitsRequest{
 		Asset:          FundingAsset{Class: "currency", Name: currency.USDC},
 		PreferredAsset: FundingAsset{Class: "currency", Name: currency.EUR},
@@ -844,9 +826,7 @@ func TestListFundingDeposits(t *testing.T) {
 	_, err = e.ListFundingDeposits(t.Context(), &FundingDepositsRequest{Statuses: []string{"pending"}, Cursor: "gqNrZXm-RlRBc3hlMS1QSHQ4TmlOb2R2dE9FdzhGQnZMQUo"})
 	require.ErrorIs(t, err, errFundingCursorWithFilters, "ListFundingDeposits must reject a status filter with a cursor")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	twentyUSDC, halfUSDC, depositUSDC := fundingTestUSDC(20), fundingTestUSDC(0.5), fundingTestUSDC(5555)
 	pagedUSDC, pagedFee := fundingTestUSDC(75), fundingTestUSDC(0.25)
 	settledUSDC, settledFee := fundingTestUSDC(150), fundingTestUSDC(0.75)
@@ -973,9 +953,7 @@ func TestListFundingMethods(t *testing.T) {
 	_, err = e.ListFundingMethods(t.Context(), &FundingMethodsRequest{Direction: "deposit", RebaseMultiplier: "base", Cursor: "gqNrZXm-YzRhN2UyZDktNmIxZi00YTNlLThkNWMtMGY5YjJlN2E0YzE4"})
 	require.ErrorIs(t, err, errFundingCursorWithFilters, "ListFundingMethods must reject a rebase multiplier with a cursor")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	debitOnly, exempt := false, true
 	for _, tc := range []struct {
 		name string
@@ -1083,9 +1061,7 @@ func TestListFundingMethods(t *testing.T) {
 
 func TestListFundingNetworks(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	for _, tc := range []struct {
 		name string
 		req  *FundingNetworksRequest
@@ -1144,9 +1120,7 @@ func TestListFundingWithdrawalLimits(t *testing.T) {
 	_, err = e.ListFundingWithdrawalLimits(t.Context(), &FundingLimitsRequest{Asset: FundingAsset{Class: "currency"}})
 	require.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "ListFundingWithdrawalLimits must reject an empty asset")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.ListFundingWithdrawalLimits(t.Context(), &FundingLimitsRequest{
 		Asset:          FundingAsset{Class: "currency", Name: currency.USDC},
 		PreferredAsset: FundingAsset{Name: currency.USD},
@@ -1211,9 +1185,7 @@ func TestListFundingWithdrawals(t *testing.T) {
 	_, err = e.ListFundingWithdrawals(t.Context(), &FundingWithdrawalsRequest{Status: "success", Cursor: "gqNrZXm-RlRxOVdjMy1SdjVUeDdZejJBYjRDZDZFZjhHaDFK"})
 	require.ErrorIs(t, err, errFundingCursorWithFilters, "ListFundingWithdrawals must reject a status with a cursor")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	tsla := currency.NewCode("TSLAx")
 	for _, tc := range []struct {
 		name string
@@ -1328,9 +1300,7 @@ func TestUpdateFundingAddress(t *testing.T) {
 	_, err = e.UpdateFundingAddress(t.Context(), &FundingAddressUpdateRequest{AddressID: "AB7J4FF-BGM7G-V2JMIH", Name: "  "})
 	require.ErrorIs(t, err, errFundingAddressNameEmpty, "UpdateFundingAddress must reject a blank name")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	for _, tc := range []struct {
 		name                        string
 		req                         *FundingAddressUpdateRequest

@@ -33,9 +33,7 @@ func futuresTestAccountUIDs(t *testing.T) (masterAccountUID, subaccountUID strin
 
 func TestGetFuturesSubaccounts(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFuturesSubaccounts(t.Context())
 	require.NoError(t, err, "GetFuturesSubaccounts must not error")
 	if mockTests {
@@ -97,9 +95,7 @@ func TestGetFuturesSubaccountTradingStatus(t *testing.T) {
 	_, err := e.GetFuturesSubaccountTradingStatus(t.Context(), "")
 	require.ErrorIs(t, err, errFuturesSubaccountUIDEmpty, "GetFuturesSubaccountTradingStatus must reject an empty subaccount UID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	_, subaccountUID := futuresTestAccountUIDs(t)
 	result, err := e.GetFuturesSubaccountTradingStatus(t.Context(), subaccountUID)
 	require.NoError(t, err, "GetFuturesSubaccountTradingStatus must not error")
@@ -113,9 +109,7 @@ func TestUpdateFuturesSubaccountTradingStatus(t *testing.T) { //nolint:tparallel
 	_, err := e.UpdateFuturesSubaccountTradingStatus(t.Context(), "", true)
 	require.ErrorIs(t, err, errFuturesSubaccountUIDEmpty, "UpdateFuturesSubaccountTradingStatus must reject an empty subaccount UID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	_, subaccountUID := futuresTestAccountUIDs(t)
 	// The cases run in order, as disabling first leaves a live subaccount able to trade
 	for _, tradingEnabled := range []bool{false, true} {

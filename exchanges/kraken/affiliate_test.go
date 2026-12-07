@@ -207,9 +207,7 @@ func TestGetAffiliateCPAProgress(t *testing.T) {
 	_, err = e.GetAffiliateCPAProgress(t.Context(), "AA45N84GQK")
 	require.ErrorIs(t, err, errInvalidAffiliateIIBAN, "GetAffiliateCPAProgress must reject an IIBAN shorter than 14 characters")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetAffiliateCPAProgress(t.Context(), "AA45N84GQK2VUN7A")
 	require.NoError(t, err, "GetAffiliateCPAProgress must not error")
 	if !mockTests {
@@ -263,9 +261,7 @@ func TestGetAffiliatePayoutHistory(t *testing.T) {
 	_, err := e.GetAffiliatePayoutHistory(t.Context(), &AffiliatePayoutHistoryRequest{Limit: 201})
 	require.ErrorIs(t, err, errInvalidAffiliateLimit, "GetAffiliatePayoutHistory must reject a limit above 200")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	summary := AffiliatePayoutSummary{
 		Paid:    312,
 		Pending: 130.50,

@@ -304,9 +304,7 @@ func TestGetLevel3OrderBook(t *testing.T) { //nolint:tparallel // serial cases r
 	_, err = e.GetLevel3OrderBook(t.Context(), &Level3OrderBookRequest{Pair: spotTestPair, Depth: 10, FullBook: true})
 	require.ErrorIs(t, err, errInvalidDepth, "GetLevel3OrderBook must reject a depth with the full book")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetLevel3OrderBook(t.Context(), &Level3OrderBookRequest{Pair: spotTestPair, Depth: 10})
 	require.NoError(t, err, "GetLevel3OrderBook must not error")
 	if mockTests {
