@@ -62,14 +62,14 @@ func TestCreateWithdrawal(t *testing.T) { //nolint:tparallel // the cases run in
 		CreateTime:         types.Time(time.UnixMilli(1607063412000)),
 	}, bare, "CreateWithdrawal should decode a reply with a bare withdrawal ID")
 
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-	if !mockTests {
+	if !mockTests || e.HTTPRecording {
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		// Live, a small amount goes to GoCryptoTrader's donation address, which the API key must have whitelisted
 		req = &WithdrawalRequest{Currency: currency.BTC, Amount: 0.001, Address: core.BitcoinDonationAddress, NetworkID: "BTC"}
 	}
 	result, err := e.CreateWithdrawal(t.Context(), req)
 	require.NoError(t, err, "CreateWithdrawal must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &WithdrawalResponse{
 			ID:                 "2220",
 			ClientWithdrawalID: "my_withdrawal_002",

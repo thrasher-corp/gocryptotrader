@@ -2,9 +2,12 @@ package cryptodotcom
 
 import (
 	"context"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -174,10 +177,166 @@ var cancelOrderListRefusals = []struct {
 	{"an order named by neither ID", []CancelOrderListEntryRequest{{OrderID: tradingTestOrderID}, {InstrumentName: "CRO_USD"}}, errOrderIDRequired},
 }
 
-// newTradingTestClientOrderID returns a client order ID for an order a live test places, unique so that orders the
-// tests place at once are not refused as duplicates
+var (
+	lastTradingTestClientOrderID atomic.Int64
+	// tradingTestClientOrderIDClock is the clock newTradingTestClientOrderID reads, a variable so that
+	// TestNewTradingTestClientOrderID can fix the time
+	tradingTestClientOrderIDClock = time.Now
+)
+
+// newTradingTestClientOrderID returns the next client ID for an order or quote request a live test sends, so that
+// requests the tests send at once are not refused as duplicates: the clock's time in nanoseconds, or one past the ID
+// lastTradingTestClientOrderID holds where the clock has not passed it, which it stores there
 func newTradingTestClientOrderID() string {
-	return strconv.FormatInt(time.Now().UnixNano(), 10)
+	return nextTradingTestClientOrderID(&lastTradingTestClientOrderID, tradingTestClientOrderIDClock().UnixNano())
+}
+
+// nextTradingTestClientOrderID stores in last and returns the next client ID: now, a time in nanoseconds, or one past
+// the last ID where now has not passed it
+func nextTradingTestClientOrderID(last *atomic.Int64, now int64) string {
+	for {
+		previous := last.Load()
+		next := max(now, previous+1)
+		if last.CompareAndSwap(previous, next) {
+			return strconv.FormatInt(next, 10)
+		}
+	}
+}
+
+func TestNewTradingTestClientOrderID(t *testing.T) {
+	// Runs serially, as it replaces the clock the tests' client IDs come from and the last ID they share. The last ID
+	// first moves on by one, skipping at most one ID, so that putting it back differs from clearing it
+	clock, last := tradingTestClientOrderIDClock, lastTradingTestClientOrderID.Add(1)
+	readsSystemClock := func(t *testing.T) {
+		t.Helper()
+		// Compares wall times, which a clock gives however it reads the system clock, over up to three sets of readings,
+		// as the system clock can be stepped back while they are taken
+		for range 3 {
+			before := time.Now().UnixNano()
+			now := tradingTestClientOrderIDClock().UnixNano()
+			if after := time.Now().UnixNano(); before <= now && now <= after {
+				return
+			}
+		}
+		assert.Fail(t, "tradingTestClientOrderIDClock should read the system clock")
+	}
+	t.Run("the system clock by default", readsSystemClock)
+	t.Run("with a fixed clock", func(t *testing.T) {
+		// Put back so that later IDs come from the system clock again, as the fixed time would give every test process
+		// the same ones
+		t.Cleanup(func() {
+			tradingTestClientOrderIDClock = clock
+			lastTradingTestClientOrderID.Store(last)
+		})
+		// Part way through a second, so that the clock's time differs from a whole second
+		at := time.Unix(1_800_000_000, 123_456_789)
+		for _, tc := range []struct {
+			name string
+			last int64
+			now  time.Time
+			id   int64
+		}{
+			{name: "the clock's time in nanoseconds before any ID", now: at, id: at.UnixNano()},
+			{name: "the clock's time in nanoseconds where it has passed the last ID", last: at.Add(-time.Minute).UnixNano(), now: at, id: at.UnixNano()},
+			{name: "the clock's time in nanoseconds where it has passed the last ID by less than a millisecond", last: at.UnixNano() - 500, now: at, id: at.UnixNano()},
+			{name: "the clock's time in nanoseconds where it has passed the last ID by 32 nanoseconds", last: at.UnixNano(), now: at.Add(32), id: at.UnixNano() + 32},
+			{name: "one past the last ID at the same time", last: at.UnixNano(), now: at, id: at.UnixNano() + 1},
+			{name: "one past the last ID where the clock has gone back", last: at.UnixNano(), now: at.Add(-time.Minute), id: at.UnixNano() + 1},
+			{name: "one past the last ID where the clock has gone back more than a minute", last: at.UnixNano() + 1, now: at.Add(-time.Minute), id: at.UnixNano() + 2},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				lastTradingTestClientOrderID.Store(tc.last)
+				tradingTestClientOrderIDClock = func() time.Time { return tc.now }
+				assert.Equal(t, strconv.FormatInt(tc.id, 10), newTradingTestClientOrderID(), "newTradingTestClientOrderID should return the expected ID")
+				assert.Equal(t, tc.id, lastTradingTestClientOrderID.Load(), "newTradingTestClientOrderID should store the ID it returns")
+			})
+		}
+	})
+	t.Run("the system clock and the last ID put back afterwards", func(t *testing.T) {
+		readsSystemClock(t)
+		assert.Equal(t, reflect.ValueOf(clock).Pointer(), reflect.ValueOf(tradingTestClientOrderIDClock).Pointer(), "the clock the test replaced should be put back")
+		assert.Equal(t, last, lastTradingTestClientOrderID.Load(), "the last ID should be put back")
+	})
+}
+
+func TestNextTradingTestClientOrderID(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		last, now int64
+		id        int64
+	}{
+		{name: "the time before any ID", now: 100, id: 100},
+		{name: "the time where it has passed the last ID", last: 100, now: 200, id: 200},
+		{name: "one past the last ID at the same time", last: 200, now: 200, id: 201},
+		{name: "one past the last ID where the clock has gone back", last: 200, now: 50, id: 201},
+		{name: "the time where it has passed a last ID from 2027 by 32 nanoseconds", last: 1_800_000_000_000_000_000, now: 1_800_000_000_000_000_032, id: 1_800_000_000_000_000_032},
+		{name: "one past a last ID from 2027 where the clock has gone back to 1970", last: 1_800_000_000_000_000_000, now: 0, id: 1_800_000_000_000_000_001},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var last atomic.Int64
+			last.Store(tc.last)
+			assert.Equal(t, strconv.FormatInt(tc.id, 10), nextTradingTestClientOrderID(&last, tc.now), "nextTradingTestClientOrderID should return the expected ID")
+			assert.Equal(t, tc.id, last.Load(), "nextTradingTestClientOrderID should store the ID it returns")
+		})
+	}
+	const callers, calls = 8, 1000
+	callAtOnce := func(t *testing.T, last *atomic.Int64, at func(caller, call int) int64) [][]int64 {
+		t.Helper()
+		ids := make([][]string, callers)
+		var wg sync.WaitGroup
+		for i := range ids {
+			wg.Go(func() {
+				ids[i] = make([]string, calls)
+				for j := range ids[i] {
+					ids[i][j] = nextTradingTestClientOrderID(last, at(i, j))
+				}
+			})
+		}
+		done := make(chan struct{})
+		go func() {
+			wg.Wait()
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(time.Minute):
+			require.Fail(t, "nextTradingTestClientOrderID's callers must all return within a minute")
+		}
+		got := make([][]int64, callers)
+		seen := make(map[int64]bool, callers*calls)
+		for i := range ids {
+			got[i] = make([]int64, calls)
+			for j, s := range ids[i] {
+				id, err := strconv.ParseInt(s, 10, 64)
+				require.NoError(t, err, "nextTradingTestClientOrderID must return a decimal ID")
+				require.Falsef(t, seen[id], "nextTradingTestClientOrderID must not return %d twice", id)
+				seen[id] = true
+				got[i][j] = id
+			}
+		}
+		return got
+	}
+	t.Run("unique across concurrent callers at the same time", func(t *testing.T) {
+		t.Parallel()
+		var last atomic.Int64
+		callAtOnce(t, &last, func(int, int) int64 { return 100 })
+		assert.Equal(t, int64(100+callers*calls-1), last.Load(), "nextTradingTestClientOrderID should store the last of the consecutive IDs it returned")
+	})
+	t.Run("no earlier than its caller's time across concurrent callers at different times", func(t *testing.T) {
+		t.Parallel()
+		var last atomic.Int64
+		at := func(caller, call int) int64 { return int64(1000 + call*100 + caller*10) }
+		var latest int64
+		for i, ids := range callAtOnce(t, &last, at) {
+			for j, id := range ids {
+				require.GreaterOrEqualf(t, id, at(i, j), "nextTradingTestClientOrderID must return no ID earlier than its caller's time, as for caller %d's call %d", i, j)
+				latest = max(latest, id)
+			}
+		}
+		assert.Equal(t, latest, last.Load(), "nextTradingTestClientOrderID should store the latest ID it returned")
+	})
 }
 
 // placeTradingTestOrder places tradingTestOrder, with a client order ID of its own, for a live test to act on, and
@@ -365,14 +524,14 @@ func TestCreateOrder(t *testing.T) { //nolint:tparallel // the cases run in orde
 	_, err = newUnavailableServerExchange(t).CreateOrder(t.Context(), tradingTestOrder())
 	assert.ErrorIs(t, err, request.ErrBadStatus, "CreateOrder should return a request failure")
 
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	req := tradingTestOrder()
-	if !mockTests {
+	if !mockTests || e.HTTPRecording {
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		req.ClientOrderID = newTradingTestClientOrderID()
 	}
 	result, err := e.CreateOrder(t.Context(), req)
 	require.NoError(t, err, "CreateOrder must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &OrderIDResponse{OrderID: tradingTestOrderID, ClientOrderID: tradingTestOrderClientOrderID}
 		assert.Equal(t, exp, result, "CreateOrder should decode every field")
 	} else {
@@ -426,15 +585,15 @@ func TestAmendOrder(t *testing.T) { //nolint:tparallel // the cases run in order
 	_, err = newUnavailableServerExchange(t).AmendOrder(t.Context(), req)
 	assert.ErrorIs(t, err, request.ErrBadStatus, "AmendOrder should return a request failure")
 
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-	if !mockTests {
+	if !mockTests || e.HTTPRecording {
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		req.OrderID = placeTradingTestOrder(t)
 		// Crypto.com answers an amend with the order ID it was given, as its documented example shows
 		cancelTradingOrderAfterTest(t, req.OrderID)
 	}
 	result, err := e.AmendOrder(t.Context(), req)
 	require.NoError(t, err, "AmendOrder must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &OrderIDResponse{OrderID: tradingTestOrderID, ClientOrderID: tradingTestOrderClientOrderID}
 		assert.Equal(t, exp, result, "AmendOrder should decode every field")
 	} else {
@@ -487,14 +646,14 @@ func TestCancelExistingOrder(t *testing.T) { //nolint:tparallel // the cases run
 	_, err = newUnavailableServerExchange(t).CancelExistingOrder(t.Context(), req)
 	assert.ErrorIs(t, err, request.ErrBadStatus, "CancelExistingOrder should return a request failure")
 
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-	if !mockTests {
+	if !mockTests || e.HTTPRecording {
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		req.OrderID = placeTradingTestOrder(t)
 		cancelTradingOrderIfTestFails(t, req.OrderID)
 	}
 	result, err := e.CancelExistingOrder(t.Context(), req)
 	require.NoError(t, err, "CancelExistingOrder must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &OrderIDResponse{OrderID: tradingTestOrderID, ClientOrderID: tradingTestOrderClientOrderID}
 		assert.Equal(t, exp, result, "CancelExistingOrder should decode every field")
 	} else {
@@ -575,10 +734,13 @@ func TestClosePosition(t *testing.T) { //nolint:tparallel // the cases run in or
 	_, err = newUnavailableServerExchange(t).ClosePosition(t.Context(), req)
 	assert.ErrorIs(t, err, request.ErrBadStatus, "ClosePosition should return a request failure")
 
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-	if !mockTests {
+	if !mockTests || e.HTTPRecording {
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		live := closeTestPositionRequest(t)
 		if live == nil {
+			if e.HTTPRecording {
+				t.Skip("the account holds no BTCUSD-PERP cross margin position for a recording to close")
+			}
 			// With no cross margin position to close, Crypto.com refusing the close for it shows it looked the position up
 			_, err = e.ClosePosition(t.Context(), req)
 			assertRefusedFor(t, err, noPositionCodes, "ClosePosition")
@@ -588,7 +750,7 @@ func TestClosePosition(t *testing.T) { //nolint:tparallel // the cases run in or
 	}
 	result, err := e.ClosePosition(t.Context(), req)
 	require.NoError(t, err, "ClosePosition must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &OrderIDResponse{OrderID: "6530219466236720404", ClientOrderID: "1684d6e4-2c55-64e1-52c3-3aa9febc3a23"}
 		assert.Equal(t, exp, result, "ClosePosition should decode every field")
 	} else {
@@ -731,6 +893,9 @@ func TestGetOrderDetail(t *testing.T) { //nolint:tparallel // the cases run in o
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetOrderDetail should return a request failure")
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+	if e.HTTPRecording {
+		t.Skip("the recorded order is not the account's, so a recording cannot look it up")
+	}
 	if !mockTests {
 		orders, err := e.GetUserOrderHistory(t.Context(), &UserOrderHistoryRequest{Limit: 1})
 		require.NoError(t, err, "GetUserOrderHistory must not error")
@@ -821,16 +986,16 @@ func TestCreateOrderList(t *testing.T) { //nolint:tparallel // the cases run in 
 	_, err = newUnavailableServerExchange(t).CreateOrderList(t.Context(), tradingTestOrderList())
 	assert.ErrorIs(t, err, request.ErrBadStatus, "CreateOrderList should return a request failure")
 
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	orders := tradingTestOrderList()
-	if !mockTests {
+	if !mockTests || e.HTTPRecording {
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		for i := range orders {
 			orders[i].ClientOrderID = newTradingTestClientOrderID() + "-" + strconv.Itoa(i)
 		}
 	}
 	result, err = e.CreateOrderList(t.Context(), orders)
 	require.NoError(t, err, "CreateOrderList must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []OrderListEntryResponse{
 			{Index: 0, Code: 0, ClientOrderID: "api_leg1", OrderID: "5755600460443882762"},
 			{Index: 1, Code: 0, ClientOrderID: "api_leg2", OrderID: "5755600460443882763"},
@@ -894,8 +1059,8 @@ func TestCancelOrderList(t *testing.T) { //nolint:tparallel // the cases run in 
 	_, err = newUnavailableServerExchange(t).CancelOrderList(t.Context(), orders)
 	assert.ErrorIs(t, err, request.ErrBadStatus, "CancelOrderList should return a request failure")
 
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-	if !mockTests {
+	if !mockTests || e.HTTPRecording {
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		first := placeTradingTestOrder(t)
 		cancelTradingOrderIfTestFails(t, first)
 		second := placeTradingTestOrder(t)
@@ -904,7 +1069,7 @@ func TestCancelOrderList(t *testing.T) { //nolint:tparallel // the cases run in 
 	}
 	result, err := e.CancelOrderList(t.Context(), orders)
 	require.NoError(t, err, "CancelOrderList must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []OrderListEntryResponse{{Index: 0, Code: 0}, {Index: 1, Code: 0}}
 		assert.Equal(t, exp, result, "CancelOrderList should decode every field")
 	} else {
@@ -942,8 +1107,8 @@ func TestChangeAccountLeverage(t *testing.T) { //nolint:tparallel // the cases r
 	req := &ChangeAccountLeverageRequest{AccountID: tradingTestAccountID, Leverage: 10}
 	assert.ErrorIs(t, newUnavailableServerExchange(t).ChangeAccountLeverage(t.Context(), req), request.ErrBadStatus, "ChangeAccountLeverage should return a request failure")
 
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-	if !mockTests {
+	if !mockTests || e.HTTPRecording {
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		accounts, err := e.GetAccounts(t.Context(), &AccountsRequest{})
 		require.NoError(t, err, "GetAccounts must return the account whose leverage the test sets")
 		settings, err := e.GetAccountSettings(t.Context())
@@ -1003,8 +1168,8 @@ func TestChangeAccountSettings(t *testing.T) { //nolint:tparallel // the cases r
 	req := &ChangeAccountSettingsRequest{SelfTradePreventionScope: SelfTradePreventionScopeSubAccount, SelfTradePreventionID: 100, SelfTradePreventionInstruction: SelfTradePreventionCancelMaker}
 	assert.ErrorIs(t, newUnavailableServerExchange(t).ChangeAccountSettings(t.Context(), req), request.ErrBadStatus, "ChangeAccountSettings should return a request failure")
 
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-	if !mockTests {
+	if !mockTests || e.HTTPRecording {
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		// Setting the leverage the account has leaves its settings as they were
 		settings, err := e.GetAccountSettings(t.Context())
 		require.NoError(t, err, "GetAccountSettings must not error")
@@ -1075,10 +1240,13 @@ func TestCreateIsolatedMarginTransfer(t *testing.T) { //nolint:tparallel // the 
 	req := &CreateIsolatedMarginTransferRequest{IsolationID: tradingTestIsolationID, Direction: IsolatedMarginTransferDirectionCredit, Amount: 50}
 	assert.ErrorIs(t, newUnavailableServerExchange(t).CreateIsolatedMarginTransfer(t.Context(), req), request.ErrBadStatus, "CreateIsolatedMarginTransfer should return a request failure")
 
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-	if !mockTests {
+	if !mockTests || e.HTTPRecording {
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		position := isolatedTestPosition(t)
 		if position == nil {
+			if e.HTTPRecording {
+				t.Skip("the account holds no isolated position for a recording to transfer margin to")
+			}
 			// With no isolated position, Crypto.com refusing the recorded isolation ID, which is not the account's, shows it
 			// looked the position up
 			assertRefusedFor(t, e.CreateIsolatedMarginTransfer(t.Context(), req), unknownIsolationIDCodes, "CreateIsolatedMarginTransfer")
@@ -1087,7 +1255,7 @@ func TestCreateIsolatedMarginTransfer(t *testing.T) { //nolint:tparallel // the 
 		req = &CreateIsolatedMarginTransferRequest{IsolationID: position.IsolationID, Direction: IsolatedMarginTransferDirectionCredit, Amount: 1}
 	}
 	require.NoError(t, e.CreateIsolatedMarginTransfer(t.Context(), req), "CreateIsolatedMarginTransfer must not error")
-	if !mockTests {
+	if !mockTests || e.HTTPRecording {
 		debit := &CreateIsolatedMarginTransferRequest{IsolationID: req.IsolationID, Direction: IsolatedMarginTransferDirectionDebit, Amount: req.Amount}
 		t.Cleanup(func() {
 			assert.NoError(t, e.CreateIsolatedMarginTransfer(context.WithoutCancel(t.Context()), debit), "CreateIsolatedMarginTransfer should debit the margin the test credited")
@@ -1130,10 +1298,13 @@ func TestChangeIsolatedMarginLeverage(t *testing.T) { //nolint:tparallel // the 
 	req := &ChangeIsolatedMarginLeverageRequest{IsolationID: tradingTestIsolationID, Leverage: 10}
 	assert.ErrorIs(t, newUnavailableServerExchange(t).ChangeIsolatedMarginLeverage(t.Context(), req), request.ErrBadStatus, "ChangeIsolatedMarginLeverage should return a request failure")
 
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-	if !mockTests {
+	if !mockTests || e.HTTPRecording {
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		position := isolatedTestPosition(t)
 		if position == nil {
+			if e.HTTPRecording {
+				t.Skip("the account holds no isolated position for a recording to change the leverage of")
+			}
 			// With no isolated position, Crypto.com refusing the recorded isolation ID, which is not the account's, shows it
 			// looked the position up
 			assertRefusedFor(t, e.ChangeIsolatedMarginLeverage(t.Context(), req), unknownIsolationIDCodes, "ChangeIsolatedMarginLeverage")
@@ -1253,8 +1424,10 @@ func TestGetUserOrderHistory(t *testing.T) { //nolint:tparallel // the cases run
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetUserOrderHistory should return a request failure")
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+	if e.HTTPRecording {
+		t.Skip("the recorded window is older than the six months of history Crypto.com keeps, so a recording cannot read it")
+	}
 	if !mockTests {
-		// The recorded window is older than the six months of history Crypto.com keeps
 		req = &UserOrderHistoryRequest{Limit: 20}
 	}
 	result, err := e.GetUserOrderHistory(t.Context(), req)
@@ -1384,8 +1557,10 @@ func TestGetUserTrades(t *testing.T) { //nolint:tparallel // the cases run in or
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetUserTrades should return a request failure")
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+	if e.HTTPRecording {
+		t.Skip("the recorded window is older than the six months of history Crypto.com keeps, so a recording cannot read it")
+	}
 	if !mockTests {
-		// The recorded window is older than the six months of history Crypto.com keeps
 		req = &UserTradesRequest{Limit: 20}
 	}
 	result, err := e.GetUserTrades(t.Context(), req)
@@ -1469,8 +1644,10 @@ func TestGetTransactions(t *testing.T) { //nolint:tparallel // the cases run in 
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetTransactions should return a request failure")
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+	if e.HTTPRecording {
+		t.Skip("the recorded window is older than the six months of history Crypto.com keeps, so a recording cannot read it")
+	}
 	if !mockTests {
-		// The recorded window is older than the six months of history Crypto.com keeps
 		req = &TransactionsRequest{Limit: 20}
 	}
 	result, err := e.GetTransactions(t.Context(), req)

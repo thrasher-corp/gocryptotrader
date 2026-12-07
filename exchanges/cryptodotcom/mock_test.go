@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -106,12 +107,23 @@ func TestSetupMockExchange(t *testing.T) {
 	})
 }
 
-// TestAccountChangingTestsSendNoHTTPRequestsWhileRecording checks that the tests whose mocked requests change the
-// account send no HTTP request through e while it records. It runs serially, as its cases stand new mock exchanges in
-// for e: RequestsWhileRecording's cleanup reinstalls a mock client without signedRequestNormaliser, which e's POST
-// requests need to match the recordings
+// TestAccountChangingTestsSendNoHTTPRequestsWhileRecording checks that, while e records, the tests whose mocked
+// requests change the account send no HTTP request through it without credentials, or with them unless
+// canManipulateRealOrders is set, and the tests that skip their venue requests whenever it records send none at all.
+// It runs serially, as its cases stand new mock exchanges in for e: RequestsWhileRecording's cleanup reinstalls a mock
+// client without signedRequestNormaliser, which e's POST requests need to match the recordings
 func TestAccountChangingTestsSendNoHTTPRequestsWhileRecording(t *testing.T) {
-	tests := map[string]func(*testing.T){
+	skippedWhileRecording := map[string]func(*testing.T){
+		"TestCreateFiatBankAccount":      TestCreateFiatBankAccount,
+		"TestGetAdvancedOrderDetail":     TestGetAdvancedOrderDetail,
+		"TestGetAdvancedOrderListDetail": TestGetAdvancedOrderListDetail,
+		"TestGetOrderDetail":             TestGetOrderDetail,
+		"TestGetTransactions":            TestGetTransactions,
+		"TestGetUserOrderHistory":        TestGetUserOrderHistory,
+		"TestGetUserTrades":              TestGetUserTrades,
+		"TestRequestOTCDeal":             TestRequestOTCDeal,
+	}
+	accountChanging := map[string]func(*testing.T){
 		"TestAmendAdvancedOrder":                        TestAmendAdvancedOrder,
 		"TestAmendOrder":                                TestAmendOrder,
 		"TestCancelAdvancedOrder":                       TestCancelAdvancedOrder,
@@ -133,7 +145,6 @@ func TestAccountChangingTestsSendNoHTTPRequestsWhileRecording(t *testing.T) {
 		"TestConvertStakedToken":                        TestConvertStakedToken,
 		"TestCreateAdvancedOrder":                       TestCreateAdvancedOrder,
 		"TestCreateAdvancedOrderList":                   TestCreateAdvancedOrderList,
-		"TestCreateFiatBankAccount":                     TestCreateFiatBankAccount,
 		"TestCreateFiatWithdrawal":                      TestCreateFiatWithdrawal,
 		"TestCreateIsolatedMarginTransfer":              TestCreateIsolatedMarginTransfer,
 		"TestCreateOneCancelsTheOtherOrder":             TestCreateOneCancelsTheOtherOrder,
@@ -144,9 +155,10 @@ func TestAccountChangingTestsSendNoHTTPRequestsWhileRecording(t *testing.T) {
 		"TestCreateSubAccountTransfer":                  TestCreateSubAccountTransfer,
 		"TestCreateTradingBot":                          TestCreateTradingBot,
 		"TestCreateWithdrawal":                          TestCreateWithdrawal,
+		"TestGetOrderInfo":                              TestGetOrderInfo,
 		"TestModifyOrder":                               TestModifyOrder,
+		"TestOrderByID":                                 TestOrderByID,
 		"TestPauseTradingBot":                           TestPauseTradingBot,
-		"TestRequestOTCDeal":                            TestRequestOTCDeal,
 		"TestRequestOTCQuote":                           TestRequestOTCQuote,
 		"TestResumeTradingBot":                          TestResumeTradingBot,
 		"TestStake":                                     TestStake,
@@ -166,8 +178,10 @@ func TestAccountChangingTestsSendNoHTTPRequestsWhileRecording(t *testing.T) {
 		{name: "without credentials"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if tc.credentials && canManipulateRealOrders {
-				t.Skip("canManipulateRealOrders lets a recording run with credentials send account changes")
+			tests := maps.Clone(skippedWhileRecording)
+			// canManipulateRealOrders lets a recording run with credentials send account changes
+			if !tc.credentials || !canManipulateRealOrders {
+				maps.Copy(tests, accountChanging)
 			}
 			e = newTestExchange(t)
 			if !tc.credentials {

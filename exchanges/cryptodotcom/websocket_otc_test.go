@@ -20,7 +20,12 @@ func TestWebsocketAPIRequestOTCQuote(t *testing.T) { //nolint:tparallel // the v
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 
 	ex, venue := newWebsocketTestExchange(t)
-	result, err := ex.WebsocketAPI().RequestOTCQuote(t.Context(), validOTCQuoteRequest())
+	req := validOTCQuoteRequest()
+	if !mockTests {
+		// Crypto.com asks for a client ID unique among the active quote requests
+		req.ClientQuoteRequestID = newTradingTestClientOrderID()
+	}
+	result, err := ex.WebsocketAPI().RequestOTCQuote(t.Context(), req)
 	require.NoError(t, err, "RequestOTCQuote must not error")
 	if mockTests {
 		exp := []OTCQuoteRequestResponse{{QuoteRequestID: "4611686018427626536", ClientQuoteRequestID: "abcd13456"}}

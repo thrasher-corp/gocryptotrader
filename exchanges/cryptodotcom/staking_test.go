@@ -98,7 +98,7 @@ func TestStake(t *testing.T) {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		result, err := e.Stake(t.Context(), req)
 		require.NoError(t, err, "Stake must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := &StakeResponse{
 				StakingID:                     "4611686018445261031",
 				InstrumentName:                "SOL.staked",
@@ -148,7 +148,7 @@ func TestUnstake(t *testing.T) {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		result, err := e.Unstake(t.Context(), req)
 		require.NoError(t, err, "Unstake must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := &UnstakeResponse{
 				StakingID:          "4611686018445261047",
 				InstrumentName:     "SOL.staked",
@@ -485,7 +485,7 @@ func TestConvertStakedToken(t *testing.T) {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		result, err := e.ConvertStakedToken(t.Context(), req)
 		require.NoError(t, err, "ConvertStakedToken must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := &ConvertStakedTokenResponse{
 				FromInstrumentName:           "ETH.staked",
 				ToInstrumentName:             "CDCETH",

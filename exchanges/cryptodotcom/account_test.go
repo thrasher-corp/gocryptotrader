@@ -1,6 +1,7 @@
 package cryptodotcom
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -240,19 +241,20 @@ func TestCreateSubAccountTransfer(t *testing.T) { //nolint:tparallel // the case
 	err := newUnavailableServerExchange(t).CreateSubAccountTransfer(t.Context(), &SubAccountTransferRequest{FromAccountUUID: "a", ToAccountUUID: "b", Currency: currency.CRO, Amount: 1})
 	assert.ErrorIs(t, err, request.ErrBadStatus, "CreateSubAccountTransfer should return the request's failure")
 
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	req := &SubAccountTransferRequest{FromAccountUUID: "243d3f39-b193-4eb9-1d60-e98f2fc17707", ToAccountUUID: "69c9ab41-5b95-4d75-b769-e45f2fc16507", Currency: currency.CRO, Amount: 500}
-	if !mockTests {
+	if !mockTests || e.HTTPRecording {
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		accounts, err := e.GetAccounts(t.Context(), &AccountsRequest{})
 		require.NoError(t, err, "GetAccounts must not error")
-		if len(accounts.SubAccounts) == 0 {
-			t.Skip("the account has no sub-account to transfer to")
+		i := slices.IndexFunc(accounts.SubAccounts, func(a Account) bool { return a.Enabled && !a.Suspended && !a.Terminated })
+		if i < 0 {
+			t.Skip("the first page of the account's sub-accounts has no active one to transfer to")
 		}
-		// Live, one USD goes to the first sub-account and back, leaving the balances as they were
-		req = &SubAccountTransferRequest{FromAccountUUID: accounts.MasterAccount.UUID, ToAccountUUID: accounts.SubAccounts[0].UUID, Currency: currency.USD, Amount: 1}
+		// Live, one USD goes to the first active sub-account on that page and back, leaving the balances as they were
+		req = &SubAccountTransferRequest{FromAccountUUID: accounts.MasterAccount.UUID, ToAccountUUID: accounts.SubAccounts[i].UUID, Currency: currency.USD, Amount: 1}
 	}
 	require.NoError(t, e.CreateSubAccountTransfer(t.Context(), req), "CreateSubAccountTransfer must not error")
-	if !mockTests {
+	if !mockTests || e.HTTPRecording {
 		back := &SubAccountTransferRequest{FromAccountUUID: req.ToAccountUUID, ToAccountUUID: req.FromAccountUUID, Currency: req.Currency, Amount: req.Amount}
 		assert.NoError(t, e.CreateSubAccountTransfer(t.Context(), back), "CreateSubAccountTransfer should transfer the funds back")
 	}

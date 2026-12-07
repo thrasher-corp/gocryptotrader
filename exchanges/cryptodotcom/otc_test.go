@@ -125,9 +125,14 @@ func TestRequestOTCQuote(t *testing.T) {
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-		result, err := e.RequestOTCQuote(t.Context(), validOTCQuoteRequest())
+		req := validOTCQuoteRequest()
+		if !mockTests || e.HTTPRecording {
+			// Crypto.com asks for a client ID unique among the active quote requests
+			req.ClientQuoteRequestID = newTradingTestClientOrderID()
+		}
+		result, err := e.RequestOTCQuote(t.Context(), req)
 		require.NoError(t, err, "RequestOTCQuote must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := []OTCQuoteRequestResponse{{QuoteRequestID: "4611686018427626536", ClientQuoteRequestID: "abcd13456"}}
 			assert.Equal(t, exp, result, "RequestOTCQuote should decode every field")
 		} else {
@@ -446,6 +451,9 @@ func TestRequestOTCDeal(t *testing.T) {
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+		if e.HTTPRecording {
+			t.Skip("the recorded quote is not the account's, so a recording cannot deal on it")
+		}
 		result, err := e.RequestOTCDeal(t.Context(), validOTCDealRequest())
 		require.NoError(t, err, "RequestOTCDeal must not error")
 		if mockTests {

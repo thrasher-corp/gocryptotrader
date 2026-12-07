@@ -490,7 +490,9 @@ func TestWebsocketBookResubscription(t *testing.T) {
 		restBook, err := ex.UpdateOrderbook(t.Context(), spotBTCUSD, asset.Spot)
 		require.NoError(t, err, "UpdateOrderbook must not error during a live book")
 		assert.True(t, restBook.RestSnapshot, "UpdateOrderbook should return the REST snapshot")
-		assert.Equal(t, testOrderbooks[asset.Spot].Bids, restBook.Bids, "UpdateOrderbook should return the REST snapshot's bids")
+		if !ex.HTTPRecording {
+			assert.Equal(t, testOrderbooks[asset.Spot].Bids, restBook.Bids, "UpdateOrderbook should return the REST snapshot's bids")
+		}
 		requireBooksAt(t, ex, spotBTCUSD, recordedBookSnapshotUpdateID)
 		for i := 2; i <= 4; i++ {
 			require.NoErrorf(t, ex.wsHandleData(t.Context(), conn, marketDataFrame(t, recordedBookChannel, i)), "delta %d must extend the live book", i)

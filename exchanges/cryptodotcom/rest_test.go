@@ -35,10 +35,10 @@ const (
 	// canManipulateRealOrders lets live tests with credentials change the account they act for: place, amend and
 	// cancel orders priced away from the market, and cancel the account's ETHUSD-PERP orders; create, update, pause,
 	// resume and terminate trading bots, a funding arbitrage bot among them, which trades at the market; stake, unstake
-	// and convert staked tokens; request OTC quotes and deals; move funds to a sub-account and to isolated positions'
-	// margin, and back; withdraw BTC to the donation address and fiat to the first linked bank account; set the tests'
-	// websocket connection to cancel its orders when it disconnects; and write leverage and account settings back as
-	// they found them
+	// and convert staked tokens; request OTC quotes and deals; move funds to an active sub-account and to isolated
+	// positions' margin, and back; withdraw BTC to the donation address and fiat to the first completed bank account
+	// that takes withdrawals; set the tests' websocket connection to cancel its orders when it disconnects; and write
+	// leverage and account settings back as they found them
 	canManipulateRealOrders = false
 	// testAPIKey and testAPISecret are placeholder credentials, which the mock responses and the test servers accept
 	testAPIKey    = "mock-api-key"

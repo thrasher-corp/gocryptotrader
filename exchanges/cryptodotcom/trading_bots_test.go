@@ -280,13 +280,13 @@ func TestCreateTradingBot(t *testing.T) { //nolint:tparallel // the cases run in
 		{settings: fundingArbitrageBotSettings(), botID: "4611686018431234564"},
 	} {
 		t.Run(tc.settings.BotType(), func(t *testing.T) {
-			sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-			if !mockTests {
+			if !mockTests || e.HTTPRecording {
+				sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 				startTradingTestBotLater(tc.settings)
 			}
 			result, err := e.CreateTradingBot(t.Context(), &CreateTradingBotRequest{BotType: tc.settings.BotType(), NotifyOnBotChange: true, Settings: tc.settings})
 			require.NoErrorf(t, err, "CreateTradingBot must not error for the docs' %s bot", tc.settings.BotType())
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equalf(t, &CreateTradingBotResponse{BotID: tc.botID}, result, "CreateTradingBot should return the %s bot's ID", tc.settings.BotType())
 				return
 			}
@@ -433,8 +433,8 @@ func TestUpdateTradingBot(t *testing.T) { //nolint:tparallel // the cases run in
 		{req: &UpdateTradingBotRequest{BotID: "4611686018431234564", BotType: TradingBotTypeFundingArbitrage, NotifyOnBotChange: true, DisplayName: "Funding Arb Bot"}, settings: fundingArbitrageBotSettings()},
 	} {
 		t.Run(tc.req.BotType, func(t *testing.T) {
-			sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-			if !mockTests {
+			if !mockTests || e.HTTPRecording {
+				sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 				tc.req.BotID = createTradingTestBot(t, tc.settings)
 				terminateTradingBotAfterTest(t, tc.req.BotID, tc.req.BotType)
 			}
@@ -510,9 +510,9 @@ func TestTerminateTradingBot(t *testing.T) {
 	})
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
-		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		req := &TerminateTradingBotRequest{BotID: "4611686018431234561", BotType: TradingBotTypeDollarCostAveraging}
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
+			sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 			req.BotID = createTradingTestBot(t, dcaBotSettings())
 			t.Cleanup(func() {
 				if !t.Failed() {
@@ -558,9 +558,9 @@ func TestPauseTradingBot(t *testing.T) {
 	req := &TradingBotRequest{BotID: "4611686018431234561", BotType: TradingBotTypeDollarCostAveraging}
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
-		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		live := *req
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
+			sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 			live.BotID = createTradingTestBot(t, dcaBotSettings())
 			terminateTradingBotAfterTest(t, live.BotID, live.BotType)
 		}
@@ -581,9 +581,9 @@ func TestResumeTradingBot(t *testing.T) {
 	req := &TradingBotRequest{BotID: "4611686018431234561", BotType: TradingBotTypeDollarCostAveraging}
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
-		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		live := *req
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
+			sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 			live.BotID = createTradingTestBot(t, dcaBotSettings())
 			terminateTradingBotAfterTest(t, live.BotID, live.BotType)
 			require.NoError(t, e.PauseTradingBot(t.Context(), &live), "PauseTradingBot must pause the bot the test resumes")

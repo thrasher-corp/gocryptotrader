@@ -122,7 +122,7 @@ func TestWebsocketAPICreateOneCancelsTheOtherOrder(t *testing.T) { //nolint:tpar
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 
 	ex, venue := newWebsocketTestExchange(t)
-	result, err := ex.WebsocketAPI().CreateOneCancelsTheOtherOrder(t.Context(), contingencyTestOrders(ocoOrders()))
+	result, err := ex.WebsocketAPI().CreateOneCancelsTheOtherOrder(t.Context(), contingencyTestOrders(!mockTests, ocoOrders()))
 	require.NoError(t, err, "CreateOneCancelsTheOtherOrder must not error")
 	if !mockTests {
 		require.NotEmpty(t, result.ListID, "CreateOneCancelsTheOtherOrder must return the list ID")
@@ -147,10 +147,10 @@ func TestWebsocketAPICancelOneCancelsTheOtherOrder(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 
 	ex, venue := newWebsocketTestExchange(t)
-	placed, err := ex.WebsocketAPI().CreateOneCancelsTheOtherOrder(t.Context(), contingencyTestOrders(ocoOrders()))
+	placed, err := ex.WebsocketAPI().CreateOneCancelsTheOtherOrder(t.Context(), contingencyTestOrders(!mockTests, ocoOrders()))
 	require.NoError(t, err, "CreateOneCancelsTheOtherOrder must place the OCO the test cancels")
 	listID := string(placed.ListID)
-	cancelContingencyIfTestFails(t, listID, (*Exchange).CancelOneCancelsTheOtherOrder)
+	cancelContingencyIfTestFails(t, listID, ex.WebsocketAPI().CancelOneCancelsTheOtherOrder)
 	require.NoError(t, ex.WebsocketAPI().CancelOneCancelsTheOtherOrder(t.Context(), listID), "CancelOneCancelsTheOtherOrder must not error")
 	if !mockTests {
 		return
@@ -173,7 +173,7 @@ func TestWebsocketAPICreateOneTriggersTheOtherOrder(t *testing.T) { //nolint:tpa
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 
 	ex, venue := newWebsocketTestExchange(t)
-	result, err := ex.WebsocketAPI().CreateOneTriggersTheOtherOrder(t.Context(), contingencyTestOrders(otoOrders()))
+	result, err := ex.WebsocketAPI().CreateOneTriggersTheOtherOrder(t.Context(), contingencyTestOrders(!mockTests, otoOrders()))
 	require.NoError(t, err, "CreateOneTriggersTheOtherOrder must not error")
 	if !mockTests {
 		require.NotEmpty(t, result.ListID, "CreateOneTriggersTheOtherOrder must return the list ID")
@@ -198,10 +198,10 @@ func TestWebsocketAPICancelOneTriggersTheOtherOrder(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 
 	ex, venue := newWebsocketTestExchange(t)
-	placed, err := ex.WebsocketAPI().CreateOneTriggersTheOtherOrder(t.Context(), contingencyTestOrders(otoOrders()))
+	placed, err := ex.WebsocketAPI().CreateOneTriggersTheOtherOrder(t.Context(), contingencyTestOrders(!mockTests, otoOrders()))
 	require.NoError(t, err, "CreateOneTriggersTheOtherOrder must place the OTO the test cancels")
 	listID := string(placed.ListID)
-	cancelContingencyIfTestFails(t, listID, (*Exchange).CancelOneTriggersTheOtherOrder)
+	cancelContingencyIfTestFails(t, listID, ex.WebsocketAPI().CancelOneTriggersTheOtherOrder)
 	require.NoError(t, ex.WebsocketAPI().CancelOneTriggersTheOtherOrder(t.Context(), listID), "CancelOneTriggersTheOtherOrder must not error")
 	if !mockTests {
 		return
@@ -224,7 +224,7 @@ func TestWebsocketAPICreateOneTriggersAOneCancelsTheOtherOrder(t *testing.T) { /
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 
 	ex, venue := newWebsocketTestExchange(t)
-	result, err := ex.WebsocketAPI().CreateOneTriggersAOneCancelsTheOtherOrder(t.Context(), contingencyTestOrders(otocoOrders()))
+	result, err := ex.WebsocketAPI().CreateOneTriggersAOneCancelsTheOtherOrder(t.Context(), contingencyTestOrders(!mockTests, otocoOrders()))
 	require.NoError(t, err, "CreateOneTriggersAOneCancelsTheOtherOrder must not error")
 	if !mockTests {
 		require.NotEmpty(t, result.ListID, "CreateOneTriggersAOneCancelsTheOtherOrder must return the list ID")
@@ -249,10 +249,10 @@ func TestWebsocketAPICancelOneTriggersAOneCancelsTheOtherOrder(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 
 	ex, venue := newWebsocketTestExchange(t)
-	placed, err := ex.WebsocketAPI().CreateOneTriggersAOneCancelsTheOtherOrder(t.Context(), contingencyTestOrders(otocoOrders()))
+	placed, err := ex.WebsocketAPI().CreateOneTriggersAOneCancelsTheOtherOrder(t.Context(), contingencyTestOrders(!mockTests, otocoOrders()))
 	require.NoError(t, err, "CreateOneTriggersAOneCancelsTheOtherOrder must place the OTOCO the test cancels")
 	listID := string(placed.ListID)
-	cancelContingencyIfTestFails(t, listID, (*Exchange).CancelOneTriggersAOneCancelsTheOtherOrder)
+	cancelContingencyIfTestFails(t, listID, ex.WebsocketAPI().CancelOneTriggersAOneCancelsTheOtherOrder)
 	require.NoError(t, ex.WebsocketAPI().CancelOneTriggersAOneCancelsTheOtherOrder(t.Context(), listID), "CancelOneTriggersAOneCancelsTheOtherOrder must not error")
 	if !mockTests {
 		return
@@ -333,7 +333,7 @@ func TestWebsocketAPICreateAdvancedOrderList(t *testing.T) { //nolint:tparallel 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 
 	ex, venue := newWebsocketTestExchange(t)
-	result, err := ex.WebsocketAPI().CreateAdvancedOrderList(t.Context(), advancedOrderListTestOrders())
+	result, err := ex.WebsocketAPI().CreateAdvancedOrderList(t.Context(), advancedOrderListTestOrders(!mockTests))
 	require.NoError(t, err, "CreateAdvancedOrderList must not error")
 	if !mockTests {
 		for i := range result {

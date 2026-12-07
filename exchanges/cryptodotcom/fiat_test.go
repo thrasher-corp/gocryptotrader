@@ -1,6 +1,7 @@
 package cryptodotcom
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -411,22 +412,25 @@ func TestCreateFiatWithdrawal(t *testing.T) { //nolint:tparallel // the cases ru
 	_, err = newUnavailableServerExchange(t).CreateFiatWithdrawal(t.Context(), req)
 	assert.ErrorIs(t, err, request.ErrBadStatus, "CreateFiatWithdrawal should return the request's failure")
 
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-	if !mockTests {
-		// Live, the least Crypto.com allows goes to the first linked bank account, on its first payment network
+	if !mockTests || e.HTTPRecording {
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		bankAccounts, err := e.GetFiatBankAccounts(t.Context(), &FiatPaymentNetworksRequest{})
 		require.NoError(t, err, "GetFiatBankAccounts must not error")
-		if len(bankAccounts) == 0 || len(bankAccounts[0].SupportedPaymentNetworks) == 0 {
-			t.Skip("no bank account is linked for fiat withdrawals")
+		account, network := fiatWithdrawalTestAccount(bankAccounts)
+		if account == nil {
+			t.Skip("no completed bank account is linked for fiat withdrawals")
 		}
-		quota, err := e.GetFiatTransactionQuota(t.Context(), bankAccounts[0].SupportedPaymentNetworks[0])
+		quota, err := e.GetFiatTransactionQuota(t.Context(), network)
 		require.NoError(t, err, "GetFiatTransactionQuota must not error")
+		if !fiatQuotaAllowsMinimumWithdrawal(quota) {
+			t.Skipf("the %s quota does not show room for a withdrawal of the minimum amount", network)
+		}
 		require.NotNil(t, quota.MinimumWithdrawalAmount.Amount, "the payment network must have a minimum withdrawal amount")
-		req = &FiatWithdrawalRequest{BankAccountID: bankAccounts[0].ID, Amount: *quota.MinimumWithdrawalAmount.Amount, Currency: bankAccounts[0].Currency, PaymentNetwork: bankAccounts[0].SupportedPaymentNetworks[0]}
+		req = &FiatWithdrawalRequest{BankAccountID: account.ID, Amount: *quota.MinimumWithdrawalAmount.Amount, Currency: account.Currency, PaymentNetwork: network}
 	}
 	result, err := e.CreateFiatWithdrawal(t.Context(), req)
 	require.NoError(t, err, "CreateFiatWithdrawal must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &FiatWithdrawalResponse{
 			ID:                 "27f3b781-e8e4-4ae9-871e-0edd7f9deba9",
 			ClientWithdrawalID: "c1d2e3f4-a5b6-7890-cdef-123456789abc",
@@ -444,6 +448,729 @@ func TestCreateFiatWithdrawal(t *testing.T) { //nolint:tparallel // the cases ru
 		assert.Equal(t, exp, result, "CreateFiatWithdrawal should decode every field")
 	} else {
 		assert.NotEmpty(t, result.ID, "CreateFiatWithdrawal should return the withdrawal's ID")
+	}
+}
+
+// fiatWithdrawalTestAccount returns the first completed bank account that takes withdrawals, as an expired one must be
+// relinked first, and the first network it takes them on: the first it lists for withdrawals, or, where that list is
+// null, which Crypto.com sends where it does not apply, the first it supports. It returns nil when no account takes
+// withdrawals
+func fiatWithdrawalTestAccount(accounts []FiatBankAccountResponse) (account *FiatBankAccountResponse, network string) {
+	for i := range accounts {
+		networks := accounts[i].WithdrawalPaymentNetworks
+		if networks == nil {
+			networks = accounts[i].SupportedPaymentNetworks
+		}
+		if accounts[i].Status == FiatBankAccountStatusCompleted && len(networks) > 0 {
+			return &accounts[i], networks[0]
+		}
+	}
+	return nil, ""
+}
+
+func TestFiatWithdrawalTestAccount(t *testing.T) {
+	t.Parallel()
+	type testCase struct {
+		name     string
+		accounts []FiatBankAccountResponse
+		account  string
+		network  string
+	}
+	run := func(tc testCase) {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			account, network := fiatWithdrawalTestAccount(tc.accounts)
+			if tc.account == "" {
+				assert.Nil(t, account, "fiatWithdrawalTestAccount should return no account")
+			} else if assert.NotNil(t, account, "fiatWithdrawalTestAccount should return an account") {
+				assert.Equal(t, tc.account, account.ID, "fiatWithdrawalTestAccount should return the expected account")
+			}
+			assert.Equal(t, tc.network, network, "fiatWithdrawalTestAccount should return the expected network")
+		})
+	}
+	for _, tc := range []testCase{
+		{name: "no account"},
+		{
+			name:     "an account's withdrawal networks before those it supports",
+			accounts: []FiatBankAccountResponse{{ID: "a", Status: FiatBankAccountStatusCompleted, SupportedPaymentNetworks: []string{"usd_cubix", "usd_swift"}, WithdrawalPaymentNetworks: []string{"usd_swift"}}},
+			account:  "a",
+			network:  "usd_swift",
+		},
+		{
+			name:     "the first of several withdrawal networks",
+			accounts: []FiatBankAccountResponse{{ID: "a", Status: FiatBankAccountStatusCompleted, SupportedPaymentNetworks: []string{"usd_cubix", "usd_fedwire", "usd_swift"}, WithdrawalPaymentNetworks: []string{"usd_swift", "usd_fedwire"}}},
+			account:  "a",
+			network:  "usd_swift",
+		},
+		{
+			name:     "the first of several withdrawal networks where usd_swift is not first",
+			accounts: []FiatBankAccountResponse{{ID: "a", Status: FiatBankAccountStatusCompleted, SupportedPaymentNetworks: []string{"usd_swift", "usd_cubix"}, WithdrawalPaymentNetworks: []string{"usd_cubix", "usd_swift"}}},
+			account:  "a",
+			network:  "usd_cubix",
+		},
+		{
+			name:     "the first supported network where the withdrawal networks are null",
+			accounts: []FiatBankAccountResponse{{ID: "a", Status: FiatBankAccountStatusCompleted, SupportedPaymentNetworks: []string{"usd_swift", "usd_cubix"}}},
+			account:  "a",
+			network:  "usd_swift",
+		},
+		{
+			name: "the first completed account",
+			accounts: []FiatBankAccountResponse{
+				{ID: "a", Status: FiatBankAccountStatusExpired, SupportedPaymentNetworks: []string{"usd_cubix"}},
+				{ID: "b", Status: FiatBankAccountStatusCompleted, SupportedPaymentNetworks: []string{"usd_swift"}},
+				{ID: "c", Status: FiatBankAccountStatusCompleted, SupportedPaymentNetworks: []string{"usd_cubix"}},
+			},
+			account: "b",
+			network: "usd_swift",
+		},
+		{
+			name: "the first completed account where its withdrawal networks are null and the next lists them",
+			accounts: []FiatBankAccountResponse{
+				{ID: "a", Status: FiatBankAccountStatusCompleted, SupportedPaymentNetworks: []string{"usd_cubix"}},
+				{ID: "b", Status: FiatBankAccountStatusCompleted, SupportedPaymentNetworks: []string{"usd_swift"}, WithdrawalPaymentNetworks: []string{"usd_swift"}},
+			},
+			account: "a",
+			network: "usd_cubix",
+		},
+		{
+			name: "the first completed account where it lists withdrawal networks and the next's are null",
+			accounts: []FiatBankAccountResponse{
+				{ID: "a", Status: FiatBankAccountStatusCompleted, SupportedPaymentNetworks: []string{"usd_cubix", "usd_swift"}, WithdrawalPaymentNetworks: []string{"usd_cubix"}},
+				{ID: "b", Status: FiatBankAccountStatusCompleted, SupportedPaymentNetworks: []string{"usd_swift"}},
+			},
+			account: "a",
+			network: "usd_cubix",
+		},
+		{
+			name: "past a completed account with no withdrawal network",
+			accounts: []FiatBankAccountResponse{
+				{ID: "a", Status: FiatBankAccountStatusCompleted, SupportedPaymentNetworks: []string{"usd_cubix"}, WithdrawalPaymentNetworks: []string{}},
+				{ID: "b", Status: FiatBankAccountStatusCompleted},
+				{ID: "c", Status: FiatBankAccountStatusCompleted, SupportedPaymentNetworks: []string{"usd_swift"}},
+			},
+			account: "c",
+			network: "usd_swift",
+		},
+		{
+			name:     "none while no completed account takes withdrawals",
+			accounts: []FiatBankAccountResponse{{ID: "a", Status: FiatBankAccountStatusExpired, SupportedPaymentNetworks: []string{"usd_cubix"}}, {ID: "b", Status: FiatBankAccountStatusCompleted, WithdrawalPaymentNetworks: []string{}}},
+		},
+		{
+			name: "the first of every network where the withdrawal networks are null",
+			accounts: []FiatBankAccountResponse{{ID: "a", Status: FiatBankAccountStatusCompleted, SupportedPaymentNetworks: []string{
+				PaymentNetworkUSDCubix, PaymentNetworkUSDFedwire, PaymentNetworkUSDSWIFT, PaymentNetworkUSACH, PaymentNetworkOpenPaydSEPA, PaymentNetworkUKFPS, PaymentNetworkAEDIPI,
+			}}},
+			account: "a",
+			network: PaymentNetworkUSDCubix,
+		},
+		{
+			name: "the first of every network it lists for withdrawals",
+			accounts: []FiatBankAccountResponse{{
+				ID: "a", Status: FiatBankAccountStatusCompleted,
+				SupportedPaymentNetworks: []string{
+					PaymentNetworkUSDCubix, PaymentNetworkUSDFedwire, PaymentNetworkUSDSWIFT, PaymentNetworkUSACH, PaymentNetworkOpenPaydSEPA, PaymentNetworkUKFPS, PaymentNetworkAEDIPI,
+				},
+				WithdrawalPaymentNetworks: []string{
+					PaymentNetworkUSDSWIFT, PaymentNetworkUSDCubix, PaymentNetworkUSDFedwire, PaymentNetworkUSACH, PaymentNetworkOpenPaydSEPA, PaymentNetworkUKFPS, PaymentNetworkAEDIPI,
+				},
+			}},
+			account: "a",
+			network: PaymentNetworkUSDSWIFT,
+		},
+		{
+			name: "the first network of a USD account where the withdrawal networks are null",
+			accounts: []FiatBankAccountResponse{{
+				ID: "a", Status: FiatBankAccountStatusCompleted, Currency: currency.USD,
+				SupportedPaymentNetworks: []string{PaymentNetworkUSDCubix, PaymentNetworkUSDFedwire, PaymentNetworkUSDSWIFT, PaymentNetworkUSACH},
+			}},
+			account: "a",
+			network: PaymentNetworkUSDCubix,
+		},
+		{
+			name: "the first network of a USD account where the withdrawal networks are null and usd_cubix is last",
+			accounts: []FiatBankAccountResponse{{
+				ID: "a", Status: FiatBankAccountStatusCompleted, Currency: currency.USD,
+				SupportedPaymentNetworks: []string{PaymentNetworkUSDFedwire, PaymentNetworkUSDSWIFT, PaymentNetworkUSACH, PaymentNetworkUSDCubix},
+			}},
+			account: "a",
+			network: PaymentNetworkUSDFedwire,
+		},
+		{
+			name: "the first network a USD account lists for withdrawals",
+			accounts: []FiatBankAccountResponse{{
+				ID: "a", Status: FiatBankAccountStatusCompleted, Currency: currency.USD,
+				SupportedPaymentNetworks:  []string{PaymentNetworkUSDCubix, PaymentNetworkUSDFedwire, PaymentNetworkUSDSWIFT, PaymentNetworkUSACH},
+				WithdrawalPaymentNetworks: []string{PaymentNetworkUSDSWIFT, PaymentNetworkUSDCubix, PaymentNetworkUSDFedwire, PaymentNetworkUSACH},
+			}},
+			account: "a",
+			network: PaymentNetworkUSDSWIFT,
+		},
+		{
+			name: "the first network a USD account lists for withdrawals where usd_swift is last",
+			accounts: []FiatBankAccountResponse{{
+				ID: "a", Status: FiatBankAccountStatusCompleted, Currency: currency.USD,
+				SupportedPaymentNetworks:  []string{PaymentNetworkUSDCubix, PaymentNetworkUSDFedwire, PaymentNetworkUSDSWIFT, PaymentNetworkUSACH},
+				WithdrawalPaymentNetworks: []string{PaymentNetworkUSACH, PaymentNetworkUSDFedwire, PaymentNetworkUSDCubix, PaymentNetworkUSDSWIFT},
+			}},
+			account: "a",
+			network: PaymentNetworkUSACH,
+		},
+		{
+			name: "the first network of a USD account where the withdrawal networks are null and usd_swift is first",
+			accounts: []FiatBankAccountResponse{{
+				ID: "a", Status: FiatBankAccountStatusCompleted, Currency: currency.USD,
+				SupportedPaymentNetworks: []string{PaymentNetworkUSDSWIFT, PaymentNetworkUSACH, PaymentNetworkUSDCubix, PaymentNetworkUSDFedwire},
+			}},
+			account: "a",
+			network: PaymentNetworkUSDSWIFT,
+		},
+		{
+			name: "the first network of a USD account where the withdrawal networks are null and us_ach is first",
+			accounts: []FiatBankAccountResponse{{
+				ID: "a", Status: FiatBankAccountStatusCompleted, Currency: currency.USD,
+				SupportedPaymentNetworks: []string{PaymentNetworkUSACH, PaymentNetworkUSDCubix, PaymentNetworkUSDFedwire, PaymentNetworkUSDSWIFT},
+			}},
+			account: "a",
+			network: PaymentNetworkUSACH,
+		},
+		{
+			name: "the first network a USD account lists for withdrawals where usd_cubix is first",
+			accounts: []FiatBankAccountResponse{{
+				ID: "a", Status: FiatBankAccountStatusCompleted, Currency: currency.USD,
+				SupportedPaymentNetworks:  []string{PaymentNetworkUSDSWIFT, PaymentNetworkUSACH, PaymentNetworkUSDCubix, PaymentNetworkUSDFedwire},
+				WithdrawalPaymentNetworks: []string{PaymentNetworkUSDCubix, PaymentNetworkUSDFedwire, PaymentNetworkUSDSWIFT, PaymentNetworkUSACH},
+			}},
+			account: "a",
+			network: PaymentNetworkUSDCubix,
+		},
+		{
+			name: "the first network a USD account lists for withdrawals where usd_fedwire is first",
+			accounts: []FiatBankAccountResponse{{
+				ID: "a", Status: FiatBankAccountStatusCompleted, Currency: currency.USD,
+				SupportedPaymentNetworks:  []string{PaymentNetworkUSDSWIFT, PaymentNetworkUSACH, PaymentNetworkUSDCubix, PaymentNetworkUSDFedwire},
+				WithdrawalPaymentNetworks: []string{PaymentNetworkUSDFedwire, PaymentNetworkUSDSWIFT, PaymentNetworkUSACH, PaymentNetworkUSDCubix},
+			}},
+			account: "a",
+			network: PaymentNetworkUSDFedwire,
+		},
+		{
+			name:     "the first supported network where the withdrawal networks are null and usd_swift is not first",
+			accounts: []FiatBankAccountResponse{{ID: "a", Status: FiatBankAccountStatusCompleted, SupportedPaymentNetworks: []string{"usd_cubix", "usd_swift"}}},
+			account:  "a",
+			network:  "usd_cubix",
+		},
+		{
+			name: "the first completed account where a later one is in USD",
+			accounts: []FiatBankAccountResponse{
+				{ID: "a", Status: FiatBankAccountStatusCompleted, Currency: currency.EUR, SupportedPaymentNetworks: []string{"openpayd_exchange_sepa"}},
+				{ID: "b", Status: FiatBankAccountStatusCompleted, Currency: currency.USD, SupportedPaymentNetworks: []string{"usd_cubix"}},
+			},
+			account: "a",
+			network: "openpayd_exchange_sepa",
+		},
+		{
+			name: "the first completed account where a later one is in EUR",
+			accounts: []FiatBankAccountResponse{
+				{ID: "a", Status: FiatBankAccountStatusCompleted, Currency: currency.USD, SupportedPaymentNetworks: []string{"usd_cubix"}},
+				{ID: "b", Status: FiatBankAccountStatusCompleted, Currency: currency.EUR, SupportedPaymentNetworks: []string{"openpayd_exchange_sepa"}},
+			},
+			account: "a",
+			network: "usd_cubix",
+		},
+	} {
+		run(tc)
+	}
+	for _, a := range []struct {
+		code    currency.Code
+		network string
+	}{
+		{currency.USD, PaymentNetworkUSDCubix},
+		{currency.USD, PaymentNetworkUSDFedwire},
+		{currency.USD, PaymentNetworkUSDSWIFT},
+		{currency.USD, PaymentNetworkUSACH},
+		{currency.EUR, PaymentNetworkOpenPaydSEPA},
+		{currency.GBP, PaymentNetworkUKFPS},
+		{currency.AED, PaymentNetworkAEDIPI},
+	} {
+		run(testCase{
+			name:     "none where a completed " + a.code.String() + " account supporting " + a.network + " lists no withdrawal network",
+			accounts: []FiatBankAccountResponse{{ID: "a", Status: FiatBankAccountStatusCompleted, Currency: a.code, SupportedPaymentNetworks: []string{a.network}, WithdrawalPaymentNetworks: []string{}}},
+		})
+	}
+	usdNetworks := []string{PaymentNetworkUSDCubix, PaymentNetworkUSDFedwire, PaymentNetworkUSDSWIFT, PaymentNetworkUSACH}
+	for _, first := range usdNetworks {
+		for _, second := range usdNetworks {
+			if first == second {
+				continue
+			}
+			run(testCase{
+				name:     "the first network of a USD account where the withdrawal networks are null and it supports only " + first + " and " + second,
+				accounts: []FiatBankAccountResponse{{ID: "a", Status: FiatBankAccountStatusCompleted, Currency: currency.USD, SupportedPaymentNetworks: []string{first, second}}},
+				account:  "a",
+				network:  first,
+			})
+			run(testCase{
+				name: "the first network a USD account lists for withdrawals where it lists only " + first + " and " + second + " and supports them in the other order",
+				accounts: []FiatBankAccountResponse{{
+					ID: "a", Status: FiatBankAccountStatusCompleted, Currency: currency.USD,
+					SupportedPaymentNetworks: []string{second, first}, WithdrawalPaymentNetworks: []string{first, second},
+				}},
+				account: "a",
+				network: first,
+			})
+			run(testCase{
+				name:     "none where a completed USD account supporting only " + first + " and " + second + " lists no withdrawal network",
+				accounts: []FiatBankAccountResponse{{ID: "a", Status: FiatBankAccountStatusCompleted, Currency: currency.USD, SupportedPaymentNetworks: []string{first, second}, WithdrawalPaymentNetworks: []string{}}},
+			})
+			supported := []string{second, first}
+			for _, network := range usdNetworks {
+				if network != first && network != second {
+					supported = append(supported, network)
+				}
+			}
+			run(testCase{
+				name: "the first network a USD account lists for withdrawals where it lists only " + first + " and " + second + " and supports all four with " + second + " first",
+				accounts: []FiatBankAccountResponse{{
+					ID: "a", Status: FiatBankAccountStatusCompleted, Currency: currency.USD,
+					SupportedPaymentNetworks: supported, WithdrawalPaymentNetworks: []string{first, second},
+				}},
+				account: "a",
+				network: first,
+			})
+		}
+	}
+	otherStatuses := []string{
+		FiatBankAccountStatusPending, FiatBankAccountStatusSubmitted, FiatBankAccountStatusPendingAuthorise,
+		FiatBankAccountStatusAuthenticated, FiatBankAccountStatusTransactionEnabled, FiatBankAccountStatusPendingProof,
+		FiatBankAccountStatusProofSubmitted, FiatBankAccountStatusApproved, FiatBankAccountStatusRejected,
+		FiatBankAccountStatusEscalated, FiatBankAccountStatusDeleted, FiatBankAccountStatusExpired,
+	}
+	listing, supporting := make([]FiatBankAccountResponse, len(otherStatuses)), make([]FiatBankAccountResponse, len(otherStatuses))
+	for i, status := range otherStatuses {
+		listing[i] = FiatBankAccountResponse{ID: status, Status: status, SupportedPaymentNetworks: []string{"usd_cubix"}, WithdrawalPaymentNetworks: []string{"usd_cubix"}}
+		supporting[i] = FiatBankAccountResponse{ID: status, Status: status, SupportedPaymentNetworks: []string{"usd_cubix"}}
+	}
+	run(testCase{name: "none where no account is completed and each lists withdrawal networks", accounts: listing})
+	run(testCase{name: "none where no account is completed and every withdrawal list is null", accounts: supporting})
+	for _, status := range otherStatuses {
+		run(testCase{
+			name:     "none where the only account has status " + status,
+			accounts: []FiatBankAccountResponse{{ID: "a", Status: status, SupportedPaymentNetworks: []string{"usd_cubix"}, WithdrawalPaymentNetworks: []string{"usd_cubix"}}},
+		})
+		run(testCase{
+			name:     "none where the only account has status " + status + " and its withdrawal networks are null",
+			accounts: []FiatBankAccountResponse{{ID: "a", Status: status, SupportedPaymentNetworks: []string{"usd_cubix"}}},
+		})
+		run(testCase{
+			name: "past an account with status " + status,
+			accounts: []FiatBankAccountResponse{
+				{ID: "a", Status: status, SupportedPaymentNetworks: []string{"usd_cubix"}, WithdrawalPaymentNetworks: []string{"usd_cubix"}},
+				{ID: "b", Status: FiatBankAccountStatusCompleted, SupportedPaymentNetworks: []string{"usd_swift"}},
+			},
+			account: "b",
+			network: "usd_swift",
+		})
+		run(testCase{
+			name: "past an account with status " + status + " where its withdrawal networks are null",
+			accounts: []FiatBankAccountResponse{
+				{ID: "a", Status: status, SupportedPaymentNetworks: []string{"usd_cubix"}},
+				{ID: "b", Status: FiatBankAccountStatusCompleted, SupportedPaymentNetworks: []string{"usd_swift"}},
+			},
+			account: "b",
+			network: "usd_swift",
+		})
+	}
+}
+
+// fiatQuotaAllowsMinimumWithdrawal reports whether a payment network's quota, as decoded, shows room for a withdrawal of
+// the network's minimum amount: a transaction left today and this month, on the network and in its currency, and of
+// each amount quota left, more than nothing and no less than the minimum withdrawal in the same currency, taking the
+// amounts left on the network and in its currency as in the reply's currency and RemainingDailyQuotaInUSD and
+// RemainingMonthlyQuotaInUSD as in USD. A limit shows room only where the reply gives what is left of it, and either
+// amount in USD only where there is a minimum in USD, as nothing else gives the withdrawal's value in USD. On a network
+// in USD, its own minimum stands for a missing one in USD, both minimums apply to every amount, and the network's,
+// which the withdrawal sends, must be no less than the one in USD. Crypto.com sends null where there is no limit
+func fiatQuotaAllowsMinimumWithdrawal(q *FiatTransactionQuotaResponse) bool {
+	for _, count := range [][2]*types.Number{
+		{q.TransactionsPerDay, q.RemainingTransactionsDailyCount},
+		{q.TransactionsPerMonth, q.RemainingTransactionsMonthlyCount},
+		{q.CurrencyTransactionsPerDay, q.CurrencyRemainingTransactionsDailyCount},
+		{q.CurrencyTransactionsPerMonth, q.CurrencyRemainingTransactionsMonthlyCount},
+	} {
+		if limit, left := count[0], count[1]; left == nil && limit != nil || left != nil && left.Float64() < 1 {
+			return false
+		}
+	}
+	minimum, minimumInUSD := q.MinimumWithdrawalAmount.Amount, q.MinimumWithdrawalAmountInUSD.Amount
+	if q.Currency.Equal(currency.USD) {
+		switch {
+		case minimum == nil:
+			minimum = minimumInUSD
+		case minimumInUSD == nil || minimum.Float64() >= minimumInUSD.Float64():
+			minimumInUSD = minimum
+		default:
+			return false
+		}
+	}
+	if minimumInUSD == nil && (q.RemainingDailyQuotaInUSD.Amount != nil || q.RemainingMonthlyQuotaInUSD.Amount != nil) {
+		return false
+	}
+	leaves := func(limit, left FiatCurrencyAmount, minimum *types.Number) bool {
+		if left.Amount == nil {
+			return limit.Amount == nil
+		}
+		return left.Amount.Float64() > 0 && (minimum == nil || left.Amount.Float64() >= minimum.Float64())
+	}
+	return leaves(q.DailyQuota, q.RemainingDailyQuota, minimum) && leaves(q.MonthlyQuota, q.RemainingMonthlyQuota, minimum) &&
+		leaves(q.CurrencyDailyQuota, q.CurrencyRemainingDailyQuota, minimum) &&
+		leaves(q.CurrencyMonthlyQuota, q.CurrencyRemainingMonthlyQuota, minimum) &&
+		leaves(q.DailyQuotaInUSD, q.RemainingDailyQuotaInUSD, minimumInUSD) &&
+		leaves(q.MonthlyQuotaInUSD, q.RemainingMonthlyQuotaInUSD, minimumInUSD)
+}
+
+func TestFiatQuotaAllowsMinimumWithdrawal(t *testing.T) {
+	t.Parallel()
+	number := func(f float64) *types.Number {
+		n := types.Number(f)
+		return &n
+	}
+	countsOf := func(q *FiatTransactionQuotaResponse) []**types.Number {
+		return []**types.Number{&q.RemainingTransactionsDailyCount, &q.RemainingTransactionsMonthlyCount, &q.CurrencyRemainingTransactionsDailyCount, &q.CurrencyRemainingTransactionsMonthlyCount}
+	}
+	amountsOf := func(q *FiatTransactionQuotaResponse) []**types.Number {
+		return []**types.Number{&q.RemainingDailyQuota.Amount, &q.RemainingMonthlyQuota.Amount, &q.CurrencyRemainingDailyQuota.Amount, &q.CurrencyRemainingMonthlyQuota.Amount}
+	}
+	amountsInUSDOf := func(q *FiatTransactionQuotaResponse) []**types.Number {
+		return []**types.Number{&q.RemainingDailyQuotaInUSD.Amount, &q.RemainingMonthlyQuotaInUSD.Amount}
+	}
+	countLimitsOf := func(q *FiatTransactionQuotaResponse) []**types.Number {
+		return []**types.Number{&q.TransactionsPerDay, &q.TransactionsPerMonth, &q.CurrencyTransactionsPerDay, &q.CurrencyTransactionsPerMonth}
+	}
+	limitsOf := func(q *FiatTransactionQuotaResponse) []**types.Number {
+		return []**types.Number{&q.DailyQuota.Amount, &q.MonthlyQuota.Amount, &q.CurrencyDailyQuota.Amount, &q.CurrencyMonthlyQuota.Amount}
+	}
+	limitsInUSDOf := func(q *FiatTransactionQuotaResponse) []**types.Number {
+		return []**types.Number{&q.DailyQuotaInUSD.Amount, &q.MonthlyQuotaInUSD.Amount}
+	}
+	usedOf := func(q *FiatTransactionQuotaResponse) []**types.Number {
+		return []**types.Number{&q.UsedDailyQuota.Amount, &q.UsedMonthlyQuota.Amount, &q.CurrencyUsedDailyQuota.Amount, &q.CurrencyUsedMonthlyQuota.Amount}
+	}
+	usedInUSDOf := func(q *FiatTransactionQuotaResponse) []**types.Number {
+		return []**types.Number{&q.UsedDailyQuotaInUSD.Amount, &q.UsedMonthlyQuotaInUSD.Amount}
+	}
+	madeOf := func(q *FiatTransactionQuotaResponse) []*types.Number {
+		return []*types.Number{&q.TransactionsDailyCount, &q.TransactionsMonthlyCount, &q.CurrencyTransactionsDailyCount, &q.CurrencyTransactionsMonthlyCount}
+	}
+	limitAmountsOf := func(q *FiatTransactionQuotaResponse) []*FiatCurrencyAmount {
+		return []*FiatCurrencyAmount{&q.DailyQuota, &q.MonthlyQuota, &q.CurrencyDailyQuota, &q.CurrencyMonthlyQuota}
+	}
+	usedAmountsOf := func(q *FiatTransactionQuotaResponse) []*FiatCurrencyAmount {
+		return []*FiatCurrencyAmount{&q.UsedDailyQuota, &q.UsedMonthlyQuota, &q.CurrencyUsedDailyQuota, &q.CurrencyUsedMonthlyQuota}
+	}
+	leftAmountsOf := func(q *FiatTransactionQuotaResponse) []*FiatCurrencyAmount {
+		return []*FiatCurrencyAmount{&q.RemainingDailyQuota, &q.RemainingMonthlyQuota, &q.CurrencyRemainingDailyQuota, &q.CurrencyRemainingMonthlyQuota}
+	}
+	limitAmountsInUSDOf := func(q *FiatTransactionQuotaResponse) []*FiatCurrencyAmount {
+		return []*FiatCurrencyAmount{&q.DailyQuotaInUSD, &q.MonthlyQuotaInUSD}
+	}
+	usedAmountsInUSDOf := func(q *FiatTransactionQuotaResponse) []*FiatCurrencyAmount {
+		return []*FiatCurrencyAmount{&q.UsedDailyQuotaInUSD, &q.UsedMonthlyQuotaInUSD}
+	}
+	leftAmountsInUSDOf := func(q *FiatTransactionQuotaResponse) []*FiatCurrencyAmount {
+		return []*FiatCurrencyAmount{&q.RemainingDailyQuotaInUSD, &q.RemainingMonthlyQuotaInUSD}
+	}
+	quotaNames := []string{"on the network today", "on the network this month", "in the currency today", "in the currency this month"}
+	quotaInUSDNames := []string{"in USD today", "in USD this month"}
+	type quotaChange func(*FiatTransactionQuotaResponse)
+	set := func(of func(*FiatTransactionQuotaResponse) []**types.Number, i int, amount float64) quotaChange {
+		return func(q *FiatTransactionQuotaResponse) { *of(q)[i] = number(amount) }
+	}
+	unset := func(of func(*FiatTransactionQuotaResponse) []**types.Number, i int) quotaChange {
+		return func(q *FiatTransactionQuotaResponse) { *of(q)[i] = nil }
+	}
+	minimums := func(minimum, minimumInUSD *types.Number) quotaChange {
+		return func(q *FiatTransactionQuotaResponse) {
+			q.MinimumWithdrawalAmount.Amount, q.MinimumWithdrawalAmountInUSD.Amount = minimum, minimumInUSD
+		}
+	}
+	leaveEach := func(transactions, amount, amountInUSD float64) quotaChange {
+		return func(q *FiatTransactionQuotaResponse) {
+			for _, n := range countsOf(q) {
+				*n = number(transactions)
+			}
+			for _, n := range amountsOf(q) {
+				*n = number(amount)
+			}
+			for _, n := range amountsInUSDOf(q) {
+				*n = number(amountInUSD)
+			}
+		}
+	}
+	limitEach := func(transactions, amount, amountInUSD float64) quotaChange {
+		return func(q *FiatTransactionQuotaResponse) {
+			for _, n := range countLimitsOf(q) {
+				*n = number(transactions)
+			}
+			for _, n := range limitsOf(q) {
+				*n = number(amount)
+			}
+			for _, n := range limitsInUSDOf(q) {
+				*n = number(amountInUSD)
+			}
+		}
+	}
+	useEach := func(transactions, amount, amountInUSD float64) quotaChange {
+		return func(q *FiatTransactionQuotaResponse) {
+			for _, n := range madeOf(q) {
+				*n = types.Number(transactions)
+			}
+			for _, n := range usedOf(q) {
+				*n = number(amount)
+			}
+			for _, n := range usedInUSDOf(q) {
+				*n = number(amountInUSD)
+			}
+		}
+	}
+	plenty := leaveEach(3, 100, 100)
+	mostlyUsed := func(q *FiatTransactionQuotaResponse) {
+		limitEach(10, 1000, 1000)(q)
+		useEach(7, 900, 900)(q)
+		plenty(q)
+	}
+	type testCase struct {
+		name    string
+		network currency.Code
+		modify  []quotaChange
+		allowed bool
+	}
+	// The amounts the documentation marks optional, in the network's currency and in USD
+	optional := func(q *FiatTransactionQuotaResponse) []*FiatCurrencyAmount {
+		return []*FiatCurrencyAmount{
+			&q.CurrencyDailyQuota, &q.CurrencyMonthlyQuota, &q.CurrencyUsedDailyQuota, &q.CurrencyUsedMonthlyQuota,
+			&q.CurrencyRemainingDailyQuota, &q.CurrencyRemainingMonthlyQuota,
+		}
+	}
+	optionalInUSD := func(q *FiatTransactionQuotaResponse) []*FiatCurrencyAmount {
+		return []*FiatCurrencyAmount{
+			&q.MinimumWithdrawalAmountInUSD, &q.DailyQuotaInUSD, &q.MonthlyQuotaInUSD, &q.UsedDailyQuotaInUSD,
+			&q.UsedMonthlyQuotaInUSD, &q.RemainingDailyQuotaInUSD, &q.RemainingMonthlyQuotaInUSD,
+		}
+	}
+	nameCurrency := func(code currency.Code, amounts ...*FiatCurrencyAmount) {
+		for _, a := range amounts {
+			a.Currency = code
+		}
+	}
+	nameEach := func(q *FiatTransactionQuotaResponse) {
+		nameCurrency(q.Currency, append(optional(q), &q.MinimumWithdrawalAmount, &q.DailyQuota, &q.MonthlyQuota, &q.UsedDailyQuota,
+			&q.UsedMonthlyQuota, &q.RemainingDailyQuota, &q.RemainingMonthlyQuota)...)
+		nameCurrency(currency.USD, optionalInUSD(q)...)
+	}
+	// Crypto.com names each amount's currency and may leave out the amounts its documentation marks optional, and a
+	// reply naming fewer currencies, or none, decodes too and must get the same answer
+	type quotaForm struct {
+		name  string
+		apply func(*FiatTransactionQuotaResponse)
+	}
+	groups := []quotaForm{
+		{name: "the minimums", apply: func(q *FiatTransactionQuotaResponse) {
+			nameCurrency(q.Currency, &q.MinimumWithdrawalAmount)
+			nameCurrency(currency.USD, &q.MinimumWithdrawalAmountInUSD)
+		}},
+		{name: "the limits", apply: func(q *FiatTransactionQuotaResponse) {
+			nameCurrency(q.Currency, limitAmountsOf(q)...)
+			nameCurrency(currency.USD, limitAmountsInUSDOf(q)...)
+		}},
+		{name: "the amounts used", apply: func(q *FiatTransactionQuotaResponse) {
+			nameCurrency(q.Currency, usedAmountsOf(q)...)
+			nameCurrency(currency.USD, usedAmountsInUSDOf(q)...)
+		}},
+		{name: "the amounts left", apply: func(q *FiatTransactionQuotaResponse) {
+			nameCurrency(q.Currency, leftAmountsOf(q)...)
+			nameCurrency(currency.USD, leftAmountsInUSDOf(q)...)
+		}},
+	}
+	labelled := make([]quotaForm, 0, 2*len(groups))
+	for _, group := range groups {
+		labelled = append(labelled, quotaForm{name: "the case's currencies and those of " + group.name, apply: group.apply})
+	}
+	for g, group := range groups {
+		labelled = append(labelled, quotaForm{name: "the case's currencies and those of every amount but " + group.name, apply: func(q *FiatTransactionQuotaResponse) {
+			for other, rest := range groups {
+				if other != g {
+					rest.apply(q)
+				}
+			}
+		}})
+	}
+	forms := slices.Concat([]quotaForm{
+		{name: "amounts naming their currency", apply: nameEach},
+		{name: "amounts naming their currency and the optional ones without an amount left out", apply: func(q *FiatTransactionQuotaResponse) {
+			nameEach(q)
+			for _, a := range slices.Concat(optional(q), optionalInUSD(q)) {
+				if a.Amount == nil {
+					*a = FiatCurrencyAmount{}
+				}
+			}
+		}},
+		{name: "the minimums and the amounts left naming their currency", apply: func(q *FiatTransactionQuotaResponse) {
+			nameCurrency(q.Currency, &q.MinimumWithdrawalAmount, &q.RemainingDailyQuota, &q.RemainingMonthlyQuota, &q.CurrencyRemainingDailyQuota, &q.CurrencyRemainingMonthlyQuota)
+			nameCurrency(currency.USD, &q.MinimumWithdrawalAmountInUSD, &q.RemainingDailyQuotaInUSD, &q.RemainingMonthlyQuotaInUSD)
+		}},
+		{name: "amounts naming only the currencies the case sets", apply: func(*FiatTransactionQuotaResponse) {}},
+	}, labelled)
+	// Each case starts on a network in EUR, unless it names another, with a minimum withdrawal of 25 in the network's
+	// currency and 30 in USD
+	run := func(tc testCase) {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			network := tc.network
+			if network.IsEmpty() {
+				network = currency.EUR
+			}
+			for _, form := range forms {
+				t.Run(form.name, func(t *testing.T) {
+					t.Parallel()
+					q := &FiatTransactionQuotaResponse{
+						Currency:                     network,
+						MinimumWithdrawalAmount:      FiatCurrencyAmount{Amount: number(25)},
+						MinimumWithdrawalAmountInUSD: FiatCurrencyAmount{Amount: number(30)},
+					}
+					for _, modify := range tc.modify {
+						modify(q)
+					}
+					form.apply(q)
+					assert.Equal(t, tc.allowed, fiatQuotaAllowsMinimumWithdrawal(q), "fiatQuotaAllowsMinimumWithdrawal should report whether the quota leaves a withdrawal of the minimum amount")
+				})
+			}
+		})
+	}
+	for _, tc := range []testCase{
+		{name: "no limit", allowed: true},
+		{name: "a transaction and the minimum left of each quota", modify: []quotaChange{leaveEach(1, 25, 30)}, allowed: true},
+		{name: "a EUR network's minimum below the minimum in USD with plenty left", modify: []quotaChange{plenty}, allowed: true},
+		{name: "a limit on each quota with plenty left", modify: []quotaChange{limitEach(10, 1000, 1000), plenty}, allowed: true},
+		{name: "a limit on each quota with a transaction and the minimum left of each", modify: []quotaChange{limitEach(10, 1000, 1000), leaveEach(1, 25, 30)}, allowed: true},
+		{name: "plenty left where the case sets only the minimums' currencies", modify: []quotaChange{plenty, func(q *FiatTransactionQuotaResponse) {
+			nameCurrency(currency.EUR, &q.MinimumWithdrawalAmount)
+			nameCurrency(currency.USD, &q.MinimumWithdrawalAmountInUSD)
+		}}, allowed: true},
+		{name: "a limit on each quota with plenty left where the case sets only the limits' currencies", modify: []quotaChange{limitEach(10, 1000, 1000), plenty, func(q *FiatTransactionQuotaResponse) {
+			nameCurrency(currency.EUR, &q.DailyQuota, &q.MonthlyQuota, &q.CurrencyDailyQuota, &q.CurrencyMonthlyQuota)
+			nameCurrency(currency.USD, &q.DailyQuotaInUSD, &q.MonthlyQuotaInUSD)
+		}}, allowed: true},
+		{name: "a limit on each quota mostly used with plenty left where the case sets only the currency of the minimum", modify: []quotaChange{mostlyUsed, func(q *FiatTransactionQuotaResponse) {
+			nameCurrency(q.Currency, &q.MinimumWithdrawalAmount)
+		}}, allowed: true},
+		{name: "a limit on each quota mostly used with plenty left where the case sets only the currency of the minimum in USD", modify: []quotaChange{mostlyUsed, func(q *FiatTransactionQuotaResponse) {
+			nameCurrency(currency.USD, &q.MinimumWithdrawalAmountInUSD)
+		}}, allowed: true},
+		{name: "a USD network's minimum below the minimum in USD", network: currency.USD, modify: []quotaChange{minimums(number(25), number(30))}},
+		{name: "a USD network's minimum below the minimum in USD with plenty left", network: currency.USD, modify: []quotaChange{plenty, minimums(number(25), number(30))}},
+		{name: "a USD network's minimum equal to the minimum in USD", network: currency.USD, modify: []quotaChange{minimums(number(30), number(30))}, allowed: true},
+		{name: "a GBP network's minimum below the minimum in USD with plenty left", network: currency.GBP, modify: []quotaChange{plenty}, allowed: true},
+		{name: "an AED network's minimum below the minimum in USD with plenty left", network: currency.AED, modify: []quotaChange{plenty}, allowed: true},
+		{name: "a EUR network without a minimum in USD where nothing in USD is limited", modify: []quotaChange{minimums(number(25), nil)}, allowed: true},
+		{name: "plenty left in USD today and this month where a EUR network has no minimum in USD", modify: []quotaChange{minimums(number(25), nil), set(amountsInUSDOf, 0, 100), set(amountsInUSDOf, 1, 100)}},
+		{name: "some left in USD today where a EUR network has no minimum in USD and the case sets the minimums' currencies", modify: []quotaChange{func(q *FiatTransactionQuotaResponse) {
+			q.MinimumWithdrawalAmount.Currency = currency.EUR
+			q.MinimumWithdrawalAmountInUSD = FiatCurrencyAmount{Currency: currency.USD}
+			q.RemainingDailyQuotaInUSD.Amount = number(10)
+		}}},
+	} {
+		run(tc)
+	}
+	for i, name := range quotaNames {
+		for _, tc := range []testCase{
+			{name: "no transaction left " + name, modify: []quotaChange{set(countsOf, i, 0)}},
+			{name: "one transaction left " + name, modify: []quotaChange{set(countsOf, i, 1)}, allowed: true},
+			{name: "no transaction left " + name + " with plenty of the rest", modify: []quotaChange{plenty, set(countsOf, i, 0)}},
+			{name: "no transaction left " + name + " where each quota has a limit, with plenty of the rest", modify: []quotaChange{limitEach(10, 1000, 1000), plenty, set(countsOf, i, 0)}},
+			{name: "a negative transaction count left " + name, modify: []quotaChange{set(countsOf, i, -1)}},
+			{name: "less than the minimum left " + name, modify: []quotaChange{set(amountsOf, i, 24.99)}},
+			{name: "the minimum left " + name, modify: []quotaChange{set(amountsOf, i, 25)}, allowed: true},
+			{name: "between the network's minimum and the minimum in USD left " + name, modify: []quotaChange{set(amountsOf, i, 29.99)}, allowed: true},
+			{name: "less than the minimum left " + name + " with plenty of the rest", modify: []quotaChange{plenty, set(amountsOf, i, 24.99)}},
+			{name: "less than the minimum left " + name + " where each quota has a limit, with plenty of the rest", modify: []quotaChange{limitEach(10, 1000, 1000), plenty, set(amountsOf, i, 24.99)}},
+			{name: "nothing left " + name + " where there is no minimum", modify: []quotaChange{minimums(nil, nil), set(amountsOf, i, 0)}},
+			{name: "a little left " + name + " where there is no minimum", modify: []quotaChange{minimums(nil, nil), set(amountsOf, i, 0.01)}, allowed: true},
+			{name: "less than a USD network's minimum above the minimum in USD left " + name, network: currency.USD, modify: []quotaChange{minimums(number(30), number(25)), set(amountsOf, i, 29.99)}},
+			{name: "a USD network's minimum above the minimum in USD left " + name, network: currency.USD, modify: []quotaChange{minimums(number(30), number(25)), set(amountsOf, i, 30)}, allowed: true},
+			{name: "less than the minimum in USD left " + name + " where a USD network has no minimum of its own", network: currency.USD, modify: []quotaChange{minimums(nil, number(30)), set(amountsOf, i, 29.99)}},
+			{name: "the minimum in USD left " + name + " where a USD network has no minimum of its own", network: currency.USD, modify: []quotaChange{minimums(nil, number(30)), set(amountsOf, i, 30)}, allowed: true},
+			{name: "less than the minimum left " + name + " where a USD network's minimums are equal", network: currency.USD, modify: []quotaChange{minimums(number(30), number(30)), set(amountsOf, i, 29.99)}},
+			{name: "the minimum left " + name + " where a USD network's minimums are equal", network: currency.USD, modify: []quotaChange{minimums(number(30), number(30)), set(amountsOf, i, 30)}, allowed: true},
+			{name: "less than a USD network's minimum left " + name + " where there is no minimum in USD", network: currency.USD, modify: []quotaChange{minimums(number(25), nil), set(amountsOf, i, 24.99)}},
+			{name: "a USD network's minimum left " + name + " where there is no minimum in USD", network: currency.USD, modify: []quotaChange{minimums(number(25), nil), set(amountsOf, i, 25)}, allowed: true},
+			{name: "less than the minimum left " + name + " where a EUR network's minimum is a higher number", modify: []quotaChange{minimums(number(35), number(30)), set(amountsOf, i, 34.99)}},
+			{name: "the minimum left " + name + " where a EUR network's minimum is a higher number", modify: []quotaChange{minimums(number(35), number(30)), set(amountsOf, i, 35)}, allowed: true},
+			{name: "a limit without the transactions left " + name, modify: []quotaChange{set(countLimitsOf, i, 10)}},
+			{name: "a limit without the transactions left " + name + " with plenty of the rest", modify: []quotaChange{plenty, set(countLimitsOf, i, 10), unset(countsOf, i)}},
+			{name: "a limit without the transactions left " + name + " where each quota has a limit, with plenty of the rest", modify: []quotaChange{limitEach(10, 1000, 1000), plenty, unset(countsOf, i)}},
+			{name: "a limit and two transactions made without the transactions left " + name + " with plenty of the rest", modify: []quotaChange{plenty, set(countLimitsOf, i, 10), func(q *FiatTransactionQuotaResponse) { *madeOf(q)[i] = 2 }, unset(countsOf, i)}},
+			{name: "most of a transaction limit made without the transactions left " + name + " where each other quota is mostly used with plenty left", modify: []quotaChange{mostlyUsed, unset(countsOf, i)}},
+			{name: "a limit and one transaction left " + name, modify: []quotaChange{set(countLimitsOf, i, 10), set(countsOf, i, 1)}, allowed: true},
+			{name: "a limit without the amount left " + name, modify: []quotaChange{set(limitsOf, i, 100)}},
+			{name: "a limit without the amount left " + name + " with plenty of the rest", modify: []quotaChange{plenty, set(limitsOf, i, 1000), unset(amountsOf, i)}},
+			{name: "a limit without the amount left " + name + " where each quota has a limit, with plenty of the rest", modify: []quotaChange{limitEach(10, 1000, 1000), plenty, unset(amountsOf, i)}},
+			{name: "a limit and some used without the amount left " + name + " with plenty of the rest", modify: []quotaChange{plenty, set(limitsOf, i, 1000), set(usedOf, i, 100), unset(amountsOf, i)}},
+			{name: "a limit and none used without the amount left " + name + " with plenty of the rest", modify: []quotaChange{plenty, set(limitsOf, i, 1000), set(usedOf, i, 0), unset(amountsOf, i)}},
+			{name: "a limit and none used without the amount left " + name + " where each quota has a limit and none is used, with plenty of the rest", modify: []quotaChange{limitEach(10, 1000, 1000), useEach(0, 0, 0), plenty, unset(amountsOf, i)}},
+			{name: "most of a limit used without the amount left " + name + " where each other quota is mostly used with plenty left", modify: []quotaChange{mostlyUsed, unset(amountsOf, i)}},
+			{name: "a limit and the minimum left " + name, modify: []quotaChange{set(limitsOf, i, 100), set(amountsOf, i, 25)}, allowed: true},
+			{name: "less than the minimum left of a limit " + name, modify: []quotaChange{set(limitsOf, i, 100), set(usedOf, i, 75.01), set(amountsOf, i, 24.99)}},
+			{name: "nothing left of a limit " + name, modify: []quotaChange{set(limitsOf, i, 100), set(usedOf, i, 100), set(amountsOf, i, 0)}},
+			{name: "nothing left of a limit " + name + " with plenty of the rest", modify: []quotaChange{plenty, set(limitsOf, i, 100), set(usedOf, i, 100), set(amountsOf, i, 0)}},
+			{name: "nothing left of a limit " + name + " where each quota has a limit, with plenty of the rest", modify: []quotaChange{limitEach(10, 1000, 1000), plenty, set(limitsOf, i, 100), set(usedOf, i, 100), set(amountsOf, i, 0)}},
+			{name: "all of a limit used with nothing left " + name + " where each other quota is mostly used with plenty left", modify: []quotaChange{mostlyUsed, set(usedOf, i, 1000), set(amountsOf, i, 0)}},
+			{name: "no limit where some is used " + name, modify: []quotaChange{set(usedOf, i, 10)}, allowed: true},
+			{name: "a limit on each quota mostly used with plenty left where the case sets only the currency of the limit " + name, modify: []quotaChange{mostlyUsed, func(q *FiatTransactionQuotaResponse) { nameCurrency(q.Currency, limitAmountsOf(q)[i]) }}, allowed: true},
+			{name: "a limit on each quota mostly used with plenty left where the case sets only the currency of the amount used " + name, modify: []quotaChange{mostlyUsed, func(q *FiatTransactionQuotaResponse) { nameCurrency(q.Currency, usedAmountsOf(q)[i]) }}, allowed: true},
+			{name: "a limit on each quota mostly used with plenty left where the case sets only the currency of the amount left " + name, modify: []quotaChange{mostlyUsed, func(q *FiatTransactionQuotaResponse) { nameCurrency(q.Currency, leftAmountsOf(q)[i]) }}, allowed: true},
+		} {
+			run(tc)
+		}
+	}
+	for i, name := range quotaInUSDNames {
+		for _, tc := range []testCase{
+			{name: "less than the minimum left " + name, modify: []quotaChange{set(amountsInUSDOf, i, 29.99)}},
+			{name: "the minimum left " + name, modify: []quotaChange{set(amountsInUSDOf, i, 30)}, allowed: true},
+			{name: "the minimum left " + name + " where a EUR network's minimum is a higher number", modify: []quotaChange{minimums(number(35), number(30)), set(amountsInUSDOf, i, 30)}, allowed: true},
+			{name: "less than the minimum left " + name + " with plenty of the rest", modify: []quotaChange{plenty, set(amountsInUSDOf, i, 29.99)}},
+			{name: "less than the minimum left " + name + " where each quota has a limit, with plenty of the rest", modify: []quotaChange{limitEach(10, 1000, 1000), plenty, set(amountsInUSDOf, i, 29.99)}},
+			{name: "nothing left " + name + " where there is no minimum", modify: []quotaChange{minimums(nil, nil), set(amountsInUSDOf, i, 0)}},
+			{name: "a little left " + name + " where there is no minimum", modify: []quotaChange{minimums(nil, nil), set(amountsInUSDOf, i, 0.01)}},
+			{name: "less than a USD network's minimum above the minimum in USD left " + name, network: currency.USD, modify: []quotaChange{minimums(number(30), number(25)), set(amountsInUSDOf, i, 29.99)}},
+			{name: "a USD network's minimum above the minimum in USD left " + name, network: currency.USD, modify: []quotaChange{minimums(number(30), number(25)), set(amountsInUSDOf, i, 30)}, allowed: true},
+			{name: "less than a USD network's minimum left " + name + " where there is no minimum in USD", network: currency.USD, modify: []quotaChange{minimums(number(25), nil), set(amountsInUSDOf, i, 24.99)}},
+			{name: "a USD network's minimum left " + name + " where there is no minimum in USD", network: currency.USD, modify: []quotaChange{minimums(number(25), nil), set(amountsInUSDOf, i, 25)}, allowed: true},
+			{name: "less than the minimum left " + name + " where a USD network's minimums are equal", network: currency.USD, modify: []quotaChange{minimums(number(30), number(30)), set(amountsInUSDOf, i, 29.99)}},
+			{name: "the minimum left " + name + " where a USD network's minimums are equal", network: currency.USD, modify: []quotaChange{minimums(number(30), number(30)), set(amountsInUSDOf, i, 30)}, allowed: true},
+			{name: "some left " + name + " where a EUR network has no minimum in USD", modify: []quotaChange{minimums(number(25), nil), set(amountsInUSDOf, i, 10)}},
+			{name: "plenty left " + name + " where a EUR network has no minimum in USD", modify: []quotaChange{minimums(number(25), nil), set(amountsInUSDOf, i, 100)}},
+			{name: "a limit without the amount left " + name, modify: []quotaChange{set(limitsInUSDOf, i, 100)}},
+			{name: "a limit without the amount left " + name + " with plenty of the rest", modify: []quotaChange{plenty, set(limitsInUSDOf, i, 1000), unset(amountsInUSDOf, i)}},
+			{name: "a limit without the amount left " + name + " where each quota has a limit, with plenty of the rest", modify: []quotaChange{limitEach(10, 1000, 1000), plenty, unset(amountsInUSDOf, i)}},
+			{name: "a limit and some used without the amount left " + name + " with plenty of the rest", modify: []quotaChange{plenty, set(limitsInUSDOf, i, 1000), set(usedInUSDOf, i, 100), unset(amountsInUSDOf, i)}},
+			{name: "a limit and none used without the amount left " + name + " with plenty of the rest", modify: []quotaChange{plenty, set(limitsInUSDOf, i, 1000), set(usedInUSDOf, i, 0), unset(amountsInUSDOf, i)}},
+			{name: "a limit and none used without the amount left " + name + " where each quota has a limit and none is used, with plenty of the rest", modify: []quotaChange{limitEach(10, 1000, 1000), useEach(0, 0, 0), plenty, unset(amountsInUSDOf, i)}},
+			{name: "most of a limit used without the amount left " + name + " where each other quota is mostly used with plenty left", modify: []quotaChange{mostlyUsed, unset(amountsInUSDOf, i)}},
+			{name: "a limit and the minimum left " + name, modify: []quotaChange{set(limitsInUSDOf, i, 100), set(amountsInUSDOf, i, 30)}, allowed: true},
+			{name: "less than the minimum left of a limit " + name, modify: []quotaChange{set(limitsInUSDOf, i, 100), set(usedInUSDOf, i, 70.01), set(amountsInUSDOf, i, 29.99)}},
+			{name: "nothing left of a limit " + name, modify: []quotaChange{set(limitsInUSDOf, i, 100), set(usedInUSDOf, i, 100), set(amountsInUSDOf, i, 0)}},
+			{name: "nothing left of a limit " + name + " with plenty of the rest", modify: []quotaChange{plenty, set(limitsInUSDOf, i, 100), set(usedInUSDOf, i, 100), set(amountsInUSDOf, i, 0)}},
+			{name: "nothing left of a limit " + name + " where each quota has a limit, with plenty of the rest", modify: []quotaChange{limitEach(10, 1000, 1000), plenty, set(limitsInUSDOf, i, 100), set(usedInUSDOf, i, 100), set(amountsInUSDOf, i, 0)}},
+			{name: "all of a limit used with nothing left " + name + " where each other quota is mostly used with plenty left", modify: []quotaChange{mostlyUsed, set(usedInUSDOf, i, 1000), set(amountsInUSDOf, i, 0)}},
+			{name: "no limit where some is used " + name, modify: []quotaChange{set(usedInUSDOf, i, 10)}, allowed: true},
+			{name: "a limit on each quota mostly used with plenty left where the case sets only the currency of the limit " + name, modify: []quotaChange{mostlyUsed, func(q *FiatTransactionQuotaResponse) { nameCurrency(currency.USD, limitAmountsInUSDOf(q)[i]) }}, allowed: true},
+			{name: "a limit on each quota mostly used with plenty left where the case sets only the currency of the amount used " + name, modify: []quotaChange{mostlyUsed, func(q *FiatTransactionQuotaResponse) { nameCurrency(currency.USD, usedAmountsInUSDOf(q)[i]) }}, allowed: true},
+			{name: "a limit on each quota mostly used with plenty left where the case sets only the currency of the amount left " + name, modify: []quotaChange{mostlyUsed, func(q *FiatTransactionQuotaResponse) { nameCurrency(currency.USD, leftAmountsInUSDOf(q)[i]) }}, allowed: true},
+			{name: "a limit used up without the amount left " + name + " where an AED network has no minimum in USD", network: currency.AED, modify: []quotaChange{minimums(number(367.25), nil), set(limitsInUSDOf, i, 100), set(usedInUSDOf, i, 100)}},
+		} {
+			run(tc)
+		}
 	}
 }
 

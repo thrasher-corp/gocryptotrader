@@ -105,10 +105,11 @@ func cancelAdvancedOrderIfTestFails(t *testing.T, orderID string) {
 	})
 }
 
-// contingencyTestOrders returns an OCO's, OTO's or OTOCO's orders, each with a client order ID of its own in live mode, so
-// that strategies the tests place are not refused as duplicates; mock mode keeps the orders as recorded
-func contingencyTestOrders(orders []AdvancedOrderLegRequest) []AdvancedOrderLegRequest {
-	if mockTests {
+// contingencyTestOrders returns an OCO's, OTO's or OTOCO's orders, each with a client order ID of its own when they go
+// to Crypto.com, so that strategies the tests place are not refused as duplicates; orders sent to a mock are left as
+// recorded
+func contingencyTestOrders(toCryptoDotCom bool, orders []AdvancedOrderLegRequest) []AdvancedOrderLegRequest {
+	if !toCryptoDotCom {
 		return orders
 	}
 	clientOrderID := newTradingTestClientOrderID()
@@ -126,15 +127,15 @@ func cancelContingencyAfterTest(t *testing.T, listID string, cancel func(*Exchan
 	})
 }
 
-// cancelContingencyIfTestFails tries to cancel an OCO, OTO or OTOCO a live test placed to cancel itself, should the
-// test fail
-func cancelContingencyIfTestFails(t *testing.T, listID string, cancel func(*Exchange, context.Context, string) error) {
+// cancelContingencyIfTestFails tries to cancel an OCO, OTO or OTOCO a test placed to cancel itself, should the test
+// fail, through cancel, which goes to where the test placed the list
+func cancelContingencyIfTestFails(t *testing.T, listID string, cancel func(context.Context, string) error) {
 	t.Helper()
 	t.Cleanup(func() {
 		if !t.Failed() {
 			return
 		}
-		if err := cancel(e, context.WithoutCancel(t.Context()), listID); err != nil {
+		if err := cancel(context.WithoutCancel(t.Context()), listID); err != nil {
 			t.Logf("Cancelling list %s, which the test placed, failed: %v", listID, err)
 		}
 	})
@@ -434,13 +435,13 @@ func TestCreateAdvancedOrder(t *testing.T) { //nolint:tparallel // the refusals 
 	_, err = newUnavailableServerExchange(t).CreateAdvancedOrder(t.Context(), &req)
 	assert.ErrorIs(t, err, request.ErrBadStatus, "CreateAdvancedOrder should error for an unavailable server")
 
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-	if !mockTests {
+	if !mockTests || e.HTTPRecording {
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		req.ClientOrderID = newTradingTestClientOrderID()
 	}
 	result, err := e.CreateAdvancedOrder(t.Context(), &req)
 	require.NoError(t, err, "CreateAdvancedOrder must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &OrderIDResponse{OrderID: "5755600460443882762", ClientOrderID: "c5f682ed-7108-4f1c-b755-972fcdca0f02"}
 		assert.Equal(t, exp, result, "CreateAdvancedOrder should decode every field")
 	} else {
@@ -504,14 +505,14 @@ func TestAmendAdvancedOrder(t *testing.T) { //nolint:tparallel // the refusals s
 	_, err = newUnavailableServerExchange(t).AmendAdvancedOrder(t.Context(), req)
 	assert.ErrorIs(t, err, request.ErrBadStatus, "AmendAdvancedOrder should error for an unavailable server")
 
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-	if !mockTests {
+	if !mockTests || e.HTTPRecording {
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		req.OrderID = placeAdvancedTestOrder(t).OrderID
 		cancelAdvancedOrderAfterTest(t, req.OrderID)
 	}
 	result, err := e.AmendAdvancedOrder(t.Context(), req)
 	require.NoError(t, err, "AmendAdvancedOrder must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &OrderIDResponse{OrderID: "5755600460443882762", ClientOrderID: "c5f682ed-7108-4f1c-b755-972fcdca0f02"}
 		assert.Equal(t, exp, result, "AmendAdvancedOrder should decode every field")
 	} else {
@@ -587,9 +588,9 @@ func TestCreateOneCancelsTheOtherOrder(t *testing.T) { //nolint:tparallel // the
 	assert.ErrorIs(t, err, request.ErrBadStatus, "CreateOneCancelsTheOtherOrder should error for an unavailable server")
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-	result, err := e.CreateOneCancelsTheOtherOrder(t.Context(), contingencyTestOrders(ocoOrders()))
+	result, err := e.CreateOneCancelsTheOtherOrder(t.Context(), contingencyTestOrders(!mockTests || e.HTTPRecording, ocoOrders()))
 	require.NoError(t, err, "CreateOneCancelsTheOtherOrder must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &AdvancedOrderListIDResponse{ListID: "6498090546073120100"}
 		assert.Equal(t, exp, result, "CreateOneCancelsTheOtherOrder should decode every field")
 	} else {
@@ -603,9 +604,9 @@ func TestCancelOneCancelsTheOtherOrder(t *testing.T) {
 	testCancelContingency(t, "CancelOneCancelsTheOtherOrder", "private/advanced/cancel-oco", "6498090546073120100", (*Exchange).CancelOneCancelsTheOtherOrder)
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-	placed, err := e.CreateOneCancelsTheOtherOrder(t.Context(), contingencyTestOrders(ocoOrders()))
+	placed, err := e.CreateOneCancelsTheOtherOrder(t.Context(), contingencyTestOrders(!mockTests || e.HTTPRecording, ocoOrders()))
 	require.NoError(t, err, "CreateOneCancelsTheOtherOrder must place the OCO the test cancels")
-	cancelContingencyIfTestFails(t, string(placed.ListID), (*Exchange).CancelOneCancelsTheOtherOrder)
+	cancelContingencyIfTestFails(t, string(placed.ListID), e.CancelOneCancelsTheOtherOrder)
 	require.NoError(t, e.CancelOneCancelsTheOtherOrder(t.Context(), string(placed.ListID)), "CancelOneCancelsTheOtherOrder must not error")
 }
 
@@ -682,9 +683,9 @@ func TestCreateOneTriggersTheOtherOrder(t *testing.T) { //nolint:tparallel // th
 	assert.ErrorIs(t, err, request.ErrBadStatus, "CreateOneTriggersTheOtherOrder should error for an unavailable server")
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-	result, err := e.CreateOneTriggersTheOtherOrder(t.Context(), contingencyTestOrders(otoOrders()))
+	result, err := e.CreateOneTriggersTheOtherOrder(t.Context(), contingencyTestOrders(!mockTests || e.HTTPRecording, otoOrders()))
 	require.NoError(t, err, "CreateOneTriggersTheOtherOrder must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &AdvancedOrderListIDResponse{ListID: "6498090546073120199"}
 		assert.Equal(t, exp, result, "CreateOneTriggersTheOtherOrder should decode every field")
 	} else {
@@ -698,9 +699,9 @@ func TestCancelOneTriggersTheOtherOrder(t *testing.T) {
 	testCancelContingency(t, "CancelOneTriggersTheOtherOrder", "private/advanced/cancel-oto", "6498090546073120199", (*Exchange).CancelOneTriggersTheOtherOrder)
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-	placed, err := e.CreateOneTriggersTheOtherOrder(t.Context(), contingencyTestOrders(otoOrders()))
+	placed, err := e.CreateOneTriggersTheOtherOrder(t.Context(), contingencyTestOrders(!mockTests || e.HTTPRecording, otoOrders()))
 	require.NoError(t, err, "CreateOneTriggersTheOtherOrder must place the OTO the test cancels")
-	cancelContingencyIfTestFails(t, string(placed.ListID), (*Exchange).CancelOneTriggersTheOtherOrder)
+	cancelContingencyIfTestFails(t, string(placed.ListID), e.CancelOneTriggersTheOtherOrder)
 	require.NoError(t, e.CancelOneTriggersTheOtherOrder(t.Context(), string(placed.ListID)), "CancelOneTriggersTheOtherOrder must not error")
 }
 
@@ -741,9 +742,9 @@ func TestCreateOneTriggersAOneCancelsTheOtherOrder(t *testing.T) { //nolint:tpar
 	assert.ErrorIs(t, err, request.ErrBadStatus, "CreateOneTriggersAOneCancelsTheOtherOrder should error for an unavailable server")
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-	result, err := e.CreateOneTriggersAOneCancelsTheOtherOrder(t.Context(), contingencyTestOrders(otocoOrders()))
+	result, err := e.CreateOneTriggersAOneCancelsTheOtherOrder(t.Context(), contingencyTestOrders(!mockTests || e.HTTPRecording, otocoOrders()))
 	require.NoError(t, err, "CreateOneTriggersAOneCancelsTheOtherOrder must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &AdvancedOrderListIDResponse{ListID: "6498090546073120243"}
 		assert.Equal(t, exp, result, "CreateOneTriggersAOneCancelsTheOtherOrder should decode every field")
 	} else {
@@ -757,9 +758,9 @@ func TestCancelOneTriggersAOneCancelsTheOtherOrder(t *testing.T) {
 	testCancelContingency(t, "CancelOneTriggersAOneCancelsTheOtherOrder", "private/advanced/cancel-otoco", "6498090546073120243", (*Exchange).CancelOneTriggersAOneCancelsTheOtherOrder)
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-	placed, err := e.CreateOneTriggersAOneCancelsTheOtherOrder(t.Context(), contingencyTestOrders(otocoOrders()))
+	placed, err := e.CreateOneTriggersAOneCancelsTheOtherOrder(t.Context(), contingencyTestOrders(!mockTests || e.HTTPRecording, otocoOrders()))
 	require.NoError(t, err, "CreateOneTriggersAOneCancelsTheOtherOrder must place the OTOCO the test cancels")
-	cancelContingencyIfTestFails(t, string(placed.ListID), (*Exchange).CancelOneTriggersAOneCancelsTheOtherOrder)
+	cancelContingencyIfTestFails(t, string(placed.ListID), e.CancelOneTriggersAOneCancelsTheOtherOrder)
 	require.NoError(t, e.CancelOneTriggersAOneCancelsTheOtherOrder(t.Context(), string(placed.ListID)), "CancelOneTriggersAOneCancelsTheOtherOrder must not error")
 }
 
@@ -790,14 +791,14 @@ func TestCancelAdvancedOrder(t *testing.T) {
 	_, err = newUnavailableServerExchange(t).CancelAdvancedOrder(t.Context(), req)
 	assert.ErrorIs(t, err, request.ErrBadStatus, "CancelAdvancedOrder should error for an unavailable server")
 
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-	if !mockTests {
+	if !mockTests || e.HTTPRecording {
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		req.OrderID = placeAdvancedTestOrder(t).OrderID
 		cancelAdvancedOrderIfTestFails(t, req.OrderID)
 	}
 	result, err := e.CancelAdvancedOrder(t.Context(), req)
 	require.NoError(t, err, "CancelAdvancedOrder must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &OrderIDResponse{OrderID: "5755600460443882762", ClientOrderID: "c5f682ed-7108-4f1c-b755-972fcdca0f02"}
 		assert.Equal(t, exp, result, "CancelAdvancedOrder should decode every field")
 	} else {
@@ -846,8 +847,8 @@ func TestCancelAllAdvancedOrders(t *testing.T) { //nolint:tparallel // the refus
 	req := &CancelAllAdvancedOrdersRequest{InstrumentName: "BTC_USD"}
 	assert.ErrorIs(t, newUnavailableServerExchange(t).CancelAllAdvancedOrders(t.Context(), req), request.ErrBadStatus, "CancelAllAdvancedOrders should error for an unavailable server")
 
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-	if !mockTests {
+	if !mockTests || e.HTTPRecording {
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		// An instrument the other tests place no advanced orders on, so that cancelling its orders live leaves the BTC_USD
 		// OTOs and OTOCOs the cancel tests place and cancel
 		req.InstrumentName = tradingTestCancelAllInstrument
@@ -1000,6 +1001,9 @@ func TestGetAdvancedOrderDetail(t *testing.T) {
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetAdvancedOrderDetail should error for an unavailable server")
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+	if e.HTTPRecording {
+		t.Skip("the recorded advanced order is not the account's, so a recording cannot look it up")
+	}
 	if !mockTests {
 		history, err := e.GetAdvancedOrderHistory(t.Context(), &GetAdvancedOrderHistoryRequest{})
 		require.NoError(t, err, "GetAdvancedOrderHistory must not error")
@@ -1244,11 +1248,12 @@ func advancedOrderListOrders() []CreateAdvancedOrderRequest {
 	}
 }
 
-// advancedOrderListTestOrders returns advancedOrderListOrders, each with a client order ID of its own in live mode, as a
-// run placing the docs' client order IDs would have its next run refused as duplicates; mock mode keeps them, as recorded
-func advancedOrderListTestOrders() []CreateAdvancedOrderRequest {
+// advancedOrderListTestOrders returns advancedOrderListOrders, each with a client order ID of its own when they go to
+// Crypto.com, as a run placing the docs' client order IDs would have its next run refused as duplicates; orders sent to
+// a mock keep them, as recorded
+func advancedOrderListTestOrders(toCryptoDotCom bool) []CreateAdvancedOrderRequest {
 	orders := advancedOrderListOrders()
-	if mockTests {
+	if !toCryptoDotCom {
 		return orders
 	}
 	clientOrderID := newTradingTestClientOrderID()
@@ -1329,10 +1334,10 @@ func TestCreateAdvancedOrderList(t *testing.T) { //nolint:tparallel // the refus
 	assert.ErrorIs(t, err, request.ErrBadStatus, "CreateAdvancedOrderList should error for an unavailable server")
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-	orders = advancedOrderListTestOrders()
+	orders = advancedOrderListTestOrders(!mockTests || e.HTTPRecording)
 	result, err = e.CreateAdvancedOrderList(t.Context(), orders)
 	require.NoError(t, err, "CreateAdvancedOrderList must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []OrderListEntryResponse{
 			{OrderID: "289991951579667814", ClientOrderID: "my_sl_order"},
 			{Index: 1, OrderID: "289991951579667815", ClientOrderID: "my_tp_order"},
@@ -1386,8 +1391,8 @@ func TestCancelAdvancedOrderList(t *testing.T) { //nolint:tparallel // the refus
 	_, err = newUnavailableServerExchange(t).CancelAdvancedOrderList(t.Context(), orders)
 	assert.ErrorIs(t, err, request.ErrBadStatus, "CancelAdvancedOrderList should error for an unavailable server")
 
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-	if !mockTests {
+	if !mockTests || e.HTTPRecording {
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		first := placeAdvancedTestOrder(t)
 		cancelAdvancedOrderIfTestFails(t, first.OrderID)
 		second := placeAdvancedTestOrder(t)
@@ -1397,7 +1402,7 @@ func TestCancelAdvancedOrderList(t *testing.T) { //nolint:tparallel // the refus
 	result, err = e.CancelAdvancedOrderList(t.Context(), orders)
 	require.NoError(t, err, "CancelAdvancedOrderList must not error")
 	require.Len(t, result, len(orders), "CancelAdvancedOrderList must return each cancel's outcome")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []OrderListEntryResponse{{}, {Index: 1}}
 		assert.Equal(t, exp, result, "CancelAdvancedOrderList should decode every field")
 		return
@@ -1438,6 +1443,9 @@ func TestGetAdvancedOrderListDetail(t *testing.T) { //nolint:tparallel // the re
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetAdvancedOrderListDetail should error for an unavailable server")
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+	if e.HTTPRecording {
+		t.Skip("the recorded order lists are not the account's, so a recording cannot look them up")
+	}
 	if !mockTests {
 		history, err := e.GetAdvancedOrderHistory(t.Context(), &GetAdvancedOrderHistoryRequest{})
 		require.NoError(t, err, "GetAdvancedOrderHistory must not error")
