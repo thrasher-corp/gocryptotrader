@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -76,6 +77,7 @@ func TestReader(t *testing.T) {
 		manager.Reader(t.Context(), conn, func(_ context.Context, _ Connection, message []byte) error {
 			assert.Equal(t, "test", string(message), "the handler should receive the message")
 			assert.Zero(t, reporter.reports, "the reporter should record the message after the handler")
+			assert.False(t, reporter.closed, "the reporter should stay open while the connection is read")
 			return nil
 		})
 		assert.Equal(t, 1, reporter.reports, "the reporter should record exactly one message")
@@ -226,9 +228,26 @@ func TestDefaultProcessReporterManagerNew(t *testing.T) {
 	require.Equal(t, int64(2), secondReporter.connectionID, "unexpected second reporter connection id")
 	require.Equal(t, int64(3), thirdReporter.connectionID, "unexpected third reporter connection id")
 
-	first.Close()
-	second.Close()
-	third.Close()
+	requireCloseReturns(t, first.Close)
+	requireCloseReturns(t, second.Close)
+	requireCloseReturns(t, third.Close)
+}
+
+// requireCloseReturns runs closeReporter on another goroutine and fails if it has not returned within 5 s on the test's
+// clock: a Close that waits for its collector before stopping it would otherwise hang until go test's timeout, even in a
+// bubble, where the collector's timer keeps the clock moving
+func requireCloseReturns(t *testing.T, closeReporter func()) {
+	t.Helper()
+	returned := make(chan struct{})
+	go func() {
+		closeReporter()
+		close(returned)
+	}()
+	select {
+	case <-returned:
+	case <-time.After(5 * time.Second):
+		require.FailNow(t, "Close must return once the collector stops")
+	}
 }
 
 func TestOperationsPerSecond(t *testing.T) {
@@ -289,6 +308,15 @@ func TestDefaultProcessReporterCollectMetrics(t *testing.T) {
 			report: func(ProcessReporter) { time.Sleep(3 * time.Minute) },
 		},
 		{
+			name: "logs a window with a single operation",
+			report: func(r ProcessReporter) {
+				time.Sleep(time.Minute)
+				r.Report(time.Now().Add(-7*time.Millisecond), assert.AnError)
+				time.Sleep(time.Minute)
+			},
+			expected: []string{"[DEBUG] WEBSOCKET Connection: stream.example.test:443 #1 Operations/Second: 0.02, Avg Processing/Operation: 7ms, Errors: 1 Peak: 7ms"},
+		},
+		{
 			name: "logs a connection that closes before its first period ends",
 			report: func(r ProcessReporter) {
 				time.Sleep(10 * time.Second)
@@ -326,10 +354,14 @@ func TestDefaultProcessReporterCollectMetrics(t *testing.T) {
 				time.Sleep(15 * time.Second)
 				reporter := (&defaultProcessReporterManager{period: time.Minute}).New(&DummyConnection{u: "wss://stream.example.test:443/path/segment?query=value"})
 				tc.report(reporter)
-				reporter.Close()
-				mu.Lock()
-				defer mu.Unlock()
-				assert.Equal(t, tc.expected, lines, "collectMetrics should log each window's rate, average, errors and peak against the connection's host by the time Close returns")
+				var logged []string
+				requireCloseReturns(t, func() {
+					reporter.Close()
+					mu.Lock()
+					logged = slices.Clone(lines)
+					mu.Unlock()
+				})
+				assert.Equal(t, tc.expected, logged, "collectMetrics should log each window's rate, average, errors and peak against the connection's host by the time Close returns")
 			})
 		})
 	}
