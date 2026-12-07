@@ -13,9 +13,7 @@ import (
 
 func TestGetFuturesLeadTraderStatus(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFuturesLeadTraderStatus(t.Context())
 	require.NoError(t, err, "GetFuturesLeadTraderStatus must not error")
 	if mockTests {
@@ -33,9 +31,7 @@ func TestGetFuturesLeadTraderStatus(t *testing.T) {
 
 func TestGetFuturesLeadTradingSymbolWhitelist(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFuturesLeadTradingSymbolWhitelist(t.Context())
 	require.NoError(t, err, "GetFuturesLeadTradingSymbolWhitelist must not error")
 	if mockTests {

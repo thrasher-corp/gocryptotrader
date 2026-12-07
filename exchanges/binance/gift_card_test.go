@@ -21,9 +21,7 @@ func TestCreateDualTokenGiftCard(t *testing.T) {
 	_, err = e.CreateDualTokenGiftCard(t.Context(), currency.USDT, currency.BNB, 0)
 	require.ErrorIs(t, err, limits.ErrAmountBelowMin, "CreateDualTokenGiftCard must reject an empty amount")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CreateDualTokenGiftCard(t.Context(), currency.USDT, currency.BNB, 10)
 	require.NoError(t, err, "CreateDualTokenGiftCard must not error")
 	if mockTests {
@@ -46,9 +44,7 @@ func TestCreateSingleTokenGiftCard(t *testing.T) {
 	_, err = e.CreateSingleTokenGiftCard(t.Context(), currency.USDT, 0)
 	require.ErrorIs(t, err, limits.ErrAmountBelowMin, "CreateSingleTokenGiftCard must reject an empty amount")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CreateSingleTokenGiftCard(t.Context(), currency.USDT, 0.1234)
 	require.NoError(t, err, "CreateSingleTokenGiftCard must not error")
 	if mockTests {
@@ -66,9 +62,7 @@ func TestCreateSingleTokenGiftCard(t *testing.T) {
 
 func TestFetchRSAPublicKey(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.FetchRSAPublicKey(t.Context())
 	require.NoError(t, err, "FetchRSAPublicKey must not error")
 	if mockTests {
@@ -89,9 +83,7 @@ func TestFetchTokenLimit(t *testing.T) {
 	_, err := e.FetchTokenLimit(t.Context(), currency.EMPTYCODE)
 	require.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "FetchTokenLimit must reject an empty base token")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.FetchTokenLimit(t.Context(), currency.USDT)
 	require.NoError(t, err, "FetchTokenLimit must not error")
 	if mockTests {
@@ -112,9 +104,7 @@ func TestRedeemBinanceGiftCard(t *testing.T) {
 	_, err := e.RedeemBinanceGiftCard(t.Context(), "", "12345")
 	require.ErrorIs(t, err, errCodeRequired, "RedeemBinanceGiftCard must reject an empty code")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.RedeemBinanceGiftCard(t.Context(), "0033002328060227", "12345")
 	require.NoError(t, err, "RedeemBinanceGiftCard must not error")
 	if mockTests {
@@ -135,9 +125,7 @@ func TestVerifyBinanceGiftCardNumber(t *testing.T) {
 	_, err := e.VerifyBinanceGiftCardNumber(t.Context(), "")
 	require.ErrorIs(t, err, errReferenceNumberRequired, "VerifyBinanceGiftCardNumber must reject an empty card number")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.VerifyBinanceGiftCardNumber(t.Context(), "123456")
 	require.NoError(t, err, "VerifyBinanceGiftCardNumber must not error")
 	if mockTests {

@@ -2449,9 +2449,7 @@ func TestWebsocketAuthenticateAPI(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			ex := newTestExchange(t)
-			if !mockTests {
-				sharedtestvalues.SkipTestIfCredentialsUnset(t, ex)
-			}
+			sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, ex, mockTests)
 			require.NoError(t, ex.CurrencyPairs.SetAssetEnabled(asset.Margin, tc.margin), "SetAssetEnabled must not error")
 			setup := ex.spotWebsocketAPIConnectionSetup(ex.Config)
 			if mockTests {

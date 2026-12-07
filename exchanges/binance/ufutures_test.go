@@ -23,9 +23,7 @@ import (
 
 func TestUSDTMarginedFuturesAccountInformationV2(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.USDTMarginedFuturesAccountInformationV2(t.Context())
 	require.NoError(t, err, "USDTMarginedFuturesAccountInformationV2 must not error")
 	if mockTests {
@@ -95,9 +93,7 @@ func TestUSDTMarginedFuturesAccountInformationV2(t *testing.T) {
 
 func TestUSDTMarginedFuturesAccountInformationV3(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.USDTMarginedFuturesAccountInformationV3(t.Context())
 	require.NoError(t, err, "USDTMarginedFuturesAccountInformationV3 must not error")
 	if mockTests {
@@ -153,9 +149,7 @@ func TestUSDTMarginedFuturesAccountInformationV3(t *testing.T) {
 
 func TestUSDTMarginedFuturesAccountBalanceV3(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.USDTMarginedFuturesAccountBalanceV3(t.Context())
 	require.NoError(t, err, "USDTMarginedFuturesAccountBalanceV3 must not error")
 	if mockTests {
@@ -180,9 +174,7 @@ func TestUSDTMarginedFuturesAccountBalanceV3(t *testing.T) {
 
 func TestUSDTMarginedFuturesTradingQuantitativeRulesIndicators(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.USDTMarginedFuturesTradingQuantitativeRulesIndicators(t.Context(), currency.NewBTCUSDT())
 	require.NoError(t, err, "USDTMarginedFuturesTradingQuantitativeRulesIndicators must not error for a symbol")
 	if mockTests {
@@ -254,9 +246,7 @@ func TestUSDTMarginedFuturesTradingQuantitativeRulesIndicators(t *testing.T) {
 
 func TestGetUSDTMarginedFuturesAssetsMode(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetUSDTMarginedFuturesAssetsMode(t.Context())
 	require.NoError(t, err, "GetUSDTMarginedFuturesAssetsMode must not error")
 	if mockTests {
@@ -266,9 +256,7 @@ func TestGetUSDTMarginedFuturesAssetsMode(t *testing.T) {
 
 func TestGetUSDTMarginedFuturesCurrentPositionMode(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetUSDTMarginedFuturesCurrentPositionMode(t.Context())
 	require.NoError(t, err, "GetUSDTMarginedFuturesCurrentPositionMode must not error")
 	if mockTests {
@@ -290,9 +278,7 @@ func testUSDTMarginedFuturesDownloadID(t *testing.T, fn func(*testing.T, time.Ti
 	_, err = fn(t, endTime, startTime)
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "must reject a start time after the end time")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := fn(t, startTime, endTime)
 	require.NoError(t, err, "must not error")
 	if mockTests {
@@ -336,9 +322,7 @@ func testUSDTMarginedFuturesDownloadLink(t *testing.T, fn func(*testing.T, strin
 	_, err := fn(t, "")
 	require.ErrorIs(t, err, errDownloadIDRequired, "must reject an empty download ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := fn(t, "546975389218332672")
 	require.NoError(t, err, "must not error")
 	if mockTests {
@@ -388,9 +372,7 @@ func TestUSDTMarginedFuturesAccountIncomeHistory(t *testing.T) {
 	_, err = e.USDTMarginedFuturesAccountIncomeHistory(t.Context(), &USDTMarginedFuturesIncomeHistoryRequest{StartTime: endTime, EndTime: startTime})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "USDTMarginedFuturesAccountIncomeHistory must reject a start time after the end time")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.USDTMarginedFuturesAccountIncomeHistory(t.Context(), &USDTMarginedFuturesIncomeHistoryRequest{
 		Symbol:     currency.NewBTCUSDT(),
 		IncomeType: "REALIZED_PNL",
@@ -419,9 +401,7 @@ func TestUSDTMarginedFuturesAccountIncomeHistory(t *testing.T) {
 
 func TestUSDTMarginedFuturesGetNotionalAndLeverageBrackets(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.USDTMarginedFuturesGetNotionalAndLeverageBrackets(t.Context(), currency.NewBTCUSDT())
 	require.NoError(t, err, "USDTMarginedFuturesGetNotionalAndLeverageBrackets must not error for a symbol")
 	if mockTests {
@@ -484,9 +464,7 @@ func TestUSDTMarginedFuturesGetNotionalAndLeverageBrackets(t *testing.T) {
 
 func TestGetUSDTMarginedFuturesUserRateLimits(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetUSDTMarginedFuturesUserRateLimits(t.Context())
 	require.NoError(t, err, "GetUSDTMarginedFuturesUserRateLimits must not error")
 	if mockTests {
@@ -515,9 +493,7 @@ func TestUSDTMarginedFuturesGetCommissionRates(t *testing.T) {
 	_, err := e.USDTMarginedFuturesGetCommissionRates(t.Context(), currency.EMPTYPAIR)
 	require.ErrorIs(t, err, currency.ErrCurrencyPairEmpty, "USDTMarginedFuturesGetCommissionRates must reject an empty symbol")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.USDTMarginedFuturesGetCommissionRates(t.Context(), currency.NewBTCUSDT())
 	require.NoError(t, err, "USDTMarginedFuturesGetCommissionRates must not error")
 	if mockTests {
@@ -1436,9 +1412,7 @@ func TestUSDTMarginedFuturesHistoricalTrades(t *testing.T) { //nolint:tparallel 
 	_, err := e.USDTMarginedFuturesHistoricalTrades(t.Context(), currency.EMPTYPAIR, 0, 5)
 	require.ErrorIs(t, err, currency.ErrCurrencyPairEmpty, "USDTMarginedFuturesHistoricalTrades must reject an empty symbol")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	// The cases share e in order, so each also checks that a request keeps nothing from the last
 	for _, fromID := range []uint64{0, 8149534980} {
 		t.Run(strconv.FormatUint(fromID, 10), func(t *testing.T) {
@@ -1968,16 +1942,14 @@ func TestUSDTMarginedFuturesTopPositionsLongShortRatio(t *testing.T) {
 
 func TestUSDTMarginedFuturesSetAssetsMode(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	assert.NoError(t, e.USDTMarginedFuturesSetAssetsMode(t.Context(), true), "USDTMarginedFuturesSetAssetsMode should not error")
 }
 
 func TestUSDTMarginedFuturesChangePositionMode(t *testing.T) {
 	t.Parallel()
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
 		// The position mode, which COIN-M shares, decides the position side the live COIN-M orders are placed with
 		liveCoinMarginedOrders.Lock()
 		defer liveCoinMarginedOrders.Unlock()
@@ -1997,9 +1969,7 @@ func TestUSDTMarginedFuturesAccountTradesHistory(t *testing.T) {
 	_, err = e.USDTMarginedFuturesAccountTradesHistory(t.Context(), &USDTMarginedFuturesAccountTradeListRequest{Symbol: currency.NewBTCUSDT(), StartTime: endTime, EndTime: startTime})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "USDTMarginedFuturesAccountTradesHistory must reject a start time after the end time")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.USDTMarginedFuturesAccountTradesHistory(t.Context(), &USDTMarginedFuturesAccountTradeListRequest{Symbol: currency.NewBTCUSDT(), StartTime: startTime, EndTime: endTime, Limit: 5})
 	require.NoError(t, err, "USDTMarginedFuturesAccountTradesHistory must not error")
 	if mockTests {
@@ -2036,9 +2006,7 @@ func TestUSDTMarginedFuturesAllAccountOrders(t *testing.T) { //nolint:tparallel 
 	_, err = e.USDTMarginedFuturesAllAccountOrders(t.Context(), &USDTMarginedFuturesAllOrdersRequest{StartTime: endTime, EndTime: startTime})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "USDTMarginedFuturesAllAccountOrders must reject a start time after the end time")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	// The cases share e in order, so each also checks that a request keeps nothing from the last
 	for _, tc := range []*USDTMarginedFuturesAllOrdersRequest{
 		{StartTime: startTime, EndTime: endTime},
@@ -2091,9 +2059,7 @@ func TestUSDTMarginedFuturesAutoCancelAllOpenOrders(t *testing.T) {
 	_, err := e.USDTMarginedFuturesAutoCancelAllOpenOrders(t.Context(), currency.EMPTYPAIR, 30*time.Second)
 	require.ErrorIs(t, err, currency.ErrCurrencyPairEmpty, "USDTMarginedFuturesAutoCancelAllOpenOrders must reject an empty symbol")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.USDTMarginedFuturesAutoCancelAllOpenOrders(t.Context(), currency.NewBTCUSDT(), 30*time.Second)
 	require.NoError(t, err, "USDTMarginedFuturesAutoCancelAllOpenOrders must not error")
 	if mockTests {
@@ -2110,9 +2076,7 @@ func TestUSDTMarginedFuturesQueryAlgoOrder(t *testing.T) {
 	_, err := e.USDTMarginedFuturesQueryAlgoOrder(t.Context(), 0, "")
 	require.ErrorIs(t, err, order.ErrOrderIDNotSet, "USDTMarginedFuturesQueryAlgoOrder must reject a missing algo ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.USDTMarginedFuturesQueryAlgoOrder(t.Context(), 2146760, "")
 	require.NoError(t, err, "USDTMarginedFuturesQueryAlgoOrder must not error")
 	if mockTests {
@@ -2181,9 +2145,7 @@ func TestUSDTMarginedFuturesNewAlgoOrder(t *testing.T) { //nolint:tparallel // t
 	_, err = e.USDTMarginedFuturesNewAlgoOrder(t.Context(), arg)
 	require.ErrorIs(t, err, errClosePositionWithQuantity, "USDTMarginedFuturesNewAlgoOrder must reject a close position with reduce only")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	// The cases share e in order, so each also checks that a request keeps nothing from the last
 	for _, tc := range []*USDTMarginedFuturesNewAlgoOrderRequest{
 		{
@@ -2241,9 +2203,7 @@ func TestUSDTMarginedFuturesCancelAlgoOrder(t *testing.T) {
 	_, err := e.USDTMarginedFuturesCancelAlgoOrder(t.Context(), 0, "")
 	require.ErrorIs(t, err, order.ErrOrderIDNotSet, "USDTMarginedFuturesCancelAlgoOrder must reject a missing algo ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.USDTMarginedFuturesCancelAlgoOrder(t.Context(), 2146760, "")
 	require.NoError(t, err, "USDTMarginedFuturesCancelAlgoOrder must not error")
 	if mockTests {
@@ -2262,9 +2222,7 @@ func TestUSDTMarginedFuturesCancelAllAlgoOpenOrders(t *testing.T) {
 	err := e.USDTMarginedFuturesCancelAllAlgoOpenOrders(t.Context(), currency.EMPTYPAIR)
 	require.ErrorIs(t, err, currency.ErrCurrencyPairEmpty, "USDTMarginedFuturesCancelAllAlgoOpenOrders must reject an empty symbol")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	assert.NoError(t, e.USDTMarginedFuturesCancelAllAlgoOpenOrders(t.Context(), currency.NewBTCUSDT()), "USDTMarginedFuturesCancelAllAlgoOpenOrders should not error")
 }
 
@@ -2273,9 +2231,7 @@ func TestUSDTMarginedFuturesCancelAllOpenOrders(t *testing.T) {
 	err := e.USDTMarginedFuturesCancelAllOpenOrders(t.Context(), currency.EMPTYPAIR)
 	require.ErrorIs(t, err, currency.ErrCurrencyPairEmpty, "USDTMarginedFuturesCancelAllOpenOrders must reject an empty symbol")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	assert.NoError(t, e.USDTMarginedFuturesCancelAllOpenOrders(t.Context(), currency.NewBTCUSDT()), "USDTMarginedFuturesCancelAllOpenOrders should not error")
 }
 
@@ -2288,9 +2244,7 @@ func TestUSDTMarginedFuturesModifyMultipleOrders(t *testing.T) {
 	_, err = e.USDTMarginedFuturesModifyMultipleOrders(t.Context(), []USDTMarginedFuturesModifyOrderRequest{{OrderID: 1, ReduceOnly: true}})
 	require.ErrorIs(t, err, errBatchModifyReduceOnly, "USDTMarginedFuturesModifyMultipleOrders must reject reduce only")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.USDTMarginedFuturesModifyMultipleOrders(t.Context(), []USDTMarginedFuturesModifyOrderRequest{
 		{OrderID: 20072994037, Symbol: currency.NewBTCUSDT(), Side: "BUY", Quantity: 1, Price: 30005, ModifyID: 1},
 		{OrigClientOrderID: "myOrder1", Symbol: currency.NewBTCUSDT(), Side: "SELL", Quantity: 0.5, PriceMatch: "QUEUE"},
@@ -2340,9 +2294,7 @@ func TestUSDTMarginedFuturesPlaceBatchOrders(t *testing.T) {
 	_, err = e.USDTMarginedFuturesPlaceBatchOrders(t.Context(), []USDTMarginedFuturesNewOrderRequest{{}})
 	require.ErrorIs(t, err, currency.ErrCurrencyPairEmpty, "USDTMarginedFuturesPlaceBatchOrders must validate every order")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.USDTMarginedFuturesPlaceBatchOrders(t.Context(), []USDTMarginedFuturesNewOrderRequest{
 		{Symbol: currency.NewBTCUSDT(), Side: "BUY", OrderType: "LIMIT", TimeInForce: "GTC", Quantity: 0.002, Price: 80000, NewClientOrderID: "testOrder"},
 		{Symbol: currency.NewBTCUSDT(), Side: "SELL", OrderType: "MARKET", Quantity: 0.002, ReduceOnly: true},
@@ -2390,9 +2342,7 @@ func TestUSDTMarginedFuturesCancelBatchOrders(t *testing.T) {
 	_, err = e.USDTMarginedFuturesCancelBatchOrders(t.Context(), currency.NewBTCUSDT(), nil, nil)
 	require.ErrorIs(t, err, order.ErrOrderIDNotSet, "USDTMarginedFuturesCancelBatchOrders must reject an empty ID list")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.USDTMarginedFuturesCancelBatchOrders(t.Context(), currency.NewBTCUSDT(), []uint64{283194212}, []string{"myOrder2"})
 	require.NoError(t, err, "USDTMarginedFuturesCancelBatchOrders must not error")
 	if mockTests {
@@ -2439,9 +2389,7 @@ func TestUSDTMarginedFuturesGetOrderData(t *testing.T) {
 	_, err = e.USDTMarginedFuturesGetOrderData(t.Context(), currency.NewBTCUSDT(), 0, "")
 	require.ErrorIs(t, err, order.ErrOrderIDNotSet, "USDTMarginedFuturesGetOrderData must reject a missing order ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.USDTMarginedFuturesGetOrderData(t.Context(), currency.NewBTCUSDT(), 123, "")
 	require.NoError(t, err, "USDTMarginedFuturesGetOrderData must not error")
 	if mockTests {
@@ -2502,9 +2450,7 @@ func TestUSDTMarginedFuturesModifyOrder(t *testing.T) {
 	require.ErrorIs(t, err, errPriceMatchWithPrice, "USDTMarginedFuturesModifyOrder must reject a price match with a price")
 	arg.PriceMatch = ""
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	arg.ModifyID = 1
 	arg.ReduceOnly = true
 	result, err := e.USDTMarginedFuturesModifyOrder(t.Context(), arg)
@@ -2559,9 +2505,7 @@ func TestUSDTMarginedFuturesNewOrder(t *testing.T) { //nolint:tparallel // the c
 	_, err = e.USDTMarginedFuturesNewOrder(t.Context(), arg)
 	require.ErrorIs(t, err, errPriceMatchWithPrice, "USDTMarginedFuturesNewOrder must reject a price match with a price")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	// The cases share e in order, so each also checks that a request keeps nothing from the last
 	for _, tc := range []*USDTMarginedFuturesNewOrderRequest{
 		{
@@ -2612,9 +2556,7 @@ func TestUSDTMarginedFuturesCancelOrder(t *testing.T) {
 	_, err = e.USDTMarginedFuturesCancelOrder(t.Context(), currency.NewBTCUSDT(), 0, "")
 	require.ErrorIs(t, err, order.ErrOrderIDNotSet, "USDTMarginedFuturesCancelOrder must reject a missing order ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.USDTMarginedFuturesCancelOrder(t.Context(), currency.NewBTCUSDT(), 123, "")
 	require.NoError(t, err, "USDTMarginedFuturesCancelOrder must not error")
 	if mockTests {
@@ -2655,9 +2597,7 @@ func TestUSDTMarginedFuturesChangeInitialLeverageRequest(t *testing.T) {
 	_, err = e.USDTMarginedFuturesChangeInitialLeverageRequest(t.Context(), currency.NewBTCUSDT(), 0)
 	require.ErrorIs(t, err, errInvalidLeverage, "USDTMarginedFuturesChangeInitialLeverageRequest must reject zero leverage")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.USDTMarginedFuturesChangeInitialLeverageRequest(t.Context(), currency.NewBTCUSDT(), 2)
 	require.NoError(t, err, "USDTMarginedFuturesChangeInitialLeverageRequest must not error")
 	if mockTests {
@@ -2677,17 +2617,13 @@ func TestUSDTMarginedFuturesChangeInitialMarginType(t *testing.T) {
 	err = e.USDTMarginedFuturesChangeInitialMarginType(t.Context(), currency.NewBTCUSDT(), "")
 	require.ErrorIs(t, err, margin.ErrInvalidMarginType, "USDTMarginedFuturesChangeInitialMarginType must reject an empty margin type")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	assert.NoError(t, e.USDTMarginedFuturesChangeInitialMarginType(t.Context(), currency.NewBTCUSDT(), "ISOLATED"), "USDTMarginedFuturesChangeInitialMarginType should not error")
 }
 
 func TestUSDTMarginedFuturesCurrentAllAlgoOpenOrders(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.USDTMarginedFuturesCurrentAllAlgoOpenOrders(t.Context(), "CONDITIONAL", currency.NewBTCUSDT(), 2146760)
 	require.NoError(t, err, "USDTMarginedFuturesCurrentAllAlgoOpenOrders must not error for a symbol")
 	if mockTests {
@@ -2770,9 +2706,7 @@ func TestUSDTMarginedFuturesCurrentAllAlgoOpenOrders(t *testing.T) {
 
 func TestUSDTMarginedFuturesAllAccountOpenOrders(t *testing.T) { //nolint:tparallel // the cases share e, so they run in order while the test runs in parallel
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	// The cases share e in order, so each also checks that a request keeps nothing from the last
 	for _, symbol := range []currency.Pair{currency.NewBTCUSDT(), currency.EMPTYPAIR} {
 		t.Run(subtestName(symbol.String()), func(t *testing.T) {
@@ -2827,9 +2761,7 @@ func TestGetUSDTMarginedFuturesOrderModifyHistory(t *testing.T) {
 	_, err = e.GetUSDTMarginedFuturesOrderModifyHistory(t.Context(), &USDTMarginedFuturesOrderModifyHistoryRequest{Symbol: currency.NewBTCUSDT(), OrderID: 20072994037, StartTime: endTime, EndTime: startTime})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetUSDTMarginedFuturesOrderModifyHistory must reject a start time after the end time")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetUSDTMarginedFuturesOrderModifyHistory(t.Context(), &USDTMarginedFuturesOrderModifyHistoryRequest{Symbol: currency.NewBTCUSDT(), OrderID: 20072994037, StartTime: startTime, EndTime: endTime, Limit: 10})
 	require.NoError(t, err, "GetUSDTMarginedFuturesOrderModifyHistory must not error")
 	if mockTests {
@@ -2873,9 +2805,7 @@ func TestUSDTMarginedFuturesPositionMarginChangeHistory(t *testing.T) {
 
 	t.Run("returns the margin change history", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
-			sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.USDTMarginedFuturesPositionMarginChangeHistory(t.Context(), &USDTMarginedFuturesPositionMarginChangeHistoryRequest{Symbol: currency.NewBTCUSDT(), Type: 1, StartTime: startTime, EndTime: endTime, Limit: 5})
 		require.NoError(t, err, "USDTMarginedFuturesPositionMarginChangeHistory must not error")
 		if mockTests {
@@ -2937,9 +2867,7 @@ func TestUSDTMarginedFuturesModifyIsolatedPositionMarginRequest(t *testing.T) {
 
 	t.Run("modifies the position margin", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
-			sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		result, err := e.USDTMarginedFuturesModifyIsolatedPositionMarginRequest(t.Context(), currency.NewBTCUSDT(), "LONG", 1, 5)
 		require.NoError(t, err, "USDTMarginedFuturesModifyIsolatedPositionMarginRequest must not error")
 		if mockTests {
@@ -2974,9 +2902,7 @@ func TestUSDTMarginedFuturesModifyIsolatedPositionMarginRequest(t *testing.T) {
 
 func TestUSDTMarginedFuturesPositionsAutoDeleveragingEstimate(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.USDTMarginedFuturesPositionsAutoDeleveragingEstimate(t.Context(), currency.NewBTCUSDT())
 	require.NoError(t, err, "USDTMarginedFuturesPositionsAutoDeleveragingEstimate must not error")
 	if mockTests {
@@ -2997,9 +2923,7 @@ func TestUSDTMarginedFuturesPositionsAutoDeleveragingEstimate(t *testing.T) {
 
 func TestUSDTMarginedFuturesPositionsInfoV2(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.USDTMarginedFuturesPositionsInfoV2(t.Context(), currency.NewBTCUSDT())
 	require.NoError(t, err, "USDTMarginedFuturesPositionsInfoV2 must not error")
 	if mockTests {
@@ -3029,9 +2953,7 @@ func TestUSDTMarginedFuturesPositionsInfoV2(t *testing.T) {
 
 func TestUSDTMarginedFuturesPositionsInfoV3(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.USDTMarginedFuturesPositionsInfoV3(t.Context(), currency.NewBTCUSDT())
 	require.NoError(t, err, "USDTMarginedFuturesPositionsInfoV3 must not error")
 	if mockTests {
@@ -3073,9 +2995,7 @@ func TestUSDTMarginedFuturesQueryAllAlgoOrders(t *testing.T) {
 	_, err = e.USDTMarginedFuturesQueryAllAlgoOrders(t.Context(), &USDTMarginedFuturesAllAlgoOrdersRequest{Symbol: currency.NewBTCUSDT(), StartTime: endTime, EndTime: startTime})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "USDTMarginedFuturesQueryAllAlgoOrders must reject a start time after the end time")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.USDTMarginedFuturesQueryAllAlgoOrders(t.Context(), &USDTMarginedFuturesAllAlgoOrdersRequest{Symbol: currency.NewBTCUSDT(), StartTime: startTime, EndTime: endTime, Limit: 10})
 	require.NoError(t, err, "USDTMarginedFuturesQueryAllAlgoOrders must not error")
 	if mockTests {
@@ -3124,9 +3044,7 @@ func TestUSDTMarginedFuturesFetchOpenOrder(t *testing.T) {
 	_, err = e.USDTMarginedFuturesFetchOpenOrder(t.Context(), currency.NewBTCUSDT(), 0, "")
 	require.ErrorIs(t, err, order.ErrOrderIDNotSet, "USDTMarginedFuturesFetchOpenOrder must reject a missing order ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.USDTMarginedFuturesFetchOpenOrder(t.Context(), currency.NewBTCUSDT(), 123, "")
 	require.NoError(t, err, "USDTMarginedFuturesFetchOpenOrder must not error")
 	if mockTests {
@@ -3170,9 +3088,7 @@ func TestUSDTMarginedFuturesAccountForcedOrders(t *testing.T) {
 	_, err = e.USDTMarginedFuturesAccountForcedOrders(t.Context(), &USDTMarginedFuturesForceOrdersRequest{Symbol: currency.NewBTCUSDT(), StartTime: endTime, EndTime: startTime})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "USDTMarginedFuturesAccountForcedOrders must reject a start time after the end time")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.USDTMarginedFuturesAccountForcedOrders(t.Context(), &USDTMarginedFuturesForceOrdersRequest{Symbol: currency.NewBTCUSDT(), AutoCloseType: "ADL", StartTime: startTime, EndTime: endTime, Limit: 5})
 	require.NoError(t, err, "USDTMarginedFuturesAccountForcedOrders must not error")
 	if mockTests {
@@ -3208,8 +3124,11 @@ func TestUSDTMarginedFuturesAccountForcedOrders(t *testing.T) {
 
 func TestKeepaliveUSDTMarginedFuturesUserDataStream(t *testing.T) {
 	t.Parallel()
+	if e.HTTPRecording {
+		t.Skip("recording would write the account's listen key into the fixtures")
+	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
 		// Keeps the close tests from invalidating the listen key between its start and keepalive
 		liveListenKeys.RLock()
 		defer liveListenKeys.RUnlock()
@@ -3228,9 +3147,10 @@ func TestKeepaliveUSDTMarginedFuturesUserDataStream(t *testing.T) {
 
 func TestStartUSDTMarginedFuturesUserDataStream(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
+	if e.HTTPRecording {
+		t.Skip("recording would write the account's listen key into the fixtures")
 	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.StartUSDTMarginedFuturesUserDataStream(t.Context())
 	require.NoError(t, err, "StartUSDTMarginedFuturesUserDataStream must not error")
 	if mockTests {
@@ -3243,9 +3163,9 @@ func TestStartUSDTMarginedFuturesUserDataStream(t *testing.T) {
 
 func TestCloseUSDTMarginedFuturesUserDataStream(t *testing.T) {
 	t.Parallel()
+	// Closing invalidates the listen key every client of the account shares
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	if !mockTests {
-		// Closing invalidates the listen key every client of the account shares
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
 		liveListenKeys.Lock()
 		defer liveListenKeys.Unlock()
 	}

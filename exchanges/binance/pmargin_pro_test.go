@@ -20,9 +20,7 @@ func TestPortfolioMarginProBNBTransfer(t *testing.T) {
 	_, err = e.PortfolioMarginProBNBTransfer(t.Context(), 0.0001, "")
 	require.ErrorIs(t, err, errTransferSideRequired, "PortfolioMarginProBNBTransfer must reject an empty transfer side")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.PortfolioMarginProBNBTransfer(t.Context(), 0.0001, "TO_UM")
 	require.NoError(t, err, "PortfolioMarginProBNBTransfer must not error")
 	if mockTests {
@@ -37,9 +35,7 @@ func TestPortfolioMarginProBNBTransfer(t *testing.T) {
 
 func TestGetPortfolioMarginProAutoRepayFuturesStatus(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetPortfolioMarginProAutoRepayFuturesStatus(t.Context())
 	require.NoError(t, err, "GetPortfolioMarginProAutoRepayFuturesStatus must not error")
 	if mockTests {
@@ -54,9 +50,7 @@ func TestGetPortfolioMarginProAutoRepayFuturesStatus(t *testing.T) {
 
 func TestChangePortfolioMarginProAutoRepayFuturesStatus(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.ChangePortfolioMarginProAutoRepayFuturesStatus(t.Context(), false)
 	require.NoError(t, err, "ChangePortfolioMarginProAutoRepayFuturesStatus must not error")
 	if mockTests {
@@ -71,9 +65,7 @@ func TestChangePortfolioMarginProAutoRepayFuturesStatus(t *testing.T) {
 
 func TestPortfolioMarginProFundAutoCollection(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.PortfolioMarginProFundAutoCollection(t.Context())
 	require.NoError(t, err, "PortfolioMarginProFundAutoCollection must not error")
 	if mockTests {
@@ -91,9 +83,7 @@ func TestPortfolioMarginProFundCollectionByAsset(t *testing.T) {
 	_, err := e.PortfolioMarginProFundCollectionByAsset(t.Context(), currency.EMPTYCODE)
 	require.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "PortfolioMarginProFundCollectionByAsset must reject an empty asset")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.PortfolioMarginProFundCollectionByAsset(t.Context(), currency.LTC)
 	require.NoError(t, err, "PortfolioMarginProFundCollectionByAsset must not error")
 	if mockTests {
@@ -108,9 +98,7 @@ func TestPortfolioMarginProFundCollectionByAsset(t *testing.T) {
 
 func TestGetPortfolioMarginProAccountInfo(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetPortfolioMarginProAccountInfo(t.Context())
 	require.NoError(t, err, "GetPortfolioMarginProAccountInfo must not error")
 	if mockTests {
@@ -132,9 +120,7 @@ func TestGetPortfolioMarginProAccountInfo(t *testing.T) {
 
 func TestRepayPortfolioMarginProBankruptcyLoan(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.RepayPortfolioMarginProBankruptcyLoan(t.Context())
 	require.NoError(t, err, "RepayPortfolioMarginProBankruptcyLoan must not error")
 	if mockTests {
@@ -149,9 +135,7 @@ func TestRepayPortfolioMarginProBankruptcyLoan(t *testing.T) {
 
 func TestGetPortfolioMarginProBankruptcyLoanAmount(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetPortfolioMarginProBankruptcyLoanAmount(t.Context())
 	require.NoError(t, err, "GetPortfolioMarginProBankruptcyLoanAmount must not error")
 	if mockTests {
@@ -173,9 +157,7 @@ func TestGetPortfolioMarginProNegativeBalanceInterestHistory(t *testing.T) {
 	_, err = e.GetPortfolioMarginProNegativeBalanceInterestHistory(t.Context(), &PortfolioMarginNegativeBalanceInterestHistoryRequest{Asset: currency.ETH, StartTime: endTime, EndTime: startTime, Size: 100})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetPortfolioMarginProNegativeBalanceInterestHistory must reject a start time after the end time")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetPortfolioMarginProNegativeBalanceInterestHistory(t.Context(), &PortfolioMarginNegativeBalanceInterestHistoryRequest{Asset: currency.ETH, StartTime: startTime, EndTime: endTime, Size: 100})
 	require.NoError(t, err, "GetPortfolioMarginProNegativeBalanceInterestHistory must not error")
 	if mockTests {
@@ -196,9 +178,7 @@ func TestGetPortfolioMarginProNegativeBalanceInterestHistory(t *testing.T) {
 
 func TestRepayPortfolioMarginProFuturesNegativeBalance(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.RepayPortfolioMarginProFuturesNegativeBalance(t.Context())
 	require.NoError(t, err, "RepayPortfolioMarginProFuturesNegativeBalance must not error")
 	if mockTests {
@@ -213,9 +193,7 @@ func TestRepayPortfolioMarginProFuturesNegativeBalance(t *testing.T) {
 
 func TestGetPortfolioMarginAssetLeverage(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetPortfolioMarginAssetLeverage(t.Context())
 	require.NoError(t, err, "GetPortfolioMarginAssetLeverage must not error")
 	if mockTests {
@@ -233,9 +211,7 @@ func TestGetPortfolioMarginAssetLeverage(t *testing.T) {
 
 func TestGetPortfolioMarginCollateralRate(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetPortfolioMarginCollateralRate(t.Context())
 	require.NoError(t, err, "GetPortfolioMarginCollateralRate must not error")
 	if mockTests {
@@ -257,9 +233,7 @@ func TestGetPortfolioMarginCollateralRate(t *testing.T) {
 
 func TestGetPortfolioMarginAssetIndexPrice(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	for _, tc := range []struct {
 		name string
 		ccy  currency.Code

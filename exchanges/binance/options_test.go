@@ -48,9 +48,7 @@ func TestGetAccountFundingFlow(t *testing.T) {
 	_, err = e.GetAccountFundingFlow(t.Context(), &OptionsAccountFundingFlowRequest{Currency: currency.USDT, StartTime: endTime, EndTime: startTime})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetAccountFundingFlow must reject a start time after the end time")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetAccountFundingFlow(t.Context(), &OptionsAccountFundingFlowRequest{Currency: currency.USDT, StartTime: startTime, EndTime: endTime})
 	require.NoError(t, err, "GetAccountFundingFlow must not error")
 	if mockTests {
@@ -79,9 +77,7 @@ func TestGetAccountFundingFlow(t *testing.T) {
 
 func TestGetOptionMarginAccountInformation(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetOptionMarginAccountInformation(t.Context())
 	require.NoError(t, err, "GetOptionMarginAccountInformation must not error")
 	if mockTests {
@@ -126,9 +122,7 @@ func TestGetDownloadIDForOptionTransactionHistory(t *testing.T) {
 	_, err := e.GetDownloadIDForOptionTransactionHistory(t.Context(), endTime, startTime)
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetDownloadIDForOptionTransactionHistory must reject a start time after the end time")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetDownloadIDForOptionTransactionHistory(t.Context(), startTime, endTime)
 	require.NoError(t, err, "GetDownloadIDForOptionTransactionHistory must not error")
 	if mockTests {
@@ -147,9 +141,7 @@ func TestGetOptionTransactionHistoryDownloadLinkByID(t *testing.T) {
 	_, err := e.GetOptionTransactionHistoryDownloadLinkByID(t.Context(), "")
 	require.ErrorIs(t, err, errDownloadIDRequired, "GetOptionTransactionHistoryDownloadLinkByID must reject an empty download ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetOptionTransactionHistoryDownloadLinkByID(t.Context(), "545923594199212032")
 	require.NoError(t, err, "GetOptionTransactionHistoryDownloadLinkByID must not error")
 	if mockTests {
@@ -712,9 +704,7 @@ func TestSendOptionsAutoCancelAllOpenOrdersHeartbeat(t *testing.T) {
 	_, err := e.SendOptionsAutoCancelAllOpenOrdersHeartbeat(t.Context(), nil)
 	require.ErrorIs(t, err, errUnderlyingIsRequired, "SendOptionsAutoCancelAllOpenOrdersHeartbeat must reject an empty underlying list")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.SendOptionsAutoCancelAllOpenOrdersHeartbeat(t.Context(), []string{"BTCUSDT", "ETHUSDT"})
 	require.NoError(t, err, "SendOptionsAutoCancelAllOpenOrdersHeartbeat must not error")
 	if mockTests {
@@ -732,9 +722,7 @@ func TestSendOptionsAutoCancelAllOpenOrdersHeartbeat(t *testing.T) {
 
 func TestGetAutoCancelAllOpenOrdersConfig(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetAutoCancelAllOpenOrdersConfig(t.Context(), "BTCUSDT")
 	require.NoError(t, err, "GetAutoCancelAllOpenOrdersConfig must not error")
 	if mockTests {
@@ -753,9 +741,7 @@ func TestSetOptionsAutoCancelAllOpenOrders(t *testing.T) {
 	_, err := e.SetOptionsAutoCancelAllOpenOrders(t.Context(), "", 30*time.Second)
 	require.ErrorIs(t, err, errUnderlyingIsRequired, "SetOptionsAutoCancelAllOpenOrders must reject an empty underlying")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.SetOptionsAutoCancelAllOpenOrders(t.Context(), "BTCUSDT", 30*time.Second)
 	require.NoError(t, err, "SetOptionsAutoCancelAllOpenOrders must not error")
 	if mockTests {
@@ -781,9 +767,7 @@ func TestGetOptionsMarketMakerProtection(t *testing.T) {
 	_, err := e.GetOptionsMarketMakerProtection(t.Context(), "")
 	require.ErrorIs(t, err, errUnderlyingIsRequired, "GetOptionsMarketMakerProtection must reject an empty underlying")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetOptionsMarketMakerProtection(t.Context(), "BTCUSDT")
 	require.NoError(t, err, "GetOptionsMarketMakerProtection must not error")
 	if mockTests {
@@ -807,9 +791,7 @@ func TestResetOptionsMarketMakerProtection(t *testing.T) {
 	_, err := e.ResetOptionsMarketMakerProtection(t.Context(), "")
 	require.ErrorIs(t, err, errUnderlyingIsRequired, "ResetOptionsMarketMakerProtection must reject an empty underlying")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.ResetOptionsMarketMakerProtection(t.Context(), "BTCUSDT")
 	require.NoError(t, err, "ResetOptionsMarketMakerProtection must not error")
 	if mockTests {
@@ -839,9 +821,7 @@ func TestSetOptionsMarketMakerProtectionConfig(t *testing.T) {
 	_, err = e.SetOptionsMarketMakerProtectionConfig(t.Context(), &OptionsMarketMakerProtectionConfigRequest{Underlying: "BTCUSDT", WindowTime: 3 * time.Second, FrozenTime: 5 * time.Minute, QuantityLimit: 1.5})
 	require.ErrorIs(t, err, errDeltaLimitRequired, "SetOptionsMarketMakerProtectionConfig must reject an empty delta limit")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.SetOptionsMarketMakerProtectionConfig(t.Context(), &OptionsMarketMakerProtectionConfigRequest{
 		Underlying:    "BTCUSDT",
 		WindowTime:    3 * time.Second,
@@ -878,9 +858,7 @@ func TestGetEOptionsAccountTradeList(t *testing.T) {
 	_, err = e.GetEOptionsAccountTradeList(t.Context(), &OptionsAccountTradeListRequest{Symbol: optionsTradablePair, StartTime: endTime, EndTime: startTime})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetEOptionsAccountTradeList must reject a start time after the end time")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetEOptionsAccountTradeList(t.Context(), &OptionsAccountTradeListRequest{Symbol: optionsTradablePair, StartTime: startTime, EndTime: endTime})
 	require.NoError(t, err, "GetEOptionsAccountTradeList must not error")
 	if mockTests {
@@ -915,9 +893,7 @@ func TestCancelAllOptionsOrdersByUnderlying(t *testing.T) {
 	err := e.CancelAllOptionsOrdersByUnderlying(t.Context(), "")
 	require.ErrorIs(t, err, errUnderlyingIsRequired, "CancelAllOptionsOrdersByUnderlying must reject an empty underlying")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	assert.NoError(t, e.CancelAllOptionsOrdersByUnderlying(t.Context(), "BTCUSDT"), "CancelAllOptionsOrdersByUnderlying should not error")
 }
 
@@ -926,9 +902,7 @@ func TestCancelAllOptionOrdersOnSpecificSymbol(t *testing.T) {
 	err := e.CancelAllOptionOrdersOnSpecificSymbol(t.Context(), currency.EMPTYPAIR)
 	require.ErrorIs(t, err, currency.ErrCurrencyPairEmpty, "CancelAllOptionOrdersOnSpecificSymbol must reject an empty symbol")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	ensureTradablePairs(t)
 	assert.NoError(t, e.CancelAllOptionOrdersOnSpecificSymbol(t.Context(), optionsTradablePair), "CancelAllOptionOrdersOnSpecificSymbol should not error")
 }
@@ -988,9 +962,7 @@ func TestPlaceBatchEOptionsOrder(t *testing.T) {
 	_, err = e.PlaceBatchEOptionsOrder(t.Context(), []OptionsOrderRequest{{Side: "SELL", OrderType: "LIMIT", Quantity: 1, Price: 1}})
 	require.ErrorIs(t, err, currency.ErrCurrencyPairEmpty, "PlaceBatchEOptionsOrder must reject an order without a symbol")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	ensureTradablePairs(t)
 	result, err := e.PlaceBatchEOptionsOrder(t.Context(), []OptionsOrderRequest{
 		{Symbol: optionsTradablePair, Side: "SELL", OrderType: "LIMIT", Quantity: 0.01, Price: 1300, PostOnly: true, ClientOrderID: "the-client-order-id"},
@@ -1118,9 +1090,7 @@ func TestCancelBatchOptionsOrders(t *testing.T) {
 		}
 	})
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CancelBatchOptionsOrders(t.Context(), optionsTradablePair, []uint64{4611875134427365377}, []string{"the-client-order-id-2"})
 	require.NoError(t, err, "CancelBatchOptionsOrders must not error")
 	if mockTests {
@@ -1184,9 +1154,7 @@ func TestGetSingleEOptionsOrder(t *testing.T) {
 	_, err = e.GetSingleEOptionsOrder(t.Context(), optionsTradablePair, "", 0)
 	require.ErrorIs(t, err, order.ErrOrderIDNotSet, "GetSingleEOptionsOrder must require an order ID or a client order ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSingleEOptionsOrder(t.Context(), optionsTradablePair, "", 4611875134427365377)
 	require.NoError(t, err, "GetSingleEOptionsOrder must not error")
 	if mockTests {
@@ -1224,9 +1192,7 @@ func TestNewOptionsOrder(t *testing.T) {
 	_, err := e.NewOptionsOrder(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "NewOptionsOrder must reject a nil request")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	ensureTradablePairs(t)
 	result, err := e.NewOptionsOrder(t.Context(), &OptionsOrderRequest{
 		Symbol:                  optionsTradablePair,
@@ -1281,9 +1247,7 @@ func TestCancelOptionsOrder(t *testing.T) {
 	_, err = e.CancelOptionsOrder(t.Context(), optionsTradablePair, "", 0)
 	require.ErrorIs(t, err, order.ErrOrderIDNotSet, "CancelOptionsOrder must require an order ID or a client order ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CancelOptionsOrder(t.Context(), optionsTradablePair, "213123", 4611875134427365377)
 	require.NoError(t, err, "CancelOptionsOrder must not error")
 	if mockTests {
@@ -1318,9 +1282,7 @@ func TestCancelOptionsOrder(t *testing.T) {
 
 func TestGetOptionPositionInformation(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	ensureTradablePairs(t)
 	result, err := e.GetOptionPositionInformation(t.Context(), optionsTradablePair)
 	require.NoError(t, err, "GetOptionPositionInformation must not error")
@@ -1361,9 +1323,7 @@ func TestGetCurrentOpenOptionsOrders(t *testing.T) {
 	_, err = e.GetCurrentOpenOptionsOrders(t.Context(), &OptionsOpenOrdersRequest{Symbol: optionsTradablePair, StartTime: endTime, EndTime: startTime})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetCurrentOpenOptionsOrders must reject a start time after the end time")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetCurrentOpenOptionsOrders(t.Context(), &OptionsOpenOrdersRequest{Symbol: optionsTradablePair, OrderID: 4611875134427365377, StartTime: startTime, EndTime: endTime})
 	require.NoError(t, err, "GetCurrentOpenOptionsOrders must not error")
 	if mockTests {
@@ -1409,9 +1369,7 @@ func TestGetOptionsOrdersHistory(t *testing.T) {
 	_, err = e.GetOptionsOrdersHistory(t.Context(), &OptionsOrderHistoryRequest{Symbol: optionsTradablePair, StartTime: endTime, EndTime: startTime, Limit: 10})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetOptionsOrdersHistory must reject a start time after the end time")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetOptionsOrdersHistory(t.Context(), &OptionsOrderHistoryRequest{Symbol: optionsTradablePair, OrderID: 4611875134427365377, StartTime: startTime, EndTime: endTime, Limit: 10})
 	require.NoError(t, err, "GetOptionsOrdersHistory must not error")
 	if mockTests {
@@ -1454,9 +1412,7 @@ func TestGetUserOptionsExerciseRecord(t *testing.T) {
 	_, err = e.GetUserOptionsExerciseRecord(t.Context(), &OptionsUserExerciseRecordRequest{Symbol: optionsTradablePair, StartTime: endTime, EndTime: startTime, Limit: 10})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetUserOptionsExerciseRecord must reject a start time after the end time")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetUserOptionsExerciseRecord(t.Context(), &OptionsUserExerciseRecordRequest{Symbol: optionsTradablePair, StartTime: startTime, EndTime: endTime, Limit: 10})
 	require.NoError(t, err, "GetUserOptionsExerciseRecord must not error")
 	if mockTests {
@@ -1485,8 +1441,11 @@ func TestGetUserOptionsExerciseRecord(t *testing.T) {
 
 func TestKeepaliveOptionsUserDataStream(t *testing.T) {
 	t.Parallel()
+	if e.HTTPRecording {
+		t.Skip("recording would write the account's listen key into the fixtures")
+	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
 		// Keeps the close tests from invalidating the listen key between its start and keepalive
 		liveListenKeys.RLock()
 		defer liveListenKeys.RUnlock()
@@ -1498,9 +1457,10 @@ func TestKeepaliveOptionsUserDataStream(t *testing.T) {
 
 func TestStartOptionsUserDataStream(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
+	if e.HTTPRecording {
+		t.Skip("recording would write the account's listen key into the fixtures")
 	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.StartOptionsUserDataStream(t.Context())
 	require.NoError(t, err, "StartOptionsUserDataStream must not error")
 	if mockTests {
@@ -1516,9 +1476,9 @@ func TestStartOptionsUserDataStream(t *testing.T) {
 
 func TestCloseOptionsUserDataStream(t *testing.T) {
 	t.Parallel()
+	// Closing invalidates the listen key every client of the account shares
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	if !mockTests {
-		// Closing invalidates the listen key every client of the account shares
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
 		liveListenKeys.Lock()
 		defer liveListenKeys.Unlock()
 	}

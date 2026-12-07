@@ -18,9 +18,7 @@ func TestGetSpotUsersCustomisedID(t *testing.T) {
 	_, err := e.GetSpotUsersCustomisedID(t.Context(), "")
 	require.ErrorIs(t, err, errAPIAgentCodeRequired, "GetSpotUsersCustomisedID must reject an empty API agent code")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSpotUsersCustomisedID(t.Context(), "1234ABCD")
 	require.NoError(t, err, "GetSpotUsersCustomisedID must not error")
 	if mockTests {
@@ -37,9 +35,7 @@ func TestCustomiseSpotOwnClientID(t *testing.T) {
 	_, err = e.CustomiseSpotOwnClientID(t.Context(), "the-unique-id", "")
 	require.ErrorIs(t, err, errAPIAgentCodeRequired, "CustomiseSpotOwnClientID must reject an empty API agent code")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CustomiseSpotOwnClientID(t.Context(), "the-unique-id", "ABCDEFG")
 	require.NoError(t, err, "CustomiseSpotOwnClientID must not error")
 	if mockTests {
@@ -54,9 +50,7 @@ func TestGetSpotClientEmailCustomisedID(t *testing.T) {
 	_, err := e.GetSpotClientEmailCustomisedID(t.Context(), "abc123", "test@example.com")
 	require.ErrorIs(t, err, errCustomerIDAndEmailExclusive, "GetSpotClientEmailCustomisedID must reject both filters")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSpotClientEmailCustomisedID(t.Context(), "", "")
 	require.NoError(t, err, "GetSpotClientEmailCustomisedID must not error")
 	if mockTests {
@@ -74,9 +68,7 @@ func TestCustomiseSpotPartnerClientID(t *testing.T) {
 	_, err = e.CustomiseSpotPartnerClientID(t.Context(), "1233", "")
 	require.ErrorIs(t, err, errValidEmailRequired, "CustomiseSpotPartnerClientID must reject an empty email")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CustomiseSpotPartnerClientID(t.Context(), "1233", "test@example.com")
 	require.NoError(t, err, "CustomiseSpotPartnerClientID must not error")
 	if mockTests {
@@ -91,9 +83,7 @@ func TestGetSpotInfoAboutIfUserIsNew(t *testing.T) {
 	_, err := e.GetSpotInfoAboutIfUserIsNew(t.Context(), "")
 	require.ErrorIs(t, err, errAPIAgentCodeRequired, "GetSpotInfoAboutIfUserIsNew must reject an empty API agent code")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSpotInfoAboutIfUserIsNew(t.Context(), "1234")
 	require.NoError(t, err, "GetSpotInfoAboutIfUserIsNew must not error")
 	if mockTests {
@@ -110,9 +100,7 @@ func TestGetSpotOwnRebateRecentRecords(t *testing.T) {
 	_, err := e.GetSpotOwnRebateRecentRecords(t.Context(), endTime, startTime, 10)
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetSpotOwnRebateRecentRecords must reject a reversed window")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSpotOwnRebateRecentRecords(t.Context(), startTime, endTime, 10)
 	require.NoError(t, err, "GetSpotOwnRebateRecentRecords must not error")
 	if mockTests {
@@ -138,9 +126,7 @@ func TestGetSpotOthersRebateRecentRecord(t *testing.T) {
 	_, err = e.GetSpotOthersRebateRecentRecord(t.Context(), arg)
 	require.ErrorIs(t, err, errLimitNumberRequired, "GetSpotOthersRebateRecentRecord must reject an empty limit")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	arg.Limit = 10
 	result, err := e.GetSpotOthersRebateRecentRecord(t.Context(), arg)
 	require.NoError(t, err, "GetSpotOthersRebateRecentRecord must not error")
@@ -172,9 +158,7 @@ func TestGetFuturesUsersCustomisedID(t *testing.T) {
 	_, err := e.GetFuturesUsersCustomisedID(t.Context(), "")
 	require.ErrorIs(t, err, errInvalidBrokerID, "GetFuturesUsersCustomisedID must reject an empty broker ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFuturesUsersCustomisedID(t.Context(), "1234ABCD")
 	require.NoError(t, err, "GetFuturesUsersCustomisedID must not error")
 	if mockTests {
@@ -191,9 +175,7 @@ func TestCustomiseFuturesOwnClientID(t *testing.T) {
 	_, err = e.CustomiseFuturesOwnClientID(t.Context(), "the-unique-id", "")
 	require.ErrorIs(t, err, errInvalidBrokerID, "CustomiseFuturesOwnClientID must reject an empty broker ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CustomiseFuturesOwnClientID(t.Context(), "the-unique-id", "ABCDEFG")
 	require.NoError(t, err, "CustomiseFuturesOwnClientID must not error")
 	if mockTests {
@@ -210,9 +192,7 @@ func TestGetFuturesClientEmailCustomisedID(t *testing.T) {
 	_, err = e.GetFuturesClientEmailCustomisedID(t.Context(), &ReferralCustomerEmailRequest{CustomerID: "abc123", Email: "test@example.com"})
 	require.ErrorIs(t, err, errCustomerIDAndEmailExclusive, "GetFuturesClientEmailCustomisedID must reject both filters")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFuturesClientEmailCustomisedID(t.Context(), &ReferralCustomerEmailRequest{})
 	require.NoError(t, err, "GetFuturesClientEmailCustomisedID must not error")
 	if mockTests {
@@ -230,9 +210,7 @@ func TestCustomiseFuturesPartnerClientID(t *testing.T) {
 	_, err = e.CustomiseFuturesPartnerClientID(t.Context(), "1233", "")
 	require.ErrorIs(t, err, errValidEmailRequired, "CustomiseFuturesPartnerClientID must reject an empty email")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CustomiseFuturesPartnerClientID(t.Context(), "1233", "test@example.com")
 	require.NoError(t, err, "CustomiseFuturesPartnerClientID must not error")
 	if mockTests {
@@ -244,9 +222,7 @@ func TestCustomiseFuturesPartnerClientID(t *testing.T) {
 
 func TestGetFuturesRebateDataOverview(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFuturesRebateDataOverview(t.Context(), true)
 	require.NoError(t, err, "GetFuturesRebateDataOverview must not error")
 	if mockTests {
@@ -274,9 +250,7 @@ func TestGetRebateVolume(t *testing.T) {
 	_, err = e.GetRebateVolume(t.Context(), &ReferralVolumeRequest{StartTime: endTime, EndTime: startTime, Limit: 100})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetRebateVolume must reject a reversed window")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetRebateVolume(t.Context(), &ReferralVolumeRequest{StartTime: startTime, EndTime: endTime, Limit: 100})
 	require.NoError(t, err, "GetRebateVolume must not error")
 	if mockTests {
@@ -295,9 +269,7 @@ func TestGetTraderDetail(t *testing.T) {
 	_, err = e.GetTraderDetail(t.Context(), "sde001", &ReferralVolumeRequest{CoinMargined: true, StartTime: endTime, EndTime: startTime, Limit: 10})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetTraderDetail must reject a reversed window")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetTraderDetail(t.Context(), "sde001", &ReferralVolumeRequest{CoinMargined: true, StartTime: startTime, EndTime: endTime, Limit: 10})
 	require.NoError(t, err, "GetTraderDetail must not error")
 	if mockTests {
@@ -318,9 +290,7 @@ func TestGetFuturesReferredTradersNumber(t *testing.T) {
 	_, err = e.GetFuturesReferredTradersNumber(t.Context(), &ReferralVolumeRequest{StartTime: endTime, EndTime: startTime, Limit: 10})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetFuturesReferredTradersNumber must reject a reversed window")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFuturesReferredTradersNumber(t.Context(), &ReferralVolumeRequest{CoinMargined: true, StartTime: startTime, EndTime: endTime, Limit: 10})
 	require.NoError(t, err, "GetFuturesReferredTradersNumber must not error")
 	if mockTests {
@@ -339,9 +309,7 @@ func TestGetUserTradeVolume(t *testing.T) {
 	_, err = e.GetUserTradeVolume(t.Context(), &ReferralVolumeRequest{StartTime: endTime, EndTime: startTime, Limit: 10})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetUserTradeVolume must reject a reversed window")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetUserTradeVolume(t.Context(), &ReferralVolumeRequest{CoinMargined: true, StartTime: startTime, EndTime: endTime, Limit: 100})
 	require.NoError(t, err, "GetUserTradeVolume must not error")
 	if mockTests {
@@ -357,9 +325,7 @@ func TestGetFuturesClientIfNewUser(t *testing.T) {
 	_, err := e.GetFuturesClientIfNewUser(t.Context(), "", false)
 	require.ErrorIs(t, err, errInvalidBrokerID, "GetFuturesClientIfNewUser must reject an empty broker ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFuturesClientIfNewUser(t.Context(), "1234", false)
 	require.NoError(t, err, "GetFuturesClientIfNewUser must not error")
 	if mockTests {
@@ -374,9 +340,7 @@ func TestGetPortfolioMarginClientIfNewUser(t *testing.T) { //nolint:tparallel //
 	_, err := e.GetPortfolioMarginClientIfNewUser(t.Context(), "", false)
 	require.ErrorIs(t, err, errInvalidBrokerID, "GetPortfolioMarginClientIfNewUser must reject an empty broker ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	// The cases share e in order, so each also checks that a request keeps nothing from the last
 	for _, coinMargined := range []bool{false, true} {
 		t.Run(strconv.FormatBool(coinMargined), func(t *testing.T) {
@@ -403,9 +367,7 @@ func TestCustomisePortfolioMarginOwnClientID(t *testing.T) {
 	_, err = e.CustomisePortfolioMarginOwnClientID(t.Context(), "12345678", "")
 	require.ErrorIs(t, err, errInvalidBrokerID, "CustomisePortfolioMarginOwnClientID must reject an empty broker ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CustomisePortfolioMarginOwnClientID(t.Context(), "12345678", "987654321")
 	require.NoError(t, err, "CustomisePortfolioMarginOwnClientID must not error")
 	if mockTests {
@@ -424,9 +386,7 @@ func TestGetPortfolioMarginUsersCustomisedID(t *testing.T) {
 	_, err := e.GetPortfolioMarginUsersCustomisedID(t.Context(), "")
 	require.ErrorIs(t, err, errInvalidBrokerID, "GetPortfolioMarginUsersCustomisedID must reject an empty broker ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetPortfolioMarginUsersCustomisedID(t.Context(), "12345678")
 	require.NoError(t, err, "GetPortfolioMarginUsersCustomisedID must not error")
 	if mockTests {

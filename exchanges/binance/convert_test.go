@@ -34,9 +34,7 @@ func TestGetAllConvertPairs(t *testing.T) {
 
 func TestGetOrderQuantityPrecisionPerAsset(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetOrderQuantityPrecisionPerAsset(t.Context())
 	require.NoError(t, err, "GetOrderQuantityPrecisionPerAsset must not error")
 	if mockTests {
@@ -52,9 +50,7 @@ func TestAcceptQuote(t *testing.T) {
 	_, err := e.AcceptQuote(t.Context(), "")
 	require.ErrorIs(t, err, errQuoteIDRequired, "AcceptQuote must reject an empty quote ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.AcceptQuote(t.Context(), "933256278426274426")
 	require.NoError(t, err, "AcceptQuote must not error")
 	if mockTests {
@@ -74,9 +70,7 @@ func TestCancelLimitOrder(t *testing.T) {
 	_, err := e.CancelLimitOrder(t.Context(), 0)
 	require.ErrorIs(t, err, order.ErrOrderIDNotSet, "CancelLimitOrder must reject an empty order ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CancelLimitOrder(t.Context(), 1603680255057330400)
 	require.NoError(t, err, "CancelLimitOrder must not error")
 	if mockTests {
@@ -95,9 +89,7 @@ func TestGetConvertTradeHistory(t *testing.T) {
 	_, err = e.GetConvertTradeHistory(t.Context(), endTime, startTime, 10)
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetConvertTradeHistory must reject a reversed window")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetConvertTradeHistory(t.Context(), startTime, endTime, 10)
 	require.NoError(t, err, "GetConvertTradeHistory must not error")
 	if mockTests {
@@ -132,9 +124,7 @@ func TestGetConvertOrderStatus(t *testing.T) {
 	_, err := e.GetConvertOrderStatus(t.Context(), "", "")
 	require.ErrorIs(t, err, order.ErrOrderIDNotSet, "GetConvertOrderStatus must reject missing IDs")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetConvertOrderStatus(t.Context(), "933256278426274426", "")
 	require.NoError(t, err, "GetConvertOrderStatus must not error")
 	if mockTests {
@@ -189,9 +179,7 @@ func TestPlaceLimitOrder(t *testing.T) {
 	_, err = e.PlaceLimitOrder(t.Context(), arg)
 	require.ErrorIs(t, err, errExpiredTypeRequired, "PlaceLimitOrder must reject an empty expiry type")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	arg.ExpiredType = "7_D"
 	result, err := e.PlaceLimitOrder(t.Context(), arg)
 	require.NoError(t, err, "PlaceLimitOrder must not error")
@@ -205,9 +193,7 @@ func TestPlaceLimitOrder(t *testing.T) {
 
 func TestGetLimitOpenOrders(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetLimitOpenOrders(t.Context())
 	require.NoError(t, err, "GetLimitOpenOrders must not error")
 	if mockTests {
@@ -255,9 +241,7 @@ func TestSendQuoteRequest(t *testing.T) {
 	_, err = e.SendQuoteRequest(t.Context(), arg)
 	require.ErrorIs(t, err, errExactlyOneAmountRequired, "SendQuoteRequest must reject both amounts")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	arg.ToAmount = 0
 	result, err := e.SendQuoteRequest(t.Context(), arg)
 	require.NoError(t, err, "SendQuoteRequest must not error")

@@ -19,9 +19,7 @@ var testPortfolio = []PortfolioDetail{{TargetAsset: currency.BTC, Percentage: 60
 
 func TestGetTargetAssetList(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetTargetAssetList(t.Context(), currency.BTC, 10, 40)
 	require.NoError(t, err, "GetTargetAssetList must not error")
 	if mockTests {
@@ -60,9 +58,7 @@ func TestGetTargetAssetReturnOnInvestmentData(t *testing.T) {
 	_, err = e.GetTargetAssetReturnOnInvestmentData(t.Context(), currency.ETH, "")
 	require.ErrorIs(t, err, errHistoricalReturnOnInvestmentTypeRequired, "GetTargetAssetReturnOnInvestmentData must reject an empty ROI type")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetTargetAssetReturnOnInvestmentData(t.Context(), currency.ETH, "THREE_YEAR")
 	require.NoError(t, err, "GetTargetAssetReturnOnInvestmentData must not error")
 	if mockTests {
@@ -84,9 +80,7 @@ func TestGetTargetAssetReturnOnInvestmentData(t *testing.T) {
 
 func TestGetAllSourceAssetAndTargetAsset(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetAllSourceAssetAndTargetAsset(t.Context())
 	require.NoError(t, err, "GetAllSourceAssetAndTargetAsset must not error")
 	if mockTests {
@@ -115,9 +109,7 @@ func TestGetSourceAssetList(t *testing.T) {
 
 	t.Run("lists the source assets", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
-			sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetSourceAssetList(t.Context(), &AutoInvestSourceAssetListRequest{
 			TargetAsset:          currency.BTC,
 			UsageType:            "RECURRING",
@@ -168,9 +160,7 @@ func TestInvestmentPlanCreation(t *testing.T) {
 	_, err = e.InvestmentPlanCreation(t.Context(), &InvestmentPlanCreationRequest{SourceType: "MAIN_SITE", PlanType: "PORTFOLIO", InvestmentPlanSchedule: invalid})
 	require.ErrorIs(t, err, limits.ErrAmountBelowMin, "InvestmentPlanCreation must reject a zero subscription amount")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.InvestmentPlanCreation(t.Context(), &InvestmentPlanCreationRequest{
 		SourceType:             "MAIN_SITE",
 		RequestID:              "MAIN_SITE12345",
@@ -223,9 +213,7 @@ func TestInvestmentPlanAdjustment(t *testing.T) { //nolint:tparallel // The case
 		})
 	}
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.InvestmentPlanAdjustment(t.Context(), &InvestmentPlanAdjustmentRequest{PlanID: 1234232, InvestmentPlanSchedule: schedule})
 	require.NoError(t, err, "InvestmentPlanAdjustment must not error")
 	if mockTests {
@@ -246,9 +234,7 @@ func TestChangePlanStatus(t *testing.T) {
 	_, err = e.ChangePlanStatus(t.Context(), 12345, "")
 	require.ErrorIs(t, err, errPlanStatusRequired, "ChangePlanStatus must reject an empty status")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.ChangePlanStatus(t.Context(), 12345, "PAUSED")
 	require.NoError(t, err, "ChangePlanStatus must not error")
 	if mockTests {
@@ -268,9 +254,7 @@ func TestGetListOfPlans(t *testing.T) {
 	_, err := e.GetListOfPlans(t.Context(), "")
 	require.ErrorIs(t, err, errPlanTypeRequired, "GetListOfPlans must reject an empty plan type")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetListOfPlans(t.Context(), "SINGLE")
 	require.NoError(t, err, "GetListOfPlans must not error")
 	if mockTests {
@@ -334,9 +318,7 @@ func TestGetListOfPlans(t *testing.T) {
 
 func TestGetHoldingDetailsOfPlan(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetHoldingDetailsOfPlan(t.Context(), 1234, "")
 	require.NoError(t, err, "GetHoldingDetailsOfPlan must not error")
 	if mockTests {
@@ -388,9 +370,7 @@ func TestGetSubscriptionsTransactionHistory(t *testing.T) {
 	_, err = e.GetSubscriptionsTransactionHistory(t.Context(), &AutoInvestSubscriptionHistoryRequest{StartTime: endTime, EndTime: startTime})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetSubscriptionsTransactionHistory must reject a start after the end")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSubscriptionsTransactionHistory(t.Context(), &AutoInvestSubscriptionHistoryRequest{
 		PlanID:      1232,
 		StartTime:   startTime,
@@ -463,9 +443,7 @@ func TestOneTimeTransaction(t *testing.T) {
 	})
 	t.Run("places the transaction", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
-			sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		result, err := e.OneTimeTransaction(t.Context(), &OneTimeTransactionRequest{
 			SourceType:         "MAIN_SITE",
 			SubscriptionAmount: 12,
@@ -490,9 +468,7 @@ func TestGetOneTimeTransactionStatus(t *testing.T) {
 	_, err := e.GetOneTimeTransactionStatus(t.Context(), 0, "")
 	require.ErrorIs(t, err, errTransactionIDRequired, "GetOneTimeTransactionStatus must reject neither a transaction nor request ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetOneTimeTransactionStatus(t.Context(), 1234, "")
 	require.NoError(t, err, "GetOneTimeTransactionStatus must not error")
 	if mockTests {

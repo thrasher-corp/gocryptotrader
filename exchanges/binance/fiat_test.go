@@ -24,9 +24,7 @@ func TestGetFiatDepositAndWithdrawalHistory(t *testing.T) {
 	_, err = e.GetFiatDepositAndWithdrawalHistory(t.Context(), arg)
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetFiatDepositAndWithdrawalHistory must reject a reversed window")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	arg.BeginTime, arg.EndTime = startTime, endTime
 	result, err := e.GetFiatDepositAndWithdrawalHistory(t.Context(), arg)
 	require.NoError(t, err, "GetFiatDepositAndWithdrawalHistory must not error")
@@ -68,9 +66,7 @@ func TestGetFiatPaymentHistory(t *testing.T) {
 	_, err = e.GetFiatPaymentHistory(t.Context(), arg)
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetFiatPaymentHistory must reject a reversed window")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	arg.BeginTime, arg.EndTime = startTime, endTime
 	result, err := e.GetFiatPaymentHistory(t.Context(), arg)
 	require.NoError(t, err, "GetFiatPaymentHistory must not error")

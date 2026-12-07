@@ -18,9 +18,7 @@ func TestGetSpotRebateHistoryRecords(t *testing.T) {
 	_, err := e.GetSpotRebateHistoryRecords(t.Context(), endTime, startTime, 10)
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetSpotRebateHistoryRecords must reject a reversed window")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSpotRebateHistoryRecords(t.Context(), startTime, endTime, 10)
 	require.NoError(t, err, "GetSpotRebateHistoryRecords must not error")
 	if mockTests {

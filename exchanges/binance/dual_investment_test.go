@@ -25,9 +25,7 @@ func TestGetDualInvestmentProductList(t *testing.T) {
 	_, err = e.GetDualInvestmentProductList(t.Context(), &DualInvestmentProductListRequest{OptionType: "CALL", ExercisedCoin: currency.USDT})
 	require.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "GetDualInvestmentProductList must reject an empty invest coin")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetDualInvestmentProductList(t.Context(), &DualInvestmentProductListRequest{
 		OptionType:    "CALL",
 		ExercisedCoin: currency.USDT,
@@ -72,9 +70,7 @@ func TestGetDualInvestmentProductList(t *testing.T) {
 
 func TestCheckDualInvestmentAccounts(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.CheckDualInvestmentAccounts(t.Context())
 	require.NoError(t, err, "CheckDualInvestmentAccounts must not error")
 	if mockTests {
@@ -90,9 +86,7 @@ func TestCheckDualInvestmentAccounts(t *testing.T) {
 
 func TestGetDualInvestmentPositions(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetDualInvestmentPositions(t.Context(), "PURCHASE_SUCCESS", 10, 1)
 	require.NoError(t, err, "GetDualInvestmentPositions must not error")
 	if mockTests {
@@ -134,9 +128,7 @@ func TestSubscribeDualInvestmentProducts(t *testing.T) {
 	_, err = e.SubscribeDualInvestmentProducts(t.Context(), &SubscribeDualInvestmentProductsRequest{ID: "741590", OrderID: 8257205859})
 	require.ErrorIs(t, err, limits.ErrAmountBelowMin, "SubscribeDualInvestmentProducts must reject a zero deposit amount")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.SubscribeDualInvestmentProducts(t.Context(), &SubscribeDualInvestmentProductsRequest{
 		ID:            "741590",
 		OrderID:       8257205859,

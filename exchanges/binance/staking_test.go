@@ -15,9 +15,7 @@ import (
 
 func TestGetETHStakingAccount(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetETHStakingAccount(t.Context())
 	require.NoError(t, err, "GetETHStakingAccount must not error")
 	if mockTests {
@@ -47,9 +45,7 @@ func TestGetBETHRewardsDistributionHistory(t *testing.T) {
 	_, err = e.GetBETHRewardsDistributionHistory(t.Context(), &EarnHistoryRequest{StartTime: endTime, EndTime: startTime})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetBETHRewardsDistributionHistory must reject a start after the end")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetBETHRewardsDistributionHistory(t.Context(), &EarnHistoryRequest{StartTime: startTime, EndTime: endTime, Current: 1, Size: 100})
 	require.NoError(t, err, "GetBETHRewardsDistributionHistory must not error")
 	if mockTests {
@@ -74,9 +70,7 @@ func TestGetBETHRewardsDistributionHistory(t *testing.T) {
 
 func TestGetCurrentETHStakingQuota(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetCurrentETHStakingQuota(t.Context())
 	require.NoError(t, err, "GetCurrentETHStakingQuota must not error")
 	if mockTests {
@@ -105,9 +99,7 @@ func TestGetETHRedemptionHistory(t *testing.T) {
 	_, err = e.GetETHRedemptionHistory(t.Context(), &StakingRedemptionHistoryRequest{StartTime: endTime, EndTime: startTime})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetETHRedemptionHistory must reject a start after the end")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetETHRedemptionHistory(t.Context(), &StakingRedemptionHistoryRequest{RedeemID: 1234567, StartTime: startTime, EndTime: endTime, Size: 10})
 	require.NoError(t, err, "GetETHRedemptionHistory must not error")
 	if mockTests {
@@ -140,9 +132,7 @@ func TestGetETHStakingHistory(t *testing.T) {
 	_, err = e.GetETHStakingHistory(t.Context(), &StakingSubscriptionHistoryRequest{StartTime: endTime, EndTime: startTime})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetETHStakingHistory must reject a start after the end")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetETHStakingHistory(t.Context(), &StakingSubscriptionHistoryRequest{PurchaseID: 1234567, StartTime: startTime, EndTime: endTime, Current: 1, Size: 100})
 	require.NoError(t, err, "GetETHStakingHistory must not error")
 	if mockTests {
@@ -174,9 +164,7 @@ func TestGetWBETHRateHistory(t *testing.T) {
 	_, err = e.GetWBETHRateHistory(t.Context(), &EarnHistoryRequest{StartTime: endTime, EndTime: startTime})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetWBETHRateHistory must reject a start after the end")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetWBETHRateHistory(t.Context(), &EarnHistoryRequest{StartTime: startTime, EndTime: endTime, Current: 1, Size: 100})
 	require.NoError(t, err, "GetWBETHRateHistory must not error")
 	if mockTests {
@@ -204,9 +192,7 @@ func TestGetWBETHRewardHistory(t *testing.T) {
 	_, err = e.GetWBETHRewardHistory(t.Context(), &EarnHistoryRequest{StartTime: endTime, EndTime: startTime})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetWBETHRewardHistory must reject a start after the end")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetWBETHRewardHistory(t.Context(), &EarnHistoryRequest{StartTime: startTime, EndTime: endTime, Current: 1, Size: 10})
 	require.NoError(t, err, "GetWBETHRewardHistory must not error")
 	if mockTests {
@@ -237,9 +223,7 @@ func TestGetWBETHUnwrapHistory(t *testing.T) {
 	_, err = e.GetWBETHUnwrapHistory(t.Context(), &EarnHistoryRequest{StartTime: endTime, EndTime: startTime})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetWBETHUnwrapHistory must reject a start after the end")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetWBETHUnwrapHistory(t.Context(), &EarnHistoryRequest{StartTime: startTime, EndTime: endTime, Current: 1, Size: 10})
 	require.NoError(t, err, "GetWBETHUnwrapHistory must not error")
 	if mockTests {
@@ -271,9 +255,7 @@ func TestGetWBETHWrapHistory(t *testing.T) {
 	_, err = e.GetWBETHWrapHistory(t.Context(), &EarnHistoryRequest{StartTime: endTime, EndTime: startTime})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetWBETHWrapHistory must reject a start after the end")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetWBETHWrapHistory(t.Context(), &EarnHistoryRequest{StartTime: startTime, EndTime: endTime, Current: 1, Size: 100})
 	require.NoError(t, err, "GetWBETHWrapHistory must not error")
 	if mockTests {
@@ -302,9 +284,7 @@ func TestRedeemETH(t *testing.T) {
 	_, err := e.RedeemETH(t.Context(), 0, currency.NewCode("WBETH"))
 	require.ErrorIs(t, err, limits.ErrAmountBelowMin, "RedeemETH must reject a zero amount")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.RedeemETH(t.Context(), 0.123, currency.NewCode("WBETH"))
 	require.NoError(t, err, "RedeemETH must not error")
 	if mockTests {
@@ -326,9 +306,7 @@ func TestSubscribeETHStaking(t *testing.T) {
 	_, err := e.SubscribeETHStaking(t.Context(), 0)
 	require.ErrorIs(t, err, limits.ErrAmountBelowMin, "SubscribeETHStaking must reject a zero amount")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.SubscribeETHStaking(t.Context(), 0.123)
 	require.NoError(t, err, "SubscribeETHStaking must not error")
 	if mockTests {
@@ -349,9 +327,7 @@ func TestWrapBETH(t *testing.T) {
 	_, err := e.WrapBETH(t.Context(), 0)
 	require.ErrorIs(t, err, limits.ErrAmountBelowMin, "WrapBETH must reject a zero amount")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.WrapBETH(t.Context(), 0.001)
 	require.NoError(t, err, "WrapBETH must not error")
 	if mockTests {
@@ -368,9 +344,7 @@ func TestWrapBETH(t *testing.T) {
 
 func TestClaimBoostRewards(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.ClaimBoostRewards(t.Context())
 	require.NoError(t, err, "ClaimBoostRewards must not error")
 	if mockTests {
@@ -391,9 +365,7 @@ func TestGetBNSOLRateHistory(t *testing.T) {
 	_, err = e.GetBNSOLRateHistory(t.Context(), &EarnHistoryRequest{StartTime: endTime, EndTime: startTime})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetBNSOLRateHistory must reject a start after the end")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetBNSOLRateHistory(t.Context(), &EarnHistoryRequest{StartTime: startTime, EndTime: endTime, Current: 1, Size: 100})
 	require.NoError(t, err, "GetBNSOLRateHistory must not error")
 	if mockTests {
@@ -427,9 +399,7 @@ func TestGetBNSOLRewardsHistory(t *testing.T) {
 	_, err = e.GetBNSOLRewardsHistory(t.Context(), &EarnHistoryRequest{StartTime: endTime, EndTime: startTime})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetBNSOLRewardsHistory must reject a start after the end")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetBNSOLRewardsHistory(t.Context(), &EarnHistoryRequest{StartTime: startTime, EndTime: endTime, Current: 1, Size: 100})
 	require.NoError(t, err, "GetBNSOLRewardsHistory must not error")
 	if mockTests {
@@ -462,9 +432,7 @@ func TestGetBoostRewardsHistory(t *testing.T) {
 	_, err = e.GetBoostRewardsHistory(t.Context(), &BoostRewardsHistoryRequest{Type: "CLAIM", StartTime: endTime, EndTime: startTime})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetBoostRewardsHistory must reject a start after the end")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetBoostRewardsHistory(t.Context(), &BoostRewardsHistoryRequest{Type: "CLAIM", StartTime: startTime, EndTime: endTime, Current: 1, Size: 100})
 	require.NoError(t, err, "GetBoostRewardsHistory must not error")
 	if mockTests {
@@ -494,9 +462,7 @@ func TestGetSOLRedemptionHistory(t *testing.T) {
 	_, err = e.GetSOLRedemptionHistory(t.Context(), &StakingRedemptionHistoryRequest{StartTime: endTime, EndTime: startTime})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetSOLRedemptionHistory must reject a start after the end")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSOLRedemptionHistory(t.Context(), &StakingRedemptionHistoryRequest{StartTime: startTime, EndTime: endTime, Current: 1, Size: 100})
 	require.NoError(t, err, "GetSOLRedemptionHistory must not error")
 	if mockTests {
@@ -529,9 +495,7 @@ func TestGetSOLStakingHistory(t *testing.T) {
 	_, err = e.GetSOLStakingHistory(t.Context(), &StakingSubscriptionHistoryRequest{StartTime: endTime, EndTime: startTime})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetSOLStakingHistory must reject a start after the end")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSOLStakingHistory(t.Context(), &StakingSubscriptionHistoryRequest{StartTime: startTime, EndTime: endTime, Current: 1, Size: 100})
 	require.NoError(t, err, "GetSOLStakingHistory must not error")
 	if mockTests {
@@ -557,9 +521,7 @@ func TestGetSOLStakingHistory(t *testing.T) {
 
 func TestGetSOLStakingQuotaDetails(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSOLStakingQuotaDetails(t.Context())
 	require.NoError(t, err, "GetSOLStakingQuotaDetails must not error")
 	if mockTests {
@@ -584,9 +546,7 @@ func TestGetSOLStakingQuotaDetails(t *testing.T) {
 
 func TestGetUnclaimedRewards(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetUnclaimedRewards(t.Context())
 	require.NoError(t, err, "GetUnclaimedRewards must not error")
 	if mockTests {
@@ -607,9 +567,7 @@ func TestRedeemSOL(t *testing.T) {
 	_, err := e.RedeemSOL(t.Context(), 0)
 	require.ErrorIs(t, err, limits.ErrAmountBelowMin, "RedeemSOL must reject a zero amount")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.RedeemSOL(t.Context(), 1.2)
 	require.NoError(t, err, "RedeemSOL must not error")
 	if mockTests {
@@ -628,9 +586,7 @@ func TestRedeemSOL(t *testing.T) {
 
 func TestGetSOLStakingAccount(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSOLStakingAccount(t.Context())
 	require.NoError(t, err, "GetSOLStakingAccount must not error")
 	if mockTests {
@@ -650,9 +606,7 @@ func TestSubscribeToSOLStaking(t *testing.T) {
 	_, err := e.SubscribeToSOLStaking(t.Context(), 0)
 	require.ErrorIs(t, err, limits.ErrAmountBelowMin, "SubscribeToSOLStaking must reject a zero amount")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.SubscribeToSOLStaking(t.Context(), 1.2)
 	require.NoError(t, err, "SubscribeToSOLStaking must not error")
 	if mockTests {

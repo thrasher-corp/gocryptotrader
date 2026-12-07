@@ -23,9 +23,7 @@ func TestGetVIPBorrowInterestRate(t *testing.T) {
 	_, err = e.GetVIPBorrowInterestRate(t.Context(), []currency.Code{currency.ETH, currency.EMPTYCODE})
 	require.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "GetVIPBorrowInterestRate must reject an empty loan coin")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetVIPBorrowInterestRate(t.Context(), []currency.Code{currency.ETH, currency.BTC})
 	require.NoError(t, err, "GetVIPBorrowInterestRate must not error")
 	if mockTests {
@@ -51,9 +49,7 @@ func TestGetVIPBorrowInterestRate(t *testing.T) {
 
 func TestGetVIPCollateralAssetData(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetVIPCollateralAssetData(t.Context(), currency.BTC)
 	require.NoError(t, err, "GetVIPCollateralAssetData must not error")
 	if mockTests {
@@ -81,9 +77,7 @@ func TestGetVIPCollateralAssetData(t *testing.T) {
 
 func TestGetVIPLoanableAssetsData(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetVIPLoanableAssetsData(t.Context(), currency.BTC, 2)
 	require.NoError(t, err, "GetVIPLoanableAssetsData must not error")
 	if mockTests {
@@ -120,9 +114,7 @@ func TestGetVIPLoanInterestRateHistory(t *testing.T) {
 	_, err = e.GetVIPLoanInterestRateHistory(t.Context(), &VIPLoanInterestRateHistoryRequest{Coin: currency.BTC, StartTime: endTime, EndTime: startTime})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetVIPLoanInterestRateHistory must reject a start after the end")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetVIPLoanInterestRateHistory(t.Context(), &VIPLoanInterestRateHistoryRequest{
 		Coin:      currency.BTC,
 		StartTime: startTime,
@@ -175,9 +167,7 @@ func TestVIPLoanBorrow(t *testing.T) {
 
 	t.Run("borrows", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
-			sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		result, err := e.VIPLoanBorrow(t.Context(), &VIPLoanBorrowRequest{
 			LoanAccountID:        1234,
 			LoanCoin:             currency.ETH,
@@ -225,9 +215,7 @@ func TestVIPLoanRenew(t *testing.T) {
 	_, err = e.VIPLoanRenew(t.Context(), 1234, 0)
 	require.ErrorIs(t, err, errLoanTermMustBeSet, "VIPLoanRenew must reject an empty loan term")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.VIPLoanRenew(t.Context(), 1234, 60)
 	require.NoError(t, err, "VIPLoanRenew must not error")
 	if mockTests {
@@ -252,9 +240,7 @@ func TestVIPLoanRepay(t *testing.T) {
 	_, err = e.VIPLoanRepay(t.Context(), 1234, 0)
 	require.ErrorIs(t, err, limits.ErrAmountBelowMin, "VIPLoanRepay must reject a zero amount")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.VIPLoanRepay(t.Context(), 1234, 0.2)
 	require.NoError(t, err, "VIPLoanRepay must not error")
 	if mockTests {
@@ -275,9 +261,7 @@ func TestVIPLoanRepay(t *testing.T) {
 
 func TestCheckVIPLoanCollateralAccount(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.CheckVIPLoanCollateralAccount(t.Context(), 1223, 40)
 	require.NoError(t, err, "CheckVIPLoanCollateralAccount must not error")
 	if mockTests {
@@ -304,9 +288,7 @@ func TestGetVIPLoanAccruedInterest(t *testing.T) {
 	_, err = e.GetVIPLoanAccruedInterest(t.Context(), &VIPLoanHistoryRequest{StartTime: endTime, EndTime: startTime})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetVIPLoanAccruedInterest must reject a start after the end")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetVIPLoanAccruedInterest(t.Context(), &VIPLoanHistoryRequest{
 		OrderID:   12345,
 		LoanCoin:  currency.BTC,
@@ -340,9 +322,7 @@ func TestGetVIPLoanOngoingOrders(t *testing.T) {
 	_, err := e.GetVIPLoanOngoingOrders(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetVIPLoanOngoingOrders must reject a nil request")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetVIPLoanOngoingOrders(t.Context(), &VIPLoanOngoingOrdersRequest{
 		OrderID:             1232,
 		CollateralAccountID: 21231,
@@ -406,9 +386,7 @@ func TestGetVIPLoanRepaymentHistory(t *testing.T) {
 	_, err = e.GetVIPLoanRepaymentHistory(t.Context(), &VIPLoanHistoryRequest{StartTime: endTime, EndTime: startTime})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetVIPLoanRepaymentHistory must reject a start after the end")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetVIPLoanRepaymentHistory(t.Context(), &VIPLoanHistoryRequest{
 		OrderID:   1234,
 		LoanCoin:  currency.ETH,
@@ -442,9 +420,7 @@ func TestGetVIPLoanRepaymentHistory(t *testing.T) {
 
 func TestGetVIPApplicationStatus(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetVIPApplicationStatus(t.Context(), 10, 20)
 	require.NoError(t, err, "GetVIPApplicationStatus must not error")
 	if mockTests {

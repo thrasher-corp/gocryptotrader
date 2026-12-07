@@ -18,9 +18,7 @@ func TestGetPayTradeHistory(t *testing.T) {
 	_, err := e.GetPayTradeHistory(t.Context(), endTime, startTime, 10)
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetPayTradeHistory must reject a reversed window")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetPayTradeHistory(t.Context(), startTime, endTime, 10)
 	require.NoError(t, err, "GetPayTradeHistory must not error")
 	if mockTests {

@@ -21,9 +21,7 @@ func TestCheckCollateralRepayRate(t *testing.T) {
 	_, err = e.CheckCollateralRepayRate(t.Context(), currency.BTC, currency.EMPTYCODE)
 	require.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "CheckCollateralRepayRate must reject an empty collateral coin")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.CheckCollateralRepayRate(t.Context(), currency.BTC, currency.USDT)
 	require.NoError(t, err, "CheckCollateralRepayRate must not error")
 	if mockTests {
@@ -51,9 +49,7 @@ func TestFlexibleLoanAdjustLTV(t *testing.T) {
 	_, err = e.FlexibleLoanAdjustLTV(t.Context(), &FlexibleLoanAdjustLTVRequest{LoanCoin: currency.USDT, CollateralCoin: currency.BTC, AdjustmentAmount: 1})
 	require.ErrorIs(t, err, errLTVAdjustmentDirectionRequired, "FlexibleLoanAdjustLTV must reject an empty direction")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.FlexibleLoanAdjustLTV(t.Context(), &FlexibleLoanAdjustLTVRequest{
 		LoanCoin:         currency.USDT,
 		CollateralCoin:   currency.BTC,
@@ -137,9 +133,7 @@ func TestFlexibleLoanBorrow(t *testing.T) {
 	_, err = e.FlexibleLoanBorrow(t.Context(), &FlexibleLoanBorrowRequest{LoanCoin: currency.ATOM, CollateralCoin: currency.USDC})
 	require.ErrorIs(t, err, limits.ErrAmountBelowMin, "FlexibleLoanBorrow must reject no loan or collateral amount")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.FlexibleLoanBorrow(t.Context(), &FlexibleLoanBorrowRequest{
 		LoanCoin:       currency.ATOM,
 		LoanAmount:     1,
@@ -171,9 +165,7 @@ func TestFlexibleLoanRepay(t *testing.T) {
 	_, err = e.FlexibleLoanRepay(t.Context(), &FlexibleLoanRepayRequest{LoanCoin: currency.ATOM, CollateralCoin: currency.USDC, FullRepayment: true})
 	require.ErrorIs(t, err, limits.ErrAmountBelowMin, "FlexibleLoanRepay must reject a zero repay amount")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	for _, tc := range []struct {
 		name string
 		req  *FlexibleLoanRepayRequest
@@ -217,9 +209,7 @@ func TestFlexibleLoanRepay(t *testing.T) {
 
 func TestFlexibleLoanAssetsData(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.FlexibleLoanAssetsData(t.Context(), currency.EMPTYCODE)
 	require.NoError(t, err, "FlexibleLoanAssetsData must not error")
 	if mockTests {
@@ -254,9 +244,7 @@ func TestFlexibleLoanBorrowHistory(t *testing.T) {
 	_, err = e.FlexibleLoanBorrowHistory(t.Context(), &FlexibleLoanHistoryRequest{StartTime: endTime, EndTime: startTime})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "FlexibleLoanBorrowHistory must reject a start after the end")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.FlexibleLoanBorrowHistory(t.Context(), &FlexibleLoanHistoryRequest{StartTime: startTime, EndTime: endTime, Current: 1, Limit: 100})
 	require.NoError(t, err, "FlexibleLoanBorrowHistory must not error")
 	if mockTests {
@@ -281,9 +269,7 @@ func TestFlexibleLoanBorrowHistory(t *testing.T) {
 
 func TestFlexibleCollateralAssetsData(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.FlexibleCollateralAssetsData(t.Context(), currency.EMPTYCODE)
 	require.NoError(t, err, "FlexibleCollateralAssetsData must not error")
 	if mockTests {
@@ -313,9 +299,7 @@ func TestGetFlexibleLoanLiquidationHistory(t *testing.T) {
 	_, err = e.GetFlexibleLoanLiquidationHistory(t.Context(), &FlexibleLoanHistoryRequest{LoanCoin: currency.BTC, StartTime: endTime, EndTime: startTime})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetFlexibleLoanLiquidationHistory must reject a start after the end")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFlexibleLoanLiquidationHistory(t.Context(), &FlexibleLoanHistoryRequest{LoanCoin: currency.BTC, StartTime: startTime, EndTime: endTime, Current: 1, Limit: 100})
 	require.NoError(t, err, "GetFlexibleLoanLiquidationHistory must not error")
 	if mockTests {
@@ -349,9 +333,7 @@ func TestFlexibleLoanLTVAdjustmentHistory(t *testing.T) {
 	_, err = e.FlexibleLoanLTVAdjustmentHistory(t.Context(), &FlexibleLoanHistoryRequest{StartTime: endTime, EndTime: startTime})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "FlexibleLoanLTVAdjustmentHistory must reject a start after the end")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.FlexibleLoanLTVAdjustmentHistory(t.Context(), &FlexibleLoanHistoryRequest{StartTime: startTime, EndTime: endTime, Current: 1, Limit: 100})
 	require.NoError(t, err, "FlexibleLoanLTVAdjustmentHistory must not error")
 	if mockTests {
@@ -380,9 +362,7 @@ func TestFlexibleLoanOngoingOrders(t *testing.T) {
 	_, err := e.FlexibleLoanOngoingOrders(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "FlexibleLoanOngoingOrders must reject a nil request")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.FlexibleLoanOngoingOrders(t.Context(), &FlexibleLoanOngoingOrdersRequest{})
 	require.NoError(t, err, "FlexibleLoanOngoingOrders must not error")
 	if mockTests {
@@ -412,9 +392,7 @@ func TestFlexibleLoanRepayHistory(t *testing.T) {
 	_, err = e.FlexibleLoanRepayHistory(t.Context(), &FlexibleLoanHistoryRequest{StartTime: endTime, EndTime: startTime})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "FlexibleLoanRepayHistory must reject a start after the end")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.FlexibleLoanRepayHistory(t.Context(), &FlexibleLoanHistoryRequest{StartTime: startTime, EndTime: endTime, Current: 1, Limit: 100})
 	require.NoError(t, err, "FlexibleLoanRepayHistory must not error")
 	if mockTests {

@@ -19,9 +19,7 @@ func TestCancelFuturesAlgoOrder(t *testing.T) {
 	_, err := e.CancelFuturesAlgoOrder(t.Context(), 0, "")
 	require.ErrorIs(t, err, order.ErrOrderIDNotSet, "CancelFuturesAlgoOrder must reject missing IDs")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	for _, tc := range []struct {
 		name         string
 		algoID       uint64
@@ -46,9 +44,7 @@ func TestCancelFuturesAlgoOrder(t *testing.T) {
 
 func TestGetFuturesCurrentAlgoOpenOrders(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFuturesCurrentAlgoOpenOrders(t.Context())
 	require.NoError(t, err, "GetFuturesCurrentAlgoOpenOrders must not error")
 	if mockTests {
@@ -102,9 +98,7 @@ func TestGetFuturesHistoricalAlgoOrders(t *testing.T) {
 	_, err = e.GetFuturesHistoricalAlgoOrders(t.Context(), arg)
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetFuturesHistoricalAlgoOrders must reject a reversed window")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	arg.StartTime, arg.EndTime = startTime, endTime
 	result, err := e.GetFuturesHistoricalAlgoOrders(t.Context(), arg)
 	require.NoError(t, err, "GetFuturesHistoricalAlgoOrders must not error")
@@ -141,9 +135,7 @@ func TestGetFuturesSubOrders(t *testing.T) {
 	_, err := e.GetFuturesSubOrders(t.Context(), 0, 0, 40)
 	require.ErrorIs(t, err, order.ErrOrderIDNotSet, "GetFuturesSubOrders must reject an empty algo ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFuturesSubOrders(t.Context(), 1234, 0, 40)
 	require.NoError(t, err, "GetFuturesSubOrders must not error")
 	if mockTests {
@@ -201,9 +193,7 @@ func TestFuturesTWAPOrder(t *testing.T) { //nolint:tparallel // The duration cas
 		})
 	}
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	arg.Duration = 1000 * time.Second
 	result, err := e.FuturesTWAPOrder(t.Context(), arg)
 	require.NoError(t, err, "FuturesTWAPOrder must not error")
@@ -232,9 +222,7 @@ func TestVolumeParticipationNewOrder(t *testing.T) {
 	_, err = e.VolumeParticipationNewOrder(t.Context(), arg)
 	require.ErrorIs(t, err, errPossibleValuesRequired, "VolumeParticipationNewOrder must reject an empty urgency")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	arg.Urgency = "HIGH"
 	result, err := e.VolumeParticipationNewOrder(t.Context(), arg)
 	require.NoError(t, err, "VolumeParticipationNewOrder must not error")
@@ -251,9 +239,7 @@ func TestCancelSpotAlgoOrder(t *testing.T) {
 	_, err := e.CancelSpotAlgoOrder(t.Context(), 0, "")
 	require.ErrorIs(t, err, order.ErrOrderIDNotSet, "CancelSpotAlgoOrder must reject missing IDs")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	for _, tc := range []struct {
 		name         string
 		algoID       uint64
@@ -278,9 +264,7 @@ func TestCancelSpotAlgoOrder(t *testing.T) {
 
 func TestGetCurrentSpotAlgoOpenOrder(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetCurrentSpotAlgoOpenOrder(t.Context())
 	require.NoError(t, err, "GetCurrentSpotAlgoOpenOrder must not error")
 	if mockTests {
@@ -319,9 +303,7 @@ func TestGetSpotHistoricalAlgoOrders(t *testing.T) {
 	_, err = e.GetSpotHistoricalAlgoOrders(t.Context(), arg)
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetSpotHistoricalAlgoOrders must reject a reversed window")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	arg.StartTime, arg.EndTime = startTime, endTime
 	result, err := e.GetSpotHistoricalAlgoOrders(t.Context(), arg)
 	require.NoError(t, err, "GetSpotHistoricalAlgoOrders must not error")
@@ -357,9 +339,7 @@ func TestGetSpotSubOrders(t *testing.T) {
 	_, err := e.GetSpotSubOrders(t.Context(), 0, 1, 40)
 	require.ErrorIs(t, err, order.ErrOrderIDNotSet, "GetSpotSubOrders must reject an empty algo ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSpotSubOrders(t.Context(), 1234, 1, 40)
 	require.NoError(t, err, "GetSpotSubOrders must not error")
 	if mockTests {
@@ -417,9 +397,7 @@ func TestSpotTWAPNewOrder(t *testing.T) { //nolint:tparallel // The duration cas
 		})
 	}
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	arg.Duration = 24 * time.Hour
 	result, err := e.SpotTWAPNewOrder(t.Context(), arg)
 	require.NoError(t, err, "SpotTWAPNewOrder must not error")

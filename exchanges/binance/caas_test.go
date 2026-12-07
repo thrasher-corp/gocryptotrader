@@ -27,9 +27,7 @@ func TestChangeSubAccountAPIPermission(t *testing.T) {
 	_, err = e.ChangeSubAccountAPIPermission(t.Context(), &BrokerSubAccountAPIPermissionRequest{SubAccountID: "1"})
 	require.ErrorIs(t, err, errEmptySubAccountAPIKey, "ChangeSubAccountAPIPermission must reject an empty API key")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateAPICredentials)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateAPICredentials)
 	for _, tc := range []struct {
 		name     string
 		canTrade bool
@@ -59,9 +57,7 @@ func TestChangeSubAccountAPIPermission(t *testing.T) {
 
 func TestGetBrokerSubAccounts(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetBrokerSubAccounts(t.Context(), "1", 1, 10)
 	require.NoError(t, err, "GetBrokerSubAccounts must not error")
 	if mockTests {
@@ -95,9 +91,7 @@ func TestGetBrokerSubAccounts(t *testing.T) {
 
 func TestCreateBrokerSubAccount(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateAPICredentials)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateAPICredentials)
 	result, err := e.CreateBrokerSubAccount(t.Context(), "Thrasher")
 	require.NoError(t, err, "CreateBrokerSubAccount must not error")
 	if mockTests {
@@ -115,9 +109,10 @@ func TestCreateAPIKeyForSubAccount(t *testing.T) {
 	_, err = e.CreateAPIKeyForSubAccount(t.Context(), &BrokerSubAccountAPIKeyRequest{CanTrade: true})
 	require.ErrorIs(t, err, errSubAccountIDMissing, "CreateAPIKeyForSubAccount must reject an empty sub-account ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateAPICredentials)
+	if e.HTTPRecording {
+		t.Skip("recording would write the sub-account's API secret into the fixtures")
 	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateAPICredentials)
 	for _, tc := range []struct {
 		name string
 		arg  *BrokerSubAccountAPIKeyRequest
@@ -161,9 +156,7 @@ func TestDeleteSubAccountAPIKey(t *testing.T) {
 	err = e.DeleteSubAccountAPIKey(t.Context(), "1", "")
 	require.ErrorIs(t, err, errEmptySubAccountAPIKey, "DeleteSubAccountAPIKey must reject an empty API key")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateAPICredentials)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateAPICredentials)
 	err = e.DeleteSubAccountAPIKey(t.Context(), "1", testBrokerSubAccountAPIKey)
 	assert.NoError(t, err, "DeleteSubAccountAPIKey should not error")
 }
@@ -175,9 +168,7 @@ func TestDeleteIPRestrictionForSubAccountAPIKey(t *testing.T) {
 	_, err = e.DeleteIPRestrictionForSubAccountAPIKey(t.Context(), "1", "", "192.0.2.1")
 	require.ErrorIs(t, err, errEmptySubAccountAPIKey, "DeleteIPRestrictionForSubAccountAPIKey must reject an empty API key")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateAPICredentials)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateAPICredentials)
 	result, err := e.DeleteIPRestrictionForSubAccountAPIKey(t.Context(), "1", testBrokerSubAccountAPIKey, "192.0.2.1")
 	require.NoError(t, err, "DeleteIPRestrictionForSubAccountAPIKey must not error")
 	if mockTests {
@@ -198,9 +189,7 @@ func TestEnableFuturesForSubAccount(t *testing.T) {
 	_, err := e.EnableFuturesForSubAccount(t.Context(), "")
 	require.ErrorIs(t, err, errSubAccountIDMissing, "EnableFuturesForSubAccount must reject an empty sub-account ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.EnableFuturesForSubAccount(t.Context(), "1")
 	require.NoError(t, err, "EnableFuturesForSubAccount must not error")
 	if mockTests {
@@ -216,9 +205,7 @@ func TestEnableOrDisableBNBBurnForSubAccountMarginInterest(t *testing.T) {
 	_, err := e.EnableOrDisableBNBBurnForSubAccountMarginInterest(t.Context(), "", true)
 	require.ErrorIs(t, err, errSubAccountIDMissing, "EnableOrDisableBNBBurnForSubAccountMarginInterest must reject an empty sub-account ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.EnableOrDisableBNBBurnForSubAccountMarginInterest(t.Context(), "1", true)
 	require.NoError(t, err, "EnableOrDisableBNBBurnForSubAccountMarginInterest must not error")
 	if mockTests {
@@ -234,9 +221,7 @@ func TestEnableOrDisableBNBBurnForSubAccountSpotAndMargin(t *testing.T) {
 	_, err := e.EnableOrDisableBNBBurnForSubAccountSpotAndMargin(t.Context(), "", true)
 	require.ErrorIs(t, err, errSubAccountIDMissing, "EnableOrDisableBNBBurnForSubAccountSpotAndMargin must reject an empty sub-account ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.EnableOrDisableBNBBurnForSubAccountSpotAndMargin(t.Context(), "1", true)
 	require.NoError(t, err, "EnableOrDisableBNBBurnForSubAccountSpotAndMargin must not error")
 	if mockTests {
@@ -254,9 +239,7 @@ func TestEnableUniversalTransferPermissionForSubAccountAPIKey(t *testing.T) {
 	_, err = e.EnableUniversalTransferPermissionForSubAccountAPIKey(t.Context(), "1", "", true)
 	require.ErrorIs(t, err, errEmptySubAccountAPIKey, "EnableUniversalTransferPermissionForSubAccountAPIKey must reject an empty API key")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateAPICredentials)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateAPICredentials)
 	result, err := e.EnableUniversalTransferPermissionForSubAccountAPIKey(t.Context(), "1", testBrokerSubAccountAPIKey, true)
 	require.NoError(t, err, "EnableUniversalTransferPermissionForSubAccountAPIKey must not error")
 	if mockTests {
@@ -272,9 +255,7 @@ func TestGetBNBBurnStatusForSubAccount(t *testing.T) {
 	_, err := e.GetBNBBurnStatusForSubAccount(t.Context(), "")
 	require.ErrorIs(t, err, errSubAccountIDMissing, "GetBNBBurnStatusForSubAccount must reject an empty sub-account ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetBNBBurnStatusForSubAccount(t.Context(), "1")
 	require.NoError(t, err, "GetBNBBurnStatusForSubAccount must not error")
 	if mockTests {
@@ -287,9 +268,7 @@ func TestGetBNBBurnStatusForSubAccount(t *testing.T) {
 
 func TestLinkAccountInformation(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.LinkAccountInformation(t.Context())
 	require.NoError(t, err, "LinkAccountInformation must not error")
 	if mockTests {
@@ -323,9 +302,7 @@ func TestUpdateIPRestrictionForSubAccountAPIKey(t *testing.T) {
 
 	t.Run("updates the IP restriction", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
-			sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateAPICredentials)
-		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateAPICredentials)
 		arg.Status = 2
 		result, err := e.UpdateIPRestrictionForSubAccountAPIKey(t.Context(), arg)
 		require.NoError(t, err, "UpdateIPRestrictionForSubAccountAPIKey must not error")
@@ -364,9 +341,7 @@ func TestGetSubAccountDepositHistoryWithBroker(t *testing.T) {
 	_, err = e.GetSubAccountDepositHistoryWithBroker(t.Context(), arg)
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetSubAccountDepositHistoryWithBroker must reject a reversed window")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	arg.StartTime, arg.EndTime = startTime, endTime
 	result, err := e.GetSubAccountDepositHistoryWithBroker(t.Context(), arg)
 	require.NoError(t, err, "GetSubAccountDepositHistoryWithBroker must not error")
@@ -414,9 +389,7 @@ func TestGetSubAccountFuturesAssetInfo(t *testing.T) {
 	_, err := e.GetSubAccountFuturesAssetInfo(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetSubAccountFuturesAssetInfo must reject a nil request")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSubAccountFuturesAssetInfo(t.Context(), &BrokerFuturesAssetInfoRequest{SubAccountID: "1", CoinMargined: true, Page: 1, Size: 10})
 	require.NoError(t, err, "GetSubAccountFuturesAssetInfo must not error")
 	if mockTests {
@@ -451,9 +424,7 @@ func TestGetSubAccountMarginAssetInfo(t *testing.T) {
 	_, err := e.GetSubAccountMarginAssetInfo(t.Context(), "", 1, 0)
 	require.ErrorIs(t, err, errSubAccountIDOrSizeRequired, "GetSubAccountMarginAssetInfo must reject a missing sub-account ID and size")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSubAccountMarginAssetInfo(t.Context(), "", 1, 20)
 	require.NoError(t, err, "GetSubAccountMarginAssetInfo must not error")
 	if mockTests {
@@ -481,9 +452,7 @@ func TestGetSubAccountSpotAssetInfo(t *testing.T) {
 	_, err := e.GetSubAccountSpotAssetInfo(t.Context(), "", 1, 0)
 	require.ErrorIs(t, err, errSubAccountIDOrSizeRequired, "GetSubAccountSpotAssetInfo must reject a missing sub-account ID and size")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSubAccountSpotAssetInfo(t.Context(), "1", 1, 10)
 	require.NoError(t, err, "GetSubAccountSpotAssetInfo must not error")
 	if mockTests {
@@ -514,9 +483,7 @@ func TestGetFuturesBrokerSubAccountTransferHistory(t *testing.T) {
 	_, err = e.GetFuturesBrokerSubAccountTransferHistory(t.Context(), arg)
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetFuturesBrokerSubAccountTransferHistory must reject a reversed window")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	arg.StartTime, arg.EndTime = startTime, endTime
 	result, err := e.GetFuturesBrokerSubAccountTransferHistory(t.Context(), arg)
 	require.NoError(t, err, "GetFuturesBrokerSubAccountTransferHistory must not error")
@@ -555,9 +522,7 @@ func TestSubAccountTransferWithFuturesBroker(t *testing.T) {
 	_, err = e.SubAccountTransferWithFuturesBroker(t.Context(), arg)
 	require.ErrorIs(t, err, limits.ErrAmountBelowMin, "SubAccountTransferWithFuturesBroker must reject an empty amount")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	arg.Amount = 1
 	result, err := e.SubAccountTransferWithFuturesBroker(t.Context(), arg)
 	require.NoError(t, err, "SubAccountTransferWithFuturesBroker must not error")
@@ -581,9 +546,7 @@ func TestGetSpotBrokerSubAccountTransferHistory(t *testing.T) {
 	_, err = e.GetSpotBrokerSubAccountTransferHistory(t.Context(), arg)
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetSpotBrokerSubAccountTransferHistory must reject a reversed window")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	arg.StartTime, arg.EndTime = startTime, endTime
 	result, err := e.GetSpotBrokerSubAccountTransferHistory(t.Context(), arg)
 	require.NoError(t, err, "GetSpotBrokerSubAccountTransferHistory must not error")
@@ -617,9 +580,7 @@ func TestSubAccountTransferWithSpotBroker(t *testing.T) {
 	_, err = e.SubAccountTransferWithSpotBroker(t.Context(), arg)
 	require.ErrorIs(t, err, limits.ErrAmountBelowMin, "SubAccountTransferWithSpotBroker must reject an empty amount")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	arg.Amount = 13
 	result, err := e.SubAccountTransferWithSpotBroker(t.Context(), arg)
 	require.NoError(t, err, "SubAccountTransferWithSpotBroker must not error")
@@ -643,9 +604,7 @@ func TestGetUniversalTransferHistoryThroughBroker(t *testing.T) {
 	_, err = e.GetUniversalTransferHistoryThroughBroker(t.Context(), arg)
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetUniversalTransferHistoryThroughBroker must reject a reversed window")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	arg.StartTime, arg.EndTime = startTime, endTime
 	result, err := e.GetUniversalTransferHistoryThroughBroker(t.Context(), arg)
 	require.NoError(t, err, "GetUniversalTransferHistoryThroughBroker must not error")
@@ -687,9 +646,7 @@ func TestUniversalTransferWithBroker(t *testing.T) {
 	_, err = e.UniversalTransferWithBroker(t.Context(), arg)
 	require.ErrorIs(t, err, limits.ErrAmountBelowMin, "UniversalTransferWithBroker must reject an empty amount")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	arg.Amount = 1
 	result, err := e.UniversalTransferWithBroker(t.Context(), arg)
 	require.NoError(t, err, "UniversalTransferWithBroker must not error")
@@ -708,9 +665,7 @@ func TestGetSubAccountCoinMarginedFuturesCommissionAdjustment(t *testing.T) {
 	_, err = e.GetSubAccountCoinMarginedFuturesCommissionAdjustment(t.Context(), "1", "")
 	require.ErrorIs(t, err, currency.ErrCurrencyPairEmpty, "GetSubAccountCoinMarginedFuturesCommissionAdjustment must reject an empty pair")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSubAccountCoinMarginedFuturesCommissionAdjustment(t.Context(), "1", "BTCUSD")
 	require.NoError(t, err, "GetSubAccountCoinMarginedFuturesCommissionAdjustment must not error")
 	if mockTests {
@@ -732,9 +687,7 @@ func TestChangeSubAccountCoinMarginedFuturesCommissionAdjustment(t *testing.T) {
 	_, err = e.ChangeSubAccountCoinMarginedFuturesCommissionAdjustment(t.Context(), arg)
 	require.ErrorIs(t, err, currency.ErrCurrencyPairEmpty, "ChangeSubAccountCoinMarginedFuturesCommissionAdjustment must reject an empty pair")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	arg.Pair = "BTCUSD"
 	result, err := e.ChangeSubAccountCoinMarginedFuturesCommissionAdjustment(t.Context(), arg)
 	require.NoError(t, err, "ChangeSubAccountCoinMarginedFuturesCommissionAdjustment must not error")
@@ -760,9 +713,7 @@ func TestChangeSubAccountCommission(t *testing.T) {
 	_, err = e.ChangeSubAccountCommission(t.Context(), arg)
 	require.ErrorIs(t, err, errCommissionValueRequired, "ChangeSubAccountCommission must reject an empty taker commission")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	arg.TakerCommission = 0.002
 	result, err := e.ChangeSubAccountCommission(t.Context(), arg)
 	require.NoError(t, err, "ChangeSubAccountCommission must not error")
@@ -781,9 +732,7 @@ func TestGetSubAccountUSDTMarginedFuturesCommissionAdjustment(t *testing.T) {
 	_, err = e.GetSubAccountUSDTMarginedFuturesCommissionAdjustment(t.Context(), "1", currency.EMPTYPAIR)
 	require.ErrorIs(t, err, currency.ErrCurrencyPairEmpty, "GetSubAccountUSDTMarginedFuturesCommissionAdjustment must reject an empty symbol")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSubAccountUSDTMarginedFuturesCommissionAdjustment(t.Context(), "1", currency.NewBTCUSDT())
 	require.NoError(t, err, "GetSubAccountUSDTMarginedFuturesCommissionAdjustment must not error")
 	if mockTests {
@@ -805,9 +754,7 @@ func TestChangeSubAccountUSDTMarginedFuturesCommissionAdjustment(t *testing.T) {
 	_, err = e.ChangeSubAccountUSDTMarginedFuturesCommissionAdjustment(t.Context(), arg)
 	require.ErrorIs(t, err, currency.ErrCurrencyPairEmpty, "ChangeSubAccountUSDTMarginedFuturesCommissionAdjustment must reject an empty symbol")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	arg.Symbol = currency.NewBTCUSDT()
 	result, err := e.ChangeSubAccountUSDTMarginedFuturesCommissionAdjustment(t.Context(), arg)
 	require.NoError(t, err, "ChangeSubAccountUSDTMarginedFuturesCommissionAdjustment must not error")
@@ -828,9 +775,7 @@ func TestGetSpotBrokerCommissionRebateRecentRecord(t *testing.T) {
 	_, err = e.GetSpotBrokerCommissionRebateRecentRecord(t.Context(), arg)
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetSpotBrokerCommissionRebateRecentRecord must reject a reversed window")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	arg.StartTime, arg.EndTime = startTime, endTime
 	result, err := e.GetSpotBrokerCommissionRebateRecentRecord(t.Context(), arg)
 	require.NoError(t, err, "GetSpotBrokerCommissionRebateRecentRecord must not error")
@@ -864,9 +809,7 @@ func TestGetFuturesBrokerCommissionRebateRecentRecord(t *testing.T) {
 	_, err = e.GetFuturesBrokerCommissionRebateRecentRecord(t.Context(), arg)
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetFuturesBrokerCommissionRebateRecentRecord must reject a reversed window")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	arg.StartTime, arg.EndTime = startTime, endTime
 	result, err := e.GetFuturesBrokerCommissionRebateRecentRecord(t.Context(), arg)
 	require.NoError(t, err, "GetFuturesBrokerCommissionRebateRecentRecord must not error")

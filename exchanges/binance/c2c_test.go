@@ -22,9 +22,7 @@ func TestGetCustomerToCustomerTradeHistory(t *testing.T) {
 	_, err = e.GetCustomerToCustomerTradeHistory(t.Context(), arg)
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetCustomerToCustomerTradeHistory must reject a reversed window")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	arg.StartTime, arg.EndTime = startTime, endTime
 	result, err := e.GetCustomerToCustomerTradeHistory(t.Context(), arg)
 	require.NoError(t, err, "GetCustomerToCustomerTradeHistory must not error")

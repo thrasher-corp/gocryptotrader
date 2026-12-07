@@ -23,9 +23,7 @@ func TestGetSimpleEarnCollateralRecord(t *testing.T) {
 	_, err = e.GetSimpleEarnCollateralRecord(t.Context(), &SimpleEarnCollateralRecordRequest{StartTime: endTime, EndTime: startTime})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetSimpleEarnCollateralRecord must reject a start after the end")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSimpleEarnCollateralRecord(t.Context(), &SimpleEarnCollateralRecordRequest{ProductID: "USDT001", StartTime: startTime, EndTime: endTime, Size: 10})
 	require.NoError(t, err, "GetSimpleEarnCollateralRecord must not error")
 	if mockTests {
@@ -54,9 +52,7 @@ func TestGetFlexiblePersonalLeftQuota(t *testing.T) {
 	_, err := e.GetFlexiblePersonalLeftQuota(t.Context(), "")
 	require.ErrorIs(t, err, errProductIDRequired, "GetFlexiblePersonalLeftQuota must reject an empty product ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFlexiblePersonalLeftQuota(t.Context(), "BTC001")
 	require.NoError(t, err, "GetFlexiblePersonalLeftQuota must not error")
 	if mockTests {
@@ -74,9 +70,7 @@ func TestGetFlexibleProductPosition(t *testing.T) {
 	_, err := e.GetFlexibleProductPosition(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetFlexibleProductPosition must reject a nil request")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFlexibleProductPosition(t.Context(), &SimpleEarnFlexiblePositionRequest{Asset: currency.BTC, Size: 10})
 	require.NoError(t, err, "GetFlexibleProductPosition must not error")
 	if mockTests {
@@ -118,9 +112,7 @@ func TestGetFlexibleRedemptionRecord(t *testing.T) {
 	_, err = e.GetFlexibleRedemptionRecord(t.Context(), &SimpleEarnFlexibleRedemptionRecordRequest{StartTime: endTime, EndTime: startTime})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetFlexibleRedemptionRecord must reject a start after the end")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFlexibleRedemptionRecord(t.Context(), &SimpleEarnFlexibleRedemptionRecordRequest{RedeemID: 1234, Asset: currency.LTC, StartTime: startTime, EndTime: endTime, Size: 12})
 	require.NoError(t, err, "GetFlexibleRedemptionRecord must not error")
 	if mockTests {
@@ -152,9 +144,7 @@ func TestGetFlexibleRewardHistory(t *testing.T) {
 	_, err = e.GetFlexibleRewardHistory(t.Context(), &SimpleEarnFlexibleRewardHistoryRequest{StartTime: endTime, EndTime: startTime})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetFlexibleRewardHistory must reject a start after the end")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFlexibleRewardHistory(t.Context(), &SimpleEarnFlexibleRewardHistoryRequest{
 		ProductID: "BTC001",
 		Asset:     currency.BTC,
@@ -191,9 +181,7 @@ func TestGetFlexibleSubscriptionPreview(t *testing.T) {
 	_, err = e.GetFlexibleSubscriptionPreview(t.Context(), "BTC001", 0)
 	require.ErrorIs(t, err, limits.ErrAmountBelowMin, "GetFlexibleSubscriptionPreview must reject a zero amount")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFlexibleSubscriptionPreview(t.Context(), "BTC001", 0.0001)
 	require.NoError(t, err, "GetFlexibleSubscriptionPreview must not error")
 	if mockTests {
@@ -219,9 +207,7 @@ func TestGetFlexibleSubscriptionRecord(t *testing.T) {
 	_, err = e.GetFlexibleSubscriptionRecord(t.Context(), &SimpleEarnFlexibleSubscriptionRecordRequest{StartTime: endTime, EndTime: startTime})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetFlexibleSubscriptionRecord must reject a start after the end")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFlexibleSubscriptionRecord(t.Context(), &SimpleEarnFlexibleSubscriptionRecordRequest{Asset: currency.ETH, StartTime: startTime, EndTime: endTime, Current: 1, Size: 100})
 	require.NoError(t, err, "GetFlexibleSubscriptionRecord must not error")
 	if mockTests {
@@ -253,9 +239,7 @@ func TestGetLockedPersonalLeftQuota(t *testing.T) {
 	_, err := e.GetLockedPersonalLeftQuota(t.Context(), "")
 	require.ErrorIs(t, err, errProjectIDRequired, "GetLockedPersonalLeftQuota must reject an empty project ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetLockedPersonalLeftQuota(t.Context(), "Axs*90")
 	require.NoError(t, err, "GetLockedPersonalLeftQuota must not error")
 	if mockTests {
@@ -273,9 +257,7 @@ func TestGetLockedProductPosition(t *testing.T) {
 	_, err := e.GetLockedProductPosition(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetLockedProductPosition must reject a nil request")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetLockedProductPosition(t.Context(), &SimpleEarnLockedPositionRequest{Asset: currency.ETH, Size: 12})
 	require.NoError(t, err, "GetLockedProductPosition must not error")
 	if mockTests {
@@ -333,9 +315,7 @@ func TestGetLockedRedemptionRecord(t *testing.T) {
 	_, err = e.GetLockedRedemptionRecord(t.Context(), &SimpleEarnLockedRedemptionRecordRequest{StartTime: endTime, EndTime: startTime})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetLockedRedemptionRecord must reject a start after the end")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetLockedRedemptionRecord(t.Context(), &SimpleEarnLockedRedemptionRecordRequest{RedeemID: 1234, Asset: currency.LTC, StartTime: startTime, EndTime: endTime, Size: 12})
 	require.NoError(t, err, "GetLockedRedemptionRecord must not error")
 	if mockTests {
@@ -376,9 +356,7 @@ func TestGetLockedRewardHistory(t *testing.T) {
 	_, err = e.GetLockedRewardHistory(t.Context(), &SimpleEarnLockedRewardHistoryRequest{StartTime: endTime, EndTime: startTime})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetLockedRewardHistory must reject a start after the end")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetLockedRewardHistory(t.Context(), &SimpleEarnLockedRewardHistoryRequest{PositionID: 12345, Asset: currency.BTC, StartTime: startTime, EndTime: endTime, Current: 10, Size: 40})
 	require.NoError(t, err, "GetLockedRewardHistory must not error")
 	if mockTests {
@@ -408,9 +386,7 @@ func TestGetLockedSubscriptionPreview(t *testing.T) {
 	_, err = e.GetLockedSubscriptionPreview(t.Context(), "Axs*90", 0, false)
 	require.ErrorIs(t, err, limits.ErrAmountBelowMin, "GetLockedSubscriptionPreview must reject a zero amount")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetLockedSubscriptionPreview(t.Context(), "Axs*90", 0.1234, false)
 	require.NoError(t, err, "GetLockedSubscriptionPreview must not error")
 	if mockTests {
@@ -444,9 +420,7 @@ func TestGetLockedSubscriptionRecord(t *testing.T) {
 	_, err = e.GetLockedSubscriptionRecord(t.Context(), &SimpleEarnLockedSubscriptionRecordRequest{StartTime: endTime, EndTime: startTime})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetLockedSubscriptionRecord must reject a start after the end")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetLockedSubscriptionRecord(t.Context(), &SimpleEarnLockedSubscriptionRecordRequest{Asset: currency.ETH, StartTime: startTime, EndTime: endTime, Current: 1, Size: 100})
 	require.NoError(t, err, "GetLockedSubscriptionRecord must not error")
 	if mockTests {
@@ -485,9 +459,7 @@ func TestGetSimpleEarnRateHistory(t *testing.T) {
 	_, err = e.GetSimpleEarnRateHistory(t.Context(), &SimpleEarnRateHistoryRequest{ProductID: "BTC001", StartTime: endTime, EndTime: startTime})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetSimpleEarnRateHistory must reject a start after the end")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSimpleEarnRateHistory(t.Context(), &SimpleEarnRateHistoryRequest{
 		ProductID: "BTC001",
 		APRPeriod: "YEAR",
@@ -517,9 +489,7 @@ func TestGetSimpleEarnRateHistory(t *testing.T) {
 
 func TestGetSimpleEarnFlexibleProductList(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSimpleEarnFlexibleProductList(t.Context(), currency.BTC, 2, 10)
 	require.NoError(t, err, "GetSimpleEarnFlexibleProductList must not error")
 	if mockTests {
@@ -566,9 +536,7 @@ func TestGetSimpleEarnFlexibleProductList(t *testing.T) {
 
 func TestGetSimpleEarnLockedProducts(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSimpleEarnLockedProducts(t.Context(), currency.BTC, 2, 10)
 	require.NoError(t, err, "GetSimpleEarnLockedProducts must not error")
 	if mockTests {
@@ -634,9 +602,7 @@ func TestRedeemFlexibleProduct(t *testing.T) {
 	_, err = e.RedeemFlexibleProduct(t.Context(), &RedeemFlexibleProductRequest{ProductID: "BTC001"})
 	require.ErrorIs(t, err, limits.ErrAmountBelowMin, "RedeemFlexibleProduct must reject a zero amount unless redeeming all")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.RedeemFlexibleProduct(t.Context(), &RedeemFlexibleProductRequest{ProductID: "BTC001", Amount: 0.1234, DestinationAccount: "FUND"})
 	require.NoError(t, err, "RedeemFlexibleProduct must not error")
 	if mockTests {
@@ -655,9 +621,7 @@ func TestRedeemLockedProduct(t *testing.T) {
 	_, err := e.RedeemLockedProduct(t.Context(), 0)
 	require.ErrorIs(t, err, errPositionIDRequired, "RedeemLockedProduct must reject an empty position ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.RedeemLockedProduct(t.Context(), 12345)
 	require.NoError(t, err, "RedeemLockedProduct must not error")
 	if mockTests {
@@ -676,9 +640,7 @@ func TestSetFlexibleAutoSubscribe(t *testing.T) {
 	_, err := e.SetFlexibleAutoSubscribe(t.Context(), "", true)
 	require.ErrorIs(t, err, errProductIDRequired, "SetFlexibleAutoSubscribe must reject an empty product ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.SetFlexibleAutoSubscribe(t.Context(), "BTC001", true)
 	require.NoError(t, err, "SetFlexibleAutoSubscribe must not error")
 	if mockTests {
@@ -696,9 +658,7 @@ func TestSetLockedAutoSubscribe(t *testing.T) {
 	_, err := e.SetLockedAutoSubscribe(t.Context(), 0, true)
 	require.ErrorIs(t, err, errPositionIDRequired, "SetLockedAutoSubscribe must reject an empty position ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.SetLockedAutoSubscribe(t.Context(), 12345, true)
 	require.NoError(t, err, "SetLockedAutoSubscribe must not error")
 	if mockTests {
@@ -718,9 +678,7 @@ func TestSetLockedProductRedeemOption(t *testing.T) {
 	_, err = e.SetLockedProductRedeemOption(t.Context(), 12345, "")
 	require.ErrorIs(t, err, errRedemptionAccountRequired, "SetLockedProductRedeemOption must reject an empty redeem destination")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.SetLockedProductRedeemOption(t.Context(), 12345, "FLEXIBLE")
 	require.NoError(t, err, "SetLockedProductRedeemOption must not error")
 	if mockTests {
@@ -735,9 +693,7 @@ func TestSetLockedProductRedeemOption(t *testing.T) {
 
 func TestSimpleAccount(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.SimpleAccount(t.Context())
 	require.NoError(t, err, "SimpleAccount must not error")
 	if mockTests {
@@ -764,9 +720,7 @@ func TestSubscribeToFlexibleProducts(t *testing.T) {
 	_, err = e.SubscribeToFlexibleProducts(t.Context(), &SubscribeFlexibleProductRequest{ProductID: "BTC001"})
 	require.ErrorIs(t, err, limits.ErrAmountBelowMin, "SubscribeToFlexibleProducts must reject a zero amount")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.SubscribeToFlexibleProducts(t.Context(), &SubscribeFlexibleProductRequest{ProductID: "BTC001", Amount: 1, AutoSubscribe: new(true), SourceAccount: "FUND"})
 	require.NoError(t, err, "SubscribeToFlexibleProducts must not error")
 	if mockTests {
@@ -789,9 +743,7 @@ func TestSubscribeToLockedProducts(t *testing.T) {
 	_, err = e.SubscribeToLockedProducts(t.Context(), &SubscribeLockedProductRequest{ProjectID: "Axs*90"})
 	require.ErrorIs(t, err, limits.ErrAmountBelowMin, "SubscribeToLockedProducts must reject a zero amount")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.SubscribeToLockedProducts(t.Context(), &SubscribeLockedProductRequest{
 		ProjectID:     "Axs*90",
 		Amount:        1,

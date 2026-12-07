@@ -16,9 +16,7 @@ import (
 
 func TestGetAccountTradingAPIStatus(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetAccountTradingAPIStatus(t.Context())
 	require.NoError(t, err, "GetAccountTradingAPIStatus must not error")
 	if mockTests {
@@ -42,9 +40,7 @@ func TestGetAccountTradingAPIStatus(t *testing.T) {
 
 func TestGetUserAccountInfo(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetUserAccountInfo(t.Context())
 	require.NoError(t, err, "GetUserAccountInfo must not error")
 	if mockTests {
@@ -63,9 +59,7 @@ func TestGetUserAccountInfo(t *testing.T) {
 
 func TestGetAccountStatus(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetAccountStatus(t.Context())
 	require.NoError(t, err, "GetAccountStatus must not error")
 	if mockTests {
@@ -171,9 +165,7 @@ func TestGetDailyAccountSnapshot(t *testing.T) {
 	_, err = e.GetDailyAccountSnapshot(t.Context(), &AccountSnapshotRequest{Type: "SPOT", StartTime: endTime, EndTime: startTime})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetDailyAccountSnapshot must reject a start after the end")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	for _, snapshotType := range []AccountSnapshotType{"SPOT", "MARGIN", "FUTURES"} {
 		t.Run(string(snapshotType), func(t *testing.T) {
 			t.Parallel()
@@ -190,25 +182,19 @@ func TestGetDailyAccountSnapshot(t *testing.T) {
 
 func TestDisableFastWithdrawalSwitch(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	assert.NoError(t, e.DisableFastWithdrawalSwitch(t.Context()), "DisableFastWithdrawalSwitch should not error")
 }
 
 func TestEnableFastWithdrawalSwitch(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	assert.NoError(t, e.EnableFastWithdrawalSwitch(t.Context()), "EnableFastWithdrawalSwitch should not error")
 }
 
 func TestGetAPIKeyPermission(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetAPIKeyPermission(t.Context())
 	require.NoError(t, err, "GetAPIKeyPermission must not error")
 	if mockTests {
@@ -235,9 +221,7 @@ func TestGetAPIKeyPermission(t *testing.T) {
 
 func TestGetAssetDetail(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	for _, tc := range []struct {
 		name string
 		ccy  currency.Code
@@ -293,9 +277,7 @@ func TestGetAssetDividendRecord(t *testing.T) {
 	_, err = e.GetAssetDividendRecord(t.Context(), &AssetDividendRecordRequest{Asset: currency.BTC, StartTime: endTime, EndTime: startTime, Limit: 1})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetAssetDividendRecord must reject a start after the end")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetAssetDividendRecord(t.Context(), &AssetDividendRecordRequest{Asset: currency.BTC, StartTime: startTime, EndTime: endTime, Limit: 100})
 	require.NoError(t, err, "GetAssetDividendRecord must not error")
 	if mockTests {
@@ -325,9 +307,7 @@ func TestGetDustLog(t *testing.T) {
 	_, err := e.GetDustLog(t.Context(), "MARGIN", endTime, startTime)
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetDustLog must reject a start after the end")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetDustLog(t.Context(), "MARGIN", startTime, endTime)
 	require.NoError(t, err, "GetDustLog must not error")
 	if mockTests {
@@ -366,9 +346,7 @@ func TestDustTransfer(t *testing.T) {
 	_, err = e.DustTransfer(t.Context(), []currency.Code{currency.BTC, currency.EMPTYCODE}, "SPOT")
 	require.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "DustTransfer must reject an empty asset")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.DustTransfer(t.Context(), []currency.Code{currency.BTC, currency.USDT}, "SPOT")
 	require.NoError(t, err, "DustTransfer must not error")
 	if mockTests {
@@ -402,9 +380,7 @@ func TestDustTransfer(t *testing.T) {
 
 func TestGetFundingAssets(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFundingAssets(t.Context(), currency.BTC, true)
 	require.NoError(t, err, "GetFundingAssets must not error")
 	if mockTests {
@@ -426,9 +402,7 @@ func TestGetFundingAssets(t *testing.T) {
 
 func TestGetAssetsThatCanBeConvertedIntoBNB(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetAssetsThatCanBeConvertedIntoBNB(t.Context(), "SPOT")
 	require.NoError(t, err, "GetAssetsThatCanBeConvertedIntoBNB must not error")
 	if mockTests {
@@ -466,9 +440,7 @@ func TestGetUserDelegationHistory(t *testing.T) {
 	_, err = e.GetUserDelegationHistory(t.Context(), &UserDelegationHistoryRequest{Email: "someone@example.com", StartTime: endTime, EndTime: startTime})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetUserDelegationHistory must reject a start after the end")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetUserDelegationHistory(t.Context(), &UserDelegationHistoryRequest{
 		Email:     "someone@example.com",
 		StartTime: startTime,
@@ -506,9 +478,7 @@ func TestGetUserUniversalTransferHistory(t *testing.T) {
 	_, err = e.GetUserUniversalTransferHistory(t.Context(), &UserUniversalTransferHistoryRequest{Type: "UMFUTURE_MARGIN", StartTime: endTime, EndTime: startTime})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetUserUniversalTransferHistory must reject a start after the end")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetUserUniversalTransferHistory(t.Context(), &UserUniversalTransferHistoryRequest{
 		Type:       "ISOLATEDMARGIN_ISOLATEDMARGIN",
 		StartTime:  startTime,
@@ -550,9 +520,7 @@ func TestUserUniversalTransfer(t *testing.T) {
 	_, err = e.UserUniversalTransfer(t.Context(), &UserUniversalTransferRequest{Type: "MAIN_UMFUTURE", Asset: currency.BTC})
 	require.ErrorIs(t, err, limits.ErrAmountBelowMin, "UserUniversalTransfer must reject a zero amount")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.UserUniversalTransfer(t.Context(), &UserUniversalTransferRequest{Type: "MAIN_UMFUTURE", Asset: currency.BTC, Amount: 123.234})
 	require.NoError(t, err, "UserUniversalTransfer must not error")
 	if mockTests {
@@ -567,9 +535,7 @@ func TestUserUniversalTransfer(t *testing.T) {
 
 func TestGetUserWalletBalance(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetUserWalletBalance(t.Context(), currency.ETH, true)
 	require.NoError(t, err, "GetUserWalletBalance must not error")
 	if mockTests {
@@ -602,9 +568,7 @@ func TestToggleBNBBurn(t *testing.T) {
 	_, err := e.ToggleBNBBurn(t.Context(), nil, nil)
 	require.ErrorIs(t, err, errBNBBurnSettingRequired, "ToggleBNBBurn must require a setting")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	for _, tc := range []struct {
 		name                         string
 		spotBNBBurn, interestBNBBurn *bool
@@ -640,10 +604,8 @@ func TestToggleBNBBurn(t *testing.T) {
 
 func TestGetTradeFees(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-		ensureTradablePairs(t)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+	ensureTradablePairs(t)
 	for _, tc := range []struct {
 		name   string
 		symbol currency.Pair
@@ -690,9 +652,7 @@ func TestGetTradeFees(t *testing.T) {
 
 func TestGetUserAssets(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetUserAssets(t.Context(), currency.BTC, true)
 	require.NoError(t, err, "GetUserAssets must not error")
 	if mockTests {
@@ -715,9 +675,7 @@ func TestGetUserAssets(t *testing.T) {
 
 func TestGetAllCoinsInfo(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetAllCoinsInfo(t.Context())
 	require.NoError(t, err, "GetAllCoinsInfo must not error")
 	if mockTests {
@@ -839,9 +797,7 @@ func TestGetDepositAddressForCurrency(t *testing.T) {
 	_, err := e.GetDepositAddressForCurrency(t.Context(), currency.EMPTYCODE, "", 0)
 	require.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "GetDepositAddressForCurrency must reject an empty coin")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	for _, tc := range []struct {
 		name    string
 		coin    currency.Code
@@ -896,9 +852,7 @@ func TestDepositHistory(t *testing.T) {
 	_, err = e.DepositHistory(t.Context(), &DepositHistoryRequest{Coin: currency.ETH, StartTime: endTime, EndTime: startTime})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "DepositHistory must reject a start after the end")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	for _, tc := range []struct {
 		name string
 		req  *DepositHistoryRequest
@@ -979,9 +933,7 @@ func TestGetDepositAddressListWithNetwork(t *testing.T) {
 	_, err := e.GetDepositAddressListWithNetwork(t.Context(), currency.EMPTYCODE, "")
 	require.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "GetDepositAddressListWithNetwork must reject an empty coin")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	for _, tc := range []struct {
 		name    string
 		coin    currency.Code
@@ -1029,9 +981,7 @@ func TestGetDepositAddressListWithNetwork(t *testing.T) {
 
 func TestGetWithdrawAddressList(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetWithdrawAddressList(t.Context())
 	require.NoError(t, err, "GetWithdrawAddressList must not error")
 	if mockTests {
@@ -1065,9 +1015,7 @@ func TestOneClickArrivalDepositApply(t *testing.T) {
 	_, err := e.OneClickArrivalDepositApply(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "OneClickArrivalDepositApply must reject a nil request")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.OneClickArrivalDepositApply(t.Context(), &DepositCreditApplyRequest{
 		DepositID:    769800519366885376,
 		TxID:         "0xb5ef8c13b968a406cc62a93a8bd80f9e9a906ef1b3fcf20a2e48573c17659268",
@@ -1099,13 +1047,12 @@ func TestWithdrawCrypto(t *testing.T) {
 	_, err = e.WithdrawCrypto(t.Context(), &WithdrawRequest{Coin: currency.USDT, WithdrawOrderID: "123435", Address: "address-here", AddressTag: "123213"})
 	require.ErrorIs(t, err, limits.ErrAmountBelowMin, "WithdrawCrypto must reject a zero amount")
 
-	if mockTests {
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+	if mockTests && !e.HTTPRecording {
 		// A rejected withdrawal must return the API error rather than dereference the missing response
 		result, err := e.WithdrawCrypto(t.Context(), &WithdrawRequest{Coin: currency.USDT, Address: "0x94df8b352de7f46f64b01d3666bf6e936e44ce60", Amount: 1000000})
 		require.ErrorIs(t, err, errAPIResponse, "WithdrawCrypto must return the API error of a rejected withdrawal")
 		assert.Nil(t, result, "WithdrawCrypto should not return a response for a rejected withdrawal")
-	} else {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
 	}
 	result, err := e.WithdrawCrypto(t.Context(), &WithdrawRequest{
 		Coin:               currency.USDT,
@@ -1136,9 +1083,7 @@ func TestWithdrawHistory(t *testing.T) {
 	_, err = e.WithdrawHistory(t.Context(), &WithdrawHistoryRequest{StartTime: endTime, EndTime: startTime})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "WithdrawHistory must reject a start after the end")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	for _, tc := range []struct {
 		name string
 		req  *WithdrawHistoryRequest
@@ -1224,9 +1169,7 @@ func TestWithdrawHistory(t *testing.T) {
 
 func TestGetSymbolsDelistScheduleForSpot(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSymbolsDelistScheduleForSpot(t.Context())
 	require.NoError(t, err, "GetSymbolsDelistScheduleForSpot must not error")
 	if mockTests {
@@ -1268,9 +1211,7 @@ func TestGetLocalEntitiesDepositHistory(t *testing.T) {
 	_, err = e.GetLocalEntitiesDepositHistory(t.Context(), &LocalEntityDepositHistoryRequest{Network: "BNB", Coin: currency.USDT, StartTime: endTime, EndTime: startTime})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetLocalEntitiesDepositHistory must reject a start after the end")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	for _, tc := range []struct {
 		name string
 		req  *LocalEntityDepositHistoryRequest
@@ -1380,9 +1321,7 @@ func TestSubmitDepositQuestionnaire(t *testing.T) {
 	_, err = e.SubmitDepositQuestionnaire(t.Context(), 765127651, map[string]any{"sendTo": make(chan int)})
 	require.ErrorContains(t, err, "error encoding deposit questionnaire", "SubmitDepositQuestionnaire must report a questionnaire it cannot encode")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.SubmitDepositQuestionnaire(t.Context(), 765127651, questionnaire)
 	require.NoError(t, err, "SubmitDepositQuestionnaire must not error")
 	if mockTests {
@@ -1399,9 +1338,7 @@ func TestSubmitDepositQuestionnaire(t *testing.T) {
 
 func TestGetOnboardedVASPList(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetOnboardedVASPList(t.Context())
 	require.NoError(t, err, "GetOnboardedVASPList must not error")
 	if mockTests {
@@ -1436,9 +1373,7 @@ func testLocalEntityWithdrawHistory(t *testing.T, withdrawalHistory func(context
 	_, err = withdrawalHistory(t.Context(), &LocalEntityWithdrawHistoryRequest{StartTime: endTime, EndTime: startTime})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "withdrawal history must reject a start after the end")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	for _, tc := range []struct {
 		name string
 		req  *LocalEntityWithdrawHistoryRequest
@@ -1546,10 +1481,8 @@ func TestGetFutureTickLevelOrderbookHistoricalDataDownloadLink(t *testing.T) {
 	_, err = e.GetFutureTickLevelOrderbookHistoricalDataDownloadLink(t.Context(), &HistoricalDataDownloadLinkRequest{Symbol: currency.NewBTCUSDT(), DataType: "T_DEPTH", StartTime: endTime, EndTime: startTime})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetFutureTickLevelOrderbookHistoricalDataDownloadLink must reject a start after the end")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-		ensureTradablePairs(t)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+	ensureTradablePairs(t)
 	result, err := e.GetFutureTickLevelOrderbookHistoricalDataDownloadLink(t.Context(), &HistoricalDataDownloadLinkRequest{
 		Symbol:    usdtmTradablePair,
 		DataType:  "T_DEPTH",

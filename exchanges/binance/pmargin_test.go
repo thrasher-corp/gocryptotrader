@@ -23,9 +23,7 @@ import (
 
 func TestGetPortfolioMarginAccountBalance(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	for _, tc := range []struct {
 		name string
 		ccy  currency.Code
@@ -80,9 +78,7 @@ func TestGetPortfolioMarginAccountBalance(t *testing.T) {
 
 func TestGetPortfolioMarginAccountInformation(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetPortfolioMarginAccountInformation(t.Context())
 	require.NoError(t, err, "GetPortfolioMarginAccountInformation must not error")
 	if mockTests {
@@ -111,9 +107,7 @@ func TestPortfolioMarginBNBTransfer(t *testing.T) {
 	_, err = e.PortfolioMarginBNBTransfer(t.Context(), 0.0001, "")
 	require.ErrorIs(t, err, errTransferSideRequired, "PortfolioMarginBNBTransfer must reject an empty transfer side")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.PortfolioMarginBNBTransfer(t.Context(), 0.0001, "TO_UM")
 	require.NoError(t, err, "PortfolioMarginBNBTransfer must not error")
 	if mockTests {
@@ -128,9 +122,7 @@ func TestPortfolioMarginBNBTransfer(t *testing.T) {
 
 func TestGetPortfolioMarginAutoRepayFuturesStatus(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetPortfolioMarginAutoRepayFuturesStatus(t.Context())
 	require.NoError(t, err, "GetPortfolioMarginAutoRepayFuturesStatus must not error")
 	if mockTests {
@@ -145,9 +137,7 @@ func TestGetPortfolioMarginAutoRepayFuturesStatus(t *testing.T) {
 
 func TestChangePortfolioMarginAutoRepayFuturesStatus(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.ChangePortfolioMarginAutoRepayFuturesStatus(t.Context(), false)
 	require.NoError(t, err, "ChangePortfolioMarginAutoRepayFuturesStatus must not error")
 	if mockTests {
@@ -167,10 +157,8 @@ func TestChangePortfolioMarginCoinMarginedInitialLeverage(t *testing.T) {
 	_, err = e.ChangePortfolioMarginCoinMarginedInitialLeverage(t.Context(), currency.NewPairWithDelimiter("BTCUSD", "PERP", currency.UnderscoreDelimiter), 0)
 	require.ErrorIs(t, err, errLeverageRequired, "ChangePortfolioMarginCoinMarginedInitialLeverage must reject a zero leverage")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-		ensureTradablePairs(t)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+	ensureTradablePairs(t)
 	result, err := e.ChangePortfolioMarginCoinMarginedInitialLeverage(t.Context(), coinmTradablePair, 29)
 	require.NoError(t, err, "ChangePortfolioMarginCoinMarginedInitialLeverage must not error")
 	if mockTests {
@@ -187,9 +175,7 @@ func TestChangePortfolioMarginCoinMarginedInitialLeverage(t *testing.T) {
 
 func TestGetPortfolioMarginCoinMarginedCurrentPositionMode(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetPortfolioMarginCoinMarginedCurrentPositionMode(t.Context())
 	require.NoError(t, err, "GetPortfolioMarginCoinMarginedCurrentPositionMode must not error")
 	if mockTests {
@@ -204,9 +190,7 @@ func TestGetPortfolioMarginCoinMarginedCurrentPositionMode(t *testing.T) {
 
 func TestChangePortfolioMarginCoinMarginedPositionMode(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.ChangePortfolioMarginCoinMarginedPositionMode(t.Context(), true)
 	require.NoError(t, err, "ChangePortfolioMarginCoinMarginedPositionMode must not error")
 	if mockTests {
@@ -227,10 +211,8 @@ func TestChangePortfolioMarginUSDTMarginedInitialLeverage(t *testing.T) {
 	_, err = e.ChangePortfolioMarginUSDTMarginedInitialLeverage(t.Context(), currency.NewBTCUSDT(), 0)
 	require.ErrorIs(t, err, errLeverageRequired, "ChangePortfolioMarginUSDTMarginedInitialLeverage must reject a zero leverage")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-		ensureTradablePairs(t)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+	ensureTradablePairs(t)
 	result, err := e.ChangePortfolioMarginUSDTMarginedInitialLeverage(t.Context(), usdtmTradablePair, 29)
 	require.NoError(t, err, "ChangePortfolioMarginUSDTMarginedInitialLeverage must not error")
 	if mockTests {
@@ -247,9 +229,7 @@ func TestChangePortfolioMarginUSDTMarginedInitialLeverage(t *testing.T) {
 
 func TestGetPortfolioMarginUSDTMarginedCurrentPositionMode(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetPortfolioMarginUSDTMarginedCurrentPositionMode(t.Context())
 	require.NoError(t, err, "GetPortfolioMarginUSDTMarginedCurrentPositionMode must not error")
 	if mockTests {
@@ -264,9 +244,7 @@ func TestGetPortfolioMarginUSDTMarginedCurrentPositionMode(t *testing.T) {
 
 func TestChangePortfolioMarginUSDTMarginedPositionMode(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.ChangePortfolioMarginUSDTMarginedPositionMode(t.Context(), true)
 	require.NoError(t, err, "ChangePortfolioMarginUSDTMarginedPositionMode must not error")
 	if mockTests {
@@ -282,10 +260,8 @@ func TestChangePortfolioMarginUSDTMarginedPositionMode(t *testing.T) {
 
 func TestGetPortfolioMarginCoinMarginedNotionalAndLeverageBrackets(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-		ensureTradablePairs(t)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+	ensureTradablePairs(t)
 	result, err := e.GetPortfolioMarginCoinMarginedNotionalAndLeverageBrackets(t.Context(), coinmTradablePair)
 	require.NoError(t, err, "GetPortfolioMarginCoinMarginedNotionalAndLeverageBrackets must not error")
 	if mockTests {
@@ -318,9 +294,7 @@ func TestGetPortfolioMarginCoinMarginedNotionalAndLeverageBrackets(t *testing.T)
 
 func TestPortfolioMarginFundAutoCollection(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.PortfolioMarginFundAutoCollection(t.Context())
 	require.NoError(t, err, "PortfolioMarginFundAutoCollection must not error")
 	if mockTests {
@@ -338,9 +312,7 @@ func TestPortfolioMarginFundCollectionByAsset(t *testing.T) {
 	_, err := e.PortfolioMarginFundCollectionByAsset(t.Context(), currency.EMPTYCODE)
 	require.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "PortfolioMarginFundCollectionByAsset must reject an empty asset")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.PortfolioMarginFundCollectionByAsset(t.Context(), currency.ETH)
 	require.NoError(t, err, "PortfolioMarginFundCollectionByAsset must not error")
 	if mockTests {
@@ -355,9 +327,7 @@ func TestPortfolioMarginFundCollectionByAsset(t *testing.T) {
 
 func TestGetPortfolioMarginCoinMarginedAccountDetail(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetPortfolioMarginCoinMarginedAccountDetail(t.Context())
 	require.NoError(t, err, "GetPortfolioMarginCoinMarginedAccountDetail must not error")
 	if mockTests {
@@ -405,10 +375,8 @@ func TestGetPortfolioMarginCoinMarginedIncomeHistory(t *testing.T) {
 	_, err = e.GetPortfolioMarginCoinMarginedIncomeHistory(t.Context(), &PortfolioMarginIncomeHistoryRequest{StartTime: endTime, EndTime: startTime})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetPortfolioMarginCoinMarginedIncomeHistory must reject a start time after the end time")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-		ensureTradablePairs(t)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+	ensureTradablePairs(t)
 	result, err := e.GetPortfolioMarginCoinMarginedIncomeHistory(t.Context(), &PortfolioMarginIncomeHistoryRequest{Symbol: coinmTradablePair, IncomeType: "REALIZED_PNL", StartTime: startTime, EndTime: endTime, Page: 1, Limit: 10})
 	require.NoError(t, err, "GetPortfolioMarginCoinMarginedIncomeHistory must not error")
 	if mockTests {
@@ -438,9 +406,7 @@ func TestGetPortfolioMarginMarginBorrowOrLoanInterestHistory(t *testing.T) {
 	_, err = e.GetPortfolioMarginMarginBorrowOrLoanInterestHistory(t.Context(), &PortfolioMarginMarginInterestHistoryRequest{StartTime: endTime, EndTime: startTime})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetPortfolioMarginMarginBorrowOrLoanInterestHistory must reject a start time after the end time")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetPortfolioMarginMarginBorrowOrLoanInterestHistory(t.Context(), &PortfolioMarginMarginInterestHistoryRequest{Asset: currency.ETH, StartTime: startTime, EndTime: endTime, Current: 10, Size: 1, Archived: true})
 	require.NoError(t, err, "GetPortfolioMarginMarginBorrowOrLoanInterestHistory must not error")
 	if mockTests {
@@ -467,9 +433,7 @@ func TestGetPortfolioMarginMarginBorrowOrLoanInterestHistory(t *testing.T) {
 
 func TestGetPortfolioMarginUSDTMarginedAccountDetail(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetPortfolioMarginUSDTMarginedAccountDetail(t.Context())
 	require.NoError(t, err, "GetPortfolioMarginUSDTMarginedAccountDetail must not error")
 	if mockTests {
@@ -519,10 +483,8 @@ func TestGetPortfolioMarginUSDTMarginedIncomeHistory(t *testing.T) {
 	_, err = e.GetPortfolioMarginUSDTMarginedIncomeHistory(t.Context(), &PortfolioMarginIncomeHistoryRequest{StartTime: endTime, EndTime: startTime})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetPortfolioMarginUSDTMarginedIncomeHistory must reject a start time after the end time")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-		ensureTradablePairs(t)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+	ensureTradablePairs(t)
 	result, err := e.GetPortfolioMarginUSDTMarginedIncomeHistory(t.Context(), &PortfolioMarginIncomeHistoryRequest{Symbol: usdtmTradablePair, IncomeType: "COMMISSION", StartTime: startTime, EndTime: endTime, Page: 1, Limit: 10})
 	require.NoError(t, err, "GetPortfolioMarginUSDTMarginedIncomeHistory must not error")
 	if mockTests {
@@ -549,10 +511,8 @@ func TestGetPortfolioMarginCoinMarginedUserCommissionRate(t *testing.T) {
 	_, err := e.GetPortfolioMarginCoinMarginedUserCommissionRate(t.Context(), currency.EMPTYPAIR)
 	require.ErrorIs(t, err, currency.ErrCurrencyPairEmpty, "GetPortfolioMarginCoinMarginedUserCommissionRate must reject an empty symbol")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-		ensureTradablePairs(t)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+	ensureTradablePairs(t)
 	result, err := e.GetPortfolioMarginCoinMarginedUserCommissionRate(t.Context(), coinmTradablePair)
 	require.NoError(t, err, "GetPortfolioMarginCoinMarginedUserCommissionRate must not error")
 	if mockTests {
@@ -572,10 +532,8 @@ func TestGetPortfolioMarginUSDTMarginedUserCommissionRate(t *testing.T) {
 	_, err := e.GetPortfolioMarginUSDTMarginedUserCommissionRate(t.Context(), currency.EMPTYPAIR)
 	require.ErrorIs(t, err, currency.ErrCurrencyPairEmpty, "GetPortfolioMarginUSDTMarginedUserCommissionRate must reject an empty symbol")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-		ensureTradablePairs(t)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+	ensureTradablePairs(t)
 	result, err := e.GetPortfolioMarginUSDTMarginedUserCommissionRate(t.Context(), usdtmTradablePair)
 	require.NoError(t, err, "GetPortfolioMarginUSDTMarginedUserCommissionRate must not error")
 	if mockTests {
@@ -595,9 +553,7 @@ func TestGetPortfolioMarginMarginMaxBorrow(t *testing.T) {
 	_, err := e.GetPortfolioMarginMarginMaxBorrow(t.Context(), currency.EMPTYCODE)
 	require.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "GetPortfolioMarginMarginMaxBorrow must reject an empty asset")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetPortfolioMarginMarginMaxBorrow(t.Context(), currency.ETH)
 	require.NoError(t, err, "GetPortfolioMarginMarginMaxBorrow must not error")
 	if mockTests {
@@ -613,9 +569,7 @@ func TestGetPortfolioMarginMarginMaxBorrow(t *testing.T) {
 
 func TestGetPortfolioMarginUSDTMarginedTradingQuantitativeRulesIndicator(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetPortfolioMarginUSDTMarginedTradingQuantitativeRulesIndicator(t.Context(), currency.EMPTYPAIR)
 	require.NoError(t, err, "GetPortfolioMarginUSDTMarginedTradingQuantitativeRulesIndicator must not error")
 	if mockTests {
@@ -650,9 +604,7 @@ func TestGetPortfolioMarginUSDTMarginedTradingQuantitativeRulesIndicator(t *test
 
 func TestGetPortfolioMarginCoinMarginedPositionInformation(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	for _, tc := range []struct {
 		name        string
 		marginAsset currency.Code
@@ -715,9 +667,7 @@ func TestGetPortfolioMarginMarginLoanRecord(t *testing.T) {
 	_, err = e.GetPortfolioMarginMarginLoanRecord(t.Context(), &PortfolioMarginMarginLoanRepayRecordRequest{Asset: currency.ETH, StartTime: endTime, EndTime: startTime})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetPortfolioMarginMarginLoanRecord must reject a start time after the end time")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetPortfolioMarginMarginLoanRecord(t.Context(), &PortfolioMarginMarginLoanRepayRecordRequest{Asset: currency.ETH, TransactionID: 12807067523, StartTime: startTime, EndTime: endTime, Current: 10, Size: 1, Archived: true})
 	require.NoError(t, err, "GetPortfolioMarginMarginLoanRecord must not error")
 	if mockTests {
@@ -744,9 +694,7 @@ func TestGetPortfolioMarginMarginMaxWithdrawal(t *testing.T) {
 	_, err := e.GetPortfolioMarginMarginMaxWithdrawal(t.Context(), currency.EMPTYCODE)
 	require.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "GetPortfolioMarginMarginMaxWithdrawal must reject an empty asset")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetPortfolioMarginMarginMaxWithdrawal(t.Context(), currency.BTC)
 	require.NoError(t, err, "GetPortfolioMarginMarginMaxWithdrawal must not error")
 	if mockTests {
@@ -771,9 +719,7 @@ func TestGetPortfolioMarginMarginRepayRecord(t *testing.T) {
 	_, err = e.GetPortfolioMarginMarginRepayRecord(t.Context(), &PortfolioMarginMarginLoanRepayRecordRequest{Asset: currency.ETH, StartTime: endTime, EndTime: startTime})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetPortfolioMarginMarginRepayRecord must reject a start time after the end time")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetPortfolioMarginMarginRepayRecord(t.Context(), &PortfolioMarginMarginLoanRepayRecordRequest{Asset: currency.ETH, TransactionID: 2970933056, StartTime: startTime, EndTime: endTime, Current: 10, Size: 1, Archived: true})
 	require.NoError(t, err, "GetPortfolioMarginMarginRepayRecord must not error")
 	if mockTests {
@@ -805,9 +751,7 @@ func TestGetPortfolioMarginNegativeBalanceInterestHistory(t *testing.T) {
 	_, err = e.GetPortfolioMarginNegativeBalanceInterestHistory(t.Context(), &PortfolioMarginNegativeBalanceInterestHistoryRequest{StartTime: endTime, EndTime: startTime})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetPortfolioMarginNegativeBalanceInterestHistory must reject a start time after the end time")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetPortfolioMarginNegativeBalanceInterestHistory(t.Context(), &PortfolioMarginNegativeBalanceInterestHistoryRequest{Asset: currency.ETH, StartTime: startTime, EndTime: endTime, Size: 10})
 	require.NoError(t, err, "GetPortfolioMarginNegativeBalanceInterestHistory must not error")
 	if mockTests {
@@ -828,10 +772,8 @@ func TestGetPortfolioMarginNegativeBalanceInterestHistory(t *testing.T) {
 
 func TestGetPortfolioMarginUSDTMarginedPositionInformation(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-		ensureTradablePairs(t)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+	ensureTradablePairs(t)
 	result, err := e.GetPortfolioMarginUSDTMarginedPositionInformation(t.Context(), usdtmTradablePair)
 	require.NoError(t, err, "GetPortfolioMarginUSDTMarginedPositionInformation must not error")
 	if mockTests {
@@ -866,9 +808,7 @@ func TestGetPortfolioMarginUserNegativeBalanceAutoExchangeRecord(t *testing.T) {
 	_, err = e.GetPortfolioMarginUserNegativeBalanceAutoExchangeRecord(t.Context(), endTime, startTime)
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetPortfolioMarginUserNegativeBalanceAutoExchangeRecord must reject a start time after the end time")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetPortfolioMarginUserNegativeBalanceAutoExchangeRecord(t.Context(), startTime, endTime)
 	require.NoError(t, err, "GetPortfolioMarginUserNegativeBalanceAutoExchangeRecord must not error")
 	if mockTests {
@@ -896,9 +836,7 @@ func TestGetPortfolioMarginUserNegativeBalanceAutoExchangeRecord(t *testing.T) {
 
 func TestGetPortfolioMarginUserRateLimits(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetPortfolioMarginUserRateLimits(t.Context())
 	require.NoError(t, err, "GetPortfolioMarginUserRateLimits must not error")
 	if mockTests {
@@ -918,9 +856,7 @@ func TestGetPortfolioMarginUserRateLimits(t *testing.T) {
 
 func TestPortfolioMarginRepayFuturesNegativeBalance(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.PortfolioMarginRepayFuturesNegativeBalance(t.Context())
 	require.NoError(t, err, "PortfolioMarginRepayFuturesNegativeBalance must not error")
 	if mockTests {
@@ -935,10 +871,8 @@ func TestPortfolioMarginRepayFuturesNegativeBalance(t *testing.T) {
 
 func TestGetPortfolioMarginUSDTMarginedNotionalAndLeverageBrackets(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-		ensureTradablePairs(t)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+	ensureTradablePairs(t)
 	result, err := e.GetPortfolioMarginUSDTMarginedNotionalAndLeverageBrackets(t.Context(), usdtmTradablePair)
 	require.NoError(t, err, "GetPortfolioMarginUSDTMarginedNotionalAndLeverageBrackets must not error")
 	if mockTests {
@@ -975,10 +909,8 @@ func TestCancelAllPortfolioMarginCoinMarginedOrders(t *testing.T) {
 	_, err := e.CancelAllPortfolioMarginCoinMarginedOrders(t.Context(), currency.EMPTYPAIR)
 	require.ErrorIs(t, err, currency.ErrCurrencyPairEmpty, "CancelAllPortfolioMarginCoinMarginedOrders must reject an empty symbol")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-		ensureTradablePairs(t)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+	ensureTradablePairs(t)
 	result, err := e.CancelAllPortfolioMarginCoinMarginedOrders(t.Context(), coinmTradablePair)
 	require.NoError(t, err, "CancelAllPortfolioMarginCoinMarginedOrders must not error")
 	if mockTests {
@@ -997,10 +929,8 @@ func TestCancelAllPortfolioMarginUSDTMarginedOrders(t *testing.T) {
 	_, err := e.CancelAllPortfolioMarginUSDTMarginedOrders(t.Context(), currency.EMPTYPAIR)
 	require.ErrorIs(t, err, currency.ErrCurrencyPairEmpty, "CancelAllPortfolioMarginUSDTMarginedOrders must reject an empty symbol")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-		ensureTradablePairs(t)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+	ensureTradablePairs(t)
 	result, err := e.CancelAllPortfolioMarginUSDTMarginedOrders(t.Context(), usdtmTradablePair)
 	require.NoError(t, err, "CancelAllPortfolioMarginUSDTMarginedOrders must not error")
 	if mockTests {
@@ -1021,10 +951,8 @@ func TestGetPortfolioMarginCoinMarginedOrder(t *testing.T) {
 	_, err = e.GetPortfolioMarginCoinMarginedOrder(t.Context(), currency.NewPairWithDelimiter("BTCUSD", "PERP", currency.UnderscoreDelimiter), 0, "")
 	require.ErrorIs(t, err, order.ErrOrderIDNotSet, "GetPortfolioMarginCoinMarginedOrder must reject a request without an order ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-		ensureTradablePairs(t)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+	ensureTradablePairs(t)
 	result, err := e.GetPortfolioMarginCoinMarginedOrder(t.Context(), coinmTradablePair, 1234, "")
 	require.NoError(t, err, "GetPortfolioMarginCoinMarginedOrder must not error")
 	if mockTests {
@@ -1073,10 +1001,8 @@ func TestNewPortfolioMarginCoinMarginedOrder(t *testing.T) {
 	_, err = e.NewPortfolioMarginCoinMarginedOrder(t.Context(), arg)
 	require.ErrorIs(t, err, errPriceMatchWithPrice, "NewPortfolioMarginCoinMarginedOrder must reject a price with priceMatch")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-		ensureTradablePairs(t)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+	ensureTradablePairs(t)
 	for _, tc := range []struct {
 		name string
 		arg  *PortfolioMarginCoinMarginedOrderRequest
@@ -1144,10 +1070,8 @@ func TestCancelPortfolioMarginCoinMarginedOrder(t *testing.T) {
 	_, err = e.CancelPortfolioMarginCoinMarginedOrder(t.Context(), currency.NewPairWithDelimiter("BTCUSD", "PERP", currency.UnderscoreDelimiter), 0, "")
 	require.ErrorIs(t, err, order.ErrOrderIDNotSet, "CancelPortfolioMarginCoinMarginedOrder must reject a request without an order ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-		ensureTradablePairs(t)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+	ensureTradablePairs(t)
 	result, err := e.CancelPortfolioMarginCoinMarginedOrder(t.Context(), coinmTradablePair, 21321312, "myOrder1")
 	require.NoError(t, err, "CancelPortfolioMarginCoinMarginedOrder must not error")
 	if mockTests {
@@ -1179,10 +1103,8 @@ func TestCancelAllPortfolioMarginMarginOpenOrdersBySymbol(t *testing.T) {
 	_, err := e.CancelAllPortfolioMarginMarginOpenOrdersBySymbol(t.Context(), currency.EMPTYPAIR)
 	require.ErrorIs(t, err, currency.ErrCurrencyPairEmpty, "CancelAllPortfolioMarginMarginOpenOrdersBySymbol must reject an empty symbol")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-		ensureTradablePairs(t)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+	ensureTradablePairs(t)
 	result, err := e.CancelAllPortfolioMarginMarginOpenOrdersBySymbol(t.Context(), marginTradablePair)
 	require.NoError(t, err, "CancelAllPortfolioMarginMarginOpenOrdersBySymbol must not error")
 	if mockTests {
@@ -1254,9 +1176,7 @@ func TestGetPortfolioMarginMarginAccountOneCancelsTheOtherOrder(t *testing.T) {
 	_, err := e.GetPortfolioMarginMarginAccountOneCancelsTheOtherOrder(t.Context(), 0, "")
 	require.ErrorIs(t, err, order.ErrOrderIDNotSet, "GetPortfolioMarginMarginAccountOneCancelsTheOtherOrder must reject a request without an order list ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetPortfolioMarginMarginAccountOneCancelsTheOtherOrder(t.Context(), 0, "123421-abcde")
 	require.NoError(t, err, "GetPortfolioMarginMarginAccountOneCancelsTheOtherOrder must not error")
 	if mockTests {
@@ -1296,10 +1216,8 @@ func TestCancelPortfolioMarginMarginAccountOneCancelsTheOtherOrders(t *testing.T
 	_, err = e.CancelPortfolioMarginMarginAccountOneCancelsTheOtherOrders(t.Context(), &PortfolioMarginCancelMarginOneCancelsTheOtherOrderRequest{Symbol: currency.NewBTCUSDT()})
 	require.ErrorIs(t, err, order.ErrOrderIDNotSet, "CancelPortfolioMarginMarginAccountOneCancelsTheOtherOrders must reject a request without an order list ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-		ensureTradablePairs(t)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+	ensureTradablePairs(t)
 	result, err := e.CancelPortfolioMarginMarginAccountOneCancelsTheOtherOrders(t.Context(), &PortfolioMarginCancelMarginOneCancelsTheOtherOrderRequest{Symbol: marginTradablePair, OrderListID: 1929, ListClientOrderID: "C3wyj4WVEktd7u9aVBRXcN", NewClientOrderID: "cancelMyList"})
 	require.NoError(t, err, "CancelPortfolioMarginMarginAccountOneCancelsTheOtherOrders must not error")
 	if mockTests {
@@ -1355,10 +1273,8 @@ func TestGetPortfolioMarginMarginAccountOrder(t *testing.T) {
 	_, err = e.GetPortfolioMarginMarginAccountOrder(t.Context(), currency.NewBTCUSDT(), 0, "")
 	require.ErrorIs(t, err, order.ErrOrderIDNotSet, "GetPortfolioMarginMarginAccountOrder must reject a request without an order ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-		ensureTradablePairs(t)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+	ensureTradablePairs(t)
 	result, err := e.GetPortfolioMarginMarginAccountOrder(t.Context(), marginTradablePair, 12434, "")
 	require.NoError(t, err, "GetPortfolioMarginMarginAccountOrder must not error")
 	if mockTests {
@@ -1404,10 +1320,8 @@ func TestNewPortfolioMarginMarginOrder(t *testing.T) {
 	_, err = e.NewPortfolioMarginMarginOrder(t.Context(), arg)
 	require.ErrorIs(t, err, order.ErrTypeIsInvalid, "NewPortfolioMarginMarginOrder must reject an empty order type")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-		ensureTradablePairs(t)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+	ensureTradablePairs(t)
 	autoRepayAtCancel := false
 	for _, tc := range []struct {
 		name string
@@ -1481,10 +1395,8 @@ func TestPortfolioMarginCancelMarginAccountOrder(t *testing.T) {
 	_, err = e.PortfolioMarginCancelMarginAccountOrder(t.Context(), &PortfolioMarginCancelMarginOrderRequest{Symbol: currency.NewBTCUSDT()})
 	require.ErrorIs(t, err, order.ErrOrderIDNotSet, "PortfolioMarginCancelMarginAccountOrder must reject a request without an order ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-		ensureTradablePairs(t)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+	ensureTradablePairs(t)
 	result, err := e.PortfolioMarginCancelMarginAccountOrder(t.Context(), &PortfolioMarginCancelMarginOrderRequest{Symbol: marginTradablePair, OrderID: 12314, NewClientOrderID: "cancelMyOrder1"})
 	require.NoError(t, err, "PortfolioMarginCancelMarginAccountOrder must not error")
 	if mockTests {
@@ -1515,10 +1427,8 @@ func TestGetPortfolioMarginUSDTMarginedOrder(t *testing.T) {
 	_, err = e.GetPortfolioMarginUSDTMarginedOrder(t.Context(), currency.NewBTCUSDT(), 0, "")
 	require.ErrorIs(t, err, order.ErrOrderIDNotSet, "GetPortfolioMarginUSDTMarginedOrder must reject a request without an order ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-		ensureTradablePairs(t)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+	ensureTradablePairs(t)
 	result, err := e.GetPortfolioMarginUSDTMarginedOrder(t.Context(), usdtmTradablePair, 1234, "")
 	require.NoError(t, err, "GetPortfolioMarginUSDTMarginedOrder must not error")
 	if mockTests {
@@ -1573,10 +1483,8 @@ func TestNewPortfolioMarginUSDTMarginedOrder(t *testing.T) {
 	_, err = e.NewPortfolioMarginUSDTMarginedOrder(t.Context(), arg)
 	require.ErrorIs(t, err, errGoodTillDateRequired, "NewPortfolioMarginUSDTMarginedOrder must reject a GTD order without a good till date")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-		ensureTradablePairs(t)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+	ensureTradablePairs(t)
 	for _, tc := range []struct {
 		name string
 		arg  *PortfolioMarginUSDTMarginedOrderRequest
@@ -1648,10 +1556,8 @@ func TestCancelPortfolioMarginUSDTMarginedOrder(t *testing.T) {
 	_, err = e.CancelPortfolioMarginUSDTMarginedOrder(t.Context(), currency.NewBTCUSDT(), 0, "")
 	require.ErrorIs(t, err, order.ErrOrderIDNotSet, "CancelPortfolioMarginUSDTMarginedOrder must reject a request without an order ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-		ensureTradablePairs(t)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+	ensureTradablePairs(t)
 	result, err := e.CancelPortfolioMarginUSDTMarginedOrder(t.Context(), usdtmTradablePair, 1234132, "myOrder1")
 	require.NoError(t, err, "CancelPortfolioMarginUSDTMarginedOrder must not error")
 	if mockTests {
@@ -1697,10 +1603,8 @@ func TestGetPortfolioMarginCoinMarginedAccountTradeList(t *testing.T) {
 	_, err = e.GetPortfolioMarginCoinMarginedAccountTradeList(t.Context(), &PortfolioMarginCoinMarginedAccountTradeListRequest{Symbol: cmSymbol, StartTime: endTime, EndTime: startTime})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetPortfolioMarginCoinMarginedAccountTradeList must reject a start time after the end time")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-		ensureTradablePairs(t)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+	ensureTradablePairs(t)
 	for _, tc := range []struct {
 		name string
 		arg  *PortfolioMarginCoinMarginedAccountTradeListRequest
@@ -1782,10 +1686,8 @@ func TestGetPortfolioMarginCoinMarginedAccountTradeList(t *testing.T) {
 
 func TestGetPortfolioMarginCoinMarginedPositionAutoDeleveragingQuantileEstimation(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-		ensureTradablePairs(t)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+	ensureTradablePairs(t)
 	result, err := e.GetPortfolioMarginCoinMarginedPositionAutoDeleveragingQuantileEstimation(t.Context(), coinmTradablePair)
 	require.NoError(t, err, "GetPortfolioMarginCoinMarginedPositionAutoDeleveragingQuantileEstimation must not error")
 	if mockTests {
@@ -1820,9 +1722,7 @@ func TestPortfolioMarginMarginAccountBorrow(t *testing.T) {
 	_, err = e.PortfolioMarginMarginAccountBorrow(t.Context(), currency.USDT, 0)
 	require.ErrorIs(t, err, limits.ErrAmountBelowMin, "PortfolioMarginMarginAccountBorrow must reject a zero amount")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.PortfolioMarginMarginAccountBorrow(t.Context(), currency.USDT, 0.001)
 	require.NoError(t, err, "PortfolioMarginMarginAccountBorrow must not error")
 	if mockTests {
@@ -1859,10 +1759,8 @@ func TestPortfolioMarginMarginAccountNewOneCancelsTheOtherOrder(t *testing.T) {
 	_, err = e.PortfolioMarginMarginAccountNewOneCancelsTheOtherOrder(t.Context(), arg)
 	require.ErrorIs(t, err, errStopLimitTimeInForceRequired, "PortfolioMarginMarginAccountNewOneCancelsTheOtherOrder must reject a stop limit price without a time in force")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-		ensureTradablePairs(t)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+	ensureTradablePairs(t)
 	result, err := e.PortfolioMarginMarginAccountNewOneCancelsTheOtherOrder(t.Context(), &PortfolioMarginMarginOneCancelsTheOtherOrderRequest{
 		Symbol:               marginTradablePair,
 		ListClientOrderID:    "JYVpp3F0f5CAG15DhtrqLp",
@@ -1935,9 +1833,7 @@ func TestPortfolioMarginMarginAccountRepay(t *testing.T) {
 	_, err = e.PortfolioMarginMarginAccountRepay(t.Context(), currency.USDT, 0)
 	require.ErrorIs(t, err, limits.ErrAmountBelowMin, "PortfolioMarginMarginAccountRepay must reject a zero amount")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.PortfolioMarginMarginAccountRepay(t.Context(), currency.USDT, 0.001)
 	require.NoError(t, err, "PortfolioMarginMarginAccountRepay must not error")
 	if mockTests {
@@ -1960,10 +1856,8 @@ func TestGetPortfolioMarginMarginAccountTradeList(t *testing.T) {
 	_, err = e.GetPortfolioMarginMarginAccountTradeList(t.Context(), &PortfolioMarginMarginTradeListRequest{Symbol: currency.NewBTCUSDT(), StartTime: endTime, EndTime: startTime})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetPortfolioMarginMarginAccountTradeList must reject a start time after the end time")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-		ensureTradablePairs(t)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+	ensureTradablePairs(t)
 	result, err := e.GetPortfolioMarginMarginAccountTradeList(t.Context(), &PortfolioMarginMarginTradeListRequest{Symbol: marginTradablePair, OrderID: 39324, StartTime: startTime, EndTime: endTime, FromID: 1, Limit: 10})
 	require.NoError(t, err, "GetPortfolioMarginMarginAccountTradeList must not error")
 	if mockTests {
@@ -1998,10 +1892,8 @@ func TestGetAllPortfolioMarginCoinMarginedOrders(t *testing.T) {
 	_, err = e.GetAllPortfolioMarginCoinMarginedOrders(t.Context(), &PortfolioMarginCoinMarginedOrdersRequest{Pair: currency.NewCode("BTCUSD"), StartTime: endTime, EndTime: startTime})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetAllPortfolioMarginCoinMarginedOrders must reject a start time after the end time")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-		ensureTradablePairs(t)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+	ensureTradablePairs(t)
 	result, err := e.GetAllPortfolioMarginCoinMarginedOrders(t.Context(), &PortfolioMarginCoinMarginedOrdersRequest{Symbol: coinmTradablePair, Pair: currency.NewCode("BTCUSD"), StartTime: startTime, EndTime: endTime, Limit: 20})
 	require.NoError(t, err, "GetAllPortfolioMarginCoinMarginedOrders must not error")
 	if mockTests {
@@ -2035,10 +1927,8 @@ func TestGetAllPortfolioMarginCoinMarginedOrders(t *testing.T) {
 
 func TestGetAllPortfolioMarginCoinMarginedOpenOrders(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-		ensureTradablePairs(t)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+	ensureTradablePairs(t)
 	result, err := e.GetAllPortfolioMarginCoinMarginedOpenOrders(t.Context(), coinmTradablePair, currency.NewCode("BTCUSD"))
 	require.NoError(t, err, "GetAllPortfolioMarginCoinMarginedOpenOrders must not error")
 	if mockTests {
@@ -2072,10 +1962,8 @@ func TestGetAllPortfolioMarginCoinMarginedOpenOrders(t *testing.T) {
 
 func TestGetAllPortfolioMarginUSDTMarginedOpenOrders(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-		ensureTradablePairs(t)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+	ensureTradablePairs(t)
 	result, err := e.GetAllPortfolioMarginUSDTMarginedOpenOrders(t.Context(), usdtmTradablePair)
 	require.NoError(t, err, "GetAllPortfolioMarginUSDTMarginedOpenOrders must not error")
 	if mockTests {
@@ -2119,10 +2007,8 @@ func TestGetAllPortfolioMarginMarginAccountOrders(t *testing.T) {
 	_, err = e.GetAllPortfolioMarginMarginAccountOrders(t.Context(), &PortfolioMarginMarginOrdersRequest{Symbol: currency.NewBTCUSDT(), StartTime: endTime, EndTime: startTime})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetAllPortfolioMarginMarginAccountOrders must reject a start time after the end time")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-		ensureTradablePairs(t)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+	ensureTradablePairs(t)
 	result, err := e.GetAllPortfolioMarginMarginAccountOrders(t.Context(), &PortfolioMarginMarginOrdersRequest{Symbol: marginTradablePair, OrderID: 1234, StartTime: startTime, EndTime: endTime, Limit: 10})
 	require.NoError(t, err, "GetAllPortfolioMarginMarginAccountOrders must not error")
 	if mockTests {
@@ -2166,10 +2052,8 @@ func TestGetAllPortfolioMarginUSDTMarginedOrders(t *testing.T) {
 	_, err = e.GetAllPortfolioMarginUSDTMarginedOrders(t.Context(), &PortfolioMarginUSDTMarginedOrdersRequest{Symbol: currency.NewBTCUSDT(), StartTime: endTime, EndTime: startTime})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetAllPortfolioMarginUSDTMarginedOrders must reject a start time after the end time")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-		ensureTradablePairs(t)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+	ensureTradablePairs(t)
 	result, err := e.GetAllPortfolioMarginUSDTMarginedOrders(t.Context(), &PortfolioMarginUSDTMarginedOrdersRequest{Symbol: usdtmTradablePair, OrderID: 1, StartTime: startTime, EndTime: endTime, Limit: 100})
 	require.NoError(t, err, "GetAllPortfolioMarginUSDTMarginedOrders must not error")
 	if mockTests {
@@ -2210,10 +2094,8 @@ func TestGetPortfolioMarginCoinMarginedOpenOrder(t *testing.T) {
 	_, err = e.GetPortfolioMarginCoinMarginedOpenOrder(t.Context(), currency.NewPairWithDelimiter("BTCUSD", "PERP", currency.UnderscoreDelimiter), 0, "")
 	require.ErrorIs(t, err, order.ErrOrderIDNotSet, "GetPortfolioMarginCoinMarginedOpenOrder must reject a request without an order ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-		ensureTradablePairs(t)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+	ensureTradablePairs(t)
 	result, err := e.GetPortfolioMarginCoinMarginedOpenOrder(t.Context(), coinmTradablePair, 1234, "")
 	require.NoError(t, err, "GetPortfolioMarginCoinMarginedOpenOrder must not error")
 	if mockTests {
@@ -2247,10 +2129,8 @@ func TestGetPortfolioMarginCoinMarginedOpenOrder(t *testing.T) {
 
 func TestGetPortfolioMarginCurrentMarginOpenOrders(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-		ensureTradablePairs(t)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+	ensureTradablePairs(t)
 	result, err := e.GetPortfolioMarginCurrentMarginOpenOrders(t.Context(), marginTradablePair)
 	require.NoError(t, err, "GetPortfolioMarginCurrentMarginOpenOrders must not error")
 	if mockTests {
@@ -2291,10 +2171,8 @@ func TestGetPortfolioMarginUSDTMarginedOpenOrder(t *testing.T) {
 	_, err = e.GetPortfolioMarginUSDTMarginedOpenOrder(t.Context(), currency.NewBTCUSDT(), 0, "")
 	require.ErrorIs(t, err, order.ErrOrderIDNotSet, "GetPortfolioMarginUSDTMarginedOpenOrder must reject a request without an order ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-		ensureTradablePairs(t)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+	ensureTradablePairs(t)
 	result, err := e.GetPortfolioMarginUSDTMarginedOpenOrder(t.Context(), usdtmTradablePair, 1234, "")
 	require.NoError(t, err, "GetPortfolioMarginUSDTMarginedOpenOrder must not error")
 	if mockTests {
@@ -2334,9 +2212,7 @@ func TestGetPortfolioMarginMarginAccountAllOneCancelsTheOtherOrders(t *testing.T
 	_, err = e.GetPortfolioMarginMarginAccountAllOneCancelsTheOtherOrders(t.Context(), &PortfolioMarginMarginAllOneCancelsTheOtherOrdersRequest{StartTime: endTime, EndTime: startTime, FromID: 1, Limit: 100})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetPortfolioMarginMarginAccountAllOneCancelsTheOtherOrders must reject a start time after the end time")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetPortfolioMarginMarginAccountAllOneCancelsTheOtherOrders(t.Context(), &PortfolioMarginMarginAllOneCancelsTheOtherOrdersRequest{StartTime: startTime, EndTime: endTime, FromID: 1, Limit: 100})
 	require.NoError(t, err, "GetPortfolioMarginMarginAccountAllOneCancelsTheOtherOrders must not error")
 	if mockTests {
@@ -2371,9 +2247,7 @@ func TestGetPortfolioMarginMarginAccountAllOneCancelsTheOtherOrders(t *testing.T
 
 func TestGetPortfolioMarginMarginAccountsOpenOneCancelsTheOtherOrders(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetPortfolioMarginMarginAccountsOpenOneCancelsTheOtherOrders(t.Context())
 	require.NoError(t, err, "GetPortfolioMarginMarginAccountsOpenOneCancelsTheOtherOrders must not error")
 	if mockTests {
@@ -2414,10 +2288,8 @@ func TestGetUsersPortfolioMarginCoinMarginedForceOrders(t *testing.T) {
 	_, err = e.GetUsersPortfolioMarginCoinMarginedForceOrders(t.Context(), &PortfolioMarginForceOrdersRequest{StartTime: endTime, EndTime: startTime, Limit: 10})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetUsersPortfolioMarginCoinMarginedForceOrders must reject a start time after the end time")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-		ensureTradablePairs(t)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+	ensureTradablePairs(t)
 	result, err := e.GetUsersPortfolioMarginCoinMarginedForceOrders(t.Context(), &PortfolioMarginForceOrdersRequest{Symbol: coinmTradablePair, AutoCloseType: "ADL", StartTime: startTime, EndTime: endTime, Limit: 10})
 	require.NoError(t, err, "GetUsersPortfolioMarginCoinMarginedForceOrders must not error")
 	if mockTests {
@@ -2457,9 +2329,7 @@ func TestGetUsersPortfolioMarginMarginForceOrders(t *testing.T) {
 	_, err = e.GetUsersPortfolioMarginMarginForceOrders(t.Context(), &PortfolioMarginMarginForceOrdersRequest{StartTime: endTime, EndTime: startTime})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetUsersPortfolioMarginMarginForceOrders must reject a start time after the end time")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetUsersPortfolioMarginMarginForceOrders(t.Context(), &PortfolioMarginMarginForceOrdersRequest{StartTime: startTime, EndTime: endTime, Current: 1, Size: 5})
 	require.NoError(t, err, "GetUsersPortfolioMarginMarginForceOrders must not error")
 	if mockTests {
@@ -2493,10 +2363,8 @@ func TestGetUsersPortfolioMarginUSDTMarginedForceOrders(t *testing.T) {
 	_, err = e.GetUsersPortfolioMarginUSDTMarginedForceOrders(t.Context(), &PortfolioMarginForceOrdersRequest{StartTime: endTime, EndTime: startTime, Limit: 10})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetUsersPortfolioMarginUSDTMarginedForceOrders must reject a start time after the end time")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-		ensureTradablePairs(t)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+	ensureTradablePairs(t)
 	result, err := e.GetUsersPortfolioMarginUSDTMarginedForceOrders(t.Context(), &PortfolioMarginForceOrdersRequest{Symbol: usdtmTradablePair, AutoCloseType: "LIQUIDATION", StartTime: startTime, EndTime: endTime, Limit: 10})
 	require.NoError(t, err, "GetUsersPortfolioMarginUSDTMarginedForceOrders must not error")
 	if mockTests {
@@ -2539,10 +2407,8 @@ func TestGetPortfolioMarginUSDTMarginedAccountTradeList(t *testing.T) {
 	_, err = e.GetPortfolioMarginUSDTMarginedAccountTradeList(t.Context(), &PortfolioMarginUSDTMarginedAccountTradeListRequest{Symbol: currency.NewBTCUSDT(), StartTime: endTime, EndTime: startTime})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetPortfolioMarginUSDTMarginedAccountTradeList must reject a start time after the end time")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-		ensureTradablePairs(t)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+	ensureTradablePairs(t)
 	for _, tc := range []struct {
 		name string
 		arg  *PortfolioMarginUSDTMarginedAccountTradeListRequest
@@ -2600,10 +2466,8 @@ func TestGetPortfolioMarginUSDTMarginedAccountTradeList(t *testing.T) {
 
 func TestGetPortfolioMarginUSDTMarginedPositionAutoDeleveragingQuantileEstimation(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-		ensureTradablePairs(t)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+	ensureTradablePairs(t)
 	result, err := e.GetPortfolioMarginUSDTMarginedPositionAutoDeleveragingQuantileEstimation(t.Context(), usdtmTradablePair)
 	require.NoError(t, err, "GetPortfolioMarginUSDTMarginedPositionAutoDeleveragingQuantileEstimation must not error")
 	if mockTests {
@@ -2693,10 +2557,8 @@ func TestNewPortfolioMarginUSDTMarginedAlgoOrder(t *testing.T) {
 		assert.Equal(t, int64(1), requests.Load(), "NewPortfolioMarginUSDTMarginedAlgoOrder should send a timed-out order once")
 	})
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-		ensureTradablePairs(t)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+	ensureTradablePairs(t)
 	for _, tc := range []struct {
 		name string
 		arg  *PortfolioMarginUSDTMarginedAlgoOrderRequest
@@ -2793,9 +2655,7 @@ func TestCancelPortfolioMarginUSDTMarginedAlgoOrder(t *testing.T) {
 	_, err := e.CancelPortfolioMarginUSDTMarginedAlgoOrder(t.Context(), 0, "")
 	require.ErrorIs(t, err, order.ErrOrderIDNotSet, "CancelPortfolioMarginUSDTMarginedAlgoOrder must reject a request without an algo ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CancelPortfolioMarginUSDTMarginedAlgoOrder(t.Context(), 2146760, "tpOrder1")
 	require.NoError(t, err, "CancelPortfolioMarginUSDTMarginedAlgoOrder must not error")
 	if mockTests {
@@ -2813,9 +2673,7 @@ func TestCancelAllPortfolioMarginUSDTMarginedAlgoOpenOrders(t *testing.T) {
 	_, err := e.CancelAllPortfolioMarginUSDTMarginedAlgoOpenOrders(t.Context(), currency.EMPTYPAIR)
 	require.ErrorIs(t, err, currency.ErrCurrencyPairEmpty, "CancelAllPortfolioMarginUSDTMarginedAlgoOpenOrders must reject an empty symbol")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CancelAllPortfolioMarginUSDTMarginedAlgoOpenOrders(t.Context(), currency.NewBTCUSDT())
 	require.NoError(t, err, "CancelAllPortfolioMarginUSDTMarginedAlgoOpenOrders must not error")
 	if mockTests {
@@ -2858,9 +2716,7 @@ func TestGetPortfolioMarginUSDTMarginedAlgoOrder(t *testing.T) {
 	_, err := e.GetPortfolioMarginUSDTMarginedAlgoOrder(t.Context(), 0, "")
 	require.ErrorIs(t, err, order.ErrOrderIDNotSet, "GetPortfolioMarginUSDTMarginedAlgoOrder must reject a request without an algo ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetPortfolioMarginUSDTMarginedAlgoOrder(t.Context(), 2146760, "")
 	require.NoError(t, err, "GetPortfolioMarginUSDTMarginedAlgoOrder must not error")
 	if mockTests {
@@ -2871,9 +2727,7 @@ func TestGetPortfolioMarginUSDTMarginedAlgoOrder(t *testing.T) {
 
 func TestGetPortfolioMarginUSDTMarginedOpenAlgoOrders(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetPortfolioMarginUSDTMarginedOpenAlgoOrders(t.Context(), currency.NewBTCUSDT(), "CONDITIONAL", 2146760)
 	require.NoError(t, err, "GetPortfolioMarginUSDTMarginedOpenAlgoOrders must not error")
 	if mockTests {
@@ -2915,9 +2769,7 @@ func TestGetPortfolioMarginUSDTMarginedAlgoOrderHistory(t *testing.T) {
 	_, err = e.GetPortfolioMarginUSDTMarginedAlgoOrderHistory(t.Context(), &PortfolioMarginAlgoOrderHistoryRequest{Symbol: currency.NewBTCUSDT(), StartTime: endTime, EndTime: startTime})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetPortfolioMarginUSDTMarginedAlgoOrderHistory must reject a start time after the end time")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetPortfolioMarginUSDTMarginedAlgoOrderHistory(t.Context(), &PortfolioMarginAlgoOrderHistoryRequest{Symbol: currency.NewBTCUSDT(), AlgoID: 2146760, StartTime: startTime, EndTime: endTime, Limit: 10})
 	require.NoError(t, err, "GetPortfolioMarginUSDTMarginedAlgoOrderHistory must not error")
 	if mockTests {
@@ -2964,10 +2816,8 @@ func TestNewPortfolioMarginCoinMarginedAlgoOrder(t *testing.T) {
 		assert.Equal(t, int64(1), requests.Load(), "NewPortfolioMarginCoinMarginedAlgoOrder should send a timed-out order once")
 	})
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-		ensureTradablePairs(t)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+	ensureTradablePairs(t)
 	for _, tc := range []struct {
 		name string
 		arg  *PortfolioMarginCoinMarginedAlgoOrderRequest
@@ -3085,9 +2935,7 @@ func TestCancelPortfolioMarginCoinMarginedAlgoOrder(t *testing.T) {
 	_, err := e.CancelPortfolioMarginCoinMarginedAlgoOrder(t.Context(), 0, "")
 	require.ErrorIs(t, err, order.ErrOrderIDNotSet, "CancelPortfolioMarginCoinMarginedAlgoOrder must reject a request without an algo ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CancelPortfolioMarginCoinMarginedAlgoOrder(t.Context(), 3560301, "tpOrder1")
 	require.NoError(t, err, "CancelPortfolioMarginCoinMarginedAlgoOrder must not error")
 	if mockTests {
@@ -3114,10 +2962,8 @@ func TestCancelAllPortfolioMarginCoinMarginedAlgoOpenOrders(t *testing.T) {
 		require.NoError(t, err, "CancelAllPortfolioMarginCoinMarginedAlgoOpenOrders must not error")
 	})
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-		ensureTradablePairs(t)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+	ensureTradablePairs(t)
 	result, err := e.CancelAllPortfolioMarginCoinMarginedAlgoOpenOrders(t.Context(), coinmTradablePair)
 	require.NoError(t, err, "CancelAllPortfolioMarginCoinMarginedAlgoOpenOrders must not error")
 	if mockTests {
@@ -3166,9 +3012,7 @@ func TestGetPortfolioMarginCoinMarginedAlgoOrder(t *testing.T) {
 	_, err := e.GetPortfolioMarginCoinMarginedAlgoOrder(t.Context(), 0, "")
 	require.ErrorIs(t, err, order.ErrOrderIDNotSet, "GetPortfolioMarginCoinMarginedAlgoOrder must reject a request without an algo ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetPortfolioMarginCoinMarginedAlgoOrder(t.Context(), 3560321, "")
 	require.NoError(t, err, "GetPortfolioMarginCoinMarginedAlgoOrder must not error")
 	if mockTests {
@@ -3179,10 +3023,8 @@ func TestGetPortfolioMarginCoinMarginedAlgoOrder(t *testing.T) {
 
 func TestGetPortfolioMarginCoinMarginedOpenAlgoOrders(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-		ensureTradablePairs(t)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+	ensureTradablePairs(t)
 	for _, tc := range []struct {
 		name     string
 		symbol   currency.Pair
@@ -3234,10 +3076,8 @@ func TestGetPortfolioMarginCoinMarginedAlgoOrderHistory(t *testing.T) {
 	_, err = e.GetPortfolioMarginCoinMarginedAlgoOrderHistory(t.Context(), &PortfolioMarginAlgoOrderHistoryRequest{Symbol: currency.NewPairWithDelimiter("BTCUSD", "PERP", currency.UnderscoreDelimiter), StartTime: endTime, EndTime: startTime})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetPortfolioMarginCoinMarginedAlgoOrderHistory must reject a start time after the end time")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-		ensureTradablePairs(t)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+	ensureTradablePairs(t)
 	result, err := e.GetPortfolioMarginCoinMarginedAlgoOrderHistory(t.Context(), &PortfolioMarginAlgoOrderHistoryRequest{Symbol: coinmTradablePair, AlgoID: 3560321, StartTime: startTime, EndTime: endTime, Limit: 10})
 	require.NoError(t, err, "GetPortfolioMarginCoinMarginedAlgoOrderHistory must not error")
 	if mockTests {

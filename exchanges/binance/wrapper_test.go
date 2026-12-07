@@ -694,9 +694,7 @@ func TestGetFeeByType(t *testing.T) {
 	assert.Equal(t, exchange.OfflineTradeFee, feeBuilder.FeeType, "GetFeeByType should estimate the trade fee offline without credentials")
 	assert.Equal(t, 0.002, result, "GetFeeByType should return the offline trade fee")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	feeBuilder = setFeeBuilder()
 	result, err = e.GetFeeByType(t.Context(), feeBuilder)
 	require.NoError(t, err, "GetFeeByType must not error")
@@ -1150,9 +1148,7 @@ func TestGetActiveOrders(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if !mockTests {
-				sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-			}
+			sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 			ensureTradablePairs(t)
 			if !tc.everyPair {
 				tc.req.Pairs = currency.Pairs{assetToTradablePairMap[tc.req.AssetType]}
@@ -1191,9 +1187,7 @@ func TestGetActiveOrders(t *testing.T) {
 	t.Run("spot OCO", func(t *testing.T) {
 		t.Parallel()
 		ex := newTestExchange(t)
-		if !mockTests {
-			sharedtestvalues.SkipTestIfCredentialsUnset(t, ex)
-		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, ex, mockTests)
 		// The fixture's open order list is on LTCBTC, which this exchange has as an available pair
 		require.NoError(t, ex.CurrencyPairs.StorePairs(asset.Spot, currency.Pairs{currency.NewBTCUSDT(), currency.NewPair(currency.LTC, currency.BTC)}, false), "StorePairs must not error")
 		resp, err := ex.GetActiveOrders(t.Context(), &order.MultiOrderRequest{AssetType: asset.Spot, Type: order.OCO, Side: order.AnySide})
@@ -1299,9 +1293,7 @@ func TestGetOrderHistory(t *testing.T) {
 
 	t.Run("orders by asset", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
-			sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		ensureTradablePairs(t)
 		startTime, endTime := getTime()
 		for _, tc := range []struct {
@@ -1917,9 +1909,7 @@ func TestSubmitOrder(t *testing.T) {
 
 	t.Run("places orders", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
-			sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		ensureTradablePairs(t)
 		for _, tc := range []struct {
 			name   string
@@ -2863,9 +2853,7 @@ func TestCancelAllOrders(t *testing.T) {
 
 	t.Run("cancels open orders", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
-			sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		ensureTradablePairs(t)
 		for _, tc := range []struct {
 			name      string
@@ -3734,9 +3722,7 @@ func TestUpdateAccountBalances(t *testing.T) {
 
 	// Serial: the cases poll ex, which the checks above set up and use
 	t.Run("balances by asset", func(t *testing.T) {
-		if !mockTests {
-			sharedtestvalues.SkipTestIfCredentialsUnset(t, ex)
-		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, ex, mockTests)
 		for _, tc := range []struct {
 			a   asset.Item
 			exp accounts.CurrencyBalances
@@ -3820,9 +3806,7 @@ func TestCancelOrder(t *testing.T) {
 	cancel.AssetType = asset.Futures
 	require.ErrorIs(t, e.CancelOrder(t.Context(), cancel), asset.ErrNotSupported, "CancelOrder must reject an unsupported asset")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	ensureTradablePairs(t)
 	for _, tc := range []struct {
 		name   string
@@ -6721,9 +6705,7 @@ func TestGetOrderInfo(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if !mockTests {
-				sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-			}
+			sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 			ensureTradablePairs(t)
 			resp, err := e.GetOrderInfo(t.Context(), tc.orderID, assetToTradablePairMap[tc.a], tc.a)
 			require.ErrorIs(t, err, tc.err, "GetOrderInfo must return the expected error")
@@ -7179,9 +7161,7 @@ func TestModifyOrder(t *testing.T) {
 
 	// Serial: it continues with modify, which the checks above set up
 	t.Run("modifies orders", func(t *testing.T) {
-		if !mockTests {
-			sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		modify.Exchange = e.Name
 		modify.Side = order.Buy
 		modify.Amount = 1
@@ -7337,9 +7317,7 @@ func TestCancelBatchOrders(t *testing.T) {
 
 	t.Run("cancels batches", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
-			sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		ensureTradablePairs(t)
 		usdtm := make([]order.Cancel, 0, 13)
 		for i := 1; i <= 11; i++ {
@@ -8286,9 +8264,7 @@ func TestGetAccountFundingHistory(t *testing.T) {
 		assert.Equal(t, []string{"", "1000"}, offsets, "GetAccountFundingHistory should request the next page from the records collected")
 	})
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetAccountFundingHistory(t.Context())
 	require.NoError(t, err, "GetAccountFundingHistory must not error")
 	if !mockTests {
@@ -8376,9 +8352,7 @@ func TestWithdrawCryptocurrencyFunds(t *testing.T) {
 	_, err := e.WithdrawCryptocurrencyFunds(t.Context(), nil)
 	require.ErrorIs(t, err, withdraw.ErrRequestCannotBeNil, "WithdrawCryptocurrencyFunds must reject a nil request")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.WithdrawCryptocurrencyFunds(t.Context(), &withdraw.Request{
 		Exchange:      e.Name,
 		Currency:      currency.USDT,
@@ -8401,9 +8375,7 @@ func TestWithdrawCryptocurrencyFunds(t *testing.T) {
 
 func TestGetWithdrawalsHistory(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetWithdrawalsHistory(t.Context(), currency.ETH, asset.Spot)
 	require.NoError(t, err, "GetWithdrawalsHistory must not error")
 	if !mockTests {
@@ -8444,9 +8416,7 @@ func TestGetDepositAddress(t *testing.T) {
 	_, err := e.GetDepositAddress(t.Context(), currency.EMPTYCODE, "", "")
 	require.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "GetDepositAddress must reject an empty currency")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetDepositAddress(t.Context(), currency.USDT, "", currency.BNB.String())
 	require.NoError(t, err, "GetDepositAddress must not error")
 	if mockTests {
@@ -8768,9 +8738,7 @@ func TestGetAvailableTransferChains(t *testing.T) {
 	_, err := e.GetAvailableTransferChains(t.Context(), currency.EMPTYCODE)
 	require.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "GetAvailableTransferChains must reject an empty currency")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	_, err = e.GetAvailableTransferChains(t.Context(), currency.NewCode("GCTNOTLISTED"))
 	require.ErrorIs(t, err, currency.ErrCurrencyNotFound, "GetAvailableTransferChains must reject a currency that is not listed")
 	if mockTests {
@@ -9648,9 +9616,7 @@ func TestGetCollateralMode(t *testing.T) { //nolint:tparallel // the rejections 
 		})
 	}
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetCollateralMode(t.Context(), asset.USDTMarginedFutures)
 	require.NoError(t, err, "GetCollateralMode must not error")
 	if mockTests {
@@ -9670,9 +9636,7 @@ func TestSetCollateralMode(t *testing.T) { //nolint:tparallel // the rejections 
 		})
 	}
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	assert.NoError(t, e.SetCollateralMode(t.Context(), asset.USDTMarginedFutures, collateral.MultiMode), "SetCollateralMode should not error")
 }
 
@@ -9718,9 +9682,7 @@ func TestChangePositionMargin(t *testing.T) {
 	_, err = new(Exchange).ChangePositionMargin(t.Context(), &margin.PositionChangeRequest{Pair: currency.NewBTCUSDT(), Asset: asset.USDTMarginedFutures, MarginType: margin.Isolated, OriginalAllocatedMargin: 10, NewAllocatedMargin: 15})
 	require.ErrorIs(t, err, currency.ErrPairManagerNotInitialised, "ChangePositionMargin must return the error changing the margin")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	ensureTradablePairs(t)
 	for _, tc := range []struct {
 		name               string
@@ -9769,9 +9731,7 @@ func TestGetFuturesPositionSummary(t *testing.T) {
 
 	t.Run("position summaries", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
-			sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		ensureTradablePairs(t)
 		d := decimal.MustFromFloat
 		usdtmTotal, usdtmFree, usdtmMaintenance := d(126.72469206), d(126.26497206), d(0.405)
@@ -10676,9 +10636,7 @@ func TestSetMarginType(t *testing.T) { //nolint:tparallel // the rejections, the
 	err := e.SetMarginType(t.Context(), asset.USDTMarginedFutures, currency.NewBTCUSDT(), margin.SpotIsolated)
 	require.ErrorIs(t, err, margin.ErrInvalidMarginType, "SetMarginType must reject an unsupported margin type")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	ensureTradablePairs(t)
 	// Each case changes the account's margin type, two of them the same symbol's, so they run in order
 	for _, tc := range []struct {
@@ -10707,9 +10665,7 @@ func TestGetLeverage(t *testing.T) { //nolint:tparallel // the cases share e, so
 		})
 	}
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	ensureTradablePairs(t)
 	// The cases share e in order, so each also checks that a request keeps nothing from the last
 	for _, tc := range []struct {
@@ -10758,9 +10714,7 @@ func TestSetLeverage(t *testing.T) { //nolint:tparallel // the rejections, then 
 		})
 	}
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	ensureTradablePairs(t)
 	// Each case changes the account's leverage, two of them the same margin maximum, so they run in order
 	for _, tc := range []struct {
