@@ -38,7 +38,6 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
 	"github.com/thrasher-corp/gocryptotrader/exchange/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchange/request"
-	"github.com/thrasher-corp/gocryptotrader/exchange/sharedtestvalues"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
 	testutils "github.com/thrasher-corp/gocryptotrader/internal/testing/utils"
 )
@@ -170,23 +169,6 @@ func newTestServerExchange(t *testing.T, handler http.Handler, wrap ...func(http
 		require.NoErrorf(t, ex.API.Endpoints.SetRunningURL(ep.String(), server.URL), "SetRunningURL must not error for %s", ep)
 	}
 	return ex
-}
-
-// skipLiveWithoutCredentials skips a live test of a private method when no credentials are set
-func skipLiveWithoutCredentials(t *testing.T) {
-	t.Helper()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
-}
-
-// skipLiveUnlessCanManipulate skips a live test that changes the account unless credentials are set and
-// canManipulateRealOrders allows it
-func skipLiveUnlessCanManipulate(t *testing.T) {
-	t.Helper()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
 }
 
 // requireRefusedOnMerits requires a live request built to be refused to be refused by LBank with one of codes, which

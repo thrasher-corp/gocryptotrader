@@ -128,7 +128,7 @@ func convertSummary(task *TaskSummary) *btrpc.TaskSummary {
 }
 
 // ExecuteStrategyFromFile will backtest a strategy from the filepath provided
-func (s *GRPCServer) ExecuteStrategyFromFile(_ context.Context, request *btrpc.ExecuteStrategyFromFileRequest) (*btrpc.ExecuteStrategyResponse, error) {
+func (s *GRPCServer) ExecuteStrategyFromFile(ctx context.Context, request *btrpc.ExecuteStrategyFromFileRequest) (*btrpc.ExecuteStrategyResponse, error) {
 	if s.config == nil {
 		return nil, fmt.Errorf("%w server config", gctcommon.ErrNilPointer)
 	}
@@ -173,7 +173,7 @@ func (s *GRPCServer) ExecuteStrategyFromFile(_ context.Context, request *btrpc.E
 		return nil, err
 	}
 
-	bt, err := NewBacktesterFromConfigs(cfg, s.taskConfig())
+	bt, err := NewBacktesterFromConfigs(ctx, cfg, s.taskConfig())
 	if err != nil {
 		return nil, err
 	}
@@ -203,7 +203,7 @@ func (s *GRPCServer) ExecuteStrategyFromFile(_ context.Context, request *btrpc.E
 // ExecuteStrategyFromConfig will backtest a strategy config built from a GRPC command
 // this should be a preferred method of interacting with backtester, as it allows for very quick
 // minor tweaks to strategy to determine the best result - SO LONG AS YOU DONT OVERFIT
-func (s *GRPCServer) ExecuteStrategyFromConfig(_ context.Context, request *btrpc.ExecuteStrategyFromConfigRequest) (*btrpc.ExecuteStrategyResponse, error) {
+func (s *GRPCServer) ExecuteStrategyFromConfig(ctx context.Context, request *btrpc.ExecuteStrategyFromConfigRequest) (*btrpc.ExecuteStrategyResponse, error) {
 	if s.config == nil {
 		return nil, fmt.Errorf("%w server config", gctcommon.ErrNilPointer)
 	}
@@ -548,7 +548,7 @@ func (s *GRPCServer) ExecuteStrategyFromConfig(_ context.Context, request *btrpc
 		},
 	}
 
-	bt, err := NewBacktesterFromConfigs(cfg, s.taskConfig())
+	bt, err := NewBacktesterFromConfigs(ctx, cfg, s.taskConfig())
 	if err != nil {
 		return nil, err
 	}
