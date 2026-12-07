@@ -10,6 +10,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
@@ -123,7 +124,7 @@ func TestRequestOTCQuote(t *testing.T) {
 	})
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		result, err := e.RequestOTCQuote(t.Context(), validOTCQuoteRequest())
 		require.NoError(t, err, "RequestOTCQuote must not error")
 		if mockTests {
@@ -178,7 +179,7 @@ func TestGetOTCInstruments(t *testing.T) {
 	t.Parallel()
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetOTCInstruments(t.Context())
 		require.NoError(t, err, "GetOTCInstruments must not error")
 		if mockTests {
@@ -234,7 +235,7 @@ func TestGetOTCOpenQuoteRequests(t *testing.T) {
 	})
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetOTCOpenQuoteRequests(t.Context(), &OTCQuoteRequestHistoryRequest{})
 		require.NoError(t, err, "GetOTCOpenQuoteRequests must not error")
 		if mockTests {
@@ -295,7 +296,7 @@ func TestGetOTCOpenQuotes(t *testing.T) {
 	})
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetOTCOpenQuotes(t.Context(), &OTCQuoteHistoryRequest{LiquidityProviderQuoteID: "98765"})
 		require.NoError(t, err, "GetOTCOpenQuotes must not error")
 		if mockTests {
@@ -343,7 +344,7 @@ func TestGetOTCQuoteHistory(t *testing.T) {
 	})
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetOTCQuoteHistory(t.Context(), &OTCQuoteHistoryRequest{LiquidityProviderQuoteID: "98765"})
 		require.NoError(t, err, "GetOTCQuoteHistory must not error")
 		if mockTests {
@@ -391,7 +392,7 @@ func TestGetOTCQuoteRequestHistory(t *testing.T) {
 	})
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetOTCQuoteRequestHistory(t.Context(), &OTCQuoteRequestHistoryRequest{})
 		require.NoError(t, err, "GetOTCQuoteRequestHistory must not error")
 		if mockTests {
@@ -444,7 +445,7 @@ func TestRequestOTCDeal(t *testing.T) {
 	})
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		result, err := e.RequestOTCDeal(t.Context(), validOTCDealRequest())
 		require.NoError(t, err, "RequestOTCDeal must not error")
 		if mockTests {
@@ -526,7 +527,7 @@ func TestGetOTCOpenDeals(t *testing.T) {
 	})
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetOTCOpenDeals(t.Context(), &OTCDealHistoryRequest{})
 		require.NoError(t, err, "GetOTCOpenDeals must not error")
 		if mockTests {
@@ -578,7 +579,7 @@ func TestGetOTCDealHistory(t *testing.T) {
 	})
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetOTCDealHistory(t.Context(), &OTCDealHistoryRequest{StartTime: time.UnixMilli(1696154400000), EndTime: time.UnixMilli(1697364000000)})
 		require.NoError(t, err, "GetOTCDealHistory must not error")
 		if mockTests {
@@ -625,7 +626,7 @@ func TestGetOTCSettleLaterLimit(t *testing.T) {
 	t.Parallel()
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetOTCSettleLaterLimit(t.Context())
 		require.NoError(t, err, "GetOTCSettleLaterLimit must not error")
 		if mockTests {
@@ -649,7 +650,7 @@ func TestGetOTCUnsettledAmounts(t *testing.T) {
 	t.Parallel()
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetOTCUnsettledAmounts(t.Context())
 		require.NoError(t, err, "GetOTCUnsettledAmounts must not error")
 		if mockTests {

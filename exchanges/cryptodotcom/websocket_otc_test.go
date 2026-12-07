@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/common"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
@@ -16,7 +17,7 @@ func TestWebsocketAPIRequestOTCQuote(t *testing.T) { //nolint:tparallel // the v
 		_, err := e.WebsocketAPI().RequestOTCQuote(t.Context(), req)
 		return err
 	})
-	skipLiveUnlessCanManipulate(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 
 	ex, venue := newWebsocketTestExchange(t)
 	result, err := ex.WebsocketAPI().RequestOTCQuote(t.Context(), validOTCQuoteRequest())
@@ -43,7 +44,7 @@ func TestWebsocketAPIRequestOTCDeal(t *testing.T) { //nolint:tparallel // the va
 		_, err := e.WebsocketAPI().RequestOTCDeal(t.Context(), req)
 		return err
 	})
-	skipLiveUnlessCanManipulate(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 
 	ex, venue := newWebsocketTestExchange(t)
 	result, err := ex.WebsocketAPI().RequestOTCDeal(t.Context(), validOTCDealRequest())

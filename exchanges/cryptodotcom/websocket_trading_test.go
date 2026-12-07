@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/common"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 )
 
 // tradingTestBatch returns the batch the tests send: two cancels and two post-only buys of BTCUSD-PERP far below its
@@ -48,7 +49,7 @@ func TestWebsocketAPICreateOrder(t *testing.T) { //nolint:tparallel // the refus
 			assert.ErrorIsf(t, err, tc.err, "CreateOrder should refuse %s", tc.name)
 		})
 	}
-	skipLiveUnlessCanManipulate(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 
 	ex, venue := newWebsocketTestExchange(t)
 	req := tradingTestOrder()
@@ -82,7 +83,7 @@ func TestWebsocketAPIAmendOrder(t *testing.T) { //nolint:tparallel // the refusa
 			assert.ErrorIsf(t, err, tc.err, "AmendOrder should refuse %s", tc.name)
 		})
 	}
-	skipLiveUnlessCanManipulate(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 
 	ex, venue := newWebsocketTestExchange(t)
 	req := &AmendOrderRequest{OrderID: tradingTestOrderID, NewPrice: 50000, NewQuantity: 0.0002}
@@ -117,7 +118,7 @@ func TestWebsocketAPICancelExistingOrder(t *testing.T) { //nolint:tparallel // t
 			assert.ErrorIsf(t, err, tc.err, "CancelExistingOrder should refuse %s", tc.name)
 		})
 	}
-	skipLiveUnlessCanManipulate(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 
 	ex, venue := newWebsocketTestExchange(t)
 	req := &CancelOrderRequest{OrderID: tradingTestOrderID}
@@ -151,7 +152,7 @@ func TestWebsocketAPICancelAllExistingOrders(t *testing.T) { //nolint:tparallel 
 		})
 	}
 	// An instrument the other tests place no orders on, so that cancelling its orders live leaves theirs
-	skipLiveUnlessCanManipulate(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 
 	ex, venue := newWebsocketTestExchange(t)
 	req := &CancelAllOrdersRequest{InstrumentName: tradingTestCancelAllInstrument}
@@ -177,7 +178,7 @@ func TestWebsocketAPIClosePosition(t *testing.T) { //nolint:tparallel // the ref
 			assert.ErrorIsf(t, err, tc.err, "ClosePosition should refuse %s", tc.name)
 		})
 	}
-	skipLiveUnlessCanManipulate(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 
 	ex, venue := newWebsocketTestExchange(t)
 	req := &ClosePositionRequest{InstrumentName: "BTCUSD-PERP", OrderType: OrderTypeLimit, Price: 30000, Quantity: 0.0001}
@@ -227,7 +228,7 @@ func TestWebsocketAPICreateOrderList(t *testing.T) { //nolint:tparallel // the r
 			assert.ErrorContainsf(t, err, "order 1:", "CreateOrderList should name the index of %s", tc.name)
 		})
 	}
-	skipLiveUnlessCanManipulate(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 
 	ex, venue := newWebsocketTestExchange(t)
 	orders := tradingTestOrderList()
@@ -272,7 +273,7 @@ func TestWebsocketAPICancelOrderList(t *testing.T) { //nolint:tparallel // the r
 	}
 	_, err := e.WebsocketAPI().CancelOrderList(t.Context(), []CancelOrderListEntryRequest{{OrderID: tradingTestOrderID}, {InstrumentName: "CRO_USD"}})
 	assert.ErrorContains(t, err, "order 1:", "CancelOrderList should name the index of the order named by neither ID")
-	skipLiveUnlessCanManipulate(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 
 	ex, venue := newWebsocketTestExchange(t)
 	orders := []CancelOrderListEntryRequest{{InstrumentName: "CRO_USD", ClientOrderID: "api_leg1"}, {InstrumentName: "CRO_USD", ClientOrderID: "api_leg2"}}
@@ -336,7 +337,7 @@ func TestWebsocketAPISendBatchOrderRequest(t *testing.T) { //nolint:tparallel //
 			assert.ErrorContainsf(t, err, "create 1:", "SendBatchOrderRequest should name the index of %s", tc.name)
 		})
 	}
-	skipLiveUnlessCanManipulate(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 
 	ex, venue := newWebsocketTestExchange(t)
 	req := tradingTestBatch()

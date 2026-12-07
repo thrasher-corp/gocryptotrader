@@ -14,6 +14,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
@@ -364,7 +365,7 @@ func TestCreateOrder(t *testing.T) { //nolint:tparallel // the cases run in orde
 	_, err = newUnavailableServerExchange(t).CreateOrder(t.Context(), tradingTestOrder())
 	assert.ErrorIs(t, err, request.ErrBadStatus, "CreateOrder should return a request failure")
 
-	skipLiveUnlessCanManipulate(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	req := tradingTestOrder()
 	if !mockTests {
 		req.ClientOrderID = newTradingTestClientOrderID()
@@ -425,7 +426,7 @@ func TestAmendOrder(t *testing.T) { //nolint:tparallel // the cases run in order
 	_, err = newUnavailableServerExchange(t).AmendOrder(t.Context(), req)
 	assert.ErrorIs(t, err, request.ErrBadStatus, "AmendOrder should return a request failure")
 
-	skipLiveUnlessCanManipulate(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	if !mockTests {
 		req.OrderID = placeTradingTestOrder(t)
 		// Crypto.com answers an amend with the order ID it was given, as its documented example shows
@@ -486,7 +487,7 @@ func TestCancelExistingOrder(t *testing.T) { //nolint:tparallel // the cases run
 	_, err = newUnavailableServerExchange(t).CancelExistingOrder(t.Context(), req)
 	assert.ErrorIs(t, err, request.ErrBadStatus, "CancelExistingOrder should return a request failure")
 
-	skipLiveUnlessCanManipulate(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	if !mockTests {
 		req.OrderID = placeTradingTestOrder(t)
 		cancelTradingOrderIfTestFails(t, req.OrderID)
@@ -530,7 +531,7 @@ func TestCancelAllExistingOrders(t *testing.T) { //nolint:tparallel // the cases
 	assert.ErrorIs(t, newUnavailableServerExchange(t).CancelAllExistingOrders(t.Context(), req), request.ErrBadStatus, "CancelAllExistingOrders should return a request failure")
 
 	// An instrument the other tests place no orders on, so that cancelling its orders live leaves theirs
-	skipLiveUnlessCanManipulate(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	require.NoError(t, e.CancelAllExistingOrders(t.Context(), req), "CancelAllExistingOrders must not error")
 }
 
@@ -574,7 +575,7 @@ func TestClosePosition(t *testing.T) { //nolint:tparallel // the cases run in or
 	_, err = newUnavailableServerExchange(t).ClosePosition(t.Context(), req)
 	assert.ErrorIs(t, err, request.ErrBadStatus, "ClosePosition should return a request failure")
 
-	skipLiveUnlessCanManipulate(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	if !mockTests {
 		live := closeTestPositionRequest(t)
 		if live == nil {
@@ -622,7 +623,7 @@ func TestGetOpenOrders(t *testing.T) { //nolint:tparallel // the cases run in or
 	_, err = newUnavailableServerExchange(t).GetOpenOrders(t.Context(), req)
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetOpenOrders should return a request failure")
 
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetOpenOrders(t.Context(), req)
 	require.NoError(t, err, "GetOpenOrders must not error")
 	if mockTests {
@@ -729,7 +730,7 @@ func TestGetOrderDetail(t *testing.T) { //nolint:tparallel // the cases run in o
 	_, err = newUnavailableServerExchange(t).GetOrderDetail(t.Context(), req)
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetOrderDetail should return a request failure")
 
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	if !mockTests {
 		orders, err := e.GetUserOrderHistory(t.Context(), &UserOrderHistoryRequest{Limit: 1})
 		require.NoError(t, err, "GetUserOrderHistory must not error")
@@ -820,7 +821,7 @@ func TestCreateOrderList(t *testing.T) { //nolint:tparallel // the cases run in 
 	_, err = newUnavailableServerExchange(t).CreateOrderList(t.Context(), tradingTestOrderList())
 	assert.ErrorIs(t, err, request.ErrBadStatus, "CreateOrderList should return a request failure")
 
-	skipLiveUnlessCanManipulate(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	orders := tradingTestOrderList()
 	if !mockTests {
 		for i := range orders {
@@ -893,7 +894,7 @@ func TestCancelOrderList(t *testing.T) { //nolint:tparallel // the cases run in 
 	_, err = newUnavailableServerExchange(t).CancelOrderList(t.Context(), orders)
 	assert.ErrorIs(t, err, request.ErrBadStatus, "CancelOrderList should return a request failure")
 
-	skipLiveUnlessCanManipulate(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	if !mockTests {
 		first := placeTradingTestOrder(t)
 		cancelTradingOrderIfTestFails(t, first)
@@ -941,7 +942,7 @@ func TestChangeAccountLeverage(t *testing.T) { //nolint:tparallel // the cases r
 	req := &ChangeAccountLeverageRequest{AccountID: tradingTestAccountID, Leverage: 10}
 	assert.ErrorIs(t, newUnavailableServerExchange(t).ChangeAccountLeverage(t.Context(), req), request.ErrBadStatus, "ChangeAccountLeverage should return a request failure")
 
-	skipLiveUnlessCanManipulate(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	if !mockTests {
 		accounts, err := e.GetAccounts(t.Context(), &AccountsRequest{})
 		require.NoError(t, err, "GetAccounts must return the account whose leverage the test sets")
@@ -1002,7 +1003,7 @@ func TestChangeAccountSettings(t *testing.T) { //nolint:tparallel // the cases r
 	req := &ChangeAccountSettingsRequest{SelfTradePreventionScope: SelfTradePreventionScopeSubAccount, SelfTradePreventionID: 100, SelfTradePreventionInstruction: SelfTradePreventionCancelMaker}
 	assert.ErrorIs(t, newUnavailableServerExchange(t).ChangeAccountSettings(t.Context(), req), request.ErrBadStatus, "ChangeAccountSettings should return a request failure")
 
-	skipLiveUnlessCanManipulate(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	if !mockTests {
 		// Setting the leverage the account has leaves its settings as they were
 		settings, err := e.GetAccountSettings(t.Context())
@@ -1025,7 +1026,7 @@ func TestGetAccountSettings(t *testing.T) {
 	_, err = newUnavailableServerExchange(t).GetAccountSettings(t.Context())
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetAccountSettings should return a request failure")
 
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetAccountSettings(t.Context())
 	require.NoError(t, err, "GetAccountSettings must not error")
 	if mockTests {
@@ -1074,7 +1075,7 @@ func TestCreateIsolatedMarginTransfer(t *testing.T) { //nolint:tparallel // the 
 	req := &CreateIsolatedMarginTransferRequest{IsolationID: tradingTestIsolationID, Direction: IsolatedMarginTransferDirectionCredit, Amount: 50}
 	assert.ErrorIs(t, newUnavailableServerExchange(t).CreateIsolatedMarginTransfer(t.Context(), req), request.ErrBadStatus, "CreateIsolatedMarginTransfer should return a request failure")
 
-	skipLiveUnlessCanManipulate(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	if !mockTests {
 		position := isolatedTestPosition(t)
 		if position == nil {
@@ -1129,7 +1130,7 @@ func TestChangeIsolatedMarginLeverage(t *testing.T) { //nolint:tparallel // the 
 	req := &ChangeIsolatedMarginLeverageRequest{IsolationID: tradingTestIsolationID, Leverage: 10}
 	assert.ErrorIs(t, newUnavailableServerExchange(t).ChangeIsolatedMarginLeverage(t.Context(), req), request.ErrBadStatus, "ChangeIsolatedMarginLeverage should return a request failure")
 
-	skipLiveUnlessCanManipulate(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	if !mockTests {
 		position := isolatedTestPosition(t)
 		if position == nil {
@@ -1163,7 +1164,7 @@ func TestGetFeeRate(t *testing.T) {
 		assert.Equal(t, exp, got, "GetFeeRate should decode bare tiers")
 	})
 
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFeeRate(t.Context())
 	require.NoError(t, err, "GetFeeRate must not error")
 	if mockTests {
@@ -1194,7 +1195,7 @@ func TestGetInstrumentFeeRate(t *testing.T) {
 	_, err = newUnavailableServerExchange(t).GetInstrumentFeeRate(t.Context(), "BTC_USD")
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetInstrumentFeeRate should return a request failure")
 
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetInstrumentFeeRate(t.Context(), "BTC_USD")
 	require.NoError(t, err, "GetInstrumentFeeRate must not error")
 	if mockTests {
@@ -1251,7 +1252,7 @@ func TestGetUserOrderHistory(t *testing.T) { //nolint:tparallel // the cases run
 	_, err = newUnavailableServerExchange(t).GetUserOrderHistory(t.Context(), req)
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetUserOrderHistory should return a request failure")
 
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	if !mockTests {
 		// The recorded window is older than the six months of history Crypto.com keeps
 		req = &UserOrderHistoryRequest{Limit: 20}
@@ -1382,7 +1383,7 @@ func TestGetUserTrades(t *testing.T) { //nolint:tparallel // the cases run in or
 	_, err = newUnavailableServerExchange(t).GetUserTrades(t.Context(), req)
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetUserTrades should return a request failure")
 
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	if !mockTests {
 		// The recorded window is older than the six months of history Crypto.com keeps
 		req = &UserTradesRequest{Limit: 20}
@@ -1467,7 +1468,7 @@ func TestGetTransactions(t *testing.T) { //nolint:tparallel // the cases run in 
 	_, err = newUnavailableServerExchange(t).GetTransactions(t.Context(), req)
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetTransactions should return a request failure")
 
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	if !mockTests {
 		// The recorded window is older than the six months of history Crypto.com keeps
 		req = &TransactionsRequest{Limit: 20}

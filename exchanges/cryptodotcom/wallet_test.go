@@ -10,6 +10,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/core"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
@@ -61,7 +62,7 @@ func TestCreateWithdrawal(t *testing.T) { //nolint:tparallel // the cases run in
 		CreateTime:         types.Time(time.UnixMilli(1607063412000)),
 	}, bare, "CreateWithdrawal should decode a reply with a bare withdrawal ID")
 
-	skipLiveUnlessCanManipulate(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	if !mockTests {
 		// Live, a small amount goes to GoCryptoTrader's donation address, which the API key must have whitelisted
 		req = &WithdrawalRequest{Currency: currency.BTC, Amount: 0.001, Address: core.BitcoinDonationAddress, NetworkID: "BTC"}
@@ -111,7 +112,7 @@ func TestGetCurrencyNetworks(t *testing.T) {
 		assert.Equal(t, exp, got, "GetCurrencyNetworks should decode a bare confirmation count")
 	})
 
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetCurrencyNetworks(t.Context())
 	require.NoError(t, err, "GetCurrencyNetworks must not error")
 	if mockTests {
@@ -158,7 +159,7 @@ func TestGetDepositAddresses(t *testing.T) {
 	_, err = newUnavailableServerExchange(t).GetDepositAddresses(t.Context(), currency.CRO)
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetDepositAddresses should return the request's failure")
 
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetDepositAddresses(t.Context(), currency.CRO)
 	require.NoError(t, err, "GetDepositAddresses must not error")
 	if mockTests {
@@ -224,7 +225,7 @@ func TestGetDepositHistory(t *testing.T) { //nolint:tparallel // the cases run i
 	_, err = newUnavailableServerExchange(t).GetDepositHistory(t.Context(), &WalletHistoryRequest{})
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetDepositHistory should return the request's failure")
 
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetDepositHistory(t.Context(), &WalletHistoryRequest{Currency: currency.XRP, StartTime: time.UnixMilli(1607000000000), EndTime: time.UnixMilli(1607100000000), PageSize: 2, Status: DepositStatusArrived})
 	require.NoError(t, err, "GetDepositHistory must not error")
 	if mockTests {
@@ -282,7 +283,7 @@ func TestGetWithdrawalHistory(t *testing.T) { //nolint:tparallel // the cases ru
 	_, err = newUnavailableServerExchange(t).GetWithdrawalHistory(t.Context(), &WalletHistoryRequest{})
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetWithdrawalHistory should return the request's failure")
 
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetWithdrawalHistory(t.Context(), &WalletHistoryRequest{Currency: currency.XRP, StartTime: time.UnixMilli(1607000000000), EndTime: time.UnixMilli(1607100000000), PageSize: 2, Status: WithdrawalStatusProcessing})
 	require.NoError(t, err, "GetWithdrawalHistory must not error")
 	if mockTests {

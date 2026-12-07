@@ -420,23 +420,6 @@ func callWithin[T any](ctx context.Context, call func() (T, error)) (T, error) {
 	}
 }
 
-// skipLiveWithoutCredentials skips a live test of a private method when no credentials are set
-func skipLiveWithoutCredentials(t *testing.T) {
-	t.Helper()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
-}
-
-// skipLiveUnlessCanManipulate skips a live test that changes the account unless credentials are set and
-// canManipulateRealOrders allows it
-func skipLiveUnlessCanManipulate(t *testing.T) {
-	t.Helper()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
-}
-
 // subtestName names a subtest after s, or "empty" when s is empty, which t.Run would otherwise name "#00"
 func subtestName(s string) string {
 	if s == "" {
@@ -864,7 +847,7 @@ func TestSendAuthenticatedHTTPRequest(t *testing.T) {
 
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		var balances dataResponse[UserBalanceResponse]
 		require.NoError(t, e.SendAuthenticatedHTTPRequest(t.Context(), privateEPL, "private/user-balance", nil, &balances), "SendAuthenticatedHTTPRequest must not error")
 		assert.NotEmpty(t, balances.Data, "SendAuthenticatedHTTPRequest should decode the balances")

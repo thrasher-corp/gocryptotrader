@@ -12,6 +12,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
@@ -94,7 +95,7 @@ func TestStake(t *testing.T) {
 	req := &StakeRequest{InstrumentName: "SOL.staked", Quantity: 1}
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		result, err := e.Stake(t.Context(), req)
 		require.NoError(t, err, "Stake must not error")
 		if mockTests {
@@ -144,7 +145,7 @@ func TestUnstake(t *testing.T) {
 	req := &UnstakeRequest{InstrumentName: "SOL.staked", Quantity: 0.5}
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		result, err := e.Unstake(t.Context(), req)
 		require.NoError(t, err, "Unstake must not error")
 		if mockTests {
@@ -177,7 +178,7 @@ func TestGetStakingPosition(t *testing.T) {
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetStakingPosition must error for a nil request")
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetStakingPosition(t.Context(), &StakingPositionRequest{InstrumentName: "SOL.staked"})
 		require.NoError(t, err, "GetStakingPosition must not error")
 		if mockTests {
@@ -224,7 +225,7 @@ func TestGetStakingInstruments(t *testing.T) {
 	t.Parallel()
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetStakingInstruments(t.Context())
 		require.NoError(t, err, "GetStakingInstruments must not error")
 		if mockTests {
@@ -300,7 +301,7 @@ func TestGetOpenStakes(t *testing.T) {
 	})
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		req := &StakingHistoryRequest{InstrumentName: "SOL.staked", StartTime: stakingHistoryStart, EndTime: stakingHistoryEnd, Limit: 10}
 		result, err := e.GetOpenStakes(t.Context(), req)
 		require.NoError(t, err, "GetOpenStakes must not error")
@@ -359,7 +360,7 @@ func TestGetStakeHistory(t *testing.T) {
 	})
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		req := &StakingHistoryRequest{InstrumentName: "SOL.staked", StartTime: stakingHistoryStart, EndTime: stakingHistoryEnd, Limit: 10}
 		result, err := e.GetStakeHistory(t.Context(), req)
 		require.NoError(t, err, "GetStakeHistory must not error")
@@ -418,7 +419,7 @@ func TestGetStakingRewardHistory(t *testing.T) {
 	})
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		req := &StakingHistoryRequest{InstrumentName: "SOL.staked", StartTime: stakingHistoryStart, EndTime: stakingHistoryEnd, Limit: 10}
 		result, err := e.GetStakingRewardHistory(t.Context(), req)
 		require.NoError(t, err, "GetStakingRewardHistory must not error")
@@ -481,7 +482,7 @@ func TestConvertStakedToken(t *testing.T) {
 	}
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		result, err := e.ConvertStakedToken(t.Context(), req)
 		require.NoError(t, err, "ConvertStakedToken must not error")
 		if mockTests {
@@ -548,7 +549,7 @@ func TestGetOpenStakingConverts(t *testing.T) {
 	})
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		req := &StakingConvertHistoryRequest{StartTime: stakingHistoryStart, EndTime: stakingHistoryEnd, Limit: 10}
 		result, err := e.GetOpenStakingConverts(t.Context(), req)
 		require.NoError(t, err, "GetOpenStakingConverts must not error")
@@ -596,7 +597,7 @@ func TestGetStakingConvertHistory(t *testing.T) {
 	})
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		req := &StakingConvertHistoryRequest{StartTime: stakingHistoryStart, EndTime: stakingHistoryEnd, Limit: 10}
 		result, err := e.GetStakingConvertHistory(t.Context(), req)
 		require.NoError(t, err, "GetStakingConvertHistory must not error")

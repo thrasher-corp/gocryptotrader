@@ -14,6 +14,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
@@ -433,7 +434,7 @@ func TestCreateAdvancedOrder(t *testing.T) { //nolint:tparallel // the refusals 
 	_, err = newUnavailableServerExchange(t).CreateAdvancedOrder(t.Context(), &req)
 	assert.ErrorIs(t, err, request.ErrBadStatus, "CreateAdvancedOrder should error for an unavailable server")
 
-	skipLiveUnlessCanManipulate(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	if !mockTests {
 		req.ClientOrderID = newTradingTestClientOrderID()
 	}
@@ -503,7 +504,7 @@ func TestAmendAdvancedOrder(t *testing.T) { //nolint:tparallel // the refusals s
 	_, err = newUnavailableServerExchange(t).AmendAdvancedOrder(t.Context(), req)
 	assert.ErrorIs(t, err, request.ErrBadStatus, "AmendAdvancedOrder should error for an unavailable server")
 
-	skipLiveUnlessCanManipulate(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	if !mockTests {
 		req.OrderID = placeAdvancedTestOrder(t).OrderID
 		cancelAdvancedOrderAfterTest(t, req.OrderID)
@@ -585,7 +586,7 @@ func TestCreateOneCancelsTheOtherOrder(t *testing.T) { //nolint:tparallel // the
 	_, err = newUnavailableServerExchange(t).CreateOneCancelsTheOtherOrder(t.Context(), ocoOrders())
 	assert.ErrorIs(t, err, request.ErrBadStatus, "CreateOneCancelsTheOtherOrder should error for an unavailable server")
 
-	skipLiveUnlessCanManipulate(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CreateOneCancelsTheOtherOrder(t.Context(), contingencyTestOrders(ocoOrders()))
 	require.NoError(t, err, "CreateOneCancelsTheOtherOrder must not error")
 	if mockTests {
@@ -601,7 +602,7 @@ func TestCancelOneCancelsTheOtherOrder(t *testing.T) {
 	t.Parallel()
 	testCancelContingency(t, "CancelOneCancelsTheOtherOrder", "private/advanced/cancel-oco", "6498090546073120100", (*Exchange).CancelOneCancelsTheOtherOrder)
 
-	skipLiveUnlessCanManipulate(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	placed, err := e.CreateOneCancelsTheOtherOrder(t.Context(), contingencyTestOrders(ocoOrders()))
 	require.NoError(t, err, "CreateOneCancelsTheOtherOrder must place the OCO the test cancels")
 	cancelContingencyIfTestFails(t, string(placed.ListID), (*Exchange).CancelOneCancelsTheOtherOrder)
@@ -680,7 +681,7 @@ func TestCreateOneTriggersTheOtherOrder(t *testing.T) { //nolint:tparallel // th
 	_, err = newUnavailableServerExchange(t).CreateOneTriggersTheOtherOrder(t.Context(), otoOrders())
 	assert.ErrorIs(t, err, request.ErrBadStatus, "CreateOneTriggersTheOtherOrder should error for an unavailable server")
 
-	skipLiveUnlessCanManipulate(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CreateOneTriggersTheOtherOrder(t.Context(), contingencyTestOrders(otoOrders()))
 	require.NoError(t, err, "CreateOneTriggersTheOtherOrder must not error")
 	if mockTests {
@@ -696,7 +697,7 @@ func TestCancelOneTriggersTheOtherOrder(t *testing.T) {
 	t.Parallel()
 	testCancelContingency(t, "CancelOneTriggersTheOtherOrder", "private/advanced/cancel-oto", "6498090546073120199", (*Exchange).CancelOneTriggersTheOtherOrder)
 
-	skipLiveUnlessCanManipulate(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	placed, err := e.CreateOneTriggersTheOtherOrder(t.Context(), contingencyTestOrders(otoOrders()))
 	require.NoError(t, err, "CreateOneTriggersTheOtherOrder must place the OTO the test cancels")
 	cancelContingencyIfTestFails(t, string(placed.ListID), (*Exchange).CancelOneTriggersTheOtherOrder)
@@ -739,7 +740,7 @@ func TestCreateOneTriggersAOneCancelsTheOtherOrder(t *testing.T) { //nolint:tpar
 	_, err = newUnavailableServerExchange(t).CreateOneTriggersAOneCancelsTheOtherOrder(t.Context(), otocoOrders())
 	assert.ErrorIs(t, err, request.ErrBadStatus, "CreateOneTriggersAOneCancelsTheOtherOrder should error for an unavailable server")
 
-	skipLiveUnlessCanManipulate(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CreateOneTriggersAOneCancelsTheOtherOrder(t.Context(), contingencyTestOrders(otocoOrders()))
 	require.NoError(t, err, "CreateOneTriggersAOneCancelsTheOtherOrder must not error")
 	if mockTests {
@@ -755,7 +756,7 @@ func TestCancelOneTriggersAOneCancelsTheOtherOrder(t *testing.T) {
 	t.Parallel()
 	testCancelContingency(t, "CancelOneTriggersAOneCancelsTheOtherOrder", "private/advanced/cancel-otoco", "6498090546073120243", (*Exchange).CancelOneTriggersAOneCancelsTheOtherOrder)
 
-	skipLiveUnlessCanManipulate(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	placed, err := e.CreateOneTriggersAOneCancelsTheOtherOrder(t.Context(), contingencyTestOrders(otocoOrders()))
 	require.NoError(t, err, "CreateOneTriggersAOneCancelsTheOtherOrder must place the OTOCO the test cancels")
 	cancelContingencyIfTestFails(t, string(placed.ListID), (*Exchange).CancelOneTriggersAOneCancelsTheOtherOrder)
@@ -789,7 +790,7 @@ func TestCancelAdvancedOrder(t *testing.T) {
 	_, err = newUnavailableServerExchange(t).CancelAdvancedOrder(t.Context(), req)
 	assert.ErrorIs(t, err, request.ErrBadStatus, "CancelAdvancedOrder should error for an unavailable server")
 
-	skipLiveUnlessCanManipulate(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	if !mockTests {
 		req.OrderID = placeAdvancedTestOrder(t).OrderID
 		cancelAdvancedOrderIfTestFails(t, req.OrderID)
@@ -845,7 +846,7 @@ func TestCancelAllAdvancedOrders(t *testing.T) { //nolint:tparallel // the refus
 	req := &CancelAllAdvancedOrdersRequest{InstrumentName: "BTC_USD"}
 	assert.ErrorIs(t, newUnavailableServerExchange(t).CancelAllAdvancedOrders(t.Context(), req), request.ErrBadStatus, "CancelAllAdvancedOrders should error for an unavailable server")
 
-	skipLiveUnlessCanManipulate(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	if !mockTests {
 		// An instrument the other tests place no advanced orders on, so that cancelling its orders live leaves the BTC_USD
 		// OTOs and OTOCOs the cancel tests place and cancel
@@ -873,7 +874,7 @@ func TestGetAdvancedOpenOrders(t *testing.T) {
 	_, err = newUnavailableServerExchange(t).GetAdvancedOpenOrders(t.Context(), req)
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetAdvancedOpenOrders should error for an unavailable server")
 
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetAdvancedOpenOrders(t.Context(), req)
 	require.NoError(t, err, "GetAdvancedOpenOrders must not error")
 	if mockTests {
@@ -998,7 +999,7 @@ func TestGetAdvancedOrderDetail(t *testing.T) {
 	_, err = newUnavailableServerExchange(t).GetAdvancedOrderDetail(t.Context(), req)
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetAdvancedOrderDetail should error for an unavailable server")
 
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	if !mockTests {
 		history, err := e.GetAdvancedOrderHistory(t.Context(), &GetAdvancedOrderHistoryRequest{})
 		require.NoError(t, err, "GetAdvancedOrderHistory must not error")
@@ -1094,7 +1095,7 @@ func TestGetAdvancedOrderHistory(t *testing.T) { //nolint:tparallel // the refus
 	_, err = newUnavailableServerExchange(t).GetAdvancedOrderHistory(t.Context(), req)
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetAdvancedOrderHistory should error for an unavailable server")
 
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetAdvancedOrderHistory(t.Context(), req)
 	require.NoError(t, err, "GetAdvancedOrderHistory must not error")
 	if mockTests {
@@ -1327,7 +1328,7 @@ func TestCreateAdvancedOrderList(t *testing.T) { //nolint:tparallel // the refus
 	_, err = newUnavailableServerExchange(t).CreateAdvancedOrderList(t.Context(), orders)
 	assert.ErrorIs(t, err, request.ErrBadStatus, "CreateAdvancedOrderList should error for an unavailable server")
 
-	skipLiveUnlessCanManipulate(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	orders = advancedOrderListTestOrders()
 	result, err = e.CreateAdvancedOrderList(t.Context(), orders)
 	require.NoError(t, err, "CreateAdvancedOrderList must not error")
@@ -1385,7 +1386,7 @@ func TestCancelAdvancedOrderList(t *testing.T) { //nolint:tparallel // the refus
 	_, err = newUnavailableServerExchange(t).CancelAdvancedOrderList(t.Context(), orders)
 	assert.ErrorIs(t, err, request.ErrBadStatus, "CancelAdvancedOrderList should error for an unavailable server")
 
-	skipLiveUnlessCanManipulate(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	if !mockTests {
 		first := placeAdvancedTestOrder(t)
 		cancelAdvancedOrderIfTestFails(t, first.OrderID)
@@ -1436,7 +1437,7 @@ func TestGetAdvancedOrderListDetail(t *testing.T) { //nolint:tparallel // the re
 	_, err = newUnavailableServerExchange(t).GetAdvancedOrderListDetail(t.Context(), listIDs)
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetAdvancedOrderListDetail should error for an unavailable server")
 
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	if !mockTests {
 		history, err := e.GetAdvancedOrderHistory(t.Context(), &GetAdvancedOrderHistoryRequest{})
 		require.NoError(t, err, "GetAdvancedOrderHistory must not error")

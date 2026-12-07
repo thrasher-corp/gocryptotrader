@@ -127,7 +127,7 @@ func TestSendWebsocketRequest(t *testing.T) {
 	t.Parallel()
 	t.Run("connected", func(t *testing.T) {
 		t.Parallel()
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		ex, venue := newWebsocketTestExchange(t)
 		var result *CancelOnDisconnectResponse
 		require.NoError(t, ex.SendWebsocketRequest(t.Context(), "private/get-cancel-on-disconnect", nil, &result), "SendWebsocketRequest must not error")
@@ -142,7 +142,7 @@ func TestSendWebsocketRequest(t *testing.T) {
 
 	t.Run("connected with params", func(t *testing.T) {
 		t.Parallel()
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		ex, venue := newWebsocketTestExchange(t)
 		var result *CancelOnDisconnectResponse
 		require.NoError(t, ex.SendWebsocketRequest(t.Context(), "private/set-cancel-on-disconnect", &cancelOnDisconnectRequest{Scope: CancelOnDisconnectScopeConnection}, &result), "SendWebsocketRequest must not error")
@@ -217,7 +217,7 @@ func TestSendConnectionRequest(t *testing.T) {
 	t.Parallel()
 	t.Run("connected", func(t *testing.T) {
 		t.Parallel()
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		ex, venue := newWebsocketTestExchange(t)
 		conn, err := ex.Websocket.GetConnection(websocketTradeConnection)
 		require.NoError(t, err, "GetConnection must not error")
@@ -969,7 +969,7 @@ func TestWebsocketAPISetCancelOnDisconnect(t *testing.T) {
 	t.Parallel()
 	_, err := e.WebsocketAPI().SetCancelOnDisconnect(t.Context(), "")
 	require.ErrorIs(t, err, errScopeRequired, "SetCancelOnDisconnect must refuse an empty scope")
-	skipLiveUnlessCanManipulate(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 
 	ex, venue := newWebsocketTestExchange(t)
 	result, err := ex.WebsocketAPI().SetCancelOnDisconnect(t.Context(), CancelOnDisconnectScopeConnection)

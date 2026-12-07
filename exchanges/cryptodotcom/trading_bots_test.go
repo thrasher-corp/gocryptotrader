@@ -14,6 +14,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
@@ -279,7 +280,7 @@ func TestCreateTradingBot(t *testing.T) { //nolint:tparallel // the cases run in
 		{settings: fundingArbitrageBotSettings(), botID: "4611686018431234564"},
 	} {
 		t.Run(tc.settings.BotType(), func(t *testing.T) {
-			skipLiveUnlessCanManipulate(t)
+			sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 			if !mockTests {
 				startTradingTestBotLater(tc.settings)
 			}
@@ -432,7 +433,7 @@ func TestUpdateTradingBot(t *testing.T) { //nolint:tparallel // the cases run in
 		{req: &UpdateTradingBotRequest{BotID: "4611686018431234564", BotType: TradingBotTypeFundingArbitrage, NotifyOnBotChange: true, DisplayName: "Funding Arb Bot"}, settings: fundingArbitrageBotSettings()},
 	} {
 		t.Run(tc.req.BotType, func(t *testing.T) {
-			skipLiveUnlessCanManipulate(t)
+			sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 			if !mockTests {
 				tc.req.BotID = createTradingTestBot(t, tc.settings)
 				terminateTradingBotAfterTest(t, tc.req.BotID, tc.req.BotType)
@@ -509,7 +510,7 @@ func TestTerminateTradingBot(t *testing.T) {
 	})
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		req := &TerminateTradingBotRequest{BotID: "4611686018431234561", BotType: TradingBotTypeDollarCostAveraging}
 		if !mockTests {
 			req.BotID = createTradingTestBot(t, dcaBotSettings())
@@ -557,7 +558,7 @@ func TestPauseTradingBot(t *testing.T) {
 	req := &TradingBotRequest{BotID: "4611686018431234561", BotType: TradingBotTypeDollarCostAveraging}
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		live := *req
 		if !mockTests {
 			live.BotID = createTradingTestBot(t, dcaBotSettings())
@@ -580,7 +581,7 @@ func TestResumeTradingBot(t *testing.T) {
 	req := &TradingBotRequest{BotID: "4611686018431234561", BotType: TradingBotTypeDollarCostAveraging}
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		live := *req
 		if !mockTests {
 			live.BotID = createTradingTestBot(t, dcaBotSettings())
@@ -619,7 +620,7 @@ func TestGetTradingBots(t *testing.T) {
 	}
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		req := &TradingBotsRequest{
 			BotTypes: []string{TradingBotTypeDollarCostAveraging, TradingBotTypeTimeWeightedAveragePrice, TradingBotTypeGrid, TradingBotTypeFundingArbitrage},
 			States:   []string{TradingBotStateRunning, TradingBotStatePaused, TradingBotStateTerminated},
@@ -734,7 +735,7 @@ func TestGetTradingBotExecutions(t *testing.T) {
 	require.ErrorIs(t, err, errInvalidCount, "GetTradingBotExecutions must error for a page size above the maximum")
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetTradingBotExecutions(t.Context(), &TradingBotExecutionsRequest{BotID: "4611686018431234561", PageSize: 20})
 		require.NoError(t, err, "GetTradingBotExecutions must not error")
 		if mockTests {

@@ -10,6 +10,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
@@ -40,7 +41,7 @@ func TestGetFiatAccess(t *testing.T) {
 	_, err = newUnavailableServerExchange(t).GetFiatAccess(t.Context(), "")
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetFiatAccess should return the request's failure")
 
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFiatAccess(t.Context(), "")
 	require.NoError(t, err, "GetFiatAccess must not error")
 	if mockTests {
@@ -76,7 +77,7 @@ func TestGetFiatDepositInfo(t *testing.T) {
 	_, err = newUnavailableServerExchange(t).GetFiatDepositInfo(t.Context(), &FiatPaymentNetworksRequest{})
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetFiatDepositInfo should return the request's failure")
 
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFiatDepositInfo(t.Context(), &FiatPaymentNetworksRequest{PaymentNetworks: []string{PaymentNetworkUSDCubix, PaymentNetworkUSDSWIFT, PaymentNetworkOpenPaydSEPA, PaymentNetworkUKFPS}})
 	require.NoError(t, err, "GetFiatDepositInfo must not error")
 	if mockTests {
@@ -186,7 +187,7 @@ func TestGetFiatDepositHistory(t *testing.T) { //nolint:tparallel // the cases r
 	_, err = newUnavailableServerExchange(t).GetFiatDepositHistory(t.Context(), &FiatHistoryRequest{PageSize: 10})
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetFiatDepositHistory should return the request's failure")
 
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFiatDepositHistory(t.Context(), &FiatHistoryRequest{PageSize: 2, StartTime: time.UnixMilli(1778140000000), EndTime: time.UnixMilli(1778141000000), PaymentNetworks: []string{PaymentNetworkUSACH}})
 	require.NoError(t, err, "GetFiatDepositHistory must not error")
 	if mockTests {
@@ -278,7 +279,7 @@ func TestGetFiatWithdrawHistory(t *testing.T) { //nolint:tparallel // the cases 
 		assert.Equal(t, exp, history, "GetFiatWithdrawHistory should keep every digit of a bare account ID")
 	})
 
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFiatWithdrawHistory(t.Context(), &FiatHistoryRequest{PageSize: 2, StartTime: time.UnixMilli(1778200000000), EndTime: time.UnixMilli(1778600000000)})
 	require.NoError(t, err, "GetFiatWithdrawHistory must not error")
 	if mockTests {
@@ -410,7 +411,7 @@ func TestCreateFiatWithdrawal(t *testing.T) { //nolint:tparallel // the cases ru
 	_, err = newUnavailableServerExchange(t).CreateFiatWithdrawal(t.Context(), req)
 	assert.ErrorIs(t, err, request.ErrBadStatus, "CreateFiatWithdrawal should return the request's failure")
 
-	skipLiveUnlessCanManipulate(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	if !mockTests {
 		// Live, the least Crypto.com allows goes to the first linked bank account, on its first payment network
 		bankAccounts, err := e.GetFiatBankAccounts(t.Context(), &FiatPaymentNetworksRequest{})
@@ -473,7 +474,7 @@ func TestGetFiatTransactionQuota(t *testing.T) { //nolint:tparallel // the cases
 	_, err = newUnavailableServerExchange(t).GetFiatTransactionQuota(t.Context(), PaymentNetworkUSDSWIFT)
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetFiatTransactionQuota should return the request's failure")
 
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFiatTransactionQuota(t.Context(), PaymentNetworkOpenPaydSEPA)
 	require.NoError(t, err, "GetFiatTransactionQuota must not error")
 	if mockTests {
@@ -535,7 +536,7 @@ func TestGetFiatTransactionLimit(t *testing.T) {
 	_, err = newUnavailableServerExchange(t).GetFiatTransactionLimit(t.Context(), PaymentNetworkUSDSWIFT)
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetFiatTransactionLimit should return the request's failure")
 
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFiatTransactionLimit(t.Context(), PaymentNetworkUSDCubix)
 	require.NoError(t, err, "GetFiatTransactionLimit must not error")
 	if mockTests {
@@ -640,8 +641,8 @@ func TestCreateFiatBankAccount(t *testing.T) {
 	_, err = newUnavailableServerExchange(t).CreateFiatBankAccount(t.Context(), req)
 	assert.ErrorIs(t, err, request.ErrBadStatus, "CreateFiatBankAccount should return the request's failure")
 
-	skipLiveUnlessCanManipulate(t)
-	if !mockTests {
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+	if !mockTests || e.HTTPRecording {
 		t.Skip("a Plaid public token only comes from a user completing Plaid Link")
 	}
 	result, err := e.CreateFiatBankAccount(t.Context(), req)
@@ -680,7 +681,7 @@ func TestGetFiatBankAccounts(t *testing.T) {
 	_, err = newUnavailableServerExchange(t).GetFiatBankAccounts(t.Context(), &FiatPaymentNetworksRequest{})
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetFiatBankAccounts should return the request's failure")
 
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFiatBankAccounts(t.Context(), &FiatPaymentNetworksRequest{PaymentNetworks: []string{PaymentNetworkUSDCubix}})
 	require.NoError(t, err, "GetFiatBankAccounts must not error")
 	if mockTests {

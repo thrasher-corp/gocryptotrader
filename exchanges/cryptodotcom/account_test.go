@@ -10,6 +10,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
@@ -27,7 +28,7 @@ func TestGetUserBalance(t *testing.T) {
 	_, err = newUnavailableServerExchange(t).GetUserBalance(t.Context())
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetUserBalance should return the request's failure")
 
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetUserBalance(t.Context())
 	require.NoError(t, err, "GetUserBalance must not error")
 	if mockTests {
@@ -122,7 +123,7 @@ func TestGetUserBalanceHistory(t *testing.T) { //nolint:tparallel // the cases r
 	_, err = newUnavailableServerExchange(t).GetUserBalanceHistory(t.Context(), &UserBalanceHistoryRequest{})
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetUserBalanceHistory should return the request's failure")
 
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetUserBalanceHistory(t.Context(), &UserBalanceHistoryRequest{Timeframe: BalanceHistoryTimeframeDaily, EndTime: time.Unix(0, 1629565200000000000), Limit: 2})
 	require.NoError(t, err, "GetUserBalanceHistory must not error")
 	if mockTests {
@@ -159,7 +160,7 @@ func TestGetAccounts(t *testing.T) {
 	_, err = newUnavailableServerExchange(t).GetAccounts(t.Context(), &AccountsRequest{})
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetAccounts should return the request's failure")
 
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetAccounts(t.Context(), &AccountsRequest{PageSize: 20})
 	require.NoError(t, err, "GetAccounts must not error")
 	if mockTests {
@@ -239,7 +240,7 @@ func TestCreateSubAccountTransfer(t *testing.T) { //nolint:tparallel // the case
 	err := newUnavailableServerExchange(t).CreateSubAccountTransfer(t.Context(), &SubAccountTransferRequest{FromAccountUUID: "a", ToAccountUUID: "b", Currency: currency.CRO, Amount: 1})
 	assert.ErrorIs(t, err, request.ErrBadStatus, "CreateSubAccountTransfer should return the request's failure")
 
-	skipLiveUnlessCanManipulate(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	req := &SubAccountTransferRequest{FromAccountUUID: "243d3f39-b193-4eb9-1d60-e98f2fc17707", ToAccountUUID: "69c9ab41-5b95-4d75-b769-e45f2fc16507", Currency: currency.CRO, Amount: 500}
 	if !mockTests {
 		accounts, err := e.GetAccounts(t.Context(), &AccountsRequest{})
@@ -271,7 +272,7 @@ func TestGetSubAccountBalances(t *testing.T) {
 	_, err = newUnavailableServerExchange(t).GetSubAccountBalances(t.Context())
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetSubAccountBalances should return the request's failure")
 
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSubAccountBalances(t.Context())
 	require.NoError(t, err, "GetSubAccountBalances must not error")
 	if mockTests {
@@ -372,7 +373,7 @@ func TestGetPositions(t *testing.T) {
 	_, err = newUnavailableServerExchange(t).GetPositions(t.Context(), &PositionsRequest{})
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetPositions should return the request's failure")
 
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetPositions(t.Context(), &PositionsRequest{InstrumentName: "BTCUSD-PERP"})
 	require.NoError(t, err, "GetPositions must not error")
 	if mockTests {
@@ -430,7 +431,7 @@ func TestGetFeeCreditBalances(t *testing.T) {
 	_, err = newUnavailableServerExchange(t).GetFeeCreditBalances(t.Context(), &FeeCreditBalancesRequest{})
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetFeeCreditBalances should return the request's failure")
 
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFeeCreditBalances(t.Context(), &FeeCreditBalancesRequest{PageSize: 200})
 	require.NoError(t, err, "GetFeeCreditBalances must not error")
 	if mockTests {

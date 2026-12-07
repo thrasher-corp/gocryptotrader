@@ -29,6 +29,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/mock"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
+	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
 )
 
 const (
@@ -103,6 +104,80 @@ func TestSetupMockExchange(t *testing.T) {
 		require.NoError(t, setupMockExchange(second), "setupMockExchange must not error for a second exchange")
 		assert.Equal(t, first.API.Endpoints.GetURLMap(), second.API.Endpoints.GetURLMap(), "setupMockExchange should send every exchange's requests to one server")
 	})
+}
+
+// TestAccountChangingTestsSendNoHTTPRequestsWhileRecording checks that the tests whose mocked requests change the
+// account send no HTTP request through e while it records. It runs serially, as its cases stand new mock exchanges in
+// for e: RequestsWhileRecording's cleanup reinstalls a mock client without signedRequestNormaliser, which e's POST
+// requests need to match the recordings
+func TestAccountChangingTestsSendNoHTTPRequestsWhileRecording(t *testing.T) {
+	tests := map[string]func(*testing.T){
+		"TestAmendAdvancedOrder":                        TestAmendAdvancedOrder,
+		"TestAmendOrder":                                TestAmendOrder,
+		"TestCancelAdvancedOrder":                       TestCancelAdvancedOrder,
+		"TestCancelAdvancedOrderList":                   TestCancelAdvancedOrderList,
+		"TestCancelAllAdvancedOrders":                   TestCancelAllAdvancedOrders,
+		"TestCancelAllExistingOrders":                   TestCancelAllExistingOrders,
+		"TestCancelBatchOrders":                         TestCancelBatchOrders,
+		"TestCancelExistingOrder":                       TestCancelExistingOrder,
+		"TestCancelOneCancelsTheOtherOrder":             TestCancelOneCancelsTheOtherOrder,
+		"TestCancelOneTriggersAOneCancelsTheOtherOrder": TestCancelOneTriggersAOneCancelsTheOtherOrder,
+		"TestCancelOneTriggersTheOtherOrder":            TestCancelOneTriggersTheOtherOrder,
+		"TestCancelOrder":                               TestCancelOrder,
+		"TestCancelOrderList":                           TestCancelOrderList,
+		"TestCancelOrders":                              TestCancelOrders,
+		"TestChangeAccountLeverage":                     TestChangeAccountLeverage,
+		"TestChangeAccountSettings":                     TestChangeAccountSettings,
+		"TestChangeIsolatedMarginLeverage":              TestChangeIsolatedMarginLeverage,
+		"TestClosePosition":                             TestClosePosition,
+		"TestConvertStakedToken":                        TestConvertStakedToken,
+		"TestCreateAdvancedOrder":                       TestCreateAdvancedOrder,
+		"TestCreateAdvancedOrderList":                   TestCreateAdvancedOrderList,
+		"TestCreateFiatBankAccount":                     TestCreateFiatBankAccount,
+		"TestCreateFiatWithdrawal":                      TestCreateFiatWithdrawal,
+		"TestCreateIsolatedMarginTransfer":              TestCreateIsolatedMarginTransfer,
+		"TestCreateOneCancelsTheOtherOrder":             TestCreateOneCancelsTheOtherOrder,
+		"TestCreateOneTriggersAOneCancelsTheOtherOrder": TestCreateOneTriggersAOneCancelsTheOtherOrder,
+		"TestCreateOneTriggersTheOtherOrder":            TestCreateOneTriggersTheOtherOrder,
+		"TestCreateOrder":                               TestCreateOrder,
+		"TestCreateOrderList":                           TestCreateOrderList,
+		"TestCreateSubAccountTransfer":                  TestCreateSubAccountTransfer,
+		"TestCreateTradingBot":                          TestCreateTradingBot,
+		"TestCreateWithdrawal":                          TestCreateWithdrawal,
+		"TestModifyOrder":                               TestModifyOrder,
+		"TestPauseTradingBot":                           TestPauseTradingBot,
+		"TestRequestOTCDeal":                            TestRequestOTCDeal,
+		"TestRequestOTCQuote":                           TestRequestOTCQuote,
+		"TestResumeTradingBot":                          TestResumeTradingBot,
+		"TestStake":                                     TestStake,
+		"TestSubmitOrder":                               TestSubmitOrder,
+		"TestTerminateTradingBot":                       TestTerminateTradingBot,
+		"TestUnstake":                                   TestUnstake,
+		"TestUpdateTradingBot":                          TestUpdateTradingBot,
+		"TestWithdrawCryptocurrencyFunds":               TestWithdrawCryptocurrencyFunds,
+	}
+	shared := e
+	t.Cleanup(func() { e = shared })
+	for _, tc := range []struct {
+		name        string
+		credentials bool
+	}{
+		{name: "with credentials", credentials: true},
+		{name: "without credentials"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.credentials && canManipulateRealOrders {
+				t.Skip("canManipulateRealOrders lets a recording run with credentials send account changes")
+			}
+			e = newTestExchange(t)
+			if !tc.credentials {
+				e.SetCredentials(nil)
+			}
+			require.Equal(t, tc.credentials, sharedtestvalues.AreAPICredentialsSet(e), "AreAPICredentialsSet must match the case's credentials")
+			sent := testexch.RequestsWhileRecording(t, e, tests)
+			assert.Empty(t, sent, "These tests should send no HTTP request through e while it records")
+		})
+	}
 }
 
 // newTestExchange returns a mock exchange named after the test, so the ticker, orderbook and account stores it writes

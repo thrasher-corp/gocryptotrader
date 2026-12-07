@@ -6,6 +6,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/common"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
@@ -47,7 +48,7 @@ func TestWebsocketAPICreateAdvancedOrder(t *testing.T) { //nolint:tparallel // t
 			assert.ErrorIsf(t, err, tc.err, "CreateAdvancedOrder should refuse %s", tc.name)
 		})
 	}
-	skipLiveUnlessCanManipulate(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 
 	ex, venue := newWebsocketTestExchange(t)
 	req := advancedTriggerOrder()
@@ -83,7 +84,7 @@ func TestWebsocketAPIAmendAdvancedOrder(t *testing.T) { //nolint:tparallel // th
 			assert.ErrorIsf(t, err, tc.err, "AmendAdvancedOrder should refuse %s", tc.name)
 		})
 	}
-	skipLiveUnlessCanManipulate(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 
 	ex, venue := newWebsocketTestExchange(t)
 	req := &AmendAdvancedOrderRequest{OrderID: "5755600460443882762", NewQuantity: 10, NewPrice: new(types.Number(0)), NewReferencePrice: 0.0279}
@@ -118,7 +119,7 @@ func TestWebsocketAPICreateOneCancelsTheOtherOrder(t *testing.T) { //nolint:tpar
 			assert.ErrorIsf(t, err, tc.err, "CreateOneCancelsTheOtherOrder should refuse %s", tc.name)
 		})
 	}
-	skipLiveUnlessCanManipulate(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 
 	ex, venue := newWebsocketTestExchange(t)
 	result, err := ex.WebsocketAPI().CreateOneCancelsTheOtherOrder(t.Context(), contingencyTestOrders(ocoOrders()))
@@ -143,7 +144,7 @@ func TestWebsocketAPICancelOneCancelsTheOtherOrder(t *testing.T) {
 	t.Parallel()
 	err := newAdvancedRefusalExchange(t).WebsocketAPI().CancelOneCancelsTheOtherOrder(t.Context(), "")
 	require.ErrorIs(t, err, errListIDRequired, "CancelOneCancelsTheOtherOrder must refuse an empty list ID")
-	skipLiveUnlessCanManipulate(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 
 	ex, venue := newWebsocketTestExchange(t)
 	placed, err := ex.WebsocketAPI().CreateOneCancelsTheOtherOrder(t.Context(), contingencyTestOrders(ocoOrders()))
@@ -169,7 +170,7 @@ func TestWebsocketAPICreateOneTriggersTheOtherOrder(t *testing.T) { //nolint:tpa
 			assert.ErrorIsf(t, err, tc.err, "CreateOneTriggersTheOtherOrder should refuse %s", tc.name)
 		})
 	}
-	skipLiveUnlessCanManipulate(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 
 	ex, venue := newWebsocketTestExchange(t)
 	result, err := ex.WebsocketAPI().CreateOneTriggersTheOtherOrder(t.Context(), contingencyTestOrders(otoOrders()))
@@ -194,7 +195,7 @@ func TestWebsocketAPICancelOneTriggersTheOtherOrder(t *testing.T) {
 	t.Parallel()
 	err := newAdvancedRefusalExchange(t).WebsocketAPI().CancelOneTriggersTheOtherOrder(t.Context(), "")
 	require.ErrorIs(t, err, errListIDRequired, "CancelOneTriggersTheOtherOrder must refuse an empty list ID")
-	skipLiveUnlessCanManipulate(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 
 	ex, venue := newWebsocketTestExchange(t)
 	placed, err := ex.WebsocketAPI().CreateOneTriggersTheOtherOrder(t.Context(), contingencyTestOrders(otoOrders()))
@@ -220,7 +221,7 @@ func TestWebsocketAPICreateOneTriggersAOneCancelsTheOtherOrder(t *testing.T) { /
 			assert.ErrorIsf(t, err, tc.err, "CreateOneTriggersAOneCancelsTheOtherOrder should refuse %s", tc.name)
 		})
 	}
-	skipLiveUnlessCanManipulate(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 
 	ex, venue := newWebsocketTestExchange(t)
 	result, err := ex.WebsocketAPI().CreateOneTriggersAOneCancelsTheOtherOrder(t.Context(), contingencyTestOrders(otocoOrders()))
@@ -245,7 +246,7 @@ func TestWebsocketAPICancelOneTriggersAOneCancelsTheOtherOrder(t *testing.T) {
 	t.Parallel()
 	err := newAdvancedRefusalExchange(t).WebsocketAPI().CancelOneTriggersAOneCancelsTheOtherOrder(t.Context(), "")
 	require.ErrorIs(t, err, errListIDRequired, "CancelOneTriggersAOneCancelsTheOtherOrder must refuse an empty list ID")
-	skipLiveUnlessCanManipulate(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 
 	ex, venue := newWebsocketTestExchange(t)
 	placed, err := ex.WebsocketAPI().CreateOneTriggersAOneCancelsTheOtherOrder(t.Context(), contingencyTestOrders(otocoOrders()))
@@ -268,7 +269,7 @@ func TestWebsocketAPICancelAdvancedOrder(t *testing.T) {
 	require.ErrorIs(t, err, common.ErrNilPointer, "CancelAdvancedOrder must refuse a nil request")
 	_, err = refuser.CancelAdvancedOrder(t.Context(), &AdvancedOrderIDRequest{})
 	require.ErrorIs(t, err, errOrderIDRequired, "CancelAdvancedOrder must refuse a request without an order ID or client order ID")
-	skipLiveUnlessCanManipulate(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 
 	ex, venue := newWebsocketTestExchange(t)
 	req := &AdvancedOrderIDRequest{ClientOrderID: "c5f682ed-7108-4f1c-b755-972fcdca0f02"}
@@ -303,7 +304,7 @@ func TestWebsocketAPICancelAllAdvancedOrders(t *testing.T) { //nolint:tparallel 
 			assert.ErrorIsf(t, refuser.CancelAllAdvancedOrders(t.Context(), tc.req), tc.err, "CancelAllAdvancedOrders should refuse %s", tc.name)
 		})
 	}
-	skipLiveUnlessCanManipulate(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 
 	ex, venue := newWebsocketTestExchange(t)
 	req := &CancelAllAdvancedOrdersRequest{InstrumentName: "BTCUSD-PERP", OrderType: CancelOrderTypeAll, PositionType: PositionTypeIsolatedMargin}
@@ -329,7 +330,7 @@ func TestWebsocketAPICreateAdvancedOrderList(t *testing.T) { //nolint:tparallel 
 			assert.ErrorIsf(t, err, tc.err, "CreateAdvancedOrderList should refuse %s", tc.name)
 		})
 	}
-	skipLiveUnlessCanManipulate(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 
 	ex, venue := newWebsocketTestExchange(t)
 	result, err := ex.WebsocketAPI().CreateAdvancedOrderList(t.Context(), advancedOrderListTestOrders())
@@ -367,7 +368,7 @@ func TestWebsocketAPICancelAdvancedOrderList(t *testing.T) { //nolint:tparallel 
 			assert.ErrorIsf(t, err, tc.err, "CancelAdvancedOrderList should refuse %s", tc.name)
 		})
 	}
-	skipLiveUnlessCanManipulate(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 
 	ex, venue := newWebsocketTestExchange(t)
 	orders := []AdvancedOrderIDRequest{{OrderID: "289991951579667814"}, {ClientOrderID: "my_tp_order"}}
