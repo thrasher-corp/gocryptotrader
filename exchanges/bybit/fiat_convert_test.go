@@ -16,9 +16,7 @@ import (
 
 func TestGetFiatTradingPairList(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFiatTradingPairList(t.Context(), "0")
 	require.NoError(t, err, "GetFiatTradingPairList must not error")
 	if mockTests {
@@ -134,9 +132,7 @@ func TestRequestFiatQuote(t *testing.T) {
 	_, err = e.RequestFiatQuote(t.Context(), arg)
 	require.ErrorIs(t, err, order.ErrAmountIsInvalid, "RequestFiatQuote must reject a zero amount")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	arg.RequestAmount = 100
 	arg.RequestCoinType = "fiat"
 	result, err := e.RequestFiatQuote(t.Context(), arg)
@@ -170,9 +166,7 @@ func TestConfirmFiatQuote(t *testing.T) {
 	_, err = e.ConfirmFiatQuote(t.Context(), arg)
 	require.ErrorIs(t, err, errSubUserIDRequired, "ConfirmFiatQuote must reject an empty sub user ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	arg.SubUserID = "123456"
 	arg.WebhookURL = "https://example.com/bybit/notify"
 	arg.MerchantRequestID = "test-merchant-0001"
@@ -244,9 +238,7 @@ func TestGetFiatConvertHistory(t *testing.T) {
 	_, err = e.GetFiatConvertHistory(t.Context(), &FiatConvertHistoryRequest{StartTime: time.UnixMilli(1764600000000), EndTime: time.UnixMilli(1764500000000)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetFiatConvertHistory must reject a reversed window")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFiatConvertHistory(t.Context(), &FiatConvertHistoryRequest{Index: 1, Limit: 20, StartTime: time.UnixMilli(1764500000000), EndTime: time.UnixMilli(1764600000000)})
 	require.NoError(t, err, "GetFiatConvertHistory must not error")
 	if mockTests {
@@ -288,9 +280,7 @@ func TestGetFiatConvertHistory(t *testing.T) {
 
 func TestGetFiatBalance(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	for _, tc := range []struct {
 		name         string
 		fiatCurrency currency.Code

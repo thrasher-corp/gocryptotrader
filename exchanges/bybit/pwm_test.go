@@ -36,9 +36,7 @@ func TestTransferPrivateWealthManagementFunds(t *testing.T) {
 	_, err = e.TransferPrivateWealthManagementFunds(t.Context(), req)
 	require.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "TransferPrivateWealthManagementFunds must reject an empty coin")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	req.Coin = currency.BTC
 	result, err := e.TransferPrivateWealthManagementFunds(t.Context(), req)
 	require.NoError(t, err, "TransferPrivateWealthManagementFunds must not error")
@@ -58,9 +56,7 @@ func TestGetPrivateWealthManagementFundTransferRecords(t *testing.T) {
 	_, err := e.GetPrivateWealthManagementFundTransferRecords(t.Context(), "", 800001)
 	require.ErrorIs(t, err, errMissingTransferID, "GetPrivateWealthManagementFundTransferRecords must reject an empty transfer ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetPrivateWealthManagementFundTransferRecords(t.Context(), "4fdf-re-4343-frewr", 800001)
 	require.NoError(t, err, "GetPrivateWealthManagementFundTransferRecords must not error")
 	if mockTests {
@@ -83,9 +79,7 @@ func TestGetAllPrivateWealthManagementInvestmentPlans(t *testing.T) {
 	_, err := e.GetAllPrivateWealthManagementInvestmentPlans(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetAllPrivateWealthManagementInvestmentPlans must reject a nil request")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	req := &PrivateWealthManagementInvestmentPlansRequest{PlanID: "10001", Status: "Active", Limit: 20}
 	result, err := e.GetAllPrivateWealthManagementInvestmentPlans(t.Context(), req)
 	require.NoError(t, err, "GetAllPrivateWealthManagementInvestmentPlans must not error")
@@ -134,9 +128,7 @@ func TestGetPrivateWealthManagementInvestmentPlanDetail(t *testing.T) {
 	_, err := e.GetPrivateWealthManagementInvestmentPlanDetail(t.Context(), "")
 	require.ErrorIs(t, err, errPlanIDRequired, "GetPrivateWealthManagementInvestmentPlanDetail must reject an empty plan ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetPrivateWealthManagementInvestmentPlanDetail(t.Context(), "10001")
 	require.NoError(t, err, "GetPrivateWealthManagementInvestmentPlanDetail must not error")
 	if mockTests {
@@ -257,9 +249,7 @@ func TestGetPendingPrivateWealthManagementInvestmentPlanDetail(t *testing.T) {
 	_, err := e.GetPendingPrivateWealthManagementInvestmentPlanDetail(t.Context(), "")
 	require.ErrorIs(t, err, errPlanIDRequired, "GetPendingPrivateWealthManagementInvestmentPlanDetail must reject an empty plan ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetPendingPrivateWealthManagementInvestmentPlanDetail(t.Context(), "10003")
 	require.NoError(t, err, "GetPendingPrivateWealthManagementInvestmentPlanDetail must not error")
 	if mockTests {
@@ -352,9 +342,7 @@ func TestClaimPrivateWealthManagementWithdrawableFunds(t *testing.T) {
 	_, err = e.ClaimPrivateWealthManagementWithdrawableFunds(t.Context(), req)
 	require.ErrorIs(t, err, errOrderLinkIDMissing, "ClaimPrivateWealthManagementWithdrawableFunds must reject an empty order link ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	req.OrderLinkID = "claim-order-001"
 	req.ToAccountType = "FUND"
 	result, err := e.ClaimPrivateWealthManagementWithdrawableFunds(t.Context(), req)
@@ -381,9 +369,7 @@ func TestGetPrivateWealthManagementAssetTrend(t *testing.T) {
 	_, err = e.GetPrivateWealthManagementAssetTrend(t.Context(), &PrivateWealthManagementAssetTrendRequest{PlanID: "10001", StartTime: time.UnixMilli(1730592000000), EndTime: time.UnixMilli(1730419200000)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetPrivateWealthManagementAssetTrend must reject a start time after the end time")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetPrivateWealthManagementAssetTrend(t.Context(), &PrivateWealthManagementAssetTrendRequest{PlanID: "10001", StartTime: time.UnixMilli(1730419200000), EndTime: time.UnixMilli(1730592000000)})
 	require.NoError(t, err, "GetPrivateWealthManagementAssetTrend must not error")
 	if mockTests {
@@ -415,9 +401,7 @@ func TestGetPrivateWealthManagementFundHistoricalNAV(t *testing.T) {
 	_, err = e.GetPrivateWealthManagementFundHistoricalNAV(t.Context(), &PrivateWealthManagementFundHistoricalNAVRequest{FundID: "2001", StartTime: time.UnixMilli(1730592000000), EndTime: time.UnixMilli(1730419200000)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetPrivateWealthManagementFundHistoricalNAV must reject a start time after the end time")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetPrivateWealthManagementFundHistoricalNAV(t.Context(), &PrivateWealthManagementFundHistoricalNAVRequest{FundID: "2001", StartTime: time.UnixMilli(1730419200000), EndTime: time.UnixMilli(1730592000000)})
 	require.NoError(t, err, "GetPrivateWealthManagementFundHistoricalNAV must not error")
 	if mockTests {
@@ -454,9 +438,7 @@ func TestSubscribePrivateWealthManagementInvestmentPlan(t *testing.T) {
 	_, err = e.SubscribePrivateWealthManagementInvestmentPlan(t.Context(), req)
 	require.ErrorIs(t, err, errOrderLinkIDMissing, "SubscribePrivateWealthManagementInvestmentPlan must reject an empty order link ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	req.OrderLinkID = "pwm-subscribe-001"
 	req.AccountType = "FUND"
 	result, err := e.SubscribePrivateWealthManagementInvestmentPlan(t.Context(), req)
@@ -493,9 +475,7 @@ func TestInvestMoreInPrivateWealthManagementInvestmentPlan(t *testing.T) {
 	_, err = e.InvestMoreInPrivateWealthManagementInvestmentPlan(t.Context(), req)
 	require.ErrorIs(t, err, errOrderLinkIDMissing, "InvestMoreInPrivateWealthManagementInvestmentPlan must reject an empty order link ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	req.OrderLinkID = "pwm-invest-more-001"
 	req.AccountType = "FUND"
 	result, err := e.InvestMoreInPrivateWealthManagementInvestmentPlan(t.Context(), req)
@@ -572,9 +552,7 @@ func TestRedeemPrivateWealthManagementInvestmentPlan(t *testing.T) {
 	require.NoError(t, err, "RedeemPrivateWealthManagementInvestmentPlan must send an equity fund redemption of part of a share")
 	assert.JSONEq(t, `{"planId":"10001","category":"equityFund","productId":"2001","shares":"0.5","orderLinkId":"pwm-redeem-008"}`, sentBody, "RedeemPrivateWealthManagementInvestmentPlan should send the fraction of a share given")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	for _, tc := range []struct {
 		name string
 		req  *PrivateWealthManagementRedeemRequest
@@ -631,9 +609,7 @@ func TestGetPrivateWealthManagementInvestmentPlanOrders(t *testing.T) {
 	_, err = e.GetPrivateWealthManagementInvestmentPlanOrders(t.Context(), &PrivateWealthManagementInvestmentPlanOrdersRequest{StartTime: time.UnixMilli(1739520000000), EndTime: time.UnixMilli(1739433600000)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetPrivateWealthManagementInvestmentPlanOrders must reject a start time after the end time")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	req := &PrivateWealthManagementInvestmentPlanOrdersRequest{
 		PlanID:      "10001",
 		Category:    "flexibleSavings",
@@ -756,9 +732,7 @@ func TestCreatePrivateWealthManagementCustomisedInvestmentPlan(t *testing.T) {
 	_, err = e.CreatePrivateWealthManagementCustomisedInvestmentPlan(t.Context(), req)
 	require.ErrorIs(t, err, order.ErrAmountIsInvalid, "CreatePrivateWealthManagementCustomisedInvestmentPlan must reject a product without an amount")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CreatePrivateWealthManagementCustomisedInvestmentPlan(t.Context(), &PrivateWealthManagementCustomisedPlanRequest{
 		AccountType: "FUND",
 		Products: []PrivateWealthManagementCustomisedPlanProduct{
@@ -786,9 +760,7 @@ func TestGetAllPrivateWealthManagementFunds(t *testing.T) {
 	_, err := e.GetAllPrivateWealthManagementFunds(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetAllPrivateWealthManagementFunds must reject a nil request")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	for _, tc := range []struct {
 		name string
 		req  *PrivateWealthManagementFundsRequest
@@ -873,9 +845,7 @@ func TestSettlePrivateWealthManagementFundProfit(t *testing.T) {
 	_, err = e.SettlePrivateWealthManagementFundProfit(t.Context(), "12323", "")
 	require.ErrorIs(t, err, errRequestLinkIDRequired, "SettlePrivateWealthManagementFundProfit must reject an empty request link ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.SettlePrivateWealthManagementFundProfit(t.Context(), "12323", "settle-001")
 	require.NoError(t, err, "SettlePrivateWealthManagementFundProfit must not error")
 	if mockTests {
@@ -907,9 +877,7 @@ func TestCreatePrivateWealthManagementFund(t *testing.T) {
 	_, err = e.CreatePrivateWealthManagementFund(t.Context(), req)
 	require.ErrorIs(t, err, errRequestLinkIDRequired, "CreatePrivateWealthManagementFund must reject an empty request link ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	req.ProfitShareRate = 20
 	req.ManagementFeeRate = 2
 	req.FundIntroduction = "intro-btc-alpha"
@@ -959,9 +927,7 @@ func TestCreatePrivateWealthManagementInvestmentPlan(t *testing.T) {
 	_, err = e.CreatePrivateWealthManagementInvestmentPlan(t.Context(), req)
 	require.ErrorIs(t, err, order.ErrAmountIsInvalid, "CreatePrivateWealthManagementInvestmentPlan must reject a fund without an amount")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	req.InvestmentDistribution[0].Amount = 100000
 	result, err := e.CreatePrivateWealthManagementInvestmentPlan(t.Context(), req)
 	require.NoError(t, err, "CreatePrivateWealthManagementInvestmentPlan must not error")
@@ -984,9 +950,7 @@ func TestGetPrivateWealthManagementAssetManagerInvestmentPlans(t *testing.T) {
 	_, err := e.GetPrivateWealthManagementAssetManagerInvestmentPlans(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetPrivateWealthManagementAssetManagerInvestmentPlans must reject a nil request")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	for _, tc := range []struct {
 		name string
 		req  *PrivateWealthManagementAssetManagerInvestmentPlansRequest
@@ -1082,9 +1046,7 @@ func TestManagePrivateWealthManagementInvestmentPlan(t *testing.T) {
 	_, err = e.ManagePrivateWealthManagementInvestmentPlan(t.Context(), req)
 	require.ErrorIs(t, err, order.ErrAmountIsInvalid, "ManagePrivateWealthManagementInvestmentPlan must reject a fund without an amount")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	req.UpdateStatus = "Closed"
 	req.UpdateFunds = []PrivateWealthManagementFundAllocation{{FundID: "430", Amount: 100000}, {FundID: "2005", Amount: 270000}}
 	result, err := e.ManagePrivateWealthManagementInvestmentPlan(t.Context(), req)
@@ -1118,9 +1080,7 @@ func TestGetAllPrivateWealthManagementFundOrders(t *testing.T) {
 	_, err = e.GetAllPrivateWealthManagementFundOrders(t.Context(), &PrivateWealthManagementFundOrdersRequest{StartTime: time.UnixMilli(1700200000000), EndTime: time.UnixMilli(1700000000000)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetAllPrivateWealthManagementFundOrders must reject a start time after the end time")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	for _, tc := range []struct {
 		name string
 		req  *PrivateWealthManagementFundOrdersRequest
@@ -1208,9 +1168,7 @@ func TestManagePrivateWealthManagementFundOrder(t *testing.T) {
 	_, err = e.ManagePrivateWealthManagementFundOrder(t.Context(), req)
 	require.ErrorIs(t, err, errRequestLinkIDRequired, "ManagePrivateWealthManagementFundOrder must reject an empty request link ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	for _, tc := range []struct {
 		name string
 		req  *PrivateWealthManagementManageOrderRequest
@@ -1267,9 +1225,7 @@ func TestCreatePrivateWealthManagementFundSubAccount(t *testing.T) {
 	_, err = e.CreatePrivateWealthManagementFundSubAccount(t.Context(), "100001", "")
 	require.ErrorIs(t, err, errRequestLinkIDRequired, "CreatePrivateWealthManagementFundSubAccount must reject an empty request link ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CreatePrivateWealthManagementFundSubAccount(t.Context(), "100001", "create-sub-001")
 	require.NoError(t, err, "CreatePrivateWealthManagementFundSubAccount must not error")
 	if mockTests {

@@ -53,9 +53,15 @@ func (e *Exchange) deriveSubmitOrderArguments(s *order.Submit) (*PlaceOrderReque
 	if err != nil {
 		return nil, err
 	}
-	side := sideBuy
-	if s.Side.IsShort() {
+	var side string
+	switch {
+	case s.Side.IsLong():
+		side = sideBuy
+	case s.Side.IsShort():
 		side = sideSell
+	default:
+		// Validate accepts a mask of several sides, which names no single Bybit side
+		return nil, fmt.Errorf("%w: %v", order.ErrSideIsInvalid, s.Side)
 	}
 	orderType, conditional, err := bybitOrderType(s.Type)
 	if err != nil {
@@ -1152,6 +1158,10 @@ func (e *Exchange) SubmitOrder(ctx context.Context, s *order.Submit) (*order.Sub
 	if err != nil {
 		return nil, err
 	}
+	// An order sized by value sends only its quote amount, and the base amount it buys is known from its fills
+	if quoteSized(s.AssetType, arg.OrderType, arg.Side, arg.MarketUnit) {
+		resp.Amount = 0
+	}
 	resp.Type = submittedOrderType(s)
 	resp.ClientOrderID = arg.OrderLinkID
 	resp.Status = order.New
@@ -1192,6 +1202,10 @@ func (e *Exchange) WebsocketSubmitOrder(ctx context.Context, s *order.Submit) (*
 	resp, err := s.DeriveSubmitResponse(ack.OrderID)
 	if err != nil {
 		return nil, err
+	}
+	// An order sized by value sends only its quote amount, and the base amount it buys is known from its fills
+	if quoteSized(s.AssetType, arg.OrderType, arg.Side, arg.MarketUnit) {
+		resp.Amount = 0
 	}
 	resp.Type = submittedOrderType(s)
 	resp.ClientOrderID = arg.OrderLinkID
@@ -1652,7 +1666,9 @@ func orderCostCurrency(a asset.Item, pair currency.Pair, symbol string) (currenc
 // orderFees returns an order's cumulative fees. Linear and spot orders report them per currency in cumFeeDetail,
 // which is absent from orders that predate it and empty when nothing was charged; inverse and option orders report
 // them in cumExecFee, in the settle coin, as linear orders that predate cumFeeDetail did. A spot order without
-// cumFeeDetail leaves its fees unreported, since cumExecFee does not name the coin a spot fee was charged in
+// cumFeeDetail leaves its fees unreported, since cumExecFee does not name the coin a spot fee was charged in. A
+// derivative's single fee is the one charged in its settle coin, which its profit and loss are counted in, and its
+// fees keep any charged in other coins, such as MNT
 func orderFees(a asset.Item, settle currency.Code, detail map[currency.Code]types.Number, cumExecFee types.Number) (order.Fees, error) {
 	if a == asset.CoinMarginedFutures || a == asset.Options {
 		return order.NewFees(order.FeeAmount{Currency: settle, Amount: cumExecFee.Float64()})
@@ -1668,7 +1684,11 @@ func orderFees(a asset.Item, settle currency.Code, detail map[currency.Code]type
 	for c, amount := range detail {
 		amounts = append(amounts, order.FeeAmount{Currency: c, Amount: amount.Float64()})
 	}
-	return order.NewFees(amounts...)
+	fees, err := order.NewFees(amounts...)
+	if err != nil || a == asset.Spot {
+		return fees, err
+	}
+	return fees.WithFeeAsset(settle), nil
 }
 
 // GetDepositAddress returns a deposit address for a specified currency

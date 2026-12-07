@@ -21,9 +21,7 @@ func TestGetPositionInfo(t *testing.T) {
 	_, err = e.GetPositionInfo(t.Context(), &PositionInfoRequest{})
 	require.ErrorIs(t, err, errCategoryNotSet, "GetPositionInfo must reject a request without a category")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	ensureTradablePairs(t)
 	for _, tc := range []struct {
 		name string
@@ -263,9 +261,7 @@ func TestSetLeverageLevel(t *testing.T) {
 	err = e.SetLeverageLevel(t.Context(), &SetLeverageRequest{Category: cLinear, Symbol: "BTCUSDT", BuyLeverage: 3})
 	require.ErrorIs(t, err, errInvalidLeverage, "SetLeverageLevel must reject a request without a sell leverage")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	err = e.SetLeverageLevel(t.Context(), &SetLeverageRequest{Category: cLinear, Symbol: "BTCUSDT", BuyLeverage: 3, SellLeverage: 3})
 	assert.NoError(t, err, "SetLeverageLevel should not error")
 }
@@ -275,9 +271,7 @@ func TestGetFuturesLeverage(t *testing.T) {
 	_, err := e.GetFuturesLeverage(t.Context(), "", "MNTUSDT")
 	require.ErrorIs(t, err, errCategoryNotSet, "GetFuturesLeverage must reject a request without a category")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFuturesLeverage(t.Context(), cLinear, "MNTUSDT")
 	require.NoError(t, err, "GetFuturesLeverage must not error")
 	if mockTests {
@@ -313,9 +307,7 @@ func TestSwitchPositionMode(t *testing.T) { //nolint:tparallel // Cases share e 
 	err = e.SwitchPositionMode(t.Context(), &SwitchPositionModeRequest{Category: cLinear})
 	require.ErrorIs(t, err, errEitherSymbolOrCoinRequired, "SwitchPositionMode must reject a request without a symbol or coin")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	ctx := t.Context()
 	// Cases share e and change the account in turn, so they run in order
 	for _, tc := range []struct {
@@ -342,9 +334,7 @@ func TestSetTradingStop(t *testing.T) {
 	err = e.SetTradingStop(t.Context(), &TradingStopRequest{Category: cLinear, Symbol: "BTCUSDT"})
 	require.ErrorIs(t, err, errTakeProfitOrStopLossModeMissing, "SetTradingStop must reject a request without a TP/SL mode")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	takeProfit, stopLoss, cancel, trailingStop := 0.6, 0.2, 0.0, 500.0
 	for _, tc := range []struct {
 		name string
@@ -375,9 +365,7 @@ func TestSetAutoAddMargin(t *testing.T) { //nolint:tparallel // Cases share e an
 	err = e.SetAutoAddMargin(t.Context(), &SetAutoAddMarginRequest{Category: cLinear})
 	require.ErrorIs(t, err, errSymbolMissing, "SetAutoAddMargin must reject a request without a symbol")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	ctx := t.Context()
 	// Cases share e and change the account in turn, so they run in order
 	for _, tc := range []struct {
@@ -404,9 +392,7 @@ func TestAddOrReduceMargin(t *testing.T) {
 	_, err = e.AddOrReduceMargin(t.Context(), &AddOrReduceMarginRequest{Category: cInverse, Symbol: "ETHUSD"})
 	require.ErrorIs(t, err, errMarginNotSet, "AddOrReduceMargin must reject a request without a margin")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	for _, tc := range []struct {
 		name string
 		req  *AddOrReduceMarginRequest
@@ -490,9 +476,7 @@ func TestGetClosedPNL(t *testing.T) {
 	_, err = e.GetClosedPNL(t.Context(), &ClosedPNLRequest{Category: cLinear, StartTime: time.UnixMilli(1788739200000), EndTime: time.UnixMilli(1788220800000)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetClosedPNL must reject a start time after the end time")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	for _, tc := range []struct {
 		name string
 		req  *ClosedPNLRequest
@@ -587,9 +571,7 @@ func TestGetClosedOptionsPositions(t *testing.T) {
 	_, err = e.GetClosedOptionsPositions(t.Context(), &ClosedOptionsPositionsRequest{Category: cOption, StartTime: time.UnixMilli(1749772800000), EndTime: time.UnixMilli(1749686400000)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetClosedOptionsPositions must reject a start time after the end time")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	for _, tc := range []struct {
 		name string
 		req  *ClosedOptionsPositionsRequest
@@ -697,9 +679,7 @@ func TestMovePositions(t *testing.T) {
 		})
 	}
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	for _, tc := range []struct {
 		name string
 		req  *MovePositionsRequest
@@ -746,9 +726,7 @@ func TestGetMovePositionHistory(t *testing.T) {
 	_, err = e.GetMovePositionHistory(t.Context(), &MovePositionHistoryRequest{StartTime: time.UnixMilli(1788739200000), EndTime: time.UnixMilli(1788220800000)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetMovePositionHistory must reject a start time after the end time")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	for _, tc := range []struct {
 		name string
 		req  *MovePositionHistoryRequest
@@ -828,8 +806,6 @@ func TestConfirmNewRiskLimit(t *testing.T) {
 	err = e.ConfirmNewRiskLimit(t.Context(), cLinear, "")
 	require.ErrorIs(t, err, errSymbolMissing, "ConfirmNewRiskLimit must reject a request without a symbol")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	assert.NoError(t, e.ConfirmNewRiskLimit(t.Context(), cLinear, "BTCUSDT"), "ConfirmNewRiskLimit should not error")
 }

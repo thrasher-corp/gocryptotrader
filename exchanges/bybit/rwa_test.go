@@ -111,9 +111,7 @@ func TestPlaceRealWorldAssetOrder(t *testing.T) {
 	_, err = e.PlaceRealWorldAssetOrder(t.Context(), &PlaceRealWorldAssetOrderRequest{ProductID: 3, OrderType: "Buy", Coin: currency.USDC, OrderLinkID: "my-buy-001", StakeAmount: 500})
 	require.ErrorIs(t, err, order.ErrTypeIsInvalid, "PlaceRealWorldAssetOrder must reject an order type other than Stake and Redeem")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	for _, tc := range []struct {
 		name string
 		req  *PlaceRealWorldAssetOrderRequest
@@ -151,9 +149,7 @@ func TestPlaceRealWorldAssetOrder(t *testing.T) {
 
 func TestGetRealWorldAssetPositionList(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetRealWorldAssetPositionList(t.Context())
 	require.NoError(t, err, "GetRealWorldAssetPositionList must not error")
 	if mockTests {

@@ -156,9 +156,7 @@ func TestGetFuturesComboBotLimit(t *testing.T) { //nolint:tparallel // Cases sha
 	_, err = limited.GetFuturesComboBotLimit(t.Context(), &GetFuturesComboBotLimitRequest{CreateFuturesComboBotRequest: *untriggered})
 	require.NoError(t, err, "GetFuturesComboBotLimit must accept a rebalancing mode without its trigger")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFuturesComboBotLimit(t.Context(), &GetFuturesComboBotLimitRequest{CreateFuturesComboBotRequest: *testFuturesComboBotRequest(), NeedToSlippage: true})
 	require.NoError(t, err, "GetFuturesComboBotLimit must not error")
 	if mockTests {
@@ -269,12 +267,10 @@ func TestCreateFuturesComboBot(t *testing.T) { //nolint:tparallel // Cases share
 		})
 	}
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CreateFuturesComboBot(t.Context(), testFuturesComboBotRequest())
 	require.NoError(t, err, "CreateFuturesComboBot must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &CreateBotResponse{
 			StatusCode:   200,
 			BotID:        preciseNumber(t, "612323083000239723"),
@@ -301,12 +297,10 @@ func TestCloseFuturesComboBot(t *testing.T) {
 	_, err := e.CloseFuturesComboBot(t.Context(), "")
 	require.ErrorIs(t, err, errBotIDRequired, "CloseFuturesComboBot must reject an empty bot ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CloseFuturesComboBot(t.Context(), "612324421335537259")
 	require.NoError(t, err, "CloseFuturesComboBot must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &CloseBotResponse{
 			StatusCode:   200,
 			DebugMessage: "close request accepted",
@@ -328,12 +322,10 @@ func TestGetFuturesComboBotDetail(t *testing.T) {
 	_, err := e.GetFuturesComboBotDetail(t.Context(), "")
 	require.ErrorIs(t, err, errBotIDRequired, "GetFuturesComboBotDetail must reject an empty bot ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFuturesComboBotDetail(t.Context(), "612324421335537259")
 	require.NoError(t, err, "GetFuturesComboBotDetail must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &FuturesComboBotDetailResponse{
 			StatusCode:   200,
 			DebugMessage: "query detail ok",
@@ -441,9 +433,7 @@ func TestValidateFuturesGridInput(t *testing.T) { //nolint:tparallel // Cases sh
 		})
 	}
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.ValidateFuturesGridInput(t.Context(), &ValidateFuturesGridInputRequest{
 		Symbol:                 "BTCUSDT",
 		CellNumber:             88,
@@ -593,12 +583,10 @@ func TestCreateFuturesGridBot(t *testing.T) { //nolint:tparallel // Cases share 
 		})
 	}
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CreateFuturesGridBot(t.Context(), testFuturesGridBotRequest())
 	require.NoError(t, err, "CreateFuturesGridBot must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &CreateFuturesGridBotResponse{
 			StatusCode:   200,
 			BotID:        "612330315406398322",
@@ -626,12 +614,10 @@ func TestCloseFuturesGridBot(t *testing.T) {
 	_, err := e.CloseFuturesGridBot(t.Context(), "")
 	require.ErrorIs(t, err, errBotIDRequired, "CloseFuturesGridBot must reject an empty bot ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CloseFuturesGridBot(t.Context(), "612330315406398322")
 	require.NoError(t, err, "CloseFuturesGridBot must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &CloseFuturesGridBotResponse{
 			StatusCode:   200,
 			BotID:        "612330315406398322",
@@ -654,9 +640,7 @@ func TestGetFuturesGridBotDetail(t *testing.T) {
 	_, err := e.GetFuturesGridBotDetail(t.Context(), "")
 	require.ErrorIs(t, err, errBotIDRequired, "GetFuturesGridBotDetail must reject an empty bot ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFuturesGridBotDetail(t.Context(), "612330315406398322")
 	require.NoError(t, err, "GetFuturesGridBotDetail must not error")
 	if mockTests {
@@ -775,9 +759,7 @@ func TestGetFuturesMartingaleBotLimit(t *testing.T) { //nolint:tparallel // Case
 		})
 	}
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFuturesMartingaleBotLimit(t.Context(), &GetFuturesMartingaleBotLimitRequest{
 		Symbol:             "MNTUSDT",
 		MartingaleMode:     1,
@@ -888,12 +870,10 @@ func TestCreateFuturesMartingaleBot(t *testing.T) { //nolint:tparallel // Cases 
 		})
 	}
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CreateFuturesMartingaleBot(t.Context(), testFuturesMartingaleBotRequest())
 	require.NoError(t, err, "CreateFuturesMartingaleBot must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &CreateBotResponse{
 			StatusCode:   200,
 			BotID:        preciseNumber(t, "612335280740902531"),
@@ -920,12 +900,10 @@ func TestCloseFuturesMartingaleBot(t *testing.T) {
 	_, err := e.CloseFuturesMartingaleBot(t.Context(), "")
 	require.ErrorIs(t, err, errBotIDRequired, "CloseFuturesMartingaleBot must reject an empty bot ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CloseFuturesMartingaleBot(t.Context(), "612335280740902531")
 	require.NoError(t, err, "CloseFuturesMartingaleBot must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &CloseBotResponse{
 			StatusCode:   200,
 			DebugMessage: "close request accepted",
@@ -947,9 +925,7 @@ func TestGetFuturesMartingaleBotDetail(t *testing.T) {
 	_, err := e.GetFuturesMartingaleBotDetail(t.Context(), "")
 	require.ErrorIs(t, err, errBotIDRequired, "GetFuturesMartingaleBotDetail must reject an empty bot ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFuturesMartingaleBotDetail(t.Context(), "612335724699611830")
 	require.NoError(t, err, "GetFuturesMartingaleBotDetail must not error")
 	if mockTests {
@@ -1043,9 +1019,7 @@ func TestValidateSpotGridInput(t *testing.T) { //nolint:tparallel // Cases share
 		})
 	}
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.ValidateSpotGridInput(t.Context(), &ValidateSpotGridInputRequest{
 		Symbol:              "MNTUSDT",
 		CellNumber:          66,
@@ -1174,12 +1148,10 @@ func TestCreateSpotGridBot(t *testing.T) { //nolint:tparallel // Cases share e, 
 		})
 	}
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CreateSpotGridBot(t.Context(), testSpotGridBotRequest())
 	require.NoError(t, err, "CreateSpotGridBot must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &CreateSpotGridBotResponse{
 			StatusCode:   200,
 			GridID:       "612340768081708828",
@@ -1218,12 +1190,10 @@ func TestCloseSpotGridBot(t *testing.T) {
 	_, err = e.CloseSpotGridBot(t.Context(), "612340768081708828", 0)
 	require.ErrorIs(t, err, errBotCloseModeRequired, "CloseSpotGridBot must reject an empty close mode")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CloseSpotGridBot(t.Context(), "612340768081708828", 3)
 	require.NoError(t, err, "CloseSpotGridBot must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &CloseBotResponse{
 			StatusCode:   200,
 			DebugMessage: "close request accepted",
@@ -1244,9 +1214,7 @@ func TestGetSpotGridBotDetail(t *testing.T) {
 	_, err := e.GetSpotGridBotDetail(t.Context(), "")
 	require.ErrorIs(t, err, errGridIDRequired, "GetSpotGridBotDetail must reject an empty grid ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSpotGridBotDetail(t.Context(), "612340768081708828")
 	require.NoError(t, err, "GetSpotGridBotDetail must not error")
 	if mockTests {
@@ -1340,9 +1308,7 @@ func TestCreateDCABot(t *testing.T) { //nolint:tparallel // Cases share e, which
 		})
 	}
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CreateDCABot(t.Context(), &CreateDCABotRequest{
 		Frequency:       10 * time.Minute,
 		QuoteCoin:       currency.USDT,
@@ -1350,7 +1316,7 @@ func TestCreateDCABot(t *testing.T) { //nolint:tparallel // Cases share e, which
 		MaxInvestAmount: 2000,
 	})
 	require.NoError(t, err, "CreateDCABot must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &CreateBotResponse{
 			StatusCode:   200,
 			BotID:        preciseNumber(t, "612349292702654770"),
@@ -1394,12 +1360,10 @@ func TestCloseDCABot(t *testing.T) {
 	_, err = e.CloseDCABot(t.Context(), "612349292702654770", 0)
 	require.ErrorIs(t, err, errBotCloseModeRequired, "CloseDCABot must reject an empty close mode")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CloseDCABot(t.Context(), "612349292702654770", 2)
 	require.NoError(t, err, "CloseDCABot must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &CloseDCABotResponse{
 			StatusCode:   200,
 			BotID:        "612349292702654770",

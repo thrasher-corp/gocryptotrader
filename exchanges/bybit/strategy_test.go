@@ -74,9 +74,7 @@ func TestCreateStrategyOrder(t *testing.T) {
 		})
 	}
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	for _, tc := range []struct {
 		name string
 		req  *CreateStrategyOrderRequest
@@ -165,7 +163,7 @@ func TestCreateStrategyOrder(t *testing.T) {
 			assert.NotEmpty(t, result.StrategyID, "CreateStrategyOrder should return a strategy ID")
 		})
 	}
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		result, err := e.CreateStrategyOrder(t.Context(), &CreateStrategyOrderRequest{Category: "UTA_USDT", Symbol: "BTCUSDT", Side: "Buy", StrategyType: "twap", Size: 0.0001, Duration: 5 * time.Minute})
 		assert.ErrorIs(t, err, errStrategyOrderFailed, "CreateStrategyOrder should report a strategy that was not created")
 		assert.Equal(t, &CreateStrategyOrderResponse{Result: "order quantity is below the minimum"}, result, "CreateStrategyOrder should return the failed result")
@@ -215,9 +213,7 @@ func TestGetStrategyList(t *testing.T) {
 	_, err = e.GetStrategyList(t.Context(), &GetStrategyListRequest{BeginTime: time.Unix(1773800000, 0), EndTime: time.Unix(1773700000, 0)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetStrategyList must reject a reversed window")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetStrategyList(t.Context(), &GetStrategyListRequest{StrategyID: "119b6211-2611-461b-be5e-5ac557099e82", Status: 3, StrategyType: "twap"})
 	require.NoError(t, err, "GetStrategyList must not error")
 	if mockTests {
@@ -326,9 +322,7 @@ func TestGetStrategyOrderList(t *testing.T) {
 	_, err = e.GetStrategyOrderList(t.Context(), &GetStrategyOrderListRequest{StrategyID: "119b6211-2611-461b-be5e-5ac557099e82", BeginTime: time.Unix(1773800000, 0), EndTime: time.Unix(1773700000, 0)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetStrategyOrderList must reject a reversed window")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetStrategyOrderList(t.Context(), &GetStrategyOrderListRequest{
 		StrategyID:   "119b6211-2611-461b-be5e-5ac557099e82",
 		Status:       5,
@@ -395,9 +389,7 @@ func TestStopStrategy(t *testing.T) {
 	_, err := e.StopStrategy(t.Context(), "")
 	require.ErrorIs(t, err, errStrategyIDRequired, "StopStrategy must reject an empty strategy ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.StopStrategy(t.Context(), "119b6211-2611-461b-be5e-5ac557099e82")
 	require.NoError(t, err, "StopStrategy must not error")
 	if mockTests {

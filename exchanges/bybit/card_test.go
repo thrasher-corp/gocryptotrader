@@ -44,9 +44,7 @@ func TestGetCardAssetRecords(t *testing.T) {
 	})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetCardAssetRecords must reject a start time after the end time")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	for _, tc := range []struct {
 		name string
 		req  *CardAssetRecordsRequest
@@ -180,9 +178,7 @@ func TestGetCardAssetRecords(t *testing.T) {
 
 func TestGetCardPointBalance(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetCardPointBalance(t.Context())
 	require.NoError(t, err, "GetCardPointBalance must not error")
 	require.NotNil(t, result, "GetCardPointBalance must return a result")
@@ -206,9 +202,7 @@ func TestGetCardPointRecords(t *testing.T) {
 	_, err = e.GetCardPointRecords(t.Context(), &CardPointRecordsRequest{StartTime: time.UnixMilli(1672329600000), EndTime: time.UnixMilli(1672156800000)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetCardPointRecords must reject a start time after the end time")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetCardPointRecords(t.Context(), &CardPointRecordsRequest{
 		Type: "CASHBACK", PageSize: 10, PageNumber: 1, StartTime: time.UnixMilli(1672156800000), EndTime: time.UnixMilli(1672329600000),
 		OutOrderID: "ORD20230101001", BusinessID: "BIZ20230101001", BusinessTransactionID: "TXN20230101001", Side: "1",
@@ -271,9 +265,7 @@ func TestGetCardPointRecords(t *testing.T) {
 
 func TestGetCardTierInfo(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetCardTierInfo(t.Context())
 	require.NoError(t, err, "GetCardTierInfo must not error")
 	require.NotNil(t, result, "GetCardTierInfo must return a result")
@@ -294,9 +286,7 @@ func TestGetCardMallItemList(t *testing.T) {
 	_, err := e.GetCardMallItemList(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetCardMallItemList must reject a nil request")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	ascending := true
 	result, err := e.GetCardMallItemList(t.Context(), &CardMallItemListRequest{
 		PageNumber: 1, PageSize: 10, ItemType: 1, ItemBusinessType: 1, OrderBy: 3, Ascending: &ascending, Source: 1,
@@ -336,9 +326,7 @@ func TestGetCardCashbackDetail(t *testing.T) {
 	_, err := e.GetCardCashbackDetail(t.Context(), "")
 	require.ErrorIs(t, err, errCardBusinessTransactionIDNotSet, "GetCardCashbackDetail must require a business transaction ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetCardCashbackDetail(t.Context(), "TXN20230101001")
 	require.NoError(t, err, "GetCardCashbackDetail must not error")
 	require.NotNil(t, result, "GetCardCashbackDetail must return a result")

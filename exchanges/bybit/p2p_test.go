@@ -50,9 +50,7 @@ func TestGetP2POnlineAds(t *testing.T) {
 	r.Page = 1
 	r.Size = 10
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetP2POnlineAds(t.Context(), r)
 	require.NoError(t, err, "GetP2POnlineAds must not error")
 	if mockTests {
@@ -291,12 +289,10 @@ func TestPostP2PAd(t *testing.T) {
 		HasCompleteRateDay30:      true,
 	}
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.PostP2PAd(t.Context(), r)
 	require.NoError(t, err, "PostP2PAd must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &P2PPostAdResponse{
 			ItemID:            "1899659847717838848",
 			SecurityRiskToken: "risk-token-0001",
@@ -377,9 +373,7 @@ func TestRemoveP2PAd(t *testing.T) {
 	err := e.RemoveP2PAd(t.Context(), "")
 	require.ErrorIs(t, err, errAdvertisementIDRequired, "RemoveP2PAd must require an advertisement ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	assert.NoError(t, e.RemoveP2PAd(t.Context(), "1899667660027793408"), "RemoveP2PAd should not error")
 }
 
@@ -414,12 +408,10 @@ func TestUpdateP2PAd(t *testing.T) {
 	r.PaymentPeriodInMinutes = 15
 	r.Premium = 101.5
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.UpdateP2PAd(t.Context(), r)
 	require.NoError(t, err, "UpdateP2PAd must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &P2PUpdateAdResponse{
 			SecurityRiskToken: "risk-token-0002",
 			RiskTokenType:     "challenge",
@@ -437,9 +429,7 @@ func TestGetP2PMyAds(t *testing.T) {
 	_, err := e.GetP2PMyAds(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetP2PMyAds must reject a nil request")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetP2PMyAds(t.Context(), &P2PMyAdsRequest{
 		ItemID:     p2pAdvertisementID,
 		Status:     "2",
@@ -450,7 +440,7 @@ func TestGetP2PMyAds(t *testing.T) {
 		CurrencyID: currency.EUR,
 	})
 	require.NoError(t, err, "GetP2PMyAds must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &P2PMyAdsResponse{
 			Count: 1,
 			Items: []P2PMyAd{
@@ -618,12 +608,10 @@ func TestGetP2PMyAdDetails(t *testing.T) {
 	_, err := e.GetP2PMyAdDetails(t.Context(), "")
 	require.ErrorIs(t, err, errAdvertisementIDRequired, "GetP2PMyAdDetails must require an advertisement ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetP2PMyAdDetails(t.Context(), p2pAdvertisementID)
 	require.NoError(t, err, "GetP2PMyAdDetails must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &P2PMyAdDetailsResponse{
 			ID:               "1898988222063644672",
 			AccountID:        "100000002",
@@ -784,9 +772,7 @@ func TestGetAllP2POrders(t *testing.T) {
 	_, err := e.GetAllP2POrders(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetAllP2POrders must reject a nil request")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetAllP2POrders(t.Context(), &P2POrderListRequest{
 		Page:      1,
 		Size:      10,
@@ -903,12 +889,10 @@ func TestGetP2POrderDetail(t *testing.T) {
 	_, err := e.GetP2POrderDetail(t.Context(), "")
 	require.ErrorIs(t, err, order.ErrOrderIDNotSet, "GetP2POrderDetail must require an order ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetP2POrderDetail(t.Context(), p2pOrderID)
 	require.NoError(t, err, "GetP2POrderDetail must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &P2POrderDetailResponse{
 			ID:                       "1900004704665923584",
 			Side:                     1,
@@ -1230,9 +1214,7 @@ func TestGetP2PPendingOrders(t *testing.T) {
 	_, err := e.GetP2PPendingOrders(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetP2PPendingOrders must reject a nil request")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetP2PPendingOrders(t.Context(), &P2POrderListRequest{Page: 1, Size: 10, Status: 10})
 	require.NoError(t, err, "GetP2PPendingOrders must not error")
 	if mockTests {
@@ -1318,9 +1300,7 @@ func TestMarkP2POrderAsPaid(t *testing.T) {
 	require.ErrorIs(t, err, errPaymentIDRequired, "MarkP2POrderAsPaid must require a payment method ID")
 	r.PaymentID = "7110"
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	assert.NoError(t, e.MarkP2POrderAsPaid(t.Context(), r), "MarkP2POrderAsPaid should not error")
 }
 
@@ -1329,9 +1309,7 @@ func TestReleaseP2PAssets(t *testing.T) {
 	err := e.ReleaseP2PAssets(t.Context(), "")
 	require.ErrorIs(t, err, order.ErrOrderIDNotSet, "ReleaseP2PAssets must require an order ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	assert.NoError(t, e.ReleaseP2PAssets(t.Context(), p2pOrderID), "ReleaseP2PAssets should not error")
 }
 
@@ -1354,17 +1332,13 @@ func TestReviewP2PSellerCancelOrderApply(t *testing.T) {
 	r.RejectProofs = []string{"https://example.com/proof1.jpg", "https://example.com/proof2.jpg"}
 	r.RejectRemark = "I have made the payment."
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	assert.NoError(t, e.ReviewP2PSellerCancelOrderApply(t.Context(), r), "ReviewP2PSellerCancelOrderApply should not error")
 }
 
 func TestGetP2PAccountInformation(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetP2PAccountInformation(t.Context())
 	require.NoError(t, err, "GetP2PAccountInformation must not error")
 	if mockTests {
@@ -1452,9 +1426,7 @@ func TestGetP2PCounterpartyUserInfo(t *testing.T) {
 	_, err = e.GetP2PCounterpartyUserInfo(t.Context(), p2pMakerUID, "")
 	require.ErrorIs(t, err, order.ErrOrderIDNotSet, "GetP2PCounterpartyUserInfo must require an order ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetP2PCounterpartyUserInfo(t.Context(), p2pMakerUID, p2pOrderID)
 	require.NoError(t, err, "GetP2PCounterpartyUserInfo must not error")
 	if mockTests {
@@ -1537,12 +1509,10 @@ func TestGetP2PCounterpartyUserInfo(t *testing.T) {
 
 func TestGetP2PUserPayment(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetP2PUserPayment(t.Context())
 	require.NoError(t, err, "GetP2PUserPayment must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []P2PUserPaymentResponse{
 			{
 				ID:          "-1",
@@ -1633,9 +1603,7 @@ func TestGetP2PChatSessionList(t *testing.T) {
 	_, err = e.GetP2PChatSessionList(t.Context(), &P2PChatSessionListRequest{})
 	require.ErrorIs(t, err, errPageLimitRequired, "GetP2PChatSessionList must require a page size")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetP2PChatSessionList(t.Context(), &P2PChatSessionListRequest{Size: 10, ReadStatus: 2, Type: "SINGLE"})
 	require.NoError(t, err, "GetP2PChatSessionList must not error")
 	if mockTests {
@@ -1667,9 +1635,7 @@ func TestGetP2PChatSessionID(t *testing.T) {
 	_, err := e.GetP2PChatSessionID(t.Context(), "")
 	require.ErrorIs(t, err, errUserMaskIDRequired, "GetP2PChatSessionID must require a user mask ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetP2PChatSessionID(t.Context(), p2pUserMaskID)
 	require.NoError(t, err, "GetP2PChatSessionID must not error")
 	if mockTests {
@@ -1788,9 +1754,7 @@ func TestSendP2PChatMessage(t *testing.T) {
 	require.ErrorIs(t, err, order.ErrOrderIDNotSet, "SendP2PChatMessage must require an order ID")
 	r.OrderID = p2pOrderID
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	assert.NoError(t, e.SendP2PChatMessage(t.Context(), r), "SendP2PChatMessage should not error")
 }
 
@@ -1806,12 +1770,10 @@ func TestGetP2PChatMessageList(t *testing.T) {
 	require.ErrorIs(t, err, errSessionIDRequired, "GetP2PChatMessageList must require a session ID")
 	r.SessionID = p2pChatSessionID
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetP2PChatMessageList(t.Context(), r)
 	require.NoError(t, err, "GetP2PChatMessageList must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &P2PChatMessageListResponse{
 			Messages: []P2PChatMessage{
 				{

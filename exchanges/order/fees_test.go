@@ -327,6 +327,33 @@ func TestFeesEqual(t *testing.T) {
 	assert.False(t, btc.equal(newTestFees(t, FeeAmount{Currency: currency.BTC, Amount: 2})), "equal should compare amounts")
 	assert.False(t, btc.equal(newTestFees(t, FeeAmount{Currency: currency.USDT, Amount: 1})), "equal should compare currencies")
 	assert.False(t, btc.equal(newTestFees(t, FeeAmount{Currency: currency.BTC, Amount: 1}, FeeAmount{Currency: currency.USDT, Amount: 1})), "equal should compare every currency")
+	t.Run("fee asset", func(t *testing.T) {
+		t.Parallel()
+		assert.True(t, btc.WithFeeAsset(currency.BTC).equal(btc.WithFeeAsset(currency.NewCode("btc"))), "equal should be true for the same fee asset")
+		assert.False(t, btc.equal(btc.WithFeeAsset(currency.BTC)), "equal should tell fees naming a fee asset from fees naming none")
+		assert.False(t, btc.WithFeeAsset(currency.BTC).equal(btc.WithFeeAsset(currency.USDT)), "equal should compare fee assets")
+	})
+}
+
+func TestFeesWithFeeAsset(t *testing.T) {
+	t.Parallel()
+	amounts := []FeeAmount{{Currency: currency.MNT, Amount: 0.5}, {Currency: currency.USDT, Amount: 0.3}}
+	fees := newTestFees(t, amounts...)
+	withAsset := fees.WithFeeAsset(currency.NewCode("usdt"))
+	assert.True(t, withAsset.IsReported(), "WithFeeAsset should keep the fees reported")
+	assert.Equal(t, amounts, withAsset.Amounts(), "WithFeeAsset should keep every amount")
+	assert.True(t, withAsset.equal(fees.WithFeeAsset(currency.USDT)), "WithFeeAsset should name its currency in upper case")
+	fee, feeAsset := withAsset.scalar()
+	assert.Equal(t, 0.3, fee, "WithFeeAsset should make the amount in its currency the single fee")
+	assert.Equal(t, currency.USDT, feeAsset, "WithFeeAsset should make its currency the single fee's currency")
+	fee, feeAsset = fees.scalar()
+	assert.Zero(t, fee, "WithFeeAsset should not change the fees it copies")
+	assert.Equal(t, currency.EMPTYCODE, feeAsset, "WithFeeAsset should not change the fees it copies")
+	b, err := json.Marshal(withAsset)
+	require.NoError(t, err, "Marshal must not error")
+	var decoded Fees
+	require.NoError(t, json.Unmarshal(b, &decoded), "Unmarshal must not error")
+	assert.True(t, decoded.equal(fees), "decoded fees should hold the amounts and name no fee asset")
 }
 
 func TestFeesScalar(t *testing.T) {
@@ -341,18 +368,23 @@ func TestFeesScalar(t *testing.T) {
 		{name: "no fees", fees: newTestFees(t)},
 		{name: "one currency", fees: newTestFees(t, FeeAmount{Currency: currency.USDT, Amount: -0.2}), fee: -0.2, feeAsset: currency.USDT},
 		{name: "several currencies", fees: newTestFees(t, FeeAmount{Currency: currency.BTC, Amount: 0.001}, FeeAmount{Currency: currency.USDT, Amount: 0.2})},
+		{name: "fee asset among several currencies", fees: newTestFees(t, FeeAmount{Currency: currency.MNT, Amount: 0.5}, FeeAmount{Currency: currency.USDT, Amount: 0.3}).WithFeeAsset(currency.USDT), fee: 0.3, feeAsset: currency.USDT},
+		{name: "fee asset as the only currency", fees: newTestFees(t, FeeAmount{Currency: currency.USDT, Amount: -0.2}).WithFeeAsset(currency.USDT), fee: -0.2, feeAsset: currency.USDT},
+		{name: "no amount in the fee asset", fees: newTestFees(t, FeeAmount{Currency: currency.MNT, Amount: 0.5}).WithFeeAsset(currency.USDT)},
+		{name: "no fees with a fee asset", fees: newTestFees(t).WithFeeAsset(currency.USDT)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			fee, feeAsset := tc.fees.scalar()
-			assert.Equal(t, tc.fee, fee, "scalar should return the only amount, or zero")
-			assert.Equal(t, tc.feeAsset, feeAsset, "scalar should return the only currency, or an empty one")
+			assert.Equal(t, tc.fee, fee, "scalar should return the single fee's amount, or zero")
+			assert.Equal(t, tc.feeAsset, feeAsset, "scalar should return the single fee's currency, or an empty one")
 		})
 	}
 }
 
-// TestSetFees checks the compatibility policy for Fee and FeeAsset: reported fees in one currency keep them as before,
-// while no fees or fees in several currencies leave no single amount standing for part of the fees
+// TestSetFees checks the compatibility policy for Fee and FeeAsset: reported fees in one currency keep them as before
+// and fees naming a fee asset set them to its amount, while no fees, fees in several currencies naming none, or fees
+// with no amount in their fee asset leave no single amount standing for part of the fees
 func TestSetFees(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -365,6 +397,8 @@ func TestSetFees(t *testing.T) {
 		{name: "no fees", fees: newTestFees(t)},
 		{name: "one currency", fees: newTestFees(t, FeeAmount{Currency: currency.USDT, Amount: -0.2}), fee: -0.2, feeAsset: currency.USDT},
 		{name: "several currencies", fees: newTestFees(t, FeeAmount{Currency: currency.BTC, Amount: 0.001}, FeeAmount{Currency: currency.USDT, Amount: 0.2})},
+		{name: "fee asset among several currencies", fees: newTestFees(t, FeeAmount{Currency: currency.MNT, Amount: 0.5}, FeeAmount{Currency: currency.USDT, Amount: 0.3}).WithFeeAsset(currency.USDT), fee: 0.3, feeAsset: currency.USDT},
+		{name: "no amount in the fee asset", fees: newTestFees(t, FeeAmount{Currency: currency.MNT, Amount: 0.5}).WithFeeAsset(currency.USDT)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -387,6 +421,7 @@ func TestDetailMergeFees(t *testing.T) {
 	t.Parallel()
 	btc := newTestFees(t, FeeAmount{Currency: currency.BTC, Amount: 0.001})
 	btcUSDT := newTestFees(t, FeeAmount{Currency: currency.BTC, Amount: 0.001}, FeeAmount{Currency: currency.USDT, Amount: 0.2})
+	usdtFeeAsset := btcUSDT.WithFeeAsset(currency.USDT)
 	for _, tc := range []struct {
 		name    string
 		stored  Detail
@@ -394,6 +429,9 @@ func TestDetailMergeFees(t *testing.T) {
 		exp     Detail
 		changed bool
 	}{
+		{name: "fee asset sets the single fee", stored: detailWithFees(btcUSDT), update: detailWithFees(usdtFeeAsset), exp: Detail{Fees: usdtFeeAsset, Fee: 0.2, FeeAsset: currency.USDT}, changed: true},
+		{name: "repeated snapshot with a fee asset", stored: detailWithFees(usdtFeeAsset), update: detailWithFees(usdtFeeAsset), exp: Detail{Fees: usdtFeeAsset, Fee: 0.2, FeeAsset: currency.USDT}},
+		{name: "snapshot without a fee asset clears the single fee", stored: detailWithFees(usdtFeeAsset), update: detailWithFees(btcUSDT), exp: Detail{Fees: btcUSDT}, changed: true},
 		{name: "snapshot replaces a single fee", stored: Detail{Fee: 0.5, FeeAsset: currency.ETH}, update: detailWithFees(btc), exp: detailWithFees(btc), changed: true},
 		{name: "second currency clears the single fee", stored: detailWithFees(btc), update: detailWithFees(btcUSDT), exp: Detail{Fees: btcUSDT}, changed: true},
 		{name: "repeated snapshot", stored: detailWithFees(btcUSDT), update: detailWithFees(btcUSDT), exp: Detail{Fees: btcUSDT}},
@@ -423,6 +461,7 @@ func TestTradeHistoryMergeFees(t *testing.T) {
 	t.Parallel()
 	usdt := newTestFees(t, FeeAmount{Currency: currency.USDT, Amount: 0.1})
 	usdtGT := newTestFees(t, FeeAmount{Currency: currency.NewCode("GT"), Amount: 0.01}, FeeAmount{Currency: currency.USDT, Amount: 0.1})
+	usdtFeeAsset := usdtGT.WithFeeAsset(currency.USDT)
 	for _, tc := range []struct {
 		name    string
 		stored  TradeHistory
@@ -430,6 +469,8 @@ func TestTradeHistoryMergeFees(t *testing.T) {
 		exp     TradeHistory
 		changed bool
 	}{
+		{name: "fee asset sets the single fee", stored: fillWithFees(usdtGT), update: fillWithFees(usdtFeeAsset), exp: TradeHistory{Fees: usdtFeeAsset, Fee: 0.1, FeeAsset: "USDT"}, changed: true},
+		{name: "repeated snapshot with a fee asset", stored: fillWithFees(usdtFeeAsset), update: fillWithFees(usdtFeeAsset), exp: TradeHistory{Fees: usdtFeeAsset, Fee: 0.1, FeeAsset: "USDT"}},
 		{name: "snapshot replaces a single fee", stored: TradeHistory{Fee: 0.5, FeeAsset: "ETH"}, update: fillWithFees(usdt), exp: fillWithFees(usdt), changed: true},
 		{name: "second currency clears the single fee", stored: fillWithFees(usdt), update: fillWithFees(usdtGT), exp: TradeHistory{Fees: usdtGT}, changed: true},
 		{name: "repeated snapshot", stored: fillWithFees(usdtGT), update: fillWithFees(usdtGT), exp: TradeHistory{Fees: usdtGT}},

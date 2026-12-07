@@ -21,9 +21,7 @@ func TestGetConvertCoinList(t *testing.T) {
 	_, err = e.GetConvertCoinList(t.Context(), &ConvertCoinListRequest{})
 	require.ErrorIs(t, err, errMissingAccountType, "GetConvertCoinList must reject an empty account type")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	for _, tc := range []struct {
 		name string
 		arg  *ConvertCoinListRequest
@@ -147,9 +145,7 @@ func TestRequestQuote(t *testing.T) {
 	_, err = e.RequestQuote(t.Context(), arg)
 	require.ErrorIs(t, err, order.ErrAmountIsInvalid, "RequestQuote must reject a zero amount")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	arg.RequestAmount = 0.0088
 	arg.FromCoinType = "crypto"
 	arg.ToCoinType = "crypto"
@@ -185,9 +181,7 @@ func TestConfirmQuote(t *testing.T) {
 	_, err := e.ConfirmQuote(t.Context(), "")
 	require.ErrorIs(t, err, errQuoteTransactionIDEmpty, "ConfirmQuote must reject an empty quote transaction ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.ConfirmQuote(t.Context(), "10175108571334212336947200")
 	require.NoError(t, err, "ConfirmQuote must not error")
 	if mockTests {
@@ -253,9 +247,7 @@ func TestGetConvertHistory(t *testing.T) {
 	_, err := e.GetConvertHistory(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetConvertHistory must reject a nil request")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetConvertHistory(t.Context(), &ConvertHistoryRequest{AccountTypes: []string{"eb_convert_uta"}})
 	require.NoError(t, err, "GetConvertHistory must not error")
 	t.Run("second page of two wallets", func(t *testing.T) {

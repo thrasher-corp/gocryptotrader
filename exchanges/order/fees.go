@@ -29,7 +29,7 @@ type FeeAmount struct {
 }
 
 // Fees holds the fees an exchange reported, one amount per currency. Amounts in different currencies are never summed
-// or converted.
+// or converted. WithFeeAsset names the currency single fee fields, such as Detail.Fee, take their amount in.
 //
 // The zero value holds fees that were not reported, so merging it into a stored order keeps the stored fees. NewFees
 // returns an authoritative snapshot, which replaces them; a snapshot without amounts reports that there are no fees.
@@ -38,6 +38,7 @@ type FeeAmount struct {
 type Fees struct {
 	amounts  []FeeAmount
 	reported bool
+	feeAsset currency.Code
 }
 
 // NewFees returns an authoritative snapshot of the fees in amounts; no amounts reports that there are none. Currency
@@ -65,6 +66,15 @@ func NewFees(amounts ...FeeAmount) (Fees, error) {
 		}
 	}
 	return f, nil
+}
+
+// WithFeeAsset returns a copy of f whose single fee is its amount in c, while its amounts keep every currency. The
+// single fee sets fields such as Detail.Fee and Detail.FeeAsset: without a fee asset it is f's only amount, and it is
+// zero with an empty currency when f holds no amount in its fee asset or, without one, none or several. MarshalJSON
+// and MarshalBSONValue store the amounts alone, so decoded fees name no fee asset
+func (f Fees) WithFeeAsset(c currency.Code) Fees {
+	f.feeAsset = c.Upper()
+	return f
 }
 
 // IsReported returns whether the exchange reported the fees, as opposed to leaving them out
@@ -162,22 +172,31 @@ func (f Fees) IsZero() bool {
 	return !f.reported
 }
 
-// equal returns whether f and o hold the same presence and amounts
+// equal returns whether f and o hold the same presence, amounts and fee asset
 func (f Fees) equal(o Fees) bool {
-	return f.reported == o.reported && slices.Equal(f.amounts, o.amounts)
+	return f.reported == o.reported && f.feeAsset.Equal(o.feeAsset) && slices.Equal(f.amounts, o.amounts)
 }
 
-// scalar returns the amount and currency a single fee field holds for f: its only amount, or zero and an empty
-// currency when it holds none or several, because one amount cannot stand for fees in several currencies
+// scalar returns the amount and currency a single fee field holds for f: its amount in its fee asset when it names
+// one, and otherwise its only amount. It returns zero and an empty currency when f holds none in its fee asset, or
+// none or several without one, because one amount cannot stand for fees in several currencies
 func (f Fees) scalar() (float64, currency.Code) {
+	if !f.feeAsset.IsEmpty() {
+		for _, a := range f.amounts {
+			if a.Currency.Equal(f.feeAsset) {
+				return a.Amount, a.Currency
+			}
+		}
+		return 0, currency.EMPTYCODE
+	}
 	if len(f.amounts) != 1 {
 		return 0, currency.EMPTYCODE
 	}
 	return f.amounts[0].Amount, f.amounts[0].Currency
 }
 
-// SetFees sets the order's cumulative fees. Reported fees also set Fee and FeeAsset, which hold their only amount, or
-// zero and an empty currency when they hold none or several.
+// SetFees sets the order's cumulative fees. Reported fees also set Fee and FeeAsset to their single fee, as
+// Fees.WithFeeAsset describes.
 func (d *Detail) SetFees(f Fees) {
 	d.Fees = f
 	if f.reported {
@@ -185,8 +204,8 @@ func (d *Detail) SetFees(f Fees) {
 	}
 }
 
-// SetFees sets the order's cumulative fees at submission. Reported fees also set Fee and FeeAsset, which hold their
-// only amount, or zero and an empty currency when they hold none or several.
+// SetFees sets the order's cumulative fees at submission. Reported fees also set Fee and FeeAsset to their single fee,
+// as Fees.WithFeeAsset describes.
 func (s *SubmitResponse) SetFees(f Fees) {
 	s.Fees = f
 	if f.reported {
@@ -194,8 +213,8 @@ func (s *SubmitResponse) SetFees(f Fees) {
 	}
 }
 
-// SetFees sets the fees for this fill alone. Reported fees also set Fee and FeeAsset, which hold their only amount, or
-// zero and an empty currency when they hold none or several.
+// SetFees sets the fees for this fill alone. Reported fees also set Fee and FeeAsset to their single fee, as
+// Fees.WithFeeAsset describes.
 func (t *TradeHistory) SetFees(f Fees) {
 	t.Fees = f
 	if f.reported {

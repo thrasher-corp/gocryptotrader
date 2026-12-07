@@ -23,9 +23,7 @@ func TestGetReferralCommissionRecords(t *testing.T) {
 	_, err = e.GetReferralCommissionRecords(t.Context(), &ReferralCommissionRecordsRequest{StartTime: end, EndTime: start})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetReferralCommissionRecords must reject a start time after the end time")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	for _, tc := range []struct {
 		name string
 		req  *ReferralCommissionRecordsRequest
@@ -98,9 +96,7 @@ func TestGetReferralCommissionRecords(t *testing.T) {
 
 func TestGetReferralCampaignRewards(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetReferralCampaignRewards(t.Context())
 	require.NoError(t, err, "GetReferralCampaignRewards must not error")
 	if mockTests {
@@ -199,9 +195,7 @@ func TestGetReferralUserIdentityProfile(t *testing.T) {
 	require.NoError(t, err, "GetReferralUserIdentityProfile must not error for an affiliate")
 	assert.Equal(t, &ReferralUserIdentityProfileResponse{IsAffiliate: true, InviterUserID: 1}, result, "GetReferralUserIdentityProfile should decode an affiliate's profile")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err = e.GetReferralUserIdentityProfile(t.Context())
 	require.NoError(t, err, "GetReferralUserIdentityProfile must not error")
 	if mockTests {
@@ -240,9 +234,7 @@ func TestGetReferralUserInvitations(t *testing.T) {
 	_, err = e.GetReferralUserInvitations(t.Context(), &ReferralUserInvitationsRequest{StartTime: end, EndTime: start})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetReferralUserInvitations must reject a start time after the end time")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	for _, tc := range []struct {
 		name string
 		req  *ReferralUserInvitationsRequest

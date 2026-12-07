@@ -107,9 +107,7 @@ func TestGetLaunchpoolUserActivityLog(t *testing.T) {
 	_, err = e.GetLaunchpoolUserActivityLog(t.Context(), &LaunchpoolUserActivityLogRequest{StartTime: time.UnixMilli(1705000000000), EndTime: time.UnixMilli(1704067200000)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetLaunchpoolUserActivityLog must reject a start time after the end time")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	pledge, success := uint64(0), uint64(1)
 	for _, tc := range []struct {
 		name string
@@ -178,9 +176,7 @@ func TestGetLaunchpoolUserActivityLog(t *testing.T) {
 
 func TestGetLaunchpoolCurrentStaking(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetLaunchpoolCurrentStaking(t.Context())
 	require.NoError(t, err, "GetLaunchpoolCurrentStaking must not error")
 	if mockTests {
@@ -219,9 +215,7 @@ func TestGetLaunchpoolUserHistory(t *testing.T) {
 	_, err = e.GetLaunchpoolUserHistory(t.Context(), &LaunchpoolUserHistoryRequest{StartTime: time.UnixMilli(1706745600000), EndTime: time.UnixMilli(1701388800000)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetLaunchpoolUserHistory must reject a start time after the end time")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetLaunchpoolUserHistory(t.Context(), &LaunchpoolUserHistoryRequest{
 		StakeCoin:  currency.USDT,
 		RewardCoin: currency.BTC,
@@ -367,9 +361,7 @@ func TestGetTokenSplashProjectList(t *testing.T) {
 
 func TestGetTokenSplashUserActivityParams(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetTokenSplashUserActivityParams(t.Context(), "TOKENSPLASH_BTC_2024Q1", currency.BTC)
 	require.NoError(t, err, "GetTokenSplashUserActivityParams must not error")
 	if mockTests {

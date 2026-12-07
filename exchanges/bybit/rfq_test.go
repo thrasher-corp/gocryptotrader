@@ -59,9 +59,7 @@ func TestCreateRFQ(t *testing.T) { //nolint:tparallel // Cases share e with the 
 	})
 	require.ErrorIs(t, err, order.ErrAmountIsInvalid, "CreateRFQ must reject a hedge leg without a quantity")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CreateRFQ(t.Context(), &CreateRFQRequest{
 		Counterparties: []string{"SPMAKERTEST"},
 		RFQLinkID:      rfqTestLinkID,
@@ -116,9 +114,7 @@ func TestRFQLegBody(t *testing.T) { //nolint:tparallel // Cases precede a later 
 
 func TestGetRFQConfig(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetRFQConfig(t.Context())
 	require.NoError(t, err, "GetRFQConfig must not error")
 	if mockTests {
@@ -152,9 +148,7 @@ func TestCancelRFQ(t *testing.T) {
 	_, err := e.CancelRFQ(t.Context(), "", "")
 	require.ErrorIs(t, err, errRFQIdentifierRequired, "CancelRFQ must reject a request without an RFQ ID or link ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CancelRFQ(t.Context(), rfqTestID, rfqTestLinkID)
 	require.NoError(t, err, "CancelRFQ must not error")
 	if mockTests {
@@ -165,9 +159,7 @@ func TestCancelRFQ(t *testing.T) {
 
 func TestCancelAllRFQs(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CancelAllRFQs(t.Context())
 	require.NoError(t, err, "CancelAllRFQs must not error")
 	if mockTests {
@@ -184,9 +176,7 @@ func TestAcceptNonLPQuote(t *testing.T) {
 	_, err := e.AcceptNonLPQuote(t.Context(), "")
 	require.ErrorIs(t, err, errRFQIDRequired, "AcceptNonLPQuote must reject an empty RFQ ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.AcceptNonLPQuote(t.Context(), rfqTestID)
 	require.NoError(t, err, "AcceptNonLPQuote must not error")
 	if mockTests {
@@ -211,9 +201,7 @@ func TestCreateRFQQuote(t *testing.T) {
 	_, err = e.CreateRFQQuote(t.Context(), &CreateRFQQuoteRequest{RFQID: rfqTestID, QuoteBuyList: []RFQQuoteLegRequest{{Symbol: rfqTestOption, Price: 1250.5}}})
 	require.ErrorIs(t, err, errCategoryNotSet, "CreateRFQQuote must reject a buy leg without a category")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CreateRFQQuote(t.Context(), &CreateRFQQuoteRequest{
 		RFQID:           rfqTestID,
 		QuoteLinkID:     rfqTestQuoteLinkID,
@@ -275,9 +263,7 @@ func TestExecuteRFQQuote(t *testing.T) {
 	_, err = e.ExecuteRFQQuote(t.Context(), &ExecuteRFQQuoteRequest{RFQID: rfqTestID, QuoteID: rfqTestQuoteID})
 	require.ErrorIs(t, err, order.ErrSideIsInvalid, "ExecuteRFQQuote must reject an empty quote side")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.ExecuteRFQQuote(t.Context(), &ExecuteRFQQuoteRequest{RFQID: rfqTestID, QuoteID: rfqTestQuoteID, QuoteSide: "Buy", IsHedge: true})
 	require.NoError(t, err, "ExecuteRFQQuote must not error")
 	if mockTests {
@@ -298,9 +284,7 @@ func TestCancelRFQQuote(t *testing.T) {
 	_, err = e.CancelRFQQuote(t.Context(), &CancelRFQQuoteRequest{})
 	require.ErrorIs(t, err, errQuoteIdentifierRequired, "CancelRFQQuote must reject a request without an identifier")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CancelRFQQuote(t.Context(), &CancelRFQQuoteRequest{QuoteID: rfqTestQuoteID, RFQID: rfqTestID, QuoteLinkID: rfqTestQuoteLinkID})
 	require.NoError(t, err, "CancelRFQQuote must not error")
 	if mockTests {
@@ -315,9 +299,7 @@ func TestCancelRFQQuote(t *testing.T) {
 
 func TestCancelAllRFQQuotes(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CancelAllRFQQuotes(t.Context())
 	require.NoError(t, err, "CancelAllRFQQuotes must not error")
 	if mockTests {
@@ -343,9 +325,7 @@ func TestGetRFQsRealtime(t *testing.T) {
 	_, err := e.GetRFQsRealtime(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetRFQsRealtime must reject a nil request")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetRFQsRealtime(t.Context(), &RFQsRealtimeRequest{TraderType: "request"})
 	require.NoError(t, err, "GetRFQsRealtime must not error")
 	if mockTests {
@@ -439,9 +419,7 @@ func TestGetRFQs(t *testing.T) {
 	_, err := e.GetRFQs(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetRFQs must reject a nil request")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetRFQs(t.Context(), &RFQsRequest{TraderType: "request", Limit: 2, Cursor: rfqTestCursor})
 	require.NoError(t, err, "GetRFQs must not error")
 	if mockTests {
@@ -538,9 +516,7 @@ func TestGetRFQDetails(t *testing.T) {
 	_, err = e.GetRFQDetails(t.Context(), &RFQDetailsRequest{StartTime: rfqTestEnd, EndTime: rfqTestStart})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetRFQDetails must reject a start time after the end time")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetRFQDetails(t.Context(), &RFQDetailsRequest{TraderType: "request", StartTime: rfqTestStart, EndTime: rfqTestEnd, Limit: 2, Cursor: rfqTestCursor})
 	require.NoError(t, err, "GetRFQDetails must not error")
 	if mockTests {
@@ -768,9 +744,7 @@ func TestGetRFQQuotesRealtime(t *testing.T) {
 	_, err := e.GetRFQQuotesRealtime(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetRFQQuotesRealtime must reject a nil request")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetRFQQuotesRealtime(t.Context(), &RFQQuotesRealtimeRequest{RFQID: rfqTestID, TraderType: "request"})
 	require.NoError(t, err, "GetRFQQuotesRealtime must not error for the inquiring party")
 	if mockTests {
@@ -860,9 +834,7 @@ func TestGetRFQQuotes(t *testing.T) {
 	_, err := e.GetRFQQuotes(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetRFQQuotes must reject a nil request")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetRFQQuotes(t.Context(), &RFQQuotesRequest{RFQID: rfqTestID, TraderType: "request", Status: "Filled", Limit: 1, Cursor: rfqTestCursor})
 	require.NoError(t, err, "GetRFQQuotes must not error for the inquiring party")
 	if mockTests {
@@ -953,9 +925,7 @@ func TestGetRFQTradeHistory(t *testing.T) {
 	_, err := e.GetRFQTradeHistory(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetRFQTradeHistory must reject a nil request")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetRFQTradeHistory(t.Context(), &RFQTradeHistoryRequest{TraderType: "request", Limit: 2, Cursor: rfqTestCursor})
 	require.NoError(t, err, "GetRFQTradeHistory must not error")
 	if mockTests {
@@ -1070,9 +1040,7 @@ func TestGetRFQPublicTrades(t *testing.T) {
 	_, err = e.GetRFQPublicTrades(t.Context(), &RFQPublicTradesRequest{StartTime: rfqTestEnd, EndTime: rfqTestStart})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetRFQPublicTrades must reject a start time after the end time")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetRFQPublicTrades(t.Context(), &RFQPublicTradesRequest{StartTime: rfqTestStart, EndTime: rfqTestEnd, Limit: 2, Cursor: rfqTestCursor})
 	require.NoError(t, err, "GetRFQPublicTrades must not error")
 	if mockTests {

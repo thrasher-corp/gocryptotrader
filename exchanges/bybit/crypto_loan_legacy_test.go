@@ -83,9 +83,7 @@ func TestGetLegacyCryptoLoanBorrowableCollateralisableLimit(t *testing.T) {
 	_, err = e.GetLegacyCryptoLoanBorrowableCollateralisableLimit(t.Context(), currency.USDT, currency.EMPTYCODE)
 	require.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "GetLegacyCryptoLoanBorrowableCollateralisableLimit must reject an empty collateral currency")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetLegacyCryptoLoanBorrowableCollateralisableLimit(t.Context(), currency.USDT, currency.BTC)
 	require.NoError(t, err, "GetLegacyCryptoLoanBorrowableCollateralisableLimit must not error")
 	if mockTests {
@@ -110,9 +108,7 @@ func TestRepayLegacyCryptoLoan(t *testing.T) {
 	_, err = e.RepayLegacyCryptoLoan(t.Context(), "1794267532472646144", 0)
 	require.ErrorIs(t, err, limits.ErrAmountBelowMin, "RepayLegacyCryptoLoan must reject a zero amount")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.RepayLegacyCryptoLoan(t.Context(), "1794267532472646144", 100)
 	require.NoError(t, err, "RepayLegacyCryptoLoan must not error")
 	if mockTests {
@@ -132,9 +128,7 @@ func TestGetLegacyCryptoLoanUnpaidLoans(t *testing.T) {
 	_, err = e.GetLegacyCryptoLoanUnpaidLoans(t.Context(), &LegacyCryptoLoanUnpaidLoansRequest{LoanTermType: "1"})
 	require.ErrorIs(t, err, errLoanTermRequired, "GetLegacyCryptoLoanUnpaidLoans must reject a fixed term query without a loan term")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetLegacyCryptoLoanUnpaidLoans(t.Context(), &LegacyCryptoLoanUnpaidLoansRequest{
 		OrderID:            "1793683005081680384",
 		LoanCurrency:       currency.USDT,
@@ -175,9 +169,7 @@ func TestGetLegacyCryptoLoanRepaymentHistory(t *testing.T) {
 	_, err := e.GetLegacyCryptoLoanRepaymentHistory(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetLegacyCryptoLoanRepaymentHistory must reject a nil request")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetLegacyCryptoLoanRepaymentHistory(t.Context(), &LegacyCryptoLoanRepaymentHistoryRequest{
 		OrderID:      "1794267532472646144",
 		RepayID:      "1794271131730737664",
@@ -215,9 +207,7 @@ func TestGetLegacyCryptoLoanCompletedLoanHistory(t *testing.T) {
 	_, err := e.GetLegacyCryptoLoanCompletedLoanHistory(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetLegacyCryptoLoanCompletedLoanHistory must reject a nil request")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetLegacyCryptoLoanCompletedLoanHistory(t.Context(), &LegacyCryptoLoanCompletedLoanHistoryRequest{
 		OrderID:            "1793569729874260992",
 		LoanCurrency:       currency.ETH,
@@ -257,9 +247,7 @@ func TestGetLegacyCryptoLoanMaxCollateralReductionAmount(t *testing.T) {
 	_, err := e.GetLegacyCryptoLoanMaxCollateralReductionAmount(t.Context(), "")
 	require.ErrorIs(t, err, order.ErrOrderIDNotSet, "GetLegacyCryptoLoanMaxCollateralReductionAmount must reject an empty order ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetLegacyCryptoLoanMaxCollateralReductionAmount(t.Context(), "1794267532472646144")
 	require.NoError(t, err, "GetLegacyCryptoLoanMaxCollateralReductionAmount must not error")
 	if mockTests {
@@ -283,9 +271,7 @@ func TestAdjustLegacyCryptoLoanCollateralAmount(t *testing.T) {
 	_, err = e.AdjustLegacyCryptoLoanCollateralAmount(t.Context(), &AdjustLegacyCryptoLoanCollateralAmountRequest{OrderID: "1794267532472646144", Amount: 0.001})
 	require.ErrorIs(t, err, errCollateralAdjustmentDirectionRequired, "AdjustLegacyCryptoLoanCollateralAmount must reject an empty direction")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.AdjustLegacyCryptoLoanCollateralAmount(t.Context(), &AdjustLegacyCryptoLoanCollateralAmountRequest{
 		OrderID:   "1794267532472646144",
 		Amount:    0.001,
@@ -307,9 +293,7 @@ func TestGetLegacyCryptoLoanLoanToValueAdjustmentHistory(t *testing.T) {
 	_, err := e.GetLegacyCryptoLoanLoanToValueAdjustmentHistory(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetLegacyCryptoLoanLoanToValueAdjustmentHistory must reject a nil request")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetLegacyCryptoLoanLoanToValueAdjustmentHistory(t.Context(), &LegacyCryptoLoanLoanToValueAdjustmentHistoryRequest{
 		OrderID:            "1794267532472646144",
 		AdjustID:           "1794318409405331968",

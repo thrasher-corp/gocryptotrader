@@ -1000,7 +1000,7 @@ func TestWebsocketOrder(t *testing.T) { //nolint:tparallel // Subtests share ex 
 		Pair:                 currency.NewBTCUSDT(),
 		SettlementCurrency:   currency.USDT,
 	}
-	linear.SetFees(mustFees(t, order.FeeAmount{Currency: currency.USDT, Amount: 13.629}))
+	linear.SetFees(mustFees(t, order.FeeAmount{Currency: currency.USDT, Amount: 13.629}).WithFeeAsset(currency.USDT))
 	spot := order.Detail{
 		TimeInForce:          order.ImmediateOrCancel,
 		Price:                82650,
@@ -1096,7 +1096,7 @@ func TestWebsocketProcessOrder(t *testing.T) { //nolint:tparallel // Subtests sh
 		Pair:                 currency.NewBTCUSDT(),
 		SettlementCurrency:   currency.USDT,
 	}
-	linear.SetFees(mustFees(t, order.FeeAmount{Currency: currency.USDT, Amount: 13.629}))
+	linear.SetFees(mustFees(t, order.FeeAmount{Currency: currency.USDT, Amount: 13.629}).WithFeeAsset(currency.USDT))
 	// A spot market buy sized by value holds the quote amount in qty, and the base amount it bought in cumExecQty
 	spot := order.Detail{
 		TimeInForce:          order.ImmediateOrCancel,

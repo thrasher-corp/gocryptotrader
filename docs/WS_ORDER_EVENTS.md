@@ -55,6 +55,11 @@ whether streamed or fetched over REST.
   the order's `Fees`.
 - Once `Fees` is reported, `Fee` and `FeeAsset` hold its only amount and
   currency, or zero and an empty currency when it holds none or several,
-  because no single amount can stand for fees in several currencies. An update
-  that sets only `Fee` and `FeeAsset` then leaves them alone. Exchanges that do
-  not report `Fees` keep setting `Fee` and `FeeAsset` as before.
+  because no single amount can stand for fees in several currencies. Fees
+  given a fee asset with `Fees.WithFeeAsset` hold their amount in that
+  currency instead, or zero and an empty currency when they hold none in it.
+  A derivatives exchange that charges fees in several currencies names the
+  settlement currency, in which profit and loss are counted, since the futures
+  position tracker subtracts `Fee` from them. An update that sets only `Fee`
+  and `FeeAsset` then leaves them alone. Exchanges that do not report `Fees`
+  keep setting `Fee` and `FeeAsset` as before.

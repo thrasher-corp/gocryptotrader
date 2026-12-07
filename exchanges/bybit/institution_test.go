@@ -12,9 +12,7 @@ import (
 
 func TestGetInstitutionWhitelistIP(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetInstitutionWhitelistIP(t.Context())
 	require.NoError(t, err, "GetInstitutionWhitelistIP must not error")
 	if mockTests {
@@ -50,9 +48,7 @@ func TestGetInstitutionIPChangeLog(t *testing.T) {
 	_, err = e.GetInstitutionIPChangeLog(t.Context(), &InstitutionIPChangeLogRequest{StartTime: time.Date(2026, 5, 22, 0, 0, 0, 0, time.UTC), EndTime: time.Date(2026, 5, 21, 0, 0, 0, 0, time.UTC)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetInstitutionIPChangeLog must reject a start time after the end time")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetInstitutionIPChangeLog(t.Context(), &InstitutionIPChangeLogRequest{
 		StartTime: time.Date(2026, 5, 21, 0, 0, 0, 0, time.UTC),
 		EndTime:   time.Date(2026, 5, 22, 0, 0, 0, 0, time.UTC),

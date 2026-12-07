@@ -64,6 +64,9 @@ func TestRequestDemoTradingFunds(t *testing.T) {
 		})
 		return
 	}
+	if e.HTTPRecording {
+		t.Skip("The mocked request is not sent while recording, as it would add funds to the account")
+	}
 	// The mock serves every URL key, the demo trading host's RestSandbox included
 	err = e.RequestDemoTradingFunds(t.Context(), &DemoTradingFundsRequest{
 		AdjustType: 1,
@@ -77,9 +80,7 @@ func TestRequestDemoTradingFunds(t *testing.T) {
 
 func TestCreateDemoAccount(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CreateDemoAccount(t.Context())
 	require.NoError(t, err, "CreateDemoAccount must not error")
 	if mockTests {

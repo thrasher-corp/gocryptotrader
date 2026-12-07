@@ -25,9 +25,7 @@ func TestPlaceOrder(t *testing.T) {
 	_, err = e.PlaceOrder(t.Context(), &PlaceOrderRequest{})
 	require.ErrorIs(t, err, errCategoryNotSet, "PlaceOrder must reject a request without a category")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	for _, tc := range []struct {
 		name string
 		req  *PlaceOrderRequest
@@ -120,9 +118,7 @@ func TestAmendOrder(t *testing.T) {
 	_, err = e.AmendOrder(t.Context(), &AmendOrderRequest{})
 	require.ErrorIs(t, err, errCategoryNotSet, "AmendOrder must reject a request without a category")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	cancel := 0.0
 	result, err := e.AmendOrder(t.Context(), &AmendOrderRequest{Category: cLinear, Symbol: "ETHPERP", OrderLinkID: "linear-004", TriggerPrice: 1145, Quantity: 0.15, Price: 1050, TakeProfit: &cancel, StopLoss: &cancel})
 	require.NoError(t, err, "AmendOrder must not error")
@@ -187,9 +183,7 @@ func TestCancelTradeOrder(t *testing.T) {
 	_, err = e.CancelTradeOrder(t.Context(), &CancelOrderRequest{})
 	require.ErrorIs(t, err, errCategoryNotSet, "CancelTradeOrder must reject a request without a category")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	ensureTradablePairs(t)
 	for _, tc := range []struct {
 		name string
@@ -262,9 +256,7 @@ func TestGetOpenOrders(t *testing.T) {
 	_, err = e.GetOpenOrders(t.Context(), &OpenOrdersRequest{})
 	require.ErrorIs(t, err, errCategoryNotSet, "GetOpenOrders must reject a request without a category")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	for _, tc := range []struct {
 		name string
 		req  *OpenOrdersRequest
@@ -510,9 +502,7 @@ func TestCancelAllTradeOrders(t *testing.T) {
 	_, err = e.CancelAllTradeOrders(t.Context(), &CancelAllOrdersRequest{})
 	require.ErrorIs(t, err, errCategoryNotSet, "CancelAllTradeOrders must reject a request without a category")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	for _, tc := range []struct {
 		name string
 		req  *CancelAllOrdersRequest
@@ -574,9 +564,7 @@ func TestGetTradeOrderHistory(t *testing.T) {
 	_, err = e.GetTradeOrderHistory(t.Context(), &OrderHistoryRequest{Category: cSpot, StartTime: time.UnixMilli(1788739200000), EndTime: time.UnixMilli(1788220800000)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetTradeOrderHistory must reject a start time after the end time")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	for _, tc := range []struct {
 		name string
 		req  *OrderHistoryRequest
@@ -835,9 +823,7 @@ func TestGetExecution(t *testing.T) {
 	_, err = e.GetExecution(t.Context(), &ExecutionRequest{Category: cSpot, StartTime: time.UnixMilli(1788307200000), EndTime: time.UnixMilli(1788220800000)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetExecution must reject a start time after the end time")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	for _, tc := range []struct {
 		name string
 		req  *ExecutionRequest
@@ -1044,10 +1030,8 @@ func TestPlaceBatchOrder(t *testing.T) { //nolint:tparallel // Cases run in orde
 		})
 	}
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
-	if mockTests {
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+	if mockTests && !e.HTTPRecording {
 		_, err = e.PlaceBatchOrder(t.Context(), &BatchPlaceOrderRequest{Category: cSpot, Request: []BatchPlaceOrderItem{
 			{Symbol: "BTCUSDT", IsLeverage: true, Side: "Buy", OrderType: "Limit", Quantity: 0.05, Price: 30000, TimeInForce: "GTC", OrderLinkID: "spot-btc-03"},
 		}})
@@ -1203,10 +1187,8 @@ func TestBatchAmendOrder(t *testing.T) { //nolint:tparallel // Cases share e or 
 		})
 	}
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
-	if mockTests {
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+	if mockTests && !e.HTTPRecording {
 		// Cases share e, which is called again below, so they run in order
 		for _, tc := range []struct {
 			name    string
@@ -1333,10 +1315,8 @@ func TestCancelBatchOrder(t *testing.T) {
 		assert.Nil(t, result, "CancelBatchOrder should return no result for a reply it cannot match to its orders")
 	})
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
-	if mockTests {
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+	if mockTests && !e.HTTPRecording {
 		_, err = e.CancelBatchOrder(t.Context(), &BatchCancelOrderRequest{Category: cOption, Request: []BatchCancelOrderItem{
 			{Symbol: "BTC-26NOV24-92000-C", OrderID: "b551f227-7059-4fb5-a6a6-699c04dbd2f2"},
 		}})
@@ -1417,7 +1397,7 @@ func TestBatchCancelOrderItemPayload(t *testing.T) {
 
 func TestSendBatchOrderRequest(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
+	if !mockTests || e.HTTPRecording {
 		t.Skip("sendBatchOrderRequest's failure cases need crafted replies, and its success case changes orders")
 	}
 	var result BatchOrderResponse
@@ -1541,9 +1521,7 @@ func TestGetBorrowQuota(t *testing.T) {
 	_, err = e.GetBorrowQuota(t.Context(), &BorrowQuotaRequest{Category: cSpot, Symbol: "BTCUSDT"})
 	require.ErrorIs(t, err, order.ErrSideIsInvalid, "GetBorrowQuota must reject a request without a side")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetBorrowQuota(t.Context(), &BorrowQuotaRequest{Category: cSpot, Symbol: "BTCUSDT", Side: "Buy"})
 	require.NoError(t, err, "GetBorrowQuota must not error")
 	if mockTests {
@@ -1569,9 +1547,7 @@ func TestSetDisconnectCancelAll(t *testing.T) { //nolint:tparallel // Cases shar
 	err = e.SetDisconnectCancelAll(t.Context(), &SetDisconnectCancelAllRequest{TimeWindow: time.Millisecond * 500})
 	require.ErrorIs(t, err, errDisconnectTimeWindowNotSet, "SetDisconnectCancelAll must reject a window under a second")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	ctx := t.Context()
 	// Cases share e, so they run in order
 	for _, req := range []*SetDisconnectCancelAllRequest{
@@ -1591,9 +1567,7 @@ func TestPreCheckOrder(t *testing.T) {
 	_, err = e.PreCheckOrder(t.Context(), &PlaceOrderRequest{})
 	require.ErrorIs(t, err, errCategoryNotSet, "PreCheckOrder must reject a request without a category")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.PreCheckOrder(t.Context(), &PlaceOrderRequest{Category: cLinear, Symbol: "BTCUSDT", Side: "Buy", OrderType: "Limit", Quantity: 0.01, Price: 28000, TimeInForce: "GTC", OrderLinkID: "test129"})
 	require.NoError(t, err, "PreCheckOrder must not error")
 	if mockTests {

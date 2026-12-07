@@ -20,9 +20,7 @@ func TestGetAffiliateUserList(t *testing.T) {
 	_, err = e.GetAffiliateUserList(t.Context(), &AffiliateUserListRequest{StartDate: end, EndDate: start})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetAffiliateUserList must reject a start date after the end date")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	for _, tc := range []struct {
 		name string
 		req  *AffiliateUserListRequest
@@ -172,9 +170,7 @@ func TestGetAffiliateUserInfo(t *testing.T) {
 	_, err = e.GetAffiliateUserInfo(t.Context(), &AffiliateUserInfoRequest{Coin: currency.USDT})
 	require.ErrorIs(t, err, errClientUIDRequired, "GetAffiliateUserInfo must reject a missing client UID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetAffiliateUserInfo(t.Context(), &AffiliateUserInfoRequest{UID: "100000013", Coin: currency.USDT, Business: "1"})
 	require.NoError(t, err, "GetAffiliateUserInfo must not error")
 	if mockTests {
@@ -231,9 +227,7 @@ func TestGetAffiliateSubAffiliateList(t *testing.T) {
 	_, err = e.GetAffiliateSubAffiliateList(t.Context(), &AffiliateSubAffiliateListRequest{StartDate: end, EndDate: start})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetAffiliateSubAffiliateList must reject a start date after the end date")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetAffiliateSubAffiliateList(t.Context(), &AffiliateSubAffiliateListRequest{
 		Cursor:         "eyJsYXN0SWQiOiIxMDAwMCJ9",
 		Size:           1,

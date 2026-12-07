@@ -203,9 +203,7 @@ func TestGetInstitutionalLoanOrders(t *testing.T) {
 	_, err = e.GetInstitutionalLoanOrders(t.Context(), &InstitutionalLoanOrdersRequest{StartTime: time.Date(2023, 7, 20, 0, 0, 0, 0, time.UTC), EndTime: time.Date(2023, 7, 19, 0, 0, 0, 0, time.UTC)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetInstitutionalLoanOrders must reject a start time after the end time")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetInstitutionalLoanOrders(t.Context(), &InstitutionalLoanOrdersRequest{
 		OrderID:   "1468005106166530304",
 		StartTime: time.Date(2023, 7, 19, 0, 0, 0, 0, time.UTC),
@@ -303,9 +301,7 @@ func TestGetInstitutionalLoanRepaymentOrders(t *testing.T) {
 	_, err = e.GetInstitutionalLoanRepaymentOrders(t.Context(), &InstitutionalLoanRepaymentOrdersRequest{StartTime: time.Date(2022, 9, 15, 0, 0, 0, 0, time.UTC), EndTime: time.Date(2022, 9, 14, 0, 0, 0, 0, time.UTC)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetInstitutionalLoanRepaymentOrders must reject a start time after the end time")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetInstitutionalLoanRepaymentOrders(t.Context(), &InstitutionalLoanRepaymentOrdersRequest{
 		StartTime: time.Date(2022, 9, 14, 0, 0, 0, 0, time.UTC),
 		EndTime:   time.Date(2022, 9, 15, 0, 0, 0, 0, time.UTC),
@@ -334,9 +330,7 @@ func TestGetInstitutionalLoanRepaymentOrders(t *testing.T) {
 
 func TestGetInstitutionalLoanLoanToValue(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetInstitutionalLoanLoanToValue(t.Context())
 	require.NoError(t, err, "GetInstitutionalLoanLoanToValue must not error")
 	if mockTests {
@@ -401,12 +395,10 @@ func TestBindOrUnbindUID(t *testing.T) { //nolint:tparallel // Cases share e wit
 		})
 	}
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.BindOrUnbindUID(t.Context(), "100000002", "0")
 	require.NoError(t, err, "BindOrUnbindUID must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &BindOrUnbindUIDResponse{
 			UID:     "100000002",
 			Operate: "0",
@@ -431,9 +423,7 @@ func TestRepayInstitutionalLoan(t *testing.T) {
 	_, err = e.RepayInstitutionalLoan(t.Context(), currency.USDT, 0)
 	require.ErrorIs(t, err, limits.ErrAmountBelowMin, "RepayInstitutionalLoan must reject a zero quantity")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.RepayInstitutionalLoan(t.Context(), currency.USDT, 500000)
 	require.NoError(t, err, "RepayInstitutionalLoan must not error")
 	if mockTests {
@@ -448,9 +438,7 @@ func TestRepayInstitutionalLoan(t *testing.T) {
 
 func TestGetInstitutionalLoanCoinDeltaAmount(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetInstitutionalLoanCoinDeltaAmount(t.Context(), currency.BTC)
 	require.NoError(t, err, "GetInstitutionalLoanCoinDeltaAmount must not error")
 	if mockTests {
@@ -475,9 +463,7 @@ func TestGetInstitutionalLoanCoinDeltaAmount(t *testing.T) {
 
 func TestGetInstitutionalLoanDelayLiquidationStatus(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetInstitutionalLoanDelayLiquidationStatus(t.Context())
 	require.NoError(t, err, "GetInstitutionalLoanDelayLiquidationStatus must not error")
 	if mockTests {

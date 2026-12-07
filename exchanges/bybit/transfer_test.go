@@ -34,8 +34,8 @@ func TestCreateInternalTransfer(t *testing.T) {
 	_, err = e.CreateInternalTransfer(t.Context(), arg)
 	require.ErrorIs(t, err, errMissingAccountType, "CreateInternalTransfer must reject an empty to account type")
 
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
 		arg.TransferID = uuid.NewV7()
 	}
 	arg.ToAccountType = "FUND"
@@ -59,9 +59,7 @@ func TestGetInternalTransferRecords(t *testing.T) {
 	_, err = e.GetInternalTransferRecords(t.Context(), &InternalTransferRecordsRequest{StartTime: time.UnixMilli(1667283263000), EndTime: time.UnixMilli(1667200000000)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetInternalTransferRecords must reject a reversed window")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetInternalTransferRecords(t.Context(), &InternalTransferRecordsRequest{TransferID: "018bd458-dba0-728b-b5b6-ecd5bd296528", Coin: currency.BTC})
 	require.NoError(t, err, "GetInternalTransferRecords must not error")
 	t.Run("every filter", func(t *testing.T) {
@@ -143,8 +141,8 @@ func TestCreateUniversalTransfer(t *testing.T) {
 	_, err = e.CreateUniversalTransfer(t.Context(), arg)
 	require.ErrorIs(t, err, errMissingAccountType, "CreateUniversalTransfer must reject an empty to account type")
 
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
 		arg.TransferID = uuid.NewV7()
 	}
 	arg.ToAccountType = "UNIFIED"
@@ -250,9 +248,7 @@ func TestGetTransferableCoin(t *testing.T) {
 	_, err = e.GetTransferableCoin(t.Context(), "FUND", "")
 	require.ErrorIs(t, err, errMissingAccountType, "GetTransferableCoin must reject an empty to account type")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetTransferableCoin(t.Context(), "FUND", "UNIFIED")
 	require.NoError(t, err, "GetTransferableCoin must not error")
 	if mockTests {

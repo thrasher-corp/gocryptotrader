@@ -609,9 +609,7 @@ func TestPlaceAdvancedEarnOrder(t *testing.T) {
 	_, err = e.PlaceAdvancedEarnOrder(t.Context(), &AdvancedEarnPlaceOrderRequest{})
 	require.ErrorIs(t, err, errCategoryNotSet, "PlaceAdvancedEarnOrder must reject an invalid request")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	for _, tc := range []struct {
 		name string
 		req  *AdvancedEarnPlaceOrderRequest
@@ -868,9 +866,7 @@ func TestGetAdvancedEarnPositionInfo(t *testing.T) {
 	_, err = e.GetAdvancedEarnPositionInfo(t.Context(), &AdvancedEarnPositionInfoRequest{})
 	require.ErrorIs(t, err, errCategoryNotSet, "GetAdvancedEarnPositionInfo must require a category")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	for _, tc := range []struct {
 		req *AdvancedEarnPositionInfoRequest
 		exp *AdvancedEarnPositionInfoResponse
@@ -1018,9 +1014,7 @@ func TestGetAdvancedEarnOrderInfo(t *testing.T) {
 	})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetAdvancedEarnOrderInfo must reject a start time after the end time")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	for _, tc := range []struct {
 		req *AdvancedEarnOrderInfoRequest
 		exp *AdvancedEarnOrderInfoResponse
@@ -1385,9 +1379,7 @@ func TestGetAdvancedEarnRedeemEstimatedAmount(t *testing.T) {
 	_, err = e.GetAdvancedEarnRedeemEstimatedAmount(t.Context(), AdvancedEarnCategorySmartLeverage, nil)
 	require.ErrorIs(t, err, errAdvancedEarnPositionIDNotSet, "GetAdvancedEarnRedeemEstimatedAmount must require a position ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	for _, tc := range []struct {
 		category    string
 		positionIDs []string
@@ -1591,9 +1583,7 @@ func TestAddLiquidity(t *testing.T) {
 	req.BaseAccountType = "UNIFIED"
 	req.Leverage = 2
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.AddLiquidity(t.Context(), req)
 	require.NoError(t, err, "AddLiquidity must not error")
 	if mockTests {
@@ -1620,9 +1610,7 @@ func TestRemoveLiquidity(t *testing.T) {
 	req.RemoveRate = 50
 	req.RemoveType = "Normal"
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.RemoveLiquidity(t.Context(), req)
 	require.NoError(t, err, "RemoveLiquidity must not error")
 	if mockTests {
@@ -1648,9 +1636,7 @@ func TestReinvestLiquidityMining(t *testing.T) {
 	req.PositionID = "1498"
 	req.Leverage = 2
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.ReinvestLiquidityMining(t.Context(), req)
 	require.NoError(t, err, "ReinvestLiquidityMining must not error")
 	if mockTests {
@@ -1681,9 +1667,7 @@ func TestAddLiquidityMiningMargin(t *testing.T) {
 	require.ErrorIs(t, err, errMissingAccountType, "AddLiquidityMiningMargin must require an account type")
 	req.QuoteAccountType = "FUND"
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.AddLiquidityMiningMargin(t.Context(), req)
 	require.NoError(t, err, "AddLiquidityMiningMargin must not error")
 	if mockTests {
@@ -1723,17 +1707,13 @@ func TestClaimLiquidityMiningInterest(t *testing.T) {
 	err := e.ClaimLiquidityMiningInterest(t.Context(), "")
 	require.ErrorIs(t, err, errAdvancedEarnProductIDNotSet, "ClaimLiquidityMiningInterest must require a product ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	assert.NoError(t, e.ClaimLiquidityMiningInterest(t.Context(), "-1"), "ClaimLiquidityMiningInterest should not error")
 }
 
 func TestGetLiquidityMiningPositionInfo(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetLiquidityMiningPositionInfo(t.Context(), "5", currency.ETH)
 	require.NoError(t, err, "GetLiquidityMiningPositionInfo must not error")
 	require.NotNil(t, result, "GetLiquidityMiningPositionInfo must return a result")
@@ -1776,9 +1756,7 @@ func TestGetLiquidityMiningOrderInfo(t *testing.T) {
 	_, err = e.GetLiquidityMiningOrderInfo(t.Context(), &LiquidityMiningOrderInfoRequest{StartTime: time.UnixMilli(1775200000000), EndTime: time.UnixMilli(1775100000000)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetLiquidityMiningOrderInfo must reject a start time after the end time")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	for _, tc := range []struct {
 		name string
 		req  *LiquidityMiningOrderInfoRequest
@@ -1862,9 +1840,7 @@ func TestGetLiquidityMiningYieldRecords(t *testing.T) {
 	_, err = e.GetLiquidityMiningYieldRecords(t.Context(), &LiquidityMiningRecordsRequest{StartTime: time.UnixMilli(1775200000000), EndTime: time.UnixMilli(1775100000000)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetLiquidityMiningYieldRecords must reject a start time after the end time")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetLiquidityMiningYieldRecords(t.Context(), &LiquidityMiningRecordsRequest{
 		BaseCoin: currency.ETH, QuoteCoin: currency.USDT, StartTime: time.UnixMilli(1775100000000), EndTime: time.UnixMilli(1775200000000),
 		Limit: 20, Cursor: "eyJpZCI6MTJ9",
@@ -1922,9 +1898,7 @@ func TestGetLiquidityMiningLiquidationRecords(t *testing.T) {
 	_, err := e.GetLiquidityMiningLiquidationRecords(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetLiquidityMiningLiquidationRecords must reject a nil request")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetLiquidityMiningLiquidationRecords(t.Context(), &LiquidityMiningRecordsRequest{BaseCoin: currency.BTC, Limit: 20})
 	require.NoError(t, err, "GetLiquidityMiningLiquidationRecords must not error")
 	require.NotNil(t, result, "GetLiquidityMiningLiquidationRecords must return a result")

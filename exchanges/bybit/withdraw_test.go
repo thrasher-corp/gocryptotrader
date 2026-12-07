@@ -21,9 +21,7 @@ func TestGetWithdrawalAddressList(t *testing.T) {
 	_, err := e.GetWithdrawalAddressList(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetWithdrawalAddressList must reject a nil request")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetWithdrawalAddressList(t.Context(), &WithdrawalAddressListRequest{Chain: "ETH"})
 	require.NoError(t, err, "GetWithdrawalAddressList must not error")
 	t.Run("universal addresses", func(t *testing.T) {
@@ -107,9 +105,7 @@ func TestGetWithdrawalRecords(t *testing.T) {
 	_, err = e.GetWithdrawalRecords(t.Context(), &WithdrawalRecordsRequest{StartTime: time.UnixMilli(1742738305000), EndTime: time.UnixMilli(1742700000000)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetWithdrawalRecords must reject a reversed window")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetWithdrawalRecords(t.Context(), &WithdrawalRecordsRequest{Coin: currency.LTC, Limit: 10})
 	require.NoError(t, err, "GetWithdrawalRecords must not error")
 	t.Run("every filter", func(t *testing.T) {
@@ -190,9 +186,7 @@ func TestGetWithdrawalRecords(t *testing.T) {
 
 func TestGetAvailableVirtualAssetServiceProviders(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetAvailableVirtualAssetServiceProviders(t.Context())
 	require.NoError(t, err, "GetAvailableVirtualAssetServiceProviders must not error")
 	if mockTests {
@@ -262,9 +256,7 @@ func TestWithdrawCurrency(t *testing.T) {
 	require.NoError(t, err, "WithdrawCurrency must not error for a withdrawal with a timestamp")
 	assert.Equal(t, float64(given.UnixMilli()), sent["timestamp"], "WithdrawCurrency should send the timestamp it is given")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	isSelfWallet := true
 	arg.Tag = "memo1"
 	arg.FeeType = 1
@@ -371,9 +363,7 @@ func TestCancelWithdrawal(t *testing.T) {
 	_, err := e.CancelWithdrawal(t.Context(), "")
 	require.ErrorIs(t, err, errMissingWithdrawalID, "CancelWithdrawal must reject an empty withdrawal ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CancelWithdrawal(t.Context(), "12314")
 	require.NoError(t, err, "CancelWithdrawal must not error")
 	if mockTests {

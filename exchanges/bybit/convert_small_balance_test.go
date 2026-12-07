@@ -18,9 +18,7 @@ func TestGetSmallBalanceCoins(t *testing.T) {
 	_, err := e.GetSmallBalanceCoins(t.Context(), "", currency.XRP)
 	require.ErrorIs(t, err, errMissingAccountType, "GetSmallBalanceCoins must reject an empty account type")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSmallBalanceCoins(t.Context(), "eb_convert_uta", currency.XRP)
 	require.NoError(t, err, "GetSmallBalanceCoins must not error")
 	if mockTests {
@@ -63,9 +61,7 @@ func TestRequestSmallBalanceQuote(t *testing.T) {
 	_, err = e.RequestSmallBalanceQuote(t.Context(), arg)
 	require.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "RequestSmallBalanceQuote must reject an empty to coin")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	arg.ToCoin = currency.USDC
 	result, err := e.RequestSmallBalanceQuote(t.Context(), arg)
 	require.NoError(t, err, "RequestSmallBalanceQuote must not error")
@@ -136,9 +132,7 @@ func TestConfirmSmallBalanceQuote(t *testing.T) {
 	_, err := e.ConfirmSmallBalanceQuote(t.Context(), "")
 	require.ErrorIs(t, err, errQuoteIDRequired, "ConfirmSmallBalanceQuote must reject an empty quote ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.ConfirmSmallBalanceQuote(t.Context(), "1010075157602517596339322880")
 	require.NoError(t, err, "ConfirmSmallBalanceQuote must not error")
 	if mockTests {

@@ -20,9 +20,7 @@ func TestSetAPIRateLimit(t *testing.T) {
 	_, err = e.SetAPIRateLimit(t.Context(), []SetAPIRateLimitRequest{{UIDs: []string{"100000002"}, BusinessType: "SPOT"}})
 	require.ErrorIs(t, err, errRateRequired, "SetAPIRateLimit must reject a missing rate")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.SetAPIRateLimit(t.Context(), []SetAPIRateLimitRequest{
 		{UIDs: []string{"100000002", "100000003"}, BusinessType: "SPOT", Rate: 600},
 		{UIDs: []string{"100000004"}, BusinessType: "DERIVATIVES", Rate: 2000},
@@ -57,9 +55,7 @@ func TestGetAPIRateLimit(t *testing.T) {
 	_, err := e.GetAPIRateLimit(t.Context())
 	require.ErrorIs(t, err, errMembersIDsNotSet, "GetAPIRateLimit must reject missing UIDs")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetAPIRateLimit(t.Context(), "100000002")
 	require.NoError(t, err, "GetAPIRateLimit must not error")
 	if mockTests {
@@ -85,9 +81,7 @@ func TestGetAPIRateLimit(t *testing.T) {
 
 func TestGetAPIRateLimitCap(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetAPIRateLimitCap(t.Context())
 	require.NoError(t, err, "GetAPIRateLimitCap must not error")
 	if mockTests {
@@ -124,9 +118,7 @@ func TestGetAllAPIRateLimits(t *testing.T) {
 	_, err := e.GetAllAPIRateLimits(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetAllAPIRateLimits must reject a nil request")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetAllAPIRateLimits(t.Context(), &AllAPIRateLimitsRequest{Limit: 2, Cursor: "MTAwMDAwMDAx", UIDs: []string{"100000002", "100000005"}})
 	require.NoError(t, err, "GetAllAPIRateLimits must not error")
 	if mockTests {

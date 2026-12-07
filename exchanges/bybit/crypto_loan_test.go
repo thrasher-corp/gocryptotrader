@@ -89,9 +89,7 @@ func TestGetCryptoLoanMaxCollateralReductionAmount(t *testing.T) {
 	_, err := e.GetCryptoLoanMaxCollateralReductionAmount(t.Context(), currency.EMPTYCODE)
 	require.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "GetCryptoLoanMaxCollateralReductionAmount must reject an empty coin")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetCryptoLoanMaxCollateralReductionAmount(t.Context(), currency.BTC)
 	require.NoError(t, err, "GetCryptoLoanMaxCollateralReductionAmount must not error")
 	if mockTests {
@@ -115,9 +113,7 @@ func TestAdjustCryptoLoanCollateralAmount(t *testing.T) {
 	_, err = e.AdjustCryptoLoanCollateralAmount(t.Context(), &AdjustCryptoLoanCollateralAmountRequest{Currency: currency.BTC, Amount: 0.08})
 	require.ErrorIs(t, err, errCollateralAdjustmentDirectionRequired, "AdjustCryptoLoanCollateralAmount must reject an empty direction")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.AdjustCryptoLoanCollateralAmount(t.Context(), &AdjustCryptoLoanCollateralAmountRequest{Currency: currency.BTC, Amount: 0.08, Direction: "1"})
 	require.NoError(t, err, "AdjustCryptoLoanCollateralAmount must not error")
 	if mockTests {
@@ -135,9 +131,7 @@ func TestGetCryptoLoanCollateralAdjustmentHistory(t *testing.T) {
 	_, err := e.GetCryptoLoanCollateralAdjustmentHistory(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetCryptoLoanCollateralAdjustmentHistory must reject a nil request")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetCryptoLoanCollateralAdjustmentHistory(t.Context(), &CryptoLoanCollateralAdjustmentHistoryRequest{
 		AdjustID:           "27511",
 		CollateralCurrency: currency.BTC,
@@ -169,9 +163,7 @@ func TestGetCryptoLoanCollateralAdjustmentHistory(t *testing.T) {
 
 func TestGetCryptoLoanPosition(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetCryptoLoanPosition(t.Context())
 	require.NoError(t, err, "GetCryptoLoanPosition must not error")
 	if mockTests {
@@ -240,9 +232,7 @@ func TestGetCryptoLoanMaxLoanAmount(t *testing.T) {
 	_, err = e.GetCryptoLoanMaxLoanAmount(t.Context(), currency.BTC, []CryptoLoanCollateral{{Currency: currency.USDT}})
 	require.ErrorIs(t, err, limits.ErrAmountBelowMin, "GetCryptoLoanMaxLoanAmount must reject a zero collateral amount")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetCryptoLoanMaxLoanAmount(t.Context(), currency.BTC, []CryptoLoanCollateral{{Currency: currency.USDT, Amount: 10000}})
 	require.NoError(t, err, "GetCryptoLoanMaxLoanAmount must not error")
 	if mockTests {
@@ -263,9 +253,7 @@ func TestGetFlexibleLoanAvailableInventory(t *testing.T) {
 	_, err := e.GetFlexibleLoanAvailableInventory(t.Context(), currency.EMPTYCODE)
 	require.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "GetFlexibleLoanAvailableInventory must reject an empty coin")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFlexibleLoanAvailableInventory(t.Context(), currency.USDT)
 	require.NoError(t, err, "GetFlexibleLoanAvailableInventory must not error")
 	if mockTests {
@@ -289,9 +277,7 @@ func TestBorrowFlexibleLoan(t *testing.T) {
 	_, err = e.BorrowFlexibleLoan(t.Context(), &BorrowFlexibleLoanRequest{LoanCurrency: currency.BTC})
 	require.ErrorIs(t, err, limits.ErrAmountBelowMin, "BorrowFlexibleLoan must reject a zero loan amount")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.BorrowFlexibleLoan(t.Context(), &BorrowFlexibleLoanRequest{
 		LoanCurrency:   currency.BTC,
 		LoanAmount:     0.1,
@@ -315,9 +301,7 @@ func TestRepayFlexibleLoan(t *testing.T) {
 	_, err = e.RepayFlexibleLoan(t.Context(), currency.BTC, 0)
 	require.ErrorIs(t, err, limits.ErrAmountBelowMin, "RepayFlexibleLoan must reject a zero amount")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.RepayFlexibleLoan(t.Context(), currency.BTC, 0.005)
 	require.NoError(t, err, "RepayFlexibleLoan must not error")
 	if mockTests {
@@ -341,9 +325,7 @@ func TestRepayFlexibleLoanWithCollateral(t *testing.T) {
 	err = e.RepayFlexibleLoanWithCollateral(t.Context(), &RepayFlexibleLoanWithCollateralRequest{LoanCurrency: currency.BTC, CollateralCoins: []currency.Code{currency.USDT}})
 	require.ErrorIs(t, err, limits.ErrAmountBelowMin, "RepayFlexibleLoanWithCollateral must reject a zero amount")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	err = e.RepayFlexibleLoanWithCollateral(t.Context(), &RepayFlexibleLoanWithCollateralRequest{
 		LoanCurrency:    currency.BTC,
 		CollateralCoins: []currency.Code{currency.USDT, currency.ETH},
@@ -354,9 +336,7 @@ func TestRepayFlexibleLoanWithCollateral(t *testing.T) {
 
 func TestGetFlexibleLoans(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFlexibleLoans(t.Context(), currency.ETH)
 	require.NoError(t, err, "GetFlexibleLoans must not error")
 	if mockTests {
@@ -382,9 +362,7 @@ func TestGetFlexibleLoanBorrowingHistory(t *testing.T) {
 	_, err := e.GetFlexibleLoanBorrowingHistory(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetFlexibleLoanBorrowingHistory must reject a nil request")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFlexibleLoanBorrowingHistory(t.Context(), &FlexibleLoanBorrowingHistoryRequest{
 		OrderID:      "1364",
 		LoanCurrency: currency.BTC,
@@ -416,9 +394,7 @@ func TestGetFlexibleLoanRepaymentHistory(t *testing.T) {
 	_, err := e.GetFlexibleLoanRepaymentHistory(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetFlexibleLoanRepaymentHistory must reject a nil request")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFlexibleLoanRepaymentHistory(t.Context(), &FlexibleLoanRepaymentHistoryRequest{
 		RepayID:      "1773",
 		LoanCurrency: currency.BTC,
@@ -567,9 +543,7 @@ func TestGetFixedLoanAvailableInventory(t *testing.T) {
 	_, err = e.GetFixedLoanAvailableInventory(t.Context(), &FixedLoanAvailableInventoryRequest{Currency: currency.USDT, TermInDays: 7})
 	require.ErrorIs(t, err, errAnnualRateRequired, "GetFixedLoanAvailableInventory must reject an empty annual rate")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFixedLoanAvailableInventory(t.Context(), &FixedLoanAvailableInventoryRequest{Currency: currency.USDT, TermInDays: 7, AnnualRate: 0.02})
 	require.NoError(t, err, "GetFixedLoanAvailableInventory must not error")
 	if mockTests {
@@ -599,9 +573,7 @@ func TestCreateFixedLoanBorrowOrder(t *testing.T) {
 	_, err = e.CreateFixedLoanBorrowOrder(t.Context(), &CreateFixedLoanBorrowOrderRequest{OrderCurrency: currency.ETH, OrderAmount: 1.5, AnnualRate: 0.022})
 	require.ErrorIs(t, err, errLoanTermRequired, "CreateFixedLoanBorrowOrder must reject an empty term")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CreateFixedLoanBorrowOrder(t.Context(), &CreateFixedLoanBorrowOrderRequest{
 		OrderCurrency:  currency.ETH,
 		OrderAmount:    1.5,
@@ -627,9 +599,7 @@ func TestRenewFixedLoanBorrowOrder(t *testing.T) {
 	_, err := e.RenewFixedLoanBorrowOrder(t.Context(), "", nil)
 	require.ErrorIs(t, err, errLoanIDRequired, "RenewFixedLoanBorrowOrder must reject an empty loan ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.RenewFixedLoanBorrowOrder(t.Context(), "2364", []CryptoLoanCollateral{{Currency: currency.BTC, Amount: 0.01}})
 	require.NoError(t, err, "RenewFixedLoanBorrowOrder must not error")
 	if mockTests {
@@ -675,9 +645,7 @@ func TestCreateFixedLoanSupplyOrder(t *testing.T) {
 	_, err = e.CreateFixedLoanSupplyOrder(t.Context(), &CreateFixedLoanSupplyOrderRequest{OrderCurrency: currency.USDT, OrderAmount: 1020, AnnualRate: 0.01})
 	require.ErrorIs(t, err, errLoanTermRequired, "CreateFixedLoanSupplyOrder must reject an empty term")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CreateFixedLoanSupplyOrder(t.Context(), &CreateFixedLoanSupplyOrderRequest{
 		OrderCurrency:   currency.USDT,
 		OrderAmount:     1020,
@@ -701,9 +669,7 @@ func TestCancelFixedLoanBorrowOrder(t *testing.T) {
 	err := e.CancelFixedLoanBorrowOrder(t.Context(), "")
 	require.ErrorIs(t, err, order.ErrOrderIDNotSet, "CancelFixedLoanBorrowOrder must reject an empty order ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	assert.NoError(t, e.CancelFixedLoanBorrowOrder(t.Context(), "13010"), "CancelFixedLoanBorrowOrder should not error")
 }
 
@@ -712,9 +678,7 @@ func TestCancelFixedLoanSupplyOrder(t *testing.T) {
 	err := e.CancelFixedLoanSupplyOrder(t.Context(), "", "0")
 	require.ErrorIs(t, err, order.ErrOrderIDNotSet, "CancelFixedLoanSupplyOrder must reject an empty order ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	assert.NoError(t, e.CancelFixedLoanSupplyOrder(t.Context(), "13564", "0"), "CancelFixedLoanSupplyOrder should not error")
 }
 
@@ -723,9 +687,7 @@ func TestGetFixedLoanBorrowContractInfo(t *testing.T) {
 	_, err := e.GetFixedLoanBorrowContractInfo(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetFixedLoanBorrowContractInfo must reject a nil request")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFixedLoanBorrowContractInfo(t.Context(), &FixedLoanBorrowContractInfoRequest{
 		OrderID:       "13007",
 		LoanID:        "571",
@@ -767,9 +729,7 @@ func TestGetFixedLoanSupplyContractInfo(t *testing.T) {
 	_, err := e.GetFixedLoanSupplyContractInfo(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetFixedLoanSupplyContractInfo must reject a nil request")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFixedLoanSupplyContractInfo(t.Context(), &FixedLoanSupplyContractInfoRequest{
 		OrderID:        "13564",
 		SupplyID:       "567",
@@ -840,9 +800,7 @@ func TestGetFixedLoanBorrowOrderInfo(t *testing.T) {
 	_, err := e.GetFixedLoanBorrowOrderInfo(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetFixedLoanBorrowOrderInfo must reject a nil request")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFixedLoanBorrowOrderInfo(t.Context(), &FixedLoanOrderInfoRequest{
 		OrderID:       "13010",
 		OrderCurrency: currency.USDT,
@@ -881,9 +839,7 @@ func TestGetFixedLoanRenewOrderInfo(t *testing.T) {
 	_, err := e.GetFixedLoanRenewOrderInfo(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetFixedLoanRenewOrderInfo must reject a nil request")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFixedLoanRenewOrderInfo(t.Context(), &FixedLoanRenewOrderInfoRequest{
 		OrderID:       "49",
 		OrderCurrency: currency.USDT,
@@ -919,9 +875,7 @@ func TestGetFixedLoanSupplyOrderInfo(t *testing.T) {
 	_, err := e.GetFixedLoanSupplyOrderInfo(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetFixedLoanSupplyOrderInfo must reject a nil request")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFixedLoanSupplyOrderInfo(t.Context(), &FixedLoanOrderInfoRequest{
 		OrderID:       "13564",
 		OrderCurrency: currency.USDT,
@@ -991,9 +945,7 @@ func TestRepayFixedLoan(t *testing.T) {
 	_, err := e.RepayFixedLoan(t.Context(), "", currency.EMPTYCODE)
 	require.ErrorIs(t, err, errLoanIDOrLoanCurrencyRequired, "RepayFixedLoan must reject neither a loan ID nor a loan coin")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	for _, tc := range []struct {
 		name         string
 		loanID       string
@@ -1027,9 +979,7 @@ func TestRepayFixedLoanWithCollateral(t *testing.T) {
 	err = e.RepayFixedLoanWithCollateral(t.Context(), &RepayFixedLoanWithCollateralRequest{LoanCurrency: currency.ETH, CollateralCoins: []currency.Code{currency.BTC}})
 	require.ErrorIs(t, err, limits.ErrAmountBelowMin, "RepayFixedLoanWithCollateral must reject a zero amount")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	err = e.RepayFixedLoanWithCollateral(t.Context(), &RepayFixedLoanWithCollateralRequest{
 		LoanID:          "571",
 		LoanCurrency:    currency.ETH,
@@ -1044,9 +994,7 @@ func TestGetFixedLoanRepaymentHistory(t *testing.T) {
 	_, err := e.GetFixedLoanRepaymentHistory(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetFixedLoanRepaymentHistory must reject a nil request")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFixedLoanRepaymentHistory(t.Context(), &FixedLoanRepaymentHistoryRequest{
 		RepayID:      "1782",
 		LoanCurrency: currency.ETH,

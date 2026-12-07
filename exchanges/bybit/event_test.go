@@ -294,9 +294,7 @@ func TestGetEventOrderHistory(t *testing.T) {
 	_, err = e.GetEventOrderHistory(t.Context(), &EventOrderHistoryRequest{StartTime: eventTestEnd, EndTime: eventTestStart})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetEventOrderHistory must reject a start time after the end time")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetEventOrderHistory(t.Context(), &EventOrderHistoryRequest{StartTime: eventTestStart, EndTime: eventTestEnd, Limit: 3, Cursor: eventTestCursor})
 	require.NoError(t, err, "GetEventOrderHistory must not error")
 	if mockTests {
@@ -422,9 +420,7 @@ func TestGetEventActiveOrders(t *testing.T) {
 	_, err := e.GetEventActiveOrders(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetEventActiveOrders must reject a nil request")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetEventActiveOrders(t.Context(), &EventActiveOrdersRequest{Limit: 3, Cursor: eventTestCursor})
 	require.NoError(t, err, "GetEventActiveOrders must not error")
 	if mockTests {
@@ -530,9 +526,7 @@ func TestGetEventPositionInfo(t *testing.T) {
 	_, err := e.GetEventPositionInfo(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetEventPositionInfo must reject a nil request")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetEventPositionInfo(t.Context(), &EventPositionInfoRequest{BaseCoin: currency.ETH, SettleCoin: currency.USDT, Limit: 2, Cursor: eventTestCursor})
 	require.NoError(t, err, "GetEventPositionInfo must not error")
 	if mockTests {
@@ -606,9 +600,7 @@ func TestGetEventSettlementRecords(t *testing.T) {
 	_, err = e.GetEventSettlementRecords(t.Context(), &EventSettlementRecordsRequest{Symbol: eventTestTargetSymbol, StartTime: eventTestEnd, EndTime: eventTestStart})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetEventSettlementRecords must reject a start time after the end time")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetEventSettlementRecords(t.Context(), &EventSettlementRecordsRequest{Symbol: eventTestTargetSymbol, StartTime: eventTestStart, EndTime: eventTestEnd, Limit: 1, Cursor: eventTestCursor})
 	require.NoError(t, err, "GetEventSettlementRecords must not error for a Target contract")
 	if mockTests {
@@ -710,9 +702,7 @@ func TestGetEventTradeHistory(t *testing.T) {
 	_, err = e.GetEventTradeHistory(t.Context(), &EventTradeHistoryRequest{Symbol: eventTestTargetSymbol, StartTime: eventTestEnd, EndTime: eventTestStart})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetEventTradeHistory must reject a start time after the end time")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetEventTradeHistory(t.Context(), &EventTradeHistoryRequest{Symbol: eventTestTargetSymbol, StartTime: eventTestStart, EndTime: eventTestEnd, Limit: 1, Cursor: eventTestCursor})
 	require.NoError(t, err, "GetEventTradeHistory must not error for a Target contract")
 	if mockTests {
@@ -832,9 +822,7 @@ func TestSubmitEventQuote(t *testing.T) {
 	_, err = e.SubmitEventQuote(t.Context(), &SubmitEventQuoteRequest{Symbol: eventTestTargetSymbol, OrderLinkID: "event-gct-001", GrossPayoutRatio: 3.4907})
 	require.ErrorIs(t, err, order.ErrAmountIsInvalid, "SubmitEventQuote must reject a zero amount")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.SubmitEventQuote(t.Context(), &SubmitEventQuoteRequest{Symbol: eventTestTargetSymbol, OrderLinkID: "event-gct-001", GrossPayoutRatio: 3.4907, Amount: 500})
 	require.NoError(t, err, "SubmitEventQuote must not error")
 	if mockTests {
@@ -848,9 +836,7 @@ func TestCancelEventQuote(t *testing.T) {
 	_, err := e.CancelEventQuote(t.Context(), "", "")
 	require.ErrorIs(t, err, order.ErrOrderIDNotSet, "CancelEventQuote must reject a request without an order ID or order link ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CancelEventQuote(t.Context(), eventTestOrderID, "event-gct-001")
 	require.NoError(t, err, "CancelEventQuote must not error")
 	if mockTests {

@@ -19,9 +19,7 @@ func TestSetDepositAccount(t *testing.T) {
 	_, err := e.SetDepositAccount(t.Context(), "")
 	require.ErrorIs(t, err, errMissingAccountType, "SetDepositAccount must reject an empty account type")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.SetDepositAccount(t.Context(), "FUND")
 	require.NoError(t, err, "SetDepositAccount must not error")
 	if mockTests {
@@ -41,9 +39,7 @@ func TestGetDepositRecords(t *testing.T) {
 	_, err = e.GetDepositRecords(t.Context(), &DepositRecordsRequest{StartTime: time.UnixMilli(1742728163000), EndTime: time.UnixMilli(1742700000000)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetDepositRecords must reject a reversed window")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetDepositRecords(t.Context(), &DepositRecordsRequest{})
 	require.NoError(t, err, "GetDepositRecords must not error")
 	t.Run("every filter", func(t *testing.T) {
@@ -143,9 +139,7 @@ func TestGetSubDepositRecords(t *testing.T) {
 	_, err = e.GetSubDepositRecords(t.Context(), &SubDepositRecordsRequest{SubMemberID: "12345", StartTime: time.UnixMilli(1742738340000), EndTime: time.UnixMilli(1742700000000)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetSubDepositRecords must reject a reversed window")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSubDepositRecords(t.Context(), &SubDepositRecordsRequest{SubMemberID: "12345"})
 	require.NoError(t, err, "GetSubDepositRecords must not error")
 	t.Run("every filter", func(t *testing.T) {
@@ -245,9 +239,7 @@ func TestGetInternalDepositRecordsOffChain(t *testing.T) {
 	_, err = e.GetInternalDepositRecordsOffChain(t.Context(), &InternalDepositRecordsRequest{StartTime: time.Unix(1705393280, 0), EndTime: time.Unix(1705300000, 0)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetInternalDepositRecordsOffChain must reject a reversed window")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetInternalDepositRecordsOffChain(t.Context(), &InternalDepositRecordsRequest{Coin: currency.ETH, Limit: 8})
 	require.NoError(t, err, "GetInternalDepositRecordsOffChain must not error")
 	t.Run("every filter", func(t *testing.T) {
@@ -314,9 +306,7 @@ func TestGetMasterDepositAddress(t *testing.T) {
 	_, err := e.GetMasterDepositAddress(t.Context(), currency.EMPTYCODE, "")
 	require.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "GetMasterDepositAddress must reject an empty coin")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetMasterDepositAddress(t.Context(), currency.USDT, "")
 	require.NoError(t, err, "GetMasterDepositAddress must not error")
 	if mockTests {
@@ -355,9 +345,7 @@ func TestGetSubDepositAddress(t *testing.T) {
 	_, err = e.GetSubDepositAddress(t.Context(), currency.USDT, "TON", "")
 	require.ErrorIs(t, err, errMemberIDRequired, "GetSubDepositAddress must reject an empty sub member ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSubDepositAddress(t.Context(), currency.USDT, "TON", "12345")
 	require.NoError(t, err, "GetSubDepositAddress must not error")
 	if mockTests {
@@ -416,9 +404,7 @@ func TestSubmitDepositOriginatorInfo(t *testing.T) {
 	_, err = e.SubmitDepositOriginatorInfo(t.Context(), arg)
 	require.ErrorIs(t, err, errLegalTypeRequired, "SubmitDepositOriginatorInfo must reject a questionnaire without a legal type")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	arg.SubAccountID = 100000002
 	arg.Questionnaire.LegalType = "individual"
 	arg.Questionnaire.TransactionPurpose = "Personal investment in long-term holdings"

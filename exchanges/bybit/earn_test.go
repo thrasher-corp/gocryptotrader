@@ -160,9 +160,7 @@ func TestPlaceEarnOrder(t *testing.T) {
 	_, err = e.PlaceEarnOrder(t.Context(), req)
 	require.ErrorIs(t, err, errSpecCodeRequired, "PlaceEarnOrder must reject an interest card without a spec code")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	for _, tc := range []struct {
 		name string
 		req  *PlaceEarnOrderRequest
@@ -244,9 +242,7 @@ func TestGetEarnOrderHistory(t *testing.T) {
 		})
 	}
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	for _, tc := range []struct {
 		name string
 		req  *EarnOrderHistoryRequest
@@ -329,9 +325,7 @@ func TestGetEarnStakedPosition(t *testing.T) {
 	_, err = e.GetEarnStakedPosition(t.Context(), &EarnStakedPositionRequest{})
 	require.ErrorIs(t, err, errCategoryNotSet, "GetEarnStakedPosition must reject an empty category")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	for _, tc := range []struct {
 		name string
 		req  *EarnStakedPositionRequest
@@ -410,9 +404,7 @@ func TestModifyEarnPosition(t *testing.T) {
 	err = e.ModifyEarnPosition(t.Context(), req)
 	require.ErrorIs(t, err, errPositionIDRequired, "ModifyEarnPosition must reject an empty position ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	err = e.ModifyEarnPosition(t.Context(), &ModifyEarnPositionRequest{Category: "OnChain", ProductID: 8, PositionID: 326, AutoReinvest: true})
 	assert.NoError(t, err, "ModifyEarnPosition should not error")
 }
@@ -573,9 +565,7 @@ func TestGetEarnCouponList(t *testing.T) {
 	_, err := e.GetEarnCouponList(t.Context(), "")
 	require.ErrorIs(t, err, errCategoryNotSet, "GetEarnCouponList must reject an empty category")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetEarnCouponList(t.Context(), "DualAssets")
 	require.NoError(t, err, "GetEarnCouponList must not error")
 	if mockTests {
@@ -686,9 +676,7 @@ func TestPlaceBYUSDTOrder(t *testing.T) {
 	_, err = e.PlaceBYUSDTOrder(t.Context(), req)
 	require.ErrorIs(t, err, errMissingAccountType, "PlaceBYUSDTOrder must reject an empty account type")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	req.AccountType = "FlexibleSaving"
 	result, err := e.PlaceBYUSDTOrder(t.Context(), req)
 	require.NoError(t, err, "PlaceBYUSDTOrder must not error")
@@ -712,9 +700,7 @@ func TestGetBYUSDTOrderList(t *testing.T) {
 	_, err = e.GetBYUSDTOrderList(t.Context(), &BYUSDTOrderListRequest{Coin: currency.NewCode("BYUSDT"), StartTime: time.Unix(1775260800, 0), EndTime: time.Unix(1775088000, 0)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetBYUSDTOrderList must reject a start time after the end time")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	for _, tc := range []struct {
 		name string
 		req  *BYUSDTOrderListRequest
@@ -800,9 +786,7 @@ func TestGetBYUSDTPositionInfo(t *testing.T) {
 	_, err := e.GetBYUSDTPositionInfo(t.Context(), currency.EMPTYCODE)
 	require.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "GetBYUSDTPositionInfo must reject an empty coin")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetBYUSDTPositionInfo(t.Context(), currency.NewCode("BYUSDT"))
 	require.NoError(t, err, "GetBYUSDTPositionInfo must not error")
 	if mockTests {
@@ -830,9 +814,7 @@ func TestGetBYUSDTDailyYieldRecords(t *testing.T) {
 	_, err = e.GetBYUSDTDailyYieldRecords(t.Context(), &BYUSDTYieldRecordsRequest{Coin: currency.NewCode("BYUSDT"), StartTime: time.Unix(1775260800, 0), EndTime: time.Unix(1775088000, 0)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetBYUSDTDailyYieldRecords must reject a start time after the end time")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	req := &BYUSDTYieldRecordsRequest{Coin: currency.NewCode("BYUSDT"), StartTime: time.Unix(1775088000, 0), EndTime: time.Unix(1775260800, 0), Limit: 5}
 	result, err := e.GetBYUSDTDailyYieldRecords(t.Context(), req)
 	require.NoError(t, err, "GetBYUSDTDailyYieldRecords must not error")
@@ -872,9 +854,7 @@ func TestGetBYUSDTHourlyYieldRecords(t *testing.T) {
 	_, err = e.GetBYUSDTHourlyYieldRecords(t.Context(), &BYUSDTYieldRecordsRequest{Coin: currency.NewCode("BYUSDT"), StartTime: time.Unix(1775260800, 0), EndTime: time.Unix(1775088000, 0)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetBYUSDTHourlyYieldRecords must reject a start time after the end time")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	req := &BYUSDTYieldRecordsRequest{Coin: currency.NewCode("BYUSDT"), StartTime: time.Unix(1775088000, 0), EndTime: time.Unix(1775260800, 0), Limit: 20}
 	result, err := e.GetBYUSDTHourlyYieldRecords(t.Context(), req)
 	require.NoError(t, err, "GetBYUSDTHourlyYieldRecords must not error")
@@ -1037,9 +1017,7 @@ func TestPlaceFixedSavingOrder(t *testing.T) {
 	_, err = e.PlaceFixedSavingOrder(t.Context(), req)
 	require.ErrorIs(t, err, errOrderLinkIDMissing, "PlaceFixedSavingOrder must reject an empty order link ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	req.OrderLinkID = "usdt-fixdearn-001"
 	req.AutoInvest = true
 	result, err := e.PlaceFixedSavingOrder(t.Context(), req)
@@ -1069,9 +1047,7 @@ func TestRedeemFixedSaving(t *testing.T) {
 	_, err = e.RedeemFixedSaving(t.Context(), req)
 	require.ErrorIs(t, err, errPositionIDRequired, "RedeemFixedSaving must reject an empty position ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	req.PositionID = "19454"
 	result, err := e.RedeemFixedSaving(t.Context(), req)
 	require.NoError(t, err, "RedeemFixedSaving must not error")
@@ -1091,9 +1067,7 @@ func TestGetFixedSavingPositionInfo(t *testing.T) {
 	_, err := e.GetFixedSavingPositionInfo(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetFixedSavingPositionInfo must reject a nil request")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFixedSavingPositionInfo(t.Context(), &FixedSavingPositionInfoRequest{ProductID: "27", Category: "FundPool", Coin: currency.USDT})
 	require.NoError(t, err, "GetFixedSavingPositionInfo must not error")
 	if mockTests {
@@ -1145,9 +1119,7 @@ func TestGetFixedSavingOrderList(t *testing.T) {
 	_, err = e.GetFixedSavingOrderList(t.Context(), &FixedSavingOrderListRequest{StartTime: time.UnixMilli(1750900000000), EndTime: time.UnixMilli(1750600000000)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetFixedSavingOrderList must reject a start time after the end time")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	for _, tc := range []struct {
 		name string
 		req  *FixedSavingOrderListRequest
@@ -1243,9 +1215,7 @@ func TestSetFixedSavingAutoInvest(t *testing.T) {
 	err = e.SetFixedSavingAutoInvest(t.Context(), req)
 	require.ErrorIs(t, err, errAutoInvestStatusRequired, "SetFixedSavingAutoInvest must reject an empty status")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	req.Status = "Enable"
 	err = e.SetFixedSavingAutoInvest(t.Context(), req)
 	assert.NoError(t, err, "SetFixedSavingAutoInvest should not error")
@@ -1256,9 +1226,7 @@ func TestGetFlexibleSavingAutoSavings(t *testing.T) {
 	_, err := e.GetFlexibleSavingAutoSavings(t.Context(), []currency.Code{currency.BTC, currency.EMPTYCODE})
 	require.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "GetFlexibleSavingAutoSavings must reject an empty coin")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	for _, tc := range []struct {
 		name  string
 		coins []currency.Code
@@ -1322,9 +1290,7 @@ func TestSetFlexibleSavingAutoSavings(t *testing.T) {
 	err := e.SetFlexibleSavingAutoSavings(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "SetFlexibleSavingAutoSavings must reject a nil request")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	err = e.SetFlexibleSavingAutoSavings(t.Context(), &SetFlexibleSavingAutoSavingsRequest{Coin: currency.BTC, IsSelected: true, PurchaseImmediately: true})
 	assert.NoError(t, err, "SetFlexibleSavingAutoSavings should not error")
 }

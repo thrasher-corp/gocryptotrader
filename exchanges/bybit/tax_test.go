@@ -14,9 +14,7 @@ import (
 
 func TestGetUserRegisterDate(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetUserRegisterDate(t.Context())
 	require.NoError(t, err, "GetUserRegisterDate must not error")
 	require.NotNil(t, result, "GetUserRegisterDate must return a result")
@@ -50,9 +48,7 @@ func TestBatchCreateTaxReports(t *testing.T) {
 	req.SourceInstitution = "INST_A"
 	req.ExportFileType = "csv"
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.BatchCreateTaxReports(t.Context(), req)
 	require.NoError(t, err, "BatchCreateTaxReports must not error")
 	if mockTests {
@@ -67,9 +63,7 @@ func TestGetBatchTaxReportsStatus(t *testing.T) {
 	_, err := e.GetBatchTaxReportsStatus(t.Context(), "")
 	require.ErrorIs(t, err, errTaxBatchIDNotSet, "GetBatchTaxReportsStatus must require a batch ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetBatchTaxReportsStatus(t.Context(), "b5f4a3e2-1c8d-4f96-9a03-2e7b8c6d4f10")
 	require.NoError(t, err, "GetBatchTaxReportsStatus must not error")
 	require.NotNil(t, result, "GetBatchTaxReportsStatus must return a result")

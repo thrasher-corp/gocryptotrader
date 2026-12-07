@@ -29,9 +29,7 @@ func TestGetPreUpgradeOrderHistory(t *testing.T) {
 	_, err = e.GetPreUpgradeOrderHistory(t.Context(), &PreUpgradeOrderHistoryRequest{Category: cLinear, StartTime: preUpgradeTestEnd, EndTime: preUpgradeTestStart})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetPreUpgradeOrderHistory must reject a start after the end")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	for _, tc := range []struct {
 		name string
 		req  *PreUpgradeOrderHistoryRequest
@@ -141,9 +139,7 @@ func TestGetPreUpgradeTradeHistory(t *testing.T) {
 	_, err = e.GetPreUpgradeTradeHistory(t.Context(), &PreUpgradeTradeHistoryRequest{Category: cLinear, StartTime: preUpgradeTestEnd, EndTime: preUpgradeTestStart})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetPreUpgradeTradeHistory must reject a start after the end")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	for _, tc := range []struct {
 		name string
 		req  *PreUpgradeTradeHistoryRequest
@@ -231,9 +227,7 @@ func TestGetPreUpgradeClosedPNL(t *testing.T) {
 	_, err = e.GetPreUpgradeClosedPNL(t.Context(), &PreUpgradeClosedPNLRequest{Category: cLinear, Symbol: "BTCUSDT", StartTime: preUpgradeTestEnd, EndTime: preUpgradeTestStart})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetPreUpgradeClosedPNL must reject a start after the end")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetPreUpgradeClosedPNL(t.Context(), &PreUpgradeClosedPNLRequest{Category: cLinear, Symbol: "BTCUSDT", StartTime: preUpgradeTestStart, EndTime: preUpgradeTestEnd, Limit: 1, Cursor: "page_token=1"})
 	require.NoError(t, err, "GetPreUpgradeClosedPNL must not error")
 	if mockTests {
@@ -277,9 +271,7 @@ func TestGetPreUpgradeTransactionLog(t *testing.T) {
 	_, err = e.GetPreUpgradeTransactionLog(t.Context(), &PreUpgradeTransactionLogRequest{Category: cLinear, StartTime: preUpgradeTestEnd, EndTime: preUpgradeTestStart})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetPreUpgradeTransactionLog must reject a start after the end")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	for _, tc := range []struct {
 		name string
 		req  *PreUpgradeTransactionLogRequest
@@ -362,9 +354,7 @@ func TestGetPreUpgradeOptionDeliveryRecord(t *testing.T) {
 	_, err = e.GetPreUpgradeOptionDeliveryRecord(t.Context(), &PreUpgradeDeliveryRecordRequest{})
 	require.ErrorIs(t, err, errCategoryNotSet, "GetPreUpgradeOptionDeliveryRecord must reject an empty category")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetPreUpgradeOptionDeliveryRecord(t.Context(), &PreUpgradeDeliveryRecordRequest{Category: cOption, Symbol: "ETH-14JUN23-1750-C", ExpiryDate: time.Date(2023, 6, 14, 8, 0, 0, 0, time.UTC), Limit: 1, Cursor: "21"})
 	require.NoError(t, err, "GetPreUpgradeOptionDeliveryRecord must not error")
 	if mockTests {
@@ -397,9 +387,7 @@ func TestGetPreUpgradeUSDCSessionSettlement(t *testing.T) {
 	_, err = e.GetPreUpgradeUSDCSessionSettlement(t.Context(), &PreUpgradeSessionSettlementRequest{})
 	require.ErrorIs(t, err, errCategoryNotSet, "GetPreUpgradeUSDCSessionSettlement must reject an empty category")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetPreUpgradeUSDCSessionSettlement(t.Context(), &PreUpgradeSessionSettlementRequest{Category: cLinear, Symbol: "ETHPERP", Limit: 1, Cursor: "25"})
 	require.NoError(t, err, "GetPreUpgradeUSDCSessionSettlement must not error")
 	if mockTests {

@@ -23,9 +23,7 @@ func TestGetFundingAccountTransactionHistory(t *testing.T) {
 	_, err = e.GetFundingAccountTransactionHistory(t.Context(), &FundingAccountTransactionHistoryRequest{StartTime: time.Unix(1773200000, 0), EndTime: time.Unix(1772600000, 0)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetFundingAccountTransactionHistory must reject a reversed window")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFundingAccountTransactionHistory(t.Context(), &FundingAccountTransactionHistoryRequest{StartTime: time.Unix(1772600000, 0), EndTime: time.Unix(1773200000, 0), Limit: 2})
 	require.NoError(t, err, "GetFundingAccountTransactionHistory must not error")
 	t.Run("next page", func(t *testing.T) {
@@ -178,9 +176,7 @@ func TestGetUSDCSessionSettlement(t *testing.T) {
 	_, err = e.GetUSDCSessionSettlement(t.Context(), &USDCSessionSettlementRequest{Category: cLinear, StartTime: time.UnixMilli(1672214400000), EndTime: time.UnixMilli(1672128000000)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetUSDCSessionSettlement must reject a reversed window")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetUSDCSessionSettlement(t.Context(), &USDCSessionSettlementRequest{Category: cLinear, Limit: 10})
 	require.NoError(t, err, "GetUSDCSessionSettlement must not error")
 	t.Run("every filter", func(t *testing.T) {
@@ -241,9 +237,7 @@ func TestGetCoinExchangeRecords(t *testing.T) {
 	_, err := e.GetCoinExchangeRecords(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetCoinExchangeRecords must reject a nil request")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetCoinExchangeRecords(t.Context(), &CoinExchangeRecordsRequest{Limit: 20})
 	require.NoError(t, err, "GetCoinExchangeRecords must not error")
 	t.Run("every filter", func(t *testing.T) {
@@ -293,9 +287,7 @@ func TestGetCoinExchangeRecords(t *testing.T) {
 
 func TestGetCoinInfo(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetCoinInfo(t.Context(), currency.BTC)
 	require.NoError(t, err, "GetCoinInfo must not error")
 	if mockTests {
@@ -347,9 +339,7 @@ func TestGetCoinInfo(t *testing.T) {
 
 func TestGetSubUID(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSubUID(t.Context())
 	require.NoError(t, err, "GetSubUID must not error")
 	if mockTests {
@@ -372,9 +362,7 @@ func TestGetSubUID(t *testing.T) {
 
 func TestGetPortfolioMarginInfo(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetPortfolioMarginInfo(t.Context(), currency.BTC)
 	require.NoError(t, err, "GetPortfolioMarginInfo must not error")
 	if mockTests {
@@ -570,9 +558,7 @@ func TestGetPortfolioMarginInfo(t *testing.T) {
 
 func TestGetTotalMembersAssets(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetTotalMembersAssets(t.Context(), currency.BTC)
 	require.NoError(t, err, "GetTotalMembersAssets must not error")
 	if mockTests {
@@ -642,9 +628,7 @@ func TestGetSingleCoinBalance(t *testing.T) {
 	_, err = e.GetSingleCoinBalance(t.Context(), arg)
 	require.ErrorIs(t, err, errToAccountTypeRequired, "GetSingleCoinBalance must reject an LTV transfer safe amount query without a to account type")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	arg.ToAccountType = "FUND"
 	arg.WithBonus = true
 	arg.WithTransferSafeAmount = true
@@ -704,9 +688,7 @@ func TestGetAllCoinsBalance(t *testing.T) {
 	_, err = e.GetAllCoinsBalance(t.Context(), &AllCoinsBalanceRequest{AccountType: "FUND", Coins: []currency.Code{currency.USDT, currency.EMPTYCODE}})
 	require.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "GetAllCoinsBalance must reject an empty coin")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetAllCoinsBalance(t.Context(), &AllCoinsBalanceRequest{AccountType: "FUND"})
 	require.NoError(t, err, "GetAllCoinsBalance must not error")
 	t.Run("sub-account unified coins", func(t *testing.T) {
@@ -765,9 +747,7 @@ func TestGetWithdrawableAmount(t *testing.T) {
 	_, err := e.GetWithdrawableAmount(t.Context(), currency.EMPTYCODE)
 	require.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "GetWithdrawableAmount must reject an empty coin")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetWithdrawableAmount(t.Context(), currency.LTC)
 	require.NoError(t, err, "GetWithdrawableAmount must not error")
 	if mockTests {
@@ -807,9 +787,7 @@ func TestGetAssetOverview(t *testing.T) {
 	_, err := e.GetAssetOverview(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetAssetOverview must reject a nil request")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetAssetOverview(t.Context(), &AssetOverviewRequest{ValuationCurrency: currency.USD})
 	require.NoError(t, err, "GetAssetOverview must not error")
 	t.Run("sub-account funding account", func(t *testing.T) {

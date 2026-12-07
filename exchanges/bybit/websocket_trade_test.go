@@ -762,6 +762,34 @@ func TestWebsocketSubmitOrder(t *testing.T) {
 			})
 		}
 	}
+	for name, side := range sidesBothWays {
+		t.Run("spot market order sided "+name, func(t *testing.T) {
+			t.Parallel()
+			_, err := refusing.WebsocketSubmitOrder(t.Context(), &order.Submit{Exchange: refusing.Name, Pair: currency.NewBTCUSDT(), AssetType: asset.Spot, Side: side, Type: order.Market, Amount: 25})
+			assert.ErrorIs(t, err, order.ErrSideIsInvalid, "WebsocketSubmitOrder should refuse a side that trades both ways")
+		})
+	}
+	sizedMock := &tradeStreamMock{reply: func(req *mockTradeRequest) (string, string) {
+		return orderReply(req, `{"orderId":"2290000000123456792","orderLinkId":""}`), ""
+	}}
+	sized := newTradeStreamExchange(t, sizedMock)
+	for _, tc := range sizedSubmissions(sized.Name) {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			resp, err := sized.WebsocketSubmitOrder(t.Context(), tc.submit)
+			require.NoError(t, err, "WebsocketSubmitOrder must not error")
+			var placed map[string]any
+			for _, req := range sizedMock.received() {
+				if arg := requestArgument(t, req); arg["orderLinkId"] == tc.submit.ClientOrderID {
+					placed = arg
+				}
+			}
+			require.NotNil(t, placed, "WebsocketSubmitOrder must send the order")
+			tc.assertSent(t, placed)
+			assert.Equal(t, tc.amount, resp.Amount, "WebsocketSubmitOrder should report only the base amount it sent")
+			assert.Equal(t, tc.quoteAmount, resp.QuoteAmount, "WebsocketSubmitOrder should report the quote amount")
+		})
+	}
 
 	if !mockTests {
 		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)

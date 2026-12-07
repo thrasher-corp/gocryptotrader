@@ -521,6 +521,26 @@ func TestDeriveSubmitOrderArguments(t *testing.T) { //nolint:tparallel // The ca
 			},
 			err: order.ErrUnsupportedOrderType,
 		},
+		{
+			name:   "spot market order sided both ways",
+			submit: &order.Submit{Exchange: e.GetName(), Pair: currency.NewBTCUSDT(), AssetType: asset.Spot, Side: order.Buy | order.Sell, Type: order.Market, Amount: 25},
+			err:    order.ErrSideIsInvalid,
+		},
+		{
+			name:   "USDT margined limit order sided long and short",
+			submit: &order.Submit{Exchange: e.GetName(), Pair: currency.NewBTCUSDT(), AssetType: asset.USDTMarginedFutures, Side: order.Long | order.Short, Type: order.Limit, Amount: 1, Price: 80000},
+			err:    order.ErrSideIsInvalid,
+		},
+		{
+			name:   "spot market order sided buy and bid",
+			submit: &order.Submit{Exchange: e.GetName(), Pair: currency.NewBTCUSDT(), AssetType: asset.Spot, Side: order.Buy | order.Bid, Type: order.Market, Amount: 0.001, QuoteAmount: 25},
+			exp:    &PlaceOrderRequest{Category: cSpot, Symbol: "BTCUSDT", Side: sideBuy, OrderType: "Market", Quantity: 25, TimeInForce: "IOC"},
+		},
+		{
+			name:   "spot market order sided sell and ask",
+			submit: &order.Submit{Exchange: e.GetName(), Pair: currency.NewBTCUSDT(), AssetType: asset.Spot, Side: order.Sell | order.Ask, Type: order.Market, Amount: 0.001, QuoteAmount: 25},
+			exp:    &PlaceOrderRequest{Category: cSpot, Symbol: "BTCUSDT", Side: sideSell, OrderType: "Market", Quantity: 0.001, TimeInForce: "IOC"},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := e.deriveSubmitOrderArguments(tc.submit)
@@ -2213,9 +2233,7 @@ func TestUpdateAccountBalances(t *testing.T) {
 	refused, err := restReplyTestInstance(t, nil).UpdateAccountBalances(t.Context(), asset.Spot)
 	require.ErrorIs(t, err, errAPIResponse, "UpdateAccountBalances must return Bybit's refusal")
 	assert.Nil(t, refused, "UpdateAccountBalances should return no balances when Bybit refuses to report them")
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	ex := testInstance(t)
 	var last accounts.CurrencyBalances
 	ctx := t.Context()
@@ -2461,9 +2479,7 @@ func TestGetWithdrawalsHistory(t *testing.T) {
 		})
 	}
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	history, err := e.GetWithdrawalsHistory(t.Context(), currency.BTC, asset.Spot)
 	require.NoError(t, err, "GetWithdrawalsHistory must not error")
 	if !mockTests {
@@ -2765,6 +2781,42 @@ func TestSubmitOrder(t *testing.T) {
 			})
 		}
 	}
+	for name, side := range sidesBothWays {
+		t.Run("spot market order sided "+name, func(t *testing.T) {
+			t.Parallel()
+			_, err := refusing.SubmitOrder(t.Context(), &order.Submit{Exchange: refusing.Name, Pair: currency.NewBTCUSDT(), AssetType: asset.Spot, Side: side, Type: order.Market, Amount: 25})
+			assert.ErrorIs(t, err, order.ErrSideIsInvalid, "SubmitOrder should refuse a side that trades both ways")
+		})
+	}
+	var sizedMu sync.Mutex
+	sizedOrders := make(map[string]map[string]any)
+	sized := newTransportTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		assert.NoError(t, err, "reading the order should not error")
+		var placed map[string]any
+		assert.NoError(t, json.Unmarshal(body, &placed), "the order should decode")
+		linkID, _ := placed["orderLinkId"].(string)
+		sizedMu.Lock()
+		sizedOrders[linkID] = placed
+		sizedMu.Unlock()
+		_, err = fmt.Fprint(w, `{"retCode":0,"retMsg":"OK","result":{"orderId":"1321003749386327576","orderLinkId":"`+linkID+`"},"retExtInfo":{},"time":1760000000000}`)
+		assert.NoError(t, err, "writing the reply should not error")
+	})
+	require.NoError(t, sized.DisableRateLimiter(), "DisableRateLimiter must not error")
+	for _, tc := range sizedSubmissions(sized.Name) {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			resp, err := sized.SubmitOrder(t.Context(), tc.submit)
+			require.NoError(t, err, "SubmitOrder must not error")
+			sizedMu.Lock()
+			placed := sizedOrders[tc.submit.ClientOrderID]
+			sizedMu.Unlock()
+			require.NotNil(t, placed, "SubmitOrder must send the order")
+			tc.assertSent(t, placed)
+			assert.Equal(t, tc.amount, resp.Amount, "SubmitOrder should report only the base amount it sent")
+			assert.Equal(t, tc.quoteAmount, resp.QuoteAmount, "SubmitOrder should report the quote amount")
+		})
+	}
 	// A spot order trading cash, as every spot order that does not borrow does, may say so
 	var cashMu sync.Mutex
 	var cashBodies []string
@@ -2835,6 +2887,9 @@ func TestSubmitOrder(t *testing.T) {
 		require.NoError(t, e.CancelOrder(t.Context(), &order.Cancel{OrderID: resp.OrderID, Pair: s.Pair, AssetType: s.AssetType}), "CancelOrder must not error")
 		return
 	}
+	if e.HTTPRecording {
+		t.Skip("The mocked orders are not sent while recording, as they could fill")
+	}
 
 	// Bybit refuses an order the account cannot pay for
 	_, err = e.SubmitOrder(t.Context(), &order.Submit{Exchange: e.Name, Pair: spotTradablePair, AssetType: asset.Spot, Side: order.Sell, Type: order.Limit, Price: 90000, Amount: 10})
@@ -2890,6 +2945,60 @@ func TestSubmitOrder(t *testing.T) {
 type unappliedSubmission struct {
 	submit *order.Submit
 	err    error
+}
+
+// sizedSubmission is a market order with the side, sizing and trigger fields it must send and the amounts its
+// submission must report
+type sizedSubmission struct {
+	name   string
+	submit *order.Submit
+	// sent holds the side, qty, marketUnit, triggerPrice and orderFilter the order must send; it must send none of
+	// those left out
+	sent        map[string]string
+	amount      float64
+	quoteAmount float64
+}
+
+// sizedSubmissions returns market orders sized each way Bybit sizes them, for SubmitOrder and WebsocketSubmitOrder.
+// Only the base amount an order sends is reported: Bybit sizes a spot market buy by its quote amount, with or without
+// a trigger price, and a spot stop market buy, a sell or a futures order by its base amount
+func sizedSubmissions(exchangeName string) []sizedSubmission {
+	return []sizedSubmission{
+		{name: "spot market buy reports no base amount", submit: &order.Submit{Exchange: exchangeName, Pair: currency.NewBTCUSDT(), AssetType: asset.Spot, Side: order.Buy, Type: order.Market, Amount: 0.001, QuoteAmount: 100, ClientOrderID: "sized-spot-buy"}, sent: map[string]string{"side": "Buy", "qty": "100"}, quoteAmount: 100},
+		{name: "spot market buy with a trigger price reports no base amount", submit: &order.Submit{Exchange: exchangeName, Pair: currency.NewBTCUSDT(), AssetType: asset.Spot, Side: order.Buy, Type: order.Market, Amount: 0.001, QuoteAmount: 100, TriggerPrice: 90000, ClientOrderID: "sized-spot-triggered-buy"}, sent: map[string]string{"side": "Buy", "qty": "100", "triggerPrice": "90000", "orderFilter": "tpslOrder"}, quoteAmount: 100},
+		{name: "spot market buy and bid reports no base amount", submit: &order.Submit{Exchange: exchangeName, Pair: currency.NewBTCUSDT(), AssetType: asset.Spot, Side: order.Buy | order.Bid, Type: order.Market, Amount: 0.001, QuoteAmount: 100, ClientOrderID: "sized-spot-buy-bid"}, sent: map[string]string{"side": "Buy", "qty": "100"}, quoteAmount: 100},
+		{name: "spot stop market buy reports its base amount", submit: &order.Submit{Exchange: exchangeName, Pair: currency.NewBTCUSDT(), AssetType: asset.Spot, Side: order.Buy, Type: order.StopMarket, Amount: 0.001, QuoteAmount: 100, TriggerPrice: 90000, ClientOrderID: "sized-spot-stop-buy"}, sent: map[string]string{"side": "Buy", "qty": "0.001", "marketUnit": "baseCoin", "triggerPrice": "90000", "orderFilter": "tpslOrder"}, amount: 0.001, quoteAmount: 100},
+		{name: "spot market sell reports its base amount", submit: &order.Submit{Exchange: exchangeName, Pair: currency.NewBTCUSDT(), AssetType: asset.Spot, Side: order.Sell, Type: order.Market, Amount: 0.001, ClientOrderID: "sized-spot-sell"}, sent: map[string]string{"side": "Sell", "qty": "0.001"}, amount: 0.001},
+		{name: "USDT margined futures market buy reports its base amount", submit: &order.Submit{Exchange: exchangeName, Pair: currency.NewBTCUSDT(), AssetType: asset.USDTMarginedFutures, Side: order.Buy, Type: order.Market, Amount: 0.001, ClientOrderID: "sized-futures-buy"}, sent: map[string]string{"side": "Buy", "qty": "0.001"}, amount: 0.001},
+	}
+}
+
+// assertSent checks that placed, an order as sent, holds the side, sizing and trigger fields the submission must send
+// and none of those it must not
+func (s *sizedSubmission) assertSent(t *testing.T, placed map[string]any) {
+	t.Helper()
+	for _, field := range []string{"side", "qty", "marketUnit", "triggerPrice", "orderFilter"} {
+		if want, ok := s.sent[field]; ok {
+			assert.Equalf(t, want, placed[field], "the order should send %s %s", field, want)
+		} else {
+			assert.NotContainsf(t, placed, field, "the order should not send %s", field)
+		}
+	}
+}
+
+// sidesBothWays holds, by name, side masks order.Submit.Validate takes that hold a long side and a short side, so name no
+// side Bybit trades
+var sidesBothWays = map[string]order.Side{
+	"buy and sell":   order.Buy | order.Sell,
+	"buy and ask":    order.Buy | order.Ask,
+	"buy and short":  order.Buy | order.Short,
+	"bid and sell":   order.Bid | order.Sell,
+	"bid and ask":    order.Bid | order.Ask,
+	"bid and short":  order.Bid | order.Short,
+	"long and sell":  order.Long | order.Sell,
+	"long and ask":   order.Long | order.Ask,
+	"long and short": order.Long | order.Short,
+	"every side":     order.Buy | order.Sell | order.Bid | order.Ask | order.Long | order.Short,
 }
 
 // placeableOrders returns, by side and order type, an asset's order of each side order.Submit.Validate takes and each
@@ -3122,6 +3231,9 @@ func TestModifyOrder(t *testing.T) {
 		require.ErrorIs(t, err, order.ErrOrderNotFound, "ModifyOrder must report an unknown order as not found")
 		return
 	}
+	if e.HTTPRecording {
+		t.Skip("The mocked amendments are not sent while recording, as they would change open orders")
+	}
 
 	// A filled order can no longer be amended
 	_, err = e.ModifyOrder(t.Context(), &order.Modify{Exchange: e.Name, OrderID: "c1956690-b731-4191-97c0-94b00422231b", AssetType: asset.USDTMarginedFutures, Pair: currency.NewBTCUSDT(), Price: 82000})
@@ -3215,6 +3327,9 @@ func TestCancelOrder(t *testing.T) {
 		err = e.CancelOrder(t.Context(), &order.Cancel{Exchange: e.Name, AssetType: asset.USDTMarginedFutures, Pair: usdtMarginedTradablePair, OrderID: "1234"})
 		require.ErrorIs(t, err, order.ErrOrderNotFound, "CancelOrder must report an unknown order as not found")
 		return
+	}
+	if e.HTTPRecording {
+		t.Skip("The mocked cancellations are not sent while recording, as they would cancel open orders")
 	}
 
 	// A filled order can no longer be cancelled
@@ -3586,6 +3701,9 @@ func TestCancelBatchOrders(t *testing.T) {
 		}
 		return
 	}
+	if e.HTTPRecording {
+		t.Skip("The mocked cancellations are not sent while recording, as they would cancel open orders")
+	}
 
 	optionIDs := []string{"3f8a2c1e-5b7d-4e9f-a1c3-5e7f9a1b3c01", "3f8a2c1e-5b7d-4e9f-a1c3-5e7f9a1b3c02", "3f8a2c1e-5b7d-4e9f-a1c3-5e7f9a1b3c03", "3f8a2c1e-5b7d-4e9f-a1c3-5e7f9a1b3c04", "3f8a2c1e-5b7d-4e9f-a1c3-5e7f9a1b3c05", "3f8a2c1e-5b7d-4e9f-a1c3-5e7f9a1b3c06"}
 	options := make([]order.Cancel, len(optionIDs))
@@ -3893,6 +4011,9 @@ func TestCancelAllOrders(t *testing.T) {
 			})
 		}
 		return
+	}
+	if e.HTTPRecording {
+		t.Skip("The mocked cancellations are not sent while recording, as they would cancel open orders")
 	}
 
 	for _, tc := range []struct {
@@ -4402,7 +4523,7 @@ func TestOrderDetail(t *testing.T) { //nolint:tparallel // The cases share ex an
 			exp: order.Detail{
 				Exchange: ex.Name, OrderID: "2132879318752520961", ClientOrderID: "2132879318752520962", Pair: currency.NewPairWithDelimiter("XRP", "USDT", "_"),
 				AssetType: asset.Spot, Type: order.OCO, Side: order.Buy, Status: order.Filled, TimeInForce: order.ImmediateOrCancel, Amount: 3.59, QuoteAmount: 6.972626,
-				TriggerPrice: 1.9407, AverageExecutedPrice: 1.9408, ExecutedAmount: 3.59, Cost: 6.967472, CostAsset: currency.USDT,
+				TriggerPrice: 1.9407, AverageExecutedPrice: 1.9408, ExecutedAmount: 3.59, Cost: 6.967472, CostAsset: currency.USDT, Fee: 0.00359, FeeAsset: currency.XRP,
 				Date: time.UnixMilli(1768995028286), LastUpdated: time.UnixMilli(1769005101477),
 			},
 			fees: mustFees(t, order.FeeAmount{Currency: currency.XRP, Amount: 0.00359}),
@@ -4434,7 +4555,7 @@ func TestOrderDetail(t *testing.T) { //nolint:tparallel // The cases share ex an
 			exp: order.Detail{
 				Exchange: ex.Name, OrderID: "1321003749386327570", ClientOrderID: "spot-test-05", Pair: currency.NewPairWithDelimiter("BTC", "USDT", "_"), AssetType: asset.Spot,
 				Type: order.Market, Side: order.Buy, Status: order.Filled, TimeInForce: order.ImmediateOrCancel, Amount: 0.00096, QuoteAmount: 25, AverageExecutedPrice: 26040.57,
-				ExecutedAmount: 0.00096, Cost: 24.9989472, CostAsset: currency.USDT, Date: time.UnixMilli(1693087635000), LastUpdated: time.UnixMilli(1693087635012),
+				ExecutedAmount: 0.00096, Cost: 24.9989472, CostAsset: currency.USDT, Fee: 0.00000096, FeeAsset: currency.BTC, Date: time.UnixMilli(1693087635000), LastUpdated: time.UnixMilli(1693087635012),
 			},
 			fees: mustFees(t, order.FeeAmount{Currency: currency.BTC, Amount: 0.00000096}),
 		},
@@ -4450,7 +4571,7 @@ func TestOrderDetail(t *testing.T) { //nolint:tparallel // The cases share ex an
 			exp: order.Detail{
 				Exchange: ex.Name, OrderID: "1321003749386327573", ClientOrderID: "spot-test-08", Pair: currency.NewPairWithDelimiter("BTC", "USDT", "_"), AssetType: asset.Spot,
 				Type: order.Limit, Side: order.Buy, Status: order.PartiallyFilledCancelled, TimeInForce: order.ImmediateOrCancel, Price: 15600, Amount: 0.1, AverageExecutedPrice: 15600,
-				ExecutedAmount: 0.05, RemainingAmount: 0.05, Cost: 780, CostAsset: currency.USDT, Date: time.UnixMilli(1684738540559), LastUpdated: time.UnixMilli(1684738540561),
+				ExecutedAmount: 0.05, RemainingAmount: 0.05, Cost: 780, CostAsset: currency.USDT, Fee: 0.00005, FeeAsset: currency.BTC, Date: time.UnixMilli(1684738540559), LastUpdated: time.UnixMilli(1684738540561),
 			},
 			fees: mustFees(t, order.FeeAmount{Currency: currency.BTC, Amount: 0.00005}),
 		},
@@ -4468,7 +4589,7 @@ func TestOrderDetail(t *testing.T) { //nolint:tparallel // The cases share ex an
 			exp: order.Detail{
 				Exchange: ex.Name, OrderID: "1321003749386327572", ClientOrderID: "spot-test-07", Pair: currency.NewPairWithDelimiter("BTC", "USDT", "_"), AssetType: asset.Spot,
 				Type: order.Market, Side: order.Buy, Status: order.PartiallyFilledCancelled, TimeInForce: order.ImmediateOrCancel, Amount: 0.0005, QuoteAmount: 25,
-				AverageExecutedPrice: 26040.57, ExecutedAmount: 0.0005, Cost: 13.020285, CostAsset: currency.USDT, Date: time.UnixMilli(1693087635000),
+				AverageExecutedPrice: 26040.57, ExecutedAmount: 0.0005, Cost: 13.020285, CostAsset: currency.USDT, Fee: 0.0000005, FeeAsset: currency.BTC, Date: time.UnixMilli(1693087635000),
 				LastUpdated: time.UnixMilli(1693087635012),
 			},
 			fees: mustFees(t, order.FeeAmount{Currency: currency.BTC, Amount: 0.0000005}),
@@ -4486,7 +4607,7 @@ func TestOrderDetail(t *testing.T) { //nolint:tparallel // The cases share ex an
 			exp: order.Detail{
 				Exchange: ex.Name, OrderID: "1321003749386327574", ClientOrderID: "spot-test-09", Pair: currency.NewPairWithDelimiter("BTC", "USDT", "_"), AssetType: asset.Spot,
 				Type: order.Market, Side: order.Sell, Status: order.PartiallyFilledCancelled, TimeInForce: order.ImmediateOrCancel, Amount: 0.00096, QuoteAmount: 50,
-				AverageExecutedPrice: 26040.57, ExecutedAmount: 0.00096, Cost: 24.9989472, CostAsset: currency.USDT, Date: time.UnixMilli(1693087635000),
+				AverageExecutedPrice: 26040.57, ExecutedAmount: 0.00096, Cost: 24.9989472, CostAsset: currency.USDT, Fee: 0.0249989472, FeeAsset: currency.USDT, Date: time.UnixMilli(1693087635000),
 				LastUpdated: time.UnixMilli(1693087635012),
 			},
 			fees: mustFees(t, order.FeeAmount{Currency: currency.USDT, Amount: 0.0249989472}),
@@ -4504,7 +4625,7 @@ func TestOrderDetail(t *testing.T) { //nolint:tparallel // The cases share ex an
 			exp: order.Detail{
 				Exchange: ex.Name, OrderID: "1321003749386327576", ClientOrderID: "spot-test-14", Pair: currency.NewPairWithDelimiter("BTC", "USDT", "_"), AssetType: asset.Spot,
 				Type: order.Market, Side: order.Sell, Status: order.PartiallyFilledCancelled, TimeInForce: order.ImmediateOrCancel, Amount: 0.004, AverageExecutedPrice: 26040.57,
-				ExecutedAmount: 0.001, RemainingAmount: 0.003, Cost: 26.04057, CostAsset: currency.USDT, Date: time.UnixMilli(1693087635000), LastUpdated: time.UnixMilli(1693087635012),
+				ExecutedAmount: 0.001, RemainingAmount: 0.003, Cost: 26.04057, CostAsset: currency.USDT, Fee: 0.02604057, FeeAsset: currency.USDT, Date: time.UnixMilli(1693087635000), LastUpdated: time.UnixMilli(1693087635012),
 			},
 			fees: mustFees(t, order.FeeAmount{Currency: currency.USDT, Amount: 0.02604057}),
 		},
@@ -4520,7 +4641,7 @@ func TestOrderDetail(t *testing.T) { //nolint:tparallel // The cases share ex an
 			exp: order.Detail{
 				Exchange: ex.Name, OrderID: "1321003749386327583", ClientOrderID: "spot-test-15", Pair: currency.NewPairWithDelimiter("BTC", "USDT", "_"), AssetType: asset.Spot,
 				Type: order.Market, Side: order.Buy, Status: order.PartiallyFilledCancelled, TimeInForce: order.ImmediateOrCancel, Amount: 0.007, AverageExecutedPrice: 26040.57,
-				ExecutedAmount: 0.002, RemainingAmount: 0.005, Cost: 52.08114, CostAsset: currency.USDT, Date: time.UnixMilli(1693087635000), LastUpdated: time.UnixMilli(1693087635012),
+				ExecutedAmount: 0.002, RemainingAmount: 0.005, Cost: 52.08114, CostAsset: currency.USDT, Fee: 0.000002, FeeAsset: currency.BTC, Date: time.UnixMilli(1693087635000), LastUpdated: time.UnixMilli(1693087635012),
 			},
 			fees: mustFees(t, order.FeeAmount{Currency: currency.BTC, Amount: 0.000002}),
 		},
@@ -4539,7 +4660,7 @@ func TestOrderDetail(t *testing.T) { //nolint:tparallel // The cases share ex an
 				Amount: 0.01, TriggerPrice: 89900, RemainingAmount: 0.01, CostAsset: currency.USDT, SettlementCurrency: currency.USDT,
 				Date: time.UnixMilli(1791884000000), LastUpdated: time.UnixMilli(1791884000000),
 			},
-			fees: mustFees(t),
+			fees: mustFees(t).WithFeeAsset(currency.USDT),
 		},
 		{
 			// A conditional market order is reported as the market order it becomes, with its condition in stopOrderType
@@ -4556,7 +4677,7 @@ func TestOrderDetail(t *testing.T) { //nolint:tparallel // The cases share ex an
 				Amount: 0.01, TriggerPrice: 95000, RemainingAmount: 0.01, CostAsset: currency.USDT, SettlementCurrency: currency.USDT,
 				Date: time.UnixMilli(1791884000000), LastUpdated: time.UnixMilli(1791884000000),
 			},
-			fees: mustFees(t),
+			fees: mustFees(t).WithFeeAsset(currency.USDT),
 		},
 		{
 			// An order placed with a quantity of zero, reduceOnly and closeOnTrigger closes the whole position
@@ -4571,10 +4692,10 @@ func TestOrderDetail(t *testing.T) { //nolint:tparallel // The cases share ex an
 			exp: order.Detail{
 				Exchange: ex.Name, OrderID: "5bf6aa3e-0c07-4a1f-a3a3-1cb5e3bf8f40", ClientOrderID: "linear-close-all-001", Pair: currency.NewPairWithDelimiter("BTC", "USDT", "_"),
 				AssetType: asset.USDTMarginedFutures, Type: order.Market, Side: order.Sell, Status: order.Cancelled, TimeInForce: order.ImmediateOrCancel, ReduceOnly: true,
-				AverageExecutedPrice: 82600, ExecutedAmount: 0.1, Cost: 8260, CostAsset: currency.USDT, SettlementCurrency: currency.USDT,
+				AverageExecutedPrice: 82600, ExecutedAmount: 0.1, Cost: 8260, CostAsset: currency.USDT, Fee: 4.543, FeeAsset: currency.USDT, SettlementCurrency: currency.USDT,
 				Date: time.UnixMilli(1791884000000), LastUpdated: time.UnixMilli(1791884000005),
 			},
-			fees: mustFees(t, order.FeeAmount{Currency: currency.USDT, Amount: 4.543}),
+			fees: mustFees(t, order.FeeAmount{Currency: currency.USDT, Amount: 4.543}).WithFeeAsset(currency.USDT),
 		},
 		{
 			name:  "USDT margined reduce-only market order cancelled part filled",
@@ -4588,10 +4709,46 @@ func TestOrderDetail(t *testing.T) { //nolint:tparallel // The cases share ex an
 			exp: order.Detail{
 				Exchange: ex.Name, OrderID: "5bf6aa3e-0c07-4a1f-a3a3-1cb5e3bf8f42", ClientOrderID: "linear-reduce-001", Pair: currency.NewPairWithDelimiter("BTC", "USDT", "_"),
 				AssetType: asset.USDTMarginedFutures, Type: order.Market, Side: order.Sell, Status: order.Cancelled, TimeInForce: order.ImmediateOrCancel, ReduceOnly: true,
-				Amount: 0.5, AverageExecutedPrice: 82600, ExecutedAmount: 0.124991, RemainingAmount: 0.375009, Cost: 10324.2566, CostAsset: currency.USDT,
+				Amount: 0.5, AverageExecutedPrice: 82600, ExecutedAmount: 0.124991, RemainingAmount: 0.375009, Cost: 10324.2566, CostAsset: currency.USDT, Fee: 5.67834113, FeeAsset: currency.USDT,
 				SettlementCurrency: currency.USDT, Date: time.UnixMilli(1791884000000), LastUpdated: time.UnixMilli(1791884000005),
 			},
-			fees: mustFees(t, order.FeeAmount{Currency: currency.USDT, Amount: 5.67834113}),
+			fees: mustFees(t, order.FeeAmount{Currency: currency.USDT, Amount: 5.67834113}).WithFeeAsset(currency.USDT),
+		},
+		{
+			// A derivative's single fee is the one charged in its settle coin, and its fees keep those charged in MNT
+			name:  "USDT margined order charged in USDT and MNT",
+			asset: asset.USDTMarginedFutures,
+			order: OpenOrder{
+				OrderID: "5bf6aa3e-0c07-4a1f-a3a3-1cb5e3bf8f44", OrderLinkID: "linear-mnt-001", Symbol: "BTCUSDT", Price: 81000, Quantity: 0.02, Side: "Buy", OrderStatus: "Filled",
+				AveragePrice: 81000, CumulativeExecutedQuantity: 0.02, CumulativeExecutedValue: 1620, CumulativeExecutedFee: 0.324, TimeInForce: "GTC", OrderType: "Limit",
+				CreatedTime: types.Time(time.UnixMilli(1791884000000)), UpdatedTime: types.Time(time.UnixMilli(1791884000005)),
+				CumulativeFeeDetail: map[currency.Code]types.Number{currency.USDT: 0.324, currency.MNT: 0.00242968},
+			},
+			exp: order.Detail{
+				Exchange: ex.Name, OrderID: "5bf6aa3e-0c07-4a1f-a3a3-1cb5e3bf8f44", ClientOrderID: "linear-mnt-001", Pair: currency.NewPairWithDelimiter("BTC", "USDT", "_"),
+				AssetType: asset.USDTMarginedFutures, Type: order.Limit, Side: order.Buy, Status: order.Filled, TimeInForce: order.GoodTillCancel, Price: 81000, Amount: 0.02,
+				AverageExecutedPrice: 81000, ExecutedAmount: 0.02, Cost: 1620, CostAsset: currency.USDT, Fee: 0.324, FeeAsset: currency.USDT, SettlementCurrency: currency.USDT,
+				Date: time.UnixMilli(1791884000000), LastUpdated: time.UnixMilli(1791884000005),
+			},
+			fees: mustFees(t, order.FeeAmount{Currency: currency.MNT, Amount: 0.00242968}, order.FeeAmount{Currency: currency.USDT, Amount: 0.324}).WithFeeAsset(currency.USDT),
+		},
+		{
+			// A fee charged in MNT alone leaves no single fee in the settle coin
+			name:  "USDT margined order charged in MNT alone",
+			asset: asset.USDTMarginedFutures,
+			order: OpenOrder{
+				OrderID: "5bf6aa3e-0c07-4a1f-a3a3-1cb5e3bf8f45", OrderLinkID: "linear-mnt-002", Symbol: "BTCUSDT", Price: 81000, Quantity: 0.02, Side: "Buy", OrderStatus: "Filled",
+				AveragePrice: 81000, CumulativeExecutedQuantity: 0.02, CumulativeExecutedValue: 1620, TimeInForce: "GTC", OrderType: "Limit",
+				CreatedTime: types.Time(time.UnixMilli(1791884000000)), UpdatedTime: types.Time(time.UnixMilli(1791884000005)),
+				CumulativeFeeDetail: map[currency.Code]types.Number{currency.MNT: 0.00242968},
+			},
+			exp: order.Detail{
+				Exchange: ex.Name, OrderID: "5bf6aa3e-0c07-4a1f-a3a3-1cb5e3bf8f45", ClientOrderID: "linear-mnt-002", Pair: currency.NewPairWithDelimiter("BTC", "USDT", "_"),
+				AssetType: asset.USDTMarginedFutures, Type: order.Limit, Side: order.Buy, Status: order.Filled, TimeInForce: order.GoodTillCancel, Price: 81000, Amount: 0.02,
+				AverageExecutedPrice: 81000, ExecutedAmount: 0.02, Cost: 1620, CostAsset: currency.USDT, SettlementCurrency: currency.USDT,
+				Date: time.UnixMilli(1791884000000), LastUpdated: time.UnixMilli(1791884000005),
+			},
+			fees: mustFees(t, order.FeeAmount{Currency: currency.MNT, Amount: 0.00242968}).WithFeeAsset(currency.USDT),
 		},
 		{
 			// An order from before cumFeeDetail lacks it, and reports its fees in cumExecFee, in the settle coin
@@ -4605,7 +4762,7 @@ func TestOrderDetail(t *testing.T) { //nolint:tparallel // The cases share ex an
 			exp: order.Detail{
 				Exchange: ex.Name, OrderID: "c1956690-b731-4191-97c0-94b00422231b", ClientOrderID: "linear-002", Pair: currency.NewPairWithDelimiter("BTC", "USDT", "_"),
 				AssetType: asset.USDTMarginedFutures, Type: order.Limit, Side: order.Buy, Status: order.Filled, TimeInForce: order.GoodTillCancel, Price: 26000, Amount: 0.02,
-				AverageExecutedPrice: 26000, ExecutedAmount: 0.02, Cost: 520, CostAsset: currency.USDT, SettlementCurrency: currency.USDT,
+				AverageExecutedPrice: 26000, ExecutedAmount: 0.02, Cost: 520, CostAsset: currency.USDT, Fee: 0.286, FeeAsset: currency.USDT, SettlementCurrency: currency.USDT,
 				Date: time.UnixMilli(1693086704010), LastUpdated: time.UnixMilli(1693086704012),
 			},
 			fees: mustFees(t, order.FeeAmount{Currency: currency.USDT, Amount: 0.286}),
@@ -4655,7 +4812,7 @@ func TestOrderDetail(t *testing.T) { //nolint:tparallel // The cases share ex an
 				AssetType: asset.USDCMarginedFutures, Type: order.Limit, Side: order.Buy, Status: order.New, TimeInForce: order.PostOnly, Price: 2600, Amount: 0.5,
 				RemainingAmount: 0.5, CostAsset: currency.USDC, SettlementCurrency: currency.USDC, Date: time.UnixMilli(1705017413000), LastUpdated: time.UnixMilli(1705017413000),
 			},
-			fees: mustFees(t),
+			fees: mustFees(t).WithFeeAsset(currency.USDC),
 		},
 		{
 			// Inverse orders settle in their base coin and report their fees in cumExecFee
@@ -4670,7 +4827,7 @@ func TestOrderDetail(t *testing.T) { //nolint:tparallel // The cases share ex an
 			exp: order.Detail{
 				Exchange: ex.Name, OrderID: "8e1a2b3c-4d5e-4f60-8172-93a4b5c6d7e8", ClientOrderID: "inverse-001", Pair: currency.NewPairWithDelimiter("ADA", "USD", "_"),
 				AssetType: asset.CoinMarginedFutures, Type: order.Limit, Side: order.Buy, Status: order.PartiallyFilled, TimeInForce: order.GoodTillCancel, Price: 0.5,
-				Amount: 100, AverageExecutedPrice: 0.5, ExecutedAmount: 50, RemainingAmount: 50, Cost: 100, CostAsset: currency.ADA, SettlementCurrency: currency.ADA,
+				Amount: 100, AverageExecutedPrice: 0.5, ExecutedAmount: 50, RemainingAmount: 50, Cost: 100, CostAsset: currency.ADA, Fee: 0.055, FeeAsset: currency.ADA, SettlementCurrency: currency.ADA,
 				Date: time.UnixMilli(1704941124000), LastUpdated: time.UnixMilli(1704941125000),
 			},
 			fees: mustFees(t, order.FeeAmount{Currency: currency.ADA, Amount: 0.055}),
@@ -4687,7 +4844,7 @@ func TestOrderDetail(t *testing.T) { //nolint:tparallel // The cases share ex an
 			exp: order.Detail{
 				Exchange: ex.Name, OrderID: "8d3a3cbd-14ac-4f3e-a72b-3a5b1a4d1f9a", ClientOrderID: "option-test-001", Pair: currency.NewPairWithDelimiter("BTC", "13MAR26-48000-C-USDT", "-"),
 				AssetType: asset.Options, Type: order.Limit, Side: order.Sell, Status: order.Cancelled, TimeInForce: order.GoodTillCancel, Price: 3500, Amount: 0.5,
-				AverageExecutedPrice: 3500, ExecutedAmount: 0.3, RemainingAmount: 0.2, Cost: 1050, CostAsset: currency.USDT, SettlementCurrency: currency.USDT,
+				AverageExecutedPrice: 3500, ExecutedAmount: 0.3, RemainingAmount: 0.2, Cost: 1050, CostAsset: currency.USDT, Fee: 0.6, FeeAsset: currency.USDT, SettlementCurrency: currency.USDT,
 				Date: time.UnixMilli(1772000000000), LastUpdated: time.UnixMilli(1772000005000),
 			},
 			fees: mustFees(t, order.FeeAmount{Currency: currency.USDT, Amount: 0.6}),
@@ -4697,7 +4854,7 @@ func TestOrderDetail(t *testing.T) { //nolint:tparallel // The cases share ex an
 			got, err := ex.orderDetail(&tc.order, tc.asset, currency.EMPTYPAIR)
 			require.NoErrorf(t, err, "orderDetail must not error for a %s", tc.name)
 			exp := tc.exp
-			exp.SetFees(tc.fees)
+			exp.Fees = tc.fees
 			assert.Equalf(t, &exp, got, "orderDetail should convert a %s", tc.name)
 		})
 	}
@@ -4802,9 +4959,10 @@ func TestOrderFees(t *testing.T) {
 			detail: map[currency.Code]types.Number{currency.BTC: 0.00004, currency.MNT: 0.00242968},
 			exp:    mustFees(t, order.FeeAmount{Currency: currency.BTC, Amount: 0.00004}, order.FeeAmount{Currency: currency.MNT, Amount: 0.00242968}),
 		},
-		{name: "USDC margined futures", asset: asset.USDCMarginedFutures, settle: currency.USDC, detail: map[currency.Code]types.Number{currency.USDC: 0.61022}, exp: mustFees(t, order.FeeAmount{Currency: currency.USDC, Amount: 0.61022})},
+		// A derivative's single fee is the one charged in its settle coin
+		{name: "USDC margined futures", asset: asset.USDCMarginedFutures, settle: currency.USDC, detail: map[currency.Code]types.Number{currency.USDC: 0.61022}, exp: mustFees(t, order.FeeAmount{Currency: currency.USDC, Amount: 0.61022}).WithFeeAsset(currency.USDC)},
 		// An empty cumFeeDetail reports that nothing was charged
-		{name: "USDT margined futures without fees", asset: asset.USDTMarginedFutures, settle: currency.USDT, detail: map[currency.Code]types.Number{}, exp: mustFees(t)},
+		{name: "USDT margined futures without fees", asset: asset.USDTMarginedFutures, settle: currency.USDT, detail: map[currency.Code]types.Number{}, exp: mustFees(t).WithFeeAsset(currency.USDT)},
 		// A spot order without cumFeeDetail leaves its fees unreported, as cumExecFee does not name their coin
 		{name: "spot before cumFeeDetail", asset: asset.Spot, settle: currency.USDT, cumExecFee: 0.00004},
 		{name: "USDC margined futures before cumFeeDetail", asset: asset.USDCMarginedFutures, settle: currency.USDC, cumExecFee: 0.61022, exp: mustFees(t, order.FeeAmount{Currency: currency.USDC, Amount: 0.61022})},
@@ -4831,10 +4989,11 @@ func TestOrderFees(t *testing.T) {
 			cumExecFee types.Number
 			exp        order.Fees
 		}{
-			{name: "charged in MNT", detail: map[currency.Code]types.Number{currency.MNT: 0.00242968}, cumExecFee: 0.286, exp: mustFees(t, order.FeeAmount{Currency: currency.MNT, Amount: 0.00242968})},
-			{name: "charged in MNT beside a rebate", detail: map[currency.Code]types.Number{currency.MNT: 0.00242968}, cumExecFee: -0.052, exp: mustFees(t, order.FeeAmount{Currency: currency.MNT, Amount: 0.00242968})},
-			{name: "without fees beside a cumExecFee", detail: map[currency.Code]types.Number{}, cumExecFee: 0.286, exp: mustFees(t)},
-			{name: "without fees beside a rebate", detail: map[currency.Code]types.Number{}, cumExecFee: -0.052, exp: mustFees(t)},
+			{name: "charged in MNT", detail: map[currency.Code]types.Number{currency.MNT: 0.00242968}, cumExecFee: 0.286, exp: mustFees(t, order.FeeAmount{Currency: currency.MNT, Amount: 0.00242968}).WithFeeAsset(linear.settle)},
+			{name: "charged in MNT beside a rebate", detail: map[currency.Code]types.Number{currency.MNT: 0.00242968}, cumExecFee: -0.052, exp: mustFees(t, order.FeeAmount{Currency: currency.MNT, Amount: 0.00242968}).WithFeeAsset(linear.settle)},
+			{name: "charged in the settle coin and MNT", detail: map[currency.Code]types.Number{linear.settle: 0.324, currency.MNT: 0.00242968}, cumExecFee: 0.324, exp: mustFees(t, order.FeeAmount{Currency: linear.settle, Amount: 0.324}, order.FeeAmount{Currency: currency.MNT, Amount: 0.00242968}).WithFeeAsset(linear.settle)},
+			{name: "without fees beside a cumExecFee", detail: map[currency.Code]types.Number{}, cumExecFee: 0.286, exp: mustFees(t).WithFeeAsset(linear.settle)},
+			{name: "without fees beside a rebate", detail: map[currency.Code]types.Number{}, cumExecFee: -0.052, exp: mustFees(t).WithFeeAsset(linear.settle)},
 			{name: "before cumFeeDetail", cumExecFee: 0.286, exp: mustFees(t, order.FeeAmount{Currency: linear.settle, Amount: 0.286})},
 			{name: "fee of nine significant digits before cumFeeDetail", cumExecFee: 3.43585512, exp: mustFees(t, order.FeeAmount{Currency: linear.settle, Amount: 3.43585512})},
 			{name: "fee under a cent before cumFeeDetail", cumExecFee: 0.00000052, exp: mustFees(t, order.FeeAmount{Currency: linear.settle, Amount: 0.00000052})},
@@ -4893,9 +5052,7 @@ func TestGetAvailableTransferChains(t *testing.T) {
 	refused, err := restReplyTestInstance(t, nil).GetAvailableTransferChains(t.Context(), currency.USDT)
 	require.ErrorIs(t, err, errAPIResponse, "GetAvailableTransferChains must return Bybit's refusal")
 	assert.Nil(t, refused, "GetAvailableTransferChains should return no chains when Bybit refuses to list them")
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	chains, err := e.GetAvailableTransferChains(t.Context(), currency.USDT)
 	require.NoError(t, err, "GetAvailableTransferChains must not error")
 	if !mockTests {
@@ -4940,6 +5097,9 @@ func TestWithdrawCryptocurrencyFunds(t *testing.T) {
 		_, err = e.WithdrawCryptocurrencyFunds(t.Context(), req)
 		require.ErrorIs(t, err, errAPIResponse, "WithdrawCryptocurrencyFunds must be refused for an address outside the address book")
 		return
+	}
+	if e.HTTPRecording {
+		t.Skip("The mocked withdrawal is not sent while recording, to avoid withdrawing funds")
 	}
 	// Withdrawals are drawn from the funding wallet
 	resp, err := e.WithdrawCryptocurrencyFunds(t.Context(), req)
@@ -5870,9 +6030,7 @@ func TestGetFeeByType(t *testing.T) { //nolint:tparallel // The cases share exch
 	}
 
 	ex := testInstance(t)
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, ex)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, ex, mockTests)
 	ex.SkipAuthCheck = false
 	_, err = ex.GetFeeByType(t.Context(), &exchange.FeeBuilder{FeeType: exchange.CryptocurrencyTradeFee, Pair: currency.NewPair(currency.XRP, currency.JPY), Amount: 1, PurchasePrice: 1})
 	require.ErrorIs(t, err, currency.ErrPairNotFound, "GetFeeByType must reject a pair Bybit does not list")
@@ -6055,9 +6213,7 @@ func TestValidateAPICredentials(t *testing.T) {
 	t.Parallel()
 	err := e.ValidateAPICredentials(t.Context(), asset.Margin)
 	require.ErrorIs(t, err, asset.ErrNotSupported, "ValidateAPICredentials must reject an asset Bybit does not trade")
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	// Credentials are valid when they can read the unified account's balances
 	assert.NoError(t, testInstance(t).ValidateAPICredentials(t.Context(), asset.Spot), "ValidateAPICredentials should not error for valid credentials")
 }
@@ -6683,10 +6839,8 @@ func TestSetLeverage(t *testing.T) { //nolint:tparallel // The cases share e and
 	err = e.SetLeverage(t.Context(), asset.USDTMarginedFutures, currency.EMPTYPAIR, margin.Isolated, 5, order.Buy)
 	require.ErrorIs(t, err, currency.ErrCurrencyPairEmpty, "SetLeverage must require a pair")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-		ensureTradablePairs(t)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+	ensureTradablePairs(t)
 	ctx := t.Context()
 	// Both sides take the leverage, which one-way mode and cross margin require. The cases share e and the leverage each
 	// leaves set, and SetLeverage is called again after them, so they run in order
@@ -6712,7 +6866,7 @@ func TestSetLeverage(t *testing.T) { //nolint:tparallel // The cases share e and
 			assert.NoErrorf(t, err, "SetLeverage should not error for %s %s %s", tc.asset, tc.marginType, tc.side)
 		})
 	}
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		// Bybit answers 110043 when the symbol already has the leverage
 		err = e.SetLeverage(t.Context(), asset.USDTMarginedFutures, usdtMarginedTradablePair, margin.Multi, 10, order.Buy)
 		assert.NoError(t, err, "SetLeverage should treat leverage the symbol already has as set")
@@ -7478,13 +7632,13 @@ func newOrderFixtures(tb testing.TB) *orderFixtures {
 	o.spotNew.SetFees(mustFees(tb))
 	o.spotFilledByValue.SetFees(mustFees(tb, order.FeeAmount{Currency: currency.BTC, Amount: 0.00000096}))
 	o.spotCancelled.SetFees(mustFees(tb))
-	o.linearTakeProfit.SetFees(mustFees(tb))
-	o.linearDatedPartial.SetFees(mustFees(tb, order.FeeAmount{Currency: currency.USDT, Amount: 0.231}))
-	o.linearFilled.SetFees(mustFees(tb, order.FeeAmount{Currency: currency.USDT, Amount: 0.324}))
-	o.linearCancelled.SetFees(mustFees(tb))
-	o.linearInfoFilled.SetFees(mustFees(tb, order.FeeAmount{Currency: currency.USDT, Amount: 0.0542322}))
-	o.usdcNew.SetFees(mustFees(tb))
-	o.usdcFilled.SetFees(mustFees(tb, order.FeeAmount{Currency: currency.USDC, Amount: 0.61022}))
+	o.linearTakeProfit.SetFees(mustFees(tb).WithFeeAsset(currency.USDT))
+	o.linearDatedPartial.SetFees(mustFees(tb, order.FeeAmount{Currency: currency.USDT, Amount: 0.231}).WithFeeAsset(currency.USDT))
+	o.linearFilled.SetFees(mustFees(tb, order.FeeAmount{Currency: currency.USDT, Amount: 0.324}).WithFeeAsset(currency.USDT))
+	o.linearCancelled.SetFees(mustFees(tb).WithFeeAsset(currency.USDT))
+	o.linearInfoFilled.SetFees(mustFees(tb, order.FeeAmount{Currency: currency.USDT, Amount: 0.0542322}).WithFeeAsset(currency.USDT))
+	o.usdcNew.SetFees(mustFees(tb).WithFeeAsset(currency.USDC))
+	o.usdcFilled.SetFees(mustFees(tb, order.FeeAmount{Currency: currency.USDC, Amount: 0.61022}).WithFeeAsset(currency.USDC))
 	o.inversePartial.SetFees(mustFees(tb, order.FeeAmount{Currency: currency.ADA, Amount: 0.055}))
 	o.inverseFilled.SetFees(mustFees(tb, order.FeeAmount{Currency: currency.ADA, Amount: 0.49177448}))
 	o.optionPartial.SetFees(mustFees(tb, order.FeeAmount{Currency: currency.USDC, Amount: 0.6}))

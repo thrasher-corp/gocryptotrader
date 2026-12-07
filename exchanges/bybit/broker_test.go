@@ -14,9 +14,7 @@ import (
 
 func TestGetBrokerWhitelistIP(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetBrokerWhitelistIP(t.Context())
 	require.NoError(t, err, "GetBrokerWhitelistIP must not error")
 	if mockTests {
@@ -52,9 +50,7 @@ func TestGetBrokerIPChangeLog(t *testing.T) {
 	_, err = e.GetBrokerIPChangeLog(t.Context(), &GetBrokerIPChangeLogRequest{StartTime: time.UnixMilli(1779362000000), EndTime: time.UnixMilli(1779000000000)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetBrokerIPChangeLog must reject a reversed window")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetBrokerIPChangeLog(t.Context(), &GetBrokerIPChangeLogRequest{
 		StartTime: time.UnixMilli(1779000000000),
 		EndTime:   time.UnixMilli(1779362000000),
@@ -100,9 +96,7 @@ func TestGetExchangeBrokerEarning(t *testing.T) {
 	_, err = e.GetExchangeBrokerEarning(t.Context(), &GetExchangeBrokerEarningRequest{Begin: end, End: begin})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetExchangeBrokerEarning must reject a reversed window")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetExchangeBrokerEarning(t.Context(), &GetExchangeBrokerEarningRequest{
 		BusinessType: "SPOT",
 		Begin:        begin,
@@ -180,9 +174,7 @@ func TestGetExchangeBrokerEarning(t *testing.T) {
 
 func TestGetExchangeBrokerAccountInfo(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetExchangeBrokerAccountInfo(t.Context())
 	require.NoError(t, err, "GetExchangeBrokerAccountInfo must not error")
 	if mockTests {
@@ -213,9 +205,7 @@ func TestGetBrokerSubAccountDepositRecords(t *testing.T) {
 	_, err = e.GetBrokerSubAccountDepositRecords(t.Context(), &GetBrokerSubAccountDepositRecordsRequest{StartTime: time.UnixMilli(1742800000000), EndTime: time.UnixMilli(1742500000000)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetBrokerSubAccountDepositRecords must reject a reversed window")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetBrokerSubAccountDepositRecords(t.Context(), &GetBrokerSubAccountDepositRecordsRequest{ID: "160237231", TransactionID: "04bf3fbad2fc85b107a42cfdc5ff83110092b606ca754efa0f032f8b94b3262e"})
 	require.NoError(t, err, "GetBrokerSubAccountDepositRecords must not error")
 	if mockTests {
@@ -302,13 +292,11 @@ func TestSetBrokerRateLimit(t *testing.T) { //nolint:tparallel // Cases share e 
 		})
 	}
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	spot := BrokerRateLimitRequest{UIDs: []string{"100000002"}, BusinessType: "SPOT", Rate: 600}
 	result, err := e.SetBrokerRateLimit(t.Context(), []BrokerRateLimitRequest{spot})
 	require.NoError(t, err, "SetBrokerRateLimit must not error")
-	if !mockTests {
+	if !mockTests || e.HTTPRecording {
 		assert.NotEmpty(t, result.Result, "SetBrokerRateLimit should report each rate limit")
 		return
 	}
@@ -341,9 +329,7 @@ func TestSetBrokerRateLimit(t *testing.T) { //nolint:tparallel // Cases share e 
 
 func TestGetBrokerRateLimitCap(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetBrokerRateLimitCap(t.Context())
 	require.NoError(t, err, "GetBrokerRateLimitCap must not error")
 	if mockTests {
@@ -380,9 +366,7 @@ func TestGetBrokerAllRateLimits(t *testing.T) {
 	_, err := e.GetBrokerAllRateLimits(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetBrokerAllRateLimits must reject a nil request")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetBrokerAllRateLimits(t.Context(), &GetBrokerAllRateLimitsRequest{Limit: 3, Cursor: "eyJpZCI6M30=", UIDs: []string{"100000002", "100000003"}})
 	require.NoError(t, err, "GetBrokerAllRateLimits must not error")
 	if mockTests {
@@ -417,9 +401,7 @@ func TestGetBrokerVoucherSpec(t *testing.T) {
 	_, err := e.GetBrokerVoucherSpec(t.Context(), "")
 	require.ErrorIs(t, err, errBrokerVoucherIDRequired, "GetBrokerVoucherSpec must reject an empty voucher ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetBrokerVoucherSpec(t.Context(), "80209")
 	require.NoError(t, err, "GetBrokerVoucherSpec must not error")
 	if mockTests {
@@ -462,9 +444,7 @@ func TestIssueBrokerVoucher(t *testing.T) { //nolint:tparallel // Cases share e 
 		})
 	}
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	err = e.IssueBrokerVoucher(t.Context(), &IssueBrokerVoucherRequest{AccountID: "100000002", AwardID: "123456", SpecCode: "award001", Amount: 100, BrokerID: "v-28478"})
 	assert.NoError(t, err, "IssueBrokerVoucher should not error")
 }
@@ -492,9 +472,7 @@ func TestGetBrokerIssuedVoucher(t *testing.T) { //nolint:tparallel // Cases shar
 		})
 	}
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetBrokerIssuedVoucher(t.Context(), &GetBrokerIssuedVoucherRequest{AccountID: "100000002", AwardID: "189528", SpecCode: "demo000", WithUsedAmount: true})
 	require.NoError(t, err, "GetBrokerIssuedVoucher must not error")
 	if mockTests {

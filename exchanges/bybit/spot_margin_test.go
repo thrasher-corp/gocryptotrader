@@ -247,9 +247,7 @@ func TestGetSpotMarginHistoricalInterestRate(t *testing.T) {
 	_, err = e.GetSpotMarginHistoricalInterestRate(t.Context(), &SpotMarginHistoricalInterestRateRequest{Currency: currency.BTC, StartTime: time.UnixMilli(1788231600000), EndTime: time.UnixMilli(1788220800000)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetSpotMarginHistoricalInterestRate must reject a start time after the end time")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	for _, tc := range []struct {
 		name string
 		req  *SpotMarginHistoricalInterestRateRequest
@@ -305,9 +303,7 @@ func TestGetSpotMarginHistoricalInterestRate(t *testing.T) {
 
 func TestToggleMarginTrade(t *testing.T) { //nolint:tparallel // Cases share e and change the account in turn
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	ctx := t.Context()
 	// Cases share e and change the account in turn, so they run in order
 	for _, tc := range []struct {
@@ -337,9 +333,7 @@ func TestSetSpotMarginTradeLeverage(t *testing.T) { //nolint:tparallel // Cases 
 	err := e.SetSpotMarginTradeLeverage(t.Context(), 0, currency.EMPTYCODE)
 	require.ErrorIs(t, err, errInvalidLeverage, "SetSpotMarginTradeLeverage must reject a request without a leverage")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	ctx := t.Context()
 	// Cases share e and change the account in turn, so they run in order
 	for _, tc := range []struct {
@@ -358,9 +352,7 @@ func TestSetSpotMarginTradeLeverage(t *testing.T) { //nolint:tparallel // Cases 
 
 func TestGetSpotMarginStatusAndLeverage(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSpotMarginStatusAndLeverage(t.Context())
 	require.NoError(t, err, "GetSpotMarginStatusAndLeverage must not error")
 	if mockTests {
@@ -380,9 +372,7 @@ func TestGetMaxBorrowableAmount(t *testing.T) {
 	_, err := e.GetMaxBorrowableAmount(t.Context(), currency.EMPTYCODE)
 	require.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "GetMaxBorrowableAmount must reject a request without a currency")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetMaxBorrowableAmount(t.Context(), currency.BTC)
 	require.NoError(t, err, "GetMaxBorrowableAmount must not error")
 	if mockTests {
@@ -398,9 +388,7 @@ func TestGetMaxBorrowableAmount(t *testing.T) {
 
 func TestGetSpotMarginPositionTiers(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	for _, tc := range []struct {
 		name string
 		coin currency.Code
@@ -480,9 +468,7 @@ func TestGetSpotMarginPositionTiers(t *testing.T) {
 
 func TestGetSpotMarginCoinState(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	for _, tc := range []struct {
 		name string
 		coin currency.Code
@@ -527,9 +513,7 @@ func TestGetSpotMarginAvailableAmountToRepay(t *testing.T) {
 	_, err := e.GetSpotMarginAvailableAmountToRepay(t.Context(), currency.EMPTYCODE)
 	require.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "GetSpotMarginAvailableAmountToRepay must reject a request without a currency")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSpotMarginAvailableAmountToRepay(t.Context(), currency.BTC)
 	require.NoError(t, err, "GetSpotMarginAvailableAmountToRepay must not error")
 	if mockTests {
@@ -545,9 +529,7 @@ func TestGetSpotMarginAvailableAmountToRepay(t *testing.T) {
 
 func TestSetSpotMarginAutoRepayMode(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	for _, tc := range []struct {
 		name string
 		coin currency.Code
@@ -588,9 +570,7 @@ func TestSetSpotMarginAutoRepayMode(t *testing.T) {
 
 func TestGetSpotMarginAutoRepayMode(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	for _, tc := range []struct {
 		name string
 		coin currency.Code
@@ -636,9 +616,7 @@ func TestGetSpotMarginFixedRateBorrowOrderQuote(t *testing.T) {
 	_, err = e.GetSpotMarginFixedRateBorrowOrderQuote(t.Context(), &SpotMarginFixedRateBorrowOrderQuoteRequest{})
 	require.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "GetSpotMarginFixedRateBorrowOrderQuote must reject a request without a currency")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	for _, tc := range []struct {
 		name string
 		req  *SpotMarginFixedRateBorrowOrderQuoteRequest
@@ -718,9 +696,7 @@ func TestSpotMarginFixedRateBorrow(t *testing.T) {
 		})
 	}
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	for _, tc := range []struct {
 		name string
 		req  *SpotMarginFixedRateBorrowRequest
@@ -759,10 +735,8 @@ func TestRenewSpotMarginFixedRateBorrow(t *testing.T) {
 	err := e.RenewSpotMarginFixedRateBorrow(t.Context(), "", 0)
 	require.ErrorIs(t, err, errLoanIDNotSet, "RenewSpotMarginFixedRateBorrow must reject a request without a loan ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
-	if mockTests {
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+	if mockTests && !e.HTTPRecording {
 		err = e.RenewSpotMarginFixedRateBorrow(t.Context(), "2091991237922142464", 500)
 		require.ErrorIs(t, err, errFixedRateBorrowRenewalFailed, "RenewSpotMarginFixedRateBorrow must return a failed renewal as an error")
 		err = e.RenewSpotMarginFixedRateBorrow(t.Context(), "2000000000000000000", 0)
@@ -776,9 +750,7 @@ func TestGetSpotMarginFixedRateBorrowOrderInfo(t *testing.T) {
 	_, err := e.GetSpotMarginFixedRateBorrowOrderInfo(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetSpotMarginFixedRateBorrowOrderInfo must reject a nil request")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	for _, tc := range []struct {
 		name string
 		req  *SpotMarginFixedRateBorrowOrderInfoRequest
@@ -861,9 +833,7 @@ func TestGetSpotMarginFixedRateBorrowContractInfo(t *testing.T) {
 	_, err := e.GetSpotMarginFixedRateBorrowContractInfo(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetSpotMarginFixedRateBorrowContractInfo must reject a nil request")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	for _, tc := range []struct {
 		name string
 		req  *SpotMarginFixedRateBorrowContractInfoRequest
@@ -952,9 +922,7 @@ func TestGetSpotMarginLiability(t *testing.T) {
 	_, err := e.GetSpotMarginLiability(t.Context(), currency.EMPTYCODE)
 	require.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "GetSpotMarginLiability must reject a request without a currency")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSpotMarginLiability(t.Context(), currency.BTC)
 	require.NoError(t, err, "GetSpotMarginLiability must not error")
 	if mockTests {
@@ -977,9 +945,7 @@ func TestGetSpotMarginFlexibleAvailableInventory(t *testing.T) {
 	_, err := e.GetSpotMarginFlexibleAvailableInventory(t.Context(), currency.EMPTYCODE)
 	require.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "GetSpotMarginFlexibleAvailableInventory must reject a request without a currency")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSpotMarginFlexibleAvailableInventory(t.Context(), currency.BTC)
 	require.NoError(t, err, "GetSpotMarginFlexibleAvailableInventory must not error")
 	if mockTests {
@@ -1013,9 +979,7 @@ func TestGetSpotMarginFixedRateAvailableInventory(t *testing.T) {
 		})
 	}
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSpotMarginFixedRateAvailableInventory(t.Context(), &SpotMarginFixedRateAvailableInventoryRequest{Currency: currency.USDT, TermInDays: 7, AnnualRate: 0.02})
 	require.NoError(t, err, "GetSpotMarginFixedRateAvailableInventory must not error")
 	if mockTests {
@@ -1037,9 +1001,7 @@ func TestGetSpotMarginFixedRateBorrowPenaltyInterest(t *testing.T) {
 	_, err := e.GetSpotMarginFixedRateBorrowPenaltyInterest(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetSpotMarginFixedRateBorrowPenaltyInterest must reject a nil request")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	for _, tc := range []struct {
 		name string
 		req  *SpotMarginFixedRateBorrowPenaltyInterestRequest
@@ -1105,10 +1067,8 @@ func TestCancelSpotMarginFixedRateBorrowOrder(t *testing.T) {
 	err := e.CancelSpotMarginFixedRateBorrowOrder(t.Context(), "")
 	require.ErrorIs(t, err, order.ErrOrderIDNotSet, "CancelSpotMarginFixedRateBorrowOrder must reject an empty order ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
-	if mockTests {
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+	if mockTests && !e.HTTPRecording {
 		// A fully filled order is no longer cancellable
 		err = e.CancelSpotMarginFixedRateBorrowOrder(t.Context(), "FIXED_BORROW_a17089fc526441faa52eb99b0b9feb69185")
 		require.ErrorIs(t, err, request.ErrAuthRequestFailed, "CancelSpotMarginFixedRateBorrowOrder must return a refused cancellation as an error")
