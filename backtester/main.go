@@ -177,7 +177,7 @@ func main() {
 			os.Exit(1)
 		}
 		var bt *backtest.BackTest
-		bt, err = backtest.NewBacktesterFromConfigs(cfg, &config.BacktesterConfig{
+		bt, err = backtest.NewBacktesterFromConfigs(context.Background(), cfg, &config.BacktesterConfig{
 			Report: config.Report{
 				GenerateReport: generateReport,
 				TemplatePath:   btCfg.Report.TemplatePath,
@@ -260,7 +260,7 @@ func main() {
 			}
 			for i := range tasks {
 				if tasks[i].MetaData.ClosePositionsOnStop && !tasks[i].MetaData.Closed {
-					err = runManager.StopTask(tasks[i].MetaData.ID)
+					_, err = runManager.StopTask(tasks[i].MetaData.ID)
 					if err != nil {
 						log.Errorln(common.Backtester, err)
 						continue

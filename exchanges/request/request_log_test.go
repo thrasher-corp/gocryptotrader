@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/thrasher-corp/gocryptotrader/internal/testing/standin"
 	gctlog "github.com/thrasher-corp/gocryptotrader/log"
 )
 
@@ -167,15 +169,6 @@ type partialErrorReader struct {
 	read    bool
 }
 
-type closeErrorReader struct {
-	io.Reader
-	err error
-}
-
-func (c closeErrorReader) Close() error {
-	return c.err
-}
-
 func (p *partialErrorReader) Read(b []byte) (int, error) {
 	if p.read {
 		return 0, p.err
@@ -303,7 +296,7 @@ func TestBodyForLogContentTypeAndUnchangedJSON(t *testing.T) {
 func TestDumpRequestForLogReplaysCloseFailure(t *testing.T) {
 	t.Parallel()
 	for _, closeErr := range []error{errors.New("close failure"), io.EOF, io.ErrUnexpectedEOF} {
-		body := closeErrorReader{Reader: strings.NewReader("key=secret-body&nonce=1"), err: closeErr}
+		body := standin.CloseErrorReader{Reader: strings.NewReader("key=secret-body&nonce=1"), Err: closeErr}
 		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "https://example.com/api", body)
 		require.NoError(t, err, "NewRequestWithContext must not error")
 		require.Nil(t, req.GetBody, "a plain ReadCloser must not be replayable")
@@ -912,6 +905,69 @@ func TestEvaluateRetryRedactsURLOnAllReturns(t *testing.T) {
 			assert.False(t, retry, "evaluateRetry should not retry on this return path")
 			assert.NotContains(t, err.Error(), "returned-secret", "evaluateRetry should not return URL credentials")
 			assert.Contains(t, err.Error(), "signature=[REDACTED]", "evaluateRetry should retain redacted URL structure")
+		})
+	}
+}
+
+func TestWithVerbose(t *testing.T) {
+	// Not parallel: the log hook and log config are process-wide, and cleanup returns both to the package defaults.
+	t.Run("keeps the context it wraps", func(t *testing.T) {
+		type valueKey struct{}
+		parent, cancel := context.WithCancel(context.WithValue(t.Context(), valueKey{}, "kept"))
+		ctx := WithVerbose(parent)
+		assert.Equal(t, "kept", ctx.Value(valueKey{}), "WithVerbose should keep the values of the context it wraps")
+		cancel()
+		assert.ErrorIs(t, ctx.Err(), context.Canceled, "WithVerbose should keep the cancellation of the context it wraps")
+	})
+
+	var mu sync.Mutex
+	var logged []string
+	require.NoError(t, gctlog.SetGlobalLogConfig(gctlog.GenDefaultSettings()), "SetGlobalLogConfig must not error")
+	gctlog.SetCustomLogHook(func(_, _ string, a ...any) bool {
+		mu.Lock()
+		logged = append(logged, fmt.Sprint(a...))
+		mu.Unlock()
+		return true
+	})
+	t.Cleanup(func() {
+		gctlog.SetCustomLogHook(nil)
+		assert.NoError(t, gctlog.SetGlobalLogConfig(&gctlog.Config{}), "SetGlobalLogConfig should not error")
+	})
+	r, err := New("test", &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("{}")), Request: req}, nil
+	})})
+	require.NoError(t, err, "New must not error")
+	t.Cleanup(func() { assert.NoError(t, r.Shutdown(), "Shutdown should not error") })
+
+	marked := WithVerbose(t.Context())
+	derived, cancel := context.WithCancel(marked)
+	t.Cleanup(cancel)
+	for _, tc := range []struct {
+		name        string
+		ctx         func() context.Context
+		itemVerbose bool
+		logged      bool
+	}{
+		{name: "request sent with its context", ctx: func() context.Context { return marked }, logged: true},
+		{name: "request sent with a context derived from it", ctx: func() context.Context { return derived }, logged: true},
+		{name: "request sent with the context it wraps", ctx: t.Context},
+		{name: "request whose item sets Verbose", ctx: t.Context, itemVerbose: true, logged: true},
+	} {
+		// Not parallel, as each case reads the log lines its own request adds
+		t.Run(tc.name, func(t *testing.T) {
+			item := &Item{Method: http.MethodGet, Path: "https://example.com/" + strings.ReplaceAll(tc.name, " ", "-"), Verbose: tc.itemVerbose}
+			mu.Lock()
+			logged = nil
+			mu.Unlock()
+			require.NoError(t, r.SendPayload(tc.ctx(), Unset, func() (*Item, error) { return item, nil }, UnauthenticatedRequest), "SendPayload must not error")
+			assert.Equal(t, tc.itemVerbose, item.Verbose, "SendPayload should leave the item's Verbose flag as it was")
+			mu.Lock()
+			defer mu.Unlock()
+			if tc.logged {
+				assert.True(t, slices.ContainsFunc(logged, func(line string) bool { return strings.Contains(line, item.Path) }), "the request should be logged")
+			} else {
+				assert.Empty(t, logged, "the request should log nothing")
+			}
 		})
 	}
 }

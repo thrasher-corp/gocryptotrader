@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -16,10 +17,14 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/common/cache"
 	"github.com/thrasher-corp/gocryptotrader/config"
+	"github.com/thrasher-corp/gocryptotrader/currency"
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/bitfinex"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/bitstamp"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
+	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
+	"github.com/thrasher-corp/gocryptotrader/internal/testing/livetest"
 	"github.com/thrasher-corp/gocryptotrader/portfolio/withdraw"
 )
 
@@ -117,6 +122,9 @@ func TestStartStopDoesNotCausePanic(t *testing.T) {
 			// there is no need to load all exchanges for this test
 			botOne.Config.Exchanges[i].Enabled = false
 		}
+	}
+	if livetest.Mock {
+		botOne.ExchangeManager.Builder = testexch.OfflineBuilder{New: NewSupportedExchangeByName}
 	}
 	if err = botOne.Start(); err != nil {
 		t.Error(err)
@@ -528,7 +536,7 @@ func TestUnloadExchange(t *testing.T) {
 func TestDryRunParamInteraction(t *testing.T) {
 	t.Parallel()
 	bot := &Engine{
-		ExchangeManager: NewExchangeManager(),
+		ExchangeManager: newTestExchangeManager(),
 		Settings:        Settings{},
 		Config: &config.Config{
 			Exchanges: []config.Exchange{
@@ -733,14 +741,16 @@ func TestGetDefaultConfigurations(t *testing.T) {
 			exch, err := em.NewExchangeByName(name)
 			require.NoError(t, err, "NewExchangeByName must not error")
 
-			if isCITest() && slices.Contains(blockedCIExchanges, name) {
+			switch {
+			case livetest.Mock:
+				// Only a live run can download the exchange's pairs, and only that download needs the restrictions below
+				exch.SetDefaults()
+				exch.GetBase().Features.Supports.RESTCapabilities.AutoPairUpdates = false
+			case isCITest() && slices.Contains(blockedCIExchanges, name):
 				t.Skipf("skipping %s due to CI test restrictions", name)
-			}
-
-			if slices.Contains(unsupportedDefaultConfigExchanges, name) {
+			case slices.Contains(unsupportedDefaultConfigExchanges, name):
 				t.Skipf("skipping %s unsupported", name)
 			}
-
 			defaultCfg, err := exchange.GetDefaultConfig(t.Context(), exch)
 			require.NoError(t, err, "GetDefaultConfig must not error")
 			require.NotNil(t, defaultCfg)
@@ -847,7 +857,7 @@ func TestSetupExchanges(t *testing.T) {
 			e.Config.Exchanges = append(e.Config.Exchanges, *cfg)
 		}
 
-		e.ExchangeManager = NewExchangeManager()
+		e.ExchangeManager = newTestExchangeManager()
 		exchLoader(new(bitstamp.Exchange))
 		exchLoader(new(bitfinex.Exchange))
 		assert.ElementsMatch(t, []string{"Bitstamp", "Bitfinex"}, e.Config.GetEnabledExchanges())
@@ -880,7 +890,11 @@ func TestValidateSettingsWithdrawCacheSize(t *testing.T) {
 
 	for _, size := range []uint64{1, 3, 26} {
 		withdraw.Cache = cache.New(oldSize)
+		original := withdraw.Cache
+		original.Add("retained", "withdrawal")
 		validateSettings(&Engine{Config: &config.Config{}}, &Settings{WithdrawCacheSize: size}, FlagSet{"withdrawcachesize": true})
+		assert.Same(t, original, withdraw.Cache, "resizing should retain the cache pointer")
+		assert.Equal(t, "withdrawal", withdraw.Cache.Get("retained"), "resizing should retain cached withdrawals")
 		assert.Equal(t, size, withdraw.CacheSize, "CacheSize should take the flag's value")
 		for i := range size + 1 {
 			withdraw.Cache.Add(i, i)
@@ -898,4 +912,133 @@ func TestValidateSettingsWithdrawCacheSize(t *testing.T) {
 		unflagged.Add(i, i)
 	}
 	assert.Equal(t, oldSize, unflagged.Len(), "the withdrawal cache should keep its size without the flag")
+}
+
+// refusedSubscriptionsBuilder builds the test exchange with a websocket that connects but has its
+// subscriptions refused, so Connect returns an error while the socket stays up
+type refusedSubscriptionsBuilder struct {
+	websocketTestExchangeBuilder
+}
+
+func (b *refusedSubscriptionsBuilder) NewExchangeByName(name string) (exchange.IBotExchange, error) {
+	exch, err := b.websocketTestExchangeBuilder.NewExchangeByName(name)
+	if err != nil {
+		return nil, err
+	}
+	ws, err := exch.GetWebsocket()
+	if err != nil {
+		return nil, err
+	}
+	ws.GenerateSubs = func(context.Context) (subscription.List, error) {
+		return subscription.List{{Channel: subscription.TickerChannel}}, nil
+	}
+	ws.Subscriber = func(subscription.List) error { return errors.New("refused") }
+	return exch, nil
+}
+
+func TestLoadExchangeKeepsWebsocketAfterConnectError(t *testing.T) {
+	t.Parallel()
+	manager, err := setupWebsocketRoutineManager(NewExchangeManager(), &OrderManager{}, &SyncManager{}, &currency.Config{CurrencyPairFormat: &currency.PairFormat{}}, false)
+	require.NoError(t, err)
+	require.NoError(t, manager.Start(t.Context()))
+	t.Cleanup(func() { stopWebsocketRoutineManager(t, manager) })
+	received := make(chan any, 1)
+	require.NoError(t, manager.registerWebsocketDataHandler(func(_ string, data any) error {
+		received <- data
+		return nil
+	}, false))
+
+	e := &Engine{
+		ExchangeManager:         NewExchangeManager(),
+		Config:                  &config.Config{Exchanges: []config.Exchange{{Name: websocketTestExchangeName}}},
+		WebsocketRoutineManager: manager,
+		runtimeCtx:              t.Context(),
+	}
+	e.ExchangeManager.Builder = &refusedSubscriptionsBuilder{}
+	t.Cleanup(func() { _ = e.UnloadExchange(websocketTestExchangeName) })
+
+	require.NoError(t, e.LoadExchange(websocketTestExchangeName), "LoadExchange must not fail on a websocket connect error")
+	loaded, err := e.GetExchangeByName(websocketTestExchangeName)
+	require.NoError(t, err, "exchange must stay loaded after a websocket connect error")
+	ws, err := loaded.GetWebsocket()
+	require.NoError(t, err, "GetWebsocket must not error")
+	assert.True(t, ws.IsConnected(), "websocket should stay connected after a refused subscription")
+	require.NoError(t, ws.DataHandler.Send(t.Context(), "after connect error"))
+	select {
+	case data := <-received:
+		assert.Equal(t, "after connect error", data, "receiver should deliver after a connect error")
+	case <-time.After(time.Second):
+		require.FailNow(t, "receiver must stay registered after a connect error")
+	}
+}
+
+type websocketTestExchangeBuilder struct {
+	connects atomic.Int32
+}
+
+func (b *websocketTestExchangeBuilder) NewExchangeByName(name string) (exchange.IBotExchange, error) {
+	if !strings.EqualFold(name, websocketTestExchangeName) {
+		return nil, fmt.Errorf("%s, %w", name, ErrExchangeNotFound)
+	}
+	ws, err := testWebsocketManager(&b.connects)
+	if err != nil {
+		return nil, err
+	}
+	return &websocketTestExchange{name: websocketTestExchangeName, ws: ws, supportsWebsocket: true}, nil
+}
+
+func TestLoadExchangeStartsWebsocketAfterRuntimeLoad(t *testing.T) {
+	t.Parallel()
+	manager, err := setupWebsocketRoutineManager(NewExchangeManager(), &OrderManager{}, &SyncManager{}, &currency.Config{CurrencyPairFormat: &currency.PairFormat{}}, false)
+	require.NoError(t, err)
+	require.NoError(t, manager.Start(t.Context()))
+	t.Cleanup(func() { stopWebsocketRoutineManager(t, manager) })
+
+	received := make(chan any, 4)
+	require.NoError(t, manager.registerWebsocketDataHandler(func(_ string, data any) error {
+		received <- data
+		return nil
+	}, false))
+
+	builder := &websocketTestExchangeBuilder{}
+	e := &Engine{
+		ExchangeManager:         NewExchangeManager(),
+		Config:                  &config.Config{Exchanges: []config.Exchange{{Name: websocketTestExchangeName}}},
+		WebsocketRoutineManager: manager,
+		runtimeCtx:              t.Context(),
+	}
+	e.ExchangeManager.Builder = builder
+
+	require.NoError(t, e.LoadExchange(websocketTestExchangeName), "LoadExchange must not error")
+	loaded, err := e.GetExchangeByName(websocketTestExchangeName)
+	require.NoError(t, err, "loaded exchange must be retrievable")
+	t.Cleanup(func() { assert.NoError(t, loaded.Shutdown(), "loaded websocket should shut down cleanly") })
+	firstWS, err := loaded.GetWebsocket()
+	require.NoError(t, err, "GetWebsocket must not error")
+	assert.True(t, firstWS.IsConnected(), "runtime-loaded websocket should connect")
+	assert.EqualValues(t, 1, builder.connects.Load(), "connector should be called once")
+
+	require.NoError(t, firstWS.DataHandler.Send(t.Context(), "runtime load"))
+	select {
+	case data := <-received:
+		assert.Equal(t, "runtime load", data, "data receiver should be registered")
+	case <-time.After(time.Second):
+		t.Fatal("data receiver was not registered")
+	}
+
+	require.NoError(t, e.UnloadExchange(websocketTestExchangeName), "UnloadExchange must not error")
+	assert.False(t, firstWS.IsConnected(), "unloaded websocket should be disconnected")
+	manager.receiversMu.Lock()
+	assert.Empty(t, manager.dataReceivers, "UnloadExchange should cancel the exchange's data receiver")
+	manager.receiversMu.Unlock()
+
+	require.NoError(t, e.LoadExchange(websocketTestExchangeName), "reloading the exchange must not error")
+	reloaded, err := e.GetExchangeByName(websocketTestExchangeName)
+	require.NoError(t, err, "reloaded exchange must be retrievable")
+	t.Cleanup(func() { assert.NoError(t, reloaded.Shutdown(), "reloaded websocket should shut down cleanly") })
+	secondWS, err := reloaded.GetWebsocket()
+	require.NoError(t, err, "GetWebsocket must not error")
+	assert.NotSame(t, firstWS, secondWS, "reload should construct a new websocket")
+	assert.True(t, secondWS.IsConnected(), "reloaded websocket should connect")
+	assert.EqualValues(t, 2, builder.connects.Load(), "connector should be called for the replacement")
 }
