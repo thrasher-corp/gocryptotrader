@@ -465,6 +465,9 @@ func DecimalSampleStandardDeviation(values []decimal.Decimal) (decimal.Decimal, 
 	}
 	avg := combined.Div(decimal.NewFromInt(int64(len(superMean))).Sub(one))
 	f, exact := avg.Float64()
+	if math.IsInf(f, 0) {
+		return decimal.Zero, fmt.Errorf("%w: sample variance %v", errNonFiniteFloat, avg)
+	}
 	err = nil
 	if !exact {
 		err = fmt.Errorf("%w from %v to %v", ErrInexactConversion, avg, f)

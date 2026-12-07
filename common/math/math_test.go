@@ -843,6 +843,28 @@ func TestDecimalStandardDeviation2(t *testing.T) {
 	// The sample variance of 13.1 has no exact float representation
 	assert.ErrorIs(t, err, ErrInexactConversion, "DecimalSampleStandardDeviation should report the inexact variance conversion")
 	assert.Truef(t, manualCalculation.Equal(codeCalcu), "DecimalSampleStandardDeviation should equal manual calculation %v, got %v", manualCalculation, codeCalcu)
+
+	for _, tc := range []struct {
+		name     string
+		values   []decimal.Decimal
+		expected decimal.Decimal
+		err      error
+	}{
+		{name: "no values", expected: decimal.Zero},
+		{name: "one value", values: []decimal.Decimal{decimal.NewFromInt(5)}, expected: decimal.Zero},
+		{name: "two values", values: []decimal.Decimal{decimal.MustFromString("4.1"), decimal.MustFromString("2.1")}, expected: decimal.MustFromString("1.4142135623730951")},
+		{name: "identical values", values: []decimal.Decimal{decimal.NewFromInt(5), decimal.NewFromInt(5)}, expected: decimal.Zero},
+		{name: "four values with repeats", values: []decimal.Decimal{decimal.MustFromString("-0.125"), decimal.MustFromString("-0.125"), decimal.MustFromString("0.125"), decimal.MustFromString("-0.125")}, expected: decimal.MustFromString("0.125")},
+		{name: "negative values ending at zero", values: []decimal.Decimal{decimal.NewFromInt(-1), decimal.MustFromString("-0.5"), decimal.MustFromString("-0.5"), decimal.MustFromString("-0.5"), decimal.Zero}, expected: decimal.MustFromString("0.3535533905932738")},
+		{name: "variance overflows float64", values: []decimal.Decimal{decimal.MustFromString("1e154"), decimal.MustFromString("-1e154")}, expected: decimal.Zero, err: errNonFiniteFloat},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			result, err := DecimalSampleStandardDeviation(tc.values)
+			require.ErrorIs(t, err, tc.err, "DecimalSampleStandardDeviation must return the expected error")
+			assert.Truef(t, tc.expected.Equal(result), "DecimalSampleStandardDeviation should return %v, got %v", tc.expected, result)
+		})
+	}
 }
 
 func TestDecimalGeometricAverage(t *testing.T) {
