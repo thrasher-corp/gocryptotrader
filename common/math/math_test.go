@@ -830,9 +830,7 @@ func TestDecimalStandardDeviation2(t *testing.T) {
 		decimal.NewFromInt(7),
 	}
 	mean, err := DecimalArithmeticMean(r)
-	if err != nil {
-		t.Error(err)
-	}
+	require.NoError(t, err, "DecimalArithmeticMean must not error")
 	superMean := make([]decimal.Decimal, len(r))
 	for i := range r {
 		result := r[i].Sub(mean).Pow(decimal.NewFromInt(2))
@@ -842,12 +840,9 @@ func TestDecimalStandardDeviation2(t *testing.T) {
 	manualCalculation := decimal.MustFromFloat(math.Sqrt(superMeany.InexactFloat64()))
 	var codeCalcu decimal.Decimal
 	codeCalcu, err = DecimalSampleStandardDeviation(r)
-	if err != nil {
-		t.Error(err)
-	}
-	if !manualCalculation.Equal(codeCalcu) && codeCalcu.Equal(decimal.MustFromFloat(3.619)) {
-		t.Error("expected 3.619")
-	}
+	// The sample variance of 13.1 has no exact float representation
+	assert.ErrorIs(t, err, ErrInexactConversion, "DecimalSampleStandardDeviation should report the inexact variance conversion")
+	assert.Truef(t, manualCalculation.Equal(codeCalcu), "DecimalSampleStandardDeviation should equal manual calculation %v, got %v", manualCalculation, codeCalcu)
 }
 
 func TestDecimalGeometricAverage(t *testing.T) {

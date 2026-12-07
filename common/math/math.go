@@ -461,7 +461,7 @@ func DecimalSampleStandardDeviation(values []decimal.Decimal) (decimal.Decimal, 
 	for i := range values {
 		pow := values[i].Sub(mean).Pow(two)
 		superMean[i] = pow
-		combined.Add(pow)
+		combined = combined.Add(pow)
 	}
 	avg := combined.Div(decimal.NewFromInt(int64(len(superMean))).Sub(one))
 	f, exact := avg.Float64()
