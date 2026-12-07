@@ -27,6 +27,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
+	testutils "github.com/thrasher-corp/gocryptotrader/internal/testing/utils"
 )
 
 // Please supply your own keys here for due diligence testing
@@ -94,6 +95,31 @@ func skipUnlessLive(t *testing.T, authenticated bool, canManipulateOrders ...boo
 		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateOrders...)
 	}
 	ensureTradablePairs(t)
+}
+
+// requestsWhileRecording returns the requests run sends through a new exchange while it records, as
+// testexch.RequestsWhileRecording lists them. Each is refused before it leaves, and the failures run reports once a
+// request is refused are kept from failing the test. It skips t when -run or -skip leaves run out
+func requestsWhileRecording(t *testing.T, run func(testing.TB, *Exchange)) []string {
+	t.Helper()
+	ex := newTestServerExchange(t, func(http.ResponseWriter, *http.Request) {
+		assert.Fail(t, "a request sent while recording should be refused before it leaves")
+	})
+	var ran bool
+	sent := testexch.RequestsWhileRecording(t, ex, map[string]func(*testing.T){
+		"run": func(t *testing.T) {
+			t.Helper()
+			ran = true
+			testutils.RecordFailures(t, func(tb testing.TB) {
+				tb.Helper()
+				run(tb, ex)
+			})
+		},
+	})
+	if !ran {
+		t.Skip("-run or -skip left out the recording run")
+	}
+	return sent
 }
 
 func TestSendHTTPRequest(t *testing.T) {
@@ -420,6 +446,9 @@ func TestSendAPIKeyHTTPRequest(t *testing.T) {
 
 	t.Run("through the shared exchange", func(t *testing.T) {
 		t.Parallel()
+		if e.HTTPRecording {
+			t.Skip("the recorded replies are checked in mock mode")
+		}
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		var resp *ListenKeyResponse
 		require.NoError(t, e.SendAPIKeyHTTPRequest(t.Context(), exchange.RestSpotSupplementary, http.MethodPost, "/api/v3/userDataStream", defaultRate, &resp), "SendAPIKeyHTTPRequest must not error")

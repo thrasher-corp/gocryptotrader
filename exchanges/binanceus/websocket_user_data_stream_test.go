@@ -94,16 +94,65 @@ func (v *userDataStreamVenue) subscriptions() []map[string]string {
 }
 
 // newUserDataTestExchange returns an exchange whose WebSocket API connection is served by venue, without subscribing
-// the configured account's stream
+// the configured account's stream. It draws on limits of its own in live tests too: its requests reach only venue, and
+// the shared limits other live tests drain could hold them past these tests' waits
 func newUserDataTestExchange(t *testing.T, venue *userDataStreamVenue) *Exchange {
 	t.Helper()
 	ex := newWebsocketTestExchange(t)
+	request.WithLimiter(newRateLimits())(ex.Requester)
 	setup := ex.websocketAPIConnectionSetup(ex.Config)
 	useMockWebsocket(t, ex, setup, venue.handle)
 	require.NoError(t, ex.Websocket.Connect(t.Context()), "Connect must not error")
 	// Set after connecting, so that tests subscribe themselves
 	ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
 	return ex
+}
+
+// TestNewUserDataTestExchange is not parallel, as it replaces the package's shared limits while it runs: a connection
+// drawing on them is told apart only while their order limiter is idle, which an earlier run or a live test may not
+// leave it
+func TestNewUserDataTestExchange(t *testing.T) {
+	previous := rateLimits
+	rateLimits = newRateLimits()
+	t.Cleanup(func() { rateLimits = previous })
+	first, second := newUserDataTestExchange(t, new(userDataStreamVenue)), newUserDataTestExchange(t, new(userDataStreamVenue))
+	definitions := first.Requester.GetRateLimiterDefinitions()
+	otherDefinitions := second.Requester.GetRateLimiterDefinitions()
+	require.Len(t, definitions, len(rateLimits), "the exchange must have every endpoint limit")
+	for epl, shared := range rateLimits {
+		require.Containsf(t, definitions, epl, "the exchange must have endpoint limit %d", epl)
+		if shared == nil {
+			assert.Nilf(t, definitions[epl], "endpoint limit %d should have no limiter, as the shared one has none", epl)
+			continue
+		}
+		limiter := definitions[epl]
+		require.NotNilf(t, limiter, "endpoint limit %d must have a limiter", epl)
+		assert.Equalf(t, shared.Weight(), limiter.Weight(), "endpoint limit %d should weigh what the shared one does", epl)
+		assert.Falsef(t, limiter.SharesBudgetWith(shared), "endpoint limit %d should not draw on the shared limiter", epl)
+		assert.Falsef(t, limiter.SharesBudgetWith(otherDefinitions[epl]), "endpoint limit %d should not be shared with another such exchange", epl)
+	}
+
+	t.Run("its connection draws on the exchange's limits", func(t *testing.T) {
+		venue := new(userDataStreamVenue)
+		ex := newUserDataTestExchange(t, venue)
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		// Nothing has drawn on the exchange's order pool, whose burst is 1, and a barrier admits its participants together
+		// or refuses them all, so it refuses two requests of weight 1 only when they draw on the same limiter
+		contexts, err := request.NewRateLimitBarrierContexts(ctx, 2)
+		require.NoError(t, err, "NewRateLimitBarrierContexts must not error")
+		requesterErr := make(chan error, 1)
+		go func() {
+			defer request.AbortRateLimitBarrier(contexts[0])
+			requesterErr <- ex.Requester.GetRateLimiterDefinitions()[orderRate].RateLimit(contexts[0])
+		}()
+		var subscriptions []WebsocketUserDataStreamSubscriptionResponse
+		err = ex.SendWebsocketAPIRequest(contexts[1], orderRate, "session.subscriptions", nil, &subscriptions)
+		request.AbortRateLimitBarrier(contexts[1])
+		assert.ErrorIs(t, err, request.ErrDelayNotAllowed, "the connection's request should draw on the exchange's order limiter")
+		assert.ErrorIs(t, <-requesterErr, request.ErrDelayNotAllowed, "the exchange's order limiter should refuse the pair")
+		assert.Zero(t, venue.count("session.subscriptions"), "a refused request should not reach the venue")
+	})
 }
 
 // configuredCredentials returns a copy of the exchange's configured credentials
@@ -624,7 +673,7 @@ func TestWebsocketAPIExtendUserDataStream(t *testing.T) {
 // TestWebsocketAPICloseUserDataStream is not parallel: an account has one listen key at a time, which
 // TestWebsocketAPIExtendUserDataStream extends in live tests
 func TestWebsocketAPICloseUserDataStream(t *testing.T) {
-	ex := newWebsocketAPITestExchange(t, true)
+	ex := newWebsocketAPITestExchange(t, true, canManipulateRealOrders)
 	listenKey := websocketAPIListenKey
 	if !mockTests {
 		resp, err := ex.WebsocketAPI().CreateUserDataStream(t.Context())

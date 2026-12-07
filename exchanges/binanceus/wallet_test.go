@@ -14,6 +14,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
+	testutils "github.com/thrasher-corp/gocryptotrader/internal/testing/utils"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
@@ -473,26 +474,90 @@ func TestGetSubAccountDepositAddress(t *testing.T) {
 		}
 	})
 
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
-	email := "sub@test.com"
-	if !mockTests {
-		subAccounts, err := e.GetSubAccountInformation(t.Context(), nil)
-		require.NoError(t, err, "GetSubAccountInformation must not error")
-		require.NotNil(t, subAccounts, "GetSubAccountInformation must return the sub-accounts")
-		if len(subAccounts.SubAccounts) == 0 {
-			t.Skip("the account has no sub-accounts")
+	// depositAddressAs gets a sub-account's deposit address as a run of the given mode: live runs ask about the first
+	// sub-account listed, while replays and recordings ask about the fixture's and only replays check the recorded reply
+	depositAddressAs := func(tb testing.TB, ex *Exchange, mocked, recording bool) {
+		tb.Helper()
+		email := "sub@test.com"
+		if !mocked {
+			subAccounts, err := ex.GetSubAccountInformation(tb.Context(), nil)
+			require.NoError(tb, err, "GetSubAccountInformation must not error")
+			require.NotNil(tb, subAccounts, "GetSubAccountInformation must return the sub-accounts")
+			if len(subAccounts.SubAccounts) == 0 {
+				tb.Skip("the account has no sub-accounts")
+			}
+			email = subAccounts.SubAccounts[0].Email
 		}
-		email = subAccounts.SubAccounts[0].Email
+		result, err := ex.GetSubAccountDepositAddress(tb.Context(), &SubAccountDepositAddressRequest{Email: email, Coin: currency.BNB})
+		require.NoError(tb, err, "GetSubAccountDepositAddress must not error")
+		require.NotNil(tb, result, "GetSubAccountDepositAddress must return an address")
+		if mocked && !recording {
+			exp := &DepositAddressResponse{Coin: currency.BNB, Address: "0xf79b6274f18425441b8f05c0a711d171c0fe119f", URL: "https://etherscan.io/address/0xf79b6274f18425441b8f05c0a711d171c0fe119f"}
+			assert.Equal(tb, exp, result, "GetSubAccountDepositAddress should decode every field")
+			return
+		}
+		assert.NotEmpty(tb, result.Address, "GetSubAccountDepositAddress should return an address")
 	}
-	result, err := e.GetSubAccountDepositAddress(t.Context(), &SubAccountDepositAddressRequest{Email: email, Coin: currency.BNB})
-	require.NoError(t, err, "GetSubAccountDepositAddress must not error")
-	require.NotNil(t, result, "GetSubAccountDepositAddress must return an address")
-	if mockTests {
-		exp := &DepositAddressResponse{Coin: currency.BNB, Address: "0xf79b6274f18425441b8f05c0a711d171c0fe119f", URL: "https://etherscan.io/address/0xf79b6274f18425441b8f05c0a711d171c0fe119f"}
-		assert.Equal(t, exp, result, "GetSubAccountDepositAddress should decode every field")
-		return
+	// depositAddress gets a sub-account's deposit address as this run's mode and ex's recording require
+	depositAddress := func(tb testing.TB, ex *Exchange) {
+		tb.Helper()
+		depositAddressAs(tb, ex, mockTests, ex.HTTPRecording)
 	}
-	assert.NotEmpty(t, result.Address, "GetSubAccountDepositAddress should return an address")
+
+	t.Run("a recording asks about the fixture's sub-account without checking the reply", func(t *testing.T) {
+		// Not parallel, as it swaps depositAddressAs, which the parallel subtests and the call for e use, for a spy
+		if !mockTests {
+			t.Skip("recordings run in the mock build")
+		}
+		body := depositAddressAs
+		t.Cleanup(func() { depositAddressAs = body })
+		var called, mocked, recording bool
+		depositAddressAs = func(_ testing.TB, _ *Exchange, m, r bool) { called, mocked, recording = true, m, r }
+		require.Empty(t, requestsWhileRecording(t, depositAddress), "the spy must send no request")
+		require.True(t, called, "the call for e must pass its modes to the spy")
+		// The reply differs from the fixture's, which only replays compare against
+		ex := routedTestExchange(t, map[string]http.HandlerFunc{
+			http.MethodGet + " /sapi/v1/capital/sub-account/deposit/address": reply(t, url.Values{"email": {"sub@test.com"}, "coin": {"BNB"}}, `{"coin":"BNB","address":"recorded-address"}`),
+		})
+		body(t, ex, mocked, recording)
+	})
+
+	t.Run("a recording sends the replay's request", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests {
+			t.Skip("recordings run in the mock build")
+		}
+		var failures []string
+		sent := requestsWhileRecording(t, func(tb testing.TB, ex *Exchange) {
+			tb.Helper()
+			failures = testutils.RecordFailures(tb, func(tb testing.TB) {
+				tb.Helper()
+				depositAddress(tb, ex)
+			})
+		})
+		assert.Equal(t, []string{http.MethodGet + " /sapi/v1/capital/sub-account/deposit/address"}, sent, "a recording should send the deposit address request without listing the sub-accounts first")
+		require.Len(t, failures, 1, "the refused request must be the only failure")
+		assert.Contains(t, failures[0], url.Values{"email": {"sub@test.com"}, "coin": {"BNB"}}.Encode(), "a recording should ask about the fixture's sub-account and coin")
+	})
+
+	t.Run("a replay compares the reply with the fixture's", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests {
+			t.Skip("replays run in the mock build")
+		}
+		ex := routedTestExchange(t, map[string]http.HandlerFunc{
+			http.MethodGet + " /sapi/v1/capital/sub-account/deposit/address": reply(t, url.Values{"email": {"sub@test.com"}, "coin": {"BNB"}}, `{"coin":"BNB","address":"another-address"}`),
+		})
+		failures := testutils.RecordFailures(t, func(tb testing.TB) {
+			tb.Helper()
+			depositAddress(tb, ex)
+		})
+		require.Len(t, failures, 1, "a reply unlike the fixture's must fail one check")
+		assert.Contains(t, failures[0], "GetSubAccountDepositAddress should decode every field", "a replay should compare the reply with the fixture's")
+	})
+
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+	depositAddress(t, e)
 }
 
 func TestGetSubAccountDepositHistory(t *testing.T) {
@@ -528,30 +593,94 @@ func TestGetSubAccountDepositHistory(t *testing.T) {
 		}
 	})
 
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
-	email := "sub@test.com"
-	if !mockTests {
-		subAccounts, err := e.GetSubAccountInformation(t.Context(), nil)
-		require.NoError(t, err, "GetSubAccountInformation must not error")
-		require.NotNil(t, subAccounts, "GetSubAccountInformation must return the sub-accounts")
-		if len(subAccounts.SubAccounts) == 0 {
-			t.Skip("the account has no sub-accounts")
+	// depositHistoryAs gets a sub-account's deposits as a run of the given mode: live runs ask about the first sub-account
+	// listed, while replays and recordings ask about the fixture's and only replays check the recorded reply
+	depositHistoryAs := func(tb testing.TB, ex *Exchange, mocked, recording bool) {
+		tb.Helper()
+		email := "sub@test.com"
+		if !mocked {
+			subAccounts, err := ex.GetSubAccountInformation(tb.Context(), nil)
+			require.NoError(tb, err, "GetSubAccountInformation must not error")
+			require.NotNil(tb, subAccounts, "GetSubAccountInformation must return the sub-accounts")
+			if len(subAccounts.SubAccounts) == 0 {
+				tb.Skip("the account has no sub-accounts")
+			}
+			email = subAccounts.SubAccounts[0].Email
 		}
-		email = subAccounts.SubAccounts[0].Email
+		result, err := ex.GetSubAccountDepositHistory(tb.Context(), &SubAccountDepositHistoryRequest{Email: email})
+		require.NoError(tb, err, "GetSubAccountDepositHistory must not error")
+		if mocked && !recording {
+			exp := []DepositRecordResponse{{
+				Amount:        9.9749,
+				Coin:          currency.BTC,
+				Network:       "btc",
+				Status:        4,
+				Address:       "bc1qxurvdd7tzn09agdvg3j8xpm3f7e978y07wg83s",
+				TransactionID: "0x1b4b8c8090d15e3c1b0476b1c19118b1f00066e01de567cd7bc5b6e9c100193f",
+				InsertTime:    types.Time(time.UnixMilli(1652942429211)),
+				ConfirmTimes:  "0/0",
+			}}
+			assert.Equal(tb, exp, result, "GetSubAccountDepositHistory should decode every field")
+		}
 	}
-	result, err := e.GetSubAccountDepositHistory(t.Context(), &SubAccountDepositHistoryRequest{Email: email})
-	require.NoError(t, err, "GetSubAccountDepositHistory must not error")
-	if mockTests {
-		exp := []DepositRecordResponse{{
-			Amount:        9.9749,
-			Coin:          currency.BTC,
-			Network:       "btc",
-			Status:        4,
-			Address:       "bc1qxurvdd7tzn09agdvg3j8xpm3f7e978y07wg83s",
-			TransactionID: "0x1b4b8c8090d15e3c1b0476b1c19118b1f00066e01de567cd7bc5b6e9c100193f",
-			InsertTime:    types.Time(time.UnixMilli(1652942429211)),
-			ConfirmTimes:  "0/0",
-		}}
-		assert.Equal(t, exp, result, "GetSubAccountDepositHistory should decode every field")
+	// depositHistory gets a sub-account's deposits as this run's mode and ex's recording require
+	depositHistory := func(tb testing.TB, ex *Exchange) {
+		tb.Helper()
+		depositHistoryAs(tb, ex, mockTests, ex.HTTPRecording)
 	}
+
+	t.Run("a recording asks about the fixture's sub-account without checking the reply", func(t *testing.T) {
+		// Not parallel, as it swaps depositHistoryAs, which the parallel subtests and the call for e use, for a spy
+		if !mockTests {
+			t.Skip("recordings run in the mock build")
+		}
+		body := depositHistoryAs
+		t.Cleanup(func() { depositHistoryAs = body })
+		var called, mocked, recording bool
+		depositHistoryAs = func(_ testing.TB, _ *Exchange, m, r bool) { called, mocked, recording = true, m, r }
+		require.Empty(t, requestsWhileRecording(t, depositHistory), "the spy must send no request")
+		require.True(t, called, "the call for e must pass its modes to the spy")
+		// The reply differs from the fixture's, which only replays compare against
+		ex := routedTestExchange(t, map[string]http.HandlerFunc{
+			http.MethodGet + " /sapi/v1/capital/sub-account/deposit/history": reply(t, url.Values{"email": {"sub@test.com"}}, `[{"amount":"1","coin":"BTC"}]`),
+		})
+		body(t, ex, mocked, recording)
+	})
+
+	t.Run("a recording sends the replay's request", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests {
+			t.Skip("recordings run in the mock build")
+		}
+		var failures []string
+		sent := requestsWhileRecording(t, func(tb testing.TB, ex *Exchange) {
+			tb.Helper()
+			failures = testutils.RecordFailures(tb, func(tb testing.TB) {
+				tb.Helper()
+				depositHistory(tb, ex)
+			})
+		})
+		assert.Equal(t, []string{http.MethodGet + " /sapi/v1/capital/sub-account/deposit/history"}, sent, "a recording should send the deposit history request without listing the sub-accounts first")
+		require.Len(t, failures, 1, "the refused request must be the only failure")
+		assert.Contains(t, failures[0], url.Values{"email": {"sub@test.com"}}.Encode(), "a recording should ask about the fixture's sub-account")
+	})
+
+	t.Run("a replay compares the reply with the fixture's", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests {
+			t.Skip("replays run in the mock build")
+		}
+		ex := routedTestExchange(t, map[string]http.HandlerFunc{
+			http.MethodGet + " /sapi/v1/capital/sub-account/deposit/history": reply(t, url.Values{"email": {"sub@test.com"}}, `[{"amount":"2","coin":"ETH"}]`),
+		})
+		failures := testutils.RecordFailures(t, func(tb testing.TB) {
+			tb.Helper()
+			depositHistory(tb, ex)
+		})
+		require.Len(t, failures, 1, "a reply unlike the fixture's must fail one check")
+		assert.Contains(t, failures[0], "GetSubAccountDepositHistory should decode every field", "a replay should compare the reply with the fixture's")
+	})
+
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+	depositHistory(t, e)
 }

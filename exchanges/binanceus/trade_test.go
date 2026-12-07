@@ -207,7 +207,7 @@ func TestNewOrder(t *testing.T) {
 func TestNewOrderTest(t *testing.T) {
 	t.Parallel()
 	require.ErrorIs(t, e.NewOrderTest(t.Context(), nil), common.ErrNilPointer, "NewOrderTest must reject a nil request")
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	assert.NoError(t, e.NewOrderTest(t.Context(), &NewOrderRequest{Symbol: currency.NewBTCUSDT(), Side: SideSell, Type: OrderTypeLimit, TimeInForce: TimeInForceGoodTillCancel, Quantity: 0.001, Price: 80000}), "NewOrderTest should not error")
 }
 

@@ -2959,7 +2959,7 @@ func TestCancelOrder(t *testing.T) {
 	t.Parallel()
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
-		skipUnlessLive(t, true)
+		skipUnlessLive(t, true, canManipulateRealOrders)
 		err := e.CancelOrder(t.Context(), &order.Cancel{OrderID: "1", Pair: spotTradablePair, AssetType: asset.Spot})
 		assert.ErrorIs(t, err, order.ErrOrderNotFound, "CancelOrder should report an order the account does not have as not found")
 	})

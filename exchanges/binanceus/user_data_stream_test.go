@@ -29,6 +29,9 @@ func TestCreateUserDataStream(t *testing.T) {
 		assert.Equal(t, &ListenKeyResponse{ListenKey: "test-listen-key"}, result, "CreateUserDataStream should decode the listen key")
 	})
 
+	if e.HTTPRecording {
+		t.Skip("the recorded replies are checked in mock mode")
+	}
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.CreateUserDataStream(t.Context())
 	require.NoError(t, err, "CreateUserDataStream must not error")
@@ -56,6 +59,9 @@ func TestExtendUserDataStream(t *testing.T) {
 		require.NoError(t, ex.ExtendUserDataStream(t.Context(), "test-listen-key"), "ExtendUserDataStream must not error")
 	})
 
+	if e.HTTPRecording {
+		t.Skip("the recorded replies are checked in mock mode")
+	}
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	listenKey := testListenKey
 	if !mockTests {
@@ -83,7 +89,10 @@ func TestCloseUserDataStream(t *testing.T) {
 		require.NoError(t, ex.CloseUserDataStream(t.Context(), "test-listen-key"), "CloseUserDataStream must not error")
 	})
 
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+	if e.HTTPRecording {
+		t.Skip("the recorded replies are checked in mock mode")
+	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	listenKey := testListenKey
 	if !mockTests {
 		resp, err := e.CreateUserDataStream(t.Context())

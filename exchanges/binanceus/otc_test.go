@@ -38,7 +38,7 @@ func TestGetSupportedCoinPairs(t *testing.T) {
 		}
 	})
 
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.GetSupportedCoinPairs(t.Context(), currency.EMPTYCODE, currency.EMPTYCODE)
 	require.NoError(t, err, "GetSupportedCoinPairs must not error")
 	if mockTests {
@@ -81,7 +81,7 @@ func TestRequestForQuote(t *testing.T) {
 		require.NoError(t, err, "RequestForQuote must not error")
 	})
 
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.RequestForQuote(t.Context(), &QuoteRequest{FromCoin: currency.USDC, ToCoin: currency.USD, RequestCoin: currency.USDC, RequestAmount: 5})
 	require.NoError(t, err, "RequestForQuote must not error")
 	require.NotNil(t, result, "RequestForQuote must return a quote")
@@ -126,26 +126,56 @@ func TestPlaceOverTheCounterTradeOrder(t *testing.T) {
 		require.NoError(t, err, "PlaceOverTheCounterTradeOrder must not error")
 	})
 
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-	quoteID := "9ef49bbf386a4a1294350d3331c0bd34"
-	if !mockTests {
-		quote, err := e.RequestForQuote(t.Context(), &QuoteRequest{FromCoin: currency.USDC, ToCoin: currency.USD, RequestCoin: currency.USDC, RequestAmount: 5})
-		require.NoError(t, err, "RequestForQuote must not error")
-		require.NotNil(t, quote, "RequestForQuote must return a quote")
-		if quote.QuoteID == "" {
-			t.Skip("the account holds too little USDC for a quote it can place")
+	// placeOrderAs places an order on a quote as a run of the given mode: replays place the fixture's quote and check the
+	// recorded reply, while live runs and recordings place the quote they request
+	placeOrderAs := func(tb testing.TB, ex *Exchange, mocked, recording bool) {
+		tb.Helper()
+		quoteID := "9ef49bbf386a4a1294350d3331c0bd34"
+		if !mocked || recording {
+			quote, err := ex.RequestForQuote(tb.Context(), &QuoteRequest{FromCoin: currency.USDC, ToCoin: currency.USD, RequestCoin: currency.USDC, RequestAmount: 5})
+			require.NoError(tb, err, "RequestForQuote must not error")
+			require.NotNil(tb, quote, "RequestForQuote must return a quote")
+			if quote.QuoteID == "" {
+				tb.Skip("the account holds too little USDC for a quote it can place")
+			}
+			quoteID = quote.QuoteID
 		}
-		quoteID = quote.QuoteID
+		result, err := ex.PlaceOverTheCounterTradeOrder(tb.Context(), quoteID)
+		require.NoError(tb, err, "PlaceOverTheCounterTradeOrder must not error")
+		require.NotNil(tb, result, "PlaceOverTheCounterTradeOrder must return the order")
+		if mocked && !recording {
+			exp := &PlaceOverTheCounterTradeOrderResponse{OrderID: "10002349", CreateTime: types.Time(time.Unix(1641906714, 0)), OrderStatus: OverTheCounterOrderStatusProcess}
+			assert.Equal(tb, exp, result, "PlaceOverTheCounterTradeOrder should decode every field")
+			return
+		}
+		assert.Equal(tb, OverTheCounterOrderStatusProcess, result.OrderStatus, "PlaceOverTheCounterTradeOrder should return an order still being processed")
 	}
-	result, err := e.PlaceOverTheCounterTradeOrder(t.Context(), quoteID)
-	require.NoError(t, err, "PlaceOverTheCounterTradeOrder must not error")
-	require.NotNil(t, result, "PlaceOverTheCounterTradeOrder must return the order")
-	if mockTests {
-		exp := &PlaceOverTheCounterTradeOrderResponse{OrderID: "10002349", CreateTime: types.Time(time.Unix(1641906714, 0)), OrderStatus: OverTheCounterOrderStatusProcess}
-		assert.Equal(t, exp, result, "PlaceOverTheCounterTradeOrder should decode every field")
-		return
+	// placeOrder places an order on a quote as this run's mode and ex's recording require
+	placeOrder := func(tb testing.TB, ex *Exchange) {
+		tb.Helper()
+		placeOrderAs(tb, ex, mockTests, ex.HTTPRecording)
 	}
-	assert.Equal(t, OverTheCounterOrderStatusProcess, result.OrderStatus, "PlaceOverTheCounterTradeOrder should return an order still being processed")
+
+	t.Run("a recording places an order on the quote it requests", func(t *testing.T) {
+		t.Parallel()
+		ex := routedTestExchange(t, map[string]http.HandlerFunc{
+			http.MethodPost + " /sapi/v1/otc/quotes": reply(t, nil, `{"quoteId":"recorded-quote","symbol":"USDCUSD","ratio":"1","inverseRatio":"1","validTimestamp":1778611657644,"fromAmount":"5","toAmount":"5"}`),
+			http.MethodPost + " /sapi/v1/otc/orders": func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, url.Values{"quoteId": {"recorded-quote"}}, signedQuery(t, r), "a recording should place the quote it requested")
+				writeResponse(t, w, `{"orderId":"1","createTime":1778611650000,"orderStatus":"PROCESS"}`)
+			},
+		})
+		placeOrderAs(t, ex, true, true)
+	})
+
+	t.Run("a recording requests a quote first", func(t *testing.T) {
+		t.Parallel()
+		sent := requestsWhileRecording(t, placeOrder)
+		assert.Equal(t, []string{http.MethodPost + " /sapi/v1/otc/quotes"}, sent, "a recording should request a quote before placing an order")
+	})
+
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+	placeOrder(t, e)
 }
 
 func TestGetOverTheCounterTradeOrder(t *testing.T) {
@@ -185,7 +215,7 @@ func TestGetOverTheCounterTradeOrder(t *testing.T) {
 		require.NoError(t, err, "GetOverTheCounterTradeOrder must not error")
 	})
 
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	orders, err := e.GetAllOverTheCounterTradeOrders(t.Context(), nil)
 	require.NoError(t, err, "GetAllOverTheCounterTradeOrders must not error")
 	require.NotNil(t, orders, "GetAllOverTheCounterTradeOrders must return a page of orders")
@@ -243,7 +273,7 @@ func TestGetAllOverTheCounterTradeOrders(t *testing.T) {
 		}
 	})
 
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.GetAllOverTheCounterTradeOrders(t.Context(), nil)
 	require.NoError(t, err, "GetAllOverTheCounterTradeOrders must not error")
 	require.NotNil(t, result, "GetAllOverTheCounterTradeOrders must return a page of orders")
@@ -311,7 +341,7 @@ func TestGetAllOneClickBuySellTradeOrders(t *testing.T) {
 		}
 	})
 
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.GetAllOneClickBuySellTradeOrders(t.Context(), nil)
 	require.NoError(t, err, "GetAllOneClickBuySellTradeOrders must not error")
 	require.NotNil(t, result, "GetAllOneClickBuySellTradeOrders must return a page of orders")

@@ -70,7 +70,7 @@ func TestWebsocketAPINewOrder(t *testing.T) {
 
 func TestWebsocketAPINewOrderTest(t *testing.T) {
 	t.Parallel()
-	ex := newWebsocketAPITestExchange(t, true)
+	ex := newWebsocketAPITestExchange(t, true, canManipulateRealOrders)
 	err := ex.WebsocketAPI().NewOrderTest(t.Context(), &NewOrderRequest{Symbol: currency.NewBTCUSDT(), Side: SideSell, Type: OrderTypeLimit, TimeInForce: TimeInForceGoodTillCancel, Quantity: 0.001, Price: 80000})
 	assert.NoError(t, err, "NewOrderTest should not error")
 }
