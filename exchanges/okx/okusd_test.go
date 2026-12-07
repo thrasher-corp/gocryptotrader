@@ -18,9 +18,7 @@ import (
 
 func TestGetOKUSDLimits(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetOKUSDLimits(contextGenerate())
 	require.NoError(t, err, "GetOKUSDLimits must not error")
 	if mockTests {
@@ -80,9 +78,7 @@ func TestSubscribeOKUSD(t *testing.T) {
 		})
 	}
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.SubscribeOKUSD(contextGenerate(), &OKUSDSubscribeRequest{Amount: 1000, ClientOrderID: "my-sub-001"})
 	require.NoError(t, err, "SubscribeOKUSD must not error")
 	if mockTests {
@@ -141,9 +137,7 @@ func TestRedeemOKUSD(t *testing.T) {
 		})
 	}
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.RedeemOKUSD(contextGenerate(), &OKUSDRedeemRequest{Amount: 1000, RedeemType: "1", ClientOrderID: "my-redeem-001"})
 	require.NoError(t, err, "RedeemOKUSD must not error")
 	if mockTests {
@@ -167,9 +161,7 @@ func TestRedeemOKUSD(t *testing.T) {
 
 func TestGetOKUSDAccount(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetOKUSDAccount(contextGenerate())
 	require.NoError(t, err, "GetOKUSDAccount must not error")
 	if mockTests {
@@ -187,9 +179,7 @@ func TestGetOKUSDSubscriptionHistory(t *testing.T) {
 	_, err = e.GetOKUSDSubscriptionHistory(t.Context(), &OKUSDHistoryRequest{Begin: time.UnixMilli(1718600000000), End: time.UnixMilli(1718400000000)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetOKUSDSubscriptionHistory must reject a window that starts after it ends")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetOKUSDSubscriptionHistory(contextGenerate(), &OKUSDHistoryRequest{Limit: 2, Begin: time.UnixMilli(1718400000000), End: time.UnixMilli(1718600000000)})
 	require.NoError(t, err, "GetOKUSDSubscriptionHistory must not error")
 	if mockTests {
@@ -218,9 +208,7 @@ func TestGetOKUSDRedemptionHistory(t *testing.T) {
 	_, err = e.GetOKUSDRedemptionHistory(t.Context(), &OKUSDRedemptionHistoryRequest{Begin: time.UnixMilli(1718600000000), End: time.UnixMilli(1718400000000)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetOKUSDRedemptionHistory must reject a window that starts after it ends")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetOKUSDRedemptionHistory(contextGenerate(), &OKUSDRedemptionHistoryRequest{Limit: 1, Begin: time.UnixMilli(1718400000000), End: time.UnixMilli(1718600000000), Type: "fast"})
 	require.NoError(t, err, "GetOKUSDRedemptionHistory must not error")
 	if mockTests {
@@ -252,9 +240,7 @@ func TestGetOKUSDRewardsHistory(t *testing.T) {
 	_, err = e.GetOKUSDRewardsHistory(t.Context(), &OKUSDHistoryRequest{Begin: time.UnixMilli(1718600000000), End: time.UnixMilli(1718400000000)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetOKUSDRewardsHistory must reject a window that starts after it ends")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetOKUSDRewardsHistory(contextGenerate(), &OKUSDHistoryRequest{Limit: 7, Begin: time.UnixMilli(1718400000000), End: time.UnixMilli(1718600000000)})
 	require.NoError(t, err, "GetOKUSDRewardsHistory must not error")
 	if mockTests {
@@ -274,9 +260,7 @@ func TestGetOKUSDAPRHistory(t *testing.T) {
 	_, err = e.GetOKUSDAPRHistory(t.Context(), &OKUSDHistoryRequest{Begin: time.UnixMilli(1718600000000), End: time.UnixMilli(1718400000000)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetOKUSDAPRHistory must reject a window that starts after it ends")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetOKUSDAPRHistory(contextGenerate(), &OKUSDHistoryRequest{Limit: 10, Begin: time.UnixMilli(1718400000000), End: time.UnixMilli(1718600000000)})
 	require.NoError(t, err, "GetOKUSDAPRHistory must not error")
 	if mockTests {

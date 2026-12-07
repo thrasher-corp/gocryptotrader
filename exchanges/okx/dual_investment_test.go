@@ -16,9 +16,7 @@ import (
 
 func TestGetDualInvestmentCurrencyPairs(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetDualInvestmentCurrencyPairs(contextGenerate())
 	require.NoError(t, err, "GetDualInvestmentCurrencyPairs must not error")
 	if mockTests {
@@ -48,9 +46,7 @@ func TestGetDualInvestmentProducts(t *testing.T) {
 		})
 	}
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetDualInvestmentProducts(contextGenerate(), &DualInvestmentProductsRequest{BaseCurrency: currency.BTC, QuoteCurrency: currency.USDT, OptionType: "P"})
 	require.NoError(t, err, "GetDualInvestmentProducts must not error")
 	if mockTests {
@@ -108,9 +104,7 @@ func TestRequestDualInvestmentQuote(t *testing.T) {
 		require.NoError(t, err, "RequestDualInvestmentQuote must not error")
 	})
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.RequestDualInvestmentQuote(contextGenerate(), &DualInvestmentQuoteRequest{ProductID: "BTC-USDT-260312-72000-C", NotionalSize: 0.001, NotionalCurrency: currency.BTC})
 	require.NoError(t, err, "RequestDualInvestmentQuote must not error")
 	if mockTests {
@@ -136,9 +130,7 @@ func TestTradeDualInvestment(t *testing.T) {
 	_, err := e.TradeDualInvestment(t.Context(), "")
 	require.ErrorIs(t, err, errMissingRequiredParameter, "TradeDualInvestment must reject a missing quote ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.TradeDualInvestment(contextGenerate(), "quoterbpDCD-QUOTE17732116652401234")
 	require.NoError(t, err, "TradeDualInvestment must not error")
 	if mockTests {
@@ -154,9 +146,7 @@ func TestRequestDualInvestmentRedeemQuote(t *testing.T) {
 	_, err := e.RequestDualInvestmentRedeemQuote(t.Context(), "")
 	require.ErrorIs(t, err, order.ErrOrderIDNotSet, "RequestDualInvestmentRedeemQuote must reject a missing order ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.RequestDualInvestmentRedeemQuote(contextGenerate(), "987654321")
 	require.NoError(t, err, "RequestDualInvestmentRedeemQuote must not error")
 	if mockTests {
@@ -198,9 +188,7 @@ func TestRedeemDualInvestment(t *testing.T) {
 		require.NoError(t, err, "RedeemDualInvestment must not error")
 	})
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.RedeemDualInvestment(contextGenerate(), &DualInvestmentRedeemRequest{OrderID: "987654321", QuoteID: "quoterbcDCD-REDEEM17732116652401234"})
 	require.NoError(t, err, "RedeemDualInvestment must not error")
 	if mockTests {
@@ -215,9 +203,7 @@ func TestGetDualInvestmentOrderState(t *testing.T) {
 	_, err := e.GetDualInvestmentOrderState(t.Context(), "")
 	require.ErrorIs(t, err, order.ErrOrderIDNotSet, "GetDualInvestmentOrderState must reject a missing order ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetDualInvestmentOrderState(contextGenerate(), "987654321")
 	require.NoError(t, err, "GetDualInvestmentOrderState must not error")
 	if mockTests {
@@ -234,9 +220,7 @@ func TestGetDualInvestmentOrderHistory(t *testing.T) {
 	_, err = e.GetDualInvestmentOrderHistory(t.Context(), &DualInvestmentOrderHistoryRequest{Begin: time.UnixMilli(1773300000000), End: time.UnixMilli(1773200000000)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetDualInvestmentOrderHistory must reject a window that starts after it ends")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetDualInvestmentOrderHistory(contextGenerate(), &DualInvestmentOrderHistoryRequest{
 		ProductID:  "BTC-USDT-260327-77000-C",
 		Underlying: "BTC-USD",

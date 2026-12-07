@@ -15,9 +15,7 @@ import (
 
 func TestGetSOLStakingProductInfo(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSOLStakingProductInfo(contextGenerate())
 	require.NoError(t, err, "GetSOLStakingProductInfo must not error")
 	if mockTests {
@@ -38,9 +36,7 @@ func TestPurchaseSOLStaking(t *testing.T) {
 		require.NoError(t, ex.PurchaseSOLStaking(t.Context(), 100), "PurchaseSOLStaking must not error")
 	})
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	require.NoError(t, e.PurchaseSOLStaking(contextGenerate(), 100), "PurchaseSOLStaking must not error")
 }
 
@@ -54,17 +50,13 @@ func TestRedeemSOLStaking(t *testing.T) {
 		require.NoError(t, ex.RedeemSOLStaking(t.Context(), 10), "RedeemSOLStaking must not error")
 	})
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	require.NoError(t, e.RedeemSOLStaking(contextGenerate(), 10), "RedeemSOLStaking must not error")
 }
 
 func TestGetSOLStakingBalance(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSOLStakingBalance(contextGenerate())
 	require.NoError(t, err, "GetSOLStakingBalance must not error")
 	if mockTests {
@@ -82,9 +74,7 @@ func TestGetSOLStakingPurchaseRedeemHistory(t *testing.T) {
 	_, err = e.GetSOLStakingPurchaseRedeemHistory(t.Context(), &StakingPurchaseRedeemHistoryRequest{After: time.UnixMilli(1683413170000), Before: time.UnixMilli(1683413172000)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetSOLStakingPurchaseRedeemHistory must reject a window that starts after it ends")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSOLStakingPurchaseRedeemHistory(contextGenerate(), &StakingPurchaseRedeemHistoryRequest{Type: "redeem", Status: "success", After: time.UnixMilli(1683413172000), Before: time.UnixMilli(1683413170000), Limit: 10})
 	require.NoError(t, err, "GetSOLStakingPurchaseRedeemHistory must not error")
 	if mockTests {

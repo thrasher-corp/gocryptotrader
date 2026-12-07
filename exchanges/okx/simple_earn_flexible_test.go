@@ -17,9 +17,7 @@ import (
 
 func TestGetSavingBalance(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSavingBalance(contextGenerate(), currency.BTC)
 	require.NoError(t, err, "GetSavingBalance must not error")
 	if mockTests {
@@ -77,9 +75,7 @@ func TestSavingsPurchaseOrRedemption(t *testing.T) {
 		})
 	}
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	for _, tc := range []struct {
 		name string
 		arg  *SavingsPurchaseRedemptionRequest
@@ -116,9 +112,7 @@ func TestGetLendingHistory(t *testing.T) {
 	_, err = e.GetLendingHistory(t.Context(), &LendingHistoryRequest{After: time.UnixMilli(1597026383084), Before: time.UnixMilli(1597026383086)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetLendingHistory must reject a window that starts after it ends")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetLendingHistory(contextGenerate(), &LendingHistoryRequest{Currency: currency.USDT, Limit: 1})
 	require.NoError(t, err, "GetLendingHistory must not error")
 	if mockTests {

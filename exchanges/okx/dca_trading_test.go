@@ -106,9 +106,7 @@ func TestPlaceDCAAlgoOrder(t *testing.T) {
 
 	t.Run("place order", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
-			sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		result, err := e.PlaceDCAAlgoOrder(contextGenerate(), &PlaceDCAAlgoOrderRequest{
 			InstrumentID: perpetualSwapPair.String(), AlgoOrderType: AlgoOrdTypeContractDCA, Direction: positionSideLong, Leverage: 2, InitialOrderAmount: 50,
 			SafetyOrderAmount: 10, PriceSteps: 0.01, TakeProfitPercentage: 0.05, Tag: "dcaTag1", AlgoClientOrderID: "dcaClient1",
@@ -167,9 +165,7 @@ func TestAmendSpotDCABasicParameters(t *testing.T) {
 
 	t.Run("amend order", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
-			sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		result, err := e.AmendSpotDCABasicParameters(contextGenerate(), valid())
 		require.NoError(t, err, "AmendSpotDCABasicParameters must not error")
 		if mockTests {
@@ -239,9 +235,7 @@ func TestStopDCAAlgoOrder(t *testing.T) {
 
 	t.Run("stop order", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
-			sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		result, err := e.StopDCAAlgoOrder(contextGenerate(), &StopDCAAlgoOrderRequest{AlgoID: "448965992920907776", AlgoOrderType: AlgoOrdTypeContractDCA, StopType: "1"})
 		require.NoError(t, err, "StopDCAAlgoOrder must not error")
 		if mockTests {
@@ -334,9 +328,7 @@ func TestGetDCAAlgoOrderList(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if !mockTests {
-				sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-			}
+			sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 			result, err := e.GetDCAAlgoOrderList(contextGenerate(), tc.arg)
 			require.NoError(t, err, "GetDCAAlgoOrderList must not error")
 			if mockTests {
@@ -355,9 +347,7 @@ func TestGetDCAAlgoOrderHistory(t *testing.T) {
 	_, err = e.GetDCAAlgoOrderHistory(t.Context(), &DCAAlgoOrderListRequest{})
 	require.ErrorIs(t, err, errInvalidAlgoOrderType)
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetDCAAlgoOrderHistory(contextGenerate(), &DCAAlgoOrderListRequest{AlgoOrderType: AlgoOrdTypeContractDCA})
 	require.NoError(t, err, "GetDCAAlgoOrderHistory must not error")
 	if mockTests {
@@ -498,9 +488,7 @@ func TestGetDCASubOrders(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if !mockTests {
-				sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-			}
+			sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 			result, err := e.GetDCASubOrders(contextGenerate(), tc.arg)
 			require.NoError(t, err, "GetDCASubOrders must not error")
 			if mockTests {
@@ -563,9 +551,7 @@ func TestAddDCAInvestment(t *testing.T) {
 
 	t.Run("add investment", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
-			sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		result, err := e.AddDCAInvestment(contextGenerate(), &AddDCAInvestmentRequest{AlgoID: "2833925189933756416", AlgoOrderType: AlgoOrdTypeContractDCA, Price: 41000, Amount: 100})
 		require.NoError(t, err, "AddDCAInvestment must not error")
 		if mockTests {
@@ -604,9 +590,7 @@ func TestAmendDCAReinvestment(t *testing.T) {
 
 	t.Run("amend reinvestment", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
-			sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		result, err := e.AmendDCAReinvestment(contextGenerate(), &AmendDCAReinvestmentRequest{AlgoID: "2833925189933756416", AlgoOrderType: AlgoOrdTypeContractDCA, AllowReinvest: true})
 		require.NoError(t, err, "AmendDCAReinvestment must not error")
 		if mockTests {
@@ -656,9 +640,7 @@ func TestAmendDCATakeProfit(t *testing.T) {
 
 	t.Run("amend take profit", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
-			sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		result, err := e.AmendDCATakeProfit(contextGenerate(), &AmendDCATakeProfitRequest{AlgoID: "2833925189933756416", AlgoOrderType: AlgoOrdTypeContractDCA, TakeProfitPrice: 43500})
 		require.NoError(t, err, "AmendDCATakeProfit must not error")
 		if mockTests {
@@ -740,9 +722,7 @@ func TestGetDCAPositionDetails(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if !mockTests {
-				sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-			}
+			sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 			result, err := e.GetDCAPositionDetails(contextGenerate(), tc.arg)
 			require.NoError(t, err, "GetDCAPositionDetails must not error")
 			if mockTests {
@@ -780,9 +760,7 @@ func TestGetDCACycleList(t *testing.T) {
 		require.NoError(t, err, "GetDCACycleList must not error")
 	})
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetDCACycleList(contextGenerate(), &DCACycleListRequest{AlgoID: "2833925189933756416", AlgoOrderType: AlgoOrdTypeContractDCA})
 	require.NoError(t, err, "GetDCACycleList must not error")
 	if mockTests {
@@ -842,9 +820,7 @@ func TestAddDCAMargin(t *testing.T) {
 
 	t.Run("add margin", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
-			sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		result, err := e.AddDCAMargin(contextGenerate(), &DCAMarginRequest{AlgoID: "2833925189933756416", Amount: 50})
 		require.NoError(t, err, "AddDCAMargin must not error")
 		if mockTests {
@@ -882,9 +858,7 @@ func TestReduceDCAMargin(t *testing.T) {
 
 	t.Run("reduce margin", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
-			sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		result, err := e.ReduceDCAMargin(contextGenerate(), &DCAMarginRequest{AlgoID: "2833925189933756416", Amount: 50})
 		require.NoError(t, err, "ReduceDCAMargin must not error")
 		if mockTests {

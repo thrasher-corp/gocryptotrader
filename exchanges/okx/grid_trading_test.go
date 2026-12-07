@@ -101,9 +101,7 @@ func TestPlaceGridAlgoOrder(t *testing.T) {
 
 	t.Run("place order", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
-			sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		result, err := e.PlaceGridAlgoOrder(contextGenerate(), &PlaceGridAlgoOrderRequest{
 			InstrumentID: "BTC-USD-SWAP", AlgoOrderType: AlgoOrdTypeContractGrid, MaxPrice: 5000, MinPrice: 400, GridNumber: 10, RunType: "1",
 			Size: 200, Direction: positionSideLong, Leverage: 2,
@@ -168,9 +166,7 @@ func TestAmendGridAlgoOrderBasicParameters(t *testing.T) {
 
 	t.Run("amend order", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
-			sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		result, err := e.AmendGridAlgoOrderBasicParameters(contextGenerate(), &AmendGridAlgoOrderBasicParametersRequest{AlgoID: "448965992920907776", MinPrice: 10, MaxPrice: 100, GridNumber: 5, TopUpAmount: 123.45})
 		require.NoError(t, err, "AmendGridAlgoOrderBasicParameters must not error")
 		if mockTests {
@@ -240,9 +236,7 @@ func TestAmendGridAlgoOrder(t *testing.T) {
 
 	t.Run("amend order", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
-			sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		result, err := e.AmendGridAlgoOrder(contextGenerate(), &AmendGridAlgoOrderRequest{AlgoID: "448965992920907776", InstrumentID: mainPair.String(), StopLossTriggerPrice: new(types.Number(1200)), TakeProfitTriggerPrice: new(types.Number(0))})
 		require.NoError(t, err, "AmendGridAlgoOrder must not error")
 		if mockTests {
@@ -298,9 +292,7 @@ func TestStopGridAlgoOrder(t *testing.T) {
 
 	t.Run("stop order", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
-			sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		result, err := e.StopGridAlgoOrder(contextGenerate(), []StopGridAlgoOrderRequest{valid})
 		require.NoError(t, err, "StopGridAlgoOrder must not error")
 		if mockTests {
@@ -351,9 +343,7 @@ func TestClosePositionForContractGrid(t *testing.T) {
 
 	t.Run("close position", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
-			sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		result, err := e.ClosePositionForContractGrid(contextGenerate(), &ClosePositionForContractGridRequest{AlgoID: "448965992920907776", MarketCloseAllPositions: true})
 		require.NoError(t, err, "ClosePositionForContractGrid must not error")
 		if mockTests {
@@ -393,9 +383,7 @@ func TestCancelClosePositionOrderForContractGrid(t *testing.T) {
 
 	t.Run("cancel order", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
-			sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		result, err := e.CancelClosePositionOrderForContractGrid(contextGenerate(), &CancelClosePositionOrderRequest{AlgoID: "448965992920907776", OrderID: "570627699870375936"})
 		require.NoError(t, err, "CancelClosePositionOrderForContractGrid must not error")
 		if mockTests {
@@ -434,9 +422,7 @@ func TestInstantTriggerGridAlgoOrder(t *testing.T) {
 
 	t.Run("trigger order", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
-			sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		result, err := e.InstantTriggerGridAlgoOrder(contextGenerate(), &InstantTriggerGridAlgoOrderRequest{AlgoID: "123456789"})
 		require.NoError(t, err, "InstantTriggerGridAlgoOrder must not error")
 		if mockTests {
@@ -454,9 +440,7 @@ func TestGetGridAlgoOrdersList(t *testing.T) {
 	_, err = e.GetGridAlgoOrdersList(t.Context(), &GridAlgoOrderListRequest{Limit: 1})
 	require.ErrorIs(t, err, errInvalidAlgoOrderType)
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetGridAlgoOrdersList(contextGenerate(), &GridAlgoOrderListRequest{AlgoOrderType: AlgoOrdTypeGrid, Limit: 1})
 	require.NoError(t, err, "GetGridAlgoOrdersList must not error")
 	if mockTests {
@@ -499,9 +483,7 @@ func TestGetGridAlgoOrderHistory(t *testing.T) {
 	_, err = e.GetGridAlgoOrderHistory(t.Context(), &GridAlgoOrderListRequest{Limit: 1})
 	require.ErrorIs(t, err, errInvalidAlgoOrderType)
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetGridAlgoOrderHistory(contextGenerate(), &GridAlgoOrderListRequest{AlgoOrderType: AlgoOrdTypeContractGrid, Limit: 1})
 	require.NoError(t, err, "GetGridAlgoOrderHistory must not error")
 	if mockTests {
@@ -694,9 +676,7 @@ func TestGetGridAlgoOrderDetails(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if !mockTests {
-				sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-			}
+			sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 			result, err := e.GetGridAlgoOrderDetails(contextGenerate(), tc.arg)
 			require.NoError(t, err, "GetGridAlgoOrderDetails must not error")
 			if mockTests {
@@ -803,9 +783,7 @@ func TestGetGridAlgoSubOrders(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if !mockTests {
-				sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-			}
+			sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 			result, err := e.GetGridAlgoSubOrders(contextGenerate(), tc.arg)
 			require.NoError(t, err, "GetGridAlgoSubOrders must not error")
 			if mockTests {
@@ -835,9 +813,7 @@ func TestGetGridAlgoOrderPositions(t *testing.T) {
 		})
 	}
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetGridAlgoOrderPositions(contextGenerate(), &GridAlgoOrderRequest{AlgoOrderType: AlgoOrdTypeContractGrid, AlgoID: "448965992920907776"})
 	require.NoError(t, err, "GetGridAlgoOrderPositions must not error")
 	if mockTests {
@@ -901,9 +877,7 @@ func TestSpotGridWithdrawProfit(t *testing.T) {
 	_, err := e.SpotGridWithdrawProfit(t.Context(), "")
 	require.ErrorIs(t, err, errAlgoIDRequired)
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.SpotGridWithdrawProfit(contextGenerate(), "1234")
 	require.NoError(t, err, "SpotGridWithdrawProfit must not error")
 	if mockTests {
@@ -951,9 +925,7 @@ func TestComputeGridMarginBalance(t *testing.T) {
 
 	t.Run("compute margin balance", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
-			sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.ComputeGridMarginBalance(contextGenerate(), &ComputeGridMarginBalanceRequest{AlgoID: "123456", AdjustMarginBalanceType: marginBalanceReduce})
 		require.NoError(t, err, "ComputeGridMarginBalance must not error")
 		if mockTests {
@@ -1005,9 +977,7 @@ func TestAdjustGridMarginBalance(t *testing.T) {
 
 	t.Run("adjust margin balance", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
-			sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		result, err := e.AdjustGridMarginBalance(contextGenerate(), &AdjustGridMarginBalanceRequest{AlgoID: "1234", AdjustMarginBalanceType: marginBalanceReduce, Amount: 12345})
 		require.NoError(t, err, "AdjustGridMarginBalance must not error")
 		if mockTests {
@@ -1056,9 +1026,7 @@ func TestAddGridInvestment(t *testing.T) {
 
 	t.Run("add investment", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
-			sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		result, err := e.AddGridInvestment(contextGenerate(), &AddGridInvestmentRequest{AlgoID: "448965992920907776", Amount: 12})
 		require.NoError(t, err, "AddGridInvestment must not error")
 		if mockTests {
@@ -1362,9 +1330,7 @@ func TestCopyGridAlgoOrder(t *testing.T) {
 
 	t.Run("copy order", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
-			sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		arg := valid()
 		arg.AlgoClientOrderID = "copyClient1"
 		arg.Tag = "copyTag1"

@@ -23,9 +23,7 @@ import (
 
 func TestGetCounterparties(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetCounterparties(contextGenerate())
 	require.NoError(t, err, "GetCounterparties must not error")
 	if mockTests {
@@ -177,9 +175,7 @@ func TestCreateRequestForQuote(t *testing.T) {
 		}
 	})
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CreateRequestForQuote(contextGenerate(), &CreateRequestForQuoteRequest{
 		Anonymous:               true,
 		Counterparties:          []string{"Trader1", "Trader2"},
@@ -358,9 +354,7 @@ func TestCancelRequestForQuote(t *testing.T) {
 		}
 	})
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CancelRequestForQuote(contextGenerate(), &CancelRequestForQuoteRequest{ClientRequestForQuoteID: "somersdjskfjsdkfjxvxv"})
 	require.NoError(t, err, "CancelRequestForQuote must not error")
 	if mockTests {
@@ -417,9 +411,7 @@ func TestCancelMultipleRequestForQuotes(t *testing.T) {
 		}
 	})
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CancelMultipleRequestForQuotes(contextGenerate(), &CancelMultipleRequestForQuotesRequest{RequestForQuoteIDs: []string{"2201", "2202", "2203"}})
 	if mockTests {
 		require.ErrorIs(t, err, errPartialSuccess, "CancelMultipleRequestForQuotes must report a partial cancellation")
@@ -437,9 +429,7 @@ func TestCancelMultipleRequestForQuotes(t *testing.T) {
 
 func TestCancelAllRequestForQuotes(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CancelAllRequestForQuotes(contextGenerate())
 	require.NoError(t, err, "CancelAllRequestForQuotes must not error")
 	if mockTests {
@@ -490,9 +480,7 @@ func TestExecuteQuote(t *testing.T) {
 		}
 	})
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.ExecuteQuote(contextGenerate(), &ExecuteQuoteRequest{RequestForQuoteID: "22540", QuoteID: "84073"})
 	require.NoError(t, err, "ExecuteQuote must not error")
 	if mockTests {
@@ -527,9 +515,7 @@ func TestExecuteQuote(t *testing.T) {
 
 func TestGetQuoteProducts(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetQuoteProducts(contextGenerate())
 	require.NoError(t, err, "GetQuoteProducts must not error")
 	if mockTests {
@@ -620,9 +606,7 @@ func TestSetQuoteProducts(t *testing.T) {
 		}
 	})
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.SetQuoteProducts(contextGenerate(), []SetQuoteProductRequest{
 		{
 			InstrumentType: "SWAP",
@@ -643,9 +627,7 @@ func TestSetQuoteProducts(t *testing.T) {
 
 func TestResetRequestForQuoteMMPStatus(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.ResetRequestForQuoteMMPStatus(contextGenerate())
 	require.NoError(t, err, "ResetRequestForQuoteMMPStatus must not error")
 	if mockTests {
@@ -693,9 +675,7 @@ func TestSetRequestForQuoteMMP(t *testing.T) {
 		}
 	})
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.SetRequestForQuoteMMP(contextGenerate(), &SetRequestForQuoteMMPRequest{TimeInterval: 5000, FrozenInterval: 2000, CountLimit: 100})
 	require.NoError(t, err, "SetRequestForQuoteMMP must not error")
 	if mockTests {
@@ -709,9 +689,7 @@ func TestSetRequestForQuoteMMP(t *testing.T) {
 
 func TestGetRequestForQuoteMMPConfig(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetRequestForQuoteMMPConfig(contextGenerate())
 	require.NoError(t, err, "GetRequestForQuoteMMPConfig must not error")
 	if mockTests {
@@ -786,9 +764,7 @@ func TestCreateQuote(t *testing.T) {
 		}
 	})
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CreateQuote(contextGenerate(), &CreateQuoteRequest{
 		RequestForQuoteID: "12345",
 		QuoteSide:         order.Buy.Lower(),
@@ -857,9 +833,7 @@ func TestCancelQuote(t *testing.T) {
 		}
 	})
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CancelQuote(contextGenerate(), &CancelQuoteRequest{QuoteID: "1234"})
 	require.NoError(t, err, "CancelQuote must not error")
 	if mockTests {
@@ -915,9 +889,7 @@ func TestCancelMultipleQuotes(t *testing.T) {
 		}
 	})
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CancelMultipleQuotes(contextGenerate(), &CancelMultipleQuotesRequest{QuoteIDs: []string{"1150", "1151", "1152"}})
 	if mockTests {
 		require.ErrorIs(t, err, errPartialSuccess, "CancelMultipleQuotes must report a partial cancellation")
@@ -935,9 +907,7 @@ func TestCancelMultipleQuotes(t *testing.T) {
 
 func TestCancelAllQuotes(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CancelAllQuotes(contextGenerate())
 	require.NoError(t, err, "CancelAllQuotes must not error")
 	if mockTests {
@@ -979,9 +949,7 @@ func TestCancelAllQuotesAfterCountdown(t *testing.T) {
 		}
 	})
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CancelAllQuotesAfterCountdown(contextGenerate(), time.Minute)
 	require.NoError(t, err, "CancelAllQuotesAfterCountdown must not error")
 	if mockTests {
@@ -998,9 +966,7 @@ func TestGetRequestForQuotes(t *testing.T) {
 	_, err := e.GetRequestForQuotes(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetRequestForQuotes must reject a nil request")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetRequestForQuotes(contextGenerate(), &RequestForQuotesRequest{
 		RequestForQuoteID:       "123456",
 		ClientRequestForQuoteID: "r123456",
@@ -1036,9 +1002,7 @@ func TestGetQuotes(t *testing.T) {
 	_, err := e.GetQuotes(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetQuotes must reject a nil request")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetQuotes(contextGenerate(), &QuotesRequest{
 		RequestForQuoteID:       "18753",
 		ClientRequestForQuoteID: "cr001",
@@ -1153,9 +1117,7 @@ func TestGetRequestForQuoteTrades(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if !mockTests {
-				sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-			}
+			sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 			result, err := e.GetRequestForQuoteTrades(contextGenerate(), tc.arg)
 			require.NoError(t, err, "GetRequestForQuoteTrades must not error")
 			if mockTests {

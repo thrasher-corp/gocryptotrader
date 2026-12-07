@@ -778,9 +778,7 @@ func TestUpdateOrderbook(t *testing.T) {
 
 func TestUpdateAccountBalances(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.UpdateAccountBalances(contextGenerate(), asset.Spot)
 	require.NoError(t, err, "UpdateAccountBalances must not error")
 	if mockTests {
@@ -6602,9 +6600,7 @@ func TestGetOrderInfo(t *testing.T) {
 	t.Parallel()
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
-			sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetOrderInfo(contextGenerate(), "123", perpetualSwapPair, asset.PerpetualSwap)
 		require.NoError(t, err, "GetOrderInfo must not error for a perpetual swap order")
 		if mockTests {
@@ -7481,9 +7477,7 @@ func TestGetActiveOrders(t *testing.T) {
 	t.Parallel()
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
-			sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 
 		// The recorded listings also hold a sell and other instruments' orders, which the request filters out
 		mockOrders := map[asset.Item]order.FilteredOrders{
@@ -9345,9 +9339,7 @@ func TestGetFeeByType(t *testing.T) {
 
 func TestValidateAPICredentials(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	err := e.ValidateAPICredentials(contextGenerate(), asset.Spot)
 	assert.NoError(t, err, "ValidateAPICredentials should not error")
 }
@@ -10568,9 +10560,7 @@ func TestChangePositionMargin(t *testing.T) {
 
 	t.Run("changes the position margin", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
-			sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		result, err := e.ChangePositionMargin(contextGenerate(), &margin.PositionChangeRequest{
 			Pair:                    mainPair,
 			Asset:                   asset.Margin,
@@ -11028,16 +11018,14 @@ func TestGetLeverage(t *testing.T) {
 	require.ErrorIs(t, err, asset.ErrNotSupported)
 	_, err = e.GetLeverage(contextGenerate(), asset.Futures, mockFuturesContract, margin.Unset, order.UnknownSide)
 	require.ErrorIs(t, err, margin.ErrMarginTypeUnsupported)
-	if !sharedtestvalues.AreAPICredentialsSet(e) {
+	if !mockTests && !sharedtestvalues.AreAPICredentialsSet(e) {
 		_, err = e.GetLeverage(contextGenerate(), asset.Futures, mockFuturesContract, margin.Isolated, order.UnknownSide)
 		require.ErrorIs(t, err, request.ErrAuthRequestFailed, "without credentials the fetch must fail before any request is sent, as with them it would read the live account")
 	}
 
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
-			sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		contract := listedFuturesContract(t)
 		result, err := e.GetLeverage(contextGenerate(), asset.Futures, contract, margin.Multi, order.UnknownSide)
 		require.NoError(t, err, "GetLeverage must not error for cross margin")
@@ -11235,7 +11223,7 @@ func TestSetLeverage(t *testing.T) {
 	require.ErrorIs(t, err, asset.ErrNotSupported)
 	err = e.SetLeverage(contextGenerate(), asset.Futures, pp[0], margin.Unset, 5, order.UnknownSide)
 	require.ErrorIs(t, err, margin.ErrMarginTypeUnsupported)
-	if !sharedtestvalues.AreAPICredentialsSet(e) {
+	if !mockTests && !sharedtestvalues.AreAPICredentialsSet(e) {
 		err = e.SetLeverage(contextGenerate(), asset.Futures, pp[0], margin.Isolated, 5, order.UnknownSide)
 		require.ErrorIs(t, err, request.ErrAuthRequestFailed, "without credentials the fetch must fail before any request is sent, as with them it would change the live account's leverage")
 	}

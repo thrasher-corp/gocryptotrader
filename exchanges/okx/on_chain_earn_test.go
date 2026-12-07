@@ -19,9 +19,7 @@ func TestGetOnChainEarnOffers(t *testing.T) {
 	_, err := e.GetOnChainEarnOffers(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetOnChainEarnOffers must reject a nil request")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	for _, tc := range []struct {
 		name string
 		arg  *OnChainEarnOffersRequest
@@ -121,9 +119,7 @@ func TestPurchaseOnChainEarn(t *testing.T) {
 		})
 	}
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.PurchaseOnChainEarn(contextGenerate(), &OnChainEarnPurchaseRequest{
 		ProductID: "1234",
 		InvestData: []OnChainEarnCurrencyAmount{
@@ -176,9 +172,7 @@ func TestRedeemOnChainEarn(t *testing.T) {
 		})
 	}
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.RedeemOnChainEarn(contextGenerate(), &OnChainEarnRedeemRequest{OrderID: "754147", ProtocolType: "defi", AllowEarlyRedeem: true})
 	require.NoError(t, err, "RedeemOnChainEarn must not error")
 	if mockTests {
@@ -214,9 +208,7 @@ func TestCancelOnChainEarnPurchaseOrRedemption(t *testing.T) {
 		require.NoError(t, err, "CancelOnChainEarnPurchaseOrRedemption must not error")
 	})
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CancelOnChainEarnPurchaseOrRedemption(contextGenerate(), &OnChainEarnCancelRequest{OrderID: "754147", ProtocolType: "defi"})
 	require.NoError(t, err, "CancelOnChainEarnPurchaseOrRedemption must not error")
 	if mockTests {
@@ -232,9 +224,7 @@ func TestGetOnChainEarnActiveOrders(t *testing.T) {
 	_, err := e.GetOnChainEarnActiveOrders(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetOnChainEarnActiveOrders must reject a nil request")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	for _, tc := range []struct {
 		name string
 		arg  *OnChainEarnActiveOrdersRequest
@@ -304,9 +294,7 @@ func TestGetOnChainEarnOrderHistory(t *testing.T) {
 	_, err := e.GetOnChainEarnOrderHistory(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetOnChainEarnOrderHistory must reject a nil request")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	for _, tc := range []struct {
 		name string
 		arg  *OnChainEarnOrderHistoryRequest

@@ -142,7 +142,7 @@ func TestPlaceSpreadOrder(t *testing.T) {
 
 	t.Run("rejected order reports its row", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			t.Skip("the rejection is a recorded reply")
 		}
 		_, err := e.PlaceSpreadOrder(contextGenerate(), &PlaceSpreadOrderRequest{
@@ -159,9 +159,7 @@ func TestPlaceSpreadOrder(t *testing.T) {
 		assert.ErrorContains(t, err, "Insufficient USDT balance", "PlaceSpreadOrder should report the rejected row's status message")
 	})
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.PlaceSpreadOrder(contextGenerate(), &PlaceSpreadOrderRequest{
 		SpreadID:      spreadPair.String(),
 		ClientOrderID: "12354123523",
@@ -217,9 +215,7 @@ func TestCancelSpreadOrder(t *testing.T) {
 		}
 	})
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CancelSpreadOrder(contextGenerate(), &CancelSpreadOrderRequest{OrderID: "12345"})
 	require.NoError(t, err, "CancelSpreadOrder must not error")
 	if mockTests {
@@ -254,9 +250,7 @@ func TestCancelAllSpreadOrders(t *testing.T) {
 		}
 	})
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CancelAllSpreadOrders(contextGenerate(), &CancelAllSpreadOrdersRequest{SpreadID: spreadPair.String()})
 	require.NoError(t, err, "CancelAllSpreadOrders must not error")
 	if mockTests {
@@ -328,9 +322,7 @@ func TestAmendSpreadOrder(t *testing.T) {
 		}
 	})
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.AmendSpreadOrder(contextGenerate(), &AmendSpreadOrderRequest{OrderID: "2510789768709120", RequestID: "b12344", NewSize: 2})
 	require.NoError(t, err, "AmendSpreadOrder must not error")
 	if mockTests {
@@ -383,9 +375,7 @@ func TestGetSpreadOrderDetails(t *testing.T) {
 		})
 	}
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSpreadOrderDetails(contextGenerate(), &GetSpreadOrderDetailsRequest{OrderID: "1234567", ClientOrderID: "b1"})
 	require.NoError(t, err, "GetSpreadOrderDetails must not error")
 	if mockTests {
@@ -537,9 +527,7 @@ func TestGetActiveSpreadOrders(t *testing.T) {
 		assert.Zero(t, active[0].Cost, "GetActiveOrders should leave a spread order's cost unset")
 	})
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetActiveSpreadOrders(contextGenerate(), &GetActiveSpreadOrdersRequest{
 		SpreadID:  spreadPair.String(),
 		OrderType: orderPostOnly,
@@ -592,9 +580,7 @@ func TestGetCompletedSpreadOrdersLast21Days(t *testing.T) {
 		})
 	}
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetCompletedSpreadOrdersLast21Days(contextGenerate(), &GetCompletedSpreadOrdersRequest{
 		SpreadID:  spreadPair.String(),
 		OrderType: orderLimit,
@@ -650,9 +636,7 @@ func TestGetCompletedSpreadOrdersLast3Months(t *testing.T) {
 		})
 	}
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetCompletedSpreadOrdersLast3Months(contextGenerate(), &GetCompletedSpreadOrdersArchiveRequest{
 		SpreadID:         spreadPair.String(),
 		OrderType:        orderLimit,
@@ -749,9 +733,7 @@ func TestGetSpreadTradesOfLast7Days(t *testing.T) {
 		})
 	}
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSpreadTradesOfLast7Days(contextGenerate(), &GetSpreadTradesRequest{
 		SpreadID:  spreadPair.String(),
 		TradeID:   "3647286779197095937",
@@ -1360,9 +1342,7 @@ func TestCancelAllSpreadOrdersAfterCountdown(t *testing.T) {
 		}
 	})
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CancelAllSpreadOrdersAfterCountdown(contextGenerate(), 12*time.Second)
 	require.NoError(t, err, "CancelAllSpreadOrdersAfterCountdown must not error")
 	if mockTests {

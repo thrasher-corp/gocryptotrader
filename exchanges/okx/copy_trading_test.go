@@ -94,9 +94,7 @@ func TestGetExistingLeadPositions(t *testing.T) {
 	_, err := e.GetExistingLeadPositions(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer)
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetExistingLeadPositions(contextGenerate(), &LeadPositionsRequest{InstrumentType: instTypeSpot, InstrumentID: mainPair.String(), Before: "649920301388038143", Limit: 2})
 	require.NoError(t, err, "GetExistingLeadPositions must not error")
 	if mockTests {
@@ -153,9 +151,7 @@ func TestGetLeadPositionHistory(t *testing.T) {
 	_, err := e.GetLeadPositionHistory(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer)
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetLeadPositionHistory(contextGenerate(), &LeadPositionsRequest{InstrumentType: instTypeSwap, InstrumentID: perpetualSwapPair.String(), After: "649750700213698562", Limit: 2})
 	require.NoError(t, err, "GetLeadPositionHistory must not error")
 	if mockTests {
@@ -284,9 +280,7 @@ func TestPlaceLeadStopOrder(t *testing.T) {
 		})
 	}
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.PlaceLeadStopOrder(contextGenerate(), &PlaceLeadStopOrderRequest{
 		SubPositionID:          "1235454",
 		TakeProfitTriggerPrice: 123455,
@@ -333,9 +327,7 @@ func TestCloseLeadPosition(t *testing.T) {
 		})
 	}
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CloseLeadPosition(contextGenerate(), &CloseLeadPositionRequest{
 		SubPositionID: "518541406042591232",
 		Tag:           "copytag1",
@@ -350,9 +342,7 @@ func TestCloseLeadPosition(t *testing.T) {
 
 func TestGetLeadingInstruments(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetLeadingInstruments(contextGenerate(), instTypeSwap)
 	require.NoError(t, err, "GetLeadingInstruments must not error")
 	if mockTests {
@@ -399,9 +389,7 @@ func TestAmendLeadingInstruments(t *testing.T) {
 		})
 	}
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.AmendLeadingInstruments(contextGenerate(), &AmendLeadingInstrumentsRequest{InstrumentID: perpetualSwapPair.String()})
 	require.NoError(t, err, "AmendLeadingInstruments must not error")
 	if mockTests {
@@ -416,9 +404,7 @@ func TestGetProfitSharingDetails(t *testing.T) {
 	_, err := e.GetProfitSharingDetails(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer)
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetProfitSharingDetails(contextGenerate(), &ProfitSharingDetailsRequest{After: "149", Before: "19", Limit: 2})
 	require.NoError(t, err, "GetProfitSharingDetails must not error")
 	if mockTests {
@@ -449,9 +435,7 @@ func TestGetProfitSharingDetails(t *testing.T) {
 
 func TestGetTotalProfitSharing(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetTotalProfitSharing(contextGenerate(), instTypeSwap)
 	require.NoError(t, err, "GetTotalProfitSharing must not error")
 	if mockTests {
@@ -464,9 +448,7 @@ func TestGetTotalProfitSharing(t *testing.T) {
 
 func TestGetUnrealisedProfitSharingDetails(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetUnrealisedProfitSharingDetails(contextGenerate(), instTypeSwap)
 	require.NoError(t, err, "GetUnrealisedProfitSharingDetails must not error")
 	if mockTests {
@@ -495,9 +477,7 @@ func TestGetUnrealisedProfitSharingDetails(t *testing.T) {
 
 func TestGetTotalUnrealisedProfitSharing(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetTotalUnrealisedProfitSharing(contextGenerate(), instTypeSwap)
 	require.NoError(t, err, "GetTotalUnrealisedProfitSharing must not error")
 	if mockTests {
@@ -543,9 +523,7 @@ func TestAmendProfitSharingRatio(t *testing.T) {
 		})
 	}
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.AmendProfitSharingRatio(contextGenerate(), &AmendProfitSharingRatioRequest{InstrumentType: instTypeSwap, ProfitSharingRatio: 0.1})
 	require.NoError(t, err, "AmendProfitSharingRatio must not error")
 	assert.Equal(t, &CopyTradingResultResponse{Result: true}, result, "AmendProfitSharingRatio should report the result")
@@ -553,9 +531,7 @@ func TestAmendProfitSharingRatio(t *testing.T) {
 
 func TestGetCopyTradingAccountConfiguration(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetCopyTradingAccountConfiguration(contextGenerate())
 	require.NoError(t, err, "GetCopyTradingAccountConfiguration must not error")
 	if mockTests {
@@ -661,9 +637,7 @@ func TestSetFirstCopySettings(t *testing.T) {
 		})
 	}
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.SetFirstCopySettings(contextGenerate(), &CopySettingsRequest{
 		InstrumentType:       instTypeSwap,
 		UniqueCode:           "25CD5A80241D6FE6",
@@ -697,9 +671,7 @@ func TestAmendCopySettings(t *testing.T) {
 		})
 	}
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.AmendCopySettings(contextGenerate(), &CopySettingsRequest{
 		InstrumentType:       instTypeSwap,
 		UniqueCode:           "25CD5A80241D6FE6",
@@ -756,9 +728,7 @@ func TestStopCopying(t *testing.T) {
 		})
 	}
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.StopCopying(contextGenerate(), &StopCopyingRequest{
 		InstrumentType:       instTypeSwap,
 		UniqueCode:           "25CD5A80241D6FE6",
@@ -775,9 +745,7 @@ func TestGetCopySettings(t *testing.T) {
 	_, err = e.GetCopySettings(t.Context(), &LeadTraderRequest{InstrumentType: instTypeSwap})
 	require.ErrorIs(t, err, errUniqueCodeRequired)
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetCopySettings(contextGenerate(), &LeadTraderRequest{InstrumentType: instTypeSwap, UniqueCode: "213E8C92DC61EFAC"})
 	require.NoError(t, err, "GetCopySettings must not error")
 	if mockTests {
@@ -830,9 +798,7 @@ func TestLeadTraderRequestValues(t *testing.T) {
 
 func TestGetMyLeadTraders(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetMyLeadTraders(contextGenerate(), instTypeSwap)
 	require.NoError(t, err, "GetMyLeadTraders must not error")
 	if mockTests {

@@ -17,9 +17,7 @@ import (
 
 func TestGetETHStakingProductInfo(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetETHStakingProductInfo(contextGenerate())
 	require.NoError(t, err, "GetETHStakingProductInfo must not error")
 	if mockTests {
@@ -40,9 +38,7 @@ func TestPurchaseETHStaking(t *testing.T) {
 		require.NoError(t, ex.PurchaseETHStaking(t.Context(), 100), "PurchaseETHStaking must not error")
 	})
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	require.NoError(t, e.PurchaseETHStaking(contextGenerate(), 100), "PurchaseETHStaking must not error")
 }
 
@@ -56,9 +52,7 @@ func TestRedeemETHStaking(t *testing.T) {
 		require.NoError(t, ex.RedeemETHStaking(t.Context(), 100), "RedeemETHStaking must not error")
 	})
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	require.NoError(t, e.RedeemETHStaking(contextGenerate(), 100), "RedeemETHStaking must not error")
 }
 
@@ -67,9 +61,7 @@ func TestCancelETHStakingRedemption(t *testing.T) {
 	_, err := e.CancelETHStakingRedemption(t.Context(), "")
 	require.ErrorIs(t, err, order.ErrOrderIDNotSet, "CancelETHStakingRedemption must reject a missing order ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CancelETHStakingRedemption(contextGenerate(), "1234567890")
 	require.NoError(t, err, "CancelETHStakingRedemption must not error")
 	if mockTests {
@@ -81,9 +73,7 @@ func TestCancelETHStakingRedemption(t *testing.T) {
 
 func TestGetETHStakingBalance(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetETHStakingBalance(contextGenerate())
 	require.NoError(t, err, "GetETHStakingBalance must not error")
 	if mockTests {
@@ -107,9 +97,7 @@ func TestGetETHStakingPurchaseRedeemHistory(t *testing.T) {
 	_, err = e.GetETHStakingPurchaseRedeemHistory(t.Context(), &StakingPurchaseRedeemHistoryRequest{After: time.UnixMilli(1683413170000), Before: time.UnixMilli(1683413172000)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetETHStakingPurchaseRedeemHistory must reject a window that starts after it ends")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	for _, tc := range []struct {
 		name string
 		arg  *StakingPurchaseRedeemHistoryRequest

@@ -37,9 +37,7 @@ func TestGetAffiliatePerformanceSummary(t *testing.T) {
 	_, err = e.GetAffiliatePerformanceSummary(t.Context(), &AffiliatePerformanceSummaryRequest{PeriodType: affiliatePeriodTypeCustom, Begin: affiliatePeriodEnd, End: affiliatePeriodBegin})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd)
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetAffiliatePerformanceSummary(contextGenerate(), &AffiliatePerformanceSummaryRequest{PeriodType: affiliatePeriodTypeCustom, Begin: affiliatePeriodBegin, End: affiliatePeriodEnd})
 	require.NoError(t, err, "GetAffiliatePerformanceSummary must not error")
 	if mockTests {
@@ -66,9 +64,7 @@ func TestGetInviteeDetail(t *testing.T) {
 	_, err = e.GetInviteeDetail(t.Context(), &InviteeDetailRequest{})
 	require.ErrorIs(t, err, errUserIDRequired)
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetInviteeDetail(contextGenerate(), &InviteeDetailRequest{UID: "1234", PeriodType: "last_7d"})
 	require.NoError(t, err, "GetInviteeDetail must not error")
 	if mockTests {
@@ -120,9 +116,7 @@ func TestGetInviteeList(t *testing.T) {
 		assert.ErrorContains(t, err, "error decoding invitee list", "GetInviteeList should report a list it cannot decode")
 	})
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetInviteeList(contextGenerate(), &InviteeListRequest{
 		Page:               1,
 		Limit:              1,
@@ -177,9 +171,7 @@ func TestGetAffiliateLinkList(t *testing.T) {
 		assert.ErrorContains(t, err, "error decoding affiliate link list", "GetAffiliateLinkList should report a list it cannot decode")
 	})
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetAffiliateLinkList(contextGenerate(), &AffiliateLinkListRequest{Page: 1, Limit: 1, LinkType: "co_inviter", LinkStatus: "normal"})
 	require.NoError(t, err, "GetAffiliateLinkList must not error")
 	if mockTests {
@@ -219,9 +211,7 @@ func TestGetCoInviterLinkList(t *testing.T) {
 		assert.ErrorContains(t, err, "error decoding co-inviter link list", "GetCoInviterLinkList should report a list it cannot decode")
 	})
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetCoInviterLinkList(contextGenerate(), &CoInviterLinkListRequest{Page: 1, Limit: 1, LinkStatus: "normal"})
 	require.NoError(t, err, "GetCoInviterLinkList must not error")
 	if mockTests {
@@ -269,9 +259,7 @@ func TestGetSubAffiliateList(t *testing.T) {
 		assert.ErrorContains(t, err, "error decoding sub-affiliate list", "GetSubAffiliateList should report a list it cannot decode")
 	})
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSubAffiliateList(contextGenerate(), &SubAffiliateListRequest{Page: 1, Limit: 1, Keyword: "668418489887292061", CommissionCategory: "SPOT", OrderBy: "vol", OrderDirection: "desc"})
 	require.NoError(t, err, "GetSubAffiliateList must not error")
 	if mockTests {
@@ -303,9 +291,7 @@ func TestGetUserAffiliateRebateInformation(t *testing.T) {
 	_, err := e.GetUserAffiliateRebateInformation(t.Context(), "")
 	require.ErrorIs(t, err, errInvalidAPIKey)
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetUserAffiliateRebateInformation(contextGenerate(), "1234")
 	require.NoError(t, err, "GetUserAffiliateRebateInformation must not error")
 	if mockTests {

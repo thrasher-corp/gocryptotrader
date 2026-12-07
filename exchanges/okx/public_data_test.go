@@ -1817,9 +1817,7 @@ func TestGetEconomicCalendarData(t *testing.T) {
 	_, err = e.GetEconomicCalendarData(t.Context(), &EconomicCalendarRequest{Before: time.UnixMilli(1700121600000), After: time.UnixMilli(1700035200000)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetEconomicCalendarData must reject a start after its end")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetEconomicCalendarData(contextGenerate(), &EconomicCalendarRequest{Before: time.UnixMilli(1700035200000)})
 	require.NoError(t, err, "GetEconomicCalendarData must not error")
 	if mockTests {

@@ -51,9 +51,7 @@ func TestGetFundingCurrencies(t *testing.T) {
 	_, err = e.GetFundingCurrencies(t.Context(), &FundingCurrenciesRequest{Currencies: currency.Currencies{currency.BTC, currency.EMPTYCODE}})
 	require.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "GetFundingCurrencies must reject an empty currency")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFundingCurrencies(contextGenerate(), &FundingCurrenciesRequest{Currencies: currency.Currencies{currency.BTC, currency.USDT}})
 	require.NoError(t, err, "GetFundingCurrencies must not error")
 	if mockTests {
@@ -132,9 +130,7 @@ func TestGetFundingBalances(t *testing.T) {
 		})
 	}
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFundingBalances(contextGenerate(), &FundingBalancesRequest{Currencies: currency.Currencies{currency.BTC, currency.ETH}})
 	require.NoError(t, err, "GetFundingBalances must not error")
 	if mockTests {
@@ -166,9 +162,7 @@ func TestGetNonTradableAssets(t *testing.T) {
 		})
 	}
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetNonTradableAssets(contextGenerate(), &NonTradableAssetsRequest{Currencies: currency.Currencies{currency.CELT, currency.MEME}})
 	require.NoError(t, err, "GetNonTradableAssets must not error")
 	if mockTests {
@@ -213,9 +207,7 @@ func TestGetAccountAssetValuation(t *testing.T) {
 	_, err := e.GetAccountAssetValuation(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetAccountAssetValuation must reject a nil request")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetAccountAssetValuation(contextGenerate(), &AccountAssetValuationRequest{Currency: currency.USDT})
 	require.NoError(t, err, "GetAccountAssetValuation must not error")
 	if mockTests {
@@ -282,9 +274,7 @@ func TestFundingTransfer(t *testing.T) {
 		}
 	})
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.FundingTransfer(contextGenerate(), &FundingTransferRequest{
 		TransferType:           "1",
 		Currency:               currency.USDT,
@@ -319,9 +309,7 @@ func TestGetFundsTransferState(t *testing.T) {
 	_, err = e.GetFundsTransferState(t.Context(), &FundsTransferStateRequest{TransferType: "1"})
 	require.ErrorIs(t, err, errTransferIDOrClientIDRequired, "GetFundsTransferState must reject a request without an ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFundsTransferState(contextGenerate(), &FundsTransferStateRequest{TransferID: "1", ClientID: "transfer1", TransferType: "1"})
 	require.NoError(t, err, "GetFundsTransferState must not error")
 	if mockTests {
@@ -377,9 +365,7 @@ func TestGetAssetBillsDetails(t *testing.T) {
 		}
 	})
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetAssetBillsDetails(contextGenerate(), &AssetBillsDetailsRequest{
 		Currency:  currency.BTC,
 		BillType:  "20",
@@ -455,9 +441,7 @@ func TestGetAssetBillsHistory(t *testing.T) {
 		}
 	})
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetAssetBillsHistory(contextGenerate(), &AssetBillsHistoryRequest{Currency: currency.BTC, BillType: "1", AfterBillID: "12345", Limit: 1})
 	require.NoError(t, err, "GetAssetBillsHistory must not error")
 	if mockTests {
@@ -480,9 +464,7 @@ func TestGetCurrencyDepositAddress(t *testing.T) {
 	_, err := e.GetCurrencyDepositAddress(t.Context(), currency.EMPTYCODE)
 	require.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "GetCurrencyDepositAddress must reject an empty currency")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetCurrencyDepositAddress(contextGenerate(), currency.BTC)
 	require.NoError(t, err, "GetCurrencyDepositAddress must not error")
 	if mockTests {
@@ -555,9 +537,7 @@ func TestGetCurrencyDepositHistory(t *testing.T) {
 		}
 	})
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetCurrencyDepositHistory(contextGenerate(), &DepositHistoryRequest{
 		State:     "2",
 		StartTime: time.UnixMilli(1674030000000),
@@ -601,9 +581,7 @@ func TestGetCurrencyDepositHistory(t *testing.T) {
 
 func TestGetLockedTravelRuleDeposits(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetLockedTravelRuleDeposits(contextGenerate())
 	require.NoError(t, err, "GetLockedTravelRuleDeposits must not error")
 	if mockTests {
@@ -684,9 +662,7 @@ func TestUnlockTravelRuleDeposit(t *testing.T) {
 		assert.ErrorIs(t, err, errTravelRuleDepositUnlockFailed, "UnlockTravelRuleDeposit should report an empty result as a failed unlock")
 	})
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.UnlockTravelRuleDeposit(contextGenerate(), &UnlockTravelRuleDepositRequest{
 		DepositID: "1234567890",
 		Questionnaire: &TravelRuleQuestionnaire{
@@ -767,9 +743,7 @@ func TestWithdrawal(t *testing.T) {
 		}
 	})
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.Withdrawal(contextGenerate(), &WithdrawalRequest{
 		Currency:      currency.BTC,
 		Amount:        0.1,
@@ -793,9 +767,7 @@ func TestCancelWithdrawal(t *testing.T) {
 	_, err := e.CancelWithdrawal(t.Context(), "")
 	require.ErrorIs(t, err, errWithdrawalIDRequired, "CancelWithdrawal must reject an empty withdrawal ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CancelWithdrawal(contextGenerate(), "1123456")
 	require.NoError(t, err, "CancelWithdrawal must not error")
 	if mockTests {
@@ -838,9 +810,7 @@ func TestGetWithdrawalHistory(t *testing.T) {
 		}
 	})
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetWithdrawalHistory(contextGenerate(), &WithdrawalHistoryRequest{
 		Currency:  currency.ETH,
 		State:     "2",
@@ -924,9 +894,7 @@ func TestGetDepositWithdrawalStatus(t *testing.T) {
 		require.NoError(t, err, "GetDepositWithdrawalStatus must not error for a deposit")
 	})
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetDepositWithdrawalStatus(contextGenerate(), &DepositWithdrawalStatusRequest{WithdrawalID: "200045249"})
 	require.NoError(t, err, "GetDepositWithdrawalStatus must not error")
 	if mockTests {
@@ -985,9 +953,7 @@ func TestApplyForMonthlyStatement(t *testing.T) {
 		}
 	})
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.ApplyForMonthlyStatement(contextGenerate(), &ApplyForMonthlyStatementRequest{Month: time.January})
 	require.NoError(t, err, "ApplyForMonthlyStatement must not error")
 	if mockTests {
@@ -1030,9 +996,7 @@ func TestGetMonthlyStatement(t *testing.T) {
 	_, err = e.GetMonthlyStatement(t.Context(), 13)
 	require.ErrorIs(t, err, errInvalidMonth, "GetMonthlyStatement must reject an invalid month")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetMonthlyStatement(contextGenerate(), time.January)
 	require.NoError(t, err, "GetMonthlyStatement must not error")
 	if mockTests {
@@ -1045,9 +1009,7 @@ func TestGetMonthlyStatement(t *testing.T) {
 
 func TestGetConvertCurrencies(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetConvertCurrencies(contextGenerate())
 	require.NoError(t, err, "GetConvertCurrencies must not error")
 	if mockTests {
@@ -1079,9 +1041,7 @@ func TestGetConvertCurrencyPair(t *testing.T) {
 		})
 	}
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetConvertCurrencyPair(contextGenerate(), &ConvertCurrencyPairRequest{FromCurrency: currency.USDT, ToCurrency: currency.BTC, ConvertMode: "0"})
 	require.NoError(t, err, "GetConvertCurrencyPair must not error")
 	if mockTests {
@@ -1153,9 +1113,7 @@ func TestEstimateQuote(t *testing.T) {
 		}
 	})
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.EstimateQuote(contextGenerate(), &EstimateQuoteRequest{
 		BaseCurrency:            currency.ETH,
 		QuoteCurrency:           currency.USDT,
@@ -1242,9 +1200,7 @@ func TestConvertTrade(t *testing.T) {
 		}
 	})
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.ConvertTrade(contextGenerate(), &ConvertTradeRequest{
 		QuoteID:              "quoterETH-USDT16461885104612381",
 		BaseCurrency:         currency.ETH,
@@ -1285,9 +1241,7 @@ func TestGetConvertHistory(t *testing.T) {
 	_, err = e.GetConvertHistory(t.Context(), &ConvertHistoryRequest{StartTime: time.UnixMilli(1646190000000), EndTime: time.UnixMilli(1646180000000)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetConvertHistory must reject a start after the end")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetConvertHistory(contextGenerate(), &ConvertHistoryRequest{
 		ClientTradeRequestID: "trade1",
 		StartTime:            time.UnixMilli(1646180000000),
@@ -1321,9 +1275,7 @@ func TestGetFiatDepositPaymentMethods(t *testing.T) {
 	_, err := e.GetFiatDepositPaymentMethods(t.Context(), currency.EMPTYCODE)
 	require.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "GetFiatDepositPaymentMethods must reject an empty currency")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFiatDepositPaymentMethods(contextGenerate(), currency.TRY)
 	require.NoError(t, err, "GetFiatDepositPaymentMethods must not error")
 	if mockTests {
@@ -1357,9 +1309,7 @@ func TestGetFiatWithdrawalPaymentMethods(t *testing.T) {
 	_, err := e.GetFiatWithdrawalPaymentMethods(t.Context(), currency.EMPTYCODE)
 	require.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "GetFiatWithdrawalPaymentMethods must reject an empty currency")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFiatWithdrawalPaymentMethods(contextGenerate(), currency.TRY)
 	require.NoError(t, err, "GetFiatWithdrawalPaymentMethods must not error")
 	if mockTests {
@@ -1420,9 +1370,7 @@ func TestCreateFiatWithdrawalOrder(t *testing.T) {
 		require.NoError(t, err, "CreateFiatWithdrawalOrder must not error")
 	})
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	req := valid
 	result, err := e.CreateFiatWithdrawalOrder(contextGenerate(), &req)
 	require.NoError(t, err, "CreateFiatWithdrawalOrder must not error")
@@ -1450,9 +1398,7 @@ func TestCancelFiatWithdrawalOrder(t *testing.T) {
 	_, err := e.CancelFiatWithdrawalOrder(t.Context(), "")
 	require.ErrorIs(t, err, order.ErrOrderIDNotSet, "CancelFiatWithdrawalOrder must reject an empty order ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CancelFiatWithdrawalOrder(contextGenerate(), "124041201450544699")
 	require.NoError(t, err, "CancelFiatWithdrawalOrder must not error")
 	if mockTests {
@@ -1469,9 +1415,7 @@ func TestGetFiatWithdrawalOrderHistory(t *testing.T) {
 	_, err = e.GetFiatWithdrawalOrderHistory(t.Context(), &FiatOrderHistoryRequest{StartTime: time.UnixMilli(1707430000000), EndTime: time.UnixMilli(1707429000000)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetFiatWithdrawalOrderHistory must reject a start after the end")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFiatWithdrawalOrderHistory(contextGenerate(), &FiatOrderHistoryRequest{
 		Currency:      currency.TRY,
 		PaymentMethod: "TR_BANKS",
@@ -1517,9 +1461,7 @@ func TestGetFiatWithdrawalOrderDetail(t *testing.T) {
 	_, err := e.GetFiatWithdrawalOrderDetail(t.Context(), "")
 	require.ErrorIs(t, err, order.ErrOrderIDNotSet, "GetFiatWithdrawalOrderDetail must reject an empty order ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFiatWithdrawalOrderDetail(contextGenerate(), "024041201450544699")
 	require.NoError(t, err, "GetFiatWithdrawalOrderDetail must not error")
 	if mockTests {
@@ -1547,9 +1489,7 @@ func TestGetFiatDepositOrderHistory(t *testing.T) {
 	_, err = e.GetFiatDepositOrderHistory(t.Context(), &FiatOrderHistoryRequest{StartTime: time.UnixMilli(1707430000000), EndTime: time.UnixMilli(1707429000000)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetFiatDepositOrderHistory must reject a start after the end")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFiatDepositOrderHistory(contextGenerate(), &FiatOrderHistoryRequest{
 		Currency:      currency.TRY,
 		PaymentMethod: "TR_BANKS",
@@ -1593,9 +1533,7 @@ func TestGetFiatDepositOrderDetail(t *testing.T) {
 	_, err := e.GetFiatDepositOrderDetail(t.Context(), "")
 	require.ErrorIs(t, err, order.ErrOrderIDNotSet, "GetFiatDepositOrderDetail must reject an empty order ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFiatDepositOrderDetail(contextGenerate(), "024041201450544699")
 	require.NoError(t, err, "GetFiatDepositOrderDetail must not error")
 	if mockTests {
@@ -1617,9 +1555,7 @@ func TestGetFiatDepositOrderDetail(t *testing.T) {
 
 func TestGetBuySellCurrencies(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetBuySellCurrencies(contextGenerate())
 	require.NoError(t, err, "GetBuySellCurrencies must not error")
 	if mockTests {
@@ -1651,9 +1587,7 @@ func TestGetBuySellCurrencyPair(t *testing.T) {
 		})
 	}
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetBuySellCurrencyPair(contextGenerate(), &BuySellCurrencyPairRequest{FromCurrency: currency.USD, ToCurrency: currency.BTC})
 	require.NoError(t, err, "GetBuySellCurrencyPair must not error")
 	if mockTests {
@@ -1701,9 +1635,7 @@ func TestGetBuySellQuote(t *testing.T) {
 		require.NoError(t, err, "GetBuySellQuote must not error")
 	})
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.GetBuySellQuote(contextGenerate(), &BuySellQuoteRequest{
 		Side:                    order.Buy.Lower(),
 		FromCurrency:            currency.USD,
@@ -1781,9 +1713,7 @@ func TestPlaceBuySellTrade(t *testing.T) {
 		require.NoError(t, err, "PlaceBuySellTrade must not error")
 	})
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	req := valid
 	result, err := e.PlaceBuySellTrade(contextGenerate(), &req)
 	require.NoError(t, err, "PlaceBuySellTrade must not error")
@@ -1817,9 +1747,7 @@ func TestGetBuySellTradeHistory(t *testing.T) {
 	_, err = e.GetBuySellTradeHistory(t.Context(), &BuySellTradeHistoryRequest{StartTime: time.UnixMilli(1646189000000), EndTime: time.UnixMilli(1646188000000)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetBuySellTradeHistory must reject a start after the end")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetBuySellTradeHistory(contextGenerate(), &BuySellTradeHistoryRequest{
 		OrderID:       "1234",
 		ClientOrderID: "123456",

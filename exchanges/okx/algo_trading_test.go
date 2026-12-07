@@ -30,9 +30,7 @@ var algoOrderActionReply = []map[string]string{{"algoId": "1", "sCode": "0", "sM
 // exp
 func testPlaceAlgoOrderHelper(t *testing.T, name string, place func(*PlaceAlgoOrderRequest) (*AlgoOrderActionResponse, error), arg *PlaceAlgoOrderRequest, exp *AlgoOrderActionResponse) {
 	t.Helper()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := place(arg)
 	require.NoErrorf(t, err, "%s must not error", name)
 	if mockTests {
@@ -503,9 +501,7 @@ func TestCancelAlgoOrder(t *testing.T) {
 
 	t.Run("cancels the algo order", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
-			sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		result, err := e.CancelAlgoOrder(contextGenerate(), []CancelAlgoOrderRequest{{InstrumentID: mainPair.String(), AlgoID: "90994943"}})
 		require.NoError(t, err, "CancelAlgoOrder must not error")
 		if mockTests {
@@ -517,7 +513,7 @@ func TestCancelAlgoOrder(t *testing.T) {
 
 	t.Run("partial success reports the failed cancellations", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			t.Skip("the partially successful batch is a mocked reply")
 		}
 		result, err := e.CancelAlgoOrder(contextGenerate(), []CancelAlgoOrderRequest{
@@ -615,9 +611,7 @@ func TestAmendAlgoOrder(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if !mockTests {
-				sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-			}
+			sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 			result, err := e.AmendAlgoOrder(contextGenerate(), tc.arg)
 			require.NoError(t, err, "AmendAlgoOrder must not error")
 			if mockTests {
@@ -630,7 +624,7 @@ func TestAmendAlgoOrder(t *testing.T) {
 
 	t.Run("rejected amendment reports its status", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			t.Skip("the rejected amendment is a mocked reply")
 		}
 		result, err := e.AmendAlgoOrder(contextGenerate(), &AmendAlgoOrderRequest{InstrumentID: perpetualSwapPair.String(), AlgoID: "2510789768709122", NewSize: 3})
@@ -664,9 +658,7 @@ func TestGetAlgoOrderDetail(t *testing.T) {
 		assert.Equal(t, url.Values{"algoClOrdId": {"algodetail"}}, query, "GetAlgoOrderDetail should leave the unset algo ID out")
 	})
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetAlgoOrderDetail(contextGenerate(), &AlgoOrderDetailRequest{AlgoID: "1234231231423"})
 	require.NoError(t, err, "GetAlgoOrderDetail must not error")
 	if mockTests {
@@ -826,9 +818,7 @@ func TestGetAlgoOrderList(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if !mockTests {
-				sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-			}
+			sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 			result, err := e.GetAlgoOrderList(contextGenerate(), tc.arg)
 			require.NoError(t, err, "GetAlgoOrderList must not error")
 			if mockTests {
@@ -941,9 +931,7 @@ func TestGetAlgoOrderHistory(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if !mockTests {
-				sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-			}
+			sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 			result, err := e.GetAlgoOrderHistory(contextGenerate(), tc.arg)
 			require.NoError(t, err, "GetAlgoOrderHistory must not error")
 			if mockTests {

@@ -17,9 +17,7 @@ func TestGetStableRewardsProductInfo(t *testing.T) {
 	_, err := e.GetStableRewardsProductInfo(t.Context(), currency.EMPTYCODE)
 	require.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "GetStableRewardsProductInfo must reject an empty currency")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetStableRewardsProductInfo(contextGenerate(), currency.USDG)
 	require.NoError(t, err, "GetStableRewardsProductInfo must not error")
 	if mockTests {
@@ -54,9 +52,7 @@ func TestGetStableRewardsProductInfo(t *testing.T) {
 
 func TestGetStableRewardsBalance(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetStableRewardsBalance(contextGenerate(), currency.USDG)
 	require.NoError(t, err, "GetStableRewardsBalance must not error")
 	if mockTests {
@@ -79,9 +75,7 @@ func TestGetStableRewardsAPYHistory(t *testing.T) {
 	_, err = e.GetStableRewardsAPYHistory(t.Context(), &StableRewardsAPYHistoryRequest{Currency: currency.USDG, Days: 101})
 	require.ErrorIs(t, err, errAPYHistoryDaysOutOfRange, "GetStableRewardsAPYHistory must reject more than 100 days")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetStableRewardsAPYHistory(contextGenerate(), &StableRewardsAPYHistoryRequest{Currency: currency.USDG, Days: 30})
 	require.NoError(t, err, "GetStableRewardsAPYHistory must not error")
 	if mockTests {
