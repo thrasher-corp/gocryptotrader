@@ -4014,9 +4014,7 @@ func TestWebsocketAPIPlaceOrders(t *testing.T) {
 	_, err = e.WebsocketAPI().PlaceOrders(t.Context(), &PlaceOrdersRequest{Orders: []OrderRequest{{Price: 1}}})
 	assert.ErrorIs(t, err, order.ErrAmountIsInvalid, "WebsocketAPI.PlaceOrders should reject an invalid order")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	ex, venue := newVenueWebsocketTestExchange(t)
 	placed := websocketTestOrder(t)
 	statuses, err := ex.WebsocketAPI().PlaceOrders(t.Context(), &PlaceOrdersRequest{Orders: []OrderRequest{placed}})
@@ -4039,9 +4037,7 @@ func TestWebsocketAPICancelOrders(t *testing.T) {
 	_, err = e.WebsocketAPI().CancelOrders(t.Context(), &CancelOrdersRequest{Cancels: []CancelRequest{{Asset: 1}}})
 	assert.ErrorIs(t, err, order.ErrOrderIDNotSet, "WebsocketAPI.CancelOrders should require an order ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	ex, venue := newVenueWebsocketTestExchange(t)
 	placed, orderID := websocketTestRestingOrder(t)
 	statuses, err := ex.WebsocketAPI().CancelOrders(t.Context(), &CancelOrdersRequest{Cancels: []CancelRequest{{Asset: placed.Asset, OrderID: orderID}}})
@@ -4061,9 +4057,7 @@ func TestWebsocketAPICancelOrdersByClientOrderID(t *testing.T) {
 	_, err = e.WebsocketAPI().CancelOrdersByClientOrderID(t.Context(), &CancelOrdersByClientOrderIDRequest{Cancels: []CancelByClientOrderIDRequest{{ClientOrderID: "0x1"}}})
 	assert.ErrorIs(t, err, errClientOrderIDInvalid, "WebsocketAPI.CancelOrdersByClientOrderID should reject an invalid client order ID")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	ex, venue := newVenueWebsocketTestExchange(t)
 	placed, _ := websocketTestRestingOrder(t)
 	statuses, err := ex.WebsocketAPI().CancelOrdersByClientOrderID(t.Context(), &CancelOrdersByClientOrderIDRequest{Cancels: []CancelByClientOrderIDRequest{{Asset: placed.Asset, ClientOrderID: placed.ClientOrderID}}})
@@ -4080,9 +4074,7 @@ func TestWebsocketAPIModifySingleOrder(t *testing.T) {
 	assert.ErrorIs(t, e.WebsocketAPI().ModifySingleOrder(t.Context(), &ModifyOrderRequest{}), order.ErrOrderIDNotSet, "WebsocketAPI.ModifySingleOrder should require an order identifier")
 	assert.ErrorIs(t, e.WebsocketAPI().ModifySingleOrder(t.Context(), &ModifyOrderRequest{OrderID: 1, Order: OrderRequest{Price: 1, Size: 1}}), errOrderTypeRequired, "WebsocketAPI.ModifySingleOrder should reject an invalid replacement")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	ex, venue := newVenueWebsocketTestExchange(t)
 	placed, orderID := websocketTestRestingOrder(t)
 	replacement := placed
@@ -4105,9 +4097,7 @@ func TestWebsocketAPIModifyOrders(t *testing.T) {
 	_, err = e.WebsocketAPI().ModifyOrders(t.Context(), &ModifyOrdersRequest{Modifies: []OrderModification{{OrderID: 1, ClientOrderID: testClientOrderID}}})
 	assert.ErrorIs(t, err, errOrderIdentifiersConflict, "WebsocketAPI.ModifyOrders should reject both order identifiers")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	ex, venue := newVenueWebsocketTestExchange(t)
 	placed, orderID := websocketTestRestingOrder(t)
 	replacement := placed

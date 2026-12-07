@@ -2174,9 +2174,7 @@ func TestUpdateAccountBalances(t *testing.T) {
 		})
 	}
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	spot, err := e.UpdateAccountBalances(t.Context(), asset.Spot)
 	require.NoError(t, err, "UpdateAccountBalances must not error for spot")
 	perpetual, err := e.UpdateAccountBalances(t.Context(), asset.PerpetualContract)
@@ -2343,9 +2341,7 @@ func TestGetAccountFundingHistory(t *testing.T) {
 		CryptoTxID:   "0x3",
 	}}, claims, "GetAccountFundingHistory should return a rewards claim naming no token in USDC")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetAccountFundingHistory(t.Context())
 	require.NoError(t, err, "GetAccountFundingHistory must not error")
 	if !mockTests {
@@ -2475,9 +2471,7 @@ func TestGetWithdrawalsHistory(t *testing.T) {
 	}}
 	assert.Equal(t, exp, result, "GetWithdrawalsHistory should return only bridge withdrawals, on the testnet bridge chain")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err = e.GetWithdrawalsHistory(t.Context(), currency.USDC, asset.Spot)
 	require.NoError(t, err, "GetWithdrawalsHistory must not error")
 	if mockTests {
@@ -3355,8 +3349,8 @@ func TestSubmitOrder(t *testing.T) {
 	_, err = failed.SubmitOrder(t.Context(), limit)
 	assert.ErrorIs(t, err, request.ErrBadStatus, "SubmitOrder should return an action failure")
 
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
 		skipLiveWithoutPrivateKey(t)
 	}
 	resting := restingOrderSubmission(t)
@@ -3706,8 +3700,8 @@ func TestModifyOrder(t *testing.T) {
 	assert.JSONEq(t, `{"type":"batchModify","modifies":[{"oid":590283728884,"order":{"a":0,"b":false,"p":"77549","s":"0.103","r":false,"t":{"limit":{"tif":"Alo"}},"c":"0x3431564378e884e0000000008ab21bc4"}}]}`, action, "ModifyOrder should replace only what is left of a partly filled order")
 	assert.Equal(t, 0.103, result.Amount, "ModifyOrder should report the replacement size")
 
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
 		skipLiveWithoutPrivateKey(t)
 	}
 	submit, resting := placeRestingOrder(t)
@@ -3773,8 +3767,8 @@ func TestCancelOrder(t *testing.T) {
 	t.Parallel()
 	require.ErrorIs(t, e.CancelOrder(t.Context(), nil), order.ErrCancelOrderIsNil, "CancelOrder must reject a nil cancel")
 	require.ErrorIs(t, e.CancelOrder(t.Context(), &order.Cancel{OrderID: "bad", Pair: perpetualPair, AssetType: asset.PerpetualContract}), order.ErrOrderIDNotSet, "CancelOrder must reject an invalid order ID")
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
 		skipLiveWithoutPrivateKey(t)
 	}
 	_, byOrderID := placeRestingOrder(t)
@@ -3787,8 +3781,8 @@ func TestCancelBatchOrders(t *testing.T) {
 	t.Parallel()
 	_, err := e.CancelBatchOrders(t.Context(), []order.Cancel{{ClientOrderID: "invalid", Pair: perpetualPair, AssetType: asset.PerpetualContract}})
 	require.ErrorIs(t, err, errClientOrderIDInvalid, "CancelBatchOrders must reject an invalid client order ID")
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
 		skipLiveWithoutPrivateKey(t)
 	}
 	_, byOrderID := placeRestingOrder(t)
@@ -4070,8 +4064,8 @@ func TestCancelAllOrders(t *testing.T) {
 	assert.Empty(t, result.Status, "CancelAllOrders should not cancel HIP-4 outcome orders")
 	assert.Equal(t, map[string]int{"perpDexs:": 1, "openOrders:": 1}, requests(), "CancelAllOrders should not look up the markets of HIP-4 outcome orders")
 
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
 		skipLiveWithoutPrivateKey(t)
 		// The test order must be the only open order of the pair, so that it is the only order CancelAllOrders cancels
 		open, err := e.GetActiveOrders(t.Context(), &order.MultiOrderRequest{AssetType: asset.PerpetualContract, Pairs: currency.Pairs{perpetualPair}, Side: order.AnySide, Type: order.AnyType})
@@ -4404,9 +4398,7 @@ func TestGetOrderInfo(t *testing.T) {
 	require.NoError(t, err, "GetOrderInfo must not error for an open position TP/SL order on a builder-deployed DEX")
 	assert.Equal(t, 0.5, builderPositionOrder.Amount, "GetOrderInfo should size a position TP/SL order from its own DEX's position")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	_, err = e.GetOrderInfo(t.Context(), "1", perpetualPair, asset.PerpetualContract)
 	assert.ErrorIs(t, err, order.ErrOrderNotFound, "GetOrderInfo should report an unknown order as not found")
 	if !mockTests {
@@ -4679,9 +4671,7 @@ func TestGetActiveOrders(t *testing.T) {
 	require.Len(t, orders, 1, "GetActiveOrders must still return a position TP/SL order whose position cannot be read")
 	assert.Zero(t, orders[0].Amount, "GetActiveOrders should leave a position TP/SL order unsized when its position cannot be read")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	orders, err = e.GetActiveOrders(t.Context(), perpetualRequest)
 	require.NoError(t, err, "GetActiveOrders must not error for perpetuals")
 	spotOrders, err := e.GetActiveOrders(t.Context(), &order.MultiOrderRequest{AssetType: asset.Spot, Side: order.AnySide, Type: order.AnyType})
@@ -5165,9 +5155,7 @@ func TestGetOrderHistory(t *testing.T) {
 	assert.Equal(t, "8", orders[0].OrderID, "GetOrderHistory should return the supported order")
 	assert.Equal(t, map[string]int{"historicalOrders:": 1}, requests(), "GetOrderHistory should not look up the markets of HIP-4 outcome orders")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	orders, err = e.GetOrderHistory(t.Context(), perpetualRequest)
 	require.NoError(t, err, "GetOrderHistory must not error for perpetuals")
 	spotOrders, err := e.GetOrderHistory(t.Context(), &order.MultiOrderRequest{AssetType: asset.Spot, Side: order.AnySide, Type: order.AnyType})
@@ -5416,13 +5404,13 @@ func TestWithdrawCryptocurrencyFunds(t *testing.T) {
 	require.ErrorIs(t, err, request.ErrBadStatus, "WithdrawCryptocurrencyFunds must return an action failure")
 
 	withdrawal := newRequest()
+	ex := newUserSignedTestExchange(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, ex, mockTests, canManipulateRealOrders)
 	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
 		skipLiveUnlessAccountSigner(t)
 		skipLiveWithoutTransferDestination(t)
 		withdrawal.Amount, withdrawal.Crypto.Address = 1, liveTransferDestination
 	}
-	ex := newUserSignedTestExchange(t)
 	result, err := ex.WithdrawCryptocurrencyFunds(t.Context(), withdrawal)
 	require.NoError(t, err, "WithdrawCryptocurrencyFunds must not error for an internal transfer")
 	if mockTests {
@@ -5681,9 +5669,7 @@ func TestValidateAPICredentials(t *testing.T) {
 	assert.ErrorIs(t, err, errConfiguredAccountMissing, "ValidateAPICredentials should report a missing account")
 	assert.ErrorIs(t, err, request.ErrAuthRequestFailed, "ValidateAPICredentials should report a missing account as an authentication failure")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	assert.NoError(t, e.ValidateAPICredentials(t.Context(), asset.PerpetualContract), "ValidateAPICredentials should not error for the configured account")
 }
 
@@ -5745,8 +5731,8 @@ func TestSetLeverage(t *testing.T) {
 	err := newTradingServerExchange(t, nil, respondWith(`{"status":"err","response":"leverage update failed"}`)).SetLeverage(t.Context(), asset.PerpetualContract, perpetualPair, margin.Multi, 1, order.UnknownSide)
 	assert.ErrorIs(t, err, errActionResponse, "SetLeverage should return a rejected action")
 
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
 		skipLiveWithoutPrivateKey(t)
 	}
 	// Setting the account's current margin mode and leverage back leaves a live account unchanged
@@ -5806,9 +5792,7 @@ func TestGetLeverage(t *testing.T) {
 	_, err = failed.GetLeverage(t.Context(), asset.PerpetualContract, perpetualPair, margin.Unset, order.UnknownSide)
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetLeverage should return an asset data failure")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	value, err := e.GetLeverage(t.Context(), asset.PerpetualContract, perpetualPair, margin.Unset, order.UnknownSide)
 	require.NoError(t, err, "GetLeverage must not error")
 	if mockTests {

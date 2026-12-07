@@ -382,8 +382,8 @@ func TestPlaceOrders(t *testing.T) {
 		{Asset: 0, IsBuy: true, Price: 86000, Size: 0.002, Limit: &LimitOrderType{TimeInForce: TimeInForceIOC}, ClientOrderID: testPriorityClientOrderID},
 		{Asset: 1, Price: 2700, Size: 0.05, Limit: &LimitOrderType{TimeInForce: TimeInForceIOC}},
 	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
 		skipLiveWithoutPrivateKey(t)
 		// The parent rests far below the market, and cancelling it unfilled when the test ends also cancels its children;
 		// the take profit triggers above the mid price and the stop loss below the parent, as Hyperliquid requires
@@ -460,8 +460,8 @@ func TestCancelOrders(t *testing.T) {
 	assert.ErrorIs(t, err, errActionResponse, "CancelOrders should return a rejected action")
 
 	orderID := uint64(testOrderID)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
 		skipLiveWithoutPrivateKey(t)
 		// The recorded order only exists in the mock responses
 		_, orderID = placeLiveRestingOrder(t)
@@ -509,8 +509,8 @@ func TestCancelOrdersByClientOrderID(t *testing.T) {
 	assert.ErrorIs(t, err, errActionResponse, "CancelOrdersByClientOrderID should return a rejected action")
 
 	clientOrderID := testClientOrderID
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
 		skipLiveWithoutPrivateKey(t)
 		// The recorded order only exists in the mock responses
 		resting, _ := placeLiveRestingOrder(t)
@@ -538,8 +538,8 @@ func TestScheduleCancel(t *testing.T) {
 	assert.JSONEq(t, `{"type":"scheduleCancel","time":`+strconv.FormatUint(unixMilli(cancelTime), 10)+`}`, capturedAction(t, &captured), "ScheduleCancel should send the cancel time")
 	assert.Equal(t, testSubAccountAddress, captured.VaultAddress, "ScheduleCancel should act for the configured subaccount")
 
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
 		skipLiveWithoutPrivateKey(t)
 	}
 	assert.NoError(t, e.ScheduleCancel(t.Context(), &ScheduleCancelRequest{}), "ScheduleCancel should not error when clearing the schedule")
@@ -577,8 +577,8 @@ func TestModifySingleOrder(t *testing.T) {
 	assert.Equal(t, exp, captured.Signature, "ModifySingleOrder should sign for the configured subaccount")
 
 	arg := &ModifyOrderRequest{OrderID: testOrderID, Order: replacement, AlwaysPlace: true}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
 		skipLiveWithoutPrivateKey(t)
 		// The replacement stays far below the market and keeps the client order ID, which the test's cleanup cancels by
 		resting, orderID := placeLiveRestingOrder(t)
@@ -619,8 +619,8 @@ func TestModifyOrders(t *testing.T) {
 	assert.ErrorIs(t, err, errActionResponse, "ModifyOrders should return a rejected action")
 
 	arg := &ModifyOrdersRequest{Modifies: []OrderModification{{ClientOrderID: testClientOrderID, Order: replacement}}, AlwaysPlace: true}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
 		skipLiveWithoutPrivateKey(t)
 		// The replacement stays far below the market and keeps the client order ID, which the test's cleanup cancels by
 		resting, _ := placeLiveRestingOrder(t)
@@ -1058,8 +1058,8 @@ func TestUpdateLeverage(t *testing.T) {
 	assert.NotNil(t, captured.ExpiresAfter, "UpdateLeverage should send the expiry")
 
 	arg := &UpdateLeverageRequest{Asset: 0, IsCross: true, Leverage: 20}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
 		skipLiveWithoutPrivateKey(t)
 		// Setting BTC's current margin mode and leverage leaves the account as it was
 		address, err := e.getWatchAddress(t.Context())
@@ -1082,8 +1082,8 @@ func TestUpdateIsolatedMargin(t *testing.T) {
 	assert.JSONEq(t, `{"type":"updateIsolatedMargin","asset":1,"isBuy":true,"ntli":-1000000}`, capturedAction(t, &captured), "UpdateIsolatedMargin should send a signed margin change")
 	assert.Equal(t, testSubAccountAddress, captured.VaultAddress, "UpdateIsolatedMargin should act for the configured subaccount")
 
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
 		skipLiveWithoutPrivateKey(t)
 		if position := liveBTCPosition(t); position == nil || position.Leverage.Type != "isolated" {
 			t.Skip("Live UpdateIsolatedMargin needs an isolated BTC position")
@@ -1113,8 +1113,8 @@ func TestTopUpIsolatedOnlyMargin(t *testing.T) {
 	assert.Equal(t, testSubAccountAddress, captured.VaultAddress, "TopUpIsolatedOnlyMargin should act for the configured subaccount")
 
 	arg := &TopUpIsolatedOnlyMarginRequest{Asset: 3, Leverage: 1.5}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
 		skipLiveWithoutPrivateKey(t)
 		arg = liveIsolatedOnlyTopUp(t)
 	}
@@ -1170,14 +1170,15 @@ func TestSendAsset(t *testing.T) {
 	assert.Empty(t, captured.VaultAddress, "SendAsset should not send a vault address")
 
 	arg := &SendAssetRequest{Destination: testWithdrawalAddress, DestinationDEX: "spot", Token: currency.USDC, Amount: 10}
+	userSigned := newUserSignedTestExchange(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, userSigned, mockTests, canManipulateRealOrders)
 	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
 		skipLiveUnlessAccountSigner(t)
 		// Funds sent to the mock responses' placeholder would be lost, so the live test moves 1 USDC between the account's
 		// own perpetual and spot balances
 		arg.Destination, arg.Amount = liveAccountAddress(t), 1
 	}
-	nonce, err = newUserSignedTestExchange(t).SendAsset(t.Context(), arg)
+	nonce, err = userSigned.SendAsset(t.Context(), arg)
 	require.NoError(t, err, "SendAsset must not error")
 	assertUserSignedNonce(t, nonce)
 }
@@ -1229,8 +1230,9 @@ func TestAgentSendAsset(t *testing.T) {
 	assert.Equal(t, signature, captured.Signature, "AgentSendAsset should sign the action holding its nonce, with the expiry and without the vault")
 
 	arg := &AgentSendAssetRequest{Destination: testWithdrawalAddress, SourceDEX: "spot", Token: currency.USDC, Amount: 10}
+	userSigned := newUserSignedTestExchange(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, userSigned, mockTests, canManipulateRealOrders)
 	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
 		skipLiveWithoutPrivateKey(t)
 		credentials, credentialsErr := e.GetCredentials(t.Context())
 		require.NoError(t, credentialsErr, "GetCredentials must not error")
@@ -1241,7 +1243,7 @@ func TestAgentSendAsset(t *testing.T) {
 		// account's own spot and perpetual balances
 		arg.Destination, arg.Amount = liveAccountAddress(t), 1
 	}
-	nonce, err = newUserSignedTestExchange(t).AgentSendAsset(t.Context(), arg)
+	nonce, err = userSigned.AgentSendAsset(t.Context(), arg)
 	require.NoError(t, err, "AgentSendAsset must not error")
 	assertUserSignedNonce(t, nonce)
 }
@@ -1325,8 +1327,9 @@ func TestSendToEVMWithData(t *testing.T) {
 
 	arg := valid
 	arg.Data = []byte{0xde, 0xad, 0xbe, 0xef}
+	userSigned := newUserSignedTestExchange(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, userSigned, mockTests, canManipulateRealOrders)
 	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
 		skipLiveUnlessAccountSigner(t)
 		// Hyperliquid passes the recipient to coreReceiveWithData on the token's linked contract, so only the tester can
 		// choose a recipient that is safe to receive the funds
@@ -1335,7 +1338,7 @@ func TestSendToEVMWithData(t *testing.T) {
 		}
 		arg.DestinationRecipient, arg.Amount = liveEVMDataRecipient, 1
 	}
-	nonce, err = newUserSignedTestExchange(t).SendToEVMWithData(t.Context(), &arg)
+	nonce, err = userSigned.SendToEVMWithData(t.Context(), &arg)
 	require.NoError(t, err, "SendToEVMWithData must not error")
 	assertUserSignedNonce(t, nonce)
 }
@@ -1397,13 +1400,14 @@ func TestSendCoreUSDC(t *testing.T) {
 	assert.JSONEq(t, exp, capturedAction(t, &captured), "SendCoreUSDC should send the transfer with a time nonce")
 
 	arg := &SendCoreUSDCRequest{Destination: testWithdrawalAddress, Amount: 25}
+	userSigned := newUserSignedTestExchange(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, userSigned, mockTests, canManipulateRealOrders)
 	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
 		skipLiveUnlessAccountSigner(t)
 		skipLiveWithoutTransferDestination(t)
 		arg = &SendCoreUSDCRequest{Destination: liveTransferDestination, Amount: 1}
 	}
-	nonce, err = newUserSignedTestExchange(t).SendCoreUSDC(t.Context(), arg)
+	nonce, err = userSigned.SendCoreUSDC(t.Context(), arg)
 	require.NoError(t, err, "SendCoreUSDC must not error")
 	assertUserSignedNonce(t, nonce)
 }
@@ -1442,13 +1446,14 @@ func TestSendCoreSpot(t *testing.T) {
 	assert.JSONEq(t, exp, capturedAction(t, &captured), "SendCoreSpot should send the token by its NAME:TOKEN_ID identifier with a time nonce")
 
 	arg := &SendCoreSpotRequest{Destination: testWithdrawalAddress, Token: currency.HYPE, Amount: 2.5}
+	userSigned := newUserSignedTestExchange(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, userSigned, mockTests, canManipulateRealOrders)
 	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
 		skipLiveUnlessAccountSigner(t)
 		skipLiveWithoutTransferDestination(t)
 		arg = &SendCoreSpotRequest{Destination: liveTransferDestination, Token: currency.HYPE, Amount: 0.01}
 	}
-	nonce, err = newUserSignedTestExchange(t).SendCoreSpot(t.Context(), arg)
+	nonce, err = userSigned.SendCoreSpot(t.Context(), arg)
 	require.NoError(t, err, "SendCoreSpot must not error")
 	assertUserSignedNonce(t, nonce)
 }
@@ -1515,13 +1520,14 @@ func TestTransferUSDCBetweenSpotAndPerp(t *testing.T) {
 	assert.JSONEq(t, exp, capturedAction(t, &captured), "TransferUSDCBetweenSpotAndPerp should name the subaccount in the amount")
 
 	arg := &TransferUSDCBetweenSpotAndPerpRequest{Amount: 100, ToPerpetual: true}
+	userSigned := newUserSignedTestExchange(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, userSigned, mockTests, canManipulateRealOrders)
 	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
 		skipLiveUnlessAccountSigner(t)
 		// The live test moves 1 USDC between the account's own perpetual and spot balances
 		arg = &TransferUSDCBetweenSpotAndPerpRequest{Amount: 1}
 	}
-	nonce, err = newUserSignedTestExchange(t).TransferUSDCBetweenSpotAndPerp(t.Context(), arg)
+	nonce, err = userSigned.TransferUSDCBetweenSpotAndPerp(t.Context(), arg)
 	require.NoError(t, err, "TransferUSDCBetweenSpotAndPerp must not error")
 	assertUserSignedNonce(t, nonce)
 }
@@ -1539,12 +1545,13 @@ func TestDepositIntoStaking(t *testing.T) {
 	assert.JSONEq(t, `{"type":"cDeposit","signatureChainId":"0x66eee","hyperliquidChain":"Mainnet","wei":1,"nonce":`+strconv.FormatUint(nonce, 10)+`}`, capturedAction(t, &captured), "DepositIntoStaking should send the amount in wei")
 
 	wei := uint64(100000000)
+	userSigned := newUserSignedTestExchange(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, userSigned, mockTests, canManipulateRealOrders)
 	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
 		skipLiveUnlessAccountSigner(t)
 		wei = 1000000
 	}
-	nonce, err = newUserSignedTestExchange(t).DepositIntoStaking(t.Context(), wei)
+	nonce, err = userSigned.DepositIntoStaking(t.Context(), wei)
 	require.NoError(t, err, "DepositIntoStaking must not error")
 	assertUserSignedNonce(t, nonce)
 }
@@ -1555,13 +1562,14 @@ func TestWithdrawFromStaking(t *testing.T) {
 	require.ErrorIs(t, err, errStakeAmountInvalid, "WithdrawFromStaking must reject a zero amount")
 
 	wei := uint64(50000000)
+	userSigned := newUserSignedTestExchange(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, userSigned, mockTests, canManipulateRealOrders)
 	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
 		skipLiveUnlessAccountSigner(t)
 		// Withdrawn HYPE passes through a 7 day unstaking queue before it reaches spot
 		wei = 1000000
 	}
-	nonce, err := newUserSignedTestExchange(t).WithdrawFromStaking(t.Context(), wei)
+	nonce, err := userSigned.WithdrawFromStaking(t.Context(), wei)
 	require.NoError(t, err, "WithdrawFromStaking must not error")
 	assertUserSignedNonce(t, nonce)
 }
@@ -1595,14 +1603,15 @@ func TestDelegateStake(t *testing.T) {
 	assert.JSONEq(t, exp, capturedAction(t, &captured), "DelegateStake should send the lower-case validator")
 
 	arg := &DelegateStakeRequest{Validator: testValidatorAddress, AmountInWei: 100000000}
+	userSigned := newUserSignedTestExchange(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, userSigned, mockTests, canManipulateRealOrders)
 	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
 		skipLiveUnlessAccountSigner(t)
 		// The mock validator is a placeholder, so the live test delegates a little HYPE to a real validator, where it stays
 		// the account's own stake, locked for a day
 		arg = &DelegateStakeRequest{Validator: testFoundationValidatorAddress, AmountInWei: 1000000}
 	}
-	nonce, err = newUserSignedTestExchange(t).DelegateStake(t.Context(), arg)
+	nonce, err = userSigned.DelegateStake(t.Context(), arg)
 	require.NoError(t, err, "DelegateStake must not error")
 	assertUserSignedNonce(t, nonce)
 }
@@ -1638,8 +1647,8 @@ func TestTransferVaultUSDC(t *testing.T) {
 	assert.Empty(t, captured.VaultAddress, "TransferVaultUSDC should not act for the configured subaccount")
 
 	arg := &VaultTransferRequest{VaultAddress: testVaultAddress, IsDeposit: true, AmountInMicroUSDC: 5000000}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
 		skipLiveWithoutPrivateKey(t)
 		if liveVaultDepositAddress == "" {
 			t.Skip("Set liveVaultDepositAddress to a vault you accept leaving 5 USDC in to run live vault transfer tests")
@@ -1677,8 +1686,8 @@ func TestTransferHIP3BackstopLiquidator(t *testing.T) {
 	assert.JSONEq(t, `{"type":"hip3LiquidatorTransfer","dex":"xyz","ntl":2000000000,"isDeposit":false}`, capturedAction(t, &captured), "TransferHIP3BackstopLiquidator should send the transfer")
 	assert.Empty(t, captured.VaultAddress, "TransferHIP3BackstopLiquidator should not act for the configured subaccount")
 
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
 		skipLiveWithoutPrivateKey(t)
 	}
 	require.NoError(t, e.TransferHIP3BackstopLiquidator(t.Context(), &HIP3LiquidatorTransferRequest{DEX: "xyz", NotionalInMicroQuoteTokens: liquidatorTransferStep, IsDeposit: true}), "TransferHIP3BackstopLiquidator must not error")
@@ -1721,15 +1730,16 @@ func TestApproveAgent(t *testing.T) {
 	assert.JSONEq(t, exp, capturedAction(t, &captured), "ApproveAgent should append the expiry to the agent name")
 
 	arg := &ApproveAgentRequest{AgentAddress: testAgentAddress, AgentName: "gct"}
+	userSigned := newUserSignedTestExchange(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, userSigned, mockTests, canManipulateRealOrders)
 	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
 		skipLiveUnlessAccountSigner(t)
 		// testAgentAddress's private key is published, so the live test approves a fresh key nobody holds, under a fresh
 		// name and with a short expiry, which leaves the account's own API wallets in place
 		agent := newAgentAddress(t)
 		arg = &ApproveAgentRequest{AgentAddress: agent, AgentName: "gct" + agent[2:10], ValidUntil: time.Now().Add(time.Hour)}
 	}
-	nonce, err = newUserSignedTestExchange(t).ApproveAgent(t.Context(), arg)
+	nonce, err = userSigned.ApproveAgent(t.Context(), arg)
 	require.NoError(t, err, "ApproveAgent must not error")
 	assertUserSignedNonce(t, nonce)
 }
@@ -1762,12 +1772,13 @@ func TestApproveBuilderFee(t *testing.T) {
 	assert.JSONEq(t, exp, capturedAction(t, &captured), "ApproveBuilderFee should send the rate as a percentage")
 
 	arg := &ApproveBuilderFeeRequest{Builder: testBuilderAddress, MaxFee: 10}
+	userSigned := newUserSignedTestExchange(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, userSigned, mockTests, canManipulateRealOrders)
 	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
 		skipLiveUnlessAccountSigner(t)
 		arg = liveApprovedBuilderFee(t)
 	}
-	nonce, err = newUserSignedTestExchange(t).ApproveBuilderFee(t.Context(), arg)
+	nonce, err = userSigned.ApproveBuilderFee(t.Context(), arg)
 	require.NoError(t, err, "ApproveBuilderFee must not error")
 	assertUserSignedNonce(t, nonce)
 }
@@ -1832,8 +1843,8 @@ func TestPlaceTWAPOrder(t *testing.T) {
 	}
 
 	arg := &TWAPOrderRequest{Asset: 0, IsBuy: true, Size: 0.01, Minutes: 30, Randomise: true}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
 		skipLiveWithoutPrivateKey(t)
 		arg = liveTWAPOrderRequest(t)
 	}
@@ -1874,8 +1885,8 @@ func TestCancelTWAPOrder(t *testing.T) {
 	assert.Equal(t, exp, captured.Signature, "CancelTWAPOrder should sign for the configured subaccount")
 
 	arg := &TWAPCancelRequest{Asset: 0, TWAPID: 77738308}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
 		skipLiveWithoutPrivateKey(t)
 		// The recorded TWAP order only exists in the mock responses
 		status, err := e.PlaceTWAPOrder(t.Context(), liveTWAPOrderRequest(t))
@@ -1933,8 +1944,8 @@ func TestPlaceTrailingStopOrder(t *testing.T) {
 	assert.Equal(t, testSubAccountAddress, captured.VaultAddress, "PlaceTrailingStopOrder should act for the configured subaccount")
 
 	arg := &TrailingStopRequest{Asset: 0, Size: 0.001, ReduceOnly: true, RetracementPercent: 1.5, ActivationPrice: 90000}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
 		skipLiveWithoutPrivateKey(t)
 		// A sell only starts tracking once the mark price rises to its activation price, so activating at one and a half
 		// times the mid price keeps the reduce-only order from triggering before the test cancels it
@@ -1978,8 +1989,8 @@ func TestReserveRequestWeight(t *testing.T) {
 	assert.Empty(t, captured.VaultAddress, "ReserveRequestWeight should not act for the configured subaccount")
 
 	arg := &ReserveRequestWeightRequest{Weight: 1000, Destination: testWithdrawalAddress}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
 		skipLiveWithoutPrivateKey(t)
 		// A destination must be an existing user, so the live test reserves one request, costing 0.0005 USDC, for the
 		// signer itself
@@ -2018,8 +2029,8 @@ func TestInvalidatePendingNonce(t *testing.T) {
 	assert.Equal(t, signature, captured.Signature, "InvalidatePendingNonce should sign the noop with the pending nonce and the expiry")
 
 	nonce := uint64(vectorNonce)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
 		skipLiveWithoutPrivateKey(t)
 		// Hyperliquid only accepts nonces within a day or two of its block time, so the live test invalidates the next
 		// nonce, which no other action can then take
@@ -2074,13 +2085,14 @@ func TestSetUserAbstraction(t *testing.T) {
 	assert.JSONEq(t, exp, capturedAction(t, &captured), "SetUserAbstraction should default to the configured subaccount")
 
 	arg := &SetUserAbstractionRequest{Abstraction: AccountAbstractionUnifiedAccount}
+	userSigned := newUserSignedTestExchange(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, userSigned, mockTests, canManipulateRealOrders)
 	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
 		skipLiveUnlessAccountSigner(t)
 		// Setting the account's current mode leaves it as it was
 		arg.Abstraction = liveSettableAbstraction(t)
 	}
-	nonce, err = newUserSignedTestExchange(t).SetUserAbstraction(t.Context(), arg)
+	nonce, err = userSigned.SetUserAbstraction(t.Context(), arg)
 	require.NoError(t, err, "SetUserAbstraction must not error")
 	assertUserSignedNonce(t, nonce)
 }
@@ -2102,8 +2114,8 @@ func TestAgentSetUserAbstraction(t *testing.T) {
 	}
 
 	abstraction := AccountAbstractionPortfolioMargin
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
 		skipLiveWithoutPrivateKey(t)
 		// Setting the account's current mode leaves it as it was; portfolio margin also needs a large account
 		abstraction = liveSettableAbstraction(t)
@@ -2130,8 +2142,8 @@ func TestSplitOutcome(t *testing.T) {
 	assert.Equal(t, new(unixMilli(expiresAfter)), captured.ExpiresAfter, "SplitOutcome should send the expiry")
 
 	outcome := uint64(9015)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
 		skipLiveWithoutPrivateKey(t)
 		// The recorded outcome may no longer be active
 		_, outcome = liveOutcomeQuestion(t)
@@ -2155,8 +2167,8 @@ func TestMergeOutcome(t *testing.T) {
 	assert.Equal(t, new(unixMilli(expiresAfter)), captured.ExpiresAfter, "MergeOutcome should send the expiry")
 
 	arg := &MergeOutcomeRequest{Outcome: 9015}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
 		skipLiveWithoutPrivateKey(t)
 		// Merging takes both sides, so the live test first splits the quote tokens it merges back
 		_, outcome := liveOutcomeQuestion(t)
@@ -2179,8 +2191,8 @@ func TestMergeQuestion(t *testing.T) {
 	assert.Equal(t, new(unixMilli(expiresAfter)), captured.ExpiresAfter, "MergeQuestion should send the expiry")
 
 	arg := &MergeQuestionRequest{Question: 198, Amount: 5}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
 		skipLiveWithoutPrivateKey(t)
 		// Splitting one outcome and negating its side 1 tokens yields side 0 tokens of every outcome of the question,
 		// which the merge turns back into the quote tokens split
@@ -2211,8 +2223,8 @@ func TestNegateOutcome(t *testing.T) {
 	assert.Equal(t, new(unixMilli(expiresAfter)), captured.ExpiresAfter, "NegateOutcome should send the expiry")
 
 	arg := &NegateOutcomeRequest{Question: 198, Outcome: 1473, Amount: 2}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
 		skipLiveWithoutPrivateKey(t)
 		// Negating takes side 1 tokens, which a split provides; merging the question afterwards returns the quote tokens
 		question, outcome := liveOutcomeQuestion(t)
@@ -2232,8 +2244,8 @@ func TestClaimRewards(t *testing.T) {
 	assert.JSONEq(t, `{"type":"claimRewards"}`, capturedAction(t, &captured), "ClaimRewards should send the action")
 	assert.Empty(t, captured.VaultAddress, "ClaimRewards should not act for the configured subaccount")
 
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
 		skipLiveWithoutPrivateKey(t)
 		referral, err := e.GetReferral(t.Context(), liveAccountAddress(t))
 		require.NoError(t, err, "GetReferral must not error")
@@ -2276,8 +2288,8 @@ func TestBidGossipPriority(t *testing.T) {
 
 	// 10000000 wei is the auction's 0.1 HYPE minimum price
 	arg := &GossipPriorityBidRequest{SlotID: 1, IP: ip, MaxGasInWei: 10000000}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
 		skipLiveWithoutPrivateKey(t)
 		// The mock IP address is a documentation address, while priority only helps the IP address peers see
 		if liveGossipPriorityIP == "" {

@@ -289,9 +289,7 @@ func TestValidateCachedAuthority(t *testing.T) {
 	assert.ErrorIs(t, err, errConfiguredAccountMissing, "validateCachedAuthority should not keep a validation that a forced revalidation failed")
 	assert.Equal(t, int32(3), revokedLookups.Load(), "validateCachedAuthority should look the account up again after a failed forced revalidation")
 
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	configured, err := e.GetCredentials(t.Context())
 	require.NoError(t, err, "GetCredentials must not error")
 	validationKey, err = e.validateCachedAuthority(t.Context(), configured, true)
