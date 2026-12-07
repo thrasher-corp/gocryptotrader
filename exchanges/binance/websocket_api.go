@@ -542,9 +542,10 @@ func (e *Exchange) processAccountPosition(ctx context.Context, a asset.Item, eve
 // event was recorded since the poll's request, after eventsBefore events, or a snapshot of a later account update time
 // is stored. Otherwise the snapshot, requested after the event, is taken to hold the event's balance or a later one of
 // its millisecond, as the stream misses the account's changes while it is down. A currency the snapshot leaves out
-// keeps its stored balance in the same cases rather than being removed. The user data stream is the configured
-// account's, so it reports whether the snapshot is that account's and carries a time to order it by, leaving any other
-// as it is. The caller holds the balance store lock until the snapshot is stored
+// keeps its stored balance in the same cases rather than being removed. A snapshot older than the one stored keeps
+// every stored balance, as the stored snapshot holds its changes and maybe later ones. The user data stream is the
+// configured account's, so it reports whether the snapshot is that account's and carries a time to order it by,
+// leaving any other as it is. The caller holds the balance store lock until the snapshot is stored
 func (e *Exchange) keepStreamedSpotBalances(ctx context.Context, subAccount *accounts.SubAccount, asOf time.Time, eventsBefore uint64) bool {
 	if asOf.IsZero() {
 		return false
@@ -563,8 +564,19 @@ func (e *Exchange) keepStreamedSpotBalances(ctx context.Context, subAccount *acc
 	r := &e.balanceRefresh
 	r.mu.Lock()
 	eventNumbers := maps.Clone(r.eventNumbers[asset.Spot])
-	laterSnapshotStored := r.snapshotTimes[asset.Spot].After(asOf)
+	snapshotTime, _ := r.snapshotTimesOf(creds, asset.Spot)
 	r.mu.Unlock()
+	laterSnapshotStored := snapshotTime.After(asOf)
+	if laterSnapshotStored {
+		if stored, err := e.Accounts.SubAccounts(creds, asset.Spot); err == nil {
+			for _, s := range stored {
+				if s.ID == subAccount.ID {
+					subAccount.Balances = s.Balances
+					return true
+				}
+			}
+		}
+	}
 	for item, eventTime := range e.balanceEventTimes(asset.Spot) {
 		if eventTime.Before(asOf) || eventTime.Equal(asOf) && eventNumbers[item] <= eventsBefore && !laterSnapshotStored {
 			continue

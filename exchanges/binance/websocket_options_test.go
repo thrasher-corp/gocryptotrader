@@ -366,6 +366,19 @@ func TestProcessOptionsOrderTradeUpdate(t *testing.T) {
 	assert.Zero(t, stored.Fee, "the stored order should leave the fees to its trades")
 	assert.Equal(t, 1098.0, stored.Cost, "the stored order should keep the cost of its latest update")
 	assert.Equal(t, time.UnixMilli(1791300000000), stored.Date, "the stored order should be dated when it was placed")
+
+	t.Run("refreshes balances", func(t *testing.T) {
+		t.Parallel()
+		for i := range balanceEvents {
+			if tc := &balanceEvents[i]; tc.a == asset.Options {
+				testOrderUpdateBalanceRefresh(t, tc, func(ex *Exchange) func(context.Context, []byte) error {
+					return ex.processOptionsOrderTradeUpdate
+				}, func(executionType, status string) []byte {
+					return fmt.Appendf(nil, `{"e":"ORDER_TRADE_UPDATE","E":1791300000001,"T":1791300000000,"o":{"s":"BTC-261030-85000-C","c":"margin","S":"SELL","o":"LIMIT","f":"GTC","q":"0.3","p":"3660","x":%q,"X":%q,"i":1,"T":1791300000000}}`, executionType, status)
+				})
+			}
+		}
+	})
 }
 
 func TestOptionsPayloadDecoding(t *testing.T) {

@@ -3080,6 +3080,24 @@ func TestSpotBalancesOrderedByAccountUpdateTime(t *testing.T) {
 		assert.Equal(t, map[currency.Code]accounts.Balance{currency.BTC: btc(1, 0), currency.USDT: usdt}, storedBalances(t, ex), "the later snapshot's balance should stand")
 	})
 
+	t.Run("snapshot older than a stored snapshot", func(t *testing.T) {
+		t.Parallel()
+		// The first poll's reply lands after a second poll has stored a later snapshot, with no event for the changes
+		// between them, which the stream misses while it is down
+		ex, requested, release := heldPollExchange(t, func(request int32) string {
+			if request == 1 {
+				return fmt.Sprintf(`{"updateTime":%d,"balances":[{"asset":"BTC","free":"0.75","locked":"0"},{"asset":"USDT","free":"100","locked":"0"},{"asset":"ETH","free":"3","locked":"0"}]}`, base+1000)
+			}
+			return fmt.Sprintf(`{"updateTime":%d,%s}`, base+2000, snapshot)
+		})
+		polled := pollHeld(t, ex, requested)
+		_, err := ex.UpdateAccountBalances(t.Context(), asset.Spot)
+		require.NoError(t, err, "UpdateAccountBalances must not error for the later poll")
+		close(release)
+		waitPolled(t, polled)
+		assert.Equal(t, map[currency.Code]accounts.Balance{currency.BTC: btc(1, 0), currency.USDT: usdt}, storedBalances(t, ex), "the later snapshot's balances should stand")
+	})
+
 	t.Run("event predating a stored snapshot is not relayed", func(t *testing.T) {
 		t.Parallel()
 		ex := newTradingTestExchange(t, func(w http.ResponseWriter, _ *http.Request) {
@@ -3105,6 +3123,32 @@ func TestSpotBalancesOrderedByAccountUpdateTime(t *testing.T) {
 		balance, err := ex.Accounts.GetBalance("", &accounts.Credentials{Key: "test-key", Secret: "test-secret"}, asset.Spot, currency.BTC)
 		require.NoError(t, err, "GetBalance must not error")
 		assert.Equal(t, 0.5, balance.Free, "the configured account's event should be stored")
+	})
+
+	t.Run("later snapshots of a new configured account", func(t *testing.T) {
+		t.Parallel()
+		// The old account's later snapshot does not order the new account's, each of which replaces the one before
+		var polls atomic.Int32
+		ex := newTradingTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+			reply := fmt.Sprintf(`{"updateTime":%d,"balances":[{"asset":"BTC","free":"1","locked":"0"}]}`, base+3000)
+			if r.Header.Get("X-MBX-APIKEY") != "test-key" {
+				n := polls.Add(1)
+				reply = fmt.Sprintf(`{"updateTime":%d,"balances":[{"asset":"BTC","free":"%d","locked":"0"}]}`, base+1000*int64(n), 10*n)
+			}
+			_, err := w.Write([]byte(reply))
+			assert.NoError(t, err, "Write should not error")
+		})
+		_, err := ex.UpdateAccountBalances(t.Context(), asset.Spot)
+		require.NoError(t, err, "UpdateAccountBalances must not error for the old account")
+		creds := &accounts.Credentials{Key: "new-key", Secret: "new-secret"}
+		ex.SetCredentials(creds)
+		for _, free := range []float64{10, 20} {
+			_, err = ex.UpdateAccountBalances(t.Context(), asset.Spot)
+			require.NoError(t, err, "UpdateAccountBalances must not error for the new account")
+			balance, err := ex.Accounts.GetBalance("", creds, asset.Spot, currency.BTC)
+			require.NoError(t, err, "GetBalance must not error for the new account")
+			assert.Equalf(t, free, balance.Free, "the new account's snapshot holding %v BTC should be stored", free)
+		}
 	})
 
 	t.Run("snapshot of a new configured account", func(t *testing.T) {
@@ -3250,7 +3294,11 @@ func TestKeepStreamedSpotBalances(t *testing.T) {
 			default:
 				assert.False(t, ok, "the currency the snapshot leaves out should stay out")
 			}
-			assert.Equal(t, snapshotUSDT, subAccount.Balances[currency.USDT], "a currency no event reported should keep the snapshot's balance")
+			if tc.snapshotTime.After(tc.asOf) {
+				assert.NotContains(t, subAccount.Balances, currency.USDT, "a snapshot older than the one stored should not restore a currency the store lacks")
+			} else {
+				assert.Equal(t, snapshotUSDT, subAccount.Balances[currency.USDT], "a currency no event reported should keep the snapshot's balance")
+			}
 		})
 	}
 
@@ -3285,6 +3333,61 @@ func TestKeepStreamedSpotBalances(t *testing.T) {
 			assert.Equal(t, snapshotBTC, subAccount.Balances[currency.BTC], "the snapshot should keep its balance")
 		})
 	}
+
+	t.Run("snapshot older than the one stored", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name string
+			asOf time.Time
+			// storedID is the sub-account the stored balances belong to, and earlierAccount records the stored snapshot's
+			// time for the account configured before the one whose balances are stored
+			storedID       string
+			earlierAccount bool
+			kept           bool
+		}{
+			{name: "before the stored snapshot", asOf: eventTime.Add(-time.Millisecond), kept: true},
+			{name: "of the stored snapshot's time", asOf: eventTime},
+			{name: "before another sub-account's stored snapshot", asOf: eventTime.Add(-time.Millisecond), storedID: "other"},
+			{name: "before an earlier configured account's snapshot", asOf: eventTime.Add(-time.Millisecond), earlierAccount: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				ex := newTradingTestExchange(t, func(_ http.ResponseWriter, _ *http.Request) {
+					assert.Fail(t, "no REST request should be made")
+				})
+				if tc.earlierAccount {
+					ex.recordBalanceSnapshot(t.Context(), asset.Spot, eventTime, nil)
+					ex.SetCredentials(&accounts.Credentials{Key: "new-key", Secret: "new-secret"})
+				}
+				stored := accounts.NewSubAccount(asset.Spot, tc.storedID)
+				stored.Balances.Set(currency.USDT, accounts.Balance{Total: 3, Free: 3})
+				stored.Balances.Set(currency.ETH, accounts.Balance{Total: 1, Free: 1})
+				require.NoError(t, ex.Accounts.Save(t.Context(), accounts.SubAccounts{stored}, true), "Save must not error")
+				if !tc.earlierAccount {
+					ex.recordBalanceSnapshot(t.Context(), asset.Spot, eventTime, nil)
+				}
+				creds, err := ex.GetCredentials(t.Context())
+				require.NoError(t, err, "GetCredentials must not error")
+				storedBalances, err := ex.Accounts.CurrencyBalances(creds, asset.Spot)
+				require.NoError(t, err, "CurrencyBalances must not error")
+				subAccount := accounts.NewSubAccount(asset.Spot, "")
+				subAccount.Balances.Set(currency.USDT, rest)
+				subAccount.Balances.Set(currency.BTC, rest)
+				snapshot := maps.Clone(subAccount.Balances)
+				var ordered bool
+				require.NoError(t, ex.withBalanceStore(func() error {
+					ordered = ex.keepStreamedSpotBalances(t.Context(), subAccount, tc.asOf, ex.balanceEventsRecorded())
+					return nil
+				}), "withBalanceStore must not error")
+				assert.True(t, ordered, "a snapshot of the configured account with an update time should be ordered")
+				if tc.kept {
+					assert.Equal(t, storedBalances, subAccount.Balances, "a snapshot older than the one stored should keep every stored balance")
+				} else {
+					assert.Equal(t, snapshot, subAccount.Balances, "the snapshot should keep its own balances unless its own sub-account stored a later one")
+				}
+			})
+		}
+	})
 }
 
 func TestUserDataEventPayloads(t *testing.T) { //nolint:tparallel // the events decode in the fixture's order, so they run in order while the test runs in parallel

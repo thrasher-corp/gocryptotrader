@@ -3410,6 +3410,45 @@ func TestUpdateAccountBalances(t *testing.T) {
 			assert.Equal(t, tc.restTotal, got.Total, "another account's poll should store the wallet balance REST reports")
 			assert.Equal(t, tc.restFree, got.Free, "another account's poll should store the available balance REST reports")
 		}
+		credentialsChangedBeforeRetry := func(t *testing.T, tc *balanceEvent) {
+			t.Helper()
+			var mu sync.Mutex
+			var signers []string
+			ex := newTradingTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+				if !assert.Equal(t, tc.path, r.URL.Path, "only the balance endpoint should be requested") {
+					return
+				}
+				key := r.Header.Get("X-MBX-APIKEY")
+				mu.Lock()
+				signers = append(signers, key)
+				mu.Unlock()
+				reply := tc.flatReply
+				if key == "other-key" {
+					reply = strings.ReplaceAll(balanceRefreshReplies[tc.path], "1791300000000", "1791300000001")
+				}
+				_, err := w.Write([]byte(reply))
+				assert.NoError(t, err, "Write should not error")
+			})
+			ex.balanceRefresh.interval = time.Millisecond
+			require.NoError(t, tc.processedBy(ex)(t.Context(), tc.walletEvent(tc.eventTotal)), "processing the balance event must not error")
+			streamed := storedBalance(t, ex, tc.a, tc.code)
+			var stores atomic.Int32
+			ex.Accounts.Exchange = &storeWatchingExchange{Exchange: ex, beforeStore: func() {
+				if stores.Add(1) == 1 {
+					ex.SetCredentials(&accounts.Credentials{Key: "other-key", Secret: "other-secret"})
+				}
+			}}
+			resp, err := ex.UpdateAccountBalances(t.Context(), tc.a)
+			require.NoError(t, err, "UpdateAccountBalances must not error once the new account's snapshot is current")
+			mu.Lock()
+			assert.Equal(t, []string{"test-key", "other-key"}, signers, "each attempt should sign with the credentials it starts with")
+			mu.Unlock()
+			require.Len(t, resp, 1, "UpdateAccountBalances must return the asset's balances")
+			assert.Equal(t, tc.restTotal, resp[0].Balances[tc.code].Total, "the poll should return the balances of the account its last attempt signed for")
+			kept, err := ex.Accounts.GetBalance("", &accounts.Credentials{Key: "test-key", Secret: "test-secret"}, tc.a, tc.code)
+			require.NoError(t, err, "GetBalance must not error for the account the first attempt signed for")
+			assert.Equal(t, streamed, kept, "the first account should keep the balance its stream reported, which its snapshot predates")
+		}
 		for _, c := range []struct {
 			name string
 			run  func(*testing.T, *balanceEvent)
@@ -3421,6 +3460,7 @@ func TestUpdateAccountBalances(t *testing.T) {
 			{name: "two events share a millisecond, the second during the first request", run: twoEventsInMillisecond},
 			{name: "context cancelled while the poll waits", run: cancelledWhileWaiting},
 			{name: "another account's poll", run: otherAccount},
+			{name: "credentials changed before a retry", run: credentialsChangedBeforeRetry},
 		} {
 			t.Run(c.name, func(t *testing.T) {
 				t.Parallel()
@@ -3539,7 +3579,10 @@ func TestUpdateAccountBalances(t *testing.T) {
 				})
 				require.NoError(t, tc.processedBy(ex)(t.Context(), tc.walletEvent(tc.restTotal)), "processing the balance event must not error")
 				var lookups atomic.Int32
-				ctx := credentialsWatchingContext{Context: t.Context(), onCredentials: func() {
+				// The context carries the configured credentials, so the poll keeps it rather than pinning them over the
+				// watcher
+				configured := accounts.DeployCredentialsToContext(t.Context(), &accounts.Credentials{Key: "test-key", Secret: "test-secret"})
+				ctx := credentialsWatchingContext{Context: configured, onCredentials: func() {
 					if !answered.Load() {
 						return
 					}
@@ -3640,6 +3683,47 @@ func TestUpdateAccountBalances(t *testing.T) {
 				})
 			}
 		}
+	})
+	t.Run("stores the balances for the account that signed the request", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			a     asset.Item
+			path  string
+			reply string
+			code  currency.Code
+			total float64
+		}{
+			{asset.Spot, "/api/v3/account", `{"updateTime":1791300000000,"balances":[{"asset":"BTC","free":"1.25","locked":"0.01"}]}`, currency.BTC, 1.26},
+			{asset.Margin, "/sapi/v1/margin/account", `{"userAssets":[{"asset":"BTC","free":"1.25","locked":"0.01","borrowed":"0"}]}`, currency.BTC, 1.26},
+			{asset.USDTMarginedFutures, "/fapi/v3/balance", balanceRefreshReplies["/fapi/v3/balance"], currency.USDT, 999.96},
+			{asset.CoinMarginedFutures, "/dapi/v1/account", balanceRefreshReplies["/dapi/v1/account"], currency.BTC, 1.5},
+			{asset.Options, "/eapi/v1/marginAccount", balanceRefreshReplies["/eapi/v1/marginAccount"], currency.USDT, 10099.448},
+		} {
+			t.Run(tc.a.String(), func(t *testing.T) {
+				t.Parallel()
+				var ex *Exchange
+				ex = newTradingTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+					assert.Equal(t, tc.path, r.URL.Path, "only the balance endpoint should be requested")
+					assert.Equal(t, "test-key", r.Header.Get("X-MBX-APIKEY"), "the request should be signed with the credentials set as it starts")
+					ex.SetCredentials(&accounts.Credentials{Key: "other-key", Secret: "other-secret"})
+					_, err := w.Write([]byte(tc.reply))
+					assert.NoError(t, err, "Write should not error")
+				})
+				_, err := ex.UpdateAccountBalances(t.Context(), tc.a)
+				require.NoError(t, err, "UpdateAccountBalances must not error")
+				assertStoredForSigner(t, ex, tc.a, tc.code, tc.total)
+			})
+		}
+	})
+	t.Run("an unsupported asset is refused without credentials", func(t *testing.T) {
+		t.Parallel()
+		ex := newTradingTestExchange(t, func(http.ResponseWriter, *http.Request) {
+			assert.Fail(t, "nothing should be requested for an unsupported asset")
+		})
+		ex.SkipAuthCheck, ex.API.AuthenticatedSupport = false, true
+		ex.SetCredentials(&accounts.Credentials{})
+		_, err := ex.UpdateAccountBalances(t.Context(), asset.Futures)
+		assert.ErrorIs(t, err, asset.ErrNotSupported, "UpdateAccountBalances should refuse the asset before the missing credentials")
 	})
 	ex := newMarketTestExchange(t)
 	_, err := ex.UpdateAccountBalances(t.Context(), asset.Futures)
@@ -8475,7 +8559,7 @@ func TestGetHistoricCandlesExtended(t *testing.T) {
 
 func TestValidateAPICredentials(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
+	accountRequests := []struct {
 		a    asset.Item
 		path string
 	}{
@@ -8484,7 +8568,8 @@ func TestValidateAPICredentials(t *testing.T) {
 		{asset.USDTMarginedFutures, "/fapi/v3/balance"},
 		{asset.CoinMarginedFutures, "/dapi/v1/account"},
 		{asset.Options, "/eapi/v1/marginAccount"},
-	} {
+	}
+	for _, tc := range accountRequests {
 		t.Run(tc.a.String(), func(t *testing.T) {
 			t.Parallel()
 			var requests atomic.Int32
@@ -8505,6 +8590,17 @@ func TestValidateAPICredentials(t *testing.T) {
 			assert.Equal(t, int32(1), requests.Load(), "credential validation should send one account request")
 		})
 	}
+	t.Run("credentials the venue accepts", func(t *testing.T) {
+		t.Parallel()
+		ex := newTestExchange(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, ex, mockTests)
+		for _, tc := range accountRequests {
+			t.Run(tc.a.String(), func(t *testing.T) {
+				t.Parallel()
+				assert.NoErrorf(t, ex.ValidateAPICredentials(t.Context(), tc.a), "ValidateAPICredentials should accept the account's credentials for %s", tc.a)
+			})
+		}
+	})
 	t.Run("rejected credentials", func(t *testing.T) {
 		t.Parallel()
 		ex := newTradingTestExchange(t, func(w http.ResponseWriter, _ *http.Request) {
@@ -8513,6 +8609,28 @@ func TestValidateAPICredentials(t *testing.T) {
 			assert.NoError(t, err, "the rejection should be written")
 		})
 		assert.ErrorIs(t, ex.ValidateAPICredentials(t.Context(), asset.Spot), errAPIResponse, "credential validation should preserve the venue rejection")
+	})
+	t.Run("balances behind the stream on every attempt", func(t *testing.T) {
+		t.Parallel()
+		for i := range balanceEvents {
+			tc := &balanceEvents[i]
+			t.Run(tc.a.String(), func(t *testing.T) {
+				t.Parallel()
+				var requests atomic.Int32
+				ex := newTradingTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+					if !assert.Equal(t, tc.path, r.URL.Path, "only the balance endpoint should be requested") {
+						return
+					}
+					requests.Add(1)
+					_, err := w.Write([]byte(tc.flatReply))
+					assert.NoError(t, err, "Write should not error")
+				})
+				ex.balanceRefresh.interval = time.Millisecond
+				require.NoError(t, tc.processedBy(ex)(t.Context(), tc.walletEvent(tc.eventTotal)), "processing the balance event must not error")
+				assert.NoError(t, ex.ValidateAPICredentials(t.Context(), tc.a), "credentials the venue answered should be accepted while their balances stay behind the stream")
+				assert.Equal(t, int32(balanceRefreshAttempts), requests.Load(), "every attempt should find the balances behind the stream")
+			})
+		}
 	})
 	t.Run("unsupported asset", func(t *testing.T) {
 		t.Parallel()

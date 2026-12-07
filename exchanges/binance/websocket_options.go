@@ -274,6 +274,7 @@ func (e *Exchange) processOptionsBalancePositionUpdate(ctx context.Context, data
 			codes[i] = resp.Balances[i].MarginAsset
 		}
 		subAccount := accounts.NewSubAccount(asset.Options, "")
+		var relayErr error
 		if err := e.storeBalanceEvent(ctx, asset.Options, resp.TransactionTime.Time(), codes, func(accepted map[*currency.Item]bool) error {
 			for _, b := range resp.Balances {
 				if !accepted[b.MarginAsset.Item] {
@@ -292,14 +293,16 @@ func (e *Exchange) processOptionsBalancePositionUpdate(ctx context.Context, data
 				}
 				subAccount.Balances.Set(b.MarginAsset, balance)
 			}
+			if len(subAccount.Balances) > 0 {
+				// Relayed under the balance store lock, which a refresh relays under too, so neither overtakes the other
+				relayErr = e.Websocket.DataHandler.Send(ctx, accounts.SubAccounts{subAccount})
+			}
 			return nil
 		}); err != nil {
 			return err
 		}
-		if len(subAccount.Balances) > 0 {
-			if err := e.Websocket.DataHandler.Send(ctx, accounts.SubAccounts{subAccount}); err != nil {
-				return err
-			}
+		if relayErr != nil {
+			return relayErr
 		}
 	}
 	positions := make([]futures.Position, 0, len(resp.Positions))
@@ -323,13 +326,17 @@ func (e *Exchange) processOptionsBalancePositionUpdate(ctx context.Context, data
 
 // processOptionsOrderTradeUpdate relays an order update as an order detail. The event carries no creation time, so the
 // order is dated by the update, which order stores keep from the first update they see. A fill's commission is that
-// fill's alone, so it is reported with the fill as the order's trade rather than as the order's fee
+// fill's alone, so it is reported with the fill as the order's trade rather than as the order's fee. An update changing
+// the margin open orders hold refreshes the options balances, as no balance event reports that change
 func (e *Exchange) processOptionsOrderTradeUpdate(ctx context.Context, data []byte) error {
 	var resp OptionsOrderTradeUpdate
 	if err := json.Unmarshal(data, &resp); err != nil {
 		return err
 	}
 	o := &resp.Order
+	if changesOpenOrderMargin(o.ExecutionType) {
+		e.refreshBalances(ctx, asset.Options, true)
+	}
 	pair, err := e.userDataPair(o.Symbol, asset.Options)
 	if err != nil {
 		log.Warnf(log.WebsocketMgr, "%s %s order update: skipping order %d: %v", e.Name, asset.Options, o.OrderID, err)

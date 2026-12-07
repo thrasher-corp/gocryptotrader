@@ -751,7 +751,8 @@ func (e *Exchange) UpdateOrderbook(ctx context.Context, p currency.Pair, a asset
 // precedes a later snapshot already stored. While a USDⓈ-M, COIN-M or options snapshot is behind the stream, it asks
 // REST again after balanceRefreshInterval, up to balanceRefreshAttempts requests in all, and returns the first snapshot
 // that has caught up, or errBalancesBehindStream if the last is still behind. Spot snapshots show the account's update
-// time, which spot events are ordered against too
+// time, which spot events are ordered against too. Each attempt signs its request with the credentials it starts with
+// and stores the balances for that account
 func (e *Exchange) UpdateAccountBalances(ctx context.Context, assetType asset.Item) (accounts.SubAccounts, error) {
 	interval := cmp.Or(e.balanceRefresh.interval, balanceRefreshInterval)
 	for attempt := range balanceRefreshAttempts {
@@ -762,10 +763,12 @@ func (e *Exchange) UpdateAccountBalances(ctx context.Context, assetType asset.It
 			case <-time.After(interval):
 			}
 		}
+		// Without usable credentials attemptCtx is ctx, for accountBalances to refuse the asset or report the credentials
+		attemptCtx, _, _ := e.pinCredentials(ctx)
 		// Each attempt counts the events recorded before its request, so an event recorded during an earlier attempt is not
 		// taken as recorded during this one
 		eventsBefore := e.balanceEventsRecorded()
-		subAccount, updated, asOf, err := e.accountBalances(ctx, assetType)
+		subAccount, updated, asOf, err := e.accountBalances(attemptCtx, assetType)
 		if err != nil {
 			return nil, err
 		}
@@ -773,19 +776,19 @@ func (e *Exchange) UpdateAccountBalances(ctx context.Context, assetType asset.It
 		var behind bool
 		err = e.withBalanceStore(func() error {
 			if assetType != asset.Spot {
-				behind = e.keepStreamedBalances(ctx, assetType, subAccount, updated, asOf, eventsBefore)
-				if err := e.Accounts.Save(ctx, subAccts, true); err != nil {
+				behind = e.keepStreamedBalances(attemptCtx, assetType, subAccount, updated, asOf, eventsBefore)
+				if err := e.Accounts.Save(attemptCtx, subAccts, true); err != nil {
 					return err
 				}
-				e.recordBalanceSnapshot(ctx, assetType, asOf, updated)
+				e.recordBalanceSnapshot(attemptCtx, assetType, asOf, updated)
 				return nil
 			}
-			ordered := e.keepStreamedSpotBalances(ctx, subAccount, asOf, eventsBefore)
-			if err := e.Accounts.Save(ctx, subAccts, true); err != nil {
+			ordered := e.keepStreamedSpotBalances(attemptCtx, subAccount, asOf, eventsBefore)
+			if err := e.Accounts.Save(attemptCtx, subAccts, true); err != nil {
 				return err
 			}
 			if ordered {
-				e.recordBalanceSnapshot(ctx, assetType, asOf, nil)
+				e.recordBalanceSnapshot(attemptCtx, assetType, asOf, nil)
 			}
 			return nil
 		})
@@ -4493,9 +4496,13 @@ func (e *Exchange) optionsOrderHistory(ctx context.Context, req *order.MultiOrde
 	return orders, nil
 }
 
-// ValidateAPICredentials validates current credentials used for wrapper functionality
+// ValidateAPICredentials validates current credentials used for wrapper functionality. Balances still behind the user
+// data stream after the poll's last attempt validate them, as Binance answered each of its signed requests
 func (e *Exchange) ValidateAPICredentials(ctx context.Context, assetType asset.Item) error {
 	_, err := e.UpdateAccountBalances(ctx, assetType)
+	if errors.Is(err, errBalancesBehindStream) {
+		return nil
+	}
 	return e.CheckTransientError(err)
 }
 
