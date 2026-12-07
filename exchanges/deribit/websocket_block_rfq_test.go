@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/exchange/websocket"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 )
 
 func TestWebsocketAPIAcceptBlockRFQ(t *testing.T) {
@@ -16,7 +17,7 @@ func TestWebsocketAPIAcceptBlockRFQ(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		ex, _ := newWebsocketTestExchange(t)
 		_, err := ex.WebsocketAPI().AcceptBlockRFQ(t.Context(), liveForeignAcceptBlockRFQRequest())
 		requireRefusedOnMerits(t, err, "WebsocketAPI.AcceptBlockRFQ")
@@ -44,7 +45,7 @@ func TestWebsocketAPIAddBlockRFQQuote(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		ex, _ := newWebsocketTestExchange(t)
 		_, err := ex.WebsocketAPI().AddBlockRFQQuote(t.Context(), liveForeignAddBlockRFQQuoteRequest())
 		requireRefusedOnMerits(t, err, "WebsocketAPI.AddBlockRFQQuote")
@@ -76,7 +77,7 @@ func TestWebsocketAPICancelAllBlockRFQQuotes(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		ex, _ := newWebsocketTestExchange(t)
 		result, err := ex.WebsocketAPI().CancelAllBlockRFQQuotes(t.Context(), &CancelAllBlockRFQQuotesRequest{})
 		require.NoError(t, err, "WebsocketAPI.CancelAllBlockRFQQuotes must not error")
@@ -105,7 +106,7 @@ func TestWebsocketAPICancelBlockRFQ(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		ex, _ := newWebsocketTestExchange(t)
 		created, err := ex.WebsocketAPI().CreateBlockRFQ(t.Context(), liveCreateBlockRFQRequest())
 		require.NoError(t, err, "WebsocketAPI.CreateBlockRFQ must create a Block RFQ to cancel")
@@ -136,7 +137,7 @@ func TestWebsocketAPICancelBlockRFQQuote(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		ex, _ := newWebsocketTestExchange(t)
 		_, err := ex.WebsocketAPI().CancelBlockRFQQuote(t.Context(), &CancelBlockRFQQuoteRequest{BlockRFQQuoteID: liveForeignID})
 		requireRefusedOnMerits(t, err, "WebsocketAPI.CancelBlockRFQQuote")
@@ -164,7 +165,7 @@ func TestWebsocketAPICancelBlockRFQTrigger(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		ex, _ := newWebsocketTestExchange(t)
 		_, err := ex.WebsocketAPI().CancelBlockRFQTrigger(t.Context(), liveForeignID)
 		requireRefusedOnMerits(t, err, "WebsocketAPI.CancelBlockRFQTrigger")
@@ -192,7 +193,7 @@ func TestWebsocketAPICreateBlockRFQ(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		ex, _ := newWebsocketTestExchange(t)
 		result, err := ex.WebsocketAPI().CreateBlockRFQ(t.Context(), liveCreateBlockRFQRequest())
 		require.NoError(t, err, "WebsocketAPI.CreateBlockRFQ must not error")
@@ -222,7 +223,7 @@ func TestWebsocketAPIEditBlockRFQQuote(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		ex, _ := newWebsocketTestExchange(t)
 		_, err := ex.WebsocketAPI().EditBlockRFQQuote(t.Context(), liveForeignEditBlockRFQQuoteRequest())
 		requireRefusedOnMerits(t, err, "WebsocketAPI.EditBlockRFQQuote")
@@ -250,7 +251,7 @@ func TestWebsocketAPIGetBlockRFQMakers(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		ex, _ := newWebsocketTestExchange(t)
 		result, err := ex.WebsocketAPI().GetBlockRFQMakers(t.Context())
 		require.NoError(t, err, "WebsocketAPI.GetBlockRFQMakers must not error")
@@ -279,7 +280,7 @@ func TestWebsocketAPIGetBlockRFQQuotes(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		ex, _ := newWebsocketTestExchange(t)
 		result, err := ex.WebsocketAPI().GetBlockRFQQuotes(t.Context(), &GetBlockRFQQuotesRequest{})
 		require.NoError(t, err, "WebsocketAPI.GetBlockRFQQuotes must not error")
@@ -310,7 +311,7 @@ func TestWebsocketAPIGetBlockRFQUserInfo(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		ex, _ := newWebsocketTestExchange(t)
 		result, err := ex.WebsocketAPI().GetBlockRFQUserInfo(t.Context())
 		require.NoError(t, err, "WebsocketAPI.GetBlockRFQUserInfo must not error")
@@ -339,7 +340,7 @@ func TestWebsocketAPIGetBlockRFQs(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		ex, _ := newWebsocketTestExchange(t)
 		result, err := ex.WebsocketAPI().GetBlockRFQs(t.Context(), mockGetBlockRFQsRequest())
 		require.NoError(t, err, "WebsocketAPI.GetBlockRFQs must not error")

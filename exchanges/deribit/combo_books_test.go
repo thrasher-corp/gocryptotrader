@@ -14,6 +14,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 )
 
 // testUnknownCombo is a combo Deribit has never listed
@@ -87,7 +88,7 @@ func TestCreateCombo(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		result, err := e.CreateCombo(t.Context(), testComboTrades(t))
 		require.NoError(t, err, "CreateCombo must not error")
 		assert.Len(t, result.Legs, 2, "CreateCombo should return the combo's legs")
@@ -95,7 +96,7 @@ func TestCreateCombo(t *testing.T) {
 
 	t.Run("mocked", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
 		result, err := e.CreateCombo(t.Context(), testComboTrades(t))
@@ -165,7 +166,7 @@ func TestGetLegPrices(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetLegPrices(t.Context(), testLegPricesRequest(t))
 		require.NoError(t, err, "GetLegPrices must not error")
 		assert.Len(t, result.Legs, 2, "GetLegPrices should return each leg's price")

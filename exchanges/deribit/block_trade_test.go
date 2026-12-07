@@ -12,6 +12,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
@@ -321,7 +322,7 @@ func TestApproveBlockTrade(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		arg := mockBlockTradeApprovalRequest()
 		arg.Nonce = liveForeignName
 		arg.Timestamp = time.Now()
@@ -330,7 +331,7 @@ func TestApproveBlockTrade(t *testing.T) {
 
 	t.Run("mocked", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
 		require.NoError(t, e.ApproveBlockTrade(t.Context(), mockBlockTradeApprovalRequest()), "ApproveBlockTrade must not error")
@@ -362,7 +363,7 @@ func TestExecuteBlockTrade(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		arg := mockExecuteBlockTradeRequest()
 		arg.Nonce = liveForeignName
 		arg.Timestamp = time.Now()
@@ -374,7 +375,7 @@ func TestExecuteBlockTrade(t *testing.T) {
 
 	t.Run("mocked", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
 		result, err := e.ExecuteBlockTrade(t.Context(), mockExecuteBlockTradeRequest())
@@ -398,7 +399,7 @@ func TestGetBlockTrade(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		id := testBlockTradeID(t)
 		result, err := e.GetBlockTrade(t.Context(), id)
 		require.NoError(t, err, "GetBlockTrade must not error")
@@ -428,7 +429,7 @@ func TestGetBlockTradeRequests(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		// Only broker clients can filter by broker code, so live tests request every block trade request
 		result, err := e.GetBlockTradeRequests(t.Context(), "")
 		require.NoError(t, err, "GetBlockTradeRequests must not error")
@@ -463,7 +464,7 @@ func TestGetBlockTrades(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetBlockTrades(t.Context(), mockGetBlockTradesRequest())
 		require.NoError(t, err, "GetBlockTrades must not error")
 		assert.LessOrEqual(t, len(result), 1, "GetBlockTrades should return at most the count requested")
@@ -493,7 +494,7 @@ func TestGetBrokerClients(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetBrokerClients(t.Context(), &GetBrokerClientsRequest{})
 		if requireAnsweredOnMerits(t, err, "GetBrokerClients") {
 			assert.NotNil(t, result, "GetBrokerClients should return the clients")
@@ -521,7 +522,7 @@ func TestGetBrokerTradeRequests(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetBrokerTradeRequests(t.Context())
 		if requireAnsweredOnMerits(t, err, "GetBrokerTradeRequests") {
 			assert.NotNil(t, result, "GetBrokerTradeRequests should return the broker's block trade requests")
@@ -554,7 +555,7 @@ func TestGetBrokerTrades(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetBrokerTrades(t.Context(), &GetBrokerTradesRequest{})
 		if requireAnsweredOnMerits(t, err, "GetBrokerTrades") {
 			assert.NotNil(t, result, "GetBrokerTrades should return the broker's block trades")
@@ -587,7 +588,7 @@ func TestInvalidateBlockTradeSignature(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		verified, err := e.VerifyBlockTrade(t.Context(), liveVerifyBlockTradeRequest(t))
 		require.NoError(t, err, "VerifyBlockTrade must sign a block trade to invalidate")
 		signature := verified.Signature
@@ -596,7 +597,7 @@ func TestInvalidateBlockTradeSignature(t *testing.T) {
 
 	t.Run("mocked", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
 		require.NoError(t, e.InvalidateBlockTradeSignature(t.Context(), mockBlockTradeSignature), "InvalidateBlockTradeSignature must not error")
@@ -618,7 +619,7 @@ func TestRejectBlockTrade(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		arg := mockBlockTradeApprovalRequest()
 		arg.Nonce = liveForeignName
 		arg.Timestamp = time.Now()
@@ -627,7 +628,7 @@ func TestRejectBlockTrade(t *testing.T) {
 
 	t.Run("mocked", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
 		require.NoError(t, e.RejectBlockTrade(t.Context(), mockBlockTradeApprovalRequest()), "RejectBlockTrade must not error")
@@ -654,7 +655,7 @@ func TestSimulateBlockTrade(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		_, err := e.SimulateBlockTrade(t.Context(), &SimulateBlockTradeRequest{Role: BlockTradeRoleMaker, Trades: liveBlockTradeLegs(t)})
 		require.NoError(t, err, "SimulateBlockTrade must not error")
 	})
@@ -693,7 +694,7 @@ func TestVerifyBlockTrade(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		result, err := e.VerifyBlockTrade(t.Context(), liveVerifyBlockTradeRequest(t))
 		require.NoError(t, err, "VerifyBlockTrade must not error")
 		require.NotEmpty(t, result.Signature, "VerifyBlockTrade must return a signature")
@@ -702,7 +703,7 @@ func TestVerifyBlockTrade(t *testing.T) {
 
 	t.Run("mocked", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
 		result, err := e.VerifyBlockTrade(t.Context(), mockVerifyBlockTradeRequest())

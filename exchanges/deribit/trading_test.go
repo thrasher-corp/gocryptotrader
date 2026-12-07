@@ -17,6 +17,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
@@ -747,7 +748,7 @@ func TestBuy(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		result, err := e.Buy(t.Context(), newLiveTradingOrderRequest(t, DirectionBuy))
 		require.NoError(t, err, "Buy must not error")
 		assert.Equal(t, "open", result.Order.OrderState, "Buy should place a resting order")
@@ -755,7 +756,7 @@ func TestBuy(t *testing.T) {
 
 	t.Run("mocked", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
 		result, err := e.Buy(t.Context(), mockBuyRequest())
@@ -861,7 +862,7 @@ func TestCancelOrderByID(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		_, order := placeLiveTradingOrder(t)
 		result, err := e.CancelOrderByID(t.Context(), order.OrderID)
 		require.NoError(t, err, "CancelOrderByID must not error")
@@ -870,7 +871,7 @@ func TestCancelOrderByID(t *testing.T) {
 
 	t.Run("mocked", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
 		result, err := e.CancelOrderByID(t.Context(), mockCancelOrderID)
@@ -895,7 +896,7 @@ func TestCancelAll(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		placeLiveTradingOrder(t)
 		result, err := e.CancelAll(t.Context(), &CancelAllRequest{})
 		require.NoError(t, err, "CancelAll must not error")
@@ -903,7 +904,7 @@ func TestCancelAll(t *testing.T) {
 	})
 
 	t.Run("mocked", func(t *testing.T) {
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
 		result, err := e.CancelAll(t.Context(), &CancelAllRequest{})
@@ -936,7 +937,7 @@ func TestCancelAllByCurrency(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		placeLiveTradingOrder(t)
 		result, err := e.CancelAllByCurrency(t.Context(), &CancelAllByCurrencyRequest{Currency: currency.BTC, Kind: KindFuture})
 		require.NoError(t, err, "CancelAllByCurrency must not error")
@@ -944,7 +945,7 @@ func TestCancelAllByCurrency(t *testing.T) {
 	})
 
 	t.Run("mocked", func(t *testing.T) {
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
 		result, err := e.CancelAllByCurrency(t.Context(), mockCancelAllByCurrencyRequest())
@@ -973,7 +974,7 @@ func TestCancelAllByCurrencyPair(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		placeLiveTradingOrder(t)
 		result, err := e.CancelAllByCurrencyPair(t.Context(), &CancelAllByCurrencyPairRequest{CurrencyPair: liveTradingIndexName, Kind: KindFuture})
 		require.NoError(t, err, "CancelAllByCurrencyPair must not error")
@@ -981,7 +982,7 @@ func TestCancelAllByCurrencyPair(t *testing.T) {
 	})
 
 	t.Run("mocked", func(t *testing.T) {
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
 		result, err := e.CancelAllByCurrencyPair(t.Context(), mockCancelAllByCurrencyPairRequest())
@@ -1008,7 +1009,7 @@ func TestCancelAllByInstrument(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		placeLiveTradingOrder(t)
 		result, err := e.CancelAllByInstrument(t.Context(), &CancelAllByInstrumentRequest{InstrumentName: liveTradingInstrument})
 		require.NoError(t, err, "CancelAllByInstrument must not error")
@@ -1016,7 +1017,7 @@ func TestCancelAllByInstrument(t *testing.T) {
 	})
 
 	t.Run("mocked", func(t *testing.T) {
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
 		result, err := e.CancelAllByInstrument(t.Context(), mockCancelAllByInstrumentRequest())
@@ -1067,7 +1068,7 @@ func TestCancelAllByKindOrType(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		placeLiveTradingOrder(t)
 		result, err := e.CancelAllByKindOrType(t.Context(), &CancelAllByKindOrTypeRequest{Currencies: []currency.Code{currency.BTC}, Kind: KindFuture})
 		require.NoError(t, err, "CancelAllByKindOrType must not error")
@@ -1075,7 +1076,7 @@ func TestCancelAllByKindOrType(t *testing.T) {
 	})
 
 	t.Run("mocked", func(t *testing.T) {
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
 		result, err := e.CancelAllByKindOrType(t.Context(), mockCancelAllByKindOrTypeRequest())
@@ -1101,7 +1102,7 @@ func TestCancelByLabel(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		placed, _ := placeLiveTradingOrder(t)
 		result, err := e.CancelByLabel(t.Context(), &CancelByLabelRequest{Label: placed.Label, Currency: currency.BTC})
 		require.NoError(t, err, "CancelByLabel must not error")
@@ -1110,7 +1111,7 @@ func TestCancelByLabel(t *testing.T) {
 
 	t.Run("mocked", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
 		result, err := e.CancelByLabel(t.Context(), mockCancelByLabelRequest())
@@ -1152,7 +1153,7 @@ func TestCancelQuotes(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		result, err := e.CancelQuotes(t.Context(), &CancelQuotesRequest{CancelType: "quote_set_id", QuoteSetID: liveForeignName, Currency: currency.BTC})
 		if requireAnsweredOnMerits(t, err, "CancelQuotes") {
 			assert.Zero(t, result.CancelledCount, "CancelQuotes should cancel nothing in a quote set no account has")
@@ -1161,7 +1162,7 @@ func TestCancelQuotes(t *testing.T) {
 
 	t.Run("mocked", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
 		result, err := e.CancelQuotes(t.Context(), mockCancelQuotesRequest())
@@ -1189,14 +1190,14 @@ func TestClosePosition(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		_, err := e.ClosePosition(t.Context(), newLiveTradingClosePositionRequest(t))
 		requireAnsweredOnMerits(t, err, "ClosePosition")
 	})
 
 	t.Run("mocked", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
 		result, err := e.ClosePosition(t.Context(), mockClosePositionRequest())
@@ -1260,7 +1261,7 @@ func TestEditOrder(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		placed, order := placeLiveTradingOrder(t)
 		arg := &EditOrderRequest{OrderID: order.OrderID, Amount: placed.Amount, Price: placed.Price - 10, PostOnly: new(true), RejectPostOnly: true}
 		result, err := e.EditOrder(t.Context(), arg)
@@ -1270,7 +1271,7 @@ func TestEditOrder(t *testing.T) {
 
 	t.Run("mocked", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
 		result, err := e.EditOrder(t.Context(), mockEditOrderRequest())
@@ -1333,7 +1334,7 @@ func TestEditOrderByLabel(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		placed, _ := placeLiveTradingOrder(t)
 		arg := &EditOrderByLabelRequest{InstrumentName: placed.InstrumentName, Label: placed.Label, Amount: placed.Amount, Price: placed.Price - 10, PostOnly: new(true), RejectPostOnly: true}
 		result, err := e.EditOrderByLabel(t.Context(), arg)
@@ -1343,7 +1344,7 @@ func TestEditOrderByLabel(t *testing.T) {
 
 	t.Run("mocked", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
 		result, err := e.EditOrderByLabel(t.Context(), mockEditOrderByLabelRequest())
@@ -1373,7 +1374,7 @@ func TestGetMargins(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetMargins(t.Context(), &MarginsRequest{InstrumentName: liveTradingInstrument, Amount: liveTradingOrderAmount, Price: getLiveTradingTicker(t).MarkPrice})
 		require.NoError(t, err, "GetMargins must not error")
 		assert.Positive(t, result.MaxPrice, "GetMargins should return the highest buy price")
@@ -1410,7 +1411,7 @@ func TestGetMarketMakerProtectionConfig(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		_, err := e.GetMarketMakerProtectionConfig(t.Context(), &MarketMakerProtectionGroupRequest{})
 		require.NoError(t, err, "GetMarketMakerProtectionConfig must not error")
 	})
@@ -1444,7 +1445,7 @@ func TestGetMarketMakerProtectionStatus(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		_, err := e.GetMarketMakerProtectionStatus(t.Context(), &MarketMakerProtectionGroupRequest{})
 		require.NoError(t, err, "GetMarketMakerProtectionStatus must not error")
 	})
@@ -1477,7 +1478,7 @@ func TestGetOpenOrders(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		_, err := e.GetOpenOrders(t.Context(), &OpenOrdersRequest{})
 		require.NoError(t, err, "GetOpenOrders must not error")
 	})
@@ -1512,7 +1513,7 @@ func TestGetOpenOrdersByCurrency(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		_, err := e.GetOpenOrdersByCurrency(t.Context(), mockOpenOrdersByCurrencyRequest())
 		require.NoError(t, err, "GetOpenOrdersByCurrency must not error")
 	})
@@ -1545,7 +1546,7 @@ func TestGetOpenOrdersByInstrument(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		_, err := e.GetOpenOrdersByInstrument(t.Context(), &OpenOrdersByInstrumentRequest{InstrumentName: liveTradingInstrument})
 		require.NoError(t, err, "GetOpenOrdersByInstrument must not error")
 	})
@@ -1578,7 +1579,7 @@ func TestGetOpenOrdersByLabel(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		_, err := e.GetOpenOrdersByLabel(t.Context(), mockOpenOrdersByLabelRequest())
 		require.NoError(t, err, "GetOpenOrdersByLabel must not error")
 	})
@@ -1613,7 +1614,7 @@ func TestGetOrderHistoryByCurrency(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetOrderHistoryByCurrency(t.Context(), mockOrderHistoryByCurrencyRequest())
 		require.NoError(t, err, "GetOrderHistoryByCurrency must not error")
 		assert.LessOrEqual(t, len(result.Orders), 1, "GetOrderHistoryByCurrency should return at most the count of orders")
@@ -1649,7 +1650,7 @@ func TestGetOrderHistoryByInstrument(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetOrderHistoryByInstrument(t.Context(), mockOrderHistoryByInstrumentRequest())
 		require.NoError(t, err, "GetOrderHistoryByInstrument must not error")
 		assert.LessOrEqual(t, len(result.Orders), 1, "GetOrderHistoryByInstrument should return at most the count of orders")
@@ -1683,7 +1684,7 @@ func TestGetOrderMarginByIDs(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		_, order := placeLiveTradingOrder(t)
 		orderIDs := []string{order.OrderID}
 		result, err := e.GetOrderMarginByIDs(t.Context(), orderIDs)
@@ -1717,7 +1718,7 @@ func TestGetOrderState(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		_, order := placeLiveTradingOrder(t)
 		orderID := order.OrderID
 		result, err := e.GetOrderState(t.Context(), orderID)
@@ -1755,7 +1756,7 @@ func TestGetOrderStateByLabel(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		_, err := e.GetOrderStateByLabel(t.Context(), mockOrderStateByLabelRequest())
 		require.NoError(t, err, "GetOrderStateByLabel must not error")
 	})
@@ -1795,7 +1796,7 @@ func TestGetSettlementHistoryByCurrency(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetSettlementHistoryByCurrency(t.Context(), &SettlementHistoryByCurrencyRequest{Currency: currency.BTC, Count: 1})
 		require.NoError(t, err, "GetSettlementHistoryByCurrency must not error")
 		assert.LessOrEqual(t, len(result.Settlements), 1, "GetSettlementHistoryByCurrency should return at most the count of events")
@@ -1838,7 +1839,7 @@ func TestGetSettlementHistoryByInstrument(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetSettlementHistoryByInstrument(t.Context(), &SettlementHistoryByInstrumentRequest{InstrumentName: liveTradingInstrument, Count: 1})
 		require.NoError(t, err, "GetSettlementHistoryByInstrument must not error")
 		assert.LessOrEqual(t, len(result.Settlements), 1, "GetSettlementHistoryByInstrument should return at most the count of events")
@@ -1874,7 +1875,7 @@ func TestGetTriggerOrderHistory(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetTriggerOrderHistory(t.Context(), &TriggerOrderHistoryRequest{Currency: currency.BTC, Count: 1})
 		require.NoError(t, err, "GetTriggerOrderHistory must not error")
 		assert.LessOrEqual(t, len(result.Entries), 1, "GetTriggerOrderHistory should return at most the count of entries")
@@ -1921,7 +1922,7 @@ func TestGetUserTradesByCurrency(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetUserTradesByCurrency(t.Context(), &UserTradesByCurrencyRequest{Currency: currency.BTC, Count: 1})
 		require.NoError(t, err, "GetUserTradesByCurrency must not error")
 		assert.LessOrEqual(t, len(result.Trades), 1, "GetUserTradesByCurrency should return at most the count of trades")
@@ -1965,7 +1966,7 @@ func TestGetUserTradesByCurrencyAndTime(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetUserTradesByCurrencyAndTime(t.Context(), &UserTradesByCurrencyAndTimeRequest{Currency: currency.BTC, StartTime: time.Now().Add(-24 * time.Hour), EndTime: time.Now(), Count: 1})
 		require.NoError(t, err, "GetUserTradesByCurrencyAndTime must not error")
 		assert.LessOrEqual(t, len(result.Trades), 1, "GetUserTradesByCurrencyAndTime should return at most the count of trades")
@@ -2010,7 +2011,7 @@ func TestGetUserTradesByInstrument(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetUserTradesByInstrument(t.Context(), &UserTradesByInstrumentRequest{InstrumentName: liveTradingInstrument, Count: 1})
 		require.NoError(t, err, "GetUserTradesByInstrument must not error")
 		assert.LessOrEqual(t, len(result.Trades), 1, "GetUserTradesByInstrument should return at most the count of trades")
@@ -2052,7 +2053,7 @@ func TestGetUserTradesByInstrumentAndTime(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetUserTradesByInstrumentAndTime(t.Context(), &UserTradesByInstrumentAndTimeRequest{InstrumentName: liveTradingInstrument, StartTime: time.Now().Add(-24 * time.Hour), EndTime: time.Now(), Count: 1})
 		require.NoError(t, err, "GetUserTradesByInstrumentAndTime must not error")
 		assert.LessOrEqual(t, len(result.Trades), 1, "GetUserTradesByInstrumentAndTime should return at most the count of trades")
@@ -2088,7 +2089,7 @@ func TestGetUserTradesByOrder(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		_, order := placeLiveTradingOrder(t)
 		result, err := e.GetUserTradesByOrder(t.Context(), &UserTradesByOrderRequest{OrderID: order.OrderID})
 		require.NoError(t, err, "GetUserTradesByOrder must not error")
@@ -2133,7 +2134,7 @@ func TestMassQuote(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		_, err := e.MassQuote(t.Context(), newLiveTradingMassQuoteRequest())
 		cancelLiveTradingQuoteIfPlaced(t, err)
 		requireRefusedOnMerits(t, err, "MassQuote")
@@ -2141,7 +2142,7 @@ func TestMassQuote(t *testing.T) {
 
 	t.Run("mocked", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
 		result, err := e.MassQuote(t.Context(), mockMassQuoteRequest())
@@ -2167,14 +2168,14 @@ func TestMovePositions(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		_, err := e.MovePositions(t.Context(), newLiveTradingMovePositionsRequest(t))
 		requireRefusedOnMerits(t, err, "MovePositions")
 	})
 
 	t.Run("mocked", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
 		result, err := e.MovePositions(t.Context(), mockMovePositionsRequest())
@@ -2202,7 +2203,7 @@ func TestResetMarketMakerProtection(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		setLiveTradingMarketMakerProtectionConfig(t, e.SetMarketMakerProtectionConfig)
 		arg := &MarketMakerProtectionGroupRequest{IndexName: liveTradingIndexName}
 		require.NoError(t, e.ResetMarketMakerProtection(t.Context(), arg), "ResetMarketMakerProtection must not error")
@@ -2210,7 +2211,7 @@ func TestResetMarketMakerProtection(t *testing.T) {
 
 	t.Run("mocked", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
 		arg := mockMarketMakerProtectionGroupRequest()
@@ -2235,7 +2236,7 @@ func TestSell(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		result, err := e.Sell(t.Context(), newLiveTradingOrderRequest(t, DirectionSell))
 		require.NoError(t, err, "Sell must not error")
 		assert.Equal(t, "open", result.Order.OrderState, "Sell should place a resting order")
@@ -2243,7 +2244,7 @@ func TestSell(t *testing.T) {
 
 	t.Run("mocked", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
 		result, err := e.Sell(t.Context(), mockSellRequest())
@@ -2290,14 +2291,14 @@ func TestSetMarketMakerProtectionConfig(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		result := setLiveTradingMarketMakerProtectionConfig(t, e.SetMarketMakerProtectionConfig)
 		assert.NotEmpty(t, result, "SetMarketMakerProtectionConfig should return the configuration")
 	})
 
 	t.Run("mocked", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
 		result, err := e.SetMarketMakerProtectionConfig(t.Context(), mockSetMarketMakerProtectionConfigRequest())

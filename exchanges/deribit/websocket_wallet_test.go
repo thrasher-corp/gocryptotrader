@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 )
 
 func TestWebsocketAPIAddToAddressBook(t *testing.T) {
@@ -17,7 +18,7 @@ func TestWebsocketAPIAddToAddressBook(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		ex, _ := newWebsocketTestExchange(t)
 		_, err := ex.WebsocketAPI().AddToAddressBook(t.Context(), &AddToAddressBookRequest{Currency: currency.BTC, Type: AddressBookTypeWithdrawal, Address: liveForeignAddress, Label: "gct live test"})
 		requireRefusedOnMerits(t, err, "WebsocketAPI.AddToAddressBook")
@@ -45,7 +46,7 @@ func TestWebsocketAPICancelTransferByID(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		ex, _ := newWebsocketTestExchange(t)
 		_, err := ex.WebsocketAPI().CancelTransferByID(t.Context(), &CancelTransferByIDRequest{Currency: currency.BTC, ID: liveForeignID})
 		requireRefusedOnMerits(t, err, "WebsocketAPI.CancelTransferByID")
@@ -74,7 +75,7 @@ func TestWebsocketAPICancelWithdrawal(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		ex, _ := newWebsocketTestExchange(t)
 		_, err := ex.WebsocketAPI().CancelWithdrawal(t.Context(), &CancelWithdrawalRequest{Currency: currency.BTC, ID: liveForeignID})
 		requireRefusedOnMerits(t, err, "WebsocketAPI.CancelWithdrawal")
@@ -104,7 +105,7 @@ func TestWebsocketAPICoinbaseEstimateWithdrawalFee(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		ex, _ := newWebsocketTestExchange(t)
 		result, err := ex.WebsocketAPI().CoinbaseEstimateWithdrawalFee(t.Context(), arg)
 		if requireAnsweredOnMerits(t, err, "WebsocketAPI.CoinbaseEstimateWithdrawalFee") {
@@ -136,7 +137,7 @@ func TestWebsocketAPICreateDepositAddress(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		ex, _ := newWebsocketTestExchange(t)
 		result, err := ex.WebsocketAPI().CreateDepositAddress(t.Context(), arg)
 		if errors.Is(err, common.ErrNoResponse) {
@@ -168,7 +169,7 @@ func TestWebsocketAPIDeleteAddressBeneficiary(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		ex, _ := newWebsocketTestExchange(t)
 		err := ex.WebsocketAPI().DeleteAddressBeneficiary(t.Context(), &AddressBeneficiaryRequest{Currency: currency.BTC, Address: liveForeignAddress})
 		requireRefusedOnMerits(t, err, "WebsocketAPI.DeleteAddressBeneficiary")
@@ -196,7 +197,7 @@ func TestWebsocketAPIGetAddressBeneficiary(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		ex, _ := newWebsocketTestExchange(t)
 		arg := testAddressBeneficiaryRequest(t)
 		result, err := ex.WebsocketAPI().GetAddressBeneficiary(t.Context(), arg)
@@ -230,7 +231,7 @@ func TestWebsocketAPIGetAddressBook(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		ex, _ := newWebsocketTestExchange(t)
 		result, err := ex.WebsocketAPI().GetAddressBook(t.Context(), arg)
 		require.NoError(t, err, "WebsocketAPI.GetAddressBook must not error")
@@ -263,7 +264,7 @@ func TestWebsocketAPIGetCurrentDepositAddress(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		ex, _ := newWebsocketTestExchange(t)
 		result, err := ex.WebsocketAPI().GetCurrentDepositAddress(t.Context(), arg)
 		if errors.Is(err, common.ErrNoResponse) {
@@ -296,7 +297,7 @@ func TestWebsocketAPIGetDeposits(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		ex, _ := newWebsocketTestExchange(t)
 		result, err := ex.WebsocketAPI().GetDeposits(t.Context(), testWalletHistoryRequest())
 		require.NoError(t, err, "WebsocketAPI.GetDeposits must not error")
@@ -326,7 +327,7 @@ func TestWebsocketAPIGetRewardEligibility(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		ex, _ := newWebsocketTestExchange(t)
 		result, err := ex.WebsocketAPI().GetRewardEligibility(t.Context())
 		require.NoError(t, err, "WebsocketAPI.GetRewardEligibility must not error")
@@ -356,7 +357,7 @@ func TestWebsocketAPIGetTransfers(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		ex, _ := newWebsocketTestExchange(t)
 		result, err := ex.WebsocketAPI().GetTransfers(t.Context(), testWalletHistoryRequest())
 		require.NoError(t, err, "WebsocketAPI.GetTransfers must not error")
@@ -386,7 +387,7 @@ func TestWebsocketAPIGetWithdrawals(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		ex, _ := newWebsocketTestExchange(t)
 		result, err := ex.WebsocketAPI().GetWithdrawals(t.Context(), testWalletHistoryRequest())
 		require.NoError(t, err, "WebsocketAPI.GetWithdrawals must not error")
@@ -416,7 +417,7 @@ func TestWebsocketAPIListAddressBeneficiaries(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		ex, _ := newWebsocketTestExchange(t)
 		result, err := ex.WebsocketAPI().ListAddressBeneficiaries(t.Context(), testListAddressBeneficiariesRequest())
 		require.NoError(t, err, "WebsocketAPI.ListAddressBeneficiaries must not error")
@@ -445,7 +446,7 @@ func TestWebsocketAPIRemoveFromAddressBook(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		ex, _ := newWebsocketTestExchange(t)
 		err := ex.WebsocketAPI().RemoveFromAddressBook(t.Context(), &RemoveFromAddressBookRequest{Currency: currency.BTC, Type: AddressBookTypeWithdrawal, Address: liveForeignAddress})
 		requireRefusedOnMerits(t, err, "WebsocketAPI.RemoveFromAddressBook")
@@ -472,7 +473,7 @@ func TestWebsocketAPISaveAddressBeneficiary(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		ex, _ := newWebsocketTestExchange(t)
 		arg := testSaveAddressBeneficiaryRequest()
 		arg.Address = liveForeignAddress
@@ -502,7 +503,7 @@ func TestWebsocketAPISetAddressRequiresSecurityKey(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		ex, _ := newWebsocketTestExchange(t)
 		_, err := ex.WebsocketAPI().SetAddressRequiresSecurityKey(t.Context(), &SetAddressRequiresSecurityKeyRequest{Currency: currency.BTC, Type: AddressBookTypeWithdrawal, Address: liveForeignAddress, RequiresSecurityKey: true})
 		requireRefusedOnMerits(t, err, "WebsocketAPI.SetAddressRequiresSecurityKey")
@@ -530,7 +531,7 @@ func TestWebsocketAPISetClearanceOriginator(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		ex, _ := newWebsocketTestExchange(t)
 		arg := testSetClearanceOriginatorRequest()
 		arg.Deposit.UserID = liveForeignID
@@ -560,7 +561,7 @@ func TestWebsocketAPISetCoinbaseSubaccountWithdrawalsAllowed(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		ex, _ := newWebsocketTestExchange(t)
 		// false is Deribit's default, as nothing reads the setting back to restore
 		result, err := ex.WebsocketAPI().SetCoinbaseSubaccountWithdrawalsAllowed(t.Context(), false)
@@ -591,7 +592,7 @@ func TestWebsocketAPISubmitTransferBetweenSubaccounts(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		ex, _ := newWebsocketTestExchange(t)
 		_, err := ex.WebsocketAPI().SubmitTransferBetweenSubaccounts(t.Context(), &SubmitTransferBetweenSubaccountsRequest{Currency: currency.BTC, Amount: 0.0001, Destination: liveForeignID})
 		requireRefusedOnMerits(t, err, "WebsocketAPI.SubmitTransferBetweenSubaccounts")
@@ -619,7 +620,7 @@ func TestWebsocketAPISubmitTransferToSubaccount(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		ex, _ := newWebsocketTestExchange(t)
 		_, err := ex.WebsocketAPI().SubmitTransferToSubaccount(t.Context(), &SubmitTransferToSubaccountRequest{Currency: currency.BTC, Amount: 0.0001, Destination: liveForeignID})
 		requireRefusedOnMerits(t, err, "WebsocketAPI.SubmitTransferToSubaccount")
@@ -647,7 +648,7 @@ func TestWebsocketAPISubmitTransferToUser(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		ex, _ := newWebsocketTestExchange(t)
 		_, err := ex.WebsocketAPI().SubmitTransferToUser(t.Context(), &SubmitTransferToUserRequest{Currency: currency.BTC, Amount: 0.0001, Destination: liveForeignAddress})
 		requireRefusedOnMerits(t, err, "WebsocketAPI.SubmitTransferToUser")
@@ -675,7 +676,7 @@ func TestWebsocketAPIUpdateInAddressBook(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		ex, _ := newWebsocketTestExchange(t)
 		arg := testLegacyUpdateInAddressBookRequest()
 		arg.Address = liveForeignAddress
@@ -705,7 +706,7 @@ func TestWebsocketAPIWithdraw(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		ex, _ := newWebsocketTestExchange(t)
 		arg := testLegacyWithdrawRequest()
 		arg.Address = liveForeignAddress

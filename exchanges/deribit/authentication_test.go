@@ -10,6 +10,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
@@ -63,7 +64,7 @@ func TestAuthenticate(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.Authenticate(t.Context(), testAuthenticateRequest(t))
 		require.NoError(t, err, "Authenticate must not error")
 		assert.NotEmpty(t, result.RefreshToken, "Authenticate should return a refresh token")
@@ -222,7 +223,7 @@ func TestExchangeToken(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		auth, err := e.Authenticate(t.Context(), testAuthenticateRequest(t))
 		require.NoError(t, err, "Authenticate must return a refresh token to exchange")
 		_, err = e.ExchangeToken(t.Context(), &ExchangeTokenRequest{RefreshToken: auth.RefreshToken, SubjectID: liveForeignID})
@@ -261,7 +262,7 @@ func TestForkToken(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		arg := testAuthenticateRequest(t)
 		arg.Scope = "session:" + liveSessionName
 		auth, err := e.Authenticate(t.Context(), arg)

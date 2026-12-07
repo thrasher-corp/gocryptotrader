@@ -14,6 +14,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
@@ -906,7 +907,7 @@ func TestChangeAPIKeyName(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		arg := testChangeAPIKeyNameRequest(t)
 		result, err := e.ChangeAPIKeyName(t.Context(), arg)
 		require.NoError(t, err, "ChangeAPIKeyName must not error")
@@ -915,7 +916,7 @@ func TestChangeAPIKeyName(t *testing.T) {
 
 	t.Run("mocked", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
 		result, err := e.ChangeAPIKeyName(t.Context(), testChangeAPIKeyNameRequest(t))
@@ -943,7 +944,7 @@ func TestChangeMarginModel(t *testing.T) {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
 		// The live request is a dry run, which changes nothing, but needs the account write scope
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		result, err := e.ChangeMarginModel(t.Context(), testChangeMarginModelRequest())
 		require.NoError(t, err, "ChangeMarginModel must not error")
 		assert.NotEmpty(t, result, "ChangeMarginModel should return the change's effect on each currency")
@@ -977,7 +978,7 @@ func TestChangeScopeInAPIKey(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		arg := testChangeScopeInAPIKeyRequest(t)
 		result, err := e.ChangeScopeInAPIKey(t.Context(), arg)
 		skipLiveIfSecurityKeyChallenged(t, err)
@@ -987,7 +988,7 @@ func TestChangeScopeInAPIKey(t *testing.T) {
 
 	t.Run("mocked", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
 		result, err := e.ChangeScopeInAPIKey(t.Context(), testChangeScopeInAPIKeyRequest(t))
@@ -1016,14 +1017,14 @@ func TestChangeSubaccountName(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		arg := testChangeSubaccountNameRequest(t)
 		require.NoError(t, e.ChangeSubaccountName(t.Context(), arg), "ChangeSubaccountName must not error")
 	})
 
 	t.Run("mocked", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
 		require.NoError(t, e.ChangeSubaccountName(t.Context(), testChangeSubaccountNameRequest(t)), "ChangeSubaccountName must not error")
@@ -1048,7 +1049,7 @@ func TestCreateAPIKey(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		result, err := e.CreateAPIKey(t.Context(), liveTestAPIKeyRequest())
 		skipLiveIfSecurityKeyChallenged(t, err)
 		require.NoError(t, err, "CreateAPIKey must not error")
@@ -1058,7 +1059,7 @@ func TestCreateAPIKey(t *testing.T) {
 
 	t.Run("mocked", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
 		result, err := e.CreateAPIKey(t.Context(), testCreateAPIKeyRequest())
@@ -1100,7 +1101,7 @@ func TestCreateSubaccount(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		skipLiveIfSecurityKeysEnabled(t)
 		result, err := e.CreateSubaccount(t.Context())
 		if requireAnsweredOnMerits(t, err, "CreateSubaccount") {
@@ -1113,7 +1114,7 @@ func TestCreateSubaccount(t *testing.T) {
 
 	t.Run("mocked", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
 		result, err := e.CreateSubaccount(t.Context())
@@ -1137,14 +1138,14 @@ func TestDeleteMember(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		_, err := e.DeleteMember(t.Context(), liveForeignID)
 		requireRefusedOnMerits(t, err, "DeleteMember")
 	})
 
 	t.Run("mocked", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
 		result, err := e.DeleteMember(t.Context(), mockMemberID)
@@ -1168,7 +1169,7 @@ func TestDisableAPIKey(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		id := testAPIKeyID(t)
 		result, err := e.DisableAPIKey(t.Context(), id)
 		skipLiveIfSecurityKeyChallenged(t, err)
@@ -1178,7 +1179,7 @@ func TestDisableAPIKey(t *testing.T) {
 
 	t.Run("mocked", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
 		result, err := e.DisableAPIKey(t.Context(), testAPIKeyID(t))
@@ -1208,7 +1209,7 @@ func TestEditAPIKey(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		arg := testEditAPIKeyRequest(t)
 		result, err := e.EditAPIKey(t.Context(), arg)
 		skipLiveIfSecurityKeyChallenged(t, err)
@@ -1218,7 +1219,7 @@ func TestEditAPIKey(t *testing.T) {
 
 	t.Run("mocked", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
 		result, err := e.EditAPIKey(t.Context(), testEditAPIKeyRequest(t))
@@ -1265,7 +1266,7 @@ func TestEnableAffiliateProgram(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		info, err := e.GetAffiliateProgramInfo(t.Context())
 		require.NoError(t, err, "GetAffiliateProgramInfo must not error")
 		if !info.IsEnabled {
@@ -1276,7 +1277,7 @@ func TestEnableAffiliateProgram(t *testing.T) {
 
 	t.Run("mocked", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
 		require.NoError(t, e.EnableAffiliateProgram(t.Context()), "EnableAffiliateProgram must not error")
@@ -1296,7 +1297,7 @@ func TestEnableAPIKey(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		id := testAPIKeyID(t)
 		result, err := e.EnableAPIKey(t.Context(), id)
 		require.NoError(t, err, "EnableAPIKey must not error")
@@ -1305,7 +1306,7 @@ func TestEnableAPIKey(t *testing.T) {
 
 	t.Run("mocked", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
 		result, err := e.EnableAPIKey(t.Context(), testAPIKeyID(t))
@@ -1329,7 +1330,7 @@ func TestGetAccessLog(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetAccessLog(t.Context(), &GetAccessLogRequest{Count: mockAccessLogCount})
 		require.NoError(t, err, "GetAccessLog must not error")
 		assert.LessOrEqual(t, len(result.Entries), mockAccessLogCount, "GetAccessLog should return at most the entries asked for")
@@ -1397,7 +1398,7 @@ func TestGetAccountSummaries(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetAccountSummaries(t.Context(), &GetAccountSummariesRequest{Extended: true})
 		require.NoError(t, err, "GetAccountSummaries must not error")
 		assert.NotEmpty(t, result.Summaries, "GetAccountSummaries should return a summary for each currency the account holds")
@@ -1433,7 +1434,7 @@ func TestGetAccountSummary(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetAccountSummary(t.Context(), arg)
 		require.NoError(t, err, "GetAccountSummary must not error")
 		assert.Equal(t, currency.BTC, result.Currency, "GetAccountSummary should return the summary in the currency asked for")
@@ -1534,7 +1535,7 @@ func TestGetAffiliateProgramInfo(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetAffiliateProgramInfo(t.Context())
 		require.NoError(t, err, "GetAffiliateProgramInfo must not error")
 		assert.NotNil(t, result, "GetAffiliateProgramInfo should return the affiliate program information")
@@ -1564,7 +1565,7 @@ func TestGetAccountCurrencies(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetAccountCurrencies(t.Context())
 		require.NoError(t, err, "GetAccountCurrencies must not error")
 		assert.NotEmpty(t, result, "GetAccountCurrencies should return the account's currencies")
@@ -1593,7 +1594,7 @@ func TestGetEmailLanguage(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetEmailLanguage(t.Context())
 		require.NoError(t, err, "GetEmailLanguage must not error")
 		assert.NotEmpty(t, result, "GetEmailLanguage should return the language")
@@ -1623,7 +1624,7 @@ func TestGetMembers(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetMembers(t.Context())
 		require.NoError(t, err, "GetMembers must not error")
 		assert.NotNil(t, result, "GetMembers should return the account's members")
@@ -1653,7 +1654,7 @@ func TestGetNewAnnouncements(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		_, err := e.GetNewAnnouncements(t.Context())
 		require.NoError(t, err, "GetNewAnnouncements must not error")
 	})
@@ -1682,7 +1683,7 @@ func TestGetPosition(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetPosition(t.Context(), mockPositionInstrument)
 		require.NoError(t, err, "GetPosition must not error")
 		assert.Equal(t, mockPositionInstrument, result.InstrumentName, "GetPosition should return the position in the instrument asked for")
@@ -1718,7 +1719,7 @@ func TestGetPositions(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetPositions(t.Context(), arg)
 		require.NoError(t, err, "GetPositions must not error")
 		for i := range result {
@@ -1748,7 +1749,7 @@ func TestGetSubaccounts(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetSubaccounts(t.Context(), true)
 		require.NoError(t, err, "GetSubaccounts must not error")
 		assert.NotEmpty(t, result, "GetSubaccounts should return the main account")
@@ -1782,7 +1783,7 @@ func TestGetSubaccountsDetails(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetSubaccountsDetails(t.Context(), arg)
 		require.NoError(t, err, "GetSubaccountsDetails must not error")
 		for i := range result {
@@ -1844,7 +1845,7 @@ func TestGetTransactionLog(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetTransactionLog(t.Context(), testTransactionLogRequest())
 		require.NoError(t, err, "GetTransactionLog must not error")
 		assert.LessOrEqual(t, len(result.Logs), mockTransactionLogCount, "GetTransactionLog should return at most the entries asked for")
@@ -1874,7 +1875,7 @@ func TestGetUserLocks(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetUserLocks(t.Context())
 		require.NoError(t, err, "GetUserLocks must not error")
 		assert.NotEmpty(t, result, "GetUserLocks should return the account's state in each currency")
@@ -1902,7 +1903,7 @@ func TestListAPIKeys(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.ListAPIKeys(t.Context())
 		skipLiveIfSecurityKeyChallenged(t, err)
 		require.NoError(t, err, "ListAPIKeys must not error")
@@ -1981,7 +1982,7 @@ func TestListCustodyAccounts(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.ListCustodyAccounts(t.Context(), currency.BTC)
 		require.NoError(t, err, "ListCustodyAccounts must not error")
 		for i := range result {
@@ -2015,7 +2016,7 @@ func TestPMESimulate(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.PMESimulate(t.Context(), &SimulatePortfolioRequest{Currency: currency.BTC})
 		require.NoError(t, err, "PMESimulate must not error")
 		assert.NotEmpty(t, result.IndexPrices, "PMESimulate should return the index prices simulated")
@@ -2048,7 +2049,7 @@ func TestRemoveAPIKey(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		// The key is created for the test, so removing it restores the account's keys
 		key, err := e.CreateAPIKey(t.Context(), liveTestAPIKeyRequest())
 		skipLiveIfSecurityKeyChallenged(t, err)
@@ -2058,7 +2059,7 @@ func TestRemoveAPIKey(t *testing.T) {
 
 	t.Run("mocked", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
 		require.NoError(t, e.RemoveAPIKey(t.Context(), id), "RemoveAPIKey must not error")
@@ -2077,13 +2078,13 @@ func TestRemoveSubaccount(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		requireRefusedOnMerits(t, e.RemoveSubaccount(t.Context(), liveForeignID), "RemoveSubaccount")
 	})
 
 	t.Run("mocked", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
 		require.NoError(t, e.RemoveSubaccount(t.Context(), mockAccountSubaccountID), "RemoveSubaccount must not error")
@@ -2103,7 +2104,7 @@ func TestResetAPIKey(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		id := testAPIKeyID(t)
 		result, err := e.ResetAPIKey(t.Context(), id)
 		require.NoError(t, err, "ResetAPIKey must not error")
@@ -2112,7 +2113,7 @@ func TestResetAPIKey(t *testing.T) {
 
 	t.Run("mocked", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
 		result, err := e.ResetAPIKey(t.Context(), testAPIKeyID(t))
@@ -2135,13 +2136,13 @@ func TestSetAnnouncementAsRead(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		requireAnsweredOnMerits(t, e.SetAnnouncementAsRead(t.Context(), liveForeignID), "SetAnnouncementAsRead")
 	})
 
 	t.Run("mocked", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
 		require.NoError(t, e.SetAnnouncementAsRead(t.Context(), mockAnnouncementID), "SetAnnouncementAsRead must not error")
@@ -2178,14 +2179,14 @@ func TestSetDisabledTradingProducts(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		err := e.SetDisabledTradingProducts(t.Context(), &SetDisabledTradingProductsRequest{UserID: liveForeignID, TradingProducts: arg.TradingProducts})
 		requireRefusedOnMerits(t, err, "SetDisabledTradingProducts")
 	})
 
 	t.Run("mocked", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
 		require.NoError(t, e.SetDisabledTradingProducts(t.Context(), arg), "SetDisabledTradingProducts must not error")
@@ -2211,14 +2212,14 @@ func TestSetEmailForSubaccount(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		err := e.SetEmailForSubaccount(t.Context(), &SetEmailForSubaccountRequest{SubaccountID: liveForeignID, Email: "gct-live-test@example.com"})
 		requireRefusedOnMerits(t, err, "SetEmailForSubaccount")
 	})
 
 	t.Run("mocked", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
 		require.NoError(t, e.SetEmailForSubaccount(t.Context(), arg), "SetEmailForSubaccount must not error")
@@ -2237,14 +2238,14 @@ func TestSetEmailLanguage(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		language := testEmailLanguage(t)
 		require.NoError(t, e.SetEmailLanguage(t.Context(), language), "SetEmailLanguage must not error")
 	})
 
 	t.Run("mocked", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
 		require.NoError(t, e.SetEmailLanguage(t.Context(), testEmailLanguage(t)), "SetEmailLanguage must not error")
@@ -2271,7 +2272,7 @@ func TestSetMember(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		arg := testSetMemberRequestFor(t)
 		result, err := e.SetMember(t.Context(), arg)
 		require.NoError(t, err, "SetMember must not error")
@@ -2280,7 +2281,7 @@ func TestSetMember(t *testing.T) {
 
 	t.Run("mocked", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
 		result, err := e.SetMember(t.Context(), testSetMemberRequestFor(t))
@@ -2307,14 +2308,14 @@ func TestSetSelfTradingConfig(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		arg := testSetSelfTradingConfigRequestFor(t)
 		require.NoError(t, e.SetSelfTradingConfig(t.Context(), arg), "SetSelfTradingConfig must not error")
 	})
 
 	t.Run("mocked", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
 		require.NoError(t, e.SetSelfTradingConfig(t.Context(), testSetSelfTradingConfigRequestFor(t)), "SetSelfTradingConfig must not error")
@@ -2337,7 +2338,7 @@ func TestSimulatePortfolio(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.SimulatePortfolio(t.Context(), testSimulatePortfolioRequest())
 		require.NoError(t, err, "SimulatePortfolio must not error")
 		assert.Equal(t, currency.BTC, result.Currency, "SimulatePortfolio should simulate the currency asked for")
@@ -2384,14 +2385,14 @@ func TestToggleNotificationsFromSubaccount(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		err := e.ToggleNotificationsFromSubaccount(t.Context(), &ToggleNotificationsFromSubaccountRequest{SubaccountID: liveForeignID, State: true})
 		requireRefusedOnMerits(t, err, "ToggleNotificationsFromSubaccount")
 	})
 
 	t.Run("mocked", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
 		require.NoError(t, e.ToggleNotificationsFromSubaccount(t.Context(), arg), "ToggleNotificationsFromSubaccount must not error")
@@ -2415,7 +2416,7 @@ func TestToggleSubaccountLogin(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		arg := testToggleSubaccountLoginRequest(t)
 		err := e.ToggleSubaccountLogin(t.Context(), arg)
 		skipLiveIfSecurityKeyChallenged(t, err)
@@ -2424,7 +2425,7 @@ func TestToggleSubaccountLogin(t *testing.T) {
 
 	t.Run("mocked", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
 		require.NoError(t, e.ToggleSubaccountLogin(t.Context(), testToggleSubaccountLoginRequest(t)), "ToggleSubaccountLogin must not error")

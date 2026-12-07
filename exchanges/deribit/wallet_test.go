@@ -13,6 +13,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
@@ -165,14 +166,14 @@ func TestAddToAddressBook(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		_, err := e.AddToAddressBook(t.Context(), &AddToAddressBookRequest{Currency: currency.BTC, Type: AddressBookTypeWithdrawal, Address: liveForeignAddress, Label: "gct live test"})
 		requireRefusedOnMerits(t, err, "AddToAddressBook")
 	})
 
 	t.Run("mocked", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
 		result, err := e.AddToAddressBook(t.Context(), testLegacyAddToAddressBookRequest())
@@ -231,7 +232,7 @@ func TestCancelTransferByID(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		_, err := e.CancelTransferByID(t.Context(), &CancelTransferByIDRequest{Currency: currency.BTC, ID: liveForeignID})
 		requireRefusedOnMerits(t, err, "CancelTransferByID")
 	})
@@ -239,7 +240,7 @@ func TestCancelTransferByID(t *testing.T) {
 	arg := &CancelTransferByIDRequest{Currency: currency.BTC, ID: mockTransferID}
 	t.Run("mocked", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
 		result, err := e.CancelTransferByID(t.Context(), arg)
@@ -282,7 +283,7 @@ func TestCancelWithdrawal(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		_, err := e.CancelWithdrawal(t.Context(), &CancelWithdrawalRequest{Currency: currency.BTC, ID: liveForeignID})
 		requireRefusedOnMerits(t, err, "CancelWithdrawal")
 	})
@@ -290,7 +291,7 @@ func TestCancelWithdrawal(t *testing.T) {
 	arg := &CancelWithdrawalRequest{Currency: currency.BTC, ID: mockWithdrawalID}
 	t.Run("mocked", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
 		result, err := e.CancelWithdrawal(t.Context(), arg)
@@ -327,7 +328,7 @@ func TestCoinbaseEstimateWithdrawalFee(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.CoinbaseEstimateWithdrawalFee(t.Context(), arg)
 		if requireAnsweredOnMerits(t, err, "CoinbaseEstimateWithdrawalFee") {
 			assert.NotNil(t, result, "CoinbaseEstimateWithdrawalFee should return the estimate")
@@ -395,7 +396,7 @@ func TestCreateDepositAddress(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		result, err := e.CreateDepositAddress(t.Context(), arg)
 		if errors.Is(err, common.ErrNoResponse) {
 			t.Skip("Deribit creates at most one BTC deposit address a day")
@@ -407,7 +408,7 @@ func TestCreateDepositAddress(t *testing.T) {
 
 	t.Run("mocked", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
 		result, err := e.CreateDepositAddress(t.Context(), arg)
@@ -437,7 +438,7 @@ func TestDeleteAddressBeneficiary(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		err := e.DeleteAddressBeneficiary(t.Context(), &AddressBeneficiaryRequest{Currency: currency.BTC, Address: liveForeignAddress})
 		requireRefusedOnMerits(t, err, "DeleteAddressBeneficiary")
 	})
@@ -445,7 +446,7 @@ func TestDeleteAddressBeneficiary(t *testing.T) {
 	arg := &AddressBeneficiaryRequest{Currency: currency.BTC, Address: mockLegacyAddress}
 	t.Run("mocked", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
 		require.NoError(t, e.DeleteAddressBeneficiary(t.Context(), arg), "DeleteAddressBeneficiary must not error")
@@ -503,7 +504,7 @@ func TestGetAddressBeneficiary(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		arg := testAddressBeneficiaryRequest(t)
 		result, err := e.GetAddressBeneficiary(t.Context(), arg)
 		require.NoError(t, err, "GetAddressBeneficiary must not error")
@@ -596,7 +597,7 @@ func TestGetAddressBook(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetAddressBook(t.Context(), arg)
 		require.NoError(t, err, "GetAddressBook must not error")
 		for i := range result {
@@ -635,7 +636,7 @@ func TestGetCurrentDepositAddress(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetCurrentDepositAddress(t.Context(), arg)
 		if errors.Is(err, common.ErrNoResponse) {
 			t.Skip("the account has no BTC deposit address")
@@ -695,7 +696,7 @@ func TestGetDeposits(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetDeposits(t.Context(), testWalletHistoryRequest())
 		require.NoError(t, err, "GetDeposits must not error")
 		assert.LessOrEqual(t, len(result.Deposits), 10, "GetDeposits should return at most the requested count")
@@ -757,7 +758,7 @@ func TestGetRewardEligibility(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetRewardEligibility(t.Context())
 		require.NoError(t, err, "GetRewardEligibility must not error")
 		assert.NotEmpty(t, result, "GetRewardEligibility should return the reward bearing currencies")
@@ -820,7 +821,7 @@ func TestGetTransfers(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetTransfers(t.Context(), testWalletHistoryRequest())
 		require.NoError(t, err, "GetTransfers must not error")
 		assert.LessOrEqual(t, len(result.Transfers), 10, "GetTransfers should return at most the requested count")
@@ -862,7 +863,7 @@ func TestGetWithdrawals(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetWithdrawals(t.Context(), testWalletHistoryRequest())
 		require.NoError(t, err, "GetWithdrawals must not error")
 		assert.LessOrEqual(t, len(result.Withdrawals), 10, "GetWithdrawals should return at most the requested count")
@@ -993,7 +994,7 @@ func TestListAddressBeneficiaries(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.ListAddressBeneficiaries(t.Context(), testListAddressBeneficiariesRequest())
 		require.NoError(t, err, "ListAddressBeneficiaries must not error")
 		assert.LessOrEqual(t, len(result.Beneficiaries), 10, "ListAddressBeneficiaries should return at most the requested limit")
@@ -1057,7 +1058,7 @@ func TestRemoveFromAddressBook(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		err := e.RemoveFromAddressBook(t.Context(), &RemoveFromAddressBookRequest{Currency: currency.BTC, Type: AddressBookTypeWithdrawal, Address: liveForeignAddress})
 		requireRefusedOnMerits(t, err, "RemoveFromAddressBook")
 	})
@@ -1065,7 +1066,7 @@ func TestRemoveFromAddressBook(t *testing.T) {
 	arg := &RemoveFromAddressBookRequest{Currency: currency.BTC, Type: AddressBookTypeTransfer, Address: mockLegacyAddress}
 	t.Run("mocked", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
 		require.NoError(t, e.RemoveFromAddressBook(t.Context(), arg), "RemoveFromAddressBook must not error")
@@ -1123,7 +1124,7 @@ func TestSaveAddressBeneficiary(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		arg := testSaveAddressBeneficiaryRequest()
 		arg.Address = liveForeignAddress
 		_, err := e.SaveAddressBeneficiary(t.Context(), arg)
@@ -1132,7 +1133,7 @@ func TestSaveAddressBeneficiary(t *testing.T) {
 
 	t.Run("mocked", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
 		result, err := e.SaveAddressBeneficiary(t.Context(), testSaveAddressBeneficiaryRequest())
@@ -1182,14 +1183,14 @@ func TestSetAddressRequiresSecurityKey(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		_, err := e.SetAddressRequiresSecurityKey(t.Context(), &SetAddressRequiresSecurityKeyRequest{Currency: currency.BTC, Type: AddressBookTypeWithdrawal, Address: liveForeignAddress, RequiresSecurityKey: true})
 		requireRefusedOnMerits(t, err, "SetAddressRequiresSecurityKey")
 	})
 
 	t.Run("mocked", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
 		result, err := e.SetAddressRequiresSecurityKey(t.Context(), testLegacySecurityKeyRequest())
@@ -1282,7 +1283,7 @@ func TestSetClearanceOriginator(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		arg := testSetClearanceOriginatorRequest()
 		arg.Deposit.UserID = liveForeignID
 		_, err := e.SetClearanceOriginator(t.Context(), arg)
@@ -1291,7 +1292,7 @@ func TestSetClearanceOriginator(t *testing.T) {
 
 	t.Run("mocked", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
 		result, err := e.SetClearanceOriginator(t.Context(), testSetClearanceOriginatorRequest())
@@ -1312,7 +1313,7 @@ func TestSetCoinbaseSubaccountWithdrawalsAllowed(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		// false is Deribit's default, as nothing reads the setting back to restore
 		result, err := e.SetCoinbaseSubaccountWithdrawalsAllowed(t.Context(), false)
 		if requireAnsweredOnMerits(t, err, "SetCoinbaseSubaccountWithdrawalsAllowed") {
@@ -1322,7 +1323,7 @@ func TestSetCoinbaseSubaccountWithdrawalsAllowed(t *testing.T) {
 
 	t.Run("mocked", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
 		result, err := e.SetCoinbaseSubaccountWithdrawalsAllowed(t.Context(), true)
@@ -1384,14 +1385,14 @@ func TestSubmitTransferBetweenSubaccounts(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		_, err := e.SubmitTransferBetweenSubaccounts(t.Context(), &SubmitTransferBetweenSubaccountsRequest{Currency: currency.BTC, Amount: 0.0001, Destination: liveForeignID})
 		requireRefusedOnMerits(t, err, "SubmitTransferBetweenSubaccounts")
 	})
 
 	t.Run("mocked", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
 		result, err := e.SubmitTransferBetweenSubaccounts(t.Context(), testSubmitTransferBetweenSubaccountsRequest())
@@ -1438,14 +1439,14 @@ func TestSubmitTransferToSubaccount(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		_, err := e.SubmitTransferToSubaccount(t.Context(), &SubmitTransferToSubaccountRequest{Currency: currency.BTC, Amount: 0.0001, Destination: liveForeignID})
 		requireRefusedOnMerits(t, err, "SubmitTransferToSubaccount")
 	})
 
 	t.Run("mocked", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
 		result, err := e.SubmitTransferToSubaccount(t.Context(), testSubmitTransferToSubaccountRequest())
@@ -1480,14 +1481,14 @@ func TestSubmitTransferToUser(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		_, err := e.SubmitTransferToUser(t.Context(), &SubmitTransferToUserRequest{Currency: currency.BTC, Amount: 0.0001, Destination: liveForeignAddress})
 		requireRefusedOnMerits(t, err, "SubmitTransferToUser")
 	})
 
 	t.Run("mocked", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
 		result, err := e.SubmitTransferToUser(t.Context(), testSubmitTransferToUserRequest())
@@ -1541,7 +1542,7 @@ func TestUpdateInAddressBook(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		arg := testLegacyUpdateInAddressBookRequest()
 		arg.Address = liveForeignAddress
 		_, err := e.UpdateInAddressBook(t.Context(), arg)
@@ -1550,7 +1551,7 @@ func TestUpdateInAddressBook(t *testing.T) {
 
 	t.Run("mocked", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
 		result, err := e.UpdateInAddressBook(t.Context(), testLegacyUpdateInAddressBookRequest())
@@ -1658,7 +1659,7 @@ func TestWithdraw(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		arg := testLegacyWithdrawRequest()
 		arg.Address = liveForeignAddress
 		arg.Amount = 0.0001
@@ -1669,7 +1670,7 @@ func TestWithdraw(t *testing.T) {
 
 	t.Run("mocked", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
 		result, err := e.Withdraw(t.Context(), testLegacyWithdrawRequest())

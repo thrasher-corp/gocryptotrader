@@ -6,6 +6,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
@@ -16,7 +17,7 @@ func TestWebsocketAPIGetLiquiditySupportProgramParticipantConfig(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		ex, _ := newWebsocketTestExchange(t)
 		result, err := ex.WebsocketAPI().GetLiquiditySupportProgramParticipantConfig(t.Context())
 		if requireAnsweredOnMerits(t, err, "WebsocketAPI.GetLiquiditySupportProgramParticipantConfig") {
@@ -46,7 +47,7 @@ func TestWebsocketAPIGetLiquiditySupportProgramParticipants(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		ex, _ := newWebsocketTestExchange(t)
 		_, err := ex.WebsocketAPI().GetLiquiditySupportProgramParticipants(t.Context(), false)
 		require.NoError(t, err, "WebsocketAPI.GetLiquiditySupportProgramParticipants must not error")
@@ -74,7 +75,7 @@ func TestWebsocketAPIGetLiquiditySupportProgramParticipantsUsage(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		ex, _ := newWebsocketTestExchange(t)
 		result, err := ex.WebsocketAPI().GetLiquiditySupportProgramParticipantsUsage(t.Context(), 0)
 		require.NoError(t, err, "WebsocketAPI.GetLiquiditySupportProgramParticipantsUsage must not error")
@@ -103,7 +104,7 @@ func TestWebsocketAPIGetLiquiditySupportProgramUsage(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		ex, _ := newWebsocketTestExchange(t)
 		result, err := ex.WebsocketAPI().GetLiquiditySupportProgramUsage(t.Context())
 		if requireAnsweredOnMerits(t, err, "WebsocketAPI.GetLiquiditySupportProgramUsage") {

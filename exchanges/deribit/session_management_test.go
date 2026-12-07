@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 )
 
 func TestGetCancelOnDisconnect(t *testing.T) {
@@ -16,7 +17,7 @@ func TestGetCancelOnDisconnect(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetCancelOnDisconnect(t.Context())
 		require.NoError(t, err, "GetCancelOnDisconnect must not error")
 		assert.Equal(t, CancelOnDisconnectScopeAccount, result.Scope, "GetCancelOnDisconnect should return the account scope")

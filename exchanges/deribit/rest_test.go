@@ -193,23 +193,6 @@ func setTestCredentials(ex *Exchange, creds *accounts.Credentials) {
 	ex.SetCredentials(creds)
 }
 
-// skipLiveWithoutCredentials skips a live test of a private method when no credentials are set
-func skipLiveWithoutCredentials(t *testing.T) {
-	t.Helper()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
-}
-
-// skipLiveUnlessCanManipulate skips a live test that changes the account unless credentials are set and
-// canManipulateRealOrders allows it
-func skipLiveUnlessCanManipulate(t *testing.T) {
-	t.Helper()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
-}
-
 // skipLiveIfSecurityKeyChallenged skips a live case that Deribit answered with a security key challenge, as it does for
 // the methods it marks TFA required when the account has two-factor authentication, which the case cannot confirm
 func skipLiveIfSecurityKeyChallenged(t *testing.T, err error) {
@@ -518,7 +501,7 @@ func TestSendAuthenticatedHTTPRequest(t *testing.T) {
 	t.Parallel()
 	t.Run("account summary", func(t *testing.T) {
 		t.Parallel()
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		var result *AccountSummaryResponse
 		require.NoError(t, e.SendAuthenticatedHTTPRequest(t.Context(), nonMatchingEPL, "private/get_account_summary", map[string]any{"currency": "BTC", "extended": true}, &result), "SendAuthenticatedHTTPRequest must not error")
 		require.NotNil(t, result, "SendAuthenticatedHTTPRequest must decode the summary")

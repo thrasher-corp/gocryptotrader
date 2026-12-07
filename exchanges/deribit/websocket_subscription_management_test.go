@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/exchange/websocket"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 )
 
 // testPublicChannel is a public channel every subscription test can subscribe to without disturbing the others, which
@@ -47,7 +48,7 @@ func TestWebsocketAPISubscribePrivate(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		ex, _ := newWebsocketTestExchange(t)
 		result, err := ex.WebsocketAPI().SubscribePrivate(t.Context(), &PrivateSubscribeRequest{Channels: channels, Label: "gct"})
 		require.NoError(t, err, "WebsocketAPI.SubscribePrivate must not error")
@@ -122,7 +123,7 @@ func TestWebsocketAPIUnsubscribePrivate(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		ex, _ := newWebsocketTestExchange(t)
 		_, err := ex.WebsocketAPI().SubscribePrivate(t.Context(), &PrivateSubscribeRequest{Channels: channels})
 		require.NoError(t, err, "WebsocketAPI.SubscribePrivate must not error")
@@ -169,7 +170,7 @@ func TestWebsocketAPIUnsubscribeAllPrivate(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		// A websocket of its own, as unsubscribing everything would unsubscribe the channels other live tests subscribe
 		// on the shared one
 		ex, _ := newDedicatedWebsocketTestExchange(t, nil)

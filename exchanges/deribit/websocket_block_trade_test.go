@@ -6,6 +6,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 )
 
 func TestWebsocketAPIApproveBlockTrade(t *testing.T) {
@@ -15,7 +16,7 @@ func TestWebsocketAPIApproveBlockTrade(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		ex, _ := newWebsocketTestExchange(t)
 		arg := mockBlockTradeApprovalRequest()
 		arg.Nonce = liveForeignName
@@ -46,7 +47,7 @@ func TestWebsocketAPIExecuteBlockTrade(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		ex, _ := newWebsocketTestExchange(t)
 		arg := mockExecuteBlockTradeRequest()
 		arg.Nonce = liveForeignName
@@ -83,7 +84,7 @@ func TestWebsocketAPIGetBlockTrade(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		id := testBlockTradeID(t)
 		ex, _ := newWebsocketTestExchange(t)
 		result, err := ex.WebsocketAPI().GetBlockTrade(t.Context(), id)
@@ -113,7 +114,7 @@ func TestWebsocketAPIGetBlockTradeRequests(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		ex, _ := newWebsocketTestExchange(t)
 		result, err := ex.WebsocketAPI().GetBlockTradeRequests(t.Context(), "")
 		require.NoError(t, err, "WebsocketAPI.GetBlockTradeRequests must not error")
@@ -144,7 +145,7 @@ func TestWebsocketAPIGetBlockTrades(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		ex, _ := newWebsocketTestExchange(t)
 		result, err := ex.WebsocketAPI().GetBlockTrades(t.Context(), mockGetBlockTradesRequest())
 		require.NoError(t, err, "WebsocketAPI.GetBlockTrades must not error")
@@ -173,7 +174,7 @@ func TestWebsocketAPIGetBrokerClients(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		ex, _ := newWebsocketTestExchange(t)
 		result, err := ex.WebsocketAPI().GetBrokerClients(t.Context(), &GetBrokerClientsRequest{})
 		if requireAnsweredOnMerits(t, err, "WebsocketAPI.GetBrokerClients") {
@@ -203,7 +204,7 @@ func TestWebsocketAPIGetBrokerTradeRequests(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		ex, _ := newWebsocketTestExchange(t)
 		result, err := ex.WebsocketAPI().GetBrokerTradeRequests(t.Context())
 		if requireAnsweredOnMerits(t, err, "WebsocketAPI.GetBrokerTradeRequests") {
@@ -233,7 +234,7 @@ func TestWebsocketAPIGetBrokerTrades(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		ex, _ := newWebsocketTestExchange(t)
 		result, err := ex.WebsocketAPI().GetBrokerTrades(t.Context(), &GetBrokerTradesRequest{})
 		if requireAnsweredOnMerits(t, err, "WebsocketAPI.GetBrokerTrades") {
@@ -263,7 +264,7 @@ func TestWebsocketAPIInvalidateBlockTradeSignature(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		ex, _ := newWebsocketTestExchange(t)
 		verified, err := ex.WebsocketAPI().VerifyBlockTrade(t.Context(), liveVerifyBlockTradeRequest(t))
 		require.NoError(t, err, "WebsocketAPI.VerifyBlockTrade must sign a block trade to invalidate")
@@ -291,7 +292,7 @@ func TestWebsocketAPIRejectBlockTrade(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		ex, _ := newWebsocketTestExchange(t)
 		arg := mockBlockTradeApprovalRequest()
 		arg.Nonce = liveForeignName
@@ -322,7 +323,7 @@ func TestWebsocketAPISimulateBlockTrade(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		arg := &SimulateBlockTradeRequest{Role: BlockTradeRoleMaker, Trades: liveBlockTradeLegs(t)}
 		ex, _ := newWebsocketTestExchange(t)
 		_, err := ex.WebsocketAPI().SimulateBlockTrade(t.Context(), arg)
@@ -351,7 +352,7 @@ func TestWebsocketAPIVerifyBlockTrade(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		arg := liveVerifyBlockTradeRequest(t)
 		ex, _ := newWebsocketTestExchange(t)
 		result, err := ex.WebsocketAPI().VerifyBlockTrade(t.Context(), arg)

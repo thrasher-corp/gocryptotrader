@@ -36,6 +36,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/orderbook"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/ticker"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/trade"
@@ -1280,7 +1281,7 @@ func TestUpdateAccountBalances(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		ex := newTestExchange(t)
 		subAccounts, err := ex.UpdateAccountBalances(t.Context(), asset.Futures)
 		require.NoError(t, err, "UpdateAccountBalances must not error")
@@ -1888,7 +1889,7 @@ func TestGetCachedCurrencyBalances(t *testing.T) {
 
 func TestValidateAPICredentials(t *testing.T) {
 	t.Parallel()
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	assert.NoError(t, newTestExchange(t).ValidateAPICredentials(t.Context(), asset.Futures), "ValidateAPICredentials should not error")
 }
 
@@ -1942,7 +1943,7 @@ func TestGetAccountFundingHistory(t *testing.T) {
 	}
 	assert.Equal(t, expFunding, funding, "GetAccountFundingHistory should convert the deposit and the withdrawal, with its transaction ID and network")
 
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	history, err := e.GetAccountFundingHistory(t.Context())
 	require.NoError(t, err, "GetAccountFundingHistory must not error")
 	if !mockTests {
@@ -1995,7 +1996,7 @@ func TestGetWithdrawalsHistory(t *testing.T) {
 	}}
 	assert.Equal(t, expWithdrawals, withdrawals, "GetWithdrawalsHistory should convert a withdrawal's transaction ID and network")
 
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	history, err := e.GetWithdrawalsHistory(t.Context(), currency.BTC, asset.Futures)
 	require.NoError(t, err, "GetWithdrawalsHistory must not error")
 	if mockTests {
@@ -2435,12 +2436,15 @@ func TestSubmitOrder(t *testing.T) {
 		}
 	})
 
-	skipLiveUnlessCanManipulate(t)
 	if !mockTests {
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		resp, err := e.SubmitOrder(t.Context(), newLiveWrapperOrder(t))
 		require.NoError(t, err, "SubmitOrder must not error")
 		assert.Equal(t, order.Open, resp.Status, "SubmitOrder should leave the order open")
 		return
+	}
+	if e.HTTPRecording {
+		t.Skip("the recorded replies are checked in mock mode")
 	}
 	for _, s := range []*order.Submit{mockWrapperBuySubmit(), mockWrapperSellSubmit()} {
 		t.Run(s.Type.Lower()+" "+s.Side.Lower(), func(t *testing.T) {
@@ -3235,7 +3239,7 @@ func TestModifyOrder(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		placed, err := e.SubmitOrder(t.Context(), newLiveWrapperOrder(t))
 		require.NoError(t, err, "SubmitOrder must not error")
 		resp, err := e.ModifyOrder(t.Context(), &order.Modify{OrderID: placed.OrderID, Pair: placed.Pair, AssetType: asset.Futures, Price: placed.Price - 10, TimeInForce: order.PostOnly})
@@ -3246,7 +3250,7 @@ func TestModifyOrder(t *testing.T) {
 
 	t.Run("mocked", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
 		futuresPair := wrapperTestPair(t, asset.Futures)
@@ -3356,12 +3360,15 @@ func TestCancelOrder(t *testing.T) {
 	t.Parallel()
 	assert.ErrorIs(t, e.CancelOrder(t.Context(), &order.Cancel{}), order.ErrOrderIDNotSet, "CancelOrder should reject an order without an ID")
 
-	skipLiveUnlessCanManipulate(t)
 	if !mockTests {
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		placed, err := e.SubmitOrder(t.Context(), newLiveWrapperOrder(t))
 		require.NoError(t, err, "SubmitOrder must not error")
 		assert.NoError(t, e.CancelOrder(t.Context(), &order.Cancel{OrderID: placed.OrderID, Pair: placed.Pair, AssetType: asset.Futures}), "CancelOrder should not error")
 		return
+	}
+	if e.HTTPRecording {
+		t.Skip("the recorded replies are checked in mock mode")
 	}
 	assert.NoError(t, e.CancelOrder(t.Context(), &order.Cancel{OrderID: mockWrapperCancelOrderID, AssetType: asset.Futures}), "CancelOrder should not error")
 }
@@ -3492,14 +3499,17 @@ func TestCancelAllOrders(t *testing.T) {
 	require.NoError(t, err, "CancelAllOrders must not error for several execution reports")
 	assert.Equal(t, map[string]string{"31533713612": "cancelled", "31533713613": "cancelled", "BTC-SLIS-12": "untriggered"}, cancelled.Status, "CancelAllOrders should report each order's state as Deribit sends it")
 
-	skipLiveUnlessCanManipulate(t)
 	if !mockTests {
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		placed, err := e.SubmitOrder(t.Context(), newLiveWrapperOrder(t))
 		require.NoError(t, err, "SubmitOrder must not error")
 		resp, err := e.CancelAllOrders(t.Context(), &order.Cancel{Pair: placed.Pair, AssetType: asset.Futures, Type: order.AnyType})
 		require.NoError(t, err, "CancelAllOrders must not error")
 		assert.Contains(t, resp.Status, placed.OrderID, "CancelAllOrders should cancel the pair's order")
 		return
+	}
+	if e.HTTPRecording {
+		t.Skip("the recorded replies are checked in mock mode")
 	}
 	exp := map[string]string{"BTC_USDC-13133482": "cancelled"}
 	resp, err := e.CancelAllOrders(t.Context(), &order.Cancel{Pair: wrapperTestPair(t, asset.Futures), AssetType: asset.Futures, Type: order.AnyType})
@@ -3631,7 +3641,7 @@ func TestGetOrderInfo(t *testing.T) {
 		})
 	}
 
-	skipLiveUnlessCanManipulate(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	if !mockTests {
 		placed, err := e.SubmitOrder(t.Context(), newLiveWrapperOrder(t))
 		require.NoError(t, err, "SubmitOrder must not error")
@@ -3695,7 +3705,7 @@ func TestGetDepositAddress(t *testing.T) {
 	require.NoError(t, err, "GetDepositAddress must not error for an address on a network when none was requested")
 	assert.Equal(t, &deposit.Address{Address: "0x742d35Cc6634C0532925a3b844Bc454e4438f44e", Chain: "networks/ethereum-mainnet"}, address, "GetDepositAddress should return the network Deribit reports when none was requested")
 
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	address, err = e.GetDepositAddress(t.Context(), currency.BTC, "", "")
 	require.NoError(t, err, "GetDepositAddress must not error")
 	if mockTests {
@@ -3817,7 +3827,7 @@ func TestWithdrawCryptocurrencyFunds(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		req := mockWrapperWithdrawRequest()
 		req.Amount = 0.0001
 		req.Crypto.Address = liveForeignAddress
@@ -3827,7 +3837,7 @@ func TestWithdrawCryptocurrencyFunds(t *testing.T) {
 
 	t.Run("mocked", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
 		resp, err := e.WithdrawCryptocurrencyFunds(t.Context(), mockWrapperWithdrawRequest())
@@ -3885,7 +3895,7 @@ func TestGetActiveOrders(t *testing.T) {
 		assert.Equal(t, map[string]order.Status{"open": order.Open, "bumped": order.PartiallyFilled}, statuses, "GetActiveOrders should return a speed bumped order as an open one")
 	})
 
-	skipLiveUnlessCanManipulate(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	if !mockTests {
 		placed, err := e.SubmitOrder(t.Context(), newLiveWrapperOrder(t))
 		require.NoError(t, err, "SubmitOrder must not error")
@@ -3978,7 +3988,7 @@ func TestGetOrderHistory(t *testing.T) {
 		})
 	}
 
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	pair := wrapperTestPair(t, asset.Futures)
 	orders, err := e.GetOrderHistory(t.Context(), &order.MultiOrderRequest{AssetType: asset.Futures, Side: order.AnySide, Type: order.AnyType, Pairs: currency.Pairs{pair}})
 	require.NoError(t, err, "GetOrderHistory must not error")
@@ -4398,7 +4408,7 @@ func TestGetFuturesPositionSummary(t *testing.T) {
 		})
 	}
 
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	pair := wrapperTestPair(t, asset.Futures)
 	summary, err := e.GetFuturesPositionSummary(t.Context(), &futures.PositionSummaryRequest{Asset: asset.Futures, Pair: pair})
 	require.NoError(t, err, "GetFuturesPositionSummary must not error")
@@ -4666,7 +4676,7 @@ func TestAuthenticateWebsocket(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		ex, _ := newWebsocketTestExchange(t)
 		require.NoError(t, ex.AuthenticateWebsocket(t.Context()), "AuthenticateWebsocket must not error")
 		assert.True(t, ex.Websocket.CanUseAuthenticatedEndpoints(), "AuthenticateWebsocket should allow authenticated requests")

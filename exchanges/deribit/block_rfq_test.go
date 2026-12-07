@@ -11,6 +11,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
@@ -467,14 +468,14 @@ func TestAcceptBlockRFQ(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		_, err := e.AcceptBlockRFQ(t.Context(), liveForeignAcceptBlockRFQRequest())
 		requireRefusedOnMerits(t, err, "AcceptBlockRFQ")
 	})
 
 	t.Run("mocked", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
 		result, err := e.AcceptBlockRFQ(t.Context(), mockAcceptBlockRFQRequest())
@@ -544,14 +545,14 @@ func TestAddBlockRFQQuote(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		_, err := e.AddBlockRFQQuote(t.Context(), liveForeignAddBlockRFQQuoteRequest())
 		requireRefusedOnMerits(t, err, "AddBlockRFQQuote")
 	})
 
 	t.Run("mocked", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
 		result, err := e.AddBlockRFQQuote(t.Context(), mockAddBlockRFQQuoteRequest())
@@ -575,7 +576,7 @@ func TestCancelAllBlockRFQQuotes(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		// The account's open Block RFQ quotes, if any, are cancelled
 		result, err := e.CancelAllBlockRFQQuotes(t.Context(), &CancelAllBlockRFQQuotesRequest{})
 		require.NoError(t, err, "CancelAllBlockRFQQuotes must not error")
@@ -584,7 +585,7 @@ func TestCancelAllBlockRFQQuotes(t *testing.T) {
 
 	t.Run("mocked", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
 		result, err := e.CancelAllBlockRFQQuotes(t.Context(), &CancelAllBlockRFQQuotesRequest{BlockRFQID: 154})
@@ -609,7 +610,7 @@ func TestCancelBlockRFQ(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		created, err := e.CreateBlockRFQ(t.Context(), liveCreateBlockRFQRequest())
 		require.NoError(t, err, "CreateBlockRFQ must create a Block RFQ to cancel")
 		result, err := e.CancelBlockRFQ(t.Context(), created.BlockRFQID)
@@ -619,7 +620,7 @@ func TestCancelBlockRFQ(t *testing.T) {
 
 	t.Run("mocked", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
 		result, err := e.CancelBlockRFQ(t.Context(), mockCancelBlockRFQID)
@@ -645,14 +646,14 @@ func TestCancelBlockRFQQuote(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		_, err := e.CancelBlockRFQQuote(t.Context(), &CancelBlockRFQQuoteRequest{BlockRFQQuoteID: liveForeignID})
 		requireRefusedOnMerits(t, err, "CancelBlockRFQQuote")
 	})
 
 	t.Run("mocked", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
 		result, err := e.CancelBlockRFQQuote(t.Context(), mockCancelBlockRFQQuoteRequest())
@@ -676,14 +677,14 @@ func TestCancelBlockRFQTrigger(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		_, err := e.CancelBlockRFQTrigger(t.Context(), liveForeignID)
 		requireRefusedOnMerits(t, err, "CancelBlockRFQTrigger")
 	})
 
 	t.Run("mocked", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
 		result, err := e.CancelBlockRFQTrigger(t.Context(), mockCancelBlockRFQTriggerID)
@@ -721,7 +722,7 @@ func TestCreateBlockRFQ(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		result, err := e.CreateBlockRFQ(t.Context(), liveCreateBlockRFQRequest())
 		require.NoError(t, err, "CreateBlockRFQ must not error")
 		_, err = e.CancelBlockRFQ(t.Context(), result.BlockRFQID)
@@ -730,7 +731,7 @@ func TestCreateBlockRFQ(t *testing.T) {
 
 	t.Run("mocked", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
 		result, err := e.CreateBlockRFQ(t.Context(), mockCreateBlockRFQRequest())
@@ -770,14 +771,14 @@ func TestEditBlockRFQQuote(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		_, err := e.EditBlockRFQQuote(t.Context(), liveForeignEditBlockRFQQuoteRequest())
 		requireRefusedOnMerits(t, err, "EditBlockRFQQuote")
 	})
 
 	t.Run("mocked", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
 		result, err := e.EditBlockRFQQuote(t.Context(), mockEditBlockRFQQuoteRequest())
@@ -798,7 +799,7 @@ func TestGetBlockRFQMakers(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetBlockRFQMakers(t.Context())
 		require.NoError(t, err, "GetBlockRFQMakers must not error")
 		assert.NotEmpty(t, result, "GetBlockRFQMakers should return the makers' aliases")
@@ -828,7 +829,7 @@ func TestGetBlockRFQQuotes(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetBlockRFQQuotes(t.Context(), &GetBlockRFQQuotesRequest{})
 		require.NoError(t, err, "GetBlockRFQQuotes must not error")
 		for i := range result {
@@ -857,7 +858,7 @@ func TestGetBlockRFQUserInfo(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetBlockRFQUserInfo(t.Context())
 		require.NoError(t, err, "GetBlockRFQUserInfo must not error")
 		assert.NotEmpty(t, result.Users, "GetBlockRFQUserInfo should return the account's users")
@@ -893,7 +894,7 @@ func TestGetBlockRFQs(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetBlockRFQs(t.Context(), mockGetBlockRFQsRequest())
 		require.NoError(t, err, "GetBlockRFQs must not error")
 		for i := range result.BlockRFQs {

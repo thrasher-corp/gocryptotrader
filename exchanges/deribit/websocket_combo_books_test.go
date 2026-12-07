@@ -8,6 +8,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/exchange/websocket"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 )
 
 func TestWebsocketAPICreateCombo(t *testing.T) {
@@ -20,7 +21,7 @@ func TestWebsocketAPICreateCombo(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		ex, _ := newWebsocketTestExchange(t)
 		result, err := ex.WebsocketAPI().CreateCombo(t.Context(), testComboTrades(t))
 		require.NoError(t, err, "WebsocketAPI.CreateCombo must not error")
@@ -55,7 +56,7 @@ func TestWebsocketAPIGetLegPrices(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		ex, _ := newWebsocketTestExchange(t)
 		result, err := ex.WebsocketAPI().GetLegPrices(t.Context(), testLegPricesRequest(t))
 		require.NoError(t, err, "WebsocketAPI.GetLegPrices must not error")

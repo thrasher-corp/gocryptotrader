@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/currency"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 )
 
 func TestWebsocketAPIBuy(t *testing.T) {
@@ -16,7 +17,7 @@ func TestWebsocketAPIBuy(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		ex, _ := newWebsocketTestExchange(t)
 		result, err := ex.WebsocketAPI().Buy(t.Context(), newLiveTradingOrderRequest(t, DirectionBuy))
 		require.NoError(t, err, "WebsocketAPI.Buy must not error")
@@ -45,7 +46,7 @@ func TestWebsocketAPICancelOrderByID(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		ex, _ := newWebsocketTestExchange(t)
 		_, order := placeLiveTradingOrder(t)
 		result, err := ex.WebsocketAPI().CancelOrderByID(t.Context(), order.OrderID)
@@ -74,7 +75,7 @@ func TestWebsocketAPICancelAll(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		ex, _ := newWebsocketTestExchange(t)
 		placeLiveTradingOrder(t)
 		result, err := ex.WebsocketAPI().CancelAll(t.Context(), &CancelAllRequest{})
@@ -102,7 +103,7 @@ func TestWebsocketAPICancelAllByCurrency(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		ex, _ := newWebsocketTestExchange(t)
 		placeLiveTradingOrder(t)
 		result, err := ex.WebsocketAPI().CancelAllByCurrency(t.Context(), &CancelAllByCurrencyRequest{Currency: currency.BTC, Kind: KindFuture})
@@ -130,7 +131,7 @@ func TestWebsocketAPICancelAllByCurrencyPair(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		ex, _ := newWebsocketTestExchange(t)
 		placeLiveTradingOrder(t)
 		result, err := ex.WebsocketAPI().CancelAllByCurrencyPair(t.Context(), &CancelAllByCurrencyPairRequest{CurrencyPair: liveTradingIndexName, Kind: KindFuture})
@@ -158,7 +159,7 @@ func TestWebsocketAPICancelAllByInstrument(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		ex, _ := newWebsocketTestExchange(t)
 		placeLiveTradingOrder(t)
 		result, err := ex.WebsocketAPI().CancelAllByInstrument(t.Context(), &CancelAllByInstrumentRequest{InstrumentName: liveTradingInstrument})
@@ -186,7 +187,7 @@ func TestWebsocketAPICancelAllByKindOrType(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		ex, _ := newWebsocketTestExchange(t)
 		placeLiveTradingOrder(t)
 		result, err := ex.WebsocketAPI().CancelAllByKindOrType(t.Context(), &CancelAllByKindOrTypeRequest{Currencies: []currency.Code{currency.BTC}, Kind: KindFuture})
@@ -215,7 +216,7 @@ func TestWebsocketAPICancelByLabel(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		ex, _ := newWebsocketTestExchange(t)
 		placed, _ := placeLiveTradingOrder(t)
 		result, err := ex.WebsocketAPI().CancelByLabel(t.Context(), &CancelByLabelRequest{Label: placed.Label, Currency: currency.BTC})
@@ -245,7 +246,7 @@ func TestWebsocketAPICancelQuotes(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		ex, _ := newWebsocketTestExchange(t)
 		result, err := ex.WebsocketAPI().CancelQuotes(t.Context(), &CancelQuotesRequest{CancelType: "quote_set_id", QuoteSetID: liveForeignName, Currency: currency.BTC})
 		if requireAnsweredOnMerits(t, err, "WebsocketAPI.CancelQuotes") {
@@ -275,7 +276,7 @@ func TestWebsocketAPIClosePosition(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		ex, _ := newWebsocketTestExchange(t)
 		_, err := ex.WebsocketAPI().ClosePosition(t.Context(), newLiveTradingClosePositionRequest(t))
 		requireAnsweredOnMerits(t, err, "WebsocketAPI.ClosePosition")
@@ -303,7 +304,7 @@ func TestWebsocketAPIEditOrder(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		ex, _ := newWebsocketTestExchange(t)
 		placed, order := placeLiveTradingOrder(t)
 		arg := &EditOrderRequest{OrderID: order.OrderID, Amount: placed.Amount, Price: placed.Price - 10, PostOnly: new(true), RejectPostOnly: true}
@@ -369,7 +370,7 @@ func TestWebsocketAPIEditOrderByLabel(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		ex, _ := newWebsocketTestExchange(t)
 		placed, _ := placeLiveTradingOrder(t)
 		arg := &EditOrderByLabelRequest{InstrumentName: placed.InstrumentName, Label: placed.Label, Amount: placed.Amount, Price: placed.Price - 10, PostOnly: new(true), RejectPostOnly: true}
@@ -435,7 +436,7 @@ func TestWebsocketAPIGetMargins(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		ex, _ := newWebsocketTestExchange(t)
 		result, err := ex.WebsocketAPI().GetMargins(t.Context(), &MarginsRequest{InstrumentName: liveTradingInstrument, Amount: liveTradingOrderAmount, Price: getLiveTradingTicker(t).MarkPrice})
 		require.NoError(t, err, "WebsocketAPI.GetMargins must not error")
@@ -464,7 +465,7 @@ func TestWebsocketAPIGetMarketMakerProtectionConfig(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		ex, _ := newWebsocketTestExchange(t)
 		_, err := ex.WebsocketAPI().GetMarketMakerProtectionConfig(t.Context(), &MarketMakerProtectionGroupRequest{})
 		require.NoError(t, err, "WebsocketAPI.GetMarketMakerProtectionConfig must not error")
@@ -492,7 +493,7 @@ func TestWebsocketAPIGetMarketMakerProtectionStatus(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		ex, _ := newWebsocketTestExchange(t)
 		_, err := ex.WebsocketAPI().GetMarketMakerProtectionStatus(t.Context(), &MarketMakerProtectionGroupRequest{})
 		require.NoError(t, err, "WebsocketAPI.GetMarketMakerProtectionStatus must not error")
@@ -520,7 +521,7 @@ func TestWebsocketAPIGetOpenOrders(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		ex, _ := newWebsocketTestExchange(t)
 		_, err := ex.WebsocketAPI().GetOpenOrders(t.Context(), &OpenOrdersRequest{})
 		require.NoError(t, err, "WebsocketAPI.GetOpenOrders must not error")
@@ -548,7 +549,7 @@ func TestWebsocketAPIGetOpenOrdersByCurrency(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		ex, _ := newWebsocketTestExchange(t)
 		_, err := ex.WebsocketAPI().GetOpenOrdersByCurrency(t.Context(), mockOpenOrdersByCurrencyRequest())
 		require.NoError(t, err, "WebsocketAPI.GetOpenOrdersByCurrency must not error")
@@ -576,7 +577,7 @@ func TestWebsocketAPIGetOpenOrdersByInstrument(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		ex, _ := newWebsocketTestExchange(t)
 		_, err := ex.WebsocketAPI().GetOpenOrdersByInstrument(t.Context(), &OpenOrdersByInstrumentRequest{InstrumentName: liveTradingInstrument})
 		require.NoError(t, err, "WebsocketAPI.GetOpenOrdersByInstrument must not error")
@@ -604,7 +605,7 @@ func TestWebsocketAPIGetOpenOrdersByLabel(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		ex, _ := newWebsocketTestExchange(t)
 		_, err := ex.WebsocketAPI().GetOpenOrdersByLabel(t.Context(), mockOpenOrdersByLabelRequest())
 		require.NoError(t, err, "WebsocketAPI.GetOpenOrdersByLabel must not error")
@@ -632,7 +633,7 @@ func TestWebsocketAPIGetOrderHistoryByCurrency(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		ex, _ := newWebsocketTestExchange(t)
 		result, err := ex.WebsocketAPI().GetOrderHistoryByCurrency(t.Context(), mockOrderHistoryByCurrencyRequest())
 		require.NoError(t, err, "WebsocketAPI.GetOrderHistoryByCurrency must not error")
@@ -661,7 +662,7 @@ func TestWebsocketAPIGetOrderHistoryByInstrument(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		ex, _ := newWebsocketTestExchange(t)
 		result, err := ex.WebsocketAPI().GetOrderHistoryByInstrument(t.Context(), mockOrderHistoryByInstrumentRequest())
 		require.NoError(t, err, "WebsocketAPI.GetOrderHistoryByInstrument must not error")
@@ -690,7 +691,7 @@ func TestWebsocketAPIGetOrderMarginByIDs(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		ex, _ := newWebsocketTestExchange(t)
 		_, order := placeLiveTradingOrder(t)
 		result, err := ex.WebsocketAPI().GetOrderMarginByIDs(t.Context(), []string{order.OrderID})
@@ -720,7 +721,7 @@ func TestWebsocketAPIGetOrderState(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		ex, _ := newWebsocketTestExchange(t)
 		_, order := placeLiveTradingOrder(t)
 		orderID := order.OrderID
@@ -751,7 +752,7 @@ func TestWebsocketAPIGetOrderStateByLabel(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		ex, _ := newWebsocketTestExchange(t)
 		_, err := ex.WebsocketAPI().GetOrderStateByLabel(t.Context(), mockOrderStateByLabelRequest())
 		require.NoError(t, err, "WebsocketAPI.GetOrderStateByLabel must not error")
@@ -779,7 +780,7 @@ func TestWebsocketAPIGetSettlementHistoryByCurrency(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		ex, _ := newWebsocketTestExchange(t)
 		result, err := ex.WebsocketAPI().GetSettlementHistoryByCurrency(t.Context(), &SettlementHistoryByCurrencyRequest{Currency: currency.BTC, Count: 1})
 		require.NoError(t, err, "WebsocketAPI.GetSettlementHistoryByCurrency must not error")
@@ -808,7 +809,7 @@ func TestWebsocketAPIGetSettlementHistoryByInstrument(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		ex, _ := newWebsocketTestExchange(t)
 		result, err := ex.WebsocketAPI().GetSettlementHistoryByInstrument(t.Context(), &SettlementHistoryByInstrumentRequest{InstrumentName: liveTradingInstrument, Count: 1})
 		require.NoError(t, err, "WebsocketAPI.GetSettlementHistoryByInstrument must not error")
@@ -837,7 +838,7 @@ func TestWebsocketAPIGetTriggerOrderHistory(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		ex, _ := newWebsocketTestExchange(t)
 		result, err := ex.WebsocketAPI().GetTriggerOrderHistory(t.Context(), &TriggerOrderHistoryRequest{Currency: currency.BTC, Count: 1})
 		require.NoError(t, err, "WebsocketAPI.GetTriggerOrderHistory must not error")
@@ -866,7 +867,7 @@ func TestWebsocketAPIGetUserTradesByCurrency(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		ex, _ := newWebsocketTestExchange(t)
 		result, err := ex.WebsocketAPI().GetUserTradesByCurrency(t.Context(), &UserTradesByCurrencyRequest{Currency: currency.BTC, Count: 1})
 		require.NoError(t, err, "WebsocketAPI.GetUserTradesByCurrency must not error")
@@ -895,7 +896,7 @@ func TestWebsocketAPIGetUserTradesByCurrencyAndTime(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		ex, _ := newWebsocketTestExchange(t)
 		result, err := ex.WebsocketAPI().GetUserTradesByCurrencyAndTime(t.Context(), &UserTradesByCurrencyAndTimeRequest{Currency: currency.BTC, StartTime: time.Now().Add(-24 * time.Hour), EndTime: time.Now(), Count: 1})
 		require.NoError(t, err, "WebsocketAPI.GetUserTradesByCurrencyAndTime must not error")
@@ -924,7 +925,7 @@ func TestWebsocketAPIGetUserTradesByInstrument(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		ex, _ := newWebsocketTestExchange(t)
 		result, err := ex.WebsocketAPI().GetUserTradesByInstrument(t.Context(), &UserTradesByInstrumentRequest{InstrumentName: liveTradingInstrument, Count: 1})
 		require.NoError(t, err, "WebsocketAPI.GetUserTradesByInstrument must not error")
@@ -953,7 +954,7 @@ func TestWebsocketAPIGetUserTradesByInstrumentAndTime(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		ex, _ := newWebsocketTestExchange(t)
 		result, err := ex.WebsocketAPI().GetUserTradesByInstrumentAndTime(t.Context(), &UserTradesByInstrumentAndTimeRequest{InstrumentName: liveTradingInstrument, StartTime: time.Now().Add(-24 * time.Hour), EndTime: time.Now(), Count: 1})
 		require.NoError(t, err, "WebsocketAPI.GetUserTradesByInstrumentAndTime must not error")
@@ -982,7 +983,7 @@ func TestWebsocketAPIGetUserTradesByOrder(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		ex, _ := newWebsocketTestExchange(t)
 		_, order := placeLiveTradingOrder(t)
 		result, err := ex.WebsocketAPI().GetUserTradesByOrder(t.Context(), &UserTradesByOrderRequest{OrderID: order.OrderID})
@@ -1013,7 +1014,7 @@ func TestWebsocketAPIMassQuote(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		ex, _ := newWebsocketTestExchange(t)
 		_, err := ex.WebsocketAPI().MassQuote(t.Context(), newLiveTradingMassQuoteRequest())
 		cancelLiveTradingQuoteIfPlaced(t, err)
@@ -1042,7 +1043,7 @@ func TestWebsocketAPIMovePositions(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		ex, _ := newWebsocketTestExchange(t)
 		_, err := ex.WebsocketAPI().MovePositions(t.Context(), newLiveTradingMovePositionsRequest(t))
 		requireRefusedOnMerits(t, err, "WebsocketAPI.MovePositions")
@@ -1070,7 +1071,7 @@ func TestWebsocketAPIResetMarketMakerProtection(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		ex, _ := newWebsocketTestExchange(t)
 		setLiveTradingMarketMakerProtectionConfig(t, e.SetMarketMakerProtectionConfig)
 		arg := &MarketMakerProtectionGroupRequest{IndexName: liveTradingIndexName}
@@ -1098,7 +1099,7 @@ func TestWebsocketAPISell(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		ex, _ := newWebsocketTestExchange(t)
 		result, err := ex.WebsocketAPI().Sell(t.Context(), newLiveTradingOrderRequest(t, DirectionSell))
 		require.NoError(t, err, "WebsocketAPI.Sell must not error")
@@ -1127,7 +1128,7 @@ func TestWebsocketAPISetMarketMakerProtectionConfig(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		ex, _ := newWebsocketTestExchange(t)
 		result := setLiveTradingMarketMakerProtectionConfig(t, ex.WebsocketAPI().SetMarketMakerProtectionConfig)
 		assert.NotEmpty(t, result, "WebsocketAPI.SetMarketMakerProtectionConfig should return the configuration")

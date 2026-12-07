@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
@@ -57,7 +58,7 @@ func TestGetLiquiditySupportProgramParticipantConfig(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetLiquiditySupportProgramParticipantConfig(t.Context())
 		if requireAnsweredOnMerits(t, err, "GetLiquiditySupportProgramParticipantConfig") {
 			assert.NotNil(t, result, "GetLiquiditySupportProgramParticipantConfig should return the participant's configuration")
@@ -92,7 +93,7 @@ func TestGetLiquiditySupportProgramParticipants(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		_, err := e.GetLiquiditySupportProgramParticipants(t.Context(), false)
 		require.NoError(t, err, "GetLiquiditySupportProgramParticipants must not error")
 	})
@@ -130,7 +131,7 @@ func TestGetLiquiditySupportProgramParticipantsUsage(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetLiquiditySupportProgramParticipantsUsage(t.Context(), 0)
 		require.NoError(t, err, "GetLiquiditySupportProgramParticipantsUsage must not error")
 		assert.NotZero(t, result.CooldownPeriod, "GetLiquiditySupportProgramParticipantsUsage should return the cooldown period")
@@ -159,7 +160,7 @@ func TestGetLiquiditySupportProgramUsage(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetLiquiditySupportProgramUsage(t.Context())
 		if requireAnsweredOnMerits(t, err, "GetLiquiditySupportProgramUsage") {
 			assert.NotNil(t, result, "GetLiquiditySupportProgramUsage should return the participant's usage")

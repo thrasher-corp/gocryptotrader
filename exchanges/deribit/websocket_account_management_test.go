@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/exchange/websocket"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 )
 
 func TestWebsocketAPIChangeAPIKeyName(t *testing.T) {
@@ -19,7 +20,7 @@ func TestWebsocketAPIChangeAPIKeyName(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		ex, _ := newWebsocketTestExchange(t)
 		arg := testChangeAPIKeyNameRequest(t)
 		result, err := ex.WebsocketAPI().ChangeAPIKeyName(t.Context(), arg)
@@ -52,7 +53,7 @@ func TestWebsocketAPIChangeMarginModel(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		ex, _ := newWebsocketTestExchange(t)
 		result, err := ex.WebsocketAPI().ChangeMarginModel(t.Context(), testChangeMarginModelRequest())
 		require.NoError(t, err, "WebsocketAPI.ChangeMarginModel must not error")
@@ -82,7 +83,7 @@ func TestWebsocketAPIChangeScopeInAPIKey(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		ex, _ := newWebsocketTestExchange(t)
 		arg := testChangeScopeInAPIKeyRequest(t)
 		result, err := ex.WebsocketAPI().ChangeScopeInAPIKey(t.Context(), arg)
@@ -116,7 +117,7 @@ func TestWebsocketAPIChangeSubaccountName(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		ex, _ := newWebsocketTestExchange(t)
 		arg := testChangeSubaccountNameRequest(t)
 		require.NoError(t, ex.WebsocketAPI().ChangeSubaccountName(t.Context(), arg), "WebsocketAPI.ChangeSubaccountName must not error")
@@ -145,7 +146,7 @@ func TestWebsocketAPICreateAPIKey(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		ex, _ := newWebsocketTestExchange(t)
 		result, err := ex.WebsocketAPI().CreateAPIKey(t.Context(), liveTestAPIKeyRequest())
 		skipLiveIfSecurityKeyChallenged(t, err)
@@ -190,7 +191,7 @@ func TestWebsocketAPICreateSubaccount(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		skipLiveIfSecurityKeysEnabled(t)
 		ex, _ := newWebsocketTestExchange(t)
 		result, err := ex.WebsocketAPI().CreateSubaccount(t.Context())
@@ -225,7 +226,7 @@ func TestWebsocketAPIDeleteMember(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		ex, _ := newWebsocketTestExchange(t)
 		_, err := ex.WebsocketAPI().DeleteMember(t.Context(), liveForeignID)
 		requireRefusedOnMerits(t, err, "WebsocketAPI.DeleteMember")
@@ -254,7 +255,7 @@ func TestWebsocketAPIDisableAPIKey(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		ex, _ := newWebsocketTestExchange(t)
 		id := testAPIKeyID(t)
 		result, err := ex.WebsocketAPI().DisableAPIKey(t.Context(), id)
@@ -287,7 +288,7 @@ func TestWebsocketAPIEditAPIKey(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		ex, _ := newWebsocketTestExchange(t)
 		arg := testEditAPIKeyRequest(t)
 		result, err := ex.WebsocketAPI().EditAPIKey(t.Context(), arg)
@@ -321,7 +322,7 @@ func TestWebsocketAPIEnableAffiliateProgram(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		ex, _ := newWebsocketTestExchange(t)
 		info, err := ex.WebsocketAPI().GetAffiliateProgramInfo(t.Context())
 		require.NoError(t, err, "WebsocketAPI.GetAffiliateProgramInfo must not error")
@@ -352,7 +353,7 @@ func TestWebsocketAPIEnableAPIKey(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		ex, _ := newWebsocketTestExchange(t)
 		id := testAPIKeyID(t)
 		result, err := ex.WebsocketAPI().EnableAPIKey(t.Context(), id)
@@ -384,7 +385,7 @@ func TestWebsocketAPIGetAccessLog(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		ex, _ := newWebsocketTestExchange(t)
 		result, err := ex.WebsocketAPI().GetAccessLog(t.Context(), &GetAccessLogRequest{Count: mockAccessLogCount})
 		require.NoError(t, err, "WebsocketAPI.GetAccessLog must not error")
@@ -414,7 +415,7 @@ func TestWebsocketAPIGetAccountSummaries(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		ex, _ := newWebsocketTestExchange(t)
 		result, err := ex.WebsocketAPI().GetAccountSummaries(t.Context(), &GetAccountSummariesRequest{Extended: true})
 		require.NoError(t, err, "WebsocketAPI.GetAccountSummaries must not error")
@@ -445,7 +446,7 @@ func TestWebsocketAPIGetAccountSummary(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		ex, _ := newWebsocketTestExchange(t)
 		result, err := ex.WebsocketAPI().GetAccountSummary(t.Context(), arg)
 		require.NoError(t, err, "WebsocketAPI.GetAccountSummary must not error")
@@ -476,7 +477,7 @@ func TestWebsocketAPIGetAffiliateProgramInfo(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		ex, _ := newWebsocketTestExchange(t)
 		result, err := ex.WebsocketAPI().GetAffiliateProgramInfo(t.Context())
 		require.NoError(t, err, "WebsocketAPI.GetAffiliateProgramInfo must not error")
@@ -506,7 +507,7 @@ func TestWebsocketAPIGetAccountCurrencies(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		ex, _ := newWebsocketTestExchange(t)
 		result, err := ex.WebsocketAPI().GetAccountCurrencies(t.Context())
 		require.NoError(t, err, "WebsocketAPI.GetAccountCurrencies must not error")
@@ -537,7 +538,7 @@ func TestWebsocketAPIGetEmailLanguage(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		ex, _ := newWebsocketTestExchange(t)
 		result, err := ex.WebsocketAPI().GetEmailLanguage(t.Context())
 		require.NoError(t, err, "WebsocketAPI.GetEmailLanguage must not error")
@@ -567,7 +568,7 @@ func TestWebsocketAPIGetMembers(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		ex, _ := newWebsocketTestExchange(t)
 		result, err := ex.WebsocketAPI().GetMembers(t.Context())
 		require.NoError(t, err, "WebsocketAPI.GetMembers must not error")
@@ -597,7 +598,7 @@ func TestWebsocketAPIGetNewAnnouncements(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		ex, _ := newWebsocketTestExchange(t)
 		_, err := ex.WebsocketAPI().GetNewAnnouncements(t.Context())
 		require.NoError(t, err, "WebsocketAPI.GetNewAnnouncements must not error")
@@ -626,7 +627,7 @@ func TestWebsocketAPIGetPosition(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		ex, _ := newWebsocketTestExchange(t)
 		result, err := ex.WebsocketAPI().GetPosition(t.Context(), mockPositionInstrument)
 		require.NoError(t, err, "WebsocketAPI.GetPosition must not error")
@@ -657,7 +658,7 @@ func TestWebsocketAPIGetPositions(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		ex, _ := newWebsocketTestExchange(t)
 		result, err := ex.WebsocketAPI().GetPositions(t.Context(), arg)
 		require.NoError(t, err, "WebsocketAPI.GetPositions must not error")
@@ -689,7 +690,7 @@ func TestWebsocketAPIGetSubaccounts(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		ex, _ := newWebsocketTestExchange(t)
 		result, err := ex.WebsocketAPI().GetSubaccounts(t.Context(), true)
 		require.NoError(t, err, "WebsocketAPI.GetSubaccounts must not error")
@@ -720,7 +721,7 @@ func TestWebsocketAPIGetSubaccountsDetails(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		ex, _ := newWebsocketTestExchange(t)
 		result, err := ex.WebsocketAPI().GetSubaccountsDetails(t.Context(), arg)
 		require.NoError(t, err, "WebsocketAPI.GetSubaccountsDetails must not error")
@@ -752,7 +753,7 @@ func TestWebsocketAPIGetTransactionLog(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		ex, _ := newWebsocketTestExchange(t)
 		result, err := ex.WebsocketAPI().GetTransactionLog(t.Context(), testTransactionLogRequest())
 		require.NoError(t, err, "WebsocketAPI.GetTransactionLog must not error")
@@ -782,7 +783,7 @@ func TestWebsocketAPIGetUserLocks(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		ex, _ := newWebsocketTestExchange(t)
 		result, err := ex.WebsocketAPI().GetUserLocks(t.Context())
 		require.NoError(t, err, "WebsocketAPI.GetUserLocks must not error")
@@ -812,7 +813,7 @@ func TestWebsocketAPIListAPIKeys(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		ex, _ := newWebsocketTestExchange(t)
 		result, err := ex.WebsocketAPI().ListAPIKeys(t.Context())
 		skipLiveIfSecurityKeyChallenged(t, err)
@@ -843,7 +844,7 @@ func TestWebsocketAPIListCustodyAccounts(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		ex, _ := newWebsocketTestExchange(t)
 		result, err := ex.WebsocketAPI().ListCustodyAccounts(t.Context(), currency.BTC)
 		require.NoError(t, err, "WebsocketAPI.ListCustodyAccounts must not error")
@@ -875,7 +876,7 @@ func TestWebsocketAPIPMESimulate(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		ex, _ := newWebsocketTestExchange(t)
 		result, err := ex.WebsocketAPI().PMESimulate(t.Context(), &SimulatePortfolioRequest{Currency: currency.BTC})
 		require.NoError(t, err, "WebsocketAPI.PMESimulate must not error")
@@ -906,7 +907,7 @@ func TestWebsocketAPIRemoveAPIKey(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		ex, _ := newWebsocketTestExchange(t)
 		key, err := ex.WebsocketAPI().CreateAPIKey(t.Context(), liveTestAPIKeyRequest())
 		skipLiveIfSecurityKeyChallenged(t, err)
@@ -935,7 +936,7 @@ func TestWebsocketAPIRemoveSubaccount(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		ex, _ := newWebsocketTestExchange(t)
 		requireRefusedOnMerits(t, ex.WebsocketAPI().RemoveSubaccount(t.Context(), liveForeignID), "WebsocketAPI.RemoveSubaccount")
 	})
@@ -961,7 +962,7 @@ func TestWebsocketAPIResetAPIKey(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		ex, _ := newWebsocketTestExchange(t)
 		id := testAPIKeyID(t)
 		result, err := ex.WebsocketAPI().ResetAPIKey(t.Context(), id)
@@ -993,7 +994,7 @@ func TestWebsocketAPISetAnnouncementAsRead(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		ex, _ := newWebsocketTestExchange(t)
 		requireAnsweredOnMerits(t, ex.WebsocketAPI().SetAnnouncementAsRead(t.Context(), liveForeignID), "WebsocketAPI.SetAnnouncementAsRead")
 	})
@@ -1020,7 +1021,7 @@ func TestWebsocketAPISetDisabledTradingProducts(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		ex, _ := newWebsocketTestExchange(t)
 		err := ex.WebsocketAPI().SetDisabledTradingProducts(t.Context(), &SetDisabledTradingProductsRequest{UserID: liveForeignID, TradingProducts: arg.TradingProducts})
 		requireRefusedOnMerits(t, err, "WebsocketAPI.SetDisabledTradingProducts")
@@ -1048,7 +1049,7 @@ func TestWebsocketAPISetEmailForSubaccount(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		ex, _ := newWebsocketTestExchange(t)
 		err := ex.WebsocketAPI().SetEmailForSubaccount(t.Context(), &SetEmailForSubaccountRequest{SubaccountID: liveForeignID, Email: "gct-live-test@example.com"})
 		requireRefusedOnMerits(t, err, "WebsocketAPI.SetEmailForSubaccount")
@@ -1075,7 +1076,7 @@ func TestWebsocketAPISetEmailLanguage(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		ex, _ := newWebsocketTestExchange(t)
 		language := testEmailLanguage(t)
 		require.NoError(t, ex.WebsocketAPI().SetEmailLanguage(t.Context(), language), "WebsocketAPI.SetEmailLanguage must not error")
@@ -1103,7 +1104,7 @@ func TestWebsocketAPISetMember(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		ex, _ := newWebsocketTestExchange(t)
 		arg := testSetMemberRequestFor(t)
 		result, err := ex.WebsocketAPI().SetMember(t.Context(), arg)
@@ -1136,7 +1137,7 @@ func TestWebsocketAPISetSelfTradingConfig(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		ex, _ := newWebsocketTestExchange(t)
 		arg := testSetSelfTradingConfigRequestFor(t)
 		require.NoError(t, ex.WebsocketAPI().SetSelfTradingConfig(t.Context(), arg), "WebsocketAPI.SetSelfTradingConfig must not error")
@@ -1165,7 +1166,7 @@ func TestWebsocketAPISimulatePortfolio(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		ex, _ := newWebsocketTestExchange(t)
 		result, err := ex.WebsocketAPI().SimulatePortfolio(t.Context(), testSimulatePortfolioRequest())
 		require.NoError(t, err, "WebsocketAPI.SimulatePortfolio must not error")
@@ -1196,7 +1197,7 @@ func TestWebsocketAPIToggleNotificationsFromSubaccount(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		ex, _ := newWebsocketTestExchange(t)
 		err := ex.WebsocketAPI().ToggleNotificationsFromSubaccount(t.Context(), &ToggleNotificationsFromSubaccountRequest{SubaccountID: liveForeignID, State: true})
 		requireRefusedOnMerits(t, err, "WebsocketAPI.ToggleNotificationsFromSubaccount")
@@ -1223,7 +1224,7 @@ func TestWebsocketAPIToggleSubaccountLogin(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		ex, _ := newWebsocketTestExchange(t)
 		arg := testToggleSubaccountLoginRequest(t)
 		err := ex.WebsocketAPI().ToggleSubaccountLogin(t.Context(), arg)

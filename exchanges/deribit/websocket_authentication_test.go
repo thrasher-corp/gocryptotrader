@@ -11,6 +11,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchange/websocket"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 )
 
 func TestWebsocketAPIAuthenticate(t *testing.T) {
@@ -21,7 +22,7 @@ func TestWebsocketAPIAuthenticate(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		ex, _ := newWebsocketTestExchange(t)
 		_, err := ex.WebsocketAPI().Authenticate(t.Context(), nil)
 		require.ErrorIs(t, err, common.ErrNilPointer, "WebsocketAPI.Authenticate must reject a nil request")
@@ -80,7 +81,7 @@ func TestAuthenticateConnection(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		ex, _ := newDedicatedWebsocketTestExchange(t, nil)
 		result, err := ex.authenticateConnection(t.Context(), requestConnection(t, ex), testAuthenticateRequest(t))
 		require.NoError(t, err, "authenticateConnection must not error")
@@ -146,7 +147,7 @@ func TestWebsocketAPIExchangeToken(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		auth, err := e.Authenticate(t.Context(), testAuthenticateRequest(t))
 		require.NoError(t, err, "Authenticate must not error")
 		// A websocket of its own, as a token exchange may switch the connection it is sent on to another subject
@@ -179,7 +180,7 @@ func TestWebsocketAPIForkToken(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		arg := testAuthenticateRequest(t)
 		arg.Scope = "session:" + liveSessionName
 		auth, err := e.Authenticate(t.Context(), arg)
@@ -221,7 +222,7 @@ func TestWebsocketAPILogout(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		// A websocket of its own, as a logout closes the connection it is sent on
 		ex, _ := newDedicatedWebsocketTestExchange(t, nil)
 		require.NoError(t, ex.WebsocketAPI().Logout(t.Context(), false), "WebsocketAPI.Logout must not error")

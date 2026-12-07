@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/exchange/websocket"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 )
 
 func TestWebsocketAPISetHeartbeat(t *testing.T) {
@@ -72,7 +73,7 @@ func TestWebsocketAPIEnableCancelOnDisconnect(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		ex, _ := newWebsocketTestExchange(t)
 		require.NoError(t, ex.WebsocketAPI().EnableCancelOnDisconnect(t.Context(), CancelOnDisconnectScopeConnection), "WebsocketAPI.EnableCancelOnDisconnect must not error")
 		require.NoError(t, ex.WebsocketAPI().DisableCancelOnDisconnect(t.Context(), CancelOnDisconnectScopeConnection), "WebsocketAPI.DisableCancelOnDisconnect must restore the connection's setting")
@@ -105,7 +106,7 @@ func TestWebsocketAPIDisableCancelOnDisconnect(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		ex, _ := newWebsocketTestExchange(t)
 		require.NoError(t, ex.WebsocketAPI().DisableCancelOnDisconnect(t.Context(), ""), "WebsocketAPI.DisableCancelOnDisconnect must not error")
 	})
@@ -137,7 +138,7 @@ func TestWebsocketAPIGetCancelOnDisconnect(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		ex, _ := newWebsocketTestExchange(t)
 		result, err := ex.WebsocketAPI().GetCancelOnDisconnect(t.Context(), CancelOnDisconnectScopeConnection)
 		require.NoError(t, err, "WebsocketAPI.GetCancelOnDisconnect must not error")

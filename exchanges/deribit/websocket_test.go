@@ -25,6 +25,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/kline"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
 	testsubs "github.com/thrasher-corp/gocryptotrader/internal/testing/subscriptions"
 	"github.com/thrasher-corp/gocryptotrader/types"
@@ -480,7 +481,7 @@ func TestWebsocketAuthenticate(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		ex, _ := newWebsocketTestExchange(t)
 		require.NoError(t, ex.websocketAuthenticate(t.Context(), subscriptionConnection(t, ex)), "websocketAuthenticate must not error")
 		assert.True(t, ex.Websocket.CanUseAuthenticatedEndpoints(), "websocketAuthenticate should leave authenticated requests allowed after a login")
@@ -518,7 +519,7 @@ func TestWebsocketLogin(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		ex, _ := newWebsocketTestExchange(t)
 		require.NoError(t, ex.wsLogin(t.Context(), requestConnection(t, ex)), "wsLogin must not error")
 		assert.True(t, ex.Websocket.CanUseAuthenticatedEndpoints(), "wsLogin should allow authenticated requests")
@@ -1776,7 +1777,7 @@ func TestUnsubscribe(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		ex, _ := newWebsocketTestExchange(t)
 		conn := subscriptionConnection(t, ex)
 		private := &subscription.Subscription{Channel: ChannelUserLiquidation, Authenticated: true}
