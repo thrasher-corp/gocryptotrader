@@ -27,7 +27,7 @@ import (
 )
 
 // Live tests of actions that need an operator's own value skip unless it is set; please supply your own
-const (
+var (
 	// liveTransferDestination is an address you control, which receives the funds of live transfer and withdrawal tests
 	liveTransferDestination = ""
 	// liveGossipPriorityIP is your node's public IP address, which live gossip priority bids are placed for
@@ -49,7 +49,7 @@ const (
 	// tokens at a time, a HIP-3 backstop liquidator. Some actions last: 0.01 HYPE staked, 0.01 HYPE unstaked through the
 	// 7 day queue, 0.01 HYPE delegated to a validator for at least a day, a 1 hour API wallet for a discarded key, 0.0005
 	// USDC of request weight, and any unclaimed referral rewards claimed. Funds only reach other addresses and vaults, and
-	// gossip priority is only bid for, when the live constants above are set
+	// gossip priority is only bid for, when the operator values above are set
 	canManipulateRealOrders = false
 	// testPrivateKey is the Python SDK's public signing test key, which mock mode signs with; testAccountAddress is its
 	// account address
@@ -81,9 +81,9 @@ var (
 	spotPair      = currency.NewPair(currency.HYPE, currency.USDC)
 )
 
-// getTime returns the mock time range, or the six whole hours before now when testing live
-func getTime() (start, end time.Time) {
-	if mockTests {
+// getTime returns the mock time range when ex replays fixtures, or otherwise the six whole hours before now
+func getTime(ex *Exchange) (start, end time.Time) {
+	if mockTests && !ex.HTTPRecording {
 		return time.UnixMilli(mockStartTime), time.UnixMilli(mockEndTime)
 	}
 	end = time.Now().Truncate(time.Hour)
@@ -607,7 +607,7 @@ func TestGetUserFills(t *testing.T) {
 
 func TestGetUserFillsByTime(t *testing.T) {
 	t.Parallel()
-	start, end := getTime()
+	start, end := getTime(e)
 	for _, tc := range []struct {
 		name string
 		arg  *UserFillsByTimeRequest
@@ -638,7 +638,7 @@ func TestGetUserFillsByTime(t *testing.T) {
 			arg := tc.arg
 			result, err := e.GetUserFillsByTime(t.Context(), arg)
 			require.NoErrorf(t, err, "GetUserFillsByTime must not error for %+v", arg)
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equalf(t, []FillResponse{testMakerFill(), testTakerFill()}, result, "GetUserFillsByTime should decode every fill, oldest first, for %+v", arg)
 			} else if len(result) > 1 {
 				assert.Falsef(t, result[1].Time.Time().Before(result[0].Time.Time()), "GetUserFillsByTime should return fills oldest first for %+v", arg)
@@ -809,7 +809,7 @@ func TestValidateBookAggregation(t *testing.T) {
 //nolint:tparallel // The cases share e in order, so each also checks that a call keeps nothing from the last
 func TestGetCandleSnapshot(t *testing.T) {
 	t.Parallel()
-	start, end := getTime()
+	start, end := getTime(e)
 	// The requests after the loop call GetCandleSnapshot too, so the cases run in order before them
 	for _, tc := range []struct {
 		name string
@@ -875,7 +875,7 @@ func TestGetCandleSnapshot(t *testing.T) {
 			arg := tc.arg
 			result, err := e.GetCandleSnapshot(t.Context(), arg)
 			require.NoErrorf(t, err, "GetCandleSnapshot must not error for %+v", arg)
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equalf(t, exp, result, "GetCandleSnapshot should decode every candle field for %+v", arg)
 			} else {
 				assert.NotEmptyf(t, result, "GetCandleSnapshot should return candles for %+v", arg)
@@ -1544,7 +1544,7 @@ func TestGetTWAPHistory(t *testing.T) {
 
 func TestGetUserTWAPSliceFillsByTime(t *testing.T) {
 	t.Parallel()
-	start, end := getTime()
+	start, end := getTime(e)
 	for _, tc := range []struct {
 		name string
 		arg  *UserTWAPSliceFillsByTimeRequest
@@ -1616,7 +1616,7 @@ func TestGetUserTWAPSliceFillsByTime(t *testing.T) {
 			arg := tc.arg
 			result, err := e.GetUserTWAPSliceFillsByTime(t.Context(), arg)
 			require.NoErrorf(t, err, "GetUserTWAPSliceFillsByTime must not error for %+v", arg)
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equalf(t, exp, result, "GetUserTWAPSliceFillsByTime should decode every slice fill, oldest first, for %+v", arg)
 			}
 		})

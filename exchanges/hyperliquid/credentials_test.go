@@ -560,7 +560,7 @@ func TestValidateAuthority(t *testing.T) {
 		t.Parallel()
 		// The mock responses link the test agent and subaccount to the mock account
 		key := authorityValidationKey{accountAddress: testAccountAddress, vaultAddress: testSubAccountAddress, signerAddress: testAgentAddress, mainnet: true}
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
 			key = configuredAuthorityKey(t, e)
 		}

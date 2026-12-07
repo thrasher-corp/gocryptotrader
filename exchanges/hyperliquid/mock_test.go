@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	gws "github.com/gorilla/websocket"
@@ -22,6 +23,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
 	"github.com/thrasher-corp/gocryptotrader/exchange/websocket"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
 	mockws "github.com/thrasher-corp/gocryptotrader/internal/testing/websocket"
@@ -62,14 +64,121 @@ func newTestExchange(tb testing.TB) *Exchange {
 	return ex
 }
 
-// newUserSignedTestExchange returns a mock exchange whose next nonce is the one the user-signed action fixtures carry,
-// mockUserSignedNonce, a synthesised time in the year 2100
+// recordingUserSignedExchange, while set, is the exchange newUserSignedTestExchange returns, so that a test can record
+// the user-signed action tests through one exchange
+var recordingUserSignedExchange atomic.Pointer[Exchange]
+
+// recordingVenueWebsocket, while set, is the exchange and mock websocket newVenueWebsocketTestExchange returns, so that a
+// test can record the websocket trade tests through one exchange
+var recordingVenueWebsocket atomic.Pointer[venueWebsocketTestExchange]
+
+// venueWebsocketTestExchange is an exchange whose websocket reaches a mock of Hyperliquid's, with the requests the mock
+// receives
+type venueWebsocketTestExchange struct {
+	exchange *Exchange
+	venue    *websocketVenueRequests
+}
+
+// newUserSignedTestExchange returns recordingUserSignedExchange while it is set, or otherwise a new mock exchange, so
+// that useFixtureNonce moves only that exchange's nonce to the fixtures' synthesised time in the year 2100
 func newUserSignedTestExchange(t *testing.T) *Exchange {
 	t.Helper()
+	if ex := recordingUserSignedExchange.Load(); ex != nil {
+		return ex
+	}
 	ex := new(Exchange)
 	require.NoError(t, setupMockExchange(ex), "setupMockExchange must not error")
-	ex.lastNonce.Store(mockUserSignedNonce - 1)
 	return ex
+}
+
+// TestActionTestsSendNoRequestsWhileRecording checks that the action tests send no HTTP request through the exchange
+// they act through while it records, and that the websocket trade tests send their mock websocket nothing, as a trade
+// signed with an authority their exchange has cached sends no HTTP request. The mock keys pass the credential check, so
+// only canManipulateRealOrders skips the actions. The user-signed tests' own exchange records first and the websocket
+// trade tests' own exchange last, while e does not, so a guard checking e instead fails the test. It runs serially, as
+// recording changes the exchanges the tests share
+func TestActionTestsSendNoRequestsWhileRecording(t *testing.T) {
+	if canManipulateRealOrders {
+		t.Skip("The action tests act while recording when canManipulateRealOrders is set")
+	}
+	destination, priorityIP, evmRecipient, vault := liveTransferDestination, liveGossipPriorityIP, liveEVMDataRecipient, liveVaultDepositAddress
+	t.Cleanup(func() {
+		liveTransferDestination, liveGossipPriorityIP, liveEVMDataRecipient, liveVaultDepositAddress = destination, priorityIP, evmRecipient, vault
+	})
+	// Set, so that a test whose live path needs one of them cannot skip for want of it in place of its guard
+	liveTransferDestination, liveGossipPriorityIP, liveEVMDataRecipient, liveVaultDepositAddress = testOtherAddress, "192.0.2.10", testOtherAddress, testVaultAddress
+	t.Run("user-signed exchange", func(t *testing.T) {
+		ex := newUserSignedTestExchange(t)
+		require.True(t, sharedtestvalues.AreAPICredentialsSet(ex), "The user-signed exchange must hold the mock keys")
+		recordingUserSignedExchange.Store(ex)
+		t.Cleanup(func() { recordingUserSignedExchange.Store(nil) })
+		sent := testexch.RequestsWhileRecording(t, ex, map[string]func(*testing.T){
+			"TestAgentSendAsset":                 TestAgentSendAsset,
+			"TestApproveAgent":                   TestApproveAgent,
+			"TestApproveBuilderFee":              TestApproveBuilderFee,
+			"TestDelegateStake":                  TestDelegateStake,
+			"TestDepositIntoStaking":             TestDepositIntoStaking,
+			"TestSendAsset":                      TestSendAsset,
+			"TestSendCoreSpot":                   TestSendCoreSpot,
+			"TestSendCoreUSDC":                   TestSendCoreUSDC,
+			"TestSendToEVMWithData":              TestSendToEVMWithData,
+			"TestSetUserAbstraction":             TestSetUserAbstraction,
+			"TestTransferUSDCBetweenSpotAndPerp": TestTransferUSDCBetweenSpotAndPerp,
+			"TestWithdrawCryptocurrencyFunds":    TestWithdrawCryptocurrencyFunds,
+			"TestWithdrawFromStaking":            TestWithdrawFromStaking,
+		})
+		assert.Empty(t, sent, "The user-signed action tests should send no HTTP request through their exchange while it records")
+	})
+	t.Run("e", func(t *testing.T) {
+		require.True(t, sharedtestvalues.AreAPICredentialsSet(e), "e must hold the mock keys")
+		sent := testexch.RequestsWhileRecording(t, e, map[string]func(*testing.T){
+			"TestAgentSetUserAbstraction":        TestAgentSetUserAbstraction,
+			"TestBidGossipPriority":              TestBidGossipPriority,
+			"TestCancelAllOrders":                TestCancelAllOrders,
+			"TestCancelBatchOrders":              TestCancelBatchOrders,
+			"TestCancelOrder":                    TestCancelOrder,
+			"TestCancelOrders":                   TestCancelOrders,
+			"TestCancelOrdersByClientOrderID":    TestCancelOrdersByClientOrderID,
+			"TestCancelTWAPOrder":                TestCancelTWAPOrder,
+			"TestClaimRewards":                   TestClaimRewards,
+			"TestInvalidatePendingNonce":         TestInvalidatePendingNonce,
+			"TestMergeOutcome":                   TestMergeOutcome,
+			"TestMergeQuestion":                  TestMergeQuestion,
+			"TestModifyOrder":                    TestModifyOrder,
+			"TestModifyOrders":                   TestModifyOrders,
+			"TestModifySingleOrder":              TestModifySingleOrder,
+			"TestNegateOutcome":                  TestNegateOutcome,
+			"TestPlaceOrders":                    TestPlaceOrders,
+			"TestPlaceTWAPOrder":                 TestPlaceTWAPOrder,
+			"TestPlaceTrailingStopOrder":         TestPlaceTrailingStopOrder,
+			"TestReserveRequestWeight":           TestReserveRequestWeight,
+			"TestScheduleCancel":                 TestScheduleCancel,
+			"TestSetLeverage":                    TestSetLeverage,
+			"TestSplitOutcome":                   TestSplitOutcome,
+			"TestSubmitOrder":                    TestSubmitOrder,
+			"TestTopUpIsolatedOnlyMargin":        TestTopUpIsolatedOnlyMargin,
+			"TestTransferHIP3BackstopLiquidator": TestTransferHIP3BackstopLiquidator,
+			"TestTransferVaultUSDC":              TestTransferVaultUSDC,
+			"TestUpdateIsolatedMargin":           TestUpdateIsolatedMargin,
+			"TestUpdateLeverage":                 TestUpdateLeverage,
+		})
+		assert.Empty(t, sent, "The action tests should send no HTTP request through e while it records")
+	})
+	t.Run("websocket trade exchange", func(t *testing.T) {
+		ex, venue := newVenueWebsocketTestExchange(t)
+		require.True(t, sharedtestvalues.AreAPICredentialsSet(ex), "The websocket trade exchange must hold the mock keys")
+		recordingVenueWebsocket.Store(&venueWebsocketTestExchange{exchange: ex, venue: venue})
+		t.Cleanup(func() { recordingVenueWebsocket.Store(nil) })
+		sent := testexch.RequestsWhileRecording(t, ex, map[string]func(*testing.T){
+			"TestWebsocketAPICancelOrders":                TestWebsocketAPICancelOrders,
+			"TestWebsocketAPICancelOrdersByClientOrderID": TestWebsocketAPICancelOrdersByClientOrderID,
+			"TestWebsocketAPIModifyOrders":                TestWebsocketAPIModifyOrders,
+			"TestWebsocketAPIModifySingleOrder":           TestWebsocketAPIModifySingleOrder,
+			"TestWebsocketAPIPlaceOrders":                 TestWebsocketAPIPlaceOrders,
+		})
+		assert.Empty(t, sent, "The websocket trade tests should send no HTTP request through their exchange while it records")
+		assert.Empty(t, venue.received(), "The websocket trade tests should send their mock websocket nothing while their exchange records")
+	})
 }
 
 // websocketPostFixture is an answer to a websocket post: a post response, or, for a request Hyperliquid cannot parse, an
@@ -92,11 +201,15 @@ var loadWebsocketPostFixtures = sync.OnceValues(func() ([]websocketPostFixture, 
 	return fixtures, json.Unmarshal(raw, &fixtures)
 })
 
-// newVenueWebsocketTestExchange returns a mock exchange named after the test whose websocket connections reach a new
-// mock of Hyperliquid's websocket, and the requests the mock receives; nothing is subscribed, so only the public
-// connection, which posts, connects until a test subscribes an account feed
+// newVenueWebsocketTestExchange returns recordingVenueWebsocket's exchange and requests while it is set, or otherwise a
+// mock exchange named after the test whose websocket connections reach a new mock of Hyperliquid's websocket, and the
+// requests the mock receives; nothing is subscribed, so only the public connection, which posts, connects until a test
+// subscribes an account feed
 func newVenueWebsocketTestExchange(t *testing.T) (*Exchange, *websocketVenueRequests) {
 	t.Helper()
+	if recording := recordingVenueWebsocket.Load(); recording != nil {
+		return recording.exchange, recording.venue
+	}
 	url, venue := startVenueWebsocketMock(t)
 	ex := newTestExchange(t)
 	require.NoError(t, ex.Websocket.SetAllConnectionURLs(url), "SetAllConnectionURLs must not error")

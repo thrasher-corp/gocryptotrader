@@ -613,13 +613,14 @@ func assertWebsocketActionPost(t *testing.T, received []string, action string) {
 }
 
 // websocketTestOrder returns the order the websocket action tests place: the fixtures' BTC buy in mock mode, and live
-// liveRestingOrder, which is cancelled when the test ends
+// liveRestingOrder, which is cancelled when the test ends. A recording takes the fixtures' order too, as the mock
+// build's websocket is a loopback mock, never Hyperliquid's
 func websocketTestOrder(t *testing.T) OrderRequest {
 	t.Helper()
 	if mockTests {
 		return OrderRequest{Asset: 0, IsBuy: true, Price: 85000, Size: 0.001, Limit: &LimitOrderType{TimeInForce: TimeInForceGTC}, ClientOrderID: testClientOrderID}
 	}
-	skipLiveWithoutPrivateKey(t)
+	skipLiveWithoutPrivateKey(t, e)
 	return liveRestingOrder(t)
 }
 
@@ -630,7 +631,7 @@ func websocketTestRestingOrder(t *testing.T) (placed OrderRequest, orderID uint6
 	if mockTests {
 		return websocketTestOrder(t), testOrderID
 	}
-	skipLiveWithoutPrivateKey(t)
+	skipLiveWithoutPrivateKey(t, e)
 	return placeLiveRestingOrder(t)
 }
 
@@ -4016,6 +4017,8 @@ func TestWebsocketAPIPlaceOrders(t *testing.T) {
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	ex, venue := newVenueWebsocketTestExchange(t)
+	// In mock mode ex is a separate exchange, so a recording through it is checked here too
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, ex, mockTests, canManipulateRealOrders)
 	placed := websocketTestOrder(t)
 	statuses, err := ex.WebsocketAPI().PlaceOrders(t.Context(), &PlaceOrdersRequest{Orders: []OrderRequest{placed}})
 	require.NoError(t, err, "WebsocketAPI.PlaceOrders must not error")
@@ -4039,6 +4042,8 @@ func TestWebsocketAPICancelOrders(t *testing.T) {
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	ex, venue := newVenueWebsocketTestExchange(t)
+	// In mock mode ex is a separate exchange, so a recording through it is checked here too
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, ex, mockTests, canManipulateRealOrders)
 	placed, orderID := websocketTestRestingOrder(t)
 	statuses, err := ex.WebsocketAPI().CancelOrders(t.Context(), &CancelOrdersRequest{Cancels: []CancelRequest{{Asset: placed.Asset, OrderID: orderID}}})
 	require.NoError(t, err, "WebsocketAPI.CancelOrders must not error")
@@ -4059,6 +4064,8 @@ func TestWebsocketAPICancelOrdersByClientOrderID(t *testing.T) {
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	ex, venue := newVenueWebsocketTestExchange(t)
+	// In mock mode ex is a separate exchange, so a recording through it is checked here too
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, ex, mockTests, canManipulateRealOrders)
 	placed, _ := websocketTestRestingOrder(t)
 	statuses, err := ex.WebsocketAPI().CancelOrdersByClientOrderID(t.Context(), &CancelOrdersByClientOrderIDRequest{Cancels: []CancelByClientOrderIDRequest{{Asset: placed.Asset, ClientOrderID: placed.ClientOrderID}}})
 	require.NoError(t, err, "WebsocketAPI.CancelOrdersByClientOrderID must not error")
@@ -4076,6 +4083,8 @@ func TestWebsocketAPIModifySingleOrder(t *testing.T) {
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	ex, venue := newVenueWebsocketTestExchange(t)
+	// In mock mode ex is a separate exchange, so a recording through it is checked here too
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, ex, mockTests, canManipulateRealOrders)
 	placed, orderID := websocketTestRestingOrder(t)
 	replacement := placed
 	replacement.Price = 84500
@@ -4099,6 +4108,8 @@ func TestWebsocketAPIModifyOrders(t *testing.T) {
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	ex, venue := newVenueWebsocketTestExchange(t)
+	// In mock mode ex is a separate exchange, so a recording through it is checked here too
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, ex, mockTests, canManipulateRealOrders)
 	placed, orderID := websocketTestRestingOrder(t)
 	replacement := placed
 	replacement.Price = 84000

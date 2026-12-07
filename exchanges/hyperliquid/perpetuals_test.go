@@ -219,7 +219,7 @@ func TestGetClearinghouseState(t *testing.T) {
 func TestGetUserFunding(t *testing.T) {
 	t.Parallel()
 	const zeroHash = "0x0000000000000000000000000000000000000000000000000000000000000000"
-	start, end := getTime()
+	start, end := getTime(e)
 	_, err := e.GetUserFunding(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetUserFunding must reject a nil request")
 	_, err = e.GetUserFunding(t.Context(), &UserFundingRequest{User: "invalid", StartTime: start, EndTime: end})
@@ -231,7 +231,7 @@ func TestGetUserFunding(t *testing.T) {
 
 	result, err := e.GetUserFunding(t.Context(), &UserFundingRequest{User: testTraderAddress, StartTime: start, EndTime: end})
 	require.NoError(t, err, "GetUserFunding must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []UserFundingUpdateResponse{
 			{Time: milli(1791255600066), Hash: zeroHash, Delta: UserFundingDelta{Type: "funding", Coin: "BTC", USDC: -0.583273, SignedSize: 0.54241, FundingRate: 0.0000125}},
 			{Time: milli(1791259200066), Hash: zeroHash, Delta: UserFundingDelta{Type: "funding", Coin: "xyz:XYZ100", USDC: -0.044393, SignedSize: 0.2284, FundingRate: 0.00000625}},
@@ -250,7 +250,7 @@ func TestGetUserFunding(t *testing.T) {
 	dailyStart := start.Add(-30 * 24 * time.Hour)
 	result, err = e.GetUserFunding(t.Context(), &UserFundingRequest{User: testTraderAddress, StartTime: dailyStart, EndTime: dailyStart.Add(24 * time.Hour)})
 	require.NoError(t, err, "GetUserFunding must not error for compacted history")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []UserFundingUpdateResponse{{
 			Time:  milli(1788739200000),
 			Hash:  "0xa166e3fa63c25663024b03f2e0da011a00307e4017465df020210d3d432e7cb8",
@@ -267,7 +267,7 @@ func TestGetUserFunding(t *testing.T) {
 
 func TestGetUserNonFundingLedgerUpdates(t *testing.T) {
 	t.Parallel()
-	start, end := getTime()
+	start, end := getTime(e)
 	_, err := e.GetUserNonFundingLedgerUpdates(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetUserNonFundingLedgerUpdates must reject a nil request")
 	_, err = e.GetUserNonFundingLedgerUpdates(t.Context(), &UserNonFundingLedgerUpdatesRequest{User: "invalid", StartTime: start, EndTime: end})
@@ -279,7 +279,7 @@ func TestGetUserNonFundingLedgerUpdates(t *testing.T) {
 
 	result, err := e.GetUserNonFundingLedgerUpdates(t.Context(), &UserNonFundingLedgerUpdatesRequest{User: testVaultAddress, StartTime: start, EndTime: end})
 	require.NoError(t, err, "GetUserNonFundingLedgerUpdates must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []UserLedgerUpdateResponse{
 			{Time: milli(1791252100000), Hash: "0x6e5030418dccaafb6fc90445f45dbe0201de002728cfc9cd1218db944cc084e6", Delta: UserLedgerDelta{Type: "accountClassTransfer", USDC: 50099.8, ToPerpetual: true}},
 			{Time: milli(1791253000000), Hash: "0x31d548837f8c7791334f0445f45eaa0201be00691a8f9663d59df3d63e80517b", Delta: UserLedgerDelta{
@@ -336,7 +336,7 @@ func TestGetUserNonFundingLedgerUpdates(t *testing.T) {
 
 func TestGetFundingHistory(t *testing.T) {
 	t.Parallel()
-	start, end := getTime()
+	start, end := getTime(e)
 	_, err := e.GetFundingHistory(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetFundingHistory must reject a nil request")
 	_, err = e.GetFundingHistory(t.Context(), &FundingHistoryRequest{StartTime: start, EndTime: end})
@@ -348,7 +348,7 @@ func TestGetFundingHistory(t *testing.T) {
 
 	result, err := e.GetFundingHistory(t.Context(), &FundingHistoryRequest{Coin: "BTC", StartTime: start, EndTime: end})
 	require.NoError(t, err, "GetFundingHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []FundingRateHistoryResponse{
 			{Coin: "BTC", FundingRate: 0.0000125, Premium: -0.000226673, Time: milli(1791255600057)},
 			{Coin: "BTC", FundingRate: -0.0000032, Premium: -0.000525601, Time: milli(1791259200041)},

@@ -774,10 +774,10 @@ func TestGetPairMapping(t *testing.T) {
 	_, err = e.getPairMapping(t.Context(), currency.EMPTYPAIR, asset.PerpetualContract)
 	require.ErrorIs(t, err, currency.ErrCurrencyPairEmpty, "getPairMapping must reject an empty pair")
 
-	builder := builderTestMarket(t)
+	builder := builderTestMarket(t, e)
 	mapping, err := e.getPairMapping(t.Context(), builder.pair, asset.PerpetualContract)
 	require.NoError(t, err, "getPairMapping must not error for a builder DEX market")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, testBuilderMapping, mapping, "getPairMapping should fetch the builder DEX market's mapping")
 	} else {
 		assert.Equal(t, builder.dex, mapping.dex, "getPairMapping should return the builder DEX market's DEX")
@@ -1256,10 +1256,10 @@ func TestGetPerpetualPairMappings(t *testing.T) {
 
 func TestGetPerpetualAssetContexts(t *testing.T) {
 	t.Parallel()
-	contexts, err := e.getPerpetualAssetContexts(t.Context(), []pairMapping{testPerpetualMapping, builderTestMarket(t)})
+	contexts, err := e.getPerpetualAssetContexts(t.Context(), []pairMapping{testPerpetualMapping, builderTestMarket(t, e)})
 	require.NoError(t, err, "getPerpetualAssetContexts must not error")
 	require.Len(t, contexts, 2, "getPerpetualAssetContexts must return a context per mapping")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []PerpetualAssetContext{
 			{Funding: 0.0000125, OpenInterest: 39310.43958, PreviousDayPrice: 86248, DayNotionalVolume: 1820651593.0427696705, Premium: -0.0002691175, OraclePrice: 85836.1, MarkPrice: 85810.5, MidPrice: 85812.5, ImpactPrices: []types.Number{85812, 85813}, DayBaseVolume: 21219.11844},
 			{Funding: 0.00000625, OpenInterest: 7148.95, PreviousDayPrice: 30759, DayNotionalVolume: 275526916.1308999658, Premium: 0.0000645887, OraclePrice: 31120, MarkPrice: 31123, MidPrice: 31122.5, ImpactPrices: []types.Number{31121.02, 31123}, DayBaseVolume: 8893.0929},
@@ -1562,7 +1562,7 @@ func TestUpdateOrderbook(t *testing.T) {
 		{
 			Bids:        orderbook.Levels{{Price: 31122, Amount: 0.215, OrderCount: 3}},
 			Asks:        orderbook.Levels{{Price: 31123, Amount: 0.8411, OrderCount: 5}},
-			Pair:        builderTestMarket(t).pair,
+			Pair:        builderTestMarket(t, ex).pair,
 			Asset:       asset.PerpetualContract,
 			LastUpdated: time.UnixMilli(1791275813002).UTC(),
 		},
@@ -1570,7 +1570,7 @@ func TestUpdateOrderbook(t *testing.T) {
 		t.Run(exp.Pair.String(), func(t *testing.T) {
 			book, err := ex.UpdateOrderbook(t.Context(), exp.Pair, exp.Asset)
 			require.NoErrorf(t, err, "UpdateOrderbook must not error for %s %s", exp.Asset, exp.Pair)
-			if mockTests {
+			if mockTests && !ex.HTTPRecording {
 				exp.Exchange = ex.Name
 				exp.ValidateOrderbook = ex.ValidateOrderbook
 				exp.RestSnapshot = true
@@ -1748,7 +1748,7 @@ func TestGetHistoricCandles(t *testing.T) {
 		}
 	})
 
-	start, end := getTime()
+	start, end := getTime(e)
 	_, err := e.GetHistoricCandles(t.Context(), perpetualPair, asset.Options, kline.OneHour, start, end)
 	require.ErrorIs(t, err, asset.ErrNotSupported, "GetHistoricCandles must reject an unsupported asset")
 	_, err = e.GetHistoricCandles(t.Context(), currency.EMPTYPAIR, asset.PerpetualContract, kline.OneHour, start, end)
@@ -1759,7 +1759,7 @@ func TestGetHistoricCandles(t *testing.T) {
 	result, err := e.GetHistoricCandles(t.Context(), perpetualPair, asset.PerpetualContract, kline.OneHour, start, end)
 	require.NoError(t, err, "GetHistoricCandles must not error")
 	assert.Equal(t, kline.OneHour, result.Interval, "GetHistoricCandles should return the requested interval")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []kline.Candle{
 			{Time: time.UnixMilli(1791252000000).UTC(), Open: 85641, High: 85739, Low: 85433, Close: 85513, Volume: 526.02537},
 			{Time: time.UnixMilli(1791255600000).UTC(), Open: 85513, High: 85702, Low: 85390, Close: 85690, Volume: 611.8724},
@@ -2946,14 +2946,14 @@ func listsMarket(mappings []pairMapping, market *pairMapping) bool {
 	})
 }
 
-// builderTestMarket returns the builder DEX market to look up: the recorded one in mock mode, or, live, one Hyperliquid
-// still lists, as builder DEXs delist their markets
-func builderTestMarket(t *testing.T) pairMapping {
+// builderTestMarket returns the builder DEX market to look up through ex: the recorded one when ex replays fixtures, or
+// otherwise the first among ex's listed perpetual markets, as builder DEXs delist their markets
+func builderTestMarket(t *testing.T, ex *Exchange) pairMapping {
 	t.Helper()
-	if mockTests {
+	if mockTests && !ex.HTTPRecording {
 		return testBuilderMapping
 	}
-	mappings, err := e.getPerpetualPairMappings(t.Context())
+	mappings, err := ex.getPerpetualPairMappings(t.Context())
 	require.NoError(t, err, "getPerpetualPairMappings must not error")
 	index := slices.IndexFunc(mappings, func(m pairMapping) bool { return m.dex != "" })
 	if index < 0 {
@@ -2983,8 +2983,8 @@ func liveOrderSize(price float64, sizeDecimals uint64) float64 {
 	return math.Ceil(liveOrderNotional/price*scale) / scale
 }
 
-// restingOrderSubmission returns a resting perpetual buy for perpetualPair: the recorded order in mock mode, or, live, a
-// minimal order with a fresh client order ID priced at half the mid, far below the market
+// restingOrderSubmission returns a resting perpetual buy for perpetualPair: the recorded order when e replays fixtures,
+// or otherwise a minimal order with a fresh client order ID priced at half the mid, far below the market
 func restingOrderSubmission(t *testing.T) *order.Submit {
 	t.Helper()
 	submit := &order.Submit{
@@ -2998,7 +2998,7 @@ func restingOrderSubmission(t *testing.T) *order.Submit {
 		Price:         85000,
 		ClientOrderID: testClientOrderID,
 	}
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		return submit
 	}
 	mapping, mid := perpetualTestMarket(t)
@@ -3010,11 +3010,11 @@ func restingOrderSubmission(t *testing.T) *order.Submit {
 	return submit
 }
 
-// cancelOnCleanup cancels a live test order by its client order ID when the test ends, which also covers a modified
-// order's replacement; an order the test already cancelled must no longer be open
+// cancelOnCleanup cancels a test order sent to Hyperliquid by its client order ID when the test ends, which also covers
+// a modified order's replacement; an order the test already cancelled must no longer be open
 func cancelOnCleanup(t *testing.T, clientOrderID string) {
 	t.Helper()
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		return
 	}
 	t.Cleanup(func() {
@@ -3030,7 +3030,7 @@ func cancelOnCleanup(t *testing.T, clientOrderID string) {
 	})
 }
 
-// placeRestingOrder places restingOrderSubmission, which a live test cancels when it ends
+// placeRestingOrder places restingOrderSubmission, cancelling it when the test ends if it was sent to Hyperliquid
 func placeRestingOrder(t *testing.T) (*order.Submit, *order.SubmitResponse) {
 	t.Helper()
 	submit := restingOrderSubmission(t)
@@ -3350,14 +3350,14 @@ func TestSubmitOrder(t *testing.T) {
 	assert.ErrorIs(t, err, request.ErrBadStatus, "SubmitOrder should return an action failure")
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-	if !mockTests {
-		skipLiveWithoutPrivateKey(t)
+	if !mockTests || e.HTTPRecording {
+		skipLiveWithoutPrivateKey(t, e)
 	}
 	resting := restingOrderSubmission(t)
 	result, err = e.SubmitOrder(t.Context(), resting)
 	require.NoError(t, err, "SubmitOrder must not error for a resting limit order")
 	cancelOnCleanup(t, resting.ClientOrderID)
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp = &order.SubmitResponse{
 			Exchange:        e.Name,
 			Type:            order.Limit,
@@ -3384,7 +3384,7 @@ func TestSubmitOrder(t *testing.T) {
 	market := &order.Submit{Exchange: e.Name, Type: order.Market, Side: order.Buy, Pair: perpetualPair, AssetType: asset.PerpetualContract, Amount: liveOrderSize(mid, mapping.sizeDecimals), SlippageTolerance: liveMarketOrderSlippage}
 	result, err = e.SubmitOrder(t.Context(), market)
 	require.NoError(t, err, "SubmitOrder must not error for a market order")
-	if !mockTests {
+	if !mockTests || e.HTTPRecording {
 		// The market buy changes the account's position, so its fill is sold back when the test ends
 		filled := result.Amount - result.RemainingAmount
 		t.Cleanup(func() {
@@ -3701,12 +3701,12 @@ func TestModifyOrder(t *testing.T) {
 	assert.Equal(t, 0.103, result.Amount, "ModifyOrder should report the replacement size")
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-	if !mockTests {
-		skipLiveWithoutPrivateKey(t)
+	if !mockTests || e.HTTPRecording {
+		skipLiveWithoutPrivateKey(t, e)
 	}
 	submit, resting := placeRestingOrder(t)
 	price := 84000.0
-	if !mockTests {
+	if !mockTests || e.HTTPRecording {
 		// The replacement must rest too, so it moves a tenth further below the market
 		mapping, err := e.getPairMapping(t.Context(), perpetualPair, asset.PerpetualContract)
 		require.NoError(t, err, "getPairMapping must not error for the perpetual test pair")
@@ -3715,7 +3715,7 @@ func TestModifyOrder(t *testing.T) {
 	}
 	result, err = e.ModifyOrder(t.Context(), &order.Modify{OrderID: resting.OrderID, Pair: perpetualPair, AssetType: asset.PerpetualContract, Price: price})
 	require.NoError(t, err, "ModifyOrder must not error")
-	if !mockTests {
+	if !mockTests || e.HTTPRecording {
 		assert.Equal(t, order.New, result.Status, "ModifyOrder should leave the replacement resting")
 		assert.Equal(t, price, result.Price, "ModifyOrder should return the replacement's price")
 		assert.Equal(t, submit.ClientOrderID, result.ClientOrderID, "ModifyOrder should keep the order's client order ID")
@@ -3768,8 +3768,8 @@ func TestCancelOrder(t *testing.T) {
 	require.ErrorIs(t, e.CancelOrder(t.Context(), nil), order.ErrCancelOrderIsNil, "CancelOrder must reject a nil cancel")
 	require.ErrorIs(t, e.CancelOrder(t.Context(), &order.Cancel{OrderID: "bad", Pair: perpetualPair, AssetType: asset.PerpetualContract}), order.ErrOrderIDNotSet, "CancelOrder must reject an invalid order ID")
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-	if !mockTests {
-		skipLiveWithoutPrivateKey(t)
+	if !mockTests || e.HTTPRecording {
+		skipLiveWithoutPrivateKey(t, e)
 	}
 	_, byOrderID := placeRestingOrder(t)
 	byClientOrderID, _ := placeRestingOrder(t)
@@ -3782,8 +3782,8 @@ func TestCancelBatchOrders(t *testing.T) {
 	_, err := e.CancelBatchOrders(t.Context(), []order.Cancel{{ClientOrderID: "invalid", Pair: perpetualPair, AssetType: asset.PerpetualContract}})
 	require.ErrorIs(t, err, errClientOrderIDInvalid, "CancelBatchOrders must reject an invalid client order ID")
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-	if !mockTests {
-		skipLiveWithoutPrivateKey(t)
+	if !mockTests || e.HTTPRecording {
+		skipLiveWithoutPrivateKey(t, e)
 	}
 	_, byOrderID := placeRestingOrder(t)
 	byClientOrderID, _ := placeRestingOrder(t)
@@ -3792,7 +3792,7 @@ func TestCancelBatchOrders(t *testing.T) {
 		{ClientOrderID: byClientOrderID.ClientOrderID, Pair: perpetualPair, AssetType: asset.PerpetualContract},
 	})
 	require.NoError(t, err, "CancelBatchOrders must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &order.CancelBatchResponse{Status: map[string]string{strconv.FormatUint(testOrderID, 10): "success", testClientOrderID: "success"}}
 		assert.Equal(t, exp, result, "CancelBatchOrders should return each cancel's status")
 		return
@@ -3880,11 +3880,11 @@ func TestRecordCancelStatuses(t *testing.T) {
 	assert.Equal(t, map[string]string{"1": "success", "2": "Order was never placed, already canceled, or filled."}, statuses, "recordCancelStatuses should record each cancel's outcome")
 }
 
-//nolint:tparallel // Live, the test is serial while its filter subtests run in parallel
+//nolint:tparallel // Live and while recording, the test is serial while its filter subtests run in parallel
 func TestCancelAllOrders(t *testing.T) {
-	// Live, CancelAllOrders cancels every open order of the test pair, so the test runs before the parallel tests place
-	// their own orders on it
-	if mockTests {
+	// Live and while recording, CancelAllOrders cancels every open order of the test pair, so the test runs before the
+	// parallel tests place their own orders on it
+	if mockTests && !e.HTTPRecording {
 		t.Parallel()
 	}
 	_, err := e.CancelAllOrders(t.Context(), nil)
@@ -4065,8 +4065,8 @@ func TestCancelAllOrders(t *testing.T) {
 	assert.Equal(t, map[string]int{"perpDexs:": 1, "openOrders:": 1}, requests(), "CancelAllOrders should not look up the markets of HIP-4 outcome orders")
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-	if !mockTests {
-		skipLiveWithoutPrivateKey(t)
+	if !mockTests || e.HTTPRecording {
+		skipLiveWithoutPrivateKey(t, e)
 		// The test order must be the only open order of the pair, so that it is the only order CancelAllOrders cancels
 		open, err := e.GetActiveOrders(t.Context(), &order.MultiOrderRequest{AssetType: asset.PerpetualContract, Pairs: currency.Pairs{perpetualPair}, Side: order.AnySide, Type: order.AnyType})
 		require.NoError(t, err, "GetActiveOrders must not error")
@@ -4077,7 +4077,7 @@ func TestCancelAllOrders(t *testing.T) {
 	_, resting := placeRestingOrder(t)
 	result, err = e.CancelAllOrders(t.Context(), &order.Cancel{AssetType: asset.PerpetualContract, Pair: perpetualPair})
 	require.NoError(t, err, "CancelAllOrders must not error for the perpetual test pair")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := order.CancelAllResponse{Status: map[string]string{strconv.FormatUint(testOrderID, 10): "success", "566563303543": "success"}}
 		assert.Equal(t, exp, result, "CancelAllOrders should cancel the pair's perpetual orders, including its position TP/SL, and leave the outcome order open")
 	} else {
@@ -4401,7 +4401,7 @@ func TestGetOrderInfo(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	_, err = e.GetOrderInfo(t.Context(), "1", perpetualPair, asset.PerpetualContract)
 	assert.ErrorIs(t, err, order.ErrOrderNotFound, "GetOrderInfo should report an unknown order as not found")
-	if !mockTests {
+	if !mockTests || e.HTTPRecording {
 		// The recorded order exists only in the mock responses, so the account's latest order is looked up instead
 		history, err := e.GetOrderHistory(t.Context(), &order.MultiOrderRequest{AssetType: asset.PerpetualContract, Side: order.AnySide, Type: order.AnyType})
 		require.NoError(t, err, "GetOrderHistory must not error")
@@ -5406,14 +5406,15 @@ func TestWithdrawCryptocurrencyFunds(t *testing.T) {
 	withdrawal := newRequest()
 	ex := newUserSignedTestExchange(t)
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, ex, mockTests, canManipulateRealOrders)
-	if !mockTests {
-		skipLiveUnlessAccountSigner(t)
+	useFixtureNonce(ex)
+	if !mockTests || ex.HTTPRecording {
+		skipLiveUnlessAccountSigner(t, ex)
 		skipLiveWithoutTransferDestination(t)
 		withdrawal.Amount, withdrawal.Crypto.Address = 1, liveTransferDestination
 	}
 	result, err := ex.WithdrawCryptocurrencyFunds(t.Context(), withdrawal)
 	require.NoError(t, err, "WithdrawCryptocurrencyFunds must not error for an internal transfer")
-	if mockTests {
+	if mockTests && !ex.HTTPRecording {
 		exp := &withdraw.ExchangeResponse{Name: ex.Name, ID: strconv.FormatUint(mockUserSignedNonce, 10), Status: "submitted"}
 		assert.Equal(t, exp, result, "WithdrawCryptocurrencyFunds should return the transfer's nonce")
 		return
@@ -5572,7 +5573,7 @@ func TestGetFeeByType(t *testing.T) {
 	_, err = malformedAddress.GetFeeByType(t.Context(), &exchange.FeeBuilder{FeeType: exchange.CryptocurrencyTradeFee, Pair: spotPair})
 	assert.ErrorIs(t, err, errInvalidAddress, "GetFeeByType should reject a configured account address that is not an address")
 
-	if !mockTests {
+	if !mockTests || e.HTTPRecording {
 		// Live spot metadata lists markets quoted in USDH, so USDH-USDC is between two spot quote assets; estimating
 		// HYPE-USDC first caches every spot market, as USDH-USDC is not enabled
 		_, err = e.GetFeeByType(t.Context(), &exchange.FeeBuilder{FeeType: exchange.OfflineTradeFee, Pair: spotPair})
@@ -5732,8 +5733,8 @@ func TestSetLeverage(t *testing.T) {
 	assert.ErrorIs(t, err, errActionResponse, "SetLeverage should return a rejected action")
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-	if !mockTests {
-		skipLiveWithoutPrivateKey(t)
+	if !mockTests || e.HTTPRecording {
+		skipLiveWithoutPrivateKey(t, e)
 	}
 	// Setting the account's current margin mode and leverage back leaves a live account unchanged
 	address, err := e.getWatchAddress(t.Context())
@@ -5876,7 +5877,7 @@ func TestGetLatestFundingRates(t *testing.T) {
 
 func TestGetHistoricalFundingRates(t *testing.T) {
 	t.Parallel()
-	start, end := getTime()
+	start, end := getTime(e)
 	_, err := e.GetHistoricalFundingRates(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetHistoricalFundingRates must reject a nil request")
 	// The cases share e, and parallel ones would run after the GetHistoricalFundingRates calls that follow
@@ -5900,7 +5901,7 @@ func TestGetHistoricalFundingRates(t *testing.T) {
 
 	result, err := e.GetHistoricalFundingRates(t.Context(), &fundingrate.HistoricalRatesRequest{Asset: asset.PerpetualContract, Pair: perpetualPair, StartDate: start, EndDate: end, PaymentCurrency: currency.USDC})
 	require.NoError(t, err, "GetHistoricalFundingRates must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		rates := []fundingrate.Rate{
 			{Time: time.UnixMilli(1791255600057).UTC(), Rate: decimal.MustFromFloat(0.0000125)},
 			{Time: time.UnixMilli(1791259200041).UTC(), Rate: decimal.MustFromFloat(-0.0000032)},
