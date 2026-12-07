@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 )
 
 // mockOrderRequest is the order the mock websocket places and the mock tests place, an EXCHANGE LIMIT buy
@@ -74,7 +75,7 @@ func TestWebsocketPlaceOrder(t *testing.T) { //nolint:tparallel // the folded sc
 	_, err = newUnauthenticatedWebsocketExchange(t).WebsocketPlaceOrder(t.Context(), &mockOrderRequest)
 	require.ErrorIs(t, err, errWebsocketNotAuthenticated, "WebsocketPlaceOrder must need an authenticated websocket")
 
-	skipLiveUnlessCanManipulate(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	ex, venue := newWebsocketTestExchange(t, nil)
 	req := wsTestOrderRequest(t)
 	placed, err := ex.WebsocketPlaceOrder(t.Context(), req)
@@ -113,7 +114,7 @@ func TestWebsocketUpdateOrder(t *testing.T) {
 	_, err = newUnauthenticatedWebsocketExchange(t).WebsocketUpdateOrder(t.Context(), &UpdateOrderRequest{ID: 1, Price: 1})
 	require.ErrorIs(t, err, errWebsocketNotAuthenticated, "WebsocketUpdateOrder must need an authenticated websocket")
 
-	skipLiveUnlessCanManipulate(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	ex, venue := newWebsocketTestExchange(t, nil)
 	id := uint64(1185815100)
 	req := &UpdateOrderRequest{ID: id, Amount: 0.0003, Price: 41000}
@@ -140,7 +141,7 @@ func TestWebsocketCancelExistingOrder(t *testing.T) {
 	_, err = newUnauthenticatedWebsocketExchange(t).WebsocketCancelExistingOrder(t.Context(), 1)
 	require.ErrorIs(t, err, errWebsocketNotAuthenticated, "WebsocketCancelExistingOrder must need an authenticated websocket")
 
-	skipLiveUnlessCanManipulate(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	ex, venue := newWebsocketTestExchange(t, nil)
 	id := uint64(1185815100)
 	if !mockTests {
@@ -164,7 +165,7 @@ func TestWebsocketCancelOrders(t *testing.T) {
 	require.ErrorIs(t, e.WebsocketCancelOrders(t.Context(), nil), common.ErrNilPointer, "WebsocketCancelOrders must reject a nil request")
 	require.ErrorIs(t, e.WebsocketCancelOrders(t.Context(), &CancelOrdersRequest{}), errOrdersToCancelRequired, "WebsocketCancelOrders must need orders to cancel")
 
-	skipLiveUnlessCanManipulate(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	ex, venue := newWebsocketTestExchange(t, nil)
 	ids := []uint64{1185815100, 1185815101}
 	if !mockTests {
@@ -190,7 +191,7 @@ func TestWebsocketSubmitFundingOffer(t *testing.T) {
 	_, err = newUnauthenticatedWebsocketExchange(t).WebsocketSubmitFundingOffer(t.Context(), &SubmitFundingOfferRequest{Type: FundingOfferTypeLimit, Symbol: "fUST", Amount: 150, Rate: 0.02, Period: 2})
 	require.ErrorIs(t, err, errWebsocketNotAuthenticated, "WebsocketSubmitFundingOffer must need an authenticated websocket")
 
-	skipLiveUnlessCanManipulate(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	ex, venue := newWebsocketTestExchange(t, nil)
 	req := &SubmitFundingOfferRequest{Type: FundingOfferTypeLimit, Symbol: "fUST", Amount: 500, Rate: 0.02, Period: 2}
 	if !mockTests {
@@ -217,7 +218,7 @@ func TestWebsocketCancelFundingOffer(t *testing.T) {
 	_, err = newUnauthenticatedWebsocketExchange(t).WebsocketCancelFundingOffer(t.Context(), 1)
 	require.ErrorIs(t, err, errWebsocketNotAuthenticated, "WebsocketCancelFundingOffer must need an authenticated websocket")
 
-	skipLiveUnlessCanManipulate(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	ex, venue := newWebsocketTestExchange(t, nil)
 	id := uint64(41238934)
 	if !mockTests {
@@ -282,7 +283,7 @@ func TestWebsocketCalc(t *testing.T) {
 	}
 	require.ErrorIs(t, newUnauthenticatedWebsocketExchange(t).WebsocketCalc(t.Context(), "balance"), errWebsocketNotAuthenticated, "WebsocketCalc must need an authenticated websocket")
 
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	ex, venue := newWebsocketTestExchange(t, nil)
 	require.NoError(t, ex.WebsocketCalc(t.Context(), "margin_base", "wallet_exchange_BTC"), "WebsocketCalc must not error")
 	if mockTests {

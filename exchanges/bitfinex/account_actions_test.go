@@ -16,6 +16,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
@@ -109,7 +110,7 @@ func requestBody(t *testing.T, bodies <-chan string) string {
 
 func TestGetUserInfo(t *testing.T) {
 	t.Parallel()
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetUserInfo(t.Context())
 	require.NoError(t, err, "GetUserInfo must not error")
 	if mockTests {
@@ -151,7 +152,7 @@ func TestGetUserInfo(t *testing.T) {
 
 func TestGetAccountSummary(t *testing.T) {
 	t.Parallel()
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetAccountSummary(t.Context())
 	require.NoError(t, err, "GetAccountSummary must not error")
 	if mockTests {
@@ -192,7 +193,7 @@ func TestGetLoginHistory(t *testing.T) {
 	_, err = e.GetLoginHistory(t.Context(), &LoginHistoryRequest{Start: time.UnixMilli(testLoginHistoryEnd), End: time.UnixMilli(testLoginHistoryStart)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetLoginHistory must refuse a reversed window")
 
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	req := &LoginHistoryRequest{Start: time.UnixMilli(testLoginHistoryStart), End: time.UnixMilli(testLoginHistoryEnd), Limit: 25}
 	if !mockTests {
 		req = &LoginHistoryRequest{Start: time.Now().AddDate(0, -1, 0), End: time.Now(), Limit: 25}
@@ -215,7 +216,7 @@ func TestGetLoginHistory(t *testing.T) {
 
 func TestGetKeyPermissions(t *testing.T) {
 	t.Parallel()
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetKeyPermissions(t.Context())
 	require.NoError(t, err, "GetKeyPermissions must not error")
 	if mockTests {
@@ -256,7 +257,7 @@ func TestGenerateToken(t *testing.T) { //nolint:tparallel // The subtests share 
 	_, err = e.GenerateToken(t.Context(), &GenerateTokenRequest{Capabilities: []string{TokenCapabilityWithdraw}})
 	require.ErrorIs(t, err, errTokenWithdrawNeedsWrite, "GenerateToken must refuse the withdraw capability without write permission")
 
-	skipLiveUnlessCanManipulate(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	req := testGenerateTokenRequest()
 	if !mockTests {
 		req = &GenerateTokenRequest{TimeToLive: time.Minute, Capabilities: []string{TokenCapabilityAccount}}
@@ -282,7 +283,7 @@ func TestGetChangelog(t *testing.T) {
 	_, err = e.GetChangelog(t.Context(), &ChangelogRequest{Start: time.UnixMilli(testChangelogEnd), End: time.UnixMilli(testChangelogStart)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetChangelog must refuse a reversed window")
 
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	req := &ChangelogRequest{Start: time.UnixMilli(testChangelogStart), End: time.UnixMilli(testChangelogEnd), Limit: 10}
 	if !mockTests {
 		req = &ChangelogRequest{Start: time.Now().AddDate(-1, 0, 0), End: time.Now(), Limit: 10}
@@ -339,7 +340,7 @@ func TestTransferBetweenWallets(t *testing.T) { //nolint:tparallel // The subtes
 	require.NoError(t, err, "TransferBetweenWallets must not error to another account by user ID")
 	assert.JSONEq(t, `{"from":"exchange","to":"exchange","currency":"UST","amount":"10","user_id_dst":1234,"tfaToken":{"method":"u2f","response":{"id":"id1","response":{"authenticatorData":"authenticator","clientDataJSON":"client","signature":"signature"}}}}`, requestBody(t, bodies), "TransferBetweenWallets should send the destination user ID and assertion")
 
-	skipLiveUnlessCanManipulate(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	if !mockTests {
 		// Needs 1 UST in the exchange wallet, which is transferred to the funding wallet and back
 		// The second case transfers back what the first moves, so the cases run in order
@@ -392,7 +393,7 @@ func TestRequestDepositAddress(t *testing.T) { //nolint:tparallel // The subtest
 	_, err = e.RequestDepositAddress(t.Context(), &DepositAddressRequest{Wallet: WalletTypeExchange})
 	require.ErrorIs(t, err, errTransactionMethodRequired, "RequestDepositAddress must require a method")
 
-	skipLiveUnlessCanManipulate(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	if !mockTests {
 		result, err := e.RequestDepositAddress(t.Context(), &DepositAddressRequest{Wallet: WalletTypeExchange, Method: "bitcoin"})
 		require.NoError(t, err, "RequestDepositAddress must not error")
@@ -433,7 +434,7 @@ func TestGetDepositAddressList(t *testing.T) {
 	_, err = e.GetDepositAddressList(t.Context(), &DepositAddressListRequest{})
 	require.ErrorIs(t, err, errTransactionMethodRequired, "GetDepositAddressList must require a method")
 
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	req := &DepositAddressListRequest{Method: "TETHERUSE", Page: 3, PageSize: 25}
 	if !mockTests {
 		req = &DepositAddressListRequest{Method: "bitcoin"}
@@ -464,7 +465,7 @@ func TestGenerateInvoice(t *testing.T) { //nolint:tparallel // The subtests shar
 		})
 	}
 
-	skipLiveUnlessCanManipulate(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	amount := 0.01
 	if !mockTests {
 		amount = 0.0001
@@ -506,7 +507,7 @@ func TestLightningNetworkInvoicePayments(t *testing.T) {
 
 func TestGetLightningNetworkInvoices(t *testing.T) {
 	t.Parallel()
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetLightningNetworkInvoices(t.Context(), 0)
 	require.NoError(t, err, "GetLightningNetworkInvoices must not error")
 	if mockTests {
@@ -522,7 +523,7 @@ func TestGetLightningNetworkInvoices(t *testing.T) {
 
 func TestGetLightningNetworkPayments(t *testing.T) {
 	t.Parallel()
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	offset := testLightningNetworkPaymentsOffset
 	if !mockTests {
 		offset = 0
@@ -545,7 +546,7 @@ func TestGetLightningNetworkInvoice(t *testing.T) {
 	_, err := e.GetLightningNetworkInvoice(t.Context(), "")
 	require.ErrorIs(t, err, errLightningNetworkPaymentHashRequired, "GetLightningNetworkInvoice must require a payment hash")
 
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	paymentHash := testLightningNetworkPaymentHash
 	if !mockTests {
 		invoices, err := e.GetLightningNetworkInvoices(t.Context(), 0)
@@ -574,7 +575,7 @@ func TestGetLightningNetworkPayment(t *testing.T) {
 	_, err := e.GetLightningNetworkPayment(t.Context(), "")
 	require.ErrorIs(t, err, errLightningNetworkPaymentHashRequired, "GetLightningNetworkPayment must require a payment hash")
 
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	paymentHash := testLightningNetworkPaymentHash
 	if !mockTests {
 		payments, err := e.GetLightningNetworkPayments(t.Context(), 0)
@@ -642,12 +643,12 @@ func TestRequestWithdrawal(t *testing.T) { //nolint:tparallel // The subtests sh
 		if mockTests {
 			t.Skip("The mock records no reply to a request built to be refused")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		_, err := e.RequestWithdrawal(t.Context(), &WithdrawalRequest{Wallet: WalletTypeExchange, Method: "bitcoin", Amount: liveUnaffordableBitcoin, Address: liveInvalidAddress})
 		requireRefusedOnMerits(t, err, "RequestWithdrawal")
 	})
 
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		result, err := e.RequestWithdrawal(t.Context(), testWithdrawalRequest())
 		require.NoError(t, err, "RequestWithdrawal must not error")
 		exp := &Notification[WithdrawalResponse]{
@@ -668,7 +669,7 @@ func TestGetMovements(t *testing.T) {
 	_, err = e.GetMovements(t.Context(), &MovementsRequest{Start: time.UnixMilli(testMovementsEnd), End: time.UnixMilli(testMovementsStart)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetMovements must refuse a reversed window")
 
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	if !mockTests {
 		_, err := e.GetMovements(t.Context(), &MovementsRequest{Currency: currency.BTC, Start: time.Now().AddDate(-1, 0, 0), End: time.Now(), Limit: 25})
 		require.NoError(t, err, "GetMovements must not error")
@@ -716,7 +717,7 @@ func TestGetMovementInfo(t *testing.T) {
 	_, err := e.GetMovementInfo(t.Context(), 0)
 	require.ErrorIs(t, err, errMovementIDRequired, "GetMovementInfo must require a movement ID")
 
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	var id uint64 = 24
 	if !mockTests {
 		movements, err := e.GetMovements(t.Context(), &MovementsRequest{Limit: 1})
@@ -761,7 +762,7 @@ func TestGetMovementInfo(t *testing.T) {
 
 func TestGetAlertList(t *testing.T) {
 	t.Parallel()
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetAlertList(t.Context())
 	require.NoError(t, err, "GetAlertList must not error")
 	if mockTests {
@@ -791,7 +792,7 @@ func TestSetAlert(t *testing.T) { //nolint:tparallel // The subtests share e in 
 		})
 	}
 
-	skipLiveUnlessCanManipulate(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	req := &SetAlertRequest{Symbol: "tETHUSD", Price: 185, Count: 100}
 	if !mockTests {
 		// Priced far below the market, so it does not trigger before it is deleted
@@ -825,7 +826,7 @@ func TestDeleteAlert(t *testing.T) {
 	_, err = e.DeleteAlert(t.Context(), &DeleteAlertRequest{Symbol: "tBTCUSD"})
 	require.ErrorIs(t, err, errInvalidPrice, "DeleteAlert must require a price")
 
-	skipLiveUnlessCanManipulate(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	req := &DeleteAlertRequest{Symbol: "tBTCUSD", Price: 600}
 	if !mockTests {
 		req = &DeleteAlertRequest{Symbol: "tBTCUSD", Price: 2.5}
@@ -866,7 +867,7 @@ func TestGetBalanceAvailable(t *testing.T) { //nolint:tparallel // The subtests 
 		})
 	}
 
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	req := &BalanceAvailableRequest{Symbol: "tBTCUSD", Type: BalanceAvailableTypeExchange, Direction: 1, Rate: 800}
 	result, err := e.GetBalanceAvailable(t.Context(), req)
 	require.NoError(t, err, "GetBalanceAvailable must not error")
@@ -890,7 +891,7 @@ func TestWriteUserSettings(t *testing.T) {
 	_, err = e.WriteUserSettings(t.Context(), map[string]json.RawMessage{"api:a": json.RawMessage(`1`), "key": json.RawMessage(`2`)})
 	require.ErrorIs(t, err, errInvalidUserSettingKey, "WriteUserSettings must refuse a key without the api: prefix")
 
-	skipLiveUnlessCanManipulate(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	settings := map[string]json.RawMessage{"api:key1": json.RawMessage(`"foo"`), "api:key2": json.RawMessage(`{"bar":2}`)}
 	if !mockTests {
 		settings = map[string]json.RawMessage{testUserSettingKey: json.RawMessage(`"gct"`)}
@@ -922,7 +923,7 @@ func TestGetUserSettings(t *testing.T) {
 	_, err = e.GetUserSettings(t.Context(), []string{"api:a", "api:b c"})
 	require.ErrorIs(t, err, errInvalidUserSettingKey, "GetUserSettings must refuse an invalid key")
 
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	keys := []string{"api:bit"}
 	if !mockTests {
 		keys = []string{testUserSettingKey}
@@ -947,7 +948,7 @@ func TestDeleteUserSettings(t *testing.T) {
 	_, err = e.DeleteUserSettings(t.Context(), []string{"api:key1", "API:key2"})
 	require.ErrorIs(t, err, errInvalidUserSettingKey, "DeleteUserSettings must refuse an invalid key")
 
-	skipLiveUnlessCanManipulate(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	keys := []string{"api:key1", "api:key2"}
 	if !mockTests {
 		keys = []string{testUserSettingKey}

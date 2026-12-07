@@ -25,7 +25,6 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
-	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
@@ -124,23 +123,6 @@ func mockRequestContext(t *testing.T) context.Context {
 	ctx, cancel := context.WithTimeout(t.Context(), mockRequestTimeout)
 	t.Cleanup(cancel)
 	return ctx
-}
-
-// skipLiveWithoutCredentials skips a live test of a private method when no credentials are set
-func skipLiveWithoutCredentials(t *testing.T) {
-	t.Helper()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
-}
-
-// skipLiveUnlessCanManipulate skips a live test that changes the account unless credentials are set and
-// canManipulateRealOrders allows it
-func skipLiveUnlessCanManipulate(t *testing.T) {
-	t.Helper()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	}
 }
 
 // Live requests built to be refused hold one of these, so Bitfinex can refuse them without changing the account

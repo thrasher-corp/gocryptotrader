@@ -13,6 +13,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
@@ -104,12 +105,12 @@ func TestRequestThalexDeposit(t *testing.T) {
 		if mockTests {
 			t.Skip("The mock records no reply to a request built to be refused")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		_, err := e.RequestThalexDeposit(t.Context(), liveThalexTransfer(t))
 		requireThalexAmountRefused(t, err, "RequestThalexDeposit")
 	})
 
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		result, err := e.RequestThalexDeposit(t.Context(), req)
 		require.NoError(t, err, "RequestThalexDeposit must not error")
 		exp := &ThalexTransferResponse{
@@ -148,12 +149,12 @@ func TestRequestThalexWithdrawal(t *testing.T) {
 		if mockTests {
 			t.Skip("The mock records no reply to a request built to be refused")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		_, err := e.RequestThalexWithdrawal(t.Context(), liveThalexTransfer(t))
 		requireThalexAmountRefused(t, err, "RequestThalexWithdrawal")
 	})
 
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		result, err := e.RequestThalexWithdrawal(t.Context(), req)
 		require.NoError(t, err, "RequestThalexWithdrawal must not error")
 		exp := &ThalexTransferResponse{
@@ -172,7 +173,7 @@ func TestRequestThalexWithdrawal(t *testing.T) {
 
 func TestGetThalexFreeTransferCount(t *testing.T) {
 	t.Parallel()
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetThalexFreeTransferCount(t.Context())
 	skipWithoutThalexOnboarding(t, err)
 	require.NoError(t, err, "GetThalexFreeTransferCount must not error")

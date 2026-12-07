@@ -14,6 +14,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
@@ -58,7 +59,7 @@ func activePositionOfType(t *testing.T, positionType uint64) *PositionResponse {
 
 func TestGetMarginInfoBase(t *testing.T) {
 	t.Parallel()
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetMarginInfoBase(t.Context())
 	require.NoError(t, err, "GetMarginInfoBase must not error")
 	if mockTests {
@@ -93,7 +94,7 @@ func TestGetMarginInfoBySymbol(t *testing.T) { //nolint:tparallel // The subtest
 		})
 	}
 
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetMarginInfoBySymbol(t.Context(), "tBTCUSD")
 	require.NoError(t, err, "GetMarginInfoBySymbol must not error")
 	if mockTests {
@@ -120,7 +121,7 @@ func TestGetMarginInfoBySymbol(t *testing.T) { //nolint:tparallel // The subtest
 
 func TestGetMarginInfoAllSymbols(t *testing.T) {
 	t.Parallel()
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetMarginInfoAllSymbols(t.Context())
 	require.NoError(t, err, "GetMarginInfoAllSymbols must not error")
 	if mockTests {
@@ -145,7 +146,7 @@ func TestGetMarginInfoAllSymbols(t *testing.T) {
 
 func TestGetActivePositions(t *testing.T) {
 	t.Parallel()
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetActivePositions(t.Context())
 	require.NoError(t, err, "GetActivePositions must not error")
 	if mockTests {
@@ -203,12 +204,12 @@ func TestClaimPosition(t *testing.T) {
 		if mockTests {
 			t.Skip("The mock records no reply to a request built to be refused")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		_, err := e.ClaimPosition(t.Context(), &ClaimPositionRequest{PositionID: liveForeignID, Amount: 0.001})
 		requireRefusedOnMerits(t, err, "ClaimPosition")
 	})
 
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		result, err := e.ClaimPosition(t.Context(), &ClaimPositionRequest{PositionID: 142031891, Amount: 0.001})
 		require.NoError(t, err, "ClaimPosition must not error")
 		exp := &Notification[PositionResponse]{
@@ -256,12 +257,12 @@ func TestIncreasePosition(t *testing.T) { //nolint:tparallel // The subtests sha
 		if mockTests {
 			t.Skip("The mock records no reply to a request built to be refused")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		_, err := e.IncreasePosition(t.Context(), &IncreasePositionRequest{Symbol: "t" + liveUnlistedCurrency.String() + ":USD", Amount: 1})
 		requireRefusedOnMerits(t, err, "IncreasePosition")
 	})
 
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		result, err := e.IncreasePosition(t.Context(), &IncreasePositionRequest{Symbol: "tBTCUSD", Amount: 1})
 		require.NoError(t, err, "IncreasePosition must not error")
 		exp := &Notification[PositionResponse]{
@@ -306,7 +307,7 @@ func TestGetIncreasePositionInfo(t *testing.T) {
 		testTupleDecode(t, `["BTC","USD"]`, IncreasePositionInfoFundingCurrency{ValueCurrency: currency.BTC, RequiredCurrency: currency.USD})
 	})
 
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	req := &IncreasePositionInfoRequest{Symbol: "tBTCUSD", Amount: 1.5}
 	if !mockTests {
 		req.Amount = 0.001
@@ -347,7 +348,7 @@ func TestGetPositionsHistory(t *testing.T) {
 	_, err = e.GetPositionsHistory(t.Context(), &PositionsHistoryRequest{Start: time.UnixMilli(1574100000000), End: time.UnixMilli(1574000000000)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetPositionsHistory must refuse a reversed window")
 
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	req := &PositionsHistoryRequest{Start: time.UnixMilli(1574000000000), End: time.UnixMilli(1574100000000), Limit: 50, PositionID: 142355652}
 	if !mockTests {
 		req = &PositionsHistoryRequest{Start: time.Now().AddDate(0, -1, 0), End: time.Now(), Limit: 50}
@@ -381,7 +382,7 @@ func TestGetPositionsSnapshot(t *testing.T) {
 	_, err = e.GetPositionsSnapshot(t.Context(), &PositionsSnapshotRequest{Start: time.UnixMilli(1579600000000), End: time.UnixMilli(1579500000000)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetPositionsSnapshot must refuse a reversed window")
 
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	req := &PositionsSnapshotRequest{Start: time.UnixMilli(1579500000000), End: time.UnixMilli(1579600000000), Limit: 500, PositionID: 142661142}
 	if !mockTests {
 		req = &PositionsSnapshotRequest{Start: time.Now().AddDate(0, -1, 0), End: time.Now(), Limit: 50}
@@ -416,7 +417,7 @@ func TestGetPositionsAudit(t *testing.T) {
 	_, err = e.GetPositionsAudit(t.Context(), &PositionsAuditRequest{Start: time.UnixMilli(1574100000000), End: time.UnixMilli(1574000000000)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetPositionsAudit must refuse a reversed window")
 
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	req := &PositionsAuditRequest{PositionIDs: []uint64{142358085}, Start: time.UnixMilli(1574000000000), End: time.UnixMilli(1574100000000), Limit: 250}
 	if !mockTests {
 		req = &PositionsAuditRequest{Start: time.Now().AddDate(0, -1, 0), End: time.Now(), Limit: 25}
@@ -465,7 +466,7 @@ func TestUpdatePositionFundingType(t *testing.T) { //nolint:tparallel // The sub
 	).UpdatePositionFundingType(t.Context(), &UpdatePositionFundingTypeRequest{Symbol: "tBTCUSD", FundingType: PositionFundingTypeDaily})
 	require.NoError(t, err, "UpdatePositionFundingType must not error for daily funding")
 
-	skipLiveUnlessCanManipulate(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	req := &UpdatePositionFundingTypeRequest{Symbol: "tBTCUSD", FundingType: PositionFundingTypeTerm}
 	if !mockTests {
 		// Setting a position's own funding type leaves the account unchanged
@@ -517,7 +518,7 @@ func TestSetDerivativePositionCollateral(t *testing.T) { //nolint:tparallel // T
 	).SetDerivativePositionCollateral(t.Context(), &DerivativePositionCollateralRequest{Symbol: "tBTCF0:USTF0", Collateral: 1e-7})
 	require.NoError(t, err, "SetDerivativePositionCollateral must not error for a small collateral")
 
-	skipLiveUnlessCanManipulate(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	req := &DerivativePositionCollateralRequest{Symbol: "tBTCF0:USTF0", Collateral: 1150.61}
 	if !mockTests {
 		// Setting a position's own collateral leaves the account unchanged
@@ -558,7 +559,7 @@ func TestGetDerivativePositionCollateralLimits(t *testing.T) { //nolint:tparalle
 		})
 	}
 
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	symbol := "tBTCF0:USTF0"
 	if !mockTests {
 		// Bitfinex calculates the limits only for a pair with an active position

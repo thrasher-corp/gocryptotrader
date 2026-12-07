@@ -16,6 +16,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
@@ -136,7 +137,7 @@ func TestGetActiveFundingOffers(t *testing.T) { //nolint:tparallel // The subtes
 		})
 	}
 
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	symbol := "fETH"
 	if !mockTests {
 		symbol = ""
@@ -208,7 +209,7 @@ func TestSubmitFundingOffer(t *testing.T) { //nolint:tparallel // The subtests s
 	_, err = ex.SubmitFundingOffer(t.Context(), &SubmitFundingOfferRequest{Type: FundingOfferTypeFlashReturnRateDeltaFixed, Symbol: "fUSD", Amount: -150, Rate: -0.0001, Period: 2})
 	require.NoError(t, err, "SubmitFundingOffer must not error for a negative FRRDELTAFIX offset")
 
-	skipLiveUnlessCanManipulate(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	req := &SubmitFundingOfferRequest{Type: FundingOfferTypeLimit, Symbol: "fUSD", Amount: 50, Rate: 0.00002, Period: 2}
 	if !mockTests {
 		lockLiveFundingOffers(t)
@@ -253,7 +254,7 @@ func TestCancelFundingOffer(t *testing.T) {
 	_, err := e.CancelFundingOffer(t.Context(), 0)
 	require.ErrorIs(t, err, errFundingOfferIDRequired, "CancelFundingOffer must require an offer ID")
 
-	skipLiveUnlessCanManipulate(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	offerID := uint64(604393839)
 	if !mockTests {
 		lockLiveFundingOffers(t)
@@ -303,7 +304,7 @@ func TestCancelAllFundingOffers(t *testing.T) { //nolint:tparallel // The subtes
 		if mockTests {
 			t.Skip("The mock holds no offer of the test's own to cancel")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		lockLiveFundingOffers(t)
 		offer := liveFundingOffer()
 		active, err := e.GetActiveFundingOffers(t.Context(), offer.Symbol)
@@ -331,7 +332,7 @@ func TestCancelAllFundingOffers(t *testing.T) { //nolint:tparallel // The subtes
 		}, 10*time.Second, time.Second, "CancelAllFundingOffers should cancel the offer submitted before any of it is taken")
 	})
 
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &Notification[json.RawMessage]{
 			Time:   types.Time(time.UnixMilli(1573911972518)),
 			Type:   "foc_all-req",
@@ -361,12 +362,12 @@ func TestFundingClose(t *testing.T) {
 		if mockTests {
 			t.Skip("The mock records no reply to a request built to be refused")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		_, err := e.FundingClose(t.Context(), liveForeignID)
 		requireRefusedOnMerits(t, err, "FundingClose")
 	})
 
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		result, err := e.FundingClose(t.Context(), 2995368)
 		require.NoError(t, err, "FundingClose must not error")
 		exp := &Notification[json.RawMessage]{
@@ -407,7 +408,7 @@ func TestFundingAutoRenew(t *testing.T) {
 		if mockTests {
 			t.Skip("The mock records no reply to a currency Bitfinex does not list")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		result, err := e.FundingAutoRenew(t.Context(), &FundingAutoRenewRequest{Activate: true, Currency: liveUnlistedCurrency, Amount: 50, Period: 2})
 		if err != nil {
 			requireRefusedOnMerits(t, err, "FundingAutoRenew")
@@ -420,7 +421,7 @@ func TestFundingAutoRenew(t *testing.T) {
 		assert.Equal(t, liveUnlistedCurrency, result.Data.Currency, "FundingAutoRenew should apply the setting to the currency named")
 	})
 
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		result, err := e.FundingAutoRenew(t.Context(), &FundingAutoRenewRequest{Activate: true, Currency: currency.UST, Amount: 350, Period: 2})
 		require.NoError(t, err, "FundingAutoRenew must not error")
 		exp := &Notification[FundingAutoRenewSettingsResponse]{
@@ -457,7 +458,7 @@ func TestKeepFunding(t *testing.T) { //nolint:tparallel // The subtests share e 
 	).KeepFunding(t.Context(), &KeepFundingRequest{Type: KeepFundingTypeLoan, IDs: []uint64{1, 2}, Changes: map[uint64]bool{1: true, 2: false}})
 	require.NoError(t, err, "KeepFunding must not error for loans")
 
-	skipLiveUnlessCanManipulate(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	req := &KeepFundingRequest{Type: KeepFundingTypeCredit, IDs: []uint64{26222883}, Changes: map[uint64]bool{26222883: true}}
 	if !mockTests {
 		req = liveKeepFundingRequest(t)
@@ -493,7 +494,7 @@ func TestGetFundingOffersHistory(t *testing.T) {
 	_, err = e.GetFundingOffersHistory(t.Context(), &FundingOffersHistoryRequest{Start: time.UnixMilli(1574100000000), End: time.UnixMilli(1574000000000)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetFundingOffersHistory must refuse a reversed window")
 
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	req := &FundingOffersHistoryRequest{Symbol: "fUSD", Start: time.UnixMilli(1574000000000), End: time.UnixMilli(1574100000000), Limit: 25}
 	if !mockTests {
 		req = &FundingOffersHistoryRequest{Start: time.Now().AddDate(0, -1, 0), End: time.Now(), Limit: 25}
@@ -532,7 +533,7 @@ func TestGetFundingLoans(t *testing.T) { //nolint:tparallel // The subtests shar
 		})
 	}
 
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	symbol := "fUST"
 	if !mockTests {
 		symbol = ""
@@ -573,7 +574,7 @@ func TestGetFundingLoansHistory(t *testing.T) {
 	_, err = e.GetFundingLoansHistory(t.Context(), &FundingLoansHistoryRequest{Start: time.UnixMilli(1702700000000), End: time.UnixMilli(1702600000000)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetFundingLoansHistory must refuse a reversed window")
 
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	req := &FundingLoansHistoryRequest{Symbol: "fUST", Start: time.UnixMilli(1702600000000), End: time.UnixMilli(1702700000000), Limit: 25}
 	if !mockTests {
 		// The history covers the last 3 days only
@@ -615,7 +616,7 @@ func TestGetFundingCredits(t *testing.T) { //nolint:tparallel // The subtests sh
 		})
 	}
 
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	symbol := "fUST"
 	if !mockTests {
 		symbol = ""
@@ -658,7 +659,7 @@ func TestGetFundingCreditsHistory(t *testing.T) {
 	_, err = e.GetFundingCreditsHistory(t.Context(), &FundingCreditsHistoryRequest{Start: time.UnixMilli(1574500000000), End: time.UnixMilli(1574200000000)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetFundingCreditsHistory must refuse a reversed window")
 
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	req := &FundingCreditsHistoryRequest{Symbol: "fUSD", Start: time.UnixMilli(1574200000000), End: time.UnixMilli(1574500000000), Limit: 25}
 	if !mockTests {
 		// The history covers the last 3 days only
@@ -702,7 +703,7 @@ func TestGetAccountFundingTrades(t *testing.T) {
 	_, err = e.GetAccountFundingTrades(t.Context(), &AccountFundingTradesRequest{Start: time.UnixMilli(1574100000000), End: time.UnixMilli(1574000000000)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetAccountFundingTrades must refuse a reversed window")
 
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	req := &AccountFundingTradesRequest{Symbol: "fUST", Start: time.UnixMilli(1574000000000), End: time.UnixMilli(1574100000000), Limit: 25}
 	if !mockTests {
 		req = &AccountFundingTradesRequest{Start: time.Now().AddDate(0, -1, 0), End: time.Now(), Limit: 25}
@@ -740,7 +741,7 @@ func TestGetFundingInfo(t *testing.T) { //nolint:tparallel // The subtests share
 		})
 	}
 
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	symbol := "fUST"
 	if !mockTests {
 		symbol = "fUSD"

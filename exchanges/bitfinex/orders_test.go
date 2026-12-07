@@ -13,6 +13,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
@@ -108,7 +109,7 @@ func TestGetOpenOrders(t *testing.T) {
 	_, err = e.GetOpenOrders(t.Context(), &OpenOrdersRequest{ClientOrderID: 1})
 	assert.ErrorIs(t, err, errClientOrderIDDateUnset, "GetOpenOrders should refuse a client order ID without its date")
 
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	req := &OpenOrdersRequest{}
 	if mockTests {
 		req = &OpenOrdersRequest{IDs: []uint64{33950998275}, ClientOrderID: 1573476747887, ClientOrderIDDate: time.Date(2019, time.November, 11, 0, 0, 0, 0, time.UTC)}
@@ -142,7 +143,7 @@ func TestGetOpenOrdersBySymbol(t *testing.T) { //nolint:tparallel // The subtest
 	_, err = e.GetOpenOrdersBySymbol(t.Context(), &OpenOrdersBySymbolRequest{Symbol: "tBTCUSD", ClientOrderID: 1})
 	assert.ErrorIs(t, err, errClientOrderIDDateUnset, "GetOpenOrdersBySymbol should refuse a client order ID without its date")
 
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	symbol := "tBTCUSD"
 	if mockTests {
 		symbol = "tETHUSD"
@@ -180,7 +181,7 @@ func TestPlaceOrder(t *testing.T) { //nolint:tparallel // The subtests share e i
 	_, err = e.PlaceOrder(t.Context(), &PlaceOrderRequest{Type: OrderTypeLimit, Symbol: "tBTCUSD", Amount: 1, Price: -1})
 	assert.ErrorIs(t, err, errInvalidPrice, "PlaceOrder should refuse a negative price")
 
-	skipLiveUnlessCanManipulate(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	if mockTests {
 		result, err := e.PlaceOrder(t.Context(), &PlaceOrderRequest{Type: ExchangeOrderTypePrefix + OrderTypeLimit, Symbol: "tBTCUSD", Amount: 0.1, Price: 10000, ClientOrderID: testClientOrderID})
 		require.NoError(t, err, "PlaceOrder must not error")
@@ -213,7 +214,7 @@ func TestUpdateOrder(t *testing.T) {
 	_, err = e.UpdateOrder(t.Context(), &UpdateOrderRequest{ID: 1, Price: -1})
 	assert.ErrorIs(t, err, errInvalidPrice, "UpdateOrder should refuse a negative price")
 
-	skipLiveUnlessCanManipulate(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	if mockTests {
 		result, err := e.UpdateOrder(t.Context(), &UpdateOrderRequest{ID: testOrderID, Amount: 0.25, Price: 25000})
 		require.NoError(t, err, "UpdateOrder must not error")
@@ -247,7 +248,7 @@ func TestCancelExistingOrder(t *testing.T) { //nolint:tparallel // The subtests 
 	_, err = e.CancelExistingOrder(t.Context(), &CancelExistingOrderRequest{ClientOrderID: 1})
 	assert.ErrorIs(t, err, errClientOrderIDDateUnset, "CancelExistingOrder should refuse a client order ID without its date")
 
-	skipLiveUnlessCanManipulate(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	if mockTests {
 		exp := &Notification[OrderResponse]{
 			Time:   types.Time(time.UnixMilli(1678989283488)),
@@ -292,7 +293,7 @@ func TestCancelOrders(t *testing.T) {
 	_, err = e.CancelOrders(t.Context(), &CancelOrdersRequest{ClientOrderIDs: []DatedClientOrderID{{ID: 1, Date: testClientOrderIDDate}, {ID: 2}}})
 	assert.ErrorIs(t, err, errClientOrderIDDateUnset, "CancelOrders should refuse a client order ID without its date")
 
-	skipLiveUnlessCanManipulate(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	if mockTests {
 		result, err := e.CancelOrders(t.Context(), &CancelOrdersRequest{IDs: []uint64{testOrderID}, ClientOrderIDs: []DatedClientOrderID{{ID: testClientOrderID, Date: testClientOrderIDDate}}})
 		require.NoError(t, err, "CancelOrders must not error")
@@ -419,7 +420,7 @@ func TestOrderMultiOp(t *testing.T) {
 		})
 	}
 
-	skipLiveUnlessCanManipulate(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	if mockTests {
 		result, err := e.OrderMultiOp(t.Context(), []OrderOperation{
 			&PlaceOrderRequest{Type: OrderTypeLimit, Symbol: "tBTCUSD", Amount: 0.001, Price: 15, ClientOrderID: 1569347312970, Flags: OrderFlagPostOnly},
@@ -507,7 +508,7 @@ func TestGetOrdersHistory(t *testing.T) {
 	_, err = e.GetOrdersHistory(t.Context(), &OrdersHistoryRequest{Start: time.UnixMilli(1573486000000), End: time.UnixMilli(1573482000000)})
 	assert.ErrorIs(t, err, common.ErrStartAfterEnd, "GetOrdersHistory should refuse a reversed window")
 
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	req := &OrdersHistoryRequest{Start: time.Now().AddDate(0, 0, -14), End: time.Now()}
 	if mockTests {
 		req = &OrdersHistoryRequest{Start: time.UnixMilli(1573482000000), End: time.UnixMilli(1573486000000), Limit: 25, IDs: []uint64{33961681942}}
@@ -541,7 +542,7 @@ func TestGetOrdersHistoryBySymbol(t *testing.T) { //nolint:tparallel // The subt
 	_, err = e.GetOrdersHistoryBySymbol(t.Context(), &OrdersHistoryBySymbolRequest{Symbol: "tBTCUSD", Start: time.UnixMilli(1573486000000), End: time.UnixMilli(1573482000000)})
 	assert.ErrorIs(t, err, common.ErrStartAfterEnd, "GetOrdersHistoryBySymbol should refuse a reversed window")
 
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	req := &OrdersHistoryBySymbolRequest{Symbol: "tBTCUSD", Start: time.Now().AddDate(0, 0, -14), End: time.Now()}
 	if mockTests {
 		req = &OrdersHistoryBySymbolRequest{Symbol: "tBTCUSD", Limit: 25}
@@ -575,7 +576,7 @@ func TestGetOrderTrades(t *testing.T) { //nolint:tparallel // The subtests share
 	_, err = e.GetOrderTrades(t.Context(), &OrderTradesRequest{Symbol: "tBTCUSD"})
 	assert.ErrorIs(t, err, errOrderIDRequired, "GetOrderTrades should refuse a request without an order ID")
 
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	req := &OrderTradesRequest{Symbol: "tETHUSD", OrderID: 33963608932}
 	if !mockTests {
 		trades, err := e.GetAccountTrades(t.Context(), &AccountTradesRequest{Limit: 1})
@@ -612,7 +613,7 @@ func TestGetAccountTrades(t *testing.T) {
 	_, err = e.GetAccountTrades(t.Context(), &AccountTradesRequest{Sort: 2})
 	assert.ErrorIs(t, err, errInvalidSort, "GetAccountTrades should refuse an invalid sort")
 
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	req := &AccountTradesRequest{End: time.Now(), Limit: 25}
 	if mockTests {
 		req = &AccountTradesRequest{Start: time.UnixMilli(1574960000000), End: time.UnixMilli(1574970000000), Limit: 25, Sort: -1}
@@ -651,7 +652,7 @@ func TestGetAccountTradesBySymbol(t *testing.T) { //nolint:tparallel // The subt
 	_, err = e.GetAccountTradesBySymbol(t.Context(), &AccountTradesBySymbolRequest{Symbol: "tBTCUSD", Sort: -2})
 	assert.ErrorIs(t, err, errInvalidSort, "GetAccountTradesBySymbol should refuse an invalid sort")
 
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	req := &AccountTradesBySymbolRequest{Symbol: "tBTCUSD", End: time.Now(), Limit: 25}
 	if mockTests {
 		req = &AccountTradesBySymbolRequest{Symbol: "tETHUST", Sort: 1}
@@ -688,7 +689,7 @@ func TestGetOverTheCounterOrdersHistory(t *testing.T) { //nolint:tparallel // Th
 	_, err = e.GetOverTheCounterOrdersHistory(t.Context(), &OverTheCounterOrdersHistoryRequest{Start: time.UnixMilli(1670600000000), End: time.UnixMilli(1669000000000)})
 	assert.ErrorIs(t, err, common.ErrStartAfterEnd, "GetOverTheCounterOrdersHistory should refuse a reversed window")
 
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	reqs := []*OverTheCounterOrdersHistoryRequest{{}, {Symbol: "tBTCUSD"}}
 	if mockTests {
 		reqs = []*OverTheCounterOrdersHistoryRequest{{}, {Symbol: "tBTCUSD", Start: time.UnixMilli(1669000000000), End: time.UnixMilli(1670600000000), Limit: 25, IDs: []uint64{123}}}
@@ -722,7 +723,7 @@ func TestGetLedgers(t *testing.T) { //nolint:tparallel // The subtests share e i
 	_, err = e.GetLedgers(t.Context(), &LedgersRequest{Start: time.UnixMilli(1573530000000), End: time.UnixMilli(1573500000000)})
 	assert.ErrorIs(t, err, common.ErrStartAfterEnd, "GetLedgers should refuse a reversed window")
 
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	reqs := []*LedgersRequest{{}, {Currency: currency.USD, End: time.Now(), Limit: 25}}
 	if mockTests {
 		// The lower case currency is sent upper case

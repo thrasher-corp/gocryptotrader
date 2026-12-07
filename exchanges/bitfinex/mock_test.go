@@ -50,6 +50,56 @@ func setupMockExchange(ex *Exchange) error {
 	return testexch.MockHTTPInstance(ex)
 }
 
+// TestRecordingSkipsAccountChanges checks that the tests whose mocked requests change the account send no request
+// through e while it records. It runs serially, as recording changes the exchange every test shares
+func TestRecordingSkipsAccountChanges(t *testing.T) {
+	tests := map[string]func(*testing.T){
+		"TestCancelAllFundingOffers":               TestCancelAllFundingOffers,
+		"TestCancelExistingOrder":                  TestCancelExistingOrder,
+		"TestCancelFundingOffer":                   TestCancelFundingOffer,
+		"TestCancelOrders":                         TestCancelOrders,
+		"TestChangePositionMargin":                 TestChangePositionMargin,
+		"TestClaimPosition":                        TestClaimPosition,
+		"TestDeleteAlert":                          TestDeleteAlert,
+		"TestDeleteUserSettings":                   TestDeleteUserSettings,
+		"TestFundingAutoRenew":                     TestFundingAutoRenew,
+		"TestFundingClose":                         TestFundingClose,
+		"TestGenerateInvoice":                      TestGenerateInvoice,
+		"TestGenerateToken":                        TestGenerateToken,
+		"TestIncreasePosition":                     TestIncreasePosition,
+		"TestKeepFunding":                          TestKeepFunding,
+		"TestOrderMultiOp":                         TestOrderMultiOp,
+		"TestPlaceOrder":                           TestPlaceOrder,
+		"TestRequestDepositAddress":                TestRequestDepositAddress,
+		"TestRequestThalexDeposit":                 TestRequestThalexDeposit,
+		"TestRequestThalexWithdrawal":              TestRequestThalexWithdrawal,
+		"TestRequestWithdrawal":                    TestRequestWithdrawal,
+		"TestSetAlert":                             TestSetAlert,
+		"TestSetDerivativePositionCollateral":      TestSetDerivativePositionCollateral,
+		"TestSubmitFundingOffer":                   TestSubmitFundingOffer,
+		"TestTransferBetweenWallets":               TestTransferBetweenWallets,
+		"TestUpdateOrder":                          TestUpdateOrder,
+		"TestUpdatePositionFundingType":            TestUpdatePositionFundingType,
+		"TestWithdrawCryptocurrencyFunds":          TestWithdrawCryptocurrencyFunds,
+		"TestWithdrawFiatFunds":                    TestWithdrawFiatFunds,
+		"TestWithdrawFiatFundsToInternationalBank": TestWithdrawFiatFundsToInternationalBank,
+		"TestWriteUserSettings":                    TestWriteUserSettings,
+	}
+	t.Run("with the mock keys", func(t *testing.T) {
+		// The mock keys pass the credential check, so only canManipulateRealOrders stops the helper's flagged cases
+		if canManipulateRealOrders {
+			t.Skip("canManipulateRealOrders lets the helper's flagged cases send their requests while recording")
+		}
+		assert.Empty(t, testexch.RequestsWhileRecording(t, e, tests), "These tests should send no request through e while it records with the mock keys")
+	})
+	t.Run("without keys", func(t *testing.T) {
+		creds := e.GetDefaultCredentials()
+		e.SetCredentials(nil)
+		t.Cleanup(func() { e.SetCredentials(creds) })
+		assert.Empty(t, testexch.RequestsWhileRecording(t, e, tests), "These tests should send no request through e while it records without keys")
+	})
+}
+
 // newTestExchange returns a mock exchange named after the test, so the ticker, order book and account stores it
 // writes do not collide with other tests'
 func newTestExchange(tb testing.TB) *Exchange {

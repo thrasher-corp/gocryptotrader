@@ -2478,7 +2478,7 @@ func TestWebsocketUnsubscribe(t *testing.T) {
 
 func TestWebsocketAuthenticate(t *testing.T) {
 	t.Parallel()
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	ex := newTestExchange(t)
 	// Bitfinex keeps one nonce per key across REST and the websocket
 	before := ex.Requester.GetNonce(nonce.UnixNano)
