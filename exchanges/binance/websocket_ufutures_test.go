@@ -7137,8 +7137,9 @@ func balanceReply(tc *balanceEvent, total, free float64, updateTime int64) strin
 func TestKeepStreamedBalances(t *testing.T) {
 	t.Parallel()
 	// Transactions can share a millisecond, so a snapshot showing a currency at its latest event's time may predate the
-	// event: the stored balance stands when that event was recorded since the poll's request, and otherwise the snapshot
-	// is taken to include the event
+	// event: the stored balance stands when that event was recorded since the poll's request or the snapshot has another
+	// wallet balance, and otherwise the snapshot is taken to include the event. A snapshot is behind the stream when a
+	// currency it reports predates its latest event, or shows that event's time in either of those cases
 	event := balanceEvents[0]
 	eventTime := time.UnixMilli(1791300000000)
 	rest := accounts.Balance{Total: event.restTotal, Hold: event.restTotal - event.restFree, Free: event.restFree}
@@ -7152,11 +7153,15 @@ func TestKeepStreamedBalances(t *testing.T) {
 		// sinceRequest records the event after the poll has counted the events recorded before its request, and repeated
 		// records an earlier event of the same millisecond before the count
 		sinceRequest, repeated bool
-		kept                   bool
+		// sameWallet makes the snapshot report the stored wallet balance, so a snapshot at the event's time includes it
+		sameWallet   bool
+		kept, behind bool
 	}{
-		{name: "reported at the event's time, recorded since the request", shown: eventTime, reported: true, sinceRequest: true, kept: true},
-		{name: "reported at the event's time, recorded before the request", shown: eventTime, reported: true},
-		{name: "reported at the event's time, its millisecond's second event recorded since the request", shown: eventTime, reported: true, sinceRequest: true, repeated: true, kept: true},
+		{name: "reported at the event's time, recorded since the request", shown: eventTime, reported: true, sinceRequest: true, kept: true, behind: true},
+		{name: "reported at the event's time, recorded before the request", shown: eventTime, reported: true, sameWallet: true},
+		{name: "reported at the event's time, its millisecond's second event recorded since the request", shown: eventTime, reported: true, sinceRequest: true, repeated: true, kept: true, behind: true},
+		{name: "reported at the event's time with another wallet balance, recorded before the request", shown: eventTime, reported: true, kept: true, behind: true},
+		{name: "reported before the event", shown: eventTime.Add(-time.Millisecond), reported: true, kept: true, behind: true},
 		{name: "reported after the event, recorded since the request", shown: eventTime.Add(time.Millisecond), reported: true, sinceRequest: true},
 		{name: "left out at the event's time, recorded since the request", shown: eventTime, sinceRequest: true, kept: true},
 		{name: "left out at the event's time, recorded before the request", shown: eventTime},
@@ -7185,7 +7190,11 @@ func TestKeepStreamedBalances(t *testing.T) {
 			var snapshotBalance accounts.Balance
 			switch {
 			case tc.reported:
-				subAccount.Balances.Set(event.code, rest)
+				snapshot := rest
+				if tc.sameWallet {
+					snapshot.Total = streamed.Total
+				}
+				subAccount.Balances.Set(event.code, snapshot)
 				snapshotBalance = subAccount.Balances[event.code]
 				updated[event.code.Item] = tc.shown
 				// Another currency updated later is the snapshot's newest, apart from the reported currency's own time
@@ -7197,15 +7206,17 @@ func TestKeepStreamedBalances(t *testing.T) {
 				subAccount.Balances.Set(event.restOnly, accounts.Balance{Total: event.restOnlyTotal, Free: event.restOnlyTotal})
 				updated[event.restOnly.Item] = tc.shown
 			}
+			var behind bool
 			require.NoError(t, ex.withBalanceStore(func() error {
-				ex.keepStreamedBalances(t.Context(), event.a, subAccount, updated, asOf, eventsBefore)
+				behind = ex.keepStreamedBalances(t.Context(), event.a, subAccount, updated, asOf, eventsBefore)
 				return nil
 			}), "withBalanceStore must not error")
+			assert.Equal(t, tc.behind, behind, "the snapshot should report whether it is behind the stream")
 			got, ok := subAccount.Balances[event.code]
 			switch {
 			case tc.kept:
 				require.True(t, ok, "the snapshot must hold the event's currency")
-				assert.Equal(t, streamed, got, "the balance of an event recorded since the request should stand")
+				assert.Equal(t, streamed, got, "the stored balance should stand")
 			case tc.reported:
 				assert.Equal(t, snapshotBalance, got, "the balance the snapshot reports should stand")
 			default:

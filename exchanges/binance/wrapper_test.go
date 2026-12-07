@@ -3189,56 +3189,248 @@ func TestUpdateAccountBalances(t *testing.T) {
 		t.Parallel()
 		testRESTBalanceSnapshotOrdering(t, false)
 	})
-	t.Run("keeps streamed balance", func(t *testing.T) {
+	t.Run("behind the stream", func(t *testing.T) {
 		t.Parallel()
-		// A REST poll's snapshot from before a stream event, however late the poll stores it, leaves the event's balance
-		// stored, while a snapshot of the event or later is stored as REST reports it
-		for _, tc := range balanceEvents {
-			t.Run(tc.a.String(), func(t *testing.T) {
-				t.Parallel()
-				var current atomic.Bool
-				ex := newTradingTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
-					if !assert.Equal(t, tc.path, r.URL.Path, "only the balance endpoint should be requested") {
+		firstCatchesUp := func(t *testing.T, tc *balanceEvent) {
+			t.Helper()
+			var requests atomic.Int32
+			ex := newTradingTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+				if !assert.Equal(t, tc.path, r.URL.Path, "only the balance endpoint should be requested") {
+					return
+				}
+				reply := balanceRefreshReplies[tc.path]
+				if requests.Add(1) == 1 {
+					reply = tc.flatReply
+				} else {
+					reply = strings.ReplaceAll(reply, "1791300000000", "1791300000001")
+				}
+				_, err := w.Write([]byte(reply))
+				assert.NoError(t, err, "Write should not error")
+			})
+			ex.balanceRefresh.interval = time.Millisecond
+			require.NoError(t, tc.processedBy(ex)(t.Context(), tc.walletEvent(tc.eventTotal)), "processing the balance event must not error")
+			resp, err := ex.UpdateAccountBalances(t.Context(), tc.a)
+			require.NoError(t, err, "UpdateAccountBalances must not error once the snapshot catches up")
+			assert.Equal(t, int32(2), requests.Load(), "the poll should ask again once")
+			require.Len(t, resp, 1, "UpdateAccountBalances must return the asset's balances")
+			assert.Equal(t, tc.restTotal, resp[0].Balances[tc.code].Total, "the poll should return the wallet balance REST reports")
+			assert.Equal(t, tc.restFree, resp[0].Balances[tc.code].Free, "the poll should return the available balance REST reports")
+			stored := storedBalance(t, ex, tc.a, tc.code)
+			assert.Equal(t, tc.restTotal, stored.Total, "the caught-up snapshot should store the wallet balance REST reports")
+			assert.Equal(t, tc.restFree, stored.Free, "the caught-up snapshot should store the available balance REST reports")
+		}
+		everySnapshotBehind := func(t *testing.T, tc *balanceEvent) {
+			t.Helper()
+			var requests atomic.Int32
+			ex := newTradingTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+				if !assert.Equal(t, tc.path, r.URL.Path, "only the balance endpoint should be requested") {
+					return
+				}
+				requests.Add(1)
+				_, err := w.Write([]byte(tc.flatReply))
+				assert.NoError(t, err, "Write should not error")
+			})
+			ex.balanceRefresh.interval = time.Millisecond
+			require.NoError(t, tc.processedBy(ex)(t.Context(), tc.walletEvent(tc.eventTotal)), "processing the balance event must not error")
+			streamed := storedBalance(t, ex, tc.a, tc.code)
+			_, err := ex.UpdateAccountBalances(t.Context(), tc.a)
+			require.ErrorIs(t, err, errBalancesBehindStream, "the poll must report a snapshot that stays behind the stream")
+			assert.ErrorContains(t, err, tc.a.String(), "the error should name the asset")
+			assert.Equal(t, int32(balanceRefreshAttempts), requests.Load(), "the poll should ask up to the refresh attempts")
+			assert.Equal(t, streamed, storedBalance(t, ex, tc.a, tc.code), "a snapshot behind the stream should leave its balance stored")
+		}
+		cancelledOnLastAttempt := func(t *testing.T, tc *balanceEvent) {
+			t.Helper()
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			var requests atomic.Int32
+			ex := newTradingTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+				if !assert.Equal(t, tc.path, r.URL.Path, "only the balance endpoint should be requested") {
+					return
+				}
+				requests.Add(1)
+				_, err := w.Write([]byte(tc.flatReply))
+				assert.NoError(t, err, "Write should not error")
+			})
+			ex.balanceRefresh.interval = time.Millisecond
+			require.NoError(t, tc.processedBy(ex)(t.Context(), tc.walletEvent(tc.eventTotal)), "processing the balance event must not error")
+			var stores atomic.Int32
+			ex.Accounts.Exchange = &storeWatchingExchange{Exchange: ex, beforeStore: func() {
+				if stores.Add(1) == balanceRefreshAttempts {
+					cancel()
+				}
+			}}
+			_, err := ex.UpdateAccountBalances(ctx, tc.a)
+			require.ErrorIs(t, err, errBalancesBehindStream, "the poll must report the last snapshot behind the stream after the context is cancelled")
+			assert.Equal(t, int32(balanceRefreshAttempts), requests.Load(), "the poll should make every attempt")
+		}
+		eventDuringRequest := func(t *testing.T, tc *balanceEvent) {
+			t.Helper()
+			requested, release := make(chan struct{}), make(chan struct{})
+			var requests atomic.Int32
+			ex := newTradingTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+				if !assert.Equal(t, tc.path, r.URL.Path, "only the balance endpoint should be requested") {
+					return
+				}
+				n := requests.Add(1)
+				reply := balanceRefreshReplies[tc.path]
+				if n == 1 {
+					close(requested)
+					select {
+					case <-release:
+					case <-r.Context().Done():
 						return
 					}
-					reply := tc.flatReply
-					if current.Load() {
-						reply = balanceRefreshReplies[tc.path]
+				} else {
+					reply = strings.ReplaceAll(reply, strconv.FormatFloat(tc.restTotal, 'f', -1, 64), strconv.FormatFloat(tc.eventTotal, 'f', -1, 64))
+				}
+				_, err := w.Write([]byte(reply))
+				assert.NoError(t, err, "Write should not error")
+			})
+			ex.balanceRefresh.interval = time.Millisecond
+			type poll struct {
+				subAccounts accounts.SubAccounts
+				err         error
+			}
+			polled := make(chan poll, 1)
+			go func() {
+				subAccounts, err := ex.UpdateAccountBalances(t.Context(), tc.a)
+				polled <- poll{subAccounts, err}
+			}()
+			select {
+			case <-requested:
+			case <-time.After(30 * time.Second):
+				require.FailNow(t, "the poll must request its snapshot")
+			}
+			require.NoError(t, tc.processedBy(ex)(t.Context(), tc.walletEvent(tc.eventTotal)), "processing the balance event must not error")
+			close(release)
+			select {
+			case got := <-polled:
+				require.NoError(t, got.err, "UpdateAccountBalances must not error once the event is before its request")
+				require.Len(t, got.subAccounts, 1, "UpdateAccountBalances must return the asset's balances")
+				assert.Equal(t, tc.eventTotal, got.subAccounts[0].Balances[tc.code].Total, "the second snapshot's wallet balance should be returned")
+				assert.Equal(t, tc.restFree, got.subAccounts[0].Balances[tc.code].Free, "the second snapshot's available balance should be returned")
+			case <-time.After(30 * time.Second):
+				require.FailNow(t, "the poll must return")
+			}
+			assert.Equal(t, int32(2), requests.Load(), "the poll should ask again once the event is before its request")
+			stored := storedBalance(t, ex, tc.a, tc.code)
+			assert.Equal(t, tc.eventTotal, stored.Total, "the second snapshot's wallet balance should be stored")
+			assert.Equal(t, tc.restFree, stored.Free, "the second snapshot's available balance should be stored")
+		}
+		twoEventsInMillisecond := func(t *testing.T, tc *balanceEvent) {
+			t.Helper()
+			requested, release := make(chan struct{}), make(chan struct{})
+			var requests atomic.Int32
+			ex := newTradingTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+				if !assert.Equal(t, tc.path, r.URL.Path, "only the balance endpoint should be requested") {
+					return
+				}
+				if requests.Add(1) == 1 {
+					close(requested)
+					select {
+					case <-release:
+					case <-r.Context().Done():
+						return
 					}
-					_, err := w.Write([]byte(reply))
-					assert.NoError(t, err, "Write should not error")
-				})
-				stored := accounts.NewSubAccount(tc.a, "")
-				stored.Balances.Set(tc.code, accounts.Balance{Total: tc.restTotal + 1, Free: tc.restTotal + 1})
-				require.NoError(t, ex.Accounts.Save(t.Context(), accounts.SubAccounts{stored}, true), "Save must not error")
-				require.NoError(t, tc.processedBy(ex)(t.Context(), tc.walletEvent(tc.eventTotal)), "processing the balance event must not error")
-				streamed := storedBalance(t, ex, tc.a, tc.code)
-				resp, err := ex.UpdateAccountBalances(t.Context(), tc.a)
-				require.NoError(t, err, "UpdateAccountBalances must not error")
-				require.Len(t, resp, 1, "UpdateAccountBalances must return the asset's balances")
-				assert.Equal(t, streamed, resp[0].Balances[tc.code], "the poll should report the stream event's balance")
-				assert.Equal(t, streamed, storedBalance(t, ex, tc.a, tc.code), "a poll older than the stream event should leave its balance stored")
-
-				// The user data streams are the configured account's, so another account's poll stores its snapshot
-				other := &accounts.Credentials{Key: "other-key", Secret: "other-secret"}
-				otherCtx := accounts.DeployCredentialsToContext(t.Context(), other)
-				otherStored := accounts.NewSubAccount(tc.a, "")
-				otherStored.Balances.Set(tc.code, accounts.Balance{Total: 7, Free: 7})
-				require.NoError(t, ex.Accounts.Save(otherCtx, accounts.SubAccounts{otherStored}, true), "Save must not error for another account")
-				_, err = ex.UpdateAccountBalances(otherCtx, tc.a)
-				require.NoError(t, err, "UpdateAccountBalances must not error for another account")
-				otherBalance, err := ex.Accounts.GetBalance("", other, tc.a, tc.code)
-				require.NoError(t, err, "GetBalance must not error for another account")
-				assert.Equal(t, tc.restTotal, otherBalance.Total, "another account's poll should store the wallet balance REST reports")
-				assert.Equal(t, tc.restTotal, otherBalance.Free, "another account's poll should store the available balance REST reports")
-
-				current.Store(true)
-				_, err = ex.UpdateAccountBalances(t.Context(), tc.a)
-				require.NoError(t, err, "UpdateAccountBalances must not error")
-				got := storedBalance(t, ex, tc.a, tc.code)
-				assert.Equal(t, tc.restTotal, got.Total, "a poll of the stream event should store the wallet balance REST reports")
-				assert.Equal(t, tc.restFree, got.Free, "a poll of the stream event should store the available balance REST reports")
-				assert.Equal(t, tc.restOnlyTotal, storedBalance(t, ex, tc.a, tc.restOnly).Total, "a poll should store a currency no event reported")
+				}
+				_, err := w.Write([]byte(balanceRefreshReplies[tc.path]))
+				assert.NoError(t, err, "Write should not error")
+			})
+			ex.balanceRefresh.interval = time.Millisecond
+			require.NoError(t, tc.processedBy(ex)(t.Context(), tc.walletEvent(tc.restTotal)), "processing the first balance event must not error")
+			type poll struct {
+				subAccounts accounts.SubAccounts
+				err         error
+			}
+			polled := make(chan poll, 1)
+			go func() {
+				subAccounts, err := ex.UpdateAccountBalances(t.Context(), tc.a)
+				polled <- poll{subAccounts, err}
+			}()
+			select {
+			case <-requested:
+			case <-time.After(30 * time.Second):
+				require.FailNow(t, "the poll must request its snapshot")
+			}
+			require.NoError(t, tc.processedBy(ex)(t.Context(), tc.walletEvent(tc.eventTotal)), "processing the second balance event must not error")
+			streamed := storedBalance(t, ex, tc.a, tc.code)
+			require.Equal(t, tc.eventTotal, streamed.Total, "the second event must store its wallet balance")
+			close(release)
+			select {
+			case got := <-polled:
+				require.ErrorIs(t, got.err, errBalancesBehindStream, "the poll must report a snapshot with the first event's wallet balance as behind")
+			case <-time.After(30 * time.Second):
+				require.FailNow(t, "the poll must return")
+			}
+			assert.Equal(t, int32(balanceRefreshAttempts), requests.Load(), "the poll should use every attempt")
+			assert.Equal(t, streamed, storedBalance(t, ex, tc.a, tc.code), "the second event's balance should stand")
+		}
+		cancelledWhileWaiting := func(t *testing.T, tc *balanceEvent) {
+			t.Helper()
+			var requests atomic.Int32
+			ex := newTradingTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+				if !assert.Equal(t, tc.path, r.URL.Path, "only the balance endpoint should be requested") {
+					return
+				}
+				requests.Add(1)
+				_, err := w.Write([]byte(tc.flatReply))
+				assert.NoError(t, err, "Write should not error")
+			})
+			// Cancellation is the only way the wait can end, so the interval must outlast the test
+			ex.balanceRefresh.interval = time.Hour
+			require.NoError(t, tc.processedBy(ex)(t.Context(), tc.walletEvent(tc.eventTotal)), "processing the balance event must not error")
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			ex.Accounts.Exchange = &storeWatchingExchange{Exchange: ex, beforeStore: cancel}
+			_, err := ex.UpdateAccountBalances(ctx, tc.a)
+			require.ErrorIs(t, err, context.Canceled, "the poll must return the context's error when cancelled while waiting")
+			assert.Equal(t, int32(1), requests.Load(), "a cancelled poll should make no further request")
+		}
+		otherAccount := func(t *testing.T, tc *balanceEvent) {
+			t.Helper()
+			var requests atomic.Int32
+			ex := newTradingTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+				if !assert.Equal(t, tc.path, r.URL.Path, "only the balance endpoint should be requested") {
+					return
+				}
+				requests.Add(1)
+				_, err := w.Write([]byte(balanceRefreshReplies[tc.path]))
+				assert.NoError(t, err, "Write should not error")
+			})
+			ex.balanceRefresh.interval = time.Millisecond
+			require.NoError(t, tc.processedBy(ex)(t.Context(), tc.walletEvent(tc.eventTotal)), "processing the balance event must not error")
+			creds := &accounts.Credentials{Key: "other-key", Secret: "other-secret"}
+			ctx := accounts.DeployCredentialsToContext(t.Context(), creds)
+			_, err := ex.UpdateAccountBalances(ctx, tc.a)
+			require.NoError(t, err, "another account's poll must not error")
+			assert.Equal(t, int32(1), requests.Load(), "another account's poll should not ask again")
+			got, err := ex.Accounts.GetBalance("", creds, tc.a, tc.code)
+			require.NoError(t, err, "GetBalance must not error for another account")
+			assert.Equal(t, tc.restTotal, got.Total, "another account's poll should store the wallet balance REST reports")
+			assert.Equal(t, tc.restFree, got.Free, "another account's poll should store the available balance REST reports")
+		}
+		for _, c := range []struct {
+			name string
+			run  func(*testing.T, *balanceEvent)
+		}{
+			{name: "first snapshot predates the event and the second catches up", run: firstCatchesUp},
+			{name: "every snapshot predates the event", run: everySnapshotBehind},
+			{name: "context cancelled on the last attempt", run: cancelledOnLastAttempt},
+			{name: "event arrives while the first request is in flight", run: eventDuringRequest},
+			{name: "two events share a millisecond, the second during the first request", run: twoEventsInMillisecond},
+			{name: "context cancelled while the poll waits", run: cancelledWhileWaiting},
+			{name: "another account's poll", run: otherAccount},
+		} {
+			t.Run(c.name, func(t *testing.T) {
+				t.Parallel()
+				for i := range balanceEvents {
+					tc := &balanceEvents[i]
+					t.Run(tc.a.String(), func(t *testing.T) {
+						t.Parallel()
+						c.run(t, tc)
+					})
+				}
 			})
 		}
 	})
@@ -3246,13 +3438,14 @@ func TestUpdateAccountBalances(t *testing.T) {
 	t.Run("keeps a balance streamed during its request", func(t *testing.T) {
 		t.Parallel()
 		// Transactions can share a millisecond, so a snapshot showing a stream event's time may predate the event: a
-		// balance the event stores while the poll's request is under way stands, whether the snapshot reports its currency
-		// or leaves it out, while a snapshot showing the currency after the event, or one requested after the event, is
-		// stored as REST reports it
+		// currency the snapshot leaves out while the event stores its balance during the poll's request keeps the event's
+		// balance, while a snapshot showing the currency after the event, or one requested after the event, is stored as
+		// REST reports it
 		const eventTime int64 = 1791300000000
 		for _, tc := range balanceEvents {
 			// Where currencies show update times of their own, another currency's is the snapshot's latest
 			atEvent := strings.ReplaceAll(balanceRefreshReplies[tc.path], "1791200000000", strconv.FormatInt(eventTime+1, 10))
+			atEvent = strings.ReplaceAll(atEvent, strconv.FormatFloat(tc.restTotal, 'f', -1, 64), strconv.FormatFloat(tc.eventTotal, 'f', -1, 64))
 			afterEvent := strings.ReplaceAll(balanceRefreshReplies[tc.path], strconv.FormatInt(eventTime, 10), strconv.FormatInt(eventTime+1, 10))
 			for _, c := range []struct {
 				name  string
@@ -3261,12 +3454,12 @@ func TestUpdateAccountBalances(t *testing.T) {
 				// event before that request rather than during it, and spotEventDuring processes a spot event during it
 				earlierPoll, eventBefore, spotEventDuring bool
 				stored                                    bool
+				total                                     float64
 			}{
-				{name: "reported", reply: atEvent},
 				{name: "left out", reply: fmt.Sprintf(tc.restOnlyReply, eventTime)},
-				{name: "reported after the event", reply: afterEvent, stored: true},
-				{name: "reported after the event, as an earlier poll stored", reply: afterEvent, earlierPoll: true, stored: true},
-				{name: "reported at an event before the request, with a spot event during it", reply: atEvent, eventBefore: true, spotEventDuring: true, stored: true},
+				{name: "reported after the event", reply: afterEvent, stored: true, total: tc.restTotal},
+				{name: "reported after the event, as an earlier poll stored", reply: afterEvent, earlierPoll: true, stored: true, total: tc.restTotal},
+				{name: "reported at an event before the request, with a spot event during it", reply: atEvent, eventBefore: true, spotEventDuring: true, stored: true, total: tc.eventTotal},
 			} {
 				t.Run(tc.a.String()+" "+c.name, func(t *testing.T) {
 					t.Parallel()
@@ -3322,7 +3515,7 @@ func TestUpdateAccountBalances(t *testing.T) {
 					}
 					got := storedBalance(t, ex, tc.a, tc.code)
 					if c.stored {
-						assert.Equal(t, tc.restTotal, got.Total, "the snapshot should store the wallet balance REST reports")
+						assert.Equal(t, c.total, got.Total, "the snapshot should store the wallet balance REST reports")
 						assert.Equal(t, tc.restFree, got.Free, "the snapshot should store the available balance REST reports")
 						return
 					}
