@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 )
 
 func TestGetTransactionSummary(t *testing.T) { //nolint:tparallel // the live case runs before the cases on local servers
@@ -22,7 +23,7 @@ func TestGetTransactionSummary(t *testing.T) { //nolint:tparallel // the live ca
 
 	// The live case runs first, as the cases on local servers after it call the same method
 	t.Run("returns the transaction summary", func(t *testing.T) {
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		req := &TransactionSummaryRequest{}
 		if mockTests {
 			// The docs' example answers an INTX derivatives request, the only one Coinbase sends venue data for

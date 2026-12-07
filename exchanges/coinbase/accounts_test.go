@@ -9,6 +9,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 )
 
 func TestGetAccount(t *testing.T) { //nolint:tparallel // the live case runs before the cases on local servers
@@ -21,7 +22,7 @@ func TestGetAccount(t *testing.T) { //nolint:tparallel // the live case runs bef
 	// The live case runs first and may set accountUUID, which the cases on local servers then use, as one test ran
 	// them in turn
 	t.Run("returns the account", func(t *testing.T) {
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		if !mockTests {
 			accounts, err := e.ListAccounts(t.Context(), &ListAccountsRequest{Limit: 1})
 			require.NoError(t, err, "ListAccounts must not error")
@@ -67,7 +68,7 @@ func TestListAccounts(t *testing.T) { //nolint:tparallel // the live case runs b
 
 	// The live case runs first, as the cases on local servers after it call the same method
 	t.Run("lists the accounts", func(t *testing.T) {
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		resp, err := e.ListAccounts(t.Context(), &ListAccountsRequest{Limit: 5})
 		require.NoError(t, err, "ListAccounts must not error")
 		if mockTests {

@@ -11,6 +11,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 )
 
 // testAppAddressID is the address the docs' Show Address example returns
@@ -41,7 +42,7 @@ func TestAppCreateAddress(t *testing.T) { //nolint:tparallel // the live case ru
 
 	// The live case runs first, as the cases on local servers after it call the same method
 	t.Run("creates an address", func(t *testing.T) {
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		req := &AppCreateAddressRequest{AccountID: testAppAccountID, Name: "New receive address", Network: "ethereum"}
 		if !mockTests {
 			req = &AppCreateAddressRequest{AccountID: testAppAccount(t), Name: "GCT test"}
@@ -97,7 +98,7 @@ func TestAppListAddresses(t *testing.T) { //nolint:tparallel // the live case ru
 
 	// The live case runs first, as the case on a local server after it calls the same method
 	t.Run("lists the addresses", func(t *testing.T) {
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		resp, err := e.App().ListAddresses(t.Context(), &AppListAddressesRequest{AccountID: testAppAccount(t)})
 		require.NoError(t, err, "ListAddresses must not error")
 		if mockTests {
@@ -150,7 +151,7 @@ func TestAppGetAddress(t *testing.T) { //nolint:tparallel // the live case runs 
 
 	// The live case runs first, as the cases on local servers after it call the same method
 	t.Run("returns the address", func(t *testing.T) {
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		accountID, addressID := testAppAddress(t)
 		resp, err := e.App().GetAddress(t.Context(), &AppGetAddressRequest{AccountID: accountID, AddressID: addressID})
 		require.NoError(t, err, "GetAddress must not error")
@@ -189,7 +190,7 @@ func TestAppListAddressTransactions(t *testing.T) { //nolint:tparallel // the li
 
 	// The live case runs first, as the case on a local server after it calls the same method
 	t.Run("lists the address's transactions", func(t *testing.T) {
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		accountID, addressID := testAppAddress(t)
 		resp, err := e.App().ListAddressTransactions(t.Context(), &AppListAddressTransactionsRequest{AccountID: accountID, AddressID: addressID})
 		require.NoError(t, err, "ListAddressTransactions must not error")

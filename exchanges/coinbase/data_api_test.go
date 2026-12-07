@@ -7,13 +7,14 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 )
 
 func TestGetAPIKeyPermissions(t *testing.T) { //nolint:tparallel // the live case runs before the cases on local servers
 	t.Parallel()
 	// The live case runs first, as the cases on local servers after it call the same method
 	t.Run("returns the key's permissions", func(t *testing.T) {
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		resp, err := e.GetAPIKeyPermissions(t.Context())
 		require.NoError(t, err, "GetAPIKeyPermissions must not error")
 		if mockTests {

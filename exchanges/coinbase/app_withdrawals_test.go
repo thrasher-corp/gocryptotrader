@@ -10,6 +10,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 )
 
 // testAppWithdrawalTransfer returns the docs' withdrawal transfer, whose commit holds a user reference
@@ -65,12 +66,12 @@ func TestAppWithdrawFunds(t *testing.T) {
 		if mockTests {
 			t.Skip("the mock records the documented withdrawal, which the next case checks")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		_, err := e.App().WithdrawFunds(t.Context(), &AppFiatTransferRequest{AccountID: testAppAccount(t), Amount: 1e12, Currency: currency.USD, PaymentMethodID: testAppLiveUnknownID})
 		requireAppRefusedOnMerits(t, err, "WithdrawFunds")
 	})
 	t.Run("withdraws funds", func(t *testing.T) {
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			t.Skip("a withdrawal needs one of the account's payment methods, so the case before runs live instead")
 		}
 		resp, err := e.App().WithdrawFunds(t.Context(), &AppFiatTransferRequest{AccountID: testAppAccountID, Amount: 10, Currency: currency.USD, PaymentMethodID: testAppPaymentMethodID})
@@ -94,12 +95,12 @@ func TestAppCommitWithdrawal(t *testing.T) { //nolint:tparallel // the live case
 		if mockTests {
 			t.Skip("the mock records the documented withdrawal commit, which the next case checks")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		_, err := e.App().CommitWithdrawal(t.Context(), &AppFiatTransferIDRequest{AccountID: testAppAccount(t), TransferID: testAppLiveUnknownID})
 		requireAppRefusedOnMerits(t, err, "CommitWithdrawal")
 	})
 	t.Run("commits a withdrawal", func(t *testing.T) {
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			t.Skip("a committed withdrawal cannot be undone, so the case before runs live instead")
 		}
 		resp, err := e.App().CommitWithdrawal(t.Context(), &AppFiatTransferIDRequest{AccountID: testAppAccountID, TransferID: testAppUncommittedTransferID})
@@ -120,7 +121,7 @@ func TestAppListWithdrawals(t *testing.T) {
 
 	// The live case runs first, as the case on a local server after it calls the same method
 	t.Run("lists the withdrawals", func(t *testing.T) {
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		resp, err := e.App().ListWithdrawals(t.Context(), &AppListFiatTransfersRequest{AccountID: testAppAccount(t)})
 		require.NoError(t, err, "ListWithdrawals must not error")
 		if mockTests {
@@ -146,7 +147,7 @@ func TestAppGetWithdrawal(t *testing.T) { //nolint:tparallel // the live case ru
 
 	// The live case runs first, as the cases on local servers after it call the same method
 	t.Run("returns the withdrawal", func(t *testing.T) {
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		req := &AppFiatTransferIDRequest{AccountID: testAppAccountID, TransferID: testAppFiatTransferID}
 		if !mockTests {
 			req.AccountID = testAppAccount(t)

@@ -8,11 +8,12 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/exchange/websocket"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 )
 
 func TestWebsocketAPIChangeMarginModel(t *testing.T) {
 	t.Parallel()
-	skipLiveUnlessCanManipulate(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	ex, _ := newDerivativesWebsocketTestExchange(t)
 	arg := testDerivativesChangeMarginModelRequest()
 	if !mockTests {
@@ -33,7 +34,7 @@ func TestWebsocketAPIChangeMarginModel(t *testing.T) {
 
 func TestWebsocketAPIGetAccessLog(t *testing.T) {
 	t.Parallel()
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	ex, _ := newDerivativesWebsocketTestExchange(t)
 	resp, err := ex.WebsocketAPI().GetAccessLog(t.Context(), &DerivativesGetAccessLogRequest{Count: testDerivativesAccessLogCount})
 	require.NoError(t, err, "WebsocketAPI.GetAccessLog must not error")
@@ -50,7 +51,7 @@ func TestWebsocketAPIGetAccessLog(t *testing.T) {
 
 func TestWebsocketAPIGetAccountSummaries(t *testing.T) {
 	t.Parallel()
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	ex, _ := newDerivativesWebsocketTestExchange(t)
 	resp, err := ex.WebsocketAPI().GetAccountSummaries(t.Context(), &DerivativesGetAccountSummariesRequest{Extended: true, IncludeIsolated: true})
 	require.NoError(t, err, "WebsocketAPI.GetAccountSummaries must not error")
@@ -67,7 +68,7 @@ func TestWebsocketAPIGetAccountSummaries(t *testing.T) {
 
 func TestWebsocketAPIGetAccountSummary(t *testing.T) {
 	t.Parallel()
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	ex, _ := newDerivativesWebsocketTestExchange(t)
 	arg := &DerivativesGetAccountSummaryRequest{Currency: currency.BTC, Extended: true}
 	if !mockTests {
@@ -88,7 +89,7 @@ func TestWebsocketAPIGetAccountSummary(t *testing.T) {
 
 func TestWebsocketAPIGetLeverage(t *testing.T) {
 	t.Parallel()
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	ex, _ := newDerivativesWebsocketTestExchange(t)
 	arg := &DerivativesGetLeverageRequest{InstrumentName: testDerivativesAccountInstrument}
 	if !mockTests {
@@ -109,7 +110,7 @@ func TestWebsocketAPIGetLeverage(t *testing.T) {
 
 func TestWebsocketAPIGetPortfolioMarginParams(t *testing.T) {
 	t.Parallel()
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	ex, _ := newDerivativesWebsocketTestExchange(t)
 	ccy := currency.BTC
 	if !mockTests {
@@ -128,7 +129,7 @@ func TestWebsocketAPIGetPortfolioMarginParams(t *testing.T) {
 
 func TestWebsocketAPIGetPosition(t *testing.T) {
 	t.Parallel()
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	ex, _ := newDerivativesWebsocketTestExchange(t)
 	arg := &DerivativesGetPositionRequest{InstrumentName: testDerivativesAccountInstrument}
 	if !mockTests {
@@ -149,7 +150,7 @@ func TestWebsocketAPIGetPosition(t *testing.T) {
 
 func TestWebsocketAPIGetPositions(t *testing.T) {
 	t.Parallel()
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	ex, _ := newDerivativesWebsocketTestExchange(t)
 	arg := &DerivativesGetPositionsRequest{Currency: currency.NewCode(DerivativesCurrencyAny), IncludeIsolated: true}
 	resp, err := ex.WebsocketAPI().GetPositions(t.Context(), arg)
@@ -165,7 +166,7 @@ func TestWebsocketAPIGetPositions(t *testing.T) {
 
 func TestWebsocketAPIGetRiskProfile(t *testing.T) {
 	t.Parallel()
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	ex, _ := newDerivativesWebsocketTestExchange(t)
 	resp, err := ex.WebsocketAPI().GetRiskProfile(t.Context())
 	require.NoError(t, err, "WebsocketAPI.GetRiskProfile must not error")
@@ -184,7 +185,7 @@ func TestWebsocketAPIGetRiskProfile(t *testing.T) {
 
 func TestWebsocketAPIGetSubaccounts(t *testing.T) {
 	t.Parallel()
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	ex, _ := newDerivativesWebsocketTestExchange(t)
 	resp, err := ex.WebsocketAPI().GetSubaccounts(t.Context(), &DerivativesGetSubaccountsRequest{WithPortfolio: true})
 	require.NoError(t, err, "WebsocketAPI.GetSubaccounts must not error")
@@ -201,7 +202,7 @@ func TestWebsocketAPIGetSubaccounts(t *testing.T) {
 
 func TestWebsocketAPIGetSubaccountsDetails(t *testing.T) {
 	t.Parallel()
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	ex, _ := newDerivativesWebsocketTestExchange(t)
 	arg := &DerivativesGetSubaccountsDetailsRequest{Currency: currency.BTC, WithOpenOrders: true}
 	if !mockTests {
@@ -220,7 +221,7 @@ func TestWebsocketAPIGetSubaccountsDetails(t *testing.T) {
 
 func TestWebsocketAPIGetTradingLimits(t *testing.T) {
 	t.Parallel()
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	ex, _ := newDerivativesWebsocketTestExchange(t)
 	ccy := currency.BTC
 	if !mockTests {
@@ -241,7 +242,7 @@ func TestWebsocketAPIGetTradingLimits(t *testing.T) {
 
 func TestWebsocketAPIGetTransactionLog(t *testing.T) {
 	t.Parallel()
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	ex, _ := newDerivativesWebsocketTestExchange(t)
 	arg := testDerivativesTransactionLogRequest()
 	if !mockTests {
@@ -262,7 +263,7 @@ func TestWebsocketAPIGetTransactionLog(t *testing.T) {
 
 func TestWebsocketAPIGetUserLocks(t *testing.T) {
 	t.Parallel()
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	ex, _ := newDerivativesWebsocketTestExchange(t)
 	resp, err := ex.WebsocketAPI().GetUserLocks(t.Context())
 	require.NoError(t, err, "WebsocketAPI.GetUserLocks must not error")
@@ -279,7 +280,7 @@ func TestWebsocketAPIGetUserLocks(t *testing.T) {
 
 func TestWebsocketAPIPortfolioMarginSimulate(t *testing.T) {
 	t.Parallel()
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	ex, _ := newDerivativesWebsocketTestExchange(t)
 	arg := &DerivativesSimulatePortfolioRequest{Currency: currency.BTC}
 	if !mockTests {
@@ -300,7 +301,7 @@ func TestWebsocketAPIPortfolioMarginSimulate(t *testing.T) {
 
 func TestWebsocketAPISimulatePortfolio(t *testing.T) {
 	t.Parallel()
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	ex, _ := newDerivativesWebsocketTestExchange(t)
 	arg := testDerivativesSimulatePortfolioRequest()
 	if !mockTests {

@@ -13,6 +13,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 )
 
 const (
@@ -29,7 +30,7 @@ func TestCancelPendingFuturesSweep(t *testing.T) { //nolint:tparallel // the liv
 	t.Parallel()
 	// The live case runs first, as the cases on local servers after it call the same method
 	t.Run("cancels a scheduled sweep", func(t *testing.T) {
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		if !mockTests {
 			futuresSweepTestMu.Lock()
 			defer futuresSweepTestMu.Unlock()
@@ -53,7 +54,7 @@ func TestGetCurrentMarginWindow(t *testing.T) { //nolint:tparallel // the live c
 
 	// The live case runs first, as the cases on local servers after it call the same method
 	t.Run("returns the margin window", func(t *testing.T) {
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		resp, err := e.GetCurrentMarginWindow(t.Context(), MarginProfileTypeRetailRegular)
 		require.NoError(t, err, "GetCurrentMarginWindow must not error")
 		if mockTests {
@@ -79,7 +80,7 @@ func TestGetFuturesBalanceSummary(t *testing.T) { //nolint:tparallel // the live
 	t.Parallel()
 	// The live case runs first, as the cases on local servers after it call the same method
 	t.Run("returns the balance summary", func(t *testing.T) {
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		resp, err := e.GetFuturesBalanceSummary(t.Context())
 		require.NoError(t, err, "GetFuturesBalanceSummary must not error")
 		if mockTests {
@@ -172,7 +173,7 @@ func TestGetFuturesPosition(t *testing.T) { //nolint:tparallel // the live case 
 
 	// The live case runs first, as the cases on local servers after it call the same method
 	t.Run("returns the product's position", func(t *testing.T) {
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		productID := testFuturesPositionProductID
 		if !mockTests {
 			positions, err := e.ListFuturesPositions(t.Context())
@@ -212,7 +213,7 @@ func TestGetIntradayMarginSetting(t *testing.T) { //nolint:tparallel // the live
 	t.Parallel()
 	// The live case runs first, as the cases on local servers after it call the same method
 	t.Run("returns the setting", func(t *testing.T) {
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		resp, err := e.GetIntradayMarginSetting(t.Context())
 		require.NoError(t, err, "GetIntradayMarginSetting must not error")
 		if mockTests {
@@ -232,7 +233,7 @@ func TestListFuturesPositions(t *testing.T) { //nolint:tparallel // the live cas
 	t.Parallel()
 	// The live case runs first, as the case on a local server after it calls the same method
 	t.Run("lists the positions", func(t *testing.T) {
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		resp, err := e.ListFuturesPositions(t.Context())
 		require.NoError(t, err, "ListFuturesPositions must not error")
 		if mockTests {
@@ -273,7 +274,7 @@ func TestListFuturesSweeps(t *testing.T) { //nolint:tparallel // the live case r
 	t.Parallel()
 	// The live case runs first, as the case on a local server after it calls the same method
 	t.Run("lists the sweeps", func(t *testing.T) {
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		resp, err := e.ListFuturesSweeps(t.Context())
 		require.NoError(t, err, "ListFuturesSweeps must not error")
 		if mockTests {
@@ -314,7 +315,7 @@ func TestScheduleFuturesSweep(t *testing.T) { //nolint:tparallel // the refusals
 
 	// The live case runs first, as the cases on local servers after it call the same method
 	t.Run("schedules a sweep", func(t *testing.T) {
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		if !mockTests {
 			futuresSweepTestMu.Lock()
 			defer futuresSweepTestMu.Unlock()
@@ -348,7 +349,7 @@ func TestSetIntradayMarginSetting(t *testing.T) { //nolint:tparallel // the refu
 
 	// The live case runs first, as the case on a local server after it calls the same method
 	t.Run("sets the setting", func(t *testing.T) {
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		setting := IntradayMarginSettingIntraday
 		if !mockTests {
 			current, err := e.GetIntradayMarginSetting(t.Context())

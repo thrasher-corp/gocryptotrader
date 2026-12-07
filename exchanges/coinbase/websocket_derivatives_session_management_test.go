@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchange/websocket"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 )
 
 func TestWebsocketAPIDisableCancelOnDisconnect(t *testing.T) {
@@ -15,7 +16,7 @@ func TestWebsocketAPIDisableCancelOnDisconnect(t *testing.T) {
 	err := e.WebsocketAPI().DisableCancelOnDisconnect(t.Context(), "subaccount")
 	require.ErrorIs(t, err, errDerivativesInvalidCancelOnDisconnectScope, "WebsocketAPI.DisableCancelOnDisconnect must refuse an undocumented scope")
 
-	skipLiveUnlessCanManipulate(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	ex, venue := newDerivativesWebsocketTestExchange(t)
 	require.NoError(t, ex.WebsocketAPI().DisableCancelOnDisconnect(t.Context(), ""), "WebsocketAPI.DisableCancelOnDisconnect must not error")
 	if mockTests {
@@ -34,7 +35,7 @@ func TestWebsocketAPIEnableCancelOnDisconnect(t *testing.T) {
 	err := e.WebsocketAPI().EnableCancelOnDisconnect(t.Context(), "subaccount")
 	require.ErrorIs(t, err, errDerivativesInvalidCancelOnDisconnectScope, "WebsocketAPI.EnableCancelOnDisconnect must refuse an undocumented scope")
 
-	skipLiveUnlessCanManipulate(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	ex, venue := newDerivativesWebsocketTestExchange(t)
 	require.NoError(t, ex.WebsocketAPI().EnableCancelOnDisconnect(t.Context(), DerivativesCancelOnDisconnectScopeConnection), "WebsocketAPI.EnableCancelOnDisconnect must not error")
 	if mockTests {
@@ -55,7 +56,7 @@ func TestWebsocketAPIGetCancelOnDisconnect(t *testing.T) {
 	_, err := e.WebsocketAPI().GetCancelOnDisconnect(t.Context(), "subaccount")
 	require.ErrorIs(t, err, errDerivativesInvalidCancelOnDisconnectScope, "WebsocketAPI.GetCancelOnDisconnect must refuse an undocumented scope")
 
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	ex, _ := newDerivativesWebsocketTestExchange(t)
 	resp, err := ex.WebsocketAPI().GetCancelOnDisconnect(t.Context(), DerivativesCancelOnDisconnectScopeConnection)
 	require.NoError(t, err, "WebsocketAPI.GetCancelOnDisconnect must not error")

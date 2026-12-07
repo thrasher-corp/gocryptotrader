@@ -14,6 +14,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 )
 
 // testComboBooksUnknownCombo is a combo the gateway has never listed
@@ -81,7 +82,7 @@ func TestGlobalDerivativesCreateCombo(t *testing.T) { //nolint:tparallel // the 
 
 	// The live case runs first, as the cases on local servers after it call the same method
 	t.Run("creates a combo", func(t *testing.T) {
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		resp, err := e.GlobalDerivatives().CreateCombo(t.Context(), testComboBooksTrades(t))
 		require.NoError(t, err, "CreateCombo must not error")
 		if mockTests {
@@ -140,7 +141,7 @@ func TestGlobalDerivativesGetLegPrices(t *testing.T) { //nolint:tparallel // the
 
 	// The live case runs first, as the cases on local servers after it call the same method
 	t.Run("returns the leg prices", func(t *testing.T) {
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		resp, err := e.GlobalDerivatives().GetLegPrices(t.Context(), testComboBooksLegPricesRequest(t))
 		require.NoError(t, err, "GetLegPrices must not error")
 		if mockTests {

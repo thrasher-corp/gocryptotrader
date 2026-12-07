@@ -52,6 +52,94 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
+// TestRecordingSkipsMockOnlySubtests checks that, with canManipulateRealOrders unset, tests whose cases change the
+// account send no request while the exchange they send through records: one they make with newTestExchange, or e. It
+// runs serially, as recording changes e, which every test shares, and every exchange newTestExchange makes
+func TestRecordingSkipsMockOnlySubtests(t *testing.T) {
+	if canManipulateRealOrders {
+		t.Skip("canManipulateRealOrders lets these tests send their requests while recording")
+	}
+	// Their own exchanges record first, as RequestsWhileRecording leaves e recording until t ends, and a case checking e
+	// rather than the exchange it sends through would then skip too
+	sent := requestsWhileTestExchangesRecord(t, map[string]func(*testing.T){
+		"TestCancelAllOrders":                      TestCancelAllOrders,
+		"TestCancelBatchOrders":                    TestCancelBatchOrders,
+		"TestCancelOrder":                          TestCancelOrder,
+		"TestModifyOrder":                          TestModifyOrder,
+		"TestSubmitOrder":                          TestSubmitOrder,
+		"TestWithdrawCryptocurrencyFunds":          TestWithdrawCryptocurrencyFunds,
+		"TestWithdrawFiatFunds":                    TestWithdrawFiatFunds,
+		"TestWithdrawFiatFundsToInternationalBank": TestWithdrawFiatFundsToInternationalBank,
+		// TestGetDepositAddress and TestLeverage read before their guards, which a refused request fails, so only the
+		// parts after their reads run
+		"testCreateDepositAddress": func(t *testing.T) { //nolint:thelper // A test the helper runs, not a helper
+			testCreateDepositAddress(t, newWrapperTestExchange(t))
+		},
+		"testSetLeverage": func(t *testing.T) { //nolint:thelper // A test the helper runs, not a helper
+			testSetLeverage(t, newWrapperTestExchange(t))
+		},
+	})
+	assert.Empty(t, sent, "These tests should send no request through their own exchanges while they record")
+	sent = testexch.RequestsWhileRecording(t, e, map[string]func(*testing.T){
+		"TestAppCommitDeposit":                                  TestAppCommitDeposit,
+		"TestAppCommitWithdrawal":                               TestAppCommitWithdrawal,
+		"TestAppDepositFunds":                                   TestAppDepositFunds,
+		"TestAppSendMoney":                                      TestAppSendMoney,
+		"TestAppWithdrawFunds":                                  TestAppWithdrawFunds,
+		"TestClosePosition":                                     TestClosePosition,
+		"TestGlobalDerivativesCancelAll":                        TestGlobalDerivativesCancelAll,
+		"TestGlobalDerivativesCancelAllByCurrency":              TestGlobalDerivativesCancelAllByCurrency,
+		"TestGlobalDerivativesCancelAllByCurrencyPair":          TestGlobalDerivativesCancelAllByCurrencyPair,
+		"TestGlobalDerivativesCancelAllByInstrument":            TestGlobalDerivativesCancelAllByInstrument,
+		"TestGlobalDerivativesCancelAllByKindOrType":            TestGlobalDerivativesCancelAllByKindOrType,
+		"TestGlobalDerivativesClosePosition":                    TestGlobalDerivativesClosePosition,
+		"TestGlobalDerivativesSubmitTransferBetweenSubaccounts": TestGlobalDerivativesSubmitTransferBetweenSubaccounts,
+	})
+	assert.Empty(t, sent, "These tests should send no request through e while it records")
+}
+
+// recordingTestExchanges holds, while requestsWhileTestExchangesRecord runs, the transport every exchange
+// newTestExchange makes records through
+var recordingTestExchanges atomic.Pointer[refusingTransport]
+
+// requestsWhileTestExchangesRecord runs tests as subtests of t while every exchange newTestExchange makes records, as the
+// mock README's recording lines set up the exchange a test sends through, and returns the requests the tests send
+// through those exchanges as "METHOD /path", in the order sent. Each one is refused before it leaves, so nothing is sent
+// or recorded
+func requestsWhileTestExchangesRecord(t *testing.T, tests map[string]func(*testing.T)) []string {
+	t.Helper()
+	refuse := new(refusingTransport)
+	recordingTestExchanges.Store(refuse)
+	defer recordingTestExchanges.Store(nil)
+	// Not parallel, as the requests are read once every test, parallel ones included, has finished
+	t.Run("while their exchanges record", func(t *testing.T) {
+		for _, name := range slices.Sorted(maps.Keys(tests)) {
+			t.Run(name, tests[name])
+		}
+	})
+	refuse.mu.Lock()
+	defer refuse.mu.Unlock()
+	return slices.Clone(refuse.sent)
+}
+
+// refusingTransport refuses every request, keeping each as "METHOD /path"
+type refusingTransport struct {
+	mu   sync.Mutex
+	sent []string
+}
+
+// RoundTrip refuses the request, closing its body as a RoundTripper must
+func (r *refusingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	r.mu.Lock()
+	r.sent = append(r.sent, req.Method+" "+req.URL.EscapedPath())
+	r.mu.Unlock()
+	refused := errors.New("request refused while recording")
+	if req.Body == nil {
+		return nil, refused
+	}
+	return nil, errors.Join(refused, req.Body.Close())
+}
+
 // setupMockExchange serves an exchange from testdata/http.json, whose public endpoint responses are trimmed from live
 // recordings and whose authenticated endpoint responses come from Coinbase's sandbox or documented examples, with
 // placeholder credentials and gateway access token, so the authenticated endpoints run against their recorded
@@ -72,6 +160,10 @@ func newTestExchange(tb testing.TB) *Exchange {
 	ex := new(Exchange)
 	require.NoError(tb, setupMockExchange(ex, testCredentials(tb)), "setupMockExchange must not error")
 	ex.Name = tb.Name()
+	if refuse := recordingTestExchanges.Load(); refuse != nil {
+		require.NoError(tb, ex.SetHTTPClient(&http.Client{Transport: refuse}), "SetHTTPClient must not error")
+		ex.HTTPRecording = true
+	}
 	return ex
 }
 

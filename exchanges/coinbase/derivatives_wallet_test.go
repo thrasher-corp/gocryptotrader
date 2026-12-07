@@ -12,6 +12,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
@@ -89,12 +90,12 @@ func TestGlobalDerivativesSubmitTransferBetweenSubaccounts(t *testing.T) { //nol
 		if mockTests {
 			t.Skip("the mock records a transfer between the account's subaccounts, which the next case checks")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		_, err := e.GlobalDerivatives().SubmitTransferBetweenSubaccounts(t.Context(), derivativesWalletLiveRefusedTransfer())
 		requireDerivativesRefusedOnMerits(t, err, "SubmitTransferBetweenSubaccounts", "destination", "amount")
 	})
 	t.Run("transfers between subaccounts", func(t *testing.T) {
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			t.Skip("live tests have no subaccounts to transfer between, so the case before runs live instead")
 		}
 		resp, err := e.GlobalDerivatives().SubmitTransferBetweenSubaccounts(t.Context(), testDerivativesTransferRequest())

@@ -9,6 +9,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 )
 
 func TestGetPaymentMethod(t *testing.T) { //nolint:tparallel // the live case runs before the cases on local servers
@@ -21,7 +22,7 @@ func TestGetPaymentMethod(t *testing.T) { //nolint:tparallel // the live case ru
 	// The live case runs first and may set paymentMethodID, which the cases on local servers then use, as one test ran
 	// them in turn
 	t.Run("returns the payment method", func(t *testing.T) {
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		if !mockTests {
 			methods, err := e.ListPaymentMethods(t.Context())
 			require.NoError(t, err, "ListPaymentMethods must not error")
@@ -64,7 +65,7 @@ func TestListPaymentMethods(t *testing.T) { //nolint:tparallel // the live case 
 	t.Parallel()
 	// The live case runs first, as the cases on local servers after it call the same method
 	t.Run("lists the payment methods", func(t *testing.T) {
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		resp, err := e.ListPaymentMethods(t.Context())
 		require.NoError(t, err, "ListPaymentMethods must not error")
 		if mockTests {

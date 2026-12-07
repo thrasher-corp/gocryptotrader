@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchange/websocket"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 )
 
 func TestWebsocketAPISubscribe(t *testing.T) {
@@ -40,7 +41,7 @@ func TestWebsocketAPISubscribePrivate(t *testing.T) {
 	_, err = e.WebsocketAPI().SubscribePrivate(t.Context(), &DerivativesPrivateSubscribeRequest{Channels: []string{"user.lock"}, Label: "seventeen-letters"})
 	require.ErrorIs(t, err, errDerivativesSubscriptionLabelTooLong, "WebsocketAPI.SubscribePrivate must refuse a label longer than 16 characters")
 
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	ex, venue := newDerivativesWebsocketTestExchange(t)
 	req := &DerivativesPrivateSubscribeRequest{Channels: []string{"user.lock"}, Label: "gct"}
 	subscribed, err := ex.WebsocketAPI().SubscribePrivate(t.Context(), req)
@@ -57,7 +58,7 @@ func TestWebsocketAPISubscribePrivate(t *testing.T) {
 
 	t.Run("sends a label of 16 characters", func(t *testing.T) {
 		t.Parallel()
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		ex, venue := newDerivativesWebsocketTestExchange(t)
 		labelled := &DerivativesPrivateSubscribeRequest{Channels: []string{"user.lock"}, Label: "gct-sixteen-char"}
 		subscribed, err := ex.WebsocketAPI().SubscribePrivate(t.Context(), labelled)
@@ -109,7 +110,7 @@ func TestWebsocketAPIUnsubscribeAllPrivate(t *testing.T) {
 	t.Parallel()
 	t.Run("sends on the gateway's private connection", func(t *testing.T) {
 		t.Parallel()
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		ex, venue := newDedicatedDerivativesWebsocketTestExchange(t)
 		require.NoError(t, ex.WebsocketAPI().UnsubscribeAllPrivate(t.Context()), "WebsocketAPI.UnsubscribeAllPrivate must not error")
 		if mockTests {

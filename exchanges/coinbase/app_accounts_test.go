@@ -9,6 +9,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 )
 
 // testAppAccountID is the account the docs' examples act on, which the mock fixtures answer for
@@ -39,7 +40,7 @@ func TestAppGetCurrentUser(t *testing.T) { //nolint:tparallel // the live case r
 	t.Parallel()
 	// The live case runs first, as the cases on local servers after it call the same method
 	t.Run("returns the current user", func(t *testing.T) {
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		resp, err := e.App().GetCurrentUser(t.Context())
 		require.NoError(t, err, "GetCurrentUser must not error")
 		if mockTests {
@@ -75,7 +76,7 @@ func TestAppGetPersonalDetails(t *testing.T) { //nolint:tparallel // the live ca
 	t.Parallel()
 	// The live case runs first, as the cases on local servers after it call the same method
 	t.Run("returns the personal details", func(t *testing.T) {
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		resp, err := e.App().GetPersonalDetails(t.Context())
 		require.NoError(t, err, "GetPersonalDetails must not error")
 		if mockTests {
@@ -114,7 +115,7 @@ func TestAppListAccounts(t *testing.T) { //nolint:tparallel // the live case run
 
 	// The live case runs first, as the case on a local server after it calls the same method
 	t.Run("lists the accounts", func(t *testing.T) {
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		resp, err := e.App().ListAccounts(t.Context(), &AppListAccountsRequest{IncludeAvailableToSend: true})
 		require.NoError(t, err, "ListAccounts must not error")
 		if mockTests {
@@ -213,7 +214,7 @@ func TestAppGetAccount(t *testing.T) { //nolint:tparallel // the live case runs 
 
 	// The live case runs first, as the cases on local servers after it call the same method
 	t.Run("returns an account by currency and by ID", func(t *testing.T) {
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		primaryCurrency := currency.USDC
 		if !mockTests {
 			primaryCurrency = currency.BTC

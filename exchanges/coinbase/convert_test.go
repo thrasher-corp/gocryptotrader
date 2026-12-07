@@ -10,6 +10,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 )
 
 const (
@@ -191,7 +192,7 @@ func TestCommitConvertTrade(t *testing.T) { //nolint:tparallel // the live case 
 	req := &ConvertTradeRequest{TradeID: testConvertTradeID, FromAccount: testConvertFromAccount, ToAccount: testConvertToAccount}
 	// The live case runs first and may set req, which the cases on local servers then use, as one test ran them in turn
 	t.Run("commits the quoted trade", func(t *testing.T) {
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		if !mockTests {
 			req.TradeID = testConvertQuote(t, testConvertFromAccount, testConvertToAccount).ID
 		}
@@ -230,7 +231,7 @@ func TestCreateConvertQuote(t *testing.T) { //nolint:tparallel // the live case 
 
 	// The live case runs first, as the cases on local servers after it call the same method
 	t.Run("creates a quote", func(t *testing.T) {
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		req := &CreateConvertQuoteRequest{FromAccount: testConvertFromAccount, ToAccount: testConvertToAccount, Amount: testConvertAmount}
 		if !mockTests {
 			req.Amount = testLiveConvertAmount
@@ -280,7 +281,7 @@ func TestGetConvertTrade(t *testing.T) { //nolint:tparallel // the live case run
 	// The live case runs first and may set req, which the cases on local servers then use, as one test ran them in turn
 	t.Run("returns the quoted trade", func(t *testing.T) {
 		// A live trade to get needs a quote, which needs the trade permission
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		if !mockTests {
 			req.TradeID = testConvertQuote(t, testConvertFromAccount, testConvertToAccount).ID
 		}

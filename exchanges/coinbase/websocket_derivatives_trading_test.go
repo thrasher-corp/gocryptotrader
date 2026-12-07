@@ -9,11 +9,12 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 )
 
 func TestWebsocketAPIBuy(t *testing.T) {
 	t.Parallel()
-	skipLiveUnlessCanManipulate(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	ex, _ := newDerivativesWebsocketTestExchange(t)
 	req := mockDerivativesBuyRequest()
 	if !mockTests {
@@ -34,7 +35,7 @@ func TestWebsocketAPIBuy(t *testing.T) {
 
 func TestWebsocketAPICancelOrderByID(t *testing.T) {
 	t.Parallel()
-	skipLiveUnlessCanManipulate(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	ex, _ := newDerivativesWebsocketTestExchange(t)
 	req := mockDerivativesCancelOrderByIDRequest()
 	if !mockTests {
@@ -58,7 +59,7 @@ func TestWebsocketAPICancelAll(t *testing.T) {
 	// Serial, as the live case cancels every open order in its scope, which would cancel the live orders of the tests
 	// running beside it
 	t.Run("cancels every order", func(t *testing.T) {
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		ex, _ := newDerivativesWebsocketTestExchange(t)
 		if !mockTests {
 			testDerivativesTradingLiveCancelAll(t, func(ctx context.Context) (*DerivativesCancelAllResponse, error) {
@@ -80,7 +81,7 @@ func TestWebsocketAPICancelAllByCurrency(t *testing.T) {
 	// Serial, as the live case cancels every open order in its scope, which would cancel the live orders of the tests
 	// running beside it
 	t.Run("cancels the currency's orders", func(t *testing.T) {
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		ex, _ := newDerivativesWebsocketTestExchange(t)
 		if !mockTests {
 			testDerivativesTradingLiveCancelAll(t, func(ctx context.Context) (*DerivativesCancelAllResponse, error) {
@@ -102,7 +103,7 @@ func TestWebsocketAPICancelAllByCurrencyPair(t *testing.T) {
 	// Serial, as the live case cancels every open order in its scope, which would cancel the live orders of the tests
 	// running beside it
 	t.Run("cancels the currency pair's orders", func(t *testing.T) {
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		ex, _ := newDerivativesWebsocketTestExchange(t)
 		if !mockTests {
 			testDerivativesTradingLiveCancelAll(t, func(ctx context.Context) (*DerivativesCancelAllResponse, error) {
@@ -124,7 +125,7 @@ func TestWebsocketAPICancelAllByInstrument(t *testing.T) {
 	// Serial, as the live case cancels every open order in its scope, which would cancel the live orders of the tests
 	// running beside it
 	t.Run("cancels the instrument's orders", func(t *testing.T) {
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		ex, _ := newDerivativesWebsocketTestExchange(t)
 		if !mockTests {
 			testDerivativesTradingLiveCancelAll(t, func(ctx context.Context) (*DerivativesCancelAllResponse, error) {
@@ -146,7 +147,7 @@ func TestWebsocketAPICancelAllByKindOrType(t *testing.T) {
 	// Serial, as the live case cancels every open order in its scope, which would cancel the live orders of the tests
 	// running beside it
 	t.Run("cancels orders by kind or type", func(t *testing.T) {
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		ex, _ := newDerivativesWebsocketTestExchange(t)
 		if !mockTests {
 			testDerivativesTradingLiveCancelAll(t, func(ctx context.Context) (*DerivativesCancelAllResponse, error) {
@@ -166,7 +167,7 @@ func TestWebsocketAPICancelAllByKindOrType(t *testing.T) {
 
 func TestWebsocketAPICancelByLabel(t *testing.T) {
 	t.Parallel()
-	skipLiveUnlessCanManipulate(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	ex, _ := newDerivativesWebsocketTestExchange(t)
 	req := mockDerivativesCancelByLabelRequest()
 	if !mockTests {
@@ -193,7 +194,7 @@ func TestWebsocketAPIClosePosition(t *testing.T) {
 		if mockTests {
 			t.Skip("the mock records the close of a position the account holds, which the next case checks")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		ex, _ := newDerivativesWebsocketTestExchange(t)
 		testDerivativesTradingLiveClosePosition(t, func(ctx context.Context, req *DerivativesClosePositionRequest) (*DerivativesOrderTradesResponse, error) {
 			return ex.WebsocketAPI().ClosePosition(ctx, req)
@@ -217,7 +218,7 @@ func TestWebsocketAPIClosePosition(t *testing.T) {
 
 func TestWebsocketAPIEditOrder(t *testing.T) {
 	t.Parallel()
-	skipLiveUnlessCanManipulate(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	ex, _ := newDerivativesWebsocketTestExchange(t)
 	req := mockDerivativesEditOrderRequest()
 	if !mockTests {
@@ -239,7 +240,7 @@ func TestWebsocketAPIEditOrder(t *testing.T) {
 
 func TestWebsocketAPIEditOrderByLabel(t *testing.T) {
 	t.Parallel()
-	skipLiveUnlessCanManipulate(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	ex, _ := newDerivativesWebsocketTestExchange(t)
 	req := mockDerivativesEditOrderByLabelRequest()
 	if !mockTests {
@@ -261,7 +262,7 @@ func TestWebsocketAPIEditOrderByLabel(t *testing.T) {
 
 func TestWebsocketAPIGetMargins(t *testing.T) {
 	t.Parallel()
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	ex, _ := newDerivativesWebsocketTestExchange(t)
 	req := mockDerivativesMarginsRequest()
 	if !mockTests {
@@ -282,7 +283,7 @@ func TestWebsocketAPIGetMargins(t *testing.T) {
 
 func TestWebsocketAPIGetMaxOrderSize(t *testing.T) {
 	t.Parallel()
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	ex, _ := newDerivativesWebsocketTestExchange(t)
 	req := mockDerivativesMaxOrderSizeRequest()
 	if !mockTests {
@@ -303,7 +304,7 @@ func TestWebsocketAPIGetMaxOrderSize(t *testing.T) {
 
 func TestWebsocketAPIGetOpenOrders(t *testing.T) {
 	t.Parallel()
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	ex, _ := newDerivativesWebsocketTestExchange(t)
 	req := mockDerivativesOpenOrdersRequest()
 	if !mockTests {
@@ -322,7 +323,7 @@ func TestWebsocketAPIGetOpenOrders(t *testing.T) {
 
 func TestWebsocketAPIGetOpenOrdersByCurrency(t *testing.T) {
 	t.Parallel()
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	ex, _ := newDerivativesWebsocketTestExchange(t)
 	req := mockDerivativesOpenOrdersByCurrencyRequest()
 	if !mockTests {
@@ -341,7 +342,7 @@ func TestWebsocketAPIGetOpenOrdersByCurrency(t *testing.T) {
 
 func TestWebsocketAPIGetOpenOrdersByInstrument(t *testing.T) {
 	t.Parallel()
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	ex, _ := newDerivativesWebsocketTestExchange(t)
 	req := mockDerivativesOpenOrdersByInstrumentRequest()
 	if !mockTests {
@@ -360,7 +361,7 @@ func TestWebsocketAPIGetOpenOrdersByInstrument(t *testing.T) {
 
 func TestWebsocketAPIGetOpenOrdersByLabel(t *testing.T) {
 	t.Parallel()
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	ex, _ := newDerivativesWebsocketTestExchange(t)
 	req := mockDerivativesOpenOrdersByLabelRequest()
 	if !mockTests {
@@ -379,7 +380,7 @@ func TestWebsocketAPIGetOpenOrdersByLabel(t *testing.T) {
 
 func TestWebsocketAPIGetOrderHistoryByCurrency(t *testing.T) {
 	t.Parallel()
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	ex, _ := newDerivativesWebsocketTestExchange(t)
 	req := mockDerivativesOrderHistoryByCurrencyRequest()
 	if !mockTests {
@@ -400,7 +401,7 @@ func TestWebsocketAPIGetOrderHistoryByCurrency(t *testing.T) {
 
 func TestWebsocketAPIGetOrderHistoryByInstrument(t *testing.T) {
 	t.Parallel()
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	ex, _ := newDerivativesWebsocketTestExchange(t)
 	req := mockDerivativesOrderHistoryByInstrumentRequest()
 	if !mockTests {
@@ -421,7 +422,7 @@ func TestWebsocketAPIGetOrderHistoryByInstrument(t *testing.T) {
 
 func TestWebsocketAPIGetOrderMarginByIDs(t *testing.T) {
 	t.Parallel()
-	skipLiveUnlessCanManipulate(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	ex, _ := newDerivativesWebsocketTestExchange(t)
 	req := mockDerivativesOrderMarginByIDsRequest()
 	if !mockTests {
@@ -443,7 +444,7 @@ func TestWebsocketAPIGetOrderMarginByIDs(t *testing.T) {
 
 func TestWebsocketAPIGetOrderState(t *testing.T) {
 	t.Parallel()
-	skipLiveUnlessCanManipulate(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	ex, _ := newDerivativesWebsocketTestExchange(t)
 	req := mockDerivativesOrderStateRequest()
 	if !mockTests {
@@ -465,7 +466,7 @@ func TestWebsocketAPIGetOrderState(t *testing.T) {
 
 func TestWebsocketAPIGetOrderStateByLabel(t *testing.T) {
 	t.Parallel()
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	ex, _ := newDerivativesWebsocketTestExchange(t)
 	req := mockDerivativesOrderStateByLabelRequest()
 	if !mockTests {
@@ -484,7 +485,7 @@ func TestWebsocketAPIGetOrderStateByLabel(t *testing.T) {
 
 func TestWebsocketAPIGetSettlementHistoryByCurrency(t *testing.T) {
 	t.Parallel()
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	ex, _ := newDerivativesWebsocketTestExchange(t)
 	req := mockDerivativesSettlementHistoryByCurrencyRequest()
 	if !mockTests {
@@ -505,7 +506,7 @@ func TestWebsocketAPIGetSettlementHistoryByCurrency(t *testing.T) {
 
 func TestWebsocketAPIGetSettlementHistoryByInstrument(t *testing.T) {
 	t.Parallel()
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	ex, _ := newDerivativesWebsocketTestExchange(t)
 	req := mockDerivativesSettlementHistoryByInstrumentRequest()
 	if !mockTests {
@@ -526,7 +527,7 @@ func TestWebsocketAPIGetSettlementHistoryByInstrument(t *testing.T) {
 
 func TestWebsocketAPIGetTriggerOrderHistory(t *testing.T) {
 	t.Parallel()
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	ex, _ := newDerivativesWebsocketTestExchange(t)
 	req := mockDerivativesTriggerOrderHistoryRequest()
 	if !mockTests {
@@ -547,7 +548,7 @@ func TestWebsocketAPIGetTriggerOrderHistory(t *testing.T) {
 
 func TestWebsocketAPIGetUserTradesByCurrency(t *testing.T) {
 	t.Parallel()
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	ex, _ := newDerivativesWebsocketTestExchange(t)
 	req := mockDerivativesUserTradesByCurrencyRequest()
 	if !mockTests {
@@ -568,7 +569,7 @@ func TestWebsocketAPIGetUserTradesByCurrency(t *testing.T) {
 
 func TestWebsocketAPIGetUserTradesByCurrencyAndTime(t *testing.T) {
 	t.Parallel()
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	ex, _ := newDerivativesWebsocketTestExchange(t)
 	req := mockDerivativesUserTradesByCurrencyAndTimeRequest()
 	if !mockTests {
@@ -589,7 +590,7 @@ func TestWebsocketAPIGetUserTradesByCurrencyAndTime(t *testing.T) {
 
 func TestWebsocketAPIGetUserTradesByInstrument(t *testing.T) {
 	t.Parallel()
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	ex, _ := newDerivativesWebsocketTestExchange(t)
 	req := mockDerivativesUserTradesByInstrumentRequest()
 	if !mockTests {
@@ -610,7 +611,7 @@ func TestWebsocketAPIGetUserTradesByInstrument(t *testing.T) {
 
 func TestWebsocketAPIGetUserTradesByInstrumentAndTime(t *testing.T) {
 	t.Parallel()
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	ex, _ := newDerivativesWebsocketTestExchange(t)
 	req := mockDerivativesUserTradesByInstrumentAndTimeRequest()
 	if !mockTests {
@@ -631,7 +632,7 @@ func TestWebsocketAPIGetUserTradesByInstrumentAndTime(t *testing.T) {
 
 func TestWebsocketAPIGetUserTradesByOrder(t *testing.T) {
 	t.Parallel()
-	skipLiveUnlessCanManipulate(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	ex, _ := newDerivativesWebsocketTestExchange(t)
 	req := mockDerivativesUserTradesByOrderRequest()
 	if !mockTests {
@@ -653,7 +654,7 @@ func TestWebsocketAPIGetUserTradesByOrder(t *testing.T) {
 
 func TestWebsocketAPISell(t *testing.T) {
 	t.Parallel()
-	skipLiveUnlessCanManipulate(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	ex, _ := newDerivativesWebsocketTestExchange(t)
 	req := mockDerivativesSellRequest()
 	if !mockTests {
@@ -674,7 +675,7 @@ func TestWebsocketAPISell(t *testing.T) {
 
 func TestWebsocketAPISetLeverage(t *testing.T) {
 	t.Parallel()
-	skipLiveUnlessCanManipulate(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	ex, _ := newDerivativesWebsocketTestExchange(t)
 	if !mockTests {
 		assert.Equal(t, 2.0, setDerivativesTradingLiveLeverage(t, ex.WebsocketAPI().SetLeverage), "WebsocketAPI.SetLeverage should return the leverage set")

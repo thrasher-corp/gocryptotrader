@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
@@ -42,7 +43,7 @@ func TestGetBestBidAsk(t *testing.T) { //nolint:tparallel // the live case runs 
 	t.Parallel()
 	// The live case runs first, as the cases on local servers after it call the same method
 	t.Run("returns each product's best bid and ask", func(t *testing.T) {
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		resp, err := e.GetBestBidAsk(t.Context(), []string{testSpotProductID, "ETH-USD"})
 		require.NoError(t, err, "GetBestBidAsk must not error")
 		if mockTests {
@@ -92,7 +93,7 @@ func TestGetMarketTrades(t *testing.T) { //nolint:tparallel // the live case run
 
 	// The live case runs first, as the cases on local servers after it call the same method
 	t.Run("returns the market trades", func(t *testing.T) {
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		resp, err := e.GetMarketTrades(t.Context(), &MarketTradesRequest{ProductID: testSpotProductID, Limit: 5})
 		require.NoError(t, err, "GetMarketTrades must not error")
 		if mockTests {
@@ -169,7 +170,7 @@ func TestGetProduct(t *testing.T) { //nolint:tparallel // the live case runs bef
 
 	// The live case runs first, as the cases on local servers after it call the same method
 	t.Run("returns the product", func(t *testing.T) {
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		resp, err := e.GetProduct(t.Context(), &ProductRequest{ProductID: testSpotProductID, GetTradabilityStatus: true})
 		require.NoError(t, err, "GetProduct must not error")
 		if mockTests {
@@ -226,7 +227,7 @@ func TestGetProductBook(t *testing.T) { //nolint:tparallel // the live case runs
 
 	// The live case runs first, as the cases on local servers after it call the same method
 	t.Run("returns the product's book", func(t *testing.T) {
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		resp, err := e.GetProductBook(t.Context(), &ProductBookRequest{ProductID: testSpotProductID, Limit: 5})
 		require.NoError(t, err, "GetProductBook must not error")
 		if mockTests {
@@ -286,7 +287,7 @@ func TestGetProductCandles(t *testing.T) { //nolint:tparallel // the live case r
 
 	// The live case runs first, as the cases on local servers after it call the same method
 	t.Run("returns the product's candles", func(t *testing.T) {
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		resp, err := e.GetProductCandles(t.Context(), &ProductCandlesRequest{ProductID: testSpotProductID, Start: testCandlesStart, End: testCandlesStart.Add(6 * time.Hour), Granularity: GranularityOneHour, Limit: 3})
 		require.NoError(t, err, "GetProductCandles must not error")
 		if mockTests {
@@ -337,7 +338,7 @@ func TestListProducts(t *testing.T) { //nolint:tparallel // the live case runs b
 
 	// The live case runs first, as the cases on local servers after it call the same method
 	t.Run("lists the products", func(t *testing.T) {
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		resp, err := e.ListProducts(t.Context(), &ListProductsRequest{Limit: 2, GetTradabilityStatus: true})
 		require.NoError(t, err, "ListProducts must not error")
 		if mockTests {

@@ -20,6 +20,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 )
 
 const (
@@ -182,7 +183,7 @@ func TestCancelOrders(t *testing.T) {
 
 	// The live case runs first, as the cases on local servers after it call the same method
 	t.Run("cancels the orders", func(t *testing.T) {
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		orderID := testSandboxOrderID
 		if !mockTests {
 			orderID = newLiveTestOrder(t)
@@ -253,7 +254,7 @@ func TestClosePosition(t *testing.T) { //nolint:tparallel // the live case runs 
 		if mockTests {
 			t.Skip("the mock records the documented close, which the next case checks")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		future, err := liveDatedFuture()
 		require.NoError(t, err, "liveDatedFuture must not error")
 		skipLiveUnlessNoFuturesPosition(t, future.String())
@@ -264,7 +265,7 @@ func TestClosePosition(t *testing.T) { //nolint:tparallel // the live case runs 
 		assert.ErrorIs(t, err, errOrderNotCreated, "ClosePosition should report that Coinbase created no order")
 	})
 	t.Run("closes the position", func(t *testing.T) {
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			t.Skip("closing a position cannot be undone, so the case before runs live instead")
 		}
 		resp, err := e.ClosePosition(t.Context(), testClosePositionRequest())
@@ -319,7 +320,7 @@ func TestCreateOrder(t *testing.T) { //nolint:tparallel // the live case runs be
 
 	// The live case runs first, as the cases on local servers after it call the same method
 	t.Run("places an order", func(t *testing.T) {
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		req = testCreateOrderRequest()
 		if !mockTests {
 			req = liveTestCreateOrderRequest()
@@ -384,7 +385,7 @@ func TestEditOrder(t *testing.T) { //nolint:tparallel // the live case runs befo
 
 	// The live case runs first, as the cases on local servers after it call the same method
 	t.Run("edits the order", func(t *testing.T) {
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		req := testEditOrderRequest(testSandboxOrderID)
 		if !mockTests {
 			req = &EditOrderRequest{OrderID: newLiveTestOrder(t), Price: 1100, Size: liveTestOrderSize}
@@ -434,7 +435,7 @@ func TestEditOrderPreview(t *testing.T) { //nolint:tparallel // the live case ru
 	// The live case runs first, as the cases on local servers after it call the same method
 	t.Run("previews an edit", func(t *testing.T) {
 		// A live preview needs an order to edit, which the test places and cancels
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		req := testEditOrderRequest(testSandboxOrderID)
 		if !mockTests {
 			req = &EditOrderRequest{OrderID: newLiveTestOrder(t), Price: 1100, Size: liveTestOrderSize}
@@ -494,7 +495,7 @@ func TestGetOrder(t *testing.T) { //nolint:tparallel // the live case runs befor
 
 	// The live case runs first, as the cases on local servers after it call the same method
 	t.Run("returns the order", func(t *testing.T) {
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		orderID := testSandboxBracketedOrderID
 		if !mockTests {
 			orders, err := e.ListOrders(t.Context(), &ListOrdersRequest{Limit: 1})
@@ -629,7 +630,7 @@ func TestListFills(t *testing.T) { //nolint:tparallel // the live case runs befo
 
 	// The live case runs first, as the cases on local servers after it call the same method
 	t.Run("lists the fills", func(t *testing.T) {
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		req := &ListFillsRequest{}
 		if !mockTests {
 			req.Limit = 5
@@ -740,7 +741,7 @@ func TestListOrders(t *testing.T) { //nolint:tparallel // the live case runs bef
 
 	// The live case runs first, as the cases on local servers after it call the same method
 	t.Run("lists the orders", func(t *testing.T) {
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		resp, err := e.ListOrders(t.Context(), testListOrdersRequest())
 		require.NoError(t, err, "ListOrders must not error")
 		if mockTests {
@@ -827,7 +828,7 @@ func TestPreviewOrder(t *testing.T) { //nolint:tparallel // the live case runs b
 	// The live case runs first, as the cases on local servers after it call the same method
 	t.Run("previews an order", func(t *testing.T) {
 		// A preview places nothing, so it only needs credentials
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		resp, err := e.PreviewOrder(t.Context(), testPreviewOrderRequest(5))
 		if mockTests {
 			require.NoError(t, err, "PreviewOrder must not error")

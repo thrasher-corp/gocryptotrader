@@ -8,6 +8,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/exchange/websocket"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 )
 
 func TestWebsocketAPICreateCombo(t *testing.T) {
@@ -15,7 +16,7 @@ func TestWebsocketAPICreateCombo(t *testing.T) {
 	_, err := e.WebsocketAPI().CreateCombo(t.Context(), nil)
 	require.ErrorIs(t, err, errDerivativesComboTradesRequired, "WebsocketAPI.CreateCombo must require trades")
 
-	skipLiveUnlessCanManipulate(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	ex, venue := newDerivativesWebsocketTestExchange(t)
 	resp, err := ex.WebsocketAPI().CreateCombo(t.Context(), testComboBooksTrades(t))
 	require.NoError(t, err, "WebsocketAPI.CreateCombo must not error")
@@ -38,7 +39,7 @@ func TestWebsocketAPIGetLegPrices(t *testing.T) {
 	_, err := e.WebsocketAPI().GetLegPrices(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "WebsocketAPI.GetLegPrices must reject a nil request")
 
-	skipLiveWithoutCredentials(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	ex, _ := newDerivativesWebsocketTestExchange(t)
 	resp, err := ex.WebsocketAPI().GetLegPrices(t.Context(), testComboBooksLegPricesRequest(t))
 	require.NoError(t, err, "WebsocketAPI.GetLegPrices must not error")

@@ -11,6 +11,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 )
 
 const (
@@ -47,7 +48,7 @@ func TestCreatePortfolio(t *testing.T) { //nolint:tparallel // the live case run
 
 	// The live case runs first, as the cases on local servers after it call the same method
 	t.Run("creates a portfolio", func(t *testing.T) {
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		resp, err := e.CreatePortfolio(t.Context(), testNewPortfolioName)
 		require.NoError(t, err, "CreatePortfolio must not error")
 		if mockTests {
@@ -78,7 +79,7 @@ func TestDeletePortfolio(t *testing.T) { //nolint:tparallel // the live case run
 
 	// The live case runs first, as the case on a local server after it calls the same method
 	t.Run("deletes a portfolio", func(t *testing.T) {
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		portfolioUUID := testNewPortfolioUUID
 		if !mockTests {
 			portfolio, err := e.CreatePortfolio(t.Context(), testNewPortfolioName)
@@ -103,7 +104,7 @@ func TestEditPortfolio(t *testing.T) { //nolint:tparallel // the live case runs 
 
 	// The live case runs first, as the cases on local servers after it call the same method
 	t.Run("renames a portfolio", func(t *testing.T) {
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		portfolioUUID := testNewPortfolioUUID
 		if !mockTests {
 			portfolio, err := e.CreatePortfolio(t.Context(), testNewPortfolioName)
@@ -145,7 +146,7 @@ func TestGetPortfolioBreakdown(t *testing.T) { //nolint:tparallel // the live ca
 
 	// The live case runs first, as the cases on local servers after it call the same method
 	t.Run("breaks the portfolio down", func(t *testing.T) {
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		resp, err := e.GetPortfolioBreakdown(t.Context(), &PortfolioBreakdownRequest{PortfolioUUID: testPortfoliosDefaultUUID(t), Currency: currency.USD})
 		require.NoError(t, err, "GetPortfolioBreakdown must not error")
 		if mockTests {
@@ -342,7 +343,7 @@ func TestListPortfolios(t *testing.T) { //nolint:tparallel // the live case runs
 
 	// The live case runs first, as the case on a local server after it calls the same method
 	t.Run("lists the portfolios", func(t *testing.T) {
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		if mockTests {
 			// The cases run in order before the request failure below, as one loop ran them
 			for portfolioType, exp := range map[string][]Portfolio{
@@ -414,7 +415,7 @@ func TestMovePortfolioFunds(t *testing.T) { //nolint:tparallel // the refusals a
 
 	// The live case runs first, as the cases on local servers after it call the same method
 	t.Run("moves funds between portfolios", func(t *testing.T) {
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		if mockTests {
 			resp, err := e.MovePortfolioFunds(t.Context(), &MovePortfolioFundsRequest{SourcePortfolioUUID: testSandboxDefaultPortfolioUUID, TargetPortfolioUUID: testSandboxINTXPortfolioUUID, Currency: testMovePortfolioFundsCurrency, Amount: 100})
 			require.NoError(t, err, "MovePortfolioFunds must not error")

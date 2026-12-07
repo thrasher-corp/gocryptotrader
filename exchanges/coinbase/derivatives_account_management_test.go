@@ -13,6 +13,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
@@ -990,7 +991,7 @@ func TestGlobalDerivativesChangeMarginModel(t *testing.T) { //nolint:tparallel /
 	// The live case runs first and may set arg, which the case on a local server then uses, as one test ran them in turn
 	t.Run("dry runs a margin model change", func(t *testing.T) {
 		// The live request is a dry run, which changes nothing, but needs the trade scope
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		if !mockTests {
 			arg = liveDerivativesChangeMarginModelRequest()
 		}
@@ -1014,7 +1015,7 @@ func TestGlobalDerivativesGetAccessLog(t *testing.T) { //nolint:tparallel // the
 
 	// The live case runs first, as the cases on local servers after it call the same method
 	t.Run("requests the access log", func(t *testing.T) {
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		resp, err := e.GlobalDerivatives().GetAccessLog(t.Context(), &DerivativesGetAccessLogRequest{Count: testDerivativesAccessLogCount})
 		if mockTests {
 			require.NoError(t, err, "GetAccessLog must not error")
@@ -1084,7 +1085,7 @@ func TestGlobalDerivativesGetAccountSummaries(t *testing.T) { //nolint:tparallel
 
 	// The live case runs first, as the cases on local servers after it call the same method
 	t.Run("returns each currency's summary", func(t *testing.T) {
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		resp, err := e.GlobalDerivatives().GetAccountSummaries(t.Context(), &DerivativesGetAccountSummariesRequest{Extended: true, IncludeIsolated: true})
 		require.NoError(t, err, "GetAccountSummaries must not error")
 		if mockTests {
@@ -1112,7 +1113,7 @@ func TestGlobalDerivativesGetAccountSummary(t *testing.T) { //nolint:tparallel /
 	arg := &DerivativesGetAccountSummaryRequest{Currency: currency.BTC, Extended: true}
 	// The live case runs first and may set arg, which the cases on local servers then use, as one test ran them in turn
 	t.Run("returns the currency's summary", func(t *testing.T) {
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		if !mockTests {
 			arg.Currency = currency.USDC
 		}
@@ -1209,7 +1210,7 @@ func TestGlobalDerivativesGetLeverage(t *testing.T) { //nolint:tparallel // the 
 	arg := &DerivativesGetLeverageRequest{InstrumentName: testDerivativesAccountInstrument}
 	// The live case runs first and may set arg, which the cases on local servers then use, as one test ran them in turn
 	t.Run("returns the instrument's leverage", func(t *testing.T) {
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		if !mockTests {
 			arg.InstrumentName = "BTC_USDC-PERPETUAL"
 		}
@@ -1281,7 +1282,7 @@ func TestGlobalDerivativesAPIGetPortfolioMarginParams(t *testing.T) { //nolint:t
 
 	// The live case runs first, as the cases on local servers after it call the same method
 	t.Run("returns the portfolio margin parameters", func(t *testing.T) {
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		ccy := currency.BTC
 		if !mockTests {
 			ccy = currency.USDC
@@ -1314,7 +1315,7 @@ func TestGlobalDerivativesGetPosition(t *testing.T) { //nolint:tparallel // the 
 	arg := &DerivativesGetPositionRequest{InstrumentName: testDerivativesAccountInstrument}
 	// The live case runs first and may set arg, which the cases on local servers then use, as one test ran them in turn
 	t.Run("returns the instrument's position", func(t *testing.T) {
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		if !mockTests {
 			arg.InstrumentName = "BTC_USDC-PERPETUAL"
 		}
@@ -1352,7 +1353,7 @@ func TestGlobalDerivativesGetPositions(t *testing.T) { //nolint:tparallel // the
 	arg := &DerivativesGetPositionsRequest{Currency: currency.BTC, Kind: DerivativesKindFuture}
 	// The live case runs first and may set arg, which the cases on local servers then use, as one test ran them in turn
 	t.Run("returns the positions", func(t *testing.T) {
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		if !mockTests {
 			arg.Currency = currency.USDC
 		}
@@ -1399,7 +1400,7 @@ func TestGlobalDerivativesGetRiskProfile(t *testing.T) { //nolint:tparallel // t
 	t.Parallel()
 	// The live case runs first, as the cases on local servers after it call the same method
 	t.Run("returns the risk profile", func(t *testing.T) {
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		resp, err := e.GlobalDerivatives().GetRiskProfile(t.Context())
 		require.NoError(t, err, "GetRiskProfile must not error")
 		if mockTests {
@@ -1427,7 +1428,7 @@ func TestGlobalDerivativesGetSubaccounts(t *testing.T) { //nolint:tparallel // t
 
 	// The live case runs first, as the case on a local server after it calls the same method
 	t.Run("returns the subaccounts", func(t *testing.T) {
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		resp, err := e.GlobalDerivatives().GetSubaccounts(t.Context(), &DerivativesGetSubaccountsRequest{WithPortfolio: true})
 		require.NoError(t, err, "GetSubaccounts must not error")
 		if mockTests {
@@ -1461,7 +1462,7 @@ func TestGlobalDerivativesGetSubaccountsDetails(t *testing.T) { //nolint:tparall
 	arg := &DerivativesGetSubaccountsDetailsRequest{Currency: currency.BTC, WithOpenOrders: true}
 	// The live case runs first and may set arg, which the cases on local servers then use, as one test ran them in turn
 	t.Run("returns the subaccounts' details", func(t *testing.T) {
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		if !mockTests {
 			arg.Currency = currency.USDC
 		}
@@ -1492,7 +1493,7 @@ func TestGlobalDerivativesGetTradingLimits(t *testing.T) { //nolint:tparallel //
 
 	// The live case runs first, as the cases on local servers after it call the same method
 	t.Run("returns the trading limits", func(t *testing.T) {
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		ccy := currency.BTC
 		if !mockTests {
 			ccy = currency.USDC
@@ -1538,7 +1539,7 @@ func TestGlobalDerivativesGetTransactionLog(t *testing.T) { //nolint:tparallel /
 
 	// The live case runs first, as the cases on local servers after it call the same method
 	t.Run("returns the transaction log", func(t *testing.T) {
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		arg = testDerivativesTransactionLogRequest()
 		if !mockTests {
 			arg = liveDerivativesTransactionLogRequest()
@@ -1578,7 +1579,7 @@ func TestGlobalDerivativesGetUserLocks(t *testing.T) { //nolint:tparallel // the
 	t.Parallel()
 	// The live case runs first, as the cases on local servers after it call the same method
 	t.Run("returns the user locks", func(t *testing.T) {
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		resp, err := e.GlobalDerivatives().GetUserLocks(t.Context())
 		require.NoError(t, err, "GetUserLocks must not error")
 		if mockTests {
@@ -1607,7 +1608,7 @@ func TestGlobalDerivativesAPIPortfolioMarginSimulate(t *testing.T) { //nolint:tp
 	arg := &DerivativesSimulatePortfolioRequest{Currency: currency.BTC}
 	// The live case runs first and may set arg, which the cases on local servers then use, as one test ran them in turn
 	t.Run("simulates the portfolio margins", func(t *testing.T) {
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		if !mockTests {
 			arg.Currency = currency.USDC
 		}
@@ -1644,7 +1645,7 @@ func TestGlobalDerivativesSimulatePortfolio(t *testing.T) { //nolint:tparallel /
 
 	// The live case runs first, as the cases on local servers after it call the same method
 	t.Run("simulates the portfolio", func(t *testing.T) {
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		arg := testDerivativesSimulatePortfolioRequest()
 		if !mockTests {
 			arg = &DerivativesSimulatePortfolioRequest{Currency: currency.USDC, SimulatedPositions: map[string]float64{"BTC_USDC-PERPETUAL": 0.0001}}

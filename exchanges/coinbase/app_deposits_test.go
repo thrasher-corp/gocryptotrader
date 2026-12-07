@@ -14,6 +14,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 )
 
 const (
@@ -183,12 +184,12 @@ func TestAppDepositFunds(t *testing.T) {
 		if mockTests {
 			t.Skip("the mock records the documented deposit, which the next case checks")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		_, err := e.App().DepositFunds(t.Context(), &AppFiatTransferRequest{AccountID: testAppAccount(t), Amount: 1e12, Currency: currency.USD, PaymentMethodID: testAppLiveUnknownID})
 		requireAppRefusedOnMerits(t, err, "DepositFunds")
 	})
 	t.Run("deposits funds", func(t *testing.T) {
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			t.Skip("a deposit needs one of the account's payment methods, so the case before runs live instead")
 		}
 		resp, err := e.App().DepositFunds(t.Context(), &AppFiatTransferRequest{AccountID: testAppAccountID, Amount: 10, Currency: currency.USD, PaymentMethodID: testAppPaymentMethodID})
@@ -213,12 +214,12 @@ func TestAppCommitDeposit(t *testing.T) { //nolint:tparallel // the live case ru
 		if mockTests {
 			t.Skip("the mock records the documented deposit commit, which the next case checks")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		_, err := e.App().CommitDeposit(t.Context(), &AppFiatTransferIDRequest{AccountID: testAppAccount(t), TransferID: testAppLiveUnknownID})
 		requireAppRefusedOnMerits(t, err, "CommitDeposit")
 	})
 	t.Run("commits a deposit", func(t *testing.T) {
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			t.Skip("a committed deposit cannot be undone, so the case before runs live instead")
 		}
 		resp, err := e.App().CommitDeposit(t.Context(), &AppFiatTransferIDRequest{AccountID: testAppAccountID, TransferID: testAppUncommittedTransferID})
@@ -240,7 +241,7 @@ func TestAppListDeposits(t *testing.T) {
 
 	// The live case runs first, as the case on a local server after it calls the same method
 	t.Run("lists the deposits", func(t *testing.T) {
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		resp, err := e.App().ListDeposits(t.Context(), &AppListFiatTransfersRequest{AccountID: testAppAccount(t)})
 		require.NoError(t, err, "ListDeposits must not error")
 		if mockTests {
@@ -266,7 +267,7 @@ func TestAppGetDeposit(t *testing.T) { //nolint:tparallel // the live case runs 
 
 	// The live case runs first, as the cases on local servers after it call the same method
 	t.Run("returns the deposit", func(t *testing.T) {
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		req := &AppFiatTransferIDRequest{AccountID: testAppAccountID, TransferID: testAppFiatTransferID}
 		if !mockTests {
 			req.AccountID = testAppAccount(t)

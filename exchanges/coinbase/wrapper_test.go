@@ -36,6 +36,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/orderbook"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/ticker"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/trade"
 	"github.com/thrasher-corp/gocryptotrader/portfolio/banking"
@@ -1733,12 +1734,7 @@ func TestSubmitOrder(t *testing.T) {
 		require.ErrorIs(t, err, common.ErrExchangeNameNotSet, "SubmitOrder must validate the order")
 		_, err = ex.SubmitOrder(t.Context(), &order.Submit{Exchange: ex.Name, Pair: currency.NewBTCUSD(), AssetType: asset.Options, Side: order.Buy, Type: order.Market, Amount: 1})
 		require.ErrorIs(t, err, asset.ErrNotSupported, "SubmitOrder must refuse an asset Coinbase does not trade")
-		if !mockTests {
-			sharedTestCredentials(t, ex)
-			if !canManipulateRealOrders {
-				t.Skip("canManipulateRealOrders is not set")
-			}
-		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, ex, mockTests, canManipulateRealOrders)
 		resp, err := ex.SubmitOrder(t.Context(), &order.Submit{
 			Exchange:      ex.Name,
 			Pair:          currency.NewBTCUSD(),
@@ -3007,7 +3003,7 @@ func TestModifyOrder(t *testing.T) {
 		require.ErrorIs(t, err, errOrderIDRequired, "ModifyOrder must refuse an Advanced Trade order without an ID")
 		_, err = ex.ModifyOrder(t.Context(), &order.Modify{Pair: currency.NewBTCUSD(), AssetType: asset.Options, OrderID: "1"})
 		require.ErrorIs(t, err, asset.ErrNotSupported, "ModifyOrder must refuse an asset Coinbase does not trade")
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, ex, mockTests, canManipulateRealOrders)
 		spot := &order.Modify{OrderID: testSandboxOrderID, Pair: currency.NewBTCUSD(), AssetType: asset.Spot, Price: 68000.44, Amount: 1}
 		gateway := &order.Modify{OrderID: testWrapperDerivativesOrderID, Pair: testUSDCPerpetual, AssetType: asset.USDCMarginedFutures, Price: 50100, Amount: 0.001}
 		if !mockTests {
@@ -4613,7 +4609,7 @@ func TestCancelOrder(t *testing.T) {
 	})
 	t.Run("cancels a spot and a gateway order", func(t *testing.T) {
 		t.Parallel()
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, ex, mockTests, canManipulateRealOrders)
 		spotID, gatewayID := testSandboxOrderID, testWrapperDerivativesOrderID
 		if !mockTests {
 			spotID = newLiveTestOrder(t)
@@ -4657,7 +4653,7 @@ func TestCancelBatchOrders(t *testing.T) {
 	})
 	t.Run("cancels an Advanced Trade order", func(t *testing.T) {
 		t.Parallel()
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, ex, mockTests, canManipulateRealOrders)
 		spotID := testSandboxOrderID
 		if !mockTests {
 			spotID = newLiveTestOrder(t)
@@ -5007,7 +5003,7 @@ func TestCancelAllOrders(t *testing.T) { //nolint:tparallel // the live case run
 	_, err = ex.CancelAllOrders(t.Context(), &order.Cancel{AssetType: asset.USDCMarginedFutures, Pair: testUSDCPerpetual, Type: order.Bracket})
 	require.ErrorIs(t, err, order.ErrUnsupportedOrderType, "CancelAllOrders must refuse to cancel an order type the gateway does not place")
 	t.Run("cancels spot and gateway orders", func(t *testing.T) {
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, ex, mockTests, canManipulateRealOrders)
 		spot := &order.Cancel{AssetType: asset.Spot}
 		gateway := &order.Cancel{AssetType: asset.USDCMarginedFutures, Pair: testUSDCPerpetual}
 		var spotID, gatewayID string
@@ -5980,7 +5976,7 @@ func TestGetOrderInfo(t *testing.T) {
 		if mockTests {
 			t.Skip("the mock holds no replies for the orders the live case places")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		spotID := newLiveTestOrder(t)
 		d, err := ex.GetOrderInfo(t.Context(), spotID, currency.NewBTCUSD(), asset.Spot)
 		require.NoError(t, err, "GetOrderInfo must not error for the live spot order")
@@ -8326,11 +8322,7 @@ func TestGetDepositAddress(t *testing.T) {
 		address, err := ex.GetDepositAddress(t.Context(), currency.BTC, "", "")
 		require.NoError(t, err, "GetDepositAddress must not error")
 		assert.NotEmpty(t, address.Address, "GetDepositAddress should return an address")
-		if mockTests {
-			created, err := ex.GetDepositAddress(t.Context(), currency.BTC, testAppAccountID, "ethereum")
-			require.NoError(t, err, "GetDepositAddress must not error when it creates an address")
-			assert.Equal(t, "ethereum", created.Chain, "GetDepositAddress should create an address on the network asked for")
-		}
+		testCreateDepositAddress(t, ex)
 	})
 	t.Run("uses the currency's default network", func(t *testing.T) {
 		t.Parallel()
@@ -8382,6 +8374,18 @@ func TestGetDepositAddress(t *testing.T) {
 	})
 }
 
+// testCreateDepositAddress asks ex for a deposit address on the ethereum network, which the mock creates, when it is
+// mocked and not recording, as creating one changes the account
+func testCreateDepositAddress(t *testing.T, ex *Exchange) {
+	t.Helper()
+	if !mockTests || ex.HTTPRecording {
+		return
+	}
+	created, err := ex.GetDepositAddress(t.Context(), currency.BTC, testAppAccountID, "ethereum")
+	require.NoError(t, err, "GetDepositAddress must not error when it creates an address")
+	assert.Equal(t, "ethereum", created.Chain, "GetDepositAddress should create an address on the network asked for")
+}
+
 // testCryptoWithdrawalRequest returns the documented send of 0.1 BTC, from the mock's recorded account
 func testCryptoWithdrawalRequest(exchangeName string) *withdraw.Request {
 	return &withdraw.Request{
@@ -8406,7 +8410,7 @@ func TestWithdrawCryptocurrencyFunds(t *testing.T) {
 		if mockTests {
 			t.Skip("the mock records the documented send, which the next case checks")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		// The send is built to be refused, so a live test sends nothing: 21,000,001 BTC, from the account's own bitcoin
 		// account, to a string that is no bitcoin address
 		req := testCryptoWithdrawalRequest(ex.Name)
@@ -8416,7 +8420,7 @@ func TestWithdrawCryptocurrencyFunds(t *testing.T) {
 	})
 	t.Run("sends the withdrawal", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
+		if !mockTests || ex.HTTPRecording {
 			t.Skip("live tests send nothing, so the case before runs live instead")
 		}
 		resp, err := ex.WithdrawCryptocurrencyFunds(t.Context(), testCryptoWithdrawalRequest(ex.Name))
@@ -8469,7 +8473,7 @@ func testWithdrawFiat(t *testing.T, ex *Exchange, method string, withdrawFiat fu
 	require.Errorf(t, err, "%s must validate the request", method)
 	t.Run("refuses a bank the account has no payment method for", func(t *testing.T) {
 		t.Parallel()
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, ex, mockTests, canManipulateRealOrders)
 		_, err := withdrawFiat(t.Context(), testFiatWithdrawalRequest(ex.Name, "Unknown bank"))
 		assert.ErrorIsf(t, err, errPaymentMethodNotFound, "%s should refuse a bank without a payment method", method)
 	})
@@ -8478,7 +8482,7 @@ func testWithdrawFiat(t *testing.T, ex *Exchange, method string, withdrawFiat fu
 		if mockTests {
 			t.Skip("the mock records the documented withdrawal, which the next case checks")
 		}
-		skipLiveUnlessCanManipulate(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		methods, err := ex.ListPaymentMethods(t.Context())
 		require.NoError(t, err, "ListPaymentMethods must not error")
 		i := slices.IndexFunc(methods, func(m PaymentMethod) bool { return m.AllowWithdraw && m.Currency.IsFiatCurrency() })
@@ -8501,7 +8505,7 @@ func testWithdrawFiat(t *testing.T, ex *Exchange, method string, withdrawFiat fu
 	})
 	t.Run("withdraws to the payment method its bank names", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
+		if !mockTests || ex.HTTPRecording {
 			t.Skip("live tests withdraw nothing, so the cases before run live instead")
 		}
 		resp, err := withdrawFiat(t.Context(), testFiatWithdrawalRequest(ex.Name, "ALLY BANK ******1234"))
@@ -9309,9 +9313,13 @@ func TestLeverage(t *testing.T) {
 	leverage, err := ex.GetLeverage(t.Context(), asset.CoinMarginedFutures, testCoinPerpetual, margin.Multi, order.UnknownSide)
 	require.NoError(t, err, "GetLeverage must not error")
 	assert.Positive(t, leverage, "GetLeverage should return the perpetual's leverage")
-	if !mockTests && !canManipulateRealOrders {
-		t.Skip("canManipulateRealOrders is not set")
-	}
+	testSetLeverage(t, ex)
+}
+
+// testSetLeverage has ex set a leverage of 50 on the SOL perpetual's isolated margin, which changes the account
+func testSetLeverage(t *testing.T, ex *Exchange) {
+	t.Helper()
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, ex, mockTests, canManipulateRealOrders)
 	assert.NoError(t, ex.SetLeverage(t.Context(), asset.USDCMarginedFutures, testSOLUSDCPerpetual, margin.Isolated, 50, order.UnknownSide), "SetLeverage should not error")
 }
 
@@ -9368,7 +9376,7 @@ func TestGetFuturesPositionSummary(t *testing.T) {
 		if mockTests {
 			t.Skip("the mock records positions the account holds, which the next case checks")
 		}
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		// The gateway answers a position the account does not hold with a zero position, so the case holds whatever the
 		// account does
 		for _, tc := range []struct {
@@ -9925,7 +9933,7 @@ func TestAuthenticateWebsocket(t *testing.T) {
 	assert.Error(t, ex.AuthenticateWebsocket(t.Context()), "AuthenticateWebsocket should error without a gateway connection")
 	t.Run("authenticates the gateway connection again", func(t *testing.T) {
 		t.Parallel()
-		skipLiveWithoutCredentials(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		connected, venue := newDedicatedDerivativesWebsocketTestExchange(t)
 		require.NoError(t, connected.AuthenticateWebsocket(t.Context()), "AuthenticateWebsocket must not error")
 		assert.True(t, connected.Websocket.CanUseAuthenticatedEndpoints(), "AuthenticateWebsocket should leave the gateway connection authenticated")
