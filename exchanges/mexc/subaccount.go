@@ -27,6 +27,7 @@ func (e *Exchange) CreateSubAccount(ctx context.Context, subAccountName, note st
 	params.Set("subAccount", subAccountName)
 	params.Set("note", note)
 	var resp *SubAccountCreationResponse
+	// Not retried: a timed-out attempt may already have been applied, and a retry would repeat it
 	return resp, e.SendHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestSpot, createSubAccountEPL, http.MethodPost, "sub-account/virtualSubAccount", params, nil, &resp, true)
 }
 
@@ -70,6 +71,7 @@ func (e *Exchange) CreateAPIKeyForSubAccount(ctx context.Context, subAccountName
 		params.Set("ip", ip)
 	}
 	var resp *SubAccountAPIDetail
+	// Not retried: a timed-out attempt may already have been applied, and a retry would repeat it
 	return resp, e.SendHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestSpot, createAPIKeyForSubAccountEPL, http.MethodPost, "sub-account/apiKey", params, nil, &resp, true)
 }
 
@@ -98,6 +100,7 @@ func (e *Exchange) DeleteAPIKeySubAccount(ctx context.Context, subAccountName, a
 	var resp struct {
 		SubAccount string `json:"subAccount"`
 	}
+	// Not retried: a timed-out attempt may already have been applied, and a retry would repeat it
 	return resp.SubAccount, e.SendHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestSpot, deleteSubAccountAPIKeyEPL, http.MethodDelete, "sub-account/apiKey", params, nil, &resp, true)
 }
 
@@ -133,6 +136,7 @@ func (e *Exchange) SubAccountUniversalTransfer(ctx context.Context, req *SubAcco
 		params.Set("toAccount", req.ToAccount)
 	}
 	var resp *AssetTransferResponse
+	// Not retried: a timed-out attempt may already have been applied, and a retry would repeat it
 	return resp, e.SendHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestSpot, subAccountUniversalTransferEPL, http.MethodPost, "capital/sub-account/universalTransfer", params, nil, &resp, true)
 }
 
@@ -147,10 +151,8 @@ func (e *Exchange) GetSubAccountUniversalTransferHistory(ctx context.Context, re
 	if !e.SupportsAsset(req.ToAccountType) {
 		return nil, fmt.Errorf("%w toAccountType %v", asset.ErrNotSupported, req.ToAccountType)
 	}
-	if !req.StartTime.IsZero() && !req.EndTime.IsZero() {
-		if err := common.StartEndTimeCheck(req.StartTime, req.EndTime); err != nil {
-			return nil, err
-		}
+	if err := common.StartEndTimeCheckSkipZero(req.StartTime, req.EndTime); err != nil {
+		return nil, err
 	}
 	params := url.Values{}
 	if !req.StartTime.IsZero() {

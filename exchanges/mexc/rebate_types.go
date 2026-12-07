@@ -9,10 +9,10 @@ import (
 
 // RebateHistory holds rebate transactions related to a user's trading activity
 type RebateHistory struct {
-	Page         uint64          `json:"page"`
-	TotalRecords uint64          `json:"totalRecords"`
-	TotalPageNum uint64          `json:"totalPageNum"`
-	Data         []InviteeRebate `json:"data"`
+	Page            uint64          `json:"page"`
+	TotalRecords    uint64          `json:"totalRecords"`
+	TotalPageNumber uint64          `json:"totalPageNum"`
+	Data            []InviteeRebate `json:"data"`
 }
 
 // InviteeRebate holds the rebates earned from an invited user
@@ -27,10 +27,10 @@ type InviteeRebate struct {
 
 // RebateRecordDetail holds rebate records detail
 type RebateRecordDetail struct {
-	Page         uint64         `json:"page"`
-	TotalRecords uint64         `json:"totalRecords"`
-	TotalPageNum uint64         `json:"totalPageNum"`
-	Data         []RebateRecord `json:"data"`
+	Page            uint64         `json:"page"`
+	TotalRecords    uint64         `json:"totalRecords"`
+	TotalPageNumber uint64         `json:"totalPageNum"`
+	Data            []RebateRecord `json:"data"`
 }
 
 // RebateRecord holds a rebate earned on an invited user's trade
@@ -264,10 +264,10 @@ type AffiliateCommissionDetailRecordRequest struct {
 	EndTime    time.Time
 	UID        string
 	InviteCode string
-	// CommissionType is 1 for spot, 2 for futures or 3 for ETF; 0 asks for every type
-	CommissionType uint64
-	Page           uint64
-	PageSize       uint64
+	// Type is the commission type: 1 for spot, 2 for futures or 3 for ETF; 0 asks for every type
+	Type     uint64
+	Page     uint64
+	PageSize uint64
 }
 
 // AffiliateReferralDataRequest holds the parameters of an affiliate referral data request

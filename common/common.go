@@ -41,6 +41,9 @@ const (
 	NumberCharacters = "0123456789"
 )
 
+// symbolDelimiterRemover strips the underscore, hyphen and slash delimiters APIs write between a symbol's parts
+var symbolDelimiterRemover = strings.NewReplacer("_", "", "-", "", "/", "")
+
 // emailRX represents email address matching pattern
 var emailRX = regexp.MustCompile("^[a-zA-Z0-9.!#$%&'*+\\/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$")
 
@@ -199,6 +202,12 @@ func StringSliceContainsInsensitive(haystack []string, needle string) bool {
 	return slices.ContainsFunc(haystack, func(s string) bool {
 		return strings.Contains(strings.ToUpper(s), needleUpper)
 	})
+}
+
+// EqualFoldIgnoringDelimiters reports whether two symbols match ignoring case, surrounding spaces and any underscore,
+// hyphen or slash, such as BTC_USDT and btc-usdt
+func EqualFoldIgnoringDelimiters(a, b string) bool {
+	return strings.EqualFold(symbolDelimiterRemover.Replace(strings.TrimSpace(a)), symbolDelimiterRemover.Replace(strings.TrimSpace(b)))
 }
 
 // IsEnabled takes in a boolean param and returns a string if it is enabled

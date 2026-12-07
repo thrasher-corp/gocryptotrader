@@ -403,6 +403,34 @@ func TestSendFuturesHTTPRequest(t *testing.T) {
 		})
 	}
 
+	// Close All documents its success with an empty list, and the other requests sent without a result with no data.
+	// A pointer result is left nil by a reply without data, as a history page past the last one has none
+	for _, tc := range []struct {
+		name   string
+		data   string
+		result func() any
+		err    error
+	}{
+		{name: "absent data into a pointer result", result: func() any { return new(*FuturesFairPriceResponse) }},
+		{name: "null data into a pointer result", data: `null`, result: func() any { return new(*FuturesFairPriceResponse) }},
+		{name: "absent data into a list result", result: func() any { return new([]*FuturesAccountAssetResponse) }},
+		{name: "null data into a list result", data: `null`, result: func() any { return new([]*FuturesAccountAssetResponse) }},
+		{name: "absent data without a result", result: func() any { return nil }},
+		{name: "null data without a result", data: `null`, result: func() any { return nil }},
+		{name: "an empty list without a result", data: `[]`, result: func() any { return nil }},
+		{name: "an empty object without a result", data: `{}`, result: func() any { return nil }},
+		{name: "a value without a result", data: `true`, result: func() any { return nil }, err: errUnreadReplyData},
+		{name: "a list without a result", data: `[1]`, result: func() any { return nil }, err: errUnreadReplyData},
+		{name: "an object without a result", data: `{"orderId":1}`, result: func() any { return nil }, err: errUnreadReplyData},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newPrivateTestExchange(t, futuresHandler(t, futuresRoute{method: http.MethodPost, path: "private/position/close_all", body: `{}`, data: tc.data}))
+			err := ex.SendFuturesHTTPRequest(t.Context(), futuresCloseAllPositionsEPL, http.MethodPost, "private/position/close_all", nil, struct{}{}, tc.result(), true)
+			assert.ErrorIs(t, err, tc.err, "SendFuturesHTTPRequest should refuse reply data no result reads, and only that")
+		})
+	}
+
 	t.Run("a refused key fails the authenticated request", func(t *testing.T) {
 		t.Parallel()
 		ex := newPrivateTestExchange(t, func(w http.ResponseWriter, _ *http.Request) {
@@ -539,7 +567,7 @@ func TestSendHTTPRequest(t *testing.T) {
 			body   string
 		}{
 			{"CreateBrokerSubAccount", func(ctx context.Context, e *Exchange) error {
-				_, err := e.CreateBrokerSubAccount(ctx, &BrokerSubAccountCreationParams{SubAccount: "sub1", Note: "note"})
+				_, err := e.CreateBrokerSubAccount(ctx, &BrokerSubAccountCreationRequest{SubAccount: "sub1", Note: "note"})
 				return err
 			}, http.MethodPost, "/broker/sub-account/virtualSubAccount", "{}"},
 			{"GetBrokerAccountSubAccountList", func(ctx context.Context, e *Exchange) error {
@@ -682,6 +710,86 @@ func TestSendHTTPRequest(t *testing.T) {
 		require.NoError(t, err, "GetHMAC must not error")
 		assert.Equal(t, hex.EncodeToString(expected), sig, "the signature should cover the query string plus the request body")
 	})
+
+	for _, tc := range []struct {
+		name   string
+		status int
+		reply  string
+		result func() any
+		err    error
+	}{
+		{name: "a null reply into a pointer result", reply: `null`, result: func() any { return new(*AnnouncementsResponse) }, err: common.ErrNoResponse},
+		{name: "an empty 204 reply into a pointer result", status: http.StatusNoContent, result: func() any { return new(*AnnouncementsResponse) }, err: common.ErrNoResponse},
+		{name: "an object into a pointer result", reply: `{}`, result: func() any { return new(*AnnouncementsResponse) }},
+		{name: "a null reply into a list result", reply: `null`, result: func() any { return new([]*AnnouncementPage) }},
+		{name: "a null reply into a value result", reply: `null`, result: func() any { return new(AnnouncementsResponse) }},
+		{name: "a null reply without a result", reply: `null`, result: func() any { return nil }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := newSignedTestExchange(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if tc.status != 0 {
+					w.WriteHeader(tc.status)
+				}
+				_, _ = w.Write([]byte(tc.reply))
+			}))
+			err := e.SendHTTPRequest(t.Context(), exchange.RestSpot, announcementsEPL, http.MethodGet, "announcements", nil, nil, tc.result(), false)
+			assert.ErrorIs(t, err, tc.err, "SendHTTPRequest should report a reply which leaves a pointer result nil, and only that")
+		})
+	}
+}
+
+func TestNoReply(t *testing.T) {
+	t.Parallel()
+	var nilPointer *AnnouncementsResponse
+	filled := &AnnouncementsResponse{}
+	var nilList []*AnnouncementPage
+	for _, tc := range []struct {
+		name    string
+		result  any
+		noReply bool
+	}{
+		{name: "a nil pointer through a pointer", result: &nilPointer, noReply: true},
+		{name: "a filled pointer through a pointer", result: &filled},
+		{name: "a nil list through a pointer", result: &nilList},
+		{name: "a value through a pointer", result: new(AnnouncementsResponse)},
+		{name: "a nil pointer to a pointer", result: (**AnnouncementsResponse)(nil)},
+		{name: "a nil pointer", result: nilPointer},
+		{name: "no result", result: nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.noReply, noReply(tc.result), "noReply should report a pointer result left nil, and only that")
+		})
+	}
+}
+
+func TestCarriesData(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		data    string
+		carries bool
+	}{
+		{data: ``},
+		{data: `null`},
+		{data: `[]`},
+		{data: `[ ]`},
+		{data: `{}`},
+		{data: ` { } `},
+		{data: `true`, carries: true},
+		{data: `false`, carries: true},
+		{data: `0`, carries: true},
+		{data: `""`, carries: true},
+		{data: `[null]`, carries: true},
+		{data: `[1]`, carries: true},
+		{data: `{"orderId":1}`, carries: true},
+		{data: `{`, carries: true},
+	} {
+		t.Run(strconv.Quote(tc.data), func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.carries, carriesData(json.RawMessage(tc.data)), "carriesData should report data holding a value, and not data absent, null or an empty list or object")
+		})
+	}
 }
 
 // droppedAnswerError is the timeout dropAnswerTransport reports in place of the venue's answer
@@ -744,19 +852,19 @@ func TestTimedOutRequestRetries(t *testing.T) {
 			return err
 		}},
 		{name: "CreateBrokerSubAccount", call: func(ctx context.Context, ex *Exchange) error {
-			_, err := ex.CreateBrokerSubAccount(ctx, &BrokerSubAccountCreationParams{SubAccount: "mexc1", Note: "note1"})
+			_, err := ex.CreateBrokerSubAccount(ctx, &BrokerSubAccountCreationRequest{SubAccount: "mexc1", Note: "note1"})
 			return err
 		}},
 		{name: "CreateBrokerSubAccountAPIKey", call: func(ctx context.Context, ex *Exchange) error {
-			_, err := ex.CreateBrokerSubAccountAPIKey(ctx, &BrokerSubAccountAPIKeyParams{SubAccount: "mexc1", Permissions: []string{"SPOT_ACCOUNT_READ"}, Note: "note1"})
+			_, err := ex.CreateBrokerSubAccountAPIKey(ctx, &BrokerSubAccountAPIKeyCreationRequest{SubAccount: "mexc1", Permissions: []string{"SPOT_ACCOUNT_READ"}, Note: "note1"})
 			return err
 		}},
 		{name: "DeleteBrokerAPIKeySubAccount", call: func(ctx context.Context, ex *Exchange) error {
-			_, err := ex.DeleteBrokerAPIKeySubAccount(ctx, &BrokerSubAccountAPIKeyDeletionParams{SubAccount: "mexc1", APIKey: "the-key"})
+			_, err := ex.DeleteBrokerAPIKeySubAccount(ctx, &BrokerSubAccountAPIKeyDeletionRequest{SubAccount: "mexc1", APIKey: "the-key"})
 			return err
 		}},
 		{name: "GenerateBrokerSubAccountDepositAddress", call: func(ctx context.Context, ex *Exchange) error {
-			_, err := ex.GenerateBrokerSubAccountDepositAddress(ctx, &BrokerSubAccountDepositAddressCreationParams{Coin: currency.ETH, Network: "ERC20"})
+			_, err := ex.GenerateBrokerSubAccountDepositAddress(ctx, &BrokerSubAccountDepositAddressCreationRequest{Coin: currency.ETH, Network: "ERC20"})
 			return err
 		}},
 		{name: "CreateSubAccount", call: func(ctx context.Context, ex *Exchange) error {
@@ -784,7 +892,7 @@ func TestTimedOutRequestRetries(t *testing.T) {
 			return err
 		}},
 		{name: "CreateBatchOrder", call: func(ctx context.Context, ex *Exchange) error {
-			_, err := ex.CreateBatchOrder(ctx, []BatchOrderCreationParam{{OrderType: "limit", Price: 20000, Quantity: 0.0003, Symbol: currency.NewBTCUSDT(), Side: "BUY"}})
+			_, err := ex.CreateBatchOrder(ctx, []BatchOrderCreationRequest{{OrderType: "limit", Price: 20000, Quantity: 0.0003, Symbol: currency.NewBTCUSDT(), Side: "BUY"}})
 			return err
 		}},
 		{name: "CancelTradeOrder", call: func(ctx context.Context, ex *Exchange) error {
@@ -870,7 +978,8 @@ func TestTimedOutRequestRetries(t *testing.T) {
 			return err
 		}},
 		{name: "ChaseFuturesOrder", call: func(ctx context.Context, ex *Exchange) error {
-			return ex.ChaseFuturesOrder(ctx, 739204819784386560)
+			_, err := ex.ChaseFuturesOrder(ctx, 739204819784386560)
+			return err
 		}},
 		{name: "ModifyFuturesOrder", call: func(ctx context.Context, ex *Exchange) error {
 			_, err := ex.ModifyFuturesOrder(ctx, &FuturesModifyOrderRequest{OrderID: 739204819784386560, Price: 51000, Volume: 2})
@@ -1011,9 +1120,11 @@ type liveAccess uint8
 const (
 	// livePublic tests call public endpoints only and run live without credentials
 	livePublic liveAccess = iota
-	// liveReadOnly tests read account data and run live once credentials are set
+	// liveReadOnly tests send no request that changes account state, beyond listen keys of their own, and run live once
+	// credentials are set
 	liveReadOnly
-	// liveManipulatesOrders tests place, cancel or withdraw and also need canManipulateRealOrders
+	// liveManipulatesOrders tests can send requests that change account state, such as an order, a position or margin
+	// setting, an API key, a sub-account or a transfer, and also need canManipulateRealOrders
 	liveManipulatesOrders
 	// liveUnavailable tests run against a local venue only, as no live account gives their replies: records it doesn't
 	// hold, a refusal, or nothing at all for a request which must never be sent

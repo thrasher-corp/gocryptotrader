@@ -174,8 +174,8 @@ func (e *Exchange) wsHandleMiniTickers(ctx context.Context, respRaw []byte, resu
 	return errs
 }
 
-// wsHandleAggreDeals relays and saves the trades of an aggregated deals push
-func (e *Exchange) wsHandleAggreDeals(ctx context.Context, respRaw []byte, result *mexc_proto_types.PushDataV3ApiWrapper) error {
+// wsHandleAggregatedDeals relays and saves the trades of an aggregated deals push
+func (e *Exchange) wsHandleAggregatedDeals(ctx context.Context, respRaw []byte, result *mexc_proto_types.PushDataV3ApiWrapper) error {
 	// Read both trade settings per frame so a feed switched on after setup takes effect straight
 	// away; skip the work entirely when neither wants the trades. The private deals channel is
 	// separate and carries the account's own fills.

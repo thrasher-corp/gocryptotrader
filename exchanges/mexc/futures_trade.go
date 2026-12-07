@@ -125,6 +125,7 @@ func (e *Exchange) PlaceFuturesOrder(ctx context.Context, req *FuturesOrderReque
 		return nil, err
 	}
 	var resp *FuturesOrderPlacementResponse
+	// Not retried: a timed-out attempt may already have been applied, and a retry would repeat it
 	return resp, e.SendFuturesHTTPRequest(request.WithRetryNotAllowed(ctx), futuresPlaceOrderEPL, http.MethodPost, "private/order/create", nil, req, &resp, true)
 }
 
@@ -143,16 +144,20 @@ func (e *Exchange) PlaceFuturesBatchOrders(ctx context.Context, orders []Futures
 		}
 	}
 	var resp []*FuturesBatchOrderResponse
+	// Not retried: a timed-out attempt may already have been applied, and a retry would repeat it
 	return resp, e.SendFuturesHTTPRequest(request.WithRetryNotAllowed(ctx), futuresBatchPlaceOrdersEPL, http.MethodPost, "private/order/submit_batch", nil, orders, &resp, true)
 }
 
-// ChaseFuturesOrder moves a limit order's price to the best price on its side of the book
-func (e *Exchange) ChaseFuturesOrder(ctx context.Context, orderID uint64) error {
+// ChaseFuturesOrder moves a limit order's price to the best price on its side of the book and returns the order's ID,
+// which MEXC's response table puts in a success's data, though its example carries none
+func (e *Exchange) ChaseFuturesOrder(ctx context.Context, orderID uint64) (FuturesID, error) {
 	if orderID == 0 {
-		return order.ErrOrderIDNotSet
+		return "", order.ErrOrderIDNotSet
 	}
 	body := &FuturesChaseOrderRequest{OrderID: orderID}
-	return e.SendFuturesHTTPRequest(request.WithRetryNotAllowed(ctx), futuresChaseOrderEPL, http.MethodPost, "private/order/chase_limit_order", nil, body, nil, true)
+	var resp FuturesID
+	// Not retried: a timed-out attempt may already have been applied, and a retry would repeat it
+	return resp, e.SendFuturesHTTPRequest(request.WithRetryNotAllowed(ctx), futuresChaseOrderEPL, http.MethodPost, "private/order/chase_limit_order", nil, body, &resp, true)
 }
 
 // ModifyFuturesOrder changes an unfilled limit order's price and volume and returns the order's ID
@@ -170,6 +175,7 @@ func (e *Exchange) ModifyFuturesOrder(ctx context.Context, req *FuturesModifyOrd
 		return "", fmt.Errorf("%w: volume %v", limits.ErrAmountBelowMin, req.Volume)
 	}
 	var resp FuturesID
+	// Not retried: a timed-out attempt may already have been applied, and a retry would repeat it
 	return resp, e.SendFuturesHTTPRequest(request.WithRetryNotAllowed(ctx), futuresModifyOrderEPL, http.MethodPost, "private/order/change_limit_order", nil, req, &resp, true)
 }
 
@@ -185,6 +191,7 @@ func (e *Exchange) CancelFuturesOrders(ctx context.Context, orderIDs []uint64) (
 		return nil, order.ErrOrderIDNotSet
 	}
 	var resp []*FuturesCancelOrderResponse
+	// Not retried: a timed-out attempt may already have been applied, and a retry would repeat it
 	return resp, e.SendFuturesHTTPRequest(request.WithRetryNotAllowed(ctx), futuresCancelOrdersEPL, http.MethodPost, "private/order/cancel", nil, orderIDs, &resp, true)
 }
 
@@ -214,6 +221,7 @@ func (e *Exchange) CancelFuturesOrdersByExternalID(ctx context.Context, orders [
 		return nil, err
 	}
 	var resp []*FuturesCancelOrderResponse
+	// Not retried: a timed-out attempt may already have been applied, and a retry would repeat it
 	return resp, e.SendFuturesHTTPRequest(request.WithRetryNotAllowed(ctx), futuresBatchCancelByExternalIDEPL, http.MethodPost, "private/order/batch_cancel_with_external", nil, orders, &resp, true)
 }
 
@@ -228,6 +236,7 @@ func (e *Exchange) CancelFuturesOrderByExternalID(ctx context.Context, symbol cu
 	// MEXC's legacy contract docs give one object; the current page repeats the batch endpoint's list example
 	body := &FuturesExternalOrderRequest{Symbol: symbol.String(), ExternalOrderID: externalOrderID}
 	var resp oneOrMany[*FuturesCancelOrderResponse]
+	// Not retried: a timed-out attempt may already have been applied, and a retry would repeat it
 	return resp, e.SendFuturesHTTPRequest(request.WithRetryNotAllowed(ctx), futuresCancelByExternalIDEPL, http.MethodPost, "private/order/cancel_with_external", nil, body, &resp, true)
 }
 
@@ -238,6 +247,7 @@ func (e *Exchange) CancelAllFuturesOrders(ctx context.Context, symbol currency.P
 	if !symbol.IsEmpty() {
 		body.Symbol = symbol.String()
 	}
+	// Not retried: a timed-out attempt may already have been applied, and a retry would repeat it
 	return e.SendFuturesHTTPRequest(request.WithRetryNotAllowed(ctx), futuresCancelAllOrdersEPL, http.MethodPost, "private/order/cancel_all", nil, body, nil, true)
 }
 
@@ -255,11 +265,13 @@ func (e *Exchange) ReverseFuturesPosition(ctx context.Context, req *FuturesRever
 	if req.Volume <= 0 {
 		return fmt.Errorf("%w: volume %v", limits.ErrAmountBelowMin, req.Volume)
 	}
+	// Not retried: a timed-out attempt may already have been applied, and a retry would repeat it
 	return e.SendFuturesHTTPRequest(request.WithRetryNotAllowed(ctx), futuresReversePositionEPL, http.MethodPost, "private/position/reverse", nil, req, nil, true)
 }
 
 // CloseAllFuturesPositions closes every open position at the market price
 func (e *Exchange) CloseAllFuturesPositions(ctx context.Context) error {
+	// Not retried: a timed-out attempt may already have been applied, and a retry would repeat it
 	return e.SendFuturesHTTPRequest(request.WithRetryNotAllowed(ctx), futuresCloseAllPositionsEPL, http.MethodPost, "private/position/close_all", nil, struct{}{}, nil, true)
 }
 
@@ -479,6 +491,7 @@ func (e *Exchange) PlaceFuturesPlanOrder(ctx context.Context, req *FuturesPlanOr
 		return "", fmt.Errorf("%w: trigger %d, stop-loss %d, take-profit %d", errInvalidPriceType, req.Trend, req.LossTrend, req.ProfitTrend)
 	}
 	var resp FuturesID
+	// Not retried: a timed-out attempt may already have been applied, and a retry would repeat it
 	return resp, e.SendFuturesHTTPRequest(request.WithRetryNotAllowed(ctx), futuresPlacePlanOrderEPL, http.MethodPost, "private/planorder/place/v2", nil, req, &resp, true)
 }
 
@@ -511,6 +524,7 @@ func (e *Exchange) ModifyFuturesPlanOrder(ctx context.Context, req *FuturesModif
 	if !validFuturesPriceType(req.Trend, false) {
 		return fmt.Errorf("%w: %d", errInvalidPriceType, req.Trend)
 	}
+	// Not retried: a timed-out attempt may already have been applied, and a retry would repeat it
 	return e.SendFuturesHTTPRequest(request.WithRetryNotAllowed(ctx), futuresModifyPlanOrderEPL, http.MethodPost, "private/planorder/change_price", nil, req, nil, true)
 }
 
@@ -530,6 +544,7 @@ func (e *Exchange) CancelFuturesPlanOrders(ctx context.Context, orders []Futures
 			return order.ErrOrderIDNotSet
 		}
 	}
+	// Not retried: a timed-out attempt may already have been applied, and a retry would repeat it
 	return e.SendFuturesHTTPRequest(request.WithRetryNotAllowed(ctx), futuresCancelPlanOrdersEPL, http.MethodPost, "private/planorder/cancel", nil, orders, nil, true)
 }
 
@@ -539,6 +554,7 @@ func (e *Exchange) CancelAllFuturesPlanOrders(ctx context.Context, symbol curren
 	if !symbol.IsEmpty() {
 		body.Symbol = symbol.String()
 	}
+	// Not retried: a timed-out attempt may already have been applied, and a retry would repeat it
 	return e.SendFuturesHTTPRequest(request.WithRetryNotAllowed(ctx), futuresCancelAllPlanOrdersEPL, http.MethodPost, "private/planorder/cancel_all", nil, body, nil, true)
 }
 
@@ -561,6 +577,7 @@ func (e *Exchange) PlaceFuturesTakeProfitStopLossOrder(ctx context.Context, req 
 		return "", fmt.Errorf("%w: stop-loss %d, take-profit %d", errInvalidPriceType, req.LossTrend, req.ProfitTrend)
 	}
 	var resp FuturesID
+	// Not retried: a timed-out attempt may already have been applied, and a retry would repeat it
 	return resp, e.SendFuturesHTTPRequest(request.WithRetryNotAllowed(ctx), futuresPlaceTakeProfitStopLossEPL, http.MethodPost, "private/stoporder/place", nil, req, &resp, true)
 }
 
@@ -580,6 +597,7 @@ func (e *Exchange) CancelFuturesTakeProfitStopLossOrders(ctx context.Context, or
 			return errStopPlanOrderIDRequired
 		}
 	}
+	// Not retried: a timed-out attempt may already have been applied, and a retry would repeat it
 	return e.SendFuturesHTTPRequest(request.WithRetryNotAllowed(ctx), futuresCancelTakeProfitStopLossEPL, http.MethodPost, "private/stoporder/cancel", nil, orders, nil, true)
 }
 
@@ -590,6 +608,7 @@ func (e *Exchange) CancelAllFuturesTakeProfitStopLossOrders(ctx context.Context,
 	if !symbol.IsEmpty() {
 		body.Symbol = symbol.String()
 	}
+	// Not retried: a timed-out attempt may already have been applied, and a retry would repeat it
 	return e.SendFuturesHTTPRequest(request.WithRetryNotAllowed(ctx), futuresCancelAllTakeProfitStopLossEPL, http.MethodPost, "private/stoporder/cancel_all", nil, body, nil, true)
 }
 
@@ -607,6 +626,7 @@ func (e *Exchange) ModifyFuturesLimitOrderTakeProfitStopLoss(ctx context.Context
 	}
 	body := *req
 	body.StopPlanOrderID = 0
+	// Not retried: a timed-out attempt may already have been applied, and a retry would repeat it
 	return e.SendFuturesHTTPRequest(request.WithRetryNotAllowed(ctx), futuresModifyLimitOrderTakeProfitStopLossEPL, http.MethodPost, "private/stoporder/change_price", nil, &body, nil, true)
 }
 
@@ -626,6 +646,7 @@ func (e *Exchange) ModifyFuturesTakeProfitStopLossOrder(ctx context.Context, req
 	}
 	body := *req
 	body.OrderID = 0
+	// Not retried: a timed-out attempt may already have been applied, and a retry would repeat it
 	return e.SendFuturesHTTPRequest(request.WithRetryNotAllowed(ctx), futuresModifyTakeProfitStopLossEPL, http.MethodPost, "private/stoporder/change_plan_price", nil, &body, nil, true)
 }
 
@@ -644,6 +665,7 @@ func (e *Exchange) ModifyFuturesPlanOrderTakeProfitStopLoss(ctx context.Context,
 	if !validFuturesPriceType(req.LossTrend, true) || !validFuturesPriceType(req.ProfitTrend, true) {
 		return fmt.Errorf("%w: stop-loss %d, take-profit %d", errInvalidPriceType, req.LossTrend, req.ProfitTrend)
 	}
+	// Not retried: a timed-out attempt may already have been applied, and a retry would repeat it
 	return e.SendFuturesHTTPRequest(request.WithRetryNotAllowed(ctx), futuresModifyPlanOrderTakeProfitStopLossEPL, http.MethodPost, "private/planorder/change_stop_order", nil, req, nil, true)
 }
 
@@ -734,6 +756,7 @@ func (e *Exchange) PlaceFuturesTrailingOrder(ctx context.Context, req *FuturesTr
 		return "", err
 	}
 	var resp FuturesID
+	// Not retried: a timed-out attempt may already have been applied, and a retry would repeat it
 	return resp, e.SendFuturesHTTPRequest(request.WithRetryNotAllowed(ctx), futuresPlaceTrailingOrderEPL, http.MethodPost, "private/trackorder/place", nil, req, &resp, true)
 }
 
@@ -746,6 +769,7 @@ func (e *Exchange) CancelFuturesTrailingOrder(ctx context.Context, symbol curren
 	if !symbol.IsEmpty() {
 		body.Symbol = symbol.String()
 	}
+	// Not retried: a timed-out attempt may already have been applied, and a retry would repeat it
 	return e.SendFuturesHTTPRequest(request.WithRetryNotAllowed(ctx), futuresCancelTrailingOrderEPL, http.MethodPost, "private/trackorder/cancel", nil, body, nil, true)
 }
 
@@ -766,6 +790,7 @@ func (e *Exchange) ModifyFuturesTrailingOrder(ctx context.Context, req *FuturesM
 	if err := validateTrailing(req.Trend, req.BackType, req.BackValue); err != nil {
 		return err
 	}
+	// Not retried: a timed-out attempt may already have been applied, and a retry would repeat it
 	return e.SendFuturesHTTPRequest(request.WithRetryNotAllowed(ctx), futuresModifyTrailingOrderEPL, http.MethodPost, "private/trackorder/change_order", nil, req, nil, true)
 }
 

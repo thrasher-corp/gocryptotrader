@@ -7,7 +7,6 @@ import (
 	"net/url"
 	"strconv"
 
-	"github.com/thrasher-corp/gocryptotrader/common"
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 )
 
@@ -30,9 +29,6 @@ func (e *Exchange) GetAnnouncements(ctx context.Context, language string, page, 
 	var resp *AnnouncementsResponse
 	if err := e.SendHTTPRequest(ctx, exchange.RestSpot, announcementsEPL, http.MethodGet, "announcements", params, nil, &resp); err != nil {
 		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
 	}
 	// A rejected parameter, such as a language the venue does not serve, is answered with HTTP 200, a non-zero code and no data
 	if resp.Code != 0 {

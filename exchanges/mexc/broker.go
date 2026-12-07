@@ -15,7 +15,7 @@ import (
 )
 
 // CreateBrokerSubAccount creates a virtual sub-account under the broker account
-func (e *Exchange) CreateBrokerSubAccount(ctx context.Context, arg *BrokerSubAccountCreationParams) (*BrokerSubAccounts, error) {
+func (e *Exchange) CreateBrokerSubAccount(ctx context.Context, arg *BrokerSubAccountCreationRequest) (*BrokerSubAccounts, error) {
 	if err := common.NilGuard(arg); err != nil {
 		return nil, err
 	}
@@ -26,6 +26,7 @@ func (e *Exchange) CreateBrokerSubAccount(ctx context.Context, arg *BrokerSubAcc
 		return nil, errInvalidSubAccountNote
 	}
 	var resp *BrokerSubAccounts
+	// Not retried: a timed-out attempt may already have been applied, and a retry would repeat it
 	return resp, e.SendHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestSpot, brokerEPL, http.MethodPost, "broker/sub-account/virtualSubAccount", nil, arg, &resp, true)
 }
 
@@ -57,7 +58,7 @@ func (e *Exchange) GetSubAccountStatus(ctx context.Context, subAccount string) (
 }
 
 // CreateBrokerSubAccountAPIKey creates a new sub-account api-key for the broker account
-func (e *Exchange) CreateBrokerSubAccountAPIKey(ctx context.Context, arg *BrokerSubAccountAPIKeyParams) (*BrokerSubAccountAPIKey, error) {
+func (e *Exchange) CreateBrokerSubAccountAPIKey(ctx context.Context, arg *BrokerSubAccountAPIKeyCreationRequest) (*BrokerSubAccountAPIKey, error) {
 	if err := common.NilGuard(arg); err != nil {
 		return nil, err
 	}
@@ -71,6 +72,7 @@ func (e *Exchange) CreateBrokerSubAccountAPIKey(ctx context.Context, arg *Broker
 		return nil, errInvalidSubAccountNote
 	}
 	var resp *BrokerSubAccountAPIKey
+	// Not retried: a timed-out attempt may already have been applied, and a retry would repeat it
 	return resp, e.SendHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestSpot, brokerEPL, http.MethodPost, "broker/sub-account/apiKey", nil, arg, &resp, true)
 }
 
@@ -86,7 +88,7 @@ func (e *Exchange) GetBrokerSubAccountAPIKey(ctx context.Context, subAccount str
 }
 
 // DeleteBrokerAPIKeySubAccount deletes broker's sub-account API key
-func (e *Exchange) DeleteBrokerAPIKeySubAccount(ctx context.Context, arg *BrokerSubAccountAPIKeyDeletionParams) (string, error) {
+func (e *Exchange) DeleteBrokerAPIKeySubAccount(ctx context.Context, arg *BrokerSubAccountAPIKeyDeletionRequest) (string, error) {
 	if err := common.NilGuard(arg); err != nil {
 		return "", err
 	}
@@ -99,11 +101,12 @@ func (e *Exchange) DeleteBrokerAPIKeySubAccount(ctx context.Context, arg *Broker
 	var resp struct {
 		SubAccount string `json:"subAccount"`
 	}
+	// Not retried: a timed-out attempt may already have been applied, and a retry would repeat it
 	return resp.SubAccount, e.SendHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestSpot, brokerEPL, http.MethodDelete, "broker/sub-account/apiKey", nil, &arg, &resp, true)
 }
 
 // GenerateBrokerSubAccountDepositAddress creates a new deposit address for a broker sub-account
-func (e *Exchange) GenerateBrokerSubAccountDepositAddress(ctx context.Context, arg *BrokerSubAccountDepositAddressCreationParams) (*BrokerSubAccountDepositAddress, error) {
+func (e *Exchange) GenerateBrokerSubAccountDepositAddress(ctx context.Context, arg *BrokerSubAccountDepositAddressCreationRequest) (*BrokerSubAccountDepositAddress, error) {
 	if err := common.NilGuard(arg); err != nil {
 		return nil, err
 	}
@@ -114,6 +117,7 @@ func (e *Exchange) GenerateBrokerSubAccountDepositAddress(ctx context.Context, a
 		return nil, errNetworkNameRequired
 	}
 	var resp *BrokerSubAccountDepositAddress
+	// Not retried: a timed-out attempt may already have been applied, and a retry would repeat it
 	return resp, e.SendHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestSpot, brokerEPL, http.MethodPost, "broker/capital/deposit/subAddress", nil, &arg, &resp, true)
 }
 
@@ -142,10 +146,8 @@ func (e *Exchange) getSubAccountDepositList(ctx context.Context, req *SubAccount
 	if err := common.NilGuard(req); err != nil {
 		return nil, err
 	}
-	if !req.StartTime.IsZero() && !req.EndTime.IsZero() {
-		if err := common.StartEndTimeCheck(req.StartTime, req.EndTime); err != nil {
-			return nil, err
-		}
+	if err := common.StartEndTimeCheckSkipZero(req.StartTime, req.EndTime); err != nil {
+		return nil, err
 	}
 	params := url.Values{}
 	if !req.Coin.IsEmpty() {
@@ -181,10 +183,8 @@ func (e *Exchange) GetBrokerUniversalTransferHistory(ctx context.Context, req *B
 	if !req.ToAccountType.IsValid() {
 		return nil, fmt.Errorf("%w, toAccountType is required", asset.ErrInvalidAsset)
 	}
-	if !req.StartTime.IsZero() && !req.EndTime.IsZero() {
-		if err := common.StartEndTimeCheck(req.StartTime, req.EndTime); err != nil {
-			return nil, err
-		}
+	if err := common.StartEndTimeCheckSkipZero(req.StartTime, req.EndTime); err != nil {
+		return nil, err
 	}
 	params := url.Values{}
 	if req.ClientTransactionID != "" {

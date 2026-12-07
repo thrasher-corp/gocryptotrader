@@ -19,9 +19,9 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/trade"
 )
 
-func TestWebsocketHandleAggreDeals(t *testing.T) {
+func TestWebsocketHandleAggregatedDeals(t *testing.T) {
 	t.Parallel()
-	frame := wsPushFrame(t, "spot@"+channelAggreDealsV3+"@100ms@BTCUSDT", 1736409765052,
+	frame := wsPushFrame(t, "spot@"+channelAggregatedDealsV3+"@100ms@BTCUSDT", 1736409765052,
 		&mexc_proto_types.PublicAggreDealsV3Api{
 			Deals: []*mexc_proto_types.PublicAggreDealsV3ApiItem{
 				{Price: "93220.00", Quantity: "0.04438243", TradeType: 1, Time: 1736409765051, TradeId: "731579883561406466X0_731579883561406467X0"},
@@ -71,7 +71,7 @@ func TestWebsocketHandleAggreDeals(t *testing.T) {
 			ex := newSpotWebsocketTestExchange(t)
 			ex.SetSaveTradeDataStatus(true)
 			ex.SetTradeFeedStatus(false)
-			pushed := wsPushFrame(t, "spot@"+channelAggreDealsV3+"@100ms@BTCUSDT", 1736409765052, &mexc_proto_types.PublicAggreDealsV3Api{Deals: tc.deals})
+			pushed := wsPushFrame(t, "spot@"+channelAggregatedDealsV3+"@100ms@BTCUSDT", 1736409765052, &mexc_proto_types.PublicAggreDealsV3Api{Deals: tc.deals})
 			assert.ErrorIs(t, ex.WebsocketHandleData(t.Context(), nil, pushed), strconv.ErrSyntax, "a malformed deal should be refused while only saving is on")
 			assert.Empty(t, drainData(t, ex), "nothing should be relayed while the trade feed is off")
 		})
@@ -341,7 +341,7 @@ func TestWebsocketHandleBookTicker(t *testing.T) {
 	t.Run("relays the best bid and offer as a ticker", func(t *testing.T) {
 		t.Parallel()
 		ex := newSpotWebsocketTestExchange(t)
-		raw := wsPushFrame(t, "spot@"+channelBookTiker+"@100ms@BTCUSDT", 1736412092433,
+		raw := wsPushFrame(t, "spot@"+channelBookTicker+"@100ms@BTCUSDT", 1736412092433,
 			&mexc_proto_types.PublicAggreBookTickerV3Api{
 				BidPrice: "93387.28", BidQuantity: "3.73485",
 				AskPrice: "93387.29", AskQuantity: "7.669875",
@@ -383,7 +383,7 @@ func TestWebsocketHandleBookTicker(t *testing.T) {
 		drainData(t, ex)
 
 		for _, symbol := range []string{wsTestSymbol, "ETHUSDT"} {
-			raw := wsPushFrameForSymbol(t, symbol, "spot@"+channelBookTiker+"@100ms@"+symbol, 1736409765052,
+			raw := wsPushFrameForSymbol(t, symbol, "spot@"+channelBookTicker+"@100ms@"+symbol, 1736409765052,
 				&mexc_proto_types.PublicAggreBookTickerV3Api{BidPrice: "1", BidQuantity: "2", AskPrice: "3", AskQuantity: "4"})
 			require.NoErrorf(t, ex.WebsocketHandleData(t.Context(), nil, raw), "WebsocketHandleData must not error for %s", symbol)
 		}
@@ -411,7 +411,7 @@ func TestWebsocketHandleMiniTicker(t *testing.T) {
 	t.Run("merges onto the book ticker's fields", func(t *testing.T) {
 		t.Parallel()
 		ex := newSpotWebsocketTestExchange(t)
-		bookRaw := wsPushFrame(t, "spot@"+channelBookTiker+"@100ms@BTCUSDT", 1736412092433,
+		bookRaw := wsPushFrame(t, "spot@"+channelBookTicker+"@100ms@BTCUSDT", 1736412092433,
 			&mexc_proto_types.PublicAggreBookTickerV3Api{
 				BidPrice: "93387.28", BidQuantity: "3.73485",
 				AskPrice: "93387.29", AskQuantity: "7.669875",

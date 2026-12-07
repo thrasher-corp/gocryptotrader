@@ -4580,9 +4580,9 @@ func TestAverageExecutedPrice(t *testing.T) {
 		o    *OrderDetail
 		want float64
 	}{
-		{"filled market order", &OrderDetail{ExecutedQty: 32.69, CummulativeQuoteQty: 5.72522853}, 0.175137},
-		{"partial fill", &OrderDetail{ExecutedQty: 2, CummulativeQuoteQty: 0.34}, 0.17},
-		{"unfilled order", &OrderDetail{ExecutedQty: 0, CummulativeQuoteQty: 0}, 0},
+		{"filled market order", &OrderDetail{ExecutedQuantity: 32.69, CummulativeQuoteQuantity: 5.72522853}, 0.175137},
+		{"partial fill", &OrderDetail{ExecutedQuantity: 2, CummulativeQuoteQuantity: 0.34}, 0.17},
+		{"unfilled order", &OrderDetail{ExecutedQuantity: 0, CummulativeQuoteQuantity: 0}, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -6170,6 +6170,24 @@ func assertWrapperLiveFunding(t *testing.T, records []exchange.FundingHistory, e
 	}
 }
 
+func TestWithdrawalTransactionID(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		withdrawal WithdrawalInfo
+		exp        string
+	}{
+		{name: "the transaction hash when sent", withdrawal: WithdrawalInfo{TransactionHash: "0xhash", TransactionID: "0xhash:1"}, exp: "0xhash"},
+		{name: "the transaction ID without a hash", withdrawal: WithdrawalInfo{TransactionID: "0xhash:1"}, exp: "0xhash:1"},
+		{name: "nothing without either", withdrawal: WithdrawalInfo{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.exp, withdrawalTransactionID(&tc.withdrawal), "withdrawalTransactionID should prefer the transaction hash to the transaction ID")
+		})
+	}
+}
+
 func TestGetAccountFundingHistory(t *testing.T) {
 	t.Parallel()
 	// Stamps the deposit at insertTime, not confirmTimes, which is a confirmation counter ("241")
@@ -7703,21 +7721,21 @@ func TestSubmitOrder(t *testing.T) {
 			return resp
 		}
 		for _, tc := range []struct {
-			name, origQty, readBackReply string
-			readBack                     bool
-			exp                          func(exchangeName string) *order.SubmitResponse
+			name, originalQuantity, readBackReply string
+			readBack                              bool
+			exp                                   func(exchangeName string) *order.SubmitResponse
 		}{
-			{name: "acknowledged without a quantity", origQty: "0", readBackReply: filled, readBack: true, exp: readBackFilled},
-			{name: "acknowledged with a quantity", origQty: "32.69", readBackReply: filled, exp: func(name string) *order.SubmitResponse { return acknowledged(name, 32.69) }},
-			{name: "read back fails", origQty: "0", readBack: true, exp: func(name string) *order.SubmitResponse { return acknowledged(name, 0) }},
-			{name: "read back is null", origQty: "0", readBackReply: "null", readBack: true, exp: func(name string) *order.SubmitResponse { return acknowledged(name, 0) }},
+			{name: "acknowledged without a quantity", originalQuantity: "0", readBackReply: filled, readBack: true, exp: readBackFilled},
+			{name: "acknowledged with a quantity", originalQuantity: "32.69", readBackReply: filled, exp: func(name string) *order.SubmitResponse { return acknowledged(name, 32.69) }},
+			{name: "read back fails", originalQuantity: "0", readBack: true, exp: func(name string) *order.SubmitResponse { return acknowledged(name, 0) }},
+			{name: "read back is null", originalQuantity: "0", readBackReply: "null", readBack: true, exp: func(name string) *order.SubmitResponse { return acknowledged(name, 0) }},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
 				var readBack atomic.Bool
 				routes := spotHandler(t, placement(
 					url.Values{"symbol": {"BTCUSDT"}, "side": {"BUY"}, "type": {"MARKET"}, "quoteOrderQty": {"6"}},
-					`{"symbol":"BTCUSDT","orderId":"Q1","orderListId":-1,"price":"0.183503","origQty":"`+tc.origQty+`","type":"MARKET","side":"BUY","transactTime":1717705054066}`,
+					`{"symbol":"BTCUSDT","orderId":"Q1","orderListId":-1,"price":"0.183503","origQty":"`+tc.originalQuantity+`","type":"MARKET","side":"BUY","transactTime":1717705054066}`,
 				), spotRoute{method: http.MethodGet, path: "order", params: url.Values{"symbol": {"BTCUSDT"}, "orderId": {"Q1"}}, reply: tc.readBackReply})
 				ex := testExchangeFor(t, func(w http.ResponseWriter, r *http.Request) {
 					if r.Method == http.MethodGet {

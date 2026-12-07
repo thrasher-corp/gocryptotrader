@@ -5,6 +5,7 @@ package mexc
 import (
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -197,7 +198,7 @@ func TestLiveSpotPrivateSubscriptions(t *testing.T) {
 	sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
 	// A refused key then fails here, rather than as a refused subscription
 	listenKey := websocketLiveListenKey(t, e)
-	assert.Contains(t, websocketLiveListenKeys(t.Context(), t, e), listenKey, "the generated listen key should be valid")
+	assert.True(t, slices.Contains(websocketLiveListenKeys(t.Context(), t, e), listenKey), "the generated listen key should be valid")
 
 	ex := newLiveWebsocketExchange(t, liveReadOnly)
 	require.True(t, ex.Websocket.CanUseAuthenticatedEndpoints(), "the authenticated websocket must be usable")

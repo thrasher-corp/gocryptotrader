@@ -68,9 +68,9 @@ func TestGetRebateHistoryRecords(t *testing.T) {
 		return
 	}
 	exp := &RebateHistory{
-		Page:         1,
-		TotalRecords: 1,
-		TotalPageNum: 1,
+		Page:            1,
+		TotalRecords:    1,
+		TotalPageNumber: 1,
 		Data: []InviteeRebate{
 			{Spot: "0.00082273", Futures: "0.00022487", Total: 0.00012126, UID: "221827", Account: "154****291@qq.com", InviteTime: types.Time(time.UnixMilli(1637651320000))},
 			{Spot: "0.00082273", Futures: "0.00022487", Total: 0.00012126, UID: "82937", Account: "338****291@qq.com", InviteTime: types.Time(time.UnixMilli(1637651320000))},
@@ -116,9 +116,9 @@ func TestGetRebateRecordsDetail(t *testing.T) {
 		return
 	}
 	exp := &RebateRecordDetail{
-		Page:         1,
-		TotalRecords: 1,
-		TotalPageNum: 1,
+		Page:            1,
+		TotalRecords:    1,
+		TotalPageNumber: 1,
 		Data: []RebateRecord{
 			{
 				Asset:      currency.USDT,
@@ -182,9 +182,9 @@ func TestGetSelfRebateRecordsDetail(t *testing.T) {
 		return
 	}
 	exp := &RebateRecordDetail{
-		Page:         1,
-		TotalRecords: 27,
-		TotalPageNum: 3,
+		Page:            1,
+		TotalRecords:    27,
+		TotalPageNumber: 3,
 		Data: []RebateRecord{
 			{
 				Asset:      currency.USDT,
@@ -495,12 +495,12 @@ func TestGetAffiliateCommissionDetailRecord(t *testing.T) {
 		}{
 			{
 				name: "every field",
-				req:  &AffiliateCommissionDetailRecordRequest{StartTime: requestFieldsStart, EndTime: requestFieldsEnd, UID: "uid1", InviteCode: "inv1", CommissionType: 2, Page: 3, PageSize: 20},
+				req:  &AffiliateCommissionDetailRecordRequest{StartTime: requestFieldsStart, EndTime: requestFieldsEnd, UID: "uid1", InviteCode: "inv1", Type: 2, Page: 3, PageSize: 20},
 				want: url.Values{"startTime": {"1793491200123"}, "endTime": {"1793577600456"}, "uid": {"uid1"}, "inviteCode": {"inv1"}, "type": {"2"}, "page": {"3"}, "pageSize": {"20"}},
 			},
 			{
 				name: "every field but the window",
-				req:  &AffiliateCommissionDetailRecordRequest{UID: "uid1", InviteCode: "inv1", CommissionType: 2, Page: 3, PageSize: 20},
+				req:  &AffiliateCommissionDetailRecordRequest{UID: "uid1", InviteCode: "inv1", Type: 2, Page: 3, PageSize: 20},
 				want: url.Values{"uid": {"uid1"}, "inviteCode": {"inv1"}, "type": {"2"}, "page": {"3"}, "pageSize": {"20"}},
 			},
 			{
@@ -520,17 +520,17 @@ func TestGetAffiliateCommissionDetailRecord(t *testing.T) {
 			},
 			{
 				name: "commission type 0 sends no type",
-				req:  &AffiliateCommissionDetailRecordRequest{InviteCode: "inv1", CommissionType: 0},
+				req:  &AffiliateCommissionDetailRecordRequest{InviteCode: "inv1", Type: 0},
 				want: url.Values{"inviteCode": {"inv1"}},
 			},
 			{
 				name: "spot commissions",
-				req:  &AffiliateCommissionDetailRecordRequest{CommissionType: 1},
+				req:  &AffiliateCommissionDetailRecordRequest{Type: 1},
 				want: url.Values{"type": {"1"}},
 			},
 			{
 				name: "ETF commissions",
-				req:  &AffiliateCommissionDetailRecordRequest{CommissionType: 3},
+				req:  &AffiliateCommissionDetailRecordRequest{Type: 3},
 				want: url.Values{"type": {"3"}},
 			},
 			{
@@ -560,19 +560,19 @@ func TestGetAffiliateCommissionDetailRecord(t *testing.T) {
 	t.Run("venue refusal is returned", func(t *testing.T) {
 		t.Parallel()
 		testRebateVenueRefusal(t, func(ctx context.Context, ex *Exchange) error {
-			_, err := ex.GetAffiliateCommissionDetailRecord(ctx, &AffiliateCommissionDetailRecordRequest{CommissionType: 2})
+			_, err := ex.GetAffiliateCommissionDetailRecord(ctx, &AffiliateCommissionDetailRecordRequest{Type: 2})
 			return err
 		})
 	})
 
 	startTime, endTime := recentWindow()
-	_, err := e.GetAffiliateCommissionDetailRecord(t.Context(), &AffiliateCommissionDetailRecordRequest{StartTime: endTime, EndTime: startTime, CommissionType: 1, PageSize: 10})
+	_, err := e.GetAffiliateCommissionDetailRecord(t.Context(), &AffiliateCommissionDetailRecordRequest{StartTime: endTime, EndTime: startTime, Type: 1, PageSize: 10})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetAffiliateCommissionDetailRecord must refuse a start after the end")
 
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
 		ex := liveExchange(t, liveReadOnly)
-		result, err := ex.GetAffiliateCommissionDetailRecord(t.Context(), &AffiliateCommissionDetailRecordRequest{StartTime: startTime, EndTime: endTime, CommissionType: 1, PageSize: 10})
+		result, err := ex.GetAffiliateCommissionDetailRecord(t.Context(), &AffiliateCommissionDetailRecordRequest{StartTime: startTime, EndTime: endTime, Type: 1, PageSize: 10})
 		require.NoError(t, err, "GetAffiliateCommissionDetailRecord must not error")
 		require.NotNil(t, result, "GetAffiliateCommissionDetailRecord must return a result")
 		assert.True(t, result.Success, "the venue should report success")
@@ -605,7 +605,7 @@ func TestGetAffiliateCommissionDetailRecord(t *testing.T) {
 			`"state":2,"date":1689264000000,"uid":"17875073","rate":0.1,"symbol":"USDT","takerAmount":"170.49326",` +
 			`"makerAmount":"11.31634","amountCurrency":"USDT","usdtAmount":"170.49326","commission":"0.00085246","currency":"USDT"}]}}`,
 	}), liveUnavailable)
-	result, err := ex.GetAffiliateCommissionDetailRecord(t.Context(), &AffiliateCommissionDetailRecordRequest{StartTime: startTime, EndTime: endTime, UID: "17875073", CommissionType: 2, Page: 1, PageSize: 10})
+	result, err := ex.GetAffiliateCommissionDetailRecord(t.Context(), &AffiliateCommissionDetailRecordRequest{StartTime: startTime, EndTime: endTime, UID: "17875073", Type: 2, Page: 1, PageSize: 10})
 	require.NoError(t, err, "GetAffiliateCommissionDetailRecord must not error")
 	exp := &RebateAffiliateCommissionDetail{
 		Success: true,

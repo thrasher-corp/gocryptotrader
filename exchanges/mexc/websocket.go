@@ -27,16 +27,16 @@ import (
 const (
 	spotWebsocketURL = "wss://wbs-api.mexc.com/ws"
 
-	channelBookTiker        = "public.aggre.bookTicker.v3.api.pb"
-	channelMiniTickerV3     = "public.miniTicker.v3.api.pb"
-	channelMiniTickersV3    = "public.miniTickers.v3.api.pb"
-	channelAggreDealsV3     = "public.aggre.deals.v3.api.pb"
-	channelKlineV3          = "public.kline.v3.api.pb"
-	channelLimitDepthV3     = "public.limit.depth.v3.api.pb"
-	channelBookTickerBatch  = "public.bookTicker.batch.v3.api.pb"
-	channelAccountV3        = "private.account.v3.api.pb"
-	channelPrivateDealsV3   = "private.deals.v3.api.pb"
-	channelPrivateOrdersAPI = "private.orders.v3.api.pb"
+	channelBookTicker        = "public.aggre.bookTicker.v3.api.pb"
+	channelMiniTickerV3      = "public.miniTicker.v3.api.pb"
+	channelMiniTickersV3     = "public.miniTickers.v3.api.pb"
+	channelAggregatedDealsV3 = "public.aggre.deals.v3.api.pb"
+	channelKlineV3           = "public.kline.v3.api.pb"
+	channelLimitDepthV3      = "public.limit.depth.v3.api.pb"
+	channelBookTickerBatch   = "public.bookTicker.batch.v3.api.pb"
+	channelAccountV3         = "private.account.v3.api.pb"
+	channelPrivateDealsV3    = "private.deals.v3.api.pb"
+	channelPrivateOrdersAPI  = "private.orders.v3.api.pb"
 
 	// miniTickerTimezone is a mandatory suffix of the spot miniTicker and miniTickers channels: MEXC
 	// rejects the subscription without it ("Not Subscribed successfully! ... Reason: Blocked!", measured
@@ -157,11 +157,11 @@ func channelName(s *subscription.Subscription) string {
 	if s.Asset == asset.Spot {
 		switch s.Channel {
 		case subscription.TickerChannel:
-			return channelBookTiker
+			return channelBookTicker
 		case subscription.OrderbookChannel:
 			return channelLimitDepthV3
 		case subscription.AllTradesChannel:
-			return channelAggreDealsV3
+			return channelAggregatedDealsV3
 		case subscription.CandlesChannel:
 			return channelKlineV3
 		case subscription.MyTradesChannel:
@@ -292,7 +292,7 @@ func (e *Exchange) GetSubscriptionTemplate(s *subscription.Subscription) (*templ
 			"isSymbolChannel":   isSymbolChannel,
 			"formatPair":        e.FormatExchangeCurrency,
 		}).
-		Parse(subTplText)
+		Parse(subscriptionTemplateText)
 }
 
 // wsIntervalString returns the spot websocket's name for a subscription's interval. It refuses an interval with no
@@ -423,14 +423,14 @@ func (e *Exchange) WebsocketHandleData(ctx context.Context, conn websocket.Conne
 		return err
 	}
 	switch wsChannelName(result.GetChannel()) {
-	case channelBookTiker:
+	case channelBookTicker:
 		return e.wsHandleBookTicker(ctx, respRaw, result)
 	case channelMiniTickerV3:
 		return e.wsHandleMiniTicker(ctx, respRaw, result)
 	case channelMiniTickersV3:
 		return e.wsHandleMiniTickers(ctx, respRaw, result)
-	case channelAggreDealsV3:
-		return e.wsHandleAggreDeals(ctx, respRaw, result)
+	case channelAggregatedDealsV3:
+		return e.wsHandleAggregatedDeals(ctx, respRaw, result)
 	case channelKlineV3:
 		return e.wsHandleKline(ctx, respRaw, result)
 	case channelLimitDepthV3:
@@ -448,7 +448,7 @@ func (e *Exchange) WebsocketHandleData(ctx context.Context, conn websocket.Conne
 	}
 }
 
-const subTplText = `
+const subscriptionTemplateText = `
 {{- with $name := channelName $.S }}
 		{{- if isSymbolChannel $name -}}
 			{{- range $asset, $pairs := $.AssetPairs }}

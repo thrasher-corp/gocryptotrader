@@ -29,7 +29,7 @@ type CurrencyInformation struct {
 // CurrencyNetwork holds a currency's deposit and withdrawal details on one network
 type CurrencyNetwork struct {
 	Coin                    currency.Code `json:"coin"`
-	DepositDesc             string        `json:"depositDesc"`
+	DepositDescription      string        `json:"depositDesc"`
 	DepositEnable           bool          `json:"depositEnable"`
 	MinConfirm              uint64        `json:"minConfirm"`
 	Name                    string        `json:"Name"`
@@ -71,23 +71,23 @@ type FundDepositInfo struct {
 
 // WithdrawalInfo represents an asset withdrawal detailed information
 type WithdrawalInfo struct {
-	ID             string        `json:"id"`
-	TransactionID  string        `json:"txId"`
-	Coin           currency.Code `json:"coin"`
-	Network        string        `json:"network"`
-	Address        string        `json:"address"`
-	TransferType   uint8         `json:"transferType"`
-	Status         uint8         `json:"status"`
-	ConfirmNo      any           `json:"confirmNo"`
-	Remark         string        `json:"remark"`
-	Memo           string        `json:"memo"`
-	TransHash      string        `json:"transHash"`
-	CoinID         string        `json:"coinId"`
-	VcoinID        string        `json:"vcoinId"`
-	TransactionFee types.Number  `json:"transactionFee"`
-	Amount         types.Number  `json:"amount"`
-	ApplyTime      types.Time    `json:"applyTime"`
-	UpdateTime     types.Time    `json:"updateTime"`
+	ID              string        `json:"id"`
+	TransactionID   string        `json:"txId"`
+	Coin            currency.Code `json:"coin"`
+	Network         string        `json:"network"`
+	Address         string        `json:"address"`
+	TransferType    uint8         `json:"transferType"`
+	Status          uint8         `json:"status"`
+	ConfirmNumber   any           `json:"confirmNo"`
+	Remark          string        `json:"remark"`
+	Memo            string        `json:"memo"`
+	TransactionHash string        `json:"transHash"`
+	CoinID          string        `json:"coinId"`
+	VcoinID         string        `json:"vcoinId"`
+	TransactionFee  types.Number  `json:"transactionFee"`
+	Amount          types.Number  `json:"amount"`
+	ApplyTime       types.Time    `json:"applyTime"`
+	UpdateTime      types.Time    `json:"updateTime"`
 }
 
 // DepositAddressInfo represents a deposit address information
@@ -110,15 +110,15 @@ type WithdrawalAddressTag struct {
 
 // WithdrawalAddressesDetail represents a detailed list of previously used withdrawal addresses
 type WithdrawalAddressesDetail struct {
-	Data         []WithdrawalAddressTag `json:"data"`
-	TotalRecords uint64                 `json:"totalRecords"`
-	Page         uint64                 `json:"page"`
-	TotalPageNum uint64                 `json:"totalPageNum"`
+	Data            []WithdrawalAddressTag `json:"data"`
+	TotalRecords    uint64                 `json:"totalRecords"`
+	Page            uint64                 `json:"page"`
+	TotalPageNumber uint64                 `json:"totalPageNum"`
 }
 
 // UserUniversalTransferResponse represents a user account asset transfer response
 type UserUniversalTransferResponse struct {
-	TranID string `json:"tranId"`
+	TransactionID string `json:"tranId"`
 }
 
 // AssetConvertableToMX represents assets that can be converted to MX token
@@ -149,10 +149,10 @@ type DustAssetConversionFailResponse struct {
 
 // DustLogDetail represents a dust log detail
 type DustLogDetail struct {
-	Data         []DustConversion `json:"data"`
-	Page         uint64           `json:"page"`
-	TotalRecords uint64           `json:"totalRecords"`
-	TotalPageNum uint64           `json:"totalPageNum"`
+	Data            []DustConversion `json:"data"`
+	Page            uint64           `json:"page"`
+	TotalRecords    uint64           `json:"totalRecords"`
+	TotalPageNumber uint64           `json:"totalPageNum"`
 }
 
 // DustConversion holds one dust conversion and the assets it converted
@@ -175,10 +175,10 @@ type DustConvertDetail struct {
 
 // InternalTransferDetail represents an internal asset transfer list
 type InternalTransferDetail struct {
-	Page         uint64                   `json:"page"`
-	TotalRecords uint64                   `json:"totalRecords"`
-	TotalPageNum uint64                   `json:"totalPageNum"`
-	Data         []InternalTransferRecord `json:"data"`
+	Page            uint64                   `json:"page"`
+	TotalRecords    uint64                   `json:"totalRecords"`
+	TotalPageNumber uint64                   `json:"totalPageNum"`
+	Data            []InternalTransferRecord `json:"data"`
 }
 
 // InternalTransferRecord holds an internal asset transfer

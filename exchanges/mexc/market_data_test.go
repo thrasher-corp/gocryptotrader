@@ -381,7 +381,7 @@ func TestGetRecentTradesList(t *testing.T) {
 			trade := &result[i]
 			assert.Positive(t, trade.Price.Float64(), "every trade should carry a positive price")
 			assert.Positive(t, trade.Quantity.Float64(), "every trade should carry a positive quantity")
-			assert.InEpsilon(t, trade.Price.Float64()*trade.Quantity.Float64(), trade.QuoteQty.Float64(), 1e-6, "a trade's quote quantity should be its price times its quantity")
+			assert.InEpsilon(t, trade.Price.Float64()*trade.Quantity.Float64(), trade.QuoteQuantity.Float64(), 1e-6, "a trade's quote quantity should be its price times its quantity")
 			assert.WithinRange(t, trade.Time.Time(), start.Add(-24*time.Hour), end.Add(10*time.Second), "a recent trade should be from the last day")
 			assert.Contains(t, []string{"BID", "ASK"}, trade.TradeType, "every trade should be a bid or an ask")
 			if i > 0 {
@@ -391,11 +391,11 @@ func TestGetRecentTradesList(t *testing.T) {
 		return
 	}
 	exp := []TradeDetail{
-		{Price: 87924.49, Quantity: 0.00722558, QuoteQty: 635.3054364542, Time: types.Time(time.UnixMilli(1767205820300)), IsBestMatch: true, TradeType: "BID"},
-		{Price: 87924.48, Quantity: 0.00273119, QuoteQty: 240.1384605312, Time: types.Time(time.UnixMilli(1767205820299)), IsBuyerMaker: true, IsBestMatch: true, TradeType: "ASK"},
-		{Price: 87924.49, Quantity: 0.00356736, QuoteQty: 313.6583086464, Time: types.Time(time.UnixMilli(1767205820298)), IsBuyerMaker: true, IsBestMatch: true, TradeType: "ASK"},
-		{Price: 87924.48, Quantity: 0.00607586, QuoteQty: 534.2168310528, Time: types.Time(time.UnixMilli(1767205820298)), IsBuyerMaker: true, IsBestMatch: true, TradeType: "ASK"},
-		{Price: 87924.49, Quantity: 0.00576229, QuoteQty: 506.6464094821, Time: types.Time(time.UnixMilli(1767205820298)), IsBuyerMaker: true, IsBestMatch: true, TradeType: "ASK"},
+		{Price: 87924.49, Quantity: 0.00722558, QuoteQuantity: 635.3054364542, Time: types.Time(time.UnixMilli(1767205820300)), IsBestMatch: true, TradeType: "BID"},
+		{Price: 87924.48, Quantity: 0.00273119, QuoteQuantity: 240.1384605312, Time: types.Time(time.UnixMilli(1767205820299)), IsBuyerMaker: true, IsBestMatch: true, TradeType: "ASK"},
+		{Price: 87924.49, Quantity: 0.00356736, QuoteQuantity: 313.6583086464, Time: types.Time(time.UnixMilli(1767205820298)), IsBuyerMaker: true, IsBestMatch: true, TradeType: "ASK"},
+		{Price: 87924.48, Quantity: 0.00607586, QuoteQuantity: 534.2168310528, Time: types.Time(time.UnixMilli(1767205820298)), IsBuyerMaker: true, IsBestMatch: true, TradeType: "ASK"},
+		{Price: 87924.49, Quantity: 0.00576229, QuoteQuantity: 506.6464094821, Time: types.Time(time.UnixMilli(1767205820298)), IsBuyerMaker: true, IsBestMatch: true, TradeType: "ASK"},
 	}
 	assert.Equal(t, exp, result, "GetRecentTradesList should decode the recorded trades")
 }
@@ -696,11 +696,11 @@ func TestGetCurrentAveragePrice(t *testing.T) {
 	require.NoError(t, err, "GetCurrentAveragePrice must not error")
 	if !mockTests {
 		require.NotNil(t, result, "GetCurrentAveragePrice must return the average price")
-		assert.Equal(t, uint64(5), result.Mins, "the average should cover the venue's five minutes")
+		assert.Equal(t, 5*time.Minute, result.Minutes.Duration(), "the average should cover the venue's five minutes")
 		assert.Positive(t, result.Price.Float64(), "the average price should be positive")
 		return
 	}
-	assert.Equal(t, &SymbolAveragePrice{Mins: 5, Price: 87920.64}, result, "GetCurrentAveragePrice should decode the recorded average price")
+	assert.Equal(t, &SymbolAveragePrice{Minutes: types.DurationMinutes(5 * time.Minute), Price: 87920.64}, result, "GetCurrentAveragePrice should decode the recorded average price")
 }
 
 func TestGet24HourTickerPriceChangeStatistics(t *testing.T) {
@@ -717,32 +717,32 @@ func TestGet24HourTickerPriceChangeStatistics(t *testing.T) {
 			symbols: []string{},
 			exp: TickerList{
 				{
-					Symbol: "METALUSDT", PriceChange: -0.00263, PriceChangePercent: -0.0159, PrevClosePrice: 0.16517,
-					LastPrice: 0.16254, BidPrice: 0.16183, BidQty: 8.97, AskPrice: 0.16254, AskQty: 1570.54,
+					Symbol: "METALUSDT", PriceChange: -0.00263, PriceChangePercent: -0.0159, PreviousClosePrice: 0.16517,
+					LastPrice: 0.16254, BidPrice: 0.16183, BidQuantity: 8.97, AskPrice: 0.16254, AskQuantity: 1570.54,
 					OpenPrice: 0.16517, HighPrice: 0.16807, LowPrice: 0.16, Volume: 54907.58, QuoteVolume: 8996.36581,
 					OpenTime: at(1767205983150), CloseTime: at(1767206027170), Count: null,
 				},
 				{
-					Symbol: "RARIUSDT", PriceChange: -0.0478, PriceChangePercent: -0.1667, PrevClosePrice: 0.2866,
-					LastPrice: 0.2388, BidPrice: 0.2388, BidQty: 58.11, AskPrice: 0.2389, AskQty: 8.3,
+					Symbol: "RARIUSDT", PriceChange: -0.0478, PriceChangePercent: -0.1667, PreviousClosePrice: 0.2866,
+					LastPrice: 0.2388, BidPrice: 0.2388, BidQuantity: 58.11, AskPrice: 0.2389, AskQuantity: 8.3,
 					OpenPrice: 0.2866, HighPrice: 0.2983, LowPrice: 0.2343, Volume: 359690.8, QuoteVolume: 93433.7427,
 					OpenTime: at(1767205998003), CloseTime: at(1767206027170), Count: null,
 				},
 				{
-					Symbol: "PYTHUSDT", PriceChange: -0.00335, PriceChangePercent: -0.0575, PrevClosePrice: 0.05818,
-					LastPrice: 0.05483, BidPrice: 0.05478, BidQty: 177.1, AskPrice: 0.05486, AskQty: 82.44,
+					Symbol: "PYTHUSDT", PriceChange: -0.00335, PriceChangePercent: -0.0575, PreviousClosePrice: 0.05818,
+					LastPrice: 0.05483, BidPrice: 0.05478, BidQuantity: 177.1, AskPrice: 0.05486, AskQuantity: 82.44,
 					OpenPrice: 0.05818, HighPrice: 0.05919, LowPrice: 0.0545, Volume: 4048827.77, QuoteVolume: 232354.62007,
 					OpenTime: at(1767206010069), CloseTime: at(1767206027170), Count: null,
 				},
 				{
-					Symbol: "AOUSDT", PriceChange: 0.012, PriceChangePercent: 0.0022, PrevClosePrice: 5.342,
-					LastPrice: 5.354, BidPrice: 5.336, BidQty: 1.77, AskPrice: 5.372, AskQty: 17.82,
+					Symbol: "AOUSDT", PriceChange: 0.012, PriceChangePercent: 0.0022, PreviousClosePrice: 5.342,
+					LastPrice: 5.354, BidPrice: 5.336, BidQuantity: 1.77, AskPrice: 5.372, AskQuantity: 17.82,
 					OpenPrice: 5.342, HighPrice: 5.476, LowPrice: 5.25, Volume: 11359.58, QuoteVolume: 60678.418,
 					OpenTime: at(1767206010045), CloseTime: at(1767206027170), Count: null,
 				},
 				{
-					Symbol: "AMPEDUSDT", PriceChange: -0.00016, PriceChangePercent: -0.0538, PrevClosePrice: 0.00297,
-					LastPrice: 0.00281, BidPrice: 0.00281, BidQty: 61099.3, AskPrice: 0.00282, AskQty: 3900.7,
+					Symbol: "AMPEDUSDT", PriceChange: -0.00016, PriceChangePercent: -0.0538, PreviousClosePrice: 0.00297,
+					LastPrice: 0.00281, BidPrice: 0.00281, BidQuantity: 61099.3, AskPrice: 0.00282, AskQuantity: 3900.7,
 					OpenPrice: 0.00297, HighPrice: 0.00299, LowPrice: 0.00278, Volume: 3692042.99, QuoteVolume: 10770.85564,
 					OpenTime: at(1767205983109), CloseTime: at(1767206027170), Count: null,
 				},
@@ -753,8 +753,8 @@ func TestGet24HourTickerPriceChangeStatistics(t *testing.T) {
 			symbols: []string{spotTradablePair.String()},
 			exp: TickerList{
 				{
-					Symbol: "BTCUSDT", PriceChange: -491.05, PriceChangePercent: -0.0055, PrevClosePrice: 88395.05,
-					LastPrice: 87904, BidPrice: 87903.99, BidQty: 0.00011535, AskPrice: 87904.5, AskQty: 0.00639626,
+					Symbol: "BTCUSDT", PriceChange: -491.05, PriceChangePercent: -0.0055, PreviousClosePrice: 88395.05,
+					LastPrice: 87904, BidPrice: 87903.99, BidQuantity: 0.00011535, AskPrice: 87904.5, AskQuantity: 0.00639626,
 					OpenPrice: 88395.05, HighPrice: 89190.19, LowPrice: 87405.97, Volume: 7670.80936815, QuoteVolume: 677764373.43,
 					OpenTime: at(1767206022041), CloseTime: at(1767206031677), Count: null,
 				},
@@ -877,11 +877,11 @@ func TestGetSymbolOrderbookTicker(t *testing.T) {
 		assert.Equal(t, spotTradablePair.String(), result.Symbol, "the ticker should be the symbol asked for")
 		assert.Positive(t, result.BidPrice.Float64(), "the best bid should be positive")
 		assert.LessOrEqual(t, result.BidPrice.Float64(), result.AskPrice.Float64(), "the best bid should not exceed the best ask")
-		assert.Positive(t, result.BidQty.Float64(), "the best bid's quantity should be positive")
-		assert.Positive(t, result.AskQty.Float64(), "the best ask's quantity should be positive")
+		assert.Positive(t, result.BidQuantity.Float64(), "the best bid's quantity should be positive")
+		assert.Positive(t, result.AskQuantity.Float64(), "the best ask's quantity should be positive")
 		return
 	}
-	exp := &SymbolOrderbookTicker{Symbol: "BTCUSDT", BidPrice: 87893.56, BidQty: 3.141912, AskPrice: 87894.45, AskQty: 1.783024}
+	exp := &SymbolOrderbookTicker{Symbol: "BTCUSDT", BidPrice: 87893.56, BidQuantity: 3.141912, AskPrice: 87894.45, AskQuantity: 1.783024}
 	assert.Equal(t, exp, result, "GetSymbolOrderbookTicker should decode the recorded ticker")
 }
 
@@ -895,7 +895,7 @@ func TestGetOrderbookTickers(t *testing.T) {
 		for _, ticker := range result {
 			require.NotNil(t, ticker, "every ticker must be decoded")
 			symbols = append(symbols, ticker.Symbol)
-			for _, value := range []types.Number{ticker.BidPrice, ticker.BidQty, ticker.AskPrice, ticker.AskQty} {
+			for _, value := range []types.Number{ticker.BidPrice, ticker.BidQuantity, ticker.AskPrice, ticker.AskQuantity} {
 				assert.GreaterOrEqualf(t, value.Float64(), 0.0, "%s's prices and quantities should not be negative", ticker.Symbol)
 			}
 			if ticker.Symbol == spotTradablePair.String() {
@@ -908,11 +908,11 @@ func TestGetOrderbookTickers(t *testing.T) {
 		return
 	}
 	exp := []*SymbolOrderbookTicker{
-		{Symbol: "METALUSDT", BidPrice: 0.16183, BidQty: 8.97, AskPrice: 0.16254, AskQty: 1570.54},
-		{Symbol: "RARIUSDT", BidPrice: 0.2396, BidQty: 58.3, AskPrice: 0.2397, AskQty: 14.72},
-		{Symbol: "PYTHUSDT", BidPrice: 0.05481, BidQty: 94.03, AskPrice: 0.0549, AskQty: 176.72},
-		{Symbol: "AOUSDT", BidPrice: 5.336, BidQty: 1.77, AskPrice: 5.373, AskQty: 17.82},
-		{Symbol: "AMPEDUSDT", BidPrice: 0.00281, BidQty: 71306.33, AskPrice: 0.00283, AskQty: 83667.29},
+		{Symbol: "METALUSDT", BidPrice: 0.16183, BidQuantity: 8.97, AskPrice: 0.16254, AskQuantity: 1570.54},
+		{Symbol: "RARIUSDT", BidPrice: 0.2396, BidQuantity: 58.3, AskPrice: 0.2397, AskQuantity: 14.72},
+		{Symbol: "PYTHUSDT", BidPrice: 0.05481, BidQuantity: 94.03, AskPrice: 0.0549, AskQuantity: 176.72},
+		{Symbol: "AOUSDT", BidPrice: 5.336, BidQuantity: 1.77, AskPrice: 5.373, AskQuantity: 17.82},
+		{Symbol: "AMPEDUSDT", BidPrice: 0.00281, BidQuantity: 71306.33, AskPrice: 0.00283, AskQuantity: 83667.29},
 	}
 	assert.Equal(t, exp, result, "GetOrderbookTickers should decode the recorded tickers")
 }

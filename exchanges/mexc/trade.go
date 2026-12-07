@@ -26,6 +26,7 @@ func (e *Exchange) NewTestOrder(ctx context.Context, req *NewOrderRequest) (*Ord
 
 // NewOrder creates a new order
 func (e *Exchange) NewOrder(ctx context.Context, req *NewOrderRequest) (*OrderDetail, error) {
+	// Not retried: a timed-out attempt may already have been applied, and a retry would repeat it
 	return e.sendSpotOrder(request.WithRetryNotAllowed(ctx), req, "order", newOrderEPL)
 }
 
@@ -74,7 +75,7 @@ func (e *Exchange) sendSpotOrder(ctx context.Context, req *NewOrderRequest, path
 
 // validateSpotOrderParams checks the amounts an order type requires before it is sent. It is shared by
 // the single and batch order endpoints, which take the same order types and parameters.
-func validateSpotOrderParams(orderType string, quantity, quoteOrderQty, price float64) error {
+func validateSpotOrderParams(orderType string, quantity, quoteOrderQuantity, price float64) error {
 	switch orderType {
 	case typeLimit, typeLimitMaker, typeImmediateOrCancel, typeFillOrKill:
 		// LIMIT_MAKER, IMMEDIATE_OR_CANCEL and FILL_OR_KILL are limit order types on MEXC: all require a
@@ -86,7 +87,7 @@ func validateSpotOrderParams(orderType string, quantity, quoteOrderQty, price fl
 			return fmt.Errorf("%w, price %v", limits.ErrPriceBelowMin, price)
 		}
 	case typeMarket:
-		if quantity <= 0 && quoteOrderQty <= 0 {
+		if quantity <= 0 && quoteOrderQuantity <= 0 {
 			return fmt.Errorf("%w, either quantity or quote order quantity must be filled", limits.ErrAmountBelowMin)
 		}
 	default:
@@ -99,12 +100,12 @@ func validateSpotOrderParams(orderType string, quantity, quoteOrderQty, price fl
 // off the request. A MARKET order takes quantity or quoteOrderQty and no price, so its price is dropped
 // and a quote amount, when given, is sent alone. Other types are sent as given. It is shared by the
 // single and batch order endpoints.
-func spotOrderAmounts(orderType string, quantity, quoteOrderQty, price float64) (sendQuantity, sendQuoteOrderQty, sendPrice float64) {
+func spotOrderAmounts(orderType string, quantity, quoteOrderQuantity, price float64) (sendQuantity, sendQuoteOrderQuantity, sendPrice float64) {
 	if orderType != typeMarket {
-		return quantity, quoteOrderQty, price
+		return quantity, quoteOrderQuantity, price
 	}
-	if quoteOrderQty > 0 {
-		return 0, quoteOrderQty, 0
+	if quoteOrderQuantity > 0 {
+		return 0, quoteOrderQuantity, 0
 	}
 	return quantity, 0, 0
 }
@@ -186,7 +187,7 @@ func (e *Exchange) StringToOrderTypeAndTimeInForce(oType string) (order.Type, or
 const spotBatchOrderLimit = 20
 
 // CreateBatchOrder places up to 20 orders for one symbol in a single request.
-func (e *Exchange) CreateBatchOrder(ctx context.Context, args []BatchOrderCreationParam) ([]*OrderDetail, error) {
+func (e *Exchange) CreateBatchOrder(ctx context.Context, args []BatchOrderCreationRequest) ([]*OrderDetail, error) {
 	if len(args) == 0 {
 		return nil, common.ErrEmptyParams
 	}
@@ -194,7 +195,7 @@ func (e *Exchange) CreateBatchOrder(ctx context.Context, args []BatchOrderCreati
 		return nil, fmt.Errorf("%w: %d orders, at most %d", errTooManyOrders, len(args), spotBatchOrderLimit)
 	}
 	for i := range args {
-		if args[i] == (BatchOrderCreationParam{}) {
+		if args[i] == (BatchOrderCreationRequest{}) {
 			return nil, common.ErrEmptyParams
 		}
 		if args[i].Symbol.IsEmpty() {
@@ -209,11 +210,11 @@ func (e *Exchange) CreateBatchOrder(ctx context.Context, args []BatchOrderCreati
 			return nil, order.ErrSideIsInvalid
 		}
 		args[i].OrderType = strings.ToUpper(args[i].OrderType)
-		if err := validateSpotOrderParams(args[i].OrderType, args[i].Quantity.Float64(), args[i].QuoteOrderQty.Float64(), args[i].Price.Float64()); err != nil {
+		if err := validateSpotOrderParams(args[i].OrderType, args[i].Quantity.Float64(), args[i].QuoteOrderQuantity.Float64(), args[i].Price.Float64()); err != nil {
 			return nil, err
 		}
-		quantity, quoteOrderQty, price := spotOrderAmounts(args[i].OrderType, args[i].Quantity.Float64(), args[i].QuoteOrderQty.Float64(), args[i].Price.Float64())
-		args[i].Quantity, args[i].QuoteOrderQty, args[i].Price = types.Number(quantity), types.Number(quoteOrderQty), types.Number(price)
+		quantity, quoteOrderQuantity, price := spotOrderAmounts(args[i].OrderType, args[i].Quantity.Float64(), args[i].QuoteOrderQuantity.Float64(), args[i].Price.Float64())
+		args[i].Quantity, args[i].QuoteOrderQuantity, args[i].Price = types.Number(quantity), types.Number(quoteOrderQuantity), types.Number(price)
 	}
 	batchOrders, err := json.Marshal(args)
 	if err != nil {
@@ -225,6 +226,7 @@ func (e *Exchange) CreateBatchOrder(ctx context.Context, args []BatchOrderCreati
 	// code+msg in place of the order fields. Decoding into []*OrderDetail turned a rejected entry into
 	// a zero-value order the caller could not tell from a success.
 	var raw []BatchOrderResult
+	// Not retried: a timed-out attempt may already have been applied, and a retry would repeat it
 	if err := e.SendHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestSpot, createBatchOrdersEPL, http.MethodPost, "batchOrders", params, nil, &raw, true); err != nil {
 		return nil, err
 	}
@@ -236,7 +238,7 @@ func (e *Exchange) CreateBatchOrder(ctx context.Context, args []BatchOrderCreati
 			if id == "" {
 				id = raw[i].ClientOrderID
 			}
-			rejected = common.AppendError(rejected, fmt.Errorf("%w: order %q (code %d): %s", errBatchOrderRejected, id, raw[i].Code, raw[i].Msg))
+			rejected = common.AppendError(rejected, fmt.Errorf("%w: order %q (code %d): %s", errBatchOrderRejected, id, raw[i].Code, raw[i].Message))
 			continue
 		}
 		od := raw[i].OrderDetail
@@ -268,6 +270,7 @@ func (e *Exchange) CancelTradeOrder(ctx context.Context, symbol currency.Pair, o
 		params.Set("newClientOrderId", newClientOrderID)
 	}
 	var resp *OrderDetail
+	// Not retried: a timed-out attempt may already have been applied, and a retry would repeat it
 	return resp, e.SendHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestSpot, cancelTradeOrderEPL, http.MethodDelete, "order", params, nil, &resp, true)
 }
 
@@ -279,6 +282,7 @@ func (e *Exchange) CancelAllOpenOrdersBySymbol(ctx context.Context, symbol curre
 	params := url.Values{}
 	params.Set("symbol", symbol.String())
 	var resp []*OrderDetail
+	// Not retried: a timed-out attempt may already have been applied, and a retry would repeat it
 	return resp, e.SendHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestSpot, cancelAllOpenOrdersBySymbolEPL, http.MethodDelete, "openOrders", params, nil, &resp, true)
 }
 
@@ -286,11 +290,9 @@ func (e *Exchange) CancelAllOpenOrdersBySymbol(ctx context.Context, symbol curre
 // with code 200 and does not name the cancelled orders.
 func (e *Exchange) CancelAllOpenOrders(ctx context.Context) error {
 	var resp *CancelAllOrdersResponse
+	// Not retried: a timed-out attempt may already have been applied, and a retry would repeat it
 	if err := e.SendHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestSpot, cancelAllOrdersEPL, http.MethodDelete, "order/all", nil, nil, &resp, true); err != nil {
 		return err
-	}
-	if resp == nil {
-		return common.ErrNoResponse
 	}
 	if resp.Code != 200 {
 		return fmt.Errorf("%w: code %d: %s", errCancelAllOrdersFailed, resp.Code, resp.Message)
@@ -336,10 +338,8 @@ func (e *Exchange) GetAllOrders(ctx context.Context, symbol currency.Pair, start
 	if symbol.IsEmpty() {
 		return nil, currency.ErrSymbolStringEmpty
 	}
-	if !startTime.IsZero() && !endTime.IsZero() {
-		if err := common.StartEndTimeCheck(startTime, endTime); err != nil {
-			return nil, err
-		}
+	if err := common.StartEndTimeCheckSkipZero(startTime, endTime); err != nil {
+		return nil, err
 	}
 	params := url.Values{}
 	params.Set("symbol", symbol.String())
@@ -366,10 +366,8 @@ func (e *Exchange) GetAccountTradeList(ctx context.Context, req *AccountTradeLis
 	if req.Symbol.IsEmpty() {
 		return nil, currency.ErrSymbolStringEmpty
 	}
-	if !req.StartTime.IsZero() && !req.EndTime.IsZero() {
-		if err := common.StartEndTimeCheck(req.StartTime, req.EndTime); err != nil {
-			return nil, err
-		}
+	if err := common.StartEndTimeCheckSkipZero(req.StartTime, req.EndTime); err != nil {
+		return nil, err
 	}
 	params := url.Values{}
 	params.Set("symbol", req.Symbol.String())

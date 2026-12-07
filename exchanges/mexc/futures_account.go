@@ -25,13 +25,11 @@ const (
 // setFuturesTimeWindow sets a futures history request's window in Unix milliseconds after checking it; either bound
 // may be left unset, and the venue serves at most 90 days at a time
 func setFuturesTimeWindow(params url.Values, start, end time.Time) error {
-	if !start.IsZero() && !end.IsZero() {
-		if err := common.StartEndTimeCheck(start, end); err != nil {
-			return err
-		}
-		if end.Sub(start) > futuresHistoryWindow {
-			return fmt.Errorf("%w: %s to %s", errHistoryWindowTooWide, start, end)
-		}
+	if err := common.StartEndTimeCheckSkipZero(start, end); err != nil {
+		return err
+	}
+	if !start.IsZero() && !end.IsZero() && end.Sub(start) > futuresHistoryWindow {
+		return fmt.Errorf("%w: %s to %s", errHistoryWindowTooWide, start, end)
 	}
 	if !start.IsZero() {
 		params.Set("start_time", strconv.FormatInt(start.UnixMilli(), 10))
@@ -243,6 +241,7 @@ func (e *Exchange) ChangeFuturesPositionMargin(ctx context.Context, req *Futures
 	if req.Type != FuturesMarginAdd && req.Type != FuturesMarginSubtract {
 		return fmt.Errorf("%w: %q", errInvalidMarginChangeType, req.Type)
 	}
+	// Not retried: a timed-out attempt may already have been applied, and a retry would repeat it
 	return e.SendFuturesHTTPRequest(request.WithRetryNotAllowed(ctx), futuresChangeMarginEPL, http.MethodPost, "private/position/change_margin", nil, req, nil, true)
 }
 
@@ -252,6 +251,7 @@ func (e *Exchange) SetFuturesAutoAddMargin(ctx context.Context, positionID uint6
 		return errPositionIDRequired
 	}
 	body := &FuturesAutoAddMarginRequest{PositionID: positionID, IsEnabled: enabled}
+	// Not retried: a timed-out attempt may already have been applied, and a retry would repeat it
 	return e.SendFuturesHTTPRequest(request.WithRetryNotAllowed(ctx), futuresAutoAddMarginEPL, http.MethodPost, "private/position/change_auto_add_im", nil, body, nil, true)
 }
 
@@ -311,6 +311,7 @@ func (e *Exchange) ChangeFuturesLeverage(ctx context.Context, req *FuturesChange
 			return fmt.Errorf("%w: %d", errInvalidPositionType, req.PositionType)
 		}
 	}
+	// Not retried: a timed-out attempt may already have been applied, and a retry would repeat it
 	return e.SendFuturesHTTPRequest(request.WithRetryNotAllowed(ctx), futuresChangeLeverageEPL, http.MethodPost, "private/position/change_leverage", nil, req, nil, true)
 }
 
@@ -353,12 +354,7 @@ func sameSubAccount(requested, replied string) bool {
 // sameContract reports whether a reply names the contract asked for, ignoring case, surrounding spaces and underscores,
 // hyphens or slashes; a reply leaving the name out does
 func sameContract(requested currency.Pair, replied string) bool {
-	replied = strings.TrimSpace(replied)
-	if replied == "" {
-		return true
-	}
-	undelimited := strings.NewReplacer("_", "", "-", "", "/", "")
-	return strings.EqualFold(undelimited.Replace(strings.TrimSpace(requested.String())), undelimited.Replace(replied))
+	return strings.TrimSpace(replied) == "" || common.EqualFoldIgnoringDelimiters(requested.String(), replied)
 }
 
 // ChangeFuturesPositionMode sets the account's position mode. The venue refuses a change while any order, plan
@@ -368,11 +364,13 @@ func (e *Exchange) ChangeFuturesPositionMode(ctx context.Context, positionMode u
 		return fmt.Errorf("%w: %d", errInvalidPositionMode, positionMode)
 	}
 	body := &FuturesPositionModeRequest{PositionMode: positionMode}
+	// Not retried: a timed-out attempt may already have been applied, and a retry would repeat it
 	return e.SendFuturesHTTPRequest(request.WithRetryNotAllowed(ctx), futuresChangePositionModeEPL, http.MethodPost, "private/position/change_position_mode", nil, body, nil, true)
 }
 
 // ChangeFuturesMultiAssetMode turns the multi-asset margin mode on or off
 func (e *Exchange) ChangeFuturesMultiAssetMode(ctx context.Context, enabled bool) error {
+	// Not retried: a timed-out attempt may already have been applied, and a retry would repeat it
 	return e.sendFuturesHTTPRequestWithContentType(request.WithRetryNotAllowed(ctx), futuresMultiAssetModeEPL, http.MethodPost, "private/multiAssets/changeMultiAssetMode/"+strconv.FormatBool(enabled), "application/x-www-form-urlencoded", nil, nil, nil, true)
 }
 
@@ -400,6 +398,7 @@ func (e *Exchange) CreateFuturesSelfTradePreventionGroup(ctx context.Context, re
 		return 0, err
 	}
 	var resp int64
+	// Not retried: a timed-out attempt may already have been applied, and a retry would repeat it
 	return resp, e.SendFuturesHTTPRequest(request.WithRetryNotAllowed(ctx), futuresCreateSelfTradePreventionGroupEPL, http.MethodPost, "private/market_maker/self_trade/blacklist/create", nil, req, &resp, true)
 }
 
@@ -408,6 +407,7 @@ func (e *Exchange) UpdateFuturesSelfTradePreventionGroup(ctx context.Context, re
 	if err := validateSelfTradePreventionGroup(req, false); err != nil {
 		return err
 	}
+	// Not retried: a timed-out attempt may already have been applied, and a retry would repeat it
 	return e.SendFuturesHTTPRequest(request.WithRetryNotAllowed(ctx), futuresUpdateSelfTradePreventionGroupEPL, http.MethodPost, "private/market_maker/self_trade/blacklist/update", nil, req, nil, true)
 }
 
@@ -417,6 +417,7 @@ func (e *Exchange) DeleteFuturesSelfTradePreventionGroup(ctx context.Context, co
 		return errSelfTradePreventionGroupNameRequired
 	}
 	body := &FuturesSelfTradePreventionGroupRequest{ConfigName: configName}
+	// Not retried: a timed-out attempt may already have been applied, and a retry would repeat it
 	return e.SendFuturesHTTPRequest(request.WithRetryNotAllowed(ctx), futuresDeleteSelfTradePreventionGroupEPL, http.MethodPost, "private/market_maker/self_trade/blacklist/delete", nil, body, nil, true)
 }
 

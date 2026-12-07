@@ -99,7 +99,7 @@ func tradeAssertLiveOrder(t *testing.T, ex *Exchange, orderID string, req *NewOr
 	require.NoErrorf(t, err, "GetOrderByID must read order %s back", orderID)
 	require.NotNilf(t, o, "GetOrderByID must return order %s", orderID)
 	assert.Equalf(t, []any{req.Symbol.String(), orderID, req.Side, req.OrderType, req.Price, req.Quantity, status},
-		[]any{o.Symbol, o.OrderID, o.Side, o.Type, o.Price.Float64(), o.OrigQty.Float64(), o.Status},
+		[]any{o.Symbol, o.OrderID, o.Side, o.Type, o.Price.Float64(), o.OriginalQuantity.Float64(), o.Status},
 		"order %s should carry the terms it was placed with and be %s", orderID, status)
 }
 
@@ -113,8 +113,8 @@ func tradeAssertLiveOrderValues(t *testing.T, o *OrderDetail, pair currency.Pair
 	assert.Containsf(t, tradeOrderTypes, o.Type, "order %s should have a documented type", o.OrderID)
 	assert.Containsf(t, tradeOrderSides, o.Side, "order %s should have a documented side", o.OrderID)
 	assert.GreaterOrEqualf(t, o.Price.Float64(), 0.0, "order %s should not have a negative price", o.OrderID)
-	assert.Truef(t, o.OrigQty.Float64() > 0 || o.OrigQuoteOrderQty.Float64() > 0, "order %s should have a quantity or a quote quantity", o.OrderID)
-	assert.GreaterOrEqualf(t, o.ExecutedQty.Float64(), 0.0, "order %s should not have a negative executed quantity", o.OrderID)
+	assert.Truef(t, o.OriginalQuantity.Float64() > 0 || o.OriginalQuoteOrderQuantity.Float64() > 0, "order %s should have a quantity or a quote quantity", o.OrderID)
+	assert.GreaterOrEqualf(t, o.ExecutedQuantity.Float64(), 0.0, "order %s should not have a negative executed quantity", o.OrderID)
 }
 
 // tradeVenueRefusal is the code and message of a request the spot venue refused
@@ -349,10 +349,10 @@ func TestNewOrder(t *testing.T) {
 	t.Run("market order parameters", func(t *testing.T) {
 		t.Parallel()
 		for _, tc := range []struct {
-			name                           string
-			orderType                      string
-			quantity, quoteOrderQty, price float64
-			expected                       url.Values
+			name                                string
+			orderType                           string
+			quantity, quoteOrderQuantity, price float64
+			expected                            url.Values
 		}{
 			{"market with both amounts", "MARKET", 1, 50, 0, url.Values{"quoteOrderQty": {"50"}}},
 			{"market with a price", "MARKET", 1, 0, 25000, url.Values{"quantity": {"1"}}},
@@ -366,7 +366,7 @@ func TestNewOrder(t *testing.T) {
 					got = r.URL.Query()
 					_, _ = w.Write([]byte(`{"symbol":"BTCUSDT","orderId":"1"}`))
 				}))
-				result, err := e.NewOrder(t.Context(), &NewOrderRequest{Symbol: currency.NewBTCUSDT(), Side: "BUY", OrderType: tc.orderType, Quantity: tc.quantity, QuoteOrderQuantity: tc.quoteOrderQty, Price: tc.price})
+				result, err := e.NewOrder(t.Context(), &NewOrderRequest{Symbol: currency.NewBTCUSDT(), Side: "BUY", OrderType: tc.orderType, Quantity: tc.quantity, QuoteOrderQuantity: tc.quoteOrderQuantity, Price: tc.price})
 				require.NoError(t, err, "NewOrder must not error")
 				assert.Equal(t, &OrderDetail{Symbol: "BTCUSDT", OrderID: "1"}, result, "NewOrder should decode the venue's reply")
 				for _, field := range []string{"quantity", "quoteOrderQty", "price"} {
@@ -391,7 +391,7 @@ func TestNewOrder(t *testing.T) {
 		OrderID:                 "06a480e69e604477bfb48dddd5f0b750",
 		OrderListID:             -1,
 		Price:                   0.1,
-		OrigQty:                 50,
+		OriginalQuantity:        50,
 		Type:                    "LIMIT",
 		Side:                    "BUY",
 		TransactTime:            types.Time(time.UnixMilli(1666676533741)),
@@ -420,7 +420,7 @@ func TestNewOrder(t *testing.T) {
 		require.NotEmpty(t, result.OrderID, "the placed order must carry its ID")
 		tradeCancelLiveOrderOnCleanup(t, ex, result.OrderID)
 		assert.Equal(t, []any{spotTradablePair.String(), req.Side, req.OrderType, req.Price, req.Quantity},
-			[]any{result.Symbol, result.Side, result.Type, result.Price.Float64(), result.OrigQty.Float64()},
+			[]any{result.Symbol, result.Side, result.Type, result.Price.Float64(), result.OriginalQuantity.Float64()},
 			"NewOrder should return the order with the terms it was placed with")
 		assert.WithinRange(t, result.TransactTime.Time(), start.Add(-10*time.Second), time.Now().Add(10*time.Second), "the order should be placed within 10 seconds of the request")
 		tradeAssertLiveOrder(t, ex, result.OrderID, req, "NEW")
@@ -699,27 +699,27 @@ func TestCreateBatchOrder(t *testing.T) {
 		t.Parallel()
 		for _, tc := range []struct {
 			name     string
-			param    BatchOrderCreationParam
+			param    BatchOrderCreationRequest
 			expected string
 		}{
 			{
 				name:     "populated",
-				param:    BatchOrderCreationParam{OrderType: "LIMIT", Price: 1.23, Quantity: 0.5, Symbol: currency.NewBTCUSDT(), Side: "BUY"},
+				param:    BatchOrderCreationRequest{OrderType: "LIMIT", Price: 1.23, Quantity: 0.5, Symbol: currency.NewBTCUSDT(), Side: "BUY"},
 				expected: `{"type":"LIMIT","price":"1.23","quantity":"0.5","symbol":"BTCUSDT","side":"BUY"}`,
 			},
 			{
 				name:     "zero numbers omitted",
-				param:    BatchOrderCreationParam{OrderType: "LIMIT", QuoteOrderQty: 10, Symbol: currency.NewBTCUSDT(), Side: "BUY", NewClientOrderID: "7"},
+				param:    BatchOrderCreationRequest{OrderType: "LIMIT", QuoteOrderQuantity: 10, Symbol: currency.NewBTCUSDT(), Side: "BUY", NewClientOrderID: "7"},
 				expected: `{"type":"LIMIT","quoteOrderQty":"10","symbol":"BTCUSDT","side":"BUY","newClientOrderId":"7"}`,
 			},
 			{
 				name:     "large value stays decimal",
-				param:    BatchOrderCreationParam{OrderType: "LIMIT", Price: 1e21, Quantity: 0.000001, Symbol: currency.NewBTCUSDT()},
+				param:    BatchOrderCreationRequest{OrderType: "LIMIT", Price: 1e21, Quantity: 0.000001, Symbol: currency.NewBTCUSDT()},
 				expected: `{"type":"LIMIT","price":"1000000000000000000000","quantity":"0.000001","symbol":"BTCUSDT"}`,
 			},
 			{
 				name:     "self-trade prevention mode",
-				param:    BatchOrderCreationParam{OrderType: "LIMIT", Price: 1, Quantity: 2, Symbol: currency.NewBTCUSDT(), Side: "SELL", SelfTradePreventionMode: "cancel_maker"},
+				param:    BatchOrderCreationRequest{OrderType: "LIMIT", Price: 1, Quantity: 2, Symbol: currency.NewBTCUSDT(), Side: "SELL", SelfTradePreventionMode: "cancel_maker"},
 				expected: `{"type":"LIMIT","price":"1","quantity":"2","symbol":"BTCUSDT","side":"SELL","stpMode":"cancel_maker"}`,
 			},
 		} {
@@ -739,14 +739,14 @@ func TestCreateBatchOrder(t *testing.T) {
 		e := newSignedTestExchange(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			_, _ = w.Write([]byte(`[{"symbol":"BTCUSDT","orderId":"ok1","newClientOrderId":"101","price":"20000","origQty":"1","type":"LIMIT","side":"BUY","status":"NEW"},{"newClientOrderId":"rej1","code":30002,"msg":"oversold"}]`))
 		}))
-		args := []BatchOrderCreationParam{
+		args := []BatchOrderCreationRequest{
 			{Symbol: currency.NewBTCUSDT(), Side: order.Buy.String(), OrderType: "LIMIT", Quantity: 1, Price: 20000, NewClientOrderID: "101"},
 			{Symbol: currency.NewBTCUSDT(), Side: order.Sell.String(), OrderType: "LIMIT", Quantity: 1, Price: 21000},
 		}
 		orders, err := e.CreateBatchOrder(t.Context(), args)
 		require.ErrorIs(t, err, errBatchOrderRejected, "a rejected batch entry must surface as an error")
 		assert.EqualError(t, err, errBatchOrderRejected.Error()+`: order "rej1" (code 30002): oversold`, "the rejection should carry its order, code and message")
-		exp := []*OrderDetail{{Symbol: "BTCUSDT", OrderID: "ok1", ClientOrderID: "101", Price: 20000, OrigQty: 1, Type: "LIMIT", Side: "BUY", Status: "NEW"}}
+		exp := []*OrderDetail{{Symbol: "BTCUSDT", OrderID: "ok1", ClientOrderID: "101", Price: 20000, OriginalQuantity: 1, Type: "LIMIT", Side: "BUY", Status: "NEW"}}
 		assert.Equal(t, exp, orders, "only the accepted order should be returned, carrying the echoed client order ID")
 	})
 
@@ -762,12 +762,12 @@ func TestCreateBatchOrder(t *testing.T) {
 					batch = r.URL.Query().Get("batchOrders")
 					_, _ = w.Write([]byte(`[{"symbol":"BTCUSDT","orderId":"1","orderListId":-1}]`))
 				}))
-				result, err := e.CreateBatchOrder(t.Context(), []BatchOrderCreationParam{{OrderType: orderType, Symbol: currency.NewBTCUSDT(), Side: "BUY", Quantity: 1, Price: 2}})
+				result, err := e.CreateBatchOrder(t.Context(), []BatchOrderCreationRequest{{OrderType: orderType, Symbol: currency.NewBTCUSDT(), Side: "BUY", Quantity: 1, Price: 2}})
 				require.NoError(t, err, "CreateBatchOrder must not error")
 				assert.Equal(t, []*OrderDetail{{Symbol: "BTCUSDT", OrderID: "1", OrderListID: -1}}, result, "CreateBatchOrder should decode the placed order")
 				assert.Contains(t, batch, `"type":"`+orderType+`"`, "the batch should carry the order type on the wire")
 
-				_, err = e.CreateBatchOrder(t.Context(), []BatchOrderCreationParam{{OrderType: orderType, Symbol: currency.NewBTCUSDT(), Side: "BUY", Quantity: 1}})
+				_, err = e.CreateBatchOrder(t.Context(), []BatchOrderCreationRequest{{OrderType: orderType, Symbol: currency.NewBTCUSDT(), Side: "BUY", Quantity: 1}})
 				assert.ErrorIs(t, err, limits.ErrPriceBelowMin, "a priceless limit-family order should be rejected before it is sent")
 			})
 		}
@@ -781,8 +781,8 @@ func TestCreateBatchOrder(t *testing.T) {
 			batch = r.URL.Query().Get("batchOrders")
 			_, _ = w.Write([]byte(`[{"symbol":"BTCUSDT","orderId":"1","orderListId":-1},{"symbol":"BTCUSDT","orderId":"2","orderListId":-1},{"symbol":"BTCUSDT","orderId":"3","orderListId":-1}]`))
 		}))
-		result, err := e.CreateBatchOrder(t.Context(), []BatchOrderCreationParam{
-			{OrderType: "MARKET", Symbol: currency.NewBTCUSDT(), Side: "BUY", Quantity: 1, QuoteOrderQty: 50, Price: 25000},
+		result, err := e.CreateBatchOrder(t.Context(), []BatchOrderCreationRequest{
+			{OrderType: "MARKET", Symbol: currency.NewBTCUSDT(), Side: "BUY", Quantity: 1, QuoteOrderQuantity: 50, Price: 25000},
 			{OrderType: "MARKET", Symbol: currency.NewBTCUSDT(), Side: "SELL", Quantity: 1, Price: 25000},
 			{OrderType: "LIMIT", Symbol: currency.NewBTCUSDT(), Side: "BUY", Quantity: 1, Price: 25000},
 		})
@@ -804,7 +804,7 @@ func TestCreateBatchOrder(t *testing.T) {
 		t.Parallel()
 		var r BatchOrderResult
 		require.NoError(t, json.Unmarshal([]byte(`{"code":-1121,"msg":"Invalid symbol."}`), &r), "Unmarshal must not error")
-		assert.Equal(t, BatchOrderResult{Code: -1121, Msg: "Invalid symbol."}, r, "a negative error code should decode")
+		assert.Equal(t, BatchOrderResult{Code: -1121, Message: "Invalid symbol."}, r, "a negative error code should decode")
 	})
 
 	// The page wraps its two example replies in one malformed object, so each is served on its own
@@ -817,7 +817,7 @@ func TestCreateBatchOrder(t *testing.T) {
 				`{"type":"LIMIT","price":"21000","quantity":"0.0003","symbol":"BTCUSDT","side":"BUY"}]`}},
 			reply: `[{"symbol":"BTCUSDT","orderId":"1196315350023612316","orderListId":-1},{"symbol":"BTCUSDT","orderId":"1196315350023612318","orderListId":-1}]`,
 		}), liveUnavailable)
-		result, err := ex.CreateBatchOrder(t.Context(), []BatchOrderCreationParam{
+		result, err := ex.CreateBatchOrder(t.Context(), []BatchOrderCreationRequest{
 			{OrderType: "limit", Price: 20000, Quantity: 0.0003, Symbol: currency.NewBTCUSDT(), Side: "BUY"},
 			{OrderType: "limit", Price: 21000, Quantity: 0.0003, Symbol: currency.NewBTCUSDT(), Side: "BUY"},
 		})
@@ -841,7 +841,7 @@ func TestCreateBatchOrder(t *testing.T) {
 				`{"newClientOrderId":"123456","msg":"The minimum transaction volume cannot be less than:0.5USDT","code":30002},` +
 				`{"symbol":"BTCUSDT","orderId":"1196315350023612318","orderListId":-1}]`,
 		}), liveUnavailable)
-		result, err := ex.CreateBatchOrder(t.Context(), []BatchOrderCreationParam{
+		result, err := ex.CreateBatchOrder(t.Context(), []BatchOrderCreationRequest{
 			{OrderType: "LIMIT", Price: 20000, Quantity: 0.0003, Symbol: currency.NewBTCUSDT(), Side: "BUY", NewClientOrderID: "hio8279hbdsds"},
 			{OrderType: "LIMIT", Price: 20000, Quantity: 0.000001, Symbol: currency.NewBTCUSDT(), Side: "BUY", NewClientOrderID: "123456"},
 			{OrderType: "LIMIT", Price: 21000, Quantity: 0.0003, Symbol: currency.NewBTCUSDT(), Side: "BUY"},
@@ -862,9 +862,9 @@ func TestCreateBatchOrder(t *testing.T) {
 		tradeLockLiveOrders(t)
 		resting := tradeLiveRestingOrder(t, ex)
 		requests := []*NewOrderRequest{resting, {Symbol: resting.Symbol, Side: resting.Side, OrderType: resting.OrderType, Quantity: resting.Quantity, Price: resting.Price - 1}}
-		args := make([]BatchOrderCreationParam, len(requests))
+		args := make([]BatchOrderCreationRequest, len(requests))
 		for i, r := range requests {
-			args[i] = BatchOrderCreationParam{OrderType: r.OrderType, Price: types.Number(r.Price), Quantity: types.Number(r.Quantity), Symbol: r.Symbol, Side: r.Side}
+			args[i] = BatchOrderCreationRequest{OrderType: r.OrderType, Price: types.Number(r.Price), Quantity: types.Number(r.Quantity), Symbol: r.Symbol, Side: r.Side}
 		}
 		result, err := ex.CreateBatchOrder(t.Context(), args)
 		for _, o := range result {
@@ -882,22 +882,22 @@ func TestCreateBatchOrder(t *testing.T) {
 	})
 
 	// MEXC places up to 20 orders, all for one symbol, in a batch
-	batch := make([]BatchOrderCreationParam, 21)
+	batch := make([]BatchOrderCreationRequest, 21)
 	for i := range batch {
-		batch[i] = BatchOrderCreationParam{Symbol: currency.NewBTCUSDT(), Side: order.Buy.String(), OrderType: typeLimit, Quantity: 1, Price: 20000 + types.Number(i)}
+		batch[i] = BatchOrderCreationRequest{Symbol: currency.NewBTCUSDT(), Side: order.Buy.String(), OrderType: typeLimit, Quantity: 1, Price: 20000 + types.Number(i)}
 	}
-	symbolAt := func(i int, symbol currency.Pair) []BatchOrderCreationParam {
+	symbolAt := func(i int, symbol currency.Pair) []BatchOrderCreationRequest {
 		orders := slices.Clone(batch[:20])
 		orders[i].Symbol = symbol
 		return orders
 	}
 	for _, tc := range []struct {
 		name   string
-		orders []BatchOrderCreationParam
+		orders []BatchOrderCreationRequest
 		symbol string
 	}{
 		{"the most orders a batch takes", slices.Clone(batch[:20]), "BTCUSDT"},
-		{"one symbol written from pairs split differently", []BatchOrderCreationParam{
+		{"one symbol written from pairs split differently", []BatchOrderCreationRequest{
 			{Symbol: currency.NewPair(currency.MX, currency.USDT), Side: order.Buy.String(), OrderType: typeLimit, Quantity: 1, Price: 2},
 			{Symbol: currency.NewPair(currency.NewCode("MXU"), currency.NewCode("SDT")), Side: order.Buy.String(), OrderType: typeLimit, Quantity: 1, Price: 3},
 		}, "MXUSDT"},
@@ -935,7 +935,7 @@ func TestCreateBatchOrder(t *testing.T) {
 
 	for _, tc := range []struct {
 		name   string
-		orders []BatchOrderCreationParam
+		orders []BatchOrderCreationRequest
 		err    error
 	}{
 		{"21 orders", slices.Clone(batch), errTooManyOrders},
@@ -944,14 +944,14 @@ func TestCreateBatchOrder(t *testing.T) {
 		{"a second order for another quote currency", symbolAt(1, currency.NewPair(currency.BTC, currency.USDC)), errMixedBatchSymbols},
 		{"a second order for the pair written with a delimiter", symbolAt(1, currency.NewPairWithDelimiter("BTC", "USDT", "-")), errMixedBatchSymbols},
 		{"no orders", nil, common.ErrEmptyParams},
-		{"an empty list", make([]BatchOrderCreationParam, 0, 1), common.ErrEmptyParams},
-		{"an empty order", []BatchOrderCreationParam{{}}, common.ErrEmptyParams},
-		{"no symbol", []BatchOrderCreationParam{{NewClientOrderID: "1234"}}, currency.ErrSymbolStringEmpty},
-		{"no side", []BatchOrderCreationParam{{NewClientOrderID: "1234", Symbol: spotTradablePair}}, order.ErrSideIsInvalid},
-		{"no order type", []BatchOrderCreationParam{{NewClientOrderID: "1234", Symbol: spotTradablePair, Side: order.Sell.String()}}, order.ErrUnsupportedOrderType},
-		{"a limit order without a quantity", []BatchOrderCreationParam{{NewClientOrderID: "1234", Symbol: spotTradablePair, Side: order.Sell.String(), OrderType: typeLimit}}, limits.ErrAmountBelowMin},
-		{"a limit order without a price", []BatchOrderCreationParam{{NewClientOrderID: "1234", Symbol: spotTradablePair, Side: order.Sell.String(), OrderType: typeLimit, Quantity: 123478.5}}, limits.ErrPriceBelowMin},
-		{"a market order without an amount", []BatchOrderCreationParam{{NewClientOrderID: "1234", Symbol: spotTradablePair, Side: order.Sell.String(), OrderType: typeMarket}}, limits.ErrAmountBelowMin},
+		{"an empty list", make([]BatchOrderCreationRequest, 0, 1), common.ErrEmptyParams},
+		{"an empty order", []BatchOrderCreationRequest{{}}, common.ErrEmptyParams},
+		{"no symbol", []BatchOrderCreationRequest{{NewClientOrderID: "1234"}}, currency.ErrSymbolStringEmpty},
+		{"no side", []BatchOrderCreationRequest{{NewClientOrderID: "1234", Symbol: spotTradablePair}}, order.ErrSideIsInvalid},
+		{"no order type", []BatchOrderCreationRequest{{NewClientOrderID: "1234", Symbol: spotTradablePair, Side: order.Sell.String()}}, order.ErrUnsupportedOrderType},
+		{"a limit order without a quantity", []BatchOrderCreationRequest{{NewClientOrderID: "1234", Symbol: spotTradablePair, Side: order.Sell.String(), OrderType: typeLimit}}, limits.ErrAmountBelowMin},
+		{"a limit order without a price", []BatchOrderCreationRequest{{NewClientOrderID: "1234", Symbol: spotTradablePair, Side: order.Sell.String(), OrderType: typeLimit, Quantity: 123478.5}}, limits.ErrPriceBelowMin},
+		{"a market order without an amount", []BatchOrderCreationRequest{{NewClientOrderID: "1234", Symbol: spotTradablePair, Side: order.Sell.String(), OrderType: typeMarket}}, limits.ErrAmountBelowMin},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -1016,17 +1016,17 @@ func TestCancelTradeOrder(t *testing.T) {
 	result, err := ex.CancelTradeOrder(t.Context(), currency.NewPair(currency.LTC, currency.BTC), "", "myOrder1", "cancelMyOrder1")
 	require.NoError(t, err, "CancelTradeOrder must not error")
 	exp := &OrderDetail{
-		Symbol:              "LTCBTC",
-		OrderID:             "4",
-		Price:               2,
-		OrigQty:             1,
-		Type:                "LIMIT",
-		Side:                "BUY",
-		ClientOrderID:       "cancelMyOrder1",
-		ExecutedQty:         0.5,
-		CummulativeQuoteQty: 1,
-		Status:              "CANCELED",
-		OrigClientOrderID:   "myOrder1",
+		Symbol:                   "LTCBTC",
+		OrderID:                  "4",
+		Price:                    2,
+		OriginalQuantity:         1,
+		Type:                     "LIMIT",
+		Side:                     "BUY",
+		ClientOrderID:            "cancelMyOrder1",
+		ExecutedQuantity:         0.5,
+		CummulativeQuoteQuantity: 1,
+		Status:                   "CANCELED",
+		OriginalClientOrderID:    "myOrder1",
 	}
 	assert.Equal(t, exp, result, "CancelTradeOrder should decode every field")
 }
@@ -1064,28 +1064,28 @@ func TestCancelAllOpenOrdersBySymbol(t *testing.T) {
 	require.NoError(t, err, "CancelAllOpenOrdersBySymbol must not error")
 	exp := []*OrderDetail{
 		{
-			Symbol:            "BTCUSDT",
-			OrderID:           "11",
-			OrderListID:       -1,
-			Price:             0.089853,
-			OrigQty:           0.178622,
-			Type:              "LIMIT",
-			Side:              "BUY",
-			ClientOrderID:     "pXLV6Hz6mprAcVYpVMTGgx",
-			Status:            "CANCELED",
-			OrigClientOrderID: "E6APeyTJvkMvLMYMqu1KQ4",
+			Symbol:                "BTCUSDT",
+			OrderID:               "11",
+			OrderListID:           -1,
+			Price:                 0.089853,
+			OriginalQuantity:      0.178622,
+			Type:                  "LIMIT",
+			Side:                  "BUY",
+			ClientOrderID:         "pXLV6Hz6mprAcVYpVMTGgx",
+			Status:                "CANCELED",
+			OriginalClientOrderID: "E6APeyTJvkMvLMYMqu1KQ4",
 		},
 		{
-			Symbol:            "BTCUSDT",
-			OrderID:           "13",
-			OrderListID:       -1,
-			Price:             0.09043,
-			OrigQty:           0.178622,
-			Type:              "LIMIT",
-			Side:              "BUY",
-			ClientOrderID:     "pXLV6Hz6mprAcVYpVMTGgx",
-			Status:            "CANCELED",
-			OrigClientOrderID: "A3EF2HCwxgZPFMrfwbgrhv",
+			Symbol:                "BTCUSDT",
+			OrderID:               "13",
+			OrderListID:           -1,
+			Price:                 0.09043,
+			OriginalQuantity:      0.178622,
+			Type:                  "LIMIT",
+			Side:                  "BUY",
+			ClientOrderID:         "pXLV6Hz6mprAcVYpVMTGgx",
+			Status:                "CANCELED",
+			OriginalClientOrderID: "A3EF2HCwxgZPFMrfwbgrhv",
 		},
 	}
 	assert.Equal(t, exp, result, "CancelAllOpenOrdersBySymbol should decode every cancelled order")
@@ -1190,8 +1190,8 @@ func TestGetOrderByID(t *testing.T) {
 		result, err := ex.GetOrderByID(t.Context(), spotTradablePair, "", listed.OrderID)
 		require.NoError(t, err, "GetOrderByID must read a listed order back")
 		require.NotNil(t, result, "GetOrderByID must return the order")
-		assert.Equal(t, []any{spotTradablePair.String(), listed.OrderID, listed.ClientOrderID, listed.Type, listed.Side, listed.Price, listed.OrigQty, listed.Time},
-			[]any{result.Symbol, result.OrderID, result.ClientOrderID, result.Type, result.Side, result.Price, result.OrigQty, result.Time},
+		assert.Equal(t, []any{spotTradablePair.String(), listed.OrderID, listed.ClientOrderID, listed.Type, listed.Side, listed.Price, listed.OriginalQuantity, listed.Time},
+			[]any{result.Symbol, result.OrderID, result.ClientOrderID, result.Type, result.Side, result.Price, result.OriginalQuantity, result.Time},
 			"GetOrderByID should return the order asked for")
 	})
 
@@ -1211,22 +1211,22 @@ func TestGetOrderByID(t *testing.T) {
 	result, err := ex.GetOrderByID(t.Context(), currency.NewPair(currency.LTC, currency.BTC), "", "1")
 	require.NoError(t, err, "GetOrderByID must not error")
 	exp := &OrderDetail{
-		Symbol:                  "LTCBTC",
-		OrderID:                 "1",
-		OrderListID:             -1,
-		Price:                   0.1,
-		OrigQty:                 1,
-		Type:                    "LIMIT",
-		Side:                    "BUY",
-		ClientOrderID:           "myOrder1",
-		TimeInForce:             "GTC",
-		Status:                  "NEW",
-		Time:                    types.Time(time.UnixMilli(1499827319559)),
-		UpdateTime:              types.Time(time.UnixMilli(1499827319559)),
-		IsWorking:               true,
-		OrigQuoteOrderQty:       0.1,
-		SelfTradePreventionMode: "cancel_maker",
-		CancelReason:            "stp_cancel",
+		Symbol:                     "LTCBTC",
+		OrderID:                    "1",
+		OrderListID:                -1,
+		Price:                      0.1,
+		OriginalQuantity:           1,
+		Type:                       "LIMIT",
+		Side:                       "BUY",
+		ClientOrderID:              "myOrder1",
+		TimeInForce:                "GTC",
+		Status:                     "NEW",
+		Time:                       types.Time(time.UnixMilli(1499827319559)),
+		UpdateTime:                 types.Time(time.UnixMilli(1499827319559)),
+		IsWorking:                  true,
+		OriginalQuoteOrderQuantity: 0.1,
+		SelfTradePreventionMode:    "cancel_maker",
+		CancelReason:               "stp_cancel",
 	}
 	assert.Equal(t, exp, result, "GetOrderByID should decode every field")
 }
@@ -1254,7 +1254,7 @@ func TestGetOpenOrders(t *testing.T) {
 		require.NotEqual(t, -1, i, "GetOpenOrders must list the resting order")
 		o := result[i]
 		assert.Equal(t, []any{req.Symbol.String(), req.Side, req.OrderType, req.Price, req.Quantity, "NEW"},
-			[]any{o.Symbol, o.Side, o.Type, o.Price.Float64(), o.OrigQty.Float64(), o.Status},
+			[]any{o.Symbol, o.Side, o.Type, o.Price.Float64(), o.OriginalQuantity.Float64(), o.Status},
 			"GetOpenOrders should list the resting order with the terms it was placed with")
 	})
 
@@ -1272,21 +1272,21 @@ func TestGetOpenOrders(t *testing.T) {
 	result, err := ex.GetOpenOrders(t.Context(), currency.NewPair(currency.LTC, currency.BTC))
 	require.NoError(t, err, "GetOpenOrders must not error")
 	exp := []*OrderDetail{{
-		Symbol:          "LTCBTC",
-		OrderID:         "1",
-		OrderListID:     -1,
-		Price:           0.1,
-		OrigQty:         1,
-		Type:            "LIMIT",
-		Side:            "BUY",
-		ClientOrderID:   "myOrder1",
-		TimeInForce:     "GTC",
-		Status:          "NEW",
-		IcebergQuantity: 0.5,
-		Time:            types.Time(time.UnixMilli(1499827319559)),
-		UpdateTime:      types.Time(time.UnixMilli(1499827319559)),
-		IsWorking:       true,
-		CancelReason:    "stp_cancel",
+		Symbol:           "LTCBTC",
+		OrderID:          "1",
+		OrderListID:      -1,
+		Price:            0.1,
+		OriginalQuantity: 1,
+		Type:             "LIMIT",
+		Side:             "BUY",
+		ClientOrderID:    "myOrder1",
+		TimeInForce:      "GTC",
+		Status:           "NEW",
+		IcebergQuantity:  0.5,
+		Time:             types.Time(time.UnixMilli(1499827319559)),
+		UpdateTime:       types.Time(time.UnixMilli(1499827319559)),
+		IsWorking:        true,
+		CancelReason:     "stp_cancel",
 	}}
 	assert.Equal(t, exp, result, "GetOpenOrders should decode every field")
 }
@@ -1351,20 +1351,20 @@ func TestGetAllOrders(t *testing.T) {
 	result, err := ex.GetAllOrders(t.Context(), currency.NewPair(currency.LTC, currency.BTC), time.Time{}, time.Time{}, 500)
 	require.NoError(t, err, "GetAllOrders must not error")
 	exp := []*OrderDetail{{
-		Symbol:        "LTCBTC",
-		OrderID:       "1",
-		OrderListID:   -1,
-		Price:         0.1,
-		OrigQty:       1,
-		Type:          "LIMIT",
-		Side:          "BUY",
-		ClientOrderID: "myOrder1",
-		TimeInForce:   "GTC",
-		Status:        "NEW",
-		StopPrice:     0.09,
-		Time:          types.Time(time.UnixMilli(1499827319559)),
-		UpdateTime:    types.Time(time.UnixMilli(1499827319559)),
-		IsWorking:     true,
+		Symbol:           "LTCBTC",
+		OrderID:          "1",
+		OrderListID:      -1,
+		Price:            0.1,
+		OriginalQuantity: 1,
+		Type:             "LIMIT",
+		Side:             "BUY",
+		ClientOrderID:    "myOrder1",
+		TimeInForce:      "GTC",
+		Status:           "NEW",
+		StopPrice:        0.09,
+		Time:             types.Time(time.UnixMilli(1499827319559)),
+		UpdateTime:       types.Time(time.UnixMilli(1499827319559)),
+		IsWorking:        true,
 	}}
 	assert.Equal(t, exp, result, "GetAllOrders should decode every field")
 }

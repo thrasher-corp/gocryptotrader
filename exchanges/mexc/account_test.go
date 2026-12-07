@@ -391,7 +391,7 @@ func TestGetSymbolTradingFee(t *testing.T) {
 		return
 	}
 	exp := &SymbolCommissionFee{
-		Data:      CommissionRate{MakerCommission: 0.0002, TakerCommission: 0.0005, RPIMakerCommission: 0.0001},
+		Data:      CommissionRate{MakerCommission: 0.0002, TakerCommission: 0.0005, RetailPriceImprovementMakerCommission: 0.0001},
 		Message:   "success",
 		Timestamp: types.Time(time.UnixMilli(1781149594924)),
 	}

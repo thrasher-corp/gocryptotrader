@@ -7,16 +7,16 @@ import (
 
 // UniversalTransferHistoryData represents a universal asset transfer history detail
 type UniversalTransferHistoryData struct {
-	TranID          string        `json:"tranId"`
-	ClientTranID    string        `json:"clientTranId"`
-	Asset           currency.Code `json:"asset"`
-	Amount          types.Number  `json:"amount"`
-	FromAccountType string        `json:"fromAccountType"`
-	ToAccountType   string        `json:"toAccountType"`
-	FromSymbol      string        `json:"fromSymbol"`
-	ToSymbol        string        `json:"toSymbol"`
-	Status          string        `json:"status"`
-	Timestamp       types.Time    `json:"timestamp"`
+	TransactionID       string        `json:"tranId"`
+	ClientTransactionID string        `json:"clientTranId"`
+	Asset               currency.Code `json:"asset"`
+	Amount              types.Number  `json:"amount"`
+	FromAccountType     string        `json:"fromAccountType"`
+	ToAccountType       string        `json:"toAccountType"`
+	FromSymbol          string        `json:"fromSymbol"`
+	ToSymbol            string        `json:"toSymbol"`
+	Status              string        `json:"status"`
+	Timestamp           types.Time    `json:"timestamp"`
 
 	// Used with sub-account universal asset transfers
 	FromAccount string `json:"fromAccount"`

@@ -35,7 +35,7 @@ func TestCreateBrokerSubAccount(t *testing.T) {
 			body, _ = io.ReadAll(r.Body)
 			_, _ = w.Write([]byte(`{}`))
 		}))
-		_, err := e.CreateBrokerSubAccount(t.Context(), &BrokerSubAccountCreationParams{SubAccount: "sub1", Note: "note1"})
+		_, err := e.CreateBrokerSubAccount(t.Context(), &BrokerSubAccountCreationRequest{SubAccount: "sub1", Note: "note1"})
 		require.NoError(t, err, "CreateBrokerSubAccount must not error")
 		assert.JSONEq(t, `{"subAccount":"sub1","note":"note1"}`, string(body), "the body should carry subAccount and note")
 	})
@@ -46,7 +46,7 @@ func TestCreateBrokerSubAccount(t *testing.T) {
 		// A sub-account name can be taken once only
 		subAccount, note := "gct"+strconv.FormatInt(time.Now().UnixMilli(), 36), "created by gct integration test"
 		before := time.Now()
-		result, err := ex.CreateBrokerSubAccount(t.Context(), &BrokerSubAccountCreationParams{SubAccount: subAccount, Note: note})
+		result, err := ex.CreateBrokerSubAccount(t.Context(), &BrokerSubAccountCreationRequest{SubAccount: subAccount, Note: note})
 		skipIfAccountCannot(t, err)
 		require.NoError(t, err, "CreateBrokerSubAccount must not error")
 		require.NotNil(t, result, "CreateBrokerSubAccount must return a result")
@@ -59,9 +59,9 @@ func TestCreateBrokerSubAccount(t *testing.T) {
 
 	_, err := e.CreateBrokerSubAccount(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "a nil request must be rejected")
-	_, err = e.CreateBrokerSubAccount(t.Context(), &BrokerSubAccountCreationParams{Note: "note"})
+	_, err = e.CreateBrokerSubAccount(t.Context(), &BrokerSubAccountCreationRequest{Note: "note"})
 	require.ErrorIs(t, err, errInvalidSubAccountName, "a missing sub-account name must be rejected")
-	_, err = e.CreateBrokerSubAccount(t.Context(), &BrokerSubAccountCreationParams{SubAccount: "sub1"})
+	_, err = e.CreateBrokerSubAccount(t.Context(), &BrokerSubAccountCreationRequest{SubAccount: "sub1"})
 	require.ErrorIs(t, err, errInvalidSubAccountNote, "a missing note must be rejected")
 
 	ex := testExchangeFor(t, spotHandler(t, spotRoute{
@@ -70,7 +70,7 @@ func TestCreateBrokerSubAccount(t *testing.T) {
 		body:   `{"subAccount":"mexc1","note":"1"}`,
 		reply:  `{"code":"0","message":"","data":[{"subAccount":"mexc1","note":"1","timestamp":"1597026383085"}]}`,
 	}), liveUnavailable)
-	result, err := ex.CreateBrokerSubAccount(t.Context(), &BrokerSubAccountCreationParams{SubAccount: "mexc1", Note: "1"})
+	result, err := ex.CreateBrokerSubAccount(t.Context(), &BrokerSubAccountCreationRequest{SubAccount: "mexc1", Note: "1"})
 	require.NoError(t, err, "CreateBrokerSubAccount must not error")
 	exp := &BrokerSubAccounts{
 		Code: "0",
@@ -168,12 +168,12 @@ func TestCreateBrokerSubAccountAPIKey(t *testing.T) {
 	t.Parallel()
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
-		ex := liveExchange(t, liveReadOnly)
+		ex := liveExchange(t, liveManipulatesOrders)
 		sharedtestvalues.SkipTestIfCredentialsUnset(t, ex, canManipulateAPIEndpoints)
 		subAccount := liveBrokerSubAccount(t, ex)
 		ctx := context.WithoutCancel(t.Context())
 		before := time.Now()
-		result, err := ex.CreateBrokerSubAccountAPIKey(t.Context(), &BrokerSubAccountAPIKeyParams{
+		result, err := ex.CreateBrokerSubAccountAPIKey(t.Context(), &BrokerSubAccountAPIKeyCreationRequest{
 			SubAccount:  subAccount,
 			Permissions: []string{"SPOT_ACCOUNT_READ", "SPOT_ACCOUNT_WRITE"},
 			Note:        "note-here",
@@ -181,20 +181,20 @@ func TestCreateBrokerSubAccountAPIKey(t *testing.T) {
 		require.NoError(t, err, "CreateBrokerSubAccountAPIKey must not error")
 		require.NotNil(t, result, "CreateBrokerSubAccountAPIKey must return the key")
 		t.Cleanup(func() {
-			_, err := ex.DeleteBrokerAPIKeySubAccount(ctx, &BrokerSubAccountAPIKeyDeletionParams{SubAccount: subAccount, APIKey: result.APIkey})
+			_, err := ex.DeleteBrokerAPIKeySubAccount(ctx, &BrokerSubAccountAPIKeyDeletionRequest{SubAccount: subAccount, APIKey: result.APIKey})
 			assert.NoError(t, err, "DeleteBrokerAPIKeySubAccount should delete the key created")
 		})
 		assert.Equal(t, subAccount, result.SubAccount, "the key should be created for the sub-account asked for")
 		assert.Equal(t, "SPOT_ACCOUNT_READ,SPOT_ACCOUNT_WRITE", result.Permissions, "the key should carry the permissions asked for")
 		assert.Equal(t, "note-here", result.Note, "the key should carry the note asked for")
-		assert.NotEmpty(t, result.APIkey, "the key should be returned")
+		assert.NotEmpty(t, result.APIKey, "the key should be returned")
 		assert.NotEmpty(t, result.SecretKey, "the key's secret should be returned")
 		assert.WithinRange(t, result.CreateTime.Time(), before.Add(-10*time.Second), time.Now().Add(10*time.Second), "the key should be created at the time of the call")
 	})
 
 	_, err := e.CreateBrokerSubAccountAPIKey(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "CreateBrokerSubAccountAPIKey must refuse a nil request")
-	arg := &BrokerSubAccountAPIKeyParams{
+	arg := &BrokerSubAccountAPIKeyCreationRequest{
 		IP: []string{"127.0.0.1"},
 	}
 	_, err = e.CreateBrokerSubAccountAPIKey(t.Context(), arg)
@@ -215,7 +215,7 @@ func TestCreateBrokerSubAccountAPIKey(t *testing.T) {
 		reply: `{"subAccount":"4Eb8rPPhpsAL","permissions":"SPOT_ACCOUNT_READ,SPOT_ACCOUNT_WRITE","note":"note2",` +
 			`"apiKey":"mx0npKfh57kEEVmyLa","secretKey":"51f38875ebe0475dad6236783a95cc19","ip":"1.1.1.1,2.2.2.2","createTime":1646291300120}`,
 	}), liveUnavailable)
-	result, err := ex.CreateBrokerSubAccountAPIKey(t.Context(), &BrokerSubAccountAPIKeyParams{
+	result, err := ex.CreateBrokerSubAccountAPIKey(t.Context(), &BrokerSubAccountAPIKeyCreationRequest{
 		SubAccount:  "4Eb8rPPhpsAL",
 		Permissions: []string{"SPOT_ACCOUNT_READ", "SPOT_ACCOUNT_WRITE"},
 		IP:          []string{"1.1.1.1", "2.2.2.2"},
@@ -226,7 +226,7 @@ func TestCreateBrokerSubAccountAPIKey(t *testing.T) {
 		SubAccount:  "4Eb8rPPhpsAL",
 		Permissions: "SPOT_ACCOUNT_READ,SPOT_ACCOUNT_WRITE",
 		Note:        "note2",
-		APIkey:      "mx0npKfh57kEEVmyLa",
+		APIKey:      "mx0npKfh57kEEVmyLa",
 		SecretKey:   "51f38875ebe0475dad6236783a95cc19",
 		CreateTime:  types.Time(time.UnixMilli(1646291300120)),
 		IP:          "1.1.1.1,2.2.2.2",
@@ -245,7 +245,7 @@ func TestGetBrokerSubAccountAPIKey(t *testing.T) {
 		require.NotNil(t, result, "GetBrokerSubAccountAPIKey must return a result")
 		for _, key := range result.SubAccount {
 			require.NotNil(t, key, "a key must not be null")
-			assert.NotEmpty(t, key.APIkey, "every key should be returned")
+			assert.NotEmpty(t, key.APIKey, "every key should be returned")
 			assert.NotEmpty(t, key.Permissions, "every key should carry its permissions")
 			assert.WithinRange(t, key.CreateTime.Time(), rebateMEXCOpened, time.Now(), "every key should be created after MEXC opened and before the call")
 			if key.IP == "" {
@@ -274,14 +274,14 @@ func TestGetBrokerSubAccountAPIKey(t *testing.T) {
 	exp := &BrokerSubAccountAPIKeys{SubAccount: []*BrokerSubAccountAPIKey{
 		{
 			Note:        "v5",
-			APIkey:      "arg13sdfgs",
+			APIKey:      "arg13sdfgs",
 			Permissions: "SPOT_ACCOUNT_READ,SPOT_ACCOUNT_WRITE",
 			IP:          "1.1.1.1,2.2.2.2",
 			CreateTime:  types.Time(time.UnixMilli(1597026383085)),
 		},
 		{
 			Note:        "v5.1",
-			APIkey:      "arg13sdfgs",
+			APIKey:      "arg13sdfgs",
 			Permissions: "read_only",
 			IP:          "1.1.1.1,2.2.2.2",
 			CreateTime:  types.Time(time.UnixMilli(1597026383085)),
@@ -298,10 +298,10 @@ func TestBrokerSubAccountAPIKeyUnmarshalJSON(t *testing.T) {
 		data string
 		exp  BrokerSubAccountAPIKey
 	}{
-		{name: "createTime", data: `{"apiKey":"key","createTime":1646291300120}`, exp: BrokerSubAccountAPIKey{APIkey: "key", CreateTime: created}},
-		{name: "creatTime", data: `{"apiKey":"key","creatTime":1646291300120}`, exp: BrokerSubAccountAPIKey{APIkey: "key", CreateTime: created}},
+		{name: "createTime", data: `{"apiKey":"key","createTime":1646291300120}`, exp: BrokerSubAccountAPIKey{APIKey: "key", CreateTime: created}},
+		{name: "creatTime", data: `{"apiKey":"key","creatTime":1646291300120}`, exp: BrokerSubAccountAPIKey{APIKey: "key", CreateTime: created}},
 		{name: "createTime ahead of creatTime", data: `{"createTime":1646291300120,"creatTime":1597026383085}`, exp: BrokerSubAccountAPIKey{CreateTime: created}},
-		{name: "no creation time", data: `{"apiKey":"key","note":"v5"}`, exp: BrokerSubAccountAPIKey{APIkey: "key", Note: "v5"}},
+		{name: "no creation time", data: `{"apiKey":"key","note":"v5"}`, exp: BrokerSubAccountAPIKey{APIKey: "key", Note: "v5"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -343,17 +343,17 @@ func TestDeleteBrokerAPIKeySubAccount(t *testing.T) {
 	t.Parallel()
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
-		ex := liveExchange(t, liveReadOnly)
+		ex := liveExchange(t, liveManipulatesOrders)
 		sharedtestvalues.SkipTestIfCredentialsUnset(t, ex, canManipulateAPIEndpoints)
 		subAccount := liveBrokerSubAccount(t, ex)
-		key, err := ex.CreateBrokerSubAccountAPIKey(t.Context(), &BrokerSubAccountAPIKeyParams{
+		key, err := ex.CreateBrokerSubAccountAPIKey(t.Context(), &BrokerSubAccountAPIKeyCreationRequest{
 			SubAccount:  subAccount,
 			Permissions: []string{"SPOT_ACCOUNT_READ"},
 			Note:        "deleted by gct integration test",
 		})
 		require.NoError(t, err, "CreateBrokerSubAccountAPIKey must create a key to delete")
 		require.NotNil(t, key, "CreateBrokerSubAccountAPIKey must return the key to delete")
-		result, err := ex.DeleteBrokerAPIKeySubAccount(t.Context(), &BrokerSubAccountAPIKeyDeletionParams{SubAccount: subAccount, APIKey: key.APIkey})
+		result, err := ex.DeleteBrokerAPIKeySubAccount(t.Context(), &BrokerSubAccountAPIKeyDeletionRequest{SubAccount: subAccount, APIKey: key.APIKey})
 		require.NoError(t, err, "DeleteBrokerAPIKeySubAccount must not error")
 		assert.Equal(t, subAccount, result, "the sub-account whose key was deleted should be returned")
 	})
@@ -361,11 +361,11 @@ func TestDeleteBrokerAPIKeySubAccount(t *testing.T) {
 	unsent := newUnsentTestExchange(t)
 	_, err := unsent.DeleteBrokerAPIKeySubAccount(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "DeleteBrokerAPIKeySubAccount must refuse a nil request before sending it")
-	_, err = unsent.DeleteBrokerAPIKeySubAccount(t.Context(), &BrokerSubAccountAPIKeyDeletionParams{})
+	_, err = unsent.DeleteBrokerAPIKeySubAccount(t.Context(), &BrokerSubAccountAPIKeyDeletionRequest{})
 	require.ErrorIs(t, err, errInvalidSubAccountName, "DeleteBrokerAPIKeySubAccount must refuse an empty request before sending it")
-	_, err = unsent.DeleteBrokerAPIKeySubAccount(t.Context(), &BrokerSubAccountAPIKeyDeletionParams{APIKey: "api-key-here"})
+	_, err = unsent.DeleteBrokerAPIKeySubAccount(t.Context(), &BrokerSubAccountAPIKeyDeletionRequest{APIKey: "api-key-here"})
 	require.ErrorIs(t, err, errInvalidSubAccountName, "DeleteBrokerAPIKeySubAccount must refuse a request naming no sub-account before sending it")
-	_, err = unsent.DeleteBrokerAPIKeySubAccount(t.Context(), &BrokerSubAccountAPIKeyDeletionParams{SubAccount: "sub-account-detail-here"})
+	_, err = unsent.DeleteBrokerAPIKeySubAccount(t.Context(), &BrokerSubAccountAPIKeyDeletionRequest{SubAccount: "sub-account-detail-here"})
 	require.ErrorIs(t, err, errAPIKeyMissing, "DeleteBrokerAPIKeySubAccount must refuse a request naming no API key before sending it")
 
 	ex := testExchangeFor(t, spotHandler(t, spotRoute{
@@ -374,7 +374,7 @@ func TestDeleteBrokerAPIKeySubAccount(t *testing.T) {
 		body:   `{"subAccount":"mexc1","apiKey":"arg13sdfgs"}`,
 		reply:  `{"subAccount":"mexc1"}`,
 	}), liveUnavailable)
-	result, err := ex.DeleteBrokerAPIKeySubAccount(t.Context(), &BrokerSubAccountAPIKeyDeletionParams{SubAccount: "mexc1", APIKey: "arg13sdfgs"})
+	result, err := ex.DeleteBrokerAPIKeySubAccount(t.Context(), &BrokerSubAccountAPIKeyDeletionRequest{SubAccount: "mexc1", APIKey: "arg13sdfgs"})
 	require.NoError(t, err, "DeleteBrokerAPIKeySubAccount must not error")
 	assert.Equal(t, "mexc1", result, "DeleteBrokerAPIKeySubAccount should return the sub-account the reply names")
 }
@@ -389,7 +389,7 @@ func TestGenerateBrokerSubAccountDepositAddress(t *testing.T) {
 			body, _ = io.ReadAll(r.Body)
 			_, _ = w.Write([]byte(`{}`))
 		}))
-		_, err := e.GenerateBrokerSubAccountDepositAddress(t.Context(), &BrokerSubAccountDepositAddressCreationParams{Coin: currency.USDT, Network: "TRC20"})
+		_, err := e.GenerateBrokerSubAccountDepositAddress(t.Context(), &BrokerSubAccountDepositAddressCreationRequest{Coin: currency.USDT, Network: "TRC20"})
 		require.NoError(t, err, "GenerateBrokerSubAccountDepositAddress must not error")
 		assert.JSONEq(t, `{"coin":"USDT","network":"TRC20"}`, string(body), "the body should carry coin and network")
 	})
@@ -397,7 +397,7 @@ func TestGenerateBrokerSubAccountDepositAddress(t *testing.T) {
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
 		ex := liveExchange(t, liveManipulatesOrders)
-		result, err := ex.GenerateBrokerSubAccountDepositAddress(t.Context(), &BrokerSubAccountDepositAddressCreationParams{Coin: currency.ETH, Network: "ERC20"})
+		result, err := ex.GenerateBrokerSubAccountDepositAddress(t.Context(), &BrokerSubAccountDepositAddressCreationRequest{Coin: currency.ETH, Network: "ERC20"})
 		skipIfAccountCannot(t, err)
 		require.NoError(t, err, "GenerateBrokerSubAccountDepositAddress must not error")
 		require.NotNil(t, result, "GenerateBrokerSubAccountDepositAddress must return the address")
@@ -408,9 +408,9 @@ func TestGenerateBrokerSubAccountDepositAddress(t *testing.T) {
 
 	_, err := e.GenerateBrokerSubAccountDepositAddress(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GenerateBrokerSubAccountDepositAddress must refuse a nil request")
-	_, err = e.GenerateBrokerSubAccountDepositAddress(t.Context(), &BrokerSubAccountDepositAddressCreationParams{Network: "ERC20"})
+	_, err = e.GenerateBrokerSubAccountDepositAddress(t.Context(), &BrokerSubAccountDepositAddressCreationRequest{Network: "ERC20"})
 	require.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "GenerateBrokerSubAccountDepositAddress must refuse a request naming no coin")
-	_, err = e.GenerateBrokerSubAccountDepositAddress(t.Context(), &BrokerSubAccountDepositAddressCreationParams{Coin: currency.ETH})
+	_, err = e.GenerateBrokerSubAccountDepositAddress(t.Context(), &BrokerSubAccountDepositAddressCreationRequest{Coin: currency.ETH})
 	require.ErrorIs(t, err, errNetworkNameRequired, "GenerateBrokerSubAccountDepositAddress must refuse a request naming no network")
 
 	ex := testExchangeFor(t, spotHandler(t, spotRoute{
@@ -419,7 +419,7 @@ func TestGenerateBrokerSubAccountDepositAddress(t *testing.T) {
 		body:   `{"coin":"USDT","network":"ERC-20"}`,
 		reply:  `{"address":"TDunhSa7jkTNuKrusUTU1MUHtqXoBPKETV","coin":"USDT","network":"ERC-20","memo":""}`,
 	}), liveUnavailable)
-	result, err := ex.GenerateBrokerSubAccountDepositAddress(t.Context(), &BrokerSubAccountDepositAddressCreationParams{Coin: currency.USDT, Network: "ERC-20"})
+	result, err := ex.GenerateBrokerSubAccountDepositAddress(t.Context(), &BrokerSubAccountDepositAddressCreationRequest{Coin: currency.USDT, Network: "ERC-20"})
 	require.NoError(t, err, "GenerateBrokerSubAccountDepositAddress must not error")
 	exp := &BrokerSubAccountDepositAddress{Address: "TDunhSa7jkTNuKrusUTU1MUHtqXoBPKETV", Coin: currency.USDT, Network: "ERC-20"}
 	assert.Equal(t, exp, result, "GenerateBrokerSubAccountDepositAddress should decode every field")

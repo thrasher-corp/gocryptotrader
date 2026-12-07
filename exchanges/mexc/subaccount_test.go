@@ -529,7 +529,7 @@ func TestGetSubAccountUniversalTransferHistory(t *testing.T) {
 		skipIfAccountCannot(t, err)
 		require.NoError(t, err, "GetSubAccountUniversalTransferHistory must not error")
 		require.NotNil(t, result, "GetSubAccountUniversalTransferHistory must return a result")
-		if result.TranID == "" {
+		if result.TransactionID == "" {
 			t.Skip("the master account made no transfer to the sub-account in the window")
 		}
 		assert.Equal(t, liveSubAccount, result.ToAccount, "the transfer should be to the sub-account asked for")
@@ -579,18 +579,18 @@ func TestGetSubAccountUniversalTransferHistory(t *testing.T) {
 	})
 	require.NoError(t, err, "GetSubAccountUniversalTransferHistory must not error")
 	exp := &UniversalTransferHistoryData{
-		TranID:          "11945860693",
-		ClientTranID:    "test",
-		Asset:           currency.BTC,
-		Amount:          0.1,
-		FromAccountType: "SPOT",
-		ToAccountType:   "FUTURE",
-		FromSymbol:      "SPOT",
-		ToSymbol:        "FUTURE",
-		Status:          "SUCCESS",
-		Timestamp:       types.Time(time.UnixMilli(1544433325000)),
-		FromAccount:     "master@test.com",
-		ToAccount:       "subaccount1@test.com",
+		TransactionID:       "11945860693",
+		ClientTransactionID: "test",
+		Asset:               currency.BTC,
+		Amount:              0.1,
+		FromAccountType:     "SPOT",
+		ToAccountType:       "FUTURE",
+		FromSymbol:          "SPOT",
+		ToSymbol:            "FUTURE",
+		Status:              "SUCCESS",
+		Timestamp:           types.Time(time.UnixMilli(1544433325000)),
+		FromAccount:         "master@test.com",
+		ToAccount:           "subaccount1@test.com",
 	}
 	assert.Equal(t, exp, result, "GetSubAccountUniversalTransferHistory should decode every field")
 }

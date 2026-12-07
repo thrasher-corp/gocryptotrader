@@ -23,24 +23,24 @@ type OrderDetail struct {
 	Symbol  string `json:"symbol"`
 	OrderID string `json:"orderId"`
 	// signed: -1 when the order is not part of an order list
-	OrderListID         int64        `json:"orderListId"`
-	Price               types.Number `json:"price"`
-	OrigQty             types.Number `json:"origQty"`
-	Type                string       `json:"type"`
-	Side                string       `json:"side"`
-	TransactTime        types.Time   `json:"transactTime"`
-	ClientOrderID       string       `json:"clientOrderId"`
-	ExecutedQty         types.Number `json:"executedQty"`
-	CummulativeQuoteQty types.Number `json:"cummulativeQuoteQty"`
-	TimeInForce         string       `json:"timeInForce"`
-	Status              string       `json:"status"`
-	OrigClientOrderID   string       `json:"origClientOrderId"`
-	StopPrice           types.Number `json:"stopPrice"`
-	IcebergQuantity     types.Number `json:"icebergQty"`
-	Time                types.Time   `json:"time"`
-	UpdateTime          types.Time   `json:"updateTime"`
-	IsWorking           bool         `json:"isWorking"`
-	OrigQuoteOrderQty   types.Number `json:"origQuoteOrderQty"`
+	OrderListID                int64        `json:"orderListId"`
+	Price                      types.Number `json:"price"`
+	OriginalQuantity           types.Number `json:"origQty"`
+	Type                       string       `json:"type"`
+	Side                       string       `json:"side"`
+	TransactTime               types.Time   `json:"transactTime"`
+	ClientOrderID              string       `json:"clientOrderId"`
+	ExecutedQuantity           types.Number `json:"executedQty"`
+	CummulativeQuoteQuantity   types.Number `json:"cummulativeQuoteQty"`
+	TimeInForce                string       `json:"timeInForce"`
+	Status                     string       `json:"status"`
+	OriginalClientOrderID      string       `json:"origClientOrderId"`
+	StopPrice                  types.Number `json:"stopPrice"`
+	IcebergQuantity            types.Number `json:"icebergQty"`
+	Time                       types.Time   `json:"time"`
+	UpdateTime                 types.Time   `json:"updateTime"`
+	IsWorking                  bool         `json:"isWorking"`
+	OriginalQuoteOrderQuantity types.Number `json:"origQuoteOrderQty"`
 	// SelfTradePreventionMode is the self-trade prevention mode the order was placed with: empty (none),
 	// cancel_maker, cancel_taker or cancel_both.
 	SelfTradePreventionMode string `json:"stpMode"`
@@ -64,19 +64,19 @@ type BatchOrderResult struct {
 	OrderDetail
 	NewClientOrderID string `json:"newClientOrderId"`
 	// signed: the venue's status codes include negatives, e.g. -1121 for an invalid symbol
-	Code int64  `json:"code"`
-	Msg  string `json:"msg"`
+	Code    int64  `json:"code"`
+	Message string `json:"msg"`
 }
 
-// BatchOrderCreationParam represents a batch order creation parameter
-type BatchOrderCreationParam struct {
-	OrderType        string        `json:"type"`
-	Price            types.Number  `json:"price,omitempty"`
-	Quantity         types.Number  `json:"quantity,omitempty"`
-	QuoteOrderQty    types.Number  `json:"quoteOrderQty,omitempty"`
-	Symbol           currency.Pair `json:"symbol"`
-	Side             string        `json:"side,omitempty"`
-	NewClientOrderID string        `json:"newClientOrderId,omitempty"`
+// BatchOrderCreationRequest represents a batch order creation parameter
+type BatchOrderCreationRequest struct {
+	OrderType          string        `json:"type"`
+	Price              types.Number  `json:"price,omitempty"`
+	Quantity           types.Number  `json:"quantity,omitempty"`
+	QuoteOrderQuantity types.Number  `json:"quoteOrderQty,omitempty"`
+	Symbol             currency.Pair `json:"symbol"`
+	Side               string        `json:"side,omitempty"`
+	NewClientOrderID   string        `json:"newClientOrderId,omitempty"`
 	// SelfTradePreventionMode selects self-trade prevention for the order: cancel_maker, cancel_taker or
 	// cancel_both. Left empty the venue applies no self-trade restriction.
 	SelfTradePreventionMode string `json:"stpMode,omitempty"`

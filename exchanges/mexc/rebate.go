@@ -13,10 +13,8 @@ import (
 
 // GetRebateHistoryRecords retrieves a rebate history record
 func (e *Exchange) GetRebateHistoryRecords(ctx context.Context, startTime, endTime time.Time, page uint64) (*RebateHistory, error) {
-	if !startTime.IsZero() && !endTime.IsZero() {
-		if err := common.StartEndTimeCheck(startTime, endTime); err != nil {
-			return nil, err
-		}
+	if err := common.StartEndTimeCheckSkipZero(startTime, endTime); err != nil {
+		return nil, err
 	}
 	params := url.Values{}
 	if !startTime.IsZero() {
@@ -35,10 +33,8 @@ func (e *Exchange) GetRebateHistoryRecords(ctx context.Context, startTime, endTi
 
 // GetRebateRecordsDetail retrieves a rebate record detail
 func (e *Exchange) GetRebateRecordsDetail(ctx context.Context, startTime, endTime time.Time, page uint64) (*RebateRecordDetail, error) {
-	if !startTime.IsZero() && !endTime.IsZero() {
-		if err := common.StartEndTimeCheck(startTime, endTime); err != nil {
-			return nil, err
-		}
+	if err := common.StartEndTimeCheckSkipZero(startTime, endTime); err != nil {
+		return nil, err
 	}
 	params := url.Values{}
 	if !startTime.IsZero() {
@@ -57,10 +53,8 @@ func (e *Exchange) GetRebateRecordsDetail(ctx context.Context, startTime, endTim
 
 // GetSelfRebateRecordsDetail retrieves self rebate records details
 func (e *Exchange) GetSelfRebateRecordsDetail(ctx context.Context, startTime, endTime time.Time, page uint64) (*RebateRecordDetail, error) {
-	if !startTime.IsZero() && !endTime.IsZero() {
-		if err := common.StartEndTimeCheck(startTime, endTime); err != nil {
-			return nil, err
-		}
+	if err := common.StartEndTimeCheckSkipZero(startTime, endTime); err != nil {
+		return nil, err
 	}
 	params := url.Values{}
 	if !startTime.IsZero() {
@@ -88,10 +82,8 @@ func (e *Exchange) GetAffiliateCommissionRecord(ctx context.Context, req *Affili
 	if err := common.NilGuard(req); err != nil {
 		return nil, err
 	}
-	if !req.StartTime.IsZero() && !req.EndTime.IsZero() {
-		if err := common.StartEndTimeCheck(req.StartTime, req.EndTime); err != nil {
-			return nil, err
-		}
+	if err := common.StartEndTimeCheckSkipZero(req.StartTime, req.EndTime); err != nil {
+		return nil, err
 	}
 	params := url.Values{}
 	if !req.StartTime.IsZero() {
@@ -119,10 +111,8 @@ func (e *Exchange) GetAffiliateCommissionRecord(ctx context.Context, req *Affili
 
 // GetAffiliateWithdrawRecord retrieves affiliate withdrawal records
 func (e *Exchange) GetAffiliateWithdrawRecord(ctx context.Context, startTime, endTime time.Time, page, pageSize uint64) (*AffiliateWithdrawRecords, error) {
-	if !startTime.IsZero() && !endTime.IsZero() {
-		if err := common.StartEndTimeCheck(startTime, endTime); err != nil {
-			return nil, err
-		}
+	if err := common.StartEndTimeCheckSkipZero(startTime, endTime); err != nil {
+		return nil, err
 	}
 	params := url.Values{}
 	if !startTime.IsZero() {
@@ -147,10 +137,8 @@ func (e *Exchange) GetAffiliateCommissionDetailRecord(ctx context.Context, req *
 	if err := common.NilGuard(req); err != nil {
 		return nil, err
 	}
-	if !req.StartTime.IsZero() && !req.EndTime.IsZero() {
-		if err := common.StartEndTimeCheck(req.StartTime, req.EndTime); err != nil {
-			return nil, err
-		}
+	if err := common.StartEndTimeCheckSkipZero(req.StartTime, req.EndTime); err != nil {
+		return nil, err
 	}
 	params := url.Values{}
 	if !req.StartTime.IsZero() {
@@ -166,9 +154,8 @@ func (e *Exchange) GetAffiliateCommissionDetailRecord(ctx context.Context, req *
 	if req.InviteCode != "" {
 		params.Set("inviteCode", req.InviteCode)
 	}
-	if req.CommissionType != 0 {
-		// MEXC names this filter type, not commissionType
-		params.Set("type", strconv.FormatUint(req.CommissionType, 10))
+	if req.Type != 0 {
+		params.Set("type", strconv.FormatUint(req.Type, 10))
 	}
 	if req.Page > 0 {
 		params.Set("page", strconv.FormatUint(req.Page, 10))
@@ -182,10 +169,8 @@ func (e *Exchange) GetAffiliateCommissionDetailRecord(ctx context.Context, req *
 
 // GetAffiliateCampaignData retrieves an affiliate campaign data
 func (e *Exchange) GetAffiliateCampaignData(ctx context.Context, startTime, endTime time.Time, page, pageSize uint64) (*AffiliateCampaignData, error) {
-	if !startTime.IsZero() && !endTime.IsZero() {
-		if err := common.StartEndTimeCheck(startTime, endTime); err != nil {
-			return nil, err
-		}
+	if err := common.StartEndTimeCheckSkipZero(startTime, endTime); err != nil {
+		return nil, err
 	}
 	params := url.Values{}
 	if !startTime.IsZero() {
@@ -210,10 +195,8 @@ func (e *Exchange) GetAffiliateReferralData(ctx context.Context, req *AffiliateR
 	if err := common.NilGuard(req); err != nil {
 		return nil, err
 	}
-	if !req.StartTime.IsZero() && !req.EndTime.IsZero() {
-		if err := common.StartEndTimeCheck(req.StartTime, req.EndTime); err != nil {
-			return nil, err
-		}
+	if err := common.StartEndTimeCheckSkipZero(req.StartTime, req.EndTime); err != nil {
+		return nil, err
 	}
 	params := url.Values{}
 	if !req.StartTime.IsZero() {
@@ -244,10 +227,8 @@ func (e *Exchange) GetSubAffiliateData(ctx context.Context, req *SubAffiliateDat
 	if err := common.NilGuard(req); err != nil {
 		return nil, err
 	}
-	if !req.StartTime.IsZero() && !req.EndTime.IsZero() {
-		if err := common.StartEndTimeCheck(req.StartTime, req.EndTime); err != nil {
-			return nil, err
-		}
+	if err := common.StartEndTimeCheckSkipZero(req.StartTime, req.EndTime); err != nil {
+		return nil, err
 	}
 	params := url.Values{}
 	if !req.StartTime.IsZero() {

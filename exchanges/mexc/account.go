@@ -56,6 +56,7 @@ func (e *Exchange) SetAPIKeyInfo(ctx context.Context, apiKey string, ipWhiteList
 		params.Set("note", note)
 	}
 	var resp *APIKeyInfo
+	// Not retried: a timed-out attempt may already have been applied, and a retry would repeat it
 	return resp, e.SendHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestSpot, setAPIKeyInfoEPL, http.MethodPost, "apiKeyInfo", params, nil, &resp, true)
 }
 
@@ -82,6 +83,7 @@ func (e *Exchange) EnableMXDeduct(ctx context.Context, mxDeductEnable bool) (*MX
 		params.Set("mxDeductEnable", "false")
 	}
 	var resp *MXDeductResponse
+	// Not retried: a timed-out attempt may already have been applied, and a retry would repeat it
 	return resp, e.SendHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestSpot, enableMXDeductEPL, http.MethodPost, "mxDeduct/enable", params, nil, &resp, true)
 }
 
@@ -113,6 +115,7 @@ func (e *Exchange) CreateSelfTradePreventionGroup(ctx context.Context, name stri
 	var resp struct {
 		Data *SelfTradePreventionGroup `json:"data"`
 	}
+	// Not retried: a timed-out attempt may already have been applied, and a retry would repeat it
 	return resp.Data, e.SendHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestSpot, createSelfTradePreventionGroupEPL, http.MethodPost, "strategy/group", params, nil, &resp, true)
 }
 
@@ -140,6 +143,7 @@ func (e *Exchange) DeleteSelfTradePreventionGroup(ctx context.Context, groupID s
 	var resp struct {
 		Data bool `json:"data"`
 	}
+	// Not retried: a timed-out attempt may already have been applied, and a retry would repeat it
 	return resp.Data, e.SendHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestSpot, deleteSelfTradePreventionGroupEPL, http.MethodDelete, "strategy/group", params, nil, &resp, true)
 }
 
@@ -152,6 +156,7 @@ func (e *Exchange) AddSelfTradePreventionGroupUIDs(ctx context.Context, groupID 
 	var resp struct {
 		Data *SelfTradePreventionGroup `json:"data"`
 	}
+	// Not retried: a timed-out attempt may already have been applied, and a retry would repeat it
 	return resp.Data, e.SendHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestSpot, addSelfTradePreventionGroupUIDsEPL, http.MethodPost, "strategy/group/uid", params, nil, &resp, true)
 }
 
@@ -165,6 +170,7 @@ func (e *Exchange) DeleteSelfTradePreventionGroupUIDs(ctx context.Context, group
 	var resp struct {
 		Data bool `json:"data"`
 	}
+	// Not retried: a timed-out attempt may already have been applied, and a retry would repeat it
 	return resp.Data, e.SendHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestSpot, deleteSelfTradePreventionGroupUIDsEPL, http.MethodDelete, "strategy/group/uid", params, nil, &resp, true)
 }
 

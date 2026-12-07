@@ -9,6 +9,7 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -130,6 +131,7 @@ var (
 	errIncompleteOrderHistory               = errors.New("the order history cannot be read in full")
 	errOrderIDMissing                       = errors.New("order id missing")
 	errNumberNotFinite                      = errors.New("number not finite")
+	errUnreadReplyData                      = errors.New("reply carries data the request does not read")
 )
 
 // accountTypeParam renders an asset for the transfer endpoints. They accept SPOT and FUTURES in
@@ -178,7 +180,7 @@ func (e *Exchange) SendHTTPRequest(ctx context.Context, ep exchange.URL, epl req
 	// signing fields never accumulate across attempts. SendPayload already tags an authenticated
 	// failure with ErrAuthRequestFailed, so the error is returned unwrapped to keep the transport
 	// error matchable with errors.Is.
-	return e.SendPayload(ctx, epl, func() (*request.Item, error) {
+	if err := e.SendPayload(ctx, epl, func() (*request.Item, error) {
 		path := ePoint + versionStr + common.EncodeURLValues(requestPath, values)
 		if authed {
 			signed := url.Values{}
@@ -204,17 +206,46 @@ func (e *Exchange) SendHTTPRequest(ctx context.Context, ep exchange.URL, epl req
 			HTTPDebugging: e.HTTPDebugging,
 			HTTPRecording: e.HTTPRecording,
 		}, nil
-	}, authType)
+	}, authType); err != nil {
+		return err
+	}
+	if noReply(result) {
+		return common.ErrNoResponse
+	}
+	return nil
+}
+
+// noReply reports whether decoding a reply left a pointer result nil, as a null or absent reply does
+func noReply(result any) bool {
+	v := reflect.ValueOf(result)
+	return v.Kind() == reflect.Pointer && !v.IsNil() && v.Elem().Kind() == reflect.Pointer && v.Elem().IsNil()
+}
+
+// carriesData reports whether a reply's data holds a value, rather than being absent, null or an empty list or object
+func carriesData(data json.RawMessage) bool {
+	var value any
+	if err := json.Unmarshal(data, &value); err != nil {
+		return len(bytes.TrimSpace(data)) != 0
+	}
+	switch v := value.(type) {
+	case nil:
+		return false
+	case []any:
+		return len(v) != 0
+	case map[string]any:
+		return len(v) != 0
+	}
+	return true
 }
 
 // futuresResponse is the envelope of every futures REST reply. Data is kept raw until the reply is known to succeed,
 // as a refusal's data need not have the caller's type. Success is nil when a reply leaves it out
 type futuresResponse struct {
-	Success *bool           `json:"success"`
-	Code    uint64          `json:"code"`
-	Message string          `json:"message"`
-	Msg     string          `json:"msg"`
-	Data    json.RawMessage `json:"data"`
+	Success            *bool           `json:"success"`
+	Code               uint64          `json:"code"`
+	Message            string          `json:"message"`
+	AlternativeMessage string          `json:"msg"`
+	Data               json.RawMessage `json:"data"`
 }
 
 // encodeFuturesValues renders query values as the futures API signs them: sorted by key and URL encoded, with a
@@ -293,11 +324,17 @@ func (e *Exchange) sendFuturesHTTPRequestWithContentType(ctx context.Context, ep
 	if (resp.Success != nil && !*resp.Success) || (resp.Success == nil && resp.Code != 0 && resp.Code != 200) {
 		message := resp.Message
 		if message == "" {
-			message = resp.Msg
+			message = resp.AlternativeMessage
 		}
 		return fmt.Errorf("%w: code %d: %s", errFuturesRequestFailed, resp.Code, message)
 	}
-	if result == nil || len(resp.Data) == 0 {
+	if result == nil {
+		if carriesData(resp.Data) {
+			return fmt.Errorf("%w: %s", errUnreadReplyData, requestPath)
+		}
+		return nil
+	}
+	if len(resp.Data) == 0 {
 		return nil
 	}
 	if err := json.Unmarshal(resp.Data, result); err != nil {

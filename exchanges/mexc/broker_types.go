@@ -57,7 +57,7 @@ type BrokerSubAccountAPIKey struct {
 	SubAccount  string     `json:"subAccount"`
 	Permissions string     `json:"permissions"`
 	Note        string     `json:"note"`
-	APIkey      string     `json:"apikey"`
+	APIKey      string     `json:"apikey"`
 	SecretKey   string     `json:"secretKey"`
 	CreateTime  types.Time `json:"createTime"`
 	IP          string     `json:"ip"`
@@ -81,8 +81,8 @@ func (k *BrokerSubAccountAPIKey) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// BrokerSubAccountAPIKeyParams holds a broker subaccount API key creation parameters
-type BrokerSubAccountAPIKeyParams struct {
+// BrokerSubAccountAPIKeyCreationRequest holds a broker subaccount API key creation parameters
+type BrokerSubAccountAPIKeyCreationRequest struct {
 	SubAccount  string     `json:"subAccount"`
 	Permissions StringList `json:"permissions"`
 	IP          StringList `json:"ip,omitempty"`
@@ -103,15 +103,15 @@ type BrokerSubAccountAPIKeys struct {
 	SubAccount []*BrokerSubAccountAPIKey `json:"subAccount"`
 }
 
-// BrokerSubAccountAPIKeyDeletionParams holds request parameters for deleting a subaccount API key
-type BrokerSubAccountAPIKeyDeletionParams struct {
+// BrokerSubAccountAPIKeyDeletionRequest holds request parameters for deleting a subaccount API key
+type BrokerSubAccountAPIKeyDeletionRequest struct {
 	SubAccount string `json:"subAccount"`
 	APIKey     string `json:"apiKey"`
 }
 
-// BrokerSubAccountCreationParams holds request parameters for creating a broker sub-account. The
+// BrokerSubAccountCreationRequest holds request parameters for creating a broker sub-account. The
 // endpoint requires the sub-account name and note; the password is optional.
-type BrokerSubAccountCreationParams struct {
+type BrokerSubAccountCreationRequest struct {
 	SubAccount string `json:"subAccount"`
 	Note       string `json:"note"`
 	Password   string `json:"password,omitempty"`
@@ -125,8 +125,8 @@ type BrokerSubAccountDepositAddress struct {
 	Memo    string        `json:"memo"`
 }
 
-// BrokerSubAccountDepositAddressCreationParams holds sub-account deposit address creation parameter
-type BrokerSubAccountDepositAddressCreationParams struct {
+// BrokerSubAccountDepositAddressCreationRequest holds sub-account deposit address creation parameter
+type BrokerSubAccountDepositAddressCreationRequest struct {
 	Coin    currency.Code `json:"coin"`
 	Network string        `json:"network"`
 }

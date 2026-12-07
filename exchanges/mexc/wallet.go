@@ -58,6 +58,7 @@ func (e *Exchange) WithdrawCapital(ctx context.Context, req *WithdrawCapitalRequ
 		params.Set("remark", req.Remark)
 	}
 	var resp *IDResponse
+	// Not retried: a timed-out attempt may already have been applied, and a retry would repeat it
 	return resp, e.SendHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestSpot, withdrawCapitalEPL, http.MethodPost, "capital/withdraw", params, nil, &resp, true)
 }
 
@@ -69,6 +70,7 @@ func (e *Exchange) CancelWithdrawal(ctx context.Context, id string) (*IDResponse
 	params := url.Values{}
 	params.Set("id", id)
 	var resp *IDResponse
+	// Not retried: a timed-out attempt may already have been applied, and a retry would repeat it
 	return resp, e.SendHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestSpot, cancelWithdrawalEPL, http.MethodDelete, "capital/withdraw", params, nil, &resp, true)
 }
 
@@ -77,10 +79,8 @@ func (e *Exchange) GetFundDepositHistory(ctx context.Context, req *FundDepositHi
 	if err := common.NilGuard(req); err != nil {
 		return nil, err
 	}
-	if !req.StartTime.IsZero() && !req.EndTime.IsZero() {
-		if err := common.StartEndTimeCheck(req.StartTime, req.EndTime); err != nil {
-			return nil, err
-		}
+	if err := common.StartEndTimeCheckSkipZero(req.StartTime, req.EndTime); err != nil {
+		return nil, err
 	}
 	params := url.Values{}
 	if !req.Coin.IsEmpty() {
@@ -109,10 +109,8 @@ func (e *Exchange) GetWithdrawalHistory(ctx context.Context, req *WithdrawalHist
 	if err := common.NilGuard(req); err != nil {
 		return nil, err
 	}
-	if !req.StartTime.IsZero() && !req.EndTime.IsZero() {
-		if err := common.StartEndTimeCheck(req.StartTime, req.EndTime); err != nil {
-			return nil, err
-		}
+	if err := common.StartEndTimeCheckSkipZero(req.StartTime, req.EndTime); err != nil {
+		return nil, err
 	}
 	params := url.Values{}
 	if !req.Coin.IsEmpty() {
@@ -147,6 +145,7 @@ func (e *Exchange) GenerateDepositAddress(ctx context.Context, coin currency.Cod
 	params.Set("coin", coin.String())
 	params.Set("network", network)
 	var resp []*DepositAddressInfo
+	// Not retried: a timed-out attempt may already have been applied, and a retry would repeat it
 	return resp, e.SendHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestSpot, generateDepositAddressEPL, http.MethodPost, "capital/deposit/address", params, nil, &resp, true)
 }
 
@@ -200,6 +199,7 @@ func (e *Exchange) UserUniversalTransfer(ctx context.Context, fromAccountType, t
 	params.Set("toAccountType", string(toAccountType))
 	params.Set("asset", ccy.String())
 	var resp []*UserUniversalTransferResponse
+	// Not retried: a timed-out attempt may already have been applied, and a retry would repeat it
 	return resp, e.SendHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestSpot, userUniversalTransferEPL, http.MethodPost, "capital/transfer", params, nil, &resp, true)
 }
 
@@ -214,10 +214,8 @@ func (e *Exchange) GetUniversalTransferHistory(ctx context.Context, req *Univers
 	if err := req.ToAccountType.validate(); err != nil {
 		return nil, fmt.Errorf("toAccountType: %w", err)
 	}
-	if !req.StartTime.IsZero() && !req.EndTime.IsZero() {
-		if err := common.StartEndTimeCheck(req.StartTime, req.EndTime); err != nil {
-			return nil, err
-		}
+	if err := common.StartEndTimeCheckSkipZero(req.StartTime, req.EndTime); err != nil {
+		return nil, err
 	}
 	params := url.Values{}
 	params.Set("fromAccountType", string(req.FromAccountType))
@@ -278,15 +276,14 @@ func (e *Exchange) DustConvert(ctx context.Context, assets []currency.Code) (*Du
 	params := url.Values{}
 	params.Set("asset", strings.Join(codes, ","))
 	var resp *DustConvertResponse
+	// Not retried: a timed-out attempt may already have been applied, and a retry would repeat it
 	return resp, e.SendHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestSpot, dustConvertEPL, http.MethodPost, "capital/convert", params, nil, &resp, true)
 }
 
 // DustLog retrieves a dust conversion history
 func (e *Exchange) DustLog(ctx context.Context, startTime, endTime time.Time, page, limit uint64) (*DustLogDetail, error) {
-	if !startTime.IsZero() && !endTime.IsZero() {
-		if err := common.StartEndTimeCheck(startTime, endTime); err != nil {
-			return nil, err
-		}
+	if err := common.StartEndTimeCheckSkipZero(startTime, endTime); err != nil {
+		return nil, err
 	}
 	// MEXC documents limit as optional (default 1), but this wrapper requires the caller to state it
 	// rather than lean on a server-side default that the venue can change, so a zero limit is rejected
@@ -336,6 +333,7 @@ func (e *Exchange) InternalTransfer(ctx context.Context, req *InternalTransferRe
 		params.Set("areaCode", req.AreaCode)
 	}
 	var resp *InternalTransferResponse
+	// Not retried: a timed-out attempt may already have been applied, and a retry would repeat it
 	return resp, e.SendHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestSpot, internalTransferEPL, http.MethodPost, "capital/transfer/internal", params, nil, &resp, true)
 }
 
@@ -344,10 +342,8 @@ func (e *Exchange) GetInternalTransferHistory(ctx context.Context, req *Internal
 	if err := common.NilGuard(req); err != nil {
 		return nil, err
 	}
-	if !req.StartTime.IsZero() && !req.EndTime.IsZero() {
-		if err := common.StartEndTimeCheck(req.StartTime, req.EndTime); err != nil {
-			return nil, err
-		}
+	if err := common.StartEndTimeCheckSkipZero(req.StartTime, req.EndTime); err != nil {
+		return nil, err
 	}
 	params := url.Values{}
 	if req.TransferID != "" {

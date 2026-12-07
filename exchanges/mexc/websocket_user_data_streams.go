@@ -25,6 +25,7 @@ func (e *Exchange) GenerateListenKey(ctx context.Context) (string, error) {
 	var resp struct {
 		ListenKey string `json:"listenKey"`
 	}
+	// Not retried: a timed-out attempt may already have been applied, and a retry would repeat it
 	return resp.ListenKey, e.SendHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestSpot, listenKeyEPL, http.MethodPost, "userDataStream", nil, nil, &resp, true)
 }
 
@@ -55,6 +56,7 @@ func (e *Exchange) CloseListenKey(ctx context.Context, listenKey string) error {
 	}
 	values := url.Values{}
 	values.Set("listenKey", listenKey)
+	// Not retried: a timed-out attempt may already have been applied, and a retry would repeat it
 	return e.SendHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestSpot, listenKeyEPL, http.MethodDelete, "userDataStream", values, nil, nil, true)
 }
 
@@ -89,7 +91,7 @@ func (e *Exchange) keepListenKeyAlive(ctx context.Context, conn websocket.Connec
 			// The manager can close one connection without closing ShutdownC: it rolls back the
 			// connections already made when a later one fails. Stop renewing a key whose socket is gone,
 			// so a rolled-back connection does not go on burning one of the account's listen keys.
-			if c, ok := conn.(interface{ IsConnected() bool }); ok && !c.IsConnected() {
+			if !conn.IsConnected() {
 				return
 			}
 			if err := e.ExtendListenKey(ctx, listenKey); err != nil {
@@ -125,7 +127,7 @@ func (e *Exchange) releaseListenKey(ctx context.Context, listenKey string) {
 
 // privateOrderNumbers holds the decoded numeric fields of a private order push
 type privateOrderNumbers struct {
-	price, avgPrice            float64
+	price, averagePrice        float64
 	quantity, remainQuantity   float64
 	amount, cumulativeQuantity float64
 	cumulativeAmount           float64
@@ -141,7 +143,7 @@ func (n *privateOrderNumbers) parse(body *mexc_proto_types.PrivateOrdersV3Api) e
 		dst  *float64
 	}{
 		{"price", body.Price, &n.price},
-		{"avgPrice", body.AvgPrice, &n.avgPrice},
+		{"avgPrice", body.AvgPrice, &n.averagePrice},
 		{"quantity", body.Quantity, &n.quantity},
 		{"remainQuantity", body.RemainQuantity, &n.remainQuantity},
 		{"amount", body.Amount, &n.amount},
@@ -304,7 +306,7 @@ func (e *Exchange) wsHandlePrivateOrders(ctx context.Context, respRaw []byte, re
 		Exchange:             e.Name,
 		Price:                nums.price,
 		Amount:               nums.quantity,
-		AverageExecutedPrice: nums.avgPrice,
+		AverageExecutedPrice: nums.averagePrice,
 		TriggerPrice:         nums.triggerPrice,
 		QuoteAmount:          nums.amount,
 		// cumulativeAmount is the quote actually spent; without it a filled order reports a zero cost.

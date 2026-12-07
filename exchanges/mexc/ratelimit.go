@@ -22,8 +22,8 @@ const (
 	aggregatedTradesEPL
 	candlestickEPL
 	currentAveragePriceEPL
-	symbolTickerPriceChangeStatEPL
-	symbolsTickerPriceChangeStatEPL
+	symbolTickerPriceChangeStatisticsEPL
+	symbolsTickerPriceChangeStatisticsEPL
 	symbolPriceTickerEPL
 	symbolsPriceTickerEPL
 	symbolOrderbookTickerEPL
@@ -199,8 +199,8 @@ var rateLimits = func() request.RateLimitDefinitions {
 		currentAveragePriceEPL: request.GetRateLimiterWithWeight(ipModeRate, 1),
 
 		// The 24hr ticker costs 25 whether one symbol or the whole catalogue is requested.
-		symbolTickerPriceChangeStatEPL:  request.GetRateLimiterWithWeight(ipModeRate, 25),
-		symbolsTickerPriceChangeStatEPL: request.GetRateLimiterWithWeight(ipModeRate, 25),
+		symbolTickerPriceChangeStatisticsEPL:  request.GetRateLimiterWithWeight(ipModeRate, 25),
+		symbolsTickerPriceChangeStatisticsEPL: request.GetRateLimiterWithWeight(ipModeRate, 25),
 
 		symbolPriceTickerEPL:               request.GetRateLimiterWithWeight(ipModeRate, 10),
 		symbolsPriceTickerEPL:              request.GetRateLimiterWithWeight(ipModeRate, 10),

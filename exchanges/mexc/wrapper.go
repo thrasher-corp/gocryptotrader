@@ -360,9 +360,9 @@ func (e *Exchange) UpdateTicker(ctx context.Context, p currency.Pair, assetType 
 				High:         tickers[t].HighPrice.Float64(),
 				Low:          tickers[t].LowPrice.Float64(),
 				Bid:          tickers[t].BidPrice.Float64(),
-				BidSize:      tickers[t].BidQty.Float64(),
+				BidSize:      tickers[t].BidQuantity.Float64(),
 				Ask:          tickers[t].AskPrice.Float64(),
-				AskSize:      tickers[t].AskQty.Float64(),
+				AskSize:      tickers[t].AskQuantity.Float64(),
 				BaseVolume:   tickers[t].Volume.Float64(),
 				QuoteVolume:  tickers[t].QuoteVolume.Float64(),
 				Open:         tickers[t].OpenPrice.Float64(),
@@ -457,9 +457,9 @@ func (e *Exchange) UpdateTickers(ctx context.Context, assetType asset.Item) erro
 				High:         tickers[t].HighPrice.Float64(),
 				Low:          tickers[t].LowPrice.Float64(),
 				Bid:          tickers[t].BidPrice.Float64(),
-				BidSize:      tickers[t].BidQty.Float64(),
+				BidSize:      tickers[t].BidQuantity.Float64(),
 				Ask:          tickers[t].AskPrice.Float64(),
-				AskSize:      tickers[t].AskQty.Float64(),
+				AskSize:      tickers[t].AskQuantity.Float64(),
 				BaseVolume:   tickers[t].Volume.Float64(),
 				QuoteVolume:  tickers[t].QuoteVolume.Float64(),
 				Open:         tickers[t].OpenPrice.Float64(),
@@ -721,7 +721,7 @@ func (e *Exchange) GetAccountFundingHistory(ctx context.Context) ([]exchange.Fun
 			Amount:          withdrawals[w].Amount.Float64(),
 			Fee:             withdrawals[w].TransactionFee.Float64(),
 			CryptoToAddress: withdrawals[w].Address,
-			CryptoTxID:      withdrawalTxID(withdrawals[w]),
+			CryptoTxID:      withdrawalTransactionID(withdrawals[w]),
 			CryptoChain:     withdrawals[w].Network,
 			TransferType:    "withdrawal",
 		}
@@ -729,11 +729,11 @@ func (e *Exchange) GetAccountFundingHistory(ctx context.Context) ([]exchange.Fun
 	return resp, nil
 }
 
-// withdrawalTxID returns a withdrawal's transaction hash: transHash when the venue sends one, otherwise txId, which
+// withdrawalTransactionID returns a withdrawal's transaction hash: transHash when the venue sends one, otherwise txId, which
 // can be null and can carry an output index after the hash.
-func withdrawalTxID(w *WithdrawalInfo) string {
-	if w.TransHash != "" {
-		return w.TransHash
+func withdrawalTransactionID(w *WithdrawalInfo) string {
+	if w.TransactionHash != "" {
+		return w.TransactionHash
 	}
 	return w.TransactionID
 }
@@ -754,7 +754,7 @@ func (e *Exchange) GetWithdrawalsHistory(ctx context.Context, c currency.Code, _
 			Amount:          withdrawals[w].Amount.Float64(),
 			Fee:             withdrawals[w].TransactionFee.Float64(),
 			CryptoToAddress: withdrawals[w].Address,
-			CryptoTxID:      withdrawalTxID(withdrawals[w]),
+			CryptoTxID:      withdrawalTransactionID(withdrawals[w]),
 			CryptoChain:     withdrawals[w].Network,
 			TransferType:    "withdrawal",
 		}
@@ -1064,10 +1064,10 @@ func (e *Exchange) SubmitOrder(ctx context.Context, s *order.Submit) (*order.Sub
 			OrderID:         result.OrderID,
 			ClientOrderID:   result.ClientOrderID,
 			Price:           result.Price.Float64(),
-			Amount:          result.OrigQty.Float64(),
+			Amount:          result.OriginalQuantity.Float64(),
 			Date:            result.TransactTime.Time(),
 			LastUpdated:     result.TransactTime.Time(),
-			RemainingAmount: result.OrigQty.Float64() - result.ExecutedQty.Float64(),
+			RemainingAmount: result.OriginalQuantity.Float64() - result.ExecutedQuantity.Float64(),
 			TimeInForce:     tif,
 		}
 		if resp.Amount == 0 && resp.Status == order.New && orderType == order.Market {
@@ -1239,12 +1239,12 @@ func (e *Exchange) readBackMarketOrder(ctx context.Context, resp *order.SubmitRe
 		return err
 	}
 	resp.Status = status
-	if quantity := placed.OrigQty.Float64(); quantity > 0 {
+	if quantity := placed.OriginalQuantity.Float64(); quantity > 0 {
 		resp.Amount = quantity
-		resp.RemainingAmount = quantity - placed.ExecutedQty.Float64()
+		resp.RemainingAmount = quantity - placed.ExecutedQuantity.Float64()
 	}
 	resp.AverageExecutedPrice = averageExecutedPrice(placed)
-	resp.Cost = placed.CummulativeQuoteQty.Float64()
+	resp.Cost = placed.CummulativeQuoteQuantity.Float64()
 	if updated := placed.UpdateTime.Time(); !updated.IsZero() {
 		resp.LastUpdated = updated
 	}
@@ -1447,11 +1447,11 @@ func (e *Exchange) CancelAllOrders(ctx context.Context, orderCancellation *order
 // executedQty. The price field is not the average: it is the limit on a limit order, and a filled
 // market order reports a price that differs from its fills.
 func averageExecutedPrice(o *OrderDetail) float64 {
-	executed := o.ExecutedQty.Float64()
+	executed := o.ExecutedQuantity.Float64()
 	if executed <= 0 {
 		return 0
 	}
-	return o.CummulativeQuoteQty.Float64() / executed
+	return o.CummulativeQuoteQuantity.Float64() / executed
 }
 
 // accountTradesPageLimit is the most fills the venue returns for one myTrades request
@@ -1655,17 +1655,17 @@ func (e *Exchange) GetOrderInfo(ctx context.Context, orderID string, pair curren
 		}
 		detail := &order.Detail{
 			Price:       result.Price.Float64(),
-			Amount:      result.OrigQty.Float64(),
-			QuoteAmount: result.CummulativeQuoteQty.Float64(),
+			Amount:      result.OriginalQuantity.Float64(),
+			QuoteAmount: result.CummulativeQuoteQuantity.Float64(),
 			// Cost is the quote actually spent (cumulative filled value); the rpc server maps
 			// Detail.Cost to the proto cost field, so a market order's real executed cost reaches
 			// the caller instead of a zero. Price alone is the protective limit, not the average.
-			Cost:                 result.CummulativeQuoteQty.Float64(),
+			Cost:                 result.CummulativeQuoteQuantity.Float64(),
 			CostAsset:            pair.Quote,
 			AverageExecutedPrice: averageExecutedPrice(result),
 			TriggerPrice:         result.StopPrice.Float64(),
-			ExecutedAmount:       result.ExecutedQty.Float64(),
-			RemainingAmount:      result.OrigQty.Float64() - result.ExecutedQty.Float64(),
+			ExecutedAmount:       result.ExecutedQuantity.Float64(),
+			RemainingAmount:      result.OriginalQuantity.Float64() - result.ExecutedQuantity.Float64(),
 			Exchange:             e.Name,
 			OrderID:              result.OrderID,
 			ClientOrderID:        result.ClientOrderID,
@@ -1683,8 +1683,8 @@ func (e *Exchange) GetOrderInfo(ctx context.Context, orderID string, pair curren
 		// Enrich with the venue's commission facts when the order has executed volume. The Query
 		// Order response carries no commission, so the fee and its currency come from myTrades keyed
 		// by this order.
-		if result.ExecutedQty.Float64() > 0 {
-			if trades, fee, feeAsset := e.tradesForOrder(ctx, pair.Format(pairFormat), orderID, result.Time.Time(), result.ExecutedQty.Decimal()); len(trades) > 0 {
+		if result.ExecutedQuantity.Float64() > 0 {
+			if trades, fee, feeAsset := e.tradesForOrder(ctx, pair.Format(pairFormat), orderID, result.Time.Time(), result.ExecutedQuantity.Decimal()); len(trades) > 0 {
 				detail.Trades = trades
 				detail.Fee = fee
 				detail.FeeAsset = feeAsset
@@ -1842,16 +1842,16 @@ func (e *Exchange) orderDetailFromRESTOrder(o *OrderDetail, fallbackPair currenc
 	}
 	return order.Detail{
 		Price:                o.Price.Float64(),
-		Amount:               o.OrigQty.Float64(),
+		Amount:               o.OriginalQuantity.Float64(),
 		AverageExecutedPrice: averageExecutedPrice(o),
 		TriggerPrice:         o.StopPrice.Float64(),
-		QuoteAmount:          o.CummulativeQuoteQty.Float64(),
+		QuoteAmount:          o.CummulativeQuoteQuantity.Float64(),
 		// Cost is the quote actually spent (cumulative filled value), mapped to the proto cost
 		// field by the rpc server; without it a market order reports a zero cost to the caller.
-		Cost:            o.CummulativeQuoteQty.Float64(),
+		Cost:            o.CummulativeQuoteQuantity.Float64(),
 		CostAsset:       pair.Quote,
-		ExecutedAmount:  o.ExecutedQty.Float64(),
-		RemainingAmount: o.OrigQty.Float64() - o.ExecutedQty.Float64(),
+		ExecutedAmount:  o.ExecutedQuantity.Float64(),
+		RemainingAmount: o.OriginalQuantity.Float64() - o.ExecutedQuantity.Float64(),
 		Exchange:        e.Name,
 		OrderID:         o.OrderID,
 		ClientOrderID:   o.ClientOrderID,

@@ -76,14 +76,14 @@ type Orderbook struct {
 
 // TradeDetail represents a trade detail
 type TradeDetail struct {
-	ID           string       `json:"id"`
-	Price        types.Number `json:"price"`
-	Quantity     types.Number `json:"qty"`
-	QuoteQty     types.Number `json:"quoteQty"`
-	Time         types.Time   `json:"time"`
-	IsBuyerMaker bool         `json:"isBuyerMaker"`
-	IsBestMatch  bool         `json:"isBestMatch"`
-	TradeType    string       `json:"tradeType"`
+	ID            string       `json:"id"`
+	Price         types.Number `json:"price"`
+	Quantity      types.Number `json:"qty"`
+	QuoteQuantity types.Number `json:"quoteQty"`
+	Time          types.Time   `json:"time"`
+	IsBuyerMaker  bool         `json:"isBuyerMaker"`
+	IsBestMatch   bool         `json:"isBestMatch"`
+	TradeType     string       `json:"tradeType"`
 }
 
 // AggregatedTradeDetail represents an aggregated trade detail
@@ -117,8 +117,8 @@ func (c *CandlestickData) UnmarshalJSON(data []byte) error {
 
 // SymbolAveragePrice represents a symbol average price detail
 type SymbolAveragePrice struct {
-	Mins  uint64       `json:"mins"`
-	Price types.Number `json:"price"`
+	Minutes types.DurationMinutes `json:"mins"`
+	Price   types.Number          `json:"price"`
 }
 
 // TickerData represents a ticker data for a symbol
@@ -126,12 +126,12 @@ type TickerData struct {
 	Symbol             string          `json:"symbol"`
 	PriceChange        types.Number    `json:"priceChange"`
 	PriceChangePercent types.Number    `json:"priceChangePercent"`
-	PrevClosePrice     types.Number    `json:"prevClosePrice"`
+	PreviousClosePrice types.Number    `json:"prevClosePrice"`
 	LastPrice          types.Number    `json:"lastPrice"`
 	BidPrice           types.Number    `json:"bidPrice"`
-	BidQty             types.Number    `json:"bidQty"`
+	BidQuantity        types.Number    `json:"bidQty"`
 	AskPrice           types.Number    `json:"askPrice"`
-	AskQty             types.Number    `json:"askQty"`
+	AskQuantity        types.Number    `json:"askQty"`
 	OpenPrice          types.Number    `json:"openPrice"`
 	HighPrice          types.Number    `json:"highPrice"`
 	LowPrice           types.Number    `json:"lowPrice"`
@@ -167,11 +167,11 @@ type SymbolPriceTicker struct {
 
 // SymbolOrderbookTicker represents a symbol orderbook ticker detail
 type SymbolOrderbookTicker struct {
-	Symbol   string       `json:"symbol"`
-	BidPrice types.Number `json:"bidPrice"`
-	BidQty   types.Number `json:"bidQty"`
-	AskPrice types.Number `json:"askPrice"`
-	AskQty   types.Number `json:"askQty"`
+	Symbol      string       `json:"symbol"`
+	BidPrice    types.Number `json:"bidPrice"`
+	BidQuantity types.Number `json:"bidQty"`
+	AskPrice    types.Number `json:"askPrice"`
+	AskQuantity types.Number `json:"askQty"`
 }
 
 // CandlestickRequest holds the parameters of a candlestick request

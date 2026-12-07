@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -21,6 +22,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
+	"github.com/thrasher-corp/gocryptotrader/exchange/stream"
 	"github.com/thrasher-corp/gocryptotrader/exchange/websocket"
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
@@ -46,9 +48,9 @@ func TestChannelName(t *testing.T) {
 		channel  string
 		expected string
 	}{
-		{asset.Spot, subscription.TickerChannel, channelBookTiker},
+		{asset.Spot, subscription.TickerChannel, channelBookTicker},
 		{asset.Spot, subscription.OrderbookChannel, channelLimitDepthV3},
-		{asset.Spot, subscription.AllTradesChannel, channelAggreDealsV3},
+		{asset.Spot, subscription.AllTradesChannel, channelAggregatedDealsV3},
 		{asset.Spot, subscription.CandlesChannel, channelKlineV3},
 		{asset.Spot, subscription.MyTradesChannel, channelPrivateDealsV3},
 		{asset.Spot, subscription.MyOrdersChannel, channelPrivateOrdersAPI},
@@ -133,6 +135,9 @@ func newSpotWebsocketTestExchange(t *testing.T) *Exchange {
 	return ex
 }
 
+// listenKeyQueryValue matches a listen key in a URL query
+var listenKeyQueryValue = regexp.MustCompile(`listenKey=[^&\s"]+`)
+
 // newLiveWebsocketExchange returns a live instance whose websocket connections only the calling test uses, holding the
 // shared instance's credentials when access needs them. MEXC closes a spot connection holding no subscription within
 // 30 seconds, as SetupWebsocket leaves the private one, and the manager then reconnects all of the instance's
@@ -141,15 +146,28 @@ func newLiveWebsocketExchange(t *testing.T, access liveAccess) *Exchange {
 	t.Helper()
 	shared := liveExchange(t, access)
 	ex := newSpotWebsocketTestExchange(t)
-	if access != livePublic {
+	if access == livePublic {
+		testexch.SetupWebsocket(t, ex)
+	} else {
 		creds, err := shared.GetCredentials(t.Context())
 		require.NoError(t, err, "GetCredentials must not error")
 		ex.API.AuthenticatedSupport = true
 		ex.API.AuthenticatedWebsocketSupport = true
 		ex.SetCredentials(creds)
 		ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+		// testexch.SetupWebsocket's steps, reporting a failed connect without its URL's listen key
+		if !ex.Websocket.IsEnabled() {
+			t.Skip("Websocket not enabled")
+		}
+		ex.Features.Subscriptions = subscription.List{}
+		ex.Websocket.SetSubscriptionsNotRequired()
+		ex.Websocket.DataHandler = stream.NewRelay(100000)
+		if err := ex.Websocket.Connect(context.WithoutCancel(t.Context())); err != nil {
+			// Disabled, or the connection monitor retries the connect once the test has stopped
+			assert.NoError(t, ex.Websocket.Disable(), "Disable should not error")
+			require.FailNow(t, "Connect must not error", listenKeyQueryValue.ReplaceAllString(err.Error(), "listenKey=REDACTED"))
+		}
 	}
-	testexch.SetupWebsocket(t, ex)
 	t.Cleanup(func() {
 		// Disabled first, or the connection monitor reconnects to the venue once the connections are shut down
 		assert.NoError(t, ex.Websocket.Disable(), "Disable should not error")
@@ -163,7 +181,7 @@ func newLiveWebsocketExchange(t *testing.T, access liveAccess) *Exchange {
 func TestChannelSuffix(t *testing.T) {
 	t.Parallel()
 	assert.Equal(t, "@"+miniTickerTimezone, channelSuffix(channelMiniTickerV3), "the mini ticker should take the timezone suffix the venue requires")
-	assert.Empty(t, channelSuffix(channelBookTiker), "other channels should take no suffix")
+	assert.Empty(t, channelSuffix(channelBookTicker), "other channels should take no suffix")
 }
 
 func TestSubscriptionAccepted(t *testing.T) {
@@ -189,7 +207,7 @@ func TestIsSpotSubscription(t *testing.T) {
 func TestIsSymbolChannel(t *testing.T) {
 	t.Parallel()
 	for channel, perSymbol := range map[string]bool{
-		channelBookTiker:        true,
+		channelBookTicker:       true,
 		channelAccountV3:        false,
 		channelPrivateDealsV3:   false,
 		channelPrivateOrdersAPI: false,
@@ -221,8 +239,8 @@ func TestWebsocketIntervalString(t *testing.T) {
 		{channel: subscription.CandlesChannel, interval: kline.SixMonth, err: kline.ErrUnsupportedInterval},
 		{channel: subscription.CandlesChannel, interval: kline.FiftyMilliseconds, err: kline.ErrUnsupportedInterval, refusedBy: channelKlineV3},
 		{channel: channelKlineV3, interval: kline.HundredMilliseconds, err: kline.ErrUnsupportedInterval, refusedBy: channelKlineV3},
-		{channel: subscription.TickerChannel, interval: kline.FifteenMin, err: kline.ErrUnsupportedInterval, refusedBy: channelBookTiker},
-		{channel: subscription.AllTradesChannel, interval: kline.OneMin, err: kline.ErrUnsupportedInterval, refusedBy: channelAggreDealsV3},
+		{channel: subscription.TickerChannel, interval: kline.FifteenMin, err: kline.ErrUnsupportedInterval, refusedBy: channelBookTicker},
+		{channel: subscription.AllTradesChannel, interval: kline.OneMin, err: kline.ErrUnsupportedInterval, refusedBy: channelAggregatedDealsV3},
 	} {
 		t.Run(tc.channel+" at "+tc.interval.Short(), func(t *testing.T) {
 			t.Parallel()
@@ -260,7 +278,7 @@ func TestGetSubscriptionTemplate(t *testing.T) {
 			for _, s := range subs {
 				qualified = append(qualified, s.QualifiedChannel)
 			}
-			assert.ElementsMatch(t, []string{"spot@" + channelBookTiker + "@" + name + "@BTCUSDT", "spot@" + channelAggreDealsV3 + "@" + name + "@BTCUSDT"}, qualified, "the channels should carry the update interval")
+			assert.ElementsMatch(t, []string{"spot@" + channelBookTicker + "@" + name + "@BTCUSDT", "spot@" + channelAggregatedDealsV3 + "@" + name + "@BTCUSDT"}, qualified, "the channels should carry the update interval")
 		})
 	}
 	for _, tc := range []struct {
@@ -1035,19 +1053,19 @@ func TestWebsocketHandleData(t *testing.T) {
 			drainData(t, ex)
 			const sendTime = 1736412092433
 			exp := &ticker.Price{Bid: 100, BidSize: 4, Pair: spotTradablePair, ExchangeName: ex.Name, AssetType: asset.Spot, LastUpdated: time.UnixMilli(sendTime)}
-			bid, bidQty, ask, askQty := "100", "4", "", ""
+			bid, bidQuantity, ask, askQuantity := "100", "4", "", ""
 			if !tc.missingAsk {
-				bid, bidQty, ask, askQty = "", "", "102", "5"
+				bid, bidQuantity, ask, askQuantity = "", "", "102", "5"
 				exp.Bid, exp.BidSize, exp.Ask, exp.AskSize = 0, 0, 102, 5
 			}
-			channel := "spot@" + channelBookTiker + "@BTCUSDT"
+			channel := "spot@" + channelBookTicker + "@BTCUSDT"
 			var body isPushBody = &mexc_proto_types.PublicAggreBookTickerV3Api{
-				BidPrice: bid, BidQuantity: bidQty, AskPrice: ask, AskQuantity: askQty,
+				BidPrice: bid, BidQuantity: bidQuantity, AskPrice: ask, AskQuantity: askQuantity,
 			}
 			if tc.batch {
 				channel = "spot@" + channelBookTickerBatch + "@BTCUSDT"
 				body = &mexc_proto_types.PublicBookTickerBatchV3Api{Items: []*mexc_proto_types.PublicBookTickerV3Api{
-					{BidPrice: bid, BidQuantity: bidQty, AskPrice: ask, AskQuantity: askQty},
+					{BidPrice: bid, BidQuantity: bidQuantity, AskPrice: ask, AskQuantity: askQuantity},
 				}}
 			}
 			require.NoError(t, ex.WebsocketHandleData(t.Context(), nil, wsPushFrame(t, channel, sendTime, body)), "WebsocketHandleData must not error")
@@ -1065,10 +1083,10 @@ func TestWebsocketHandleData(t *testing.T) {
 			channel string
 			body    isPushBody
 		}{
-			{"spot@" + channelBookTiker + "@BTCUSDT", &mexc_proto_types.PublicAggreBookTickerV3Api{BidPrice: "x"}},
+			{"spot@" + channelBookTicker + "@BTCUSDT", &mexc_proto_types.PublicAggreBookTickerV3Api{BidPrice: "x"}},
 			{"spot@" + channelMiniTickerV3 + "@BTCUSDT@UTC+8", &mexc_proto_types.PublicMiniTickerV3Api{Symbol: wsTestSymbol, Price: "x"}},
 			{"spot@" + channelMiniTickersV3 + "@UTC+8", &mexc_proto_types.PublicMiniTickersV3Api{Items: []*mexc_proto_types.PublicMiniTickerV3Api{{Symbol: wsTestSymbol, Price: "x"}}}},
-			{"spot@" + channelAggreDealsV3 + "@100ms@BTCUSDT", &mexc_proto_types.PublicAggreDealsV3Api{Deals: []*mexc_proto_types.PublicAggreDealsV3ApiItem{{Price: "x", Quantity: "1"}}}},
+			{"spot@" + channelAggregatedDealsV3 + "@100ms@BTCUSDT", &mexc_proto_types.PublicAggreDealsV3Api{Deals: []*mexc_proto_types.PublicAggreDealsV3ApiItem{{Price: "x", Quantity: "1"}}}},
 			{"spot@" + channelKlineV3 + "@BTCUSDT@Min15", &mexc_proto_types.PublicSpotKlineV3Api{Interval: "Min15", Volume: "x"}},
 			{"spot@" + channelLimitDepthV3 + "@BTCUSDT@5", &mexc_proto_types.PublicLimitDepthsV3Api{Asks: []*mexc_proto_types.PublicLimitDepthV3ApiItem{{Price: "x", Quantity: "1"}}}},
 			{"spot@" + channelBookTickerBatch + "@BTCUSDT", &mexc_proto_types.PublicBookTickerBatchV3Api{Items: []*mexc_proto_types.PublicBookTickerV3Api{{BidPrice: "x"}}}},
@@ -1180,7 +1198,7 @@ func drainData(tb testing.TB, ex *Exchange) []any {
 func TestWebsocketChannelName(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ qualified, expected string }{
-		{"spot@" + channelBookTiker + "@100ms@BTCUSDT", channelBookTiker},
+		{"spot@" + channelBookTicker + "@100ms@BTCUSDT", channelBookTicker},
 		{"spot@" + channelKlineV3 + "@BTCUSDT@Min15", channelKlineV3},
 		{"spot@" + channelLimitDepthV3 + "@BTCUSDT@5", channelLimitDepthV3},
 		{"spot@" + channelMiniTickerV3 + "@BTCUSDT@UTC+8", channelMiniTickerV3},
@@ -1310,7 +1328,7 @@ func TestWebsocketConnectPrivate(t *testing.T) {
 		dialled, listenKey, found := strings.Cut(conn.GetURL(), "?listenKey=")
 		require.True(t, found, "the private connection must be dialled with a listen key")
 		assert.Equal(t, spotWebsocketURL, dialled, "the private connection should dial the spot websocket")
-		assert.Contains(t, websocketLiveListenKeys(t.Context(), t, ex), listenKey, "the private connection's listen key should be valid")
+		assert.True(t, slices.Contains(websocketLiveListenKeys(t.Context(), t, ex), listenKey), "the private connection's listen key should be valid")
 	})
 
 	// Releases the listen key minted for a connection whose dial fails: no renewer owns it yet, and the monitor

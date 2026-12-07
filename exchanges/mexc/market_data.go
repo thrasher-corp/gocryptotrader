@@ -168,10 +168,8 @@ func (e *Exchange) GetCandlestick(ctx context.Context, req *CandlestickRequest) 
 	if req.Interval == "" {
 		return nil, kline.ErrUnsupportedInterval
 	}
-	if !req.StartTime.IsZero() && !req.EndTime.IsZero() {
-		if err := common.StartEndTimeCheck(req.StartTime, req.EndTime); err != nil {
-			return nil, err
-		}
+	if err := common.StartEndTimeCheckSkipZero(req.StartTime, req.EndTime); err != nil {
+		return nil, err
 	}
 	params := url.Values{}
 	params.Set("symbol", req.Symbol.String())
@@ -211,9 +209,9 @@ func (e *Exchange) Get24HourTickerPriceChangeStatistics(ctx context.Context, sym
 	} else if len(symbols) == 1 {
 		params.Set("symbol", symbols[0])
 	}
-	epl := symbolsTickerPriceChangeStatEPL
+	epl := symbolsTickerPriceChangeStatisticsEPL
 	if len(symbols) == 1 {
-		epl = symbolTickerPriceChangeStatEPL
+		epl = symbolTickerPriceChangeStatisticsEPL
 	}
 	var resp TickerList
 	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, epl, http.MethodGet, "ticker/24hr", params, nil, &resp)

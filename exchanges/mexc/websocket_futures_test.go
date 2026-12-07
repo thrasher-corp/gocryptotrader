@@ -1185,6 +1185,9 @@ type futuresReplyConnection struct {
 	expected      []int
 }
 
+// IsConnected reports the connection as connected, so that its request state is kept
+func (*futuresReplyConnection) IsConnected() bool { return true }
+
 // SendMessageReturnResponsesWithInspector records a marker request and returns the recorded replies to it, or fails to
 // send it
 func (c *futuresReplyConnection) SendMessageReturnResponsesWithInspector(_ context.Context, _ request.EndpointLimit, signature, payload any, expected int, _ websocket.Inspector) ([][]byte, error) {
@@ -1937,8 +1940,6 @@ func TestFuturesConnectionState(t *testing.T) {
 	ex := newFuturesWebsocketTestExchange(t)
 	undialled, err := ex.Websocket.CreateTestConnection(futuresPublicConnection)
 	require.NoError(t, err, "CreateTestConnection must not error")
-	_, ok := undialled.(interface{ IsConnected() bool })
-	require.True(t, ok, "a futures connection must report whether it is connected, so that a closed one is forgotten")
 	server, dialer := mockws.NewTestServer(t, mockws.CurryWsMockUpgrader(t, new(futuresLateReplyVenue).handle))
 	closed, err := ex.Websocket.CreateTestConnection(futuresPublicConnection)
 	require.NoError(t, err, "CreateTestConnection must not error")
@@ -1946,13 +1947,12 @@ func TestFuturesConnectionState(t *testing.T) {
 	require.NoError(t, closed.Dial(t.Context(), dialer, http.Header{}, nil), "Dial must not error")
 	require.NoError(t, closed.Shutdown(), "Shutdown must not error")
 	open := dialFuturesTestVenue(t, ex, new(futuresLateReplyVenue).handle)
-	unknown := &futuresReplyConnection{}
-	for _, conn := range []websocket.Connection{undialled, closed, open, unknown} {
+	for _, conn := range []websocket.Connection{undialled, closed, open} {
 		ex.futuresConnectionState(conn).repliesOwed++
 	}
 	ex.futuresConnectionState(open).repliesOwed += 2
-	assert.Equal(t, map[websocket.Connection]int{open: 3, unknown: 1}, futuresRepliesOwed(ex),
-		"a connection never dialled or shut down should be forgotten, and an open one or one which does not report it kept, owing every reply recorded")
+	assert.Equal(t, map[websocket.Connection]int{open: 3}, futuresRepliesOwed(ex),
+		"a connection never dialled or shut down should be forgotten, and an open one kept, owing every reply recorded")
 	state := ex.futuresConnectionState(open)
 	assert.Same(t, state, ex.futuresConnectionState(open), "a connection should keep one request state, and so one request lock")
 	ex.futuresConnectionState(closed).repliesOwed++
@@ -1965,6 +1965,9 @@ type unansweredFuturesConnection struct {
 	websocket.Connection
 	markers atomic.Int64
 }
+
+// IsConnected reports the connection as connected, so that its request state is kept
+func (*unansweredFuturesConnection) IsConnected() bool { return true }
 
 // SendMessageReturnResponse leaves the request unanswered
 func (*unansweredFuturesConnection) SendMessageReturnResponse(context.Context, request.EndpointLimit, any, any) ([]byte, error) {
@@ -2494,7 +2497,7 @@ func TestGeneratePublicSubscriptions(t *testing.T) {
 		assert.ErrorContains(t, err, kline.TwentyMilliseconds.String(), "the spot connection should name the trades' interval")
 		assert.ErrorContains(t, err, channelKlineV3, "the spot connection should name the candles' channel")
 		require.Len(t, spot, 1, "the other subscription must still be expanded")
-		assert.Equal(t, "spot@"+channelBookTiker+"@50ms@BTCUSDT", spot[0].QualifiedChannel, "the spot ticker should be subscribed at 50 ms")
+		assert.Equal(t, "spot@"+channelBookTicker+"@50ms@BTCUSDT", spot[0].QualifiedChannel, "the spot ticker should be subscribed at 50 ms")
 	})
 }
 

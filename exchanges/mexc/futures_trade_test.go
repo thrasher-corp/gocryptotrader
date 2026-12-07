@@ -300,7 +300,8 @@ func TestChaseFuturesOrder(t *testing.T) {
 	t.Run("a venue refusal is returned", func(t *testing.T) {
 		t.Parallel()
 		assertFuturesRefusalReturned(t, func(ex *Exchange) error {
-			return ex.ChaseFuturesOrder(t.Context(), 739204819784386560)
+			_, err := ex.ChaseFuturesOrder(t.Context(), 739204819784386560)
+			return err
 		})
 	})
 
@@ -309,19 +310,35 @@ func TestChaseFuturesOrder(t *testing.T) {
 		ex := liveExchange(t, liveManipulatesOrders)
 		skipIfOrderOpen(t, ex, 739204819784386560)
 		// The account holds the example's order finished or not at all, checked above, so there is nothing to reprice
-		require.NoError(t, answeredOnMerits(ex.ChaseFuturesOrder(t.Context(), 739204819784386560)), "ChaseFuturesOrder must be answered on its merits")
+		_, err := ex.ChaseFuturesOrder(t.Context(), 739204819784386560)
+		require.NoError(t, answeredOnMerits(err), "ChaseFuturesOrder must be answered on its merits")
 	})
 
-	require.ErrorIs(t, e.ChaseFuturesOrder(t.Context(), 0), order.ErrOrderIDNotSet, "ChaseFuturesOrder must refuse a request without an order ID")
+	_, err := e.ChaseFuturesOrder(t.Context(), 0)
+	require.ErrorIs(t, err, order.ErrOrderIDNotSet, "ChaseFuturesOrder must refuse a request without an order ID")
 
-	handler, requests := countRequests(futuresHandler(t, futuresRoute{
-		method: http.MethodPost,
-		path:   "private/order/chase_limit_order",
-		body:   `{"orderId":739204819784386560}`,
-	}))
-	ex := testExchangeFor(t, handler, liveUnavailable)
-	require.NoError(t, ex.ChaseFuturesOrder(t.Context(), 739204819784386560), "ChaseFuturesOrder must not error")
-	assert.EqualValues(t, 1, requests.Load(), "ChaseFuturesOrder should send one request")
+	for _, tc := range []struct {
+		name, data string
+		exp        FuturesID
+	}{
+		{name: "the documented example's reply, carrying no data"},
+		{name: "a reply carrying the order ID, as the response table documents", data: `739204819784386560`, exp: "739204819784386560"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			handler, requests := countRequests(futuresHandler(t, futuresRoute{
+				method: http.MethodPost,
+				path:   "private/order/chase_limit_order",
+				body:   `{"orderId":739204819784386560}`,
+				data:   tc.data,
+			}))
+			ex := testExchangeFor(t, handler, liveUnavailable)
+			result, err := ex.ChaseFuturesOrder(t.Context(), 739204819784386560)
+			require.NoError(t, err, "ChaseFuturesOrder must not error")
+			assert.Equal(t, tc.exp, result, "ChaseFuturesOrder should return the order ID a reply carries, and none from a reply without one")
+			assert.EqualValues(t, 1, requests.Load(), "ChaseFuturesOrder should send one request")
+		})
+	}
 }
 
 func TestModifyFuturesOrder(t *testing.T) {

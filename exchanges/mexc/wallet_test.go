@@ -70,7 +70,7 @@ func TestGetCurrencyInformation(t *testing.T) {
 			Name: "SpaceCatch",
 			NetworkList: []CurrencyNetwork{{
 				Coin:                    currency.NewCode("CATCHOLD"),
-				DepositDesc:             "Deposit is prohibited (forced deposit may result in asset loss)",
+				DepositDescription:      "Deposit is prohibited (forced deposit may result in asset loss)",
 				MinConfirm:              3360,
 				Name:                    "SpaceCatch",
 				Network:                 "Arbitrum One(ARB)",
@@ -87,7 +87,7 @@ func TestGetCurrencyInformation(t *testing.T) {
 			Name: "ByByeCar",
 			NetworkList: []CurrencyNetwork{{
 				Coin:                    currency.BBC,
-				DepositDesc:             "Deposit is prohibited (forced deposit may result in asset loss)",
+				DepositDescription:      "Deposit is prohibited (forced deposit may result in asset loss)",
 				DepositEnable:           true,
 				MinConfirm:              20,
 				Name:                    "ByByeCar",
@@ -391,23 +391,23 @@ func TestGetWithdrawalHistory(t *testing.T) {
 		return
 	}
 	exp := []*WithdrawalInfo{{
-		ID:             "bb17a2d452684f00a523c015d512a341",
-		TransactionID:  "0x4e0dc7a5a7b6b1b7c3a2e5ad5b6e0f7d5c0b9f2bb3d8d6e3f7a2f0c1e9d4b6a3",
-		Coin:           currency.EOS,
-		Network:        "EOS",
-		Address:        "zzqqqqqqqqqq",
-		TransferType:   1,
-		Status:         3,
-		ConfirmNo:      12.0,
-		Remark:         "payout",
-		Memo:           "MX10086",
-		TransHash:      "0x0ced593b8b5adc9f600334d0d7335456a7ed772ea5547beda7ffc4f33a065c",
-		CoinID:         "128f589271cb495b03e71e6323eb7be",
-		VcoinID:        "af42c6414b9a46c8869ce30fd51660f",
-		TransactionFee: 0.1,
-		Amount:         10,
-		ApplyTime:      types.Time(time.UnixMilli(1665300874000)),
-		UpdateTime:     types.Time(time.UnixMilli(1712134082000)),
+		ID:              "bb17a2d452684f00a523c015d512a341",
+		TransactionID:   "0x4e0dc7a5a7b6b1b7c3a2e5ad5b6e0f7d5c0b9f2bb3d8d6e3f7a2f0c1e9d4b6a3",
+		Coin:            currency.EOS,
+		Network:         "EOS",
+		Address:         "zzqqqqqqqqqq",
+		TransferType:    1,
+		Status:          3,
+		ConfirmNumber:   12.0,
+		Remark:          "payout",
+		Memo:            "MX10086",
+		TransactionHash: "0x0ced593b8b5adc9f600334d0d7335456a7ed772ea5547beda7ffc4f33a065c",
+		CoinID:          "128f589271cb495b03e71e6323eb7be",
+		VcoinID:         "af42c6414b9a46c8869ce30fd51660f",
+		TransactionFee:  0.1,
+		Amount:          10,
+		ApplyTime:       types.Time(time.UnixMilli(1665300874000)),
+		UpdateTime:      types.Time(time.UnixMilli(1712134082000)),
 	}}
 	assert.Equal(t, exp, result, "GetWithdrawalHistory should decode every field")
 }
@@ -557,9 +557,9 @@ func TestGetWithdrawalAddress(t *testing.T) {
 			{Coin: currency.USDT, Network: "TRC20", Address: "TArGWdTApuuZtiWMjupXqbZqQYsBTy126o", AddressTag: "test", Memo: "MX10086"},
 			{Coin: currency.USDT, Network: "BEP20(BSC)", Address: "0xa82898C70BeB5E1b1621fdA62fD17Ba27227BBC5", AddressTag: "usdt"},
 		},
-		TotalRecords: 2,
-		Page:         1,
-		TotalPageNum: 1,
+		TotalRecords:    2,
+		Page:            1,
+		TotalPageNumber: 1,
 	}
 	assert.Equal(t, exp, result, "GetWithdrawalAddress should decode the page")
 }
@@ -665,15 +665,15 @@ func TestUserUniversalTransfer(t *testing.T) {
 	if !mockTests {
 		require.Len(t, result, 1, "UserUniversalTransfer must return the transfer")
 		require.NotNil(t, result[0], "the transfer must not be null")
-		transfer, err := ex.GetUniversalTransferDetailByID(t.Context(), result[0].TranID)
+		transfer, err := ex.GetUniversalTransferDetailByID(t.Context(), result[0].TransactionID)
 		require.NoError(t, err, "GetUniversalTransferDetailByID must read the transfer back")
 		require.NotNil(t, transfer, "GetUniversalTransferDetailByID must return the transfer")
-		assert.Equal(t, []any{result[0].TranID, "USDT", 1000.0, "FUTURES", "SPOT"},
-			[]any{transfer.TranID, transfer.Asset.String(), transfer.Amount.Float64(), transfer.FromAccountType, transfer.ToAccountType},
+		assert.Equal(t, []any{result[0].TransactionID, "USDT", 1000.0, "FUTURES", "SPOT"},
+			[]any{transfer.TransactionID, transfer.Asset.String(), transfer.Amount.Float64(), transfer.FromAccountType, transfer.ToAccountType},
 			"the transfer should carry the asset, amount and accounts sent")
 		return
 	}
-	assert.Equal(t, []*UserUniversalTransferResponse{{TranID: "c45d800a47ba4cbc876a5cd29388319"}}, result, "UserUniversalTransfer should decode the transfer's ID")
+	assert.Equal(t, []*UserUniversalTransferResponse{{TransactionID: "c45d800a47ba4cbc876a5cd29388319"}}, result, "UserUniversalTransfer should decode the transfer's ID")
 }
 
 func TestGetUniversalTransferHistory(t *testing.T) {
@@ -809,24 +809,24 @@ func TestGetUniversalTransferHistory(t *testing.T) {
 		assert.GreaterOrEqual(t, result.Total, uint64(len(result.Rows)), "the total should count at least the transfers returned")
 		for _, r := range result.Rows {
 			require.NotNil(t, r, "a transfer must not be null")
-			assert.Equalf(t, "SPOT", r.FromAccountType, "transfer %s should be from the account asked for", r.TranID)
+			assert.Equalf(t, "SPOT", r.FromAccountType, "transfer %s should be from the account asked for", r.TransactionID)
 			// The documented history names the futures account FUTURE, where a transfer read by its ID names it FUTURES
-			assert.Containsf(t, []string{"FUTURES", "FUTURE"}, r.ToAccountType, "transfer %s should be to the account asked for", r.TranID)
-			assert.WithinRangef(t, r.Timestamp.Time(), startTime, endTime, "transfer %s should be inside the requested window", r.TranID)
+			assert.Containsf(t, []string{"FUTURES", "FUTURE"}, r.ToAccountType, "transfer %s should be to the account asked for", r.TransactionID)
+			assert.WithinRangef(t, r.Timestamp.Time(), startTime, endTime, "transfer %s should be inside the requested window", r.TransactionID)
 		}
 		return
 	}
 	documented := &UniversalTransferHistoryData{
-		TranID:          "11945860693",
-		ClientTranID:    "test",
-		Asset:           currency.BTC,
-		Amount:          0.1,
-		FromAccountType: "SPOT",
-		ToAccountType:   "FUTURE",
-		FromSymbol:      "SPOT",
-		ToSymbol:        "FUTURE",
-		Status:          "SUCCESS",
-		Timestamp:       types.Time(time.UnixMilli(1544433325000)),
+		TransactionID:       "11945860693",
+		ClientTransactionID: "test",
+		Asset:               currency.BTC,
+		Amount:              0.1,
+		FromAccountType:     "SPOT",
+		ToAccountType:       "FUTURE",
+		FromSymbol:          "SPOT",
+		ToSymbol:            "FUTURE",
+		Status:              "SUCCESS",
+		Timestamp:           types.Time(time.UnixMilli(1544433325000)),
 	}
 	exp := &UniversalTransferHistoryResponse{Rows: []*UniversalTransferHistoryData{documented, documented}, Total: 2}
 	assert.Equal(t, exp, result, "GetUniversalTransferHistory should decode the page")
@@ -855,11 +855,11 @@ func TestGetUniversalTransferDetailByID(t *testing.T) {
 		if listed == nil {
 			t.Skip("the account made no transfer between spot and futures in the last seven days to read back")
 		}
-		result, err := ex.GetUniversalTransferDetailByID(t.Context(), listed.TranID)
+		result, err := ex.GetUniversalTransferDetailByID(t.Context(), listed.TransactionID)
 		skipIfAccountCannot(t, err)
 		require.NoError(t, err, "GetUniversalTransferDetailByID must not error")
 		require.NotNil(t, result, "GetUniversalTransferDetailByID must return the transfer")
-		assert.Equal(t, []any{listed.TranID, listed.Asset, listed.Amount, listed.Timestamp.Time()}, []any{result.TranID, result.Asset, result.Amount, result.Timestamp.Time()},
+		assert.Equal(t, []any{listed.TransactionID, listed.Asset, listed.Amount, listed.Timestamp.Time()}, []any{result.TransactionID, result.Asset, result.Amount, result.Timestamp.Time()},
 			"the transfer read by its ID should be the one listed")
 	})
 
@@ -873,14 +873,14 @@ func TestGetUniversalTransferDetailByID(t *testing.T) {
 	result, err := ex.GetUniversalTransferDetailByID(t.Context(), "cb28c88cd20c42819e4d5148d5fb5742")
 	require.NoError(t, err, "GetUniversalTransferDetailByID must not error")
 	exp := &UniversalTransferHistoryData{
-		TranID:          "cb28c88cd20c42819e4d5148d5fb5742",
-		ClientTranID:    "test",
-		Asset:           currency.USDT,
-		Amount:          10,
-		FromAccountType: "SPOT",
-		ToAccountType:   "FUTURES",
-		Status:          "SUCCESS",
-		Timestamp:       types.Time(time.UnixMilli(1678603205000)),
+		TransactionID:       "cb28c88cd20c42819e4d5148d5fb5742",
+		ClientTransactionID: "test",
+		Asset:               currency.USDT,
+		Amount:              10,
+		FromAccountType:     "SPOT",
+		ToAccountType:       "FUTURES",
+		Status:              "SUCCESS",
+		Timestamp:           types.Time(time.UnixMilli(1678603205000)),
 	}
 	assert.Equal(t, exp, result, "GetUniversalTransferDetailByID should decode every field")
 }
@@ -1112,9 +1112,9 @@ func TestDustLog(t *testing.T) {
 				},
 			},
 		},
-		Page:         1,
-		TotalRecords: 4,
-		TotalPageNum: 1,
+		Page:            1,
+		TotalRecords:    4,
+		TotalPageNumber: 1,
 	}
 	assert.Equal(t, exp, result, "DustLog should decode the page")
 }
@@ -1283,9 +1283,9 @@ func TestGetInternalTransferHistory(t *testing.T) {
 		return
 	}
 	exp := &InternalTransferDetail{
-		Page:         1,
-		TotalRecords: 1,
-		TotalPageNum: 1,
+		Page:            1,
+		TotalRecords:    1,
+		TotalPageNumber: 1,
 		Data: []InternalTransferRecord{
 			{
 				TransferID:    "11945860693",

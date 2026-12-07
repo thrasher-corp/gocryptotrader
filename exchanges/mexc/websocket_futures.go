@@ -146,7 +146,7 @@ func (e *Exchange) futuresConnectionState(conn websocket.Connection) *futuresCon
 	e.futuresConnectionsMu.Lock()
 	defer e.futuresConnectionsMu.Unlock()
 	for c := range e.futuresConnections {
-		if closed, ok := c.(interface{ IsConnected() bool }); ok && !closed.IsConnected() {
+		if !c.IsConnected() {
 			delete(e.futuresConnections, c)
 		}
 	}
@@ -489,10 +489,10 @@ func (e *Exchange) futuresSubscriptionTemplate() (*template.Template, error) {
 			"isPairChannel":    isFuturesPairChannel,
 			"formatPair":       e.FormatExchangeCurrency,
 		}).
-		Parse(futuresSubTplText)
+		Parse(futuresSubscriptionTemplateText)
 }
 
-const futuresSubTplText = `
+const futuresSubscriptionTemplateText = `
 {{- range $asset, $pairs := $.AssetPairs }}
 	{{- if isPairChannel $.S }}
 		{{- range $p := $pairs }}

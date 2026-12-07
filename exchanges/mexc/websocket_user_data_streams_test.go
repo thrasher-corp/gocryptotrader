@@ -70,7 +70,7 @@ func TestGenerateListenKey(t *testing.T) {
 	if !mockTests {
 		require.NotEmpty(t, listenKey, "GenerateListenKey must return a listen key")
 		websocketReleaseListenKey(t, ex, listenKey)
-		assert.Contains(t, websocketLiveListenKeys(t.Context(), t, ex), listenKey, "the generated listen key should be valid")
+		assert.True(t, slices.Contains(websocketLiveListenKeys(t.Context(), t, ex), listenKey), "the generated listen key should be valid")
 		return
 	}
 	assert.Equal(t, websocketDocumentedListenKey, listenKey, "GenerateListenKey should return the listen key")
@@ -135,7 +135,7 @@ func TestExtendListenKey(t *testing.T) {
 		assert.EqualValues(t, 1, requests.Load(), "ExtendListenKey should send one request")
 		return
 	}
-	assert.Contains(t, websocketLiveListenKeys(t.Context(), t, ex), listenKey, "the extended listen key should stay valid")
+	assert.True(t, slices.Contains(websocketLiveListenKeys(t.Context(), t, ex), listenKey), "the extended listen key should stay valid")
 }
 
 func TestCloseListenKey(t *testing.T) {
@@ -168,7 +168,7 @@ func TestCloseListenKey(t *testing.T) {
 		assert.EqualValues(t, 1, requests.Load(), "CloseListenKey should send one request")
 		return
 	}
-	assert.NotContains(t, websocketLiveListenKeys(t.Context(), t, ex), listenKey, "the closed listen key should no longer be valid")
+	assert.False(t, slices.Contains(websocketLiveListenKeys(t.Context(), t, ex), listenKey), "the closed listen key should no longer be valid")
 }
 
 func TestKeepListenKeyAlive(t *testing.T) {
@@ -190,8 +190,8 @@ func TestKeepListenKeyAlive(t *testing.T) {
 		}))
 		ctx, cancel := context.WithCancel(t.Context())
 		t.Cleanup(cancel)
-		ex.Websocket.Wg.Go(func() { ex.keepListenKeyAlive(ctx, nil, "KEY_A") })
-		ex.Websocket.Wg.Go(func() { ex.keepListenKeyAlive(ctx, nil, "KEY_B") })
+		ex.Websocket.Wg.Go(func() { ex.keepListenKeyAlive(ctx, &listenKeyTestConn{}, "KEY_A") })
+		ex.Websocket.Wg.Go(func() { ex.keepListenKeyAlive(ctx, &listenKeyTestConn{}, "KEY_B") })
 		require.Eventually(t, func() bool {
 			mu.Lock()
 			defer mu.Unlock()
@@ -261,7 +261,7 @@ func TestKeepListenKeyAlive(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		done := make(chan struct{})
 		go func() {
-			ex.keepListenKeyAlive(ctx, nil, "KEY_A")
+			ex.keepListenKeyAlive(ctx, &listenKeyTestConn{}, "KEY_A")
 			close(done)
 		}()
 		cancel()
@@ -280,8 +280,8 @@ func TestKeepListenKeyAlive(t *testing.T) {
 		listenKey := websocketLiveListenKey(t, ex)
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
-		ex.keepListenKeyAlive(ctx, nil, listenKey)
-		assert.NotContains(t, websocketLiveListenKeys(t.Context(), t, ex), listenKey, "the renewer should close its listen key when it stops")
+		ex.keepListenKeyAlive(ctx, &listenKeyTestConn{}, listenKey)
+		assert.False(t, slices.Contains(websocketLiveListenKeys(t.Context(), t, ex), listenKey), "the renewer should close its listen key when it stops")
 	})
 }
 
