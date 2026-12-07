@@ -1075,6 +1075,36 @@ func TestCreateConnectAndSubscribe(t *testing.T) {
 		require.ErrorIs(t, err, common.ErrFatal, "must return fatal error when exceeding a connection limit below the manager's")
 		assert.ErrorIs(t, err, errSubscriptionsExceedsLimit, "should enforce a connection limit below the manager's")
 	})
+
+	t.Run("subscription resubscribed while the subscriber waits", func(t *testing.T) {
+		t.Parallel()
+		m := NewManager()
+		m.useMultiConnectionManagement = true
+		server, dialer := mockws.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mockws.WsMockUpgrader(t, w, r, mockws.EchoHandler)
+		}))
+		first, second := &subscription.Subscription{Channel: "first"}, &subscription.Subscription{Channel: "second"}
+		resubscriber := &midBatchResubscriber{m: m, target: first}
+		ws := &websocket{subscriptions: subscription.NewStore(), setup: &ConnectionSetup{
+			URL: "ws" + server.URL[len("http"):] + "/ws",
+			Connector: func(ctx context.Context, conn Connection) error {
+				return conn.Dial(ctx, dialer, nil, nil)
+			},
+			Subscriber:   resubscriber.subscribe,
+			Unsubscriber: resubscriber.unsubscribe,
+			Handler:      func(context.Context, Connection, []byte) error { return nil },
+		}}
+		t.Cleanup(func() { cleanupManagedConnectionReaders(t, m, ws) })
+
+		require.NoError(t, m.createConnectAndSubscribe(t.Context(), ws, subscription.List{first, second}), "createConnectAndSubscribe must not error")
+		assert.Equal(t, 1, resubscriber.unsubscribes, "the first subscription should be unsubscribed while the subscriber waits")
+		assert.Equal(t, 2, resubscriber.subscribes, "the first subscription should be subscribed again while the subscriber waits")
+		require.Len(t, ws.connections, 1, "connection must be tracked by websocket")
+		for _, s := range []*subscription.Subscription{first, second} {
+			assert.Samef(t, s, ws.subscriptions.Get(s), "manager store should hold %s", s.Channel)
+			assert.Samef(t, s, ws.connections[0].Subscriptions().Get(s), "connection store should hold %s", s.Channel)
+		}
+	})
 }
 
 func TestConnect(t *testing.T) {

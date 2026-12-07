@@ -33,11 +33,11 @@ func (m *Manager) UnsubscribeChannels(ctx context.Context, conn Connection, chan
 	if _, ok := m.managedWebsocket(conn); ok && len(channels) != 0 {
 		return m.unsubscribeAndRelease(ctx, conn, channels)
 	}
-	return m.unsubscribeChannels(ctx, conn, channels)
+	return m.unsubscribeWithoutReleasing(ctx, conn, channels)
 }
 
-// unsubscribeChannels unsubscribes from a list of websocket channels without updating the connection's store
-func (m *Manager) unsubscribeChannels(ctx context.Context, conn Connection, channels subscription.List) error {
+// unsubscribeWithoutReleasing unsubscribes from a list of websocket channels without updating the connection's store
+func (m *Manager) unsubscribeWithoutReleasing(ctx context.Context, conn Connection, channels subscription.List) error {
 	if len(channels) == 0 {
 		return nil // No channels to unsubscribe from is not an error
 	}
@@ -113,15 +113,17 @@ func (m *Manager) initSubscriptionStore(conn Connection) *subscription.Store {
 // ResubscribeToChannel resubscribes to channel
 // Sets state to Resubscribing, and exchanges which want to maintain a lock on it can respect this state and not RemoveSubscription
 // Errors if subscription is already subscribing
+// Unlike UnsubscribeChannels and SubscribeToChannels, it leaves a managed connection's store as it is, because the subscription stays on that connection,
+// even when it fails, as another resubscribe of the subscription can still be waiting on its subscribe
 func (m *Manager) ResubscribeToChannel(ctx context.Context, conn Connection, s *subscription.Subscription) error {
 	l := subscription.List{s}
 	if err := s.SetState(subscription.ResubscribingState); err != nil {
 		return fmt.Errorf("%w: %s", err, s)
 	}
-	if err := m.UnsubscribeChannels(ctx, conn, l); err != nil {
+	if err := m.unsubscribeWithoutReleasing(ctx, conn, l); err != nil {
 		return err
 	}
-	return m.SubscribeToChannels(ctx, conn, l)
+	return m.subscribeWithoutRecording(ctx, conn, l)
 }
 
 // SubscribeToChannels subscribes to websocket channels using the exchange specific Subscriber method
@@ -131,11 +133,11 @@ func (m *Manager) SubscribeToChannels(ctx context.Context, conn Connection, subs
 	if _, ok := m.managedWebsocket(conn); ok {
 		return m.subscribeAndRecord(ctx, conn, subs)
 	}
-	return m.subscribeToChannels(ctx, conn, subs)
+	return m.subscribeWithoutRecording(ctx, conn, subs)
 }
 
-// subscribeToChannels subscribes to websocket channels without updating the connection's store
-func (m *Manager) subscribeToChannels(ctx context.Context, conn Connection, subs subscription.List) error {
+// subscribeWithoutRecording subscribes to websocket channels without updating the connection's store
+func (m *Manager) subscribeWithoutRecording(ctx context.Context, conn Connection, subs subscription.List) error {
 	if slices.Contains(subs, nil) {
 		return fmt.Errorf("%w: List parameter contains an nil element", common.ErrNilPointer)
 	}
@@ -656,7 +658,7 @@ func (m *Manager) unsubscribeAndRelease(ctx context.Context, conn Connection, su
 	remove := store.Contained(subs)
 	managerStore := m.subscriptionStore(conn)
 	held := managerStore.Contained(remove)
-	if err := m.unsubscribeChannels(ctx, conn, subs); err != nil {
+	if err := m.unsubscribeWithoutReleasing(ctx, conn, subs); err != nil {
 		return common.AppendError(err, releaseConnectionSubscriptions(store, managerStore, held))
 	}
 
@@ -718,7 +720,7 @@ func (m *Manager) subscribeAndRecord(ctx context.Context, conn Connection, subs 
 			resubscribing[s] = true
 		}
 	}
-	if err := m.subscribeToChannels(ctx, conn, subs); err != nil {
+	if err := m.subscribeWithoutRecording(ctx, conn, subs); err != nil {
 		return common.AppendError(err, recordConnectionSubscriptions(store, managerStore, pending))
 	}
 
