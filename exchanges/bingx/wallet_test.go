@@ -212,10 +212,7 @@ func TestWithdraw(t *testing.T) {
 
 	t.Run("recorded", func(t *testing.T) {
 		t.Parallel()
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-		if !mockTests {
-			sharedtestvalues.SkipTestIfCannotManipulateOrders(t, e, canManipulateRealOrders)
-		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		result, err := e.Withdraw(t.Context(), &WithdrawRequest{
 			Coin:            currency.USDT,
 			Network:         "BEP20",

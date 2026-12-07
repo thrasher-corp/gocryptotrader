@@ -39,15 +39,6 @@ func swapTradeBusinessParams(r *http.Request) url.Values {
 	return params
 }
 
-// swapTradeSkipIfCannotManipulateOrders skips a test that would change live orders or positions without permission
-func swapTradeSkipIfCannotManipulateOrders(t *testing.T) {
-	t.Helper()
-	sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCannotManipulateOrders(t, e, canManipulateRealOrders)
-	}
-}
-
 // swapTradeOrderExample returns the order the documented pending order status and order details examples share
 func swapTradeOrderExample(symbol string, orderID uint64) SwapOrderResponse {
 	return SwapOrderResponse{
@@ -96,7 +87,7 @@ func TestPlaceSwapOrder(t *testing.T) {
 	_, err = e.PlaceSwapOrder(t.Context(), &SwapOrderRequest{})
 	require.ErrorIs(t, err, currency.ErrCurrencyPairEmpty, "PlaceSwapOrder must validate the order")
 
-	swapTradeSkipIfCannotManipulateOrders(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	for _, tc := range []struct {
 		name string
 		arg  *SwapOrderRequest
@@ -365,7 +356,7 @@ func TestPlaceSwapBatchOrders(t *testing.T) {
 	require.ErrorIs(t, err, errAPIResponse, "PlaceSwapBatchOrders must return the request's error")
 	assert.Nil(t, result, "PlaceSwapBatchOrders should return no orders for a failed request")
 
-	swapTradeSkipIfCannotManipulateOrders(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err = e.PlaceSwapBatchOrders(t.Context(), []SwapOrderRequest{
 		{Symbol: currency.NewPair(currency.ETH, currency.USDT), Type: OrderTypeMarket, Side: SideBuy, PositionSide: PositionSideLong, Quantity: 1},
 		{Symbol: currency.NewBTCUSDT(), Type: OrderTypeMarket, Side: SideBuy, PositionSide: PositionSideLong, Quantity: 0.001},
@@ -411,7 +402,7 @@ func TestModifySwapOrder(t *testing.T) {
 	require.NoError(t, err, "ModifySwapOrder must not error")
 	assert.Equal(t, &ModifySwapOrderResponse{OrderID: 1, ClientOrderID: "swap-order-1", Symbol: "BTC-USDT", Quantity: 1.5}, result, "ModifySwapOrder should return the modified order")
 
-	swapTradeSkipIfCannotManipulateOrders(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err = e.ModifySwapOrder(t.Context(), arg)
 	require.NoError(t, err, "ModifySwapOrder must not error")
 	if mockTests {
@@ -456,7 +447,7 @@ func TestCloseAllSwapPositions(t *testing.T) {
 	_, err = new(Exchange).CloseAllSwapPositions(t.Context(), currency.NewBTCUSDT())
 	require.ErrorIs(t, err, currency.ErrPairManagerNotInitialised, "CloseAllSwapPositions must return the symbol formatting error")
 
-	swapTradeSkipIfCannotManipulateOrders(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err = e.CloseAllSwapPositions(t.Context(), currency.NewBTCUSDT())
 	require.NoError(t, err, "CloseAllSwapPositions must not error")
 	if mockTests {
@@ -471,7 +462,7 @@ func TestCancelSwapOrder(t *testing.T) {
 	_, err = e.CancelSwapOrder(t.Context(), currency.NewBTCUSDT(), 0, "")
 	require.ErrorIs(t, err, order.ErrOrderIDNotSet, "CancelSwapOrder must reject a missing order ID")
 
-	swapTradeSkipIfCannotManipulateOrders(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CancelSwapOrder(t.Context(), currency.NewPair(currency.RNDR, currency.USDT), 1736011869418901234, "")
 	require.NoError(t, err, "CancelSwapOrder must not error")
 	if mockTests {
@@ -565,7 +556,7 @@ func TestCancelSwapBatchOrders(t *testing.T) {
 	exp := &SwapCancelOrdersResponse{Success: []SwapOrderResponse{}, Failed: []SwapCancelOrderFailureResponse{{OrderID: 1, ClientOrderID: "abc1234567", ErrorCode: 109421, ErrorMessage: "order not exist"}}}
 	assert.Equal(t, exp, result, "CancelSwapBatchOrders should report the orders it could not cancel")
 
-	swapTradeSkipIfCannotManipulateOrders(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err = e.CancelSwapBatchOrders(t.Context(), currency.NewBTCUSDT(), []uint64{1735924831603391122, 1735924833239172233}, nil)
 	require.NoError(t, err, "CancelSwapBatchOrders must not error")
 	if mockTests {
@@ -612,7 +603,7 @@ func TestCancelAllSwapOpenOrders(t *testing.T) {
 	_, err = new(Exchange).CancelAllSwapOpenOrders(t.Context(), currency.NewBTCUSDT(), OrderTypeLimit)
 	require.ErrorIs(t, err, currency.ErrPairManagerNotInitialised, "CancelAllSwapOpenOrders must return the symbol formatting error")
 
-	swapTradeSkipIfCannotManipulateOrders(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err = e.CancelAllSwapOpenOrders(t.Context(), currency.NewPair(currency.ATOM, currency.USDT), OrderTypeLimit)
 	require.NoError(t, err, "CancelAllSwapOpenOrders must not error")
 	if mockTests {
@@ -776,7 +767,7 @@ func TestChangeSwapMarginType(t *testing.T) {
 	err = e.ChangeSwapMarginType(t.Context(), currency.NewBTCUSDT(), "")
 	require.ErrorIs(t, err, errSwapMarginTypeRequired, "ChangeSwapMarginType must reject an empty margin type")
 
-	swapTradeSkipIfCannotManipulateOrders(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	require.NoError(t, e.ChangeSwapMarginType(t.Context(), currency.NewPair(currency.MINA, currency.USDT), MarginTypeCrossed), "ChangeSwapMarginType must not error")
 }
 
@@ -809,7 +800,7 @@ func TestSetSwapLeverage(t *testing.T) {
 	_, err = e.SetSwapLeverage(t.Context(), currency.NewBTCUSDT(), PositionSideShort, 0)
 	require.ErrorIs(t, err, errSwapLeverageRequired, "SetSwapLeverage must reject a zero leverage")
 
-	swapTradeSkipIfCannotManipulateOrders(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.SetSwapLeverage(t.Context(), currency.NewPair(currency.ETH, currency.USDT), PositionSideShort, 8)
 	require.NoError(t, err, "SetSwapLeverage must not error")
 	if mockTests {
@@ -919,7 +910,7 @@ func TestModifySwapIsolatedPositionMargin(t *testing.T) {
 	require.NoError(t, err, "ModifySwapIsolatedPositionMargin must not error")
 	assert.Equal(t, &ModifySwapIsolatedPositionMarginResponse{Amount: 0.5, Type: SwapMarginAdjustmentTypeDecrease, PositionID: 1847596444958068736}, result, "ModifySwapIsolatedPositionMargin should decode the fields beside the code")
 
-	swapTradeSkipIfCannotManipulateOrders(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err = e.ModifySwapIsolatedPositionMargin(t.Context(), arg)
 	require.NoError(t, err, "ModifySwapIsolatedPositionMargin must not error")
 	if mockTests {
@@ -1023,7 +1014,7 @@ func TestSetSwapPositionMode(t *testing.T) {
 		assert.Len(t, requests(), 5, "SetSwapPositionMode should forget the cached mode whatever the outcome, as a failed change may have happened")
 	})
 
-	swapTradeSkipIfCannotManipulateOrders(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err = e.SetSwapPositionMode(t.Context(), true)
 	require.NoError(t, err, "SetSwapPositionMode must not error")
 	if mockTests {
@@ -1069,7 +1060,7 @@ func TestCancelReplaceSwapOrder(t *testing.T) {
 	}
 	assert.Equal(t, exp, result, "CancelReplaceSwapOrder should report a failed cancellation beside the new order")
 
-	swapTradeSkipIfCannotManipulateOrders(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err = e.CancelReplaceSwapOrder(t.Context(), &CancelReplaceSwapOrderRequest{
 		SwapOrderRequest:    *swapTradeMarketOrder(),
 		CancelReplaceMode:   CancelReplaceModeStopOnFailure,
@@ -1180,7 +1171,7 @@ func TestCancelReplaceSwapBatchOrders(t *testing.T) {
 	require.NoError(t, err, "CancelReplaceSwapBatchOrders must not error")
 	assert.Empty(t, result, "CancelReplaceSwapBatchOrders should decode an empty reply")
 
-	swapTradeSkipIfCannotManipulateOrders(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err = e.CancelReplaceSwapBatchOrders(t.Context(), []CancelReplaceSwapOrderRequest{{
 		Symbol: currency.NewBTCUSDT(), Type: OrderTypeLimit, Side: SideBuy, PositionSide: PositionSideLong, Price: 38000, Quantity: 1,
 		TakeProfit:        &SwapTakeProfitStopLossRequest{Type: OrderTypeTakeProfit, Quantity: 1, StopPrice: 45000, Price: 45000},
@@ -1241,10 +1232,10 @@ func TestCancelAllSwapOrdersAfter(t *testing.T) {
 	require.NoError(t, err, "CancelAllSwapOrdersAfter must not error")
 	assert.Equal(t, &SwapCancelAllAfterResponse{Status: "CLOSED"}, result, "CancelAllSwapOrdersAfter should decode a closed countdown")
 
-	swapTradeSkipIfCannotManipulateOrders(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err = e.CancelAllSwapOrdersAfter(t.Context(), CancelAllAfterTypeActivate, 10*time.Second)
 	require.NoError(t, err, "CancelAllSwapOrdersAfter must not error")
-	if !mockTests {
+	if !mockTests || e.HTTPRecording {
 		_, err = e.CancelAllSwapOrdersAfter(t.Context(), CancelAllAfterTypeClose, 10*time.Second)
 		require.NoError(t, err, "CancelAllSwapOrdersAfter must stop the countdown before it cancels the account's orders")
 		return
@@ -1262,7 +1253,7 @@ func TestCloseSwapPosition(t *testing.T) {
 	_, err := e.CloseSwapPosition(t.Context(), 0)
 	require.ErrorIs(t, err, errSwapPositionIDRequired, "CloseSwapPosition must reject an empty position ID")
 
-	swapTradeSkipIfCannotManipulateOrders(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CloseSwapPosition(t.Context(), 1769649551460794368)
 	require.NoError(t, err, "CloseSwapPosition must not error")
 	if mockTests {
@@ -1526,7 +1517,7 @@ func TestApplySwapVST(t *testing.T) {
 			t.Skip("VST is adjusted on the demo trading host in the live build alone")
 		}
 		ex := newWrapperTestExchange(t)
-		wrapperSkipIfCannotManipulateOrders(t, ex)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, ex, mockTests, canManipulateRealOrders)
 		require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestUSDTMargined.String(), "https://open-api-vst.bingx.com"), "SetRunningURL must not error")
 		// Serial, so the decrease takes back the increase
 		for _, tc := range []struct {
@@ -1546,7 +1537,7 @@ func TestApplySwapVST(t *testing.T) {
 
 	t.Run("documented example", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			t.Skip("the documented example is recorded for the mock build alone")
 		}
 		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
@@ -1599,7 +1590,7 @@ func TestPlaceSwapTWAPOrder(t *testing.T) {
 	require.NoError(t, err, "PlaceSwapTWAPOrder must not error")
 	assert.Equal(t, &PlaceSwapTWAPOrderResponse{MainOrderID: "12312435134"}, result, "PlaceSwapTWAPOrder should decode the documented field")
 
-	swapTradeSkipIfCannotManipulateOrders(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err = e.PlaceSwapTWAPOrder(t.Context(), arg)
 	require.NoError(t, err, "PlaceSwapTWAPOrder must not error")
 	if mockTests {
@@ -1696,7 +1687,7 @@ func TestCancelSwapTWAPOrder(t *testing.T) {
 	_, err := e.CancelSwapTWAPOrder(t.Context(), "")
 	require.ErrorIs(t, err, errSwapMainOrderIDRequired, "CancelSwapTWAPOrder must reject an empty main order ID")
 
-	swapTradeSkipIfCannotManipulateOrders(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CancelSwapTWAPOrder(t.Context(), "12312435134")
 	require.NoError(t, err, "CancelSwapTWAPOrder must not error")
 	if mockTests {
@@ -1710,7 +1701,7 @@ func TestSwitchSwapMultiAssetsMode(t *testing.T) {
 	_, err := e.SwitchSwapMultiAssetsMode(t.Context(), "")
 	require.ErrorIs(t, err, errSwapAssetModeRequired, "SwitchSwapMultiAssetsMode must reject an empty asset mode")
 
-	swapTradeSkipIfCannotManipulateOrders(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.SwitchSwapMultiAssetsMode(t.Context(), AssetModeMultiAssets)
 	require.NoError(t, err, "SwitchSwapMultiAssetsMode must not error")
 	if mockTests {
@@ -1796,7 +1787,7 @@ func TestReverseSwapPosition(t *testing.T) {
 	require.NoError(t, err, "ReverseSwapPosition must not error")
 	assert.Equal(t, &ReverseSwapPositionResponse{Type: ReverseTypeTriggerReverse, Symbol: "BTC-USDT", RealisedProfit: 1.5, LiquidationPrice: 95000.5}, result, "ReverseSwapPosition should decode the documented spelling and a bare liquidation price")
 
-	swapTradeSkipIfCannotManipulateOrders(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err = e.ReverseSwapPosition(t.Context(), arg)
 	require.NoError(t, err, "ReverseSwapPosition must not error")
 	if mockTests {
@@ -1848,7 +1839,7 @@ func TestSetSwapAutoAddMargin(t *testing.T) {
 	arg.FunctionSwitch = true
 	arg.Amount = 130
 
-	swapTradeSkipIfCannotManipulateOrders(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err = e.SetSwapAutoAddMargin(t.Context(), arg)
 	require.NoError(t, err, "SetSwapAutoAddMargin must not error")
 	if mockTests {

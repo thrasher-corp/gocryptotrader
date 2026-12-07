@@ -798,8 +798,8 @@ func TestSetLeverage(t *testing.T) {
 	t.Run("recorded", func(t *testing.T) {
 		t.Parallel()
 		ex := newWrapperTestExchange(t)
-		wrapperSkipIfCannotManipulateOrders(t, ex)
-		if !mockTests {
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, ex, mockTests, canManipulateRealOrders)
+		if !mockTests || ex.HTTPRecording {
 			t.Skip("the recorded leverage changes are documented examples on other pairs")
 		}
 		require.NoError(t, ex.SetLeverage(t.Context(), asset.USDTMarginedFutures, currency.NewPairWithDelimiter("ETH", "USDT", currency.DashDelimiter), margin.Multi, 8, order.Short), "SetLeverage must not error for USDT-M")
@@ -812,7 +812,7 @@ func TestSetLeverage(t *testing.T) {
 			t.Skip("the recorded leverage changes are documented examples; the live case sets the live pairs' current leverage")
 		}
 		ex := newWrapperTestExchange(t)
-		wrapperSkipIfCannotManipulateOrders(t, ex)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, ex, mockTests, canManipulateRealOrders)
 		for _, a := range wrapperPerpetualAssets {
 			t.Run(a.String(), func(t *testing.T) {
 				t.Parallel()
@@ -1033,8 +1033,8 @@ func TestSetMarginType(t *testing.T) {
 	t.Run("recorded", func(t *testing.T) {
 		t.Parallel()
 		ex := newWrapperTestExchange(t)
-		wrapperSkipIfCannotManipulateOrders(t, ex)
-		if !mockTests {
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, ex, mockTests, canManipulateRealOrders)
+		if !mockTests || ex.HTTPRecording {
 			t.Skip("the recorded margin type changes are documented examples on other pairs")
 		}
 		require.NoError(t, ex.SetMarginType(t.Context(), asset.USDTMarginedFutures, currency.NewPairWithDelimiter("MINA", "USDT", currency.DashDelimiter), margin.Multi), "SetMarginType must not error for USDT-M")
@@ -1047,7 +1047,7 @@ func TestSetMarginType(t *testing.T) {
 			t.Skip("the recorded margin type changes are documented examples; the live case switches the live pairs' margin type and back")
 		}
 		ex := newWrapperTestExchange(t)
-		wrapperSkipIfCannotManipulateOrders(t, ex)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, ex, mockTests, canManipulateRealOrders)
 		for _, a := range wrapperPerpetualAssets {
 			t.Run(a.String(), func(t *testing.T) {
 				t.Parallel()
@@ -1108,8 +1108,8 @@ func TestChangePositionMargin(t *testing.T) {
 	t.Run("recorded", func(t *testing.T) {
 		t.Parallel()
 		ex := newWrapperTestExchange(t)
-		wrapperSkipIfCannotManipulateOrders(t, ex)
-		if !mockTests {
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, ex, mockTests, canManipulateRealOrders)
+		if !mockTests || ex.HTTPRecording {
 			t.Skip("the recorded margin changes are documented examples, which need an isolated position")
 		}
 		for _, req := range []*margin.PositionChangeRequest{
@@ -1131,7 +1131,7 @@ func TestChangePositionMargin(t *testing.T) {
 			t.Skip("the recorded margin changes are documented examples; the live case adds margin to the live pairs' long position, if any")
 		}
 		ex := newWrapperTestExchange(t)
-		wrapperSkipIfCannotManipulateOrders(t, ex)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, ex, mockTests, canManipulateRealOrders)
 		for _, tc := range []struct {
 			a      asset.Item
 			margin float64
@@ -1462,7 +1462,7 @@ func TestSetCollateralMode(t *testing.T) {
 	t.Run("recorded", func(t *testing.T) {
 		t.Parallel()
 		ex := newWrapperTestExchange(t)
-		wrapperSkipIfCannotManipulateOrders(t, ex)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, ex, mockTests, canManipulateRealOrders)
 		require.NoError(t, ex.SetCollateralMode(t.Context(), asset.USDTMarginedFutures, collateral.MultiMode), "SetCollateralMode must not error")
 	})
 

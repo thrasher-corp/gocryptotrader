@@ -96,10 +96,7 @@ func TestPlaceSpotOrder(t *testing.T) {
 
 	t.Run("documented example", func(t *testing.T) {
 		t.Parallel()
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-		if !mockTests {
-			sharedtestvalues.SkipTestIfCannotManipulateOrders(t, e, canManipulateRealOrders)
-		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		result, err := e.PlaceSpotOrder(t.Context(), &PlaceSpotOrderRequest{
 			Symbol:      currency.NewPair(currency.NewCode("NEMS"), currency.USDT),
 			Side:        SideSell,
@@ -184,10 +181,7 @@ func TestPlaceSpotBatchOrders(t *testing.T) {
 
 	t.Run("documented example", func(t *testing.T) {
 		t.Parallel()
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-		if !mockTests {
-			sharedtestvalues.SkipTestIfCannotManipulateOrders(t, e, canManipulateRealOrders)
-		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		result, err := e.PlaceSpotBatchOrders(t.Context(), &PlaceSpotBatchOrdersRequest{
 			Orders: []PlaceSpotOrderRequest{
 				{Symbol: currency.NewPair(currency.ETH, currency.USDT), Side: SideBuy, Type: OrderTypeLimit, Quantity: 7.663, Price: 12.479},
@@ -255,7 +249,7 @@ func TestCancelSpotOrder(t *testing.T) {
 	t.Run("documented example", func(t *testing.T) {
 		t.Parallel()
 		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			t.Skip(spotDocumentedOrderSkip)
 		}
 		result, err := e.CancelSpotOrder(t.Context(), &CancelSpotOrderRequest{Symbol: currency.NewPair(currency.NewCode("NEMS"), currency.USDT), OrderID: 1735964079647111280})
@@ -308,7 +302,7 @@ func TestCancelSpotBatchOrders(t *testing.T) {
 	t.Run("documented example", func(t *testing.T) {
 		t.Parallel()
 		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			t.Skip(spotDocumentedOrderSkip)
 		}
 		result, err := e.CancelSpotBatchOrders(t.Context(), &CancelSpotBatchOrdersRequest{
@@ -379,10 +373,7 @@ func TestCancelSpotOpenOrders(t *testing.T) {
 
 	t.Run("documented example", func(t *testing.T) {
 		t.Parallel()
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-		if !mockTests {
-			sharedtestvalues.SkipTestIfCannotManipulateOrders(t, e, canManipulateRealOrders)
-		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		result, err := e.CancelSpotOpenOrders(t.Context(), currency.NewPair(currency.NewCode("GM"), currency.USDT))
 		require.NoError(t, err, "CancelSpotOpenOrders must not error")
 		if mockTests {
@@ -518,7 +509,7 @@ func TestCancelReplaceSpotOrder(t *testing.T) {
 	t.Run("documented example", func(t *testing.T) {
 		t.Parallel()
 		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			t.Skip(spotDocumentedOrderSkip)
 		}
 		result, err := e.CancelReplaceSpotOrder(t.Context(), &CancelReplaceSpotOrderRequest{
@@ -862,7 +853,7 @@ func TestCancelAllSpotOrdersAfter(t *testing.T) {
 	t.Run("documented example", func(t *testing.T) {
 		t.Parallel()
 		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			sharedtestvalues.SkipTestIfCannotManipulateOrders(t, e, canManipulateRealOrders)
 			t.Cleanup(func() {
 				// The countdown would otherwise cancel every open spot order once it ends
@@ -946,10 +937,7 @@ func TestPlaceSpotOCOOrder(t *testing.T) {
 
 	t.Run("documented example", func(t *testing.T) {
 		t.Parallel()
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-		if !mockTests {
-			sharedtestvalues.SkipTestIfCannotManipulateOrders(t, e, canManipulateRealOrders)
-		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		req := valid
 		req.ListClientOrderID, req.AboveClientOrderID, req.BelowClientOrderID = "12345610030", "12345610031", "12345610031"
 		result, err := e.PlaceSpotOCOOrder(t.Context(), &req)
@@ -1024,7 +1012,7 @@ func TestCancelSpotOCOOrderList(t *testing.T) {
 	t.Run("documented example", func(t *testing.T) {
 		t.Parallel()
 		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			t.Skip(spotDocumentedOrderSkip)
 		}
 		result, err := e.CancelSpotOCOOrderList(t.Context(), 1735964079647111280, "123456789")

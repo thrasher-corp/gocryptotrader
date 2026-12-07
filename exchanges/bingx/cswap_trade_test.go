@@ -123,10 +123,7 @@ func TestPlaceCoinMarginedOrder(t *testing.T) {
 
 	t.Run("place order", func(t *testing.T) {
 		t.Parallel()
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-		if !mockTests {
-			sharedtestvalues.SkipTestIfCannotManipulateOrders(t, e, canManipulateRealOrders)
-		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		result, err := e.PlaceCoinMarginedOrder(t.Context(), &PlaceCoinMarginedOrderRequest{
 			Symbol:       currency.NewBTCUSD(),
 			Type:         OrderTypeLimit,
@@ -206,10 +203,7 @@ func TestSetCoinMarginedLeverage(t *testing.T) {
 	_, err = new(Exchange).SetCoinMarginedLeverage(t.Context(), currency.NewBTCUSD(), PositionSideLong, 4)
 	assert.ErrorIs(t, err, currency.ErrPairManagerNotInitialised, "SetCoinMarginedLeverage should return the symbol formatting error")
 
-	sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCannotManipulateOrders(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.SetCoinMarginedLeverage(t.Context(), currency.NewBTCUSD(), PositionSideLong, 4)
 	require.NoError(t, err, "SetCoinMarginedLeverage must not error")
 	require.NotNil(t, result, "SetCoinMarginedLeverage must return the leverage")
@@ -234,10 +228,7 @@ func TestCancelAllCoinMarginedOrders(t *testing.T) {
 	_, err := new(Exchange).CancelAllCoinMarginedOrders(t.Context(), currency.NewBTCUSD())
 	assert.ErrorIs(t, err, currency.ErrPairManagerNotInitialised, "CancelAllCoinMarginedOrders should return the symbol formatting error")
 
-	sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCannotManipulateOrders(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CancelAllCoinMarginedOrders(t.Context(), currency.NewBTCUSD())
 	require.NoError(t, err, "CancelAllCoinMarginedOrders must not error")
 	require.NotNil(t, result, "CancelAllCoinMarginedOrders must return the outcome")
@@ -271,10 +262,7 @@ func TestCloseAllCoinMarginedPositions(t *testing.T) {
 	_, err := new(Exchange).CloseAllCoinMarginedPositions(t.Context(), currency.NewBTCUSD())
 	assert.ErrorIs(t, err, currency.ErrPairManagerNotInitialised, "CloseAllCoinMarginedPositions should return the symbol formatting error")
 
-	sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCannotManipulateOrders(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CloseAllCoinMarginedPositions(t.Context(), currency.NewBTCUSD())
 	require.NoError(t, err, "CloseAllCoinMarginedPositions must not error")
 	require.NotNil(t, result, "CloseAllCoinMarginedPositions must return the outcome")
@@ -497,7 +485,7 @@ func TestCancelCoinMarginedOrder(t *testing.T) {
 	assert.ErrorIs(t, err, order.ErrOrderIDNotSet, "CancelCoinMarginedOrder should reject an order without an ID")
 
 	sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	if !mockTests {
+	if !mockTests || e.HTTPRecording {
 		t.Skip("cancelling an order live needs an order the account placed")
 	}
 	result, err := e.CancelCoinMarginedOrder(t.Context(), currency.NewBTCUSD(), 1736011869418901234, "")
@@ -797,10 +785,7 @@ func TestSetCoinMarginedMarginType(t *testing.T) {
 	err = new(Exchange).SetCoinMarginedMarginType(t.Context(), currency.NewBTCUSD(), MarginTypeIsolated)
 	assert.ErrorIs(t, err, currency.ErrPairManagerNotInitialised, "SetCoinMarginedMarginType should return the symbol formatting error")
 
-	sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCannotManipulateOrders(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	assert.NoError(t, e.SetCoinMarginedMarginType(t.Context(), currency.NewBTCUSD(), MarginTypeIsolated), "SetCoinMarginedMarginType should not error")
 }
 
@@ -828,6 +813,9 @@ func TestAdjustCoinMarginedIsolatedMargin(t *testing.T) {
 
 	sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
 	if mockTests {
+		if e.HTTPRecording {
+			t.Skip("the documented example is recorded for the mock build alone")
+		}
 		assert.NoError(t, e.AdjustCoinMarginedIsolatedMargin(t.Context(), req), "AdjustCoinMarginedIsolatedMargin should not error")
 		return
 	}

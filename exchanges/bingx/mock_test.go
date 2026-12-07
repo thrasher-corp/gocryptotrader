@@ -9,6 +9,7 @@ import (
 	"os"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
@@ -23,6 +24,71 @@ func TestMain(m *testing.M) {
 		log.Fatalf("BingX mock setup error: %s", err)
 	}
 	os.Exit(m.Run())
+}
+
+// TestRecordingSkipsMockOnlySubtests checks that the tests whose mocked requests would change the account send no
+// request through e while it records. It runs serially, as recording changes the exchange every test shares, and keeps
+// the mock's keys, so that the recording guards after each credential check are reached
+func TestRecordingSkipsMockOnlySubtests(t *testing.T) {
+	if canManipulateRealOrders {
+		t.Skip("canManipulateRealOrders lets these tests send their account changes while recording")
+	}
+	sent := testexch.RequestsWhileRecording(t, e, map[string]func(*testing.T){
+		"TestAdjustCoinMarginedIsolatedMargin":          TestAdjustCoinMarginedIsolatedMargin,
+		"TestApplySwapVST":                              TestApplySwapVST,
+		"TestAssetTransfer":                             TestAssetTransfer,
+		"TestAuthoriseSubAccountInternalTransfer":       TestAuthoriseSubAccountInternalTransfer,
+		"TestCancelAllCoinMarginedOrders":               TestCancelAllCoinMarginedOrders,
+		"TestCancelAllSpotOrdersAfter":                  TestCancelAllSpotOrdersAfter,
+		"TestCancelAllSwapOpenOrders":                   TestCancelAllSwapOpenOrders,
+		"TestCancelAllSwapOrdersAfter":                  TestCancelAllSwapOrdersAfter,
+		"TestCancelCoinMarginedOrder":                   TestCancelCoinMarginedOrder,
+		"TestCancelReplaceSpotOrder":                    TestCancelReplaceSpotOrder,
+		"TestCancelReplaceSwapBatchOrders":              TestCancelReplaceSwapBatchOrders,
+		"TestCancelReplaceSwapOrder":                    TestCancelReplaceSwapOrder,
+		"TestCancelSpotBatchOrders":                     TestCancelSpotBatchOrders,
+		"TestCancelSpotOCOOrderList":                    TestCancelSpotOCOOrderList,
+		"TestCancelSpotOpenOrders":                      TestCancelSpotOpenOrders,
+		"TestCancelSpotOrder":                           TestCancelSpotOrder,
+		"TestCancelSwapBatchOrders":                     TestCancelSwapBatchOrders,
+		"TestCancelSwapOrder":                           TestCancelSwapOrder,
+		"TestCancelSwapTWAPOrder":                       TestCancelSwapTWAPOrder,
+		"TestChangeSwapMarginType":                      TestChangeSwapMarginType,
+		"TestCloseAllCoinMarginedPositions":             TestCloseAllCoinMarginedPositions,
+		"TestCloseAllSwapPositions":                     TestCloseAllSwapPositions,
+		"TestCloseSwapPosition":                         TestCloseSwapPosition,
+		"TestCreateSignal":                              TestCreateSignal,
+		"TestCreateSubAccount":                          TestCreateSubAccount,
+		"TestCreateSubAccountAPIKey":                    TestCreateSubAccountAPIKey,
+		"TestDeleteSubAccountAPIKey":                    TestDeleteSubAccountAPIKey,
+		"TestEditSubAccountAPIKey":                      TestEditSubAccountAPIKey,
+		"TestMainAccountInternalTransfer":               TestMainAccountInternalTransfer,
+		"TestModifySwapIsolatedPositionMargin":          TestModifySwapIsolatedPositionMargin,
+		"TestModifySwapOrder":                           TestModifySwapOrder,
+		"TestPlaceCoinMarginedOrder":                    TestPlaceCoinMarginedOrder,
+		"TestPlaceDualCurrencyOrder":                    TestPlaceDualCurrencyOrder,
+		"TestPlaceSpotBatchOrders":                      TestPlaceSpotBatchOrders,
+		"TestPlaceSpotOCOOrder":                         TestPlaceSpotOCOOrder,
+		"TestPlaceSpotOrder":                            TestPlaceSpotOrder,
+		"TestPlaceSwapBatchOrders":                      TestPlaceSwapBatchOrders,
+		"TestPlaceSwapOrder":                            TestPlaceSwapOrder,
+		"TestPlaceSwapTWAPOrder":                        TestPlaceSwapTWAPOrder,
+		"TestReverseSwapPosition":                       TestReverseSwapPosition,
+		"TestSellCopyTradingSpotOrder":                  TestSellCopyTradingSpotOrder,
+		"TestSetCoinMarginedLeverage":                   TestSetCoinMarginedLeverage,
+		"TestSetCoinMarginedMarginType":                 TestSetCoinMarginedMarginType,
+		"TestSetCopyTradingPerpetualCommissionRate":     TestSetCopyTradingPerpetualCommissionRate,
+		"TestSetCopyTradingPerpetualTakeProfitStopLoss": TestSetCopyTradingPerpetualTakeProfitStopLoss,
+		"TestSetSwapAutoAddMargin":                      TestSetSwapAutoAddMargin,
+		"TestSetSwapLeverage":                           TestSetSwapLeverage,
+		"TestSetSwapPositionMode":                       TestSetSwapPositionMode,
+		"TestSubAccountInternalTransfer":                TestSubAccountInternalTransfer,
+		"TestSubMotherAccountAssetTransfer":             TestSubMotherAccountAssetTransfer,
+		"TestSwitchSwapMultiAssetsMode":                 TestSwitchSwapMultiAssetsMode,
+		"TestUpdateSubAccountStatus":                    TestUpdateSubAccountStatus,
+		"TestWithdraw":                                  TestWithdraw,
+	})
+	assert.Empty(t, sent, "These tests should send no request through e while it records")
 }
 
 // setupMockExchange serves an exchange from the recorded responses in testdata/http.json, signing with placeholder

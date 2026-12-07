@@ -142,10 +142,7 @@ func TestMainAccountInternalTransfer(t *testing.T) {
 
 	t.Run("recorded", func(t *testing.T) {
 		t.Parallel()
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-		if !mockTests {
-			sharedtestvalues.SkipTestIfCannotManipulateOrders(t, e, canManipulateRealOrders)
-		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		result, err := e.MainAccountInternalTransfer(t.Context(), &InternalTransferRequest{
 			Coin:             currency.USDT,
 			UserAccountType:  UserAccountTypeUID,
@@ -236,10 +233,7 @@ func TestAssetTransfer(t *testing.T) {
 
 	t.Run("recorded", func(t *testing.T) {
 		t.Parallel()
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-		if !mockTests {
-			sharedtestvalues.SkipTestIfCannotManipulateOrders(t, e, canManipulateRealOrders)
-		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		result, err := e.AssetTransfer(t.Context(), &AssetTransferRequest{FromAccount: TransferAccountFund, ToAccount: TransferAccountSpot, Asset: currency.USDT, Amount: 1095})
 		require.NoError(t, err, "AssetTransfer must not error")
 		require.NotNil(t, result, "AssetTransfer must return a result")

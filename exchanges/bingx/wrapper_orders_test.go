@@ -472,8 +472,8 @@ func TestSubmitOrder(t *testing.T) {
 	t.Run("recorded", func(t *testing.T) {
 		t.Parallel()
 		ex := newWrapperTestExchange(t)
-		wrapperSkipIfCannotManipulateOrders(t, ex)
-		if !mockTests {
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, ex, mockTests, canManipulateRealOrders)
+		if !mockTests || ex.HTTPRecording {
 			t.Skip("the recorded orders are documented examples, which are not placed live")
 		}
 		for _, tc := range []struct {
@@ -3626,8 +3626,8 @@ func TestCancelOrder(t *testing.T) {
 	t.Run("recorded", func(t *testing.T) {
 		t.Parallel()
 		ex := newWrapperTestExchange(t)
-		wrapperSkipIfCannotManipulateOrders(t, ex)
-		if !mockTests {
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, ex, mockTests, canManipulateRealOrders)
+		if !mockTests || ex.HTTPRecording {
 			t.Skip("the recorded cancellations are documented examples, which do not name live orders")
 		}
 		for _, c := range []*order.Cancel{
@@ -3713,8 +3713,8 @@ func TestCancelBatchOrders(t *testing.T) {
 	t.Run("recorded", func(t *testing.T) {
 		t.Parallel()
 		ex := newWrapperTestExchange(t)
-		wrapperSkipIfCannotManipulateOrders(t, ex)
-		if !mockTests {
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, ex, mockTests, canManipulateRealOrders)
+		if !mockTests || ex.HTTPRecording {
 			t.Skip("the recorded cancellations are documented examples, which do not name live orders")
 		}
 		missing := errBatchCancelResultMissing.Error()
@@ -4064,8 +4064,8 @@ func TestCancelAllOrders(t *testing.T) {
 	t.Run("recorded", func(t *testing.T) {
 		t.Parallel()
 		ex := newWrapperTestExchange(t)
-		wrapperSkipIfCannotManipulateOrders(t, ex)
-		if !mockTests {
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, ex, mockTests, canManipulateRealOrders)
+		if !mockTests || ex.HTTPRecording {
 			t.Skip("the recorded cancellations are documented examples, which do not name live orders")
 		}
 		for _, tc := range []struct {

@@ -119,10 +119,7 @@ func TestCreateSignal(t *testing.T) {
 	})
 	t.Run("valid request", func(t *testing.T) {
 		t.Parallel()
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-		if !mockTests {
-			sharedtestvalues.SkipTestIfCannotManipulateOrders(t, e, canManipulateRealOrders)
-		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		result, err := e.CreateSignal(t.Context(), &CreateSignalRequest{
 			Symbol:          currency.NewBTCUSDT(),
 			Side:            SignalSideLong,

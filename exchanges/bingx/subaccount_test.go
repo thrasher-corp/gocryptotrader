@@ -33,10 +33,7 @@ func TestCreateSubAccount(t *testing.T) {
 
 	t.Run("recorded", func(t *testing.T) {
 		t.Parallel()
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-		if !mockTests {
-			sharedtestvalues.SkipTestIfCannotManipulateOrders(t, e, canManipulateRealOrders)
-		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		result, err := e.CreateSubAccount(t.Context(), &CreateSubAccountRequest{SubAccountString: "abc123456", Note: "demo"})
 		require.NoError(t, err, "CreateSubAccount must not error")
 		require.NotNil(t, result, "CreateSubAccount must return a result")
@@ -193,10 +190,7 @@ func TestCreateSubAccountAPIKey(t *testing.T) {
 
 	t.Run("recorded", func(t *testing.T) {
 		t.Parallel()
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-		if !mockTests {
-			sharedtestvalues.SkipTestIfCannotManipulateOrders(t, e, canManipulateRealOrders)
-		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		result, err := e.CreateSubAccountAPIKey(t.Context(), &CreateSubAccountAPIKeyRequest{
 			SubUID:      14189999,
 			Note:        "abc6798",
@@ -272,10 +266,7 @@ func TestEditSubAccountAPIKey(t *testing.T) {
 
 	t.Run("recorded", func(t *testing.T) {
 		t.Parallel()
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-		if !mockTests {
-			sharedtestvalues.SkipTestIfCannotManipulateOrders(t, e, canManipulateRealOrders)
-		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		permissions := []APIKeyPermission{
 			APIKeyPermissionSpotTrading,
 			APIKeyPermissionRead,
@@ -323,10 +314,7 @@ func TestDeleteSubAccountAPIKey(t *testing.T) {
 
 	t.Run("recorded", func(t *testing.T) {
 		t.Parallel()
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-		if !mockTests {
-			sharedtestvalues.SkipTestIfCannotManipulateOrders(t, e, canManipulateRealOrders)
-		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		assert.NoError(t, e.DeleteSubAccountAPIKey(t.Context(), &DeleteSubAccountAPIKeyRequest{SubUID: 14189999, APIKey: "2W****mA"}), "DeleteSubAccountAPIKey should not error")
 	})
 }
@@ -344,10 +332,7 @@ func TestUpdateSubAccountStatus(t *testing.T) {
 
 	t.Run("recorded", func(t *testing.T) {
 		t.Parallel()
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-		if !mockTests {
-			sharedtestvalues.SkipTestIfCannotManipulateOrders(t, e, canManipulateRealOrders)
-		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		assert.NoError(t, e.UpdateSubAccountStatus(t.Context(), &UpdateSubAccountStatusRequest{SubUID: 16477999, Freeze: true}), "UpdateSubAccountStatus should not error")
 	})
 }
@@ -371,10 +356,7 @@ func TestAuthoriseSubAccountInternalTransfer(t *testing.T) {
 
 	t.Run("recorded", func(t *testing.T) {
 		t.Parallel()
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-		if !mockTests {
-			sharedtestvalues.SkipTestIfCannotManipulateOrders(t, e, canManipulateRealOrders)
-		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		result, err := e.AuthoriseSubAccountInternalTransfer(t.Context(), []uint64{16789999, 16789998}, true)
 		require.NoError(t, err, "AuthoriseSubAccountInternalTransfer must not error")
 		assert.True(t, result, "AuthoriseSubAccountInternalTransfer should return the documented result")
@@ -386,10 +368,7 @@ func TestSubAccountInternalTransfer(t *testing.T) {
 	_, err := e.SubAccountInternalTransfer(t.Context(), &InternalTransferRequest{Coin: currency.USDT, UserAccountType: UserAccountTypeUID, UserAccount: "16689999", WalletType: WalletTypeFund})
 	require.ErrorIs(t, err, limits.ErrAmountBelowMin, "SubAccountInternalTransfer must return the request's validation error")
 
-	sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCannotManipulateOrders(t, e, canManipulateRealOrders)
-	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.SubAccountInternalTransfer(t.Context(), &InternalTransferRequest{
 		Coin:             currency.NewCode("usdt"),
 		UserAccountType:  UserAccountTypeUID,
@@ -727,10 +706,7 @@ func TestSubMotherAccountAssetTransfer(t *testing.T) {
 
 	t.Run("recorded", func(t *testing.T) {
 		t.Parallel()
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-		if !mockTests {
-			sharedtestvalues.SkipTestIfCannotManipulateOrders(t, e, canManipulateRealOrders)
-		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		req := valid
 		result, err := e.SubMotherAccountAssetTransfer(t.Context(), &req)
 		require.NoError(t, err, "SubMotherAccountAssetTransfer must not error")

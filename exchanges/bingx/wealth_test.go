@@ -186,10 +186,7 @@ func TestPlaceDualCurrencyOrder(t *testing.T) {
 	})
 	t.Run("valid request", func(t *testing.T) {
 		t.Parallel()
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-		if !mockTests {
-			sharedtestvalues.SkipTestIfCannotManipulateOrders(t, e, canManipulateRealOrders)
-		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		arg := valid
 		result, err := e.PlaceDualCurrencyOrder(t.Context(), &arg)
 		require.NoError(t, err, "PlaceDualCurrencyOrder must not error")

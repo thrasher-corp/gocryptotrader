@@ -77,16 +77,6 @@ func newWrapperTestExchange(t *testing.T) *Exchange {
 	return ex
 }
 
-// wrapperSkipIfCannotManipulateOrders skips a test that would place, change or cancel orders, or change positions or
-// account settings, live without credentials or permission
-func wrapperSkipIfCannotManipulateOrders(t *testing.T, ex *Exchange) {
-	t.Helper()
-	sharedtestvalues.SkipTestIfCredentialsUnset(t, ex)
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCannotManipulateOrders(t, ex, canManipulateRealOrders)
-	}
-}
-
 // wrapperRequest is a request a wrapper test server answered, with its parameters other than the receive window,
 // timestamp and signature, and the API key it carried
 type wrapperRequest struct {
@@ -2705,7 +2695,7 @@ func TestWithdrawCryptocurrencyFunds(t *testing.T) {
 	t.Run("recorded", func(t *testing.T) {
 		t.Parallel()
 		ex := newWrapperTestExchange(t)
-		wrapperSkipIfCannotManipulateOrders(t, ex)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, ex, mockTests, canManipulateRealOrders)
 		resp, err := ex.WithdrawCryptocurrencyFunds(t.Context(), &withdraw.Request{
 			Exchange:      ex.Name,
 			Type:          withdraw.Crypto,

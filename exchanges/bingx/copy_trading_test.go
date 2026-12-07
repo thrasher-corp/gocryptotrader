@@ -52,10 +52,7 @@ func TestSetCopyTradingPerpetualTakeProfitStopLoss(t *testing.T) {
 	})
 	t.Run("valid request", func(t *testing.T) {
 		t.Parallel()
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-		if !mockTests {
-			sharedtestvalues.SkipTestIfCannotManipulateOrders(t, e, canManipulateRealOrders)
-		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		result, err := e.SetCopyTradingPerpetualTakeProfitStopLoss(t.Context(), &CopyTradingTakeProfitStopLossRequest{
 			PositionID:        1253517936071234567,
 			StopLossMarkPrice: 105.38,
@@ -182,10 +179,7 @@ func TestSetCopyTradingPerpetualCommissionRate(t *testing.T) {
 	})
 	t.Run("valid request", func(t *testing.T) {
 		t.Parallel()
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-		if !mockTests {
-			sharedtestvalues.SkipTestIfCannotManipulateOrders(t, e, canManipulateRealOrders)
-		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		result, err := e.SetCopyTradingPerpetualCommissionRate(t.Context(), 16)
 		require.NoError(t, err, "SetCopyTradingPerpetualCommissionRate must not error")
 		require.NotNil(t, result, "SetCopyTradingPerpetualCommissionRate must return a result")
@@ -234,10 +228,7 @@ func TestSellCopyTradingSpotOrder(t *testing.T) {
 	})
 	t.Run("valid request", func(t *testing.T) {
 		t.Parallel()
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-		if !mockTests {
-			sharedtestvalues.SkipTestIfCannotManipulateOrders(t, e, canManipulateRealOrders)
-		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		result, err := e.SellCopyTradingSpotOrder(t.Context(), 1253517936071234567)
 		require.NoError(t, err, "SellCopyTradingSpotOrder must not error")
 		require.NotNil(t, result, "SellCopyTradingSpotOrder must return a result")
