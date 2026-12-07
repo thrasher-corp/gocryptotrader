@@ -31,7 +31,7 @@ func TestCancelPendingFuturesSweep(t *testing.T) { //nolint:tparallel // the liv
 	// The live case runs first, as the cases on local servers after it call the same method
 	t.Run("cancels a scheduled sweep", func(t *testing.T) {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			futuresSweepTestMu.Lock()
 			defer futuresSweepTestMu.Unlock()
 			require.NoError(t, e.ScheduleFuturesSweep(t.Context(), testFuturesSweepAmount), "ScheduleFuturesSweep must schedule a sweep to cancel")
@@ -316,12 +316,12 @@ func TestScheduleFuturesSweep(t *testing.T) { //nolint:tparallel // the refusals
 	// The live case runs first, as the cases on local servers after it call the same method
 	t.Run("schedules a sweep", func(t *testing.T) {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			futuresSweepTestMu.Lock()
 			defer futuresSweepTestMu.Unlock()
 		}
 		require.NoError(t, e.ScheduleFuturesSweep(t.Context(), testFuturesSweepAmount), "ScheduleFuturesSweep must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			// The mock only answers the body it recorded, so this proves a zero amount leaves usd_amount out
 			assert.NoError(t, e.ScheduleFuturesSweep(t.Context(), 0), "ScheduleFuturesSweep should sweep every excess fund for a zero amount")
 		} else {
@@ -351,7 +351,7 @@ func TestSetIntradayMarginSetting(t *testing.T) { //nolint:tparallel // the refu
 	t.Run("sets the setting", func(t *testing.T) {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		setting := IntradayMarginSettingIntraday
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			current, err := e.GetIntradayMarginSetting(t.Context())
 			require.NoError(t, err, "GetIntradayMarginSetting must not error")
 			// Standard margin is what an account that never opted in has, so only a setting the account chose is flipped

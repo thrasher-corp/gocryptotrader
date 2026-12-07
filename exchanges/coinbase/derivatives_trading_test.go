@@ -573,6 +573,7 @@ func placeDerivativesTradingLiveOrder(t *testing.T) (*DerivativesOrderRequest, *
 func testDerivativesTradingLiveCancelAll(t *testing.T, cancel func(context.Context) (*DerivativesCancelAllResponse, error)) {
 	t.Helper()
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+	skipPrivateDerivativesWhileRecording(t, e)
 	_, placed := placeDerivativesTradingLiveOrder(t)
 	skipDerivativesTradingLiveCancelUnlessAlone(t, e, placed.OrderID)
 	resp, err := cancel(t.Context())
@@ -690,6 +691,7 @@ func TestGlobalDerivativesBuy(t *testing.T) { //nolint:tparallel // the live cas
 	// The live case runs first and may set req, which the cases on local servers then use, as one test ran them in turn
 	t.Run("places a buy order", func(t *testing.T) {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+		skipPrivateDerivativesWhileRecording(t, e)
 		if !mockTests {
 			req = newDerivativesTradingLiveOrderRequest(t, DerivativesDirectionBuy)
 		}
@@ -719,6 +721,7 @@ func TestGlobalDerivativesCancelOrderByID(t *testing.T) { //nolint:tparallel // 
 	// The live case runs first and may set req, which the cases on local servers then use, as one test ran them in turn
 	t.Run("cancels the order", func(t *testing.T) {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+		skipPrivateDerivativesWhileRecording(t, e)
 		if !mockTests {
 			_, order := placeDerivativesTradingLiveOrder(t)
 			req = &DerivativesCancelOrderByIDRequest{OrderID: order.OrderID}
@@ -927,6 +930,7 @@ func TestGlobalDerivativesCancelByLabel(t *testing.T) { //nolint:tparallel // th
 	// The live case runs first and may set req, which the cases on local servers then use, as one test ran them in turn
 	t.Run("cancels the orders with the label", func(t *testing.T) {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+		skipPrivateDerivativesWhileRecording(t, e)
 		if !mockTests {
 			placed, _ := placeDerivativesTradingLiveOrder(t)
 			req = &DerivativesCancelByLabelRequest{Label: placed.Label, Currency: derivativesTradingLiveCurrency}
@@ -1013,6 +1017,7 @@ func TestGlobalDerivativesEditOrder(t *testing.T) { //nolint:tparallel // the li
 	// The live case runs first and may set req, which the cases on local servers then use, as one test ran them in turn
 	t.Run("reprices the order", func(t *testing.T) {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+		skipPrivateDerivativesWhileRecording(t, e)
 		if !mockTests {
 			placed, order := placeDerivativesTradingLiveOrder(t)
 			req = &DerivativesEditOrderRequest{OrderID: order.OrderID, Amount: placed.Amount, Price: placed.Price - 10, PostOnly: true, RejectPostOnly: true}
@@ -1054,6 +1059,7 @@ func TestGlobalDerivativesEditOrderByLabel(t *testing.T) { //nolint:tparallel //
 	// The live case runs first and may set req, which the cases on local servers then use, as one test ran them in turn
 	t.Run("reprices the order with the label", func(t *testing.T) {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+		skipPrivateDerivativesWhileRecording(t, e)
 		if !mockTests {
 			placed, _ := placeDerivativesTradingLiveOrder(t)
 			req = &DerivativesEditOrderByLabelRequest{InstrumentName: placed.InstrumentName, Label: placed.Label, Amount: placed.Amount, Price: placed.Price - 10, PostOnly: true, RejectPostOnly: true}
@@ -1086,6 +1092,7 @@ func TestGlobalDerivativesGetMargins(t *testing.T) { //nolint:tparallel // the l
 	// The live case runs first and may set req, which the cases on local servers then use, as one test ran them in turn
 	t.Run("returns the margins", func(t *testing.T) {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		skipPrivateDerivativesWhileRecording(t, e)
 		if !mockTests {
 			req = &DerivativesMarginsRequest{InstrumentName: derivativesTradingLiveInstrument, Amount: derivativesTradingLiveAmount, Price: getDerivativesTradingLiveTicker(t).MarkPrice}
 		}
@@ -1126,6 +1133,7 @@ func TestGlobalDerivativesGetMaxOrderSize(t *testing.T) {
 	// The live case runs first and may set req, which the cases on local servers then use, as one test ran them in turn
 	t.Run("returns the maximum order size", func(t *testing.T) {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		skipPrivateDerivativesWhileRecording(t, e)
 		if !mockTests {
 			req = &DerivativesMaxOrderSizeRequest{InstrumentName: derivativesTradingLiveInstrument}
 		}
@@ -1170,6 +1178,7 @@ func TestGlobalDerivativesGetOpenOrders(t *testing.T) { //nolint:tparallel // th
 	// The live case runs first and may set req, which the case on a local server then uses, as one test ran them in turn
 	t.Run("returns the open orders", func(t *testing.T) {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		skipPrivateDerivativesWhileRecording(t, e)
 		if !mockTests {
 			req = &DerivativesOpenOrdersRequest{}
 		}
@@ -1204,6 +1213,7 @@ func TestGlobalDerivativesGetOpenOrdersByCurrency(t *testing.T) { //nolint:tpara
 	// The live case runs first and may set req, which the case on a local server then uses, as one test ran them in turn
 	t.Run("returns the currency's open orders", func(t *testing.T) {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		skipPrivateDerivativesWhileRecording(t, e)
 		if !mockTests {
 			req = &DerivativesOpenOrdersByCurrencyRequest{Currency: derivativesTradingLiveCurrency}
 		}
@@ -1231,6 +1241,7 @@ func TestGlobalDerivativesGetOpenOrdersByInstrument(t *testing.T) { //nolint:tpa
 	// The live case runs first and may set req, which the case on a local server then uses, as one test ran them in turn
 	t.Run("returns the instrument's open orders", func(t *testing.T) {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		skipPrivateDerivativesWhileRecording(t, e)
 		if !mockTests {
 			req = &DerivativesOpenOrdersByInstrumentRequest{InstrumentName: derivativesTradingLiveInstrument}
 		}
@@ -1263,6 +1274,7 @@ func TestGlobalDerivativesGetOpenOrdersByLabel(t *testing.T) { //nolint:tparalle
 	// The live case runs first and may set req, which the case on a local server then uses, as one test ran them in turn
 	t.Run("returns the label's open orders", func(t *testing.T) {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		skipPrivateDerivativesWhileRecording(t, e)
 		if !mockTests {
 			req = &DerivativesOpenOrdersByLabelRequest{Currency: derivativesTradingLiveCurrency, Label: "gct-no-orders"}
 		}
@@ -1297,6 +1309,7 @@ func TestGlobalDerivativesGetOrderHistoryByCurrency(t *testing.T) { //nolint:tpa
 	// The live case runs first and may set req, which the cases on local servers then use, as one test ran them in turn
 	t.Run("returns the currency's order history", func(t *testing.T) {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		skipPrivateDerivativesWhileRecording(t, e)
 		if !mockTests {
 			req = &DerivativesOrderHistoryByCurrencyRequest{Currency: derivativesTradingLiveCurrency, Count: 1}
 		}
@@ -1328,6 +1341,7 @@ func TestGlobalDerivativesGetOrderHistoryByInstrument(t *testing.T) { //nolint:t
 	// The live case runs first and may set req, which the cases on local servers then use, as one test ran them in turn
 	t.Run("returns the instrument's order history", func(t *testing.T) {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		skipPrivateDerivativesWhileRecording(t, e)
 		if !mockTests {
 			req = &DerivativesOrderHistoryByInstrumentRequest{InstrumentName: derivativesTradingLiveInstrument, Count: 1}
 		}
@@ -1364,6 +1378,7 @@ func TestGlobalDerivativesGetOrderMarginByIDs(t *testing.T) { //nolint:tparallel
 	// The live case runs first and may set req, which the case on a local server then uses, as one test ran them in turn
 	t.Run("returns the orders' margins", func(t *testing.T) {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+		skipPrivateDerivativesWhileRecording(t, e)
 		if !mockTests {
 			_, order := placeDerivativesTradingLiveOrder(t)
 			req = &DerivativesOrderMarginByIDsRequest{OrderIDs: []string{order.OrderID}}
@@ -1392,6 +1407,7 @@ func TestGlobalDerivativesGetOrderState(t *testing.T) { //nolint:tparallel // th
 	// The live case runs first and may set req, which the cases on local servers then use, as one test ran them in turn
 	t.Run("returns the order's state", func(t *testing.T) {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+		skipPrivateDerivativesWhileRecording(t, e)
 		if !mockTests {
 			_, order := placeDerivativesTradingLiveOrder(t)
 			req = &DerivativesOrderStateRequest{OrderID: order.OrderID}
@@ -1429,6 +1445,7 @@ func TestGlobalDerivativesGetOrderStateByLabel(t *testing.T) { //nolint:tparalle
 	// The live case runs first and may set req, which the case on a local server then uses, as one test ran them in turn
 	t.Run("returns the label's order states", func(t *testing.T) {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		skipPrivateDerivativesWhileRecording(t, e)
 		if !mockTests {
 			req = &DerivativesOrderStateByLabelRequest{Currency: derivativesTradingLiveCurrency, Label: "gct-no-orders"}
 		}
@@ -1463,6 +1480,7 @@ func TestGlobalDerivativesGetSettlementHistoryByCurrency(t *testing.T) { //nolin
 	// The live case runs first and may set req, which the cases on local servers then use, as one test ran them in turn
 	t.Run("returns the currency's settlement history", func(t *testing.T) {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		skipPrivateDerivativesWhileRecording(t, e)
 		if !mockTests {
 			req = &DerivativesSettlementHistoryByCurrencyRequest{Currency: derivativesTradingLiveCurrency, Count: 1}
 		}
@@ -1501,6 +1519,7 @@ func TestGlobalDerivativesGetSettlementHistoryByInstrument(t *testing.T) { //nol
 	// The live case runs first and may set req, which the cases on local servers then use, as one test ran them in turn
 	t.Run("returns the instrument's settlement history", func(t *testing.T) {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		skipPrivateDerivativesWhileRecording(t, e)
 		if !mockTests {
 			req = &DerivativesSettlementHistoryByInstrumentRequest{InstrumentName: derivativesTradingLiveInstrument, Count: 1}
 		}
@@ -1537,6 +1556,7 @@ func TestGlobalDerivativesGetTriggerOrderHistory(t *testing.T) { //nolint:tparal
 	// The live case runs first and may set req, which the cases on local servers then use, as one test ran them in turn
 	t.Run("returns the trigger order history", func(t *testing.T) {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		skipPrivateDerivativesWhileRecording(t, e)
 		if !mockTests {
 			req = &DerivativesTriggerOrderHistoryRequest{Currency: derivativesTradingLiveCurrency, Count: 1}
 		}
@@ -1579,6 +1599,7 @@ func TestGlobalDerivativesGetUserTradesByCurrency(t *testing.T) { //nolint:tpara
 	// The live case runs first and may set req, which the cases on local servers then use, as one test ran them in turn
 	t.Run("returns the currency's trades", func(t *testing.T) {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		skipPrivateDerivativesWhileRecording(t, e)
 		if !mockTests {
 			req = &DerivativesUserTradesByCurrencyRequest{Currency: derivativesTradingLiveCurrency, Count: 1}
 		}
@@ -1623,6 +1644,7 @@ func TestGlobalDerivativesGetUserTradesByCurrencyAndTime(t *testing.T) { //nolin
 	// The live case runs first and may set req, which the cases on local servers then use, as one test ran them in turn
 	t.Run("returns the currency's trades in the window", func(t *testing.T) {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		skipPrivateDerivativesWhileRecording(t, e)
 		if !mockTests {
 			req = &DerivativesUserTradesByCurrencyAndTimeRequest{Currency: derivativesTradingLiveCurrency, StartTime: time.Now().Add(-24 * time.Hour), EndTime: time.Now(), Count: 1}
 		}
@@ -1663,6 +1685,7 @@ func TestGlobalDerivativesGetUserTradesByInstrument(t *testing.T) { //nolint:tpa
 	// The live case runs first and may set req, which the cases on local servers then use, as one test ran them in turn
 	t.Run("returns the instrument's trades", func(t *testing.T) {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		skipPrivateDerivativesWhileRecording(t, e)
 		if !mockTests {
 			req = &DerivativesUserTradesByInstrumentRequest{InstrumentName: derivativesTradingLiveInstrument, Count: 1}
 		}
@@ -1705,6 +1728,7 @@ func TestGlobalDerivativesGetUserTradesByInstrumentAndTime(t *testing.T) { //nol
 	// The live case runs first and may set req, which the cases on local servers then use, as one test ran them in turn
 	t.Run("returns the instrument's trades in the window", func(t *testing.T) {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		skipPrivateDerivativesWhileRecording(t, e)
 		if !mockTests {
 			req = &DerivativesUserTradesByInstrumentAndTimeRequest{InstrumentName: derivativesTradingLiveInstrument, StartTime: time.Now().Add(-24 * time.Hour), EndTime: time.Now(), Count: 1}
 		}
@@ -1741,6 +1765,7 @@ func TestGlobalDerivativesGetUserTradesByOrder(t *testing.T) { //nolint:tparalle
 	// The live case runs first and may set req, which the case on a local server then uses, as one test ran them in turn
 	t.Run("returns the order's trades", func(t *testing.T) {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+		skipPrivateDerivativesWhileRecording(t, e)
 		if !mockTests {
 			_, order := placeDerivativesTradingLiveOrder(t)
 			req = &DerivativesUserTradesByOrderRequest{OrderID: order.OrderID}
@@ -1778,6 +1803,7 @@ func TestGlobalDerivativesSell(t *testing.T) { //nolint:tparallel // the live ca
 	// The live case runs first and may set req, which the cases on local servers then use, as one test ran them in turn
 	t.Run("places a sell order", func(t *testing.T) {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+		skipPrivateDerivativesWhileRecording(t, e)
 		if !mockTests {
 			req = newDerivativesTradingLiveOrderRequest(t, DerivativesDirectionSell)
 		}
@@ -1808,6 +1834,7 @@ func TestGlobalDerivativesSetLeverage(t *testing.T) {
 	// The live case runs first, as the cases on local servers after it call the same method
 	t.Run("sets and removes the leverage", func(t *testing.T) {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+		skipPrivateDerivativesWhileRecording(t, e)
 		if !mockTests {
 			assert.Equal(t, 2.0, setDerivativesTradingLiveLeverage(t, e.GlobalDerivatives().SetLeverage), "SetLeverage should return the leverage set")
 			return

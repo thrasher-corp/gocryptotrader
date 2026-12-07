@@ -31,6 +31,13 @@ func testAppAccount(t *testing.T) string {
 	if mockTests {
 		return testAppAccountID
 	}
+	return liveTestAppAccount(t)
+}
+
+// liveTestAppAccount returns the primary BTC account, which a test changing an account acts on live and while e
+// records
+func liveTestAppAccount(t *testing.T) string {
+	t.Helper()
 	account, err := e.App().GetAccount(t.Context(), &AppGetAccountRequest{Currency: currency.BTC})
 	require.NoError(t, err, "GetAccount must not error")
 	return account.ID

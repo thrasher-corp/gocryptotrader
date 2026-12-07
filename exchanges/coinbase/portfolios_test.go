@@ -35,6 +35,13 @@ func testPortfoliosDefaultUUID(t *testing.T) string {
 	if mockTests {
 		return testSandboxDefaultPortfolioUUID
 	}
+	return liveTestPortfoliosDefaultUUID(t)
+}
+
+// liveTestPortfoliosDefaultUUID returns the account's default portfolio, which a test moving funds acts on live and
+// while e records
+func liveTestPortfoliosDefaultUUID(t *testing.T) string {
+	t.Helper()
 	portfolios, err := e.ListPortfolios(t.Context(), PortfolioTypeDefault)
 	require.NoError(t, err, "ListPortfolios must not error")
 	require.NotEmpty(t, portfolios, "ListPortfolios must return the default portfolio")
@@ -51,7 +58,7 @@ func TestCreatePortfolio(t *testing.T) { //nolint:tparallel // the live case run
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		resp, err := e.CreatePortfolio(t.Context(), testNewPortfolioName)
 		require.NoError(t, err, "CreatePortfolio must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := &Portfolio{
 				Name: "GCT test portfolio",
 				UUID: "8bfc20d7-f7c6-4422-bf07-8243ca4169fe",
@@ -81,7 +88,7 @@ func TestDeletePortfolio(t *testing.T) { //nolint:tparallel // the live case run
 	t.Run("deletes a portfolio", func(t *testing.T) {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		portfolioUUID := testNewPortfolioUUID
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			portfolio, err := e.CreatePortfolio(t.Context(), testNewPortfolioName)
 			require.NoError(t, err, "CreatePortfolio must create a portfolio to delete")
 			portfolioUUID = portfolio.UUID
@@ -106,7 +113,7 @@ func TestEditPortfolio(t *testing.T) { //nolint:tparallel // the live case runs 
 	t.Run("renames a portfolio", func(t *testing.T) {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		portfolioUUID := testNewPortfolioUUID
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			portfolio, err := e.CreatePortfolio(t.Context(), testNewPortfolioName)
 			require.NoError(t, err, "CreatePortfolio must create a portfolio to rename")
 			portfolioUUID = portfolio.UUID
@@ -117,7 +124,7 @@ func TestEditPortfolio(t *testing.T) { //nolint:tparallel // the live case runs 
 		}
 		resp, err := e.EditPortfolio(t.Context(), &EditPortfolioRequest{PortfolioUUID: portfolioUUID, Name: testRenamedPortfolioName})
 		require.NoError(t, err, "EditPortfolio must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := &Portfolio{
 				Name: "GCT renamed portfolio",
 				UUID: "8bfc20d7-f7c6-4422-bf07-8243ca4169fe",
@@ -149,7 +156,7 @@ func TestGetPortfolioBreakdown(t *testing.T) { //nolint:tparallel // the live ca
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		resp, err := e.GetPortfolioBreakdown(t.Context(), &PortfolioBreakdownRequest{PortfolioUUID: testPortfoliosDefaultUUID(t), Currency: currency.USD})
 		require.NoError(t, err, "GetPortfolioBreakdown must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := &PortfolioBreakdown{
 				Portfolio: Portfolio{
 					Name: "DEFAULT",
@@ -416,7 +423,7 @@ func TestMovePortfolioFunds(t *testing.T) { //nolint:tparallel // the refusals a
 	// The live case runs first, as the cases on local servers after it call the same method
 	t.Run("moves funds between portfolios", func(t *testing.T) {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			resp, err := e.MovePortfolioFunds(t.Context(), &MovePortfolioFundsRequest{SourcePortfolioUUID: testSandboxDefaultPortfolioUUID, TargetPortfolioUUID: testSandboxINTXPortfolioUUID, Currency: testMovePortfolioFundsCurrency, Amount: 100})
 			require.NoError(t, err, "MovePortfolioFunds must not error")
 			exp := &MovePortfolioFundsResponse{
@@ -430,7 +437,7 @@ func TestMovePortfolioFunds(t *testing.T) { //nolint:tparallel // the refusals a
 			t.Cleanup(func() {
 				assert.NoError(t, e.DeletePortfolio(context.WithoutCancel(t.Context()), portfolio.UUID), "DeletePortfolio should delete the emptied portfolio")
 			})
-			defaultUUID := testPortfoliosDefaultUUID(t)
+			defaultUUID := liveTestPortfoliosDefaultUUID(t)
 			resp, err := e.MovePortfolioFunds(t.Context(), &MovePortfolioFundsRequest{SourcePortfolioUUID: defaultUUID, TargetPortfolioUUID: portfolio.UUID, Currency: testMovePortfolioFundsCurrency, Amount: testMovePortfolioFundsAmount})
 			require.NoError(t, err, "MovePortfolioFunds must not error")
 			assert.Equal(t, portfolio.UUID, resp.TargetPortfolioUUID, "MovePortfolioFunds should move the funds to the target portfolio")

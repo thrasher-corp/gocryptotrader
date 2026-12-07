@@ -244,7 +244,7 @@ func TestAppListDeposits(t *testing.T) {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		resp, err := e.App().ListDeposits(t.Context(), &AppListFiatTransfersRequest{AccountID: testAppAccount(t)})
 		require.NoError(t, err, "ListDeposits must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := &AppListResponse[AppFiatTransferResponse]{
 				Data:       []AppFiatTransferResponse{testAppFiatTransfer(t, "deposit")},
 				Pagination: AppPagination{Limit: 25, Order: AppOrderDescending},

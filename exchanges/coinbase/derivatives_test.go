@@ -137,6 +137,15 @@ func requireDerivativesRefusedOnMerits(t *testing.T, err error, method string, f
 	requireDerivativesAnsweredOnMerits(t, err, method)
 }
 
+// skipPrivateDerivativesWhileRecording skips t while ex records, so a recording sends none of the gateway's private
+// requests over HTTP
+func skipPrivateDerivativesWhileRecording(t *testing.T, ex *Exchange) {
+	t.Helper()
+	if ex.HTTPRecording {
+		t.Skip("a recording sends none of the gateway's private requests")
+	}
+}
+
 func TestGlobalDerivativesAuthenticate(t *testing.T) {
 	t.Parallel()
 	var host string

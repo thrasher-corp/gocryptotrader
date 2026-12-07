@@ -605,6 +605,7 @@ func TestUpdateAccountBalances(t *testing.T) {
 		if !mockTests {
 			sharedTestCredentials(t, ex)
 		}
+		skipPrivateDerivativesWhileRecording(t, ex)
 		// The cases share ex with the checks after them, so they run in order
 		for _, a := range []asset.Item{asset.Spot, asset.Futures, asset.USDCMarginedFutures} {
 			t.Run(a.String(), func(t *testing.T) {
@@ -1735,7 +1736,8 @@ func TestSubmitOrder(t *testing.T) {
 		_, err = ex.SubmitOrder(t.Context(), &order.Submit{Exchange: ex.Name, Pair: currency.NewBTCUSD(), AssetType: asset.Options, Side: order.Buy, Type: order.Market, Amount: 1})
 		require.ErrorIs(t, err, asset.ErrNotSupported, "SubmitOrder must refuse an asset Coinbase does not trade")
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, ex, mockTests, canManipulateRealOrders)
-		resp, err := ex.SubmitOrder(t.Context(), &order.Submit{
+		skipPrivateDerivativesWhileRecording(t, ex)
+		spot := &order.Submit{
 			Exchange:      ex.Name,
 			Pair:          currency.NewBTCUSD(),
 			AssetType:     asset.Spot,
@@ -1744,10 +1746,19 @@ func TestSubmitOrder(t *testing.T) {
 			Amount:        1,
 			Price:         70000.44,
 			ClientOrderID: "sandbox_success_order",
-		})
+		}
+		if !mockTests {
+			// The fixture's sell fills while BTC trades above its price, so live runs place the other live tests' resting order
+			spot.Side, spot.TimeInForce, spot.Amount, spot.Price = order.Buy, order.PostOnly, liveTestOrderSize, liveTestOrderPrice
+			spot.ClientOrderID = "gct-test-" + strconv.FormatInt(time.Now().UnixNano(), 10)
+		}
+		resp, err := ex.SubmitOrder(t.Context(), spot)
 		require.NoError(t, err, "SubmitOrder must not error for a spot order")
-		assert.NotEmpty(t, resp.OrderID, "SubmitOrder should return the spot order's ID")
-		assert.Equal(t, "sandbox_success_order", resp.ClientOrderID, "SubmitOrder should return the spot order's client order ID")
+		require.NotEmpty(t, resp.OrderID, "SubmitOrder must return the spot order's ID")
+		if !mockTests {
+			cancelLiveTestOrder(t, ex, resp.OrderID)
+		}
+		assert.Equal(t, spot.ClientOrderID, resp.ClientOrderID, "SubmitOrder should return the spot order's client order ID")
 
 		resp, err = ex.SubmitOrder(t.Context(), &order.Submit{
 			Exchange:      ex.Name,
@@ -3004,10 +3015,11 @@ func TestModifyOrder(t *testing.T) {
 		_, err = ex.ModifyOrder(t.Context(), &order.Modify{Pair: currency.NewBTCUSD(), AssetType: asset.Options, OrderID: "1"})
 		require.ErrorIs(t, err, asset.ErrNotSupported, "ModifyOrder must refuse an asset Coinbase does not trade")
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, ex, mockTests, canManipulateRealOrders)
+		skipPrivateDerivativesWhileRecording(t, ex)
 		spot := &order.Modify{OrderID: testSandboxOrderID, Pair: currency.NewBTCUSD(), AssetType: asset.Spot, Price: 68000.44, Amount: 1}
 		gateway := &order.Modify{OrderID: testWrapperDerivativesOrderID, Pair: testUSDCPerpetual, AssetType: asset.USDCMarginedFutures, Price: 50100, Amount: 0.001}
 		if !mockTests {
-			spot.OrderID, spot.Price, spot.Amount = newLiveTestOrder(t), 1100, liveTestOrderSize
+			spot.OrderID, spot.Price, spot.Amount = newLiveTestOrder(t, ex), 1100, liveTestOrderSize
 			placed, placedOrder := placeDerivativesTradingLiveOrder(t)
 			gateway.OrderID, gateway.Price, gateway.Amount = placedOrder.OrderID, placed.Price-10, placed.Amount
 		}
@@ -4610,9 +4622,10 @@ func TestCancelOrder(t *testing.T) {
 	t.Run("cancels a spot and a gateway order", func(t *testing.T) {
 		t.Parallel()
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, ex, mockTests, canManipulateRealOrders)
+		skipPrivateDerivativesWhileRecording(t, ex)
 		spotID, gatewayID := testSandboxOrderID, testWrapperDerivativesOrderID
 		if !mockTests {
-			spotID = newLiveTestOrder(t)
+			spotID = newLiveTestOrder(t, ex)
 			_, placed := placeDerivativesTradingLiveOrder(t)
 			gatewayID = placed.OrderID
 		}
@@ -4655,8 +4668,8 @@ func TestCancelBatchOrders(t *testing.T) {
 		t.Parallel()
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, ex, mockTests, canManipulateRealOrders)
 		spotID := testSandboxOrderID
-		if !mockTests {
-			spotID = newLiveTestOrder(t)
+		if !mockTests || ex.HTTPRecording {
+			spotID = newLiveTestOrder(t, ex)
 		}
 		resp, err := ex.CancelBatchOrders(t.Context(), []order.Cancel{{OrderID: spotID, AssetType: asset.Spot}})
 		require.NoError(t, err, "CancelBatchOrders must not error")
@@ -5004,12 +5017,13 @@ func TestCancelAllOrders(t *testing.T) { //nolint:tparallel // the live case run
 	require.ErrorIs(t, err, order.ErrUnsupportedOrderType, "CancelAllOrders must refuse to cancel an order type the gateway does not place")
 	t.Run("cancels spot and gateway orders", func(t *testing.T) {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, ex, mockTests, canManipulateRealOrders)
+		skipPrivateDerivativesWhileRecording(t, ex)
 		spot := &order.Cancel{AssetType: asset.Spot}
 		gateway := &order.Cancel{AssetType: asset.USDCMarginedFutures, Pair: testUSDCPerpetual}
 		var spotID, gatewayID string
 		if !mockTests {
 			spot.Pair = currency.NewBTCUSD()
-			spotID = newLiveTestOrder(t)
+			spotID = newLiveTestOrder(t, ex)
 			_, placed := placeDerivativesTradingLiveOrder(t)
 			gatewayID = placed.OrderID
 			skipLiveSpotCancelUnlessAlone(t, ex, spot.Pair, spotID)
@@ -5976,8 +5990,8 @@ func TestGetOrderInfo(t *testing.T) {
 		if mockTests {
 			t.Skip("the mock holds no replies for the orders the live case places")
 		}
-		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-		spotID := newLiveTestOrder(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, ex, mockTests, canManipulateRealOrders)
+		spotID := newLiveTestOrder(t, ex)
 		d, err := ex.GetOrderInfo(t.Context(), spotID, currency.NewBTCUSD(), asset.Spot)
 		require.NoError(t, err, "GetOrderInfo must not error for the live spot order")
 		assert.Equal(t, spotID, d.OrderID, "GetOrderInfo should return the live spot order")
@@ -5994,6 +6008,7 @@ func TestGetOrderInfo(t *testing.T) {
 			sharedTestCredentials(t, ex)
 			t.Skip("live order IDs are the account's own")
 		}
+		skipPrivateDerivativesWhileRecording(t, ex)
 		d, err := ex.GetOrderInfo(t.Context(), testSandboxBracketedOrderID, currency.NewBTCUSD(), asset.Spot)
 		require.NoError(t, err, "GetOrderInfo must not error for a spot order")
 		assert.Equal(t, testSandboxBracketedOrderID, d.OrderID, "GetOrderInfo should return the spot order")
@@ -7158,6 +7173,7 @@ func TestGetActiveOrders(t *testing.T) {
 		if !mockTests {
 			sharedTestCredentials(t, ex)
 		}
+		skipPrivateDerivativesWhileRecording(t, ex)
 		// The cases share ex in order, so each also checks that a call keeps nothing from the last
 		for _, a := range []asset.Item{asset.Spot, asset.USDCMarginedFutures} {
 			t.Run(a.String(), func(t *testing.T) {
@@ -7870,6 +7886,7 @@ func TestGetOrderHistory(t *testing.T) {
 	if !mockTests {
 		sharedTestCredentials(t, ex)
 	}
+	skipPrivateDerivativesWhileRecording(t, ex)
 	// The cases share ex in order, so each also checks that a call keeps nothing from the last
 	for _, tc := range []struct {
 		a asset.Item
@@ -8316,9 +8333,8 @@ func TestGetDepositAddress(t *testing.T) {
 	ex := newWrapperTestExchange(t)
 	t.Run("returns a deposit address", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
-			sharedTestCredentials(t, ex)
-		}
+		// GetDepositAddress creates an address when the account holds none on the network
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, ex, mockTests, canManipulateRealOrders)
 		address, err := ex.GetDepositAddress(t.Context(), currency.BTC, "", "")
 		require.NoError(t, err, "GetDepositAddress must not error")
 		assert.NotEmpty(t, address.Address, "GetDepositAddress should return an address")
@@ -9310,6 +9326,7 @@ func TestLeverage(t *testing.T) {
 	if !mockTests {
 		sharedTestCredentials(t, ex)
 	}
+	skipPrivateDerivativesWhileRecording(t, ex)
 	leverage, err := ex.GetLeverage(t.Context(), asset.CoinMarginedFutures, testCoinPerpetual, margin.Multi, order.UnknownSide)
 	require.NoError(t, err, "GetLeverage must not error")
 	assert.Positive(t, leverage, "GetLeverage should return the perpetual's leverage")
@@ -9402,6 +9419,7 @@ func TestGetFuturesPositionSummary(t *testing.T) {
 		if !mockTests {
 			t.Skip("live positions are the account's own, so the case before reads a gateway perpetual's live instead")
 		}
+		skipPrivateDerivativesWhileRecording(t, ex)
 		summary, err := ex.GetFuturesPositionSummary(t.Context(), &futures.PositionSummaryRequest{Asset: asset.Futures, Pair: testDatedFuture})
 		require.NoError(t, err, "GetFuturesPositionSummary must not error for a US derivative")
 		assert.False(t, summary.CurrentSize.IsZero(), "GetFuturesPositionSummary should return the US derivative position's size")
@@ -9843,6 +9861,7 @@ func TestGetFuturesPositionOrders(t *testing.T) {
 	if !mockTests {
 		sharedTestCredentials(t, ex)
 	}
+	skipPrivateDerivativesWhileRecording(t, ex)
 	start, end := wrapperWindow(24 * time.Hour)
 	resp, err := ex.GetFuturesPositionOrders(t.Context(), &futures.PositionsRequest{Asset: asset.USDCMarginedFutures, Pairs: currency.Pairs{testUSDCPerpetual}, StartDate: start, EndDate: end})
 	require.NoError(t, err, "GetFuturesPositionOrders must not error")

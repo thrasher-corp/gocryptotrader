@@ -44,12 +44,12 @@ func TestAppCreateAddress(t *testing.T) { //nolint:tparallel // the live case ru
 	t.Run("creates an address", func(t *testing.T) {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		req := &AppCreateAddressRequest{AccountID: testAppAccountID, Name: "New receive address", Network: "ethereum"}
-		if !mockTests {
-			req = &AppCreateAddressRequest{AccountID: testAppAccount(t), Name: "GCT test"}
+		if !mockTests || e.HTTPRecording {
+			req = &AppCreateAddressRequest{AccountID: liveTestAppAccount(t), Name: "GCT test"}
 		}
 		resp, err := e.App().CreateAddress(t.Context(), req)
 		require.NoError(t, err, "CreateAddress must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := &AppAddressResponse{
 				ID:           "dd3183eb-af1d-5f5d-a90d-cbff946435ff",
 				Address:      "0xc0ffee254729296a45a3885639AC7E10F9d54979",
@@ -101,7 +101,7 @@ func TestAppListAddresses(t *testing.T) { //nolint:tparallel // the live case ru
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		resp, err := e.App().ListAddresses(t.Context(), &AppListAddressesRequest{AccountID: testAppAccount(t)})
 		require.NoError(t, err, "ListAddresses must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := &AppListResponse[AppAddressResponse]{
 				Data: []AppAddressResponse{
 					{

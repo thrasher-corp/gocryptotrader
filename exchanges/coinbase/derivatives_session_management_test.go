@@ -15,6 +15,7 @@ func TestGlobalDerivativesGetCancelOnDisconnect(t *testing.T) { //nolint:tparall
 	// The live case runs first, as the cases on local servers after it call the same method
 	t.Run("returns the cancel on disconnect setting", func(t *testing.T) {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		skipPrivateDerivativesWhileRecording(t, e)
 		resp, err := e.GlobalDerivatives().GetCancelOnDisconnect(t.Context())
 		require.NoError(t, err, "GetCancelOnDisconnect must not error")
 		if mockTests {

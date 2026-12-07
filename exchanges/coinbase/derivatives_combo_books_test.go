@@ -83,6 +83,7 @@ func TestGlobalDerivativesCreateCombo(t *testing.T) { //nolint:tparallel // the 
 	// The live case runs first, as the cases on local servers after it call the same method
 	t.Run("creates a combo", func(t *testing.T) {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+		skipPrivateDerivativesWhileRecording(t, e)
 		resp, err := e.GlobalDerivatives().CreateCombo(t.Context(), testComboBooksTrades(t))
 		require.NoError(t, err, "CreateCombo must not error")
 		if mockTests {
@@ -142,6 +143,7 @@ func TestGlobalDerivativesGetLegPrices(t *testing.T) { //nolint:tparallel // the
 	// The live case runs first, as the cases on local servers after it call the same method
 	t.Run("returns the leg prices", func(t *testing.T) {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		skipPrivateDerivativesWhileRecording(t, e)
 		resp, err := e.GlobalDerivatives().GetLegPrices(t.Context(), testComboBooksLegPricesRequest(t))
 		require.NoError(t, err, "GetLegPrices must not error")
 		if mockTests {

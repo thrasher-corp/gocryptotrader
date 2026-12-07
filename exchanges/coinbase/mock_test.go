@@ -65,13 +65,13 @@ func TestRecordingSkipsMockOnlySubtests(t *testing.T) {
 		"TestCancelAllOrders":                      TestCancelAllOrders,
 		"TestCancelBatchOrders":                    TestCancelBatchOrders,
 		"TestCancelOrder":                          TestCancelOrder,
+		"TestGetDepositAddress":                    TestGetDepositAddress,
 		"TestModifyOrder":                          TestModifyOrder,
 		"TestSubmitOrder":                          TestSubmitOrder,
 		"TestWithdrawCryptocurrencyFunds":          TestWithdrawCryptocurrencyFunds,
 		"TestWithdrawFiatFunds":                    TestWithdrawFiatFunds,
 		"TestWithdrawFiatFundsToInternationalBank": TestWithdrawFiatFundsToInternationalBank,
-		// TestGetDepositAddress and TestLeverage read before their guards, which a refused request fails, so only the
-		// parts after their reads run
+		// TestGetDepositAddress and TestLeverage skip before these while recording, so each runs alone too
 		"testCreateDepositAddress": func(t *testing.T) { //nolint:thelper // A test the helper runs, not a helper
 			testCreateDepositAddress(t, newWrapperTestExchange(t))
 		},
@@ -94,6 +94,80 @@ func TestRecordingSkipsMockOnlySubtests(t *testing.T) {
 		"TestGlobalDerivativesCancelAllByKindOrType":            TestGlobalDerivativesCancelAllByKindOrType,
 		"TestGlobalDerivativesClosePosition":                    TestGlobalDerivativesClosePosition,
 		"TestGlobalDerivativesSubmitTransferBetweenSubaccounts": TestGlobalDerivativesSubmitTransferBetweenSubaccounts,
+	})
+	assert.Empty(t, sent, "These tests should send no request through e while it records")
+}
+
+// TestSkipPrivateDerivativesWhileRecording checks that tests sending the gateway's private requests over HTTP send no
+// request while the exchange they send through records: one they make with newTestExchange, or e. It runs serially, as
+// recording changes e, which every test shares, and every exchange newTestExchange makes
+func TestSkipPrivateDerivativesWhileRecording(t *testing.T) {
+	// Their own exchanges record first, as RequestsWhileRecording leaves e recording until t ends
+	sent := requestsWhileTestExchangesRecord(t, map[string]func(*testing.T){
+		"TestCancelAllOrders":           TestCancelAllOrders,
+		"TestCancelOrder":               TestCancelOrder,
+		"TestGetActiveOrders":           TestGetActiveOrders,
+		"TestGetFuturesPositionOrders":  TestGetFuturesPositionOrders,
+		"TestGetFuturesPositionSummary": TestGetFuturesPositionSummary,
+		"TestGetOrderHistory":           TestGetOrderHistory,
+		"TestGetOrderInfo":              TestGetOrderInfo,
+		"TestLeverage":                  TestLeverage,
+		"TestModifyOrder":               TestModifyOrder,
+		"TestSubmitOrder":               TestSubmitOrder,
+		"TestUpdateAccountBalances":     TestUpdateAccountBalances,
+	})
+	assert.Empty(t, sent, "These tests should send no request through their own exchanges while they record")
+	sent = testexch.RequestsWhileRecording(t, e, map[string]func(*testing.T){
+		"TestGlobalDerivativesAPIGetPortfolioMarginParams":      TestGlobalDerivativesAPIGetPortfolioMarginParams,
+		"TestGlobalDerivativesAPIPortfolioMarginSimulate":       TestGlobalDerivativesAPIPortfolioMarginSimulate,
+		"TestGlobalDerivativesBuy":                              TestGlobalDerivativesBuy,
+		"TestGlobalDerivativesCancelAll":                        TestGlobalDerivativesCancelAll,
+		"TestGlobalDerivativesCancelAllByCurrency":              TestGlobalDerivativesCancelAllByCurrency,
+		"TestGlobalDerivativesCancelAllByCurrencyPair":          TestGlobalDerivativesCancelAllByCurrencyPair,
+		"TestGlobalDerivativesCancelAllByInstrument":            TestGlobalDerivativesCancelAllByInstrument,
+		"TestGlobalDerivativesCancelAllByKindOrType":            TestGlobalDerivativesCancelAllByKindOrType,
+		"TestGlobalDerivativesCancelByLabel":                    TestGlobalDerivativesCancelByLabel,
+		"TestGlobalDerivativesCancelOrderByID":                  TestGlobalDerivativesCancelOrderByID,
+		"TestGlobalDerivativesChangeMarginModel":                TestGlobalDerivativesChangeMarginModel,
+		"TestGlobalDerivativesCreateCombo":                      TestGlobalDerivativesCreateCombo,
+		"TestGlobalDerivativesEditOrder":                        TestGlobalDerivativesEditOrder,
+		"TestGlobalDerivativesEditOrderByLabel":                 TestGlobalDerivativesEditOrderByLabel,
+		"TestGlobalDerivativesGetAccessLog":                     TestGlobalDerivativesGetAccessLog,
+		"TestGlobalDerivativesGetAccountSummaries":              TestGlobalDerivativesGetAccountSummaries,
+		"TestGlobalDerivativesGetAccountSummary":                TestGlobalDerivativesGetAccountSummary,
+		"TestGlobalDerivativesGetCancelOnDisconnect":            TestGlobalDerivativesGetCancelOnDisconnect,
+		"TestGlobalDerivativesGetLegPrices":                     TestGlobalDerivativesGetLegPrices,
+		"TestGlobalDerivativesGetLeverage":                      TestGlobalDerivativesGetLeverage,
+		"TestGlobalDerivativesGetMargins":                       TestGlobalDerivativesGetMargins,
+		"TestGlobalDerivativesGetMaxOrderSize":                  TestGlobalDerivativesGetMaxOrderSize,
+		"TestGlobalDerivativesGetOpenOrders":                    TestGlobalDerivativesGetOpenOrders,
+		"TestGlobalDerivativesGetOpenOrdersByCurrency":          TestGlobalDerivativesGetOpenOrdersByCurrency,
+		"TestGlobalDerivativesGetOpenOrdersByInstrument":        TestGlobalDerivativesGetOpenOrdersByInstrument,
+		"TestGlobalDerivativesGetOpenOrdersByLabel":             TestGlobalDerivativesGetOpenOrdersByLabel,
+		"TestGlobalDerivativesGetOrderHistoryByCurrency":        TestGlobalDerivativesGetOrderHistoryByCurrency,
+		"TestGlobalDerivativesGetOrderHistoryByInstrument":      TestGlobalDerivativesGetOrderHistoryByInstrument,
+		"TestGlobalDerivativesGetOrderMarginByIDs":              TestGlobalDerivativesGetOrderMarginByIDs,
+		"TestGlobalDerivativesGetOrderState":                    TestGlobalDerivativesGetOrderState,
+		"TestGlobalDerivativesGetOrderStateByLabel":             TestGlobalDerivativesGetOrderStateByLabel,
+		"TestGlobalDerivativesGetPosition":                      TestGlobalDerivativesGetPosition,
+		"TestGlobalDerivativesGetPositions":                     TestGlobalDerivativesGetPositions,
+		"TestGlobalDerivativesGetRiskProfile":                   TestGlobalDerivativesGetRiskProfile,
+		"TestGlobalDerivativesGetSettlementHistoryByCurrency":   TestGlobalDerivativesGetSettlementHistoryByCurrency,
+		"TestGlobalDerivativesGetSettlementHistoryByInstrument": TestGlobalDerivativesGetSettlementHistoryByInstrument,
+		"TestGlobalDerivativesGetSubaccounts":                   TestGlobalDerivativesGetSubaccounts,
+		"TestGlobalDerivativesGetSubaccountsDetails":            TestGlobalDerivativesGetSubaccountsDetails,
+		"TestGlobalDerivativesGetTradingLimits":                 TestGlobalDerivativesGetTradingLimits,
+		"TestGlobalDerivativesGetTransactionLog":                TestGlobalDerivativesGetTransactionLog,
+		"TestGlobalDerivativesGetTriggerOrderHistory":           TestGlobalDerivativesGetTriggerOrderHistory,
+		"TestGlobalDerivativesGetUserLocks":                     TestGlobalDerivativesGetUserLocks,
+		"TestGlobalDerivativesGetUserTradesByCurrency":          TestGlobalDerivativesGetUserTradesByCurrency,
+		"TestGlobalDerivativesGetUserTradesByCurrencyAndTime":   TestGlobalDerivativesGetUserTradesByCurrencyAndTime,
+		"TestGlobalDerivativesGetUserTradesByInstrument":        TestGlobalDerivativesGetUserTradesByInstrument,
+		"TestGlobalDerivativesGetUserTradesByInstrumentAndTime": TestGlobalDerivativesGetUserTradesByInstrumentAndTime,
+		"TestGlobalDerivativesGetUserTradesByOrder":             TestGlobalDerivativesGetUserTradesByOrder,
+		"TestGlobalDerivativesSell":                             TestGlobalDerivativesSell,
+		"TestGlobalDerivativesSetLeverage":                      TestGlobalDerivativesSetLeverage,
+		"TestGlobalDerivativesSimulatePortfolio":                TestGlobalDerivativesSimulatePortfolio,
 	})
 	assert.Empty(t, sent, "These tests should send no request through e while it records")
 }

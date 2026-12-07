@@ -149,7 +149,7 @@ func TestAppListTransactions(t *testing.T) { //nolint:tparallel // the live case
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		resp, err := e.App().ListTransactions(t.Context(), &AppListTransactionsRequest{AccountID: testAppAccount(t), Page: &AppPageRequest{Limit: 25, Order: AppOrderDescending}})
 		require.NoError(t, err, "ListTransactions must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := &AppListResponse[AppTransactionResponse]{
 				Data: []AppTransactionResponse{
 					{

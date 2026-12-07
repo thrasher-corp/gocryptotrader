@@ -36,6 +36,8 @@ const (
 	testUnknownOrderID = "00000000-0000-0000-0000-000000000000"
 	// liveTestOrderSize is the size of the order live tests place, worth more than the minimum order at its price
 	liveTestOrderSize = 0.002
+	// liveTestOrderPrice is the limit price of the order live tests place, far below the market so the order rests
+	liveTestOrderPrice = 1000
 	// testOrderNotFoundBody is Coinbase's answer to a request for an order it does not know
 	testOrderNotFoundBody = `{"error":"NOT_FOUND","error_details":"order with this orderID was not found","message":"order with this orderID was not found"}`
 )
@@ -130,34 +132,34 @@ func liveTestCreateOrderRequest() *CreateOrderRequest {
 		ClientOrderID:      "gct-test-" + strconv.FormatInt(time.Now().UnixNano(), 10),
 		ProductID:          testSpotProductID,
 		Side:               OrderSideBuy,
-		OrderConfiguration: &LimitLimitGTCRequest{BaseSize: liveTestOrderSize, LimitPrice: 1000, PostOnly: true},
+		OrderConfiguration: &LimitLimitGTCRequest{BaseSize: liveTestOrderSize, LimitPrice: liveTestOrderPrice, PostOnly: true},
 	}
 }
 
-// newLiveTestOrder places the live test order, cancelled when the test ends, and returns its ID
-func newLiveTestOrder(t *testing.T) string {
+// newLiveTestOrder places the live test order through ex, cancelled when the test ends, and returns its ID
+func newLiveTestOrder(t *testing.T, ex *Exchange) string {
 	t.Helper()
-	resp, err := e.CreateOrder(t.Context(), liveTestCreateOrderRequest())
+	resp, err := ex.CreateOrder(t.Context(), liveTestCreateOrderRequest())
 	require.NoError(t, err, "CreateOrder must place the live test order")
 	require.NotNil(t, resp.SuccessResponse, "CreateOrder must identify the live test order")
-	cancelLiveTestOrder(t, resp.SuccessResponse.OrderID)
+	cancelLiveTestOrder(t, ex, resp.SuccessResponse.OrderID)
 	return resp.SuccessResponse.OrderID
 }
 
-// cancelLiveTestOrder cancels a live test order when the test ends. An order the test closed itself cannot be
-// cancelled again, so after a refused cancel the order must reach a final status, as one whose cancellation is queued
-// does shortly
-func cancelLiveTestOrder(t *testing.T, orderID string) {
+// cancelLiveTestOrder cancels a live test order through ex when the test ends. An order the test closed itself cannot
+// be cancelled again, so after a refused cancel the order must reach a final status, as one whose cancellation is
+// queued does shortly
+func cancelLiveTestOrder(t *testing.T, ex *Exchange, orderID string) {
 	t.Helper()
 	t.Cleanup(func() {
 		ctx := context.WithoutCancel(t.Context())
-		_, err := e.CancelOrders(ctx, []string{orderID})
+		_, err := ex.CancelOrders(ctx, []string{orderID})
 		if err == nil {
 			return
 		}
 		final := []string{OrderStatusFilled, OrderStatusCancelled, OrderStatusExpired, OrderStatusFailed}
 		assert.Eventuallyf(t, func() bool {
-			o, getErr := e.GetOrder(ctx, orderID)
+			o, getErr := ex.GetOrder(ctx, orderID)
 			return getErr == nil && slices.Contains(final, o.Status)
 		}, 30*time.Second, time.Second, "live test order %s should reach a final status after its cancel failed: %v", orderID, err)
 	})
@@ -185,12 +187,12 @@ func TestCancelOrders(t *testing.T) {
 	t.Run("cancels the orders", func(t *testing.T) {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		orderID := testSandboxOrderID
-		if !mockTests {
-			orderID = newLiveTestOrder(t)
+		if !mockTests || e.HTTPRecording {
+			orderID = newLiveTestOrder(t, e)
 		}
 		resp, err := e.CancelOrders(t.Context(), []string{orderID})
 		require.NoError(t, err, "CancelOrders must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := &CancelOrdersResponse{
 				Results: []CancelOrderResult{
 					{
@@ -208,7 +210,7 @@ func TestCancelOrders(t *testing.T) {
 
 		resp, err = e.CancelOrders(t.Context(), []string{testUnknownOrderID})
 		assert.ErrorIs(t, err, order.ErrOrderNotFound, "CancelOrders should report an order Coinbase does not know")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := &CancelOrdersResponse{
 				Results: []CancelOrderResult{
 					{
@@ -322,12 +324,12 @@ func TestCreateOrder(t *testing.T) { //nolint:tparallel // the live case runs be
 	t.Run("places an order", func(t *testing.T) {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		req = testCreateOrderRequest()
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			req = liveTestCreateOrderRequest()
 		}
 		resp, err := e.CreateOrder(t.Context(), req)
 		require.NoError(t, err, "CreateOrder must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := &CreateOrderResponse{
 				Success: true,
 				SuccessResponse: &CreateOrderSuccess{
@@ -346,11 +348,11 @@ func TestCreateOrder(t *testing.T) { //nolint:tparallel // the live case runs be
 			assert.Equal(t, exp, resp, "CreateOrder should decode every field")
 		} else {
 			require.NotNil(t, resp.SuccessResponse, "CreateOrder must identify the order it placed")
-			cancelLiveTestOrder(t, resp.SuccessResponse.OrderID)
+			cancelLiveTestOrder(t, e, resp.SuccessResponse.OrderID)
 			assert.Equal(t, req.ClientOrderID, resp.SuccessResponse.ClientOrderID, "CreateOrder should return the order's client order ID")
 		}
 
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			resp, err = e.CreateOrder(t.Context(), testInsufficientFundsCreateOrderRequest())
 			assert.ErrorIs(t, err, errOrderNotCreated, "CreateOrder should report an order Coinbase did not create")
 			exp := &CreateOrderResponse{
@@ -387,12 +389,12 @@ func TestEditOrder(t *testing.T) { //nolint:tparallel // the live case runs befo
 	t.Run("edits the order", func(t *testing.T) {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		req := testEditOrderRequest(testSandboxOrderID)
-		if !mockTests {
-			req = &EditOrderRequest{OrderID: newLiveTestOrder(t), Price: 1100, Size: liveTestOrderSize}
+		if !mockTests || e.HTTPRecording {
+			req = &EditOrderRequest{OrderID: newLiveTestOrder(t, e), Price: 1100, Size: liveTestOrderSize}
 		}
 		resp, err := e.EditOrder(t.Context(), req)
 		require.NoError(t, err, "EditOrder must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := &EditOrderResponse{
 				Success: true,
 				Errors:  []EditOrderError{},
@@ -404,7 +406,7 @@ func TestEditOrder(t *testing.T) { //nolint:tparallel // the live case runs befo
 
 		resp, err = e.EditOrder(t.Context(), testEditOrderRequest(testUnknownOrderID))
 		assert.ErrorIs(t, err, order.ErrOrderNotFound, "EditOrder should report an order Coinbase does not know")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			assert.ErrorIs(t, err, errOrderNotEdited, "EditOrder should report an edit Coinbase did not place")
 			exp := &EditOrderResponse{
 				Errors: []EditOrderError{
@@ -438,7 +440,7 @@ func TestEditOrderPreview(t *testing.T) { //nolint:tparallel // the live case ru
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		req := testEditOrderRequest(testSandboxOrderID)
 		if !mockTests {
-			req = &EditOrderRequest{OrderID: newLiveTestOrder(t), Price: 1100, Size: liveTestOrderSize}
+			req = &EditOrderRequest{OrderID: newLiveTestOrder(t, e), Price: 1100, Size: liveTestOrderSize}
 		}
 		resp, err := e.EditOrderPreview(t.Context(), req)
 		require.NoError(t, err, "EditOrderPreview must not error")

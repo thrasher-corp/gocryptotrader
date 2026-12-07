@@ -193,12 +193,12 @@ func TestCommitConvertTrade(t *testing.T) { //nolint:tparallel // the live case 
 	// The live case runs first and may set req, which the cases on local servers then use, as one test ran them in turn
 	t.Run("commits the quoted trade", func(t *testing.T) {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			req.TradeID = testConvertQuote(t, testConvertFromAccount, testConvertToAccount).ID
 		}
 		resp, err := e.CommitConvertTrade(t.Context(), req)
 		require.NoError(t, err, "CommitConvertTrade must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := testConvertTrade(ConvertTradeStatusStarted)
 			assert.Equal(t, exp, resp, "CommitConvertTrade should decode every field")
 		} else {
@@ -233,12 +233,12 @@ func TestCreateConvertQuote(t *testing.T) { //nolint:tparallel // the live case 
 	t.Run("creates a quote", func(t *testing.T) {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		req := &CreateConvertQuoteRequest{FromAccount: testConvertFromAccount, ToAccount: testConvertToAccount, Amount: testConvertAmount}
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			req.Amount = testLiveConvertAmount
 		}
 		resp, err := e.CreateConvertQuote(t.Context(), req)
 		require.NoError(t, err, "CreateConvertQuote must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := testConvertTrade(ConvertTradeStatusCreated)
 			assert.Equal(t, exp, resp, "CreateConvertQuote should decode every field")
 		} else {
