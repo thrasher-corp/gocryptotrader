@@ -22,6 +22,7 @@ import (
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
 	mockws "github.com/thrasher-corp/gocryptotrader/internal/testing/websocket"
@@ -137,7 +138,7 @@ func TestFormatLegacyFuturesWebsocketOrder(t *testing.T) {
 
 func TestWebsocketGenerateFuturesSignature(t *testing.T) {
 	t.Parallel()
-	h := testexch.MockWsInstance[Exchange](t, mockws.CurryWsMockUpgrader(t, wsFixture))
+	h := testexch.MockWebsocketInstance[Exchange](t, mockws.CurryWsMockUpgrader(t, wsFixture))
 	conn, err := h.Websocket.GetConnection(exchange.WebsocketCoinMarginedPrivate)
 	require.NoError(t, err, "coin-margined private websocket connection must be available")
 	conn.SetURL("wss://api.hbdm.com/swap-notification")
@@ -169,7 +170,7 @@ func TestWebsocketFuturesLogin(t *testing.T) {
 	}
 	for _, tc := range []testCase{
 		{name: "successful trade login", authResponse: `{"op":"auth","err-code":0}`},
-		{name: "rejected trade login", authResponse: `{"op":"auth","err-code":2001,"err-msg":"invalid authentication"}`, connectErr: errAPIResponse, tradeErr: websocket.ErrNotConnected},
+		{name: "rejected trade login", authResponse: `{"op":"auth","err-code":2001,"err-msg":"invalid authentication"}`, connectErr: errAPIResponse, tradeErr: request.ErrAuthRequestFailed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -214,11 +215,12 @@ func TestWebsocketFuturesLogin(t *testing.T) {
 			assert.ErrorIs(t, err, tc.tradeErr, "order cancellation should require successful login")
 		})
 	}
-	h := testexch.MockWsInstance[Exchange](t, mockws.CurryWsMockUpgrader(t, wsFixture))
+	h := testexch.MockWebsocketInstance[Exchange](t, mockws.CurryWsMockUpgrader(t, wsFixture))
 	h.SetCredentials(&accounts.Credentials{Key: "key", Secret: "secret"})
 	conn, err := h.Websocket.GetConnection(exchange.WebsocketUSDTMarginedPrivate)
 	require.NoError(t, err, "USDT private websocket connection must be available")
 	conn.SetURL(wsUSDTMarginedPrivateURL)
+	h.Websocket.SetAuthenticatedWebsocketSupport(true)
 	h.Websocket.SetCanUseAuthenticatedEndpoints(false)
 	require.NoError(t, h.wsFuturesLogin(t.Context(), conn), "wsFuturesLogin must accept a successful authentication response")
 	assert.True(t, h.Websocket.CanUseAuthenticatedEndpoints(), "successful login should enable authenticated endpoints")
@@ -241,7 +243,7 @@ func TestWebsocketHandleFuturesPing(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			messages := make(chan []byte, 1)
-			h := testexch.MockWsInstance[Exchange](t, mockws.CurryWsMockUpgrader(t, func(tb testing.TB, msg []byte, conn *gws.Conn) error {
+			h := testexch.MockWebsocketInstance[Exchange](t, mockws.CurryWsMockUpgrader(t, func(tb testing.TB, msg []byte, conn *gws.Conn) error {
 				tb.Helper()
 				operation, _ := jsonparser.GetString(msg, "op")
 				if operation == "pong" {
@@ -261,7 +263,7 @@ func TestWebsocketHandleFuturesPing(t *testing.T) {
 			}
 		})
 	}
-	h := testexch.MockWsInstance[Exchange](t, mockws.CurryWsMockUpgrader(t, wsFixture))
+	h := testexch.MockWebsocketInstance[Exchange](t, mockws.CurryWsMockUpgrader(t, wsFixture))
 	conn, err := h.Websocket.GetConnection(exchange.WebsocketFuturesPrivate)
 	require.NoError(t, err, "delivery private websocket connection must be available")
 	err = h.wsHandleFuturesPing(t.Context(), conn, []byte(`{"op":"ping"}`))
@@ -306,7 +308,7 @@ func TestGetFuturesPrivateSubscription(t *testing.T) {
 		}
 	})
 
-	h := testexch.MockWsInstance[Exchange](t, mockws.CurryWsMockUpgrader(t, wsFixture))
+	h := testexch.MockWebsocketInstance[Exchange](t, mockws.CurryWsMockUpgrader(t, wsFixture))
 	conn, err := h.Websocket.GetConnection(exchange.WebsocketFuturesPrivate)
 	require.NoError(t, err, "delivery private websocket connection must be available")
 	sub := &subscription.Subscription{

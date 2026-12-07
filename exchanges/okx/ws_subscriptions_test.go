@@ -574,7 +574,7 @@ func TestGenerateDefaultBusinessSubscriptions(t *testing.T) {
 			require.NoError(t, ex.CurrencyPairs.StorePairs(asset.Spread, currency.Pairs{currency.NewBTCUSDT()}, true), "spread fixture must be configured")
 			ex.Websocket.SetAuthenticatedWebsocketSupport(enabled)
 			ex.Websocket.SetCanUseAuthenticatedEndpoints(false)
-			subs, err := ex.GenerateDefaultBusinessSubscriptions()
+			subs, err := ex.GenerateDefaultBusinessSubscriptions(t.Context())
 			require.NoError(t, err, "business subscriptions must generate before login completes")
 			var private []string
 			for _, sub := range subs {

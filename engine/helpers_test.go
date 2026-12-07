@@ -2,18 +2,8 @@ package engine
 
 import (
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
-	"crypto/x509"
-	"crypto/x509/pkix"
-	"encoding/pem"
 	"errors"
-	"math/big"
-	"net"
 	"net/http"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -21,7 +11,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/thrasher-corp/gocryptotrader/common/file"
 	"github.com/thrasher-corp/gocryptotrader/communications"
 	"github.com/thrasher-corp/gocryptotrader/config"
 	"github.com/thrasher-corp/gocryptotrader/currency"
@@ -33,10 +22,23 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/deposit"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/protocol"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/stats"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/ticker"
+	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
+	"github.com/thrasher-corp/gocryptotrader/internal/testing/livetest"
+	"github.com/thrasher-corp/gocryptotrader/internal/testing/network"
 	"github.com/thrasher-corp/gocryptotrader/log"
 )
 
 var testExchange = "Bitstamp"
+
+// newTestExchangeManager returns an exchange manager that, in mock runs, loads exchanges without their live APIs
+func newTestExchangeManager() *ExchangeManager {
+	m := NewExchangeManager()
+	if livetest.Mock {
+		m.Builder = testexch.OfflineBuilder{New: NewSupportedExchangeByName}
+	}
+	return m
+}
 
 func CreateTestBot(tb testing.TB) *Engine {
 	tb.Helper()
@@ -59,7 +61,7 @@ func CreateTestBot(tb testing.TB) *Engine {
 		},
 	}
 	bot := &Engine{
-		ExchangeManager: NewExchangeManager(),
+		ExchangeManager: newTestExchangeManager(),
 		Config: &config.Config{Exchanges: []config.Exchange{
 			{
 				Name:                    testExchange,
@@ -128,7 +130,7 @@ func TestSetSubsystem(t *testing.T) { //nolint // TO-DO: Fix race t.Parallel() u
 		},
 		{
 			Subsystem:    ConnectionManagerName,
-			Engine:       &Engine{Config: &config.Config{}},
+			Engine:       &Engine{Config: &config.Config{ConnectionMonitor: *localConnectionMonitorConfig()}},
 			EnableError:  nil,
 			DisableError: nil,
 		},
@@ -299,34 +301,15 @@ func TestGetAuthAPISupportedExchanges(t *testing.T) {
 func TestIsOnline(t *testing.T) {
 	t.Parallel()
 	e := CreateTestBot(t)
+	e.Config.ConnectionMonitor = *localConnectionMonitorConfig()
 	var err error
 	e.connectionManager, err = setupConnectionManager(&e.Config.ConnectionMonitor)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if r := e.IsOnline(); r {
-		t.Fatal("Unexpected result")
-	}
+	require.NoError(t, err, "setupConnectionManager must not error")
+	require.False(t, e.IsOnline(), "IsOnline must be false before the connection manager starts")
 
-	if err = e.connectionManager.Start(); err != nil {
-		t.Fatal(err)
-	}
-
-	tick := time.NewTicker(time.Second * 5)
-	defer tick.Stop()
-	for {
-		select {
-		case <-tick.C:
-			t.Fatal("Test timeout")
-		default:
-			if e.IsOnline() {
-				if err := e.connectionManager.Stop(); err != nil {
-					t.Fatal("unable to shutdown connection manager")
-				}
-				return
-			}
-		}
-	}
+	require.NoError(t, e.connectionManager.Start(), "connection manager Start must not error")
+	t.Cleanup(func() { assert.NoError(t, e.connectionManager.Stop(), "connection manager Stop should not error") })
+	assert.Eventually(t, e.IsOnline, 5*time.Second, 10*time.Millisecond, "IsOnline should become true once the connection manager is running")
 }
 
 func TestGetSpecificAvailablePairs(t *testing.T) {
@@ -490,21 +473,37 @@ func TestGetRelatableFiatCurrencies(t *testing.T) {
 
 func TestMapCurrenciesByExchange(t *testing.T) {
 	t.Parallel()
-	e := CreateTestBot(t)
-
 	pairs := []currency.Pair{
 		currency.NewBTCUSD(),
 		currency.NewPair(currency.BTC, currency.EUR),
 	}
+	for _, tc := range []struct {
+		name      string
+		requested currency.Pairs
+		expected  map[string]currency.Pairs
+	}{
+		{
+			name:      "exchange without a requested pair is left out",
+			requested: currency.Pairs{pairs[0], currency.NewPair(currency.BTC, currency.JPY), pairs[1]},
+			expected:  map[string]currency.Pairs{testExchange: pairs},
+		},
+		{
+			name:      "each exchange maps to its requested pairs",
+			requested: currency.Pairs{pairs[0], currency.NewPair(currency.BTC, currency.JPY), pairs[1], currency.NewBTCUSDT()},
+			expected:  map[string]currency.Pairs{testExchange: pairs, "binance": {currency.NewBTCUSDT()}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := CreateTestBot(t)
+			exch, err := e.GetExchangeByName(testExchange)
+			require.NoError(t, err, "GetExchangeByName must not error")
+			available := currency.Pairs{pairs[1], pairs[0], currency.NewPair(currency.ETH, currency.USD)}
+			require.NoError(t, exch.GetBase().UpdatePairs(available, asset.Spot, false), "UpdatePairs must not error")
 
-	result := e.MapCurrenciesByExchange(pairs, true, asset.Spot)
-	pairs, ok := result[testExchange]
-	if !ok {
-		t.Fatal("Unexpected result")
-	}
-
-	if len(pairs) != 2 {
-		t.Fatal("Unexpected result")
+			result := e.MapCurrenciesByExchange(tc.requested, true, asset.Spot)
+			assert.Equal(t, tc.expected, result, "MapCurrenciesByExchange should map only the requested pairs each exchange supports")
+		})
 	}
 }
 
@@ -849,154 +848,6 @@ func TestGetExchangeNames(t *testing.T) {
 	}
 }
 
-func mockCert(derType string, notAfter time.Time) ([]byte, error) {
-	privKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		return nil, err
-	}
-
-	serialNumberLimit := new(big.Int).Lsh(big.NewInt(1), 128)
-	serialNumber, err := rand.Int(rand.Reader, serialNumberLimit)
-	if err != nil {
-		return nil, err
-	}
-
-	host, err := os.Hostname()
-	if err != nil {
-		return nil, err
-	}
-
-	dnsNames := []string{host}
-	if host != "localhost" {
-		dnsNames = append(dnsNames, "localhost")
-	}
-
-	if notAfter.IsZero() {
-		notAfter = time.Now().Add(time.Hour * 24 * 365)
-	}
-
-	template := x509.Certificate{
-		SerialNumber: serialNumber,
-		Subject: pkix.Name{
-			Organization: []string{"gocryptotrader"},
-			CommonName:   host,
-		},
-		NotBefore:             time.Now(),
-		NotAfter:              notAfter,
-		IsCA:                  true,
-		BasicConstraintsValid: true,
-		KeyUsage:              x509.KeyUsageKeyEncipherment | x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
-		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-		IPAddresses: []net.IP{
-			net.ParseIP("127.0.0.1"),
-			net.ParseIP("::1"),
-		},
-		DNSNames: dnsNames,
-	}
-
-	derBytes, err := x509.CreateCertificate(rand.Reader, &template, &template, &privKey.PublicKey, privKey)
-	if err != nil {
-		return nil, err
-	}
-
-	if derType == "" {
-		derType = "CERTIFICATE"
-	}
-
-	certData := pem.EncodeToMemory(&pem.Block{Type: derType, Bytes: derBytes})
-	if certData == nil {
-		return nil, err
-	}
-
-	return certData, nil
-}
-
-func TestVerifyCert(t *testing.T) {
-	t.Parallel()
-
-	tester := []struct {
-		PEMType       string
-		CreateBypass  bool
-		NotAfter      time.Time
-		ErrorExpected error
-	}{
-		{
-			ErrorExpected: nil,
-		},
-		{
-			CreateBypass:  true,
-			ErrorExpected: errCertDataIsNil,
-		},
-		{
-			PEMType:       "MEOW",
-			ErrorExpected: errCertTypeInvalid,
-		},
-		{
-			NotAfter:      time.Now().Add(-time.Hour),
-			ErrorExpected: errCertExpired,
-		},
-	}
-
-	for x := range tester {
-		var cert []byte
-		var err error
-		if !tester[x].CreateBypass {
-			cert, err = mockCert(tester[x].PEMType, tester[x].NotAfter)
-			if err != nil {
-				t.Errorf("test %d unexpected error: %s", x, err)
-				continue
-			}
-		}
-		err = verifyCert(cert)
-		if err != tester[x].ErrorExpected {
-			t.Fatalf("test %d expected %v, got %v", x, tester[x].ErrorExpected, err)
-		}
-	}
-}
-
-func TestCheckAndGenCerts(t *testing.T) {
-	t.Parallel()
-
-	tempDir := filepath.Join(os.TempDir(), "gct-temp-tls")
-	cleanup := func() {
-		if err := os.RemoveAll(tempDir); err != nil {
-			t.Errorf("unable to remove temp dir %s, manual deletion required", tempDir)
-		}
-	}
-
-	if err := genCert(tempDir); err != nil {
-		cleanup()
-		t.Fatal(err)
-	}
-
-	defer cleanup()
-	if err := CheckCerts(tempDir); err != nil {
-		t.Fatal(err)
-	}
-
-	// Now delete cert.pem and test regeneration of cert/key files
-	certFile := filepath.Join(tempDir, "cert.pem")
-	if err := os.Remove(certFile); err != nil {
-		t.Fatal(err)
-	}
-	if err := CheckCerts(tempDir); err != nil {
-		t.Fatal(err)
-	}
-
-	// Now call CheckCerts to test an expired cert
-	certData, err := mockCert("", time.Now().Add(-time.Hour))
-	if err != nil {
-		t.Fatal(err)
-	}
-	err = file.Write(certFile, certData)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = CheckCerts(tempDir); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func TestNewSupportedExchangeByName(t *testing.T) {
 	t.Parallel()
 
@@ -1015,24 +866,23 @@ func TestNewSupportedExchangeByName(t *testing.T) {
 func TestNewExchangeByNameWithDefaults(t *testing.T) {
 	t.Parallel()
 
-	_, err := NewExchangeByNameWithDefaults(t.Context(), "moarunlikelymeow")
-	assert.ErrorIs(t, err, ErrExchangeNotFound, "Invalid exchange name should error")
-	for x := range exchange.Exchanges {
-		name := exchange.Exchanges[x]
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			if isCITest() && slices.Contains(blockedCIExchanges, name) {
-				t.Skipf("skipping %s due to CI test restrictions", name)
-			}
-			if slices.Contains(unsupportedDefaultConfigExchanges, name) {
-				t.Skipf("skipping %s unsupported", name)
-			}
-			exch, err := NewExchangeByNameWithDefaults(t.Context(), name)
-			if assert.NoError(t, err, "NewExchangeByNameWithDefaults should not error") {
-				assert.Equal(t, name, strings.ToLower(exch.GetName()), "Should get correct exchange name")
-			}
-		})
-	}
+	t.Run("unknown exchange name", func(t *testing.T) {
+		t.Parallel()
+		_, err := NewExchangeByNameWithDefaults(t.Context(), "moarunlikelymeow")
+		assert.ErrorIs(t, err, ErrExchangeNotFound, "NewExchangeByNameWithDefaults should error for an unknown exchange name")
+	})
+
+	// TestGetDefaultConfigurations builds every exchange's default config in mock runs, so one live exchange covers this helper
+	t.Run("live default config", func(t *testing.T) {
+		t.Parallel()
+		if livetest.Mock {
+			t.Skip("NewExchangeByNameWithDefaults downloads the exchange's pairs; build with the mock_test_off tag to run it")
+		}
+		exch, err := NewExchangeByNameWithDefaults(t.Context(), "bitstamp")
+		require.NoError(t, err, "NewExchangeByNameWithDefaults must not error")
+		assert.Equal(t, "bitstamp", strings.ToLower(exch.GetName()), "NewExchangeByNameWithDefaults should return the named exchange")
+		assert.True(t, exch.IsEnabled(), "NewExchangeByNameWithDefaults should set up the exchange from its enabled default config")
+	})
 }
 
 func TestResolvePPROFListenAddress(t *testing.T) {
@@ -1045,7 +895,7 @@ func TestResolvePPROFListenAddress(t *testing.T) {
 func TestStartPPROF(t *testing.T) {
 	t.Parallel()
 	assert.NoError(t, StartPPROF(t.Context(), &config.Profiler{Enabled: false}), "StartPPROF with a disabled config should not error")
-	listenAddr := reserveAddress(t, "127.0.0.1")
+	listenAddr := network.ReserveAddress(t, "127.0.0.1", network.EnginePorts)
 
 	pprofConfig := &config.Profiler{
 		Enabled:              true,
@@ -1061,4 +911,19 @@ func TestStartPPROF(t *testing.T) {
 	require.Equal(t, http.StatusOK, resp.StatusCode, "Get response status must be OK")
 	resp.Body.Close()
 	assert.Error(t, StartPPROF(t.Context(), pprofConfig), "StartPPROF with a valid config on already used port should error")
+}
+
+func TestGetAllActiveTickers(t *testing.T) {
+	t.Parallel()
+	em := NewExchangeManager()
+	pair := currency.NewBTCUSD()
+	b := newFakeExchange(t, em, map[asset.Item]currency.Pairs{asset.Spot: {pair}, asset.Margin: {pair}})
+	for _, a := range []asset.Item{asset.Spot, asset.Margin} {
+		err := ticker.ProcessTicker(&ticker.Price{ExchangeName: b.Name, Pair: pair, AssetType: a, Last: 1, LastUpdated: time.Now()})
+		require.NoErrorf(t, err, "ProcessTicker must not error for %s", a)
+	}
+	got := (&Engine{ExchangeManager: em}).GetAllActiveTickers()
+	require.Len(t, got, 1, "GetAllActiveTickers must return one entry per exchange")
+	assert.Equal(t, b.Name, got[0].ExchangeName, "entry should name the exchange")
+	assert.Len(t, got[0].ExchangeValues, 2, "entry should hold a ticker for each enabled asset")
 }

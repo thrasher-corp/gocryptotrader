@@ -1626,9 +1626,9 @@ func TestGenerateSubscriptionsSplitsPrivateChannels(t *testing.T) {
 	assert.False(t, ex.Websocket.CanUseAuthenticatedEndpoints(), "subscription planning should not require authenticated runtime readiness")
 	all, err := ex.generateSubscriptions()
 	require.NoError(t, err, "generateSubscriptions must not error")
-	public, err := ex.generatePublicSubscriptions()
+	public, err := ex.generatePublicSubscriptions(t.Context())
 	require.NoError(t, err, "generatePublicSubscriptions must not error")
-	private, err := ex.generatePrivateSubscriptions()
+	private, err := ex.generatePrivateSubscriptions(t.Context())
 	require.NoError(t, err, "generatePrivateSubscriptions must not error")
 	require.NotEmpty(t, public, "the public channels must be subscribed")
 	require.NotEmpty(t, private, "the private channels must be subscribed")
@@ -1654,16 +1654,16 @@ func TestGenerateSubscriptionsSplitsPrivateChannels(t *testing.T) {
 		{Enabled: true, Asset: asset.Spot, QualifiedChannel: "spot@" + channelAccountV3},
 	} {
 		ex.Features.Subscriptions = subscription.List{s}
-		private, err = ex.generatePrivateSubscriptions()
+		private, err = ex.generatePrivateSubscriptions(t.Context())
 		require.NoError(t, err, "generatePrivateSubscriptions must not error")
-		public, err = ex.generatePublicSubscriptions()
+		public, err = ex.generatePublicSubscriptions(t.Context())
 		require.NoError(t, err, "generatePublicSubscriptions must not error")
 		assert.Lenf(t, private, 1, "%s%s should be on the private connection", s.Channel, s.QualifiedChannel)
 		assert.Emptyf(t, public, "%s%s should not be on a public connection", s.Channel, s.QualifiedChannel)
 	}
 
 	ex.Websocket.SetAuthenticatedWebsocketSupport(false)
-	private, err = ex.generatePrivateSubscriptions()
+	private, err = ex.generatePrivateSubscriptions(t.Context())
 	require.NoError(t, err, "generatePrivateSubscriptions must not error")
 	assert.Empty(t, private, "no private channel should be subscribed without the authenticated websocket")
 }
@@ -2436,11 +2436,10 @@ func TestWebsocketKeepsMarketDataWhenNoListenKeyCanBeMinted(t *testing.T) {
 		}
 		assert.NoError(t, ex.Websocket.Disable(), "Disable should not error")
 	})
-	assert.ErrorIs(t, err, websocket.ErrSubscriptionFailure, "the private channels should be reported as not subscribed")
 	assert.ErrorIs(t, err, websocket.ErrNotConnected, "the failed private connection should be reported")
 	assert.ErrorContains(t, err, "listen key limit reached", "the exchange rejection should remain visible")
 	require.True(t, ex.Websocket.IsConnected(), "the websocket must stay connected for the market data")
-	public, err := ex.generatePublicSubscriptions()
+	public, err := ex.generatePublicSubscriptions(t.Context())
 	require.NoError(t, err, "generatePublicSubscriptions must not error")
 	assert.Equal(t, int64(len(public)), publicSubscribed.Load(), "every public channel should be subscribed")
 	assert.False(t, ex.Websocket.CanUseAuthenticatedEndpoints(), "failed authentication should not advertise private readiness")

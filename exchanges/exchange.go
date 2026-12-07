@@ -12,7 +12,6 @@ import (
 	"strings"
 	"text/template"
 	"time"
-	"unicode"
 	"uuid"
 
 	"github.com/thrasher-corp/gocryptotrader/common"
@@ -1750,12 +1749,7 @@ func (b *Base) GetLeverage(_ context.Context, _ asset.Item, _ currency.Pair, _ m
 // will attempt to screen it out.
 func (b *Base) MatchSymbolWithAvailablePairs(symbol string, a asset.Item, hasDelimiter bool) (currency.Pair, error) {
 	if hasDelimiter {
-		for x := range symbol {
-			if unicode.IsPunct(rune(symbol[x])) {
-				symbol = symbol[:x] + symbol[x+1:]
-				break
-			}
-		}
+		return b.CurrencyPairs.MatchDelimited(symbol, a)
 	}
 	return b.CurrencyPairs.Match(symbol, a)
 }
@@ -1967,6 +1961,16 @@ func (*Base) WebsocketModifyOrder(context.Context, *order.Modify) (*order.Modify
 // WebsocketCancelOrder cancels an order via the websocket connection
 func (*Base) WebsocketCancelOrder(context.Context, *order.Cancel) error {
 	return common.ErrFunctionNotSupported
+}
+
+// WebsocketCancelBatchOrders cancels a batch of orders via the websocket connection
+func (*Base) WebsocketCancelBatchOrders(_ context.Context, _ []order.Cancel) (*order.CancelBatchResponse, error) {
+	return nil, common.ErrFunctionNotSupported
+}
+
+// WebsocketCancelAllOrders cancels all orders via the websocket connection
+func (*Base) WebsocketCancelAllOrders(_ context.Context, _ *order.Cancel) (order.CancelAllResponse, error) {
+	return order.CancelAllResponse{}, common.ErrFunctionNotSupported
 }
 
 // MessageID returns a universally unique id using UUID V7

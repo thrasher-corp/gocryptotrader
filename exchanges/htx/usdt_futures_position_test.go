@@ -134,7 +134,7 @@ func TestSetV5PositionMode(t *testing.T) {
 		// Registered after the server cleanup so a failed assertion cannot strand its handler.
 		var releaseOnce sync.Once
 		t.Cleanup(func() { releaseOnce.Do(func() { close(release) }) })
-		h.Websocket.SetCanUseAuthenticatedEndpoints(true)
+		h.Websocket.SetAuthenticatedWebsocketSupport(true)
 		result := make(chan error, 1)
 		go func() { _, err := h.SetV5PositionMode(t.Context(), "single_side"); result <- err }()
 		select {

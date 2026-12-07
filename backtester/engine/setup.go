@@ -44,6 +44,14 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/types/decimal"
 )
 
+// databaseLoadMu serialises loading data from the database, as every backtest's database manager connects, and
+// later closes, the one global database connection. SetupFromConfig takes it too to set up a task's manager, as that
+// rewrites the global database config whose driver a load's queries read
+var databaseLoadMu sync.Mutex
+
+// newExchangeManager creates each backtest's exchange manager; tests replace it to stand in for live APIs
+var newExchangeManager = engine.NewExchangeManager
+
 // NewBacktester returns a new BackTest instance
 func NewBacktester() (*BackTest, error) {
 	bt := &BackTest{
@@ -56,13 +64,13 @@ func NewBacktester() (*BackTest, error) {
 	if err != nil {
 		return nil, err
 	}
-	bt.exchangeManager = engine.NewExchangeManager()
+	bt.exchangeManager = newExchangeManager()
 
 	return bt, nil
 }
 
 // SetupFromConfig takes a strategy config and configures a backtester variable to run
-func (bt *BackTest) SetupFromConfig(cfg *config.Config, templatePath, output string, verbose bool) error {
+func (bt *BackTest) SetupFromConfig(ctx context.Context, cfg *config.Config, templatePath, output string, verbose bool) error {
 	var err error
 	defer func() {
 		if err != nil {
@@ -77,7 +85,9 @@ func (bt *BackTest) SetupFromConfig(cfg *config.Config, templatePath, output str
 		return fmt.Errorf("%w %v min interval size of %v", gctkline.ErrInvalidInterval, cfg.DataSettings.Interval, gctkline.FifteenSecond)
 	}
 	if cfg.DataSettings.DatabaseData != nil {
+		databaseLoadMu.Lock()
 		bt.databaseManager, err = engine.SetupDatabaseConnectionManager(&cfg.DataSettings.DatabaseData.Config)
+		databaseLoadMu.Unlock()
 		if err != nil {
 			return err
 		}
@@ -146,7 +156,9 @@ func (bt *BackTest) SetupFromConfig(cfg *config.Config, templatePath, output str
 				}
 
 				var dc *gctconfig.Exchange
-				dc, err = gctexchange.GetDefaultConfig(context.TODO(), exch)
+				// GetDefaultConfig also updates the tradable pairs that Setup loads from dc, for exchanges supporting
+				// auto pair updates
+				dc, err = gctexchange.GetDefaultConfig(ctx, exch)
 				if err != nil {
 					return err
 				}
@@ -158,15 +170,11 @@ func (bt *BackTest) SetupFromConfig(cfg *config.Config, templatePath, output str
 				if err != nil {
 					return err
 				}
-				err = exch.UpdateTradablePairs(context.TODO())
-				if err != nil {
-					return err
-				}
 				if cfg.DataSettings.LiveData != nil && cfg.DataSettings.LiveData.RealOrders {
 					exchBase.States = currencystate.NewCurrencyStates()
 				}
 				if cfg.CurrencySettings[i].CanUseExchangeLimits || (cfg.DataSettings.LiveData != nil && cfg.DataSettings.LiveData.RealOrders) {
-					err = exch.UpdateOrderExecutionLimits(context.TODO(), cfg.CurrencySettings[i].Asset)
+					err = exch.UpdateOrderExecutionLimits(ctx, cfg.CurrencySettings[i].Asset)
 					if err != nil && !errors.Is(err, gctcommon.ErrNotYetImplemented) {
 						return err
 					}
@@ -181,16 +189,12 @@ func (bt *BackTest) SetupFromConfig(cfg *config.Config, templatePath, output str
 		}
 
 		exchBase := exch.GetBase()
-		exchangeAsset, ok := exchBase.CurrencyPairs.Pairs[cfg.CurrencySettings[i].Asset]
-		if !ok {
-			return fmt.Errorf("%v %v %w", cfg.CurrencySettings[i].ExchangeName, cfg.CurrencySettings[i].Asset, asset.ErrNotSupported)
+		cp := currency.NewPair(cfg.CurrencySettings[i].Base, cfg.CurrencySettings[i].Quote)
+		if err = enableStrategyPair(&exchBase.CurrencyPairs, cfg.CurrencySettings[i].Asset, cp); err != nil {
+			err = fmt.Errorf("error enabling %s %s pair %s: %w", cfg.CurrencySettings[i].ExchangeName, cfg.CurrencySettings[i].Asset, cp, err)
+			return err
 		}
-		exchangeAsset.AssetEnabled = true
-		cp := currency.NewPair(cfg.CurrencySettings[i].Base, cfg.CurrencySettings[i].Quote).Format(*exchangeAsset.RequestFormat)
-		exchangeAsset.Available = exchangeAsset.Available.Add(cp)
-		exchangeAsset.Enabled = exchangeAsset.Enabled.Add(cp)
 		exchBase.Verbose = verbose
-		exchBase.CurrencyPairs.Pairs[cfg.CurrencySettings[i].Asset] = exchangeAsset
 	}
 
 	portfolioRisk := &risk.Risk{
@@ -205,20 +209,6 @@ func (bt *BackTest) SetupFromConfig(cfg *config.Config, templatePath, output str
 		if err != nil {
 			return err
 		}
-	}
-
-	bt.orderManager, err = engine.SetupOrderManager(bt.exchangeManager, &engine.CommunicationManager{}, &sync.WaitGroup{}, &gctconfig.OrderManager{
-		Verbose:                       verbose,
-		ActivelyTrackFuturesPositions: trackFuturesPositions,
-		RespectOrderHistoryLimits:     true,
-	})
-	if err != nil {
-		return err
-	}
-
-	err = bt.orderManager.Start(context.Background())
-	if err != nil {
-		return err
 	}
 
 	for i := range cfg.CurrencySettings {
@@ -250,7 +240,7 @@ func (bt *BackTest) SetupFromConfig(cfg *config.Config, templatePath, output str
 		}
 		if cfg.DataSettings.LiveData != nil && cfg.DataSettings.LiveData.RealOrders {
 			exchBase := exch.GetBase()
-			err = setExchangeCredentials(cfg, exchBase)
+			err = setExchangeCredentials(ctx, cfg, exchBase)
 			if err != nil {
 				return err
 			}
@@ -441,13 +431,15 @@ func (bt *BackTest) SetupFromConfig(cfg *config.Config, templatePath, output str
 			if err != nil {
 				return err
 			}
-			exchBase := exch.GetBase()
-			exchangeAsset := exchBase.CurrencyPairs.Pairs[trackingPairs[i].Asset] // no ok as handled earlier
-			exchangeAsset.Enabled = exchangeAsset.Enabled.Add(currency.NewPair(trackingPairs[i].Base, trackingPairs[i].Quote))
+			cp := currency.NewPair(trackingPairs[i].Base, trackingPairs[i].Quote)
+			if enableErr := exch.GetBase().CurrencyPairs.EnablePair(trackingPairs[i].Asset, cp); enableErr != nil && !errors.Is(enableErr, currency.ErrPairAlreadyEnabled) {
+				err = fmt.Errorf("error enabling %s %s tracking pair %s: %w", trackingPairs[i].Exchange, trackingPairs[i].Asset, cp, enableErr)
+				return err
+			}
 		}
 	}
 
-	e, err := bt.setupExchangeSettings(cfg)
+	e, err := bt.setupExchangeSettings(ctx, cfg)
 	if err != nil {
 		return err
 	}
@@ -475,12 +467,47 @@ func (bt *BackTest) SetupFromConfig(cfg *config.Config, templatePath, output str
 		return holdings.ErrInitialFundsZero
 	}
 
+	// The order manager starts last, so a setup that fails starts none.
+	bt.orderManager, err = engine.SetupOrderManager(bt.exchangeManager, &engine.CommunicationManager{}, &sync.WaitGroup{}, &gctconfig.OrderManager{
+		Verbose:                       verbose,
+		ActivelyTrackFuturesPositions: trackFuturesPositions,
+		RespectOrderHistoryLimits:     true,
+	})
+	if err != nil {
+		return err
+	}
+	err = bt.orderManager.Start(context.Background())
+	if err != nil {
+		return err
+	}
+
 	cfg.PrintSetting()
 
 	return nil
 }
 
-func (bt *BackTest) setupExchangeSettings(cfg *config.Config) (*exchange.Exchange, error) {
+// enableStrategyPair enables a strategy's asset and pair through the pair manager, as a pair added to a pair store's
+// available pairs directly is missing from the symbol index
+func enableStrategyPair(pm *currency.PairsManager, a asset.Item, pair currency.Pair) error {
+	ps, err := pm.Get(a)
+	if err != nil {
+		return err
+	}
+	if ps == nil {
+		return fmt.Errorf("%v pair store is nil: %w", a, asset.ErrNotSupported)
+	}
+	pFmt, err := pm.GetFormat(a, true)
+	if err != nil {
+		return err
+	}
+	pair = pair.Format(pFmt)
+	ps.AssetEnabled = true
+	ps.Available = ps.Available.Add(pair)
+	ps.Enabled = ps.Enabled.Add(pair)
+	return pm.Store(a, ps)
+}
+
+func (bt *BackTest) setupExchangeSettings(ctx context.Context, cfg *config.Config) (*exchange.Exchange, error) {
 	log.Infoln(common.Setup, "Setting exchange settings...")
 
 	resp := &exchange.Exchange{}
@@ -496,7 +523,7 @@ func (bt *BackTest) setupExchangeSettings(cfg *config.Config) (*exchange.Exchang
 		}
 
 		exchangeName := strings.ToLower(exch.GetName())
-		klineData, err := bt.loadData(cfg, exch, pair, a, cfg.CurrencySettings[i].USDTrackingPair)
+		klineData, err := bt.loadData(ctx, cfg, exch, pair, a, cfg.CurrencySettings[i].USDTrackingPair)
 		if err != nil {
 			return nil, err
 		}
@@ -526,8 +553,11 @@ func (bt *BackTest) setupExchangeSettings(cfg *config.Config) (*exchange.Exchang
 		}
 		if cfg.CurrencySettings[i].TakerFee == nil || cfg.CurrencySettings[i].MakerFee == nil {
 			var apiMakerFee, apiTakerFee decimal.Decimal
-			apiMakerFee, apiTakerFee, err = getFees(context.TODO(), exch, pair)
+			apiMakerFee, apiTakerFee, err = getFees(ctx, exch, pair)
 			if err != nil {
+				if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+					return nil, err
+				}
 				log.Errorf(common.Setup, "Could not retrieve fees for %v. %v", exch.GetName(), err)
 			}
 			if cfg.CurrencySettings[i].MakerFee == nil {
@@ -689,7 +719,7 @@ func getFees(ctx context.Context, exch gctexchange.IBotExchange, fPair currency.
 
 // loadData will create kline data from the sources defined in start config files. It can exist from databases, csv or API endpoints
 // it can also be generated from trade data which will be converted into kline data
-func (bt *BackTest) loadData(cfg *config.Config, exch gctexchange.IBotExchange, fPair currency.Pair, a asset.Item, isUSDTrackingPair bool) (*kline.DataFromKline, error) {
+func (bt *BackTest) loadData(ctx context.Context, cfg *config.Config, exch gctexchange.IBotExchange, fPair currency.Pair, a asset.Item, isUSDTrackingPair bool) (*kline.DataFromKline, error) {
 	if exch == nil {
 		return nil, engine.ErrExchangeNotFound
 	}
@@ -775,6 +805,8 @@ func (bt *BackTest) loadData(cfg *config.Config, exch gctexchange.IBotExchange, 
 		if cfg.DataSettings.DatabaseData.Path == "" {
 			cfg.DataSettings.DatabaseData.Path = filepath.Join(gctcommon.GetDefaultDataDir(runtime.GOOS), "database")
 		}
+		databaseLoadMu.Lock()
+		defer databaseLoadMu.Unlock()
 		gctdatabase.DB.DataPath = cfg.DataSettings.DatabaseData.Path
 		err = gctdatabase.DB.SetConfig(&cfg.DataSettings.DatabaseData.Config)
 		if err != nil {
@@ -825,7 +857,7 @@ func (bt *BackTest) loadData(cfg *config.Config, exch gctexchange.IBotExchange, 
 			return nil, err
 		}
 
-		resp, err = loadAPIData(cfg, exch, fPair, a, limit, dataType)
+		resp, err = loadAPIData(ctx, cfg, exch, fPair, a, limit, dataType)
 		if err != nil {
 			return resp, err
 		}
@@ -888,7 +920,7 @@ func loadDatabaseData(cfg *config.Config, name string, fPair currency.Pair, a as
 	)
 }
 
-func loadAPIData(cfg *config.Config, exch gctexchange.IBotExchange, fPair currency.Pair, a asset.Item, resultLimit uint64, dataType int64) (*kline.DataFromKline, error) {
+func loadAPIData(ctx context.Context, cfg *config.Config, exch gctexchange.IBotExchange, fPair currency.Pair, a asset.Item, resultLimit uint64, dataType int64) (*kline.DataFromKline, error) {
 	if cfg.DataSettings.Interval <= 0 {
 		return nil, errIntervalUnset
 	}
@@ -903,7 +935,7 @@ func loadAPIData(cfg *config.Config, exch gctexchange.IBotExchange, fPair curren
 		return nil, err
 	}
 
-	candles, err := api.LoadData(context.TODO(),
+	candles, err := api.LoadData(ctx,
 		dataType,
 		dates.Start.Time,
 		dates.End.Time,
@@ -912,7 +944,7 @@ func loadAPIData(cfg *config.Config, exch gctexchange.IBotExchange, fPair curren
 		fPair,
 		a)
 	if err != nil {
-		return nil, fmt.Errorf("%v. Please check your GoCryptoTrader configuration", err)
+		return nil, fmt.Errorf("%w. Please check your GoCryptoTrader configuration", err)
 	}
 
 	err = dates.SetHasDataFromCandles(candles.Candles)
@@ -931,7 +963,7 @@ func loadAPIData(cfg *config.Config, exch gctexchange.IBotExchange, fPair curren
 	}, nil
 }
 
-func setExchangeCredentials(cfg *config.Config, exch *gctexchange.Base) error {
+func setExchangeCredentials(ctx context.Context, cfg *config.Config, exch *gctexchange.Base) error {
 	if cfg == nil || exch == nil || cfg.DataSettings.LiveData == nil {
 		return gctcommon.ErrNilPointer
 	}
@@ -954,7 +986,7 @@ func setExchangeCredentials(cfg *config.Config, exch *gctexchange.Base) error {
 		exch.API.AuthenticatedSupport = true
 		exch.API.AuthenticatedWebsocketSupport = true
 		exch.SetCredentials(&creds.Keys)
-		_, err := exch.GetCredentials(context.TODO())
+		_, err := exch.GetCredentials(ctx)
 		return err
 	}
 
@@ -962,7 +994,7 @@ func setExchangeCredentials(cfg *config.Config, exch *gctexchange.Base) error {
 }
 
 // NewBacktesterFromConfigs creates a new backtester based on config settings
-func NewBacktesterFromConfigs(strategyCfg *config.Config, backtesterCfg *config.BacktesterConfig) (*BackTest, error) {
+func NewBacktesterFromConfigs(ctx context.Context, strategyCfg *config.Config, backtesterCfg *config.BacktesterConfig) (*BackTest, error) {
 	if strategyCfg == nil {
 		return nil, fmt.Errorf("%w strategy config", gctcommon.ErrNilPointer)
 	}
@@ -976,7 +1008,7 @@ func NewBacktesterFromConfigs(strategyCfg *config.Config, backtesterCfg *config.
 	if err != nil {
 		return nil, err
 	}
-	err = bt.SetupFromConfig(strategyCfg, backtesterCfg.Report.TemplatePath, backtesterCfg.Report.OutputPath, backtesterCfg.Verbose)
+	err = bt.SetupFromConfig(ctx, strategyCfg, backtesterCfg.Report.TemplatePath, backtesterCfg.Report.OutputPath, backtesterCfg.Verbose)
 	if err != nil {
 		return nil, err
 	}
