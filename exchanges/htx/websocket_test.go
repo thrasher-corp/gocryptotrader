@@ -196,12 +196,8 @@ func TestWebsocketHandleData(t *testing.T) {
 		h := new(Exchange)
 		require.NoError(t, testexch.Setup(h), "exchange setup must succeed")
 		h.Name = t.Name()
-		conn, err := h.Websocket.CreateTestConnection(exchange.WebsocketSpot)
-		require.NoError(t, err, "spot test connection must be created")
-		require.NoError(t, h.Websocket.TrackTestConnection(exchange.WebsocketSpot, conn), "connection must belong to setup")
 		sub := &subscription.Subscription{Key: "market.btcusdt.detail", QualifiedChannel: "market.btcusdt.detail", Asset: asset.Spot, Pairs: currency.Pairs{btcusdtPair}, Channel: subscription.TickerChannel}
-		sub.SetKey(wsSubscriptionKey{ExactKey: &subscription.ExactKey{Subscription: sub}, connection: conn})
-		require.NoError(t, h.Websocket.AddSubscriptions(conn, sub), "pending subscription must enter setup store")
+		conn := addTestSubscription(t, h, exchange.WebsocketSpot, sub)
 		assert.Empty(t, conn.Subscriptions().List(), "local store should still await batch completion")
 		require.NoError(t, h.wsHandleData(t.Context(), conn, []byte(`{"ch":"market.btcusdt.detail","tick":{"close":100}}`)), "early ticker must resolve acknowledged subscription")
 		stored, err := ticker.GetTicker(h.Name, btcusdtPair, asset.Spot)
@@ -209,7 +205,7 @@ func TestWebsocketHandleData(t *testing.T) {
 		assert.Equal(t, 100.0, stored.Last)
 	})
 
-	t.Run("connection matcher", func(t *testing.T) {
+	t.Run("connection matcher isolation", func(t *testing.T) {
 		t.Parallel()
 		h := new(Exchange)
 		require.NoError(t, testexch.Setup(h), "exchange setup must succeed")
@@ -217,6 +213,9 @@ func TestWebsocketHandleData(t *testing.T) {
 		require.NoError(t, err, "test connection must be created")
 		local, err := conn.MatchReturnResponses(t.Context(), "same-id", 1)
 		require.NoError(t, err, "connection matcher must register")
+		global, err := h.Websocket.Match.Set("same-id", 1)
+		require.NoError(t, err, "manager matcher must register")
+		defer h.Websocket.Match.RemoveSignature("same-id")
 		raw := []byte(`{"id":"same-id","status":"ok"}`)
 		require.NoError(t, h.wsHandleData(t.Context(), conn, raw), "response must route to its connection")
 		select {
@@ -227,15 +226,43 @@ func TestWebsocketHandleData(t *testing.T) {
 		case <-time.After(5 * time.Second):
 			require.FailNow(t, "connection response missing")
 		}
+		assert.Empty(t, global, "connection response should leave manager matcher untouched")
+	})
+
+	t.Run("connection required", func(t *testing.T) {
+		t.Parallel()
+		type nilConnection struct{ websocket.Connection }
+		var typedNil *nilConnection
+		for name, raw := range map[string]string{
+			"reply":        `{"id":"same-id","status":"ok"}`,
+			"client id":    `{"cid":"same-cid","status":"ok"}`,
+			"ping":         `{"ping":123}`,
+			"request":      `{"action":"req","ch":"auth"}`,
+			"login":        `{"op":"auth"}`,
+			"notification": `{"op":"notify","topic":"orders.BTC-USD"}`,
+			"error":        `{"code":400,"message":"reject"}`,
+			"push":         `{"ch":"market.btcusdt.detail","tick":{"close":100}}`,
+			"unmatched":    `{"unexpected":true}`,
+		} {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				h := new(Exchange)
+				require.NoError(t, testexch.Setup(h), "HTX setup must not error")
+				assert.ErrorIs(t, h.wsHandleData(t.Context(), nil, []byte(raw)), common.ErrNilPointer, "wsHandleData should require a connection")
+				assert.ErrorIs(t, h.wsHandleData(t.Context(), typedNil, []byte(raw)), common.ErrNilPointer, "wsHandleData should reject a typed nil connection")
+				assert.Empty(t, h.Websocket.DataHandler.C, "a rejected message should not be relayed")
+			})
+		}
 	})
 
 	h := new(Exchange)
 	require.NoError(t, testexch.Setup(h), "HTX setup must not error")
-	require.NoError(t, h.wsHandleData(t.Context(), nil, []byte(`{"unexpected":true}`)), "unmatched websocket data must be forwarded")
+	conn, err := h.Websocket.CreateTestConnection(exchange.WebsocketSpot)
+	require.NoError(t, err, "test connection must be created")
+	require.NoError(t, h.wsHandleData(t.Context(), conn, []byte(`{"unexpected":true}`)), "unmatched websocket data must be forwarded")
 	require.Len(t, h.Websocket.DataHandler.C, 1, "handler must dispatch one message")
 	message := <-h.Websocket.DataHandler.C
 	assert.IsType(t, websocket.UnhandledMessageWarning{}, message.Data, "unmatched websocket data should produce a warning")
-	require.ErrorIs(t, h.wsHandleData(t.Context(), nil, []byte(`{"ping":123}`)), common.ErrNilPointer, "websocket ping data must require a connection")
 }
 
 func TestWebsocketHandleChannelMsgs(t *testing.T) {
@@ -647,13 +674,9 @@ func TestWebsocketHandleSubscriptionResponse(t *testing.T) {
 					h := new(Exchange)
 					require.NoError(t, testexch.Setup(h), "exchange setup must succeed")
 					h.Name = t.Name()
-					conn, err := h.Websocket.CreateTestConnection(exchange.WebsocketSpot)
-					require.NoError(t, err, "connection must be created")
-					require.NoError(t, h.Websocket.TrackTestConnection(exchange.WebsocketSpot, conn), "connection must be tracked")
 					channel := "market.btcusdt.detail"
 					sub := &subscription.Subscription{Asset: asset.Spot, Channel: subscription.TickerChannel, QualifiedChannel: channel, Pairs: currency.Pairs{btcusdtPair}}
-					sub.SetKey(wsSubscriptionKey{ExactKey: &subscription.ExactKey{Subscription: sub}, connection: conn})
-					require.NoError(t, h.Websocket.AddSubscriptions(conn, sub), "pending subscription must register")
+					conn := addTestSubscription(t, h, exchange.WebsocketSpot, sub)
 					if operation == wsUnsubOp {
 						require.NoError(t, sub.SetState(subscription.SubscribedState), "unsubscribe must start with an accepted subscription")
 					}

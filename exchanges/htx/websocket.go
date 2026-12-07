@@ -26,15 +26,18 @@ import (
 )
 
 func (e *Exchange) wsHandleData(ctx context.Context, conn websocket.Connection, respRaw []byte) error {
+	if err := common.NilGuard(conn); err != nil {
+		return err
+	}
 	if id, err := jsonparser.GetString(respRaw, "id"); err == nil {
 		if operation, channel, ok := strings.Cut(id, ":"); ok && (operation == wsSubOp || operation == wsUnsubOp) {
 			return e.wsHandleSubscriptionResponse(conn, operation, channel, respRaw)
 		}
-		if conn != nil && conn.IncomingWithData(id, respRaw) {
+		if conn.IncomingWithData(id, respRaw) {
 			return nil
 		}
 	}
-	if cid, err := jsonparser.GetString(respRaw, "cid"); err == nil && conn != nil && conn.IncomingWithData(cid, respRaw) {
+	if cid, err := jsonparser.GetString(respRaw, "cid"); err == nil && conn.IncomingWithData(cid, respRaw) {
 		return nil
 	}
 
