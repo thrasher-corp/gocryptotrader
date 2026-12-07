@@ -209,15 +209,15 @@ func TestSubmitFundingOffer(t *testing.T) { //nolint:tparallel // The subtests s
 	_, err = ex.SubmitFundingOffer(t.Context(), &SubmitFundingOfferRequest{Type: FundingOfferTypeFlashReturnRateDeltaFixed, Symbol: "fUSD", Amount: -150, Rate: -0.0001, Period: 2})
 	require.NoError(t, err, "SubmitFundingOffer must not error for a negative FRRDELTAFIX offset")
 
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	req := &SubmitFundingOfferRequest{Type: FundingOfferTypeLimit, Symbol: "fUSD", Amount: 50, Rate: 0.00002, Period: 2}
-	if !mockTests {
+	if !mockTests || e.HTTPRecording {
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		lockLiveFundingOffers(t)
 		req = liveFundingOffer()
 	}
 	result, err := e.SubmitFundingOffer(t.Context(), req)
 	require.NoError(t, err, "SubmitFundingOffer must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &Notification[FundingOfferResponse]{
 			Time: types.Time(time.UnixMilli(1568713496510)),
 			Type: "fon-req",
@@ -254,9 +254,9 @@ func TestCancelFundingOffer(t *testing.T) {
 	_, err := e.CancelFundingOffer(t.Context(), 0)
 	require.ErrorIs(t, err, errFundingOfferIDRequired, "CancelFundingOffer must require an offer ID")
 
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	offerID := uint64(604393839)
-	if !mockTests {
+	if !mockTests || e.HTTPRecording {
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		lockLiveFundingOffers(t)
 		submitted, err := e.SubmitFundingOffer(t.Context(), liveFundingOffer())
 		require.NoError(t, err, "SubmitFundingOffer must not error")
@@ -264,7 +264,7 @@ func TestCancelFundingOffer(t *testing.T) {
 	}
 	result, err := e.CancelFundingOffer(t.Context(), offerID)
 	require.NoError(t, err, "CancelFundingOffer must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &Notification[FundingOfferResponse]{
 			Time: types.Time(time.UnixMilli(1568716652310)),
 			Type: "foc-req",
@@ -458,14 +458,14 @@ func TestKeepFunding(t *testing.T) { //nolint:tparallel // The subtests share e 
 	).KeepFunding(t.Context(), &KeepFundingRequest{Type: KeepFundingTypeLoan, IDs: []uint64{1, 2}, Changes: map[uint64]bool{1: true, 2: false}})
 	require.NoError(t, err, "KeepFunding must not error for loans")
 
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	req := &KeepFundingRequest{Type: KeepFundingTypeCredit, IDs: []uint64{26222883}, Changes: map[uint64]bool{26222883: true}}
-	if !mockTests {
+	if !mockTests || e.HTTPRecording {
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		req = liveKeepFundingRequest(t)
 	}
 	result, err := e.KeepFunding(t.Context(), req)
 	require.NoError(t, err, "KeepFunding must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &Notification[json.RawMessage]{
 			Time:   types.Time(time.UnixMilli(1573914639029)),
 			Type:   "fk-req",

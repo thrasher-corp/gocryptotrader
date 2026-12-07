@@ -50,8 +50,8 @@ func setupMockExchange(ex *Exchange) error {
 	return testexch.MockHTTPInstance(ex)
 }
 
-// TestRecordingSkipsAccountChanges checks that the tests whose mocked requests change the account send no request
-// through e while it records. It runs serially, as recording changes the exchange every test shares
+// TestRecordingSkipsAccountChanges checks that tests whose requests need write permission send no request through e
+// while it records. It runs serially, as recording changes the exchange every test shares
 func TestRecordingSkipsAccountChanges(t *testing.T) {
 	tests := map[string]func(*testing.T){
 		"TestCancelAllFundingOffers":               TestCancelAllFundingOffers,
@@ -66,6 +66,7 @@ func TestRecordingSkipsAccountChanges(t *testing.T) {
 		"TestFundingClose":                         TestFundingClose,
 		"TestGenerateInvoice":                      TestGenerateInvoice,
 		"TestGenerateToken":                        TestGenerateToken,
+		"TestGetDepositAddress":                    TestGetDepositAddress,
 		"TestIncreasePosition":                     TestIncreasePosition,
 		"TestKeepFunding":                          TestKeepFunding,
 		"TestOrderMultiOp":                         TestOrderMultiOp,

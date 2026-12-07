@@ -257,9 +257,12 @@ func TestGenerateToken(t *testing.T) { //nolint:tparallel // The subtests share 
 	_, err = e.GenerateToken(t.Context(), &GenerateTokenRequest{Capabilities: []string{TokenCapabilityWithdraw}})
 	require.ErrorIs(t, err, errTokenWithdrawNeedsWrite, "GenerateToken must refuse the withdraw capability without write permission")
 
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+	if e.HTTPRecording {
+		t.Skip("GenerateToken is not sent while recording")
+	}
 	req := testGenerateTokenRequest()
 	if !mockTests {
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		req = &GenerateTokenRequest{TimeToLive: time.Minute, Capabilities: []string{TokenCapabilityAccount}}
 	}
 	result, err := e.GenerateToken(t.Context(), req)
@@ -340,8 +343,8 @@ func TestTransferBetweenWallets(t *testing.T) { //nolint:tparallel // The subtes
 	require.NoError(t, err, "TransferBetweenWallets must not error to another account by user ID")
 	assert.JSONEq(t, `{"from":"exchange","to":"exchange","currency":"UST","amount":"10","user_id_dst":1234,"tfaToken":{"method":"u2f","response":{"id":"id1","response":{"authenticatorData":"authenticator","clientDataJSON":"client","signature":"signature"}}}}`, requestBody(t, bodies), "TransferBetweenWallets should send the destination user ID and assertion")
 
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-	if !mockTests {
+	if !mockTests || e.HTTPRecording {
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		// Needs 1 UST in the exchange wallet, which is transferred to the funding wallet and back
 		// The second case transfers back what the first moves, so the cases run in order
 		for _, req := range []*TransferBetweenWalletsRequest{
@@ -393,8 +396,8 @@ func TestRequestDepositAddress(t *testing.T) { //nolint:tparallel // The subtest
 	_, err = e.RequestDepositAddress(t.Context(), &DepositAddressRequest{Wallet: WalletTypeExchange})
 	require.ErrorIs(t, err, errTransactionMethodRequired, "RequestDepositAddress must require a method")
 
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-	if !mockTests {
+	if !mockTests || e.HTTPRecording {
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		result, err := e.RequestDepositAddress(t.Context(), &DepositAddressRequest{Wallet: WalletTypeExchange, Method: "bitcoin"})
 		require.NoError(t, err, "RequestDepositAddress must not error")
 		assert.NotEmpty(t, result.Data.Address, "RequestDepositAddress should return an address")
@@ -465,9 +468,9 @@ func TestGenerateInvoice(t *testing.T) { //nolint:tparallel // The subtests shar
 		})
 	}
 
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	amount := 0.01
-	if !mockTests {
+	if !mockTests || e.HTTPRecording {
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		amount = 0.0001
 		// An account's first invoice needs its LNX deposit address
 		_, err := e.RequestDepositAddress(t.Context(), &DepositAddressRequest{Wallet: WalletTypeExchange, Method: TransactionMethodLightning})
@@ -475,7 +478,7 @@ func TestGenerateInvoice(t *testing.T) { //nolint:tparallel // The subtests shar
 	}
 	result, err := e.GenerateInvoice(t.Context(), amount)
 	require.NoError(t, err, "GenerateInvoice must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &GenerateInvoiceResponse{
 			InvoiceHash: "9a0f8079e7aca10ccef8db7ea860485b25d56b89157c33567ee8a037c5b6d658",
 			Invoice:     testLightningNetworkInvoice.Invoice,
@@ -792,9 +795,9 @@ func TestSetAlert(t *testing.T) { //nolint:tparallel // The subtests share e in 
 		})
 	}
 
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	req := &SetAlertRequest{Symbol: "tETHUSD", Price: 185, Count: 100}
-	if !mockTests {
+	if !mockTests || e.HTTPRecording {
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		// Priced far below the market, so it does not trigger before it is deleted
 		req = &SetAlertRequest{Symbol: "tBTCUSD", Price: 1.5, Count: 1}
 		t.Cleanup(func() {
@@ -805,7 +808,7 @@ func TestSetAlert(t *testing.T) { //nolint:tparallel // The subtests share e in 
 	}
 	result, err := e.SetAlert(t.Context(), req)
 	require.NoError(t, err, "SetAlert must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, &AlertResponse{Key: "price:tETHUSD:185", Type: alertTypePrice, Symbol: "tETHUSD", Price: 185, Countdown: 100}, result, "SetAlert should decode the alert")
 	} else {
 		assert.Equal(t, "price:tBTCUSD:1.5", result.Key, "SetAlert should key the alert by its symbol and price")
@@ -826,9 +829,9 @@ func TestDeleteAlert(t *testing.T) {
 	_, err = e.DeleteAlert(t.Context(), &DeleteAlertRequest{Symbol: "tBTCUSD"})
 	require.ErrorIs(t, err, errInvalidPrice, "DeleteAlert must require a price")
 
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	req := &DeleteAlertRequest{Symbol: "tBTCUSD", Price: 600}
-	if !mockTests {
+	if !mockTests || e.HTTPRecording {
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		req = &DeleteAlertRequest{Symbol: "tBTCUSD", Price: 2.5}
 		_, err := e.SetAlert(t.Context(), &SetAlertRequest{Symbol: req.Symbol, Price: req.Price, Count: 1})
 		require.NoError(t, err, "SetAlert must set the alert DeleteAlert deletes")
@@ -891,9 +894,9 @@ func TestWriteUserSettings(t *testing.T) {
 	_, err = e.WriteUserSettings(t.Context(), map[string]json.RawMessage{"api:a": json.RawMessage(`1`), "key": json.RawMessage(`2`)})
 	require.ErrorIs(t, err, errInvalidUserSettingKey, "WriteUserSettings must refuse a key without the api: prefix")
 
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	settings := map[string]json.RawMessage{"api:key1": json.RawMessage(`"foo"`), "api:key2": json.RawMessage(`{"bar":2}`)}
-	if !mockTests {
+	if !mockTests || e.HTTPRecording {
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		settings = map[string]json.RawMessage{testUserSettingKey: json.RawMessage(`"gct"`)}
 		t.Cleanup(func() {
 			// The test's context is cancelled before its cleanups run
@@ -903,7 +906,7 @@ func TestWriteUserSettings(t *testing.T) {
 	}
 	result, err := e.WriteUserSettings(t.Context(), settings)
 	require.NoError(t, err, "WriteUserSettings must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &Notification[UserSettingsCountResponse]{Time: types.Time(time.UnixMilli(1574340932016)), Type: "acc_ss", Data: UserSettingsCountResponse{Count: 2}, Status: NotificationStatusSuccess}
 		assert.Equal(t, exp, result, "WriteUserSettings should decode the notification")
 	} else {
@@ -948,16 +951,16 @@ func TestDeleteUserSettings(t *testing.T) {
 	_, err = e.DeleteUserSettings(t.Context(), []string{"api:key1", "API:key2"})
 	require.ErrorIs(t, err, errInvalidUserSettingKey, "DeleteUserSettings must refuse an invalid key")
 
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	keys := []string{"api:key1", "api:key2"}
-	if !mockTests {
+	if !mockTests || e.HTTPRecording {
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		keys = []string{testUserSettingKey}
 		_, err := e.WriteUserSettings(t.Context(), map[string]json.RawMessage{testUserSettingKey: json.RawMessage(`"gct"`)})
 		require.NoError(t, err, "WriteUserSettings must write the setting DeleteUserSettings deletes")
 	}
 	result, err := e.DeleteUserSettings(t.Context(), keys)
 	require.NoError(t, err, "DeleteUserSettings must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &Notification[json.RawMessage]{Time: types.Time(time.UnixMilli(1617005634199)), Type: "acc_sd", Data: json.RawMessage(`[1]`), Status: NotificationStatusSuccess}
 		assert.Equal(t, exp, result, "DeleteUserSettings should decode the notification")
 	} else {

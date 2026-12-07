@@ -30,9 +30,14 @@ import (
 )
 
 const (
-	// canManipulateRealOrders lets live tests with credentials change the account they act for: place, update and
-	// cancel orders priced away from the market, and change and restore account settings. Withdrawals, Thalex
-	// transfers, funding returns and position claims and increases are sent only as requests built to be refused
+	// canManipulateRealOrders lets live and recording runs with credentials send requests needing write permission. They
+	// place, update and cancel orders, and submit and cancel funding offers, priced to rest away from the market, and
+	// cancel every open BTC/USD spot order and USD funding offer, including any the tests did not place; write settings
+	// and alerts, toggle whether taken funding is kept and transfer between wallets, then send requests meant to reverse
+	// those changes, some of them even when the change failed; set a position's funding type and collateral to their
+	// current values; and request deposit addresses, invoices and tokens. Withdrawals, Thalex transfers, funding returns
+	// and position claims and increases are sent only as requests built to be refused, as is auto-renewal, which is
+	// turned off again if it is accepted
 	canManipulateRealOrders = false
 	// testAPIKey and testAPISecret are placeholder credentials, which the mock responses and the test servers accept
 	testAPIKey    = "mock-api-key"

@@ -181,8 +181,7 @@ func TestPlaceOrder(t *testing.T) { //nolint:tparallel // The subtests share e i
 	_, err = e.PlaceOrder(t.Context(), &PlaceOrderRequest{Type: OrderTypeLimit, Symbol: "tBTCUSD", Amount: 1, Price: -1})
 	assert.ErrorIs(t, err, errInvalidPrice, "PlaceOrder should refuse a negative price")
 
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		result, err := e.PlaceOrder(t.Context(), &PlaceOrderRequest{Type: ExchangeOrderTypePrefix + OrderTypeLimit, Symbol: "tBTCUSD", Amount: 0.1, Price: 10000, ClientOrderID: testClientOrderID})
 		require.NoError(t, err, "PlaceOrder must not error")
 		exp := &Notification[[]OrderResponse]{
@@ -194,6 +193,7 @@ func TestPlaceOrder(t *testing.T) { //nolint:tparallel // The subtests share e i
 		}
 		assert.Equal(t, exp, result, "PlaceOrder should decode every field")
 	} else {
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		placed := placeLiveTestOrder(t)
 		assert.Equal(t, "ACTIVE", placed.Status, "PlaceOrder should place an active order")
 	}
@@ -214,8 +214,7 @@ func TestUpdateOrder(t *testing.T) {
 	_, err = e.UpdateOrder(t.Context(), &UpdateOrderRequest{ID: 1, Price: -1})
 	assert.ErrorIs(t, err, errInvalidPrice, "UpdateOrder should refuse a negative price")
 
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		result, err := e.UpdateOrder(t.Context(), &UpdateOrderRequest{ID: testOrderID, Amount: 0.25, Price: 25000})
 		require.NoError(t, err, "UpdateOrder must not error")
 		exp := &Notification[OrderResponse]{
@@ -227,6 +226,7 @@ func TestUpdateOrder(t *testing.T) {
 		}
 		assert.Equal(t, exp, result, "UpdateOrder should decode every field")
 	} else {
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		placed := placeLiveTestOrder(t)
 		result, err := e.UpdateOrder(t.Context(), &UpdateOrderRequest{ID: placed.ID, Price: placed.Price - 1000})
 		require.NoError(t, err, "UpdateOrder must not error")
@@ -248,8 +248,7 @@ func TestCancelExistingOrder(t *testing.T) { //nolint:tparallel // The subtests 
 	_, err = e.CancelExistingOrder(t.Context(), &CancelExistingOrderRequest{ClientOrderID: 1})
 	assert.ErrorIs(t, err, errClientOrderIDDateUnset, "CancelExistingOrder should refuse a client order ID without its date")
 
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &Notification[OrderResponse]{
 			Time:   types.Time(time.UnixMilli(1678989283488)),
 			Type:   "oc-req",
@@ -272,6 +271,7 @@ func TestCancelExistingOrder(t *testing.T) { //nolint:tparallel // The subtests 
 			})
 		}
 	} else {
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		placed := placeLiveTestOrder(t)
 		result, err := e.CancelExistingOrder(t.Context(), &CancelExistingOrderRequest{ID: placed.ID})
 		require.NoError(t, err, "CancelExistingOrder must not error")
@@ -293,8 +293,7 @@ func TestCancelOrders(t *testing.T) {
 	_, err = e.CancelOrders(t.Context(), &CancelOrdersRequest{ClientOrderIDs: []DatedClientOrderID{{ID: 1, Date: testClientOrderIDDate}, {ID: 2}}})
 	assert.ErrorIs(t, err, errClientOrderIDDateUnset, "CancelOrders should refuse a client order ID without its date")
 
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		result, err := e.CancelOrders(t.Context(), &CancelOrdersRequest{IDs: []uint64{testOrderID}, ClientOrderIDs: []DatedClientOrderID{{ID: testClientOrderID, Date: testClientOrderIDDate}}})
 		require.NoError(t, err, "CancelOrders must not error")
 		exp := &Notification[[]OrderResponse]{
@@ -306,6 +305,7 @@ func TestCancelOrders(t *testing.T) {
 		}
 		assert.Equal(t, exp, result, "CancelOrders should decode every field")
 	} else {
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		placed := placeLiveTestOrder(t)
 		result, err := e.CancelOrders(t.Context(), &CancelOrdersRequest{IDs: []uint64{placed.ID}})
 		require.NoError(t, err, "CancelOrders must not error")
@@ -420,8 +420,7 @@ func TestOrderMultiOp(t *testing.T) {
 		})
 	}
 
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		result, err := e.OrderMultiOp(t.Context(), []OrderOperation{
 			&PlaceOrderRequest{Type: OrderTypeLimit, Symbol: "tBTCUSD", Amount: 0.001, Price: 15, ClientOrderID: 1569347312970, Flags: OrderFlagPostOnly},
 			&PlaceOrderRequest{Type: OrderTypeLimit, Symbol: "tBTCUSD", Amount: 0.001, Price: 15, ClientOrderID: 1569347312977},
@@ -481,6 +480,7 @@ func TestOrderMultiOp(t *testing.T) {
 		}
 		assert.Equal(t, exp, result, "OrderMultiOp should decode every operation's notification")
 	} else {
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		submitted, err := e.OrderMultiOp(t.Context(), []OrderOperation{liveTestOrderRequest(t)})
 		require.NoError(t, err, "OrderMultiOp must not error submitting an order")
 		require.Len(t, submitted.Data, 1, "OrderMultiOp must return the submission's notification")

@@ -466,16 +466,16 @@ func TestUpdatePositionFundingType(t *testing.T) { //nolint:tparallel // The sub
 	).UpdatePositionFundingType(t.Context(), &UpdatePositionFundingTypeRequest{Symbol: "tBTCUSD", FundingType: PositionFundingTypeDaily})
 	require.NoError(t, err, "UpdatePositionFundingType must not error for daily funding")
 
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	req := &UpdatePositionFundingTypeRequest{Symbol: "tBTCUSD", FundingType: PositionFundingTypeTerm}
-	if !mockTests {
+	if !mockTests || e.HTTPRecording {
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		// Setting a position's own funding type leaves the account unchanged
 		position := activePositionOfType(t, PositionTypeMargin)
 		req = &UpdatePositionFundingTypeRequest{Symbol: position.Symbol, FundingType: position.MarginFundingType}
 	}
 	result, err := e.UpdatePositionFundingType(t.Context(), req)
 	require.NoError(t, err, "UpdatePositionFundingType must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &Notification[json.RawMessage]{
 			Time:   types.Time(time.UnixMilli(1753796568064)),
 			Type:   "puft-req",
@@ -518,9 +518,9 @@ func TestSetDerivativePositionCollateral(t *testing.T) { //nolint:tparallel // T
 	).SetDerivativePositionCollateral(t.Context(), &DerivativePositionCollateralRequest{Symbol: "tBTCF0:USTF0", Collateral: 1e-7})
 	require.NoError(t, err, "SetDerivativePositionCollateral must not error for a small collateral")
 
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	req := &DerivativePositionCollateralRequest{Symbol: "tBTCF0:USTF0", Collateral: 1150.61}
-	if !mockTests {
+	if !mockTests || e.HTTPRecording {
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		// Setting a position's own collateral leaves the account unchanged
 		position := activePositionOfType(t, PositionTypeDerivative)
 		if position.Collateral == 0 {
@@ -531,7 +531,7 @@ func TestSetDerivativePositionCollateral(t *testing.T) { //nolint:tparallel // T
 	result, err := e.SetDerivativePositionCollateral(t.Context(), req)
 	require.NoError(t, err, "SetDerivativePositionCollateral must not error")
 	assert.Equal(t, &DerivativePositionCollateralResponse{Success: true}, result, "SetDerivativePositionCollateral should report the collateral set")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		_, err = e.SetDerivativePositionCollateral(t.Context(), &DerivativePositionCollateralRequest{Symbol: "tBTCF0:USTF0", Collateral: 1e9})
 		var apiErr *APIError
 		require.ErrorAs(t, err, &apiErr, "SetDerivativePositionCollateral must return the error Bitfinex reports")
