@@ -73,6 +73,7 @@ var defaultAssetPairStores = map[asset.Item]currency.PairStore{
 var (
 	errDefaultNetworkNotFound = errors.New("default network not found")
 	errStreamEndpointNotHost  = errors.New("a derivatives stream endpoint must be a host, as each connection adds its own route")
+	errBalancesBehindStream   = errors.New("balance snapshot is behind the user data stream")
 )
 
 // SetDefaults sets the basic defaults for Binance
@@ -747,34 +748,55 @@ func (e *Exchange) UpdateOrderbook(ctx context.Context, p currency.Pair, a asset
 // updated before the latest user data stream event to report it keeps its stored balance, as does one the snapshot
 // leaves out while its latest event is newer than every update the snapshot shows and than the snapshot's own time,
 // where Binance gives one, or one whose latest event, at the time the snapshot shows, was stored since the request or
-// precedes a later snapshot already stored. Spot snapshots show the account's update time, which spot events are
-// ordered against too
+// precedes a later snapshot already stored. While a USDⓈ-M, COIN-M or options snapshot is behind the stream, it asks
+// REST again after balanceRefreshInterval, up to balanceRefreshAttempts requests in all, and returns the first snapshot
+// that has caught up, or errBalancesBehindStream if the last is still behind. Spot snapshots show the account's update
+// time, which spot events are ordered against too
 func (e *Exchange) UpdateAccountBalances(ctx context.Context, assetType asset.Item) (accounts.SubAccounts, error) {
-	eventsBefore := e.balanceEventsRecorded()
-	subAccount, updated, asOf, err := e.accountBalances(ctx, assetType)
-	if err != nil {
-		return nil, err
-	}
-	subAccts := accounts.SubAccounts{subAccount}
-	err = e.withBalanceStore(func() error {
-		if assetType != asset.Spot {
-			e.keepStreamedBalances(ctx, assetType, subAccount, updated, asOf, eventsBefore)
+	interval := cmp.Or(e.balanceRefresh.interval, balanceRefreshInterval)
+	for attempt := range balanceRefreshAttempts {
+		if attempt > 0 {
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(interval):
+			}
+		}
+		// Each attempt counts the events recorded before its request, so an event recorded during an earlier attempt is not
+		// taken as recorded during this one
+		eventsBefore := e.balanceEventsRecorded()
+		subAccount, updated, asOf, err := e.accountBalances(ctx, assetType)
+		if err != nil {
+			return nil, err
+		}
+		subAccts := accounts.SubAccounts{subAccount}
+		var behind bool
+		err = e.withBalanceStore(func() error {
+			if assetType != asset.Spot {
+				behind = e.keepStreamedBalances(ctx, assetType, subAccount, updated, asOf, eventsBefore)
+				if err := e.Accounts.Save(ctx, subAccts, true); err != nil {
+					return err
+				}
+				e.recordBalanceSnapshot(ctx, assetType, asOf, updated)
+				return nil
+			}
+			ordered := e.keepStreamedSpotBalances(ctx, subAccount, asOf, eventsBefore)
 			if err := e.Accounts.Save(ctx, subAccts, true); err != nil {
 				return err
 			}
-			e.recordBalanceSnapshot(ctx, assetType, asOf, updated)
+			if ordered {
+				e.recordBalanceSnapshot(ctx, assetType, asOf, nil)
+			}
 			return nil
+		})
+		if err != nil {
+			return subAccts, err
 		}
-		ordered := e.keepStreamedSpotBalances(ctx, subAccount, asOf, eventsBefore)
-		if err := e.Accounts.Save(ctx, subAccts, true); err != nil {
-			return err
+		if !behind {
+			return subAccts, nil
 		}
-		if ordered {
-			e.recordBalanceSnapshot(ctx, assetType, asOf, nil)
-		}
-		return nil
-	})
-	return subAccts, err
+	}
+	return nil, fmt.Errorf("%w: %s", errBalancesBehindStream, assetType)
 }
 
 // accountBalances fetches an asset's balances over REST, with the time Binance last updated each currency's balance

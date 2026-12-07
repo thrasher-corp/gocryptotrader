@@ -1732,25 +1732,21 @@ func (e *Exchange) refreshAvailableBalances(ctx context.Context, a asset.Item) (
 	return lagging, err
 }
 
-// keepStreamedBalances puts the stored balance in place of each currency a REST poll's snapshot reports as last updated
-// before the latest accepted stream event or REST snapshot. Keeping the stored balance unchanged preserves its
-// update time, which refreshes requested before the poll compare against. A currency the snapshot leaves out keeps its
-// stored balance while its latest event is newer than every update the snapshot shows and than the snapshot's own time,
-// asOf, where Binance gives one, rather than being removed by a snapshot that may predate it; a snapshot showing no
-// update or time therefore removes none. Transactions can share a millisecond, so a snapshot showing a currency at its
-// latest event's time may predate the event: when that event was recorded since the poll's request, after eventsBefore
-// events, its stored balance stands too, for a later poll to reconcile. The user data streams are the configured
-// account's, so a poll of another account's credentials is left as it is. The caller holds the balance store lock
-// until the snapshot is stored
-func (e *Exchange) keepStreamedBalances(ctx context.Context, a asset.Item, subAccount *accounts.SubAccount, updated map[*currency.Item]time.Time, asOf time.Time, eventsBefore uint64) {
+// keepStreamedBalances replaces a REST poll's snapshot balances with the stored balances of the configured account
+// where a stream event or a later REST snapshot is newer, or where the snapshot shows a currency at its latest event's
+// time with another wallet balance or with an event recorded since the request. A currency the snapshot leaves out
+// keeps its stored balance while its latest event is newer than every time the snapshot shows.
+// It returns whether the balances are out of date.
+// The caller holds the balance store lock until the snapshot is stored
+func (e *Exchange) keepStreamedBalances(ctx context.Context, a asset.Item, subAccount *accounts.SubAccount, updated map[*currency.Item]time.Time, asOf time.Time, eventsBefore uint64) bool {
 	eventTimes := e.balanceEventTimes(a)
 	latestTimes := maps.Clone(eventTimes)
 	creds, err := e.GetCredentials(ctx)
 	if err != nil {
-		return
+		return false
 	}
 	if streamed := e.GetDefaultCredentials(); streamed == nil || *creds != *streamed {
-		return
+		return false
 	}
 	r := &e.balanceRefresh
 	r.mu.Lock()
@@ -1767,6 +1763,7 @@ func (e *Exchange) keepStreamedBalances(ctx context.Context, a asset.Item, subAc
 	r.mu.Unlock()
 	newest := asOf
 	reported := make(map[*currency.Item]currency.Code, len(subAccount.Balances))
+	var behind bool
 	for c := range subAccount.Balances {
 		reported[c.Item] = c
 		if snapshotTime.After(latestTimes[c.Item]) {
@@ -1774,6 +1771,9 @@ func (e *Exchange) keepStreamedBalances(ctx context.Context, a asset.Item, subAc
 		}
 		if updated[c.Item].After(newest) {
 			newest = updated[c.Item]
+		}
+		if eventTime, streamed := eventTimes[c.Item]; streamed && (updated[c.Item].Before(eventTime) || (updated[c.Item].Equal(eventTime) && eventNumbers[c.Item] > eventsBefore)) {
+			behind = true
 		}
 	}
 	for item, latestTime := range latestTimes {
@@ -1784,10 +1784,18 @@ func (e *Exchange) keepStreamedBalances(ctx context.Context, a asset.Item, subAc
 		} else {
 			c = item.Currency()
 		}
-		if eventTime, streamed := eventTimes[item]; streamed && eventTime.Equal(shown) && eventNumbers[item] > eventsBefore {
-			if stored, err := e.Accounts.GetBalance("", creds, a, c); err == nil {
-				subAccount.Balances.Set(c, stored)
-				continue
+		if eventTime, streamed := eventTimes[item]; streamed && eventTime.Equal(shown) {
+			stored, err := e.Accounts.GetBalance("", creds, a, c)
+			if err == nil {
+				if eventNumbers[item] > eventsBefore {
+					subAccount.Balances.Set(c, stored)
+					continue
+				}
+				if ok && stored.Total != subAccount.Balances[c].Total {
+					subAccount.Balances.Set(c, stored)
+					behind = true
+					continue
+				}
 			}
 		}
 		switch {
@@ -1805,6 +1813,7 @@ func (e *Exchange) keepStreamedBalances(ctx context.Context, a asset.Item, subAc
 			delete(subAccount.Balances, c)
 		}
 	}
+	return behind
 }
 
 // futuresPosition builds a position from its signed size. Hedge mode reports the side; one-way mode, BOTH, signs the
