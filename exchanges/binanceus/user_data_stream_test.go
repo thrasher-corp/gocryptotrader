@@ -7,6 +7,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 )
 
 // testListenKey is the listen key the recorded user data stream responses hold
@@ -28,7 +29,7 @@ func TestCreateUserDataStream(t *testing.T) {
 		assert.Equal(t, &ListenKeyResponse{ListenKey: "test-listen-key"}, result, "CreateUserDataStream should decode the listen key")
 	})
 
-	skipIfCredentialsUnset(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.CreateUserDataStream(t.Context())
 	require.NoError(t, err, "CreateUserDataStream must not error")
 	require.NotNil(t, result, "CreateUserDataStream must return a listen key")
@@ -55,7 +56,7 @@ func TestExtendUserDataStream(t *testing.T) {
 		require.NoError(t, ex.ExtendUserDataStream(t.Context(), "test-listen-key"), "ExtendUserDataStream must not error")
 	})
 
-	skipIfCredentialsUnset(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	listenKey := testListenKey
 	if !mockTests {
 		resp, err := e.CreateUserDataStream(t.Context())
@@ -82,7 +83,7 @@ func TestCloseUserDataStream(t *testing.T) {
 		require.NoError(t, ex.CloseUserDataStream(t.Context(), "test-listen-key"), "CloseUserDataStream must not error")
 	})
 
-	skipIfCredentialsUnset(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	listenKey := testListenKey
 	if !mockTests {
 		resp, err := e.CreateUserDataStream(t.Context())

@@ -9,6 +9,7 @@ import (
 	"os"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
@@ -46,3 +47,38 @@ func setupMockExchange(ex *Exchange) error {
 
 // ensureTradablePairs is a no-op for mock tests, which use the fixed pair their fixtures record
 func ensureTradablePairs(testing.TB) {}
+
+// TestRecordingSkipsAccountChanges checks that the tests whose requests change the account send no request through e
+// while it records. It runs serially, as recording changes the exchange every test shares
+func TestRecordingSkipsAccountChanges(t *testing.T) {
+	// The mock's keys pass the credential check, as keys installed for a recording would, so only the permission keeps
+	// these tests from sending their requests while recording
+	if canManipulateRealOrders {
+		t.Skip("canManipulateRealOrders lets these tests send their requests while recording")
+	}
+	sent := testexch.RequestsWhileRecording(t, e, map[string]func(*testing.T){
+		"TestCancelAllOpenOrderOnSymbol":             TestCancelAllOpenOrderOnSymbol,
+		"TestCancelCustodialOneCancelsTheOtherOrder": TestCancelCustodialOneCancelsTheOtherOrder,
+		"TestCancelCustodialOpenOrdersForSymbol":     TestCancelCustodialOpenOrdersForSymbol,
+		"TestCancelCustodialOrder":                   TestCancelCustodialOrder,
+		"TestCancelExistingOrder":                    TestCancelExistingOrder,
+		"TestCancelExistingOrderAndSendNewOrder":     TestCancelExistingOrderAndSendNewOrder,
+		"TestCancelOneCancelsTheOtherOrder":          TestCancelOneCancelsTheOtherOrder,
+		"TestConvertDust":                            TestConvertDust,
+		"TestCustodialNewOneCancelsTheOtherOrder":    TestCustodialNewOneCancelsTheOtherOrder,
+		"TestCustodialNewOrder":                      TestCustodialNewOrder,
+		"TestExecuteCreditLineTransfer":              TestExecuteCreditLineTransfer,
+		"TestExecuteSubAccountTransfer":              TestExecuteSubAccountTransfer,
+		"TestNewOneCancelsTheOtherOrder":             TestNewOneCancelsTheOtherOrder,
+		"TestNewOrder":                               TestNewOrder,
+		"TestPlaceOverTheCounterTradeOrder":          TestPlaceOverTheCounterTradeOrder,
+		"TestStakeAsset":                             TestStakeAsset,
+		"TestTransferFromCustodian":                  TestTransferFromCustodian,
+		"TestTransferFromExchangeWallet":             TestTransferFromExchangeWallet,
+		"TestUndoCustodialTransfer":                  TestUndoCustodialTransfer,
+		"TestUnstakeAsset":                           TestUnstakeAsset,
+		"TestWithdrawCrypto":                         TestWithdrawCrypto,
+		"TestWithdrawFiat":                           TestWithdrawFiat,
+	})
+	assert.Empty(t, sent, "These tests should send no request through e while it records")
+}

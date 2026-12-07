@@ -83,15 +83,6 @@ func writeResponse(t *testing.T, w http.ResponseWriter, body string) {
 	assert.NoError(t, err, "Write should not error")
 }
 
-// skipIfCredentialsUnset skips a live test of an authenticated endpoint when no credentials are set; mock tests run it
-// against the recorded responses
-func skipIfCredentialsUnset(t *testing.T) {
-	t.Helper()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	}
-}
-
 // skipUnlessLive skips a wrapper test's live case: in mock mode, as the recorded responses do not cover the wrapper's
 // requests, and in live mode without the credentials or the permission to manipulate orders the case needs
 func skipUnlessLive(t *testing.T, authenticated bool, canManipulateOrders ...bool) {
@@ -386,7 +377,7 @@ func TestSendAuthHTTPRequest(t *testing.T) {
 
 	t.Run("through the shared exchange", func(t *testing.T) {
 		t.Parallel()
-		skipIfCredentialsUnset(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		var resp *AccountResponse
 		require.NoError(t, e.SendAuthHTTPRequest(t.Context(), exchange.RestSpotSupplementary, http.MethodGet, "/api/v3/account", nil, accountInformationRate, &resp), "SendAuthHTTPRequest must not error")
 		require.NotNil(t, resp, "SendAuthHTTPRequest must decode the response")
@@ -429,7 +420,7 @@ func TestSendAPIKeyHTTPRequest(t *testing.T) {
 
 	t.Run("through the shared exchange", func(t *testing.T) {
 		t.Parallel()
-		skipIfCredentialsUnset(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		var resp *ListenKeyResponse
 		require.NoError(t, e.SendAPIKeyHTTPRequest(t.Context(), exchange.RestSpotSupplementary, http.MethodPost, "/api/v3/userDataStream", defaultRate, &resp), "SendAPIKeyHTTPRequest must not error")
 		require.NotNil(t, resp, "SendAPIKeyHTTPRequest must decode the response")

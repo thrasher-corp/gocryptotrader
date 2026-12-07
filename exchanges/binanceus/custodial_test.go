@@ -32,7 +32,7 @@ func TestGetCustodialAccountBalance(t *testing.T) {
 
 	t.Run("returns the balances", func(t *testing.T) {
 		t.Parallel()
-		skipIfCredentialsUnset(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetCustodialAccountBalance(t.Context(), custodialTestRail)
 		require.NoError(t, err, "GetCustodialAccountBalance must not error")
 		require.NotNil(t, result, "GetCustodialAccountBalance must return a result")
@@ -65,7 +65,7 @@ func TestGetCustodialSupportedAssetList(t *testing.T) {
 
 	t.Run("returns the supported assets", func(t *testing.T) {
 		t.Parallel()
-		skipIfCredentialsUnset(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetCustodialSupportedAssetList(t.Context(), custodialTestRail)
 		require.NoError(t, err, "GetCustodialSupportedAssetList must not error")
 		require.NotNil(t, result, "GetCustodialSupportedAssetList must return a result")
@@ -128,9 +128,7 @@ func TestTransferFromExchangeWallet(t *testing.T) {
 
 	t.Run("transfers the asset", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
-			sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		result, err := e.TransferFromExchangeWallet(t.Context(), &CustodialAssetTransferRequest{Rail: custodialTestRail, Asset: currency.BTC, Amount: 1, ClientOrderID: "1663752208086"})
 		require.NoError(t, err, "TransferFromExchangeWallet must not error")
 		require.NotNil(t, result, "TransferFromExchangeWallet must return a result")
@@ -196,9 +194,7 @@ func TestTransferFromCustodian(t *testing.T) {
 
 	t.Run("transfers the asset", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
-			sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		result, err := e.TransferFromCustodian(t.Context(), &CustodialAssetTransferRequest{Rail: custodialTestRail, Asset: currency.BTC, Amount: 1, ClientOrderID: "1663752208086"})
 		require.NoError(t, err, "TransferFromCustodian must not error")
 		require.NotNil(t, result, "TransferFromCustodian must return a result")
@@ -234,9 +230,7 @@ func TestUndoCustodialTransfer(t *testing.T) {
 
 	t.Run("undoes the transfer", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
-			sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		result, err := e.UndoCustodialTransfer(t.Context(), custodialTestRail, "2022092709232937542366")
 		require.NoError(t, err, "UndoCustodialTransfer must not error")
 		require.NotNil(t, result, "UndoCustodialTransfer must return a result")
@@ -308,7 +302,7 @@ func TestGetExchangeWalletTransfer(t *testing.T) {
 
 	t.Run("returns the transfers", func(t *testing.T) {
 		t.Parallel()
-		skipIfCredentialsUnset(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetExchangeWalletTransfer(t.Context(), &ExchangeWalletTransferRequest{Rail: custodialTestRail, TransferID: "2022092709232937542366"})
 		require.NoError(t, err, "GetExchangeWalletTransfer must not error")
 		require.NotNil(t, result, "GetExchangeWalletTransfer must return a result")
@@ -394,7 +388,7 @@ func TestGetCustodianTransfer(t *testing.T) {
 
 	t.Run("returns the transfers", func(t *testing.T) {
 		t.Parallel()
-		skipIfCredentialsUnset(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetCustodianTransfer(t.Context(), &CustodianTransferRequest{Rail: custodialTestRail, TransferID: "2022092709232937542366"})
 		require.NoError(t, err, "GetCustodianTransfer must not error")
 		require.NotNil(t, result, "GetCustodianTransfer must return a result")
@@ -496,9 +490,7 @@ func TestCustodialNewOrder(t *testing.T) {
 
 	t.Run("places the order", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
-			sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		result, err := e.CustodialNewOrder(t.Context(), &CustodialNewOrderRequest{
 			Rail:              custodialTestRail,
 			Symbol:            ethtusd,
@@ -620,9 +612,7 @@ func TestCustodialNewOneCancelsTheOtherOrder(t *testing.T) {
 
 	t.Run("places the order list", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
-			sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		req := valid
 		req.LimitClientOrderID = "xTXKaGYd4bluPVp78IVRvl"
 		req.StopClientOrderID = "Kk7sqHb9J6mJWTMDVW7Vos"
@@ -702,7 +692,7 @@ func TestGetCustodialOpenOrders(t *testing.T) {
 
 	t.Run("returns the open orders", func(t *testing.T) {
 		t.Parallel()
-		skipIfCredentialsUnset(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetCustodialOpenOrders(t.Context(), custodialTestRail, currency.NewPair(currency.LTC, currency.BTC))
 		require.NoError(t, err, "GetCustodialOpenOrders must not error")
 		if mockTests {
@@ -756,7 +746,7 @@ func TestGetCustodialOrder(t *testing.T) {
 
 	t.Run("returns the order", func(t *testing.T) {
 		t.Parallel()
-		skipIfCredentialsUnset(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetCustodialOrder(t.Context(), &CustodialOrderRequest{Rail: custodialTestRail, Symbol: ltcbtc, OrderID: 1})
 		require.NoError(t, err, "GetCustodialOrder must not error")
 		require.NotNil(t, result, "GetCustodialOrder must return a result")
@@ -828,7 +818,7 @@ func TestGetCustodialOrderHistory(t *testing.T) {
 
 	t.Run("returns the orders", func(t *testing.T) {
 		t.Parallel()
-		skipIfCredentialsUnset(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetCustodialOrderHistory(t.Context(), &CustodialOrderHistoryRequest{Rail: custodialTestRail})
 		require.NoError(t, err, "GetCustodialOrderHistory must not error")
 		if mockTests {
@@ -898,7 +888,7 @@ func TestGetCustodialTradeHistory(t *testing.T) {
 
 	t.Run("returns the trades", func(t *testing.T) {
 		t.Parallel()
-		skipIfCredentialsUnset(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetCustodialTradeHistory(t.Context(), &CustodialTradeHistoryRequest{Rail: custodialTestRail, Symbol: currency.NewBTCUSD()})
 		require.NoError(t, err, "GetCustodialTradeHistory must not error")
 		if mockTests {
@@ -988,9 +978,7 @@ func TestCancelCustodialOrder(t *testing.T) {
 
 	t.Run("cancels the order", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
-			sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		result, err := e.CancelCustodialOrder(t.Context(), &CancelCustodialOrderRequest{Rail: custodialTestRail, Symbol: ltcbtc, OrderID: 4, NewClientOrderID: "cancelMyOrder1"})
 		require.NoError(t, err, "CancelCustodialOrder must not error")
 		require.NotNil(t, result, "CancelCustodialOrder must return a result")
@@ -1031,9 +1019,7 @@ func TestCancelCustodialOpenOrdersForSymbol(t *testing.T) {
 
 	t.Run("cancels the open orders", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
-			sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		result, err := e.CancelCustodialOpenOrdersForSymbol(t.Context(), custodialTestRail, currency.NewBTCUSDT())
 		require.NoError(t, err, "CancelCustodialOpenOrdersForSymbol must not error")
 		if mockTests {
@@ -1108,9 +1094,7 @@ func TestCancelCustodialOneCancelsTheOtherOrder(t *testing.T) {
 
 	t.Run("cancels the order list", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
-			sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		result, err := e.CancelCustodialOneCancelsTheOtherOrder(t.Context(), &CancelCustodialOneCancelsTheOtherOrderRequest{Rail: custodialTestRail, Symbol: ltcbtc, OrderListID: new(uint64(1)), NewClientOrderID: "unfWT8ig8i0uj6lPuYLez6"})
 		require.NoError(t, err, "CancelCustodialOneCancelsTheOtherOrder must not error")
 		require.NotNil(t, result, "CancelCustodialOneCancelsTheOtherOrder must return a result")
@@ -1178,7 +1162,7 @@ func TestGetCustodialSettlementSettings(t *testing.T) {
 
 	t.Run("returns the settlement settings", func(t *testing.T) {
 		t.Parallel()
-		skipIfCredentialsUnset(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetCustodialSettlementSettings(t.Context(), custodialTestRail)
 		require.NoError(t, err, "GetCustodialSettlementSettings must not error")
 		require.NotNil(t, result, "GetCustodialSettlementSettings must return a result")
@@ -1233,7 +1217,7 @@ func TestGetCustodialSettlementHistory(t *testing.T) {
 
 	t.Run("returns the settlements", func(t *testing.T) {
 		t.Parallel()
-		skipIfCredentialsUnset(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetCustodialSettlementHistory(t.Context(), &CustodialSettlementHistoryRequest{Rail: custodialTestRail})
 		require.NoError(t, err, "GetCustodialSettlementHistory must not error")
 		require.NotNil(t, result, "GetCustodialSettlementHistory must return a result")

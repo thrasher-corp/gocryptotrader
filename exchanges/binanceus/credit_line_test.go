@@ -27,7 +27,7 @@ func TestGetCreditLineAccountInformation(t *testing.T) {
 
 	t.Run("returns the account information", func(t *testing.T) {
 		t.Parallel()
-		skipIfCredentialsUnset(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetCreditLineAccountInformation(t.Context())
 		require.NoError(t, err, "GetCreditLineAccountInformation must not error")
 		require.NotNil(t, result, "GetCreditLineAccountInformation must return a result")
@@ -91,7 +91,7 @@ func TestGetCreditLineAlertHistory(t *testing.T) {
 
 	t.Run("returns the alerts", func(t *testing.T) {
 		t.Parallel()
-		skipIfCredentialsUnset(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetCreditLineAlertHistory(t.Context(), &CreditLineAlertHistoryRequest{StartTime: time.UnixMilli(1671158880000), EndTime: time.UnixMilli(1672314508000)})
 		require.NoError(t, err, "GetCreditLineAlertHistory must not error")
 		if mockTests {
@@ -167,7 +167,7 @@ func TestGetCreditLineTransferHistory(t *testing.T) {
 
 	t.Run("returns the transfers", func(t *testing.T) {
 		t.Parallel()
-		skipIfCredentialsUnset(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetCreditLineTransferHistory(t.Context(), &CreditLineTransferHistoryRequest{TransferType: CreditLineTransferTypeTransferIn, Asset: currency.USD})
 		require.NoError(t, err, "GetCreditLineTransferHistory must not error")
 		if mockTests {
@@ -209,9 +209,7 @@ func TestExecuteCreditLineTransfer(t *testing.T) {
 
 	t.Run("transfers the asset", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
-			sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		result, err := e.ExecuteCreditLineTransfer(t.Context(), &CreditLineTransferRequest{TransferType: CreditLineTransferTypeTransferIn, TransferAssetType: currency.USD, Quantity: 10})
 		require.NoError(t, err, "ExecuteCreditLineTransfer must not error")
 		require.NotNil(t, result, "ExecuteCreditLineTransfer must return a result")

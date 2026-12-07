@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/currency"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
@@ -31,7 +32,7 @@ func TestGetExchangeServerTime(t *testing.T) {
 
 func TestGetSystemStatus(t *testing.T) {
 	t.Parallel()
-	skipIfCredentialsUnset(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSystemStatus(t.Context())
 	require.NoError(t, err, "GetSystemStatus must not error")
 	require.NotNil(t, result, "GetSystemStatus must return a result")

@@ -11,6 +11,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
@@ -37,7 +38,7 @@ func TestGetSupportedCoinPairs(t *testing.T) {
 		}
 	})
 
-	skipIfCredentialsUnset(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSupportedCoinPairs(t.Context(), currency.EMPTYCODE, currency.EMPTYCODE)
 	require.NoError(t, err, "GetSupportedCoinPairs must not error")
 	if mockTests {
@@ -80,7 +81,7 @@ func TestRequestForQuote(t *testing.T) {
 		require.NoError(t, err, "RequestForQuote must not error")
 	})
 
-	skipIfCredentialsUnset(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.RequestForQuote(t.Context(), &QuoteRequest{FromCoin: currency.USDC, ToCoin: currency.USD, RequestCoin: currency.USDC, RequestAmount: 5})
 	require.NoError(t, err, "RequestForQuote must not error")
 	require.NotNil(t, result, "RequestForQuote must return a quote")
@@ -125,10 +126,7 @@ func TestPlaceOverTheCounterTradeOrder(t *testing.T) {
 		require.NoError(t, err, "PlaceOverTheCounterTradeOrder must not error")
 	})
 
-	if !mockTests && !canManipulateRealOrders {
-		t.Skip("canManipulateRealOrders is false; skipping a live over-the-counter order")
-	}
-	skipIfCredentialsUnset(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	quoteID := "9ef49bbf386a4a1294350d3331c0bd34"
 	if !mockTests {
 		quote, err := e.RequestForQuote(t.Context(), &QuoteRequest{FromCoin: currency.USDC, ToCoin: currency.USD, RequestCoin: currency.USDC, RequestAmount: 5})
@@ -187,7 +185,7 @@ func TestGetOverTheCounterTradeOrder(t *testing.T) {
 		require.NoError(t, err, "GetOverTheCounterTradeOrder must not error")
 	})
 
-	skipIfCredentialsUnset(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	orders, err := e.GetAllOverTheCounterTradeOrders(t.Context(), nil)
 	require.NoError(t, err, "GetAllOverTheCounterTradeOrders must not error")
 	require.NotNil(t, orders, "GetAllOverTheCounterTradeOrders must return a page of orders")
@@ -245,7 +243,7 @@ func TestGetAllOverTheCounterTradeOrders(t *testing.T) {
 		}
 	})
 
-	skipIfCredentialsUnset(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetAllOverTheCounterTradeOrders(t.Context(), nil)
 	require.NoError(t, err, "GetAllOverTheCounterTradeOrders must not error")
 	require.NotNil(t, result, "GetAllOverTheCounterTradeOrders must return a page of orders")
@@ -313,7 +311,7 @@ func TestGetAllOneClickBuySellTradeOrders(t *testing.T) {
 		}
 	})
 
-	skipIfCredentialsUnset(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetAllOneClickBuySellTradeOrders(t.Context(), nil)
 	require.NoError(t, err, "GetAllOneClickBuySellTradeOrders must not error")
 	require.NotNil(t, result, "GetAllOneClickBuySellTradeOrders must return a page of orders")

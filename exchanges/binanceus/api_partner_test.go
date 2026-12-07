@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
@@ -30,7 +31,7 @@ func TestCheckUserEligibility(t *testing.T) {
 
 	t.Run("returns the eligibility", func(t *testing.T) {
 		t.Parallel()
-		skipIfCredentialsUnset(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.CheckUserEligibility(t.Context(), apiPartnerTestID)
 		require.NoError(t, err, "CheckUserEligibility must not error")
 		require.NotNil(t, result, "CheckUserEligibility must return a result")
@@ -84,7 +85,7 @@ func TestGetRebateHistory(t *testing.T) {
 
 	t.Run("returns the rebates", func(t *testing.T) {
 		t.Parallel()
-		skipIfCredentialsUnset(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetRebateHistory(t.Context(), &RebateHistoryRequest{PartnerID: apiPartnerTestID, StartTime: start, EndTime: end})
 		require.NoError(t, err, "GetRebateHistory must not error")
 		if mockTests {

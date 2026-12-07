@@ -11,6 +11,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
@@ -23,7 +24,7 @@ func TestGetSubAccountInformation(t *testing.T) {
 		require.NoError(t, err, "GetSubAccountInformation must not error")
 	})
 
-	skipIfCredentialsUnset(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSubAccountInformation(t.Context(), nil)
 	require.NoError(t, err, "GetSubAccountInformation must not error")
 	require.NotNil(t, result, "GetSubAccountInformation must return a result")
@@ -61,7 +62,7 @@ func TestGetSubAccountTransferHistory(t *testing.T) {
 		}
 	})
 
-	skipIfCredentialsUnset(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSubAccountTransferHistory(t.Context(), nil)
 	require.NoError(t, err, "GetSubAccountTransferHistory must not error")
 	require.NotNil(t, result, "GetSubAccountTransferHistory must return a result")
@@ -109,10 +110,7 @@ func TestExecuteSubAccountTransfer(t *testing.T) {
 		require.NoError(t, err, "ExecuteSubAccountTransfer must not error")
 	})
 
-	if !mockTests && !canManipulateRealOrders {
-		t.Skip("canManipulateRealOrders is false; skipping a live transfer")
-	}
-	skipIfCredentialsUnset(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.ExecuteSubAccountTransfer(t.Context(), &valid)
 	require.NoError(t, err, "ExecuteSubAccountTransfer must not error")
 	if mockTests {
@@ -125,7 +123,7 @@ func TestGetSubAccountAssets(t *testing.T) {
 	_, err := e.GetSubAccountAssets(t.Context(), "")
 	require.ErrorIs(t, err, errEmailRequired, "GetSubAccountAssets must reject an empty email")
 
-	skipIfCredentialsUnset(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSubAccountAssets(t.Context(), "sub@test.com")
 	require.NoError(t, err, "GetSubAccountAssets must not error")
 	require.NotNil(t, result, "GetSubAccountAssets must return a result")
@@ -143,7 +141,7 @@ func TestGetMasterAccountTotalUSDValue(t *testing.T) {
 		require.NoError(t, err, "GetMasterAccountTotalUSDValue must not error")
 	})
 
-	skipIfCredentialsUnset(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetMasterAccountTotalUSDValue(t.Context(), nil)
 	require.NoError(t, err, "GetMasterAccountTotalUSDValue must not error")
 	require.NotNil(t, result, "GetMasterAccountTotalUSDValue must return a result")
@@ -162,7 +160,7 @@ func TestGetSubAccountStatusList(t *testing.T) {
 	_, err := e.GetSubAccountStatusList(t.Context(), "")
 	require.ErrorIs(t, err, errEmailRequired, "GetSubAccountStatusList must reject an empty email")
 
-	skipIfCredentialsUnset(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSubAccountStatusList(t.Context(), "test001@123.com")
 	require.NoError(t, err, "GetSubAccountStatusList must not error")
 	if mockTests {

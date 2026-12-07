@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/common"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
@@ -38,7 +39,7 @@ func TestGetReferralRewardHistory(t *testing.T) {
 		}
 	})
 
-	skipIfCredentialsUnset(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetReferralRewardHistory(t.Context(), &ReferralRewardHistoryRequest{Page: 1, Rows: 20})
 	require.NoError(t, err, "GetReferralRewardHistory must not error")
 	require.NotNil(t, result, "GetReferralRewardHistory must return a page of rewards")

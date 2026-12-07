@@ -39,7 +39,7 @@ func TestGetStakingAssetInformation(t *testing.T) {
 
 	t.Run("returns the staking terms", func(t *testing.T) {
 		t.Parallel()
-		skipIfCredentialsUnset(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetStakingAssetInformation(t.Context(), currency.BNB)
 		require.NoError(t, err, "GetStakingAssetInformation must not error")
 		if mockTests {
@@ -111,9 +111,7 @@ func TestStakeAsset(t *testing.T) {
 
 	t.Run("stakes the asset", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
-			sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		result, err := e.StakeAsset(t.Context(), &StakeAssetRequest{StakingAsset: currency.BNB, Amount: 0.01, AutoRestake: new(false)})
 		require.NoError(t, err, "StakeAsset must not error")
 		require.NotNil(t, result, "StakeAsset must return a result")
@@ -141,9 +139,7 @@ func TestUnstakeAsset(t *testing.T) {
 
 	t.Run("unstakes the asset", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
-			sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		result, err := e.UnstakeAsset(t.Context(), currency.BNB, 0.01)
 		require.NoError(t, err, "UnstakeAsset must not error")
 		require.NotNil(t, result, "UnstakeAsset must return a result")
@@ -177,7 +173,7 @@ func TestGetStakingBalance(t *testing.T) {
 
 	t.Run("returns the staking balances", func(t *testing.T) {
 		t.Parallel()
-		skipIfCredentialsUnset(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetStakingBalance(t.Context(), currency.BNB)
 		require.NoError(t, err, "GetStakingBalance must not error")
 		require.NotNil(t, result, "GetStakingBalance must return a result")
@@ -231,7 +227,7 @@ func TestGetStakingHistory(t *testing.T) {
 
 	t.Run("returns the staking transactions", func(t *testing.T) {
 		t.Parallel()
-		skipIfCredentialsUnset(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetStakingHistory(t.Context(), &StakingHistoryRequest{Asset: currency.ETH, StartTime: time.UnixMilli(1663096490000), EndTime: time.UnixMilli(1665462090000), Page: 1, Limit: 500})
 		require.NoError(t, err, "GetStakingHistory must not error")
 		if mockTests {
@@ -274,7 +270,7 @@ func TestGetStakingRewardsHistory(t *testing.T) {
 
 	t.Run("returns the staking rewards", func(t *testing.T) {
 		t.Parallel()
-		skipIfCredentialsUnset(t)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetStakingRewardsHistory(t.Context(), &StakingHistoryRequest{Asset: currency.BNB, StartTime: time.UnixMilli(1658475133000), EndTime: time.UnixMilli(1658475133593)})
 		require.NoError(t, err, "GetStakingRewardsHistory must not error")
 		require.NotNil(t, result, "GetStakingRewardsHistory must return a result")

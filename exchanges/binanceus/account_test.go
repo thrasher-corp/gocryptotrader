@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	"github.com/thrasher-corp/gocryptotrader/types"
 	"github.com/thrasher-corp/gocryptotrader/types/decimal"
 )
@@ -37,7 +38,7 @@ func TestGetAccount(t *testing.T) {
 		}
 	})
 
-	skipIfCredentialsUnset(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetAccount(t.Context())
 	require.NoError(t, err, "GetAccount must not error")
 	require.NotNil(t, result, "GetAccount must return a result")
@@ -76,7 +77,7 @@ func TestGetAccount(t *testing.T) {
 
 func TestGetUserAccountStatus(t *testing.T) {
 	t.Parallel()
-	skipIfCredentialsUnset(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetUserAccountStatus(t.Context())
 	require.NoError(t, err, "GetUserAccountStatus must not error")
 	require.NotNil(t, result, "GetUserAccountStatus must return a result")
@@ -88,7 +89,7 @@ func TestGetUserAccountStatus(t *testing.T) {
 
 func TestGetUserAPITradingStatus(t *testing.T) {
 	t.Parallel()
-	skipIfCredentialsUnset(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetUserAPITradingStatus(t.Context())
 	require.NoError(t, err, "GetUserAPITradingStatus must not error")
 	require.NotNil(t, result, "GetUserAPITradingStatus must return a result")
@@ -125,7 +126,7 @@ func TestGetAssetDistributionHistory(t *testing.T) {
 		require.NoError(t, err, "GetAssetDistributionHistory must not error")
 	})
 
-	skipIfCredentialsUnset(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetAssetDistributionHistory(t.Context(), nil)
 	require.NoError(t, err, "GetAssetDistributionHistory must not error")
 	require.NotNil(t, result, "GetAssetDistributionHistory must return a result")
@@ -147,7 +148,7 @@ func TestGetTradeFee(t *testing.T) {
 		require.NoError(t, err, "GetTradeFee must not error")
 	})
 
-	skipIfCredentialsUnset(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetTradeFee(t.Context(), currency.NewBTCUSDT())
 	require.NoError(t, err, "GetTradeFee must not error")
 	if mockTests {
@@ -160,7 +161,7 @@ func TestGetCommissionRates(t *testing.T) {
 	_, err := e.GetCommissionRates(t.Context(), currency.EMPTYPAIR)
 	require.ErrorIs(t, err, currency.ErrCurrencyPairEmpty, "GetCommissionRates must reject an empty pair")
 
-	skipIfCredentialsUnset(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetCommissionRates(t.Context(), currency.NewBTCUSDT())
 	require.NoError(t, err, "GetCommissionRates must not error")
 	require.NotNil(t, result, "GetCommissionRates must return a result")
@@ -177,7 +178,7 @@ func TestGetCommissionRates(t *testing.T) {
 
 func TestGetPast30DaysTradeVolume(t *testing.T) {
 	t.Parallel()
-	skipIfCredentialsUnset(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetPast30DaysTradeVolume(t.Context())
 	require.NoError(t, err, "GetPast30DaysTradeVolume must not error")
 	require.NotNil(t, result, "GetPast30DaysTradeVolume must return a result")
@@ -191,7 +192,7 @@ func TestGetMyFilters(t *testing.T) {
 	_, err := e.GetMyFilters(t.Context(), currency.EMPTYPAIR)
 	require.ErrorIs(t, err, currency.ErrCurrencyPairEmpty, "GetMyFilters must reject an empty pair")
 
-	skipIfCredentialsUnset(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetMyFilters(t.Context(), currency.NewBTCUSDT())
 	require.NoError(t, err, "GetMyFilters must not error")
 	require.NotNil(t, result, "GetMyFilters must return a result")

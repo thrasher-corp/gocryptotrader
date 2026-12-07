@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
@@ -40,10 +41,7 @@ func TestConvertDust(t *testing.T) {
 		require.NoError(t, err, "ConvertDust must not error")
 	})
 
-	if !mockTests && !canManipulateRealOrders {
-		t.Skip("canManipulateRealOrders is false; skipping a live dust conversion")
-	}
-	skipIfCredentialsUnset(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.ConvertDust(t.Context(), []currency.Code{currency.LTC}, currency.BTC)
 	require.NoError(t, err, "ConvertDust must not error")
 	require.NotNil(t, result, "ConvertDust must return the conversion")
@@ -96,7 +94,7 @@ func TestGetConvertDustHistory(t *testing.T) {
 		require.NoError(t, err, "GetConvertDustHistory must not error")
 	})
 
-	skipIfCredentialsUnset(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetConvertDustHistory(t.Context(), start, start.Add(1000*time.Second))
 	require.NoError(t, err, "GetConvertDustHistory must not error")
 	require.NotNil(t, result, "GetConvertDustHistory must return the conversions")
@@ -134,7 +132,7 @@ func TestGetAssetsThatCanBeConverted(t *testing.T) {
 		require.NoError(t, err, "GetAssetsThatCanBeConverted must not error")
 	})
 
-	skipIfCredentialsUnset(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetAssetsThatCanBeConverted(t.Context(), currency.BNB)
 	require.NoError(t, err, "GetAssetsThatCanBeConverted must not error")
 	require.NotNil(t, result, "GetAssetsThatCanBeConverted must return the convertible assets")

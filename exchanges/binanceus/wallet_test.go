@@ -13,12 +13,13 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/core"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
 func TestGetAssetFeesAndWalletStatus(t *testing.T) {
 	t.Parallel()
-	skipIfCredentialsUnset(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetAssetFeesAndWalletStatus(t.Context())
 	require.NoError(t, err, "GetAssetFeesAndWalletStatus must not error")
 	if !mockTests {
@@ -122,10 +123,7 @@ func TestWithdrawFiat(t *testing.T) {
 		}
 	})
 
-	if !mockTests && !canManipulateRealOrders {
-		t.Skip("canManipulateRealOrders is false; skipping a live withdrawal")
-	}
-	skipIfCredentialsUnset(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.WithdrawFiat(t.Context(), &WithdrawFiatRequest{PaymentMethod: PaymentMethodBitGo, PaymentAccount: "4a992541-c12d-4cca-bbd6-df637f801526", FiatCurrency: currency.USD, Amount: 100})
 	require.NoError(t, err, "WithdrawFiat must not error")
 	require.NotNil(t, result, "WithdrawFiat must return the withdrawal")
@@ -189,10 +187,7 @@ func TestWithdrawCrypto(t *testing.T) {
 		}
 	})
 
-	if !mockTests && !canManipulateRealOrders {
-		t.Skip("canManipulateRealOrders is false; skipping a live withdrawal")
-	}
-	skipIfCredentialsUnset(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.WithdrawCrypto(t.Context(), &WithdrawRequest{Coin: currency.BTC, Network: "BTC", Address: core.BitcoinDonationAddress, Amount: 0.001})
 	require.NoError(t, err, "WithdrawCrypto must not error")
 	require.NotNil(t, result, "WithdrawCrypto must return the withdrawal")
@@ -236,7 +231,7 @@ func TestWithdrawalHistory(t *testing.T) {
 		}
 	})
 
-	skipIfCredentialsUnset(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.WithdrawalHistory(t.Context(), &WithdrawalHistoryRequest{Coin: currency.BNB})
 	require.NoError(t, err, "WithdrawalHistory must not error")
 	if mockTests {
@@ -268,7 +263,7 @@ func TestFiatWithdrawalHistory(t *testing.T) {
 		require.NoError(t, err, "FiatWithdrawalHistory must not error")
 	})
 
-	skipIfCredentialsUnset(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.FiatWithdrawalHistory(t.Context(), &FiatHistoryRequest{})
 	require.NoError(t, err, "FiatWithdrawalHistory must not error")
 	require.NotNil(t, result, "FiatWithdrawalHistory must return the withdrawals")
@@ -353,7 +348,7 @@ func TestGetDepositAddressForCurrency(t *testing.T) {
 		}
 	})
 
-	skipIfCredentialsUnset(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetDepositAddressForCurrency(t.Context(), currency.BNB, "")
 	require.NoError(t, err, "GetDepositAddressForCurrency must not error")
 	require.NotNil(t, result, "GetDepositAddressForCurrency must return an address")
@@ -398,7 +393,7 @@ func TestDepositHistory(t *testing.T) {
 		}
 	})
 
-	skipIfCredentialsUnset(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.DepositHistory(t.Context(), &DepositHistoryRequest{Coin: currency.BNB})
 	require.NoError(t, err, "DepositHistory must not error")
 	if mockTests {
@@ -431,7 +426,7 @@ func TestFiatDepositHistory(t *testing.T) {
 		require.NoError(t, err, "FiatDepositHistory must not error")
 	})
 
-	skipIfCredentialsUnset(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.FiatDepositHistory(t.Context(), &FiatHistoryRequest{})
 	require.NoError(t, err, "FiatDepositHistory must not error")
 	require.NotNil(t, result, "FiatDepositHistory must return the deposits")
@@ -478,7 +473,7 @@ func TestGetSubAccountDepositAddress(t *testing.T) {
 		}
 	})
 
-	skipIfCredentialsUnset(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	email := "sub@test.com"
 	if !mockTests {
 		subAccounts, err := e.GetSubAccountInformation(t.Context(), nil)
@@ -533,7 +528,7 @@ func TestGetSubAccountDepositHistory(t *testing.T) {
 		}
 	})
 
-	skipIfCredentialsUnset(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	email := "sub@test.com"
 	if !mockTests {
 		subAccounts, err := e.GetSubAccountInformation(t.Context(), nil)
