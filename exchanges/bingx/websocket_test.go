@@ -642,6 +642,22 @@ func TestWebsocketConnectionSetups(t *testing.T) {
 		_, err := ex.wsConnectionSetups(ex.Config)
 		assert.ErrorIs(t, err, exchange.ErrEndpointPathNotFound, "wsConnectionSetups should error without the websocket endpoints")
 	})
+
+	t.Run("account subscriptions with credentials in a cancelled context", func(t *testing.T) {
+		t.Parallel()
+		ex := newWebsocketTestExchange(t, testWebsocketAuthenticated)
+		ex.SetCredentials(&accounts.Credentials{})
+		setups, err := ex.wsConnectionSetups(ex.Config)
+		require.NoError(t, err, "wsConnectionSetups must not error")
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		ctx = accounts.DeployCredentialsToContext(ctx, &accounts.Credentials{Key: "context-api-key", Secret: "context-api-secret"})
+		for i := 1; i < len(setups); i += 2 {
+			subs, err := setups[i].GenerateSubscriptions(ctx)
+			require.NoErrorf(t, err, "setup %d GenerateSubscriptions must not error", i)
+			assert.Lenf(t, subs, 2, "setup %d should generate its account subscriptions with the context's credentials", i)
+		}
+	})
 }
 
 func TestWebsocketDialer(t *testing.T) {
@@ -1414,7 +1430,7 @@ func TestWebsocketGenerateAccountSubscriptions(t *testing.T) {
 	for a, ePath := range testAccountRESTPaths {
 		t.Run(a.String()+" without authentication", func(t *testing.T) {
 			t.Parallel()
-			subs, err := ex.wsGenerateAccountSubscriptions(a, ePath)
+			subs, err := ex.wsGenerateAccountSubscriptions(t.Context(), a, ePath)
 			require.NoErrorf(t, err, "wsGenerateAccountSubscriptions must not error for %s without authentication", a)
 			assert.Emptyf(t, subs, "%s should generate no account subscriptions without authenticated websocket use", a)
 		})
@@ -1431,7 +1447,7 @@ func TestWebsocketGenerateAccountSubscriptions(t *testing.T) {
 		t.Run(tc.asset.String(), func(t *testing.T) {
 			t.Parallel()
 			ex := newWebsocketTestExchange(t, testWebsocketAuthenticated)
-			subs, err := ex.wsGenerateAccountSubscriptions(tc.asset, testAccountRESTPaths[tc.asset])
+			subs, err := ex.wsGenerateAccountSubscriptions(t.Context(), tc.asset, testAccountRESTPaths[tc.asset])
 			require.NoError(t, err, "wsGenerateAccountSubscriptions must not error")
 			assert.ElementsMatch(t, tc.exp, subs.QualifiedChannels(), "the account streams should be generated")
 			for _, s := range subs {
@@ -1445,7 +1461,7 @@ func TestWebsocketGenerateAccountSubscriptions(t *testing.T) {
 	t.Run("disabled asset", func(t *testing.T) {
 		t.Parallel()
 		ex := newWebsocketTestExchange(t, testWebsocketAuthenticated, testWebsocketAssets(asset.Spot))
-		subs, err := ex.wsGenerateAccountSubscriptions(asset.USDTMarginedFutures, exchange.RestUSDTMargined)
+		subs, err := ex.wsGenerateAccountSubscriptions(t.Context(), asset.USDTMarginedFutures, exchange.RestUSDTMargined)
 		require.NoError(t, err, "wsGenerateAccountSubscriptions must not error")
 		assert.Empty(t, subs, "a disabled asset should generate nothing")
 	})
@@ -1460,7 +1476,7 @@ func TestWebsocketGenerateAccountSubscriptions(t *testing.T) {
 		for a, exp := range map[asset.Item]int{asset.Spot: 0, asset.USDTMarginedFutures: 0, asset.CoinMarginedFutures: 2} {
 			// The cases read the wait the failure above started, which the test ends below, so they run in turn
 			t.Run(a.String(), func(t *testing.T) {
-				subs, err := ex.wsGenerateAccountSubscriptions(a, testAccountRESTPaths[a])
+				subs, err := ex.wsGenerateAccountSubscriptions(t.Context(), a, testAccountRESTPaths[a])
 				require.NoErrorf(t, err, "wsGenerateAccountSubscriptions must not error for %s", a)
 				assert.Lenf(t, subs, exp, "%s should generate its account subscriptions only when its REST host's listen key requests are not waiting", a)
 			})
@@ -1468,7 +1484,7 @@ func TestWebsocketGenerateAccountSubscriptions(t *testing.T) {
 		ex.wsState.mu.Lock()
 		ex.wsState.keyRetries[host] = websocketListenKeyRetry{wait: time.Second, next: time.Now().Add(-time.Millisecond)}
 		ex.wsState.mu.Unlock()
-		subs, err := ex.wsGenerateAccountSubscriptions(asset.Spot, exchange.RestSpot)
+		subs, err := ex.wsGenerateAccountSubscriptions(t.Context(), asset.Spot, exchange.RestSpot)
 		require.NoError(t, err, "wsGenerateAccountSubscriptions must not error")
 		assert.Len(t, subs, 2, "the account subscriptions should be generated once the wait has ended")
 	})
@@ -1477,10 +1493,33 @@ func TestWebsocketGenerateAccountSubscriptions(t *testing.T) {
 		t.Parallel()
 		ex := newWebsocketTestExchange(t, testWebsocketAuthenticated)
 		ex.SetCredentials(&accounts.Credentials{})
-		subs, err := ex.wsGenerateAccountSubscriptions(asset.Spot, exchange.RestSpot)
+		subs, err := ex.wsGenerateAccountSubscriptions(t.Context(), asset.Spot, exchange.RestSpot)
 		require.NoError(t, err, "wsGenerateAccountSubscriptions must not error")
 		assert.Empty(t, subs, "nothing should be generated without credentials")
 	})
+
+	for _, tc := range []struct {
+		name                     string
+		clearExchangeCredentials bool
+		contextCredentials       *accounts.Credentials
+		subscriptions            int
+	}{
+		{"credentials in a cancelled context", true, &accounts.Credentials{Key: "context-api-key", Secret: "context-api-secret"}, 2},
+		{"incomplete credentials in a cancelled context", false, &accounts.Credentials{Key: "context-api-key"}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newWebsocketTestExchange(t, testWebsocketAuthenticated)
+			if tc.clearExchangeCredentials {
+				ex.SetCredentials(&accounts.Credentials{})
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			subs, err := ex.wsGenerateAccountSubscriptions(accounts.DeployCredentialsToContext(ctx, tc.contextCredentials), asset.Spot, exchange.RestSpot)
+			require.NoError(t, err, "wsGenerateAccountSubscriptions must not error")
+			assert.Len(t, subs, tc.subscriptions, "the context's credentials should decide whether the account subscriptions are generated")
+		})
+	}
 
 	t.Run("unsupported and duplicate subscriptions", func(t *testing.T) {
 		t.Parallel()
@@ -1490,7 +1529,7 @@ func TestWebsocketGenerateAccountSubscriptions(t *testing.T) {
 			&subscription.Subscription{Enabled: true, Asset: asset.Spot, Channel: subscription.MyTradesChannel, Authenticated: true},
 			&subscription.Subscription{Enabled: true, Asset: asset.Spot, Channel: subscription.TickerChannel},
 		))
-		subs, err := ex.wsGenerateAccountSubscriptions(asset.Spot, exchange.RestSpot)
+		subs, err := ex.wsGenerateAccountSubscriptions(t.Context(), asset.Spot, exchange.RestSpot)
 		assert.ErrorIs(t, err, websocket.ErrSubscriptionPartial, "an unsupported account channel should be reported as partial generation")
 		assert.ErrorIs(t, err, subscription.ErrNotSupported, "the unsupported channel should be reported")
 		assert.Equal(t, []string{"ACCOUNT_UPDATE"}, subs.QualifiedChannels(), "an account stream should be generated once")

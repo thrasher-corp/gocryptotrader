@@ -432,6 +432,9 @@ func TestGetHistoricalFundingRates(t *testing.T) {
 		ex := newWrapperTestExchange(t)
 		rates, err := ex.GetHistoricalFundingRates(t.Context(), &fundingrate.HistoricalRatesRequest{Asset: asset.USDTMarginedFutures, Pair: currency.NewBTCUSDT(), StartDate: wrapperFixtureStart, EndDate: wrapperFixtureEnd, IncludePredictedRate: true})
 		require.NoError(t, err, "GetHistoricalFundingRates must not error")
+		if ex.HTTPRecording {
+			return
+		}
 		require.Len(t, rates.FundingRates, 10, "GetHistoricalFundingRates must return every rate in the range")
 		for i := range rates.FundingRates {
 			assert.Equalf(t, wrapperFixtureStart.Add(time.Duration(i)*8*time.Hour), rates.FundingRates[i].Time.UTC(), "GetHistoricalFundingRates should return rate %d in ascending time", i)
@@ -681,7 +684,7 @@ func TestGetOpenInterest(t *testing.T) {
 		resp, err := ex.GetOpenInterest(t.Context(), usdtMargined, coinMargined)
 		require.NoError(t, err, "GetOpenInterest must not error")
 		require.Len(t, resp, 2, "GetOpenInterest must return each pair's open interest")
-		if !mockTests {
+		if !mockTests || ex.HTTPRecording {
 			return
 		}
 		assert.Equal(t, []futures.OpenInterest{
@@ -954,18 +957,24 @@ func TestGetLeverage(t *testing.T) {
 		}
 		leverage, err := ex.GetLeverage(t.Context(), asset.USDTMarginedFutures, currency.NewPairWithDelimiter("BCH", "USDT", currency.DashDelimiter), margin.Multi, order.UnknownSide)
 		require.NoError(t, err, "GetLeverage must not error")
-		assert.Equal(t, 50.0, leverage, "GetLeverage should return the leverage both sides share")
+		if !ex.HTTPRecording {
+			assert.Equal(t, 50.0, leverage, "GetLeverage should return the leverage both sides share")
+		}
 		btcUSD := currency.NewPairWithDelimiter("BTC", "USD", currency.DashDelimiter)
 		for side, exp := range map[order.Side]float64{order.Long: 4, order.Sell: 8} {
 			t.Run(side.String(), func(t *testing.T) {
 				t.Parallel()
 				leverage, err := ex.GetLeverage(t.Context(), asset.CoinMarginedFutures, btcUSD, margin.Multi, side)
 				require.NoErrorf(t, err, "GetLeverage must not error for %s", side)
-				assert.Equalf(t, exp, leverage, "GetLeverage should return the %s side's leverage", side)
+				if !ex.HTTPRecording {
+					assert.Equalf(t, exp, leverage, "GetLeverage should return the %s side's leverage", side)
+				}
 			})
 		}
 		_, err = ex.GetLeverage(t.Context(), asset.CoinMarginedFutures, btcUSD, margin.Multi, order.UnknownSide)
-		assert.ErrorIs(t, err, errPositionDirectionRequired, "GetLeverage should require a direction while the sides' leverage differs")
+		if !ex.HTTPRecording {
+			assert.ErrorIs(t, err, errPositionDirectionRequired, "GetLeverage should require a direction while the sides' leverage differs")
+		}
 	})
 
 	t.Run("request errors", func(t *testing.T) {
@@ -1219,6 +1228,11 @@ func TestGetFuturesPositionSummary(t *testing.T) {
 		btcUSD := currency.NewPairWithDelimiter("BTC", "USD", currency.DashDelimiter)
 		summary, err := ex.GetFuturesPositionSummary(t.Context(), &futures.PositionSummaryRequest{Asset: asset.CoinMarginedFutures, Pair: btcUSD})
 		require.NoError(t, err, "GetFuturesPositionSummary must not error")
+		// The recorded USDT-M balances hold no USDC, the recorded position's settlement currency
+		_, usdcErr := ex.GetFuturesPositionSummary(t.Context(), &futures.PositionSummaryRequest{Asset: asset.USDTMarginedFutures, Pair: currency.NewPairWithDelimiter("BTC", "USDC", currency.DashDelimiter)})
+		if ex.HTTPRecording {
+			return
+		}
 		assert.Equal(t, btcUSD, summary.Pair, "GetFuturesPositionSummary should summarise the pair")
 		assert.Equal(t, margin.Multi, summary.MarginType, "GetFuturesPositionSummary should report a cross margin position")
 		assert.Equal(t, collateral.SingleMode, summary.CollateralMode, "GetFuturesPositionSummary should report coin-M collateral in the base coin alone")
@@ -1228,9 +1242,7 @@ func TestGetFuturesPositionSummary(t *testing.T) {
 			[]string{"4", "0.00110845", "2024.7812708419876", "0.00110845", "66098.9", "3", "67662", "-0.00010485", "0.14438227", "0.14317271", "0.00120956", "0"},
 			wrapperDecimals(summary.Leverage, summary.InitialMarginRequirement, summary.EstimatedLiquidationPrice, summary.CollateralUsed, summary.MarkPrice, summary.CurrentSize, summary.AverageOpenPrice, summary.UnrealisedPNL, summary.TotalCollateral, summary.FreeCollateral, summary.FrozenBalance, summary.IsolatedMargin),
 			"GetFuturesPositionSummary should convert the coin-M position and balance")
-		// The recorded USDT-M balances hold no USDC, the recorded position's settlement currency
-		_, err = ex.GetFuturesPositionSummary(t.Context(), &futures.PositionSummaryRequest{Asset: asset.USDTMarginedFutures, Pair: currency.NewPairWithDelimiter("BTC", "USDC", currency.DashDelimiter)})
-		assert.ErrorIs(t, err, currency.ErrCurrencyNotFound, "GetFuturesPositionSummary should report a position without collateral")
+		assert.ErrorIs(t, usdcErr, currency.ErrCurrencyNotFound, "GetFuturesPositionSummary should report a position without collateral")
 	})
 
 	t.Run("live", func(t *testing.T) {
@@ -1374,6 +1386,9 @@ func TestGetFuturesPositionOrders(t *testing.T) {
 		btcUSD := currency.NewPairWithDelimiter("BTC", "USD", currency.DashDelimiter)
 		resp, err := ex.GetFuturesPositionOrders(t.Context(), &futures.PositionsRequest{Asset: asset.CoinMarginedFutures, Pairs: currency.Pairs{btcUSD}, StartDate: start, EndDate: time.UnixMilli(1786021625603)})
 		require.NoError(t, err, "GetFuturesPositionOrders must not error")
+		if ex.HTTPRecording {
+			return
+		}
 		require.Len(t, resp, 1, "GetFuturesPositionOrders must return the pair's position")
 		assert.Equal(t, btcUSD, resp[0].Pair, "GetFuturesPositionOrders should return the pair's position")
 		assert.Equal(t, futures.Inverse, resp[0].ContractSettlementType, "GetFuturesPositionOrders should report an inverse contract")

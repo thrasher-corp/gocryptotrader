@@ -1148,6 +1148,9 @@ func TestGenerateListenKey(t *testing.T) {
 	_, err = ex.GenerateListenKey(t.Context())
 	assert.ErrorIs(t, err, request.ErrAuthRequestFailed, "GenerateListenKey should return a refused key's error")
 
+	if e.HTTPRecording {
+		t.Skip("the recorded replies are checked in mock mode")
+	}
 	sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
 	key, err := e.GenerateListenKey(t.Context())
 	require.NoError(t, err, "GenerateListenKey must not error")
@@ -1200,7 +1203,7 @@ func TestExtendListenKey(t *testing.T) {
 	assert.ErrorIs(t, ex.ExtendListenKey(t.Context(), "k"), common.ErrNoResponse, "ExtendListenKey should treat the documented 204 as a failure")
 
 	sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	if !mockTests {
+	if !mockTests || e.HTTPRecording {
 		t.Skip("extending a listen key live needs a key from GenerateListenKey; TestGenerateListenKey covers it")
 	}
 	require.NoError(t, e.ExtendListenKey(t.Context(), "YOUR_LISTEN_KEY"), "ExtendListenKey must not error")
@@ -1233,7 +1236,7 @@ func TestCloseListenKey(t *testing.T) {
 	t.Parallel()
 	assert.ErrorIs(t, e.CloseListenKey(t.Context(), ""), errListenKeyEmpty, "CloseListenKey should reject an empty key")
 	sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	if !mockTests {
+	if !mockTests || e.HTTPRecording {
 		t.Skip("closing a live listen key would end other clients' account streams")
 	}
 	require.NoError(t, e.CloseListenKey(t.Context(), "YOUR_LISTEN_KEY"), "CloseListenKey must not error")

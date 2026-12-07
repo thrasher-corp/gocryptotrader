@@ -4379,6 +4379,9 @@ func TestGetOrderInfo(t *testing.T) {
 			t.Run(tc.a.String(), func(t *testing.T) {
 				result, err := ex.GetOrderInfo(t.Context(), tc.orderID, tc.pair, tc.a)
 				require.NoErrorf(t, err, "GetOrderInfo must not error for %s", tc.a)
+				if ex.HTTPRecording {
+					return
+				}
 				tc.exp.Exchange, tc.exp.AssetType, tc.exp.Pair = ex.Name, tc.a, tc.pair
 				assert.Equalf(t, &tc.exp, result, "GetOrderInfo should convert the %s order", tc.a)
 			})
@@ -4610,6 +4613,9 @@ func TestGetActiveOrders(t *testing.T) {
 			t.Run(tc.a.String(), func(t *testing.T) {
 				orders, err := ex.GetActiveOrders(t.Context(), &order.MultiOrderRequest{AssetType: tc.a, Pairs: currency.Pairs{tc.pair}, Side: order.AnySide, Type: order.AnyType})
 				require.NoErrorf(t, err, "GetActiveOrders must not error for %s", tc.a)
+				if ex.HTTPRecording {
+					return
+				}
 				require.Lenf(t, orders, len(tc.prices), "GetActiveOrders must return every open %s order", tc.a)
 				for i, price := range tc.prices {
 					assert.Equalf(t, price, orders[i].Price, "GetActiveOrders should convert the %s order", tc.a)
@@ -4676,12 +4682,14 @@ func TestGetOrderHistory(t *testing.T) {
 		swch := currency.NewPairWithDelimiter("SWCH", "USDT", currency.DashDelimiter)
 		orders, err := ex.GetOrderHistory(t.Context(), &order.MultiOrderRequest{AssetType: asset.Spot, Pairs: currency.Pairs{swch}, Side: order.AnySide, Type: order.AnyType, StartTime: time.UnixMilli(1702720925417), EndTime: time.UnixMilli(1702721825418)})
 		require.NoError(t, err, "GetOrderHistory must not error")
-		require.Len(t, orders, 1, "GetOrderHistory must return the spot order")
-		assert.Equal(t, order.Detail{
-			Price: 0.8548, Amount: 5.9, AverageExecutedPrice: 0.8881, ExecutedAmount: 1.1, RemainingAmount: 4.8, Cost: 0.9402800000000001,
-			CostAsset: currency.USDT, Exchange: ex.Name, OrderID: "1735966927102231300", Type: order.Limit, Side: order.Sell, Status: order.Cancelled,
-			AssetType: asset.Spot, Date: time.UnixMilli(1702721743000), LastUpdated: time.UnixMilli(1702721743000), Pair: swch,
-		}, orders[0], "GetOrderHistory should convert the spot order")
+		if !ex.HTTPRecording {
+			require.Len(t, orders, 1, "GetOrderHistory must return the spot order")
+			assert.Equal(t, order.Detail{
+				Price: 0.8548, Amount: 5.9, AverageExecutedPrice: 0.8881, ExecutedAmount: 1.1, RemainingAmount: 4.8, Cost: 0.9402800000000001,
+				CostAsset: currency.USDT, Exchange: ex.Name, OrderID: "1735966927102231300", Type: order.Limit, Side: order.Sell, Status: order.Cancelled,
+				AssetType: asset.Spot, Date: time.UnixMilli(1702721743000), LastUpdated: time.UnixMilli(1702721743000), Pair: swch,
+			}, orders[0], "GetOrderHistory should convert the spot order")
+		}
 		// The recorded perpetual orders fall outside the documented windows, so they are filtered out
 		for _, tc := range []struct {
 			a    asset.Item
@@ -4694,7 +4702,9 @@ func TestGetOrderHistory(t *testing.T) {
 			t.Run(tc.a.String(), func(t *testing.T) {
 				orders, err := ex.GetOrderHistory(t.Context(), &order.MultiOrderRequest{AssetType: tc.a, Pairs: currency.Pairs{tc.pair}, Side: order.AnySide, Type: order.AnyType, StartTime: time.UnixMilli(1785503625603), EndTime: time.UnixMilli(1786021625603)})
 				require.NoErrorf(t, err, "GetOrderHistory must not error for %s", tc.a)
-				assert.Emptyf(t, orders, "GetOrderHistory should filter out %s orders outside the window", tc.a)
+				if !ex.HTTPRecording {
+					assert.Emptyf(t, orders, "GetOrderHistory should filter out %s orders outside the window", tc.a)
+				}
 			})
 		}
 	})

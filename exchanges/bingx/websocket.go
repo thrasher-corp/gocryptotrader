@@ -278,8 +278,8 @@ func (e *Exchange) wsConnectionSetups(exch *config.Exchange) ([]*websocket.Conne
 				Connector: func(ctx context.Context, conn websocket.Connection) error {
 					return e.wsConnectAccount(ctx, conn, p.asset, p.restURL)
 				},
-				GenerateSubscriptions: func(context.Context) (subscription.List, error) {
-					return e.wsGenerateAccountSubscriptions(p.asset, p.restURL)
+				GenerateSubscriptions: func(ctx context.Context) (subscription.List, error) {
+					return e.wsGenerateAccountSubscriptions(ctx, p.asset, p.restURL)
 				},
 				Subscriber:           p.accountSubscriber,
 				Unsubscriber:         p.accountUnsubscriber,
@@ -600,12 +600,12 @@ func (e *Exchange) wsGenerateMarketSubscriptions(a asset.Item) (subscription.Lis
 }
 
 // wsGenerateAccountSubscriptions returns an asset's account data subscriptions, the configured MyOrders and MyAccount
-// ones, when authenticated websocket use is possible. Nothing is returned while listen key requests to the REST host
-// at ePath wait after a failure, so the other connections connect without the account streams, which a scheduled
-// flush brings back once the wait ends. A perpetual account connection is pushed every event, so its subscriptions
-// keep the connection while they are wanted
-func (e *Exchange) wsGenerateAccountSubscriptions(a asset.Item, ePath exchange.URL) (subscription.List, error) {
-	if !e.Websocket.CanUseAuthenticatedEndpoints() || !e.GetAssetTypes(true).Contains(a) || !e.AreCredentialsValid(context.Background()) || e.wsListenKeyWaiting(ePath) {
+// ones, when authenticated websocket use is possible with the credentials ctx carries or, when it carries none, the
+// exchange's. Nothing is returned while listen key requests to the REST host at ePath wait after a failure, so the
+// other connections connect without the account streams, which a scheduled flush brings back once the wait ends. A
+// perpetual account connection is pushed every event, so its subscriptions keep the connection while they are wanted
+func (e *Exchange) wsGenerateAccountSubscriptions(ctx context.Context, a asset.Item, ePath exchange.URL) (subscription.List, error) {
+	if !e.Websocket.CanUseAuthenticatedEndpoints() || !e.GetAssetTypes(true).Contains(a) || !e.AreCredentialsValid(ctx) || e.wsListenKeyWaiting(ePath) {
 		return subscription.List{}, nil
 	}
 	subs := make(subscription.List, 0, 2)

@@ -650,7 +650,7 @@ func TestGetSwapMarkPriceKlines(t *testing.T) {
 
 	result, err := e.GetSwapMarkPriceKlines(t.Context(), &SwapMarkPriceKlinesRequest{Symbol: currency.NewBTCUSDT(), Interval: kline.OneHour, StartTime: startTime, EndTime: endTime})
 	require.NoError(t, err, "GetSwapMarkPriceKlines must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []SwapMarkPriceKlineResponse{
 			{Open: 73439.2, Close: 73754.2, High: 73845.1, Low: 73281.6, OpenTime: types.Time(time.UnixMilli(1794337200000)), CloseTime: types.Time(time.UnixMilli(1794340800000))},
 			{Open: 73455.7, Close: 73439.2, High: 73566.7, Low: 73296.4, OpenTime: types.Time(time.UnixMilli(1794333600000)), CloseTime: types.Time(time.UnixMilli(1794337200000))},
@@ -662,8 +662,10 @@ func TestGetSwapMarkPriceKlines(t *testing.T) {
 		return
 	}
 	require.NotEmpty(t, result, "GetSwapMarkPriceKlines must return candles")
+	assert.Equal(t, endTime.UnixMilli(), result[0].OpenTime.Time().UnixMilli(), "the newest candle should open at the range's end")
+	assert.Equal(t, startTime.UnixMilli(), result[len(result)-1].OpenTime.Time().UnixMilli(), "the oldest candle should open at the range's start")
 	for _, k := range result {
-		assert.Falsef(t, k.CloseTime.Time().Before(startTime) || k.CloseTime.Time().After(endTime), "CloseTime %s should be within the requested range", k.CloseTime)
+		assert.Falsef(t, k.OpenTime.Time().Before(startTime) || k.OpenTime.Time().After(endTime), "OpenTime %s should be within the requested range", k.OpenTime)
 	}
 }
 

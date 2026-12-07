@@ -122,6 +122,9 @@ func TestGetSwapFundFlow(t *testing.T) {
 	}
 	result, err := e.GetSwapFundFlow(t.Context(), arg)
 	require.NoError(t, err, "GetSwapFundFlow must not error")
+	if e.HTTPRecording {
+		return
+	}
 	if mockTests {
 		exp := []SwapFundFlowResponse{
 			{

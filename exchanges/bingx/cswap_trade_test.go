@@ -458,6 +458,9 @@ func TestGetCoinMarginedOrderTradeDetail(t *testing.T) {
 		}
 		result, err := e.GetCoinMarginedOrderTradeDetail(t.Context(), &CoinMarginedOrderTradeDetailRequest{OrderID: 1796163365782945792})
 		require.NoError(t, err, "GetCoinMarginedOrderTradeDetail must not error")
+		if e.HTTPRecording {
+			return
+		}
 		exp := []CoinMarginedOrderTradeDetailResponse{
 			{
 				OrderID:      1796163365782945792,
@@ -633,6 +636,9 @@ func TestGetCoinMarginedOrderDetail(t *testing.T) {
 	}
 	result, err := e.GetCoinMarginedOrderDetail(t.Context(), currency.NewPair(currency.OP, currency.USD), 1736012449498123456, "")
 	require.NoError(t, err, "GetCoinMarginedOrderDetail must not error")
+	if e.HTTPRecording {
+		return
+	}
 	exp := &CoinMarginedOrderResponse{
 		Symbol:           "OP-USD",
 		OrderID:          1736012449498123500,

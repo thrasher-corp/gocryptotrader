@@ -2211,7 +2211,7 @@ func TestGetHistoricCandles(t *testing.T) {
 			require.NoError(t, err, "GetHistoricCandles must not error")
 			require.Len(t, result.Candles, 3, "GetHistoricCandles must return each day's candle")
 			assert.Equal(t, start, result.Candles[0].Time, "GetHistoricCandles should start at the range's first UTC day")
-			if mockTests {
+			if mockTests && !ex.HTTPRecording {
 				assert.Equal(t, wrapperExpectedCandles(a), result.Candles, "GetHistoricCandles should convert every candle in UTC periods")
 			}
 		})
@@ -2298,7 +2298,7 @@ func TestGetHistoricCandlesExtended(t *testing.T) {
 			result, err := ex.GetHistoricCandlesExtended(t.Context(), assetToTradablePairMap[a], a, kline.OneDay, start, end)
 			require.NoError(t, err, "GetHistoricCandlesExtended must not error")
 			require.Len(t, result.Candles, 3, "GetHistoricCandlesExtended must return each day's candle")
-			if mockTests {
+			if mockTests && !ex.HTTPRecording {
 				assert.Equal(t, wrapperExpectedCandles(a), result.Candles, "GetHistoricCandlesExtended should convert every candle in UTC periods")
 			}
 		})

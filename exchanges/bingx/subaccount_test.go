@@ -45,6 +45,9 @@ func TestCreateSubAccount(t *testing.T) {
 
 func TestGetAPIKeyPermissions(t *testing.T) {
 	t.Parallel()
+	if e.HTTPRecording {
+		t.Skip("the recorded replies are checked in mock mode")
+	}
 	sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
 	result, err := e.GetAPIKeyPermissions(t.Context())
 	require.NoError(t, err, "GetAPIKeyPermissions must not error")
@@ -190,6 +193,9 @@ func TestCreateSubAccountAPIKey(t *testing.T) {
 
 	t.Run("recorded", func(t *testing.T) {
 		t.Parallel()
+		if e.HTTPRecording {
+			t.Skip("the recorded replies are checked in mock mode")
+		}
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		result, err := e.CreateSubAccountAPIKey(t.Context(), &CreateSubAccountAPIKeyRequest{
 			SubUID:      14189999,
@@ -217,6 +223,9 @@ func TestGetAPIKeyInformation(t *testing.T) {
 	_, err := e.GetAPIKeyInformation(t.Context(), 0, "zF*******zQ")
 	require.ErrorIs(t, err, errAccountUIDRequired, "GetAPIKeyInformation must reject an empty UID")
 
+	if e.HTTPRecording {
+		t.Skip("the recorded replies are checked in mock mode")
+	}
 	sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
 	result, err := e.GetAPIKeyInformation(t.Context(), 16789999, "zF*******zQ")
 	require.NoError(t, err, "GetAPIKeyInformation must not error")
@@ -406,11 +415,11 @@ func TestCreateSubAccountDepositAddress(t *testing.T) {
 
 	t.Run("recorded", func(t *testing.T) {
 		t.Parallel()
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		result, err := e.CreateSubAccountDepositAddress(t.Context(), &CreateSubAccountDepositAddressRequest{Coin: currency.USDT, SubUID: 16769999, Network: "TRC20", WalletType: WalletTypeFund})
 		require.NoError(t, err, "CreateSubAccountDepositAddress must not error")
 		require.NotNil(t, result, "CreateSubAccountDepositAddress must return a result")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := &CreateSubAccountDepositAddressResponse{
 				Address:   "T********D",
 				Coin:      currency.USDT,

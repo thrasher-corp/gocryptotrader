@@ -585,6 +585,9 @@ func TestGetSpotOrderDetails(t *testing.T) {
 		}
 		result, err := e.GetSpotOrderDetails(t.Context(), &SpotOrderDetailsRequest{Symbol: currency.NewPair(currency.NewCode("BRG"), currency.USDT), OrderID: 1735965009395131234})
 		require.NoError(t, err, "GetSpotOrderDetails must not error")
+		if e.HTTPRecording {
+			return
+		}
 		exp := &SpotOrderDetailResponse{
 			Symbol:           "BRG-USDT",
 			OrderID:          1735965009395131100,
@@ -1067,6 +1070,9 @@ func TestGetSpotOCOOrderList(t *testing.T) {
 		}
 		result, err := e.GetSpotOCOOrderList(t.Context(), 1827968197060460545, "12345610027")
 		require.NoError(t, err, "GetSpotOCOOrderList must not error")
+		if e.HTTPRecording {
+			return
+		}
 		exp := []SpotOCOOrderResponse{
 			{
 				TransactionTime: types.Time(time.UnixMilli(1724656554890)),

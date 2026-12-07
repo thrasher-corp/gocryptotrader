@@ -26,9 +26,10 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-// TestRecordingSkipsMockOnlySubtests checks that the tests whose mocked requests would change the account send no
-// request through e while it records. It runs serially, as recording changes the exchange every test shares, and keeps
-// the mock's keys, so that the recording guards after each credential check are reached
+// TestRecordingSkipsMockOnlySubtests checks that the tests whose mocked requests would change the account, or are
+// checked only in mock mode, send no request through e while it records. It runs serially, as recording changes the
+// exchange every test shares, and keeps the mock's keys, so that the recording guards after each credential check are
+// reached
 func TestRecordingSkipsMockOnlySubtests(t *testing.T) {
 	if canManipulateRealOrders {
 		t.Skip("canManipulateRealOrders lets these tests send their account changes while recording")
@@ -56,12 +57,18 @@ func TestRecordingSkipsMockOnlySubtests(t *testing.T) {
 		"TestChangeSwapMarginType":                      TestChangeSwapMarginType,
 		"TestCloseAllCoinMarginedPositions":             TestCloseAllCoinMarginedPositions,
 		"TestCloseAllSwapPositions":                     TestCloseAllSwapPositions,
+		"TestCloseListenKey":                            TestCloseListenKey,
 		"TestCloseSwapPosition":                         TestCloseSwapPosition,
 		"TestCreateSignal":                              TestCreateSignal,
 		"TestCreateSubAccount":                          TestCreateSubAccount,
 		"TestCreateSubAccountAPIKey":                    TestCreateSubAccountAPIKey,
+		"TestCreateSubAccountDepositAddress":            TestCreateSubAccountDepositAddress,
 		"TestDeleteSubAccountAPIKey":                    TestDeleteSubAccountAPIKey,
 		"TestEditSubAccountAPIKey":                      TestEditSubAccountAPIKey,
+		"TestExtendListenKey":                           TestExtendListenKey,
+		"TestGenerateListenKey":                         TestGenerateListenKey,
+		"TestGetAPIKeyInformation":                      TestGetAPIKeyInformation,
+		"TestGetAPIKeyPermissions":                      TestGetAPIKeyPermissions,
 		"TestMainAccountInternalTransfer":               TestMainAccountInternalTransfer,
 		"TestModifySwapIsolatedPositionMargin":          TestModifySwapIsolatedPositionMargin,
 		"TestModifySwapOrder":                           TestModifySwapOrder,

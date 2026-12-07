@@ -182,7 +182,7 @@ func (e *Exchange) GetSwapOrderBookTicker(ctx context.Context, symbol currency.P
 }
 
 // GetSwapMarkPriceKlines returns a perpetual contract's mark price candles from Mark Price Kline/Candlestick Data,
-// newest first. A time range selects the candles that close within it
+// newest first. A time range selects the candles that open within it, including both bounds
 func (e *Exchange) GetSwapMarkPriceKlines(ctx context.Context, arg *SwapMarkPriceKlinesRequest) ([]SwapMarkPriceKlineResponse, error) {
 	if err := common.NilGuard(arg); err != nil {
 		return nil, err
