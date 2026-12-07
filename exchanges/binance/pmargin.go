@@ -484,11 +484,6 @@ func (e *Exchange) GetPortfolioMarginUSDTMarginedNotionalAndLeverageBrackets(ctx
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestFuturesSupplementary, http.MethodGet, "/papi/v1/um/leverageBracket", params, portfolioMarginDefaultRate, &resp)
 }
 
-// CancelAllPortfolioMarginCoinMarginedOpenConditionalOrders cancels every open CM conditional order of a symbol
-func (e *Exchange) CancelAllPortfolioMarginCoinMarginedOpenConditionalOrders(ctx context.Context, symbol currency.Pair) (*SuccessResponse, error) {
-	return e.portfolioMarginCancelAllOpenOrders(ctx, "/papi/v1/cm/conditional/allOpenOrders", symbol, asset.CoinMarginedFutures)
-}
-
 func (e *Exchange) portfolioMarginCancelAllOpenOrders(ctx context.Context, path string, symbol currency.Pair, a asset.Item) (*SuccessResponse, error) {
 	if symbol.IsEmpty() {
 		return nil, currency.ErrCurrencyPairEmpty
@@ -509,95 +504,6 @@ func (e *Exchange) CancelAllPortfolioMarginCoinMarginedOrders(ctx context.Contex
 // CancelAllPortfolioMarginUSDTMarginedOrders cancels every open UM LIMIT order of a symbol
 func (e *Exchange) CancelAllPortfolioMarginUSDTMarginedOrders(ctx context.Context, symbol currency.Pair) (*SuccessResponse, error) {
 	return e.portfolioMarginCancelAllOpenOrders(ctx, "/papi/v1/um/allOpenOrders", symbol, asset.USDTMarginedFutures)
-}
-
-// NewPortfolioMarginCoinMarginedConditionalOrder places a CM conditional order
-func (e *Exchange) NewPortfolioMarginCoinMarginedConditionalOrder(ctx context.Context, arg *PortfolioMarginCoinMarginedConditionalOrderRequest) (*NewPortfolioMarginCoinMarginedConditionalOrderResponse, error) {
-	if err := common.NilGuard(arg); err != nil {
-		return nil, err
-	}
-	if arg.Symbol.IsEmpty() {
-		return nil, currency.ErrCurrencyPairEmpty
-	}
-	side, err := portfolioMarginOrderSide(arg.Side)
-	if err != nil {
-		return nil, err
-	}
-	if arg.StrategyType == "" {
-		return nil, errStrategyTypeRequired
-	}
-	params := url.Values{}
-	if err := e.portfolioMarginSymbolParam(params, arg.Symbol, asset.CoinMarginedFutures); err != nil {
-		return nil, err
-	}
-	params.Set("side", side)
-	if arg.PositionSide != "" {
-		params.Set("positionSide", string(arg.PositionSide))
-	}
-	params.Set("strategyType", string(arg.StrategyType))
-	if arg.TimeInForce != "" {
-		params.Set("timeInForce", string(arg.TimeInForce))
-	}
-	if arg.Quantity > 0 {
-		params.Set("quantity", strconv.FormatFloat(arg.Quantity, 'f', -1, 64))
-	}
-	if arg.ReduceOnly {
-		params.Set("reduceOnly", "true")
-	}
-	if arg.Price > 0 {
-		params.Set("price", strconv.FormatFloat(arg.Price, 'f', -1, 64))
-	}
-	if arg.WorkingType != "" {
-		params.Set("workingType", string(arg.WorkingType))
-	}
-	if arg.PriceProtect {
-		params.Set("priceProtect", "true")
-	}
-	if arg.NewClientStrategyID != "" {
-		params.Set("newClientStrategyId", arg.NewClientStrategyID)
-	}
-	if arg.StopPrice > 0 {
-		params.Set("stopPrice", strconv.FormatFloat(arg.StopPrice, 'f', -1, 64))
-	}
-	if arg.ActivationPrice > 0 {
-		params.Set("activationPrice", strconv.FormatFloat(arg.ActivationPrice, 'f', -1, 64))
-	}
-	if arg.CallbackRate > 0 {
-		params.Set("callbackRate", strconv.FormatFloat(arg.CallbackRate, 'f', -1, 64))
-	}
-	var resp *NewPortfolioMarginCoinMarginedConditionalOrderResponse
-	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestFuturesSupplementary, http.MethodPost, "/papi/v1/cm/conditional/order", params, portfolioMarginOrderRate, &resp)
-}
-
-// CancelPortfolioMarginCoinMarginedConditionalOrder cancels a CM conditional order identified by its strategy ID or
-// client strategy ID
-func (e *Exchange) CancelPortfolioMarginCoinMarginedConditionalOrder(ctx context.Context, symbol currency.Pair, strategyID uint64, newClientStrategyID string) (*CancelPortfolioMarginCoinMarginedConditionalOrderResponse, error) {
-	params, err := e.portfolioMarginConditionalOrderParams(symbol, strategyID, newClientStrategyID)
-	if err != nil {
-		return nil, err
-	}
-	var resp *CancelPortfolioMarginCoinMarginedConditionalOrderResponse
-	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestFuturesSupplementary, http.MethodDelete, "/papi/v1/cm/conditional/order", params, portfolioMarginDefaultRate, &resp)
-}
-
-func (e *Exchange) portfolioMarginConditionalOrderParams(symbol currency.Pair, strategyID uint64, newClientStrategyID string) (url.Values, error) {
-	if symbol.IsEmpty() {
-		return nil, currency.ErrCurrencyPairEmpty
-	}
-	if strategyID == 0 && newClientStrategyID == "" {
-		return nil, fmt.Errorf("%w: strategyId or newClientStrategyId is required", order.ErrOrderIDNotSet)
-	}
-	params := url.Values{}
-	if err := e.portfolioMarginSymbolParam(params, symbol, asset.CoinMarginedFutures); err != nil {
-		return nil, err
-	}
-	if strategyID > 0 {
-		params.Set("strategyId", strconv.FormatUint(strategyID, 10))
-	}
-	if newClientStrategyID != "" {
-		params.Set("newClientStrategyId", newClientStrategyID)
-	}
-	return params, nil
 }
 
 // GetPortfolioMarginCoinMarginedOrder returns a CM order identified by its order ID or client order ID; cancelled or
@@ -1078,33 +984,6 @@ func (e *Exchange) GetPortfolioMarginMarginAccountTradeList(ctx context.Context,
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestFuturesSupplementary, http.MethodGet, "/papi/v1/margin/myTrades", params, portfolioMarginGetMarginAccountTradeListRate, &resp)
 }
 
-// GetAllPortfolioMarginCoinMarginedConditionalOrders returns CM conditional orders of one symbol, or of every symbol
-// when the symbol is empty; a time range cannot exceed 7 days, which is also the default
-func (e *Exchange) GetAllPortfolioMarginCoinMarginedConditionalOrders(ctx context.Context, arg *PortfolioMarginCoinMarginedConditionalOrdersRequest) ([]PortfolioMarginCoinMarginedConditionalOrderRecordResponse, error) {
-	if err := common.NilGuard(arg); err != nil {
-		return nil, err
-	}
-	params := url.Values{}
-	f := portfolioMarginAllCoinMarginedConditionalOrderWithoutSymbolRate
-	if !arg.Symbol.IsEmpty() {
-		if err := e.portfolioMarginSymbolParam(params, arg.Symbol, asset.CoinMarginedFutures); err != nil {
-			return nil, err
-		}
-		f = portfolioMarginDefaultRate
-	}
-	if arg.StrategyID > 0 {
-		params.Set("strategyId", strconv.FormatUint(arg.StrategyID, 10))
-	}
-	if err := setTimeRangeParams(params, arg.StartTime, arg.EndTime); err != nil {
-		return nil, err
-	}
-	if arg.Limit > 0 {
-		params.Set("limit", strconv.FormatUint(arg.Limit, 10))
-	}
-	var resp []PortfolioMarginCoinMarginedConditionalOrderRecordResponse
-	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestFuturesSupplementary, http.MethodGet, "/papi/v1/cm/conditional/allOrders", params, f, &resp)
-}
-
 // GetAllPortfolioMarginCoinMarginedOrders returns active, cancelled and filled CM orders of a symbol or pair; cancelled
 // or expired orders without fills are not found three days after creation
 func (e *Exchange) GetAllPortfolioMarginCoinMarginedOrders(ctx context.Context, arg *PortfolioMarginCoinMarginedOrdersRequest) ([]PortfolioMarginCoinMarginedOrderDetailResponse, error) {
@@ -1136,21 +1015,6 @@ func (e *Exchange) GetAllPortfolioMarginCoinMarginedOrders(ctx context.Context, 
 	}
 	var resp []PortfolioMarginCoinMarginedOrderDetailResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestFuturesSupplementary, http.MethodGet, "/papi/v1/cm/allOrders", params, f, &resp)
-}
-
-// GetAllPortfolioMarginCoinMarginedOpenConditionalOrders returns the open CM conditional orders of one symbol, or of
-// every symbol when symbol is empty
-func (e *Exchange) GetAllPortfolioMarginCoinMarginedOpenConditionalOrders(ctx context.Context, symbol currency.Pair) ([]PortfolioMarginCoinMarginedConditionalOrderResponse, error) {
-	params := url.Values{}
-	f := portfolioMarginAllCoinMarginedOpenConditionalOrdersWithoutSymbolRate
-	if !symbol.IsEmpty() {
-		if err := e.portfolioMarginSymbolParam(params, symbol, asset.CoinMarginedFutures); err != nil {
-			return nil, err
-		}
-		f = portfolioMarginDefaultRate
-	}
-	var resp []PortfolioMarginCoinMarginedConditionalOrderResponse
-	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestFuturesSupplementary, http.MethodGet, "/papi/v1/cm/conditional/openOrders", params, f, &resp)
 }
 
 // GetAllPortfolioMarginCoinMarginedOpenOrders returns the open CM orders of a symbol or of a pair (such as BTCUSD, the
@@ -1232,28 +1096,6 @@ func (e *Exchange) GetAllPortfolioMarginUSDTMarginedOrders(ctx context.Context, 
 	}
 	var resp []PortfolioMarginUSDTMarginedOrderDetailResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestFuturesSupplementary, http.MethodGet, "/papi/v1/um/allOrders", params, portfolioMarginGetAllUSDTMarginedOrdersRate, &resp)
-}
-
-// GetPortfolioMarginCoinMarginedConditionalOrderHistory returns a triggered, cancelled or expired CM conditional order
-// identified by its strategy ID or client strategy ID; NEW orders are not found
-func (e *Exchange) GetPortfolioMarginCoinMarginedConditionalOrderHistory(ctx context.Context, symbol currency.Pair, strategyID uint64, newClientStrategyID string) (*PortfolioMarginCoinMarginedConditionalOrderHistoryResponse, error) {
-	params, err := e.portfolioMarginConditionalOrderParams(symbol, strategyID, newClientStrategyID)
-	if err != nil {
-		return nil, err
-	}
-	var resp *PortfolioMarginCoinMarginedConditionalOrderHistoryResponse
-	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestFuturesSupplementary, http.MethodGet, "/papi/v1/cm/conditional/orderHistory", params, portfolioMarginDefaultRate, &resp)
-}
-
-// GetOpenPortfolioMarginCoinMarginedConditionalOrder returns an open CM conditional order identified by its strategy ID
-// or client strategy ID
-func (e *Exchange) GetOpenPortfolioMarginCoinMarginedConditionalOrder(ctx context.Context, symbol currency.Pair, strategyID uint64, newClientStrategyID string) (*PortfolioMarginCoinMarginedConditionalOrderResponse, error) {
-	params, err := e.portfolioMarginConditionalOrderParams(symbol, strategyID, newClientStrategyID)
-	if err != nil {
-		return nil, err
-	}
-	var resp *PortfolioMarginCoinMarginedConditionalOrderResponse
-	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestFuturesSupplementary, http.MethodGet, "/papi/v1/cm/conditional/openOrder", params, portfolioMarginDefaultRate, &resp)
 }
 
 // GetPortfolioMarginCoinMarginedOpenOrder returns an open CM order identified by its order ID or client order ID;
@@ -1423,7 +1265,7 @@ func (e *Exchange) GetPortfolioMarginUSDTMarginedPositionAutoDeleveragingQuantil
 
 // NewPortfolioMarginUSDTMarginedAlgoOrder places a UM conditional order through the algo service, which replaced the
 // retired UM conditional order endpoints on 2026-04-28
-func (e *Exchange) NewPortfolioMarginUSDTMarginedAlgoOrder(ctx context.Context, arg *PortfolioMarginUSDTMarginedAlgoOrderRequest) (*PortfolioMarginUSDTMarginedAlgoOrderResponse, error) {
+func (e *Exchange) NewPortfolioMarginUSDTMarginedAlgoOrder(ctx context.Context, arg *PortfolioMarginUSDTMarginedAlgoOrderRequest) (*PortfolioMarginAlgoOrderResponse, error) {
 	if err := common.NilGuard(arg); err != nil {
 		return nil, err
 	}
@@ -1483,12 +1325,23 @@ func (e *Exchange) NewPortfolioMarginUSDTMarginedAlgoOrder(ctx context.Context, 
 	if !arg.GoodTillDate.IsZero() {
 		params.Set("goodTillDate", strconv.FormatInt(arg.GoodTillDate.UnixMilli(), 10))
 	}
-	var resp *PortfolioMarginUSDTMarginedAlgoOrderResponse
-	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestFuturesSupplementary, http.MethodPost, "/papi/v1/um/algo/order", params, portfolioMarginOrderRate, &resp)
+	var resp *PortfolioMarginAlgoOrderResponse
+	return resp, e.SendAuthHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestFuturesSupplementary, http.MethodPost, "/papi/v1/um/algo/order", params, portfolioMarginOrderRate, &resp)
 }
 
 // CancelPortfolioMarginUSDTMarginedAlgoOrder cancels an open UM algo order identified by its algo ID or client algo ID
-func (e *Exchange) CancelPortfolioMarginUSDTMarginedAlgoOrder(ctx context.Context, algoID uint64, clientAlgoID string) (*CancelPortfolioMarginUSDTMarginedAlgoOrderResponse, error) {
+func (e *Exchange) CancelPortfolioMarginUSDTMarginedAlgoOrder(ctx context.Context, algoID uint64, clientAlgoID string) (*CancelPortfolioMarginAlgoOrderResponse, error) {
+	params, err := portfolioMarginAlgoOrderIDParams(algoID, clientAlgoID)
+	if err != nil {
+		return nil, err
+	}
+	var resp *CancelPortfolioMarginAlgoOrderResponse
+	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestFuturesSupplementary, http.MethodDelete, "/papi/v1/um/algo/order", params, portfolioMarginDefaultRate, &resp)
+}
+
+// portfolioMarginAlgoOrderIDParams returns the parameters identifying a UM or CM algo order by its algo ID or client
+// algo ID
+func portfolioMarginAlgoOrderIDParams(algoID uint64, clientAlgoID string) (url.Values, error) {
 	if algoID == 0 && clientAlgoID == "" {
 		return nil, fmt.Errorf("%w: algoId or clientAlgoId is required", order.ErrOrderIDNotSet)
 	}
@@ -1499,8 +1352,7 @@ func (e *Exchange) CancelPortfolioMarginUSDTMarginedAlgoOrder(ctx context.Contex
 	if clientAlgoID != "" {
 		params.Set("clientAlgoId", clientAlgoID)
 	}
-	var resp *CancelPortfolioMarginUSDTMarginedAlgoOrderResponse
-	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestFuturesSupplementary, http.MethodDelete, "/papi/v1/um/algo/order", params, portfolioMarginDefaultRate, &resp)
+	return params, nil
 }
 
 // CancelAllPortfolioMarginUSDTMarginedAlgoOpenOrders cancels every open UM algo order of a symbol
@@ -1510,24 +1362,18 @@ func (e *Exchange) CancelAllPortfolioMarginUSDTMarginedAlgoOpenOrders(ctx contex
 
 // GetPortfolioMarginUSDTMarginedAlgoOrder returns a UM algo order identified by its algo ID or client algo ID. Binance
 // drops cancelled or expired orders without fills after three days, and every order after 90 days
-func (e *Exchange) GetPortfolioMarginUSDTMarginedAlgoOrder(ctx context.Context, algoID uint64, clientAlgoID string) (*PortfolioMarginUSDTMarginedAlgoOrderDetailResponse, error) {
-	if algoID == 0 && clientAlgoID == "" {
-		return nil, fmt.Errorf("%w: algoId or clientAlgoId is required", order.ErrOrderIDNotSet)
+func (e *Exchange) GetPortfolioMarginUSDTMarginedAlgoOrder(ctx context.Context, algoID uint64, clientAlgoID string) (*PortfolioMarginAlgoOrderDetailResponse, error) {
+	params, err := portfolioMarginAlgoOrderIDParams(algoID, clientAlgoID)
+	if err != nil {
+		return nil, err
 	}
-	params := url.Values{}
-	if algoID > 0 {
-		params.Set("algoId", strconv.FormatUint(algoID, 10))
-	}
-	if clientAlgoID != "" {
-		params.Set("clientAlgoId", clientAlgoID)
-	}
-	var resp *PortfolioMarginUSDTMarginedAlgoOrderDetailResponse
+	var resp *PortfolioMarginAlgoOrderDetailResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestFuturesSupplementary, http.MethodGet, "/papi/v1/um/algo/algoOrder", params, portfolioMarginDefaultRate, &resp)
 }
 
 // GetPortfolioMarginUSDTMarginedOpenAlgoOrders returns the open UM algo orders of a symbol, or of every symbol when
 // symbol is empty; algoType and algoID narrow them when set
-func (e *Exchange) GetPortfolioMarginUSDTMarginedOpenAlgoOrders(ctx context.Context, symbol currency.Pair, algoType AlgoType, algoID uint64) ([]PortfolioMarginUSDTMarginedAlgoOrderResponse, error) {
+func (e *Exchange) GetPortfolioMarginUSDTMarginedOpenAlgoOrders(ctx context.Context, symbol currency.Pair, algoType AlgoType, algoID uint64) ([]PortfolioMarginAlgoOrderResponse, error) {
 	params := url.Values{}
 	if err := e.portfolioMarginSymbolParam(params, symbol, asset.USDTMarginedFutures); err != nil {
 		return nil, err
@@ -1538,13 +1384,23 @@ func (e *Exchange) GetPortfolioMarginUSDTMarginedOpenAlgoOrders(ctx context.Cont
 	if algoID > 0 {
 		params.Set("algoId", strconv.FormatUint(algoID, 10))
 	}
-	var resp []PortfolioMarginUSDTMarginedAlgoOrderResponse
+	var resp []PortfolioMarginAlgoOrderResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestFuturesSupplementary, http.MethodGet, "/papi/v1/um/algo/openAlgoOrders", params, portfolioMarginDefaultRate, &resp)
 }
 
 // GetPortfolioMarginUSDTMarginedAlgoOrderHistory returns a symbol's UM algo orders whatever their status, from AlgoID
 // on when it is set
-func (e *Exchange) GetPortfolioMarginUSDTMarginedAlgoOrderHistory(ctx context.Context, arg *PortfolioMarginUSDTMarginedAlgoOrderHistoryRequest) ([]PortfolioMarginUSDTMarginedAlgoOrderDetailResponse, error) {
+func (e *Exchange) GetPortfolioMarginUSDTMarginedAlgoOrderHistory(ctx context.Context, arg *PortfolioMarginAlgoOrderHistoryRequest) ([]PortfolioMarginAlgoOrderDetailResponse, error) {
+	params, err := e.portfolioMarginAlgoOrderHistoryParams(arg, asset.USDTMarginedFutures)
+	if err != nil {
+		return nil, err
+	}
+	var resp []PortfolioMarginAlgoOrderDetailResponse
+	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestFuturesSupplementary, http.MethodGet, "/papi/v1/um/algo/allAlgoOrders", params, portfolioMarginGetUSDTMarginedAlgoOrderHistoryRate, &resp)
+}
+
+// portfolioMarginAlgoOrderHistoryParams validates and sets the parameters of a UM or CM algo order history query
+func (e *Exchange) portfolioMarginAlgoOrderHistoryParams(arg *PortfolioMarginAlgoOrderHistoryRequest, a asset.Item) (url.Values, error) {
 	if err := common.NilGuard(arg); err != nil {
 		return nil, err
 	}
@@ -1555,7 +1411,7 @@ func (e *Exchange) GetPortfolioMarginUSDTMarginedAlgoOrderHistory(ctx context.Co
 		return nil, err
 	}
 	params := url.Values{}
-	if err := e.portfolioMarginSymbolParam(params, arg.Symbol, asset.USDTMarginedFutures); err != nil {
+	if err := e.portfolioMarginSymbolParam(params, arg.Symbol, a); err != nil {
 		return nil, err
 	}
 	if arg.AlgoID > 0 {
@@ -1570,6 +1426,123 @@ func (e *Exchange) GetPortfolioMarginUSDTMarginedAlgoOrderHistory(ctx context.Co
 	if arg.Limit > 0 {
 		params.Set("limit", strconv.FormatUint(arg.Limit, 10))
 	}
-	var resp []PortfolioMarginUSDTMarginedAlgoOrderDetailResponse
-	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestFuturesSupplementary, http.MethodGet, "/papi/v1/um/algo/allAlgoOrders", params, portfolioMarginGetUSDTMarginedAlgoOrderHistoryRate, &resp)
+	return params, nil
+}
+
+// NewPortfolioMarginCoinMarginedAlgoOrder places a CM conditional order through the algo service, which replaces the CM
+// conditional order endpoints from 2026-12-16
+func (e *Exchange) NewPortfolioMarginCoinMarginedAlgoOrder(ctx context.Context, arg *PortfolioMarginCoinMarginedAlgoOrderRequest) (*PortfolioMarginAlgoOrderResponse, error) {
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
+	}
+	params, err := e.portfolioMarginNewFuturesOrderParams(arg.Symbol, asset.CoinMarginedFutures, arg.Side, string(arg.OrderType), arg.Price, string(arg.PriceMatch))
+	if err != nil {
+		return nil, err
+	}
+	if arg.AlgoType == "" {
+		return nil, errAlgoTypeRequired
+	}
+	if arg.ClosePosition && (arg.Quantity > 0 || arg.ReduceOnly) {
+		return nil, errClosePositionConflict
+	}
+	params.Set("algoType", string(arg.AlgoType))
+	if arg.PositionSide != "" {
+		params.Set("positionSide", string(arg.PositionSide))
+	}
+	if arg.TimeInForce != "" {
+		params.Set("timeInForce", string(arg.TimeInForce))
+	}
+	if arg.Quantity > 0 {
+		params.Set("quantity", strconv.FormatFloat(arg.Quantity, 'f', -1, 64))
+	}
+	if arg.TriggerPrice > 0 {
+		params.Set("triggerPrice", strconv.FormatFloat(arg.TriggerPrice, 'f', -1, 64))
+	}
+	if arg.WorkingType != "" {
+		params.Set("workingType", string(arg.WorkingType))
+	}
+	if arg.ClosePosition {
+		params.Set("closePosition", "true")
+	}
+	if arg.PriceProtect {
+		params.Set("priceProtect", "true")
+	}
+	if arg.ReduceOnly {
+		params.Set("reduceOnly", "true")
+	}
+	if arg.ActivatePrice > 0 {
+		params.Set("activatePrice", strconv.FormatFloat(arg.ActivatePrice, 'f', -1, 64))
+	}
+	if arg.CallbackRate > 0 {
+		params.Set("callbackRate", strconv.FormatFloat(arg.CallbackRate, 'f', -1, 64))
+	}
+	if arg.ClientAlgoID != "" {
+		params.Set("clientAlgoId", arg.ClientAlgoID)
+	}
+	if arg.NewOrderResponseType != "" {
+		params.Set("newOrderRespType", string(arg.NewOrderResponseType))
+	}
+	if arg.SelfTradePreventionMode != "" {
+		params.Set("selfTradePreventionMode", string(arg.SelfTradePreventionMode))
+	}
+	var resp *PortfolioMarginAlgoOrderResponse
+	return resp, e.SendAuthHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestFuturesSupplementary, http.MethodPost, "/papi/v1/cm/algo/order", params, portfolioMarginOrderRate, &resp)
+}
+
+// CancelPortfolioMarginCoinMarginedAlgoOrder cancels an open CM algo order identified by its algo ID or client algo ID
+func (e *Exchange) CancelPortfolioMarginCoinMarginedAlgoOrder(ctx context.Context, algoID uint64, clientAlgoID string) (*CancelPortfolioMarginAlgoOrderResponse, error) {
+	params, err := portfolioMarginAlgoOrderIDParams(algoID, clientAlgoID)
+	if err != nil {
+		return nil, err
+	}
+	var resp *CancelPortfolioMarginAlgoOrderResponse
+	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestFuturesSupplementary, http.MethodDelete, "/papi/v1/cm/algo/order", params, portfolioMarginDefaultRate, &resp)
+}
+
+// CancelAllPortfolioMarginCoinMarginedAlgoOpenOrders cancels every open CM algo order of a symbol
+func (e *Exchange) CancelAllPortfolioMarginCoinMarginedAlgoOpenOrders(ctx context.Context, symbol currency.Pair) (*SuccessResponse, error) {
+	return e.portfolioMarginCancelAllOpenOrders(ctx, "/papi/v1/cm/algo/allOpenOrders", symbol, asset.CoinMarginedFutures)
+}
+
+// GetPortfolioMarginCoinMarginedAlgoOrder returns a CM algo order identified by its algo ID or client algo ID. Binance
+// drops cancelled or expired orders without fills after three days, and every order after 90 days
+func (e *Exchange) GetPortfolioMarginCoinMarginedAlgoOrder(ctx context.Context, algoID uint64, clientAlgoID string) (*PortfolioMarginAlgoOrderDetailResponse, error) {
+	params, err := portfolioMarginAlgoOrderIDParams(algoID, clientAlgoID)
+	if err != nil {
+		return nil, err
+	}
+	var resp *PortfolioMarginAlgoOrderDetailResponse
+	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestFuturesSupplementary, http.MethodGet, "/papi/v1/cm/algo/algoOrder", params, portfolioMarginDefaultRate, &resp)
+}
+
+// GetPortfolioMarginCoinMarginedOpenAlgoOrders returns the open CM algo orders of a symbol, or of every symbol when
+// symbol is empty; algoType and algoID narrow them when set
+func (e *Exchange) GetPortfolioMarginCoinMarginedOpenAlgoOrders(ctx context.Context, symbol currency.Pair, algoType AlgoType, algoID uint64) ([]PortfolioMarginAlgoOrderResponse, error) {
+	params := url.Values{}
+	f := portfolioMarginAllCoinMarginedOpenAlgoOrdersWithoutSymbolRate
+	if !symbol.IsEmpty() {
+		if err := e.portfolioMarginSymbolParam(params, symbol, asset.CoinMarginedFutures); err != nil {
+			return nil, err
+		}
+		f = portfolioMarginDefaultRate
+	}
+	if algoType != "" {
+		params.Set("algoType", string(algoType))
+	}
+	if algoID > 0 {
+		params.Set("algoId", strconv.FormatUint(algoID, 10))
+	}
+	var resp []PortfolioMarginAlgoOrderResponse
+	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestFuturesSupplementary, http.MethodGet, "/papi/v1/cm/algo/openAlgoOrders", params, f, &resp)
+}
+
+// GetPortfolioMarginCoinMarginedAlgoOrderHistory returns a symbol's CM algo orders whatever their status, from AlgoID
+// on when it is set; a time range must be under 7 days, which is also the default
+func (e *Exchange) GetPortfolioMarginCoinMarginedAlgoOrderHistory(ctx context.Context, arg *PortfolioMarginAlgoOrderHistoryRequest) ([]PortfolioMarginAlgoOrderDetailResponse, error) {
+	params, err := e.portfolioMarginAlgoOrderHistoryParams(arg, asset.CoinMarginedFutures)
+	if err != nil {
+		return nil, err
+	}
+	var resp []PortfolioMarginAlgoOrderDetailResponse
+	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestFuturesSupplementary, http.MethodGet, "/papi/v1/cm/algo/allAlgoOrders", params, portfolioMarginGetCoinMarginedAlgoOrderHistoryRate, &resp)
 }

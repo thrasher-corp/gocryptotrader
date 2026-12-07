@@ -12695,6 +12695,319 @@
     }
    ]
   },
+  "/papi/v1/cm/algo/algoOrder": {
+   "GET": [
+    {
+     "data": {
+      "algoId": 3560321,
+      "clientAlgoId": "9fKq2RwZcM4sLxJ7bN1pDe",
+      "algoType": "CONDITIONAL",
+      "orderType": "STOP",
+      "symbol": "BTCUSD_PERP",
+      "side": "BUY",
+      "positionSide": "SHORT",
+      "timeInForce": "GTC",
+      "quantity": "3",
+      "algoStatus": "TRIGGERED",
+      "triggerPrice": "61000",
+      "price": "0",
+      "selfTradePreventionMode": "EXPIRE_TAKER",
+      "workingType": "MARK_PRICE",
+      "priceMatch": "QUEUE",
+      "closePosition": false,
+      "priceProtect": true,
+      "reduceOnly": false,
+      "createTime": 1797400800120,
+      "updateTime": 1797487200533,
+      "triggerTime": 1797487200500,
+      "goodTillDate": 0,
+      "actualOrderId": "132904817",
+      "actualPrice": "61049.9"
+     },
+     "queryString": "algoId=3560321\u0026recvWindow=5000\u0026signature=x\u0026timestamp=1",
+     "bodyParams": "",
+     "headers": {}
+    }
+   ]
+  },
+  "/papi/v1/cm/algo/allAlgoOrders": {
+   "GET": [
+    {
+     "data": [
+      {
+       "algoId": 3560321,
+       "clientAlgoId": "9fKq2RwZcM4sLxJ7bN1pDe",
+       "algoType": "CONDITIONAL",
+       "orderType": "STOP",
+       "symbol": "BTCUSD_PERP",
+       "side": "BUY",
+       "positionSide": "SHORT",
+       "timeInForce": "GTC",
+       "quantity": "3",
+       "algoStatus": "TRIGGERED",
+       "triggerPrice": "61000",
+       "price": "0",
+       "selfTradePreventionMode": "EXPIRE_TAKER",
+       "workingType": "MARK_PRICE",
+       "priceMatch": "QUEUE",
+       "closePosition": false,
+       "priceProtect": true,
+       "reduceOnly": false,
+       "createTime": 1797400800120,
+       "updateTime": 1797487200533,
+       "triggerTime": 1797487200500,
+       "goodTillDate": 0,
+       "actualOrderId": "132904817",
+       "actualPrice": "61049.9"
+      }
+     ],
+     "queryString": "algoId=3560321\u0026endTime=1744190254944\u0026limit=10\u0026recvWindow=5000\u0026signature=x\u0026startTime=1744103854944\u0026symbol=BTCUSD_PERP\u0026timestamp=1",
+     "bodyParams": "",
+     "headers": {}
+    }
+   ]
+  },
+  "/papi/v1/cm/algo/allOpenOrders": {
+   "DELETE": [
+    {
+     "data": {
+      "code": 200,
+      "msg": "The operation of cancel all open order is done."
+     },
+     "queryString": "recvWindow=5000\u0026signature=x\u0026symbol=BTCUSD_PERP\u0026timestamp=1",
+     "bodyParams": "",
+     "headers": {}
+    }
+   ]
+  },
+  "/papi/v1/cm/algo/openAlgoOrders": {
+   "GET": [
+    {
+     "data": [
+      {
+       "algoId": 3560321,
+       "clientAlgoId": "9fKq2RwZcM4sLxJ7bN1pDe",
+       "algoType": "CONDITIONAL",
+       "orderType": "STOP",
+       "symbol": "BTCUSD_PERP",
+       "side": "BUY",
+       "positionSide": "SHORT",
+       "timeInForce": "GTC",
+       "quantity": "3",
+       "algoStatus": "NEW",
+       "triggerPrice": "61000",
+       "price": "0",
+       "selfTradePreventionMode": "EXPIRE_TAKER",
+       "workingType": "MARK_PRICE",
+       "priceMatch": "QUEUE",
+       "closePosition": false,
+       "priceProtect": true,
+       "reduceOnly": false,
+       "createTime": 1797400800120,
+       "updateTime": 1797400800125,
+       "triggerTime": 0,
+       "goodTillDate": 0
+      }
+     ],
+     "queryString": "algoId=3560321\u0026algoType=CONDITIONAL\u0026recvWindow=5000\u0026signature=x\u0026symbol=BTCUSD_PERP\u0026timestamp=1",
+     "bodyParams": "",
+     "headers": {}
+    },
+    {
+     "data": [
+      {
+       "algoId": 3560321,
+       "clientAlgoId": "9fKq2RwZcM4sLxJ7bN1pDe",
+       "algoType": "CONDITIONAL",
+       "orderType": "STOP",
+       "symbol": "BTCUSD_PERP",
+       "side": "BUY",
+       "positionSide": "SHORT",
+       "timeInForce": "GTC",
+       "quantity": "3",
+       "algoStatus": "NEW",
+       "triggerPrice": "61000",
+       "price": "0",
+       "selfTradePreventionMode": "EXPIRE_TAKER",
+       "workingType": "MARK_PRICE",
+       "priceMatch": "QUEUE",
+       "closePosition": false,
+       "priceProtect": true,
+       "reduceOnly": false,
+       "createTime": 1797400800120,
+       "updateTime": 1797400800125,
+       "triggerTime": 0,
+       "goodTillDate": 0
+      },
+      {
+       "algoId": 1201876,
+       "clientAlgoId": "ethStop1",
+       "algoType": "CONDITIONAL",
+       "orderType": "STOP_MARKET",
+       "symbol": "ETHUSD_PERP",
+       "side": "SELL",
+       "positionSide": "BOTH",
+       "timeInForce": "GTC",
+       "quantity": "10",
+       "algoStatus": "NEW",
+       "triggerPrice": "2900",
+       "price": "0",
+       "selfTradePreventionMode": "NONE",
+       "workingType": "CONTRACT_PRICE",
+       "priceMatch": "NONE",
+       "closePosition": false,
+       "priceProtect": false,
+       "reduceOnly": false,
+       "createTime": 1797400800120,
+       "updateTime": 1797400800125,
+       "triggerTime": 0,
+       "goodTillDate": 0
+      }
+     ],
+     "queryString": "recvWindow=5000\u0026signature=x\u0026timestamp=1",
+     "bodyParams": "",
+     "headers": {}
+    }
+   ]
+  },
+  "/papi/v1/cm/algo/order": {
+   "DELETE": [
+    {
+     "data": {
+      "complete": true
+     },
+     "queryString": "algoId=3560301\u0026clientAlgoId=tpOrder1\u0026recvWindow=5000\u0026signature=x\u0026timestamp=1",
+     "bodyParams": "",
+     "headers": {}
+    }
+   ],
+   "POST": [
+    {
+     "data": {
+      "algoId": 3560301,
+      "clientAlgoId": "tpOrder1",
+      "algoType": "CONDITIONAL",
+      "orderType": "TAKE_PROFIT",
+      "symbol": "BTCUSD_PERP",
+      "side": "SELL",
+      "positionSide": "BOTH",
+      "timeInForce": "GTC",
+      "quantity": "2",
+      "algoStatus": "NEW",
+      "triggerPrice": "74000",
+      "price": "75000",
+      "selfTradePreventionMode": "EXPIRE_MAKER",
+      "workingType": "MARK_PRICE",
+      "priceMatch": "NONE",
+      "closePosition": false,
+      "priceProtect": true,
+      "reduceOnly": true,
+      "activatePrice": "",
+      "callbackRate": "",
+      "createTime": 1797400800120,
+      "updateTime": 1797400800120,
+      "triggerTime": 0,
+      "goodTillDate": 0
+     },
+     "queryString": "algoType=CONDITIONAL\u0026clientAlgoId=tpOrder1\u0026newOrderRespType=ACK\u0026positionSide=BOTH\u0026price=75000\u0026priceProtect=true\u0026quantity=2\u0026recvWindow=5000\u0026reduceOnly=true\u0026selfTradePreventionMode=EXPIRE_MAKER\u0026side=SELL\u0026signature=x\u0026symbol=BTCUSD_PERP\u0026timeInForce=GTC\u0026timestamp=1\u0026triggerPrice=74000\u0026type=TAKE_PROFIT\u0026workingType=MARK_PRICE",
+     "bodyParams": "",
+     "headers": {}
+    },
+    {
+     "data": {
+      "algoId": 3560302,
+      "clientAlgoId": "trailOrder1",
+      "algoType": "CONDITIONAL",
+      "orderType": "TRAILING_STOP_MARKET",
+      "symbol": "BTCUSD_PERP",
+      "side": "BUY",
+      "positionSide": "BOTH",
+      "timeInForce": "GTC",
+      "quantity": "1",
+      "algoStatus": "NEW",
+      "triggerPrice": "0",
+      "price": "0",
+      "selfTradePreventionMode": "NONE",
+      "workingType": "CONTRACT_PRICE",
+      "priceMatch": "NONE",
+      "closePosition": false,
+      "priceProtect": false,
+      "reduceOnly": false,
+      "activatePrice": "60000",
+      "callbackRate": "2",
+      "createTime": 1797400800120,
+      "updateTime": 1797400800120,
+      "triggerTime": 0,
+      "goodTillDate": 0
+     },
+     "queryString": "activatePrice=60000\u0026algoType=CONDITIONAL\u0026callbackRate=2\u0026quantity=1\u0026recvWindow=5000\u0026side=BUY\u0026signature=x\u0026symbol=BTCUSD_PERP\u0026timestamp=1\u0026type=TRAILING_STOP_MARKET",
+     "bodyParams": "",
+     "headers": {}
+    },
+    {
+     "data": {
+      "algoId": 3560303,
+      "clientAlgoId": "stopOrder1",
+      "algoType": "CONDITIONAL",
+      "orderType": "STOP_MARKET",
+      "symbol": "BTCUSD_PERP",
+      "side": "SELL",
+      "positionSide": "BOTH",
+      "timeInForce": "GTC",
+      "quantity": "0",
+      "algoStatus": "TRIGGERED",
+      "triggerPrice": "60000",
+      "price": "0",
+      "selfTradePreventionMode": "EXPIRE_MAKER",
+      "workingType": "CONTRACT_PRICE",
+      "priceMatch": "NONE",
+      "closePosition": true,
+      "priceProtect": false,
+      "reduceOnly": false,
+      "activatePrice": "",
+      "callbackRate": "",
+      "createTime": 1797400800120,
+      "updateTime": 1797400800120,
+      "triggerTime": 1797400800150,
+      "goodTillDate": 0
+     },
+     "queryString": "algoType=CONDITIONAL\u0026closePosition=true\u0026recvWindow=5000\u0026side=SELL\u0026signature=x\u0026symbol=BTCUSD_PERP\u0026timestamp=1\u0026triggerPrice=60000\u0026type=STOP_MARKET",
+     "bodyParams": "",
+     "headers": {}
+    },
+    {
+     "data": {
+      "algoId": 3560304,
+      "clientAlgoId": "queueStop1",
+      "algoType": "CONDITIONAL",
+      "orderType": "STOP",
+      "symbol": "BTCUSD_PERP",
+      "side": "BUY",
+      "positionSide": "BOTH",
+      "timeInForce": "GTC",
+      "quantity": "1",
+      "algoStatus": "NEW",
+      "triggerPrice": "62000",
+      "price": "0",
+      "selfTradePreventionMode": "NONE",
+      "workingType": "CONTRACT_PRICE",
+      "priceMatch": "QUEUE",
+      "closePosition": false,
+      "priceProtect": false,
+      "reduceOnly": false,
+      "activatePrice": "",
+      "callbackRate": "",
+      "createTime": 1797400800120,
+      "updateTime": 1797400800120,
+      "triggerTime": 0,
+      "goodTillDate": 0
+     },
+     "queryString": "algoType=CONDITIONAL\u0026priceMatch=QUEUE\u0026quantity=1\u0026recvWindow=5000\u0026side=BUY\u0026signature=x\u0026symbol=BTCUSD_PERP\u0026timestamp=1\u0026triggerPrice=62000\u0026type=STOP",
+     "bodyParams": "",
+     "headers": {}
+    }
+   ]
+  },
   "/papi/v1/cm/allOpenOrders": {
    "DELETE": [
     {
@@ -12748,199 +13061,6 @@
       "takerCommissionRate": "0.00040"
      },
      "queryString": "recvWindow=5000\u0026signature=x\u0026symbol=BTCUSD_PERP\u0026timestamp=1",
-     "bodyParams": "",
-     "headers": {}
-    }
-   ]
-  },
-  "/papi/v1/cm/conditional/allOpenOrders": {
-   "DELETE": [
-    {
-     "data": {
-      "code": "200",
-      "msg": "The operation of cancel all conditional open order is done."
-     },
-     "queryString": "recvWindow=5000\u0026signature=x\u0026symbol=BTCUSD_PERP\u0026timestamp=1",
-     "bodyParams": "",
-     "headers": {}
-    }
-   ]
-  },
-  "/papi/v1/cm/conditional/allOrders": {
-   "GET": [
-    {
-     "data": [
-      {
-       "newClientStrategyId": "abc",
-       "strategyId": 123445,
-       "strategyStatus": "TRIGGERED",
-       "strategyType": "TRAILING_STOP_MARKET",
-       "origQty": "0.40",
-       "price": "9500",
-       "reduceOnly": true,
-       "side": "BUY",
-       "positionSide": "BOTH",
-       "stopPrice": "9300",
-       "symbol": "BTCUSD_PERP",
-       "bookTime": 1566818724710,
-       "updateTime": 1566818724722,
-       "timeInForce": "GTC",
-       "activatePrice": "9020",
-       "priceRate": "0.3",
-       "orderId": 12123343534,
-       "status": "NEW",
-       "triggerTime": 1566818724750,
-       "type": "MARKET"
-      }
-     ],
-     "queryString": "endTime=1744190254944\u0026limit=10\u0026recvWindow=5000\u0026signature=x\u0026startTime=1744103854944\u0026strategyId=123445\u0026symbol=BTCUSD_PERP\u0026timestamp=1",
-     "bodyParams": "",
-     "headers": {}
-    }
-   ]
-  },
-  "/papi/v1/cm/conditional/openOrder": {
-   "GET": [
-    {
-     "data": {
-      "newClientStrategyId": "abc",
-      "strategyId": 1234,
-      "strategyStatus": "NEW",
-      "strategyType": "TRAILING_STOP_MARKET",
-      "origQty": "0.40",
-      "price": "9500",
-      "reduceOnly": true,
-      "side": "BUY",
-      "positionSide": "BOTH",
-      "stopPrice": "9300",
-      "symbol": "BTCUSD_PERP",
-      "bookTime": 1566818724710,
-      "updateTime": 1566818724722,
-      "timeInForce": "GTC",
-      "activatePrice": "9020",
-      "priceRate": "0.3"
-     },
-     "queryString": "recvWindow=5000\u0026signature=x\u0026strategyId=1234\u0026symbol=BTCUSD_PERP\u0026timestamp=1",
-     "bodyParams": "",
-     "headers": {}
-    }
-   ]
-  },
-  "/papi/v1/cm/conditional/openOrders": {
-   "GET": [
-    {
-     "data": [
-      {
-       "newClientStrategyId": "abc",
-       "strategyId": 123445,
-       "strategyStatus": "NEW",
-       "strategyType": "TRAILING_STOP_MARKET",
-       "origQty": "0.40",
-       "price": "9500",
-       "reduceOnly": true,
-       "side": "BUY",
-       "positionSide": "BOTH",
-       "stopPrice": "9300",
-       "symbol": "BTCUSD_PERP",
-       "bookTime": 1566818724710,
-       "updateTime": 1566818724722,
-       "timeInForce": "GTC",
-       "activatePrice": "9020",
-       "priceRate": "0.3"
-      }
-     ],
-     "queryString": "recvWindow=5000\u0026signature=x\u0026symbol=BTCUSD_PERP\u0026timestamp=1",
-     "bodyParams": "",
-     "headers": {}
-    }
-   ]
-  },
-  "/papi/v1/cm/conditional/order": {
-   "DELETE": [
-    {
-     "data": {
-      "newClientStrategyId": "myOrder1",
-      "strategyId": 1231231,
-      "strategyStatus": "CANCELED",
-      "strategyType": "TRAILING_STOP_MARKET",
-      "origQty": "11",
-      "price": "9500",
-      "reduceOnly": true,
-      "side": "BUY",
-      "positionSide": "BOTH",
-      "stopPrice": "9300",
-      "symbol": "BTCUSD_PERP",
-      "timeInForce": "GTC",
-      "activatePrice": "9020",
-      "priceRate": "0.3",
-      "bookTime": 1566818724710,
-      "updateTime": 1566818724722,
-      "workingType": "CONTRACT_PRICE",
-      "priceProtect": true
-     },
-     "queryString": "newClientStrategyId=myOrder1\u0026recvWindow=5000\u0026signature=x\u0026strategyId=1231231\u0026symbol=BTCUSD_PERP\u0026timestamp=1",
-     "bodyParams": "",
-     "headers": {}
-    }
-   ],
-   "POST": [
-    {
-     "data": {
-      "newClientStrategyId": "testOrder",
-      "strategyId": 123445,
-      "strategyStatus": "NEW",
-      "strategyType": "TRAILING_STOP_MARKET",
-      "origQty": "1",
-      "price": "9500",
-      "reduceOnly": true,
-      "side": "BUY",
-      "positionSide": "BOTH",
-      "stopPrice": "9300",
-      "symbol": "BTCUSD_PERP",
-      "pair": "BTCUSD",
-      "timeInForce": "GTC",
-      "activatePrice": "9020",
-      "priceRate": "0.3",
-      "bookTime": 1566818724710,
-      "updateTime": 1566818724722,
-      "workingType": "MARK_PRICE",
-      "priceProtect": true
-     },
-     "queryString": "activationPrice=9020\u0026callbackRate=0.3\u0026newClientStrategyId=testOrder\u0026positionSide=BOTH\u0026price=9500\u0026priceProtect=true\u0026quantity=1\u0026recvWindow=5000\u0026reduceOnly=true\u0026side=BUY\u0026signature=x\u0026stopPrice=9300\u0026strategyType=TRAILING_STOP_MARKET\u0026symbol=BTCUSD_PERP\u0026timeInForce=GTC\u0026timestamp=1\u0026workingType=MARK_PRICE",
-     "bodyParams": "",
-     "headers": {}
-    }
-   ]
-  },
-  "/papi/v1/cm/conditional/orderHistory": {
-   "GET": [
-    {
-     "data": {
-      "newClientStrategyId": "abc",
-      "strategyId": 123432423,
-      "strategyStatus": "TRIGGERED",
-      "strategyType": "TRAILING_STOP_MARKET",
-      "origQty": "0.40",
-      "price": "9500",
-      "reduceOnly": true,
-      "side": "BUY",
-      "positionSide": "BOTH",
-      "stopPrice": "9300",
-      "symbol": "BTCUSD_PERP",
-      "bookTime": 1566818724710,
-      "updateTime": 1566818724722,
-      "timeInForce": "GTC",
-      "activatePrice": "9020",
-      "priceRate": "0.3",
-      "orderId": 12123343534,
-      "status": "NEW",
-      "triggerTime": 1566818724750,
-      "type": "MARKET",
-      "workingType": "CONTRACT_PRICE",
-      "priceProtect": true,
-      "priceMatch": "NONE"
-     },
-     "queryString": "newClientStrategyId=abc\u0026recvWindow=5000\u0026signature=x\u0026strategyId=123432423\u0026symbol=BTCUSD_PERP\u0026timestamp=1",
      "bodyParams": "",
      "headers": {}
     }

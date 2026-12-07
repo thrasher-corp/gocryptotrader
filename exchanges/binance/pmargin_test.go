@@ -1,6 +1,11 @@
 package binance
 
 import (
+	"context"
+	"io"
+	"net/http"
+	"net/url"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -9,6 +14,8 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/exchange/order/limits"
+	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	"github.com/thrasher-corp/gocryptotrader/types"
@@ -963,28 +970,6 @@ func TestGetPortfolioMarginUSDTMarginedNotionalAndLeverageBrackets(t *testing.T)
 	assert.NotEmpty(t, result, "GetPortfolioMarginUSDTMarginedNotionalAndLeverageBrackets should return brackets")
 }
 
-func TestCancelAllPortfolioMarginCoinMarginedOpenConditionalOrders(t *testing.T) {
-	t.Parallel()
-	_, err := e.CancelAllPortfolioMarginCoinMarginedOpenConditionalOrders(t.Context(), currency.EMPTYPAIR)
-	require.ErrorIs(t, err, currency.ErrCurrencyPairEmpty, "CancelAllPortfolioMarginCoinMarginedOpenConditionalOrders must reject an empty symbol")
-
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-		ensureTradablePairs(t)
-	}
-	result, err := e.CancelAllPortfolioMarginCoinMarginedOpenConditionalOrders(t.Context(), coinmTradablePair)
-	require.NoError(t, err, "CancelAllPortfolioMarginCoinMarginedOpenConditionalOrders must not error")
-	if mockTests {
-		exp := &SuccessResponse{
-			Code:    200,
-			Message: "The operation of cancel all conditional open order is done.",
-		}
-		assert.Equal(t, exp, result, "CancelAllPortfolioMarginCoinMarginedOpenConditionalOrders should decode every field")
-		return
-	}
-	assert.NotEmpty(t, result.Message, "CancelAllPortfolioMarginCoinMarginedOpenConditionalOrders should return a message")
-}
-
 func TestCancelAllPortfolioMarginCoinMarginedOrders(t *testing.T) {
 	t.Parallel()
 	_, err := e.CancelAllPortfolioMarginCoinMarginedOrders(t.Context(), currency.EMPTYPAIR)
@@ -1027,109 +1012,6 @@ func TestCancelAllPortfolioMarginUSDTMarginedOrders(t *testing.T) {
 		return
 	}
 	assert.NotEmpty(t, result.Message, "CancelAllPortfolioMarginUSDTMarginedOrders should return a message")
-}
-
-func TestNewPortfolioMarginCoinMarginedConditionalOrder(t *testing.T) {
-	t.Parallel()
-	_, err := e.NewPortfolioMarginCoinMarginedConditionalOrder(t.Context(), nil)
-	require.ErrorIs(t, err, common.ErrNilPointer, "NewPortfolioMarginCoinMarginedConditionalOrder must reject a nil request")
-	arg := &PortfolioMarginCoinMarginedConditionalOrderRequest{PositionSide: "LONG"}
-	_, err = e.NewPortfolioMarginCoinMarginedConditionalOrder(t.Context(), arg)
-	require.ErrorIs(t, err, currency.ErrCurrencyPairEmpty, "NewPortfolioMarginCoinMarginedConditionalOrder must reject an empty symbol")
-	arg.Symbol = currency.NewPairWithDelimiter("BTCUSD", "PERP", currency.UnderscoreDelimiter)
-	_, err = e.NewPortfolioMarginCoinMarginedConditionalOrder(t.Context(), arg)
-	require.ErrorIs(t, err, order.ErrSideIsInvalid, "NewPortfolioMarginCoinMarginedConditionalOrder must reject an invalid side")
-	arg.Side = order.Buy
-	_, err = e.NewPortfolioMarginCoinMarginedConditionalOrder(t.Context(), arg)
-	require.ErrorIs(t, err, errStrategyTypeRequired, "NewPortfolioMarginCoinMarginedConditionalOrder must reject an empty strategy type")
-
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-		ensureTradablePairs(t)
-	}
-	result, err := e.NewPortfolioMarginCoinMarginedConditionalOrder(t.Context(), &PortfolioMarginCoinMarginedConditionalOrderRequest{
-		Symbol:              coinmTradablePair,
-		Side:                order.Buy,
-		PositionSide:        "BOTH",
-		StrategyType:        "TRAILING_STOP_MARKET",
-		TimeInForce:         "GTC",
-		Quantity:            1,
-		ReduceOnly:          true,
-		Price:               9500,
-		WorkingType:         "MARK_PRICE",
-		PriceProtect:        true,
-		NewClientStrategyID: "testOrder",
-		StopPrice:           9300,
-		ActivationPrice:     9020,
-		CallbackRate:        0.3,
-	})
-	require.NoError(t, err, "NewPortfolioMarginCoinMarginedConditionalOrder must not error")
-	if mockTests {
-		exp := &NewPortfolioMarginCoinMarginedConditionalOrderResponse{
-			NewClientStrategyID: "testOrder",
-			StrategyID:          123445,
-			StrategyStatus:      "NEW",
-			StrategyType:        "TRAILING_STOP_MARKET",
-			OriginalQuantity:    1,
-			Price:               9500,
-			ReduceOnly:          true,
-			Side:                "BUY",
-			PositionSide:        "BOTH",
-			StopPrice:           9300,
-			Symbol:              "BTCUSD_PERP",
-			TimeInForce:         "GTC",
-			ActivatePrice:       9020,
-			PriceRate:           0.3,
-			BookTime:            types.Time(time.UnixMilli(1566818724710)),
-			UpdateTime:          types.Time(time.UnixMilli(1566818724722)),
-			Pair:                "BTCUSD",
-			WorkingType:         "MARK_PRICE",
-			PriceProtect:        true,
-		}
-		assert.Equal(t, exp, result, "NewPortfolioMarginCoinMarginedConditionalOrder should decode every field")
-		return
-	}
-	assert.NotZero(t, result.StrategyID, "NewPortfolioMarginCoinMarginedConditionalOrder should return a strategy ID")
-}
-
-func TestCancelPortfolioMarginCoinMarginedConditionalOrder(t *testing.T) {
-	t.Parallel()
-	_, err := e.CancelPortfolioMarginCoinMarginedConditionalOrder(t.Context(), currency.EMPTYPAIR, 1231231, "")
-	require.ErrorIs(t, err, currency.ErrCurrencyPairEmpty, "CancelPortfolioMarginCoinMarginedConditionalOrder must reject an empty symbol")
-	_, err = e.CancelPortfolioMarginCoinMarginedConditionalOrder(t.Context(), currency.NewPairWithDelimiter("BTCUSD", "PERP", currency.UnderscoreDelimiter), 0, "")
-	require.ErrorIs(t, err, order.ErrOrderIDNotSet, "CancelPortfolioMarginCoinMarginedConditionalOrder must reject a request without a strategy ID")
-
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-		ensureTradablePairs(t)
-	}
-	result, err := e.CancelPortfolioMarginCoinMarginedConditionalOrder(t.Context(), coinmTradablePair, 1231231, "myOrder1")
-	require.NoError(t, err, "CancelPortfolioMarginCoinMarginedConditionalOrder must not error")
-	if mockTests {
-		exp := &CancelPortfolioMarginCoinMarginedConditionalOrderResponse{
-			NewClientStrategyID: "myOrder1",
-			StrategyID:          1231231,
-			StrategyStatus:      "CANCELED",
-			StrategyType:        "TRAILING_STOP_MARKET",
-			OriginalQuantity:    11,
-			Price:               9500,
-			ReduceOnly:          true,
-			Side:                "BUY",
-			PositionSide:        "BOTH",
-			StopPrice:           9300,
-			Symbol:              "BTCUSD_PERP",
-			TimeInForce:         "GTC",
-			ActivatePrice:       9020,
-			PriceRate:           0.3,
-			BookTime:            types.Time(time.UnixMilli(1566818724710)),
-			UpdateTime:          types.Time(time.UnixMilli(1566818724722)),
-			WorkingType:         "CONTRACT_PRICE",
-			PriceProtect:        true,
-		}
-		assert.Equal(t, exp, result, "CancelPortfolioMarginCoinMarginedConditionalOrder should decode every field")
-		return
-	}
-	assert.NotZero(t, result.StrategyID, "CancelPortfolioMarginCoinMarginedConditionalOrder should return the strategy ID")
 }
 
 func TestGetPortfolioMarginCoinMarginedOrder(t *testing.T) {
@@ -2106,51 +1988,6 @@ func TestGetPortfolioMarginMarginAccountTradeList(t *testing.T) {
 	assert.NotNil(t, result, "GetPortfolioMarginMarginAccountTradeList should return trades")
 }
 
-func TestGetAllPortfolioMarginCoinMarginedConditionalOrders(t *testing.T) {
-	t.Parallel()
-	_, err := e.GetAllPortfolioMarginCoinMarginedConditionalOrders(t.Context(), nil)
-	require.ErrorIs(t, err, common.ErrNilPointer, "GetAllPortfolioMarginCoinMarginedConditionalOrders must reject a nil request")
-	startTime, endTime := getTime()
-	_, err = e.GetAllPortfolioMarginCoinMarginedConditionalOrders(t.Context(), &PortfolioMarginCoinMarginedConditionalOrdersRequest{StartTime: endTime, EndTime: startTime})
-	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetAllPortfolioMarginCoinMarginedConditionalOrders must reject a start time after the end time")
-
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-		ensureTradablePairs(t)
-	}
-	result, err := e.GetAllPortfolioMarginCoinMarginedConditionalOrders(t.Context(), &PortfolioMarginCoinMarginedConditionalOrdersRequest{Symbol: coinmTradablePair, StrategyID: 123445, StartTime: startTime, EndTime: endTime, Limit: 10})
-	require.NoError(t, err, "GetAllPortfolioMarginCoinMarginedConditionalOrders must not error")
-	if mockTests {
-		exp := []PortfolioMarginCoinMarginedConditionalOrderRecordResponse{
-			{
-				NewClientStrategyID: "abc",
-				StrategyID:          123445,
-				StrategyStatus:      "TRIGGERED",
-				StrategyType:        "TRAILING_STOP_MARKET",
-				OriginalQuantity:    0.4,
-				Price:               9500,
-				ReduceOnly:          true,
-				Side:                "BUY",
-				PositionSide:        "BOTH",
-				StopPrice:           9300,
-				Symbol:              "BTCUSD_PERP",
-				TimeInForce:         "GTC",
-				ActivatePrice:       9020,
-				PriceRate:           0.3,
-				BookTime:            types.Time(time.UnixMilli(1566818724710)),
-				UpdateTime:          types.Time(time.UnixMilli(1566818724722)),
-				OrderID:             12123343534,
-				Status:              "NEW",
-				TriggerTime:         types.Time(time.UnixMilli(1566818724750)),
-				Type:                "MARKET",
-			},
-		}
-		assert.Equal(t, exp, result, "GetAllPortfolioMarginCoinMarginedConditionalOrders should decode every field")
-		return
-	}
-	assert.NotNil(t, result, "GetAllPortfolioMarginCoinMarginedConditionalOrders should return orders")
-}
-
 func TestGetAllPortfolioMarginCoinMarginedOrders(t *testing.T) {
 	t.Parallel()
 	_, err := e.GetAllPortfolioMarginCoinMarginedOrders(t.Context(), nil)
@@ -2194,41 +2031,6 @@ func TestGetAllPortfolioMarginCoinMarginedOrders(t *testing.T) {
 		return
 	}
 	assert.NotNil(t, result, "GetAllPortfolioMarginCoinMarginedOrders should return orders")
-}
-
-func TestGetAllPortfolioMarginCoinMarginedOpenConditionalOrders(t *testing.T) {
-	t.Parallel()
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-		ensureTradablePairs(t)
-	}
-	result, err := e.GetAllPortfolioMarginCoinMarginedOpenConditionalOrders(t.Context(), coinmTradablePair)
-	require.NoError(t, err, "GetAllPortfolioMarginCoinMarginedOpenConditionalOrders must not error")
-	if mockTests {
-		exp := []PortfolioMarginCoinMarginedConditionalOrderResponse{
-			{
-				NewClientStrategyID: "abc",
-				StrategyID:          123445,
-				StrategyStatus:      "NEW",
-				StrategyType:        "TRAILING_STOP_MARKET",
-				OriginalQuantity:    0.4,
-				Price:               9500,
-				ReduceOnly:          true,
-				Side:                "BUY",
-				PositionSide:        "BOTH",
-				StopPrice:           9300,
-				Symbol:              "BTCUSD_PERP",
-				TimeInForce:         "GTC",
-				ActivatePrice:       9020,
-				PriceRate:           0.3,
-				BookTime:            types.Time(time.UnixMilli(1566818724710)),
-				UpdateTime:          types.Time(time.UnixMilli(1566818724722)),
-			},
-		}
-		assert.Equal(t, exp, result, "GetAllPortfolioMarginCoinMarginedOpenConditionalOrders should decode every field")
-		return
-	}
-	assert.NotNil(t, result, "GetAllPortfolioMarginCoinMarginedOpenConditionalOrders should return orders")
 }
 
 func TestGetAllPortfolioMarginCoinMarginedOpenOrders(t *testing.T) {
@@ -2399,89 +2201,6 @@ func TestGetAllPortfolioMarginUSDTMarginedOrders(t *testing.T) {
 		return
 	}
 	assert.NotNil(t, result, "GetAllPortfolioMarginUSDTMarginedOrders should return orders")
-}
-
-func TestGetPortfolioMarginCoinMarginedConditionalOrderHistory(t *testing.T) {
-	t.Parallel()
-	_, err := e.GetPortfolioMarginCoinMarginedConditionalOrderHistory(t.Context(), currency.EMPTYPAIR, 123432423, "abc")
-	require.ErrorIs(t, err, currency.ErrCurrencyPairEmpty, "GetPortfolioMarginCoinMarginedConditionalOrderHistory must reject an empty symbol")
-	_, err = e.GetPortfolioMarginCoinMarginedConditionalOrderHistory(t.Context(), currency.NewPairWithDelimiter("BTCUSD", "PERP", currency.UnderscoreDelimiter), 0, "")
-	require.ErrorIs(t, err, order.ErrOrderIDNotSet, "GetPortfolioMarginCoinMarginedConditionalOrderHistory must reject a request without a strategy ID")
-
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-		ensureTradablePairs(t)
-	}
-	result, err := e.GetPortfolioMarginCoinMarginedConditionalOrderHistory(t.Context(), coinmTradablePair, 123432423, "abc")
-	require.NoError(t, err, "GetPortfolioMarginCoinMarginedConditionalOrderHistory must not error")
-	if mockTests {
-		exp := &PortfolioMarginCoinMarginedConditionalOrderHistoryResponse{
-			NewClientStrategyID: "abc",
-			StrategyID:          123432423,
-			StrategyStatus:      "TRIGGERED",
-			StrategyType:        "TRAILING_STOP_MARKET",
-			OriginalQuantity:    0.4,
-			Price:               9500,
-			ReduceOnly:          true,
-			Side:                "BUY",
-			PositionSide:        "BOTH",
-			StopPrice:           9300,
-			Symbol:              "BTCUSD_PERP",
-			TimeInForce:         "GTC",
-			ActivatePrice:       9020,
-			PriceRate:           0.3,
-			BookTime:            types.Time(time.UnixMilli(1566818724710)),
-			UpdateTime:          types.Time(time.UnixMilli(1566818724722)),
-			OrderID:             12123343534,
-			Status:              "NEW",
-			TriggerTime:         types.Time(time.UnixMilli(1566818724750)),
-			Type:                "MARKET",
-			WorkingType:         "CONTRACT_PRICE",
-			PriceProtect:        true,
-			PriceMatch:          "NONE",
-		}
-		assert.Equal(t, exp, result, "GetPortfolioMarginCoinMarginedConditionalOrderHistory should decode every field")
-		return
-	}
-	assert.NotZero(t, result.StrategyID, "GetPortfolioMarginCoinMarginedConditionalOrderHistory should return the strategy ID")
-}
-
-func TestGetOpenPortfolioMarginCoinMarginedConditionalOrder(t *testing.T) {
-	t.Parallel()
-	_, err := e.GetOpenPortfolioMarginCoinMarginedConditionalOrder(t.Context(), currency.EMPTYPAIR, 1234, "")
-	require.ErrorIs(t, err, currency.ErrCurrencyPairEmpty, "GetOpenPortfolioMarginCoinMarginedConditionalOrder must reject an empty symbol")
-	_, err = e.GetOpenPortfolioMarginCoinMarginedConditionalOrder(t.Context(), currency.NewPairWithDelimiter("BTCUSD", "PERP", currency.UnderscoreDelimiter), 0, "")
-	require.ErrorIs(t, err, order.ErrOrderIDNotSet, "GetOpenPortfolioMarginCoinMarginedConditionalOrder must reject a request without a strategy ID")
-
-	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-		ensureTradablePairs(t)
-	}
-	result, err := e.GetOpenPortfolioMarginCoinMarginedConditionalOrder(t.Context(), coinmTradablePair, 1234, "")
-	require.NoError(t, err, "GetOpenPortfolioMarginCoinMarginedConditionalOrder must not error")
-	if mockTests {
-		exp := &PortfolioMarginCoinMarginedConditionalOrderResponse{
-			NewClientStrategyID: "abc",
-			StrategyID:          1234,
-			StrategyStatus:      "NEW",
-			StrategyType:        "TRAILING_STOP_MARKET",
-			OriginalQuantity:    0.4,
-			Price:               9500,
-			ReduceOnly:          true,
-			Side:                "BUY",
-			PositionSide:        "BOTH",
-			StopPrice:           9300,
-			Symbol:              "BTCUSD_PERP",
-			TimeInForce:         "GTC",
-			ActivatePrice:       9020,
-			PriceRate:           0.3,
-			BookTime:            types.Time(time.UnixMilli(1566818724710)),
-			UpdateTime:          types.Time(time.UnixMilli(1566818724722)),
-		}
-		assert.Equal(t, exp, result, "GetOpenPortfolioMarginCoinMarginedConditionalOrder should decode every field")
-		return
-	}
-	assert.NotZero(t, result.StrategyID, "GetOpenPortfolioMarginCoinMarginedConditionalOrder should return the strategy ID")
 }
 
 func TestGetPortfolioMarginCoinMarginedOpenOrder(t *testing.T) {
@@ -2904,6 +2623,33 @@ func TestGetPortfolioMarginUSDTMarginedPositionAutoDeleveragingQuantileEstimatio
 	assert.NotNil(t, result, "GetPortfolioMarginUSDTMarginedPositionAutoDeleveragingQuantileEstimation should return quantiles")
 }
 
+// newStalledRequestExchange returns an exchange whose portfolio margin requests reach a test server that holds the
+// first one until the client gives up on it and refuses any later one, with the count of requests the server received
+func newStalledRequestExchange(t *testing.T, method, path string) (*Exchange, *atomic.Int64) {
+	t.Helper()
+	requests := new(atomic.Int64)
+	ex := newTestServerExchange(t, func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, method, r.Method, "the stalled request should use its endpoint's method")
+		assert.Equal(t, path, r.URL.Path, "the stalled request should reach its endpoint")
+		// The server notices the client giving up, which ends the request's context, only once the body is read
+		_, err := io.Copy(io.Discard, r.Body)
+		assert.NoError(t, err, "reading the request body should not error")
+		if requests.Add(1) == 1 {
+			select {
+			case <-r.Context().Done():
+			case <-time.After(10 * time.Second):
+			}
+			return
+		}
+		w.WriteHeader(http.StatusBadRequest)
+	})
+	serverURL, err := ex.API.Endpoints.GetURL(exchange.RestSpotSupplementary)
+	require.NoError(t, err, "GetURL must not error")
+	require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestFuturesSupplementary.String(), serverURL), "SetRunningURL must not error")
+	require.NoError(t, ex.SetHTTPClientTimeout(2*time.Second), "SetHTTPClientTimeout must not error")
+	return ex, requests
+}
+
 func TestNewPortfolioMarginUSDTMarginedAlgoOrder(t *testing.T) {
 	t.Parallel()
 	_, err := e.NewPortfolioMarginUSDTMarginedAlgoOrder(t.Context(), nil)
@@ -2939,6 +2685,14 @@ func TestNewPortfolioMarginUSDTMarginedAlgoOrder(t *testing.T) {
 	_, err = e.NewPortfolioMarginUSDTMarginedAlgoOrder(t.Context(), arg)
 	require.ErrorIs(t, err, errClosePositionConflict, "NewPortfolioMarginUSDTMarginedAlgoOrder must reject closePosition with reduceOnly")
 
+	t.Run("timed-out order is sent once", func(t *testing.T) {
+		t.Parallel()
+		ex, requests := newStalledRequestExchange(t, http.MethodPost, "/papi/v1/um/algo/order")
+		_, err := ex.NewPortfolioMarginUSDTMarginedAlgoOrder(t.Context(), &PortfolioMarginUSDTMarginedAlgoOrderRequest{AlgoType: "CONDITIONAL", Symbol: currency.NewBTCUSDT(), Side: order.Sell, OrderType: "STOP_MARKET", TriggerPrice: 60000, ClosePosition: true})
+		assert.ErrorIs(t, err, context.DeadlineExceeded, "NewPortfolioMarginUSDTMarginedAlgoOrder should return the timeout")
+		assert.Equal(t, int64(1), requests.Load(), "NewPortfolioMarginUSDTMarginedAlgoOrder should send a timed-out order once")
+	})
+
 	if !mockTests {
 		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
 		ensureTradablePairs(t)
@@ -2946,12 +2700,12 @@ func TestNewPortfolioMarginUSDTMarginedAlgoOrder(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		arg  *PortfolioMarginUSDTMarginedAlgoOrderRequest
-		exp  *PortfolioMarginUSDTMarginedAlgoOrderResponse
+		exp  *PortfolioMarginAlgoOrderResponse
 	}{
 		{
 			name: "takeProfit",
 			arg:  &PortfolioMarginUSDTMarginedAlgoOrderRequest{AlgoType: "CONDITIONAL", Symbol: usdtmTradablePair, Side: order.Sell, PositionSide: "BOTH", OrderType: "TAKE_PROFIT", TimeInForce: "GTD", Quantity: 0.01, Price: 75000, TriggerPrice: 74000, WorkingType: "MARK_PRICE", PriceProtect: true, ReduceOnly: true, ClientAlgoID: "tpOrder1", NewOrderResponseType: "ACK", SelfTradePreventionMode: "EXPIRE_MAKER", GoodTillDate: time.UnixMilli(1750500000000)},
-			exp: &PortfolioMarginUSDTMarginedAlgoOrderResponse{
+			exp: &PortfolioMarginAlgoOrderResponse{
 				AlgoID:                  2146760,
 				ClientAlgoID:            "tpOrder1",
 				AlgoType:                "CONDITIONAL",
@@ -2977,7 +2731,7 @@ func TestNewPortfolioMarginUSDTMarginedAlgoOrder(t *testing.T) {
 		{
 			name: "trailingStopMarket",
 			arg:  &PortfolioMarginUSDTMarginedAlgoOrderRequest{AlgoType: "CONDITIONAL", Symbol: usdtmTradablePair, Side: order.Sell, OrderType: "TRAILING_STOP_MARKET", Quantity: 0.01, ActivatePrice: 76000, CallbackRate: 1},
-			exp: &PortfolioMarginUSDTMarginedAlgoOrderResponse{
+			exp: &PortfolioMarginAlgoOrderResponse{
 				AlgoID:                  2146761,
 				ClientAlgoID:            "trailOrder1",
 				AlgoType:                "CONDITIONAL",
@@ -3000,7 +2754,7 @@ func TestNewPortfolioMarginUSDTMarginedAlgoOrder(t *testing.T) {
 		{
 			name: "closePosition",
 			arg:  &PortfolioMarginUSDTMarginedAlgoOrderRequest{AlgoType: "CONDITIONAL", Symbol: usdtmTradablePair, Side: order.Sell, OrderType: "STOP_MARKET", TriggerPrice: 60000, ClosePosition: true},
-			exp: &PortfolioMarginUSDTMarginedAlgoOrderResponse{
+			exp: &PortfolioMarginAlgoOrderResponse{
 				AlgoID:                  2146762,
 				ClientAlgoID:            "stopOrder1",
 				AlgoType:                "CONDITIONAL",
@@ -3045,7 +2799,7 @@ func TestCancelPortfolioMarginUSDTMarginedAlgoOrder(t *testing.T) {
 	result, err := e.CancelPortfolioMarginUSDTMarginedAlgoOrder(t.Context(), 2146760, "tpOrder1")
 	require.NoError(t, err, "CancelPortfolioMarginUSDTMarginedAlgoOrder must not error")
 	if mockTests {
-		exp := &CancelPortfolioMarginUSDTMarginedAlgoOrderResponse{
+		exp := &CancelPortfolioMarginAlgoOrderResponse{
 			Complete: true,
 		}
 		assert.Equal(t, exp, result, "CancelPortfolioMarginUSDTMarginedAlgoOrder should decode every field")
@@ -3070,8 +2824,8 @@ func TestCancelAllPortfolioMarginUSDTMarginedAlgoOpenOrders(t *testing.T) {
 }
 
 // umAlgoOrderDetail is the UM algo order the algo order fixtures return
-func umAlgoOrderDetail() PortfolioMarginUSDTMarginedAlgoOrderDetailResponse {
-	return PortfolioMarginUSDTMarginedAlgoOrderDetailResponse{
+func umAlgoOrderDetail() PortfolioMarginAlgoOrderDetailResponse {
+	return PortfolioMarginAlgoOrderDetailResponse{
 		AlgoID:                  2146760,
 		ClientAlgoID:            "6B2I9XVcJpCjqPAJ4YoFX7",
 		AlgoType:                "CONDITIONAL",
@@ -3123,7 +2877,7 @@ func TestGetPortfolioMarginUSDTMarginedOpenAlgoOrders(t *testing.T) {
 	result, err := e.GetPortfolioMarginUSDTMarginedOpenAlgoOrders(t.Context(), currency.NewBTCUSDT(), "CONDITIONAL", 2146760)
 	require.NoError(t, err, "GetPortfolioMarginUSDTMarginedOpenAlgoOrders must not error")
 	if mockTests {
-		exp := []PortfolioMarginUSDTMarginedAlgoOrderResponse{{
+		exp := []PortfolioMarginAlgoOrderResponse{{
 			AlgoID:                  2146760,
 			ClientAlgoID:            "6B2I9XVcJpCjqPAJ4YoFX7",
 			AlgoType:                "CONDITIONAL",
@@ -3155,18 +2909,399 @@ func TestGetPortfolioMarginUSDTMarginedAlgoOrderHistory(t *testing.T) {
 	t.Parallel()
 	_, err := e.GetPortfolioMarginUSDTMarginedAlgoOrderHistory(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetPortfolioMarginUSDTMarginedAlgoOrderHistory must reject a nil request")
-	_, err = e.GetPortfolioMarginUSDTMarginedAlgoOrderHistory(t.Context(), &PortfolioMarginUSDTMarginedAlgoOrderHistoryRequest{})
+	_, err = e.GetPortfolioMarginUSDTMarginedAlgoOrderHistory(t.Context(), &PortfolioMarginAlgoOrderHistoryRequest{})
 	require.ErrorIs(t, err, currency.ErrCurrencyPairEmpty, "GetPortfolioMarginUSDTMarginedAlgoOrderHistory must reject an empty symbol")
 	startTime, endTime := getTime()
-	_, err = e.GetPortfolioMarginUSDTMarginedAlgoOrderHistory(t.Context(), &PortfolioMarginUSDTMarginedAlgoOrderHistoryRequest{Symbol: currency.NewBTCUSDT(), StartTime: endTime, EndTime: startTime})
+	_, err = e.GetPortfolioMarginUSDTMarginedAlgoOrderHistory(t.Context(), &PortfolioMarginAlgoOrderHistoryRequest{Symbol: currency.NewBTCUSDT(), StartTime: endTime, EndTime: startTime})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetPortfolioMarginUSDTMarginedAlgoOrderHistory must reject a start time after the end time")
 
 	if !mockTests {
 		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
 	}
-	result, err := e.GetPortfolioMarginUSDTMarginedAlgoOrderHistory(t.Context(), &PortfolioMarginUSDTMarginedAlgoOrderHistoryRequest{Symbol: currency.NewBTCUSDT(), AlgoID: 2146760, StartTime: startTime, EndTime: endTime, Limit: 10})
+	result, err := e.GetPortfolioMarginUSDTMarginedAlgoOrderHistory(t.Context(), &PortfolioMarginAlgoOrderHistoryRequest{Symbol: currency.NewBTCUSDT(), AlgoID: 2146760, StartTime: startTime, EndTime: endTime, Limit: 10})
 	require.NoError(t, err, "GetPortfolioMarginUSDTMarginedAlgoOrderHistory must not error")
 	if mockTests {
-		assert.Equal(t, []PortfolioMarginUSDTMarginedAlgoOrderDetailResponse{umAlgoOrderDetail()}, result, "GetPortfolioMarginUSDTMarginedAlgoOrderHistory should decode every field")
+		assert.Equal(t, []PortfolioMarginAlgoOrderDetailResponse{umAlgoOrderDetail()}, result, "GetPortfolioMarginUSDTMarginedAlgoOrderHistory should decode every field")
+	}
+}
+
+func TestNewPortfolioMarginCoinMarginedAlgoOrder(t *testing.T) {
+	t.Parallel()
+	_, err := e.NewPortfolioMarginCoinMarginedAlgoOrder(t.Context(), nil)
+	require.ErrorIs(t, err, common.ErrNilPointer, "NewPortfolioMarginCoinMarginedAlgoOrder must reject a nil request")
+	arg := &PortfolioMarginCoinMarginedAlgoOrderRequest{TriggerPrice: 74000}
+	_, err = e.NewPortfolioMarginCoinMarginedAlgoOrder(t.Context(), arg)
+	require.ErrorIs(t, err, currency.ErrCurrencyPairEmpty, "NewPortfolioMarginCoinMarginedAlgoOrder must reject an empty symbol")
+	arg.Symbol = currency.NewPairWithDelimiter("BTCUSD", "PERP", currency.UnderscoreDelimiter)
+	_, err = e.NewPortfolioMarginCoinMarginedAlgoOrder(t.Context(), arg)
+	require.ErrorIs(t, err, order.ErrSideIsInvalid, "NewPortfolioMarginCoinMarginedAlgoOrder must reject an invalid side")
+	arg.Side = order.Sell
+	_, err = e.NewPortfolioMarginCoinMarginedAlgoOrder(t.Context(), arg)
+	require.ErrorIs(t, err, order.ErrTypeIsInvalid, "NewPortfolioMarginCoinMarginedAlgoOrder must reject an empty order type")
+	arg.OrderType = "TAKE_PROFIT"
+	arg.Price = 75000
+	arg.PriceMatch = "QUEUE"
+	_, err = e.NewPortfolioMarginCoinMarginedAlgoOrder(t.Context(), arg)
+	require.ErrorIs(t, err, errPriceMatchWithPrice, "NewPortfolioMarginCoinMarginedAlgoOrder must reject a price with priceMatch")
+	arg.PriceMatch = ""
+	_, err = e.NewPortfolioMarginCoinMarginedAlgoOrder(t.Context(), arg)
+	require.ErrorIs(t, err, errAlgoTypeRequired, "NewPortfolioMarginCoinMarginedAlgoOrder must reject an empty algo type")
+	arg.AlgoType = "CONDITIONAL"
+	arg.ClosePosition = true
+	arg.Quantity = 2
+	_, err = e.NewPortfolioMarginCoinMarginedAlgoOrder(t.Context(), arg)
+	require.ErrorIs(t, err, errClosePositionConflict, "NewPortfolioMarginCoinMarginedAlgoOrder must reject closePosition with a quantity")
+	arg.Quantity = 0
+	arg.ReduceOnly = true
+	_, err = e.NewPortfolioMarginCoinMarginedAlgoOrder(t.Context(), arg)
+	require.ErrorIs(t, err, errClosePositionConflict, "NewPortfolioMarginCoinMarginedAlgoOrder must reject closePosition with reduceOnly")
+
+	t.Run("timed-out order is sent once", func(t *testing.T) {
+		t.Parallel()
+		ex, requests := newStalledRequestExchange(t, http.MethodPost, "/papi/v1/cm/algo/order")
+		_, err := ex.NewPortfolioMarginCoinMarginedAlgoOrder(t.Context(), &PortfolioMarginCoinMarginedAlgoOrderRequest{AlgoType: "CONDITIONAL", Symbol: currency.NewPairWithDelimiter("BTCUSD", "PERP", currency.UnderscoreDelimiter), Side: order.Sell, OrderType: "STOP_MARKET", TriggerPrice: 60000, ClosePosition: true})
+		assert.ErrorIs(t, err, context.DeadlineExceeded, "NewPortfolioMarginCoinMarginedAlgoOrder should return the timeout")
+		assert.Equal(t, int64(1), requests.Load(), "NewPortfolioMarginCoinMarginedAlgoOrder should send a timed-out order once")
+	})
+
+	if !mockTests {
+		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
+		ensureTradablePairs(t)
+	}
+	for _, tc := range []struct {
+		name string
+		arg  *PortfolioMarginCoinMarginedAlgoOrderRequest
+		exp  *PortfolioMarginAlgoOrderResponse
+	}{
+		{
+			name: "takeProfit",
+			arg:  &PortfolioMarginCoinMarginedAlgoOrderRequest{AlgoType: "CONDITIONAL", Symbol: coinmTradablePair, Side: order.Sell, PositionSide: "BOTH", OrderType: "TAKE_PROFIT", TimeInForce: "GTC", Quantity: 2, Price: 75000, TriggerPrice: 74000, WorkingType: "MARK_PRICE", PriceProtect: true, ReduceOnly: true, ClientAlgoID: "tpOrder1", NewOrderResponseType: "ACK", SelfTradePreventionMode: "EXPIRE_MAKER"},
+			exp: &PortfolioMarginAlgoOrderResponse{
+				AlgoID:                  3560301,
+				ClientAlgoID:            "tpOrder1",
+				AlgoType:                "CONDITIONAL",
+				OrderType:               "TAKE_PROFIT",
+				Symbol:                  "BTCUSD_PERP",
+				Side:                    "SELL",
+				PositionSide:            "BOTH",
+				TimeInForce:             "GTC",
+				Quantity:                2,
+				AlgoStatus:              "NEW",
+				TriggerPrice:            74000,
+				Price:                   75000,
+				SelfTradePreventionMode: "EXPIRE_MAKER",
+				WorkingType:             "MARK_PRICE",
+				PriceMatch:              "NONE",
+				PriceProtect:            true,
+				ReduceOnly:              true,
+				CreateTime:              types.Time(time.UnixMilli(1797400800120)),
+				UpdateTime:              types.Time(time.UnixMilli(1797400800120)),
+			},
+		},
+		{
+			name: "trailingStopMarket",
+			arg:  &PortfolioMarginCoinMarginedAlgoOrderRequest{AlgoType: "CONDITIONAL", Symbol: coinmTradablePair, Side: order.Buy, OrderType: "TRAILING_STOP_MARKET", Quantity: 1, ActivatePrice: 60000, CallbackRate: 2},
+			exp: &PortfolioMarginAlgoOrderResponse{
+				AlgoID:                  3560302,
+				ClientAlgoID:            "trailOrder1",
+				AlgoType:                "CONDITIONAL",
+				OrderType:               "TRAILING_STOP_MARKET",
+				Symbol:                  "BTCUSD_PERP",
+				Side:                    "BUY",
+				PositionSide:            "BOTH",
+				TimeInForce:             "GTC",
+				Quantity:                1,
+				AlgoStatus:              "NEW",
+				SelfTradePreventionMode: "NONE",
+				WorkingType:             "CONTRACT_PRICE",
+				PriceMatch:              "NONE",
+				ActivatePrice:           60000,
+				CallbackRate:            2,
+				CreateTime:              types.Time(time.UnixMilli(1797400800120)),
+				UpdateTime:              types.Time(time.UnixMilli(1797400800120)),
+			},
+		},
+		{
+			name: "closePosition",
+			arg:  &PortfolioMarginCoinMarginedAlgoOrderRequest{AlgoType: "CONDITIONAL", Symbol: coinmTradablePair, Side: order.Sell, OrderType: "STOP_MARKET", TriggerPrice: 60000, ClosePosition: true},
+			exp: &PortfolioMarginAlgoOrderResponse{
+				AlgoID:                  3560303,
+				ClientAlgoID:            "stopOrder1",
+				AlgoType:                "CONDITIONAL",
+				OrderType:               "STOP_MARKET",
+				Symbol:                  "BTCUSD_PERP",
+				Side:                    "SELL",
+				PositionSide:            "BOTH",
+				TimeInForce:             "GTC",
+				AlgoStatus:              "TRIGGERED",
+				TriggerPrice:            60000,
+				SelfTradePreventionMode: "EXPIRE_MAKER",
+				WorkingType:             "CONTRACT_PRICE",
+				PriceMatch:              "NONE",
+				ClosePosition:           true,
+				CreateTime:              types.Time(time.UnixMilli(1797400800120)),
+				UpdateTime:              types.Time(time.UnixMilli(1797400800120)),
+				TriggerTime:             types.Time(time.UnixMilli(1797400800150)),
+			},
+		},
+		{
+			name: "priceMatch",
+			arg:  &PortfolioMarginCoinMarginedAlgoOrderRequest{AlgoType: "CONDITIONAL", Symbol: coinmTradablePair, Side: order.Buy, OrderType: "STOP", Quantity: 1, TriggerPrice: 62000, PriceMatch: "QUEUE"},
+			exp: &PortfolioMarginAlgoOrderResponse{
+				AlgoID:                  3560304,
+				ClientAlgoID:            "queueStop1",
+				AlgoType:                "CONDITIONAL",
+				OrderType:               "STOP",
+				Symbol:                  "BTCUSD_PERP",
+				Side:                    "BUY",
+				PositionSide:            "BOTH",
+				TimeInForce:             "GTC",
+				Quantity:                1,
+				AlgoStatus:              "NEW",
+				TriggerPrice:            62000,
+				SelfTradePreventionMode: "NONE",
+				WorkingType:             "CONTRACT_PRICE",
+				PriceMatch:              "QUEUE",
+				CreateTime:              types.Time(time.UnixMilli(1797400800120)),
+				UpdateTime:              types.Time(time.UnixMilli(1797400800120)),
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			result, err := e.NewPortfolioMarginCoinMarginedAlgoOrder(t.Context(), tc.arg)
+			require.NoError(t, err, "NewPortfolioMarginCoinMarginedAlgoOrder must not error")
+			if mockTests {
+				assert.Equal(t, tc.exp, result, "NewPortfolioMarginCoinMarginedAlgoOrder should decode every field")
+				return
+			}
+			assert.NotZero(t, result.AlgoID, "NewPortfolioMarginCoinMarginedAlgoOrder should return an algo ID")
+		})
+	}
+}
+
+func TestCancelPortfolioMarginCoinMarginedAlgoOrder(t *testing.T) {
+	t.Parallel()
+	_, err := e.CancelPortfolioMarginCoinMarginedAlgoOrder(t.Context(), 0, "")
+	require.ErrorIs(t, err, order.ErrOrderIDNotSet, "CancelPortfolioMarginCoinMarginedAlgoOrder must reject a request without an algo ID")
+
+	if !mockTests {
+		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
+	}
+	result, err := e.CancelPortfolioMarginCoinMarginedAlgoOrder(t.Context(), 3560301, "tpOrder1")
+	require.NoError(t, err, "CancelPortfolioMarginCoinMarginedAlgoOrder must not error")
+	if mockTests {
+		assert.Equal(t, &CancelPortfolioMarginAlgoOrderResponse{Complete: true}, result, "CancelPortfolioMarginCoinMarginedAlgoOrder should decode every field")
+		return
+	}
+	assert.True(t, result.Complete, "CancelPortfolioMarginCoinMarginedAlgoOrder should complete")
+}
+
+func TestCancelAllPortfolioMarginCoinMarginedAlgoOpenOrders(t *testing.T) {
+	t.Parallel()
+	_, err := e.CancelAllPortfolioMarginCoinMarginedAlgoOpenOrders(t.Context(), currency.EMPTYPAIR)
+	require.ErrorIs(t, err, currency.ErrCurrencyPairEmpty, "CancelAllPortfolioMarginCoinMarginedAlgoOpenOrders must reject an empty symbol")
+
+	t.Run("cancels the algo orders alone", func(t *testing.T) {
+		t.Parallel()
+		ex := newTradingTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+			assert.Equal(t, http.MethodDelete, r.Method, "the request should delete orders")
+			assert.Equal(t, "/papi/v1/cm/algo/allOpenOrders", r.URL.Path, "the request should cancel the open algo orders rather than the regular ones")
+			_, err := w.Write([]byte(`{"code":200,"msg":"The operation of cancel all open order is done."}`))
+			assert.NoError(t, err, "Write should not error")
+		})
+		_, err := ex.CancelAllPortfolioMarginCoinMarginedAlgoOpenOrders(t.Context(), currency.NewPairWithDelimiter("BTCUSD", "PERP", currency.UnderscoreDelimiter))
+		require.NoError(t, err, "CancelAllPortfolioMarginCoinMarginedAlgoOpenOrders must not error")
+	})
+
+	if !mockTests {
+		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
+		ensureTradablePairs(t)
+	}
+	result, err := e.CancelAllPortfolioMarginCoinMarginedAlgoOpenOrders(t.Context(), coinmTradablePair)
+	require.NoError(t, err, "CancelAllPortfolioMarginCoinMarginedAlgoOpenOrders must not error")
+	if mockTests {
+		assert.Equal(t, &SuccessResponse{Code: 200, Message: "The operation of cancel all open order is done."}, result, "CancelAllPortfolioMarginCoinMarginedAlgoOpenOrders should decode every field")
+	}
+}
+
+// cmAlgoOrderOpen is the open CM algo order the open algo order fixtures return
+func cmAlgoOrderOpen() PortfolioMarginAlgoOrderResponse {
+	return PortfolioMarginAlgoOrderResponse{
+		AlgoID:                  3560321,
+		ClientAlgoID:            "9fKq2RwZcM4sLxJ7bN1pDe",
+		AlgoType:                "CONDITIONAL",
+		OrderType:               "STOP",
+		Symbol:                  "BTCUSD_PERP",
+		Side:                    "BUY",
+		PositionSide:            "SHORT",
+		TimeInForce:             "GTC",
+		Quantity:                3,
+		AlgoStatus:              "NEW",
+		TriggerPrice:            61000,
+		SelfTradePreventionMode: "EXPIRE_TAKER",
+		WorkingType:             "MARK_PRICE",
+		PriceMatch:              "QUEUE",
+		PriceProtect:            true,
+		CreateTime:              types.Time(time.UnixMilli(1797400800120)),
+		UpdateTime:              types.Time(time.UnixMilli(1797400800125)),
+	}
+}
+
+// cmAlgoOrderTriggered is the CM algo order the order and history fixtures return once its trigger placed an order
+func cmAlgoOrderTriggered() PortfolioMarginAlgoOrderDetailResponse {
+	exp := PortfolioMarginAlgoOrderDetailResponse{
+		PortfolioMarginAlgoOrderResponse: cmAlgoOrderOpen(),
+		ActualOrderID:                    "132904817",
+		ActualPrice:                      61049.9,
+	}
+	exp.AlgoStatus = "TRIGGERED"
+	exp.UpdateTime = types.Time(time.UnixMilli(1797487200533))
+	exp.TriggerTime = types.Time(time.UnixMilli(1797487200500))
+	return exp
+}
+
+func TestGetPortfolioMarginCoinMarginedAlgoOrder(t *testing.T) {
+	t.Parallel()
+	_, err := e.GetPortfolioMarginCoinMarginedAlgoOrder(t.Context(), 0, "")
+	require.ErrorIs(t, err, order.ErrOrderIDNotSet, "GetPortfolioMarginCoinMarginedAlgoOrder must reject a request without an algo ID")
+
+	if !mockTests {
+		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
+	}
+	result, err := e.GetPortfolioMarginCoinMarginedAlgoOrder(t.Context(), 3560321, "")
+	require.NoError(t, err, "GetPortfolioMarginCoinMarginedAlgoOrder must not error")
+	if mockTests {
+		exp := cmAlgoOrderTriggered()
+		assert.Equal(t, &exp, result, "GetPortfolioMarginCoinMarginedAlgoOrder should decode every field")
+	}
+}
+
+func TestGetPortfolioMarginCoinMarginedOpenAlgoOrders(t *testing.T) {
+	t.Parallel()
+	if !mockTests {
+		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
+		ensureTradablePairs(t)
+	}
+	for _, tc := range []struct {
+		name     string
+		symbol   currency.Pair
+		algoType AlgoType
+		algoID   uint64
+		exp      []PortfolioMarginAlgoOrderResponse
+	}{
+		{name: "symbol", symbol: coinmTradablePair, algoType: "CONDITIONAL", algoID: 3560321, exp: []PortfolioMarginAlgoOrderResponse{cmAlgoOrderOpen()}},
+		{
+			name: "every symbol",
+			exp: []PortfolioMarginAlgoOrderResponse{cmAlgoOrderOpen(), {
+				AlgoID:                  1201876,
+				ClientAlgoID:            "ethStop1",
+				AlgoType:                "CONDITIONAL",
+				OrderType:               "STOP_MARKET",
+				Symbol:                  "ETHUSD_PERP",
+				Side:                    "SELL",
+				PositionSide:            "BOTH",
+				TimeInForce:             "GTC",
+				Quantity:                10,
+				AlgoStatus:              "NEW",
+				TriggerPrice:            2900,
+				SelfTradePreventionMode: "NONE",
+				WorkingType:             "CONTRACT_PRICE",
+				PriceMatch:              "NONE",
+				CreateTime:              types.Time(time.UnixMilli(1797400800120)),
+				UpdateTime:              types.Time(time.UnixMilli(1797400800125)),
+			}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			result, err := e.GetPortfolioMarginCoinMarginedOpenAlgoOrders(t.Context(), tc.symbol, tc.algoType, tc.algoID)
+			require.NoError(t, err, "GetPortfolioMarginCoinMarginedOpenAlgoOrders must not error")
+			if mockTests {
+				assert.Equal(t, tc.exp, result, "GetPortfolioMarginCoinMarginedOpenAlgoOrders should decode every field")
+			}
+		})
+	}
+}
+
+func TestGetPortfolioMarginCoinMarginedAlgoOrderHistory(t *testing.T) {
+	t.Parallel()
+	_, err := e.GetPortfolioMarginCoinMarginedAlgoOrderHistory(t.Context(), nil)
+	require.ErrorIs(t, err, common.ErrNilPointer, "GetPortfolioMarginCoinMarginedAlgoOrderHistory must reject a nil request")
+	_, err = e.GetPortfolioMarginCoinMarginedAlgoOrderHistory(t.Context(), &PortfolioMarginAlgoOrderHistoryRequest{})
+	require.ErrorIs(t, err, currency.ErrCurrencyPairEmpty, "GetPortfolioMarginCoinMarginedAlgoOrderHistory must reject an empty symbol")
+	startTime, endTime := getTime()
+	_, err = e.GetPortfolioMarginCoinMarginedAlgoOrderHistory(t.Context(), &PortfolioMarginAlgoOrderHistoryRequest{Symbol: currency.NewPairWithDelimiter("BTCUSD", "PERP", currency.UnderscoreDelimiter), StartTime: endTime, EndTime: startTime})
+	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetPortfolioMarginCoinMarginedAlgoOrderHistory must reject a start time after the end time")
+
+	if !mockTests {
+		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
+		ensureTradablePairs(t)
+	}
+	result, err := e.GetPortfolioMarginCoinMarginedAlgoOrderHistory(t.Context(), &PortfolioMarginAlgoOrderHistoryRequest{Symbol: coinmTradablePair, AlgoID: 3560321, StartTime: startTime, EndTime: endTime, Limit: 10})
+	require.NoError(t, err, "GetPortfolioMarginCoinMarginedAlgoOrderHistory must not error")
+	if mockTests {
+		assert.Equal(t, []PortfolioMarginAlgoOrderDetailResponse{cmAlgoOrderTriggered()}, result, "GetPortfolioMarginCoinMarginedAlgoOrderHistory should decode every field")
+	}
+}
+
+func TestPortfolioMarginAlgoOrderIDParams(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name         string
+		algoID       uint64
+		clientAlgoID string
+		exp          url.Values
+		err          error
+	}{
+		{name: "no ID", err: order.ErrOrderIDNotSet},
+		{name: "algo ID", algoID: 3560301, exp: url.Values{"algoId": {"3560301"}}},
+		{name: "client algo ID", clientAlgoID: "tpOrder1", exp: url.Values{"clientAlgoId": {"tpOrder1"}}},
+		{name: "both IDs", algoID: 3560301, clientAlgoID: "tpOrder1", exp: url.Values{"algoId": {"3560301"}, "clientAlgoId": {"tpOrder1"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			params, err := portfolioMarginAlgoOrderIDParams(tc.algoID, tc.clientAlgoID)
+			require.ErrorIs(t, err, tc.err, "portfolioMarginAlgoOrderIDParams must return the expected error")
+			assert.Equal(t, tc.exp, params, "portfolioMarginAlgoOrderIDParams should return the expected parameters")
+		})
+	}
+}
+
+func TestPortfolioMarginAlgoOrderHistoryParams(t *testing.T) {
+	t.Parallel()
+	cmPair := currency.NewPairWithDelimiter("BTCUSD", "PERP", currency.UnderscoreDelimiter)
+	startTime, endTime := time.UnixMilli(1744103854944), time.UnixMilli(1744190254944)
+	for _, tc := range []struct {
+		name string
+		arg  *PortfolioMarginAlgoOrderHistoryRequest
+		a    asset.Item
+		exp  url.Values
+		err  error
+	}{
+		{name: "nil request", a: asset.CoinMarginedFutures, err: common.ErrNilPointer},
+		{name: "empty symbol", arg: &PortfolioMarginAlgoOrderHistoryRequest{AlgoID: 3560321}, a: asset.CoinMarginedFutures, err: currency.ErrCurrencyPairEmpty},
+		{name: "start after end", arg: &PortfolioMarginAlgoOrderHistoryRequest{Symbol: cmPair, StartTime: endTime, EndTime: startTime}, a: asset.CoinMarginedFutures, err: common.ErrStartAfterEnd},
+		{name: "symbol alone", arg: &PortfolioMarginAlgoOrderHistoryRequest{Symbol: cmPair}, a: asset.CoinMarginedFutures, exp: url.Values{"symbol": {"BTCUSD_PERP"}}},
+		{name: "start time alone", arg: &PortfolioMarginAlgoOrderHistoryRequest{Symbol: cmPair, StartTime: startTime}, a: asset.CoinMarginedFutures, exp: url.Values{"symbol": {"BTCUSD_PERP"}, "startTime": {"1744103854944"}}},
+		{
+			name: "CM every parameter",
+			arg:  &PortfolioMarginAlgoOrderHistoryRequest{Symbol: cmPair, AlgoID: 3560321, StartTime: startTime, EndTime: endTime, Limit: 1000},
+			a:    asset.CoinMarginedFutures,
+			exp:  url.Values{"symbol": {"BTCUSD_PERP"}, "algoId": {"3560321"}, "startTime": {"1744103854944"}, "endTime": {"1744190254944"}, "limit": {"1000"}},
+		},
+		{
+			name: "UM every parameter",
+			arg:  &PortfolioMarginAlgoOrderHistoryRequest{Symbol: currency.NewBTCUSDT(), AlgoID: 2146760, StartTime: startTime, EndTime: endTime, Limit: 10},
+			a:    asset.USDTMarginedFutures,
+			exp:  url.Values{"symbol": {"BTCUSDT"}, "algoId": {"2146760"}, "startTime": {"1744103854944"}, "endTime": {"1744190254944"}, "limit": {"10"}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			params, err := e.portfolioMarginAlgoOrderHistoryParams(tc.arg, tc.a)
+			require.ErrorIs(t, err, tc.err, "portfolioMarginAlgoOrderHistoryParams must return the expected error")
+			assert.Equal(t, tc.exp, params, "portfolioMarginAlgoOrderHistoryParams should return the expected parameters")
+		})
 	}
 }

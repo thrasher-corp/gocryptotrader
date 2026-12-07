@@ -72,9 +72,8 @@ type PortfolioMarginPositionModeResponse struct {
 
 // SuccessResponse holds the code and message returned by portfolio margin endpoints that only report success
 type SuccessResponse struct {
-	// Code is quoted by the cancel all CM open conditional orders endpoint and bare everywhere else
-	Code    types.Number `json:"code"`
-	Message string       `json:"msg"`
+	Code    int64  `json:"code"` // 200 on success; Binance's error codes are negative
+	Message string `json:"msg"`
 }
 
 // PortfolioMarginUSDTMarginedInitialLeverageResponse holds a USDⓈ-M symbol's initial leverage after a change
@@ -387,65 +386,6 @@ type PortfolioMarginUSDTMarginedNotionalBracket struct {
 	NotionalFloor          float64 `json:"notionalFloor"`
 	MaintenanceMarginRatio float64 `json:"maintMarginRatio"`
 	Cumulative             float64 `json:"cum"` // auxiliary number for quick maintenance margin calculation
-}
-
-// PortfolioMarginCoinMarginedConditionalOrderRequest holds the parameters for a new CM conditional order
-type PortfolioMarginCoinMarginedConditionalOrderRequest struct {
-	Symbol currency.Pair
-	Side   order.Side
-	// PositionSide is BOTH in one-way mode and LONG or SHORT in hedge mode, where it is required
-	PositionSide PositionSide
-	// StrategyType is STOP, STOP_MARKET, TAKE_PROFIT, TAKE_PROFIT_MARKET or TRAILING_STOP_MARKET
-	StrategyType OrderType
-	TimeInForce  TimeInForce
-	Quantity     float64
-	ReduceOnly   bool
-	Price        float64
-	// WorkingType selects the price that triggers StopPrice: MARK_PRICE or CONTRACT_PRICE (default)
-	WorkingType         WorkingType
-	PriceProtect        bool
-	NewClientStrategyID string
-	StopPrice           float64
-	ActivationPrice     float64
-	// CallbackRate is a percentage from 0.1 to 5, used with TRAILING_STOP_MARKET orders
-	CallbackRate float64
-}
-
-// PortfolioMarginCoinMarginedConditionalOrderResponse holds the fields returned for every CM conditional order
-type PortfolioMarginCoinMarginedConditionalOrderResponse struct {
-	NewClientStrategyID string       `json:"newClientStrategyId"`
-	StrategyID          uint64       `json:"strategyId"`
-	StrategyStatus      string       `json:"strategyStatus"`
-	StrategyType        OrderType    `json:"strategyType"`
-	OriginalQuantity    types.Number `json:"origQty"`
-	Price               types.Number `json:"price"`
-	ReduceOnly          bool         `json:"reduceOnly"`
-	Side                Side         `json:"side"`
-	PositionSide        PositionSide `json:"positionSide"`
-	// StopPrice does not apply to TRAILING_STOP_MARKET orders
-	StopPrice   types.Number `json:"stopPrice"`
-	Symbol      string       `json:"symbol"`
-	TimeInForce TimeInForce  `json:"timeInForce"`
-	// ActivatePrice and PriceRate (the callback rate) are only returned for TRAILING_STOP_MARKET orders
-	ActivatePrice types.Number `json:"activatePrice"`
-	PriceRate     types.Number `json:"priceRate"`
-	BookTime      types.Time   `json:"bookTime"` // order placement time
-	UpdateTime    types.Time   `json:"updateTime"`
-}
-
-// NewPortfolioMarginCoinMarginedConditionalOrderResponse holds a new CM conditional order
-type NewPortfolioMarginCoinMarginedConditionalOrderResponse struct {
-	PortfolioMarginCoinMarginedConditionalOrderResponse
-	Pair         string      `json:"pair"`
-	WorkingType  WorkingType `json:"workingType"`
-	PriceProtect bool        `json:"priceProtect"`
-}
-
-// CancelPortfolioMarginCoinMarginedConditionalOrderResponse holds a cancelled CM conditional order
-type CancelPortfolioMarginCoinMarginedConditionalOrderResponse struct {
-	PortfolioMarginCoinMarginedConditionalOrderResponse
-	WorkingType  WorkingType `json:"workingType"`
-	PriceProtect bool        `json:"priceProtect"`
 }
 
 // PortfolioMarginCoinMarginedOrderDetailResponse holds a CM order returned by the order query endpoints
@@ -886,26 +826,6 @@ type PortfolioMarginMarginTradeResponse struct {
 	Time            types.Time    `json:"time"`
 }
 
-// PortfolioMarginCoinMarginedConditionalOrdersRequest holds the parameters for a query of all CM conditional orders
-type PortfolioMarginCoinMarginedConditionalOrdersRequest struct {
-	Symbol     currency.Pair
-	StrategyID uint64
-	StartTime  time.Time
-	EndTime    time.Time
-	Limit      uint64
-}
-
-// PortfolioMarginCoinMarginedConditionalOrderRecordResponse holds a CM conditional order with the order it triggered,
-// if any
-type PortfolioMarginCoinMarginedConditionalOrderRecordResponse struct {
-	PortfolioMarginCoinMarginedConditionalOrderResponse
-	// OrderID, Status and Type describe the order placed when the strategy triggered
-	OrderID     uint64     `json:"orderId"`
-	Status      string     `json:"status"`
-	TriggerTime types.Time `json:"triggerTime"`
-	Type        OrderType  `json:"type"`
-}
-
 // PortfolioMarginCoinMarginedOrdersRequest holds the parameters for a query of all CM orders; Symbol or Pair is
 // required
 type PortfolioMarginCoinMarginedOrdersRequest struct {
@@ -937,14 +857,6 @@ type PortfolioMarginUSDTMarginedOrdersRequest struct {
 	StartTime time.Time
 	EndTime   time.Time
 	Limit     uint64
-}
-
-// PortfolioMarginCoinMarginedConditionalOrderHistoryResponse holds a CM conditional order from the order history
-type PortfolioMarginCoinMarginedConditionalOrderHistoryResponse struct {
-	PortfolioMarginCoinMarginedConditionalOrderRecordResponse
-	WorkingType  WorkingType `json:"workingType"`
-	PriceProtect bool        `json:"priceProtect"`
-	PriceMatch   PriceMatch  `json:"priceMatch"`
 }
 
 // PortfolioMarginMarginAllOneCancelsTheOtherOrdersRequest holds the parameters for a query of all margin OCO order
@@ -1112,9 +1024,9 @@ type PortfolioMarginUSDTMarginedAlgoOrderRequest struct {
 	GoodTillDate time.Time
 }
 
-// PortfolioMarginUSDTMarginedAlgoOrderResponse holds a UM algo order as placing one and the open algo orders query
-// return it
-type PortfolioMarginUSDTMarginedAlgoOrderResponse struct {
+// PortfolioMarginAlgoOrderResponse holds a UM or CM algo order as placing one and the open algo orders queries return
+// it
+type PortfolioMarginAlgoOrderResponse struct {
 	AlgoID                  uint64                  `json:"algoId"`
 	ClientAlgoID            string                  `json:"clientAlgoId"`
 	AlgoType                AlgoType                `json:"algoType"`
@@ -1141,24 +1053,58 @@ type PortfolioMarginUSDTMarginedAlgoOrderResponse struct {
 	GoodTillDate            types.Time              `json:"goodTillDate"`
 }
 
-// CancelPortfolioMarginUSDTMarginedAlgoOrderResponse holds the result of a UM algo order cancellation
-type CancelPortfolioMarginUSDTMarginedAlgoOrderResponse struct {
+// CancelPortfolioMarginAlgoOrderResponse holds the result of a UM or CM algo order cancellation
+type CancelPortfolioMarginAlgoOrderResponse struct {
 	Complete bool `json:"complete"`
 }
 
-// PortfolioMarginUSDTMarginedAlgoOrderDetailResponse holds a UM algo order as the order and history queries return it,
+// PortfolioMarginAlgoOrderDetailResponse holds a UM or CM algo order as the order and history queries return it,
 // with the order its trigger placed
-type PortfolioMarginUSDTMarginedAlgoOrderDetailResponse struct {
-	PortfolioMarginUSDTMarginedAlgoOrderResponse
+type PortfolioMarginAlgoOrderDetailResponse struct {
+	PortfolioMarginAlgoOrderResponse
 	ActualOrderID string       `json:"actualOrderId"` // empty until the algo order triggers
 	ActualPrice   types.Number `json:"actualPrice"`
 }
 
-// PortfolioMarginUSDTMarginedAlgoOrderHistoryRequest holds the parameters of Query UM Algo Order History
-type PortfolioMarginUSDTMarginedAlgoOrderHistoryRequest struct {
+// PortfolioMarginAlgoOrderHistoryRequest holds the parameters of Query UM Algo Order History and Query CM Algo Order
+// History
+type PortfolioMarginAlgoOrderHistoryRequest struct {
 	Symbol    currency.Pair
 	AlgoID    uint64 // returns orders from this algo ID on
 	StartTime time.Time
 	EndTime   time.Time
 	Limit     uint64 // 500 when zero, at most 1000
+}
+
+// PortfolioMarginCoinMarginedAlgoOrderRequest holds the parameters for a new CM algo (conditional) order
+type PortfolioMarginCoinMarginedAlgoOrderRequest struct {
+	// AlgoType only supports CONDITIONAL
+	AlgoType AlgoType
+	Symbol   currency.Pair
+	Side     order.Side
+	// PositionSide is BOTH in one-way mode and LONG or SHORT in hedge mode
+	PositionSide PositionSide
+	// OrderType is STOP, TAKE_PROFIT, STOP_MARKET, TAKE_PROFIT_MARKET or TRAILING_STOP_MARKET
+	OrderType OrderType
+	// TimeInForce is IOC, GTC, FOK or GTX
+	TimeInForce TimeInForce
+	// Quantity is a number of contracts and cannot be sent with ClosePosition
+	Quantity     float64
+	Price        float64
+	TriggerPrice float64
+	// WorkingType selects the price that triggers TriggerPrice: MARK_PRICE or CONTRACT_PRICE (default)
+	WorkingType WorkingType
+	// PriceMatch cannot be sent with Price
+	PriceMatch PriceMatch
+	// ClosePosition closes the whole position with a STOP_MARKET or TAKE_PROFIT_MARKET order
+	ClosePosition bool
+	PriceProtect  bool
+	// ReduceOnly cannot be sent in hedge mode or with ClosePosition
+	ReduceOnly bool
+	// ActivatePrice and CallbackRate (a percentage from 0.1 to 20) are used with TRAILING_STOP_MARKET orders
+	ActivatePrice           float64
+	CallbackRate            float64
+	ClientAlgoID            string
+	NewOrderResponseType    NewOrderResponseType
+	SelfTradePreventionMode SelfTradePreventionMode
 }

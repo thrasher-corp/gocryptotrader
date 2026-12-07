@@ -27,15 +27,14 @@ const (
 	SideSell Side = "SELL"
 )
 
-// OrderType is the type parameter of an order, and the strategyType parameter of a portfolio margin COIN-M
-// conditional order
+// OrderType is the type parameter of an order
 type OrderType string
 
 // Order types, the type parameter of the order endpoints. Spot and margin orders, portfolio margin's included, take
 // LIMIT, MARKET, STOP_LOSS, STOP_LOSS_LIMIT, TAKE_PROFIT, TAKE_PROFIT_LIMIT and LIMIT_MAKER. USDⓈ-M and COIN-M
 // orders take LIMIT, MARKET, STOP, STOP_MARKET, TAKE_PROFIT, TAKE_PROFIT_MARKET and TRAILING_STOP_MARKET, the
-// conditional ones as algo orders; portfolio margin futures orders take LIMIT and MARKET, and its algo and conditional
-// orders the conditional ones. Options orders take LIMIT only. TAKE_PROFIT differs by product: a spot or margin
+// conditional ones as algo orders; portfolio margin futures orders take LIMIT and MARKET, and its algo orders the
+// conditional ones. Options orders take LIMIT only. TAKE_PROFIT differs by product: a spot or margin
 // TAKE_PROFIT order places a market order when it triggers, while a futures one places a limit order
 const (
 	OrderTypeLimit              OrderType = "LIMIT"
@@ -714,7 +713,6 @@ var (
 	errTransactionIDRequired       = errors.New("transaction ID is required")
 	errQuestionnaireRequired       = errors.New("questionnaire payload missing")
 	errStartTimeRequired           = errors.New("start time is required")
-	errStrategyTypeRequired        = errors.New("strategy type is required")
 	errReferenceNumberRequired     = errors.New("reference number is required")
 	errExpiredTypeRequired         = errors.New("expiredType is required")
 	errQuoteIDRequired             = errors.New("quote ID is required")

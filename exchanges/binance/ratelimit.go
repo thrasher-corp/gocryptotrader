@@ -545,15 +545,15 @@ const (
 	portfolioMarginMarginAccountLoanAndRepayRate
 	portfolioMarginOneCancelsTheOtherOrderRate
 	portfolioMarginGetMarginAccountTradeListRate
-	portfolioMarginAllCoinMarginedConditionalOrderWithoutSymbolRate
 	portfolioMarginAllCoinMarginedOrderWithSymbolRate
 	portfolioMarginAllCoinMarginedOrderWithPairRate
-	portfolioMarginAllCoinMarginedOpenConditionalOrdersWithoutSymbolRate
+	portfolioMarginAllCoinMarginedOpenAlgoOrdersWithoutSymbolRate
 	portfolioMarginRetrieveAllCoinMarginedOpenOrdersForAllSymbolRate
 	portfolioMarginRetrieveAllUSDTMarginedOpenOrdersForAllSymbolRate
 	portfolioMarginAllMarginAccountOrdersRate
 	portfolioMarginGetAllUSDTMarginedOrdersRate
 	portfolioMarginGetUSDTMarginedAlgoOrderHistoryRate
+	portfolioMarginGetCoinMarginedAlgoOrderHistoryRate
 	portfolioMarginCurrentMarginOpenOrderRate
 	portfolioMarginGetMarginAccountsAllOneCancelsTheOtherOrdersRate
 	portfolioMarginGetMarginAccountsOpenOneCancelsTheOtherOrdersRate
@@ -976,15 +976,15 @@ var endpointCosts = map[request.EndpointLimit]endpointCost{
 	portfolioMarginMarginAccountLoanAndRepayRate:                                 {portfolioMarginIPPool, 100},
 	portfolioMarginOneCancelsTheOtherOrderRate:                                   {portfolioMarginOrderPool, 2},
 	portfolioMarginGetMarginAccountTradeListRate:                                 {portfolioMarginIPPool, 5},
-	portfolioMarginAllCoinMarginedConditionalOrderWithoutSymbolRate:              {portfolioMarginIPPool, 40},
 	portfolioMarginAllCoinMarginedOrderWithSymbolRate:                            {portfolioMarginIPPool, 20},
 	portfolioMarginAllCoinMarginedOrderWithPairRate:                              {portfolioMarginIPPool, 40},
-	portfolioMarginAllCoinMarginedOpenConditionalOrdersWithoutSymbolRate:         {portfolioMarginIPPool, 40},
+	portfolioMarginAllCoinMarginedOpenAlgoOrdersWithoutSymbolRate:                {portfolioMarginIPPool, 40},
 	portfolioMarginRetrieveAllCoinMarginedOpenOrdersForAllSymbolRate:             {portfolioMarginIPPool, 40},
 	portfolioMarginRetrieveAllUSDTMarginedOpenOrdersForAllSymbolRate:             {portfolioMarginIPPool, 40},
 	portfolioMarginAllMarginAccountOrdersRate:                                    {portfolioMarginIPPool, 100},
 	portfolioMarginGetAllUSDTMarginedOrdersRate:                                  {portfolioMarginIPPool, 5},
 	portfolioMarginGetUSDTMarginedAlgoOrderHistoryRate:                           {portfolioMarginIPPool, 5},
+	portfolioMarginGetCoinMarginedAlgoOrderHistoryRate:                           {portfolioMarginIPPool, 5},
 	portfolioMarginCurrentMarginOpenOrderRate:                                    {portfolioMarginIPPool, 5},
 	portfolioMarginGetMarginAccountsAllOneCancelsTheOtherOrdersRate:              {portfolioMarginIPPool, 100},
 	portfolioMarginGetMarginAccountsOpenOneCancelsTheOtherOrdersRate:             {portfolioMarginIPPool, 5},
