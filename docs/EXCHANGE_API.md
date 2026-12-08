@@ -88,3 +88,14 @@ supplied meet the requirements to make an authenticated request.
     }
     fmt.Println(resp.OrderID)
 ```
+
+## Bithumb and BTC Markets websocket connections
+
+Both exchanges use the websocket manager to dial and route their subscriptions.
+Configure the websocket endpoint before exchange setup. The existing `WsConnect`
+entry point starts the manager. To retrieve the active market-data connection,
+use `Websocket.GetConnection(asset.Spot)`. Call `FlushWebsocketChannels()` after
+changing configured subscriptions so the manager updates connection ownership.
+
+BTC Markets continues to expose `ReSubscribeSpecificOrderbook(pair)` for refreshing
+an order book. It resolves the connection that owns the subscription internally.
