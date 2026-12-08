@@ -2550,10 +2550,12 @@ func (s *RPCServer) WebsocketSetEnabled(ctx context.Context, r *gctrpc.Websocket
 	}
 
 	if r.Enable {
-		if err := w.Enable(context.WithoutCancel(ctx)); err != nil {
+		err := w.Enable(context.WithoutCancel(ctx))
+		// A private login can fail while the manager continues serving public streams and retrying authentication.
+		exchCfg.Features.Enabled.Websocket = w.IsEnabled()
+		if err != nil {
 			return nil, err
 		}
-		exchCfg.Features.Enabled.Websocket = true
 		return &gctrpc.GenericResponse{Status: MsgStatusSuccess, Data: "websocket enabled"}, nil
 	}
 
