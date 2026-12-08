@@ -148,7 +148,7 @@ type connection struct {
 	Wg                   *sync.WaitGroup
 	Connection           *gws.Conn
 	shutdown             chan struct{}
-	cancel               context.CancelFunc
+	cancel               context.CancelFunc // Only managed sockets own a cancellable lifecycle.
 	Match                *Match
 	ResponseMaxLimit     time.Duration
 	Traffic              chan struct{}
@@ -193,7 +193,9 @@ func (c *connection) Dial(ctx context.Context, dialer *gws.Dialer, headers http.
 	case c.Traffic <- struct{}{}:
 	default:
 	}
-	c.fault.Store(nil)
+	if c.cancel != nil {
+		c.fault.Store(nil)
+	}
 	c.setConnectedStatus(true)
 	return nil
 }
@@ -269,7 +271,7 @@ func (c *connection) SetupPingHandler(epl request.EndpointLimit, handler PingHan
 		})
 		return
 	}
-	if handler.MessageType == gws.PingMessage || handler.MessageType == gws.TextMessage || handler.MessageType == gws.BinaryMessage {
+	if c.cancel != nil && (handler.MessageType == gws.PingMessage || handler.MessageType == gws.TextMessage || handler.MessageType == gws.BinaryMessage) {
 		c.probeInterval.Store(int64(handler.Delay))
 	}
 	c.Wg.Go(func() {
@@ -371,7 +373,9 @@ func (c *connection) reportConnectionFault(err error) {
 		return
 	}
 	cause := fmt.Errorf("%w: %w (%q)", err, errConnectionFault, removeURLQueryString(c.URL))
-	c.fault.CompareAndSwap(nil, &cause)
+	if c.cancel != nil {
+		c.fault.CompareAndSwap(nil, &cause)
+	}
 	if !c.setConnectedStatus(false) {
 		return // The socket was retired, or another observer already reported its failure.
 	}
@@ -408,7 +412,7 @@ func parseBinaryResponse(resp []byte) ([]byte, error) {
 // deadline that any write starting meanwhile clears. Taking writeControl afterwards waits for a write in progress to
 // return, so a reconnect cannot replace c.Connection underneath it.
 func (c *connection) Shutdown() error {
-	if c == nil {
+	if c == nil || (c.Connection == nil && c.cancel == nil) {
 		return nil
 	}
 	c.setConnectedStatus(false)

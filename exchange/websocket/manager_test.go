@@ -2480,6 +2480,7 @@ func TestSetupPingHandler(t *testing.T) {
 			Message:     []byte(Ping),
 			Delay:       200 * time.Millisecond,
 		})
+		assert.Zero(t, wc.probeInterval.Load(), "a legacy ping handler should leave liveness to the shared traffic monitor")
 
 		// the ping handler wakes at the same instant, and Sleep also waits for its ping to reach the server
 		for sent := range int64(3) {
@@ -2711,6 +2712,26 @@ func TestEnable(t *testing.T) {
 
 func TestSetupNewConnection(t *testing.T) {
 	t.Parallel()
+	t.Run("legacy sockets share traffic and shutdown signals", func(t *testing.T) {
+		t.Parallel()
+		m := NewManager()
+		require.NoError(t, m.Setup(newDefaultSetup()), "legacy manager setup must succeed")
+		for _, private := range []bool{false, true} {
+			require.NoError(t, m.SetupNewConnection(&ConnectionSetup{
+				URL:                   "wss://example.invalid",
+				Authenticated:         private,
+				AllowIdle:             true,
+				PeerHeartbeatInterval: time.Minute,
+			}), "legacy socket setup must succeed")
+		}
+		for _, conn := range []Connection{m.Conn, m.AuthConn} {
+			c := conn.(*connection)
+			assert.Equal(t, m.TrafficAlert, c.Traffic, "both sockets should signal the exchange traffic monitor")
+			assert.Equal(t, m.ShutdownC, c.shutdown, "both sockets should share the exchange lifecycle")
+			assert.Nil(t, c.cancel, "the legacy connector should own socket shutdown")
+		}
+	})
+
 	var nonsenseWebsock *Manager
 	err := nonsenseWebsock.SetupNewConnection(&ConnectionSetup{URL: "urlstring"})
 	assert.ErrorContains(t, err, "nil pointer: *websocket.Manager")

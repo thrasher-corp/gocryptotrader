@@ -204,12 +204,24 @@ func TestConnectionMonitorTraffic(t *testing.T) {
 
 func TestReportConnectionFault(t *testing.T) {
 	t.Parallel()
-	c := &connection{URL: "wss://example.invalid/private?token=test-token", readMessageErrors: make(chan error, 1)}
+	t.Run("legacy socket only signals its manager", func(t *testing.T) {
+		t.Parallel()
+		c := &connection{readMessageErrors: make(chan error, 1)}
+		c.setConnectedStatus(true)
+		c.reportConnectionFault(errDastardlyReason)
+		require.Len(t, c.readMessageErrors, 1, "the shared monitor must receive the read fault")
+		assert.ErrorIs(t, <-c.readMessageErrors, errDastardlyReason, "the notification should retain the read error")
+		assert.Nil(t, c.fault.Load(), "legacy sockets should leave recovery to the shared monitor")
+	})
+
+	c := &connection{URL: "wss://example.invalid/private?token=test-token", readMessageErrors: make(chan error, 1), cancel: func() {}}
 	c.setConnectedStatus(true)
 	c.reportConnectionFault(errDastardlyReason)
 	c.reportConnectionFault(errTrafficTimeout)
 	require.Len(t, c.readMessageErrors, 1, "concurrent fault sources must report once")
 	err := <-c.readMessageErrors
+	require.NotNil(t, c.fault.Load(), "the managed socket must retain its first fault for recovery")
+	assert.ErrorIs(t, *c.fault.Load(), errDastardlyReason, "the recovery scan should see the original fault")
 	assert.ErrorIs(t, err, errConnectionFault, "a failed socket should request recovery")
 	assert.ErrorIs(t, err, errDastardlyReason, "the fault should preserve the original cause")
 	assert.NotContains(t, err.Error(), "test-token", "fault reporting should omit URL credentials")
