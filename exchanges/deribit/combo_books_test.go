@@ -50,6 +50,12 @@ func testComboTrades(t *testing.T) []ComboTrade {
 	if mockTests {
 		return mockComboTrades()
 	}
+	return liveComboTrades(t)
+}
+
+// liveComboTrades returns a spread of a listed future against the perpetual, which Deribit lists as a combo already
+func liveComboTrades(t *testing.T) []ComboTrade {
+	t.Helper()
 	future, err := listedComboDatedFuture()
 	require.NoError(t, err, "listedComboDatedFuture must not error")
 	return []ComboTrade{
@@ -85,11 +91,11 @@ func TestCreateCombo(t *testing.T) {
 
 	t.Run("live API", func(t *testing.T) {
 		t.Parallel()
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-		result, err := e.CreateCombo(t.Context(), testComboTrades(t))
+		result, err := e.CreateCombo(t.Context(), liveComboTrades(t))
 		require.NoError(t, err, "CreateCombo must not error")
 		assert.Len(t, result.Legs, 2, "CreateCombo should return the combo's legs")
 	})
@@ -177,8 +183,12 @@ func TestGetLegPrices(t *testing.T) {
 		if !mockTests {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetLegPrices(t.Context(), testLegPricesRequest(t))
 		require.NoError(t, err, "GetLegPrices must not error")
+		if e.HTTPRecording {
+			return
+		}
 		assert.Equal(t, testLegPrices(), result, "GetLegPrices should decode every field")
 	})
 
@@ -233,9 +243,9 @@ func TestGetComboDetails(t *testing.T) {
 	comboID := marketDataFutureCombo(t)
 	result, err := e.GetComboDetails(t.Context(), comboID)
 	require.NoError(t, err, "GetComboDetails must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, testFutureComboDetails(), result, "GetComboDetails should decode every field")
-	} else {
+	} else if !mockTests {
 		assert.Equal(t, comboID, result.ID, "GetComboDetails should return the combo requested")
 		assert.Len(t, result.Legs, 2, "GetComboDetails should return a future spread's legs")
 	}
@@ -243,7 +253,7 @@ func TestGetComboDetails(t *testing.T) {
 	_, err = e.GetComboDetails(t.Context(), testUnknownCombo)
 	var apiErr *APIError
 	require.ErrorAs(t, err, &apiErr, "GetComboDetails must return Deribit's error for an unknown combo")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &APIError{Code: -32602, Message: "Invalid params", Data: json.RawMessage(`{"param":"combo_id","reason":"combo not found"}`)}
 		assert.Equal(t, exp, apiErr, "GetComboDetails should decode Deribit's error")
 	} else {
@@ -273,7 +283,7 @@ func TestGetComboIDs(t *testing.T) {
 	arg := &ComboIDsRequest{Currency: currency.BTC, State: ComboStateActive}
 	result, err := e.GetComboIDs(t.Context(), arg)
 	require.NoError(t, err, "GetComboIDs must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, testActiveComboIDs(), result, "GetComboIDs should decode every ID")
 	} else {
 		assert.NotEmpty(t, result, "GetComboIDs should return BTC's active combos")
@@ -351,9 +361,9 @@ func TestGetCombos(t *testing.T) {
 
 	result, err := e.GetCombos(t.Context(), currency.BTC)
 	require.NoError(t, err, "GetCombos must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, testCombos(), result, "GetCombos should decode every field")
-	} else {
+	} else if !mockTests {
 		assert.NotEmpty(t, result, "GetCombos should return BTC's active combos")
 		result, err = e.GetCombos(t.Context(), currency.ANY)
 		require.NoError(t, err, "GetCombos must not error for every currency")

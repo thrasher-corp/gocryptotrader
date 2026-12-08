@@ -70,8 +70,12 @@ func TestGetLiquiditySupportProgramParticipantConfig(t *testing.T) {
 		if !mockTests {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetLiquiditySupportProgramParticipantConfig(t.Context())
 		require.NoError(t, err, "GetLiquiditySupportProgramParticipantConfig must not error")
+		if e.HTTPRecording {
+			return
+		}
 		assert.Equal(t, testLiquiditySupportProgramParticipantConfigResponse(), result, "GetLiquiditySupportProgramParticipantConfig should decode every field")
 	})
 
@@ -103,8 +107,12 @@ func TestGetLiquiditySupportProgramParticipants(t *testing.T) {
 		if !mockTests {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetLiquiditySupportProgramParticipants(t.Context(), false)
 		require.NoError(t, err, "GetLiquiditySupportProgramParticipants must not error")
+		if e.HTTPRecording {
+			return
+		}
 		assert.Equal(t, testLiquiditySupportProgramParticipantsResponse(), result, "GetLiquiditySupportProgramParticipants should decode every field")
 	})
 
@@ -142,8 +150,12 @@ func TestGetLiquiditySupportProgramParticipantsUsage(t *testing.T) {
 		if !mockTests {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetLiquiditySupportProgramParticipantsUsage(t.Context(), mockLiquiditySupportProgramParticipantUserID)
 		require.NoError(t, err, "GetLiquiditySupportProgramParticipantsUsage must not error")
+		if e.HTTPRecording {
+			return
+		}
 		assert.Equal(t, testLiquiditySupportProgramParticipantsUsageResponse(), result, "GetLiquiditySupportProgramParticipantsUsage should decode every field")
 	})
 
@@ -172,8 +184,12 @@ func TestGetLiquiditySupportProgramUsage(t *testing.T) {
 		if !mockTests {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetLiquiditySupportProgramUsage(t.Context())
 		require.NoError(t, err, "GetLiquiditySupportProgramUsage must not error")
+		if e.HTTPRecording {
+			return
+		}
 		assert.Equal(t, &LiquiditySupportProgramUsageResponse{CooldownPeriod: types.DurationMilliseconds(300000 * time.Millisecond), Groups: testLiquiditySupportProgramGroupUsage()}, result, "GetLiquiditySupportProgramUsage should decode every field")
 	})
 

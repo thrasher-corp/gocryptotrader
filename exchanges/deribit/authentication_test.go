@@ -72,7 +72,7 @@ func TestAuthenticate(t *testing.T) {
 
 	t.Run("mocked", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
 		result, err := e.Authenticate(t.Context(), testAuthenticateRequest(t))
@@ -232,7 +232,7 @@ func TestExchangeToken(t *testing.T) {
 
 	t.Run("mocked", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
 		result, err := e.ExchangeToken(t.Context(), &ExchangeTokenRequest{RefreshToken: mockRefreshToken, SubjectID: mockSubjectID})
@@ -275,7 +275,7 @@ func TestForkToken(t *testing.T) {
 
 	t.Run("mocked", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
 		result, err := e.ForkToken(t.Context(), &ForkTokenRequest{RefreshToken: mockRefreshToken, SessionName: mockSessionName})

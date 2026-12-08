@@ -745,7 +745,7 @@ func TestBuy(t *testing.T) {
 
 	t.Run("live API", func(t *testing.T) {
 		t.Parallel()
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
@@ -859,7 +859,7 @@ func TestCancelOrderByID(t *testing.T) {
 
 	t.Run("live API", func(t *testing.T) {
 		t.Parallel()
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
@@ -893,7 +893,7 @@ func TestCancelAll(t *testing.T) {
 	require.ErrorIs(t, err, errStarbaseOrdersWithDetailed, "CancelAll must reject Starbase orders with a detailed response")
 
 	t.Run("live API", func(t *testing.T) {
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
@@ -934,7 +934,7 @@ func TestCancelAllByCurrency(t *testing.T) {
 	require.ErrorIs(t, err, errInvalidCancelOrderType, "CancelAllByCurrency must reject an undocumented order type")
 
 	t.Run("live API", func(t *testing.T) {
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
@@ -971,7 +971,7 @@ func TestCancelAllByCurrencyPair(t *testing.T) {
 	require.ErrorIs(t, err, errInvalidCancelOrderType, "CancelAllByCurrencyPair must reject an undocumented order type")
 
 	t.Run("live API", func(t *testing.T) {
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
@@ -1006,7 +1006,7 @@ func TestCancelAllByInstrument(t *testing.T) {
 	require.ErrorIs(t, err, errInvalidCancelOrderType, "CancelAllByInstrument must reject an undocumented order type")
 
 	t.Run("live API", func(t *testing.T) {
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
@@ -1065,7 +1065,7 @@ func TestCancelAllByKindOrType(t *testing.T) {
 	}
 
 	t.Run("live API", func(t *testing.T) {
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
@@ -1099,7 +1099,7 @@ func TestCancelByLabel(t *testing.T) {
 
 	t.Run("live API", func(t *testing.T) {
 		t.Parallel()
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
@@ -1150,7 +1150,7 @@ func TestCancelQuotes(t *testing.T) {
 
 	t.Run("live API", func(t *testing.T) {
 		t.Parallel()
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
@@ -1187,7 +1187,7 @@ func TestClosePosition(t *testing.T) {
 
 	t.Run("live API", func(t *testing.T) {
 		t.Parallel()
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
@@ -1258,7 +1258,7 @@ func TestEditOrder(t *testing.T) {
 
 	t.Run("live API", func(t *testing.T) {
 		t.Parallel()
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
@@ -1331,7 +1331,7 @@ func TestEditOrderByLabel(t *testing.T) {
 
 	t.Run("live API", func(t *testing.T) {
 		t.Parallel()
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
@@ -1385,8 +1385,12 @@ func TestGetMargins(t *testing.T) {
 		if !mockTests {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetMargins(t.Context(), mockMarginsRequest())
 		require.NoError(t, err, "GetMargins must not error")
+		if e.HTTPRecording {
+			return
+		}
 		assert.Equal(t, testMarginsResponse(), result, "GetMargins should decode every field")
 	})
 
@@ -1421,8 +1425,12 @@ func TestGetMarketMakerProtectionConfig(t *testing.T) {
 		if !mockTests {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetMarketMakerProtectionConfig(t.Context(), mockMarketMakerProtectionGroupRequest())
 		require.NoError(t, err, "GetMarketMakerProtectionConfig must not error")
+		if e.HTTPRecording {
+			return
+		}
 		assert.Equal(t, testMarketMakerProtectionConfigs(), result, "GetMarketMakerProtectionConfig should decode every field")
 	})
 
@@ -1455,8 +1463,12 @@ func TestGetMarketMakerProtectionStatus(t *testing.T) {
 		if !mockTests {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetMarketMakerProtectionStatus(t.Context(), mockMarketMakerProtectionGroupRequest())
 		require.NoError(t, err, "GetMarketMakerProtectionStatus must not error")
+		if e.HTTPRecording {
+			return
+		}
 		assert.Equal(t, testMarketMakerProtectionStatuses(), result, "GetMarketMakerProtectionStatus should decode every field")
 	})
 
@@ -1488,8 +1500,12 @@ func TestGetOpenOrders(t *testing.T) {
 		if !mockTests {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetOpenOrders(t.Context(), &OpenOrdersRequest{})
 		require.NoError(t, err, "GetOpenOrders must not error")
+		if e.HTTPRecording {
+			return
+		}
 		assert.Equal(t, testOpenOrders(), result, "GetOpenOrders should decode every field")
 	})
 
@@ -1523,8 +1539,12 @@ func TestGetOpenOrdersByCurrency(t *testing.T) {
 		if !mockTests {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetOpenOrdersByCurrency(t.Context(), mockOpenOrdersByCurrencyRequest())
 		require.NoError(t, err, "GetOpenOrdersByCurrency must not error")
+		if e.HTTPRecording {
+			return
+		}
 		assert.Equal(t, testOpenOrders(), result, "GetOpenOrdersByCurrency should decode every field")
 	})
 
@@ -1556,8 +1576,12 @@ func TestGetOpenOrdersByInstrument(t *testing.T) {
 		if !mockTests {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetOpenOrdersByInstrument(t.Context(), mockOpenOrdersByInstrumentRequest())
 		require.NoError(t, err, "GetOpenOrdersByInstrument must not error")
+		if e.HTTPRecording {
+			return
+		}
 		assert.Equal(t, testOpenOrders(), result, "GetOpenOrdersByInstrument should decode every field")
 	})
 
@@ -1589,8 +1613,12 @@ func TestGetOpenOrdersByLabel(t *testing.T) {
 		if !mockTests {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetOpenOrdersByLabel(t.Context(), mockOpenOrdersByLabelRequest())
 		require.NoError(t, err, "GetOpenOrdersByLabel must not error")
+		if e.HTTPRecording {
+			return
+		}
 		assert.Equal(t, testOpenOrders(), result, "GetOpenOrdersByLabel should decode every field")
 	})
 
@@ -1625,8 +1653,12 @@ func TestGetOrderHistoryByCurrency(t *testing.T) {
 		if !mockTests {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetOrderHistoryByCurrency(t.Context(), mockOrderHistoryByCurrencyRequest())
 		require.NoError(t, err, "GetOrderHistoryByCurrency must not error")
+		if e.HTTPRecording {
+			return
+		}
 		assert.Equal(t, testOrderHistoryResponse(), result, "GetOrderHistoryByCurrency should decode every field")
 	})
 
@@ -1661,8 +1693,12 @@ func TestGetOrderHistoryByInstrument(t *testing.T) {
 		if !mockTests {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetOrderHistoryByInstrument(t.Context(), mockOrderHistoryByInstrumentRequest())
 		require.NoError(t, err, "GetOrderHistoryByInstrument must not error")
+		if e.HTTPRecording {
+			return
+		}
 		assert.Equal(t, testOrderHistoryResponse(), result, "GetOrderHistoryByInstrument should decode every field")
 	})
 
@@ -1699,8 +1735,12 @@ func TestGetOrderMarginByIDs(t *testing.T) {
 		if !mockTests {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetOrderMarginByIDs(t.Context(), mockOrderMarginIDs)
 		require.NoError(t, err, "GetOrderMarginByIDs must not error")
+		if e.HTTPRecording {
+			return
+		}
 		assert.Equal(t, testOrderMargins(), result, "GetOrderMarginByIDs should decode every field")
 	})
 
@@ -1731,8 +1771,12 @@ func TestGetOrderState(t *testing.T) {
 		if !mockTests {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetOrderState(t.Context(), mockOrderStateID)
 		require.NoError(t, err, "GetOrderState must not error")
+		if e.HTTPRecording {
+			return
+		}
 		assert.Equal(t, testOrderState(""), result, "GetOrderState should decode every field")
 	})
 
@@ -1766,8 +1810,12 @@ func TestGetOrderStateByLabel(t *testing.T) {
 		if !mockTests {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetOrderStateByLabel(t.Context(), mockOrderStateByLabelRequest())
 		require.NoError(t, err, "GetOrderStateByLabel must not error")
+		if e.HTTPRecording {
+			return
+		}
 		assert.Equal(t, []OrderResponse{*testOrderState("fooBar")}, result, "GetOrderStateByLabel should decode every field")
 	})
 
@@ -1807,8 +1855,12 @@ func TestGetSettlementHistoryByCurrency(t *testing.T) {
 		if !mockTests {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetSettlementHistoryByCurrency(t.Context(), mockSettlementHistoryByCurrencyRequest())
 		require.NoError(t, err, "GetSettlementHistoryByCurrency must not error")
+		if e.HTTPRecording {
+			return
+		}
 		assert.Equal(t, testSettlementHistoryResponse(), result, "GetSettlementHistoryByCurrency should decode every field")
 	})
 
@@ -1850,8 +1902,12 @@ func TestGetSettlementHistoryByInstrument(t *testing.T) {
 		if !mockTests {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetSettlementHistoryByInstrument(t.Context(), mockSettlementHistoryByInstrumentRequest())
 		require.NoError(t, err, "GetSettlementHistoryByInstrument must not error")
+		if e.HTTPRecording {
+			return
+		}
 		assert.Equal(t, testSettlementHistoryResponse(), result, "GetSettlementHistoryByInstrument should decode every field")
 	})
 
@@ -1886,8 +1942,12 @@ func TestGetTriggerOrderHistory(t *testing.T) {
 		if !mockTests {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetTriggerOrderHistory(t.Context(), mockTriggerOrderHistoryRequest())
 		require.NoError(t, err, "GetTriggerOrderHistory must not error")
+		if e.HTTPRecording {
+			return
+		}
 		assert.Equal(t, testTriggerOrderHistoryResponse(), result, "GetTriggerOrderHistory should decode every field")
 	})
 
@@ -1933,8 +1993,12 @@ func TestGetUserTradesByCurrency(t *testing.T) {
 		if !mockTests {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetUserTradesByCurrency(t.Context(), mockUserTradesByCurrencyRequest())
 		require.NoError(t, err, "GetUserTradesByCurrency must not error")
+		if e.HTTPRecording {
+			return
+		}
 		assert.Equal(t, testUserTradesResponse(), result, "GetUserTradesByCurrency should decode every field")
 	})
 
@@ -1977,8 +2041,12 @@ func TestGetUserTradesByCurrencyAndTime(t *testing.T) {
 		if !mockTests {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetUserTradesByCurrencyAndTime(t.Context(), mockUserTradesByCurrencyAndTimeRequest())
 		require.NoError(t, err, "GetUserTradesByCurrencyAndTime must not error")
+		if e.HTTPRecording {
+			return
+		}
 		assert.Equal(t, testUserTradesResponse(), result, "GetUserTradesByCurrencyAndTime should decode every field")
 	})
 
@@ -2022,8 +2090,12 @@ func TestGetUserTradesByInstrument(t *testing.T) {
 		if !mockTests {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetUserTradesByInstrument(t.Context(), mockUserTradesByInstrumentRequest())
 		require.NoError(t, err, "GetUserTradesByInstrument must not error")
+		if e.HTTPRecording {
+			return
+		}
 		assert.Equal(t, testUserTradesResponse(), result, "GetUserTradesByInstrument should decode every field")
 	})
 
@@ -2064,8 +2136,12 @@ func TestGetUserTradesByInstrumentAndTime(t *testing.T) {
 		if !mockTests {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetUserTradesByInstrumentAndTime(t.Context(), mockUserTradesByInstrumentAndTimeRequest())
 		require.NoError(t, err, "GetUserTradesByInstrumentAndTime must not error")
+		if e.HTTPRecording {
+			return
+		}
 		assert.Equal(t, testUserTradesResponse(), result, "GetUserTradesByInstrumentAndTime should decode every field")
 	})
 
@@ -2101,8 +2177,12 @@ func TestGetUserTradesByOrder(t *testing.T) {
 		if !mockTests {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetUserTradesByOrder(t.Context(), &UserTradesByOrderRequest{OrderID: mockUserTradesOrderID})
 		require.NoError(t, err, "GetUserTradesByOrder must not error")
+		if e.HTTPRecording {
+			return
+		}
 		assert.Equal(t, testUserTradesByOrder(), result, "GetUserTradesByOrder should decode every field")
 	})
 
@@ -2131,7 +2211,7 @@ func TestMassQuote(t *testing.T) {
 
 	t.Run("live API", func(t *testing.T) {
 		t.Parallel()
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
@@ -2165,7 +2245,7 @@ func TestMovePositions(t *testing.T) {
 
 	t.Run("live API", func(t *testing.T) {
 		t.Parallel()
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
@@ -2200,7 +2280,7 @@ func TestResetMarketMakerProtection(t *testing.T) {
 
 	t.Run("live API", func(t *testing.T) {
 		t.Parallel()
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
@@ -2233,7 +2313,7 @@ func TestSell(t *testing.T) {
 
 	t.Run("live API", func(t *testing.T) {
 		t.Parallel()
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
@@ -2288,7 +2368,7 @@ func TestSetMarketMakerProtectionConfig(t *testing.T) {
 
 	t.Run("live API", func(t *testing.T) {
 		t.Parallel()
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)

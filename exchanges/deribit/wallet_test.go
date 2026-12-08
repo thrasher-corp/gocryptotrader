@@ -163,7 +163,7 @@ func TestAddToAddressBook(t *testing.T) {
 
 	t.Run("live API", func(t *testing.T) {
 		t.Parallel()
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
@@ -229,7 +229,7 @@ func TestCancelTransferByID(t *testing.T) {
 
 	t.Run("live API", func(t *testing.T) {
 		t.Parallel()
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
@@ -280,7 +280,7 @@ func TestCancelWithdrawal(t *testing.T) {
 
 	t.Run("live API", func(t *testing.T) {
 		t.Parallel()
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
@@ -340,8 +340,12 @@ func TestCoinbaseEstimateWithdrawalFee(t *testing.T) {
 		if !mockTests {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.CoinbaseEstimateWithdrawalFee(t.Context(), arg)
 		require.NoError(t, err, "CoinbaseEstimateWithdrawalFee must not error")
+		if e.HTTPRecording {
+			return
+		}
 		assert.Equal(t, testWithdrawalFeeEstimate(t), result, "CoinbaseEstimateWithdrawalFee should decode every field")
 	})
 
@@ -393,7 +397,7 @@ func TestCreateDepositAddress(t *testing.T) {
 	arg := &CreateDepositAddressRequest{Currency: currency.BTC}
 	t.Run("live API", func(t *testing.T) {
 		t.Parallel()
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
@@ -435,7 +439,7 @@ func TestDeleteAddressBeneficiary(t *testing.T) {
 
 	t.Run("live API", func(t *testing.T) {
 		t.Parallel()
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
@@ -516,8 +520,12 @@ func TestGetAddressBeneficiary(t *testing.T) {
 		if !mockTests {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetAddressBeneficiary(t.Context(), testAddressBeneficiaryRequest(t))
 		require.NoError(t, err, "GetAddressBeneficiary must not error")
+		if e.HTTPRecording {
+			return
+		}
 		assert.Equal(t, testAddressBeneficiary(), result, "GetAddressBeneficiary should decode every field")
 	})
 
@@ -610,13 +618,16 @@ func TestGetAddressBook(t *testing.T) {
 		if !mockTests {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetAddressBook(t.Context(), arg)
 		require.NoError(t, err, "GetAddressBook must not error")
-		assert.Equal(t, testLegacyAddressBook(), result, "GetAddressBook should decode every field")
-
-		result, err = e.GetAddressBook(t.Context(), &GetAddressBookRequest{Currency: currency.ETH, Type: AddressBookTypeWithdrawal})
+		coinbaseResult, err := e.GetAddressBook(t.Context(), &GetAddressBookRequest{Currency: currency.ETH, Type: AddressBookTypeWithdrawal})
 		require.NoError(t, err, "GetAddressBook must not error for a Coinbase wallet type account")
-		assert.Equal(t, []AddressBookEntryResponse{*testCoinbaseAddressBookEntry(), *testCounterpartyAddressBookEntry()}, result, "GetAddressBook should decode Coinbase wallet type entries and counterparties")
+		if e.HTTPRecording {
+			return
+		}
+		assert.Equal(t, testLegacyAddressBook(), result, "GetAddressBook should decode every field")
+		assert.Equal(t, []AddressBookEntryResponse{*testCoinbaseAddressBookEntry(), *testCounterpartyAddressBookEntry()}, coinbaseResult, "GetAddressBook should decode Coinbase wallet type entries and counterparties")
 	})
 
 	_, err = newUnavailableServerExchange(t).GetAddressBook(t.Context(), arg)
@@ -650,13 +661,16 @@ func TestGetCurrentDepositAddress(t *testing.T) {
 		if !mockTests {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetCurrentDepositAddress(t.Context(), arg)
 		require.NoError(t, err, "GetCurrentDepositAddress must not error")
-		assert.Equal(t, testLegacyDepositAddress(), result, "GetCurrentDepositAddress should decode every field")
-
-		result, err = e.GetCurrentDepositAddress(t.Context(), &GetCurrentDepositAddressRequest{Currency: currency.ETH, Network: mockEthereumNetwork})
+		coinbaseResult, err := e.GetCurrentDepositAddress(t.Context(), &GetCurrentDepositAddressRequest{Currency: currency.ETH, Network: mockEthereumNetwork})
 		require.NoError(t, err, "GetCurrentDepositAddress must not error for a Coinbase wallet type network")
-		assert.Equal(t, testCoinbaseDepositAddress(), result, "GetCurrentDepositAddress should decode a Coinbase wallet type deposit address")
+		if e.HTTPRecording {
+			return
+		}
+		assert.Equal(t, testLegacyDepositAddress(), result, "GetCurrentDepositAddress should decode every field")
+		assert.Equal(t, testCoinbaseDepositAddress(), coinbaseResult, "GetCurrentDepositAddress should decode a Coinbase wallet type deposit address")
 	})
 
 	_, err = newResponseServerExchange(t, `{"jsonrpc":"2.0","result":null}`).GetCurrentDepositAddress(t.Context(), arg)
@@ -710,8 +724,12 @@ func TestGetDeposits(t *testing.T) {
 		if !mockTests {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetDeposits(t.Context(), testWalletHistoryRequest())
 		require.NoError(t, err, "GetDeposits must not error")
+		if e.HTTPRecording {
+			return
+		}
 		assert.Equal(t, testDeposits(), result, "GetDeposits should decode every field")
 	})
 
@@ -769,8 +787,12 @@ func TestGetRewardEligibility(t *testing.T) {
 		if !mockTests {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetRewardEligibility(t.Context())
 		require.NoError(t, err, "GetRewardEligibility must not error")
+		if e.HTTPRecording {
+			return
+		}
 		assert.Equal(t, testRewardEligibility(), result, "GetRewardEligibility should decode every currency's eligibility")
 	})
 
@@ -835,8 +857,12 @@ func TestGetTransfers(t *testing.T) {
 		if !mockTests {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetTransfers(t.Context(), testWalletHistoryRequest())
 		require.NoError(t, err, "GetTransfers must not error")
+		if e.HTTPRecording {
+			return
+		}
 		assert.Equal(t, testTransfers(), result, "GetTransfers should decode every field")
 	})
 
@@ -877,8 +903,12 @@ func TestGetWithdrawals(t *testing.T) {
 		if !mockTests {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetWithdrawals(t.Context(), testWalletHistoryRequest())
 		require.NoError(t, err, "GetWithdrawals must not error")
+		if e.HTTPRecording {
+			return
+		}
 		assert.Equal(t, testWithdrawals(), result, "GetWithdrawals should decode every field")
 	})
 
@@ -1008,8 +1038,12 @@ func TestListAddressBeneficiaries(t *testing.T) {
 		if !mockTests {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.ListAddressBeneficiaries(t.Context(), testListAddressBeneficiariesRequest())
 		require.NoError(t, err, "ListAddressBeneficiaries must not error")
+		if e.HTTPRecording {
+			return
+		}
 		assert.Equal(t, testAddressBeneficiaries(), result, "ListAddressBeneficiaries should decode every field")
 	})
 
@@ -1055,7 +1089,7 @@ func TestRemoveFromAddressBook(t *testing.T) {
 
 	t.Run("live API", func(t *testing.T) {
 		t.Parallel()
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
@@ -1121,7 +1155,7 @@ func TestSaveAddressBeneficiary(t *testing.T) {
 
 	t.Run("live API", func(t *testing.T) {
 		t.Parallel()
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
@@ -1180,7 +1214,7 @@ func TestSetAddressRequiresSecurityKey(t *testing.T) {
 
 	t.Run("live API", func(t *testing.T) {
 		t.Parallel()
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
@@ -1280,7 +1314,7 @@ func TestSetClearanceOriginator(t *testing.T) {
 
 	t.Run("live API", func(t *testing.T) {
 		t.Parallel()
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
@@ -1310,7 +1344,7 @@ func TestSetCoinbaseSubaccountWithdrawalsAllowed(t *testing.T) {
 	t.Parallel()
 	t.Run("live API", func(t *testing.T) {
 		t.Parallel()
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
@@ -1382,7 +1416,7 @@ func TestSubmitTransferBetweenSubaccounts(t *testing.T) {
 
 	t.Run("live API", func(t *testing.T) {
 		t.Parallel()
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
@@ -1436,7 +1470,7 @@ func TestSubmitTransferToSubaccount(t *testing.T) {
 
 	t.Run("live API", func(t *testing.T) {
 		t.Parallel()
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
@@ -1478,7 +1512,7 @@ func TestSubmitTransferToUser(t *testing.T) {
 
 	t.Run("live API", func(t *testing.T) {
 		t.Parallel()
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
@@ -1539,7 +1573,7 @@ func TestUpdateInAddressBook(t *testing.T) {
 
 	t.Run("live API", func(t *testing.T) {
 		t.Parallel()
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
@@ -1656,7 +1690,7 @@ func TestWithdraw(t *testing.T) {
 
 	t.Run("live API", func(t *testing.T) {
 		t.Parallel()
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)

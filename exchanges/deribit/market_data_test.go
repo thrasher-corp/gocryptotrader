@@ -184,7 +184,7 @@ func TestGetAPRHistory(t *testing.T) {
 
 	result, err := e.GetAPRHistory(t.Context(), testAPRHistoryRequest())
 	require.NoError(t, err, "GetAPRHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, testAPRHistory(), result, "GetAPRHistory should decode every field")
 	} else {
 		assert.Len(t, result.Data, 5, "GetAPRHistory should return the days requested")
@@ -269,7 +269,7 @@ func TestGetBasketIndexComposition(t *testing.T) {
 
 	result, err := e.GetBasketIndexComposition(t.Context(), marketDataBasketIndexName)
 	require.NoError(t, err, "GetBasketIndexComposition must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, testBasketIndexComposition(), result, "GetBasketIndexComposition should decode every field")
 	} else {
 		assert.Equal(t, marketDataBasketIndexName, result.ProductID, "GetBasketIndexComposition should return the index requested")
@@ -380,7 +380,7 @@ func TestGetBookSummaryByCurrency(t *testing.T) {
 
 	result, err := e.GetBookSummaryByCurrency(t.Context(), &BookSummaryByCurrencyRequest{Currency: currency.BTC, Kind: KindOption})
 	require.NoError(t, err, "GetBookSummaryByCurrency must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, testOptionBookSummaries(), result, "GetBookSummaryByCurrency should decode every field")
 	} else {
 		assert.NotEmpty(t, result, "GetBookSummaryByCurrency should return BTC's options")
@@ -423,7 +423,7 @@ func TestGetBookSummaryByInstrument(t *testing.T) {
 
 	result, err := e.GetBookSummaryByInstrument(t.Context(), marketDataPerpetual)
 	require.NoError(t, err, "GetBookSummaryByInstrument must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, testPerpetualBookSummary(), result, "GetBookSummaryByInstrument should decode every field")
 	} else {
 		require.Len(t, result, 1, "GetBookSummaryByInstrument must return one summary")
@@ -543,7 +543,7 @@ func TestGetCurrencies(t *testing.T) {
 	t.Parallel()
 	result, err := e.GetCurrencies(t.Context())
 	require.NoError(t, err, "GetCurrencies must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, testPublicCurrencies(), result, "GetCurrencies should decode every field")
 	} else {
 		assert.NotEmpty(t, result, "GetCurrencies should return Deribit's currencies")
@@ -585,7 +585,7 @@ func TestGetDeliveryPrices(t *testing.T) {
 
 	result, err := e.GetDeliveryPrices(t.Context(), testDeliveryPricesRequest())
 	require.NoError(t, err, "GetDeliveryPrices must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, testDeliveryPrices(), result, "GetDeliveryPrices should decode every field")
 	} else {
 		assert.Len(t, result.Data, 5, "GetDeliveryPrices should return the prices requested")
@@ -607,7 +607,7 @@ func TestGetExpirations(t *testing.T) {
 
 	result, err := e.GetExpirations(t.Context(), &ExpirationsRequest{Currency: currency.ANY, Kind: KindFuture})
 	require.NoError(t, err, "GetExpirations must not error for every currency")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &ExpirationsResponse{Future: []string{"16OCT26", "17OCT26", "18OCT26", "19OCT26", "23OCT26"}}
 		assert.Equal(t, exp, result, "GetExpirations should decode the labels merged across currencies")
 	} else {
@@ -616,7 +616,7 @@ func TestGetExpirations(t *testing.T) {
 
 	result, err = e.GetExpirations(t.Context(), &ExpirationsRequest{Currency: currency.BTC, Kind: KindOption})
 	require.NoError(t, err, "GetExpirations must not error for a currency")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &ExpirationsResponse{ByCurrency: map[string]Expirations{"btc": {Option: []string{"16OCT26", "17OCT26", "18OCT26", "19OCT26", "23OCT26"}}}}
 		assert.Equal(t, exp, result, "GetExpirations should decode the labels keyed by currency")
 	} else {
@@ -706,7 +706,7 @@ func TestGetFundingChartData(t *testing.T) {
 	arg := &FundingChartDataRequest{InstrumentName: marketDataPerpetual, Length: FundingChartLength8Hour}
 	result, err := e.GetFundingChartData(t.Context(), arg)
 	require.NoError(t, err, "GetFundingChartData must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, testFundingChartData(), result, "GetFundingChartData should decode every field")
 	} else {
 		assert.NotEmpty(t, result.Data, "GetFundingChartData should return the funding chart")
@@ -767,7 +767,7 @@ func TestGetFundingRateHistory(t *testing.T) {
 
 	result, err := e.GetFundingRateHistory(t.Context(), testFundingRangeRequest())
 	require.NoError(t, err, "GetFundingRateHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, testFundingRateHistory(), result, "GetFundingRateHistory should decode every field")
 	} else {
 		assert.Len(t, result, 4, "GetFundingRateHistory should return an hour for each hour ending in the range")
@@ -786,7 +786,7 @@ func TestGetFundingRateValue(t *testing.T) {
 
 	result, err := e.GetFundingRateValue(t.Context(), testFundingRangeRequest())
 	require.NoError(t, err, "GetFundingRateValue must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, 4.989342119697176e-05, result, "GetFundingRateValue should decode the funding rate")
 	} else {
 		assert.NotZero(t, result, "GetFundingRateValue should return the funding rate")
@@ -860,7 +860,7 @@ func TestGetHistoricalVolatility(t *testing.T) {
 
 	result, err := e.GetHistoricalVolatility(t.Context(), currency.BTC)
 	require.NoError(t, err, "GetHistoricalVolatility must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, testHistoricalVolatility(), result, "GetHistoricalVolatility should decode every point")
 	} else {
 		assert.NotEmpty(t, result, "GetHistoricalVolatility should return BTC's realised volatility")
@@ -902,7 +902,7 @@ func TestGetIndexChartData(t *testing.T) {
 	arg := &IndexChartDataRequest{IndexName: marketDataIndexName, Range: IndexChartRangeOneHour}
 	result, err := e.GetIndexChartData(t.Context(), arg)
 	require.NoError(t, err, "GetIndexChartData must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, testIndexChart(), result, "GetIndexChartData should decode every point")
 	} else {
 		assert.NotEmpty(t, result, "GetIndexChartData should return the index chart")
@@ -928,7 +928,7 @@ func TestGetIndexPrice(t *testing.T) {
 
 	result, err := e.GetIndexPrice(t.Context(), marketDataIndexName)
 	require.NoError(t, err, "GetIndexPrice must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, &IndexPriceResponse{IndexPrice: 82285.99, EstimatedDeliveryPrice: 82285.99}, result, "GetIndexPrice should decode every field")
 	} else {
 		assert.Positive(t, result.IndexPrice, "GetIndexPrice should return the index price")
@@ -949,9 +949,9 @@ func TestGetIndexPriceNames(t *testing.T) {
 	t.Parallel()
 	result, err := e.GetIndexPriceNames(t.Context(), false)
 	require.NoError(t, err, "GetIndexPriceNames must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, testIndexPriceNames(), result, "GetIndexPriceNames should decode every name")
-	} else {
+	} else if !mockTests {
 		assert.Contains(t, result, IndexPriceNameResponse{Name: marketDataIndexName}, "GetIndexPriceNames should return the btc_usd index")
 		result, err = e.GetIndexPriceNames(t.Context(), true)
 		require.NoError(t, err, "GetIndexPriceNames must not error with extended details")
@@ -1072,15 +1072,15 @@ func TestGetInstrument(t *testing.T) {
 
 	result, err := e.GetInstrument(t.Context(), marketDataOption(t))
 	require.NoError(t, err, "GetInstrument must not error for an option")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, testOptionInstrument(), result, "GetInstrument should decode every field of an option")
-	} else {
+	} else if !mockTests {
 		assert.Equal(t, KindOption, result.Kind, "GetInstrument should return an option")
 	}
 
 	result, err = e.GetInstrument(t.Context(), marketDataCoinbaseRoutedSpot)
 	require.NoError(t, err, "GetInstrument must not error for Coinbase-routed spot")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, testCoinbaseRoutedInstrument(), result, "GetInstrument should decode every field of Coinbase-routed spot")
 	} else {
 		assert.True(t, result.IsCoinbaseExchangeRouted, "GetInstrument should report spot routed to Coinbase Exchange")
@@ -1089,7 +1089,7 @@ func TestGetInstrument(t *testing.T) {
 	_, err = e.GetInstrument(t.Context(), marketDataUnknownInstrument)
 	var apiErr *APIError
 	require.ErrorAs(t, err, &apiErr, "GetInstrument must return Deribit's error for an unknown instrument")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, testInstrumentNotFound(), apiErr, "GetInstrument should decode Deribit's error")
 	} else {
 		assert.Equal(t, int64(-32602), apiErr.Code, "GetInstrument should return Deribit's invalid params error")
@@ -1338,7 +1338,7 @@ func TestGetInstruments(t *testing.T) {
 	arg := &InstrumentsRequest{Currency: currency.BTC, Kind: KindFuture, Extended: true}
 	result, err := e.GetInstruments(t.Context(), arg)
 	require.NoError(t, err, "GetInstruments must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, testFutureInstruments(), result, "GetInstruments should decode every field")
 	} else {
 		require.NotEmpty(t, result, "GetInstruments must return BTC's futures")
@@ -1443,6 +1443,9 @@ func TestGetLastSettlementsByCurrency(t *testing.T) {
 		}
 		result, err := e.GetLastSettlementsByCurrency(t.Context(), testLastSettlementsByCurrencyRequest())
 		require.NoError(t, err, "GetLastSettlementsByCurrency must not error")
+		if e.HTTPRecording {
+			return
+		}
 		assert.Equal(t, testLastDeliveries(), result, "GetLastSettlementsByCurrency should decode every field")
 	})
 
@@ -1513,6 +1516,9 @@ func TestGetLastSettlementsByInstrument(t *testing.T) {
 		}
 		result, err := e.GetLastSettlementsByInstrument(t.Context(), testLastSettlementsByInstrumentRequest())
 		require.NoError(t, err, "GetLastSettlementsByInstrument must not error")
+		if e.HTTPRecording {
+			return
+		}
 		assert.Equal(t, testPerpetualLastSettlements(), result, "GetLastSettlementsByInstrument should decode every field")
 	})
 
@@ -1645,15 +1651,15 @@ func TestGetLastTradesByCurrency(t *testing.T) {
 
 	result, err := e.GetLastTradesByCurrency(t.Context(), testLastTradesByCurrencyRequest())
 	require.NoError(t, err, "GetLastTradesByCurrency must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, testLastFutureTrades(), result, "GetLastTradesByCurrency should decode every field")
-	} else {
+	} else if !mockTests {
 		assert.NotEmpty(t, result.Trades, "GetLastTradesByCurrency should return BTC's latest futures trades")
 	}
 
 	result, err = e.GetLastTradesByCurrency(t.Context(), &LastTradesByCurrencyRequest{Currency: currency.BTC, Kind: KindCombo, Count: 1})
 	require.NoError(t, err, "GetLastTradesByCurrency must not error for combo trades")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &LastTradesResponse{
 			Trades: []PublicTrade{
 				{
@@ -1811,9 +1817,9 @@ func TestGetLastTradesByCurrencyAndTime(t *testing.T) {
 
 	result, err := e.GetLastTradesByCurrencyAndTime(t.Context(), testLastTradesByCurrencyAndTimeRequest())
 	require.NoError(t, err, "GetLastTradesByCurrencyAndTime must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, testLastFutureTradesByTime(), result, "GetLastTradesByCurrencyAndTime should decode every field")
-	} else {
+	} else if !mockTests {
 		assert.NotEmpty(t, result.Trades, "GetLastTradesByCurrencyAndTime should return BTC's futures trades of the last hour")
 	}
 
@@ -1899,9 +1905,9 @@ func TestGetLastTradesByInstrument(t *testing.T) {
 
 	result, err := e.GetLastTradesByInstrument(t.Context(), testLastTradesByInstrumentRequest())
 	require.NoError(t, err, "GetLastTradesByInstrument must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, testLastPerpetualTrades(), result, "GetLastTradesByInstrument should decode every field")
-	} else {
+	} else if !mockTests {
 		assert.Len(t, result.Trades, 3, "GetLastTradesByInstrument should return the trades requested")
 	}
 
@@ -1970,9 +1976,9 @@ func TestGetLastTradesByInstrumentAndTime(t *testing.T) {
 
 	result, err := e.GetLastTradesByInstrumentAndTime(t.Context(), testLastTradesByInstrumentAndTimeRequest())
 	require.NoError(t, err, "GetLastTradesByInstrumentAndTime must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, testLastPerpetualTradesByTime(), result, "GetLastTradesByInstrumentAndTime should decode every field")
-	} else {
+	} else if !mockTests {
 		assert.Len(t, result.Trades, 2, "GetLastTradesByInstrumentAndTime should return the trades requested")
 	}
 
@@ -2073,9 +2079,9 @@ func TestGetMarkPriceHistory(t *testing.T) {
 	arg := testMarkPriceRequest(t)
 	result, err := e.GetMarkPriceHistory(t.Context(), arg)
 	require.NoError(t, err, "GetMarkPriceHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, testMarkPrices(), result, "GetMarkPriceHistory should decode every point")
-	} else {
+	} else if !mockTests {
 		// Only the options Deribit's volatility index is calculated from have a history, which a listed option may not
 		// be
 		for i := range result {
@@ -2152,7 +2158,7 @@ func TestGetOrderBook(t *testing.T) {
 	arg := &OrderBookRequest{InstrumentName: marketDataPerpetual, Depth: 5}
 	result, err := e.GetOrderBook(t.Context(), arg)
 	require.NoError(t, err, "GetOrderBook must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, testPerpetualOrderBook(), result, "GetOrderBook should decode every field")
 	} else {
 		assert.Equal(t, marketDataPerpetual, result.InstrumentName, "GetOrderBook should return the instrument requested")
@@ -2221,7 +2227,7 @@ func TestGetOrderBookByInstrumentID(t *testing.T) {
 	arg := &OrderBookByInstrumentIDRequest{InstrumentID: marketDataPerpetualID, Depth: 1}
 	result, err := e.GetOrderBookByInstrumentID(t.Context(), arg)
 	require.NoError(t, err, "GetOrderBookByInstrumentID must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, testPerpetualOrderBookByID(), result, "GetOrderBookByInstrumentID should decode every field")
 	} else {
 		assert.Equal(t, marketDataPerpetual, result.InstrumentName, "GetOrderBookByInstrumentID should return the instrument requested")
@@ -2259,7 +2265,7 @@ func TestGetSupportedIndexNames(t *testing.T) {
 
 	result, err := e.GetSupportedIndexNames(t.Context(), IndexTypeSpot)
 	require.NoError(t, err, "GetSupportedIndexNames must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, []string{"aave_usdc", "ada_usdc", "aero_usdc", "algo_usdc", "apt_usdc"}, result, "GetSupportedIndexNames should decode every name")
 	} else {
 		assert.Contains(t, result, "btc_usdc", "GetSupportedIndexNames should return the btc_usdc spot index")
@@ -2284,7 +2290,7 @@ func TestGetTradeVolumes(t *testing.T) {
 	t.Parallel()
 	result, err := e.GetTradeVolumes(t.Context(), true)
 	require.NoError(t, err, "GetTradeVolumes must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, testTradeVolumes(), result, "GetTradeVolumes should decode every field")
 	} else {
 		assert.NotEmpty(t, result, "GetTradeVolumes should return each currency's volumes")
@@ -2347,7 +2353,7 @@ func TestGetTradingViewChartData(t *testing.T) {
 
 	result, err := e.GetTradingViewChartData(t.Context(), testTradingViewChartDataRequest())
 	require.NoError(t, err, "GetTradingViewChartData must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, testPerpetualCandles(), result, "GetTradingViewChartData should decode every field")
 	} else {
 		assert.Equal(t, "ok", result.Status, "GetTradingViewChartData should return candles")
@@ -2468,7 +2474,7 @@ func TestGetVolatilityIndexData(t *testing.T) {
 
 	result, err := e.GetVolatilityIndexData(t.Context(), testVolatilityIndexDataRequest())
 	require.NoError(t, err, "GetVolatilityIndexData must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, testVolatilityIndexCandles(), result, "GetVolatilityIndexData should decode every field")
 	} else {
 		assert.Len(t, result.Data, 5, "GetVolatilityIndexData should return each hour's candle")
@@ -2634,6 +2640,9 @@ func TestGetTicker(t *testing.T) {
 			}
 			result, err := e.GetTicker(t.Context(), instrument)
 			require.NoErrorf(t, err, "GetTicker must not error for %s", instrument)
+			if e.HTTPRecording {
+				return
+			}
 			if mockTests {
 				assert.Equalf(t, exp, result, "GetTicker should decode every field of %s", instrument)
 				return

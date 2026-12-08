@@ -53,7 +53,7 @@ func TestWebsocketAPIChangeMarginModel(t *testing.T) {
 		if mockTests {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
-		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		ex, _ := newWebsocketTestExchange(t)
 		result, err := ex.WebsocketAPI().ChangeMarginModel(t.Context(), testChangeMarginModelRequest())
 		require.NoError(t, err, "WebsocketAPI.ChangeMarginModel must not error")

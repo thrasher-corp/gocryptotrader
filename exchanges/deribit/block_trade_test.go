@@ -319,7 +319,7 @@ func TestApproveBlockTrade(t *testing.T) {
 
 	t.Run("live API", func(t *testing.T) {
 		t.Parallel()
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
@@ -360,7 +360,7 @@ func TestExecuteBlockTrade(t *testing.T) {
 
 	t.Run("live API", func(t *testing.T) {
 		t.Parallel()
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
@@ -411,8 +411,12 @@ func TestGetBlockTrade(t *testing.T) {
 		if !mockTests {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetBlockTrade(t.Context(), testBlockTradeID(t))
 		require.NoError(t, err, "GetBlockTrade must not error")
+		if e.HTTPRecording {
+			return
+		}
 		assert.Equal(t, testDocumentedBlockTrade(), result, "GetBlockTrade should decode every field")
 	})
 
@@ -443,8 +447,12 @@ func TestGetBlockTradeRequests(t *testing.T) {
 		if !mockTests {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetBlockTradeRequests(t.Context(), mockBlockTradeBrokerCode)
 		require.NoError(t, err, "GetBlockTradeRequests must not error")
+		if e.HTTPRecording {
+			return
+		}
 		assert.Equal(t, testDocumentedPendingBlockTrades(), result, "GetBlockTradeRequests should decode every field")
 	})
 
@@ -475,8 +483,12 @@ func TestGetBlockTrades(t *testing.T) {
 		if !mockTests {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetBlockTrades(t.Context(), mockGetBlockTradesRequest())
 		require.NoError(t, err, "GetBlockTrades must not error")
+		if e.HTTPRecording {
+			return
+		}
 		assert.Equal(t, testDocumentedBlockTrades(), result, "GetBlockTrades should decode every field")
 	})
 
@@ -506,8 +518,12 @@ func TestGetBrokerClients(t *testing.T) {
 		if !mockTests {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetBrokerClients(t.Context(), &GetBrokerClientsRequest{})
 		require.NoError(t, err, "GetBrokerClients must not error")
+		if e.HTTPRecording {
+			return
+		}
 		assert.Equal(t, testDocumentedBrokerClients(), result, "GetBrokerClients should decode every field")
 	})
 
@@ -534,8 +550,12 @@ func TestGetBrokerTradeRequests(t *testing.T) {
 		if !mockTests {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetBrokerTradeRequests(t.Context())
 		require.NoError(t, err, "GetBrokerTradeRequests must not error")
+		if e.HTTPRecording {
+			return
+		}
 		assert.Equal(t, testDocumentedPendingBrokerTrades(), result, "GetBrokerTradeRequests should decode every field")
 	})
 
@@ -567,8 +587,12 @@ func TestGetBrokerTrades(t *testing.T) {
 		if !mockTests {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetBrokerTrades(t.Context(), mockGetBrokerTradesRequest())
 		require.NoError(t, err, "GetBrokerTrades must not error")
+		if e.HTTPRecording {
+			return
+		}
 		assert.Equal(t, testDocumentedBrokerTrades(), result, "GetBrokerTrades should decode every field")
 	})
 
@@ -616,7 +640,7 @@ func TestRejectBlockTrade(t *testing.T) {
 
 	t.Run("live API", func(t *testing.T) {
 		t.Parallel()
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			t.Skip("the mocked case below checks the recorded replies")
 		}
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
@@ -665,8 +689,12 @@ func TestSimulateBlockTrade(t *testing.T) {
 		if !mockTests {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.SimulateBlockTrade(t.Context(), mockSimulateBlockTradeRequest())
 		require.NoError(t, err, "SimulateBlockTrade must not error")
+		if e.HTTPRecording {
+			return
+		}
 		assert.True(t, result, "SimulateBlockTrade should decode that the block trade can be executed")
 	})
 

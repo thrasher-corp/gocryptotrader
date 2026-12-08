@@ -7,10 +7,13 @@ package deribit
 import (
 	"errors"
 	"fmt"
+	"io"
 	"log"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strconv"
@@ -26,6 +29,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
 	"github.com/thrasher-corp/gocryptotrader/exchange/websocket"
+	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/mock"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
@@ -69,10 +73,34 @@ func setupMockExchange(ex *Exchange, edits ...func(*config.Exchange)) error {
 	return testexch.MockHTTPInstance(ex)
 }
 
-// TestRecordingSkipsMockOnlySubtests checks that the tests whose mocked requests would change the account send no
-// request through e while it records. It runs serially, as recording changes the exchange every test shares
+// TestRecordingSkipsMockOnlySubtests checks the tests that send no request through e while it records: with the mock
+// keys, those no recording runs and, unless canManipulateRealOrders permits them, those that change the account; without
+// keys, every authenticated test, as in a keyless live run. With the mock keys, it also checks that TestChangeMarginModel
+// records the replay's dry run. It runs serially, as recording changes the exchange every test shares
 func TestRecordingSkipsMockOnlySubtests(t *testing.T) {
-	sent := testexch.RequestsWhileRecording(t, e, map[string]func(*testing.T){
+	notRecorded := map[string]func(*testing.T){
+		"TestAuthenticate":                  TestAuthenticate,
+		"TestChangeAPIKeyName":              TestChangeAPIKeyName,
+		"TestChangeScopeInAPIKey":           TestChangeScopeInAPIKey,
+		"TestChangeSubaccountName":          TestChangeSubaccountName,
+		"TestCreateAPIKey":                  TestCreateAPIKey,
+		"TestCreateSubaccount":              TestCreateSubaccount,
+		"TestDisableAPIKey":                 TestDisableAPIKey,
+		"TestEditAPIKey":                    TestEditAPIKey,
+		"TestEnableAPIKey":                  TestEnableAPIKey,
+		"TestExchangeToken":                 TestExchangeToken,
+		"TestForkToken":                     TestForkToken,
+		"TestGetAccessLog":                  TestGetAccessLog,
+		"TestGetSubaccounts":                TestGetSubaccounts,
+		"TestInvalidateBlockTradeSignature": TestInvalidateBlockTradeSignature,
+		"TestListAPIKeys":                   TestListAPIKeys,
+		"TestListCustodyAccounts":           TestListCustodyAccounts,
+		"TestRemoveAPIKey":                  TestRemoveAPIKey,
+		"TestResetAPIKey":                   TestResetAPIKey,
+		"TestToggleSubaccountLogin":         TestToggleSubaccountLogin,
+		"TestVerifyBlockTrade":              TestVerifyBlockTrade,
+	}
+	accountChanges := map[string]func(*testing.T){
 		"TestAcceptBlockRFQ":                          TestAcceptBlockRFQ,
 		"TestAddBlockRFQQuote":                        TestAddBlockRFQQuote,
 		"TestAddToAddressBook":                        TestAddToAddressBook,
@@ -94,35 +122,23 @@ func TestRecordingSkipsMockOnlySubtests(t *testing.T) {
 		"TestCancelQuotes":                            TestCancelQuotes,
 		"TestCancelTransferByID":                      TestCancelTransferByID,
 		"TestCancelWithdrawal":                        TestCancelWithdrawal,
-		"TestChangeAPIKeyName":                        TestChangeAPIKeyName,
-		"TestChangeMarginModel":                       TestChangeMarginModel,
-		"TestChangeScopeInAPIKey":                     TestChangeScopeInAPIKey,
-		"TestChangeSubaccountName":                    TestChangeSubaccountName,
 		"TestClosePosition":                           TestClosePosition,
-		"TestCreateAPIKey":                            TestCreateAPIKey,
 		"TestCreateBlockRFQ":                          TestCreateBlockRFQ,
 		"TestCreateCombo":                             TestCreateCombo,
 		"TestCreateDepositAddress":                    TestCreateDepositAddress,
-		"TestCreateSubaccount":                        TestCreateSubaccount,
 		"TestDeleteAddressBeneficiary":                TestDeleteAddressBeneficiary,
 		"TestDeleteMember":                            TestDeleteMember,
-		"TestDisableAPIKey":                           TestDisableAPIKey,
-		"TestEditAPIKey":                              TestEditAPIKey,
 		"TestEditBlockRFQQuote":                       TestEditBlockRFQQuote,
 		"TestEditOrder":                               TestEditOrder,
 		"TestEditOrderByLabel":                        TestEditOrderByLabel,
-		"TestEnableAPIKey":                            TestEnableAPIKey,
 		"TestEnableAffiliateProgram":                  TestEnableAffiliateProgram,
 		"TestExecuteBlockTrade":                       TestExecuteBlockTrade,
-		"TestInvalidateBlockTradeSignature":           TestInvalidateBlockTradeSignature,
 		"TestMassQuote":                               TestMassQuote,
 		"TestModifyOrder":                             TestModifyOrder,
 		"TestMovePositions":                           TestMovePositions,
 		"TestRejectBlockTrade":                        TestRejectBlockTrade,
-		"TestRemoveAPIKey":                            TestRemoveAPIKey,
 		"TestRemoveFromAddressBook":                   TestRemoveFromAddressBook,
 		"TestRemoveSubaccount":                        TestRemoveSubaccount,
-		"TestResetAPIKey":                             TestResetAPIKey,
 		"TestResetMarketMakerProtection":              TestResetMarketMakerProtection,
 		"TestSaveAddressBeneficiary":                  TestSaveAddressBeneficiary,
 		"TestSell":                                    TestSell,
@@ -141,13 +157,154 @@ func TestRecordingSkipsMockOnlySubtests(t *testing.T) {
 		"TestSubmitTransferToSubaccount":              TestSubmitTransferToSubaccount,
 		"TestSubmitTransferToUser":                    TestSubmitTransferToUser,
 		"TestToggleNotificationsFromSubaccount":       TestToggleNotificationsFromSubaccount,
-		"TestToggleSubaccountLogin":                   TestToggleSubaccountLogin,
 		"TestUpdateInAddressBook":                     TestUpdateInAddressBook,
-		"TestVerifyBlockTrade":                        TestVerifyBlockTrade,
 		"TestWithdraw":                                TestWithdraw,
 		"TestWithdrawCryptocurrencyFunds":             TestWithdrawCryptocurrencyFunds,
+	}
+	authenticatedReads := map[string]func(*testing.T){
+		"TestChangeMarginModel":                           TestChangeMarginModel,
+		"TestCoinbaseEstimateWithdrawalFee":               TestCoinbaseEstimateWithdrawalFee,
+		"TestGetAccountCurrencies":                        TestGetAccountCurrencies,
+		"TestGetAccountFundingHistory":                    TestGetAccountFundingHistory,
+		"TestGetAccountSummaries":                         TestGetAccountSummaries,
+		"TestGetAccountSummary":                           TestGetAccountSummary,
+		"TestGetActiveOrders":                             TestGetActiveOrders,
+		"TestGetAddressBeneficiary":                       TestGetAddressBeneficiary,
+		"TestGetAddressBook":                              TestGetAddressBook,
+		"TestGetAffiliateProgramInfo":                     TestGetAffiliateProgramInfo,
+		"TestGetBlockRFQMakers":                           TestGetBlockRFQMakers,
+		"TestGetBlockRFQQuotes":                           TestGetBlockRFQQuotes,
+		"TestGetBlockRFQUserInfo":                         TestGetBlockRFQUserInfo,
+		"TestGetBlockRFQs":                                TestGetBlockRFQs,
+		"TestGetBlockTrade":                               TestGetBlockTrade,
+		"TestGetBlockTradeRequests":                       TestGetBlockTradeRequests,
+		"TestGetBlockTrades":                              TestGetBlockTrades,
+		"TestGetBrokerClients":                            TestGetBrokerClients,
+		"TestGetBrokerTradeRequests":                      TestGetBrokerTradeRequests,
+		"TestGetBrokerTrades":                             TestGetBrokerTrades,
+		"TestGetCancelOnDisconnect":                       TestGetCancelOnDisconnect,
+		"TestGetCurrentDepositAddress":                    TestGetCurrentDepositAddress,
+		"TestGetDepositAddress":                           TestGetDepositAddress,
+		"TestGetDeposits":                                 TestGetDeposits,
+		"TestGetEmailLanguage":                            TestGetEmailLanguage,
+		"TestGetFuturesPositionSummary":                   TestGetFuturesPositionSummary,
+		"TestGetLegPrices":                                TestGetLegPrices,
+		"TestGetLiquiditySupportProgramParticipantConfig": TestGetLiquiditySupportProgramParticipantConfig,
+		"TestGetLiquiditySupportProgramParticipants":      TestGetLiquiditySupportProgramParticipants,
+		"TestGetLiquiditySupportProgramParticipantsUsage": TestGetLiquiditySupportProgramParticipantsUsage,
+		"TestGetLiquiditySupportProgramUsage":             TestGetLiquiditySupportProgramUsage,
+		"TestGetMargins":                                  TestGetMargins,
+		"TestGetMarketMakerProtectionConfig":              TestGetMarketMakerProtectionConfig,
+		"TestGetMarketMakerProtectionStatus":              TestGetMarketMakerProtectionStatus,
+		"TestGetMembers":                                  TestGetMembers,
+		"TestGetNewAnnouncements":                         TestGetNewAnnouncements,
+		"TestGetOpenOrders":                               TestGetOpenOrders,
+		"TestGetOpenOrdersByCurrency":                     TestGetOpenOrdersByCurrency,
+		"TestGetOpenOrdersByInstrument":                   TestGetOpenOrdersByInstrument,
+		"TestGetOpenOrdersByLabel":                        TestGetOpenOrdersByLabel,
+		"TestGetOrderHistory":                             TestGetOrderHistory,
+		"TestGetOrderHistoryByCurrency":                   TestGetOrderHistoryByCurrency,
+		"TestGetOrderHistoryByInstrument":                 TestGetOrderHistoryByInstrument,
+		"TestGetOrderInfo":                                TestGetOrderInfo,
+		"TestGetOrderMarginByIDs":                         TestGetOrderMarginByIDs,
+		"TestGetOrderState":                               TestGetOrderState,
+		"TestGetOrderStateByLabel":                        TestGetOrderStateByLabel,
+		"TestGetPosition":                                 TestGetPosition,
+		"TestGetPositions":                                TestGetPositions,
+		"TestGetRewardEligibility":                        TestGetRewardEligibility,
+		"TestGetSettlementHistoryByCurrency":              TestGetSettlementHistoryByCurrency,
+		"TestGetSettlementHistoryByInstrument":            TestGetSettlementHistoryByInstrument,
+		"TestGetSubaccountsDetails":                       TestGetSubaccountsDetails,
+		"TestGetTransactionLog":                           TestGetTransactionLog,
+		"TestGetTransfers":                                TestGetTransfers,
+		"TestGetTriggerOrderHistory":                      TestGetTriggerOrderHistory,
+		"TestGetUserLocks":                                TestGetUserLocks,
+		"TestGetUserTradesByCurrency":                     TestGetUserTradesByCurrency,
+		"TestGetUserTradesByCurrencyAndTime":              TestGetUserTradesByCurrencyAndTime,
+		"TestGetUserTradesByInstrument":                   TestGetUserTradesByInstrument,
+		"TestGetUserTradesByInstrumentAndTime":            TestGetUserTradesByInstrumentAndTime,
+		"TestGetUserTradesByOrder":                        TestGetUserTradesByOrder,
+		"TestGetWithdrawals":                              TestGetWithdrawals,
+		"TestGetWithdrawalsHistory":                       TestGetWithdrawalsHistory,
+		"TestListAddressBeneficiaries":                    TestListAddressBeneficiaries,
+		"TestPMESimulate":                                 TestPMESimulate,
+		"TestSendAuthenticatedHTTPRequest":                TestSendAuthenticatedHTTPRequest,
+		"TestSimulateBlockTrade":                          TestSimulateBlockTrade,
+		"TestSimulatePortfolio":                           TestSimulatePortfolio,
+	}
+	t.Run("with the mock keys", func(t *testing.T) {
+		tests := maps.Clone(notRecorded)
+		// The mock keys pass the credential check, so only canManipulateRealOrders stops the account changes
+		if !canManipulateRealOrders {
+			maps.Copy(tests, accountChanges)
+		}
+		assert.Empty(t, testexch.RequestsWhileRecording(t, e, tests), "These tests should send no request through e while it records with the mock keys")
 	})
-	assert.Empty(t, sent, "These tests should send no request through e while it records")
+	t.Run("with the mock keys the margin model dry run is recorded", func(t *testing.T) {
+		var (
+			mu     sync.Mutex
+			sent   []string
+			bodies [][]byte
+		)
+		venue := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			body, err := io.ReadAll(r.Body)
+			assert.NoError(t, err, "Reading the request body should not error")
+			mu.Lock()
+			sent = append(sent, r.Method+" "+r.URL.Path)
+			bodies = append(bodies, body)
+			mu.Unlock()
+			_, err = w.Write([]byte(`{"jsonrpc":"2.0","result":[{"currency":"btc"}]}`))
+			assert.NoError(t, err, "Writing the response should not error")
+		}))
+		t.Cleanup(venue.Close)
+		require.NoError(t, e.SetHTTPClient(venue.Client()), "SetHTTPClient must not error")
+		require.NoError(t, e.API.Endpoints.SetRunningURL(exchange.RestFutures.String(), venue.URL), "SetRunningURL must not error")
+		e.HTTPRecording = true
+		t.Cleanup(func() {
+			e.HTTPRecording = false
+			assert.NoError(t, testexch.MockHTTPInstance(e), "MockHTTPInstance should reinstall the mock HTTP client")
+		})
+
+		// The recorder finds its fixture and exclusions from the working directory, so it records into a copy of that
+		// layout rather than into the package's own fixture
+		exclusions, err := os.ReadFile(filepath.Join(mock.DefaultDirectory, "exclusion.json"))
+		require.NoError(t, err, "ReadFile must read the recorder's exclusions")
+		dir := filepath.Join(t.TempDir(), "exchanges", "deribit")
+		require.NoError(t, os.MkdirAll(filepath.Join(dir, mock.DefaultDirectory), 0o755), "MkdirAll must create the exclusions directory")
+		require.NoError(t, os.WriteFile(filepath.Join(dir, mock.DefaultDirectory, "exclusion.json"), exclusions, 0o600), "WriteFile must copy the recorder's exclusions")
+		recording := filepath.Join(dir, "testdata", "http.json")
+		require.NoError(t, os.MkdirAll(filepath.Dir(recording), 0o755), "MkdirAll must create the recording directory")
+		require.NoError(t, os.WriteFile(recording, []byte(`{"routes":{}}`), 0o600), "WriteFile must create the recording")
+		t.Chdir(dir)
+
+		t.Run("while recording", func(t *testing.T) {
+			t.Run("TestChangeMarginModel", TestChangeMarginModel)
+		})
+		mu.Lock()
+		defer mu.Unlock()
+		require.Equal(t, []string{http.MethodPost + " /api/v2/private/change_margin_model"}, sent, "TestChangeMarginModel must send one margin model request while e records with the mock keys")
+		var req struct {
+			Params json.RawMessage `json:"params"`
+		}
+		require.NoError(t, json.Unmarshal(bodies[0], &req), "Unmarshal must not error")
+		exp, err := json.Marshal(testChangeMarginModelRequest())
+		require.NoError(t, err, "Marshal must not error")
+		assert.JSONEq(t, string(exp), string(req.Params), "TestChangeMarginModel should send the replay's dry run")
+		contents, err := os.ReadFile(recording)
+		require.NoError(t, err, "ReadFile must read the recording")
+		var recorded mock.VCRMock
+		require.NoError(t, json.Unmarshal(contents, &recorded), "Unmarshal must not error")
+		assert.Len(t, recorded.Routes["/api/v2/private/change_margin_model"][http.MethodPost], 1, "The recording should hold the dry run's reply")
+	})
+	t.Run("without keys", func(t *testing.T) {
+		creds := e.GetDefaultCredentials()
+		e.SetCredentials(nil)
+		t.Cleanup(func() { e.SetCredentials(creds) })
+		tests := maps.Clone(notRecorded)
+		maps.Copy(tests, accountChanges)
+		maps.Copy(tests, authenticatedReads)
+		assert.Empty(t, testexch.RequestsWhileRecording(t, e, tests), "These tests should send no request through e while it records without keys")
+	})
 }
 
 // newTestExchange returns a mock exchange named after the test, so the ticker and orderbook stores it writes do not

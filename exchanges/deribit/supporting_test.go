@@ -22,7 +22,7 @@ func TestGetTime(t *testing.T) {
 	t.Parallel()
 	result, err := e.GetTime(t.Context())
 	require.NoError(t, err, "GetTime must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, time.UnixMilli(mockServerTime), result, "GetTime should decode the server time")
 	} else {
 		assert.WithinDuration(t, time.Now(), result, time.Minute, "GetTime should return the current time")
@@ -38,7 +38,7 @@ func TestGetStatus(t *testing.T) {
 	t.Parallel()
 	result, err := e.GetStatus(t.Context())
 	require.NoError(t, err, "GetStatus must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, &StatusResponse{Locked: "false"}, result, "GetStatus should decode the lock status")
 	} else {
 		assert.Contains(t, []string{"true", "partial", "false"}, result.Locked, "GetStatus should return a documented lock status")
@@ -61,7 +61,7 @@ func TestTestConnection(t *testing.T) {
 
 	result, err := e.TestConnection(t.Context(), "")
 	require.NoError(t, err, "TestConnection must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, &TestConnectionResponse{Version: "1.2.26"}, result, "TestConnection should decode the API version")
 	} else {
 		assert.NotEmpty(t, result.Version, "TestConnection should return the API version")

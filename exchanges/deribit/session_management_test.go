@@ -28,8 +28,12 @@ func TestGetCancelOnDisconnect(t *testing.T) {
 		if !mockTests {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetCancelOnDisconnect(t.Context())
 		require.NoError(t, err, "GetCancelOnDisconnect must not error")
+		if e.HTTPRecording {
+			return
+		}
 		assert.Equal(t, &CancelOnDisconnectResponse{Scope: CancelOnDisconnectScopeAccount}, result, "GetCancelOnDisconnect should decode the account's setting")
 	})
 
