@@ -7,10 +7,15 @@ package hyperliquid
 import (
 	"errors"
 	"fmt"
+	"io"
 	"log"
+	"maps"
+	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -23,6 +28,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
 	"github.com/thrasher-corp/gocryptotrader/exchange/websocket"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/mock"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
@@ -179,6 +185,217 @@ func TestActionTestsSendNoRequestsWhileRecording(t *testing.T) {
 		assert.Empty(t, sent, "The websocket trade tests should send no HTTP request through their exchange while it records")
 		assert.Empty(t, venue.received(), "The websocket trade tests should send their mock websocket nothing while their exchange records")
 	})
+}
+
+// TestReadTestsSendReplayRequestsWhileRecording checks that read tests send the same requests while e records as when it
+// replays and that the recording rewrites each fixture entry those requests read, so that a recording refreshes what
+// replay reads, and that those that skip while recording send none. Each test runs twice through a new e reaching a
+// stand-in for Hyperliquid that answers with testdata/http.json's replies, first replaying and then recording. Both
+// phases run in a directory holding a copy of the fixture, whose entries are marked before each phase, so that a phase
+// cannot write to the package's fixture and the entries it writes stand out. While recording, the stand-in answers the
+// open interest cap request with the fixture's list and one more coin, so the cap test fails if its fixture comparison
+// runs then. It runs serially, as it replaces e and changes the working directory
+func TestReadTestsSendReplayRequestsWhileRecording(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("testdata", "http.json"))
+	require.NoError(t, err, "ReadFile must not error")
+	var fixture mock.VCRMock
+	require.NoError(t, json.Unmarshal(raw, &fixture), "Unmarshal must not error")
+	capRequest, err := mock.DeriveURLValsFromJSONMap([]byte(`{"type":"perpsAtOpenInterestCap"}`))
+	require.NoError(t, err, "DeriveURLValsFromJSONMap must not error")
+	capReply, err := mock.MatchAndGetResponse(fixture.Routes["/info"][http.MethodPost], capRequest, false)
+	require.NoError(t, err, "MatchAndGetResponse must find the fixture's open interest cap list")
+	var capList []string
+	require.NoError(t, json.Unmarshal(capReply, &capList), "Unmarshal must not error")
+	recordingCapReply, err := json.Marshal(append(capList, "NEWCOIN"))
+	require.NoError(t, err, "Marshal must not error")
+	var (
+		mu        sync.Mutex
+		sent      []string
+		bodies    = make(map[string][]byte)
+		recording bool
+		venueURL  string
+	)
+	venue := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if !assert.NoError(t, err, "Reading the request body should not error") {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		// Keyed as the recorder and the mock server match an info request, by method, path and the body's values as
+		// text, as those decide which fixture entry a recording replaces and replay reads
+		vals, err := mock.DeriveURLValsFromJSONMap(body)
+		request := r.Method + " " + r.URL.Path + " " + string(body)
+		if err == nil {
+			request = r.Method + " " + r.URL.Path + " " + vals.Encode()
+		}
+		mu.Lock()
+		sent = append(sent, request)
+		bodies[request] = body
+		answerCapList := recording && vals.Get("type") == "perpsAtOpenInterestCap"
+		mu.Unlock()
+		var reply json.RawMessage
+		switch {
+		case r.TLS != nil || "http://"+r.Host != venueURL:
+			http.Error(w, "The request was sent past the stand-in's URL", http.StatusMisdirectedRequest)
+			return
+		case answerCapList:
+			reply = recordingCapReply
+		case err == nil:
+			reply, err = mock.MatchAndGetResponse(fixture.Routes[r.URL.Path][r.Method], vals, false)
+		}
+		if err != nil {
+			http.Error(w, "testdata/http.json holds no reply to the request", http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, err = w.Write(reply)
+		assert.NoError(t, err, "Writing the reply should not error")
+	}))
+	transport := venue.Client().Transport
+	venueURL = venue.URL
+	// The recorder finds the fixture and its exclusion list by paths relative to the working directory
+	root := t.TempDir()
+	dir := filepath.Join(root, "exchanges", "hyperliquid")
+	require.NoError(t, os.CopyFS(filepath.Join(dir, "testdata"), os.DirFS("testdata")), "CopyFS must not error")
+	exclusion, err := os.ReadFile(filepath.Join(mock.DefaultDirectory, "exclusion.json"))
+	require.NoError(t, err, "ReadFile must not error")
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "testdata", "http_mock"), 0o700), "MkdirAll must not error")
+	require.NoError(t, os.WriteFile(filepath.Join(root, "testdata", "http_mock", "exclusion.json"), exclusion, 0o600), "WriteFile must not error")
+	copyPath := filepath.Join(dir, "testdata", "http.json")
+	readCopy := func(t *testing.T) *mock.VCRMock {
+		t.Helper()
+		raw, err := os.ReadFile(copyPath)
+		require.NoError(t, err, "ReadFile must not error")
+		var m mock.VCRMock
+		require.NoError(t, json.Unmarshal(raw, &m), "Unmarshal must not error")
+		return &m
+	}
+	// The recorder stores an entry it writes with its request's headers, so an entry without this one was written after
+	// the copy was marked
+	const markHeader = "X-Marked-Before-Phase"
+	previous := e
+	t.Cleanup(func() { e = previous })
+	// Sets up e in the package directory, where MockHTTPInstance finds the package's mock server by a relative path,
+	// before moving into the copy's
+	useVenue := func(t *testing.T, record bool) {
+		t.Helper()
+		ex := new(Exchange)
+		require.NoError(t, setupMockExchange(ex), "setupMockExchange must not error")
+		require.NoError(t, ex.SetHTTPClient(&http.Client{Transport: transport}), "SetHTTPClient must not error")
+		t.Cleanup(func() {
+			assert.NoError(t, ex.Requester.Shutdown(), "Shutdown should release the stand-in's HTTP client")
+		})
+		for k := range ex.API.Endpoints.GetURLMap() {
+			require.NoError(t, ex.API.Endpoints.SetRunningURL(k, venueURL), "SetRunningURL must not error")
+		}
+		ex.HTTPRecording = record
+		e = ex
+		mu.Lock()
+		sent, recording = nil, record
+		mu.Unlock()
+		m := readCopy(t)
+		for _, methods := range m.Routes {
+			for _, entries := range methods {
+				for i := range entries {
+					if entries[i].Headers == nil {
+						entries[i].Headers = make(map[string][]string, 1)
+					}
+					entries[i].Headers[markHeader] = []string{"true"}
+				}
+			}
+		}
+		marked, err := json.Marshal(m)
+		require.NoError(t, err, "Marshal must not error")
+		require.NoError(t, os.WriteFile(copyPath, marked, 0o600), "WriteFile must not error")
+		t.Chdir(dir)
+	}
+	tests := map[string]func(*testing.T){
+		"TestGetCandleSnapshot":              TestGetCandleSnapshot,
+		"TestGetFeeByType":                   TestGetFeeByType,
+		"TestGetFundingHistory":              TestGetFundingHistory,
+		"TestGetHistoricCandles":             TestGetHistoricCandles,
+		"TestGetHistoricalFundingRates":      TestGetHistoricalFundingRates,
+		"TestGetOrderInfo":                   TestGetOrderInfo,
+		"TestGetPairMapping":                 TestGetPairMapping,
+		"TestGetPerpetualAssetContexts":      TestGetPerpetualAssetContexts,
+		"TestGetPerpetualsAtOpenInterestCap": TestGetPerpetualsAtOpenInterestCap,
+		"TestGetUserFillsByTime":             TestGetUserFillsByTime,
+		"TestGetUserFunding":                 TestGetUserFunding,
+		"TestGetUserNonFundingLedgerUpdates": TestGetUserNonFundingLedgerUpdates,
+		"TestGetUserTWAPSliceFillsByTime":    TestGetUserTWAPSliceFillsByTime,
+		"TestValidateAuthority":              TestValidateAuthority,
+	}
+	// Hyperliquid's replies of 8 December 2026 lacked these tests' fixture data, so they skip while e records before any
+	// request through e, leaving the fixture entries their replay reads as they were
+	skipsWhileRecording := []string{"TestGetOrderInfo", "TestGetUserTWAPSliceFillsByTime", "TestValidateAuthority"}
+	for _, name := range slices.Sorted(maps.Keys(tests)) {
+		t.Run(name, func(t *testing.T) {
+			// The phase subtests are not parallel, so each returns only once the read test it runs has ended, even a
+			// parallel one, and no two tests record at once, as the recorder rewrites the fixture copy without a lock
+			var replayed, recorded bool
+			t.Run("replaying", func(t *testing.T) {
+				replayed = true
+				useVenue(t, false)
+				t.Run(name, tests[name])
+			})
+			if replayed {
+				for _, methods := range readCopy(t).Routes {
+					for _, entries := range methods {
+						for i := range entries {
+							assert.Containsf(t, entries[i].Headers, markHeader, "Replaying should not write the fixture entry for %s", entries[i].BodyParams)
+						}
+					}
+				}
+			}
+			mu.Lock()
+			replayRequests := slices.Clone(sent)
+			mu.Unlock()
+			t.Run("recording", func(t *testing.T) {
+				recorded = true
+				useVenue(t, true)
+				t.Run(name, tests[name])
+			})
+			if !replayed || !recorded {
+				t.Skip("The phases' requests are compared only when -run selects both")
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if len(replayRequests) == 0 && len(sent) == 0 {
+				t.Skip("The selected cases send no request through e in either phase")
+			}
+			if slices.Contains(skipsWhileRecording, name) {
+				assert.Empty(t, sent, "The test should skip before sending any request while e records")
+				return
+			}
+			unmatched := slices.Clone(replayRequests)
+			var extra []string
+			for _, request := range sent {
+				if i := slices.Index(unmatched, request); i >= 0 {
+					unmatched = slices.Delete(unmatched, i, i+1)
+				} else {
+					extra = append(extra, request)
+				}
+			}
+			assert.Empty(t, extra, "The test should send only requests its replay sends while e records")
+			assert.Empty(t, unmatched, "The test should send every request its replay sends while e records")
+			recordedCopy := readCopy(t)
+			for _, request := range slices.Compact(slices.Sorted(slices.Values(replayRequests))) {
+				method, target, _ := strings.Cut(request, " ")
+				path, _, _ := strings.Cut(target, " ")
+				vals, err := mock.DeriveURLValsFromJSONMap(bodies[request])
+				require.NoError(t, err, "DeriveURLValsFromJSONMap must not error")
+				entries := recordedCopy.Routes[path][method]
+				// The mock server replies with the first entry that matches
+				i := slices.IndexFunc(entries, func(entry mock.HTTPResponse) bool {
+					_, err := mock.MatchAndGetResponse([]mock.HTTPResponse{entry}, vals, false)
+					return err == nil
+				})
+				if assert.NotEqualf(t, -1, i, "The fixture should hold an entry for %s", request) {
+					assert.NotContainsf(t, entries[i].Headers, markHeader, "Replay should read the entry the recording wrote for %s", request)
+				}
+			}
+		})
+	}
 }
 
 // websocketPostFixture is an answer to a websocket post: a post response, or, for a request Hyperliquid cannot parse, an

@@ -81,9 +81,10 @@ var (
 	spotPair      = currency.NewPair(currency.HYPE, currency.USDC)
 )
 
-// getTime returns the mock time range when ex replays fixtures, or otherwise the six whole hours before now
-func getTime(ex *Exchange) (start, end time.Time) {
-	if mockTests && !ex.HTTPRecording {
+// getTime returns the mock time range in mock tests, so that a recording refreshes the entries replay reads, or
+// otherwise the six whole hours before now
+func getTime() (start, end time.Time) {
+	if mockTests {
 		return time.UnixMilli(mockStartTime), time.UnixMilli(mockEndTime)
 	}
 	end = time.Now().Truncate(time.Hour)
@@ -509,7 +510,7 @@ func TestGetAllMids(t *testing.T) {
 	t.Parallel()
 	result, err := e.GetAllMids(t.Context(), "")
 	require.NoError(t, err, "GetAllMids must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := map[string]types.Number{"BTC": 85812.5, "ETH": 2713.25, "HPOS": 0.04515, "PURR/USDC": 0.150495, "@107": 93.141, "@230": 1, "#10": 0.515}
 		assert.Equal(t, exp, result, "GetAllMids should decode every mid price")
 	} else {
@@ -518,7 +519,7 @@ func TestGetAllMids(t *testing.T) {
 
 	result, err = e.GetAllMids(t.Context(), "xyz")
 	require.NoError(t, err, "GetAllMids must not error for a builder DEX")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, map[string]types.Number{"xyz:XYZ100": 31122.5, "xyz:TSLA": 380.815}, result, "GetAllMids should decode the builder DEX's mid prices")
 	} else {
 		assert.NotEmpty(t, result, "GetAllMids should return the builder DEX's mid prices")
@@ -555,7 +556,7 @@ func TestGetOpenOrders(t *testing.T) {
 		t.Run(subtestName(tc.dex), func(t *testing.T) {
 			result, err := e.GetOpenOrders(t.Context(), testTraderAddress, tc.dex)
 			require.NoErrorf(t, err, "GetOpenOrders must not error for DEX %q", tc.dex)
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equalf(t, tc.exp, result, "GetOpenOrders should decode every order field for DEX %q", tc.dex)
 			} else if len(result) > 0 {
 				assert.NotZerof(t, result[0].OrderID, "GetOpenOrders should return order IDs for DEX %q", tc.dex)
@@ -571,7 +572,7 @@ func TestGetFrontendOpenOrders(t *testing.T) {
 
 	result, err := e.GetFrontendOpenOrders(t.Context(), testTraderAddress, "")
 	require.NoError(t, err, "GetFrontendOpenOrders must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, []FrontendOpenOrderResponse{testOpenOrder(), testPositionTPSLOrder()}, result, "GetFrontendOpenOrders should decode every order field")
 	} else if len(result) > 0 {
 		assert.NotZero(t, result[0].OrderID, "GetFrontendOpenOrders should return order IDs")
@@ -596,7 +597,7 @@ func TestGetUserFills(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			result, err := e.GetUserFills(t.Context(), testTraderAddress, tc.aggregateByTime)
 			require.NoErrorf(t, err, "GetUserFills must not error when aggregating by time is %t", tc.aggregateByTime)
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equalf(t, tc.exp, result, "GetUserFills should decode every fill field when aggregating by time is %t", tc.aggregateByTime)
 			} else {
 				assert.NotEmptyf(t, result, "GetUserFills should return the trader's fills when aggregating by time is %t", tc.aggregateByTime)
@@ -607,7 +608,7 @@ func TestGetUserFills(t *testing.T) {
 
 func TestGetUserFillsByTime(t *testing.T) {
 	t.Parallel()
-	start, end := getTime(e)
+	start, end := getTime()
 	for _, tc := range []struct {
 		name string
 		arg  *UserFillsByTimeRequest
@@ -654,7 +655,7 @@ func TestGetUserRateLimit(t *testing.T) {
 
 	result, err := e.GetUserRateLimit(t.Context(), testTraderAddress)
 	require.NoError(t, err, "GetUserRateLimit must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &UserRateLimitResponse{CumulativeVolume: 193560424863.1700134277, NumberOfRequestsUsed: 59044382253, NumberOfRequestsCap: 193560434863, NumberOfRequestsSurplus: 5000}
 		assert.Equal(t, exp, result, "GetUserRateLimit should decode every field")
 	} else {
@@ -696,7 +697,7 @@ func TestGetOrderStatus(t *testing.T) {
 		t.Run("order "+cmp.Or(arg.ClientOrderID, strconv.FormatUint(arg.OrderID, 10)), func(t *testing.T) {
 			result, err := e.GetOrderStatus(t.Context(), arg)
 			require.NoErrorf(t, err, "GetOrderStatus must not error for %+v", arg)
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				exp := &OrderStatusResponse{Status: "order", Order: &HistoricalOrderResponse{Order: testOpenOrder(), Status: "open", StatusTimestamp: milli(1791275930650)}}
 				assert.Equalf(t, exp, result, "GetOrderStatus should decode the order for %+v", arg)
 			} else {
@@ -739,7 +740,7 @@ func TestGetL2Book(t *testing.T) {
 
 	result, err := e.GetL2Book(t.Context(), &L2BookRequest{Coin: "BTC"})
 	require.NoError(t, err, "GetL2Book must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &L2BookResponse{
 			Coin: "BTC",
 			Time: milli(1791275808695),
@@ -755,7 +756,7 @@ func TestGetL2Book(t *testing.T) {
 
 	result, err = e.GetL2Book(t.Context(), &L2BookRequest{Coin: "BTC", NumberOfSignificantFigures: 5, Mantissa: 2})
 	require.NoError(t, err, "GetL2Book must not error for an aggregated book")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &L2BookResponse{
 			Coin:   "BTC",
 			Time:   milli(1791275810375),
@@ -809,7 +810,7 @@ func TestValidateBookAggregation(t *testing.T) {
 //nolint:tparallel // The cases share e in order, so each also checks that a call keeps nothing from the last
 func TestGetCandleSnapshot(t *testing.T) {
 	t.Parallel()
-	start, end := getTime(e)
+	start, end := getTime()
 	// The requests after the loop call GetCandleSnapshot too, so the cases run in order before them
 	for _, tc := range []struct {
 		name string
@@ -893,7 +894,7 @@ func TestGetMaxBuilderFee(t *testing.T) {
 
 	result, err := e.GetMaxBuilderFee(t.Context(), testTraderAddress, "0x0000000000000000000000000000000000000016")
 	require.NoError(t, err, "GetMaxBuilderFee must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, TenthsOfABasisPoint(1000), result, "GetMaxBuilderFee should return the approved fee in tenths of a basis point")
 	}
 
@@ -910,7 +911,7 @@ func TestGetHistoricalOrders(t *testing.T) {
 
 	result, err := e.GetHistoricalOrders(t.Context(), testTraderAddress)
 	require.NoError(t, err, "GetHistoricalOrders must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, []HistoricalOrderResponse{{Order: testOpenOrder(), Status: "open", StatusTimestamp: milli(1791275930650)}}, result, "GetHistoricalOrders should decode every order field")
 	} else {
 		assert.NotEmpty(t, result, "GetHistoricalOrders should return the trader's orders")
@@ -924,7 +925,7 @@ func TestGetUserTWAPSliceFills(t *testing.T) {
 
 	result, err := e.GetUserTWAPSliceFills(t.Context(), testTraderAddress)
 	require.NoError(t, err, "GetUserTWAPSliceFills must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []TWAPSliceFillResponse{{
 			Fill: FillResponse{
 				Coin:          "NEAR",
@@ -956,7 +957,7 @@ func TestGetSubAccounts(t *testing.T) {
 	// No public organisation is known to have subaccounts, so live tests only check that the response decodes
 	result, err := e.GetSubAccounts(t.Context(), testAccountAddress)
 	require.NoError(t, err, "GetSubAccounts must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []SubAccountResponse{{
 			Name:           "pr2_12",
 			SubAccountUser: "0x0000000000000000000000000000000000000017",
@@ -1045,7 +1046,7 @@ func TestGetVaultDetails(t *testing.T) {
 		t.Run(subtestName(user), func(t *testing.T) {
 			result, err := e.GetVaultDetails(t.Context(), testVaultAddress, user)
 			require.NoErrorf(t, err, "GetVaultDetails must not error for user %q", user)
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equalf(t, exp, result, "GetVaultDetails should decode every field for user %q", user)
 			} else {
 				assert.Equalf(t, testVaultAddress, result.VaultAddress, "GetVaultDetails should return the vault for user %q", user)
@@ -1066,7 +1067,7 @@ func TestGetUserVaultEquities(t *testing.T) {
 
 	result, err := e.GetUserVaultEquities(t.Context(), testVaultLeaderAddress)
 	require.NoError(t, err, "GetUserVaultEquities must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []UserVaultEquityResponse{{VaultAddress: testVaultAddress, Equity: 604897.465556, LockedUntilTimestamp: milli(1770680880422)}}
 		assert.Equal(t, exp, result, "GetUserVaultEquities should decode every field")
 	} else {
@@ -1096,7 +1097,7 @@ func TestGetUserRole(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			result, err := e.GetUserRole(t.Context(), tc.user)
 			require.NoErrorf(t, err, "GetUserRole must not error for %s", tc.user)
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equalf(t, tc.exp, result, "GetUserRole should decode the linked account of %s", tc.user)
 			} else {
 				assert.Containsf(t, []string{"missing", "user", "agent", "vault", "subAccount"}, result.Role, "GetUserRole should return a known role for %s", tc.user)
@@ -1117,7 +1118,7 @@ func TestGetPortfolio(t *testing.T) {
 
 	result, err := e.GetPortfolio(t.Context(), testVaultLeaderAddress)
 	require.NoError(t, err, "GetPortfolio must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []PortfolioPeriodResponse{
 			{Period: "month", History: PortfolioHistory{
 				AccountValueHistory: []PortfolioValue{{Time: milli(1734565200011), Value: 50551.370822}},
@@ -1194,7 +1195,7 @@ func TestGetReferral(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			result, err := e.GetReferral(t.Context(), tc.user)
 			require.NoErrorf(t, err, "GetReferral must not error for %s", tc.user)
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equalf(t, tc.exp, result, "GetReferral should decode every field for %s", tc.user)
 				return
 			}
@@ -1219,7 +1220,7 @@ func TestGetUserFees(t *testing.T) {
 
 	result, err := e.GetUserFees(t.Context(), testVaultAddress)
 	require.NoError(t, err, "GetUserFees must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &UserFeesResponse{
 			DailyUserVolume: []DailyUserVolume{{Date: CalendarDate(time.Date(2026, 10, 5, 0, 0, 0, 0, time.UTC)), UserTakerVolume: 15201.6, UserMakerVolume: 9821.33, ExchangeVolume: 6311325373.4300003052}},
 			FeeSchedule: FeeSchedule{
@@ -1263,7 +1264,7 @@ func TestGetDelegations(t *testing.T) {
 
 	result, err := e.GetDelegations(t.Context(), testFoundationValidatorAddress)
 	require.NoError(t, err, "GetDelegations must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []DelegationResponse{{Validator: "0x000000000000000000000000000000000000001a", Amount: 10740.27855992, LockedUntilTimestamp: milli(1746044474341)}}
 		assert.Equal(t, exp, result, "GetDelegations should decode every field")
 	} else {
@@ -1278,7 +1279,7 @@ func TestGetDelegatorSummary(t *testing.T) {
 
 	result, err := e.GetDelegatorSummary(t.Context(), testFoundationValidatorAddress)
 	require.NoError(t, err, "GetDelegatorSummary must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &DelegatorSummaryResponse{Delegated: 10740.27855992, Undelegated: 44.29025178, TotalPendingWithdrawal: 900, NumberOfPendingWithdrawals: 1}
 		assert.Equal(t, exp, result, "GetDelegatorSummary should decode every field")
 	} else {
@@ -1298,7 +1299,7 @@ func TestGetDelegatorHistory(t *testing.T) {
 
 	result, err := e.GetDelegatorHistory(t.Context(), testFoundationValidatorAddress)
 	require.NoError(t, err, "GetDelegatorHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []DelegatorUpdateResponse{
 			{
 				Time:  milli(1787860095825),
@@ -1329,7 +1330,7 @@ func TestGetDelegatorRewards(t *testing.T) {
 
 	result, err := e.GetDelegatorRewards(t.Context(), testFoundationValidatorAddress)
 	require.NoError(t, err, "GetDelegatorRewards must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []DelegatorRewardResponse{
 			{Time: milli(1791244800027), Source: "delegation", TotalAmount: 0.63878098},
 			{Time: milli(1791244800027), Source: "commission", TotalAmount: 17.51099385},
@@ -1371,7 +1372,7 @@ func TestGetBorrowLendUserState(t *testing.T) {
 
 	result, err := e.GetBorrowLendUserState(t.Context(), testAccountAddress)
 	require.NoError(t, err, "GetBorrowLendUserState must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &BorrowLendUserStateResponse{
 			TokenToState: []BorrowLendTokenStateEntry{{
 				Token: 150,
@@ -1395,7 +1396,7 @@ func TestGetBorrowLendReserveState(t *testing.T) {
 	t.Parallel()
 	result, err := e.GetBorrowLendReserveState(t.Context(), 0)
 	require.NoError(t, err, "GetBorrowLendReserveState must not error for USDC")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &BorrowLendReserveStateResponse{
 			BorrowYearlyRate: 0.05,
 			SupplyYearlyRate: 0.0346721009,
@@ -1430,7 +1431,7 @@ func TestGetAllBorrowLendReserveStates(t *testing.T) {
 	t.Parallel()
 	result, err := e.GetAllBorrowLendReserveStates(t.Context())
 	require.NoError(t, err, "GetAllBorrowLendReserveStates must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []BorrowLendReserveStateEntryResponse{
 			{Token: 150, State: BorrowLendReserveStateResponse{BorrowYearlyRate: 0.05, Balance: 13338366.2448045798, OraclePrice: 93.248, LoanToValue: 0.65, TotalSupplied: 13338366.2448045798}},
 			{Token: 268, State: BorrowLendReserveStateResponse{
@@ -1456,7 +1457,7 @@ func TestGetApprovedBuilders(t *testing.T) {
 
 	result, err := e.GetApprovedBuilders(t.Context(), testAccountAddress)
 	require.NoError(t, err, "GetApprovedBuilders must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, []string{"0x0000000000000000000000000000000000000016"}, result, "GetApprovedBuilders should return the approved builder")
 	}
 }
@@ -1465,7 +1466,7 @@ func TestGetExchangeStatus(t *testing.T) {
 	t.Parallel()
 	result, err := e.GetExchangeStatus(t.Context())
 	require.NoError(t, err, "GetExchangeStatus must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, &ExchangeStatusResponse{SpecialStatuses: "synthetic", Time: milli(1791592715097)}, result, "GetExchangeStatus should decode every field")
 	} else {
 		assert.WithinDuration(t, time.Now(), result.Time.Time(), time.Minute, "GetExchangeStatus should return the server time")
@@ -1484,7 +1485,7 @@ func TestGetRecentTradesForCoin(t *testing.T) {
 
 	result, err := e.GetRecentTradesForCoin(t.Context(), "BTC")
 	require.NoError(t, err, "GetRecentTradesForCoin must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []RecentTradeResponse{
 			{Coin: "BTC", Side: "A", Price: 85812, Size: 0.00347, Time: milli(1791275814004), Hash: "0xe3c768699c49511ce5410445f45e660201be004f374c6fee879013bc5b4d2b07", TradeID: 284092582946010, Users: []string{"0x000000000000000000000000000000000000000a", "0x000000000000000000000000000000000000000b"}},
 			{Coin: "BTC", Side: "B", Price: 85813, Size: 0.01757, Time: milli(1791275814806), Hash: "0x0000000000000000000000000000000000000000000000000000000000000000", TradeID: 744489298526402, Users: []string{"0x000000000000000000000000000000000000000c", "0x000000000000000000000000000000000000000d"}},
@@ -1503,7 +1504,7 @@ func TestGetTWAPHistory(t *testing.T) {
 	// No public account is known to have TWAP history, so live tests only check that the response decodes
 	result, err := e.GetTWAPHistory(t.Context(), testTraderAddress)
 	require.NoError(t, err, "GetTWAPHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []TWAPHistoryEntryResponse{
 			{
 				Time: types.Time(time.Unix(1791348375, 0)),
@@ -1544,7 +1545,7 @@ func TestGetTWAPHistory(t *testing.T) {
 
 func TestGetUserTWAPSliceFillsByTime(t *testing.T) {
 	t.Parallel()
-	start, end := getTime(e)
+	start, end := getTime()
 	for _, tc := range []struct {
 		name string
 		arg  *UserTWAPSliceFillsByTimeRequest
@@ -1563,6 +1564,9 @@ func TestGetUserTWAPSliceFillsByTime(t *testing.T) {
 		})
 	}
 
+	if mockTests && e.HTTPRecording {
+		t.Skip("The recorded TWAP slice fills exist only in the mock responses")
+	}
 	// No public account is known to have TWAP slice fills, so live tests only check that the response decodes
 	exp := []TWAPSliceFillResponse{
 		{
@@ -1627,7 +1631,7 @@ func TestGetGossipPriorityAuctionStatus(t *testing.T) {
 	t.Parallel()
 	result, err := e.GetGossipPriorityAuctionStatus(t.Context())
 	require.NoError(t, err, "GetGossipPriorityAuctionStatus must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &GossipPriorityAuctionStatusResponse{
 			PreviousWinners: []string{"192.0.2.10", "198.51.100.20"},
 			Auctions: []GasAuctionResponse{

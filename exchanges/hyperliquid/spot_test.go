@@ -37,10 +37,11 @@ func TestGetSpotMetadata(t *testing.T) {
 	t.Parallel()
 	result, err := e.GetSpotMetadata(t.Context())
 	require.NoError(t, err, "GetSpotMetadata must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := testSpotMetadata()
 		assert.Equal(t, &exp, result, "GetSpotMetadata should decode every field")
 	} else {
+		require.NotEmpty(t, result.Tokens, "GetSpotMetadata must return the spot tokens")
 		assert.True(t, result.Tokens[0].Name.Equal(currency.USDC), "GetSpotMetadata should list USDC as token 0")
 	}
 
@@ -54,7 +55,7 @@ func TestGetSpotMetadataAndAssetContexts(t *testing.T) {
 	t.Parallel()
 	result, err := e.GetSpotMetadataAndAssetContexts(t.Context())
 	require.NoError(t, err, "GetSpotMetadataAndAssetContexts must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &SpotMetadataAndAssetContextsResponse{
 			Metadata: testSpotMetadata(),
 			AssetContexts: []SpotAssetContext{
@@ -87,7 +88,7 @@ func TestGetSpotClearinghouseState(t *testing.T) {
 
 	result, err := e.GetSpotClearinghouseState(t.Context(), testTraderAddress)
 	require.NoError(t, err, "GetSpotClearinghouseState must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &SpotClearinghouseStateResponse{Balances: []SpotBalance{
 			{Coin: currency.USDC, Token: new(uint64(0)), Total: 14.625485},
 			{Coin: currency.HYPE, Token: new(uint64(150)), Total: 816.67225318, Hold: 2.5, EntryNotional: 19838.88581631},
@@ -97,7 +98,7 @@ func TestGetSpotClearinghouseState(t *testing.T) {
 
 	result, err = e.GetSpotClearinghouseState(t.Context(), testVaultAddress)
 	require.NoError(t, err, "GetSpotClearinghouseState must not error for the vault")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &SpotClearinghouseStateResponse{
 			Balances: []SpotBalance{
 				{Coin: currency.USDC, Token: new(uint64(0)), Total: 100508.11272667, Hold: 49999.89, EntryNotional: 1},
@@ -110,7 +111,7 @@ func TestGetSpotClearinghouseState(t *testing.T) {
 
 	result, err = e.GetSpotClearinghouseState(t.Context(), portfolioMarginAddress)
 	require.NoError(t, err, "GetSpotClearinghouseState must not error for the portfolio margin account")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &SpotClearinghouseStateResponse{
 			Balances: []SpotBalance{
 				{Coin: currency.USDC, Token: new(uint64(0)), Total: 1784747.4809165401, Hold: -3204581.7878122497, SpotHold: 585798.4557817401},
@@ -124,7 +125,7 @@ func TestGetSpotClearinghouseState(t *testing.T) {
 
 	result, err = e.GetSpotClearinghouseState(t.Context(), zeroAddress)
 	require.NoError(t, err, "GetSpotClearinghouseState must not error for the zero address")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &SpotClearinghouseStateResponse{Balances: []SpotBalance{
 			{Coin: currency.USDC, Token: new(uint64(0)), Total: 1019.97983005},
 			{Coin: currency.NewCode("PURR"), Token: new(uint64(1)), Total: 6.52278, EntryNotional: 1.43548571},
@@ -159,7 +160,7 @@ func TestGetSpotDeployState(t *testing.T) {
 
 	result, err := e.GetSpotDeployState(t.Context(), testTraderAddress)
 	require.NoError(t, err, "GetSpotDeployState must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &SpotDeployStateResponse{
 			States: []SpotDeployState{{
 				Token:                        354,
@@ -191,7 +192,7 @@ func TestGetSpotPairDeployAuctionStatus(t *testing.T) {
 	t.Parallel()
 	result, err := e.GetSpotPairDeployAuctionStatus(t.Context())
 	require.NoError(t, err, "GetSpotPairDeployAuctionStatus must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &GasAuctionResponse{StartTime: types.Time(time.Unix(1791180000, 0)), Duration: types.DurationSeconds(31 * time.Hour), StartGas: 500, CurrentGas: 500}
 		assert.Equal(t, exp, result, "GetSpotPairDeployAuctionStatus should decode a running auction")
 	} else {
@@ -211,7 +212,7 @@ func TestGetTokenDetails(t *testing.T) {
 
 	result, err := e.GetTokenDetails(t.Context(), "0xBAF265EF389DA684513D98D68EDF4EAE")
 	require.NoError(t, err, "GetTokenDetails must not error for an upper case token ID")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &TokenDetailsResponse{
 			Name:              currency.NewCode("HFUN"),
 			MaxSupply:         1000000,
@@ -241,7 +242,7 @@ func TestGetTokenDetails(t *testing.T) {
 
 	result, err = e.GetTokenDetails(t.Context(), "0x6d1e7cde53ba9467b783cb7c530ce054")
 	require.NoError(t, err, "GetTokenDetails must not error for USDC")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &TokenDetailsResponse{
 			Name:                       currency.USDC,
 			MaxSupply:                  1000000000000,
@@ -284,7 +285,7 @@ func TestGetOutcomeMetadata(t *testing.T) {
 	t.Parallel()
 	result, err := e.GetOutcomeMetadata(t.Context())
 	require.NoError(t, err, "GetOutcomeMetadata must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		sides := []OutcomeSideSpecification{{Name: "Yes"}, {Name: "No"}}
 		exp := &OutcomeMetadataResponse{
 			Outcomes: []OutcomeSpecification{
@@ -321,7 +322,7 @@ func TestGetSettledOutcome(t *testing.T) {
 	t.Parallel()
 	result, err := e.GetSettledOutcome(t.Context(), 0)
 	require.NoError(t, err, "GetSettledOutcome must not error for outcome 0")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &SettledOutcomeResponse{
 			Specification: OutcomeSpecification{
 				Name:               "Recurring",
@@ -339,7 +340,7 @@ func TestGetSettledOutcome(t *testing.T) {
 
 	result, err = e.GetSettledOutcome(t.Context(), 9092)
 	require.NoError(t, err, "GetSettledOutcome must not error for a deployer outcome")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &SettledOutcomeResponse{
 			Specification: OutcomeSpecification{
 				Outcome:            9092,
@@ -386,7 +387,7 @@ func TestGetOutcomeDeployerLimits(t *testing.T) {
 
 	result, err := e.GetOutcomeDeployerLimits(t.Context(), "out")
 	require.NoError(t, err, "GetOutcomeDeployerLimits must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, &OutcomeDeployerLimitsResponse{NumberOfDailyOutcomesRemaining: 851, NumberOfActiveOutcomesRemaining: 27}, result, "GetOutcomeDeployerLimits should decode every field")
 	}
 
@@ -400,7 +401,7 @@ func TestGetOutcomeTemplates(t *testing.T) {
 	t.Parallel()
 	result, err := e.GetOutcomeTemplates(t.Context())
 	require.NoError(t, err, "GetOutcomeTemplates must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []OutcomeTemplateResponse{
 			{
 				ID:          "aiModelHeadToHead",

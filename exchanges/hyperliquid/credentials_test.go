@@ -294,7 +294,7 @@ func TestValidateCachedAuthority(t *testing.T) {
 	require.NoError(t, err, "GetCredentials must not error")
 	validationKey, err = e.validateCachedAuthority(t.Context(), configured, true)
 	require.NoError(t, err, "validateCachedAuthority must not error for the configured credentials")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, exp, validationKey, "validateCachedAuthority should key the mock account, its own signer and mainnet")
 	} else {
 		assert.Equal(t, configuredAuthorityKey(t, e), validationKey, "validateCachedAuthority should key the configured account, vault, signer and environment")
@@ -560,7 +560,10 @@ func TestValidateAuthority(t *testing.T) {
 		t.Parallel()
 		// The mock responses link the test agent and subaccount to the mock account
 		key := authorityValidationKey{accountAddress: testAccountAddress, vaultAddress: testSubAccountAddress, signerAddress: testAgentAddress, mainnet: true}
-		if !mockTests || e.HTTPRecording {
+		if mockTests && e.HTTPRecording {
+			t.Skip("The mock responses alone link the test agent and subaccount to the mock account")
+		}
+		if !mockTests {
 			sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
 			key = configuredAuthorityKey(t, e)
 		}

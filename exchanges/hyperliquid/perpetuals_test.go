@@ -54,7 +54,7 @@ func TestGetPerpetualDEXs(t *testing.T) {
 	t.Parallel()
 	result, err := e.GetPerpetualDEXs(t.Context())
 	require.NoError(t, err, "GetPerpetualDEXs must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []*PerpetualDEXResponse{
 			nil,
 			{
@@ -102,16 +102,17 @@ func TestGetPerpetualMetadata(t *testing.T) {
 	t.Parallel()
 	result, err := e.GetPerpetualMetadata(t.Context(), "")
 	require.NoError(t, err, "GetPerpetualMetadata must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := testDefaultMetadata()
 		assert.Equal(t, &exp, result, "GetPerpetualMetadata should decode every field")
 	} else {
+		require.NotEmpty(t, result.Universe, "GetPerpetualMetadata must return the default DEX's markets")
 		assert.Equal(t, "BTC", result.Universe[0].Name, "GetPerpetualMetadata should list BTC first")
 	}
 
 	result, err = e.GetPerpetualMetadata(t.Context(), "xyz")
 	require.NoError(t, err, "GetPerpetualMetadata must not error for a builder DEX")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := testXYZMetadata()
 		assert.Equal(t, &exp, result, "GetPerpetualMetadata should decode the builder DEX's fields")
 	} else {
@@ -120,7 +121,7 @@ func TestGetPerpetualMetadata(t *testing.T) {
 
 	result, err = e.GetPerpetualMetadata(t.Context(), "flx")
 	require.NoError(t, err, "GetPerpetualMetadata must not error for a builder DEX with non-USDC collateral")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &PerpetualMetadataResponse{
 			Universe: []PerpetualAssetMetadata{{
 				Name:                   "flx:TSLA",
@@ -149,7 +150,7 @@ func TestGetPerpetualMetadataAndAssetContexts(t *testing.T) {
 	t.Parallel()
 	result, err := e.GetPerpetualMetadataAndAssetContexts(t.Context(), "")
 	require.NoError(t, err, "GetPerpetualMetadataAndAssetContexts must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &PerpetualMetadataAndAssetContextsResponse{
 			Metadata: testDefaultMetadata(),
 			AssetContexts: []PerpetualAssetContext{
@@ -181,7 +182,7 @@ func TestGetClearinghouseState(t *testing.T) {
 
 	result, err := e.GetClearinghouseState(t.Context(), testTraderAddress, "")
 	require.NoError(t, err, "GetClearinghouseState must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &ClearinghouseStateResponse{
 			MarginSummary:              MarginSummary{AccountValue: 13109.482328, TotalNotionalPosition: 100.02765, TotalRawUSD: 13009.454678, TotalMarginUsed: 4.967826},
 			CrossMarginSummary:         MarginSummary{AccountValue: 13104.514502, TotalNotionalPosition: 50, TotalRawUSD: 13054.514502, TotalMarginUsed: 2.5},
@@ -219,7 +220,7 @@ func TestGetClearinghouseState(t *testing.T) {
 func TestGetUserFunding(t *testing.T) {
 	t.Parallel()
 	const zeroHash = "0x0000000000000000000000000000000000000000000000000000000000000000"
-	start, end := getTime(e)
+	start, end := getTime()
 	_, err := e.GetUserFunding(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetUserFunding must reject a nil request")
 	_, err = e.GetUserFunding(t.Context(), &UserFundingRequest{User: "invalid", StartTime: start, EndTime: end})
@@ -267,7 +268,7 @@ func TestGetUserFunding(t *testing.T) {
 
 func TestGetUserNonFundingLedgerUpdates(t *testing.T) {
 	t.Parallel()
-	start, end := getTime(e)
+	start, end := getTime()
 	_, err := e.GetUserNonFundingLedgerUpdates(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetUserNonFundingLedgerUpdates must reject a nil request")
 	_, err = e.GetUserNonFundingLedgerUpdates(t.Context(), &UserNonFundingLedgerUpdatesRequest{User: "invalid", StartTime: start, EndTime: end})
@@ -336,7 +337,7 @@ func TestGetUserNonFundingLedgerUpdates(t *testing.T) {
 
 func TestGetFundingHistory(t *testing.T) {
 	t.Parallel()
-	start, end := getTime(e)
+	start, end := getTime()
 	_, err := e.GetFundingHistory(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetFundingHistory must reject a nil request")
 	_, err = e.GetFundingHistory(t.Context(), &FundingHistoryRequest{StartTime: start, EndTime: end})
@@ -371,7 +372,7 @@ func TestGetPredictedFundings(t *testing.T) {
 	t.Parallel()
 	result, err := e.GetPredictedFundings(t.Context())
 	require.NoError(t, err, "GetPredictedFundings must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []PredictedFundingResponse{
 			{Coin: "BTC", Venues: []PredictedFundingVenue{
 				{Venue: "BinPerp", Funding: &PredictedFundingRate{FundingRate: -0.00004049, NextFundingTime: milli(1791302400000), FundingIntervalHours: 8}},
@@ -397,7 +398,7 @@ func TestGetPerpetualsAtOpenInterestCap(t *testing.T) {
 	t.Parallel()
 	result, err := e.GetPerpetualsAtOpenInterestCap(t.Context(), "")
 	require.NoError(t, err, "GetPerpetualsAtOpenInterestCap must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, []string{"CANTO", "FTM", "JELLY", "LOOM", "RLB", "VINE", "ZEREBRO"}, result, "GetPerpetualsAtOpenInterestCap should return every capped coin")
 	}
 
@@ -409,7 +410,7 @@ func TestGetPerpetualDeployAuctionStatus(t *testing.T) {
 	t.Parallel()
 	result, err := e.GetPerpetualDeployAuctionStatus(t.Context())
 	require.NoError(t, err, "GetPerpetualDeployAuctionStatus must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &GasAuctionResponse{StartTime: types.Time(time.Unix(1791180000, 0)), Duration: types.DurationSeconds(31 * time.Hour), StartGas: 1098.12115292, EndGas: 571.8561851}
 		assert.Equal(t, exp, result, "GetPerpetualDeployAuctionStatus should decode a won auction")
 	} else {
@@ -431,7 +432,7 @@ func TestGetActiveAssetData(t *testing.T) {
 
 	result, err := e.GetActiveAssetData(t.Context(), testVaultAddress, "BTC")
 	require.NoError(t, err, "GetActiveAssetData must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &ActiveAssetDataResponse{
 			User:             testVaultAddress,
 			Coin:             "BTC",
@@ -458,7 +459,7 @@ func TestGetPerpetualDEXLimits(t *testing.T) {
 
 	result, err := e.GetPerpetualDEXLimits(t.Context(), "xyz")
 	require.NoError(t, err, "GetPerpetualDEXLimits must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &PerpetualDEXLimitsResponse{
 			TotalOpenInterestCap:            10000000000,
 			OpenInterestSizeCapPerPerpetual: 20000000000,
@@ -484,7 +485,7 @@ func TestGetPerpetualDEXStatus(t *testing.T) {
 		t.Run(subtestName(dex), func(t *testing.T) {
 			result, err := e.GetPerpetualDEXStatus(t.Context(), dex)
 			require.NoErrorf(t, err, "GetPerpetualDEXStatus must not error for DEX %q", dex)
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equalf(t, &PerpetualDEXStatusResponse{TotalNetDeposit: exp}, result, "GetPerpetualDEXStatus should decode DEX %q's net deposits", dex)
 			} else {
 				assert.Positivef(t, result.TotalNetDeposit.Float64(), "GetPerpetualDEXStatus should return DEX %q's net deposits", dex)
@@ -515,7 +516,7 @@ func TestGetAllPerpetualMetadata(t *testing.T) {
 	t.Parallel()
 	result, err := e.GetAllPerpetualMetadata(t.Context())
 	require.NoError(t, err, "GetAllPerpetualMetadata must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []PerpetualMetadataResponse{
 			{
 				Universe:     []PerpetualAssetMetadata{{Name: "BTC", SizeDecimals: 5, MaxLeverage: 40, MarginTableID: 56}},
@@ -553,6 +554,7 @@ func TestGetAllPerpetualMetadata(t *testing.T) {
 		assert.Equal(t, exp, result, "GetAllPerpetualMetadata should decode every DEX's metadata")
 	} else {
 		require.NotEmpty(t, result, "GetAllPerpetualMetadata must return the default DEX")
+		require.NotEmpty(t, result[0].Universe, "GetAllPerpetualMetadata must return the first DEX's markets")
 		assert.Equal(t, "BTC", result[0].Universe[0].Name, "GetAllPerpetualMetadata should list the default DEX first")
 	}
 
@@ -569,7 +571,7 @@ func TestGetPerpetualAnnotation(t *testing.T) {
 
 	result, err := e.GetPerpetualAnnotation(t.Context(), "io:OAI")
 	require.NoError(t, err, "GetPerpetualAnnotation must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &PerpetualAnnotationResponse{Category: "preipo", Description: "A perpetual future contract tracking the implied valuation of OpenAI.", DisplayName: "OPENAI", Keywords: []string{"openai", "oai"}}
 		assert.Equal(t, exp, result, "GetPerpetualAnnotation should decode every field")
 	} else {
@@ -586,7 +588,7 @@ func TestGetPerpetualCategories(t *testing.T) {
 	t.Parallel()
 	result, err := e.GetPerpetualCategories(t.Context())
 	require.NoError(t, err, "GetPerpetualCategories must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, []PerpetualCategoryResponse{{Coin: "flx:BTC", Category: "crypto"}, {Coin: "io:OAI", Category: "preipo"}}, result, "GetPerpetualCategories should decode every category")
 	} else {
 		assert.NotEmpty(t, result, "GetPerpetualCategories should return categories")
@@ -600,7 +602,7 @@ func TestGetPerpetualConciseAnnotations(t *testing.T) {
 	t.Parallel()
 	result, err := e.GetPerpetualConciseAnnotations(t.Context())
 	require.NoError(t, err, "GetPerpetualConciseAnnotations must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []PerpetualConciseAnnotationResponse{
 			{Coin: "io:OAI", Annotation: PerpetualAnnotationResponse{Category: "preipo", DisplayName: "OPENAI", Keywords: []string{"openai", "oai"}}},
 			{Coin: "mkts:USTECH", Annotation: PerpetualAnnotationResponse{Category: "indices", DisplayName: "QQQ", Keywords: []string{"USTECH", "NQ"}}},
@@ -621,7 +623,7 @@ func TestGetUserStarState(t *testing.T) {
 
 	result, err := e.GetUserStarState(t.Context(), testTraderAddress)
 	require.NoError(t, err, "GetUserStarState must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &UserStarStateResponse{DEXToState: []DEXStarState{
 			{DEX: "ignp", State: &StarState{IsReduceOnly: true, IsBackstopLiquidatorDepositAllowed: true}},
 			{DEX: "nimb"},

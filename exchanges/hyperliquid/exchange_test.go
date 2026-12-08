@@ -3131,7 +3131,7 @@ func TestResolveTransferToken(t *testing.T) {
 
 	token, identifier, err := e.resolveTransferToken(t.Context(), currency.HYPE)
 	require.NoError(t, err, "resolveTransferToken must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &SpotTokenMetadata{Name: currency.HYPE, SizeDecimals: 2, WeiDecimals: 8, Index: 150, TokenID: "0x0d01dc56dcaaca66ad901c959b4011ec", FullName: "Hyperliquid"}
 		assert.Equal(t, exp, token, "resolveTransferToken should return the token's metadata")
 		assert.Equal(t, "HYPE:0x0d01dc56dcaaca66ad901c959b4011ec", identifier, "resolveTransferToken should return the token's NAME:TOKEN_ID identifier")
@@ -3182,7 +3182,7 @@ func TestValidateSendAssetRoute(t *testing.T) {
 			require.NoErrorf(t, err, "validateSendAssetRoute must not error from %q to %q", tc.source, tc.destination)
 			require.NotNilf(t, tokenMetadata, "validateSendAssetRoute must return the token's metadata from %q to %q", tc.source, tc.destination)
 			assert.Truef(t, tokenMetadata.Name.Equal(tc.token), "validateSendAssetRoute should return %s's metadata", tc.token)
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equalf(t, tc.exp, [3]string{sourceDEX, destinationDEX, token}, "validateSendAssetRoute should resolve the route from %q to %q", tc.source, tc.destination)
 			}
 		})
