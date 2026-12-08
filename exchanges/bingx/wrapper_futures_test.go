@@ -430,16 +430,20 @@ func TestGetHistoricalFundingRates(t *testing.T) {
 			t.Skip("the recorded rates are a past window, which a live test cannot predict")
 		}
 		ex := newWrapperTestExchange(t)
-		rates, err := ex.GetHistoricalFundingRates(t.Context(), &fundingrate.HistoricalRatesRequest{Asset: asset.USDTMarginedFutures, Pair: currency.NewBTCUSDT(), StartDate: wrapperFixtureStart, EndDate: wrapperFixtureEnd, IncludePredictedRate: true})
+		// 32 hours holds five rates, both bounds included, as many as a recording keeps of a list of objects
+		start := wrapperFixtureStart
+		end := start.Add(32 * time.Hour)
+		rates, err := ex.GetHistoricalFundingRates(t.Context(), &fundingrate.HistoricalRatesRequest{Asset: asset.USDTMarginedFutures, Pair: currency.NewBTCUSDT(), StartDate: start, EndDate: end, IncludePredictedRate: true})
 		require.NoError(t, err, "GetHistoricalFundingRates must not error")
 		if ex.HTTPRecording {
 			return
 		}
-		require.Len(t, rates.FundingRates, 10, "GetHistoricalFundingRates must return every rate in the range")
+		exp := []string{"0.0001", "0.0001", "0.000087", "0.000058", "0.0001"}
+		require.Len(t, rates.FundingRates, len(exp), "GetHistoricalFundingRates must return every rate in the range")
 		for i := range rates.FundingRates {
-			assert.Equalf(t, wrapperFixtureStart.Add(time.Duration(i)*8*time.Hour), rates.FundingRates[i].Time.UTC(), "GetHistoricalFundingRates should return rate %d in ascending time", i)
+			assert.Equalf(t, start.Add(time.Duration(i)*8*time.Hour), rates.FundingRates[i].Time.UTC(), "GetHistoricalFundingRates should return rate %d in ascending time", i)
+			assert.Equalf(t, exp[i], rates.FundingRates[i].Rate.String(), "GetHistoricalFundingRates should convert rate %d", i)
 		}
-		assert.Equal(t, "0.000058", rates.FundingRates[3].Rate.String(), "GetHistoricalFundingRates should convert each rate")
 		assert.Equal(t, []string{"0.000056", "0.000056"}, wrapperDecimals(rates.LatestRate.Rate, rates.PredictedUpcomingRate.Rate), "GetHistoricalFundingRates should take the current rate as the latest and predicted rates")
 		assert.Equal(t, wrapperNextFundingTime.Add(-8*time.Hour), rates.LatestRate.Time, "GetHistoricalFundingRates should date the latest rate by its period")
 		assert.Equal(t, wrapperNextFundingTime, rates.TimeOfNextRate, "GetHistoricalFundingRates should report the next funding time")

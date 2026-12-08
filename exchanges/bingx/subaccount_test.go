@@ -50,7 +50,11 @@ func TestGetAPIKeyPermissions(t *testing.T) {
 	}
 	sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
 	result, err := e.GetAPIKeyPermissions(t.Context())
-	require.NoError(t, err, "GetAPIKeyPermissions must not error")
+	if mockTests {
+		require.NoError(t, err, "GetAPIKeyPermissions must not error")
+	} else {
+		requireNoErrorWithoutReplyData(t, err, "GetAPIKeyPermissions must not error")
+	}
 	require.NotNil(t, result, "GetAPIKeyPermissions must return a result")
 	if mockTests {
 		exp := &APIKeyPermissionsResponse{
@@ -203,7 +207,11 @@ func TestCreateSubAccountAPIKey(t *testing.T) {
 			Permissions: []APIKeyPermission{APIKeyPermissionProfessionalContractTrading},
 			IPAddresses: []string{"8.8.8.8"},
 		})
-		require.NoError(t, err, "CreateSubAccountAPIKey must not error")
+		if mockTests {
+			require.NoError(t, err, "CreateSubAccountAPIKey must not error")
+		} else {
+			requireNoErrorWithoutReplyData(t, err, "CreateSubAccountAPIKey must not error")
+		}
 		require.NotNil(t, result, "CreateSubAccountAPIKey must return a result")
 		if mockTests {
 			exp := &CreateSubAccountAPIKeyResponse{
@@ -228,7 +236,11 @@ func TestGetAPIKeyInformation(t *testing.T) {
 	}
 	sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
 	result, err := e.GetAPIKeyInformation(t.Context(), 16789999, "zF*******zQ")
-	require.NoError(t, err, "GetAPIKeyInformation must not error")
+	if mockTests {
+		require.NoError(t, err, "GetAPIKeyInformation must not error")
+	} else {
+		requireNoErrorWithoutReplyData(t, err, "GetAPIKeyInformation must not error")
+	}
 	require.NotNil(t, result, "GetAPIKeyInformation must return a result")
 	if mockTests {
 		exp := &APIKeyInformationResponse{

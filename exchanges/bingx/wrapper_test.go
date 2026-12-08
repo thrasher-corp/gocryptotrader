@@ -41,7 +41,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
-// The three days of candles and funding rates the recorded responses hold, from the start of 8 November 2026 UTC
+// The three days of candles the recorded responses hold, from the start of 8 November 2026 UTC
 var (
 	wrapperFixtureStart = time.UnixMilli(1794096000000).UTC()
 	wrapperFixtureEnd   = time.UnixMilli(1794355200000).UTC()

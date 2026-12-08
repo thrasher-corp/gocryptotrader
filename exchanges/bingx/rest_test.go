@@ -5,12 +5,15 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -31,6 +34,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
+	testutils "github.com/thrasher-corp/gocryptotrader/internal/testing/utils"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
@@ -50,6 +54,97 @@ func requireAPIErrorCode(tb testing.TB, err error, codes ...int64) {
 	var apiErr *APIError
 	require.ErrorAs(tb, err, &apiErr, "error must be a BingX API error")
 	require.Containsf(tb, codes, apiErr.Code, "BingX must answer with one of codes %v", codes)
+}
+
+// requireNoErrorWithoutReplyData requires err to be nil, as require.NoError does, but reports a failure without err's
+// text, which can quote the reply: a BingX API error by its code and message, and any other error by its type and those
+// of the errors it wraps, its HTTP status and the sentinels it matches, or by those types alone where one is a nil
+// pointer, or by its type alone where examining it panics
+func requireNoErrorWithoutReplyData(tb testing.TB, err error, msg string) {
+	tb.Helper()
+	if err == nil {
+		return
+	}
+	failure := func() (failure string) {
+		// A method of the error's, such as an Unwrap that reaches a nil pointer below it, can panic
+		defer func() {
+			if recover() != nil {
+				failure = fmt.Sprintf("%T, whose methods panicked", err)
+			}
+		}()
+		var nilPointer bool
+		var errorTypes func(error) string
+		errorTypes = func(err error) string {
+			if v := reflect.ValueOf(err); v.Kind() == reflect.Pointer && v.IsNil() {
+				nilPointer = true
+				return fmt.Sprintf("(%T)(nil)", err)
+			}
+			var wrapped []error
+			switch u := err.(type) {
+			case interface{ Unwrap() error }:
+				wrapped = append(wrapped, u.Unwrap())
+			case interface{ Unwrap() []error }:
+				wrapped = append(wrapped, u.Unwrap()...)
+			}
+			wrappedTypes := make([]string, 0, len(wrapped))
+			for _, w := range wrapped {
+				if w != nil {
+					wrappedTypes = append(wrappedTypes, errorTypes(w))
+				}
+			}
+			if len(wrappedTypes) == 0 {
+				return fmt.Sprintf("%T", err)
+			}
+			return fmt.Sprintf("%T(%s)", err, strings.Join(wrappedTypes, ", "))
+		}
+		failure = errorTypes(err)
+		// errors.As and errors.Is call the methods of the errors they reach, which a nil pointer's can dereference
+		if nilPointer {
+			return failure
+		}
+		if apiErr, ok := errors.AsType[*APIError](err); ok {
+			return (&APIError{Code: apiErr.Code, Message: apiErr.Message}).Error()
+		}
+		identity := []string{failure}
+		// The requester states the status of a reply it stopped retrying only at the start of its error text
+		if status, ok := badStatusCode(err); ok {
+			identity = append(identity, "HTTP status "+strconv.Itoa(status))
+		} else if retried := regexp.MustCompile(`^failed to retry request (?:exceeds maximum retry attempts|context deadline exceeded): status "(\d{3})[ "]`).FindStringSubmatch(err.Error()); retried != nil {
+			identity = append(identity, "HTTP status "+retried[1])
+		}
+		for _, sentinel := range []error{request.ErrAuthRequestFailed, context.Canceled, context.DeadlineExceeded, io.EOF, io.ErrUnexpectedEOF, strconv.ErrSyntax, strconv.ErrRange, types.ErrInvalidTimestampFormat, errRequestNotSent, common.ErrNoResponse, errNullData, errUnexpectedEnvelope, errListenKeyEmpty} {
+			if errors.Is(err, sentinel) {
+				identity = append(identity, sentinel.Error())
+			}
+		}
+		return strings.Join(identity, ", ")
+	}()
+	require.FailNow(tb, "Received unexpected error: "+failure, msg)
+}
+
+// logRecorder records what a test logs, which RecordFailures' recorder writes to the test it embeds
+type logRecorder struct {
+	testing.TB
+	logs []string
+}
+
+// Log records args instead of logging them
+func (r *logRecorder) Log(args ...any) {
+	r.logs = append(r.logs, fmt.Sprint(args...))
+}
+
+// Logf records a formatted line instead of logging it
+func (r *logRecorder) Logf(format string, args ...any) {
+	r.logs = append(r.logs, fmt.Sprintf(format, args...))
+}
+
+// unreadableError is an error whose text dereferences a nil pointer
+type unreadableError struct {
+	text *string
+}
+
+func (e unreadableError) Error() string {
+	return *e.text
 }
 
 // newTestServerExchange returns an exchange named after the test whose REST endpoints are served by handler, with test
@@ -970,6 +1065,202 @@ func TestAPIErrorOutcomeUnknown(t *testing.T) {
 	}
 }
 
+func TestRequireNoErrorWithoutReplyData(t *testing.T) {
+	t.Parallel()
+	const msg = "the call must not error"
+	placeholders := []string{"placeholder-api-key", "placeholder-api-secret", "placeholder-listen-key"}
+	data := `{"apiKey":"` + placeholders[0] + `","apiSecret":"` + placeholders[1] + `","listenKey":"` + placeholders[2] + `"}`
+	serve := func(handler http.HandlerFunc, call func(context.Context, *Exchange) error) func(*testing.T) error {
+		return func(t *testing.T) error {
+			t.Helper()
+			return call(t.Context(), newTestServerExchange(t, handler))
+		}
+	}
+	reply := func(status int, body string, call func(context.Context, *Exchange) error) func(*testing.T) error {
+		return serve(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(status)
+			_, _ = io.WriteString(w, body)
+		}, call)
+	}
+	generateListenKey := func(ctx context.Context, ex *Exchange) error {
+		_, err := ex.GenerateListenKey(ctx)
+		return err
+	}
+	getAPIKeyInformation := func(ctx context.Context, ex *Exchange) error {
+		_, err := ex.GetAPIKeyInformation(ctx, 16789999, "")
+		return err
+	}
+	quoting := func(sentinel error) func(*testing.T) error {
+		return func(*testing.T) error { return fmt.Errorf("%w: %s", sentinel, data) }
+	}
+	requesterError := func(text string) func(*testing.T) error {
+		return func(*testing.T) error { return common.AppendError(errors.New(text), request.ErrAuthRequestFailed) }
+	}
+	// record runs requireNoErrorWithoutReplyData on err as a test would, and returns the failures it reports, the lines
+	// it logs and whether it returned
+	record := func(t *testing.T, err error) (failures, logs []string, returned bool) {
+		t.Helper()
+		recorder := new(logRecorder)
+		failures = testutils.RecordFailures(t, func(tb testing.TB) {
+			tb.Helper()
+			recorder.TB = tb
+			requireNoErrorWithoutReplyData(recorder, err, msg)
+			returned = true
+		})
+		return failures, recorder.logs, returned
+	}
+	// requireFailure returns the helper's failure for err, and the failure from its error line on, past the call trace,
+	// whose files and lines vary
+	requireFailure := func(t *testing.T, err error) (failure, report string) {
+		t.Helper()
+		failures, logs, returned := record(t, err)
+		assert.False(t, returned, "requireNoErrorWithoutReplyData should end the test")
+		assert.Empty(t, logs, "requireNoErrorWithoutReplyData should log nothing")
+		require.Len(t, failures, 1, "requireNoErrorWithoutReplyData must report one failure")
+		_, report, found := strings.Cut(failures[0], "\tError:      \t")
+		require.True(t, found, "the failure must have an error line")
+		return failures[0], report
+	}
+	expectedReport := func(t *testing.T, identity string) string {
+		t.Helper()
+		return "Received unexpected error: " + identity + "\n\tTest:       \t" + t.Name() + "\n\tMessages:   \t" + msg + "\n"
+	}
+	const apiFailure = "BingX API error: authenticated request failed: code 100413 msg Incorrect apiKey"
+	for _, tc := range []struct {
+		name string
+		err  func(*testing.T) error
+		exp  string
+	}{
+		{"API error", func(*testing.T) error {
+			return &APIError{Code: 100413, Message: "Incorrect apiKey", Data: json.RawMessage(data)}
+		}, apiFailure},
+		{"API error with an unmapped code", func(*testing.T) error {
+			return &APIError{Code: 100400, Message: "Bad parameter", Data: json.RawMessage(data)}
+		}, "BingX API error: code 100400 msg Bad parameter"},
+		{"API error without a message", func(*testing.T) error {
+			return &APIError{Code: 100413, Data: json.RawMessage(data)}
+		}, "BingX API error: authenticated request failed: code 100413 msg "},
+		{"wrapped API error", func(*testing.T) error {
+			return fmt.Errorf("generating a listen key: %w", &APIError{Code: 100413, Message: "Incorrect apiKey", Data: json.RawMessage(data)})
+		}, apiFailure},
+		{"API error with an error status", reply(http.StatusUnauthorized, `{"code":100413,"msg":"Incorrect apiKey","data":`+data+`}`, generateListenKey), apiFailure},
+		{"error status", reply(http.StatusForbidden, `{"detail":"`+strings.Join(placeholders, " ")+`"}`, generateListenKey), "*common.multiError(*fmt.wrapError(*errors.errorString), *errors.errorString), HTTP status 403, authenticated request failed"},
+		{"server error status", reply(http.StatusBadGateway, `{"detail":"`+strings.Join(placeholders, " ")+`"}`, generateListenKey), "*common.multiError(*fmt.wrapError(*errors.errorString), *errors.errorString), HTTP status 502, authenticated request failed"},
+		{"undecodable time", reply(http.StatusOK, `{"code":0,"data":{"apiInfos":[{"createTime":"`+strings.Join(placeholders, " ")+`"}]}}`, getAPIKeyInformation), "*fmt.wrapError(*strconv.NumError(*errors.errorString)), invalid syntax"},
+		{"deeply wrapped error", func(*testing.T) error {
+			return fmt.Errorf("listing API keys: %w", fmt.Errorf("reading the reply: %w", fmt.Errorf("decoding: %w", &strconv.NumError{Func: "ParseUint", Num: data, Err: strconv.ErrSyntax})))
+		}, "*fmt.wrapError(*fmt.wrapError(*fmt.wrapError(*strconv.NumError(*errors.errorString)))), invalid syntax"},
+		{"proxy refusal quoting a retry status", func(*testing.T) error {
+			return common.AppendError(&url.Error{Op: "Get", URL: "https://open-api.bingx.com/openApi/v1/account/apiPermissions", Err: fmt.Errorf(`proxy refused: failed to retry request exceeds maximum retry attempts: status "731 Refused" HTTP 874 code 734 %s`, data)}, request.ErrAuthRequestFailed)
+		}, "*common.multiError(*url.Error(*errors.errorString), *errors.errorString), authenticated request failed"},
+		{"unexpected envelope", quoting(errUnexpectedEnvelope), "*fmt.wrapError(*errors.errorString), unexpected response envelope"},
+		{"null data", func(*testing.T) error { return fmt.Errorf("%w: %w: %s", common.ErrNoResponse, errNullData, data) }, "*fmt.wrapErrors(*errors.errorString, *errors.errorString), no response, null data"},
+		{"request not sent", quoting(errRequestNotSent), "*fmt.wrapError(*errors.errorString), request not sent"},
+		{"empty listen key", quoting(errListenKeyEmpty), "*fmt.wrapError(*errors.errorString), listen key empty"},
+		{"cancelled", quoting(context.Canceled), "*fmt.wrapError(*errors.errorString), context canceled"},
+		{"deadline", quoting(context.DeadlineExceeded), "*fmt.wrapError(context.deadlineExceededError), context deadline exceeded"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			err := tc.err(t)
+			require.Error(t, err, "the case must feed an error")
+			for _, value := range placeholders {
+				require.Containsf(t, err.Error(), value, "the case's error must quote %s from the reply", value)
+			}
+			failure, report := requireFailure(t, err)
+			assert.Equal(t, expectedReport(t, tc.exp), report, "requireNoErrorWithoutReplyData should report exactly what identifies the error")
+			for _, value := range placeholders {
+				assert.NotContainsf(t, failure, value, "requireNoErrorWithoutReplyData should leave %s out", value)
+			}
+		})
+	}
+
+	for _, tc := range []struct {
+		name string
+		err  func(*testing.T) error
+		exp  string
+	}{
+		{"typed nil API error", func(*testing.T) error { return (*APIError)(nil) }, "(*bingx.APIError)(nil)"},
+		{"typed nil URL error", func(*testing.T) error { return (*url.Error)(nil) }, "(*url.Error)(nil)"},
+		{"wrapped typed nil API error", func(*testing.T) error {
+			return fmt.Errorf("generating a listen key: %w", (*APIError)(nil))
+		}, "*fmt.wrapError((*bingx.APIError)(nil))"},
+		{"typed nil URL error among others", func(*testing.T) error {
+			return common.AppendError(fmt.Errorf("%w: %s", request.ErrBadStatus, data), (*url.Error)(nil))
+		}, "*common.multiError(*fmt.wrapError(*errors.errorString), (*url.Error)(nil))"},
+		{"typed nil API error below an error that flattens it", func(*testing.T) error {
+			return common.AppendError(fmt.Errorf("%w %w", (*APIError)(nil), io.EOF), request.ErrAuthRequestFailed)
+		}, "*common.multiError, whose methods panicked"},
+		{"error wrapping nil", func(*testing.T) error {
+			var cause error
+			return fmt.Errorf("listing API keys: %w", cause)
+		}, "*fmt.wrapError"},
+		{"closed connection", serve(func(w http.ResponseWriter, _ *http.Request) {
+			if conn, _, err := http.NewResponseController(w).Hijack(); err == nil {
+				_ = conn.Close()
+			}
+		}, generateListenKey), "*common.multiError(*url.Error(*errors.errorString), *errors.errorString), authenticated request failed, EOF"},
+		{"short reply", serve(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Length", strconv.Itoa(len(data)+1))
+			_, _ = io.WriteString(w, data)
+		}, generateListenKey), "*common.multiError(*errors.errorString, *errors.errorString), authenticated request failed, unexpected EOF"},
+		{"timestamp of an unknown width", reply(http.StatusOK, `{"code":0,"data":{"apiInfos":[{"createTime":"123"}]}}`, getAPIKeyInformation), "*fmt.wrapError(*errors.errorString), invalid timestamp format"},
+		{"timestamp out of range", reply(http.StatusOK, `{"code":0,"data":{"apiInfos":[{"createTime":"99999999999999999999"}]}}`, getAPIKeyInformation), "*fmt.wrapError(*strconv.NumError(*errors.errorString)), value out of range"},
+		{"retries exhausted", reply(http.StatusTooManyRequests, data, getAPIKeyInformation), "*common.multiError(*errors.errorString, *errors.errorString, *errors.errorString), HTTP status 429, authenticated request failed"},
+		{"retry beyond the deadline", serve(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Retry-After", "600")
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}, func(ctx context.Context, ex *Exchange) error {
+			ctx, cancel := context.WithTimeout(ctx, time.Minute)
+			defer cancel()
+			return getAPIKeyInformation(ctx, ex)
+		}), "*common.multiError(*errors.errorString, context.deadlineExceededError, *errors.errorString), HTTP status 503, authenticated request failed, context deadline exceeded"},
+		{"retry status of four digits", requesterError(`failed to retry request exceeds maximum retry attempts: status "4290 Too Many Requests"`), "*common.multiError(*errors.errorString, *errors.errorString), authenticated request failed"},
+		{"retry status without a reason phrase", requesterError(`failed to retry request exceeds maximum retry attempts: status "429"`), "*common.multiError(*errors.errorString, *errors.errorString), HTTP status 429, authenticated request failed"},
+		{"retry message on a later line", requesterError("proxy refused the request\nfailed to retry request exceeds maximum retry attempts: status \"429 Too Many Requests\""), "*common.multiError(*errors.errorString, *errors.errorString), authenticated request failed"},
+		{"retry message with another reason", requesterError(`failed to retry request after a proxy refusal: status "429 Too Many Requests"`), "*common.multiError(*errors.errorString, *errors.errorString), authenticated request failed"},
+		{"error whose text dereferences nil", func(*testing.T) error { return unreadableError{} }, "bingx.unreadableError, whose methods panicked"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, report := requireFailure(t, tc.err(t))
+			assert.Equal(t, expectedReport(t, tc.exp), report, "requireNoErrorWithoutReplyData should report exactly what identifies the error")
+		})
+	}
+
+	t.Run("number of the wrong type", func(t *testing.T) {
+		t.Parallel()
+		err := reply(http.StatusOK, `{"code":0,"data":{"apiInfos":[{"status":-7316731673167316731}]}}`, getAPIKeyInformation)(t)
+		require.ErrorContains(t, err, "7316731673", "the case's error must quote the number from the reply")
+		// The JSON implementation the build selects decides the error's type, which wraps no other error
+		_, report := requireFailure(t, err)
+		assert.Equal(t, expectedReport(t, fmt.Sprintf("%T", err)), report, "requireNoErrorWithoutReplyData should report a decoding error by its type alone")
+	})
+
+	t.Run("reply that does not decode", func(t *testing.T) {
+		t.Parallel()
+		body := strings.Join(placeholders, " ")
+		decodeErr := json.Unmarshal([]byte(body), new(json.RawMessage))
+		require.Error(t, decodeErr, "the case's reply must not decode")
+		err := reply(http.StatusOK, body, generateListenKey)(t)
+		require.Error(t, err, "the case must feed an error")
+		// The JSON implementation the build selects decides the decoding error's type, which wraps no other error
+		failure, report := requireFailure(t, err)
+		assert.Equal(t, expectedReport(t, fmt.Sprintf("*common.multiError(%T, *errors.errorString), authenticated request failed", decodeErr)), report, "requireNoErrorWithoutReplyData should report a reply that does not decode by its decoding error's type")
+		for _, value := range placeholders {
+			assert.NotContainsf(t, failure, value, "requireNoErrorWithoutReplyData should leave %s out", value)
+		}
+	})
+
+	t.Run("no error", func(t *testing.T) {
+		t.Parallel()
+		failures, logs, returned := record(t, nil)
+		assert.Empty(t, failures, "requireNoErrorWithoutReplyData should report no failure for a nil error")
+		assert.Empty(t, logs, "requireNoErrorWithoutReplyData should log nothing for a nil error")
+		assert.True(t, returned, "requireNoErrorWithoutReplyData should let the test carry on after a nil error")
+	})
+}
+
 func TestIntervalToString(t *testing.T) {
 	t.Parallel()
 	for interval, exp := range map[kline.Interval]string{
@@ -1153,10 +1444,11 @@ func TestGenerateListenKey(t *testing.T) {
 	}
 	sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
 	key, err := e.GenerateListenKey(t.Context())
-	require.NoError(t, err, "GenerateListenKey must not error")
 	if mockTests {
+		require.NoError(t, err, "GenerateListenKey must not error")
 		assert.Equal(t, "YOUR_LISTEN_KEY", key, "GenerateListenKey should return the documented key")
 	} else {
+		requireNoErrorWithoutReplyData(t, err, "GenerateListenKey must not error")
 		assert.NotEmpty(t, key, "GenerateListenKey should return a key")
 	}
 }
