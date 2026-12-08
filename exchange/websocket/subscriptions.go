@@ -314,16 +314,13 @@ func (m *Manager) flushChannels(ctx context.Context) error {
 		return fmt.Errorf("%s %w", m.exchangeName, ErrNotConnected)
 	}
 
-	// If the exchange does not support subscribing and or unsubscribing the full connection needs to be flushed to
-	// maintain consistency.
-	if !m.features.Subscribe || !m.features.Unsubscribe {
-		if err := m.shutdown(); err != nil {
-			return err
-		}
-		return m.connect(ctx)
-	}
-
 	if !m.useMultiConnectionManagement {
+		if !m.features.Subscribe || !m.features.Unsubscribe {
+			if err := m.shutdown(); err != nil {
+				return err
+			}
+			return m.connect(ctx)
+		}
 		newSubs, err := m.GenerateSubs(ctx)
 		if err != nil {
 			return err
@@ -354,6 +351,7 @@ func (m *Manager) flushChannels(ctx context.Context) error {
 		}
 
 		if err := m.scaleConnectionsToSubscriptions(ctx, ws, newSubs); err != nil {
+			ws.retry = ws.retry || errors.Is(err, common.ErrFatal)
 			subscriptionError = common.AppendError(subscriptionError, fmt.Errorf("[%s]: %w", ws.setup.URL, err))
 		}
 	}
@@ -458,6 +456,18 @@ func (m *Manager) scaleConnectionsToSubscriptions(ctx context.Context, ws *webso
 		return err
 	}
 	subs, unsubs := ws.subscriptions.Diff(incoming)
+	if !m.features.Unsubscribe && len(unsubs) > 0 {
+		for _, conn := range m.snapshotManagedConnections(ws) {
+			if len(conn.Subscriptions().Contained(unsubs)) == 0 {
+				continue
+			}
+			if err := m.retireConnection(ws, conn); err != nil {
+				log.Warnf(log.WebsocketMgr, "%s websocket: closing connection for subscription refresh: %v", m.exchangeName, err)
+			}
+		}
+		// Recreate still-wanted subscriptions that shared a socket with a removed one.
+		subs, unsubs = ws.subscriptions.Diff(incoming)
+	}
 	if len(unsubs) != 0 {
 		currentUnsubs := slices.Clone(unsubs)
 		// Unsubscribe first to free up capacity on existing connections
@@ -493,15 +503,17 @@ func (m *Manager) scaleConnectionsToSubscriptions(ctx context.Context, ws *webso
 			return err
 		}
 
-		// Subscribe to existing connections to use up existing capacity
-		for _, conn := range m.snapshotManagedConnections(ws) {
-			leftOver, err := m.subscribeToConnection(ctx, conn, currentSubs)
-			if err != nil {
-				return err
-			}
-			currentSubs = leftOver
-			if len(currentSubs) == 0 {
-				break
+		if m.features.Subscribe {
+			// Subscribe to existing connections to use up existing capacity
+			for _, conn := range m.snapshotManagedConnections(ws) {
+				leftOver, err := m.subscribeToConnection(ctx, conn, currentSubs)
+				if err != nil {
+					return err
+				}
+				currentSubs = leftOver
+				if len(currentSubs) == 0 {
+					break
+				}
 			}
 		}
 

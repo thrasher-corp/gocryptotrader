@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -679,6 +680,73 @@ func TestFlushChannelsConcurrentReaders(t *testing.T) {
 func TestFlushChannels(t *testing.T) {
 	t.Parallel()
 
+	for _, tc := range []struct {
+		name        string
+		subscribe   bool
+		unsubscribe bool
+	}{
+		{name: "static subscriptions"},
+		{name: "dynamic additions", subscribe: true},
+		{name: "dynamic removals", unsubscribe: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				url, dialer, _ := newConnectionCountingServer(t)
+				m := newRetryTestManager(t, true, url, dialer)
+				m.MaxSubscriptionsPerConnection = 2
+				m.trafficTimeout = time.Hour
+				m.features.Subscribe, m.features.Unsubscribe = tc.subscribe, tc.unsubscribe
+				ws := m.connectionManager[0]
+				desired := subscription.List{{Channel: "A"}, {Channel: "B"}, {Channel: "C"}}
+				ws.setup.GenerateSubscriptions = func(context.Context) (subscription.List, error) { return desired, nil }
+				ws.setup.Unsubscriber = func(_ context.Context, c Connection, subs subscription.List) error {
+					require.True(t, tc.unsubscribe, "dynamic removal must be supported when sending an unsubscribe")
+					return m.RemoveSubscriptions(c, subs...)
+				}
+				var refuseDial atomic.Bool
+				dial := ws.setup.Connector
+				ws.setup.Connector = func(ctx context.Context, c Connection) error {
+					if refuseDial.Swap(false) {
+						return errDastardlyReason
+					}
+					return dial(ctx, c)
+				}
+				requests := *ws.setup
+				requests.SubscriptionsNotRequired, requests.MessageFilter = true, "requests"
+				require.NoError(t, m.SetupNewConnection(&requests), "request route setup must succeed")
+				require.NoError(t, m.Connect(t.Context()), "initial batches must connect")
+				requestConn, err := m.GetConnection("requests")
+				require.NoError(t, err, "the request route must be available")
+				initial := m.snapshotManagedConnections(ws)
+				require.Len(t, initial, 2, "the endpoint must start with two batches")
+				require.NoError(t, m.FlushChannels(t.Context()), "an identical configuration must refresh successfully")
+				after := m.snapshotManagedConnections(ws)
+				require.Len(t, after, len(initial), "an identical refresh must keep the same number of sockets")
+				for i := range initial {
+					require.Same(t, initial[i], after[i], "an identical refresh must preserve each socket")
+				}
+
+				good := initial[1]
+				desired = subscription.List{desired[0], desired[2], {Channel: "D"}}
+				refuseDial.Store(true)
+				require.ErrorIs(t, m.FlushChannels(t.Context()), errDastardlyReason, "refresh must report the failed new batch")
+				assert.Equal(t, tc.unsubscribe, slices.Contains(m.snapshotManagedConnections(ws), initial[0]), "the socket owning B should survive only when dynamic removal is supported")
+				assert.Same(t, desired[1], good.Subscriptions().Get(desired[1]), "the healthy batch should retain its subscription")
+				assert.Equal(t, tc.subscribe, good.Subscriptions().Get(desired[0]) != nil, "only a route supporting dynamic additions should fill spare capacity")
+
+				time.Sleep(m.connectionMonitorDelay)
+				synctest.Wait()
+				assert.Empty(t, ws.subscriptions.Missing(desired), "the monitor should retry the missing batch")
+				assert.Equal(t, len(desired), ws.subscriptions.Len(), "the refreshed route should hold exactly the desired subscriptions")
+				current, err := m.GetConnection("requests")
+				require.NoError(t, err, "the request route must remain available")
+				assert.Same(t, requestConn, current, "the request-only socket should survive the refresh and retry")
+				assert.True(t, slices.Contains(m.snapshotManagedConnections(ws), good), "the healthy sibling socket should survive the refresh and retry")
+			})
+		})
+	}
+
 	t.Run("earlier setup failures leave later refreshes available", func(t *testing.T) {
 		t.Parallel()
 		m := NewManager()
@@ -831,7 +899,7 @@ func TestFlushChannels(t *testing.T) {
 	}
 	require.NoError(t, w.FlushChannels(t.Context()), "FlushChannels must not error")
 
-	// Forces full connection cycle (shutdown, connect, subscribe). This will also start monitoring routines.
+	// An unchanged subscription set needs no dial when dynamic additions are unavailable.
 	w.features.Subscribe = false
 	require.NoError(t, w.FlushChannels(t.Context()), "FlushChannels must not error")
 	// Unsubscribe what's already subscribed. No subscriptions left over, which then forces the shutdown and removal
@@ -1177,6 +1245,7 @@ func TestScaleConnectionsToSubscriptions(t *testing.T) {
 	setup := func(t *testing.T, isMultiConn bool) (*Manager, *websocket) {
 		t.Helper()
 		m := NewManager()
+		m.features.Subscribe, m.features.Unsubscribe = true, true
 		m.MaxSubscriptionsPerConnection = 2
 		m.useMultiConnectionManagement = isMultiConn
 
@@ -2343,6 +2412,7 @@ func TestScaleConnectionsToSubscriptionsDuplicateAcrossBatches(t *testing.T) {
 	t.Parallel()
 
 	m := NewManager()
+	m.features.Subscribe, m.features.Unsubscribe = true, true
 	m.MaxSubscriptionsPerConnection = 1
 	m.useMultiConnectionManagement = true
 	srv, dialer := mockws.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
