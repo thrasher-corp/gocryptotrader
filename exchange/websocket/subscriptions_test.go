@@ -819,11 +819,12 @@ func TestFlushChannels(t *testing.T) {
 	t.Run("disabling support releases an authenticated setup", func(t *testing.T) {
 		t.Parallel()
 		for _, tc := range []struct {
-			name           string
-			gated, pending bool
+			name                              string
+			gated, pending, refuseUnsubscribe bool
 		}{
 			{name: "generator gated on eligibility", gated: true},
 			{name: "generator not gated on eligibility"},
+			{name: "refused unsubscribe still closes private sockets", refuseUnsubscribe: true},
 			{name: "setup awaiting a refused login", gated: true, pending: true},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
@@ -834,7 +835,7 @@ func TestFlushChannels(t *testing.T) {
 					manager.MaxSubscriptionsPerConnection = 1
 				}
 				var logins, privateUnsubscribes atomic.Int64
-				for _, filter := range []string{"public", "private"} {
+				for _, filter := range []string{"private", "public"} {
 					setup := &ConnectionSetup{
 						URL:           "ws" + server.URL[len("http"):],
 						MessageFilter: filter,
@@ -842,6 +843,9 @@ func TestFlushChannels(t *testing.T) {
 						Connector:     func(ctx context.Context, conn Connection) error { return conn.Dial(ctx, dialer, nil, nil) },
 						GenerateSubscriptions: func(context.Context) (subscription.List, error) {
 							if filter == "public" {
+								if !manager.CanAttemptAuthentication() {
+									return subscription.List{{Channel: "ticker"}, {Channel: "book"}}, nil
+								}
 								return subscription.List{{Channel: "ticker"}}, nil
 							}
 							if tc.gated && !manager.CanGenerateAuthenticatedSubscriptions() {
@@ -859,6 +863,9 @@ func TestFlushChannels(t *testing.T) {
 						Unsubscriber: func(_ context.Context, conn Connection, subs subscription.List) error {
 							if filter == "private" {
 								privateUnsubscribes.Add(int64(len(subs)))
+								if tc.refuseUnsubscribe {
+									return errDastardlyReason
+								}
 							}
 							return manager.RemoveSubscriptions(conn, subs...)
 						},
@@ -881,7 +888,13 @@ func TestFlushChannels(t *testing.T) {
 				}
 				require.NotNil(t, manager.GetSubscription(&subscription.Subscription{Channel: "orders"}), "private subscription must be held before support is disabled")
 				manager.SetAuthenticatedWebsocketSupport(false)
-				require.NoError(t, manager.FlushChannels(t.Context()), "FlushChannels must not error once support is disabled")
+				flushErr := manager.FlushChannels(t.Context())
+				if tc.refuseUnsubscribe {
+					require.ErrorIs(t, flushErr, errDastardlyReason, "flush must return the refused unsubscribe")
+				} else {
+					require.NoError(t, flushErr, "flush must succeed when the venue accepts the unsubscribe")
+				}
+				assert.NotNil(t, manager.GetSubscription(&subscription.Subscription{Channel: "book"}), "flush should update the later public setup")
 				assert.EqualValues(t, 1, privateUnsubscribes.Load(), "private subscription should be unsubscribed")
 				assert.Nil(t, manager.GetSubscription(&subscription.Subscription{Channel: "orders"}), "private subscription should be released")
 				_, err := manager.GetConnection("private")

@@ -339,16 +339,13 @@ func (m *Manager) flushChannels(ctx context.Context) error {
 	for _, ws := range m.snapshotConnectionManager() {
 		if ws.setup.Authenticated && !m.CanAttemptAuthentication() {
 			if ws.subscriptions.Len() != 0 {
-				if err := m.scaleConnectionsToSubscriptions(ctx, ws, nil); err != nil {
-					return err
-				}
+				subscriptionError = common.AppendError(subscriptionError, m.scaleConnectionsToSubscriptions(ctx, ws, nil))
 			}
-			// Private request and account-event sockets may have no explicit subscriptions.
+			// A refused unsubscribe must not leave a logged-in socket serving after permission is withdrawn.
 			for _, conn := range m.snapshotManagedConnections(ws) {
-				if err := m.removeFailedAuthenticationConnection(ctx, ws, conn, nil); err != nil {
-					return err
-				}
+				subscriptionError = common.AppendError(subscriptionError, m.removeFailedAuthenticationConnection(ctx, ws, conn, nil))
 			}
+			ws.subscriptions.Clear()
 			ws.retryAuthentication.Store(false)
 			clear(ws.pendingAuthentication)
 			continue
@@ -365,7 +362,7 @@ func (m *Manager) flushChannels(ctx context.Context) error {
 		var fatalErr error
 		subscriptionError, fatalErr = collectSubscriptionGenerationError(subscriptionError, err)
 		if fatalErr != nil {
-			return fatalErr
+			return common.AppendError(subscriptionError, fatalErr)
 		}
 		if ws.retryAuthentication.Load() {
 			// The login may keep failing, so only private channels wait for it
@@ -377,17 +374,17 @@ func (m *Manager) flushChannels(ctx context.Context) error {
 				m.publicOnlyGeneration.Store(false)
 				subscriptionError, fatalErr = collectSubscriptionGenerationError(subscriptionError, err)
 				if fatalErr != nil {
-					return fatalErr
+					return common.AppendError(subscriptionError, fatalErr)
 				}
 				generated, err := subscription.NewStoreFromList(newSubs.Public())
 				if err != nil {
-					return err
+					return common.AppendError(subscriptionError, err)
 				}
 				wanted = append(wanted, ws.subscriptions.Missing(generated.Contained(publicSubs.Public()))...)
 			}
 			if err := m.scaleConnectionsToSubscriptions(ctx, ws, wanted); err != nil {
 				if !errors.Is(err, errFailedToAuthenticate) {
-					return err
+					return common.AppendError(subscriptionError, err)
 				}
 				subscriptionError = common.AppendError(subscriptionError, err)
 				continue
@@ -403,7 +400,7 @@ func (m *Manager) flushChannels(ctx context.Context) error {
 
 		if err := m.scaleConnectionsToSubscriptions(ctx, ws, newSubs); err != nil {
 			if !errors.Is(err, errFailedToAuthenticate) {
-				return err
+				return common.AppendError(subscriptionError, err)
 			}
 			subscriptionError = common.AppendError(subscriptionError, err)
 		}
