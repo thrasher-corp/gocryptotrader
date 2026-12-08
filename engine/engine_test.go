@@ -888,8 +888,37 @@ func TestValidateSettingsWithdrawCacheSize(t *testing.T) {
 	oldCache, oldSize := withdraw.Cache, withdraw.CacheSize
 	t.Cleanup(func() { withdraw.Cache, withdraw.CacheSize = oldCache, oldSize })
 
+	// These subtests share the package-level withdrawal cache and must run serially.
+	t.Run("shrinking retains the newest withdrawal", func(t *testing.T) {
+		withdraw.Cache, withdraw.CacheSize = cache.New(2), 2
+		original := withdraw.Cache
+		original.Add("oldest", "old withdrawal")
+		original.Add("newest", "new withdrawal")
+		validateSettings(&Engine{Config: &config.Config{}}, &Settings{WithdrawCacheSize: 1}, FlagSet{"withdrawcachesize": true})
+		assert.Same(t, original, withdraw.Cache, "shrinking should retain the cache pointer")
+		assert.Equal(t, uint64(1), withdraw.CacheSize, "CacheSize should take the flag's value")
+		assert.Equal(t, uint64(1), withdraw.Cache.Len(), "shrinking should evict entries immediately")
+		assert.False(t, withdraw.Cache.Contains("oldest"), "shrinking should evict the oldest withdrawal")
+		assert.Equal(t, "new withdrawal", withdraw.Cache.Get("newest"), "shrinking should retain the newest withdrawal")
+	})
+
+	for _, size := range []uint64{0, 1, 3, 26} {
+		t.Run(fmt.Sprintf("empty cache with capacity %d", size), func(t *testing.T) {
+			withdraw.Cache, withdraw.CacheSize = cache.New(oldSize), oldSize
+			original := withdraw.Cache
+			validateSettings(&Engine{Config: &config.Config{}}, &Settings{WithdrawCacheSize: size}, FlagSet{"withdrawcachesize": true})
+			assert.Same(t, original, withdraw.Cache, "resizing should retain the empty cache pointer")
+			assert.Equal(t, size, withdraw.CacheSize, "CacheSize should take the flag's value")
+			for i := range size + 1 {
+				withdraw.Cache.Add(i, i)
+			}
+			assert.Equal(t, size, withdraw.Cache.Len(), "the resized cache should enforce its capacity")
+			assert.False(t, withdraw.Cache.Contains(uint64(0)), "the resized cache should evict its oldest entry")
+		})
+	}
+
 	for _, size := range []uint64{1, 3, 26} {
-		withdraw.Cache = cache.New(oldSize)
+		withdraw.Cache, withdraw.CacheSize = cache.New(oldSize), oldSize
 		original := withdraw.Cache
 		original.Add("retained", "withdrawal")
 		validateSettings(&Engine{Config: &config.Config{}}, &Settings{WithdrawCacheSize: size}, FlagSet{"withdrawcachesize": true})
