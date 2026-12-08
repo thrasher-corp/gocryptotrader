@@ -40,7 +40,7 @@ func TestGetAffiliatePerformanceSummary(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetAffiliatePerformanceSummary(contextGenerate(), &AffiliatePerformanceSummaryRequest{PeriodType: affiliatePeriodTypeCustom, Begin: affiliatePeriodBegin, End: affiliatePeriodEnd})
 	require.NoError(t, err, "GetAffiliatePerformanceSummary must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &AffiliatePerformanceSummaryResponse{
 			UpdateTime:    types.Time(time.UnixMilli(1777541513000)),
 			InviteeCount:  types.Number(102),
@@ -67,7 +67,7 @@ func TestGetInviteeDetail(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetInviteeDetail(contextGenerate(), &InviteeDetailRequest{UID: "1234", PeriodType: "last_7d"})
 	require.NoError(t, err, "GetInviteeDetail must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &InviteeDetailResponse{
 			InviteeLevel:      types.Number(2),
 			JoinTime:          types.Time(time.UnixMilli(1712546713000)),
@@ -134,7 +134,7 @@ func TestGetInviteeList(t *testing.T) {
 		JoinTimeEnd:        time.UnixMilli(1777500000000),
 	})
 	require.NoError(t, err, "GetInviteeList must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &InviteeListResponse{
 			TotalPage: types.Number(5),
 			Invitees: []InviteeResponse{{
@@ -174,7 +174,7 @@ func TestGetAffiliateLinkList(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetAffiliateLinkList(contextGenerate(), &AffiliateLinkListRequest{Page: 1, Limit: 1, LinkType: "co_inviter", LinkStatus: "normal"})
 	require.NoError(t, err, "GetAffiliateLinkList must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &AffiliateLinkListResponse{
 			TotalPage: types.Number(1),
 			Links: []AffiliateLinkResponse{{
@@ -214,7 +214,7 @@ func TestGetCoInviterLinkList(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetCoInviterLinkList(contextGenerate(), &CoInviterLinkListRequest{Page: 1, Limit: 1, LinkStatus: "normal"})
 	require.NoError(t, err, "GetCoInviterLinkList must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &CoInviterLinkListResponse{
 			TotalPage: types.Number(1),
 			Links: []CoInviterLinkResponse{{
@@ -262,7 +262,7 @@ func TestGetSubAffiliateList(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSubAffiliateList(contextGenerate(), &SubAffiliateListRequest{Page: 1, Limit: 1, Keyword: "668418489887292061", CommissionCategory: "SPOT", OrderBy: "vol", OrderDirection: "desc"})
 	require.NoError(t, err, "GetSubAffiliateList must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &SubAffiliateListResponse{
 			TotalPage: types.Number(1),
 			SubAffiliates: []SubAffiliateResponse{{
@@ -294,7 +294,7 @@ func TestGetUserAffiliateRebateInformation(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetUserAffiliateRebateInformation(contextGenerate(), "1234")
 	require.NoError(t, err, "GetUserAffiliateRebateInformation must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, &AffiliateRebateInformationResponse{Result: true, Type: "0"}, result, "GetUserAffiliateRebateInformation should decode every field")
 	} else {
 		assert.NotNil(t, result, "GetUserAffiliateRebateInformation should return the rebate information")

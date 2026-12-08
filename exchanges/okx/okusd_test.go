@@ -21,7 +21,7 @@ func TestGetOKUSDLimits(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetOKUSDLimits(contextGenerate())
 	require.NoError(t, err, "GetOKUSDLimits must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &OKUSDLimitsResponse{
 			SubscriptionLimit: OKUSDSubscriptionLimit{
 				MaximumSubscriptionAmount: 45000000,
@@ -81,7 +81,7 @@ func TestSubscribeOKUSD(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.SubscribeOKUSD(contextGenerate(), &OKUSDSubscribeRequest{Amount: 1000, ClientOrderID: "my-sub-001"})
 	require.NoError(t, err, "SubscribeOKUSD must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &OKUSDSubscribeResponse{
 			OrderID:       "680012345678901234",
 			ClientOrderID: "my-sub-001",
@@ -140,7 +140,7 @@ func TestRedeemOKUSD(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.RedeemOKUSD(contextGenerate(), &OKUSDRedeemRequest{Amount: 1000, RedeemType: "1", ClientOrderID: "my-redeem-001"})
 	require.NoError(t, err, "RedeemOKUSD must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &OKUSDRedeemResponse{
 			OrderID:                 "680012345678905678",
 			ClientOrderID:           "my-redeem-001",
@@ -164,7 +164,7 @@ func TestGetOKUSDAccount(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetOKUSDAccount(contextGenerate())
 	require.NoError(t, err, "GetOKUSDAccount must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &OKUSDAccountResponse{Currency: currency.NewCode("OKUSD"), Amount: 10000, TotalEarnAccrual: 123.456789, Timestamp: types.Time(time.UnixMilli(1718500000000))}
 		assert.Equal(t, exp, result, "GetOKUSDAccount should decode every field")
 	} else {
@@ -182,7 +182,7 @@ func TestGetOKUSDSubscriptionHistory(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetOKUSDSubscriptionHistory(contextGenerate(), &OKUSDHistoryRequest{Limit: 2, Begin: time.UnixMilli(1718400000000), End: time.UnixMilli(1718600000000)})
 	require.NoError(t, err, "GetOKUSDSubscriptionHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []OKUSDSubscriptionHistoryResponse{
 			{
 				OrderID:                  "680012345678901234",
@@ -211,7 +211,7 @@ func TestGetOKUSDRedemptionHistory(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetOKUSDRedemptionHistory(contextGenerate(), &OKUSDRedemptionHistoryRequest{Limit: 1, Begin: time.UnixMilli(1718400000000), End: time.UnixMilli(1718600000000), Type: "fast"})
 	require.NoError(t, err, "GetOKUSDRedemptionHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []OKUSDRedemptionHistoryResponse{
 			{
 				OrderID:                  "680012345678905678",
@@ -243,7 +243,7 @@ func TestGetOKUSDRewardsHistory(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetOKUSDRewardsHistory(contextGenerate(), &OKUSDHistoryRequest{Limit: 7, Begin: time.UnixMilli(1718400000000), End: time.UnixMilli(1718600000000)})
 	require.NoError(t, err, "GetOKUSDRewardsHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []OKUSDRewardsHistoryResponse{
 			{Currency: currency.USDT, EarnedAmount: 1.14246575, Amount: 10000, APR: 0.0418, Timestamp: types.Time(time.UnixMilli(1718500000000))},
 		}
@@ -263,7 +263,7 @@ func TestGetOKUSDAPRHistory(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetOKUSDAPRHistory(contextGenerate(), &OKUSDHistoryRequest{Limit: 10, Begin: time.UnixMilli(1718400000000), End: time.UnixMilli(1718600000000)})
 	require.NoError(t, err, "GetOKUSDAPRHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []OKUSDAPRHistoryResponse{
 			{APR: 0.0418, Timestamp: types.Time(time.UnixMilli(1718500000000))},
 			{APR: 0.0395, Timestamp: types.Time(time.UnixMilli(1718413600000))},

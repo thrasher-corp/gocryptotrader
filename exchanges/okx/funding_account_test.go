@@ -54,7 +54,7 @@ func TestGetFundingCurrencies(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFundingCurrencies(contextGenerate(), &FundingCurrenciesRequest{Currencies: currency.Currencies{currency.BTC, currency.USDT}})
 	require.NoError(t, err, "GetFundingCurrencies must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []FundingCurrencyResponse{
 			{
 				Currency:                             currency.BTC,
@@ -133,7 +133,7 @@ func TestGetFundingBalances(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFundingBalances(contextGenerate(), &FundingBalancesRequest{Currencies: currency.Currencies{currency.BTC, currency.ETH}})
 	require.NoError(t, err, "GetFundingBalances must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []FundingBalanceResponse{
 			{Currency: currency.BTC, Balance: 0.6, FrozenBalance: 0.1, AvailableBalance: 0.5},
 			{Currency: currency.ETH, Balance: 37.11827078, AvailableBalance: 37.11827078},
@@ -165,7 +165,7 @@ func TestGetNonTradableAssets(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetNonTradableAssets(contextGenerate(), &NonTradableAssetsRequest{Currencies: currency.Currencies{currency.CELT, currency.MEME}})
 	require.NoError(t, err, "GetNonTradableAssets must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []NonTradableAssetResponse{
 			{
 				Currency:           currency.CELT,
@@ -210,7 +210,7 @@ func TestGetAccountAssetValuation(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetAccountAssetValuation(contextGenerate(), &AccountAssetValuationRequest{Currency: currency.USDT})
 	require.NoError(t, err, "GetAccountAssetValuation must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &AccountAssetValuationResponse{
 			TotalBalance: 3790.09,
 			Timestamp:    types.Time(time.UnixMilli(1637566660769)),
@@ -287,7 +287,7 @@ func TestFundingTransfer(t *testing.T) {
 		ClientID:               "transfer1",
 	})
 	require.NoError(t, err, "FundingTransfer must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &FundingTransferResponse{
 			TransferID:             "754147",
 			ClientID:               "transfer1",
@@ -312,7 +312,7 @@ func TestGetFundsTransferState(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFundsTransferState(contextGenerate(), &FundsTransferStateRequest{TransferID: "1", ClientID: "transfer1", TransferType: "1"})
 	require.NoError(t, err, "GetFundsTransferState must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []FundsTransferStateResponse{{
 			TransferID:              "1",
 			ClientID:                "transfer1",
@@ -375,7 +375,7 @@ func TestGetAssetBillsDetails(t *testing.T) {
 		Limit:     1,
 	})
 	require.NoError(t, err, "GetAssetBillsDetails must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []AssetBillResponse{{
 			BillID:        "12344",
 			Currency:      currency.BTC,
@@ -444,7 +444,7 @@ func TestGetAssetBillsHistory(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetAssetBillsHistory(contextGenerate(), &AssetBillsHistoryRequest{Currency: currency.BTC, BillType: "1", AfterBillID: "12345", Limit: 1})
 	require.NoError(t, err, "GetAssetBillsHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []AssetBillResponse{{
 			BillID:        "12344",
 			Currency:      currency.BTC,
@@ -467,7 +467,7 @@ func TestGetCurrencyDepositAddress(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetCurrencyDepositAddress(contextGenerate(), currency.BTC)
 	require.NoError(t, err, "GetCurrencyDepositAddress must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []DepositAddressResponse{
 			{
 				Address:                "39XNxK1Ryqgg3Bsyn6HzoqV4Xji25pNkv6",
@@ -545,7 +545,7 @@ func TestGetCurrencyDepositHistory(t *testing.T) {
 		Limit:     2,
 	})
 	require.NoError(t, err, "GetCurrencyDepositHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []DepositHistoryResponse{
 			{
 				Currency:                        currency.USDT,
@@ -584,7 +584,7 @@ func TestGetLockedTravelRuleDeposits(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetLockedTravelRuleDeposits(contextGenerate())
 	require.NoError(t, err, "GetLockedTravelRuleDeposits must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []LockedTravelRuleDepositResponse{{
 			DepositID:     "98765",
 			TransactionID: "0xabc123def456789",
@@ -679,7 +679,7 @@ func TestUnlockTravelRuleDeposit(t *testing.T) {
 		},
 	})
 	require.NoError(t, err, "UnlockTravelRuleDeposit must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, &UnlockTravelRuleDepositResponse{Result: true}, result, "UnlockTravelRuleDeposit should decode every field")
 	} else {
 		assert.True(t, result.Result, "UnlockTravelRuleDeposit should accept the unlock")
@@ -754,7 +754,7 @@ func TestWithdrawal(t *testing.T) {
 		ClientID:      "withdrawal1",
 	})
 	require.NoError(t, err, "Withdrawal must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &WithdrawalResponse{Currency: currency.BTC, Chain: "BTC-Bitcoin", Amount: 0.1, WithdrawalID: "67485", ClientID: "withdrawal1"}
 		assert.Equal(t, exp, result, "Withdrawal should decode every field")
 	} else {
@@ -770,7 +770,7 @@ func TestCancelWithdrawal(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CancelWithdrawal(contextGenerate(), "1123456")
 	require.NoError(t, err, "CancelWithdrawal must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, &CancelWithdrawalResponse{WithdrawalID: "1123456"}, result, "CancelWithdrawal should decode every field")
 	} else {
 		assert.NotEmpty(t, result.WithdrawalID, "CancelWithdrawal should return the cancelled withdrawal ID")
@@ -819,7 +819,7 @@ func TestGetWithdrawalHistory(t *testing.T) {
 		Limit:     2,
 	})
 	require.NoError(t, err, "GetWithdrawalHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []WithdrawalHistoryResponse{
 			{
 				Currency:          currency.ETH,
@@ -897,7 +897,7 @@ func TestGetDepositWithdrawalStatus(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetDepositWithdrawalStatus(contextGenerate(), &DepositWithdrawalStatusRequest{WithdrawalID: "200045249"})
 	require.NoError(t, err, "GetDepositWithdrawalStatus must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []DepositWithdrawalStatusResponse{{
 			EstimatedCompleteTime: EstimatedCompleteTime(time.Date(2023, time.January, 9, 20, 10, 48, 0, estCompleteTimeLocation)),
 			State:                 "Pending withdrawal: Wallet is under maintenance, please wait.",
@@ -914,7 +914,7 @@ func TestGetPublicExchangeList(t *testing.T) {
 	t.Parallel()
 	result, err := e.GetPublicExchangeList(contextGenerate())
 	require.NoError(t, err, "GetPublicExchangeList must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []ExchangeResponse{
 			{ExchangeName: "ABC", ExchangeID: "abc"},
 			{ExchangeName: "AUSTRALIAN HOTCOIN GLOBAL EXCHANGE PTY LTD", ExchangeID: "australian-hotcoin-global-exchange-pty-ltd"},
@@ -956,7 +956,7 @@ func TestApplyForMonthlyStatement(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.ApplyForMonthlyStatement(contextGenerate(), &ApplyForMonthlyStatementRequest{Month: time.January})
 	require.NoError(t, err, "ApplyForMonthlyStatement must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, &ApplyForMonthlyStatementResponse{Timestamp: types.Time(time.UnixMilli(1646892328000))}, result, "ApplyForMonthlyStatement should decode every field")
 	} else {
 		assert.NotZero(t, result.Timestamp, "ApplyForMonthlyStatement should return the download link time")
@@ -996,7 +996,7 @@ func TestGetMonthlyStatement(t *testing.T) {
 	_, err = e.GetMonthlyStatement(t.Context(), 13)
 	require.ErrorIs(t, err, errInvalidMonth, "GetMonthlyStatement must reject an invalid month")
 
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+	skipIfRecordingOrCredentialsUnset(t, e)
 	result, err := e.GetMonthlyStatement(contextGenerate(), time.January)
 	require.NoError(t, err, "GetMonthlyStatement must not error")
 	if mockTests {
@@ -1012,7 +1012,7 @@ func TestGetConvertCurrencies(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetConvertCurrencies(contextGenerate())
 	require.NoError(t, err, "GetConvertCurrencies must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []ConvertCurrencyResponse{
 			{Currency: currency.BTC, Minimum: 0.0001, Maximum: 100},
 			{Currency: currency.ETH},
@@ -1044,7 +1044,7 @@ func TestGetConvertCurrencyPair(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetConvertCurrencyPair(contextGenerate(), &ConvertCurrencyPairRequest{FromCurrency: currency.USDT, ToCurrency: currency.BTC, ConvertMode: "0"})
 	require.NoError(t, err, "GetConvertCurrencyPair must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &ConvertCurrencyPairResponse{
 			InstrumentID:         "BTC-USDT",
 			BaseCurrency:         currency.BTC,
@@ -1125,7 +1125,7 @@ func TestEstimateQuote(t *testing.T) {
 		ConvertMode:             "0",
 	})
 	require.NoError(t, err, "EstimateQuote must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &EstimateQuoteResponse{
 			QuoteTime:                   types.Time(time.UnixMilli(1646188510461)),
 			TTLMilliseconds:             10000,
@@ -1213,7 +1213,7 @@ func TestConvertTrade(t *testing.T) {
 		ConvertMode:          "0",
 	})
 	require.NoError(t, err, "ConvertTrade must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &ConvertTradeResponse{
 			TradeID:              "trader16461885203381437",
 			QuoteID:              "quoterETH-USDT16461885104612381",
@@ -1250,7 +1250,7 @@ func TestGetConvertHistory(t *testing.T) {
 		Tag:                  "broker1",
 	})
 	require.NoError(t, err, "GetConvertHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []ConvertHistoryResponse{{
 			TradeID:              "trader16461885203381437",
 			ClientTradeRequestID: "trade1",
@@ -1278,7 +1278,7 @@ func TestGetFiatDepositPaymentMethods(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFiatDepositPaymentMethods(contextGenerate(), currency.TRY)
 	require.NoError(t, err, "GetFiatDepositPaymentMethods must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []FiatPaymentMethodResponse{{
 			Currency:      currency.TRY,
 			PaymentMethod: "TR_BANKS",
@@ -1312,7 +1312,7 @@ func TestGetFiatWithdrawalPaymentMethods(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFiatWithdrawalPaymentMethods(contextGenerate(), currency.TRY)
 	require.NoError(t, err, "GetFiatWithdrawalPaymentMethods must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []FiatPaymentMethodResponse{{
 			Currency:      currency.TRY,
 			PaymentMethod: "TR_BANKS",
@@ -1374,7 +1374,7 @@ func TestCreateFiatWithdrawalOrder(t *testing.T) {
 	req := valid
 	result, err := e.CreateFiatWithdrawalOrder(contextGenerate(), &req)
 	require.NoError(t, err, "CreateFiatWithdrawalOrder must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &FiatOrderResponse{
 			OrderID:          "124041201450544699",
 			ClientID:         "194a6975e98246538faeb0fab0d502df",
@@ -1401,7 +1401,7 @@ func TestCancelFiatWithdrawalOrder(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CancelFiatWithdrawalOrder(contextGenerate(), "124041201450544699")
 	require.NoError(t, err, "CancelFiatWithdrawalOrder must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, &CancelFiatWithdrawalOrderResponse{OrderID: "124041201450544699", State: "canceled"}, result, "CancelFiatWithdrawalOrder should decode every field")
 	} else {
 		assert.NotEmpty(t, result.State, "CancelFiatWithdrawalOrder should return the order state")
@@ -1425,7 +1425,7 @@ func TestGetFiatWithdrawalOrderHistory(t *testing.T) {
 		Limit:         2,
 	})
 	require.NoError(t, err, "GetFiatWithdrawalOrderHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []FiatOrderResponse{
 			{
 				OrderID:          "124041201450544699",
@@ -1464,7 +1464,7 @@ func TestGetFiatWithdrawalOrderDetail(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFiatWithdrawalOrderDetail(contextGenerate(), "024041201450544699")
 	require.NoError(t, err, "GetFiatWithdrawalOrderDetail must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &FiatOrderResponse{
 			OrderID:          "024041201450544699",
 			ClientID:         "194a6975e98246538faeb0fab0d502df",
@@ -1499,7 +1499,7 @@ func TestGetFiatDepositOrderHistory(t *testing.T) {
 		Limit:         2,
 	})
 	require.NoError(t, err, "GetFiatDepositOrderHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []FiatOrderResponse{
 			{
 				OrderID:          "024041201450544699",
@@ -1536,7 +1536,7 @@ func TestGetFiatDepositOrderDetail(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFiatDepositOrderDetail(contextGenerate(), "024041201450544699")
 	require.NoError(t, err, "GetFiatDepositOrderDetail must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &FiatOrderResponse{
 			OrderID:          "024041201450544699",
 			Amount:           100,
@@ -1558,7 +1558,7 @@ func TestGetBuySellCurrencies(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetBuySellCurrencies(contextGenerate())
 	require.NoError(t, err, "GetBuySellCurrencies must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &BuySellCurrenciesResponse{
 			FiatCurrencies:   []BuySellCurrency{{Currency: currency.USD}, {Currency: currency.EUR}},
 			CryptoCurrencies: []BuySellCurrency{{Currency: currency.BTC}},
@@ -1590,7 +1590,7 @@ func TestGetBuySellCurrencyPair(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetBuySellCurrencyPair(contextGenerate(), &BuySellCurrencyPairRequest{FromCurrency: currency.USD, ToCurrency: currency.BTC})
 	require.NoError(t, err, "GetBuySellCurrencyPair must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &BuySellCurrencyPairResponse{
 			Side:                          "buy",
 			FromCurrency:                  currency.USD,
@@ -1644,7 +1644,7 @@ func TestGetBuySellQuote(t *testing.T) {
 		RequestForQuoteCurrency: currency.USD,
 	})
 	require.NoError(t, err, "GetBuySellQuote must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &BuySellQuoteResponse{
 			QuoteID:                 "quoterBTC-USD16461885104612381",
 			Side:                    order.Buy,
@@ -1717,7 +1717,7 @@ func TestPlaceBuySellTrade(t *testing.T) {
 	req := valid
 	result, err := e.PlaceBuySellTrade(contextGenerate(), &req)
 	require.NoError(t, err, "PlaceBuySellTrade must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &BuySellTradeResponse{
 			OrderID:                 "1234",
 			ClientOrderID:           "123456",
@@ -1757,7 +1757,7 @@ func TestGetBuySellTradeHistory(t *testing.T) {
 		Limit:         1,
 	})
 	require.NoError(t, err, "GetBuySellTradeHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []BuySellTradeHistoryResponse{{
 			OrderID:                 "1234",
 			ClientOrderID:           "123456",

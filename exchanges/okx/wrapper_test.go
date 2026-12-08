@@ -470,7 +470,7 @@ func TestUpdateTicker(t *testing.T) {
 		result, err := e.UpdateTicker(contextGenerate(), p[0], a)
 		require.NoErrorf(t, err, "UpdateTicker for asset %s and pair %s must not error", a, p[0])
 		require.NotNilf(t, result, "UpdateTicker for asset %s and pair %s must not return nil", a, p[0])
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp, ok := mockTickers[a]
 			require.Truef(t, ok, "a recorded ticker must be expected for asset %s", a)
 			assert.Equalf(t, &exp, result, "UpdateTicker should map the recorded %s ticker", a)
@@ -600,7 +600,7 @@ func TestUpdateTickers(t *testing.T) {
 	assert.Zerof(t, spreadStored.LastUpdated.UnixNano()%int64(time.Millisecond),
 		"UpdateTickers should record the exchange timestamp for spread %s to the millisecond it was sent in", spreadPairs[0])
 
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		// The spread's bid, ask and time come from its book, which is newer than the ticker's cached snapshot
 		exp := []*ticker.Price{
 			{
@@ -766,7 +766,7 @@ func TestUpdateOrderbook(t *testing.T) {
 			result, err := e.UpdateOrderbook(contextGenerate(), p[0], a)
 			require.NoErrorf(t, err, "UpdateOrderbook for asset %s and pair %s must not error", a, p[0])
 			require.NotNilf(t, result, "UpdateOrderbook for asset %s and pair %s must not return nil", a, p[0])
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				exp, ok := mockBooks[a]
 				require.Truef(t, ok, "a recorded book must be expected for asset %s", a)
 				exp.InsertedAt = result.InsertedAt
@@ -781,7 +781,7 @@ func TestUpdateAccountBalances(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.UpdateAccountBalances(contextGenerate(), asset.Spot)
 	require.NoError(t, err, "UpdateAccountBalances must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		require.Len(t, result, 1, "UpdateAccountBalances must return one sub-account")
 		exp := accounts.SubAccounts{{
 			AssetType: asset.Spot,
@@ -870,7 +870,7 @@ func TestGetRecentTrades(t *testing.T) {
 	t.Parallel()
 	result, err := e.GetRecentTrades(contextGenerate(), perpetualSwapPair, asset.PerpetualSwap)
 	require.NoError(t, err, "GetRecentTrades must not error for a perpetual swap")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []trade.Data{
 			{TID: "3120383456", Exchange: e.Name, CurrencyPair: perpetualSwapPair, AssetType: asset.PerpetualSwap, Side: order.Buy, Price: 61509.7, Amount: 1, Timestamp: time.UnixMilli(1795415254356)},
 			{TID: "3120383455", Exchange: e.Name, CurrencyPair: perpetualSwapPair, AssetType: asset.PerpetualSwap, Side: order.Buy, Price: 61509.7, Amount: 31.86, Timestamp: time.UnixMilli(1795415254356)},
@@ -889,7 +889,7 @@ func TestGetRecentTrades(t *testing.T) {
 		t.Parallel()
 		trades, err := e.GetRecentTrades(contextGenerate(), mainPair, asset.Margin)
 		require.NoError(t, err, "GetRecentTrades must not error for a margin pair")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := []trade.Data{
 				{TID: "1089358024", Exchange: e.Name, CurrencyPair: mainPair, AssetType: asset.Margin, Side: order.Sell, Price: 61534.7, Amount: 0.00001, Timestamp: time.UnixMilli(1795417636441)},
 				{TID: "1089358025", Exchange: e.Name, CurrencyPair: mainPair, AssetType: asset.Margin, Side: order.Sell, Price: 61531.2, Amount: 0.000011, Timestamp: time.UnixMilli(1795417636528)},
@@ -6603,7 +6603,7 @@ func TestGetOrderInfo(t *testing.T) {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetOrderInfo(contextGenerate(), "123", perpetualSwapPair, asset.PerpetualSwap)
 		require.NoError(t, err, "GetOrderInfo must not error for a perpetual swap order")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := &order.Detail{
 				Amount: 2, Exchange: e.Name, OrderID: "123", ClientOrderID: "swap123", Side: order.Buy, Type: order.Limit,
 				Pair: perpetualSwapPair, AssetType: asset.PerpetualSwap, Status: order.PartiallyFilled, Price: 61200.5,
@@ -6617,7 +6617,7 @@ func TestGetOrderInfo(t *testing.T) {
 
 		result, err = e.GetOrderInfo(contextGenerate(), "123", spreadPair, asset.Spread)
 		require.NoError(t, err, "GetOrderInfo must not error for a spread order")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := &order.Detail{
 				Amount: 3, Exchange: e.Name, OrderID: "123", ClientOrderID: "b1", Side: order.Buy, Type: order.Limit, Pair: spreadPair,
 				AssetType: asset.Spread, Status: order.Active, Price: -30.5, Date: time.UnixMilli(1795239700000),
@@ -7516,7 +7516,7 @@ func TestGetActiveOrders(t *testing.T) {
 				Side:      order.Buy,
 			})
 			require.NoErrorf(t, err, "GetActiveOrders for asset %s and pair %s must not error", a, pairs[0])
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equalf(t, mockOrders[a], result, "GetActiveOrders should map the requested %s orders", a)
 			} else {
 				assert.NotNilf(t, result, "GetActiveOrders should return the %s orders", a)
@@ -8136,9 +8136,9 @@ func TestGetOrderHistory(t *testing.T) {
 	t.Parallel()
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		start := time.UnixMilli(1795410000000).Add(-kline.SevenDay.Duration())
 		if !mockTests {
-			sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
 			start = time.Now().Add(-kline.SevenDay.Duration())
 		}
 
@@ -8160,7 +8160,7 @@ func TestGetOrderHistory(t *testing.T) {
 			Status: order.Filled, AssetType: asset.Spot, Date: time.UnixMilli(1795300000000), LastUpdated: time.UnixMilli(1795300060000),
 			Pair: currency.NewPairWithDelimiter("LTC", "BTC", currency.DashDelimiter), Cost: 0.00177, CostAsset: currency.BTC,
 		}
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := order.FilteredOrders{
 				{
 					QuoteAmount: 10, Exchange: e.Name, OrderID: "1753184812254216192", Side: order.Buy, Type: order.ConditionalStop, Pair: mainPair,
@@ -8189,7 +8189,7 @@ func TestGetOrderHistory(t *testing.T) {
 		getOrdersRequest.Pairs = []currency.Pair{currency.NewPair(currency.LTC, currency.BTC)}
 		result, err = e.GetOrderHistory(contextGenerate(), &getOrdersRequest)
 		require.NoError(t, err, "GetOrderHistory must not error for a pair")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			assert.Equal(t, order.FilteredOrders{ltcBTCOrder}, result, "GetOrderHistory should return only the requested pair's orders")
 		} else {
 			assert.NotNil(t, result, "GetOrderHistory should return the pair's orders")
@@ -8200,7 +8200,7 @@ func TestGetOrderHistory(t *testing.T) {
 		getOrdersRequest.Pairs = []currency.Pair{spreadPair}
 		result, err = e.GetOrderHistory(contextGenerate(), &getOrdersRequest)
 		require.NoError(t, err, "GetOrderHistory must not error for spread orders")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := order.FilteredOrders{{
 				AverageExecutedPrice: -30.8, Amount: 0.5, ExecutedAmount: 0.5, Exchange: e.Name, OrderID: "312269865356374020",
 				ClientOrderID: "m1", Type: order.Market, Side: order.Buy, Status: order.Filled, AssetType: asset.Spread,
@@ -9407,7 +9407,7 @@ func TestGetHistoricCandles(t *testing.T) {
 				return // These market types can legitimately return no candles for some windows.
 			}
 			require.NoErrorf(t, err, "GetHistoricCandles for asset %s and pair %s must not error", a, p)
-			if mockTests {
+			if mockTests && !ex.HTTPRecording {
 				exp := &kline.Item{Exchange: ex.Name, Pair: p, Asset: a, Interval: kline.OneMin, Candles: mockCandles[a]}
 				assert.Equalf(t, exp, result, "GetHistoricCandles should map the recorded %s candles", a)
 			} else {
@@ -9453,7 +9453,7 @@ func TestGetHistoricCandlesExtended(t *testing.T) {
 			t.Parallel()
 			result, err := e.GetHistoricCandlesExtended(contextGenerate(), tc.pair, tc.a, kline.OneMin, start, end)
 			require.NoError(t, err, "GetHistoricCandlesExtended must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				exp := &kline.Item{Exchange: e.Name, Pair: tc.pair, Asset: tc.a, Interval: kline.OneMin, Candles: tc.candles}
 				assert.Equal(t, exp, result, "GetHistoricCandlesExtended should map the recorded candles with their base currency volume")
 			} else {
@@ -9578,7 +9578,7 @@ func TestGetHistoricTrades(t *testing.T) {
 	}
 	result, err := e.GetHistoricTrades(contextGenerate(), mainPair, asset.Spot, start, end)
 	require.NoError(t, err, "GetHistoricTrades must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []trade.Data{
 			{TID: "1089334512", Exchange: e.Name, CurrencyPair: mainPair, AssetType: asset.Spot, Side: order.Buy, Price: 61624.7, Amount: 0.00145071, Timestamp: time.UnixMilli(1795412424426)},
 			{TID: "1089334513", Exchange: e.Name, CurrencyPair: mainPair, AssetType: asset.Spot, Side: order.Sell, Price: 61624.6, Amount: 0.00017919, Timestamp: time.UnixMilli(1795412425532)},
@@ -9701,7 +9701,7 @@ func TestGetHistoricalFundingRates(t *testing.T) {
 		require.NoError(t, err, "GetHistoricalFundingRates must not error")
 		require.NotNil(t, result, "GetHistoricalFundingRates must return rates")
 		var exp *fundingrate.HistoricalRates
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp = &fundingrate.HistoricalRates{
 				Exchange:              e.Name,
 				Asset:                 asset.PerpetualSwap,
@@ -9726,7 +9726,7 @@ func TestGetHistoricalFundingRates(t *testing.T) {
 		r.RespectHistoryLimits = true
 		result, err = e.GetHistoricalFundingRates(ctx, r)
 		require.NoError(t, err, "GetHistoricalFundingRates must not error when respecting the history limits")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			assert.Equal(t, exp, result, "GetHistoricalFundingRates should return the same rates when the window is inside the limits")
 		} else {
 			assert.NotNil(t, result, "GetHistoricalFundingRates should return rates when respecting the history limits")
@@ -10569,7 +10569,7 @@ func TestChangePositionMargin(t *testing.T) {
 			NewAllocatedMargin:      0.5,
 		})
 		require.NoError(t, err, "ChangePositionMargin must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := &margin.PositionChangeResponse{Exchange: e.Name, Pair: mainPair, Asset: asset.Margin, AllocatedMargin: 0.5, MarginType: margin.Isolated}
 			assert.Equal(t, exp, result, "ChangePositionMargin should report the new allocated margin")
 		} else {
@@ -10857,9 +10857,9 @@ func TestGetPositionSummary(t *testing.T) {
 	})
 	require.ErrorIs(t, err, asset.ErrNotSupported, "GetFuturesPositionSummary must reject a spot asset")
 
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	swapPair := btcUSDSwapPair
 	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
 		pp, err := e.CurrencyPairs.GetPairs(asset.PerpetualSwap, true)
 		require.NoError(t, err, "GetPairs must not error")
 		swapPair = pp[0]
@@ -10871,7 +10871,7 @@ func TestGetPositionSummary(t *testing.T) {
 	})
 	require.NoError(t, err, "GetFuturesPositionSummary must not error for a perpetual swap")
 	dec := decimal.MustFromFloat
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &futures.PositionSummary{
 			Pair:                         swapPair,
 			Asset:                        asset.PerpetualSwap,
@@ -10922,7 +10922,7 @@ func TestGetPositionSummary(t *testing.T) {
 		UnderlyingPair: currency.EMPTYPAIR,
 	})
 	require.NoError(t, err, "GetFuturesPositionSummary must not error for a futures contract")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		// A long/short mode short reports a positive size, which the summary negates
 		exp := &futures.PositionSummary{
 			Pair:                         contract,
@@ -10977,9 +10977,9 @@ func TestGetFuturesPositions(t *testing.T) {
 	})
 	require.ErrorIs(t, err, asset.ErrNotSupported)
 
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	end := time.UnixMilli(1795410000000)
 	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
 		end = time.Now()
 	}
 	contract := listedFuturesContract(t)
@@ -10990,7 +10990,7 @@ func TestGetFuturesPositions(t *testing.T) {
 		EndDate:   end,
 	})
 	require.NoError(t, err, "GetFuturesPositionOrders must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		// Sizes are contracts of 0.01 BTC each, and the linear contract's cost is in its settlement currency. The
 		// recorded cancelled order 1752810569801498801 executed nothing, so it made up no position
 		exp := []futures.PositionResponse{{
@@ -11029,7 +11029,7 @@ func TestGetLeverage(t *testing.T) {
 		contract := listedFuturesContract(t)
 		result, err := e.GetLeverage(contextGenerate(), asset.Futures, contract, margin.Multi, order.UnknownSide)
 		require.NoError(t, err, "GetLeverage must not error for cross margin")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			assert.Equal(t, 20.0, result, "GetLeverage should return the cross margin leverage")
 		} else {
 			assert.Positive(t, result, "GetLeverage should return the cross margin leverage")
@@ -11037,7 +11037,7 @@ func TestGetLeverage(t *testing.T) {
 
 		result, err = e.GetLeverage(contextGenerate(), asset.Futures, contract, margin.Isolated, order.Long)
 		require.NoError(t, err, "GetLeverage must not error for an isolated long")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			assert.Equal(t, 10.0, result, "GetLeverage should return the isolated long leverage")
 		} else {
 			assert.Positive(t, result, "GetLeverage should return the isolated long leverage")
@@ -11045,7 +11045,7 @@ func TestGetLeverage(t *testing.T) {
 
 		result, err = e.GetLeverage(contextGenerate(), asset.Futures, contract, margin.Isolated, order.Short)
 		require.NoError(t, err, "GetLeverage must not error for an isolated short")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			assert.Equal(t, 5.0, result, "GetLeverage should return the isolated short leverage")
 		} else {
 			assert.Positive(t, result, "GetLeverage should return the isolated short leverage")
@@ -11391,7 +11391,7 @@ func TestGetOpenInterest(t *testing.T) {
 		Asset: asset.PerpetualSwap,
 	})
 	require.NoError(t, err, "GetOpenInterest must not error for one pair")
-	if mockTests {
+	if mockTests && !ex.HTTPRecording {
 		exp := []futures.OpenInterest{openInterest(perpetualSwapPair, 3166850.88000001446)}
 		assert.Equal(t, exp, resp, "GetOpenInterest should report the requested pair's open interest")
 	} else {
@@ -11412,7 +11412,7 @@ func TestGetOpenInterest(t *testing.T) {
 		},
 	)
 	require.NoError(t, err, "GetOpenInterest must not error for several pairs")
-	if mockTests {
+	if mockTests && !ex.HTTPRecording {
 		exp := []futures.OpenInterest{
 			openInterest(currency.NewPair(currency.BTC, usdSwapCode), 6573951.89999999923),
 			openInterest(cp1, 1954073),
@@ -11424,7 +11424,7 @@ func TestGetOpenInterest(t *testing.T) {
 
 	resp, err = ex.GetOpenInterest(contextGenerate())
 	require.NoError(t, err, "GetOpenInterest must not error for every enabled pair")
-	if mockTests {
+	if mockTests && !ex.HTTPRecording {
 		exp := []futures.OpenInterest{
 			openInterest(currency.NewPair(currency.BTC, usdSwapCode), 6573951.89999999923),
 			openInterest(currency.NewPair(currency.ETH, usdSwapCode), 20685137),
@@ -11444,7 +11444,7 @@ func TestGetOpenInterest(t *testing.T) {
 		resp, err := ex.GetOpenInterest(contextGenerate(), key.PairAsset{Base: perpetualSwapPair.Base.Item, Quote: perpetualSwapPair.Quote.Item, Asset: asset.PerpetualSwap})
 		require.NoError(t, err, "GetOpenInterest must not error for one pair")
 		require.Len(t, resp, 1, "GetOpenInterest must report the requested pair's open interest")
-		if mockTests {
+		if mockTests && !ex.HTTPRecording {
 			exp := []futures.OpenInterest{{Key: key.NewExchangeAssetPair(ex.Name, asset.PerpetualSwap, perpetualSwapPair), OpenInterest: 3166850.88000001446}}
 			assert.Equal(t, exp, resp, "GetOpenInterest should report the requested pair's open interest whether or not it is enabled")
 		} else {
@@ -11696,7 +11696,7 @@ func TestGetCurrencyTradeURL(t *testing.T) {
 
 			resp, err := e.GetCurrencyTradeURL(contextGenerate(), a, pairs[0])
 			require.NoErrorf(t, err, "GetCurrencyTradeURL must not error for asset %s and pair %s", a, pairs[0])
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equalf(t, mockURLs[a], resp, "GetCurrencyTradeURL should return the trade page of %s %s", a, pairs[0])
 			} else {
 				assert.NotEmptyf(t, resp, "GetCurrencyTradeURL should return a URL for asset %s and pair %s", a, pairs[0])
@@ -14280,7 +14280,7 @@ func TestGetInstrumentsForOptions(t *testing.T) {
 			}
 		}
 		assert.Equal(t, []string{instTypeOption}, instTypes, "getInstrumentsForOptions should return option instruments only")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			assert.Equal(t, []string{"SOL-USD", "BTC-USD", "ETH-USD", "XAU-USD", "HYPE-USD"}, underlyings, "getInstrumentsForOptions should return the instruments of each listed underlying in turn")
 		}
 	})

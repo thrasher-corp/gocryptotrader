@@ -20,7 +20,7 @@ func TestGetSupportCoins(t *testing.T) {
 	result, err := e.GetSupportCoins(contextGenerate())
 	require.NoError(t, err, "GetSupportCoins must not error")
 	require.NotNil(t, result, "GetSupportCoins must return the currencies")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &SupportCoinResponse{
 			ContractCurrencies: []currency.Code{currency.BTC, currency.ETH, currency.OKB},
 			OptionCurrencies:   []currency.Code{currency.BTC, currency.ETH, currency.SOL},
@@ -55,7 +55,8 @@ func TestGetContractOpenInterestHistory(t *testing.T) {
 	result, err := e.GetContractOpenInterestHistory(contextGenerate(), &ContractStatisticsRequest{InstrumentID: perpetualSwapPair.String(), Period: kline.FiveMin, Limit: 10})
 	require.NoError(t, err, "GetContractOpenInterestHistory must not error")
 	require.NotEmpty(t, result, "GetContractOpenInterestHistory must return open interest")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
+		require.Len(t, result, 10, "GetContractOpenInterestHistory must return the ten recorded rows")
 		exp := []ContractOpenInterestHistoryResponse{
 			{
 				Timestamp:             types.Time(time.UnixMilli(1795406700000)),
@@ -96,7 +97,7 @@ func TestGetTakerVolume(t *testing.T) {
 
 	result, err := e.GetTakerVolume(contextGenerate(), &TakerVolumeRequest{Currency: currency.BTC, InstrumentType: instTypeSpot, Period: kline.OneDay})
 	require.NoError(t, err, "GetTakerVolume must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []TakerVolumeResponse{
 			{
 				Timestamp:  types.Time(time.UnixMilli(1795363200000)),
@@ -130,7 +131,8 @@ func TestGetContractTakerVolume(t *testing.T) {
 	result, err := e.GetContractTakerVolume(contextGenerate(), &ContractTakerVolumeRequest{InstrumentID: perpetualSwapPair.String(), Period: kline.FiveMin, Unit: "1", Limit: 10})
 	require.NoError(t, err, "GetContractTakerVolume must not error")
 	require.NotEmpty(t, result, "GetContractTakerVolume must return volumes")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
+		require.Len(t, result, 10, "GetContractTakerVolume must return the ten recorded rows")
 		exp := []TakerVolumeResponse{
 			{
 				Timestamp:  types.Time(time.UnixMilli(1795406700000)),
@@ -156,7 +158,7 @@ func TestGetMarginLendingRatio(t *testing.T) {
 
 	result, err := e.GetMarginLendingRatio(contextGenerate(), &CurrencyStatisticsRequest{Currency: currency.BTC, Period: kline.FiveMin})
 	require.NoError(t, err, "GetMarginLendingRatio must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []MarginLendingRatioResponse{
 			{
 				Timestamp: types.Time(time.UnixMilli(1795406700000)),
@@ -183,7 +185,8 @@ func TestGetTopTradersContractLongShortAccountRatio(t *testing.T) {
 	result, err := e.GetTopTradersContractLongShortAccountRatio(contextGenerate(), &ContractStatisticsRequest{InstrumentID: perpetualSwapPair.String(), Period: kline.FiveMin, Limit: 10})
 	require.NoError(t, err, "GetTopTradersContractLongShortAccountRatio must not error")
 	require.NotEmpty(t, result, "GetTopTradersContractLongShortAccountRatio must return ratios")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
+		require.Len(t, result, 10, "GetTopTradersContractLongShortAccountRatio must return the ten recorded rows")
 		exp := []LongShortRatioResponse{
 			{
 				Timestamp: types.Time(time.UnixMilli(1795406700000)),
@@ -208,7 +211,8 @@ func TestGetTopTradersContractLongShortPositionRatio(t *testing.T) {
 	result, err := e.GetTopTradersContractLongShortPositionRatio(contextGenerate(), &ContractStatisticsRequest{InstrumentID: perpetualSwapPair.String(), Period: kline.FiveMin, Limit: 10})
 	require.NoError(t, err, "GetTopTradersContractLongShortPositionRatio must not error")
 	require.NotEmpty(t, result, "GetTopTradersContractLongShortPositionRatio must return ratios")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
+		require.Len(t, result, 10, "GetTopTradersContractLongShortPositionRatio must return the ten recorded rows")
 		exp := []LongShortRatioResponse{
 			{
 				Timestamp: types.Time(time.UnixMilli(1795406700000)),
@@ -233,7 +237,8 @@ func TestGetContractLongShortAccountRatio(t *testing.T) {
 	result, err := e.GetContractLongShortAccountRatio(contextGenerate(), &ContractStatisticsRequest{InstrumentID: perpetualSwapPair.String(), Period: kline.FiveMin, Limit: 10})
 	require.NoError(t, err, "GetContractLongShortAccountRatio must not error")
 	require.NotEmpty(t, result, "GetContractLongShortAccountRatio must return ratios")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
+		require.Len(t, result, 10, "GetContractLongShortAccountRatio must return the ten recorded rows")
 		exp := []LongShortRatioResponse{
 			{
 				Timestamp: types.Time(time.UnixMilli(1795406700000)),
@@ -287,7 +292,7 @@ func TestGetContractLongShortRatio(t *testing.T) {
 		result, err := e.getContractLongShortRatio(contextGenerate(), "rubik/stat/contracts/long-short-account-ratio-contract", getContractLongShortAccountRatioEPL, &ContractStatisticsRequest{InstrumentID: perpetualSwapPair.String(), Period: kline.FiveMin, Limit: 10})
 		require.NoError(t, err, "getContractLongShortRatio must not error")
 		require.NotEmpty(t, result, "getContractLongShortRatio must return ratios")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			assert.Equal(t, LongShortRatioResponse{Timestamp: types.Time(time.UnixMilli(1795406700000)), Ratio: 2.0336471842245514}, result[0], "getContractLongShortRatio should decode the latest ratio")
 		}
 	})
@@ -302,7 +307,7 @@ func TestGetLongShortRatio(t *testing.T) {
 
 	result, err := e.GetLongShortRatio(contextGenerate(), &CurrencyStatisticsRequest{Currency: currency.BTC, Period: kline.OneDay})
 	require.NoError(t, err, "GetLongShortRatio must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []LongShortRatioResponse{
 			{
 				Timestamp: types.Time(time.UnixMilli(1795363200000)),
@@ -328,7 +333,7 @@ func TestGetContractsOpenInterestAndVolume(t *testing.T) {
 
 	result, err := e.GetContractsOpenInterestAndVolume(contextGenerate(), &CurrencyStatisticsRequest{Currency: currency.BTC, Period: kline.OneDay})
 	require.NoError(t, err, "GetContractsOpenInterestAndVolume must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []OpenInterestVolumeResponse{
 			{
 				Timestamp:    types.Time(time.UnixMilli(1795363200000)),
@@ -361,7 +366,7 @@ func TestGetOptionsOpenInterestAndVolume(t *testing.T) {
 
 	result, err := e.GetOptionsOpenInterestAndVolume(contextGenerate(), &OptionStatisticsRequest{Currency: currency.BTC, Period: kline.OneDay})
 	require.NoError(t, err, "GetOptionsOpenInterestAndVolume must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []OpenInterestVolumeResponse{
 			{
 				Timestamp:    types.Time(time.UnixMilli(1795363200000)),
@@ -394,7 +399,7 @@ func TestGetPutCallRatio(t *testing.T) {
 
 	result, err := e.GetPutCallRatio(contextGenerate(), &OptionStatisticsRequest{Currency: currency.BTC, Period: kline.OneDay})
 	require.NoError(t, err, "GetPutCallRatio must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []PutCallRatioResponse{
 			{
 				Timestamp:         types.Time(time.UnixMilli(1795363200000)),
@@ -427,7 +432,7 @@ func TestGetOpenInterestAndVolumeExpiry(t *testing.T) {
 
 	result, err := e.GetOpenInterestAndVolumeExpiry(contextGenerate(), &OptionStatisticsRequest{Currency: currency.BTC, Period: kline.OneDay})
 	require.NoError(t, err, "GetOpenInterestAndVolumeExpiry must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []OpenInterestVolumeExpiryResponse{
 			{
 				Timestamp:        types.Time(time.UnixMilli(1795363200000)),
@@ -563,7 +568,7 @@ func TestGetOpenInterestAndVolumeStrike(t *testing.T) {
 		}
 		result, err := e.GetOpenInterestAndVolumeStrike(contextGenerate(), &OpenInterestVolumeStrikeRequest{Currency: currency.BTC, ExpiryTime: expiry, Period: kline.OneDay})
 		require.NoErrorf(t, err, "GetOpenInterestAndVolumeStrike with expiry %s for currency %s must not error", expiry, currency.BTC)
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := []OpenInterestVolumeStrikeResponse{
 				{
 					Timestamp:        types.Time(time.UnixMilli(1795363200000)),
@@ -628,7 +633,7 @@ func TestGetTakerFlow(t *testing.T) {
 	result, err := e.GetTakerFlow(contextGenerate(), &OptionStatisticsRequest{Currency: currency.BTC, Period: kline.OneDay})
 	require.NoError(t, err, "GetTakerFlow must not error")
 	require.NotNil(t, result, "GetTakerFlow must return the flow")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &TakerFlowResponse{
 			Timestamp:       types.Time(time.UnixMilli(1795363200000)),
 			CallBuyVolume:   955.24,

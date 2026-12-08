@@ -97,7 +97,7 @@ func TestGetExistingLeadPositions(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetExistingLeadPositions(contextGenerate(), &LeadPositionsRequest{InstrumentType: instTypeSpot, InstrumentID: mainPair.String(), Before: "649920301388038143", Limit: 2})
 	require.NoError(t, err, "GetExistingLeadPositions must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []LeadPositionResponse{
 			{
 				InstrumentID:                 "BTC-USDT",
@@ -154,7 +154,7 @@ func TestGetLeadPositionHistory(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetLeadPositionHistory(contextGenerate(), &LeadPositionsRequest{InstrumentType: instTypeSwap, InstrumentID: perpetualSwapPair.String(), After: "649750700213698562", Limit: 2})
 	require.NoError(t, err, "GetLeadPositionHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []LeadPositionHistoryResponse{
 			{
 				InstrumentID:        perpetualSwapPair.String(),
@@ -286,7 +286,7 @@ func TestPlaceLeadStopOrder(t *testing.T) {
 		TakeProfitTriggerPrice: 123455,
 	})
 	require.NoError(t, err, "PlaceLeadStopOrder must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, &LeadPositionActionResponse{SubPositionID: "1235454"}, result, "PlaceLeadStopOrder should decode every field")
 	} else {
 		assert.NotEmpty(t, result.SubPositionID, "PlaceLeadStopOrder should return the lead position ID")
@@ -333,7 +333,7 @@ func TestCloseLeadPosition(t *testing.T) {
 		Tag:           "copytag1",
 	})
 	require.NoError(t, err, "CloseLeadPosition must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, &LeadPositionActionResponse{SubPositionID: "518541406042591232", Tag: "copytag1"}, result, "CloseLeadPosition should decode every field")
 	} else {
 		assert.NotEmpty(t, result.SubPositionID, "CloseLeadPosition should return the lead position ID")
@@ -345,7 +345,7 @@ func TestGetLeadingInstruments(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetLeadingInstruments(contextGenerate(), instTypeSwap)
 	require.NoError(t, err, "GetLeadingInstruments must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []LeadingInstrumentResponse{
 			{InstrumentID: "BTC-USDT-SWAP", Enabled: true},
 			{InstrumentID: "ETH-USDT-SWAP", Enabled: true},
@@ -392,7 +392,7 @@ func TestAmendLeadingInstruments(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.AmendLeadingInstruments(contextGenerate(), &AmendLeadingInstrumentsRequest{InstrumentID: perpetualSwapPair.String()})
 	require.NoError(t, err, "AmendLeadingInstruments must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, []LeadingInstrumentResponse{{InstrumentID: perpetualSwapPair.String(), Enabled: true}}, result, "AmendLeadingInstruments should decode every field")
 	} else {
 		assert.NotEmpty(t, result, "AmendLeadingInstruments should return the instruments")
@@ -407,7 +407,7 @@ func TestGetProfitSharingDetails(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetProfitSharingDetails(contextGenerate(), &ProfitSharingDetailsRequest{After: "149", Before: "19", Limit: 2})
 	require.NoError(t, err, "GetProfitSharingDetails must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []ProfitSharingDetailResponse{
 			{
 				Currency:            currency.USDT,
@@ -438,7 +438,7 @@ func TestGetTotalProfitSharing(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetTotalProfitSharing(contextGenerate(), instTypeSwap)
 	require.NoError(t, err, "GetTotalProfitSharing must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []TotalProfitSharingResponse{{Currency: currency.USDT, TotalProfitSharingAmount: types.Number(0.6584928), InstrumentType: instTypeSwap}}
 		assert.Equal(t, exp, result, "GetTotalProfitSharing should decode every field")
 	} else {
@@ -451,7 +451,7 @@ func TestGetUnrealisedProfitSharingDetails(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetUnrealisedProfitSharingDetails(contextGenerate(), instTypeSwap)
 	require.NoError(t, err, "GetUnrealisedProfitSharingDetails must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []UnrealisedProfitSharingDetailResponse{
 			{
 				Currency:                      currency.USDT,
@@ -480,7 +480,7 @@ func TestGetTotalUnrealisedProfitSharing(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetTotalUnrealisedProfitSharing(contextGenerate(), instTypeSwap)
 	require.NoError(t, err, "GetTotalUnrealisedProfitSharing must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &TotalUnrealisedProfitSharingResponse{
 			ProfitSharingTimestamp:             types.Time(time.UnixMilli(1705852800000)),
 			TotalUnrealisedProfitSharingAmount: types.Number(0.114402985553185),
@@ -534,7 +534,7 @@ func TestGetCopyTradingAccountConfiguration(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetCopyTradingAccountConfiguration(contextGenerate())
 	require.NoError(t, err, "GetCopyTradingAccountConfiguration must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &CopyTradingAccountConfigurationResponse{
 			UniqueCode:   "5506D3681454A304",
 			NickName:     "155***9957",
@@ -748,7 +748,7 @@ func TestGetCopySettings(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetCopySettings(contextGenerate(), &LeadTraderRequest{InstrumentType: instTypeSwap, UniqueCode: "213E8C92DC61EFAC"})
 	require.NoError(t, err, "GetCopySettings must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &CopySettingsResponse{
 			CopyMode:             copyModeRatioCopy,
 			CopyAmount:           types.Number(20),
@@ -801,7 +801,7 @@ func TestGetMyLeadTraders(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetMyLeadTraders(contextGenerate(), instTypeSwap)
 	require.NoError(t, err, "GetMyLeadTraders must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []MyLeadTraderResponse{{
 			PortraitLink:            "https://static.okx.com/cdn/okex/users/headimages/20231010/fd31f45e99fe41f7bb219c0b53ae0ada",
 			NickName:                "Trader9527",
@@ -826,7 +826,7 @@ func TestGetCopyTradingConfiguration(t *testing.T) {
 	t.Parallel()
 	result, err := e.GetCopyTradingConfiguration(contextGenerate(), instTypeSwap)
 	require.NoError(t, err, "GetCopyTradingConfiguration must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &CopyTradingConfigurationResponse{
 			MaxCopyAmount:      types.Number(100000),
 			MinCopyAmount:      types.Number(10),
@@ -861,7 +861,7 @@ func TestGetLeadTraderRanks(t *testing.T) {
 		Limit:                    2,
 	})
 	require.NoError(t, err, "GetLeadTraderRanks must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &LeadTraderRanksResponse{
 			DataVersion: "20261123110001",
 			TotalPage:   types.Number(31),
@@ -925,7 +925,7 @@ func TestGetLeadTraderWeeklyProfitAndLoss(t *testing.T) {
 	require.NoError(t, syncLeadTraderUniqueID(t), "syncLeadTraderUniqueID must not error")
 	result, err := e.GetLeadTraderWeeklyProfitAndLoss(contextGenerate(), &LeadTraderRequest{UniqueCode: leadTraderUniqueID})
 	require.NoError(t, err, "GetLeadTraderWeeklyProfitAndLoss must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []LeadTraderProfitAndLossResponse{
 			{BeginTimestamp: types.Time(time.UnixMilli(1795363200000)), ProfitAndLoss: types.Number(10995.996799999975), ProfitAndLossRatio: types.Number(0.0185)},
 			{BeginTimestamp: types.Time(time.UnixMilli(1794758400000)), ProfitAndLoss: types.Number(91123.7601331987467240), ProfitAndLossRatio: types.Number(0.1853)},
@@ -948,7 +948,7 @@ func TestGetLeadTraderDailyProfitAndLoss(t *testing.T) {
 	require.NoError(t, syncLeadTraderUniqueID(t), "syncLeadTraderUniqueID must not error")
 	result, err := e.GetLeadTraderDailyProfitAndLoss(contextGenerate(), &LeadTraderPerformanceRequest{InstrumentType: instTypeSwap, UniqueCode: leadTraderUniqueID, LastDays: "2"})
 	require.NoError(t, err, "GetLeadTraderDailyProfitAndLoss must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []LeadTraderProfitAndLossResponse{
 			{BeginTimestamp: types.Time(time.UnixMilli(1795363200000)), ProfitAndLoss: types.Number(478378.3278409821676115), ProfitAndLossRatio: types.Number(3.8572)},
 			{BeginTimestamp: types.Time(time.UnixMilli(1795276800000)), ProfitAndLoss: types.Number(505336.3550409821926115), ProfitAndLossRatio: types.Number(4.0746)},
@@ -971,7 +971,7 @@ func TestGetLeadTraderStats(t *testing.T) {
 	require.NoError(t, syncLeadTraderUniqueID(t), "syncLeadTraderUniqueID must not error")
 	result, err := e.GetLeadTraderStats(contextGenerate(), &LeadTraderPerformanceRequest{InstrumentType: instTypeSwap, UniqueCode: leadTraderUniqueID, LastDays: "2"})
 	require.NoError(t, err, "GetLeadTraderStats must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &LeadTraderStatsResponse{
 			WinRatio:                       types.Number(0.4667),
 			ProfitDays:                     types.Number(14),
@@ -1024,7 +1024,7 @@ func TestGetLeadTraderCurrencyPreferences(t *testing.T) {
 	require.NoError(t, syncLeadTraderUniqueID(t), "syncLeadTraderUniqueID must not error")
 	result, err := e.GetLeadTraderCurrencyPreferences(contextGenerate(), &LeadTraderRequest{InstrumentType: instTypeSwap, UniqueCode: leadTraderUniqueID})
 	require.NoError(t, err, "GetLeadTraderCurrencyPreferences must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []LeadTraderCurrencyPreferenceResponse{
 			{Currency: currency.ETH, Ratio: types.Number(0.744)},
 			{Currency: currency.DOGE, Ratio: types.Number(0.123)},
@@ -1051,7 +1051,7 @@ func TestGetLeadTraderCurrentLeadPositions(t *testing.T) {
 	}
 	result, err := e.GetLeadTraderCurrentLeadPositions(contextGenerate(), &LeadTraderPositionsRequest{InstrumentType: instTypeSwap, UniqueCode: leadTraderSubPositionsUniqueID, Limit: 10})
 	require.NoError(t, err, "GetLeadTraderCurrentLeadPositions must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []LeadPositionResponse{
 			{
 				InstrumentID:                 "XRP-USDT-SWAP",
@@ -1105,7 +1105,7 @@ func TestGetLeadTraderLeadPositionHistory(t *testing.T) {
 	}
 	result, err := e.GetLeadTraderLeadPositionHistory(contextGenerate(), &LeadTraderPositionsRequest{InstrumentType: instTypeSwap, UniqueCode: leadTraderSubPositionsUniqueID, Limit: 10})
 	require.NoError(t, err, "GetLeadTraderLeadPositionHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []LeadPositionHistoryResponse{
 			{
 				InstrumentID:       "PIEVERSE-USDT-SWAP",
@@ -1196,7 +1196,7 @@ func TestGetCopyTraders(t *testing.T) {
 	require.NoError(t, syncLeadTraderUniqueID(t), "syncLeadTraderUniqueID must not error")
 	result, err := e.GetCopyTraders(contextGenerate(), &CopyTradersRequest{InstrumentType: instTypeSwap, UniqueCode: leadTraderUniqueID, Limit: 3})
 	require.NoError(t, err, "GetCopyTraders must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &CopyTradersResponse{
 			CopyTotalProfitAndLoss:      types.Number(-1025.98587123792816),
 			Currency:                    currency.USDT,

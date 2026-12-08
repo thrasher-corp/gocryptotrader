@@ -169,7 +169,7 @@ func TestPlaceSpreadOrder(t *testing.T) {
 		Price:         12345,
 	})
 	require.NoError(t, err, "PlaceSpreadOrder must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &SpreadOrderResponse{ClientOrderID: "12354123523", OrderID: "312269865356374016"}
 		assert.Equal(t, exp, result, "PlaceSpreadOrder should decode every field")
 	} else {
@@ -218,7 +218,7 @@ func TestCancelSpreadOrder(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CancelSpreadOrder(contextGenerate(), &CancelSpreadOrderRequest{OrderID: "12345"})
 	require.NoError(t, err, "CancelSpreadOrder must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &SpreadOrderResponse{ClientOrderID: "oktswap6", OrderID: "12345"}
 		assert.Equal(t, exp, result, "CancelSpreadOrder should decode every field")
 	} else {
@@ -253,7 +253,7 @@ func TestCancelAllSpreadOrders(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CancelAllSpreadOrders(contextGenerate(), &CancelAllSpreadOrdersRequest{SpreadID: spreadPair.String()})
 	require.NoError(t, err, "CancelAllSpreadOrders must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, &CancelAllSpreadOrdersResponse{Result: true}, result, "CancelAllSpreadOrders should decode every field")
 	} else {
 		require.NotNil(t, result, "CancelAllSpreadOrders must return a result")
@@ -325,7 +325,7 @@ func TestAmendSpreadOrder(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.AmendSpreadOrder(contextGenerate(), &AmendSpreadOrderRequest{OrderID: "2510789768709120", RequestID: "b12344", NewSize: 2})
 	require.NoError(t, err, "AmendSpreadOrder must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &SpreadOrderResponse{OrderID: "2510789768709120", RequestID: "b12344"}
 		assert.Equal(t, exp, result, "AmendSpreadOrder should decode every field")
 	} else {
@@ -378,7 +378,7 @@ func TestGetSpreadOrderDetails(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSpreadOrderDetails(contextGenerate(), &GetSpreadOrderDetailsRequest{OrderID: "1234567", ClientOrderID: "b1"})
 	require.NoError(t, err, "GetSpreadOrderDetails must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &SpreadOrderDetailResponse{
 			SpreadID:            spreadPair.String(),
 			OrderID:             "1234567",
@@ -537,7 +537,7 @@ func TestGetActiveSpreadOrders(t *testing.T) {
 		Limit:     10,
 	})
 	require.NoError(t, err, "GetActiveSpreadOrders must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []SpreadOrderDetailResponse{{
 			SpreadID:            spreadPair.String(),
 			OrderID:             "312269865356374016",
@@ -592,7 +592,7 @@ func TestGetCompletedSpreadOrdersLast21Days(t *testing.T) {
 		Limit:     10,
 	})
 	require.NoError(t, err, "GetCompletedSpreadOrdersLast21Days must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []SpreadOrderDetailResponse{{
 			SpreadID:            spreadPair.String(),
 			OrderID:             "312269865356374016",
@@ -650,7 +650,7 @@ func TestGetCompletedSpreadOrdersLast3Months(t *testing.T) {
 		Limit:            10,
 	})
 	require.NoError(t, err, "GetCompletedSpreadOrdersLast3Months must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []SpreadOrderDetailResponse{{
 			SpreadID:            spreadPair.String(),
 			OrderID:             "312269865356374016",
@@ -745,7 +745,7 @@ func TestGetSpreadTradesOfLast7Days(t *testing.T) {
 		Limit:     10,
 	})
 	require.NoError(t, err, "GetSpreadTradesOfLast7Days must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []SpreadTradeResponse{{
 			SpreadID:      spreadPair.String(),
 			TradeID:       "3647286779197095937",
@@ -849,7 +849,7 @@ func TestGetPublicSpreads(t *testing.T) {
 			t.Parallel()
 			result, err := e.GetPublicSpreads(contextGenerate(), tc.arg)
 			require.NoError(t, err, "GetPublicSpreads must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetPublicSpreads should decode every field")
 				return
 			}
@@ -880,7 +880,7 @@ func TestGetPublicSpreadOrderBooks(t *testing.T) {
 
 	result, err := e.GetPublicSpreadOrderBooks(contextGenerate(), &GetPublicSpreadOrderBooksRequest{SpreadID: spreadPair.String()})
 	require.NoError(t, err, "GetPublicSpreadOrderBooks must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []SpreadOrderBookResponse{{
 			Bids:      [][]types.Number{{-63.9, 0.2297, 1}},
 			Asks:      [][]types.Number{{-8.7, 2.7457, 1}},
@@ -1043,7 +1043,7 @@ func TestGetPublicSpreadTickers(t *testing.T) {
 
 	result, err := e.GetPublicSpreadTickers(contextGenerate(), spreadPair.String())
 	require.NoError(t, err, "GetPublicSpreadTickers must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []SpreadTickerResponse{{
 			SpreadID:           spreadPair.String(),
 			Last:               -30.5,
@@ -1153,7 +1153,7 @@ func TestGetPublicSpreadTrades(t *testing.T) {
 			t.Parallel()
 			result, err := e.GetPublicSpreadTrades(contextGenerate(), tc.arg)
 			require.NoError(t, err, "GetPublicSpreadTrades must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetPublicSpreadTrades should decode every field")
 				return
 			}
@@ -1191,7 +1191,7 @@ func TestGetSpreadCandlesticks(t *testing.T) {
 	}
 	result, err := e.GetSpreadCandlesticks(contextGenerate(), &GetSpreadCandlesticksRequest{SpreadID: spreadPair.String(), Interval: kline.FiveMin, Before: before, After: after, Limit: 10})
 	require.NoError(t, err, "GetSpreadCandlesticks must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		require.Len(t, result, 10, "GetSpreadCandlesticks must return every candlestick in the window")
 		exp := []SpreadCandlestickResponse{
 			{Timestamp: types.Time(time.UnixMilli(1795231800000)), Open: -41.8, High: -41.8, Low: -42.2, Close: -42.2, Volume: 0.0075, Confirm: true},
@@ -1227,7 +1227,7 @@ func TestGetSpreadCandlesticksHistory(t *testing.T) {
 	}
 	result, err := e.GetSpreadCandlesticksHistory(contextGenerate(), &GetSpreadCandlesticksRequest{SpreadID: spreadPair.String(), Interval: kline.FiveMin, Before: before, After: after, Limit: 10})
 	require.NoError(t, err, "GetSpreadCandlesticksHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		require.Len(t, result, 10, "GetSpreadCandlesticksHistory must return every candlestick in the window")
 		exp := []SpreadCandlestickResponse{
 			{Timestamp: types.Time(time.UnixMilli(1795231800000)), Open: -41.8, High: -41.8, Low: -42.2, Close: -42.2, Volume: 0.0075, Confirm: true},
@@ -1345,7 +1345,7 @@ func TestCancelAllSpreadOrdersAfterCountdown(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CancelAllSpreadOrdersAfterCountdown(contextGenerate(), 12*time.Second)
 	require.NoError(t, err, "CancelAllSpreadOrdersAfterCountdown must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &CancelAllSpreadOrdersAfterCountdownResponse{TriggerTime: types.Time(time.Unix(1587971412, 0)), Timestamp: types.Time(time.Unix(1587971400, 0))}
 		assert.Equal(t, exp, result, "CancelAllSpreadOrdersAfterCountdown should decode every field")
 	} else {

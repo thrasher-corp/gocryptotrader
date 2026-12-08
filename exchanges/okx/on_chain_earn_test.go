@@ -67,7 +67,7 @@ func TestGetOnChainEarnOffers(t *testing.T) {
 			t.Parallel()
 			result, err := e.GetOnChainEarnOffers(contextGenerate(), tc.arg)
 			require.NoError(t, err, "GetOnChainEarnOffers must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetOnChainEarnOffers should decode every field")
 			} else {
 				assert.NotNil(t, result, "GetOnChainEarnOffers should return offers")
@@ -130,7 +130,7 @@ func TestPurchaseOnChainEarn(t *testing.T) {
 		Tag:  "gctEarn01",
 	})
 	require.NoError(t, err, "PurchaseOnChainEarn must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &OnChainEarnOrderIDResponse{OrderID: "754147", Tag: "gctEarn01"}
 		assert.Equal(t, exp, result, "PurchaseOnChainEarn should decode every field")
 	} else {
@@ -175,7 +175,7 @@ func TestRedeemOnChainEarn(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.RedeemOnChainEarn(contextGenerate(), &OnChainEarnRedeemRequest{OrderID: "754147", ProtocolType: "defi", AllowEarlyRedeem: true})
 	require.NoError(t, err, "RedeemOnChainEarn must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &OnChainEarnOrderIDResponse{OrderID: "754147", Tag: "gctEarn01"}
 		assert.Equal(t, exp, result, "RedeemOnChainEarn should decode every field")
 	} else {
@@ -211,7 +211,7 @@ func TestCancelOnChainEarnPurchaseOrRedemption(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CancelOnChainEarnPurchaseOrRedemption(contextGenerate(), &OnChainEarnCancelRequest{OrderID: "754147", ProtocolType: "defi"})
 	require.NoError(t, err, "CancelOnChainEarnPurchaseOrRedemption must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &OnChainEarnOrderIDResponse{OrderID: "754147", Tag: "gctEarn01"}
 		assert.Equal(t, exp, result, "CancelOnChainEarnPurchaseOrRedemption should decode every field")
 	} else {
@@ -280,7 +280,7 @@ func TestGetOnChainEarnActiveOrders(t *testing.T) {
 			t.Parallel()
 			result, err := e.GetOnChainEarnActiveOrders(contextGenerate(), tc.arg)
 			require.NoError(t, err, "GetOnChainEarnActiveOrders must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetOnChainEarnActiveOrders should decode every field")
 			} else {
 				assert.NotNil(t, result, "GetOnChainEarnActiveOrders should return orders")
@@ -345,7 +345,7 @@ func TestGetOnChainEarnOrderHistory(t *testing.T) {
 			t.Parallel()
 			result, err := e.GetOnChainEarnOrderHistory(contextGenerate(), tc.arg)
 			require.NoError(t, err, "GetOnChainEarnOrderHistory must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetOnChainEarnOrderHistory should decode every field")
 			} else {
 				assert.NotNil(t, result, "GetOnChainEarnOrderHistory should return orders")

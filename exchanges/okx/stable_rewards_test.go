@@ -20,7 +20,7 @@ func TestGetStableRewardsProductInfo(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetStableRewardsProductInfo(contextGenerate(), currency.USDG)
 	require.NoError(t, err, "GetStableRewardsProductInfo must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &StableRewardsProductInfoResponse{
 			Details: []StableRewardsProductDetail{
 				{
@@ -55,7 +55,7 @@ func TestGetStableRewardsBalance(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetStableRewardsBalance(contextGenerate(), currency.USDG)
 	require.NoError(t, err, "GetStableRewardsBalance must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &StableRewardsBalanceResponse{
 			Details:   []StableRewardsBalanceDetail{{Currency: currency.USDG, Amount: 100, TotalEarnAccrual: 0.0003, State: "earning"}},
 			Timestamp: types.Time(time.UnixMilli(1718035200000)),
@@ -78,7 +78,7 @@ func TestGetStableRewardsAPYHistory(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetStableRewardsAPYHistory(contextGenerate(), &StableRewardsAPYHistoryRequest{Currency: currency.USDG, Days: 30})
 	require.NoError(t, err, "GetStableRewardsAPYHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []APYHistoryResponse{{Rate: 0.004, Timestamp: types.Time(time.UnixMilli(1718035200000))}}
 		assert.Equal(t, exp, result, "GetStableRewardsAPYHistory should decode every field")
 	} else {

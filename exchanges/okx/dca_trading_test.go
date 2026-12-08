@@ -113,7 +113,7 @@ func TestPlaceDCAAlgoOrder(t *testing.T) {
 			TriggerParameters: []TradingBotTriggerParameter{{TriggerAction: "start", TriggerStrategy: "rsi", Timeframe: "30m", Threshold: 10, TriggerCondition: "cross", TimePeriod: 14}},
 		})
 		require.NoError(t, err, "PlaceDCAAlgoOrder must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			assert.Equal(t, &TradingBotOrderResponse{AlgoID: "447053782921515008", AlgoClientOrderID: "dcaClient1", Tag: "dcaTag1"}, result, "PlaceDCAAlgoOrder should decode every field")
 		} else {
 			assert.NotEmpty(t, result.AlgoID, "PlaceDCAAlgoOrder should return an algo ID")
@@ -168,7 +168,7 @@ func TestAmendSpotDCABasicParameters(t *testing.T) {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		result, err := e.AmendSpotDCABasicParameters(contextGenerate(), valid())
 		require.NoError(t, err, "AmendSpotDCABasicParameters must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			assert.Equal(t, &TradingBotOrderResponse{AlgoID: "532177187189760000"}, result, "AmendSpotDCABasicParameters should decode every field")
 		} else {
 			assert.NotEmpty(t, result.AlgoID, "AmendSpotDCABasicParameters should return an algo ID")
@@ -238,7 +238,7 @@ func TestStopDCAAlgoOrder(t *testing.T) {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		result, err := e.StopDCAAlgoOrder(contextGenerate(), &StopDCAAlgoOrderRequest{AlgoID: "448965992920907776", AlgoOrderType: AlgoOrdTypeContractDCA, StopType: "1"})
 		require.NoError(t, err, "StopDCAAlgoOrder must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			assert.Equal(t, &TradingBotOrderResponse{AlgoID: "448965992920907776"}, result, "StopDCAAlgoOrder should decode every field")
 		} else {
 			assert.NotEmpty(t, result.AlgoID, "StopDCAAlgoOrder should return an algo ID")
@@ -331,7 +331,7 @@ func TestGetDCAAlgoOrderList(t *testing.T) {
 			sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 			result, err := e.GetDCAAlgoOrderList(contextGenerate(), tc.arg)
 			require.NoError(t, err, "GetDCAAlgoOrderList must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetDCAAlgoOrderList should decode every field")
 			} else {
 				assert.NotNil(t, result, "GetDCAAlgoOrderList should return a list")
@@ -350,7 +350,7 @@ func TestGetDCAAlgoOrderHistory(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetDCAAlgoOrderHistory(contextGenerate(), &DCAAlgoOrderListRequest{AlgoOrderType: AlgoOrdTypeContractDCA})
 	require.NoError(t, err, "GetDCAAlgoOrderHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []DCAAlgoOrderResponse{
 			{
 				AlgoID:               "12345689",
@@ -491,7 +491,7 @@ func TestGetDCASubOrders(t *testing.T) {
 			sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 			result, err := e.GetDCASubOrders(contextGenerate(), tc.arg)
 			require.NoError(t, err, "GetDCASubOrders must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetDCASubOrders should decode every field")
 			} else {
 				assert.NotNil(t, result, "GetDCASubOrders should return a list")
@@ -554,7 +554,7 @@ func TestAddDCAInvestment(t *testing.T) {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		result, err := e.AddDCAInvestment(contextGenerate(), &AddDCAInvestmentRequest{AlgoID: "2833925189933756416", AlgoOrderType: AlgoOrdTypeContractDCA, Price: 41000, Amount: 100})
 		require.NoError(t, err, "AddDCAInvestment must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := &AddDCAInvestmentResponse{AlgoID: "2833925189933756416", AlgoClientOrderID: "dcaClient2", AlgoOrderType: AlgoOrdTypeContractDCA, Tag: "dcaTag2", DiffAmount: 100}
 			assert.Equal(t, exp, result, "AddDCAInvestment should decode every field")
 		} else {
@@ -593,7 +593,7 @@ func TestAmendDCAReinvestment(t *testing.T) {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		result, err := e.AmendDCAReinvestment(contextGenerate(), &AmendDCAReinvestmentRequest{AlgoID: "2833925189933756416", AlgoOrderType: AlgoOrdTypeContractDCA, AllowReinvest: true})
 		require.NoError(t, err, "AmendDCAReinvestment must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			assert.Equal(t, &DCASettingResponse{AlgoID: "2833925189933756416", AlgoOrderType: AlgoOrdTypeContractDCA}, result, "AmendDCAReinvestment should decode every field")
 		} else {
 			assert.NotEmpty(t, result.AlgoID, "AmendDCAReinvestment should return an algo ID")
@@ -643,7 +643,7 @@ func TestAmendDCATakeProfit(t *testing.T) {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		result, err := e.AmendDCATakeProfit(contextGenerate(), &AmendDCATakeProfitRequest{AlgoID: "2833925189933756416", AlgoOrderType: AlgoOrdTypeContractDCA, TakeProfitPrice: 43500})
 		require.NoError(t, err, "AmendDCATakeProfit must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			assert.Equal(t, &DCASettingResponse{AlgoID: "2833925189933756416", AlgoOrderType: AlgoOrdTypeContractDCA}, result, "AmendDCATakeProfit should decode every field")
 		} else {
 			assert.NotEmpty(t, result.AlgoID, "AmendDCATakeProfit should return an algo ID")
@@ -725,7 +725,7 @@ func TestGetDCAPositionDetails(t *testing.T) {
 			sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 			result, err := e.GetDCAPositionDetails(contextGenerate(), tc.arg)
 			require.NoError(t, err, "GetDCAPositionDetails must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetDCAPositionDetails should decode every field")
 			} else {
 				assert.NotEmpty(t, result.AlgoID, "GetDCAPositionDetails should return an algo ID")
@@ -763,7 +763,7 @@ func TestGetDCACycleList(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetDCACycleList(contextGenerate(), &DCACycleListRequest{AlgoID: "2833925189933756416", AlgoOrderType: AlgoOrdTypeContractDCA})
 	require.NoError(t, err, "GetDCACycleList must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []DCACycleResponse{
 			{
 				AlgoID:          "2833925189933756416",
@@ -823,7 +823,7 @@ func TestAddDCAMargin(t *testing.T) {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		result, err := e.AddDCAMargin(contextGenerate(), &DCAMarginRequest{AlgoID: "2833925189933756416", Amount: 50})
 		require.NoError(t, err, "AddDCAMargin must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			assert.Equal(t, &DCASettingResponse{AlgoID: "2833925189933756416", AlgoOrderType: AlgoOrdTypeContractDCA}, result, "AddDCAMargin should decode every field")
 		} else {
 			assert.NotEmpty(t, result.AlgoID, "AddDCAMargin should return an algo ID")
@@ -861,7 +861,7 @@ func TestReduceDCAMargin(t *testing.T) {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		result, err := e.ReduceDCAMargin(contextGenerate(), &DCAMarginRequest{AlgoID: "2833925189933756416", Amount: 50})
 		require.NoError(t, err, "ReduceDCAMargin must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			assert.Equal(t, &DCASettingResponse{AlgoID: "2833925189933756416", AlgoOrderType: AlgoOrdTypeContractDCA}, result, "ReduceDCAMargin should decode every field")
 		} else {
 			assert.NotEmpty(t, result.AlgoID, "ReduceDCAMargin should return an algo ID")

@@ -71,7 +71,7 @@ func TestGetAnnouncements(t *testing.T) {
 			t.Parallel()
 			result, err := e.GetAnnouncements(contextGenerate(), tc.req)
 			require.NoError(t, err, "GetAnnouncements must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetAnnouncements should decode every field")
 			} else {
 				assert.NotNil(t, result, "GetAnnouncements should return a page")
@@ -84,7 +84,7 @@ func TestGetAnnouncementTypes(t *testing.T) {
 	t.Parallel()
 	result, err := e.GetAnnouncementTypes(contextGenerate())
 	require.NoError(t, err, "GetAnnouncementTypes must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []AnnouncementTypeResponse{
 			{AnnouncementType: "announcements-new-listings", AnnouncementTypeDescription: "New listings"},
 			{AnnouncementType: "announcements-delistings", AnnouncementTypeDescription: "Delistings"},

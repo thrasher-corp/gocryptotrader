@@ -107,7 +107,7 @@ func TestPlaceGridAlgoOrder(t *testing.T) {
 			Size: 200, Direction: positionSideLong, Leverage: 2,
 		})
 		require.NoError(t, err, "PlaceGridAlgoOrder must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			assert.Equal(t, &TradingBotOrderResponse{AlgoID: "447053782921515008"}, result, "PlaceGridAlgoOrder should decode every field")
 		} else {
 			assert.NotEmpty(t, result.AlgoID, "PlaceGridAlgoOrder should return an algo ID")
@@ -169,7 +169,7 @@ func TestAmendGridAlgoOrderBasicParameters(t *testing.T) {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		result, err := e.AmendGridAlgoOrderBasicParameters(contextGenerate(), &AmendGridAlgoOrderBasicParametersRequest{AlgoID: "448965992920907776", MinPrice: 10, MaxPrice: 100, GridNumber: 5, TopUpAmount: 123.45})
 		require.NoError(t, err, "AmendGridAlgoOrderBasicParameters must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := &AmendGridAlgoOrderBasicParametersResponse{AlgoID: "448965992920907776", RequiredTopUpAmount: 12.34, MaxTopUpAmount: 12456.78}
 			assert.Equal(t, exp, result, "AmendGridAlgoOrderBasicParameters should decode every field")
 		} else {
@@ -239,7 +239,7 @@ func TestAmendGridAlgoOrder(t *testing.T) {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		result, err := e.AmendGridAlgoOrder(contextGenerate(), &AmendGridAlgoOrderRequest{AlgoID: "448965992920907776", InstrumentID: mainPair.String(), StopLossTriggerPrice: new(types.Number(1200)), TakeProfitTriggerPrice: new(types.Number(0))})
 		require.NoError(t, err, "AmendGridAlgoOrder must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			assert.Equal(t, &TradingBotOrderResponse{AlgoID: "448965992920907776"}, result, "AmendGridAlgoOrder should decode every field")
 		} else {
 			assert.NotEmpty(t, result.AlgoID, "AmendGridAlgoOrder should return an algo ID")
@@ -295,7 +295,7 @@ func TestStopGridAlgoOrder(t *testing.T) {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		result, err := e.StopGridAlgoOrder(contextGenerate(), []StopGridAlgoOrderRequest{valid})
 		require.NoError(t, err, "StopGridAlgoOrder must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			assert.Equal(t, []TradingBotOrderResponse{{AlgoID: "198273485"}}, result, "StopGridAlgoOrder should decode every field")
 		} else {
 			assert.NotEmpty(t, result, "StopGridAlgoOrder should return the stopped orders")
@@ -346,7 +346,7 @@ func TestClosePositionForContractGrid(t *testing.T) {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		result, err := e.ClosePositionForContractGrid(contextGenerate(), &ClosePositionForContractGridRequest{AlgoID: "448965992920907776", MarketCloseAllPositions: true})
 		require.NoError(t, err, "ClosePositionForContractGrid must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := &ContractGridCloseOrderResponse{AlgoID: "448965992920907776", AlgoClientOrderID: "gridClose1", Tag: "gridTag1"}
 			assert.Equal(t, exp, result, "ClosePositionForContractGrid should decode every field")
 		} else {
@@ -386,7 +386,7 @@ func TestCancelClosePositionOrderForContractGrid(t *testing.T) {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		result, err := e.CancelClosePositionOrderForContractGrid(contextGenerate(), &CancelClosePositionOrderRequest{AlgoID: "448965992920907776", OrderID: "570627699870375936"})
 		require.NoError(t, err, "CancelClosePositionOrderForContractGrid must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := &ContractGridCloseOrderResponse{AlgoID: "448965992920907776", OrderID: "570627699870375936"}
 			assert.Equal(t, exp, result, "CancelClosePositionOrderForContractGrid should decode every field")
 		} else {
@@ -425,7 +425,7 @@ func TestInstantTriggerGridAlgoOrder(t *testing.T) {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		result, err := e.InstantTriggerGridAlgoOrder(contextGenerate(), &InstantTriggerGridAlgoOrderRequest{AlgoID: "123456789"})
 		require.NoError(t, err, "InstantTriggerGridAlgoOrder must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			assert.Equal(t, &InstantTriggerGridAlgoOrderResponse{AlgoID: "123456789", AlgoClientOrderID: "gridTrigger1"}, result, "InstantTriggerGridAlgoOrder should decode every field")
 		} else {
 			assert.NotEmpty(t, result.AlgoID, "InstantTriggerGridAlgoOrder should return an algo ID")
@@ -443,7 +443,7 @@ func TestGetGridAlgoOrdersList(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetGridAlgoOrdersList(contextGenerate(), &GridAlgoOrderListRequest{AlgoOrderType: AlgoOrdTypeGrid, Limit: 1})
 	require.NoError(t, err, "GetGridAlgoOrdersList must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []GridAlgoOrderResponse{
 			{
 				AlgoID:          "568028283477164032",
@@ -486,7 +486,7 @@ func TestGetGridAlgoOrderHistory(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetGridAlgoOrderHistory(contextGenerate(), &GridAlgoOrderListRequest{AlgoOrderType: AlgoOrdTypeContractGrid, Limit: 1})
 	require.NoError(t, err, "GetGridAlgoOrderHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []GridAlgoOrderResponse{
 			{
 				AlgoID:            "571039869070475264",
@@ -679,7 +679,7 @@ func TestGetGridAlgoOrderDetails(t *testing.T) {
 			sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 			result, err := e.GetGridAlgoOrderDetails(contextGenerate(), tc.arg)
 			require.NoError(t, err, "GetGridAlgoOrderDetails must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetGridAlgoOrderDetails should decode every field")
 			} else {
 				assert.NotEmpty(t, result.AlgoID, "GetGridAlgoOrderDetails should return an algo ID")
@@ -786,7 +786,7 @@ func TestGetGridAlgoSubOrders(t *testing.T) {
 			sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 			result, err := e.GetGridAlgoSubOrders(contextGenerate(), tc.arg)
 			require.NoError(t, err, "GetGridAlgoSubOrders must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetGridAlgoSubOrders should decode every field")
 			} else {
 				assert.NotNil(t, result, "GetGridAlgoSubOrders should return a list")
@@ -816,7 +816,7 @@ func TestGetGridAlgoOrderPositions(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetGridAlgoOrderPositions(contextGenerate(), &GridAlgoOrderRequest{AlgoOrderType: AlgoOrdTypeContractGrid, AlgoID: "448965992920907776"})
 	require.NoError(t, err, "GetGridAlgoOrderPositions must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []TradingBotPositionResponse{
 			{
 				AlgoID:                       "448965992920907776",
@@ -880,7 +880,7 @@ func TestSpotGridWithdrawProfit(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.SpotGridWithdrawProfit(contextGenerate(), "1234")
 	require.NoError(t, err, "SpotGridWithdrawProfit must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, &SpotGridWithdrawIncomeResponse{AlgoID: "1234", AlgoClientOrderID: "gridClient1234", Profit: 100}, result, "SpotGridWithdrawProfit should decode every field")
 	} else {
 		assert.NotEmpty(t, result.AlgoID, "SpotGridWithdrawProfit should return an algo ID")
@@ -928,7 +928,7 @@ func TestComputeGridMarginBalance(t *testing.T) {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.ComputeGridMarginBalance(contextGenerate(), &ComputeGridMarginBalanceRequest{AlgoID: "123456", AdjustMarginBalanceType: marginBalanceReduce})
 		require.NoError(t, err, "ComputeGridMarginBalance must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			assert.Equal(t, &ComputeGridMarginBalanceResponse{MaxAmount: 1.8309562403342999, Leverage: 0.3877200981166066}, result, "ComputeGridMarginBalance should decode every field")
 		} else {
 			assert.NotNil(t, result, "ComputeGridMarginBalance should return a result")
@@ -980,7 +980,7 @@ func TestAdjustGridMarginBalance(t *testing.T) {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		result, err := e.AdjustGridMarginBalance(contextGenerate(), &AdjustGridMarginBalanceRequest{AlgoID: "1234", AdjustMarginBalanceType: marginBalanceReduce, Amount: 12345})
 		require.NoError(t, err, "AdjustGridMarginBalance must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			assert.Equal(t, &AdjustGridMarginBalanceResponse{AlgoID: "1234", AlgoClientOrderID: "gridClient1234"}, result, "AdjustGridMarginBalance should decode every field")
 		} else {
 			assert.NotEmpty(t, result.AlgoID, "AdjustGridMarginBalance should return an algo ID")
@@ -1029,7 +1029,7 @@ func TestAddGridInvestment(t *testing.T) {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		result, err := e.AddGridInvestment(contextGenerate(), &AddGridInvestmentRequest{AlgoID: "448965992920907776", Amount: 12})
 		require.NoError(t, err, "AddGridInvestment must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			assert.Equal(t, &TradingBotAlgoIDResponse{AlgoID: "448965992920907776"}, result, "AddGridInvestment should decode every field")
 		} else {
 			assert.NotEmpty(t, result.AlgoID, "AddGridInvestment should return an algo ID")
@@ -1117,7 +1117,7 @@ func TestGetGridAIParameter(t *testing.T) {
 			t.Parallel()
 			result, err := e.GetGridAIParameter(contextGenerate(), tc.arg)
 			require.NoError(t, err, "GetGridAIParameter must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetGridAIParameter should decode every field")
 			} else {
 				require.NotEmpty(t, result, "GetGridAIParameter must return parameters")
@@ -1191,7 +1191,7 @@ func TestComputeMinInvestment(t *testing.T) {
 			t.Parallel()
 			result, err := e.ComputeMinInvestment(contextGenerate(), tc.arg)
 			require.NoError(t, err, "ComputeMinInvestment must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "ComputeMinInvestment should decode every field")
 			} else {
 				assert.NotEmpty(t, result.MinInvestmentData, "ComputeMinInvestment should return the minimum investment")
@@ -1230,7 +1230,7 @@ func TestRSIBackTesting(t *testing.T) {
 
 	result, err := e.RSIBackTesting(contextGenerate(), &RSIBackTestingRequest{InstrumentID: mainPair.String(), Threshold: 50, TimePeriod: 14, Timeframe: kline.FiveMin})
 	require.NoError(t, err, "RSIBackTesting must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, &RSIBackTestingResponse{TriggerNumber: 444}, result, "RSIBackTesting should decode every field")
 	} else {
 		assert.Positive(t, result.TriggerNumber.Float64(), "RSIBackTesting should return a trigger count")
@@ -1272,7 +1272,7 @@ func TestGetMaxGridQuantity(t *testing.T) {
 
 	result, err := e.GetMaxGridQuantity(contextGenerate(), valid())
 	require.NoError(t, err, "GetMaxGridQuantity must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, &MaxGridQuantityResponse{MaxGridQuantity: 714}, result, "GetMaxGridQuantity should decode every field")
 	} else {
 		assert.GreaterOrEqual(t, result.MaxGridQuantity.Float64(), 2.0, "GetMaxGridQuantity should return at least the minimum grid quantity")
@@ -1336,7 +1336,7 @@ func TestCopyGridAlgoOrder(t *testing.T) {
 		arg.Tag = "copyTag1"
 		result, err := e.CopyGridAlgoOrder(contextGenerate(), arg)
 		require.NoError(t, err, "CopyGridAlgoOrder must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			assert.Equal(t, &TradingBotOrderResponse{AlgoID: "581234567890123456", AlgoClientOrderID: "copyClient1", Tag: "copyTag1"}, result, "CopyGridAlgoOrder should decode every field")
 		} else {
 			assert.NotEmpty(t, result.AlgoID, "CopyGridAlgoOrder should return an algo ID")

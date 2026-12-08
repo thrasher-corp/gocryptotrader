@@ -49,7 +49,7 @@ func TestGetInstruments(t *testing.T) {
 			assert.True(t, resp[i].InstrumentID.IsPopulated(), "InstrumentID should be populated")
 			assert.NotEmpty(t, resp[i].State, "State should not be empty")
 		}
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := InstrumentResponse{
 				InstrumentType:            "FUTURES",
 				InstrumentID:              currency.NewPairWithDelimiter("SOL", "USD_UM_XPERP-310404", "-"),
@@ -98,7 +98,7 @@ func TestGetInstruments(t *testing.T) {
 		resp, err := e.GetInstruments(contextGenerate(), &InstrumentsRequest{InstrumentType: instTypeSpot})
 		require.NoError(t, err, "GetInstruments must not error")
 		require.NotEmpty(t, resp, "GetInstruments must return spot instruments")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := InstrumentResponse{
 				InstrumentType:            "SPOT",
 				InstrumentID:              currency.NewPairWithDelimiter("BTC", "USDT", "-"),
@@ -139,7 +139,7 @@ func TestGetInstruments(t *testing.T) {
 		resp, err := e.GetInstruments(contextGenerate(), &InstrumentsRequest{InstrumentType: instTypeSwap, Underlying: mainPair.String()})
 		require.NoError(t, err, "GetInstruments must not error")
 		require.NotEmpty(t, resp, "GetInstruments must return swap instruments")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := InstrumentResponse{
 				InstrumentType:              "SWAP",
 				InstrumentID:                currency.NewPairWithDelimiter("BTC", "USDT-SWAP", "-"),
@@ -188,7 +188,7 @@ func TestGetInstruments(t *testing.T) {
 		resp, err := e.GetInstruments(contextGenerate(), &InstrumentsRequest{InstrumentType: instTypeEvents, SeriesID: "BTC-ABOVE-DAILY"})
 		require.NoError(t, err, "GetInstruments must not error")
 		require.NotEmpty(t, resp, "GetInstruments must return event contracts")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := InstrumentResponse{
 				InstrumentType:          "EVENTS",
 				SeriesID:                "BTC-ABOVE-DAILY",
@@ -226,7 +226,7 @@ func TestGetEventContractSeries(t *testing.T) {
 
 	result, err := e.GetEventContractSeries(contextGenerate(), &EventContractSeriesRequest{SeriesID: "BTC-ABOVE-DAILY"})
 	require.NoError(t, err, "GetEventContractSeries must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []EventContractSeriesResponse{
 			{
 				SeriesID:  "BTC-ABOVE-DAILY",
@@ -266,7 +266,7 @@ func TestGetEventContractEvents(t *testing.T) {
 
 	result, err := e.GetEventContractEvents(contextGenerate(), &EventContractEventsRequest{SeriesID: "BTC-UPDOWN-15MIN", State: "expired", Limit: 2})
 	require.NoError(t, err, "GetEventContractEvents must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []EventContractEventResponse{
 			{
 				SeriesID:   "BTC-UPDOWN-15MIN",
@@ -299,7 +299,7 @@ func TestGetCorporateActions(t *testing.T) {
 	result, err := e.GetCorporateActions(contextGenerate(), &CorporateActionsRequest{Limit: 2})
 	require.NoError(t, err, "GetCorporateActions must not error")
 	require.NotNil(t, result, "GetCorporateActions must return a page")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &CorporateActionsResponse{
 			DataStatus: "SUCCESS",
 			DataAsOf:   time.Date(2026, time.November, 23, 4, 5, 59, 99000000, time.UTC),
@@ -381,7 +381,7 @@ func TestGetEventContractMarkets(t *testing.T) {
 		t.Parallel()
 		result, err := e.GetEventContractMarkets(contextGenerate(), &EventContractMarketsRequest{SeriesID: "BTC-UPDOWN-15MIN", State: "expired", Limit: 2})
 		require.NoError(t, err, "GetEventContractMarkets must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := []EventContractMarketResponse{
 				{
 					SeriesID:     "BTC-UPDOWN-15MIN",
@@ -421,7 +421,7 @@ func TestGetEventContractMarkets(t *testing.T) {
 		}
 		result, err := e.GetEventContractMarkets(contextGenerate(), arg)
 		require.NoError(t, err, "GetEventContractMarkets must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := []EventContractMarketResponse{
 				{
 					SeriesID:     "BTC-BETWEEN-DAILY",
@@ -444,7 +444,7 @@ func TestGetEventContractMarkets(t *testing.T) {
 		t.Parallel()
 		result, err := e.GetEventContractMarkets(contextGenerate(), &EventContractMarketsRequest{SeriesID: "BTC-HIT-DAILY", State: "expired", Limit: 2})
 		require.NoError(t, err, "GetEventContractMarkets must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := []EventContractMarketResponse{
 				{
 					SeriesID:     "BTC-HIT-DAILY",
@@ -491,7 +491,7 @@ func TestGetEstimatedDeliveryPrice(t *testing.T) {
 	result, err := e.GetEstimatedDeliveryPrice(contextGenerate(), p[0].String())
 	require.NoError(t, err, "GetEstimatedDeliveryPrice must not error")
 	require.NotNil(t, result, "GetEstimatedDeliveryPrice must return a price")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &EstimatedDeliveryPriceResponse{
 			InstrumentType: "FUTURES",
 			InstrumentID:   "BTC-USD-261127",
@@ -525,7 +525,7 @@ func TestGetDeliveryHistory(t *testing.T) {
 
 	result, err := e.GetDeliveryHistory(contextGenerate(), &DeliveryHistoryRequest{InstrumentType: instTypeFutures, InstrumentFamily: futuresPair.String(), Limit: 3})
 	require.NoError(t, err, "GetDeliveryHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []DeliveryHistoryResponse{
 			{
 				Timestamp: types.Time(time.UnixMilli(1793347200000)),
@@ -577,7 +577,7 @@ func TestGetEstimatedSettlementPrice(t *testing.T) {
 	result, err := e.GetEstimatedSettlementPrice(contextGenerate(), p[0].String())
 	require.NoError(t, err, "GetEstimatedSettlementPrice must not error")
 	require.NotNil(t, result, "GetEstimatedSettlementPrice must return a price")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &EstimatedSettlementPriceResponse{
 			InstrumentID:       "BTC-USD-261127",
 			NextSettlementTime: types.Time(time.UnixMilli(1795420800000)),
@@ -609,7 +609,7 @@ func TestGetFuturesSettlementHistory(t *testing.T) {
 
 	result, err := e.GetFuturesSettlementHistory(contextGenerate(), &FuturesSettlementHistoryRequest{InstrumentFamily: futuresPair.String(), Limit: 2})
 	require.NoError(t, err, "GetFuturesSettlementHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []FuturesSettlementHistoryResponse{
 			{
 				Timestamp: types.Time(time.UnixMilli(1795334400000)),
@@ -649,7 +649,7 @@ func TestGetFundingRate(t *testing.T) {
 		t.Parallel()
 		result, err := e.GetFundingRate(contextGenerate(), perpetualSwapPair.String())
 		require.NoError(t, err, "GetFundingRate must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := []FundingRateResponse{
 				{
 					InstrumentType:        "SWAP",
@@ -680,7 +680,7 @@ func TestGetFundingRate(t *testing.T) {
 		t.Parallel()
 		result, err := e.GetFundingRate(contextGenerate(), "ANY")
 		require.NoError(t, err, "GetFundingRate must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := []FundingRateResponse{
 				{
 					InstrumentType:        "SWAP",
@@ -745,7 +745,7 @@ func TestGetFundingRateHistory(t *testing.T) {
 
 	result, err := e.GetFundingRateHistory(contextGenerate(), &FundingRateHistoryRequest{InstrumentID: perpetualSwapPair.String(), Limit: 2})
 	require.NoError(t, err, "GetFundingRateHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []FundingRateResponse{
 			{
 				InstrumentType:    "SWAP",
@@ -795,7 +795,7 @@ func TestGetOpenInterestData(t *testing.T) {
 
 	result, err := e.GetOpenInterestData(contextGenerate(), &OpenInterestRequest{InstrumentType: instTypeOption, InstrumentFamily: family, InstrumentID: instrumentID})
 	require.NoError(t, err, "GetOpenInterestData must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []OpenInterestResponse{
 			{
 				InstrumentType: "OPTION",
@@ -817,7 +817,7 @@ func TestGetLimitPrice(t *testing.T) {
 	result, err := e.GetLimitPrice(contextGenerate(), perpetualSwapPair.String())
 	require.NoError(t, err, "GetLimitPrice must not error")
 	require.NotNil(t, result, "GetLimitPrice must return limits")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &LimitPriceResponse{
 			InstrumentType: "SWAP",
 			InstrumentID:   "BTC-USDT-SWAP",
@@ -843,7 +843,7 @@ func TestGetOptionMarketData(t *testing.T) {
 		t.Parallel()
 		result, err := e.GetOptionMarketData(contextGenerate(), &OptionMarketDataRequest{InstrumentFamily: "BTC-USD"})
 		require.NoError(t, err, "GetOptionMarketData must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := []OptionMarketDataResponse{
 				{
 					InstrumentType:       "OPTION",
@@ -906,7 +906,7 @@ func TestGetOptionMarketData(t *testing.T) {
 		}
 		result, err := e.GetOptionMarketData(contextGenerate(), &OptionMarketDataRequest{InstrumentFamily: "BTC-USD", ExpiryTime: expiry})
 		require.NoError(t, err, "GetOptionMarketData must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := []OptionMarketDataResponse{
 				{
 					InstrumentType:       "OPTION",
@@ -967,7 +967,7 @@ func TestGetDiscountRateAndInterestFreeQuota(t *testing.T) {
 
 	result, err := e.GetDiscountRateAndInterestFreeQuota(contextGenerate(), &DiscountRateRequest{})
 	require.NoError(t, err, "GetDiscountRateAndInterestFreeQuota must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []DiscountRateResponse{
 			{
 				Currency: currency.NewCode("ANTHROPIC"),
@@ -1015,7 +1015,7 @@ func TestGetSystemTime(t *testing.T) {
 
 	result, err := e.GetSystemTime(contextGenerate())
 	require.NoError(t, err, "GetSystemTime must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, time.UnixMilli(1795406820204), result, "GetSystemTime should decode the server time")
 	} else {
 		assert.WithinDuration(t, time.Now(), result, time.Minute, "GetSystemTime should return the current time")
@@ -1031,7 +1031,7 @@ func TestGetMarkPrice(t *testing.T) {
 
 	result, err := e.GetMarkPrice(contextGenerate(), &MarkPriceRequest{InstrumentType: instTypeMargin})
 	require.NoError(t, err, "GetMarkPrice must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []MarkPriceResponse{
 			{
 				InstrumentType: "MARGIN",
@@ -1078,7 +1078,7 @@ func TestGetPositionTiers(t *testing.T) {
 		t.Parallel()
 		result, err := e.GetPositionTiers(contextGenerate(), &PositionTiersRequest{InstrumentType: instTypeFutures, TradeMode: TradeModeCross, InstrumentFamilies: []string{futuresPair.String()}, Currency: currency.ETH})
 		require.NoError(t, err, "GetPositionTiers must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := []PositionTierResponse{
 				{
 					Underlying:                   "BTC-USD",
@@ -1109,7 +1109,7 @@ func TestGetPositionTiers(t *testing.T) {
 		t.Parallel()
 		result, err := e.GetPositionTiers(contextGenerate(), &PositionTiersRequest{InstrumentType: instTypeMargin, TradeMode: TradeModeCross, InstrumentIDs: []string{mainPair.String()}, Tier: 1})
 		require.NoError(t, err, "GetPositionTiers must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := []PositionTierResponse{
 				{
 					InstrumentID:                 "BTC-USDT",
@@ -1134,7 +1134,7 @@ func TestGetInterestRateAndLoanQuota(t *testing.T) {
 	result, err := e.GetInterestRateAndLoanQuota(contextGenerate())
 	require.NoError(t, err, "GetInterestRateAndLoanQuota must not error")
 	require.NotNil(t, result, "GetInterestRateAndLoanQuota must return quotas")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &InterestRateLoanQuotaResponse{
 			Basic: []InterestRateLoanQuotaBasic{
 				{
@@ -1204,7 +1204,7 @@ func TestGetPublicUnderlyings(t *testing.T) {
 
 	result, err := e.GetPublicUnderlyings(contextGenerate(), instTypeFutures)
 	require.NoError(t, err, "GetPublicUnderlyings must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, []string{"ENA-USD", "PENG-USD", "USAR-USD"}, result, "GetPublicUnderlyings should decode every underlying")
 	} else {
 		assert.NotEmpty(t, result, "GetPublicUnderlyings should return underlyings")
@@ -1300,7 +1300,7 @@ func TestGetInsuranceFundInformation(t *testing.T) {
 			r, err := e.GetInsuranceFundInformation(contextGenerate(), tc.arg)
 			require.NoError(t, err, "GetInsuranceFundInformation must not error")
 			require.NotNil(t, r, "GetInsuranceFundInformation must return the fund")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, r, "GetInsuranceFundInformation should decode every field")
 				return
 			}
@@ -1327,7 +1327,7 @@ func TestCurrencyUnitConvert(t *testing.T) {
 	result, err := e.CurrencyUnitConvert(contextGenerate(), &UnitConvertRequest{ConvertType: "1", InstrumentID: perpetualSwapPair.String(), Size: 1, Price: 3500, Unit: "coin", OperationType: "close"})
 	require.NoError(t, err, "CurrencyUnitConvert must not error")
 	require.NotNil(t, result, "CurrencyUnitConvert must return a conversion")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &UnitConvertResponse{
 			ConvertType:  "1",
 			InstrumentID: "BTC-USDT-SWAP",
@@ -1422,7 +1422,7 @@ func TestGetInstrumentTickBands(t *testing.T) {
 			t.Parallel()
 			result, err := e.GetInstrumentTickBands(contextGenerate(), tc.arg)
 			require.NoError(t, err, "GetInstrumentTickBands must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetInstrumentTickBands should decode every field")
 			} else {
 				assert.NotEmpty(t, result, "GetInstrumentTickBands should return tick bands")
@@ -1451,7 +1451,7 @@ func TestGetPremiumHistory(t *testing.T) {
 
 	result, err := e.GetPremiumHistory(contextGenerate(), &PremiumHistoryRequest{InstrumentID: perpetualSwapPair.String(), Limit: 10})
 	require.NoError(t, err, "GetPremiumHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []PremiumHistoryResponse{
 			{
 				InstrumentID: "BTC-USDT-SWAP",
@@ -1479,7 +1479,7 @@ func TestGetIndexTickers(t *testing.T) {
 
 	result, err := e.GetIndexTickers(contextGenerate(), &IndexTickersRequest{QuoteCurrency: currency.USDT})
 	require.NoError(t, err, "GetIndexTickers must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []IndexTickerResponse{
 			{
 				InstrumentID:       "BLEND-USDT",
@@ -1529,7 +1529,7 @@ func TestGetIndexCandlesticks(t *testing.T) {
 
 	result, err := e.GetIndexCandlesticks(contextGenerate(), &PriceCandlesticksRequest{InstrumentID: "BTC-USD", Bar: kline.OneHour, Limit: 2})
 	require.NoError(t, err, "GetIndexCandlesticks must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []PriceCandlestickResponse{
 			{
 				OpenTime:     types.Time(time.UnixMilli(1795406400000)),
@@ -1604,7 +1604,8 @@ func TestGetIndexCandlesticksHistory(t *testing.T) {
 			result, err := e.GetIndexCandlesticksHistory(contextGenerate(), &PriceCandlesticksRequest{InstrumentID: tc.index, Bar: kline.FiveMin, Limit: 10})
 			require.NoError(t, err, "GetIndexCandlesticksHistory must not error")
 			require.NotEmpty(t, result, "GetIndexCandlesticksHistory must return candlesticks")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
+				require.Len(t, result, 10, "GetIndexCandlesticksHistory must return the ten recorded candlesticks")
 				assert.Equal(t, tc.exp, result[:2], "GetIndexCandlesticksHistory should decode every field")
 			}
 		})
@@ -1621,7 +1622,8 @@ func TestGetMarkPriceCandlesticks(t *testing.T) {
 	result, err := e.GetMarkPriceCandlesticks(contextGenerate(), &PriceCandlesticksRequest{InstrumentID: mainPair.String(), Bar: kline.FiveMin, Limit: 10})
 	require.NoError(t, err, "GetMarkPriceCandlesticks must not error")
 	require.NotEmpty(t, result, "GetMarkPriceCandlesticks must return candlesticks")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
+		require.Len(t, result, 10, "GetMarkPriceCandlesticks must return the ten recorded candlesticks")
 		exp := []PriceCandlestickResponse{
 			{
 				OpenTime:     types.Time(time.UnixMilli(1795406700000)),
@@ -1653,7 +1655,8 @@ func TestGetMarkPriceCandlesticksHistory(t *testing.T) {
 	result, err := e.GetMarkPriceCandlesticksHistory(contextGenerate(), &PriceCandlesticksRequest{InstrumentID: perpetualSwapPair.String(), Bar: kline.FiveMin, Limit: 10})
 	require.NoError(t, err, "GetMarkPriceCandlesticksHistory must not error")
 	require.NotEmpty(t, result, "GetMarkPriceCandlesticksHistory must return candlesticks")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
+		require.Len(t, result, 10, "GetMarkPriceCandlesticksHistory must return the ten recorded candlesticks")
 		exp := []PriceCandlestickResponse{
 			{
 				OpenTime:     types.Time(time.UnixMilli(1795406700000)),
@@ -1714,7 +1717,7 @@ func TestGetPriceCandlesticks(t *testing.T) {
 		result, err := e.getPriceCandlesticks(contextGenerate(), "market/mark-price-candles", getMarkPriceCandlesticksEPL, &PriceCandlesticksRequest{InstrumentID: mainPair.String(), Bar: kline.FiveMin, Limit: 10})
 		require.NoError(t, err, "getPriceCandlesticks must not error")
 		require.NotEmpty(t, result, "getPriceCandlesticks must return candlesticks")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := PriceCandlestickResponse{OpenTime: types.Time(time.UnixMilli(1795406700000)), OpenPrice: 61281.4, HighestPrice: 61281.4, LowestPrice: 61243.3, ClosePrice: 61243.3}
 			assert.Equal(t, exp, result[0], "getPriceCandlesticks should decode the latest candlestick")
 		}
@@ -1748,7 +1751,7 @@ func TestGetExchangeRate(t *testing.T) {
 	result, err := e.GetExchangeRate(contextGenerate())
 	require.NoError(t, err, "GetExchangeRate must not error")
 	require.NotNil(t, result, "GetExchangeRate must return a rate")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, &ExchangeRateResponse{
 			USDCNY: 6.664,
 		}, result, "GetExchangeRate should decode every field")
@@ -1774,7 +1777,7 @@ func TestGetIndexComponents(t *testing.T) {
 	result, err := e.GetIndexComponents(contextGenerate(), mainPair.String())
 	require.NoError(t, err, "GetIndexComponents must not error")
 	require.NotNil(t, result, "GetIndexComponents must return components")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &IndexComponentsResponse{
 			Index:     "BTC-USDT",
 			LastPrice: 61256.7,
@@ -1820,7 +1823,7 @@ func TestGetEconomicCalendarData(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetEconomicCalendarData(contextGenerate(), &EconomicCalendarRequest{Before: time.UnixMilli(1700035200000)})
 	require.NoError(t, err, "GetEconomicCalendarData must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []EconomicCalendarEventResponse{
 			{
 				CalendarID:           "330631",
@@ -1880,7 +1883,7 @@ func TestGetHistoricalMarketData(t *testing.T) {
 	}
 	result, err := e.GetHistoricalMarketData(contextGenerate(), &HistoricalMarketDataRequest{Module: "1", InstrumentType: instTypeSpot, InstrumentIDs: []string{mainPair.String()}, DateAggregationType: "daily", Begin: begin, End: end})
 	require.NoError(t, err, "GetHistoricalMarketData must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []HistoricalMarketDataResponse{
 			{
 				Timestamp:           types.Time(time.UnixMilli(1795406780813)),
@@ -1962,7 +1965,7 @@ func TestGetMMInstrumentTypes(t *testing.T) {
 
 	result, err := e.GetMMInstrumentTypes(contextGenerate(), &MMInstrumentTypesRequest{InstrumentType: instTypeSpot, InstrumentID: mainPair.String()})
 	require.NoError(t, err, "GetMMInstrumentTypes must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []MMInstrumentTypeResponse{
 			{
 				InstrumentID:   "BTC-USDT",
@@ -1983,7 +1986,7 @@ func TestGetDeltaHedgeCurrencies(t *testing.T) {
 
 	result, err := e.GetDeltaHedgeCurrencies(contextGenerate(), &DeltaHedgeCurrenciesRequest{Currency: currency.ETH})
 	require.NoError(t, err, "GetDeltaHedgeCurrencies must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []DeltaHedgeCurrencyResponse{
 			{
 				Currency:        currency.ETH,

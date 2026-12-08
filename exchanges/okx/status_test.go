@@ -13,7 +13,7 @@ func TestGetSystemStatus(t *testing.T) {
 	t.Parallel()
 	result, err := e.GetSystemStatus(contextGenerate(), "completed")
 	require.NoError(t, err, "GetSystemStatus must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []SystemStatusResponse{
 			{
 				Title:           "Copy trading system unscheduled maintenance",

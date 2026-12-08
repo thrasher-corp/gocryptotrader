@@ -20,6 +20,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
 	mockws "github.com/thrasher-corp/gocryptotrader/internal/testing/websocket"
 	"github.com/thrasher-corp/gocryptotrader/types"
@@ -219,6 +220,17 @@ var spreadPair = currency.NewPairWithDelimiter("BTC", "USDT_BTC-USDT-SWAP", curr
 // named this way, so it shows up in auto-complete and reminds you to use it
 func contextGenerate() context.Context {
 	return context.WithValue(context.Background(), testNetVal, useTestNet)
+}
+
+// skipIfRecordingOrCredentialsUnset applies SkipLiveTestIfCredentialsUnset's checks to ex and skips the test while ex
+// is recording. Use it as the test's guard: the mock README adds recording lines before a test's guard, so a recording
+// check placed above the guard could run before them
+func skipIfRecordingOrCredentialsUnset(t *testing.T, ex *Exchange, canManipulateOrders ...bool) {
+	t.Helper()
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, ex, mockTests, canManipulateOrders...)
+	if ex.HTTPRecording {
+		t.Skip("the recorded replies are checked in mock mode")
+	}
 }
 
 const listingSettlePeriod = time.Minute

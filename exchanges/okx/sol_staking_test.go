@@ -18,7 +18,7 @@ func TestGetSOLStakingProductInfo(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSOLStakingProductInfo(contextGenerate())
 	require.NoError(t, err, "GetSOLStakingProductInfo must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &SOLStakingProductInfoResponse{FastRedemptionDailyLimit: 240, FastRedemptionAvailable: 240, Rate: 5.57, RedemptionDays: 2, MinimumAmount: 0.01}
 		assert.Equal(t, exp, result, "GetSOLStakingProductInfo should decode every field")
 	} else {
@@ -59,7 +59,7 @@ func TestGetSOLStakingBalance(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSOLStakingBalance(contextGenerate())
 	require.NoError(t, err, "GetSOLStakingBalance must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &SOLStakingBalanceResponse{Currency: currency.NewCode("OKSOL"), Amount: 0.01100012, LatestInterestAccrual: 0.00000012, TotalInterestAccrual: 0.00000012}
 		assert.Equal(t, exp, result, "GetSOLStakingBalance should decode every field")
 	} else {
@@ -77,7 +77,7 @@ func TestGetSOLStakingPurchaseRedeemHistory(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSOLStakingPurchaseRedeemHistory(contextGenerate(), &StakingPurchaseRedeemHistoryRequest{Type: "redeem", Status: "success", After: time.UnixMilli(1683413172000), Before: time.UnixMilli(1683413170000), Limit: 10})
 	require.NoError(t, err, "GetSOLStakingPurchaseRedeemHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []SOLStakingPurchaseRedeemHistoryResponse{
 			{
 				Type:                   "redeem",
@@ -104,7 +104,7 @@ func TestGetSOLStakingAPYHistory(t *testing.T) {
 
 	result, err := e.GetSOLStakingAPYHistory(contextGenerate(), 7)
 	require.NoError(t, err, "GetSOLStakingAPYHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []APYHistoryResponse{
 			{Rate: 0.0473, Timestamp: types.Time(time.UnixMilli(1795276800000))},
 			{Rate: 0.0488, Timestamp: types.Time(time.UnixMilli(1795190400000))},

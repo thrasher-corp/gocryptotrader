@@ -20,7 +20,7 @@ func TestGetSavingBalance(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSavingBalance(contextGenerate(), currency.BTC)
 	require.NoError(t, err, "GetSavingBalance must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []SavingBalanceResponse{
 			{
 				Currency:         currency.BTC,
@@ -96,7 +96,7 @@ func TestSavingsPurchaseOrRedemption(t *testing.T) {
 			t.Parallel()
 			result, err := e.SavingsPurchaseOrRedemption(contextGenerate(), tc.arg)
 			require.NoError(t, err, "SavingsPurchaseOrRedemption must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "SavingsPurchaseOrRedemption should decode every field")
 			} else {
 				assert.Equal(t, tc.arg.Side, result.Side, "SavingsPurchaseOrRedemption should return the requested side")
@@ -115,7 +115,7 @@ func TestGetLendingHistory(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetLendingHistory(contextGenerate(), &LendingHistoryRequest{Currency: currency.USDT, Limit: 1})
 	require.NoError(t, err, "GetLendingHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []LendingHistoryResponse{
 			{Currency: currency.USDT, Amount: 0.01, Earnings: 0.001, Rate: 0.01, Timestamp: types.Time(time.UnixMilli(1597026383085))},
 		}
@@ -153,7 +153,7 @@ func TestGetPublicBorrowInfo(t *testing.T) {
 			t.Parallel()
 			result, err := e.GetPublicBorrowInfo(contextGenerate(), tc.ccy)
 			require.NoError(t, err, "GetPublicBorrowInfo must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetPublicBorrowInfo should decode every field")
 				return
 			}
@@ -176,7 +176,7 @@ func TestGetPublicBorrowHistory(t *testing.T) {
 
 	result, err := e.GetPublicBorrowHistory(contextGenerate(), &PublicBorrowHistoryRequest{Currency: currency.USDT, Limit: 1})
 	require.NoError(t, err, "GetPublicBorrowHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []PublicBorrowHistoryResponse{
 			{Currency: currency.USDT, Rate: 0.038, LendingRate: 0.0245, Timestamp: types.Time(time.UnixMilli(1795402800000))},
 		}

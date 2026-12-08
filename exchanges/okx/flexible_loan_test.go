@@ -20,7 +20,7 @@ func TestGetFlexibleLoanBorrowableCurrencies(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFlexibleLoanBorrowableCurrencies(contextGenerate())
 	require.NoError(t, err, "GetFlexibleLoanBorrowableCurrencies must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []FlexibleLoanBorrowableCurrencyResponse{{BorrowCurrency: currency.USDT}, {BorrowCurrency: currency.USDC}}
 		assert.Equal(t, exp, result, "GetFlexibleLoanBorrowableCurrencies should decode every field")
 	} else {
@@ -36,7 +36,7 @@ func TestGetFlexibleLoanCollateralAssets(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFlexibleLoanCollateralAssets(contextGenerate(), &FlexibleLoanCollateralAssetsRequest{Currency: currency.BTC, OrderID: "12345"})
 	require.NoError(t, err, "GetFlexibleLoanCollateralAssets must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []FlexibleLoanCollateralAssetsResponse{
 			{Assets: []FlexibleLoanCollateralAsset{{Currency: currency.BTC, Amount: 1.7921483143067599, NotionalUSD: 158292.621793314105231}}},
 		}
@@ -87,7 +87,7 @@ func TestGetFlexibleLoanMaximumLoanAmount(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFlexibleLoanMaximumLoanAmount(contextGenerate(), &FlexibleLoanMaximumLoanRequest{BorrowCurrency: currency.USDT, OrderID: "12345"})
 	require.NoError(t, err, "GetFlexibleLoanMaximumLoanAmount must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []FlexibleLoanMaximumLoanResponse{{BorrowCurrency: currency.USDT, MaximumLoan: 0.01113, NotionalUSD: 0.01113356, RemainingQuota: 3395000}}
 		assert.Equal(t, exp, result, "GetFlexibleLoanMaximumLoanAmount should decode every field")
 	} else {
@@ -105,7 +105,7 @@ func TestGetFlexibleLoanMaximumCollateralRedeemAmount(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFlexibleLoanMaximumCollateralRedeemAmount(contextGenerate(), &FlexibleLoanMaximumCollateralRedeemRequest{Currency: currency.USDT, OrderID: "12345"})
 	require.NoError(t, err, "GetFlexibleLoanMaximumCollateralRedeemAmount must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []FlexibleLoanMaximumCollateralRedeemResponse{{Currency: currency.USDT, MaximumRedeemAmount: 1}}
 		assert.Equal(t, exp, result, "GetFlexibleLoanMaximumCollateralRedeemAmount should decode every field")
 	} else {
@@ -230,7 +230,7 @@ func TestBorrowFlexibleLoan(t *testing.T) {
 		ClientOrderID:  "my-borrow-001",
 	})
 	require.NoError(t, err, "BorrowFlexibleLoan must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &FlexibleLoanBorrowResponse{OrderID: "680234819012345678", EMode: "0", ClientOrderID: "my-borrow-001"}
 		assert.Equal(t, exp, result, "BorrowFlexibleLoan should decode every field")
 	} else {
@@ -267,7 +267,7 @@ func TestRepayFlexibleLoan(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.RepayFlexibleLoan(contextGenerate(), &FlexibleLoanRepayRequest{OrderID: "680234819012345678", Currency: currency.USDT, Amount: 1000, ClientOrderID: "my-repay-001"})
 	require.NoError(t, err, "RepayFlexibleLoan must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &FlexibleLoanRepayResponse{OrderID: "680234819012345678", Currency: currency.USDT, Amount: 1000, ClientOrderID: "my-repay-001"}
 		assert.Equal(t, exp, result, "RepayFlexibleLoan should decode every field")
 	} else {
@@ -279,7 +279,7 @@ func TestGetFlexibleLoanEModeInfo(t *testing.T) {
 	t.Parallel()
 	result, err := e.GetFlexibleLoanEModeInfo(contextGenerate())
 	require.NoError(t, err, "GetFlexibleLoanEModeInfo must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []FlexibleLoanEModeInfoResponse{
 			{CollateralCurrency: currency.BETH, BorrowCurrency: currency.ETH},
 			{CollateralCurrency: currency.NewCode("OKSOL"), BorrowCurrency: currency.SOL},
@@ -297,7 +297,7 @@ func TestGetFlexibleLoanInfo(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFlexibleLoanInfo(contextGenerate(), "")
 	require.NoError(t, err, "GetFlexibleLoanInfo must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []FlexibleLoanInfoResponse{
 			{
 				OrderID:               "12345",
@@ -340,7 +340,7 @@ func TestGetFlexibleLoanHistory(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFlexibleLoanHistory(contextGenerate(), &FlexibleLoanHistoryRequest{Type: "collateral_locked", After: "17316594851045087", Before: "17316594851045085", Limit: 1, OrderID: "12345"})
 	require.NoError(t, err, "GetFlexibleLoanHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []FlexibleLoanHistoryResponse{
 			{ReferenceID: "17316594851045086", Type: "collateral_locked", Currency: currency.DOT, Amount: -0.001, Timestamp: types.Time(time.UnixMilli(1731659485000))},
 		}
@@ -358,7 +358,7 @@ func TestGetFlexibleLoanAccruedInterest(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFlexibleLoanAccruedInterest(contextGenerate(), &FlexibleLoanAccruedInterestRequest{Currency: currency.USDC, After: "17319133035195745", Before: "17319133035195743", Limit: 1, OrderID: "12345"})
 	require.NoError(t, err, "GetFlexibleLoanAccruedInterest must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []FlexibleLoanAccruedInterestResponse{
 			{
 				ReferenceID:  "17319133035195744",

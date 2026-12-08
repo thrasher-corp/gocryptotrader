@@ -20,7 +20,7 @@ func TestGetETHStakingProductInfo(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetETHStakingProductInfo(contextGenerate())
 	require.NoError(t, err, "GetETHStakingProductInfo must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &ETHStakingProductInfoResponse{FastRedemptionDailyLimit: 100, Rate: 2.23, RedemptionDays: 8, MinimumAmount: 0.001}
 		assert.Equal(t, exp, result, "GetETHStakingProductInfo should decode every field")
 	} else {
@@ -64,7 +64,7 @@ func TestCancelETHStakingRedemption(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CancelETHStakingRedemption(contextGenerate(), "1234567890")
 	require.NoError(t, err, "CancelETHStakingRedemption must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, &ETHStakingOrderIDResponse{OrderID: "1234567890"}, result, "CancelETHStakingRedemption should decode every field")
 	} else {
 		assert.NotEmpty(t, result.OrderID, "CancelETHStakingRedemption should return the order ID")
@@ -76,7 +76,7 @@ func TestGetETHStakingBalance(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetETHStakingBalance(contextGenerate())
 	require.NoError(t, err, "GetETHStakingBalance must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &ETHStakingBalanceResponse{
 			Currency:              currency.BETH,
 			Amount:                0.63926191,
@@ -131,7 +131,7 @@ func TestGetETHStakingPurchaseRedeemHistory(t *testing.T) {
 			t.Parallel()
 			result, err := e.GetETHStakingPurchaseRedeemHistory(contextGenerate(), tc.arg)
 			require.NoError(t, err, "GetETHStakingPurchaseRedeemHistory must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetETHStakingPurchaseRedeemHistory should decode every field")
 			} else {
 				assert.NotNil(t, result, "GetETHStakingPurchaseRedeemHistory should return records")
@@ -149,7 +149,7 @@ func TestGetETHStakingAPYHistory(t *testing.T) {
 
 	result, err := e.GetETHStakingAPYHistory(contextGenerate(), 34)
 	require.NoError(t, err, "GetETHStakingAPYHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []APYHistoryResponse{
 			{Rate: 0.02123893, Timestamp: types.Time(time.UnixMilli(1795398300000))},
 			{Rate: 0.02079278, Timestamp: types.Time(time.UnixMilli(1795311900000))},

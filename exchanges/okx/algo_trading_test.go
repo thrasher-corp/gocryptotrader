@@ -33,7 +33,7 @@ func testPlaceAlgoOrderHelper(t *testing.T, name string, place func(*PlaceAlgoOr
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := place(arg)
 	require.NoErrorf(t, err, "%s must not error", name)
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equalf(t, exp, result, "%s should decode every field", name)
 	} else {
 		assert.NotEmptyf(t, result.AlgoID, "%s should return the algo ID", name)
@@ -504,7 +504,7 @@ func TestCancelAlgoOrder(t *testing.T) {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		result, err := e.CancelAlgoOrder(contextGenerate(), []CancelAlgoOrderRequest{{InstrumentID: mainPair.String(), AlgoID: "90994943"}})
 		require.NoError(t, err, "CancelAlgoOrder must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			assert.Equal(t, []AlgoOrderActionResponse{{AlgoID: "90994943"}}, result, "CancelAlgoOrder should decode every field")
 		} else {
 			assert.Len(t, result, 1, "CancelAlgoOrder should return a result for the algo order")
@@ -614,7 +614,7 @@ func TestAmendAlgoOrder(t *testing.T) {
 			sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 			result, err := e.AmendAlgoOrder(contextGenerate(), tc.arg)
 			require.NoError(t, err, "AmendAlgoOrder must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "AmendAlgoOrder should decode every field")
 			} else {
 				assert.NotEmpty(t, result.AlgoID, "AmendAlgoOrder should return the algo ID")
@@ -661,7 +661,7 @@ func TestGetAlgoOrderDetail(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetAlgoOrderDetail(contextGenerate(), &AlgoOrderDetailRequest{AlgoID: "1234231231423"})
 	require.NoError(t, err, "GetAlgoOrderDetail must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &AlgoOrderResponse{
 			InstrumentType:             instTypeSwap,
 			InstrumentID:               perpetualSwapPair.String(),
@@ -821,7 +821,7 @@ func TestGetAlgoOrderList(t *testing.T) {
 			sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 			result, err := e.GetAlgoOrderList(contextGenerate(), tc.arg)
 			require.NoError(t, err, "GetAlgoOrderList must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetAlgoOrderList should decode every field")
 			} else {
 				assert.NotNil(t, result, "GetAlgoOrderList should return a list")
@@ -934,7 +934,7 @@ func TestGetAlgoOrderHistory(t *testing.T) {
 			sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 			result, err := e.GetAlgoOrderHistory(contextGenerate(), tc.arg)
 			require.NoError(t, err, "GetAlgoOrderHistory must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetAlgoOrderHistory should decode every field")
 			} else {
 				assert.NotNil(t, result, "GetAlgoOrderHistory should return a list")

@@ -115,7 +115,7 @@ func TestPlaceRecurringBuyOrder(t *testing.T) {
 			InvestmentCurrency: currency.USDT,
 		})
 		require.NoError(t, err, "PlaceRecurringBuyOrder must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			assert.Equal(t, &TradingBotOrderResponse{AlgoID: "560472804207104000"}, result, "PlaceRecurringBuyOrder should decode every field")
 		} else {
 			assert.NotEmpty(t, result.AlgoID, "PlaceRecurringBuyOrder should return an algo ID")
@@ -178,7 +178,7 @@ func TestAmendRecurringBuyOrder(t *testing.T) {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		result, err := e.AmendRecurringBuyOrder(contextGenerate(), &AmendRecurringBuyOrderRequest{AlgoID: "448965992920907776", StrategyName: "stg1"})
 		require.NoError(t, err, "AmendRecurringBuyOrder must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			assert.Equal(t, &TradingBotOrderResponse{AlgoID: "448965992920907776"}, result, "AmendRecurringBuyOrder should decode every field")
 		} else {
 			assert.NotEmpty(t, result.AlgoID, "AmendRecurringBuyOrder should return an algo ID")
@@ -216,7 +216,7 @@ func TestStopRecurringBuyOrder(t *testing.T) {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		result, err := e.StopRecurringBuyOrder(contextGenerate(), []string{"1232323434234"})
 		require.NoError(t, err, "StopRecurringBuyOrder must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			assert.Equal(t, []TradingBotOrderResponse{{AlgoID: "1232323434234"}}, result, "StopRecurringBuyOrder should decode every field")
 		} else {
 			assert.NotEmpty(t, result, "StopRecurringBuyOrder should return the stopped orders")
@@ -232,7 +232,7 @@ func TestGetRecurringBuyOrderList(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetRecurringBuyOrderList(contextGenerate(), &RecurringBuyOrderListRequest{Limit: 30})
 	require.NoError(t, err, "GetRecurringBuyOrderList must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []RecurringBuyOrderResponse{
 			{
 				AlgoID:              "644497312047435776",
@@ -276,7 +276,7 @@ func TestGetRecurringBuyOrderHistory(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetRecurringBuyOrderHistory(contextGenerate(), &RecurringBuyOrderListRequest{Limit: 30})
 	require.NoError(t, err, "GetRecurringBuyOrderHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []RecurringBuyOrderResponse{
 			{
 				AlgoID:               "644496098429767680",
@@ -333,7 +333,7 @@ func TestGetRecurringBuyOrderDetails(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetRecurringBuyOrderDetails(contextGenerate(), "560473220642766848")
 	require.NoError(t, err, "GetRecurringBuyOrderDetails must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &RecurringOrderDetailResponse{
 			AlgoID:              "560473220642766848",
 			InstrumentType:      "SPOT",
@@ -389,7 +389,7 @@ func TestGetRecurringBuySubOrders(t *testing.T) {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetRecurringBuySubOrders(contextGenerate(), &RecurringBuySubOrdersRequest{AlgoID: "560473220642766848", OrderID: "123422"})
 		require.NoError(t, err, "GetRecurringBuySubOrders must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := []RecurringBuySubOrderResponse{
 				{
 					AlgoID:              "560473220642766848",
@@ -488,7 +488,7 @@ func TestAmendRecurringBuyTime(t *testing.T) {
 			AlgoID: "2837428373700509696", RecurringTimeType: "1", Period: "hourly", RecurringHour: 8, RecurringDay: 1, RecurringTime: new(uint64(11)), TimeZone: 8,
 		})
 		require.NoError(t, err, "AmendRecurringBuyTime must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			assert.Equal(t, &TradingBotOrderResponse{AlgoID: "2837428373700509696"}, result, "AmendRecurringBuyTime should decode every field")
 		} else {
 			assert.NotNil(t, result, "AmendRecurringBuyTime should return a result")
@@ -526,7 +526,7 @@ func TestAmendRecurringBuyAmount(t *testing.T) {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		result, err := e.AmendRecurringBuyAmount(contextGenerate(), &RecurringBuyAmountRequest{AlgoID: "2837428373700509696", Amount: 20})
 		require.NoError(t, err, "AmendRecurringBuyAmount must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			assert.Equal(t, &TradingBotOrderResponse{AlgoID: "2837428373700509696"}, result, "AmendRecurringBuyAmount should decode every field")
 		} else {
 			assert.NotEmpty(t, result.AlgoID, "AmendRecurringBuyAmount should return an algo ID")
@@ -564,7 +564,7 @@ func TestAddRecurringBuyInvestment(t *testing.T) {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		result, err := e.AddRecurringBuyInvestment(contextGenerate(), &RecurringBuyAmountRequest{AlgoID: "2837428373700509696", Amount: 20})
 		require.NoError(t, err, "AddRecurringBuyInvestment must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			assert.Equal(t, &TradingBotOrderResponse{AlgoID: "2837428373700509696"}, result, "AddRecurringBuyInvestment should decode every field")
 		} else {
 			assert.NotEmpty(t, result.AlgoID, "AddRecurringBuyInvestment should return an algo ID")
@@ -600,7 +600,7 @@ func TestPauseRecurringBuy(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.PauseRecurringBuy(contextGenerate(), "2837428373700509696")
 	require.NoError(t, err, "PauseRecurringBuy must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, &TradingBotOrderResponse{AlgoID: "2837428373700509696"}, result, "PauseRecurringBuy should decode every field")
 	} else {
 		assert.NotEmpty(t, result.AlgoID, "PauseRecurringBuy should return an algo ID")
@@ -615,7 +615,7 @@ func TestRestartRecurringBuy(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.RestartRecurringBuy(contextGenerate(), "2837428373700509696")
 	require.NoError(t, err, "RestartRecurringBuy must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, &TradingBotOrderResponse{AlgoID: "2837428373700509696"}, result, "RestartRecurringBuy should decode every field")
 	} else {
 		assert.NotEmpty(t, result.AlgoID, "RestartRecurringBuy should return an algo ID")
@@ -653,7 +653,7 @@ func TestAmendRecurringBuyPriceRange(t *testing.T) {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		result, err := e.AmendRecurringBuyPriceRange(contextGenerate(), &AmendRecurringBuyPriceRangeRequest{AlgoID: "2837428373700509696", RecurringList: []RecurringBuyPriceRange{{Currency: currency.BTC, MinimumPrice: 80000, MaximumPrice: 120000}}})
 		require.NoError(t, err, "AmendRecurringBuyPriceRange must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			assert.Equal(t, &TradingBotOrderResponse{AlgoID: "2837428373700509696"}, result, "AmendRecurringBuyPriceRange should decode every field")
 		} else {
 			assert.NotEmpty(t, result.AlgoID, "AmendRecurringBuyPriceRange should return an algo ID")

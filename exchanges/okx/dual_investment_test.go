@@ -19,7 +19,7 @@ func TestGetDualInvestmentCurrencyPairs(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetDualInvestmentCurrencyPairs(contextGenerate())
 	require.NoError(t, err, "GetDualInvestmentCurrencyPairs must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []DualInvestmentCurrencyPairResponse{{BaseCurrency: currency.BTC, QuoteCurrency: currency.USDT, OptionType: "C", Underlying: "BTC-USD"}}
 		assert.Equal(t, exp, result, "GetDualInvestmentCurrencyPairs should decode every field")
 	} else {
@@ -49,7 +49,7 @@ func TestGetDualInvestmentProducts(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetDualInvestmentProducts(contextGenerate(), &DualInvestmentProductsRequest{BaseCurrency: currency.BTC, QuoteCurrency: currency.USDT, OptionType: "P"})
 	require.NoError(t, err, "GetDualInvestmentProducts must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []DualInvestmentProductResponse{
 			{
 				AbsoluteYield:       0.00232413,
@@ -107,7 +107,7 @@ func TestRequestDualInvestmentQuote(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.RequestDualInvestmentQuote(contextGenerate(), &DualInvestmentQuoteRequest{ProductID: "BTC-USDT-260312-72000-C", NotionalSize: 0.001, NotionalCurrency: currency.BTC})
 	require.NoError(t, err, "RequestDualInvestmentQuote must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &DualInvestmentQuoteResponse{
 			AbsoluteYield:       0.00135182,
 			AnnualisedYield:     69.65,
@@ -133,7 +133,7 @@ func TestTradeDualInvestment(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.TradeDualInvestment(contextGenerate(), "quoterbpDCD-QUOTE17732116652401234")
 	require.NoError(t, err, "TradeDualInvestment must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &DualInvestmentTradeResponse{QuoteID: "quoterbpDCD-QUOTE17732116652401234", OrderID: "987654321", State: "live"}
 		assert.Equal(t, exp, result, "TradeDualInvestment should decode every field")
 	} else {
@@ -149,7 +149,7 @@ func TestRequestDualInvestmentRedeemQuote(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.RequestDualInvestmentRedeemQuote(contextGenerate(), "987654321")
 	require.NoError(t, err, "RequestDualInvestmentRedeemQuote must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &DualInvestmentRedeemQuoteResponse{
 			OrderID:        "987654321",
 			QuoteID:        "quoterbcDCD-REDEEM17732116652401234",
@@ -191,7 +191,7 @@ func TestRedeemDualInvestment(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.RedeemDualInvestment(contextGenerate(), &DualInvestmentRedeemRequest{OrderID: "987654321", QuoteID: "quoterbcDCD-REDEEM17732116652401234"})
 	require.NoError(t, err, "RedeemDualInvestment must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, &DualInvestmentRedeemResponse{OrderID: "987654321", State: "pending_redeem_booking"}, result, "RedeemDualInvestment should decode every field")
 	} else {
 		assert.NotEmpty(t, result.State, "RedeemDualInvestment should return the order state")
@@ -206,7 +206,7 @@ func TestGetDualInvestmentOrderState(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetDualInvestmentOrderState(contextGenerate(), "987654321")
 	require.NoError(t, err, "GetDualInvestmentOrderState must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, &DualInvestmentOrderStateResponse{OrderID: "987654321", State: "live"}, result, "GetDualInvestmentOrderState should decode every field")
 	} else {
 		assert.NotEmpty(t, result.State, "GetDualInvestmentOrderState should return the order state")
@@ -232,7 +232,7 @@ func TestGetDualInvestmentOrderHistory(t *testing.T) {
 		Limit:      1,
 	})
 	require.NoError(t, err, "GetDualInvestmentOrderHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []DualInvestmentOrderHistoryResponse{
 			{
 				OrderID:            "987654321",

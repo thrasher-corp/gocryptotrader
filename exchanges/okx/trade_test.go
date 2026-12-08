@@ -180,7 +180,7 @@ func TestPlaceOrder(t *testing.T) {
 			sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 			result, err := e.PlaceOrder(contextGenerate(), tc.arg)
 			require.NoError(t, err, "PlaceOrder must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "PlaceOrder should decode every field")
 			} else {
 				assert.NotEmpty(t, result.OrderID, "PlaceOrder should return the order ID")
@@ -306,7 +306,7 @@ func TestPlaceMultipleOrders(t *testing.T) {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		result, err := e.PlaceMultipleOrders(contextGenerate(), params)
 		require.NoError(t, err, "PlaceMultipleOrders must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := []OrderActionResponse{
 				{OrderID: "12345689", ClientOrderID: "b159", Timestamp: types.Time(time.UnixMilli(1695190491421))},
 				{OrderID: "12344", ClientOrderID: "b15", Timestamp: types.Time(time.UnixMilli(1695190491421))},
@@ -395,7 +395,7 @@ func TestCancelSingleOrder(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CancelSingleOrder(contextGenerate(), &CancelOrderRequest{InstrumentID: mainPair.String(), OrderID: "2510789768709120"})
 	require.NoError(t, err, "CancelSingleOrder must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &OrderActionResponse{OrderID: "2510789768709120", Timestamp: types.Time(time.UnixMilli(1695190491421))}
 		assert.Equal(t, exp, result, "CancelSingleOrder should decode every field")
 	} else {
@@ -478,7 +478,7 @@ func TestCancelMultipleOrders(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CancelMultipleOrders(contextGenerate(), []CancelOrderRequest{{InstrumentID: mainPair.String(), OrderID: "2510789768709120"}})
 	require.NoError(t, err, "CancelMultipleOrders must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []*OrderActionResponse{{OrderID: "2510789768709120", Timestamp: types.Time(time.UnixMilli(1695190491421))}}
 		assert.Equal(t, exp, result, "CancelMultipleOrders should decode every field")
 	} else {
@@ -655,7 +655,7 @@ func TestAmendOrder(t *testing.T) {
 			sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 			result, err := e.AmendOrder(contextGenerate(), tc.arg)
 			require.NoError(t, err, "AmendOrder must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "AmendOrder should decode every field")
 			} else {
 				assert.NotEmpty(t, result.OrderID, "AmendOrder should return the order ID")
@@ -770,7 +770,7 @@ func TestAmendMultipleOrders(t *testing.T) {
 		NewPrice:     1233324.332,
 	}})
 	require.NoError(t, err, "AmendMultipleOrders must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []OrderActionResponse{{OrderID: "2510789768709120", Timestamp: types.Time(time.UnixMilli(1695190491421))}}
 		assert.Equal(t, exp, result, "AmendMultipleOrders should decode every field")
 	} else {
@@ -878,7 +878,7 @@ func TestClosePositions(t *testing.T) {
 			sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 			result, err := e.ClosePositions(contextGenerate(), tc.arg)
 			require.NoError(t, err, "ClosePositions must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "ClosePositions should decode every field")
 			} else {
 				assert.Equal(t, tc.arg.InstrumentID, result.InstrumentID, "ClosePositions should return the instrument ID")
@@ -901,7 +901,7 @@ func TestGetOrderDetail(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetOrderDetail(contextGenerate(), &OrderDetailRequest{InstrumentID: "SUI-USDT", OrderID: "1974857619964870656"})
 	require.NoError(t, err, "GetOrderDetail must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &OrderDetailResponse{
 			InstrumentType:          instTypeSpot,
 			InstrumentID:            "SUI-USDT",
@@ -945,7 +945,7 @@ func TestGetOrderList(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetOrderList(contextGenerate(), &OrderListRequest{Limit: 1})
 	require.NoError(t, err, "GetOrderList must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []OrderDetailResponse{{
 			InstrumentType:          instTypeOption,
 			InstrumentID:            "BTC-USD-261127-90000-C",
@@ -1004,7 +1004,7 @@ func TestGet7DayOrderHistory(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.Get7DayOrderHistory(contextGenerate(), &OrderHistoryRequest{InstrumentType: instTypeMargin})
 	require.NoError(t, err, "Get7DayOrderHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []OrderDetailResponse{{
 			InstrumentType:             instTypeMargin,
 			InstrumentID:               mainPair.String(),
@@ -1123,7 +1123,7 @@ func TestGet3MonthOrderHistory(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.Get3MonthOrderHistory(contextGenerate(), &OrderHistoryRequest{InstrumentType: instTypeMargin})
 	require.NoError(t, err, "Get3MonthOrderHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []OrderDetailResponse{{
 			InstrumentType:          instTypeMargin,
 			InstrumentID:            mainPair.String(),
@@ -1231,7 +1231,7 @@ func TestGetTransactionDetailsLast3Days(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetTransactionDetailsLast3Days(contextGenerate(), &TransactionDetailRequest{InstrumentType: instTypeMargin, Limit: 1})
 	require.NoError(t, err, "GetTransactionDetailsLast3Days must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []TransactionDetailResponse{{
 			InstrumentType:     instTypeMargin,
 			InstrumentID:       mainPair.String(),
@@ -1336,7 +1336,7 @@ func TestGetTransactionDetailsLast3Months(t *testing.T) {
 			sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 			result, err := e.GetTransactionDetailsLast3Months(contextGenerate(), tc.arg)
 			require.NoError(t, err, "GetTransactionDetailsLast3Months must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetTransactionDetailsLast3Months should decode every field")
 			} else {
 				assert.NotNil(t, result, "GetTransactionDetailsLast3Months should return a list")
@@ -1403,7 +1403,7 @@ func TestGetEasyConvertCurrencyList(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetEasyConvertCurrencyList(contextGenerate(), &EasyConvertCurrencyListRequest{Source: "1"})
 	require.NoError(t, err, "GetEasyConvertCurrencyList must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &EasyConvertCurrencyListResponse{
 			FromData: []EasyConvertFromCurrency{
 				{FromCurrency: currency.ADA, FromAmount: 6.580712708344864},
@@ -1455,7 +1455,7 @@ func TestPlaceEasyConvert(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.PlaceEasyConvert(contextGenerate(), &PlaceEasyConvertRequest{FromCurrencies: []currency.Code{currency.BTC}, ToCurrency: currency.USDT})
 	require.NoError(t, err, "PlaceEasyConvert must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []EasyConvertResponse{{
 			Status: "running", FromCurrency: currency.BTC, ToCurrency: currency.USDT, FillFromSize: 0.0001, FillToSize: 8.3,
 			UpdateTime: types.Time(time.UnixMilli(1661419684687)),
@@ -1476,7 +1476,7 @@ func TestGetEasyConvertHistory(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetEasyConvertHistory(contextGenerate(), &EasyConvertHistoryRequest{Limit: 1})
 	require.NoError(t, err, "GetEasyConvertHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []EasyConvertResponse{{
 			Status: "filled", FromCurrency: currency.OKB, ToCurrency: currency.ADA, FillFromSize: 0.1761712511667539,
 			FillToSize: 6.73422059, Account: "18", UpdateTime: types.Time(time.UnixMilli(1661313307979)),
@@ -1520,7 +1520,7 @@ func TestGetOneClickRepayCurrencyList(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetOneClickRepayCurrencyList(contextGenerate(), &OneClickRepayCurrencyListRequest{DebtType: "cross"})
 	require.NoError(t, err, "GetOneClickRepayCurrencyList must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []OneClickRepayCurrencyListResponse{{
 			Debts: []OneClickRepayCurrencyListDebt{
 				{Currency: currency.LTC, Amount: 29.653478},
@@ -1564,7 +1564,7 @@ func TestTradeOneClickRepay(t *testing.T) {
 		RepayCurrency:  currency.USDT,
 	})
 	require.NoError(t, err, "TradeOneClickRepay must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []OneClickRepayResponse{{
 			Status: "filled", DebtCurrency: currency.BTC, RepayCurrency: currency.USDT, FillDebtSize: 0.01023052, FillRepaySize: 30,
 			UpdateTime: types.Time(time.UnixMilli(1646188520338)),
@@ -1585,7 +1585,7 @@ func TestGetOneClickRepayHistory(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetOneClickRepayHistory(contextGenerate(), &OneClickRepayHistoryRequest{Limit: 1})
 	require.NoError(t, err, "GetOneClickRepayHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []OneClickRepayResponse{{
 			Status: "filled", DebtCurrency: currency.USDC, RepayCurrency: currency.ETH, FillDebtSize: 6950.48654479,
 			FillRepaySize: 4.306797599509493, UpdateTime: types.Time(time.UnixMilli(1661256148746)),
@@ -1601,7 +1601,7 @@ func TestGetOneClickRepayCurrencyListV2(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetOneClickRepayCurrencyListV2(contextGenerate())
 	require.NoError(t, err, "GetOneClickRepayCurrencyListV2 must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &OneClickRepayCurrencyListV2Response{
 			Debts: []OneClickRepayCurrencyListDebt{{Currency: currency.USDC, Amount: 100}},
 			Repays: []OneClickRepayCurrencyListRepay{
@@ -1636,7 +1636,7 @@ func TestTradeOneClickRepayV2(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.TradeOneClickRepayV2(contextGenerate(), &TradeOneClickRepayV2Request{DebtCurrency: currency.USDC, RepayCurrencies: []currency.Code{currency.USDC, currency.BTC}})
 	require.NoError(t, err, "TradeOneClickRepayV2 must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &TradeOneClickRepayV2Response{
 			DebtCurrency:    currency.USDC,
 			RepayCurrencies: []currency.Code{currency.USDC, currency.BTC},
@@ -1658,7 +1658,7 @@ func TestGetOneClickRepayHistoryV2(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetOneClickRepayHistoryV2(contextGenerate(), &OneClickRepayHistoryRequest{})
 	require.NoError(t, err, "GetOneClickRepayHistoryV2 must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []OneClickRepayHistoryV2Response{
 			{
 				DebtCurrency:    currency.USDC,
@@ -1725,7 +1725,7 @@ func TestCancelAllMMPOrders(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CancelAllMMPOrders(contextGenerate(), &MassCancelOrderRequest{InstrumentType: instTypeOption, InstrumentFamily: "BTC-USD", LockInterval: 2000})
 	require.NoError(t, err, "CancelAllMMPOrders must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, &MassCancelOrderResponse{Result: true}, result, "CancelAllMMPOrders should decode every field")
 	} else {
 		assert.NotNil(t, result, "CancelAllMMPOrders should return the result")
@@ -1781,7 +1781,7 @@ func TestCancelAllDelayed(t *testing.T) {
 			sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 			result, err := e.CancelAllDelayed(contextGenerate(), tc.arg)
 			require.NoError(t, err, "CancelAllDelayed must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "CancelAllDelayed should decode every field")
 			} else {
 				assert.NotZero(t, result.TriggerTime, "CancelAllDelayed should return the trigger time")
@@ -1795,7 +1795,7 @@ func TestGetTradeAccountRateLimit(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetTradeAccountRateLimit(contextGenerate())
 	require.NoError(t, err, "GetTradeAccountRateLimit must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &AccountRateLimitResponse{
 			FillRatio:            0.1234,
 			MainFillRatio:        0.1235,
@@ -1882,7 +1882,7 @@ func TestPreCheckOrder(t *testing.T) {
 		Size:          2,
 	})
 	require.NoError(t, err, "PreCheckOrder must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &OrderPreCheckResponse{
 			AdjustedEquity:                     41.94347460746277,
 			AdjustedEquityChange:               -226.05616481626,

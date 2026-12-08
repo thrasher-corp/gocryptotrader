@@ -6,13 +6,16 @@ package okx
 
 import (
 	"log"
+	"maps"
 	"os"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
 	"golang.org/x/time/rate"
 )
@@ -44,14 +47,23 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-// TestRecordingSkipsAccountChanges checks that the tests whose requests change the account send no request through e
-// while it records. It runs serially, as recording changes the exchange every test shares, and leaves the mock setup's
-// placeholder credentials in place, so that missing credentials skip none of the tests and their other checks stop them
+// TestRecordingSkipsAccountChanges checks that the tests a recording skips send no request through e while it records.
+// With the mock setup's placeholder credentials, which pass the credential check as a recording's keys would, it runs
+// the tests that skip every recording and, unless canManipulateRealOrders allows them, the tests whose requests need
+// it: account changes, quotes and order and position checks. Without keys, whether it has no credentials or only a
+// subaccount, it runs those and authenticated read tests, which a recording without keys skips as a live run does. It
+// runs serially, as recording changes the exchange every test shares
 func TestRecordingSkipsAccountChanges(t *testing.T) {
-	if canManipulateRealOrders {
-		t.Skip("canManipulateRealOrders lets these tests send their account changes while recording")
+	alwaysSkipped := map[string]func(*testing.T){
+		"TestCreateSignal":           TestCreateSignal,
+		"TestCreateSubAccountAPIKey": TestCreateSubAccountAPIKey,
+		"TestGetBillsHistoryArchive": TestGetBillsHistoryArchive,
+		"TestGetMonthlyStatement":    TestGetMonthlyStatement,
+		"TestGetSignals":             TestGetSignals,
+		"TestGetSubAccountAPIKeys":   TestGetSubAccountAPIKeys,
+		"TestResetSubAccountAPIKey":  TestResetSubAccountAPIKey,
 	}
-	sent := testexch.RequestsWhileRecording(t, e, map[string]func(*testing.T){
+	permissionNeeded := map[string]func(*testing.T){
 		"TestActivateFeature":                         TestActivateFeature,
 		"TestActivateOption":                          TestActivateOption,
 		"TestAddDCAInvestment":                        TestAddDCAInvestment,
@@ -114,10 +126,8 @@ func TestRecordingSkipsAccountChanges(t *testing.T) {
 		"TestCreateFiatWithdrawalOrder":               TestCreateFiatWithdrawalOrder,
 		"TestCreateQuote":                             TestCreateQuote,
 		"TestCreateRequestForQuote":                   TestCreateRequestForQuote,
-		"TestCreateSignal":                            TestCreateSignal,
 		"TestCreateSignalBot":                         TestCreateSignalBot,
 		"TestCreateSubAccount":                        TestCreateSubAccount,
-		"TestCreateSubAccountAPIKey":                  TestCreateSubAccountAPIKey,
 		"TestDeleteSubAccountAPIKey":                  TestDeleteSubAccountAPIKey,
 		"TestEstimateQuote":                           TestEstimateQuote,
 		"TestExecuteQuote":                            TestExecuteQuote,
@@ -127,6 +137,7 @@ func TestRecordingSkipsAccountChanges(t *testing.T) {
 		"TestInstantTriggerGridAlgoOrder":             TestInstantTriggerGridAlgoOrder,
 		"TestManualBorrowOrRepay":                     TestManualBorrowOrRepay,
 		"TestMovePositions":                           TestMovePositions,
+		"TestNewPositionBuilder":                      TestNewPositionBuilder,
 		"TestPauseRecurringBuy":                       TestPauseRecurringBuy,
 		"TestPlaceAlgoOrder":                          TestPlaceAlgoOrder,
 		"TestPlaceBuySellTrade":                       TestPlaceBuySellTrade,
@@ -146,6 +157,7 @@ func TestRecordingSkipsAccountChanges(t *testing.T) {
 		"TestPlaceTakeProfitStopLossOrder":            TestPlaceTakeProfitStopLossOrder,
 		"TestPlaceTrailingStopOrder":                  TestPlaceTrailingStopOrder,
 		"TestPlaceTriggerAlgoOrder":                   TestPlaceTriggerAlgoOrder,
+		"TestPreCheckOrder":                           TestPreCheckOrder,
 		"TestPresetAccountModeSwitch":                 TestPresetAccountModeSwitch,
 		"TestPurchaseETHStaking":                      TestPurchaseETHStaking,
 		"TestPurchaseOnChainEarn":                     TestPurchaseOnChainEarn,
@@ -161,7 +173,6 @@ func TestRecordingSkipsAccountChanges(t *testing.T) {
 		"TestRequestDualInvestmentRedeemQuote":        TestRequestDualInvestmentRedeemQuote,
 		"TestResetMMPStatus":                          TestResetMMPStatus,
 		"TestResetRequestForQuoteMMPStatus":           TestResetRequestForQuoteMMPStatus,
-		"TestResetSubAccountAPIKey":                   TestResetSubAccountAPIKey,
 		"TestRestartRecurringBuy":                     TestRestartRecurringBuy,
 		"TestSavingsPurchaseOrRedemption":             TestSavingsPurchaseOrRedemption,
 		"TestSetAccountMode":                          TestSetAccountMode,
@@ -195,6 +206,79 @@ func TestRecordingSkipsAccountChanges(t *testing.T) {
 		"TestTransferBetweenSubAccounts":              TestTransferBetweenSubAccounts,
 		"TestUnlockTravelRuleDeposit":                 TestUnlockTravelRuleDeposit,
 		"TestWithdrawal":                              TestWithdrawal,
-	}, "api/v5/")
-	assert.Empty(t, sent, "These tests should send no request through e while it records")
+	}
+	t.Run("with the mock keys", func(t *testing.T) {
+		require.True(t, sharedtestvalues.AreAPICredentialsSet(e), "the mock keys must be set")
+		tests := maps.Clone(alwaysSkipped)
+		if !canManipulateRealOrders {
+			maps.Copy(tests, permissionNeeded)
+		}
+		assert.Empty(t, testexch.RequestsWhileRecording(t, e, tests, "api/v5/"), "These tests should send no request through e while it records with the mock keys")
+	})
+	keylessTests := map[string]func(*testing.T){
+		"TestGetFuturesPositions": TestGetFuturesPositions,
+		"TestGetLeverageRate":     TestGetLeverageRate,
+		"TestGetOrderHistory":     TestGetOrderHistory,
+		"TestGetPositionSummary":  TestGetPositionSummary,
+	}
+	maps.Copy(keylessTests, alwaysSkipped)
+	maps.Copy(keylessTests, permissionNeeded)
+	for _, tc := range []struct {
+		name  string
+		creds *accounts.Credentials
+	}{
+		{name: "without keys"},
+		{name: "with only a subaccount", creds: &accounts.Credentials{SubAccount: "test-1"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			creds := e.GetDefaultCredentials()
+			e.SetCredentials(tc.creds)
+			t.Cleanup(func() { e.SetCredentials(creds) })
+			require.Equal(t, tc.creds == nil, e.GetDefaultCredentials() == nil, "the exchange must hold credentials only when the case sets some")
+			require.False(t, sharedtestvalues.AreAPICredentialsSet(e), "the credentials must fail the credential check")
+			assert.Empty(t, testexch.RequestsWhileRecording(t, e, keylessTests, "api/v5/"), "These tests should send no request through e while it records without keys")
+		})
+	}
+}
+
+func TestSkipIfRecordingOrCredentialsUnset(t *testing.T) {
+	t.Parallel()
+	require.False(t, e.HTTPRecording, "e must not be recording, so that only the exchange given can skip the test")
+	mockKeys := &accounts.Credentials{Key: "mock-api-key", Secret: "mock-api-secret", ClientID: "mock-passphrase"}
+	for _, tc := range []struct {
+		name                string
+		recording           bool
+		credentials         *accounts.Credentials
+		canManipulateOrders []bool
+		skip                bool
+	}{
+		{name: "replay with the mock keys", credentials: mockKeys},
+		{name: "replay without keys"},
+		{name: "replay without canManipulateRealOrders", credentials: mockKeys, canManipulateOrders: []bool{false}},
+		{name: "recording with the mock keys", recording: true, credentials: mockKeys, skip: true},
+		{name: "recording with canManipulateRealOrders", recording: true, credentials: mockKeys, canManipulateOrders: []bool{true}, skip: true},
+		{name: "recording without canManipulateRealOrders", recording: true, credentials: mockKeys, canManipulateOrders: []bool{false}, skip: true},
+		{name: "recording without keys", recording: true, skip: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := new(Exchange)
+			require.NoError(t, testexch.Setup(ex), "Setup must not error")
+			if tc.credentials != nil {
+				ex.SetCredentials(tc.credentials)
+			}
+			require.Equal(t, tc.credentials != nil, sharedtestvalues.AreAPICredentialsSet(ex), "the exchange must pass the credential check only with the mock keys")
+			ex.HTTPRecording = tc.recording
+			var ran, skipped bool
+			// Not parallel, as skipped is read as soon as the guarded test returns
+			t.Run("guarded test", func(t *testing.T) {
+				ran = true
+				t.Cleanup(func() { skipped = t.Skipped() })
+				skipIfRecordingOrCredentialsUnset(t, ex, tc.canManipulateOrders...)
+			})
+			if ran {
+				assert.Equal(t, tc.skip, skipped, "skipIfRecordingOrCredentialsUnset should skip a mocked test only while the exchange given records")
+			}
+		})
+	}
 }

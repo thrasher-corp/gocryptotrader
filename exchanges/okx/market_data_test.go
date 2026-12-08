@@ -34,7 +34,7 @@ func TestGetTickers(t *testing.T) {
 
 	result, err := e.GetTickers(contextGenerate(), &TickersRequest{InstrumentType: instTypeOption, InstrumentFamily: instFamily})
 	require.NoError(t, err, "GetTickers must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []TickerResponse{
 			{
 				InstrumentType:           "OPTION",
@@ -76,7 +76,7 @@ func TestGetTicker(t *testing.T) {
 	result, err := e.GetTicker(contextGenerate(), perpetualSwapPair.String())
 	require.NoError(t, err, "GetTicker must not error")
 	require.NotNil(t, result, "GetTicker must return a ticker")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &TickerResponse{
 			InstrumentType:                "SWAP",
 			InstrumentID:                  currency.NewPairWithDelimiter("BTC", "USDT-SWAP", "-"),
@@ -138,7 +138,7 @@ func TestGetOrderBookDepth(t *testing.T) {
 	result, err := e.GetOrderBookDepth(contextGenerate(), &OrderBookRequest{InstrumentID: mainPair.String(), Depth: 400})
 	require.NoError(t, err, "GetOrderBookDepth must not error")
 	require.NotNil(t, result, "GetOrderBookDepth must return an order book")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &OrderBookResponse{
 			Asks: []OrderBookLevel{
 				{
@@ -204,7 +204,7 @@ func TestGetRPIOrderBook(t *testing.T) {
 	result, err := e.GetRPIOrderBook(contextGenerate(), &OrderBookRequest{InstrumentID: perpetualSwapPair.String(), Depth: 2})
 	require.NoError(t, err, "GetRPIOrderBook must not error")
 	require.NotNil(t, result, "GetRPIOrderBook must return an order book")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &RPIOrderBookResponse{
 			Asks: []RPIOrderBookLevel{
 				{
@@ -254,7 +254,7 @@ func TestGetFullOrderBook(t *testing.T) {
 	result, err := e.GetFullOrderBook(contextGenerate(), &OrderBookRequest{InstrumentID: mainPair.String(), Depth: 2})
 	require.NoError(t, err, "GetFullOrderBook must not error")
 	require.NotNil(t, result, "GetFullOrderBook must return an order book")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &FullOrderBookResponse{
 			Asks: []FullOrderBookLevel{
 				{
@@ -338,7 +338,7 @@ func TestGetCandlesticks(t *testing.T) {
 	}
 	result, err := e.GetCandlesticks(contextGenerate(), arg)
 	require.NoError(t, err, "GetCandlesticks must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []CandlestickResponse{
 			{
 				OpenTime:            types.Time(time.UnixMilli(1795399200000)),
@@ -394,7 +394,7 @@ func TestGetCandlesticksHistory(t *testing.T) {
 
 	result, err := e.GetCandlesticksHistory(contextGenerate(), &CandlesticksRequest{InstrumentID: mainPair.String(), Bar: kline.OneHour, Before: time.UnixMilli(1793491200000), After: time.UnixMilli(1793502000000), Limit: 3})
 	require.NoError(t, err, "GetCandlesticksHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []CandlestickResponse{
 			{
 				OpenTime:            types.Time(time.UnixMilli(1793498400000)),
@@ -522,7 +522,7 @@ func TestGetTrades(t *testing.T) {
 
 	result, err := e.GetTrades(contextGenerate(), &TradesRequest{InstrumentID: mainPair.String(), Limit: 3})
 	require.NoError(t, err, "GetTrades must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []TradeResponse{
 			{
 				InstrumentID: "BTC-USDT",
@@ -569,7 +569,7 @@ func TestGetTradesHistory(t *testing.T) {
 		t.Parallel()
 		result, err := e.GetTradesHistory(contextGenerate(), &TradesHistoryRequest{InstrumentID: mainPair.String(), Limit: 2})
 		require.NoError(t, err, "GetTradesHistory must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := []TradeResponse{
 				{
 					InstrumentID: "BTC-USDT",
@@ -603,7 +603,7 @@ func TestGetTradesHistory(t *testing.T) {
 		}
 		result, err := e.GetTradesHistory(contextGenerate(), &TradesHistoryRequest{InstrumentID: mainPair.String(), PaginationType: "2", After: after, Limit: 2})
 		require.NoError(t, err, "GetTradesHistory must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := []TradeResponse{
 				{
 					InstrumentID: "BTC-USDT",
@@ -638,7 +638,7 @@ func TestGetOptionTradesByInstrumentFamily(t *testing.T) {
 
 	result, err := e.GetOptionTradesByInstrumentFamily(contextGenerate(), optionsPair.String())
 	require.NoError(t, err, "GetOptionTradesByInstrumentFamily must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []OptionFamilyTradesResponse{
 			{
 				Volume24Hour: 1036664,
@@ -700,7 +700,7 @@ func TestGetOptionTrades(t *testing.T) {
 
 	result, err := e.GetOptionTrades(contextGenerate(), &OptionTradesRequest{InstrumentFamily: optionsPair.String(), OptionType: "C"})
 	require.NoError(t, err, "GetOptionTrades must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []OptionTradeResponse{
 			{
 				InstrumentID:     "BTC-USD-261123-62000-C",
@@ -742,7 +742,7 @@ func TestGet24HourTotalVolume(t *testing.T) {
 	result, err := e.Get24HourTotalVolume(contextGenerate())
 	require.NoError(t, err, "Get24HourTotalVolume must not error")
 	require.NotNil(t, result, "Get24HourTotalVolume must return the volume")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &TotalVolume24HourResponse{
 			VolumeUSD: 21612974422,
 			VolumeCNY: 144028861548,
@@ -767,7 +767,7 @@ func TestGetCallAuctionDetails(t *testing.T) {
 	result, err := e.GetCallAuctionDetails(contextGenerate(), instrumentID)
 	require.NoError(t, err, "GetCallAuctionDetails must not error")
 	require.NotNil(t, result, "GetCallAuctionDetails must return details")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &CallAuctionDetailsResponse{
 			InstrumentID:     "CT-USDT",
 			EquilibriumPrice: 0.292,

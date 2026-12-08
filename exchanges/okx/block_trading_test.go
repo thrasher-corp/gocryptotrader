@@ -26,7 +26,7 @@ func TestGetCounterparties(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetCounterparties(contextGenerate())
 	require.NoError(t, err, "GetCounterparties must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []CounterpartiesResponse{{TraderName: "Satoshi Nakamoto", TraderCode: "SATOSHI", Type: "LP"}}
 		assert.Equal(t, exp, result, "GetCounterparties should decode every field")
 	} else {
@@ -198,7 +198,7 @@ func TestCreateRequestForQuote(t *testing.T) {
 		},
 	})
 	require.NoError(t, err, "CreateRequestForQuote must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &RequestForQuoteResponse{
 			CreationTime:            types.Time(time.UnixMilli(1611033737572)),
 			UpdateTime:              types.Time(time.UnixMilli(1611033737572)),
@@ -357,7 +357,7 @@ func TestCancelRequestForQuote(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CancelRequestForQuote(contextGenerate(), &CancelRequestForQuoteRequest{ClientRequestForQuoteID: "somersdjskfjsdkfjxvxv"})
 	require.NoError(t, err, "CancelRequestForQuote must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &CancelRequestForQuoteResponse{RequestForQuoteID: "22535", ClientRequestForQuoteID: "somersdjskfjsdkfjxvxv", StatusCode: "0"}
 		assert.Equal(t, exp, result, "CancelRequestForQuote should decode every field")
 	} else {
@@ -413,7 +413,7 @@ func TestCancelMultipleRequestForQuotes(t *testing.T) {
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CancelMultipleRequestForQuotes(contextGenerate(), &CancelMultipleRequestForQuotesRequest{RequestForQuoteIDs: []string{"2201", "2202", "2203"}})
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		require.ErrorIs(t, err, errPartialSuccess, "CancelMultipleRequestForQuotes must report a partial cancellation")
 		exp := []CancelRequestForQuoteResponse{
 			{RequestForQuoteID: "2201", ClientRequestForQuoteID: "r1", StatusCode: "70000", StatusMessage: "RFQ does not exist."},
@@ -432,7 +432,7 @@ func TestCancelAllRequestForQuotes(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CancelAllRequestForQuotes(contextGenerate())
 	require.NoError(t, err, "CancelAllRequestForQuotes must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &BlockTradingTimestampResponse{Timestamp: types.Time(time.UnixMilli(1697026383085))}
 		assert.Equal(t, exp, result, "CancelAllRequestForQuotes should decode every field")
 	} else {
@@ -483,7 +483,7 @@ func TestExecuteQuote(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.ExecuteQuote(contextGenerate(), &ExecuteQuoteRequest{RequestForQuoteID: "22540", QuoteID: "84073"})
 	require.NoError(t, err, "ExecuteQuote must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &ExecuteQuoteResponse{
 			CreationTime:            types.Time(time.UnixMilli(1649670009000)),
 			RequestForQuoteID:       "22540",
@@ -518,7 +518,7 @@ func TestGetQuoteProducts(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetQuoteProducts(contextGenerate())
 	require.NoError(t, err, "GetQuoteProducts must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []QuoteProductResponse{
 			{InstrumentType: instTypeOption, IncludeAll: true, Data: []QuoteProductDetail{
 				{InstrumentFamily: "BTC-USD", MaxBlockSize: 10000, MakerPriceBand: 5},
@@ -617,7 +617,7 @@ func TestSetQuoteProducts(t *testing.T) {
 		},
 	})
 	require.NoError(t, err, "SetQuoteProducts must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, &SetQuoteProductsResponse{Result: true}, result, "SetQuoteProducts should decode every field")
 	} else {
 		require.NotNil(t, result, "SetQuoteProducts must return a result")
@@ -630,7 +630,7 @@ func TestResetRequestForQuoteMMPStatus(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.ResetRequestForQuoteMMPStatus(contextGenerate())
 	require.NoError(t, err, "ResetRequestForQuoteMMPStatus must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &BlockTradingTimestampResponse{Timestamp: types.Time(time.UnixMilli(1597026383085))}
 		assert.Equal(t, exp, result, "ResetRequestForQuoteMMPStatus should decode every field")
 	} else {
@@ -678,7 +678,7 @@ func TestSetRequestForQuoteMMP(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.SetRequestForQuoteMMP(contextGenerate(), &SetRequestForQuoteMMPRequest{TimeInterval: 5000, FrozenInterval: 2000, CountLimit: 100})
 	require.NoError(t, err, "SetRequestForQuoteMMP must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &SetRequestForQuoteMMPResponse{TimeInterval: 5000, FrozenInterval: 2000, CountLimit: 100}
 		assert.Equal(t, exp, result, "SetRequestForQuoteMMP should decode every field")
 	} else {
@@ -692,7 +692,7 @@ func TestGetRequestForQuoteMMPConfig(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetRequestForQuoteMMPConfig(contextGenerate())
 	require.NoError(t, err, "GetRequestForQuoteMMPConfig must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []RequestForQuoteMMPConfigResponse{{TimeInterval: 5000, FrozenInterval: 2000, CountLimit: 10, MMPFrozen: true, MMPFrozenUntil: 1000}}
 		assert.Equal(t, exp, result, "GetRequestForQuoteMMPConfig should decode every field")
 	} else {
@@ -774,7 +774,7 @@ func TestCreateQuote(t *testing.T) {
 		},
 	})
 	require.NoError(t, err, "CreateQuote must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &QuoteResponse{
 			CreationTime:      types.Time(time.UnixMilli(1608267227834)),
 			UpdateTime:        types.Time(time.UnixMilli(1608267227834)),
@@ -836,7 +836,7 @@ func TestCancelQuote(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CancelQuote(contextGenerate(), &CancelQuoteRequest{QuoteID: "1234"})
 	require.NoError(t, err, "CancelQuote must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &CancelQuoteResponse{QuoteID: "1234", ClientQuoteID: "Bond007", StatusCode: "0"}
 		assert.Equal(t, exp, result, "CancelQuote should decode every field")
 	} else {
@@ -891,7 +891,7 @@ func TestCancelMultipleQuotes(t *testing.T) {
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CancelMultipleQuotes(contextGenerate(), &CancelMultipleQuotesRequest{QuoteIDs: []string{"1150", "1151", "1152"}})
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		require.ErrorIs(t, err, errPartialSuccess, "CancelMultipleQuotes must report a partial cancellation")
 		exp := []CancelQuoteResponse{
 			{QuoteID: "1150", ClientQuoteID: "q1", StatusCode: "0"},
@@ -910,7 +910,7 @@ func TestCancelAllQuotes(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CancelAllQuotes(contextGenerate())
 	require.NoError(t, err, "CancelAllQuotes must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &BlockTradingTimestampResponse{Timestamp: types.Time(time.UnixMilli(1697026383085))}
 		assert.Equal(t, exp, result, "CancelAllQuotes should decode every field")
 	} else {
@@ -952,7 +952,7 @@ func TestCancelAllQuotesAfterCountdown(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CancelAllQuotesAfterCountdown(contextGenerate(), time.Minute)
 	require.NoError(t, err, "CancelAllQuotesAfterCountdown must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &CancelAllQuotesAfterCountdownResponse{TriggerTime: types.Time(time.Unix(1587971460, 0)), Timestamp: types.Time(time.Unix(1587971400, 0))}
 		assert.Equal(t, exp, result, "CancelAllQuotesAfterCountdown should decode every field")
 	} else {
@@ -976,7 +976,7 @@ func TestGetRequestForQuotes(t *testing.T) {
 		Limit:                   1,
 	})
 	require.NoError(t, err, "GetRequestForQuotes must not error")
-	if !mockTests {
+	if !mockTests || e.HTTPRecording {
 		assert.NotNil(t, result, "GetRequestForQuotes should return a result")
 		return
 	}
@@ -1014,7 +1014,7 @@ func TestGetQuotes(t *testing.T) {
 		Limit:                   3,
 	})
 	require.NoError(t, err, "GetQuotes must not error")
-	if !mockTests {
+	if !mockTests || e.HTTPRecording {
 		assert.NotNil(t, result, "GetQuotes should return a result")
 		return
 	}
@@ -1120,7 +1120,7 @@ func TestGetRequestForQuoteTrades(t *testing.T) {
 			sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 			result, err := e.GetRequestForQuoteTrades(contextGenerate(), tc.arg)
 			require.NoError(t, err, "GetRequestForQuoteTrades must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetRequestForQuoteTrades should decode every field")
 			} else {
 				assert.NotNil(t, result, "GetRequestForQuoteTrades should return a result")
@@ -1179,7 +1179,7 @@ func TestGetBlockTickers(t *testing.T) {
 			t.Parallel()
 			result, err := e.GetBlockTickers(contextGenerate(), tc.arg)
 			require.NoError(t, err, "GetBlockTickers must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetBlockTickers should decode every field")
 				return
 			}
@@ -1222,7 +1222,7 @@ func TestGetBlockTicker(t *testing.T) {
 			t.Parallel()
 			result, err := e.GetBlockTicker(contextGenerate(), tc.instrumentID)
 			require.NoError(t, err, "GetBlockTicker must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetBlockTicker should decode every field")
 				return
 			}
@@ -1241,7 +1241,7 @@ func TestGetPublicRequestForQuoteTrades(t *testing.T) {
 	const endID = "4122799370179948544"
 	result, err := e.GetPublicRequestForQuoteTrades(contextGenerate(), &GetPublicRequestForQuoteTradesRequest{EndID: endID, Limit: 3})
 	require.NoError(t, err, "GetPublicRequestForQuoteTrades must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []PublicTradesResponse{
 			{
 				BlockTradeID: "4122695986793918464",
@@ -1294,6 +1294,9 @@ func TestGetPublicBlockTrades(t *testing.T) {
 		}
 		result, err := e.GetPublicBlockTrades(contextGenerate(), "BTC-USD-261204-50000-P")
 		require.NoError(t, err, "GetPublicBlockTrades must not error")
+		if e.HTTPRecording {
+			return
+		}
 		exp := []PublicBlockTradeResponse{{
 			InstrumentID:   "BTC-USD-261204-50000-P",
 			TradeID:        "4123805415744450562",
@@ -1355,7 +1358,7 @@ func TestGetPublicBlockTrades(t *testing.T) {
 
 	result, err := e.GetPublicBlockTrades(contextGenerate(), mainPair.String())
 	require.NoError(t, err, "GetPublicBlockTrades must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []PublicBlockTradeResponse{{
 			InstrumentID: mainPair.String(),
 			TradeID:      "4087392299584151554",

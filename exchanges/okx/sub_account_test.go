@@ -62,7 +62,7 @@ func TestGetSubAccountList(t *testing.T) {
 		Limit:          1,
 	})
 	require.NoError(t, err, "GetSubAccountList must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []SubAccountResponse{{
 			Type:                 "1",
 			Enabled:              true,
@@ -128,7 +128,7 @@ func TestCreateSubAccount(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CreateSubAccount(contextGenerate(), &CreateSubAccountRequest{SubAccountName: "subAccount002", Type: "1", Label: "123456", Password: "Placeholder-1"})
 	require.NoError(t, err, "CreateSubAccount must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &CreateSubAccountResponse{
 			SubAccountName: "subAccount002",
 			Label:          "123456",
@@ -195,7 +195,7 @@ func TestCreateSubAccountAPIKey(t *testing.T) {
 		}
 	})
 
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+	skipIfRecordingOrCredentialsUnset(t, e, canManipulateRealOrders)
 	result, err := e.CreateSubAccountAPIKey(contextGenerate(), &CreateSubAccountAPIKeyRequest{
 		SubAccountName: "test-1",
 		Label:          "v5",
@@ -205,7 +205,7 @@ func TestCreateSubAccountAPIKey(t *testing.T) {
 	})
 	require.NoError(t, err, "CreateSubAccountAPIKey must not error")
 	require.NotNil(t, result, "CreateSubAccountAPIKey must return a result")
-	if mockTests && !e.HTTPRecording {
+	if mockTests {
 		exp := &CreateSubAccountAPIKeyResponse{
 			SubAccountName: "test-1",
 			Label:          "v5",
@@ -264,10 +264,10 @@ func TestGetSubAccountAPIKeys(t *testing.T) {
 		require.NoError(t, err, "GetSubAccountAPIKeys must not error")
 	})
 
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+	skipIfRecordingOrCredentialsUnset(t, e)
 	result, err := e.GetSubAccountAPIKeys(contextGenerate(), &SubAccountAPIKeysRequest{SubAccountName: "test-1"})
 	require.NoError(t, err, "GetSubAccountAPIKeys must not error")
-	if mockTests && !e.HTTPRecording {
+	if mockTests {
 		exp := []SubAccountAPIKeyResponse{
 			{Label: "v5", APIKey: "******", Permissions: "read_only,trade", IPAddresses: "1.1.1.1,2.2.2.2", CreationTime: types.Time(time.UnixMilli(1597026383085))},
 			{Label: "v5.1", APIKey: "******", Permissions: "read_only", IPAddresses: "1.1.1.1,2.2.2.2", CreationTime: types.Time(time.UnixMilli(1597026383085))},
@@ -341,7 +341,7 @@ func TestResetSubAccountAPIKey(t *testing.T) {
 		}
 	})
 
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+	skipIfRecordingOrCredentialsUnset(t, e, canManipulateRealOrders)
 	result, err := e.ResetSubAccountAPIKey(contextGenerate(), &ResetSubAccountAPIKeyRequest{
 		SubAccountName: "yongxu",
 		APIKey:         "******",
@@ -351,7 +351,7 @@ func TestResetSubAccountAPIKey(t *testing.T) {
 	})
 	require.NoError(t, err, "ResetSubAccountAPIKey must not error")
 	require.NotNil(t, result, "ResetSubAccountAPIKey must return a result")
-	if mockTests && !e.HTTPRecording {
+	if mockTests {
 		exp := &ResetSubAccountAPIKeyResponse{
 			SubAccountName: "yongxu",
 			APIKey:         "******",
@@ -419,7 +419,7 @@ func TestDeleteSubAccountAPIKey(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.DeleteSubAccountAPIKey(contextGenerate(), &DeleteSubAccountAPIKeyRequest{SubAccountName: "test00001", APIKey: "******"})
 	require.NoError(t, err, "DeleteSubAccountAPIKey must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, &SubAccountNameResponse{SubAccountName: "test00001"}, result, "DeleteSubAccountAPIKey should decode every field")
 	} else {
 		assert.NotEmpty(t, result.SubAccountName, "DeleteSubAccountAPIKey should return the sub-account name")
@@ -434,7 +434,7 @@ func TestGetSubAccountTradingBalance(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSubAccountTradingBalance(contextGenerate(), "test1")
 	require.NoError(t, err, "GetSubAccountTradingBalance must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []SubAccountTradingBalanceResponse{{
 			UpdateTime:                   types.Time(time.UnixMilli(1739332269934)),
 			TotalEquity:                  63101.46752000000001,
@@ -550,7 +550,7 @@ func TestGetSubAccountFundingBalance(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSubAccountFundingBalance(contextGenerate(), &SubAccountFundingBalanceRequest{SubAccountName: "test1", Currencies: currency.Currencies{currency.BTC, currency.ETH}})
 	require.NoError(t, err, "GetSubAccountFundingBalance must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []FundingBalanceResponse{
 			{Currency: currency.BTC, Balance: 0.6, FrozenBalance: 0.1, AvailableBalance: 0.5},
 			{Currency: currency.ETH, Balance: 37.11827078, AvailableBalance: 37.11827078},
@@ -586,7 +586,7 @@ func TestGetSubAccountMaximumWithdrawal(t *testing.T) {
 		Currencies:     currency.Currencies{currency.BTC, currency.ETH, currency.USDT},
 	})
 	require.NoError(t, err, "GetSubAccountMaximumWithdrawal must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []SubAccountMaximumWithdrawalResponse{
 			{Currency: currency.BTC, MaximumWithdrawal: 3, MaximumWithdrawalIncludingBorrowed: 3.5, SpotOffsetMaximumWithdrawal: 3, SpotOffsetMaximumWithdrawalIncludingBorrowed: 3.5},
 			{Currency: currency.ETH, MaximumWithdrawal: 15, SpotOffsetMaximumWithdrawal: 15},
@@ -615,7 +615,7 @@ func TestGetSubAccountTransferHistory(t *testing.T) {
 		Limit:          1,
 	})
 	require.NoError(t, err, "GetSubAccountTransferHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []SubAccountTransferResponse{{
 			BillID:         "89887685",
 			Currency:       currency.USDT,
@@ -648,7 +648,7 @@ func TestGetManagedSubAccountTransferHistory(t *testing.T) {
 		Limit:          1,
 	})
 	require.NoError(t, err, "GetManagedSubAccountTransferHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []ManagedSubAccountTransferResponse{{
 			BillID:         "12344",
 			Currency:       currency.BTC,
@@ -733,7 +733,7 @@ func TestTransferBetweenSubAccounts(t *testing.T) {
 		OmitPositionRisk:       true,
 	})
 	require.NoError(t, err, "TransferBetweenSubAccounts must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, &TransferIDResponse{TransferID: "12345"}, result, "TransferBetweenSubAccounts should decode every field")
 	} else {
 		assert.NotEmpty(t, result.TransferID, "TransferBetweenSubAccounts should return a transfer ID")
@@ -786,7 +786,7 @@ func TestSetPermissionOfTransferOut(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.SetPermissionOfTransferOut(contextGenerate(), &PermissionOfTransferOutRequest{SubAccountNames: []string{"Test001", "Test002"}, CanTransferOut: true})
 	require.NoError(t, err, "SetPermissionOfTransferOut must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []PermissionOfTransferOutResponse{
 			{SubAccountName: "Test001", CanTransferOut: true},
 			{SubAccountName: "Test002", CanTransferOut: true},
@@ -824,7 +824,7 @@ func TestGetCustodyTradingSubAccountList(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetCustodyTradingSubAccountList(contextGenerate(), &CustodyTradingSubAccountListRequest{SubAccountName: "test-1"})
 	require.NoError(t, err, "GetCustodyTradingSubAccountList must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, []SubAccountNameResponse{{SubAccountName: "test-1"}}, result, "GetCustodyTradingSubAccountList should decode every field")
 	} else {
 		assert.NotNil(t, result, "GetCustodyTradingSubAccountList should return sub-accounts")

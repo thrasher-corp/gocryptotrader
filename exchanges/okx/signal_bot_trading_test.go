@@ -43,11 +43,11 @@ func TestCreateSignal(t *testing.T) {
 
 	t.Run("create signal", func(t *testing.T) {
 		t.Parallel()
-		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+		skipIfRecordingOrCredentialsUnset(t, e, canManipulateRealOrders)
 		result, err := e.CreateSignal(contextGenerate(), &CreateSignalRequest{SignalChannelName: "long short", SignalChannelDescription: "this is the first version"})
 		require.NoError(t, err, "CreateSignal must not error")
 		require.NotNil(t, result, "CreateSignal must return a result")
-		if mockTests && !e.HTTPRecording {
+		if mockTests {
 			assert.Equal(t, &CreateSignalResponse{SignalChannelID: "572112109", SignalChannelToken: "dojuckew331lkx"}, result, "CreateSignal should decode every field")
 		} else {
 			assert.NotEmpty(t, result.SignalChannelID, "CreateSignal should return a signal channel ID")
@@ -81,10 +81,10 @@ func TestGetSignals(t *testing.T) {
 		require.NoError(t, err, "GetSignals must not error")
 	})
 
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+	skipIfRecordingOrCredentialsUnset(t, e)
 	result, err := e.GetSignals(contextGenerate(), &SignalsRequest{SignalSourceType: "1"})
 	require.NoError(t, err, "GetSignals must not error")
-	if mockTests && !e.HTTPRecording {
+	if mockTests {
 		exp := []SignalResponse{{SignalChannelID: "623833708424069120", SignalChannelName: "test", SignalChannelDescription: "test", SignalChannelToken: "test", SignalSourceType: "1"}}
 		assert.Equal(t, exp, result, "GetSignals should decode every field")
 	} else {
@@ -149,7 +149,7 @@ func TestCreateSignalBot(t *testing.T) {
 			ExitSetting:   &SignalBotExitSetting{TakeProfitStopLossType: "pnl"},
 		})
 		require.NoError(t, err, "CreateSignalBot must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			assert.Equal(t, &TradingBotOrderResponse{AlgoID: "447053782921515008"}, result, "CreateSignalBot should decode every field")
 		} else {
 			assert.NotEmpty(t, result.AlgoID, "CreateSignalBot should return an algo ID")
@@ -199,7 +199,7 @@ func TestCancelSignalBots(t *testing.T) {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		result, err := e.CancelSignalBots(contextGenerate(), []string{"448965992920907776"})
 		require.NoError(t, err, "CancelSignalBots must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			assert.Equal(t, []TradingBotOrderResponse{{AlgoID: "448965992920907776"}}, result, "CancelSignalBots should decode every field")
 		} else {
 			assert.NotEmpty(t, result, "CancelSignalBots should return the cancelled bots")
@@ -249,7 +249,7 @@ func TestAdjustSignalBotMarginBalance(t *testing.T) {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		result, err := e.AdjustSignalBotMarginBalance(contextGenerate(), &AdjustSignalBotMarginBalanceRequest{AlgoID: "123456", AdjustMarginBalanceType: marginBalanceAdd, Amount: 10})
 		require.NoError(t, err, "AdjustSignalBotMarginBalance must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			assert.Equal(t, &TradingBotAlgoIDResponse{AlgoID: "123456"}, result, "AdjustSignalBotMarginBalance should decode every field")
 		} else {
 			assert.NotEmpty(t, result.AlgoID, "AdjustSignalBotMarginBalance should return an algo ID")
@@ -298,7 +298,7 @@ func TestAmendSignalBotTakeProfitStopLoss(t *testing.T) {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		result, err := e.AmendSignalBotTakeProfitStopLoss(contextGenerate(), &AmendSignalBotTakeProfitStopLossRequest{AlgoID: "637039348240277504", ExitSetting: SignalBotExitSetting{TakeProfitStopLossType: "pnl", TakeProfitPercentage: 0.01, StopLossPercentage: 0.01}})
 		require.NoError(t, err, "AmendSignalBotTakeProfitStopLoss must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			assert.Equal(t, &TradingBotAlgoIDResponse{AlgoID: "637039348240277504"}, result, "AmendSignalBotTakeProfitStopLoss should decode every field")
 		} else {
 			assert.NotEmpty(t, result.AlgoID, "AmendSignalBotTakeProfitStopLoss should return an algo ID")
@@ -347,7 +347,7 @@ func TestSetSignalBotInstruments(t *testing.T) {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		result, err := e.SetSignalBotInstruments(contextGenerate(), &SetSignalBotInstrumentsRequest{AlgoID: "637039348240277504", InstrumentIDs: []string{"SHIB-USDT-SWAP", "ETH-USDT-SWAP"}})
 		require.NoError(t, err, "SetSignalBotInstruments must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			assert.Equal(t, &TradingBotAlgoIDResponse{AlgoID: "637039348240277504"}, result, "SetSignalBotInstruments should decode every field")
 		} else {
 			assert.NotEmpty(t, result.AlgoID, "SetSignalBotInstruments should return an algo ID")
@@ -376,7 +376,7 @@ func TestGetSignalBotOrderDetails(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSignalBotOrderDetails(contextGenerate(), &SignalBotOrderRequest{AlgoOrderType: "contract", AlgoID: "623833708424069120"})
 	require.NoError(t, err, "GetSignalBotOrderDetails must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &SignalBotOrderResponse{
 			AlgoID:            "623833708424069120",
 			AlgoClientOrderID: "signalClient1",
@@ -419,7 +419,7 @@ func TestGetActiveSignalBots(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetActiveSignalBots(contextGenerate(), &SignalBotListRequest{AlgoOrderType: "contract"})
 	require.NoError(t, err, "GetActiveSignalBots must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []SignalBotOrderResponse{
 			{
 				AlgoID:            "623833708424069121",
@@ -466,7 +466,7 @@ func TestGetSignalBotHistory(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSignalBotHistory(contextGenerate(), &SignalBotListRequest{AlgoOrderType: "contract", AlgoID: "623833708424069120"})
 	require.NoError(t, err, "GetSignalBotHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []SignalBotOrderResponse{
 			{
 				AlgoID:            "623833708424069120",
@@ -559,7 +559,7 @@ func TestGetSignalBotOrderPositions(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSignalBotOrderPositions(contextGenerate(), &SignalBotOrderRequest{AlgoOrderType: "contract", AlgoID: "623833708424069120"})
 	require.NoError(t, err, "GetSignalBotOrderPositions must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []TradingBotPositionResponse{
 			{
 				AlgoID:                       "623833708424069120",
@@ -643,7 +643,7 @@ func TestGetSignalBotPositionHistory(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSignalBotPositionHistory(contextGenerate(), &SignalBotPositionHistoryRequest{AlgoID: "1234"})
 	require.NoError(t, err, "GetSignalBotPositionHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []SignalBotPositionHistoryResponse{
 			{
 				InstrumentID:      "ETH-USDT-SWAP",
@@ -695,7 +695,7 @@ func TestCloseSignalBotPosition(t *testing.T) {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		result, err := e.CloseSignalBotPosition(contextGenerate(), &CloseSignalBotPositionRequest{AlgoID: "448965992920907776", InstrumentID: perpetualSwapPair.String()})
 		require.NoError(t, err, "CloseSignalBotPosition must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			assert.Equal(t, &TradingBotAlgoIDResponse{AlgoID: "448965992920907776"}, result, "CloseSignalBotPosition should decode every field")
 		} else {
 			assert.NotEmpty(t, result.AlgoID, "CloseSignalBotPosition should return an algo ID")
@@ -795,7 +795,7 @@ func TestCancelSignalBotSubOrder(t *testing.T) {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		result, err := e.CancelSignalBotSubOrder(contextGenerate(), &CancelSignalBotSubOrderRequest{AlgoID: "91664", InstrumentID: perpetualSwapPair.String(), SignalOrderID: "590908157585625111"})
 		require.NoError(t, err, "CancelSignalBotSubOrder must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			assert.Equal(t, &CancelSignalBotSubOrderResponse{SignalOrderID: "590908157585625111"}, result, "CancelSignalBotSubOrder should decode every field")
 		} else {
 			assert.NotEmpty(t, result.SignalOrderID, "CancelSignalBotSubOrder should return the sub order ID")
@@ -910,7 +910,7 @@ func TestGetSignalBotSubOrders(t *testing.T) {
 			sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 			result, err := e.GetSignalBotSubOrders(contextGenerate(), tc.arg)
 			require.NoError(t, err, "GetSignalBotSubOrders must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetSignalBotSubOrders should decode every field")
 			} else {
 				assert.NotNil(t, result, "GetSignalBotSubOrders should return a list")
@@ -940,7 +940,7 @@ func TestGetSignalBotEventHistory(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSignalBotEventHistory(contextGenerate(), &SignalBotEventHistoryRequest{AlgoID: "12345", After: time.UnixMilli(1697453500000), Limit: 50})
 	require.NoError(t, err, "GetSignalBotEventHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []SignalBotEventHistoryResponse{
 			{
 				AlertMessage:        `{"marketPosition":"short","prevMarketPosition":"long","action":"sell","instrument":"ETHUSDT.P","timestamp":"2023-10-16T10:50:00.000Z","maxLag":"60","investmentType":"base","amount":"2"}`,
