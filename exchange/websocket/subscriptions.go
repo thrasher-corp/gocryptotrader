@@ -644,7 +644,8 @@ func (m *Manager) unsubscribeFromConnection(ctx context.Context, conn Connection
 	if err := m.unsubscribeAndRelease(ctx, conn, remove); err != nil {
 		return nil, err
 	}
-	return missing, nil
+	// A resubscribe may record one of the missing subscriptions on this connection while the unsubscriber runs
+	return store.Missing(missing), nil
 }
 
 // unsubscribeAndRelease unsubscribes for a connection and removes the subscriptions from the connection's store

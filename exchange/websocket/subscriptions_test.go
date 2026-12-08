@@ -2205,6 +2205,24 @@ func TestUnsubscribeFromConnection(t *testing.T) {
 
 	assert.Len(t, remaining, 1)
 	assert.Equal(t, "sub2", remaining[0].Channel)
+
+	t.Run("subscription recorded on the connection while unsubscribing", func(t *testing.T) {
+		t.Parallel()
+		m := NewManager()
+		m.subscriptions = subscription.NewStore()
+		store := subscription.NewStore()
+		removed := &subscription.Subscription{Channel: "removed"}
+		recorded := &subscription.Subscription{Channel: "recorded"}
+		require.NoError(t, m.subscriptions.Add(removed), "subscription must be added to the manager store")
+		require.NoError(t, store.Add(removed), "subscription must be added to the connection store")
+		m.Unsubscriber = func(subscription.List) error { return store.Add(recorded) }
+
+		missing, err := m.unsubscribeFromConnection(t.Context(), &connection{subscriptions: store}, subscription.List{removed, recorded})
+		require.NoError(t, err, "unsubscribeFromConnection must not error")
+		assert.Empty(t, missing, "a subscription the connection holds once the unsubscriber returns should not be missing")
+		assert.Same(t, recorded, store.Get(recorded), "connection store should keep the subscription recorded while unsubscribing")
+		assert.Nil(t, store.Get(removed), "connection store should release the unsubscribed subscription")
+	})
 }
 
 func TestSubscribeToConnection(t *testing.T) {
