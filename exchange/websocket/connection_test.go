@@ -119,12 +119,15 @@ func TestDialHandshakeTimeout(t *testing.T) {
 func TestTrafficCheckInterval(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name                        string
-		configured, heartbeat, want time.Duration
-		requestOnly, allowIdle      bool
+		name                                       string
+		configured, heartbeat, peerHeartbeat, want time.Duration
+		requestOnly, allowIdle                     bool
 	}{
 		{name: "public data", configured: time.Minute, want: time.Minute},
 		{name: "periodic probe on quiet request route", configured: time.Second, heartbeat: 20 * time.Second, requestOnly: true, want: 40 * time.Second},
+		{name: "server heartbeat on quiet request route", configured: time.Second, peerHeartbeat: 20 * time.Second, requestOnly: true, want: 40 * time.Second},
+		{name: "server heartbeat slower than local probe", configured: time.Second, heartbeat: 2 * time.Second, peerHeartbeat: 5 * time.Second, want: 10 * time.Second},
+		{name: "local probe slower than server heartbeat", configured: time.Second, heartbeat: 5 * time.Second, peerHeartbeat: 2 * time.Second, want: 10 * time.Second},
 		{name: "longer configured interval", configured: time.Minute, heartbeat: 20 * time.Second, want: time.Minute},
 		{name: "request only without heartbeat", configured: time.Minute, requestOnly: true},
 		{name: "passive private feed", configured: time.Minute, allowIdle: true},
@@ -135,7 +138,7 @@ func TestTrafficCheckInterval(t *testing.T) {
 			t.Parallel()
 			c := &connection{}
 			c.probeInterval.Store(int64(tc.heartbeat))
-			got := c.trafficCheckInterval(&ConnectionSetup{AllowIdle: tc.allowIdle, SubscriptionsNotRequired: tc.requestOnly}, tc.configured)
+			got := c.trafficCheckInterval(&ConnectionSetup{AllowIdle: tc.allowIdle, SubscriptionsNotRequired: tc.requestOnly, PeerHeartbeatInterval: tc.peerHeartbeat}, tc.configured)
 			assert.Equal(t, tc.want, got, "the interval should reflect the setup's expected inbound traffic")
 		})
 	}

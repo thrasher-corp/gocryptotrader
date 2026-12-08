@@ -79,6 +79,9 @@ type ConnectionSetup struct {
 	// limit differs from the manager's. Zero uses the manager's MaxSubscriptionsPerConnection. Multi-connection
 	// management only; SetupNewConnection rejects a positive value otherwise.
 	MaxSubscriptions int
+	// PeerHeartbeatInterval is the expected interval between heartbeats initiated by the server.
+	// Managed routes use it to allow time for inbound activity when application data is quiet.
+	PeerHeartbeatInterval time.Duration
 	// AllowIdle disables idle expiry on managed routes where neither data nor a heartbeat is guaranteed.
 	// Request-only routes without a periodic heartbeat already allow silence. Read faults still trigger recovery.
 	AllowIdle bool
@@ -325,9 +328,9 @@ func (c *connection) ReadMessage() Response {
 }
 
 // trafficCheckInterval uses the exchange timeout with a floor of two heartbeat intervals, so the
-// peer has time to answer even if its cadence is slower than the configured traffic check.
+// peer has time to send a heartbeat or answer a probe even on a quiet route.
 func (c *connection) trafficCheckInterval(setup *ConnectionSetup, timeout time.Duration) time.Duration {
-	interval := time.Duration(c.probeInterval.Load())
+	interval := max(time.Duration(c.probeInterval.Load()), setup.PeerHeartbeatInterval)
 	if timeout <= 0 || setup.AllowIdle || (setup.SubscriptionsNotRequired && interval <= 0) {
 		return 0
 	}
