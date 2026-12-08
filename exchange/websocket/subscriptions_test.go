@@ -678,6 +678,35 @@ func TestFlushChannelsConcurrentReaders(t *testing.T) {
 
 func TestFlushChannels(t *testing.T) {
 	t.Parallel()
+
+	t.Run("earlier setup failures leave later refreshes available", func(t *testing.T) {
+		t.Parallel()
+		m := NewManager()
+		m.useMultiConnectionManagement = true
+		m.features.Subscribe, m.features.Unsubscribe = true, true
+		m.setEnabled(true)
+		m.setState(connectedState)
+		seen := false
+		live := &subscription.Subscription{Channel: "live"}
+		generator := &websocket{setup: &ConnectionSetup{GenerateSubscriptions: func(context.Context) (subscription.List, error) {
+			return nil, errDastardlyReason
+		}}, subscriptions: subscription.NewStore()}
+		require.NoError(t, generator.subscriptions.Add(live), "the failed generator must start with an active subscription")
+		dial := &websocket{setup: &ConnectionSetup{
+			GenerateSubscriptions: func(context.Context) (subscription.List, error) { return subscription.List{{Channel: "new"}}, nil },
+			Connector:             func(context.Context, Connection) error { return ErrNotConnected },
+		}, subscriptions: subscription.NewStore()}
+		healthy := &websocket{setup: &ConnectionSetup{GenerateSubscriptions: func(context.Context) (subscription.List, error) {
+			seen = true
+			return nil, nil
+		}}}
+		m.connectionManager = []*websocket{generator, dial, healthy}
+		err := m.FlushChannels(t.Context())
+		assert.ErrorIs(t, err, errDastardlyReason, "the generator error should be reported")
+		assert.ErrorIs(t, err, ErrNotConnected, "the failed dial should also be reported")
+		assert.Same(t, live, generator.subscriptions.Get(live), "a failed generator should preserve the active subscription")
+		assert.True(t, seen, "the later healthy setup should still refresh")
+	})
 	// Enabled pairs/setup system
 
 	dodgyWs := Manager{}

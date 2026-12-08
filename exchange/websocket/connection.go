@@ -129,6 +129,8 @@ type connection struct {
 	subscriptions        *subscription.Store
 	Verbose              bool
 	connected            atomic.Bool
+	establishing         atomic.Bool
+	fault                atomic.Pointer[error]          // Preserve the cause when simultaneous read notifications coalesce.
 	writeControl         sync.Mutex                     // Gorilla websocket does not allow more than one goroutine to utilise write methods
 	RateLimit            *request.RateLimiterWithWeight // RateLimit is a rate limiter for the connection itself
 	RateLimitDefinitions request.RateLimitDefinitions   // RateLimitDefinitions contains the rate limiters shared between WebSocket and REST connections
@@ -139,6 +141,7 @@ type connection struct {
 	Wg                   *sync.WaitGroup
 	Connection           *gws.Conn
 	shutdown             chan struct{}
+	cancel               context.CancelFunc
 	Match                *Match
 	ResponseMaxLimit     time.Duration
 	Traffic              chan struct{}
@@ -293,6 +296,8 @@ func (c *connection) ReadMessage() Response {
 		// Such errors are passed to `c.readMessageErrors` when the connection is active.
 		// The `connectionMonitor` handles these errors by flushing the buffer, reconnecting,
 		// and resubscribing to the websocket to restore the connection.
+		cause := fmt.Errorf("%w: %w", errConnectionFault, err)
+		c.fault.Store(&cause)
 		if c.setConnectedStatus(false) {
 			// NOTE: When c.setConnectedStatus() returns true the underlying
 			// state was changed and this infers that the connection was
@@ -357,6 +362,9 @@ func parseBinaryResponse(resp []byte) ([]byte, error) {
 // deadline that any write starting meanwhile clears. Taking writeControl afterwards waits for a write in progress to
 // return, so a reconnect cannot replace c.Connection underneath it.
 func (c *connection) Shutdown() error {
+	if c != nil && c.cancel != nil {
+		c.cancel()
+	}
 	if c == nil || c.Connection == nil {
 		return nil // Allow Shutdown to be called during early startup/teardown when the socket hasn't been created yet.
 	}

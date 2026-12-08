@@ -960,7 +960,11 @@ func TestPreConnectWiring(t *testing.T) {
 
 	var accountRequests atomic.Int64
 	var healthy atomic.Bool
-	rest := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	rest := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/futures/usdt/accounts") && !strings.HasSuffix(r.URL.Path, "/futures/btc/accounts") {
+			http.NotFound(w, r)
+			return
+		}
 		accountRequests.Add(1)
 		if !healthy.Load() {
 			w.WriteHeader(http.StatusInternalServerError)

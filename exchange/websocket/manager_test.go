@@ -965,12 +965,8 @@ func TestCreateConnectAndSubscribe(t *testing.T) {
 	require.ErrorIs(t, err, common.ErrFatal, "authenticate failure must be fatal")
 	assert.ErrorIs(t, err, errConnectionFault, "should wrap authentication failure reason")
 	assert.ErrorIs(t, err, errFailedToAuthenticate, "should wrap authentication failure")
-	require.Len(t, ws.connections, 1, "connection must be tracked by websocket")
-	require.Len(t, mgr.connections, 1, "websocket connection association must be tracked by manager")
-	require.Equal(t, mgr.connections[ws.connections[0]], ws, "manager connections map must track the websocket owner")
-	require.NoError(t, ws.connections[0].Shutdown())
-	delete(mgr.connections, ws.connections[0])
-	ws.connections = nil
+	assert.Empty(t, ws.connections, "a failed socket should be retired")
+	assert.Empty(t, mgr.connections, "a failed socket should have no route")
 	mgr.Wg.Wait()
 
 	ws.setup.Authenticate = func(context.Context, Connection) error { return nil }
@@ -978,12 +974,8 @@ func TestCreateConnectAndSubscribe(t *testing.T) {
 	err = mgr.createConnectAndSubscribe(t.Context(), ws, subs)
 	require.ErrorIs(t, err, common.ErrFatal, "subscriptions not required must error when subscriptions are provided")
 	require.ErrorIs(t, err, ErrSubscriptionFailure, "subscriptions not required must error when subscriptions are provided")
-	require.Len(t, ws.connections, 1, "connection must be tracked by websocket")
-	require.Len(t, mgr.connections, 1, "websocket connection association must be tracked by manager")
-	require.Equal(t, mgr.connections[ws.connections[0]], ws, "manager connections map must track the websocket owner")
-	require.NoError(t, ws.connections[0].Shutdown())
-	delete(mgr.connections, ws.connections[0])
-	ws.connections = nil
+	assert.Empty(t, ws.connections, "a failed socket should be retired")
+	assert.Empty(t, mgr.connections, "a failed socket should have no route")
 	mgr.Wg.Wait()
 
 	err = mgr.createConnectAndSubscribe(t.Context(), ws, nil)
@@ -1508,6 +1500,133 @@ func newRetryTestManager(t *testing.T, multiConnection bool, wsURL string, diale
 		return nil
 	}
 	return ws
+}
+
+func TestConnectSetup(t *testing.T) {
+	t.Parallel()
+
+	t.Run("healthy route remains available during private login retry", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			url, dialer, _ := newConnectionCountingServer(t)
+			m := newRetryTestManager(t, true, url, dialer)
+			m.trafficTimeout = time.Hour
+			publicSetup := m.connectionManager[0].setup
+			publicSetup.MessageFilter = "public"
+			private := *publicSetup
+			private.MessageFilter = "private"
+			private.SubscriptionsNotRequired = true
+			var attempts atomic.Int64
+			login := make(chan struct{})
+			finishLogin := sync.OnceFunc(func() { close(login) })
+			t.Cleanup(finishLogin)
+			private.Authenticate = func(context.Context, Connection) error {
+				if attempts.Add(1) == 1 {
+					return errDastardlyReason
+				}
+				<-login
+				return nil
+			}
+			require.NoError(t, m.SetupNewConnection(&private), "private setup must succeed")
+			require.ErrorIs(t, m.Connect(t.Context()), errFailedToAuthenticate, "Connect must report the failed login")
+			public, err := m.GetConnection("public")
+			require.NoError(t, err, "the public route must survive a private login failure")
+			time.Sleep(m.connectionMonitorDelay)
+			synctest.Wait()
+			current, err := m.GetConnection("public")
+			require.NoError(t, err, "public lookup must complete while the private login is pending")
+			assert.Same(t, public, current, "the public socket should stay in service")
+			_, err = m.GetConnection("private")
+			assert.ErrorIs(t, err, ErrNotConnected, "the private route should wait for successful login")
+			finishLogin()
+			synctest.Wait()
+			_, err = m.GetConnection("private")
+			assert.NoError(t, err, "the private route should become available after login")
+		})
+	})
+}
+
+func TestRetireConnection(t *testing.T) {
+	t.Parallel()
+	m := NewManager()
+	ws := &websocket{subscriptions: subscription.NewStore()}
+	first := &connection{subscriptions: subscription.NewStore()}
+	second := &connection{subscriptions: subscription.NewStore()}
+	m.trackConnection(first, ws)
+	m.trackConnection(second, ws)
+	for channel, conn := range map[string]*connection{"first": first, "second": second} {
+		sub := &subscription.Subscription{Channel: channel}
+		require.NoError(t, ws.subscriptions.Add(sub), "the endpoint must record its subscription")
+		require.NoError(t, conn.Subscriptions().Add(sub), "each connection must record its subscription")
+	}
+	require.NoError(t, m.retireConnection(ws, first), "retiring the first connection must succeed")
+	assert.Empty(t, first.Subscriptions().List(), "the retired socket should release its subscriptions")
+	assert.Equal(t, second.Subscriptions().List(), ws.subscriptions.List(), "the endpoint should retain the sibling subscription")
+	assert.Equal(t, []Connection{second}, m.snapshotManagedConnections(ws), "the sibling socket should remain tracked")
+}
+
+func TestRepairManagedConnections(t *testing.T) {
+	t.Parallel()
+
+	t.Run("failed batch and later read fault preserve sibling sockets", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			url, dialer, _ := newConnectionCountingServer(t)
+			m := newRetryTestManager(t, true, url, dialer)
+			m.MaxSubscriptionsPerConnection = 1
+			m.trafficTimeout = time.Hour
+			ws := m.connectionManager[0]
+			configured := subscription.List{{Channel: "first"}, {Channel: "second"}, {Channel: "third"}}
+			ws.setup.GenerateSubscriptions = func(context.Context) (subscription.List, error) {
+				return configured, nil
+			}
+			var attempts atomic.Int64
+			ws.setup.Connector = func(ctx context.Context, conn Connection) error {
+				if attempts.Add(1) == 2 {
+					return errDastardlyReason
+				}
+				return conn.Dial(ctx, dialer, nil, nil)
+			}
+
+			require.ErrorIs(t, m.Connect(t.Context()), errDastardlyReason, "Connect must report the failed batch")
+			initial := m.snapshotManagedConnections(ws)
+			require.Len(t, initial, 2, "both healthy batches must connect")
+			require.True(t, m.IsConnected(), "the manager must stay connected")
+			time.Sleep(m.connectionMonitorDelay)
+			synctest.Wait()
+			restored := m.snapshotManagedConnections(ws)
+			require.Len(t, restored, 3, "the monitor must restore the missing batch")
+			require.Equal(t, int64(4), attempts.Load(), "only the missing batch must be dialled again")
+			require.Same(t, initial[0], restored[0], "the first socket must survive")
+			require.Same(t, initial[1], restored[1], "the third socket must survive")
+
+			// Closing the transport under the reader exercises the real fault notification.
+			conn, ok := restored[0].(*connection)
+			require.True(t, ok, "the first batch must use a managed connection")
+			require.NoError(t, conn.Connection.Close(), "transport close must succeed")
+			synctest.Wait()
+			current := m.snapshotManagedConnections(ws)
+			require.Len(t, current, 3, "the lost socket must be replaced")
+			assert.Equal(t, int64(5), attempts.Load(), "a read fault should redial just its socket")
+			assert.Same(t, restored[1], current[0], "the third batch should keep its connection")
+			assert.Same(t, restored[2], current[1], "the second batch should keep its connection")
+			assert.NotNil(t, current[2].Subscriptions().Get(&subscription.Subscription{Channel: "first"}), "the replacement should own the lost subscription")
+
+			m.ReadMessageErrors <- errConnectionFault
+			synctest.Wait()
+			assert.Equal(t, int64(5), attempts.Load(), "a late fault should leave the replacements alone")
+
+			// Shutdown marks these sockets disconnected without sending read errors, as when the notification buffer is full.
+			require.NoError(t, current[0].Shutdown(), "the third batch must close")
+			require.NoError(t, current[1].Shutdown(), "the second batch must close")
+			time.Sleep(m.connectionMonitorDelay)
+			synctest.Wait()
+			recovered := m.snapshotManagedConnections(ws)
+			require.Len(t, recovered, 3, "the monitor must restore both sockets without notifications")
+			assert.Same(t, current[2], recovered[0], "the active batch should survive both losses")
+			assert.Equal(t, int64(7), attempts.Load(), "only the two lost sockets should be redialled")
+		})
+	})
 }
 
 func TestConnectRetriesFailedInitialConnection(t *testing.T) {
@@ -2299,6 +2418,36 @@ func TestCanUseAuthenticatedWebsocketForWrapper(t *testing.T) {
 	assert.True(t, ws.CanUseAuthenticatedWebsocketForWrapper(), "CanUseAuthenticatedWebsocketForWrapper should return true")
 }
 
+func TestCanUseAuthenticatedRoute(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		enabled bool
+		private bool
+		want    bool
+	}{
+		{name: "private route ready", enabled: true, private: true, want: true},
+		{name: "private route disconnected", enabled: true},
+		{name: "authenticated requests disabled", private: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			m := NewManager()
+			m.setState(connectedState)
+			m.useMultiConnectionManagement = true
+			m.SetCanUseAuthenticatedEndpoints(tc.enabled)
+			public, private := &connection{}, &connection{}
+			public.setConnectedStatus(true)
+			private.setConnectedStatus(tc.private)
+			m.connectionManager = []*websocket{
+				{setup: &ConnectionSetup{MessageFilter: "public"}, connections: []Connection{public}},
+				{setup: &ConnectionSetup{MessageFilter: "private"}, connections: []Connection{private}},
+			}
+			assert.Equal(t, tc.want, m.CanUseAuthenticatedRoute("private"), "the decision should reflect the requested route")
+		})
+	}
+}
+
 func TestCheckWebsocketURL(t *testing.T) {
 	err := checkWebsocketURL("")
 	assert.ErrorIs(t, err, errInvalidWebsocketURL, "checkWebsocketURL should error correctly on empty string")
@@ -2987,6 +3136,11 @@ func TestConnectionReports(t *testing.T) {
 			requireNoConnectionReport(t, ws)
 
 			fault := fmt.Errorf("%w: test fault", errConnectionFault)
+			for _, setup := range ws.snapshotConnectionManager() {
+				for _, conn := range ws.snapshotManagedConnections(setup) {
+					require.NoError(t, conn.Shutdown(), "each test transport must be disconnected before notifying the monitor")
+				}
+			}
 			ws.ReadMessageErrors <- fault
 
 			downs := make(map[string]ConnectionLost, len(filters))
@@ -3122,6 +3276,11 @@ func TestConnectionReports(t *testing.T) {
 			require.NoError(t, ws.Connect(t.Context()), "Connect must not error")
 			requireNoConnectionReport(t, ws)
 			failSubscriptions.Store(true)
+			for _, setup := range ws.snapshotConnectionManager() {
+				for _, conn := range ws.snapshotManagedConnections(setup) {
+					require.NoError(t, conn.Shutdown(), "each test transport must be disconnected before notifying the monitor")
+				}
+			}
 			ws.ReadMessageErrors <- fmt.Errorf("%w: test fault", errConnectionFault)
 
 			for range 2 {
@@ -3441,7 +3600,8 @@ func TestGetConnection(t *testing.T) {
 	require.ErrorIs(t, err, ErrNotConnected)
 
 	expected := &connection{subscriptions: subscription.NewStore()}
-	ws.connectionManager[0].connections = []Connection{expected}
+	expected.setConnectedStatus(true)
+	ws.connectionManager[0].connections = []Connection{&connection{}, expected}
 
 	conn, err := ws.GetConnection("testURL")
 	require.NoError(t, err)
