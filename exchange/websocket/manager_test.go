@@ -958,7 +958,11 @@ func TestCreateConnectAndSubscribe(t *testing.T) {
 	ws.setup.Connector = func(ctx context.Context, conn Connection) error {
 		return conn.Dial(ctx, dialer, nil, nil)
 	}
-	ws.setup.Authenticate = func(context.Context, Connection) error { return errConnectionFault }
+	ws.setup.Authenticate = func(_ context.Context, conn Connection) error {
+		// Keep a handle for cleanup even if retirement forgets to close the socket.
+		t.Cleanup(func() { _ = conn.Shutdown() })
+		return errConnectionFault
+	}
 	mgr.SetCanUseAuthenticatedEndpoints(true)
 
 	err = mgr.createConnectAndSubscribe(t.Context(), ws, subs)
@@ -967,7 +971,16 @@ func TestCreateConnectAndSubscribe(t *testing.T) {
 	assert.ErrorIs(t, err, errFailedToAuthenticate, "should wrap authentication failure")
 	assert.Empty(t, ws.connections, "a failed socket should be retired")
 	assert.Empty(t, mgr.connections, "a failed socket should have no route")
-	mgr.Wg.Wait()
+	readerStopped := make(chan struct{})
+	go func() {
+		mgr.Wg.Wait()
+		close(readerStopped)
+	}()
+	select {
+	case <-readerStopped:
+	case <-time.After(time.Second):
+		require.FailNow(t, "the reader must stop after authentication fails")
+	}
 
 	ws.setup.Authenticate = func(context.Context, Connection) error { return nil }
 	ws.setup.SubscriptionsNotRequired = true
