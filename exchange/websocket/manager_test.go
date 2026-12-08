@@ -772,43 +772,6 @@ func TestConnectionMessageErrors(t *testing.T) { //nolint:tparallel // top-level
 			require.ErrorIs(t, m.Connect(t.Context()), errFailedToAuthenticate, "Connect must report authentication disabled by generation")
 		})
 
-		for _, privateOnly := range []bool{false, true} {
-			t.Run(fmt.Sprintf("support disabled by connector/private=%t", privateOnly), func(t *testing.T) {
-				t.Parallel()
-				m := newConfiguredMultiManager(t, nil)
-				m.SetAuthenticatedWebsocketSupport(true)
-				var dialled *connection
-				setup := &ConnectionSetup{
-					URL: mockURL, Handler: noopHandler, Authenticated: privateOnly,
-					Connector: func(ctx context.Context, conn Connection) error {
-						dialled, _ = conn.(*connection)
-						t.Cleanup(func() { _ = conn.Shutdown() })
-						m.SetAuthenticatedWebsocketSupport(false)
-						return dial(ctx, conn)
-					},
-					Authenticate: func(context.Context, Connection) error { return nil },
-				}
-				ws := &websocket{setup: setup, subscriptions: subscription.NewStore()}
-				err := m.createConnectAndSubscribe(t.Context(), ws, subscription.List{{Channel: "orders", Authenticated: true}})
-				require.ErrorIs(t, err, errFailedToAuthenticate, "private subscription must fail when support is disabled during dial")
-				require.NotNil(t, dialled, "connector must receive a managed socket")
-				assert.False(t, dialled.IsConnected(), "refused socket should be closed")
-				m.connectionManagerMu.RLock()
-				assert.Empty(t, m.connections, "refused socket should not stay tracked")
-				m.connectionManagerMu.RUnlock()
-				resetManagerForNextConnectAttempt(t, m)
-			})
-		}
-
-		t.Run("disabled private connection does not dial", func(t *testing.T) {
-			t.Parallel()
-			manager := NewManager()
-			ws := &websocket{setup: &ConnectionSetup{Authenticated: true}}
-			err := manager.createConnectAndSubscribe(t.Context(), ws, nil)
-			assert.ErrorIs(t, err, errFailedToAuthenticate, "disabled authentication should prevent a private connection")
-			assert.Empty(t, manager.connections, "disabled authentication should not register a socket")
-		})
-
 		t.Run("private-only mixed connection closes after failed authentication", func(t *testing.T) {
 			ws := newConfiguredMultiManager(t, nil)
 			private := &websocket{subscriptions: subscription.NewStore(), setup: &ConnectionSetup{URL: mockURL, Connector: dial, Handler: noopHandler, Authenticate: func(context.Context, Connection) error { return errDastardlyReason }, GenerateSubscriptions: func(context.Context) (subscription.List, error) {
@@ -1183,6 +1146,45 @@ func TestCreateConnectAndSubscribe(t *testing.T) {
 	delete(mgr.connections, ws.connections[0])
 	ws.connections = nil
 	mgr.Wg.Wait()
+
+	for _, privateOnly := range []bool{false, true} {
+		t.Run(fmt.Sprintf("support disabled by connector/private=%t", privateOnly), func(t *testing.T) {
+			t.Parallel()
+			m := newHandDrivenRecoveryManager(t)
+			m.SetAuthenticatedWebsocketSupport(true)
+			var dialled *connection
+			setup := &ConnectionSetup{
+				URL:           "ws" + server.URL[len("http"):] + "/authentication-disabled",
+				Handler:       func(context.Context, Connection, []byte) error { return nil },
+				Authenticated: privateOnly,
+				Connector: func(ctx context.Context, conn Connection) error {
+					dialled, _ = conn.(*connection)
+					t.Cleanup(func() { _ = conn.Shutdown() })
+					m.SetAuthenticatedWebsocketSupport(false)
+					return conn.Dial(ctx, dialer, nil, nil)
+				},
+				Authenticate: func(context.Context, Connection) error { return nil },
+			}
+			ws := &websocket{setup: setup, subscriptions: subscription.NewStore()}
+			err := m.createConnectAndSubscribe(t.Context(), ws, subscription.List{{Channel: "orders", Authenticated: true}})
+			require.ErrorIs(t, err, errFailedToAuthenticate, "private subscription must fail when support is disabled during dial")
+			require.NotNil(t, dialled, "connector must receive a managed socket")
+			assert.False(t, dialled.IsConnected(), "refused socket should be closed")
+			m.connectionManagerMu.RLock()
+			assert.Empty(t, m.connections, "refused socket should not stay tracked")
+			m.connectionManagerMu.RUnlock()
+			resetManagerForNextConnectAttempt(t, m)
+		})
+	}
+
+	t.Run("disabled private connection does not dial", func(t *testing.T) {
+		t.Parallel()
+		manager := NewManager()
+		ws := &websocket{setup: &ConnectionSetup{Authenticated: true}}
+		err := manager.createConnectAndSubscribe(t.Context(), ws, nil)
+		assert.ErrorIs(t, err, errFailedToAuthenticate, "disabled authentication should prevent a private connection")
+		assert.Empty(t, manager.connections, "disabled authentication should not register a socket")
+	})
 
 	t.Run("connection subscription limit overrides manager limit", func(t *testing.T) {
 		t.Parallel()

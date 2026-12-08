@@ -110,6 +110,7 @@ Neither eligibility check indicates that authenticated requests are ready to sen
 Channel refreshes apply public subscription changes to mixed setups awaiting recovery.
 Private subscriptions require successful authentication. A request-only setup awaiting
 login has no channels to refresh and contributes no authentication error to the flush.
-Disabling authenticated support closes its private socket on the next flush.
+Disabling authenticated support closes the sockets of setups marked `Authenticated`
+once a channel refresh reaches them.
 After authentication succeeds, the manager regenerates its current subscriptions
 so that recovery does not restore channels removed while authentication was down.
