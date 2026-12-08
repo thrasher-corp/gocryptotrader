@@ -932,6 +932,9 @@ func TestSubscribe(t *testing.T) {
 	// Live tests connect to Kraken from here, so the subtests above, served locally, are registered first to run even
 	// when it cannot be reached
 	ex := newTestExchange(t)
+	if ex.HTTPRecording {
+		t.Skip("the recorded replies are checked in mock mode")
+	}
 	server := new(mockSubscriptionServer)
 	var url string
 	if mockTests {
@@ -1437,8 +1440,8 @@ func TestWebsocketHandleData(t *testing.T) {
 
 	t.Run("private messages", func(t *testing.T) {
 		t.Parallel()
-		ex := newTestExchange(t)
-		seedTestAssetNames(ex)
+		// The balances messages start a balance refresh over REST, which the local server answers
+		ex := newAccountTestExchange(t, "/0/private/BalanceEx", `{"error":[],"result":{"ZUSD":{"balance":"50","hold_trade":"0"}}}`)
 		useTestCredentials(ex)
 		ex.Features.Enabled.FillsFeed = true
 		ex.Websocket.Fills.Setup(true, ex.Websocket.DataHandler)
@@ -1579,6 +1582,9 @@ func TestWebsocketHandleData(t *testing.T) {
 		require.True(t, ok, "a balances update must be relayed as its ledger entries")
 		assert.Equal(t, "ADKKFF-WEA5A-CNUBHG", entries[0].LedgerID, "the ledger entry should be relayed")
 		assert.IsType(t, []WebsocketLedgerEntry{}, got[8], "the second balances update should be relayed")
+		assertStoredSpotBalances(t, ex, accounts.CurrencyBalances{
+			currency.USD: {Currency: currency.USD, Total: 50, Free: 50, AvailableWithoutBorrow: 50},
+		}, "the balances messages should refresh the stored spot balances")
 	})
 	t.Run("messages it rejects", func(t *testing.T) {
 		t.Parallel()

@@ -436,6 +436,9 @@ func TestListFundingAddresses(t *testing.T) {
 	_, err = e.ListFundingAddresses(t.Context(), &FundingAddressesRequest{Scope: FundingScope{NetworkGroupID: fundingTestEVMGroup}, Cursor: "gqNrZXm-QUJTWEVNQS0zRlhRUy1UN1EyRkc"})
 	require.ErrorIs(t, err, errFundingCursorWithFilters, "ListFundingAddresses must reject a scope with a cursor")
 
+	if e.HTTPRecording {
+		t.Skip("the recorded replies are checked in mock mode")
+	}
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	for _, tc := range []struct {
 		name string
@@ -536,10 +539,13 @@ func TestListFundingAddresses(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			result, err := e.ListFundingAddresses(t.Context(), tc.req)
-			require.NoError(t, err, "ListFundingAddresses must not error")
 			if mockTests {
+				require.NoError(t, err, "ListFundingAddresses must not error")
 				assert.Equal(t, tc.exp, result, "ListFundingAddresses should decode every field")
 				return
+			}
+			if err != nil {
+				require.FailNow(t, "ListFundingAddresses must not error")
 			}
 			assert.NotNil(t, result.Addresses, "ListFundingAddresses should return addresses")
 		})

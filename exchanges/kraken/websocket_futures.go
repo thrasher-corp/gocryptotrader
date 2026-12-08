@@ -204,7 +204,7 @@ func (e *Exchange) manageFuturesSubGroup(ctx context.Context, conn websocket.Con
 			return fmt.Errorf("%s %s: %w", event, group, err)
 		}
 		if i >= len(answered) || len(reply.ProductIDs) > 1 || len(reply.ProductIDs) == 1 && (i >= len(req.ProductIDs) || reply.ProductIDs[0] != req.ProductIDs[i]) {
-			return fmt.Errorf("%s %s: %w: %s", event, group, errFuturesUnexpectedReply, raw)
+			return fmt.Errorf("%s %s: %w: event %q, feed %q, products %q, message %q", event, group, errFuturesUnexpectedReply, reply.Event, reply.Feed, reply.ProductIDs, reply.Message)
 		}
 		s := answered[i]
 		switch {
@@ -277,7 +277,11 @@ func (e *Exchange) wsFuturesHandleData(ctx context.Context, conn websocket.Conne
 		if event == wsFuturesEventInfo || conn.IncomingWithData(wsFuturesRequestSignature, respRaw) {
 			return nil
 		}
-		return fmt.Errorf("%w: %s", errFuturesUnexpectedReply, respRaw)
+		var reply wsFuturesEvent
+		if err := json.Unmarshal(respRaw, &reply); err != nil {
+			return fmt.Errorf("%w: event %q", errFuturesUnexpectedReply, event)
+		}
+		return fmt.Errorf("%w: event %q, feed %q, products %q, message %q", errFuturesUnexpectedReply, reply.Event, reply.Feed, reply.ProductIDs, reply.Message)
 	}
 	feed, err := jsonparser.GetUnsafeString(respRaw, "feed")
 	if err != nil {

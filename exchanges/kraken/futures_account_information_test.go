@@ -198,8 +198,12 @@ func TestGetFuturesPortfolioMarginParameters(t *testing.T) {
 	if !mockTests {
 		t.Skip("Kraken documents portfolio margining as available only in its pre-production environments")
 	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFuturesPortfolioMarginParameters(t.Context())
 	require.NoError(t, err, "GetFuturesPortfolioMarginParameters must not error")
+	if e.HTTPRecording {
+		return
+	}
 	exp := &FuturesPortfolioMarginParametersResponse{
 		CrossAssetNettingFactor:             0.5,
 		ExtremePriceShockMultiplier:         3,
@@ -233,11 +237,15 @@ func TestSimulateFuturesPortfolio(t *testing.T) {
 	if !mockTests {
 		t.Skip("Kraken documents portfolio margining as available only in its pre-production environments")
 	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.SimulateFuturesPortfolio(t.Context(), []FuturesSimulatedPosition{
 		{Instrument: futuresTestPair, Size: 0.5, EntryPrice: 81500},
 		{Instrument: futuresTradingTestOptionPair, Size: -2, EntryPrice: 1250.5},
 	})
 	require.NoError(t, err, "SimulateFuturesPortfolio must not error")
+	if e.HTTPRecording {
+		return
+	}
 	exp := &FuturesSimulatePortfolioResponse{
 		MaintenanceMargin: 2041.3,
 		InitialMargin:     4082.6,

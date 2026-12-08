@@ -43,8 +43,8 @@ func TestGetAffiliateDailyActivity(t *testing.T) {
 		})
 	}
 
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
 		// Kraken only serves the last 90 UTC days, so live requests ask for yesterday
 		result, err := e.GetAffiliateDailyActivity(t.Context(), &AffiliateDailyActivityRequest{ActivityDate: time.Now().AddDate(0, 0, -1)})
 		require.NoError(t, err, "GetAffiliateDailyActivity must not error")
@@ -195,7 +195,9 @@ func TestGetAffiliateDailyActivity(t *testing.T) {
 			t.Parallel()
 			result, err := e.GetAffiliateDailyActivity(t.Context(), tc.req)
 			require.NoError(t, err, "GetAffiliateDailyActivity must not error")
-			assert.Equal(t, tc.exp, result, "GetAffiliateDailyActivity should decode every field")
+			if !e.HTTPRecording {
+				assert.Equal(t, tc.exp, result, "GetAffiliateDailyActivity should decode every field")
+			}
 		})
 	}
 }

@@ -16,11 +16,11 @@ const (
 	futuresTestSubaccountUID    = "7f5c528e-2285-45f0-95f5-83d53d4bfcd2"
 )
 
-// futuresTestAccountUIDs returns the master account and subaccount UIDs a test acts on: the recorded ones in mock
-// tests, or the live account's and its first subaccount's, skipping when it has none
+// futuresTestAccountUIDs returns the master account and subaccount UIDs a test acts on: the recorded ones on replay,
+// or the live account's and its first subaccount's, skipping when it has none
 func futuresTestAccountUIDs(t *testing.T) (masterAccountUID, subaccountUID string) {
 	t.Helper()
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		return futuresTestMasterAccountUID, futuresTestSubaccountUID
 	}
 	result, err := e.GetFuturesSubaccounts(t.Context())
@@ -96,10 +96,13 @@ func TestGetFuturesSubaccountTradingStatus(t *testing.T) {
 	require.ErrorIs(t, err, errFuturesSubaccountUIDEmpty, "GetFuturesSubaccountTradingStatus must reject an empty subaccount UID")
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
-	_, subaccountUID := futuresTestAccountUIDs(t)
+	subaccountUID := futuresTestSubaccountUID
+	if !mockTests {
+		_, subaccountUID = futuresTestAccountUIDs(t)
+	}
 	result, err := e.GetFuturesSubaccountTradingStatus(t.Context(), subaccountUID)
 	require.NoError(t, err, "GetFuturesSubaccountTradingStatus must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, &FuturesSubaccountTradingStatusResponse{TradingEnabled: true}, result, "GetFuturesSubaccountTradingStatus should decode every field")
 	}
 }

@@ -277,6 +277,16 @@ func TestGetExtendedBalance(t *testing.T) {
 func TestGetCreditLines(t *testing.T) {
 	t.Parallel()
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+	if e.HTTPRecording {
+		// Kraken returns a null result to an account without credit lines
+		for _, multiplier := range []string{"base", "rebased"} {
+			_, err := e.GetCreditLines(t.Context(), &BalanceRequest{RebaseMultiplier: multiplier})
+			if err != nil {
+				assert.ErrorIsf(t, err, common.ErrNoResponse, "GetCreditLines should return %s credit lines or no response", multiplier)
+			}
+		}
+		return
+	}
 	result, err := e.GetCreditLines(t.Context(), &BalanceRequest{RebaseMultiplier: "base"})
 	require.NoError(t, err, "GetCreditLines must not error")
 	if mockTests {
@@ -1182,6 +1192,9 @@ func TestDeleteExportReport(t *testing.T) {
 
 func TestGetAPIKeyInfo(t *testing.T) {
 	t.Parallel()
+	if e.HTTPRecording {
+		t.Skip("the recorded replies are checked in mock mode")
+	}
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetAPIKeyInfo(t.Context(), &APIKeyInfoRequest{OneTimePassword: "123456"})
 	require.NoError(t, err, "GetAPIKeyInfo must not error")

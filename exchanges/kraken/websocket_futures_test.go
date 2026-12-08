@@ -3,6 +3,7 @@ package kraken
 import (
 	"context"
 	"encoding/base64"
+	"fmt"
 	"net/http"
 	"slices"
 	"strconv"
@@ -746,6 +747,44 @@ func TestWebsocketFuturesHandleData(t *testing.T) {
 		}
 	})
 
+	t.Run("unexpected events quoted by their fields", func(t *testing.T) {
+		t.Parallel()
+		ex := newTestExchange(t)
+		conn, err := ex.Websocket.CreateTestConnection(wsFuturesConnection)
+		require.NoError(t, err, "CreateTestConnection must not error")
+		for _, tc := range []struct {
+			name, msg, exp string
+		}{
+			{
+				name: "account feed acknowledgement",
+				msg:  `{"event":"subscribed","feed":"open_orders","api_key":"test-key","original_challenge":"` + futuresTestChallenge + `","signed_challenge":"test-signed-challenge"}`,
+				exp:  `event "subscribed", feed "open_orders", products [], message ""`,
+			},
+			{
+				name: "product feed acknowledgement",
+				msg:  `{"event":"unsubscribed","feed":"ticker","product_ids":["PF_XBTUSD","PF_ETHUSD"],"api_key":"test-key"}`,
+				exp:  `event "unsubscribed", feed "ticker", products ["PF_XBTUSD" "PF_ETHUSD"], message ""`,
+			},
+			{
+				name: "alert",
+				msg:  `{"event":"alert","message":"Bad request","api_key":"test-key"}`,
+				exp:  `event "alert", feed "", products [], message "Bad request"`,
+			},
+			{
+				name: "event it cannot decode",
+				msg:  `{"event":"subscribed","feed":"open_orders","product_ids":"PF_XBTUSD","api_key":"test-key"}`,
+				exp:  `event "subscribed"`,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				err := ex.wsFuturesHandleData(t.Context(), conn, []byte(tc.msg))
+				assert.ErrorIs(t, err, errFuturesUnexpectedReply, "wsFuturesHandleData should reject an event no request awaits")
+				assert.EqualError(t, err, errFuturesUnexpectedReply.Error()+": "+tc.exp, "wsFuturesHandleData should quote only the event, feed, products and message")
+			})
+		}
+	})
+
 	t.Run("unhandled messages", func(t *testing.T) {
 		t.Parallel()
 		ex := newTestExchange(t)
@@ -1049,11 +1088,13 @@ func TestManageFuturesSubGroup(t *testing.T) { //nolint:tparallel // its cases s
 		name, reply string
 		s           *subscription.Subscription
 		err         error
+		quoted      string
 	}{
-		{"error event", `{"event":"error","message":"Invalid product id"}`, tickerSub, errFuturesSubscriptionFailed},
-		{"product not requested", `{"event":"subscribed","feed":"ticker","product_ids":["PF_ETHUSD"]}`, tickerSub, errFuturesUnexpectedReply},
-		{"several products", `{"event":"subscribed","feed":"ticker","product_ids":["PF_XBTUSD","PF_ETHUSD"]}`, tickerSub, errFuturesUnexpectedReply},
-		{"product for a feed without products", `{"event":"subscribed","feed":"heartbeat","product_ids":["PF_XBTUSD"]}`, heartbeatSub, errFuturesUnexpectedReply},
+		{"error event", `{"event":"error","message":"Invalid product id"}`, tickerSub, errFuturesSubscriptionFailed, ""},
+		{"product not requested", `{"event":"subscribed","feed":"ticker","product_ids":["PF_ETHUSD"]}`, tickerSub, errFuturesUnexpectedReply, `event "subscribed", feed "ticker", products ["PF_ETHUSD"], message ""`},
+		{"several products", `{"event":"subscribed","feed":"ticker","product_ids":["PF_XBTUSD","PF_ETHUSD"]}`, tickerSub, errFuturesUnexpectedReply, `event "subscribed", feed "ticker", products ["PF_XBTUSD" "PF_ETHUSD"], message ""`},
+		{"product for a feed without products", `{"event":"subscribed","feed":"heartbeat","product_ids":["PF_XBTUSD"]}`, heartbeatSub, errFuturesUnexpectedReply, `event "subscribed", feed "heartbeat", products ["PF_XBTUSD"], message ""`},
+		{"product not requested with other fields", `{"event":"subscribed","feed":"ticker","product_ids":["PF_ETHUSD"],"message":"Subscribed","api_key":"test-key","original_challenge":"` + futuresTestChallenge + `","signed_challenge":"` + signed + `"}`, tickerSub, errFuturesUnexpectedReply, `event "subscribed", feed "ticker", products ["PF_ETHUSD"], message "Subscribed"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server.m.Lock()
@@ -1061,6 +1102,10 @@ func TestManageFuturesSubGroup(t *testing.T) { //nolint:tparallel // its cases s
 			server.m.Unlock()
 			err := ex.manageFuturesSubGroup(t.Context(), conn, wsFuturesEventUnsubscribe, subscription.List{tc.s})
 			assert.ErrorIsf(t, err, tc.err, "manageFuturesSubGroup should reject a reply with %s", tc.name)
+			if tc.quoted != "" {
+				exp := fmt.Sprintf("%s %s: %s: %s", wsFuturesEventUnsubscribe, subscription.List{tc.s}, tc.err, tc.quoted)
+				assert.EqualErrorf(t, err, exp, "manageFuturesSubGroup should quote only the event, feed, products and message of a reply with %s", tc.name)
+			}
 		})
 	}
 	server.m.Lock()

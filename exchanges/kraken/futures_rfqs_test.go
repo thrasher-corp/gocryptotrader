@@ -92,7 +92,7 @@ func TestGetFuturesRFQ(t *testing.T) {
 	}
 	result, err := e.GetFuturesRFQ(t.Context(), uid)
 	require.NoError(t, err, "GetFuturesRFQ must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &FuturesRFQResponse{
 			RFQ: FuturesRFQ{
 				UID:       uid,

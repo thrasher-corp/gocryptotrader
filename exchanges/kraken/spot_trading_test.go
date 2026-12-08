@@ -711,6 +711,9 @@ func TestCancelOrderBatch(t *testing.T) {
 
 func TestGetWebsocketToken(t *testing.T) {
 	t.Parallel()
+	if e.HTTPRecording {
+		t.Skip("the recorded replies are checked in mock mode")
+	}
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetWebsocketToken(t.Context())
 	require.NoError(t, err, "GetWebsocketToken must not error")

@@ -11,10 +11,13 @@ import (
 
 func TestCheckFuturesAPIKey(t *testing.T) {
 	t.Parallel()
+	if e.HTTPRecording {
+		t.Skip("the recorded replies are checked in mock mode")
+	}
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.CheckFuturesAPIKey(t.Context())
-	require.NoError(t, err, "CheckFuturesAPIKey must not error")
 	if mockTests {
+		require.NoError(t, err, "CheckFuturesAPIKey must not error")
 		exp := &FuturesCheckAPIKeyResponse{
 			APIKey:            "mock-api-key",
 			AccountUID:        futuresTestMasterAccountUID,
@@ -28,5 +31,8 @@ func TestCheckFuturesAPIKey(t *testing.T) {
 		return
 	}
 	// The key is a credential, so the test checks the account rather than printing the key in a failure
+	if err != nil {
+		require.FailNow(t, "CheckFuturesAPIKey must not error")
+	}
 	assert.NotEmpty(t, result.AccountUID, "CheckFuturesAPIKey should return the key's account")
 }
