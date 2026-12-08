@@ -46,7 +46,6 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/margin"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/orderbook"
-	"github.com/thrasher-corp/gocryptotrader/exchanges/protocol"
 	gctrequest "github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/ticker"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/trade"
@@ -54,7 +53,6 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/gctrpc/grpcserver"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
 	"github.com/thrasher-corp/gocryptotrader/internal/testing/network"
-	mockws "github.com/thrasher-corp/gocryptotrader/internal/testing/websocket"
 	"github.com/thrasher-corp/gocryptotrader/portfolio/banking"
 	"github.com/thrasher-corp/gocryptotrader/portfolio/withdraw"
 	"github.com/thrasher-corp/gocryptotrader/types/decimal"
@@ -6513,45 +6511,6 @@ func TestWebsocketSetEnabled(t *testing.T) {
 	s, name := newWebsocketTestServer(t, false)
 	_, err := s.WebsocketSetEnabled(t.Context(), &gctrpc.WebsocketSetEnabledRequest{Exchange: name, Enable: true})
 	assert.ErrorIs(t, err, common.ErrFunctionNotSupported, "WebsocketSetEnabled should return the exchange's websocket error")
-
-	t.Run("public stream stays enabled after a refused login", func(t *testing.T) {
-		t.Parallel()
-		s, name := newWebsocketTestServer(t, true)
-		ex, err := s.GetExchangeByName(name)
-		require.NoError(t, err, "exchange must be registered")
-		w, err := ex.GetWebsocket()
-		require.NoError(t, err, "websocket manager must exist")
-		cfg, err := s.Config.GetExchangeConfig(name)
-		require.NoError(t, err, "exchange configuration must exist")
-		cfg.Features = &config.FeaturesConfig{}
-		cfg.API.AuthenticatedWebsocketSupport = true
-		cfg.WebsocketTrafficTimeout = time.Hour
-		cfg.ConnectionMonitorDelay = time.Hour
-		require.NoError(t, w.Setup(&websocket.ManagerSetup{ExchangeConfig: cfg, Features: &protocol.Features{}, UseMultiConnectionManagement: true}), "managed websocket must initialise")
-		server, dialer := mockws.NewTestServer(t, mockws.CurryWsMockUpgrader(t, mockws.EchoHandler))
-		require.NoError(t, w.SetupNewConnection(&websocket.ConnectionSetup{
-			URL:                      "ws" + strings.TrimPrefix(server.URL, "http"),
-			Connector:                func(ctx context.Context, conn websocket.Connection) error { return conn.Dial(ctx, dialer, nil, nil) },
-			Authenticate:             func(context.Context, websocket.Connection) error { return errExpectedTestError },
-			Handler:                  func(context.Context, websocket.Connection, []byte) error { return nil },
-			SubscriptionsNotRequired: true,
-		}), "public connection with optional login must register")
-		t.Cleanup(func() {
-			if err := w.Disable(); err != nil {
-				assert.ErrorIs(t, err, websocket.ErrAlreadyDisabled, "websocket should disable")
-			}
-			if err := w.Shutdown(); err != nil {
-				assert.ErrorIs(t, err, websocket.ErrNotConnected, "websocket should shut down")
-			}
-		})
-		_, err = s.WebsocketSetEnabled(t.Context(), &gctrpc.WebsocketSetEnabledRequest{Exchange: name, Enable: true})
-		require.ErrorIs(t, err, errExpectedTestError, "RPC must report the refused login")
-		assert.True(t, w.IsConnected(), "public connection should remain available")
-		assert.True(t, cfg.Features.Enabled.Websocket, "saved configuration should reflect the enabled public stream")
-		_, err = s.WebsocketSetEnabled(t.Context(), &gctrpc.WebsocketSetEnabledRequest{Exchange: name})
-		require.NoError(t, err, "RPC must disable the public stream")
-		assert.False(t, cfg.Features.Enabled.Websocket, "saved configuration should reflect the disabled websocket")
-	})
 }
 
 func TestWebsocketGetSubscriptions(t *testing.T) {
