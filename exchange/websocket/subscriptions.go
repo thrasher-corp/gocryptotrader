@@ -353,7 +353,9 @@ func (m *Manager) flushChannels(ctx context.Context) error {
 		if err := m.scaleConnectionsToSubscriptions(ctx, ws, newSubs); err != nil {
 			ws.retry = ws.retry || errors.Is(err, common.ErrFatal)
 			subscriptionError = common.AppendError(subscriptionError, fmt.Errorf("[%s]: %w", ws.setup.URL, err))
+			continue
 		}
+		ws.retry = false // A successful refresh can complete a pending recovery before the next monitor cycle.
 	}
 	return subscriptionError
 }

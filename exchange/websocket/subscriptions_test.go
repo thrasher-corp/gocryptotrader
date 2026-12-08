@@ -917,13 +917,15 @@ func TestFlushChannels(t *testing.T) {
 		t.Parallel()
 		// The error rows fail the flush after it has reconnected "dropped", so its report must still go out
 		for _, tc := range []struct {
-			name          string
-			otherGenErr   error // Returned by the later setup's generator during the flush
-			droppedGenErr error // Returned with the reconnected setup's subscriptions during the flush
-			droppedSubErr error // Returned by the reconnected setup's subscriber during the flush
-			errIs         error
+			name              string
+			refuseReplacement bool
+			otherGenErr       error // Returned by the later setup's generator during the flush
+			droppedGenErr     error // Returned with the reconnected setup's subscriptions during the flush
+			droppedSubErr     error // Returned by the reconnected setup's subscriber during the flush
+			errIs             error
 		}{
 			{name: "clean flush"},
+			{name: "flush recovers a pending dial", refuseReplacement: true},
 			{name: "a later setup's partial generation error", otherGenErr: ErrSubscriptionPartial, errIs: ErrSubscriptionPartial},
 			{name: "a later setup's fatal generation error", otherGenErr: errDastardlyReason, errIs: errDastardlyReason},
 			{name: "the reconnected setup's own partial generation error", droppedGenErr: ErrSubscriptionPartial, errIs: ErrSubscriptionPartial},
@@ -948,9 +950,14 @@ func TestFlushChannels(t *testing.T) {
 						require.NoError(t, ws.SetupNewConnection(&ConnectionSetup{
 							URL:           wsURL,
 							MessageFilter: filter,
-							Connector:     func(ctx context.Context, conn Connection) error { return conn.Dial(ctx, dialer, nil, nil) },
+							Connector: func(ctx context.Context, conn Connection) error {
+								if filter == "dropped" && tc.refuseReplacement && dropped.Load() {
+									return errDastardlyReason
+								}
+								return conn.Dial(ctx, dialer, nil, nil)
+							},
 							GenerateSubscriptions: func(context.Context) (subscription.List, error) {
-								if filter == "dropped" && dropped.Load() {
+								if filter == "dropped" && dropped.Load() && !tc.refuseReplacement {
 									return nil, nil
 								}
 								if flushing.Load() {
@@ -989,11 +996,17 @@ func TestFlushChannels(t *testing.T) {
 					}
 
 					require.NoError(t, ws.Connect(t.Context()), "Connect must not error")
-					dropped.Store(true) // Its next connect generates no subscriptions, so the reconnect leaves it without a connection
-					ws.ReadMessageErrors <- fmt.Errorf("%w: first fault", errConnectionFault)
+					dropped.Store(true) // Leave this setup without a connection until the flush.
+					dropSocket := func() {
+						conn, err := ws.GetConnection("dropped")
+						require.NoError(t, err, "the route must have an active socket before the fault")
+						require.NoError(t, conn.Shutdown(), "the test socket must disconnect")
+						ws.ReadMessageErrors <- errConnectionFault
+					}
+					dropSocket()
 					lost, restored := reports()
-					require.ElementsMatch(t, []any{"kept", "dropped", "other"}, lost, "every setup must be reported lost")
-					require.ElementsMatch(t, []any{"kept", "other"}, restored, "only the setups holding a connection must be reported restored")
+					require.ElementsMatch(t, []any{"dropped"}, lost, "only the disconnected setup must be reported lost")
+					require.Empty(t, restored, "a setup without a replacement must stay down")
 
 					time.Sleep(10 * time.Second)
 					dropped.Store(false)
@@ -1005,10 +1018,10 @@ func TestFlushChannels(t *testing.T) {
 					assert.Equal(t, "dropped", up.MessageFilter, "the flush should report the setup it reconnected")
 					assert.Equal(t, 10*time.Second, up.Downtime, "the restore should count the time the setup was down")
 
-					ws.ReadMessageErrors <- fmt.Errorf("%w: second fault", errConnectionFault)
+					dropSocket()
 					lost, restored = reports()
-					assert.ElementsMatch(t, []any{"kept", "dropped", "other"}, lost, "every setup should be reported lost again")
-					assert.ElementsMatch(t, []any{"kept", "dropped", "other"}, restored, "every setup should be reported restored again")
+					assert.ElementsMatch(t, []any{"dropped"}, lost, "only the disconnected setup should be reported lost again")
+					assert.ElementsMatch(t, []any{"dropped"}, restored, "only the recovered setup should be reported restored again")
 				})
 			})
 		}

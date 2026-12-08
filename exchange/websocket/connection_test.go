@@ -115,3 +115,104 @@ func TestDialHandshakeTimeout(t *testing.T) {
 		assert.Equal(t, []string{"proxy.invalid:80"}, dialled, "Dial should connect through the configured proxy")
 	})
 }
+
+func TestTrafficCheckInterval(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name                        string
+		configured, heartbeat, want time.Duration
+		requestOnly, allowIdle      bool
+	}{
+		{name: "public data", configured: time.Minute, want: time.Minute},
+		{name: "periodic probe on quiet request route", configured: time.Second, heartbeat: 20 * time.Second, requestOnly: true, want: 40 * time.Second},
+		{name: "longer configured interval", configured: time.Minute, heartbeat: 20 * time.Second, want: time.Minute},
+		{name: "request only without heartbeat", configured: time.Minute, requestOnly: true},
+		{name: "passive private feed", configured: time.Minute, allowIdle: true},
+		{name: "explicit opt out with heartbeat", configured: time.Minute, heartbeat: time.Second, allowIdle: true},
+		{name: "no configured timeout", heartbeat: time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			c := &connection{}
+			c.probeInterval.Store(int64(tc.heartbeat))
+			got := c.trafficCheckInterval(&ConnectionSetup{AllowIdle: tc.allowIdle, SubscriptionsNotRequired: tc.requestOnly}, tc.configured)
+			assert.Equal(t, tc.want, got, "the interval should reflect the setup's expected inbound traffic")
+		})
+	}
+}
+
+func TestObserveControlTraffic(t *testing.T) {
+	t.Parallel()
+	c := &connection{Traffic: make(chan struct{}, 1)}
+	var received []string
+	handle := c.observeControlTraffic(func(message string) error {
+		received = append(received, message)
+		return errDastardlyReason
+	})
+	require.ErrorIs(t, handle("first"), errDastardlyReason, "the control handler error must propagate")
+	require.ErrorIs(t, handle("second"), errDastardlyReason, "a pending signal must allow subsequent control frames through")
+	assert.Equal(t, []string{"first", "second"}, received, "the existing handler should receive both payloads")
+	assert.True(t, signalReceived(c.Traffic), "control frames should count towards liveness")
+}
+
+func TestConnectionMonitorTraffic(t *testing.T) {
+	t.Parallel()
+	for _, stop := range []bool{false, true} {
+		name := "quiet socket reports a fault"
+		if stop {
+			name = "retired socket releases its monitor"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				c := &connection{Traffic: make(chan struct{}, 1), shutdown: make(chan struct{}), readMessageErrors: make(chan error, 1)}
+				c.setConnectedStatus(true)
+				c.Traffic <- struct{}{}
+				done := make(chan struct{})
+				go func() {
+					c.monitorTraffic(time.Second)
+					close(done)
+				}()
+				time.Sleep(time.Second)
+				synctest.Wait()
+				assert.True(t, c.IsConnected(), "recent traffic should keep the socket connected")
+				if stop {
+					close(c.shutdown)
+				}
+				time.Sleep(time.Second)
+				synctest.Wait()
+				select {
+				case <-done:
+				default:
+					require.FailNow(t, "the traffic monitor must exit")
+				}
+				if stop {
+					assert.Empty(t, c.readMessageErrors, "retirement should suppress fault reporting")
+					return
+				}
+				require.Len(t, c.readMessageErrors, 1, "the quiet socket must report a fault")
+				err := <-c.readMessageErrors
+				assert.ErrorIs(t, err, errTrafficTimeout, "the fault should identify the idle timeout")
+				assert.ErrorIs(t, err, errConnectionFault, "the fault should trigger connection recovery")
+			})
+		})
+	}
+}
+
+func TestReportConnectionFault(t *testing.T) {
+	t.Parallel()
+	c := &connection{URL: "wss://example.invalid/private?token=test-token", readMessageErrors: make(chan error, 1)}
+	c.setConnectedStatus(true)
+	c.reportConnectionFault(errDastardlyReason)
+	c.reportConnectionFault(errTrafficTimeout)
+	require.Len(t, c.readMessageErrors, 1, "concurrent fault sources must report once")
+	err := <-c.readMessageErrors
+	assert.ErrorIs(t, err, errConnectionFault, "a failed socket should request recovery")
+	assert.ErrorIs(t, err, errDastardlyReason, "the fault should preserve the original cause")
+	assert.NotContains(t, err.Error(), "test-token", "fault reporting should omit URL credentials")
+	assert.False(t, c.IsConnected(), "the failed socket should stop accepting requests")
+	c.readMessageErrors <- errDastardlyReason
+	c.setConnectedStatus(true)
+	c.reportConnectionFault(errTrafficTimeout)
+	assert.False(t, c.IsConnected(), "a full notification channel should still leave the socket available for the recovery scan")
+}

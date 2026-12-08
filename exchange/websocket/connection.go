@@ -79,6 +79,9 @@ type ConnectionSetup struct {
 	// limit differs from the manager's. Zero uses the manager's MaxSubscriptionsPerConnection. Multi-connection
 	// management only; SetupNewConnection rejects a positive value otherwise.
 	MaxSubscriptions int
+	// AllowIdle disables idle expiry on managed routes where neither data nor a heartbeat is guaranteed.
+	// Request-only routes without a periodic heartbeat already allow silence. Read faults still trigger recovery.
+	AllowIdle bool
 
 	// URL defines the websocket server URL to connect to
 	URL string
@@ -131,6 +134,7 @@ type connection struct {
 	connected            atomic.Bool
 	establishing         atomic.Bool
 	fault                atomic.Pointer[error]          // Preserve the cause when simultaneous read notifications coalesce.
+	probeInterval        atomic.Int64                   // interval of the outgoing periodic heartbeat installed by the connector
 	writeControl         sync.Mutex                     // Gorilla websocket does not allow more than one goroutine to utilise write methods
 	RateLimit            *request.RateLimiterWithWeight // RateLimit is a rate limiter for the connection itself
 	RateLimitDefinitions request.RateLimitDefinitions   // RateLimitDefinitions contains the rate limiters shared between WebSocket and REST connections
@@ -186,6 +190,7 @@ func (c *connection) Dial(ctx context.Context, dialer *gws.Dialer, headers http.
 	case c.Traffic <- struct{}{}:
 	default:
 	}
+	c.fault.Store(nil)
 	c.setConnectedStatus(true)
 	return nil
 }
@@ -261,6 +266,9 @@ func (c *connection) SetupPingHandler(epl request.EndpointLimit, handler PingHan
 		})
 		return
 	}
+	if handler.MessageType == gws.PingMessage || handler.MessageType == gws.TextMessage || handler.MessageType == gws.BinaryMessage {
+		c.probeInterval.Store(int64(handler.Delay))
+	}
 	c.Wg.Go(func() {
 		for {
 			select {
@@ -290,28 +298,7 @@ func (c *connection) IsConnected() bool {
 func (c *connection) ReadMessage() Response {
 	mType, resp, err := c.Connection.ReadMessage()
 	if err != nil {
-		// If any error occurs, a Response{Raw: nil, Type: 0} is returned, causing the
-		// reader routine to exit. This leaves the connection without an active reader,
-		// leading to potential buffer issue from the ongoing websocket writes.
-		// Such errors are passed to `c.readMessageErrors` when the connection is active.
-		// The `connectionMonitor` handles these errors by flushing the buffer, reconnecting,
-		// and resubscribing to the websocket to restore the connection.
-		cause := fmt.Errorf("%w: %w", errConnectionFault, err)
-		c.fault.Store(&cause)
-		if c.setConnectedStatus(false) {
-			// NOTE: When c.setConnectedStatus() returns true the underlying
-			// state was changed and this infers that the connection was
-			// externally closed and an error is reported else Shutdown()
-			// method on WebsocketConnection type has been called and can
-			// be skipped.
-			select {
-			case c.readMessageErrors <- fmt.Errorf("%w: %w (%q)", err, errConnectionFault, c.URL):
-			default:
-				// bypass if there is no receiver, as this stops it returning
-				// when shutdown is called.
-				log.Warnf(log.WebsocketMgr, "%s failed to relay error: %v", c.ExchangeName, err)
-			}
-		}
+		c.reportConnectionFault(err)
 		return Response{}
 	}
 
@@ -335,6 +322,62 @@ func (c *connection) ReadMessage() Response {
 		log.Debugf(log.WebsocketMgr, "%v %v: Message received: %v", c.ExchangeName, removeURLQueryString(c.URL), string(standardMessage))
 	}
 	return Response{Raw: standardMessage, Type: mType}
+}
+
+// trafficCheckInterval uses the exchange timeout with a floor of two heartbeat intervals, so the
+// peer has time to answer even if its cadence is slower than the configured traffic check.
+func (c *connection) trafficCheckInterval(setup *ConnectionSetup, timeout time.Duration) time.Duration {
+	interval := time.Duration(c.probeInterval.Load())
+	if timeout <= 0 || setup.AllowIdle || (setup.SubscriptionsNotRequired && interval <= 0) {
+		return 0
+	}
+	// Retain at least one interval even when doubling an unusually large duration overflows.
+	return max(timeout, 2*interval, interval)
+}
+
+func (c *connection) observeControlTraffic(handle func(string) error) func(string) error {
+	return func(message string) error {
+		select {
+		case c.Traffic <- struct{}{}:
+		default:
+		}
+		return handle(message)
+	}
+}
+
+// monitorTraffic expires this socket after a full sampling window with no inbound frames.
+// Retiring it stops the monitor even if its replacement has already connected.
+func (c *connection) monitorTraffic(timeout time.Duration) {
+	ticker := time.NewTicker(timeout)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-c.shutdown:
+			return
+		case <-ticker.C:
+			if !signalReceived(c.Traffic) {
+				c.reportConnectionFault(fmt.Errorf("%w for %s", errTrafficTimeout, timeout))
+				return
+			}
+		}
+	}
+}
+
+func (c *connection) reportConnectionFault(err error) {
+	if !c.IsConnected() {
+		return
+	}
+	cause := fmt.Errorf("%w: %w (%q)", err, errConnectionFault, removeURLQueryString(c.URL))
+	c.fault.CompareAndSwap(nil, &cause)
+	if !c.setConnectedStatus(false) {
+		return // The socket was retired, or another observer already reported its failure.
+	}
+	select {
+	case c.readMessageErrors <- cause:
+	default:
+		// Managed connections are also checked on the next monitor cycle.
+		log.Warnf(log.WebsocketMgr, "%s failed to relay error: %v", c.ExchangeName, err)
+	}
 }
 
 // parseBinaryResponse decompresses GZIP frames and returns all other payloads unchanged
@@ -362,13 +405,16 @@ func parseBinaryResponse(resp []byte) ([]byte, error) {
 // deadline that any write starting meanwhile clears. Taking writeControl afterwards waits for a write in progress to
 // return, so a reconnect cannot replace c.Connection underneath it.
 func (c *connection) Shutdown() error {
-	if c != nil && c.cancel != nil {
-		c.cancel()
-	}
-	if c == nil || c.Connection == nil {
-		return nil // Allow Shutdown to be called during early startup/teardown when the socket hasn't been created yet.
+	if c == nil {
+		return nil
 	}
 	c.setConnectedStatus(false)
+	if c.cancel != nil {
+		c.cancel()
+	}
+	if c.Connection == nil {
+		return nil // A connector may fail before it dials.
+	}
 	conn := c.Connection.NetConn()
 	if tlsConn, ok := conn.(*tls.Conn); ok {
 		conn = tlsConn.NetConn()

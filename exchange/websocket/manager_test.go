@@ -1393,13 +1393,11 @@ func TestConnectStartsTrafficMonitorOnceConnected(t *testing.T) {
 		connectorErr = nil
 		require.NoError(t, ws.Connect(t.Context()), "Connect must not error")
 
-		// Traffic arrives well inside the timeout, which a single traffic monitor accepts indefinitely
+		connections := ws.snapshotManagedConnections(ws.connectionManager[0])
+		require.Len(t, connections, 1, "the successful attempt must create one socket")
 		for range 5 {
+			require.NoError(t, connections[0].SendRawMessage(t.Context(), request.Unset, gws.TextMessage, []byte("echo")), "the original socket must accept another message")
 			time.Sleep(ws.trafficTimeout * 6 / 10)
-			select {
-			case ws.TrafficAlert <- struct{}{}:
-			default:
-			}
 		}
 		synctest.Wait()
 		assert.True(t, ws.IsConnected(), "IsConnected should return true while traffic keeps arriving after failed connection attempts")
@@ -1612,6 +1610,13 @@ func TestRepairManagedConnections(t *testing.T) {
 			assert.Same(t, restored[2], current[1], "the second batch should keep its connection")
 			assert.NotNil(t, current[2].Subscriptions().Get(&subscription.Subscription{Channel: "first"}), "the replacement should own the lost subscription")
 
+			loss := requireConnectionReport[ConnectionLost](t, m)
+			require.Len(t, loss.Subscriptions, 1, "the outage must identify only the affected batch")
+			assert.Same(t, configured[0], loss.Subscriptions[0], "the outage should carry the lost subscription")
+			assert.ErrorIs(t, loss.Err, errConnectionFault, "the report should retain the connection fault")
+			up := requireConnectionReport[ConnectionRestored](t, m)
+			assert.Len(t, up.Subscriptions, 3, "the restored setup should report its current subscriptions")
+
 			m.ReadMessageErrors <- errConnectionFault
 			synctest.Wait()
 			assert.Equal(t, int64(5), attempts.Load(), "a late fault should leave the replacements alone")
@@ -1625,6 +1630,145 @@ func TestRepairManagedConnections(t *testing.T) {
 			require.Len(t, recovered, 3, "the monitor must restore both sockets without notifications")
 			assert.Same(t, current[2], recovered[0], "the active batch should survive both losses")
 			assert.Equal(t, int64(7), attempts.Load(), "only the two lost sockets should be redialled")
+		})
+	})
+
+	t.Run("traffic on a sibling batch does not mask a stalled socket", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			url, dialer, _ := newConnectionCountingServer(t)
+			m := newRetryTestManager(t, true, url, dialer)
+			m.MaxSubscriptionsPerConnection = 1
+			m.connectionMonitorDelay = 100 * time.Millisecond
+			ws := m.connectionManager[0]
+			subscriptions := subscription.List{{Channel: "active"}, {Channel: "silent"}}
+			ws.setup.GenerateSubscriptions = func(context.Context) (subscription.List, error) { return subscriptions, nil }
+			require.NoError(t, m.Connect(t.Context()), "both batches must connect")
+			original := m.snapshotManagedConnections(ws)
+			require.Len(t, original, 2, "the setup must own two sockets")
+			for range 24 {
+				require.NoError(t, original[0].SendRawMessage(t.Context(), request.Unset, gws.TextMessage, []byte("echo")), "the healthy socket must continue to carry traffic")
+				time.Sleep(m.trafficTimeout / 4)
+				synctest.Wait()
+				conns := m.snapshotManagedConnections(ws)
+				if len(conns) == 2 && conns[1] != original[1] {
+					break
+				}
+			}
+			restored := m.snapshotManagedConnections(ws)
+			require.Len(t, restored, 2, "both batches must have a socket after recovery")
+			assert.Same(t, original[0], restored[0], "the active sibling should keep its original socket")
+			assert.NotSame(t, original[1], restored[1], "the silent sibling should have a replacement socket")
+			assert.Same(t, subscriptions[0], original[0].Subscriptions().Get(subscriptions[0]), "the healthy socket should retain its subscription")
+			assert.Same(t, subscriptions[1], restored[1].Subscriptions().Get(subscriptions[1]), "the replacement should own the lost subscription")
+			assert.Empty(t, original[1].Subscriptions().List(), "the retired socket should release its subscription")
+		})
+	})
+
+	for _, tc := range []struct {
+		name  string
+		frame int
+	}{
+		{name: "server ping", frame: gws.PingMessage},
+		{name: "server pong", frame: gws.PongMessage},
+	} {
+		t.Run(tc.name+" keeps an otherwise quiet socket alive", func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				mock, dialer := mockws.NewTestServer(t, mockws.CurryWsMockUpgrader(t, func(_ testing.TB, msg []byte, peer *gws.Conn) error {
+					return peer.WriteControl(tc.frame, msg, time.Now().Add(time.Second))
+				}))
+				m := newRetryTestManager(t, true, "ws"+mock.URL[len("http"):]+"/ws", dialer)
+				require.NoError(t, m.Connect(t.Context()), "the managed socket must connect")
+				ws := m.connectionManager[0]
+				conns := m.snapshotManagedConnections(ws)
+				require.Len(t, conns, 1, "one socket must be available")
+				for range 20 {
+					require.NoError(t, conns[0].SendRawMessage(t.Context(), request.Unset, gws.TextMessage, []byte("probe")), "the socket must still accept writes")
+					time.Sleep(m.trafficTimeout / 4)
+					synctest.Wait()
+				}
+				current := m.snapshotManagedConnections(ws)
+				require.Len(t, current, 1, "one socket must still be available")
+				assert.Same(t, conns[0], current[0], "control traffic should keep the original socket alive")
+			})
+		})
+	}
+
+	for _, tc := range []struct {
+		name        string
+		requestOnly bool
+		allowIdle   bool
+	}{
+		{name: "request-only socket", requestOnly: true},
+		{name: "quiet private event stream", allowIdle: true},
+	} {
+		t.Run(tc.name+" tolerates silence and recovers a read fault", func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				url, dialer, _ := newConnectionCountingServer(t)
+				m := newRetryTestManager(t, true, url, dialer)
+				ws := m.connectionManager[0]
+				ws.setup.SubscriptionsNotRequired = tc.requestOnly
+				ws.setup.AllowIdle = tc.allowIdle
+				require.NoError(t, m.Connect(t.Context()), "the quiet route must connect")
+				conns := m.snapshotManagedConnections(ws)
+				require.Len(t, conns, 1, "one socket must be available")
+				time.Sleep(5*m.trafficTimeout + m.connectionMonitorDelay)
+				synctest.Wait()
+				current := m.snapshotManagedConnections(ws)
+				require.Len(t, current, 1, "the route must remain connected")
+				require.Same(t, conns[0], current[0], "absence of events must leave the original socket connected")
+				conn, ok := conns[0].(*connection)
+				require.True(t, ok, "the route must have a managed connection")
+				require.NoError(t, conn.Connection.Close(), "closing the transport must wake the reader")
+				synctest.Wait()
+				current = m.snapshotManagedConnections(ws)
+				require.Len(t, current, 1, "the lost socket must be replaced")
+				assert.NotSame(t, conns[0], current[0], "allowing idle traffic should preserve read fault recovery")
+			})
+		})
+	}
+
+	t.Run("request-only socket waits for its heartbeat then detects missing replies", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			var silent atomic.Bool
+			var unanswered atomic.Int64
+			mock, dialer := mockws.NewTestServer(t, mockws.CurryWsMockUpgrader(t, func(_ testing.TB, _ []byte, peer *gws.Conn) error {
+				if silent.Load() {
+					unanswered.Add(1)
+					return nil
+				}
+				return peer.WriteMessage(gws.TextMessage, []byte("pong"))
+			}))
+			m := newRetryTestManager(t, true, "ws"+mock.URL[len("http"):]+"/ws", dialer)
+			ws := m.connectionManager[0]
+			ws.setup.SubscriptionsNotRequired = true
+			interval := 3 * m.trafficTimeout
+			dial := ws.setup.Connector
+			ws.setup.Connector = func(ctx context.Context, c Connection) error {
+				if err := dial(ctx, c); err != nil {
+					return err
+				}
+				c.SetupPingHandler(request.Unset, PingHandler{Delay: interval, MessageType: gws.TextMessage, Message: []byte("ping")})
+				return nil
+			}
+			require.NoError(t, m.Connect(t.Context()), "the request route must connect")
+			conns := m.snapshotManagedConnections(ws)
+			require.Len(t, conns, 1, "one request socket must be available")
+			time.Sleep(5*interval + m.trafficTimeout/2)
+			synctest.Wait()
+			current := m.snapshotManagedConnections(ws)
+			require.Len(t, current, 1, "the route must remain connected between pongs")
+			require.Same(t, conns[0], current[0], "the socket must tolerate a heartbeat interval longer than the traffic timeout")
+			silent.Store(true)
+			time.Sleep(5*interval + m.connectionMonitorDelay)
+			synctest.Wait()
+			current = m.snapshotManagedConnections(ws)
+			require.Len(t, current, 1, "the request route must recover")
+			assert.Positive(t, unanswered.Load(), "the peer should have received probes while withholding replies")
+			assert.NotSame(t, conns[0], current[0], "successful outbound probes should not mask missing replies")
 		})
 	})
 }
@@ -3217,16 +3361,31 @@ func TestConnectionReports(t *testing.T) {
 			require.NoError(t, ws.Connect(t.Context()), "Connect must not error")
 			requireNoConnectionReport(t, ws)
 
-			// No traffic arrives, so the traffic monitor must report every setup down, and the connection monitor must
-			// reconnect and report them up once subscribed again.
-			for range filters {
-				down := requireConnectionReport[ConnectionLost](t, ws)
-				assert.ErrorIs(t, down.Err, errTrafficTimeout, "the down should carry the traffic timeout")
-				assert.Equal(t, wsURL, down.URL, "the down should name the setup URL")
+			// Socket monitors may report their outages in different cycles. Each restoration must
+			// follow the matching loss, independent of when the other setup times out.
+			lost := make(map[any]bool)
+			restored := make(map[any]bool)
+			for range 2 * len(filters) {
+				select {
+				case payload := <-ws.DataHandler.C:
+					switch report := payload.Data.(type) {
+					case ConnectionLost:
+						assert.ErrorIs(t, report.Err, errTrafficTimeout, "the loss should carry the traffic timeout")
+						assert.Equal(t, wsURL, report.URL, "the loss should identify the setup URL")
+						lost[report.MessageFilter] = true
+					case ConnectionRestored:
+						assert.True(t, lost[report.MessageFilter], "the loss should precede the matching restoration")
+						assert.Equal(t, wsURL, report.URL, "the restoration should identify the setup URL")
+						restored[report.MessageFilter] = true
+					default:
+						require.FailNowf(t, "unexpected report", "got %T", report)
+					}
+				case <-time.After(time.Minute):
+					require.FailNow(t, "the timeout reports must arrive")
+				}
 			}
-			for range filters {
-				up := requireConnectionReport[ConnectionRestored](t, ws)
-				assert.Equal(t, wsURL, up.URL, "the up should name the same URL as the down")
+			for _, filter := range filters {
+				assert.True(t, restored[filter], "each silent setup should be restored")
 			}
 		})
 	})

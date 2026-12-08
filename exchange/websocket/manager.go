@@ -113,9 +113,9 @@ type Manager struct {
 	ShutdownC                     chan struct{}
 	Wg                            sync.WaitGroup
 	Orderbook                     orderbookmanager.Orderbook
-	Trade                         trade.Trade // Trade is a notifier for trades
-	Fills                         fill.Fills  // Fills is a notifier for fills
-	TrafficAlert                  chan struct{}
+	Trade                         trade.Trade   // Trade is a notifier for trades
+	Fills                         fill.Fills    // Fills is a notifier for fills
+	TrafficAlert                  chan struct{} // Shared inbound activity for legacy connectors.
 	ReadMessageErrors             chan error
 	Conn                          Connection // Public connection
 	AuthConn                      Connection // Authenticated Private connection
@@ -343,7 +343,7 @@ func (m *Manager) SetupNewConnection(c *ConnectionSetup) error {
 	if m.exchangeName == "" {
 		return fmt.Errorf("%w: %w", errConnSetup, errExchangeConfigNameEmpty)
 	}
-	if m.TrafficAlert == nil {
+	if !m.useMultiConnectionManagement && m.TrafficAlert == nil {
 		return fmt.Errorf("%w: %w", errConnSetup, errTrafficAlertNil)
 	}
 	if m.ReadMessageErrors == nil {
@@ -420,10 +420,12 @@ func (m *Manager) createConnectionFromSetup(c *ConnectionSetup) *connection {
 		connectionURL = c.URL
 	}
 	match := m.Match
+	traffic := m.TrafficAlert
 	if m.useMultiConnectionManagement {
 		// If we are using multi connection management, we can decouple
 		// the match from the global match and have a match per connection.
 		match = NewMatch()
+		traffic = make(chan struct{}, 1)
 	}
 	rateLimit := c.RateLimit
 	if c.ConnectionRateLimiter != nil {
@@ -435,7 +437,7 @@ func (m *Manager) createConnectionFromSetup(c *ConnectionSetup) *connection {
 		ProxyURL:             m.GetProxyAddress(),
 		Verbose:              m.verbose,
 		ResponseMaxLimit:     c.ResponseMaxLimit,
-		Traffic:              m.TrafficAlert,
+		Traffic:              traffic,
 		readMessageErrors:    m.ReadMessageErrors,
 		shutdown:             m.ShutdownC,
 		Wg:                   &m.Wg,
@@ -594,8 +596,6 @@ func (m *Manager) connect(ctx context.Context) error {
 	}
 
 	m.setState(connectedState)
-	m.Wg.Add(1)
-	go m.monitorFrame(ctx, &m.Wg, m.monitorTraffic)
 	m.reportConnectionsRestored(ctx)
 	return errs
 }
@@ -692,17 +692,19 @@ func (m *Manager) repairManagedConnections(ctx context.Context, retryPending boo
 		repair := ws.retry && retryPending
 		var lost ConnectionLost
 		for _, conn := range m.snapshotManagedConnections(ws) {
-			if c, ok := conn.(*connection); ok && !c.IsConnected() {
-				lost.Subscriptions = append(lost.Subscriptions, conn.Subscriptions().List()...)
-				if cause := c.fault.Load(); cause != nil {
-					lost.Err = common.AppendError(lost.Err, *cause)
-				} else {
-					lost.Err = common.AppendError(lost.Err, errConnectionFault)
-				}
-				errs = common.AppendError(errs, m.retireConnection(ws, conn))
-				ws.retry = true
-				repair = true
+			c, ok := conn.(*connection)
+			if !ok || c.IsConnected() {
+				continue
 			}
+			lost.Subscriptions = append(lost.Subscriptions, conn.Subscriptions().List()...)
+			if cause := c.fault.Load(); cause != nil {
+				lost.Err = common.AppendError(lost.Err, *cause)
+			} else {
+				lost.Err = common.AppendError(lost.Err, errConnectionFault)
+			}
+			errs = common.AppendError(errs, m.retireConnection(ws, conn))
+			ws.retry = true
+			repair = true
 		}
 		if lost.Err != nil && ws.downSince.IsZero() {
 			ws.downSince = time.Now()
@@ -857,6 +859,20 @@ func (m *Manager) createConnectAndSubscribe(ctx context.Context, ws *websocket, 
 
 	if !conn.IsConnected() {
 		return fmt.Errorf("%w: %w", common.ErrFatal, common.AppendError(ErrNotConnected, conn.Shutdown()))
+	}
+
+	if timeout := conn.trafficCheckInterval(ws.setup, m.trafficTimeout); timeout > 0 {
+		// Gorilla consumes control frames inside ReadMessage. Preserve the connector's handlers
+		// and count the peer's ping or pong even when there is no application data.
+		conn.Connection.SetPingHandler(conn.observeControlTraffic(conn.Connection.PingHandler()))
+		conn.Connection.SetPongHandler(conn.observeControlTraffic(conn.Connection.PongHandler()))
+		defer func() {
+			// Allow the full idle window after login and subscription setup, including partial successes.
+			if conn.IsConnected() {
+				signalReceived(conn.Traffic) // Discard activity from the completed setup.
+				m.Wg.Go(func() { conn.monitorTraffic(timeout) })
+			}
+		}()
 	}
 
 	m.trackConnection(conn, ws)
@@ -1365,8 +1381,7 @@ func (m *Manager) observeConnection(ctx context.Context, t *time.Timer) (exit bo
 	return false
 }
 
-// monitorTraffic monitors to see if there has been traffic within the trafficTimeout time window. If there is no traffic
-// the connection is shutdown and will be reconnected by the connectionMonitor routine.
+// monitorTraffic checks the shared traffic signal for legacy connectors, whose sockets share one lifecycle.
 func (m *Manager) monitorTraffic(ctx context.Context) func() bool {
 	return func() bool {
 		return m.observeTraffic(time.After(m.trafficTimeout), func() {
