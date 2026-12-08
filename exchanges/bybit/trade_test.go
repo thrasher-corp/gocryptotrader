@@ -46,7 +46,7 @@ func TestPlaceOrder(t *testing.T) {
 			t.Parallel()
 			result, err := e.PlaceOrder(t.Context(), tc.req)
 			require.NoError(t, err, "PlaceOrder must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "PlaceOrder should decode every field")
 				return
 			}
@@ -122,7 +122,7 @@ func TestAmendOrder(t *testing.T) {
 	cancel := 0.0
 	result, err := e.AmendOrder(t.Context(), &AmendOrderRequest{Category: cLinear, Symbol: "ETHPERP", OrderLinkID: "linear-004", TriggerPrice: 1145, Quantity: 0.15, Price: 1050, TakeProfit: &cancel, StopLoss: &cancel})
 	require.NoError(t, err, "AmendOrder must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &OrderResponse{OrderID: "c6f055d9-7f21-4079-913d-e6523a9cfffa", OrderLinkID: "linear-004"}
 		assert.Equal(t, exp, result, "AmendOrder should decode every field")
 		return
@@ -205,7 +205,7 @@ func TestCancelTradeOrder(t *testing.T) {
 			t.Parallel()
 			result, err := e.CancelTradeOrder(t.Context(), tc.req)
 			require.NoError(t, err, "CancelTradeOrder must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "CancelTradeOrder should decode every field")
 				return
 			}
@@ -486,7 +486,7 @@ func TestGetOpenOrders(t *testing.T) {
 			}
 			result, err := e.GetOpenOrders(t.Context(), tc.req)
 			require.NoError(t, err, "GetOpenOrders must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetOpenOrders should decode every field")
 				return
 			}
@@ -546,7 +546,7 @@ func TestCancelAllTradeOrders(t *testing.T) {
 			t.Parallel()
 			result, err := e.CancelAllTradeOrders(t.Context(), tc.req)
 			require.NoError(t, err, "CancelAllTradeOrders must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "CancelAllTradeOrders should decode every field")
 				return
 			}
@@ -805,7 +805,7 @@ func TestGetTradeOrderHistory(t *testing.T) {
 			}
 			result, err := e.GetTradeOrderHistory(t.Context(), tc.req)
 			require.NoError(t, err, "GetTradeOrderHistory must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetTradeOrderHistory should decode every field")
 				return
 			}
@@ -941,7 +941,7 @@ func TestGetExecution(t *testing.T) {
 			}
 			result, err := e.GetExecution(t.Context(), tc.req)
 			require.NoError(t, err, "GetExecution must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetExecution should decode every field")
 				return
 			}
@@ -1047,7 +1047,7 @@ func TestPlaceBatchOrder(t *testing.T) { //nolint:tparallel // Cases run in orde
 		{Symbol: optionsTradablePair.String(), OrderType: "Limit", Side: "Sell", Quantity: 2, Price: 700, TimeInForce: "GTC", OrderLinkID: "option-test-002"},
 	}})
 	require.NoError(t, err, "PlaceBatchOrder must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &BatchPlaceOrderResponse{
 			List: []BatchPlacedOrder{
 				{
@@ -1211,7 +1211,7 @@ func TestBatchAmendOrder(t *testing.T) { //nolint:tparallel // Cases share e or 
 		{Symbol: "ETH-30DEC22-700-C", Price: 650, OrderID: "fa6a595f-1a57-483f-b9d3-30e9c8235a52"},
 	}})
 	require.NoError(t, err, "BatchAmendOrder must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &BatchOrderResponse{
 			List: []BatchOrderResult{
 				{
@@ -1331,7 +1331,7 @@ func TestCancelBatchOrder(t *testing.T) {
 		{Symbol: "ATOMUSDT", OrderLinkID: "1666800494330512129"},
 	}})
 	require.NoError(t, err, "CancelBatchOrder must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &BatchOrderResponse{
 			List: []BatchOrderResult{
 				{
@@ -1524,7 +1524,7 @@ func TestGetBorrowQuota(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetBorrowQuota(t.Context(), &BorrowQuotaRequest{Category: cSpot, Symbol: "BTCUSDT", Side: "Buy"})
 	require.NoError(t, err, "GetBorrowQuota must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &BorrowQuotaResponse{
 			Symbol:               "BTCUSDT",
 			Side:                 "Buy",
@@ -1570,7 +1570,7 @@ func TestPreCheckOrder(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.PreCheckOrder(t.Context(), &PlaceOrderRequest{Category: cLinear, Symbol: "BTCUSDT", Side: "Buy", OrderType: "Limit", Quantity: 0.01, Price: 28000, TimeInForce: "GTC", OrderLinkID: "test129"})
 	require.NoError(t, err, "PreCheckOrder must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &PreCheckOrderResponse{
 			OrderID:                              "24920bdb-4019-4e37-ad1c-876e3a855ac3",
 			OrderLinkID:                          "test129",

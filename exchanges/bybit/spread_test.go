@@ -57,7 +57,7 @@ func TestGetSpreadInstrumentsInfo(t *testing.T) {
 	skipWhileNoSpreadInstruments(t)
 	result, err := e.GetSpreadInstrumentsInfo(t.Context(), &SpreadInstrumentsInfoRequest{BaseCoin: currency.BTC, Limit: 2})
 	require.NoError(t, err, "GetSpreadInstrumentsInfo must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &SpreadInstrumentsInfoResponse{
 			List: []SpreadInstrument{
 				{
@@ -109,7 +109,7 @@ func TestGetSpreadInstrumentsInfo(t *testing.T) {
 
 	result, err = e.GetSpreadInstrumentsInfo(t.Context(), &SpreadInstrumentsInfoRequest{Symbol: spreadTestSymbol, Cursor: "first%3D100074%26last%3D100970"})
 	require.NoError(t, err, "GetSpreadInstrumentsInfo must not error for a symbol and cursor")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &SpreadInstrumentsInfoResponse{List: []SpreadInstrument{{
 			Symbol:       "BTCUSDT_BTC/USDT",
 			ContractType: "FundingRateArb",
@@ -141,7 +141,7 @@ func TestGetSpreadOrderbook(t *testing.T) {
 	skipWhileNoSpreadInstruments(t)
 	result, err := e.GetSpreadOrderbook(t.Context(), spreadTestSymbol, 25)
 	require.NoError(t, err, "GetSpreadOrderbook must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &SpreadOrderbookResponse{
 			Symbol:            spreadTestSymbol,
 			Bids:              orderbook.LevelsArrayPriceAmount{{Price: -44.9, Amount: 7.268}},
@@ -165,7 +165,7 @@ func TestGetSpreadTickers(t *testing.T) {
 	skipWhileNoSpreadInstruments(t)
 	result, err := e.GetSpreadTickers(t.Context(), spreadTestSymbol)
 	require.NoError(t, err, "GetSpreadTickers must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &SpreadTickersResponse{
 			List: []SpreadTicker{
 				{
@@ -197,7 +197,7 @@ func TestGetSpreadRecentPublicTrades(t *testing.T) {
 	skipWhileNoSpreadInstruments(t)
 	result, err := e.GetSpreadRecentPublicTrades(t.Context(), spreadTestSymbol, 2)
 	require.NoError(t, err, "GetSpreadRecentPublicTrades must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &SpreadRecentPublicTradesResponse{
 			List: []SpreadPublicTrade{
 				{
@@ -253,7 +253,7 @@ func TestCreateSpreadOrder(t *testing.T) {
 		TimeInForce: "PostOnly",
 	})
 	require.NoError(t, err, "CreateSpreadOrder must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, &SpreadOrderResponse{OrderID: "1b00b997-d825-465e-ad1d-80b0eb1955af", OrderLinkID: "spread-gct-001"}, result, "CreateSpreadOrder should decode every field")
 		return
 	}
@@ -282,7 +282,7 @@ func TestAmendSpreadOrder(t *testing.T) {
 		Price:       &price,
 	})
 	require.NoError(t, err, "AmendSpreadOrder must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, &SpreadOrderResponse{OrderID: "1b00b997-d825-465e-ad1d-80b0eb1955af", OrderLinkID: "spread-gct-001"}, result, "AmendSpreadOrder should decode every field")
 		return
 	}
@@ -298,7 +298,7 @@ func TestCancelSpreadOrder(t *testing.T) {
 	skipWhileNoSpreadInstruments(t)
 	result, err := e.CancelSpreadOrder(t.Context(), "1b00b997-d825-465e-ad1d-80b0eb1955af", "spread-gct-001")
 	require.NoError(t, err, "CancelSpreadOrder must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, &SpreadOrderResponse{OrderID: "1b00b997-d825-465e-ad1d-80b0eb1955af", OrderLinkID: "spread-gct-001"}, result, "CancelSpreadOrder should decode every field")
 		return
 	}
@@ -311,7 +311,7 @@ func TestCancelAllSpreadOrders(t *testing.T) {
 	skipWhileNoSpreadInstruments(t)
 	result, err := e.CancelAllSpreadOrders(t.Context(), spreadTestSymbol, true)
 	require.NoError(t, err, "CancelAllSpreadOrders must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &CancelAllSpreadOrdersResponse{
 			List: []SpreadOrderResponse{
 				{OrderID: "1b00b997-d825-465e-ad1d-80b0eb1955af", OrderLinkID: "spread-gct-001"},
@@ -341,7 +341,7 @@ func TestGetSpreadOpenOrders(t *testing.T) {
 		Cursor:      "aaaee090-fab3-42ea-aea0-c9fbfe6c4bc4%3A1744096099767",
 	})
 	require.NoError(t, err, "GetSpreadOpenOrders must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &SpreadOpenOrdersResponse{
 			List: []SpreadOpenOrder{
 				{
@@ -387,7 +387,7 @@ func TestGetSpreadOrderHistory(t *testing.T) {
 		Cursor:      "aaaee090-fab3-42ea-aea0-c9fbfe6c4bc4%3A1744096099767",
 	})
 	require.NoError(t, err, "GetSpreadOrderHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &SpreadOrderHistoryResponse{
 			List: []SpreadHistoricOrder{
 				{
@@ -444,7 +444,7 @@ func TestGetSpreadTradeHistory(t *testing.T) {
 		Cursor:      "aaaee090-fab3-42ea-aea0-c9fbfe6c4bc4%3A1744096099767",
 	})
 	require.NoError(t, err, "GetSpreadTradeHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &SpreadTradeHistoryResponse{
 			List: []SpreadExecution{
 				{
@@ -506,7 +506,7 @@ func TestGetSpreadMaxQuantity(t *testing.T) {
 	skipWhileNoSpreadInstruments(t)
 	result, err := e.GetSpreadMaxQuantity(t.Context(), &SpreadMaxQuantityRequest{Symbol: spreadTestSymbol, Side: "1", OrderPrice: -44.9})
 	require.NoError(t, err, "GetSpreadMaxQuantity must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, &SpreadMaxQuantityResponse{AvailableBalance: 1992.5519949}, result, "GetSpreadMaxQuantity should decode every field")
 	}
 }

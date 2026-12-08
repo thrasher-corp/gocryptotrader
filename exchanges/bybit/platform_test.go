@@ -21,7 +21,7 @@ func TestGetAnnouncements(t *testing.T) {
 
 	result, err := e.GetAnnouncements(t.Context(), &AnnouncementsRequest{Locale: "en-US", Type: "latest_bybit_news", Tag: "Spot", Page: 1, Limit: 1})
 	require.NoError(t, err, "GetAnnouncements must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &AnnouncementsResponse{
 			Total: 331,
 			List: []Announcement{
@@ -83,7 +83,7 @@ func TestCreateDemoAccount(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CreateDemoAccount(t.Context())
 	require.NoError(t, err, "CreateDemoAccount must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, &CreateDemoAccountResponse{SubMemberID: "100000001"}, result, "CreateDemoAccount should decode every field")
 		return
 	}
@@ -94,7 +94,7 @@ func TestGetSystemStatus(t *testing.T) {
 	t.Parallel()
 	result, err := e.GetSystemStatus(t.Context(), "4d95b2a0-587f-11f0-bcc9-56f28c94d6ea", "completed")
 	require.NoError(t, err, "GetSystemStatus must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &SystemStatusResponse{
 			List: []SystemStatus{
 				{

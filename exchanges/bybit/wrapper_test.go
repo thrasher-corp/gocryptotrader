@@ -1656,7 +1656,7 @@ func TestFetchTradablePairs(t *testing.T) {
 			t.Parallel()
 			pairs, err := e.FetchTradablePairs(t.Context(), tc.asset)
 			require.NoError(t, err, "FetchTradablePairs must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, pairs, "FetchTradablePairs should return the asset's trading instruments")
 				return
 			}
@@ -1756,7 +1756,7 @@ func TestOptionBaseCoins(t *testing.T) {
 
 	coins, err := e.optionBaseCoins(t.Context())
 	require.NoError(t, err, "optionBaseCoins must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		// XAUT is recorded with no option contracts listed yet
 		assert.Equal(t, []currency.Code{currency.BTC, currency.ETH, currency.SOL}, coins, "optionBaseCoins should return the base coins that have option contracts")
 		return
@@ -1783,7 +1783,7 @@ func TestUpdateTradablePairs(t *testing.T) {
 		require.NoErrorf(t, err, "GetAvailablePairs must not error for %s", tc.asset)
 		enabled, err := ex.GetEnabledPairs(tc.asset)
 		require.NoErrorf(t, err, "GetEnabledPairs must not error for %s", tc.asset)
-		if mockTests {
+		if mockTests && !ex.HTTPRecording {
 			assert.Equalf(t, tc.available, available, "UpdateTradablePairs should store the %s pairs Bybit lists", tc.asset)
 			assert.Equalf(t, tc.enabled, enabled, "UpdateTradablePairs should keep the enabled %s pairs Bybit still lists", tc.asset)
 			continue
@@ -1921,7 +1921,7 @@ func TestUpdateTickers(t *testing.T) {
 			require.NoError(t, ex.UpdateTickers(t.Context(), tc.asset), "UpdateTickers must not error")
 			tick, err := ticker.GetTicker(ex.Name, tc.pair, tc.asset)
 			require.NoError(t, err, "GetTicker must find the enabled pair's ticker")
-			if !mockTests {
+			if !mockTests || ex.HTTPRecording {
 				assert.Truef(t, tick.Pair.Equal(tc.pair), "UpdateTickers should store the ticker of %s", tc.pair)
 				return
 			}
@@ -2000,7 +2000,7 @@ func TestUpdateTicker(t *testing.T) {
 			ex := storeTestInstance(t)
 			tick, err := ex.UpdateTicker(t.Context(), tc.pair, tc.asset)
 			require.NoError(t, err, "UpdateTicker must not error")
-			if !mockTests {
+			if !mockTests || ex.HTTPRecording {
 				assert.Truef(t, tick.Pair.Equal(tc.pair), "UpdateTicker should return the ticker of %s", tc.pair)
 				return
 			}
@@ -2127,7 +2127,7 @@ func TestUpdateOrderbook(t *testing.T) {
 			ex := storeTestInstance(t)
 			book, err := ex.UpdateOrderbook(t.Context(), tc.pair, tc.asset)
 			require.NoError(t, err, "UpdateOrderbook must not error")
-			if !mockTests {
+			if !mockTests || ex.HTTPRecording {
 				// A live option's book can be empty on either side
 				if tc.asset != asset.Options {
 					assert.NotEmpty(t, book.Bids, "UpdateOrderbook should return bids")
@@ -2153,9 +2153,11 @@ func TestUpdateOrderbook(t *testing.T) {
 	book, err := ex.UpdateOrderbook(t.Context(), usdcFutures, asset.USDCMarginedFutures)
 	require.NoError(t, err, "UpdateOrderbook must not error for a USDC margined futures contract")
 	assert.WithinDuration(t, time.Now(), book.LastUpdated, time.Minute, "UpdateOrderbook should stamp a book Bybit sends without a time")
-	book.InsertedAt, book.LastUpdated = time.Time{}, time.Time{}
-	exp := &orderbook.Book{Exchange: ex.Name, Pair: currency.NewPairWithDelimiter("BTC", "26DEC25", currency.DashDelimiter), Asset: asset.USDCMarginedFutures, Bids: orderbook.Levels{}, Asks: orderbook.Levels{}, ValidateOrderbook: true, RestSnapshot: true}
-	assert.Equal(t, exp, book, "UpdateOrderbook should return the contract's book")
+	if !ex.HTTPRecording {
+		book.InsertedAt, book.LastUpdated = time.Time{}, time.Time{}
+		exp := &orderbook.Book{Exchange: ex.Name, Pair: currency.NewPairWithDelimiter("BTC", "26DEC25", currency.DashDelimiter), Asset: asset.USDCMarginedFutures, Bids: orderbook.Levels{}, Asks: orderbook.Levels{}, ValidateOrderbook: true, RestSnapshot: true}
+		assert.Equal(t, exp, book, "UpdateOrderbook should return the contract's book")
+	}
 
 	// Neither an asset without a request format nor one Bybit has no books for makes a request
 	ex = marketReplyInstance(t, nil)
@@ -2177,7 +2179,7 @@ func TestUpdateOrderbook(t *testing.T) {
 	ex = marketReplyInstance(t, map[string]string{"/v5/market/orderbook?category=spot&limit=1000&symbol=BTCUSDT": `{"retCode":0,"retMsg":"OK","result":{"s":"BTCUSDT","a":[["83465.6","0.824568"]],"b":[["0","0.462911"]],"ts":1791898229153,"u":60122406,"seq":115367826202,"cts":1791898229150},"retExtInfo":{},"time":1791898229225}`})
 	book, err = ex.UpdateOrderbook(t.Context(), currency.NewBTCUSDT(), asset.Spot)
 	require.ErrorIs(t, err, orderbook.ErrPriceZero, "UpdateOrderbook must return the store's refusal")
-	exp = &orderbook.Book{Exchange: ex.Name, Pair: currency.NewBTCUSDT(), Asset: asset.Spot, Bids: orderbook.Levels{{Amount: 0.462911}}, Asks: orderbook.Levels{{Price: 83465.6, Amount: 0.824568}}, LastUpdated: time.UnixMilli(1791898229153), LastUpdateID: 60122406, ValidateOrderbook: true}
+	exp := &orderbook.Book{Exchange: ex.Name, Pair: currency.NewBTCUSDT(), Asset: asset.Spot, Bids: orderbook.Levels{{Amount: 0.462911}}, Asks: orderbook.Levels{{Price: 83465.6, Amount: 0.824568}}, LastUpdated: time.UnixMilli(1791898229153), LastUpdateID: 60122406, ValidateOrderbook: true}
 	assert.Equal(t, exp, book, "UpdateOrderbook should return the book the store refused")
 }
 
@@ -2233,8 +2235,8 @@ func TestUpdateAccountBalances(t *testing.T) {
 	refused, err := restReplyTestInstance(t, nil).UpdateAccountBalances(t.Context(), asset.Spot)
 	require.ErrorIs(t, err, errAPIResponse, "UpdateAccountBalances must return Bybit's refusal")
 	assert.Nil(t, refused, "UpdateAccountBalances should return no balances when Bybit refuses to report them")
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	ex := testInstance(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, ex, mockTests)
 	var last accounts.CurrencyBalances
 	ctx := t.Context()
 	// The cases share ex, whose stored account the checks after them read, so they run in order
@@ -2248,7 +2250,7 @@ func TestUpdateAccountBalances(t *testing.T) {
 			require.NoErrorf(t, err, "GetCachedCurrencyBalances must not error for %s", a)
 			assert.Equalf(t, subAccts[0].Balances, cached, "UpdateAccountBalances should store the balances it returns for %s", a)
 			last = maps.Clone(subAccts[0].Balances)
-			if !mockTests {
+			if !mockTests || ex.HTTPRecording {
 				return
 			}
 			// BTC's wallet balance includes its spot borrowing, its orders and positions hold margin, and USDC owes
@@ -2482,7 +2484,7 @@ func TestGetWithdrawalsHistory(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	history, err := e.GetWithdrawalsHistory(t.Context(), currency.BTC, asset.Spot)
 	require.NoError(t, err, "GetWithdrawalsHistory must not error")
-	if !mockTests {
+	if !mockTests || e.HTTPRecording {
 		return
 	}
 	// Both on-chain withdrawals and internal transfers to other Bybit accounts
@@ -2553,7 +2555,7 @@ func TestGetRecentTrades(t *testing.T) {
 			t.Parallel()
 			trades, err := e.GetRecentTrades(t.Context(), tc.pair, tc.asset)
 			require.NoError(t, err, "GetRecentTrades must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, trades, "GetRecentTrades should return the pair's trades, oldest first")
 				return
 			}
@@ -2571,7 +2573,7 @@ func TestGetRecentTrades(t *testing.T) {
 		usdcFutures := currency.NewPairWithDelimiter("BTC", "26DEC25", currency.DashDelimiter)
 		trades, err := e.GetRecentTrades(t.Context(), currency.NewPair(currency.BTC, currency.NewCode("26DEC25")), asset.USDCMarginedFutures)
 		require.NoError(t, err, "GetRecentTrades must not error")
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			return
 		}
 		exp := []trade.Data{
@@ -2666,7 +2668,7 @@ func TestGetHistoricTrades(t *testing.T) {
 			t.Parallel()
 			trades, err := e.GetHistoricTrades(t.Context(), tc.pair, tc.asset, start, end)
 			require.NoError(t, err, "GetHistoricTrades must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, trades, "GetHistoricTrades should return the pair's trades in the time range")
 				return
 			}
@@ -2686,7 +2688,7 @@ func TestGetHistoricTrades(t *testing.T) {
 		usdcFutures := currency.NewPairWithDelimiter("BTC", "26DEC25", currency.DashDelimiter)
 		trades, err := e.GetHistoricTrades(t.Context(), currency.NewPair(currency.BTC, currency.NewCode("26DEC25")), asset.USDCMarginedFutures, start, end)
 		require.NoError(t, err, "GetHistoricTrades must not error")
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			return
 		}
 		exp := []trade.Data{
@@ -2731,6 +2733,9 @@ func TestGetHistoricTrades(t *testing.T) {
 	}
 	trades, err = e.GetHistoricTrades(t.Context(), spotTradablePair, asset.Spot, time.UnixMilli(1791898238950), time.UnixMilli(1791898238970))
 	require.NoError(t, err, "GetHistoricTrades must not error")
+	if e.HTTPRecording {
+		return
+	}
 	exp := []trade.Data{{TID: "2290000001231863432", Exchange: e.Name, CurrencyPair: currency.NewBTCUSDT(), AssetType: asset.Spot, Side: order.Buy, Price: 83482.3, Amount: 0.00006, Timestamp: time.UnixMilli(1791898238959)}}
 	assert.Equal(t, exp, trades, "GetHistoricTrades should leave out the trades on either side of the time range")
 }
@@ -2874,7 +2879,7 @@ func TestSubmitOrder(t *testing.T) {
 	assert.Equal(t, sentLinkID, placed.ClientOrderID, "SubmitOrder should return the client order ID it sent")
 	mu.Unlock()
 
-	if !mockTests {
+	if !mockTests || e.HTTPRecording {
 		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
 		ensureTradablePairs(t)
 		// A buy below the market rests on the book until it is cancelled; Bybit refuses prices too far from the market
@@ -2886,9 +2891,6 @@ func TestSubmitOrder(t *testing.T) {
 		require.NotEmpty(t, resp.OrderID, "SubmitOrder must return the order ID")
 		require.NoError(t, e.CancelOrder(t.Context(), &order.Cancel{OrderID: resp.OrderID, Pair: s.Pair, AssetType: s.AssetType}), "CancelOrder must not error")
 		return
-	}
-	if e.HTTPRecording {
-		t.Skip("The mocked orders are not sent while recording, as they could fill")
 	}
 
 	// Bybit refuses an order the account cannot pay for
@@ -3224,15 +3226,12 @@ func TestModifyOrder(t *testing.T) {
 	_, err = e.ModifyOrder(t.Context(), &order.Modify{Pair: currency.NewBTCUSDT(), AssetType: asset.Spot, Price: 1})
 	require.ErrorIs(t, err, order.ErrOrderIDNotSet, "ModifyOrder must require an order ID or client order ID")
 
-	if !mockTests {
+	if !mockTests || e.HTTPRecording {
 		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
 		ensureTradablePairs(t)
 		_, err = e.ModifyOrder(t.Context(), &order.Modify{OrderID: "1234", Type: order.Limit, Side: order.Buy, AssetType: asset.Spot, Pair: spotTradablePair, Price: 1234, Amount: 0.15})
 		require.ErrorIs(t, err, order.ErrOrderNotFound, "ModifyOrder must report an unknown order as not found")
 		return
-	}
-	if e.HTTPRecording {
-		t.Skip("The mocked amendments are not sent while recording, as they would change open orders")
 	}
 
 	// A filled order can no longer be amended
@@ -3321,15 +3320,12 @@ func TestCancelOrder(t *testing.T) {
 		})
 	}
 
-	if !mockTests {
+	if !mockTests || e.HTTPRecording {
 		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
 		ensureTradablePairs(t)
 		err = e.CancelOrder(t.Context(), &order.Cancel{Exchange: e.Name, AssetType: asset.USDTMarginedFutures, Pair: usdtMarginedTradablePair, OrderID: "1234"})
 		require.ErrorIs(t, err, order.ErrOrderNotFound, "CancelOrder must report an unknown order as not found")
 		return
-	}
-	if e.HTTPRecording {
-		t.Skip("The mocked cancellations are not sent while recording, as they would cancel open orders")
 	}
 
 	// A filled order can no longer be cancelled
@@ -3690,7 +3686,7 @@ func TestCancelBatchOrders(t *testing.T) {
 		assert.Equal(t, &order.CancelBatchResponse{Status: map[string]string{"1321003749386327600": "success"}}, resp, "CancelBatchOrders should report the order's outcome under its order ID")
 	})
 
-	if !mockTests {
+	if !mockTests || e.HTTPRecording {
 		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
 		ensureTradablePairs(t)
 		resp, err := e.CancelBatchOrders(t.Context(), []order.Cancel{{OrderID: "1", AccountID: "1", Pair: optionsTradablePair, AssetType: asset.Options}, {OrderID: "2", Pair: optionsTradablePair, AssetType: asset.Options}})
@@ -3700,9 +3696,6 @@ func TestCancelBatchOrders(t *testing.T) {
 			assert.NotEqualf(t, "success", status, "CancelBatchOrders should report that unknown order %s was not cancelled", id)
 		}
 		return
-	}
-	if e.HTTPRecording {
-		t.Skip("The mocked cancellations are not sent while recording, as they would cancel open orders")
 	}
 
 	optionIDs := []string{"3f8a2c1e-5b7d-4e9f-a1c3-5e7f9a1b3c01", "3f8a2c1e-5b7d-4e9f-a1c3-5e7f9a1b3c02", "3f8a2c1e-5b7d-4e9f-a1c3-5e7f9a1b3c03", "3f8a2c1e-5b7d-4e9f-a1c3-5e7f9a1b3c04", "3f8a2c1e-5b7d-4e9f-a1c3-5e7f9a1b3c05", "3f8a2c1e-5b7d-4e9f-a1c3-5e7f9a1b3c06"}
@@ -4000,7 +3993,7 @@ func TestCancelAllOrders(t *testing.T) {
 	kindsMu.Unlock()
 
 	ctx := t.Context()
-	if !mockTests {
+	if !mockTests || e.HTTPRecording {
 		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
 		ensureTradablePairs(t)
 		// The cases share e and its account's orders, so they run in order
@@ -4011,9 +4004,6 @@ func TestCancelAllOrders(t *testing.T) {
 			})
 		}
 		return
-	}
-	if e.HTTPRecording {
-		t.Skip("The mocked cancellations are not sent while recording, as they would cancel open orders")
 	}
 
 	for _, tc := range []struct {
@@ -4360,8 +4350,8 @@ func TestGetOrderInfo(t *testing.T) {
 		})
 	}
 
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
 		ensureTradablePairs(t)
 		_, err = e.GetOrderInfo(t.Context(), "12234", spotTradablePair, asset.Spot)
 		require.ErrorIs(t, err, order.ErrOrderNotFound, "GetOrderInfo must report an unknown order as not found")
@@ -4370,7 +4360,9 @@ func TestGetOrderInfo(t *testing.T) {
 
 	// The option order is neither open nor in the order history
 	_, err = e.GetOrderInfo(t.Context(), "b551f227-7059-4fb5-a6a6-699c04dbd2f2", optionsTradablePair, asset.Options)
-	require.ErrorIs(t, err, order.ErrOrderNotFound, "GetOrderInfo must report an order Bybit does not find")
+	if !e.HTTPRecording {
+		require.ErrorIs(t, err, order.ErrOrderNotFound, "GetOrderInfo must report an order Bybit does not find")
+	}
 	orders := newOrderFixtures(t)
 	for _, tc := range []struct {
 		name string
@@ -4387,6 +4379,9 @@ func TestGetOrderInfo(t *testing.T) {
 			t.Parallel()
 			got, err := e.GetOrderInfo(t.Context(), tc.exp.OrderID, tc.pair, tc.exp.AssetType)
 			require.NoError(t, err, "GetOrderInfo must not error")
+			if e.HTTPRecording {
+				return
+			}
 			assert.Equal(t, tc.exp, got, "GetOrderInfo should return the order")
 		})
 	}
@@ -5018,8 +5013,8 @@ func TestGetDepositAddress(t *testing.T) { //nolint:tparallel // The cases share
 	_, err := e.GetDepositAddress(t.Context(), currency.EMPTYCODE, "", "ETH")
 	require.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "GetDepositAddress must require a currency")
 
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
 		addr, err := e.GetDepositAddress(t.Context(), currency.USDT, "", currency.ETH.String())
 		require.NoError(t, err, "GetDepositAddress must not error")
 		assert.NotEmpty(t, addr.Address, "GetDepositAddress should return an address")
@@ -5028,7 +5023,9 @@ func TestGetDepositAddress(t *testing.T) { //nolint:tparallel // The cases share
 
 	// A chain the account has no address on
 	_, err = e.GetDepositAddress(t.Context(), currency.USDT, "", "SOL")
-	require.ErrorIs(t, err, deposit.ErrAddressNotFound, "GetDepositAddress must report a chain without an address")
+	if !e.HTTPRecording {
+		require.ErrorIs(t, err, deposit.ErrAddressNotFound, "GetDepositAddress must report a chain without an address")
+	}
 	ctx := t.Context()
 	// The cases share e, so they run in order
 	for _, tc := range []struct {
@@ -5042,6 +5039,9 @@ func TestGetDepositAddress(t *testing.T) { //nolint:tparallel // The cases share
 		t.Run(tc.coin.String()+" on "+tc.chain, func(t *testing.T) {
 			addr, err := e.GetDepositAddress(ctx, tc.coin, "", tc.chain)
 			require.NoErrorf(t, err, "GetDepositAddress must not error for %s on %s", tc.coin, tc.chain)
+			if e.HTTPRecording {
+				return
+			}
 			assert.Equalf(t, tc.exp, addr, "GetDepositAddress should return the %s address on %s", tc.coin, tc.chain)
 		})
 	}
@@ -5055,7 +5055,7 @@ func TestGetAvailableTransferChains(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	chains, err := e.GetAvailableTransferChains(t.Context(), currency.USDT)
 	require.NoError(t, err, "GetAvailableTransferChains must not error")
-	if !mockTests {
+	if !mockTests || e.HTTPRecording {
 		assert.NotEmpty(t, chains, "GetAvailableTransferChains should return USDT's chains")
 		return
 	}
@@ -5092,14 +5092,11 @@ func TestWithdrawCryptocurrencyFunds(t *testing.T) {
 	require.True(t, ok, "WithdrawCryptocurrencyFunds must send a numeric timestamp")
 	assert.WithinRange(t, time.UnixMilli(int64(sentAt)), before, time.Now(), "WithdrawCryptocurrencyFunds should send the current time")
 
-	if !mockTests {
+	if !mockTests || e.HTTPRecording {
 		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
 		_, err = e.WithdrawCryptocurrencyFunds(t.Context(), req)
 		require.ErrorIs(t, err, errAPIResponse, "WithdrawCryptocurrencyFunds must be refused for an address outside the address book")
 		return
-	}
-	if e.HTTPRecording {
-		t.Skip("The mocked withdrawal is not sent while recording, to avoid withdrawing funds")
 	}
 	// Withdrawals are drawn from the funding wallet
 	resp, err := e.WithdrawCryptocurrencyFunds(t.Context(), req)
@@ -5165,8 +5162,8 @@ func TestGetActiveOrders(t *testing.T) {
 	}
 
 	ctx := t.Context()
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
 		// The cases share e, so they run in order
 		for _, a := range []asset.Item{asset.Spot, asset.USDTMarginedFutures, asset.USDCMarginedFutures, asset.CoinMarginedFutures, asset.Options} {
 			t.Run("live "+a.String(), func(t *testing.T) {
@@ -5222,6 +5219,9 @@ func TestGetActiveOrders(t *testing.T) {
 			t.Parallel()
 			got, err := e.GetActiveOrders(t.Context(), tc.req)
 			require.NoError(t, err, "GetActiveOrders must not error")
+			if e.HTTPRecording {
+				return
+			}
 			assert.Equal(t, tc.exp, got, "GetActiveOrders should return the open orders")
 		})
 	}
@@ -5892,8 +5892,8 @@ func TestGetOrderHistory(t *testing.T) {
 		})
 	}
 
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
 		// The cases share e, so they run in order
 		for _, a := range []asset.Item{asset.Spot, asset.USDTMarginedFutures, asset.USDCMarginedFutures, asset.CoinMarginedFutures, asset.Options} {
 			t.Run("live "+a.String(), func(t *testing.T) {
@@ -5942,6 +5942,9 @@ func TestGetOrderHistory(t *testing.T) {
 			t.Parallel()
 			got, err := e.GetOrderHistory(t.Context(), tc.req)
 			require.NoError(t, err, "GetOrderHistory must not error")
+			if e.HTTPRecording {
+				return
+			}
 			assert.Equal(t, tc.exp, got, "GetOrderHistory should return the closed orders")
 		})
 	}
@@ -6034,10 +6037,13 @@ func TestGetFeeByType(t *testing.T) { //nolint:tparallel // The cases share exch
 	ex.SkipAuthCheck = false
 	_, err = ex.GetFeeByType(t.Context(), &exchange.FeeBuilder{FeeType: exchange.CryptocurrencyTradeFee, Pair: currency.NewPair(currency.XRP, currency.JPY), Amount: 1, PurchasePrice: 1})
 	require.ErrorIs(t, err, currency.ErrPairNotFound, "GetFeeByType must reject a pair Bybit does not list")
-	noFormat := noRequestFormatTestInstance(t, asset.Spot)
-	noFormat.SkipAuthCheck = false
-	_, err = noFormat.GetFeeByType(t.Context(), &exchange.FeeBuilder{FeeType: exchange.CryptocurrencyTradeFee, Pair: currency.NewBTCUSDT(), Amount: 1, PurchasePrice: 1})
-	require.ErrorIs(t, err, currency.ErrPairFormatIsNil, "GetFeeByType must not request the fee rate of a pair whose symbol it cannot write")
+	t.Run("spot pair without a request format", func(t *testing.T) {
+		noFormat := noRequestFormatTestInstance(t, asset.Spot)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, noFormat, mockTests)
+		noFormat.SkipAuthCheck = false
+		_, err := noFormat.GetFeeByType(t.Context(), &exchange.FeeBuilder{FeeType: exchange.CryptocurrencyTradeFee, Pair: currency.NewBTCUSDT(), Amount: 1, PurchasePrice: 1})
+		require.ErrorIs(t, err, currency.ErrPairFormatIsNil, "GetFeeByType must not request the fee rate of a pair whose symbol it cannot write")
+	})
 	_, err = restReplyTestInstance(t, nil).GetFeeByType(t.Context(), &exchange.FeeBuilder{FeeType: exchange.CryptocurrencyTradeFee, Pair: currency.NewBTCUSDT(), Amount: 1, PurchasePrice: 1})
 	require.ErrorIs(t, err, errAPIResponse, "GetFeeByType must return Bybit's refusal to report the fee rate")
 	if !mockTests {
@@ -6054,8 +6060,15 @@ func TestGetFeeByType(t *testing.T) { //nolint:tparallel // The cases share exch
 	require.NoError(t, err, "GetFeeByType must not error for an offline coin margined fee")
 	assert.Equal(t, 0.02, fee, "GetFeeByType should estimate an offline coin margined fee from the number of contracts")
 	// The account has no fee rate for SOL options
-	_, err = ex.GetFeeByType(t.Context(), &exchange.FeeBuilder{FeeType: exchange.CryptocurrencyTradeFee, Pair: currency.NewPairWithDelimiter("SOL", "4MAR26-85-C-USDT", "-"), Amount: 1, PurchasePrice: 1})
-	require.ErrorIs(t, err, errFeeRateNotFound, "GetFeeByType must report a pair without a fee rate")
+	solOption := currency.NewPairWithDelimiter("SOL", "4MAR26-85-C-USDT", "-")
+	if ex.HTTPRecording {
+		// A recording refreshes the fee rate replay reads for the SOL option
+		_, err = ex.GetFeeRate(t.Context(), &FeeRateRequest{Category: cOption, BaseCoin: solOption.Base})
+		assert.NoError(t, err, "GetFeeRate should not error for SOL options")
+	} else {
+		_, err = ex.GetFeeByType(t.Context(), &exchange.FeeBuilder{FeeType: exchange.CryptocurrencyTradeFee, Pair: solOption, Amount: 1, PurchasePrice: 1})
+		require.ErrorIs(t, err, errFeeRateNotFound, "GetFeeByType must report a pair without a fee rate")
+	}
 	// The cases share ex, and GetFeeByType is called again after them, so they run in order
 	for _, tc := range []struct {
 		name  string
@@ -6076,15 +6089,23 @@ func TestGetFeeByType(t *testing.T) { //nolint:tparallel // The cases share exch
 		{name: "options maker", pair: optionsTradablePair, maker: true, exp: 0.0002 * 82551.02154501 * 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if ex.HTTPRecording && tc.pair.Equal(optionsTradablePair) {
+				t.Skip("the fixture's replies are checked on replay")
+			}
 			fee, err := ex.GetFeeByType(ctx, &exchange.FeeBuilder{FeeType: exchange.CryptocurrencyTradeFee, Pair: tc.pair, IsMaker: tc.maker, Amount: 2, PurchasePrice: 30000})
 			require.NoErrorf(t, err, "GetFeeByType must not error for %s", tc.name)
+			if ex.HTTPRecording {
+				return
+			}
 			assert.InDeltaf(t, tc.exp, fee, 1e-9, "GetFeeByType should apply the account's %s fee rate", tc.name)
 		})
 	}
-	// Bybit charges an option trade at most 7% of the option's price
-	capped, err := ex.GetFeeByType(t.Context(), &exchange.FeeBuilder{FeeType: exchange.CryptocurrencyTradeFee, Pair: optionsTradablePair, Amount: 2, PurchasePrice: 30})
-	require.NoError(t, err, "GetFeeByType must not error for a cheap option")
-	assert.InDelta(t, 0.07*30*2, capped, 1e-9, "GetFeeByType should cap an option's fee at 7 percent of its price")
+	if !ex.HTTPRecording {
+		// Bybit charges an option trade at most 7% of the option's price
+		capped, err := ex.GetFeeByType(t.Context(), &exchange.FeeBuilder{FeeType: exchange.CryptocurrencyTradeFee, Pair: optionsTradablePair, Amount: 2, PurchasePrice: 30})
+		require.NoError(t, err, "GetFeeByType must not error for a cheap option")
+		assert.InDelta(t, 0.07*30*2, capped, 1e-9, "GetFeeByType should cap an option's fee at 7 percent of its price")
+	}
 	offlineOption, err := offlineInverse.GetFeeByType(t.Context(), &exchange.FeeBuilder{FeeType: exchange.OfflineTradeFee, Pair: optionsTradablePair, Amount: 2, PurchasePrice: 30})
 	require.NoError(t, err, "GetFeeByType must not error for an offline option fee")
 	assert.InDelta(t, 0.07*30*2, offlineOption, 1e-9, "GetFeeByType should estimate an offline option fee at Bybit's cap of 7 percent of its price")
@@ -6149,10 +6170,15 @@ func TestGetFeeByType(t *testing.T) { //nolint:tparallel // The cases share exch
 	uncapped, err := noTier.GetFeeByType(t.Context(), &exchange.FeeBuilder{FeeType: exchange.CryptocurrencyTradeFee, Pair: optionsTradablePair, Amount: 2, PurchasePrice: 30000})
 	require.NoError(t, err, "GetFeeByType must not need the account's tier for a fee below every tier's cap")
 	assert.InDelta(t, 0.0003*82551.02154501*2, uncapped, 1e-9, "GetFeeByType should charge the fee rate on the index price below every tier's cap")
-	noOptionFormat := noRequestFormatTestInstance(t, asset.Options)
-	noOptionFormat.SkipAuthCheck = false
-	_, err = noOptionFormat.GetFeeByType(t.Context(), &exchange.FeeBuilder{FeeType: exchange.CryptocurrencyTradeFee, Pair: optionsTradablePair, Amount: 1, PurchasePrice: 30})
-	assert.ErrorIs(t, err, currency.ErrPairFormatIsNil, "GetFeeByType should not request the ticker of an option whose symbol it cannot write")
+	t.Run("option without a request format", func(t *testing.T) {
+		noOptionFormat := noRequestFormatTestInstance(t, asset.Options)
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, noOptionFormat, mockTests)
+		noOptionFormat.SkipAuthCheck = false
+		_, err := noOptionFormat.GetFeeByType(t.Context(), &exchange.FeeBuilder{FeeType: exchange.CryptocurrencyTradeFee, Pair: optionsTradablePair, Amount: 1, PurchasePrice: 30})
+		if !noOptionFormat.HTTPRecording {
+			assert.ErrorIs(t, err, currency.ErrPairFormatIsNil, "GetFeeByType should not request the ticker of an option whose symbol it cannot write")
+		}
+	})
 }
 
 func TestOptionFeeCap(t *testing.T) {
@@ -6213,9 +6239,10 @@ func TestValidateAPICredentials(t *testing.T) {
 	t.Parallel()
 	err := e.ValidateAPICredentials(t.Context(), asset.Margin)
 	require.ErrorIs(t, err, asset.ErrNotSupported, "ValidateAPICredentials must reject an asset Bybit does not trade")
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+	ex := testInstance(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, ex, mockTests)
 	// Credentials are valid when they can read the unified account's balances
-	assert.NoError(t, testInstance(t).ValidateAPICredentials(t.Context(), asset.Spot), "ValidateAPICredentials should not error for valid credentials")
+	assert.NoError(t, ex.ValidateAPICredentials(t.Context(), asset.Spot), "ValidateAPICredentials should not error for valid credentials")
 }
 
 // candlePageTestCases holds a pair of each asset with candles and its first two hourly candles of 1 October 2026, which
@@ -6354,6 +6381,9 @@ func TestGetHistoricCandles(t *testing.T) {
 			}
 			candles, err := e.GetHistoricCandles(t.Context(), tc.pair, tc.asset, tc.interval, start, tc.end)
 			require.NoError(t, err, "GetHistoricCandles must not error")
+			if e.HTTPRecording {
+				return
+			}
 			assert.Equal(t, tc.exp, candles, "GetHistoricCandles should return the candles within the time range, oldest first")
 		})
 	}
@@ -6364,6 +6394,9 @@ func TestGetHistoricCandles(t *testing.T) {
 			ex := candlePageTestInstance(t)
 			candles, err := ex.GetHistoricCandles(t.Context(), tc.pair, tc.asset, kline.OneHour, tc.candles[0].Time, tc.candles[1].Time)
 			require.NoError(t, err, "GetHistoricCandles must not error")
+			if ex.HTTPRecording {
+				return
+			}
 			exp := &kline.Item{Exchange: ex.Name, Pair: tc.pair, Asset: tc.asset, Interval: kline.OneHour, Candles: tc.candles[:1]}
 			assert.Equal(t, exp, candles, "GetHistoricCandles should return the first candle of a full page")
 		})
@@ -6379,6 +6412,9 @@ func TestGetHistoricCandles(t *testing.T) {
 		require.NoError(t, ex.CurrencyPairs.StorePairs(asset.USDCMarginedFutures, currency.Pairs{usdcFutures}, true), "StorePairs must not error for enabled pairs")
 		candles, err := ex.GetHistoricCandles(t.Context(), usdcFutures, asset.USDCMarginedFutures, kline.OneDay, time.UnixMilli(1766448000000), time.UnixMilli(1766707200000))
 		require.NoError(t, err, "GetHistoricCandles must not error")
+		if ex.HTTPRecording {
+			return
+		}
 		exp := &kline.Item{
 			Exchange: ex.Name, Pair: usdcFutures, Asset: asset.USDCMarginedFutures, Interval: kline.OneDay,
 			Candles: []kline.Candle{
@@ -6476,6 +6512,9 @@ func TestGetHistoricCandlesExtended(t *testing.T) {
 			}
 			candles, err := e.GetHistoricCandlesExtended(t.Context(), tc.pair, tc.asset, tc.interval, start, end)
 			require.NoError(t, err, "GetHistoricCandlesExtended must not error")
+			if e.HTTPRecording {
+				return
+			}
 			require.Len(t, candles.Candles, tc.count, "GetHistoricCandlesExtended must return a candle per interval")
 			candles.Candles = slices.DeleteFunc(candles.Candles, func(c kline.Candle) bool { return c.Volume == 0 })
 			assert.Equal(t, tc.exp, candles, "GetHistoricCandlesExtended should return the fetched candles within the time range, oldest first")
@@ -6489,6 +6528,9 @@ func TestGetHistoricCandlesExtended(t *testing.T) {
 			ex := candlePageTestInstance(t)
 			candles, err := ex.GetHistoricCandlesExtended(t.Context(), tc.pair, tc.asset, kline.OneHour, tc.candles[0].Time, tc.candles[1].Time.Add(time.Hour))
 			require.NoError(t, err, "GetHistoricCandlesExtended must not error")
+			if ex.HTTPRecording {
+				return
+			}
 			exp := &kline.Item{Exchange: ex.Name, Pair: tc.pair, Asset: tc.asset, Interval: kline.OneHour, Candles: tc.candles}
 			assert.Equal(t, exp, candles, "GetHistoricCandlesExtended should return the first candle of each full page")
 		})
@@ -6504,6 +6546,9 @@ func TestGetHistoricCandlesExtended(t *testing.T) {
 		require.NoError(t, ex.CurrencyPairs.StorePairs(asset.USDCMarginedFutures, currency.Pairs{usdcFutures}, true), "StorePairs must not error for enabled pairs")
 		candles, err := ex.GetHistoricCandlesExtended(t.Context(), usdcFutures, asset.USDCMarginedFutures, kline.OneDay, time.UnixMilli(1766448000000), time.UnixMilli(1766707200000))
 		require.NoError(t, err, "GetHistoricCandlesExtended must not error")
+		if ex.HTTPRecording {
+			return
+		}
 		exp := &kline.Item{
 			Exchange: ex.Name, Pair: usdcFutures, Asset: asset.USDCMarginedFutures, Interval: kline.OneDay,
 			Candles: []kline.Candle{
@@ -6567,7 +6612,7 @@ func TestGetServerTime(t *testing.T) {
 
 	serverTime, err := e.GetServerTime(t.Context(), asset.Empty)
 	require.NoError(t, err, "GetServerTime must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, time.Unix(0, 1791534103963033914), serverTime, "GetServerTime should return the server time to the nanosecond")
 		return
 	}
@@ -6763,6 +6808,9 @@ func TestUpdateOrderExecutionLimits(t *testing.T) {
 			t.Parallel()
 			ex := tradablePairsTestInstance(t)
 			require.NoError(t, ex.UpdateOrderExecutionLimits(t.Context(), tc.asset), "UpdateOrderExecutionLimits must not error")
+			if ex.HTTPRecording {
+				return
+			}
 			l, err := ex.GetOrderExecutionLimits(tc.asset, tc.pair)
 			require.NoError(t, err, "GetOrderExecutionLimits must not error")
 			tc.exp.Key = key.NewExchangeAssetPair(ex.Name, tc.asset, tc.pair)
@@ -6858,7 +6906,7 @@ func TestSetLeverage(t *testing.T) { //nolint:tparallel // The cases share e and
 	} {
 		t.Run(fmt.Sprintf("%s %s %s", tc.asset, tc.marginType, tc.side), func(t *testing.T) {
 			err := e.SetLeverage(ctx, tc.asset, tc.pair, tc.marginType, 5, tc.side)
-			if !mockTests && err != nil {
+			if (!mockTests || e.HTTPRecording) && err != nil {
 				// Bybit refuses to set the leverage a symbol already has
 				assert.ErrorContainsf(t, err, "code 110043", "SetLeverage should only be refused when %s %s already has the leverage", tc.asset, tc.pair)
 				return
@@ -6943,7 +6991,7 @@ func TestGetFuturesContractDetails(t *testing.T) {
 			t.Parallel()
 			contracts, err := e.GetFuturesContractDetails(t.Context(), tc.asset)
 			require.NoError(t, err, "GetFuturesContractDetails must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, contracts, "GetFuturesContractDetails should return the asset's contracts")
 				return
 			}
@@ -7012,7 +7060,7 @@ func TestInstruments(t *testing.T) {
 	infos, err := e.instruments(t.Context(), req)
 	require.NoError(t, err, "instruments must not error")
 	assert.Equal(t, &InstrumentInfoRequest{Category: cLinear, Limit: 5}, req, "instruments should leave the request unchanged")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, []string{"BTCPERP", "BTCUSDT", "10000LADYSUSDT", "BTCUSDT-25DEC26", "ETHPERP"}, symbols(infos), "instruments should return the instruments of every page")
 	} else {
 		assert.NotEmpty(t, infos, "instruments should return the linear instruments")
@@ -7120,7 +7168,7 @@ func TestGetLatestFundingRates(t *testing.T) {
 			t.Parallel()
 			rates, err := e.GetLatestFundingRates(t.Context(), tc.req)
 			require.NoError(t, err, "GetLatestFundingRates must not error")
-			if !mockTests {
+			if !mockTests || e.HTTPRecording {
 				require.NotEmpty(t, rates, "GetLatestFundingRates must return rates")
 				for i := range rates {
 					assert.NotZerof(t, rates[i].TimeOfNextRate, "GetLatestFundingRates should time the next rate of %s", rates[i].Pair)
@@ -7239,7 +7287,7 @@ func TestGetOpenInterest(t *testing.T) {
 			t.Parallel()
 			oi, err := e.GetOpenInterest(t.Context(), tc.keys...)
 			require.NoError(t, err, "GetOpenInterest must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, oi, "GetOpenInterest should return the open interest of the pairs")
 				return
 			}
@@ -7328,7 +7376,9 @@ func TestGetCurrencyTradeURL(t *testing.T) {
 
 	// An inverse contract that has been delivered is no longer listed
 	_, err = e.GetCurrencyTradeURL(t.Context(), asset.CoinMarginedFutures, currency.NewPairWithDelimiter("BTC", "USDM26", "_"))
-	require.ErrorIs(t, err, currency.ErrCurrencyNotFound, "GetCurrencyTradeURL must report a dated inverse contract Bybit does not list")
+	if !e.HTTPRecording {
+		require.ErrorIs(t, err, currency.ErrCurrencyNotFound, "GetCurrencyTradeURL must report a dated inverse contract Bybit does not list")
+	}
 	// The cases share e, so they run in order
 	for _, tc := range []struct {
 		asset asset.Item
@@ -7346,6 +7396,9 @@ func TestGetCurrencyTradeURL(t *testing.T) {
 		t.Run(tc.asset.String()+" "+tc.pair.String(), func(t *testing.T) {
 			u, err := e.GetCurrencyTradeURL(ctx, tc.asset, tc.pair)
 			require.NoErrorf(t, err, "GetCurrencyTradeURL must not error for %s %s", tc.asset, tc.pair)
+			if e.HTTPRecording {
+				return
+			}
 			assert.Equalf(t, tc.exp, u, "GetCurrencyTradeURL should return the trade page of %s %s", tc.asset, tc.pair)
 		})
 	}

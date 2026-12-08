@@ -112,7 +112,7 @@ func TestGetConvertCoinList(t *testing.T) {
 			t.Parallel()
 			result, err := e.GetConvertCoinList(t.Context(), tc.arg)
 			require.NoError(t, err, "GetConvertCoinList must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetConvertCoinList should decode every field")
 				return
 			}
@@ -156,7 +156,7 @@ func TestRequestQuote(t *testing.T) {
 	arg.RequestCoin = arg.FromCoin
 	result, err := e.RequestQuote(t.Context(), arg)
 	require.NoError(t, err, "RequestQuote must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &RequestQuoteResponse{
 			QuoteTransactionID: "10175108571334212336947200",
 			ExchangeRate:       2.84849953775,
@@ -184,7 +184,7 @@ func TestConfirmQuote(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.ConfirmQuote(t.Context(), "10175108571334212336947200")
 	require.NoError(t, err, "ConfirmQuote must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &ConfirmQuoteResponse{
 			QuoteTransactionID: "10175108571334212336947200",
 			ExchangeStatus:     "processing",
@@ -202,9 +202,9 @@ func TestGetConvertStatus(t *testing.T) {
 	_, err = e.GetConvertStatus(t.Context(), "eb_convert_uta", "")
 	require.ErrorIs(t, err, errQuoteTransactionIDEmpty, "GetConvertStatus must reject an empty quote transaction ID")
 
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	accountType, quoteTransactionID := "eb_convert_uta", "10414247553864074960678912"
 	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
 		// A quote belongs to its account, so query one from the account's own history
 		history, err := e.GetConvertHistory(t.Context(), &ConvertHistoryRequest{AccountTypes: []string{"eb_convert_uta", "eb_convert_funding"}})
 		require.NoError(t, err, "GetConvertHistory must not error")
@@ -215,7 +215,7 @@ func TestGetConvertStatus(t *testing.T) {
 	}
 	result, err := e.GetConvertStatus(t.Context(), accountType, quoteTransactionID)
 	require.NoError(t, err, "GetConvertStatus must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &ConvertStatusResponse{
 			Result: ConvertRecord{
 				AccountType:           "eb_convert_uta",
@@ -255,7 +255,7 @@ func TestGetConvertHistory(t *testing.T) {
 		// Bybit takes several wallet types comma separated, and numbers pages from 1
 		page, err := e.GetConvertHistory(t.Context(), &ConvertHistoryRequest{AccountTypes: []string{"eb_convert_uta", "eb_convert_funding"}, Index: 2, Limit: 1})
 		require.NoError(t, err, "GetConvertHistory must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := &ConvertHistoryResponse{
 				List: []ConvertRecord{
 					{
@@ -279,7 +279,7 @@ func TestGetConvertHistory(t *testing.T) {
 		}
 		assert.NotNil(t, page, "GetConvertHistory should return a page")
 	})
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &ConvertHistoryResponse{
 			List: []ConvertRecord{
 				{

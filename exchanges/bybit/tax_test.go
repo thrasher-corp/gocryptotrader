@@ -18,7 +18,7 @@ func TestGetUserRegisterDate(t *testing.T) {
 	result, err := e.GetUserRegisterDate(t.Context())
 	require.NoError(t, err, "GetUserRegisterDate must not error")
 	require.NotNil(t, result, "GetUserRegisterDate must return a result")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &UserRegisterDateResponse{
 			RegisterTime: types.Time(time.Unix(1634515200, 0)),
 		}
@@ -51,7 +51,7 @@ func TestBatchCreateTaxReports(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.BatchCreateTaxReports(t.Context(), req)
 	require.NoError(t, err, "BatchCreateTaxReports must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, &BatchCreateTaxReportsResponse{BatchID: "b5f4a3e2-1c8d-4f96-9a03-2e7b8c6d4f10"}, result, "BatchCreateTaxReports should decode the batch ID")
 		return
 	}
@@ -63,11 +63,14 @@ func TestGetBatchTaxReportsStatus(t *testing.T) {
 	_, err := e.GetBatchTaxReportsStatus(t.Context(), "")
 	require.ErrorIs(t, err, errTaxBatchIDNotSet, "GetBatchTaxReportsStatus must require a batch ID")
 
+	if e.HTTPRecording {
+		t.Skip("the fixture's replies are checked on replay")
+	}
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetBatchTaxReportsStatus(t.Context(), "b5f4a3e2-1c8d-4f96-9a03-2e7b8c6d4f10")
 	require.NoError(t, err, "GetBatchTaxReportsStatus must not error")
 	require.NotNil(t, result, "GetBatchTaxReportsStatus must return a result")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &BatchTaxReportsStatusResponse{
 			Items: []TaxReportTask{
 				{

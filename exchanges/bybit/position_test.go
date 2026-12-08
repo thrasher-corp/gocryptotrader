@@ -239,7 +239,7 @@ func TestGetPositionInfo(t *testing.T) {
 			}
 			result, err := e.GetPositionInfo(t.Context(), tc.req)
 			require.NoError(t, err, "GetPositionInfo must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetPositionInfo should decode every field")
 				return
 			}
@@ -274,7 +274,7 @@ func TestGetFuturesLeverage(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFuturesLeverage(t.Context(), cLinear, "MNTUSDT")
 	require.NoError(t, err, "GetFuturesLeverage must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &FuturesLeverageResponse{
 			Category: "linear",
 			List: []FuturesLeverage{
@@ -458,7 +458,7 @@ func TestAddOrReduceMargin(t *testing.T) {
 			t.Parallel()
 			result, err := e.AddOrReduceMargin(t.Context(), tc.req)
 			require.NoError(t, err, "AddOrReduceMargin must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "AddOrReduceMargin should decode every field")
 				return
 			}
@@ -553,7 +553,7 @@ func TestGetClosedPNL(t *testing.T) {
 			}
 			result, err := e.GetClosedPNL(t.Context(), tc.req)
 			require.NoError(t, err, "GetClosedPNL must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetClosedPNL should decode every field")
 				return
 			}
@@ -645,7 +645,7 @@ func TestGetClosedOptionsPositions(t *testing.T) {
 			}
 			result, err := e.GetClosedOptionsPositions(t.Context(), tc.req)
 			require.NoError(t, err, "GetClosedOptionsPositions must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetClosedOptionsPositions should decode every field")
 				return
 			}
@@ -710,7 +710,7 @@ func TestMovePositions(t *testing.T) {
 			t.Parallel()
 			result, err := e.MovePositions(t.Context(), tc.req)
 			require.NoError(t, err, "MovePositions must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "MovePositions should decode every field")
 				return
 			}
@@ -790,7 +790,7 @@ func TestGetMovePositionHistory(t *testing.T) {
 			}
 			result, err := e.GetMovePositionHistory(t.Context(), tc.req)
 			require.NoError(t, err, "GetMovePositionHistory must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetMovePositionHistory should decode every field")
 				return
 			}

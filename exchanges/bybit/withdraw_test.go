@@ -29,7 +29,7 @@ func TestGetWithdrawalAddressList(t *testing.T) {
 		// A chain with coin baseCoin returns only the chain's universal addresses
 		next, err := e.GetWithdrawalAddressList(t.Context(), &WithdrawalAddressListRequest{Coin: "baseCoin", Chain: "ETH", Limit: 10, Cursor: result.NextPageCursor})
 		require.NoError(t, err, "GetWithdrawalAddressList must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := &WithdrawalAddressListResponse{
 				Rows: []WithdrawalAddress{
 					{
@@ -52,7 +52,7 @@ func TestGetWithdrawalAddressList(t *testing.T) {
 		// Bybit ignores the coin and chain filters for internal transfer addresses
 		internal, err := e.GetWithdrawalAddressList(t.Context(), &WithdrawalAddressListRequest{AddressType: 1})
 		require.NoError(t, err, "GetWithdrawalAddressList must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := &WithdrawalAddressListResponse{
 				Rows: []WithdrawalAddress{
 					{
@@ -69,7 +69,7 @@ func TestGetWithdrawalAddressList(t *testing.T) {
 		}
 		assert.NotNil(t, internal, "GetWithdrawalAddressList should return a page")
 	})
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &WithdrawalAddressListResponse{
 			Rows: []WithdrawalAddress{
 				{
@@ -122,7 +122,7 @@ func TestGetWithdrawalRecords(t *testing.T) {
 			Cursor:        result.NextPageCursor,
 		})
 		require.NoError(t, err, "GetWithdrawalRecords must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := &WithdrawalRecordsResponse{
 				Rows: []WithdrawalRecord{
 					{
@@ -144,7 +144,7 @@ func TestGetWithdrawalRecords(t *testing.T) {
 		}
 		assert.NotNil(t, next, "GetWithdrawalRecords should return a page")
 	})
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &WithdrawalRecordsResponse{
 			Rows: []WithdrawalRecord{
 				{
@@ -189,7 +189,7 @@ func TestGetAvailableVirtualAssetServiceProviders(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetAvailableVirtualAssetServiceProviders(t.Context())
 	require.NoError(t, err, "GetAvailableVirtualAssetServiceProviders must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &AvailableVirtualAssetServiceProvidersResponse{
 			VirtualAssetServiceProvider: []VirtualAssetServiceProvider{
 				{
@@ -298,7 +298,7 @@ func TestWithdrawCurrency(t *testing.T) {
 	}
 	result, err := e.WithdrawCurrency(t.Context(), arg)
 	require.NoError(t, err, "WithdrawCurrency must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &WithdrawalResponse{
 			ID: "10195",
 		}
@@ -366,7 +366,7 @@ func TestCancelWithdrawal(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CancelWithdrawal(t.Context(), "12314")
 	require.NoError(t, err, "CancelWithdrawal must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &StatusResponse{
 			Status: true,
 		}

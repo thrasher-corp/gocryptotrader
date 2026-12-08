@@ -116,7 +116,7 @@ func TestGetPreUpgradeOrderHistory(t *testing.T) {
 			t.Parallel()
 			result, err := e.GetPreUpgradeOrderHistory(t.Context(), tc.req)
 			require.NoError(t, err, "GetPreUpgradeOrderHistory must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetPreUpgradeOrderHistory should decode every field")
 				return
 			}
@@ -207,7 +207,7 @@ func TestGetPreUpgradeTradeHistory(t *testing.T) {
 			t.Parallel()
 			result, err := e.GetPreUpgradeTradeHistory(t.Context(), tc.req)
 			require.NoError(t, err, "GetPreUpgradeTradeHistory must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetPreUpgradeTradeHistory should decode every field")
 				return
 			}
@@ -230,7 +230,7 @@ func TestGetPreUpgradeClosedPNL(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetPreUpgradeClosedPNL(t.Context(), &PreUpgradeClosedPNLRequest{Category: cLinear, Symbol: "BTCUSDT", StartTime: preUpgradeTestStart, EndTime: preUpgradeTestEnd, Limit: 1, Cursor: "page_token=1"})
 	require.NoError(t, err, "GetPreUpgradeClosedPNL must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &PreUpgradeClosedPNLResponse{
 			Category: "linear",
 			List: []PreUpgradeClosedPNL{
@@ -338,7 +338,7 @@ func TestGetPreUpgradeTransactionLog(t *testing.T) {
 			t.Parallel()
 			result, err := e.GetPreUpgradeTransactionLog(t.Context(), tc.req)
 			require.NoError(t, err, "GetPreUpgradeTransactionLog must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetPreUpgradeTransactionLog should decode every field")
 				return
 			}
@@ -357,7 +357,7 @@ func TestGetPreUpgradeOptionDeliveryRecord(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetPreUpgradeOptionDeliveryRecord(t.Context(), &PreUpgradeDeliveryRecordRequest{Category: cOption, Symbol: "ETH-14JUN23-1750-C", ExpiryDate: time.Date(2023, 6, 14, 8, 0, 0, 0, time.UTC), Limit: 1, Cursor: "21"})
 	require.NoError(t, err, "GetPreUpgradeOptionDeliveryRecord must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &PreUpgradeDeliveryRecordResponse{
 			Category: "option",
 			List: []PreUpgradeDeliveryRecord{
@@ -390,7 +390,7 @@ func TestGetPreUpgradeUSDCSessionSettlement(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetPreUpgradeUSDCSessionSettlement(t.Context(), &PreUpgradeSessionSettlementRequest{Category: cLinear, Symbol: "ETHPERP", Limit: 1, Cursor: "25"})
 	require.NoError(t, err, "GetPreUpgradeUSDCSessionSettlement must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &PreUpgradeSessionSettlementResponse{
 			Category: "linear",
 			List: []PreUpgradeSettlement{

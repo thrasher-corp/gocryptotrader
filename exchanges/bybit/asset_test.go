@@ -30,7 +30,7 @@ func TestGetFundingAccountTransactionHistory(t *testing.T) {
 		t.Parallel()
 		next, err := e.GetFundingAccountTransactionHistory(t.Context(), &FundingAccountTransactionHistoryRequest{StartTime: time.Unix(1772600000, 0), EndTime: time.Unix(1773200000, 0), Limit: 2, Cursor: result.NextPageCursor})
 		require.NoError(t, err, "GetFundingAccountTransactionHistory must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := &FundingAccountTransactionHistoryResponse{
 				List: []FundingAccountTransaction{
 					{
@@ -53,7 +53,7 @@ func TestGetFundingAccountTransactionHistory(t *testing.T) {
 		}
 		assert.NotNil(t, next, "GetFundingAccountTransactionHistory should return a page")
 	})
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &FundingAccountTransactionHistoryResponse{
 			NextPageCursor: "MTM3MTU3OTk=",
 			List: []FundingAccountTransaction{
@@ -100,12 +100,11 @@ func TestGetDeliveryRecord(t *testing.T) {
 	_, err = e.GetDeliveryRecord(t.Context(), &DeliveryRecordRequest{Category: cOption, StartTime: time.UnixMilli(1672300800860), EndTime: time.UnixMilli(1672214400000)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetDeliveryRecord must reject a reversed window")
 
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	arg := &DeliveryRecordRequest{Category: cOption, Limit: 20}
 	if mockTests {
 		// A single-digit day proves the unpadded expDate, 1DEC23; live runs omit it, as the API rejects dates over 2 years old
 		arg.ExpiryDate = time.Date(2023, time.December, 1, 8, 0, 0, 0, time.UTC)
-	} else {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
 	}
 	result, err := e.GetDeliveryRecord(t.Context(), arg)
 	require.NoError(t, err, "GetDeliveryRecord must not error")
@@ -121,7 +120,7 @@ func TestGetDeliveryRecord(t *testing.T) {
 			Cursor:     result.NextPageCursor,
 		})
 		require.NoError(t, err, "GetDeliveryRecord must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := &DeliveryRecordResponse{
 				Category: "option",
 				List: []DeliveryRecord{
@@ -143,7 +142,7 @@ func TestGetDeliveryRecord(t *testing.T) {
 		}
 		assert.Equal(t, cOption, next.Category, "GetDeliveryRecord should return the requested category")
 	})
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &DeliveryRecordResponse{
 			Category: "option",
 			List: []DeliveryRecord{
@@ -190,7 +189,7 @@ func TestGetUSDCSessionSettlement(t *testing.T) {
 			Cursor:    result.NextPageCursor,
 		})
 		require.NoError(t, err, "GetUSDCSessionSettlement must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := &USDCSessionSettlementResponse{
 				Category: "linear",
 				List: []USDCSessionSettlement{
@@ -210,7 +209,7 @@ func TestGetUSDCSessionSettlement(t *testing.T) {
 		}
 		assert.Equal(t, cLinear, next.Category, "GetUSDCSessionSettlement should return the requested category")
 	})
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &USDCSessionSettlementResponse{
 			Category: "linear",
 			List: []USDCSessionSettlement{
@@ -245,7 +244,7 @@ func TestGetCoinExchangeRecords(t *testing.T) {
 		// Bybit takes the coins upper case only
 		next, err := e.GetCoinExchangeRecords(t.Context(), &CoinExchangeRecordsRequest{FromCoin: currency.NewCode("btc"), ToCoin: currency.NewCode("eth"), Limit: 20, Cursor: result.NextPageCursor})
 		require.NoError(t, err, "GetCoinExchangeRecords must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := &CoinExchangeRecordsResponse{
 				OrderBody: []CoinExchangeRecord{
 					{
@@ -264,7 +263,7 @@ func TestGetCoinExchangeRecords(t *testing.T) {
 		}
 		assert.NotNil(t, next, "GetCoinExchangeRecords should return a page")
 	})
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &CoinExchangeRecordsResponse{
 			NextPageCursor: "173341:1672197760",
 			OrderBody: []CoinExchangeRecord{
@@ -290,7 +289,7 @@ func TestGetCoinInfo(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetCoinInfo(t.Context(), currency.BTC)
 	require.NoError(t, err, "GetCoinInfo must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &CoinInfoResponse{
 			Rows: []CoinInfo{
 				{
@@ -342,7 +341,7 @@ func TestGetSubUID(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSubUID(t.Context())
 	require.NoError(t, err, "GetSubUID must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &SubUIDResponse{
 			SubMemberIDs: []string{
 				"100000002",
@@ -365,7 +364,7 @@ func TestGetPortfolioMarginInfo(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetPortfolioMarginInfo(t.Context(), currency.BTC)
 	require.NoError(t, err, "GetPortfolioMarginInfo must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &PortfolioMarginInfoResponse{
 			Wallet: PortfolioMarginWallet{
 				Equity:                       52197.86892104,
@@ -561,7 +560,7 @@ func TestGetTotalMembersAssets(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetTotalMembersAssets(t.Context(), currency.BTC)
 	require.NoError(t, err, "GetTotalMembersAssets must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &TotalMembersAssetsResponse{
 			Total:      7369376.913631028,
 			QuoteTotal: 126.18796084984636,
@@ -643,6 +642,9 @@ func TestGetSingleCoinBalance(t *testing.T) {
 		// toMemberId
 		balance, err := e.GetSingleCoinBalance(t.Context(), &SingleCoinBalanceRequest{MemberID: "100000002", ToMemberID: "100000001", AccountType: "FUND", Coin: currency.USDT})
 		require.NoError(t, err, "GetSingleCoinBalance must not error")
+		if e.HTTPRecording {
+			return
+		}
 		exp := &SingleCoinBalanceResponse{
 			AccountType:  "FUND",
 			BusinessType: 1,
@@ -656,7 +658,7 @@ func TestGetSingleCoinBalance(t *testing.T) {
 		}
 		assert.Equal(t, exp, balance, "GetSingleCoinBalance should send both member IDs and decode the sub UID's balance")
 	})
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &SingleCoinBalanceResponse{
 			AccountType:  "UNIFIED",
 			BusinessType: 1,
@@ -699,6 +701,9 @@ func TestGetAllCoinsBalance(t *testing.T) {
 		// The Unified account needs the coins listed, upper case and comma separated
 		balance, err := e.GetAllCoinsBalance(t.Context(), &AllCoinsBalanceRequest{MemberID: "100000002", AccountType: "UNIFIED", Coins: []currency.Code{currency.USDT, currency.NewCode("usdc")}, WithBonus: true})
 		require.NoError(t, err, "GetAllCoinsBalance must not error")
+		if e.HTTPRecording {
+			return
+		}
 		exp := &AllCoinsBalanceResponse{
 			AccountType: "UNIFIED",
 			MemberID:    "100000002",
@@ -718,7 +723,7 @@ func TestGetAllCoinsBalance(t *testing.T) {
 		}
 		assert.Equal(t, exp, balance, "GetAllCoinsBalance should send every filter and decode the sub-account's balances")
 	})
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &AllCoinsBalanceResponse{
 			AccountType: "FUND",
 			MemberID:    "100000001",
@@ -750,7 +755,7 @@ func TestGetWithdrawableAmount(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetWithdrawableAmount(t.Context(), currency.LTC)
 	require.NoError(t, err, "GetWithdrawableAmount must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &WithdrawableAmountResponse{
 			LimitAmountUSD: 595051.7,
 			WithdrawableAmount: WithdrawableAmountByWallet{
@@ -797,6 +802,9 @@ func TestGetAssetOverview(t *testing.T) {
 		}
 		overview, err := e.GetAssetOverview(t.Context(), &AssetOverviewRequest{MemberID: "100000002", ValuationCurrency: currency.EUR, AccountType: "FundingAccount"})
 		require.NoError(t, err, "GetAssetOverview must not error")
+		if e.HTTPRecording {
+			return
+		}
 		exp := &AssetOverviewResponse{
 			TotalEquity: 1035.2,
 			List: []AssetOverviewAccount{
@@ -820,7 +828,7 @@ func TestGetAssetOverview(t *testing.T) {
 		}
 		assert.Equal(t, exp, overview, "GetAssetOverview should send every filter and decode the sub-account's funding account")
 	})
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &AssetOverviewResponse{
 			TotalEquity: 41656.79,
 			List: []AssetOverviewAccount{

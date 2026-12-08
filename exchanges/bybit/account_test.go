@@ -32,7 +32,7 @@ func TestGetWalletBalance(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetWalletBalance(t.Context(), &WalletBalanceRequest{AccountType: "UNIFIED", Coins: []currency.Code{currency.BTC, currency.USDT}})
 	require.NoError(t, err, "GetWalletBalance must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &WalletBalanceResponse{
 			List: []WalletBalance{
 				{
@@ -103,7 +103,7 @@ func TestGetTransferableAmount(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetTransferableAmount(t.Context(), currency.BTC, currency.SOL)
 	require.NoError(t, err, "GetTransferableAmount must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &TransferableAmountResponse{
 			AvailableWithdrawal: 4.5454905,
 			AvailableWithdrawalMap: map[currency.Code]types.Number{
@@ -253,7 +253,7 @@ func TestGetTransactionLog(t *testing.T) {
 			t.Parallel()
 			result, err := e.GetTransactionLog(t.Context(), tc.req)
 			require.NoError(t, err, "GetTransactionLog must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetTransactionLog should decode every field")
 				return
 			}
@@ -267,7 +267,7 @@ func TestGetAccountInfo(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetAccountInfo(t.Context())
 	require.NoError(t, err, "GetAccountInfo must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &AccountInfoResponse{
 			UnifiedMarginStatus:        5,
 			MarginMode:                 "REGULAR_MARGIN",
@@ -570,7 +570,7 @@ func TestGetAccountInstrumentsInfo(t *testing.T) {
 			t.Parallel()
 			result, err := e.GetAccountInstrumentsInfo(t.Context(), tc.req)
 			require.NoError(t, err, "GetAccountInstrumentsInfo must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetAccountInstrumentsInfo should decode every field")
 				return
 			}
@@ -589,7 +589,7 @@ func TestManualBorrow(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.ManualBorrow(t.Context(), currency.BTC, 0.01)
 	require.NoError(t, err, "ManualBorrow must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &ManualBorrowResponse{
 			Coin:   currency.BTC,
 			Amount: 0.01,
@@ -610,7 +610,7 @@ func TestManualRepayWithoutAssetConversion(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.ManualRepayWithoutAssetConversion(t.Context(), &ManualRepayRequest{Coin: currency.BTC, Amount: 0.01, RepaymentType: "FLEXIBLE"})
 	require.NoError(t, err, "ManualRepayWithoutAssetConversion must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &ManualRepayResponse{
 			ResultStatus: "SU",
 		}
@@ -630,7 +630,7 @@ func TestManualRepay(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.ManualRepay(t.Context(), &ManualRepayRequest{Coin: currency.BTC, Amount: 0.01, RepaymentType: "ALL"})
 	require.NoError(t, err, "ManualRepay must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &ManualRepayResponse{
 			ResultStatus: "P",
 		}
@@ -702,7 +702,7 @@ func TestGetFeeRate(t *testing.T) {
 			t.Parallel()
 			result, err := e.GetFeeRate(t.Context(), tc.req)
 			require.NoError(t, err, "GetFeeRate must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetFeeRate should decode every field")
 				return
 			}
@@ -716,7 +716,7 @@ func TestGetCollateralInfo(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetCollateralInfo(t.Context(), currency.BTC)
 	require.NoError(t, err, "GetCollateralInfo must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &CollateralInfoResponse{
 			List: []CollateralInfo{
 				{
@@ -748,7 +748,7 @@ func TestGetDisconnectionProtectInfo(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetDisconnectionProtectInfo(t.Context())
 	require.NoError(t, err, "GetDisconnectionProtectInfo must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &DisconnectionProtectInfoResponse{
 			DisconnectionProtectInfos: []DisconnectionProtectInfo{
 				{
@@ -837,7 +837,7 @@ func TestGetBorrowHistory(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetBorrowHistory(t.Context(), &BorrowHistoryRequest{Currency: currency.BTC, StartTime: accountTestStartTime, EndTime: accountTestEndTime, Limit: 1, Cursor: "2671152%3A1%2C2671152%3A1"})
 	require.NoError(t, err, "GetBorrowHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &BorrowHistoryResponse{
 			List: []BorrowHistoryRecord{
 				{
@@ -870,7 +870,7 @@ func TestBatchSetCollateralCoin(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.BatchSetCollateralCoin(t.Context(), []SetCollateralCoinRequest{{Coin: currency.BTC}, {Coin: currency.ETH, CollateralSwitch: true}})
 	require.NoError(t, err, "BatchSetCollateralCoin must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &BatchSetCollateralCoinResponse{
 			List: []CollateralCoinSwitch{
 				{
@@ -894,7 +894,7 @@ func TestGetCoinGreeks(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetCoinGreeks(t.Context(), currency.BTC)
 	require.NoError(t, err, "GetCoinGreeks must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &CoinGreeksResponse{
 			List: []CoinGreeks{
 				{
@@ -920,7 +920,7 @@ func TestGetMarketMakerProtectionState(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetMarketMakerProtectionState(t.Context(), currency.BTC)
 	require.NoError(t, err, "GetMarketMakerProtectionState must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &MarketMakerProtectionStateResponse{
 			Result: []MarketMakerProtectionState{
 				{
@@ -980,7 +980,7 @@ func TestGetSelfMatchPreventionGroupID(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSelfMatchPreventionGroupID(t.Context())
 	require.NoError(t, err, "GetSelfMatchPreventionGroupID must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &SelfMatchPreventionGroupIDResponse{
 			SelfMatchPreventionGroup: 12,
 		}
@@ -999,7 +999,7 @@ func TestGetTradeBehaviourConfig(t *testing.T) {
 	assert.Equal(t, TradeBehaviourConfigResponse{LimitPriceActionSpot: true, FuturesMNTFeeDeductionEnabled: true, SelfMatchPreventionType: 1}, flags, "TradeBehaviourConfigResponse should decode each flag from its own key")
 	result, err := e.GetTradeBehaviourConfig(t.Context())
 	require.NoError(t, err, "GetTradeBehaviourConfig must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &TradeBehaviourConfigResponse{
 			LimitPriceActionSpot:          true,
 			LimitPriceActionPerpetual:     true,
@@ -1019,7 +1019,7 @@ func TestSetDeltaNeutralMode(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.SetDeltaNeutralMode(t.Context(), true)
 	require.NoError(t, err, "SetDeltaNeutralMode must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &SetDeltaNeutralModeResponse{
 			ResultStatus: "success",
 		}
@@ -1043,7 +1043,7 @@ func TestRepayLiability(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.RepayLiability(t.Context(), currency.USDT)
 	require.NoError(t, err, "RepayLiability must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &RepayLiabilityResponse{
 			List: []LiabilityRepayment{
 				{
@@ -1067,7 +1067,7 @@ func TestUpgradeToUnifiedAccount(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.UpgradeToUnifiedAccount(t.Context())
 	require.NoError(t, err, "UpgradeToUnifiedAccount must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &UnifiedAccountUpgradeResponse{
 			UnifiedUpdateStatus: "FAIL",
 			UnifiedUpdateMessage: UnifiedUpdateMessage{
@@ -1088,7 +1088,7 @@ func TestGetOptionAssetInfo(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetOptionAssetInfo(t.Context())
 	require.NoError(t, err, "GetOptionAssetInfo must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &OptionAssetInfoResponse{
 			Result: []OptionAssetInfo{
 				{
@@ -1113,7 +1113,7 @@ func TestGetPayInfo(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetPayInfo(t.Context(), currency.SOL)
 	require.NoError(t, err, "GetPayInfo must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &PayInfoResponse{
 			CollateralInfo: PayCollateralInfo{
 				CollateralList: []PayCollateral{
@@ -1158,7 +1158,7 @@ func TestGetTradeInfoForAnalysis(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetTradeInfoForAnalysis(t.Context(), &TradeInfoForAnalysisRequest{Symbol: "ETHUSDT", StartTime: accountTestStartTime, EndTime: accountTestEndTime})
 	require.NoError(t, err, "GetTradeInfoForAnalysis must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &TradeInfoForAnalysisResponse{
 			SymbolRealisedPNL:        12.5,
 			NetExecutedQuantity:      -0.1,

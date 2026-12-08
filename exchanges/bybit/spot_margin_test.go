@@ -95,7 +95,7 @@ func TestGetVIPMarginData(t *testing.T) {
 				t.Skip("Bybit intermittently refuses Get VIP Margin Data with retCode 10006, filtered or not")
 			}
 			require.NoError(t, err, "GetVIPMarginData must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetVIPMarginData should decode every field")
 				return
 			}
@@ -167,7 +167,7 @@ func TestGetTieredCollateralRatio(t *testing.T) {
 			t.Parallel()
 			result, err := e.GetTieredCollateralRatio(t.Context(), tc.coin)
 			require.NoError(t, err, "GetTieredCollateralRatio must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetTieredCollateralRatio should decode every field")
 				return
 			}
@@ -227,7 +227,7 @@ func TestGetSpotMarginCurrencyData(t *testing.T) {
 			t.Parallel()
 			result, err := e.GetSpotMarginCurrencyData(t.Context(), tc.coin)
 			require.NoError(t, err, "GetSpotMarginCurrencyData must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetSpotMarginCurrencyData should decode every field")
 				return
 			}
@@ -292,7 +292,7 @@ func TestGetSpotMarginHistoricalInterestRate(t *testing.T) {
 			t.Parallel()
 			result, err := e.GetSpotMarginHistoricalInterestRate(t.Context(), tc.req)
 			require.NoError(t, err, "GetSpotMarginHistoricalInterestRate must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetSpotMarginHistoricalInterestRate should decode every field")
 				return
 			}
@@ -319,7 +319,7 @@ func TestToggleMarginTrade(t *testing.T) { //nolint:tparallel // Cases share e a
 		t.Run(tc.name, func(t *testing.T) {
 			result, err := e.ToggleMarginTrade(ctx, tc.on)
 			require.NoErrorf(t, err, "ToggleMarginTrade must not error turning it %t", tc.on)
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equalf(t, tc.exp, result, "ToggleMarginTrade should decode every field turning it %t", tc.on)
 				return
 			}
@@ -355,7 +355,7 @@ func TestGetSpotMarginStatusAndLeverage(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSpotMarginStatusAndLeverage(t.Context())
 	require.NoError(t, err, "GetSpotMarginStatusAndLeverage must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &SpotMarginStatusResponse{
 			SpotLeverage:      10,
 			SpotMarginMode:    true,
@@ -375,7 +375,7 @@ func TestGetMaxBorrowableAmount(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetMaxBorrowableAmount(t.Context(), currency.BTC)
 	require.NoError(t, err, "GetMaxBorrowableAmount must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &MaxBorrowableAmountResponse{
 			Currency: currency.BTC,
 			MaxLoan:  17.54689892,
@@ -457,7 +457,7 @@ func TestGetSpotMarginPositionTiers(t *testing.T) {
 			t.Parallel()
 			result, err := e.GetSpotMarginPositionTiers(t.Context(), tc.coin)
 			require.NoError(t, err, "GetSpotMarginPositionTiers must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetSpotMarginPositionTiers should decode every field")
 				return
 			}
@@ -499,7 +499,7 @@ func TestGetSpotMarginCoinState(t *testing.T) {
 			t.Parallel()
 			result, err := e.GetSpotMarginCoinState(t.Context(), tc.coin)
 			require.NoError(t, err, "GetSpotMarginCoinState must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetSpotMarginCoinState should decode every field")
 				return
 			}
@@ -516,7 +516,7 @@ func TestGetSpotMarginAvailableAmountToRepay(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSpotMarginAvailableAmountToRepay(t.Context(), currency.BTC)
 	require.NoError(t, err, "GetSpotMarginAvailableAmountToRepay must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &SpotMarginAvailableAmountToRepayResponse{
 			Currency:                currency.BTC,
 			LossLessRepaymentAmount: 0.02,
@@ -559,7 +559,7 @@ func TestSetSpotMarginAutoRepayMode(t *testing.T) {
 			t.Parallel()
 			result, err := e.SetSpotMarginAutoRepayMode(t.Context(), tc.coin, tc.on)
 			require.NoError(t, err, "SetSpotMarginAutoRepayMode must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "SetSpotMarginAutoRepayMode should decode every field")
 				return
 			}
@@ -600,7 +600,7 @@ func TestGetSpotMarginAutoRepayMode(t *testing.T) {
 			t.Parallel()
 			result, err := e.GetSpotMarginAutoRepayMode(t.Context(), tc.coin)
 			require.NoError(t, err, "GetSpotMarginAutoRepayMode must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetSpotMarginAutoRepayMode should decode every field")
 				return
 			}
@@ -667,7 +667,7 @@ func TestGetSpotMarginFixedRateBorrowOrderQuote(t *testing.T) {
 			t.Parallel()
 			result, err := e.GetSpotMarginFixedRateBorrowOrderQuote(t.Context(), tc.req)
 			require.NoError(t, err, "GetSpotMarginFixedRateBorrowOrderQuote must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetSpotMarginFixedRateBorrowOrderQuote should decode every field")
 				return
 			}
@@ -721,7 +721,7 @@ func TestSpotMarginFixedRateBorrow(t *testing.T) {
 			t.Parallel()
 			result, err := e.SpotMarginFixedRateBorrow(t.Context(), tc.req)
 			require.NoError(t, err, "SpotMarginFixedRateBorrow must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "SpotMarginFixedRateBorrow should decode every field")
 				return
 			}
@@ -819,7 +819,7 @@ func TestGetSpotMarginFixedRateBorrowOrderInfo(t *testing.T) {
 			}
 			result, err := e.GetSpotMarginFixedRateBorrowOrderInfo(t.Context(), tc.req)
 			require.NoError(t, err, "GetSpotMarginFixedRateBorrowOrderInfo must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetSpotMarginFixedRateBorrowOrderInfo should decode every field")
 				return
 			}
@@ -908,7 +908,7 @@ func TestGetSpotMarginFixedRateBorrowContractInfo(t *testing.T) {
 			}
 			result, err := e.GetSpotMarginFixedRateBorrowContractInfo(t.Context(), tc.req)
 			require.NoError(t, err, "GetSpotMarginFixedRateBorrowContractInfo must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetSpotMarginFixedRateBorrowContractInfo should decode every field")
 				return
 			}
@@ -925,7 +925,7 @@ func TestGetSpotMarginLiability(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSpotMarginLiability(t.Context(), currency.BTC)
 	require.NoError(t, err, "GetSpotMarginLiability must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &SpotMarginLiabilityResponse{
 			Currency:             currency.BTC,
 			TotalBorrowAmount:    0.05,
@@ -948,7 +948,7 @@ func TestGetSpotMarginFlexibleAvailableInventory(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSpotMarginFlexibleAvailableInventory(t.Context(), currency.BTC)
 	require.NoError(t, err, "GetSpotMarginFlexibleAvailableInventory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &SpotMarginFlexibleAvailableInventoryResponse{
 			Currency:           currency.BTC,
 			AvailableInventory: 17.54689892,
@@ -982,7 +982,7 @@ func TestGetSpotMarginFixedRateAvailableInventory(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSpotMarginFixedRateAvailableInventory(t.Context(), &SpotMarginFixedRateAvailableInventoryRequest{Currency: currency.USDT, TermInDays: 7, AnnualRate: 0.02})
 	require.NoError(t, err, "GetSpotMarginFixedRateAvailableInventory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &SpotMarginFixedRateAvailableInventoryResponse{
 			Currency:           currency.USDT,
 			TermInDays:         7,
@@ -1053,7 +1053,7 @@ func TestGetSpotMarginFixedRateBorrowPenaltyInterest(t *testing.T) {
 			}
 			result, err := e.GetSpotMarginFixedRateBorrowPenaltyInterest(t.Context(), tc.req)
 			require.NoError(t, err, "GetSpotMarginFixedRateBorrowPenaltyInterest must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetSpotMarginFixedRateBorrowPenaltyInterest should decode every field")
 				return
 			}

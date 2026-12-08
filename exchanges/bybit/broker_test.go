@@ -17,7 +17,7 @@ func TestGetBrokerWhitelistIP(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetBrokerWhitelistIP(t.Context())
 	require.NoError(t, err, "GetBrokerWhitelistIP must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []BrokerWhitelistIPResponse{
 			{
 				Name:           "CoinXXX",
@@ -58,7 +58,7 @@ func TestGetBrokerIPChangeLog(t *testing.T) {
 		Cursor:    "eyJpZCI6NDE3LCJjcmVhdGVkQXQiOiIyMDI2LTA1LTIxVDA2OjAyOjM2In0=",
 	})
 	require.NoError(t, err, "GetBrokerIPChangeLog must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &BrokerIPChangeLogResponse{
 			List: []BrokerIPChange{
 				{
@@ -106,7 +106,7 @@ func TestGetExchangeBrokerEarning(t *testing.T) {
 		Cursor:       "eyJtaW5JRCI6MTYwMjM3MjMxfQ==",
 	})
 	require.NoError(t, err, "GetExchangeBrokerEarning must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &ExchangeBrokerEarningResponse{
 			TotalEarningCategory: ExchangeBrokerEarningCategories{
 				Spot: []BrokerCoinEarning{
@@ -177,7 +177,7 @@ func TestGetExchangeBrokerAccountInfo(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetExchangeBrokerAccountInfo(t.Context())
 	require.NoError(t, err, "GetExchangeBrokerAccountInfo must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &ExchangeBrokerAccountInfoResponse{
 			SubAccountQuantity:    2,
 			MaxSubAccountQuantity: 20,
@@ -208,7 +208,7 @@ func TestGetBrokerSubAccountDepositRecords(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetBrokerSubAccountDepositRecords(t.Context(), &GetBrokerSubAccountDepositRecordsRequest{ID: "160237231", TransactionID: "04bf3fbad2fc85b107a42cfdc5ff83110092b606ca754efa0f032f8b94b3262e"})
 	require.NoError(t, err, "GetBrokerSubAccountDepositRecords must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		require.Len(t, result.Rows, 1, "GetBrokerSubAccountDepositRecords must return the deposit")
 		assert.Equal(t, "160237231", result.Rows[0].ID, "GetBrokerSubAccountDepositRecords should filter by ID")
 	}
@@ -221,7 +221,7 @@ func TestGetBrokerSubAccountDepositRecords(t *testing.T) {
 		Cursor:      "eyJtaW5JRCI6MTYwMjM3MjkwfQ==",
 	})
 	require.NoError(t, err, "GetBrokerSubAccountDepositRecords must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &BrokerSubAccountDepositRecordsResponse{
 			Rows: []BrokerSubAccountDeposit{
 				{
@@ -332,7 +332,7 @@ func TestGetBrokerRateLimitCap(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetBrokerRateLimitCap(t.Context())
 	require.NoError(t, err, "GetBrokerRateLimitCap must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &BrokerRateLimitCapResponse{
 			List: []BrokerRateLimitCap{
 				{
@@ -369,7 +369,7 @@ func TestGetBrokerAllRateLimits(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetBrokerAllRateLimits(t.Context(), &GetBrokerAllRateLimitsRequest{Limit: 3, Cursor: "eyJpZCI6M30=", UIDs: []string{"100000002", "100000003"}})
 	require.NoError(t, err, "GetBrokerAllRateLimits must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &BrokerAllRateLimitsResponse{
 			NextPageCursor: "eyJpZCI6Nn0=",
 			List: []BrokerRateLimit{
@@ -404,7 +404,7 @@ func TestGetBrokerVoucherSpec(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetBrokerVoucherSpec(t.Context(), "80209")
 	require.NoError(t, err, "GetBrokerVoucherSpec must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &BrokerVoucherSpecResponse{
 			ID:             "80209",
 			Coin:           currency.USDT,
@@ -475,7 +475,7 @@ func TestGetBrokerIssuedVoucher(t *testing.T) { //nolint:tparallel // Cases shar
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetBrokerIssuedVoucher(t.Context(), &GetBrokerIssuedVoucherRequest{AccountID: "100000002", AwardID: "189528", SpecCode: "demo000", WithUsedAmount: true})
 	require.NoError(t, err, "GetBrokerIssuedVoucher must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &BrokerIssuedVoucherResponse{
 			AccountID:     "100000002",
 			AwardID:       "189528",

@@ -19,7 +19,7 @@ func TestGetFiatTradingPairList(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFiatTradingPairList(t.Context(), "0")
 	require.NoError(t, err, "GetFiatTradingPairList must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &FiatTradingPairListResponse{
 			Fiats: []FiatConvertCoin{
 				{
@@ -77,7 +77,7 @@ func TestGetFiatReferencePrice(t *testing.T) {
 
 	result, err := e.GetFiatReferencePrice(t.Context(), "EUR-USDT")
 	require.NoError(t, err, "GetFiatReferencePrice must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &FiatReferencePriceResponse{
 			Symbol:    "EUR-USDT",
 			Fiat:      currency.EUR,
@@ -137,7 +137,7 @@ func TestRequestFiatQuote(t *testing.T) {
 	arg.RequestCoinType = "fiat"
 	result, err := e.RequestFiatQuote(t.Context(), arg)
 	require.NoError(t, err, "RequestFiatQuote must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &FiatQuoteResponse{
 			QuoteTransactionID: "QuoteTaxId123456",
 			ExchangeRate:       0.3685,
@@ -172,7 +172,7 @@ func TestConfirmFiatQuote(t *testing.T) {
 	arg.MerchantRequestID = "test-merchant-0001"
 	result, err := e.ConfirmFiatQuote(t.Context(), arg)
 	require.NoError(t, err, "ConfirmFiatQuote must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &FiatConfirmQuoteResponse{
 			TradeNumber:       "TradeNo123456",
 			MerchantRequestID: "test-merchant-0001",
@@ -188,6 +188,7 @@ func TestGetFiatConvertStatus(t *testing.T) {
 	_, err := e.GetFiatConvertStatus(t.Context(), "", "")
 	require.ErrorIs(t, err, errTradeNumberOrMerchantRequestIDRequired, "GetFiatConvertStatus must reject an empty trade number and merchant request ID")
 
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	if mockTests {
 		exp := &FiatConvertStatusResponse{
 			TradeNumber:        "TradeNo123456",
@@ -215,12 +216,14 @@ func TestGetFiatConvertStatus(t *testing.T) {
 				t.Parallel()
 				result, err := e.GetFiatConvertStatus(t.Context(), tc.tradeNumber, tc.merchantRequestID)
 				require.NoError(t, err, "GetFiatConvertStatus must not error")
+				if e.HTTPRecording {
+					return
+				}
 				assert.Equal(t, exp, result, "GetFiatConvertStatus should decode every field")
 			})
 		}
 		return
 	}
-	sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
 	trades, err := e.GetFiatConvertHistory(t.Context(), &FiatConvertHistoryRequest{})
 	require.NoError(t, err, "GetFiatConvertHistory must not error")
 	if len(trades) == 0 {
@@ -241,7 +244,7 @@ func TestGetFiatConvertHistory(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFiatConvertHistory(t.Context(), &FiatConvertHistoryRequest{Index: 1, Limit: 20, StartTime: time.UnixMilli(1764500000000), EndTime: time.UnixMilli(1764600000000)})
 	require.NoError(t, err, "GetFiatConvertHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []FiatTradeResponse{
 			{
 				TradeNumber:        "TradeNo123456",
@@ -303,7 +306,7 @@ func TestGetFiatBalance(t *testing.T) {
 			t.Parallel()
 			result, err := e.GetFiatBalance(t.Context(), tc.fiatCurrency)
 			require.NoError(t, err, "GetFiatBalance must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetFiatBalance should decode every field")
 				return
 			}

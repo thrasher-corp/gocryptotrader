@@ -22,7 +22,7 @@ func TestSetDepositAccount(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.SetDepositAccount(t.Context(), "FUND")
 	require.NoError(t, err, "SetDepositAccount must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &StatusResponse{
 			Status: true,
 		}
@@ -54,7 +54,7 @@ func TestGetDepositRecords(t *testing.T) {
 			Cursor:        result.NextPageCursor,
 		})
 		require.NoError(t, err, "GetDepositRecords must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := &DepositRecordsResponse{
 				Rows: []DepositRecord{
 					{
@@ -81,7 +81,7 @@ func TestGetDepositRecords(t *testing.T) {
 		}
 		assert.NotNil(t, next, "GetDepositRecords should return a page")
 	})
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &DepositRecordsResponse{
 			Rows: []DepositRecord{
 				{
@@ -155,7 +155,7 @@ func TestGetSubDepositRecords(t *testing.T) {
 			Cursor:        result.NextPageCursor,
 		})
 		require.NoError(t, err, "GetSubDepositRecords must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := &DepositRecordsResponse{
 				Rows: []DepositRecord{
 					{
@@ -183,7 +183,7 @@ func TestGetSubDepositRecords(t *testing.T) {
 		}
 		assert.NotNil(t, next, "GetSubDepositRecords should return a page")
 	})
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &DepositRecordsResponse{
 			Rows: []DepositRecord{
 				{
@@ -253,7 +253,7 @@ func TestGetInternalDepositRecordsOffChain(t *testing.T) {
 			Limit:         8,
 		})
 		require.NoError(t, err, "GetInternalDepositRecordsOffChain must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := &InternalDepositRecordsResponse{
 				Rows: []InternalDepositRecord{
 					{
@@ -275,7 +275,7 @@ func TestGetInternalDepositRecordsOffChain(t *testing.T) {
 		}
 		assert.NotNil(t, next, "GetInternalDepositRecordsOffChain should return a page")
 	})
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &InternalDepositRecordsResponse{
 			Rows: []InternalDepositRecord{
 				{
@@ -309,7 +309,7 @@ func TestGetMasterDepositAddress(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetMasterDepositAddress(t.Context(), currency.USDT, "")
 	require.NoError(t, err, "GetMasterDepositAddress must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &DepositAddressResponse{
 			Coin: currency.USDT,
 			Chains: []DepositAddressChain{
@@ -348,7 +348,7 @@ func TestGetSubDepositAddress(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSubDepositAddress(t.Context(), currency.USDT, "TON", "12345")
 	require.NoError(t, err, "GetSubDepositAddress must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &DepositAddressResponse{
 			Coin: currency.USDT,
 			Chains: []DepositAddressChain{
@@ -410,7 +410,7 @@ func TestSubmitDepositOriginatorInfo(t *testing.T) {
 	arg.Questionnaire.TransactionPurpose = "Personal investment in long-term holdings"
 	result, err := e.SubmitDepositOriginatorInfo(t.Context(), arg)
 	require.NoError(t, err, "SubmitDepositOriginatorInfo must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &DepositOriginatorInfoResponse{
 			TravelRuleStatus: 2,
 		}
@@ -494,7 +494,7 @@ func TestGetAllowedDepositCoinInfo(t *testing.T) {
 		// Live, the route returns the same configuration on every page and only advances the cursor
 		next, err := e.GetAllowedDepositCoinInfo(t.Context(), &AllowedDepositCoinInfoRequest{Coin: currency.ETH, Chain: "ETH", Limit: 10, Cursor: result.NextPageCursor})
 		require.NoError(t, err, "GetAllowedDepositCoinInfo must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := &AllowedDepositCoinInfoResponse{
 				ConfigList: []AllowedDepositCoin{
 					{
@@ -516,7 +516,7 @@ func TestGetAllowedDepositCoinInfo(t *testing.T) {
 		assert.True(t, next.ConfigList[0].Coin.Equal(currency.ETH), "GetAllowedDepositCoinInfo should return the requested coin")
 		assert.NotEmpty(t, next.NextPageCursor, "GetAllowedDepositCoinInfo should return a further cursor")
 	})
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &AllowedDepositCoinInfoResponse{
 			ConfigList: []AllowedDepositCoin{
 				{

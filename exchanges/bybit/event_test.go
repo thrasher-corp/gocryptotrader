@@ -49,7 +49,7 @@ func TestGetEventInstrumentsInfo(t *testing.T) {
 
 	result, err := e.GetEventInstrumentsInfo(t.Context(), &EventInstrumentsInfoRequest{Status: "Trading", Limit: 3})
 	require.NoError(t, err, "GetEventInstrumentsInfo must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &EventInstrumentsInfoResponse{
 			NextPageCursor: "0%2C3",
 			List: []EventInstrument{
@@ -181,7 +181,7 @@ func TestGetEventInstrumentsInfo(t *testing.T) {
 
 	result, err = e.GetEventInstrumentsInfo(t.Context(), &EventInstrumentsInfoRequest{Symbol: eventTestSymbol(t), Cursor: "0%2C3"})
 	require.NoError(t, err, "GetEventInstrumentsInfo must not error for a symbol and cursor")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &EventInstrumentsInfoResponse{
 			List: []EventInstrument{
 				{
@@ -260,7 +260,7 @@ func TestGetEventOrderbook(t *testing.T) {
 	symbol := eventTestSymbol(t)
 	result, err := e.GetEventOrderbook(t.Context(), symbol)
 	require.NoError(t, err, "GetEventOrderbook must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &EventOrderbookResponse{
 			Symbol: "ETHUSDT-6NOV26-2200-BELOW",
 			Entries: []EventOrderbookEntry{
@@ -297,7 +297,7 @@ func TestGetEventOrderHistory(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetEventOrderHistory(t.Context(), &EventOrderHistoryRequest{StartTime: eventTestStart, EndTime: eventTestEnd, Limit: 3, Cursor: eventTestCursor})
 	require.NoError(t, err, "GetEventOrderHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &EventOrderHistoryResponse{
 			List: []EventOrder{
 				{
@@ -379,7 +379,7 @@ func TestGetEventOrderHistory(t *testing.T) {
 	}
 	result, err = e.GetEventOrderHistory(t.Context(), &EventOrderHistoryRequest{Symbol: eventTestTargetSymbol, OrderID: eventTestOrderID, OrderLinkID: "event-gct-001"})
 	require.NoError(t, err, "GetEventOrderHistory must not error for a symbol and order IDs")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &EventOrderHistoryResponse{
 			List: []EventOrder{
 				{
@@ -423,7 +423,7 @@ func TestGetEventActiveOrders(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetEventActiveOrders(t.Context(), &EventActiveOrdersRequest{Limit: 3, Cursor: eventTestCursor})
 	require.NoError(t, err, "GetEventActiveOrders must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &EventActiveOrdersResponse{
 			List: []EventActiveOrder{
 				{
@@ -493,7 +493,7 @@ func TestGetEventActiveOrders(t *testing.T) {
 	}
 	result, err = e.GetEventActiveOrders(t.Context(), &EventActiveOrdersRequest{Symbol: eventTestTargetSymbol, OrderID: eventTestOrderID, OrderLinkID: "event-gct-001"})
 	require.NoError(t, err, "GetEventActiveOrders must not error for a symbol and order IDs")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &EventActiveOrdersResponse{
 			List: []EventActiveOrder{
 				{
@@ -529,7 +529,7 @@ func TestGetEventPositionInfo(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetEventPositionInfo(t.Context(), &EventPositionInfoRequest{BaseCoin: currency.ETH, SettleCoin: currency.USDT, Limit: 2, Cursor: eventTestCursor})
 	require.NoError(t, err, "GetEventPositionInfo must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &EventPositionInfoResponse{
 			List: []EventPosition{
 				{
@@ -568,7 +568,7 @@ func TestGetEventPositionInfo(t *testing.T) {
 	}
 	result, err = e.GetEventPositionInfo(t.Context(), &EventPositionInfoRequest{Symbol: eventTestTargetSymbol})
 	require.NoError(t, err, "GetEventPositionInfo must not error for a symbol")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &EventPositionInfoResponse{
 			List: []EventPosition{
 				{
@@ -603,7 +603,7 @@ func TestGetEventSettlementRecords(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetEventSettlementRecords(t.Context(), &EventSettlementRecordsRequest{Symbol: eventTestTargetSymbol, StartTime: eventTestStart, EndTime: eventTestEnd, Limit: 1, Cursor: eventTestCursor})
 	require.NoError(t, err, "GetEventSettlementRecords must not error for a Target contract")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &EventSettlementRecordsResponse{
 			List: []EventSettlement{
 				{
@@ -633,7 +633,7 @@ func TestGetEventSettlementRecords(t *testing.T) {
 	}
 	result, err = e.GetEventSettlementRecords(t.Context(), &EventSettlementRecordsRequest{Symbol: eventTestRangeSymbol, OrderID: eventTestRangeOrderID})
 	require.NoError(t, err, "GetEventSettlementRecords must not error for a Range contract")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &EventSettlementRecordsResponse{
 			List: []EventSettlement{
 				{
@@ -663,7 +663,7 @@ func TestGetEventSettlementRecords(t *testing.T) {
 	}
 	result, err = e.GetEventSettlementRecords(t.Context(), &EventSettlementRecordsRequest{Symbol: eventTestUpDownSymbol})
 	require.NoError(t, err, "GetEventSettlementRecords must not error for an UpDown contract")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &EventSettlementRecordsResponse{
 			List: []EventSettlement{
 				{
@@ -705,7 +705,7 @@ func TestGetEventTradeHistory(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetEventTradeHistory(t.Context(), &EventTradeHistoryRequest{Symbol: eventTestTargetSymbol, StartTime: eventTestStart, EndTime: eventTestEnd, Limit: 1, Cursor: eventTestCursor})
 	require.NoError(t, err, "GetEventTradeHistory must not error for a Target contract")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &EventTradeHistoryResponse{
 			List: []EventTrade{
 				{
@@ -741,7 +741,7 @@ func TestGetEventTradeHistory(t *testing.T) {
 	}
 	result, err = e.GetEventTradeHistory(t.Context(), &EventTradeHistoryRequest{Symbol: eventTestRangeSymbol, OrderID: eventTestRangeOrderID, OrderLinkID: "event-gct-002"})
 	require.NoError(t, err, "GetEventTradeHistory must not error for a Range contract")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &EventTradeHistoryResponse{
 			List: []EventTrade{
 				{
@@ -776,7 +776,7 @@ func TestGetEventTradeHistory(t *testing.T) {
 	}
 	result, err = e.GetEventTradeHistory(t.Context(), &EventTradeHistoryRequest{Symbol: eventTestUpDownSymbol})
 	require.NoError(t, err, "GetEventTradeHistory must not error for an UpDown contract")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &EventTradeHistoryResponse{
 			List: []EventTrade{
 				{
@@ -825,7 +825,7 @@ func TestSubmitEventQuote(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.SubmitEventQuote(t.Context(), &SubmitEventQuoteRequest{Symbol: eventTestTargetSymbol, OrderLinkID: "event-gct-001", GrossPayoutRatio: 3.4907, Amount: 500})
 	require.NoError(t, err, "SubmitEventQuote must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &EventQuoteResponse{OrderLinkID: "event-gct-001", OrderID: "746a6c87-a6dd-4008-8889-37e694046681"}
 		assert.Equal(t, exp, result, "SubmitEventQuote should decode every field")
 	}
@@ -839,7 +839,7 @@ func TestCancelEventQuote(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CancelEventQuote(t.Context(), eventTestOrderID, "event-gct-001")
 	require.NoError(t, err, "CancelEventQuote must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &EventQuoteResponse{OrderLinkID: "event-gct-001", OrderID: "746a6c87-a6dd-4008-8889-37e694046681"}
 		assert.Equal(t, exp, result, "CancelEventQuote should decode every field")
 	}

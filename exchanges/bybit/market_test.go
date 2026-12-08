@@ -39,7 +39,7 @@ func TestGetBybitServerTime(t *testing.T) {
 	t.Parallel()
 	result, err := e.GetBybitServerTime(t.Context())
 	require.NoError(t, err, "GetBybitServerTime must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &ServerTimeResponse{
 			TimeSecond: types.Time(time.Unix(1791534103, 0)),
 			TimeNano:   types.Time(time.Unix(0, 1791534103963033914)),
@@ -130,7 +130,7 @@ func TestGetKlines(t *testing.T) {
 			t.Parallel()
 			result, err := e.GetKlines(t.Context(), &KlineRequest{Category: tc.category, Symbol: tc.symbol, Interval: kline.OneHour, Start: marketTestStart, End: marketTestEnd, Limit: 1})
 			require.NoError(t, err, "GetKlines must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetKlines should decode every field")
 				return
 			}
@@ -179,7 +179,7 @@ func TestGetMarkPriceKline(t *testing.T) {
 			t.Parallel()
 			result, err := e.GetMarkPriceKline(t.Context(), &KlineRequest{Category: tc.category, Symbol: tc.symbol, Interval: kline.OneHour, Start: marketTestStart, End: marketTestEnd, Limit: 1})
 			require.NoError(t, err, "GetMarkPriceKline must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetMarkPriceKline should decode every field")
 				return
 			}
@@ -228,7 +228,7 @@ func TestGetIndexPriceKline(t *testing.T) {
 			t.Parallel()
 			result, err := e.GetIndexPriceKline(t.Context(), &KlineRequest{Category: tc.category, Symbol: tc.symbol, Interval: kline.OneHour, Start: marketTestStart, End: marketTestEnd, Limit: 1})
 			require.NoError(t, err, "GetIndexPriceKline must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetIndexPriceKline should decode every field")
 				return
 			}
@@ -244,7 +244,7 @@ func TestGetPremiumIndexPriceKline(t *testing.T) {
 
 	result, err := e.GetPremiumIndexPriceKline(t.Context(), &KlineRequest{Category: cLinear, Symbol: "BTCUSDT", Interval: kline.OneHour, Start: marketTestStart, End: marketTestEnd, Limit: 1})
 	require.NoError(t, err, "GetPremiumIndexPriceKline must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &PriceKlineResponse{
 			Category: "linear",
 			Symbol:   "BTCUSDT",
@@ -884,7 +884,7 @@ func TestGetInstrumentInfo(t *testing.T) {
 			t.Parallel()
 			result, err := e.GetInstrumentInfo(t.Context(), tc.req)
 			require.NoError(t, err, "GetInstrumentInfo must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetInstrumentInfo should decode every field")
 				return
 			}
@@ -983,7 +983,7 @@ func TestGetInstrumentSummary(t *testing.T) {
 			t.Parallel()
 			result, err := e.GetInstrumentSummary(t.Context(), tc.req)
 			require.NoError(t, err, "GetInstrumentSummary must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetInstrumentSummary should decode every field")
 				return
 			}
@@ -1166,7 +1166,7 @@ func TestGetOrderBook(t *testing.T) {
 			t.Parallel()
 			result, err := e.GetOrderBook(t.Context(), tc.category, tc.symbol, 2)
 			require.NoError(t, err, "GetOrderBook must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetOrderBook should decode every field")
 				return
 			}
@@ -1257,7 +1257,7 @@ func TestGetRetailPriceImprovementOrderBook(t *testing.T) {
 			t.Parallel()
 			result, err := e.GetRetailPriceImprovementOrderBook(t.Context(), tc.category, "BTCUSDT", 2)
 			require.NoError(t, err, "GetRetailPriceImprovementOrderBook must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetRetailPriceImprovementOrderBook should decode every field")
 				return
 			}
@@ -1275,7 +1275,7 @@ func TestGetFullDepthOrderBook(t *testing.T) {
 
 	result, err := e.GetFullDepthOrderBook(t.Context(), cInverse, "BTCUSD")
 	require.NoError(t, err, "GetFullDepthOrderBook must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &OrderbookResponse{
 			Symbol: "BTCUSD",
 			Bids: []orderbook.Level{
@@ -1558,7 +1558,7 @@ func TestGetTickers(t *testing.T) {
 			}
 			result, err := e.GetTickers(t.Context(), req)
 			require.NoError(t, err, "GetTickers must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetTickers should decode every field")
 				return
 			}
@@ -1624,7 +1624,7 @@ func TestGetFundingRateHistory(t *testing.T) {
 			t.Parallel()
 			result, err := e.GetFundingRateHistory(t.Context(), &FundingRateHistoryRequest{Category: tc.category, Symbol: tc.symbol, StartTime: marketTestStart, EndTime: marketTestStart.Add(8 * time.Hour), Limit: 2})
 			require.NoError(t, err, "GetFundingRateHistory must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetFundingRateHistory should decode every field")
 				return
 			}
@@ -1714,7 +1714,7 @@ func TestGetPublicTradingHistory(t *testing.T) {
 			t.Parallel()
 			result, err := e.GetPublicTradingHistory(t.Context(), tc.req)
 			require.NoError(t, err, "GetPublicTradingHistory must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetPublicTradingHistory should decode every field")
 				return
 			}
@@ -1769,7 +1769,7 @@ func TestGetOpenInterestData(t *testing.T) {
 			t.Parallel()
 			result, err := e.GetOpenInterestData(t.Context(), &OpenInterestRequest{Category: cLinear, Symbol: "BTCUSDT", IntervalTime: "1h", StartTime: marketTestStart, EndTime: marketTestEnd, Limit: 1, Cursor: tc.cursor})
 			require.NoError(t, err, "GetOpenInterestData must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetOpenInterestData should decode every field")
 				return
 			}
@@ -1791,7 +1791,7 @@ func TestGetHistoricalVolatility(t *testing.T) {
 
 	result, err := e.GetHistoricalVolatility(t.Context(), &HistoricalVolatilityRequest{Category: cOption, BaseCoin: currency.BTC, QuoteCoin: currency.USDT, PeriodInDays: 7, StartTime: marketTestStart, EndTime: marketTestEnd})
 	require.NoError(t, err, "GetHistoricalVolatility must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []HistoricalVolatilityResponse{
 			{
 				PeriodInDays: 7,
@@ -1814,7 +1814,7 @@ func TestGetInsurance(t *testing.T) {
 	t.Parallel()
 	result, err := e.GetInsurance(t.Context(), currency.BTC)
 	require.NoError(t, err, "GetInsurance must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &InsuranceResponse{
 			UpdatedTime: types.Time(time.UnixMilli(1791534180000)),
 			List: []InsurancePool{
@@ -1923,7 +1923,7 @@ func TestGetRiskLimit(t *testing.T) {
 			t.Parallel()
 			result, err := e.GetRiskLimit(t.Context(), cLinear, tc.symbol, tc.cursor)
 			require.NoError(t, err, "GetRiskLimit must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetRiskLimit should decode every field")
 				return
 			}
@@ -2007,7 +2007,7 @@ func TestGetDeliveryPrice(t *testing.T) {
 			t.Parallel()
 			result, err := e.GetDeliveryPrice(t.Context(), tc.req)
 			require.NoError(t, err, "GetDeliveryPrice must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetDeliveryPrice should decode every field")
 				return
 			}
@@ -2026,7 +2026,7 @@ func TestGetNewDeliveryPrice(t *testing.T) {
 
 	result, err := e.GetNewDeliveryPrice(t.Context(), cOption, currency.BTC, currency.USDT)
 	require.NoError(t, err, "GetNewDeliveryPrice must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &NewDeliveryPriceResponse{
 			Category: "option",
 			List: []NewDeliveryPrice{
@@ -2090,7 +2090,7 @@ func TestGetLongShortRatio(t *testing.T) {
 			t.Parallel()
 			result, err := e.GetLongShortRatio(t.Context(), &LongShortRatioRequest{Category: cLinear, Symbol: "BTCUSDT", Period: "1h", StartTime: marketTestStart, EndTime: marketTestEnd, Limit: 1, Cursor: tc.cursor})
 			require.NoError(t, err, "GetLongShortRatio must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetLongShortRatio should decode every field")
 				return
 			}
@@ -2106,7 +2106,7 @@ func TestGetIndexPriceComponents(t *testing.T) {
 
 	result, err := e.GetIndexPriceComponents(t.Context(), "BTCUSDT")
 	require.NoError(t, err, "GetIndexPriceComponents must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &IndexPriceComponentsResponse{
 			IndexName:  "BTCUSDT",
 			LastPrice:  82565.81,
@@ -2143,7 +2143,7 @@ func TestGetOrderPriceLimit(t *testing.T) {
 
 	result, err := e.GetOrderPriceLimit(t.Context(), cLinear, "BTCUSDT")
 	require.NoError(t, err, "GetOrderPriceLimit must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &OrderPriceLimitResponse{
 			Symbol:    "BTCUSDT",
 			BuyLimit:  83352.3,
@@ -2160,7 +2160,7 @@ func TestGetAutoDeleveragingAlert(t *testing.T) {
 	t.Parallel()
 	result, err := e.GetAutoDeleveragingAlert(t.Context(), "BTCUSDT")
 	require.NoError(t, err, "GetAutoDeleveragingAlert must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &AutoDeleveragingAlertResponse{
 			UpdatedTime: types.Time(time.UnixMilli(1791534240000)),
 			List: []AutoDeleveragingAlert{
@@ -2189,7 +2189,7 @@ func TestGetFeeGroupStructure(t *testing.T) {
 
 	result, err := e.GetFeeGroupStructure(t.Context(), "contract", 1)
 	require.NoError(t, err, "GetFeeGroupStructure must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &FeeGroupStructureResponse{
 			List: []FeeGroup{
 				{
@@ -2241,7 +2241,7 @@ func TestGetOptionBaseCoins(t *testing.T) {
 	t.Parallel()
 	result, err := e.GetOptionBaseCoins(t.Context(), []uint64{0, 2})
 	require.NoError(t, err, "GetOptionBaseCoins must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &OptionBaseCoinsResponse{
 			List: []OptionBaseCoin{
 				{
@@ -2366,7 +2366,7 @@ func TestGetCorporateActions(t *testing.T) {
 			}
 			result, err := e.GetCorporateActions(t.Context(), tc.req)
 			require.NoError(t, err, "GetCorporateActions must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetCorporateActions should decode every field")
 				return
 			}

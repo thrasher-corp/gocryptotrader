@@ -169,7 +169,7 @@ func TestGetCardAssetRecords(t *testing.T) {
 			result, err := e.GetCardAssetRecords(t.Context(), tc.req)
 			require.NoError(t, err, "GetCardAssetRecords must not error")
 			require.NotNil(t, result, "GetCardAssetRecords must return a result")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetCardAssetRecords should decode every field")
 			}
 		})
@@ -182,7 +182,7 @@ func TestGetCardPointBalance(t *testing.T) {
 	result, err := e.GetCardPointBalance(t.Context())
 	require.NoError(t, err, "GetCardPointBalance must not error")
 	require.NotNil(t, result, "GetCardPointBalance must return a result")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &CardPointBalanceResponse{
 			AccountID:        "100001",
 			AvailablePoint:   5000,
@@ -209,7 +209,7 @@ func TestGetCardPointRecords(t *testing.T) {
 	})
 	require.NoError(t, err, "GetCardPointRecords must not error")
 	require.NotNil(t, result, "GetCardPointRecords must return a result")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &CardPointRecordsResponse{
 			PageSize:   10,
 			PageNumber: 1,
@@ -269,7 +269,7 @@ func TestGetCardTierInfo(t *testing.T) {
 	result, err := e.GetCardTierInfo(t.Context())
 	require.NoError(t, err, "GetCardTierInfo must not error")
 	require.NotNil(t, result, "GetCardTierInfo must return a result")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &CardTierInfoResponse{
 			UsedLimitInUSD: 10,
 			Limit:          500,
@@ -293,7 +293,7 @@ func TestGetCardMallItemList(t *testing.T) {
 	})
 	require.NoError(t, err, "GetCardMallItemList must not error")
 	require.NotNil(t, result, "GetCardMallItemList must return a result")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &CardMallItemListResponse{
 			PageNumber: 1,
 			PageSize:   10,
@@ -330,7 +330,7 @@ func TestGetCardCashbackDetail(t *testing.T) {
 	result, err := e.GetCardCashbackDetail(t.Context(), "TXN20230101001")
 	require.NoError(t, err, "GetCardCashbackDetail must not error")
 	require.NotNil(t, result, "GetCardCashbackDetail must return a result")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &CardCashbackDetailResponse{
 			Points:                500,
 			Amount:                1,

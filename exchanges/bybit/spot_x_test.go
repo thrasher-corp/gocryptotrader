@@ -19,7 +19,7 @@ func TestGetLaunchpoolProjectList(t *testing.T) {
 
 	result, err := e.GetLaunchpoolProjectList(t.Context(), &SpotXProjectListRequest{Status: 2, Limit: 2})
 	require.NoError(t, err, "GetLaunchpoolProjectList must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &LaunchpoolProjectListResponse{
 			List: []LaunchpoolProject{
 				{
@@ -165,7 +165,7 @@ func TestGetLaunchpoolUserActivityLog(t *testing.T) {
 			t.Parallel()
 			result, err := e.GetLaunchpoolUserActivityLog(t.Context(), tc.req)
 			require.NoError(t, err, "GetLaunchpoolUserActivityLog must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetLaunchpoolUserActivityLog should decode every field")
 				return
 			}
@@ -179,7 +179,7 @@ func TestGetLaunchpoolCurrentStaking(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetLaunchpoolCurrentStaking(t.Context())
 	require.NoError(t, err, "GetLaunchpoolCurrentStaking must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &LaunchpoolCurrentStakingResponse{
 			TotalInvestmentUSD: 15000,
 			TotalEarningsUSD:   120.5,
@@ -225,7 +225,7 @@ func TestGetLaunchpoolUserHistory(t *testing.T) {
 		Current:    1,
 	})
 	require.NoError(t, err, "GetLaunchpoolUserHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &LaunchpoolUserHistoryResponse{
 			List: []LaunchpoolHistoricalPosition{
 				{
@@ -260,7 +260,7 @@ func TestGetPuzzleProjectList(t *testing.T) {
 
 	result, err := e.GetPuzzleProjectList(t.Context(), &SpotXProjectListRequest{Status: 2, Limit: 2})
 	require.NoError(t, err, "GetPuzzleProjectList must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &PuzzleProjectListResponse{
 			List: []PuzzleProject{
 				{
@@ -313,7 +313,7 @@ func TestGetTokenSplashProjectList(t *testing.T) {
 
 	result, err := e.GetTokenSplashProjectList(t.Context(), &SpotXProjectListRequest{Status: 2, Limit: 2})
 	require.NoError(t, err, "GetTokenSplashProjectList must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &TokenSplashProjectListResponse{
 			List: []TokenSplashProject{
 				{
@@ -364,7 +364,7 @@ func TestGetTokenSplashUserActivityParams(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetTokenSplashUserActivityParams(t.Context(), "TOKENSPLASH_BTC_2024Q1", currency.BTC)
 	require.NoError(t, err, "GetTokenSplashUserActivityParams must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &TokenSplashUserActivityParamsResponse{
 			List: []TokenSplashUserActivity{
 				{

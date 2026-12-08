@@ -85,7 +85,7 @@ func TestGetReferralCommissionRecords(t *testing.T) {
 			t.Parallel()
 			result, err := e.GetReferralCommissionRecords(t.Context(), tc.req)
 			require.NoError(t, err, "GetReferralCommissionRecords must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetReferralCommissionRecords should decode every field")
 				return
 			}
@@ -99,7 +99,7 @@ func TestGetReferralCampaignRewards(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetReferralCampaignRewards(t.Context())
 	require.NoError(t, err, "GetReferralCampaignRewards must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &ReferralCampaignRewardsResponse{
 			RebateRule: ReferralRebateRule{
 				DepositAmount: 100,
@@ -198,7 +198,7 @@ func TestGetReferralUserIdentityProfile(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err = e.GetReferralUserIdentityProfile(t.Context())
 	require.NoError(t, err, "GetReferralUserIdentityProfile must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &ReferralUserIdentityProfileResponse{
 			IsM1:                   true,
 			InviterAffiliateID:     10001,
@@ -286,7 +286,7 @@ func TestGetReferralUserInvitations(t *testing.T) {
 			t.Parallel()
 			result, err := e.GetReferralUserInvitations(t.Context(), tc.req)
 			require.NoError(t, err, "GetReferralUserInvitations must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetReferralUserInvitations should decode every field")
 				return
 			}

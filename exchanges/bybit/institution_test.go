@@ -15,7 +15,7 @@ func TestGetInstitutionWhitelistIP(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetInstitutionWhitelistIP(t.Context())
 	require.NoError(t, err, "GetInstitutionWhitelistIP must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []InstitutionWhitelistIPResponse{
 			{
 				Name:           "Example Client",
@@ -56,7 +56,7 @@ func TestGetInstitutionIPChangeLog(t *testing.T) {
 		Cursor:    "eyJpZCI6NDA0LCJjcmVhdGVkQXQiOiIyMDI2LTA1LTIxVDA3OjAwOjAwIn0=",
 	})
 	require.NoError(t, err, "GetInstitutionIPChangeLog must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &InstitutionIPChangeLogResponse{
 			List: []InstitutionIPChange{
 				{

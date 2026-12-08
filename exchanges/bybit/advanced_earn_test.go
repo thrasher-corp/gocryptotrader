@@ -186,7 +186,7 @@ func TestGetAdvancedEarnProductInfo(t *testing.T) {
 			result, err := e.GetAdvancedEarnProductInfo(t.Context(), &AdvancedEarnProductInfoRequest{Category: tc.category, Coin: currency.BTC})
 			require.NoError(t, err, "GetAdvancedEarnProductInfo must not error")
 			require.NotNil(t, result, "GetAdvancedEarnProductInfo must return a result")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetAdvancedEarnProductInfo should decode every field")
 				return
 			}
@@ -207,7 +207,7 @@ func TestGetAdvancedEarnProductInfo(t *testing.T) {
 		result, err := e.GetAdvancedEarnProductInfo(t.Context(), &AdvancedEarnProductInfoRequest{Category: AdvancedEarnCategoryDualAssets, Coin: currency.BTC, Duration: duration})
 		require.NoError(t, err, "GetAdvancedEarnProductInfo must not error")
 		require.NotNil(t, result, "GetAdvancedEarnProductInfo must return a result")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := &AdvancedEarnProductInfoResponse{
 				Category: "DualAssets",
 				DualAssets: []DualAssetsProduct{
@@ -502,7 +502,7 @@ func TestGetAdvancedEarnProductQuote(t *testing.T) {
 			result, err := e.GetAdvancedEarnProductQuote(t.Context(), tc.category, productID)
 			require.NoError(t, err, "GetAdvancedEarnProductQuote must not error")
 			require.NotNil(t, result, "GetAdvancedEarnProductQuote must return a result")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetAdvancedEarnProductQuote should decode every field")
 				return
 			}
@@ -687,7 +687,7 @@ func TestPlaceAdvancedEarnOrder(t *testing.T) {
 			t.Parallel()
 			result, err := e.PlaceAdvancedEarnOrder(t.Context(), tc.req)
 			require.NoError(t, err, "PlaceAdvancedEarnOrder must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "PlaceAdvancedEarnOrder should decode the order IDs")
 				return
 			}
@@ -977,7 +977,7 @@ func TestGetAdvancedEarnPositionInfo(t *testing.T) {
 			result, err := e.GetAdvancedEarnPositionInfo(t.Context(), tc.req)
 			require.NoError(t, err, "GetAdvancedEarnPositionInfo must not error")
 			require.NotNil(t, result, "GetAdvancedEarnPositionInfo must return a result")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetAdvancedEarnPositionInfo should decode every field")
 			}
 		})
@@ -1230,7 +1230,7 @@ func TestGetAdvancedEarnOrderInfo(t *testing.T) {
 			result, err := e.GetAdvancedEarnOrderInfo(t.Context(), tc.req)
 			require.NoError(t, err, "GetAdvancedEarnOrderInfo must not error")
 			require.NotNil(t, result, "GetAdvancedEarnOrderInfo must return a result")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetAdvancedEarnOrderInfo should decode every field")
 			}
 		})
@@ -1242,7 +1242,7 @@ func TestGetAdvancedEarnOrderInfo(t *testing.T) {
 		first, err := e.GetAdvancedEarnOrderInfo(t.Context(), req)
 		require.NoError(t, err, "GetAdvancedEarnOrderInfo must not error")
 		require.NotNil(t, first, "GetAdvancedEarnOrderInfo must return a result")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := &AdvancedEarnOrderInfoResponse{
 				Category:       "DualAssets",
 				NextPageCursor: "eyJvcmRlcklkIjoiZWY5NjQ0YzIifQ==",
@@ -1286,7 +1286,7 @@ func TestGetAdvancedEarnOrderInfo(t *testing.T) {
 		next, err := e.GetAdvancedEarnOrderInfo(t.Context(), req)
 		require.NoError(t, err, "GetAdvancedEarnOrderInfo must not error")
 		require.NotNil(t, next, "GetAdvancedEarnOrderInfo must return a result")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := &AdvancedEarnOrderInfoResponse{
 				Category: "DualAssets",
 				DualAssets: []DualAssetsOrder{
@@ -1417,7 +1417,7 @@ func TestGetAdvancedEarnRedeemEstimatedAmount(t *testing.T) {
 			result, err := e.GetAdvancedEarnRedeemEstimatedAmount(t.Context(), tc.category, tc.positionIDs)
 			require.NoError(t, err, "GetAdvancedEarnRedeemEstimatedAmount must not error")
 			require.NotNil(t, result, "GetAdvancedEarnRedeemEstimatedAmount must return a result")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetAdvancedEarnRedeemEstimatedAmount should decode every field")
 				return
 			}
@@ -1444,14 +1444,14 @@ func TestGetDoubleWinCustomProductQuote(t *testing.T) {
 	require.ErrorIs(t, err, errAdvancedEarnPriceNotSet, "GetDoubleWinCustomProductQuote must require an upper price")
 	req.UpperPrice = 70000
 
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
 		req = liveDoubleWinCustomQuoteRequest(t)
 	}
 	result, err := e.GetDoubleWinCustomProductQuote(t.Context(), req)
 	require.NoError(t, err, "GetDoubleWinCustomProductQuote must not error")
 	require.NotNil(t, result, "GetDoubleWinCustomProductQuote must return a result")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &DoubleWinCustomQuoteResponse{
 			ProductID:           "14092",
 			InitialPrice:        66333.94,
@@ -1501,7 +1501,7 @@ func TestGetLiquidityMiningProductInfo(t *testing.T) {
 	result, err := e.GetLiquidityMiningProductInfo(t.Context(), currency.BTC, currency.USDT)
 	require.NoError(t, err, "GetLiquidityMiningProductInfo must not error")
 	require.NotNil(t, result, "GetLiquidityMiningProductInfo must return a result")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &LiquidityMiningProductInfoResponse{
 			Products: []LiquidityMiningProduct{
 				{
@@ -1586,7 +1586,7 @@ func TestAddLiquidity(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.AddLiquidity(t.Context(), req)
 	require.NoError(t, err, "AddLiquidity must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, &AdvancedEarnOrderResponse{OrderID: "5e651d09-6169-4f72-a609-8622ff421d19", OrderLinkID: "lm-001"}, result, "AddLiquidity should decode the order IDs")
 		return
 	}
@@ -1613,7 +1613,7 @@ func TestRemoveLiquidity(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.RemoveLiquidity(t.Context(), req)
 	require.NoError(t, err, "RemoveLiquidity must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, &AdvancedEarnOrderResponse{OrderID: "b2c3d4e5-f6a7-8901-bcde-f12345678901", OrderLinkID: "lm-remove-001-20260312"}, result, "RemoveLiquidity should decode the order IDs")
 		return
 	}
@@ -1639,7 +1639,7 @@ func TestReinvestLiquidityMining(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.ReinvestLiquidityMining(t.Context(), req)
 	require.NoError(t, err, "ReinvestLiquidityMining must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, &AdvancedEarnOrderResponse{OrderID: "c3d4e5f6-a7b8-9012-cdef-123456789012", OrderLinkID: "lm-reinvest-01"}, result, "ReinvestLiquidityMining should decode the order IDs")
 		return
 	}
@@ -1670,7 +1670,7 @@ func TestAddLiquidityMiningMargin(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.AddLiquidityMiningMargin(t.Context(), req)
 	require.NoError(t, err, "AddLiquidityMiningMargin must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, &AdvancedEarnOrderResponse{OrderID: "91720e72-86f8-4ee7-a22c-47f01a9a14e9", OrderLinkID: "lm-add-m-01"}, result, "AddLiquidityMiningMargin should decode the order IDs")
 		return
 	}
@@ -1717,7 +1717,7 @@ func TestGetLiquidityMiningPositionInfo(t *testing.T) {
 	result, err := e.GetLiquidityMiningPositionInfo(t.Context(), "5", currency.ETH)
 	require.NoError(t, err, "GetLiquidityMiningPositionInfo must not error")
 	require.NotNil(t, result, "GetLiquidityMiningPositionInfo must return a result")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &LiquidityMiningPositionInfoResponse{
 			Positions: []LiquidityMiningPosition{
 				{
@@ -1826,7 +1826,7 @@ func TestGetLiquidityMiningOrderInfo(t *testing.T) {
 			result, err := e.GetLiquidityMiningOrderInfo(t.Context(), tc.req)
 			require.NoError(t, err, "GetLiquidityMiningOrderInfo must not error")
 			require.NotNil(t, result, "GetLiquidityMiningOrderInfo must return a result")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetLiquidityMiningOrderInfo should decode every field")
 			}
 		})
@@ -1847,7 +1847,7 @@ func TestGetLiquidityMiningYieldRecords(t *testing.T) {
 	})
 	require.NoError(t, err, "GetLiquidityMiningYieldRecords must not error")
 	require.NotNil(t, result, "GetLiquidityMiningYieldRecords must return a result")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &LiquidityMiningYieldRecordsResponse{
 			Records: []LiquidityMiningYieldRecord{
 				{
@@ -1902,7 +1902,7 @@ func TestGetLiquidityMiningLiquidationRecords(t *testing.T) {
 	result, err := e.GetLiquidityMiningLiquidationRecords(t.Context(), &LiquidityMiningRecordsRequest{BaseCoin: currency.BTC, Limit: 20})
 	require.NoError(t, err, "GetLiquidityMiningLiquidationRecords must not error")
 	require.NotNil(t, result, "GetLiquidityMiningLiquidationRecords must return a result")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &LiquidityMiningLiquidationRecordsResponse{
 			Records: []LiquidityMiningLiquidationRecord{
 				{

@@ -48,7 +48,7 @@ func TestGetWeb3TradeQuote(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetWeb3TradeQuote(t.Context(), r)
 	require.NoError(t, err, "GetWeb3TradeQuote must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &Web3TradeQuoteResponse{
 			TradeType:          1,
 			FromTokenCode:      "CEX_1",
@@ -109,7 +109,7 @@ func TestExecuteWeb3Purchase(t *testing.T) {
 		CorrectingCode:  "a1b2c3d4e5f6",
 	})
 	require.NoError(t, err, "ExecuteWeb3Purchase must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &Web3OrderResponse{
 			OrderNumber: "ORD_20240101_001",
 		}
@@ -136,7 +136,7 @@ func TestExecuteWeb3Redeem(t *testing.T) {
 		Tenant:          "BYBIT",
 	})
 	require.NoError(t, err, "ExecuteWeb3Redeem must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &Web3OrderResponse{
 			OrderNumber: "ORD_20240101_002",
 		}
@@ -196,7 +196,7 @@ func TestGetWeb3PaymentTokenList(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetWeb3PaymentTokenList(t.Context(), "SOL", web3SOLUSDTAddress)
 	require.NoError(t, err, "GetWeb3PaymentTokenList must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []Web3PaymentTokenResponse{
 			{
 				TokenCode:         "CEX_1",
@@ -252,7 +252,7 @@ func TestGetWeb3OrderList(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetWeb3OrderList(t.Context(), r)
 	require.NoError(t, err, "GetWeb3OrderList must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &Web3OrderListResponse{
 			Total:     2,
 			PageIndex: 1,
@@ -330,7 +330,7 @@ func TestGetWeb3BizTokenList(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetWeb3BizTokenList(t.Context(), 2)
 	require.NoError(t, err, "GetWeb3BizTokenList must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []Web3BizTokenResponse{
 			{
 				TokenCode:         "DEX_123",
@@ -397,7 +397,7 @@ func TestGetWeb3TokenPriceList(t *testing.T) {
 		{ChainCode: "SOL", TokenAddress: web3BONKAddress},
 	})
 	require.NoError(t, err, "GetWeb3TokenPriceList must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &Web3TokenPriceListResponse{
 			TokenPriceInfoList: []Web3TokenPriceInfo{
 				{
@@ -438,7 +438,7 @@ func TestGetWeb3TokenDetails(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetWeb3TokenDetails(t.Context(), "ETH", web3PEPEAddress)
 	require.NoError(t, err, "GetWeb3TokenDetails must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &Web3TokenDetailsResponse{
 			TokenCode:           "DEX_123",
 			ChainCode:           "ETH",
@@ -479,7 +479,7 @@ func TestGetWeb3AssetList(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetWeb3AssetList(t.Context())
 	require.NoError(t, err, "GetWeb3AssetList must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &Web3AssetListResponse{
 			TotalAssetUSD: 1250.5,
 			AssetList: []Web3Asset{
@@ -617,7 +617,7 @@ func TestGetWeb3AssetDetail(t *testing.T) {
 			t.Parallel()
 			result, err := e.GetWeb3AssetDetail(t.Context(), "SOL", tc.tokenAddress)
 			require.NoError(t, err, "GetWeb3AssetDetail must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetWeb3AssetDetail should decode every field")
 				return
 			}
@@ -669,7 +669,7 @@ func TestExecuteWeb3LPStake(t *testing.T) {
 			t.Parallel()
 			result, err := e.ExecuteWeb3LPStake(t.Context(), tc.req)
 			require.NoError(t, err, "ExecuteWeb3LPStake must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "ExecuteWeb3LPStake should decode every field")
 				return
 			}
@@ -706,7 +706,7 @@ func TestExecuteWeb3LPRedeem(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.ExecuteWeb3LPRedeem(t.Context(), r)
 	require.NoError(t, err, "ExecuteWeb3LPRedeem must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &Web3OrderResponse{
 			OrderNumber: "LP_REDEEM_20240101_001",
 		}
@@ -732,7 +732,7 @@ func TestGetWeb3LPOrderList(t *testing.T) {
 		PoolAddress: web3PoolAddress,
 	})
 	require.NoError(t, err, "GetWeb3LPOrderList must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &Web3LPOrderListResponse{
 			Total:     2,
 			PageIndex: 1,
@@ -792,7 +792,7 @@ func TestGetWeb3LPPayTokenList(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetWeb3LPPayTokenList(t.Context(), "ETH", web3ETHUSDTAddress)
 	require.NoError(t, err, "GetWeb3LPPayTokenList must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &Web3LPPayTokenListResponse{
 			Tokens: []Web3LPPayToken{
 				{
@@ -825,7 +825,7 @@ func TestGetWeb3LPPayTokenPrice(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetWeb3LPPayTokenPrice(t.Context(), []string{"CEX_1", "CEX_2"}, "ETH")
 	require.NoError(t, err, "GetWeb3LPPayTokenPrice must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &Web3LPPayTokenPriceResponse{
 			Prices: []Web3LPPayTokenPrice{
 				{
@@ -858,7 +858,7 @@ func TestGetWeb3LPPoolInfo(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetWeb3LPPoolInfo(t.Context(), web3PoolAddress)
 	require.NoError(t, err, "GetWeb3LPPoolInfo must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &Web3LPPoolInfoResponse{
 			PoolAddress:     "0x1234567890abcdef",
 			PoolName:        "ETH-USDC Pool",
@@ -884,7 +884,7 @@ func TestGetWeb3LPPoolList(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetWeb3LPPoolList(t.Context(), currency.ETH)
 	require.NoError(t, err, "GetWeb3LPPoolList must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &Web3LPPoolListResponse{
 			Pools: []Web3LPPool{
 				{
@@ -915,7 +915,7 @@ func TestGetWeb3LPPositionList(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetWeb3LPPositionList(t.Context())
 	require.NoError(t, err, "GetWeb3LPPositionList must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &Web3LPPositionListResponse{
 			Positions: []Web3LPPosition{
 				{
@@ -953,7 +953,7 @@ func TestGetPredictionEngineStatus(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetPredictionEngineStatus(t.Context())
 	require.NoError(t, err, "GetPredictionEngineStatus must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &PredictionEngineStatusResponse{
 			Available: true,
 		}
@@ -968,7 +968,7 @@ func TestGetPredictionPaymentTokenList(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetPredictionPaymentTokenList(t.Context())
 	require.NoError(t, err, "GetPredictionPaymentTokenList must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []PredictionPaymentTokenResponse{
 			{
 				TokenCode:         "USDC",
@@ -999,7 +999,7 @@ func TestGetPredictionEventDetail(t *testing.T) {
 		HasMoreMarkets: true,
 	})
 	require.NoError(t, err, "GetPredictionEventDetail must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &PredictionEventDetailResponse{
 			EventID:        "event_123",
 			Slug:           "will-argentina-win-world-cup-2026",
@@ -1062,7 +1062,7 @@ func TestGetPredictionOrderEstimate(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetPredictionOrderEstimate(t.Context(), r)
 	require.NoError(t, err, "GetPredictionOrderEstimate must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &PredictionOrderEstimateResponse{
 			AveragePrice:     0.65,
 			EstimatedCost:    100,
@@ -1106,7 +1106,7 @@ func TestExecutePredictionBuy(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.ExecutePredictionBuy(t.Context(), r)
 	require.NoError(t, err, "ExecutePredictionBuy must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &Web3OrderResponse{
 			OrderNumber: "ord_buy_20240101_001",
 		}
@@ -1139,7 +1139,7 @@ func TestExecutePredictionSell(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.ExecutePredictionSell(t.Context(), r)
 	require.NoError(t, err, "ExecutePredictionSell must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &Web3OrderResponse{
 			OrderNumber: "ord_sell_20240101_001",
 		}
@@ -1165,7 +1165,7 @@ func TestGetPredictionOrderList(t *testing.T) {
 		PageIndex: 1,
 	})
 	require.NoError(t, err, "GetPredictionOrderList must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &PredictionOrderListResponse{
 			Orders: []PredictionOrder{
 				{
@@ -1202,7 +1202,7 @@ func TestGetPredictionOrderBook(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetPredictionOrderBook(t.Context(), []string{"token_yes_123"})
 	require.NoError(t, err, "GetPredictionOrderBook must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []PredictionOrderBookResponse{
 			{
 				TokenID: "token_yes_123",
@@ -1242,7 +1242,7 @@ func TestGetPredictionTokenPrice(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetPredictionTokenPrice(t.Context(), []string{"token_yes_123", "token_no_123"})
 	require.NoError(t, err, "GetPredictionTokenPrice must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []PredictionTokenPriceResponse{
 			{
 				TokenID:            "token_yes_123",
@@ -1288,7 +1288,7 @@ func TestGetPredictionPriceHistory(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetPredictionPriceHistory(t.Context(), "token_yes_123", "1H")
 	require.NoError(t, err, "GetPredictionPriceHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &PredictionPriceHistoryResponse{
 			TokenID:  "token_yes_123",
 			Interval: "1H",
@@ -1330,7 +1330,7 @@ func TestGetPredictionPositionList(t *testing.T) {
 		PageIndex: 1,
 	})
 	require.NoError(t, err, "GetPredictionPositionList must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &PredictionPositionListResponse{
 			Positions: []PredictionPosition{
 				{
@@ -1373,7 +1373,7 @@ func TestGetPredictionPositionHistory(t *testing.T) {
 		PageIndex: 1,
 	})
 	require.NoError(t, err, "GetPredictionPositionHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &PredictionPositionHistoryResponse{
 			Positions: []PredictionClosedPosition{
 				{
@@ -1404,7 +1404,7 @@ func TestGetPredictionPortfolioSummary(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetPredictionPortfolioSummary(t.Context(), 1)
 	require.NoError(t, err, "GetPredictionPortfolioSummary must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &PredictionPortfolioSummaryResponse{
 			PositionValueInUSDC: 580,
 			PositionValueUSD:    580,
@@ -1435,7 +1435,7 @@ func TestGetPredictionSideMarketList(t *testing.T) {
 		PageIndex:  1,
 	})
 	require.NoError(t, err, "GetPredictionSideMarketList must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &PredictionSideMarketListResponse{
 			List: []PredictionSideMarket{
 				{
@@ -1507,7 +1507,7 @@ func TestGetPredictionSportsMatchList(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetPredictionSportsMatchList(t.Context(), r)
 	require.NoError(t, err, "GetPredictionSportsMatchList must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &PredictionSportsMatchListResponse{
 			List: []PredictionSportsMatch{
 				{
@@ -1539,7 +1539,7 @@ func TestGetPredictionSportsTimelineStages(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetPredictionSportsTimelineStages(t.Context(), 1)
 	require.NoError(t, err, "GetPredictionSportsTimelineStages must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &PredictionSportsTimelineStagesResponse{
 			EventType: 1,
 			Stages: []PredictionSportsStage{
@@ -1575,7 +1575,7 @@ func TestGetPredictionSportsGroupStageDetail(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetPredictionSportsGroupStageDetail(t.Context(), 1, "A")
 	require.NoError(t, err, "GetPredictionSportsGroupStageDetail must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &PredictionSportsGroupStageDetailResponse{
 			Groups: []PredictionSportsGroup{
 				{

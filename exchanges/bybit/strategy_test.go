@@ -156,7 +156,7 @@ func TestCreateStrategyOrder(t *testing.T) {
 			t.Parallel()
 			result, err := e.CreateStrategyOrder(t.Context(), tc.req)
 			require.NoError(t, err, "CreateStrategyOrder must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "CreateStrategyOrder should decode every field")
 				return
 			}
@@ -216,7 +216,7 @@ func TestGetStrategyList(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetStrategyList(t.Context(), &GetStrategyListRequest{StrategyID: "119b6211-2611-461b-be5e-5ac557099e82", Status: 3, StrategyType: "twap"})
 	require.NoError(t, err, "GetStrategyList must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		require.Len(t, result.List, 1, "GetStrategyList must return the strategy")
 		assert.Equal(t, "119b6211-2611-461b-be5e-5ac557099e82", result.List[0].StrategyID, "GetStrategyList should filter by strategy ID")
 	}
@@ -229,7 +229,7 @@ func TestGetStrategyList(t *testing.T) {
 		Cursor:    "eyJPZmZzZXQiOjIsIlBhZ2VTaXplIjoyfQ==",
 	})
 	require.NoError(t, err, "GetStrategyList must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &StrategyListResponse{
 			List: []Strategy{
 				{
@@ -334,7 +334,7 @@ func TestGetStrategyOrderList(t *testing.T) {
 		Cursor:       "eyJPZmZzZXQiOjIsIlBhZ2VTaXplIjoyfQ==",
 	})
 	require.NoError(t, err, "GetStrategyOrderList must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &StrategyOrderListResponse{
 			List: []StrategyOrder{
 				{
@@ -392,7 +392,7 @@ func TestStopStrategy(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.StopStrategy(t.Context(), "119b6211-2611-461b-be5e-5ac557099e82")
 	require.NoError(t, err, "StopStrategy must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, &StopStrategyResponse{StrategyID: "119b6211-2611-461b-be5e-5ac557099e82"}, result, "StopStrategy should decode every field")
 		return
 	}

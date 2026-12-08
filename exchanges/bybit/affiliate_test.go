@@ -154,7 +154,7 @@ func TestGetAffiliateUserList(t *testing.T) {
 			t.Parallel()
 			result, err := e.GetAffiliateUserList(t.Context(), tc.req)
 			require.NoError(t, err, "GetAffiliateUserList must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetAffiliateUserList should decode every field")
 				return
 			}
@@ -173,7 +173,7 @@ func TestGetAffiliateUserInfo(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetAffiliateUserInfo(t.Context(), &AffiliateUserInfoRequest{UID: "100000013", Coin: currency.USDT, Business: "1"})
 	require.NoError(t, err, "GetAffiliateUserInfo must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &AffiliateUserInfoResponse{
 			UID:                           "100000013",
 			VIPLevel:                      "5",
@@ -236,7 +236,7 @@ func TestGetAffiliateSubAffiliateList(t *testing.T) {
 		SubAffiliateID: 10001,
 	})
 	require.NoError(t, err, "GetAffiliateSubAffiliateList must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &AffiliateSubAffiliateListResponse{
 			List: []SubAffiliate{
 				{

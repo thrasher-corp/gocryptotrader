@@ -21,7 +21,7 @@ func TestGetSmallBalanceCoins(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSmallBalanceCoins(t.Context(), "eb_convert_uta", currency.XRP)
 	require.NoError(t, err, "GetSmallBalanceCoins must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		// The conversion and fee fields are reserved and empty here; RequestSmallBalanceQuote's fixture fills them
 		exp := &SmallBalanceCoinsResponse{
 			SmallAssetCoins: []SmallBalanceCoin{
@@ -65,7 +65,7 @@ func TestRequestSmallBalanceQuote(t *testing.T) {
 	arg.ToCoin = currency.USDC
 	result, err := e.RequestSmallBalanceQuote(t.Context(), arg)
 	require.NoError(t, err, "RequestSmallBalanceQuote must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &SmallBalanceQuoteResponse{
 			QuoteID: "1010075157602510902217555968",
 			Result: SmallBalanceQuote{
@@ -135,7 +135,7 @@ func TestConfirmSmallBalanceQuote(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.ConfirmSmallBalanceQuote(t.Context(), "1010075157602517596339322880")
 	require.NoError(t, err, "ConfirmSmallBalanceQuote must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &SmallBalanceConfirmQuoteResponse{
 			QuoteID:               "1010075157602517596339322880",
 			ExchangeTransactionID: "1010075157602517596339322880",
@@ -156,12 +156,11 @@ func TestGetSmallBalanceExchangeHistory(t *testing.T) {
 	_, err = e.GetSmallBalanceExchangeHistory(t.Context(), &SmallBalanceExchangeHistoryRequest{StartTime: time.UnixMilli(1766128195000), EndTime: time.UnixMilli(1766100000000)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetSmallBalanceExchangeHistory must reject a reversed window")
 
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	arg := &SmallBalanceExchangeHistoryRequest{AccountType: "eb_convert_uta"}
 	if mockTests {
 		// The quote ID names the fixture's conversion, which a live account does not have
 		arg.QuoteID = "1010075157602517596339322880"
-	} else {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
 	}
 	result, err := e.GetSmallBalanceExchangeHistory(t.Context(), arg)
 	require.NoError(t, err, "GetSmallBalanceExchangeHistory must not error")
@@ -176,7 +175,7 @@ func TestGetSmallBalanceExchangeHistory(t *testing.T) {
 			Size:        1,
 		})
 		require.NoError(t, err, "GetSmallBalanceExchangeHistory must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := &SmallBalanceExchangeHistoryResponse{
 				Cursor:     2,
 				Size:       1,
@@ -218,7 +217,7 @@ func TestGetSmallBalanceExchangeHistory(t *testing.T) {
 		}
 		assert.NotNil(t, page, "GetSmallBalanceExchangeHistory should return a page")
 	})
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &SmallBalanceExchangeHistoryResponse{
 			Cursor:     1,
 			Size:       50,

@@ -160,6 +160,15 @@ func TestGetFuturesComboBotLimit(t *testing.T) { //nolint:tparallel // Cases sha
 	result, err := e.GetFuturesComboBotLimit(t.Context(), &GetFuturesComboBotLimitRequest{CreateFuturesComboBotRequest: *testFuturesComboBotRequest(), NeedToSlippage: true})
 	require.NoError(t, err, "GetFuturesComboBotLimit must not error")
 	if mockTests {
+		unbalanced := testFuturesComboBotRequest()
+		unbalanced.SymbolSettings[1].TargetPositionPercent = 0.7
+		unbalancedLimit, unbalancedErr := e.GetFuturesComboBotLimit(t.Context(), &GetFuturesComboBotLimitRequest{CreateFuturesComboBotRequest: *unbalanced})
+		denied := testFuturesComboBotRequest()
+		denied.Leverage = 10
+		deniedLimit, deniedErr := e.GetFuturesComboBotLimit(t.Context(), &GetFuturesComboBotLimitRequest{CreateFuturesComboBotRequest: *denied})
+		if e.HTTPRecording {
+			return
+		}
 		exp := &FuturesComboBotLimitResponse{
 			StatusCode:   200,
 			DebugMessage: "limit check passed",
@@ -194,17 +203,11 @@ func TestGetFuturesComboBotLimit(t *testing.T) { //nolint:tparallel // Cases sha
 			},
 		}
 		assert.Equal(t, exp, result, "GetFuturesComboBotLimit should decode every field")
-		unbalanced := testFuturesComboBotRequest()
-		unbalanced.SymbolSettings[1].TargetPositionPercent = 0.7
-		result, err = e.GetFuturesComboBotLimit(t.Context(), &GetFuturesComboBotLimitRequest{CreateFuturesComboBotRequest: *unbalanced})
-		assert.ErrorIs(t, err, errBotInvalidParameters, "GetFuturesComboBotLimit should report target position percents that do not sum to 1")
-		assert.ErrorContains(t, err, "target position percents do not sum to 1", "GetFuturesComboBotLimit should include the debug message")
-		assert.Nil(t, result, "GetFuturesComboBotLimit should return no limits with a failed status code")
-		denied := testFuturesComboBotRequest()
-		denied.Leverage = 10
-		result, err = e.GetFuturesComboBotLimit(t.Context(), &GetFuturesComboBotLimitRequest{CreateFuturesComboBotRequest: *denied})
-		assert.ErrorIs(t, err, errAPIResponse, "GetFuturesComboBotLimit should return an error reply")
-		assert.Nil(t, result, "GetFuturesComboBotLimit should return no limits with an error reply")
+		assert.ErrorIs(t, unbalancedErr, errBotInvalidParameters, "GetFuturesComboBotLimit should report target position percents that do not sum to 1")
+		assert.ErrorContains(t, unbalancedErr, "target position percents do not sum to 1", "GetFuturesComboBotLimit should include the debug message")
+		assert.Nil(t, unbalancedLimit, "GetFuturesComboBotLimit should return no limits with a failed status code")
+		assert.ErrorIs(t, deniedErr, errAPIResponse, "GetFuturesComboBotLimit should return an error reply")
+		assert.Nil(t, deniedLimit, "GetFuturesComboBotLimit should return no limits with an error reply")
 		return
 	}
 	assert.NotEmpty(t, result.CheckCode, "GetFuturesComboBotLimit should return a check code")
@@ -322,6 +325,9 @@ func TestGetFuturesComboBotDetail(t *testing.T) {
 	_, err := e.GetFuturesComboBotDetail(t.Context(), "")
 	require.ErrorIs(t, err, errBotIDRequired, "GetFuturesComboBotDetail must reject an empty bot ID")
 
+	if e.HTTPRecording {
+		t.Skip("the fixture's replies are checked on replay")
+	}
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFuturesComboBotDetail(t.Context(), "612324421335537259")
 	require.NoError(t, err, "GetFuturesComboBotDetail must not error")
@@ -455,6 +461,11 @@ func TestValidateFuturesGridInput(t *testing.T) { //nolint:tparallel // Cases sh
 	})
 	require.NoError(t, err, "ValidateFuturesGridInput must not error")
 	if mockTests {
+		unknownSymbol, unknownSymbolErr := e.ValidateFuturesGridInput(t.Context(), &ValidateFuturesGridInputRequest{Symbol: "XYZUSDT", CellNumber: 88, MinPrice: 230000, MaxPrice: 800000, Leverage: 6, GridType: 1, GridMode: 2})
+		refused, refusedErr := e.ValidateFuturesGridInput(t.Context(), &ValidateFuturesGridInputRequest{Symbol: "BTCUSDT", CellNumber: 88, MinPrice: 230000, MaxPrice: 800000, Leverage: 6, GridType: 1, GridMode: 2})
+		if e.HTTPRecording {
+			return
+		}
 		exp := &ValidateFuturesGridInputResponse{
 			StatusCode:   200,
 			DebugMessage: "validation passed",
@@ -520,13 +531,11 @@ func TestValidateFuturesGridInput(t *testing.T) { //nolint:tparallel // Cases sh
 			CellGTV0Percent: 71.88,
 		}
 		assert.Equal(t, exp, result, "ValidateFuturesGridInput should decode every field")
-		result, err = e.ValidateFuturesGridInput(t.Context(), &ValidateFuturesGridInputRequest{Symbol: "XYZUSDT", CellNumber: 88, MinPrice: 230000, MaxPrice: 800000, Leverage: 6, GridType: 1, GridMode: 2})
-		assert.ErrorIs(t, err, errBotInvalidParameters, "ValidateFuturesGridInput should report a symbol that does not exist")
-		assert.ErrorContains(t, err, "FGRID_CHECK_CODE_SYMBOL_NOT_EXISTS", "ValidateFuturesGridInput should include the check code")
-		assert.Nil(t, result, "ValidateFuturesGridInput should return no ranges with a failed status code")
-		result, err = e.ValidateFuturesGridInput(t.Context(), &ValidateFuturesGridInputRequest{Symbol: "BTCUSDT", CellNumber: 88, MinPrice: 230000, MaxPrice: 800000, Leverage: 6, GridType: 1, GridMode: 2})
-		assert.ErrorIs(t, err, errAPIResponse, "ValidateFuturesGridInput should return an error reply")
-		assert.Nil(t, result, "ValidateFuturesGridInput should return no ranges with an error reply")
+		assert.ErrorIs(t, unknownSymbolErr, errBotInvalidParameters, "ValidateFuturesGridInput should report a symbol that does not exist")
+		assert.ErrorContains(t, unknownSymbolErr, "FGRID_CHECK_CODE_SYMBOL_NOT_EXISTS", "ValidateFuturesGridInput should include the check code")
+		assert.Nil(t, unknownSymbol, "ValidateFuturesGridInput should return no ranges with a failed status code")
+		assert.ErrorIs(t, refusedErr, errAPIResponse, "ValidateFuturesGridInput should return an error reply")
+		assert.Nil(t, refused, "ValidateFuturesGridInput should return no ranges with an error reply")
 		return
 	}
 	assert.NotEmpty(t, result.CheckCode, "ValidateFuturesGridInput should return a check code")
@@ -644,6 +653,11 @@ func TestGetFuturesGridBotDetail(t *testing.T) {
 	result, err := e.GetFuturesGridBotDetail(t.Context(), "612330315406398322")
 	require.NoError(t, err, "GetFuturesGridBotDetail must not error")
 	if mockTests {
+		unknown, unknownErr := e.GetFuturesGridBotDetail(t.Context(), "612330315406398323")
+		refused, refusedErr := e.GetFuturesGridBotDetail(t.Context(), "612330315406398324")
+		if e.HTTPRecording {
+			return
+		}
 		exp := &FuturesGridBotDetailResponse{
 			StatusCode:   200,
 			DebugMessage: "query detail ok",
@@ -725,12 +739,10 @@ func TestGetFuturesGridBotDetail(t *testing.T) {
 			},
 		}
 		assert.Equal(t, exp, result, "GetFuturesGridBotDetail should decode every field")
-		result, err = e.GetFuturesGridBotDetail(t.Context(), "612330315406398323")
-		assert.ErrorIs(t, err, errBotInvalidParameters, "GetFuturesGridBotDetail should report an unknown bot")
-		assert.Nil(t, result, "GetFuturesGridBotDetail should return no detail with a failed status code")
-		result, err = e.GetFuturesGridBotDetail(t.Context(), "612330315406398324")
-		assert.ErrorIs(t, err, errAPIResponse, "GetFuturesGridBotDetail should return an error reply")
-		assert.Nil(t, result, "GetFuturesGridBotDetail should return no detail with an error reply")
+		assert.ErrorIs(t, unknownErr, errBotInvalidParameters, "GetFuturesGridBotDetail should report an unknown bot")
+		assert.Nil(t, unknown, "GetFuturesGridBotDetail should return no detail with a failed status code")
+		assert.ErrorIs(t, refusedErr, errAPIResponse, "GetFuturesGridBotDetail should return an error reply")
+		assert.Nil(t, refused, "GetFuturesGridBotDetail should return no detail with an error reply")
 		return
 	}
 	assert.NotEmpty(t, result.Detail.BotID, "GetFuturesGridBotDetail should return the bot")
@@ -775,6 +787,11 @@ func TestGetFuturesMartingaleBotLimit(t *testing.T) { //nolint:tparallel // Case
 	})
 	require.NoError(t, err, "GetFuturesMartingaleBotLimit must not error")
 	if mockTests {
+		invalidMode, invalidModeErr := e.GetFuturesMartingaleBotLimit(t.Context(), &GetFuturesMartingaleBotLimitRequest{Symbol: "MNTUSDT", MartingaleMode: 3, Leverage: 5})
+		refused, refusedErr := e.GetFuturesMartingaleBotLimit(t.Context(), &GetFuturesMartingaleBotLimitRequest{Symbol: "MNTUSDT", MartingaleMode: 1, Leverage: 5})
+		if e.HTTPRecording {
+			return
+		}
 		exp := &FuturesMartingaleBotLimitResponse{
 			StatusCode:   200,
 			DebugMessage: "limit check passed",
@@ -813,13 +830,11 @@ func TestGetFuturesMartingaleBotLimit(t *testing.T) { //nolint:tparallel // Case
 			},
 		}
 		assert.Equal(t, exp, result, "GetFuturesMartingaleBotLimit should decode every field")
-		result, err = e.GetFuturesMartingaleBotLimit(t.Context(), &GetFuturesMartingaleBotLimitRequest{Symbol: "MNTUSDT", MartingaleMode: 3, Leverage: 5})
-		assert.ErrorIs(t, err, errBotInvalidParameters, "GetFuturesMartingaleBotLimit should report a Martingale mode that is neither long nor short")
-		assert.ErrorContains(t, err, "invalid martingale_mode", "GetFuturesMartingaleBotLimit should include the debug message")
-		assert.Nil(t, result, "GetFuturesMartingaleBotLimit should return no limits with a failed status code")
-		result, err = e.GetFuturesMartingaleBotLimit(t.Context(), &GetFuturesMartingaleBotLimitRequest{Symbol: "MNTUSDT", MartingaleMode: 1, Leverage: 5})
-		assert.ErrorIs(t, err, errAPIResponse, "GetFuturesMartingaleBotLimit should return an error reply")
-		assert.Nil(t, result, "GetFuturesMartingaleBotLimit should return no limits with an error reply")
+		assert.ErrorIs(t, invalidModeErr, errBotInvalidParameters, "GetFuturesMartingaleBotLimit should report a Martingale mode that is neither long nor short")
+		assert.ErrorContains(t, invalidModeErr, "invalid martingale_mode", "GetFuturesMartingaleBotLimit should include the debug message")
+		assert.Nil(t, invalidMode, "GetFuturesMartingaleBotLimit should return no limits with a failed status code")
+		assert.ErrorIs(t, refusedErr, errAPIResponse, "GetFuturesMartingaleBotLimit should return an error reply")
+		assert.Nil(t, refused, "GetFuturesMartingaleBotLimit should return no limits with an error reply")
 		return
 	}
 	assert.NotEmpty(t, result.CheckCode, "GetFuturesMartingaleBotLimit should return a check code")
@@ -929,6 +944,11 @@ func TestGetFuturesMartingaleBotDetail(t *testing.T) {
 	result, err := e.GetFuturesMartingaleBotDetail(t.Context(), "612335724699611830")
 	require.NoError(t, err, "GetFuturesMartingaleBotDetail must not error")
 	if mockTests {
+		unknown, unknownErr := e.GetFuturesMartingaleBotDetail(t.Context(), "612335724699611831")
+		refused, refusedErr := e.GetFuturesMartingaleBotDetail(t.Context(), "612335724699611832")
+		if e.HTTPRecording {
+			return
+		}
 		exp := &FuturesMartingaleBotDetailResponse{
 			StatusCode:   200,
 			DebugMessage: "query detail ok",
@@ -984,12 +1004,10 @@ func TestGetFuturesMartingaleBotDetail(t *testing.T) {
 			},
 		}
 		assert.Equal(t, exp, result, "GetFuturesMartingaleBotDetail should decode every field")
-		result, err = e.GetFuturesMartingaleBotDetail(t.Context(), "612335724699611831")
-		assert.ErrorIs(t, err, errBotInvalidParameters, "GetFuturesMartingaleBotDetail should report an unknown bot")
-		assert.Nil(t, result, "GetFuturesMartingaleBotDetail should return no detail with a failed status code")
-		result, err = e.GetFuturesMartingaleBotDetail(t.Context(), "612335724699611832")
-		assert.ErrorIs(t, err, errAPIResponse, "GetFuturesMartingaleBotDetail should return an error reply")
-		assert.Nil(t, result, "GetFuturesMartingaleBotDetail should return no detail with an error reply")
+		assert.ErrorIs(t, unknownErr, errBotInvalidParameters, "GetFuturesMartingaleBotDetail should report an unknown bot")
+		assert.Nil(t, unknown, "GetFuturesMartingaleBotDetail should return no detail with a failed status code")
+		assert.ErrorIs(t, refusedErr, errAPIResponse, "GetFuturesMartingaleBotDetail should return an error reply")
+		assert.Nil(t, refused, "GetFuturesMartingaleBotDetail should return no detail with an error reply")
 		return
 	}
 	assert.NotEmpty(t, result.FuturesMartingaleDetail.BotID, "GetFuturesMartingaleBotDetail should return the bot")
@@ -1037,6 +1055,11 @@ func TestValidateSpotGridInput(t *testing.T) { //nolint:tparallel // Cases share
 	})
 	require.NoError(t, err, "ValidateSpotGridInput must not error")
 	if mockTests {
+		missingBase, missingBaseErr := e.ValidateSpotGridInput(t.Context(), &ValidateSpotGridInputRequest{Symbol: "MNTUSDT", CellNumber: 66, MinPrice: 0.3, MaxPrice: 1.2, InvestMode: 1})
+		refused, refusedErr := e.ValidateSpotGridInput(t.Context(), &ValidateSpotGridInputRequest{Symbol: "MNTUSDT", CellNumber: 66, MinPrice: 0.3, MaxPrice: 1.2})
+		if e.HTTPRecording {
+			return
+		}
 		exp := &ValidateSpotGridInputResponse{
 			StatusCode:   200,
 			DebugMessage: "validation passed",
@@ -1088,13 +1111,11 @@ func TestValidateSpotGridInput(t *testing.T) { //nolint:tparallel // Cases share
 			},
 		}
 		assert.Equal(t, exp, result, "ValidateSpotGridInput should decode every field")
-		result, err = e.ValidateSpotGridInput(t.Context(), &ValidateSpotGridInputRequest{Symbol: "MNTUSDT", CellNumber: 66, MinPrice: 0.3, MaxPrice: 1.2, InvestMode: 1})
-		assert.ErrorIs(t, err, errBotInvalidParameters, "ValidateSpotGridInput should report a base investment mode without a base investment")
-		assert.ErrorContains(t, err, "base_investment is required when invest_mode is 1", "ValidateSpotGridInput should include the debug message")
-		assert.Nil(t, result, "ValidateSpotGridInput should return no ranges with a failed status code")
-		result, err = e.ValidateSpotGridInput(t.Context(), &ValidateSpotGridInputRequest{Symbol: "MNTUSDT", CellNumber: 66, MinPrice: 0.3, MaxPrice: 1.2})
-		assert.ErrorIs(t, err, errAPIResponse, "ValidateSpotGridInput should return an error reply")
-		assert.Nil(t, result, "ValidateSpotGridInput should return no ranges with an error reply")
+		assert.ErrorIs(t, missingBaseErr, errBotInvalidParameters, "ValidateSpotGridInput should report a base investment mode without a base investment")
+		assert.ErrorContains(t, missingBaseErr, "base_investment is required when invest_mode is 1", "ValidateSpotGridInput should include the debug message")
+		assert.Nil(t, missingBase, "ValidateSpotGridInput should return no ranges with a failed status code")
+		assert.ErrorIs(t, refusedErr, errAPIResponse, "ValidateSpotGridInput should return an error reply")
+		assert.Nil(t, refused, "ValidateSpotGridInput should return no ranges with an error reply")
 		return
 	}
 	assert.NotEmpty(t, result.CheckCode, "ValidateSpotGridInput should return a check code")
@@ -1218,6 +1239,11 @@ func TestGetSpotGridBotDetail(t *testing.T) {
 	result, err := e.GetSpotGridBotDetail(t.Context(), "612340768081708828")
 	require.NoError(t, err, "GetSpotGridBotDetail must not error")
 	if mockTests {
+		_, missingErr := e.GetSpotGridBotDetail(t.Context(), "612340768081708829")
+		refused, refusedErr := e.GetSpotGridBotDetail(t.Context(), "612340768081708830")
+		if e.HTTPRecording {
+			return
+		}
 		exp := &SpotGridBotDetailResponse{
 			StatusCode:   200,
 			DebugMessage: "query detail ok",
@@ -1270,11 +1296,9 @@ func TestGetSpotGridBotDetail(t *testing.T) {
 			},
 		}
 		assert.Equal(t, exp, result, "GetSpotGridBotDetail should decode every field")
-		_, err = e.GetSpotGridBotDetail(t.Context(), "612340768081708829")
-		assert.ErrorIs(t, err, errBotNotFound, "GetSpotGridBotDetail should report a missing grid")
-		result, err = e.GetSpotGridBotDetail(t.Context(), "612340768081708830")
-		assert.ErrorIs(t, err, errAPIResponse, "GetSpotGridBotDetail should return an error reply")
-		assert.Nil(t, result, "GetSpotGridBotDetail should return no detail with an error reply")
+		assert.ErrorIs(t, missingErr, errBotNotFound, "GetSpotGridBotDetail should report a missing grid")
+		assert.ErrorIs(t, refusedErr, errAPIResponse, "GetSpotGridBotDetail should return an error reply")
+		assert.Nil(t, refused, "GetSpotGridBotDetail should return no detail with an error reply")
 		return
 	}
 	assert.NotEmpty(t, result.Detail.GridID, "GetSpotGridBotDetail should return the grid")

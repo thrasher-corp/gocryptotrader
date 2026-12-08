@@ -35,7 +35,7 @@ func TestCreateNewSubUserID(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CreateNewSubUserID(t.Context(), &CreateSubUserRequest{Username: "gctsub01", Password: "Example1234", MemberType: 1, Switch: true, Note: "test"})
 	require.NoError(t, err, "CreateNewSubUserID must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &CreateSubUserResponse{
 			UID:        "100000002",
 			Username:   "gctsub01",
@@ -58,6 +58,9 @@ func TestCreateSubUIDAPIKey(t *testing.T) {
 	_, err = e.CreateSubUIDAPIKey(t.Context(), &CreateSubUIDAPIKeyRequest{SubUID: 100000002})
 	require.ErrorIs(t, err, errAPIKeyPermissionsRequired, "CreateSubUIDAPIKey must reject missing permissions")
 
+	if e.HTTPRecording {
+		t.Skip("the fixture's replies are checked on replay")
+	}
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CreateSubUIDAPIKey(t.Context(), &CreateSubUIDAPIKeyRequest{
 		SubUID:   100000002,
@@ -105,7 +108,7 @@ func TestGetSubUIDList(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSubUIDList(t.Context())
 	require.NoError(t, err, "GetSubUIDList must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &SubUIDListResponse{
 			SubMembers: []SubMember{
 				{
@@ -136,7 +139,7 @@ func TestGetSubUIDListUnlimited(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSubUIDListUnlimited(t.Context(), 2, "300")
 	require.NoError(t, err, "GetSubUIDListUnlimited must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &SubUIDListUnlimitedResponse{
 			SubMembers: []SubMember{
 				{
@@ -168,7 +171,7 @@ func TestGetFundCustodialSubAccounts(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFundCustodialSubAccounts(t.Context(), 2, "342")
 	require.NoError(t, err, "GetFundCustodialSubAccounts must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &FundCustodialSubAccountsResponse{
 			SubMembers: []SubMember{
 				{
@@ -207,6 +210,9 @@ func TestFreezeSubUID(t *testing.T) {
 
 func TestGetAPIKeyInformation(t *testing.T) {
 	t.Parallel()
+	if e.HTTPRecording {
+		t.Skip("the fixture's replies are checked on replay")
+	}
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetAPIKeyInformation(t.Context())
 	require.NoError(t, err, "GetAPIKeyInformation must not error")
@@ -272,6 +278,9 @@ func TestGetSubAccountAllAPIKeys(t *testing.T) {
 	_, err = e.GetSubAccountAllAPIKeys(t.Context(), &SubAccountAllAPIKeysRequest{Limit: 1})
 	require.ErrorIs(t, err, errMemberIDRequired, "GetSubAccountAllAPIKeys must reject a missing sub UID")
 
+	if e.HTTPRecording {
+		t.Skip("the fixture's replies are checked on replay")
+	}
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSubAccountAllAPIKeys(t.Context(), &SubAccountAllAPIKeysRequest{SubMemberID: "100000002", Limit: 1, Cursor: "24828208"})
 	require.NoError(t, err, "GetSubAccountAllAPIKeys must not error")
@@ -320,7 +329,7 @@ func TestGetUIDWalletType(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetUIDWalletType(t.Context(), "100000002", "100000003")
 	require.NoError(t, err, "GetUIDWalletType must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &UIDWalletTypeResponse{
 			Accounts: []UIDWalletType{
 				{
@@ -348,6 +357,9 @@ func TestModifyMasterAPIKey(t *testing.T) {
 	_, err := e.ModifyMasterAPIKey(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "ModifyMasterAPIKey must reject a nil request")
 
+	if e.HTTPRecording {
+		t.Skip("the fixture's replies are checked on replay")
+	}
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	readOnly := true
 	result, err := e.ModifyMasterAPIKey(t.Context(), &ModifyMasterAPIKeyRequest{
@@ -401,6 +413,9 @@ func TestModifySubAPIKey(t *testing.T) {
 	_, err := e.ModifySubAPIKey(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "ModifySubAPIKey must reject a nil request")
 
+	if e.HTTPRecording {
+		t.Skip("the fixture's replies are checked on replay")
+	}
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	readOnly, readWrite := true, false
 	for _, tc := range []struct {
@@ -696,7 +711,7 @@ func TestGetFriendReferrals(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFriendReferrals(t.Context(), &FriendReferralsRequest{Status: "1", Size: 2, Cursor: "6867"})
 	require.NoError(t, err, "GetFriendReferrals must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &FriendReferralsResponse{
 			NextCursor: "6863",
 			Records: []FriendReferral{
@@ -727,7 +742,7 @@ func TestGetReferralCode(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetReferralCode(t.Context())
 	require.NoError(t, err, "GetReferralCode must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &ReferralCodeResponse{
 			ReferralCodes: []ReferralCode{
 				{

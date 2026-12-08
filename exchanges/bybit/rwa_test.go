@@ -23,17 +23,21 @@ func TestGetRealWorldAssetProductList(t *testing.T) {
 	unsigned := testInstance(t)
 	unsigned.SetCredentials(nil)
 	for _, tc := range []struct {
-		name string
-		ex   *Exchange
+		name   string
+		ex     *Exchange
+		signed bool
 	}{
-		{name: "credentials", ex: e},
+		{name: "credentials", ex: e, signed: true},
 		{name: "no credentials", ex: unsigned},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
+			if tc.signed {
+				sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, tc.ex, mockTests)
+			}
 			result, err := tc.ex.GetRealWorldAssetProductList(t.Context(), currency.USDC)
 			require.NoError(t, err, "GetRealWorldAssetProductList must not error")
-			if mockTests {
+			if mockTests && !tc.ex.HTTPRecording {
 				exp := &RealWorldAssetProductListResponse{
 					List: []RealWorldAssetProduct{
 						{
@@ -138,7 +142,7 @@ func TestPlaceRealWorldAssetOrder(t *testing.T) {
 			t.Parallel()
 			result, err := e.PlaceRealWorldAssetOrder(t.Context(), tc.req)
 			require.NoError(t, err, "PlaceRealWorldAssetOrder must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "PlaceRealWorldAssetOrder should decode every field")
 				return
 			}
@@ -152,7 +156,7 @@ func TestGetRealWorldAssetPositionList(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetRealWorldAssetPositionList(t.Context())
 	require.NoError(t, err, "GetRealWorldAssetPositionList must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &RealWorldAssetPositionListResponse{
 			List: []RealWorldAssetPosition{
 				{
@@ -190,9 +194,9 @@ func TestGetRealWorldAssetOrderList(t *testing.T) {
 	_, err = e.GetRealWorldAssetOrderList(t.Context(), &RealWorldAssetOrderListRequest{StartTime: time.Unix(1791331200, 0), EndTime: time.Unix(1791072000, 0)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetRealWorldAssetOrderList must reject a start time after the end time")
 
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	start, end := time.Unix(1791072000, 0), time.Unix(1791331200, 0)
 	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
 		// Orders older than 180 days cannot be queried
 		end = time.Now()
 		start = end.AddDate(0, 0, -3)
@@ -250,7 +254,7 @@ func TestGetRealWorldAssetOrderList(t *testing.T) {
 			t.Parallel()
 			result, err := e.GetRealWorldAssetOrderList(t.Context(), tc.req)
 			require.NoError(t, err, "GetRealWorldAssetOrderList must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetRealWorldAssetOrderList should decode every field")
 			}
 			if result.NextPageCursor == "" {
@@ -297,7 +301,7 @@ func TestGetRealWorldAssetNAVChart(t *testing.T) {
 	}
 	result, err := e.GetRealWorldAssetNAVChart(t.Context(), req)
 	require.NoError(t, err, "GetRealWorldAssetNAVChart must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &RealWorldAssetNAVChartResponse{
 			ProductID: 3,
 			List: []RealWorldAssetNAV{

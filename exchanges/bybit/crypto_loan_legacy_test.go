@@ -18,7 +18,7 @@ func TestGetLegacyCryptoLoanCollateralCoins(t *testing.T) {
 	t.Parallel()
 	result, err := e.GetLegacyCryptoLoanCollateralCoins(t.Context(), "PRO1", currency.ETH)
 	require.NoError(t, err, "GetLegacyCryptoLoanCollateralCoins must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &LegacyCryptoLoanCollateralCoinsResponse{
 			VIPCoinList: []LegacyCryptoLoanVIPCollateralCoins{
 				{
@@ -47,7 +47,7 @@ func TestGetLegacyCryptoLoanBorrowableCoins(t *testing.T) {
 	t.Parallel()
 	result, err := e.GetLegacyCryptoLoanBorrowableCoins(t.Context(), "VIP0", currency.USDT)
 	require.NoError(t, err, "GetLegacyCryptoLoanBorrowableCoins must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &LegacyCryptoLoanBorrowableCoinsResponse{
 			VIPCoinList: []LegacyCryptoLoanVIPBorrowableCoins{
 				{
@@ -86,7 +86,7 @@ func TestGetLegacyCryptoLoanBorrowableCollateralisableLimit(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetLegacyCryptoLoanBorrowableCollateralisableLimit(t.Context(), currency.USDT, currency.BTC)
 	require.NoError(t, err, "GetLegacyCryptoLoanBorrowableCollateralisableLimit must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &LegacyCryptoLoanBorrowableCollateralisableLimitResponse{
 			CollateralCurrency:  currency.BTC,
 			LoanCurrency:        currency.USDT,
@@ -111,7 +111,7 @@ func TestRepayLegacyCryptoLoan(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.RepayLegacyCryptoLoan(t.Context(), "1794267532472646144", 100)
 	require.NoError(t, err, "RepayLegacyCryptoLoan must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &CryptoLoanRepayResponse{
 			RepayID: "1794271131730737664",
 		}
@@ -139,7 +139,7 @@ func TestGetLegacyCryptoLoanUnpaidLoans(t *testing.T) {
 		Cursor:             "1793683005081680385",
 	})
 	require.NoError(t, err, "GetLegacyCryptoLoanUnpaidLoans must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &LegacyCryptoLoanUnpaidLoansResponse{
 			List: []LegacyCryptoLoanUnpaidLoan{
 				{
@@ -178,7 +178,7 @@ func TestGetLegacyCryptoLoanRepaymentHistory(t *testing.T) {
 		Cursor:       "1794271131730737666",
 	})
 	require.NoError(t, err, "GetLegacyCryptoLoanRepaymentHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &LegacyCryptoLoanRepaymentHistoryResponse{
 			List: []LegacyCryptoLoanRepayment{
 				{
@@ -216,7 +216,7 @@ func TestGetLegacyCryptoLoanCompletedLoanHistory(t *testing.T) {
 		Cursor:             "1793569729874260993",
 	})
 	require.NoError(t, err, "GetLegacyCryptoLoanCompletedLoanHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &LegacyCryptoLoanCompletedLoanHistoryResponse{
 			List: []LegacyCryptoLoanCompletedLoan{
 				{
@@ -250,7 +250,7 @@ func TestGetLegacyCryptoLoanMaxCollateralReductionAmount(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetLegacyCryptoLoanMaxCollateralReductionAmount(t.Context(), "1794267532472646144")
 	require.NoError(t, err, "GetLegacyCryptoLoanMaxCollateralReductionAmount must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &CryptoLoanMaxCollateralReductionAmountResponse{
 			MaxCollateralAmount: 0.00210611,
 		}
@@ -278,7 +278,7 @@ func TestAdjustLegacyCryptoLoanCollateralAmount(t *testing.T) {
 		Direction: "1",
 	})
 	require.NoError(t, err, "AdjustLegacyCryptoLoanCollateralAmount must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &AdjustLegacyCryptoLoanCollateralAmountResponse{
 			AdjustID: "1794318409405331968",
 		}
@@ -302,7 +302,7 @@ func TestGetLegacyCryptoLoanLoanToValueAdjustmentHistory(t *testing.T) {
 		Cursor:             "1844656778923966467",
 	})
 	require.NoError(t, err, "GetLegacyCryptoLoanLoanToValueAdjustmentHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &LegacyCryptoLoanLoanToValueAdjustmentHistoryResponse{
 			List: []LegacyCryptoLoanLoanToValueAdjustment{
 				{

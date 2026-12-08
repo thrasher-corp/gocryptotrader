@@ -69,7 +69,7 @@ func TestCreateRFQ(t *testing.T) { //nolint:tparallel // Cases share e with the 
 		Hedge:          []RFQHedgeRequest{{Category: "linear", Symbol: "BTCUSDT", Side: "Sell", Quantity: 4.6, Price: 121500}},
 	})
 	require.NoError(t, err, "CreateRFQ must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &CreateRFQResponse{
 			RFQID:     "1791008100511241492396882271696580",
 			RFQLinkID: "rfq-gct-001",
@@ -117,7 +117,7 @@ func TestGetRFQConfig(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetRFQConfig(t.Context())
 	require.NoError(t, err, "GetRFQConfig must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &RFQConfigResponse{
 			DeskCode:                      "1nu9d1",
 			MaxLegs:                       25,
@@ -151,7 +151,7 @@ func TestCancelRFQ(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CancelRFQ(t.Context(), rfqTestID, rfqTestLinkID)
 	require.NoError(t, err, "CancelRFQ must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &CancelRFQResponse{RFQID: "1791008100511241492396882271696580", RFQLinkID: "rfq-gct-001"}
 		assert.Equal(t, exp, result, "CancelRFQ should decode every field")
 	}
@@ -162,7 +162,7 @@ func TestCancelAllRFQs(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CancelAllRFQs(t.Context())
 	require.NoError(t, err, "CancelAllRFQs must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []RFQCancellationResponse{
 			{RFQID: "1791008100511241492396882271696580", RFQLinkID: "rfq-gct-001"},
 			{RFQID: "175766967076315412093641573648082", Code: 110001, Message: "RFQ is not active"},
@@ -179,7 +179,7 @@ func TestAcceptNonLPQuote(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.AcceptNonLPQuote(t.Context(), rfqTestID)
 	require.NoError(t, err, "AcceptNonLPQuote must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &AcceptNonLPQuoteResponse{RFQID: "1791008100511241492396882271696580"}
 		assert.Equal(t, exp, result, "AcceptNonLPQuote should decode every field")
 	}
@@ -211,7 +211,7 @@ func TestCreateRFQQuote(t *testing.T) {
 		QuoteSellList:   []RFQQuoteLegRequest{{Category: "option", Symbol: rfqTestOption, Price: 1260}},
 	})
 	require.NoError(t, err, "CreateRFQQuote must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &CreateRFQQuoteResponse{
 			RFQID:       "1791008100511241492396882271696580",
 			QuoteID:     "1791008120130044334361923221559805",
@@ -266,7 +266,7 @@ func TestExecuteRFQQuote(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.ExecuteRFQQuote(t.Context(), &ExecuteRFQQuoteRequest{RFQID: rfqTestID, QuoteID: rfqTestQuoteID, QuoteSide: "Buy", IsHedge: true})
 	require.NoError(t, err, "ExecuteRFQQuote must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &ExecuteRFQQuoteResponse{
 			RFQID:     "1791008100511241492396882271696580",
 			RFQLinkID: "rfq-gct-001",
@@ -287,7 +287,7 @@ func TestCancelRFQQuote(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CancelRFQQuote(t.Context(), &CancelRFQQuoteRequest{QuoteID: rfqTestQuoteID, RFQID: rfqTestID, QuoteLinkID: rfqTestQuoteLinkID})
 	require.NoError(t, err, "CancelRFQQuote must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &CancelRFQQuoteResponse{
 			RFQID:       "1791008100511241492396882271696580",
 			QuoteID:     "1791008120130044334361923221559805",
@@ -302,7 +302,7 @@ func TestCancelAllRFQQuotes(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CancelAllRFQQuotes(t.Context())
 	require.NoError(t, err, "CancelAllRFQQuotes must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []RFQQuoteCancellationResponse{
 			{
 				RFQID:       "1791008100511241492396882271696580",
@@ -328,7 +328,7 @@ func TestGetRFQsRealtime(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetRFQsRealtime(t.Context(), &RFQsRealtimeRequest{TraderType: "request"})
 	require.NoError(t, err, "GetRFQsRealtime must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &RFQsRealtimeResponse{
 			List: []RFQ{
 				{
@@ -379,7 +379,7 @@ func TestGetRFQsRealtime(t *testing.T) {
 	}
 	result, err = e.GetRFQsRealtime(t.Context(), &RFQsRealtimeRequest{RFQID: rfqTestID, RFQLinkID: rfqTestLinkID})
 	require.NoError(t, err, "GetRFQsRealtime must not error for an RFQ ID and link ID")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &RFQsRealtimeResponse{
 			List: []RFQ{
 				{
@@ -422,7 +422,7 @@ func TestGetRFQs(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetRFQs(t.Context(), &RFQsRequest{TraderType: "request", Limit: 2, Cursor: rfqTestCursor})
 	require.NoError(t, err, "GetRFQs must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &RFQsResponse{
 			Cursor: "page_token%3D14912%26last_time%3D1791008090885000000%26",
 			List: []RFQ{
@@ -474,7 +474,7 @@ func TestGetRFQs(t *testing.T) {
 	}
 	result, err = e.GetRFQs(t.Context(), &RFQsRequest{RFQID: rfqTestID, RFQLinkID: rfqTestLinkID, Status: "Filled"})
 	require.NoError(t, err, "GetRFQs must not error for an RFQ ID, link ID and status")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &RFQsResponse{
 			List: []RFQ{
 				{
@@ -519,7 +519,7 @@ func TestGetRFQDetails(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetRFQDetails(t.Context(), &RFQDetailsRequest{TraderType: "request", StartTime: rfqTestStart, EndTime: rfqTestEnd, Limit: 2, Cursor: rfqTestCursor})
 	require.NoError(t, err, "GetRFQDetails must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &RFQDetailsResponse{
 			Cursor: "page_token%3D14913%26last_time%3D1791008090885000000%26",
 			List: []RFQDetail{
@@ -646,7 +646,7 @@ func TestGetRFQDetails(t *testing.T) {
 	}
 	result, err = e.GetRFQDetails(t.Context(), &RFQDetailsRequest{RFQID: rfqTestID, RFQLinkID: rfqTestLinkID, Status: "Filled"})
 	require.NoError(t, err, "GetRFQDetails must not error for an RFQ ID, link ID and status")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &RFQDetailsResponse{
 			List: []RFQDetail{
 				{
@@ -747,7 +747,7 @@ func TestGetRFQQuotesRealtime(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetRFQQuotesRealtime(t.Context(), &RFQQuotesRealtimeRequest{RFQID: rfqTestID, TraderType: "request"})
 	require.NoError(t, err, "GetRFQQuotesRealtime must not error for the inquiring party")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &RFQQuotesRealtimeResponse{
 			List: []RFQQuote{
 				{
@@ -788,7 +788,7 @@ func TestGetRFQQuotesRealtime(t *testing.T) {
 	}
 	result, err = e.GetRFQQuotesRealtime(t.Context(), &RFQQuotesRealtimeRequest{QuoteID: rfqTestQuoteID, QuoteLinkID: rfqTestQuoteLinkID, TraderType: "quote"})
 	require.NoError(t, err, "GetRFQQuotesRealtime must not error for the quoting party")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &RFQQuotesRealtimeResponse{
 			List: []RFQQuote{
 				{
@@ -837,7 +837,7 @@ func TestGetRFQQuotes(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetRFQQuotes(t.Context(), &RFQQuotesRequest{RFQID: rfqTestID, TraderType: "request", Status: "Filled", Limit: 1, Cursor: rfqTestCursor})
 	require.NoError(t, err, "GetRFQQuotes must not error for the inquiring party")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &RFQQuotesResponse{
 			Cursor: "page_token%3D2207%26last_time%3D1791008120126000000%26",
 			List: []RFQQuote{
@@ -879,7 +879,7 @@ func TestGetRFQQuotes(t *testing.T) {
 	}
 	result, err = e.GetRFQQuotes(t.Context(), &RFQQuotesRequest{QuoteID: rfqTestQuoteID, QuoteLinkID: rfqTestQuoteLinkID, TraderType: "quote"})
 	require.NoError(t, err, "GetRFQQuotes must not error for the quoting party")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &RFQQuotesResponse{
 			List: []RFQQuote{
 				{
@@ -928,7 +928,7 @@ func TestGetRFQTradeHistory(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetRFQTradeHistory(t.Context(), &RFQTradeHistoryRequest{TraderType: "request", Limit: 2, Cursor: rfqTestCursor})
 	require.NoError(t, err, "GetRFQTradeHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &RFQTradeHistoryResponse{
 			Cursor: "page_token%3D981%26last_time%3D1791008090885000000%26",
 			List: []RFQTrade{
@@ -998,7 +998,7 @@ func TestGetRFQTradeHistory(t *testing.T) {
 	}
 	result, err = e.GetRFQTradeHistory(t.Context(), &RFQTradeHistoryRequest{RFQID: rfqTestID, RFQLinkID: rfqTestLinkID, QuoteID: rfqTestQuoteID, QuoteLinkID: rfqTestQuoteLinkID, Status: "Filled"})
 	require.NoError(t, err, "GetRFQTradeHistory must not error for RFQ and quote identifiers")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &RFQTradeHistoryResponse{
 			List: []RFQTrade{
 				{
@@ -1043,7 +1043,7 @@ func TestGetRFQPublicTrades(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetRFQPublicTrades(t.Context(), &RFQPublicTradesRequest{StartTime: rfqTestStart, EndTime: rfqTestEnd, Limit: 2, Cursor: rfqTestCursor})
 	require.NoError(t, err, "GetRFQPublicTrades must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &RFQPublicTradesResponse{
 			Cursor: "page_token%3D14912%26last_time%3D1791008130301000000%26",
 			List: []RFQPublicTrade{

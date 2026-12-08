@@ -117,7 +117,7 @@ func TestGetEarnProductInfo(t *testing.T) {
 			t.Parallel()
 			result, err := e.GetEarnProductInfo(t.Context(), tc.category, tc.coin)
 			require.NoError(t, err, "GetEarnProductInfo must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetEarnProductInfo should decode every field")
 				return
 			}
@@ -206,7 +206,7 @@ func TestPlaceEarnOrder(t *testing.T) {
 			t.Parallel()
 			result, err := e.PlaceEarnOrder(t.Context(), tc.req)
 			require.NoError(t, err, "PlaceEarnOrder must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "PlaceEarnOrder should decode every field")
 				return
 			}
@@ -305,7 +305,7 @@ func TestGetEarnOrderHistory(t *testing.T) {
 			t.Parallel()
 			result, err := e.GetEarnOrderHistory(t.Context(), tc.req)
 			require.NoError(t, err, "GetEarnOrderHistory must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetEarnOrderHistory should decode every field")
 			}
 			if result.NextPageCursor == "" {
@@ -381,7 +381,7 @@ func TestGetEarnStakedPosition(t *testing.T) {
 			t.Parallel()
 			result, err := e.GetEarnStakedPosition(t.Context(), tc.req)
 			require.NoError(t, err, "GetEarnStakedPosition must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetEarnStakedPosition should decode every field")
 				return
 			}
@@ -420,9 +420,9 @@ func TestGetEarnYieldHistory(t *testing.T) {
 	_, err = e.GetEarnYieldHistory(t.Context(), &EarnYieldHistoryRequest{Category: "FlexibleSaving", StartTime: time.UnixMilli(1760000000000), EndTime: time.UnixMilli(1759395200000)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetEarnYieldHistory must reject a start time after the end time")
 
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	start, end := time.UnixMilli(1759395200000), time.UnixMilli(1760000000000)
 	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
 		// Yields are only kept for three months
 		end = time.Now()
 		start = end.AddDate(0, 0, -7)
@@ -430,7 +430,7 @@ func TestGetEarnYieldHistory(t *testing.T) {
 	req := &EarnYieldHistoryRequest{Category: "FlexibleSaving", ProductID: "428", StartTime: start, EndTime: end, Limit: 20}
 	result, err := e.GetEarnYieldHistory(t.Context(), req)
 	require.NoError(t, err, "GetEarnYieldHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &EarnYieldHistoryResponse{
 			NextPageCursor: "eyJpZCI6MTAwMjA5N30=",
 			Yield: []EarnYield{
@@ -478,16 +478,16 @@ func TestGetEarnHourlyYieldHistory(t *testing.T) {
 	_, err = e.GetEarnHourlyYieldHistory(t.Context(), &EarnYieldHistoryRequest{Category: "FlexibleSaving", StartTime: time.UnixMilli(1760000000000), EndTime: time.UnixMilli(1759395200000)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetEarnHourlyYieldHistory must reject a start time after the end time")
 
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	start, end := time.UnixMilli(1759395200000), time.UnixMilli(1760000000000)
 	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
 		end = time.Now()
 		start = end.AddDate(0, 0, -7)
 	}
 	req := &EarnYieldHistoryRequest{Category: "FlexibleSaving", ProductID: "428", StartTime: start, EndTime: end, Limit: 20}
 	result, err := e.GetEarnHourlyYieldHistory(t.Context(), req)
 	require.NoError(t, err, "GetEarnHourlyYieldHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &EarnHourlyYieldHistoryResponse{
 			NextPageCursor: "eyJpZCI6MjA5ODExNDR9",
 			List: []EarnHourlyYield{
@@ -536,7 +536,7 @@ func TestGetEarnAPRHistory(t *testing.T) {
 	}
 	result, err := e.GetEarnAPRHistory(t.Context(), req)
 	require.NoError(t, err, "GetEarnAPRHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &EarnAPRHistoryResponse{
 			List: []EarnAPR{
 				{
@@ -568,7 +568,7 @@ func TestGetEarnCouponList(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetEarnCouponList(t.Context(), "DualAssets")
 	require.NoError(t, err, "GetEarnCouponList must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &EarnCouponListResponse{
 			InterestCards: []EarnCouponInterestCard{
 				{
@@ -620,17 +620,21 @@ func TestGetBYUSDTProductInfo(t *testing.T) {
 	unsigned := testInstance(t)
 	unsigned.SetCredentials(nil)
 	for _, tc := range []struct {
-		name string
-		ex   *Exchange
+		name   string
+		ex     *Exchange
+		signed bool
 	}{
-		{name: "credentials", ex: e},
+		{name: "credentials", ex: e, signed: true},
 		{name: "no credentials", ex: unsigned},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
+			if tc.signed {
+				sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, tc.ex, mockTests)
+			}
 			result, err := tc.ex.GetBYUSDTProductInfo(t.Context(), currency.NewCode("BYUSDT"))
 			require.NoError(t, err, "GetBYUSDTProductInfo must not error")
-			if mockTests {
+			if mockTests && !tc.ex.HTTPRecording {
 				exp := &BYUSDTProductInfoResponse{
 					ProductID:                "1",
 					Coin:                     currency.NewCode("BYUSDT"),
@@ -680,7 +684,7 @@ func TestPlaceBYUSDTOrder(t *testing.T) {
 	req.AccountType = "FlexibleSaving"
 	result, err := e.PlaceBYUSDTOrder(t.Context(), req)
 	require.NoError(t, err, "PlaceBYUSDTOrder must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &PlaceBYUSDTOrderResponse{
 			OrderID:     "550e8400-e29b-41d4-a716-446655440000",
 			OrderLinkID: "my-order-001",
@@ -768,7 +772,7 @@ func TestGetBYUSDTOrderList(t *testing.T) {
 			t.Parallel()
 			result, err := e.GetBYUSDTOrderList(t.Context(), tc.req)
 			require.NoError(t, err, "GetBYUSDTOrderList must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetBYUSDTOrderList should decode every field")
 			}
 			if result.NextPageCursor == "" {
@@ -789,7 +793,7 @@ func TestGetBYUSDTPositionInfo(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetBYUSDTPositionInfo(t.Context(), currency.NewCode("BYUSDT"))
 	require.NoError(t, err, "GetBYUSDTPositionInfo must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &BYUSDTPositionInfoResponse{
 			TotalAmountInBYUSDT: 696,
 			TotalYield:          1.2345,
@@ -818,7 +822,7 @@ func TestGetBYUSDTDailyYieldRecords(t *testing.T) {
 	req := &BYUSDTYieldRecordsRequest{Coin: currency.NewCode("BYUSDT"), StartTime: time.Unix(1775088000, 0), EndTime: time.Unix(1775260800, 0), Limit: 5}
 	result, err := e.GetBYUSDTDailyYieldRecords(t.Context(), req)
 	require.NoError(t, err, "GetBYUSDTDailyYieldRecords must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &BYUSDTDailyYieldRecordsResponse{
 			List: []BYUSDTDailyYield{
 				{
@@ -858,7 +862,7 @@ func TestGetBYUSDTHourlyYieldRecords(t *testing.T) {
 	req := &BYUSDTYieldRecordsRequest{Coin: currency.NewCode("BYUSDT"), StartTime: time.Unix(1775088000, 0), EndTime: time.Unix(1775260800, 0), Limit: 20}
 	result, err := e.GetBYUSDTHourlyYieldRecords(t.Context(), req)
 	require.NoError(t, err, "GetBYUSDTHourlyYieldRecords must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &BYUSDTHourlyYieldRecordsResponse{
 			List: []BYUSDTHourlyYield{
 				{
@@ -898,7 +902,7 @@ func TestGetBYUSDTHistoryAPR(t *testing.T) {
 
 	result, err := e.GetBYUSDTHistoryAPR(t.Context(), currency.NewCode("BYUSDT"), 1)
 	require.NoError(t, err, "GetBYUSDTHistoryAPR must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &BYUSDTHistoryAPRResponse{
 			List: []BYUSDTHistoryAPR{
 				{
@@ -922,7 +926,7 @@ func TestGetFixedSavingProductInfo(t *testing.T) {
 	t.Parallel()
 	result, err := e.GetFixedSavingProductInfo(t.Context(), currency.USDT)
 	require.NoError(t, err, "GetFixedSavingProductInfo must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &FixedSavingProductInfoResponse{
 			List: []FixedSavingProduct{
 				{
@@ -1022,7 +1026,7 @@ func TestPlaceFixedSavingOrder(t *testing.T) {
 	req.AutoInvest = true
 	result, err := e.PlaceFixedSavingOrder(t.Context(), req)
 	require.NoError(t, err, "PlaceFixedSavingOrder must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &PlaceFixedSavingOrderResponse{
 			OrderID:     "86468516-5497-4a2b-8c4c-f9c58e01e12c",
 			OrderLinkID: "usdt-fixdearn-001",
@@ -1051,7 +1055,7 @@ func TestRedeemFixedSaving(t *testing.T) {
 	req.PositionID = "19454"
 	result, err := e.RedeemFixedSaving(t.Context(), req)
 	require.NoError(t, err, "RedeemFixedSaving must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &RedeemFixedSavingResponse{
 			RedeemAmount:      0.1,
 			EstimatedEarnings: 0.00002191,
@@ -1070,7 +1074,7 @@ func TestGetFixedSavingPositionInfo(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFixedSavingPositionInfo(t.Context(), &FixedSavingPositionInfoRequest{ProductID: "27", Category: "FundPool", Coin: currency.USDT})
 	require.NoError(t, err, "GetFixedSavingPositionInfo must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &FixedSavingPositionInfoResponse{
 			List: []FixedSavingPosition{
 				{
@@ -1185,7 +1189,7 @@ func TestGetFixedSavingOrderList(t *testing.T) {
 			t.Parallel()
 			result, err := e.GetFixedSavingOrderList(t.Context(), tc.req)
 			require.NoError(t, err, "GetFixedSavingOrderList must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetFixedSavingOrderList should decode every field")
 			}
 			if result.NextPageCursor == "" {
@@ -1276,7 +1280,7 @@ func TestGetFlexibleSavingAutoSavings(t *testing.T) {
 			t.Parallel()
 			result, err := e.GetFlexibleSavingAutoSavings(t.Context(), tc.coins)
 			require.NoError(t, err, "GetFlexibleSavingAutoSavings must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetFlexibleSavingAutoSavings should decode every field")
 				return
 			}
@@ -1301,17 +1305,21 @@ func TestGetAirdropProducts(t *testing.T) {
 	unsigned := testInstance(t)
 	unsigned.SetCredentials(nil)
 	for _, tc := range []struct {
-		name string
-		ex   *Exchange
+		name   string
+		ex     *Exchange
+		signed bool
 	}{
-		{name: "credentials", ex: e},
+		{name: "credentials", ex: e, signed: true},
 		{name: "no credentials", ex: unsigned},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
+			if tc.signed {
+				sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, tc.ex, mockTests)
+			}
 			result, err := tc.ex.GetAirdropProducts(t.Context())
 			require.NoError(t, err, "GetAirdropProducts must not error")
-			if mockTests {
+			if mockTests && !tc.ex.HTTPRecording {
 				exp := &AirdropProductsResponse{
 					Products: []AirdropProduct{
 						{
@@ -1370,9 +1378,9 @@ func TestGetAirdropDailyPNLRecords(t *testing.T) {
 	_, err = e.GetAirdropDailyPNLRecords(t.Context(), &AirdropDailyPNLRecordsRequest{Limit: 20, TimeStart: time.Unix(1747728000, 0), TimeEnd: time.Unix(1747468800, 0)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetAirdropDailyPNLRecords must reject a start time after the end time")
 
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	start, end := time.Unix(1747468800, 0), time.Unix(1747728000, 0)
 	if !mockTests {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
 		// A start time more than three months ago is rejected
 		end = time.Now()
 		start = end.AddDate(0, 0, -3)
@@ -1380,7 +1388,7 @@ func TestGetAirdropDailyPNLRecords(t *testing.T) {
 	req := &AirdropDailyPNLRecordsRequest{TimeStart: start, TimeEnd: end, Limit: 20}
 	result, err := e.GetAirdropDailyPNLRecords(t.Context(), req)
 	require.NoError(t, err, "GetAirdropDailyPNLRecords must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &AirdropDailyPNLRecordsResponse{
 			NextCursor: "eyJsYXN0SWQiOjEwMDE5MH0=",
 			AirdropDailyPNLs: []AirdropDailyPNL{

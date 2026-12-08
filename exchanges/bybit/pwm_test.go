@@ -40,7 +40,7 @@ func TestTransferPrivateWealthManagementFunds(t *testing.T) {
 	req.Coin = currency.BTC
 	result, err := e.TransferPrivateWealthManagementFunds(t.Context(), req)
 	require.NoError(t, err, "TransferPrivateWealthManagementFunds must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &PrivateWealthManagementFundTransferResponse{
 			TransferID: "4fdf-re-4343-frewr",
 			Status:     "PROCESSING",
@@ -59,7 +59,7 @@ func TestGetPrivateWealthManagementFundTransferRecords(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetPrivateWealthManagementFundTransferRecords(t.Context(), "4fdf-re-4343-frewr", 800001)
 	require.NoError(t, err, "GetPrivateWealthManagementFundTransferRecords must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &PrivateWealthManagementFundTransferRecordsResponse{
 			TransferID: "4fdf-re-4343-frewr",
 			Status:     "SUCCESS",
@@ -83,7 +83,7 @@ func TestGetAllPrivateWealthManagementInvestmentPlans(t *testing.T) {
 	req := &PrivateWealthManagementInvestmentPlansRequest{PlanID: "10001", Status: "Active", Limit: 20}
 	result, err := e.GetAllPrivateWealthManagementInvestmentPlans(t.Context(), req)
 	require.NoError(t, err, "GetAllPrivateWealthManagementInvestmentPlans must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &PrivateWealthManagementInvestmentPlansResponse{
 			List: []PrivateWealthManagementInvestmentPlan{
 				{
@@ -131,7 +131,7 @@ func TestGetPrivateWealthManagementInvestmentPlanDetail(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetPrivateWealthManagementInvestmentPlanDetail(t.Context(), "10001")
 	require.NoError(t, err, "GetPrivateWealthManagementInvestmentPlanDetail must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &PrivateWealthManagementInvestmentPlanDetailResponse{
 			PlanID:             "10001",
 			PlanName:           "Conservative Growth Plan",
@@ -252,7 +252,7 @@ func TestGetPendingPrivateWealthManagementInvestmentPlanDetail(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetPendingPrivateWealthManagementInvestmentPlanDetail(t.Context(), "10003")
 	require.NoError(t, err, "GetPendingPrivateWealthManagementInvestmentPlanDetail must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &PrivateWealthManagementPendingInvestmentPlanDetailResponse{
 			PlanID:                   "10003",
 			PlanName:                 "Aggressive Growth Plan",
@@ -347,7 +347,7 @@ func TestClaimPrivateWealthManagementWithdrawableFunds(t *testing.T) {
 	req.ToAccountType = "FUND"
 	result, err := e.ClaimPrivateWealthManagementWithdrawableFunds(t.Context(), req)
 	require.NoError(t, err, "ClaimPrivateWealthManagementWithdrawableFunds must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &PrivateWealthManagementClaimResponse{
 			PlanID:        "10001",
 			ToAccountType: 6,
@@ -372,7 +372,7 @@ func TestGetPrivateWealthManagementAssetTrend(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetPrivateWealthManagementAssetTrend(t.Context(), &PrivateWealthManagementAssetTrendRequest{PlanID: "10001", StartTime: time.UnixMilli(1730419200000), EndTime: time.UnixMilli(1730592000000)})
 	require.NoError(t, err, "GetPrivateWealthManagementAssetTrend must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &PrivateWealthManagementAssetTrendResponse{
 			PlanID: "10001",
 			DataPoints: []PrivateWealthManagementAssetTrendPoint{
@@ -404,7 +404,7 @@ func TestGetPrivateWealthManagementFundHistoricalNAV(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetPrivateWealthManagementFundHistoricalNAV(t.Context(), &PrivateWealthManagementFundHistoricalNAVRequest{FundID: "2001", StartTime: time.UnixMilli(1730419200000), EndTime: time.UnixMilli(1730592000000)})
 	require.NoError(t, err, "GetPrivateWealthManagementFundHistoricalNAV must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &PrivateWealthManagementFundHistoricalNAVResponse{
 			FundID:     "2001",
 			FundName:   "Market Neutral Alpha",
@@ -443,7 +443,7 @@ func TestSubscribePrivateWealthManagementInvestmentPlan(t *testing.T) {
 	req.AccountType = "FUND"
 	result, err := e.SubscribePrivateWealthManagementInvestmentPlan(t.Context(), req)
 	require.NoError(t, err, "SubscribePrivateWealthManagementInvestmentPlan must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &PrivateWealthManagementSubscribeResponse{
 			PlanID:      "10003",
 			Status:      "Active",
@@ -480,7 +480,7 @@ func TestInvestMoreInPrivateWealthManagementInvestmentPlan(t *testing.T) {
 	req.AccountType = "FUND"
 	result, err := e.InvestMoreInPrivateWealthManagementInvestmentPlan(t.Context(), req)
 	require.NoError(t, err, "InvestMoreInPrivateWealthManagementInvestmentPlan must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &PrivateWealthManagementInvestMoreResponse{
 			PlanID:      "10001",
 			Category:    "equityFund",
@@ -593,7 +593,7 @@ func TestRedeemPrivateWealthManagementInvestmentPlan(t *testing.T) {
 			t.Parallel()
 			result, err := e.RedeemPrivateWealthManagementInvestmentPlan(t.Context(), tc.req)
 			require.NoError(t, err, "RedeemPrivateWealthManagementInvestmentPlan must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "RedeemPrivateWealthManagementInvestmentPlan should decode every field")
 				return
 			}
@@ -622,7 +622,7 @@ func TestGetPrivateWealthManagementInvestmentPlanOrders(t *testing.T) {
 	}
 	result, err := e.GetPrivateWealthManagementInvestmentPlanOrders(t.Context(), req)
 	require.NoError(t, err, "GetPrivateWealthManagementInvestmentPlanOrders must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &PrivateWealthManagementInvestmentPlanOrdersResponse{
 			List: []PrivateWealthManagementInvestmentPlanOrder{
 				{
@@ -654,7 +654,7 @@ func TestGetPrivateWealthManagementSubscribableProductInfo(t *testing.T) {
 	t.Parallel()
 	result, err := e.GetPrivateWealthManagementSubscribableProductInfo(t.Context())
 	require.NoError(t, err, "GetPrivateWealthManagementSubscribableProductInfo must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &PrivateWealthManagementSubscribableProductInfoResponse{
 			Products: []PrivateWealthManagementProductGroup{
 				{
@@ -742,7 +742,7 @@ func TestCreatePrivateWealthManagementCustomisedInvestmentPlan(t *testing.T) {
 		OrderLinkID: "pwm-custom-001",
 	})
 	require.NoError(t, err, "CreatePrivateWealthManagementCustomisedInvestmentPlan must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &PrivateWealthManagementCustomisedPlanResponse{
 			PlanID:      "10050",
 			PlanName:    "PWM-10050",
@@ -825,7 +825,7 @@ func TestGetAllPrivateWealthManagementFunds(t *testing.T) {
 			t.Parallel()
 			result, err := e.GetAllPrivateWealthManagementFunds(t.Context(), tc.req)
 			require.NoError(t, err, "GetAllPrivateWealthManagementFunds must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetAllPrivateWealthManagementFunds should decode every field")
 			}
 			if result.NextPageCursor == "" {
@@ -848,7 +848,7 @@ func TestSettlePrivateWealthManagementFundProfit(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.SettlePrivateWealthManagementFundProfit(t.Context(), "12323", "settle-001")
 	require.NoError(t, err, "SettlePrivateWealthManagementFundProfit must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &PrivateWealthManagementSettleFundProfitResponse{
 			FundID:            "12323",
 			Status:            "Processing",
@@ -884,7 +884,7 @@ func TestCreatePrivateWealthManagementFund(t *testing.T) {
 	req.RequestLinkID = "create-fund-001"
 	result, err := e.CreatePrivateWealthManagementFund(t.Context(), req)
 	require.NoError(t, err, "CreatePrivateWealthManagementFund must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &PrivateWealthManagementCreateFundResponse{
 			FundID:            "12345",
 			FundName:          "BTC Alpha Fund",
@@ -931,7 +931,7 @@ func TestCreatePrivateWealthManagementInvestmentPlan(t *testing.T) {
 	req.InvestmentDistribution[0].Amount = 100000
 	result, err := e.CreatePrivateWealthManagementInvestmentPlan(t.Context(), req)
 	require.NoError(t, err, "CreatePrivateWealthManagementInvestmentPlan must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &PrivateWealthManagementCreateInvestmentPlanResponse{
 			PlanID:      "10088",
 			PlanType:    "stable",
@@ -1015,7 +1015,7 @@ func TestGetPrivateWealthManagementAssetManagerInvestmentPlans(t *testing.T) {
 			t.Parallel()
 			result, err := e.GetPrivateWealthManagementAssetManagerInvestmentPlans(t.Context(), tc.req)
 			require.NoError(t, err, "GetPrivateWealthManagementAssetManagerInvestmentPlans must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetPrivateWealthManagementAssetManagerInvestmentPlans should decode every field")
 			}
 			if result.NextPageCursor == "" {
@@ -1051,7 +1051,7 @@ func TestManagePrivateWealthManagementInvestmentPlan(t *testing.T) {
 	req.UpdateFunds = []PrivateWealthManagementFundAllocation{{FundID: "430", Amount: 100000}, {FundID: "2005", Amount: 270000}}
 	result, err := e.ManagePrivateWealthManagementInvestmentPlan(t.Context(), req)
 	require.NoError(t, err, "ManagePrivateWealthManagementInvestmentPlan must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &PrivateWealthManagementManageInvestmentPlanResponse{
 			PlanID:      "10088",
 			Status:      "Closed",
@@ -1141,7 +1141,7 @@ func TestGetAllPrivateWealthManagementFundOrders(t *testing.T) {
 			t.Parallel()
 			result, err := e.GetAllPrivateWealthManagementFundOrders(t.Context(), tc.req)
 			require.NoError(t, err, "GetAllPrivateWealthManagementFundOrders must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetAllPrivateWealthManagementFundOrders should decode every field")
 			}
 			if result.NextPageCursor == "" {
@@ -1209,7 +1209,7 @@ func TestManagePrivateWealthManagementFundOrder(t *testing.T) {
 			t.Parallel()
 			result, err := e.ManagePrivateWealthManagementFundOrder(t.Context(), tc.req)
 			require.NoError(t, err, "ManagePrivateWealthManagementFundOrder must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "ManagePrivateWealthManagementFundOrder should decode every field")
 				return
 			}
@@ -1228,7 +1228,7 @@ func TestCreatePrivateWealthManagementFundSubAccount(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CreatePrivateWealthManagementFundSubAccount(t.Context(), "100001", "create-sub-001")
 	require.NoError(t, err, "CreatePrivateWealthManagementFundSubAccount must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &PrivateWealthManagementCreateFundSubAccountResponse{
 			FundID:        "100001",
 			SubAccountUID: "800003",

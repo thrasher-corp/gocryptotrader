@@ -53,7 +53,7 @@ func TestGetP2POnlineAds(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetP2POnlineAds(t.Context(), r)
 	require.NoError(t, err, "GetP2POnlineAds must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &P2POnlineAdsResponse{
 			Count: 2,
 			Items: []P2POnlineAd{
@@ -289,6 +289,9 @@ func TestPostP2PAd(t *testing.T) {
 		HasCompleteRateDay30:      true,
 	}
 
+	if e.HTTPRecording {
+		t.Skip("the fixture's replies are checked on replay")
+	}
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.PostP2PAd(t.Context(), r)
 	require.NoError(t, err, "PostP2PAd must not error")
@@ -408,6 +411,9 @@ func TestUpdateP2PAd(t *testing.T) {
 	r.PaymentPeriodInMinutes = 15
 	r.Premium = 101.5
 
+	if e.HTTPRecording {
+		t.Skip("the fixture's replies are checked on replay")
+	}
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.UpdateP2PAd(t.Context(), r)
 	require.NoError(t, err, "UpdateP2PAd must not error")
@@ -429,6 +435,9 @@ func TestGetP2PMyAds(t *testing.T) {
 	_, err := e.GetP2PMyAds(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetP2PMyAds must reject a nil request")
 
+	if e.HTTPRecording {
+		t.Skip("the fixture's replies are checked on replay")
+	}
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetP2PMyAds(t.Context(), &P2PMyAdsRequest{
 		ItemID:     p2pAdvertisementID,
@@ -608,6 +617,9 @@ func TestGetP2PMyAdDetails(t *testing.T) {
 	_, err := e.GetP2PMyAdDetails(t.Context(), "")
 	require.ErrorIs(t, err, errAdvertisementIDRequired, "GetP2PMyAdDetails must require an advertisement ID")
 
+	if e.HTTPRecording {
+		t.Skip("the fixture's replies are checked on replay")
+	}
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetP2PMyAdDetails(t.Context(), p2pAdvertisementID)
 	require.NoError(t, err, "GetP2PMyAdDetails must not error")
@@ -782,7 +794,7 @@ func TestGetAllP2POrders(t *testing.T) {
 		Side:      "1",
 	})
 	require.NoError(t, err, "GetAllP2POrders must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &P2PAllOrdersResponse{
 			Count: 2,
 			Items: []P2POrder{
@@ -889,6 +901,9 @@ func TestGetP2POrderDetail(t *testing.T) {
 	_, err := e.GetP2POrderDetail(t.Context(), "")
 	require.ErrorIs(t, err, order.ErrOrderIDNotSet, "GetP2POrderDetail must require an order ID")
 
+	if e.HTTPRecording {
+		t.Skip("the fixture's replies are checked on replay")
+	}
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetP2POrderDetail(t.Context(), p2pOrderID)
 	require.NoError(t, err, "GetP2POrderDetail must not error")
@@ -1217,7 +1232,7 @@ func TestGetP2PPendingOrders(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetP2PPendingOrders(t.Context(), &P2POrderListRequest{Page: 1, Size: 10, Status: 10})
 	require.NoError(t, err, "GetP2PPendingOrders must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &P2PPendingOrdersResponse{
 			Count: 2,
 			Items: []P2PPendingOrder{
@@ -1341,7 +1356,7 @@ func TestGetP2PAccountInformation(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetP2PAccountInformation(t.Context())
 	require.NoError(t, err, "GetP2PAccountInformation must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &P2PUserInfoResponse{
 			NickName:                     "TestUser",
 			DefaultNickName:              true,
@@ -1429,7 +1444,7 @@ func TestGetP2PCounterpartyUserInfo(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetP2PCounterpartyUserInfo(t.Context(), p2pMakerUID, p2pOrderID)
 	require.NoError(t, err, "GetP2PCounterpartyUserInfo must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &P2PUserInfoResponse{
 			NickName:                     "TestMaker",
 			DefaultNickName:              true,
@@ -1509,6 +1524,9 @@ func TestGetP2PCounterpartyUserInfo(t *testing.T) {
 
 func TestGetP2PUserPayment(t *testing.T) {
 	t.Parallel()
+	if e.HTTPRecording {
+		t.Skip("the fixture's replies are checked on replay")
+	}
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetP2PUserPayment(t.Context())
 	require.NoError(t, err, "GetP2PUserPayment must not error")
@@ -1606,7 +1624,7 @@ func TestGetP2PChatSessionList(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetP2PChatSessionList(t.Context(), &P2PChatSessionListRequest{Size: 10, ReadStatus: 2, Type: "SINGLE"})
 	require.NoError(t, err, "GetP2PChatSessionList must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &P2PChatSessionListResponse{
 			ChatSession: []P2PChatSession{
 				{
@@ -1638,7 +1656,7 @@ func TestGetP2PChatSessionID(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetP2PChatSessionID(t.Context(), p2pUserMaskID)
 	require.NoError(t, err, "GetP2PChatSessionID must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &P2PChatSessionIDResponse{
 			SessionID: "aes_encrypted_session_id",
 		}
@@ -1770,6 +1788,9 @@ func TestGetP2PChatMessageList(t *testing.T) {
 	require.ErrorIs(t, err, errSessionIDRequired, "GetP2PChatMessageList must require a session ID")
 	r.SessionID = p2pChatSessionID
 
+	if e.HTTPRecording {
+		t.Skip("the fixture's replies are checked on replay")
+	}
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetP2PChatMessageList(t.Context(), r)
 	require.NoError(t, err, "GetP2PChatMessageList must not error")

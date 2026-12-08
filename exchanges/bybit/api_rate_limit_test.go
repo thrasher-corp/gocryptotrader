@@ -26,7 +26,7 @@ func TestSetAPIRateLimit(t *testing.T) {
 		{UIDs: []string{"100000004"}, BusinessType: "DERIVATIVES", Rate: 2000},
 	})
 	require.NoError(t, err, "SetAPIRateLimit must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &SetAPIRateLimitResponse{
 			Result: []SetAPIRateLimitResult{
 				{
@@ -58,7 +58,7 @@ func TestGetAPIRateLimit(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetAPIRateLimit(t.Context(), "100000002")
 	require.NoError(t, err, "GetAPIRateLimit must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &APIRateLimitResponse{
 			List: []APIRateLimit{
 				{
@@ -84,7 +84,7 @@ func TestGetAPIRateLimitCap(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetAPIRateLimitCap(t.Context())
 	require.NoError(t, err, "GetAPIRateLimitCap must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &APIRateLimitCapResponse{
 			List: []APIRateLimitCap{
 				{
@@ -121,7 +121,7 @@ func TestGetAllAPIRateLimits(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetAllAPIRateLimits(t.Context(), &AllAPIRateLimitsRequest{Limit: 2, Cursor: "MTAwMDAwMDAx", UIDs: []string{"100000002", "100000005"}})
 	require.NoError(t, err, "GetAllAPIRateLimits must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &AllAPIRateLimitsResponse{
 			NextPageCursor: "MTAwMDAwMDA1",
 			List: []APIRateLimit{

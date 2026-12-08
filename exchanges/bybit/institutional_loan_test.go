@@ -87,17 +87,21 @@ func TestGetInstitutionalLoanProductInfo(t *testing.T) {
 	public := testInstance(t)
 	public.SetCredentials(nil)
 	for _, tc := range []struct {
-		name string
-		ex   *Exchange
+		name   string
+		ex     *Exchange
+		signed bool
 	}{
-		{name: "signed with credentials", ex: e},
+		{name: "signed with credentials", ex: e, signed: true},
 		{name: "public without credentials", ex: public},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
+			if tc.signed {
+				sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, tc.ex, mockTests)
+			}
 			result, err := tc.ex.GetInstitutionalLoanProductInfo(t.Context(), "")
 			require.NoError(t, err, "GetInstitutionalLoanProductInfo must not error")
-			if mockTests {
+			if mockTests && !tc.ex.HTTPRecording {
 				assert.Equal(t, exp, result, "GetInstitutionalLoanProductInfo should decode every field")
 				return
 			}
@@ -142,17 +146,21 @@ func TestGetInstitutionalLoanMarginCoinInfo(t *testing.T) {
 	public := testInstance(t)
 	public.SetCredentials(nil)
 	for _, tc := range []struct {
-		name string
-		ex   *Exchange
+		name   string
+		ex     *Exchange
+		signed bool
 	}{
-		{name: "signed with credentials", ex: e},
+		{name: "signed with credentials", ex: e, signed: true},
 		{name: "public without credentials", ex: public},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
+			if tc.signed {
+				sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, tc.ex, mockTests)
+			}
 			result, err := tc.ex.GetInstitutionalLoanMarginCoinInfo(t.Context(), "")
 			require.NoError(t, err, "GetInstitutionalLoanMarginCoinInfo must not error")
-			if mockTests {
+			if mockTests && !tc.ex.HTTPRecording {
 				assert.Equal(t, exp, result, "GetInstitutionalLoanMarginCoinInfo should decode every field")
 				return
 			}
@@ -211,7 +219,7 @@ func TestGetInstitutionalLoanOrders(t *testing.T) {
 		Limit:     10,
 	})
 	require.NoError(t, err, "GetInstitutionalLoanOrders must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &InstitutionalLoanOrdersResponse{
 			LoanInfo: []InstitutionalLoanOrder{
 				{
@@ -308,7 +316,7 @@ func TestGetInstitutionalLoanRepaymentOrders(t *testing.T) {
 		Limit:     100,
 	})
 	require.NoError(t, err, "GetInstitutionalLoanRepaymentOrders must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &InstitutionalLoanRepaymentOrdersResponse{
 			RepayInfo: []InstitutionalLoanRepaymentOrder{
 				{
@@ -333,7 +341,7 @@ func TestGetInstitutionalLoanLoanToValue(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetInstitutionalLoanLoanToValue(t.Context())
 	require.NoError(t, err, "GetInstitutionalLoanLoanToValue must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &InstitutionalLoanLoanToValueResponse{
 			LoanToValueInfo: []InstitutionalLoanLoanToValue{
 				{
@@ -426,7 +434,7 @@ func TestRepayInstitutionalLoan(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.RepayInstitutionalLoan(t.Context(), currency.USDT, 500000)
 	require.NoError(t, err, "RepayInstitutionalLoan must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &RepayInstitutionalLoanResponse{
 			RepayOrderStatus: "P",
 		}
@@ -441,7 +449,7 @@ func TestGetInstitutionalLoanCoinDeltaAmount(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetInstitutionalLoanCoinDeltaAmount(t.Context(), currency.BTC)
 	require.NoError(t, err, "GetInstitutionalLoanCoinDeltaAmount must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &InstitutionalLoanCoinDeltaAmountResponse{
 			RiskUnitDeltaAmountInUSD:          500000,
 			RiskUnitDeltaAvailableAmountInUSD: 350000,
@@ -466,7 +474,7 @@ func TestGetInstitutionalLoanDelayLiquidationStatus(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetInstitutionalLoanDelayLiquidationStatus(t.Context())
 	require.NoError(t, err, "GetInstitutionalLoanDelayLiquidationStatus must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &InstitutionalLoanDelayLiquidationStatusResponse{
 			LoanToValue:                   0.9123,
 			LiquidationStatus:             3,

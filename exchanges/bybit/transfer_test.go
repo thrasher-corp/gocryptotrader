@@ -35,13 +35,13 @@ func TestCreateInternalTransfer(t *testing.T) {
 	require.ErrorIs(t, err, errMissingAccountType, "CreateInternalTransfer must reject an empty to account type")
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-	if !mockTests {
+	if !mockTests || e.HTTPRecording {
 		arg.TransferID = uuid.NewV7()
 	}
 	arg.ToAccountType = "FUND"
 	result, err := e.CreateInternalTransfer(t.Context(), arg)
 	require.NoError(t, err, "CreateInternalTransfer must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &TransferResponse{
 			TransferID: "42c0cfb0-6bca-c242-bc76-4e6df6cbcb16",
 			Status:     "SUCCESS",
@@ -75,7 +75,7 @@ func TestGetInternalTransferRecords(t *testing.T) {
 			Cursor:     result.NextPageCursor,
 		})
 		require.NoError(t, err, "GetInternalTransferRecords must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := &InternalTransferRecordsResponse{
 				List: []InternalTransferRecord{
 					{
@@ -94,7 +94,7 @@ func TestGetInternalTransferRecords(t *testing.T) {
 		}
 		assert.NotNil(t, next, "GetInternalTransferRecords should return a page")
 	})
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &InternalTransferRecordsResponse{
 			List: []InternalTransferRecord{
 				{
@@ -142,13 +142,13 @@ func TestCreateUniversalTransfer(t *testing.T) {
 	require.ErrorIs(t, err, errMissingAccountType, "CreateUniversalTransfer must reject an empty to account type")
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-	if !mockTests {
+	if !mockTests || e.HTTPRecording {
 		arg.TransferID = uuid.NewV7()
 	}
 	arg.ToAccountType = "UNIFIED"
 	result, err := e.CreateUniversalTransfer(t.Context(), arg)
 	require.NoError(t, err, "CreateUniversalTransfer must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &TransferResponse{
 			TransferID: "be7a2462-1138-4e27-80b1-62653f24925e",
 			Status:     "PENDING",
@@ -166,12 +166,11 @@ func TestGetUniversalTransferRecords(t *testing.T) {
 	_, err = e.GetUniversalTransferRecords(t.Context(), &UniversalTransferRecordsRequest{StartTime: time.UnixMilli(1672134373000), EndTime: time.UnixMilli(1672100000000)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetUniversalTransferRecords must reject a reversed window")
 
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	arg := &UniversalTransferRecordsRequest{TransferID: "018bd461-cb9c-75ce-94d4-0d3f4d84c339", Coin: currency.BTC}
 	if mockTests {
 		// The member filters name placeholder UIDs, which only the fixture knows
 		arg.FromMemberID, arg.ToMemberID = "100000001", "100000002"
-	} else {
-		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
 	}
 	result, err := e.GetUniversalTransferRecords(t.Context(), arg)
 	require.NoError(t, err, "GetUniversalTransferRecords must not error")
@@ -193,7 +192,7 @@ func TestGetUniversalTransferRecords(t *testing.T) {
 		}
 		next, err := e.GetUniversalTransferRecords(t.Context(), filtered)
 		require.NoError(t, err, "GetUniversalTransferRecords must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := &UniversalTransferRecordsResponse{
 				List: []UniversalTransferRecord{
 					{
@@ -216,7 +215,7 @@ func TestGetUniversalTransferRecords(t *testing.T) {
 		}
 		assert.NotNil(t, next, "GetUniversalTransferRecords should return a page")
 	})
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &UniversalTransferRecordsResponse{
 			List: []UniversalTransferRecord{
 				{
@@ -251,7 +250,7 @@ func TestGetTransferableCoin(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetTransferableCoin(t.Context(), "FUND", "UNIFIED")
 	require.NoError(t, err, "GetTransferableCoin must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &TransferableCoinResponse{
 			List: []currency.Code{
 				currency.BTC,
