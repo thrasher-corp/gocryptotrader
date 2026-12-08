@@ -706,8 +706,10 @@ func (m *Manager) repairManagedConnections(ctx context.Context, retryPending boo
 			ws.retry = true
 			repair = true
 		}
-		if lost.Err != nil && ws.downSince.IsZero() {
-			ws.downSince = time.Now()
+		if lost.Err != nil {
+			if ws.downSince.IsZero() {
+				ws.downSince = time.Now()
+			}
 			lost.URL, lost.MessageFilter = ws.setup.URL, ws.setup.MessageFilter
 			if err := m.DataHandler.Send(ctx, lost); err != nil {
 				log.Errorf(log.WebsocketMgr, "%s websocket: reporting connection down: %s", m.exchangeName, err)

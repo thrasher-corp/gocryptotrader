@@ -1579,6 +1579,34 @@ func TestRetireConnection(t *testing.T) {
 func TestRepairManagedConnections(t *testing.T) {
 	t.Parallel()
 
+	t.Run("a second batch loss is observable during failed redial", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			url, dialer, _ := newConnectionCountingServer(t)
+			m := newRetryTestManager(t, true, url, dialer)
+			m.trafficTimeout = time.Hour
+			m.MaxSubscriptionsPerConnection = 1
+			ws := m.connectionManager[0]
+			subs := subscription.List{{Channel: "first"}, {Channel: "second"}, {Channel: "healthy"}}
+			ws.setup.GenerateSubscriptions = func(context.Context) (subscription.List, error) { return subs, nil }
+			require.NoError(t, m.Connect(t.Context()))
+			conns := m.snapshotManagedConnections(ws)
+			require.Len(t, conns, 3)
+			ws.setup.Connector = func(context.Context, Connection) error { return errDastardlyReason }
+			started := time.Now()
+			for _, idx := range []int{0, 1} {
+				require.NoError(t, conns[idx].(*connection).Connection.Close())
+				synctest.Wait()
+				reports := drainReports(m)
+				require.Len(t, reports, 1, "each newly lost batch must reach DataHandler")
+				require.IsType(t, ConnectionLost{}, reports[0])
+				require.Equal(t, subs[idx:idx+1], reports[0].(ConnectionLost).Subscriptions)
+				assert.Equal(t, started, ws.downSince, "downtime should start at the first batch loss")
+				time.Sleep(time.Millisecond)
+			}
+		})
+	})
+
 	t.Run("failed batch and later read fault preserve sibling sockets", func(t *testing.T) {
 		t.Parallel()
 		synctest.Test(t, func(t *testing.T) {
