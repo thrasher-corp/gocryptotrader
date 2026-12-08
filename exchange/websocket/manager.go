@@ -659,12 +659,14 @@ func (m *Manager) connectSetup(ctx context.Context, ws *websocket) error {
 	return errs
 }
 
-// retireConnection releases one socket and just the subscriptions it owns.
-func (m *Manager) retireConnection(ws *websocket, conn Connection) error {
+// retireConnection releases one socket and returns the subscriptions it held when it was retired.
+func (m *Manager) retireConnection(ws *websocket, conn Connection) (subscription.List, error) {
 	err := conn.Shutdown()
+	store := conn.Subscriptions()
 	m.connectionManagerMu.Lock()
 	defer m.connectionManagerMu.Unlock()
-	for _, sub := range conn.Subscriptions().List() {
+	held := store.List()
+	for _, sub := range held {
 		if ws.subscriptions.Get(sub) == sub {
 			err = common.AppendError(err, ws.subscriptions.Remove(sub))
 			if sub.State() != subscription.InactiveState {
@@ -672,10 +674,10 @@ func (m *Manager) retireConnection(ws *websocket, conn Connection) error {
 			}
 		}
 	}
-	conn.Subscriptions().Clear()
+	store.Clear()
 	delete(m.connections, conn)
 	ws.connections = slices.DeleteFunc(ws.connections, func(c Connection) bool { return c == conn })
-	return err
+	return held, err
 }
 
 // repairManagedConnections scans the current sockets because simultaneous read errors can coalesce
@@ -696,13 +698,14 @@ func (m *Manager) repairManagedConnections(ctx context.Context, retryPending boo
 			if !ok || c.IsConnected() {
 				continue
 			}
-			lost.Subscriptions = append(lost.Subscriptions, conn.Subscriptions().List()...)
 			if cause := c.fault.Load(); cause != nil {
 				lost.Err = common.AppendError(lost.Err, *cause)
 			} else {
 				lost.Err = common.AppendError(lost.Err, errConnectionFault)
 			}
-			errs = common.AppendError(errs, m.retireConnection(ws, conn))
+			held, err := m.retireConnection(ws, conn)
+			lost.Subscriptions = append(lost.Subscriptions, held...)
+			errs = common.AppendError(errs, err)
 			ws.retry = true
 			repair = true
 		}
@@ -884,22 +887,25 @@ func (m *Manager) createConnectAndSubscribe(ctx context.Context, ws *websocket, 
 
 	if ws.setup.Authenticate != nil && m.CanUseAuthenticatedEndpoints() {
 		if err := ws.setup.Authenticate(ctx, conn); err != nil {
-			return fmt.Errorf("%w %w: %w", common.ErrFatal, errFailedToAuthenticate, common.AppendError(err, m.retireConnection(ws, conn)))
+			_, retireErr := m.retireConnection(ws, conn)
+			return fmt.Errorf("%w %w: %w", common.ErrFatal, errFailedToAuthenticate, common.AppendError(err, retireErr))
 		}
 	}
 
 	if !ws.setup.SubscriptionsNotRequired {
-		if err := ws.setup.Subscriber(ctx, conn, subs); err != nil {
-			return common.AppendError(fmt.Errorf("%w: %w", ErrSubscriptionFailure, err), recordConnectionSubscriptions(conn.Subscriptions(), ws.subscriptions, subs))
+		subscribeErr := ws.setup.Subscriber(ctx, conn, subs)
+		connStore := conn.Subscriptions()
+		unrecorded := connStore.Missing(subs)
+		if subscribeErr != nil {
+			return common.AppendError(fmt.Errorf("%w: %w", ErrSubscriptionFailure, subscribeErr), recordConnectionSubscriptions(connStore, ws.subscriptions, unrecorded))
 		}
 		if missing := ws.subscriptions.Missing(subs); len(missing) > 0 {
-			return common.AppendError(fmt.Errorf("%w: %w %q", ErrSubscriptionFailure, ErrSubscriptionsNotAdded, missing), recordConnectionSubscriptions(conn.Subscriptions(), ws.subscriptions, subs))
+			return common.AppendError(fmt.Errorf("%w: %w %q", ErrSubscriptionFailure, ErrSubscriptionsNotAdded, missing), recordConnectionSubscriptions(connStore, ws.subscriptions, unrecorded))
 		}
 
-		connSubsStore := conn.Subscriptions()
-		for _, sub := range ws.subscriptions.Contained(subs) {
-			// Store subscription against this specific connection for tracking
-			if err := connSubsStore.Add(sub); err != nil {
+		for _, sub := range ws.subscriptions.Contained(unrecorded) {
+			// A custom subscriber may have registered an equivalent instance directly in the setup store.
+			if err := connStore.Add(sub); err != nil {
 				return fmt.Errorf("%w: adding subscriptions to the specific connection subscription store: %w", ErrSubscriptionFailure, err)
 			}
 		}

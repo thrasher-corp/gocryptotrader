@@ -191,7 +191,7 @@ func TestWebsocketHandleData(t *testing.T) {
 		require.NoError(t, err, "private spot websocket connection must be available")
 		require.ErrorIs(t, h.wsHandleData(t.Context(), conn, []byte(`{"action":"sub"}`)), common.ErrParsingWSField, "subscription response must require a channel")
 	})
-	t.Run("early setup lookup", func(t *testing.T) {
+	t.Run("early ticker resolves from its setup without a local record", func(t *testing.T) {
 		t.Parallel()
 		h := new(Exchange)
 		require.NoError(t, testexch.Setup(h), "exchange setup must succeed")
@@ -202,7 +202,7 @@ func TestWebsocketHandleData(t *testing.T) {
 		sub := &subscription.Subscription{Key: "market.btcusdt.detail", QualifiedChannel: "market.btcusdt.detail", Asset: asset.Spot, Pairs: currency.Pairs{btcusdtPair}, Channel: subscription.TickerChannel}
 		sub.SetKey(wsSubscriptionKey{ExactKey: &subscription.ExactKey{Subscription: sub}, connection: conn})
 		require.NoError(t, h.Websocket.AddSubscriptions(conn, sub), "pending subscription must enter setup store")
-		assert.Empty(t, conn.Subscriptions().List(), "local store should still await batch completion")
+		require.NoError(t, conn.Subscriptions().Remove(sub), "fixture must isolate lookup through the setup store")
 		require.NoError(t, h.wsHandleData(t.Context(), conn, []byte(`{"ch":"market.btcusdt.detail","tick":{"close":100}}`)), "early ticker must resolve acknowledged subscription")
 		stored, err := ticker.GetTicker(h.Name, btcusdtPair, asset.Spot)
 		require.NoError(t, err, "early ticker must reach store")
@@ -298,13 +298,14 @@ func TestManageSubs(t *testing.T) {
 		require.NoError(t, err, "delivery connection must exist")
 		expired := &subscription.Subscription{Enabled: true, Asset: asset.Futures, Channel: subscription.TickerChannel, QualifiedChannel: "market.BTC200101.detail", Pairs: currency.Pairs{currency.NewPair(currency.BTC, currency.NewCode("200101"))}}
 		require.NoError(t, h.manageSubs(t.Context(), conn, wsSubOp, subscription.List{expired}), "subscription from before delivery must be seeded")
-		require.NoError(t, conn.Subscriptions().Add(expired), "connection ownership from before delivery must be seeded")
+		require.Same(t, expired, conn.Subscriptions().Get(expired), "the delivery socket must own the acknowledged subscription")
 		ethusdt := currency.NewPair(currency.ETH, currency.USDT)
 		require.NoError(t, h.SetPairs(currency.Pairs{btcusdtPair, ethusdt}, asset.USDTMarginedFutures, false), "USDT pairs must be available")
 		require.NoError(t, h.SetPairs(currency.Pairs{btcusdtPair, ethusdt}, asset.USDTMarginedFutures, true), "USDT pairs must be enabled")
 		h.Features.Subscriptions = subscription.List{h.Features.Subscriptions[0], expired, {Enabled: true, Asset: asset.USDTMarginedFutures, Channel: subscription.TickerChannel, Pairs: currency.Pairs{ethusdt}}}
 		require.NoError(t, h.Websocket.FlushChannels(t.Context()), "expired delivery must not block later connection changes")
 		assert.Nil(t, h.Websocket.GetSubscription(expired.EnsureKeyed()), "expired subscription should no longer be registered")
+		assert.Nil(t, conn.Subscriptions().Get(expired), "the delivery socket should release the expired subscription")
 		usdtConn, err := h.Websocket.GetConnection(exchange.WebsocketUSDTMargined)
 		require.NoError(t, err, "USDT connection must remain usable")
 		assert.NotNil(t, usdtConn, "USDT connection should remain connected")
@@ -688,10 +689,11 @@ func TestWebsocketHandleSubscriptionResponse(t *testing.T) {
 					retained := operation == wsSubOp && !rejected || operation == wsUnsubOp && rejected
 					if retained {
 						assert.Equal(t, subscription.SubscribedState, sub.State(), "accepted subscription should already be active")
+						assert.Same(t, sub, conn.Subscriptions().Get(sub), "socket should own the accepted subscription before the next push")
 					} else {
 						assert.Equal(t, subscription.UnsubscribedState, sub.State(), "removed subscription should already be inactive")
+						assert.Nil(t, conn.Subscriptions().Get(sub), "socket should release the removed subscription before the next push")
 					}
-					assert.Empty(t, conn.Subscriptions().List(), "routing should not depend on batch connection bookkeeping")
 					err = h.wsHandleData(t.Context(), conn, []byte(`{"ch":"market.btcusdt.detail","tick":{"close":100}}`))
 					if retained {
 						require.NoError(t, err, "immediate push must resolve its accepted subscription")

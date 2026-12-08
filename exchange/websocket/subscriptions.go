@@ -41,7 +41,7 @@ func (m *Manager) UnsubscribeChannels(ctx context.Context, conn Connection, chan
 		if !ok {
 			return fmt.Errorf("%w: %q", errConnectionNotFound, conn.GetURL())
 		}
-		return m.unsubscribe(ws.subscriptions, channels, func(channels subscription.List) error {
+		return m.unsubscribe(conn.Subscriptions(), channels, func(channels subscription.List) error {
 			return ws.setup.Unsubscriber(ctx, conn, channels)
 		})
 	}
@@ -145,6 +145,9 @@ func (m *Manager) AddSubscriptions(conn Connection, subs ...*subscription.Subscr
 	if m == nil {
 		return fmt.Errorf("%w: AddSubscriptions called on nil Websocket", common.ErrNilPointer)
 	}
+	if managed, err := m.updateManagedSubscriptions(conn, subscription.SubscribingState, subs); managed {
+		return err
+	}
 	subscriptionStore := m.initSubscriptionStore(conn)
 	var errs error
 	for _, s := range subs {
@@ -165,6 +168,9 @@ func (m *Manager) AddSuccessfulSubscriptions(conn Connection, subs ...*subscript
 	if m == nil {
 		return fmt.Errorf("%w: AddSuccessfulSubscriptions called on nil Websocket", common.ErrNilPointer)
 	}
+	if managed, err := m.updateManagedSubscriptions(conn, subscription.SubscribedState, subs); managed {
+		return err
+	}
 	subscriptionStore := m.initSubscriptionStore(conn)
 
 	var errs error
@@ -184,6 +190,9 @@ func (m *Manager) RemoveSubscriptions(conn Connection, subs ...*subscription.Sub
 	if m == nil {
 		return fmt.Errorf("%w: RemoveSubscriptions called on nil Websocket", common.ErrNilPointer)
 	}
+	if managed, err := m.updateManagedSubscriptions(conn, subscription.UnsubscribedState, subs); managed {
+		return err
+	}
 	subscriptionStore := m.subscriptionStore(conn)
 
 	if subscriptionStore == nil {
@@ -200,6 +209,69 @@ func (m *Manager) RemoveSubscriptions(conn Connection, subs ...*subscription.Sub
 		}
 	}
 	return errs
+}
+
+// updateManagedSubscriptions records acknowledgements in both stores under the registration lock.
+// A callback finishing after its socket is retired cannot modify a replacement or the legacy store.
+func (m *Manager) updateManagedSubscriptions(conn Connection, state subscription.State, subs subscription.List) (managed bool, err error) {
+	if conn == nil || !m.useMultiConnectionManagement {
+		return false, nil
+	}
+	ws, tracked := m.managedWebsocket(conn)
+	if !tracked {
+		if c, ok := conn.(*connection); ok && c != nil && c.cancel != nil {
+			return true, errConnectionNotFound
+		}
+		return false, nil
+	}
+
+	owner := conn.Subscriptions()
+	if err := common.NilGuard(owner); err != nil {
+		return true, fmt.Errorf("websocket connection %w", err)
+	}
+	m.connectionManagerMu.Lock()
+	defer m.connectionManagerMu.Unlock()
+	if m.connections[conn] != ws {
+		return true, errConnectionNotFound
+	}
+	if ws.subscriptions == nil {
+		if state == subscription.UnsubscribedState {
+			return true, fmt.Errorf("%w: websocket subscriptions", common.ErrNilPointer)
+		}
+		ws.subscriptions = subscription.NewStore()
+	}
+	var errs error
+	for _, s := range subs {
+		if s == nil {
+			errs = common.AppendError(errs, fmt.Errorf("%w: subscription", common.ErrNilPointer))
+			continue
+		}
+		if state == subscription.UnsubscribedState {
+			// The acknowledgement may carry an equivalent key. Only the owning socket can remove the held instance.
+			held := owner.Get(s)
+			if held == nil || ws.subscriptions.Get(s) != held {
+				errs = common.AppendError(errs, fmt.Errorf("%w: %s", subscription.ErrNotFound, s))
+				continue
+			}
+			errs = common.AppendError(errs, owner.Remove(held))
+			errs = common.AppendError(errs, ws.subscriptions.Remove(held))
+			s = held
+		} else if err := ws.subscriptions.Add(s); err != nil {
+			errs = common.AppendError(errs, err)
+			if owner.Get(s) != s {
+				continue
+			}
+		} else if err := owner.Add(s); err != nil {
+			errs = common.AppendError(errs, common.AppendError(err, ws.subscriptions.Remove(s)))
+			continue
+		}
+		if state != subscription.SubscribingState || s.State() == subscription.InactiveState {
+			if err := s.SetState(state); err != nil {
+				errs = common.AppendError(errs, fmt.Errorf("%w: %s", err, s))
+			}
+		}
+	}
+	return true, errs
 }
 
 // GetSubscription returns a subscription at the key provided
@@ -385,26 +457,6 @@ func (m *Manager) updateChannelSubscriptions(ctx context.Context, store *subscri
 	return nil
 }
 
-// applyTrackedSubscriptions records tracked subscriptions in both manager-level and connection-level stores for the provided connection.
-func (m *Manager) applyTrackedSubscriptions(conn Connection, tracked subscription.List) error {
-	if len(tracked) == 0 {
-		return nil
-	}
-	if err := m.AddSuccessfulSubscriptions(conn, tracked...); err != nil {
-		return err
-	}
-	store := conn.Subscriptions()
-	if err := common.NilGuard(store); err != nil {
-		return fmt.Errorf("websocket connection %w", err)
-	}
-	for _, sub := range tracked {
-		if err := store.Add(sub); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 // absorbTrackedSubscriptions asks each managed connection whether a subset of subs can be logically tracked on that existing connection.
 // It applies tracked subscriptions to manager and connection stores and returns the remaining subscriptions that still need outbound subscribe traffic/new capacity plus the list that were tracked.
 func (m *Manager) absorbTrackedSubscriptions(ctx context.Context, ws *websocket, subs subscription.List) (remaining, tracked subscription.List, err error) {
@@ -423,10 +475,10 @@ func (m *Manager) absorbTrackedSubscriptions(ctx context.Context, ws *websocket,
 		if err != nil {
 			return nil, nil, err
 		}
-		if err := m.applyTrackedSubscriptions(conn, connTracked); err != nil {
-			return nil, nil, err
-		}
 		if len(connTracked) != 0 {
+			if err := m.AddSuccessfulSubscriptions(conn, connTracked...); err != nil {
+				return nil, nil, err
+			}
 			tracked = append(tracked, connTracked...)
 		}
 		remaining = connRemaining
@@ -463,7 +515,7 @@ func (m *Manager) scaleConnectionsToSubscriptions(ctx context.Context, ws *webso
 			if len(conn.Subscriptions().Contained(unsubs)) == 0 {
 				continue
 			}
-			if err := m.retireConnection(ws, conn); err != nil {
+			if _, err := m.retireConnection(ws, conn); err != nil {
 				log.Warnf(log.WebsocketMgr, "%s websocket: closing connection for subscription refresh: %v", m.exchangeName, err)
 			}
 		}
@@ -617,11 +669,28 @@ func (m *Manager) unsubscribeFromConnection(ctx context.Context, conn Connection
 
 	managerStore := m.subscriptionStore(conn)
 	held := managerStore.Contained(remove)
-	if err := m.UnsubscribeChannels(ctx, conn, remove); err != nil {
+	ws, managed := m.managedWebsocket(conn)
+	var missing subscription.List
+	if managed {
+		missing = store.Missing(subs)
+	}
+	err := m.UnsubscribeChannels(ctx, conn, remove)
+	if managed {
+		m.connectionManagerMu.Lock()
+		defer m.connectionManagerMu.Unlock()
+		if m.connections[conn] != ws {
+			return nil, common.AppendError(err, errConnectionNotFound)
+		}
+		// A managed acknowledgement may have released ownership before the unsubscriber returned.
+		held = store.Contained(held)
+		remove = store.Contained(remove)
+	} else {
+		missing = store.Missing(subs)
+	}
+	if err != nil {
 		return nil, common.AppendError(err, releaseConnectionSubscriptions(store, managerStore, held))
 	}
 
-	missing := store.Missing(subs)
 	for _, r := range remove {
 		if err := store.Remove(r); err != nil {
 			return nil, err
@@ -660,7 +729,18 @@ func (m *Manager) subscribeToConnection(ctx context.Context, conn Connection, su
 	if err != nil {
 		return nil, err
 	}
-	if err := m.SubscribeToChannels(ctx, conn, toSubscribe); err != nil {
+	err = m.SubscribeToChannels(ctx, conn, toSubscribe)
+	if ws != nil {
+		m.connectionManagerMu.Lock()
+		defer m.connectionManagerMu.Unlock()
+		if m.connections[conn] != ws {
+			return nil, common.AppendError(err, errConnectionNotFound)
+		}
+		// Managed acknowledgements already recorded their accepted subscriptions.
+		pending = store.Missing(pending)
+		toSubscribe = store.Missing(toSubscribe)
+	}
+	if err != nil {
 		return nil, common.AppendError(err, recordConnectionSubscriptions(store, managerStore, pending))
 	}
 

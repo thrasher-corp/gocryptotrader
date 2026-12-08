@@ -1059,25 +1059,83 @@ func cleanupManagedConnectionReaders(t *testing.T, m *Manager, ws *websocket) {
 	resetManagerForNextConnectAttempt(t, m)
 }
 
-func TestApplyTrackedSubscriptions(t *testing.T) {
+func TestUpdateManagedSubscriptions(t *testing.T) {
 	t.Parallel()
+
+	t.Run("direct acknowledgements release and reassign ownership", func(t *testing.T) {
+		t.Parallel()
+		m, first := newManagedSubscriptionTestManager(t)
+		ws := m.connectionManager[0]
+		second := &connection{subscriptions: subscription.NewStore()}
+		m.trackConnection(second, ws)
+		sub := &subscription.Subscription{Channel: "orders"}
+		require.ErrorIs(t, m.AddSubscriptions(first, nil, sub), common.ErrNilPointer, "a nil entry must be reported")
+		require.Same(t, sub, first.Subscriptions().Get(sub), "the valid entry must still acquire ownership")
+		assert.Equal(t, subscription.SubscribingState, sub.State(), "the valid entry should be subscribing")
+		require.ErrorIs(t, m.RemoveSubscriptions(second, sub), subscription.ErrNotFound, "a sibling must not remove the first socket's feed")
+		require.Same(t, sub, ws.subscriptions.Get(sub), "the subscription must still be held")
+		key := &subscription.Subscription{Channel: sub.Channel}
+		require.NoError(t, m.UnsubscribeChannels(t.Context(), first, subscription.List{key}), "removal with an equivalent key must succeed")
+		assert.Equal(t, subscription.UnsubscribedState, sub.State(), "the held instance should be marked unsubscribed")
+		assert.Empty(t, first.Subscriptions().List(), "the socket should release its slot")
+		assert.Empty(t, ws.subscriptions.List(), "the setup should release the subscription")
+		require.NoError(t, m.SubscribeToChannels(t.Context(), second, subscription.List{sub}), "the feed must be available for subscription on another socket")
+		require.Same(t, sub, second.Subscriptions().Get(sub), "the new socket must own the feed")
+		assert.Same(t, sub, ws.subscriptions.Get(sub), "the setup should hold the new socket's feed")
+	})
+
+	t.Run("late acknowledgements leave the replacement unchanged", func(t *testing.T) {
+		t.Parallel()
+		m, conn := newManagedSubscriptionTestManager(t)
+		original, ok := conn.(*connection)
+		require.True(t, ok, "the original socket must be a managed connection")
+		original.cancel = func() {}
+		ws := m.connectionManager[0]
+		sub := &subscription.Subscription{Channel: "orders"}
+		require.NoError(t, m.AddSuccessfulSubscriptions(conn, sub), "the original socket must own the subscription")
+		_, err := m.retireConnection(ws, conn)
+		require.NoError(t, err, "the original socket must retire")
+		replacement := &connection{subscriptions: subscription.NewStore()}
+		m.trackConnection(replacement, ws)
+		require.NoError(t, m.AddSuccessfulSubscriptions(replacement, sub), "the replacement must own the subscription")
+		require.ErrorIs(t, m.RemoveSubscriptions(conn, sub), errConnectionNotFound, "a late removal must fail")
+		require.ErrorIs(t, m.AddSuccessfulSubscriptions(conn, sub), errConnectionNotFound, "a late addition must fail")
+		assert.Equal(t, subscription.SubscribedState, sub.State(), "late acknowledgements should preserve the replacement's state")
+		assert.Same(t, sub, ws.subscriptions.Get(sub), "the setup should retain the replacement's subscription")
+		assert.Empty(t, m.subscriptions.List(), "late acknowledgements should leave the legacy store empty")
+	})
+
+	t.Run("unmanaged acknowledgements use the legacy store", func(t *testing.T) {
+		t.Parallel()
+		m := NewManager()
+		conn := &connection{subscriptions: subscription.NewStore()}
+		first := &subscription.Subscription{Channel: "orders"}
+		second := &subscription.Subscription{Channel: "trades"}
+		require.NoError(t, m.AddSuccessfulSubscriptions(conn, first), "an unregistered connection must use the legacy store")
+		err := m.AddSuccessfulSubscriptions(conn, first, second)
+		assert.ErrorIs(t, err, subscription.ErrDuplicate, "the original duplicate error should be preserved")
+		assert.ErrorIs(t, err, subscription.ErrInStateAlready, "the original state error should be preserved")
+		assert.Same(t, second, m.subscriptions.Get(second), "legacy registration should continue after a rejected entry")
+		assert.Empty(t, conn.Subscriptions().List(), "a legacy socket should leave its own store empty")
+	})
 
 	t.Run("NoTrackedSubscriptionsNoOp", func(t *testing.T) {
 		t.Parallel()
 		m := NewManager()
 		conn := &fakeConnection{}
-		require.NoError(t, m.applyTrackedSubscriptions(conn, nil))
+		require.NoError(t, m.AddSuccessfulSubscriptions(conn))
 	})
 
 	t.Run("RecordsInManagerAndConnectionStores", func(t *testing.T) {
 		t.Parallel()
 		m := NewManager()
+		m.useMultiConnectionManagement = true
 		sub := &subscription.Subscription{Channel: "tracked"}
 		conn := &fakeConnection{subscriptions: subscription.NewStore()}
 		ws := &websocket{setup: &ConnectionSetup{}, subscriptions: subscription.NewStore()}
 		m.trackConnection(conn, ws)
 
-		require.NoError(t, m.applyTrackedSubscriptions(conn, subscription.List{sub}))
+		require.NoError(t, m.AddSuccessfulSubscriptions(conn, sub))
 		require.NotNil(t, ws.subscriptions.Get(sub), "tracked subscription must be recorded in websocket store")
 		require.NotNil(t, conn.subscriptions.Get(sub), "tracked subscription must be recorded in connection store")
 		assert.Equal(t, subscription.SubscribedState, sub.State())
@@ -1086,12 +1144,13 @@ func TestApplyTrackedSubscriptions(t *testing.T) {
 	t.Run("ErrorsWhenConnectionStoreIsNil", func(t *testing.T) {
 		t.Parallel()
 		m := NewManager()
+		m.useMultiConnectionManagement = true
 		sub := &subscription.Subscription{Channel: "tracked"}
 		conn := &fakeConnection{}
 		ws := &websocket{setup: &ConnectionSetup{}, subscriptions: subscription.NewStore()}
 		m.trackConnection(conn, ws)
 
-		err := m.applyTrackedSubscriptions(conn, subscription.List{sub})
+		err := m.AddSuccessfulSubscriptions(conn, sub)
 		require.ErrorIs(t, err, common.ErrNilPointer)
 	})
 }
@@ -1159,6 +1218,7 @@ func TestAbsorbSubscriptionsAndValidate(t *testing.T) {
 	t.Run("ReturnsRemainingAndRecordsTracked", func(t *testing.T) {
 		t.Parallel()
 		m := NewManager()
+		m.useMultiConnectionManagement = true
 		trackedSub := &subscription.Subscription{Channel: "tracked"}
 		remainingSub := &subscription.Subscription{Channel: "remaining"}
 		conn := &fakeConnection{subscriptions: subscription.NewStore()}
@@ -1203,6 +1263,7 @@ func TestAbsorbTrackedSubscriptions(t *testing.T) {
 	t.Run("TracksAcrossConnectionsUntilEmpty", func(t *testing.T) {
 		t.Parallel()
 		m := NewManager()
+		m.useMultiConnectionManagement = true
 		tracked := &subscription.Subscription{Channel: "tracked"}
 		conn0 := &fakeConnection{subscriptions: subscription.NewStore()}
 		conn1 := &fakeConnection{subscriptions: subscription.NewStore()}
@@ -1450,6 +1511,7 @@ func TestScaleConnectionsToSubscriptions(t *testing.T) {
 	t.Run("Track On Existing Connection Prevents New Connection", func(t *testing.T) {
 		t.Parallel()
 		m := NewManager()
+		m.useMultiConnectionManagement = true
 		m.MaxSubscriptionsPerConnection = 1
 		m.connections = make(map[Connection]*websocket)
 
@@ -1486,6 +1548,7 @@ func TestScaleConnectionsToSubscriptions(t *testing.T) {
 	t.Run("Track On Existing Connection Targets Owning Connection", func(t *testing.T) {
 		t.Parallel()
 		m := NewManager()
+		m.useMultiConnectionManagement = true
 		m.MaxSubscriptionsPerConnection = 1
 		m.connections = make(map[Connection]*websocket)
 
@@ -1536,6 +1599,7 @@ func TestScaleConnectionsToSubscriptions(t *testing.T) {
 	t.Run("Track Before Generic Subscribe Prevents Misrouting", func(t *testing.T) {
 		t.Parallel()
 		m := NewManager()
+		m.useMultiConnectionManagement = true
 		m.MaxSubscriptionsPerConnection = 2
 		m.connections = make(map[Connection]*websocket)
 
@@ -2017,6 +2081,23 @@ func TestUnsubscribeFromConnection(t *testing.T) {
 
 func TestSubscribeToConnection(t *testing.T) {
 	t.Parallel()
+
+	t.Run("retirement after acknowledgement preserves the empty socket store", func(t *testing.T) {
+		t.Parallel()
+		m, conn := newManagedSubscriptionTestManager(t)
+		ws := m.connectionManager[0]
+		ws.setup.Subscriber = func(_ context.Context, conn Connection, subs subscription.List) error {
+			if err := m.AddSuccessfulSubscriptions(conn, subs...); err != nil {
+				return err
+			}
+			_, err := m.retireConnection(ws, conn)
+			return err
+		}
+		_, err := m.subscribeToConnection(t.Context(), conn, subscription.List{{Channel: "orders"}})
+		require.ErrorIs(t, err, errConnectionNotFound, "a subscription on a retired socket must fail")
+		assert.Empty(t, conn.Subscriptions().List(), "returning from the subscriber should not recreate the retired ownership")
+	})
+
 	m := NewManager()
 
 	_, err := m.subscribeToConnection(t.Context(), &connection{}, nil)

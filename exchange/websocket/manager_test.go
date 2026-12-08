@@ -1570,7 +1570,10 @@ func TestRetireConnection(t *testing.T) {
 		require.NoError(t, ws.subscriptions.Add(sub), "the endpoint must record its subscription")
 		require.NoError(t, conn.Subscriptions().Add(sub), "each connection must record its subscription")
 	}
-	require.NoError(t, m.retireConnection(ws, first), "retiring the first connection must succeed")
+	retired, err := m.retireConnection(ws, first)
+	require.NoError(t, err, "retiring the first connection must succeed")
+	require.Len(t, retired, 1, "the outage must identify the lost subscription")
+	assert.Equal(t, "first", retired[0].Channel, "the retired socket's channel should be reported")
 	assert.Empty(t, first.Subscriptions().List(), "the retired socket should release its subscriptions")
 	assert.Equal(t, second.Subscriptions().List(), ws.subscriptions.List(), "the endpoint should retain the sibling subscription")
 	assert.Equal(t, []Connection{second}, m.snapshotManagedConnections(ws), "the sibling socket should remain tracked")
@@ -1579,6 +1582,31 @@ func TestRetireConnection(t *testing.T) {
 func TestRepairManagedConnections(t *testing.T) {
 	t.Parallel()
 
+	t.Run("replacement owns directly subscribed configured feed", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			url, dialer, _ := newConnectionCountingServer(t)
+			m := newRetryTestManager(t, true, url, dialer)
+			m.trafficTimeout = time.Hour
+			ws := m.connectionManager[0]
+			configured := subscription.List{{Channel: "original"}, {Channel: "extra"}}
+			enabled := configured[:1]
+			ws.setup.GenerateSubscriptions = func(context.Context) (subscription.List, error) { return enabled, nil }
+			require.NoError(t, m.Connect(t.Context()))
+			conns := m.snapshotManagedConnections(ws)
+			require.Len(t, conns, 1, "the setup must initially own one socket")
+			initial, ok := conns[0].(*connection)
+			require.True(t, ok, "the initial socket must be a managed connection")
+			require.NoError(t, m.SubscribeToChannels(t.Context(), initial, configured[1:]))
+			enabled = configured
+			require.NoError(t, initial.Connection.Close())
+			synctest.Wait()
+			replacement := m.snapshotManagedConnections(ws)
+			require.Len(t, replacement, 1)
+			require.NotSame(t, initial, replacement[0])
+			require.NotNil(t, replacement[0].Subscriptions().Get(configured[1]), "replacement must own the directly subscribed configured feed")
+		})
+	})
 	t.Run("a second batch loss is observable during failed redial", func(t *testing.T) {
 		t.Parallel()
 		synctest.Test(t, func(t *testing.T) {
@@ -1595,12 +1623,15 @@ func TestRepairManagedConnections(t *testing.T) {
 			ws.setup.Connector = func(context.Context, Connection) error { return errDastardlyReason }
 			started := time.Now()
 			for _, idx := range []int{0, 1} {
-				require.NoError(t, conns[idx].(*connection).Connection.Close())
+				socket, ok := conns[idx].(*connection)
+				require.True(t, ok, "the test must have a managed socket")
+				require.NoError(t, socket.Connection.Close())
 				synctest.Wait()
 				reports := drainReports(m)
 				require.Len(t, reports, 1, "each newly lost batch must reach DataHandler")
-				require.IsType(t, ConnectionLost{}, reports[0])
-				require.Equal(t, subs[idx:idx+1], reports[0].(ConnectionLost).Subscriptions)
+				lost, ok := reports[0].(ConnectionLost)
+				require.True(t, ok, "the report must identify the lost subscriptions")
+				require.Equal(t, subs[idx:idx+1], lost.Subscriptions)
 				assert.Equal(t, started, ws.downSince, "downtime should start at the first batch loss")
 				time.Sleep(time.Millisecond)
 			}
@@ -2725,7 +2756,8 @@ func TestSetupNewConnection(t *testing.T) {
 			}), "legacy socket setup must succeed")
 		}
 		for _, conn := range []Connection{m.Conn, m.AuthConn} {
-			c := conn.(*connection)
+			c, ok := conn.(*connection)
+			require.True(t, ok, "setup must create the legacy socket")
 			assert.Equal(t, m.TrafficAlert, c.Traffic, "both sockets should signal the exchange traffic monitor")
 			assert.Equal(t, m.ShutdownC, c.shutdown, "both sockets should share the exchange lifecycle")
 			assert.Nil(t, c.cancel, "the legacy connector should own socket shutdown")
