@@ -795,6 +795,11 @@ func (m *Manager) reportConnectionsRestored(ctx context.Context) {
 		if ws == nil || ws.setup == nil || ws.downSince.IsZero() || len(ws.connections) == 0 {
 			continue
 		}
+		// A setup awaiting a login is restored once it serves a channel or has a logged-in request socket.
+		if ws.retryAuthentication.Load() && ws.subscriptions.Len() == 0 &&
+			(!ws.setup.SubscriptionsNotRequired || len(ws.pendingAuthentication) == len(ws.connections)) {
+			continue
+		}
 		reports = append(reports, ConnectionRestored{
 			URL:           ws.setup.URL,
 			MessageFilter: ws.setup.MessageFilter,
@@ -895,12 +900,13 @@ func (m *Manager) createConnectAndSubscribe(ctx context.Context, ws *websocket, 
 			m.publicOnlyGeneration.Store(true)
 			publicSubs, err := ws.setup.GenerateSubscriptions(ctx)
 			m.publicOnlyGeneration.Store(false)
+			authenticationError, err = collectSubscriptionGenerationError(authenticationError, err)
 			if err != nil {
-				return common.AppendError(authenticationError, common.AppendError(err, m.removeFailedAuthenticationConnection(ws, conn)))
+				return common.AppendError(authenticationError, common.AppendError(err, m.removeFailedAuthenticationConnection(ctx, ws, conn, nil)))
 			}
 			batch, err := subscription.NewStoreFromList(subs)
 			if err != nil {
-				return common.AppendError(authenticationError, common.AppendError(err, m.removeFailedAuthenticationConnection(ws, conn)))
+				return common.AppendError(authenticationError, common.AppendError(err, m.removeFailedAuthenticationConnection(ctx, ws, conn, nil)))
 			}
 			subs = batch.Contained(publicSubs.Public())
 		}
@@ -908,7 +914,7 @@ func (m *Manager) createConnectAndSubscribe(ctx context.Context, ws *websocket, 
 			if authenticationError == nil {
 				authenticationError = errFailedToAuthenticate
 			}
-			authenticationError = common.AppendError(authenticationError, m.removeFailedAuthenticationConnection(ws, conn))
+			authenticationError = common.AppendError(authenticationError, m.removeFailedAuthenticationConnection(ctx, ws, conn, nil))
 			return authenticationError
 		}
 	}
@@ -1365,9 +1371,13 @@ func (m *Manager) observeConnection(ctx context.Context, t *time.Timer) (exit bo
 	select {
 	case err := <-m.ReadMessageErrors:
 		staleAuthenticationFault := false
+		waitForMonitorTick := false
 		var readError *connectionReadError
 		if m.useMultiConnectionManagement && errors.As(err, &readError) {
 			m.m.Lock()
+			m.connectionManagerMu.RLock()
+			hadConnections := len(m.connections) != 0
+			m.connectionManagerMu.RUnlock()
 			staleAuthenticationFault = true
 			for _, ws := range m.snapshotConnectionManager() {
 				for _, conn := range m.snapshotManagedConnections(ws) {
@@ -1376,15 +1386,20 @@ func (m *Manager) observeConnection(ctx context.Context, t *time.Timer) (exit bo
 					}
 					staleAuthenticationFault = ws.pendingAuthentication[conn]
 					if staleAuthenticationFault {
-						err = common.AppendError(err, m.removeFailedAuthenticationConnection(ws, conn))
+						err = common.AppendError(err, m.removeFailedAuthenticationConnection(ctx, ws, conn, err))
 					}
 					break
 				}
 			}
 			if staleAuthenticationFault {
-				closed, sweepErr := m.sweepClosedConnections()
+				closed, sweepErr := m.sweepClosedConnections(ctx)
 				err = common.AppendError(err, sweepErr)
-				staleAuthenticationFault = !closed
+				m.connectionManagerMu.RLock()
+				lastConnectionLost := hadConnections && len(m.connections) == 0
+				m.connectionManagerMu.RUnlock()
+				staleAuthenticationFault = !closed && !lastConnectionLost
+				// The login was refused, so redialling waits for the next tick rather than retrying it at once
+				waitForMonitorTick = lastConnectionLost && !closed && m.CanAttemptAuthentication()
 			}
 			m.m.Unlock()
 		}
@@ -1399,7 +1414,7 @@ func (m *Manager) observeConnection(ctx context.Context, t *time.Timer) (exit bo
 			}
 		}
 		// Speedier reconnection, instead of waiting for the next cycle.
-		if m.IsEnabled() && (!m.IsConnected() && !m.IsConnecting()) {
+		if !waitForMonitorTick && m.IsEnabled() && (!m.IsConnected() && !m.IsConnecting()) {
 			if connectErr := m.Connect(ctx); connectErr != nil {
 				log.Errorln(log.WebsocketMgr, connectErr)
 			}
@@ -1446,10 +1461,12 @@ func (m *Manager) observeConnection(ctx context.Context, t *time.Timer) (exit bo
 }
 
 // removeFailedAuthenticationConnection releases only the failed socket's subscriptions.
-// The caller holds m.m; the setup remains pending for the next recovery attempt.
-func (m *Manager) removeFailedAuthenticationConnection(ws *websocket, conn Connection) error {
+// The caller holds m.m; the setup remains pending for the next recovery attempt. A socket lost for reason reports the
+// outage when it leaves its setup without connections.
+func (m *Manager) removeFailedAuthenticationConnection(ctx context.Context, ws *websocket, conn Connection, reason error) error {
 	err := conn.Shutdown()
-	for _, sub := range conn.Subscriptions().List() {
+	subs := conn.Subscriptions().List()
+	for _, sub := range subs {
 		err = common.AppendError(err, ws.subscriptions.Remove(sub))
 	}
 	conn.Subscriptions().Clear()
@@ -1457,7 +1474,17 @@ func (m *Manager) removeFailedAuthenticationConnection(ws *websocket, conn Conne
 	delete(m.connections, conn)
 	delete(ws.pendingAuthentication, conn)
 	ws.connections = slices.DeleteFunc(ws.connections, func(c Connection) bool { return c == conn })
+	lost := reason != nil && len(ws.connections) == 0 && ws.downSince.IsZero()
+	if lost {
+		ws.downSince = time.Now()
+	}
 	m.connectionManagerMu.Unlock()
+	if lost {
+		report := ConnectionLost{URL: ws.setup.URL, MessageFilter: ws.setup.MessageFilter, Subscriptions: subs, Err: reason}
+		if sendErr := m.DataHandler.Send(ctx, report); sendErr != nil {
+			log.Errorf(log.WebsocketMgr, "%v websocket: reporting connection down: %s", m.exchangeName, sendErr)
+		}
+	}
 	return err
 }
 
@@ -1484,6 +1511,7 @@ func (m *Manager) retryAuthentication(ctx context.Context) error {
 		return nil
 	}
 	defer m.updateAuthenticationStatus()
+	defer m.reportConnectionsRestored(ctx)
 	if !m.authenticatedWebsocketSupport.Load() {
 		return m.abandonAuthenticationRecovery(ctx)
 	}
@@ -1529,6 +1557,7 @@ func (m *Manager) retryAuthentication(ctx context.Context) error {
 		} else {
 			var subs subscription.List
 			subs, err = ws.setup.GenerateSubscriptions(ctx)
+			errs, err = collectSubscriptionGenerationError(errs, err)
 			if err == nil && !m.CanAttemptAuthentication() {
 				err = errFailedToAuthenticate
 			}
@@ -1572,14 +1601,14 @@ func (m *Manager) abandonAuthenticationRecovery(ctx context.Context) error {
 
 // sweepClosedConnections removes closed sockets whose login is pending and reports whether any other tracked socket has
 // closed. The fault channel holds one error, so faults from sockets closing while one is queued are dropped.
-func (m *Manager) sweepClosedConnections() (closed bool, err error) {
+func (m *Manager) sweepClosedConnections(ctx context.Context) (closed bool, err error) {
 	for _, ws := range m.snapshotConnectionManager() {
 		for _, conn := range m.snapshotManagedConnections(ws) {
 			if c, ok := conn.(*connection); !ok || c.IsConnected() {
 				continue
 			}
 			if ws.pendingAuthentication[conn] {
-				err = common.AppendError(err, m.removeFailedAuthenticationConnection(ws, conn))
+				err = common.AppendError(err, m.removeFailedAuthenticationConnection(ctx, ws, conn, errConnectionFault))
 				continue
 			}
 			closed = true

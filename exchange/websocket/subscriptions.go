@@ -337,15 +337,28 @@ func (m *Manager) flushChannels(ctx context.Context) error {
 
 	var subscriptionError error
 	for _, ws := range m.snapshotConnectionManager() {
+		if ws.setup.Authenticated && !m.CanAttemptAuthentication() {
+			if ws.subscriptions.Len() != 0 {
+				if err := m.scaleConnectionsToSubscriptions(ctx, ws, nil); err != nil {
+					return err
+				}
+			}
+			// Private request and account-event sockets may have no explicit subscriptions.
+			for _, conn := range m.snapshotManagedConnections(ws) {
+				if err := m.removeFailedAuthenticationConnection(ctx, ws, conn, nil); err != nil {
+					return err
+				}
+			}
+			ws.retryAuthentication.Store(false)
+			clear(ws.pendingAuthentication)
+			continue
+		}
 		if ws.setup.SubscriptionsNotRequired {
-			continue
-		}
-
-		if ws.retryAuthentication.Load() {
-			subscriptionError = common.AppendError(subscriptionError, errFailedToAuthenticate)
-			continue
-		}
-		if ws.setup.Authenticated && !m.authenticatedWebsocketSupport.Load() {
+			if ws.setup.Authenticated && !ws.retryAuthentication.Load() && len(m.snapshotManagedConnections(ws)) == 0 {
+				if err := m.createConnectAndSubscribe(ctx, ws, nil); err != nil {
+					subscriptionError = common.AppendError(subscriptionError, err)
+				}
+			}
 			continue
 		}
 		newSubs, err := ws.setup.GenerateSubscriptions(ctx)
@@ -354,6 +367,34 @@ func (m *Manager) flushChannels(ctx context.Context) error {
 		if fatalErr != nil {
 			return fatalErr
 		}
+		if ws.retryAuthentication.Load() {
+			// The login may keep failing, so only private channels wait for it
+			wanted := ws.subscriptions.Contained(newSubs)
+			if !ws.setup.Authenticated {
+				// Choose public channels as a refused login does, since some generators select private ones by eligibility
+				m.publicOnlyGeneration.Store(true)
+				publicSubs, err := ws.setup.GenerateSubscriptions(ctx)
+				m.publicOnlyGeneration.Store(false)
+				subscriptionError, fatalErr = collectSubscriptionGenerationError(subscriptionError, err)
+				if fatalErr != nil {
+					return fatalErr
+				}
+				generated, err := subscription.NewStoreFromList(newSubs.Public())
+				if err != nil {
+					return err
+				}
+				wanted = append(wanted, ws.subscriptions.Missing(generated.Contained(publicSubs.Public()))...)
+			}
+			if err := m.scaleConnectionsToSubscriptions(ctx, ws, wanted); err != nil {
+				if !errors.Is(err, errFailedToAuthenticate) {
+					return err
+				}
+				subscriptionError = common.AppendError(subscriptionError, err)
+				continue
+			}
+			subscriptionError = common.AppendError(subscriptionError, errFailedToAuthenticate)
+			continue
+		}
 
 		// Case if there is nothing to unsubscribe from and the connection is nil
 		if len(newSubs) == 0 && len(m.snapshotManagedConnections(ws)) == 0 {
@@ -361,7 +402,10 @@ func (m *Manager) flushChannels(ctx context.Context) error {
 		}
 
 		if err := m.scaleConnectionsToSubscriptions(ctx, ws, newSubs); err != nil {
-			return err
+			if !errors.Is(err, errFailedToAuthenticate) {
+				return err
+			}
+			subscriptionError = common.AppendError(subscriptionError, err)
 		}
 	}
 	return subscriptionError
@@ -523,6 +567,7 @@ func (m *Manager) scaleConnectionsToSubscriptions(ctx context.Context, ws *webso
 		}
 
 		// Spawn new connections if there are still subscriptions left to process
+		var loginErr error
 		for _, batch := range common.Batch(currentSubs, m.maxSubscriptions(ws)) {
 			toConnect, err := m.absorbTrackableSubscriptionsAndValidate(ctx, ws, batch)
 			if err != nil {
@@ -532,8 +577,15 @@ func (m *Manager) scaleConnectionsToSubscriptions(ctx context.Context, ws *webso
 				continue
 			}
 			if err := m.createConnectAndSubscribe(ctx, ws, toConnect); err != nil {
-				return err
+				if !errors.Is(err, errFailedToAuthenticate) {
+					return err
+				}
+				// The refused socket keeps its public channels, and later batches still need sockets of their own
+				loginErr = common.AppendError(loginErr, err)
 			}
+		}
+		if loginErr != nil {
+			return loginErr
 		}
 
 		if missing := ws.subscriptions.Missing(subs); len(missing) > 0 {
@@ -561,6 +613,7 @@ func (m *Manager) scaleConnectionsToSubscriptions(ctx context.Context, ws *webso
 	}
 	m.connectionManagerMu.Lock()
 	for _, conn := range stale {
+		delete(ws.pendingAuthentication, conn)
 		delete(m.connections, conn)
 	}
 	clean = clean[:0]

@@ -106,8 +106,16 @@ func TestAuthenticationRecoveryIntegration(t *testing.T) {
 				}
 				return manager.AddSuccessfulSubscriptions(conn, subs...)
 			}
+			var firstRequestSocket Connection
 			authenticate := func(ctx context.Context, conn Connection) error {
 				attempt := logins.Add(1)
+				if tc.requestOnly {
+					if attempt == 1 {
+						firstRequestSocket = conn
+					} else {
+						assert.Same(t, firstRequestSocket, conn, "retry should log in on the original request socket")
+					}
+				}
 				if tc.blockedAuth && attempt == 2 {
 					manager.SetCanUseAuthenticatedEndpoints(true)
 					close(entered)
@@ -275,6 +283,13 @@ func TestAuthenticationRecoveryIntegration(t *testing.T) {
 				private, err := manager.GetConnection("private")
 				require.NoError(t, err, "request-only private connection must recover")
 				assert.Zero(t, private.Subscriptions().Len(), "request-only connection should own no subscriptions")
+				for _, ws := range manager.snapshotConnectionManager() {
+					if ws.setup.MessageFilter == "private" {
+						assert.Len(t, manager.snapshotManagedConnections(ws), 1, "request-only recovery should log in on its existing connection")
+					}
+				}
+				assert.Equal(t, initialPrivateDials, privateDials.Load(), "request-only recovery should not redial")
+				assert.True(t, manager.CanUseAuthenticatedEndpoints(), "request-only recovery should restore authenticated use")
 			case tc.removeChannels:
 				assert.Zero(t, privateSubscriptions.Load(), "recovery should not restore removed channels")
 			case tc.permanent:
@@ -293,9 +308,184 @@ func TestAuthenticationRecoveryIntegration(t *testing.T) {
 				private, err := manager.GetConnection(filter)
 				require.NoError(t, err, "recovered private connection must be available")
 				assert.Equal(t, expected, private.Subscriptions().Len(), "physical connection should own its recovered subscriptions")
+				assert.Eventually(t, manager.CanUseAuthenticatedEndpoints, 3*time.Second, time.Millisecond, "successful recovery should restore authenticated use")
 			}
 		})
 	}
+
+	t.Run("request socket lost before or after a successful retry", func(t *testing.T) {
+		t.Parallel()
+		for _, afterRetry := range []bool{false, true} {
+			t.Run(fmt.Sprintf("after a successful retry=%t", afterRetry), func(t *testing.T) {
+				t.Parallel()
+				venue := &pathClosingVenue{}
+				server, dialer := mockws.NewTestServer(t, http.HandlerFunc(venue.serve))
+				manager := newHandDrivenRecoveryManager(t)
+				var logins atomic.Int64
+				for _, filter := range []string{"public", "request"} {
+					setup := &ConnectionSetup{
+						URL:                      "ws" + strings.TrimPrefix(server.URL, "http") + "/" + filter,
+						MessageFilter:            filter,
+						SubscriptionsNotRequired: filter == "request",
+						Connector:                func(ctx context.Context, conn Connection) error { return conn.Dial(ctx, dialer, nil, nil) },
+						Handler:                  func(context.Context, Connection, []byte) error { return nil },
+						GenerateSubscriptions: func(context.Context) (subscription.List, error) {
+							return subscription.List{{Channel: "ticker"}}, nil
+						},
+						Subscriber: func(_ context.Context, conn Connection, subs subscription.List) error {
+							return manager.AddSuccessfulSubscriptions(conn, subs...)
+						},
+						Unsubscriber: func(_ context.Context, conn Connection, subs subscription.List) error {
+							return manager.RemoveSubscriptions(conn, subs...)
+						},
+					}
+					if filter == "request" {
+						setup.Authenticate = func(context.Context, Connection) error {
+							if logins.Add(1) == 1 {
+								return errDastardlyReason
+							}
+							return nil
+						}
+					}
+					require.NoError(t, manager.SetupNewConnection(setup), "connection registration must succeed")
+				}
+				require.ErrorIs(t, manager.Connect(t.Context()), errFailedToAuthenticate, "Connect must report the refused request login")
+				if afterRetry {
+					require.NoError(t, manager.retryAuthentication(t.Context()), "first retry must log in")
+				}
+				original, err := manager.GetConnection("request")
+				require.NoError(t, err, "request socket must be tracked before the drop")
+				require.Eventually(t, func() bool { return venue.open("/request") == 1 }, 3*time.Second, time.Millisecond, "venue must hold the request socket")
+				venue.drop("/request")
+				require.Eventually(t, func() bool { return len(manager.ReadMessageErrors) == 1 }, 3*time.Second, time.Millisecond, "dropped socket's fault must be queued")
+				timer := time.NewTimer(time.Hour)
+				defer timer.Stop()
+				require.False(t, manager.observeConnection(t.Context(), timer), "monitor must keep running")
+				require.NoError(t, manager.retryAuthentication(t.Context()), "recovery must succeed")
+				replacement, err := manager.GetConnection("request")
+				require.NoError(t, err, "request route must be available after recovery")
+				assert.NotSame(t, original, replacement, "lost request socket should be replaced")
+				assert.GreaterOrEqual(t, logins.Load(), int64(2), "replacement should log in")
+				assert.True(t, manager.CanUseAuthenticatedEndpoints(), "authenticated use should be restored")
+			})
+		}
+	})
+
+	t.Run("successful login advertises authenticated use once connected", func(t *testing.T) {
+		t.Parallel()
+		server, dialer := mockws.NewTestServer(t, mockws.CurryWsMockUpgrader(t, func(testing.TB, []byte, *gws.Conn) error { return nil }))
+		manager := newHandDrivenRecoveryManager(t)
+		var loggedIn, duringGeneration, duringLogin, duringSubscribe atomic.Bool
+		require.NoError(t, manager.SetupNewConnection(&ConnectionSetup{
+			URL:           "ws" + strings.TrimPrefix(server.URL, "http"),
+			MessageFilter: "mixed",
+			Connector:     func(ctx context.Context, conn Connection) error { return conn.Dial(ctx, dialer, nil, nil) },
+			Authenticate: func(context.Context, Connection) error {
+				loggedIn.Store(true)
+				duringLogin.Store(manager.CanUseAuthenticatedEndpoints())
+				return nil
+			},
+			GenerateSubscriptions: func(context.Context) (subscription.List, error) {
+				duringGeneration.Store(manager.CanUseAuthenticatedEndpoints())
+				return subscription.List{{Channel: "ticker"}, {Channel: "orders", Authenticated: true}}, nil
+			},
+			Subscriber: func(_ context.Context, conn Connection, subs subscription.List) error {
+				duringSubscribe.Store(manager.CanUseAuthenticatedEndpoints())
+				return manager.AddSuccessfulSubscriptions(conn, subs...)
+			},
+			Unsubscriber: func(_ context.Context, conn Connection, subs subscription.List) error {
+				return manager.RemoveSubscriptions(conn, subs...)
+			},
+			Handler: func(context.Context, Connection, []byte) error { return nil },
+		}), "connection registration must succeed")
+		require.NoError(t, manager.Connect(t.Context()), "Connect must succeed")
+		require.True(t, loggedIn.Load(), "Connect must log in")
+		assert.False(t, duringGeneration.Load(), "authenticated use should not be advertised while generating subscriptions")
+		assert.False(t, duringLogin.Load(), "authenticated use should not be advertised while logging in")
+		assert.False(t, duringSubscribe.Load(), "authenticated use should not be advertised while subscribing")
+		assert.True(t, manager.CanUseAuthenticatedEndpoints(), "a successful login should advertise authenticated use once connected")
+		manager.SetCanUseAuthenticatedEndpoints(false)
+		require.NoError(t, manager.retryAuthentication(t.Context()), "an idle retry must not error")
+		assert.True(t, manager.CanUseAuthenticatedEndpoints(), "an idle retry should recompute authenticated use")
+	})
+
+	t.Run("reconnect after a rolled-back login restores authenticated use", func(t *testing.T) {
+		t.Parallel()
+		server, dialer := mockws.NewTestServer(t, mockws.CurryWsMockUpgrader(t, func(testing.TB, []byte, *gws.Conn) error { return nil }))
+		manager := newHandDrivenRecoveryManager(t)
+		var logins atomic.Int64
+		require.NoError(t, manager.SetupNewConnection(&ConnectionSetup{
+			URL:           "ws" + strings.TrimPrefix(server.URL, "http"),
+			MessageFilter: "private",
+			Connector:     func(ctx context.Context, conn Connection) error { return conn.Dial(ctx, dialer, nil, nil) },
+			Authenticate: func(context.Context, Connection) error {
+				if logins.Add(1) == 1 {
+					return errDastardlyReason
+				}
+				return nil
+			},
+			GenerateSubscriptions: func(context.Context) (subscription.List, error) {
+				return subscription.List{{Channel: "orders", Authenticated: true}}, nil
+			},
+			Subscriber: func(_ context.Context, conn Connection, subs subscription.List) error {
+				return manager.AddSuccessfulSubscriptions(conn, subs...)
+			},
+			Unsubscriber: func(_ context.Context, conn Connection, subs subscription.List) error {
+				return manager.RemoveSubscriptions(conn, subs...)
+			},
+			Handler: func(context.Context, Connection, []byte) error { return nil },
+		}), "connection registration must succeed")
+		require.ErrorIs(t, manager.Connect(t.Context()), errDastardlyReason, "a refused login on the only connection must roll Connect back")
+		require.NoError(t, manager.Connect(t.Context()), "reconnect must succeed")
+		assert.True(t, manager.CanUseAuthenticatedEndpoints(), "a reconnect after a rolled-back login should restore authenticated use")
+		assert.NoError(t, manager.FlushChannels(t.Context()), "flush should not report the rolled-back login")
+	})
+
+	t.Run("refused private dial during a flush withdraws authenticated use", func(t *testing.T) {
+		t.Parallel()
+		server, dialer := mockws.NewTestServer(t, mockws.CurryWsMockUpgrader(t, func(testing.TB, []byte, *gws.Conn) error { return nil }))
+		manager := newHandDrivenRecoveryManager(t)
+		var privateWanted, refuseDial atomic.Bool
+		for _, filter := range []string{"public", "account"} {
+			setup := &ConnectionSetup{
+				URL:           "ws" + strings.TrimPrefix(server.URL, "http") + "/" + filter,
+				MessageFilter: filter,
+				Authenticated: filter == "account",
+				Connector: func(ctx context.Context, conn Connection) error {
+					if filter == "account" && refuseDial.Load() {
+						return errDastardlyReason
+					}
+					return conn.Dial(ctx, dialer, nil, nil)
+				},
+				GenerateSubscriptions: func(context.Context) (subscription.List, error) {
+					if filter == "public" {
+						return subscription.List{{Channel: "ticker"}}, nil
+					}
+					if privateWanted.Load() {
+						return subscription.List{{Channel: "orders", Authenticated: true}}, nil
+					}
+					return nil, nil
+				},
+				Subscriber: func(_ context.Context, conn Connection, subs subscription.List) error {
+					return manager.AddSuccessfulSubscriptions(conn, subs...)
+				},
+				Unsubscriber: func(_ context.Context, conn Connection, subs subscription.List) error {
+					return manager.RemoveSubscriptions(conn, subs...)
+				},
+				Handler: func(context.Context, Connection, []byte) error { return nil },
+			}
+			if filter == "account" {
+				setup.Authenticate = func(context.Context, Connection) error { return nil }
+			}
+			require.NoError(t, manager.SetupNewConnection(setup), "connection registration must succeed")
+		}
+		require.NoError(t, manager.Connect(t.Context()), "Connect must succeed")
+		require.True(t, manager.CanUseAuthenticatedEndpoints(), "authenticated use must be available once connected")
+		privateWanted.Store(true)
+		refuseDial.Store(true)
+		assert.ErrorIs(t, manager.FlushChannels(t.Context()), errDastardlyReason, "flush should report the refused private dial")
+		assert.False(t, manager.CanUseAuthenticatedEndpoints(), "a refused private dial should withdraw authenticated use")
+	})
 
 	t.Run("faults queued behind a pending login's fault", func(t *testing.T) {
 		t.Parallel()
@@ -385,6 +575,104 @@ func TestAuthenticationRecoveryIntegration(t *testing.T) {
 		}
 	})
 
+	t.Run("dropping the last socket while its login is pending disconnects", func(t *testing.T) {
+		t.Parallel()
+		for _, swept := range []bool{false, true} {
+			t.Run(fmt.Sprintf("last socket removed by the sweep=%t", swept), func(t *testing.T) {
+				t.Parallel()
+				venue := &pathClosingVenue{}
+				server, dialer := mockws.NewTestServer(t, http.HandlerFunc(venue.serve))
+				manager := newHandDrivenRecoveryManager(t)
+				var dials atomic.Int64
+				for _, filter := range []string{"mixed", "second"} {
+					if filter == "second" && !swept {
+						continue
+					}
+					require.NoError(t, manager.SetupNewConnection(&ConnectionSetup{
+						URL:           "ws" + strings.TrimPrefix(server.URL, "http") + "/" + filter,
+						MessageFilter: filter,
+						Connector: func(ctx context.Context, conn Connection) error {
+							dials.Add(1)
+							return conn.Dial(ctx, dialer, nil, nil)
+						},
+						Authenticate: func(context.Context, Connection) error { return errDastardlyReason },
+						GenerateSubscriptions: func(context.Context) (subscription.List, error) {
+							return subscription.List{{Channel: filter + "-ticker"}, {Channel: filter + "-orders", Authenticated: true}}, nil
+						},
+						Subscriber: func(_ context.Context, conn Connection, subs subscription.List) error {
+							return manager.AddSuccessfulSubscriptions(conn, subs...)
+						},
+						Unsubscriber: func(_ context.Context, conn Connection, subs subscription.List) error {
+							return manager.RemoveSubscriptions(conn, subs...)
+						},
+						Handler: func(context.Context, Connection, []byte) error { return nil },
+					}), "connection registration must succeed")
+				}
+				require.ErrorIs(t, manager.Connect(t.Context()), errFailedToAuthenticate, "Connect must report the refused login")
+				require.Eventually(t, func() bool { return venue.open("/mixed") == 1 }, 3*time.Second, time.Millisecond, "venue must hold the mixed socket")
+				venue.drop("/mixed")
+				require.Eventually(t, func() bool { return len(manager.ReadMessageErrors) == 1 }, 3*time.Second, time.Millisecond, "dropped socket's fault must be queued")
+				if swept {
+					second, err := manager.GetConnection("second")
+					require.NoError(t, err, "second pending socket must be tracked")
+					secondSocket, ok := second.(*connection)
+					require.True(t, ok, "second pending connection must be a managed socket")
+					require.Eventually(t, func() bool { return venue.open("/second") == 1 }, 3*time.Second, time.Millisecond, "venue must hold the second socket")
+					venue.drop("/second")
+					require.Eventually(t, func() bool { return !secondSocket.IsConnected() }, 3*time.Second, time.Millisecond, "second socket must close behind the queued fault")
+				}
+				connectDials := dials.Load()
+				timer := time.NewTimer(time.Hour)
+				defer timer.Stop()
+				require.False(t, manager.observeConnection(t.Context(), timer), "monitor must keep running")
+				assert.False(t, manager.IsConnected(), "a manager with no connections left should be disconnected")
+				assert.Equal(t, connectDials, dials.Load(), "redialling after a refused login should wait for the next tick")
+				tick := time.NewTimer(0)
+				defer tick.Stop()
+				require.False(t, manager.observeConnection(t.Context(), tick), "monitor must keep running")
+				assert.Greater(t, dials.Load(), connectDials, "the next tick should redial")
+			})
+		}
+	})
+
+	t.Run("fault from a socket a flush retired leaves the manager connected", func(t *testing.T) {
+		t.Parallel()
+		venue := &pathClosingVenue{}
+		server, dialer := mockws.NewTestServer(t, http.HandlerFunc(venue.serve))
+		manager := newHandDrivenRecoveryManager(t)
+		var retired atomic.Bool
+		require.NoError(t, manager.SetupNewConnection(&ConnectionSetup{
+			URL:           "ws" + strings.TrimPrefix(server.URL, "http") + "/public",
+			MessageFilter: "public",
+			Connector:     func(ctx context.Context, conn Connection) error { return conn.Dial(ctx, dialer, nil, nil) },
+			GenerateSubscriptions: func(context.Context) (subscription.List, error) {
+				if retired.Load() {
+					return nil, nil
+				}
+				return subscription.List{{Channel: "ticker"}}, nil
+			},
+			Subscriber: func(_ context.Context, conn Connection, subs subscription.List) error {
+				return manager.AddSuccessfulSubscriptions(conn, subs...)
+			},
+			Unsubscriber: func(_ context.Context, conn Connection, subs subscription.List) error {
+				return manager.RemoveSubscriptions(conn, subs...)
+			},
+			Handler: func(context.Context, Connection, []byte) error { return nil },
+		}), "connection registration must succeed")
+		require.NoError(t, manager.Connect(t.Context()), "Connect must succeed")
+		require.Eventually(t, func() bool { return venue.open("/public") == 1 }, 3*time.Second, time.Millisecond, "venue must hold the public socket")
+		venue.drop("/public")
+		require.Eventually(t, func() bool { return len(manager.ReadMessageErrors) == 1 }, 3*time.Second, time.Millisecond, "dropped socket's fault must be queued")
+		retired.Store(true)
+		require.NoError(t, manager.FlushChannels(t.Context()), "FlushChannels must retire the socket")
+		shutdownC := manager.ShutdownC
+		timer := time.NewTimer(time.Hour)
+		defer timer.Stop()
+		require.False(t, manager.observeConnection(t.Context(), timer), "monitor must keep running")
+		assert.True(t, manager.IsConnected(), "a retired socket's fault should leave the manager connected")
+		assert.Equal(t, shutdownC, manager.ShutdownC, "a retired socket's fault should not cycle the connection")
+	})
+
 	t.Run("fault queued behind a pending login's fault from the same setup reconnects", func(t *testing.T) {
 		t.Parallel()
 		venue := &pathClosingVenue{}
@@ -437,6 +725,171 @@ func TestAuthenticationRecoveryIntegration(t *testing.T) {
 			require.True(t, ok, "connection must be a managed socket")
 			assert.True(t, socket.IsConnected(), "setup's sockets should be connected")
 		}
+	})
+
+	t.Run("dropped pending socket reports its outage and recovery", func(t *testing.T) {
+		t.Parallel()
+		venue := &pathClosingVenue{}
+		server, dialer := mockws.NewTestServer(t, http.HandlerFunc(venue.serve))
+		manager := newHandDrivenRecoveryManager(t)
+		for _, filter := range []string{"public", "mixed"} {
+			setup := &ConnectionSetup{
+				URL:           "ws" + strings.TrimPrefix(server.URL, "http") + "/" + filter,
+				MessageFilter: filter,
+				Connector:     func(ctx context.Context, conn Connection) error { return conn.Dial(ctx, dialer, nil, nil) },
+				GenerateSubscriptions: func(context.Context) (subscription.List, error) {
+					return subscription.List{{Channel: filter + "-book"}, {Channel: filter + "-orders", Authenticated: true}}, nil
+				},
+				Subscriber: func(_ context.Context, conn Connection, subs subscription.List) error {
+					return manager.AddSuccessfulSubscriptions(conn, subs...)
+				},
+				Unsubscriber: func(_ context.Context, conn Connection, subs subscription.List) error {
+					return manager.RemoveSubscriptions(conn, subs...)
+				},
+				Handler: func(context.Context, Connection, []byte) error { return nil },
+			}
+			if filter == "mixed" {
+				setup.Authenticate = func(context.Context, Connection) error { return errDastardlyReason }
+			}
+			require.NoError(t, manager.SetupNewConnection(setup), "connection registration must succeed")
+		}
+		require.ErrorIs(t, manager.Connect(t.Context()), errDastardlyReason, "Connect must report the refused login")
+		require.Eventually(t, func() bool { return venue.open("/mixed") == 1 }, 3*time.Second, time.Millisecond, "venue must hold the mixed socket")
+		require.Empty(t, manager.DataHandler.C, "Connect must report no outage")
+		venue.drop("/mixed")
+		require.Eventually(t, func() bool { return len(manager.ReadMessageErrors) == 1 }, 3*time.Second, time.Millisecond, "dropped socket's fault must be queued")
+		timer := time.NewTimer(time.Hour)
+		defer timer.Stop()
+		require.False(t, manager.observeConnection(t.Context(), timer), "monitor must keep running")
+		require.Len(t, manager.DataHandler.C, 1, "dropped socket's outage must be reported")
+		lost := requireConnectionReport[ConnectionLost](t, manager)
+		assert.Equal(t, "mixed", lost.MessageFilter, "outage should name the dropped setup")
+		require.Len(t, lost.Subscriptions, 1, "outage must list the dropped socket's subscriptions")
+		assert.Equal(t, "mixed-book", lost.Subscriptions[0].Channel, "outage should list the public channel the socket carried")
+		assert.ErrorIs(t, lost.Err, errConnectionFault, "outage should carry the socket's fault")
+		require.ErrorIs(t, manager.retryAuthentication(t.Context()), errDastardlyReason, "retry must report the refused login")
+		require.Len(t, manager.DataHandler.C, 1, "recovery must report the setup restored")
+		restored := requireConnectionReport[ConnectionRestored](t, manager)
+		assert.Equal(t, "mixed", restored.MessageFilter, "restoration should name the recovered setup")
+		require.Len(t, restored.Subscriptions, 1, "restoration must list the setup's subscriptions")
+		assert.Equal(t, "mixed-book", restored.Subscriptions[0].Channel, "restoration should list the recovered public channel")
+	})
+
+	t.Run("private setup recovered after an outage reports its restoration", func(t *testing.T) {
+		t.Parallel()
+		venue := &pathClosingVenue{}
+		server, dialer := mockws.NewTestServer(t, http.HandlerFunc(venue.serve))
+		manager := newHandDrivenRecoveryManager(t)
+		var logins atomic.Int64
+		for _, filter := range []string{"public", "account"} {
+			setup := &ConnectionSetup{
+				URL:           "ws" + strings.TrimPrefix(server.URL, "http") + "/" + filter,
+				MessageFilter: filter,
+				Authenticated: filter == "account",
+				Connector:     func(ctx context.Context, conn Connection) error { return conn.Dial(ctx, dialer, nil, nil) },
+				GenerateSubscriptions: func(context.Context) (subscription.List, error) {
+					return subscription.List{{Channel: filter + "-feed", Authenticated: filter == "account"}}, nil
+				},
+				Subscriber: func(_ context.Context, conn Connection, subs subscription.List) error {
+					return manager.AddSuccessfulSubscriptions(conn, subs...)
+				},
+				Unsubscriber: func(_ context.Context, conn Connection, subs subscription.List) error {
+					return manager.RemoveSubscriptions(conn, subs...)
+				},
+				Handler: func(context.Context, Connection, []byte) error { return nil },
+			}
+			if filter == "account" {
+				setup.Authenticate = func(context.Context, Connection) error {
+					if logins.Add(1) == 2 {
+						return errDastardlyReason
+					}
+					return nil
+				}
+			}
+			require.NoError(t, manager.SetupNewConnection(setup), "connection registration must succeed")
+		}
+		require.NoError(t, manager.Connect(t.Context()), "Connect must succeed")
+		require.Eventually(t, func() bool { return venue.open("/public") == 1 }, 3*time.Second, time.Millisecond, "venue must hold the public socket")
+		venue.drop("/public")
+		require.Eventually(t, func() bool { return len(manager.ReadMessageErrors) == 1 }, 3*time.Second, time.Millisecond, "dropped socket's fault must be queued")
+		timer := time.NewTimer(time.Hour)
+		defer timer.Stop()
+		require.False(t, manager.observeConnection(t.Context(), timer), "monitor must keep running after reconnecting")
+		reports := func() (lost, restored []any) {
+			for len(manager.DataHandler.C) != 0 {
+				switch report := (<-manager.DataHandler.C).Data.(type) {
+				case ConnectionLost:
+					lost = append(lost, report.MessageFilter)
+				case ConnectionRestored:
+					restored = append(restored, report.MessageFilter)
+				}
+			}
+			return lost, restored
+		}
+		lost, restored := reports()
+		require.ElementsMatch(t, []any{"public", "account"}, lost, "outage must be reported for both setups")
+		require.Equal(t, []any{"public"}, restored, "only the public setup must be restored before the private login recovers")
+		require.NoError(t, manager.retryAuthentication(t.Context()), "recovery must log in")
+		_, err := manager.GetConnection("account")
+		require.NoError(t, err, "private setup must be reconnected")
+		lost, restored = reports()
+		assert.Empty(t, lost, "recovery should report no outage")
+		assert.Equal(t, []any{"account"}, restored, "recovery should report the private setup restored")
+	})
+
+	t.Run("request-only setup is restored once its login recovers", func(t *testing.T) {
+		t.Parallel()
+		venue := &pathClosingVenue{}
+		server, dialer := mockws.NewTestServer(t, http.HandlerFunc(venue.serve))
+		manager := newHandDrivenRecoveryManager(t)
+		var logins atomic.Int64
+		for _, filter := range []string{"public", "request"} {
+			setup := &ConnectionSetup{
+				URL:                      "ws" + strings.TrimPrefix(server.URL, "http") + "/" + filter,
+				MessageFilter:            filter,
+				SubscriptionsNotRequired: filter == "request",
+				Connector:                func(ctx context.Context, conn Connection) error { return conn.Dial(ctx, dialer, nil, nil) },
+				GenerateSubscriptions: func(context.Context) (subscription.List, error) {
+					return subscription.List{{Channel: "ticker"}}, nil
+				},
+				Subscriber: func(_ context.Context, conn Connection, subs subscription.List) error {
+					return manager.AddSuccessfulSubscriptions(conn, subs...)
+				},
+				Unsubscriber: func(_ context.Context, conn Connection, subs subscription.List) error {
+					return manager.RemoveSubscriptions(conn, subs...)
+				},
+				Handler: func(context.Context, Connection, []byte) error { return nil },
+			}
+			if filter == "request" {
+				setup.Authenticate = func(context.Context, Connection) error {
+					if attempt := logins.Add(1); attempt == 2 || attempt == 3 {
+						return errDastardlyReason
+					}
+					return nil
+				}
+			}
+			require.NoError(t, manager.SetupNewConnection(setup), "connection registration must succeed")
+		}
+		require.NoError(t, manager.Connect(t.Context()), "Connect must succeed")
+		require.Eventually(t, func() bool { return venue.open("/request") == 1 }, 3*time.Second, time.Millisecond, "venue must hold the request socket")
+		venue.drop("/request")
+		require.Eventually(t, func() bool { return len(manager.ReadMessageErrors) == 1 }, 3*time.Second, time.Millisecond, "dropped socket's fault must be queued")
+		timer := time.NewTimer(time.Hour)
+		defer timer.Stop()
+		require.False(t, manager.observeConnection(t.Context(), timer), "monitor must keep running after reconnecting")
+		restoredSetups := func() (restored []any) {
+			for len(manager.DataHandler.C) != 0 {
+				if report, ok := (<-manager.DataHandler.C).Data.(ConnectionRestored); ok {
+					restored = append(restored, report.MessageFilter)
+				}
+			}
+			return restored
+		}
+		assert.Equal(t, []any{"public"}, restoredSetups(), "reconnect should restore only the setup that serves")
+		require.ErrorIs(t, manager.retryAuthentication(t.Context()), errDastardlyReason, "retry must report the refused login")
+		assert.Empty(t, restoredSetups(), "a refused retry should report no restoration")
+		require.NoError(t, manager.retryAuthentication(t.Context()), "retry must log in")
+		assert.Equal(t, []any{"request"}, restoredSetups(), "login recovery should restore the request setup")
 	})
 
 	t.Run("disabling support during a pending login returns the setup to public use", func(t *testing.T) {
@@ -507,6 +960,56 @@ func TestAuthenticationRecoveryIntegration(t *testing.T) {
 				require.NoError(t, manager.FlushChannels(t.Context()), "flush must not report a login once support is disabled")
 			})
 		}
+	})
+
+	t.Run("partial generation warning does not stop recovery", func(t *testing.T) {
+		t.Parallel()
+		server, dialer := mockws.NewTestServer(t, mockws.CurryWsMockUpgrader(t, func(testing.TB, []byte, *gws.Conn) error { return nil }))
+		manager := newHandDrivenRecoveryManager(t)
+		var logins atomic.Int64
+		for _, filter := range []string{"public", "mixed"} {
+			setup := &ConnectionSetup{
+				URL:           "ws" + strings.TrimPrefix(server.URL, "http"),
+				MessageFilter: filter,
+				Connector:     func(ctx context.Context, conn Connection) error { return conn.Dial(ctx, dialer, nil, nil) },
+				GenerateSubscriptions: func(context.Context) (subscription.List, error) {
+					return subscription.List{{Channel: "candles"}}, nil
+				},
+				Subscriber: func(_ context.Context, conn Connection, subs subscription.List) error {
+					return manager.AddSuccessfulSubscriptions(conn, subs...)
+				},
+				Unsubscriber: func(_ context.Context, conn Connection, subs subscription.List) error {
+					return manager.RemoveSubscriptions(conn, subs...)
+				},
+				Handler: func(context.Context, Connection, []byte) error { return nil },
+			}
+			if filter == "mixed" {
+				setup.Authenticate = func(context.Context, Connection) error {
+					if logins.Add(1) == 1 {
+						return errDastardlyReason
+					}
+					return nil
+				}
+				setup.GenerateSubscriptions = func(context.Context) (subscription.List, error) {
+					subs := subscription.List{{Channel: "ticker"}}
+					if manager.CanGenerateAuthenticatedSubscriptions() {
+						subs = append(subs, &subscription.Subscription{Channel: "orders", Authenticated: true})
+					}
+					return subs, fmt.Errorf("%w: optional channel unavailable", ErrSubscriptionPartial)
+				}
+			}
+			require.NoError(t, manager.SetupNewConnection(setup), "connection registration must succeed")
+		}
+		err := manager.Connect(t.Context())
+		require.ErrorIs(t, err, errDastardlyReason, "Connect must report the refused login")
+		require.ErrorIs(t, err, ErrSubscriptionPartial, "Connect must report the partial generation")
+		assert.NotNil(t, manager.GetSubscription(&subscription.Subscription{Channel: "ticker"}), "public channel should survive the refused login")
+		require.ErrorIs(t, manager.retryAuthentication(t.Context()), ErrSubscriptionPartial, "recovery must report the partial generation")
+		assert.EqualValues(t, 2, logins.Load(), "recovery should log in again")
+		for _, channel := range []string{"ticker", "orders"} {
+			assert.NotNilf(t, manager.GetSubscription(&subscription.Subscription{Channel: channel}), "%s should be subscribed after recovery", channel)
+		}
+		assert.True(t, manager.CanUseAuthenticatedEndpoints(), "recovery should restore authenticated use")
 	})
 }
 
@@ -620,14 +1123,31 @@ func TestSweepClosedConnections(t *testing.T) {
 	ws.pendingAuthentication = map[Connection]bool{pending: true}
 	m.trackConnection(pending, ws)
 	m.trackConnection(healthy, ws)
-	closed, err := m.sweepClosedConnections()
+	closed, err := m.sweepClosedConnections(t.Context())
 	require.NoError(t, err, "sweep must handle the pending socket")
 	assert.False(t, closed, "a lost pending login should allow healthy sockets to continue")
 	assert.Equal(t, []Connection{healthy}, m.snapshotManagedConnections(ws), "sweep should retain the healthy socket")
 	healthy.setConnectedStatus(false)
-	closed, err = m.sweepClosedConnections()
+	closed, err = m.sweepClosedConnections(t.Context())
 	require.NoError(t, err, "sweep must inspect a closed socket")
 	assert.True(t, closed, "an ordinary closed socket should trigger reconnection")
+
+	t.Run("setup's last pending socket reports its outage", func(t *testing.T) {
+		t.Parallel()
+		m := NewManager()
+		ws := &websocket{setup: &ConnectionSetup{MessageFilter: "pending"}, subscriptions: subscription.NewStore()}
+		m.connectionManager = []*websocket{ws}
+		pending := &connection{subscriptions: subscription.NewStore()}
+		ws.pendingAuthentication = map[Connection]bool{pending: true}
+		m.trackConnection(pending, ws)
+		closed, err := m.sweepClosedConnections(t.Context())
+		require.NoError(t, err, "sweep must handle the pending socket")
+		assert.False(t, closed, "a lost pending login should not count as an ordinary closure")
+		require.Len(t, m.DataHandler.C, 1, "sweep must report the outage")
+		lost := requireConnectionReport[ConnectionLost](t, m)
+		assert.Equal(t, "pending", lost.MessageFilter, "outage should name the swept setup")
+		assert.ErrorIs(t, lost.Err, errConnectionFault, "outage should carry a connection fault")
+	})
 }
 
 func TestAbandonAuthenticationRecovery(t *testing.T) {

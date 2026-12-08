@@ -254,7 +254,14 @@ func cleanupManagerMonitors(t *testing.T, ws *Manager) {
 		return
 	}
 	ws.setEnabled(false)
-	err := ws.Shutdown()
+	shutdown := make(chan error, 1)
+	go func() { shutdown <- ws.Shutdown() }()
+	var err error
+	select {
+	case err = <-shutdown:
+	case <-time.After(5 * time.Second):
+		require.FailNow(t, "manager shutdown must finish during cleanup")
+	}
 	if err != nil {
 		if errors.Is(err, ErrNotConnected) || errors.Is(err, errAlreadyReconnecting) {
 			closeChanNoPanic(ws.ShutdownC)
@@ -770,9 +777,12 @@ func TestConnectionMessageErrors(t *testing.T) { //nolint:tparallel // top-level
 				t.Parallel()
 				m := newConfiguredMultiManager(t, nil)
 				m.SetAuthenticatedWebsocketSupport(true)
+				var dialled *connection
 				setup := &ConnectionSetup{
 					URL: mockURL, Handler: noopHandler, Authenticated: privateOnly,
 					Connector: func(ctx context.Context, conn Connection) error {
+						dialled, _ = conn.(*connection)
+						t.Cleanup(func() { _ = conn.Shutdown() })
 						m.SetAuthenticatedWebsocketSupport(false)
 						return dial(ctx, conn)
 					},
@@ -781,7 +791,12 @@ func TestConnectionMessageErrors(t *testing.T) { //nolint:tparallel // top-level
 				ws := &websocket{setup: setup, subscriptions: subscription.NewStore()}
 				err := m.createConnectAndSubscribe(t.Context(), ws, subscription.List{{Channel: "orders", Authenticated: true}})
 				require.ErrorIs(t, err, errFailedToAuthenticate, "private subscription must fail when support is disabled during dial")
-				m.Wg.Wait()
+				require.NotNil(t, dialled, "connector must receive a managed socket")
+				assert.False(t, dialled.IsConnected(), "refused socket should be closed")
+				m.connectionManagerMu.RLock()
+				assert.Empty(t, m.connections, "refused socket should not stay tracked")
+				m.connectionManagerMu.RUnlock()
+				resetManagerForNextConnectAttempt(t, m)
 			})
 		}
 
@@ -1996,6 +2011,15 @@ func TestSetCanUseAuthenticatedEndpoints(t *testing.T) {
 	assert.False(t, ws.CanUseAuthenticatedEndpoints(), "CanUseAuthenticatedEndpoints should return false")
 	ws.SetCanUseAuthenticatedEndpoints(true)
 	assert.True(t, ws.CanUseAuthenticatedEndpoints(), "CanUseAuthenticatedEndpoints should return true")
+
+	t.Run("managed runtime denial", func(t *testing.T) {
+		t.Parallel()
+		m := NewManager()
+		m.useMultiConnectionManagement = true
+		m.SetAuthenticatedWebsocketSupport(true)
+		m.SetCanUseAuthenticatedEndpoints(false)
+		assert.False(t, m.CanUseAuthenticatedEndpoints(), "runtime denial should withdraw authenticated use")
+	})
 }
 
 func TestCanAttemptAuthentication(t *testing.T) {
@@ -2014,6 +2038,37 @@ func TestCanAttemptAuthentication(t *testing.T) {
 	}
 }
 
+func TestUpdateAuthenticationStatus(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		pending []bool
+		ready   bool
+	}{
+		{name: "first setup awaiting a login", pending: []bool{true, false}},
+		{name: "last setup awaiting a login", pending: []bool{false, true}},
+		{name: "no setup awaiting a login", pending: []bool{false, false}, ready: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			m := NewManager()
+			m.useMultiConnectionManagement = true
+			m.SetAuthenticatedWebsocketSupport(true)
+			for _, pending := range tc.pending {
+				ws := &websocket{}
+				ws.retryAuthentication.Store(pending)
+				m.connectionManager = append(m.connectionManager, ws)
+			}
+			m.updateAuthenticationStatus()
+			assert.Equal(t, tc.ready, m.CanUseAuthenticatedEndpoints(), "authenticated use should wait for every setup's login")
+			m.SetAuthenticatedWebsocketSupport(false)
+			m.updateAuthenticationStatus()
+			m.SetAuthenticatedWebsocketSupport(true)
+			assert.Equal(t, tc.ready, m.CanUseAuthenticatedEndpoints(), "re-enabling support should not skip an outstanding login")
+		})
+	}
+}
+
 func TestCanGenerateAuthenticatedSubscriptions(t *testing.T) {
 	t.Parallel()
 	m := NewManager()
@@ -2025,10 +2080,19 @@ func TestCanGenerateAuthenticatedSubscriptions(t *testing.T) {
 	m.publicOnlyGeneration.Store(true)
 	assert.False(t, m.CanGenerateAuthenticatedSubscriptions(), "public fallback generation should exclude private subscriptions")
 	m.publicOnlyGeneration.Store(false)
+	m.authenticationPending.Store(false)
 	m.SetAuthenticatedWebsocketSupport(false)
 	m.SetCanUseAuthenticatedEndpoints(true)
 	assert.False(t, m.CanGenerateAuthenticatedSubscriptions(), "disabled configuration should override callback runtime state")
 	assert.False(t, m.CanUseAuthenticatedEndpoints(), "disabled configuration should prevent callback runtime access")
+
+	t.Run("single-connection runtime denial", func(t *testing.T) {
+		t.Parallel()
+		m := NewManager()
+		m.SetAuthenticatedWebsocketSupport(true)
+		m.SetCanUseAuthenticatedEndpoints(false)
+		assert.False(t, m.CanGenerateAuthenticatedSubscriptions(), "single-connection generation should follow a runtime denial")
+	})
 }
 
 func TestSetAuthenticatedWebsocketSupport(t *testing.T) {
