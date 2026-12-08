@@ -34,16 +34,14 @@ func (e *Exchange) GetFuturesUnwindQueue(ctx context.Context) (*FuturesUnwindQue
 }
 
 // GetFuturesPortfolioMarginParameters calls Get portfolio margin parameters, returning the parameters of the
-// portfolio margin calculation and the account's options trading limits. Kraken serves it only in its pre-production
-// environments
+// portfolio margin calculation and the account's options trading limits
 func (e *Exchange) GetFuturesPortfolioMarginParameters(ctx context.Context) (*FuturesPortfolioMarginParametersResponse, error) {
 	var resp *FuturesPortfolioMarginParametersResponse
 	return resp, e.SendFuturesAuthenticatedHTTPRequest(ctx, exchange.RestFutures, http.MethodGet, "/api/v3/portfolio-margining/parameters", nil, nil, &resp)
 }
 
 // SimulateFuturesPortfolio calls Calculate portfolio margin, pnl and greeks, returning the margin requirements, PnL
-// and option greeks of a portfolio of up to 500 futures and options positions. Kraken serves it only in its
-// pre-production environments
+// and option greeks of a portfolio of up to 500 futures and options positions
 func (e *Exchange) SimulateFuturesPortfolio(ctx context.Context, positions []FuturesSimulatedPosition) (*FuturesSimulatePortfolioResponse, error) {
 	if len(positions) == 0 {
 		return nil, fmt.Errorf("%w: no positions", common.ErrEmptyParams)

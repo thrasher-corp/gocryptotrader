@@ -12,6 +12,7 @@ var (
 	errFuturesSequenceGap        = errors.New("futures order book sequence gap")
 	errFuturesSubscriptionFailed = errors.New("futures websocket subscription failed")
 	errFuturesUnexpectedReply    = errors.New("unexpected futures websocket reply")
+	errFuturesUndecodable        = errors.New("undecodable futures websocket message")
 	errFuturesUnsupportedFeed    = errors.New("futures websocket feed not supported")
 	errFuturesOrderbookLevels    = errors.New("futures order book levels not supported")
 )

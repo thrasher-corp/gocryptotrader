@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/buger/jsonparser"
 	gws "github.com/gorilla/websocket"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -134,6 +135,33 @@ func futuresTestSignedChallenge(t *testing.T) string {
 	signed, err := futuresChallengeSignature(decodedTestSecret(t), futuresTestChallenge)
 	require.NoError(t, err, "futuresChallengeSignature must not error")
 	return signed
+}
+
+// futuresTestSigningFields holds an account feed message's signing fields, with placeholder values as long as the values
+// Kraken documents
+const futuresTestSigningFields = `"api_key":"ak-testak-testak-testak-testak-testak-testak-testak-test","original_challenge":"oc-test0-0000-4000-8000-000000000000","signed_challenge":"sc-testsc-testsc-testsc-testsc-testsc-testsc-testsc-testsc-testsc-testsc-testsc-testsc=="`
+
+// undecodableFuturesFixture returns the first message of a feed in testdata/wsFutures.jsonl, which holds Kraken's
+// documented account feed messages, with the member at keys given a value of another type
+func undecodableFuturesFixture(tb testing.TB, feed string, keys ...string) []byte {
+	tb.Helper()
+	for _, line := range fixtureLines(tb, "testdata/wsFutures.jsonl") {
+		if f, err := jsonparser.GetString(line, "feed"); err == nil && f == feed {
+			msg, err := jsonparser.Set(line, []byte(`"undecodable"`), keys...)
+			require.NoError(tb, err, "jsonparser.Set must not error")
+			return msg
+		}
+	}
+	require.Failf(tb, "missing fixture", "testdata/wsFutures.jsonl must hold a %s message", feed)
+	return nil
+}
+
+// assertNoFuturesSigningFields asserts text includes none of the values of futuresTestSigningFields
+func assertNoFuturesSigningFields(t *testing.T, text string) {
+	t.Helper()
+	for _, v := range []string{"ak-test", "oc-test", "sc-test"} {
+		assert.NotContainsf(t, text, v, "the text should not include the signing field value %s", v)
+	}
 }
 
 // futuresSubscription returns a futures subscription to a feed, as template expansion gives it
@@ -747,14 +775,38 @@ func TestWebsocketFuturesHandleData(t *testing.T) {
 		}
 	})
 
-	t.Run("unexpected events quoted by their fields", func(t *testing.T) {
+	t.Run("account feed messages it cannot decode", func(t *testing.T) {
 		t.Parallel()
 		ex := newTestExchange(t)
 		conn, err := ex.Websocket.CreateTestConnection(wsFuturesConnection)
 		require.NoError(t, err, "CreateTestConnection must not error")
 		for _, tc := range []struct {
-			name, msg, exp string
+			name string
+			msg  []byte
+			exp  string
 		}{
+			{"open positions", []byte(`{"feed":"open_positions",` + futuresTestSigningFields + `,"positions":7}`), "*kraken.WebsocketFuturesPositions"},
+			{"notifications", []byte(`{"feed":"notifications_auth",` + futuresTestSigningFields + `,"notifications":7}`), "*kraken.WebsocketFuturesNotifications"},
+			{"open positions with a position it cannot decode", undecodableFuturesFixture(t, wsFuturesFeedOpenPositions, "positions", "[0]", "balance"), "*kraken.WebsocketFuturesPositions"},
+			{"notifications with a notification it cannot decode", undecodableFuturesFixture(t, wsFuturesFeedNotifications, "notifications", "[0]", "id"), "*kraken.WebsocketFuturesNotifications"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				err := ex.wsFuturesHandleData(t.Context(), conn, tc.msg)
+				assert.ErrorIs(t, err, errFuturesUndecodable, "wsFuturesHandleData should reject an account feed message it cannot decode")
+				assert.EqualError(t, err, errFuturesUndecodable.Error()+": "+tc.exp, "wsFuturesHandleData should name only the type it decodes the message into")
+				assertNoFuturesSigningFields(t, fmt.Sprint(err))
+			})
+		}
+	})
+
+	t.Run("unexpected events quoted by their fields", func(t *testing.T) {
+		t.Parallel()
+		ex := newTestExchange(t)
+		conn, err := ex.Websocket.CreateTestConnection(wsFuturesConnection)
+		require.NoError(t, err, "CreateTestConnection must not error")
+		type eventCase struct{ name, msg, exp string }
+		cases := []eventCase{
 			{
 				name: "account feed acknowledgement",
 				msg:  `{"event":"subscribed","feed":"open_orders","api_key":"test-key","original_challenge":"` + futuresTestChallenge + `","signed_challenge":"test-signed-challenge"}`,
@@ -771,16 +823,100 @@ func TestWebsocketFuturesHandleData(t *testing.T) {
 				exp:  `event "alert", feed "", products [], message "Bad request"`,
 			},
 			{
+				name: "invalid feed error",
+				msg:  `{"event":"error","message":"Invalid feed"}`,
+				exp:  `event "error", feed "", products [], message "Invalid feed"`,
+			},
+			{
+				name: "invalid product error",
+				msg:  `{"event":"error","message":"Invalid product id"}`,
+				exp:  `event "error", feed "", products [], message "Invalid product id"`,
+			},
+			{
+				name: "JSON error",
+				msg:  `{"event":"error","message":"Json Error"}`,
+				exp:  `event "error", feed "", products [], message "Json Error"`,
+			},
+			{
 				name: "event it cannot decode",
 				msg:  `{"event":"subscribed","feed":"open_orders","product_ids":"PF_XBTUSD","api_key":"test-key"}`,
 				exp:  `event "subscribed"`,
 			},
-		} {
+			{
+				name: "event it cannot decode beside signing fields",
+				msg:  `{"event":"subscribed",` + futuresTestSigningFields + `,"product_ids":7}`,
+				exp:  `event "subscribed"`,
+			},
+			{
+				name: "event that is not a string",
+				msg:  `{"event":{` + futuresTestSigningFields + `}}`,
+				exp:  "event of JSON type object",
+			},
+			{
+				name: "event that is an array",
+				msg:  `{"event":["ak-test","oc-test","sc-test"]}`,
+				exp:  "event of JSON type array",
+			},
+		}
+		// Kraken documents each feed's acknowledgement members, of which those of balances may leave out the signing fields
+		feeds := []struct{ name, label, members, products string }{
+			{"account_log", " beside signing fields", futuresTestSigningFields, "[]"},
+			{"balances", "", "", "[]"},
+			{"balances", " beside signing fields", futuresTestSigningFields, "[]"},
+			{"fills", " beside signing fields", `"product_ids":["PF_XBTUSD"],` + futuresTestSigningFields, `["PF_XBTUSD"]`},
+			{"heartbeat", "", "", "[]"},
+			{"notifications_auth", " beside signing fields", futuresTestSigningFields, "[]"},
+			{"open_orders", " beside signing fields", futuresTestSigningFields, "[]"},
+			{"open_orders_verbose", " beside signing fields", futuresTestSigningFields, "[]"},
+			{"open_positions", " beside signing fields", futuresTestSigningFields, "[]"},
+			{"book", "", `"product_ids":["PF_XBTUSD"]`, `["PF_XBTUSD"]`},
+			{"ticker", "", `"product_ids":["PF_XBTUSD"]`, `["PF_XBTUSD"]`},
+			{"ticker_lite", "", `"product_ids":["PF_XBTUSD"]`, `["PF_XBTUSD"]`},
+			{"trade", "", `"product_ids":["PF_XBTUSD"]`, `["PF_XBTUSD"]`},
+		}
+		events := []string{wsFuturesEventSubscribed, "subscribed_failed", wsFuturesEventUnsubscribed, "unsubscribed_failed"}
+		acknowledgements := make([]eventCase, 0, len(feeds)*len(events))
+		for _, feed := range feeds {
+			for _, event := range events {
+				msg := `{"event":"` + event + `","feed":"` + feed.name + `"`
+				if feed.members != "" {
+					msg += "," + feed.members
+				}
+				acknowledgements = append(acknowledgements, eventCase{
+					name: feed.name + " " + event + " acknowledgement" + feed.label,
+					msg:  msg + "}",
+					exp:  fmt.Sprintf(`event %q, feed %q, products %s, message ""`, event, feed.name, feed.products),
+				})
+			}
+		}
+		for _, tc := range append(cases, acknowledgements...) {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
 				err := ex.wsFuturesHandleData(t.Context(), conn, []byte(tc.msg))
 				assert.ErrorIs(t, err, errFuturesUnexpectedReply, "wsFuturesHandleData should reject an event no request awaits")
-				assert.EqualError(t, err, errFuturesUnexpectedReply.Error()+": "+tc.exp, "wsFuturesHandleData should quote only the event, feed, products and message")
+				assert.EqualError(t, err, errFuturesUnexpectedReply.Error()+": "+tc.exp, "wsFuturesHandleData should quote no field but the event, feed, products and message")
+				assertNoFuturesSigningFields(t, fmt.Sprint(err))
+			})
+		}
+	})
+
+	t.Run("messages with neither event nor feed quoted by their fields", func(t *testing.T) {
+		t.Parallel()
+		ex := newTestExchange(t)
+		conn, err := ex.Websocket.CreateTestConnection(wsFuturesConnection)
+		require.NoError(t, err, "CreateTestConnection must not error")
+		for _, tc := range []struct{ name, msg, exp string }{
+			{"products and message", `{"product_ids":["PF_XBTUSD"],"message":"Bad request",` + futuresTestSigningFields + `}`, `event "", feed "", products ["PF_XBTUSD"], message "Bad request"`},
+			{"fields it cannot decode", `{` + futuresTestSigningFields + `,"product_ids":7}`, "event, feed, products and message undecodable"},
+			{"invalid JSON", `{` + futuresTestSigningFields + `}}`, "event, feed, products and message undecodable"},
+			{"array", `["ak-test","oc-test","sc-test"]`, "event, feed, products and message undecodable"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				err := ex.wsFuturesHandleData(t.Context(), conn, []byte(tc.msg))
+				assert.ErrorIs(t, err, websocket.ErrSignatureNotMatched, "wsFuturesHandleData should reject a message with neither event nor feed")
+				assert.EqualError(t, err, websocket.ErrSignatureNotMatched.Error()+": "+tc.exp, "wsFuturesHandleData should quote no field but the event, feed, products and message")
+				assertNoFuturesSigningFields(t, fmt.Sprint(err))
 			})
 		}
 	})
@@ -805,6 +941,53 @@ func TestWebsocketFuturesHandleData(t *testing.T) {
 		warning, ok := (<-ex.Websocket.DataHandler.C).Data.(websocket.UnhandledMessageWarning)
 		require.True(t, ok, "an unhandled feed's message must be relayed as a warning")
 		assert.Contains(t, warning.Message, "account_log", "the warning should carry the message")
+		// The cases share ex, so each reads its own warning before the next is relayed
+		for _, tc := range []struct{ name, msg, exp string }{
+			{"unhandled feed beside signing fields", `{"feed":"account_log",` + futuresTestSigningFields + `,"logs":[]}`, `event "", feed "account_log", products [], message ""`},
+			{"unhandled feed it cannot decode", `{"feed":"account_log",` + futuresTestSigningFields + `,"product_ids":7}`, "event, feed, products and message undecodable"},
+			{"feed that is not a string", `{"feed":{` + futuresTestSigningFields + `}}`, "event, feed, products and message undecodable"},
+			{"feed that is an array", `{"feed":["ak-test","oc-test","sc-test"]}`, "event, feed, products and message undecodable"},
+			{"unhandled feed in invalid JSON", `{"feed":"account_log",` + futuresTestSigningFields + `}}`, "event, feed, products and message undecodable"},
+			{
+				"account log snapshot",
+				`{"feed":"account_log_snapshot","logs":[{"id":1690,"date":"2019-07-11T08:00:00.000Z","asset":"bch","info":"funding rate change","booking_uid":"86fdc252-1b6e-40ec-ac1d-c7bd46ddeebf","margin_account":"f-bch:usd","old_balance":0.01215667051,"new_balance":0.01215736653,"old_average_entry_price":0.0,"new_average_entry_price":0.0,"trade_price":0.0,"mark_price":0.0,"realized_pnl":0.0,"fee":0.0,"execution":"","collateral":"bch","funding_rate":-8.7002552653e-8,"realized_funding":6.9602e-7,"conversion_spread_percentage":0.0,"liquidation_fee":0.0},{"id":1689,"date":"2019-07-11T04:00:00.000Z","asset":"bch","info":"funding rate change","booking_uid":"680d3973-5774-4a9d-b807-ab8aa73f95c3","margin_account":"f-bch:usd","old_balance":0.01215715298,"new_balance":0.01215667051,"old_average_entry_price":0.0,"new_average_entry_price":0.0,"trade_price":0.0,"mark_price":0.0,"realized_pnl":0.0,"fee":0.0,"execution":"","collateral":"bch","funding_rate":6.0309345058e-8,"realized_funding":-4.8247e-7,"conversion_spread_percentage":0.0,"liquidation_fee":0.0}]}`,
+				`event "", feed "account_log_snapshot", products [], message ""`,
+			},
+			{
+				"account log entry",
+				`{"feed":"account_log","new_entry":{"id":1697,"date":"2019-07-11T13:00:27.632Z","asset":"pi_bchusd","info":"futures trade","booking_uid":"55a02b5b-2c90-4d43-b0eb-eb3801d50e3f","margin_account":"f-bch:usd","old_balance":1.0,"new_balance":2.0,"old_average_entry_price":413.3,"new_average_entry_price":374.3445326979084,"trade_price":342.1,"mark_price":342.4,"realized_pnl":0.0,"fee":0.0,"execution":"fc49fea9-8827-4a2e-8e36-c047523ddc30","collateral":"bch","funding_rate":1.64955714332e-7,"realized_funding":-1.31965e-6,"conversion_spread_percentage":0.0,"liquidation_fee":0.0}}`,
+				`event "", feed "account_log", products [], message ""`,
+			},
+			{
+				"verbose order cancellation",
+				`{"feed":"open_orders_verbose","order_id":"660c6b23-8007-48c1-a7c9-4893f4572e8c","is_cancel":true,"reason":"cancelled_by_user"}`,
+				`event "", feed "open_orders_verbose", products [], message ""`,
+			},
+			{
+				"verbose open orders snapshot",
+				`{"feed":"open_orders_verbose_snapshot","account":"0f9c23b8-63e2-40e4-9592-6d5aa57c12ba","orders":[{"instrument":"PF_XBTUSD","time":1567428848005,"last_update_time":1567428848005,"qty":100.0,"filled":0.0,"limit_price":8500.0,"stop_price":0.0,"type":"limit","order_id":"566942c8-a3b5-4184-a451-622b09493129","direction":0,"reduce_only":false},{"instrument":"PF_XBTUSD","time":1567428874347,"last_update_time":1567428874347,"qty":1501.0,"filled":0.0,"limit_price":7200.0,"stop_price":0.0,"type":"limit","order_id":"fcbb1459-6ed2-4b3c-a58c-67c4df7412cf","direction":0,"reduce_only":false},{"instrument":"PF_XBTUSD","time":1567515137945,"last_update_time":1567515137945,"qty":102.0,"filled":0.0,"limit_price":8500.0,"stop_price":0.0,"type":"limit","order_id":"3deea5c8-0274-4d33-988c-9e5a3895ccf8","direction":0,"reduce_only":false}]}`,
+				`event "", feed "open_orders_verbose_snapshot", products [], message ""`,
+			},
+			{
+				"verbose order rejection",
+				`{"feed":"open_orders_verbose","order":{"instrument":"PF_XBTUSD","time":1567597581495,"last_update_time":1567597581495,"qty":102.0,"filled":0.0,"limit_price":10601.0,"stop_price":0.0,"type":"limit","order_id":"fa9806c9-cba9-4661-9f31-8c5fd045a95d","direction":0,"reduce_only":false},"is_cancel":true,"reason":"post_order_failed_because_it_would_be_filled"}`,
+				`event "", feed "open_orders_verbose", products [], message ""`,
+			},
+			{
+				"lite ticker",
+				`{"feed":"ticker_lite","product_id":"PF_XBTUSD","bid":34932,"ask":34949.5,"change":3.3705205220015966,"premium":0.1,"volume":264126741,"tag":"perpetual","pair":"XBT:USD","dtm":0,"maturityTime":0,"volumeQuote":264126741}`,
+				`event "", feed "ticker_lite", products [], message ""`,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				require.NoErrorf(t, ex.wsFuturesHandleData(t.Context(), conn, []byte(tc.msg)), "wsFuturesHandleData must not error for the %s", tc.name)
+				require.Len(t, ex.Websocket.DataHandler.C, 1, "the message must be relayed")
+				warning, ok := (<-ex.Websocket.DataHandler.C).Data.(websocket.UnhandledMessageWarning)
+				require.True(t, ok, "the message must be relayed as a warning")
+				assert.Equal(t, ex.Name+websocket.UnhandledMessage+tc.exp, warning.Message, "the warning should quote no field but the event, feed, products and message")
+				assertNoFuturesSigningFields(t, warning.Message)
+			})
+		}
 	})
 
 	t.Run("trades with the trade feed disabled", func(t *testing.T) {
@@ -1083,6 +1266,7 @@ func TestManageFuturesSubGroup(t *testing.T) { //nolint:tparallel // its cases s
 
 	tickerSub := futuresSubscription(subscription.TickerChannel, wsFuturesFeedTicker, futuresTestPair)
 	heartbeatSub := futuresSubscription(subscription.HeartbeatChannel, wsFuturesFeedHeartbeat)
+	ordersSub := futuresSubscription(subscription.MyOrdersChannel, wsFuturesFeedOpenOrders)
 	// The cases set the reply of the server they share with ex and conn in turn
 	for _, tc := range []struct {
 		name, reply string
@@ -1095,6 +1279,8 @@ func TestManageFuturesSubGroup(t *testing.T) { //nolint:tparallel // its cases s
 		{"several products", `{"event":"subscribed","feed":"ticker","product_ids":["PF_XBTUSD","PF_ETHUSD"]}`, tickerSub, errFuturesUnexpectedReply, `event "subscribed", feed "ticker", products ["PF_XBTUSD" "PF_ETHUSD"], message ""`},
 		{"product for a feed without products", `{"event":"subscribed","feed":"heartbeat","product_ids":["PF_XBTUSD"]}`, heartbeatSub, errFuturesUnexpectedReply, `event "subscribed", feed "heartbeat", products ["PF_XBTUSD"], message ""`},
 		{"product not requested with other fields", `{"event":"subscribed","feed":"ticker","product_ids":["PF_ETHUSD"],"message":"Subscribed","api_key":"test-key","original_challenge":"` + futuresTestChallenge + `","signed_challenge":"` + signed + `"}`, tickerSub, errFuturesUnexpectedReply, `event "subscribed", feed "ticker", products ["PF_ETHUSD"], message "Subscribed"`},
+		{"products it cannot decode beside signing fields", `{"event":"unsubscribed","feed":"ticker",` + futuresTestSigningFields + `,"product_ids":7}`, tickerSub, errFuturesUndecodable, "*kraken.wsFuturesEvent"},
+		{"products it cannot decode beside an account feed's signing fields", `{"event":"unsubscribed","feed":"open_orders",` + futuresTestSigningFields + `,"product_ids":7}`, ordersSub, errFuturesUndecodable, "*kraken.wsFuturesEvent"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server.m.Lock()
@@ -1104,8 +1290,9 @@ func TestManageFuturesSubGroup(t *testing.T) { //nolint:tparallel // its cases s
 			assert.ErrorIsf(t, err, tc.err, "manageFuturesSubGroup should reject a reply with %s", tc.name)
 			if tc.quoted != "" {
 				exp := fmt.Sprintf("%s %s: %s: %s", wsFuturesEventUnsubscribe, subscription.List{tc.s}, tc.err, tc.quoted)
-				assert.EqualErrorf(t, err, exp, "manageFuturesSubGroup should quote only the event, feed, products and message of a reply with %s", tc.name)
+				assert.EqualErrorf(t, err, exp, "manageFuturesSubGroup should quote no field of a reply with %s but its event, feed, products and message", tc.name)
 			}
+			assertNoFuturesSigningFields(t, fmt.Sprint(err))
 		})
 	}
 	server.m.Lock()
@@ -1154,14 +1341,18 @@ func TestSignFuturesRequest(t *testing.T) { //nolint:tparallel // its cases run 
 	for _, tc := range []struct {
 		name, reply string
 		err         error
+		exp         string
 	}{
-		{"refused", `{"event":"error","message":"Json Error"}`, errFuturesSubscriptionFailed},
-		{"empty", `{"event":"challenge","message":""}`, errFuturesChallengeEmpty},
+		{"refused", `{"event":"error","message":"Json Error"}`, errFuturesSubscriptionFailed, "futures websocket subscription failed: error Json Error"},
+		{"empty", `{"event":"challenge","message":""}`, errFuturesChallengeEmpty, "futures websocket challenge empty"},
+		{"undecodable beside signing fields", `{"event":"challenge",` + futuresTestSigningFields + `,"message":7}`, errFuturesUndecodable, "undecodable futures websocket message: *kraken.wsFuturesEvent"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tcEx, tcConn := newFuturesTestExchange(t, &mockFuturesServer{challengeReply: tc.reply})
 			err := tcEx.signFuturesRequest(t.Context(), tcConn, &wsFuturesRequest{})
 			assert.ErrorIsf(t, err, tc.err, "signFuturesRequest should reject a challenge reply that is %s", tc.name)
+			assert.EqualErrorf(t, err, tc.exp, "signFuturesRequest should quote no field of a challenge reply that is %s but its event and message", tc.name)
+			assertNoFuturesSigningFields(t, fmt.Sprint(err))
 		})
 	}
 	undecodableEx, undecodableConn := newFuturesTestExchange(t, &mockFuturesServer{challengeReply: `{"event":7}`})
@@ -1204,6 +1395,31 @@ func TestFuturesRequest(t *testing.T) {
 	require.NoError(t, err, "CreateTestConnection must not error")
 	_, err = ex.futuresRequest(t.Context(), disconnected, &wsFuturesRequest{Event: wsFuturesEventSubscribe, Feed: wsFuturesFeedHeartbeat}, 1)
 	assert.Error(t, err, "futuresRequest should return a failed send's error")
+}
+
+func TestFuturesDecodeError(t *testing.T) {
+	t.Parallel()
+	err := futuresDecodeError(new(WebsocketFuturesFills))
+	assert.ErrorIs(t, err, errFuturesUndecodable, "futuresDecodeError should return errFuturesUndecodable")
+	assert.EqualError(t, err, "undecodable futures websocket message: *kraken.WebsocketFuturesFills", "futuresDecodeError should name the type decoded into")
+}
+
+func TestFuturesMessageFields(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, msg, exp string }{
+		{"every field", `{"event":"alert","feed":"ticker","product_ids":["PF_XBTUSD","PF_ETHUSD"],"message":"Bad request",` + futuresTestSigningFields + `}`, `event "alert", feed "ticker", products ["PF_XBTUSD" "PF_ETHUSD"], message "Bad request"`},
+		{"signing fields alone", `{` + futuresTestSigningFields + `}`, `event "", feed "", products [], message ""`},
+		{"field it cannot decode", `{"feed":"account_log",` + futuresTestSigningFields + `,"product_ids":7}`, "event, feed, products and message undecodable"},
+		{"invalid JSON", `{"feed":"account_log",` + futuresTestSigningFields + `}}`, "event, feed, products and message undecodable"},
+		{"array", `["ak-test","oc-test","sc-test"]`, "event, feed, products and message undecodable"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := futuresMessageFields([]byte(tc.msg))
+			assert.Equal(t, tc.exp, got, "futuresMessageFields should name the message by its event, feed, products and message alone")
+			assertNoFuturesSigningFields(t, got)
+		})
+	}
 }
 
 func TestFuturesPair(t *testing.T) {
@@ -1506,6 +1722,25 @@ func TestWebsocketFuturesProcessOpenOrders(t *testing.T) {
 	assert.Error(t, ex.wsFuturesProcessOpenOrders(t.Context(), nil, wsFuturesFeedOpenOrders, []byte(`{"feed":"open_orders","order":7}`)), "wsFuturesProcessOpenOrders should reject an update it cannot decode")
 	assert.Empty(t, relayed(ex), "wsFuturesProcessOpenOrders should relay no orders from a message it rejects")
 
+	for _, tc := range []struct {
+		name, feed string
+		msg        []byte
+		exp        string
+	}{
+		{"snapshot it cannot decode beside signing fields", wsFuturesFeedOpenOrdersSnapshot, []byte(`{"feed":"open_orders_snapshot",` + futuresTestSigningFields + `,"orders":7}`), "*kraken.WebsocketFuturesOpenOrdersSnapshot"},
+		{"update it cannot decode beside signing fields", wsFuturesFeedOpenOrders, []byte(`{"feed":"open_orders",` + futuresTestSigningFields + `,"order":7}`), "*kraken.WebsocketFuturesOpenOrderUpdate"},
+		{"snapshot with an order it cannot decode", wsFuturesFeedOpenOrdersSnapshot, undecodableFuturesFixture(t, wsFuturesFeedOpenOrdersSnapshot, "orders", "[0]", "qty"), "*kraken.WebsocketFuturesOpenOrdersSnapshot"},
+		{"update with an order it cannot decode", wsFuturesFeedOpenOrders, undecodableFuturesFixture(t, wsFuturesFeedOpenOrders, "order", "qty"), "*kraken.WebsocketFuturesOpenOrderUpdate"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			err := newTestExchange(t).wsFuturesProcessOpenOrders(t.Context(), nil, tc.feed, tc.msg)
+			assert.ErrorIsf(t, err, errFuturesUndecodable, "wsFuturesProcessOpenOrders should reject a %s", tc.name)
+			assert.EqualErrorf(t, err, errFuturesUndecodable.Error()+": "+tc.exp, "wsFuturesProcessOpenOrders should name only the type it decodes a %s into", tc.name)
+			assertNoFuturesSigningFields(t, fmt.Sprint(err))
+		})
+	}
+
 	t.Run("relay full", func(t *testing.T) {
 		t.Parallel()
 		ex := newTestExchange(t)
@@ -1663,6 +1898,27 @@ func TestWebsocketFuturesProcessFills(t *testing.T) {
 	assert.Error(t, ex.wsFuturesProcessFills(t.Context(), nil, wsFuturesFeedFills, []byte(`{"feed":"fills","fills":7}`)), "wsFuturesProcessFills should reject fills it cannot decode")
 	assert.Empty(t, relayed(ex), "wsFuturesProcessFills should relay nothing from a message it rejects")
 
+	undecodableSnapshot := undecodableFuturesFixture(t, wsFuturesFeedFillsSnapshot, "fills", "[0]", "price")
+	undecodableUpdate, err := jsonparser.Set(slices.Clone(undecodableSnapshot), []byte(`"`+wsFuturesFeedFills+`"`), "feed")
+	require.NoError(t, err, "jsonparser.Set must not error")
+	for _, tc := range []struct {
+		name, feed string
+		msg        []byte
+	}{
+		{"fills it cannot decode beside signing fields", wsFuturesFeedFills, []byte(`{"feed":"fills",` + futuresTestSigningFields + `,"fills":7}`)},
+		{"fills_snapshot it cannot decode beside signing fields", wsFuturesFeedFillsSnapshot, []byte(`{"feed":"fills_snapshot",` + futuresTestSigningFields + `,"fills":7}`)},
+		{"fills with a fill it cannot decode", wsFuturesFeedFills, undecodableUpdate},
+		{"fills_snapshot with a fill it cannot decode", wsFuturesFeedFillsSnapshot, undecodableSnapshot},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			err := newTestExchange(t).wsFuturesProcessFills(t.Context(), nil, tc.feed, tc.msg)
+			assert.ErrorIsf(t, err, errFuturesUndecodable, "wsFuturesProcessFills should reject %s", tc.name)
+			assert.EqualErrorf(t, err, errFuturesUndecodable.Error()+": *kraken.WebsocketFuturesFills", "wsFuturesProcessFills should name only the type it decodes %s into", tc.name)
+			assertNoFuturesSigningFields(t, fmt.Sprint(err))
+		})
+	}
+
 	t.Run("fills it cannot relay first", func(t *testing.T) {
 		t.Parallel()
 		ex := newTestExchange(t)
@@ -1810,6 +2066,24 @@ func TestWebsocketFuturesProcessBalances(t *testing.T) {
 	require.Len(t, got, 1, "wsFuturesProcessBalances must relay a margin account update as the message alone")
 	assert.IsType(t, &WebsocketFuturesBalances{}, got[0], "wsFuturesProcessBalances should relay a margin account update as the message")
 	assert.Error(t, ex.wsFuturesProcessBalances(t.Context(), wsFuturesFeedBalances, []byte(`{"feed":"balances","holding":7}`)), "wsFuturesProcessBalances should reject balances it cannot decode")
+	for _, tc := range []struct {
+		name, feed string
+		msg        []byte
+	}{
+		{"balances with a holding of another type beside signing fields", wsFuturesFeedBalances, []byte(`{"feed":"balances",` + futuresTestSigningFields + `,"holding":7}`)},
+		{"balances with a timestamp its decoder rejects beside signing fields", wsFuturesFeedBalances, []byte(`{"feed":"balances",` + futuresTestSigningFields + `,"timestamp":"sc-test"}`)},
+		{"balances_snapshot with a holding of another type beside signing fields", wsFuturesFeedBalancesSnapshot, []byte(`{"feed":"balances_snapshot",` + futuresTestSigningFields + `,"holding":7}`)},
+		{"balances with a holding it cannot decode", wsFuturesFeedBalances, undecodableFuturesFixture(t, wsFuturesFeedBalances, "holding", "USD")},
+		{"balances_snapshot with a holding it cannot decode", wsFuturesFeedBalancesSnapshot, undecodableFuturesFixture(t, wsFuturesFeedBalancesSnapshot, "holding", "USDT")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			err := newTestExchange(t).wsFuturesProcessBalances(t.Context(), tc.feed, tc.msg)
+			assert.ErrorIsf(t, err, errFuturesUndecodable, "wsFuturesProcessBalances should reject %s", tc.name)
+			assert.EqualErrorf(t, err, errFuturesUndecodable.Error()+": *kraken.WebsocketFuturesBalances", "wsFuturesProcessBalances should name only the type it decodes %s into", tc.name)
+			assertNoFuturesSigningFields(t, fmt.Sprint(err))
+		})
+	}
 
 	noCreds := newTestExchange(t)
 	noCreds.SkipAuthCheck = false

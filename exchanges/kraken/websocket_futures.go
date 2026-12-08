@@ -201,7 +201,7 @@ func (e *Exchange) manageFuturesSubGroup(ctx context.Context, conn websocket.Con
 	for i, raw := range resps {
 		var reply wsFuturesEvent
 		if err := json.Unmarshal(raw, &reply); err != nil {
-			return fmt.Errorf("%s %s: %w", event, group, err)
+			return fmt.Errorf("%s %s: %w", event, group, futuresDecodeError(&reply))
 		}
 		if i >= len(answered) || len(reply.ProductIDs) > 1 || len(reply.ProductIDs) == 1 && (i >= len(req.ProductIDs) || reply.ProductIDs[0] != req.ProductIDs[i]) {
 			return fmt.Errorf("%s %s: %w: event %q, feed %q, products %q, message %q", event, group, errFuturesUnexpectedReply, reply.Event, reply.Feed, reply.ProductIDs, reply.Message)
@@ -246,7 +246,7 @@ func (e *Exchange) signFuturesRequest(ctx context.Context, conn websocket.Connec
 		}
 		var reply wsFuturesEvent
 		if err := json.Unmarshal(resps[0], &reply); err != nil {
-			return err
+			return futuresDecodeError(&reply)
 		}
 		if reply.Event != wsFuturesEventChallenge {
 			return fmt.Errorf("%w: %s %s", errFuturesSubscriptionFailed, reply.Event, reply.Message)
@@ -271,21 +271,40 @@ func (e *Exchange) futuresRequest(ctx context.Context, conn websocket.Connection
 	return conn.SendMessageReturnResponses(ctx, request.Unset, wsFuturesRequestSignature, req, expected)
 }
 
+// futuresDecodeError returns the error for a futures message that cannot be decoded into v. It names v's type in
+// place of the decoder's error, which can quote the message
+func futuresDecodeError(v any) error {
+	return fmt.Errorf("%w: %T", errFuturesUndecodable, v)
+}
+
+// futuresMessageFields names a futures message by its event, feed, product IDs and message alone, or by none of them
+// when it cannot decode them
+func futuresMessageFields(respRaw []byte) string {
+	var m wsFuturesEvent
+	if err := json.Unmarshal(respRaw, &m); err != nil {
+		return "event, feed, products and message undecodable"
+	}
+	return fmt.Sprintf("event %q, feed %q, products %q, message %q", m.Event, m.Feed, m.ProductIDs, m.Message)
+}
+
 // wsFuturesHandleData routes a futures message: events to the request they answer, and feed messages by their feed
 func (e *Exchange) wsFuturesHandleData(ctx context.Context, conn websocket.Connection, respRaw []byte) error {
-	if event, err := jsonparser.GetUnsafeString(respRaw, "event"); err == nil {
-		if event == wsFuturesEventInfo || conn.IncomingWithData(wsFuturesRequestSignature, respRaw) {
+	if event, eventType, _, err := jsonparser.Get(respRaw, "event"); err == nil {
+		if string(event) == wsFuturesEventInfo || conn.IncomingWithData(wsFuturesRequestSignature, respRaw) {
 			return nil
 		}
 		var reply wsFuturesEvent
 		if err := json.Unmarshal(respRaw, &reply); err != nil {
+			if eventType != jsonparser.String {
+				return fmt.Errorf("%w: event of JSON type %s", errFuturesUnexpectedReply, eventType)
+			}
 			return fmt.Errorf("%w: event %q", errFuturesUnexpectedReply, event)
 		}
 		return fmt.Errorf("%w: event %q, feed %q, products %q, message %q", errFuturesUnexpectedReply, reply.Event, reply.Feed, reply.ProductIDs, reply.Message)
 	}
 	feed, err := jsonparser.GetUnsafeString(respRaw, "feed")
 	if err != nil {
-		return fmt.Errorf("%w: %s", websocket.ErrSignatureNotMatched, respRaw)
+		return fmt.Errorf("%w: %s", websocket.ErrSignatureNotMatched, futuresMessageFields(respRaw))
 	}
 	switch feed {
 	case wsFuturesFeedHeartbeat:
@@ -307,18 +326,18 @@ func (e *Exchange) wsFuturesHandleData(ctx context.Context, conn websocket.Conne
 	case wsFuturesFeedOpenPositions:
 		var positions WebsocketFuturesPositions
 		if err := json.Unmarshal(respRaw, &positions); err != nil {
-			return err
+			return futuresDecodeError(&positions)
 		}
 		return e.Websocket.DataHandler.Send(ctx, &positions)
 	case wsFuturesFeedNotifications:
 		var notifications WebsocketFuturesNotifications
 		if err := json.Unmarshal(respRaw, &notifications); err != nil {
-			return err
+			return futuresDecodeError(&notifications)
 		}
 		return e.Websocket.DataHandler.Send(ctx, &notifications)
 	default:
 		return e.Websocket.DataHandler.Send(ctx, websocket.UnhandledMessageWarning{
-			Message: fmt.Sprintf("%s: %s", websocket.UnhandledMessage, respRaw),
+			Message: e.Name + websocket.UnhandledMessage + futuresMessageFields(respRaw),
 		})
 	}
 }
@@ -492,7 +511,7 @@ func (e *Exchange) wsFuturesProcessOpenOrders(ctx context.Context, conn websocke
 	if feed == wsFuturesFeedOpenOrdersSnapshot {
 		var snapshot WebsocketFuturesOpenOrdersSnapshot
 		if err := json.Unmarshal(respRaw, &snapshot); err != nil {
-			return err
+			return futuresDecodeError(&snapshot)
 		}
 		e.futuresOrders.snapshot(conn, snapshot.Orders)
 		var errs error
@@ -510,7 +529,7 @@ func (e *Exchange) wsFuturesProcessOpenOrders(ctx context.Context, conn websocke
 	}
 	var u WebsocketFuturesOpenOrderUpdate
 	if err := json.Unmarshal(respRaw, &u); err != nil {
-		return err
+		return futuresDecodeError(&u)
 	}
 	if u.Order == nil {
 		// Kraken names only the order when it leaves the open orders, so its quantities are the ones last reported
@@ -627,7 +646,7 @@ func futuresOrderUpdateStatus(reason string, isCancel bool, filled float64) orde
 func (e *Exchange) wsFuturesProcessFills(ctx context.Context, conn websocket.Connection, feed string, respRaw []byte) error {
 	var wsFills WebsocketFuturesFills
 	if err := json.Unmarshal(respRaw, &wsFills); err != nil {
-		return err
+		return futuresDecodeError(&wsFills)
 	}
 	if feed == wsFuturesFeedFillsSnapshot {
 		e.futuresOrders.fillsSnapshot(conn)
@@ -709,7 +728,7 @@ func (e *Exchange) wsFuturesProcessBalances(ctx context.Context, feed string, re
 	arrived := e.balancesSequence.Add(1)
 	var b WebsocketFuturesBalances
 	if err := json.Unmarshal(respRaw, &b); err != nil {
-		return err
+		return futuresDecodeError(&b)
 	}
 	snapshot := feed == wsFuturesFeedBalancesSnapshot
 	var wallets accounts.SubAccounts

@@ -195,13 +195,11 @@ func TestGetFuturesUnwindQueue(t *testing.T) {
 
 func TestGetFuturesPortfolioMarginParameters(t *testing.T) {
 	t.Parallel()
-	if !mockTests {
-		t.Skip("Kraken documents portfolio margining as available only in its pre-production environments")
-	}
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFuturesPortfolioMarginParameters(t.Context())
 	require.NoError(t, err, "GetFuturesPortfolioMarginParameters must not error")
-	if e.HTTPRecording {
+	if !mockTests || e.HTTPRecording {
+		assert.NotZero(t, result.ServerTime, "GetFuturesPortfolioMarginParameters should return the server time")
 		return
 	}
 	exp := &FuturesPortfolioMarginParametersResponse{
@@ -234,16 +232,30 @@ func TestSimulateFuturesPortfolio(t *testing.T) {
 	_, err = e.SimulateFuturesPortfolio(t.Context(), []FuturesSimulatedPosition{{Size: 1, EntryPrice: 81500}})
 	require.ErrorIs(t, err, currency.ErrCurrencyPairEmpty, "SimulateFuturesPortfolio must reject a position without an instrument")
 
-	if !mockTests {
-		t.Skip("Kraken documents portfolio margining as available only in its pre-production environments")
-	}
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+	option := futuresTradingTestOptionPair
+	if !mockTests {
+		instruments, err := e.GetFuturesInstruments(t.Context(), &FuturesInstrumentsRequest{ContractTypes: []string{"options"}})
+		require.NoError(t, err, "GetFuturesInstruments must not error")
+		var listed *FuturesInstrument
+		for i := range instruments.Instruments {
+			if ins := &instruments.Instruments[i]; ins.Type == "options" && !ins.Suspended && !ins.IsExpired && (listed == nil || ins.LastTradingTime.After(listed.LastTradingTime)) {
+				listed = ins
+			}
+		}
+		if listed == nil {
+			t.Skip("no option is listed")
+		}
+		option, err = currency.NewPairFromString(listed.Symbol)
+		require.NoError(t, err, "NewPairFromString must not error")
+	}
 	result, err := e.SimulateFuturesPortfolio(t.Context(), []FuturesSimulatedPosition{
 		{Instrument: futuresTestPair, Size: 0.5, EntryPrice: 81500},
-		{Instrument: futuresTradingTestOptionPair, Size: -2, EntryPrice: 1250.5},
+		{Instrument: option, Size: -2, EntryPrice: 1250.5},
 	})
 	require.NoError(t, err, "SimulateFuturesPortfolio must not error")
-	if e.HTTPRecording {
+	if !mockTests || e.HTTPRecording {
+		assert.NotZero(t, result.ServerTime, "SimulateFuturesPortfolio should return the server time")
 		return
 	}
 	exp := &FuturesSimulatePortfolioResponse{
