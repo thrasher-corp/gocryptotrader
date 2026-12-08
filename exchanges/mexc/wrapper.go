@@ -178,8 +178,6 @@ func (e *Exchange) Setup(exch *config.Exchange) error {
 	}); err != nil {
 		return err
 	}
-	// Only the private channels need a listen key, so they have a connection of their own, set up last so
-	// that a public connection failing to connect ends the connect before a key is minted.
 	return e.Websocket.SetupNewConnection(&websocket.ConnectionSetup{
 		URL:                   spotWSURL,
 		ResponseCheckTimeout:  exch.WebsocketResponseCheckTimeout,

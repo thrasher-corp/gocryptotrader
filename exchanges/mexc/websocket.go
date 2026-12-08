@@ -78,14 +78,9 @@ func (e *Exchange) wsDial(ctx context.Context, conn websocket.Connection, privat
 	if private && e.Websocket.CanUseAuthenticatedEndpoints() {
 		var err error
 		if listenKey, err = e.GenerateListenKey(ctx); err != nil {
-			// The manager rolls the public connections back when this one fails, so failing here with the private
-			// channels still enabled would take the market data down on every retry. Carry on without the private
-			// channels instead, as binance does.
-			e.Websocket.SetCanUseAuthenticatedEndpoints(false)
-			log.Errorf(log.WebsocketMgr, "%s: private channels unavailable, no listen key: %v", e.Name, err)
-		} else {
-			conn.SetURL(conn.GetURL() + "?listenKey=" + listenKey)
+			return fmt.Errorf("%w: %w", errNoListenKey, err)
 		}
+		conn.SetURL(conn.GetURL() + "?listenKey=" + listenKey)
 	}
 	if err := conn.Dial(ctx, &gws.Dialer{
 		EnableCompression: true,
@@ -108,7 +103,7 @@ func (e *Exchange) wsDial(ctx context.Context, conn websocket.Connection, privat
 		// The stream closes 60 minutes after creation unless a keepalive is sent; renew this
 		// connection's own key on a timer, but only once the connection is up so a failed dial does
 		// not leak the renewer.
-		go e.keepListenKeyAlive(ctx, conn, listenKey)
+		e.Websocket.Wg.Go(func() { e.keepListenKeyAlive(ctx, conn, listenKey) })
 	}
 	return nil
 }
@@ -127,11 +122,8 @@ const listenKeyCloseTimeout = 5 * time.Second
 // private updates on it. The stream closes 60 minutes after creation unless a keepalive PUT is sent;
 // the PING handler keeps the socket open but does not touch the key. When the renewer stops it closes
 // the key, since the venue caps the listen keys an account may hold and every reconnect mints a new
-// one. The renewer stops when the manager shuts down or its context is cancelled; a connection lost on
-// its own is only noticed at the next renewal tick, so its key is released up to one interval later.
+// one. Retiring the managed socket cancels its context and releases the key.
 func (e *Exchange) keepListenKeyAlive(ctx context.Context, conn websocket.Connection, listenKey string) {
-	e.Websocket.Wg.Add(1)
-	defer e.Websocket.Wg.Done()
 	defer e.releaseListenKey(ctx, listenKey)
 	renew := time.NewTicker(listenKeyKeepAliveInterval)
 	defer renew.Stop()
@@ -142,9 +134,6 @@ func (e *Exchange) keepListenKeyAlive(ctx context.Context, conn websocket.Connec
 		case <-e.Websocket.ShutdownC:
 			return
 		case <-renew.C:
-			// The manager can close one connection without closing ShutdownC: it rolls back the
-			// connections already made when a later one fails. Stop renewing a key whose socket is gone,
-			// so a rolled-back connection does not go on burning one of the account's listen keys.
 			if c, ok := conn.(interface{ IsConnected() bool }); ok && !c.IsConnected() {
 				return
 			}

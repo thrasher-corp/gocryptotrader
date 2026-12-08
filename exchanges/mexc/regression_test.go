@@ -1046,8 +1046,8 @@ func TestKeepListenKeyAliveRenewsEachConnectionsOwnKey(t *testing.T) {
 	}))
 	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
-	go ex.keepListenKeyAlive(ctx, nil, "KEY_A")
-	go ex.keepListenKeyAlive(ctx, nil, "KEY_B")
+	ex.Websocket.Wg.Go(func() { ex.keepListenKeyAlive(ctx, nil, "KEY_A") })
+	ex.Websocket.Wg.Go(func() { ex.keepListenKeyAlive(ctx, nil, "KEY_B") })
 	require.Eventually(t, func() bool {
 		mu.Lock()
 		defer mu.Unlock()
@@ -1084,9 +1084,6 @@ func (c *listenKeyTestConn) Dial(context.Context, *gws.Dialer, http.Header, url.
 func (c *listenKeyTestConn) SetupPingHandler(request.EndpointLimit, websocket.PingHandler) {}
 func (c *listenKeyTestConn) IsConnected() bool                                             { return !c.closed.Load() }
 
-// TestKeepListenKeyAliveStopsWithItsConnection stops renewing a key once its own connection is closed. When
-// a later connection fails, the manager rolls back the ones already made without closing ShutdownC, so a
-// renewer watching only ShutdownC keeps the dead key alive until the next full shutdown.
 func TestKeepListenKeyAliveStopsWithItsConnection(t *testing.T) {
 	prev := listenKeyKeepAliveInterval
 	listenKeyKeepAliveInterval = 5 * time.Millisecond
@@ -1753,11 +1750,7 @@ func TestWebsocketTakesOneListenKeyForThePrivateChannels(t *testing.T) {
 	assert.Equal(t, want, keyed, "each channel should be subscribed once, over a connection with a listen key only if it is private")
 }
 
-// TestWebsocketMintsNoListenKeyWhenAPublicConnectionFails connects through the websocket manager to a local
-// venue that refuses every connection dialled without a listen key. The public connections are made first,
-// so the connect fails before a key is minted: a key minted first would be held after the manager rolls the
-// connect back, until its renewer next wakes, and every retry would mint another.
-func TestWebsocketMintsNoListenKeyWhenAPublicConnectionFails(t *testing.T) {
+func TestWebsocketKeepsPrivateChannelsWhenAPublicConnectionFails(t *testing.T) {
 	t.Parallel()
 	var minted atomic.Int64
 	var upgrader gws.Upgrader
@@ -1780,7 +1773,15 @@ func TestWebsocketMintsNoListenKeyWhenAPublicConnectionFails(t *testing.T) {
 		go func() {
 			defer c.Close()
 			for {
-				if _, _, err := c.ReadMessage(); err != nil {
+				_, msg, err := c.ReadMessage()
+				if err != nil {
+					return
+				}
+				var req WsSubscriptionPayload
+				if json.Unmarshal(msg, &req) == nil && len(req.Params) == 1 {
+					err = c.WriteJSON(&WsSubscriptionResponse{ID: req.ID, Message: req.Params[0]})
+				}
+				if err != nil {
 					return
 				}
 			}
@@ -1803,9 +1804,16 @@ func TestWebsocketMintsNoListenKeyWhenAPublicConnectionFails(t *testing.T) {
 		{Enabled: true, Asset: asset.Spot, Channel: subscription.MyOrdersChannel, Authenticated: true},
 	}
 	// The failed Connect below starts the connection monitor, which retries until the websocket is disabled
-	t.Cleanup(func() { assert.NoError(t, ex.Websocket.Disable(), "Disable should not error") })
-	require.Error(t, ex.Websocket.Connect(t.Context()), "Connect must fail when the venue refuses the public connection")
-	assert.Zero(t, minted.Load(), "no listen key should be minted when a public connection fails")
+	t.Cleanup(func() {
+		assert.NoError(t, ex.Websocket.Disable(), "Disable should not error")
+		if ex.Websocket.IsConnected() {
+			assert.NoError(t, ex.Websocket.Shutdown(), "Shutdown should not error")
+		}
+	})
+	require.ErrorIs(t, ex.Websocket.Connect(t.Context()), gws.ErrBadHandshake, "Connect must report the refused public connection")
+	assert.Equal(t, int64(1), minted.Load(), "the private socket should receive its listen key")
+	_, err := ex.Websocket.GetConnection(privateConnection)
+	require.NoError(t, err, "the private route must remain available")
 }
 
 // TestCreateBatchOrderMarketParameters applies the single-order market rules to each batch entry: no
@@ -2373,15 +2381,17 @@ func TestSubmitOrderReadsBackAMarketOrderWithoutAQuantity(t *testing.T) {
 	assert.ErrorIs(t, err, common.ErrNoResponse, "a null read-back should be reported")
 }
 
-// TestWebsocketKeepsMarketDataWhenNoListenKeyCanBeMinted connects through the websocket manager to a local venue whose
-// listen key endpoint refuses, as it does once an account holds its 60 keys. The public connections are made first and
-// the manager rolls them back when a later one fails, so the market data must not depend on the key.
 func TestWebsocketKeepsMarketDataWhenNoListenKeyCanBeMinted(t *testing.T) {
 	t.Parallel()
-	var publicSubscribed atomic.Int64
+	var publicSubscribed, privateSubscribed atomic.Int64
+	var keysAvailable atomic.Bool
 	var upgrader gws.Upgrader
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.Contains(r.URL.Path, "userDataStream") {
+			if keysAvailable.Load() {
+				_, _ = w.Write([]byte(`{"listenKey":"test-key"}`))
+				return
+			}
 			w.WriteHeader(http.StatusBadRequest)
 			_, _ = w.Write([]byte(`{"code":700003,"msg":"listen key limit reached"}`))
 			return
@@ -2403,6 +2413,8 @@ func TestWebsocketKeepsMarketDataWhenNoListenKeyCanBeMinted(t *testing.T) {
 				}
 				if !strings.Contains(req.Params[0], "@private.") {
 					publicSubscribed.Add(1)
+				} else if r.URL.Query().Get("listenKey") == "test-key" {
+					privateSubscribed.Add(1)
 				}
 				resp, err := json.Marshal(&WsSubscriptionResponse{ID: req.ID, Message: req.Params[0]})
 				if err != nil || c.WriteMessage(gws.TextMessage, resp) != nil {
@@ -2434,13 +2446,14 @@ func TestWebsocketKeepsMarketDataWhenNoListenKeyCanBeMinted(t *testing.T) {
 		}
 		assert.NoError(t, ex.Websocket.Disable(), "Disable should not error")
 	})
-	assert.ErrorIs(t, err, websocket.ErrSubscriptionFailure, "the private channels should be reported as not subscribed")
 	assert.ErrorIs(t, err, errNoListenKey, "the missing listen key should be named")
 	require.True(t, ex.Websocket.IsConnected(), "the websocket must stay connected for the market data")
 	public, err := ex.generatePublicSubscriptions(t.Context())
 	require.NoError(t, err, "generatePublicSubscriptions must not error")
 	assert.Equal(t, int64(len(public)), publicSubscribed.Load(), "every public channel should be subscribed")
-	assert.False(t, ex.Websocket.CanUseAuthenticatedEndpoints(), "the private channels should be left out of later connects")
+	keysAvailable.Store(true)
+	require.Eventually(t, func() bool { return privateSubscribed.Load() > 0 }, 8*time.Second, 10*time.Millisecond, "the private route must subscribe once a key becomes available")
+	assert.Equal(t, int64(len(public)), publicSubscribed.Load(), "private recovery should preserve public subscriptions")
 }
 
 // TestGetAnnouncementsReportsRejectedParameters reports the error MEXC answers a rejected parameter with. A language it

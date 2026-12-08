@@ -993,7 +993,7 @@ func (e *Exchange) CancelAllOrders(ctx context.Context, cancelOrd *order.Cancel)
 			if err != nil {
 				return cancelAllOrdersResponse, err
 			}
-		case e.Websocket.IsConnected() && e.Websocket.CanUseAuthenticatedEndpoints() && e.Websocket.CanUseAuthenticatedWebsocketForWrapper():
+		case e.Websocket.CanUseAuthenticatedRoute(connSpotPrivate):
 			wsResponse, err := e.WsCancelTradeOrders(ctx, pairs.Strings(), []AccountType{AccountType(cancelOrd.AssetType)})
 			for _, wco := range wsResponse {
 				cancelAllOrdersResponse.Status[strconv.FormatUint(wco.OrderID, 10)] = wco.State
