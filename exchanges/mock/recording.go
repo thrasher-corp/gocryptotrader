@@ -27,6 +27,7 @@ var (
 	errMismatchedJSONBodyShape  = errors.New("mismatched JSON body shape")
 	errUnsupportedJSONBodyShape = errors.New("unsupported JSON body shape")
 	errUnexpectedTrailingJSON   = errors.New("unexpected trailing JSON content")
+	errInvalidJSONDocument      = errors.New("invalid JSON document")
 )
 
 // HTTPResponse defines expected response from the end point including request
@@ -39,7 +40,7 @@ type HTTPResponse struct {
 }
 
 // HTTPRecord will record the request and response to a default JSON file for
-// mocking purposes
+// mocking purposes, with credentials and session secrets filtered
 // mockDataSliceLimit defaults to 5
 func HTTPRecord(res *http.Response, service string, respContents []byte, mockDataSliceLimit int) error {
 	if res == nil {
@@ -94,8 +95,11 @@ func HTTPRecord(res *http.Response, service string, respContents []byte, mockDat
 		return err
 	}
 
+	responseItems := items
+	responseItems.sessionSecrets = sessionSecretFields[res.Request.URL.Path]
+
 	var httpResponse HTTPResponse
-	cleanedContents, err := CheckResponsePayload(respContents, items, mockDataSliceLimit)
+	cleanedContents, err := CheckResponsePayload(respContents, responseItems, mockDataSliceLimit)
 	if err != nil {
 		return err
 	}
@@ -135,7 +139,11 @@ func HTTPRecord(res *http.Response, service string, respContents []byte, mockDat
 		httpResponse.BodyParams = string(j)
 
 	default:
-		httpResponse.BodyParams = body
+		// Replay compares the exclusion list's names exactly, so only credential names are filtered
+		httpResponse.BodyParams, err = filterJSONDocument(body, new(Exclusion))
+		if err != nil {
+			return fmt.Errorf("error filtering request body: %w", err)
+		}
 	}
 
 	httpResponse.Headers = GetFilteredHeader(res, items)
@@ -287,25 +295,24 @@ func getJSONBodyShape(body string) jsonBodyShape {
 	}
 }
 
-// GetFilteredHeader filters excluded http headers for insertion into a mock
-// test file
+// GetFilteredHeader returns a copy of the request's http headers with excluded
+// and credential headers blanked for insertion into a mock test file
 func GetFilteredHeader(res *http.Response, items Exclusion) http.Header {
-	for i := range items.Headers {
-		if res.Request.Header.Get(items.Headers[i]) != "" {
-			res.Request.Header.Set(items.Headers[i], "")
+	headers := res.Request.Header.Clone()
+	for name, values := range headers {
+		if len(values) > 0 && (isCredentialName(name) || IsExcluded(name, items.Headers)) {
+			headers[name] = []string{""}
 		}
 	}
-	return res.Request.Header
+	return headers
 }
 
-// GetFilteredURLVals filters excluded url value variables for insertion into a
-// mock test file
+// GetFilteredURLVals filters excluded and credential url value variables for
+// insertion into a mock test file
 func GetFilteredURLVals(vals url.Values, items Exclusion) string {
 	for key := range vals {
-		for i := range items.Variables {
-			if strings.EqualFold(items.Variables[i], key) {
-				vals.Set(key, "")
-			}
+		if isCredentialName(key) || IsExcluded(key, items.Variables) {
+			vals.Set(key, "")
 		}
 	}
 	return vals.Encode()
@@ -361,7 +368,9 @@ func decodeLeadingJSONValue(data []byte, target any) error {
 	return fmt.Errorf("%w: %q", errUnexpectedTrailingJSON, remainder)
 }
 
-// CheckJSON recursively parses json data to retract keywords, quite intensive.
+// CheckJSON recursively parses json data to retract the values of excluded and
+// credential names, including in JSON objects and arrays held in string fields.
+// Credential strings read redactedValue and other excluded strings are blanked
 func CheckJSON(data any, excluded *Exclusion, limit int) (any, error) {
 	if value, ok := data.([]any); ok {
 		sData := []any{}
@@ -402,11 +411,21 @@ func CheckJSON(data any, excluded *Exclusion, limit int) (any, error) {
 	for key, val := range contextValue {
 		switch reflect.ValueOf(val).Kind().String() {
 		case String:
-			if IsExcluded(key, excluded.Variables) {
+			switch {
+			case excluded.redactsField(key):
+				contextValue[key] = redactedValue
+			case IsExcluded(key, excluded.Variables):
 				contextValue[key] = "" // Zero val string
+			default:
+				// A string that only starts like JSON is kept as it is
+				if text, ok := val.(string); ok {
+					if filtered, err := filterJSONDocument(text, excluded); err == nil {
+						contextValue[key] = filtered
+					}
+				}
 			}
 		case Float64:
-			if IsExcluded(key, excluded.Variables) {
+			if excluded.excludesField(key) {
 				contextValue[key] = 0.0 // Zero val float
 			}
 		case Slice:
@@ -418,7 +437,7 @@ func CheckJSON(data any, excluded *Exclusion, limit int) (any, error) {
 			case len(slice) == 0:
 				// Empty slice found
 				contextValue[key] = slice
-			case IsExcluded(key, excluded.Variables):
+			case excluded.excludesField(key):
 				contextValue[key] = nil // Zero val slice
 			default:
 				contextValue[key], err = CheckJSON(slice, excluded, limit)
@@ -447,6 +466,66 @@ func IsExcluded(key string, excludedVars []string) bool {
 		}
 	}
 	return false
+}
+
+// filterJSONDocument returns a JSON object or array with the values of excluded and credential names filtered by
+// CheckJSON, re-encoded only when a value changed, and any other document as it is
+func filterJSONDocument(document string, excluded *Exclusion) (string, error) {
+	if getJSONBodyShape(strings.TrimSpace(document)) == jsonBodyUnknown {
+		return document, nil
+	}
+	var decoded any
+	if err := json.Unmarshal([]byte(document), &decoded); err != nil {
+		return "", fmt.Errorf("%w: %w", errInvalidJSONDocument, err)
+	}
+	filtered, err := CheckJSON(decoded, excluded, 0)
+	if err != nil {
+		return "", err
+	}
+	if reflect.DeepEqual(decoded, filtered) {
+		return document, nil
+	}
+	encoded, err := json.Marshal(filtered)
+	if err != nil {
+		return "", err
+	}
+	return string(encoded), nil
+}
+
+// credentialNameSuffixes are matched against the end of a name in lower case without hyphens or underscores, so
+// X-BAPI-API-KEY, OK-ACCESS-PASSPHRASE, apiSecret, AccessKeyId and refresh_token all match. Token alone is left out, as
+// venues also name currencies and page cursors with it
+var credentialNameSuffixes = []string{"key", "keyid", "secret", "passphrase", "password", "sign", "sig", "signature", "credential", "accesstoken", "refreshtoken", "authorization"}
+
+// credentialNames are matched as written apart from case, as client_id without its underscore would also match the
+// clientId venues send for an order
+var credentialNames = []string{"Authent", "btse-api", "client_id", "proof_id", "tfa", "X-Auth", "X-User"}
+
+var nameSeparators = strings.NewReplacer("-", "", "_", "")
+
+// isCredentialName reports whether a header, parameter or JSON field name carries a credential, a signature or a
+// session secret
+func isCredentialName(name string) bool {
+	if IsExcluded(name, credentialNames) {
+		return true
+	}
+	normalised := strings.ToLower(nameSeparators.Replace(name))
+	return slices.ContainsFunc(credentialNameSuffixes, func(suffix string) bool {
+		return strings.HasSuffix(normalised, suffix)
+	})
+}
+
+// redactedValue replaces the strings of JSON credential fields, so code reading a recorded key or token back still gets
+// one
+const redactedValue = "redacted"
+
+// sessionSecretFields names, by request path, the response fields holding a session secret under a name other responses
+// use for public data, such as a currency named token
+var sessionSecretFields = map[string][]string{
+	"/api/v2/websockets_token/":     {"token"}, // Bitstamp
+	"/v2/subscribe/get_key.do":      {"data"},  // LBank
+	"/api/v1/bullet-private":        {"token"}, // KuCoin
+	"/0/private/GetWebSocketsToken": {"token"}, // Kraken
 }
 
 var (
@@ -482,6 +561,20 @@ var defaultExcludedVariables = []string{
 type Exclusion struct {
 	Headers   []string `json:"headers"`
 	Variables []string `json:"variables"`
+
+	// sessionSecrets names the fields of one endpoint's responses which are redacted like credentials
+	sessionSecrets []string
+}
+
+// redactsField reports whether a JSON field's value is replaced with redactedValue: a credential, apart from key alone,
+// which JSON also uses for currencies and stored files, or one of the exclusion's session secrets
+func (e *Exclusion) redactsField(name string) bool {
+	return (isCredentialName(name) && !strings.EqualFold(name, "key")) || IsExcluded(name, e.sessionSecrets)
+}
+
+// excludesField reports whether a JSON field's value is redacted or blanked
+func (e *Exclusion) excludesField(name string) bool {
+	return e.redactsField(name) || IsExcluded(name, e.Variables)
 }
 
 // getExcludedItems checks to see if the variable is in the exclusion list as to

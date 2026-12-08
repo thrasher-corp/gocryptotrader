@@ -176,5 +176,7 @@ func TestDummyTest(t *testing.T) {
 
 + Recording as above runs in the mock build, so a subtest that runs only when mocked, because its request would change the account, must skip while recording too: `if !mockTests || e.HTTPRecording {`
 
++ Recording blanks credential headers, query parameters and form fields, such as API keys, signatures and passphrases, and writes `redacted` for credentials in JSON request bodies and responses and for the websocket tokens and subscribe keys some endpoints return. Replay ignores those values when matching requests, and a recorded key or token reads `redacted` in tests
+
 {{template "donations" .}}
 {{end}}

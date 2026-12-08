@@ -48,6 +48,13 @@ func TestMatchURLVals(t *testing.T) { //nolint:tparallel // Cases share their ur
 		{"different signs", signVal1, signVal2, true},
 		{"blank api_key against another key", apiKeyVal1, testVal, false},
 		{"blank api_key against a set one", apiKeyVal1, apiKeyVal2, true},
+		{"blank AccessKeyId against a set one", url.Values{"AccessKeyId": {""}}, url.Values{"AccessKeyId": {"replayed-access-key-id"}}, true},
+		{"blank Signature against a set one", url.Values{"Signature": {""}}, url.Values{"Signature": {"replayed-signature"}}, true},
+		{"blank client_secret against a set one", url.Values{"client_secret": {""}}, url.Values{"client_secret": {"replayed-client-secret"}}, true},
+		{"blank passphrase against another key", url.Values{"passphrase": {""}}, testVal, false},
+		{"different clientIds", url.Values{"clientId": {"order-1"}}, url.Values{"clientId": {"order-2"}}, false},
+		{"different tokens", url.Values{"token": {"USDT"}}, url.Values{"token": {"USDC"}}, false},
+		{"different SignatureMethods", url.Values{"SignatureMethod": {"HmacSHA256"}}, url.Values{"SignatureMethod": {"Ed25519"}}, false},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -119,6 +126,19 @@ func TestDeriveURLValsFromJSON(t *testing.T) {
 
 	_, err = DeriveURLValsFromJSONMap([]byte(`{"a":"b",}`))
 	assert.Error(t, err)
+
+	t.Run("credential values are redacted at any depth", func(t *testing.T) {
+		t.Parallel()
+		values, err := DeriveURLValsFromJSONMap([]byte(`{"amount":1.5,"api_key":"placeholder-api-key","clientId":"order-1","params":{"order_id":"1234","sig":"placeholder-signature"},"settings":"{\"perm\":\"read_only\",\"passphrase\":\"placeholder-passphrase\"}"}`))
+		require.NoError(t, err, "DeriveURLValsFromJSONMap must not error")
+		assert.Equal(t, url.Values{
+			"amount":   {"1.5"},
+			"api_key":  {"redacted"},
+			"clientId": {"order-1"},
+			"params":   {`{"order_id":"1234","sig":"redacted"}`},
+			"settings": {`{"passphrase":"redacted","perm":"read_only"}`},
+		}, values, "DeriveURLValsFromJSONMap should redact credential values at any depth")
+	})
 }
 
 var tcs = []uniqueTypesHolder{
@@ -192,6 +212,16 @@ func TestDeriveURLValsFromJSONArray(t *testing.T) {
 			assert.True(t, MatchURLVals(values[i], val), "MatchURLVals should be true")
 		})
 	}
+
+	t.Run("credential values are redacted in objects and arrays", func(t *testing.T) {
+		t.Parallel()
+		values, err := DeriveURLValsFromJSONArray([]byte(`[{"apiKey":"placeholder-api-key","symbol":"BTC_USDT"},["ETH_USDT",{"sig":"placeholder-signature"}]]`))
+		require.NoError(t, err, "DeriveURLValsFromJSONArray must not error")
+		assert.Equal(t, []url.Values{
+			{"apiKey": {"redacted"}, "symbol": {"BTC_USDT"}},
+			{"0": {"ETH_USDT"}, "1": {`{"sig":"redacted"}`}},
+		}, values, "DeriveURLValsFromJSONArray should redact credential values")
+	})
 }
 
 func TestDeriveURLValsFromJSONArrayOfScalars(t *testing.T) {
@@ -247,4 +277,11 @@ func TestDeriveURLValsFromJSONArrayAsMap(t *testing.T) {
 	assert.Equal(t, "true", value.Get("0"), "bool should be formatted as string")
 	assert.Equal(t, "1.5", value.Get("1"), "float64 should be formatted as string")
 	assert.Equal(t, "hello", value.Get("2"), "string value should be stored correctly")
+
+	t.Run("credential values are redacted", func(t *testing.T) {
+		t.Parallel()
+		value, err := DeriveURLValsFromJSONArrayAsMap([]byte(`[{"sign":"placeholder-sign","symbol":"BTC_USDT"},"ETH_USDT"]`))
+		require.NoError(t, err, "DeriveURLValsFromJSONArrayAsMap must not error")
+		assert.Equal(t, url.Values{"0": {`{"sign":"redacted","symbol":"BTC_USDT"}`}, "1": {"ETH_USDT"}}, value, "DeriveURLValsFromJSONArrayAsMap should redact credential values")
+	})
 }

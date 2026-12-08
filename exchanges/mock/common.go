@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 )
 
@@ -15,7 +16,8 @@ var (
 	errJSONMapPayloadMustBeArray  = errors.New("json map payload must be an array")
 )
 
-// MatchURLVals matches url.Value query strings
+// MatchURLVals matches url.Value query strings, comparing only the presence of
+// credential names, whose values recordings filter, and of nonces and timestamps
 func MatchURLVals(v1, v2 url.Values) bool {
 	if len(v1) != len(v2) {
 		return false
@@ -26,7 +28,7 @@ func MatchURLVals(v1, v2 url.Values) bool {
 	}
 
 	for key, val := range v1 {
-		if key == "nonce" || key == "signature" || key == "sign" || key == "timestamp" || key == "tonce" || key == "key" || key == "api_key" { // delta values
+		if key == "nonce" || key == "timestamp" || key == "tonce" || isCredentialName(key) { // delta values
 			if _, ok := v2[key]; !ok {
 				return false
 			}
@@ -75,7 +77,8 @@ func DeriveURLValsFromJSONArray(payload []byte) ([]url.Values, error) {
 	return vals, nil
 }
 
-// DeriveURLValsFromJSONMap gets url vals from a map[string]string encoded JSON body
+// DeriveURLValsFromJSONMap gets url vals from a map[string]string encoded JSON body,
+// with credential values redacted at any depth, as recordings redact them
 func DeriveURLValsFromJSONMap(payload []byte) (url.Values, error) {
 	vals := url.Values{}
 	if len(payload) == 0 {
@@ -88,8 +91,16 @@ func DeriveURLValsFromJSONMap(payload []byte) (url.Values, error) {
 	if err := json.Unmarshal(payload, &intermediary); err != nil {
 		return nil, err
 	}
+	filtered, err := CheckJSON(intermediary, new(Exclusion), 0)
+	if err != nil {
+		return nil, err
+	}
+	fields, ok := filtered.(map[string]any)
+	if !ok {
+		return nil, common.GetTypeAssertError("map[string]any", filtered)
+	}
 
-	for k, v := range intermediary {
+	for k, v := range fields {
 		switch val := v.(type) {
 		case string:
 			vals.Add(k, val)
@@ -112,7 +123,8 @@ func DeriveURLValsFromJSONMap(payload []byte) (url.Values, error) {
 }
 
 // DeriveURLValsFromJSONArrayAsMap converts a JSON array into url.Values,
-// using indices as keys and stringified values
+// using indices as keys and stringified values, with credential values redacted
+// at any depth, as recordings redact them
 func DeriveURLValsFromJSONArrayAsMap(payload []byte) (url.Values, error) {
 	vals := url.Values{}
 	if len(payload) == 0 {
@@ -125,8 +137,16 @@ func DeriveURLValsFromJSONArrayAsMap(payload []byte) (url.Values, error) {
 	if err := json.Unmarshal(payload, &intermediary); err != nil {
 		return nil, err
 	}
+	filtered, err := CheckJSON(intermediary, new(Exclusion), 0)
+	if err != nil {
+		return nil, err
+	}
+	elements, ok := filtered.([]any)
+	if !ok {
+		return nil, common.GetTypeAssertError("[]any", filtered)
+	}
 
-	for k, v := range intermediary {
+	for k, v := range elements {
 		switch val := v.(type) {
 		case string:
 			vals.Add(strconv.Itoa(k), val)
