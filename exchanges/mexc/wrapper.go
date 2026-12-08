@@ -74,12 +74,8 @@ func (e *Exchange) SetDefaults() {
 				MultiChainWithdrawals: true,
 				AutoPairUpdates:       true,
 			},
-			// The spot websocket carries market data and account pushes only; orders are placed over REST.
-			// Subscribe and Unsubscribe are left off, so a flush reconnects from scratch: the websocket
-			// manager records a connection's subscriptions only when its subscriber returns no error, and
-			// the venue refuses a duplicate subscription, so updating a partly refused connection in place
-			// would strand the channels it accepted. The incremental flush can be enabled once the manager
-			// keeps partial registrations.
+			// Orders use REST. A spot websocket refresh opens new sockets for added channels and
+			// replaces sockets that own removed channels. Partly accepted batches keep their sockets.
 			WebsocketCapabilities: protocol.Features{
 				TickerFetching:         true,
 				OrderbookFetching:      true,

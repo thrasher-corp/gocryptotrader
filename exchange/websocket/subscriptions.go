@@ -581,6 +581,10 @@ func (m *Manager) scaleConnectionsToSubscriptions(ctx context.Context, ws *webso
 				continue
 			}
 			if err := m.createConnectAndSubscribe(ctx, ws, toConnect); err != nil {
+				if !m.features.Subscribe {
+					// A static refresh must dial again on retry. Release sockets that accepted no channels.
+					m.closeEmptyConnections(ws)
+				}
 				return err
 			}
 		}
@@ -590,43 +594,41 @@ func (m *Manager) scaleConnectionsToSubscriptions(ctx context.Context, ws *webso
 		}
 	}
 
-	// Clean up any connections that have no subscriptions left to reduce resource usage
+	m.closeEmptyConnections(ws)
+	return nil
+}
+
+// closeEmptyConnections removes empty sockets from this setup and closes their transports.
+func (m *Manager) closeEmptyConnections(ws *websocket) {
 	connections := m.snapshotManagedConnections(ws)
-	clean := make([]Connection, 0, len(connections))
-	stale := make([]Connection, 0, len(connections))
+	if len(connections) == 0 {
+		return
+	}
+	stores := make(map[Connection]*subscription.Store, len(connections))
 	for _, conn := range connections {
-		if conn.Subscriptions().Len() != 0 {
-			clean = append(clean, conn)
-			continue
-		}
-		stale = append(stale, conn)
+		stores[conn] = conn.Subscriptions()
 	}
-	if len(stale) == 0 {
-		return nil
-	}
-	staleSet := make(map[Connection]struct{}, len(stale))
-	for _, conn := range stale {
-		staleSet[conn] = struct{}{}
-	}
+
+	// Check ownership under the same lock as acknowledgements. A socket can gain a
+	// subscription while another connection is returning its store.
+	var stale []Connection
 	m.connectionManagerMu.Lock()
-	for _, conn := range stale {
-		delete(m.connections, conn)
-	}
-	clean = clean[:0]
-	for _, conn := range ws.connections {
-		if _, ok := staleSet[conn]; ok {
-			continue
+	ws.connections = slices.DeleteFunc(ws.connections, func(conn Connection) bool {
+		store, inspected := stores[conn]
+		if !inspected || store.Len() != 0 {
+			return false
 		}
-		clean = append(clean, conn)
-	}
-	ws.connections = clean
+		delete(m.connections, conn)
+		stale = append(stale, conn)
+		return true
+	})
 	m.connectionManagerMu.Unlock()
+
 	for _, conn := range stale {
 		if err := conn.Shutdown(); err != nil {
 			log.Warnf(log.WebsocketMgr, "%v websocket: failed to shutdown connection: %v", m.exchangeName, err)
 		}
 	}
-	return nil
 }
 
 // ResubscribeFromConnection unsubscribes and resubscribes to a subscription on a connection

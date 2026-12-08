@@ -681,6 +681,61 @@ func TestFlushChannels(t *testing.T) {
 	t.Parallel()
 
 	for _, tc := range []struct {
+		name          string
+		acceptPartial bool
+		wantSockets   int
+	}{
+		{name: "rejecting an added static subscription repeatedly", wantSockets: 1},
+		{name: "partly accepted static batch", acceptPartial: true, wantSockets: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				url, dialer, _ := newConnectionCountingServer(t)
+				m := newRetryTestManager(t, true, url, dialer)
+				m.trafficTimeout = time.Hour
+				m.MaxSubscriptionsPerConnection = 2
+				m.features.Subscribe, m.features.Unsubscribe = false, false
+				ws := m.connectionManager[0]
+				require.NoError(t, m.Connect(t.Context()), "the original channel must connect")
+				initial := m.snapshotManagedConnections(ws)
+				require.Len(t, initial, 1, "one original socket must be available")
+
+				accepted := &subscription.Subscription{Channel: "accepted"}
+				desired := subscription.List{{Channel: "test"}, {Channel: "rejected"}}
+				if tc.acceptPartial {
+					desired = append(desired, accepted)
+				}
+				ws.setup.GenerateSubscriptions = func(context.Context) (subscription.List, error) { return desired, nil }
+				var attempts []Connection
+				ws.setup.Subscriber = func(_ context.Context, conn Connection, batch subscription.List) error {
+					attempts = append(attempts, conn)
+					if slices.Contains(batch, accepted) {
+						if err := m.AddSuccessfulSubscriptions(conn, accepted); err != nil {
+							return err
+						}
+					}
+					return errSubscriptionRejected
+				}
+				for range 2 {
+					require.ErrorIs(t, m.FlushChannels(t.Context()), errSubscriptionRejected, "each refresh must report the rejected channel")
+				}
+				current := m.snapshotManagedConnections(ws)
+				require.Len(t, current, tc.wantSockets, "only sockets with accepted channels must remain")
+				assert.Same(t, initial[0], current[0], "the original socket should survive")
+				require.Len(t, attempts, 2, "each static refresh must attempt one new socket")
+				if tc.acceptPartial {
+					assert.Same(t, attempts[0], current[1], "the first batch should retain its socket")
+					assert.Same(t, accepted, current[1].Subscriptions().Get(accepted), "the first batch should own its accepted channel")
+				}
+				rejected, ok := attempts[1].(*connection)
+				require.True(t, ok, "the second attempt must use a managed socket")
+				assert.False(t, rejected.IsConnected(), "the fully rejected socket should be shut down")
+			})
+		})
+	}
+
+	for _, tc := range []struct {
 		name        string
 		subscribe   bool
 		unsubscribe bool
@@ -1000,8 +1055,9 @@ func TestFlushChannels(t *testing.T) {
 					dropSocket := func() {
 						conn, err := ws.GetConnection("dropped")
 						require.NoError(t, err, "the route must have an active socket before the fault")
-						require.NoError(t, conn.Shutdown(), "the test socket must disconnect")
-						ws.ReadMessageErrors <- errConnectionFault
+						socket, ok := conn.(*connection)
+						require.True(t, ok, "the route must use a managed connection")
+						require.NoError(t, socket.Connection.Close(), "closing the transport must fault the reader")
 					}
 					dropSocket()
 					lost, restored := reports()
@@ -1663,6 +1719,34 @@ func TestScaleConnectionsToSubscriptions(t *testing.T) {
 		assert.Equal(t, 1, conn0.subscriptions.Len(), "conn0 should not gain the logical sub")
 		assert.Equal(t, 2, conn1.subscriptions.Len(), "conn1 should own both subB and logical")
 	})
+}
+
+func TestCloseEmptyConnections(t *testing.T) {
+	t.Parallel()
+
+	t.Run("acknowledgement during cleanup retains its socket", func(t *testing.T) {
+		t.Parallel()
+		m := NewManager()
+		m.useMultiConnectionManagement = true
+		ws := &websocket{subscriptions: subscription.NewStore()}
+		first := &fakeConnection{subscriptions: subscription.NewStore()}
+		second := &fakeConnection{subscriptions: subscription.NewStore()}
+		m.trackConnection(first, ws)
+		m.trackConnection(second, ws)
+		accepted := &subscription.Subscription{Channel: "accepted"}
+		second.subscriptionsHook = func() {
+			require.NoError(t, m.AddSuccessfulSubscriptions(first, accepted), "the first socket must accept its channel")
+		}
+
+		m.closeEmptyConnections(ws)
+
+		require.Equal(t, []Connection{first}, ws.connections, "the acknowledged socket must remain managed")
+		assert.False(t, first.shutdownCalled, "the acknowledged socket should remain open")
+		assert.True(t, second.shutdownCalled, "the empty socket should close")
+		assert.Same(t, ws, m.connections[first], "the acknowledged socket should remain registered")
+		assert.Same(t, accepted, first.subscriptions.Get(accepted), "the acknowledged socket should retain its channel")
+		assert.Same(t, accepted, ws.subscriptions.Get(accepted), "the setup should retain the acknowledged channel")
+	})
 
 	t.Run("Cleanup Removes Empty Connections", func(t *testing.T) {
 		t.Parallel()
@@ -1685,8 +1769,7 @@ func TestScaleConnectionsToSubscriptions(t *testing.T) {
 		m.connections[emptyConn] = ws
 		m.connections[activeConn] = ws
 
-		// No incoming/sub changes; trigger only cleanup logic
-		require.NoError(t, m.scaleConnectionsToSubscriptions(t.Context(), ws, nil))
+		m.closeEmptyConnections(ws)
 
 		assert.True(t, emptyConn.shutdownCalled)
 		assert.False(t, activeConn.shutdownCalled)
@@ -1725,7 +1808,7 @@ func TestScaleConnectionsToSubscriptions(t *testing.T) {
 		m.connections[emptyConn] = ws
 		m.connections[activeConn] = ws
 
-		require.NoError(t, m.scaleConnectionsToSubscriptions(t.Context(), ws, nil))
+		m.closeEmptyConnections(ws)
 
 		assert.True(t, emptyConn.shutdownCalled)
 		assert.False(t, activeConn.shutdownCalled)
