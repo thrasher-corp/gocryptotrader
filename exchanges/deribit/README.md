@@ -161,6 +161,10 @@ other channels take their options from the subscription's parameters:
 + `group`, with 1, 10 or 20 levels, subscribes a grouped orderbook, whose prices it groups, such as by `none` or `5`;
   an instrument's orderbook is kept from one book channel, so a second one for it, plain or grouped, is refused
 
+An enabled orderbook subscription in the configuration whose levels are set to a nonzero value other than 1, 10 or 20,
+such as 5, is treated as one without levels, which selects the ungrouped book, and a warning is logged at setup.
+Qualifying the channel of an otherwise valid one made in code at such levels returns `subscription.ErrInvalidLevel`.
+
 Subscriptions are held by their qualified channel, so channels differing only by a parameter, such as two indexes, are
 held apart. The websocket manager's `SubscribeToChannels` checks a request for duplicates before Deribit qualifies its
 channels, comparing their channel, asset, pairs, levels and interval but not their parameters, so subscribe to a second

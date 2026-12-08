@@ -1,9 +1,11 @@
 package deribit
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"io"
+	"math"
 	"net/http"
 	"slices"
 	"strconv"
@@ -1308,6 +1310,95 @@ func TestGenerateSubscriptionsWhileFlushing(t *testing.T) {
 	require.NoError(t, ex.Websocket.Shutdown(), "Shutdown must not error")
 }
 
+func TestResetUnsupportedBookDepths(t *testing.T) {
+	// Not parallel, nor are its subtests: the warnings are read through the process-wide log hook
+	perp := currency.NewPairWithDelimiter("BTC", "PERPETUAL", currency.DashDelimiter)
+	ethPerp := currency.NewPairWithDelimiter("ETH", "PERPETUAL", currency.DashDelimiter)
+	cases := []struct {
+		name          string
+		channel       string
+		asset         asset.Item
+		pairs         currency.Pairs
+		interval      kline.Interval
+		authenticated bool
+		levels        int
+		group         any
+		reset         bool
+	}{
+		{name: "orderbook for every asset at levels 5", channel: subscription.OrderbookChannel, asset: asset.All, levels: 5, reset: true},
+		{name: "orderbook for futures at levels 5", channel: subscription.OrderbookChannel, asset: asset.Futures, levels: 5, reset: true},
+		{name: "book for every asset at levels 5", channel: ChannelBook, asset: asset.All, levels: 5, reset: true},
+		{name: "book for futures at levels 5", channel: ChannelBook, asset: asset.Futures, levels: 5, reset: true},
+		{name: "book for spot at levels 5", channel: ChannelBook, asset: asset.Spot, levels: 5, reset: true},
+		{name: "book for a pair at levels 5", channel: ChannelBook, asset: asset.Futures, pairs: currency.Pairs{perp}, levels: 5, reset: true},
+		{name: "book for two pairs at levels 5", channel: ChannelBook, asset: asset.Futures, pairs: currency.Pairs{perp, ethPerp}, levels: 5, reset: true},
+		{name: "raw book at levels 5", channel: ChannelBook, asset: asset.Futures, interval: kline.Raw, authenticated: true, levels: 5, reset: true},
+		{name: "book at 1s at levels 5", channel: ChannelBook, asset: asset.All, interval: kline.ThousandMilliseconds, levels: 5, reset: true},
+		{name: "book grouped by none at levels 5", channel: ChannelBook, asset: asset.All, levels: 5, group: "none", reset: true},
+		{name: "book grouped by the number 5 at levels 5", channel: ChannelBook, asset: asset.All, levels: 5, group: float64(5), reset: true},
+		{name: "book with an unsupported group at levels 5", channel: ChannelBook, asset: asset.All, levels: 5, group: "3", reset: true},
+		{name: "book without levels", channel: ChannelBook, asset: asset.All},
+		{name: "book at levels 1", channel: ChannelBook, asset: asset.All, levels: 1},
+		{name: "book at levels 2", channel: ChannelBook, asset: asset.All, levels: 2, reset: true},
+		{name: "book at levels 9", channel: ChannelBook, asset: asset.All, levels: 9, reset: true},
+		{name: "book at levels 10", channel: ChannelBook, asset: asset.All, levels: 10},
+		{name: "book at levels 11", channel: ChannelBook, asset: asset.All, levels: 11, reset: true},
+		{name: "book at levels 19", channel: ChannelBook, asset: asset.All, levels: 19, reset: true},
+		{name: "book at levels 20", channel: ChannelBook, asset: asset.All, levels: 20},
+		{name: "book at levels 21", channel: ChannelBook, asset: asset.All, levels: 21, reset: true},
+		{name: "book at levels 100", channel: ChannelBook, asset: asset.All, levels: 100, reset: true},
+		{name: "book at negative levels", channel: ChannelBook, asset: asset.All, levels: -1, reset: true},
+		{name: "book at levels math.MinInt+10", channel: ChannelBook, asset: asset.All, levels: math.MinInt + 10, reset: true},
+		{name: "ticker at levels 5", channel: subscription.TickerChannel, asset: asset.All, levels: 5},
+		{name: "ticker for a pair at levels 5", channel: subscription.TickerChannel, asset: asset.Futures, pairs: currency.Pairs{perp}, levels: 5},
+		{name: "unknown channel at levels 5", channel: "bogus", asset: asset.All, levels: 5},
+	}
+	configured := make(subscription.List, len(cases))
+	original := make(subscription.List, len(cases))
+	expected := make(subscription.List, len(cases))
+	var warnings []logEntry
+	for i, tc := range cases {
+		interval := cmp.Or(tc.interval, kline.HundredMilliseconds)
+		group := cmp.Or(tc.group, "5")
+		configured[i] = &subscription.Subscription{Enabled: true, Channel: tc.channel, Asset: tc.asset, Pairs: tc.pairs, Interval: interval, Authenticated: tc.authenticated, Levels: tc.levels, Params: map[string]any{"group": group}}
+		original[i] = &subscription.Subscription{Enabled: true, Channel: tc.channel, Asset: tc.asset, Pairs: slices.Clone(tc.pairs), Interval: interval, Authenticated: tc.authenticated, Levels: tc.levels, Params: map[string]any{"group": group}}
+		if tc.reset {
+			expected[i] = &subscription.Subscription{Enabled: true, Channel: tc.channel, Asset: tc.asset, Pairs: slices.Clone(tc.pairs), Interval: interval, Authenticated: tc.authenticated, Params: map[string]any{"group": group}}
+			warnings = append(warnings, logEntry{header: "[WARN]", message: "Deribit " + tc.channel + " subscription for asset " + tc.asset.String() + ": levels " + strconv.Itoa(tc.levels) + " is unsupported, as a grouped book sends 1, 10 or 20 levels; using the default, the ungrouped book"})
+		}
+	}
+	inputs := slices.Clone(configured)
+	ex := new(Exchange)
+	ex.Name = "Deribit"
+	logs := captureLogs(t)
+	reset := ex.resetUnsupportedBookDepths(configured)
+	assert.Equal(t, warnings, logs(), "resetUnsupportedBookDepths should log one warning for each book it resets, in order, naming its levels and the default it uses")
+	require.Len(t, reset, len(cases), "resetUnsupportedBookDepths must return every subscription")
+	for i, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Same(t, inputs[i], configured[i], "resetUnsupportedBookDepths should leave the configured list as it was")
+			assert.Equal(t, original[i], inputs[i], "resetUnsupportedBookDepths should leave the configured subscription as it was")
+			if !tc.reset {
+				assert.Same(t, inputs[i], reset[i], "resetUnsupportedBookDepths should keep the subscription")
+				return
+			}
+			assert.NotSame(t, inputs[i], reset[i], "resetUnsupportedBookDepths should copy the subscription it resets")
+			assert.Equal(t, expected[i], reset[i], "resetUnsupportedBookDepths should subscribe the ungrouped book otherwise as configured")
+			reset[i].Params["group"] = "changed"
+			for j := range reset[i].Pairs {
+				reset[i].Pairs[j] = currency.EMPTYPAIR
+			}
+			assert.Equal(t, original[i], inputs[i], "changing the copy resetUnsupportedBookDepths returns should leave the configured subscription as it was")
+		})
+	}
+
+	t.Run("nil subscription", func(t *testing.T) {
+		loggedBefore := len(logs())
+		assert.Equal(t, subscription.List{nil}, ex.resetUnsupportedBookDepths(subscription.List{nil}), "resetUnsupportedBookDepths should keep a nil subscription")
+		assert.Len(t, logs(), loggedBefore, "resetUnsupportedBookDepths should log nothing for a nil subscription")
+	})
+}
+
 func TestIsSpotKindTrades(t *testing.T) {
 	t.Parallel()
 	spot := currency.NewPairWithDelimiter("ETH", "BTC", currency.UnderscoreDelimiter)
@@ -1498,6 +1589,10 @@ func TestQualifyInstrumentChannel(t *testing.T) {
 		{name: "book", sub: &subscription.Subscription{Channel: ChannelBook, Interval: kline.HundredMilliseconds}, exp: "book.BTC-PERPETUAL.100ms"},
 		{name: "grouped book", sub: &subscription.Subscription{Channel: ChannelBook, Interval: kline.HundredMilliseconds, Levels: 20}, exp: "book.BTC-PERPETUAL.none.20.100ms"},
 		{name: "book at an unsupported depth", sub: &subscription.Subscription{Channel: ChannelBook, Interval: kline.HundredMilliseconds, Levels: 5}, err: subscription.ErrInvalidLevel},
+		{name: "book at an unsupported depth between those sent", sub: &subscription.Subscription{Channel: ChannelBook, Interval: kline.HundredMilliseconds, Levels: 11}, err: subscription.ErrInvalidLevel},
+		{name: "book at negative levels", sub: &subscription.Subscription{Channel: ChannelBook, Interval: kline.HundredMilliseconds, Levels: -1}, err: subscription.ErrInvalidLevel},
+		{name: "book deeper than those sent", sub: &subscription.Subscription{Channel: ChannelBook, Interval: kline.HundredMilliseconds, Levels: 100}, err: subscription.ErrInvalidLevel},
+		{name: "book grouped by 5 at an unsupported depth", sub: &subscription.Subscription{Channel: ChannelBook, Interval: kline.HundredMilliseconds, Levels: 5, Params: map[string]any{"group": "5"}}, err: subscription.ErrInvalidLevel},
 		{name: "book with an unsupported group", sub: &subscription.Subscription{Channel: ChannelBook, Interval: kline.HundredMilliseconds, Levels: 1, Params: map[string]any{"group": "3"}}, err: errChannelParameter},
 		{name: "raw book unauthenticated", sub: &subscription.Subscription{Channel: ChannelBook, Interval: kline.Raw}, err: errChannelNeedsAuthentication},
 		{name: "raw book authenticated", sub: &subscription.Subscription{Channel: ChannelBook, Interval: kline.Raw, Authenticated: true}, exp: "book.BTC-PERPETUAL.raw"},
@@ -1730,10 +1825,17 @@ func TestSubscribe(t *testing.T) {
 		}
 	})
 
+	perp := currency.NewPairWithDelimiter("BTC", "PERPETUAL", currency.DashDelimiter)
+	t.Run("book at levels Deribit does not send", func(t *testing.T) {
+		t.Parallel()
+		book := &subscription.Subscription{Channel: subscription.OrderbookChannel, Asset: asset.Futures, Pairs: currency.Pairs{perp}, Interval: kline.HundredMilliseconds, Levels: 5}
+		assert.ErrorIs(t, ex.Subscribe(t.Context(), conn, subscription.List{book}), subscription.ErrInvalidLevel, "Subscribe should refuse a book set in code at levels Deribit does not send")
+		assert.Nil(t, heldSubscription(ex, "book.BTC-PERPETUAL.100ms"), "Subscribe should not subscribe the ungrouped book instead")
+	})
+
 	if !mockTests {
 		return
 	}
-	perp := currency.NewPairWithDelimiter("BTC", "PERPETUAL", currency.DashDelimiter)
 	plainBook := func() *subscription.Subscription {
 		return &subscription.Subscription{Channel: subscription.OrderbookChannel, Asset: asset.Futures, Pairs: currency.Pairs{perp}, Interval: kline.HundredMilliseconds}
 	}

@@ -208,6 +208,7 @@ func (e *Exchange) Setup(exch *config.Exchange) error {
 	if err != nil {
 		return err
 	}
+	e.Features.Subscriptions = e.resetUnsupportedBookDepths(e.Features.Subscriptions)
 	wsURL, err := e.API.Endpoints.GetURL(exchange.WebsocketSpot)
 	if err != nil {
 		return err

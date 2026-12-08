@@ -32,6 +32,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	testutils "github.com/thrasher-corp/gocryptotrader/internal/testing/utils"
+	gctlog "github.com/thrasher-corp/gocryptotrader/log"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
@@ -109,6 +110,47 @@ func setupTestExchangeFromConfig(ex *Exchange, exchCfg *config.Exchange) error {
 	// releases it
 	ex.Accounts = accounts.MustNewAccounts(ex)
 	return ex.Setup(exchCfg)
+}
+
+type logEntry struct{ header, message string }
+
+// captureLogs captures the messages logged to the exchange sublogger until the test ends, headed as the test
+// configuration's logging heads them, and returns a function listing those captured so far. Messages to other
+// subloggers are logged as usual: the websocket goroutines an earlier test can leave running, such as a heartbeat
+// request's, log to the websocket sublogger. The log hook and logger are process-wide, so a test capturing logs must not
+// run in parallel. Cleanup sets the logger back up as the package's tests run it, from the test configuration's logging
+// without headers or a bot name
+func captureLogs(t *testing.T) func() []logEntry {
+	t.Helper()
+	root, err := testutils.RootPathFromCWD()
+	require.NoError(t, err, "RootPathFromCWD must not error")
+	cfg := &config.Config{}
+	require.NoError(t, cfg.LoadConfig(filepath.Join(root, "testdata", "configtest.json"), true), "LoadConfig must not error")
+	require.NoError(t, gctlog.SetupGlobalLogger("", false), "SetupGlobalLogger must not error")
+	var mu sync.Mutex
+	var logged []logEntry
+	gctlog.SetCustomLogHook(func(header, subLoggerName string, a ...any) bool {
+		if subLoggerName != "EXCHANGE" {
+			return false
+		}
+		mu.Lock()
+		logged = append(logged, logEntry{header: header, message: fmt.Sprint(a...)})
+		mu.Unlock()
+		return true
+	})
+	t.Cleanup(func() {
+		gctlog.SetCustomLogHook(nil)
+		// SetupGlobalLogger takes the headers from the global logging config, so setting up from one without them clears
+		// the headers before the test configuration's logging is applied again
+		assert.NoError(t, gctlog.SetGlobalLogConfig(&gctlog.Config{Output: "stdout", Level: "INFO|WARN|DEBUG|ERROR"}), "SetGlobalLogConfig should not error")
+		assert.NoError(t, gctlog.SetupGlobalLogger("", false), "SetupGlobalLogger should not error")
+		assert.NoError(t, gctlog.SetGlobalLogConfig(&cfg.Logging), "SetGlobalLogConfig should not error for the test configuration's logging")
+	})
+	return func() []logEntry {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(logged)
+	}
 }
 
 // newTestServerExchange returns an exchange, with placeholder credentials, whose REST requests the handler serves, for

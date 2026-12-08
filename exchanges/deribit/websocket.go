@@ -184,6 +184,9 @@ var websocketStandardChannels = map[string]string{
 	subscription.MyAccountChannel: ChannelUserPortfolio,
 }
 
+// groupedBookDepths are the levels Deribit sends a grouped book at
+var groupedBookDepths = []int{1, 10, 20}
+
 // websocketChannelsByLength lists the channel names longest first, so a notification's channel is matched to the most
 // specific name it starts with
 var websocketChannelsByLength = func() []string {
@@ -513,6 +516,21 @@ func (e *Exchange) generateSubscriptions(ctx context.Context) (subscription.List
 	return slices.DeleteFunc(subs, e.isUnstreamedSubscription), nil
 }
 
+// resetUnsupportedBookDepths returns configured subscriptions with each book at levels Deribit does not send set to the
+// default, the ungrouped book, logging a warning for each; such a book is copied, so the configuration keeps its levels
+func (e *Exchange) resetUnsupportedBookDepths(subs subscription.List) subscription.List {
+	reset := slices.Clone(subs)
+	for i, s := range reset {
+		if name, err := websocketChannelName(s); err != nil || name != ChannelBook || s.Levels == 0 || slices.Contains(groupedBookDepths, s.Levels) {
+			continue
+		}
+		log.Warnf(log.ExchangeSys, "%s %s subscription for asset %s: levels %d is unsupported, as a grouped book sends 1, 10 or 20 levels; using the default, the ungrouped book", e.Name, s.Channel, s.Asset, s.Levels)
+		reset[i] = s.Clone()
+		reset[i].Levels = 0
+	}
+	return reset
+}
+
 // expandSubscriptions qualifies subscriptions' channels and keys each by its qualified channel. A subscription already
 // qualified comes back as it is, and may be held, so it is keyed only when it is not keyed by its qualified channel
 // already, as the subscription store reads a held subscription's key without its lock
@@ -653,9 +671,7 @@ func qualifyInstrumentChannel(sub *subscription.Subscription, a asset.Item, pair
 		if err != nil {
 			return "", err
 		}
-		switch sub.Levels {
-		case 1, 10, 20:
-		default:
+		if !slices.Contains(groupedBookDepths, sub.Levels) {
 			return "", fmt.Errorf("%w: %d, as a grouped book sends 1, 10 or 20 levels", subscription.ErrInvalidLevel, sub.Levels)
 		}
 		qualified += "." + group + "." + strconv.Itoa(sub.Levels)

@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"net/http"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -40,6 +42,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/ticker"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/trade"
+	testutils "github.com/thrasher-corp/gocryptotrader/internal/testing/utils"
 	"github.com/thrasher-corp/gocryptotrader/portfolio/withdraw"
 	"github.com/thrasher-corp/gocryptotrader/types"
 	"github.com/thrasher-corp/gocryptotrader/types/decimal"
@@ -4702,8 +4705,7 @@ func TestAuthenticateWebsocket(t *testing.T) {
 	assert.ErrorIs(t, newTestExchange(t).AuthenticateWebsocket(t.Context()), websocket.ErrNotConnected, "AuthenticateWebsocket should error without a connection")
 }
 
-func TestSetup(t *testing.T) {
-	t.Parallel()
+func TestSetup(t *testing.T) { //nolint:tparallel // Its saved orderbook depths case reads what Setup logs to the exchange sublogger through the process-wide log hook, so it runs serially while the parallel tests, which log there too, wait
 	t.Run("connection failure", func(t *testing.T) {
 		t.Parallel()
 		exchCfg, err := testExchangeConfigCopy()
@@ -4740,5 +4742,207 @@ func TestSetup(t *testing.T) {
 		defaultURL, err := ex.API.Endpoints.GetURL(exchange.RestFutures)
 		require.NoError(t, err, "GetURL must not error")
 		assert.Equal(t, apiURL, defaultURL, "Setup should keep the default REST URL")
+	})
+
+	t.Run("saved orderbook depths", func(t *testing.T) {
+		// Not parallel: Setup's warnings are read through the process-wide log hook
+		root, err := testutils.RootPathFromCWD()
+		require.NoError(t, err, "RootPathFromCWD must not error")
+		logs := captureLogs(t)
+		type savedBook struct {
+			channel  string
+			asset    asset.Item
+			pairs    currency.Pairs
+			interval kline.Interval
+			levels   int
+			params   map[string]any
+			suffix   string
+			reset    bool
+		}
+		type savedCase struct {
+			name                    string
+			books                   []savedBook
+			websocketDisabled       bool
+			verbose                 bool
+			autoPairUpdatesDisabled bool
+		}
+		btcPerp := currency.NewPairWithDelimiter("BTC", "PERPETUAL", currency.DashDelimiter)
+		ethPerp := currency.NewPairWithDelimiter("ETH", "PERPETUAL", currency.DashDelimiter)
+		channels := []string{subscription.OrderbookChannel, ChannelBook}
+		scopes := []asset.Item{asset.All, asset.Futures}
+		depths := []struct {
+			name   string
+			levels int
+			suffix string
+			reset  bool
+		}{
+			{name: "without levels", suffix: ".100ms"},
+			{name: "at levels 1", levels: 1, suffix: ".none.1.100ms"},
+			{name: "at levels 5", levels: 5, suffix: ".100ms", reset: true},
+			{name: "at levels 10", levels: 10, suffix: ".none.10.100ms"},
+			{name: "at levels 20", levels: 20, suffix: ".none.20.100ms"},
+		}
+		others := []savedCase{
+			{name: "orderbook grouped by none at levels 5", books: []savedBook{{channel: subscription.OrderbookChannel, asset: asset.Futures, interval: kline.HundredMilliseconds, levels: 5, params: map[string]any{"group": "none"}, suffix: ".100ms", reset: true}}},
+			{name: "orderbook grouped by the number 5 at levels 5", books: []savedBook{{channel: subscription.OrderbookChannel, asset: asset.Futures, interval: kline.HundredMilliseconds, levels: 5, params: map[string]any{"group": float64(5)}, suffix: ".100ms", reset: true}}},
+			{name: "orderbook grouped by the number 5 at levels 10", books: []savedBook{{channel: subscription.OrderbookChannel, asset: asset.Futures, interval: kline.HundredMilliseconds, levels: 10, params: map[string]any{"group": float64(5)}, suffix: ".5.10.100ms"}}},
+			{name: "orderbook at 1s at levels 5", books: []savedBook{{channel: subscription.OrderbookChannel, asset: asset.Futures, interval: kline.ThousandMilliseconds, levels: 5, suffix: ".agg2", reset: true}}},
+			{name: "two books at unsupported levels", books: []savedBook{
+				{channel: subscription.OrderbookChannel, asset: asset.Futures, interval: kline.HundredMilliseconds, levels: 5, suffix: ".100ms", reset: true},
+				{channel: ChannelBook, asset: asset.Options, interval: kline.HundredMilliseconds, levels: 7, suffix: ".100ms", reset: true},
+			}},
+			{name: "two futures orderbooks for different pairs at unsupported levels", books: []savedBook{
+				{channel: subscription.OrderbookChannel, asset: asset.Futures, pairs: currency.Pairs{btcPerp}, interval: kline.HundredMilliseconds, levels: 5, suffix: ".100ms", reset: true},
+				{channel: subscription.OrderbookChannel, asset: asset.Futures, pairs: currency.Pairs{ethPerp}, interval: kline.HundredMilliseconds, levels: 7, suffix: ".100ms", reset: true},
+			}},
+			{name: "orderbook at levels 5 with the websocket disabled", websocketDisabled: true, books: []savedBook{{channel: subscription.OrderbookChannel, asset: asset.All, interval: kline.HundredMilliseconds, levels: 5, suffix: ".100ms", reset: true}}},
+			{name: "orderbook at levels 5 with verbose logging", verbose: true, books: []savedBook{{channel: subscription.OrderbookChannel, asset: asset.Futures, interval: kline.HundredMilliseconds, levels: 5, suffix: ".100ms", reset: true}}},
+			{name: "orderbook at levels 5 without automatic pair updates", autoPairUpdatesDisabled: true, books: []savedBook{{channel: subscription.OrderbookChannel, asset: asset.Futures, interval: kline.HundredMilliseconds, levels: 5, suffix: ".100ms", reset: true}}},
+		}
+		cases := make([]savedCase, 0, len(channels)*len(scopes)*len(depths)+len(others))
+		for _, channel := range channels {
+			for _, a := range scopes {
+				for _, depth := range depths {
+					cases = append(cases, savedCase{
+						name:  channel + " for " + a.String() + " " + depth.name,
+						books: []savedBook{{channel: channel, asset: a, interval: kline.HundredMilliseconds, levels: depth.levels, suffix: depth.suffix, reset: depth.reset}},
+					})
+				}
+			}
+		}
+		cases = append(cases, others...)
+		// Setup may change the exchange's websocket support, so the books expected come from that of an exchange not set up
+		defaults := new(Exchange)
+		defaults.SetDefaults()
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				// Not parallel: each case reads the warnings its own Setup logs through the shared hook
+				cfg := &config.Config{}
+				require.NoError(t, cfg.LoadConfig(filepath.Join(root, "testdata", "configtest.json"), true), "LoadConfig must not error")
+				exchCfg, err := cfg.GetExchangeConfig("Deribit")
+				require.NoError(t, err, "GetExchangeConfig must not error")
+				subs := exchCfg.Features.Subscriptions
+				bookAt := slices.IndexFunc(subs, func(s *subscription.Subscription) bool { return s.Channel == subscription.OrderbookChannel })
+				require.NotEqual(t, -1, bookAt, "the test config must subscribe Deribit's orderbooks")
+				tickerAt := slices.IndexFunc(subs, func(s *subscription.Subscription) bool { return s.Channel == subscription.TickerChannel })
+				require.NotEqual(t, -1, tickerAt, "the test config must subscribe Deribit's tickers")
+				subs[tickerAt].Asset = asset.Futures
+				subs[tickerAt].Pairs = currency.Pairs{ethPerp}
+				booksAt := make(map[int]savedBook, len(tc.books))
+				for i, b := range tc.books {
+					s := &subscription.Subscription{Enabled: true, Channel: b.channel, Asset: b.asset, Pairs: b.pairs, Interval: b.interval, Levels: b.levels, Params: maps.Clone(b.params)}
+					if i == 0 {
+						subs[bookAt] = s
+						booksAt[bookAt] = b
+						continue
+					}
+					booksAt[len(subs)] = b
+					subs = append(subs, s)
+				}
+				subs = append(subs, &subscription.Subscription{Channel: ChannelBook, Asset: asset.FutureCombo, Interval: kline.HundredMilliseconds, Levels: 5})
+				exchCfg.Features.Subscriptions = subs
+				exchCfg.Features.Enabled.Websocket = !tc.websocketDisabled
+				exchCfg.Verbose = tc.verbose
+				exchCfg.Features.Enabled.AutoPairUpdates = !tc.autoPairUpdatesDisabled
+				path := filepath.Join(t.TempDir(), "config.json")
+				require.NoError(t, cfg.SaveConfigToFile(path), "SaveConfigToFile must not error")
+
+				saved := &config.Config{}
+				require.NoError(t, saved.LoadConfig(path, true), "LoadConfig must not error for the saved configuration")
+				exchCfg, err = saved.GetExchangeConfig("Deribit")
+				require.NoError(t, err, "GetExchangeConfig must not error for the saved configuration")
+				require.Len(t, exchCfg.Features.Subscriptions, len(subs), "the saved configuration must hold every subscription")
+				configured := slices.Clone(exchCfg.Features.Subscriptions)
+				savedSubs, err := json.Marshal(configured)
+				require.NoError(t, err, "Marshal must not error for the saved subscriptions")
+				var expSubs subscription.List
+				var expWarnings []logEntry
+				for i, s := range exchCfg.Features.Subscriptions {
+					b, isBook := booksAt[i]
+					if isBook {
+						require.Equalf(t, b.levels, s.Levels, "the saved configuration must hold the %s book's levels", b.asset)
+					}
+					switch {
+					case !s.Enabled:
+					case isBook && b.reset:
+						expSubs = append(expSubs, &subscription.Subscription{Enabled: true, Channel: b.channel, Asset: b.asset, Pairs: slices.Clone(s.Pairs), Interval: b.interval, Params: maps.Clone(b.params)})
+						expWarnings = append(expWarnings, logEntry{header: "[WARN]", message: "Deribit " + b.channel + " subscription for asset " + b.asset.String() + ": levels " + strconv.Itoa(b.levels) + " is unsupported, as a grouped book sends 1, 10 or 20 levels; using the default, the ungrouped book"})
+					default:
+						expSubs = append(expSubs, s)
+					}
+				}
+				var expBooks []string
+				for _, b := range tc.books {
+					if len(b.pairs) != 0 {
+						for _, p := range b.pairs {
+							expBooks = append(expBooks, ChannelBook+"."+formatPairString(b.asset, p)+b.suffix)
+						}
+						continue
+					}
+					for _, a := range exchCfg.CurrencyPairs.GetAssetTypes(true) {
+						if !defaults.IsAssetWebsocketSupported(a) || (b.asset != asset.All && a != b.asset) {
+							continue
+						}
+						pairs, err := exchCfg.CurrencyPairs.GetPairs(a, true)
+						require.NoErrorf(t, err, "GetPairs must not error for the saved %s pairs", a)
+						for _, p := range pairs {
+							expBooks = append(expBooks, ChannelBook+"."+formatPairString(a, p)+b.suffix)
+						}
+					}
+				}
+				require.NotEmpty(t, expBooks, "the test config must enable pairs for the books' assets")
+
+				loggedBefore := len(logs())
+				ex := new(Exchange)
+				require.NoError(t, setupTestExchangeFromConfig(ex, exchCfg), "setupTestExchangeFromConfig must not error")
+				warnings := slices.DeleteFunc(logs()[loggedBefore:], func(entry logEntry) bool { return entry.header == "[INFO]" || entry.header == "[DEBUG]" })
+				if len(expWarnings) == 0 {
+					assert.Empty(t, warnings, "Setup should log no warning or error for saved books at levels Deribit sends")
+				} else {
+					assert.Equal(t, expWarnings, warnings, "Setup should log one warning for each saved book at unsupported levels, naming its levels and the default it uses")
+				}
+
+				assert.Equal(t, !tc.websocketDisabled, ex.Websocket.IsEnabled(), "Setup should enable the websocket as saved")
+				assert.Equal(t, !tc.websocketDisabled, exchCfg.Features.Enabled.Websocket, "Setup should leave the saved websocket setting as saved")
+				require.Len(t, exchCfg.Features.Subscriptions, len(configured), "Setup must keep every subscription in the configuration")
+				for i, s := range configured {
+					assert.Samef(t, s, exchCfg.Features.Subscriptions[i], "Setup should keep the configuration's %s subscription", s.Channel)
+				}
+				require.Len(t, ex.Features.Subscriptions, len(expSubs), "Setup must keep every enabled saved subscription")
+				for i, exp := range expSubs {
+					if slices.Contains(configured, exp) {
+						assert.Samef(t, exp, ex.Features.Subscriptions[i], "Setup should keep the saved %s subscription", exp.Channel)
+					} else {
+						assert.Equalf(t, exp, ex.Features.Subscriptions[i], "Setup should subscribe the saved %s ungrouped, otherwise as saved", exp.Channel)
+					}
+				}
+
+				// Recording that Deribit routes no spot pair to Coinbase Exchange keeps generating from requesting instruments
+				_, err = ex.tradablePairs(asset.Spot, nil)
+				require.NoError(t, err, "tradablePairs must not error")
+				generated, err := ex.generateSubscriptions(t.Context())
+				require.NoError(t, err, "generateSubscriptions must not error")
+				setupSubs, err := json.Marshal(exchCfg.Features.Subscriptions)
+				require.NoError(t, err, "Marshal must not error for the configuration's subscriptions after Setup")
+				assert.JSONEq(t, string(savedSubs), string(setupSubs), "Setup and generating the subscriptions should leave the saved configuration's subscriptions as saved")
+				var books, tickers []string
+				for _, s := range generated {
+					switch {
+					case strings.HasPrefix(s.QualifiedChannel, ChannelBook+"."):
+						books = append(books, s.QualifiedChannel)
+					case strings.HasPrefix(s.QualifiedChannel, ChannelTicker+"."):
+						tickers = append(tickers, s.QualifiedChannel)
+					}
+				}
+				assert.ElementsMatch(t, expBooks, books, "generateSubscriptions should subscribe each pair's book at the saved levels, or ungrouped for levels Deribit does not send")
+				assert.Equal(t, []string{"ticker.ETH-PERPETUAL.100ms"}, tickers, "generateSubscriptions should subscribe the ticker for its saved pair alone")
+
+				if b := tc.books[0]; b.reset {
+					ex.Features.Subscriptions = subscription.List{{Enabled: true, Channel: b.channel, Asset: b.asset, Interval: b.interval, Levels: b.levels, Params: maps.Clone(b.params)}}
+					_, err = ex.generateSubscriptions(t.Context())
+					assert.ErrorIs(t, err, subscription.ErrInvalidLevel, "generateSubscriptions should refuse a book set in code at levels Deribit does not send")
+				}
+			})
+		}
 	})
 }
