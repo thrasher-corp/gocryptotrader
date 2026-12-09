@@ -7,7 +7,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/core"
 	"github.com/thrasher-corp/gocryptotrader/currency"
-	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
+	"github.com/thrasher-corp/gocryptotrader/exchange/sharedtestvalues"
 )
 
 func TestGetCryptoDepositAddress(t *testing.T) { //nolint:tparallel // top-level parallel is safe; the cases send their requests through the package exchange in order

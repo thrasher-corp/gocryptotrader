@@ -68,9 +68,9 @@ However, we welcome pull requests for any exchange which does not match this cri
 + Portfolio management tool; fetches balances from supported exchanges and allows for custom address tracking.
 + Basic event trigger system.
 + OHLCV/Candle retrieval support. See [OHLCV](./docs/OHLCV.md).
-+ Recent and historic trade processing. See [trades](./exchanges/trade/README.md).
++ Recent and historic trade processing. See [trades](./exchange/trade/README.md).
 + Backtesting application. An event-driven backtesting tool to test and iterate trading strategies using historical or custom data. See [backtester](./backtester/README.md).
-+ Exchange HTTP mock testing. See [mock](./exchanges/mock/README.md).
++ Exchange HTTP mock testing. See [mock](./exchange/mock/README.md).
 + Exchange multichain deposits and withdrawals for specific exchanges. See [multichain transfer support](./docs/MULTICHAIN_TRANSFER_SUPPORT.md).
 + BSON support for `currency.Code`, `currency.Pair`, `asset.Item`, `margin.Type`, `decimal.Decimal` and the order `Side`, `Type`, `Status` and `TimeInForce` types, so structs that hold them in named fields, such as `order.Detail`, can be stored and read back. Decimals are stored as Decimal128, which holds up to 34 significant digits, and [Decimal handling](#decimal-handling) lists the udecimal build's other limits. Only the v2 [BSON driver](https://pkg.go.dev/go.mongodb.org/mongo-driver/v2/bson) is supported.
 
