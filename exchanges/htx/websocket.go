@@ -26,21 +26,18 @@ import (
 )
 
 func (e *Exchange) wsHandleData(ctx context.Context, conn websocket.Connection, respRaw []byte) error {
+	if err := common.NilGuard(conn); err != nil {
+		return err
+	}
 	if id, err := jsonparser.GetString(respRaw, "id"); err == nil {
 		if operation, channel, ok := strings.Cut(id, ":"); ok && (operation == wsSubOp || operation == wsUnsubOp) {
 			return e.wsHandleSubscriptionResponse(conn, operation, channel, respRaw)
 		}
-		var matched bool
-		if conn != nil {
-			matched = conn.IncomingWithData(id, respRaw)
-		} else {
-			matched = e.Websocket.Match.IncomingWithData(id, respRaw)
-		}
-		if matched {
+		if conn.IncomingWithData(id, respRaw) {
 			return nil
 		}
 	}
-	if cid, err := jsonparser.GetString(respRaw, "cid"); err == nil && conn != nil && conn.IncomingWithData(cid, respRaw) {
+	if cid, err := jsonparser.GetString(respRaw, "cid"); err == nil && conn.IncomingWithData(cid, respRaw) {
 		return nil
 	}
 
@@ -97,12 +94,7 @@ func (e *Exchange) wsHandleData(ctx context.Context, conn websocket.Connection, 
 	}
 
 	if channel, err := jsonparser.GetString(respRaw, "ch"); err == nil {
-		var s *subscription.Subscription
-		if conn == nil {
-			s = e.Websocket.GetSubscription(channel)
-		} else {
-			s = e.Websocket.GetSubscription(wsSubscriptionKey{ExactKey: &subscription.ExactKey{Subscription: &subscription.Subscription{QualifiedChannel: channel}}, connection: conn})
-		}
+		s := e.Websocket.GetSubscription(wsSubscriptionKey{ExactKey: &subscription.ExactKey{Subscription: &subscription.Subscription{QualifiedChannel: channel}}, connection: conn})
 		if s == nil {
 			return fmt.Errorf("%w: %q", subscription.ErrNotFound, channel)
 		}
@@ -453,18 +445,12 @@ func isExpiredDeliveryContract(pair currency.Pair, now time.Time) bool {
 	return err == nil && !now.Before(delivery.Add(8*time.Hour))
 }
 
-// getWebsocketConnection resolves legacy subscription calls onto the asset-specific connection.
+// getWebsocketConnection resolves subscription calls onto the asset-specific connection.
 func (e *Exchange) getWebsocketConnection(sub *subscription.Subscription) (websocket.Connection, error) {
 	switch sub.Asset {
 	case asset.Spot:
 		if sub.Authenticated {
-			if e.Websocket.AuthConn != nil {
-				return e.Websocket.AuthConn, nil
-			}
 			return e.Websocket.GetConnection(exchange.WebsocketPrivate)
-		}
-		if e.Websocket.Conn != nil {
-			return e.Websocket.Conn, nil
 		}
 		return e.Websocket.GetConnection(exchange.WebsocketSpot)
 	case asset.Futures:
