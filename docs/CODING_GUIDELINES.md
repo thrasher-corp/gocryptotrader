@@ -53,6 +53,13 @@ relaying them to `DataHandler`. Do not relay a ticker that fails processing.
 For batches, relay the successfully processed entries and report any failures.
 Never relay an empty batch.
 
+For REST ticker endpoints that return an entire market, cache valid tickers for
+the available pairs before publishing notifications for enabled pairs. Skip
+locked or crossed quotes on disabled pairs and report quote validation errors
+on enabled pairs. Report a full notification queue as a delivery failure after
+the cache refresh. When the available list would exceed the endpoint's request
+limits, request the enabled pairs.
+
 ### Endpoint Organisation
 
 - Implement API endpoints in the order they are presented in the API documentation to maintain alignment with the source.

@@ -1,6 +1,7 @@
 package ticker
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log"
@@ -519,6 +520,78 @@ func TestProcessBatch(t *testing.T) {
 	})
 }
 
+func TestProcessRESTBatch(t *testing.T) {
+	t.Parallel()
+	exchange := t.Name()
+	enabled := currency.NewBTCUSD()
+	disabled := currency.NewPair(currency.ETH, currency.USD)
+	for _, pair := range []currency.Pair{enabled, disabled} {
+		require.NoError(t, ProcessTicker(&Price{ExchangeName: exchange, Pair: pair, AssetType: asset.Spot, Last: 1}), "the initial ticker must be cached")
+	}
+	pipe, err := SubscribeToExchangeTickers(exchange)
+	require.NoError(t, err, "the exchange ticker stream must subscribe")
+	t.Cleanup(func() { assert.NoError(t, pipe.Release(), "the ticker stream should be released") })
+	batch := []Price{
+		{ExchangeName: exchange, Pair: disabled, AssetType: asset.Spot, Last: 2},
+		{ExchangeName: exchange, Pair: enabled, AssetType: asset.Spot, Last: 3},
+	}
+
+	// A publication to this invalid route fails if the disabled ticker is sent to the dispatcher.
+	mapKey := key.NewExchangeAssetPair(strings.ToLower(exchange), asset.Spot, disabled)
+	service.mu.Lock()
+	service.Tickers[mapKey].Assoc = []uuid.UUID{uuid.Nil()}
+	service.mu.Unlock()
+
+	require.NoError(t, ProcessRESTBatch(batch, currency.Pairs{enabled}), "the refresh must succeed without publishing the disabled pair")
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	select {
+	case data := <-pipe.Channel():
+		published, ok := data.(*Price)
+		require.True(t, ok, "the subscriber must receive a ticker")
+		assert.Equal(t, enabled, published.Pair, "the stream should receive the enabled pair")
+		for _, want := range batch {
+			got, err := GetTicker(exchange, want.Pair, asset.Spot)
+			require.NoError(t, err, "the batch ticker must be stored by the time a notification arrives")
+			assert.Equal(t, want.Last, got.Last, "the cache should reflect the latest value")
+		}
+	case <-ctx.Done():
+		t.Fatal("the enabled ticker must be published before the deadline")
+	}
+}
+
+func TestProcessRESTBatchInvalidQuotes(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		bid  float64
+		err  error
+	}{
+		{name: "locked", bid: 2, err: ErrBidEqualsAsk},
+		{name: "crossed", bid: 3, err: errBidGreaterThanAsk},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			exchange := t.Name()
+			valid := currency.NewBTCUSD()
+			invalid := currency.NewPair(currency.ETH, currency.USD)
+			batch := []Price{
+				{ExchangeName: exchange, Pair: invalid, AssetType: asset.Spot, Last: 2, Bid: tc.bid, Ask: 2},
+				{ExchangeName: exchange, Pair: valid, AssetType: asset.Spot, Last: 3},
+			}
+			require.NoError(t, ProcessRESTBatch(batch, currency.Pairs{valid}), "a disabled pair's invalid quote must not fail the refresh")
+			_, err := GetTicker(exchange, invalid, asset.Spot)
+			assert.ErrorIs(t, err, ErrTickerNotFound, "the invalid quote should stay out of the cache")
+
+			batch[1].Last = 4
+			assert.ErrorIs(t, ProcessRESTBatch(batch, currency.Pairs{valid, invalid}), tc.err, "an enabled pair's invalid quote should be reported")
+			stored, err := GetTicker(exchange, valid, asset.Spot)
+			require.NoError(t, err, "the later valid quote must still be cached")
+			assert.Equal(t, 4.0, stored.Last, "the cache should reflect the later valid quote")
+		})
+	}
+}
+
 func TestValidateTicker(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -557,14 +630,14 @@ func TestServiceStore(t *testing.T) {
 	}
 	p := &Price{ExchangeName: t.Name(), Pair: currency.NewBTCUSD(), AssetType: asset.Spot, Last: 100}
 	s.mu.Lock()
-	ids, err := s.store(p)
+	ids, err := s.store(p, true)
 	s.mu.Unlock()
 	require.NoError(t, err, "store must create a ticker")
 	assert.Empty(t, ids, "a newly created ticker should not publish")
 
 	p.Last = 200
 	s.mu.Lock()
-	ids, err = s.store(p)
+	ids, err = s.store(p, true)
 	s.mu.Unlock()
 	require.NoError(t, err, "store must update an existing ticker")
 	require.Len(t, ids, 2, "an existing ticker must publish to its exchange and pair IDs")
@@ -573,7 +646,7 @@ func TestServiceStore(t *testing.T) {
 
 	failed := &Service{Tickers: make(map[key.ExchangeAssetPair]*Ticker), Exchange: make(map[string]uuid.UUID)}
 	failed.mu.Lock()
-	_, err = failed.store(p)
+	_, err = failed.store(p, true)
 	failed.mu.Unlock()
 	assert.ErrorIs(t, err, common.ErrNilPointer, "store should report an ID allocation failure")
 }

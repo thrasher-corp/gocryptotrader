@@ -158,6 +158,7 @@ func (e *Exchange) updateTickers(ctx context.Context, a asset.Item) (currency.Pa
 		return nil, err
 	}
 
+	prices := make([]ticker.Price, 0, len(enabledPairs))
 	var missingPairs currency.Pairs
 	for i := range enabledPairs {
 		fPair, err := e.FormatExchangeCurrency(enabledPairs[i], a)
@@ -171,7 +172,7 @@ func (e *Exchange) updateTickers(ctx context.Context, a asset.Item) (currency.Pa
 		}
 
 		resultCurr := result[curr]
-		err = ticker.ProcessTicker(&ticker.Price{
+		prices = append(prices, ticker.Price{
 			Pair:         enabledPairs[i],
 			Last:         resultCurr.Last,
 			Ask:          resultCurr.Sell,
@@ -184,9 +185,9 @@ func (e *Exchange) updateTickers(ctx context.Context, a asset.Item) (currency.Pa
 			AssetType:    a,
 			LastUpdated:  resultCurr.Updated.Time(),
 		})
-		if err != nil {
-			return nil, err
-		}
+	}
+	if err := e.ProcessRESTTickers(a, prices); err != nil {
+		return nil, err
 	}
 	if len(missingPairs) != 0 {
 		return missingPairs, fmt.Errorf("%w: %s %s omitted pairs %s", ticker.ErrTickerNotFound, e.Name, a, missingPairs)
