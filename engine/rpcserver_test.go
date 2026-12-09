@@ -6640,15 +6640,19 @@ func TestRPCStatusCode(t *testing.T) {
 	}
 }
 
-// cancelExchange records the cancels it is sent, runs onCancel while it handles each, and answers them with cancelErr,
-// and answers a cancel all without its parameter with the error given, as Kucoin's and Poloniex's wrappers refuse one
-// with common.ErrNilPointer
+// cancelExchange records the cancels it is sent, runs onCancel while it handles each, and answers them with cancelErr.
+// It counts and records the cancel-all requests it is sent, so tests can tell whether and how a request reached it, and
+// answers them with cancelAllErr or, without one, with cancelAllStatus, each order's result in the venue's own wording,
+// which the server should count and pass on unchanged
 type cancelExchange struct {
 	exchange.IBotExchange
-	cancelAllErr error
-	cancelErr    error
-	cancelled    []string
-	onCancel     func()
+	cancelAllErr    error
+	cancelAllStatus map[string]string
+	cancelErr       error
+	cancelled       []string
+	cancelAll       *order.Cancel
+	cancelAllCalls  int
+	onCancel        func()
 }
 
 func (e *cancelExchange) CancelOrder(_ context.Context, c *order.Cancel) error {
@@ -6660,18 +6664,22 @@ func (e *cancelExchange) CancelOrder(_ context.Context, c *order.Cancel) error {
 }
 
 func (e *cancelExchange) CancelAllOrders(_ context.Context, c *order.Cancel) (order.CancelAllResponse, error) {
-	if c == nil && e.cancelAllErr != nil {
+	e.cancelAllCalls++
+	e.cancelAll = c
+	if e.cancelAllErr != nil {
 		return order.CancelAllResponse{}, e.cancelAllErr
 	}
-	return order.CancelAllResponse{Status: map[string]string{"1": order.Cancelled.String()}}, nil
+	return order.CancelAllResponse{Status: e.cancelAllStatus}, nil
 }
 
 // newCancelServer returns a server whose exchange records cancels, and whose order manager holds the orders given and
-// runs when started is set
+// runs when started is set. The exchange lists a spot pair beside BTC/USD that it does not enable, as cancelling every
+// order of an asset must not depend on which of its pairs are enabled
 func newCancelServer(t *testing.T, cancelAllErr error, started bool, tracked ...string) (*RPCServer, *cancelExchange) {
 	t.Helper()
 	setup := NewExchangeManager()
-	b := newFakeExchange(t, setup, map[asset.Item]currency.Pairs{asset.Spot: {currency.NewBTCUSD()}})
+	b := newFakeExchange(t, setup, map[asset.Item]currency.Pairs{asset.Spot: {currency.NewBTCUSD(), currency.NewPair(currency.LTC, currency.USD)}})
+	b.CurrencyPairs.Pairs[asset.Spot].Enabled = currency.Pairs{currency.NewBTCUSD()}
 	base, err := setup.GetExchangeByName(b.Name)
 	require.NoError(t, err, "GetExchangeByName must not error")
 	exch := &cancelExchange{IBotExchange: base, cancelAllErr: cancelAllErr}
@@ -6783,30 +6791,55 @@ func TestRPCServerCancelAllOrders(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name         string
+		nilRequest   bool
 		exchange     string
+		assetType    string
+		cancelled    map[string]string
 		cancelAllErr error
+		wantErr      error
 		wantCode     codes.Code
+		wantCount    int64
 	}{
-		{name: "exchange taking a cancel all without parameters", wantCode: codes.OK},
-		{name: "exchange refusing a cancel all without parameters", cancelAllErr: common.ErrNilPointer, wantCode: codes.Unknown},
-		{name: "exchange without a cancel all", cancelAllErr: common.ErrFunctionNotSupported, wantCode: codes.Unimplemented},
-		{name: "exchange refusing with a pair it cannot find", cancelAllErr: currency.ErrPairNotFound, wantCode: codes.Unknown},
-		{name: "unknown exchange", exchange: "unknown", wantCode: codes.NotFound},
+		{name: "exchange cancelling the asset's one order", assetType: "spot", cancelled: map[string]string{"1": "cancelled"}, wantCode: codes.OK, wantCount: 1},
+		{name: "exchange cancelling the asset's two orders", assetType: "spot", cancelled: map[string]string{"1": "cancelled", "2": "cancelled"}, wantCode: codes.OK, wantCount: 2},
+		{name: "exchange failing a cancel all", assetType: "spot", cancelAllErr: errExpectedTestError, wantErr: errExpectedTestError, wantCode: codes.Unknown},
+		{name: "exchange refusing a cancel all", assetType: "spot", cancelAllErr: common.ErrNilPointer, wantErr: common.ErrNilPointer, wantCode: codes.Unknown},
+		{name: "exchange without a cancel all", assetType: "spot", cancelAllErr: common.ErrFunctionNotSupported, wantErr: common.ErrFunctionNotSupported, wantCode: codes.Unimplemented},
+		{name: "exchange refusing with a pair it cannot find", assetType: "spot", cancelAllErr: currency.ErrPairNotFound, wantErr: currency.ErrPairNotFound, wantCode: codes.Unknown},
+		{name: "nil request", nilRequest: true, wantErr: errInvalidArguments, wantCode: codes.InvalidArgument},
+		{name: "request without an asset", wantErr: asset.ErrNotSupported, wantCode: codes.InvalidArgument},
+		{name: "unknown exchange", exchange: "unknown", assetType: "spot", wantErr: ErrExchangeNotFound, wantCode: codes.NotFound},
+		{name: "asset the exchange does not trade", assetType: "futures", wantErr: currency.ErrAssetNotFound, wantCode: codes.InvalidArgument},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			s, exch := newCancelServer(t, tc.cancelAllErr, true)
-			resp, err := s.CancelAllOrders(t.Context(), &gctrpc.CancelAllOrdersRequest{Exchange: cmp.Or(tc.exchange, exch.GetName())})
-			if tc.wantCode == codes.OK {
-				require.NoError(t, err, "CancelAllOrders must not error")
-				assert.Equal(t, int64(1), resp.Count, "CancelAllOrders should count the cancelled orders")
+			// The order manager stays stopped, as a cancel all goes to the exchange without it
+			s, exch := newCancelServer(t, tc.cancelAllErr, false)
+			exch.cancelAllStatus = tc.cancelled
+			var req *gctrpc.CancelAllOrdersRequest
+			if !tc.nilRequest {
+				req = &gctrpc.CancelAllOrdersRequest{Exchange: cmp.Or(tc.exchange, exch.GetName()), AssetType: tc.assetType}
+			}
+			resp, err := s.CancelAllOrders(t.Context(), req)
+			if tc.wantErr != nil && tc.cancelAllErr == nil {
+				assert.ErrorIs(t, err, tc.wantErr, "CancelAllOrders should reject the request")
+				assert.Equal(t, tc.wantCode, rpcStatusCode(err), "CancelAllOrders should report its own checks as a request problem")
+				assert.Zero(t, exch.cancelAllCalls, "a rejected request should not reach the exchange")
 				return
 			}
-			require.Error(t, err, "CancelAllOrders must error")
-			if tc.cancelAllErr != nil {
-				assert.ErrorIs(t, err, tc.cancelAllErr, "CancelAllOrders should return the exchange's error")
+			assert.Equal(t, 1, exch.cancelAllCalls, "the exchange should receive one cancel all")
+			assert.Equal(t, &order.Cancel{Exchange: exch.GetName(), AssetType: asset.Spot}, exch.cancelAll, "the exchange should receive the asset to cancel")
+			if tc.wantErr != nil {
+				assert.ErrorIs(t, err, tc.wantErr, "CancelAllOrders should return the exchange's error")
+				assert.Equal(t, tc.wantCode, rpcStatusCode(err), "CancelAllOrders should report a request problem only for its own checks")
+				return
 			}
-			assert.Equal(t, tc.wantCode, rpcStatusCode(err), "CancelAllOrders should report a request problem only for its own checks")
+			require.NoError(t, err, "CancelAllOrders must not error")
+			exp := &gctrpc.CancelAllOrdersResponse{
+				Orders: []*gctrpc.Orders{{Exchange: exch.GetName(), OrderStatus: tc.cancelled}},
+				Count:  tc.wantCount,
+			}
+			assert.Equal(t, exp, resp, "CancelAllOrders should report every cancelled order")
 		})
 	}
 
@@ -6815,12 +6848,23 @@ func TestRPCServerCancelAllOrders(t *testing.T) {
 		for _, target := range requestErrors(t) {
 			t.Run(target.Error(), func(t *testing.T) {
 				t.Parallel()
-				s, exch := newCancelServer(t, fmt.Errorf("venue reply: %w", target), true)
-				_, err := s.CancelAllOrders(t.Context(), &gctrpc.CancelAllOrdersRequest{Exchange: exch.GetName()})
+				s, exch := newCancelServer(t, fmt.Errorf("venue reply: %w", target), false)
+				_, err := s.CancelAllOrders(t.Context(), &gctrpc.CancelAllOrdersRequest{Exchange: exch.GetName(), AssetType: asset.Spot.String()})
 				require.ErrorIsf(t, err, target, "CancelAllOrders must return the exchange's error %v", target)
 				assert.Equalf(t, codes.Unknown, rpcStatusCode(err), "CancelAllOrders should answer Unknown for the exchange's error %v", target)
+				assert.Equalf(t, 1, exch.cancelAllCalls, "the exchange should receive one cancel all for its error %v", target)
 			})
 		}
+	})
+
+	t.Run("no pair filter", func(t *testing.T) {
+		t.Parallel()
+		fields := (&gctrpc.CancelAllOrdersRequest{}).ProtoReflect().Descriptor().Fields()
+		names := make([]string, fields.Len())
+		for i := range names {
+			names[i] = string(fields.Get(i).Name())
+		}
+		assert.Equal(t, []string{"exchange", "asset_type"}, names, "the request should carry only an exchange and an asset, as exchanges such as Gemini cancel every order whatever pair is given")
 	})
 }
 
