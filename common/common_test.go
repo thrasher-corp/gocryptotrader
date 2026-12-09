@@ -159,7 +159,11 @@ func TestIsValidCryptoAddress(t *testing.T) {
 		{"Valid LTC", "3CDJNfdWX8m2NwuGUV3nhXHXEeLygMXoAj", "lTc", nil},
 		{"Invalid LTC (starts with N)", "NCDJNfdWX8m2NwuGUV3nhXHXEeLygMXoAj", "lTc", ErrAddressIsEmptyOrInvalid},
 		{"Valid ETH", "0xb794f5ea0ba39494ce839613fffba74279579268", "eth", nil},
+		{"Valid ETH (EIP-55 mixed case)", "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed", "eth", nil},
+		{"Valid ETH (upper case)", "0x52908400098527886E0F7030069857D2E4169EE7", "eth", nil},
 		{"Invalid ETH (starts with xx)", "xxb794f5ea0ba39494ce839613fffba74279579268", "eth", ErrAddressIsEmptyOrInvalid},
+		{"Invalid ETH (non-hex character)", "0xg794f5ea0ba39494ce839613fffba74279579268", "eth", ErrAddressIsEmptyOrInvalid},
+		{"Invalid ETH (39 hex characters)", "0xb794f5ea0ba39494ce839613fffba7427957926", "eth", ErrAddressIsEmptyOrInvalid},
 		{"Unsupported crypto", "xxb794f5ea0ba39494ce839613fffba74279579268", "wif", ErrUnsupportedCryptocurrency},
 		{"Empty address", "", "btc", ErrAddressIsEmptyOrInvalid},
 	}

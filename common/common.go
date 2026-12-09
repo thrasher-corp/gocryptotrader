@@ -223,7 +223,7 @@ func IsValidCryptoAddress(address, crypto string) error {
 	case "ltc":
 		matched, err = regexp.MatchString("^[L3M][a-km-zA-HJ-NP-Z1-9]{25,34}$", address)
 	case "eth":
-		matched, err = regexp.MatchString("^0x[a-km-z0-9]{40}$", address)
+		matched, err = regexp.MatchString("^0x[0-9a-fA-F]{40}$", address)
 	default:
 		return fmt.Errorf("%w: %q", ErrUnsupportedCryptocurrency, crypto)
 	}
