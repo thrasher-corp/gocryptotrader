@@ -166,20 +166,37 @@ func (f fExchange) GetFuturesPositionOrders(_ context.Context, req *futures.Posi
 			Pair:  req.Pairs[i],
 			Orders: []order.Detail{
 				{
+					Exchange:            f.GetName(),
+					Price:               1337,
+					Amount:              1337,
+					ExecutedQuoteAmount: 2674.5,
+					Fee:                 0.25,
+					FeeAsset:            currency.USDT,
+					InternalOrderID:     id,
+					OrderID:             "1337",
+					ClientOrderID:       "1337",
+					Type:                order.Market,
+					Side:                order.Short,
+					Status:              order.Open,
+					AssetType:           req.Asset,
+					Date:                tt,
+					CloseTime:           tt,
+					LastUpdated:         tt,
+					Pair:                req.Pairs[i],
+				},
+				{
 					Exchange:        f.GetName(),
-					Price:           1337,
-					Amount:          1337,
-					Fee:             0.25,
-					FeeAsset:        currency.USDT,
+					Price:           1338,
+					Amount:          2,
+					ExecutedAmount:  1,
+					Fee:             0.5,
 					InternalOrderID: id,
-					OrderID:         "1337",
-					ClientOrderID:   "1337",
+					OrderID:         "1338",
 					Type:            order.Market,
 					Side:            order.Short,
 					Status:          order.Open,
 					AssetType:       req.Asset,
 					Date:            tt,
-					CloseTime:       tt,
 					LastUpdated:     tt,
 					Pair:            req.Pairs[i],
 				},
@@ -2234,6 +2251,29 @@ func TestGetOrders(t *testing.T) {
 	})
 }
 
+func TestGetOrdersOpenVolume(t *testing.T) {
+	t.Parallel()
+	om := OrdersSetup(t)
+	em, ok := om.orderStore.exchangeManager.(*ExchangeManager)
+	require.True(t, ok, "exchange manager must be an *ExchangeManager")
+	exch, err := em.GetExchangeByName(testExchange)
+	require.NoError(t, err, "GetExchangeByName must not error")
+	pair := currency.NewBTCUSD()
+	require.NoError(t, exch.GetBase().CurrencyPairs.StorePairs(asset.Spot, currency.Pairs{pair}, false), "StorePairs must not error")
+	require.NoError(t, exch.GetBase().CurrencyPairs.StorePairs(asset.Spot, currency.Pairs{pair}, true), "StorePairs must not error")
+	s := RPCServer{Engine: &Engine{ExchangeManager: em, OrderManager: om}}
+	resp, err := s.GetOrders(t.Context(), &gctrpc.GetOrdersRequest{
+		Exchange:  testExchange,
+		AssetType: asset.Spot.String(),
+		Pair:      &gctrpc.CurrencyPair{Delimiter: "-", Base: currency.BTC.String(), Quote: currency.USD.String()},
+		StartDate: time.Now().UTC().Add(-2 * time.Hour).Format(common.SimpleTimeFormatWithTimezone),
+		EndDate:   time.Now().UTC().Format(common.SimpleTimeFormatWithTimezone),
+	})
+	require.NoError(t, err, "GetOrders must not error")
+	require.Len(t, resp.Orders, 1, "GetOrders must return the fake exchange's active order")
+	assert.Equal(t, 2.0, resp.Orders[0].OpenVolume, "OpenVolume should be the unfilled quantity when no remainder is reported")
+}
+
 func TestGetOrder(t *testing.T) {
 	t.Parallel()
 	exchName := "Binance"
@@ -2817,7 +2857,7 @@ func TestGetManagedOrders(t *testing.T) {
 	assert.NoError(t, err)
 
 	om.started.Store(true)
-	s := RPCServer{Engine: &Engine{ExchangeManager: em, OrderManager: om}}
+	s := RPCServer{Engine: &Engine{Config: &config.Config{}, ExchangeManager: em, OrderManager: om}}
 
 	p := &gctrpc.CurrencyPair{
 		Delimiter: "-",
@@ -2853,38 +2893,88 @@ func TestGetManagedOrders(t *testing.T) {
 	})
 	assert.ErrorIs(t, err, asset.ErrNotSupported)
 
+	createdAt := time.Date(2025, time.January, 2, 3, 4, 5, 0, time.UTC)
+	updatedAt := createdAt.Add(time.Minute)
 	o := order.Detail{
-		Price:     100000,
-		Amount:    0.002,
-		Fee:       0.25,
-		FeeAsset:  currency.USDT,
-		Exchange:  "Binance",
-		Type:      order.Limit,
-		Side:      order.Sell,
-		Status:    order.New,
-		AssetType: asset.Spot,
-		Pair:      currency.NewBTCUSDT(),
+		Price:               60,
+		Amount:              7,
+		ExecutedAmount:      2,
+		ExecutedQuoteAmount: 120.25,
+		Fee:                 3,
+		Exchange:            "Binance",
+		OrderID:             "order-id",
+		ClientOrderID:       "client-order-id",
+		Type:                order.Limit,
+		Side:                order.Sell,
+		Status:              order.New,
+		AssetType:           asset.Spot,
+		Pair:                currency.NewBTCUSDT(),
+		Date:                createdAt,
+		LastUpdated:         updatedAt,
+		Trades: []order.TradeHistory{
+			{
+				Timestamp: createdAt.Add(time.Second),
+				TID:       "trade-id",
+				Price:     61,
+				Amount:    4,
+				Side:      order.Buy,
+				Fee:       6,
+				Total:     244,
+			},
+		},
+		FeeAsset: currency.BNB,
 	}
 	err = om.Add(&o)
 	if err != nil {
 		t.Errorf("Error: %v", err)
 	}
+	require.NoError(t, om.Add(&order.Detail{
+		Price: 61, Amount: 1, ExecutedAmount: 1, Fee: 0.5, Exchange: "Binance", OrderID: "order-id-2", Type: order.Market, Side: order.Buy,
+		Status: order.Filled, AssetType: asset.Spot, Pair: currency.NewBTCUSDT(), Date: createdAt, LastUpdated: updatedAt,
+	}), "an order with no quote total and a fee without its currency must be added")
 
 	oo, err := s.GetManagedOrders(t.Context(), &gctrpc.GetOrdersRequest{
 		Exchange:  exchName,
 		AssetType: "spot",
 		Pair:      p,
 	})
-	switch {
-	case err != nil:
-		t.Errorf("non expected Error: %v", err)
-	case oo == nil || len(oo.GetOrders()) != 1:
-		t.Errorf("unexpected order result: %v", oo)
-	default:
-		got := oo.GetOrders()[0]
-		assert.InDelta(t, 0.25, got.GetFee(), 1e-9, "the managed order should carry its fee")
-		assert.Equal(t, "USDT", got.GetFeeCurrency(), "the managed order should carry its fee currency from the stored order")
+	require.NoError(t, err, "GetManagedOrders must not error")
+	require.Len(t, oo.GetOrders(), 2, "GetManagedOrders must return both orders")
+	exp := &gctrpc.OrderDetails{
+		Exchange:            exchName,
+		Id:                  "order-id",
+		ClientOrderId:       "client-order-id",
+		BaseCurrency:        currency.BTC.String(),
+		QuoteCurrency:       currency.USDT.String(),
+		AssetType:           asset.Spot.String(),
+		OrderSide:           order.Sell.String(),
+		OrderType:           order.Limit.String(),
+		CreationTime:        createdAt.Format(common.SimpleTimeFormatWithTimezone),
+		UpdateTime:          updatedAt.Format(common.SimpleTimeFormatWithTimezone),
+		Status:              order.New.String(),
+		Price:               60,
+		Amount:              7,
+		OpenVolume:          5,
+		Fee:                 3,
+		ExecutedQuoteAmount: 120.25,
+		FeeCurrency:         currency.BNB.String(),
+		Trades: []*gctrpc.TradeHistory{
+			{
+				CreationTime: createdAt.Add(time.Second).Unix(),
+				Id:           "trade-id",
+				Price:        61,
+				Amount:       4,
+				Exchange:     exchName,
+				AssetType:    asset.Spot.String(),
+				OrderSide:    order.Buy.String(),
+				Fee:          6,
+				Total:        244,
+			},
+		},
 	}
+	assert.Equal(t, exp, oo.Orders[0], "returned order should match the managed order")
+	assert.Zero(t, oo.Orders[1].GetExecutedQuoteAmount(), "an order without a quote total should return none")
+	assert.Empty(t, oo.Orders[1].GetFeeCurrency(), "a fee without its currency should return none")
 }
 
 func TestRPCServer_unixTimestamp(t *testing.T) {
@@ -3274,6 +3364,10 @@ func TestGetFuturesPositionsOrders(t *testing.T) {
 	require.NotEmpty(t, resp.GetPositions(), "positions must be returned")
 	require.NotEmpty(t, resp.GetPositions()[0].GetOrders(), "position orders must be returned")
 	assert.Equal(t, "USDT", resp.GetPositions()[0].GetOrders()[0].GetFeeCurrency(), "the position order should carry its fee currency")
+	assert.Equal(t, 2674.5, resp.GetPositions()[0].GetOrders()[0].GetExecutedQuoteAmount(), "the position order should carry its executed quote amount")
+	require.Len(t, resp.GetPositions()[0].GetOrders(), 2, "both position orders must be returned")
+	assert.Zero(t, resp.GetPositions()[0].GetOrders()[1].GetExecutedQuoteAmount(), "a position order without a quote total should return none")
+	assert.Empty(t, resp.GetPositions()[0].GetOrders()[1].GetFeeCurrency(), "a fee without its currency should return none")
 
 	_, err = s.GetFuturesPositionsOrders(t.Context(), &gctrpc.GetFuturesPositionsOrdersRequest{
 		Exchange: fakeExchangeName,
@@ -4321,38 +4415,83 @@ func TestGetManagedPosition(t *testing.T) {
 	_, err = s.GetManagedPosition(t.Context(), request)
 	assert.ErrorIs(t, err, futures.ErrPositionNotFound)
 
+	createdAt := time.Date(2025, time.February, 3, 4, 5, 6, 0, time.UTC)
+	updatedAt := createdAt.Add(time.Minute)
 	err = s.OrderManager.orderStore.futuresPositionController.TrackNewOrder(&order.Detail{
-		Leverage:             1337,
-		Price:                1337,
-		Amount:               1337,
-		LimitPriceUpper:      1337,
-		LimitPriceLower:      1337,
-		TriggerPrice:         1337,
-		AverageExecutedPrice: 1337,
-		QuoteAmount:          1337,
-		ExecutedAmount:       1337,
-		RemainingAmount:      1337,
-		Cost:                 1337,
+		Leverage:             9,
+		Price:                60,
+		Amount:               7,
+		LimitPriceUpper:      70,
+		LimitPriceLower:      50,
+		TriggerPrice:         55,
+		AverageExecutedPrice: 60,
+		QuoteAmount:          420,
+		ExecutedAmount:       2,
+		RemainingAmount:      5,
+		ExecutedQuoteAmount:  120.25,
+		Fee:                  3,
 		Exchange:             fakeExchangeName,
-		OrderID:              "1337",
+		OrderID:              "order-id",
+		ClientOrderID:        "client-order-id",
 		Type:                 order.Market,
 		Side:                 order.Buy,
 		Status:               order.Filled,
 		AssetType:            asset.Futures,
-		Date:                 time.Now(),
-		LastUpdated:          time.Now(),
+		Date:                 createdAt,
+		LastUpdated:          updatedAt,
 		Pair:                 cp2,
 		Trades: []order.TradeHistory{
 			{
-				Timestamp: time.Now(),
-				Side:      order.Buy,
+				Timestamp: createdAt.Add(time.Second),
+				TID:       "trade-id",
+				Price:     61,
+				Amount:    4,
+				Exchange:  fakeExchangeName,
+				Side:      order.Sell,
+				Fee:       6,
+				Total:     244,
 			},
 		},
 	})
 	assert.NoError(t, err)
 
-	_, err = s.GetManagedPosition(t.Context(), request)
-	assert.NoError(t, err)
+	request.IncludeFullOrderData = true
+	response, err := s.GetManagedPosition(t.Context(), request)
+	require.NoError(t, err, "GetManagedPosition must not error")
+	require.Len(t, response.Positions, 1, "response must contain one position")
+	require.Len(t, response.Positions[0].Orders, 1, "position must contain one order")
+	exp := &gctrpc.OrderDetails{
+		Exchange:            fakeExchangeName,
+		Id:                  "order-id",
+		ClientOrderId:       "client-order-id",
+		BaseCurrency:        cp2.Base.String(),
+		QuoteCurrency:       cp2.Quote.String(),
+		AssetType:           asset.Futures.String(),
+		OrderSide:           order.Buy.String(),
+		OrderType:           order.Market.String(),
+		CreationTime:        createdAt.Format(common.SimpleTimeFormatWithTimezone),
+		UpdateTime:          updatedAt.Format(common.SimpleTimeFormatWithTimezone),
+		Status:              order.Filled.String(),
+		Price:               60,
+		Amount:              7,
+		OpenVolume:          5,
+		Fee:                 3,
+		ExecutedQuoteAmount: 120.25,
+		Trades: []*gctrpc.TradeHistory{
+			{
+				CreationTime: createdAt.Add(time.Second).Unix(),
+				Id:           "trade-id",
+				Price:        61,
+				Amount:       4,
+				Exchange:     fakeExchangeName,
+				AssetType:    asset.Futures.String(),
+				OrderSide:    order.Sell.String(),
+				Fee:          6,
+				Total:        244,
+			},
+		},
+	}
+	assert.Equal(t, exp, response.Positions[0].Orders[0], "returned order should match the managed position order")
 
 	t.Run("funding options need funding payments", func(t *testing.T) {
 		t.Parallel()
@@ -4438,41 +4577,69 @@ func TestGetAllManagedPositions(t *testing.T) {
 	_, err = s.GetAllManagedPositions(t.Context(), request)
 	assert.ErrorIs(t, err, futures.ErrNoPositionsFound)
 
+	createdAt := time.Date(2025, time.March, 4, 5, 6, 7, 0, time.UTC)
+	updatedAt := createdAt.Add(time.Minute)
 	err = s.OrderManager.orderStore.futuresPositionController.TrackNewOrder(&order.Detail{
-		Leverage:             1337,
-		Price:                1337,
-		Amount:               1337,
-		LimitPriceUpper:      1337,
-		LimitPriceLower:      1337,
-		TriggerPrice:         1337,
-		AverageExecutedPrice: 1337,
-		QuoteAmount:          1337,
-		ExecutedAmount:       1337,
-		RemainingAmount:      1337,
-		Cost:                 1337,
-		Fee:                  1.5,
-		FeeAsset:             currency.USDT,
+		Leverage:             9,
+		Price:                60,
+		Amount:               7,
+		LimitPriceUpper:      70,
+		LimitPriceLower:      50,
+		TriggerPrice:         55,
+		AverageExecutedPrice: 60,
+		QuoteAmount:          420,
+		ExecutedAmount:       2,
+		RemainingAmount:      5,
+		ExecutedQuoteAmount:  120.25,
+		Fee:                  3,
+		FeeAsset:             currency.BNB,
 		Exchange:             fakeExchangeName,
-		OrderID:              "1337",
+		OrderID:              "order-id",
+		ClientOrderID:        "client-order-id",
 		Type:                 order.Market,
 		Side:                 order.Buy,
 		Status:               order.Filled,
 		AssetType:            asset.Futures,
-		Date:                 time.Now(),
-		LastUpdated:          time.Now(),
+		Date:                 createdAt,
+		LastUpdated:          updatedAt,
 		Pair:                 cp2,
 	})
-	assert.NoError(t, err)
+	assert.NoError(t, err, "TrackNewOrder should not error")
+	require.NoError(t, s.OrderManager.orderStore.futuresPositionController.TrackNewOrder(&order.Detail{
+		Price: 61, Amount: 1, ExecutedAmount: 1, Fee: 0.5, Exchange: fakeExchangeName, OrderID: "order-id-2", Type: order.Market,
+		Side: order.Buy, Status: order.Filled, AssetType: asset.Futures, Date: createdAt.Add(time.Second), LastUpdated: updatedAt, Pair: cp2,
+	}), "an order with no quote total and a fee without its currency must be tracked")
 
 	request.IncludePredictedRate = true
 	request.GetFundingPayments = true
 	request.IncludeFullFundingRates = true
 	request.IncludeFullOrderData = true
-	resp, err := s.GetAllManagedPositions(t.Context(), request)
-	require.NoError(t, err)
-	require.NotEmpty(t, resp.GetPositions(), "positions must be returned")
-	require.NotEmpty(t, resp.GetPositions()[0].GetOrders(), "position orders must be returned")
-	assert.Equal(t, "USDT", resp.GetPositions()[0].GetOrders()[0].GetFeeCurrency(), "the managed position's order should carry its fee currency")
+	response, err := s.GetAllManagedPositions(t.Context(), request)
+	require.NoError(t, err, "GetAllManagedPositions must not error")
+	require.Len(t, response.Positions, 1, "response must contain one position")
+	require.Len(t, response.Positions[0].Orders, 2, "position must contain both orders")
+	exp := &gctrpc.OrderDetails{
+		Exchange:            fakeExchangeName,
+		Id:                  "order-id",
+		ClientOrderId:       "client-order-id",
+		BaseCurrency:        cp2.Base.String(),
+		QuoteCurrency:       cp2.Quote.String(),
+		AssetType:           asset.Futures.String(),
+		OrderSide:           order.Buy.String(),
+		OrderType:           order.Market.String(),
+		CreationTime:        createdAt.Format(common.SimpleTimeFormatWithTimezone),
+		UpdateTime:          updatedAt.Format(common.SimpleTimeFormatWithTimezone),
+		Status:              order.Filled.String(),
+		Price:               60,
+		Amount:              7,
+		OpenVolume:          5,
+		Fee:                 3,
+		ExecutedQuoteAmount: 120.25,
+		FeeCurrency:         currency.BNB.String(),
+	}
+	assert.Equal(t, exp, response.Positions[0].Orders[0], "returned order should match the managed position order")
+	assert.Zero(t, response.Positions[0].Orders[1].GetExecutedQuoteAmount(), "an order without a quote total should return none")
+	assert.Empty(t, response.Positions[0].Orders[1].GetFeeCurrency(), "a fee without its currency should return none")
 
 	t.Run("funding options need funding payments", func(t *testing.T) {
 		t.Parallel()
@@ -6224,12 +6391,12 @@ func TestBuildFuturePosition(t *testing.T) {
 		Exchange: testExchange,
 		Asset:    asset.Futures,
 		Pair:     currency.NewBTCUSD(),
-		Orders:   []order.Detail{{OrderID: "1", Pair: currency.NewBTCUSD(), Amount: 2, Cost: 200, Price: 100}},
+		Orders:   []order.Detail{{OrderID: "1", Pair: currency.NewBTCUSD(), Amount: 2, ExecutedQuoteAmount: 195.25, Price: 100}},
 	}
 	resp := (&RPCServer{}).buildFuturePosition(position, false, false, true, false)
 	require.Len(t, resp.Orders, 1, "buildFuturePosition must include the order")
 	assert.Equal(t, 2.0, resp.Orders[0].Amount, "order amount should come from the order's amount")
-	assert.Equal(t, 200.0, resp.Orders[0].Cost, "order cost should come from the order's cost")
+	assert.Equal(t, 195.25, resp.Orders[0].ExecutedQuoteAmount, "the response should carry the reported quote execution total")
 }
 
 func TestGetExchangePairs(t *testing.T) {
@@ -6710,11 +6877,11 @@ func TestRPCServerCancelOrder(t *testing.T) {
 		wantCode           codes.Code
 		wantHeld           order.Status
 	}{
-		{name: "order the order manager holds", pair: btcusd, tracked: []string{"1"}, wantCancelled: []string{"1"}, wantCode: codes.OK, wantHeld: order.Cancelled},
+		{name: "order the order manager holds", pair: btcusd, tracked: []string{"1"}, wantCancelled: []string{"1"}, wantCode: codes.OK, wantHeld: order.Cancelling},
 		{name: "order the order manager does not hold beside one it does", pair: btcusd, tracked: []string{"2"}, wantCancelled: []string{"1"}, wantCode: codes.OK, wantHeld: order.New},
 		{name: "order the order manager does not hold on an exchange without orders", pair: btcusd, wantCancelled: []string{"1"}, wantCode: codes.OK},
 		{name: "exchange refusing an order the order manager does not hold", pair: btcusd, cancelErr: errExpectedTestError, wantCancelled: []string{"1"}, wantCode: codes.Unknown},
-		{name: "order the order manager gains while the exchange cancels it", pair: btcusd, syncedDuringCancel: true, wantCancelled: []string{"1"}, wantCode: codes.OK, wantHeld: order.Cancelled},
+		{name: "order the order manager gains during cancellation", pair: btcusd, syncedDuringCancel: true, wantCancelled: []string{"1"}, wantCode: codes.OK, wantHeld: order.Cancelling},
 		{name: "order manager not started", pair: btcusd, stopped: true, wantCode: codes.FailedPrecondition},
 		{name: "unknown exchange", exchange: "unknown", pair: btcusd, wantCode: codes.NotFound},
 		{name: "request without a pair", wantCode: codes.InvalidArgument},
@@ -6741,12 +6908,12 @@ func TestRPCServerCancelOrder(t *testing.T) {
 			})
 			assert.Equal(t, tc.wantCancelled, exch.cancelled, "CancelOrder should send the exchange only a checked request")
 			if tc.wantCode == codes.OK {
-				require.NoError(t, err, "CancelOrder must not error once the exchange has cancelled the order")
-				assert.Equal(t, "order 1 cancelled", resp.Data, "CancelOrder should report the order cancelled")
+				require.NoError(t, err, "CancelOrder must not error for an accepted cancellation request")
+				assert.Equal(t, "cancellation request accepted for order 1", resp.Data, "CancelOrder should report that the cancellation request was accepted")
 				for _, id := range held {
 					od, err := s.OrderManager.orderStore.getByExchangeAndID(exch.GetName(), id)
 					require.NoErrorf(t, err, "getByExchangeAndID must not error for order %s", id)
-					assert.Equalf(t, tc.wantHeld, od.Status, "CancelOrder should mark held order %s cancelled only when it is the order cancelled", id)
+					assert.Equalf(t, tc.wantHeld, od.Status, "CancelOrder should mark held order %s cancelling only when its cancellation was acknowledged", id)
 				}
 				return
 			}
