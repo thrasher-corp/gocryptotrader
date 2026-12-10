@@ -35,6 +35,7 @@ var (
 	errPairNotSet           = errors.New("orderbook currency pair not set")
 	errAssetTypeNotSet      = errors.New("orderbook asset type not set")
 	errAmountInvalid        = errors.New("amount cannot be less or equal to zero")
+	errPriceNaN             = errors.New("price cannot be NaN")
 	errPriceOutOfOrder      = errors.New("pricing out of order")
 	errIDOutOfOrder         = errors.New("ID out of order")
 	errDuplication          = errors.New("price duplication")

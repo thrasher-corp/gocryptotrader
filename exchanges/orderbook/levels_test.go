@@ -286,7 +286,7 @@ func TestUpdateInsertByPrice(t *testing.T) {
 				require.Len(t, levels, len(exp)+1, "updateInsertByPrice must amend the level before a NaN priced one rather than insert it again")
 				assert.Equal(t, 7.0, levels[len(levels)-2].Amount, "updateInsertByPrice should amend the level before a NaN priced one")
 
-				// Validation lets a NaN priced level through anywhere in a book; this one is where the search first halves it
+				// The NaN priced level sits where the search first halves the book
 				levels = slices.Insert(slices.Clone(book), 36, Level{Price: stdmath.NaN(), Amount: 1})
 				levels.updateInsertByPrice(Levels{{Price: book[50].Price, Amount: 8}}, 0, tc.ascending)
 				require.Len(t, levels, len(book)+1, "updateInsertByPrice must amend a level beyond a NaN priced one rather than insert it again")

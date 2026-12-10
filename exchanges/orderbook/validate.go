@@ -2,6 +2,7 @@ package orderbook
 
 import (
 	"fmt"
+	"math"
 
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/log"
@@ -40,6 +41,9 @@ func validate(b *Book) error {
 // Asks ascend and bids descend in price
 func checkAlignment(depth Levels, fundingRate, priceDuplication, isIDAligned, requiresChecksumString, ascending bool, exch string) error {
 	for i := range depth {
+		if math.IsNaN(depth[i].Price) {
+			return errPriceNaN
+		}
 		if depth[i].Price == 0 {
 			switch {
 			case exch == "Bitfinex" && fundingRate: /* funding rate can be 0 it seems on Bitfinex */
