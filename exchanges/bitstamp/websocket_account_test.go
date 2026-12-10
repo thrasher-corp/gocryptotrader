@@ -20,6 +20,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
+	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
 	"github.com/thrasher-corp/gocryptotrader/exchange/stream"
 	"github.com/thrasher-corp/gocryptotrader/exchange/websocket"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
@@ -1420,9 +1421,20 @@ func TestRecoverOrderEvents(t *testing.T) {
 		}
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		ex, api := newAuthenticatedTestInstance(t)
-		// A recovered deletion fetches its order's totals, and a day of them is read one at a time, so the fetches are only
-		// waited for once the test's context has ended them
-		t.Cleanup(ex.orderTotalFetches.Wait)
+		// A recovered deletion's totals are fetched even after the test's context ends, so the cleanup waits for a day of
+		// them to be read one at a time
+		t.Cleanup(func() {
+			fetched := make(chan struct{})
+			go func() {
+				ex.orderTotalFetches.Wait()
+				close(fetched)
+			}()
+			select {
+			case <-fetched:
+			case <-time.After(2 * time.Minute):
+				assert.Fail(t, "a day of closed orders' totals should be read within two minutes")
+			}
+		})
 		// Without event IDs the API returns the events of the last 24 hours
 		checkpoint, err := ex.recoverOrderEvents(t.Context(), orderEventsKey, spotPair, asset.Spot, "orderbook", orderEventCheckpoint{}, "")
 		require.NoError(t, err, "recoverOrderEvents must not error")
@@ -1944,6 +1956,62 @@ func TestFetchOrderTotals(t *testing.T) {
 				assert.Lenf(t, dataHandlerPayloads(t, ex), relayed, "fetchOrderTotals should relay the read's totals for an event which executed %s only if that is no more than the read as a float", executed)
 			})
 		}
+	})
+
+	t.Run("socket retired with a read in flight and another queued", func(t *testing.T) {
+		t.Parallel()
+		const reply = `{"id":%s,"datetime":"2024-04-03 08:00:00","type":"0","status":"Finished","market":"BTC/USD","transactions":[%s],"amount_remaining":"0"}`
+		type read struct{ orderID, auth, trace string }
+		var (
+			readsMu sync.Mutex
+			reads   []read
+		)
+		replies := make(map[string][]byte, 2)
+		for orderID, fee := range map[string]string{"1001": "0.1", "1002": "0.2"} {
+			replies[orderID] = fmt.Appendf(nil, reply, orderID, transaction(1, "1", fee))
+		}
+		started, release := make(chan struct{}, 1), make(chan struct{})
+		ex := newTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+			assert.NoError(t, r.ParseForm(), "ParseForm should not error")
+			orderID := r.PostForm.Get("id")
+			readsMu.Lock()
+			reads = append(reads, read{orderID: orderID, auth: r.Header.Get("X-Auth"), trace: r.Header.Get("X-Trace")})
+			readsMu.Unlock()
+			select {
+			case started <- struct{}{}:
+			default:
+			}
+			<-release
+			_, err := w.Write(replies[orderID])
+			assert.NoError(t, err, "Write should not error")
+		})
+		releaseReads := sync.OnceFunc(func() { close(release) })
+		t.Cleanup(releaseReads)
+		ex.Websocket.DataHandler = stream.NewRelay(2)
+		socketCtx := accounts.DeployCredentialsToContext(t.Context(), &accounts.Credentials{Key: "socket", Secret: "secret"})
+		socketCtx, retire := context.WithCancel(request.WithHeaders(socketCtx, http.Header{"X-Trace": {"socket"}}))
+		for _, orderID := range []string{"1001", "1002"} {
+			ex.fetchOrderTotals(socketCtx, &order.Detail{Exchange: ex.Name, OrderID: orderID, AssetType: asset.Spot, Pair: wsSpotPair}, decimal.NewFromInt(1))
+		}
+		select {
+		case <-started:
+		case <-time.After(5 * time.Second):
+			require.FailNow(t, "a totals read must start")
+		}
+		retire()
+		releaseReads()
+		payloads := dataHandlerPayloads(t, ex)
+		require.Len(t, payloads, 2, "both orders' totals must be relayed after the socket's context ends")
+		relayedFees := make(map[string]float64, len(payloads))
+		for _, p := range payloads {
+			d, ok := p.(*order.Detail)
+			require.True(t, ok, "the totals must be relayed as an order detail")
+			relayedFees[d.OrderID] = d.Fee
+		}
+		assert.Equal(t, map[string]float64{"1001": 0.1, "1002": 0.2}, relayedFees, "each order's totals should come from its own read")
+		readsMu.Lock()
+		defer readsMu.Unlock()
+		assert.ElementsMatch(t, []read{{"1001", "BITSTAMP socket", "socket"}, {"1002", "BITSTAMP socket", "socket"}}, reads, "each read should send the socket context's API key and trace header")
 	})
 
 	t.Run("live", func(t *testing.T) {
