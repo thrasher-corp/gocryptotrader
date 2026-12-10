@@ -24,7 +24,7 @@ func TestCheckCollateralRepayRate(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.CheckCollateralRepayRate(t.Context(), currency.BTC, currency.USDT)
 	require.NoError(t, err, "CheckCollateralRepayRate must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &FlexibleLoanCollateralRepayRateResponse{
 			LoanCoin:       currency.BTC,
 			CollateralCoin: currency.USDT,
@@ -57,7 +57,7 @@ func TestFlexibleLoanAdjustLTV(t *testing.T) {
 		Direction:        "REDUCED",
 	})
 	require.NoError(t, err, "FlexibleLoanAdjustLTV must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &FlexibleLoanAdjustLTVResponse{
 			LoanCoin:         currency.USDT,
 			CollateralCoin:   currency.BTC,
@@ -140,7 +140,7 @@ func TestFlexibleLoanBorrow(t *testing.T) {
 		CollateralCoin: currency.USDC,
 	})
 	require.NoError(t, err, "FlexibleLoanBorrow must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &FlexibleLoanBorrowResponse{
 			LoanCoin:         currency.ATOM,
 			LoanAmount:       1,
@@ -198,7 +198,7 @@ func TestFlexibleLoanRepay(t *testing.T) {
 			t.Parallel()
 			result, err := e.FlexibleLoanRepay(t.Context(), tc.req)
 			require.NoError(t, err, "FlexibleLoanRepay must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "FlexibleLoanRepay should decode every field")
 				return
 			}
@@ -212,7 +212,7 @@ func TestFlexibleLoanAssetsData(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.FlexibleLoanAssetsData(t.Context(), currency.EMPTYCODE)
 	require.NoError(t, err, "FlexibleLoanAssetsData must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &FlexibleLoanAssetsDataResponse{
 			Rows: []FlexibleLoanAsset{
 				{
@@ -247,7 +247,7 @@ func TestFlexibleLoanBorrowHistory(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.FlexibleLoanBorrowHistory(t.Context(), &FlexibleLoanHistoryRequest{StartTime: startTime, EndTime: endTime, Current: 1, Limit: 100})
 	require.NoError(t, err, "FlexibleLoanBorrowHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &FlexibleLoanBorrowHistoryResponse{
 			Rows: []FlexibleLoanBorrowRecord{
 				{
@@ -272,7 +272,7 @@ func TestFlexibleCollateralAssetsData(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.FlexibleCollateralAssetsData(t.Context(), currency.EMPTYCODE)
 	require.NoError(t, err, "FlexibleCollateralAssetsData must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &FlexibleCollateralAssetsDataResponse{
 			Rows: []FlexibleLoanCollateralAsset{
 				{
@@ -302,7 +302,7 @@ func TestGetFlexibleLoanLiquidationHistory(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFlexibleLoanLiquidationHistory(t.Context(), &FlexibleLoanHistoryRequest{LoanCoin: currency.BTC, StartTime: startTime, EndTime: endTime, Current: 1, Limit: 100})
 	require.NoError(t, err, "GetFlexibleLoanLiquidationHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &FlexibleLoanLiquidationHistoryResponse{
 			Rows: []FlexibleLoanLiquidation{
 				{
@@ -336,7 +336,7 @@ func TestFlexibleLoanLTVAdjustmentHistory(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.FlexibleLoanLTVAdjustmentHistory(t.Context(), &FlexibleLoanHistoryRequest{StartTime: startTime, EndTime: endTime, Current: 1, Limit: 100})
 	require.NoError(t, err, "FlexibleLoanLTVAdjustmentHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &FlexibleLoanLTVAdjustmentHistoryResponse{
 			Rows: []FlexibleLoanLTVAdjustment{
 				{
@@ -365,7 +365,7 @@ func TestFlexibleLoanOngoingOrders(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.FlexibleLoanOngoingOrders(t.Context(), &FlexibleLoanOngoingOrdersRequest{})
 	require.NoError(t, err, "FlexibleLoanOngoingOrders must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &FlexibleLoanOngoingOrdersResponse{
 			Rows: []FlexibleLoanOngoingOrder{
 				{
@@ -395,7 +395,7 @@ func TestFlexibleLoanRepayHistory(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.FlexibleLoanRepayHistory(t.Context(), &FlexibleLoanHistoryRequest{StartTime: startTime, EndTime: endTime, Current: 1, Limit: 100})
 	require.NoError(t, err, "FlexibleLoanRepayHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &FlexibleLoanRepayHistoryResponse{
 			Rows: []FlexibleLoanRepayment{
 				{

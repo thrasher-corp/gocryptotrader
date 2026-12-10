@@ -24,7 +24,7 @@ func TestCreateVirtualSubAccount(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CreateVirtualSubAccount(t.Context(), "something-string")
 	require.NoError(t, err, "CreateVirtualSubAccount must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &CreateVirtualSubAccountResponse{
 			Email: "something-string_virtual@example.com",
 		}
@@ -42,7 +42,7 @@ func TestEnableFuturesSubAccount(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.EnableFuturesSubAccount(t.Context(), "address@example.com")
 	require.NoError(t, err, "EnableFuturesSubAccount must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &EnableFuturesSubAccountResponse{
 			Email:            "address@example.com",
 			IsFuturesEnabled: true,
@@ -61,7 +61,7 @@ func TestEnableOptionsForSubAccount(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.EnableOptionsForSubAccount(t.Context(), "address@example.com")
 	require.NoError(t, err, "EnableOptionsForSubAccount must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &EnableOptionsForSubAccountResponse{
 			Email:             "address@example.com",
 			IsEOptionsEnabled: true,
@@ -80,7 +80,7 @@ func TestGetV1FuturesPositionRiskSubAccount(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetV1FuturesPositionRiskSubAccount(t.Context(), "address@example.com")
 	require.NoError(t, err, "GetV1FuturesPositionRiskSubAccount must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []SubAccountFuturesPositionRiskResponse{
 			{
 				EntryPrice:       9975.12,
@@ -154,7 +154,7 @@ func TestGetV2FuturesPositionRiskSubAccount(t *testing.T) {
 			t.Parallel()
 			result, err := e.GetV2FuturesPositionRiskSubAccount(t.Context(), "address@example.com", tc.futuresType)
 			require.NoError(t, err, "GetV2FuturesPositionRiskSubAccount must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetV2FuturesPositionRiskSubAccount should decode every field")
 				return
 			}
@@ -168,7 +168,7 @@ func TestGetSubAccountStatusOnMarginFutures(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSubAccountStatusOnMarginFutures(t.Context(), "myemail@example.com")
 	require.NoError(t, err, "GetSubAccountStatusOnMarginFutures must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []SubAccountStatusResponse{
 			{
 				Email:            "myemail@example.com",
@@ -194,7 +194,7 @@ func TestGetSubAccountList(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSubAccountList(t.Context(), &SubAccountListRequest{Email: "testsub@example.com", IsFreeze: new(true), Page: 1, Limit: 10})
 	require.NoError(t, err, "GetSubAccountList must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &SubAccountListResponse{
 			SubAccounts: []SubAccount{
 				{
@@ -220,7 +220,7 @@ func TestGetSubAccountTransactionStatistics(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSubAccountTransactionStatistics(t.Context(), "address@example.com")
 	require.NoError(t, err, "GetSubAccountTransactionStatistics must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &SubAccountTransactionStatisticsResponse{
 			Recent30DayBTCTotal:         0.0035,
 			Recent30DayBTCFuturesTotal:  0.0012,
@@ -264,7 +264,7 @@ func TestAddIPRestrictionForSubAccountAPIKey(t *testing.T) {
 		IPAddresses:          []string{"192.0.2.1", "192.0.2.2"},
 	})
 	require.NoError(t, err, "AddIPRestrictionForSubAccountAPIKey must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &AddSubAccountAPIIPRestrictionResponse{
 			Status: "2",
 			IPList: []string{
@@ -292,7 +292,7 @@ func TestDeleteIPListForSubAccountAPIKey(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.DeleteIPListForSubAccountAPIKey(t.Context(), "emailaddress@example.com", testSubAccountAPIKey, []string{"192.0.2.1"})
 	require.NoError(t, err, "DeleteIPListForSubAccountAPIKey must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &SubAccountAPIIPRestrictionResponse{
 			IPRestrict: true,
 			IPList: []string{
@@ -317,7 +317,7 @@ func TestGetIPRestrictionForSubAccountAPIKey(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetIPRestrictionForSubAccountAPIKey(t.Context(), "emailaddress@example.com", testSubAccountAPIKey)
 	require.NoError(t, err, "GetIPRestrictionForSubAccountAPIKey must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &SubAccountAPIIPRestrictionResponse{
 			IPRestrict: true,
 			IPList: []string{
@@ -356,7 +356,7 @@ func testSubAccountWalletTransfer(t *testing.T, transfer func(context.Context, *
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := transfer(t.Context(), &SubAccountWalletTransferRequest{Email: "someone@example.com", Asset: currency.BTC, Amount: 1.1, Type: 1})
 	require.NoError(t, err, "transfer must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, exp, result, "transfer should decode every field")
 		return
 	}
@@ -371,7 +371,7 @@ func TestGetDetailSubAccountFuturesAccount(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetDetailSubAccountFuturesAccount(t.Context(), "address@example.com")
 	require.NoError(t, err, "GetDetailSubAccountFuturesAccount must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &SubAccountFuturesAccountResponse{
 			Email: "address@example.com",
 			Asset: currency.USDT,
@@ -486,7 +486,7 @@ func TestGetDetailOnSubAccountsFuturesAccountV2(t *testing.T) {
 			t.Parallel()
 			result, err := e.GetDetailOnSubAccountsFuturesAccountV2(t.Context(), "address@example.com", tc.futuresType)
 			require.NoError(t, err, "GetDetailOnSubAccountsFuturesAccountV2 must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetDetailOnSubAccountsFuturesAccountV2 should decode every field")
 				return
 			}
@@ -503,7 +503,7 @@ func TestGetDetailOnSubAccountMarginAccount(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetDetailOnSubAccountMarginAccount(t.Context(), "test@example.com")
 	require.NoError(t, err, "GetDetailOnSubAccountMarginAccount must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &SubAccountMarginAccountDetailResponse{
 			Email:               "test@example.com",
 			MarginLevel:         11.64405625,
@@ -575,7 +575,7 @@ func testSubAccountDepositAddress(t *testing.T, depositAddress func(context.Cont
 			t.Parallel()
 			result, err := depositAddress(t.Context(), tc.req)
 			require.NoError(t, err, "deposit address must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "deposit address should decode every field")
 				return
 			}
@@ -644,7 +644,7 @@ func TestGetSubAccountDepositHistory(t *testing.T) {
 			t.Parallel()
 			result, err := e.GetSubAccountDepositHistory(t.Context(), tc.req)
 			require.NoError(t, err, "GetSubAccountDepositHistory must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetSubAccountDepositHistory should decode every field")
 				return
 			}
@@ -663,7 +663,7 @@ func TestGetSummaryOfSubAccountFuturesAccount(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSummaryOfSubAccountFuturesAccount(t.Context(), 1, 10)
 	require.NoError(t, err, "GetSummaryOfSubAccountFuturesAccount must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &SubAccountFuturesAccountSummaryResponse{
 			TotalInitialMargin:          9.831374,
 			TotalMaintenanceMargin:      0.415687,
@@ -757,7 +757,7 @@ func TestGetSummaryOfSubAccountsFuturesAccountV2(t *testing.T) {
 			t.Parallel()
 			result, err := e.GetSummaryOfSubAccountsFuturesAccountV2(t.Context(), tc.futuresType, 1, 10)
 			require.NoError(t, err, "GetSummaryOfSubAccountsFuturesAccountV2 must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetSummaryOfSubAccountsFuturesAccountV2 should decode every field")
 				return
 			}
@@ -771,7 +771,7 @@ func TestGetSummaryOfSubAccountMarginAccount(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSummaryOfSubAccountMarginAccount(t.Context())
 	require.NoError(t, err, "GetSummaryOfSubAccountMarginAccount must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &SubAccountMarginAccountSummaryResponse{
 			TotalAssetOfBTC:     4.33333333,
 			TotalLiabilityOfBTC: 2.11111112,
@@ -806,7 +806,7 @@ func TestGetSubAccountAssetsV3(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSubAccountAssetsV3(t.Context(), "someone@example.com")
 	require.NoError(t, err, "GetSubAccountAssetsV3 must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &SubAccountAssetsResponse{
 			Balances: []SubAccountBalance{
 				{
@@ -832,7 +832,7 @@ func TestGetSubAccountAssets(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSubAccountAssets(t.Context(), "address@example.com")
 	require.NoError(t, err, "GetSubAccountAssets must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &SubAccountAssetsResponse{
 			Balances: []SubAccountBalance{
 				{
@@ -872,7 +872,7 @@ func TestGetSubAccountFuturesAssetTransferHistory(t *testing.T) {
 		Limit:       50,
 	})
 	require.NoError(t, err, "GetSubAccountFuturesAssetTransferHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &SubAccountFuturesAssetTransferHistoryResponse{
 			Success:     true,
 			FuturesType: 2,
@@ -917,7 +917,7 @@ func TestSubAccountFuturesAssetTransfer(t *testing.T) {
 	req.Amount = 0.1
 	result, err := e.SubAccountFuturesAssetTransfer(t.Context(), req)
 	require.NoError(t, err, "SubAccountFuturesAssetTransfer must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &SubAccountFuturesAssetTransferResponse{
 			Success:       true,
 			TransactionID: "2934662589",
@@ -933,7 +933,7 @@ func TestGetSubAccountSpotAssetsSummary(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSubAccountSpotAssetsSummary(t.Context(), "the_address@example.com", 1, 10)
 	require.NoError(t, err, "GetSubAccountSpotAssetsSummary must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &SubAccountSpotAssetsSummaryResponse{
 			TotalCount:              1,
 			MasterAccountTotalAsset: 0.23231201,
@@ -999,7 +999,7 @@ func TestGetSubAccountSpotAssetTransferHistory(t *testing.T) {
 			t.Parallel()
 			result, err := e.GetSubAccountSpotAssetTransferHistory(t.Context(), tc.req)
 			require.NoError(t, err, "GetSubAccountSpotAssetTransferHistory must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetSubAccountSpotAssetTransferHistory should decode every field")
 				return
 			}
@@ -1069,7 +1069,7 @@ func TestGetUniversalTransferHistoryForMasterAccount(t *testing.T) {
 			t.Parallel()
 			result, err := e.GetUniversalTransferHistoryForMasterAccount(t.Context(), tc.req)
 			require.NoError(t, err, "GetUniversalTransferHistoryForMasterAccount must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetUniversalTransferHistoryForMasterAccount should decode every field")
 				return
 			}
@@ -1136,7 +1136,7 @@ func TestUniversalTransferForMasterAccount(t *testing.T) {
 			t.Parallel()
 			result, err := e.UniversalTransferForMasterAccount(t.Context(), tc.req)
 			require.NoError(t, err, "UniversalTransferForMasterAccount must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "UniversalTransferForMasterAccount should decode every field")
 				return
 			}
@@ -1163,7 +1163,7 @@ func TestSubAccountTransferHistoryForSubAccount(t *testing.T) {
 		ReturnFailHistory: true,
 	})
 	require.NoError(t, err, "SubAccountTransferHistoryForSubAccount must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []SubAccountTransferHistoryRecordResponse{
 			{
 				CounterParty:    "master",
@@ -1206,7 +1206,7 @@ func TestFromSubAccountTransferToMaster(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.FromSubAccountTransferToMaster(t.Context(), currency.LTC, 0.1)
 	require.NoError(t, err, "FromSubAccountTransferToMaster must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &SubAccountTransferResponse{
 			TransactionID: "2966662591",
 		}
@@ -1228,7 +1228,7 @@ func TestTransferToSubAccountOfSameMaster(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.TransferToSubAccountOfSameMaster(t.Context(), "toEmail@example.com", currency.ETH, 10)
 	require.NoError(t, err, "TransferToSubAccountOfSameMaster must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &SubAccountTransferResponse{
 			TransactionID: "2966662592",
 		}
@@ -1250,7 +1250,7 @@ func TestDepositAssetsIntoTheManagedSubAccount(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.DepositAssetsIntoTheManagedSubAccount(t.Context(), "toemail@example.com", currency.BTC, 0.0001)
 	require.NoError(t, err, "DepositAssetsIntoTheManagedSubAccount must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &ManagedSubAccountTransferResponse{
 			TransactionID: 66157362489,
 		}
@@ -1291,7 +1291,7 @@ func TestGetManagedSubAccountAssetsDetails(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetManagedSubAccountAssetsDetails(t.Context(), "emailaddress@example.com")
 	require.NoError(t, err, "GetManagedSubAccountAssetsDetails must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []ManagedSubAccountAssetResponse{
 			{
 				Coin:             currency.NewCode("INJ"),
@@ -1384,7 +1384,7 @@ func TestGetManagedSubAccountFuturesAssetDetails(t *testing.T) {
 			t.Parallel()
 			result, err := e.GetManagedSubAccountFuturesAssetDetails(t.Context(), "address@example.com", tc.accountType)
 			require.NoError(t, err, "GetManagedSubAccountFuturesAssetDetails must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetManagedSubAccountFuturesAssetDetails should decode every field")
 				return
 			}
@@ -1398,7 +1398,7 @@ func TestGetManagedSubAccountList(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetManagedSubAccountList(t.Context(), "address@example.com", 1, 10)
 	require.NoError(t, err, "GetManagedSubAccountList must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &ManagedSubAccountListResponse{
 			Total: 1,
 			ManagerSubUserInfoVoList: []ManagedSubAccountInfo{
@@ -1431,7 +1431,7 @@ func TestGetManagedSubAccountMarginAssetDetails(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetManagedSubAccountMarginAssetDetails(t.Context(), "address@example.com", "MARGIN")
 	require.NoError(t, err, "GetManagedSubAccountMarginAssetDetails must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &ManagedSubAccountMarginAssetDetailsResponse{
 			MarginLevel:         999,
 			TotalAssetOfBTC:     0.0015,
@@ -1472,7 +1472,7 @@ func TestGetManagedSubAccountSnapshot(t *testing.T) {
 			t.Parallel()
 			result, err := e.GetManagedSubAccountSnapshot(t.Context(), "address@example.com", &AccountSnapshotRequest{Type: snapshotType, StartTime: startTime, EndTime: endTime, Limit: 10})
 			require.NoError(t, err, "GetManagedSubAccountSnapshot must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, expAccountSnapshots[snapshotType], result, "GetManagedSubAccountSnapshot should decode every field")
 				return
 			}
@@ -1571,7 +1571,7 @@ func testManagedSubAccountTransferLog(t *testing.T, transferLog func(context.Con
 	req.StartTime, req.EndTime = startTime, endTime
 	result, err := transferLog(t.Context(), req)
 	require.NoError(t, err, "transfer log must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, exp, result, "transfer log should decode every field")
 		return
 	}
@@ -1593,7 +1593,7 @@ func TestWithdrawAssetsFromManagedSubAccount(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.WithdrawAssetsFromManagedSubAccount(t.Context(), &ManagedSubAccountWithdrawRequest{FromEmail: "source@example.com", Asset: currency.BTC, Amount: 0.0000001, TransferDate: transferDate})
 	require.NoError(t, err, "WithdrawAssetsFromManagedSubAccount must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &ManagedSubAccountTransferResponse{
 			TransactionID: 66157362490,
 		}

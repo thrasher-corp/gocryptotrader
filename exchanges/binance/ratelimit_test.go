@@ -503,6 +503,7 @@ func TestEndpointCosts(t *testing.T) { //nolint:tparallel // Each case marks see
 		{portfolioMarginAllCoinMarginedOrderWithSymbolRate, portfolioMarginIPPool, 20, "GET /papi/v1/cm/allOrders with symbol"},
 		{portfolioMarginAllCoinMarginedOrderWithPairRate, portfolioMarginIPPool, 40, "GET /papi/v1/cm/allOrders with pair"},
 		{portfolioMarginAllCoinMarginedOpenAlgoOrdersWithoutSymbolRate, portfolioMarginIPPool, 40, "GET /papi/v1/cm/algo/openAlgoOrders without symbol"},
+		{portfolioMarginAllUSDTMarginedOpenAlgoOrdersWithoutSymbolRate, portfolioMarginIPPool, 40, "GET /papi/v1/um/algo/openAlgoOrders without symbol"},
 		{portfolioMarginRetrieveAllCoinMarginedOpenOrdersForAllSymbolRate, portfolioMarginIPPool, 40, "GET /papi/v1/cm/openOrders without symbol"},
 		{portfolioMarginRetrieveAllUSDTMarginedOpenOrdersForAllSymbolRate, portfolioMarginIPPool, 40, "GET /papi/v1/um/openOrders without symbol"},
 		{portfolioMarginAllMarginAccountOrdersRate, portfolioMarginIPPool, 100, "GET /papi/v1/margin/allOrders"},

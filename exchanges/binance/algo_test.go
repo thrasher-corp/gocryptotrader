@@ -33,7 +33,7 @@ func TestCancelFuturesAlgoOrder(t *testing.T) {
 			t.Parallel()
 			result, err := e.CancelFuturesAlgoOrder(t.Context(), tc.algoID, tc.clientAlgoID)
 			require.NoError(t, err, "CancelFuturesAlgoOrder must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "CancelFuturesAlgoOrder should decode every field")
 				return
 			}
@@ -47,7 +47,7 @@ func TestGetFuturesCurrentAlgoOpenOrders(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFuturesCurrentAlgoOpenOrders(t.Context())
 	require.NoError(t, err, "GetFuturesCurrentAlgoOpenOrders must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &FuturesAlgoOrdersResponse{
 			Total: 2,
 			Orders: []FuturesAlgoOrder{
@@ -102,7 +102,7 @@ func TestGetFuturesHistoricalAlgoOrders(t *testing.T) {
 	arg.StartTime, arg.EndTime = startTime, endTime
 	result, err := e.GetFuturesHistoricalAlgoOrders(t.Context(), arg)
 	require.NoError(t, err, "GetFuturesHistoricalAlgoOrders must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &FuturesAlgoOrdersResponse{
 			Total: 1,
 			Orders: []FuturesAlgoOrder{
@@ -138,7 +138,7 @@ func TestGetFuturesSubOrders(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFuturesSubOrders(t.Context(), 1234, 0, 40)
 	require.NoError(t, err, "GetFuturesSubOrders must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &AlgoSubOrdersResponse{
 			Total:            1,
 			ExecutedQuantity: 1,
@@ -197,7 +197,7 @@ func TestFuturesTWAPOrder(t *testing.T) { //nolint:tparallel // The duration cas
 	arg.Duration = 1000 * time.Second
 	result, err := e.FuturesTWAPOrder(t.Context(), arg)
 	require.NoError(t, err, "FuturesTWAPOrder must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &AlgoOrderResponse{ClientAlgoID: "65ce1630101a480b85915d7e11fd5078", Success: true, Message: "OK"}
 		assert.Equal(t, exp, result, "FuturesTWAPOrder should decode every field")
 		return
@@ -226,7 +226,7 @@ func TestVolumeParticipationNewOrder(t *testing.T) {
 	arg.Urgency = "HIGH"
 	result, err := e.VolumeParticipationNewOrder(t.Context(), arg)
 	require.NoError(t, err, "VolumeParticipationNewOrder must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &AlgoOrderResponse{ClientAlgoID: "00358ce6a268403398bd34eaa36dffe7", Success: true, Message: "OK"}
 		assert.Equal(t, exp, result, "VolumeParticipationNewOrder should decode every field")
 		return
@@ -253,7 +253,7 @@ func TestCancelSpotAlgoOrder(t *testing.T) {
 			t.Parallel()
 			result, err := e.CancelSpotAlgoOrder(t.Context(), tc.algoID, tc.clientAlgoID)
 			require.NoError(t, err, "CancelSpotAlgoOrder must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "CancelSpotAlgoOrder should decode every field")
 				return
 			}
@@ -267,7 +267,7 @@ func TestGetCurrentSpotAlgoOpenOrder(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetCurrentSpotAlgoOpenOrder(t.Context())
 	require.NoError(t, err, "GetCurrentSpotAlgoOpenOrder must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &SpotAlgoOrdersResponse{
 			Total: 1,
 			Orders: []SpotAlgoOrder{
@@ -307,7 +307,7 @@ func TestGetSpotHistoricalAlgoOrders(t *testing.T) {
 	arg.StartTime, arg.EndTime = startTime, endTime
 	result, err := e.GetSpotHistoricalAlgoOrders(t.Context(), arg)
 	require.NoError(t, err, "GetSpotHistoricalAlgoOrders must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &SpotAlgoOrdersResponse{
 			Total: 1,
 			Orders: []SpotAlgoOrder{
@@ -342,7 +342,7 @@ func TestGetSpotSubOrders(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSpotSubOrders(t.Context(), 1234, 1, 40)
 	require.NoError(t, err, "GetSpotSubOrders must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &AlgoSubOrdersResponse{
 			Total:            1,
 			ExecutedQuantity: 1,
@@ -401,7 +401,7 @@ func TestSpotTWAPNewOrder(t *testing.T) { //nolint:tparallel // The duration cas
 	arg.Duration = 24 * time.Hour
 	result, err := e.SpotTWAPNewOrder(t.Context(), arg)
 	require.NoError(t, err, "SpotTWAPNewOrder must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &AlgoOrderResponse{ClientAlgoID: "65ce1630101a480b85915d7e11fd5078", Success: true, Message: "OK"}
 		assert.Equal(t, exp, result, "SpotTWAPNewOrder should decode every field")
 		return

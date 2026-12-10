@@ -26,7 +26,7 @@ func TestGetVIPBorrowInterestRate(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetVIPBorrowInterestRate(t.Context(), []currency.Code{currency.ETH, currency.BTC})
 	require.NoError(t, err, "GetVIPBorrowInterestRate must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []VIPLoanBorrowInterestRateResponse{
 			{
 				Asset:                      currency.ETH,
@@ -52,7 +52,7 @@ func TestGetVIPCollateralAssetData(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetVIPCollateralAssetData(t.Context(), currency.BTC)
 	require.NoError(t, err, "GetVIPCollateralAssetData must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &VIPCollateralAssetDataResponse{
 			Rows: []VIPCollateralAsset{
 				{
@@ -80,7 +80,7 @@ func TestGetVIPLoanableAssetsData(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetVIPLoanableAssetsData(t.Context(), currency.BTC, 2)
 	require.NoError(t, err, "GetVIPLoanableAssetsData must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &VIPLoanableAssetsDataResponse{
 			Rows: []VIPLoanableAsset{
 				{
@@ -123,7 +123,7 @@ func TestGetVIPLoanInterestRateHistory(t *testing.T) {
 		Limit:     100,
 	})
 	require.NoError(t, err, "GetVIPLoanInterestRateHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &VIPLoanInterestRateHistoryResponse{
 			Rows: []VIPLoanInterestRate{
 				{
@@ -177,7 +177,7 @@ func TestVIPLoanBorrow(t *testing.T) {
 			LoanTermInDays:       30,
 		})
 		require.NoError(t, err, "VIPLoanBorrow must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := &VIPLoanBorrowResponse{
 				LoanAccountID:        "1234",
 				RequestID:            "12345678",
@@ -218,7 +218,7 @@ func TestVIPLoanRenew(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.VIPLoanRenew(t.Context(), 1234, 60)
 	require.NoError(t, err, "VIPLoanRenew must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &VIPLoanRenewResponse{
 			LoanAccountID:        "12345678",
 			LoanCoin:             currency.BTC,
@@ -243,7 +243,7 @@ func TestVIPLoanRepay(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.VIPLoanRepay(t.Context(), 1234, 0.2)
 	require.NoError(t, err, "VIPLoanRepay must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &VIPLoanRepayResponse{
 			LoanCoin:           currency.BUSD,
 			RepayAmount:        0.2,
@@ -264,7 +264,7 @@ func TestCheckVIPLoanCollateralAccount(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.CheckVIPLoanCollateralAccount(t.Context(), 1223, 40)
 	require.NoError(t, err, "CheckVIPLoanCollateralAccount must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &VIPLoanCollateralAccountResponse{
 			Rows: []VIPLoanCollateralAccount{
 				{
@@ -297,7 +297,7 @@ func TestGetVIPLoanAccruedInterest(t *testing.T) {
 		Limit:     10,
 	})
 	require.NoError(t, err, "GetVIPLoanAccruedInterest must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &VIPLoanAccruedInterestResponse{
 			Rows: []VIPLoanAccruedInterest{
 				{
@@ -331,7 +331,7 @@ func TestGetVIPLoanOngoingOrders(t *testing.T) {
 		Limit:               10,
 	})
 	require.NoError(t, err, "GetVIPLoanOngoingOrders must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &VIPLoanOngoingOrdersResponse{
 			Rows: []VIPLoanOngoingOrder{
 				{
@@ -395,7 +395,7 @@ func TestGetVIPLoanRepaymentHistory(t *testing.T) {
 		Limit:     20,
 	})
 	require.NoError(t, err, "GetVIPLoanRepaymentHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &VIPLoanRepaymentHistoryResponse{
 			Rows: []VIPLoanRepayment{
 				{
@@ -423,7 +423,7 @@ func TestGetVIPApplicationStatus(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetVIPApplicationStatus(t.Context(), 10, 20)
 	require.NoError(t, err, "GetVIPApplicationStatus must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &VIPLoanApplicationStatusResponse{
 			Rows: []VIPLoanApplication{
 				{

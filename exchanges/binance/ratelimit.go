@@ -548,6 +548,7 @@ const (
 	portfolioMarginAllCoinMarginedOrderWithSymbolRate
 	portfolioMarginAllCoinMarginedOrderWithPairRate
 	portfolioMarginAllCoinMarginedOpenAlgoOrdersWithoutSymbolRate
+	portfolioMarginAllUSDTMarginedOpenAlgoOrdersWithoutSymbolRate
 	portfolioMarginRetrieveAllCoinMarginedOpenOrdersForAllSymbolRate
 	portfolioMarginRetrieveAllUSDTMarginedOpenOrdersForAllSymbolRate
 	portfolioMarginAllMarginAccountOrdersRate
@@ -979,6 +980,7 @@ var endpointCosts = map[request.EndpointLimit]endpointCost{
 	portfolioMarginAllCoinMarginedOrderWithSymbolRate:                            {portfolioMarginIPPool, 20},
 	portfolioMarginAllCoinMarginedOrderWithPairRate:                              {portfolioMarginIPPool, 40},
 	portfolioMarginAllCoinMarginedOpenAlgoOrdersWithoutSymbolRate:                {portfolioMarginIPPool, 40},
+	portfolioMarginAllUSDTMarginedOpenAlgoOrdersWithoutSymbolRate:                {portfolioMarginIPPool, 40},
 	portfolioMarginRetrieveAllCoinMarginedOpenOrdersForAllSymbolRate:             {portfolioMarginIPPool, 40},
 	portfolioMarginRetrieveAllUSDTMarginedOpenOrdersForAllSymbolRate:             {portfolioMarginIPPool, 40},
 	portfolioMarginAllMarginAccountOrdersRate:                                    {portfolioMarginIPPool, 100},

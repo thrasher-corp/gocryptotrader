@@ -6928,30 +6928,124 @@ func TestRunBalanceRefresh(t *testing.T) {
 		t.Run(tc.a.String(), func(t *testing.T) {
 			t.Parallel()
 			for _, c := range []struct {
-				name      string
-				connected bool
-				refreshes int32
+				name         string
+				connected    bool
+				balanceEvent bool
+				// idle starts the refresh with a balance event over a confirmation an earlier refresh left owed
+				idle bool
+				// replies holds the reply to each request in turn, its last repeating: F fails, L lags the stream, S is current and
+				// C is current with one more available
+				replies string
+				// during holds the events that arrive during request at, or the first when at is unset, true for an order
+				// event and false for a balance event; disconnect then disconnects the websocket
+				during     []bool
+				at         int32
+				disconnect bool
+				refreshes  int32
+				owed       bool
 			}{
-				{name: "consumes a confirmation with one more refresh", connected: true, refreshes: 2},
-				{name: "drops a confirmation once disconnected"},
+				{name: "consumes a confirmation with one more refresh", connected: true, replies: "S", refreshes: 2},
+				{name: "keeps a confirmation owed while a refresh fails", connected: true, replies: "FS", refreshes: 3},
+				{name: "keeps a confirmation owed while REST lags the stream", connected: true, replies: "LS", refreshes: 3},
+				{name: "confirms a refresh that succeeds on its last attempt", connected: true, replies: strings.Repeat("F", balanceRefreshAttempts-1) + "S", refreshes: balanceRefreshAttempts + 1},
+				{name: "relays and stores what its confirming refresh reports", connected: true, replies: "SC", refreshes: 2},
+				{name: "relays and stores what the confirming refresh after a last-attempt success reports", connected: true, replies: strings.Repeat("F", balanceRefreshAttempts-1) + "SC", refreshes: balanceRefreshAttempts + 1},
+				{name: "leaves a confirmation owed when every attempt fails", connected: true, replies: "F", refreshes: balanceRefreshAttempts, owed: true},
+				{name: "leaves a confirmation owed when REST lags the stream on every attempt", connected: true, replies: "L", refreshes: balanceRefreshAttempts, owed: true},
+				{name: "leaves a confirmation owed when its confirming refresh fails after the last attempt", connected: true, replies: strings.Repeat("F", balanceRefreshAttempts-1) + "SF", refreshes: balanceRefreshAttempts + 1, owed: true},
+				{name: "leaves a confirmation owed when every refresh after a successful one fails", connected: true, replies: "SF", refreshes: balanceRefreshAttempts, owed: true},
+				{name: "leaves a confirmation owed when REST lags the stream on every refresh after a successful one", connected: true, replies: "SL", refreshes: balanceRefreshAttempts, owed: true},
+				{name: "keeps the confirmation of an order event during a refresh", connected: true, replies: "S", during: []bool{true}, refreshes: 3},
+				{name: "keeps a confirmation owed when a balance event arrives during a failed read", connected: true, replies: "FS", during: []bool{false}, refreshes: 3},
+				{name: "keeps the confirmation of an order event during a failed balance refresh", connected: true, balanceEvent: true, replies: "FS", during: []bool{true}, refreshes: 3},
+				{name: "keeps the confirmation of an order event while another refresh is pending", connected: true, balanceEvent: true, replies: "S", during: []bool{false, true}, refreshes: 3},
+				{name: "keeps the confirmation of an order event followed by a balance event during a refresh", connected: true, balanceEvent: true, replies: "S", during: []bool{true, false}, refreshes: 3},
+				{name: "confirms with a refresh that succeeds after its confirming refresh fails", connected: true, replies: "SFS", refreshes: 3},
+				{name: "leaves a confirmation owed when a balance event arrives during a successful refresh and every later one fails", connected: true, replies: "SF", during: []bool{false}, refreshes: balanceRefreshAttempts + 1, owed: true},
+				{name: "retries for an order event that arrives during the last failed attempt", connected: true, replies: "F", during: []bool{true}, at: balanceRefreshAttempts, refreshes: 2 * balanceRefreshAttempts, owed: true},
+				{name: "makes a confirmation left owed in the next refresh a balance event starts", connected: true, idle: true, replies: "S", refreshes: 2},
+				{name: "drops a confirmation once disconnected", replies: "S"},
+				{name: "drops a confirmation when disconnected during a refresh", connected: true, replies: "S", disconnect: true, refreshes: 1},
 			} {
 				t.Run(c.name, func(t *testing.T) {
 					t.Parallel()
-					ex, requests := newBalanceRefreshExchange(t, tc, nil)
+					var requests atomic.Int32
+					var ex *Exchange
+					ex = newTradingTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+						if !assert.Equal(t, tc.path, r.URL.Path, "only the balance endpoint should be requested") {
+							return
+						}
+						n := requests.Add(1)
+						if n == max(c.at, 1) {
+							for _, confirm := range c.during {
+								ex.refreshBalances(t.Context(), tc.a, confirm)
+							}
+							if c.disconnect {
+								assert.NoError(t, ex.Websocket.Shutdown(), "Shutdown should not error")
+							}
+						}
+						reply := balanceRefreshReplies[tc.path]
+						switch c.replies[min(int(n), len(c.replies))-1] {
+						case 'F':
+							w.WriteHeader(http.StatusBadRequest)
+							reply = `{"code":-1001,"msg":"Internal error; unable to process your request. Please try again."}`
+						case 'L':
+							reply = tc.flatReply
+						case 'C':
+							reply = strings.Replace(reply, strconv.Quote(strconv.FormatFloat(tc.restFree, 'f', -1, 64)), strconv.Quote(strconv.FormatFloat(tc.restFree+1, 'f', -1, 64)), 1)
+						}
+						_, err := w.Write([]byte(reply))
+						assert.NoError(t, err, "Write should not error")
+					})
 					if c.connected {
 						connectBalanceRefreshes(t, ex)
 					}
 					r := &ex.balanceRefresh
 					r.mu.Lock()
-					r.running = map[asset.Item]bool{tc.a: true}
+					r.running = map[asset.Item]bool{tc.a: !c.idle}
 					r.pending = map[asset.Item]bool{}
-					r.confirming = map[asset.Item]bool{tc.a: true}
+					r.confirming = map[asset.Item]bool{tc.a: !c.balanceEvent}
+					// The stream reported the balance at the current replies' update time, which the flat reply predates
+					r.eventTimes = map[asset.Item]map[*currency.Item]time.Time{tc.a: {tc.code.Item: time.UnixMilli(1791300000000)}}
 					r.mu.Unlock()
-					ex.runBalanceRefresh(t.Context(), tc.a, time.Millisecond)
+					if c.idle {
+						ex.refreshBalances(t.Context(), tc.a, false)
+						require.Eventually(t, func() bool {
+							r.mu.Lock()
+							defer r.mu.Unlock()
+							return !r.running[tc.a]
+						}, 30*time.Second, time.Millisecond, "the refresh must finish")
+					} else {
+						ex.runBalanceRefresh(t.Context(), tc.a, time.Millisecond)
+					}
+					var wantFree []float64
+					for n := range int(c.refreshes) {
+						switch c.replies[min(n, len(c.replies)-1)] {
+						case 'S':
+							wantFree = append(wantFree, tc.restFree)
+						case 'C':
+							wantFree = append(wantFree, tc.restFree+1)
+						}
+					}
+					relayed := relayedBalances(t, ex, tc.code)
+					if assert.Len(t, relayed, len(wantFree), "each current refresh should relay the balances it stores") {
+						for i, b := range relayed {
+							assert.Equal(t, tc.restTotal, b.Total, "each relay should carry the wallet balance REST reports")
+							assert.Equal(t, wantFree[i], b.Free, "each relay should carry the available balance its refresh reports")
+							assert.InDelta(t, tc.restTotal-wantFree[i], b.Hold, 1e-9, "each relay should carry the margin its refresh reports held")
+						}
+					}
+					if len(wantFree) > 0 {
+						lastFree := wantFree[len(wantFree)-1]
+						stored := storedBalance(t, ex, tc.a, tc.code)
+						assert.Equal(t, tc.restTotal, stored.Total, "the last current refresh's wallet balance should be stored")
+						assert.Equal(t, lastFree, stored.Free, "the last current refresh's available balance should be stored")
+						assert.InDelta(t, tc.restTotal-lastFree, stored.Hold, 1e-9, "the last current refresh's held margin should be stored")
+					}
 					r.mu.Lock()
 					defer r.mu.Unlock()
 					assert.False(t, r.running[tc.a], "the refresh should no longer run once it returns")
-					assert.False(t, r.confirming[tc.a], "the refresh should leave no confirmation awaiting")
+					assert.Equal(t, c.owed, r.confirming[tc.a], "the refresh should leave a confirmation owed only when it stops without confirming one")
 					assert.Equal(t, c.refreshes, requests.Load(), "the refresh should request the balances once more for a confirmation while connected")
 				})
 			}

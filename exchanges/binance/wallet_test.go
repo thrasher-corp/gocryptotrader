@@ -19,7 +19,7 @@ func TestGetAccountTradingAPIStatus(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetAccountTradingAPIStatus(t.Context())
 	require.NoError(t, err, "GetAccountTradingAPIStatus must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &AccountAPITradingStatusResponse{
 			Data: AccountAPITradingStatus{
 				IsLocked:           true,
@@ -43,7 +43,7 @@ func TestGetUserAccountInfo(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetUserAccountInfo(t.Context())
 	require.NoError(t, err, "GetUserAccountInfo must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &AccountInfoResponse{
 			VIPLevel:                       2,
 			IsMarginEnabled:                true,
@@ -62,7 +62,7 @@ func TestGetAccountStatus(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetAccountStatus(t.Context())
 	require.NoError(t, err, "GetAccountStatus must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &AccountStatusResponse{
 			Data: "Normal",
 		}
@@ -171,7 +171,7 @@ func TestGetDailyAccountSnapshot(t *testing.T) {
 			t.Parallel()
 			result, err := e.GetDailyAccountSnapshot(t.Context(), &AccountSnapshotRequest{Type: snapshotType, StartTime: startTime, EndTime: endTime, Limit: 7})
 			require.NoError(t, err, "GetDailyAccountSnapshot must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, expAccountSnapshots[snapshotType], result, "GetDailyAccountSnapshot should decode every field")
 				return
 			}
@@ -197,7 +197,7 @@ func TestGetAPIKeyPermission(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetAPIKeyPermission(t.Context())
 	require.NoError(t, err, "GetAPIKeyPermission must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &APIKeyPermissionResponse{
 			IPRestrict:                   true,
 			CreateTime:                   types.Time(time.Unix(1623840271, 0)),
@@ -260,7 +260,7 @@ func TestGetAssetDetail(t *testing.T) {
 			t.Parallel()
 			result, err := e.GetAssetDetail(t.Context(), tc.ccy)
 			require.NoError(t, err, "GetAssetDetail must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetAssetDetail should decode every field")
 				return
 			}
@@ -280,7 +280,7 @@ func TestGetAssetDividendRecord(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetAssetDividendRecord(t.Context(), &AssetDividendRecordRequest{Asset: currency.BTC, StartTime: startTime, EndTime: endTime, Limit: 100})
 	require.NoError(t, err, "GetAssetDividendRecord must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &AssetDividendRecordResponse{
 			Rows: []AssetDividend{
 				{
@@ -310,7 +310,7 @@ func TestGetDustLog(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetDustLog(t.Context(), "MARGIN", startTime, endTime)
 	require.NoError(t, err, "GetDustLog must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &DustLogResponse{
 			Total: 1,
 			UserAssetDribblets: []DustLogDribblet{
@@ -349,7 +349,7 @@ func TestDustTransfer(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.DustTransfer(t.Context(), []currency.Code{currency.BTC, currency.USDT}, "SPOT")
 	require.NoError(t, err, "DustTransfer must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &DustTransferResponse{
 			TotalServiceCharge: 0.00002,
 			TotalTransfered:    0.00098,
@@ -383,7 +383,7 @@ func TestGetFundingAssets(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFundingAssets(t.Context(), currency.BTC, true)
 	require.NoError(t, err, "GetFundingAssets must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []FundingAssetResponse{
 			{
 				Asset:        currency.BTC,
@@ -405,7 +405,7 @@ func TestGetAssetsThatCanBeConvertedIntoBNB(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetAssetsThatCanBeConvertedIntoBNB(t.Context(), "SPOT")
 	require.NoError(t, err, "GetAssetsThatCanBeConvertedIntoBNB must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &AssetsConvertibleToBNBResponse{
 			Details: []AssetConvertibleToBNB{
 				{
@@ -449,7 +449,7 @@ func TestGetUserDelegationHistory(t *testing.T) {
 		Asset:     currency.BTC,
 	})
 	require.NoError(t, err, "GetUserDelegationHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &UserDelegationHistoryResponse{
 			Total: 1,
 			Rows: []UserDelegation{
@@ -489,7 +489,7 @@ func TestGetUserUniversalTransferHistory(t *testing.T) {
 		ToSymbol:   currency.NewPair(currency.ETH, currency.USDT),
 	})
 	require.NoError(t, err, "GetUserUniversalTransferHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &UserUniversalTransferHistoryResponse{
 			Total: 1,
 			Rows: []UserUniversalTransferRecord{
@@ -523,7 +523,7 @@ func TestUserUniversalTransfer(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.UserUniversalTransfer(t.Context(), &UserUniversalTransferRequest{Type: "MAIN_UMFUTURE", Asset: currency.BTC, Amount: 123.234})
 	require.NoError(t, err, "UserUniversalTransfer must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &UserUniversalTransferResponse{
 			TransactionID: 13526853623,
 		}
@@ -538,7 +538,7 @@ func TestGetUserWalletBalance(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetUserWalletBalance(t.Context(), currency.ETH, true)
 	require.NoError(t, err, "GetUserWalletBalance must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []UserWalletBalanceResponse{
 			{
 				Activate:   true,
@@ -591,7 +591,7 @@ func TestToggleBNBBurn(t *testing.T) {
 			t.Parallel()
 			result, err := e.ToggleBNBBurn(t.Context(), tc.spotBNBBurn, tc.interestBNBBurn)
 			require.NoError(t, err, "ToggleBNBBurn must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "ToggleBNBBurn should decode every field")
 				return
 			}
@@ -641,7 +641,7 @@ func TestGetTradeFees(t *testing.T) {
 			t.Parallel()
 			result, err := e.GetTradeFees(t.Context(), tc.symbol)
 			require.NoError(t, err, "GetTradeFees must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetTradeFees should decode every field")
 				return
 			}
@@ -655,7 +655,7 @@ func TestGetUserAssets(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetUserAssets(t.Context(), currency.BTC, true)
 	require.NoError(t, err, "GetUserAssets must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []UserAssetResponse{
 			{
 				Asset:        currency.BTC,
@@ -678,7 +678,7 @@ func TestGetAllCoinsInfo(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetAllCoinsInfo(t.Context())
 	require.NoError(t, err, "GetAllCoinsInfo must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []CoinInfoResponse{
 			{
 				Coin:              currency.BTC,
@@ -835,7 +835,7 @@ func TestGetDepositAddressForCurrency(t *testing.T) {
 			t.Parallel()
 			result, err := e.GetDepositAddressForCurrency(t.Context(), tc.coin, tc.network, tc.amount)
 			require.NoError(t, err, "GetDepositAddressForCurrency must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetDepositAddressForCurrency should decode every field")
 				return
 			}
@@ -919,7 +919,7 @@ func TestDepositHistory(t *testing.T) {
 			t.Parallel()
 			result, err := e.DepositHistory(t.Context(), tc.req)
 			require.NoError(t, err, "DepositHistory must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "DepositHistory should decode every field")
 				return
 			}
@@ -970,7 +970,7 @@ func TestGetDepositAddressListWithNetwork(t *testing.T) {
 			t.Parallel()
 			result, err := e.GetDepositAddressListWithNetwork(t.Context(), tc.coin, tc.network)
 			require.NoError(t, err, "GetDepositAddressListWithNetwork must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetDepositAddressListWithNetwork should decode every field")
 				return
 			}
@@ -984,7 +984,7 @@ func TestGetWithdrawAddressList(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetWithdrawAddressList(t.Context())
 	require.NoError(t, err, "GetWithdrawAddressList must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []WithdrawAddressResponse{
 			{
 				Address:     "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa",
@@ -1023,7 +1023,7 @@ func TestOneClickArrivalDepositApply(t *testing.T) {
 		SubUserID:    2,
 	})
 	require.NoError(t, err, "OneClickArrivalDepositApply must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &DepositCreditApplyResponse{
 			Code:    "000000",
 			Message: "success",
@@ -1065,7 +1065,7 @@ func TestWithdrawCrypto(t *testing.T) {
 		WalletType:         new(uint64(1)),
 	})
 	require.NoError(t, err, "WithdrawCrypto must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &WithdrawResponse{
 			ID: "7213fea8e94b4a5593d507237e5a555b",
 		}
@@ -1158,7 +1158,7 @@ func TestWithdrawHistory(t *testing.T) {
 			t.Parallel()
 			result, err := e.WithdrawHistory(t.Context(), tc.req)
 			require.NoError(t, err, "WithdrawHistory must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "WithdrawHistory should decode every field")
 				return
 			}
@@ -1172,7 +1172,7 @@ func TestGetSymbolsDelistScheduleForSpot(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSymbolsDelistScheduleForSpot(t.Context())
 	require.NoError(t, err, "GetSymbolsDelistScheduleForSpot must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []DelistScheduleResponse{
 			{
 				DelistTime: types.Time(time.Unix(1744156800, 0)),
@@ -1192,7 +1192,7 @@ func TestGetSystemStatus(t *testing.T) {
 	t.Parallel()
 	result, err := e.GetSystemStatus(t.Context())
 	require.NoError(t, err, "GetSystemStatus must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &SystemStatusResponse{
 			Status:  1,
 			Message: "system_maintenance",
@@ -1296,7 +1296,7 @@ func TestGetLocalEntitiesDepositHistory(t *testing.T) {
 			t.Parallel()
 			result, err := e.GetLocalEntitiesDepositHistory(t.Context(), tc.req)
 			require.NoError(t, err, "GetLocalEntitiesDepositHistory must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetLocalEntitiesDepositHistory should decode every field")
 				return
 			}
@@ -1324,7 +1324,7 @@ func TestSubmitDepositQuestionnaire(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.SubmitDepositQuestionnaire(t.Context(), 765127651, questionnaire)
 	require.NoError(t, err, "SubmitDepositQuestionnaire must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &DepositQuestionnaireResponse{
 			TravelRuleRecordID: 765127651,
 			Accepted:           true,
@@ -1341,7 +1341,7 @@ func TestGetOnboardedVASPList(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetOnboardedVASPList(t.Context())
 	require.NoError(t, err, "GetOnboardedVASPList must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []VASPResponse{
 			{
 				VASPName:   "Binance",
@@ -1460,7 +1460,7 @@ func testLocalEntityWithdrawHistory(t *testing.T, withdrawalHistory func(context
 			t.Parallel()
 			result, err := withdrawalHistory(t.Context(), tc.req)
 			require.NoError(t, err, "withdrawal history must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "withdrawal history should decode every field")
 				return
 			}
@@ -1490,7 +1490,7 @@ func TestGetFutureTickLevelOrderbookHistoricalDataDownloadLink(t *testing.T) {
 		EndTime:   endTime,
 	})
 	require.NoError(t, err, "GetFutureTickLevelOrderbookHistoricalDataDownloadLink must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &HistoricalDataDownloadLinkResponse{
 			Data: []HistoricalDataDownloadLink{
 				{

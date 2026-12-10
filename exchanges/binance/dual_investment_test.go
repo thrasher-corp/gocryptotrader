@@ -34,7 +34,7 @@ func TestGetDualInvestmentProductList(t *testing.T) {
 		PageIndex:     1,
 	})
 	require.NoError(t, err, "GetDualInvestmentProductList must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &DualInvestmentProductListResponse{
 			Total: 1,
 			List: []DualInvestmentProduct{
@@ -73,7 +73,7 @@ func TestCheckDualInvestmentAccounts(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.CheckDualInvestmentAccounts(t.Context())
 	require.NoError(t, err, "CheckDualInvestmentAccounts must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &DualInvestmentAccountsResponse{
 			TotalAmountInBTC:  0.01067982,
 			TotalAmountInUSDT: 77.1328923,
@@ -89,7 +89,7 @@ func TestGetDualInvestmentPositions(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetDualInvestmentPositions(t.Context(), "PURCHASE_SUCCESS", 10, 1)
 	require.NoError(t, err, "GetDualInvestmentPositions must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &DualInvestmentPositionsResponse{
 			Total: 1,
 			List: []DualInvestmentPosition{
@@ -135,7 +135,7 @@ func TestSubscribeDualInvestmentProducts(t *testing.T) {
 		DepositAmount: 0.1,
 	})
 	require.NoError(t, err, "SubscribeDualInvestmentProducts must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &DualInvestmentSubscriptionResponse{
 			PositionID:         10208824,
 			InvestCoin:         currency.BNB,

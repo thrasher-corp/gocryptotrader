@@ -22,7 +22,7 @@ func TestGetTargetAssetList(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetTargetAssetList(t.Context(), currency.BTC, 10, 40)
 	require.NoError(t, err, "GetTargetAssetList must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &AutoInvestTargetAssetListResponse{
 			TargetAssets: []currency.Code{
 				currency.BTC,
@@ -61,7 +61,7 @@ func TestGetTargetAssetReturnOnInvestmentData(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetTargetAssetReturnOnInvestmentData(t.Context(), currency.ETH, "THREE_YEAR")
 	require.NoError(t, err, "GetTargetAssetReturnOnInvestmentData must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []AutoInvestTargetAssetReturnOnInvestmentResponse{
 			{
 				Date:                       types.Time(time.Unix(1648378800, 0)),
@@ -83,7 +83,7 @@ func TestGetAllSourceAssetAndTargetAsset(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetAllSourceAssetAndTargetAsset(t.Context())
 	require.NoError(t, err, "GetAllSourceAssetAndTargetAsset must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &AutoInvestAllAssetsResponse{
 			TargetAssets: []currency.Code{
 				currency.BTC,
@@ -117,7 +117,7 @@ func TestGetSourceAssetList(t *testing.T) {
 			SourceType:           "MAIN_SITE",
 		})
 		require.NoError(t, err, "GetSourceAssetList must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := &AutoInvestSourceAssetListResponse{
 				FeeRate: 0.002,
 				TaxRate: 0.001,
@@ -168,7 +168,7 @@ func TestInvestmentPlanCreation(t *testing.T) {
 		InvestmentPlanSchedule: schedule,
 	})
 	require.NoError(t, err, "InvestmentPlanCreation must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &AutoInvestPlanResponse{
 			PlanID:                12345,
 			NextExecutionDateTime: types.Time(time.Unix(1746057600, 0)),
@@ -216,7 +216,7 @@ func TestInvestmentPlanAdjustment(t *testing.T) { //nolint:tparallel // The case
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.InvestmentPlanAdjustment(t.Context(), &InvestmentPlanAdjustmentRequest{PlanID: 1234232, InvestmentPlanSchedule: schedule})
 	require.NoError(t, err, "InvestmentPlanAdjustment must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &AutoInvestPlanResponse{
 			PlanID:                1234232,
 			NextExecutionDateTime: types.Time(time.Unix(1744588800, 0)),
@@ -237,7 +237,7 @@ func TestChangePlanStatus(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.ChangePlanStatus(t.Context(), 12345, "PAUSED")
 	require.NoError(t, err, "ChangePlanStatus must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &AutoInvestPlanStatusResponse{
 			PlanID:                12345,
 			NextExecutionDateTime: types.Time(time.Unix(1744588800, 0)),
@@ -246,7 +246,7 @@ func TestChangePlanStatus(t *testing.T) {
 		assert.Equal(t, exp, result, "ChangePlanStatus should decode every field")
 		return
 	}
-	assert.Equal(t, "PAUSED", result.Status, "ChangePlanStatus should return the new status")
+	assert.Equal(t, AutoInvestPlanStatusPaused, result.Status, "ChangePlanStatus should return the new status")
 }
 
 func TestGetListOfPlans(t *testing.T) {
@@ -257,7 +257,7 @@ func TestGetListOfPlans(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetListOfPlans(t.Context(), "SINGLE")
 	require.NoError(t, err, "GetListOfPlans must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &AutoInvestPlanListResponse{
 			PlanValueInUSD:     123,
 			PlanValueInBTC:     0.0016,
@@ -321,7 +321,7 @@ func TestGetHoldingDetailsOfPlan(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetHoldingDetailsOfPlan(t.Context(), 1234, "")
 	require.NoError(t, err, "GetHoldingDetailsOfPlan must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &AutoInvestPlanHoldingResponse{
 			PlanID:                 1234,
 			PlanType:               "INDEX",
@@ -380,7 +380,7 @@ func TestGetSubscriptionsTransactionHistory(t *testing.T) {
 		Size:        20,
 	})
 	require.NoError(t, err, "GetSubscriptionsTransactionHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []AutoInvestSubscriptionTransactionResponse{
 			{
 				ID:                  1111,
@@ -451,7 +451,7 @@ func TestOneTimeTransaction(t *testing.T) {
 			Details:            testPortfolio,
 		})
 		require.NoError(t, err, "OneTimeTransaction must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := &AutoInvestOneTimeTransactionResponse{
 				TransactionID: 12345,
 				WaitTime:      types.DurationSeconds(5 * time.Second),
@@ -471,7 +471,7 @@ func TestGetOneTimeTransactionStatus(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetOneTimeTransactionStatus(t.Context(), 1234, "")
 	require.NoError(t, err, "GetOneTimeTransactionStatus must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &AutoInvestOneTimeTransactionStatusResponse{
 			TransactionID: 1234,
 			Status:        "SUCCESS",

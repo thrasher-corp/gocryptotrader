@@ -21,7 +21,7 @@ func TestGetSpotRebateHistoryRecords(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSpotRebateHistoryRecords(t.Context(), startTime, endTime, 10)
 	require.NoError(t, err, "GetSpotRebateHistoryRecords must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &RebateHistoryResponse{
 			Status: "OK",
 			Type:   "GENERAL",

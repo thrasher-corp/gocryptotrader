@@ -26,7 +26,7 @@ func TestGetSimpleEarnCollateralRecord(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSimpleEarnCollateralRecord(t.Context(), &SimpleEarnCollateralRecordRequest{ProductID: "USDT001", StartTime: startTime, EndTime: endTime, Size: 10})
 	require.NoError(t, err, "GetSimpleEarnCollateralRecord must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &SimpleEarnCollateralRecordResponse{
 			Rows: []SimpleEarnCollateralRecord{
 				{
@@ -55,7 +55,7 @@ func TestGetFlexiblePersonalLeftQuota(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFlexiblePersonalLeftQuota(t.Context(), "BTC001")
 	require.NoError(t, err, "GetFlexiblePersonalLeftQuota must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &SimpleEarnPersonalLeftQuotaResponse{
 			LeftPersonalQuota: 1000,
 		}
@@ -73,7 +73,7 @@ func TestGetFlexibleProductPosition(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFlexibleProductPosition(t.Context(), &SimpleEarnFlexiblePositionRequest{Asset: currency.BTC, Size: 10})
 	require.NoError(t, err, "GetFlexibleProductPosition must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &SimpleEarnFlexiblePositionResponse{
 			Rows: []SimpleEarnFlexiblePosition{
 				{
@@ -115,7 +115,7 @@ func TestGetFlexibleRedemptionRecord(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFlexibleRedemptionRecord(t.Context(), &SimpleEarnFlexibleRedemptionRecordRequest{RedeemID: 1234, Asset: currency.LTC, StartTime: startTime, EndTime: endTime, Size: 12})
 	require.NoError(t, err, "GetFlexibleRedemptionRecord must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &SimpleEarnFlexibleRedemptionRecordResponse{
 			Rows: []SimpleEarnFlexibleRedemption{
 				{
@@ -155,7 +155,7 @@ func TestGetFlexibleRewardHistory(t *testing.T) {
 		Size:      10,
 	})
 	require.NoError(t, err, "GetFlexibleRewardHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &SimpleEarnFlexibleRewardHistoryResponse{
 			Rows: []SimpleEarnFlexibleReward{
 				{
@@ -184,7 +184,7 @@ func TestGetFlexibleSubscriptionPreview(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFlexibleSubscriptionPreview(t.Context(), "BTC001", 0.0001)
 	require.NoError(t, err, "GetFlexibleSubscriptionPreview must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &SimpleEarnFlexibleSubscriptionPreviewResponse{
 			TotalAmount:                   0.0101,
 			RewardAsset:                   currency.BTC,
@@ -210,7 +210,7 @@ func TestGetFlexibleSubscriptionRecord(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFlexibleSubscriptionRecord(t.Context(), &SimpleEarnFlexibleSubscriptionRecordRequest{Asset: currency.ETH, StartTime: startTime, EndTime: endTime, Current: 1, Size: 100})
 	require.NoError(t, err, "GetFlexibleSubscriptionRecord must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &SimpleEarnFlexibleSubscriptionRecordResponse{
 			Rows: []SimpleEarnFlexibleSubscription{
 				{
@@ -242,7 +242,7 @@ func TestGetLockedPersonalLeftQuota(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetLockedPersonalLeftQuota(t.Context(), "Axs*90")
 	require.NoError(t, err, "GetLockedPersonalLeftQuota must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &SimpleEarnPersonalLeftQuotaResponse{
 			LeftPersonalQuota: 2000,
 		}
@@ -260,7 +260,7 @@ func TestGetLockedProductPosition(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetLockedProductPosition(t.Context(), &SimpleEarnLockedPositionRequest{Asset: currency.ETH, Size: 12})
 	require.NoError(t, err, "GetLockedProductPosition must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &SimpleEarnLockedPositionResponse{
 			Rows: []SimpleEarnLockedPosition{
 				{
@@ -318,7 +318,7 @@ func TestGetLockedRedemptionRecord(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetLockedRedemptionRecord(t.Context(), &SimpleEarnLockedRedemptionRecordRequest{RedeemID: 1234, Asset: currency.LTC, StartTime: startTime, EndTime: endTime, Size: 12})
 	require.NoError(t, err, "GetLockedRedemptionRecord must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &SimpleEarnLockedRedemptionRecordResponse{
 			Rows: []SimpleEarnLockedRedemption{
 				{
@@ -359,7 +359,7 @@ func TestGetLockedRewardHistory(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetLockedRewardHistory(t.Context(), &SimpleEarnLockedRewardHistoryRequest{PositionID: 12345, Asset: currency.BTC, StartTime: startTime, EndTime: endTime, Current: 10, Size: 40})
 	require.NoError(t, err, "GetLockedRewardHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &SimpleEarnLockedRewardHistoryResponse{
 			Rows: []SimpleEarnLockedReward{
 				{
@@ -389,7 +389,7 @@ func TestGetLockedSubscriptionPreview(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetLockedSubscriptionPreview(t.Context(), "Axs*90", 0.1234, false)
 	require.NoError(t, err, "GetLockedSubscriptionPreview must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []SimpleEarnLockedSubscriptionPreviewResponse{
 			{
 				RewardAsset:                     currency.AXS,
@@ -423,7 +423,7 @@ func TestGetLockedSubscriptionRecord(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetLockedSubscriptionRecord(t.Context(), &SimpleEarnLockedSubscriptionRecordRequest{Asset: currency.ETH, StartTime: startTime, EndTime: endTime, Current: 1, Size: 100})
 	require.NoError(t, err, "GetLockedSubscriptionRecord must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &SimpleEarnLockedSubscriptionRecordResponse{
 			Rows: []SimpleEarnLockedSubscription{
 				{
@@ -469,7 +469,7 @@ func TestGetSimpleEarnRateHistory(t *testing.T) {
 		Size:      100,
 	})
 	require.NoError(t, err, "GetSimpleEarnRateHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &SimpleEarnRateHistoryResponse{
 			Rows: []SimpleEarnRate{
 				{
@@ -492,7 +492,7 @@ func TestGetSimpleEarnFlexibleProductList(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSimpleEarnFlexibleProductList(t.Context(), currency.BTC, 2, 10)
 	require.NoError(t, err, "GetSimpleEarnFlexibleProductList must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &SimpleEarnFlexibleProductListResponse{
 			Rows: []SimpleEarnFlexibleProduct{
 				{
@@ -539,7 +539,7 @@ func TestGetSimpleEarnLockedProducts(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSimpleEarnLockedProducts(t.Context(), currency.BTC, 2, 10)
 	require.NoError(t, err, "GetSimpleEarnLockedProducts must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &SimpleEarnLockedProductListResponse{
 			Rows: []SimpleEarnLockedProduct{
 				{
@@ -605,7 +605,7 @@ func TestRedeemFlexibleProduct(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.RedeemFlexibleProduct(t.Context(), &RedeemFlexibleProductRequest{ProductID: "BTC001", Amount: 0.1234, DestinationAccount: "FUND"})
 	require.NoError(t, err, "RedeemFlexibleProduct must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &SimpleEarnRedemptionResponse{
 			RedeemID: 40607,
 			Success:  true,
@@ -624,7 +624,7 @@ func TestRedeemLockedProduct(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.RedeemLockedProduct(t.Context(), 12345)
 	require.NoError(t, err, "RedeemLockedProduct must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &SimpleEarnRedemptionResponse{
 			RedeemID: 40608,
 			Success:  true,
@@ -643,7 +643,7 @@ func TestSetFlexibleAutoSubscribe(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.SetFlexibleAutoSubscribe(t.Context(), "BTC001", true)
 	require.NoError(t, err, "SetFlexibleAutoSubscribe must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &EarnSuccessResponse{
 			Success: true,
 		}
@@ -661,7 +661,7 @@ func TestSetLockedAutoSubscribe(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.SetLockedAutoSubscribe(t.Context(), 12345, true)
 	require.NoError(t, err, "SetLockedAutoSubscribe must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &EarnSuccessResponse{
 			Success: true,
 		}
@@ -681,7 +681,7 @@ func TestSetLockedProductRedeemOption(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.SetLockedProductRedeemOption(t.Context(), 12345, "FLEXIBLE")
 	require.NoError(t, err, "SetLockedProductRedeemOption must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &EarnSuccessResponse{
 			Success: true,
 		}
@@ -696,7 +696,7 @@ func TestSimpleAccount(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.SimpleAccount(t.Context())
 	require.NoError(t, err, "SimpleAccount must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &SimpleAccountResponse{
 			TotalAmountInBTC:          0.01067982,
 			TotalAmountInUSDT:         1077.1328923,
@@ -723,7 +723,7 @@ func TestSubscribeToFlexibleProducts(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.SubscribeToFlexibleProducts(t.Context(), &SubscribeFlexibleProductRequest{ProductID: "BTC001", Amount: 1, AutoSubscribe: new(true), SourceAccount: "FUND"})
 	require.NoError(t, err, "SubscribeToFlexibleProducts must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &SimpleEarnFlexibleSubscriptionResponse{
 			PurchaseID: 40607,
 			Success:    true,
@@ -752,7 +752,7 @@ func TestSubscribeToLockedProducts(t *testing.T) {
 		RedeemTo:      "FLEXIBLE",
 	})
 	require.NoError(t, err, "SubscribeToLockedProducts must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &SimpleEarnLockedSubscriptionResponse{
 			PurchaseID: 40608,
 			PositionID: "12345",

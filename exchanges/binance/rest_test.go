@@ -133,7 +133,7 @@ func TestGetExchangeInfo(t *testing.T) {
 	ensureTradablePairs(t)
 	result, err := e.GetExchangeInfo(t.Context(), &ExchangeInfoRequest{Symbols: currency.Pairs{spotTradablePair}})
 	require.NoError(t, err, "GetExchangeInfo must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &ExchangeInfoResponse{
 			Timezone:   "UTC",
 			ServerTime: types.Time(time.UnixMilli(1791283064798)),
@@ -342,7 +342,7 @@ func TestGetExchangeServerTime(t *testing.T) {
 	t.Parallel()
 	result, err := e.GetExchangeServerTime(t.Context())
 	require.NoError(t, err, "GetExchangeServerTime must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &ServerTimeResponse{
 			ServerTime: types.Time(time.UnixMilli(1775571261666)),
 		}
@@ -375,7 +375,7 @@ func TestGetAggregatedTrades(t *testing.T) { //nolint:tparallel // The limit cas
 	ensureTradablePairs(t)
 	result, err := e.GetAggregatedTrades(t.Context(), &AggregatedTradeRequest{Symbol: spotTradablePair, Limit: 5})
 	require.NoError(t, err, "GetAggregatedTrades must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []AggregatedTradeResponse{
 			{
 				AggregateTradeID: 4081863688,
@@ -510,7 +510,9 @@ func TestBatchAggregateTrades(t *testing.T) {
 			t.Parallel()
 			result, err := e.GetAggregatedTrades(mockContext(t), &AggregatedTradeRequest{Symbol: currency.NewBTCUSDT(), StartTime: time.UnixMilli(1791284810000), EndTime: tc.endTime, Limit: 1001})
 			require.NoError(t, err, "GetAggregatedTrades must not error")
-			assert.Equal(t, tc.exp, result, "GetAggregatedTrades should collect the trades of every page")
+			if !e.HTTPRecording {
+				assert.Equal(t, tc.exp, result, "GetAggregatedTrades should collect the trades of every page")
+			}
 		})
 	}
 }
@@ -523,7 +525,7 @@ func TestGetAveragePrice(t *testing.T) {
 	ensureTradablePairs(t)
 	result, err := e.GetAveragePrice(t.Context(), spotTradablePair)
 	require.NoError(t, err, "GetAveragePrice must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &AveragePriceResponse{
 			IntervalInMinutes: 5,
 			Price:             74098.46947828,
@@ -545,7 +547,7 @@ func TestGetOrderBook(t *testing.T) {
 	ensureTradablePairs(t)
 	result, err := e.GetOrderBook(t.Context(), &OrderBookRequest{Symbol: spotTradablePair, Limit: 5, SymbolStatus: "TRADING"})
 	require.NoError(t, err, "GetOrderBook must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &OrderBookResponse{
 			LastUpdateID: 101096656554,
 			Bids: orderbook.LevelsArrayPriceAmount{
@@ -610,7 +612,7 @@ func TestGetMostRecentTrades(t *testing.T) {
 	ensureTradablePairs(t)
 	result, err := e.GetMostRecentTrades(t.Context(), &RecentTradeRequest{Symbol: spotTradablePair, Limit: 15})
 	require.NoError(t, err, "GetMostRecentTrades must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []RecentTradeResponse{
 			{
 				ID:            6739441146,
@@ -755,51 +757,53 @@ func TestGetHistoricalTrades(t *testing.T) {
 	result, err := e.GetHistoricalTrades(t.Context(), spotTradablePair, 5, 0)
 	require.NoError(t, err, "GetHistoricalTrades must not error")
 	if mockTests {
-		exp := []RecentTradeResponse{
-			{
-				ID:            6739441160,
-				Price:         86168.14,
-				Quantity:      0.00167,
-				QuoteQuantity: 143.9007938,
-				Time:          types.Time(time.UnixMilli(1791284812770)),
-				IsBestMatch:   true,
-			},
-			{
-				ID:            6739441161,
-				Price:         86168.13,
-				Quantity:      0.00117,
-				QuoteQuantity: 100.8167121,
-				Time:          types.Time(time.UnixMilli(1791284813360)),
-				IsBuyerMaker:  true,
-				IsBestMatch:   true,
-			},
-			{
-				ID:            6739441162,
-				Price:         86168.14,
-				Quantity:      0.00151,
-				QuoteQuantity: 130.1138914,
-				Time:          types.Time(time.UnixMilli(1791284813540)),
-				IsBestMatch:   true,
-			},
-			{
-				ID:            6739441163,
-				Price:         86168.14,
-				Quantity:      0.00007,
-				QuoteQuantity: 6.0317698,
-				Time:          types.Time(time.UnixMilli(1791284813661)),
-				IsBestMatch:   true,
-			},
-			{
-				ID:            6739441164,
-				Price:         86168.13,
-				Quantity:      0.02331,
-				QuoteQuantity: 2008.5791103,
-				Time:          types.Time(time.UnixMilli(1791284813734)),
-				IsBuyerMaker:  true,
-				IsBestMatch:   true,
-			},
+		if !e.HTTPRecording {
+			exp := []RecentTradeResponse{
+				{
+					ID:            6739441160,
+					Price:         86168.14,
+					Quantity:      0.00167,
+					QuoteQuantity: 143.9007938,
+					Time:          types.Time(time.UnixMilli(1791284812770)),
+					IsBestMatch:   true,
+				},
+				{
+					ID:            6739441161,
+					Price:         86168.13,
+					Quantity:      0.00117,
+					QuoteQuantity: 100.8167121,
+					Time:          types.Time(time.UnixMilli(1791284813360)),
+					IsBuyerMaker:  true,
+					IsBestMatch:   true,
+				},
+				{
+					ID:            6739441162,
+					Price:         86168.14,
+					Quantity:      0.00151,
+					QuoteQuantity: 130.1138914,
+					Time:          types.Time(time.UnixMilli(1791284813540)),
+					IsBestMatch:   true,
+				},
+				{
+					ID:            6739441163,
+					Price:         86168.14,
+					Quantity:      0.00007,
+					QuoteQuantity: 6.0317698,
+					Time:          types.Time(time.UnixMilli(1791284813661)),
+					IsBestMatch:   true,
+				},
+				{
+					ID:            6739441164,
+					Price:         86168.13,
+					Quantity:      0.02331,
+					QuoteQuantity: 2008.5791103,
+					Time:          types.Time(time.UnixMilli(1791284813734)),
+					IsBuyerMaker:  true,
+					IsBestMatch:   true,
+				},
+			}
+			assert.Equal(t, exp, result, "GetHistoricalTrades should decode every field")
 		}
-		assert.Equal(t, exp, result, "GetHistoricalTrades should decode every field")
 		return
 	}
 	require.Len(t, result, 5, "GetHistoricalTrades must return the limit of trades")
@@ -825,7 +829,7 @@ func TestGetSpotKline(t *testing.T) {
 	ensureTradablePairs(t)
 	result, err := e.GetSpotKline(t.Context(), &KlinesRequest{Symbol: spotTradablePair, Interval: kline.FiveMin, Limit: 24, StartTime: startTime, EndTime: endTime})
 	require.NoError(t, err, "GetSpotKline must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []CandleStickResponse{
 			{
 				OpenTime:                 types.Time(time.Unix(1744104000, 0)),
@@ -957,7 +961,7 @@ func TestGetTickerData(t *testing.T) {
 	ensureTradablePairs(t)
 	result, err := e.GetTickerData(t.Context(), &RollingWindowTickerRequest{Symbols: currency.Pairs{spotTradablePair}, WindowSize: 20 * time.Minute, Type: "FULL"})
 	require.NoError(t, err, "GetTickerData must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []TickerStatisticsResponse{
 			{
 				Symbol:               "BTCUSDT",
@@ -994,7 +998,7 @@ func TestGetPriceChangeStats(t *testing.T) {
 	ensureTradablePairs(t)
 	result, err := e.GetPriceChangeStats(t.Context(), &PriceChangeStatsRequest{Symbols: currency.Pairs{spotTradablePair}})
 	require.NoError(t, err, "GetPriceChangeStats must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []PriceChangeStatsResponse{
 			{
 				Symbol:               "BTCUSDT",
@@ -1028,7 +1032,7 @@ func TestGetPriceChangeStats(t *testing.T) {
 
 	result, err = e.GetPriceChangeStats(t.Context(), &PriceChangeStatsRequest{Symbols: currency.Pairs{currency.NewBTCUSDT(), currency.NewPair(currency.ETH, currency.USDT)}, Type: "MINI", SymbolStatus: "TRADING"})
 	require.NoError(t, err, "GetPriceChangeStats must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []PriceChangeStatsResponse{
 			{
 				Symbol:      "BTCUSDT",
@@ -1074,7 +1078,7 @@ func TestGetBestPrice(t *testing.T) {
 	ensureTradablePairs(t)
 	result, err := e.GetBestPrice(t.Context(), currency.Pairs{spotTradablePair}, "")
 	require.NoError(t, err, "GetBestPrice must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []BookTickerResponse{
 			{
 				Symbol:      "BTCUSDT",
@@ -1092,7 +1096,7 @@ func TestGetBestPrice(t *testing.T) {
 
 	result, err = e.GetBestPrice(t.Context(), currency.Pairs{currency.NewBTCUSDT(), currency.NewPair(currency.ETH, currency.USDT)}, "")
 	require.NoError(t, err, "GetBestPrice must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []BookTickerResponse{
 			{
 				Symbol:      "BTCUSDT",
@@ -1123,7 +1127,7 @@ func TestGetLatestSpotPrice(t *testing.T) {
 	ensureTradablePairs(t)
 	result, err := e.GetLatestSpotPrice(t.Context(), currency.Pairs{spotTradablePair}, "")
 	require.NoError(t, err, "GetLatestSpotPrice must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []SymbolPriceResponse{
 			{
 				Symbol: "BTCUSDT",
@@ -1138,7 +1142,7 @@ func TestGetLatestSpotPrice(t *testing.T) {
 
 	result, err = e.GetLatestSpotPrice(t.Context(), currency.Pairs{currency.NewBTCUSDT(), currency.NewPair(currency.ETH, currency.USDT)}, "")
 	require.NoError(t, err, "GetLatestSpotPrice must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []SymbolPriceResponse{
 			{
 				Symbol: "BTCUSDT",
@@ -1167,7 +1171,7 @@ func TestGetTradingDayTicker(t *testing.T) {
 	ensureTradablePairs(t)
 	result, err := e.GetTradingDayTicker(t.Context(), &TradingDayTickerRequest{Symbols: currency.Pairs{spotTradablePair}})
 	require.NoError(t, err, "GetTradingDayTicker must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []TickerStatisticsResponse{
 			{
 				Symbol:               "BTCUSDT",
@@ -1200,7 +1204,7 @@ func TestGetTradingDayTicker(t *testing.T) {
 		SymbolStatus: "TRADING",
 	})
 	require.NoError(t, err, "GetTradingDayTicker must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []TickerStatisticsResponse{
 			{
 				Symbol:      "BTCUSDT",
@@ -1249,7 +1253,7 @@ func TestGetUIKline(t *testing.T) {
 	ensureTradablePairs(t)
 	result, err := e.GetUIKline(t.Context(), &KlinesRequest{Symbol: spotTradablePair, Interval: kline.FiveMin, Limit: 3, StartTime: startTime, EndTime: endTime, TimeZone: "8"})
 	require.NoError(t, err, "GetUIKline must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []CandleStickResponse{
 			{
 				OpenTime:                 types.Time(time.Unix(1744104000, 0)),
@@ -1343,7 +1347,7 @@ func TestCancelAllOpenOrderOnSymbol(t *testing.T) {
 	ensureTradablePairs(t)
 	result, err := e.CancelAllOpenOrderOnSymbol(t.Context(), spotTradablePair)
 	require.NoError(t, err, "CancelAllOpenOrderOnSymbol must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []CancelledOpenOrderResponse{
 			{
 				Symbol:                  "BTCUSDT",
@@ -1609,7 +1613,7 @@ func TestNewOrder(t *testing.T) {
 			t.Parallel()
 			result, err := e.NewOrder(t.Context(), tc.req)
 			require.NoError(t, err, "NewOrder must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "NewOrder should decode every field")
 				return
 			}
@@ -1698,7 +1702,7 @@ func TestCancelExistingOrder(t *testing.T) {
 			t.Parallel()
 			result, err := e.CancelExistingOrder(t.Context(), tc.req)
 			require.NoError(t, err, "CancelExistingOrder must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "CancelExistingOrder should decode every field")
 				return
 			}
@@ -1724,7 +1728,7 @@ func TestCancelOneCancelsTheOtherOrder(t *testing.T) {
 		NewClientOrderID:  "cancelMyOrderList1",
 	})
 	require.NoError(t, err, "CancelOneCancelsTheOtherOrder must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &OneCancelsTheOtherOrderResponse{
 			OrderListID:       1929,
 			ContingencyType:   "OCO",
@@ -2037,7 +2041,7 @@ func TestCancelExistingOrderAndSendNewOrder(t *testing.T) {
 			sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 			result, err := e.CancelExistingOrderAndSendNewOrder(t.Context(), tc.req)
 			require.NoError(t, err, "CancelExistingOrderAndSendNewOrder must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "CancelExistingOrderAndSendNewOrder should decode every field")
 				return
 			}
@@ -2182,7 +2186,7 @@ func TestNewOneCancelsTheOtherOrderList(t *testing.T) {
 		SelfTradePreventionMode: "EXPIRE_MAKER",
 	})
 	require.NoError(t, err, "NewOneCancelsTheOtherOrderList must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &OneCancelsTheOtherOrderResponse{
 			OrderListID:       1,
 			ContingencyType:   "OCO",
@@ -2280,7 +2284,7 @@ func TestNewOrderTest(t *testing.T) {
 		QuoteOrderQuantity: 10,
 	}, true)
 	require.NoError(t, err, "NewOrderTest must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &OrderTestResponse{
 			StandardCommissionForOrder: OrderCommissionRates{
 				Maker: 0.00000112,
@@ -2419,7 +2423,7 @@ func TestNewOrderUsingSOR(t *testing.T) {
 			t.Parallel()
 			result, err := e.NewOrderUsingSOR(t.Context(), tc.req)
 			require.NoError(t, err, "NewOrderUsingSOR must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "NewOrderUsingSOR should decode every field")
 				return
 			}
@@ -2448,7 +2452,7 @@ func TestNewOrderUsingSORTest(t *testing.T) {
 
 	result, err = e.NewOrderUsingSORTest(t.Context(), req, true)
 	require.NoError(t, err, "NewOrderUsingSORTest must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &OrderTestResponse{
 			StandardCommissionForOrder: OrderCommissionRates{
 				Maker: 0.00000112,
@@ -2484,7 +2488,7 @@ func TestGetCommissionRates(t *testing.T) {
 	ensureTradablePairs(t)
 	result, err := e.GetCommissionRates(t.Context(), spotTradablePair)
 	require.NoError(t, err, "GetCommissionRates must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &AccountCommissionResponse{
 			Symbol: "BTCUSDT",
 			StandardCommission: CommissionRates{
@@ -2529,7 +2533,7 @@ func TestGetAllOneCancelsTheOtherOrders(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetAllOneCancelsTheOtherOrders(t.Context(), &AllOrderListsRequest{StartTime: startTime, EndTime: endTime, Limit: 10})
 	require.NoError(t, err, "GetAllOneCancelsTheOtherOrders must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []OneCancelsTheOtherOrderResponse{
 			{
 				OrderListID:       29,
@@ -2581,7 +2585,7 @@ func TestGetAllOneCancelsTheOtherOrders(t *testing.T) {
 
 	result, err = e.GetAllOneCancelsTheOtherOrders(t.Context(), &AllOrderListsRequest{FromID: 29})
 	require.NoError(t, err, "GetAllOneCancelsTheOtherOrders must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []OneCancelsTheOtherOrderResponse{
 			{
 				OrderListID:       29,
@@ -2625,7 +2629,7 @@ func TestAllOrders(t *testing.T) {
 	ensureTradablePairs(t)
 	result, err := e.AllOrders(t.Context(), &AllOrdersRequest{Symbol: spotTradablePair, OrderID: 1, StartTime: startTime, EndTime: endTime, Limit: 10})
 	require.NoError(t, err, "AllOrders must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []TradeOrderResponse{
 			{
 				Symbol:                  "BTCUSDT",
@@ -2743,7 +2747,7 @@ func TestGetAccount(t *testing.T) {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetAccount(t.Context(), true)
 		require.NoError(t, err, "GetAccount must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := &AccountResponse{
 				MakerCommissionInBasisPoints:  9,
 				TakerCommissionInBasisPoints:  10,
@@ -2819,7 +2823,7 @@ func TestOpenOrders(t *testing.T) {
 		ensureTradablePairs(t)
 		result, err := e.OpenOrders(t.Context(), currency.EMPTYPAIR)
 		require.NoError(t, err, "OpenOrders must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := []TradeOrderResponse{
 				{
 					Symbol:                     "BTCUSDT",
@@ -2878,7 +2882,7 @@ func TestOpenOrders(t *testing.T) {
 
 		result, err = e.OpenOrders(t.Context(), spotTradablePair)
 		require.NoError(t, err, "OpenOrders must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := []TradeOrderResponse{
 				{
 					Symbol:                     "BTCUSDT",
@@ -3065,7 +3069,7 @@ func TestQueryOrder(t *testing.T) { //nolint:tparallel // the cases share e, so 
 		t.Run(subtestName(tc.clientOrderID), func(t *testing.T) {
 			result, err := e.QueryOrder(t.Context(), spotTradablePair, tc.clientOrderID, tc.orderID)
 			require.NoErrorf(t, err, "QueryOrder must not error for %s", tc.clientOrderID)
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equalf(t, tc.exp, result, "QueryOrder should decode every field for %s", tc.clientOrderID)
 				return
 			}
@@ -3082,7 +3086,7 @@ func TestGetOneCancelsTheOtherOrders(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetOneCancelsTheOtherOrders(t.Context(), 123456, "h2USkA5YQpaXHPIrkd96xE")
 	require.NoError(t, err, "GetOneCancelsTheOtherOrders must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &OneCancelsTheOtherOrderResponse{
 			OrderListID:       123456,
 			ContingencyType:   "OCO",
@@ -3124,7 +3128,7 @@ func TestGetAllocations(t *testing.T) {
 	ensureTradablePairs(t)
 	result, err := e.GetAllocations(t.Context(), &AllocationsRequest{Symbol: spotTradablePair, StartTime: startTime, EndTime: endTime, FromAllocationID: 10, Limit: 10, OrderID: 10})
 	require.NoError(t, err, "GetAllocations must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []AllocationResponse{
 			{
 				Symbol:          "BTCUSDT",
@@ -3175,7 +3179,7 @@ func TestGetPreventedMatches(t *testing.T) {
 	ensureTradablePairs(t)
 	result, err := e.GetPreventedMatches(t.Context(), &PreventedMatchesRequest{Symbol: spotTradablePair, OrderID: 12, FromPreventedMatchID: 1, Limit: 10})
 	require.NoError(t, err, "GetPreventedMatches must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []PreventedMatchResponse{
 			{
 				Symbol:                  "BTCUSDT",
@@ -3197,7 +3201,7 @@ func TestGetPreventedMatches(t *testing.T) {
 
 	result, err = e.GetPreventedMatches(t.Context(), &PreventedMatchesRequest{Symbol: spotTradablePair, PreventedMatchID: 1})
 	require.NoError(t, err, "GetPreventedMatches must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []PreventedMatchResponse{
 			{
 				Symbol:                  "BTCUSDT",
@@ -3232,7 +3236,7 @@ func TestGetAccountTradeList(t *testing.T) {
 	ensureTradablePairs(t)
 	result, err := e.GetAccountTradeList(t.Context(), &AccountTradeListRequest{Symbol: spotTradablePair, StartTime: startTime, EndTime: endTime, Limit: 10})
 	require.NoError(t, err, "GetAccountTradeList must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []AccountTradeResponse{
 			{
 				Symbol:          "BTCUSDT",
@@ -3270,7 +3274,7 @@ func TestGetAccountTradeList(t *testing.T) {
 
 	result, err = e.GetAccountTradeList(t.Context(), &AccountTradeListRequest{Symbol: spotTradablePair, OrderID: 100234, FromID: 28457})
 	require.NoError(t, err, "GetAccountTradeList must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []AccountTradeResponse{
 			{
 				Symbol:          "BTCUSDT",
@@ -3299,7 +3303,7 @@ func TestGetOpenOneCancelsTheOtherList(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetOpenOneCancelsTheOtherList(t.Context())
 	require.NoError(t, err, "GetOpenOneCancelsTheOtherList must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []OneCancelsTheOtherOrderResponse{
 			{
 				OrderListID:       31,
@@ -3334,7 +3338,7 @@ func TestGetCurrentOrderCountUsage(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetCurrentOrderCountUsage(t.Context())
 	require.NoError(t, err, "GetCurrentOrderCountUsage must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []RateLimitItemResponse{
 			{
 				RateLimitType:  "ORDERS",

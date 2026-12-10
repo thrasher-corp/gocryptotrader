@@ -26,7 +26,7 @@ func TestUSDTMarginedFuturesAccountInformationV2(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.USDTMarginedFuturesAccountInformationV2(t.Context())
 	require.NoError(t, err, "USDTMarginedFuturesAccountInformationV2 must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &USDTMarginedFuturesAccountInformationV2Response{
 			FeeTier:                     1,
 			FeeBurn:                     true,
@@ -96,7 +96,7 @@ func TestUSDTMarginedFuturesAccountInformationV3(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.USDTMarginedFuturesAccountInformationV3(t.Context())
 	require.NoError(t, err, "USDTMarginedFuturesAccountInformationV3 must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &USDTMarginedFuturesAccountInformationV3Response{
 			TotalInitialMargin:          0.33683,
 			TotalMaintenanceMargin:      0.02695,
@@ -152,7 +152,7 @@ func TestUSDTMarginedFuturesAccountBalanceV3(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.USDTMarginedFuturesAccountBalanceV3(t.Context())
 	require.NoError(t, err, "USDTMarginedFuturesAccountBalanceV3 must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []USDTMarginedFuturesAccountBalanceResponse{
 			{
 				AccountAlias:       "SgsR",
@@ -177,7 +177,7 @@ func TestUSDTMarginedFuturesTradingQuantitativeRulesIndicators(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.USDTMarginedFuturesTradingQuantitativeRulesIndicators(t.Context(), currency.NewBTCUSDT())
 	require.NoError(t, err, "USDTMarginedFuturesTradingQuantitativeRulesIndicators must not error for a symbol")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &TradingQuantitativeRulesIndicatorsResponse{
 			Indicators: map[string][]TradingQuantitativeRulesIndicator{
 				"ACCOUNT": {
@@ -205,7 +205,7 @@ func TestUSDTMarginedFuturesTradingQuantitativeRulesIndicators(t *testing.T) {
 	}
 	result, err = e.USDTMarginedFuturesTradingQuantitativeRulesIndicators(t.Context(), currency.EMPTYPAIR)
 	require.NoError(t, err, "USDTMarginedFuturesTradingQuantitativeRulesIndicators must not error for every symbol")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &TradingQuantitativeRulesIndicatorsResponse{
 			Indicators: map[string][]TradingQuantitativeRulesIndicator{
 				"ACCOUNT": {
@@ -249,7 +249,7 @@ func TestGetUSDTMarginedFuturesAssetsMode(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetUSDTMarginedFuturesAssetsMode(t.Context())
 	require.NoError(t, err, "GetUSDTMarginedFuturesAssetsMode must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.True(t, result, "GetUSDTMarginedFuturesAssetsMode should report Multi-Assets Mode")
 	}
 }
@@ -259,7 +259,7 @@ func TestGetUSDTMarginedFuturesCurrentPositionMode(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetUSDTMarginedFuturesCurrentPositionMode(t.Context())
 	require.NoError(t, err, "GetUSDTMarginedFuturesCurrentPositionMode must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &USDTMarginedFuturesPositionModeResponse{
 			DualSidePosition: true,
 		}
@@ -281,7 +281,7 @@ func testUSDTMarginedFuturesDownloadID(t *testing.T, fn func(*testing.T, time.Ti
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := fn(t, startTime, endTime)
 	require.NoError(t, err, "must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &USDTMarginedFuturesDownloadIDResponse{
 			AverageDownloadTimeOfLast30Days: types.DurationMilliseconds(7241837 * time.Millisecond),
 			DownloadID:                      "546975389218332672",
@@ -325,7 +325,7 @@ func testUSDTMarginedFuturesDownloadLink(t *testing.T, fn func(*testing.T, strin
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := fn(t, "546975389218332672")
 	require.NoError(t, err, "must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &USDTMarginedFuturesDownloadLinkResponse{
 			DownloadID:          "546975389218332672",
 			Status:              "completed",
@@ -382,7 +382,7 @@ func TestUSDTMarginedFuturesAccountIncomeHistory(t *testing.T) {
 		Limit:      5,
 	})
 	require.NoError(t, err, "USDTMarginedFuturesAccountIncomeHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []USDTMarginedFuturesAccountIncomeHistoryResponse{
 			{
 				Symbol:        "BTCUSDT",
@@ -404,7 +404,7 @@ func TestUSDTMarginedFuturesGetNotionalAndLeverageBrackets(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.USDTMarginedFuturesGetNotionalAndLeverageBrackets(t.Context(), currency.NewBTCUSDT())
 	require.NoError(t, err, "USDTMarginedFuturesGetNotionalAndLeverageBrackets must not error for a symbol")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []USDTMarginedFuturesNotionalLeverageAndBracketsResponse{
 			{
 				Symbol:              "BTCUSDT",
@@ -425,7 +425,7 @@ func TestUSDTMarginedFuturesGetNotionalAndLeverageBrackets(t *testing.T) {
 	}
 	result, err = e.USDTMarginedFuturesGetNotionalAndLeverageBrackets(t.Context(), currency.EMPTYPAIR)
 	require.NoError(t, err, "USDTMarginedFuturesGetNotionalAndLeverageBrackets must not error for every symbol")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []USDTMarginedFuturesNotionalLeverageAndBracketsResponse{
 			{
 				Symbol:              "BTCUSDT",
@@ -467,7 +467,7 @@ func TestGetUSDTMarginedFuturesUserRateLimits(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetUSDTMarginedFuturesUserRateLimits(t.Context())
 	require.NoError(t, err, "GetUSDTMarginedFuturesUserRateLimits must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []RateLimitInfoResponse{
 			{
 				RateLimitType:  "ORDERS",
@@ -496,7 +496,7 @@ func TestUSDTMarginedFuturesGetCommissionRates(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.USDTMarginedFuturesGetCommissionRates(t.Context(), currency.NewBTCUSDT())
 	require.NoError(t, err, "USDTMarginedFuturesGetCommissionRates must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &USDTMarginedFuturesCommissionRateResponse{
 			Symbol:                               "BTCUSDT",
 			MakerCommissionRate:                  0.0002,
@@ -565,7 +565,7 @@ func TestGetUSDTMarginedFuturesBasis(t *testing.T) {
 	arg.StartTime, arg.EndTime, arg.Limit = startTime, endTime, 20
 	result, err := e.GetUSDTMarginedFuturesBasis(t.Context(), arg)
 	require.NoError(t, err, "GetUSDTMarginedFuturesBasis must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []BasisInfoResponse{
 			{
 				IndexPrice:          86002.56086957,
@@ -598,7 +598,7 @@ func TestUSDTMarginedFuturesServerTime(t *testing.T) {
 	t.Parallel()
 	result, err := e.USDTMarginedFuturesServerTime(t.Context())
 	require.NoError(t, err, "USDTMarginedFuturesServerTime must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, time.UnixMilli(1791283479731), result, "USDTMarginedFuturesServerTime should decode the server time")
 		return
 	}
@@ -609,7 +609,7 @@ func TestUSDTMarginedFuturesCompositeIndexInfo(t *testing.T) {
 	t.Parallel()
 	result, err := e.USDTMarginedFuturesCompositeIndexInfo(t.Context(), currency.NewPair(currency.NewCode("SMALL"), currency.USDT))
 	require.NoError(t, err, "USDTMarginedFuturesCompositeIndexInfo must not error for a symbol")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []USDTMarginedFuturesCompositeIndexResponse{
 			{
 				Symbol:    "SMALLUSDT",
@@ -635,7 +635,7 @@ func TestUSDTMarginedFuturesCompositeIndexInfo(t *testing.T) {
 	}
 	result, err = e.USDTMarginedFuturesCompositeIndexInfo(t.Context(), currency.EMPTYPAIR)
 	require.NoError(t, err, "USDTMarginedFuturesCompositeIndexInfo must not error for every symbol")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []USDTMarginedFuturesCompositeIndexResponse{
 			{
 				Symbol:    "ALLUSDT",
@@ -700,7 +700,7 @@ func TestUSDTMarginedFuturesCompressedTrades(t *testing.T) {
 	result, err := e.USDTMarginedFuturesCompressedTrades(t.Context(), &USDTMarginedFuturesCompressedTradesRequest{Symbol: currency.NewBTCUSDT(), StartTime: startTime, EndTime: endTime, Limit: 5})
 	require.NoError(t, err, "USDTMarginedFuturesCompressedTrades must not error for a time window")
 	require.NotEmpty(t, result, "USDTMarginedFuturesCompressedTrades must return trades")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []USDTMarginedFuturesCompressedTradeResponse{
 			{
 				AggregateTradeID: 3476467420,
@@ -752,7 +752,7 @@ func TestGetUSDTMarginedFuturesContinuousKlineData(t *testing.T) {
 	arg.StartTime, arg.EndTime, arg.Limit = startTime, endTime, 10
 	result, err := e.GetUSDTMarginedFuturesContinuousKlineData(t.Context(), arg)
 	require.NoError(t, err, "GetUSDTMarginedFuturesContinuousKlineData must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []USDTMarginedFuturesKlineResponse{
 			{
 				OpenTime:                 types.Time(time.Unix(1744156800, 0)),
@@ -778,7 +778,7 @@ func TestUSDTMarginedFuturesExchangeInfo(t *testing.T) {
 	t.Parallel()
 	result, err := e.USDTMarginedFuturesExchangeInfo(t.Context())
 	require.NoError(t, err, "USDTMarginedFuturesExchangeInfo must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &USDTMarginedFuturesExchangeInfoResponse{
 			Timezone:    "UTC",
 			ServerTime:  types.Time(time.UnixMilli(1791278101115)),
@@ -1001,7 +1001,7 @@ func TestUSDTMarginedFuturesGetFundingHistory(t *testing.T) {
 
 	result, err := e.USDTMarginedFuturesGetFundingHistory(t.Context(), currency.NewBTCUSDT(), startTime, endTime, 1000)
 	require.NoError(t, err, "USDTMarginedFuturesGetFundingHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []FundingRateHistoryResponse{
 			{
 				Symbol:      "BTCUSDT",
@@ -1028,7 +1028,7 @@ func TestUSDTMarginedFuturesGetFundingRateInfo(t *testing.T) {
 	t.Parallel()
 	result, err := e.USDTMarginedFuturesGetFundingRateInfo(t.Context())
 	require.NoError(t, err, "USDTMarginedFuturesGetFundingRateInfo must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []FundingRateInfoResponse{
 			{
 				Symbol:                   "GTCUSDT",
@@ -1072,7 +1072,7 @@ func TestGetUSDTMarginedFuturesIndexPriceKlineCandlesticks(t *testing.T) {
 	arg.StartTime, arg.EndTime, arg.Limit = startTime, endTime, 100
 	result, err := e.GetUSDTMarginedFuturesIndexPriceKlineCandlesticks(t.Context(), arg)
 	require.NoError(t, err, "GetUSDTMarginedFuturesIndexPriceKlineCandlesticks must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []USDTMarginedFuturesPriceKlineResponse{
 			{
 				OpenTime:  types.Time(time.Unix(1744156800, 0)),
@@ -1103,7 +1103,7 @@ func TestUSDTMarginedFuturesKlineData(t *testing.T) {
 
 	result, err := e.USDTMarginedFuturesKlineData(t.Context(), &USDTMarginedFuturesKlineRequest{Symbol: currency.NewBTCUSDT(), Interval: kline.OneDay, StartTime: startTime, EndTime: endTime, Limit: 5})
 	require.NoError(t, err, "USDTMarginedFuturesKlineData must not error for a limit")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []USDTMarginedFuturesKlineResponse{
 			{
 				OpenTime:                 types.Time(time.Unix(1744156800, 0)),
@@ -1123,7 +1123,7 @@ func TestUSDTMarginedFuturesKlineData(t *testing.T) {
 	}
 	result, err = e.USDTMarginedFuturesKlineData(t.Context(), &USDTMarginedFuturesKlineRequest{Symbol: currency.NewBTCUSDT(), Interval: kline.FiveMin, StartTime: startTime, EndTime: endTime})
 	require.NoError(t, err, "USDTMarginedFuturesKlineData must not error without a limit")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []USDTMarginedFuturesKlineResponse{
 			{
 				OpenTime:                 types.Time(time.Unix(1744104000, 0)),
@@ -1196,7 +1196,7 @@ func TestUSDTMarginedFuturesGlobalLongShortRatio(t *testing.T) {
 	startTime, endTime := getTime()
 	result, err := e.USDTMarginedFuturesGlobalLongShortRatio(t.Context(), &USDTMarginedFuturesDataRequest{Symbol: currency.NewBTCUSDT(), Period: kline.FiveMin, StartTime: startTime, EndTime: endTime, Limit: 3})
 	require.NoError(t, err, "USDTMarginedFuturesGlobalLongShortRatio must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []USDTMarginedFuturesLongShortRatioResponse{
 			{
 				Symbol:         "BTCUSDT",
@@ -1275,7 +1275,7 @@ func TestUSDTMarginedFuturesGetMarkPrice(t *testing.T) {
 	t.Parallel()
 	result, err := e.USDTMarginedFuturesGetMarkPrice(t.Context(), currency.NewBTCUSDT())
 	require.NoError(t, err, "USDTMarginedFuturesGetMarkPrice must not error for a symbol")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []USDTMarginedFuturesMarkPriceResponse{
 			{
 				Symbol:               "BTCUSDT",
@@ -1292,7 +1292,7 @@ func TestUSDTMarginedFuturesGetMarkPrice(t *testing.T) {
 	}
 	result, err = e.USDTMarginedFuturesGetMarkPrice(t.Context(), currency.EMPTYPAIR)
 	require.NoError(t, err, "USDTMarginedFuturesGetMarkPrice must not error for every symbol")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []USDTMarginedFuturesMarkPriceResponse{
 			{
 				Symbol:               "BTCUSDT",
@@ -1335,7 +1335,7 @@ func TestGetUSDTMarginedFuturesMarkPriceKlineCandlesticks(t *testing.T) {
 
 	result, err := e.GetUSDTMarginedFuturesMarkPriceKlineCandlesticks(t.Context(), &USDTMarginedFuturesKlineRequest{Symbol: currency.NewBTCUSDT(), Interval: kline.OneDay, StartTime: startTime, EndTime: endTime, Limit: 10})
 	require.NoError(t, err, "GetUSDTMarginedFuturesMarkPriceKlineCandlesticks must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []USDTMarginedFuturesPriceKlineResponse{
 			{
 				OpenTime:  types.Time(time.Unix(1744156800, 0)),
@@ -1356,7 +1356,7 @@ func TestGetUSDTMarginedFuturesMultiAssetModeAssetIndex(t *testing.T) {
 	t.Parallel()
 	result, err := e.GetUSDTMarginedFuturesMultiAssetModeAssetIndex(t.Context(), currency.NewBTCUSD())
 	require.NoError(t, err, "GetUSDTMarginedFuturesMultiAssetModeAssetIndex must not error for a symbol")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []AssetIndexResponse{
 			{
 				Symbol:                "BTCUSD",
@@ -1376,7 +1376,7 @@ func TestGetUSDTMarginedFuturesMultiAssetModeAssetIndex(t *testing.T) {
 	}
 	result, err = e.GetUSDTMarginedFuturesMultiAssetModeAssetIndex(t.Context(), currency.EMPTYPAIR)
 	require.NoError(t, err, "GetUSDTMarginedFuturesMultiAssetModeAssetIndex must not error for every symbol")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []AssetIndexResponse{
 			{
 				Symbol:                "BTCUSD",
@@ -1418,7 +1418,7 @@ func TestUSDTMarginedFuturesHistoricalTrades(t *testing.T) { //nolint:tparallel 
 		t.Run(strconv.FormatUint(fromID, 10), func(t *testing.T) {
 			result, err := e.USDTMarginedFuturesHistoricalTrades(t.Context(), currency.NewBTCUSDT(), fromID, 5)
 			require.NoErrorf(t, err, "USDTMarginedFuturesHistoricalTrades must not error from trade ID %d", fromID)
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				exp := []USDTMarginedFuturesPublicTradesResponse{
 					{
 						ID:            8149534980,
@@ -1452,7 +1452,7 @@ func TestUSDTMarginedFuturesOpenInterest(t *testing.T) {
 
 	result, err := e.USDTMarginedFuturesOpenInterest(t.Context(), currency.NewBTCUSDT())
 	require.NoError(t, err, "USDTMarginedFuturesOpenInterest must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &USDTMarginedFuturesOpenInterestResponse{
 			OpenInterest: 94598.71,
 			Symbol:       "BTCUSDT",
@@ -1470,7 +1470,7 @@ func TestUSDTMarginedFuturesOpenInterestStats(t *testing.T) {
 	startTime, endTime := getTime()
 	result, err := e.USDTMarginedFuturesOpenInterestStats(t.Context(), &USDTMarginedFuturesDataRequest{Symbol: currency.NewBTCUSDT(), Period: kline.FiveMin, StartTime: startTime, EndTime: endTime, Limit: 1})
 	require.NoError(t, err, "USDTMarginedFuturesOpenInterestStats must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []USDTMarginedFuturesOpenInterestStatsResponse{
 			{
 				Symbol:               "BTCUSDT",
@@ -1493,7 +1493,7 @@ func TestUSDTMarginedFuturesOrderbook(t *testing.T) {
 
 	result, err := e.USDTMarginedFuturesOrderbook(t.Context(), currency.NewBTCUSDT(), 1000)
 	require.NoError(t, err, "USDTMarginedFuturesOrderbook must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &USDTMarginedFuturesOrderBookResponse{
 			LastUpdateID:      11747025852863,
 			MessageOutputTime: types.Time(time.UnixMilli(1791283481760)),
@@ -1547,7 +1547,7 @@ func TestGetUSDTMarginedFuturesPremiumIndexKlineCandlesticks(t *testing.T) {
 
 	result, err := e.GetUSDTMarginedFuturesPremiumIndexKlineCandlesticks(t.Context(), &USDTMarginedFuturesKlineRequest{Symbol: currency.NewBTCUSDT(), Interval: kline.OneDay, StartTime: startTime, EndTime: endTime, Limit: 10})
 	require.NoError(t, err, "GetUSDTMarginedFuturesPremiumIndexKlineCandlesticks must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []USDTMarginedFuturesPriceKlineResponse{
 			{
 				OpenTime:  types.Time(time.Unix(1744156800, 0)),
@@ -1571,7 +1571,7 @@ func TestGetUSDTMarginedFuturesQuarterlyContractSettlementPrice(t *testing.T) {
 
 	result, err := e.GetUSDTMarginedFuturesQuarterlyContractSettlementPrice(t.Context(), currency.NewBTCUSDT())
 	require.NoError(t, err, "GetUSDTMarginedFuturesQuarterlyContractSettlementPrice must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []SettlementPriceResponse{
 			{
 				DeliveryTime:  types.Time(time.Unix(1782432000, 0)),
@@ -1595,7 +1595,7 @@ func TestGetUSDTMarginedFuturesIndexPriceConstituents(t *testing.T) {
 
 	result, err := e.GetUSDTMarginedFuturesIndexPriceConstituents(t.Context(), currency.NewBTCUSDT())
 	require.NoError(t, err, "GetUSDTMarginedFuturesIndexPriceConstituents must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &USDTMarginedFuturesIndexPriceConstituentsResponse{
 			Symbol: "BTCUSDT",
 			Time:   types.Time(time.UnixMilli(1791283487198)),
@@ -1627,7 +1627,7 @@ func TestUSDTMarginedFuturesRecentTrades(t *testing.T) {
 
 	result, err := e.USDTMarginedFuturesRecentTrades(t.Context(), currency.NewBTCUSDT(), 1000)
 	require.NoError(t, err, "USDTMarginedFuturesRecentTrades must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []USDTMarginedFuturesPublicTradesResponse{
 			{
 				ID:            8149534980,
@@ -1659,7 +1659,7 @@ func TestGetUSDTMarginedFuturesRetailPriceImprovementOrderbook(t *testing.T) {
 
 	result, err := e.GetUSDTMarginedFuturesRetailPriceImprovementOrderbook(t.Context(), currency.NewBTCUSDT(), 1000)
 	require.NoError(t, err, "GetUSDTMarginedFuturesRetailPriceImprovementOrderbook must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &USDTMarginedFuturesOrderBookResponse{
 			LastUpdateID:      11747025896572,
 			MessageOutputTime: types.Time(time.UnixMilli(1791283482433)),
@@ -1703,7 +1703,7 @@ func TestUSDTMarginedFuturesSymbolOrderbookTicker(t *testing.T) {
 	t.Parallel()
 	result, err := e.USDTMarginedFuturesSymbolOrderbookTicker(t.Context(), currency.NewBTCUSDT())
 	require.NoError(t, err, "USDTMarginedFuturesSymbolOrderbookTicker must not error for a symbol")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []USDTMarginedFuturesSymbolOrderbookTickerResponse{
 			{
 				Symbol:       "BTCUSDT",
@@ -1719,7 +1719,7 @@ func TestUSDTMarginedFuturesSymbolOrderbookTicker(t *testing.T) {
 	}
 	result, err = e.USDTMarginedFuturesSymbolOrderbookTicker(t.Context(), currency.EMPTYPAIR)
 	require.NoError(t, err, "USDTMarginedFuturesSymbolOrderbookTicker must not error for every symbol")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []USDTMarginedFuturesSymbolOrderbookTickerResponse{
 			{
 				Symbol:       "BTCUSDT",
@@ -1750,7 +1750,7 @@ func TestUSDTMarginedFuturesSymbolPriceTickerV2(t *testing.T) {
 	t.Parallel()
 	result, err := e.USDTMarginedFuturesSymbolPriceTickerV2(t.Context(), currency.NewBTCUSDT())
 	require.NoError(t, err, "USDTMarginedFuturesSymbolPriceTickerV2 must not error for a symbol")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []USDTMarginedFuturesSymbolPriceTickerResponse{
 			{
 				Symbol: "BTCUSDT",
@@ -1762,7 +1762,7 @@ func TestUSDTMarginedFuturesSymbolPriceTickerV2(t *testing.T) {
 	}
 	result, err = e.USDTMarginedFuturesSymbolPriceTickerV2(t.Context(), currency.EMPTYPAIR)
 	require.NoError(t, err, "USDTMarginedFuturesSymbolPriceTickerV2 must not error for every symbol")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []USDTMarginedFuturesSymbolPriceTickerResponse{
 			{
 				Symbol: "HUSDT",
@@ -1787,7 +1787,7 @@ func TestUSDTMarginedFuturesTakerBuySellVolume(t *testing.T) {
 	startTime, endTime := getTime()
 	result, err := e.USDTMarginedFuturesTakerBuySellVolume(t.Context(), &USDTMarginedFuturesDataRequest{Symbol: currency.NewBTCUSDT(), Period: kline.FiveMin, StartTime: startTime, EndTime: endTime, Limit: 10})
 	require.NoError(t, err, "USDTMarginedFuturesTakerBuySellVolume must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []USDTMarginedFuturesTakerVolumeResponse{
 			{
 				BuySellRatio: 0.5069,
@@ -1812,7 +1812,7 @@ func TestUSDTMarginedFutures24HourTickerPriceChangeStats(t *testing.T) {
 	t.Parallel()
 	result, err := e.USDTMarginedFutures24HourTickerPriceChangeStats(t.Context(), currency.NewBTCUSDT())
 	require.NoError(t, err, "USDTMarginedFutures24HourTickerPriceChangeStats must not error for a symbol")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []USDTMarginedFutures24HourPriceChangeStatsResponse{
 			{
 				Symbol:               "BTCUSDT",
@@ -1837,7 +1837,7 @@ func TestUSDTMarginedFutures24HourTickerPriceChangeStats(t *testing.T) {
 	}
 	result, err = e.USDTMarginedFutures24HourTickerPriceChangeStats(t.Context(), currency.EMPTYPAIR)
 	require.NoError(t, err, "USDTMarginedFutures24HourTickerPriceChangeStats must not error for every symbol")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []USDTMarginedFutures24HourPriceChangeStatsResponse{
 			{
 				Symbol:               "BTCUSDT",
@@ -1888,7 +1888,7 @@ func TestUSDTMarginedFuturesTopAccountsLongShortRatio(t *testing.T) {
 	startTime, endTime := getTime()
 	result, err := e.USDTMarginedFuturesTopAccountsLongShortRatio(t.Context(), &USDTMarginedFuturesDataRequest{Symbol: currency.NewBTCUSDT(), Period: kline.FiveMin, StartTime: startTime, EndTime: endTime, Limit: 2})
 	require.NoError(t, err, "USDTMarginedFuturesTopAccountsLongShortRatio must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []USDTMarginedFuturesLongShortRatioResponse{
 			{
 				Symbol:         "BTCUSDT",
@@ -1917,7 +1917,7 @@ func TestUSDTMarginedFuturesTopPositionsLongShortRatio(t *testing.T) {
 	startTime, endTime := getTime()
 	result, err := e.USDTMarginedFuturesTopPositionsLongShortRatio(t.Context(), &USDTMarginedFuturesDataRequest{Symbol: currency.NewBTCUSDT(), Period: kline.FiveMin, StartTime: startTime, EndTime: endTime, Limit: 3})
 	require.NoError(t, err, "USDTMarginedFuturesTopPositionsLongShortRatio must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []USDTMarginedFuturesLongShortRatioResponse{
 			{
 				Symbol:         "BTCUSDT",
@@ -1972,7 +1972,7 @@ func TestUSDTMarginedFuturesAccountTradesHistory(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.USDTMarginedFuturesAccountTradesHistory(t.Context(), &USDTMarginedFuturesAccountTradeListRequest{Symbol: currency.NewBTCUSDT(), StartTime: startTime, EndTime: endTime, Limit: 5})
 	require.NoError(t, err, "USDTMarginedFuturesAccountTradesHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []USDTMarginedFuturesAccountTradeHistoryResponse{
 			{
 				Buyer:           true,
@@ -2015,7 +2015,7 @@ func TestUSDTMarginedFuturesAllAccountOrders(t *testing.T) { //nolint:tparallel 
 		t.Run(subtestName(tc.Symbol.String()), func(t *testing.T) {
 			result, err := e.USDTMarginedFuturesAllAccountOrders(t.Context(), tc)
 			require.NoErrorf(t, err, "USDTMarginedFuturesAllAccountOrders must not error for symbol %q", tc.Symbol)
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				exp := []USDTMarginedFuturesAllOrdersResponse{
 					{
 						ClientOrderID:           "testOrder",
@@ -2062,7 +2062,7 @@ func TestUSDTMarginedFuturesAutoCancelAllOpenOrders(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.USDTMarginedFuturesAutoCancelAllOpenOrders(t.Context(), currency.NewBTCUSDT(), 30*time.Second)
 	require.NoError(t, err, "USDTMarginedFuturesAutoCancelAllOpenOrders must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &USDTMarginedFuturesAutoCancelAllOpenOrdersResponse{
 			Symbol:        "BTCUSDT",
 			CountdownTime: types.DurationMilliseconds(30 * time.Second),
@@ -2079,7 +2079,7 @@ func TestUSDTMarginedFuturesQueryAlgoOrder(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.USDTMarginedFuturesQueryAlgoOrder(t.Context(), 2146760, "")
 	require.NoError(t, err, "USDTMarginedFuturesQueryAlgoOrder must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &USDTMarginedFuturesAlgoOrderResponse{
 			AlgoID:                  2146760,
 			ClientAlgoID:            "6B2I9XVcJpCjqPAJ4YoFX7",
@@ -2164,7 +2164,7 @@ func TestUSDTMarginedFuturesNewAlgoOrder(t *testing.T) { //nolint:tparallel // t
 		t.Run(subtestName(string(tc.OrderType)), func(t *testing.T) {
 			result, err := e.USDTMarginedFuturesNewAlgoOrder(t.Context(), tc)
 			require.NoErrorf(t, err, "USDTMarginedFuturesNewAlgoOrder must not error for order type %s", tc.OrderType)
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				exp := &USDTMarginedFuturesNewAlgoOrderResponse{
 					AlgoID:                  2146760,
 					ClientAlgoID:            "6B2I9XVcJpCjqPAJ4YoFX7",
@@ -2206,7 +2206,7 @@ func TestUSDTMarginedFuturesCancelAlgoOrder(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.USDTMarginedFuturesCancelAlgoOrder(t.Context(), 2146760, "")
 	require.NoError(t, err, "USDTMarginedFuturesCancelAlgoOrder must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &USDTMarginedFuturesCancelAlgoOrderResponse{
 			AlgoID:       2146760,
 			ClientAlgoID: "6B2I9XVcJpCjqPAJ4YoFX7",
@@ -2250,7 +2250,7 @@ func TestUSDTMarginedFuturesModifyMultipleOrders(t *testing.T) {
 		{OrigClientOrderID: "myOrder1", Symbol: currency.NewBTCUSDT(), Side: "SELL", Quantity: 0.5, PriceMatch: "QUEUE"},
 	})
 	require.NoError(t, err, "USDTMarginedFuturesModifyMultipleOrders must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []USDTMarginedFuturesModifyBatchOrderResponse{
 			{
 				ClientOrderID:           "LJ9R4QZDihCaS8UAOOLpgW",
@@ -2300,7 +2300,7 @@ func TestUSDTMarginedFuturesPlaceBatchOrders(t *testing.T) {
 		{Symbol: currency.NewBTCUSDT(), Side: "SELL", OrderType: "MARKET", Quantity: 0.002, ReduceOnly: true},
 	})
 	require.NoError(t, err, "USDTMarginedFuturesPlaceBatchOrders must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []USDTMarginedFuturesPlaceBatchOrderResponse{
 			{
 				ClientOrderID:           "testOrder",
@@ -2345,7 +2345,7 @@ func TestUSDTMarginedFuturesCancelBatchOrders(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.USDTMarginedFuturesCancelBatchOrders(t.Context(), currency.NewBTCUSDT(), []uint64{283194212}, []string{"myOrder2"})
 	require.NoError(t, err, "USDTMarginedFuturesCancelBatchOrders must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []USDTMarginedFuturesCancelBatchOrderResponse{
 			{
 				ClientOrderID:           "myOrder1",
@@ -2392,7 +2392,7 @@ func TestUSDTMarginedFuturesGetOrderData(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.USDTMarginedFuturesGetOrderData(t.Context(), currency.NewBTCUSDT(), 123, "")
 	require.NoError(t, err, "USDTMarginedFuturesGetOrderData must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &USDTMarginedFuturesOrderResponse{
 			ClientOrderID:           "testOrder",
 			ExecutedQuantity:        0.001,
@@ -2455,7 +2455,7 @@ func TestUSDTMarginedFuturesModifyOrder(t *testing.T) {
 	arg.ReduceOnly = true
 	result, err := e.USDTMarginedFuturesModifyOrder(t.Context(), arg)
 	require.NoError(t, err, "USDTMarginedFuturesModifyOrder must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &USDTMarginedFuturesModifyOrderResponse{
 			ClientOrderID:           "LJ9R4QZDihCaS8UAOOLpgW",
 			ExecutedQuantity:        0.5,
@@ -2518,7 +2518,7 @@ func TestUSDTMarginedFuturesNewOrder(t *testing.T) { //nolint:tparallel // the c
 		t.Run(subtestName(string(tc.Side)), func(t *testing.T) {
 			result, err := e.USDTMarginedFuturesNewOrder(t.Context(), tc)
 			require.NoErrorf(t, err, "USDTMarginedFuturesNewOrder must not error for side %s", tc.Side)
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				exp := &USDTMarginedFuturesNewOrderResponse{
 					ClientOrderID:           "testOrder",
 					ExecutedQuantity:        0.001,
@@ -2559,7 +2559,7 @@ func TestUSDTMarginedFuturesCancelOrder(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.USDTMarginedFuturesCancelOrder(t.Context(), currency.NewBTCUSDT(), 123, "")
 	require.NoError(t, err, "USDTMarginedFuturesCancelOrder must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &USDTMarginedFuturesCancelOrderResponse{
 			ClientOrderID:           "myOrder1",
 			ExecutedQuantity:        0.001,
@@ -2600,7 +2600,7 @@ func TestUSDTMarginedFuturesChangeInitialLeverageRequest(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.USDTMarginedFuturesChangeInitialLeverageRequest(t.Context(), currency.NewBTCUSDT(), 2)
 	require.NoError(t, err, "USDTMarginedFuturesChangeInitialLeverageRequest must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &USDTMarginedFuturesChangeInitialLeverageResponse{
 			Leverage:         2,
 			MaxNotionalValue: 1000000,
@@ -2626,7 +2626,7 @@ func TestUSDTMarginedFuturesCurrentAllAlgoOpenOrders(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.USDTMarginedFuturesCurrentAllAlgoOpenOrders(t.Context(), "CONDITIONAL", currency.NewBTCUSDT(), 2146760)
 	require.NoError(t, err, "USDTMarginedFuturesCurrentAllAlgoOpenOrders must not error for a symbol")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []USDTMarginedFuturesAlgoOrderResponse{
 			{
 				AlgoID:                  2146760,
@@ -2665,7 +2665,7 @@ func TestUSDTMarginedFuturesCurrentAllAlgoOpenOrders(t *testing.T) {
 	}
 	result, err = e.USDTMarginedFuturesCurrentAllAlgoOpenOrders(t.Context(), "", currency.EMPTYPAIR, 0)
 	require.NoError(t, err, "USDTMarginedFuturesCurrentAllAlgoOpenOrders must not error for every symbol")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []USDTMarginedFuturesAlgoOrderResponse{
 			{
 				AlgoID:                  2146760,
@@ -2712,7 +2712,7 @@ func TestUSDTMarginedFuturesAllAccountOpenOrders(t *testing.T) { //nolint:tparal
 		t.Run(subtestName(symbol.String()), func(t *testing.T) {
 			result, err := e.USDTMarginedFuturesAllAccountOpenOrders(t.Context(), symbol)
 			require.NoErrorf(t, err, "USDTMarginedFuturesAllAccountOpenOrders must not error for symbol %q", symbol)
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				exp := []USDTMarginedFuturesOrderResponse{
 					{
 						ClientOrderID:           "testOrder",
@@ -2764,7 +2764,7 @@ func TestGetUSDTMarginedFuturesOrderModifyHistory(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetUSDTMarginedFuturesOrderModifyHistory(t.Context(), &USDTMarginedFuturesOrderModifyHistoryRequest{Symbol: currency.NewBTCUSDT(), OrderID: 20072994037, StartTime: startTime, EndTime: endTime, Limit: 10})
 	require.NoError(t, err, "GetUSDTMarginedFuturesOrderModifyHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []FuturesOrderAmendmentResponse{
 			{
 				AmendmentID:   5363,
@@ -2808,7 +2808,7 @@ func TestUSDTMarginedFuturesPositionMarginChangeHistory(t *testing.T) {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.USDTMarginedFuturesPositionMarginChangeHistory(t.Context(), &USDTMarginedFuturesPositionMarginChangeHistoryRequest{Symbol: currency.NewBTCUSDT(), Type: 1, StartTime: startTime, EndTime: endTime, Limit: 5})
 		require.NoError(t, err, "USDTMarginedFuturesPositionMarginChangeHistory must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := []USDTMarginedFuturesPositionMarginChangeResponse{
 				{
 					Symbol:       "BTCUSDT",
@@ -2870,7 +2870,7 @@ func TestUSDTMarginedFuturesModifyIsolatedPositionMarginRequest(t *testing.T) {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		result, err := e.USDTMarginedFuturesModifyIsolatedPositionMarginRequest(t.Context(), currency.NewBTCUSDT(), "LONG", 1, 5)
 		require.NoError(t, err, "USDTMarginedFuturesModifyIsolatedPositionMarginRequest must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := &USDTMarginedFuturesModifyIsolatedPositionMarginResponse{
 				Amount:  5,
 				Code:    200,
@@ -2905,7 +2905,7 @@ func TestUSDTMarginedFuturesPositionsAutoDeleveragingEstimate(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.USDTMarginedFuturesPositionsAutoDeleveragingEstimate(t.Context(), currency.NewBTCUSDT())
 	require.NoError(t, err, "USDTMarginedFuturesPositionsAutoDeleveragingEstimate must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []USDTMarginedFuturesPositionAutoDeleveragingQuantileResponse{
 			{
 				Symbol: "BTCUSDT",
@@ -2926,7 +2926,7 @@ func TestUSDTMarginedFuturesPositionsInfoV2(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.USDTMarginedFuturesPositionsInfoV2(t.Context(), currency.NewBTCUSDT())
 	require.NoError(t, err, "USDTMarginedFuturesPositionsInfoV2 must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []USDTMarginedFuturesPositionInformationV2Response{
 			{
 				Symbol:           "BTCUSDT",
@@ -2956,7 +2956,7 @@ func TestUSDTMarginedFuturesPositionsInfoV3(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.USDTMarginedFuturesPositionsInfoV3(t.Context(), currency.NewBTCUSDT())
 	require.NoError(t, err, "USDTMarginedFuturesPositionsInfoV3 must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []USDTMarginedFuturesPositionInformationV3Response{
 			{
 				Symbol:                  "BTCUSDT",
@@ -2998,7 +2998,7 @@ func TestUSDTMarginedFuturesQueryAllAlgoOrders(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.USDTMarginedFuturesQueryAllAlgoOrders(t.Context(), &USDTMarginedFuturesAllAlgoOrdersRequest{Symbol: currency.NewBTCUSDT(), StartTime: startTime, EndTime: endTime, Limit: 10})
 	require.NoError(t, err, "USDTMarginedFuturesQueryAllAlgoOrders must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []USDTMarginedFuturesAlgoOrderResponse{
 			{
 				AlgoID:                  2146760,
@@ -3047,7 +3047,7 @@ func TestUSDTMarginedFuturesFetchOpenOrder(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.USDTMarginedFuturesFetchOpenOrder(t.Context(), currency.NewBTCUSDT(), 123, "")
 	require.NoError(t, err, "USDTMarginedFuturesFetchOpenOrder must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &USDTMarginedFuturesOrderResponse{
 			ClientOrderID:           "testOrder",
 			ExecutedQuantity:        0.001,
@@ -3091,7 +3091,7 @@ func TestUSDTMarginedFuturesAccountForcedOrders(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.USDTMarginedFuturesAccountForcedOrders(t.Context(), &USDTMarginedFuturesForceOrdersRequest{Symbol: currency.NewBTCUSDT(), AutoCloseType: "ADL", StartTime: startTime, EndTime: endTime, Limit: 5})
 	require.NoError(t, err, "USDTMarginedFuturesAccountForcedOrders must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []USDTMarginedFuturesForceOrderResponse{
 			{
 				OrderID:          6071832819,

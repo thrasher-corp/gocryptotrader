@@ -26,7 +26,7 @@ func TestGetCustomerToCustomerTradeHistory(t *testing.T) {
 	arg.StartTime, arg.EndTime = startTime, endTime
 	result, err := e.GetCustomerToCustomerTradeHistory(t.Context(), arg)
 	require.NoError(t, err, "GetCustomerToCustomerTradeHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &CustomerToCustomerTradeHistoryResponse{
 			Code:    "000000",
 			Message: "success",

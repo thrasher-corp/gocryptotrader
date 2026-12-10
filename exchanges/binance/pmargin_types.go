@@ -1014,7 +1014,7 @@ type PortfolioMarginUSDTMarginedAlgoOrderRequest struct {
 	PriceProtect  bool
 	// ReduceOnly cannot be sent in hedge mode or with ClosePosition
 	ReduceOnly bool
-	// ActivatePrice and CallbackRate (a percentage from 0.1 to 10) are used with TRAILING_STOP_MARKET orders
+	// ActivatePrice and CallbackRate (a percentage from 0.1 to 20) are used with TRAILING_STOP_MARKET orders
 	ActivatePrice           float64
 	CallbackRate            float64
 	ClientAlgoID            string

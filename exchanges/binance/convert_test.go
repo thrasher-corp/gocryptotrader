@@ -21,7 +21,7 @@ func TestGetAllConvertPairs(t *testing.T) {
 
 	result, err := e.GetAllConvertPairs(t.Context(), currency.BTC, currency.EMPTYCODE)
 	require.NoError(t, err, "GetAllConvertPairs must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []ConvertPairResponse{
 			{FromAsset: currency.BTC, ToAsset: currency.USDT, FromAssetMinAmount: 0.00000012, FromAssetMaxAmount: 9e24, ToAssetMinAmount: 0.01, ToAssetMaxAmount: 9e24, FromIsBase: true},
 			{FromAsset: currency.BTC, ToAsset: currency.NewCode("BAR"), FromAssetMinAmount: 0.00000012, FromAssetMaxAmount: 0.27, ToAssetMinAmount: 0.035, ToAssetMaxAmount: 86000},
@@ -37,7 +37,7 @@ func TestGetOrderQuantityPrecisionPerAsset(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetOrderQuantityPrecisionPerAsset(t.Context())
 	require.NoError(t, err, "GetOrderQuantityPrecisionPerAsset must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []OrderQuantityPrecisionResponse{{Asset: currency.BTC, Fraction: 8}, {Asset: currency.USDT, Fraction: 2}}
 		assert.Equal(t, exp, result, "GetOrderQuantityPrecisionPerAsset should decode every field")
 		return
@@ -53,7 +53,7 @@ func TestAcceptQuote(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.AcceptQuote(t.Context(), "933256278426274426")
 	require.NoError(t, err, "AcceptQuote must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &AcceptQuoteResponse{
 			OrderID:     "933256278426274426",
 			CreateTime:  types.Time(time.UnixMilli(1623381330472)),
@@ -73,7 +73,7 @@ func TestCancelLimitOrder(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CancelLimitOrder(t.Context(), 1603680255057330400)
 	require.NoError(t, err, "CancelLimitOrder must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &ConvertLimitOrderResponse{OrderID: 1603680255057330400, Status: "CANCELED"}
 		assert.Equal(t, exp, result, "CancelLimitOrder should decode every field")
 		return
@@ -92,7 +92,7 @@ func TestGetConvertTradeHistory(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetConvertTradeHistory(t.Context(), startTime, endTime, 10)
 	require.NoError(t, err, "GetConvertTradeHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &ConvertTradeHistoryResponse{
 			List: []ConvertTrade{
 				{
@@ -127,7 +127,7 @@ func TestGetConvertOrderStatus(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetConvertOrderStatus(t.Context(), "933256278426274426", "")
 	require.NoError(t, err, "GetConvertOrderStatus must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &ConvertOrderStatusResponse{
 			OrderID:      933256278426274426,
 			OrderStatus:  "SUCCESS",
@@ -183,7 +183,7 @@ func TestPlaceLimitOrder(t *testing.T) {
 	arg.ExpiredType = "7_D"
 	result, err := e.PlaceLimitOrder(t.Context(), arg)
 	require.NoError(t, err, "PlaceLimitOrder must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &ConvertLimitOrderResponse{OrderID: 1603680255057330400, Status: "PROCESS"}
 		assert.Equal(t, exp, result, "PlaceLimitOrder should decode every field")
 		return
@@ -196,7 +196,7 @@ func TestGetLimitOpenOrders(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetLimitOpenOrders(t.Context())
 	require.NoError(t, err, "GetLimitOpenOrders must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &ConvertLimitOpenOrdersResponse{
 			List: []ConvertLimitOrder{
 				{
@@ -245,7 +245,7 @@ func TestSendQuoteRequest(t *testing.T) {
 	arg.ToAmount = 0
 	result, err := e.SendQuoteRequest(t.Context(), arg)
 	require.NoError(t, err, "SendQuoteRequest must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &ConvertQuoteResponse{
 			QuoteID:        "12415572564",
 			Ratio:          38163.7,

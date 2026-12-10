@@ -16,7 +16,7 @@ func TestGetFuturesLeadTraderStatus(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFuturesLeadTraderStatus(t.Context())
 	require.NoError(t, err, "GetFuturesLeadTraderStatus must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &LeadTraderStatusResponse{
 			Code:    "000000",
 			Message: "success",
@@ -34,7 +34,7 @@ func TestGetFuturesLeadTradingSymbolWhitelist(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFuturesLeadTradingSymbolWhitelist(t.Context())
 	require.NoError(t, err, "GetFuturesLeadTradingSymbolWhitelist must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &LeadTradingSymbolWhitelistResponse{
 			Code:    "000000",
 			Message: "success",

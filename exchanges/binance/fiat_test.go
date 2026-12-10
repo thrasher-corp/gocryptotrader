@@ -28,7 +28,7 @@ func TestGetFiatDepositAndWithdrawalHistory(t *testing.T) {
 	arg.BeginTime, arg.EndTime = startTime, endTime
 	result, err := e.GetFiatDepositAndWithdrawalHistory(t.Context(), arg)
 	require.NoError(t, err, "GetFiatDepositAndWithdrawalHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &FiatOrdersResponse{
 			Code:    "000000",
 			Message: "success",
@@ -70,7 +70,7 @@ func TestGetFiatPaymentHistory(t *testing.T) {
 	arg.BeginTime, arg.EndTime = startTime, endTime
 	result, err := e.GetFiatPaymentHistory(t.Context(), arg)
 	require.NoError(t, err, "GetFiatPaymentHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &FiatPaymentsResponse{
 			Code:    "000000",
 			Message: "success",

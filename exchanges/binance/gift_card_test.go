@@ -24,7 +24,7 @@ func TestCreateDualTokenGiftCard(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CreateDualTokenGiftCard(t.Context(), currency.USDT, currency.BNB, 10)
 	require.NoError(t, err, "CreateDualTokenGiftCard must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &GiftCardResponse{
 			Code:    "000000",
 			Message: "success",
@@ -47,7 +47,7 @@ func TestCreateSingleTokenGiftCard(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CreateSingleTokenGiftCard(t.Context(), currency.USDT, 0.1234)
 	require.NoError(t, err, "CreateSingleTokenGiftCard must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &GiftCardResponse{
 			Code:    "000000",
 			Message: "success",
@@ -65,7 +65,7 @@ func TestFetchRSAPublicKey(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.FetchRSAPublicKey(t.Context())
 	require.NoError(t, err, "FetchRSAPublicKey must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &RSAPublicKeyResponse{
 			Code:    "000000",
 			Message: "success",
@@ -86,7 +86,7 @@ func TestFetchTokenLimit(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.FetchTokenLimit(t.Context(), currency.USDT)
 	require.NoError(t, err, "FetchTokenLimit must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &TokenLimitResponse{
 			Code:    "000000",
 			Message: "success",
@@ -107,7 +107,7 @@ func TestRedeemBinanceGiftCard(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.RedeemBinanceGiftCard(t.Context(), "0033002328060227", "12345")
 	require.NoError(t, err, "RedeemBinanceGiftCard must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &RedeemGiftCardResponse{
 			Code:    "000000",
 			Message: "success",
@@ -128,7 +128,7 @@ func TestVerifyBinanceGiftCardNumber(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.VerifyBinanceGiftCardNumber(t.Context(), "123456")
 	require.NoError(t, err, "VerifyBinanceGiftCardNumber must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &GiftCardVerificationResponse{
 			Code:    "000000",
 			Message: "success",

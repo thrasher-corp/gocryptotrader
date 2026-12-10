@@ -26,7 +26,7 @@ func TestAdjustCrossMarginMaxLeverage(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.AdjustCrossMarginMaxLeverage(t.Context(), 5)
 	require.NoError(t, err, "AdjustCrossMarginMaxLeverage must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &AdjustCrossMarginMaxLeverageResponse{
 			Success: true,
 		}
@@ -41,7 +41,7 @@ func TestGetIsolatedMarginAccountInfo(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetIsolatedMarginAccountInfo(t.Context(), currency.Pairs{currency.NewBTCUSDT()})
 	require.NoError(t, err, "GetIsolatedMarginAccountInfo must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &IsolatedMarginAccountInfoResponse{
 			Assets: []IsolatedMarginAccountAsset{
 				{
@@ -99,7 +99,7 @@ func TestEnableIsolatedMarginAccount(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.EnableIsolatedMarginAccount(t.Context(), currency.NewBTCUSDT())
 	require.NoError(t, err, "EnableIsolatedMarginAccount must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &IsolatedMarginAccountToggleResponse{
 			Success: true,
 			Symbol:  "BTCUSDT",
@@ -118,7 +118,7 @@ func TestDisableIsolatedMarginAccount(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.DisableIsolatedMarginAccount(t.Context(), currency.NewBTCUSDT())
 	require.NoError(t, err, "DisableIsolatedMarginAccount must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &IsolatedMarginAccountToggleResponse{
 			Success: true,
 			Symbol:  "BTCUSDT",
@@ -134,7 +134,7 @@ func TestGetBNBBurnStatus(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetBNBBurnStatus(t.Context())
 	require.NoError(t, err, "GetBNBBurnStatus must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &BNBBurnStatusResponse{
 			SpotBNBBurn:     true,
 			InterestBNBBurn: true,
@@ -150,7 +150,7 @@ func TestGetSummaryOfMarginAccount(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSummaryOfMarginAccount(t.Context())
 	require.NoError(t, err, "GetSummaryOfMarginAccount must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &MarginAccountSummaryResponse{
 			NormalBar:           1.5,
 			MarginCallBar:       1.3,
@@ -181,7 +181,7 @@ func TestGetCrossOrIsolatedMarginCapitalFlow(t *testing.T) {
 		Limit:     20,
 	})
 	require.NoError(t, err, "GetCrossOrIsolatedMarginCapitalFlow must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []MarginCapitalFlowResponse{
 			{
 				ID:            123456,
@@ -205,7 +205,7 @@ func TestGetCrossMarginAccountDetail(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetCrossMarginAccountDetail(t.Context())
 	require.NoError(t, err, "GetCrossMarginAccountDetail must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &CrossMarginAccountDetailResponse{
 			Created:                    true,
 			BorrowEnabled:              true,
@@ -254,7 +254,7 @@ func TestGetCrossMarginFeeData(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetCrossMarginFeeData(t.Context(), nil, currency.BTC)
 	require.NoError(t, err, "GetCrossMarginFeeData must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []CrossMarginFeeResponse{
 			{
 				VIPLevel:       1,
@@ -281,7 +281,7 @@ func TestGetEnabledIsolatedMarginAccountLimit(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetEnabledIsolatedMarginAccountLimit(t.Context())
 	require.NoError(t, err, "GetEnabledIsolatedMarginAccountLimit must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &IsolatedMarginAccountLimitResponse{
 			EnabledAccount: 5,
 			MaxAccount:     20,
@@ -299,7 +299,7 @@ func TestGetIsolatedMarginFeeData(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetIsolatedMarginFeeData(t.Context(), new(uint64(1)), currency.NewBTCUSDT())
 	require.NoError(t, err, "GetIsolatedMarginFeeData must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []IsolatedMarginFeeResponse{
 			{
 				VIPLevel: 1,
@@ -333,7 +333,7 @@ func TestGetFutureHourlyInterestRate(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFutureHourlyInterestRate(t.Context(), []currency.Code{currency.BTC, currency.ETH}, true)
 	require.NoError(t, err, "GetFutureHourlyInterestRate must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []HourlyInterestRateResponse{
 			{
 				Asset:                  currency.BTC,
@@ -414,7 +414,7 @@ func TestGetUserMarginInterestHistory(t *testing.T) {
 				Size:           10,
 			})
 			require.NoError(t, err, "GetUserMarginInterestHistory must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetUserMarginInterestHistory should decode every field")
 				return
 			}
@@ -484,7 +484,7 @@ func TestGetBorrowOrRepayRecordsInMarginAccount(t *testing.T) {
 			t.Parallel()
 			result, err := e.GetBorrowOrRepayRecordsInMarginAccount(t.Context(), tc.req)
 			require.NoError(t, err, "GetBorrowOrRepayRecordsInMarginAccount must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetBorrowOrRepayRecordsInMarginAccount should decode every field")
 				return
 			}
@@ -531,7 +531,7 @@ func TestPortfolioMarginMarginAccountBorrowRepay(t *testing.T) {
 			t.Parallel()
 			result, err := e.MarginAccountBorrowRepay(t.Context(), tc.req)
 			require.NoError(t, err, "MarginAccountBorrowRepay must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "MarginAccountBorrowRepay should decode every field")
 				return
 			}
@@ -555,7 +555,7 @@ func TestGetMarginInterestRateHistory(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetMarginInterestRateHistory(t.Context(), &MarginInterestRateHistoryRequest{Asset: currency.ETH, StartTime: startTime, EndTime: endTime})
 	require.NoError(t, err, "GetMarginInterestRateHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []MarginInterestRateResponse{
 			{
 				Asset:             currency.ETH,
@@ -578,7 +578,7 @@ func TestGetMaxBorrow(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetMaxBorrow(t.Context(), currency.BTC, currency.NewBTCUSDT())
 	require.NoError(t, err, "GetMaxBorrow must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &MarginMaxBorrowableResponse{
 			Amount:      1.69248805,
 			BorrowLimit: 60,
@@ -594,7 +594,7 @@ func TestGetCrossMarginCollateralRatio(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetCrossMarginCollateralRatio(t.Context())
 	require.NoError(t, err, "GetCrossMarginCollateralRatio must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []CrossMarginCollateralRatioResponse{
 			{
 				Collaterals: []CrossMarginCollateral{
@@ -624,7 +624,7 @@ func TestGetAllCrossMarginPairs(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetAllCrossMarginPairs(t.Context(), currency.NewBTCUSDT())
 	require.NoError(t, err, "GetAllCrossMarginPairs must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []CrossMarginPairResponse{
 			{
 				Base:          currency.BTC,
@@ -648,7 +648,7 @@ func TestGetAllIsolatedMarginSymbols(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetAllIsolatedMarginSymbols(t.Context(), currency.EMPTYPAIR)
 	require.NoError(t, err, "GetAllIsolatedMarginSymbols must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []IsolatedMarginSymbolResponse{
 			{
 				Base:          currency.BNB,
@@ -678,7 +678,7 @@ func TestGetAllMarginAssets(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetAllMarginAssets(t.Context(), currency.BTC)
 	require.NoError(t, err, "GetAllMarginAssets must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []MarginAssetInfoResponse{
 			{
 				AssetFullName:  "Bitcoin",
@@ -701,7 +701,7 @@ func TestGetTokensOrSymbolsDelistSchedule(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetTokensOrSymbolsDelistSchedule(t.Context())
 	require.NoError(t, err, "GetTokensOrSymbolsDelistSchedule must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []MarginDelistScheduleResponse{
 			{
 				DelistTime: types.Time(time.UnixMilli(1759276800000)),
@@ -729,7 +729,7 @@ func TestGetIsolatedMarginTierData(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetIsolatedMarginTierData(t.Context(), currency.NewBTCUSDT(), 10)
 	require.NoError(t, err, "GetIsolatedMarginTierData must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []IsolatedMarginTierResponse{
 			{
 				Symbol:                  "BTCUSDT",
@@ -755,7 +755,7 @@ func TestGetMarginAvailableInventory(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetMarginAvailableInventory(t.Context(), "ISOLATED")
 	require.NoError(t, err, "GetMarginAvailableInventory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &MarginAvailableInventoryResponse{
 			Assets: map[currency.Code]types.Number{
 				currency.BTC:  2.5,
@@ -777,7 +777,7 @@ func TestGetMarginPriceIndex(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetMarginPriceIndex(t.Context(), currency.NewBTCUSDT())
 	require.NoError(t, err, "GetMarginPriceIndex must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &MarginPriceIndexResponse{
 			CalculationTime: types.Time(time.UnixMilli(1744190254000)),
 			Price:           76312.21,
@@ -861,7 +861,7 @@ func TestGetForceLiquidationRecord(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetForceLiquidationRecord(t.Context(), &ForceLiquidationRecordRequest{StartTime: startTime, EndTime: endTime, IsolatedSymbol: currency.NewBTCUSDT(), Size: 12})
 	require.NoError(t, err, "GetForceLiquidationRecord must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &ForceLiquidationRecordResponse{
 			Rows: []ForceLiquidationRecord{
 				{
@@ -890,7 +890,7 @@ func TestGetSmallLiabilityExchangeCoinList(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSmallLiabilityExchangeCoinList(t.Context())
 	require.NoError(t, err, "GetSmallLiabilityExchangeCoinList must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []SmallLiabilityExchangeCoinResponse{
 			{
 				Asset:             currency.ETH,
@@ -931,7 +931,7 @@ func TestGetSmallLiabilityExchangeHistory(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSmallLiabilityExchangeHistory(t.Context(), &SmallLiabilityExchangeHistoryRequest{Current: 1, Size: 10, StartTime: startTime, EndTime: endTime})
 	require.NoError(t, err, "GetSmallLiabilityExchangeHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &SmallLiabilityExchangeHistoryResponse{
 			Total: 1,
 			Rows: []SmallLiabilityExchangeRecord{
@@ -959,7 +959,7 @@ func TestGetMarginAccountsOpenOrders(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetMarginAccountsOpenOrders(t.Context(), currency.NewBTCUSDT(), true)
 	require.NoError(t, err, "GetMarginAccountsOpenOrders must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []MarginTradeOrderResponse{
 			{
 				ClientOrderID:           "qhcZw71gAkCCTv0t0k8LUK",
@@ -996,7 +996,7 @@ func TestCancelAllOpenMarginAccountOrdersOnSymbol(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CancelAllOpenMarginAccountOrdersOnSymbol(t.Context(), currency.NewBTCUSDT(), true)
 	require.NoError(t, err, "CancelAllOpenMarginAccountOrdersOnSymbol must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []MarginCancelledOrderResponse{
 			{
 				Symbol:                  "BTCUSDT",
@@ -1084,7 +1084,7 @@ func TestGetMarginAccountOneCancelsTheOtherOrder(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetMarginAccountOneCancelsTheOtherOrder(t.Context(), currency.NewBTCUSDT(), true, 0, "12345")
 	require.NoError(t, err, "GetMarginAccountOneCancelsTheOtherOrder must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &MarginOrderListResponse{
 			OrderListID:       27,
 			ContingencyType:   "OCO",
@@ -1125,7 +1125,7 @@ func TestCancelMarginAccountOneCancelsTheOtherOrder(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CancelMarginAccountOneCancelsTheOtherOrder(t.Context(), &MarginOneCancelsTheOtherCancelRequest{Symbol: currency.NewBTCUSDT(), IsIsolated: true, ListClientOrderID: "12345678"})
 	require.NoError(t, err, "CancelMarginAccountOneCancelsTheOtherOrder must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &MarginOneCancelsTheOtherCancelResponse{
 			OrderListID:       1,
 			ContingencyType:   "OCO",
@@ -1197,7 +1197,7 @@ func TestGetMarginAccountsOrder(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetMarginAccountsOrder(t.Context(), currency.NewBTCUSDT(), true, 112233424, "")
 	require.NoError(t, err, "GetMarginAccountsOrder must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &MarginTradeOrderResponse{
 			ClientOrderID:           "ZwfQzuDIGpceVhKW5DvCmO",
 			CumulativeQuoteQuantity: 15.16,
@@ -1254,7 +1254,7 @@ func TestPostMarginAccountOrder(t *testing.T) {
 		AutoRepayAtCancel:       new(bool),
 	})
 	require.NoError(t, err, "PostMarginAccountOrder must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &MarginAccountNewOrderResponse{
 			Symbol:                  "BTCUSDT",
 			OrderID:                 26769564559,
@@ -1300,7 +1300,7 @@ func TestCancelMarginAccountOrder(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CancelMarginAccountOrder(t.Context(), &MarginOrderCancelRequest{Symbol: currency.NewBTCUSDT(), IsIsolated: true, OrderID: 12314234})
 	require.NoError(t, err, "CancelMarginAccountOrder must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &MarginOrderCancelResponse{
 			Symbol:                  "BTCUSDT",
 			OrderID:                 12314234,
@@ -1361,7 +1361,7 @@ func TestNewMarginAccountOneCancelsTheOtherOrder(t *testing.T) {
 		SideEffectType:       "MARGIN_BUY",
 	})
 	require.NoError(t, err, "NewMarginAccountOneCancelsTheOtherOrder must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &MarginOneCancelsTheOtherOrderResponse{
 			OrderListID:           2,
 			ContingencyType:       "OCO",
@@ -1464,7 +1464,7 @@ func TestMarginManualLiquidation(t *testing.T) {
 			t.Parallel()
 			result, err := e.MarginManualLiquidation(t.Context(), tc.marginType, tc.symbol)
 			require.NoError(t, err, "MarginManualLiquidation must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "MarginManualLiquidation should decode every field")
 				return
 			}
@@ -1478,7 +1478,7 @@ func TestGetCurrentMarginOrderCountUsage(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetCurrentMarginOrderCountUsage(t.Context(), currency.NewBTCUSDT(), true)
 	require.NoError(t, err, "GetCurrentMarginOrderCountUsage must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []MarginOrderCountUsageResponse{
 			{
 				RateLimitType:  "ORDERS",
@@ -1512,7 +1512,7 @@ func TestGetMarginAccountAllOneCancelsTheOtherOrders(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetMarginAccountAllOneCancelsTheOtherOrders(t.Context(), &MarginAccountAllOneCancelsTheOtherOrdersRequest{IsIsolated: true, Symbol: currency.NewBTCUSDT(), StartTime: startTime, EndTime: endTime, Limit: 12})
 	require.NoError(t, err, "GetMarginAccountAllOneCancelsTheOtherOrders must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []MarginOrderListResponse{
 			{
 				OrderListID:       29,
@@ -1580,7 +1580,7 @@ func TestGetMarginAccountAllOrders(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetMarginAccountAllOrders(t.Context(), &MarginAccountAllOrdersRequest{Symbol: currency.NewBTCUSDT(), IsIsolated: true, OrderID: 1, StartTime: startTime, EndTime: endTime, Limit: 20})
 	require.NoError(t, err, "GetMarginAccountAllOrders must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []MarginTradeOrderResponse{
 			{
 				ClientOrderID:           "D2KDy4DIeS56PvkM13f8cP",
@@ -1614,7 +1614,7 @@ func TestGetMarginAccountsOpenOneCancelsTheOtherOrder(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetMarginAccountsOpenOneCancelsTheOtherOrder(t.Context(), currency.NewBTCUSDT(), true)
 	require.NoError(t, err, "GetMarginAccountsOpenOneCancelsTheOtherOrder must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []MarginOrderListResponse{
 			{
 				OrderListID:       31,
@@ -1660,7 +1660,7 @@ func TestGetMarginAccountTradeList(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetMarginAccountTradeList(t.Context(), &MarginAccountTradeListRequest{Symbol: currency.NewBTCUSDT(), IsIsolated: true, StartTime: startTime, EndTime: endTime})
 	require.NoError(t, err, "GetMarginAccountTradeList must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []MarginAccountTradeResponse{
 			{
 				Commission:      0.0000005,
@@ -1702,7 +1702,7 @@ func TestGetCrossMarginTransferHistory(t *testing.T) {
 		IsolatedSymbol: currency.NewPair(currency.ETH, currency.USDT),
 	})
 	require.NoError(t, err, "GetCrossMarginTransferHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &CrossMarginTransferHistoryResponse{
 			Rows: []CrossMarginTransfer{
 				{
@@ -1745,7 +1745,7 @@ func TestGetMaxTransferOutAmount(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetMaxTransferOutAmount(t.Context(), currency.ETH, currency.EMPTYPAIR)
 	require.NoError(t, err, "GetMaxTransferOutAmount must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &MaxTransferOutAmountResponse{
 			Amount: 3.59498107,
 		}

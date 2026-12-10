@@ -21,7 +21,7 @@ func TestGetSpotUsersCustomisedID(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSpotUsersCustomisedID(t.Context(), "1234ABCD")
 	require.NoError(t, err, "GetSpotUsersCustomisedID must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, &SpotReferralCustomerIDResponse{CustomerID: "abc123"}, result, "GetSpotUsersCustomisedID should decode every field")
 		return
 	}
@@ -38,7 +38,7 @@ func TestCustomiseSpotOwnClientID(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CustomiseSpotOwnClientID(t.Context(), "the-unique-id", "ABCDEFG")
 	require.NoError(t, err, "CustomiseSpotOwnClientID must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, &SpotReferralCustomerIDResponse{CustomerID: "the-unique-id"}, result, "CustomiseSpotOwnClientID should decode every field")
 		return
 	}
@@ -53,7 +53,7 @@ func TestGetSpotClientEmailCustomisedID(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSpotClientEmailCustomisedID(t.Context(), "", "")
 	require.NoError(t, err, "GetSpotClientEmailCustomisedID must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []ReferralCustomerEmailResponse{{CustomerID: "abc123", Email: "test@example.com"}}
 		assert.Equal(t, exp, result, "GetSpotClientEmailCustomisedID should decode every field")
 		return
@@ -71,7 +71,7 @@ func TestCustomiseSpotPartnerClientID(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CustomiseSpotPartnerClientID(t.Context(), "1233", "test@example.com")
 	require.NoError(t, err, "CustomiseSpotPartnerClientID must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, &ReferralCustomerEmailResponse{CustomerID: "1233", Email: "test@example.com"}, result, "CustomiseSpotPartnerClientID should decode every field")
 		return
 	}
@@ -86,7 +86,7 @@ func TestGetSpotInfoAboutIfUserIsNew(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSpotInfoAboutIfUserIsNew(t.Context(), "1234")
 	require.NoError(t, err, "GetSpotInfoAboutIfUserIsNew must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &SpotReferralNewUserResponse{APIAgentCode: "1234", RebateWorking: true, IfNewUser: true, ReferrerID: 39472261}
 		assert.Equal(t, exp, result, "GetSpotInfoAboutIfUserIsNew should decode every field")
 		return
@@ -103,7 +103,7 @@ func TestGetSpotOwnRebateRecentRecords(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSpotOwnRebateRecentRecords(t.Context(), startTime, endTime, 10)
 	require.NoError(t, err, "GetSpotOwnRebateRecentRecords must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []ReferralRebateRecordResponse{{Income: 0.02063898, Asset: currency.BTC, Symbol: "ETHBTC", Time: types.Time(time.UnixMilli(1744150000000))}}
 		assert.Equal(t, exp, result, "GetSpotOwnRebateRecentRecords should decode every field")
 		return
@@ -130,7 +130,7 @@ func TestGetSpotOthersRebateRecentRecord(t *testing.T) {
 	arg.Limit = 10
 	result, err := e.GetSpotOthersRebateRecentRecord(t.Context(), arg)
 	require.NoError(t, err, "GetSpotOthersRebateRecentRecord must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []PartnerRebateRecordResponse{
 			{
 				CustomerID:      "123123",
@@ -161,7 +161,7 @@ func TestGetFuturesUsersCustomisedID(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFuturesUsersCustomisedID(t.Context(), "1234ABCD")
 	require.NoError(t, err, "GetFuturesUsersCustomisedID must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, &FuturesReferralCustomerIDResponse{BrokerID: "1234ABCD", CustomerID: "abc123"}, result, "GetFuturesUsersCustomisedID should decode every field")
 		return
 	}
@@ -178,7 +178,7 @@ func TestCustomiseFuturesOwnClientID(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CustomiseFuturesOwnClientID(t.Context(), "the-unique-id", "ABCDEFG")
 	require.NoError(t, err, "CustomiseFuturesOwnClientID must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, &FuturesReferralCustomerIDResponse{BrokerID: "ABCDEFG", CustomerID: "the-unique-id"}, result, "CustomiseFuturesOwnClientID should decode every field")
 		return
 	}
@@ -195,7 +195,7 @@ func TestGetFuturesClientEmailCustomisedID(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFuturesClientEmailCustomisedID(t.Context(), &ReferralCustomerEmailRequest{})
 	require.NoError(t, err, "GetFuturesClientEmailCustomisedID must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []ReferralCustomerEmailResponse{{CustomerID: "abc123", Email: "test@example.com"}}
 		assert.Equal(t, exp, result, "GetFuturesClientEmailCustomisedID should decode every field")
 		return
@@ -213,7 +213,7 @@ func TestCustomiseFuturesPartnerClientID(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CustomiseFuturesPartnerClientID(t.Context(), "1233", "test@example.com")
 	require.NoError(t, err, "CustomiseFuturesPartnerClientID must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, &ReferralCustomerEmailResponse{CustomerID: "1233", Email: "test@example.com"}, result, "CustomiseFuturesPartnerClientID should decode every field")
 		return
 	}
@@ -225,7 +225,7 @@ func TestGetFuturesRebateDataOverview(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFuturesRebateDataOverview(t.Context(), true)
 	require.NoError(t, err, "GetFuturesRebateDataOverview must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &ReferralRebateOverviewResponse{
 			BrokerID:                  "ABCD1234",
 			NewTraderRebateCommission: 0.3,
@@ -253,7 +253,7 @@ func TestGetRebateVolume(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetRebateVolume(t.Context(), &ReferralVolumeRequest{StartTime: startTime, EndTime: endTime, Limit: 100})
 	require.NoError(t, err, "GetRebateVolume must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []ReferralRebateVolumeResponse{{Unit: currency.USDT, RebateVolume: 0.000232, Time: types.Time(time.UnixMilli(1744156800000))}}
 		assert.Equal(t, exp, result, "GetRebateVolume should decode every field")
 		return
@@ -272,7 +272,7 @@ func TestGetTraderDetail(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetTraderDetail(t.Context(), "sde001", &ReferralVolumeRequest{CoinMargined: true, StartTime: startTime, EndTime: endTime, Limit: 10})
 	require.NoError(t, err, "GetTraderDetail must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []ReferralTraderDetailResponse{
 			{CustomerID: "sde001", Unit: currency.BTC, TradeVolume: 9.57083, RebateVolume: 0.000354, Time: types.Time(time.UnixMilli(1744156800000))},
 		}
@@ -293,7 +293,7 @@ func TestGetFuturesReferredTradersNumber(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFuturesReferredTradersNumber(t.Context(), &ReferralVolumeRequest{CoinMargined: true, StartTime: startTime, EndTime: endTime, Limit: 10})
 	require.NoError(t, err, "GetFuturesReferredTradersNumber must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []ReferralTraderNumberResponse{{NewTrader: 1, OldTrader: 2, Time: types.Time(time.UnixMilli(1744156800000))}}
 		assert.Equal(t, exp, result, "GetFuturesReferredTradersNumber should decode every field")
 		return
@@ -312,7 +312,7 @@ func TestGetUserTradeVolume(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetUserTradeVolume(t.Context(), &ReferralVolumeRequest{CoinMargined: true, StartTime: startTime, EndTime: endTime, Limit: 100})
 	require.NoError(t, err, "GetUserTradeVolume must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []ReferralTradeVolumeResponse{{Unit: currency.BTC, TradeVolume: 53.60756, Time: types.Time(time.UnixMilli(1744156800000))}}
 		assert.Equal(t, exp, result, "GetUserTradeVolume should decode every field")
 		return
@@ -328,7 +328,7 @@ func TestGetFuturesClientIfNewUser(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFuturesClientIfNewUser(t.Context(), "1234", false)
 	require.NoError(t, err, "GetFuturesClientIfNewUser must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, &FuturesReferralNewUserResponse{BrokerID: "1234", RebateWorking: true, IfNewUser: true}, result, "GetFuturesClientIfNewUser should decode every field")
 		return
 	}
@@ -346,7 +346,7 @@ func TestGetPortfolioMarginClientIfNewUser(t *testing.T) { //nolint:tparallel //
 		t.Run(strconv.FormatBool(coinMargined), func(t *testing.T) {
 			result, err := e.GetPortfolioMarginClientIfNewUser(t.Context(), "123123", coinMargined)
 			require.NoErrorf(t, err, "GetPortfolioMarginClientIfNewUser must not error for coinMargined %t", coinMargined)
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				exp := &PortfolioMarginClientNewUserStatusResponse{
 					BrokerID:      "123123",
 					RebateWorking: true,
@@ -370,7 +370,7 @@ func TestCustomisePortfolioMarginOwnClientID(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CustomisePortfolioMarginOwnClientID(t.Context(), "12345678", "987654321")
 	require.NoError(t, err, "CustomisePortfolioMarginOwnClientID must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &PortfolioMarginCustomisedIDResponse{
 			BrokerID:   "987654321",
 			CustomerID: "12345678",
@@ -389,7 +389,7 @@ func TestGetPortfolioMarginUsersCustomisedID(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetPortfolioMarginUsersCustomisedID(t.Context(), "12345678")
 	require.NoError(t, err, "GetPortfolioMarginUsersCustomisedID must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &PortfolioMarginCustomisedIDResponse{
 			BrokerID:   "12345678",
 			CustomerID: "abc123",

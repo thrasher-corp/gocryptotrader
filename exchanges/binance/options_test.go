@@ -51,7 +51,7 @@ func TestGetAccountFundingFlow(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetAccountFundingFlow(t.Context(), &OptionsAccountFundingFlowRequest{Currency: currency.USDT, StartTime: startTime, EndTime: endTime})
 	require.NoError(t, err, "GetAccountFundingFlow must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []OptionsAccountFundingResponse{
 			{
 				ID:         1125899906842624000,
@@ -80,7 +80,7 @@ func TestGetOptionMarginAccountInformation(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetOptionMarginAccountInformation(t.Context())
 	require.NoError(t, err, "GetOptionMarginAccountInformation must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &OptionsMarginAccountInformationResponse{
 			Asset: []OptionsMarginAccountAsset{
 				{
@@ -125,7 +125,7 @@ func TestGetDownloadIDForOptionTransactionHistory(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetDownloadIDForOptionTransactionHistory(t.Context(), startTime, endTime)
 	require.NoError(t, err, "GetDownloadIDForOptionTransactionHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &OptionsTransactionHistoryDownloadIDResponse{
 			AverageDownloadTimeOfLast30Days: types.DurationMilliseconds(7241837 * time.Millisecond),
 			DownloadID:                      "546975389218332672",
@@ -144,7 +144,7 @@ func TestGetOptionTransactionHistoryDownloadLinkByID(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetOptionTransactionHistoryDownloadLinkByID(t.Context(), "545923594199212032")
 	require.NoError(t, err, "GetOptionTransactionHistoryDownloadLinkByID must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &OptionsTransactionHistoryDownloadLinkResponse{
 			DownloadID:          "545923594199212032",
 			Status:              "completed",
@@ -163,7 +163,7 @@ func TestCheckEOptionsServerTime(t *testing.T) {
 	t.Parallel()
 	result, err := e.CheckEOptionsServerTime(t.Context())
 	require.NoError(t, err, "CheckEOptionsServerTime must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &OptionsServerTimeResponse{
 			ServerTime: types.Time(time.UnixMilli(1791285187287)),
 		}
@@ -177,7 +177,7 @@ func TestGetOptionsExchangeInformation(t *testing.T) {
 	t.Parallel()
 	result, err := e.GetOptionsExchangeInformation(t.Context())
 	require.NoError(t, err, "GetOptionsExchangeInformation must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &OptionsExchangeInformationResponse{
 			Timezone:   "UTC",
 			ServerTime: types.Time(time.UnixMilli(1791282968917)),
@@ -312,7 +312,7 @@ func TestGetEOptionsHistoricalExerciseRecords(t *testing.T) {
 
 	result, err := e.GetEOptionsHistoricalExerciseRecords(t.Context(), &OptionsExerciseHistoryRequest{Underlying: "BTCUSDT", StartTime: startTime, EndTime: endTime, Limit: 10})
 	require.NoError(t, err, "GetEOptionsHistoricalExerciseRecords must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []ExerciseHistoryItemResponse{
 			{
 				Symbol:          "BTC-261006-90000-C",
@@ -342,7 +342,7 @@ func TestGetOptionsIndexPrice(t *testing.T) {
 
 	result, err := e.GetOptionsIndexPrice(t.Context(), "BTCUSDT")
 	require.NoError(t, err, "GetOptionsIndexPrice must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &OptionsIndexPriceResponse{
 			Time:       types.Time(time.Unix(1791285189, 0)),
 			IndexPrice: 86162.79847826,
@@ -370,7 +370,7 @@ func TestGetEOptionsCandlesticks(t *testing.T) {
 
 	result, err := e.GetEOptionsCandlesticks(t.Context(), &OptionsKlineRequest{Symbol: optionsTradablePair, Interval: kline.OneDay, StartTime: startTime, EndTime: endTime, Limit: 1000})
 	require.NoError(t, err, "GetEOptionsCandlesticks must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []EOptionsCandlestickResponse{
 			{
 				OpenTime:                 types.Time(time.Unix(1791072000, 0)),
@@ -440,7 +440,7 @@ func TestGetEOptionsOpenInterests(t *testing.T) {
 	require.NoError(t, err, "the option expiry must parse")
 	result, err := e.GetEOptionsOpenInterests(t.Context(), optionsTradablePair.Base, expiration)
 	require.NoError(t, err, "GetEOptionsOpenInterests must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []OptionsOpenInterestResponse{
 			{
 				Symbol:             "BTC-260410-87000-C",
@@ -520,7 +520,7 @@ func TestGetOptionMarkPrice(t *testing.T) {
 			t.Parallel()
 			result, err := e.GetOptionMarkPrice(t.Context(), tc.symbol)
 			require.NoError(t, err, "GetOptionMarkPrice must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetOptionMarkPrice should decode every field")
 				return
 			}
@@ -537,7 +537,7 @@ func TestGetEOptionsOrderbook(t *testing.T) {
 	ensureTradablePairs(t)
 	result, err := e.GetEOptionsOrderbook(t.Context(), optionsTradablePair, 10)
 	require.NoError(t, err, "GetEOptionsOrderbook must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &OptionsOrderBookResponse{
 			Bids: []orderbook.Level{
 				{
@@ -584,7 +584,7 @@ func TestGetEOptionsRecentTrades(t *testing.T) {
 	ensureTradablePairs(t)
 	result, err := e.GetEOptionsRecentTrades(t.Context(), optionsTradablePair, 10)
 	require.NoError(t, err, "GetEOptionsRecentTrades must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []OptionsTradeResponse{
 			{
 				ID:            2332864780648238564,
@@ -690,7 +690,7 @@ func TestGetEOptions24HourTickerPriceChangeStatistics(t *testing.T) {
 			t.Parallel()
 			result, err := e.GetEOptions24HourTickerPriceChangeStatistics(t.Context(), tc.symbol)
 			require.NoError(t, err, "GetEOptions24HourTickerPriceChangeStatistics must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetEOptions24HourTickerPriceChangeStatistics should decode every field")
 				return
 			}
@@ -707,7 +707,7 @@ func TestSendOptionsAutoCancelAllOpenOrdersHeartbeat(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.SendOptionsAutoCancelAllOpenOrdersHeartbeat(t.Context(), []string{"BTCUSDT", "ETHUSDT"})
 	require.NoError(t, err, "SendOptionsAutoCancelAllOpenOrdersHeartbeat must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &OptionsAutoCancelAllOpenOrdersHeartbeatResponse{
 			Underlyings: []string{
 				"BTCUSDT",
@@ -725,7 +725,7 @@ func TestGetAutoCancelAllOpenOrdersConfig(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetAutoCancelAllOpenOrdersConfig(t.Context(), "BTCUSDT")
 	require.NoError(t, err, "GetAutoCancelAllOpenOrdersConfig must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &OptionsAutoCancelAllOpenOrdersConfigResponse{
 			Underlying:    "BTCUSDT",
 			CountdownTime: types.DurationMilliseconds(100 * time.Second),
@@ -744,7 +744,7 @@ func TestSetOptionsAutoCancelAllOpenOrders(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.SetOptionsAutoCancelAllOpenOrders(t.Context(), "BTCUSDT", 30*time.Second)
 	require.NoError(t, err, "SetOptionsAutoCancelAllOpenOrders must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &OptionsAutoCancelAllOpenOrdersConfigResponse{
 			Underlying:    "BTCUSDT",
 			CountdownTime: types.DurationMilliseconds(30 * time.Second),
@@ -757,7 +757,7 @@ func TestSetOptionsAutoCancelAllOpenOrders(t *testing.T) {
 	// A zero countdown turns the auto-cancel off, so it must be sent rather than rejected
 	result, err = e.SetOptionsAutoCancelAllOpenOrders(t.Context(), "BTCUSDT", 0)
 	require.NoError(t, err, "SetOptionsAutoCancelAllOpenOrders must not error turning the countdown off")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, &OptionsAutoCancelAllOpenOrdersConfigResponse{Underlying: "BTCUSDT"}, result, "SetOptionsAutoCancelAllOpenOrders should return a zero countdown")
 	}
 }
@@ -770,7 +770,7 @@ func TestGetOptionsMarketMakerProtection(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetOptionsMarketMakerProtection(t.Context(), "BTCUSDT")
 	require.NoError(t, err, "GetOptionsMarketMakerProtection must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &OptionsMarketMakerProtectionResponse{
 			UnderlyingID:    2,
 			Underlying:      "BTCUSDT",
@@ -794,7 +794,7 @@ func TestResetOptionsMarketMakerProtection(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.ResetOptionsMarketMakerProtection(t.Context(), "BTCUSDT")
 	require.NoError(t, err, "ResetOptionsMarketMakerProtection must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &OptionsMarketMakerProtectionResponse{
 			UnderlyingID:    2,
 			Underlying:      "BTCUSDT",
@@ -830,7 +830,7 @@ func TestSetOptionsMarketMakerProtectionConfig(t *testing.T) {
 		DeltaLimit:    1.5,
 	})
 	require.NoError(t, err, "SetOptionsMarketMakerProtectionConfig must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &OptionsMarketMakerProtectionResponse{
 			UnderlyingID:    2,
 			Underlying:      "BTCUSDT",
@@ -861,7 +861,7 @@ func TestGetEOptionsAccountTradeList(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetEOptionsAccountTradeList(t.Context(), &OptionsAccountTradeListRequest{Symbol: optionsTradablePair, StartTime: startTime, EndTime: endTime})
 	require.NoError(t, err, "GetEOptionsAccountTradeList must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []OptionsAccountTradeItemResponse{
 			{
 				ID:             4611875134427365000,
@@ -969,7 +969,7 @@ func TestPlaceBatchEOptionsOrder(t *testing.T) {
 		{Symbol: optionsTradablePair, Side: "BUY", OrderType: "LIMIT", Quantity: 0.01, Price: 1000, TimeInForce: "IOC", ClientOrderID: "the-client-order-id-2"},
 	})
 	require.NoError(t, err, "PlaceBatchEOptionsOrder must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []OptionsOrderResponse{
 			{
 				OrderID:                 4611875134427365377,
@@ -1093,7 +1093,7 @@ func TestCancelBatchOptionsOrders(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CancelBatchOptionsOrders(t.Context(), optionsTradablePair, []uint64{4611875134427365377}, []string{"the-client-order-id-2"})
 	require.NoError(t, err, "CancelBatchOptionsOrders must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []OptionsCancelledOrderResponse{
 			{
 				OrderID:                 4611875134427365377,
@@ -1157,7 +1157,7 @@ func TestGetSingleEOptionsOrder(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSingleEOptionsOrder(t.Context(), optionsTradablePair, "", 4611875134427365377)
 	require.NoError(t, err, "GetSingleEOptionsOrder must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &OptionsOrderStatusResponse{
 			OrderID:                 4611875134427365377,
 			Symbol:                  "BTC-260410-72000-P",
@@ -1206,7 +1206,7 @@ func TestNewOptionsOrder(t *testing.T) {
 		IsMarketMakerProtection: true,
 	})
 	require.NoError(t, err, "NewOptionsOrder must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &OptionsOrderResponse{
 			OrderID:                 4611875134427365377,
 			Symbol:                  "BTC-260410-72000-P",
@@ -1250,7 +1250,7 @@ func TestCancelOptionsOrder(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CancelOptionsOrder(t.Context(), optionsTradablePair, "213123", 4611875134427365377)
 	require.NoError(t, err, "CancelOptionsOrder must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &OptionsCancelOrderResponse{
 			OrderID:                 4611875134427365377,
 			Symbol:                  "BTC-260410-72000-P",
@@ -1286,7 +1286,7 @@ func TestGetOptionPositionInformation(t *testing.T) {
 	ensureTradablePairs(t)
 	result, err := e.GetOptionPositionInformation(t.Context(), optionsTradablePair)
 	require.NoError(t, err, "GetOptionPositionInformation must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []OptionPositionResponse{
 			{
 				EntryPrice:    1000,
@@ -1326,7 +1326,7 @@ func TestGetCurrentOpenOptionsOrders(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetCurrentOpenOptionsOrders(t.Context(), &OptionsOpenOrdersRequest{Symbol: optionsTradablePair, OrderID: 4611875134427365377, StartTime: startTime, EndTime: endTime})
 	require.NoError(t, err, "GetCurrentOpenOptionsOrders must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []OptionsOpenOrderResponse{
 			{
 				OrderID:                 4611875134427365377,
@@ -1372,7 +1372,7 @@ func TestGetOptionsOrdersHistory(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetOptionsOrdersHistory(t.Context(), &OptionsOrderHistoryRequest{Symbol: optionsTradablePair, OrderID: 4611875134427365377, StartTime: startTime, EndTime: endTime, Limit: 10})
 	require.NoError(t, err, "GetOptionsOrdersHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []OptionsOrderHistoryItemResponse{
 			{
 				OrderID:               4611875134427365377,
@@ -1415,7 +1415,7 @@ func TestGetUserOptionsExerciseRecord(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetUserOptionsExerciseRecord(t.Context(), &OptionsUserExerciseRecordRequest{Symbol: optionsTradablePair, StartTime: startTime, EndTime: endTime, Limit: 10})
 	require.NoError(t, err, "GetUserOptionsExerciseRecord must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []UserOptionsExerciseRecordResponse{
 			{
 				ID:            "1125899906842624042",

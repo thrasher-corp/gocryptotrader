@@ -21,7 +21,7 @@ func TestGetPayTradeHistory(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetPayTradeHistory(t.Context(), startTime, endTime, 10)
 	require.NoError(t, err, "GetPayTradeHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &PayTradeHistoryResponse{
 			Code:    "000000",
 			Message: "success",

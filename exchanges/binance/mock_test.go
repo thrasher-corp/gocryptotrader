@@ -71,7 +71,8 @@ func ensureTradablePairs(testing.TB) {}
 
 // TestRecordingSkipsAccountChangesAndKeys checks that, with e holding the mock keys, the tests whose replies hold a listen
 // key or an API secret send no request through e while it records, nor do the tests that change the account while the
-// permission flags are unset. It runs serially, as recording changes the exchange every test shares
+// permission flags are unset, and that without keys the tests whose requests need them send none either. It runs
+// serially, as recording changes the exchange every test shares
 func TestRecordingSkipsAccountChangesAndKeys(t *testing.T) {
 	require.True(t, sharedtestvalues.AreAPICredentialsSet(e), "e must hold the mock keys, so that only the guards stop these tests")
 	t.Run("replies holding a listen key or an API secret", func(t *testing.T) {
@@ -275,5 +276,14 @@ func TestRecordingSkipsAccountChangesAndKeys(t *testing.T) {
 			"TestWrapBETH":                                                   TestWrapBETH,
 		})
 		assert.Empty(t, sent, "These tests should send no request through e while it records")
+	})
+	t.Run("requests needing keys without them", func(t *testing.T) {
+		creds := e.GetDefaultCredentials()
+		e.SetCredentials(nil)
+		t.Cleanup(func() { e.SetCredentials(creds) })
+		sent := testexch.RequestsWhileRecording(t, e, map[string]func(*testing.T){
+			"TestGetFee": TestGetFee,
+		})
+		assert.Empty(t, sent, "These tests should send no request through e while it records without keys")
 	})
 }

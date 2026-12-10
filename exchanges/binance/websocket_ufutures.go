@@ -1641,8 +1641,8 @@ type balanceRefresher struct {
 	running map[asset.Item]bool
 	// pending marks an asset whose balances changed again while its refresh ran, so it is refreshed once more
 	pending map[asset.Item]bool
-	// confirming marks an asset whose next refresh follows an order event, which REST snapshots carry no time to show they
-	// include, so that refresh is made once more an interval later
+	// confirming marks an asset whose next refresh to succeed without lagging the stream follows an order event, which
+	// REST snapshots carry no time to show they include, so that refresh is made once more an interval later
 	confirming map[asset.Item]bool
 	// eventTimes holds, by asset and currency, the transaction time of the latest stream event to report the
 	// currency's balance, which a REST snapshot must not predate
@@ -1850,10 +1850,13 @@ func (e *Exchange) refreshBalances(ctx context.Context, a asset.Item, confirm bo
 
 // runBalanceRefresh refreshes an asset's available balances, then once more after each interval in which they changed
 // again, or in which REST still lagged the stream, the refresh failed or an order event's refresh awaited confirmation,
-// at most balanceRefreshAttempts times for one event, while the websocket is connected or connecting; a refresh already
-// under way when it disconnects finishes its request
+// at most balanceRefreshAttempts times for one event, and once more to confirm an order event's refresh that succeeds
+// without lagging on the last, while the websocket is connected or connecting; a confirmation the attempts leave unmade
+// is left to the asset's next refresh, and a refresh already under way when it disconnects finishes its request
 func (e *Exchange) runBalanceRefresh(ctx context.Context, a asset.Item, interval time.Duration) {
 	r := &e.balanceRefresh
+	// unconfirmed reports that the latest refresh to succeed without lagging was an order event's, which another must follow
+	var unconfirmed bool
 	for attempts := 1; ; attempts++ {
 		// Checked under the lock events take to ask for another refresh, so one made after a reconnection starts its own
 		// rather than being cleared here
@@ -1872,13 +1875,24 @@ func (e *Exchange) runBalanceRefresh(ctx context.Context, a asset.Item, interval
 			log.Errorf(log.WebsocketMgr, "%s %s balance refresh after a user data stream event failed: %v", e.Name, a, err)
 		}
 		time.Sleep(interval)
+		// A refresh that failed, or found REST still lagging the stream, cannot confirm an order event
+		current := err == nil && !lagging
 		r.mu.Lock()
+		if confirm && !current {
+			r.confirming[a] = true
+		}
+		if current {
+			unconfirmed = confirm
+		}
 		again := r.pending[a]
 		if again {
 			// Another event changed the balances, so its refresh has attempts of its own
 			attempts = 0
 		} else {
-			again = (lagging || err != nil || confirm) && attempts < balanceRefreshAttempts
+			again = !current && attempts < balanceRefreshAttempts || confirm && current
+		}
+		if !again && unconfirmed {
+			r.confirming[a] = true
 		}
 		r.pending[a] = false
 		r.running[a] = again

@@ -18,7 +18,7 @@ func TestGetETHStakingAccount(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetETHStakingAccount(t.Context())
 	require.NoError(t, err, "GetETHStakingAccount must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &ETHStakingAccountResponse{
 			HoldingInETH: 1.22330928,
 			Holdings: ETHStakingHoldings{
@@ -48,7 +48,7 @@ func TestGetBETHRewardsDistributionHistory(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetBETHRewardsDistributionHistory(t.Context(), &EarnHistoryRequest{StartTime: startTime, EndTime: endTime, Current: 1, Size: 100})
 	require.NoError(t, err, "GetBETHRewardsDistributionHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &BETHRewardsDistributionHistoryResponse{
 			Rows: []BETHRewardsDistribution{
 				{
@@ -73,7 +73,7 @@ func TestGetCurrentETHStakingQuota(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetCurrentETHStakingQuota(t.Context())
 	require.NoError(t, err, "GetCurrentETHStakingQuota must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &ETHStakingQuotaResponse{
 			LeftStakingPersonalQuota:    1000,
 			LeftRedemptionPersonalQuota: 1000,
@@ -102,7 +102,7 @@ func TestGetETHRedemptionHistory(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetETHRedemptionHistory(t.Context(), &StakingRedemptionHistoryRequest{RedeemID: 1234567, StartTime: startTime, EndTime: endTime, Size: 10})
 	require.NoError(t, err, "GetETHRedemptionHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &ETHRedemptionHistoryResponse{
 			Rows: []ETHRedemption{
 				{
@@ -135,7 +135,7 @@ func TestGetETHStakingHistory(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetETHStakingHistory(t.Context(), &StakingSubscriptionHistoryRequest{PurchaseID: 1234567, StartTime: startTime, EndTime: endTime, Current: 1, Size: 100})
 	require.NoError(t, err, "GetETHStakingHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &ETHStakingHistoryResponse{
 			Rows: []ETHStakingSubscription{
 				{
@@ -167,7 +167,7 @@ func TestGetWBETHRateHistory(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetWBETHRateHistory(t.Context(), &EarnHistoryRequest{StartTime: startTime, EndTime: endTime, Current: 1, Size: 100})
 	require.NoError(t, err, "GetWBETHRateHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &WBETHRateHistoryResponse{
 			Rows: []WBETHRate{
 				{
@@ -195,7 +195,7 @@ func TestGetWBETHRewardHistory(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetWBETHRewardHistory(t.Context(), &EarnHistoryRequest{StartTime: startTime, EndTime: endTime, Current: 1, Size: 10})
 	require.NoError(t, err, "GetWBETHRewardHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &WBETHRewardHistoryResponse{
 			EstimatedRewardsInETH: 1.2323092,
 			Rows: []WBETHReward{
@@ -226,7 +226,7 @@ func TestGetWBETHUnwrapHistory(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetWBETHUnwrapHistory(t.Context(), &EarnHistoryRequest{StartTime: startTime, EndTime: endTime, Current: 1, Size: 10})
 	require.NoError(t, err, "GetWBETHUnwrapHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &WBETHWrapHistoryResponse{
 			Rows: []WBETHWrap{
 				{
@@ -258,7 +258,7 @@ func TestGetWBETHWrapHistory(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetWBETHWrapHistory(t.Context(), &EarnHistoryRequest{StartTime: startTime, EndTime: endTime, Current: 1, Size: 100})
 	require.NoError(t, err, "GetWBETHWrapHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &WBETHWrapHistoryResponse{
 			Rows: []WBETHWrap{
 				{
@@ -287,7 +287,7 @@ func TestRedeemETH(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.RedeemETH(t.Context(), 0.123, currency.NewCode("WBETH"))
 	require.NoError(t, err, "RedeemETH must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &ETHRedemptionResponse{
 			Success:         true,
 			ETHAmount:       0.1313066,
@@ -309,7 +309,7 @@ func TestSubscribeETHStaking(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.SubscribeETHStaking(t.Context(), 0.123)
 	require.NoError(t, err, "SubscribeETHStaking must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &ETHStakingSubscriptionResponse{
 			Success:         true,
 			WBETHAmount:     0.1152189,
@@ -330,7 +330,7 @@ func TestWrapBETH(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.WrapBETH(t.Context(), 0.001)
 	require.NoError(t, err, "WrapBETH must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &WrapBETHResponse{
 			Success:      true,
 			WBETHAmount:  0.00093674,
@@ -347,7 +347,7 @@ func TestClaimBoostRewards(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.ClaimBoostRewards(t.Context())
 	require.NoError(t, err, "ClaimBoostRewards must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &EarnSuccessResponse{
 			Success: true,
 		}
@@ -368,7 +368,7 @@ func TestGetBNSOLRateHistory(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetBNSOLRateHistory(t.Context(), &EarnHistoryRequest{StartTime: startTime, EndTime: endTime, Current: 1, Size: 100})
 	require.NoError(t, err, "GetBNSOLRateHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &BNSOLRateHistoryResponse{
 			Rows: []BNSOLRate{
 				{
@@ -402,7 +402,7 @@ func TestGetBNSOLRewardsHistory(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetBNSOLRewardsHistory(t.Context(), &EarnHistoryRequest{StartTime: startTime, EndTime: endTime, Current: 1, Size: 100})
 	require.NoError(t, err, "GetBNSOLRewardsHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &BNSOLRewardsHistoryResponse{
 			EstimatedRewardsInSOL: 1.2323092,
 			Rows: []BNSOLReward{
@@ -435,7 +435,7 @@ func TestGetBoostRewardsHistory(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetBoostRewardsHistory(t.Context(), &BoostRewardsHistoryRequest{Type: "CLAIM", StartTime: startTime, EndTime: endTime, Current: 1, Size: 100})
 	require.NoError(t, err, "GetBoostRewardsHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &BoostRewardsHistoryResponse{
 			Rows: []BoostReward{
 				{
@@ -465,7 +465,7 @@ func TestGetSOLRedemptionHistory(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSOLRedemptionHistory(t.Context(), &StakingRedemptionHistoryRequest{StartTime: startTime, EndTime: endTime, Current: 1, Size: 100})
 	require.NoError(t, err, "GetSOLRedemptionHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &SOLRedemptionHistoryResponse{
 			Rows: []SOLRedemption{
 				{
@@ -498,7 +498,7 @@ func TestGetSOLStakingHistory(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSOLStakingHistory(t.Context(), &StakingSubscriptionHistoryRequest{StartTime: startTime, EndTime: endTime, Current: 1, Size: 100})
 	require.NoError(t, err, "GetSOLStakingHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &SOLStakingHistoryResponse{
 			Rows: []SOLStakingSubscription{
 				{
@@ -524,7 +524,7 @@ func TestGetSOLStakingQuotaDetails(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSOLStakingQuotaDetails(t.Context())
 	require.NoError(t, err, "GetSOLStakingQuotaDetails must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &SOLStakingQuotaResponse{
 			LeftStakingPersonalQuota:    1000,
 			LeftRedemptionPersonalQuota: 1000,
@@ -549,7 +549,7 @@ func TestGetUnclaimedRewards(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetUnclaimedRewards(t.Context())
 	require.NoError(t, err, "GetUnclaimedRewards must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []SOLStakingUnclaimedRewardResponse{
 			{
 				Amount:       1.00000011,
@@ -570,7 +570,7 @@ func TestRedeemSOL(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.RedeemSOL(t.Context(), 1.2)
 	require.NoError(t, err, "RedeemSOL must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &SOLRedemptionResponse{
 			Success:      true,
 			SOLAmount:    1.27108177,
@@ -589,7 +589,7 @@ func TestGetSOLStakingAccount(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSOLStakingAccount(t.Context())
 	require.NoError(t, err, "GetSOLStakingAccount must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &SOLStakingAccountResponse{
 			BNSOLAmount:           1.10928781,
 			HoldingInSOL:          1.17499026,
@@ -609,7 +609,7 @@ func TestSubscribeToSOLStaking(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.SubscribeToSOLStaking(t.Context(), 1.2)
 	require.NoError(t, err, "SubscribeToSOLStaking must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &SOLStakingSubscriptionResponse{
 			Success:      true,
 			BNSOLAmount:  1.1328923,

@@ -1384,8 +1384,12 @@ func (e *Exchange) GetPortfolioMarginUSDTMarginedOpenAlgoOrders(ctx context.Cont
 	if algoID > 0 {
 		params.Set("algoId", strconv.FormatUint(algoID, 10))
 	}
+	f := portfolioMarginDefaultRate
+	if symbol.IsEmpty() {
+		f = portfolioMarginAllUSDTMarginedOpenAlgoOrdersWithoutSymbolRate
+	}
 	var resp []PortfolioMarginAlgoOrderResponse
-	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestFuturesSupplementary, http.MethodGet, "/papi/v1/um/algo/openAlgoOrders", params, portfolioMarginDefaultRate, &resp)
+	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestFuturesSupplementary, http.MethodGet, "/papi/v1/um/algo/openAlgoOrders", params, f, &resp)
 }
 
 // GetPortfolioMarginUSDTMarginedAlgoOrderHistory returns a symbol's UM algo orders whatever their status, from AlgoID

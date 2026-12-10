@@ -45,7 +45,7 @@ func TestChangeSubAccountAPIPermission(t *testing.T) {
 				FuturesTrade:     true,
 			})
 			require.NoError(t, err, "ChangeSubAccountAPIPermission must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				exp := &BrokerSubAccountAPIPermissionResponse{SubAccountID: "1", APIKey: testBrokerSubAccountAPIKey, CanTrade: tc.canTrade, MarginTrade: true, FuturesTrade: true}
 				assert.Equal(t, exp, result, "ChangeSubAccountAPIPermission should decode every field")
 				return
@@ -60,7 +60,7 @@ func TestGetBrokerSubAccounts(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetBrokerSubAccounts(t.Context(), "1", 1, 10)
 	require.NoError(t, err, "GetBrokerSubAccounts must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []BrokerSubAccountResponse{
 			{
 				SubAccountID:          "1",
@@ -94,7 +94,7 @@ func TestCreateBrokerSubAccount(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateAPICredentials)
 	result, err := e.CreateBrokerSubAccount(t.Context(), "Thrasher")
 	require.NoError(t, err, "CreateBrokerSubAccount must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &CreateBrokerSubAccountResponse{SubAccountID: "1", Email: "test_brokersubuser@example.com", Tag: "Thrasher"}
 		assert.Equal(t, exp, result, "CreateBrokerSubAccount should decode every field")
 		return
@@ -171,7 +171,7 @@ func TestDeleteIPRestrictionForSubAccountAPIKey(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateAPICredentials)
 	result, err := e.DeleteIPRestrictionForSubAccountAPIKey(t.Context(), "1", testBrokerSubAccountAPIKey, "192.0.2.1")
 	require.NoError(t, err, "DeleteIPRestrictionForSubAccountAPIKey must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &BrokerSubAccountIPRestrictionResponse{
 			SubAccountID: "1",
 			APIKey:       testBrokerSubAccountAPIKey,
@@ -192,7 +192,7 @@ func TestEnableFuturesForSubAccount(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.EnableFuturesForSubAccount(t.Context(), "1")
 	require.NoError(t, err, "EnableFuturesForSubAccount must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &BrokerEnableFuturesResponse{SubAccountID: "1", EnableFutures: true, UpdateTime: types.Time(time.UnixMilli(1570801523523))}
 		assert.Equal(t, exp, result, "EnableFuturesForSubAccount should decode every field")
 		return
@@ -208,7 +208,7 @@ func TestEnableOrDisableBNBBurnForSubAccountMarginInterest(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.EnableOrDisableBNBBurnForSubAccountMarginInterest(t.Context(), "1", true)
 	require.NoError(t, err, "EnableOrDisableBNBBurnForSubAccountMarginInterest must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &BrokerBNBBurnMarginInterestResponse{SubAccountID: 1, InterestBNBBurn: true}
 		assert.Equal(t, exp, result, "EnableOrDisableBNBBurnForSubAccountMarginInterest should decode every field")
 		return
@@ -224,7 +224,7 @@ func TestEnableOrDisableBNBBurnForSubAccountSpotAndMargin(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.EnableOrDisableBNBBurnForSubAccountSpotAndMargin(t.Context(), "1", true)
 	require.NoError(t, err, "EnableOrDisableBNBBurnForSubAccountSpotAndMargin must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &BrokerBNBBurnSpotResponse{SubAccountID: 1, SpotBNBBurn: true}
 		assert.Equal(t, exp, result, "EnableOrDisableBNBBurnForSubAccountSpotAndMargin should decode every field")
 		return
@@ -242,7 +242,7 @@ func TestEnableUniversalTransferPermissionForSubAccountAPIKey(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateAPICredentials)
 	result, err := e.EnableUniversalTransferPermissionForSubAccountAPIKey(t.Context(), "1", testBrokerSubAccountAPIKey, true)
 	require.NoError(t, err, "EnableUniversalTransferPermissionForSubAccountAPIKey must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &BrokerUniversalTransferPermissionResponse{SubAccountID: "1", APIKey: testBrokerSubAccountAPIKey, CanUniversalTransfer: true}
 		assert.Equal(t, exp, result, "EnableUniversalTransferPermissionForSubAccountAPIKey should decode every field")
 		return
@@ -258,7 +258,7 @@ func TestGetBNBBurnStatusForSubAccount(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetBNBBurnStatusForSubAccount(t.Context(), "1")
 	require.NoError(t, err, "GetBNBBurnStatusForSubAccount must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &BrokerBNBBurnStatusResponse{SubAccountID: 1, SpotBNBBurn: true, InterestBNBBurn: true}
 		assert.Equal(t, exp, result, "GetBNBBurnStatusForSubAccount should decode every field")
 		return
@@ -271,7 +271,7 @@ func TestLinkAccountInformation(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.LinkAccountInformation(t.Context())
 	require.NoError(t, err, "LinkAccountInformation must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &LinkAccountInformationResponse{
 			MaxMakerCommission:    0.002,
 			MinMakerCommission:    0.001,
@@ -306,7 +306,7 @@ func TestUpdateIPRestrictionForSubAccountAPIKey(t *testing.T) {
 		arg.Status = 2
 		result, err := e.UpdateIPRestrictionForSubAccountAPIKey(t.Context(), arg)
 		require.NoError(t, err, "UpdateIPRestrictionForSubAccountAPIKey must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := &BrokerIPRestrictionUpdateResponse{
 				Status:     "2",
 				IPList:     []string{"192.0.2.1"},
@@ -345,7 +345,7 @@ func TestGetSubAccountDepositHistoryWithBroker(t *testing.T) {
 	arg.StartTime, arg.EndTime = startTime, endTime
 	result, err := e.GetSubAccountDepositHistoryWithBroker(t.Context(), arg)
 	require.NoError(t, err, "GetSubAccountDepositHistoryWithBroker must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []BrokerSubAccountDepositResponse{
 			{
 				DepositID:     1234567890123,
@@ -392,7 +392,7 @@ func TestGetSubAccountFuturesAssetInfo(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSubAccountFuturesAssetInfo(t.Context(), &BrokerFuturesAssetInfoRequest{SubAccountID: "1", CoinMargined: true, Page: 1, Size: 10})
 	require.NoError(t, err, "GetSubAccountFuturesAssetInfo must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &BrokerFuturesAssetInfoResponse{
 			Data: []BrokerFuturesAsset{
 				{
@@ -427,7 +427,7 @@ func TestGetSubAccountMarginAssetInfo(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSubAccountMarginAssetInfo(t.Context(), "", 1, 20)
 	require.NoError(t, err, "GetSubAccountMarginAssetInfo must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &BrokerMarginAssetInfoResponse{
 			Data: []BrokerMarginAsset{
 				{
@@ -455,7 +455,7 @@ func TestGetSubAccountSpotAssetInfo(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSubAccountSpotAssetInfo(t.Context(), "1", 1, 10)
 	require.NoError(t, err, "GetSubAccountSpotAssetInfo must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &BrokerSpotAssetInfoResponse{
 			Data: []BrokerSpotAsset{
 				{
@@ -487,7 +487,7 @@ func TestGetFuturesBrokerSubAccountTransferHistory(t *testing.T) {
 	arg.StartTime, arg.EndTime = startTime, endTime
 	result, err := e.GetFuturesBrokerSubAccountTransferHistory(t.Context(), arg)
 	require.NoError(t, err, "GetFuturesBrokerSubAccountTransferHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &BrokerFuturesTransferHistoryResponse{
 			Success:     true,
 			FuturesType: 1,
@@ -526,7 +526,7 @@ func TestSubAccountTransferWithFuturesBroker(t *testing.T) {
 	arg.Amount = 1
 	result, err := e.SubAccountTransferWithFuturesBroker(t.Context(), arg)
 	require.NoError(t, err, "SubAccountTransferWithFuturesBroker must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &BrokerFuturesTransferResponse{Success: true, TransactionID: "2966662589", ClientTransferID: "a123"}
 		assert.Equal(t, exp, result, "SubAccountTransferWithFuturesBroker should decode every field")
 		return
@@ -550,7 +550,7 @@ func TestGetSpotBrokerSubAccountTransferHistory(t *testing.T) {
 	arg.StartTime, arg.EndTime = startTime, endTime
 	result, err := e.GetSpotBrokerSubAccountTransferHistory(t.Context(), arg)
 	require.NoError(t, err, "GetSpotBrokerSubAccountTransferHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []BrokerSpotTransferHistoryResponse{
 			{
 				FromID:           "1",
@@ -584,7 +584,7 @@ func TestSubAccountTransferWithSpotBroker(t *testing.T) {
 	arg.Amount = 13
 	result, err := e.SubAccountTransferWithSpotBroker(t.Context(), arg)
 	require.NoError(t, err, "SubAccountTransferWithSpotBroker must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &BrokerSpotTransferResponse{TransactionID: "2966662590", ClientTransferID: "abc"}
 		assert.Equal(t, exp, result, "SubAccountTransferWithSpotBroker should decode every field")
 		return
@@ -608,7 +608,7 @@ func TestGetUniversalTransferHistoryThroughBroker(t *testing.T) {
 	arg.StartTime, arg.EndTime = startTime, endTime
 	result, err := e.GetUniversalTransferHistoryThroughBroker(t.Context(), arg)
 	require.NoError(t, err, "GetUniversalTransferHistoryThroughBroker must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []BrokerUniversalTransferHistoryResponse{
 			{
 				FromID:           "1",
@@ -650,7 +650,7 @@ func TestUniversalTransferWithBroker(t *testing.T) {
 	arg.Amount = 1
 	result, err := e.UniversalTransferWithBroker(t.Context(), arg)
 	require.NoError(t, err, "UniversalTransferWithBroker must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &BrokerUniversalTransferResponse{TransactionID: 12831061179, ClientTransferID: "abc"}
 		assert.Equal(t, exp, result, "UniversalTransferWithBroker should decode every field")
 		return
@@ -668,7 +668,7 @@ func TestGetSubAccountCoinMarginedFuturesCommissionAdjustment(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSubAccountCoinMarginedFuturesCommissionAdjustment(t.Context(), "1", "BTCUSD")
 	require.NoError(t, err, "GetSubAccountCoinMarginedFuturesCommissionAdjustment must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []BrokerCoinFuturesCommissionResponse{{SubAccountID: 1, Pair: "BTCUSD", MakerCommission: 450, TakerCommission: 550}}
 		assert.Equal(t, exp, result, "GetSubAccountCoinMarginedFuturesCommissionAdjustment should decode every field")
 		return
@@ -691,7 +691,7 @@ func TestChangeSubAccountCoinMarginedFuturesCommissionAdjustment(t *testing.T) {
 	arg.Pair = "BTCUSD"
 	result, err := e.ChangeSubAccountCoinMarginedFuturesCommissionAdjustment(t.Context(), arg)
 	require.NoError(t, err, "ChangeSubAccountCoinMarginedFuturesCommissionAdjustment must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &BrokerCoinFuturesCommissionAdjustmentResponse{SubAccountID: 1, Pair: "BTCUSD", MakerAdjustment: 50, TakerAdjustment: 150, MakerCommission: 250, TakerCommission: 650}
 		assert.Equal(t, exp, result, "ChangeSubAccountCoinMarginedFuturesCommissionAdjustment should decode every field")
 		return
@@ -717,7 +717,7 @@ func TestChangeSubAccountCommission(t *testing.T) {
 	arg.TakerCommission = 0.002
 	result, err := e.ChangeSubAccountCommission(t.Context(), arg)
 	require.NoError(t, err, "ChangeSubAccountCommission must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &BrokerCommissionResponse{SubAccountID: "1", MakerCommission: 0.001, TakerCommission: 0.002, MarginMakerCommission: 0.0015, MarginTakerCommission: 0.0018}
 		assert.Equal(t, exp, result, "ChangeSubAccountCommission should decode every field")
 		return
@@ -735,7 +735,7 @@ func TestGetSubAccountUSDTMarginedFuturesCommissionAdjustment(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSubAccountUSDTMarginedFuturesCommissionAdjustment(t.Context(), "1", currency.NewBTCUSDT())
 	require.NoError(t, err, "GetSubAccountUSDTMarginedFuturesCommissionAdjustment must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []BrokerUSDTFuturesCommissionResponse{{SubAccountID: 1, Symbol: "BTCUSDT", MakerCommission: 450, TakerCommission: 550}}
 		assert.Equal(t, exp, result, "GetSubAccountUSDTMarginedFuturesCommissionAdjustment should decode every field")
 		return
@@ -758,7 +758,7 @@ func TestChangeSubAccountUSDTMarginedFuturesCommissionAdjustment(t *testing.T) {
 	arg.Symbol = currency.NewBTCUSDT()
 	result, err := e.ChangeSubAccountUSDTMarginedFuturesCommissionAdjustment(t.Context(), arg)
 	require.NoError(t, err, "ChangeSubAccountUSDTMarginedFuturesCommissionAdjustment must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &BrokerUSDTFuturesCommissionAdjustmentResponse{SubAccountID: 1, Symbol: "BTCUSDT", MakerAdjustment: 1, TakerAdjustment: 10, MakerCommission: 201, TakerCommission: 510}
 		assert.Equal(t, exp, result, "ChangeSubAccountUSDTMarginedFuturesCommissionAdjustment should decode every field")
 		return
@@ -779,7 +779,7 @@ func TestGetSpotBrokerCommissionRebateRecentRecord(t *testing.T) {
 	arg.StartTime, arg.EndTime = startTime, endTime
 	result, err := e.GetSpotBrokerCommissionRebateRecentRecord(t.Context(), arg)
 	require.NoError(t, err, "GetSpotBrokerCommissionRebateRecentRecord must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []BrokerCommissionRebateResponse{
 			{
 				SubAccountID: "1",
@@ -813,7 +813,7 @@ func TestGetFuturesBrokerCommissionRebateRecentRecord(t *testing.T) {
 	arg.StartTime, arg.EndTime = startTime, endTime
 	result, err := e.GetFuturesBrokerCommissionRebateRecentRecord(t.Context(), arg)
 	require.NoError(t, err, "GetFuturesBrokerCommissionRebateRecentRecord must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []BrokerCommissionRebateResponse{
 			{
 				SubAccountID: "1",
