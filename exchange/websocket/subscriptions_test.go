@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
 	mockws "github.com/thrasher-corp/gocryptotrader/internal/testing/websocket"
 )
@@ -1453,6 +1454,33 @@ func TestScaleConnectionsToSubscriptions(t *testing.T) {
 		assert.Equal(t, []string{"later"}, channelsOf(conn.Subscriptions().List()), "the remaining socket should carry the later batch")
 	})
 
+	t.Run("a static refusal preserves a response pending on an existing empty socket", func(t *testing.T) {
+		t.Parallel()
+		m, ws := setup(t, true)
+		m.features.Subscribe, m.features.Unsubscribe = false, false
+		ws.setup.ResponseMaxLimit = 5 * time.Second
+		subs := subscription.List{{Channel: "refused"}}
+		ws.setup.GenerateSubscriptions = func(context.Context) (subscription.List, error) { return subs, nil }
+		ws.setup.Subscriber = func(context.Context, Connection, subscription.List) error { return errDastardlyReason }
+		ws.setup.Handler = func(_ context.Context, c Connection, data []byte) error {
+			return c.RequireMatchWithData("pending", data)
+		}
+		require.ErrorIs(t, m.connectSetup(t.Context(), ws), errDastardlyReason, "the first batch must be refused")
+		require.Len(t, ws.connections, 1, "the initial connection must remain available for requests")
+		original := ws.connections[0]
+		reply, err := original.MatchReturnResponses(t.Context(), "pending", 1)
+		require.NoError(t, err, "the original connection must register the pending reply")
+
+		require.ErrorIs(t, m.scaleConnectionsToSubscriptions(t.Context(), ws, subs), errDastardlyReason, "the refresh must report the new refusal")
+		current := m.snapshotManagedConnections(ws)
+		require.Len(t, current, 1, "only the original socket must remain")
+		require.Same(t, original, current[0], "the pending reply must retain its socket")
+		require.NoError(t, original.SendRawMessage(t.Context(), request.Unset, gws.TextMessage, []byte("reply")), "the original socket must still accept traffic")
+		res := <-reply // MatchReturnResponses enforces ResponseMaxLimit.
+		require.NoError(t, res.Err, "the pending match must complete on the original socket")
+		assert.Equal(t, [][]byte{[]byte("reply")}, res.Responses, "the caller should receive the peer's response")
+	})
+
 	t.Run("static refresh subscribes the batches after a partly refused one", func(t *testing.T) {
 		t.Parallel()
 		m, ws := setup(t, true)
@@ -2785,7 +2813,7 @@ func TestCreateConnectAndSubscribeRecordsEquivalentSubscriptions(t *testing.T) {
 	t.Cleanup(func() { cleanupManagedConnectionReaders(t, mgr, ws) })
 
 	subs := subscription.List{{Channel: "one"}, {Channel: "two"}}
-	require.NoError(t, mgr.createConnectAndSubscribe(t.Context(), ws, subs), "createConnectAndSubscribe must succeed when the subscriber registers copies")
+	require.NoError(t, mgr.createConnectAndSubscribe(t.Context(), ws, subs, true), "createConnectAndSubscribe must succeed when the subscriber registers copies")
 	require.Len(t, ws.connections, 1, "connection must be tracked by websocket")
 	assert.Equal(t, len(subs), ws.connections[0].Subscriptions().Len(), "connection store should record the copies the subscriber registered")
 }

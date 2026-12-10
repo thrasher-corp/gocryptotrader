@@ -934,18 +934,18 @@ func TestCreateConnectAndSubscribe(t *testing.T) {
 
 	ws := &websocket{subscriptions: subscription.NewStore(), setup: &ConnectionSetup{}}
 	subs := subscription.List{{Channel: "one"}, {Channel: "two"}}
-	err := mgr.createConnectAndSubscribe(t.Context(), ws, subs)
+	err := mgr.createConnectAndSubscribe(t.Context(), ws, subs, true)
 	require.ErrorIs(t, err, common.ErrFatal, "must return fatal error when exceeding max subscriptions")
 	assert.ErrorIs(t, err, errSubscriptionsExceedsLimit, "should return the subscriptions exceeds limit error")
 
 	mgr.MaxSubscriptionsPerConnection = 0
 	ws.setup.Connector = func(context.Context, Connection) error { return errConnectionFault }
-	err = mgr.createConnectAndSubscribe(t.Context(), ws, subs)
+	err = mgr.createConnectAndSubscribe(t.Context(), ws, subs, true)
 	require.ErrorIs(t, err, common.ErrFatal, "must return fatal error when calling ws.setup.Connector")
 	assert.ErrorIs(t, err, errConnectionFault, "should return the correct error when calling ws.setup.Connector")
 
 	ws.setup.Connector = func(context.Context, Connection) error { return nil }
-	err = mgr.createConnectAndSubscribe(t.Context(), ws, subs)
+	err = mgr.createConnectAndSubscribe(t.Context(), ws, subs, true)
 	require.ErrorIs(t, err, common.ErrFatal, "must return fatal error when not connected after a potential failed ws.setup.Connector call")
 	assert.ErrorIs(t, err, ErrNotConnected, "should signal connection not established")
 
@@ -965,7 +965,7 @@ func TestCreateConnectAndSubscribe(t *testing.T) {
 	}
 	mgr.SetCanUseAuthenticatedEndpoints(true)
 
-	err = mgr.createConnectAndSubscribe(t.Context(), ws, subs)
+	err = mgr.createConnectAndSubscribe(t.Context(), ws, subs, true)
 	require.ErrorIs(t, err, common.ErrFatal, "authenticate failure must be fatal")
 	assert.ErrorIs(t, err, errConnectionFault, "should wrap authentication failure reason")
 	assert.ErrorIs(t, err, errFailedToAuthenticate, "should wrap authentication failure")
@@ -984,14 +984,14 @@ func TestCreateConnectAndSubscribe(t *testing.T) {
 
 	ws.setup.Authenticate = func(context.Context, Connection) error { return nil }
 	ws.setup.SubscriptionsNotRequired = true
-	err = mgr.createConnectAndSubscribe(t.Context(), ws, subs)
+	err = mgr.createConnectAndSubscribe(t.Context(), ws, subs, true)
 	require.ErrorIs(t, err, common.ErrFatal, "subscriptions not required must error when subscriptions are provided")
 	require.ErrorIs(t, err, ErrSubscriptionFailure, "subscriptions not required must error when subscriptions are provided")
 	assert.Empty(t, ws.connections, "a failed socket should be retired")
 	assert.Empty(t, mgr.connections, "a failed socket should have no route")
 	mgr.Wg.Wait()
 
-	err = mgr.createConnectAndSubscribe(t.Context(), ws, nil)
+	err = mgr.createConnectAndSubscribe(t.Context(), ws, nil, true)
 	require.NoError(t, err, "subscriptions not required with no subscriptions must not error")
 	require.Len(t, ws.connections, 1, "connection must be tracked by websocket")
 	require.Len(t, mgr.connections, 1, "websocket connection association must be tracked by manager")
@@ -1005,7 +1005,7 @@ func TestCreateConnectAndSubscribe(t *testing.T) {
 	ws.setup.Subscriber = func(context.Context, Connection, subscription.List) error {
 		return errConnectionFault
 	}
-	err = mgr.createConnectAndSubscribe(t.Context(), ws, subs)
+	err = mgr.createConnectAndSubscribe(t.Context(), ws, subs, true)
 	require.ErrorIs(t, err, ErrSubscriptionFailure, "subscriber error must bubble as subscription failure")
 	assert.ErrorIs(t, err, errConnectionFault, "should include wrapped error")
 	require.Len(t, ws.connections, 1, "connection must be tracked by websocket")
@@ -1019,7 +1019,7 @@ func TestCreateConnectAndSubscribe(t *testing.T) {
 	ws.setup.Subscriber = func(context.Context, Connection, subscription.List) error {
 		return nil
 	}
-	err = mgr.createConnectAndSubscribe(t.Context(), ws, subs)
+	err = mgr.createConnectAndSubscribe(t.Context(), ws, subs, true)
 	require.ErrorIs(t, err, ErrSubscriptionFailure, "missing added subscriptions must return subscription failure error")
 	require.ErrorIs(t, err, ErrSubscriptionsNotAdded, "missing added subscriptions must return subs not added error")
 	require.Len(t, ws.connections, 1, "connection must be tracked by websocket")
@@ -1038,7 +1038,7 @@ func TestCreateConnectAndSubscribe(t *testing.T) {
 		}
 		return nil
 	}
-	err = mgr.createConnectAndSubscribe(t.Context(), ws, subs)
+	err = mgr.createConnectAndSubscribe(t.Context(), ws, subs, true)
 	require.NoError(t, err, "createConnectAndSubscribe must succeed")
 	require.Len(t, ws.connections, 1, "connection must be tracked by websocket")
 	require.Len(t, mgr.connections, 1, "websocket connection association must be tracked by manager")
@@ -1057,12 +1057,12 @@ func TestCreateConnectAndSubscribe(t *testing.T) {
 			MaxSubscriptions: 2,
 			Connector:        func(context.Context, Connection) error { return errConnectionFault },
 		}}
-		err := m.createConnectAndSubscribe(t.Context(), ws, subscription.List{{Channel: "one"}, {Channel: "two"}})
+		err := m.createConnectAndSubscribe(t.Context(), ws, subscription.List{{Channel: "one"}, {Channel: "two"}}, true)
 		assert.ErrorIs(t, err, errConnectionFault, "should allow a larger connection limit and reach the connector")
 
 		m.MaxSubscriptionsPerConnection = 0
 		ws.setup.MaxSubscriptions = 1
-		err = m.createConnectAndSubscribe(t.Context(), ws, subscription.List{{Channel: "one"}, {Channel: "two"}})
+		err = m.createConnectAndSubscribe(t.Context(), ws, subscription.List{{Channel: "one"}, {Channel: "two"}}, true)
 		require.ErrorIs(t, err, common.ErrFatal, "must return fatal error when exceeding the connection limit")
 		assert.ErrorIs(t, err, errSubscriptionsExceedsLimit, "should enforce the connection limit when the manager has none")
 	})
@@ -1076,7 +1076,7 @@ func TestCreateConnectAndSubscribe(t *testing.T) {
 			MaxSubscriptions: 1,
 			Connector:        func(context.Context, Connection) error { return errConnectionFault },
 		}}
-		err := m.createConnectAndSubscribe(t.Context(), ws, subscription.List{{Channel: "one"}, {Channel: "two"}})
+		err := m.createConnectAndSubscribe(t.Context(), ws, subscription.List{{Channel: "one"}, {Channel: "two"}}, true)
 		require.ErrorIs(t, err, common.ErrFatal, "must return fatal error when exceeding a connection limit below the manager's")
 		assert.ErrorIs(t, err, errSubscriptionsExceedsLimit, "should enforce a connection limit below the manager's")
 	})
@@ -1341,7 +1341,7 @@ func TestCreateConnectAndSubscribeClosesUntrackedConnection(t *testing.T) {
 			return errDastardlyReason
 		})
 
-		err := NewManager().createConnectAndSubscribe(t.Context(), ws, nil)
+		err := NewManager().createConnectAndSubscribe(t.Context(), ws, nil, true)
 		require.ErrorIs(t, err, common.ErrFatal, "createConnectAndSubscribe must return a fatal error")
 		assert.ErrorIs(t, err, errDastardlyReason, "createConnectAndSubscribe should return the connector error")
 		assert.Eventually(t, func() bool { return openConnections.Load() == 0 }, 5*time.Second, 10*time.Millisecond, "server should see the socket closed")
@@ -1357,7 +1357,7 @@ func TestCreateConnectAndSubscribeClosesUntrackedConnection(t *testing.T) {
 			return nil
 		})
 
-		err := NewManager().createConnectAndSubscribe(t.Context(), ws, nil)
+		err := NewManager().createConnectAndSubscribe(t.Context(), ws, nil, true)
 		require.ErrorIs(t, err, common.ErrFatal, "createConnectAndSubscribe must return a fatal error")
 		assert.ErrorIs(t, err, ErrNotConnected, "createConnectAndSubscribe should return ErrNotConnected")
 		assert.Eventually(t, func() bool { return openConnections.Load() == 0 }, 5*time.Second, 10*time.Millisecond, "server should see the socket closed")
@@ -1557,6 +1557,53 @@ func TestConnectSetup(t *testing.T) {
 	})
 }
 
+func TestDiscardEmptyConnection(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name           string
+		keepFirstEmpty bool
+		peerLive       bool
+		peerSubscribed bool
+		accepted       bool
+		discard        bool
+	}{
+		{name: "refused static socket", discard: true},
+		{name: "partially accepted static socket", accepted: true},
+		{name: "first available empty socket", keepFirstEmpty: true},
+		{name: "subscribed peer", keepFirstEmpty: true, peerLive: true, peerSubscribed: true},
+		{name: "published empty peer", keepFirstEmpty: true, peerLive: true, discard: true},
+		{name: "partial acceptance with empty peer", keepFirstEmpty: true, peerLive: true, accepted: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			m := NewManager()
+			ws := &websocket{subscriptions: subscription.NewStore()}
+			peer := &connection{subscriptions: subscription.NewStore()}
+			peer.setConnectedStatus(tc.peerLive)
+			m.trackConnection(peer, ws)
+			ctx, cancel := context.WithCancel(t.Context())
+			t.Cleanup(cancel)
+			conn := &connection{subscriptions: subscription.NewStore(), cancel: cancel}
+			conn.setConnectedStatus(true)
+			m.trackConnection(conn, ws)
+			sub := &subscription.Subscription{Channel: "orders"}
+			switch {
+			case tc.peerSubscribed:
+				require.NoError(t, peer.subscriptions.Add(sub), "the peer must hold the subscription")
+			case tc.accepted:
+				require.NoError(t, conn.subscriptions.Add(sub), "the new socket must hold the accepted subscription")
+			}
+
+			require.NoError(t, m.discardEmptyConnection(ws, conn, tc.keepFirstEmpty), "discarding an unused socket must succeed")
+			_, tracked := m.managedWebsocket(conn)
+			assert.Equal(t, !tc.discard, tracked, "only a retained socket should be registered")
+			assert.Equal(t, !tc.discard, conn.IsConnected(), "only a retained socket should stay connected")
+			assert.Equal(t, tc.discard, ctx.Err() != nil, "only a discarded socket's worker context should end")
+			assert.Contains(t, m.snapshotManagedConnections(ws), Connection(peer), "the older socket should retain its registration")
+		})
+	}
+}
+
 func TestRetireConnection(t *testing.T) {
 	t.Parallel()
 	m := NewManager()
@@ -1581,6 +1628,79 @@ func TestRetireConnection(t *testing.T) {
 
 func TestRepairManagedConnections(t *testing.T) {
 	t.Parallel()
+
+	t.Run("refused batches leave one usable empty socket across repairs", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			url, dialer, open := newConnectionCountingServer(t)
+			m := newRetryTestManager(t, true, url, dialer)
+			m.trafficTimeout = time.Hour
+			ws := m.connectionManager[0]
+			ws.setup.MaxSubscriptions = 1
+			ws.setup.ResponseMaxLimit = time.Hour
+			ws.setup.MessageFilter = "orders"
+			configured := subscription.List{{Channel: "refused"}, {Channel: "healthy"}, {Channel: "unreachable"}}
+			var remainingDials, refusedAttempts int
+			var accept, reachable bool
+			ws.setup.GenerateSubscriptions = func(context.Context) (subscription.List, error) {
+				remainingDials = len(ws.subscriptions.Missing(configured))
+				return configured, nil
+			}
+			ws.setup.Connector = func(ctx context.Context, conn Connection) error {
+				remainingDials--
+				if remainingDials == 0 && !reachable {
+					return errDastardlyReason
+				}
+				return conn.Dial(ctx, dialer, nil, nil)
+			}
+			ws.setup.Subscriber = func(_ context.Context, conn Connection, subs subscription.List) error {
+				if subs[0] == configured[0] {
+					refusedAttempts++
+					if !accept {
+						return errSubscriptionRejected
+					}
+				}
+				return m.AddSuccessfulSubscriptions(conn, subs...)
+			}
+			ws.setup.Handler = func(_ context.Context, conn Connection, data []byte) error {
+				return conn.RequireMatchWithData("pending", data)
+			}
+			err := m.Connect(t.Context())
+			require.ErrorIs(t, err, errSubscriptionRejected, "the first batch must be refused")
+			require.ErrorIs(t, err, errDastardlyReason, "the last batch must fail to dial")
+			original, err := m.GetConnection("orders")
+			require.NoError(t, err, "the setup must be available for requests")
+			require.Empty(t, original.Subscriptions().List(), "the first published route must be the refused socket")
+			reply, err := original.MatchReturnResponses(t.Context(), "pending", 1)
+			require.NoError(t, err, "the original socket must register the pending reply")
+
+			for i := range 4 {
+				if i == 2 {
+					configured[0] = &subscription.Subscription{Channel: "changed"}
+				}
+				err := m.repairManagedConnections(t.Context(), true)
+				require.ErrorIs(t, err, errSubscriptionRejected, "the refused or changed channel must be retried")
+				require.ErrorIs(t, err, errDastardlyReason, "the unreachable batch must still be tried")
+				synctest.Wait()
+				require.Len(t, m.snapshotManagedConnections(ws), 2, "repairs must keep only the published empty socket and its healthy peer")
+				assert.Equal(t, int64(2), open.Load(), "the venue should see no accumulated empty sockets")
+			}
+			accept = true
+			require.ErrorIs(t, m.repairManagedConnections(t.Context(), true), errDastardlyReason, "only the dial failure must remain")
+			require.NotNil(t, ws.subscriptions.Get(configured[0]), "the changed channel must be registered once accepted")
+			assert.Equal(t, 6, refusedAttempts, "the refused batch should have been attempted on each repair")
+			reachable = true
+			require.NoError(t, m.repairManagedConnections(t.Context(), true), "the final batch must recover")
+			require.NoError(t, original.SendRawMessage(t.Context(), request.Unset, gws.TextMessage, []byte("reply")), "the original socket must still receive replies")
+			select {
+			case result := <-reply:
+				require.NoError(t, result.Err, "a pending reply must survive subsequent repairs")
+				assert.Equal(t, [][]byte{[]byte("reply")}, result.Responses, "the original matcher should receive the reply")
+			case <-time.After(time.Second):
+				require.FailNow(t, "the original matcher must receive the reply before its deadline")
+			}
+		})
+	})
 
 	t.Run("replacement owns directly subscribed configured feed", func(t *testing.T) {
 		t.Parallel()
@@ -4010,7 +4130,7 @@ func TestCreateConnectAndSubscribeRecordsPartialSubscriptions(t *testing.T) {
 
 	accepted := &subscription.Subscription{Channel: "accepted"}
 	rejected := &subscription.Subscription{Channel: "rejected"}
-	err := mgr.createConnectAndSubscribe(t.Context(), ws, subscription.List{accepted, rejected})
+	err := mgr.createConnectAndSubscribe(t.Context(), ws, subscription.List{accepted, rejected}, true)
 	require.ErrorIs(t, err, ErrSubscriptionFailure, "subscriber error must bubble as subscription failure")
 	require.ErrorIs(t, err, errSubscriptionRejected, "must include wrapped subscriber error")
 	require.Len(t, ws.connections, 1, "connection must be tracked by websocket")
@@ -4029,7 +4149,7 @@ func TestCreateConnectAndSubscribeRecordsPartialSubscriptions(t *testing.T) {
 	ws.setup.Subscriber = func(_ context.Context, c Connection, subs subscription.List) error {
 		return mgr.AddSuccessfulSubscriptions(c, subs[0])
 	}
-	err = mgr.createConnectAndSubscribe(t.Context(), ws, subscription.List{accepted, rejected})
+	err = mgr.createConnectAndSubscribe(t.Context(), ws, subscription.List{accepted, rejected}, true)
 	require.ErrorIs(t, err, ErrSubscriptionFailure, "missing subscriptions must return subscription failure")
 	require.ErrorIs(t, err, ErrSubscriptionsNotAdded, "missing subscriptions must return subs not added error")
 	require.Len(t, ws.connections, 1, "connection must be tracked by websocket")

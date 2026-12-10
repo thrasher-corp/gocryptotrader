@@ -631,7 +631,7 @@ func (m *Manager) connectSetup(ctx context.Context, ws *websocket) error {
 		return errWebsocketDataHandlerUnset
 	case ws.setup.SubscriptionsNotRequired:
 		if len(m.snapshotManagedConnections(ws)) == 0 {
-			if err := m.createConnectAndSubscribe(ctx, ws, nil); err != nil {
+			if err := m.createConnectAndSubscribe(ctx, ws, nil, true); err != nil {
 				return err
 			}
 		}
@@ -649,7 +649,7 @@ func (m *Manager) connectSetup(ctx context.Context, ws *websocket) error {
 	for _, batch := range common.Batch(remaining, m.maxSubscriptions(ws)) {
 		pending, err := m.absorbTrackableSubscriptionsAndValidate(ctx, ws, batch)
 		if err == nil && len(pending) != 0 {
-			err = m.createConnectAndSubscribe(ctx, ws, pending)
+			err = m.createConnectAndSubscribe(ctx, ws, pending, true)
 		}
 		if err != nil {
 			ws.retry = ws.retry || errors.Is(err, common.ErrFatal)
@@ -657,6 +657,24 @@ func (m *Manager) connectSetup(ctx context.Context, ws *websocket) error {
 		}
 	}
 	return errs
+}
+
+// discardEmptyConnection retires a newly dialled socket whose subscriber failed before its route was published.
+// A setup can keep its first empty socket available for requests. Later attempts leave that socket and its pending replies alone.
+func (m *Manager) discardEmptyConnection(ws *websocket, conn *connection, keepFirstEmpty bool) error {
+	m.connectionManagerMu.Lock()
+	if conn.subscriptions.Len() != 0 || (keepFirstEmpty && !slices.ContainsFunc(ws.connections, func(peer Connection) bool {
+		c, ok := peer.(*connection)
+		return ok && c != conn && c.IsConnected() && c.subscriptions.Len() == 0
+	})) {
+		m.connectionManagerMu.Unlock()
+		return nil
+	}
+	// Remove under the acknowledgement lock so a late acknowledgement cannot claim the discarded socket.
+	delete(m.connections, conn)
+	ws.connections = slices.DeleteFunc(ws.connections, func(c Connection) bool { return c == conn })
+	m.connectionManagerMu.Unlock()
+	return conn.Shutdown()
 }
 
 // retireConnection releases one socket and returns the subscriptions it held when it was retired.
@@ -837,7 +855,7 @@ func (m *Manager) reportConnectionRestored(ctx context.Context) {
 
 // createConnectAndSubscribe creates a new connection for the websocket and subscribes to subs on it
 // The connection's store also records subscriptions accepted before the subscriber fails, because flushing uses it to decide whether the connection is still in use
-func (m *Manager) createConnectAndSubscribe(ctx context.Context, ws *websocket, subs subscription.List) error {
+func (m *Manager) createConnectAndSubscribe(ctx context.Context, ws *websocket, subs subscription.List, keepFirstEmpty bool) error {
 	if maxSubs := m.maxSubscriptions(ws); maxSubs > 0 && len(subs) > maxSubs {
 		return fmt.Errorf("%w %w: max subs allowed %d, requested %d", common.ErrFatal, errSubscriptionsExceedsLimit, maxSubs, len(subs))
 	}
@@ -896,11 +914,14 @@ func (m *Manager) createConnectAndSubscribe(ctx context.Context, ws *websocket, 
 		subscribeErr := ws.setup.Subscriber(ctx, conn, subs)
 		connStore := conn.Subscriptions()
 		unrecorded := connStore.Missing(subs)
-		if subscribeErr != nil {
-			return common.AppendError(fmt.Errorf("%w: %w", ErrSubscriptionFailure, subscribeErr), recordConnectionSubscriptions(connStore, ws.subscriptions, unrecorded))
+		if subscribeErr == nil {
+			if missing := ws.subscriptions.Missing(subs); len(missing) > 0 {
+				subscribeErr = fmt.Errorf("%w %q", ErrSubscriptionsNotAdded, missing)
+			}
 		}
-		if missing := ws.subscriptions.Missing(subs); len(missing) > 0 {
-			return common.AppendError(fmt.Errorf("%w: %w %q", ErrSubscriptionFailure, ErrSubscriptionsNotAdded, missing), recordConnectionSubscriptions(connStore, ws.subscriptions, unrecorded))
+		if subscribeErr != nil {
+			err := common.AppendError(fmt.Errorf("%w: %w", ErrSubscriptionFailure, subscribeErr), recordConnectionSubscriptions(connStore, ws.subscriptions, unrecorded))
+			return common.AppendError(err, m.discardEmptyConnection(ws, conn, keepFirstEmpty))
 		}
 
 		for _, sub := range ws.subscriptions.Contained(unrecorded) {
