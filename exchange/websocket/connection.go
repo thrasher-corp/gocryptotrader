@@ -222,6 +222,14 @@ func (c *connection) SendRawMessage(ctx context.Context, epl request.EndpointLim
 	})
 }
 
+type writeAdmissionKey struct{}
+
+// WithWriteAdmission runs admit immediately before a managed socket writes, once rate limiting and
+// earlier writes have finished. Returning an error prevents the write.
+func WithWriteAdmission(ctx context.Context, admit func() error) context.Context {
+	return context.WithValue(ctx, writeAdmissionKey{}, admit)
+}
+
 func (c *connection) writeToConn(ctx context.Context, epl request.EndpointLimit, writeConn func() error) error {
 	if !c.IsConnected() {
 		return fmt.Errorf("%v websocket connection: cannot send message %w", c.ExchangeName, errWebsocketIsDisconnected)
@@ -253,6 +261,13 @@ func (c *connection) writeToConn(ctx context.Context, epl request.EndpointLimit,
 	// This lock acts as a rolling gate to prevent WriteMessage panics. Acquire after rate limit check.
 	c.writeControl.Lock()
 	defer c.writeControl.Unlock()
+	if c.cancel != nil {
+		if admit, _ := ctx.Value(writeAdmissionKey{}).(func() error); admit != nil {
+			if err := admit(); err != nil {
+				return err
+			}
+		}
+	}
 	return writeConn()
 }
 
@@ -502,16 +517,23 @@ func (c *connection) waitForResponses(ctx context.Context, signature any, ch <-c
 	timeout := time.NewTimer(c.ResponseMaxLimit * time.Duration(expected))
 	defer timeout.Stop()
 
+	var retired <-chan struct{}
+	if c.cancel != nil {
+		retired = c.shutdown
+	}
+
 	resps := make([][]byte, 0, expected)
-inspection:
 	for range expected {
+		var resp []byte
 		select {
-		case resp := <-ch:
-			resps = append(resps, resp)
-			// Checks recently received message to determine if this is in fact the final message in a sequence of messages.
-			if messageInspector != nil && messageInspector.IsFinal(resp) {
+		case resp = <-ch:
+		case <-retired:
+			// A reply delivered before retirement is still authoritative.
+			select {
+			case resp = <-ch:
+			default:
 				c.Match.RemoveSignature(signature)
-				break inspection
+				return nil, fmt.Errorf("%s: %w waiting for %v", c.ExchangeName, ErrNotConnected, signature)
 			}
 		case <-timeout.C:
 			c.Match.RemoveSignature(signature)
@@ -519,6 +541,11 @@ inspection:
 		case <-ctx.Done():
 			c.Match.RemoveSignature(signature)
 			return nil, ctx.Err()
+		}
+		resps = append(resps, resp)
+		if messageInspector != nil && messageInspector.IsFinal(resp) {
+			c.Match.RemoveSignature(signature)
+			break
 		}
 	}
 
@@ -540,6 +567,9 @@ type MatchedResponse struct {
 
 // MatchReturnResponses returns channel of exactly expected matched responses
 func (c *connection) MatchReturnResponses(ctx context.Context, signature any, expected int) (<-chan MatchedResponse, error) {
+	if c.cancel != nil && !c.IsConnected() {
+		return nil, ErrNotConnected
+	}
 	connectionListen, err := c.Match.Set(signature, expected)
 	if err != nil {
 		return nil, err

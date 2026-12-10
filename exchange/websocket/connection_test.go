@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/common"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
 	testsubs "github.com/thrasher-corp/gocryptotrader/internal/testing/subscriptions"
 	mockws "github.com/thrasher-corp/gocryptotrader/internal/testing/websocket"
@@ -19,6 +20,31 @@ import (
 
 func TestMatchReturnResponses(t *testing.T) {
 	t.Parallel()
+
+	t.Run("managed retirement releases pending matches", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			retired := make(chan struct{})
+			conn := &connection{shutdown: retired, cancel: func() { close(retired) }, Match: NewMatch(), ResponseMaxLimit: time.Hour}
+			conn.setConnectedStatus(true)
+			missing, err := conn.MatchReturnResponses(t.Context(), "pending", 1)
+			require.NoError(t, err, "a live socket must accept a match")
+			confirmed, err := conn.MatchReturnResponses(t.Context(), "confirmed", 1)
+			require.NoError(t, err, "a live socket must accept another match")
+			require.NoError(t, conn.RequireMatchWithData("confirmed", []byte("ack")), "reply must be routed before retirement")
+			require.NoError(t, conn.Shutdown(), "managed socket must retire")
+			synctest.Wait()
+			require.Len(t, missing, 1, "retirement must release a pending match before its timeout")
+			assert.ErrorIs(t, (<-missing).Err, ErrNotConnected, "a pending match should report retirement")
+			assert.False(t, conn.IncomingWithData("pending", nil), "retirement should remove the pending match")
+			require.Len(t, confirmed, 1, "a delivered reply must survive retirement")
+			reply := <-confirmed
+			require.NoError(t, reply.Err, "retirement must preserve a matched reply")
+			assert.Equal(t, [][]byte{[]byte("ack")}, reply.Responses, "the matched reply should reach its caller")
+			_, err = conn.MatchReturnResponses(t.Context(), "late", 1)
+			assert.ErrorIs(t, err, ErrNotConnected, "a retired socket should reject new matches")
+		})
+	})
 
 	conn := connection{Match: NewMatch()}
 	_, err := conn.MatchReturnResponses(t.Context(), nil, 0)
@@ -39,6 +65,46 @@ func TestMatchReturnResponses(t *testing.T) {
 	require.NoError(t, resp.Err)
 	require.NotEmpty(t, resp.Responses, "must have response data")
 	assert.Equal(t, exp, resp.Responses[0])
+}
+
+func TestWithWriteAdmission(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name                     string
+		managed, reject, written bool
+	}{
+		{name: "managed accepts", managed: true, written: true},
+		{name: "managed rejects", managed: true, reject: true},
+		{name: "legacy write", reject: true, written: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			conn := &connection{}
+			conn.setConnectedStatus(true)
+			if tc.managed {
+				conn.cancel = func() {}
+			}
+			var checked, written bool
+			ctx := WithWriteAdmission(t.Context(), func() error {
+				checked = true
+				if tc.reject {
+					return ErrNotConnected
+				}
+				return nil
+			})
+			err := conn.writeToConn(ctx, request.Unset, func() error {
+				written = true
+				return nil
+			})
+			if tc.written {
+				assert.NoError(t, err, "an admitted write should proceed")
+			} else {
+				assert.ErrorIs(t, err, ErrNotConnected, "a rejected write should return the admission error")
+			}
+			assert.Equal(t, tc.managed, checked, "only managed connections should run the admission check")
+			assert.Equal(t, tc.written, written, "only admitted requests should write")
+		})
+	}
 }
 
 func TestWebsocketConnectionRequireMatchWithData(t *testing.T) {
