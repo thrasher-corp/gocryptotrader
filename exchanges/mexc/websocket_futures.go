@@ -164,6 +164,9 @@ func (e *Exchange) futuresConnectionState(conn websocket.Connection) *futuresCon
 // futuresWebsocketRequest sends a request over a futures connection and checks its reply. On a connection owing the
 // reply to an earlier request, it is sent only once a marker request has brought the connection back in step
 func (e *Exchange) futuresWebsocketRequest(ctx context.Context, conn websocket.Connection, req *WebsocketFuturesRequest) error {
+	if err := common.NilGuard(conn); err != nil {
+		return err
+	}
 	state := e.futuresConnectionState(conn)
 	state.mu.Lock()
 	defer state.mu.Unlock()
@@ -331,6 +334,9 @@ func (e *Exchange) WebsocketFuturesSubscribe(ctx context.Context, conn websocket
 // that is reported too and the replies stay owed, for the next request to drain first. A refused unsubscription leaves
 // nothing subscribed at the venue, so every subscription sent is removed
 func (e *Exchange) WebsocketFuturesUnsubscribe(ctx context.Context, conn websocket.Connection, subs subscription.List) error {
+	if err := common.NilGuard(conn); err != nil {
+		return err
+	}
 	state := e.futuresConnectionState(conn)
 	state.mu.Lock()
 	defer state.mu.Unlock()

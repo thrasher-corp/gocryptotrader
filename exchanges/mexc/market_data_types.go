@@ -117,8 +117,8 @@ func (c *CandlestickData) UnmarshalJSON(data []byte) error {
 
 // SymbolAveragePrice represents a symbol average price detail
 type SymbolAveragePrice struct {
-	Minutes types.DurationMinutes `json:"mins"`
-	Price   types.Number          `json:"price"`
+	TimeFrame types.DurationMinutes `json:"mins"`
+	Price     types.Number          `json:"price"`
 }
 
 // TickerData represents a ticker data for a symbol

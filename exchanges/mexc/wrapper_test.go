@@ -4580,9 +4580,9 @@ func TestAverageExecutedPrice(t *testing.T) {
 		o    *OrderDetail
 		want float64
 	}{
-		{"filled market order", &OrderDetail{ExecutedQuantity: 32.69, CummulativeQuoteQuantity: 5.72522853}, 0.175137},
-		{"partial fill", &OrderDetail{ExecutedQuantity: 2, CummulativeQuoteQuantity: 0.34}, 0.17},
-		{"unfilled order", &OrderDetail{ExecutedQuantity: 0, CummulativeQuoteQuantity: 0}, 0},
+		{"filled market order", &OrderDetail{ExecutedQuantity: 32.69, CumulativeQuoteQuantity: 5.72522853}, 0.175137},
+		{"partial fill", &OrderDetail{ExecutedQuantity: 2, CumulativeQuoteQuantity: 0.34}, 0.17},
+		{"unfilled order", &OrderDetail{ExecutedQuantity: 0, CumulativeQuoteQuantity: 0}, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

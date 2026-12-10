@@ -1231,9 +1231,6 @@ func (e *Exchange) readBackMarketOrder(ctx context.Context, resp *order.SubmitRe
 	if err != nil {
 		return err
 	}
-	if placed == nil {
-		return common.ErrNoResponse
-	}
 	status, err := orderStatusFromString(placed.Status)
 	if err != nil {
 		return err
@@ -1244,7 +1241,7 @@ func (e *Exchange) readBackMarketOrder(ctx context.Context, resp *order.SubmitRe
 		resp.RemainingAmount = quantity - placed.ExecutedQuantity.Float64()
 	}
 	resp.AverageExecutedPrice = averageExecutedPrice(placed)
-	resp.Cost = placed.CummulativeQuoteQuantity.Float64()
+	resp.Cost = placed.CumulativeQuoteQuantity.Float64()
 	if updated := placed.UpdateTime.Time(); !updated.IsZero() {
 		resp.LastUpdated = updated
 	}
@@ -1451,7 +1448,7 @@ func averageExecutedPrice(o *OrderDetail) float64 {
 	if executed <= 0 {
 		return 0
 	}
-	return o.CummulativeQuoteQuantity.Float64() / executed
+	return o.CumulativeQuoteQuantity.Float64() / executed
 }
 
 // accountTradesPageLimit is the most fills the venue returns for one myTrades request
@@ -1656,11 +1653,11 @@ func (e *Exchange) GetOrderInfo(ctx context.Context, orderID string, pair curren
 		detail := &order.Detail{
 			Price:       result.Price.Float64(),
 			Amount:      result.OriginalQuantity.Float64(),
-			QuoteAmount: result.CummulativeQuoteQuantity.Float64(),
+			QuoteAmount: result.CumulativeQuoteQuantity.Float64(),
 			// Cost is the quote actually spent (cumulative filled value); the rpc server maps
 			// Detail.Cost to the proto cost field, so a market order's real executed cost reaches
 			// the caller instead of a zero. Price alone is the protective limit, not the average.
-			Cost:                 result.CummulativeQuoteQuantity.Float64(),
+			Cost:                 result.CumulativeQuoteQuantity.Float64(),
 			CostAsset:            pair.Quote,
 			AverageExecutedPrice: averageExecutedPrice(result),
 			TriggerPrice:         result.StopPrice.Float64(),
@@ -1845,10 +1842,10 @@ func (e *Exchange) orderDetailFromRESTOrder(o *OrderDetail, fallbackPair currenc
 		Amount:               o.OriginalQuantity.Float64(),
 		AverageExecutedPrice: averageExecutedPrice(o),
 		TriggerPrice:         o.StopPrice.Float64(),
-		QuoteAmount:          o.CummulativeQuoteQuantity.Float64(),
+		QuoteAmount:          o.CumulativeQuoteQuantity.Float64(),
 		// Cost is the quote actually spent (cumulative filled value), mapped to the proto cost
 		// field by the rpc server; without it a market order reports a zero cost to the caller.
-		Cost:            o.CummulativeQuoteQuantity.Float64(),
+		Cost:            o.CumulativeQuoteQuantity.Float64(),
 		CostAsset:       pair.Quote,
 		ExecutedAmount:  o.ExecutedQuantity.Float64(),
 		RemainingAmount: o.OriginalQuantity.Float64() - o.ExecutedQuantity.Float64(),

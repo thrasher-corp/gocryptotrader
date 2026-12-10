@@ -70,7 +70,7 @@ func validateFuturesOrder(o *FuturesOrderRequest) error {
 		return fmt.Errorf("%w: volume %v", limits.ErrAmountBelowMin, o.Volume)
 	}
 	// Only the limit family is priced; the venue ignores a market order's price
-	if isFuturesLimitOrderType(o.Type) && o.BBOTypeNumber == 0 && o.Price <= 0 {
+	if isFuturesLimitOrderType(o.Type) && o.BestBidOfferTypeNumber == 0 && o.Price <= 0 {
 		return fmt.Errorf("%w: price %v", limits.ErrPriceBelowMin, o.Price)
 	}
 	// An isolated position takes its leverage from the order that opens it
@@ -80,10 +80,10 @@ func validateFuturesOrder(o *FuturesOrderRequest) error {
 	if len(o.ExternalOrderID) > futuresExternalOrderIDLimit {
 		return fmt.Errorf("%w: %q", errExternalOrderIDTooLong, o.ExternalOrderID)
 	}
-	if o.BBOTypeNumber > 4 {
-		return fmt.Errorf("%w: BBO type %d", order.ErrUnsupportedOrderType, o.BBOTypeNumber)
+	if o.BestBidOfferTypeNumber > 4 {
+		return fmt.Errorf("%w: BBO type %d", order.ErrUnsupportedOrderType, o.BestBidOfferTypeNumber)
 	}
-	if o.BBOTypeNumber > 0 && o.ExternalOrderID != "" {
+	if o.BestBidOfferTypeNumber > 0 && o.ExternalOrderID != "" {
 		return fmt.Errorf("%w: a BBO order takes no external order id", order.ErrClientOrderIDNotSupported)
 	}
 	if !validFuturesPriceType(o.LossTrend, true) || !validFuturesPriceType(o.ProfitTrend, true) {

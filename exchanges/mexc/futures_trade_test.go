@@ -48,8 +48,8 @@ func TestValidateFuturesOrder(t *testing.T) {
 		"unpriced limit":       {func(o *FuturesOrderRequest) { o.Price = 0 }, limits.ErrPriceBelowMin},
 		"isolated no leverage": {func(o *FuturesOrderRequest) { o.Leverage = 0 }, errInvalidLeverage},
 		"long external ID":     {func(o *FuturesOrderRequest) { o.ExternalOrderID = strings.Repeat("x", futuresExternalOrderIDLimit+1) }, errExternalOrderIDTooLong},
-		"unknown BBO":          {func(o *FuturesOrderRequest) { o.BBOTypeNumber = 5 }, order.ErrUnsupportedOrderType},
-		"BBO with external ID": {func(o *FuturesOrderRequest) { o.BBOTypeNumber, o.ExternalOrderID = 1, "gct-1" }, order.ErrClientOrderIDNotSupported},
+		"unknown BBO":          {func(o *FuturesOrderRequest) { o.BestBidOfferTypeNumber = 5 }, order.ErrUnsupportedOrderType},
+		"BBO with external ID": {func(o *FuturesOrderRequest) { o.BestBidOfferTypeNumber, o.ExternalOrderID = 1, "gct-1" }, order.ErrClientOrderIDNotSupported},
 		"unknown loss trend":   {func(o *FuturesOrderRequest) { o.LossTrend = 4 }, errInvalidPriceType},
 		"unknown profit trend": {func(o *FuturesOrderRequest) { o.ProfitTrend = 4 }, errInvalidPriceType},
 		"unknown mode":         {func(o *FuturesOrderRequest) { o.PositionMode = 3 }, errInvalidPositionMode},
@@ -64,7 +64,7 @@ func TestValidateFuturesOrder(t *testing.T) {
 	}
 	for name, change := range map[string]func(*FuturesOrderRequest){
 		"unpriced market":         func(o *FuturesOrderRequest) { o.Type, o.Price = FuturesOrderTypeMarket, 0 },
-		"BBO limit":               func(o *FuturesOrderRequest) { o.BBOTypeNumber, o.Price = 1, 0 },
+		"BBO limit":               func(o *FuturesOrderRequest) { o.BestBidOfferTypeNumber, o.Price = 1, 0 },
 		"cross open":              func(o *FuturesOrderRequest) { o.OpenType, o.Leverage = FuturesOpenTypeCross, 0 },
 		"isolated close":          func(o *FuturesOrderRequest) { o.Side, o.Leverage = FuturesSideCloseLong, 0 },
 		"longest external ID":     func(o *FuturesOrderRequest) { o.ExternalOrderID = strings.Repeat("x", futuresExternalOrderIDLimit) },

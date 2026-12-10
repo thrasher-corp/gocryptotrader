@@ -696,11 +696,11 @@ func TestGetCurrentAveragePrice(t *testing.T) {
 	require.NoError(t, err, "GetCurrentAveragePrice must not error")
 	if !mockTests {
 		require.NotNil(t, result, "GetCurrentAveragePrice must return the average price")
-		assert.Equal(t, 5*time.Minute, result.Minutes.Duration(), "the average should cover the venue's five minutes")
+		assert.Equal(t, 5*time.Minute, result.TimeFrame.Duration(), "the average should cover the venue's five minutes")
 		assert.Positive(t, result.Price.Float64(), "the average price should be positive")
 		return
 	}
-	assert.Equal(t, &SymbolAveragePrice{Minutes: types.DurationMinutes(5 * time.Minute), Price: 87920.64}, result, "GetCurrentAveragePrice should decode the recorded average price")
+	assert.Equal(t, &SymbolAveragePrice{TimeFrame: types.DurationMinutes(5 * time.Minute), Price: 87920.64}, result, "GetCurrentAveragePrice should decode the recorded average price")
 }
 
 func TestGet24HourTickerPriceChangeStatistics(t *testing.T) {

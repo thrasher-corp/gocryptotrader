@@ -1455,6 +1455,38 @@ func TestFuturesWebsocketRequest(t *testing.T) {
 			})
 		}
 	})
+
+	t.Run("refuses a nil connection", func(t *testing.T) {
+		t.Parallel()
+		ended, cancel := context.WithCancel(t.Context())
+		cancel()
+		for name, conn := range map[string]websocket.Connection{"nil interface": nil, "typed nil": (*futuresReplyConnection)(nil)} {
+			for state, ctx := range map[string]context.Context{"live context": t.Context(), "ended context": ended} {
+				for held, holder := range nilConnectionStateHolders() {
+					t.Run(name+", "+state+", "+held, func(t *testing.T) {
+						t.Parallel()
+						ex := newFuturesWebsocketTestExchange(t)
+						other := holder(t, ex)
+						var heldState *futuresConnection
+						if other != nil {
+							heldState = ex.futuresConnectionState(other)
+							heldState.repliesOwed++
+						}
+						req := &WebsocketFuturesRequest{Method: "sub.ticker", Param: &WebsocketFuturesChannelParams{Symbol: "BTC_USDT"}}
+						assert.ErrorIs(t, ex.futuresWebsocketRequest(ctx, conn, req), common.ErrNilPointer, "futuresWebsocketRequest should refuse the connection")
+						states := futuresRequestStates(ex)
+						if other != nil {
+							assert.Len(t, states, 1, "a refused connection should leave only the request state already held")
+							assert.Same(t, heldState, states[other], "a refused connection should leave the held request state, and so its request lock, in place")
+							assert.Equal(t, 1, heldState.repliesOwed, "a refused connection should leave the reply the other connection owes")
+						} else {
+							assert.Empty(t, states, "a refused connection should leave no request state for a later request to read")
+						}
+					})
+				}
+			}
+		}
+	})
 }
 
 type lockCheckingContext struct {
@@ -2009,6 +2041,36 @@ func futuresRepliesOwed(ex *Exchange) map[websocket.Connection]int {
 		state.mu.Unlock()
 	}
 	return owed
+}
+
+// futuresRequestStates returns the request state an exchange holds for each futures connection
+func futuresRequestStates(ex *Exchange) map[websocket.Connection]*futuresConnection {
+	ex.futuresConnectionsMu.Lock()
+	defer ex.futuresConnectionsMu.Unlock()
+	return maps.Clone(ex.futuresConnections)
+}
+
+// nilConnectionStateHolders returns the setups the nil connection rows run on, each giving the connection whose request
+// state the exchange already holds, or nil for none
+func nilConnectionStateHolders() map[string]func(*testing.T, *Exchange) websocket.Connection {
+	return map[string]func(*testing.T, *Exchange) websocket.Connection{
+		"no state held":                   func(*testing.T, *Exchange) websocket.Connection { return nil },
+		"another connection's state held": func(*testing.T, *Exchange) websocket.Connection { return new(futuresReplyConnection) },
+		"a disconnected connection's state held": func(t *testing.T, ex *Exchange) websocket.Connection {
+			t.Helper()
+			conn, err := ex.Websocket.CreateTestConnection(futuresPublicConnection)
+			require.NoError(t, err, "CreateTestConnection must not error")
+			return conn
+		},
+		"the connected public connection's state held": func(t *testing.T, ex *Exchange) websocket.Connection {
+			t.Helper()
+			require.NoError(t, connectFuturesVenue(t, ex, new(futuresVenue), subscription.List{{Enabled: true, Asset: asset.Futures, Channel: subscription.TickerChannel}}),
+				"connectFuturesVenue must not error")
+			conn, err := ex.Websocket.GetConnection(futuresPublicConnection)
+			require.NoError(t, err, "GetConnection must not error")
+			return conn
+		},
+	}
 }
 
 func TestFuturesWebsocketRequestRateLimited(t *testing.T) {
@@ -3462,6 +3524,39 @@ func TestWebsocketFuturesUnsubscribe(t *testing.T) {
 			assert.Equal(t, []string{"unsub.ticker NOPE_USDT", "unsub.ticker GONE_USDT", "sub.ticker gct-resync-1", "sub.ticker gct-resync-2", "sub.deal BTC_USDT"}, requests,
 				"the next request should be sent after one marker drains the replies owed")
 		})
+	})
+
+	t.Run("refuses a nil connection", func(t *testing.T) {
+		t.Parallel()
+		ended, cancel := context.WithCancel(t.Context())
+		cancel()
+		for name, conn := range map[string]websocket.Connection{"nil interface": nil, "typed nil": (*futuresReplyConnection)(nil)} {
+			for state, ctx := range map[string]context.Context{"live context": t.Context(), "ended context": ended} {
+				for list, subs := range map[string]subscription.List{"nothing to unsubscribe": nil, "one subscription": {tickerSubscription("BTC_USDT")}} {
+					for held, holder := range nilConnectionStateHolders() {
+						t.Run(name+", "+state+", "+list+", "+held, func(t *testing.T) {
+							t.Parallel()
+							ex := newFuturesWebsocketTestExchange(t)
+							other := holder(t, ex)
+							var heldState *futuresConnection
+							if other != nil {
+								heldState = ex.futuresConnectionState(other)
+								heldState.repliesOwed++
+							}
+							assert.ErrorIs(t, ex.WebsocketFuturesUnsubscribe(ctx, conn, subs), common.ErrNilPointer, "WebsocketFuturesUnsubscribe should refuse the connection")
+							states := futuresRequestStates(ex)
+							if other != nil {
+								assert.Len(t, states, 1, "a refused connection should leave only the request state already held")
+								assert.Same(t, heldState, states[other], "a refused connection should leave the held request state, and so its request lock, in place")
+								assert.Equal(t, 1, heldState.repliesOwed, "a refused connection should leave the reply the other connection owes")
+							} else {
+								assert.Empty(t, states, "a refused connection should leave no request state for a later request to read")
+							}
+						})
+					}
+				}
+			}
+		}
 	})
 }
 

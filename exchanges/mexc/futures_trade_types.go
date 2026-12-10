@@ -112,9 +112,9 @@ type FuturesOrderRequest struct {
 	// MarketCeiling opens a position with all of the available balance
 	MarketCeiling bool `json:"marketCeiling,omitempty"`
 	FlashClose    bool `json:"flashClose,omitempty"`
-	// BBOTypeNumber prices a limit order at the best bid or offer: 1 the opposite side's best, 2 its fifth best, 3
-	// the same side's best and 4 its fifth best; such an order takes no external order ID
-	BBOTypeNumber uint8 `json:"bboTypeNum,omitempty"`
+	// BestBidOfferTypeNumber prices a limit order at the best bid or offer: 1 the opposite side's best, 2 its fifth
+	// best, 3 the same side's best and 4 its fifth best; such an order takes no external order ID
+	BestBidOfferTypeNumber uint8 `json:"bboTypeNum,omitempty"`
 	// SelfTradePreventionMode is 0 for no action, 1 to cancel both orders, 2 the maker order and 3 the taker order
 	SelfTradePreventionMode uint8 `json:"stpMode"`
 }
@@ -214,7 +214,7 @@ type FuturesOrderResponse struct {
 	Version                  uint64        `json:"version"`
 	ShowCancelReason         uint8         `json:"showCancelReason"`
 	ShowProfitRateShare      uint8         `json:"showProfitRateShare"`
-	BBOTypeNumber            uint8         `json:"bboTypeNum"`
+	BestBidOfferTypeNumber   uint8         `json:"bboTypeNum"`
 	StopLossPrice            float64       `json:"stopLossPrice"`
 	TakeProfitPrice          float64       `json:"takeProfitPrice"`
 	LossTrend                uint8         `json:"lossTrend"`

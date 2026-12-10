@@ -1016,17 +1016,17 @@ func TestCancelTradeOrder(t *testing.T) {
 	result, err := ex.CancelTradeOrder(t.Context(), currency.NewPair(currency.LTC, currency.BTC), "", "myOrder1", "cancelMyOrder1")
 	require.NoError(t, err, "CancelTradeOrder must not error")
 	exp := &OrderDetail{
-		Symbol:                   "LTCBTC",
-		OrderID:                  "4",
-		Price:                    2,
-		OriginalQuantity:         1,
-		Type:                     "LIMIT",
-		Side:                     "BUY",
-		ClientOrderID:            "cancelMyOrder1",
-		ExecutedQuantity:         0.5,
-		CummulativeQuoteQuantity: 1,
-		Status:                   "CANCELED",
-		OriginalClientOrderID:    "myOrder1",
+		Symbol:                  "LTCBTC",
+		OrderID:                 "4",
+		Price:                   2,
+		OriginalQuantity:        1,
+		Type:                    "LIMIT",
+		Side:                    "BUY",
+		ClientOrderID:           "cancelMyOrder1",
+		ExecutedQuantity:        0.5,
+		CumulativeQuoteQuantity: 1,
+		Status:                  "CANCELED",
+		OriginalClientOrderID:   "myOrder1",
 	}
 	assert.Equal(t, exp, result, "CancelTradeOrder should decode every field")
 }

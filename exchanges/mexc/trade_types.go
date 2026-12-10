@@ -31,7 +31,7 @@ type OrderDetail struct {
 	TransactTime               types.Time   `json:"transactTime"`
 	ClientOrderID              string       `json:"clientOrderId"`
 	ExecutedQuantity           types.Number `json:"executedQty"`
-	CummulativeQuoteQuantity   types.Number `json:"cummulativeQuoteQty"`
+	CumulativeQuoteQuantity    types.Number `json:"cummulativeQuoteQty"`
 	TimeInForce                string       `json:"timeInForce"`
 	Status                     string       `json:"status"`
 	OriginalClientOrderID      string       `json:"origClientOrderId"`
