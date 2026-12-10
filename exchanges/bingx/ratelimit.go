@@ -202,6 +202,8 @@ func GetRateLimits() request.RateLimitDefinitions {
 	marketData := request.NewRateLimitWithWeight(10*time.Second, 490, 1)
 	// undocumented is the conservative limit of an endpoint BingX documents no rate for
 	undocumented := func() *request.RateLimiterWithWeight { return request.NewRateLimitWithWeight(time.Second, 5, 1) }
+	// BingX allows five Trading Rules requests in any 10 seconds, which a request every 2 s can exceed
+	tradingRules := request.NewRateLimitWithWeight(11*time.Second, 5, 1)
 	return request.RateLimitDefinitions{
 		systemTimeRate:                          marketData,
 		swapContractsRate:                       marketData,
@@ -216,7 +218,7 @@ func GetRateLimits() request.RateLimitDefinitions {
 		swapBookTickerRate:                      marketData,
 		swapMarkPriceKlinesRate:                 marketData,
 		swapPriceTickerRate:                     marketData,
-		swapTradingRulesRate:                    request.NewRateLimitWithWeight(time.Second, 5, 1),
+		swapTradingRulesRate:                    tradingRules,
 		swapTradingScheduleRate:                 request.NewRateLimitWithWeight(10*time.Second, 20, 1),
 		swapTestOrderRate:                       request.NewRateLimitWithWeight(time.Second, 5, 1),
 		swapPlaceOrderRate:                      request.NewRateLimitWithWeight(time.Second, 10, 1),

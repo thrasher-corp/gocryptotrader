@@ -18,6 +18,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -1189,25 +1190,6 @@ func TestNumericIDString(t *testing.T) {
 	assert.Equal(t, "1970374651259387904", NumericID(1970374651259387904).String(), "String should return the decimal form")
 }
 
-func TestObjectOrArrayUnmarshalJSON(t *testing.T) {
-	t.Parallel()
-	var list objectOrArray[ListenKeyResponse]
-	require.NoError(t, json.Unmarshal([]byte(`{"listenKey":"a"}`), &list), "Unmarshal must not error for an object")
-	assert.Equal(t, objectOrArray[ListenKeyResponse]{{ListenKey: "a"}}, list, "an object should decode as one element")
-	require.NoError(t, json.Unmarshal([]byte(` [{"listenKey":"b"},{"listenKey":"c"}]`), &list), "Unmarshal must not error for an array")
-	assert.Equal(t, objectOrArray[ListenKeyResponse]{{ListenKey: "b"}, {ListenKey: "c"}}, list, "an array should decode element by element")
-	assert.Error(t, json.Unmarshal([]byte(`{"listenKey":1}`), &list), "Unmarshal should error for a bad object")
-	assert.Error(t, json.Unmarshal([]byte(`"x"`), &list), "Unmarshal should error for a value that is neither an object nor an array")
-
-	var direct objectOrArray[ListenKeyResponse]
-	require.NoError(t, direct.UnmarshalJSON([]byte(" \n{\"listenKey\":\"d\"} ")), "UnmarshalJSON must not error for an object")
-	assert.Equal(t, objectOrArray[ListenKeyResponse]{{ListenKey: "d"}}, direct, "UnmarshalJSON should decode an object surrounded by whitespace as one element")
-	require.NoError(t, direct.UnmarshalJSON([]byte(`[{"listenKey":"e"},{"listenKey":"f"}]`)), "UnmarshalJSON must not error for an array")
-	assert.Equal(t, objectOrArray[ListenKeyResponse]{{ListenKey: "e"}, {ListenKey: "f"}}, direct, "UnmarshalJSON should replace the list with the array's elements")
-	assert.Error(t, direct.UnmarshalJSON([]byte(`{"listenKey":1}`)), "UnmarshalJSON should error for a bad object")
-	assert.Error(t, direct.UnmarshalJSON([]byte(`"x"`)), "UnmarshalJSON should error for a value that is neither an object nor an array")
-}
-
 func TestGetRateLimits(t *testing.T) {
 	t.Parallel()
 	limits := GetRateLimits()
@@ -1247,7 +1229,7 @@ func TestGetRateLimits(t *testing.T) {
 		{"USDT-M trading schedule", swapTradingScheduleRate, 2},
 		{"activity list", activityListRate, 10},
 		{"create signal", createSignalRate, 1},
-		{"USDT-M trading rules", swapTradingRulesRate, 5},
+		{"USDT-M trading rules", swapTradingRulesRate, 5.0 / 11},
 		{"deposit address", depositAddressRate, 1},
 		{"USDT-M multi-assets rules", swapMultiAssetsRulesRate, 5},
 		{"sub-account transfer history", subAccountTransferHistoryRate, 5},
@@ -1256,9 +1238,25 @@ func TestGetRateLimits(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			assert.InDeltaf(t, tc.exp, float64(limits[tc.limit].Limit()), 1e-9, "endpoint %d should allow %v requests a second", tc.limit, tc.exp)
+			assert.InDeltaf(t, tc.exp, float64(limits[tc.limit].Limit())/float64(limits[tc.limit].Weight()), 1e-9, "endpoint %d should allow %v requests a second", tc.limit, tc.exp)
 		})
 	}
+	t.Run("USDT-M trading rules admit at most five requests in any 10 seconds", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			limiter := GetRateLimits()[swapTradingRulesRate]
+			start := time.Now()
+			admitted := make([]time.Time, 11)
+			for i := range admitted {
+				require.NoError(t, limiter.RateLimit(t.Context()), "RateLimit must not error")
+				admitted[i] = time.Now()
+			}
+			assert.Zero(t, admitted[0].Sub(start), "the first request should be admitted at once")
+			for i := range len(admitted) - 5 {
+				assert.Greaterf(t, admitted[i+5].Sub(admitted[i]), 10*time.Second, "request %d should be admitted more than 10 seconds after request %d", i+5, i)
+			}
+		})
+	})
 }
 
 func TestGenerateListenKey(t *testing.T) {

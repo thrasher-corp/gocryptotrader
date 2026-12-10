@@ -328,7 +328,7 @@ func (e *Exchange) GetCoinMarginedMarginType(ctx context.Context, symbol currenc
 	if err != nil {
 		return nil, err
 	}
-	var resp objectOrArray[CoinMarginedMarginTypeResponse]
+	var resp common.ObjectOrArray[CoinMarginedMarginTypeResponse]
 	if err := e.SendAuthHTTPRequest(ctx, exchange.RestCoinMargined, http.MethodGet, "/openApi/cswap/v1/trade/marginType", params, coinMarginedMarginTypeRate, &resp); err != nil {
 		return nil, err
 	}

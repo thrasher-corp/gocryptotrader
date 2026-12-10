@@ -94,8 +94,8 @@ over REST follow UTC periods.
   last price, and on the order's otherwise. Coin-M orders cannot be modified.
 + `CancelAllOrders` cancels every open order of the pair, or of every symbol without one. With a `Side` or `Type` it
   cancels, by order ID, the open orders `GetActiveOrders` reports with that side and type.
-+ `GetHistoricTrades` is supported for spot only: BingX's USDT-M trade endpoints return their latest 1000 trades
-  whatever is asked, and coin-M has no trade endpoints.
++ `GetHistoricTrades` is supported for spot only: BingX's USDT-M trade endpoints return at most their latest 1000
+  trades, and coin-M has no trade endpoints.
 + `GetFeeByType` uses the account's commission rates when credentials are set, and BingX's standard spot rate otherwise.
 
 ### Not supported

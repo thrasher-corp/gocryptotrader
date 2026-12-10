@@ -139,8 +139,8 @@ type Swap24HourTickerResponse struct {
 // SwapHistoricalTradesRequest holds the parameters of Query historical transaction orders
 type SwapHistoricalTradesRequest struct {
 	Symbol currency.Pair
-	FromID uint64 // the trade ID to start from; the most recent trades when zero
-	Limit  uint64 // 50 when zero, at most 100
+	FromID uint64 // the trade ID to start from, though BingX returns its latest trades for any ID it accepts
+	Limit  uint64 // at most 1000, though BingX returns 1000 trades for any limit
 }
 
 // SwapHistoricalTradeResponse holds a market trade from Query historical transaction orders

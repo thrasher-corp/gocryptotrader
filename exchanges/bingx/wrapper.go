@@ -1040,8 +1040,8 @@ func spotRecentTradeSide(buyerMaker bool) order.Side {
 }
 
 // GetHistoricTrades returns the spot trades from startTime to endTime, paging back from the most recent trades until
-// one older than startTime. BingX's USDT-M trade endpoints return their latest 1000 trades whatever is asked, and
-// coin-M has none, so neither can serve a time range
+// one older than startTime. BingX's USDT-M trade endpoints return at most their latest 1000 trades, and coin-M has
+// none, so neither can serve a time range
 func (e *Exchange) GetHistoricTrades(ctx context.Context, p currency.Pair, a asset.Item, startTime, endTime time.Time) ([]trade.Data, error) {
 	switch a {
 	case asset.Spot:

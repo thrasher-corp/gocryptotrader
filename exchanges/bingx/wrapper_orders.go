@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/thrasher-corp/gocryptotrader/common"
+	gctmath "github.com/thrasher-corp/gocryptotrader/common/math"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
@@ -288,8 +289,8 @@ func parseOrderID(orderID string) (uint64, error) {
 	return id, nil
 }
 
-// averagePrice returns quote over executed in decimal arithmetic, or 0 when the executed quantity is not positive in
-// that arithmetic or either value is not a finite number
+// averagePrice returns the float nearest to quote over executed once each is converted to a decimal, or 0 when the
+// executed quantity is not positive in decimal arithmetic or either value is not a finite number
 func averagePrice(quote, executed types.Number) float64 {
 	for _, v := range []types.Number{quote, executed} {
 		if math.IsNaN(v.Float64()) || math.IsInf(v.Float64(), 0) {
@@ -300,7 +301,7 @@ func averagePrice(quote, executed types.Number) float64 {
 	if !divisor.IsPositive() {
 		return 0
 	}
-	return quote.Decimal().Div(divisor).InexactFloat64()
+	return gctmath.FloatQuotientOfDecimals(quote.Decimal(), divisor)
 }
 
 // remainingAmount returns an order's unfilled amount, in decimal arithmetic so it is as exact as BingX's amounts

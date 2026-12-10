@@ -583,23 +583,24 @@ type SwapTWAPOrdersResponse struct {
 
 // SwapTWAPOrderResponse holds a TWAP order
 type SwapTWAPOrderResponse struct {
-	Symbol         string        `json:"symbol"`
-	MainOrderID    string        `json:"mainOrderId"`
-	Side           Side          `json:"side"`
-	PositionSide   PositionSide  `json:"positionSide"`
-	PriceType      TWAPPriceType `json:"priceType"`
-	PriceVariance  types.Number  `json:"priceVariance"`
-	TriggerPrice   types.Number  `json:"triggerPrice"`
-	Interval       uint64        `json:"interval"` // seconds
-	AmountPerOrder types.Number  `json:"amountPerOrder"`
-	TotalAmount    types.Number  `json:"totalAmount"`
+	Symbol         string                `json:"symbol"`
+	MainOrderID    string                `json:"mainOrderId"`
+	Side           Side                  `json:"side"`
+	PositionSide   PositionSide          `json:"positionSide"`
+	PriceType      TWAPPriceType         `json:"priceType"`
+	PriceVariance  types.Number          `json:"priceVariance"`
+	TriggerPrice   types.Number          `json:"triggerPrice"`
+	Interval       types.DurationSeconds `json:"interval"`
+	AmountPerOrder types.Number          `json:"amountPerOrder"`
+	TotalAmount    types.Number          `json:"totalAmount"`
 	// OrderStatus is such as New, Running, Canceling, Filled, PartiallyFilled, Pending, Cancelled or Failed
 	OrderStatus      string       `json:"orderStatus"`
 	ExecutedQuantity types.Number `json:"executedQty"`
-	Duration         uint64       `json:"duration"`    // seconds; the order is cancelled once they elapse
-	MaxDuration      uint64       `json:"maxDuration"` // seconds
-	CreatedTime      types.Time   `json:"createdTime"`
-	UpdateTime       types.Time   `json:"updateTime"`
+	// Duration is how long the order runs before it is cancelled
+	Duration    types.DurationSeconds `json:"duration"`
+	MaxDuration types.DurationSeconds `json:"maxDuration"`
+	CreatedTime types.Time            `json:"createdTime"`
+	UpdateTime  types.Time            `json:"updateTime"`
 }
 
 // SwapTWAPHistoricalOrdersRequest holds the filters of Query TWAP Historical Orders

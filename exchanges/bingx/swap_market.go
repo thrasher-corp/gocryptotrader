@@ -43,8 +43,8 @@ func (e *Exchange) GetSwapOrderBook(ctx context.Context, symbol currency.Pair, l
 	return resp, e.SendHTTPRequest(ctx, exchange.RestUSDTMargined, common.EncodeURLValues("/openApi/swap/v2/quote/depth", params), swapOrderBookRate, &resp)
 }
 
-// GetSwapRecentTrades returns a perpetual contract's latest market trades from Recent Trades List, oldest first. The
-// limit is documented as 500 when zero and at most 1000, but BingX returns 1000 trades whatever the limit
+// GetSwapRecentTrades returns a perpetual contract's latest market trades from Recent Trades List, roughly oldest
+// first, as BingX does not order them strictly by time. The limit is 500 when zero and at most 1000
 func (e *Exchange) GetSwapRecentTrades(ctx context.Context, symbol currency.Pair, limit uint64) ([]SwapRecentTradeResponse, error) {
 	if symbol.IsEmpty() {
 		return nil, currency.ErrCurrencyPairEmpty
@@ -67,7 +67,7 @@ func (e *Exchange) GetSwapMarkPriceAndFundingRate(ctx context.Context, symbol cu
 	if err != nil {
 		return nil, err
 	}
-	var resp objectOrArray[SwapMarkPriceAndFundingRateResponse]
+	var resp common.ObjectOrArray[SwapMarkPriceAndFundingRateResponse]
 	return resp, e.SendHTTPRequest(ctx, exchange.RestUSDTMargined, common.EncodeURLValues("/openApi/swap/v2/quote/premiumIndex", params), swapMarkPriceAndFundingRateRate, &resp)
 }
 
@@ -135,12 +135,13 @@ func (e *Exchange) GetSwap24HourTicker(ctx context.Context, symbol currency.Pair
 	if err != nil {
 		return nil, err
 	}
-	var resp objectOrArray[Swap24HourTickerResponse]
+	var resp common.ObjectOrArray[Swap24HourTickerResponse]
 	return resp, e.SendHTTPRequest(ctx, exchange.RestUSDTMargined, common.EncodeURLValues("/openApi/swap/v2/quote/ticker", params), swapTickerRate, &resp)
 }
 
 // GetSwapHistoricalTrades returns a perpetual contract's market trades from Query historical transaction orders. The
-// trade ID to start from and the limit are documented, but BingX returns its latest 1000 trades whatever they are
+// trade ID to start from and the limit are documented, but BingX returns its latest 1000 trades for any trade ID it
+// accepts and any limit up to 1000, and refuses a larger limit
 func (e *Exchange) GetSwapHistoricalTrades(ctx context.Context, arg *SwapHistoricalTradesRequest) ([]SwapHistoricalTradeResponse, error) {
 	if err := common.NilGuard(arg); err != nil {
 		return nil, err
@@ -202,7 +203,7 @@ func (e *Exchange) GetSwapPriceTicker(ctx context.Context, symbol currency.Pair)
 	if err != nil {
 		return nil, err
 	}
-	var resp objectOrArray[SwapPriceTickerResponse]
+	var resp common.ObjectOrArray[SwapPriceTickerResponse]
 	return resp, e.SendHTTPRequest(ctx, exchange.RestUSDTMargined, common.EncodeURLValues("/openApi/swap/v1/ticker/price", params), swapPriceTickerRate, &resp)
 }
 

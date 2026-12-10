@@ -358,6 +358,14 @@ func TestWebsocketProcessSpotOrderUpdate(t *testing.T) {
 		assert.Zero(t, waitForWebsocketPayload[*order.Detail](t, ex, nil).RemainingAmount, "an order executed past its quantity should have nothing remaining")
 	})
 
+	t.Run("average price below a billionth", func(t *testing.T) {
+		t.Parallel()
+		ex := newWebsocketTestExchange(t)
+		fill := []byte(`{"e":"executionReport","E":1700000001000,"s":"BABYDOGE-USDT","S":"BUY","o":"LIMIT","q":"5000000000","p":"0.000000000218","x":"TRADE","X":"PARTIALLY_FILLED","i":45,"l":"1000000000","L":"0.000000000218","z":"3000000000","Z":"0.652","T":1700000001000,"t":302,"O":1700000000000}`)
+		require.NoError(t, ex.wsProcessSpotOrderUpdate(t.Context(), &testWebsocketConnection{}, fill), "wsProcessSpotOrderUpdate must not error")
+		assert.Equal(t, 0.652/3000000000, waitForWebsocketPayload[*order.Detail](t, ex, nil).AverageExecutedPrice, "the average price should be the float nearest to the cost over the executed quantity")
+	})
+
 	t.Run("connection not tracked", func(t *testing.T) {
 		t.Parallel()
 		ex := newWebsocketTestExchange(t)

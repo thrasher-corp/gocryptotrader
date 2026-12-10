@@ -1,7 +1,6 @@
 package bingx
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"strconv"
@@ -842,26 +841,4 @@ func (n *NumericID) UnmarshalJSON(data []byte) error {
 // String returns the identifier in decimal
 func (n NumericID) String() string {
 	return strconv.FormatUint(uint64(n), 10)
-}
-
-// objectOrArray decodes a response that holds one object when a symbol is requested and an array of them otherwise
-type objectOrArray[T any] []T
-
-// UnmarshalJSON decodes a JSON object as a one-element list and a JSON array as a list
-func (o *objectOrArray[T]) UnmarshalJSON(data []byte) error {
-	trimmed := bytes.TrimSpace(data)
-	if len(trimmed) > 0 && trimmed[0] == '{' {
-		var single T
-		if err := json.Unmarshal(trimmed, &single); err != nil {
-			return err
-		}
-		*o = objectOrArray[T]{single}
-		return nil
-	}
-	var list []T
-	if err := json.Unmarshal(trimmed, &list); err != nil {
-		return err
-	}
-	*o = list
-	return nil
 }

@@ -409,6 +409,7 @@ func TestAveragePrice(t *testing.T) {
 	}{
 		{name: "quote over executed", quote: 21, executed: 2, exp: 10.5},
 		{name: "decimal arithmetic", quote: 0.3, executed: 0.1, exp: 3},
+		{name: "price below a billionth", quote: 0.652, executed: 3000000000, exp: 0.652 / 3000000000},
 		{name: "nothing executed", quote: 21},
 		{name: "negative executed quantity", quote: 21, executed: -2},
 		{name: "NaN quote", quote: types.Number(math.NaN()), executed: 2},
@@ -421,7 +422,7 @@ func TestAveragePrice(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			assert.Equal(t, tc.exp, averagePrice(tc.quote, tc.executed), "averagePrice should divide the quote by a positive finite executed quantity in decimal arithmetic, and return 0 otherwise")
+			assert.Equal(t, tc.exp, averagePrice(tc.quote, tc.executed), "averagePrice should return the float nearest to the quote over the executed quantity as decimals, and 0 when that quantity is not positive or either value is not finite")
 		})
 	}
 }
@@ -4444,6 +4445,7 @@ func TestSpotOrderDetail(t *testing.T) {
 			{name: "reported", average: 10.5, executed: 2, quoteAmount: 22, exp: 10.5},
 			{name: "left out of a partly executed order", executed: 2, quoteAmount: 21, exp: 10.5},
 			{name: "left out, in decimal arithmetic", executed: 0.1, quoteAmount: 0.3, exp: 3},
+			{name: "left out, below a billionth", executed: 3, quoteAmount: 6.52e-10, exp: 6.52e-10 / 3},
 			{name: "left out of a filled order", status: "FILLED", executed: 3, quoteAmount: 30, exp: 10},
 			{name: "left out of an order cancelled part executed", status: "CANCELED", executed: 2, quoteAmount: 21, exp: 10.5},
 			{name: "left out, without a cumulative quote", executed: 2},

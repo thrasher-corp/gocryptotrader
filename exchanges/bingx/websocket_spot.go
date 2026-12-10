@@ -246,9 +246,7 @@ func (e *Exchange) wsProcessSpotOrderUpdate(ctx context.Context, conn websocket.
 		LastUpdated:     resp.EventTime.Time(),
 		Pair:            pair,
 	}
-	if executed.IsPositive() {
-		d.AverageExecutedPrice = resp.CumulativeFilledAmount.Decimal().Div(executed).InexactFloat64()
-	}
+	d.AverageExecutedPrice = averagePrice(resp.CumulativeFilledAmount, resp.CumulativeFilledQuantity)
 	if resp.ExecutionType == ExecutionTypeTrade {
 		d.Trades = []order.TradeHistory{{
 			Price:     resp.LastFilledPrice.Float64(),

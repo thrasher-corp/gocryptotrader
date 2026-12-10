@@ -652,11 +652,11 @@ func TestGetSwapMarkPriceKlines(t *testing.T) {
 	require.NoError(t, err, "GetSwapMarkPriceKlines must not error")
 	if mockTests && !e.HTTPRecording {
 		exp := []SwapMarkPriceKlineResponse{
-			{Open: 73439.2, Close: 73754.2, High: 73845.1, Low: 73281.6, OpenTime: types.Time(time.UnixMilli(1794337200000)), CloseTime: types.Time(time.UnixMilli(1794340800000))},
-			{Open: 73455.7, Close: 73439.2, High: 73566.7, Low: 73296.4, OpenTime: types.Time(time.UnixMilli(1794333600000)), CloseTime: types.Time(time.UnixMilli(1794337200000))},
-			{Open: 73257.6, Close: 73455.7, High: 73644.9, Low: 73079.9, OpenTime: types.Time(time.UnixMilli(1794330000000)), CloseTime: types.Time(time.UnixMilli(1794333600000))},
-			{Open: 72856.4, Close: 73257.6, High: 73262.6, Low: 72754.3, OpenTime: types.Time(time.UnixMilli(1794326400000)), CloseTime: types.Time(time.UnixMilli(1794330000000))},
-			{Open: 73185.2, Close: 72856.4, High: 73532.9, Low: 72715.6, OpenTime: types.Time(time.UnixMilli(1794322800000)), CloseTime: types.Time(time.UnixMilli(1794326400000))},
+			{Open: 73439.2, Close: 73754.2, High: 73845.1, Low: 73281.6, OpenTime: types.Time(time.UnixMilli(1794340800000)), CloseTime: types.Time(time.UnixMilli(1794344399999))},
+			{Open: 73455.7, Close: 73439.2, High: 73566.7, Low: 73296.4, OpenTime: types.Time(time.UnixMilli(1794337200000)), CloseTime: types.Time(time.UnixMilli(1794340799999))},
+			{Open: 73257.6, Close: 73455.7, High: 73644.9, Low: 73079.9, OpenTime: types.Time(time.UnixMilli(1794333600000)), CloseTime: types.Time(time.UnixMilli(1794337199999))},
+			{Open: 72856.4, Close: 73257.6, High: 73262.6, Low: 72754.3, OpenTime: types.Time(time.UnixMilli(1794330000000)), CloseTime: types.Time(time.UnixMilli(1794333599999))},
+			{Open: 73185.2, Close: 72856.4, High: 73532.9, Low: 72715.6, OpenTime: types.Time(time.UnixMilli(1794326400000)), CloseTime: types.Time(time.UnixMilli(1794329999999))},
 		}
 		assert.Equal(t, exp, result, "GetSwapMarkPriceKlines should decode every field")
 		return
