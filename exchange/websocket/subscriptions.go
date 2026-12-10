@@ -25,6 +25,7 @@ var (
 var (
 	errSubscriptionsExceedsLimit = errors.New("subscriptions exceeds limit")
 	errConnectionNotFound        = errors.New("connection not found")
+	errUpgradeRefused            = errors.New("websocket upgrade refused")
 )
 
 // UnsubscribeChannels unsubscribes from a list of websocket channel
@@ -582,6 +583,11 @@ func (m *Manager) scaleConnectionsToSubscriptions(ctx context.Context, ws *webso
 				continue
 			}
 			if err := m.createConnectAndSubscribe(ctx, ws, toConnect, m.features.Subscribe); err != nil {
+				if !m.features.Subscribe && errs == nil && ctx.Err() == nil && errors.Is(err, errUpgradeRefused) {
+					if repacked, packErr := m.repackStaticConnections(ctx, ws, incoming); repacked {
+						return packErr
+					}
+				}
 				errs = common.AppendError(errs, err)
 				// Without subscribe support a refresh stands in for a reconnect, which carries on past a refused batch
 				if m.features.Subscribe || errors.Is(err, common.ErrFatal) {
@@ -600,6 +606,42 @@ func (m *Manager) scaleConnectionsToSubscriptions(ctx context.Context, ws *webso
 
 	m.closeEmptyConnections(ws)
 	return nil
+}
+
+// repackStaticConnections tries a denser layout when the venue refuses an extra socket.
+// Release one slot to test the replacement. The other underfilled sockets keep serving
+// until it has connected and authenticated. Full sockets and empty request routes stay live.
+func (m *Manager) repackStaticConnections(ctx context.Context, ws *websocket, desired subscription.List) (bool, error) {
+	limit := m.maxSubscriptions(ws)
+	pending := ws.subscriptions.Missing(desired)
+	var underfilled []Connection
+	for _, conn := range m.snapshotManagedConnections(ws) {
+		held := conn.Subscriptions().List()
+		if len(held) == 0 || (limit > 0 && len(held) >= limit) {
+			continue
+		}
+		underfilled = append(underfilled, conn)
+		pending = append(pending, held...)
+	}
+	if len(underfilled) == 0 || (limit > 0 && (len(pending)-1)/len(underfilled) >= limit) {
+		return false, nil
+	}
+	if _, err := m.retireConnection(ws, underfilled[0]); err != nil {
+		return true, fmt.Errorf("%w: %w", common.ErrFatal, err)
+	}
+	peers := underfilled[1:]
+	var errs error
+	for _, batch := range common.Batch(pending, limit) {
+		err := m.createConnectAndSubscribe(ctx, ws, batch, false, peers...)
+		peers = nil
+		if err != nil {
+			errs = common.AppendError(errs, err)
+			if errors.Is(err, common.ErrFatal) {
+				break
+			}
+		}
+	}
+	return true, errs
 }
 
 // closeEmptyConnections removes empty sockets from this setup and closes their transports.

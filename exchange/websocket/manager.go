@@ -867,7 +867,7 @@ func (m *Manager) reportConnectionRestored(ctx context.Context) {
 
 // createConnectAndSubscribe creates a new connection for the websocket and subscribes to subs on it
 // The connection's store also records subscriptions accepted before the subscriber fails, because flushing uses it to decide whether the connection is still in use
-func (m *Manager) createConnectAndSubscribe(ctx context.Context, ws *websocket, subs subscription.List, keepFirstEmpty bool) error {
+func (m *Manager) createConnectAndSubscribe(ctx context.Context, ws *websocket, subs subscription.List, keepFirstEmpty bool, replace ...Connection) error {
 	if maxSubs := m.maxSubscriptions(ws); maxSubs > 0 && len(subs) > maxSubs {
 		return fmt.Errorf("%w %w: max subs allowed %d, requested %d", common.ErrFatal, errSubscriptionsExceedsLimit, maxSubs, len(subs))
 	}
@@ -919,6 +919,14 @@ func (m *Manager) createConnectAndSubscribe(ctx context.Context, ws *websocket, 
 		if err := ws.setup.Authenticate(ctx, conn); err != nil {
 			_, retireErr := m.retireConnection(ws, conn)
 			return fmt.Errorf("%w %w: %w", common.ErrFatal, errFailedToAuthenticate, common.AppendError(err, retireErr))
+		}
+	}
+
+	// During static repacking, keep peers live through dial and login, then release
+	// their subscription ownership before registering the replacement's acknowledgements.
+	for _, peer := range replace {
+		if _, err := m.retireConnection(ws, peer); err != nil {
+			log.Warnf(log.WebsocketMgr, "%s websocket: closing repacked connection: %v", m.exchangeName, err)
 		}
 	}
 

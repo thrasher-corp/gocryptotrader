@@ -179,6 +179,10 @@ func (c *connection) Dial(ctx context.Context, dialer *gws.Dialer, headers http.
 	if err != nil {
 		if resp != nil {
 			_ = resp.Body.Close()
+			// Some venues enforce concurrent socket limits by rejecting the upgrade.
+			if c.cancel != nil && errors.Is(err, gws.ErrBadHandshake) {
+				err = fmt.Errorf("%w: %w", errUpgradeRefused, err)
+			}
 			return fmt.Errorf("%s websocket connection: %v %v %v Error: %w", c.ExchangeName, path, resp, resp.StatusCode, err)
 		}
 		return fmt.Errorf("%s websocket connection: %v Error: %w", c.ExchangeName, path, err)

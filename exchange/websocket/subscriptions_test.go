@@ -1371,6 +1371,80 @@ func TestAbsorbTrackedSubscriptions(t *testing.T) {
 	})
 }
 
+func TestRepackStaticConnections(t *testing.T) {
+	t.Parallel()
+
+	t.Run("repack static channels at the venue socket limit", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			var live, rejected atomic.Int64
+			srv, dialer := mockws.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if live.Load() >= 2 {
+					rejected.Add(1)
+					w.WriteHeader(http.StatusTooManyRequests)
+					return
+				}
+				live.Add(1)
+				defer live.Add(-1)
+				mockws.WsMockUpgrader(t, w, r, mockws.EchoHandler)
+			}))
+			m := newRetryTestManager(t, true, "ws"+srv.URL[len("http"):], dialer)
+			m.features.Subscribe = false
+			ws := m.connectionManager[0]
+			ws.setup.MaxSubscriptions = 4
+			channels := subscription.List{{Channel: "one"}, {Channel: "two"}, {Channel: "three"}}
+			desired := channels[:1]
+			ws.setup.GenerateSubscriptions = func(context.Context) (subscription.List, error) { return desired, nil }
+			require.NoError(t, m.Connect(t.Context()), "the first channel must connect")
+			for n := 2; n <= len(channels); n++ {
+				desired = channels[:n]
+				require.NoError(t, m.FlushChannels(t.Context()), "all added channels must fit within the venue limit")
+			}
+			conns := m.snapshotManagedConnections(ws)
+			require.Len(t, conns, 1, "all three channels must fit on one replacement socket")
+			assert.Empty(t, conns[0].Subscriptions().Missing(desired), "the replacement should own all three channels")
+			assert.EqualValues(t, 1, rejected.Load(), "a single refused upgrade should trigger repacking")
+			require.NoError(t, m.FlushChannels(t.Context()), "the packed configuration must be stable")
+			assert.Same(t, conns[0], m.snapshotManagedConnections(ws)[0], "an identical refresh should preserve the replacement")
+		})
+	})
+
+	for _, tc := range []struct {
+		name        string
+		limit       int
+		persistent  bool
+		wantSockets int
+	}{
+		{name: "full sockets stay live", limit: 1, wantSockets: 2},
+		{name: "another refused upgrade leaves siblings live", limit: 4, persistent: true, wantSockets: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				url, dialer, _ := newConnectionCountingServer(t)
+				m := newRetryTestManager(t, true, url, dialer)
+				ws := m.connectionManager[0]
+				ws.setup.MaxSubscriptions = tc.limit
+				desired := subscription.List{{Channel: "one"}, {Channel: "two"}, {Channel: "three"}}
+				for _, sub := range desired[:2] {
+					require.NoError(t, m.createConnectAndSubscribe(t.Context(), ws, subscription.List{sub}, false), "the original socket must connect")
+				}
+				defer cleanupManagedConnectionReaders(t, m, ws)
+				ws.setup.Connector = func(context.Context, Connection) error { return errUpgradeRefused }
+				repacked, err := m.repackStaticConnections(t.Context(), ws, desired)
+				assert.Equal(t, tc.persistent, repacked, "only a feasible repack may release a socket")
+				if tc.persistent {
+					require.ErrorIs(t, err, errUpgradeRefused, "the replacement refusal must reach the caller")
+				} else {
+					require.NoError(t, err, "full sockets must be left alone")
+				}
+				assert.Len(t, m.snapshotManagedConnections(ws), tc.wantSockets, "siblings should survive a refused replacement")
+				assert.NotNil(t, ws.subscriptions.Get(desired[1]), "the second channel should stay subscribed")
+			})
+		})
+	}
+}
+
 func TestScaleConnectionsToSubscriptions(t *testing.T) {
 	t.Parallel()
 
