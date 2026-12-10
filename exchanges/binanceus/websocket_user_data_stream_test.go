@@ -28,8 +28,9 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
-// userDataStreamVenue answers User Data Stream requests as Binance.US does, failing the first failures subscriptions,
-// and records each method's requests
+// userDataStreamVenue answers User Data Stream requests with the documented result shapes on success, failing the first
+// failures subscriptions and listing subscriptions 0 and 1 whatever it has received, and counts each method's requests,
+// keeping the parameters of subscriptions and unsubscriptions
 type userDataStreamVenue struct {
 	mu       sync.Mutex
 	failures int
@@ -359,13 +360,42 @@ func TestSubscribeUserDataStream(t *testing.T) {
 
 	t.Run("draws on the User Data Stream subscription limit", func(t *testing.T) {
 		t.Parallel()
-		venue := new(userDataStreamVenue)
-		ex := newUserDataTestExchange(t, venue)
-		ex.SetCredentials(&accounts.Credentials{Key: "mock-api-key", Secret: "mock-api-secret"})
-		request.WithLimiter(request.RateLimitDefinitions{userDataStreamSubscriptionRate: newRateLimits()[userDataStreamSubscriptionRate]})(ex.Requester)
-		_, err := ex.subscribeUserDataStream(t.Context(), ex.wsAPI.get())
-		assert.NoError(t, err, "subscribeUserDataStream should rate limit the subscription on the User Data Stream subscription limit")
-		assert.Equal(t, 1, venue.count("userDataStream.subscribe.signature"), "subscribeUserDataStream should send the subscription")
+		other := &accounts.Credentials{Key: "other-api-key", Secret: "other-api-secret"}
+		// Binance.US allows one active subscription per account on a connection, so the two subscriptions are for
+		// different accounts; nil subscribes the configured account
+		for _, tc := range []struct {
+			name          string
+			first, second *accounts.Credentials
+		}{
+			{name: "the configured account's subscription", second: other},
+			{name: "another account's subscription", first: other},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				for _, deadline := range requestDeadlines {
+					t.Run(deadline.name, func(t *testing.T) {
+						t.Parallel()
+						ctx := deadline.noWaitContext(t)
+						withCredentials := func(creds *accounts.Credentials) context.Context {
+							if creds == nil {
+								return ctx
+							}
+							return accounts.DeployCredentialsToContext(ctx, creds)
+						}
+						venue := new(userDataStreamVenue)
+						ex := newUserDataTestExchange(t, venue)
+						ex.SetCredentials(&accounts.Credentials{Key: "mock-api-key", Secret: "mock-api-secret"})
+						requireOneDrawn := limitToTwoRequests(t, ex, userDataStreamSubscriptionRate)
+						_, err := ex.subscribeUserDataStream(withCredentials(tc.first), ex.wsAPI.get())
+						require.NoError(t, err, "subscribeUserDataStream must not error on the User Data Stream subscription limit")
+						requireOneDrawn(t)
+						_, err = ex.subscribeUserDataStream(withCredentials(tc.second), ex.wsAPI.get())
+						assert.ErrorIs(t, err, request.ErrDelayNotAllowed, "subscribeUserDataStream should draw on the User Data Stream subscription limit")
+						assert.Equal(t, 1, venue.count("userDataStream.subscribe.signature"), "subscribeUserDataStream should send only the subscription its rate limit admits")
+					})
+				}
+			})
+		}
 	})
 
 	venue := new(userDataStreamVenue)

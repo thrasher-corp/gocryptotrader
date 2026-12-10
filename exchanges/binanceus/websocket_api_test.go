@@ -39,6 +39,7 @@ import (
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
 	mockws "github.com/thrasher-corp/gocryptotrader/internal/testing/websocket"
 	"github.com/thrasher-corp/gocryptotrader/types"
+	"golang.org/x/time/rate"
 )
 
 // Request securities a WebSocket API fixture records: a NONE request carries neither, a USER_STREAM request the API key
@@ -134,11 +135,11 @@ func websocketAPIFixtureResult[T any](tb testing.TB, method string, index int) T
 	return result
 }
 
-// newWebsocketTestExchange returns an exchange named after the test, so tests writing the shared ticker, order book and
-// account stores cannot collide, with the test pair enabled and credentials: the live ones in live tests that have
-// them, and placeholders otherwise, which tests against local servers and handlers sign with. Mock tests are not rate
-// limited over REST, and draw on limits of their own over the WebSocket API. Its configuration takes the name too, for a
-// websocket set up from it, whose order book manager looks books up under the configuration's name
+// newWebsocketTestExchange returns an exchange named after the test, so tests writing the shared ticker and order book
+// stores cannot collide, with BTC-USDT enabled and credentials: the live ones in live tests that have them, and
+// placeholders otherwise. In mock tests its REST and signed WebSocket API requests are not rate limited, and websockets
+// set up from it afterwards carry its private limits. Its configuration takes the name too, for a websocket set up from
+// it, whose order book manager looks books up under the configuration's name
 func newWebsocketTestExchange(tb testing.TB) *Exchange {
 	tb.Helper()
 	ex := new(Exchange)
@@ -154,8 +155,8 @@ func newWebsocketTestExchange(tb testing.TB) *Exchange {
 	}
 	if mockTests {
 		require.NoError(tb, ex.DisableRateLimiter(), "DisableRateLimiter must not error")
-		// A websocket set up from the exchange limits WebSocket API requests itself, so mock tests running in parallel
-		// would otherwise queue on the limits every instance shares
+		// A websocket set up from the exchange limits unsigned WebSocket API requests itself, so mock tests running in
+		// parallel would otherwise queue on the limits every instance shares
 		request.WithLimiter(newRateLimits())(ex.Requester)
 	}
 	pair := currency.NewBTCUSDT()
@@ -231,6 +232,60 @@ func assertWebsocketAPIDrawsOnOwnLimits(t *testing.T, ex *Exchange, received fun
 	assert.ErrorIs(t, err, request.ErrDelayNotAllowed, "the connection's request should draw on the exchange's order limiter")
 	assert.ErrorIs(t, <-requesterErr, request.ErrDelayNotAllowed, "the exchange's order limiter should refuse the pair")
 	assert.Zero(t, received(), "a refused request should not reach the venue")
+}
+
+// limitToTwoRequests rebuilds in place the limits ex's requester shares with a websocket set up from ex, so that the
+// pool epl draws on holds two of epl's requests' weight and refills a token an hour while the other pools admit nothing,
+// and enables the requester's rate limiter in mock tests. The check it returns, run long before a token refills,
+// requires the requests sent since to have drawn exactly one of epl's requests' weight on the pool. It then refills the
+// pool a request's weight every ten seconds, so that if a request sent straight after the check waits on its limit
+// instead of being refused, it is admitted about ten seconds later and reaches the server rather than stalling the test
+func limitToTwoRequests(tb testing.TB, ex *Exchange, epl request.EndpointLimit) (requireOneDrawn func(testing.TB)) {
+	tb.Helper()
+	definitions := ex.Requester.GetRateLimiterDefinitions()
+	pool := definitions[epl]
+	refilling := rate.NewLimiter(rate.Every(time.Hour), 2*int(pool.Weight()))
+	empty := rate.NewLimiter(0, 0)
+	for e, limiter := range definitions {
+		switch {
+		case limiter.SharesBudgetWith(pool):
+			definitions[e] = request.GetRateLimiterWithWeight(refilling, limiter.Weight())
+		case limiter != nil:
+			definitions[e] = request.GetRateLimiterWithWeight(empty, limiter.Weight())
+		}
+	}
+	if mockTests {
+		require.NoError(tb, ex.EnableRateLimiter(), "EnableRateLimiter must not error")
+	}
+	return func(tb testing.TB) {
+		tb.Helper()
+		noWait := request.WithDelayNotAllowed(tb.Context())
+		require.NoError(tb, definitions[epl].RateLimit(noWait), "the requests must have drawn no more than one request's weight on the endpoint's pool")
+		require.ErrorIs(tb, request.GetRateLimiterWithWeight(refilling, 1).RateLimit(noWait), request.ErrDelayNotAllowed, "the requests must have drawn no less than one request's weight on the endpoint's pool")
+		refilling.SetLimit(rate.Every(10 * time.Second / time.Duration(pool.Weight())))
+	}
+}
+
+// requestDeadline is a deadline a caller's request may carry, none when timeout is 0
+type requestDeadline struct {
+	name    string
+	timeout time.Duration
+}
+
+// requestDeadlines are the deadlines the draw rows' requests carry: callers' requests may carry one or none, and the
+// limiter refuses a wait past a deadline
+var requestDeadlines = []requestDeadline{{name: "without a deadline"}, {name: "with a deadline", timeout: time.Minute}}
+
+// noWaitContext returns a context with d's deadline that does not let a request wait on its limit
+func (d requestDeadline) noWaitContext(tb testing.TB) context.Context {
+	tb.Helper()
+	ctx := request.WithDelayNotAllowed(tb.Context())
+	if d.timeout == 0 {
+		return ctx
+	}
+	ctx, cancel := context.WithTimeout(ctx, d.timeout)
+	tb.Cleanup(cancel)
+	return ctx
 }
 
 // useMockWebsocket serves a connection's setup from a local server answering each message with mock
@@ -502,7 +557,7 @@ func callHeldAtRateLimit(ctx context.Context, t *testing.T, ex *Exchange, call f
 }
 
 // assertSignedBy checks that a SIGNED WebSocket API request's parameters carry creds' API key, a signature with its
-// secret over every other parameter and a timestamp taken no earlier than notBefore
+// secret over every other parameter and a millisecond timestamp no earlier than notBefore's millisecond
 func assertSignedBy(t *testing.T, params map[string]string, creds *accounts.Credentials, notBefore time.Time) {
 	t.Helper()
 	unsigned := maps.Clone(params)
@@ -1353,12 +1408,81 @@ func TestSendSignedWebsocketAPIRequest(t *testing.T) {
 
 	t.Run("draws on the endpoint limit it is given", func(t *testing.T) {
 		t.Parallel()
-		ex := newWebsocketTestExchange(t)
-		ex.SetCredentials(&accounts.Credentials{Key: "mock-api-key", Secret: "mock-api-secret"})
-		useMockWebsocket(t, ex, ex.websocketAPIConnectionSetup(ex.Config), answerWithEmptyResult)
-		require.NoError(t, ex.Websocket.Connect(t.Context()), "Connect must not error")
-		request.WithLimiter(request.RateLimitDefinitions{queryOrderRate: newRateLimits()[queryOrderRate]})(ex.Requester)
-		assert.NoError(t, ex.SendSignedWebsocketAPIRequest(t.Context(), queryOrderRate, "order.status", nil, nil), "SendSignedWebsocketAPIRequest should draw on the endpoint limit it is given")
+		orderResult := func() any { return new(*TradeOrderResponse) }
+		oneCancelsTheOtherResult := func() any { return new(*OneCancelsTheOtherOrderResponse) }
+		openOrdersResult := func() any { return new([]TradeOrderResponse) }
+		for _, tc := range []struct {
+			name      string
+			epl       request.EndpointLimit
+			method    string
+			params    url.Values
+			newResult func() any
+		}{
+			{name: "order query by order ID", epl: queryOrderRate, method: "order.status", params: url.Values{"symbol": {"BTCUSDT"}, "orderId": {"1"}}, newResult: orderResult},
+			{name: "order query by client order ID", epl: queryOrderRate, method: "order.status", params: url.Values{"symbol": {"BTCUSDT"}, "origClientOrderId": {"myOrder1"}}, newResult: orderResult},
+			{name: "order query by both IDs", epl: queryOrderRate, method: "order.status", params: url.Values{"symbol": {"BTCUSDT"}, "orderId": {"1"}, "origClientOrderId": {"myOrder1"}}, newResult: orderResult},
+			{name: "a cancellation's order lookup by order ID", epl: cancelLookupRate, method: "order.status", params: url.Values{"symbol": {"BTCUSDT"}, "orderId": {"1"}}, newResult: orderResult},
+			{name: "a cancellation's order lookup by client order ID", epl: cancelLookupRate, method: "order.status", params: url.Values{"symbol": {"BTCUSDT"}, "origClientOrderId": {"myOrder1"}}, newResult: orderResult},
+			{name: "order placement", epl: orderRate, method: "order.place", params: url.Values{"symbol": {"BTCUSDT"}, "side": {"BUY"}, "type": {"MARKET"}, "quoteOrderQty": {"25"}, "newClientOrderId": {"gct-market-1"}, "newOrderRespType": {"FULL"}}, newResult: func() any { return new(*NewOrderResponse) }},
+			{name: "one-cancels-the-other order placement", epl: oneCancelsTheOtherOrderRate, method: "orderList.place", params: url.Values{"symbol": {"BTCUSDT"}, "side": {"SELL"}, "quantity": {"0.002"}, "price": {"80000"}, "stopPrice": {"70000"}, "stopLimitPrice": {"69900"}, "stopLimitTimeInForce": {"GTC"}, "listClientOrderId": {"gct-oco-1"}}, newResult: oneCancelsTheOtherResult},
+			{name: "one-cancels-the-other order placement with a trailing delta", epl: oneCancelsTheOtherOrderRate, method: "orderList.place", params: url.Values{"symbol": {"BTCUSDT"}, "side": {"SELL"}, "quantity": {"0.002"}, "price": {"80000"}, "trailingDelta": {"100"}}, newResult: oneCancelsTheOtherResult},
+			{name: "every symbol's open orders", epl: openOrdersAllRate, method: "openOrders.status", params: url.Values{}, newResult: openOrdersResult},
+			{name: "every symbol's open orders listed to cancel them", epl: cancelAllListingRate, method: "openOrders.status", params: url.Values{}, newResult: openOrdersResult},
+			{name: "account information without parameters", epl: accountInformationRate, method: "account.status", newResult: func() any { return new(*AccountResponse) }},
+			{name: "order test without a result", epl: defaultRate, method: "order.test", params: url.Values{"symbol": {"BTCUSDT"}, "side": {"SELL"}, "type": {"LIMIT"}, "timeInForce": {"GTC"}, "quantity": {"0.001"}, "price": {"80000"}}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				fixtures, err := loadWebsocketAPIFixtures()
+				require.NoError(t, err, "loadWebsocketAPIFixtures must not error")
+				// No fixture records a single-ID order.status success or every symbol's open orders, so each request of the
+				// case's method is answered with that method's first recorded success
+				var recorded json.RawMessage
+				for _, f := range fixtures[tc.method] {
+					if len(f.Error) == 0 {
+						recorded = f.Result
+						break
+					}
+				}
+				require.NotNilf(t, recorded, "%s must have a recorded success", tc.method)
+				for _, deadline := range requestDeadlines {
+					t.Run(deadline.name, func(t *testing.T) {
+						t.Parallel()
+						ctx := deadline.noWaitContext(t)
+						var result any
+						if tc.newResult != nil {
+							result = tc.newResult()
+						}
+						ex := newLocalTestExchange(t)
+						ex.SetCredentials(&accounts.Credentials{Key: "mock-api-key", Secret: "mock-api-secret"})
+						var received atomic.Int32
+						useMockWebsocket(t, ex, ex.websocketAPIConnectionSetup(ex.Config), func(tb testing.TB, msg []byte, w *gws.Conn) error {
+							tb.Helper()
+							var req WebsocketAPIRequest
+							if err := json.Unmarshal(msg, &req); err != nil {
+								return err
+							}
+							if req.Method != tc.method {
+								return answerWithEmptyResult(tb, msg, w)
+							}
+							received.Add(1)
+							resp, err := json.Marshal(map[string]any{"id": req.ID, "status": http.StatusOK, "result": recorded})
+							if err != nil {
+								return err
+							}
+							return w.WriteMessage(gws.TextMessage, resp)
+						})
+						require.NoError(t, ex.Websocket.Connect(t.Context()), "Connect must not error")
+						requireOneDrawn := limitToTwoRequests(t, ex, tc.epl)
+						require.NoError(t, ex.SendSignedWebsocketAPIRequest(ctx, tc.epl, tc.method, tc.params, result), "SendSignedWebsocketAPIRequest must not error on the endpoint limit it is given")
+						requireOneDrawn(t)
+						err := ex.SendSignedWebsocketAPIRequest(ctx, tc.epl, tc.method, tc.params, result)
+						assert.ErrorIs(t, err, request.ErrDelayNotAllowed, "SendSignedWebsocketAPIRequest should draw on the endpoint limit it is given")
+						assert.EqualValues(t, 1, received.Load(), "only the admitted request should reach the server")
+					})
+				}
+			})
+		}
 	})
 
 	refuseAccountStatus := func(tb testing.TB, msg []byte, w *gws.Conn) error {
@@ -1543,6 +1667,8 @@ func TestSignWebsocketAPIParams(t *testing.T) {
 		params := map[string]string{"symbol": "BTCUSDT"}
 		require.NoError(t, signWebsocketAPIParams(&accounts.Credentials{Key: "account-a-key", Secret: "account-a-secret"}, params), "signWebsocketAPIParams must not error")
 		other := &accounts.Credentials{Key: "account-b-key", Secret: "account-b-secret"}
+		// Signing again a few milliseconds later sets a timestamp kept from the first signature apart
+		time.Sleep(2 * time.Millisecond)
 		signing := time.Now()
 		require.NoError(t, signWebsocketAPIParams(other, params), "signWebsocketAPIParams must not error signing again")
 		assertSignedBy(t, params, other, signing)

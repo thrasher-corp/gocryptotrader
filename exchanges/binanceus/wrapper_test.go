@@ -64,7 +64,8 @@ func routedTestExchange(t *testing.T, routes map[string]http.HandlerFunc) *Excha
 	})
 }
 
-// reply returns a handler answering every request with body, after checking its query when exp is not nil
+// reply returns a handler answering every request with body, after checking its query, less any timestamp, signature
+// and recvWindow, against exp when exp is not nil
 func reply(t *testing.T, exp url.Values, body string) http.HandlerFunc {
 	t.Helper()
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -79,8 +80,8 @@ func reply(t *testing.T, exp url.Values, body string) http.HandlerFunc {
 	}
 }
 
-// replyInTurn returns a handler answering its requests with bodies in turn, and any later ones with the last, after
-// checking each query when exp is not nil
+// replyInTurn, given at least one body, returns a handler answering its requests with bodies in turn, and any later
+// ones with the last, after checking each query as reply does when exp is not nil
 func replyInTurn(t *testing.T, exp url.Values, bodies ...string) http.HandlerFunc {
 	t.Helper()
 	var requests atomic.Int32

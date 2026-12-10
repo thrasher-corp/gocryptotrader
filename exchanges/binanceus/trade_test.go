@@ -16,8 +16,8 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
-// signedQuery returns a signed request's query without its timestamp and signature, which change every request, after
-// checking they and the default receive window were sent
+// signedQuery returns a signed request's query without any timestamp, signature or recvWindow, after checking its
+// first timestamp and signature are not empty and its first recvWindow is the default receive window
 func signedQuery(t *testing.T, r *http.Request) url.Values {
 	t.Helper()
 	q := r.URL.Query()

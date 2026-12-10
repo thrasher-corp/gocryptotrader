@@ -99,9 +99,10 @@ func recordedSnapshot(tb testing.TB, ex *Exchange) func(context.Context, currenc
 	}
 }
 
-// streamsMock answers stream subscription requests as Binance.US does, with a null result, or with an error object for
-// streams named "fail"; one for streams named "noresult" is answered without a result, and one for streams named
-// "silent" is not answered
+// streamsMock answers stream subscription requests with a null result, as Binance.US does. It checks each stream name
+// in turn: one containing "fail" makes the result an error object and the check moves on; otherwise one containing
+// "noresult" has the request answered at once without a result, and otherwise one containing "silent" has it left
+// unanswered
 func streamsMock(tb testing.TB, msg []byte, w *gws.Conn) error {
 	tb.Helper()
 	var req WebsocketPayloadRequest
@@ -131,7 +132,7 @@ func TestWebsocketManagerSetup(t *testing.T) {
 	assert.Equal(t, maxStreamsPerConnection, setup.MaxWebsocketSubscriptionsPerConnection, "MaxWebsocketSubscriptionsPerConnection should be the most streams a connection carries")
 	assert.True(t, setup.InvalidateOrderbooksOnShutdown, "InvalidateOrderbooksOnShutdown should be set, as UpdateOrderbook defers to the books the streams load")
 
-	t.Run("test exchanges' websockets draw on limits of their own in mock tests and on the shared ones live", func(t *testing.T) {
+	t.Run("newWebsocketTestExchange's websocket setups carry limits of their own in mock tests and the shared ones live", func(t *testing.T) {
 		t.Parallel()
 		first, second := newWebsocketTestExchange(t), newWebsocketTestExchange(t)
 		definitions := first.websocketManagerSetup(first.Config).RateLimitDefinitions
@@ -1293,8 +1294,8 @@ func TestChannelName(t *testing.T) {
 	}
 }
 
-// newSubscriptionTestExchange returns an exchange connected to a local stream server answering subscriptions with
-// streamsMock, without subscriptions, its stream connection's setup changed by each of modify
+// newSubscriptionTestExchange returns an exchange and its connected stream connection, whose setup it gives a generator
+// for one btcusdt@trade subscription, passes to each of modify in order, then points at a local streamsMock server
 func newSubscriptionTestExchange(t *testing.T, modify ...func(*websocket.ConnectionSetup)) (*Exchange, websocket.Connection) {
 	t.Helper()
 	ex := newLocalTestExchange(t)

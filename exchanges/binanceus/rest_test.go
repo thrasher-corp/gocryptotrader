@@ -46,8 +46,8 @@ var (
 	spotTradablePair currency.Pair
 )
 
-// newTestServerExchange returns an exchange named after the test whose REST requests go to handler, signed with
-// placeholder credentials and without rate limiting
+// newTestServerExchange returns an exchange named after the test whose REST requests go to handler through
+// capRequests without rate limiting, with placeholder credentials for the requests it signs
 func newTestServerExchange(t *testing.T, handler http.HandlerFunc) *Exchange {
 	t.Helper()
 	ex := new(Exchange)
