@@ -170,11 +170,12 @@ type ManagerSetup struct {
 // knows of all subscriptions for each connection. Each connection will have its own subscription
 // store to track subscriptions made on that specific connection.
 type websocket struct {
-	setup         *ConnectionSetup
-	subscriptions *subscription.Store
-	connections   []Connection
-	downSince     time.Time
-	retry         bool // A transport or setup failure left some connections to establish. Protected by Manager.m.
+	setup             *ConnectionSetup
+	subscriptions     *subscription.Store
+	connections       []Connection
+	downSince         time.Time
+	lostSubscriptions *subscription.Store // Records only the subscriptions on sockets reported lost. Protected by Manager.m.
+	retry             bool                // A transport or setup failure left some connections to establish. Protected by Manager.m.
 }
 
 var globalReporter Reporter
@@ -608,13 +609,13 @@ func (m *Manager) connect(ctx context.Context) error {
 	}
 
 	m.setState(connectedState)
-	m.reportConnectionsRestored(ctx)
 	return errs
 }
 
 // connectSetup opens the missing batches for one endpoint. Regenerating subscriptions on retry
 // honours configuration changes while the endpoint was down and preserves live sibling batches.
 func (m *Manager) connectSetup(ctx context.Context, ws *websocket) error {
+	recovering := ws.retry
 	ws.retry = true
 	var subs subscription.List
 	var errs error
@@ -630,9 +631,20 @@ func (m *Manager) connectSetup(ctx context.Context, ws *websocket) error {
 			}
 			errs = err
 		}
+		defer m.reportConnectionsRestored(ctx, ws, ws.matchLostSubscriptions(subs), err != nil)
+		if recovering && err == nil {
+			_, obsolete := ws.subscriptions.Diff(subs)
+			if len(obsolete) > 0 {
+				if err := m.scaleConnectionsToSubscriptions(ctx, ws, subs); err != nil {
+					return err
+				}
+				ws.retry = false
+				return nil
+			}
+		}
 		subs = ws.subscriptions.Missing(subs)
 		if len(subs) == 0 {
-			ws.retry = false
+			ws.retry = errors.Is(errs, ErrSubscriptionDeferred)
 			return errs
 		}
 	}
@@ -648,12 +660,13 @@ func (m *Manager) connectSetup(ctx context.Context, ws *websocket) error {
 			}
 		}
 		ws.retry = false
+		m.reportConnectionsRestored(ctx, ws, nil, false)
 		return nil
 	case ws.setup.Subscriber == nil:
 		return errWebsocketSubscriberUnset
 	}
 
-	ws.retry = false
+	ws.retry = errors.Is(errs, ErrSubscriptionDeferred)
 	remaining, err := m.absorbTrackableSubscriptionsAndValidate(ctx, ws, subs)
 	if err != nil {
 		return common.AppendError(errs, err)
@@ -719,39 +732,47 @@ func (m *Manager) repairManagedConnections(ctx context.Context, retryPending boo
 		return nil
 	}
 	var errs error
-	var pending []*websocket
-	for _, ws := range m.snapshotConnectionManager() {
-		repair := ws.retry && retryPending
-		var lost ConnectionLost
-		for _, conn := range m.snapshotManagedConnections(ws) {
-			c, ok := conn.(*connection)
-			if !ok || c.IsConnected() {
-				continue
+	setups := m.snapshotConnectionManager()
+	pending := make(map[*websocket]bool)
+	scan := func() {
+		for _, ws := range setups {
+			repair := ws.retry && retryPending
+			var lost ConnectionLost
+			for _, conn := range m.snapshotManagedConnections(ws) {
+				c, ok := conn.(*connection)
+				if !ok || c.IsConnected() {
+					continue
+				}
+				if cause := c.fault.Load(); cause != nil {
+					lost.Err = common.AppendError(lost.Err, *cause)
+				} else {
+					lost.Err = common.AppendError(lost.Err, errConnectionFault)
+				}
+				held, err := m.retireConnection(ws, conn)
+				lost.Subscriptions = append(lost.Subscriptions, held...)
+				errs = common.AppendError(errs, err)
+				ws.retry = true
+				repair = true
 			}
-			if cause := c.fault.Load(); cause != nil {
-				lost.Err = common.AppendError(lost.Err, *cause)
-			} else {
-				lost.Err = common.AppendError(lost.Err, errConnectionFault)
+			if lost.Err != nil {
+				if ws.downSince.IsZero() {
+					ws.downSince = time.Now()
+					ws.lostSubscriptions = subscription.NewStore()
+				}
+				for _, sub := range ws.lostSubscriptions.Missing(lost.Subscriptions) {
+					errs = common.AppendError(errs, ws.lostSubscriptions.Add(sub))
+				}
+				lost.URL, lost.MessageFilter = ws.setup.URL, ws.setup.MessageFilter
+				if err := m.DataHandler.Send(ctx, lost); err != nil {
+					log.Errorf(log.WebsocketMgr, "%s websocket: reporting connection down: %s", m.exchangeName, err)
+				}
 			}
-			held, err := m.retireConnection(ws, conn)
-			lost.Subscriptions = append(lost.Subscriptions, held...)
-			errs = common.AppendError(errs, err)
-			ws.retry = true
-			repair = true
-		}
-		if lost.Err != nil {
-			if ws.downSince.IsZero() {
-				ws.downSince = time.Now()
+			if repair {
+				pending[ws] = true
 			}
-			lost.URL, lost.MessageFilter = ws.setup.URL, ws.setup.MessageFilter
-			if err := m.DataHandler.Send(ctx, lost); err != nil {
-				log.Errorf(log.WebsocketMgr, "%s websocket: reporting connection down: %s", m.exchangeName, err)
-			}
-		}
-		if repair {
-			pending = append(pending, ws)
 		}
 	}
+	scan()
 	if len(pending) == 0 {
 		return nil
 	}
@@ -764,13 +785,16 @@ func (m *Manager) repairManagedConnections(ctx context.Context, retryPending boo
 		if session != m.ShutdownC || !m.IsEnabled() || !m.IsConnected() {
 			return errs
 		}
+		scan() // Include faults that arrived while preparing the connections.
 	}
-	for _, ws := range pending {
+	for _, ws := range setups {
+		if !pending[ws] {
+			continue
+		}
 		if err := m.connectSetup(ctx, ws); err != nil {
 			errs = common.AppendError(errs, fmt.Errorf("%s websocket [%s, filter %v]: %w", m.exchangeName, ws.setup.URL, ws.setup.MessageFilter, err))
 		}
 	}
-	m.reportConnectionsRestored(ctx)
 	if errs != nil {
 		m.connectionManagerMu.RLock()
 		empty := len(m.connections) == 0
@@ -782,65 +806,90 @@ func (m *Manager) repairManagedConnections(ctx context.Context, retryPending boo
 	return errs
 }
 
-// reportConnectionsLost marks every setup that has connections down.
-// Informs DataHandler consumers of the outage.
+// reportConnectionsLost reports the single-connection websocket down once per outage.
 func (m *Manager) reportConnectionsLost(ctx context.Context, reason error) {
-	var reports []ConnectionLost
-	now := time.Now()
 	m.connectionManagerMu.Lock()
-	if m.useMultiConnectionManagement {
-		for _, ws := range m.connectionManager {
-			if ws == nil || ws.setup == nil || len(ws.connections) == 0 || !ws.downSince.IsZero() {
-				continue
-			}
-			ws.downSince = now
-			reports = append(reports, ConnectionLost{
-				URL:           ws.setup.URL,
-				MessageFilter: ws.setup.MessageFilter,
-				Subscriptions: ws.subscriptions.List(),
-				Err:           reason,
-			})
-		}
-	} else if m.downSince.IsZero() {
-		m.downSince = now
-		reports = append(reports, ConnectionLost{
-			URL:           m.defaultURL,
-			Subscriptions: m.subscriptions.List(),
-			Err:           reason,
-		})
+	if !m.downSince.IsZero() {
+		m.connectionManagerMu.Unlock()
+		return
+	}
+	m.downSince = time.Now()
+	report := ConnectionLost{
+		URL:           m.defaultURL,
+		Subscriptions: m.subscriptions.List(),
+		Err:           reason,
 	}
 	m.connectionManagerMu.Unlock()
-
-	for _, report := range reports {
-		if err := m.DataHandler.Send(ctx, report); err != nil {
-			log.Errorf(log.WebsocketMgr, "%v websocket: reporting connection down: %s", m.exchangeName, err)
-		}
+	if err := m.DataHandler.Send(ctx, report); err != nil {
+		log.Errorf(log.WebsocketMgr, "%v websocket: reporting connection down: %s", m.exchangeName, err)
 	}
 }
 
-// reportConnectionsRestored reports every lost setup that has connections again.
-// Informs DataHandler consumers of the restoration.
-func (m *Manager) reportConnectionsRestored(ctx context.Context) {
-	now := time.Now()
-	var reports []ConnectionRestored
-	m.connectionManagerMu.Lock()
-	for _, ws := range m.connectionManager {
-		if ws == nil || ws.setup == nil || ws.downSince.IsZero() || ws.retry || len(ws.connections) == 0 {
+// matchLostSubscriptions pairs lost subscriptions with their replacements before subscribing.
+// Some exchanges replace the generated key with one that identifies the new socket.
+func (ws *websocket) matchLostSubscriptions(desired subscription.List) map[*subscription.Subscription]*subscription.Subscription {
+	if ws.lostSubscriptions.Len() == 0 {
+		return nil
+	}
+	matched := make(map[*subscription.Subscription]*subscription.Subscription)
+	for _, sub := range desired {
+		if lost := ws.lostSubscriptions.Get(sub); lost != nil {
+			matched[lost] = sub
+		}
+	}
+	return matched
+}
+
+// reportConnectionsRestored pairs a managed setup's loss with the subscriptions that actually returned.
+// A partial generator cannot tell us which of the lost subscriptions the operator has disabled.
+func (m *Manager) reportConnectionsRestored(ctx context.Context, ws *websocket, desired map[*subscription.Subscription]*subscription.Subscription, partial bool) {
+	if ws.downSince.IsZero() {
+		return
+	}
+	conns := m.snapshotManagedConnections(ws)
+	if len(conns) == 0 || slices.ContainsFunc(conns, func(conn Connection) bool {
+		c, ok := conn.(*connection)
+		return ok && !c.IsConnected()
+	}) {
+		return
+	}
+	var restored, missing subscription.List
+	for _, lost := range ws.lostSubscriptions.List() {
+		replacement := desired[lost]
+		if replacement == nil {
+			if partial {
+				missing = append(missing, lost)
+			}
 			continue
 		}
-		reports = append(reports, ConnectionRestored{
-			URL:           ws.setup.URL,
-			MessageFilter: ws.setup.MessageFilter,
-			Subscriptions: ws.subscriptions.List(),
-			Downtime:      now.Sub(ws.downSince),
-		})
-		ws.downSince = time.Time{}
-	}
-	m.connectionManagerMu.Unlock()
-	for _, report := range reports {
-		if err := m.DataHandler.Send(ctx, report); err != nil {
-			log.Errorf(log.WebsocketMgr, "%v websocket: reporting connection up: %s", m.exchangeName, err)
+		if sub := ws.subscriptions.Get(replacement); sub != nil {
+			restored = append(restored, sub)
+		} else {
+			missing = append(missing, lost)
 		}
+	}
+	if len(restored) == 0 && len(missing) != 0 {
+		return
+	}
+	report := ConnectionRestored{
+		URL:           ws.setup.URL,
+		MessageFilter: ws.setup.MessageFilter,
+		Subscriptions: restored,
+		Downtime:      time.Since(ws.downSince),
+	}
+	if len(missing) == 0 {
+		ws.downSince = time.Time{}
+		ws.lostSubscriptions = nil
+	} else {
+		remaining, err := subscription.NewStoreFromList(missing)
+		if err != nil {
+			log.Errorf(log.WebsocketMgr, "%s websocket: recording outstanding subscriptions: %s", m.exchangeName, err)
+			return
+		}
+		ws.lostSubscriptions = remaining
+	}
+	if err := m.DataHandler.Send(ctx, report); err != nil {
+		log.Errorf(log.WebsocketMgr, "%v websocket: reporting connection up: %s", m.exchangeName, err)
 	}
 }
 

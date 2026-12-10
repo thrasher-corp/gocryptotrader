@@ -16,7 +16,9 @@ var (
 	ErrSubscriptionFailure = errors.New("subscription failure")
 	// ErrSubscriptionPartial reports degraded multi-connection generation. Returned
 	// subscriptions must remain complete for removals because refresh treats the list as authoritative.
-	ErrSubscriptionPartial     = errors.New("partial subscription generation")
+	ErrSubscriptionPartial = errors.New("partial subscription generation")
+	// ErrSubscriptionDeferred requests another preparation and generation pass for a managed setup.
+	ErrSubscriptionDeferred    = fmt.Errorf("%w: subscriptions awaiting preparation", ErrSubscriptionPartial)
 	ErrSubscriptionsNotAdded   = errors.New("subscriptions not added")
 	ErrSubscriptionsNotRemoved = errors.New("subscriptions not removed")
 )
@@ -401,9 +403,6 @@ func (m *Manager) flushChannels(ctx context.Context) error {
 		return m.updateChannelSubscriptions(ctx, m.subscriptions, newSubs)
 	}
 
-	// A flush can connect a setup that a reconnect left without connections after an outage
-	defer m.reportConnectionsRestored(ctx)
-
 	var subscriptionError error
 	for _, ws := range m.snapshotConnectionManager() {
 		if ws.setup.SubscriptionsNotRequired {
@@ -411,6 +410,8 @@ func (m *Manager) flushChannels(ctx context.Context) error {
 		}
 
 		newSubs, err := ws.setup.GenerateSubscriptions(ctx)
+		deferred := errors.Is(err, ErrSubscriptionDeferred)
+		ws.retry = ws.retry || deferred
 		if err != nil {
 			subscriptionError = common.AppendError(subscriptionError, fmt.Errorf("[%s]: %w", ws.setup.URL, err))
 			if !errors.Is(err, ErrSubscriptionPartial) {
@@ -423,12 +424,15 @@ func (m *Manager) flushChannels(ctx context.Context) error {
 			continue
 		}
 
-		if err := m.scaleConnectionsToSubscriptions(ctx, ws, newSubs); err != nil {
-			ws.retry = ws.retry || errors.Is(err, common.ErrFatal)
-			subscriptionError = common.AppendError(subscriptionError, fmt.Errorf("[%s]: %w", ws.setup.URL, err))
+		recovering := ws.matchLostSubscriptions(newSubs)
+		scaleErr := m.scaleConnectionsToSubscriptions(ctx, ws, newSubs)
+		m.reportConnectionsRestored(ctx, ws, recovering, err != nil)
+		if scaleErr != nil {
+			ws.retry = ws.retry || errors.Is(scaleErr, common.ErrFatal)
+			subscriptionError = common.AppendError(subscriptionError, fmt.Errorf("[%s]: %w", ws.setup.URL, scaleErr))
 			continue
 		}
-		ws.retry = false // A successful refresh can complete a pending recovery before the next monitor cycle.
+		ws.retry = deferred // A successful refresh can complete a pending recovery before the next monitor cycle.
 	}
 	return subscriptionError
 }

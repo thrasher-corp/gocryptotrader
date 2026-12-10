@@ -1072,6 +1072,10 @@ func TestFlushChannels(t *testing.T) {
 					flushing.Store(true)
 					require.ErrorIs(t, ws.FlushChannels(t.Context()), tc.errIs, "FlushChannels must return the expected error")
 					flushing.Store(false)
+					if tc.droppedSubErr != nil {
+						assert.Empty(t, drainReports(ws), "a refused subscription should remain down")
+						require.NoError(t, ws.FlushChannels(t.Context()), "the next flush must restore the missing subscription")
+					}
 					require.Len(t, ws.DataHandler.C, 1, "one restore must be queued straight after the flush")
 					up := requireConnectionReport[ConnectionRestored](t, ws)
 					assert.Equal(t, "dropped", up.MessageFilter, "the flush should report the setup it reconnected")

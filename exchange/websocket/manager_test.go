@@ -69,27 +69,6 @@ func requireConnectionReport[T ConnectionLost | ConnectionRestored](t *testing.T
 	return report
 }
 
-// newReportingManager returns a multi connection manager whose first setup holds no connection, and whose other two
-// hold connections and a subscription of their own
-func newReportingManager(t *testing.T) (m *Manager, idle, first, second *websocket) {
-	t.Helper()
-	newSetup := func(name string, connections int) *websocket {
-		ws := &websocket{setup: &ConnectionSetup{URL: "wss://" + name, MessageFilter: name}, subscriptions: subscription.NewStore()}
-		for range connections {
-			ws.connections = append(ws.connections, &connection{})
-		}
-		if connections > 0 {
-			require.NoError(t, ws.subscriptions.Add(&subscription.Subscription{Channel: name}), "Add must not error")
-		}
-		return ws
-	}
-	m = NewManager()
-	m.useMultiConnectionManagement = true
-	idle, first, second = newSetup("idle", 0), newSetup("first", 2), newSetup("second", 1)
-	m.connectionManager = []*websocket{idle, first, second}
-	return m, idle, first, second
-}
-
 // drainReports returns every payload relayed so far; the report functions send before they return
 func drainReports(m *Manager) []any {
 	var reports []any
@@ -105,22 +84,6 @@ func drainReports(m *Manager) []any {
 
 func TestReportConnectionsLost(t *testing.T) {
 	t.Parallel()
-
-	t.Run("multi connection reports each setup holding connections once until restored", func(t *testing.T) {
-		t.Parallel()
-		m, _, first, second := newReportingManager(t)
-		exp := []any{
-			ConnectionLost{URL: "wss://first", MessageFilter: "first", Subscriptions: first.subscriptions.List(), Err: errDastardlyReason},
-			ConnectionLost{URL: "wss://second", MessageFilter: "second", Subscriptions: second.subscriptions.List(), Err: errDastardlyReason},
-		}
-		m.reportConnectionsLost(t.Context(), errDastardlyReason)
-		m.reportConnectionsLost(t.Context(), errDastardlyReason)
-		assert.Equal(t, exp, drainReports(m), "a loss should be reported once for each setup holding connections")
-		m.reportConnectionsRestored(t.Context())
-		drainReports(m)
-		m.reportConnectionsLost(t.Context(), errDastardlyReason)
-		assert.Equal(t, exp, drainReports(m), "a loss after a restore should be reported again")
-	})
 
 	t.Run("single connection reports the default URL once until restored", func(t *testing.T) {
 		t.Parallel()
@@ -139,41 +102,72 @@ func TestReportConnectionsLost(t *testing.T) {
 	})
 }
 
+func TestMatchLostSubscriptions(t *testing.T) {
+	t.Parallel()
+	ws := &websocket{setup: &ConnectionSetup{}, subscriptions: subscription.NewStore()}
+	configured := &subscription.Subscription{Channel: "orders"}
+	lost := &subscription.Subscription{Channel: "orders"}
+	desired := subscription.List{configured, {Channel: "new"}}
+	assert.Empty(t, ws.matchLostSubscriptions(desired), "a healthy setup should have no losses to match")
+	var err error
+	ws.lostSubscriptions, err = subscription.NewStoreFromList(subscription.List{lost})
+	require.NoError(t, err, "the setup must record the original lost subscription")
+	ws.downSince = time.Now()
+	matched := ws.matchLostSubscriptions(desired)
+	require.Equal(t, map[*subscription.Subscription]*subscription.Subscription{lost: configured}, matched, "the configured replacement must match before the exchange assigns a routing key")
+	configured.SetKey("replacement connection")
+	require.NoError(t, ws.subscriptions.Add(configured), "the replacement must be registered with its new key")
+	conn := &connection{}
+	conn.setConnectedStatus(true)
+	ws.connections = []Connection{conn}
+	m := NewManager()
+	m.reportConnectionsRestored(t.Context(), ws, matched, false)
+	up := requireConnectionReport[ConnectionRestored](t, m)
+	require.Equal(t, subscription.List{configured}, up.Subscriptions, "the report must identify the registered replacement")
+}
+
 func TestReportConnectionsRestored(t *testing.T) {
 	t.Parallel()
 
-	t.Run("reports each lost setup once it holds connections, with its own downtime", func(t *testing.T) {
+	t.Run("only restored subscriptions are reported after the missing ones return", func(t *testing.T) {
 		t.Parallel()
 		synctest.Test(t, func(t *testing.T) {
-			m, idle, first, second := newReportingManager(t)
-			m.reportConnectionsRestored(t.Context())
-			require.Empty(t, drainReports(m), "setups never lost must not be reported restored")
-			secondConnections := second.connections
-			second.connections = nil
-			m.reportConnectionsLost(t.Context(), errDastardlyReason)
-			time.Sleep(10 * time.Second)
-			second.connections = secondConnections
-			m.reportConnectionsLost(t.Context(), errDastardlyReason)
-			time.Sleep(20 * time.Second)
-			idle.connections = []Connection{&connection{}}
-			m.reportConnectionsLost(t.Context(), errDastardlyReason)
-			require.Len(t, drainReports(m), 3, "each setup must be reported lost once")
-
-			idle.connections = nil // As if its reconnect generated no subscriptions and left it without a connection
-			time.Sleep(60 * time.Second)
-			m.reportConnectionsRestored(t.Context())
-			m.reportConnectionsRestored(t.Context())
-			exp := []any{
-				ConnectionRestored{URL: "wss://first", MessageFilter: "first", Subscriptions: first.subscriptions.List(), Downtime: 90 * time.Second},
-				ConnectionRestored{URL: "wss://second", MessageFilter: "second", Subscriptions: second.subscriptions.List(), Downtime: 80 * time.Second},
-			}
-			assert.Equal(t, exp, drainReports(m), "each lost setup holding connections should be reported restored once")
-
-			idle.connections = []Connection{&connection{}}
-			time.Sleep(15 * time.Second)
-			m.reportConnectionsRestored(t.Context())
-			exp = []any{ConnectionRestored{URL: "wss://idle", MessageFilter: "idle", Subscriptions: idle.subscriptions.List(), Downtime: 75 * time.Second}}
-			assert.Equal(t, exp, drainReports(m), "a lost setup should be reported restored once it holds connections again")
+			m := NewManager()
+			all := subscription.List{{Channel: "healthy"}, {Channel: "lost"}, {Channel: "deferred"}}
+			desired, removed := all[:2], all[2]
+			ws := &websocket{setup: &ConnectionSetup{URL: "wss://orders", MessageFilter: "orders"}, subscriptions: subscription.NewStore()}
+			require.NoError(t, ws.subscriptions.Add(desired[0]), "the healthy sibling must be subscribed")
+			m.reportConnectionsRestored(t.Context(), ws, ws.matchLostSubscriptions(desired), false)
+			require.Empty(t, drainReports(m), "a setup must first be reported lost")
+			ws.downSince = time.Now()
+			var err error
+			ws.lostSubscriptions, err = subscription.NewStoreFromList(subscription.List{desired[1], removed})
+			require.NoError(t, err, "the outage must record both lost channels")
+			time.Sleep(time.Second)
+			m.reportConnectionsRestored(t.Context(), ws, ws.matchLostSubscriptions(desired), false)
+			require.Empty(t, drainReports(m), "a setup without connections must stay down")
+			route := &connection{}
+			route.setConnectedStatus(true)
+			ws.connections = []Connection{route}
+			m.reportConnectionsRestored(t.Context(), ws, ws.matchLostSubscriptions(desired), false)
+			require.Empty(t, drainReports(m), "a healthy sibling alone must not complete recovery")
+			require.NoError(t, ws.subscriptions.Add(desired[1]), "the wanted channel must return")
+			route.setConnectedStatus(false)
+			m.reportConnectionsRestored(t.Context(), ws, ws.matchLostSubscriptions(desired), false)
+			require.Empty(t, drainReports(m), "a newly faulted socket must wait for the next repair")
+			route.setConnectedStatus(true)
+			m.reportConnectionsRestored(t.Context(), ws, ws.matchLostSubscriptions(desired), true)
+			m.reportConnectionsRestored(t.Context(), ws, ws.matchLostSubscriptions(desired), true)
+			expected := ConnectionRestored{URL: ws.setup.URL, MessageFilter: "orders", Subscriptions: desired[1:], Downtime: time.Second}
+			assert.Equal(t, []any{expected}, drainReports(m), "the restored channel should be reported once while the other is unavailable")
+			require.NotNil(t, ws.lostSubscriptions.Get(removed), "partial generation must retain the missing channel")
+			time.Sleep(time.Second)
+			require.NoError(t, ws.subscriptions.Add(removed), "the last lost channel must be restored")
+			desired = all
+			m.reportConnectionsRestored(t.Context(), ws, ws.matchLostSubscriptions(desired), false)
+			m.reportConnectionsRestored(t.Context(), ws, ws.matchLostSubscriptions(desired), false)
+			expected.Subscriptions, expected.Downtime = desired[2:], 2*time.Second
+			assert.Equal(t, []any{expected}, drainReports(m), "the remaining channel should be reported once when it returns")
 		})
 	})
 }
@@ -1681,6 +1675,119 @@ func TestRetireConnection(t *testing.T) {
 func TestRepairManagedConnections(t *testing.T) {
 	t.Parallel()
 
+	t.Run("a sibling fails while preparing recovery", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			url, dialer, _ := newConnectionCountingServer(t)
+			m := newRetryTestManager(t, true, url, dialer)
+			m.trafficTimeout = time.Hour
+			ws := m.connectionManager[0]
+			ws.setup.MaxSubscriptions = 1
+			desired := subscription.List{{Channel: "orders"}, {Channel: "balances"}, {Channel: "healthy"}}
+			ws.setup.GenerateSubscriptions = func(context.Context) (subscription.List, error) { return desired, nil }
+			require.NoError(t, m.Connect(t.Context()), "all three sockets must connect")
+			original := m.snapshotManagedConnections(ws)
+			require.Len(t, original, 3, "each channel must have a separate socket")
+			prepare := make(chan struct{})
+			resume := sync.OnceFunc(func() { close(prepare) })
+			t.Cleanup(resume)
+			m.preConnect = func(context.Context) { <-prepare }
+			require.NoError(t, original[0].Shutdown(), "the orders transport must close")
+			m.ReadMessageErrors <- errConnectionFault
+			synctest.Wait()
+			first := requireConnectionReport[ConnectionLost](t, m)
+			assert.Equal(t, desired[:1], first.Subscriptions, "the initial loss should identify orders")
+			require.NoError(t, original[1].Shutdown(), "balances must lose its socket during preparation")
+			m.ReadMessageErrors <- errConnectionFault
+			resume()
+			synctest.Wait()
+			second := requireConnectionReport[ConnectionLost](t, m)
+			assert.Equal(t, desired[1:2], second.Subscriptions, "the second loss should precede any restoration")
+			up := requireConnectionReport[ConnectionRestored](t, m)
+			assert.ElementsMatch(t, desired[:2], up.Subscriptions, "one recovery should report both lost channels")
+			assert.Empty(t, drainReports(m), "the queued notification should not repeat the recovery")
+			assert.Contains(t, m.snapshotManagedConnections(ws), original[2], "the healthy socket should retain its connection")
+		})
+	})
+
+	for _, dynamic := range []bool{false, true} {
+		t.Run(fmt.Sprintf("reconcile changed configuration with dynamic unsubscription %t", dynamic), func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				url, dialer, _ := newConnectionCountingServer(t)
+				m := newRetryTestManager(t, true, url, dialer)
+				m.trafficTimeout = time.Hour
+				m.features.Unsubscribe = dynamic
+				ws := m.connectionManager[0]
+				ws.setup.MaxSubscriptions = 1
+				desired := subscription.List{{Channel: "orders"}, {Channel: "expired"}, {Channel: "healthy"}}
+				var genErr error
+				ws.setup.GenerateSubscriptions = func(context.Context) (subscription.List, error) { return desired, genErr }
+				ws.setup.Unsubscriber = func(_ context.Context, c Connection, subs subscription.List) error {
+					return m.RemoveSubscriptions(c, subs...)
+				}
+				require.NoError(t, m.Connect(t.Context()), "the original subscriptions must connect")
+				original := m.snapshotManagedConnections(ws)
+				require.Len(t, original, 3, "each subscription must hold its own socket")
+				m.m.Lock()
+				dial := ws.setup.Connector
+				ws.setup.Connector = func(context.Context, Connection) error { return errDastardlyReason }
+				m.m.Unlock()
+				require.NoError(t, original[0].Shutdown(), "orders must go offline")
+				m.ReadMessageErrors <- errConnectionFault
+				synctest.Wait()
+				down := requireConnectionReport[ConnectionLost](t, m)
+				require.Equal(t, desired[:1], down.Subscriptions, "only orders must be down")
+				m.m.Lock()
+				expired := desired[1]
+				desired[1] = &subscription.Subscription{Channel: "balances"}
+				genErr = errDastardlyReason
+				m.m.Unlock()
+				require.ErrorIs(t, m.FlushChannels(t.Context()), genErr, "the explicit flush must fail during the outage")
+				require.NotNil(t, ws.subscriptions.Get(expired), "the refused flush must leave the old subscription intact")
+				m.m.Lock()
+				genErr, ws.setup.Connector = nil, dial
+				m.m.Unlock()
+				time.Sleep(m.connectionMonitorDelay)
+				synctest.Wait()
+				assert.ElementsMatch(t, desired, ws.subscriptions.List(), "repair should apply the full current configuration")
+				assert.Nil(t, original[1].Subscriptions().Get(expired), "the retired channel should leave the connection store")
+				assert.Contains(t, m.snapshotManagedConnections(ws), original[2], "the healthy socket should remain in service")
+				up := requireConnectionReport[ConnectionRestored](t, m)
+				assert.Equal(t, down.Subscriptions, up.Subscriptions, "the new and surviving channels should be excluded from restoration")
+			})
+		})
+	}
+
+	t.Run("a deferred subscription is retried while available feeds stay connected", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			url, dialer, _ := newConnectionCountingServer(t)
+			m := newRetryTestManager(t, true, url, dialer)
+			m.trafficTimeout = time.Hour
+			ws := m.connectionManager[0]
+			desired := subscription.List{{Channel: "available"}, {Channel: "deferred"}}
+			var generations int
+			ws.setup.GenerateSubscriptions = func(context.Context) (subscription.List, error) {
+				generations++
+				if generations < 3 {
+					return desired[:1], ErrSubscriptionDeferred
+				}
+				return desired, nil
+			}
+			require.ErrorIs(t, m.Connect(t.Context()), ErrSubscriptionPartial, "available subscriptions must be established on partial generation")
+			original := m.snapshotManagedConnections(ws)
+			require.Len(t, original, 1, "the available feed must have a socket")
+			for range 3 {
+				time.Sleep(m.connectionMonitorDelay)
+				synctest.Wait()
+			}
+			assert.Equal(t, 3, generations, "the monitor should stop generating subscriptions once the missing feed is restored")
+			assert.ElementsMatch(t, desired, ws.subscriptions.List(), "both feeds should be active")
+			assert.Contains(t, m.snapshotManagedConnections(ws), original[0], "the available feed should keep its original socket")
+		})
+	})
+
 	t.Run("refused batches leave one usable empty socket across repairs", func(t *testing.T) {
 		t.Parallel()
 		synctest.Test(t, func(t *testing.T) {
@@ -1859,7 +1966,7 @@ func TestRepairManagedConnections(t *testing.T) {
 			assert.Same(t, configured[0], loss.Subscriptions[0], "the outage should carry the lost subscription")
 			assert.ErrorIs(t, loss.Err, errConnectionFault, "the report should retain the connection fault")
 			up := requireConnectionReport[ConnectionRestored](t, m)
-			assert.Len(t, up.Subscriptions, 3, "the restored setup should report its current subscriptions")
+			assert.Equal(t, loss.Subscriptions, up.Subscriptions, "restoration should name only the recovered batch")
 
 			m.ReadMessageErrors <- errConnectionFault
 			synctest.Wait()
@@ -3656,7 +3763,7 @@ func TestConnectionReports(t *testing.T) {
 		})
 	})
 
-	t.Run("restored carries current subscriptions", func(t *testing.T) {
+	t.Run("restored waits for the lost subscriptions to return", func(t *testing.T) {
 		t.Parallel()
 		synctest.Test(t, func(t *testing.T) {
 			mock, dialer := mockws.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -3712,18 +3819,19 @@ func TestConnectionReports(t *testing.T) {
 				requireConnectionReport[ConnectionLost](t, ws)
 			}
 
-			restored := make(map[string]ConnectionRestored, 2)
-			for range 2 {
-				report := requireConnectionReport[ConnectionRestored](t, ws)
-				filter, ok := report.MessageFilter.(string)
-				require.True(t, ok, "the restored report must carry the setup's message filter")
-				restored[filter] = report
-			}
-			require.Len(t, restored, 2, "the setup that failed its subscription must still be reported restored")
-			require.Len(t, restored["working"].Subscriptions, 1, "the working setup must carry its subscription")
-			assert.Equal(t, "working", restored["working"].Subscriptions[0].Channel, "the working setup should carry its subscription")
-			assert.Empty(t, restored["failing"].Subscriptions, "the restored report should carry only the subscriptions the setup holds now")
+			working := requireConnectionReport[ConnectionRestored](t, ws)
+			require.Equal(t, "working", working.MessageFilter, "only the setup with acknowledged subscriptions must be restored")
+			require.Len(t, working.Subscriptions, 1, "the working setup must carry its subscription")
+			assert.Equal(t, "working", working.Subscriptions[0].Channel, "the working setup should carry its original channel")
 			synctest.Wait()
+			requireNoConnectionReport(t, ws)
+
+			failSubscriptions.Store(false)
+			require.NoError(t, ws.FlushChannels(t.Context()), "the next flush must subscribe to the failed channel")
+			recovered := requireConnectionReport[ConnectionRestored](t, ws)
+			require.Equal(t, "failing", recovered.MessageFilter, "the later report must identify the recovered setup")
+			require.Len(t, recovered.Subscriptions, 1, "the report must carry the recovered subscription")
+			assert.Equal(t, "failing", recovered.Subscriptions[0].Channel, "the replacement should carry the original channel")
 			requireNoConnectionReport(t, ws)
 		})
 	})

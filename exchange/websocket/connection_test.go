@@ -298,20 +298,23 @@ func TestReportConnectionFault(t *testing.T) {
 		assert.Nil(t, c.fault.Load(), "legacy sockets should leave recovery to the shared monitor")
 	})
 
-	c := &connection{URL: "wss://example.invalid/private?token=test-token", readMessageErrors: make(chan error, 1), cancel: func() {}}
-	c.setConnectedStatus(true)
-	c.reportConnectionFault(errDastardlyReason)
-	c.reportConnectionFault(errTrafficTimeout)
-	require.Len(t, c.readMessageErrors, 1, "concurrent fault sources must report once")
-	err := <-c.readMessageErrors
-	require.NotNil(t, c.fault.Load(), "the managed socket must retain its first fault for recovery")
-	assert.ErrorIs(t, *c.fault.Load(), errDastardlyReason, "the recovery scan should see the original fault")
-	assert.ErrorIs(t, err, errConnectionFault, "a failed socket should request recovery")
-	assert.ErrorIs(t, err, errDastardlyReason, "the fault should preserve the original cause")
-	assert.NotContains(t, err.Error(), "test-token", "fault reporting should omit URL credentials")
-	assert.False(t, c.IsConnected(), "the failed socket should stop accepting requests")
-	c.readMessageErrors <- errDastardlyReason
-	c.setConnectedStatus(true)
-	c.reportConnectionFault(errTrafficTimeout)
-	assert.False(t, c.IsConnected(), "a full notification channel should still leave the socket available for the recovery scan")
+	t.Run("managed socket keeps its first fault and requests recovery once", func(t *testing.T) {
+		t.Parallel()
+		c := &connection{URL: "wss://example.invalid/private?token=test-token", readMessageErrors: make(chan error, 1), cancel: func() {}}
+		c.setConnectedStatus(true)
+		c.reportConnectionFault(errDastardlyReason)
+		c.reportConnectionFault(errTrafficTimeout)
+		require.Len(t, c.readMessageErrors, 1, "concurrent fault sources must report once")
+		err := <-c.readMessageErrors
+		require.NotNil(t, c.fault.Load(), "the managed socket must retain its first fault for recovery")
+		assert.ErrorIs(t, *c.fault.Load(), errDastardlyReason, "the recovery scan should see the original fault")
+		assert.ErrorIs(t, err, errConnectionFault, "a failed socket should request recovery")
+		assert.ErrorIs(t, err, errDastardlyReason, "the fault should preserve the original cause")
+		assert.NotContains(t, err.Error(), "test-token", "fault reporting should omit URL credentials")
+		assert.False(t, c.IsConnected(), "the failed socket should stop accepting requests")
+		c.readMessageErrors <- errDastardlyReason
+		c.setConnectedStatus(true)
+		c.reportConnectionFault(errTrafficTimeout)
+		assert.False(t, c.IsConnected(), "a full notification channel should still leave the socket available for the recovery scan")
+	})
 }
