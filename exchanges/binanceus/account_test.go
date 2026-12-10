@@ -42,7 +42,7 @@ func TestGetAccount(t *testing.T) {
 	result, err := e.GetAccount(t.Context())
 	require.NoError(t, err, "GetAccount must not error")
 	require.NotNil(t, result, "GetAccount must return a result")
-	if !mockTests {
+	if !mockTests || e.HTTPRecording {
 		assert.NotEmpty(t, result.AccountType, "GetAccount should return the account type")
 		return
 	}
@@ -81,7 +81,7 @@ func TestGetUserAccountStatus(t *testing.T) {
 	result, err := e.GetUserAccountStatus(t.Context())
 	require.NoError(t, err, "GetUserAccountStatus must not error")
 	require.NotNil(t, result, "GetUserAccountStatus must return a result")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &AccountStatusResponse{Message: "Order failed:Low Order fill rate! Will be reactivated after 5 minutes.", Success: true, Objects: []string{"5"}}
 		assert.Equal(t, exp, result, "GetUserAccountStatus should decode every field")
 	}
@@ -93,7 +93,7 @@ func TestGetUserAPITradingStatus(t *testing.T) {
 	result, err := e.GetUserAPITradingStatus(t.Context())
 	require.NoError(t, err, "GetUserAPITradingStatus must not error")
 	require.NotNil(t, result, "GetUserAPITradingStatus must return a result")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &APITradingStatusResponse{
 			Success: true,
 			Status: APITradingStatus{
@@ -130,7 +130,7 @@ func TestGetAssetDistributionHistory(t *testing.T) {
 	result, err := e.GetAssetDistributionHistory(t.Context(), nil)
 	require.NoError(t, err, "GetAssetDistributionHistory must not error")
 	require.NotNil(t, result, "GetAssetDistributionHistory must return a result")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &AssetDistributionHistoryResponse{
 			Rows:  []AssetDistribution{{Amount: 10, Asset: currency.NewCode("BHFT"), DistributionTime: types.Time(time.UnixMilli(1563189166000)), Category: "BHFT distribution", TransactionID: 2968885920}},
 			Total: 1,
@@ -151,7 +151,7 @@ func TestGetTradeFee(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetTradeFee(t.Context(), currency.NewBTCUSDT())
 	require.NoError(t, err, "GetTradeFee must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, []TradeFeeResponse{{Symbol: "BTCUSDT", MakerCommission: 0.004, TakerCommission: 0.006}}, result, "GetTradeFee should decode every field")
 	}
 }
@@ -165,7 +165,7 @@ func TestGetCommissionRates(t *testing.T) {
 	result, err := e.GetCommissionRates(t.Context(), currency.NewBTCUSDT())
 	require.NoError(t, err, "GetCommissionRates must not error")
 	require.NotNil(t, result, "GetCommissionRates must return a result")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &AccountCommissionResponse{
 			Symbol:             "BTCUSDT",
 			StandardCommission: CommissionRates{Maker: 0.0000001, Taker: 0.0000002, Buyer: 0.0000003, Seller: 0.0000004},
@@ -182,7 +182,7 @@ func TestGetPast30DaysTradeVolume(t *testing.T) {
 	result, err := e.GetPast30DaysTradeVolume(t.Context())
 	require.NoError(t, err, "GetPast30DaysTradeVolume must not error")
 	require.NotNil(t, result, "GetPast30DaysTradeVolume must return a result")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, &TradeVolumeResponse{Past30DaysTradingVolume: 100.5}, result, "GetPast30DaysTradeVolume should decode the volume")
 	}
 }
@@ -196,7 +196,7 @@ func TestGetMyFilters(t *testing.T) {
 	result, err := e.GetMyFilters(t.Context(), currency.NewBTCUSDT())
 	require.NoError(t, err, "GetMyFilters must not error")
 	require.NotNil(t, result, "GetMyFilters must return a result")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &MyFiltersResponse{
 			ExchangeFilters: []ExchangeFilter{
 				{FilterType: "EXCHANGE_MAX_NUM_ORDERS", MaxNumberOrders: 1000},

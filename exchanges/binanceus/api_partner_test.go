@@ -35,7 +35,7 @@ func TestCheckUserEligibility(t *testing.T) {
 		result, err := e.CheckUserEligibility(t.Context(), apiPartnerTestID)
 		require.NoError(t, err, "CheckUserEligibility must not error")
 		require.NotNil(t, result, "CheckUserEligibility must return a result")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			assert.Equal(t, &UserEligibilityResponse{IsEligible: true, IsNewUser: true, VIPLevel: 1, ReferrerID: 39472261}, result, "CheckUserEligibility should decode the eligibility")
 		}
 	})
@@ -88,7 +88,7 @@ func TestGetRebateHistory(t *testing.T) {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetRebateHistory(t.Context(), &RebateHistoryRequest{PartnerID: apiPartnerTestID, StartTime: start, EndTime: end})
 		require.NoError(t, err, "GetRebateHistory must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := []RebateRecordResponse{
 				{Quantity: 0.02063898, Asset: currency.BTC, Date: types.Time(time.UnixMilli(1676585861493))},
 				{Quantity: 1.2063898, Asset: currency.USDT, Date: types.Time(time.UnixMilli(1676585861493))},

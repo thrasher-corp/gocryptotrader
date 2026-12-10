@@ -23,7 +23,7 @@ func TestGetExchangeServerTime(t *testing.T) {
 	result, err := e.GetExchangeServerTime(t.Context())
 	require.NoError(t, err, "GetExchangeServerTime must not error")
 	require.NotNil(t, result, "GetExchangeServerTime must return a result")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, &ServerTimeResponse{ServerTime: types.Time(time.UnixMilli(1794459130787))}, result, "GetExchangeServerTime should decode the server time")
 		return
 	}
@@ -36,7 +36,7 @@ func TestGetSystemStatus(t *testing.T) {
 	result, err := e.GetSystemStatus(t.Context())
 	require.NoError(t, err, "GetSystemStatus must not error")
 	require.NotNil(t, result, "GetSystemStatus must return a result")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, &SystemStatusResponse{Status: 0}, result, "GetSystemStatus should decode the status")
 	}
 }
@@ -91,7 +91,7 @@ func TestGetExchangeInfo(t *testing.T) {
 	result, err := e.GetExchangeInfo(t.Context(), &ExchangeInfoRequest{Symbols: currency.Pairs{spotTradablePair}})
 	require.NoError(t, err, "GetExchangeInfo must not error")
 	require.NotNil(t, result, "GetExchangeInfo must return a result")
-	if !mockTests {
+	if !mockTests || e.HTTPRecording {
 		require.Len(t, result.Symbols, 1, "GetExchangeInfo must return the requested symbol")
 		assert.NotEmpty(t, result.RateLimits, "GetExchangeInfo should return the rate limits")
 		return

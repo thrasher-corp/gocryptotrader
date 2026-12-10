@@ -23,7 +23,7 @@ func TestGetAssetFeesAndWalletStatus(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetAssetFeesAndWalletStatus(t.Context())
 	require.NoError(t, err, "GetAssetFeesAndWalletStatus must not error")
-	if !mockTests {
+	if !mockTests || e.HTTPRecording {
 		assert.NotEmpty(t, result, "GetAssetFeesAndWalletStatus should return the assets")
 		return
 	}
@@ -128,7 +128,7 @@ func TestWithdrawFiat(t *testing.T) {
 	result, err := e.WithdrawFiat(t.Context(), &WithdrawFiatRequest{PaymentMethod: PaymentMethodBitGo, PaymentAccount: "4a992541-c12d-4cca-bbd6-df637f801526", FiatCurrency: currency.USD, Amount: 100})
 	require.NoError(t, err, "WithdrawFiat must not error")
 	require.NotNil(t, result, "WithdrawFiat must return the withdrawal")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &WithdrawFiatResponse{OrderID: "6c2ff984890145fdac2b7160299062f0", ChannelCode: "BITGO", CurrencyCode: currency.USD, Amount: 100, OrderStatus: "INIT"}
 		assert.Equal(t, exp, result, "WithdrawFiat should decode every field")
 		return
@@ -192,7 +192,7 @@ func TestWithdrawCrypto(t *testing.T) {
 	result, err := e.WithdrawCrypto(t.Context(), &WithdrawRequest{Coin: currency.BTC, Network: "BTC", Address: core.BitcoinDonationAddress, Amount: 0.001})
 	require.NoError(t, err, "WithdrawCrypto must not error")
 	require.NotNil(t, result, "WithdrawCrypto must return the withdrawal")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, &WithdrawResponse{ID: "4e7f4f31560041ee880b5386f06d4053"}, result, "WithdrawCrypto should decode the withdrawal ID")
 		return
 	}
@@ -235,7 +235,7 @@ func TestWithdrawalHistory(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.WithdrawalHistory(t.Context(), &WithdrawalHistoryRequest{Coin: currency.BNB})
 	require.NoError(t, err, "WithdrawalHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []WithdrawalRecordResponse{{
 			ID:             "4e7f4f31560041ee880b5386f06d4053",
 			Amount:         0.9,
@@ -268,7 +268,7 @@ func TestFiatWithdrawalHistory(t *testing.T) {
 	result, err := e.FiatWithdrawalHistory(t.Context(), &FiatHistoryRequest{})
 	require.NoError(t, err, "FiatWithdrawalHistory must not error")
 	require.NotNil(t, result, "FiatWithdrawalHistory must return the withdrawals")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &FiatHistoryResponse{AssetLogRecordList: []FiatAssetLogRecord{{
 			OrderID:        "6c2ff984890145fdac2b7160299062f0",
 			PaymentAccount: "4a992541-c12d-4cca-bbd6-df637f801526",
@@ -353,7 +353,7 @@ func TestGetDepositAddressForCurrency(t *testing.T) {
 	result, err := e.GetDepositAddressForCurrency(t.Context(), currency.BNB, "")
 	require.NoError(t, err, "GetDepositAddressForCurrency must not error")
 	require.NotNil(t, result, "GetDepositAddressForCurrency must return an address")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &DepositAddressResponse{Coin: currency.BNB, Address: "0xcf1988d27e402086941284313b632466fdf28a22", Tag: "100345", URL: "0xcf1988d27e402086941284313b632466fdf28a22"}
 		assert.Equal(t, exp, result, "GetDepositAddressForCurrency should decode every field")
 		return
@@ -397,7 +397,7 @@ func TestDepositHistory(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.DepositHistory(t.Context(), &DepositHistoryRequest{Coin: currency.BNB})
 	require.NoError(t, err, "DepositHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []DepositRecordResponse{{
 			Amount:        8.73234,
 			Coin:          currency.BNB,
@@ -431,7 +431,7 @@ func TestFiatDepositHistory(t *testing.T) {
 	result, err := e.FiatDepositHistory(t.Context(), &FiatHistoryRequest{})
 	require.NoError(t, err, "FiatDepositHistory must not error")
 	require.NotNil(t, result, "FiatDepositHistory must return the deposits")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &FiatHistoryResponse{AssetLogRecordList: []FiatAssetLogRecord{{
 			OrderID:        "c3415d574fa747df88a75c66c037f890",
 			PaymentAccount: "ab13f629-b074-470a-bc80-b830e169691f",

@@ -1262,7 +1262,7 @@ func TestUpdateOrderbook(t *testing.T) {
 	t.Run("reply slower than websocketBookFreshness", func(t *testing.T) {
 		t.Parallel()
 		synctest.Test(t, func(t *testing.T) {
-			ex := newWebsocketTestExchange(t)
+			ex := newLocalTestExchange(t)
 			p := currency.NewBTCUSDT()
 			require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(nil, &subscription.Subscription{Channel: subscription.OrderbookChannel, Asset: asset.Spot, Pairs: currency.Pairs{p}}), "AddSuccessfulSubscriptions must not error")
 			client := orderBookClient(42, func() {
@@ -1272,6 +1272,7 @@ func TestUpdateOrderbook(t *testing.T) {
 			})
 			client.Timeout = time.Minute
 			require.NoError(t, ex.SetHTTPClient(client), "SetHTTPClient must not error")
+			requireOwnSnapshotLimit(t, ex)
 			book, err := ex.UpdateOrderbook(t.Context(), p, asset.Spot)
 			require.NoError(t, err, "UpdateOrderbook must not error")
 			assert.Equal(t, int64(43), book.LastUpdateID, "UpdateOrderbook should leave in place a book the websocket updated after the request was made, however long the reply took")
@@ -1479,12 +1480,13 @@ func TestUpdateOrderbook(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
-				ex := newWebsocketTestExchange(t)
+				ex := newLocalTestExchange(t)
 				p := currency.NewBTCUSDT()
 				require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(nil, &subscription.Subscription{Channel: subscription.OrderbookChannel, Asset: asset.Spot, Pairs: currency.Pairs{p}}), "AddSuccessfulSubscriptions must not error")
 				require.NoError(t, ex.SetHTTPClient(orderBookClient(42, nil)), "SetHTTPClient must not error")
 				loadWebsocketBook(t, ex, p, 43)
 				time.Sleep(tc.age)
+				requireOwnSnapshotLimit(t, ex)
 				book, err := ex.UpdateOrderbook(t.Context(), p, asset.Spot)
 				require.NoError(t, err, "UpdateOrderbook must not error")
 				if tc.kept {
@@ -1495,6 +1497,16 @@ func TestUpdateOrderbook(t *testing.T) {
 			})
 		})
 	}
+}
+
+// requireOwnSnapshotLimit requires ex's requester to hold an order book snapshot limiter sharing no budget with the
+// package's shared one: a reservation at a synctest bubble's clock, years behind the real one, would make the shared IP
+// limiter forget the requests queued on it
+func requireOwnSnapshotLimit(t *testing.T, ex *Exchange) {
+	t.Helper()
+	limiter := ex.Requester.GetRateLimiterDefinitions()[orderbookDepth1000Rate]
+	require.NotNil(t, limiter, "the requester must have an order book snapshot limiter")
+	require.False(t, limiter.SharesBudgetWith(rateLimits[orderbookDepth1000Rate]), "the exchange's order book snapshot limiter must share no budget with the shared one")
 }
 
 // orderBookReply returns a REST order book reply whose lastUpdateId is id

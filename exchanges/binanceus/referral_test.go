@@ -43,7 +43,7 @@ func TestGetReferralRewardHistory(t *testing.T) {
 	result, err := e.GetReferralRewardHistory(t.Context(), &ReferralRewardHistoryRequest{Page: 1, Rows: 20})
 	require.NoError(t, err, "GetReferralRewardHistory must not error")
 	require.NotNil(t, result, "GetReferralRewardHistory must return a page of rewards")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &ReferralRewardHistoryResponse{
 			Total: 1,
 			Rows:  []ReferralReward{{UserID: 350991652, RewardAmount: 8, ReceiveDateTime: types.Time(time.UnixMilli(1651131084091)), RewardType: "USD"}},

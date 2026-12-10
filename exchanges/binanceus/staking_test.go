@@ -42,7 +42,7 @@ func TestGetStakingAssetInformation(t *testing.T) {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetStakingAssetInformation(t.Context(), currency.BNB)
 		require.NoError(t, err, "GetStakingAssetInformation must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := []StakingAssetInformationResponse{{
 				StakingAsset:           currency.BNB,
 				RewardAsset:            currency.BNB,
@@ -115,7 +115,7 @@ func TestStakeAsset(t *testing.T) {
 		result, err := e.StakeAsset(t.Context(), &StakeAssetRequest{StakingAsset: currency.BNB, Amount: 0.01, AutoRestake: new(false)})
 		require.NoError(t, err, "StakeAsset must not error")
 		require.NotNil(t, result, "StakeAsset must return a result")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			assert.Equal(t, &StakeAssetResponse{Result: "SUCCESS", PurchaseRecordID: "111"}, result, "StakeAsset should decode the stake")
 		}
 	})
@@ -143,7 +143,7 @@ func TestUnstakeAsset(t *testing.T) {
 		result, err := e.UnstakeAsset(t.Context(), currency.BNB, 0.01)
 		require.NoError(t, err, "UnstakeAsset must not error")
 		require.NotNil(t, result, "UnstakeAsset must return a result")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			assert.Equal(t, &UnstakeAssetResponse{Result: "SUCCESS"}, result, "UnstakeAsset should decode the unstake")
 		}
 	})
@@ -177,7 +177,7 @@ func TestGetStakingBalance(t *testing.T) {
 		result, err := e.GetStakingBalance(t.Context(), currency.BNB)
 		require.NoError(t, err, "GetStakingBalance must not error")
 		require.NotNil(t, result, "GetStakingBalance must return a result")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := &StakingBalanceResponse{
 				Code:    "000000",
 				Message: "success",
@@ -230,7 +230,7 @@ func TestGetStakingHistory(t *testing.T) {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetStakingHistory(t.Context(), &StakingHistoryRequest{Asset: currency.ETH, StartTime: time.UnixMilli(1663096490000), EndTime: time.UnixMilli(1665462090000), Page: 1, Limit: 500})
 		require.NoError(t, err, "GetStakingHistory must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := []StakingRecordResponse{
 				{Asset: currency.ETH, Amount: 2500, Type: "staked", InitiatedTime: types.Time(time.UnixMilli(1663096490748)), Status: "SUCCESS"},
 				{Asset: currency.ETH, Amount: 1, Type: "staked", InitiatedTime: types.Time(time.UnixMilli(1665462088011)), Status: "SUCCESS"},
@@ -274,7 +274,7 @@ func TestGetStakingRewardsHistory(t *testing.T) {
 		result, err := e.GetStakingRewardsHistory(t.Context(), &StakingHistoryRequest{Asset: currency.BNB, StartTime: time.UnixMilli(1658475133000), EndTime: time.UnixMilli(1658475133593)})
 		require.NoError(t, err, "GetStakingRewardsHistory must not error")
 		require.NotNil(t, result, "GetStakingRewardsHistory must return a result")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := &StakingRewardsHistoryResponse{
 				Code:    "000000",
 				Message: "success",

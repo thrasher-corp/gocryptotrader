@@ -164,6 +164,75 @@ func newWebsocketTestExchange(tb testing.TB) *Exchange {
 	return ex
 }
 
+// newLocalTestExchange returns newWebsocketTestExchange's exchange with rate limits of its own in live tests too, for
+// tests whose requests reach only local servers and stand-ins: the shared limits other live tests drain could hold those
+// requests past the tests' waits, and a reservation at a synctest bubble's clock, years behind the real one, would make
+// the shared limits forget the requests queued on them. Its websocket keeps the shared limits until it is set up again
+func newLocalTestExchange(tb testing.TB) *Exchange {
+	tb.Helper()
+	ex := newWebsocketTestExchange(tb)
+	request.WithLimiter(newRateLimits())(ex.Requester)
+	return ex
+}
+
+func TestNewLocalTestExchange(t *testing.T) {
+	t.Parallel()
+	first, second := newLocalTestExchange(t), newLocalTestExchange(t)
+	assertOwnRateLimits(t, first, second)
+	assertOwnRateLimits(t, second, first)
+}
+
+// assertOwnRateLimits checks that ex's requester holds a limiter for each endpoint limit the package's shared limits
+// hold, none where they hold none, each of the shared limiter's weight and sharing no budget with it or with other's
+// limiter for that endpoint
+func assertOwnRateLimits(t *testing.T, ex, other *Exchange) {
+	t.Helper()
+	definitions := ex.Requester.GetRateLimiterDefinitions()
+	otherDefinitions := other.Requester.GetRateLimiterDefinitions()
+	assert.Len(t, definitions, len(rateLimits), "the exchange should have as many endpoint limits as the shared limits")
+	for epl, shared := range rateLimits {
+		if !assert.Containsf(t, definitions, epl, "the exchange should have endpoint limit %d", epl) {
+			continue
+		}
+		limiter := definitions[epl]
+		if shared == nil {
+			assert.Nilf(t, limiter, "endpoint limit %d should have no limiter, as the shared one has none", epl)
+			continue
+		}
+		if !assert.NotNilf(t, limiter, "endpoint limit %d should have a limiter", epl) {
+			continue
+		}
+		assert.Equalf(t, shared.Weight(), limiter.Weight(), "endpoint limit %d should weigh what the shared one does", epl)
+		assert.Falsef(t, limiter.SharesBudgetWith(shared), "endpoint limit %d should share no budget with the shared limiter", epl)
+		assert.Falsef(t, limiter.SharesBudgetWith(otherDefinitions[epl]), "endpoint limit %d should share no budget with another such exchange's limiter", epl)
+	}
+}
+
+// assertWebsocketAPIDrawsOnOwnLimits checks that ex's WebSocket API connection draws on the exchange's own order limiter
+// rather than the package's shared one, while nothing has drawn on either; received returns how many requests the
+// connection's server has received
+func assertWebsocketAPIDrawsOnOwnLimits(t *testing.T, ex *Exchange, received func() int) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	// Nothing has drawn on the exchange's order pool or the shared one, each with a burst of 1, and a barrier admits its
+	// participants together or refuses them all, so it refuses two requests of weight 1 when both draw on the exchange's
+	// limiter, and admits them when the connection draws on a limiter with a token to spare, such as the shared one
+	contexts, err := request.NewRateLimitBarrierContexts(ctx, 2)
+	require.NoError(t, err, "NewRateLimitBarrierContexts must not error")
+	requesterErr := make(chan error, 1)
+	go func() {
+		defer request.AbortRateLimitBarrier(contexts[0])
+		requesterErr <- ex.Requester.GetRateLimiterDefinitions()[orderRate].RateLimit(contexts[0])
+	}()
+	var subscriptions []WebsocketUserDataStreamSubscriptionResponse
+	err = ex.SendWebsocketAPIRequest(contexts[1], orderRate, "session.subscriptions", nil, &subscriptions)
+	request.AbortRateLimitBarrier(contexts[1])
+	assert.ErrorIs(t, err, request.ErrDelayNotAllowed, "the connection's request should draw on the exchange's order limiter")
+	assert.ErrorIs(t, <-requesterErr, request.ErrDelayNotAllowed, "the exchange's order limiter should refuse the pair")
+	assert.Zero(t, received(), "a refused request should not reach the venue")
+}
+
 // useMockWebsocket serves a connection's setup from a local server answering each message with mock
 func useMockWebsocket(tb testing.TB, ex *Exchange, setup *websocket.ConnectionSetup, mock mockws.WsMockFunc) {
 	tb.Helper()
@@ -193,7 +262,7 @@ func useWebsocket(tb testing.TB, ex *Exchange, setup *websocket.ConnectionSetup)
 // connection monitor checking every 50ms and a traffic timeout no test reaches
 func newTwoServerTestExchange(t *testing.T, apiMock mockws.WsMockFunc, authenticated bool) (ex *Exchange, streamDials, apiDials *atomic.Int32) {
 	t.Helper()
-	ex = newWebsocketTestExchange(t)
+	ex = newLocalTestExchange(t)
 	ex.SetCredentials(&accounts.Credentials{Key: "mock-api-key", Secret: "mock-api-secret"})
 	streamDials, apiDials = new(atomic.Int32), new(atomic.Int32)
 	serve := func(dials *atomic.Int32, mock mockws.WsMockFunc) string {
@@ -241,6 +310,34 @@ func newTwoServerTestExchange(t *testing.T, apiMock mockws.WsMockFunc, authentic
 	})
 	require.NoError(t, ex.Websocket.Connect(t.Context()), "Connect must not error")
 	return ex, streamDials, apiDials
+}
+
+// TestNewTwoServerTestExchange is not parallel, as it replaces the package's shared limits while it runs, for the reason
+// TestNewUserDataTestExchange gives
+func TestNewTwoServerTestExchange(t *testing.T) {
+	previous := rateLimits
+	rateLimits = newRateLimits()
+	t.Cleanup(func() { rateLimits = previous })
+	unauthenticated, _, _ := newTwoServerTestExchange(t, websocketAPIMock, false)
+	authenticated, _, _ := newTwoServerTestExchange(t, new(userDataStreamVenue).handle, true)
+	assertOwnRateLimits(t, unauthenticated, authenticated)
+	assertOwnRateLimits(t, authenticated, unauthenticated)
+
+	for _, tc := range []struct {
+		name          string
+		authenticated bool
+	}{
+		{name: "its WebSocket API connection draws on the exchange's limits without authenticated websocket use"},
+		{name: "its WebSocket API connection draws on the exchange's limits with authenticated websocket use", authenticated: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Fresh shared limits, so a connection drawing on them has a token to spare whatever an earlier row's drew
+			rateLimits = newRateLimits()
+			venue := new(userDataStreamVenue)
+			ex, _, _ := newTwoServerTestExchange(t, venue.handle, tc.authenticated)
+			assertWebsocketAPIDrawsOnOwnLimits(t, ex, func() int { return venue.count("session.subscriptions") })
+		})
+	}
 }
 
 // rejectKey answers a WebSocket API request as Binance.US answers one whose API key it refuses: with -2015, then by

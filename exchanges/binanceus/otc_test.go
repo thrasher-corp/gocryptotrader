@@ -10,8 +10,10 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency"
+	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
+	testutils "github.com/thrasher-corp/gocryptotrader/internal/testing/utils"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
@@ -38,16 +40,93 @@ func TestGetSupportedCoinPairs(t *testing.T) {
 		}
 	})
 
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-	result, err := e.GetSupportedCoinPairs(t.Context(), currency.EMPTYCODE, currency.EMPTYCODE)
-	require.NoError(t, err, "GetSupportedCoinPairs must not error")
-	if mockTests {
-		exp := []CoinPairResponse{
-			{FromCoin: currency.BTC, ToCoin: currency.USDT, FromCoinMinimumAmount: 0.1, FromCoinMaximumAmount: 100, ToCoinMinimumAmount: 1000, ToCoinMaximumAmount: 500000},
-			{FromCoin: currency.USDT, ToCoin: currency.BNB, FromCoinMinimumAmount: 2000, FromCoinMaximumAmount: 600000, ToCoinMinimumAmount: 10, ToCoinMaximumAmount: 4000},
+	// supportedCoinPairsAs lists the supported coin pairs as a run of the given mode: live runs and recordings need
+	// credentials alone, as listing the pairs changes nothing on the account, and only replays compare the reply with the
+	// fixture's
+	supportedCoinPairsAs := func(tb testing.TB, ex *Exchange, mocked, recording bool) {
+		tb.Helper()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(tb, ex, mocked)
+		result, err := ex.GetSupportedCoinPairs(tb.Context(), currency.EMPTYCODE, currency.EMPTYCODE)
+		require.NoError(tb, err, "GetSupportedCoinPairs must not error")
+		if mocked && !recording {
+			exp := []CoinPairResponse{
+				{FromCoin: currency.BTC, ToCoin: currency.USDT, FromCoinMinimumAmount: 0.1, FromCoinMaximumAmount: 100, ToCoinMinimumAmount: 1000, ToCoinMaximumAmount: 500000},
+				{FromCoin: currency.USDT, ToCoin: currency.BNB, FromCoinMinimumAmount: 2000, FromCoinMaximumAmount: 600000, ToCoinMinimumAmount: 10, ToCoinMaximumAmount: 4000},
+			}
+			assert.Equal(tb, exp, result, "GetSupportedCoinPairs should decode every field")
 		}
-		assert.Equal(t, exp, result, "GetSupportedCoinPairs should decode every field")
 	}
+	supportedCoinPairs := func(tb testing.TB, ex *Exchange) {
+		tb.Helper()
+		supportedCoinPairsAs(tb, ex, mockTests, ex.HTTPRecording)
+	}
+	// The fixture's pairs with one amount changed, so that only a comparison of every field tells them apart
+	otherPairs := `[{"fromCoin":"BTC","toCoin":"USDT","fromCoinMinAmount":"0.1","fromCoinMaxAmount":"100","toCoinMinAmount":"1000","toCoinMaxAmount":"500000"},{"fromCoin":"USDT","toCoin":"BNB","fromCoinMinAmount":"2000","fromCoinMaxAmount":"600000","toCoinMinAmount":"10","toCoinMaxAmount":"4001"}]`
+
+	t.Run("a recording requests the pairs with credentials alone", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name        string
+			credentials *accounts.Credentials
+			exp         []string
+		}{
+			{name: "with credentials", exp: []string{http.MethodGet + " /sapi/v1/otc/coinPairs"}},
+			{name: "without credentials", credentials: new(accounts.Credentials)},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				sent := requestsWhileRecording(t, func(tb testing.TB, ex *Exchange) {
+					tb.Helper()
+					// Lets the exchange send a request without credentials, so that only the test's own check can hold
+					// it back
+					ex.SkipAuthCheck = true
+					if tc.credentials != nil {
+						ex.SetCredentials(tc.credentials)
+					}
+					supportedCoinPairs(tb, ex)
+				})
+				assert.Equal(t, tc.exp, sent, "a recording should request the pairs only when the exchange has credentials")
+			})
+		}
+	})
+
+	t.Run("a recording accepts pairs unlike the fixture's", func(t *testing.T) {
+		// Not parallel, as it swaps supportedCoinPairsAs, which the parallel subtests and the call for e use, for a spy
+		if !mockTests {
+			t.Skip("recordings run in the mock build")
+		}
+		body := supportedCoinPairsAs
+		t.Cleanup(func() { supportedCoinPairsAs = body })
+		var called, mocked, recording bool
+		supportedCoinPairsAs = func(_ testing.TB, _ *Exchange, m, r bool) { called, mocked, recording = true, m, r }
+		require.Empty(t, requestsWhileRecording(t, supportedCoinPairs), "the spy must send no request")
+		require.True(t, called, "the call for e must pass its modes to the spy")
+		ex := routedTestExchange(t, map[string]http.HandlerFunc{
+			http.MethodGet + " /sapi/v1/otc/coinPairs": reply(t, url.Values{}, otherPairs),
+		})
+		body(t, ex, mocked, recording)
+	})
+
+	t.Run("a replay compares the pairs with the fixture's", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests {
+			t.Skip("replays run in the mock build")
+		}
+		ex := routedTestExchange(t, map[string]http.HandlerFunc{
+			http.MethodGet + " /sapi/v1/otc/coinPairs": reply(t, url.Values{}, otherPairs),
+		})
+		failures := testutils.RecordFailures(t, func(tb testing.TB) {
+			tb.Helper()
+			supportedCoinPairs(tb, ex)
+		})
+		require.Len(t, failures, 1, "pairs unlike the fixture's must fail one check")
+		assert.Contains(t, failures[0], "GetSupportedCoinPairs should decode every field", "a replay should compare the pairs with the fixture's")
+	})
+
+	t.Run("lists the pairs live or on replay", func(t *testing.T) {
+		t.Parallel()
+		supportedCoinPairs(t, e)
+	})
 }
 
 func TestRequestForQuote(t *testing.T) {
@@ -81,11 +160,11 @@ func TestRequestForQuote(t *testing.T) {
 		require.NoError(t, err, "RequestForQuote must not error")
 	})
 
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.RequestForQuote(t.Context(), &QuoteRequest{FromCoin: currency.USDC, ToCoin: currency.USD, RequestCoin: currency.USDC, RequestAmount: 5})
 	require.NoError(t, err, "RequestForQuote must not error")
 	require.NotNil(t, result, "RequestForQuote must return a quote")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &QuoteResponse{
 			QuoteID:        "9ef49bbf386a4a1294350d3331c0bd34",
 			Symbol:         "USDCUSD",
@@ -101,7 +180,7 @@ func TestRequestForQuote(t *testing.T) {
 	result, err = e.RequestForQuote(t.Context(), &QuoteRequest{FromCoin: currency.BTC, ToCoin: currency.USDT, RequestCoin: currency.BTC, RequestAmount: 1})
 	require.NoError(t, err, "RequestForQuote must not error")
 	require.NotNil(t, result, "RequestForQuote must return a quote")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &QuoteResponse{
 			Symbol:         "BTCUSDT",
 			Ratio:          50550.26,
@@ -215,7 +294,7 @@ func TestGetOverTheCounterTradeOrder(t *testing.T) {
 		require.NoError(t, err, "GetOverTheCounterTradeOrder must not error")
 	})
 
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	orders, err := e.GetAllOverTheCounterTradeOrders(t.Context(), nil)
 	require.NoError(t, err, "GetAllOverTheCounterTradeOrders must not error")
 	require.NotNil(t, orders, "GetAllOverTheCounterTradeOrders must return a page of orders")
@@ -225,7 +304,7 @@ func TestGetOverTheCounterTradeOrder(t *testing.T) {
 	result, err := e.GetOverTheCounterTradeOrder(t.Context(), orders.Rows[0].OrderID)
 	require.NoError(t, err, "GetOverTheCounterTradeOrder must not error")
 	require.NotNil(t, result, "GetOverTheCounterTradeOrder must return the order")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &OverTheCounterTradeOrderResponse{
 			QuoteID:      "4e5446f2cc6f44ab86ab02abf19a2fd2",
 			OrderID:      "10002349",
@@ -273,11 +352,11 @@ func TestGetAllOverTheCounterTradeOrders(t *testing.T) {
 		}
 	})
 
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetAllOverTheCounterTradeOrders(t.Context(), nil)
 	require.NoError(t, err, "GetAllOverTheCounterTradeOrders must not error")
 	require.NotNil(t, result, "GetAllOverTheCounterTradeOrders must return a page of orders")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &OverTheCounterTradeOrdersResponse{
 			Total: 2,
 			Rows: []OverTheCounterTradeOrderResponse{
@@ -341,11 +420,11 @@ func TestGetAllOneClickBuySellTradeOrders(t *testing.T) {
 		}
 	})
 
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetAllOneClickBuySellTradeOrders(t.Context(), nil)
 	require.NoError(t, err, "GetAllOneClickBuySellTradeOrders must not error")
 	require.NotNil(t, result, "GetAllOneClickBuySellTradeOrders must return a page of orders")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &OneClickBuySellTradeOrdersResponse{
 			Total: 2,
 			DataList: []OneClickBuySellTradeOrder{

@@ -66,7 +66,7 @@ func TestGetMostRecentTrades(t *testing.T) {
 	ensureTradablePairs(t)
 	result, err := e.GetMostRecentTrades(t.Context(), &RecentTradeRequest{Symbol: spotTradablePair, Limit: 3})
 	require.NoError(t, err, "GetMostRecentTrades must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, btcUSDTTrades, result, "GetMostRecentTrades should decode every field")
 		return
 	}
@@ -105,7 +105,7 @@ func TestGetHistoricalTrades(t *testing.T) {
 	ensureTradablePairs(t)
 	result, err := e.GetHistoricalTrades(t.Context(), spotTradablePair, 3, 0)
 	require.NoError(t, err, "GetHistoricalTrades must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, btcUSDTTrades, result, "GetHistoricalTrades should decode every field")
 		return
 	}
@@ -155,7 +155,7 @@ func TestGetAggregatedTrades(t *testing.T) {
 	ensureTradablePairs(t)
 	result, err := e.GetAggregatedTrades(t.Context(), &AggregatedTradeRequest{Symbol: spotTradablePair, Limit: 3})
 	require.NoError(t, err, "GetAggregatedTrades must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, btcUSDTAggregatedTrades, result, "GetAggregatedTrades should decode every field")
 		return
 	}
@@ -302,7 +302,7 @@ func TestGetOrderBook(t *testing.T) {
 	result, err := e.GetOrderBook(t.Context(), &OrderBookRequest{Symbol: spotTradablePair, Limit: 5})
 	require.NoError(t, err, "GetOrderBook must not error")
 	require.NotNil(t, result, "GetOrderBook must return a result")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &OrderBookResponse{
 			LastUpdateID: 3417864065,
 			Bids:         orderbook.LevelsArrayPriceAmount{{Price: 73735.39, Amount: 0.00626}, {Price: 73729.03, Amount: 0.03395}, {Price: 73728.61, Amount: 0.02837}, {Price: 73726.92, Amount: 0.00394}, {Price: 73722.83, Amount: 0.04973}},
@@ -342,7 +342,7 @@ func TestGetSpotKline(t *testing.T) {
 	ensureTradablePairs(t)
 	result, err := e.GetSpotKline(t.Context(), &KlinesRequest{Symbol: spotTradablePair, Interval: kline.OneHour, Limit: 2})
 	require.NoError(t, err, "GetSpotKline must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []CandleStickResponse{
 			{OpenTime: types.Time(time.UnixMilli(1794459600000)), OpenPrice: 73729.46, HighPrice: 73729.46, LowPrice: 73538.15, ClosePrice: 73583.11, Volume: 0.20483, CloseTime: types.Time(time.UnixMilli(1794463199999)), QuoteAssetVolume: 15076.9394201, NumberOfTrades: 132, TakerBuyBaseAssetVolume: 0.10514, TakerBuyQuoteAssetVolume: 7737.6648209},
 			{OpenTime: types.Time(time.UnixMilli(1794463200000)), OpenPrice: 73598.16, HighPrice: 73716.55, LowPrice: 73558.83, ClosePrice: 73716.55, Volume: 0.10383, CloseTime: types.Time(time.UnixMilli(1794466799999)), QuoteAssetVolume: 7646.0624178, NumberOfTrades: 50, TakerBuyBaseAssetVolume: 0.0333, TakerBuyQuoteAssetVolume: 2451.0655633},
@@ -373,7 +373,7 @@ func TestGetLatestSpotPrice(t *testing.T) {
 	ensureTradablePairs(t)
 	result, err := e.GetLatestSpotPrice(t.Context(), currency.Pairs{spotTradablePair}, "")
 	require.NoError(t, err, "GetLatestSpotPrice must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, []SymbolPriceResponse{{Symbol: "BTCUSDT", Price: 73716.55}}, result, "GetLatestSpotPrice should decode the price")
 		return
 	}
@@ -389,7 +389,7 @@ func TestGetAveragePrice(t *testing.T) {
 	result, err := e.GetAveragePrice(t.Context(), spotTradablePair)
 	require.NoError(t, err, "GetAveragePrice must not error")
 	require.NotNil(t, result, "GetAveragePrice must return a result")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, &AveragePriceResponse{IntervalInMinutes: 5, Price: 73705.69716216, CloseTime: types.Time(time.UnixMilli(1794464635319))}, result, "GetAveragePrice should decode every field")
 		return
 	}
@@ -416,7 +416,7 @@ func TestGetBestPrice(t *testing.T) {
 	ensureTradablePairs(t)
 	result, err := e.GetBestPrice(t.Context(), currency.Pairs{spotTradablePair}, "")
 	require.NoError(t, err, "GetBestPrice must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, []BookTickerResponse{{Symbol: "BTCUSDT", BidPrice: 73735.39, BidQuantity: 0.00626, AskPrice: 73735.4, AskQuantity: 0.02715}}, result, "GetBestPrice should decode every field")
 		return
 	}
@@ -444,7 +444,7 @@ func TestGetPriceChangeStatistics(t *testing.T) {
 	ensureTradablePairs(t)
 	result, err := e.GetPriceChangeStatistics(t.Context(), &PriceChangeStatisticsRequest{Symbols: currency.Pairs{spotTradablePair}})
 	require.NoError(t, err, "GetPriceChangeStatistics must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []PriceChangeStatisticsResponse{{
 			Symbol:               "BTCUSDT",
 			PriceChange:          -127.77,
@@ -502,7 +502,7 @@ func TestGetTickerData(t *testing.T) {
 	ensureTradablePairs(t)
 	result, err := e.GetTickerData(t.Context(), &RollingWindowTickerRequest{Symbols: currency.Pairs{spotTradablePair}, WindowSize: time.Hour})
 	require.NoError(t, err, "GetTickerData must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []TickerStatisticsResponse{{
 			Symbol:               "BTCUSDT",
 			PriceChange:          106.25,
@@ -552,7 +552,7 @@ func TestGetTradingDayTicker(t *testing.T) {
 	ensureTradablePairs(t)
 	result, err := e.GetTradingDayTicker(t.Context(), &TradingDayTickerRequest{Symbols: currency.Pairs{spotTradablePair}})
 	require.NoError(t, err, "GetTradingDayTicker must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []TickerStatisticsResponse{{
 			Symbol:               "BTCUSDT",
 			PriceChange:          -316.36,

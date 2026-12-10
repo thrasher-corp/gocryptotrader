@@ -1297,7 +1297,7 @@ func TestChannelName(t *testing.T) {
 // streamsMock, without subscriptions, its stream connection's setup changed by each of modify
 func newSubscriptionTestExchange(t *testing.T, modify ...func(*websocket.ConnectionSetup)) (*Exchange, websocket.Connection) {
 	t.Helper()
-	ex := newWebsocketTestExchange(t)
+	ex := newLocalTestExchange(t)
 	ex.Features.Subscriptions = subscription.List{}
 	setup := ex.streamConnectionSetup(ex.Config)
 	setup.GenerateSubscriptions = func(context.Context) (subscription.List, error) {
@@ -1311,6 +1311,15 @@ func newSubscriptionTestExchange(t *testing.T, modify ...func(*websocket.Connect
 	conn, err := ex.Websocket.GetConnection(asset.Spot)
 	require.NoError(t, err, "GetConnection must not error")
 	return ex, conn
+}
+
+func TestNewSubscriptionTestExchange(t *testing.T) {
+	t.Parallel()
+	first, _ := newSubscriptionTestExchange(t)
+	// The second changes its connection's setup, as tests waiting on subscription answers do
+	second, _ := newSubscriptionTestExchange(t, func(s *websocket.ConnectionSetup) { s.ResponseMaxLimit = time.Minute })
+	assertOwnRateLimits(t, first, second)
+	assertOwnRateLimits(t, second, first)
 }
 
 // newLiveStreamTestExchange returns an exchange connected to Binance.US's market data streams with one trade stream

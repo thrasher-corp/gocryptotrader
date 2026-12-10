@@ -98,8 +98,7 @@ func (v *userDataStreamVenue) subscriptions() []map[string]string {
 // the shared limits other live tests drain could hold them past these tests' waits
 func newUserDataTestExchange(t *testing.T, venue *userDataStreamVenue) *Exchange {
 	t.Helper()
-	ex := newWebsocketTestExchange(t)
-	request.WithLimiter(newRateLimits())(ex.Requester)
+	ex := newLocalTestExchange(t)
 	setup := ex.websocketAPIConnectionSetup(ex.Config)
 	useMockWebsocket(t, ex, setup, venue.handle)
 	require.NoError(t, ex.Websocket.Connect(t.Context()), "Connect must not error")
@@ -116,42 +115,12 @@ func TestNewUserDataTestExchange(t *testing.T) {
 	rateLimits = newRateLimits()
 	t.Cleanup(func() { rateLimits = previous })
 	first, second := newUserDataTestExchange(t, new(userDataStreamVenue)), newUserDataTestExchange(t, new(userDataStreamVenue))
-	definitions := first.Requester.GetRateLimiterDefinitions()
-	otherDefinitions := second.Requester.GetRateLimiterDefinitions()
-	require.Len(t, definitions, len(rateLimits), "the exchange must have every endpoint limit")
-	for epl, shared := range rateLimits {
-		require.Containsf(t, definitions, epl, "the exchange must have endpoint limit %d", epl)
-		if shared == nil {
-			assert.Nilf(t, definitions[epl], "endpoint limit %d should have no limiter, as the shared one has none", epl)
-			continue
-		}
-		limiter := definitions[epl]
-		require.NotNilf(t, limiter, "endpoint limit %d must have a limiter", epl)
-		assert.Equalf(t, shared.Weight(), limiter.Weight(), "endpoint limit %d should weigh what the shared one does", epl)
-		assert.Falsef(t, limiter.SharesBudgetWith(shared), "endpoint limit %d should not draw on the shared limiter", epl)
-		assert.Falsef(t, limiter.SharesBudgetWith(otherDefinitions[epl]), "endpoint limit %d should not be shared with another such exchange", epl)
-	}
+	assertOwnRateLimits(t, first, second)
+	assertOwnRateLimits(t, second, first)
 
 	t.Run("its connection draws on the exchange's limits", func(t *testing.T) {
 		venue := new(userDataStreamVenue)
-		ex := newUserDataTestExchange(t, venue)
-		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-		defer cancel()
-		// Nothing has drawn on the exchange's order pool, whose burst is 1, and a barrier admits its participants together
-		// or refuses them all, so it refuses two requests of weight 1 only when they draw on the same limiter
-		contexts, err := request.NewRateLimitBarrierContexts(ctx, 2)
-		require.NoError(t, err, "NewRateLimitBarrierContexts must not error")
-		requesterErr := make(chan error, 1)
-		go func() {
-			defer request.AbortRateLimitBarrier(contexts[0])
-			requesterErr <- ex.Requester.GetRateLimiterDefinitions()[orderRate].RateLimit(contexts[0])
-		}()
-		var subscriptions []WebsocketUserDataStreamSubscriptionResponse
-		err = ex.SendWebsocketAPIRequest(contexts[1], orderRate, "session.subscriptions", nil, &subscriptions)
-		request.AbortRateLimitBarrier(contexts[1])
-		assert.ErrorIs(t, err, request.ErrDelayNotAllowed, "the connection's request should draw on the exchange's order limiter")
-		assert.ErrorIs(t, <-requesterErr, request.ErrDelayNotAllowed, "the exchange's order limiter should refuse the pair")
-		assert.Zero(t, venue.count("session.subscriptions"), "a refused request should not reach the venue")
+		assertWebsocketAPIDrawsOnOwnLimits(t, newUserDataTestExchange(t, venue), func() int { return venue.count("session.subscriptions") })
 	})
 }
 

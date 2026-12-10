@@ -36,7 +36,7 @@ func TestGetCustodialAccountBalance(t *testing.T) {
 		result, err := e.GetCustodialAccountBalance(t.Context(), custodialTestRail)
 		require.NoError(t, err, "GetCustodialAccountBalance must not error")
 		require.NotNil(t, result, "GetCustodialAccountBalance must return a result")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := &CustodialAccountBalanceResponse{
 				ExchangeWalletBalance: []CustodialBalance{
 					{Asset: currency.BNB, Free: 0.0083686, LastUpdatedTime: types.Time(time.UnixMilli(1662535206000))},
@@ -69,7 +69,7 @@ func TestGetCustodialSupportedAssetList(t *testing.T) {
 		result, err := e.GetCustodialSupportedAssetList(t.Context(), custodialTestRail)
 		require.NoError(t, err, "GetCustodialSupportedAssetList must not error")
 		require.NotNil(t, result, "GetCustodialSupportedAssetList must return a result")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			assets := []CustodialSupportedAsset{
 				{Asset: currency.BTC, Precision: 8, Network: []string{"BTC"}},
 				{Asset: currency.ETH, Precision: 8, Network: []string{"ETH"}},
@@ -132,7 +132,7 @@ func TestTransferFromExchangeWallet(t *testing.T) {
 		result, err := e.TransferFromExchangeWallet(t.Context(), &CustodialAssetTransferRequest{Rail: custodialTestRail, Asset: currency.BTC, Amount: 1, ClientOrderID: "1663752208086"})
 		require.NoError(t, err, "TransferFromExchangeWallet must not error")
 		require.NotNil(t, result, "TransferFromExchangeWallet must return a result")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := &TransferFromExchangeWalletResponse{
 				Asset:         currency.BTC,
 				Amount:        1,
@@ -198,7 +198,7 @@ func TestTransferFromCustodian(t *testing.T) {
 		result, err := e.TransferFromCustodian(t.Context(), &CustodialAssetTransferRequest{Rail: custodialTestRail, Asset: currency.BTC, Amount: 1, ClientOrderID: "1663752208086"})
 		require.NoError(t, err, "TransferFromCustodian must not error")
 		require.NotNil(t, result, "TransferFromCustodian must return a result")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := &TransferFromCustodianResponse{
 				Asset:              currency.BTC,
 				Amount:             1,
@@ -234,7 +234,7 @@ func TestUndoCustodialTransfer(t *testing.T) {
 		result, err := e.UndoCustodialTransfer(t.Context(), custodialTestRail, "2022092709232937542366")
 		require.NoError(t, err, "UndoCustodialTransfer must not error")
 		require.NotNil(t, result, "UndoCustodialTransfer must return a result")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			assert.Equal(t, &UndoCustodialTransferResponse{TransferID: "2022092709232937542366", Asset: currency.BTC, Amount: 1}, result, "UndoCustodialTransfer should decode the undone transfer")
 		}
 	})
@@ -306,7 +306,7 @@ func TestGetExchangeWalletTransfer(t *testing.T) {
 		result, err := e.GetExchangeWalletTransfer(t.Context(), &ExchangeWalletTransferRequest{Rail: custodialTestRail, TransferID: "2022092709232937542366"})
 		require.NoError(t, err, "GetExchangeWalletTransfer must not error")
 		require.NotNil(t, result, "GetExchangeWalletTransfer must return a result")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := &ExchangeWalletTransferResponse{
 				Data: []ExchangeWalletTransfer{{
 					TransferID:    "2022092709232937542366",
@@ -392,7 +392,7 @@ func TestGetCustodianTransfer(t *testing.T) {
 		result, err := e.GetCustodianTransfer(t.Context(), &CustodianTransferRequest{Rail: custodialTestRail, TransferID: "2022092709232937542366"})
 		require.NoError(t, err, "GetCustodianTransfer must not error")
 		require.NotNil(t, result, "GetCustodianTransfer must return a result")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := &CustodianTransferResponse{
 				Data: []CustodianTransfer{{
 					TransferID:    "2022092709232937542366",
@@ -504,7 +504,7 @@ func TestCustodialNewOrder(t *testing.T) {
 		})
 		require.NoError(t, err, "CustodialNewOrder must not error")
 		require.NotNil(t, result, "CustodialNewOrder must return a result")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := &CustodialNewOrderResponse{
 				Symbol:                  "ETHTUSD",
 				OrderID:                 70,
@@ -621,7 +621,7 @@ func TestCustodialNewOneCancelsTheOtherOrder(t *testing.T) {
 		result, err := e.CustodialNewOneCancelsTheOtherOrder(t.Context(), &req)
 		require.NoError(t, err, "CustodialNewOneCancelsTheOtherOrder must not error")
 		require.NotNil(t, result, "CustodialNewOneCancelsTheOtherOrder must return a result")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := &CustodialOneCancelsTheOtherOrderResponse{
 				ContingencyType:   "OCO",
 				ListStatusType:    "EXEC_STARTED",
@@ -695,7 +695,7 @@ func TestGetCustodialOpenOrders(t *testing.T) {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetCustodialOpenOrders(t.Context(), custodialTestRail, currency.NewPair(currency.LTC, currency.BTC))
 		require.NoError(t, err, "GetCustodialOpenOrders must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := []CustodialOrderResponse{{
 				Symbol:           "LTCBTC",
 				OrderID:          1,
@@ -750,7 +750,7 @@ func TestGetCustodialOrder(t *testing.T) {
 		result, err := e.GetCustodialOrder(t.Context(), &CustodialOrderRequest{Rail: custodialTestRail, Symbol: ltcbtc, OrderID: 1})
 		require.NoError(t, err, "GetCustodialOrder must not error")
 		require.NotNil(t, result, "GetCustodialOrder must return a result")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := &CustodialOrderResponse{
 				Symbol:                     "LTCBTC",
 				OrderID:                    1,
@@ -821,7 +821,7 @@ func TestGetCustodialOrderHistory(t *testing.T) {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetCustodialOrderHistory(t.Context(), &CustodialOrderHistoryRequest{Rail: custodialTestRail})
 		require.NoError(t, err, "GetCustodialOrderHistory must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := []CustodialOrderResponse{{
 				Symbol:                  "1565776717369",
 				OrderID:                 11,
@@ -891,7 +891,7 @@ func TestGetCustodialTradeHistory(t *testing.T) {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetCustodialTradeHistory(t.Context(), &CustodialTradeHistoryRequest{Rail: custodialTestRail, Symbol: currency.NewBTCUSD()})
 		require.NoError(t, err, "GetCustodialTradeHistory must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := []CustodialTradeResponse{
 				{
 					Symbol:          "BTCUSD",
@@ -982,7 +982,7 @@ func TestCancelCustodialOrder(t *testing.T) {
 		result, err := e.CancelCustodialOrder(t.Context(), &CancelCustodialOrderRequest{Rail: custodialTestRail, Symbol: ltcbtc, OrderID: 4, NewClientOrderID: "cancelMyOrder1"})
 		require.NoError(t, err, "CancelCustodialOrder must not error")
 		require.NotNil(t, result, "CancelCustodialOrder must return a result")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := &CancelCustodialOrderResponse{
 				Symbol:                  "LTCBTC",
 				OriginalClientOrderID:   "myOrder1",
@@ -1022,7 +1022,7 @@ func TestCancelCustodialOpenOrdersForSymbol(t *testing.T) {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		result, err := e.CancelCustodialOpenOrdersForSymbol(t.Context(), custodialTestRail, currency.NewBTCUSDT())
 		require.NoError(t, err, "CancelCustodialOpenOrdersForSymbol must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := []CancelCustodialOrderResponse{{
 				Symbol:                "BTCUSDT",
 				OriginalClientOrderID: "KZJijIsAFf5BU5oxkWTAU3",
@@ -1098,7 +1098,7 @@ func TestCancelCustodialOneCancelsTheOtherOrder(t *testing.T) {
 		result, err := e.CancelCustodialOneCancelsTheOtherOrder(t.Context(), &CancelCustodialOneCancelsTheOtherOrderRequest{Rail: custodialTestRail, Symbol: ltcbtc, OrderListID: new(uint64(1)), NewClientOrderID: "unfWT8ig8i0uj6lPuYLez6"})
 		require.NoError(t, err, "CancelCustodialOneCancelsTheOtherOrder must not error")
 		require.NotNil(t, result, "CancelCustodialOneCancelsTheOtherOrder must return a result")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := &CustodialOneCancelsTheOtherOrderResponse{
 				OrderListID:       1,
 				ContingencyType:   "OCO",
@@ -1166,7 +1166,7 @@ func TestGetCustodialSettlementSettings(t *testing.T) {
 		result, err := e.GetCustodialSettlementSettings(t.Context(), custodialTestRail)
 		require.NoError(t, err, "GetCustodialSettlementSettings must not error")
 		require.NotNil(t, result, "GetCustodialSettlementSettings must return a result")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := &CustodialSettlementSettingsResponse{SettlementActive: true, FrequencyInHours: 24, NextTriggerTime: types.Time(time.UnixMilli(1646524800000))}
 			assert.Equal(t, exp, result, "GetCustodialSettlementSettings should decode the settlement settings")
 		}
@@ -1221,7 +1221,7 @@ func TestGetCustodialSettlementHistory(t *testing.T) {
 		result, err := e.GetCustodialSettlementHistory(t.Context(), &CustodialSettlementHistoryRequest{Rail: custodialTestRail})
 		require.NoError(t, err, "GetCustodialSettlementHistory must not error")
 		require.NotNil(t, result, "GetCustodialSettlementHistory must return a result")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := &CustodialSettlementHistoryResponse{
 				Records: []CustodialSettlementRecord{
 					{

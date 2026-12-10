@@ -45,7 +45,7 @@ func TestConvertDust(t *testing.T) {
 	result, err := e.ConvertDust(t.Context(), []currency.Code{currency.LTC}, currency.BTC)
 	require.NoError(t, err, "ConvertDust must not error")
 	require.NotNil(t, result, "ConvertDust must return the conversion")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &ConvertDustResponse{
 			TotalTransferred:   0.00289855,
 			TotalServiceCharge: 0.00005797,
@@ -98,7 +98,7 @@ func TestGetConvertDustHistory(t *testing.T) {
 	result, err := e.GetConvertDustHistory(t.Context(), start, start.Add(1000*time.Second))
 	require.NoError(t, err, "GetConvertDustHistory must not error")
 	require.NotNil(t, result, "GetConvertDustHistory must return the conversions")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &ConvertDustHistoryResponse{
 			Total: 1,
 			UserDustConvertHistory: []DustConversion{{
@@ -136,7 +136,7 @@ func TestGetAssetsThatCanBeConverted(t *testing.T) {
 	result, err := e.GetAssetsThatCanBeConverted(t.Context(), currency.BNB)
 	require.NoError(t, err, "GetAssetsThatCanBeConverted must not error")
 	require.NotNil(t, result, "GetAssetsThatCanBeConverted must return the convertible assets")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &ConvertibleAssetsResponse{
 			ConvertibleAssets: []ConvertibleAsset{
 				{FromAsset: currency.BTC, ToAsset: currency.BNB, AvailableBalance: 0.0001, ConvertedAsset: 0.0028987, USDValueConvertedAsset: 2.0001, ConversionFee: 0.00005797, ReceivedAsset: 0.00284073},

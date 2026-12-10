@@ -31,7 +31,7 @@ func TestGetCreditLineAccountInformation(t *testing.T) {
 		result, err := e.GetCreditLineAccountInformation(t.Context())
 		require.NoError(t, err, "GetCreditLineAccountInformation must not error")
 		require.NotNil(t, result, "GetCreditLineAccountInformation must return a result")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := &CreditLineAccountInformationResponse{
 				CreditLineAccountID:          351010000,
 				MasterAccountID:              351010001,
@@ -94,7 +94,7 @@ func TestGetCreditLineAlertHistory(t *testing.T) {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetCreditLineAlertHistory(t.Context(), &CreditLineAlertHistoryRequest{StartTime: time.UnixMilli(1671158880000), EndTime: time.UnixMilli(1672314508000)})
 		require.NoError(t, err, "GetCreditLineAlertHistory must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			loans := []CreditLineLoanAsset{{LoanAsset: currency.BNB, LoanQuantity: 900000, CurrentLoanQuantity: 5885.70162259, ReclaimSequence: 1}}
 			exp := []CreditLineAlertRecordResponse{
 				{
@@ -170,7 +170,7 @@ func TestGetCreditLineTransferHistory(t *testing.T) {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		result, err := e.GetCreditLineTransferHistory(t.Context(), &CreditLineTransferHistoryRequest{TransferType: CreditLineTransferTypeTransferIn, Asset: currency.USD})
 		require.NoError(t, err, "GetCreditLineTransferHistory must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := []CreditLineTransferRecordResponse{
 				{TransferID: "t11119", TransferType: CreditLineTransferTypeTransferIn, Asset: currency.USD, Amount: 10, Status: "SUCCESS", TransferTime: types.Time(time.UnixMilli(1676958403384))},
 				{TransferID: "t11117", TransferType: CreditLineTransferTypeTransferIn, Asset: currency.USD, Amount: 10, Status: "SUCCESS", TransferTime: types.Time(time.UnixMilli(1676676502389))},
@@ -213,7 +213,7 @@ func TestExecuteCreditLineTransfer(t *testing.T) {
 		result, err := e.ExecuteCreditLineTransfer(t.Context(), &CreditLineTransferRequest{TransferType: CreditLineTransferTypeTransferIn, TransferAssetType: currency.USD, Quantity: 10})
 		require.NoError(t, err, "ExecuteCreditLineTransfer must not error")
 		require.NotNil(t, result, "ExecuteCreditLineTransfer must return a result")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			assert.Equal(t, &CreditLineTransferResponse{TransferID: 1331391, Status: "SUCCESS"}, result, "ExecuteCreditLineTransfer should decode the transfer")
 		}
 	})

@@ -47,7 +47,7 @@ func TestGetCurrentOrderCountUsage(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetCurrentOrderCountUsage(t.Context())
 	require.NoError(t, err, "GetCurrentOrderCountUsage must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []RateLimitItemResponse{
 			{RateLimitType: "ORDERS", Interval: "SECOND", IntervalNumber: 10, Limit: 100, Count: 2},
 			{RateLimitType: "ORDERS", Interval: "DAY", IntervalNumber: 1, Limit: 200000, Count: 13},
@@ -178,7 +178,7 @@ func TestNewOrder(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.NewOrder(t.Context(), &NewOrderRequest{Symbol: currency.NewBTCUSDT(), Side: SideBuy, Type: OrderTypeMarket, QuoteOrderQuantity: 25, NewClientOrderID: "gct-market-1", NewOrderResponseType: NewOrderResponseTypeFull})
 	require.NoError(t, err, "NewOrder must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &NewOrderResponse{
 			Symbol:                     "BTCUSDT",
 			OrderID:                    28,
@@ -207,7 +207,7 @@ func TestNewOrder(t *testing.T) {
 func TestNewOrderTest(t *testing.T) {
 	t.Parallel()
 	require.ErrorIs(t, e.NewOrderTest(t.Context(), nil), common.ErrNilPointer, "NewOrderTest must reject a nil request")
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	assert.NoError(t, e.NewOrderTest(t.Context(), &NewOrderRequest{Symbol: currency.NewBTCUSDT(), Side: SideSell, Type: OrderTypeLimit, TimeInForce: TimeInForceGoodTillCancel, Quantity: 0.001, Price: 80000}), "NewOrderTest should not error")
 }
 
@@ -241,6 +241,9 @@ func TestQueryOrder(t *testing.T) {
 		}
 	})
 
+	if e.HTTPRecording {
+		t.Skip("Binance.US refuses the recorded order's ID for an account without it, and a recording would save that refusal over the recorded order")
+	}
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.QueryOrder(t.Context(), currency.NewBTCUSDT(), "myOrder1", 1)
 	if !mockTests {
@@ -290,7 +293,7 @@ func TestOpenOrders(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.OpenOrders(t.Context(), currency.NewBTCUSDT())
 	require.NoError(t, err, "OpenOrders must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []TradeOrderResponse{{
 			Symbol:                  "BTCUSDT",
 			OrderID:                 2,
@@ -342,7 +345,7 @@ func TestCancelExistingOrder(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CancelExistingOrder(t.Context(), &CancelOrderRequest{Symbol: currency.NewBTCUSDT(), OrderID: 4, OriginalClientOrderID: "myOrder1", NewClientOrderID: "cancelMyOrder1", CancelRestrictions: CancelRestrictionsOnlyNew})
 	require.NoError(t, err, "CancelExistingOrder must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &CancelledOpenOrderResponse{
 			Symbol:                  "BTCUSDT",
 			OriginalClientOrderID:   "myOrder1",
@@ -370,7 +373,7 @@ func TestCancelAllOpenOrderOnSymbol(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CancelAllOpenOrderOnSymbol(t.Context(), currency.NewBTCUSDT())
 	require.NoError(t, err, "CancelAllOpenOrderOnSymbol must not error")
-	if !mockTests {
+	if !mockTests || e.HTTPRecording {
 		return
 	}
 	cancelled := func(clientOrderID, origClientOrderID string, orderID uint64, orderListID int64, orderType OrderType, price, stopPrice, quantity float64, side Side, transactTime int64) CancelOrderResponse {
@@ -453,7 +456,7 @@ func TestGetAccountTradeList(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetAccountTradeList(t.Context(), &AccountTradeListRequest{Symbol: currency.NewBTCUSDT(), OrderID: 100234})
 	require.NoError(t, err, "GetAccountTradeList must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []AccountTradeResponse{{
 			Symbol:          "BTCUSDT",
 			ID:              28457,
@@ -576,7 +579,7 @@ func TestCancelExistingOrderAndSendNewOrder(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CancelExistingOrderAndSendNewOrder(t.Context(), &CancelReplaceOrderRequest{Symbol: currency.NewBTCUSDT(), Side: SideBuy, Type: OrderTypeLimit, CancelReplaceMode: CancelReplaceModeStopOnFailure, TimeInForce: TimeInForceGoodTillCancel, Quantity: 0.04, Price: 70000, CancelOrderID: 9})
 	require.NoError(t, err, "CancelExistingOrderAndSendNewOrder must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &CancelAndReplaceResponse{
 			CancelResult:   "SUCCESS",
 			NewOrderResult: "SUCCESS",
@@ -660,7 +663,7 @@ func TestGetPreventedMatches(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetPreventedMatches(t.Context(), &PreventedMatchesRequest{Symbol: currency.NewBTCUSDT(), PreventedMatchID: 1})
 	require.NoError(t, err, "GetPreventedMatches must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []PreventedMatchResponse{{
 			Symbol:                  "BTCUSDT",
 			PreventedMatchID:        1,
@@ -696,7 +699,7 @@ func TestAllOrders(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.AllOrders(t.Context(), &AllOrdersRequest{Symbol: currency.NewBTCUSDT()})
 	require.NoError(t, err, "AllOrders must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []TradeOrderResponse{{
 			Symbol:                     "BTCUSDT",
 			OrderID:                    28,
@@ -767,7 +770,7 @@ func TestNewOneCancelsTheOtherOrder(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.NewOneCancelsTheOtherOrder(t.Context(), &OneCancelsTheOtherOrderRequest{Symbol: currency.NewBTCUSDT(), ListClientOrderID: "gct-oco-1", Side: SideSell, Quantity: 0.002, Price: 80000, StopPrice: 70000, StopLimitPrice: 69900, StopLimitTimeInForce: TimeInForceGoodTillCancel})
 	require.NoError(t, err, "NewOneCancelsTheOtherOrder must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		report := func(orderID uint64, clientOrderID string, orderType OrderType, price, stopPrice float64, workingTime int64) OrderResponse {
 			return OrderResponse{
 				Symbol: "BTCUSDT", OrderID: orderID, OrderListID: 1929, ClientOrderID: clientOrderID, TransactTime: types.Time(time.UnixMilli(1794464635319)),
@@ -816,6 +819,9 @@ func TestGetOneCancelsTheOtherOrders(t *testing.T) {
 		require.NoError(t, err, "getOneCancelsTheOtherOrders must not error on the cancel pool")
 	})
 
+	if e.HTTPRecording {
+		t.Skip("Binance.US refuses the recorded order list's ID for an account without it, and a recording would save that refusal over the recorded order list")
+	}
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetOneCancelsTheOtherOrders(t.Context(), &QueryOrderListRequest{OrderListID: new(uint64(27))})
 	if !mockTests {
@@ -866,7 +872,7 @@ func TestGetAllOneCancelsTheOtherOrders(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetAllOneCancelsTheOtherOrders(t.Context(), nil)
 	require.NoError(t, err, "GetAllOneCancelsTheOtherOrders must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []OneCancelsTheOtherOrderResponse{{
 			OrderListID:       29,
 			ContingencyType:   "OCO",
@@ -886,7 +892,7 @@ func TestGetOpenOneCancelsTheOtherList(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetOpenOneCancelsTheOtherList(t.Context())
 	require.NoError(t, err, "GetOpenOneCancelsTheOtherList must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []OneCancelsTheOtherOrderResponse{{
 			OrderListID:       31,
 			ContingencyType:   "OCO",
@@ -920,7 +926,7 @@ func TestCancelOneCancelsTheOtherOrder(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CancelOneCancelsTheOtherOrder(t.Context(), &CancelOrderListRequest{Symbol: currency.NewBTCUSDT(), ListClientOrderID: "C3wyj4WVEktd7u9aVBRXcN"})
 	require.NoError(t, err, "CancelOneCancelsTheOtherOrder must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		report := func(orderID uint64, origClientOrderID string, orderType OrderType, price, stopPrice float64) OrderResponse {
 			return OrderResponse{
 				Symbol: "BTCUSDT", OriginalClientOrderID: origClientOrderID, OrderID: orderID, OrderListID: 1929, ClientOrderID: "unfWT8ig8i0uj6lPuYLez6",

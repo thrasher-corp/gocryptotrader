@@ -50,14 +50,16 @@ func setupMockExchange(ex *Exchange) error {
 func ensureTradablePairs(testing.TB) {}
 
 // TestRecordingSkipsAccountChanges checks that the tests a recording skips send no request through e while it records,
-// including those whose requests change the account or need its permission to trade unless canManipulateRealOrders
-// allows them. It runs serially, as recording changes the exchange every test shares
+// including those whose requests change the account unless canManipulateRealOrders allows them. It runs serially, as
+// recording changes the exchange every test shares
 func TestRecordingSkipsAccountChanges(t *testing.T) {
 	tests := map[string]func(*testing.T){
-		"TestCloseUserDataStream":   TestCloseUserDataStream,
-		"TestCreateUserDataStream":  TestCreateUserDataStream,
-		"TestExtendUserDataStream":  TestExtendUserDataStream,
-		"TestSendAPIKeyHTTPRequest": TestSendAPIKeyHTTPRequest,
+		"TestCloseUserDataStream":         TestCloseUserDataStream,
+		"TestCreateUserDataStream":        TestCreateUserDataStream,
+		"TestExtendUserDataStream":        TestExtendUserDataStream,
+		"TestGetOneCancelsTheOtherOrders": TestGetOneCancelsTheOtherOrders,
+		"TestQueryOrder":                  TestQueryOrder,
+		"TestSendAPIKeyHTTPRequest":       TestSendAPIKeyHTTPRequest,
 	}
 	// The mock's keys pass the credential check, as keys installed for a recording would, so only the permission keeps
 	// these tests from sending their requests while recording
@@ -75,15 +77,9 @@ func TestRecordingSkipsAccountChanges(t *testing.T) {
 			"TestCustodialNewOrder":                      TestCustodialNewOrder,
 			"TestExecuteCreditLineTransfer":              TestExecuteCreditLineTransfer,
 			"TestExecuteSubAccountTransfer":              TestExecuteSubAccountTransfer,
-			"TestGetAllOneClickBuySellTradeOrders":       TestGetAllOneClickBuySellTradeOrders,
-			"TestGetAllOverTheCounterTradeOrders":        TestGetAllOverTheCounterTradeOrders,
-			"TestGetOverTheCounterTradeOrder":            TestGetOverTheCounterTradeOrder,
-			"TestGetSupportedCoinPairs":                  TestGetSupportedCoinPairs,
 			"TestNewOneCancelsTheOtherOrder":             TestNewOneCancelsTheOtherOrder,
 			"TestNewOrder":                               TestNewOrder,
-			"TestNewOrderTest":                           TestNewOrderTest,
 			"TestPlaceOverTheCounterTradeOrder":          TestPlaceOverTheCounterTradeOrder,
-			"TestRequestForQuote":                        TestRequestForQuote,
 			"TestStakeAsset":                             TestStakeAsset,
 			"TestTransferFromCustodian":                  TestTransferFromCustodian,
 			"TestTransferFromExchangeWallet":             TestTransferFromExchangeWallet,
