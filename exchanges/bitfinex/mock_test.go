@@ -53,6 +53,9 @@ func setupMockExchange(ex *Exchange) error {
 // TestRecordingSkipsAccountChanges checks that tests whose requests need write permission send no request through e
 // while it records. It runs serially, as recording changes the exchange every test shares
 func TestRecordingSkipsAccountChanges(t *testing.T) {
+	if e.HTTPRecording {
+		t.Skip("e is already recording: this test makes e record itself, and ends with e back on the mock HTTP server, not recording")
+	}
 	tests := map[string]func(*testing.T){
 		"TestCancelAllFundingOffers":               TestCancelAllFundingOffers,
 		"TestCancelExistingOrder":                  TestCancelExistingOrder,
@@ -91,6 +94,9 @@ func TestRecordingSkipsAccountChanges(t *testing.T) {
 		if canManipulateRealOrders {
 			t.Skip("canManipulateRealOrders lets the helper's flagged cases send their requests while recording")
 		}
+		creds := e.GetDefaultCredentials()
+		e.SetCredentials(&accounts.Credentials{Key: testAPIKey, Secret: testAPISecret})
+		t.Cleanup(func() { e.SetCredentials(creds) })
 		assert.Empty(t, testexch.RequestsWhileRecording(t, e, tests), "These tests should send no request through e while it records with the mock keys")
 	})
 	t.Run("without keys", func(t *testing.T) {

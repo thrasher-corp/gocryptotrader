@@ -78,13 +78,17 @@ func newWrapperTestExchange(t *testing.T) *Exchange {
 
 // liveOrderCode reports whether a wrapper order test takes its live code, which signs requests through shared as well
 // as ex: always live, and in the mock build only while both record. A recording then gives ex shared's requester, as
-// live exchanges share it, since Bitfinex refuses a nonce below the key's last. It must run before ex's websocket
-// connects, as the connection's monitor signs reauthentication with ex's requester
+// live exchanges share it, since Bitfinex refuses a nonce below the key's last. In the mock build it skips the test
+// while only ex records, as the wrapper order tests guard shared and could send fixture order requests through ex. It
+// must run before ex's websocket connects, as the connection's monitor signs reauthentication with ex's requester
 func liveOrderCode(t *testing.T, shared, ex *Exchange) bool {
 	t.Helper()
 	require.False(t, ex.Websocket.IsConnected() || ex.Websocket.IsConnecting(), "liveOrderCode must run before ex's websocket connects")
 	if !mockTests {
 		return true
+	}
+	if ex.HTTPRecording && !shared.HTTPRecording {
+		t.Skip("Only the test's own exchange is recording: also record the shared exchange, which the wrapper order tests check for credentials and order permission")
 	}
 	if !shared.HTTPRecording || !ex.HTTPRecording {
 		return false
@@ -178,8 +182,12 @@ func newOrderUpdateTestExchange(t *testing.T, open ...testOrderRecord) (ex *Exch
 	}
 }
 
-// TestLiveOrderCode runs serially, as its cases where e records change the exchange every test shares
+// TestLiveOrderCode runs serially, as its cases set the keys and recording of the exchange every test shares
 func TestLiveOrderCode(t *testing.T) {
+	if e.HTTPRecording {
+		t.Skip("e is already recording: this test's cases set e's recording themselves, and leave e not recording")
+	}
+	keys := &accounts.Credentials{Key: testAPIKey, Secret: testAPISecret}
 	for _, tc := range []struct {
 		name                string
 		eRecords, exRecords bool
@@ -189,29 +197,60 @@ func TestLiveOrderCode(t *testing.T) {
 		{name: "only the test's exchange recording", exRecords: true},
 		{name: "both recording", eRecords: true, exRecords: true},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			check := func(t *testing.T) {
-				t.Helper()
-				// As at the call sites, ex's websocket is set up but not connected; neither exchange sends a request
-				ex := newTestExchange(t)
-				ex.HTTPRecording = tc.exRecords
-				eOwn, own := e.Requester, ex.Requester
-				live := !mockTests || (tc.eRecords && tc.exRecords)
-				assert.Equal(t, live, liveOrderCode(t, e, ex), "liveOrderCode should take the live code live, or while both exchanges record")
-				assert.Same(t, eOwn, e.Requester, "liveOrderCode should leave e's requester")
-				if mockTests && live {
-					assert.Same(t, eOwn, ex.Requester, "liveOrderCode should give a recording ex e's requester and its nonces")
-				} else {
-					assert.Same(t, own, ex.Requester, "liveOrderCode should leave ex's requester")
+		for _, k := range []struct {
+			name          string
+			eKeys, exKeys *accounts.Credentials
+		}{
+			{name: "with keys", eKeys: keys, exKeys: keys},
+			{name: "e without keys", exKeys: keys},
+			{name: "the test's exchange without keys", eKeys: keys},
+			{name: "without keys"},
+		} {
+			t.Run(tc.name+", "+k.name, func(t *testing.T) {
+				creds := e.GetDefaultCredentials()
+				t.Cleanup(func() { e.SetCredentials(creds) })
+				e.SetCredentials(k.eKeys)
+				check := func(t *testing.T) {
+					t.Helper()
+					// As at the call sites, the test calling liveOrderCode makes ex, whose websocket is set up but not
+					// connected; neither exchange sends a request
+					ex := newWrapperTestExchange(t)
+					ex.SetCredentials(k.exKeys)
+					require.Equal(t, k.eKeys != nil, sharedtestvalues.AreAPICredentialsSet(e), "e must hold keys only in the cases with them")
+					require.Equal(t, k.exKeys != nil, sharedtestvalues.AreAPICredentialsSet(ex), "ex must hold keys only in the cases with them")
+					ex.HTTPRecording = tc.exRecords
+					eOwn, own := e.Requester, ex.Requester
+					live := !mockTests || (tc.eRecords && tc.exRecords)
+					var got, returned bool
+					// liveOrderCode skips by ending the test, which still runs this
+					defer func() {
+						assert.Equal(t, mockTests && tc.exRecords && !tc.eRecords, t.Skipped(), "liveOrderCode should skip the test only while its exchange records alone")
+						if returned {
+							assert.Equal(t, live, got, "liveOrderCode should take the live code live, or while both exchanges record")
+						}
+						assert.Same(t, eOwn, e.Requester, "liveOrderCode should leave e's requester")
+						if mockTests && live {
+							assert.Same(t, eOwn, ex.Requester, "liveOrderCode should give a recording ex e's requester and its nonces")
+						} else {
+							assert.Same(t, own, ex.Requester, "liveOrderCode should leave ex's requester")
+						}
+					}()
+					got = liveOrderCode(t, e, ex)
+					returned = true
 				}
-			}
-			// Live, liveOrderCode ignores recording, and e must keep its live HTTP client
-			if !mockTests || !tc.eRecords {
-				check(t)
-				return
-			}
-			assert.Empty(t, testexch.RequestsWhileRecording(t, e, map[string]func(*testing.T){"liveOrderCode": check}), "liveOrderCode should send no request through e while it records")
-		})
+				switch {
+				case !tc.eRecords:
+					check(t)
+				case !mockTests:
+					// Live, RequestsWhileRecording would leave e on the mock HTTP server for the tests after this one
+					e.HTTPRecording = true
+					t.Cleanup(func() { e.HTTPRecording = false })
+					check(t)
+				default:
+					assert.Empty(t, testexch.RequestsWhileRecording(t, e, map[string]func(*testing.T){"liveOrderCode": check}), "liveOrderCode should send no request through e while it records")
+				}
+			})
+		}
 	}
 }
 
