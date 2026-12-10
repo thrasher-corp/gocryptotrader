@@ -1262,7 +1262,8 @@ type batchCancelGroup struct {
 // one symbol: spot orders, whose request reports each order's outcome, and USDT-M orders, at most ten by order ID and
 // ten by client order ID. BingX has no coin-M batch cancellation, so coin-M orders are refused. Each order's status is
 // its cancelled status or why its cancellation failed, keyed by the ID it was requested with; a failed request's error
-// is returned with the response
+// is returned with the response. Cancellations whose Type is order.TWAP or order.OCO are refused too, as BingX cancels
+// TWAP orders and OCO order lists one at a time on endpoints of their own
 func (e *Exchange) CancelBatchOrders(ctx context.Context, cancels []order.Cancel) (*order.CancelBatchResponse, error) {
 	if len(cancels) == 0 {
 		return nil, order.ErrCancelOrderIsNil
@@ -1280,6 +1281,9 @@ func (e *Exchange) CancelBatchOrders(ctx context.Context, cancels []order.Cancel
 		c := &cancels[i]
 		if c.AssetType != a {
 			return nil, errBatchCancelMixedAssets
+		}
+		if c.Type == order.TWAP || c.Type == order.OCO {
+			return nil, fmt.Errorf("%w: BingX has no %s batch cancellation", common.ErrFunctionNotSupported, c.Type)
 		}
 		if c.Pair.IsEmpty() {
 			return nil, currency.ErrCurrencyPairEmpty

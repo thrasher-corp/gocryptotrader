@@ -3683,6 +3683,19 @@ func TestCancelBatchOrders(t *testing.T) {
 		}
 		return s
 	}
+	typedCancel := func(a asset.Item, orderType order.Type, orderID string) order.Cancel {
+		return order.Cancel{Pair: spot, AssetType: a, Type: orderType, OrderID: orderID}
+	}
+	typedClientCancel := func(a asset.Item, orderType order.Type, clientOrderID string) order.Cancel {
+		return order.Cancel{Pair: spot, AssetType: a, Type: orderType, ClientOrderID: clientOrderID}
+	}
+	typedCancels := func(newCancel func(asset.Item, order.Type, string) order.Cancel, a asset.Item, orderType order.Type, identifiers ...string) []order.Cancel {
+		cancels := make([]order.Cancel, len(identifiers))
+		for i, id := range identifiers {
+			cancels[i] = newCancel(a, orderType, id)
+		}
+		return cancels
+	}
 	for _, tc := range []struct {
 		name    string
 		cancels []order.Cancel
@@ -3692,6 +3705,7 @@ func TestCancelBatchOrders(t *testing.T) {
 		{"coin-M orders", []order.Cancel{{Pair: currency.NewBTCUSD(), AssetType: asset.CoinMarginedFutures, OrderID: "1"}}, common.ErrFunctionNotSupported},
 		{"mixed assets", []order.Cancel{{Pair: spot, AssetType: asset.Spot, OrderID: "1"}, {Pair: spot, AssetType: asset.USDTMarginedFutures, OrderID: "2"}}, errBatchCancelMixedAssets},
 		{"mixed pairs", []order.Cancel{{Pair: spot, AssetType: asset.Spot, OrderID: "1"}, {Pair: currency.NewBTCUSDT(), AssetType: asset.Spot, OrderID: "2"}}, errBatchCancelMixedPairs},
+		{"mixed pairs sharing a client order ID", []order.Cancel{{Pair: spot, AssetType: asset.Spot, ClientOrderID: "c1"}, {Pair: currency.NewBTCUSDT(), AssetType: asset.Spot, ClientOrderID: "c1"}}, errBatchCancelMixedPairs},
 		{"mixed USDT-M pairs", append(swapCancels([]string{"1"}), order.Cancel{Pair: currency.NewPairWithDelimiter("ETH", "USDT", currency.DashDelimiter), AssetType: asset.USDTMarginedFutures, OrderID: "2"}), errBatchCancelMixedPairs},
 		{"empty pair", []order.Cancel{{AssetType: asset.Spot, OrderID: "1"}}, currency.ErrCurrencyPairEmpty},
 		{"invalid order ID", []order.Cancel{{Pair: spot, AssetType: asset.Spot, OrderID: "x"}}, errInvalidOrderID},
@@ -3700,6 +3714,47 @@ func TestCancelBatchOrders(t *testing.T) {
 		{"eleven USDT-M client order IDs", swapCancels(nil, ids("c", 11)...), errSwapTooManyItems},
 		{"ten USDT-M order IDs and eleven client order IDs", swapCancels(ids("", 10), ids("c", 11)...), errSwapTooManyItems},
 		{"eleven USDT-M order IDs and ten client order IDs", swapCancels(ids("", 11), ids("c", 10)...), errSwapTooManyItems},
+		{"TWAP order", []order.Cancel{typedCancel(asset.USDTMarginedFutures, order.TWAP, "1")}, common.ErrFunctionNotSupported},
+		{"TWAP order by client order ID", []order.Cancel{typedClientCancel(asset.USDTMarginedFutures, order.TWAP, "c1")}, common.ErrFunctionNotSupported},
+		{"TWAP order before a limit order", []order.Cancel{typedCancel(asset.USDTMarginedFutures, order.TWAP, "1"), typedCancel(asset.USDTMarginedFutures, order.Limit, "2")}, common.ErrFunctionNotSupported},
+		{"TWAP order after a limit order", []order.Cancel{typedCancel(asset.USDTMarginedFutures, order.Limit, "1"), typedCancel(asset.USDTMarginedFutures, order.TWAP, "2")}, common.ErrFunctionNotSupported},
+		{"TWAP order after an untyped order", []order.Cancel{typedCancel(asset.USDTMarginedFutures, order.UnknownType, "1"), typedCancel(asset.USDTMarginedFutures, order.TWAP, "2")}, common.ErrFunctionNotSupported},
+		{"TWAP order after a limit order with another spelling of their pair", []order.Cancel{typedCancel(asset.USDTMarginedFutures, order.Limit, "1"), {Pair: currency.NewPair(currency.NewCode("gm"), currency.NewCode("usdt")), AssetType: asset.USDTMarginedFutures, Type: order.TWAP, OrderID: "2"}}, common.ErrFunctionNotSupported},
+		{"TWAP order between a trailing stop and a limit order", []order.Cancel{typedCancel(asset.USDTMarginedFutures, order.TrailingStop, "1"), typedCancel(asset.USDTMarginedFutures, order.TWAP, "2"), typedCancel(asset.USDTMarginedFutures, order.Limit, "3")}, common.ErrFunctionNotSupported},
+		{"TWAP order after nine orders", append(swapCancels(ids("", 9)), order.Cancel{Pair: currency.NewBTCUSDT(), AssetType: asset.USDTMarginedFutures, Type: order.TWAP, OrderID: "10"}), common.ErrFunctionNotSupported},
+		{"TWAP order after ten orders", append(swapCancels(ids("", 10)), order.Cancel{Pair: currency.NewBTCUSDT(), AssetType: asset.USDTMarginedFutures, Type: order.TWAP, ClientOrderID: "c1"}), common.ErrFunctionNotSupported},
+		{"TWAP order after eleven orders", append(swapCancels(ids("", 1), ids("c", 10)...), order.Cancel{Pair: currency.NewBTCUSDT(), AssetType: asset.USDTMarginedFutures, Type: order.TWAP, OrderID: "2"}), common.ErrFunctionNotSupported},
+		{"TWAP order sharing a limit order's ID", []order.Cancel{typedCancel(asset.USDTMarginedFutures, order.Limit, "1"), typedCancel(asset.USDTMarginedFutures, order.TWAP, "1")}, common.ErrFunctionNotSupported},
+		{"TWAP order before an untyped order sharing its ID", []order.Cancel{typedCancel(asset.USDTMarginedFutures, order.TWAP, "1"), typedCancel(asset.USDTMarginedFutures, order.UnknownType, "1")}, common.ErrFunctionNotSupported},
+		{"TWAP order beside a market order named by client order ID", []order.Cancel{typedCancel(asset.USDTMarginedFutures, order.TWAP, "1"), typedClientCancel(asset.USDTMarginedFutures, order.Market, "c1")}, common.ErrFunctionNotSupported},
+		{"two TWAP orders", []order.Cancel{typedCancel(asset.USDTMarginedFutures, order.TWAP, "1"), typedCancel(asset.USDTMarginedFutures, order.TWAP, "2")}, common.ErrFunctionNotSupported},
+		{"TWAP order with every other field set", []order.Cancel{{Exchange: "BingX", OrderID: "1", ClientOrderID: "c1", AccountID: "a1", ClientID: "u1", Type: order.TWAP, Side: order.Buy, AssetType: asset.USDTMarginedFutures, Pair: spot, MarginType: margin.Isolated, TimeInForce: order.GoodTillCancel}}, common.ErrFunctionNotSupported},
+		{"spot TWAP order", []order.Cancel{typedCancel(asset.Spot, order.TWAP, "1")}, common.ErrFunctionNotSupported},
+		{"spot TWAP order by client order ID", []order.Cancel{typedClientCancel(asset.Spot, order.TWAP, "c1")}, common.ErrFunctionNotSupported},
+		{"OCO order", []order.Cancel{typedCancel(asset.Spot, order.OCO, "1")}, common.ErrFunctionNotSupported},
+		{"OCO order by client order ID", []order.Cancel{typedClientCancel(asset.Spot, order.OCO, "123456")}, common.ErrFunctionNotSupported},
+		{"OCO order by a 20-digit client order ID", []order.Cancel{typedClientCancel(asset.Spot, order.OCO, "18446744073709551616")}, common.ErrFunctionNotSupported},
+		{"OCO order by a client order ID with a leading zero", []order.Cancel{typedClientCancel(asset.Spot, order.OCO, "0123456789")}, common.ErrFunctionNotSupported},
+		{"OCO order by a client order ID of zeros", []order.Cancel{typedClientCancel(asset.Spot, order.OCO, "0000")}, common.ErrFunctionNotSupported},
+		{"OCO order by client order ID after a limit order", []order.Cancel{typedCancel(asset.Spot, order.Limit, "1"), typedClientCancel(asset.Spot, order.OCO, "123456")}, common.ErrFunctionNotSupported},
+		{"OCO order after a limit order named by client order ID", []order.Cancel{typedClientCancel(asset.Spot, order.Limit, "c1"), typedCancel(asset.Spot, order.OCO, "1")}, common.ErrFunctionNotSupported},
+		{"OCO order before a limit order, both by client order ID", []order.Cancel{typedClientCancel(asset.Spot, order.OCO, "123456"), typedClientCancel(asset.Spot, order.Limit, "123457")}, common.ErrFunctionNotSupported},
+		{"OCO order before a limit order", []order.Cancel{typedCancel(asset.Spot, order.OCO, "1"), typedCancel(asset.Spot, order.Limit, "2")}, common.ErrFunctionNotSupported},
+		{"OCO order before a limit order sharing its ID", []order.Cancel{typedCancel(asset.Spot, order.OCO, "1"), typedCancel(asset.Spot, order.Limit, "1")}, common.ErrFunctionNotSupported},
+		{"OCO order between two limit orders", []order.Cancel{typedCancel(asset.Spot, order.Limit, "1"), typedCancel(asset.Spot, order.OCO, "2"), typedCancel(asset.Spot, order.Limit, "3")}, common.ErrFunctionNotSupported},
+		{"OCO order after an untyped order", []order.Cancel{typedCancel(asset.Spot, order.UnknownType, "1"), typedCancel(asset.Spot, order.OCO, "2")}, common.ErrFunctionNotSupported},
+		{"both orders of an OCO list", []order.Cancel{typedCancel(asset.Spot, order.OCO, "1"), typedCancel(asset.Spot, order.OCO, "2")}, common.ErrFunctionNotSupported},
+		{"OCO order after five orders of other types", []order.Cancel{typedCancel(asset.Spot, order.Limit, "1"), typedCancel(asset.Spot, order.Market, "2"), typedCancel(asset.Spot, order.Stop, "3"), typedCancel(asset.Spot, order.StopLimit, "4"), typedCancel(asset.Spot, order.StopMarket, "5"), typedCancel(asset.Spot, order.OCO, "6")}, common.ErrFunctionNotSupported},
+		{"OCO order after ten limit orders", append(typedCancels(typedCancel, asset.Spot, order.Limit, ids("", 10)...), typedCancel(asset.Spot, order.OCO, "11")), common.ErrFunctionNotSupported},
+		{"OCO order after ten limit orders, all by client order ID", append(typedCancels(typedClientCancel, asset.Spot, order.Limit, ids("c", 10)...), typedClientCancel(asset.Spot, order.OCO, "123456")), common.ErrFunctionNotSupported},
+		{"OCO order after a hundred limit orders", append(typedCancels(typedCancel, asset.Spot, order.Limit, ids("", 100)...), typedCancel(asset.Spot, order.OCO, "101")), common.ErrFunctionNotSupported},
+		{"OCO order sharing a limit order's client order ID", []order.Cancel{typedClientCancel(asset.Spot, order.Limit, "123456"), typedClientCancel(asset.Spot, order.OCO, "123456")}, common.ErrFunctionNotSupported},
+		{"OCO and TWAP orders", []order.Cancel{typedCancel(asset.Spot, order.OCO, "1"), typedCancel(asset.Spot, order.TWAP, "2")}, common.ErrFunctionNotSupported},
+		{"OCO order after a limit order with another spelling of their pair", []order.Cancel{typedCancel(asset.Spot, order.Limit, "1"), {Pair: currency.NewPair(currency.NewCode("gm"), currency.NewCode("usdt")), AssetType: asset.Spot, Type: order.OCO, OrderID: "2"}}, common.ErrFunctionNotSupported},
+		{"OCO order before a limit order with another spelling of their pair", []order.Cancel{{Pair: currency.NewPair(currency.NewCode("gm"), currency.NewCode("usdt")), AssetType: asset.Spot, Type: order.OCO, OrderID: "1"}, typedCancel(asset.Spot, order.Limit, "2")}, common.ErrFunctionNotSupported},
+		{"OCO order with every other field set", []order.Cancel{{Exchange: "BingX", OrderID: "1", ClientOrderID: "123456", AccountID: "a1", ClientID: "u1", Type: order.OCO, Side: order.Buy, AssetType: asset.Spot, Pair: spot, MarginType: margin.NoMargin, TimeInForce: order.GoodTillCancel}}, common.ErrFunctionNotSupported},
+		{"USDT-M OCO order", []order.Cancel{typedCancel(asset.USDTMarginedFutures, order.OCO, "1")}, common.ErrFunctionNotSupported},
+		{"USDT-M OCO order by client order ID", []order.Cancel{typedClientCancel(asset.USDTMarginedFutures, order.OCO, "123456")}, common.ErrFunctionNotSupported},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -3801,6 +3856,105 @@ func TestCancelBatchOrders(t *testing.T) {
 		assert.Equal(t, url.Values{"symbol": {"GM-USDT"}, "process": {"1"}, "orderIds": {strings.Join(ids("", 101), ",")}}, got[2].params, "CancelBatchOrders should send every spot order of the batch")
 		require.Len(t, resp.Status, 101, "CancelBatchOrders must report every spot order")
 		assert.Equal(t, "CANCELED", resp.Status["101"], "CancelBatchOrders should report the last spot order's outcome")
+	})
+
+	t.Run("order types", func(t *testing.T) {
+		t.Parallel()
+		// The types SubmitOrder takes on each asset, and none, as the RPC and a narrowed CancelAllOrders send. For USDT-M
+		// order placement, BingX accepts a client order ID only for limit and market orders
+		for _, tc := range []struct {
+			assetType          asset.Item
+			types              []order.Type
+			clientOrderIDTypes []order.Type
+			route              string
+			replyFormat        string
+			clientOrderIDField string
+			sent               url.Values
+			status             string
+		}{
+			{
+				asset.Spot,
+				[]order.Type{order.Limit, order.Market, order.Stop, order.StopLimit, order.StopMarket, order.UnknownType},
+				[]order.Type{order.Limit, order.Market, order.Stop, order.StopLimit, order.StopMarket, order.UnknownType},
+				"POST /openApi/spot/v1/trade/cancelOrders",
+				`{"code":0,"data":{"fails":[],"orders":[%s]}}`,
+				"clientOrderID",
+				url.Values{"symbol": {"GM-USDT"}, "process": {"1"}, "orderIds": {"1,2,3,4,5,6,100"}, "clientOrderIDs": {"1001,1002,1003,1004,1005,1006"}},
+				"CANCELED",
+			},
+			{
+				asset.USDTMarginedFutures,
+				[]order.Type{order.Limit, order.Market, order.Stop, order.StopLimit, order.StopMarket, order.TakeProfit, order.TakeProfitMarket, order.TrailingStop, order.UnknownType},
+				[]order.Type{order.Limit, order.Market, order.UnknownType},
+				"DELETE /openApi/swap/v2/trade/batchOrders",
+				`{"code":0,"data":{"success":[%s],"failed":null}}`,
+				"clientOrderId",
+				url.Values{"symbol": {"GM-USDT"}, "orderIdList": {"[1,2,3,4,5,6,7,8,9,100]"}, "clientOrderIdList": {`["1001","1002","1003"]`}},
+				"CANCELLED",
+			},
+		} {
+			t.Run(tc.assetType.String(), func(t *testing.T) {
+				t.Parallel()
+				n := len(tc.types) + len(tc.clientOrderIDTypes) + 1
+				cancels := make([]order.Cancel, 0, n)
+				orders := make([]string, 0, n)
+				exp := make(map[string]string, n)
+				for i, orderType := range tc.types {
+					orderID := strconv.Itoa(i + 1)
+					cancels = append(cancels, typedCancel(tc.assetType, orderType, orderID))
+					orders = append(orders, `{"orderId":`+orderID+`,"status":"`+tc.status+`"}`)
+					exp[orderID] = tc.status
+				}
+				for i, orderType := range tc.clientOrderIDTypes {
+					// All digits, as an OCO leg's client order ID must be and an ordinary order's may be
+					clientOrderID := strconv.Itoa(i + 1001)
+					cancels = append(cancels, typedClientCancel(tc.assetType, orderType, clientOrderID))
+					orders = append(orders, `{"orderId":`+strconv.Itoa(i+101)+`,"`+tc.clientOrderIDField+`":"`+clientOrderID+`","status":"`+tc.status+`"}`)
+					exp[clientOrderID] = tc.status
+				}
+				// An order named by both IDs is sent by its order ID
+				cancels = append(cancels, order.Cancel{Exchange: "BingX", OrderID: "100", ClientOrderID: "c100", AccountID: "a1", ClientID: "u1", Type: order.StopLimit, Side: order.Buy, AssetType: tc.assetType, Pair: spot, MarginType: margin.Isolated, TimeInForce: order.GoodTillCancel})
+				orders = append(orders, `{"orderId":100,"status":"`+tc.status+`"}`)
+				exp["100"] = tc.status
+				ex, requests := wrapperTestServer(t, map[string][]string{tc.route: {fmt.Sprintf(tc.replyFormat, strings.Join(orders, ","))}})
+				resp, err := ex.CancelBatchOrders(t.Context(), cancels)
+				require.NoErrorf(t, err, "CancelBatchOrders must cancel %s orders of every type SubmitOrder takes", tc.assetType)
+				require.NotNilf(t, resp, "CancelBatchOrders must return a response for %s orders", tc.assetType)
+				got := requests()
+				require.Lenf(t, got, 1, "CancelBatchOrders must send %s orders of every type in one request", tc.assetType)
+				assert.Equalf(t, tc.sent, got[0].params, "CancelBatchOrders should send every %s order whatever its type", tc.assetType)
+				assert.Equalf(t, exp, resp.Status, "CancelBatchOrders should report each %s order's outcome", tc.assetType)
+			})
+		}
+	})
+
+	t.Run("typed orders sent", func(t *testing.T) {
+		t.Parallel()
+		// The wrapper reports BingX's LIQUIDATION orders as order.Liquidation, and BingX returns take profit orders'
+		// client order IDs
+		for _, tc := range []struct {
+			name    string
+			cancels []order.Cancel
+			sent    url.Values
+		}{
+			{"liquidation order before a limit order", []order.Cancel{typedCancel(asset.USDTMarginedFutures, order.Liquidation, "1"), typedCancel(asset.USDTMarginedFutures, order.Limit, "2")}, url.Values{"symbol": {"GM-USDT"}, "orderIdList": {"[1,2]"}}},
+			{"take profit order by client order ID after a limit order", []order.Cancel{typedCancel(asset.USDTMarginedFutures, order.Limit, "1"), typedClientCancel(asset.USDTMarginedFutures, order.TakeProfit, "tp2")}, url.Values{"symbol": {"GM-USDT"}, "orderIdList": {"[1]"}, "clientOrderIdList": {`["tp2"]`}}},
+			{"spot limit and stop limit orders", []order.Cancel{typedCancel(asset.Spot, order.Limit, "1"), typedCancel(asset.Spot, order.StopLimit, "2")}, url.Values{"symbol": {"GM-USDT"}, "process": {"1"}, "orderIds": {"1,2"}}},
+			{"spot stop limit order by a client order ID of letters", []order.Cancel{typedClientCancel(asset.Spot, order.StopLimit, "maker")}, url.Values{"symbol": {"GM-USDT"}, "process": {"1"}, "clientOrderIDs": {"maker"}}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				ex, requests := wrapperTestServer(t, map[string][]string{
+					"POST /openApi/spot/v1/trade/cancelOrders":  {`{"code":0,"data":{"fails":[],"orders":[]}}`},
+					"DELETE /openApi/swap/v2/trade/batchOrders": {`{"code":0,"data":{"success":[],"failed":null}}`},
+				})
+				_, err := ex.CancelBatchOrders(t.Context(), tc.cancels)
+				require.NoErrorf(t, err, "CancelBatchOrders must send a batch: %s", tc.name)
+				got := requests()
+				require.Len(t, got, 1, "CancelBatchOrders must send the batch in one request")
+				assert.Equal(t, tc.sent, got[0].params, "CancelBatchOrders should send every order of the batch")
+			})
+		}
 	})
 }
 
