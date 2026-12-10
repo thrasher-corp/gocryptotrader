@@ -100,6 +100,7 @@ func (e *Exchange) setupWebsocket(exch *config.Exchange) error {
 		ExchangeConfig:                         exch,
 		Features:                               &e.Features.Supports.WebsocketCapabilities,
 		UseMultiConnectionManagement:           true,
+		OrderbookChannels:                      map[string]asset.Items{wsDepthChannel: nil},
 		MaxWebsocketSubscriptionsPerConnection: wsMaxSubscriptionsPerConnection,
 		TradeFeed:                              e.Features.Enabled.TradeFeed,
 		FillsFeed:                              e.Features.Enabled.FillsFeed,

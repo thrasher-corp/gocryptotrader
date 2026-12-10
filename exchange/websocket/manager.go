@@ -13,8 +13,10 @@ import (
 
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/config"
+	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/exchange/stream"
 	"github.com/thrasher-corp/gocryptotrader/exchange/websocket/orderbookmanager"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/fill"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/protocol"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
@@ -108,6 +110,7 @@ type Manager struct {
 	Unsubscriber                  func(subscription.List) error
 	GenerateSubs                  func(context.Context) (subscription.List, error)
 	useMultiConnectionManagement  bool
+	orderbookChannels             map[string]asset.Items
 	DataHandler                   *stream.Relay
 	Match                         *Match
 	ShutdownC                     chan struct{}
@@ -146,6 +149,9 @@ type ManagerSetup struct {
 	// connection manager. If false, this will default to the global fields
 	// provided in this struct.
 	UseMultiConnectionManagement bool
+	// OrderbookChannels names additional subscription channels that publish depth. A channel can list
+	// assets sharing the same feed (e.g. spot and margin). The standard orderbook channel is implicit.
+	OrderbookChannels map[string]asset.Items
 
 	TradeFeed bool
 	FillsFeed bool
@@ -251,6 +257,12 @@ func (m *Manager) Setup(s *ManagerSetup) error {
 
 	m.connectionManagerMu.Lock()
 	m.useMultiConnectionManagement = s.UseMultiConnectionManagement
+	if s.UseMultiConnectionManagement {
+		m.orderbookChannels = make(map[string]asset.Items, len(s.OrderbookChannels))
+		for channel, shared := range s.OrderbookChannels {
+			m.orderbookChannels[channel] = slices.Clone(shared)
+		}
+	}
 	m.connectionManagerMu.Unlock()
 	m.preConnect = s.PreConnect
 
@@ -1090,6 +1102,38 @@ func (m *Manager) IsInitialised() bool {
 // IsConnected returns whether the websocket is connected
 func (m *Manager) IsConnected() bool {
 	return m.state.Load() == connectedState
+}
+
+// IsOrderbookConnected reports whether a connected socket holds an acknowledged depth subscription
+// for the pair and asset. Legacy connectors share one lifecycle and expose only the manager state.
+func (m *Manager) IsOrderbookConnected(p currency.Pair, a asset.Item) bool {
+	if !m.IsConnected() {
+		return false
+	}
+	m.connectionManagerMu.RLock()
+	defer m.connectionManagerMu.RUnlock()
+	if !m.useMultiConnectionManagement {
+		return true
+	}
+	for conn := range m.connections {
+		c, ok := conn.(*connection)
+		if !ok || !c.IsConnected() || c.establishing.Load() {
+			continue
+		}
+		for _, sub := range c.subscriptions.List() {
+			shared, depth := m.orderbookChannels[sub.Channel]
+			if !depth && sub.Channel != subscription.OrderbookChannel {
+				continue
+			}
+			if sub.Asset != a && (!shared.Contains(sub.Asset) || !shared.Contains(a)) {
+				continue
+			}
+			if sub.Pairs.Contains(p, true) && sub.State() == subscription.SubscribedState {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // IsConnecting returns whether the websocket is connecting

@@ -612,10 +612,8 @@ func (m *SyncManager) syncOrderbook(ctx context.Context, c *currencyPairSyncAgen
 		e.SupportsREST() &&
 		time.Since(s.LastUpdated) > m.config.TimeoutWebsocket &&
 		time.Since(c.Created) > m.config.TimeoutWebsocket {
-		if w, err := e.GetWebsocket(); err == nil && w.IsConnected() {
-			// With an active websocket connection, we can assume the orderbook
-			// is being updated via the websocket connection, It could be very
-			// illiquid. There is no need to fall over to rest.
+		if w, err := e.GetWebsocket(); err == nil && w.IsOrderbookConnected(c.Pair, c.Key.Asset) {
+			// A quiet market can go without updates while its depth subscription is live.
 			return
 		}
 		// Downgrade to REST

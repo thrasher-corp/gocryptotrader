@@ -157,6 +157,7 @@ func (e *Exchange) Setup(exch *config.Exchange) error {
 		RunningURL:                             spotWebsocketURL,
 		TradeFeed:                              e.Features.Enabled.TradeFeed,
 		UseMultiConnectionManagement:           true,
+		OrderbookChannels:                      map[string]asset.Items{channelLimitDepthV3: nil},
 	}); err != nil {
 		return err
 	}

@@ -27,6 +27,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchange/stream"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/protocol"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
@@ -327,6 +328,57 @@ func newDefaultSetup() *ManagerSetup {
 		},
 		Features: &protocol.Features{Subscribe: true, Unsubscribe: true},
 	}
+}
+
+func TestIsOrderbookConnected(t *testing.T) {
+	t.Parallel()
+	const sharedDepth = "detail_order_book"
+	btc, eth := currency.NewBTCUSD(), currency.NewPair(currency.ETH, currency.USD)
+	for _, tc := range []struct {
+		name, channel                 string
+		queryAsset                    asset.Item
+		pair                          currency.Pair
+		state                         subscription.State
+		connected, establishing, want bool
+	}{
+		{name: "acknowledged grouped pair", channel: subscription.OrderbookChannel, pair: eth, queryAsset: asset.Spot, state: subscription.SubscribedState, connected: true, want: true},
+		{name: "shared depth alias", channel: sharedDepth, pair: eth, queryAsset: asset.Margin, state: subscription.SubscribedState, connected: true, want: true},
+		{name: "asset on a different market", channel: sharedDepth, pair: eth, queryAsset: asset.Futures, state: subscription.SubscribedState, connected: true},
+		{name: "different pair", channel: sharedDepth, pair: currency.NewBTCUSDT(), queryAsset: asset.Spot, state: subscription.SubscribedState, connected: true},
+		{name: "ticker on the same pair", channel: subscription.TickerChannel, pair: eth, queryAsset: asset.Spot, state: subscription.SubscribedState, connected: true},
+		{name: "acknowledgement pending", channel: subscription.OrderbookChannel, pair: btc, queryAsset: asset.Spot, state: subscription.SubscribingState, connected: true},
+		{name: "unsubscription pending", channel: subscription.OrderbookChannel, pair: btc, queryAsset: asset.Spot, state: subscription.UnsubscribingState, connected: true},
+		{name: "owner disconnected", channel: sharedDepth, pair: btc, queryAsset: asset.Spot, state: subscription.SubscribedState},
+		{name: "owner establishing", channel: sharedDepth, pair: btc, queryAsset: asset.Spot, state: subscription.SubscribedState, connected: true, establishing: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			m := NewManager()
+			setup := newDefaultSetup()
+			setup.UseMultiConnectionManagement = true
+			setup.OrderbookChannels = map[string]asset.Items{sharedDepth: {asset.Spot, asset.Margin}}
+			require.NoError(t, m.Setup(setup), "manager setup must succeed")
+			m.setState(connectedState)
+			ws := &websocket{setup: &ConnectionSetup{}, subscriptions: subscription.NewStore()}
+			c := &connection{subscriptions: subscription.NewStore()}
+			c.setConnectedStatus(tc.connected)
+			c.establishing.Store(tc.establishing)
+			m.trackConnection(c, ws)
+			sub := &subscription.Subscription{Asset: asset.Spot, Channel: tc.channel, Pairs: currency.Pairs{btc, eth}}
+			require.NoError(t, m.AddSubscriptions(c, sub), "manager must register the subscription")
+			if tc.state != subscription.SubscribingState {
+				require.NoError(t, sub.SetState(tc.state), "subscription state must be set")
+			}
+			assert.Equal(t, tc.want, m.IsOrderbookConnected(tc.pair, tc.queryAsset), "coverage should match the live depth feed")
+		})
+	}
+	t.Run("legacy uses manager state", func(t *testing.T) {
+		t.Parallel()
+		m := NewManager()
+		assert.False(t, m.IsOrderbookConnected(btc, asset.Spot), "a disconnected manager should allow REST fallback")
+		m.setState(connectedState)
+		assert.True(t, m.IsOrderbookConnected(btc, asset.Spot), "a legacy connection should cover the exchange")
+	})
 }
 
 func TestNewManager(t *testing.T) {

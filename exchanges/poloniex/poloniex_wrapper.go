@@ -190,6 +190,7 @@ func (e *Exchange) Setup(exch *config.Exchange) error {
 		TradeFeed:                    e.Features.Enabled.TradeFeed,
 		Features:                     &e.Features.Supports.WebsocketCapabilities,
 		UseMultiConnectionManagement: true,
+		OrderbookChannels:            map[string]asset.Items{channelBooks: nil, channelBookLevel2: nil},
 	}); err != nil {
 		return err
 	}

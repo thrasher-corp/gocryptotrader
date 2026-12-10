@@ -27,6 +27,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/orderbook"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/protocol"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/ticker"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/trade"
 	"github.com/thrasher-corp/gocryptotrader/log"
@@ -194,10 +195,20 @@ func (e *Exchange) Setup(exch *config.Exchange) error {
 	}
 
 	if err := e.Websocket.Setup(&websocket.ManagerSetup{
-		ExchangeConfig:                         exch,
-		Features:                               &e.Features.Supports.WebsocketCapabilities,
-		TradeFeed:                              e.Features.Enabled.TradeFeed,
-		UseMultiConnectionManagement:           true,
+		ExchangeConfig:               exch,
+		Features:                     &e.Features.Supports.WebsocketCapabilities,
+		TradeFeed:                    e.Features.Enabled.TradeFeed,
+		UseMultiConnectionManagement: true,
+		OrderbookChannels: map[string]asset.Items{
+			subscription.OrderbookChannel:  {asset.Spot, asset.Margin},
+			marketOrderbookChannel:         {asset.Spot, asset.Margin},
+			marketOrderbookDepth1Channel:   {asset.Spot, asset.Margin},
+			marketOrderbookDepth5Channel:   {asset.Spot, asset.Margin},
+			marketOrderbookDepth50Channel:  {asset.Spot, asset.Margin},
+			futuresOrderbookChannel:        nil,
+			futuresOrderbookDepth5Channel:  nil,
+			futuresOrderbookDepth50Channel: nil,
+		},
 		MaxWebsocketSubscriptionsPerConnection: 400,
 	}); err != nil {
 		return err
