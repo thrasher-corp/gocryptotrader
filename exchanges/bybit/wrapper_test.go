@@ -1891,19 +1891,19 @@ func tickerTestCases() []tickerTestCase {
 		{
 			asset: asset.USDCMarginedFutures,
 			pair:  usdcMarginedTradablePair,
-			exp:   &ticker.Price{Last: 2508.57, High: 2541.73, Low: 2404.47, Bid: 2507.69, BidSize: 0.25, Ask: 2507.7, AskSize: 0.09, BaseVolume: 9443.02, QuoteVolume: 23600073.7027, Pair: currency.NewPairWithDelimiter("ETH", "PERP", "-"), AssetType: asset.USDCMarginedFutures},
+			exp:   &ticker.Price{Last: 2508.57, High: 2541.73, Low: 2404.47, Bid: 2507.69, BidSize: 0.25, Ask: 2507.7, AskSize: 0.09, BaseVolume: 9443.02, QuoteVolume: 23600073.7027, OpenInterest: 6910.6, OpenInterestValue: 17335723.84, Pair: currency.NewPairWithDelimiter("ETH", "PERP", "-"), AssetType: asset.USDCMarginedFutures},
 		},
 		{
 			// An inverse contract is worth one unit of the quote currency, so turnover24h is the base volume
 			asset: asset.CoinMarginedFutures,
 			pair:  inverseTradablePair,
-			exp:   &ticker.Price{Last: 0.2353, High: 0.2482, Low: 0.2237, Bid: 0.2351, BidSize: 304, Ask: 0.2352, AskSize: 301, BaseVolume: 18168059.7354, QuoteVolume: 4313313, Pair: currency.NewPairWithDelimiter("ADA", "USD", "_"), AssetType: asset.CoinMarginedFutures},
+			exp:   &ticker.Price{Last: 0.2353, High: 0.2482, Low: 0.2237, Bid: 0.2351, BidSize: 304, Ask: 0.2352, AskSize: 301, BaseVolume: 18168059.7354, QuoteVolume: 4313313, OpenInterest: 1742253, OpenInterestValue: 7401244.69, Pair: currency.NewPairWithDelimiter("ADA", "USD", "_"), AssetType: asset.CoinMarginedFutures},
 		},
 		{
 			// Option tickers are requested by the base coins of the enabled pairs
 			asset: asset.Options,
 			pair:  optionsTradablePair,
-			exp:   &ticker.Price{Last: 10, High: 10, Low: 5, Ask: 30, AskSize: 0.1, BaseVolume: 0.09, QuoteVolume: 3383.89479203, Pair: currency.NewPairWithDelimiter("BTC", "26NOV24-92000-C", "-"), AssetType: asset.Options},
+			exp:   &ticker.Price{Last: 10, High: 10, Low: 5, Ask: 30, AskSize: 0.1, BaseVolume: 0.09, QuoteVolume: 3383.89479203, OpenInterest: 250.98, Pair: currency.NewPairWithDelimiter("BTC", "26NOV24-92000-C", "-"), AssetType: asset.Options},
 		},
 	}
 }
@@ -1930,6 +1930,19 @@ func TestUpdateTickers(t *testing.T) {
 			assert.Equal(t, tc.exp, tick, "UpdateTickers should store the enabled pair's ticker")
 		})
 	}
+	t.Run("USDT margined open interest", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests || e.HTTPRecording {
+			t.Skip("the open interest checked is the fixture's BTCUSDT ticker's")
+		}
+		// The USDT margined test pair's ticker predates Bybit's one-side figures
+		ex := storeTestInstance(t)
+		require.NoError(t, ex.UpdateTickers(t.Context(), asset.USDTMarginedFutures), "UpdateTickers must not error")
+		tick, err := ticker.GetTicker(ex.Name, currency.NewBTCUSDT(), asset.USDTMarginedFutures)
+		require.NoError(t, err, "GetTicker must find the BTCUSDT ticker")
+		assert.Equal(t, 28333.457, tick.OpenInterest, "UpdateTickers should store BTCUSDT's one-side open interest")
+		assert.Equal(t, 2364509437.01, tick.OpenInterestValue, "UpdateTickers should store the value of BTCUSDT's one-side open interest")
+	})
 
 	ex := storeTestInstance(t)
 	require.NoError(t, ex.UpdateTickers(t.Context(), asset.Spot), "UpdateTickers must not error")
@@ -2881,7 +2894,7 @@ func TestSubmitOrder(t *testing.T) {
 
 	if !mockTests || e.HTTPRecording {
 		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-		ensureTradablePairs(t)
+		ensureWriteTestPairs(t)
 		// A buy below the market rests on the book until it is cancelled; Bybit refuses prices too far from the market
 		tick, err := e.UpdateTicker(t.Context(), spotTradablePair, asset.Spot)
 		require.NoError(t, err, "UpdateTicker must not error")
@@ -3228,7 +3241,7 @@ func TestModifyOrder(t *testing.T) {
 
 	if !mockTests || e.HTTPRecording {
 		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-		ensureTradablePairs(t)
+		ensureWriteTestPairs(t)
 		_, err = e.ModifyOrder(t.Context(), &order.Modify{OrderID: "1234", Type: order.Limit, Side: order.Buy, AssetType: asset.Spot, Pair: spotTradablePair, Price: 1234, Amount: 0.15})
 		require.ErrorIs(t, err, order.ErrOrderNotFound, "ModifyOrder must report an unknown order as not found")
 		return
@@ -3322,7 +3335,7 @@ func TestCancelOrder(t *testing.T) {
 
 	if !mockTests || e.HTTPRecording {
 		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-		ensureTradablePairs(t)
+		ensureWriteTestPairs(t)
 		err = e.CancelOrder(t.Context(), &order.Cancel{Exchange: e.Name, AssetType: asset.USDTMarginedFutures, Pair: usdtMarginedTradablePair, OrderID: "1234"})
 		require.ErrorIs(t, err, order.ErrOrderNotFound, "CancelOrder must report an unknown order as not found")
 		return
@@ -3688,7 +3701,7 @@ func TestCancelBatchOrders(t *testing.T) {
 
 	if !mockTests || e.HTTPRecording {
 		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-		ensureTradablePairs(t)
+		ensureWriteTestPairs(t)
 		resp, err := e.CancelBatchOrders(t.Context(), []order.Cancel{{OrderID: "1", AccountID: "1", Pair: optionsTradablePair, AssetType: asset.Options}, {OrderID: "2", Pair: optionsTradablePair, AssetType: asset.Options}})
 		require.NoError(t, err, "CancelBatchOrders must not error")
 		require.Len(t, resp.Status, 2, "CancelBatchOrders must report each order's outcome")
@@ -3991,11 +4004,21 @@ func TestCancelAllOrders(t *testing.T) {
 	kindsMu.Lock()
 	assert.ElementsMatch(t, []string{"Order", "tpslOrder", "StopOrder", "OcoOrder", "BidirectionalTpslOrder"}, kinds, "CancelAllOrders should cancel each kind of spot order once: orders, TP/SL, conditional, OCO and bidirectional TP/SL orders")
 	kindsMu.Unlock()
+	t.Run("cancellation Bybit failed", func(t *testing.T) {
+		t.Parallel()
+		// Bybit reports a cancellation it could not carry out with success "0"
+		failed := newTransportTestExchange(t, func(w http.ResponseWriter, _ *http.Request) {
+			_, err := fmt.Fprint(w, `{"retCode":0,"retMsg":"OK","result":{"list":[],"success":"0"},"retExtInfo":{},"time":1760000000000}`)
+			assert.NoError(t, err, "writing the reply should not error")
+		})
+		_, err := failed.CancelAllOrders(t.Context(), &order.Cancel{Exchange: failed.Name, AssetType: asset.USDTMarginedFutures, Pair: currency.NewBTCUSDT()})
+		assert.ErrorIs(t, err, errCancelAllOrdersFailed, "CancelAllOrders should report a cancellation Bybit failed")
+	})
 
 	ctx := t.Context()
 	if !mockTests || e.HTTPRecording {
 		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-		ensureTradablePairs(t)
+		ensureWriteTestPairs(t)
 		// The cases share e and its account's orders, so they run in order
 		for a, p := range map[asset.Item]currency.Pair{asset.Spot: spotTradablePair, asset.USDTMarginedFutures: usdtMarginedTradablePair, asset.CoinMarginedFutures: inverseTradablePair, asset.Options: optionsTradablePair} {
 			t.Run("live "+a.String(), func(t *testing.T) {
@@ -4055,11 +4078,6 @@ func TestCancelAllOrders(t *testing.T) {
 			require.NoError(t, err, "CancelAllOrders must not error")
 			assert.Equal(t, tc.exp, resp, "CancelAllOrders should report the cancelled orders")
 		})
-	}
-	if mockTests {
-		// Bybit reports a cancellation it could not carry out with success "0"
-		_, err = e.CancelAllOrders(t.Context(), &order.Cancel{Exchange: e.Name, AssetType: asset.USDTMarginedFutures, Pair: currency.NewBTCUSDT()})
-		assert.ErrorIs(t, err, errCancelAllOrdersFailed, "CancelAllOrders should report a cancellation Bybit failed")
 	}
 }
 
@@ -6209,8 +6227,9 @@ func TestFeeAsset(t *testing.T) { //nolint:tparallel // The cases share ex, whos
 	// The cases share ex, whose pairs are changed after them, and feeAsset is called again after them, so they run in
 	// order
 	for _, tc := range []struct {
-		pair currency.Pair
-		exp  asset.Item
+		pair     currency.Pair
+		disabled []asset.Item
+		exp      asset.Item
 	}{
 		// Spot lists BTC_USDT before USDT margined futures do
 		{pair: currency.NewBTCUSDT(), exp: asset.Spot},
@@ -6218,11 +6237,23 @@ func TestFeeAsset(t *testing.T) { //nolint:tparallel // The cases share ex, whos
 		{pair: currency.NewPair(currency.BTC, currency.PERP), exp: asset.USDCMarginedFutures},
 		{pair: currency.NewPair(currency.ADA, currency.USD), exp: asset.CoinMarginedFutures},
 		{pair: currency.NewPairWithDelimiter("BTC", "13MAR26-48000-C-USDT", "-"), exp: asset.Options},
+		{pair: currency.NewBTCUSDT(), disabled: []asset.Item{asset.Spot}, exp: asset.USDTMarginedFutures},
+		{pair: currency.NewBTCUSDT(), disabled: []asset.Item{asset.Spot, asset.USDTMarginedFutures}, exp: asset.Spot},
 	} {
-		t.Run(tc.pair.String(), func(t *testing.T) {
+		name := tc.pair.String()
+		if len(tc.disabled) > 0 {
+			name += fmt.Sprintf(" with %s disabled", tc.disabled)
+		}
+		t.Run(name, func(t *testing.T) {
+			for _, item := range tc.disabled {
+				require.NoErrorf(t, ex.CurrencyPairs.SetAssetEnabled(item, false), "SetAssetEnabled must not error for %s", item)
+				t.Cleanup(func() {
+					assert.NoErrorf(t, ex.CurrencyPairs.SetAssetEnabled(item, true), "SetAssetEnabled should not error for %s", item)
+				})
+			}
 			a, err := ex.feeAsset(tc.pair)
 			require.NoErrorf(t, err, "feeAsset must not error for %s", tc.pair)
-			assert.Equalf(t, tc.exp, a, "feeAsset should return the first asset that lists %s", tc.pair)
+			assert.Equalf(t, tc.exp, a, "feeAsset should return the first enabled asset that lists %s, or the first that lists it when none is enabled", tc.pair)
 		})
 	}
 	_, err := ex.feeAsset(currency.NewPair(currency.XRP, currency.JPY))
@@ -6876,7 +6907,7 @@ func TestUpdateOrderExecutionLimitsLeavesNonOptionsStatusHandlingUnchanged(t *te
 	assert.Equal(t, "1000", queries[0].Get("limit"), "UpdateOrderExecutionLimits should request the expected page size")
 }
 
-func TestSetLeverage(t *testing.T) { //nolint:tparallel // The cases share e and the leverage each leaves set, so they run in order
+func TestSetLeverage(t *testing.T) {
 	t.Parallel()
 	err := e.SetLeverage(t.Context(), asset.Spot, currency.NewBTCUSDT(), margin.Multi, 5, order.UnknownSide)
 	require.ErrorIs(t, err, asset.ErrNotSupported, "SetLeverage must reject spot, which has no leverage to set")
@@ -6886,12 +6917,85 @@ func TestSetLeverage(t *testing.T) { //nolint:tparallel // The cases share e and
 	require.ErrorIs(t, err, errInvalidLeverage, "SetLeverage must reject leverage that is not positive")
 	err = e.SetLeverage(t.Context(), asset.USDTMarginedFutures, currency.EMPTYPAIR, margin.Isolated, 5, order.Buy)
 	require.ErrorIs(t, err, currency.ErrCurrencyPairEmpty, "SetLeverage must require a pair")
+	t.Run("negative leverage", func(t *testing.T) {
+		t.Parallel()
+		refusing := newTransportTestExchange(t, func(_ http.ResponseWriter, r *http.Request) {
+			assert.Failf(t, "nothing should be sent", "%s %s was sent for a negative leverage", r.Method, r.URL.Path)
+		})
+		err := refusing.SetLeverage(t.Context(), asset.USDTMarginedFutures, currency.NewBTCUSDT(), margin.Isolated, -5, order.Buy)
+		assert.ErrorIs(t, err, errInvalidLeverage, "SetLeverage should reject a negative leverage")
+	})
+
+	// Get Futures Leverage lists a hedge mode symbol's buy side under position index 1 and its sell side under 2, and
+	// its side field carries no meaning, as in Bybit's example
+	hedge := `{"category":"linear","list":[{"symbol":"MNTUSDT","leverage":"10","side":"Buy","positionIdx":2},{"symbol":"MNTUSDT","leverage":"12.5","side":"Sell","positionIdx":1},{"symbol":"BTCUSDT","leverage":"3","side":"Sell","positionIdx":2},{"symbol":"BTCUSDT","leverage":"4","side":"Buy","positionIdx":1}]}`
+	oneWay := `{"category":"linear","list":[{"symbol":"MNTUSDT","leverage":"10","side":"","positionIdx":0}]}`
+	// Bybit offers hedge mode on inverse futures as well as USDT perpetuals
+	inverseHedge := `{"category":"inverse","list":[{"symbol":"BTCUSDH26","leverage":"7","side":"Sell","positionIdx":1},{"symbol":"BTCUSDH26","leverage":"9","side":"Buy","positionIdx":2}]}`
+	mnt := currency.NewPair(currency.MNT, currency.USDT)
+	for _, tc := range []struct {
+		name         string
+		asset        asset.Item
+		pair         currency.Pair
+		marginType   margin.Type
+		side         order.Side
+		leverage     string
+		lookupStatus int
+		exp          []string
+	}{
+		{name: "isolated long on a hedge mode symbol", asset: asset.USDTMarginedFutures, pair: mnt, marginType: margin.Isolated, side: order.Long, leverage: hedge, exp: []string{"GET /v5/position/symbol-info?category=linear&symbol=MNTUSDT", `POST /v5/position/set-leverage {"buyLeverage":"5","category":"linear","sellLeverage":"10","symbol":"MNTUSDT"}`}},
+		{name: "isolated short on a hedge mode symbol", asset: asset.USDTMarginedFutures, pair: mnt, marginType: margin.Isolated, side: order.Short, leverage: hedge, exp: []string{"GET /v5/position/symbol-info?category=linear&symbol=MNTUSDT", `POST /v5/position/set-leverage {"buyLeverage":"12.5","category":"linear","sellLeverage":"5","symbol":"MNTUSDT"}`}},
+		{name: "isolated buy on a hedge mode symbol", asset: asset.USDTMarginedFutures, pair: mnt, marginType: margin.Isolated, side: order.Buy, leverage: hedge, exp: []string{"GET /v5/position/symbol-info?category=linear&symbol=MNTUSDT", `POST /v5/position/set-leverage {"buyLeverage":"5","category":"linear","sellLeverage":"10","symbol":"MNTUSDT"}`}},
+		{name: "isolated sell on a hedge mode symbol", asset: asset.USDTMarginedFutures, pair: mnt, marginType: margin.Isolated, side: order.Sell, leverage: hedge, exp: []string{"GET /v5/position/symbol-info?category=linear&symbol=MNTUSDT", `POST /v5/position/set-leverage {"buyLeverage":"12.5","category":"linear","sellLeverage":"5","symbol":"MNTUSDT"}`}},
+		{name: "isolated sell on a hedge mode inverse futures symbol", asset: asset.CoinMarginedFutures, pair: currency.NewPair(currency.BTC, currency.NewCode("USDH26")), marginType: margin.Isolated, side: order.Sell, leverage: inverseHedge, exp: []string{"GET /v5/position/symbol-info?category=inverse&symbol=BTCUSDH26", `POST /v5/position/set-leverage {"buyLeverage":"7","category":"inverse","sellLeverage":"5","symbol":"BTCUSDH26"}`}},
+		{name: "isolated long on a one-way mode symbol", asset: asset.USDTMarginedFutures, pair: mnt, marginType: margin.Isolated, side: order.Long, leverage: oneWay, exp: []string{"GET /v5/position/symbol-info?category=linear&symbol=MNTUSDT", `POST /v5/position/set-leverage {"buyLeverage":"5","category":"linear","sellLeverage":"5","symbol":"MNTUSDT"}`}},
+		{name: "isolated without a side", asset: asset.USDTMarginedFutures, pair: mnt, marginType: margin.Isolated, side: order.UnknownSide, leverage: hedge, exp: []string{`POST /v5/position/set-leverage {"buyLeverage":"5","category":"linear","sellLeverage":"5","symbol":"MNTUSDT"}`}},
+		{name: "cross margin long", asset: asset.USDTMarginedFutures, pair: mnt, marginType: margin.Multi, side: order.Long, leverage: hedge, exp: []string{`POST /v5/position/set-leverage {"buyLeverage":"5","category":"linear","sellLeverage":"5","symbol":"MNTUSDT"}`}},
+		{name: "isolated long when Bybit refuses the leverage lookup", asset: asset.USDTMarginedFutures, pair: mnt, marginType: margin.Isolated, side: order.Long, lookupStatus: 10001, exp: []string{"GET /v5/position/symbol-info?category=linear&symbol=MNTUSDT"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var mu sync.Mutex
+			var sent []string
+			ex := newTransportTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+				body, err := io.ReadAll(r.Body)
+				assert.NoError(t, err, "ReadAll should read the request body")
+				request := r.Method + " " + r.URL.Path
+				if r.URL.RawQuery != "" {
+					request += "?" + r.URL.RawQuery
+				}
+				if len(body) > 0 {
+					request += " " + string(body)
+				}
+				mu.Lock()
+				sent = append(sent, request)
+				mu.Unlock()
+				switch {
+				case r.URL.Path == "/v5/position/symbol-info" && tc.lookupStatus != 0:
+					_, _ = fmt.Fprintf(w, `{"retCode":%d,"retMsg":"params error","result":{},"retExtInfo":{},"time":1791898186927}`, tc.lookupStatus)
+				case r.URL.Path == "/v5/position/symbol-info":
+					_, _ = fmt.Fprintf(w, `{"retCode":0,"retMsg":"OK","result":%s,"retExtInfo":{},"time":1791898186927}`, tc.leverage)
+				default:
+					_, _ = w.Write([]byte(`{"retCode":0,"retMsg":"OK","result":{},"retExtInfo":{},"time":1791898186927}`))
+				}
+			})
+			require.NoError(t, ex.DisableRateLimiter(), "DisableRateLimiter must not error")
+			err := ex.SetLeverage(t.Context(), tc.asset, tc.pair, tc.marginType, 5, tc.side)
+			if tc.lookupStatus != 0 {
+				assert.ErrorIs(t, err, errAPIResponse, "SetLeverage should return Bybit's refusal of the leverage lookup")
+			} else {
+				assert.NoError(t, err, "SetLeverage should not error")
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			assert.Equal(t, tc.exp, sent, "SetLeverage should send the expected requests")
+		})
+	}
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-	ensureTradablePairs(t)
+	ensureWriteTestPairs(t)
 	ctx := t.Context()
-	// Both sides take the leverage, which one-way mode and cross margin require. The cases share e and the leverage each
-	// leaves set, and SetLeverage is called again after them, so they run in order
+	// The cases share e and the leverage each leaves set, and SetLeverage is called again after them, so they run in order
 	for _, tc := range []struct {
 		asset      asset.Item
 		pair       currency.Pair
@@ -7220,6 +7324,55 @@ func TestGetLatestFundingRates(t *testing.T) {
 			assert.ErrorIs(t, err, tc.err, "GetLatestFundingRates should return the error")
 		})
 	}
+
+	// Bybit's BTCUSDT perpetual and BTCUSDT-24SEP27 dated future. A dated future has no funding rate, so Bybit sends its
+	// rate empty and its next funding time as 0
+	const (
+		perpetualTicker     = `{"symbol":"BTCUSDT","lastPrice":"83451.40","indexPrice":"83486.85","markPrice":"83452.91","prevPrice24h":"82518.70","price24hPcnt":"0.011302","highPrice24h":"84138.60","lowPrice24h":"81000.00","prevPrice1h":"83368.10","openInterest":"56666.914","openInterestValue":"4729018874.02","singleOpenInterest":"28333.457","singleOpenInterestValue":"2364509437.01","turnover24h":"5945717007.8390","volume24h":"71815.9990","fundingRate":"0.00008524","nextFundingTime":"1791907200000","predictedDeliveryPrice":"","basisRate":"","deliveryFeeRate":"","deliveryTime":"0","ask1Size":"0.732","bid1Price":"83451.30","ask1Price":"83451.40","bid1Size":"3.856","basis":"","preOpenPrice":"","preQty":"","curPreListingPhase":"","fundingIntervalHour":"8","basisRateYear":"","fundingCap":"0.00333"}`
+		perpetualInstrument = `{"symbol":"BTCUSDT","contractType":"LinearPerpetual","status":"Trading","baseCoin":"BTC","quoteCoin":"USDT","launchTime":"1584230400000","deliveryTime":"0","deliveryFeeRate":"","priceScale":"2","leverageFilter":{"minLeverage":"1","maxLeverage":"150.00","leverageStep":"0.01"},"priceFilter":{"minPrice":"0.10","maxPrice":"1999999.80","tickSize":"0.10"},"lotSizeFilter":{"maxOrderQty":"1500.000","minOrderQty":"0.001","qtyStep":"0.001","postOnlyMaxOrderQty":"1500.000","maxMktOrderQty":"150.000","minNotionalValue":"5"},"unifiedMarginTrade":true,"fundingInterval":480,"settleCoin":"USDT","copyTrading":"both","upperFundingRate":"0.00333","lowerFundingRate":"-0.00333","isPreListing":false,"preListingInfo":null,"riskParameters":{"priceLimitRatioX":"0.01","priceLimitRatioY":"0.02"},"displayName":"BTCUSDT","symbolType":"","forbidUplWithdrawal":false,"symbolId":5,"fullName":"Bitcoin","marketRegion":"","underlyingTicker":"","tags":[]}`
+		datedTicker         = `{"symbol":"BTCUSDT-24SEP27","lastPrice":"86294.3","indexPrice":"82550.0","markPrice":"86938.8","prevPrice24h":"86294.3","price24hPcnt":"0","highPrice24h":"86294.3","lowPrice24h":"86294.3","prevPrice1h":"86294.3","openInterest":"0","openInterestValue":"0.00","singleOpenInterest":"0","singleOpenInterestValue":"0.00","turnover24h":"0.0000","volume24h":"0.0000","fundingRate":"","nextFundingTime":"0","predictedDeliveryPrice":"82560.1","basisRate":"0.05320615","deliveryFeeRate":"0.0005","deliveryTime":"1821772800000","ask1Size":"5.964","bid1Price":"86681.0","ask1Price":"87203.4","bid1Size":"6.000","basis":"-82550.03","preOpenPrice":"","preQty":"","curPreListingPhase":"","fundingIntervalHour":"","basisRateYear":"0.05546862","fundingCap":""}`
+		datedInstrument     = `{"symbol":"BTCUSDT-24SEP27","contractType":"LinearFutures","status":"Trading","baseCoin":"BTC","quoteCoin":"USDT","launchTime":"1791532800000","deliveryTime":"1821772800000","deliveryFeeRate":"0","priceScale":"1","leverageFilter":{"minLeverage":"1","maxLeverage":"50.00","leverageStep":"0.01"},"priceFilter":{"minPrice":"0.1","maxPrice":"1999999.8","tickSize":"0.1"},"lotSizeFilter":{"maxOrderQty":"10.000","minOrderQty":"0.001","qtyStep":"0.001","postOnlyMaxOrderQty":"10.000","maxMktOrderQty":"10.000","minNotionalValue":"5"},"unifiedMarginTrade":true,"fundingInterval":0,"settleCoin":"USDT","copyTrading":"none","upperFundingRate":"0","lowerFundingRate":"0","isPreListing":false,"preListingInfo":null,"riskParameters":{"priceLimitRatioX":"0.05","priceLimitRatioY":"0.1"},"displayName":"BTCUSDT-24SEP27","symbolType":"","forbidUplWithdrawal":false,"symbolId":1515,"fullName":"Bitcoin","marketRegion":"","underlyingTicker":"","tags":[]}`
+	)
+	linearReply := func(list ...string) string {
+		return `{"retCode":0,"retMsg":"OK","result":{"category":"linear","list":[` + strings.Join(list, ",") + `],"nextPageCursor":""},"retExtInfo":{},"time":1791898223522}`
+	}
+	dated := currency.NewPairWithDelimiter("BTC", "USDT-24SEP27", "_")
+	datedInstance := func(t *testing.T, replies map[string]string) *Exchange {
+		t.Helper()
+		instance := marketReplyInstance(t, replies)
+		available, err := instance.GetAvailablePairs(asset.USDTMarginedFutures)
+		require.NoError(t, err, "GetAvailablePairs must not error")
+		require.NoError(t, instance.CurrencyPairs.StorePairs(asset.USDTMarginedFutures, append(available, dated), false), "StorePairs must not error")
+		require.NoError(t, instance.CurrencyPairs.EnablePair(asset.USDTMarginedFutures, dated), "EnablePair must not error")
+		return instance
+	}
+	t.Run("dated future pair", func(t *testing.T) {
+		t.Parallel()
+		instance := datedInstance(t, map[string]string{
+			"/v5/market/tickers?category=linear&symbol=BTCUSDT-24SEP27":                     linearReply(datedTicker),
+			"/v5/market/instruments-info?category=linear&limit=1000&symbol=BTCUSDT-24SEP27": linearReply(datedInstrument),
+		})
+		_, err := instance.GetLatestFundingRates(t.Context(), &fundingrate.LatestRateRequest{Asset: asset.USDTMarginedFutures, Pair: dated})
+		assert.ErrorIs(t, err, futures.ErrNotPerpetualFuture, "GetLatestFundingRates should report a dated future, which has no funding rate")
+	})
+	t.Run("dated future left out of rates without a pair", func(t *testing.T) {
+		t.Parallel()
+		instance := datedInstance(t, map[string]string{linearTickers: linearReply(perpetualTicker, datedTicker), linearInstruments: linearReply(perpetualInstrument, datedInstrument)})
+		rates, err := instance.GetLatestFundingRates(t.Context(), &fundingrate.LatestRateRequest{Asset: asset.USDTMarginedFutures})
+		require.NoError(t, err, "GetLatestFundingRates must not error")
+		require.Len(t, rates, 1, "GetLatestFundingRates must leave out the dated future")
+		assert.Equal(t, currency.NewPairWithDelimiter("BTC", "USDT", "_"), rates[0].Pair, "GetLatestFundingRates should return the perpetual's rate")
+	})
+	t.Run("expired dated USDC margined future pair", func(t *testing.T) {
+		t.Parallel()
+		// Bybit's replies for BTC-26DEC25, which it knows by its dashed symbol only and refuses as BTC26DEC25
+		instance := marketReplyInstance(t, map[string]string{
+			"/v5/market/tickers?category=linear&symbol=BTC-26DEC25":                     `{"retCode":0,"retMsg":"OK","result":{"category":"linear","list":[]},"retExtInfo":{},"time":1796910633836}`,
+			"/v5/market/instruments-info?category=linear&limit=1000&symbol=BTC-26DEC25": `{"retCode":0,"retMsg":"OK","result":{"category":"linear","list":[{"symbol":"BTC-26DEC25","contractType":"LinearFutures","status":"Closed","baseCoin":"BTC","quoteCoin":"USDC","launchTime":"1736496000000","deliveryTime":"1766736000000","deliveryFeeRate":"0","priceScale":"2","leverageFilter":{"minLeverage":"1","maxLeverage":"50.00","leverageStep":"0.01"},"priceFilter":{"minPrice":"0.50","maxPrice":"9999999.00","tickSize":"0.50"},"lotSizeFilter":{"maxOrderQty":"10.000","minOrderQty":"0.001","qtyStep":"0.001","postOnlyMaxOrderQty":"10.000","maxMktOrderQty":"10.000","minNotionalValue":"5"},"unifiedMarginTrade":true,"fundingInterval":0,"settleCoin":"USDC","copyTrading":"none","upperFundingRate":"0","lowerFundingRate":"0","isPreListing":false,"preListingInfo":null,"riskParameters":{"priceLimitRatioX":"0.05","priceLimitRatioY":"0.1"},"displayName":"BTCUSDC-26DEC25","symbolType":"","forbidUplWithdrawal":false,"symbolId":926,"fullName":"Bitcoin","marketRegion":"","underlyingTicker":"","tags":[]}],"nextPageCursor":""},"retExtInfo":{},"time":1796910651681}`,
+		})
+		_, err := instance.GetLatestFundingRates(t.Context(), &fundingrate.LatestRateRequest{Asset: asset.USDCMarginedFutures, Pair: currency.NewPair(currency.BTC, currency.NewCode("26DEC25"))})
+		assert.ErrorIs(t, err, futures.ErrNotPerpetualFuture, "GetLatestFundingRates should report a dated future, which has no funding rate")
+	})
 }
 
 func TestGetOpenInterest(t *testing.T) {

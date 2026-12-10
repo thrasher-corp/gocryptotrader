@@ -22172,25 +22172,6 @@
        "application/json"
       ]
      }
-    },
-    {
-     "data": {
-      "retCode": 0,
-      "retMsg": "OK",
-      "result": {
-       "list": [],
-       "success": "0"
-      },
-      "retExtInfo": {},
-      "time": 1760000000000
-     },
-     "queryString": "",
-     "bodyParams": "{\"category\":\"linear\",\"symbol\":\"BTCUSDT\"}",
-     "headers": {
-      "Content-Type": [
-       "application/json"
-      ]
-     }
     }
    ]
   },
@@ -27686,6 +27667,50 @@
       "time": 1781518340920
      },
      "queryString": "category=linear\u0026symbol=MNTUSDT",
+     "bodyParams": "",
+     "headers": {}
+    },
+    {
+     "data": {
+      "retCode": 0,
+      "retMsg": "OK",
+      "result": {
+       "category": "linear",
+       "list": [
+        {
+         "symbol": "10000LADYSUSDT",
+         "leverage": "5",
+         "side": "",
+         "positionIdx": 0
+        }
+       ]
+      },
+      "retExtInfo": {},
+      "time": 1781518340920
+     },
+     "queryString": "category=linear\u0026symbol=10000LADYSUSDT",
+     "bodyParams": "",
+     "headers": {}
+    },
+    {
+     "data": {
+      "retCode": 0,
+      "retMsg": "OK",
+      "result": {
+       "category": "inverse",
+       "list": [
+        {
+         "symbol": "ADAUSD",
+         "leverage": "5",
+         "side": "",
+         "positionIdx": 0
+        }
+       ]
+      },
+      "retExtInfo": {},
+      "time": 1781518340920
+     },
+     "queryString": "category=inverse\u0026symbol=ADAUSD",
      "bodyParams": "",
      "headers": {}
     }

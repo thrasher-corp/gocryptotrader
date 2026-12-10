@@ -168,7 +168,7 @@ func TestGetUniversalTransferRecords(t *testing.T) {
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	arg := &UniversalTransferRecordsRequest{TransferID: "018bd461-cb9c-75ce-94d4-0d3f4d84c339", Coin: currency.BTC}
-	if mockTests {
+	if sendsReplayInputs(e) {
 		// The member filters name placeholder UIDs, which only the fixture knows
 		arg.FromMemberID, arg.ToMemberID = "100000001", "100000002"
 	}
@@ -186,7 +186,7 @@ func TestGetUniversalTransferRecords(t *testing.T) {
 			Limit:      20,
 			Cursor:     result.NextPageCursor,
 		}
-		if mockTests {
+		if sendsReplayInputs(e) {
 			// As above, the member filters name placeholder UIDs
 			filtered.FromMemberID, filtered.ToMemberID = "100000001", "100000002"
 		}

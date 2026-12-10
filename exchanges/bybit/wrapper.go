@@ -790,18 +790,21 @@ func (e *Exchange) UpdateTickers(ctx context.Context, assetType asset.Item) erro
 			pair = enabled[i]
 			baseVolume, quoteVolume := baseQuoteVolumes(ticks.List[x].Volume24Hour, ticks.List[x].Turnover24Hour, assetType)
 			err = ticker.ProcessTicker(&ticker.Price{
-				Last:         ticks.List[x].LastPrice.Float64(),
-				High:         ticks.List[x].HighPrice24Hour.Float64(),
-				Low:          ticks.List[x].LowPrice24Hour.Float64(),
-				Bid:          ticks.List[x].Bid1Price.Float64(),
-				BidSize:      ticks.List[x].Bid1Size.Float64(),
-				Ask:          ticks.List[x].Ask1Price.Float64(),
-				AskSize:      ticks.List[x].Ask1Size.Float64(),
-				BaseVolume:   baseVolume,
-				QuoteVolume:  quoteVolume,
-				Pair:         pair,
-				ExchangeName: e.Name,
-				AssetType:    assetType,
+				Last:        ticks.List[x].LastPrice.Float64(),
+				High:        ticks.List[x].HighPrice24Hour.Float64(),
+				Low:         ticks.List[x].LowPrice24Hour.Float64(),
+				Bid:         ticks.List[x].Bid1Price.Float64(),
+				BidSize:     ticks.List[x].Bid1Size.Float64(),
+				Ask:         ticks.List[x].Ask1Price.Float64(),
+				AskSize:     ticks.List[x].Ask1Size.Float64(),
+				BaseVolume:  baseVolume,
+				QuoteVolume: quoteVolume,
+				// openInterest counts both sides of each contract, where GCT counts one
+				OpenInterest:      ticks.List[x].SingleOpenInterest.Float64(),
+				OpenInterestValue: ticks.List[x].SingleOpenInterestValue.Float64(),
+				Pair:              pair,
+				ExchangeName:      e.Name,
+				AssetType:         assetType,
 			})
 			if err != nil {
 				return err
@@ -833,15 +836,17 @@ func (e *Exchange) UpdateTickers(ctx context.Context, assetType asset.Item) erro
 				pair = enabled[i]
 				baseVolume, quoteVolume := baseQuoteVolumes(ticks.List[x].Volume24Hour, ticks.List[x].Turnover24Hour, assetType)
 				err = ticker.ProcessTicker(&ticker.Price{
-					Last:         ticks.List[x].LastPrice.Float64(),
-					High:         ticks.List[x].HighPrice24Hour.Float64(),
-					Low:          ticks.List[x].LowPrice24Hour.Float64(),
-					Bid:          ticks.List[x].Bid1Price.Float64(),
-					BidSize:      ticks.List[x].Bid1Size.Float64(),
-					Ask:          ticks.List[x].Ask1Price.Float64(),
-					AskSize:      ticks.List[x].Ask1Size.Float64(),
-					BaseVolume:   baseVolume,
-					QuoteVolume:  quoteVolume,
+					Last:        ticks.List[x].LastPrice.Float64(),
+					High:        ticks.List[x].HighPrice24Hour.Float64(),
+					Low:         ticks.List[x].LowPrice24Hour.Float64(),
+					Bid:         ticks.List[x].Bid1Price.Float64(),
+					BidSize:     ticks.List[x].Bid1Size.Float64(),
+					Ask:         ticks.List[x].Ask1Price.Float64(),
+					AskSize:     ticks.List[x].Ask1Size.Float64(),
+					BaseVolume:  baseVolume,
+					QuoteVolume: quoteVolume,
+					// An option ticker's openInterest, its only figure, counts one side
+					OpenInterest: ticks.List[x].OpenInterest.Float64(),
 					Pair:         pair,
 					ExchangeName: e.Name,
 					AssetType:    assetType,
@@ -1932,8 +1937,9 @@ func excludedOrdersRange(start, end, now time.Time) (from, to time.Time, ok bool
 }
 
 // GetFeeByType returns an estimate of the fee of a trade of feeBuilder's pair: the account's fee rate when credentials
-// are set, and a worst case rate otherwise. A pair that several assets trade takes the fee rate of the first of spot,
-// USDT margined, USDC margined and coin margined futures, and options that lists it
+// are set, and a worst case rate otherwise. A pair that several assets trade takes the fee rate of the first enabled
+// asset of spot, USDT margined, USDC margined and coin margined futures, and options that lists it, or of the first that
+// lists it when none of those is enabled
 func (e *Exchange) GetFeeByType(ctx context.Context, feeBuilder *exchange.FeeBuilder) (float64, error) {
 	if err := common.NilGuard(feeBuilder); err != nil {
 		return 0, err
@@ -2040,17 +2046,24 @@ func getOfflineTradeFee(price, amount float64) float64 {
 	return 0.01 * price * amount
 }
 
-// feeAsset returns the first of spot, USDT margined, USDC margined and coin margined futures, and options whose
-// available pairs include pair
+// feeAsset returns the first enabled asset of spot, USDT margined, USDC margined and coin margined futures, and options
+// whose available pairs include pair, or the first whose available pairs include it when none of those is enabled
 func (e *Exchange) feeAsset(pair currency.Pair) (asset.Item, error) {
+	listed := asset.Empty
 	for _, a := range []asset.Item{asset.Spot, asset.USDTMarginedFutures, asset.USDCMarginedFutures, asset.CoinMarginedFutures, asset.Options} {
 		pairs, err := e.GetAvailablePairs(a)
-		if err != nil {
+		if err != nil || !pairs.Contains(pair, true) {
 			continue
 		}
-		if pairs.Contains(pair, true) {
+		if e.CurrencyPairs.IsAssetEnabled(a) == nil {
 			return a, nil
 		}
+		if listed == asset.Empty {
+			listed = a
+		}
+	}
+	if listed != asset.Empty {
+		return listed, nil
 	}
 	return asset.Empty, fmt.Errorf("%w: %s", currency.ErrPairNotFound, pair)
 }
@@ -2293,8 +2306,9 @@ func (e *Exchange) UpdateOrderExecutionLimits(ctx context.Context, a asset.Item)
 	return limits.Load(l)
 }
 
-// SetLeverage sets the account's initial leverage for the asset type and pair
-func (e *Exchange) SetLeverage(ctx context.Context, item asset.Item, pair currency.Pair, _ margin.Type, amount float64, orderSide order.Side) error {
+// SetLeverage sets the account's initial leverage for the asset type and pair. Bybit takes both sides' leverage in one
+// request, so an isolated margin request naming a side sends the other side's current leverage when Bybit lists it
+func (e *Exchange) SetLeverage(ctx context.Context, item asset.Item, pair currency.Pair, marginType margin.Type, amount float64, orderSide order.Side) error {
 	switch item {
 	case asset.USDTMarginedFutures, asset.USDCMarginedFutures, asset.CoinMarginedFutures:
 		var err error
@@ -2311,11 +2325,28 @@ func (e *Exchange) SetLeverage(ctx context.Context, item asset.Item, pair curren
 		}
 		switch orderSide {
 		case order.Buy, order.Sell, order.Long, order.Short, order.UnknownSide:
-			// One-way mode and cross margin need equal buy and sell leverage, and only isolated margin hedge mode
-			// positions may differ, so both sides are set
 			params.BuyLeverage, params.SellLeverage = amount, amount
 		default:
 			return order.ErrSideIsInvalid
+		}
+		if amount <= 0 {
+			return fmt.Errorf("%w: %v", errInvalidLeverage, amount)
+		}
+		if marginType == margin.Isolated && orderSide != order.UnknownSide {
+			current, err := e.GetFuturesLeverage(ctx, params.Category, params.Symbol)
+			if err != nil {
+				return err
+			}
+			// Get Futures Leverage lists a hedge mode symbol's buy side under position index 1 and its sell side under 2
+			for _, l := range current.List {
+				switch {
+				case l.Symbol != params.Symbol:
+				case orderSide.IsLong() && l.PositionIndex == 2:
+					params.SellLeverage = l.Leverage.Float64()
+				case !orderSide.IsLong() && l.PositionIndex == 1:
+					params.BuyLeverage = l.Leverage.Float64()
+				}
+			}
 		}
 		err = e.SetLeverageLevel(ctx, params)
 		if apiErr := (*APIError)(nil); errors.As(err, &apiErr) && apiErr.Code == leverageNotModifiedCode {
@@ -2459,7 +2490,8 @@ func getContractLength(contractLength time.Duration) (futures.ContractType, erro
 	return ct, nil
 }
 
-// GetLatestFundingRates returns the latest funding rates data
+// GetLatestFundingRates returns the latest funding rates of an asset's enabled perpetual contracts, or of the enabled
+// pair requested, leaving out dated futures, which have none
 func (e *Exchange) GetLatestFundingRates(ctx context.Context, r *fundingrate.LatestRateRequest) ([]fundingrate.LatestRateResponse, error) {
 	if r == nil {
 		return nil, fmt.Errorf("%w LatestRateRequest", common.ErrNilPointer)
@@ -2474,11 +2506,10 @@ func (e *Exchange) GetLatestFundingRates(ctx context.Context, r *fundingrate.Lat
 
 		symbol := ""
 		if !r.Pair.IsEmpty() {
-			format, err := e.GetPairFormat(r.Asset, true)
-			if err != nil {
+			var err error
+			if symbol, err = e.orderSymbol(r.Pair, r.Asset); err != nil {
 				return nil, err
 			}
-			symbol = r.Pair.Format(format).String()
 		}
 		ticks, err := e.GetTickers(ctx, &TickersRequest{Category: getCategoryName(r.Asset), Symbol: symbol})
 		if err != nil {
@@ -2498,6 +2529,10 @@ func (e *Exchange) GetLatestFundingRates(ctx context.Context, r *fundingrate.Lat
 			if err != nil && !errors.Is(err, currency.ErrPairNotFound) {
 				return nil, err
 			} else if !isEnabled {
+				continue
+			}
+			// A dated future has no funding rate, so Bybit sends its rate empty and its next funding time as 0
+			if ticks.List[i].NextFundingTime.Time().IsZero() {
 				continue
 			}
 			var fundingInterval time.Duration

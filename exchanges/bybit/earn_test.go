@@ -422,10 +422,9 @@ func TestGetEarnYieldHistory(t *testing.T) {
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	start, end := time.UnixMilli(1759395200000), time.UnixMilli(1760000000000)
-	if !mockTests {
+	if !sendsReplayInputs(e) {
 		// Yields are only kept for three months
-		end = time.Now()
-		start = end.AddDate(0, 0, -7)
+		start, end = recentWindow(time.Now(), 7)
 	}
 	req := &EarnYieldHistoryRequest{Category: "FlexibleSaving", ProductID: "428", StartTime: start, EndTime: end, Limit: 20}
 	result, err := e.GetEarnYieldHistory(t.Context(), req)
@@ -481,8 +480,7 @@ func TestGetEarnHourlyYieldHistory(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	start, end := time.UnixMilli(1759395200000), time.UnixMilli(1760000000000)
 	if !mockTests {
-		end = time.Now()
-		start = end.AddDate(0, 0, -7)
+		start, end = recentWindow(time.Now(), 7)
 	}
 	req := &EarnYieldHistoryRequest{Category: "FlexibleSaving", ProductID: "428", StartTime: start, EndTime: end, Limit: 20}
 	result, err := e.GetEarnHourlyYieldHistory(t.Context(), req)
@@ -1380,10 +1378,9 @@ func TestGetAirdropDailyPNLRecords(t *testing.T) {
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	start, end := time.Unix(1747468800, 0), time.Unix(1747728000, 0)
-	if !mockTests {
+	if !sendsReplayInputs(e) {
 		// A start time more than three months ago is rejected
-		end = time.Now()
-		start = end.AddDate(0, 0, -3)
+		start, end = recentWindow(time.Now(), 3)
 	}
 	req := &AirdropDailyPNLRecordsRequest{TimeStart: start, TimeEnd: end, Limit: 20}
 	result, err := e.GetAirdropDailyPNLRecords(t.Context(), req)

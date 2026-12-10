@@ -2361,7 +2361,7 @@ func TestGetCorporateActions(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if tc.mockOnly && !mockTests {
+			if tc.mockOnly && !sendsReplayInputs(e) {
 				t.Skip("request carries a placeholder cursor")
 			}
 			result, err := e.GetCorporateActions(t.Context(), tc.req)

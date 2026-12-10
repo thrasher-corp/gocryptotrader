@@ -24,6 +24,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
@@ -185,6 +186,52 @@ func newPagingTestExchange(t *testing.T, pages map[string]string) *Exchange {
 	})
 	require.NoError(t, ex.DisableRateLimiter(), "DisableRateLimiter must not error")
 	return ex
+}
+
+func setFirstEnabledPairs(tb testing.TB) {
+	tb.Helper()
+	for a, p := range map[asset.Item]*currency.Pair{
+		asset.Spot:                &spotTradablePair,
+		asset.USDTMarginedFutures: &usdtMarginedTradablePair,
+		asset.USDCMarginedFutures: &usdcMarginedTradablePair,
+		asset.CoinMarginedFutures: &inverseTradablePair,
+		asset.Options:             &optionsTradablePair,
+	} {
+		pairs, err := e.GetEnabledPairs(a)
+		require.NoErrorf(tb, err, "GetEnabledPairs must not error for %s", a)
+		require.NotEmptyf(tb, pairs, "GetEnabledPairs must return pairs for %s", a)
+		*p = pairs[0]
+	}
+}
+
+// sendsReplayInputs reports whether a test sends the inputs only its fixtures answer, such as placeholder cursors and
+// dates past the history Bybit keeps: on replay, but neither live nor while ex records, as a recording would save
+// Bybit's refusal or empty reply over the reply replay reads
+func sendsReplayInputs(ex *Exchange) bool {
+	return mockTests && !ex.HTTPRecording
+}
+
+// recentWindow returns the days up to now in UTC, where a week is 168 hours: a local week across the end of daylight
+// saving can be 169, past the 7 days some Bybit histories allow
+func recentWindow(now time.Time, days int) (start, end time.Time) {
+	end = now.UTC()
+	return end.AddDate(0, 0, -days), end
+}
+
+func TestRecentWindow(t *testing.T) {
+	t.Parallel()
+	// Sydney's clocks go back an hour at 03:00 on 5 April 2026, within both windows
+	sydney, err := time.LoadLocation("Australia/Sydney")
+	require.NoError(t, err, "LoadLocation must not error")
+	now := time.Date(2026, time.April, 6, 12, 0, 0, 0, sydney)
+	for _, days := range []int{3, 7} {
+		t.Run(strconv.Itoa(days)+" days", func(t *testing.T) {
+			t.Parallel()
+			start, end := recentWindow(now, days)
+			assert.Equal(t, now.UTC(), end, "recentWindow should end now")
+			assert.Equal(t, time.Duration(days)*24*time.Hour, end.Sub(start), "recentWindow should span whole days of 24 hours")
+		})
+	}
 }
 
 func TestIsNil(t *testing.T) {

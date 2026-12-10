@@ -234,7 +234,7 @@ func TestGetPositionInfo(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if tc.mockOnly && !mockTests {
+			if tc.mockOnly && !sendsReplayInputs(e) {
 				t.Skip("request carries a placeholder cursor")
 			}
 			result, err := e.GetPositionInfo(t.Context(), tc.req)
@@ -548,7 +548,7 @@ func TestGetClosedPNL(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if tc.mockOnly && !mockTests {
+			if tc.mockOnly && !sendsReplayInputs(e) {
 				t.Skip("request carries a placeholder cursor")
 			}
 			result, err := e.GetClosedPNL(t.Context(), tc.req)
@@ -640,7 +640,7 @@ func TestGetClosedOptionsPositions(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if tc.mockOnly && !mockTests {
+			if tc.mockOnly && !sendsReplayInputs(e) {
 				t.Skip("request carries a placeholder cursor")
 			}
 			result, err := e.GetClosedOptionsPositions(t.Context(), tc.req)
@@ -785,7 +785,7 @@ func TestGetMovePositionHistory(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if tc.mockOnly && !mockTests {
+			if tc.mockOnly && !sendsReplayInputs(e) {
 				t.Skip("request carries a placeholder cursor")
 			}
 			result, err := e.GetMovePositionHistory(t.Context(), tc.req)

@@ -814,7 +814,7 @@ func TestGetSpotMarginFixedRateBorrowOrderInfo(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if tc.mockOnly && !mockTests {
+			if tc.mockOnly && !sendsReplayInputs(e) {
 				t.Skip("request carries a placeholder cursor")
 			}
 			result, err := e.GetSpotMarginFixedRateBorrowOrderInfo(t.Context(), tc.req)
@@ -903,7 +903,7 @@ func TestGetSpotMarginFixedRateBorrowContractInfo(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if tc.mockOnly && !mockTests {
+			if tc.mockOnly && !sendsReplayInputs(e) {
 				t.Skip("request carries a placeholder cursor")
 			}
 			result, err := e.GetSpotMarginFixedRateBorrowContractInfo(t.Context(), tc.req)
@@ -1048,7 +1048,7 @@ func TestGetSpotMarginFixedRateBorrowPenaltyInterest(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if tc.mockOnly && !mockTests {
+			if tc.mockOnly && !sendsReplayInputs(e) {
 				t.Skip("request carries a placeholder cursor")
 			}
 			result, err := e.GetSpotMarginFixedRateBorrowPenaltyInterest(t.Context(), tc.req)

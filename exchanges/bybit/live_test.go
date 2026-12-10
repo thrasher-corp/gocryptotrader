@@ -11,8 +11,6 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	"github.com/thrasher-corp/gocryptotrader/currency"
-	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
 	"github.com/thrasher-corp/gocryptotrader/internal/testing/livetest"
@@ -61,18 +59,10 @@ func testInstance(tb testing.TB) *Exchange {
 func ensureTradablePairs(tb testing.TB) {
 	tb.Helper()
 	testexch.UpdatePairsOnce(tb, e)
-	tradablePairsOnce.Do(func() {
-		for a, p := range map[asset.Item]*currency.Pair{
-			asset.Spot:                &spotTradablePair,
-			asset.USDTMarginedFutures: &usdtMarginedTradablePair,
-			asset.USDCMarginedFutures: &usdcMarginedTradablePair,
-			asset.CoinMarginedFutures: &inverseTradablePair,
-			asset.Options:             &optionsTradablePair,
-		} {
-			pairs, err := e.GetEnabledPairs(a)
-			require.NoErrorf(tb, err, "GetEnabledPairs must not error for %s", a)
-			require.NotEmptyf(tb, pairs, "GetEnabledPairs must return pairs for %s", a)
-			*p = pairs[0]
-		}
-	})
+	tradablePairsOnce.Do(func() { setFirstEnabledPairs(tb) })
+}
+
+func ensureWriteTestPairs(tb testing.TB) {
+	tb.Helper()
+	ensureTradablePairs(tb)
 }

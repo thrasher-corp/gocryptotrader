@@ -78,7 +78,7 @@ var (
 	errMissingWithdrawalID                = errors.New("missing withdrawal id")
 	errTimeWindowRequired                 = errors.New("time window is required")
 	errQuantityLimitRequired              = errors.New("quantity limit required")
-	errInvalidLeverage                    = errors.New("leverage can't be zero or less then it")
+	errInvalidLeverage                    = errors.New("leverage must be greater than zero")
 	errInvalidMode                        = errors.New("mode can't be empty or missing")
 	errEitherSymbolOrCoinRequired         = errors.New("either symbol or coin required")
 	errOrderLinkIDMissing                 = errors.New("order link id missing")

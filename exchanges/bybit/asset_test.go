@@ -102,8 +102,9 @@ func TestGetDeliveryRecord(t *testing.T) {
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	arg := &DeliveryRecordRequest{Category: cOption, Limit: 20}
-	if mockTests {
-		// A single-digit day proves the unpadded expDate, 1DEC23; live runs omit it, as the API rejects dates over 2 years old
+	if sendsReplayInputs(e) {
+		// A single-digit day proves the unpadded expDate, 1DEC23; live runs and recordings omit it, as the API rejects dates
+		// over 2 years old
 		arg.ExpiryDate = time.Date(2023, time.December, 1, 8, 0, 0, 0, time.UTC)
 	}
 	result, err := e.GetDeliveryRecord(t.Context(), arg)
@@ -635,16 +636,13 @@ func TestGetSingleCoinBalance(t *testing.T) {
 	require.NoError(t, err, "GetSingleCoinBalance must not error")
 	t.Run("sub UID to another UID", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
+		if !sendsReplayInputs(e) {
 			t.Skip("the member IDs name placeholder UIDs, which only the fixture knows")
 		}
 		// The master API key queries a sub UID with memberId, and the amount it can transfer to another UID with
 		// toMemberId
 		balance, err := e.GetSingleCoinBalance(t.Context(), &SingleCoinBalanceRequest{MemberID: "100000002", ToMemberID: "100000001", AccountType: "FUND", Coin: currency.USDT})
 		require.NoError(t, err, "GetSingleCoinBalance must not error")
-		if e.HTTPRecording {
-			return
-		}
 		exp := &SingleCoinBalanceResponse{
 			AccountType:  "FUND",
 			BusinessType: 1,
@@ -695,15 +693,12 @@ func TestGetAllCoinsBalance(t *testing.T) {
 	require.NoError(t, err, "GetAllCoinsBalance must not error")
 	t.Run("sub-account unified coins", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
+		if !sendsReplayInputs(e) {
 			t.Skip("the member ID names a placeholder UID, which only the fixture knows")
 		}
 		// The Unified account needs the coins listed, upper case and comma separated
 		balance, err := e.GetAllCoinsBalance(t.Context(), &AllCoinsBalanceRequest{MemberID: "100000002", AccountType: "UNIFIED", Coins: []currency.Code{currency.USDT, currency.NewCode("usdc")}, WithBonus: true})
 		require.NoError(t, err, "GetAllCoinsBalance must not error")
-		if e.HTTPRecording {
-			return
-		}
 		exp := &AllCoinsBalanceResponse{
 			AccountType: "UNIFIED",
 			MemberID:    "100000002",
@@ -797,14 +792,11 @@ func TestGetAssetOverview(t *testing.T) {
 	require.NoError(t, err, "GetAssetOverview must not error")
 	t.Run("sub-account funding account", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
+		if !sendsReplayInputs(e) {
 			t.Skip("the member ID names a placeholder UID, which only the fixture knows")
 		}
 		overview, err := e.GetAssetOverview(t.Context(), &AssetOverviewRequest{MemberID: "100000002", ValuationCurrency: currency.EUR, AccountType: "FundingAccount"})
 		require.NoError(t, err, "GetAssetOverview must not error")
-		if e.HTTPRecording {
-			return
-		}
 		exp := &AssetOverviewResponse{
 			TotalEquity: 1035.2,
 			List: []AssetOverviewAccount{

@@ -184,7 +184,7 @@ func TestCancelTradeOrder(t *testing.T) {
 	require.ErrorIs(t, err, errCategoryNotSet, "CancelTradeOrder must reject a request without a category")
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-	ensureTradablePairs(t)
+	ensureWriteTestPairs(t)
 	for _, tc := range []struct {
 		name string
 		req  *CancelOrderRequest
@@ -481,7 +481,7 @@ func TestGetOpenOrders(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if tc.mockOnly && !mockTests {
+			if tc.mockOnly && !sendsReplayInputs(e) {
 				t.Skip("request carries a placeholder cursor")
 			}
 			result, err := e.GetOpenOrders(t.Context(), tc.req)
@@ -800,7 +800,7 @@ func TestGetTradeOrderHistory(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if tc.mockOnly && !mockTests {
+			if tc.mockOnly && !sendsReplayInputs(e) {
 				t.Skip("request carries a placeholder cursor")
 			}
 			result, err := e.GetTradeOrderHistory(t.Context(), tc.req)
@@ -936,7 +936,7 @@ func TestGetExecution(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if tc.mockOnly && !mockTests {
+			if tc.mockOnly && !sendsReplayInputs(e) {
 				t.Skip("request carries a placeholder cursor")
 			}
 			result, err := e.GetExecution(t.Context(), tc.req)
@@ -1041,7 +1041,7 @@ func TestPlaceBatchOrder(t *testing.T) { //nolint:tparallel // Cases run in orde
 		}})
 		require.ErrorIs(t, err, errAPIResponse, "PlaceBatchOrder must return an error reply")
 	}
-	ensureTradablePairs(t)
+	ensureWriteTestPairs(t)
 	result, err := e.PlaceBatchOrder(t.Context(), &BatchPlaceOrderRequest{Category: cOption, Request: []BatchPlaceOrderItem{
 		{Symbol: optionsTradablePair.String(), OrderType: "Limit", Side: "Buy", Quantity: 1, OrderImpliedVolatility: 6, TimeInForce: "GTC", OrderLinkID: "option-test-001"},
 		{Symbol: optionsTradablePair.String(), OrderType: "Limit", Side: "Sell", Quantity: 2, Price: 700, TimeInForce: "GTC", OrderLinkID: "option-test-002"},

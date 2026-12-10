@@ -158,7 +158,7 @@ func TestGetSmallBalanceExchangeHistory(t *testing.T) {
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	arg := &SmallBalanceExchangeHistoryRequest{AccountType: "eb_convert_uta"}
-	if mockTests {
+	if sendsReplayInputs(e) {
 		// The quote ID names the fixture's conversion, which a live account does not have
 		arg.QuoteID = "1010075157602517596339322880"
 	}
