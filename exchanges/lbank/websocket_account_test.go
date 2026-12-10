@@ -292,6 +292,26 @@ func TestSubscribeKeyTimingsNextRenewal(t *testing.T) {
 
 func TestStartSubscribeKey(t *testing.T) {
 	t.Parallel()
+	t.Run("retired account sockets release their keys before renewal", func(t *testing.T) {
+		t.Parallel()
+		server := &subscribeKeyServer{}
+		ex := newTestServerExchange(t, server.handler(t))
+		for i := 1; i <= 3; i++ {
+			lifetime, retire := context.WithCancel(t.Context())
+			conn := &struct {
+				*recordingConnection
+				context.Context
+			}{&recordingConnection{connected: true}, lifetime}
+			flush, cancel := context.WithCancel(t.Context())
+			require.NoError(t, ex.startSubscribeKey(flush, conn, defaultSubscribeKeyTimings), "the flush must start the key worker")
+			cancel()
+			retire()
+			waitForRenewers(t, ex)
+			assert.Len(t, server.sent("/v2/subscribe/destroy_key.do"), i, "each retired socket should release its key once")
+			assert.Empty(t, ex.subscribeKeys.get(conn), "retirement should remove the key from the account store")
+		}
+		assert.Empty(t, server.sent("/v2/subscribe/refresh_key.do"), "the keys should be released before their first renewal")
+	})
 	t.Run("created and renewed", func(t *testing.T) {
 		t.Parallel()
 		server := &subscribeKeyServer{}

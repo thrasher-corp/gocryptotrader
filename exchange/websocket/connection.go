@@ -406,6 +406,9 @@ func parseBinaryResponse(resp []byte) ([]byte, error) {
 	return msg, nil
 }
 
+// Done closes when the manager retires this managed socket, or shuts down a legacy websocket.
+func (c *connection) Done() <-chan struct{} { return c.shutdown }
+
 // Shutdown shuts down and closes specific connection.
 // It closes the socket beneath any TLS layer before taking writeControl: a write blocked on a peer which has stopped
 // reading holds that lock until the socket closes, and a TLS close_notify would block on the same socket under a

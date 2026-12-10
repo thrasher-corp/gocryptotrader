@@ -69,6 +69,24 @@ func TestIncomingWithData(t *testing.T) {
 	assert.Equal(t, []byte("test"), <-ch)
 }
 
+func TestConnectionDone(t *testing.T) {
+	t.Parallel()
+	conn := &connection{shutdown: make(chan struct{})}
+	conn.cancel = func() { close(conn.shutdown) }
+	done := conn.Done()
+	select {
+	case <-done:
+		require.FailNow(t, "the socket's retirement signal must remain open before shutdown")
+	default:
+	}
+	require.NoError(t, conn.Shutdown(), "Shutdown must retire the socket")
+	select {
+	case <-done:
+	default:
+		assert.Fail(t, "the retirement signal should close on shutdown")
+	}
+}
+
 func TestConnectionSubscriptions(t *testing.T) {
 	t.Parallel()
 	ws := &connection{}
