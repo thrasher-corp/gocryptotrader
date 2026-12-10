@@ -46,7 +46,7 @@ func TestGetBestBidAsk(t *testing.T) { //nolint:tparallel // the live case runs 
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		resp, err := e.GetBestBidAsk(t.Context(), []string{testSpotProductID, "ETH-USD"})
 		require.NoError(t, err, "GetBestBidAsk must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := []PriceBook{
 				{
 					ProductID: "BTC-USD",
@@ -62,7 +62,7 @@ func TestGetBestBidAsk(t *testing.T) { //nolint:tparallel // the live case runs 
 				},
 			}
 			assert.Equal(t, exp, resp, "GetBestBidAsk should decode every field")
-		} else {
+		} else if !mockTests {
 			assert.Len(t, resp, 2, "GetBestBidAsk should return each product's book")
 		}
 	})
@@ -96,7 +96,7 @@ func TestGetMarketTrades(t *testing.T) { //nolint:tparallel // the live case run
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		resp, err := e.GetMarketTrades(t.Context(), &MarketTradesRequest{ProductID: testSpotProductID, Limit: 5})
 		require.NoError(t, err, "GetMarketTrades must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := &MarketTradesResponse{
 				Trades: []MarketTrade{
 					{
@@ -149,7 +149,7 @@ func TestGetMarketTrades(t *testing.T) { //nolint:tparallel // the live case run
 				BestAsk: 82246.59,
 			}
 			assert.Equal(t, exp, resp, "GetMarketTrades should decode every field")
-		} else {
+		} else if !mockTests {
 			assert.NotEmpty(t, resp.Trades, "GetMarketTrades should return trades")
 			assert.Positive(t, resp.BestAsk.Float64(), "GetMarketTrades should return the best ask")
 		}
@@ -173,7 +173,7 @@ func TestGetProduct(t *testing.T) { //nolint:tparallel // the live case runs bef
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		resp, err := e.GetProduct(t.Context(), &ProductRequest{ProductID: testSpotProductID, GetTradabilityStatus: true})
 		require.NoError(t, err, "GetProduct must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := &ProductResponse{
 				ProductID:                    "BTC-USD",
 				Price:                        82253.5,
@@ -204,7 +204,7 @@ func TestGetProduct(t *testing.T) { //nolint:tparallel // the live case runs bef
 				Low24Hour:                    80564.57,
 			}
 			assert.Equal(t, exp, resp, "GetProduct should decode every field")
-		} else {
+		} else if !mockTests {
 			assert.Equal(t, testSpotProductID, resp.ProductID, "GetProduct should return the product")
 			assert.Positive(t, resp.Price.Float64(), "GetProduct should return the product's price")
 		}
@@ -230,7 +230,7 @@ func TestGetProductBook(t *testing.T) { //nolint:tparallel // the live case runs
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		resp, err := e.GetProductBook(t.Context(), &ProductBookRequest{ProductID: testSpotProductID, Limit: 5})
 		require.NoError(t, err, "GetProductBook must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := &ProductBookResponse{
 				PriceBook: PriceBook{
 					ProductID: "BTC-USD",
@@ -256,7 +256,7 @@ func TestGetProductBook(t *testing.T) { //nolint:tparallel // the live case runs
 				SpreadAbsolute: 0.94,
 			}
 			assert.Equal(t, exp, resp, "GetProductBook should decode every field")
-		} else {
+		} else if !mockTests {
 			assert.Len(t, resp.PriceBook.Bids, 5, "GetProductBook should return the limited bids")
 			assert.Len(t, resp.PriceBook.Asks, 5, "GetProductBook should return the limited asks")
 		}
@@ -290,7 +290,7 @@ func TestGetProductCandles(t *testing.T) { //nolint:tparallel // the live case r
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		resp, err := e.GetProductCandles(t.Context(), &ProductCandlesRequest{ProductID: testSpotProductID, Start: testCandlesStart, End: testCandlesStart.Add(6 * time.Hour), Granularity: GranularityOneHour, Limit: 3})
 		require.NoError(t, err, "GetProductCandles must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := []Candle{
 				{
 					Start:  types.Time(time.Unix(1792303200, 0)),
@@ -318,7 +318,7 @@ func TestGetProductCandles(t *testing.T) { //nolint:tparallel // the live case r
 				},
 			}
 			assert.Equal(t, exp, resp, "GetProductCandles should decode every field")
-		} else {
+		} else if !mockTests {
 			require.Len(t, resp, 3, "GetProductCandles must return the limited candles")
 			assert.WithinRange(t, resp[0].Start.Time(), testCandlesStart, testCandlesStart.Add(6*time.Hour), "GetProductCandles should return candles within the window")
 		}
@@ -341,7 +341,7 @@ func TestListProducts(t *testing.T) { //nolint:tparallel // the live case runs b
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		resp, err := e.ListProducts(t.Context(), &ListProductsRequest{Limit: 2, GetTradabilityStatus: true})
 		require.NoError(t, err, "ListProducts must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := &ProductsResponse{
 				Products: []ProductResponse{
 					{
@@ -411,7 +411,7 @@ func TestListProducts(t *testing.T) { //nolint:tparallel // the live case runs b
 				},
 			}
 			assert.Equal(t, exp, resp, "ListProducts should decode every field")
-		} else {
+		} else if !mockTests {
 			assert.Len(t, resp.Products, 2, "ListProducts should return the limited products")
 		}
 	})

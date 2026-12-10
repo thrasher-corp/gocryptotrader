@@ -50,7 +50,7 @@ func TestAppGetCurrentUser(t *testing.T) { //nolint:tparallel // the live case r
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		resp, err := e.App().GetCurrentUser(t.Context())
 		require.NoError(t, err, "GetCurrentUser must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := &AppUserResponse{
 				ID:             "9bd290f2-beed-52e5-84b7-2c36d961a161",
 				Name:           "First Last",
@@ -68,7 +68,7 @@ func TestAppGetCurrentUser(t *testing.T) { //nolint:tparallel // the live case r
 				Email:     "first.last@example.com",
 			}
 			assert.Equal(t, exp, resp, "GetCurrentUser should decode every field")
-		} else {
+		} else if !mockTests {
 			assert.NotEmpty(t, resp.ID, "GetCurrentUser should return the user's ID")
 		}
 	})
@@ -86,7 +86,7 @@ func TestAppGetPersonalDetails(t *testing.T) { //nolint:tparallel // the live ca
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		resp, err := e.App().GetPersonalDetails(t.Context())
 		require.NoError(t, err, "GetPersonalDetails must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := &AppPersonalDetailsResponse{
 				FirstName: "First",
 				LastName:  "Last",
@@ -102,7 +102,7 @@ func TestAppGetPersonalDetails(t *testing.T) { //nolint:tparallel // the live ca
 				},
 			}
 			assert.Equal(t, exp, resp, "GetPersonalDetails should decode every field")
-		} else {
+		} else if !mockTests {
 			assert.NotEmpty(t, resp.LastName, "GetPersonalDetails should return the user's last name")
 		}
 	})
@@ -125,7 +125,7 @@ func TestAppListAccounts(t *testing.T) { //nolint:tparallel // the live case run
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		resp, err := e.App().ListAccounts(t.Context(), &AppListAccountsRequest{IncludeAvailableToSend: true})
 		require.NoError(t, err, "ListAccounts must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			bitcoin := AppCurrencyResponse{
 				AssetID:      "5b71fc48-3dd3-540c-809b-f8c94d0e68b5",
 				Code:         currency.BTC,
@@ -201,7 +201,7 @@ func TestAppListAccounts(t *testing.T) { //nolint:tparallel // the live case run
 				},
 			}
 			assert.Equal(t, exp, resp, "ListAccounts should decode every field, leaving AvailableToSend nil where it is not sent")
-		} else {
+		} else if !mockTests {
 			assert.NotEmpty(t, resp.Data, "ListAccounts should return accounts")
 		}
 	})
@@ -235,7 +235,7 @@ func TestAppGetAccount(t *testing.T) { //nolint:tparallel // the live case runs 
 		}
 		resp, err := e.App().GetAccount(t.Context(), &AppGetAccountRequest{AccountID: accountID})
 		require.NoError(t, err, "GetAccount must not error for an account ID")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := &AppAccountResponse{
 				ID:      "8d5f2c4e-7a1b-5c3d-9e6f-0a1b2c3d4e5f",
 				Name:    "USDC Wallet",
@@ -288,7 +288,7 @@ func TestAppGetAccount(t *testing.T) { //nolint:tparallel // the live case runs 
 				ResourcePath: "/v2/accounts/2bbf394c-193b-5b2a-9155-3b4732659ede",
 			}
 			assert.Equal(t, exp, resp, "GetAccount should decode every field")
-		} else {
+		} else if !mockTests {
 			assert.True(t, primary.Primary, "GetAccount should return the currency's primary account")
 			assert.Equal(t, primary.ID, resp.ID, "GetAccount should return the account the ID names")
 		}

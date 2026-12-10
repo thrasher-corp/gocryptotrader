@@ -287,10 +287,10 @@ func TestGetConvertTrade(t *testing.T) { //nolint:tparallel // the live case run
 		}
 		resp, err := e.GetConvertTrade(t.Context(), req)
 		require.NoError(t, err, "GetConvertTrade must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := testConvertTrade(ConvertTradeStatusCompleted)
 			assert.Equal(t, exp, resp, "GetConvertTrade should decode every field")
-		} else {
+		} else if !mockTests {
 			assert.Equal(t, req.TradeID, resp.ID, "GetConvertTrade should return the quoted trade")
 		}
 

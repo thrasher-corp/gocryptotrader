@@ -220,17 +220,17 @@ func TestGlobalDerivativesGetBookSummaryByCurrency(t *testing.T) {
 
 	resp, err := e.GlobalDerivatives().GetBookSummaryByCurrency(t.Context(), &DerivativesBookSummaryByCurrencyRequest{Currency: currency.USDC, Kind: DerivativesKindFuture})
 	require.NoError(t, err, "GetBookSummaryByCurrency must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, mockMarketDataFutureSummaries(), resp, "GetBookSummaryByCurrency should decode every field of a future")
-	} else {
+	} else if !mockTests {
 		assert.NotEmpty(t, resp, "GetBookSummaryByCurrency should return USDC's futures")
 	}
 
 	resp, err = e.GlobalDerivatives().GetBookSummaryByCurrency(t.Context(), &DerivativesBookSummaryByCurrencyRequest{Currency: currency.BTC, Kind: DerivativesKindOption})
 	require.NoError(t, err, "GetBookSummaryByCurrency must not error for options")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, mockMarketDataOptionSummaries(), resp, "GetBookSummaryByCurrency should decode every field of an option")
-	} else {
+	} else if !mockTests {
 		assert.NotEmpty(t, resp, "GetBookSummaryByCurrency should return BTC's options")
 	}
 
@@ -272,9 +272,9 @@ func TestGlobalDerivativesGetBookSummaryByInstrument(t *testing.T) {
 
 	resp, err := e.GlobalDerivatives().GetBookSummaryByInstrument(t.Context(), testMarketDataPerpetual)
 	require.NoError(t, err, "GetBookSummaryByInstrument must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, mockMarketDataPerpetualSummary(), resp, "GetBookSummaryByInstrument should decode every field")
-	} else {
+	} else if !mockTests {
 		require.Len(t, resp, 1, "GetBookSummaryByInstrument must return one summary")
 		assert.Equal(t, testMarketDataPerpetual, resp[0].InstrumentName, "GetBookSummaryByInstrument should return the instrument requested")
 	}
@@ -349,9 +349,9 @@ func TestGlobalDerivativesGetCurrencies(t *testing.T) {
 	t.Parallel()
 	resp, err := e.GlobalDerivatives().GetCurrencies(t.Context())
 	require.NoError(t, err, "GetCurrencies must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, mockMarketDataCurrencies(), resp, "GetCurrencies should decode every field")
-	} else {
+	} else if !mockTests {
 		assert.NotEmpty(t, resp, "GetCurrencies should return the gateway's currencies")
 	}
 
@@ -392,9 +392,9 @@ func TestGlobalDerivativesGetDeliveryPrices(t *testing.T) {
 
 	resp, err := e.GlobalDerivatives().GetDeliveryPrices(t.Context(), testMarketDataDeliveryPricesRequest())
 	require.NoError(t, err, "GetDeliveryPrices must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, mockMarketDataDeliveryPrices(), resp, "GetDeliveryPrices should decode every field")
-	} else {
+	} else if !mockTests {
 		assert.Len(t, resp.Data, 5, "GetDeliveryPrices should return the prices requested")
 		assert.NotZero(t, resp.RecordsTotal, "GetDeliveryPrices should return the number of prices available")
 	}
@@ -419,18 +419,18 @@ func TestGlobalDerivativesGetExpirations(t *testing.T) {
 
 	resp, err := e.GlobalDerivatives().GetExpirations(t.Context(), &DerivativesExpirationsRequest{Currency: currency.ANY, Kind: DerivativesKindFuture})
 	require.NoError(t, err, "GetExpirations must not error for every currency")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &DerivativesExpirationsResponse{Future: []string{"19OCT26", "20OCT26", "21OCT26", "22OCT26", "23OCT26"}}
 		assert.Equal(t, exp, resp, "GetExpirations should decode the labels merged across currencies")
-	} else {
+	} else if !mockTests {
 		assert.Contains(t, resp.Future, "PERPETUAL", "GetExpirations should return the perpetuals' label")
 	}
 
 	resp, err = e.GlobalDerivatives().GetExpirations(t.Context(), &DerivativesExpirationsRequest{Currency: currency.USDC, Kind: DerivativesKindFuture})
 	require.NoError(t, err, "GetExpirations must not error for a currency")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, mockMarketDataUSDCExpirations(), resp, "GetExpirations should decode the labels keyed by currency")
-	} else {
+	} else if !mockTests {
 		assert.Contains(t, resp.ByCurrency["usdc"].Future, "PERPETUAL", "GetExpirations should return USDC's perpetuals' label")
 	}
 
@@ -509,9 +509,9 @@ func TestGlobalDerivativesGetFundingChartData(t *testing.T) {
 	arg := &DerivativesFundingChartDataRequest{InstrumentName: testMarketDataPerpetual, Length: DerivativesFundingChartLength8Hour}
 	resp, err := e.GlobalDerivatives().GetFundingChartData(t.Context(), arg)
 	require.NoError(t, err, "GetFundingChartData must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, mockMarketDataFundingChart(), resp, "GetFundingChartData should decode every field")
-	} else {
+	} else if !mockTests {
 		assert.NotEmpty(t, resp.Data, "GetFundingChartData should return the funding chart")
 	}
 
@@ -570,9 +570,9 @@ func TestGlobalDerivativesGetFundingRateHistory(t *testing.T) {
 
 	resp, err := e.GlobalDerivatives().GetFundingRateHistory(t.Context(), testMarketDataFundingRequest())
 	require.NoError(t, err, "GetFundingRateHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, mockMarketDataFundingRateHistory(), resp, "GetFundingRateHistory should decode every field")
-	} else {
+	} else if !mockTests {
 		assert.Len(t, resp, 4, "GetFundingRateHistory should return an hour for each hour ending in the range")
 	}
 
@@ -640,9 +640,9 @@ func TestGlobalDerivativesGetHistoricalVolatility(t *testing.T) {
 
 	resp, err := e.GlobalDerivatives().GetHistoricalVolatility(t.Context(), currency.BTC)
 	require.NoError(t, err, "GetHistoricalVolatility must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, mockMarketDataHistoricalVolatility(), resp, "GetHistoricalVolatility should decode every point")
-	} else {
+	} else if !mockTests {
 		assert.NotEmpty(t, resp, "GetHistoricalVolatility should return BTC's realised volatility")
 	}
 
@@ -682,9 +682,9 @@ func TestGlobalDerivativesGetIndexChartData(t *testing.T) {
 	arg := &DerivativesIndexChartDataRequest{IndexName: testMarketDataIndexName, Range: DerivativesIndexChartRangeOneHour}
 	resp, err := e.GlobalDerivatives().GetIndexChartData(t.Context(), arg)
 	require.NoError(t, err, "GetIndexChartData must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, mockMarketDataIndexChart(), resp, "GetIndexChartData should decode every point")
-	} else {
+	} else if !mockTests {
 		assert.NotEmpty(t, resp, "GetIndexChartData should return the index chart")
 	}
 
@@ -708,9 +708,9 @@ func TestGlobalDerivativesGetIndexPrice(t *testing.T) {
 
 	resp, err := e.GlobalDerivatives().GetIndexPrice(t.Context(), testMarketDataIndexName)
 	require.NoError(t, err, "GetIndexPrice must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, &DerivativesIndexPriceResponse{IndexPrice: 82405.01, EstimatedDeliveryPrice: 82405.01}, resp, "GetIndexPrice should decode every field")
-	} else {
+	} else if !mockTests {
 		assert.Positive(t, resp.IndexPrice, "GetIndexPrice should return the index price")
 	}
 
@@ -730,18 +730,18 @@ func TestGlobalDerivativesGetIndexPriceNames(t *testing.T) {
 	t.Parallel()
 	resp, err := e.GlobalDerivatives().GetIndexPriceNames(t.Context(), false)
 	require.NoError(t, err, "GetIndexPriceNames must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, mockMarketDataIndexPriceNames(), resp, "GetIndexPriceNames should decode every name")
-	} else {
+	} else if !mockTests {
 		assert.Contains(t, resp, DerivativesIndexPriceNameResponse{Name: testMarketDataIndexName}, "GetIndexPriceNames should return the btc_usdc index")
 	}
 
 	resp, err = e.GlobalDerivatives().GetIndexPriceNames(t.Context(), true)
 	require.NoError(t, err, "GetIndexPriceNames must not error with extended details")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []DerivativesIndexPriceNameResponse{{Name: "ada_usd"}, {Name: "btc_usd", FutureComboCreationEnabled: true, OptionComboCreationEnabled: true}, {Name: "btc_usdc", OptionComboCreationEnabled: true}}
 		assert.Equal(t, exp, resp, "GetIndexPriceNames should decode the extended details")
-	} else {
+	} else if !mockTests {
 		assert.Contains(t, resp, DerivativesIndexPriceNameResponse{Name: testMarketDataIndexName, OptionComboCreationEnabled: true}, "GetIndexPriceNames should return btc_usdc's combo creation settings")
 	}
 
@@ -893,7 +893,9 @@ func TestGlobalDerivativesGetInstrument(t *testing.T) { //nolint:tparallel // th
 			resp, err := e.GlobalDerivatives().GetInstrument(t.Context(), name)
 			require.NoErrorf(t, err, "GetInstrument must not error for %s", name)
 			if mockTests {
-				assert.Equalf(t, exp, resp, "GetInstrument should decode every field of %s", name)
+				if !e.HTTPRecording {
+					assert.Equalf(t, exp, resp, "GetInstrument should decode every field of %s", name)
+				}
 				return
 			}
 			assert.Equalf(t, name, resp.InstrumentName, "GetInstrument should return %s", name)
@@ -904,9 +906,9 @@ func TestGlobalDerivativesGetInstrument(t *testing.T) { //nolint:tparallel // th
 	_, err = e.GlobalDerivatives().GetInstrument(t.Context(), testMarketDataUnknownInstrument)
 	derivativesErr, ok := errors.AsType[*DerivativesError](err)
 	require.True(t, ok, "GetInstrument must return the gateway's error for an unknown instrument")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, testMarketDataInstrumentNotFound(), derivativesErr, "GetInstrument should decode the gateway's error")
-	} else {
+	} else if !mockTests {
 		assert.Equal(t, int64(-32602), derivativesErr.Code, "GetInstrument should return the gateway's invalid params error")
 	}
 
@@ -1052,9 +1054,9 @@ func TestGlobalDerivativesGetInstruments(t *testing.T) {
 
 	resp, err := e.GlobalDerivatives().GetInstruments(t.Context(), testMarketDataInstrumentsRequest())
 	require.NoError(t, err, "GetInstruments must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, mockMarketDataFutures(), resp, "GetInstruments should decode every field")
-	} else {
+	} else if !mockTests {
 		require.NotEmpty(t, resp, "GetInstruments must return USDC's futures")
 		// The gateway can omit the extended details, so the live case checks what the request selects
 		for i := range resp {
@@ -1134,9 +1136,9 @@ func TestGlobalDerivativesGetLastSettlementsByCurrency(t *testing.T) {
 
 	resp, err := e.GlobalDerivatives().GetLastSettlementsByCurrency(t.Context(), testMarketDataLastSettlementsByCurrencyRequest())
 	require.NoError(t, err, "GetLastSettlementsByCurrency must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, mockMarketDataCurrencySettlements(), resp, "GetLastSettlementsByCurrency should decode every field")
-	} else {
+	} else if !mockTests {
 		assert.Len(t, resp.Settlements, 3, "GetLastSettlementsByCurrency should return the settlements requested")
 	}
 
@@ -1194,9 +1196,9 @@ func TestGlobalDerivativesGetLastSettlementsByInstrument(t *testing.T) {
 
 	resp, err := e.GlobalDerivatives().GetLastSettlementsByInstrument(t.Context(), testMarketDataLastSettlementsByInstrumentRequest())
 	require.NoError(t, err, "GetLastSettlementsByInstrument must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, mockMarketDataPerpetualSettlements(), resp, "GetLastSettlementsByInstrument should decode every field")
-	} else {
+	} else if !mockTests {
 		assert.Len(t, resp.Settlements, 2, "GetLastSettlementsByInstrument should return the settlements requested")
 	}
 
@@ -1389,17 +1391,17 @@ func TestGlobalDerivativesGetLastTradesByCurrency(t *testing.T) {
 
 	resp, err := e.GlobalDerivatives().GetLastTradesByCurrency(t.Context(), testMarketDataLastTradesByCurrencyRequest())
 	require.NoError(t, err, "GetLastTradesByCurrency must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, mockMarketDataFutureTrades(), resp, "GetLastTradesByCurrency should decode every field")
-	} else {
+	} else if !mockTests {
 		assert.NotEmpty(t, resp.Trades, "GetLastTradesByCurrency should return USDC's latest futures trades")
 	}
 
 	resp, err = e.GlobalDerivatives().GetLastTradesByCurrency(t.Context(), &DerivativesLastTradesByCurrencyRequest{Currency: currency.BTC, Kind: DerivativesKindCombo, Count: 1})
 	require.NoError(t, err, "GetLastTradesByCurrency must not error for combo trades")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, mockMarketDataComboTrades(), resp, "GetLastTradesByCurrency should decode a combo trade's legs")
-	} else {
+	} else if !mockTests {
 		for i := range resp.Trades {
 			assert.NotEmptyf(t, resp.Trades[i].Legs, "GetLastTradesByCurrency should return combo trade %s's legs", resp.Trades[i].TradeID)
 		}
@@ -1453,9 +1455,9 @@ func TestGlobalDerivativesGetLastTradesByCurrencyAndTime(t *testing.T) {
 
 	resp, err := e.GlobalDerivatives().GetLastTradesByCurrencyAndTime(t.Context(), testMarketDataLastTradesByCurrencyAndTimeRequest())
 	require.NoError(t, err, "GetLastTradesByCurrencyAndTime must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, mockMarketDataFutureTradesByTime(), resp, "GetLastTradesByCurrencyAndTime should decode every field")
-	} else {
+	} else if !mockTests {
 		assert.NotEmpty(t, resp.Trades, "GetLastTradesByCurrencyAndTime should return USDC's futures trades of the last hour")
 	}
 
@@ -1541,9 +1543,9 @@ func TestGlobalDerivativesGetLastTradesByInstrument(t *testing.T) {
 
 	resp, err := e.GlobalDerivatives().GetLastTradesByInstrument(t.Context(), testMarketDataLastTradesByInstrumentRequest())
 	require.NoError(t, err, "GetLastTradesByInstrument must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, mockMarketDataPerpetualTrades(), resp, "GetLastTradesByInstrument should decode every field")
-	} else {
+	} else if !mockTests {
 		assert.Len(t, resp.Trades, 3, "GetLastTradesByInstrument should return the trades requested")
 	}
 
@@ -1614,9 +1616,9 @@ func TestGlobalDerivativesGetLastTradesByInstrumentAndTime(t *testing.T) {
 
 	resp, err := e.GlobalDerivatives().GetLastTradesByInstrumentAndTime(t.Context(), testMarketDataLastTradesByInstrumentAndTimeRequest())
 	require.NoError(t, err, "GetLastTradesByInstrumentAndTime must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, mockMarketDataPerpetualTradesByTime(), resp, "GetLastTradesByInstrumentAndTime should decode every field")
-	} else {
+	} else if !mockTests {
 		assert.Len(t, resp.Trades, 2, "GetLastTradesByInstrumentAndTime should return the trades requested")
 	}
 
@@ -1736,9 +1738,9 @@ func TestGlobalDerivativesGetMarkPriceHistory(t *testing.T) {
 	arg := testMarketDataMarkPriceRequest(t)
 	resp, err := e.GlobalDerivatives().GetMarkPriceHistory(t.Context(), arg)
 	require.NoError(t, err, "GetMarkPriceHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, mockMarketDataMarkPrices(), resp, "GetMarkPriceHistory should decode every point")
-	} else {
+	} else if !mockTests {
 		// Only the options the volatility index is calculated from have a history, which a listed option may not be
 		for i := range resp {
 			assert.WithinRangef(t, resp[i].Timestamp.Time(), arg.StartTime, arg.EndTime, "GetMarkPriceHistory should return mark price %d within the range", i)
@@ -1817,9 +1819,9 @@ func TestGlobalDerivativesGetOrderBook(t *testing.T) {
 	arg := &DerivativesOrderBookRequest{InstrumentName: testMarketDataPerpetual, Depth: 5}
 	resp, err := e.GlobalDerivatives().GetOrderBook(t.Context(), arg)
 	require.NoError(t, err, "GetOrderBook must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, mockMarketDataOrderBook(), resp, "GetOrderBook should decode every field")
-	} else {
+	} else if !mockTests {
 		assert.Equal(t, testMarketDataPerpetual, resp.InstrumentName, "GetOrderBook should return the instrument requested")
 		assert.Len(t, resp.Bids, 5, "GetOrderBook should return the depth requested")
 	}
@@ -1885,9 +1887,9 @@ func TestGlobalDerivativesGetOrderBookByInstrumentID(t *testing.T) {
 	arg := &DerivativesOrderBookByInstrumentIDRequest{InstrumentID: testMarketDataPerpetualID, Depth: 1}
 	resp, err := e.GlobalDerivatives().GetOrderBookByInstrumentID(t.Context(), arg)
 	require.NoError(t, err, "GetOrderBookByInstrumentID must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, mockMarketDataOrderBookByID(), resp, "GetOrderBookByInstrumentID should decode every field")
-	} else {
+	} else if !mockTests {
 		assert.Equal(t, testMarketDataPerpetual, resp.InstrumentName, "GetOrderBookByInstrumentID should return the instrument requested")
 		assert.Len(t, resp.Asks, 1, "GetOrderBookByInstrumentID should return the depth requested")
 	}
@@ -1934,9 +1936,9 @@ func TestGlobalDerivativesGetSupportedIndexNames(t *testing.T) {
 
 	resp, err := e.GlobalDerivatives().GetSupportedIndexNames(t.Context(), DerivativesIndexTypeSpot)
 	require.NoError(t, err, "GetSupportedIndexNames must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, []string{"aave_usdc", "ada_usdc", "aero_usdc", "algo_usdc", "apt_usdc"}, resp, "GetSupportedIndexNames should decode every name")
-	} else {
+	} else if !mockTests {
 		assert.Contains(t, resp, testMarketDataIndexName, "GetSupportedIndexNames should return the btc_usdc spot index")
 	}
 
@@ -1975,9 +1977,9 @@ func TestGlobalDerivativesGetTradeVolumes(t *testing.T) {
 	t.Parallel()
 	resp, err := e.GlobalDerivatives().GetTradeVolumes(t.Context(), true)
 	require.NoError(t, err, "GetTradeVolumes must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, mockMarketDataTradeVolumes(), resp, "GetTradeVolumes should decode every field")
-	} else {
+	} else if !mockTests {
 		assert.NotEmpty(t, resp, "GetTradeVolumes should return each currency's volumes")
 	}
 
@@ -2018,9 +2020,9 @@ func TestGlobalDerivativesGetTradingViewChartData(t *testing.T) {
 
 	resp, err := e.GlobalDerivatives().GetTradingViewChartData(t.Context(), testMarketDataTradingViewChartDataRequest())
 	require.NoError(t, err, "GetTradingViewChartData must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, mockMarketDataCandles(), resp, "GetTradingViewChartData should decode every field")
-	} else {
+	} else if !mockTests {
 		assert.Equal(t, "ok", resp.Status, "GetTradingViewChartData should return candles")
 		assert.Len(t, resp.Ticks, 5, "GetTradingViewChartData should return each hour's candle")
 	}
@@ -2105,9 +2107,9 @@ func TestGlobalDerivativesGetVolatilityIndexData(t *testing.T) {
 
 	resp, err := e.GlobalDerivatives().GetVolatilityIndexData(t.Context(), testMarketDataVolatilityIndexDataRequest())
 	require.NoError(t, err, "GetVolatilityIndexData must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, mockMarketDataVolatilityIndexCandles(), resp, "GetVolatilityIndexData should decode every field")
-	} else {
+	} else if !mockTests {
 		assert.Len(t, resp.Data, 5, "GetVolatilityIndexData should return each hour's candle")
 	}
 
@@ -2286,7 +2288,9 @@ func TestGlobalDerivativesGetTicker(t *testing.T) {
 			resp, err := e.GlobalDerivatives().GetTicker(t.Context(), name)
 			require.NoErrorf(t, err, "GetTicker must not error for %s", name)
 			if mockTests {
-				assert.Equalf(t, exp, resp, "GetTicker should decode every field of %s", name)
+				if !e.HTTPRecording {
+					assert.Equalf(t, exp, resp, "GetTicker should decode every field of %s", name)
+				}
 				return
 			}
 			assert.Equalf(t, name, resp.InstrumentName, "GetTicker should return %s", name)
@@ -2416,9 +2420,9 @@ func TestGlobalDerivativesGetTickersByCurrency(t *testing.T) {
 
 	resp, err := e.GlobalDerivatives().GetTickersByCurrency(t.Context(), testMarketDataTickersByCurrencyRequest())
 	require.NoError(t, err, "GetTickersByCurrency must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, mockMarketDataTickersByCurrency(), resp, "GetTickersByCurrency should decode every field")
-	} else {
+	} else if !mockTests {
 		require.NotEmpty(t, resp, "GetTickersByCurrency must return USDC's futures")
 		// A thin book holds fewer levels than the depth requested
 		for i := range resp {

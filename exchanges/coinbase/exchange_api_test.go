@@ -16,7 +16,7 @@ func TestGetCurrencies(t *testing.T) {
 	t.Parallel()
 	resp, err := e.GetCurrencies(t.Context())
 	require.NoError(t, err, "GetCurrencies must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []ExchangeCurrencyResponse{
 			{
 				ID:               currency.NewCode("ACX"),
@@ -201,7 +201,7 @@ func TestGetCurrencies(t *testing.T) {
 			},
 		}
 		assert.Equal(t, exp, resp, "GetCurrencies should decode every field")
-	} else {
+	} else if !mockTests {
 		require.NotEmpty(t, resp, "GetCurrencies must return currencies")
 		assert.NotEmpty(t, resp[0].ID, "GetCurrencies should return each currency's ID")
 	}
@@ -218,7 +218,7 @@ func TestGetCurrency(t *testing.T) {
 	// The currency is sent upper case, as Coinbase Exchange names currencies
 	resp, err := e.GetCurrency(t.Context(), currency.BTC.Lower())
 	require.NoError(t, err, "GetCurrency must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &ExchangeCurrencyResponse{
 			ID:               currency.BTC,
 			Name:             "Bitcoin",
@@ -295,7 +295,7 @@ func TestGetCurrency(t *testing.T) {
 			DisplayName: "BTC",
 		}
 		assert.Equal(t, exp, resp, "GetCurrency should decode every field")
-	} else {
+	} else if !mockTests {
 		assert.True(t, resp.ID.Equal(currency.BTC), "GetCurrency should return the currency")
 		assert.NotEmpty(t, resp.SupportedNetworks, "GetCurrency should return the currency's networks")
 	}

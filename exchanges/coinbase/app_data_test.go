@@ -20,7 +20,7 @@ func TestAppGetFiatCurrencies(t *testing.T) {
 	t.Parallel()
 	resp, err := e.App().GetFiatCurrencies(t.Context())
 	require.NoError(t, err, "GetFiatCurrencies must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []AppFiatCurrencyResponse{
 			{ID: currency.NewCode("AED"), Name: "United Arab Emirates Dirham", MinimumSize: 0.01},
 			{ID: currency.NewCode("AFN"), Name: "Afghan Afghani", MinimumSize: 0.01},
@@ -29,7 +29,7 @@ func TestAppGetFiatCurrencies(t *testing.T) {
 			{ID: currency.NewCode("ANG"), Name: "Netherlands Antillean Gulden", MinimumSize: 0.01},
 		}
 		assert.Equal(t, exp, resp, "GetFiatCurrencies should decode every field")
-	} else {
+	} else if !mockTests {
 		require.NotEmpty(t, resp, "GetFiatCurrencies must return currencies")
 		assert.Positive(t, resp[0].MinimumSize.Float64(), "GetFiatCurrencies should return each currency's minimum size")
 	}
@@ -42,7 +42,7 @@ func TestAppGetCryptocurrencies(t *testing.T) {
 	t.Parallel()
 	resp, err := e.App().GetCryptocurrencies(t.Context())
 	require.NoError(t, err, "GetCryptocurrencies must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []AppCurrencyResponse{
 			{
 				AssetID:      "5b71fc48-3dd3-540c-809b-f8c94d0e68b5",
@@ -108,7 +108,7 @@ func TestAppGetCryptocurrencies(t *testing.T) {
 			},
 		}
 		assert.Equal(t, exp, resp, "GetCryptocurrencies should decode every field")
-	} else {
+	} else if !mockTests {
 		require.NotEmpty(t, resp, "GetCryptocurrencies must return currencies")
 		assert.NotEmpty(t, resp[0].AssetID, "GetCryptocurrencies should return each currency's asset ID")
 	}
@@ -122,7 +122,7 @@ func TestAppGetExchangeRates(t *testing.T) {
 	// The currency is sent upper case, as Coinbase names currencies
 	resp, err := e.App().GetExchangeRates(t.Context(), currency.BTC.Lower())
 	require.NoError(t, err, "GetExchangeRates must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &AppExchangeRatesResponse{
 			Currency: currency.BTC,
 			Rates: map[currency.Code]types.Number{
@@ -134,14 +134,14 @@ func TestAppGetExchangeRates(t *testing.T) {
 			},
 		}
 		assert.Equal(t, exp, resp, "GetExchangeRates should decode every field")
-	} else {
+	} else if !mockTests {
 		assert.True(t, resp.Currency.Equal(currency.BTC), "GetExchangeRates should return the base currency's rates")
 		assert.Positive(t, resp.Rates[currency.USD].Float64(), "GetExchangeRates should return the base currency's USD rate")
 	}
 
 	resp, err = e.App().GetExchangeRates(t.Context(), currency.EMPTYCODE)
 	require.NoError(t, err, "GetExchangeRates must not error without a base currency")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &AppExchangeRatesResponse{
 			Currency: currency.USD,
 			Rates: map[currency.Code]types.Number{
@@ -153,7 +153,7 @@ func TestAppGetExchangeRates(t *testing.T) {
 			},
 		}
 		assert.Equal(t, exp, resp, "GetExchangeRates should decode every field of the default rates")
-	} else {
+	} else if !mockTests {
 		assert.True(t, resp.Currency.Equal(currency.USD), "GetExchangeRates should default to USD's rates")
 	}
 
@@ -163,11 +163,13 @@ func TestAppGetExchangeRates(t *testing.T) {
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetExchangeRates should return the request failure")
 }
 
-// testAppPrice checks a price a test received, against the fixture's amount in mock mode
+// testAppPrice checks a price a test received, against the fixture's amount on replay
 func testAppPrice(t *testing.T, name string, amount float64, resp *AppPriceResponse) {
 	t.Helper()
 	if mockTests {
-		assert.Equalf(t, &AppPriceResponse{Amount: types.Number(amount), Base: currency.BTC, Currency: currency.USD}, resp, "%s should decode every field", name)
+		if !e.HTTPRecording {
+			assert.Equalf(t, &AppPriceResponse{Amount: types.Number(amount), Base: currency.BTC, Currency: currency.USD}, resp, "%s should decode every field", name)
+		}
 		return
 	}
 	assert.Positivef(t, resp.Amount.Float64(), "%s should return a price", name)
@@ -230,13 +232,13 @@ func TestAppGetCurrentTime(t *testing.T) {
 	t.Parallel()
 	resp, err := e.App().GetCurrentTime(t.Context())
 	require.NoError(t, err, "GetCurrentTime must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &AppServerTimeResponse{
 			ISO:   time.Date(2026, 10, 19, 1, 2, 5, 0, time.UTC),
 			Epoch: types.Time(time.Unix(1792371725, 0)),
 		}
 		assert.Equal(t, exp, resp, "GetCurrentTime should decode every field")
-	} else {
+	} else if !mockTests {
 		assert.WithinDuration(t, time.Now(), resp.Epoch.Time(), time.Minute, "GetCurrentTime should return the current time")
 	}
 

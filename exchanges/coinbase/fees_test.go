@@ -31,7 +31,7 @@ func TestGetTransactionSummary(t *testing.T) { //nolint:tparallel // the live ca
 		}
 		resp, err := e.GetTransactionSummary(t.Context(), req)
 		require.NoError(t, err, "GetTransactionSummary must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			tier := &FeeTier{
 				PricingTier:        "<$10k",
 				TakerFeeRate:       0.001,
@@ -79,7 +79,7 @@ func TestGetTransactionSummary(t *testing.T) { //nolint:tparallel // the live ca
 				},
 			}
 			assert.Equal(t, exp, resp, "GetTransactionSummary should decode every field")
-		} else {
+		} else if !mockTests {
 			assert.NotEmpty(t, resp.FeeTier.PricingTier, "GetTransactionSummary should return the user's fee tier")
 		}
 	})

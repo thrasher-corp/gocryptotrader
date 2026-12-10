@@ -1714,9 +1714,9 @@ func TestGlobalDerivativesGetAnnouncements(t *testing.T) {
 
 	resp, err := e.GlobalDerivatives().GetAnnouncements(t.Context(), testDerivativesAnnouncementsRequest())
 	require.NoError(t, err, "GetAnnouncements must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, testDerivativesAnnouncements(), resp, "GetAnnouncements should decode every field")
-	} else {
+	} else if !mockTests {
 		require.Len(t, resp, testDerivativesAnnouncementsCount, "GetAnnouncements must return the announcements asked for")
 		assert.False(t, resp[0].PublicationTimestamp.Time().After(time.UnixMilli(testDerivativesAnnouncementsStart)), "GetAnnouncements should return announcements published up to the start time")
 	}

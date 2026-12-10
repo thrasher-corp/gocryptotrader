@@ -294,7 +294,7 @@ func TestAppGetTransaction(t *testing.T) { //nolint:tparallel // the live case r
 		}
 		resp, err := e.App().GetTransaction(t.Context(), req)
 		require.NoError(t, err, "GetTransaction must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := &AppTransactionResponse{
 				ID:     "57ffb4ae-0c59-5430-bcd3-3f98f797a66c",
 				Type:   AppTransactionTypeSend,
@@ -326,7 +326,7 @@ func TestAppGetTransaction(t *testing.T) { //nolint:tparallel // the live case r
 				},
 			}
 			assert.Equal(t, exp, resp, "GetTransaction should decode every field")
-		} else {
+		} else if !mockTests {
 			assert.Equal(t, req.TransactionID, resp.ID, "GetTransaction should return the transaction")
 		}
 	})

@@ -155,7 +155,7 @@ func TestAppGetAddress(t *testing.T) { //nolint:tparallel // the live case runs 
 		accountID, addressID := testAppAddress(t)
 		resp, err := e.App().GetAddress(t.Context(), &AppGetAddressRequest{AccountID: accountID, AddressID: addressID})
 		require.NoError(t, err, "GetAddress must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := &AppAddressResponse{
 				ID:           "dd3183eb-af1d-5f5d-a90d-cbff946435ff",
 				Address:      "mswUGcPHp1YnkLCgF1TtoryqSc5E9Q8xFa",
@@ -166,7 +166,7 @@ func TestAppGetAddress(t *testing.T) { //nolint:tparallel // the live case runs 
 				ResourcePath: "/v2/accounts/2bbf394c-193b-5b2a-9155-3b4732659ede/addresses/dd3183eb-af1d-5f5d-a90d-cbff946435ff/",
 			}
 			assert.Equal(t, exp, resp, "GetAddress should decode every field")
-		} else {
+		} else if !mockTests {
 			assert.Equal(t, addressID, resp.ID, "GetAddress should return the address")
 		}
 	})
@@ -194,7 +194,7 @@ func TestAppListAddressTransactions(t *testing.T) { //nolint:tparallel // the li
 		accountID, addressID := testAppAddress(t)
 		resp, err := e.App().ListAddressTransactions(t.Context(), &AppListAddressTransactionsRequest{AccountID: accountID, AddressID: addressID})
 		require.NoError(t, err, "ListAddressTransactions must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := &AppListResponse[AppTransactionResponse]{
 				Data: []AppTransactionResponse{
 					{
@@ -229,7 +229,7 @@ func TestAppListAddressTransactions(t *testing.T) { //nolint:tparallel // the li
 				},
 			}
 			assert.Equal(t, exp, resp, "ListAddressTransactions should decode every field")
-		} else {
+		} else if !mockTests {
 			assert.NotNil(t, resp.Data, "ListAddressTransactions should return the address's transactions")
 		}
 	})

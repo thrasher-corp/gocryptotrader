@@ -26,9 +26,9 @@ func TestGlobalDerivativesGetTime(t *testing.T) {
 	t.Parallel()
 	resp, err := e.GlobalDerivatives().GetTime(t.Context())
 	require.NoError(t, err, "GetTime must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, time.UnixMilli(mockSupportingServerTime), resp, "GetTime should decode the gateway's time")
-	} else {
+	} else if !mockTests {
 		assert.WithinDuration(t, time.Now(), resp, time.Minute, "GetTime should return the current time")
 	}
 
@@ -42,9 +42,9 @@ func TestGlobalDerivativesGetStatus(t *testing.T) {
 	t.Parallel()
 	resp, err := e.GlobalDerivatives().GetStatus(t.Context())
 	require.NoError(t, err, "GetStatus must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, &DerivativesStatusResponse{Locked: DerivativesLockedFalse}, resp, "GetStatus should decode the lock status")
-	} else {
+	} else if !mockTests {
 		assert.Contains(t, []string{DerivativesLockedTrue, DerivativesLockedPartial, DerivativesLockedFalse}, resp.Locked, "GetStatus should return a documented lock status")
 	}
 
@@ -65,9 +65,9 @@ func TestGlobalDerivativesTestConnection(t *testing.T) {
 
 	resp, err := e.GlobalDerivatives().TestConnection(t.Context(), "")
 	require.NoError(t, err, "TestConnection must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, &DerivativesTestConnectionResponse{Version: mockSupportingVersion}, resp, "TestConnection should decode the API version")
-	} else {
+	} else if !mockTests {
 		assert.NotEmpty(t, resp.Version, "TestConnection should return the API version")
 	}
 

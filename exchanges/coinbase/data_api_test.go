@@ -17,7 +17,7 @@ func TestGetAPIKeyPermissions(t *testing.T) { //nolint:tparallel // the live cas
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		resp, err := e.GetAPIKeyPermissions(t.Context())
 		require.NoError(t, err, "GetAPIKeyPermissions must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := &APIKeyPermissionsResponse{
 				CanView:       true,
 				CanTrade:      true,
@@ -25,7 +25,7 @@ func TestGetAPIKeyPermissions(t *testing.T) { //nolint:tparallel // the live cas
 				PortfolioType: "DEFAULT",
 			}
 			assert.Equal(t, exp, resp, "GetAPIKeyPermissions should decode every field")
-		} else {
+		} else if !mockTests {
 			assert.NotEmpty(t, resp.PortfolioUUID, "GetAPIKeyPermissions should return the key's portfolio")
 		}
 	})

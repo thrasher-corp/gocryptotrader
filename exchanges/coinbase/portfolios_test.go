@@ -385,7 +385,9 @@ func TestListPortfolios(t *testing.T) { //nolint:tparallel // the live case runs
 				t.Run(subtestName(portfolioType), func(t *testing.T) {
 					resp, err := e.ListPortfolios(t.Context(), portfolioType)
 					require.NoErrorf(t, err, "ListPortfolios must not error for %q", portfolioType)
-					assert.Equalf(t, exp, resp, "ListPortfolios should decode every field for %q", portfolioType)
+					if !e.HTTPRecording {
+						assert.Equalf(t, exp, resp, "ListPortfolios should decode every field for %q", portfolioType)
+					}
 				})
 			}
 		} else {

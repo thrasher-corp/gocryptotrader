@@ -31,7 +31,7 @@ func TestGetPublicMarketTrades(t *testing.T) {
 
 	resp, err := e.GetPublicMarketTrades(t.Context(), &MarketTradesRequest{ProductID: testSpotProductID, Limit: 5})
 	require.NoError(t, err, "GetPublicMarketTrades must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &MarketTradesResponse{
 			Trades: []MarketTrade{
 				{
@@ -84,7 +84,7 @@ func TestGetPublicMarketTrades(t *testing.T) {
 			BestAsk: 82064.63,
 		}
 		assert.Equal(t, exp, resp, "GetPublicMarketTrades should decode every field")
-	} else {
+	} else if !mockTests {
 		assert.NotEmpty(t, resp.Trades, "GetPublicMarketTrades should return trades")
 		assert.Positive(t, resp.BestAsk.Float64(), "GetPublicMarketTrades should return the best ask")
 	}
@@ -109,7 +109,7 @@ func TestGetPublicProduct(t *testing.T) {
 
 	resp, err := e.GetPublicProduct(t.Context(), testSpotProductID)
 	require.NoError(t, err, "GetPublicProduct must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &ProductResponse{
 			ProductID:                    "BTC-USD",
 			Price:                        82064.62,
@@ -142,7 +142,7 @@ func TestGetPublicProduct(t *testing.T) {
 			Low24Hour:                    80564.57,
 		}
 		assert.Equal(t, exp, resp, "GetPublicProduct should decode every field")
-	} else {
+	} else if !mockTests {
 		assert.Equal(t, testSpotProductID, resp.ProductID, "GetPublicProduct should return the product")
 		assert.Positive(t, resp.Price.Float64(), "GetPublicProduct should return the product's price")
 	}
@@ -164,7 +164,7 @@ func TestGetPublicProductBook(t *testing.T) {
 
 	resp, err := e.GetPublicProductBook(t.Context(), &ProductBookRequest{ProductID: testSpotProductID, Limit: 5})
 	require.NoError(t, err, "GetPublicProductBook must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &ProductBookResponse{
 			PriceBook: PriceBook{
 				ProductID: "BTC-USD",
@@ -220,7 +220,7 @@ func TestGetPublicProductBook(t *testing.T) {
 			SpreadAbsolute: 0.08,
 		}
 		assert.Equal(t, exp, resp, "GetPublicProductBook should decode every field")
-	} else {
+	} else if !mockTests {
 		assert.Len(t, resp.PriceBook.Bids, 5, "GetPublicProductBook should return the limited bids")
 		assert.Len(t, resp.PriceBook.Asks, 5, "GetPublicProductBook should return the limited asks")
 	}
@@ -257,7 +257,7 @@ func TestGetPublicProductCandles(t *testing.T) {
 
 	resp, err := e.GetPublicProductCandles(t.Context(), &ProductCandlesRequest{ProductID: testSpotProductID, Start: testCandlesStart, End: testCandlesStart.Add(6 * time.Hour), Granularity: GranularityOneHour})
 	require.NoError(t, err, "GetPublicProductCandles must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []Candle{
 			{
 				Start:  types.Time(time.Unix(1792303200, 0)),
@@ -301,7 +301,7 @@ func TestGetPublicProductCandles(t *testing.T) {
 			},
 		}
 		assert.Equal(t, exp, resp, "GetPublicProductCandles should decode every field")
-	} else {
+	} else if !mockTests {
 		require.NotEmpty(t, resp, "GetPublicProductCandles must return candles")
 		assert.WithinRange(t, resp[0].Start.Time(), testCandlesStart, testCandlesStart.Add(6*time.Hour), "GetPublicProductCandles should return candles within the window")
 	}
@@ -345,14 +345,14 @@ func TestGetPublicServerTime(t *testing.T) {
 	t.Parallel()
 	resp, err := e.GetPublicServerTime(t.Context())
 	require.NoError(t, err, "GetPublicServerTime must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &ServerTimeResponse{
 			ISO:          time.Date(2026, 10, 19, 0, 22, 36, 0, time.UTC),
 			EpochSeconds: types.Time(time.Unix(1792369356, 0)),
 			EpochMillis:  types.Time(time.UnixMilli(1792369356892)),
 		}
 		assert.Equal(t, exp, resp, "GetPublicServerTime should decode every field")
-	} else {
+	} else if !mockTests {
 		assert.WithinDuration(t, time.Now(), resp.EpochMillis.Time(), time.Minute, "GetPublicServerTime should return the current time")
 	}
 
@@ -369,7 +369,7 @@ func TestListPublicProducts(t *testing.T) {
 
 	resp, err := e.ListPublicProducts(t.Context(), &ListProductsRequest{Limit: 2})
 	require.NoError(t, err, "ListPublicProducts must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &ProductsResponse{
 			Products: []ProductResponse{
 				{
@@ -441,13 +441,13 @@ func TestListPublicProducts(t *testing.T) {
 			},
 		}
 		assert.Equal(t, exp, resp, "ListPublicProducts should decode every spot field")
-	} else {
+	} else if !mockTests {
 		assert.Len(t, resp.Products, 2, "ListPublicProducts should return the limited products")
 	}
 
 	resp, err = e.ListPublicProducts(t.Context(), &ListProductsRequest{Limit: 2, ProductType: ProductTypeFuture, ContractExpiryType: ContractExpiryTypeExpiring})
 	require.NoError(t, err, "ListPublicProducts must not error for futures")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &ProductsResponse{
 			Products: []ProductResponse{
 				{
@@ -605,7 +605,7 @@ func TestListPublicProducts(t *testing.T) {
 			},
 		}
 		assert.Equal(t, exp, resp, "ListPublicProducts should decode every future field")
-	} else {
+	} else if !mockTests {
 		require.NotEmpty(t, resp.Products, "ListPublicProducts must return futures")
 		assert.NotNil(t, resp.Products[0].FutureProductDetails, "ListPublicProducts should return each future's details")
 	}

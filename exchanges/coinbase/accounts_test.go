@@ -31,7 +31,7 @@ func TestGetAccount(t *testing.T) { //nolint:tparallel // the live case runs bef
 		}
 		resp, err := e.GetAccount(t.Context(), accountUUID)
 		require.NoError(t, err, "GetAccount must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := &Account{
 				UUID:              "66f975a6-bb2e-44be-82e9-cd8669e404b0",
 				Name:              "USDC Wallet",
@@ -48,7 +48,7 @@ func TestGetAccount(t *testing.T) { //nolint:tparallel // the live case runs bef
 				Platform:          AccountPlatformConsumer,
 			}
 			assert.Equal(t, exp, resp, "GetAccount should decode every field")
-		} else {
+		} else if !mockTests {
 			assert.Equal(t, accountUUID, resp.UUID, "GetAccount should return the account")
 		}
 	})
@@ -71,7 +71,7 @@ func TestListAccounts(t *testing.T) { //nolint:tparallel // the live case runs b
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		resp, err := e.ListAccounts(t.Context(), &ListAccountsRequest{Limit: 5})
 		require.NoError(t, err, "ListAccounts must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := &AccountsResponse{
 				Accounts: []Account{
 					{
@@ -137,7 +137,7 @@ func TestListAccounts(t *testing.T) { //nolint:tparallel // the live case runs b
 				Size: 4,
 			}
 			assert.Equal(t, exp, resp, "ListAccounts should decode every field")
-		} else {
+		} else if !mockTests {
 			assert.NotEmpty(t, resp.Accounts, "ListAccounts should return accounts")
 			assert.LessOrEqual(t, len(resp.Accounts), 5, "ListAccounts should return at most the limited accounts")
 		}

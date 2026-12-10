@@ -57,7 +57,7 @@ func TestGetCurrentMarginWindow(t *testing.T) { //nolint:tparallel // the live c
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		resp, err := e.GetCurrentMarginWindow(t.Context(), MarginProfileTypeRetailRegular)
 		require.NoError(t, err, "GetCurrentMarginWindow must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := &CurrentMarginWindowResponse{
 				MarginWindow: MarginWindow{
 					MarginWindowType: "MARGIN_WINDOW_TYPE_OVERNIGHT",
@@ -65,7 +65,7 @@ func TestGetCurrentMarginWindow(t *testing.T) { //nolint:tparallel // the live c
 				},
 			}
 			assert.Equal(t, exp, resp, "GetCurrentMarginWindow should decode every field")
-		} else {
+		} else if !mockTests {
 			assert.NotEmpty(t, resp.MarginWindow.MarginWindowType, "GetCurrentMarginWindow should return the margin window")
 		}
 	})
@@ -83,7 +83,7 @@ func TestGetFuturesBalanceSummary(t *testing.T) { //nolint:tparallel // the live
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		resp, err := e.GetFuturesBalanceSummary(t.Context())
 		require.NoError(t, err, "GetFuturesBalanceSummary must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := &FuturesBalanceSummary{
 				FuturesBuyingPower: Amount{
 					Value:    1100.5,
@@ -153,7 +153,7 @@ func TestGetFuturesBalanceSummary(t *testing.T) { //nolint:tparallel // the live
 				},
 			}
 			assert.Equal(t, exp, resp, "GetFuturesBalanceSummary should decode every field")
-		} else {
+		} else if !mockTests {
 			assert.NotEmpty(t, resp.TotalUSDBalance.Currency, "GetFuturesBalanceSummary should return the USD balance")
 		}
 	})
@@ -185,7 +185,7 @@ func TestGetFuturesPosition(t *testing.T) { //nolint:tparallel // the live case 
 		}
 		resp, err := e.GetFuturesPosition(t.Context(), productID)
 		require.NoError(t, err, "GetFuturesPosition must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := &FuturesPosition{
 				ProductID:         "BIT-30OCT26-CDE",
 				ExpirationTime:    time.Date(2026, 10, 30, 16, 0, 0, 0, time.UTC),
@@ -196,7 +196,7 @@ func TestGetFuturesPosition(t *testing.T) { //nolint:tparallel // the live case 
 				UnrealisedPNL:     12.2,
 			}
 			assert.Equal(t, exp, resp, "GetFuturesPosition should decode every field")
-		} else {
+		} else if !mockTests {
 			assert.Equal(t, productID, resp.ProductID, "GetFuturesPosition should return the product's position")
 		}
 	})
@@ -216,9 +216,9 @@ func TestGetIntradayMarginSetting(t *testing.T) { //nolint:tparallel // the live
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		resp, err := e.GetIntradayMarginSetting(t.Context())
 		require.NoError(t, err, "GetIntradayMarginSetting must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			assert.Equal(t, IntradayMarginSettingStandard, resp, "GetIntradayMarginSetting should decode the setting")
-		} else {
+		} else if !mockTests {
 			assert.NotEmpty(t, resp, "GetIntradayMarginSetting should return the setting")
 		}
 	})
@@ -236,7 +236,7 @@ func TestListFuturesPositions(t *testing.T) { //nolint:tparallel // the live cas
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		resp, err := e.ListFuturesPositions(t.Context())
 		require.NoError(t, err, "ListFuturesPositions must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := []FuturesPosition{
 				{
 					ProductID:         "BIT-30OCT26-CDE",
@@ -259,7 +259,7 @@ func TestListFuturesPositions(t *testing.T) { //nolint:tparallel // the live cas
 				},
 			}
 			assert.Equal(t, exp, resp, "ListFuturesPositions should decode every field")
-		} else {
+		} else if !mockTests {
 			for i := range resp {
 				assert.NotEmptyf(t, resp[i].ProductID, "ListFuturesPositions should return position %d's product", i)
 			}
@@ -277,7 +277,7 @@ func TestListFuturesSweeps(t *testing.T) { //nolint:tparallel // the live case r
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		resp, err := e.ListFuturesSweeps(t.Context())
 		require.NoError(t, err, "ListFuturesSweeps must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := []FuturesSweep{
 				{
 					ID: "9c86a6f3-8a55-4a2e-9e6c-0e1c3d5b7f20",
@@ -290,7 +290,7 @@ func TestListFuturesSweeps(t *testing.T) { //nolint:tparallel // the live case r
 				},
 			}
 			assert.Equal(t, exp, resp, "ListFuturesSweeps should decode every field")
-		} else {
+		} else if !mockTests {
 			for i := range resp {
 				assert.NotEmptyf(t, resp[i].ID, "ListFuturesSweeps should return sweep %d's ID", i)
 			}

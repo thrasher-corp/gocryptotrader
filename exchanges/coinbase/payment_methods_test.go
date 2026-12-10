@@ -33,7 +33,7 @@ func TestGetPaymentMethod(t *testing.T) { //nolint:tparallel // the live case ru
 		}
 		resp, err := e.GetPaymentMethod(t.Context(), paymentMethodID)
 		require.NoError(t, err, "GetPaymentMethod must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := &PaymentMethod{
 				ID:            "8bfc20d7-f7c6-4422-bf07-8243ca4169fe",
 				Type:          "ACH",
@@ -48,7 +48,7 @@ func TestGetPaymentMethod(t *testing.T) { //nolint:tparallel // the live case ru
 				UpdatedAt:     time.Date(2021, 5, 31, 9, 59, 59, 0, time.UTC),
 			}
 			assert.Equal(t, exp, resp, "GetPaymentMethod should decode every field")
-		} else {
+		} else if !mockTests {
 			assert.Equal(t, paymentMethodID, resp.ID, "GetPaymentMethod should return the payment method")
 		}
 	})
@@ -68,7 +68,7 @@ func TestListPaymentMethods(t *testing.T) { //nolint:tparallel // the live case 
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		resp, err := e.ListPaymentMethods(t.Context())
 		require.NoError(t, err, "ListPaymentMethods must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := []PaymentMethod{
 				{
 					ID:            "8bfc20d7-f7c6-4422-bf07-8243ca4169fe",
@@ -85,7 +85,7 @@ func TestListPaymentMethods(t *testing.T) { //nolint:tparallel // the live case 
 				},
 			}
 			assert.Equal(t, exp, resp, "ListPaymentMethods should decode every field")
-		} else {
+		} else if !mockTests {
 			for i := range resp {
 				assert.NotEmptyf(t, resp[i].ID, "ListPaymentMethods should return payment method %d's ID", i)
 			}

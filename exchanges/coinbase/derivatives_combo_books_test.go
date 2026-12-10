@@ -213,9 +213,9 @@ func TestGlobalDerivativesGetComboDetails(t *testing.T) {
 	comboID := marketDataFutureCombo(t)
 	resp, err := e.GlobalDerivatives().GetComboDetails(t.Context(), comboID)
 	require.NoError(t, err, "GetComboDetails must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, mockComboBooksFutureComboDetails(), resp, "GetComboDetails should decode every field")
-	} else {
+	} else if !mockTests {
 		assert.Equal(t, comboID, resp.ID, "GetComboDetails should return the combo requested")
 		assert.Len(t, resp.Legs, 2, "GetComboDetails should return a future spread's legs")
 	}
@@ -223,10 +223,10 @@ func TestGlobalDerivativesGetComboDetails(t *testing.T) {
 	_, err = e.GlobalDerivatives().GetComboDetails(t.Context(), testComboBooksUnknownCombo)
 	derivativesErr, ok := errors.AsType[*DerivativesError](err)
 	require.True(t, ok, "GetComboDetails must return the gateway's error for an unknown combo")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &DerivativesError{Code: -32602, Message: "Invalid params", Data: json.RawMessage(`{"reason":"combo not found","param":"combo_id"}`)}
 		assert.Equal(t, exp, derivativesErr, "GetComboDetails should decode the gateway's error")
-	} else {
+	} else if !mockTests {
 		assert.Equal(t, int64(-32602), derivativesErr.Code, "GetComboDetails should return the gateway's invalid params error")
 	}
 
@@ -253,9 +253,9 @@ func TestGlobalDerivativesGetComboIDs(t *testing.T) {
 	arg := &DerivativesComboIDsRequest{Currency: currency.BTC, State: DerivativesComboStateActive}
 	resp, err := e.GlobalDerivatives().GetComboIDs(t.Context(), arg)
 	require.NoError(t, err, "GetComboIDs must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, mockComboBooksActiveComboIDs(), resp, "GetComboIDs should decode every ID")
-	} else {
+	} else if !mockTests {
 		assert.NotEmpty(t, resp, "GetComboIDs should return BTC's active combos")
 	}
 
@@ -331,9 +331,9 @@ func TestGlobalDerivativesGetCombos(t *testing.T) {
 
 	resp, err := e.GlobalDerivatives().GetCombos(t.Context(), currency.BTC)
 	require.NoError(t, err, "GetCombos must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, mockComboBooksCombos(), resp, "GetCombos should decode every field")
-	} else {
+	} else if !mockTests {
 		assert.NotEmpty(t, resp, "GetCombos should return BTC's active combos")
 		resp, err = e.GlobalDerivatives().GetCombos(t.Context(), currency.ANY)
 		require.NoError(t, err, "GetCombos must not error for every currency")

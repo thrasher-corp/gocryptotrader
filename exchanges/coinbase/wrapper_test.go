@@ -135,7 +135,7 @@ func TestFetchTradablePairs(t *testing.T) { //nolint:tparallel // the cases shar
 			pairs, err := ex.FetchTradablePairs(t.Context(), a)
 			require.NoErrorf(t, err, "FetchTradablePairs must not error for %s", a)
 			assert.Truef(t, pairs.Contains(want, true), "FetchTradablePairs should return %s for %s", want, a)
-			if !mockTests {
+			if !mockTests || ex.HTTPRecording {
 				return
 			}
 			exp := map[asset.Item]currency.Pairs{
@@ -338,6 +338,9 @@ func TestUpdateOrderExecutionLimits(t *testing.T) {
 			t.Parallel()
 			l, err := limits.GetOrderExecutionLimits(key.NewExchangeAssetPair(ex.Name, tc.a, tc.p))
 			require.NoErrorf(t, err, "GetOrderExecutionLimits must not error for %s %s", tc.a, tc.p)
+			if ex.HTTPRecording {
+				return
+			}
 			if tc.exp.Expiry.IsZero() {
 				tc.exp.Key = l.Key
 				tc.exp.UpdatedAt = l.UpdatedAt
@@ -401,7 +404,7 @@ func TestUpdateTickers(t *testing.T) {
 	if mockTests {
 		tick, err := ticker.GetTicker(ex.Name, currency.NewBTCUSD(), asset.Spot)
 		require.NoError(t, err, "GetTicker must not error for BTC-USD")
-		assert.Equal(t, &ticker.Price{
+		exp := &ticker.Price{
 			ExchangeName:        ex.Name,
 			Pair:                currency.NewPairWithDelimiter("BTC", "USD", currency.DashDelimiter),
 			AssetType:           asset.Spot,
@@ -416,7 +419,10 @@ func TestUpdateTickers(t *testing.T) {
 			QuoteVolume:         248723658.89,
 			PercentChange24Hour: 0.95019084427705,
 			LastUpdated:         tick.LastUpdated,
-		}, tick, "UpdateTickers should store BTC-USD's day statistics as the product list reports them and its top of book")
+		}
+		if !ex.HTTPRecording {
+			assert.Equal(t, exp, tick, "UpdateTickers should store BTC-USD's day statistics as the product list reports them and its top of book")
+		}
 		// The cases run in order before the unlisted pair below, as one loop ran them
 		for _, tc := range []struct {
 			a      asset.Item
@@ -426,7 +432,9 @@ func TestUpdateTickers(t *testing.T) {
 			t.Run(tc.p.String(), func(t *testing.T) {
 				tick, err := ticker.GetTicker(ex.Name, tc.p, tc.a)
 				require.NoErrorf(t, err, "GetTicker must not error for %s %s", tc.a, tc.p)
-				assert.Equalf(t, tc.change, tick.PercentChange24Hour, "UpdateTickers should store %s %s's 24 hour change as the gateway's book summary reports it", tc.a, tc.p)
+				if !ex.HTTPRecording {
+					assert.Equalf(t, tc.change, tick.PercentChange24Hour, "UpdateTickers should store %s %s's 24 hour change as the gateway's book summary reports it", tc.a, tc.p)
+				}
 			})
 		}
 	}
@@ -1248,7 +1256,7 @@ func TestGetAccountFundingHistory(t *testing.T) {
 	for i := range history {
 		assert.Containsf(t, []string{depositTransferType, withdrawalTransferType}, history[i].TransferType, "GetAccountFundingHistory should return only deposits and withdrawals, got %s", history[i].TransferType)
 	}
-	if !mockTests {
+	if !mockTests || ex.HTTPRecording {
 		return
 	}
 	require.NotEmpty(t, history, "GetAccountFundingHistory must return the recorded send")
@@ -1280,10 +1288,14 @@ func TestGetWithdrawalsHistory(t *testing.T) {
 		assert.Equal(t, "BTC", withdrawals[i].Currency, "GetWithdrawalsHistory should return only the currency's withdrawals")
 	}
 	if mockTests {
-		assert.NotEmpty(t, withdrawals, "GetWithdrawalsHistory should return the recorded send")
+		if !ex.HTTPRecording {
+			assert.NotEmpty(t, withdrawals, "GetWithdrawalsHistory should return the recorded send")
+		}
 		none, err := ex.GetWithdrawalsHistory(t.Context(), currency.ETH, asset.Spot)
 		require.NoError(t, err, "GetWithdrawalsHistory must not error for a currency without accounts")
-		assert.Empty(t, none, "GetWithdrawalsHistory should return nothing for a currency without accounts")
+		if !ex.HTTPRecording {
+			assert.Empty(t, none, "GetWithdrawalsHistory should return nothing for a currency without accounts")
+		}
 	}
 }
 
@@ -1469,7 +1481,9 @@ func TestAppAccountID(t *testing.T) {
 	}
 	id, err = ex.appAccountID(t.Context(), currency.BTC, "")
 	require.NoError(t, err, "appAccountID must not error for a currency with an account")
-	assert.Equal(t, testAppAccountID, id, "appAccountID should return the currency's primary account")
+	if !ex.HTTPRecording {
+		assert.Equal(t, testAppAccountID, id, "appAccountID should return the currency's primary account")
+	}
 	_, err = ex.appAccountID(t.Context(), currency.NewCode("NOWALLET"), "")
 	assert.ErrorIs(t, err, errAccountNotFound, "appAccountID should report a currency without an account")
 }
@@ -1760,7 +1774,7 @@ func TestSubmitOrder(t *testing.T) {
 		}
 		assert.Equal(t, spot.ClientOrderID, resp.ClientOrderID, "SubmitOrder should return the spot order's client order ID")
 
-		resp, err = ex.SubmitOrder(t.Context(), &order.Submit{
+		gateway := &order.Submit{
 			Exchange:      ex.Name,
 			Pair:          testUSDCPerpetual,
 			AssetType:     asset.USDCMarginedFutures,
@@ -1769,7 +1783,13 @@ func TestSubmitOrder(t *testing.T) {
 			Amount:        0.001,
 			Price:         50000,
 			ClientOrderID: "gct-wrapper-order",
-		})
+		}
+		if !mockTests {
+			// The fixture's buy can fill at once, so live runs send the gateway tests' post-only order
+			live := newDerivativesTradingLiveOrderRequest(t, DerivativesDirectionBuy)
+			gateway.TimeInForce, gateway.Amount, gateway.Price, gateway.ClientOrderID = order.PostOnly, live.Amount, live.Price, live.Label
+		}
+		resp, err = ex.SubmitOrder(t.Context(), gateway)
 		require.NoError(t, err, "SubmitOrder must not error for a gateway order")
 		assert.NotEmpty(t, resp.OrderID, "SubmitOrder should return the gateway order's ID")
 		assert.Equal(t, order.Open, resp.Status, "SubmitOrder should return the gateway order's status")
@@ -7883,16 +7903,16 @@ func TestGetOrderHistory(t *testing.T) {
 	ex := newWrapperTestExchange(t)
 	_, err := ex.GetOrderHistory(t.Context(), &order.MultiOrderRequest{AssetType: asset.Options, Side: order.AnySide, Type: order.AnyType})
 	require.ErrorIs(t, err, asset.ErrNotSupported, "GetOrderHistory must refuse an asset Coinbase does not trade")
-	if !mockTests {
-		sharedTestCredentials(t, ex)
-	}
-	skipPrivateDerivativesWhileRecording(t, ex)
 	// The cases share ex in order, so each also checks that a call keeps nothing from the last
 	for _, tc := range []struct {
 		a asset.Item
 		p currency.Pairs
 	}{{asset.Spot, nil}, {asset.USDCMarginedFutures, currency.Pairs{testUSDCPerpetual}}} {
 		t.Run(tc.a.String(), func(t *testing.T) {
+			if !mockTests {
+				sharedTestCredentials(t, ex)
+			}
+			skipPrivateDerivativesWhileRecording(t, ex)
 			orders, err := ex.GetOrderHistory(t.Context(), &order.MultiOrderRequest{AssetType: tc.a, Pairs: tc.p, Side: order.AnySide, Type: order.AnyType})
 			require.NoErrorf(t, err, "GetOrderHistory must not error for %s", tc.a)
 			for i := range orders {
@@ -8671,8 +8691,10 @@ func TestGetHistoricCandles(t *testing.T) {
 				require.Len(t, candles.Candles, 1, "GetHistoricCandles must return one 4 hour candle for the window")
 				c := candles.Candles[0]
 				assert.Equal(t, start, c.Time, "GetHistoricCandles should start the 4 hour candle at the window's start")
-				assert.Equal(t, []float64{81410.5, 81983.5, 81314.5, 81859.5}, []float64{c.Open, c.High, c.Low, c.Close}, "GetHistoricCandles should build the 4 hour candle from the 2 hour candles")
-				assert.InDelta(t, 1661.64346131, c.Volume, 1e-9, "GetHistoricCandles should sum the 2 hour candles' volumes")
+				if !ex.HTTPRecording {
+					assert.Equal(t, []float64{81410.5, 81983.5, 81314.5, 81859.5}, []float64{c.Open, c.High, c.Low, c.Close}, "GetHistoricCandles should build the 4 hour candle from the 2 hour candles")
+					assert.InDelta(t, 1661.64346131, c.Volume, 1e-9, "GetHistoricCandles should sum the 2 hour candles' volumes")
+				}
 			}
 		})
 	}
@@ -8861,45 +8883,53 @@ func TestGetFuturesContractDetails(t *testing.T) { //nolint:tparallel // the cas
 	}
 	contracts, err := ex.GetFuturesContractDetails(t.Context(), asset.Futures)
 	require.NoError(t, err, "GetFuturesContractDetails must not error for futures")
-	require.Len(t, contracts, 3, "GetFuturesContractDetails must return every listed US derivative, view only ones among them")
-	assert.Equal(t, futures.Contract{
-		Exchange:           ex.Name,
-		Name:               testFuturesPair,
-		Underlying:         currency.NewBTCUSD(),
-		Asset:              asset.Futures,
-		StartDate:          time.Date(2025, 7, 18, 13, 0, 0, 0, time.UTC),
-		IsActive:           true,
-		Status:             "FCM_TRADING_SESSION_STATE_OPEN",
-		Type:               futures.Perpetual,
-		SettlementType:     futures.Linear,
-		SettlementCurrency: currency.USD,
-		MarginCurrency:     currency.USD,
-		Multiplier:         0.01,
-		LatestRate:         fundingrate.Rate{Time: time.Date(2026, 10, 19, 2, 0, 0, 0, time.UTC), Rate: decimal.MustFromFloat(0.000012)},
-	}, contracts[slices.IndexFunc(contracts, func(c futures.Contract) bool { return c.Name.Equal(testFuturesPair) })], "GetFuturesContractDetails should convert a perpetual style US derivative")
-	dated := contracts[slices.IndexFunc(contracts, func(c futures.Contract) bool { return c.Name.Equal(testDatedFuture) })]
-	assert.Equal(t, futures.Monthly, dated.Type, "GetFuturesContractDetails should return a dated US derivative as monthly")
-	assert.Equal(t, time.Date(2026, 10, 30, 16, 0, 0, 0, time.UTC), dated.EndDate, "GetFuturesContractDetails should return a dated US derivative's expiry")
-	viewOnly := contracts[slices.IndexFunc(contracts, func(c futures.Contract) bool { return c.Name.Quote.String() == "27NOV26-CDE" })]
-	assert.False(t, viewOnly.IsActive, "GetFuturesContractDetails should return a view only US derivative as inactive")
+	if !ex.HTTPRecording {
+		require.Len(t, contracts, 3, "GetFuturesContractDetails must return every listed US derivative, view only ones among them")
+		perpetual := slices.IndexFunc(contracts, func(c futures.Contract) bool { return c.Name.Equal(testFuturesPair) })
+		require.NotEqual(t, -1, perpetual, "GetFuturesContractDetails must return the perpetual style US derivative")
+		assert.Equal(t, futures.Contract{
+			Exchange:           ex.Name,
+			Name:               testFuturesPair,
+			Underlying:         currency.NewBTCUSD(),
+			Asset:              asset.Futures,
+			StartDate:          time.Date(2025, 7, 18, 13, 0, 0, 0, time.UTC),
+			IsActive:           true,
+			Status:             "FCM_TRADING_SESSION_STATE_OPEN",
+			Type:               futures.Perpetual,
+			SettlementType:     futures.Linear,
+			SettlementCurrency: currency.USD,
+			MarginCurrency:     currency.USD,
+			Multiplier:         0.01,
+			LatestRate:         fundingrate.Rate{Time: time.Date(2026, 10, 19, 2, 0, 0, 0, time.UTC), Rate: decimal.MustFromFloat(0.000012)},
+		}, contracts[perpetual], "GetFuturesContractDetails should convert a perpetual style US derivative")
+		dated := slices.IndexFunc(contracts, func(c futures.Contract) bool { return c.Name.Equal(testDatedFuture) })
+		require.NotEqual(t, -1, dated, "GetFuturesContractDetails must return the dated US derivative")
+		assert.Equal(t, futures.Monthly, contracts[dated].Type, "GetFuturesContractDetails should return a dated US derivative as monthly")
+		assert.Equal(t, time.Date(2026, 10, 30, 16, 0, 0, 0, time.UTC), contracts[dated].EndDate, "GetFuturesContractDetails should return a dated US derivative's expiry")
+		viewOnly := slices.IndexFunc(contracts, func(c futures.Contract) bool { return c.Name.Quote.String() == "27NOV26-CDE" })
+		require.NotEqual(t, -1, viewOnly, "GetFuturesContractDetails must return the view only US derivative")
+		assert.False(t, contracts[viewOnly].IsActive, "GetFuturesContractDetails should return a view only US derivative as inactive")
+	}
 
 	contracts, err = ex.GetFuturesContractDetails(t.Context(), asset.CoinMarginedFutures)
 	require.NoError(t, err, "GetFuturesContractDetails must not error for coin margined futures")
-	assert.Equal(t, []futures.Contract{{
-		Exchange:           ex.Name,
-		Name:               testCoinPerpetual,
-		Underlying:         currency.NewBTCUSD(),
-		Asset:              asset.CoinMarginedFutures,
-		StartDate:          time.UnixMilli(1534242287000),
-		IsActive:           true,
-		Status:             "open",
-		Type:               futures.Perpetual,
-		SettlementType:     futures.Inverse,
-		SettlementCurrency: currency.BTC,
-		MarginCurrency:     currency.BTC,
-		Multiplier:         10,
-		MaxLeverage:        50,
-	}}, contracts, "GetFuturesContractDetails should convert the gateway's inverse perpetual")
+	if !ex.HTTPRecording {
+		assert.Equal(t, []futures.Contract{{
+			Exchange:           ex.Name,
+			Name:               testCoinPerpetual,
+			Underlying:         currency.NewBTCUSD(),
+			Asset:              asset.CoinMarginedFutures,
+			StartDate:          time.UnixMilli(1534242287000),
+			IsActive:           true,
+			Status:             "open",
+			Type:               futures.Perpetual,
+			SettlementType:     futures.Inverse,
+			SettlementCurrency: currency.BTC,
+			MarginCurrency:     currency.BTC,
+			Multiplier:         10,
+			MaxLeverage:        50,
+		}}, contracts, "GetFuturesContractDetails should convert the gateway's inverse perpetual")
+	}
 }
 
 func TestGetLatestFundingRates(t *testing.T) {
@@ -8916,7 +8946,7 @@ func TestGetLatestFundingRates(t *testing.T) {
 	rates, err := ex.GetLatestFundingRates(t.Context(), &fundingrate.LatestRateRequest{Asset: asset.Futures, Pair: testFuturesPair})
 	require.NoError(t, err, "GetLatestFundingRates must not error for a perpetual style future")
 	require.Len(t, rates, 1, "GetLatestFundingRates must return the future's rate")
-	if mockTests {
+	if mockTests && !ex.HTTPRecording {
 		lastFunding := time.Date(2026, 10, 19, 2, 0, 0, 0, time.UTC)
 		assert.Equal(t, fundingrate.LatestRateResponse{
 			Exchange:       ex.Name,

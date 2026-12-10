@@ -444,7 +444,7 @@ func TestEditOrderPreview(t *testing.T) { //nolint:tparallel // the live case ru
 		}
 		resp, err := e.EditOrderPreview(t.Context(), req)
 		require.NoError(t, err, "EditOrderPreview must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := &EditOrderPreviewResponse{
 				Errors:             []EditOrderError{},
 				OrderTotal:         67456.43648,
@@ -456,7 +456,7 @@ func TestEditOrderPreview(t *testing.T) { //nolint:tparallel // the live case ru
 				AverageFilledPrice: 68000.44,
 			}
 			assert.Equal(t, exp, resp, "EditOrderPreview should decode every field")
-		} else {
+		} else if !mockTests {
 			assert.Positive(t, resp.BaseSize.Float64(), "EditOrderPreview should return the edited size")
 		}
 
@@ -478,7 +478,9 @@ func TestEditOrderPreview(t *testing.T) { //nolint:tparallel // the live case ru
 				BestAsk:            62683.73,
 				AverageFilledPrice: 68000.44,
 			}
-			assert.Equal(t, exp, resp, "EditOrderPreview should return the response reporting the failure")
+			if !e.HTTPRecording {
+				assert.Equal(t, exp, resp, "EditOrderPreview should return the response reporting the failure")
+			}
 		}
 	})
 
@@ -559,7 +561,9 @@ func TestGetOrder(t *testing.T) { //nolint:tparallel // the live case runs befor
 				Holds:                json.RawMessage(`null`),
 				ComboLegs:            json.RawMessage(`[]`),
 			}
-			assert.Equal(t, exp, resp, "GetOrder should decode every field")
+			if !e.HTTPRecording {
+				assert.Equal(t, exp, resp, "GetOrder should decode every field")
+			}
 
 			resp, err = e.GetOrder(t.Context(), testSandboxAttachedOrderID)
 			require.NoError(t, err, "GetOrder must not error for an attached order")
@@ -607,7 +611,9 @@ func TestGetOrder(t *testing.T) { //nolint:tparallel // the live case runs befor
 				Holds:                json.RawMessage(`null`),
 				ComboLegs:            json.RawMessage(`[]`),
 			}
-			assert.Equal(t, exp, resp, "GetOrder should decode every field of an attached take profit/stop loss order")
+			if !e.HTTPRecording {
+				assert.Equal(t, exp, resp, "GetOrder should decode every field of an attached take profit/stop loss order")
+			}
 		} else {
 			assert.Equal(t, orderID, resp.OrderID, "GetOrder should return the order")
 		}
@@ -639,7 +645,7 @@ func TestListFills(t *testing.T) { //nolint:tparallel // the live case runs befo
 		}
 		resp, err := e.ListFills(t.Context(), req)
 		require.NoError(t, err, "ListFills must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := &ListFillsResponse{
 				Fills: []Fill{
 					{
@@ -708,7 +714,7 @@ func TestListFills(t *testing.T) { //nolint:tparallel // the live case runs befo
 				},
 			}
 			assert.Equal(t, exp, resp, "ListFills should decode every field")
-		} else {
+		} else if !mockTests {
 			assert.LessOrEqual(t, len(resp.Fills), 5, "ListFills should return at most the limited fills")
 		}
 	})
@@ -746,7 +752,7 @@ func TestListOrders(t *testing.T) { //nolint:tparallel // the live case runs bef
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		resp, err := e.ListOrders(t.Context(), testListOrdersRequest())
 		require.NoError(t, err, "ListOrders must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := &ListOrdersResponse{
 				Orders: []Order{
 					{
@@ -786,7 +792,7 @@ func TestListOrders(t *testing.T) { //nolint:tparallel // the live case runs bef
 				},
 			}
 			assert.Equal(t, exp, resp, "ListOrders should decode every field")
-		} else {
+		} else if !mockTests {
 			for i := range resp.Orders {
 				assert.Equalf(t, OrderStatusOpen, resp.Orders[i].Status, "ListOrders should return only open orders, not order %s", resp.Orders[i].OrderID)
 			}
@@ -846,12 +852,16 @@ func TestPreviewOrder(t *testing.T) { //nolint:tparallel // the live case runs b
 				PreviewID:       "d5524676-73b5-4616-abe8-3abcf6bf001f",
 				FillLikelihood:  "FILL_LIKELIHOOD_UNSPECIFIED",
 			}
-			assert.Equal(t, exp, resp, "PreviewOrder should decode every field")
+			if !e.HTTPRecording {
+				assert.Equal(t, exp, resp, "PreviewOrder should decode every field")
+			}
 
 			resp, err = e.PreviewOrder(t.Context(), testPreviewOrderRequest(5000000))
 			assert.ErrorIs(t, err, errOrderPreviewFailed, "PreviewOrder should report an order that would fail")
-			exp.Errors = []string{"PREVIEW_INSUFFICIENT_FUND"}
-			assert.Equal(t, exp, resp, "PreviewOrder should return the response reporting the failure")
+			if !e.HTTPRecording {
+				exp.Errors = []string{"PREVIEW_INSUFFICIENT_FUND"}
+				assert.Equal(t, exp, resp, "PreviewOrder should return the response reporting the failure")
+			}
 		} else {
 			// The account may lack the funds to place the order, which the preview reports along with its totals
 			if err != nil {

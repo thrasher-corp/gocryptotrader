@@ -27,6 +27,7 @@ import (
 	gws "github.com/gorilla/websocket"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/mock"
@@ -34,6 +35,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
 	mockws "github.com/thrasher-corp/gocryptotrader/internal/testing/websocket"
+	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
 var mockTests = true
@@ -170,6 +172,25 @@ func TestSkipPrivateDerivativesWhileRecording(t *testing.T) {
 		"TestGlobalDerivativesSimulatePortfolio":                TestGlobalDerivativesSimulatePortfolio,
 	})
 	assert.Empty(t, sent, "These tests should send no request through e while it records")
+}
+
+func TestTestAppPrice(t *testing.T) {
+	// The cases run serially, as each sets the recording flag of e, which other tests use
+	for _, tc := range []struct {
+		name      string
+		recording bool
+		amount    types.Number
+	}{
+		{"replay accepts the fixture's price", false, 100},
+		{"recording accepts a changed price", true, 125},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			recording := e.HTTPRecording
+			e.HTTPRecording = tc.recording
+			t.Cleanup(func() { e.HTTPRecording = recording })
+			testAppPrice(t, "GetBuyPrice", 100, &AppPriceResponse{Amount: tc.amount, Base: currency.BTC, Currency: currency.USD})
+		})
+	}
 }
 
 // recordingTestExchanges holds, while requestsWhileTestExchangesRecord runs, the transport every exchange

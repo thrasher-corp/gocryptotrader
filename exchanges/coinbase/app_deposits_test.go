@@ -280,10 +280,10 @@ func TestAppGetDeposit(t *testing.T) { //nolint:tparallel // the live case runs 
 		}
 		resp, err := e.App().GetDeposit(t.Context(), req)
 		require.NoError(t, err, "GetDeposit must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := testAppFiatTransfer(t, "deposit")
 			assert.Equal(t, &exp, resp, "GetDeposit should decode every field")
-		} else {
+		} else if !mockTests {
 			assert.Equal(t, req.TransferID, resp.ID, "GetDeposit should return the deposit")
 		}
 	})

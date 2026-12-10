@@ -160,10 +160,10 @@ func TestAppGetWithdrawal(t *testing.T) { //nolint:tparallel // the live case ru
 		}
 		resp, err := e.App().GetWithdrawal(t.Context(), req)
 		require.NoError(t, err, "GetWithdrawal must not error")
-		if mockTests {
+		if mockTests && !e.HTTPRecording {
 			exp := testAppFiatTransfer(t, "withdrawal")
 			assert.Equal(t, &exp, resp, "GetWithdrawal should decode every field")
-		} else {
+		} else if !mockTests {
 			assert.Equal(t, req.TransferID, resp.ID, "GetWithdrawal should return the withdrawal")
 		}
 	})
