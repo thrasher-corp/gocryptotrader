@@ -937,6 +937,24 @@ func TestHTTPRecord(t *testing.T) {
 				replay: `{"result":{"continuationToken":"page-2","rows":[{"coin":"USDT","key":"USDT","marginToken":"USDT","token":"USDT"}]},"retCode":0}`,
 			},
 			{
+				name:       "LBank server time named data on another path",
+				method:     http.MethodGet,
+				path:       "/v2/timestamp.do",
+				header:     map[string]string{contentType: applicationJSON},
+				response:   `{"data":1700000000000,"error_code":0,"msg":"Success","result":"true","ts":1700000000000}`,
+				wantHeader: http.Header{contentType: {applicationJSON}},
+				replay:     `{"data":1700000000000,"error_code":0,"msg":"Success","result":"true","ts":1700000000000}`,
+			},
+			{
+				name:       "LBank currency pairs named data on another path",
+				method:     http.MethodGet,
+				path:       "/v2/currencyPairs.do",
+				header:     map[string]string{contentType: applicationJSON},
+				response:   `{"data":["btc_usdt","eth_usdt","btc3l_usdt"],"error_code":0,"msg":"Success","result":"true","ts":1700000000000}`,
+				wantHeader: http.Header{contentType: {applicationJSON}},
+				replay:     `{"data":["btc_usdt","eth_usdt","btc3l_usdt"],"error_code":0,"msg":"Success","result":"true","ts":1700000000000}`,
+			},
+			{
 				name:       "JSON body credentials in a string held in a list",
 				method:     http.MethodPost,
 				path:       "/v1/private/echo-list",
@@ -1141,6 +1159,33 @@ func TestHTTPRecord(t *testing.T) {
 				require.NoError(t, err, "url.Parse must not error")
 				otherRequest := &http.Request{Method: otherMethod, URL: otherURL, Header: http.Header{"X-Recording": {"other"}}}
 				require.NoError(t, HTTPRecord(&http.Response{Request: otherRequest}, service, []byte(`{"method":"`+otherMethod+`","nonce":"5","symbol":"ADA_USDT"}`), 0), "HTTPRecord must not error")
+				// Entries the re-record below must leave alone, though they hold the query and body of the entry it replaces:
+				// an exact copy at its index under a third method, and a lone entry with other headers and response under a fourth
+				thirdMethod, fourthMethod := http.MethodPatch, http.MethodDelete
+				if tc.method == http.MethodPatch {
+					thirdMethod = http.MethodPut
+				}
+				if tc.method == http.MethodDelete {
+					fourthMethod = http.MethodPut
+				}
+				record(thirdMethod, "ETH_USDT", "first-credentials", "1", http.Header{"X-Recording": {"first"}, "X-Sub-Account": {"desk"}})
+				// Recorded directly, as record names its own method in the response
+				values := strings.NewReplacer("SYMBOL", "BTC_USDT", "CREDS", "first-credentials", "NONCE", "2")
+				copyRequest, err := http.NewRequestWithContext(t.Context(), thirdMethod, "https://api.abc.com"+path+"?"+values.Replace(tc.query), strings.NewReader(values.Replace(tc.body)))
+				require.NoError(t, err, "NewRequestWithContext must not error")
+				copyRequest.Header = http.Header{"X-Recording": {"first"}, "X-Sub-Account": {"desk"}}
+				if tc.mediaType != "" {
+					copyRequest.Header.Set(contentType, tc.mediaType)
+				}
+				require.NoError(t, HTTPRecord(&http.Response{Request: copyRequest}, service, []byte(`{"method":"`+tc.method+`","nonce":"2","symbol":"BTC_USDT"}`), 0), "HTTPRecord must not error")
+				record(fourthMethod, "BTC_USDT", "first-credentials", "2", http.Header{"X-Recording": {"other"}})
+				// The replaced entry's request and headers at its index under a fifth method, with that method's own responses
+				fifthMethod := http.MethodPost
+				if tc.method == http.MethodGet || tc.method == http.MethodPost {
+					fifthMethod = http.MethodPut
+				}
+				record(fifthMethod, "ETH_USDT", "first-credentials", "1", http.Header{"X-Recording": {"first"}, "X-Sub-Account": {"desk"}})
+				record(fifthMethod, "BTC_USDT", "first-credentials", "2", http.Header{"X-Recording": {"first"}, "X-Sub-Account": {"desk"}})
 				recorded, err := os.ReadFile(filePath)
 				require.NoError(t, err, "ReadFile must not error")
 				var before VCRMock
@@ -1148,6 +1193,9 @@ func TestHTTPRecord(t *testing.T) {
 				require.Len(t, before.Routes[path][otherMethod], 2, "recording another method twice must store two entries")
 				assert.JSONEq(t, `{"method":"`+otherMethod+`","nonce":"4","symbol":"BTC_USDT"}`, string(before.Routes[path][otherMethod][0].Data), "recording another method should store its response")
 				assert.JSONEq(t, `{"method":"`+otherMethod+`","nonce":"5","symbol":"ADA_USDT"}`, string(before.Routes[path][otherMethod][1].Data), "recording another method again should store its second response")
+				assert.Len(t, before.Routes[path][thirdMethod], 2, "recording a third method twice should store two entries")
+				assert.Len(t, before.Routes[path][fourthMethod], 1, "recording a fourth method should store one entry")
+				assert.Len(t, before.Routes[path][fifthMethod], 2, "recording a fifth method twice should store two entries")
 				record(tc.method, "ETH_USDT", "first-credentials", "1", http.Header{"X-Recording": {"first"}, "X-Sub-Account": {"desk"}})
 				record(tc.method, "BTC_USDT", "first-credentials", "2", http.Header{"X-Recording": {"first"}, "X-Sub-Account": {"desk"}})
 				record(tc.method, "LTC_USDT", "first-credentials", "3", http.Header{"X-Recording": {"first"}, "X-Sub-Account": {"desk"}})
@@ -1158,6 +1206,9 @@ func TestHTTPRecord(t *testing.T) {
 				var vcr VCRMock
 				require.NoError(t, json.Unmarshal(recording, &vcr), "Unmarshal must not error")
 				assert.Equal(t, before.Routes[path][otherMethod], vcr.Routes[path][otherMethod], "recording a request again should keep the route's entries for other methods as recorded")
+				assert.Equal(t, before.Routes[path][thirdMethod], vcr.Routes[path][thirdMethod], "recording a request again should keep another method's entries for the same requests")
+				assert.Equal(t, before.Routes[path][fourthMethod], vcr.Routes[path][fourthMethod], "recording a request again should keep another method's lone entry for the same request")
+				assert.Equal(t, before.Routes[path][fifthMethod], vcr.Routes[path][fifthMethod], "recording a request again should keep another method's own responses for the same requests")
 				entries := vcr.Routes[path][tc.method]
 				require.Len(t, entries, 3, "recording a request again must replace its entry")
 				want := map[string]string{"BTC_USDT": "4", "ETH_USDT": "1", "LTC_USDT": "3"}
@@ -1182,6 +1233,58 @@ func TestHTTPRecord(t *testing.T) {
 				}
 				assert.Empty(t, want, "recording a request again should keep every other request's entry")
 			})
+		}
+	})
+
+	// Cases share the recorded mock file and run in order
+	t.Run("recording a request again keeps another method's entries for the same request", func(t *testing.T) {
+		require.NoError(t, os.WriteFile(filePath, []byte(`{"routes": null}`), 0o644), "WriteFile must not error")
+		const orderPath, orderIDPath, ordersPath = "/test/methods/order", "/test/methods/order/1234", "/test/methods/orders"
+		record := func(method, target, body string, header http.Header, response string) {
+			t.Helper()
+			req, err := http.NewRequestWithContext(t.Context(), method, "https://api.abc.com"+target, strings.NewReader(body))
+			require.NoError(t, err, "NewRequestWithContext must not error")
+			req.Header = header.Clone()
+			require.NoError(t, HTTPRecord(&http.Response{Request: req}, service, []byte(response), 0), "HTTPRecord must not error")
+		}
+		readRoutes := func() map[string]map[string][]HTTPResponse {
+			t.Helper()
+			recording, err := os.ReadFile(filePath)
+			require.NoError(t, err, "ReadFile must not error")
+			var vcr VCRMock
+			require.NoError(t, json.Unmarshal(recording, &vcr), "Unmarshal must not error")
+			return vcr.Routes
+		}
+		// On each of two paths a GET and a DELETE have the same query, body and headers: by query, with the GET between two
+		// others so a moved entry shows and with the reply the last DELETE on that path gets so their entries match in full,
+		// and by path with neither parameters nor headers, as some committed routes hold them
+		signed := http.Header{"Authorization": {"Bearer placeholder-token"}}
+		const cancelQuery = "?order_id=1234&symbol=BTC_USDT"
+		record(http.MethodGet, orderPath+"?order_id=5678&symbol=ETH_USDT", "", signed, `{"status":"open","symbol":"ETH_USDT"}`)
+		record(http.MethodGet, orderPath+cancelQuery, "", signed, `{"status":"cancelled","symbol":"BTC_USDT"}`)
+		record(http.MethodGet, orderPath+"?order_id=9012&symbol=LTC_USDT", "", signed, `{"status":"open","symbol":"LTC_USDT"}`)
+		record(http.MethodGet, orderIDPath, "", nil, `{"status":"open","symbol":"BTC_USDT"}`)
+		// Distinct POST bodies under the DELETE's headers make an overwrite of either body visible
+		jsonSigned := http.Header{"Authorization": {"Bearer placeholder-token"}, contentType: {applicationJSON}}
+		record(http.MethodPost, ordersPath, `{"side":"buy","symbol":"BTC_USDT"}`, jsonSigned, `{"order_id":"2468","symbol":"BTC_USDT"}`)
+		record(http.MethodPost, ordersPath, `{"side":"sell","symbol":"ETH_USDT"}`, jsonSigned, `{"order_id":"1357","symbol":"ETH_USDT"}`)
+		before := readRoutes()
+		require.Len(t, before[orderPath][http.MethodGet], 3, "recording three orders must store three entries")
+		require.Len(t, before[orderIDPath][http.MethodGet], 1, "recording an order named in the path must store one entry")
+		require.Len(t, before[ordersPath][http.MethodPost], 2, "placing two orders must store two entries")
+		for _, status := range []string{"cancelling", "cancelled"} {
+			response := `{"status":"` + status + `","symbol":"BTC_USDT"}`
+			record(http.MethodDelete, orderPath+cancelQuery, "", signed, response)
+			record(http.MethodDelete, orderIDPath, "", nil, response)
+			record(http.MethodDelete, ordersPath, `{"symbols":["BTC_USDT"]}`, jsonSigned, response)
+		}
+
+		after := readRoutes()
+		for path, method := range map[string]string{orderPath: http.MethodGet, orderIDPath: http.MethodGet, ordersPath: http.MethodPost} {
+			assert.Equalf(t, before[path][method], after[path][method], "recording a cancel again should keep the %s entries on %s as recorded", method, path)
+			cancels := after[path][http.MethodDelete]
+			require.Lenf(t, cancels, 1, "recording a cancel again must replace its entry on %s", path)
+			assert.JSONEqf(t, `{"status":"cancelled","symbol":"BTC_USDT"}`, string(cancels[0].Data), "recording a cancel again should store its latest response on %s", path)
 		}
 	})
 
@@ -1396,6 +1499,10 @@ func TestExclusionCarriesCredential(t *testing.T) {
 		{name: "JSON array in a string held in a list", value: []any{`[{"sign":"redacted"}]`}, want: true},
 		{name: "JSON array in a string with the credential in a later element", value: map[string]any{"orders": `[41,{"symbol":"BTC_USDT"},{"sign":"placeholder-sign"}]`}, want: true},
 		{name: "JSON in a string with surrounding whitespace", value: " {\"sign\":\"redacted\"}\n", want: true},
+		{name: "JSON in a string after a tab and line breaks", value: "\t\r\n{\"sign\":\"redacted\"}", want: true},
+		{name: "JSON in a string after a line break and indentation", value: "\n  {\"sign\":\"redacted\"}", want: true},
+		{name: "JSON array in a string after a line break and indentation", value: "\n  [{\"sign\":\"redacted\"}]", want: true},
+		{name: "JSON in a string after a lone carriage return", value: "\r{\"sign\":\"redacted\"}", want: true},
 		{name: "credential field holding null", value: map[string]any{"sign": nil}, want: true},
 		{name: "credential field in an earlier list element", value: []any{map[string]any{"apiKey": redactedValue}, map[string]any{"symbol": "BTC_USDT"}}, want: true},
 		{name: "name in the exclusion list", excluded: &Exclusion{Variables: []string{"user"}}, value: map[string]any{"user": ""}, want: true},
@@ -1470,6 +1577,63 @@ func TestFilterJSONDocument(t *testing.T) {
 			document: `{"expires":900,"token":"placeholder-token"}`,
 			excluded: &Exclusion{sessionSecrets: []string{"token"}},
 			want:     `{"expires":900,"token":"redacted"}`,
+		},
+		{
+			name:     "list under a name in the exclusion list reads null",
+			document: `{"currency":"btc","user":["placeholder-user"]}`,
+			excluded: &Exclusion{Variables: []string{"user"}},
+			want:     `{"currency":"btc","user":null}`,
+		},
+		{
+			name:     "names in the exclusion list in another case",
+			document: `{"USER":1234,"User":["placeholder-user"],"uSer":"placeholder-user"}`,
+			excluded: &Exclusion{Variables: []string{"user"}},
+			want:     `{"USER":0,"User":null,"uSer":""}`,
+		},
+		{
+			name:     "names in the exclusion list match only whole names",
+			document: `{"end_user":"desk","user":"placeholder-user","user_id":"123456789","user_ids":[123456789],"user_level":2}`,
+			excluded: &Exclusion{Variables: []string{"user"}},
+			want:     `{"end_user":"desk","user":"","user_id":"123456789","user_ids":[123456789],"user_level":2}`,
+		},
+		{
+			name:     "list under a session secret reads null",
+			document: `{"expires":900,"token":["placeholder-token"]}`,
+			excluded: &Exclusion{sessionSecrets: []string{"token"}},
+			want:     `{"expires":900,"token":null}`,
+		},
+		{
+			name:     "number under a session secret reads 0",
+			document: `{"expires":900,"token":12345}`,
+			excluded: &Exclusion{sessionSecrets: []string{"token"}},
+			want:     `{"expires":900,"token":0}`,
+		},
+		{
+			name:     "number under key alone is kept as sent",
+			document: `{"apiKey":"placeholder-api-key","key":7}`,
+			want:     `{"apiKey":"redacted","key":7}`,
+		},
+		{
+			name:     "list under key alone is filtered like any other list",
+			document: `{"key":[{"secret":"placeholder-secret"}]}`,
+			want:     `{"key":[{"secret":"redacted"}]}`,
+		},
+		{
+			name:     "key alone in another case is treated as key",
+			document: `[{"KEY":[{"secret":"placeholder-secret"}],"Key":7},{"KEY":7,"Key":[{"secret":"placeholder-secret"}]}]`,
+			want:     `[{"KEY":[{"secret":"redacted"}],"Key":7},{"KEY":7,"Key":[{"secret":"redacted"}]}]`,
+		},
+		{
+			name:     "key alone in the exclusion list is excluded",
+			document: `[{"key":"otc_temp/certificate.pdf"},{"key":7},{"key":[7]}]`,
+			excluded: &Exclusion{Variables: []string{"Key"}},
+			want:     `[{"key":""},{"key":0},{"key":null}]`,
+		},
+		{
+			name:     "header names in the exclusion are not applied to JSON fields",
+			document: `[{"Key":[17,29],"apiKey":"placeholder-api-key","key":[17,29]},{"Key":7,"key":7},{"Key":"otc_temp/certificate.pdf","key":"otc_temp/certificate.pdf"}]`,
+			excluded: &Exclusion{Headers: []string{"Key"}},
+			want:     `[{"Key":[17,29],"apiKey":"redacted","key":[17,29]},{"Key":7,"key":7},{"Key":"otc_temp/certificate.pdf","key":"otc_temp/certificate.pdf"}]`,
 		},
 		{
 			name:     "surrounding whitespace",
@@ -1549,6 +1713,16 @@ func TestFilterJSONDocument(t *testing.T) {
 		{
 			name:     "list of nulls under a credential name reads null",
 			document: `{"sig":[null,null],"symbol":"BTC_USDT"}`,
+			want:     `{"sig":null,"symbol":"BTC_USDT"}`,
+		},
+		{
+			name:     "list of numbers under a credential name reads null",
+			document: `{"sig":[17,29],"symbol":"BTC_USDT"}`,
+			want:     `{"sig":null,"symbol":"BTC_USDT"}`,
+		},
+		{
+			name:     "list of lists under a credential name reads null",
+			document: `{"sig":[["placeholder-signature"]],"symbol":"BTC_USDT"}`,
 			want:     `{"sig":null,"symbol":"BTC_USDT"}`,
 		},
 		{
