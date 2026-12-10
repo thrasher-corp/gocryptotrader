@@ -55,6 +55,8 @@ func TestMatchURLVals(t *testing.T) { //nolint:tparallel // Cases share their ur
 		{"different clientIds", url.Values{"clientId": {"order-1"}}, url.Values{"clientId": {"order-2"}}, false},
 		{"different tokens", url.Values{"token": {"USDT"}}, url.Values{"token": {"USDC"}}, false},
 		{"different SignatureMethods", url.Values{"SignatureMethod": {"HmacSHA256"}}, url.Values{"SignatureMethod": {"Ed25519"}}, false},
+		{"values differing only in case", url.Values{"symbol": {"btc_usdt"}}, url.Values{"symbol": {"BTC_USDT"}}, false},
+		{"array elements differing only in case", url.Values{"": {`"t-Desk9"`}}, url.Values{"": {`"t-desk9"`}}, false},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
