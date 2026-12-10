@@ -223,8 +223,9 @@ type OHLCDataRequest struct {
 	Pair currency.Pair
 	// Interval is one minute, the default, or 5, 15 or 30 minutes, 1 or 4 hours, 1 day, 1 week or 15 days
 	Interval kline.Interval
-	// Since returns the candles after it, for polling with the previous response's Last; only the 720 most recent
-	// candles are served, whatever Since is
+	// Since returns the committed candles that open at or after it, its fraction of a second dropped, and always the
+	// current candle. Only the 720 most recent committed candles are served, and polling with the previous response's
+	// Last returns the candle that opens at Last again while it is among them
 	Since time.Time
 	// AssetClass is tokenized_asset for xStocks
 	AssetClass   string
@@ -359,7 +360,8 @@ type GroupedOrderLevel struct {
 // RecentTradesRequest holds the parameters of Get Recent Trades
 type RecentTradesRequest struct {
 	Pair currency.Pair
-	// Since returns the trades after it, for polling with the previous response's Last
+	// Since returns the trades at or after it, so polling with the previous response's Last can return its last
+	// trade again
 	Since time.Time
 	// Count is the number of trades, up to 1000, and 1000 when it is 0
 	Count uint64
@@ -420,7 +422,8 @@ func (r *RecentTrade) UnmarshalJSON(data []byte) error {
 // RecentSpreadsRequest holds the parameters of Get Recent Spreads
 type RecentSpreadsRequest struct {
 	Pair currency.Pair
-	// Since returns the spreads after it, for polling with the previous response's Last
+	// Since returns the spreads at or after it, its fraction of a second dropped, so polling with the previous
+	// response's Last can return its last spreads again
 	Since time.Time
 	// AssetClass is tokenized_asset for xStocks
 	AssetClass   string

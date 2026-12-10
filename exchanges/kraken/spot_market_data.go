@@ -118,7 +118,7 @@ func (e *Exchange) GetTickerInformation(ctx context.Context, req *TickerInformat
 	return resp, e.SendHTTPRequest(ctx, common.EncodeURLValues("/0/public/Ticker", params), &resp)
 }
 
-// GetOHLCData calls Get OHLC Data, returning up to the 720 most recent candles of an interval
+// GetOHLCData calls Get OHLC Data, returning an interval's current candle and up to the 720 most recent committed ones
 func (e *Exchange) GetOHLCData(ctx context.Context, req *OHLCDataRequest) (*OHLCDataResponse, error) {
 	if err := common.NilGuard(req); err != nil {
 		return nil, err

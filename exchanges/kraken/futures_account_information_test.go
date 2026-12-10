@@ -39,6 +39,8 @@ func TestGetFuturesAccounts(t *testing.T) {
 					PortfolioValue:          14712.06,
 					CollateralValue:         14481.37,
 					UnrealisedPNL:           12.43,
+					SpotMarginPNL:           2.18,
+					FuturesPNL:              10.25,
 					UnrealisedFunding:       -0.0073,
 					TotalUnrealised:         12.4227,
 					TotalUnrealisedAsMargin: 11.8,
@@ -216,6 +218,22 @@ func TestGetFuturesPortfolioMarginParameters(t *testing.T) {
 			LimitsPerBaseCurrency: map[string]FuturesOptionsBaseCurrencyLimits{
 				"BTC": {MaximumTotalPositionSize: 100, MaximumTotalOpenOrdersSize: 50},
 				"ETH": {MaximumTotalPositionSize: 1500, MaximumTotalOpenOrdersSize: 750},
+			},
+		},
+		ByAsset: map[string]FuturesPortfolioMarginRiskScenarioParameters{
+			"BTC": {
+				ExtremePriceShockMultiplier:         3.2,
+				VolatilityShockMultiplicationFactor: 0.7,
+				VolatilityShockExponentFactor:       0.35,
+				OptionExpiryTimeShockHours:          48,
+				PriceShockLevels:                    []float64{-0.12, -0.06, 0.06, 0.12},
+			},
+			"ETH": {
+				ExtremePriceShockMultiplier:         3.5,
+				VolatilityShockMultiplicationFactor: 0.8,
+				VolatilityShockExponentFactor:       0.3,
+				OptionExpiryTimeShockHours:          12,
+				PriceShockLevels:                    []float64{-0.2, -0.1, 0.1, 0.2},
 			},
 		},
 		ServerTime: futuresTradingTestTime(8, 33, 0, 9),

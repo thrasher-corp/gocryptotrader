@@ -62,8 +62,8 @@ type FuturesInstrument struct {
 	// Suspended is true when the market is not accepting orders, as it is suspended, pending settlement or inactive; a
 	// post-only market is not suspended
 	Suspended bool `json:"suspended"`
-	// FeeScheduleUID has not identified the schedule fees are charged by since 22 June 2026; GetTradeVolume returns
-	// the fee rates charged
+	// FeeScheduleUID has not been sent since 10 December 2026, and from 22 June 2026 it did not identify the schedule
+	// fees are charged by; GetTradeVolume returns the fee rates charged
 	FeeScheduleUID string `json:"feeScheduleUid"`
 	Symbol         string `json:"symbol"`
 	// Pair is the market's base and quote, such as BTC:USD
@@ -170,8 +170,8 @@ type FuturesTradingInstrument struct {
 	// Suspended is true when the market is not accepting orders, as it is suspended, pending settlement or inactive; a
 	// post-only market is not suspended
 	Suspended bool `json:"suspended"`
-	// FeeScheduleUID has not identified the schedule fees are charged by since 22 June 2026; GetTradeVolume returns
-	// the fee rates charged
+	// FeeScheduleUID has not been sent since 10 December 2026, and from 22 June 2026 it did not identify the schedule
+	// fees are charged by; GetTradeVolume returns the fee rates charged
 	FeeScheduleUID string `json:"feeScheduleUid"`
 	// OptionType is call or put
 	OptionType  string  `json:"optionType"`

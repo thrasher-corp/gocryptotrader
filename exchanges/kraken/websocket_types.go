@@ -94,7 +94,8 @@ type WebsocketTicker struct {
 	High                       float64 `json:"high"`
 	Change                     float64 `json:"change"`
 	ChangePercentage           float64 `json:"change_pct"`
-	// Trades is the number of trades over the last 24 hours, which Kraken sends without documenting
+	// Trades is the number of trades over the last 24 hours, excluding block trades, and 1 when the pair has not traded
+	// in that time, as its most recent trade still counts
 	Trades    uint64    `json:"trades"`
 	Timestamp time.Time `json:"timestamp"`
 }
@@ -204,7 +205,8 @@ type WebsocketInstrumentPair struct {
 	PricePrecision    uint64  `json:"price_precision"`
 	CostMinimum       float64 `json:"cost_min"`
 	CostPrecision     uint64  `json:"cost_precision"`
-	// WebsocketDisplayPricePrecision is the recommended precision for displaying websocket prices
+	// WebsocketDisplayPricePrecision is the number of decimals of the pair's prices in the book channel, which the book
+	// checksum uses and which can exceed PricePrecision
 	WebsocketDisplayPricePrecision uint64 `json:"ws_display_price_precision"`
 	HasIndex                       bool   `json:"has_index"`
 	// MarginTradable is set when the pair can be traded on margin

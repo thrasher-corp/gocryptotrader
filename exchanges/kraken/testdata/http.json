@@ -5816,6 +5816,7 @@
           "value": 9699.62
          }
         },
+        "futuresPnl": 10.25,
         "initialMargin": 81.84,
         "initialMarginWithOrders": 122.76,
         "maintenanceMargin": 40.92,
@@ -5837,6 +5838,7 @@
          ]
         },
         "portfolioValue": 14712.06,
+        "spotMarginPnl": 2.18,
         "totalUnrealized": 12.4227,
         "totalUnrealizedAsMargin": 11.8,
         "type": "multiCollateralMarginAccount",
@@ -7872,6 +7874,32 @@
     {
      "bodyParams": "",
      "data": {
+      "byAsset": {
+       "BTC": {
+        "extremePriceShockMultiplier": 3.2,
+        "optionExpiryTimeShockHours": 48,
+        "priceShockLevels": [
+         -0.12,
+         -0.06,
+         0.06,
+         0.12
+        ],
+        "volShockExponentFactor": 0.35,
+        "volShockMultiplicationFactor": 0.7
+       },
+       "ETH": {
+        "extremePriceShockMultiplier": 3.5,
+        "optionExpiryTimeShockHours": 12,
+        "priceShockLevels": [
+         -0.2,
+         -0.1,
+         0.1,
+         0.2
+        ],
+        "volShockExponentFactor": 0.3,
+        "volShockMultiplicationFactor": 0.8
+       }
+      },
       "crossAssetNettingFactor": 0.5,
       "extremePriceShockMultiplier": 3,
       "optionExpiryTimeShockHours": 24,

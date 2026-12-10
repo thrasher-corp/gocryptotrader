@@ -288,6 +288,10 @@ func TestGetCreditLines(t *testing.T) {
 		return
 	}
 	result, err := e.GetCreditLines(t.Context(), &BalanceRequest{RebaseMultiplier: "base"})
+	if !mockTests && err != nil {
+		require.ErrorIs(t, err, common.ErrNoResponse, "GetCreditLines must return credit lines or no response")
+		t.Skip("GetCreditLines returned no result, as for an account without credit lines")
+	}
 	require.NoError(t, err, "GetCreditLines must not error")
 	if mockTests {
 		exp := &CreditLinesResponse{

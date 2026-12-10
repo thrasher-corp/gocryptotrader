@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 )
 
@@ -47,7 +48,10 @@ func TestGetAffiliateDailyActivity(t *testing.T) {
 	if !mockTests {
 		// Kraken only serves the last 90 UTC days, so live requests ask for yesterday
 		result, err := e.GetAffiliateDailyActivity(t.Context(), &AffiliateDailyActivityRequest{ActivityDate: time.Now().AddDate(0, 0, -1)})
-		require.NoError(t, err, "GetAffiliateDailyActivity must not error")
+		if err != nil {
+			require.ErrorContains(t, err, request.ErrBadStatus.Error()+": 403 ", "GetAffiliateDailyActivity must return activity or 403 Forbidden")
+			t.Skip("Kraken answered 403 Forbidden, as it does without an active affiliate plan or the key's affiliate permission")
+		}
 		assert.False(t, result.Currency.IsEmpty(), "GetAffiliateDailyActivity should return the reporting currency")
 		return
 	}
@@ -211,6 +215,10 @@ func TestGetAffiliateCPAProgress(t *testing.T) {
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetAffiliateCPAProgress(t.Context(), "AA45N84GQK2VUN7A")
+	if !mockTests && err != nil {
+		require.ErrorContains(t, err, request.ErrBadStatus.Error()+": 403 ", "GetAffiliateCPAProgress must return progress or 403 Forbidden")
+		t.Skip("Kraken answered 403 Forbidden, as it does without an active affiliate plan or the key's affiliate permission")
+	}
 	require.NoError(t, err, "GetAffiliateCPAProgress must not error")
 	if !mockTests {
 		assert.NotNil(t, result, "GetAffiliateCPAProgress should return the referee's progress")
@@ -321,6 +329,10 @@ func TestGetAffiliatePayoutHistory(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			result, err := e.GetAffiliatePayoutHistory(t.Context(), tc.req)
+			if !mockTests && err != nil {
+				require.ErrorContains(t, err, request.ErrBadStatus.Error()+": 403 ", "GetAffiliatePayoutHistory must return payouts or 403 Forbidden")
+				t.Skip("Kraken answered 403 Forbidden, as it does without an active affiliate plan or the key's affiliate permission")
+			}
 			require.NoError(t, err, "GetAffiliatePayoutHistory must not error")
 			if mockTests {
 				assert.Equal(t, tc.exp, result, "GetAffiliatePayoutHistory should decode every field")

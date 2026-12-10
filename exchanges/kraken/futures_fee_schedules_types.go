@@ -23,9 +23,11 @@ type FuturesFeeTier struct {
 	USDVolume float64 `json:"usdVolume"`
 }
 
-// FuturesFeeScheduleVolumesResponse holds the account's 30 day volume for each fee schedule
+// FuturesFeeScheduleVolumesResponse holds Get fee schedule volumes' reply, whose volumes Kraken documents as always
+// empty
 type FuturesFeeScheduleVolumesResponse struct {
-	// VolumesByFeeSchedule maps each fee schedule's UID to the account's 30 day volume
+	// VolumesByFeeSchedule maps each fee schedule's UID to the account's 30 day volume; Kraken documents it as always
+	// empty
 	VolumesByFeeSchedule map[string]float64 `json:"volumesByFeeSchedule"`
 	ServerTime           time.Time          `json:"serverTime"`
 }

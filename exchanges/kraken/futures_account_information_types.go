@@ -72,8 +72,12 @@ type FuturesFlexAccount struct {
 	// PortfolioValue is BalanceValue plus unrealised PnL
 	PortfolioValue float64 `json:"portfolioValue"`
 	// CollateralValue is the value of the balances usable as margin, after haircuts
-	CollateralValue   float64 `json:"collateralValue"`
+	CollateralValue float64 `json:"collateralValue"`
+	// UnrealisedPNL is the unrealised spot margin and derivatives price PnL, excluding funding, and SpotMarginPNL and
+	// FuturesPNL are its spot margin and derivatives price parts
 	UnrealisedPNL     float64 `json:"pnl"`
+	SpotMarginPNL     float64 `json:"spotMarginPnl"`
+	FuturesPNL        float64 `json:"futuresPnl"`
 	UnrealisedFunding float64 `json:"unrealizedFunding"`
 	// TotalUnrealised is the unrealised PnL plus unrealised funding
 	TotalUnrealised float64 `json:"totalUnrealized"`
@@ -204,7 +208,19 @@ type FuturesPortfolioMarginParametersResponse struct {
 	TotalOptionOrdersInInitialMargin uint64                   `json:"totalOptionOrdersConsideredInInitialMarginCalc"`
 	PriceShockLevels                 []float64                `json:"priceShockLevels"`
 	OptionsUserLimits                FuturesOptionsUserLimits `json:"optionsUserLimits"`
-	ServerTime                       time.Time                `json:"serverTime"`
+	// ByAsset holds the risk scenario parameters that price each base asset's options, keyed by base asset code, such
+	// as BTC. The risk scenario parameters above price only an asset without an entry
+	ByAsset    map[string]FuturesPortfolioMarginRiskScenarioParameters `json:"byAsset"`
+	ServerTime time.Time                                               `json:"serverTime"`
+}
+
+// FuturesPortfolioMarginRiskScenarioParameters holds the risk scenario parameters that price a base asset's options
+type FuturesPortfolioMarginRiskScenarioParameters struct {
+	ExtremePriceShockMultiplier         float64   `json:"extremePriceShockMultiplier"`
+	VolatilityShockMultiplicationFactor float64   `json:"volShockMultiplicationFactor"`
+	VolatilityShockExponentFactor       float64   `json:"volShockExponentFactor"`
+	OptionExpiryTimeShockHours          uint64    `json:"optionExpiryTimeShockHours"`
+	PriceShockLevels                    []float64 `json:"priceShockLevels"`
 }
 
 // FuturesOptionsUserLimits holds the account's options trading limits

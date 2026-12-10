@@ -171,7 +171,7 @@ func (e *Exchange) SetDefaults() {
 					// Thursday, which kline does not align to, so they are built from daily candles
 					kline.IntervalCapacity{Interval: kline.OneDay},
 				),
-				// Get OHLC Data serves the 720 most recent candles at most
+				// Get OHLC Data serves the current candle and up to the 720 most recent committed ones
 				GlobalResultLimit: 720,
 			},
 		},
@@ -2894,7 +2894,8 @@ func (e *Exchange) ValidateAPICredentials(ctx context.Context, a asset.Item) err
 
 // GetHistoricCandles returns candles between a time period for a set time interval
 func (e *Exchange) GetHistoricCandles(ctx context.Context, pair currency.Pair, a asset.Item, interval kline.Interval, start, end time.Time) (*kline.Item, error) {
-	// Get OHLC Data serves only the 720 most recent candles, while the futures charts serve every candle since listing
+	// Get OHLC Data serves only the current candle and up to the 720 most recent committed ones, while the futures
+	// charts serve every candle since listing
 	req, err := e.GetKlineRequest(pair, a, interval, start, end, a == asset.Spot)
 	if err != nil {
 		return nil, err
@@ -2939,7 +2940,7 @@ func (e *Exchange) GetHistoricCandles(ctx context.Context, pair currency.Pair, a
 }
 
 // GetHistoricCandlesExtended returns candles between a time period for a set time interval. Spot candles are limited
-// to the 720 most recent, so only futures candles extend further
+// to the current one and up to the 720 most recent committed ones, so only futures candles extend further
 func (e *Exchange) GetHistoricCandlesExtended(ctx context.Context, pair currency.Pair, a asset.Item, interval kline.Interval, start, end time.Time) (*kline.Item, error) {
 	if a != asset.Futures {
 		return nil, fmt.Errorf("%w %q", asset.ErrNotSupported, a)
