@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -350,6 +351,7 @@ func TestOrderTypeToString(t *testing.T) {
 		{Chase, "CHASE"},
 		{TakeProfit, "TAKE PROFIT"},
 		{TakeProfitMarket, "TAKE PROFIT MARKET"},
+		{TakeProfitLimit, "TAKE PROFIT LIMIT"},
 		{TrailingStop, "TRAILING_STOP"},
 		{IOS, "IOS"},
 		{Liquidation, "LIQUIDATION"},
@@ -831,6 +833,9 @@ func TestStringToOrderType(t *testing.T) {
 		{"Take ProfIt", TakeProfit, nil},
 		{"TAKE PROFIT MARkEt", TakeProfitMarket, nil},
 		{"TAKE_PROFIT_MARkEt", TakeProfitMarket, nil},
+		{"TAKE PROFIT LIMIT", TakeProfitLimit, nil},
+		{"TAKE_PROFIT_LiMIT", TakeProfitLimit, nil},
+		{"take_profit_limit", TakeProfitLimit, nil},
 		{"brAcket", Bracket, nil},
 		{"TRIGGER_bracket", Bracket, nil},
 		{"optimal_limit", OptimalLimit, nil},
@@ -983,31 +988,32 @@ func TestUpdateOrderFromDetail(t *testing.T) {
 	updated := time.Now()
 
 	om := &Detail{
-		TimeInForce:     GoodTillCancel | PostOnly,
-		HiddenOrder:     true,
-		Leverage:        1,
-		Price:           1,
-		Amount:          1,
-		LimitPriceUpper: 1,
-		LimitPriceLower: 1,
-		TriggerPrice:    1,
-		QuoteAmount:     1,
-		ExecutedAmount:  1,
-		RemainingAmount: 1,
-		Fee:             1,
-		Exchange:        "1",
-		InternalOrderID: id,
-		OrderID:         "1",
-		AccountID:       "1",
-		ClientID:        "1",
-		ClientOrderID:   "DukeOfWombleton",
-		Type:            1,
-		Side:            1,
-		Status:          1,
-		AssetType:       1,
-		LastUpdated:     updated,
-		Pair:            currency.NewBTCUSD(),
-		Trades:          []TradeHistory{},
+		TimeInForce:      GoodTillCancel | PostOnly,
+		HiddenOrder:      true,
+		Leverage:         1,
+		Price:            1,
+		Amount:           1,
+		LimitPriceUpper:  1,
+		LimitPriceLower:  1,
+		TriggerPrice:     1,
+		QuoteAmount:      1,
+		ExecutedAmount:   1,
+		RemainingAmount:  1,
+		Fee:              1,
+		Exchange:         "1",
+		InternalOrderID:  id,
+		OrderID:          "1",
+		AccountID:        "1",
+		ClientID:         "1",
+		ClientOrderID:    "DukeOfWombleton",
+		TriggeredOrderID: "8886776",
+		Type:             1,
+		Side:             1,
+		Status:           1,
+		AssetType:        1,
+		LastUpdated:      updated,
+		Pair:             currency.NewBTCUSD(),
+		Trades:           []TradeHistory{},
 	}
 
 	od = &Detail{Exchange: "test"}
@@ -1036,6 +1042,7 @@ func TestUpdateOrderFromDetail(t *testing.T) {
 	assert.Equal(t, "1", od.OrderID)
 	assert.Equal(t, "1", od.ClientID)
 	assert.Equal(t, "DukeOfWombleton", od.ClientOrderID)
+	assert.Equal(t, "8886776", od.TriggeredOrderID)
 	assert.Equal(t, Type(1), od.Type)
 	assert.Equal(t, Side(1), od.Side)
 	assert.Equal(t, Status(1), od.Status)
@@ -1106,6 +1113,7 @@ func TestUpdateOrderFromDetail(t *testing.T) {
 	assert.Equal(t, 12.0, od.Cost)
 	assert.Equal(t, nextCloseTime, od.CloseTime)
 	assert.Equal(t, lastUpdatedWithoutIncoming, od.LastUpdated)
+	assert.Equal(t, "8886776", od.TriggeredOrderID)
 
 	id = uuid.NewV4()
 
@@ -1116,6 +1124,70 @@ func TestUpdateOrderFromDetail(t *testing.T) {
 	err = od.UpdateOrderFromDetail(om)
 	require.NoError(t, err)
 	assert.NotEqual(t, id, od.InternalOrderID, "Should not be able to update the internal order ID after initialisation")
+
+	storedAt := time.UnixMilli(1750515742297)
+	incomingAt := storedAt.Add(time.Second)
+	openOrder := Detail{
+		Exchange:         "Binance",
+		OrderID:          "2146760",
+		ClientOrderID:    "algo-client",
+		TriggeredOrderID: "8886776",
+		Pair:             currency.NewBTCUSDT(),
+		AssetType:        asset.USDTMarginedFutures,
+		Type:             StopLimit,
+		Side:             Sell,
+		Status:           New,
+		Price:            99,
+		Amount:           2,
+		TriggerPrice:     100,
+		Date:             storedAt.Add(-time.Minute),
+		LastUpdated:      storedAt,
+	}
+	closedOrder := openOrder
+	closedOrder.Status = Closed
+	closedOrder.ExecutedAmount = 2
+	closedOrder.AverageExecutedPrice = 99
+	closedOrder.CloseTime = storedAt
+	closedOrder.Trades = []TradeHistory{
+		{TID: "1", Price: 99, Amount: 1.5, Side: Sell, Timestamp: storedAt.Add(-time.Second)},
+		{TID: "2", Price: 99, Amount: 0.5, Side: Sell, Timestamp: storedAt},
+	}
+	for _, tc := range []struct {
+		name, incoming, exp        string
+		incomingAt, expLastUpdated time.Time
+	}{
+		{name: "absent triggered order ID", exp: "8886776", incomingAt: incomingAt, expLastUpdated: storedAt},
+		{name: "repeated triggered order ID", incoming: "8886776", exp: "8886776", incomingAt: incomingAt, expLastUpdated: storedAt},
+		{name: "replaced triggered order ID", incoming: "22542187", exp: "22542187", incomingAt: incomingAt, expLastUpdated: incomingAt},
+		{name: "replaced triggered order ID without an update time", incoming: "22542187", exp: "22542187"},
+	} {
+		for _, s := range []struct {
+			name  string
+			order Detail
+		}{
+			{name: "an open order", order: openOrder},
+			{name: "a closed order with fills", order: closedOrder},
+		} {
+			t.Run(tc.name+" on "+s.name, func(t *testing.T) {
+				t.Parallel()
+				stored := s.order
+				stored.InternalOrderID = uuid.NewV4()
+				d := stored
+				d.Trades = slices.Clone(stored.Trades)
+				callStart := time.Now()
+				require.NoError(t, d.UpdateOrderFromDetail(&Detail{TriggeredOrderID: tc.incoming, LastUpdated: tc.incomingAt}), "UpdateOrderFromDetail must not error")
+				callEnd := time.Now()
+				assert.Equal(t, tc.exp, d.TriggeredOrderID, "UpdateOrderFromDetail should keep the stored triggered order ID unless the update carries another")
+				if tc.expLastUpdated.IsZero() {
+					assert.WithinRange(t, d.LastUpdated, callStart, callEnd, "replacing the triggered order ID without an update time should set LastUpdated to the time of the call")
+				} else {
+					assert.Equal(t, tc.expLastUpdated, d.LastUpdated, "with nothing else differing, UpdateOrderFromDetail should keep LastUpdated unless it replaces the triggered order ID, then take the update's time if later")
+				}
+				stored.TriggeredOrderID, stored.LastUpdated = d.TriggeredOrderID, d.LastUpdated
+				assert.Equal(t, stored, d, "UpdateOrderFromDetail should leave the stored order's other fields unchanged")
+			})
+		}
+	}
 }
 
 // TestUpdateOrderFromDetailMergesFeeAsset asserts the commission currency propagates through order
@@ -1290,6 +1362,8 @@ func TestMatchFilter(t *testing.T) {
 		result      bool
 	}{
 		{"Exchange ✓", Filter{Exchange: "A"}, Detail{Exchange: "A"}, true},
+		{"Exchange lower case ✓", Filter{Exchange: "Binance"}, Detail{Exchange: "binance"}, true},
+		{"Exchange upper case ✓", Filter{Exchange: "binance"}, Detail{Exchange: "BINANCE"}, true},
 		{"Exchange 𐄂", Filter{Exchange: "A"}, Detail{Exchange: "B"}, false},
 		{"Exchange Empty", Filter{Exchange: "A"}, Detail{}, false},
 		{"InternalOrderID ✓", Filter{InternalOrderID: id}, Detail{InternalOrderID: id}, true},
