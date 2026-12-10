@@ -16,14 +16,15 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/trade"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
 	"golang.org/x/time/rate"
 )
 
 var mockTests = true
 
-// mockRecordingTime is when the recorded responses were captured
-var mockRecordingTime = time.Date(2026, time.November, 23, 6, 0, 0, 0, time.UTC)
+// mockRecordingTime is when the latest recorded responses were captured
+var mockRecordingTime = time.Date(2026, time.December, 10, 14, 0, 0, 0, time.UTC)
 
 func TestMain(m *testing.M) {
 	// The recorded responses answer fixed windows, which the wrapper judges
@@ -34,6 +35,8 @@ func TestMain(m *testing.M) {
 	// Mock websockets dial local servers, which OKX's per IP connection pacing
 	// would only queue behind each other across the package's parallel tests
 	rateLimits[websocketConnectionEPL] = request.GetRateLimiterWithWeight(rate.NewLimiter(rate.Inf, 1), 1)
+	// The trade processor empties the buffer the tests read on each tick
+	trade.BufferProcessorIntervalTime = time.Hour
 	e = new(Exchange)
 	if err := testexch.Setup(e); err != nil {
 		log.Fatalf("Okx Setup error: %s", err)
@@ -54,6 +57,8 @@ func TestMain(m *testing.M) {
 // subaccount, it runs those and authenticated read tests, which a recording without keys skips as a live run does. It
 // runs serially, as recording changes the exchange every test shares
 func TestRecordingSkipsAccountChanges(t *testing.T) {
+	// TestSetLeverage loads the pairs before its guard, and this test's transport refuses that request
+	testexch.UpdatePairsOnce(t, e)
 	alwaysSkipped := map[string]func(*testing.T){
 		"TestCreateSignal":           TestCreateSignal,
 		"TestCreateSubAccountAPIKey": TestCreateSubAccountAPIKey,
@@ -97,11 +102,13 @@ func TestRecordingSkipsAccountChanges(t *testing.T) {
 		"TestCancelAlgoOrder":                         TestCancelAlgoOrder,
 		"TestCancelAllDelayed":                        TestCancelAllDelayed,
 		"TestCancelAllMMPOrders":                      TestCancelAllMMPOrders,
+		"TestCancelAllOrders":                         TestCancelAllOrders,
 		"TestCancelAllQuotes":                         TestCancelAllQuotes,
 		"TestCancelAllQuotesAfterCountdown":           TestCancelAllQuotesAfterCountdown,
 		"TestCancelAllRequestForQuotes":               TestCancelAllRequestForQuotes,
 		"TestCancelAllSpreadOrders":                   TestCancelAllSpreadOrders,
 		"TestCancelAllSpreadOrdersAfterCountdown":     TestCancelAllSpreadOrdersAfterCountdown,
+		"TestCancelBatchOrders":                       TestCancelBatchOrders,
 		"TestCancelClosePositionOrderForContractGrid": TestCancelClosePositionOrderForContractGrid,
 		"TestCancelETHStakingRedemption":              TestCancelETHStakingRedemption,
 		"TestCancelFiatWithdrawalOrder":               TestCancelFiatWithdrawalOrder,
@@ -109,6 +116,7 @@ func TestRecordingSkipsAccountChanges(t *testing.T) {
 		"TestCancelMultipleQuotes":                    TestCancelMultipleQuotes,
 		"TestCancelMultipleRequestForQuotes":          TestCancelMultipleRequestForQuotes,
 		"TestCancelOnChainEarnPurchaseOrRedemption":   TestCancelOnChainEarnPurchaseOrRedemption,
+		"TestCancelOrder":                             TestCancelOrder,
 		"TestCancelQuote":                             TestCancelQuote,
 		"TestCancelRequestForQuote":                   TestCancelRequestForQuote,
 		"TestCancelSignalBotSubOrder":                 TestCancelSignalBotSubOrder,
@@ -136,6 +144,7 @@ func TestRecordingSkipsAccountChanges(t *testing.T) {
 		"TestIncreaseDecreaseMargin":                  TestIncreaseDecreaseMargin,
 		"TestInstantTriggerGridAlgoOrder":             TestInstantTriggerGridAlgoOrder,
 		"TestManualBorrowOrRepay":                     TestManualBorrowOrRepay,
+		"TestModifyOrder":                             TestModifyOrder,
 		"TestMovePositions":                           TestMovePositions,
 		"TestNewPositionBuilder":                      TestNewPositionBuilder,
 		"TestPauseRecurringBuy":                       TestPauseRecurringBuy,
@@ -184,6 +193,7 @@ func TestRecordingSkipsAccountChanges(t *testing.T) {
 		"TestSetFirstCopySettings":                    TestSetFirstCopySettings,
 		"TestSetGreeks":                               TestSetGreeks,
 		"TestSetIsolatedMarginTradingSettings":        TestSetIsolatedMarginTradingSettings,
+		"TestSetLeverage":                             TestSetLeverage,
 		"TestSetLeverageRate":                         TestSetLeverageRate,
 		"TestSetMMP":                                  TestSetMMP,
 		"TestSetPermissionOfTransferOut":              TestSetPermissionOfTransferOut,
@@ -199,6 +209,7 @@ func TestRecordingSkipsAccountChanges(t *testing.T) {
 		"TestStopDCAAlgoOrder":                        TestStopDCAAlgoOrder,
 		"TestStopGridAlgoOrder":                       TestStopGridAlgoOrder,
 		"TestStopRecurringBuyOrder":                   TestStopRecurringBuyOrder,
+		"TestSubmitOrder":                             TestSubmitOrder,
 		"TestSubscribeOKUSD":                          TestSubscribeOKUSD,
 		"TestTradeDualInvestment":                     TestTradeDualInvestment,
 		"TestTradeOneClickRepay":                      TestTradeOneClickRepay,

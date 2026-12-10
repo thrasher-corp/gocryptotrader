@@ -221,6 +221,27 @@ func TestTriggerTimeInForce(t *testing.T) {
 // TestSpreadOrderTypeString pins the ordType a spread order places: the
 // spread endpoints document only market, limit, post_only and ioc, so fok
 // and trigger-style types are rejected instead of downgraded.
+
+func TestTriggerTimeInForceFilter(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		tif  order.TimeInForce
+		exp  bool
+	}{
+		{"fill or kill", order.FillOrKill, true},
+		{"immediate or cancel", order.ImmediateOrCancel, true},
+		{"no time in force", order.UnknownTIF, false},
+		{"good till cancel", order.GoodTillCancel, false},
+		{"post only", order.PostOnly, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.exp, triggerTimeInForceFilter(tc.tif), "triggerTimeInForceFilter should accept the time in force values a trigger order reads back with alone")
+		})
+	}
+}
+
 func TestSpreadOrderTypeString(t *testing.T) {
 	t.Parallel()
 	type OrderTypeWithTIF struct {

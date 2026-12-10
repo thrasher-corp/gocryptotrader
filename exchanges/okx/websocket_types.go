@@ -22,6 +22,12 @@ type SubscriptionArgument struct {
 	UserID           string        `json:"uid,omitempty"`
 }
 
+// subscriptionArgumentChannel holds a subscription argument's channel, decoded
+// apart from its other members so that their values cannot hide it
+type subscriptionArgumentChannel struct {
+	Channel string `json:"channel"`
+}
+
 // WebsocketSubscriptionRequest holds a subscribe or unsubscribe request; OKX
 // echoes its ID in the reply to each argument
 type WebsocketSubscriptionRequest struct {
@@ -30,6 +36,8 @@ type WebsocketSubscriptionRequest struct {
 	Arguments []SubscriptionArgument `json:"args"`
 	subs      subscription.List
 	replies   chan []byte
+	// unanswered is set once the request stops awaiting replies with an argument unanswered
+	unanswered bool
 }
 
 // WebsocketLoginRequest holds a login request

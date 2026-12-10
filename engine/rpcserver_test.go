@@ -6808,6 +6808,7 @@ func TestRPCServerCancelAllOrders(t *testing.T) {
 		{name: "exchange refusing with a pair it cannot find", assetType: "spot", cancelAllErr: currency.ErrPairNotFound, wantErr: currency.ErrPairNotFound, wantCode: codes.Unknown},
 		{name: "nil request", nilRequest: true, wantErr: errInvalidArguments, wantCode: codes.InvalidArgument},
 		{name: "request without an asset", wantErr: asset.ErrNotSupported, wantCode: codes.InvalidArgument},
+		{name: "request for every asset", assetType: "all", wantErr: asset.ErrNotSupported, wantCode: codes.InvalidArgument},
 		{name: "unknown exchange", exchange: "unknown", assetType: "spot", wantErr: ErrExchangeNotFound, wantCode: codes.NotFound},
 		{name: "asset the exchange does not trade", assetType: "futures", wantErr: currency.ErrAssetNotFound, wantCode: codes.InvalidArgument},
 	} {

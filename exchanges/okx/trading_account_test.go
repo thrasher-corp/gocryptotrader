@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -674,7 +675,7 @@ func TestDocsPinnedRequestParameters(t *testing.T) {
 			name: "Position builder decodes the top-level positions",
 			call: func() error {
 				var err error
-				positionBuilder, err = e.NewPositionBuilder(t.Context(), &PositionBuilderRequest{IncludeRealPositionsAndEquity: true})
+				positionBuilder, err = e.NewPositionBuilder(t.Context(), &PositionBuilderRequest{IncludeRealPositionsAndEquity: new(true)})
 				return err
 			},
 			path: "/account/position-builder",
@@ -1476,7 +1477,11 @@ func testSwitchesSerialise(t *testing.T, first, second accountSwitch, expModes m
 		if !assert.NoError(t, err, "reading the switch body should not error") {
 			return
 		}
-		arrived <- r.URL.Path
+		select {
+		case arrived <- r.URL.Path:
+		default:
+			t.Errorf("the %s switch should not be sent more often than the test expects", r.URL.Path)
+		}
 		held.Do(func() { <-release })
 		switch r.URL.Path {
 		case "/account/set-position-mode":
@@ -1535,7 +1540,11 @@ func testQueuedSwitchGivesUp(t *testing.T, first, second accountSwitch) {
 		if !assert.NoError(t, err, "reading the switch body should not error") {
 			return
 		}
-		arrived <- r.URL.Path
+		select {
+		case arrived <- r.URL.Path:
+		default:
+			t.Errorf("the %s switch should not be sent more often than the test expects", r.URL.Path)
+		}
 		held.Do(func() { <-release })
 		switch r.URL.Path {
 		case "/account/set-position-mode":
@@ -1792,7 +1801,11 @@ func TestSetPositionMode(t *testing.T) { //nolint:tparallel // The recorded swit
 						return
 					}
 					if tc.timeout {
-						<-release
+						select {
+						case <-release:
+						case <-time.After(5 * time.Second):
+							t.Error("the switch should give up at its context's deadline")
+						}
 						return
 					}
 					w.Header().Set("Content-Type", "application/json")
@@ -2506,7 +2519,7 @@ func TestNewPositionBuilder(t *testing.T) {
 		assert.Equal(t, "-0.05", body["idxVol"], "the price volatility should be sent")
 		assert.Equal(t, []any{map[string]any{"instId": "BTC-USDT-SWAP", "pos": "10", "avgPx": "100000", "lever": "5"}}, body["simPos"], "the simulated position should carry its average price and leverage")
 
-		unset, err := json.Marshal(&PositionBuilderRequest{IncludeRealPositionsAndEquity: true})
+		unset, err := json.Marshal(&PositionBuilderRequest{IncludeRealPositionsAndEquity: new(true)})
 		require.NoError(t, err, "Marshal must not error")
 		var defaults map[string]any
 		require.NoError(t, json.Unmarshal(unset, &defaults), "Unmarshal must not error")
@@ -2526,7 +2539,7 @@ func TestNewPositionBuilder(t *testing.T) {
 				"every parameter",
 				&PositionBuilderRequest{
 					AccountLevel:                  "3",
-					IncludeRealPositionsAndEquity: true,
+					IncludeRealPositionsAndEquity: new(true),
 					Leverage:                      2,
 					SimulatedPositions:            []SimulatedPosition{{InstrumentID: "BTC-USDT-SWAP", Position: -10, AveragePrice: 100000, Leverage: 5}},
 					SimulatedAssets:               []SimulatedAsset{{Currency: currency.USDT, Amount: 100}},
@@ -2535,7 +2548,8 @@ func TestNewPositionBuilder(t *testing.T) {
 				},
 				`{"acctLv":"3","inclRealPosAndEq":true,"lever":"2","simPos":[{"instId":"BTC-USDT-SWAP","pos":"-10","avgPx":"100000","lever":"5"}],"simAsset":[{"ccy":"USDT","amt":"100"}],"greeksType":"CASH","idxVol":"0.01"}`,
 			},
-			{"no optional parameters", &PositionBuilderRequest{}, `{"inclRealPosAndEq":false}`},
+			{"no optional parameters", &PositionBuilderRequest{}, `{}`},
+			{"existing positions and assets left out", &PositionBuilderRequest{IncludeRealPositionsAndEquity: new(false)}, `{"inclRealPosAndEq":false}`},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
@@ -2572,7 +2586,7 @@ func TestNewPositionBuilder(t *testing.T) {
 
 	if mockTests {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-		result, err := e.NewPositionBuilder(contextGenerate(), &PositionBuilderRequest{AccountLevel: "4", IncludeRealPositionsAndEquity: true, GreeksType: "BS", IndexVolatility: -0.1})
+		result, err := e.NewPositionBuilder(contextGenerate(), &PositionBuilderRequest{AccountLevel: "4", IncludeRealPositionsAndEquity: new(true), GreeksType: "BS", IndexVolatility: -0.1})
 		require.NoError(t, err, "NewPositionBuilder must not error")
 		if e.HTTPRecording {
 			assert.NotNil(t, result, "NewPositionBuilder should return a result")
@@ -2679,7 +2693,7 @@ func TestGetPositionBuilderTrendGraph(t *testing.T) {
 	require.ErrorIs(t, err, errPositionQuantityRequired)
 
 	trendGraph := &PositionBuilderTrendGraphRequest{
-		IncludeRealPositionsAndEquity: true,
+		IncludeRealPositionsAndEquity: new(true),
 		SimulatedPositions:            []SimulatedPosition{{InstrumentID: "BTC-USDT-SWAP", Position: -10, AveragePrice: 100000, Leverage: 5}},
 		SimulatedAssets:               []SimulatedAsset{{Currency: currency.USDT, Amount: 100}},
 		GraphType:                     "mmr",
@@ -2693,7 +2707,8 @@ func TestGetPositionBuilderTrendGraph(t *testing.T) {
 			body string
 		}{
 			{"every parameter", trendGraph, `{"inclRealPosAndEq":true,"simPos":[{"instId":"BTC-USDT-SWAP","pos":"-10","avgPx":"100000","lever":"5"}],"simAsset":[{"ccy":"USDT","amt":"100"}],"type":"mmr","mmrConfig":{"acctLv":"3","lever":"2"}}`},
-			{"required parameters only", &PositionBuilderTrendGraphRequest{GraphType: "mmr"}, `{"inclRealPosAndEq":false,"type":"mmr","mmrConfig":{}}`},
+			{"required parameters only", &PositionBuilderTrendGraphRequest{GraphType: "mmr"}, `{"type":"mmr","mmrConfig":{}}`},
+			{"existing positions and assets left out", &PositionBuilderTrendGraphRequest{IncludeRealPositionsAndEquity: new(false), GraphType: "mmr"}, `{"inclRealPosAndEq":false,"type":"mmr","mmrConfig":{}}`},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
@@ -3099,7 +3114,11 @@ func TestSetAccountMode(t *testing.T) { //nolint:tparallel // The recorded switc
 						return
 					}
 					if tc.timeout {
-						<-release
+						select {
+						case <-release:
+						case <-time.After(5 * time.Second):
+							t.Error("the switch should give up at its context's deadline")
+						}
 						return
 					}
 					w.Header().Set("Content-Type", "application/json")
@@ -3327,7 +3346,9 @@ func TestMovePositions(t *testing.T) {
 	}{
 		{"missing source account", &MovePositionsRequest{ToAccount: "test", Legs: []MovePositionLeg{leg}, ClientID: "test"}, errSourceAccountRequired},
 		{"missing destination account", &MovePositionsRequest{FromAccount: "0", Legs: []MovePositionLeg{leg}, ClientID: "test"}, errDestinationAccountRequired},
+		{"same source and destination account", &MovePositionsRequest{FromAccount: "0", ToAccount: "0", Legs: []MovePositionLeg{leg}, ClientID: "test"}, errSameMoveAccount},
 		{"missing legs", &MovePositionsRequest{FromAccount: "0", ToAccount: "test", ClientID: "test"}, errMissingLegs},
+		{"more legs than OKX moves at once", &MovePositionsRequest{FromAccount: "0", ToAccount: "test", Legs: slices.Repeat([]MovePositionLeg{leg}, 31), ClientID: "test"}, errExceedLimit},
 		{"missing position ID", &MovePositionsRequest{FromAccount: "0", ToAccount: "test", Legs: []MovePositionLeg{{From: MovePositionLegSource{Size: 1, Side: "sell"}}}, ClientID: "test"}, errPositionIDRequired},
 		{"missing size", &MovePositionsRequest{FromAccount: "0", ToAccount: "test", Legs: []MovePositionLeg{{From: MovePositionLegSource{PositionID: "1", Side: "sell"}}}, ClientID: "test"}, order.ErrAmountIsInvalid},
 		{"missing side", &MovePositionsRequest{FromAccount: "0", ToAccount: "test", Legs: []MovePositionLeg{{From: MovePositionLegSource{PositionID: "1", Size: 1}}}, ClientID: "test"}, order.ErrSideIsInvalid},
@@ -3357,6 +3378,11 @@ func TestMovePositions(t *testing.T) {
 				&MovePositionsRequest{FromAccount: "0", ToAccount: "sub1", Legs: []MovePositionLeg{{From: MovePositionLegSource{PositionID: "1", Size: 2, Side: "sell"}}}, ClientID: "client2"},
 				`{"fromAcct":"0","toAcct":"sub1","legs":[{"from":{"posId":"1","sz":"2","side":"sell"},"to":{}}],"clientId":"client2"}`,
 			},
+			{
+				"the most legs OKX moves at once",
+				&MovePositionsRequest{FromAccount: "0", ToAccount: "sub1", Legs: slices.Repeat([]MovePositionLeg{{From: MovePositionLegSource{PositionID: "1", Size: 2, Side: "sell"}}}, 30), ClientID: "client3"},
+				`{"fromAcct":"0","toAcct":"sub1","legs":[` + strings.Repeat(`{"from":{"posId":"1","sz":"2","side":"sell"},"to":{}},`, 29) + `{"from":{"posId":"1","sz":"2","side":"sell"},"to":{}}],"clientId":"client3"}`,
+			},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
@@ -3365,6 +3391,19 @@ func TestMovePositions(t *testing.T) {
 				require.NoError(t, err, "MovePositions must not error")
 			})
 		}
+	})
+
+	t.Run("a request the requester would retry is sent once", func(t *testing.T) {
+		t.Parallel()
+		var requests atomic.Int32
+		ex := newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			requests.Add(1)
+			w.WriteHeader(http.StatusTooManyRequests)
+		}))
+		request.WithBackoff(func(int) time.Duration { return 0 })(ex.Requester)
+		_, err := ex.MovePositions(t.Context(), &MovePositionsRequest{FromAccount: "0", ToAccount: "sub1", Legs: []MovePositionLeg{leg}, ClientID: "client4"})
+		require.Error(t, err, "MovePositions must return the refusal")
+		assert.EqualValues(t, 1, requests.Load(), "MovePositions should send a position move once")
 	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)

@@ -1174,6 +1174,26 @@ func TestUpdateOrderFromModifyResponse(t *testing.T) {
 			expNow: true,
 		},
 		{
+			name:   "replacement order starts without the close time of the order it replaced, reported cancelled first (Poloniex)",
+			stored: with(filled, func(d *Detail) { d.Status, d.CloseTime = Cancelled, storedTime.Add(time.Minute) }),
+			modify: amend,
+			reply:  func(r *ModifyResponse) { r.OrderID = "2" },
+			exp: with(filled, func(d *Detail) {
+				replacement(d)
+				d.OrderID, d.ClientOrderID, d.Status, d.Amount, d.RemainingAmount = "2", "", New, 20, 20
+			}),
+			expNow: true,
+		},
+		{
+			name:   "amendment in place keeps the close time of an order reported cancelled while it was in flight (Bybit, OKX)",
+			stored: with(stored, func(d *Detail) { d.Status, d.CloseTime = Cancelled, storedTime.Add(time.Minute) }),
+			modify: amend,
+			exp: with(stored, func(d *Detail) {
+				d.Status, d.CloseTime, d.Amount, d.RemainingAmount = Cancelled, storedTime.Add(time.Minute), 20, 16
+			}),
+			expNow: true,
+		},
+		{
 			name:   "replacement order at a new price is open in full (Poloniex)",
 			stored: filled,
 			modify: withModify(amend, func(m *Modify) { m.Price, m.Amount = 101, 10 }),

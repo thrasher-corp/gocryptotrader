@@ -180,6 +180,17 @@ func TestFetchTradablePairs(t *testing.T) {
 		assert.NoError(t, err)
 		assert.NotNil(t, result)
 	}
+
+	t.Run("caches the listed spreads' currencies", func(t *testing.T) {
+		t.Parallel()
+		ex := newQueryPinExchange(t, "/sprd/spreads", url.Values{"state": {instrumentStateLive}}, []map[string]string{linearSpreadRow, inverseSpreadRow})
+		_, err := ex.FetchTradablePairs(t.Context(), asset.Spread)
+		require.NoError(t, err, "FetchTradablePairs must not error")
+		assert.Equal(t, map[string]spreadCurrencies{
+			"BTC-USDT_BTC-USDT-SWAP":      {base: currency.BTC, size: currency.BTC, quote: currency.USDT},
+			"BTC-USD-SWAP_BTC-USD-261225": {base: currency.BTC, size: currency.USD, quote: currency.USD},
+		}, ex.spreads, "FetchTradablePairs should cache each listed spread's currencies")
+	})
 }
 
 func TestUpdateTradablePairs(t *testing.T) {
@@ -232,6 +243,7 @@ func TestUpdateOrderExecutionLimits(t *testing.T) {
 			AmountStepIncrementSize: 0.0001,
 		}
 		assert.Equal(t, exp, got, "the spread's tick size should step the price, its minimum and lot sizes the amount")
+		assert.Equal(t, map[string]spreadCurrencies{"BTC-USDT_BTC-USDT-SWAP": {base: currency.BTC, size: currency.BTC, quote: currency.USDT}}, ex.spreads, "the listed spread's currencies should be cached")
 	})
 	t.Run("a listing answered after a newer one leaves the newer listing's limits", func(t *testing.T) {
 		t.Parallel()
@@ -3464,6 +3476,29 @@ func newRecordingExchange(t *testing.T, reply func(path string) any) (ex *Exchan
 	}
 }
 
+// newAlgoAmendExchange returns a mock exchange answering the read of the algo
+// order an amendment makes with algo, and the amendment, whose body must be
+// want, with a success row
+func newAlgoAmendExchange(t *testing.T, algo map[string]string, want string) *Exchange {
+	t.Helper()
+	return newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/trade/order-algo":
+			assert.Equal(t, http.MethodGet, r.Method, "the algo order should be read with a GET")
+			writeOKXData(t, w, []map[string]string{algo})
+		case "/trade/amend-algos":
+			body, err := io.ReadAll(r.Body)
+			if assert.NoError(t, err, "reading the amendment body should not error") {
+				assert.JSONEq(t, want, string(body), "the amendment body should match")
+			}
+			writeOKXData(t, w, []map[string]string{{"algoId": algo["algoId"], "algoClOrdId": algo["algoClOrdId"], "sCode": "0", "sMsg": ""}})
+		default:
+			t.Errorf("unexpected request path %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+}
+
 func TestCancelOrder(t *testing.T) {
 	t.Parallel()
 	assert.ErrorIs(t, e.CancelOrder(contextGenerate(), nil), order.ErrCancelOrderIsNil, "CancelOrder should error for a nil cancellation")
@@ -4936,7 +4971,19 @@ func TestNewCancelAllScope(t *testing.T) {
 		{name: "trailing stop orders", cancel: &order.Cancel{AssetType: asset.Spot, Type: order.TrailingStop}, exp: &cancelAllScope{instrumentType: "SPOT", algoTypes: []string{"move_order_stop"}}},
 		{name: "an ordinary order type", cancel: &order.Cancel{AssetType: asset.Spot, Type: order.Limit, TimeInForce: order.PostOnly}, exp: &cancelAllScope{instrumentType: "SPOT", ordinary: true, ordinaryTypes: "post_only"}},
 		{name: "a time in force of any order type", cancel: &order.Cancel{AssetType: asset.Spot, Type: order.AnyType, TimeInForce: order.PostOnly}, exp: &cancelAllScope{instrumentType: "SPOT", ordinary: true, ordinaryTypes: "post_only,mmp_and_post_only"}},
-		{name: "a time in force without an order type", cancel: &order.Cancel{AssetType: asset.Spot, TimeInForce: order.ImmediateOrCancel}, exp: &cancelAllScope{instrumentType: "SPOT", ordinary: true, ordinaryTypes: "ioc,optimal_limit_ioc"}},
+		{
+			name: "a time in force without an order type", cancel: &order.Cancel{AssetType: asset.Spot, TimeInForce: order.ImmediateOrCancel},
+			exp: &cancelAllScope{instrumentType: "SPOT", ordinary: true, ordinaryTypes: "ioc,optimal_limit_ioc", algoTypes: []string{"trigger"}, triggerTimeInForce: order.ImmediateOrCancel},
+		},
+		{
+			name: "fill or kill without an order type", cancel: &order.Cancel{AssetType: asset.Spot, TimeInForce: order.FillOrKill},
+			exp: &cancelAllScope{instrumentType: "SPOT", ordinary: true, ordinaryTypes: "fok,op_fok", algoTypes: []string{"trigger"}, triggerTimeInForce: order.FillOrKill},
+		},
+		{
+			name: "immediate or cancel of any order type", cancel: &order.Cancel{AssetType: asset.Spot, Type: order.AnyType, TimeInForce: order.ImmediateOrCancel},
+			exp: &cancelAllScope{instrumentType: "SPOT", ordinary: true, ordinaryTypes: "ioc,optimal_limit_ioc", algoTypes: []string{"trigger"}, triggerTimeInForce: order.ImmediateOrCancel},
+		},
+		{name: "immediate or cancel of an asset without trigger orders", cancel: &order.Cancel{AssetType: asset.Options, TimeInForce: order.ImmediateOrCancel}, exp: &cancelAllScope{instrumentType: "OPTION", ordinary: true, ordinaryTypes: "ioc,optimal_limit_ioc"}},
 		{
 			name: "a margin type", cancel: &order.Cancel{AssetType: asset.Margin, Pair: mainPair, MarginType: margin.Isolated},
 			exp: &cancelAllScope{instrumentType: "MARGIN", instrumentID: "BTC-USDT", tradeMode: "isolated", ordinary: true, algoTypes: spotAlgos},
@@ -4953,11 +5000,19 @@ func TestNewCancelAllScope(t *testing.T) {
 		{name: "an unknown margin type", cancel: &order.Cancel{AssetType: asset.Margin, MarginType: margin.Unknown}, err: margin.ErrMarginTypeUnsupported},
 		{name: "several margin types", cancel: &order.Cancel{AssetType: asset.Margin, MarginType: margin.Isolated | margin.Multi}, err: margin.ErrMarginTypeUnsupported},
 		{name: "a time in force no order reads back with", cancel: &order.Cancel{AssetType: asset.Spot, Type: order.AnyType, TimeInForce: order.GoodTillDay}, err: order.ErrUnsupportedTimeInForce},
-		{name: "a time in force beside an algo order type", cancel: &order.Cancel{AssetType: asset.Spot, Type: order.Trigger, TimeInForce: order.FillOrKill}, err: order.ErrUnsupportedTimeInForce},
+		{name: "a time in force beside an algo order type", cancel: &order.Cancel{AssetType: asset.Spot, Type: order.Trigger, TimeInForce: order.FillOrKill}, exp: &cancelAllScope{instrumentType: "SPOT", algoTypes: []string{"trigger"}, triggerTimeInForce: order.FillOrKill}},
+		{name: "immediate or cancel beside the trigger order type", cancel: &order.Cancel{AssetType: asset.Spot, Type: order.Trigger, TimeInForce: order.ImmediateOrCancel}, exp: &cancelAllScope{instrumentType: "SPOT", algoTypes: []string{"trigger"}, triggerTimeInForce: order.ImmediateOrCancel}},
+		{name: "a time in force no trigger order reads back with", cancel: &order.Cancel{AssetType: asset.Spot, Type: order.Trigger, TimeInForce: order.PostOnly}, err: order.ErrUnsupportedTimeInForce},
+		{name: "a time in force beside another algo order type", cancel: &order.Cancel{AssetType: asset.Spot, Type: order.ConditionalStop, TimeInForce: order.FillOrKill}, err: order.ErrUnsupportedTimeInForce},
 		{name: "a time in force no order of the type reads back with", cancel: &order.Cancel{AssetType: asset.Spot, Type: order.Limit, TimeInForce: order.GoodTillDay}, err: order.ErrUnsupportedTimeInForce},
 		{name: "a market order type with immediate or cancel", cancel: &order.Cancel{AssetType: asset.Spot, Type: order.Market, TimeInForce: order.ImmediateOrCancel}, err: order.ErrUnsupportedTimeInForce},
 		{name: "a limit maker order type", cancel: &order.Cancel{AssetType: asset.Spot, Type: order.LimitMaker}, exp: &cancelAllScope{instrumentType: "SPOT", ordinary: true, ordinaryTypes: "post_only"}},
 		{name: "an order type OKX does not list", cancel: &order.Cancel{AssetType: asset.Spot, Type: order.Stop}, err: order.ErrUnsupportedOrderType},
+		{name: "an algo order type OKX lists none of for the asset", cancel: &order.Cancel{AssetType: asset.Options, Type: order.Trigger}, err: order.ErrUnsupportedOrderType},
+		{name: "a trigger's time in force on an asset OKX lists no trigger orders of", cancel: &order.Cancel{AssetType: asset.Options, Type: order.Trigger, TimeInForce: order.ImmediateOrCancel}, err: order.ErrUnsupportedOrderType},
+		{name: "chase orders of a spot pair", cancel: &order.Cancel{AssetType: asset.Spot, Type: order.Chase}, err: order.ErrUnsupportedOrderType},
+		{name: "chase orders of a perpetual swap", cancel: &order.Cancel{AssetType: asset.PerpetualSwap, Type: order.Chase}, exp: &cancelAllScope{instrumentType: "SWAP", algoTypes: []string{"chase"}}},
+		{name: "oco orders, listed beside conditional orders", cancel: &order.Cancel{AssetType: asset.Spot, Type: order.OCO}, exp: &cancelAllScope{instrumentType: "SPOT", algoTypes: []string{"oco"}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -5063,6 +5118,45 @@ func TestPendingAlgoOrdersToCancel(t *testing.T) {
 					assert.ErrorContains(t, err, `order "9002" is MARGIN`, "the error should name the order left alone")
 				}
 				assert.Equal(t, tc.exp, pending, "pendingAlgoOrdersToCancel should select the orders of the requested instrument type alone")
+			})
+		}
+	})
+
+	t.Run("a time in force selects the trigger orders placed with it", func(t *testing.T) {
+		t.Parallel()
+		rows := []map[string]string{
+			{"instType": instTypeSpot, "instId": mainPair.String(), "algoId": "3001", "ordType": orderTrigger, "side": "buy", "advanceOrdType": orderIOC},
+			{"instType": instTypeSpot, "instId": mainPair.String(), "algoId": "3002", "ordType": orderTrigger, "side": "buy", "advanceOrdType": "FOK"},
+			{"instType": instTypeSpot, "instId": mainPair.String(), "algoId": "3003", "ordType": orderTrigger, "side": "buy"},
+		}
+		for _, tc := range []struct {
+			name string
+			tif  order.TimeInForce
+			exp  []string
+		}{
+			{name: "immediate or cancel", tif: order.ImmediateOrCancel, exp: []string{"3001"}},
+			{name: "fill or kill read back in upper case", tif: order.FillOrKill, exp: []string{"3002"}},
+			{name: "no time in force", exp: []string{"3001", "3002", "3003"}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				ex := newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.URL.Path != "/trade/orders-algo-pending" {
+						t.Errorf("unexpected request path %s", r.URL.Path)
+						http.NotFound(w, r)
+						return
+					}
+					writeOKXData(t, w, rows)
+				}))
+				scope, err := ex.newCancelAllScope(&order.Cancel{AssetType: asset.Spot, Pair: mainPair, Type: order.Trigger, TimeInForce: tc.tif})
+				require.NoError(t, err, "newCancelAllScope must not error")
+				pending, err := ex.pendingAlgoOrdersToCancel(t.Context(), scope)
+				require.NoError(t, err, "pendingAlgoOrdersToCancel must not error")
+				ids := make([]string, len(pending))
+				for i := range pending {
+					ids[i] = pending[i].AlgoID
+				}
+				assert.Equal(t, tc.exp, ids, "pendingAlgoOrdersToCancel should select the trigger orders placed with the time in force alone")
 			})
 		}
 	})
@@ -5442,6 +5536,40 @@ func TestCancelAllOrders(t *testing.T) {
 		})
 	})
 
+	t.Run("a time in force cancels the trigger orders placed with it", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name   string
+			cancel order.Cancel
+			exp    []string
+		}{
+			{name: "immediate or cancel alone", cancel: order.Cancel{AssetType: asset.Spot, TimeInForce: order.ImmediateOrCancel}, exp: []string{"IOC-1"}},
+			{name: "fill or kill alone", cancel: order.Cancel{AssetType: asset.Spot, TimeInForce: order.FillOrKill}, exp: []string{"FOK-1"}},
+			{name: "trigger orders with immediate or cancel", cancel: order.Cancel{AssetType: asset.Spot, Type: order.Trigger, TimeInForce: order.ImmediateOrCancel}, exp: []string{"IOC-1"}},
+			{name: "trigger orders with fill or kill", cancel: order.Cancel{AssetType: asset.Spot, Type: order.Trigger, TimeInForce: order.FillOrKill}, exp: []string{"FOK-1"}},
+			{name: "trigger orders of any time in force", cancel: order.Cancel{AssetType: asset.Spot, Type: order.Trigger}, exp: []string{"IOC-1", "FOK-1", "NONE-1"}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				book := &pendingBook{algo: []map[string]string{
+					{"instType": "SPOT", "instId": "BTC-USDT", "algoId": "IOC-1", "ordType": orderTrigger, "side": "buy", "advanceOrdType": orderIOC},
+					{"instType": "SPOT", "instId": "BTC-USDT", "algoId": "FOK-1", "ordType": orderTrigger, "side": "buy", "advanceOrdType": orderFOK},
+					{"instType": "SPOT", "instId": "BTC-USDT", "algoId": "NONE-1", "ordType": orderTrigger, "side": "buy"},
+				}}
+				ex := newMockExchange(t, book.rest(t))
+				resp, err := ex.CancelAllOrders(t.Context(), &tc.cancel)
+				require.NoError(t, err, "CancelAllOrders must not error")
+				_, _, algoBatches := book.sent()
+				assert.Equal(t, [][]string{tc.exp}, algoBatches, "CancelAllOrders should cancel the trigger orders placed with the time in force alone")
+				exp := make(map[string]string, len(tc.exp))
+				for _, id := range tc.exp {
+					exp[id] = order.PendingCancel.String()
+				}
+				assert.Equal(t, exp, resp.Status, "CancelAllOrders should report the trigger orders it cancelled")
+			})
+		}
+	})
+
 	t.Run("continues after a failed batch", func(t *testing.T) {
 		t.Parallel()
 		var mu sync.Mutex
@@ -5667,7 +5795,8 @@ func TestCancelAllOrders(t *testing.T) {
 			{name: "an invalid asset", cancel: order.Cancel{AssetType: asset.Item(255), Pair: mainPair}, err: asset.ErrNotSupported},
 			{name: "an unknown margin type", cancel: order.Cancel{AssetType: asset.Spot, Pair: mainPair, MarginType: margin.Unknown}, err: margin.ErrMarginTypeUnsupported},
 			{name: "a time in force no order reads back with", cancel: order.Cancel{AssetType: asset.Spot, Type: order.AnyType, TimeInForce: order.GoodTillDay}, err: order.ErrUnsupportedTimeInForce},
-			{name: "a time in force beside an algo order type", cancel: order.Cancel{AssetType: asset.Spot, Type: order.Trigger, TimeInForce: order.FillOrKill}, err: order.ErrUnsupportedTimeInForce, wsErr: common.ErrFunctionNotSupported},
+			{name: "a time in force beside an algo order type other than trigger", cancel: order.Cancel{AssetType: asset.Spot, Type: order.ConditionalStop, TimeInForce: order.FillOrKill}, err: order.ErrUnsupportedTimeInForce, wsErr: common.ErrFunctionNotSupported},
+			{name: "a time in force no trigger order reads back with", cancel: order.Cancel{AssetType: asset.Spot, Type: order.Trigger, TimeInForce: order.PostOnly}, err: order.ErrUnsupportedTimeInForce, wsErr: common.ErrFunctionNotSupported},
 			{name: "a limit order type with good till day", cancel: order.Cancel{AssetType: asset.Spot, Pair: mainPair, Type: order.Limit, TimeInForce: order.GoodTillDay}, err: order.ErrUnsupportedTimeInForce},
 			{name: "a limit order type with good till time", cancel: order.Cancel{AssetType: asset.Spot, Pair: mainPair, Type: order.Limit, TimeInForce: order.GoodTillTime}, err: order.ErrUnsupportedTimeInForce},
 			{name: "a limit order type with stop or reduce", cancel: order.Cancel{AssetType: asset.Spot, Pair: mainPair, Type: order.Limit, TimeInForce: order.StopOrReduce}, err: order.ErrUnsupportedTimeInForce},
@@ -6283,28 +6412,64 @@ func TestModifyOrder(t *testing.T) {
 		assert.ErrorContains(t, err, "does not allow amendment", "the error should report the row's sMsg")
 	})
 
+	t.Run("amends the algo order read for a client order ID", func(t *testing.T) {
+		t.Parallel()
+		ex := newAlgoAmendExchange(t, map[string]string{"algoId": "803", "algoClOrdId": "algo803", "instId": "BTC-USDT", "ordType": orderConditional, "side": "sell", "sz": "1", "slTriggerPx": "95", "slOrdPx": "94"}, `{"instId":"BTC-USDT","algoId":"803","algoClOrdId":"algo803","newSz":"2"}`)
+		resp, err := ex.ModifyOrder(t.Context(), &order.Modify{Exchange: ex.Name, AssetType: asset.Spot, Pair: mainPair, Type: order.ConditionalStop, ClientOrderID: "algo803", Amount: 2})
+		require.NoError(t, err, "ModifyOrder must amend the order read")
+		assert.Equal(t, &order.ModifyResponse{Exchange: ex.Name, OrderID: "803", ClientOrderID: "algo803", Pair: mainPair, Amount: 2}, resp, "ModifyOrder should report the order amended")
+	})
+
 	t.Run("amends the size alone of a conditional or oco order", func(t *testing.T) {
 		t.Parallel()
-		for _, oType := range []order.Type{order.ConditionalStop, order.OCO} {
-			t.Run(oType.String(), func(t *testing.T) {
+		for _, tc := range []struct {
+			oType order.Type
+			algo  map[string]string
+		}{
+			{order.ConditionalStop, map[string]string{"algoId": "803", "instId": "BTC-USDT", "ordType": orderConditional, "side": "sell", "sz": "1", "slTriggerPx": "95", "slOrdPx": "94"}},
+			{order.OCO, map[string]string{"algoId": "803", "instId": "BTC-USDT", "ordType": orderOCO, "side": "sell", "sz": "1", "tpTriggerPx": "110", "tpOrdPx": "-1", "slTriggerPx": "95", "slOrdPx": "-1"}},
+		} {
+			t.Run(tc.oType.String(), func(t *testing.T) {
 				t.Parallel()
-				ex := newRequestPinExchange(t, "/trade/amend-algos", `{"instId":"BTC-USDT","algoId":"803","newSz":"2"}`, []map[string]string{{"algoId": "803", "sCode": "0", "sMsg": ""}})
-				resp, err := ex.ModifyOrder(t.Context(), &order.Modify{Exchange: ex.Name, AssetType: asset.Spot, Pair: mainPair, Type: oType, OrderID: "803", Amount: 2})
+				ex := newAlgoAmendExchange(t, tc.algo, `{"instId":"BTC-USDT","algoId":"803","newSz":"2"}`)
+				resp, err := ex.ModifyOrder(t.Context(), &order.Modify{Exchange: ex.Name, AssetType: asset.Spot, Pair: mainPair, Type: tc.oType, OrderID: "803", Amount: 2})
 				require.NoError(t, err, "ModifyOrder must amend the size alone")
 				exp := &order.ModifyResponse{Exchange: ex.Name, OrderID: "803", Pair: mainPair, Amount: 2}
 				assert.Equal(t, exp, resp, "ModifyOrder should report the amended size alone")
 			})
 		}
-		t.Run("conditional trigger and order prices", func(t *testing.T) {
-			t.Parallel()
-			ex := newRequestPinExchange(t, "/trade/amend-algos", `{"instId":"BTC-USDT","algoId":"803","newSlTriggerPx":"90","newSlOrdPx":"89","newSlTriggerPxType":"mark"}`, []map[string]string{{"algoId": "803", "sCode": "0", "sMsg": ""}})
-			resp, err := ex.ModifyOrder(t.Context(), &order.Modify{
-				Exchange: ex.Name, AssetType: asset.Spot, Pair: mainPair, Type: order.ConditionalStop, OrderID: "803", TriggerPrice: 90, Price: 89, TriggerPriceType: order.MarkPrice,
+		for _, tc := range []struct {
+			name string
+			algo map[string]string
+			want string
+		}{
+			{
+				name: "conditional trigger and order prices",
+				algo: map[string]string{"algoId": "803", "instId": "BTC-USDT", "ordType": orderConditional, "side": "sell", "sz": "1", "slTriggerPx": "95", "slOrdPx": "94"},
+				want: `{"instId":"BTC-USDT","algoId":"803","newSlTriggerPx":"90","newSlOrdPx":"89","newSlTriggerPxType":"mark"}`,
+			},
+			{
+				name: "a take-profit-only conditional order's take-profit leg",
+				algo: map[string]string{"algoId": "803", "instId": "BTC-USDT", "ordType": orderConditional, "side": "sell", "sz": "1", "tpTriggerPx": "120", "tpOrdPx": "119"},
+				want: `{"instId":"BTC-USDT","algoId":"803","newTpTriggerPx":"90","newTpOrdPx":"89","newTpTriggerPxType":"mark"}`,
+			},
+			{
+				name: "a conditional order with both legs amends its stop loss",
+				algo: map[string]string{"algoId": "803", "instId": "BTC-USDT", "ordType": orderConditional, "side": "sell", "sz": "1", "tpTriggerPx": "120", "tpOrdPx": "119", "slTriggerPx": "95", "slOrdPx": "-1"},
+				want: `{"instId":"BTC-USDT","algoId":"803","newSlTriggerPx":"90","newSlOrdPx":"89","newSlTriggerPxType":"mark"}`,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				ex := newAlgoAmendExchange(t, tc.algo, tc.want)
+				resp, err := ex.ModifyOrder(t.Context(), &order.Modify{
+					Exchange: ex.Name, AssetType: asset.Spot, Pair: mainPair, Type: order.ConditionalStop, OrderID: "803", TriggerPrice: 90, Price: 89, TriggerPriceType: order.MarkPrice,
+				})
+				require.NoError(t, err, "ModifyOrder must amend a conditional order's prices")
+				exp := &order.ModifyResponse{Exchange: ex.Name, OrderID: "803", Pair: mainPair, Price: 89, TriggerPrice: 90}
+				assert.Equal(t, exp, resp, "ModifyOrder should report the amended prices")
 			})
-			require.NoError(t, err, "ModifyOrder must amend a conditional order's prices")
-			exp := &order.ModifyResponse{Exchange: ex.Name, OrderID: "803", Pair: mainPair, Price: 89, TriggerPrice: 90}
-			assert.Equal(t, exp, resp, "ModifyOrder should report the amended prices")
-		})
+		}
 		t.Run("conditional without a change", func(t *testing.T) {
 			t.Parallel()
 			ex := newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -6365,14 +6530,19 @@ func TestModifyOrder(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
-				ex, requests := newRecordingExchange(t, func(string) any { return tc.reply })
+				ex, requests := newRecordingExchange(t, func(path string) any {
+					if path == "/trade/order-algo" {
+						return []map[string]string{{"algoId": tc.modify.OrderID, "instId": "BTC-USDT", "side": "sell", "sz": "1"}}
+					}
+					return tc.reply
+				})
 				tc.modify.Exchange = ex.Name
 				tc.exp.Exchange = ex.Name
 				resp, err := ex.ModifyOrder(t.Context(), tc.modify)
 				require.NoError(t, err, "ModifyOrder must not error")
 				reqs := requests()
-				require.Len(t, reqs, 1, "one amendment must be sent")
-				assert.Equal(t, tc.path, reqs[0].path, "the amendment should reach its endpoint")
+				require.NotEmpty(t, reqs, "the amendment must be sent")
+				assert.Equal(t, tc.path, reqs[len(reqs)-1].path, "the amendment should reach its endpoint")
 				assert.Equal(t, tc.exp, resp, "ModifyOrder should claim only the changes it sent")
 			})
 		}
@@ -6405,11 +6575,22 @@ func TestModifyOrder(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
-				ex, requests := newRecordingExchange(t, func(string) any { return tc.reply })
+				ex, requests := newRecordingExchange(t, func(path string) any {
+					if path == "/trade/order-algo" {
+						return []map[string]string{{"algoClOrdId": tc.modify.ClientOrderID, "instId": "BTC-USDT", "side": "sell", "sz": "1", "slTriggerPx": "95", "slOrdPx": "-1"}}
+					}
+					return tc.reply
+				})
 				tc.modify.Exchange = ex.Name
 				resp, err := ex.ModifyOrder(t.Context(), tc.modify)
 				require.NoError(t, err, "ModifyOrder must not error")
-				require.Len(t, requests(), 1, "one amendment must be sent")
+				var amendments int
+				for _, req := range requests() {
+					if req.path != "/trade/order-algo" {
+						amendments++
+					}
+				}
+				require.Equal(t, 1, amendments, "one amendment must be sent")
 				assert.Equal(t, tc.expID, resp.OrderID, "the response should name the amended order")
 			})
 		}
@@ -6454,6 +6635,97 @@ func TestModifyOrder(t *testing.T) {
 			require.Len(t, requests(), 1, "one amendment must be sent")
 			assert.ErrorContains(t, err, "51503", "a failed row should be reported rather than an amendment")
 		})
+	})
+
+	t.Run("refuses a size change of an algo order sized in the quote currency", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name   string
+			oType  order.Type
+			modify order.Modify
+			algo   map[string]string
+		}{
+			{name: "trigger buy at market", oType: order.Trigger, modify: order.Modify{TriggerPrice: 110, Price: -1}, algo: map[string]string{"ordType": orderTrigger, "side": "buy", "ordPx": "-1", "triggerPx": "100"}},
+			{name: "conditional stating its quote currency", oType: order.ConditionalStop, algo: map[string]string{"ordType": orderConditional, "side": "buy", "tgtCcy": "quote_ccy", "slTriggerPx": "95", "slOrdPx": "-1"}},
+			{name: "oco buy at market", oType: order.OCO, algo: map[string]string{"ordType": orderOCO, "side": "buy", "tpTriggerPx": "90", "tpOrdPx": "-1", "slTriggerPx": "110", "slOrdPx": "-1"}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				tc.algo["algoId"], tc.algo["instId"], tc.algo["sz"] = "820", "BTC-USDT", "100"
+				ex, requests := newRecordingExchange(t, func(string) any { return []map[string]string{tc.algo} })
+				tc.modify.Exchange, tc.modify.AssetType, tc.modify.Pair, tc.modify.Type, tc.modify.OrderID, tc.modify.Amount = ex.Name, asset.Spot, mainPair, tc.oType, "820", 250
+				_, err := ex.ModifyOrder(t.Context(), &tc.modify)
+				require.ErrorIs(t, err, errQuoteSizedAlgoAmendment, "ModifyOrder must refuse a base currency amount for an algo order sized in the quote currency")
+				reqs := requests()
+				require.Len(t, reqs, 1, "the algo order must be read alone")
+				assert.Equal(t, "/trade/order-algo", reqs[0].path, "no amendment should be sent")
+			})
+		}
+		t.Run("a quote-sized conditional order's prices", func(t *testing.T) {
+			t.Parallel()
+			ex := newAlgoAmendExchange(t, map[string]string{"algoId": "820", "instId": "BTC-USDT", "ordType": orderConditional, "side": "buy", "tgtCcy": "quote_ccy", "sz": "100", "slTriggerPx": "95", "slOrdPx": "-1"}, `{"instId":"BTC-USDT","algoId":"820","newSlTriggerPx":"96","newSlOrdPx":"-1","newSlTriggerPxType":"last"}`)
+			resp, err := ex.ModifyOrder(t.Context(), &order.Modify{Exchange: ex.Name, AssetType: asset.Spot, Pair: mainPair, Type: order.ConditionalStop, OrderID: "820", TriggerPrice: 96, Price: -1})
+			require.NoError(t, err, "ModifyOrder must amend a quote-sized conditional order's prices")
+			assert.Equal(t, &order.ModifyResponse{Exchange: ex.Name, OrderID: "820", Pair: mainPair, Price: -1, TriggerPrice: 96}, resp, "ModifyOrder should report the amended prices")
+		})
+	})
+
+	t.Run("refuses a field OKX cannot amend", func(t *testing.T) {
+		t.Parallel()
+		ex := newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			t.Errorf("a refused amendment should not reach OKX: %s", r.URL.Path)
+			http.NotFound(w, r)
+		}))
+		for _, oType := range []order.Type{order.Limit, order.Trigger, order.ConditionalStop, order.OCO} {
+			for _, tc := range []struct {
+				name   string
+				modify order.Modify
+			}{
+				{name: "a new client order ID", modify: order.Modify{NewClientOrderID: "new1"}},
+				{name: "a slippage tolerance", modify: order.Modify{SlippageTolerance: 0.01}},
+			} {
+				t.Run(oType.String()+" "+tc.name, func(t *testing.T) {
+					t.Parallel()
+					tc.modify.Exchange, tc.modify.AssetType, tc.modify.Pair, tc.modify.Type, tc.modify.OrderID = ex.Name, asset.Spot, mainPair, oType, "830"
+					tc.modify.Amount, tc.modify.Price, tc.modify.TriggerPrice = 2, 100, 99
+					_, err := ex.ModifyOrder(t.Context(), &tc.modify)
+					assert.ErrorIs(t, err, errAmendmentFieldUnsupported, "ModifyOrder should refuse a change OKX has no field for")
+				})
+			}
+		}
+		t.Run("a spread's new client order ID", func(t *testing.T) {
+			t.Parallel()
+			_, err := ex.ModifyOrder(t.Context(), &order.Modify{Exchange: ex.Name, AssetType: asset.Spread, Pair: spreadPair, OrderID: "831", Price: -5, NewClientOrderID: "new1"})
+			assert.ErrorIs(t, err, errAmendmentFieldUnsupported, "ModifyOrder should refuse a spread change OKX has no field for")
+		})
+	})
+
+	t.Run("reports an algo order it cannot read", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name  string
+			reply string
+			err   error
+		}{
+			{name: "an error code", reply: `{"code":"51603","msg":"Order does not exist","data":[]}`, err: request.ErrAuthRequestFailed},
+			{name: "null data", reply: `{"code":"0","msg":"","data":null}`, err: common.ErrNoResponse},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				ex := newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.URL.Path != "/trade/order-algo" {
+						t.Errorf("an amendment of an unread order should not be sent: %s", r.URL.Path)
+						http.NotFound(w, r)
+						return
+					}
+					w.Header().Set("Content-Type", "application/json")
+					_, err := w.Write([]byte(tc.reply))
+					assert.NoError(t, err, "writing the reply should not error")
+				}))
+				_, err := ex.ModifyOrder(t.Context(), &order.Modify{Exchange: ex.Name, AssetType: asset.Spot, Pair: mainPair, Type: order.ConditionalStop, OrderID: "840", TriggerPrice: 90, Price: 89})
+				assert.ErrorIs(t, err, tc.err, "ModifyOrder should report why it could not read the algo order")
+			})
+		}
 	})
 
 	t.Run("a trigger amendment states its order price", func(t *testing.T) {
@@ -6665,7 +6937,7 @@ func TestGetOrderInfo(t *testing.T) {
 		}
 		detail := func(oType order.Type, change func(*order.Detail)) *order.Detail {
 			d := &order.Detail{
-				Amount: 2, OrderID: "ALGO-1", ClientOrderID: "client-1", Type: oType, Side: order.Buy, Status: order.Active,
+				Amount: 2, RemainingAmount: 2, OrderID: "ALGO-1", ClientOrderID: "client-1", Type: oType, Side: order.Buy, Status: order.Active,
 				AssetType: asset.Spot, Pair: mainPair, Date: time.UnixMilli(1700000000000), LastUpdated: time.UnixMilli(1700000001000),
 			}
 			if change != nil {
@@ -6690,43 +6962,49 @@ func TestGetOrderInfo(t *testing.T) {
 				name: "conditional stop loss", pair: mainPair, a: asset.Spot,
 				row: algoRow(orderConditional, map[string]string{"slTriggerPx": "90", "slOrdPx": "-1", "state": "effective"}),
 				exp: detail(order.ConditionalStop, func(d *order.Detail) {
-					d.Price, d.TriggerPrice, d.Status, d.Amount, d.QuoteAmount = -1, 90, order.Closed, 0, 2
+					d.Price, d.TriggerPrice, d.Status, d.Amount, d.RemainingAmount, d.QuoteAmount = -1, 90, order.Closed, 0, 0, 2
 				}),
 			},
 			{
 				name: "quote sized conditional market buy", pair: mainPair, a: asset.Spot,
 				row: algoRow(orderConditional, map[string]string{"slTriggerPx": "90", "slOrdPx": "-1", "sz": "100", "tgtCcy": targetCurrencyQuote}),
-				exp: detail(order.ConditionalStop, func(d *order.Detail) { d.Price, d.TriggerPrice, d.Amount, d.QuoteAmount = -1, 90, 0, 100 }),
+				exp: detail(order.ConditionalStop, func(d *order.Detail) {
+					d.Price, d.TriggerPrice, d.Amount, d.RemainingAmount, d.QuoteAmount = -1, 90, 0, 0, 100
+				}),
 			},
 			{
 				name: "take profit only conditional sell", pair: mainPair, a: asset.Spot,
 				row: algoRow(orderConditional, map[string]string{"side": "sell", "sz": "1", "tpTriggerPx": "60000", "tpOrdPx": "59900", "slTriggerPx": "", "slOrdPx": ""}),
-				exp: detail(order.ConditionalStop, func(d *order.Detail) { d.Side, d.Amount, d.Price, d.TriggerPrice = order.Sell, 1, 59900, 60000 }),
+				exp: detail(order.ConditionalStop, func(d *order.Detail) {
+					d.Side, d.Amount, d.RemainingAmount, d.Price, d.TriggerPrice = order.Sell, 1, 1, 59900, 60000
+				}),
 			},
 			{
 				name: "one cancels the other", pair: mainPair, a: asset.Spot,
 				row: algoRow(orderOCO, map[string]string{"tpTriggerPx": "120", "tpOrdPx": "-1", "slTriggerPx": "90", "slOrdPx": "-1", "state": "canceled"}),
-				exp: detail(order.OCO, func(d *order.Detail) { d.Status, d.Amount, d.QuoteAmount = order.Cancelled, 0, 2 }),
+				exp: detail(order.OCO, func(d *order.Detail) { d.Status, d.Amount, d.RemainingAmount, d.QuoteAmount = order.Cancelled, 0, 0, 2 }),
 			},
 			{
 				name: "trailing stop", pair: mainPair, a: asset.Spot,
 				row: algoRow(orderMoveOrderStop, map[string]string{"activePx": "105", "callbackRatio": "0.05", "state": "pause"}),
-				exp: detail(order.TrailingStop, func(d *order.Detail) { d.TriggerPrice, d.Amount, d.QuoteAmount = 105, 0, 2 }),
+				exp: detail(order.TrailingStop, func(d *order.Detail) { d.TriggerPrice, d.Amount, d.RemainingAmount, d.QuoteAmount = 105, 0, 0, 2 }),
 			},
 			{
 				name: "spot trailing stop buy sized in the quote currency", pair: mainPair, a: asset.Spot,
 				row: algoRow(orderMoveOrderStop, map[string]string{"sz": "100", "callbackRatio": "0.01"}),
-				exp: detail(order.TrailingStop, func(d *order.Detail) { d.Amount, d.QuoteAmount = 0, 100 }),
+				exp: detail(order.TrailingStop, func(d *order.Detail) { d.Amount, d.RemainingAmount, d.QuoteAmount = 0, 0, 100 }),
 			},
 			{
 				name: "trailing stop sell", pair: mainPair, a: asset.Spot,
 				row: algoRow(orderMoveOrderStop, map[string]string{"side": "sell", "sz": "0.002", "callbackRatio": "0.01"}),
-				exp: detail(order.TrailingStop, func(d *order.Detail) { d.Side, d.Amount = order.Sell, 0.002 }),
+				exp: detail(order.TrailingStop, func(d *order.Detail) { d.Side, d.Amount, d.RemainingAmount = order.Sell, 0.002, 0.002 }),
 			},
 			{
 				name: "margin trailing stop buy sized in the quote currency", pair: mainPair, a: asset.Margin,
 				row: algoRow(orderMoveOrderStop, map[string]string{"instType": instTypeMargin, "sz": "100", "callbackRatio": "0.01"}),
-				exp: detail(order.TrailingStop, func(d *order.Detail) { d.AssetType, d.Amount, d.QuoteAmount = asset.Margin, 0, 100 }),
+				exp: detail(order.TrailingStop, func(d *order.Detail) {
+					d.AssetType, d.Amount, d.RemainingAmount, d.QuoteAmount = asset.Margin, 0, 0, 100
+				}),
 			},
 			{
 				name: "triggered trigger order", pair: mainPair, a: asset.Spot,
@@ -7044,11 +7322,11 @@ func TestGetOrderInfo(t *testing.T) {
 					return
 				}
 				exp := &order.Detail{
-					Amount: 1, Exchange: ex.Name, OrderID: "84", Side: order.Sell, Type: order.Trigger, Pair: tc.pair, AssetType: tc.exp,
+					Amount: 1, RemainingAmount: 1, Exchange: ex.Name, OrderID: "84", Side: order.Sell, Type: order.Trigger, Pair: tc.pair, AssetType: tc.exp,
 					Status: order.Active, Price: 60000, TriggerPrice: 61000, Date: time.UnixMilli(1795409000000),
 				}
 				if !tc.algo {
-					exp.Type, exp.TriggerPrice, exp.RemainingAmount, exp.CostAsset = order.Limit, 0, 1, currency.USDT
+					exp.Type, exp.TriggerPrice, exp.CostAsset = order.Limit, 0, currency.USDT
 				}
 				assert.Equal(t, exp, got, "GetOrderInfo should report the order under the asset its instrument type names")
 			})
@@ -7064,7 +7342,7 @@ func TestGetOrderInfo(t *testing.T) {
 			remaining float64
 		}{
 			{name: "the documented example", status: order.Active, remaining: 2},
-			{name: "an explicit zero", fields: map[string]string{"pendingFillSz": "0", "state": "canceled", "accFillSz": "1"}, status: order.Cancelled, executed: 1},
+			{name: "an explicit zero", fields: map[string]string{"pendingFillSz": "0", "state": "canceled", "accFillSz": "1"}, status: order.Cancelled, executed: 1, remaining: 2},
 			{name: "no pending fill size", fields: map[string]string{"pendingFillSz": ""}, status: order.Active, remaining: 3},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
@@ -7104,7 +7382,7 @@ func TestAlgoOrderInfo(t *testing.T) {
 	}
 	detail := func(algoID string, edit func(*order.Detail)) *order.Detail {
 		d := &order.Detail{
-			Amount: 2, Exchange: "Okx", OrderID: algoID, ClientOrderID: "algoClient", Side: order.Buy, Type: order.Trigger, Pair: mainPair, AssetType: asset.Spot,
+			Amount: 2, RemainingAmount: 2, Exchange: "Okx", OrderID: algoID, ClientOrderID: "algoClient", Side: order.Buy, Type: order.Trigger, Pair: mainPair, AssetType: asset.Spot,
 			Status: order.Active, Leverage: 3, Date: created, LastUpdated: updated,
 		}
 		edit(d)
@@ -7123,7 +7401,9 @@ func TestAlgoOrderInfo(t *testing.T) {
 		},
 		{
 			name: "trailing stop", row: row("3", func(r map[string]string) { r["ordType"] = orderMoveOrderStop }),
-			exp: detail("3", func(d *order.Detail) { d.Type, d.TriggerPrice, d.Amount, d.QuoteAmount = order.TrailingStop, 97, 0, 2 }),
+			exp: detail("3", func(d *order.Detail) {
+				d.Type, d.TriggerPrice, d.Amount, d.RemainingAmount, d.QuoteAmount = order.TrailingStop, 97, 0, 0, 2
+			}),
 		},
 		{
 			name: "take profit only conditional order", row: row("12", func(r map[string]string) {
@@ -7148,7 +7428,7 @@ func TestAlgoOrderInfo(t *testing.T) {
 				r["ordType"], r["slOrdPx"], r["tpOrdPx"], r["tpTriggerPx"] = orderConditional, "-1", "120", "121"
 			}),
 			exp: detail("18", func(d *order.Detail) {
-				d.Type, d.Price, d.TriggerPrice, d.Amount, d.QuoteAmount = order.ConditionalStop, -1, 91, 0, 2
+				d.Type, d.Price, d.TriggerPrice, d.Amount, d.RemainingAmount, d.QuoteAmount = order.ConditionalStop, -1, 91, 0, 0, 2
 			}),
 		},
 		{
@@ -7166,7 +7446,7 @@ func TestAlgoOrderInfo(t *testing.T) {
 				r["ordType"], r["slOrdPx"], r["tpOrdPx"], r["tpTriggerPx"] = orderConditional, "-1", "", ""
 			}),
 			exp: detail("15", func(d *order.Detail) {
-				d.Type, d.Price, d.TriggerPrice, d.Amount, d.QuoteAmount = order.ConditionalStop, -1, 91, 0, 2
+				d.Type, d.Price, d.TriggerPrice, d.Amount, d.RemainingAmount, d.QuoteAmount = order.ConditionalStop, -1, 91, 0, 0, 2
 			}),
 		},
 		{
@@ -7179,7 +7459,9 @@ func TestAlgoOrderInfo(t *testing.T) {
 		{name: "chase order", row: row("6", func(r map[string]string) { r["ordType"] = orderChase }), exp: detail("6", func(d *order.Detail) { d.Type = order.Chase })},
 		{
 			name: "sized in the quote currency", row: row("7", func(r map[string]string) { r["tgtCcy"] = targetCurrencyQuote }),
-			exp: detail("7", func(d *order.Detail) { d.Amount, d.QuoteAmount, d.Price, d.TriggerPrice = 0, 2, 100, 95 }),
+			exp: detail("7", func(d *order.Detail) {
+				d.Amount, d.RemainingAmount, d.QuoteAmount, d.Price, d.TriggerPrice = 0, 0, 2, 100, 95
+			}),
 		},
 		{
 			name: "triggered reduce only sell", row: row("8", func(r map[string]string) { r["side"], r["state"], r["reduceOnly"] = "sell", "effective", "true" }),
@@ -7887,7 +8169,7 @@ func TestGetActiveOrders(t *testing.T) {
 			Status: order.Active, AssetType: asset.Spot, Date: time.UnixMilli(1795409000000), Pair: mainPair,
 		}
 		triggerDetail := order.Detail{
-			Amount: 1, Exchange: "Okx", OrderID: "81", ClientOrderID: "client81", Side: order.Buy, Type: order.Trigger, Pair: mainPair, AssetType: asset.Spot,
+			Amount: 1, RemainingAmount: 1, Exchange: "Okx", OrderID: "81", ClientOrderID: "client81", Side: order.Buy, Type: order.Trigger, Pair: mainPair, AssetType: asset.Spot,
 			Status: order.Active, Price: 49000, TriggerPrice: 50000, Date: time.UnixMilli(1795409100000), LastUpdated: time.UnixMilli(1795409101000),
 		}
 		algoRequests := func(instType string, ordTypes ...string) []string {
@@ -7988,7 +8270,7 @@ func TestGetActiveOrders(t *testing.T) {
 		}
 		triggerDetail := func(id string, tif order.TimeInForce) order.Detail {
 			return order.Detail{
-				Amount: 1, Exchange: "Okx", OrderID: id, Side: order.Buy, Type: order.Trigger, Pair: perpetualSwapPair, AssetType: asset.PerpetualSwap,
+				Amount: 1, RemainingAmount: 1, Exchange: "Okx", OrderID: id, Side: order.Buy, Type: order.Trigger, Pair: perpetualSwapPair, AssetType: asset.PerpetualSwap,
 				Status: order.Active, Price: 100, TriggerPrice: 110, Date: time.UnixMilli(1795409100000), LastUpdated: time.UnixMilli(1795409101000), TimeInForce: tif,
 			}
 		}
@@ -8775,11 +9057,11 @@ func TestGetOrderHistory(t *testing.T) {
 			"accFillSz": "1", "avgPx": "1", "cTime": "1795409000000",
 		}
 		cancelledDetail := order.Detail{
-			Amount: 1, Exchange: "Okx", OrderID: "82", ClientOrderID: "client82", Side: order.Buy, Type: order.Trigger, Pair: mainPair, AssetType: asset.Spot,
+			Amount: 1, RemainingAmount: 1, Exchange: "Okx", OrderID: "82", ClientOrderID: "client82", Side: order.Buy, Type: order.Trigger, Pair: mainPair, AssetType: asset.Spot,
 			Status: order.Cancelled, Price: 49000, TriggerPrice: 50000, Date: time.UnixMilli(1795409100000), LastUpdated: time.UnixMilli(1795409101000),
 		}
 		triggeredDetail := order.Detail{
-			Amount: 1, Exchange: "Okx", OrderID: "83", ClientOrderID: "client83", Side: order.Sell, Type: order.ConditionalStop, Pair: mainPair, AssetType: asset.Spot,
+			Amount: 1, RemainingAmount: 1, Exchange: "Okx", OrderID: "83", ClientOrderID: "client83", Side: order.Sell, Type: order.ConditionalStop, Pair: mainPair, AssetType: asset.Spot,
 			Status: order.Closed, Price: -1, TriggerPrice: 45000, Date: time.UnixMilli(1795409200000), LastUpdated: time.UnixMilli(1795409201000),
 		}
 		filledDetail := order.Detail{
@@ -8851,7 +9133,7 @@ func TestGetOrderHistory(t *testing.T) {
 		}
 		triggerDetail := func(id string, status order.Status, tif order.TimeInForce) order.Detail {
 			return order.Detail{
-				Amount: 1, Exchange: "Okx", OrderID: id, Side: order.Buy, Type: order.Trigger, Pair: perpetualSwapPair, AssetType: asset.PerpetualSwap,
+				Amount: 1, RemainingAmount: 1, Exchange: "Okx", OrderID: id, Side: order.Buy, Type: order.Trigger, Pair: perpetualSwapPair, AssetType: asset.PerpetualSwap,
 				Status: status, Price: 100, TriggerPrice: 110, Date: time.UnixMilli(1795409100000), LastUpdated: time.UnixMilli(1795409101000), TimeInForce: tif,
 			}
 		}
@@ -9092,7 +9374,7 @@ func TestSpreadOrderToDetail(t *testing.T) {
 			so: row(func(so *SpreadOrderDetailResponse) {
 				so.State, so.PendingFillSize, so.CancelledSize = "canceled", OptionalNumber{Value: new(types.Number(0))}, 1.5
 			}),
-			exp: detail(func(d *order.Detail) { d.Status, d.RemainingAmount = order.Cancelled, 0 }),
+			exp: detail(func(d *order.Detail) { d.Status = order.Cancelled }),
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -9415,6 +9697,90 @@ func TestGetHistoricCandles(t *testing.T) {
 			}
 		})
 	}
+
+	for _, tc := range spreadCandleVolumeCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newSpreadCandlesExchange(t, tc.pair)
+			result, err := ex.GetHistoricCandles(t.Context(), tc.pair, asset.Spread, kline.OneMin, mockCandlesStart, mockCandlesEnd)
+			require.NoError(t, err, "GetHistoricCandles must not error")
+			assert.Equal(t, tc.candles, result.Candles, "GetHistoricCandles should give the volume in the spread's size currency")
+		})
+	}
+
+	t.Run("returns the error of a spread listing it cannot read", func(t *testing.T) {
+		t.Parallel()
+		ex := newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			assert.Equal(t, "/sprd/spreads", r.URL.Path, "the spread's listing should be read before its candles")
+			http.Error(w, "unavailable", http.StatusServiceUnavailable)
+		}))
+		sharedtestvalues.SetupCurrencyPairsForExchangeAsset(t, ex, asset.Spread, spreadPair)
+		_, err := ex.GetHistoricCandles(t.Context(), spreadPair, asset.Spread, kline.OneMin, mockCandlesStart, mockCandlesEnd)
+		assert.ErrorContains(t, err, "reading the listing of spread BTC-USDT_BTC-USDT-SWAP", "GetHistoricCandles should return the listing error")
+	})
+}
+
+// linearSpreadRow and inverseSpreadRow are OKX's listings of a spread sized in
+// its base currency and of one sized in USD, its quote currency
+var (
+	linearSpreadRow  = map[string]string{"sprdId": "BTC-USDT_BTC-USDT-SWAP", "sprdType": "linear", "state": instrumentStateLive, "baseCcy": "BTC", "szCcy": "BTC", "quoteCcy": "USDT"}
+	inverseSpreadRow = map[string]string{"sprdId": "BTC-USD-SWAP_BTC-USD-261225", "sprdType": "inverse", "state": instrumentStateLive, "baseCcy": "BTC", "szCcy": "USD", "quoteCcy": "USD"}
+)
+
+// inverseSpreadPair is the spread inverseSpreadRow lists
+var inverseSpreadPair = currency.NewPairWithDelimiter("BTC", "USD-SWAP_BTC-USD-261225", currency.DashDelimiter)
+
+// spreadCandleVolumeCases are the candles newSpreadCandlesExchange answers
+// for each spread, their volume in the spread's size currency
+var spreadCandleVolumeCases = []struct {
+	name    string
+	pair    currency.Pair
+	candles []kline.Candle
+}{
+	{
+		name: "gives a linear spread's volume in its base currency",
+		pair: spreadPair,
+		candles: []kline.Candle{
+			{Time: time.UnixMilli(1795410000000), Open: -30.5, High: -30, Low: -31, Close: -30, Volume: 1.25},
+			{Time: time.UnixMilli(1795410060000), Open: -30, High: -30, Low: -30.5, Close: -30.5, Volume: 0.5},
+			{Time: time.UnixMilli(1795410120000), Open: -30.5, High: -30.5, Low: -30.5, Close: -30.5, Volume: 2},
+		},
+	},
+	{
+		name: "gives an inverse spread's volume in its quote currency",
+		pair: inverseSpreadPair,
+		candles: []kline.Candle{
+			{Time: time.UnixMilli(1795410000000), Open: -30.5, High: -30, Low: -31, Close: -30, QuoteVolume: 1.25},
+			{Time: time.UnixMilli(1795410060000), Open: -30, High: -30, Low: -30.5, Close: -30.5, QuoteVolume: 0.5},
+			{Time: time.UnixMilli(1795410120000), Open: -30.5, High: -30.5, Low: -30.5, Close: -30.5, QuoteVolume: 2},
+		},
+	},
+}
+
+// newSpreadCandlesExchange returns a mock exchange with pair enabled as a
+// spread, which lists linearSpreadRow and inverseSpreadRow as the live spreads
+// and answers each spread candle request with the same three candles
+func newSpreadCandlesExchange(t *testing.T, pair currency.Pair) *Exchange {
+	t.Helper()
+	ex := newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/sprd/spreads":
+			assert.Equal(t, url.Values{"state": {instrumentStateLive}}, r.URL.Query(), "the live spreads should be read")
+			writeOKXData(t, w, []map[string]string{linearSpreadRow, inverseSpreadRow})
+		case "/market/sprd-history-candles":
+			assert.Equal(t, pair.String(), r.URL.Query().Get("sprdId"), "the spread's candles should be requested")
+			writeOKXData(t, w, [][]string{
+				{"1795410120000", "-30.5", "-30.5", "-30.5", "-30.5", "2", "1"},
+				{"1795410060000", "-30", "-30", "-30.5", "-30.5", "0.5", "1"},
+				{"1795410000000", "-30.5", "-30", "-31", "-30", "1.25", "1"},
+			})
+		default:
+			t.Errorf("unexpected request for %s", r.URL)
+			http.NotFound(w, r)
+		}
+	}))
+	sharedtestvalues.SetupCurrencyPairsForExchangeAsset(t, ex, asset.Spread, pair)
+	return ex
 }
 
 // mockCandlesStart and mockCandlesEnd bound the one minute candles recorded for the candle tests
@@ -9461,6 +9827,27 @@ func TestGetHistoricCandlesExtended(t *testing.T) {
 			}
 		})
 	}
+
+	for _, tc := range spreadCandleVolumeCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newSpreadCandlesExchange(t, tc.pair)
+			result, err := ex.GetHistoricCandlesExtended(t.Context(), tc.pair, asset.Spread, kline.OneMin, mockCandlesStart, mockCandlesEnd)
+			require.NoError(t, err, "GetHistoricCandlesExtended must not error")
+			assert.Equal(t, tc.candles, result.Candles, "GetHistoricCandlesExtended should give the volume in the spread's size currency")
+		})
+	}
+
+	t.Run("returns the error of a spread listing it cannot read", func(t *testing.T) {
+		t.Parallel()
+		ex := newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			assert.Equal(t, "/sprd/spreads", r.URL.Path, "the spread's listing should be read before its candles")
+			http.Error(w, "unavailable", http.StatusServiceUnavailable)
+		}))
+		sharedtestvalues.SetupCurrencyPairsForExchangeAsset(t, ex, asset.Spread, spreadPair)
+		_, err := ex.GetHistoricCandlesExtended(t.Context(), spreadPair, asset.Spread, kline.OneMin, mockCandlesStart, mockCandlesEnd)
+		assert.ErrorContains(t, err, "reading the listing of spread BTC-USDT_BTC-USDT-SWAP", "GetHistoricCandlesExtended should return the listing error")
+	})
 }
 
 func TestCandleVolume(t *testing.T) {
@@ -9480,6 +9867,189 @@ func TestCandleVolume(t *testing.T) {
 			assert.Equal(t, tc.exp, candleVolume(1000, 10, tc.a), "candleVolume should return the base currency volume: vol on spot and margin, volCcy on derivatives")
 		})
 	}
+}
+
+func TestSpreadCurrenciesCandleVolume(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name              string
+		currencies        spreadCurrencies
+		expBase, expQuote float64
+	}{
+		{"a spread sized in its base currency", spreadCurrencies{base: currency.BTC, size: currency.BTC, quote: currency.USDT}, 5, 0},
+		{"a spread sized in its quote currency", spreadCurrencies{base: currency.BTC, size: currency.USD, quote: currency.USD}, 0, 5},
+		{"a spread sized in neither", spreadCurrencies{base: currency.BTC, size: currency.ETH, quote: currency.USDT}, 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			base, quote := tc.currencies.candleVolume(5)
+			assert.Equal(t, tc.expBase, base, "candleVolume should give the base currency volume")
+			assert.Equal(t, tc.expQuote, quote, "candleVolume should give the quote currency volume")
+		})
+	}
+}
+
+func TestCacheSpreads(t *testing.T) {
+	t.Parallel()
+	ex := new(Exchange)
+	ex.cacheSpreads(nil)
+	assert.Empty(t, ex.spreads, "an empty listing should cache nothing")
+	ex.cacheSpreads([]SpreadInstrumentResponse{
+		{SpreadID: spreadPair, BaseCurrency: currency.BTC, SizeCurrency: currency.BTC, QuoteCurrency: currency.USDT},
+		{SpreadID: inverseSpreadPair, BaseCurrency: currency.BTC, SizeCurrency: currency.BTC, QuoteCurrency: currency.USD},
+	})
+	ex.cacheSpreads([]SpreadInstrumentResponse{{SpreadID: inverseSpreadPair, BaseCurrency: currency.BTC, SizeCurrency: currency.USD, QuoteCurrency: currency.USD}})
+	assert.Equal(t, map[string]spreadCurrencies{
+		"BTC-USDT_BTC-USDT-SWAP":      {base: currency.BTC, size: currency.BTC, quote: currency.USDT},
+		"BTC-USD-SWAP_BTC-USD-261225": {base: currency.BTC, size: currency.USD, quote: currency.USD},
+	}, ex.spreads, "cacheSpreads should keep every listed spread, a later listing replacing a spread's currencies")
+}
+
+func TestCachedSpread(t *testing.T) {
+	t.Parallel()
+	ex := new(Exchange)
+	_, ok := ex.cachedSpread("BTC-USDT_BTC-USDT-SWAP")
+	assert.False(t, ok, "cachedSpread should report a spread not cached")
+	ex.cacheSpreads([]SpreadInstrumentResponse{{SpreadID: spreadPair, BaseCurrency: currency.BTC, SizeCurrency: currency.BTC, QuoteCurrency: currency.USDT}})
+	got, ok := ex.cachedSpread("BTC-USDT_BTC-USDT-SWAP")
+	require.True(t, ok, "cachedSpread must report a cached spread")
+	assert.Equal(t, spreadCurrencies{base: currency.BTC, size: currency.BTC, quote: currency.USDT}, got, "cachedSpread should return the spread's currencies")
+}
+
+func TestLookupSpreadCurrencies(t *testing.T) {
+	t.Parallel()
+	inverse := spreadCurrencies{base: currency.BTC, size: currency.USD, quote: currency.USD}
+	linear := spreadCurrencies{base: currency.BTC, size: currency.BTC, quote: currency.USDT}
+	expiredInverseRow := maps.Clone(inverseSpreadRow)
+	expiredInverseRow["state"] = spreadStateExpired
+
+	t.Run("a cached spread needs no request", func(t *testing.T) {
+		t.Parallel()
+		ex := newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			t.Errorf("unexpected request for %s", r.URL)
+			http.NotFound(w, r)
+		}))
+		ex.cacheSpreads([]SpreadInstrumentResponse{{SpreadID: inverseSpreadPair, BaseCurrency: currency.BTC, SizeCurrency: currency.USD, QuoteCurrency: currency.USD}})
+		got, err := ex.lookupSpreadCurrencies(t.Context(), inverseSpreadPair.String())
+		require.NoError(t, err, "lookupSpreadCurrencies must not error")
+		assert.Equal(t, inverse, got, "lookupSpreadCurrencies should return the cached currencies")
+	})
+
+	for _, tc := range []struct {
+		name     string
+		replies  map[string][]map[string]string
+		exp      spreadCurrencies
+		expErr   error
+		expQuery []string
+	}{
+		{
+			name:     "reads the live spreads on a miss",
+			replies:  map[string][]map[string]string{"state=live": {linearSpreadRow, inverseSpreadRow}},
+			exp:      inverse,
+			expQuery: []string{"state=live"},
+		},
+		{
+			name: "reads the spread's own listing as suspended when it is not live",
+			replies: map[string][]map[string]string{
+				"state=live": {linearSpreadRow},
+				"sprdId=BTC-USD-SWAP_BTC-USD-261225&state=suspend": {inverseSpreadRow},
+			},
+			exp:      inverse,
+			expQuery: []string{"state=live", "sprdId=BTC-USD-SWAP_BTC-USD-261225&state=suspend"},
+		},
+		{
+			name: "reads the spread's own listing as expired when it is neither live nor suspended",
+			replies: map[string][]map[string]string{
+				"state=live": {linearSpreadRow},
+				"sprdId=BTC-USD-SWAP_BTC-USD-261225&state=expired": {expiredInverseRow},
+			},
+			exp:      inverse,
+			expQuery: []string{"state=live", "sprdId=BTC-USD-SWAP_BTC-USD-261225&state=suspend", "sprdId=BTC-USD-SWAP_BTC-USD-261225&state=expired"},
+		},
+		{
+			name:     "a spread OKX lists in no state is refused",
+			replies:  map[string][]map[string]string{"state=live": {linearSpreadRow}},
+			expErr:   errSpreadNotListed,
+			expQuery: []string{"state=live", "sprdId=BTC-USD-SWAP_BTC-USD-261225&state=suspend", "sprdId=BTC-USD-SWAP_BTC-USD-261225&state=expired"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var mu sync.Mutex
+			var queries []string
+			ex := newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, "/sprd/spreads", r.URL.Path, "the spread listings should be read")
+				mu.Lock()
+				queries = append(queries, r.URL.RawQuery)
+				mu.Unlock()
+				rows := tc.replies[r.URL.RawQuery]
+				if rows == nil {
+					rows = []map[string]string{}
+				}
+				writeOKXData(t, w, rows)
+			}))
+			got, err := ex.lookupSpreadCurrencies(t.Context(), inverseSpreadPair.String())
+			require.ErrorIs(t, err, tc.expErr, "lookupSpreadCurrencies must return the expected error")
+			assert.Equal(t, tc.exp, got, "lookupSpreadCurrencies should return the spread's currencies")
+			mu.Lock()
+			assert.Equal(t, tc.expQuery, queries, "lookupSpreadCurrencies should read the live spreads, then the spread as suspended and as expired, until one lists it")
+			mu.Unlock()
+		})
+	}
+
+	t.Run("a miss caches every live spread", func(t *testing.T) {
+		t.Parallel()
+		var requests atomic.Int64
+		ex := newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			requests.Add(1)
+			writeOKXData(t, w, []map[string]string{linearSpreadRow, inverseSpreadRow})
+		}))
+		_, err := ex.lookupSpreadCurrencies(t.Context(), inverseSpreadPair.String())
+		require.NoError(t, err, "lookupSpreadCurrencies must not error")
+		got, err := ex.lookupSpreadCurrencies(t.Context(), spreadPair.String())
+		require.NoError(t, err, "lookupSpreadCurrencies must not error for a spread the first listing held")
+		assert.Equal(t, linear, got, "lookupSpreadCurrencies should return the other spread's currencies")
+		assert.Equal(t, int64(1), requests.Load(), "the second lookup should be answered from the cache")
+	})
+
+	t.Run("returns a listing error", func(t *testing.T) {
+		t.Parallel()
+		ex := newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"code":"51001","msg":"Instrument ID, Instrument ID code, or Spread ID doesn't exist.","data":[]}`))
+		}))
+		_, err := ex.lookupSpreadCurrencies(t.Context(), inverseSpreadPair.String())
+		var respErr *ResponseError
+		require.ErrorAs(t, err, &respErr, "lookupSpreadCurrencies must return OKX's error")
+		assert.Equal(t, int64(51001), respErr.Code, "the error should carry OKX's code")
+		assert.ErrorContains(t, err, "reading the listing of spread BTC-USD-SWAP_BTC-USD-261225", "the error should name the spread")
+		assert.NotErrorIs(t, err, errSpreadNotListed, "a failed listing of the live spreads should not be reported as a spread OKX does not list")
+	})
+
+	t.Run("reports a spread OKX does not know as not listed", func(t *testing.T) {
+		t.Parallel()
+		var mu sync.Mutex
+		var queries []string
+		ex := newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			queries = append(queries, r.URL.RawQuery)
+			mu.Unlock()
+			if r.URL.Query().Has("sprdId") {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"code":"51001","msg":"Instrument ID, Instrument ID code, or Spread ID doesn't exist.","data":[]}`))
+				return
+			}
+			writeOKXData(t, w, []map[string]string{linearSpreadRow})
+		}))
+		_, err := ex.lookupSpreadCurrencies(t.Context(), inverseSpreadPair.String())
+		require.ErrorIs(t, err, errSpreadNotListed, "lookupSpreadCurrencies must report a spread OKX does not know")
+		var respErr *ResponseError
+		require.ErrorAs(t, err, &respErr, "lookupSpreadCurrencies must keep OKX's error")
+		assert.Equal(t, int64(51001), respErr.Code, "the error should carry OKX's code")
+		mu.Lock()
+		assert.Equal(t, []string{"state=live", "sprdId=BTC-USD-SWAP_BTC-USD-261225&state=suspend"}, queries, "lookupSpreadCurrencies should stop at OKX's answer for a spread it does not know")
+		mu.Unlock()
+	})
 }
 
 func TestOrderPushData(t *testing.T) {
@@ -9571,20 +10141,64 @@ func TestGetHistoricTrades(t *testing.T) {
 		}
 	})
 
+	t.Run("keeps the trades of a short final page", func(t *testing.T) {
+		t.Parallel()
+		const newest = 1104990900
+		at := timeNow().Truncate(time.Second).Add(-time.Minute)
+		page := func(from, count int) []map[string]string {
+			rows := make([]map[string]string, count)
+			for i := range rows {
+				id := from - i
+				rows[i] = map[string]string{"instId": "BTC-USDT", "tradeId": strconv.Itoa(id), "px": "48111.1", "sz": "0.0001", "side": "sell", "ts": strconv.FormatInt(at.Add(time.Duration(id-newest)*time.Millisecond).UnixMilli(), 10), "source": "0"}
+			}
+			return rows
+		}
+		var mu sync.Mutex
+		var afters []string
+		ex := newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			afters = append(afters, r.URL.Query().Get("after"))
+			requests := len(afters)
+			mu.Unlock()
+			switch after := r.URL.Query().Get("after"); {
+			case requests > 3:
+				t.Errorf("the crawl should stop after three requests, sent %d", requests)
+				writeOKXData(t, w, []any{})
+			case after == "":
+				writeOKXData(t, w, page(newest, 100))
+			case after == strconv.Itoa(newest-99):
+				writeOKXData(t, w, page(newest-100, 1))
+			default:
+				writeOKXData(t, w, []any{})
+			}
+		}))
+		result, err := ex.GetHistoricTrades(t.Context(), mainPair, asset.Spot, at.Add(-time.Hour), at.Add(time.Hour))
+		require.NoError(t, err, "GetHistoricTrades must not error")
+		exp := make([]trade.Data, 0, 101)
+		for id := newest - 100; id <= newest; id++ {
+			exp = append(exp, trade.Data{TID: strconv.Itoa(id), Exchange: ex.Name, CurrencyPair: mainPair, AssetType: asset.Spot, Side: order.Sell, Price: 48111.1, Amount: 0.0001, Timestamp: time.UnixMilli(at.Add(time.Duration(id-newest) * time.Millisecond).UnixMilli())})
+		}
+		assert.Equal(t, exp, result, "GetHistoricTrades should return every trade of the full page and the short final page, oldest first")
+		mu.Lock()
+		assert.Equal(t, []string{"", strconv.Itoa(newest - 99), strconv.Itoa(newest - 100)}, afters, "GetHistoricTrades should page past each trade read until a page is empty")
+		mu.Unlock()
+	})
+
 	start, end := time.Now().Add(-time.Minute*4), time.Now().Add(-time.Minute*2)
 	if mockTests {
-		// Inside the recorded page: its oldest trade ends the crawl and the end bound leaves out its newest
-		start, end = time.UnixMilli(1795412424420), time.UnixMilli(1795412425800)
+		// The crawl reads both recorded pages: the second page's second trade is the start, which ends it after the
+		// page's first trade, and the end bound keeps the first page's two oldest trades
+		start, end = time.UnixMilli(1796911005104), time.UnixMilli(1796911006271)
 	}
 	result, err := e.GetHistoricTrades(contextGenerate(), mainPair, asset.Spot, start, end)
 	require.NoError(t, err, "GetHistoricTrades must not error")
 	if mockTests && !e.HTTPRecording {
 		exp := []trade.Data{
-			{TID: "1089334512", Exchange: e.Name, CurrencyPair: mainPair, AssetType: asset.Spot, Side: order.Buy, Price: 61624.7, Amount: 0.00145071, Timestamp: time.UnixMilli(1795412424426)},
-			{TID: "1089334513", Exchange: e.Name, CurrencyPair: mainPair, AssetType: asset.Spot, Side: order.Sell, Price: 61624.6, Amount: 0.00017919, Timestamp: time.UnixMilli(1795412425532)},
-			{TID: "1089334514", Exchange: e.Name, CurrencyPair: mainPair, AssetType: asset.Spot, Side: order.Sell, Price: 61624.6, Amount: 0.00651595, Timestamp: time.UnixMilli(1795412425606)},
+			{TID: "1104990873", Exchange: e.Name, CurrencyPair: mainPair, AssetType: asset.Spot, Side: order.Sell, Price: 48116.4, Amount: 0.00009803, Timestamp: time.UnixMilli(1796911006205)},
+			{TID: "1104990874", Exchange: e.Name, CurrencyPair: mainPair, AssetType: asset.Spot, Side: order.Sell, Price: 48111.1, Amount: 0.000011, Timestamp: time.UnixMilli(1796911006254)},
+			{TID: "1104990875", Exchange: e.Name, CurrencyPair: mainPair, AssetType: asset.Spot, Side: order.Sell, Price: 48111.1, Amount: 0.0000905, Timestamp: time.UnixMilli(1796911006270)},
 		}
-		assert.Equal(t, exp, result, "GetHistoricTrades should map the trades inside the window, oldest first")
+		assert.Equal(t, exp, result, "GetHistoricTrades should map the trades inside the window across both pages, oldest first")
 		return
 	}
 	require.NotEmpty(t, result, "GetHistoricTrades must return trades for a recent window")
@@ -13111,6 +13725,123 @@ func TestDeriveAmendAlgoOrderRequest(t *testing.T) {
 	}
 }
 
+func TestAmendedAlgoOrder(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		modify *order.Modify
+		query  url.Values
+	}{
+		{name: "by algo ID", modify: &order.Modify{OrderID: "850"}, query: url.Values{"algoId": {"850"}}},
+		{name: "by algo client order ID", modify: &order.Modify{ClientOrderID: "algo850"}, query: url.Values{"algoClOrdId": {"algo850"}}},
+		{name: "by both IDs", modify: &order.Modify{OrderID: "850", ClientOrderID: "algo850"}, query: url.Values{"algoId": {"850"}, "algoClOrdId": {"algo850"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newQueryPinExchange(t, "/trade/order-algo", tc.query, []map[string]string{{"algoId": "850", "algoClOrdId": "algo850", "ordType": orderConditional}})
+			algo, err := ex.amendedAlgoOrder(t.Context(), tc.modify)
+			require.NoError(t, err, "amendedAlgoOrder must not error")
+			assert.Equal(t, &AlgoOrderResponse{AlgoID: "850", AlgoClientOrderID: "algo850", OrderType: orderConditional}, algo, "amendedAlgoOrder should return the order read")
+		})
+	}
+	for _, tc := range []struct {
+		name   string
+		modify *order.Modify
+	}{
+		{name: "another algo ID", modify: &order.Modify{OrderID: "100"}},
+		{name: "another algo client order ID", modify: &order.Modify{ClientOrderID: "algo100"}},
+		{name: "another algo client order ID beside the algo ID", modify: &order.Modify{OrderID: "850", ClientOrderID: "algo100"}},
+	} {
+		t.Run("refuses a reply holding "+tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				writeOKXData(t, w, []map[string]string{{"algoId": "850", "algoClOrdId": "algo850", "instId": "ETH-USDT", "ordType": orderConditional}})
+			}))
+			algo, err := ex.amendedAlgoOrder(t.Context(), tc.modify)
+			assert.ErrorIs(t, err, errAmendedAlgoOrderMismatch, "amendedAlgoOrder should refuse another order than the amendment names")
+			assert.Nil(t, algo, "amendedAlgoOrder should return no order it refused")
+		})
+	}
+	for _, tc := range []struct {
+		name  string
+		reply string
+		err   error
+	}{
+		{name: "an error code", reply: `{"code":"51603","msg":"Order does not exist","data":[]}`, err: request.ErrAuthRequestFailed},
+		{name: "null data", reply: `{"code":"0","msg":"","data":null}`, err: common.ErrNoResponse},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, err := w.Write([]byte(tc.reply))
+				assert.NoError(t, err, "writing the reply should not error")
+			}))
+			algo, err := ex.amendedAlgoOrder(t.Context(), &order.Modify{OrderID: "851"})
+			assert.ErrorIs(t, err, tc.err, "amendedAlgoOrder should report why it could not read the order")
+			assert.Nil(t, algo, "amendedAlgoOrder should return no order it could not read")
+		})
+	}
+}
+
+func TestFitAlgoAmendment(t *testing.T) {
+	t.Parallel()
+	stopLossAmendment := func() *AmendAlgoOrderRequest {
+		return &AmendAlgoOrderRequest{NewStopLossTriggerPrice: 130, NewStopLossOrderPrice: 129, NewStopLossTriggerPriceType: "mark"}
+	}
+	takeProfitAmendment := &AmendAlgoOrderRequest{NewTakeProfitTriggerPrice: 130, NewTakeProfitOrderPrice: 129, NewTakeProfitTriggerPriceType: "mark"}
+	for _, tc := range []struct {
+		name  string
+		amend *AmendAlgoOrderRequest
+		oType order.Type
+		algo  *AlgoOrderResponse
+		exp   *AmendAlgoOrderRequest
+		err   error
+	}{
+		{
+			name: "a take-profit-only conditional order", amend: stopLossAmendment(), oType: order.ConditionalStop,
+			algo: &AlgoOrderResponse{OrderType: orderConditional, Side: order.Sell, TakeProfitTriggerPrice: 120, TakeProfitOrderPrice: 119}, exp: takeProfitAmendment,
+		},
+		{
+			name: "a stop-loss conditional order", amend: stopLossAmendment(), oType: order.ConditionalStop,
+			algo: &AlgoOrderResponse{OrderType: orderConditional, Side: order.Sell, StopLossTriggerPrice: 95, StopLossOrderPrice: 94}, exp: stopLossAmendment(),
+		},
+		{
+			name: "a conditional order with a stop loss at market", amend: stopLossAmendment(), oType: order.ConditionalStop,
+			algo: &AlgoOrderResponse{OrderType: orderConditional, Side: order.Sell, TakeProfitTriggerPrice: 120, TakeProfitOrderPrice: 119, StopLossTriggerPrice: 95, StopLossOrderPrice: -1}, exp: stopLossAmendment(),
+		},
+		{
+			name: "an oco order keeps the legs it names", amend: &AmendAlgoOrderRequest{NewStopLossTriggerPrice: 90}, oType: order.OCO,
+			algo: &AlgoOrderResponse{OrderType: orderOCO, Side: order.Sell, TakeProfitTriggerPrice: 120}, exp: &AmendAlgoOrderRequest{NewStopLossTriggerPrice: 90},
+		},
+		{
+			name: "the size of a base-sized order", amend: &AmendAlgoOrderRequest{NewSize: 2}, oType: order.Trigger,
+			algo: &AlgoOrderResponse{OrderType: orderTrigger, Side: order.Buy, OrderPrice: 100}, exp: &AmendAlgoOrderRequest{NewSize: 2},
+		},
+		{
+			name: "the size of a quote-sized order", amend: &AmendAlgoOrderRequest{NewSize: 2}, oType: order.Trigger,
+			algo: &AlgoOrderResponse{OrderType: orderTrigger, Side: order.Buy, OrderPrice: -1}, err: errQuoteSizedAlgoAmendment,
+		},
+		{
+			name: "the prices of a quote-sized order", amend: &AmendAlgoOrderRequest{NewTriggerPrice: 110, NewOrderPrice: -1}, oType: order.Trigger,
+			algo: &AlgoOrderResponse{OrderType: orderTrigger, Side: order.Buy, OrderPrice: -1}, exp: &AmendAlgoOrderRequest{NewTriggerPrice: 110, NewOrderPrice: -1},
+		},
+		{
+			name: "the size of an order stating its quote currency", amend: &AmendAlgoOrderRequest{NewSize: 2}, oType: order.OCO,
+			algo: &AlgoOrderResponse{OrderType: orderOCO, Side: order.Sell, TargetCurrency: targetCurrencyQuote}, err: errQuoteSizedAlgoAmendment,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			err := fitAlgoAmendment(tc.amend, &order.Modify{AssetType: asset.Spot, Type: tc.oType}, tc.algo)
+			require.ErrorIs(t, err, tc.err, "fitAlgoAmendment must return the expected error")
+			if tc.err == nil {
+				assert.Equal(t, tc.exp, tc.amend, "fitAlgoAmendment should amend the legs the order has")
+			}
+		})
+	}
+}
+
 func TestAmendedTriggerPriceType(t *testing.T) {
 	t.Parallel()
 	assert.Empty(t, amendedTriggerPriceType(0, order.MarkPrice), "a type without a trigger price should not be sent")
@@ -13540,7 +14271,14 @@ func TestContractPositionMode(t *testing.T) {
 				fetches.Add(1)
 				if tc.switches {
 					ex := fetching.Load()
-					ex.accountPositionModeMu.Lock()
+					deadline := time.Now().Add(5 * time.Second)
+					for !ex.accountPositionModeMu.TryLock() {
+						if time.Now().After(deadline) {
+							t.Error("the fetch should not hold the position mode lock over its request")
+							return
+						}
+						time.Sleep(time.Millisecond)
+					}
 					ex.accountPositionModeSwitches++
 					ex.accountPositionModeMu.Unlock()
 				}
@@ -13575,7 +14313,11 @@ func TestContractPositionMode(t *testing.T) {
 			switch r.URL.Path {
 			case "/account/config":
 				startOnce()
-				<-release
+				select {
+				case <-release:
+				case <-time.After(5 * time.Second):
+					t.Error("the account configuration fetch should be released once the switch returns")
+				}
 				writeOKXData(t, w, []map[string]string{{"posMode": positionModeNet}})
 			case "/account/set-position-mode":
 				writeOKXData(t, w, []map[string]string{{"posMode": positionModeLongShort}})
@@ -13751,7 +14493,11 @@ func TestContractPositionMode(t *testing.T) {
 				if first {
 					// The first fetch reads the mode before the switch and answers after it.
 					startOnce()
-					<-release
+					select {
+					case <-release:
+					case <-time.After(5 * time.Second):
+						t.Error("the account configuration fetch should be released once the switch returns")
+					}
 				}
 				writeOKXData(t, w, []map[string]string{{"posMode": mode}})
 			case "/account/set-position-mode":
@@ -14462,6 +15208,8 @@ func newOverlappingListingsExchange(t *testing.T, older, newer []map[string]any)
 		case <-released:
 		case <-r.Context().Done():
 			return
+		case <-time.After(5 * time.Second):
+			t.Error("the older listing should be released once the newer one returns")
 		}
 		writeOKXData(t, w, older)
 	}))
@@ -14482,6 +15230,9 @@ func TestCacheInstruments(t *testing.T) {
 		codes              map[string]uint64
 		states             map[string]instrumentTradingState
 		generations        map[string]uint64
+		holdings           map[typedInstrumentID]uint64
+		typeStates         map[typedInstrumentID]instrumentTradingState
+		releases           map[typedInstrumentID]uint64
 		generation         uint64
 		instruments        []InstrumentResponse
 		expLists           map[string][]InstrumentResponse
@@ -14489,6 +15240,9 @@ func TestCacheInstruments(t *testing.T) {
 		expCodes           map[string]uint64
 		expStates          map[string]instrumentTradingState
 		expGenerations     map[string]uint64
+		expHoldings        map[typedInstrumentID]uint64
+		expTypeStates      map[typedInstrumentID]instrumentTradingState
+		expReleases        map[typedInstrumentID]uint64
 	}{
 		{
 			name:               "keeps the code and state of an instrument pushed after the listing was requested",
@@ -14535,6 +15289,111 @@ func TestCacheInstruments(t *testing.T) {
 			expGenerations:     map[string]uint64{"BTC-USDT": 0},
 		},
 		{
+			name:               "drops the trading state of an instrument the listing no longer holds",
+			lists:              map[string][]InstrumentResponse{instTypeSpot: {{InstrumentID: mainPair, InstrumentType: instTypeSpot, State: instrumentStatePreOpen}}},
+			codes:              map[string]uint64{},
+			states:             map[string]instrumentTradingState{"BTC-USDT": preOpen, "BTC-USDT-SWAP": preOpen},
+			generations:        map[string]uint64{"BTC-USDT": 1, "BTC-USDT-SWAP": 1},
+			holdings:           map[typedInstrumentID]uint64{{instTypeSpot, "BTC-USDT"}: 1, {instTypeSwap, "BTC-USDT-SWAP"}: 1},
+			typeStates:         map[typedInstrumentID]instrumentTradingState{{instTypeSpot, "BTC-USDT"}: preOpen, {instTypeSwap, "BTC-USDT-SWAP"}: preOpen},
+			generation:         2,
+			instruments:        []InstrumentResponse{{InstrumentID: ethUSDT, InstrumentType: instTypeSpot, State: instrumentStateLive}},
+			expLists:           map[string][]InstrumentResponse{instTypeSpot: {{InstrumentID: ethUSDT, InstrumentType: instTypeSpot, State: instrumentStateLive}}},
+			expListGenerations: map[string]uint64{instTypeSpot: 2},
+			expCodes:           map[string]uint64{},
+			expStates:          map[string]instrumentTradingState{"BTC-USDT-SWAP": preOpen},
+			expGenerations:     map[string]uint64{"BTC-USDT": 1, "BTC-USDT-SWAP": 1, "ETH-USDT": 2},
+			expHoldings:        map[typedInstrumentID]uint64{{instTypeSwap, "BTC-USDT-SWAP"}: 1, {instTypeSpot, "ETH-USDT"}: 2},
+			expTypeStates:      map[typedInstrumentID]instrumentTradingState{{instTypeSwap, "BTC-USDT-SWAP"}: preOpen},
+		},
+		{
+			name:               "keeps the trading state of an instrument another type still lists",
+			lists:              map[string][]InstrumentResponse{instTypeMargin: {{InstrumentID: mainPair, InstrumentType: instTypeMargin, State: instrumentStatePreOpen}}},
+			codes:              map[string]uint64{},
+			states:             map[string]instrumentTradingState{"BTC-USDT": preOpen},
+			generations:        map[string]uint64{"BTC-USDT": 1},
+			holdings:           map[typedInstrumentID]uint64{{instTypeSpot, "BTC-USDT"}: 1, {instTypeMargin, "BTC-USDT"}: 1},
+			typeStates:         map[typedInstrumentID]instrumentTradingState{{instTypeSpot, "BTC-USDT"}: preOpen, {instTypeMargin, "BTC-USDT"}: preOpen},
+			generation:         2,
+			instruments:        []InstrumentResponse{{InstrumentID: ethUSDT, InstrumentType: instTypeSpot, State: instrumentStateLive}},
+			expLists:           map[string][]InstrumentResponse{instTypeMargin: {{InstrumentID: mainPair, InstrumentType: instTypeMargin, State: instrumentStatePreOpen}}, instTypeSpot: {{InstrumentID: ethUSDT, InstrumentType: instTypeSpot, State: instrumentStateLive}}},
+			expListGenerations: map[string]uint64{instTypeSpot: 2},
+			expCodes:           map[string]uint64{},
+			expStates:          map[string]instrumentTradingState{"BTC-USDT": preOpen},
+			expGenerations:     map[string]uint64{"BTC-USDT": 1, "ETH-USDT": 2},
+			expHoldings:        map[typedInstrumentID]uint64{{instTypeMargin, "BTC-USDT"}: 1, {instTypeSpot, "ETH-USDT"}: 2},
+			expTypeStates:      map[typedInstrumentID]instrumentTradingState{{instTypeMargin, "BTC-USDT"}: preOpen},
+		},
+		{
+			name:               "keeps the trading state of an instrument another type's push holds",
+			lists:              map[string][]InstrumentResponse{instTypeSpot: {{InstrumentID: mainPair, InstrumentType: instTypeSpot, State: instrumentStatePreOpen}}},
+			listGenerations:    map[string]uint64{instTypeSpot: 1},
+			codes:              map[string]uint64{},
+			states:             map[string]instrumentTradingState{"BTC-USDT": preOpen},
+			generations:        map[string]uint64{"BTC-USDT": 2},
+			holdings:           map[typedInstrumentID]uint64{{instTypeSpot, "BTC-USDT"}: 1, {instTypeMargin, "BTC-USDT"}: 2},
+			typeStates:         map[typedInstrumentID]instrumentTradingState{{instTypeSpot, "BTC-USDT"}: preOpen, {instTypeMargin, "BTC-USDT"}: preOpen},
+			generation:         3,
+			instruments:        []InstrumentResponse{{InstrumentID: ethUSDT, InstrumentType: instTypeSpot, State: instrumentStateLive}},
+			expLists:           map[string][]InstrumentResponse{instTypeSpot: {{InstrumentID: ethUSDT, InstrumentType: instTypeSpot, State: instrumentStateLive}}},
+			expListGenerations: map[string]uint64{instTypeSpot: 3},
+			expCodes:           map[string]uint64{},
+			expStates:          map[string]instrumentTradingState{"BTC-USDT": preOpen},
+			expGenerations:     map[string]uint64{"BTC-USDT": 2, "ETH-USDT": 3},
+			expHoldings:        map[typedInstrumentID]uint64{{instTypeMargin, "BTC-USDT"}: 2, {instTypeSpot, "ETH-USDT"}: 3},
+			expTypeStates:      map[typedInstrumentID]instrumentTradingState{{instTypeMargin, "BTC-USDT"}: preOpen},
+		},
+		{
+			name:               "gives an instrument it no longer lists the state of the type still holding it",
+			lists:              map[string][]InstrumentResponse{},
+			codes:              map[string]uint64{},
+			states:             map[string]instrumentTradingState{},
+			generations:        map[string]uint64{"BTC-USDT": 3},
+			holdings:           map[typedInstrumentID]uint64{{instTypeSpot, "BTC-USDT"}: 3, {instTypeMargin, "BTC-USDT"}: 1},
+			typeStates:         map[typedInstrumentID]instrumentTradingState{{instTypeMargin, "BTC-USDT"}: preOpen},
+			generation:         4,
+			instruments:        []InstrumentResponse{},
+			expLists:           map[string][]InstrumentResponse{instTypeSpot: {}},
+			expListGenerations: map[string]uint64{instTypeSpot: 4},
+			expCodes:           map[string]uint64{},
+			expStates:          map[string]instrumentTradingState{"BTC-USDT": preOpen},
+			expGenerations:     map[string]uint64{"BTC-USDT": 3},
+			expHoldings:        map[typedInstrumentID]uint64{{instTypeMargin, "BTC-USDT"}: 1},
+			expTypeStates:      map[typedInstrumentID]instrumentTradingState{{instTypeMargin, "BTC-USDT"}: preOpen},
+		},
+		{
+			name:               "keeps the trading state of an unlisted instrument pushed after the listing was requested",
+			lists:              map[string][]InstrumentResponse{},
+			codes:              map[string]uint64{},
+			states:             map[string]instrumentTradingState{"BTC-USDT": preOpen},
+			generations:        map[string]uint64{"BTC-USDT": 3},
+			holdings:           map[typedInstrumentID]uint64{{instTypeSpot, "BTC-USDT"}: 3},
+			typeStates:         map[typedInstrumentID]instrumentTradingState{{instTypeSpot, "BTC-USDT"}: preOpen},
+			generation:         2,
+			instruments:        []InstrumentResponse{{InstrumentID: ethUSDT, InstrumentType: instTypeSpot, State: instrumentStateLive}},
+			expLists:           map[string][]InstrumentResponse{instTypeSpot: {{InstrumentID: ethUSDT, InstrumentType: instTypeSpot, State: instrumentStateLive}}},
+			expListGenerations: map[string]uint64{instTypeSpot: 2},
+			expCodes:           map[string]uint64{},
+			expStates:          map[string]instrumentTradingState{"BTC-USDT": preOpen},
+			expGenerations:     map[string]uint64{"BTC-USDT": 3, "ETH-USDT": 2},
+			expHoldings:        map[typedInstrumentID]uint64{{instTypeSpot, "BTC-USDT"}: 3, {instTypeSpot, "ETH-USDT"}: 2},
+			expTypeStates:      map[typedInstrumentID]instrumentTradingState{{instTypeSpot, "BTC-USDT"}: preOpen},
+		},
+		{
+			name:               "drops the expiries of its type the listing supersedes",
+			lists:              map[string][]InstrumentResponse{},
+			codes:              map[string]uint64{},
+			releases:           map[typedInstrumentID]uint64{{instTypeSpot, "BTC-USDT"}: 1, {instTypeSpot, "SOL-USDT"}: 3, {instTypeMargin, "BTC-USDT"}: 1},
+			generation:         2,
+			instruments:        []InstrumentResponse{{InstrumentID: ethUSDT, InstrumentType: instTypeSpot, State: instrumentStateLive}},
+			expLists:           map[string][]InstrumentResponse{instTypeSpot: {{InstrumentID: ethUSDT, InstrumentType: instTypeSpot, State: instrumentStateLive}}},
+			expListGenerations: map[string]uint64{instTypeSpot: 2},
+			expCodes:           map[string]uint64{},
+			expGenerations:     map[string]uint64{"ETH-USDT": 2},
+			expHoldings:        map[typedInstrumentID]uint64{{instTypeSpot, "ETH-USDT"}: 2},
+			expReleases:        map[typedInstrumentID]uint64{{instTypeSpot, "SOL-USDT"}: 3, {instTypeMargin, "BTC-USDT"}: 1},
+		},
+		{
 			name:               "an older listing writes nothing over a newer listing",
 			lists:              map[string][]InstrumentResponse{instTypeSpot: {{InstrumentID: mainPair, InstrumentIDCode: 72, State: instrumentStateLive}}},
 			listGenerations:    map[string]uint64{instTypeSpot: 3},
@@ -14552,12 +15411,16 @@ func TestCacheInstruments(t *testing.T) {
 			t.Parallel()
 			ex := new(Exchange)
 			ex.instrumentsInfoMap, ex.instrumentListGenerations, ex.instrumentIDCodeMap, ex.instrumentTradingStates, ex.instrumentGenerations = tc.lists, tc.listGenerations, tc.codes, tc.states, tc.generations
+			ex.instrumentTypeGenerations, ex.instrumentTypeStates, ex.instrumentTypeReleases = tc.holdings, tc.typeStates, tc.releases
 			assert.Equal(t, tc.expLists[instTypeSpot], ex.cacheInstruments(instTypeSpot, tc.instruments, tc.generation), "cacheInstruments should return the list stored for the instrument type")
 			assert.Equal(t, tc.expLists, ex.instrumentsInfoMap, "cacheInstruments should store the list under its instrument type")
 			assert.Equal(t, tc.expListGenerations, ex.instrumentListGenerations, "cacheInstruments should record the listing which stored each list")
 			assert.Equal(t, tc.expCodes, ex.instrumentIDCodeMap, "cacheInstruments should index the list's instrument ID codes")
 			assert.Equal(t, tc.expStates, ex.instrumentTradingStates, "cacheInstruments should index the list's pre-open instruments")
 			assert.Equal(t, tc.expGenerations, ex.instrumentGenerations, "cacheInstruments should record the listing which set each instrument")
+			assert.Equal(t, tc.expHoldings, ex.instrumentTypeGenerations, "cacheInstruments should keep each type's latest listing or push which holds each instrument")
+			assert.Equal(t, tc.expTypeStates, ex.instrumentTypeStates, "cacheInstruments should keep the trading state each type which holds an instrument reported")
+			assert.Equal(t, tc.expReleases, ex.instrumentTypeReleases, "cacheInstruments should keep the expiries a later listing of their type has not superseded")
 		})
 	}
 
@@ -14595,6 +15458,102 @@ func TestCacheInstruments(t *testing.T) {
 		assert.EqualValues(t, 22222, fresh.getInstrumentIDCode("SOL-USDT"), "a push with a code should still upsert it")
 
 		assert.Zero(t, fresh.getInstrumentIDCode("DOGE-USDT"), "an uncached instrument ID should resolve a zero code")
+	})
+
+	t.Run("keeps a pushed state until no type's listing holds the instrument", func(t *testing.T) {
+		t.Parallel()
+		ex := new(Exchange)
+		ex.instrumentsInfoMap = make(map[string][]InstrumentResponse)
+		ex.instrumentIDCodeMap = make(map[string]uint64)
+		ex.cacheInstrumentPush([]InstrumentResponse{{InstrumentType: instTypeSpot, InstrumentID: mainPair, State: instrumentStatePreOpen}})
+		ex.cacheInstruments(instTypeMargin, []InstrumentResponse{{InstrumentType: instTypeMargin, InstrumentID: mainPair, State: instrumentStatePreOpen}}, ex.nextInstrumentGeneration())
+		ex.cacheInstruments(instTypeMargin, nil, ex.nextInstrumentGeneration())
+		assert.True(t, ex.instrumentPreOpen(mainPair.String(), time.Time{}), "a spot push should keep its pre-open state once margin's listing no longer holds the instrument")
+		ex.cacheInstruments(instTypeSpot, nil, ex.nextInstrumentGeneration())
+		assert.False(t, ex.instrumentPreOpen(mainPair.String(), time.Time{}), "a spot listing which no longer holds the instrument should drop its state")
+	})
+
+	t.Run("an expired margin instrument leaves no hold keeping the state of a spot instrument a spot listing omits", func(t *testing.T) {
+		t.Parallel()
+		ex := new(Exchange)
+		ex.instrumentsInfoMap = make(map[string][]InstrumentResponse)
+		ex.instrumentIDCodeMap = make(map[string]uint64)
+		ex.cacheInstrumentPush([]InstrumentResponse{{InstrumentType: instTypeMargin, InstrumentID: ethUSDT, State: instrumentStateExpired}})
+		ex.cacheInstrumentPush([]InstrumentResponse{{InstrumentType: instTypeSpot, InstrumentID: ethUSDT, State: instrumentStatePreOpen}})
+		require.True(t, ex.instrumentPreOpen(ethUSDT.String(), time.Time{}), "the spot push must record the pre-open state")
+		ex.cacheInstruments(instTypeSpot, nil, ex.nextInstrumentGeneration())
+		assert.False(t, ex.instrumentPreOpen(ethUSDT.String(), time.Time{}), "a spot listing omitting the instrument should drop its state")
+		assert.Empty(t, ex.instrumentTypeGenerations, "no type should hold the instrument")
+	})
+
+	t.Run("a listing requested before an instrument expired does not hold it again", func(t *testing.T) {
+		t.Parallel()
+		ex := new(Exchange)
+		ex.instrumentsInfoMap = make(map[string][]InstrumentResponse)
+		ex.instrumentIDCodeMap = make(map[string]uint64)
+		ex.cacheInstrumentPush([]InstrumentResponse{{InstrumentType: instTypeSpot, InstrumentID: ethUSDT, State: instrumentStatePreOpen}, {InstrumentType: instTypeMargin, InstrumentID: ethUSDT, State: instrumentStatePreOpen}})
+		spotListing := ex.nextInstrumentGeneration()
+		ex.cacheInstrumentPush([]InstrumentResponse{{InstrumentType: instTypeSpot, InstrumentID: ethUSDT, State: instrumentStateExpired}})
+		ex.cacheInstruments(instTypeSpot, []InstrumentResponse{{InstrumentType: instTypeSpot, InstrumentID: ethUSDT, State: instrumentStatePreOpen}}, spotListing)
+		ex.cacheInstrumentPush([]InstrumentResponse{{InstrumentType: instTypeMargin, InstrumentID: ethUSDT, State: instrumentStateExpired}})
+		assert.False(t, ex.instrumentPreOpen(ethUSDT.String(), time.Time{}), "an instrument each type has expired should not stay pre-open")
+		assert.Empty(t, ex.instrumentTypeGenerations, "no type should hold the expired instrument")
+	})
+
+	t.Run("a listing requested before another type expired an instrument sets its state", func(t *testing.T) {
+		t.Parallel()
+		ex := new(Exchange)
+		ex.instrumentsInfoMap = make(map[string][]InstrumentResponse)
+		ex.instrumentIDCodeMap = make(map[string]uint64)
+		ex.cacheInstrumentPush([]InstrumentResponse{{InstrumentType: instTypeSpot, InstrumentID: ethUSDT, InstrumentIDCode: 31, State: instrumentStatePreOpen}, {InstrumentType: instTypeMargin, InstrumentID: ethUSDT, InstrumentIDCode: 31, State: instrumentStatePreOpen}})
+		spotListing := ex.nextInstrumentGeneration()
+		ex.cacheInstrumentPush([]InstrumentResponse{{InstrumentType: instTypeMargin, InstrumentID: ethUSDT, InstrumentIDCode: 72, State: instrumentStateExpired}})
+		require.True(t, ex.instrumentPreOpen(ethUSDT.String(), time.Time{}), "spot's push must keep the instrument pre-open once margin's expiry releases it")
+		assert.EqualValues(t, 72, ex.getInstrumentIDCode(ethUSDT.String()), "margin's expiry should set the code of the instrument spot holds")
+		ex.cacheInstruments(instTypeSpot, []InstrumentResponse{{InstrumentType: instTypeSpot, InstrumentID: ethUSDT, InstrumentIDCode: 31, State: instrumentStateLive}}, spotListing)
+		assert.False(t, ex.instrumentPreOpen(ethUSDT.String(), time.Time{}), "a spot listing reporting the instrument live should clear the pre-open state spot's earlier push reported")
+		assert.EqualValues(t, 72, ex.getInstrumentIDCode(ethUSDT.String()), "the spot listing should not restore the code margin's later expiry replaced")
+		assert.Equal(t, map[typedInstrumentID]uint64{{instTypeSpot, ethUSDT.String()}: spotListing}, ex.instrumentTypeGenerations, "spot's listing should hold the instrument")
+	})
+
+	t.Run("an expired type's pre-open state gives way to the state of the type still holding the instrument", func(t *testing.T) {
+		t.Parallel()
+		ex := new(Exchange)
+		ex.instrumentsInfoMap = make(map[string][]InstrumentResponse)
+		ex.instrumentIDCodeMap = make(map[string]uint64)
+		ex.cacheInstrumentPush([]InstrumentResponse{{InstrumentType: instTypeSpot, InstrumentID: ethUSDT, State: instrumentStateLive}})
+		ex.cacheInstrumentPush([]InstrumentResponse{{InstrumentType: instTypeMargin, InstrumentID: ethUSDT, State: instrumentStatePreOpen}})
+		require.True(t, ex.instrumentPreOpen(ethUSDT.String(), time.Time{}), "margin's later push must set the pre-open state")
+		ex.cacheInstrumentPush([]InstrumentResponse{{InstrumentType: instTypeMargin, InstrumentID: ethUSDT, State: instrumentStateExpired}})
+		assert.False(t, ex.instrumentPreOpen(ethUSDT.String(), time.Time{}), "margin's expiry should leave the live state spot reported")
+	})
+
+	t.Run("a listing answered after another type's omission sets the state of the instrument it holds", func(t *testing.T) {
+		t.Parallel()
+		ex := new(Exchange)
+		ex.instrumentsInfoMap = make(map[string][]InstrumentResponse)
+		ex.instrumentIDCodeMap = make(map[string]uint64)
+		spotListing := ex.nextInstrumentGeneration()
+		ex.cacheInstrumentPush([]InstrumentResponse{{InstrumentType: instTypeMargin, InstrumentID: ethUSDT, State: instrumentStatePreOpen}})
+		ex.cacheInstruments(instTypeMargin, nil, ex.nextInstrumentGeneration())
+		require.False(t, ex.instrumentPreOpen(ethUSDT.String(), time.Time{}), "margin's listing must drop the state of the instrument no type holds")
+		ex.cacheInstruments(instTypeSpot, []InstrumentResponse{{InstrumentType: instTypeSpot, InstrumentID: ethUSDT, State: instrumentStatePreOpen}}, spotListing)
+		assert.True(t, ex.instrumentPreOpen(ethUSDT.String(), time.Time{}), "spot's listing should set the pre-open state it reports for the instrument it holds")
+	})
+
+	t.Run("an instrument pushed without a listed type is dropped once its type's listing omits it", func(t *testing.T) {
+		t.Parallel()
+		eventContract := currency.NewPairWithDelimiter("BTC", "UPDOWN-5MIN-261123-1135-1140", currency.DashDelimiter)
+		ex := new(Exchange)
+		ex.instrumentsInfoMap = make(map[string][]InstrumentResponse)
+		ex.instrumentIDCodeMap = make(map[string]uint64)
+		ex.cacheInstrumentPush([]InstrumentResponse{{InstrumentID: ethUSDT, State: instrumentStatePreOpen}, {InstrumentType: instTypeEvents, InstrumentID: eventContract, State: instrumentStatePreOpen}})
+		ex.cacheInstruments(instTypeSpot, []InstrumentResponse{{InstrumentType: instTypeSpot, InstrumentID: ethUSDT, State: instrumentStatePreOpen}}, ex.nextInstrumentGeneration())
+		ex.cacheInstruments(instTypeSpot, nil, ex.nextInstrumentGeneration())
+		assert.False(t, ex.instrumentPreOpen(ethUSDT.String(), time.Time{}), "a spot listing omitting the instrument should drop its state")
+		ex.cacheInstrumentPush([]InstrumentResponse{{InstrumentType: instTypeEvents, InstrumentID: eventContract, State: instrumentStateExpired}})
+		assert.False(t, ex.instrumentPreOpen(eventContract.String(), time.Time{}), "an expired event contract should drop its state")
+		assert.Empty(t, ex.instrumentTypeGenerations, "no type should hold an instrument once neither is listed")
 	})
 
 	t.Run("waits for the instruments lock", func(t *testing.T) {
@@ -14642,6 +15601,73 @@ func TestInstrumentTradingStatePreOpenAt(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			assert.Equal(t, tc.exp, tc.state.preOpenAt(tc.at), "preOpenAt should judge the state by the switch time when known, and otherwise by the state")
+		})
+	}
+}
+
+func TestSetHeldInstrumentState(t *testing.T) {
+	t.Parallel()
+	stale := instrumentTradingState{preOpen: true, continuousTradingSwitchTime: time.UnixMilli(1)}
+	preOpen := instrumentTradingState{preOpen: true}
+	switchTime := instrumentTradingState{continuousTradingSwitchTime: time.UnixMilli(1700000001000)}
+	for _, tc := range []struct {
+		name       string
+		states     map[string]instrumentTradingState
+		holdings   map[typedInstrumentID]uint64
+		typeStates map[typedInstrumentID]instrumentTradingState
+		exp        map[string]instrumentTradingState
+	}{
+		{name: "no type holds the instrument", states: map[string]instrumentTradingState{"BTC-USDT": stale, "ETH-USDT": preOpen}, exp: map[string]instrumentTradingState{"ETH-USDT": preOpen}},
+		{
+			name: "a type the wrapper does not list holds nothing", states: map[string]instrumentTradingState{"BTC-USDT": stale, "ETH-USDT": preOpen},
+			holdings:   map[typedInstrumentID]uint64{{instTypeEvents, "BTC-USDT"}: 1, {"", "BTC-USDT"}: 1},
+			typeStates: map[typedInstrumentID]instrumentTradingState{{instTypeEvents, "BTC-USDT"}: switchTime, {"", "BTC-USDT"}: switchTime},
+			exp:        map[string]instrumentTradingState{"ETH-USDT": preOpen},
+		},
+		{
+			name: "the holding type's state", holdings: map[typedInstrumentID]uint64{{instTypeSpot, "BTC-USDT"}: 1}, typeStates: map[typedInstrumentID]instrumentTradingState{{instTypeSpot, "BTC-USDT"}: switchTime},
+			exp: map[string]instrumentTradingState{"BTC-USDT": switchTime},
+		},
+		{
+			name: "a holding type without a state", states: map[string]instrumentTradingState{"BTC-USDT": stale, "ETH-USDT": preOpen},
+			holdings: map[typedInstrumentID]uint64{{instTypeSpot, "BTC-USDT"}: 1}, typeStates: map[typedInstrumentID]instrumentTradingState{{instTypeSpot, "ETH-USDT"}: switchTime},
+			exp: map[string]instrumentTradingState{"ETH-USDT": preOpen},
+		},
+		{
+			name: "the state of the type which held it latest", states: map[string]instrumentTradingState{"BTC-USDT": stale},
+			holdings:   map[typedInstrumentID]uint64{{instTypeSpot, "BTC-USDT"}: 1, {instTypeMargin, "BTC-USDT"}: 2},
+			typeStates: map[typedInstrumentID]instrumentTradingState{{instTypeSpot, "BTC-USDT"}: switchTime, {instTypeMargin, "BTC-USDT"}: preOpen},
+			exp:        map[string]instrumentTradingState{"BTC-USDT": preOpen},
+		},
+		{
+			name: "no state when the type which held it latest reported none", states: map[string]instrumentTradingState{"BTC-USDT": stale},
+			holdings:   map[typedInstrumentID]uint64{{instTypeSpot, "BTC-USDT"}: 2, {instTypeMargin, "BTC-USDT"}: 1},
+			typeStates: map[typedInstrumentID]instrumentTradingState{{instTypeMargin, "BTC-USDT"}: preOpen},
+			exp:        map[string]instrumentTradingState{},
+		},
+		{
+			name: "the first listed of the types which held it together", states: map[string]instrumentTradingState{"BTC-USDT": stale},
+			holdings:   map[typedInstrumentID]uint64{{instTypeMargin, "BTC-USDT"}: 1, {instTypeSpot, "BTC-USDT"}: 1},
+			typeStates: map[typedInstrumentID]instrumentTradingState{{instTypeSpot, "BTC-USDT"}: switchTime, {instTypeMargin, "BTC-USDT"}: preOpen},
+			exp:        map[string]instrumentTradingState{"BTC-USDT": switchTime},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := new(Exchange)
+			ex.instrumentTradingStates, ex.instrumentTypeGenerations, ex.instrumentTypeStates = tc.states, tc.holdings, tc.typeStates
+			ex.setHeldInstrumentState("BTC-USDT")
+			assert.Equal(t, tc.exp, ex.instrumentTradingStates, "setHeldInstrumentState should set the state of the type which held the instrument latest, or drop it")
+		})
+	}
+	for _, instType := range listedInstrumentTypes {
+		t.Run(instType+" holds the instrument", func(t *testing.T) {
+			t.Parallel()
+			ex := new(Exchange)
+			ex.instrumentTypeGenerations = map[typedInstrumentID]uint64{{instType, "BTC-USDT"}: 1}
+			ex.instrumentTypeStates = map[typedInstrumentID]instrumentTradingState{{instType, "BTC-USDT"}: preOpen}
+			ex.setHeldInstrumentState("BTC-USDT")
+			assert.Equal(t, map[string]instrumentTradingState{"BTC-USDT": preOpen}, ex.instrumentTradingStates, "setHeldInstrumentState should set the state a listed type reported")
 		})
 	}
 }
@@ -14725,6 +15751,7 @@ func TestCacheInstrumentsLocked(t *testing.T) {
 	t.Parallel()
 	ethUSDT := currency.NewPairWithDelimiter("ETH", "USDT", currency.DashDelimiter)
 	solUSDT := currency.NewPairWithDelimiter("SOL", "USDT", currency.DashDelimiter)
+	eventContract := currency.NewPairWithDelimiter("BTC", "UPDOWN-5MIN-261123-1135-1140", currency.DashDelimiter)
 	preOpen := instrumentTradingState{preOpen: true}
 	switchTime := time.UnixMilli(1700000001000)
 	for _, tc := range []struct {
@@ -14732,11 +15759,17 @@ func TestCacheInstrumentsLocked(t *testing.T) {
 		cached         map[string]uint64
 		states         map[string]instrumentTradingState
 		generations    map[string]uint64
+		holdings       map[typedInstrumentID]uint64
+		typeStates     map[typedInstrumentID]instrumentTradingState
+		releases       map[typedInstrumentID]uint64
 		generation     uint64
 		instruments    []InstrumentResponse
 		exp            map[string]uint64
 		expStates      map[string]instrumentTradingState
 		expGenerations map[string]uint64
+		expHoldings    map[typedInstrumentID]uint64
+		expTypeStates  map[typedInstrumentID]instrumentTradingState
+		expReleases    map[typedInstrumentID]uint64
 	}{
 		{name: "no instruments", cached: map[string]uint64{"BTC-USDT": 12345}, exp: map[string]uint64{"BTC-USDT": 12345}},
 		{
@@ -14772,21 +15805,29 @@ func TestCacheInstrumentsLocked(t *testing.T) {
 			name: "a futures contract's listing time is its switch to continuous trading", cached: map[string]uint64{},
 			instruments: []InstrumentResponse{{InstrumentType: instTypeFutures, InstrumentID: websocketFuturesPair, InstrumentIDCode: 1, State: instrumentStatePreOpen, ListTime: types.Time(switchTime)}},
 			exp:         map[string]uint64{"BTC-USD-261127": 1}, expStates: map[string]instrumentTradingState{"BTC-USD-261127": {preOpen: true, continuousTradingSwitchTime: switchTime}}, expGenerations: map[string]uint64{"BTC-USD-261127": 0},
+			expHoldings:   map[typedInstrumentID]uint64{{instTypeFutures, "BTC-USD-261127"}: 0},
+			expTypeStates: map[typedInstrumentID]instrumentTradingState{{instTypeFutures, "BTC-USD-261127"}: {preOpen: true, continuousTradingSwitchTime: switchTime}},
 		},
 		{
 			name: "a live swap keeps its listing time as its switch to continuous trading", cached: map[string]uint64{},
 			instruments: []InstrumentResponse{{InstrumentType: instTypeSwap, InstrumentID: perpetualSwapPair, InstrumentIDCode: 1, State: instrumentStateLive, ListTime: types.Time(switchTime)}},
 			exp:         map[string]uint64{"BTC-USDT-SWAP": 1}, expStates: map[string]instrumentTradingState{"BTC-USDT-SWAP": {continuousTradingSwitchTime: switchTime}}, expGenerations: map[string]uint64{"BTC-USDT-SWAP": 0},
+			expHoldings:   map[typedInstrumentID]uint64{{instTypeSwap, "BTC-USDT-SWAP"}: 0},
+			expTypeStates: map[typedInstrumentID]instrumentTradingState{{instTypeSwap, "BTC-USDT-SWAP"}: {continuousTradingSwitchTime: switchTime}},
 		},
 		{
 			name: "a margin instrument's continuous trading switch follows its listing time", cached: map[string]uint64{},
 			instruments: []InstrumentResponse{{InstrumentType: instTypeMargin, InstrumentID: mainPair, InstrumentIDCode: 1, State: instrumentStatePreOpen, ListTime: types.Time(switchTime.Add(-time.Hour)), ContinuousTradingSwitchTime: types.Time(switchTime)}},
 			exp:         map[string]uint64{"BTC-USDT": 1}, expStates: map[string]instrumentTradingState{"BTC-USDT": {preOpen: true, continuousTradingSwitchTime: switchTime}}, expGenerations: map[string]uint64{"BTC-USDT": 0},
+			expHoldings:   map[typedInstrumentID]uint64{{instTypeMargin, "BTC-USDT"}: 0},
+			expTypeStates: map[typedInstrumentID]instrumentTradingState{{instTypeMargin, "BTC-USDT"}: {preOpen: true, continuousTradingSwitchTime: switchTime}},
 		},
 		{
 			name: "an option's listing time is not its switch to continuous trading", cached: map[string]uint64{},
 			instruments: []InstrumentResponse{{InstrumentType: instTypeOption, InstrumentID: websocketOptionPair, InstrumentIDCode: 1, State: instrumentStatePreOpen, ListTime: types.Time(switchTime)}},
 			exp:         map[string]uint64{"BTC-USD-261127-71000-P": 1}, expStates: map[string]instrumentTradingState{"BTC-USD-261127-71000-P": preOpen}, expGenerations: map[string]uint64{"BTC-USD-261127-71000-P": 0},
+			expHoldings:   map[typedInstrumentID]uint64{{instTypeOption, "BTC-USD-261127-71000-P"}: 0},
+			expTypeStates: map[typedInstrumentID]instrumentTradingState{{instTypeOption, "BTC-USD-261127-71000-P"}: preOpen},
 		},
 		{
 			name: "an instrument set since is left alone", cached: map[string]uint64{"BTC-USDT": 72}, states: map[string]instrumentTradingState{"BTC-USDT": preOpen}, generations: map[string]uint64{"BTC-USDT": 2}, generation: 1,
@@ -14794,19 +15835,119 @@ func TestCacheInstrumentsLocked(t *testing.T) {
 			exp:         map[string]uint64{"BTC-USDT": 72}, expStates: map[string]instrumentTradingState{"BTC-USDT": preOpen}, expGenerations: map[string]uint64{"BTC-USDT": 2},
 		},
 		{
+			name: "a listing older than another type's push records that its type holds the instrument", cached: map[string]uint64{"BTC-USDT": 72}, states: map[string]instrumentTradingState{"BTC-USDT": preOpen},
+			generations: map[string]uint64{"BTC-USDT": 2}, holdings: map[typedInstrumentID]uint64{{instTypeMargin, "BTC-USDT"}: 2}, typeStates: map[typedInstrumentID]instrumentTradingState{{instTypeMargin, "BTC-USDT"}: preOpen}, generation: 1,
+			instruments: []InstrumentResponse{{InstrumentType: instTypeSpot, InstrumentID: mainPair, InstrumentIDCode: 31, State: instrumentStateLive}},
+			exp:         map[string]uint64{"BTC-USDT": 72}, expStates: map[string]instrumentTradingState{"BTC-USDT": preOpen}, expGenerations: map[string]uint64{"BTC-USDT": 2},
+			expHoldings:   map[typedInstrumentID]uint64{{instTypeMargin, "BTC-USDT"}: 2, {instTypeSpot, "BTC-USDT"}: 1},
+			expTypeStates: map[typedInstrumentID]instrumentTradingState{{instTypeMargin, "BTC-USDT"}: preOpen},
+		},
+		{
+			name: "a type's older listing leaves its later holding", cached: map[string]uint64{"BTC-USDT": 72}, states: map[string]instrumentTradingState{"BTC-USDT": preOpen},
+			generations: map[string]uint64{"BTC-USDT": 3}, holdings: map[typedInstrumentID]uint64{{instTypeSpot, "BTC-USDT"}: 3}, typeStates: map[typedInstrumentID]instrumentTradingState{{instTypeSpot, "BTC-USDT"}: preOpen}, generation: 2,
+			instruments: []InstrumentResponse{{InstrumentType: instTypeSpot, InstrumentID: mainPair, InstrumentIDCode: 31, State: instrumentStateLive}},
+			exp:         map[string]uint64{"BTC-USDT": 72}, expStates: map[string]instrumentTradingState{"BTC-USDT": preOpen}, expGenerations: map[string]uint64{"BTC-USDT": 3},
+			expHoldings:   map[typedInstrumentID]uint64{{instTypeSpot, "BTC-USDT"}: 3},
+			expTypeStates: map[typedInstrumentID]instrumentTradingState{{instTypeSpot, "BTC-USDT"}: preOpen},
+		},
+		{
 			name: "an instrument set before is replaced", cached: map[string]uint64{"BTC-USDT": 72}, states: map[string]instrumentTradingState{"BTC-USDT": preOpen}, generations: map[string]uint64{"BTC-USDT": 1}, generation: 1,
 			instruments: []InstrumentResponse{{InstrumentID: mainPair, InstrumentIDCode: 31, State: instrumentStateLive}},
 			exp:         map[string]uint64{"BTC-USDT": 31}, expStates: map[string]instrumentTradingState{}, expGenerations: map[string]uint64{"BTC-USDT": 1},
+		},
+		{
+			name: "an instrument of a type the wrapper does not list holds nothing", cached: map[string]uint64{},
+			instruments: []InstrumentResponse{{InstrumentType: instTypeEvents, InstrumentID: eventContract, InstrumentIDCode: 1, State: instrumentStatePreOpen}},
+			exp:         map[string]uint64{eventContract.String(): 1}, expStates: map[string]instrumentTradingState{eventContract.String(): preOpen}, expGenerations: map[string]uint64{eventContract.String(): 0},
+		},
+		{
+			name: "an expired instrument no longer held drops its state", cached: map[string]uint64{}, states: map[string]instrumentTradingState{"BTC-USDT": preOpen}, generations: map[string]uint64{"BTC-USDT": 1},
+			holdings: map[typedInstrumentID]uint64{{instTypeSpot, "BTC-USDT"}: 1}, typeStates: map[typedInstrumentID]instrumentTradingState{{instTypeSpot, "BTC-USDT"}: preOpen}, generation: 2,
+			instruments: []InstrumentResponse{{InstrumentType: instTypeSpot, InstrumentID: mainPair, State: instrumentStateExpired}},
+			exp:         map[string]uint64{}, expStates: map[string]instrumentTradingState{}, expGenerations: map[string]uint64{"BTC-USDT": 2},
+			expHoldings: map[typedInstrumentID]uint64{}, expTypeStates: map[typedInstrumentID]instrumentTradingState{}, expReleases: map[typedInstrumentID]uint64{{instTypeSpot, "BTC-USDT"}: 2},
+		},
+		{
+			name: "an expired instrument leaves the state another type holds and sets the code", cached: map[string]uint64{"BTC-USDT": 31}, states: map[string]instrumentTradingState{"BTC-USDT": preOpen}, generations: map[string]uint64{"BTC-USDT": 1},
+			holdings: map[typedInstrumentID]uint64{{instTypeSpot, "BTC-USDT"}: 1, {instTypeMargin, "BTC-USDT"}: 1}, typeStates: map[typedInstrumentID]instrumentTradingState{{instTypeSpot, "BTC-USDT"}: preOpen, {instTypeMargin, "BTC-USDT"}: preOpen}, generation: 2,
+			instruments: []InstrumentResponse{{InstrumentType: instTypeMargin, InstrumentID: mainPair, InstrumentIDCode: 72, State: instrumentStateExpired}},
+			exp:         map[string]uint64{"BTC-USDT": 72}, expStates: map[string]instrumentTradingState{"BTC-USDT": preOpen}, expGenerations: map[string]uint64{"BTC-USDT": 2},
+			expHoldings: map[typedInstrumentID]uint64{{instTypeSpot, "BTC-USDT"}: 1}, expTypeStates: map[typedInstrumentID]instrumentTradingState{{instTypeSpot, "BTC-USDT"}: preOpen}, expReleases: map[typedInstrumentID]uint64{{instTypeMargin, "BTC-USDT"}: 2},
+		},
+		{
+			name: "an expired type's state gives way to the state of the type still holding the instrument", cached: map[string]uint64{"BTC-USDT": 31}, states: map[string]instrumentTradingState{"BTC-USDT": preOpen}, generations: map[string]uint64{"BTC-USDT": 2},
+			holdings: map[typedInstrumentID]uint64{{instTypeSpot, "BTC-USDT"}: 1, {instTypeMargin, "BTC-USDT"}: 2}, typeStates: map[typedInstrumentID]instrumentTradingState{{instTypeMargin, "BTC-USDT"}: preOpen}, generation: 3,
+			instruments: []InstrumentResponse{{InstrumentType: instTypeMargin, InstrumentID: mainPair, InstrumentIDCode: 31, State: instrumentStateExpired}},
+			exp:         map[string]uint64{"BTC-USDT": 31}, expStates: map[string]instrumentTradingState{}, expGenerations: map[string]uint64{"BTC-USDT": 3},
+			expHoldings: map[typedInstrumentID]uint64{{instTypeSpot, "BTC-USDT"}: 1}, expTypeStates: map[typedInstrumentID]instrumentTradingState{}, expReleases: map[typedInstrumentID]uint64{{instTypeMargin, "BTC-USDT"}: 3},
+		},
+		{
+			name: "a type's later report without a state drops its earlier one", cached: map[string]uint64{"BTC-USDT": 31}, states: map[string]instrumentTradingState{"BTC-USDT": preOpen}, generations: map[string]uint64{"BTC-USDT": 1},
+			holdings: map[typedInstrumentID]uint64{{instTypeSpot, "BTC-USDT"}: 1}, typeStates: map[typedInstrumentID]instrumentTradingState{{instTypeSpot, "BTC-USDT"}: preOpen}, generation: 2,
+			instruments: []InstrumentResponse{{InstrumentType: instTypeSpot, InstrumentID: mainPair, InstrumentIDCode: 31, State: instrumentStateLive}},
+			exp:         map[string]uint64{"BTC-USDT": 31}, expStates: map[string]instrumentTradingState{}, expGenerations: map[string]uint64{"BTC-USDT": 2},
+			expHoldings: map[typedInstrumentID]uint64{{instTypeSpot, "BTC-USDT"}: 2}, expTypeStates: map[typedInstrumentID]instrumentTradingState{},
+		},
+		{
+			name: "the type which held the instrument latest sets its state", cached: map[string]uint64{"BTC-USDT": 31}, states: map[string]instrumentTradingState{"BTC-USDT": preOpen}, generations: map[string]uint64{"BTC-USDT": 1},
+			holdings: map[typedInstrumentID]uint64{{instTypeSpot, "BTC-USDT"}: 1}, typeStates: map[typedInstrumentID]instrumentTradingState{{instTypeSpot, "BTC-USDT"}: preOpen}, generation: 2,
+			instruments: []InstrumentResponse{{InstrumentType: instTypeMargin, InstrumentID: mainPair, InstrumentIDCode: 31, State: instrumentStateLive}},
+			exp:         map[string]uint64{"BTC-USDT": 31}, expStates: map[string]instrumentTradingState{}, expGenerations: map[string]uint64{"BTC-USDT": 2},
+			expHoldings: map[typedInstrumentID]uint64{{instTypeSpot, "BTC-USDT"}: 1, {instTypeMargin, "BTC-USDT"}: 2}, expTypeStates: map[typedInstrumentID]instrumentTradingState{{instTypeSpot, "BTC-USDT"}: preOpen},
+		},
+		{
+			name: "an instrument its type expired since is skipped", cached: map[string]uint64{"BTC-USDT": 72}, states: map[string]instrumentTradingState{}, generations: map[string]uint64{"BTC-USDT": 3},
+			releases: map[typedInstrumentID]uint64{{instTypeSpot, "BTC-USDT"}: 3}, generation: 2,
+			instruments: []InstrumentResponse{{InstrumentType: instTypeSpot, InstrumentID: mainPair, InstrumentIDCode: 31, State: instrumentStatePreOpen}},
+			exp:         map[string]uint64{"BTC-USDT": 72}, expStates: map[string]instrumentTradingState{}, expGenerations: map[string]uint64{"BTC-USDT": 3},
+			expReleases: map[typedInstrumentID]uint64{{instTypeSpot, "BTC-USDT"}: 3},
+		},
+		{
+			name: "an instrument another type expired since is held with its state", cached: map[string]uint64{"BTC-USDT": 72}, states: map[string]instrumentTradingState{}, generations: map[string]uint64{"BTC-USDT": 3},
+			releases: map[typedInstrumentID]uint64{{instTypeSpot, "BTC-USDT"}: 3}, generation: 2,
+			instruments: []InstrumentResponse{{InstrumentType: instTypeMargin, InstrumentID: mainPair, InstrumentIDCode: 31, State: instrumentStatePreOpen}},
+			exp:         map[string]uint64{"BTC-USDT": 72}, expStates: map[string]instrumentTradingState{"BTC-USDT": preOpen}, expGenerations: map[string]uint64{"BTC-USDT": 3},
+			expHoldings: map[typedInstrumentID]uint64{{instTypeMargin, "BTC-USDT"}: 2}, expTypeStates: map[typedInstrumentID]instrumentTradingState{{instTypeMargin, "BTC-USDT"}: preOpen}, expReleases: map[typedInstrumentID]uint64{{instTypeSpot, "BTC-USDT"}: 3},
+		},
+		{
+			name: "an instrument its type lists after expiring it is held again", cached: map[string]uint64{}, states: map[string]instrumentTradingState{}, generations: map[string]uint64{"BTC-USDT": 2},
+			releases: map[typedInstrumentID]uint64{{instTypeSpot, "BTC-USDT"}: 2}, generation: 3,
+			instruments: []InstrumentResponse{{InstrumentType: instTypeSpot, InstrumentID: mainPair, InstrumentIDCode: 31, State: instrumentStatePreOpen}},
+			exp:         map[string]uint64{"BTC-USDT": 31}, expStates: map[string]instrumentTradingState{"BTC-USDT": preOpen}, expGenerations: map[string]uint64{"BTC-USDT": 3},
+			expHoldings: map[typedInstrumentID]uint64{{instTypeSpot, "BTC-USDT"}: 3}, expTypeStates: map[typedInstrumentID]instrumentTradingState{{instTypeSpot, "BTC-USDT"}: preOpen}, expReleases: map[typedInstrumentID]uint64{},
+		},
+		{
+			name: "an expired instrument of a type the wrapper does not list drops its state", cached: map[string]uint64{}, states: map[string]instrumentTradingState{eventContract.String(): preOpen},
+			generations: map[string]uint64{eventContract.String(): 1}, generation: 2,
+			instruments: []InstrumentResponse{{InstrumentType: instTypeEvents, InstrumentID: eventContract, State: instrumentStateExpired}},
+			exp:         map[string]uint64{}, expStates: map[string]instrumentTradingState{}, expGenerations: map[string]uint64{eventContract.String(): 2},
+		},
+		{
+			name: "an expired instrument of a type the wrapper does not list drops its state whatever switch time it reports", cached: map[string]uint64{},
+			states: map[string]instrumentTradingState{eventContract.String(): preOpen}, generations: map[string]uint64{eventContract.String(): 1}, generation: 2,
+			instruments: []InstrumentResponse{{InstrumentType: instTypeEvents, InstrumentID: eventContract, State: instrumentStateExpired, ContinuousTradingSwitchTime: types.Time(switchTime)}},
+			exp:         map[string]uint64{}, expStates: map[string]instrumentTradingState{}, expGenerations: map[string]uint64{eventContract.String(): 2},
+		},
+		{
+			name: "an expiry older than the type's later hold leaves it", cached: map[string]uint64{}, states: map[string]instrumentTradingState{"BTC-USDT": preOpen}, generations: map[string]uint64{"BTC-USDT": 3},
+			holdings: map[typedInstrumentID]uint64{{instTypeSpot, "BTC-USDT"}: 3}, typeStates: map[typedInstrumentID]instrumentTradingState{{instTypeSpot, "BTC-USDT"}: preOpen}, generation: 2,
+			instruments: []InstrumentResponse{{InstrumentType: instTypeSpot, InstrumentID: mainPair, State: instrumentStateExpired}},
+			exp:         map[string]uint64{}, expStates: map[string]instrumentTradingState{"BTC-USDT": preOpen}, expGenerations: map[string]uint64{"BTC-USDT": 3},
+			expHoldings: map[typedInstrumentID]uint64{{instTypeSpot, "BTC-USDT"}: 3}, expTypeStates: map[typedInstrumentID]instrumentTradingState{{instTypeSpot, "BTC-USDT"}: preOpen},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			ex := new(Exchange)
-			ex.instrumentIDCodeMap, ex.instrumentTradingStates, ex.instrumentGenerations = tc.cached, tc.states, tc.generations
+			ex.instrumentIDCodeMap, ex.instrumentTradingStates, ex.instrumentGenerations, ex.instrumentTypeGenerations = tc.cached, tc.states, tc.generations, tc.holdings
+			ex.instrumentTypeStates, ex.instrumentTypeReleases = tc.typeStates, tc.releases
 			ex.cacheInstrumentsLocked(tc.instruments, tc.generation)
 			assert.Equal(t, tc.exp, ex.instrumentIDCodeMap, "cacheInstrumentsLocked should upsert each code and drop null ones")
 			assert.Equal(t, tc.expStates, ex.instrumentTradingStates, "cacheInstrumentsLocked should track each pre-open state")
 			assert.Equal(t, tc.expGenerations, ex.instrumentGenerations, "cacheInstrumentsLocked should record the listing or push which set each instrument")
+			assert.Equal(t, tc.expHoldings, ex.instrumentTypeGenerations, "cacheInstrumentsLocked should record the latest listing or push of each type which holds each instrument")
+			assert.Equal(t, tc.expTypeStates, ex.instrumentTypeStates, "cacheInstrumentsLocked should record the trading state each type which holds an instrument reported")
+			assert.Equal(t, tc.expReleases, ex.instrumentTypeReleases, "cacheInstrumentsLocked should record the latest expiry of each instrument by each type")
 		})
 	}
 }
@@ -15641,6 +16782,15 @@ func TestWebsocketModifyOrder(t *testing.T) {
 			RiskManagementModes: order.RiskManagementModes{TakeProfit: order.RiskManagement{Price: -1}},
 		})
 		assert.ErrorIs(t, err, errAttachedOrderUnsupported, "a spread order's take profit should fail before any request transmits")
+
+		for _, m := range []*order.Modify{
+			{Exchange: e.Name, Pair: mainPair, AssetType: asset.Spot, OrderID: "1234", Amount: 1, NewClientOrderID: "new1"},
+			{Exchange: e.Name, Pair: mainPair, AssetType: asset.Spot, OrderID: "1234", Amount: 1, SlippageTolerance: 0.01},
+			{Exchange: e.Name, Pair: spreadPair, AssetType: asset.Spread, OrderID: "1234", Price: -2, NewClientOrderID: "new1"},
+		} {
+			_, err = e.WebsocketModifyOrder(t.Context(), m)
+			assert.ErrorIsf(t, err, errAmendmentFieldUnsupported, "a %s change OKX has no field for should fail before any request transmits", m.AssetType)
+		}
 	})
 
 	t.Run("amends a spread order's size alone, leaving its price", func(t *testing.T) {
@@ -16036,6 +17186,21 @@ func TestOrderMethodTransports(t *testing.T) {
 
 func TestWebsocketSubmitOrders(t *testing.T) {
 	t.Parallel()
+
+	t.Run("live", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
+		testexch.SetupWebsocket(t, e)
+		_, err := e.getInstrumentsForAsset(t.Context(), asset.Spot)
+		require.NoError(t, err, "getInstrumentsForAsset must not error")
+		resp, err := e.WebsocketSubmitOrders(request.WithVerbose(t.Context()), []*order.Submit{{
+			Exchange: e.Name, Pair: mainPair, AssetType: asset.Spot, Side: order.Buy, Type: order.Limit, TimeInForce: order.PostOnly, Amount: 0.0001, Price: 20000,
+		}})
+		require.NoError(t, err, "WebsocketSubmitOrders must not error")
+		require.Len(t, resp, 1, "WebsocketSubmitOrders must return a response for the order")
+		assert.NotEmpty(t, resp[0].OrderID, "WebsocketSubmitOrders should return the placed order's ID")
+	})
+
 	e := new(Exchange)
 	require.NoError(t, testexch.Setup(e), "Test instance Setup must not error")
 
@@ -16765,6 +17930,30 @@ func TestWebsocketCancelAllOrders(t *testing.T) {
 		}
 	})
 
+	t.Run("names the trigger orders a time in force selects", func(t *testing.T) {
+		t.Parallel()
+		book := &pendingBook{
+			ordinary: []map[string]string{{"instType": "SPOT", "instId": "BTC-USDT", "ordId": "1001", "ordType": orderIOC, "side": "buy"}},
+			algo: []map[string]string{
+				{"instType": "SPOT", "instId": "BTC-USDT", "algoId": "2001", "ordType": orderTrigger, "side": "buy", "advanceOrdType": orderIOC},
+				{"instType": "SPOT", "instId": "BTC-USDT", "algoId": "2002", "ordType": orderTrigger, "side": "buy", "advanceOrdType": orderFOK},
+			},
+		}
+		ex := newMockWebsocketExchange(t, book.rest(t), book.websocket(t))
+		resp, err := ex.WebsocketCancelAllOrders(t.Context(), &order.Cancel{AssetType: asset.Spot, Pair: mainPair, TimeInForce: order.ImmediateOrCancel})
+		require.ErrorIs(t, err, errWebsocketAlgoCancelUnsupported, "WebsocketCancelAllOrders must report the trigger orders it leaves open")
+		assert.ErrorContains(t, err, "2001", "the error should name the trigger order placed with the time in force")
+		assert.NotContains(t, err.Error(), "2002", "the error should not name a trigger order placed with another time in force")
+		assert.Equal(t, map[string]string{"1001": order.PendingCancel.String()}, resp.Status, "the ordinary orders should still be cancelled")
+		listings, cancelled, algoBatches := book.sent()
+		assert.Equal(t, []string{"1001"}, cancelled, "the ordinary orders should be cancelled over the websocket")
+		assert.Empty(t, algoBatches, "no algo order should be cancelled over REST")
+		assert.Equal(t, []string{
+			"/trade/orders-pending instId=BTC-USDT&instType=SPOT&ordType=ioc%2Coptimal_limit_ioc",
+			"/trade/orders-algo-pending instId=BTC-USDT&instType=SPOT&ordType=trigger",
+		}, listings, "WebsocketCancelAllOrders should list the trigger orders beside the ordinary orders")
+	})
+
 	t.Run("leaves orders listed for another instrument type", func(t *testing.T) {
 		t.Parallel()
 		book := &pendingBook{}
@@ -17072,7 +18261,7 @@ func TestSpreadOrdersUseRESTWithAuthenticatedWebsocket(t *testing.T) {
 	assert.Empty(t, wsOps, "no spread operation should be sent over the websocket")
 }
 
-func TestPendingOrderPagersStopOnARepeatedPage(t *testing.T) {
+func TestPendingOrderPagersStopOnARepeatedPage(t *testing.T) { //nolint:tparallel // The cases share the mock server, whose listing counts the checks after them total
 	t.Parallel()
 	page := make([]map[string]string, 0, orderListPageSize)
 	algoPage := make([]map[string]string, 0, orderListPageSize)
@@ -17138,9 +18327,11 @@ func TestPendingOrderPagersStopOnARepeatedPage(t *testing.T) {
 		{a: asset.Spot, orders: 2 * orderListPageSize, err: errListingStalled},
 		{a: asset.Spread, orders: orderListPageSize},
 	} {
-		active, err := e.GetActiveOrders(ctx, &order.MultiOrderRequest{AssetType: tc.a, Type: order.AnyType, Side: order.AnySide})
-		require.ErrorIsf(t, err, tc.err, "GetActiveOrders must stop at a repeated page for %s", tc.a)
-		assert.Lenf(t, active, tc.orders, "GetActiveOrders should keep each repeated page once for %s", tc.a)
+		t.Run("GetActiveOrders for "+tc.a.String(), func(t *testing.T) {
+			active, err := e.GetActiveOrders(ctx, &order.MultiOrderRequest{AssetType: tc.a, Type: order.AnyType, Side: order.AnySide})
+			require.ErrorIsf(t, err, tc.err, "GetActiveOrders must stop at a repeated page for %s", tc.a)
+			assert.Lenf(t, active, tc.orders, "GetActiveOrders should keep each repeated page once for %s", tc.a)
+		})
 	}
 	_, err := e.CancelAllOrders(ctx, &order.Cancel{AssetType: asset.Spot})
 	require.ErrorIs(t, err, errListingStalled, "CancelAllOrders must stop at a repeated page and report the listing incomplete")
@@ -17807,7 +18998,7 @@ func TestAlgoOrderDetail(t *testing.T) {
 	}
 	detail := func(edit func(*order.Detail)) *order.Detail {
 		d := &order.Detail{
-			Amount: 2, Exchange: e.Name, OrderID: "1", ClientOrderID: "client1", Side: order.Buy, Type: order.Trigger, Pair: mainPair, AssetType: asset.Margin,
+			Amount: 2, RemainingAmount: 2, Exchange: e.Name, OrderID: "1", ClientOrderID: "client1", Side: order.Buy, Type: order.Trigger, Pair: mainPair, AssetType: asset.Margin,
 			Status: order.Active, ReduceOnly: true, Leverage: 3, Price: 49000, TriggerPrice: 50000, Date: time.UnixMilli(1795409000000), LastUpdated: time.UnixMilli(1795409001000),
 		}
 		if edit != nil {
@@ -17826,7 +19017,7 @@ func TestAlgoOrderDetail(t *testing.T) {
 		{
 			name: "spot trailing stop buy", algo: algo(func(a *AlgoOrderResponse) { a.OrderType, a.ActivePrice = orderMoveOrderStop, 51000 }), a: asset.Spot,
 			exp: detail(func(d *order.Detail) {
-				d.Type, d.AssetType, d.Amount, d.QuoteAmount, d.Price, d.TriggerPrice = order.TrailingStop, asset.Spot, 0, 2, 0, 51000
+				d.Type, d.AssetType, d.Amount, d.RemainingAmount, d.QuoteAmount, d.Price, d.TriggerPrice = order.TrailingStop, asset.Spot, 0, 0, 2, 0, 51000
 			}),
 		},
 		{
@@ -17855,7 +19046,7 @@ func TestAlgoOrderDetail(t *testing.T) {
 				a.OrderType, a.StopLossTriggerPrice, a.StopLossOrderPrice, a.TakeProfitTriggerPrice, a.TakeProfitOrderPrice = orderConditional, 55000, -1, 45000, 44900
 			}),
 			exp: detail(func(d *order.Detail) {
-				d.Type, d.AssetType, d.Amount, d.QuoteAmount, d.Price, d.TriggerPrice = order.ConditionalStop, asset.Spot, 0, 2, -1, 55000
+				d.Type, d.AssetType, d.Amount, d.RemainingAmount, d.QuoteAmount, d.Price, d.TriggerPrice = order.ConditionalStop, asset.Spot, 0, 0, 2, -1, 55000
 			}),
 		},
 		{
@@ -17865,7 +19056,7 @@ func TestAlgoOrderDetail(t *testing.T) {
 				a.StopLossTriggerPrice, a.StopLossOrderPrice, a.TakeProfitTriggerPrice, a.TakeProfitOrderPrice = 55000, 55100, 45000, -1
 			}),
 			exp: detail(func(d *order.Detail) {
-				d.Type, d.AssetType, d.Status, d.Amount, d.QuoteAmount, d.Price, d.TriggerPrice = order.ConditionalStop, asset.Spot, order.Closed, 0, 2, -1, 45000
+				d.Type, d.AssetType, d.Status, d.Amount, d.RemainingAmount, d.QuoteAmount, d.Price, d.TriggerPrice = order.ConditionalStop, asset.Spot, order.Closed, 0, 0, 2, -1, 45000
 			}),
 		},
 		{name: "unknown order type", algo: algo(func(a *AlgoOrderResponse) { a.OrderType = orderSmartIceberg }), a: asset.Spot, err: order.ErrTypeIsInvalid},

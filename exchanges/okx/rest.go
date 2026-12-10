@@ -35,13 +35,26 @@ type Exchange struct {
 	instrumentTradingStates map[string]instrumentTradingState
 	// instrumentGeneration counts the instrument listings requested and the
 	// instruments channel pushes cached. instrumentGenerations holds the count
-	// of the listing or push which last set each instrument, and
+	// of the listing or push which last set each instrument's ID code, and the
+	// trading state of an instrument of a type the wrapper does not list, and
 	// instrumentListGenerations of the listing which last set each instrument
 	// type's list, so neither a listing requested before a push nor an older
-	// listing replaces what a newer one set.
+	// listing replaces what a newer one set. instrumentTypeGenerations holds
+	// the count of the latest listing or push of each listed instrument type
+	// which held each instrument, until a listing omits it or a push marks it
+	// expired, and instrumentTypeStates the trading state it reported, so an
+	// instrument's trading state is the one reported by the type which held it
+	// latest, and is dropped once no type holds it. instrumentTypeReleases
+	// holds the count of the latest listing or push of each listed instrument
+	// type which marked each instrument expired, so the type's listings
+	// requested before it neither hold the instrument again nor set its state,
+	// until a later listing of the type supersedes it.
 	instrumentGeneration      uint64
 	instrumentGenerations     map[string]uint64
 	instrumentListGenerations map[string]uint64
+	instrumentTypeGenerations map[typedInstrumentID]uint64
+	instrumentTypeStates      map[typedInstrumentID]instrumentTradingState
+	instrumentTypeReleases    map[typedInstrumentID]uint64
 	// accountPositionModes caches each account's contract position mode, and
 	// accountLevels its account level, by API key: the mode decides the
 	// placement of futures and perpetual swap orders, the level whether a cross
@@ -74,10 +87,19 @@ type Exchange struct {
 	// subscriptionRequests holds the websocket subscribe and unsubscribe
 	// requests sent until their outcome is tracked
 	subscriptionRequests subscriptionRequests
+	// subscriptionTurns gives the subscribe and unsubscribe operations on each
+	// websocket connection, and the decisions to track subscriptions on one,
+	// their turn
+	subscriptionTurns subscriptionTurns
 	// orderBookStates orders the pushes applied to each websocket order book and
 	// holds the channel each was loaded from and the recoveries waiting for a
 	// push of their channel
 	orderBookStates orderBookStates
+	// spreads holds the currencies of each spread whose listing was read, by
+	// spread ID, as a spread candle gives its volume in the spread's size
+	// currency
+	spreadsMu sync.RWMutex
+	spreads   map[string]spreadCurrencies
 }
 
 const baseURL = "https://www.okx.com/"

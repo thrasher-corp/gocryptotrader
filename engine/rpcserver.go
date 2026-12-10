@@ -1412,6 +1412,10 @@ func (s *RPCServer) CancelAllOrders(ctx context.Context, r *gctrpc.CancelAllOrde
 	if err != nil {
 		return nil, err
 	}
+	// checkParams checks a single asset is enabled, so a wildcard would reach disabled assets
+	if !a.IsValid() {
+		return nil, fmt.Errorf("%w: %s", asset.ErrNotSupported, a)
+	}
 
 	exch, err := s.GetExchangeByName(r.Exchange)
 	if err != nil {

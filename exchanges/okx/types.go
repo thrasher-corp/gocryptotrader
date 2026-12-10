@@ -431,6 +431,7 @@ type ResultResponse struct {
 	StatusMessage string `json:"sMsg"`
 }
 
+// Error returns the row's status error, nil when it succeeded
 func (r *ResultResponse) Error() error {
 	return getStatusError(r.StatusCode, r.StatusMessage)
 }
@@ -596,8 +597,8 @@ type EstimatedCompleteTime time.Time
 // estCompleteTime. The hour slot is the non-zero-padded 12-hour form.
 const estCompleteTimeLayout = "01/02/2006, 3:04:05 PM"
 
-// estCompleteTimeLocation holds the UTC+8 location the endpoint documents.
-var estCompleteTimeLocation = time.FixedZone("UTC+8", 8*60*60)
+// utc8Location is the UTC+8 zone OKX dates its records in
+var utc8Location = time.FixedZone("UTC+8", 8*60*60)
 
 // UnmarshalJSON deserialises the documented wall-clock format, tolerating the
 // null and empty values the endpoint returns when no estimate is available.
@@ -609,7 +610,7 @@ func (t *EstimatedCompleteTime) UnmarshalJSON(data []byte) error {
 	if value == "" || value == "null" {
 		return nil
 	}
-	parsed, err := time.ParseInLocation(estCompleteTimeLayout, value, estCompleteTimeLocation)
+	parsed, err := time.ParseInLocation(estCompleteTimeLayout, value, utc8Location)
 	if err != nil {
 		return fmt.Errorf("%w error parsing %q into estCompleteTime: %w", types.ErrInvalidTimestampFormat, value, err)
 	}

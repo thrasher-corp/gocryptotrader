@@ -1,6 +1,7 @@
 package trade
 
 import (
+	"os"
 	"slices"
 	"sync"
 	"testing"
@@ -17,6 +18,12 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/kline"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
 )
+
+func TestMain(m *testing.M) {
+	// The processor empties the buffer the tests read on each tick
+	BufferProcessorIntervalTime = time.Hour
+	os.Exit(m.Run())
+}
 
 func TestAddTradesToBuffer(t *testing.T) {
 	t.Parallel()
@@ -271,6 +278,69 @@ func TestConvertTradesToCandles(t *testing.T) {
 			assert.Truef(t, candles.Candles[i].Time.Equal(trades[i].Timestamp), "candle %d should be for %s", i, trades[i].Timestamp)
 		}
 	})
+
+	spread := currency.NewPairWithDelimiter("BTC-USDT", "BTC-USDT-SWAP", "_")
+	for _, tc := range []struct {
+		name   string
+		prices []float64
+		exp    kline.Candle
+	}{
+		{name: "spread trades keep their negative prices", prices: []float64{-46, -50, -40}, exp: kline.Candle{Open: -46, High: -40, Low: -50, Close: -40, Volume: 3}},
+		{name: "spread trade at a zero price is the low", prices: []float64{0, 5, 3}, exp: kline.Candle{Open: 0, High: 5, Low: 0, Close: 3, Volume: 3}},
+		{name: "spread trade at a zero price is the high", prices: []float64{-2, 0, -1}, exp: kline.Candle{Open: -2, High: 0, Low: -2, Close: -1, Volume: 3}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			trades := make([]Data, len(tc.prices))
+			for i, price := range tc.prices {
+				trades[i] = Data{Timestamp: startDate.Add(time.Duration(i) * time.Second), Exchange: "test!", CurrencyPair: spread, AssetType: asset.Spread, Price: price, Amount: 1}
+			}
+			candles, err := ConvertTradesToCandles(kline.FifteenSecond, trades...)
+			require.NoError(t, err, "ConvertTradesToCandles must not error")
+			require.Len(t, candles.Candles, 1, "ConvertTradesToCandles must return one candle for trades within its interval")
+			got := candles.Candles[0]
+			assert.Truef(t, got.Time.Equal(startDate), "ConvertTradesToCandles should return the candle for %s", startDate)
+			tc.exp.Time = got.Time
+			assert.Equal(t, tc.exp, got, "ConvertTradesToCandles should classify the candle from the trades' prices")
+		})
+	}
+}
+
+func TestClassifyOHLCV(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2020, 1, 1, 1, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name    string
+		a       asset.Item
+		prices  []float64
+		amounts []float64
+		offsets []time.Duration
+		exp     kline.Candle
+	}{
+		{name: "option combo trades keep their negative prices", a: asset.OptionCombo, prices: []float64{-0.5, -0.25, -1}, exp: kline.Candle{Open: -0.5, High: -0.25, Low: -1, Close: -1, Volume: 3}},
+		{name: "a lone spread trade is the whole candle", a: asset.Spread, prices: []float64{-7}, exp: kline.Candle{Open: -7, High: -7, Low: -7, Close: -7, Volume: 1}},
+		{name: "spread trade's negative amount adds to the volume", a: asset.Spread, prices: []float64{-3, -4, -5}, amounts: []float64{1, -2, 1}, exp: kline.Candle{Open: -3, High: -3, Low: -5, Close: -5, Volume: 4}},
+		{name: "spot sell's negative price is its price", a: asset.Spot, prices: []float64{-100, 110, -105}, exp: kline.Candle{Open: 100, High: 110, Low: 100, Close: 105, Volume: 3}},
+		{name: "spot sell's negative amount adds to the volume", a: asset.Spot, prices: []float64{100, 120, 90}, amounts: []float64{1, -2, 1}, exp: kline.Candle{Open: 100, High: 120, Low: 90, Close: 90, Volume: 4}},
+		{name: "trades out of time order open and close by time", a: asset.Spot, prices: []float64{90, 100, 120}, offsets: []time.Duration{2 * time.Second, 0, time.Second}, exp: kline.Candle{Open: 100, High: 120, Low: 90, Close: 90, Volume: 3}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			trades := make([]Data, len(tc.prices))
+			for i, price := range tc.prices {
+				amount, offset := 1.0, time.Duration(i)*time.Second
+				if tc.amounts != nil {
+					amount = tc.amounts[i]
+				}
+				if tc.offsets != nil {
+					offset = tc.offsets[i]
+				}
+				trades[i] = Data{Timestamp: start.Add(offset), Exchange: "test!", CurrencyPair: currency.NewBTCUSD(), AssetType: tc.a, Price: price, Amount: amount}
+			}
+			tc.exp.Time = start
+			assert.Equal(t, tc.exp, classifyOHLCV(start, trades...), "classifyOHLCV should classify the candle from the trades' prices and amounts in time order")
+		})
+	}
 }
 
 func TestShutdown(t *testing.T) {

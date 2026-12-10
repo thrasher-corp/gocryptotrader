@@ -103,7 +103,8 @@ func TestWebsocketControlLimiter(t *testing.T) {
 		}
 		assert.Equal(t, start, time.Now(), "a connection should log in and subscribe without waiting")
 		sent := 20
-		for time.Since(start) < time.Hour {
+		// A limiter that stops pacing never advances the fake clock, so the count bounds the loop too
+		for sent <= 480 && time.Since(start) < time.Hour {
 			ctx, cancel := context.WithDeadline(t.Context(), start.Add(time.Hour))
 			err := limiter.RateLimit(ctx)
 			cancel()

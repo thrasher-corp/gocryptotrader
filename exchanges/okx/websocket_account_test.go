@@ -2,6 +2,7 @@ package okx
 
 import (
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -9,6 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/currency"
+	"github.com/thrasher-corp/gocryptotrader/dispatch"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
 	"github.com/thrasher-corp/gocryptotrader/exchange/websocket"
@@ -17,6 +19,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/kline"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/trade"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
@@ -286,6 +289,37 @@ func TestWebsocketProcessAccount(t *testing.T) {
 		stored, err := ex.Accounts.SubAccounts(creds, asset.Spot)
 		require.NoError(t, err, "SubAccounts must not error")
 		assert.Equal(t, exp, stored, "the account push should save each currency's equity, available, frozen and borrowed amounts as the trading account")
+	})
+
+	t.Run("relays a push the store saves in part", func(t *testing.T) {
+		t.Parallel()
+		require.NoError(t, dispatch.EnsureRunning(dispatch.DefaultMaxWorkers, dispatch.DefaultJobsLimit), "dispatch must run")
+		ex, conn := newLoggedInAccountStream(t, creds)
+		newer := accounts.NewSubAccount(asset.Spot, "")
+		newerBTC := accounts.Balance{Currency: currency.BTC, Total: 2, Free: 2, UpdatedAt: time.UnixMilli(1795400002000)}
+		newer.Balances.Set(currency.BTC, newerBTC)
+		require.NoError(t, ex.Accounts.Save(t.Context(), accounts.SubAccounts{newer}, false), "Save must store the newer balance")
+		pipe, err := ex.Accounts.Subscribe()
+		require.NoError(t, err, "Subscribe must not error")
+		t.Cleanup(func() { assert.NoError(t, pipe.Release(), "Release should not error") })
+		frame := accountPush(accountEventSnapshot, onlyAccountPage, usdt, btc)
+		require.ErrorContains(t, ex.wsHandleData(t.Context(), conn, frame), "out of sequence", "wsHandleData must report the balance the store refuses")
+		push := new(WebsocketAccountPush)
+		require.NoError(t, json.Unmarshal(frame, push), "the push must decode")
+		assert.Equal(t, []any{push}, relayed(ex), "the push should be relayed beside the refused balance")
+		exp := accounts.CurrencyBalances{currency.USDT: storedUSDT, currency.BTC: newerBTC}
+		stored, err := ex.Accounts.SubAccounts(creds, asset.Spot)
+		require.NoError(t, err, "SubAccounts must not error")
+		require.Len(t, stored, 1, "the push must be saved to the one sub-account")
+		assert.Equal(t, exp, stored[0].Balances, "the push's newer balance should be saved and the older one refused")
+		select {
+		case v := <-pipe.Channel():
+			published, ok := v.(*accounts.SubAccount)
+			require.True(t, ok, "the store must publish a sub-account")
+			assert.Equal(t, exp, published.Balances, "subscribers should receive the stored balances")
+		case <-time.After(5 * time.Second):
+			require.Fail(t, "the store must publish the saved balance")
+		}
 	})
 
 	t.Run("merges the pages of a snapshot", func(t *testing.T) {
@@ -816,6 +850,18 @@ func TestWebsocketProcessFills(t *testing.T) {
 		assert.Equal(t, exp, relayed(ex), "a fill of an instrument enabled on spot and margin should be relayed once")
 	})
 
+	t.Run("a client order ID of 0 is no client order ID", func(t *testing.T) {
+		t.Parallel()
+		ex := newWebsocketHandlerExchange(t)
+		enableFillsFeed(ex)
+		require.NoError(t, ex.wsProcessFills([]byte(`{"arg":{"channel":"fills"},"data":[{"instId":"BTC-USDT","fillSz":"0.5","fillPx":"61000","side":"sell","ts":"1705449605015","ordId":"1","clOrdId":"0","tradeId":"2","execType":"M","count":"1"}]}`)), "wsProcessFills must not error")
+		exp := []any{[]fill.Data{{
+			ID: "2", Timestamp: time.UnixMilli(1705449605015), Exchange: ex.Name, AssetType: asset.Spot, CurrencyPair: mainPair,
+			Side: order.Sell, OrderID: "1", TradeID: "2", Price: 61000, Amount: 0.5,
+		}}}
+		assert.Equal(t, exp, relayed(ex), "a fill whose client order ID is 0 should be relayed without one")
+	})
+
 	t.Run("fills feed off", func(t *testing.T) {
 		t.Parallel()
 		ex := newWebsocketHandlerExchange(t)
@@ -1048,6 +1094,88 @@ func TestWebsocketProcessSpreadTrades(t *testing.T) {
 		require.NoError(t, testexch.Setup(ex), "Setup must not error")
 		handleFixture(t, ex, "sprd-trades")
 		assert.Empty(t, ex.Websocket.DataHandler.C, "no fill should be relayed with the fills feed off")
+	})
+
+	t.Run("relays only the filled trades of a push and saves them when enabled", func(t *testing.T) {
+		t.Parallel()
+		// The trade buffer refuses a zero size, so an error would show a rejected trade reached it
+		const push = `{"arg":{"channel":"sprd-trades","sprdId":"BTC-USDT_BTC-USDT-SWAP","uid":"614488474791936"},"data":[` +
+			`{"sprdId":"BTC-USDT_BTC-USDT-SWAP","tradeId":"124","ordId":"123446","clOrdId":"b17","tag":"","fillPx":"999","fillSz":"0","state":"rejected","side":"buy","execType":"","ts":"1597026383085","legs":[],"code":"1","msg":"Rejected"},` +
+			`{"sprdId":"BTC-USDT_BTC-USDT-SWAP","tradeId":"125","ordId":"123447","clOrdId":"b18","tag":"","fillPx":"998","fillSz":"2","state":"filled","side":"sell","execType":"T","ts":"1597026383086","legs":[],"code":"0","msg":""},` +
+			`{"sprdId":"BTC-USDT_BTC-USDT-SWAP","tradeId":"126","ordId":"123448","clOrdId":"b19","tag":"","fillPx":"997","fillSz":"1","state":"filled","side":"buy","execType":"M","ts":"1597026383087","legs":[],"code":"0","msg":""},` +
+			`{"sprdId":"BTC-USDT_BTC-USDT-SWAP","tradeId":"127","ordId":"123449","clOrdId":"b20","tag":"","fillPx":"996","fillSz":"0","state":"rejected","side":"buy","execType":"","ts":"1597026383088","legs":[],"code":"1","msg":"Rejected"},` +
+			`{"sprdId":"BTC-USDT_BTC-USDT-SWAP","tradeId":"128","ordId":"123450","clOrdId":"b21","tag":"","fillPx":"995","fillSz":"0","state":"rejected","side":"sell","execType":"","ts":"1597026383089","legs":[],"code":"1","msg":"Rejected"}]}`
+		for _, tc := range []struct {
+			name   string
+			saving bool
+		}{
+			{"trade saving on", true},
+			{"trade saving off", false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				ex := new(Exchange)
+				require.NoError(t, testexch.Setup(ex), "Setup must not error")
+				ex.SetSaveTradeDataStatus(tc.saving)
+				enableFillsFeed(ex)
+				require.NoError(t, ex.wsProcessSpreadTrades([]byte(push)), "wsProcessSpreadTrades must take only the filled trades")
+				exp := []any{[]fill.Data{
+					{
+						ID:            "125",
+						Timestamp:     time.UnixMilli(1597026383086),
+						Exchange:      ex.Name,
+						AssetType:     asset.Spread,
+						CurrencyPair:  spreadPair,
+						Side:          order.Sell,
+						OrderID:       "123447",
+						ClientOrderID: "b18",
+						TradeID:       "125",
+						Price:         998,
+						Amount:        2,
+					},
+					{
+						ID:            "126",
+						Timestamp:     time.UnixMilli(1597026383087),
+						Exchange:      ex.Name,
+						AssetType:     asset.Spread,
+						CurrencyPair:  spreadPair,
+						Side:          order.Buy,
+						OrderID:       "123448",
+						ClientOrderID: "b19",
+						TradeID:       "126",
+						Price:         997,
+						Amount:        1,
+					},
+				}}
+				assert.Equal(t, exp, relayed(ex), "only the filled trades should be relayed as fills")
+				if !tc.saving {
+					return
+				}
+				saved := trade.BufferedTrades()
+				for _, want := range []trade.Data{
+					{TID: "125", Side: order.Sell, Price: 998, Amount: 2, Timestamp: time.UnixMilli(1597026383086)},
+					{TID: "126", Side: order.Buy, Price: 997, Amount: 1, Timestamp: time.UnixMilli(1597026383087)},
+				} {
+					assert.Truef(t, slices.ContainsFunc(saved, func(d trade.Data) bool {
+						return d.TID == want.TID && d.Exchange == ex.Name && d.AssetType == asset.Spread && d.CurrencyPair.Equal(spreadPair) &&
+							d.Side == want.Side && d.Price == want.Price && d.Amount == want.Amount && d.Timestamp.Equal(want.Timestamp)
+					}), "filled trade %s should be saved", want.TID)
+				}
+			})
+		}
+	})
+
+	t.Run("relays and saves nothing of a push holding only rejected trades", func(t *testing.T) {
+		t.Parallel()
+		// The trade buffer refuses a zero size, so an error would show a rejected trade reached it
+		const push = `{"arg":{"channel":"sprd-trades","sprdId":"BTC-USDT_BTC-USDT-SWAP","uid":"614488474791936"},"data":[` +
+			`{"sprdId":"BTC-USDT_BTC-USDT-SWAP","tradeId":"124","ordId":"123446","clOrdId":"b17","tag":"","fillPx":"999","fillSz":"0","state":"rejected","side":"buy","execType":"","ts":"1597026383085","legs":[],"code":"1","msg":"Rejected"}]}`
+		ex := new(Exchange)
+		require.NoError(t, testexch.Setup(ex), "Setup must not error")
+		ex.SetSaveTradeDataStatus(true)
+		enableFillsFeed(ex)
+		require.NoError(t, ex.wsProcessSpreadTrades([]byte(push)), "wsProcessSpreadTrades must not save a rejected trade")
+		assert.Empty(t, ex.Websocket.DataHandler.C, "no fills should be relayed for a push of rejected trades")
 	})
 
 	t.Run("honours the save trade data gate", func(t *testing.T) {

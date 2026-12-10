@@ -899,7 +899,7 @@ func TestGetDepositWithdrawalStatus(t *testing.T) {
 	require.NoError(t, err, "GetDepositWithdrawalStatus must not error")
 	if mockTests && !e.HTTPRecording {
 		exp := []DepositWithdrawalStatusResponse{{
-			EstimatedCompleteTime: EstimatedCompleteTime(time.Date(2023, time.January, 9, 20, 10, 48, 0, estCompleteTimeLocation)),
+			EstimatedCompleteTime: EstimatedCompleteTime(time.Date(2023, time.January, 9, 20, 10, 48, 0, utc8Location)),
 			State:                 "Pending withdrawal: Wallet is under maintenance, please wait.",
 			TransactionID:         "16f3638329xxxxxx42d988f97",
 			WithdrawalID:          "200045249",

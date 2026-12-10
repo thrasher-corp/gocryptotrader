@@ -360,15 +360,11 @@ type InsuranceFundResponse struct {
 
 // InsuranceFundDetail holds one security fund balance record
 type InsuranceFundDetail struct {
-	Balance             types.Number  `json:"balance"`
-	Amount              types.Number  `json:"amt"`
-	Currency            currency.Code `json:"ccy"`
-	Type                string        `json:"type"`
-	MaxBalance          types.Number  `json:"maxBal"`
-	MaxBalanceTimestamp types.Time    `json:"maxBalTs"`
-	DeclineRate         types.Number  `json:"decRate"`
-	ADLType             string        `json:"adlType"`
-	Timestamp           types.Time    `json:"ts"`
+	Balance   types.Number  `json:"balance"`
+	Amount    types.Number  `json:"amt"`
+	Currency  currency.Code `json:"ccy"`
+	Type      string        `json:"type"`
+	Timestamp types.Time    `json:"ts"`
 }
 
 // UnitConvertRequest holds the parameters for CurrencyUnitConvert

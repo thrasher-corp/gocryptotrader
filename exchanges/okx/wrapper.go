@@ -133,6 +133,17 @@ const instrumentStateLive = "live"
 
 const instrumentStatePreOpen = "preopen"
 
+const instrumentStateExpired = "expired"
+
+// listedInstrumentTypes are the instrument types whose full listings the wrapper reads, the only ones whose listing
+// can omit an instrument, so only these hold an instrument's trading state
+var listedInstrumentTypes = []string{instTypeSpot, instTypeMargin, instTypeSwap, instTypeFutures, instTypeOption}
+
+const (
+	spreadStateSuspended = "suspend"
+	spreadStateExpired   = "expired"
+)
+
 // SetDefaults sets the basic defaults for Okx
 func (e *Exchange) SetDefaults() {
 	e.Name = "Okx"
@@ -330,6 +341,7 @@ func (e *Exchange) FetchTradablePairs(ctx context.Context, a asset.Item) (curren
 		if err != nil {
 			return nil, fmt.Errorf("%w asset type: %v", err, a)
 		}
+		e.cacheSpreads(spreadInstruments)
 		pairs := make(currency.Pairs, len(spreadInstruments))
 		for x := range spreadInstruments {
 			pairs[x] = spreadInstruments[x].SpreadID.Format(format)
@@ -372,6 +384,7 @@ func (e *Exchange) UpdateOrderExecutionLimits(ctx context.Context, a asset.Item)
 		if len(insts) == 0 {
 			return common.ErrNoResponse
 		}
+		e.cacheSpreads(insts)
 		l := make([]limits.MinMaxLevel, len(insts))
 		for i := range insts {
 			l[i] = limits.MinMaxLevel{
@@ -2050,7 +2063,10 @@ func amendedOrderID(row *orderOutcome, orderID, clientOrderID string) (string, e
 	return row.orderID, nil
 }
 
-// ModifyOrder modifies an existing order via the exchange REST API.
+// ModifyOrder modifies an existing order via the exchange REST API. A
+// conditional order's amendment, and an algo order's size change, read the
+// order first, as an order modification states neither the leg a conditional
+// order executes nor the currency an algo order is sized in.
 func (e *Exchange) ModifyOrder(ctx context.Context, action *order.Modify) (*order.ModifyResponse, error) {
 	ctx, err := e.withAccountCredentials(ctx)
 	if err != nil {
@@ -2058,6 +2074,9 @@ func (e *Exchange) ModifyOrder(ctx context.Context, action *order.Modify) (*orde
 	}
 	if err := action.Validate(); err != nil {
 		return nil, err
+	}
+	if action.NewClientOrderID != "" || action.SlippageTolerance != 0 {
+		return nil, errAmendmentFieldUnsupported
 	}
 	if action.AssetType == asset.Spread {
 		amendRequest, err := deriveAmendSpreadOrderRequest(action)
@@ -2101,6 +2120,17 @@ func (e *Exchange) ModifyOrder(ctx context.Context, action *order.Modify) (*orde
 		var algoAmend *AmendAlgoOrderRequest
 		if algoAmend, err = deriveAmendAlgoOrderRequest(action); err != nil {
 			return nil, err
+		}
+		if action.Type == order.ConditionalStop || action.Amount > 0 {
+			var algo *AlgoOrderResponse
+			if algo, err = e.amendedAlgoOrder(ctx, action); err != nil {
+				return nil, err
+			}
+			if err := fitAlgoAmendment(algoAmend, action, algo); err != nil {
+				return nil, err
+			}
+			// OKX amends by algoId when both IDs are sent, so the amendment reaches the order read
+			algoAmend.AlgoID = algo.AlgoID
 		}
 		if len(algoAmend.AttachAlgoOrders) != 0 {
 			if err := e.checkTriggerAttachmentAccountLevel(ctx); err != nil {
@@ -2183,6 +2213,50 @@ func deriveAmendAlgoOrderRequest(action *order.Modify) (*AmendAlgoOrderRequest, 
 		return nil, fmt.Errorf("%w, could not amend order of type %v", order.ErrUnsupportedOrderType, action.Type)
 	}
 	return algoAmend, nil
+}
+
+// errAmendmentFieldUnsupported reports a new client order ID or slippage
+// tolerance on an amendment, which OKX's amendments have no field for
+var errAmendmentFieldUnsupported = fmt.Errorf("%w: OKX amends neither an order's client order ID nor its slippage tolerance", common.ErrFunctionNotSupported)
+
+// errQuoteSizedAlgoAmendment reports a size change of an algo order OKX sizes
+// in the quote currency, which an order modification's base currency amount
+// cannot state; AmendAlgoOrder's newSz amends it in the quote currency
+var errQuoteSizedAlgoAmendment = fmt.Errorf("%w: the algo order is sized in the quote currency, which AmendAlgoOrder amends", common.ErrFunctionNotSupported)
+
+// errAmendedAlgoOrderMismatch reports an algo order read for an amendment
+// which is not the one the amendment names
+var errAmendedAlgoOrderMismatch = errors.New("the algo order read is not the one the amendment names")
+
+// amendedAlgoOrder reads the algo order an amendment names, refusing another
+func (e *Exchange) amendedAlgoOrder(ctx context.Context, action *order.Modify) (*AlgoOrderResponse, error) {
+	algo, err := e.GetAlgoOrderDetail(ctx, &AlgoOrderDetailRequest{AlgoID: action.OrderID, AlgoClientOrderID: action.ClientOrderID})
+	if err != nil {
+		return nil, fmt.Errorf("reading the algo order to amend: %w", err)
+	}
+	if algo == nil {
+		return nil, fmt.Errorf("%w reading algo order ID %q client order ID %q to amend", common.ErrNoResponse, action.OrderID, action.ClientOrderID)
+	}
+	if (action.OrderID != "" && algo.AlgoID != action.OrderID) || (action.ClientOrderID != "" && algo.AlgoClientOrderID != action.ClientOrderID) {
+		return nil, fmt.Errorf("%w: read algo order ID %q client order ID %q for algo order ID %q client order ID %q", errAmendedAlgoOrderMismatch, algo.AlgoID, algo.AlgoClientOrderID, action.OrderID, action.ClientOrderID)
+	}
+	return algo, nil
+}
+
+// fitAlgoAmendment fits an algo amendment to the order it amends. A size
+// change of an order OKX sizes in the quote currency is refused, and a
+// conditional order without a stop-loss leg has its take-profit leg amended,
+// the leg conditionalLeg reads its prices from.
+func fitAlgoAmendment(algoAmend *AmendAlgoOrderRequest, action *order.Modify, algo *AlgoOrderResponse) error {
+	if algoAmend.NewSize > 0 && algoQuoteSized(action.AssetType, algo) {
+		return errQuoteSizedAlgoAmendment
+	}
+	if action.Type == order.ConditionalStop && algo.StopLossOrderPrice.Float64() == 0 && algo.StopLossTriggerPrice.Float64() == 0 {
+		algoAmend.NewTakeProfitTriggerPrice, algoAmend.NewStopLossTriggerPrice = algoAmend.NewStopLossTriggerPrice, 0
+		algoAmend.NewTakeProfitOrderPrice, algoAmend.NewStopLossOrderPrice = algoAmend.NewStopLossOrderPrice, 0
+		algoAmend.NewTakeProfitTriggerPriceType, algoAmend.NewStopLossTriggerPriceType = algoAmend.NewStopLossTriggerPriceType, ""
+	}
+	return nil
 }
 
 // amendedTriggerPriceType returns the trigger price type an amendment sends
@@ -2774,6 +2848,9 @@ func (e *Exchange) WebsocketModifyOrder(ctx context.Context, action *order.Modif
 	if err := action.Validate(); err != nil {
 		return nil, err
 	}
+	if action.NewClientOrderID != "" || action.SlippageTolerance != 0 {
+		return nil, errAmendmentFieldUnsupported
+	}
 	if action.AssetType == asset.Spread {
 		amendRequest, err := deriveAmendSpreadOrderRequest(action)
 		if err != nil {
@@ -3064,6 +3141,9 @@ type cancelAllScope struct {
 	// algoTypes are the ordType values the algo order list is requested with,
 	// one request each
 	algoTypes []string
+	// triggerTimeInForce selects the trigger orders whose advanceOrdType reads
+	// back as it, when one is set
+	triggerTimeInForce order.TimeInForce
 }
 
 // algoListingTypes maps the algo order types SubmitOrder places to the ordType
@@ -3097,10 +3177,12 @@ func cancelAllAlgoTypes(a asset.Item) []string {
 // newCancelAllScope returns the selection of a cancel-all other than a
 // spread's. A filter the listings cannot apply is refused, as dropping it would
 // widen the cancel: a pair naming one currency, an asset which is neither
-// valid nor a wildcard, a margin type with no OKX trade mode, an order type
-// and time in force, or a time in force alone, no pending order reads back
-// with, and a time in force beside an algo order type, as algo orders read
-// back without one.
+// valid nor a wildcard, a margin type with no OKX trade mode, an algo order
+// type OKX lists no orders of for the asset, an order type and time in force,
+// or a time in force alone, no pending order reads back with, and a time in
+// force beside an algo order type other than a trigger's fill or kill or
+// immediate or cancel, the only ones an algo order reads back with. Either of
+// those alone also selects the trigger orders placed with it.
 func (e *Exchange) newCancelAllScope(c *order.Cancel) (*cancelAllScope, error) {
 	s := &cancelAllScope{orderID: c.OrderID, clientOrderID: c.ClientOrderID}
 	switch {
@@ -3146,8 +3228,14 @@ func (e *Exchange) newCancelAllScope(c *order.Cancel) (*cancelAllScope, error) {
 	var err error
 	switch algoType, isAlgo := algoListingTypes[c.Type]; {
 	case isAlgo:
+		if !slices.ContainsFunc(cancelAllAlgoTypes(c.AssetType), func(l string) bool { return slices.Contains(strings.Split(l, ","), algoType) }) {
+			return nil, fmt.Errorf("%w: %s orders on %s", order.ErrUnsupportedOrderType, c.Type, c.AssetType)
+		}
 		if c.TimeInForce != order.UnknownTIF {
-			return nil, fmt.Errorf("%w: %s, algo orders read back without a time in force", order.ErrUnsupportedTimeInForce, c.TimeInForce)
+			if c.Type != order.Trigger || !triggerTimeInForceFilter(c.TimeInForce) {
+				return nil, fmt.Errorf("%w: %s, only trigger orders read back with a time in force, fill or kill or immediate or cancel", order.ErrUnsupportedTimeInForce, c.TimeInForce)
+			}
+			s.triggerTimeInForce = c.TimeInForce
 		}
 		s.algoTypes = []string{algoType}
 	case c.Type != order.UnknownType && c.Type != order.AnyType:
@@ -3159,6 +3247,9 @@ func (e *Exchange) newCancelAllScope(c *order.Cancel) (*cancelAllScope, error) {
 		s.ordinary = true
 		if s.ordinaryTypes, err = timeInForceFilter(c.TimeInForce); err != nil {
 			return nil, err
+		}
+		if triggerTimeInForceFilter(c.TimeInForce) && slices.Contains(cancelAllAlgoTypes(c.AssetType), orderTrigger) {
+			s.algoTypes, s.triggerTimeInForce = []string{orderTrigger}, c.TimeInForce
 		}
 	default:
 		s.ordinary = true
@@ -3301,7 +3392,8 @@ func (e *Exchange) pendingAlgoOrdersToCancel(ctx context.Context, s *cancelAllSc
 			unread := unreadOrders(seen, page, algoOrderID)
 			for i := range unread {
 				o := &unread[i]
-				if !s.selects(o.InstrumentID, o.AlgoID, o.AlgoClientOrderID, o.Side, o.TradeMode, o.OrderType, algoType) {
+				if !s.selects(o.InstrumentID, o.AlgoID, o.AlgoClientOrderID, o.Side, o.TradeMode, o.OrderType, algoType) ||
+					s.triggerTimeInForce != order.UnknownTIF && triggerTimeInForce(o.AdvanceOrderType) != s.triggerTimeInForce {
 					continue
 				}
 				if err := s.otherInstrumentType(o.AlgoID, o.InstrumentType); err != nil {
@@ -3870,9 +3962,8 @@ func (e *Exchange) algoOrderDetail(algo *AlgoOrderResponse, pair currency.Pair, 
 		Date:          algo.CreationTime.Time(),
 		LastUpdated:   algo.UpdateTime.Time(),
 	}
-	if algoQuoteSized(a, algo) {
-		d.Amount, d.QuoteAmount = 0, d.Amount
-	}
+	// An algo order executes through the orders it places, so none of its own size is executed
+	d.Amount, d.RemainingAmount, d.QuoteAmount = orderAmounts(d.Amount, 0, 0, algoQuoteSized(a, algo), status)
 	// Each algo order type carries its prices where SubmitOrder places them
 	switch oType {
 	case order.Trigger:
@@ -4082,11 +4173,12 @@ func replyAsset(instType string, requested asset.Item) (asset.Item, error) {
 }
 
 // spreadRemainingSize returns a spread order's size still to fill: OKX's
-// pendingFillSz when the order states it, a zero included, as a cancelled or
-// rejected part of the size is neither filled nor left to fill; otherwise what
-// its fills leave of its size.
+// pendingFillSz while the order is active, a zero included, as a rejected part
+// of the size is neither filled nor left to fill; once the order is done, what
+// its fills leave of its size, the unfilled remainder orderAmounts reports for
+// an ordinary order.
 func spreadRemainingSize(pendingFillSize OptionalNumber, size, executed float64, status order.Status) float64 {
-	if pendingFillSize.Value != nil {
+	if pendingFillSize.Value != nil && !status.IsInactive() {
 		return pendingFillSize.Value.Float64()
 	}
 	if status != order.Filled && size > executed {
@@ -4992,6 +5084,10 @@ func (e *Exchange) GetHistoricCandles(ctx context.Context, pair currency.Pair, a
 	var timeSeries []kline.Candle
 	switch a {
 	case asset.Spread:
+		currencies, err := e.lookupSpreadCurrencies(ctx, req.RequestFormatted.String())
+		if err != nil {
+			return nil, err
+		}
 		candles, err := e.GetSpreadCandlesticksHistory(ctx, &GetSpreadCandlesticksRequest{SpreadID: req.RequestFormatted.String(), Interval: req.ExchangeInterval, Before: start.Add(-time.Nanosecond), After: end, Limit: 100})
 		if err != nil {
 			return nil, err
@@ -4999,13 +5095,13 @@ func (e *Exchange) GetHistoricCandles(ctx context.Context, pair currency.Pair, a
 		timeSeries = make([]kline.Candle, len(candles))
 		for x := range candles {
 			timeSeries[x] = kline.Candle{
-				Time:   candles[x].Timestamp.Time(),
-				Open:   candles[x].Open.Float64(),
-				High:   candles[x].High.Float64(),
-				Low:    candles[x].Low.Float64(),
-				Close:  candles[x].Close.Float64(),
-				Volume: candles[x].Volume.Float64(),
+				Time:  candles[x].Timestamp.Time(),
+				Open:  candles[x].Open.Float64(),
+				High:  candles[x].High.Float64(),
+				Low:   candles[x].Low.Float64(),
+				Close: candles[x].Close.Float64(),
 			}
+			timeSeries[x].Volume, timeSeries[x].QuoteVolume = currencies.candleVolume(candles[x].Volume.Float64())
 		}
 	default:
 		candles, err := e.GetCandlesticksHistory(ctx, &CandlesticksRequest{
@@ -5053,6 +5149,12 @@ func (e *Exchange) GetHistoricCandlesExtended(ctx context.Context, pair currency
 				count, 1440, kline.ErrRequestExceedsMaxLookback)
 	}
 
+	var currencies spreadCurrencies
+	if a == asset.Spread {
+		if currencies, err = e.lookupSpreadCurrencies(ctx, req.RequestFormatted.String()); err != nil {
+			return nil, err
+		}
+	}
 	timeSeries := make([]kline.Candle, 0, req.Size())
 	for y := range req.RangeHolder.Ranges {
 		switch a {
@@ -5068,14 +5170,15 @@ func (e *Exchange) GetHistoricCandlesExtended(ctx context.Context, pair currency
 				return nil, err
 			}
 			for x := range candles {
-				timeSeries = append(timeSeries, kline.Candle{
-					Time:   candles[x].Timestamp.Time(),
-					Open:   candles[x].Open.Float64(),
-					High:   candles[x].High.Float64(),
-					Low:    candles[x].Low.Float64(),
-					Close:  candles[x].Close.Float64(),
-					Volume: candles[x].Volume.Float64(),
-				})
+				candle := kline.Candle{
+					Time:  candles[x].Timestamp.Time(),
+					Open:  candles[x].Open.Float64(),
+					High:  candles[x].High.Float64(),
+					Low:   candles[x].Low.Float64(),
+					Close: candles[x].Close.Float64(),
+				}
+				candle.Volume, candle.QuoteVolume = currencies.candleVolume(candles[x].Volume.Float64())
+				timeSeries = append(timeSeries, candle)
 			}
 		default:
 			candles, err := e.GetCandlesticksHistory(ctx, &CandlesticksRequest{
@@ -5150,6 +5253,79 @@ func (e *Exchange) getInstrumentsForOptions(ctx context.Context) ([]InstrumentRe
 	return insts, nil
 }
 
+var (
+	errSpreadNotListed      = errors.New("OKX lists no such spread as live, suspended or expired")
+	errSpreadListingNotRead = errors.New("spread listing not read")
+)
+
+// spreadCurrencies holds the currencies of a spread: OKX sizes an inverse
+// spread in USD, its quote currency, and a linear or hybrid spread in its base
+// currency
+type spreadCurrencies struct {
+	base, size, quote currency.Code
+}
+
+// candleVolume returns a spread candle's volume, which OKX gives in the
+// spread's size currency, as base or quote currency volume
+func (c spreadCurrencies) candleVolume(volume float64) (baseVolume, quoteVolume float64) {
+	switch {
+	case c.size.Equal(c.base):
+		return volume, 0
+	case c.size.Equal(c.quote):
+		return 0, volume
+	}
+	return 0, 0
+}
+
+// cacheSpreads stores the currencies of each spread listed
+func (e *Exchange) cacheSpreads(spreads []SpreadInstrumentResponse) {
+	e.spreadsMu.Lock()
+	defer e.spreadsMu.Unlock()
+	if e.spreads == nil {
+		e.spreads = make(map[string]spreadCurrencies, len(spreads))
+	}
+	for i := range spreads {
+		e.spreads[spreads[i].SpreadID.String()] = spreadCurrencies{base: spreads[i].BaseCurrency, size: spreads[i].SizeCurrency, quote: spreads[i].QuoteCurrency}
+	}
+}
+
+// cachedSpread returns the currencies of a spread whose listing was read
+func (e *Exchange) cachedSpread(spreadID string) (spreadCurrencies, bool) {
+	e.spreadsMu.RLock()
+	defer e.spreadsMu.RUnlock()
+	c, ok := e.spreads[spreadID]
+	return c, ok
+}
+
+// lookupSpreadCurrencies returns the currencies of a spread, reading the live
+// spreads, and then the spread's own listing as suspended or expired, when it
+// was not cached
+func (e *Exchange) lookupSpreadCurrencies(ctx context.Context, spreadID string) (spreadCurrencies, error) {
+	if c, ok := e.cachedSpread(spreadID); ok {
+		return c, nil
+	}
+	listings := []GetPublicSpreadsRequest{
+		{State: instrumentStateLive},
+		{SpreadID: spreadID, State: spreadStateSuspended},
+		{SpreadID: spreadID, State: spreadStateExpired},
+	}
+	for i := range listings {
+		spreads, err := e.GetPublicSpreads(ctx, &listings[i])
+		if err != nil {
+			// OKX answers a listing filtered by a spread it does not list with error 51001
+			if respErr := (*ResponseError)(nil); listings[i].SpreadID != "" && errors.As(err, &respErr) && respErr.Code == 51001 {
+				return spreadCurrencies{}, fmt.Errorf("%w: %s: %w", errSpreadNotListed, spreadID, err)
+			}
+			return spreadCurrencies{}, fmt.Errorf("reading the listing of spread %s: %w", spreadID, err)
+		}
+		e.cacheSpreads(spreads)
+		if c, ok := e.cachedSpread(spreadID); ok {
+			return c, nil
+		}
+	}
+	return spreadCurrencies{}, fmt.Errorf("%w: %s", errSpreadNotListed, spreadID)
+}
+
 // getInstrumentsForAsset lists the instruments of an asset type and returns
 // the asset's stored list, which a listing requested after this one and
 // answered first keeps
@@ -5199,10 +5375,12 @@ func (e *Exchange) nextInstrumentGeneration() uint64 {
 }
 
 // cacheInstruments stores instruments by instrument type, caches their ID
-// codes and pre-open states for lookups by instrument ID, and returns the list
-// stored for the instrument type. The listing was requested at generation, so
-// it is discarded whole when a later listing stored the type's list, and an
-// instrument a later push set keeps the newer code and state.
+// codes and trading states for lookups by instrument ID, releases the type's
+// hold of each instrument it no longer lists, leaving the instrument the state
+// of a type which still holds it, drops the type's expiries it supersedes, and
+// returns the list stored for the instrument type. The listing was requested at
+// generation, so it is discarded whole when a later listing stored the type's
+// list, and an instrument a later push set keeps the newer code and state.
 func (e *Exchange) cacheInstruments(instType string, instruments []InstrumentResponse, generation uint64) []InstrumentResponse {
 	e.instrumentsInfoMapLock.Lock()
 	defer e.instrumentsInfoMapLock.Unlock()
@@ -5215,7 +5393,54 @@ func (e *Exchange) cacheInstruments(instType string, instruments []InstrumentRes
 	e.instrumentListGenerations[instType] = generation
 	e.instrumentsInfoMap[instType] = instruments
 	e.cacheInstrumentsLocked(instruments, generation)
+	listed := make(map[string]bool, len(instruments))
+	for x := range instruments {
+		listed[instruments[x].InstrumentID.String()] = true
+	}
+	omitted := make(map[string]bool)
+	for held, heldAt := range e.instrumentTypeGenerations {
+		if held.instType == instType && !listed[held.instID] && heldAt <= generation {
+			delete(e.instrumentTypeGenerations, held)
+			delete(e.instrumentTypeStates, held)
+			omitted[held.instID] = true
+		}
+	}
+	for instID := range omitted {
+		e.setHeldInstrumentState(instID)
+	}
+	for released, releasedAt := range e.instrumentTypeReleases {
+		if released.instType == instType && releasedAt <= generation {
+			delete(e.instrumentTypeReleases, released)
+		}
+	}
 	return instruments
+}
+
+// setHeldInstrumentState sets an instrument's trading state to the one reported by the listed instrument type which
+// held it latest, or drops it when no type holds the instrument; the caller holds instrumentsInfoMapLock
+func (e *Exchange) setHeldInstrumentState(instID string) {
+	var latest typedInstrumentID
+	var latestAt uint64
+	var held bool
+	for _, instType := range listedInstrumentTypes {
+		typed := typedInstrumentID{instType: instType, instID: instID}
+		if at, ok := e.instrumentTypeGenerations[typed]; ok && (!held || at > latestAt) {
+			latest, latestAt, held = typed, at, true
+		}
+	}
+	if !held {
+		delete(e.instrumentTradingStates, instID)
+		return
+	}
+	state, ok := e.instrumentTypeStates[latest]
+	if !ok {
+		delete(e.instrumentTradingStates, instID)
+		return
+	}
+	if e.instrumentTradingStates == nil {
+		e.instrumentTradingStates = make(map[string]instrumentTradingState)
+	}
+	e.instrumentTradingStates[instID] = state
 }
 
 // cacheInstrumentPush caches the ID codes and pre-open states of an instruments
@@ -5231,19 +5456,18 @@ func (e *Exchange) cacheInstrumentPush(instruments []InstrumentResponse) {
 	e.cacheInstrumentsLocked(instruments, e.instrumentGeneration)
 }
 
-// cacheInstrumentsLocked caches the ID code and pre-open state of each
-// instrument of the listing or push counted at generation, except those a
-// later listing or push set
+// cacheInstrumentsLocked caches the ID code of each instrument of the listing
+// or push counted at generation, except those a later listing or push set. It
+// records that the instrument's listed type holds it with the trading state it
+// reports, or no longer does once it has expired, except where a later listing
+// or push of the type did, and sets the instrument's trading state to the one
+// reported by the type which held it latest. The trading state of an
+// instrument of a type the wrapper does not list follows its latest listing or
+// push.
 func (e *Exchange) cacheInstrumentsLocked(instruments []InstrumentResponse, generation uint64) {
 	for x := range instruments {
 		instID := instruments[x].InstrumentID.String()
-		if e.instrumentGenerations[instID] > generation {
-			continue
-		}
-		if e.instrumentGenerations == nil {
-			e.instrumentGenerations = make(map[string]uint64)
-		}
-		e.instrumentGenerations[instID] = generation
+		expired := instruments[x].State == instrumentStateExpired
 		state := instrumentTradingState{
 			preOpen:                     instruments[x].State == instrumentStatePreOpen,
 			continuousTradingSwitchTime: instruments[x].ContinuousTradingSwitchTime.Time(),
@@ -5256,22 +5480,61 @@ func (e *Exchange) cacheInstrumentsLocked(instruments []InstrumentResponse, gene
 				state.continuousTradingSwitchTime = instruments[x].ListTime.Time()
 			}
 		}
-		if state.preOpen || !state.continuousTradingSwitchTime.IsZero() {
-			if e.instrumentTradingStates == nil {
-				e.instrumentTradingStates = make(map[string]instrumentTradingState)
+		hasState := !expired && (state.preOpen || !state.continuousTradingSwitchTime.IsZero())
+		latest := e.instrumentGenerations[instID] <= generation
+		if latest {
+			if e.instrumentGenerations == nil {
+				e.instrumentGenerations = make(map[string]uint64)
 			}
-			e.instrumentTradingStates[instID] = state
-		} else {
-			delete(e.instrumentTradingStates, instID)
+			e.instrumentGenerations[instID] = generation
+			// OKX sends a null instIdCode until it generates one, including for a
+			// relisted instrument, whose code changes. Dropping the cached code
+			// fails its websocket order operations instead of sending a stale code.
+			if instruments[x].InstrumentIDCode == 0 {
+				delete(e.instrumentIDCodeMap, instID)
+			} else {
+				e.instrumentIDCodeMap[instID] = instruments[x].InstrumentIDCode
+			}
 		}
-		// OKX sends a null instIdCode until it generates one, including for a
-		// relisted instrument, whose code changes. Dropping the cached code
-		// fails its websocket order operations instead of sending a stale code.
-		if instruments[x].InstrumentIDCode == 0 {
-			delete(e.instrumentIDCodeMap, instID)
+		held := typedInstrumentID{instType: instruments[x].InstrumentType, instID: instID}
+		if !slices.Contains(listedInstrumentTypes, held.instType) {
+			switch {
+			case !latest:
+			case hasState:
+				if e.instrumentTradingStates == nil {
+					e.instrumentTradingStates = make(map[string]instrumentTradingState)
+				}
+				e.instrumentTradingStates[instID] = state
+			default:
+				delete(e.instrumentTradingStates, instID)
+			}
 			continue
 		}
-		e.instrumentIDCodeMap[instID] = instruments[x].InstrumentIDCode
+		if e.instrumentTypeReleases[held] <= generation && e.instrumentTypeGenerations[held] <= generation {
+			if expired {
+				delete(e.instrumentTypeGenerations, held)
+				delete(e.instrumentTypeStates, held)
+				if e.instrumentTypeReleases == nil {
+					e.instrumentTypeReleases = make(map[typedInstrumentID]uint64)
+				}
+				e.instrumentTypeReleases[held] = generation
+			} else {
+				if e.instrumentTypeGenerations == nil {
+					e.instrumentTypeGenerations = make(map[typedInstrumentID]uint64)
+				}
+				e.instrumentTypeGenerations[held] = generation
+				delete(e.instrumentTypeReleases, held)
+				if hasState {
+					if e.instrumentTypeStates == nil {
+						e.instrumentTypeStates = make(map[typedInstrumentID]instrumentTradingState)
+					}
+					e.instrumentTypeStates[held] = state
+				} else {
+					delete(e.instrumentTypeStates, held)
+				}
+			}
+		}
+		e.setHeldInstrumentState(instID)
 	}
 }
 
@@ -6501,6 +6764,12 @@ func (e *Exchange) websocketInstrumentIDCode(instID string) (uint64, bool) {
 type instrumentTradingState struct {
 	preOpen                     bool
 	continuousTradingSwitchTime time.Time
+}
+
+// typedInstrumentID identifies an instrument of an instrument type, as spot and
+// margin share instrument IDs
+type typedInstrumentID struct {
+	instType, instID string
 }
 
 // preOpenAt returns whether the instrument is pre-open at a time: before its

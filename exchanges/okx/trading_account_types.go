@@ -689,9 +689,9 @@ type BorrowRepayHistoryResponse struct {
 
 // PositionBuilderRequest holds the parameters for calculating margin information for simulated and current positions
 type PositionBuilderRequest struct {
-	AccountLevel                  string              `json:"acctLv,omitempty"` // 3: Multi-currency margin, 4: Portfolio margin; OKX defaults to 4
-	IncludeRealPositionsAndEquity bool                `json:"inclRealPosAndEq"`
-	Leverage                      types.Number        `json:"lever,omitempty"` // Cross margin leverage, only applicable to Multi-currency margin
+	AccountLevel                  string              `json:"acctLv,omitempty"`           // 3: Multi-currency margin, 4: Portfolio margin; OKX defaults to 4
+	IncludeRealPositionsAndEquity *bool               `json:"inclRealPosAndEq,omitempty"` // OKX defaults to true
+	Leverage                      types.Number        `json:"lever,omitempty"`            // Cross margin leverage, only applicable to Multi-currency margin
 	SimulatedPositions            []SimulatedPosition `json:"simPos,omitempty"`
 	SimulatedAssets               []SimulatedAsset    `json:"simAsset,omitempty"`
 	GreeksType                    string              `json:"greeksType,omitempty"` // BS, PA or CASH
@@ -822,7 +822,7 @@ type PositionBuilderPosition struct {
 
 // PositionBuilderTrendGraphRequest holds the parameters for calculating a position builder trend graph
 type PositionBuilderTrendGraphRequest struct {
-	IncludeRealPositionsAndEquity bool                     `json:"inclRealPosAndEq"`
+	IncludeRealPositionsAndEquity *bool                    `json:"inclRealPosAndEq,omitempty"` // OKX defaults to true
 	SimulatedPositions            []SimulatedPosition      `json:"simPos,omitempty"`
 	SimulatedAssets               []SimulatedAsset         `json:"simAsset,omitempty"`
 	GraphType                     string                   `json:"type"` // mmr

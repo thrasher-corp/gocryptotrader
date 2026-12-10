@@ -40,6 +40,7 @@ var (
 	errCurrencyListRequired                = errors.New("currency list is required")
 	errSourceAccountRequired               = errors.New("source account is required")
 	errDestinationAccountRequired          = errors.New("destination account is required")
+	errSameMoveAccount                     = errors.New("source and destination accounts must differ")
 	errPositionIDRequired                  = errors.New("position ID is required")
 	errAutoEarnActionRequired              = errors.New("auto earn action is required")
 	errTradingConfigTypeRequired           = errors.New("trading config type is required")
@@ -1103,8 +1104,14 @@ func (e *Exchange) MovePositions(ctx context.Context, arg *MovePositionsRequest)
 	if arg.ToAccount == "" {
 		return nil, errDestinationAccountRequired
 	}
+	if arg.FromAccount == arg.ToAccount {
+		return nil, errSameMoveAccount
+	}
 	if len(arg.Legs) == 0 {
 		return nil, errMissingLegs
+	}
+	if len(arg.Legs) > 30 {
+		return nil, fmt.Errorf("%w: %d legs, at most 30", errExceedLimit, len(arg.Legs))
 	}
 	for i := range arg.Legs {
 		if arg.Legs[i].From.PositionID == "" {
@@ -1121,7 +1128,8 @@ func (e *Exchange) MovePositions(ctx context.Context, arg *MovePositionsRequest)
 		return nil, errClientIDRequired
 	}
 	var resp *MovePositionsResponse
-	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, movePositionsEPL, http.MethodPost, "account/move-positions", arg, &resp, request.AuthenticatedRequest)
+	// A resent move could move the positions again, as OKX documents no check on a repeated client ID
+	return resp, e.SendHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestSpot, movePositionsEPL, http.MethodPost, "account/move-positions", arg, &resp, request.AuthenticatedRequest)
 }
 
 // GetMovePositionsHistory retrieves positions moved in the last 3 days; only applicable to VIP6 or higher through the master account's API key

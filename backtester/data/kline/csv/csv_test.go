@@ -32,6 +32,7 @@ func TestLoadDataCandles(t *testing.T) {
 }
 
 func TestLoadDataTrades(t *testing.T) {
+	t.Parallel()
 	exch := testExchange
 	a := asset.Spot
 	p := currency.NewBTCUSDT()
@@ -44,6 +45,19 @@ func TestLoadDataTrades(t *testing.T) {
 		a,
 		false)
 	assert.NoError(t, err)
+
+	for _, multiLeg := range []asset.Item{asset.Spread, asset.FutureCombo, asset.OptionCombo} {
+		t.Run(multiLeg.String()+" trades keep their negative prices", func(t *testing.T) {
+			t.Parallel()
+			path := filepath.Join(t.TempDir(), "multi-leg-trades.csv")
+			require.NoError(t, os.WriteFile(path, []byte("1546300800,-3,1,BUY\n1546300801,-2,1,SELL\n"), 0o600), "writing test CSV must not error")
+			data, err := LoadData(common.DataTrade, path, testExchange, gctkline.FifteenMin.Duration(), p, multiLeg, false)
+			require.NoError(t, err, "LoadData must not error")
+			require.Len(t, data.Item.Candles, 1, "LoadData must convert the trades to one candle")
+			c := data.Item.Candles[0]
+			assert.Equal(t, []float64{-3, -2, -3, -2}, []float64{c.Open, c.High, c.Low, c.Close}, "the candle should keep the negative open, high, low and close")
+		})
+	}
 }
 
 func TestLoadDataInvalid(t *testing.T) {

@@ -117,7 +117,8 @@ func LoadData(dataType int64, filepath, exchangeName string, interval time.Durat
 				return nil, fmt.Errorf("could not read csv data for %v %v %v: %w", exchangeName, a, fPair, errCSV)
 			}
 
-			t := trade.Data{}
+			// The asset tells a multi-leg trade's negative price from a sell's
+			t := trade.Data{AssetType: a}
 			v, errParse := strconv.ParseInt(row[0], 10, 32)
 			if errParse != nil {
 				return nil, errParse

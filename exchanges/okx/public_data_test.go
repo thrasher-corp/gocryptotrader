@@ -1869,6 +1869,26 @@ func TestGetHistoricalMarketData(t *testing.T) {
 		{name: "missing begin", arg: &HistoricalMarketDataRequest{Module: "1", InstrumentType: instTypeSpot, InstrumentIDs: []string{mainPair.String()}, DateAggregationType: "daily", End: end}, err: common.ErrDateUnset},
 		{name: "missing end", arg: &HistoricalMarketDataRequest{Module: "1", InstrumentType: instTypeSpot, InstrumentIDs: []string{mainPair.String()}, DateAggregationType: "daily", Begin: begin}, err: common.ErrDateUnset},
 		{name: "begin after end", arg: &HistoricalMarketDataRequest{Module: "1", InstrumentType: instTypeSpot, InstrumentIDs: []string{mainPair.String()}, DateAggregationType: "daily", Begin: end, End: begin}, err: common.ErrStartAfterEnd},
+		{
+			name: "more than one option family for the 50-level order book",
+			arg:  &HistoricalMarketDataRequest{Module: "6", InstrumentType: instTypeOption, InstrumentFamilies: []string{"BTC-USD", "ETH-USD"}, DateAggregationType: "daily", Begin: begin, End: end},
+			err:  errExceedLimit,
+		},
+		{
+			name: "more than 10 days of daily data",
+			arg:  &HistoricalMarketDataRequest{Module: "1", InstrumentType: instTypeSpot, InstrumentIDs: []string{mainPair.String()}, DateAggregationType: "daily", Begin: begin, End: begin.AddDate(0, 0, 10)},
+			err:  errExceedLimit,
+		},
+		{
+			name: "more than 10 months of monthly data",
+			arg:  &HistoricalMarketDataRequest{Module: "1", InstrumentType: instTypeSpot, InstrumentIDs: []string{mainPair.String()}, DateAggregationType: "monthly", Begin: begin, End: begin.AddDate(0, 10, 0)},
+			err:  errExceedLimit,
+		},
+		{
+			name: "more than 10 UTC days of order book data",
+			arg:  &HistoricalMarketDataRequest{Module: "4", InstrumentType: instTypeSpot, InstrumentIDs: []string{mainPair.String()}, DateAggregationType: "daily", Begin: time.UnixMilli(1793462400000), End: time.UnixMilli(1794268800000)},
+			err:  errExceedLimit,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -1876,6 +1896,24 @@ func TestGetHistoricalMarketData(t *testing.T) {
 			assert.ErrorIs(t, err, tc.err, "GetHistoricalMarketData should reject an invalid request")
 		})
 	}
+
+	t.Run("one option family for the 50-level order book", func(t *testing.T) {
+		t.Parallel()
+		ex := newQueryPinExchange(t, "/public/market-data-history", url.Values{
+			"module": {"6"}, "instType": {instTypeOption}, "instFamilyList": {"BTC-USD"}, "dateAggrType": {"daily"}, "begin": {"1794758400000"}, "end": {"1794844800000"},
+		}, []map[string]string{{"dateAggrType": "daily", "totalSizeMB": "0"}})
+		_, err := ex.GetHistoricalMarketData(t.Context(), &HistoricalMarketDataRequest{Module: "6", InstrumentType: instTypeOption, InstrumentFamilies: []string{"BTC-USD"}, DateAggregationType: "daily", Begin: begin, End: end})
+		require.NoError(t, err, "GetHistoricalMarketData must send one option family for the 50-level order book")
+	})
+
+	t.Run("10 UTC days of order book data ending on an 11th UTC+8 day", func(t *testing.T) {
+		t.Parallel()
+		ex := newQueryPinExchange(t, "/public/market-data-history", url.Values{
+			"module": {"4"}, "instType": {instTypeSpot}, "instIdList": {mainPair.String()}, "dateAggrType": {"daily"}, "begin": {"1793491200000"}, "end": {"1794351600000"},
+		}, []map[string]string{{"dateAggrType": "daily", "totalSizeMB": "0"}})
+		_, err := ex.GetHistoricalMarketData(t.Context(), &HistoricalMarketDataRequest{Module: "4", InstrumentType: instTypeSpot, InstrumentIDs: []string{mainPair.String()}, DateAggregationType: "daily", Begin: time.UnixMilli(1793491200000), End: time.UnixMilli(1794351600000)})
+		require.NoError(t, err, "GetHistoricalMarketData must send 10 UTC days of order book data")
+	})
 
 	if !mockTests {
 		end = time.Now().Add(-48 * time.Hour)
@@ -1917,6 +1955,48 @@ func TestGetHistoricalMarketData(t *testing.T) {
 		assert.Equal(t, exp, result, "GetHistoricalMarketData should decode every field")
 	} else {
 		assert.NotEmpty(t, result, "GetHistoricalMarketData should return the data files")
+	}
+}
+
+func TestHistoricalMarketDataRangeExceeded(t *testing.T) {
+	t.Parallel()
+	at := func(value string) time.Time {
+		parsed, err := time.Parse(time.RFC3339Nano, value)
+		require.NoError(t, err, "time.Parse must not error")
+		return parsed
+	}
+	for _, tc := range []struct {
+		name                string
+		module              string
+		dateAggregationType string
+		begin, end          string
+		exp                 bool
+	}{
+		{module: "1", name: "one instant", dateAggregationType: "daily", begin: "2026-11-01T00:00:00Z", end: "2026-11-01T00:00:00Z"},
+		{module: "1", name: "10 days", dateAggregationType: "daily", begin: "2026-11-01T00:00:00Z", end: "2026-11-10T00:00:00Z"},
+		{module: "1", name: "11 days", dateAggregationType: "daily", begin: "2026-11-01T00:00:00Z", end: "2026-11-11T00:00:00Z", exp: true},
+		{module: "1", name: "10 UTC days ending on an 11th UTC+8 day", dateAggregationType: "daily", begin: "2026-11-01T00:00:00Z", end: "2026-11-10T23:59:59.999Z", exp: true},
+		{module: "1", name: "10 UTC+8 days over 11 UTC days", dateAggregationType: "daily", begin: "2026-10-31T16:00:00Z", end: "2026-11-10T00:00:00Z"},
+		{module: "1", name: "less than 10 days elapsed over 11 UTC+8 days", dateAggregationType: "daily", begin: "2026-11-01T12:00:00Z", end: "2026-11-10T23:00:00Z", exp: true},
+		{module: "1", name: "10 months", dateAggregationType: "monthly", begin: "2026-01-01T00:00:00Z", end: "2026-10-31T15:59:59.999Z"},
+		{module: "1", name: "11 months", dateAggregationType: "monthly", begin: "2026-01-01T00:00:00Z", end: "2026-10-31T16:00:00Z", exp: true},
+		{module: "1", name: "10 months from a month's last UTC+8 day", dateAggregationType: "monthly", begin: "2025-12-31T15:59:00Z", end: "2026-10-01T00:00:00Z"},
+		{module: "1", name: "10 whole months from a month's last UTC+8 day", dateAggregationType: "monthly", begin: "2025-12-31T15:59:00Z", end: "2026-10-31T15:00:00Z", exp: true},
+		{module: "1", name: "a month's last day to a shorter month's last day", dateAggregationType: "monthly", begin: "2025-08-30T16:00:00Z", end: "2026-06-29T16:00:00Z"},
+		{module: "1", name: "a month's last day past a shorter month's last day", dateAggregationType: "monthly", begin: "2025-08-30T16:00:00Z", end: "2026-06-30T16:00:00Z", exp: true},
+		{module: "4", name: "order book 10 UTC days ending on an 11th UTC+8 day", dateAggregationType: "daily", begin: "2026-11-01T00:00:00Z", end: "2026-11-10T23:00:00Z"},
+		{module: "4", name: "order book 11 UTC days", dateAggregationType: "daily", begin: "2026-11-01T00:00:00Z", end: "2026-11-11T00:00:00Z", exp: true},
+		{module: "4", name: "order book 11 UTC days within 10 UTC+8 days", dateAggregationType: "daily", begin: "2026-10-31T16:00:00Z", end: "2026-11-10T00:00:00Z", exp: true},
+		{module: "5", name: "5000-level order book 10 UTC days ending on an 11th UTC+8 day", dateAggregationType: "daily", begin: "2026-11-01T00:00:00Z", end: "2026-11-10T23:00:00Z"},
+		{module: "6", name: "50-level order book 10 UTC days ending on an 11th UTC+8 day", dateAggregationType: "daily", begin: "2026-11-01T00:00:00Z", end: "2026-11-10T23:00:00Z"},
+		{module: "4", name: "order book 10 UTC months ending in an 11th UTC+8 month", dateAggregationType: "monthly", begin: "2026-01-01T00:00:00Z", end: "2026-10-31T23:00:00Z"},
+		{module: "11", name: "borrowing rate 10 UTC days ending on an 11th UTC+8 day", dateAggregationType: "daily", begin: "2026-11-01T00:00:00Z", end: "2026-11-10T23:00:00Z", exp: true},
+		{module: "1", name: "another date aggregation type", dateAggregationType: "yearly", begin: "2020-01-01T00:00:00Z", end: "2026-01-01T00:00:00Z"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.exp, historicalMarketDataRangeExceeded(tc.module, tc.dateAggregationType, at(tc.begin), at(tc.end)), "historicalMarketDataRangeExceeded should count the range as OKX does")
+		})
 	}
 }
 

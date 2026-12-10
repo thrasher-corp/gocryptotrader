@@ -20,11 +20,11 @@ Join our slack to discuss all things related to GoCryptoTrader! [GoCryptoTrader 
 ### Current Features
 
 + Spot, margin, delivery futures (including OKX's X-Perps), perpetual swaps, options and spreads
-+ Every endpoint of OKX's v5 REST API apart from its binary SBE order book, grouped in files by the sections of OKX's
-  documentation: trading account, trade, algo trading, grid, DCA, signal bot and recurring buy trading, copy trading,
-  market data, block trading, spread trading, public data, trading statistics, funding account, sub-accounts, the
-  financial products (on-chain earn, ETH and SOL staking, Stable Rewards, OKUSD, simple earn, flexible loans and dual
-  investment), affiliate, status and announcements
++ Every endpoint of OKX's v5 REST API as documented on 23 November 2026, apart from its binary SBE order book, grouped
+  in files by the sections of OKX's documentation: trading account, trade, algo trading, grid, DCA, signal bot and
+  recurring buy trading, copy trading, market data, block trading, spread trading, public data, trading statistics,
+  funding account, sub-accounts, the financial products (on-chain earn, ETH and SOL staking, Stable Rewards, OKUSD,
+  simple earn, flexible loans and dual investment), affiliate, status and announcements
 + Every documented websocket channel, decoded into typed pushes, over GoCryptoTrader's multi-connection websocket
   manager; tickers, order books, candles, trades, orders, fills and balances also update GoCryptoTrader's stores and
   feeds
@@ -106,6 +106,11 @@ trader's lead instruments.
   either alone; another order's attachment is refused, as OKX amends it by an ID an order modification cannot name. An
   amendment by client order ID reports the order ID from OKX's reply. A spread amendment's zero price leaves the price
   unchanged, so a spread is repriced to zero by `AmendSpreadOrder` with a `NewPrice` pointing at zero.
++ A conditional order's amendment, and an algo order's size change, read the order first, which must be the order the
+  amendment names, and amend it by the algo ID read: a conditional order without a stop-loss leg has its take-profit leg
+  amended, and an algo order sized in the quote currency has its size amended by `AmendAlgoOrder` alone, as an order
+  modification's amount is in the base currency. OKX amends no client order ID or slippage tolerance, so an amendment
+  changing either is refused.
 + OKX states each order's outcome in its own row of the reply, and a row can carry an order ID for an order OKX
   rejected. A placement, amendment or cancellation is reported only when its row states success and names the order
   requested, by its order ID, or by the client order ID the row echoes when the request had no order ID; otherwise the
@@ -140,14 +145,16 @@ trader's lead instruments.
   answer one client order ID, once for each of its requests.
 + `CancelAllOrders` cancels the open orders of an asset that match every filter given: pair, side, order type, time in
   force, margin type, order ID and client order ID. It cancels untriggered algo orders too, icebergs among them, unless
-  a time in force or an ordinary order type is given, and an algo order type cancels algo orders alone. A filter it
-  cannot apply, such as a pair naming one currency, an order type and time in force no pending order reads back as, or
-  a time in force beside an algo order type, is refused rather than dropped. An order a listing returns for another
-  instrument type than it asked for is left alone and reported, and a listing whose pages stop advancing before its
-  last, even with a short page, is reported beside the orders it read, which are still cancelled. A spread's orders
-  are cancelled by OKX's mass cancellation of a spread, which cannot filter by order, side, type, time in force or
-  margin type, so a spread request with any of those is refused; `asset.All` and an unset asset cancel the orders of
-  every other instrument type.
+  a time in force or an ordinary order type is given, and an algo order type cancels algo orders alone. A fill or kill
+  or immediate or cancel time in force still cancels the trigger orders placed with it, as a listing by either includes
+  them. A filter it cannot apply, such as a pair naming one currency, an algo order type OKX lists none of for the
+  asset, an order type and time in force no pending order reads back as, or a time in force beside an algo order type,
+  unless it is fill or kill or immediate or cancel beside the trigger type, is refused rather than dropped. An order a
+  listing returns for another instrument type than it asked for is left alone and reported, and a listing whose pages
+  stop advancing before its last, even with a short page, is reported beside the orders it read, which are still
+  cancelled. A spread's orders are cancelled by OKX's mass cancellation of a spread, which cannot filter by order, side,
+  type, time in force or margin type, so a spread request with any of those is refused; `asset.All` and an unset asset
+  cancel the orders of every other instrument type.
 + OKX cancels no algo order over the websocket, so `WebsocketCancelAllOrders` names the algo orders a cancellation
   selects in its error, beside the ordinary orders it cancelled.
 + OKX confirms a cancellation when it is accepted, not when the order closes, so cancelled orders are reported as
@@ -221,10 +228,21 @@ which reports the same changes with every amount, and its pushes are relayed as 
   switches shortly after its listing time, by the state last listed or pushed by the instruments channel. A listing
   answered after a newer listing of its instrument type is discarded whole, and the pairs and execution limits drawn
   from it are the newer listing's; a listing answered after a push leaves the pushed instrument codes and states in
-  place.
+  place. Spot and margin share instrument IDs, so an instrument takes the state reported by the latest listing or push
+  of the instrument types still holding it. A listing releases an instrument it no longer lists, unless a push has
+  carried it since the listing was requested, and a push of an expired instrument releases it from its type; a listing
+  of that type requested before the push neither holds the instrument again nor sets its state. A spot, margin,
+  perpetual swap, futures or option instrument which no type holds has no state, while event contracts and instruments
+  pushed without a type, which no listing holds, keep the state last pushed.
 + `UpdateOrderbook` fetches 400 levels a side, and a spread's book keeps its zero and negative prices.
 + Candles of six hours and longer use OKX's UTC opening times, and report their volume in the base currency, which for
-  contracts OKX gives beside the number of contracts.
+  contracts OKX gives beside the number of contracts. A spread's candles, from REST or the websocket, report their
+  volume in the spread's size currency: as base currency volume for a linear or hybrid spread, and as quote currency
+  volume, in USD, for an inverse spread. The spread's listing is read first when it is not cached from a listing of the
+  spreads: by the REST methods as they run, and before its websocket candles are subscribed. While the listing cannot be
+  read, the spread's candles are left out of the subscriptions unless already subscribed as generated, all its candles
+  are reported, those kept as not relayed, the other subscriptions are made, and the next subscription flush tries the
+  candles again.
 + `GetRecentTrades` returns the latest 500 trades, OKX's limit; a margin pair's are its spot instrument's.
 
 ### Deposits and withdrawals
@@ -238,8 +256,8 @@ first and last names and the exchange's ID, which the travel rule cannot carry.
 ### Websocket
 
 OKX serves its channels over public, private and business URLs. GoCryptoTrader opens a connection for each URL that has
-subscriptions, logging in on those whose channels need it, and opens another when a connection reaches OKX's limit of 30
-subscriptions:
+subscriptions, logging in on those whose channels need it, and opens another once a connection holds 30 subscriptions,
+a share the package chooses itself, as OKX limits the connections per channel rather than the subscriptions on each:
 
 + Public: tickers, trades, order books, option trades, call auctions, instruments, event contract markets, open
   interest, funding rates, price limits, option summaries, estimated prices, mark prices, index tickers, liquidation
@@ -251,8 +269,9 @@ subscriptions:
   block trades, spread orders and trades, the economic calendar, deposits and withdrawals, and the spread order
   operations.
 
-The default subscriptions are trades, order books and tickers for every enabled asset, and, when authenticated, orders
-and the account.
+The default subscriptions are trades, order books and tickers for every enabled asset, block tickers and block trades
+for every enabled perpetual swap, structure block trades, and, when authenticated, orders, spread trades and the
+account.
 
 A subscription is tracked only once OKX acknowledges it. A request's replies are awaited for the connection's response
 limit; the subscriptions OKX acknowledged by then are tracked, and those it rejected or did not answer are left
@@ -282,19 +301,22 @@ An instrument subscribed, or being subscribed, to several order book channels ke
 another channel takes over a book, its updates are not applied to the previous channel's snapshot: the book waits for
 the new channel's own snapshot, which resubscribing the channel brings. A snapshot from the new channel which does not
 load is reported, and ends the previous channel's book at once. A channel whose snapshot was relayed while a deeper
-channel was being subscribed, which OKX then rejected, is resubscribed for a snapshot on its first update. The
-connections pushing an instrument's books apply their pushes in turn, so a book and the channel it was loaded from
-change together. With order book verification on, a spread book is checked against the checksum OKX sends with it,
-using each level's price and size as OKX last sent them, and resubscribed when it does not match; a zero checksum,
-which OKX sends in place of one, is not checked. A book which needs resubscribing before its subscription is tracked is
-resubscribed on its channel's next push once it is.
+channel was being subscribed, which OKX then rejected, is resubscribed for a snapshot on its first update. An update to
+a valid book loaded by a channel since unsubscribed, which the store keeps, is not applied: its channel is resubscribed
+for a snapshot. The connections pushing an instrument's books apply their pushes in turn, so a book and the channel it
+was loaded from change together. With order book verification on, a spread book is checked against the checksum OKX
+sends with it, using each level's price and size as OKX last sent them, and resubscribed when it does not match; a zero
+checksum, which OKX sends in place of one, is not checked. A book which needs resubscribing before its subscription is
+tracked is resubscribed on its channel's next push once it is.
 
 ### Testing
 
 The tests run against recorded responses by default, without network access. Public responses are recordings of OKX's
-replies; private responses are built from OKX's documented examples, as the tests have no credentials. Build with
-`-tags mock_test_off` to run the tests against OKX itself, setting the credentials in `rest_test.go` to test private
-endpoints, and `canManipulateRealOrders` to place and cancel real orders.
+replies, apart from the `adl-warning`, `call-auction-details` and `estimated-price` pushes, which follow OKX's
+documented examples, as OKX pushes them only under an auto-deleveraging warning, around a call auction and in the 30
+minutes before a delivery, exercise or settlement; private responses are built from OKX's documented examples, as the
+tests have no credentials. Build with `-tags mock_test_off` to run the tests against OKX itself, setting the credentials
+in `rest_test.go` to test private endpoints, and `canManipulateRealOrders` to place and cancel real orders.
 
 ## Donations
 

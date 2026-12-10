@@ -346,8 +346,8 @@ func (d *Detail) UpdateOrderFromDetail(m *Detail) error {
 func (d *Detail) UpdateOrderFromModifyResponse(m *ModifyResponse) {
 	var updated, amountChanged, executedChanged bool
 	// A reply naming another order reports the replacement a venue placed after cancelling the stored order, and the
-	// cancelled order's executions, status and client order ID are not the replacement's: a replacement is a new order
-	// until its reply states otherwise
+	// cancelled order's executions, status, close time and client order ID are not the replacement's: a replacement is
+	// a new order until its reply states otherwise
 	replaced := m.OrderID != "" && d.OrderID != "" && d.OrderID != m.OrderID
 	if m.OrderID != "" && d.OrderID != m.OrderID {
 		d.OrderID = m.OrderID
@@ -355,7 +355,7 @@ func (d *Detail) UpdateOrderFromModifyResponse(m *ModifyResponse) {
 	}
 	if replaced {
 		d.ExecutedAmount, d.AverageExecutedPrice, d.Cost, d.Fee, d.Trades = 0, 0, 0, 0, nil
-		d.ClientOrderID, d.Status = m.ClientOrderID, New
+		d.ClientOrderID, d.Status, d.CloseTime = m.ClientOrderID, New, time.Time{}
 	}
 	if m.ExecutedAmount > 0 && m.ExecutedAmount != d.ExecutedAmount {
 		d.ExecutedAmount = m.ExecutedAmount

@@ -134,7 +134,12 @@ func (e *Exchange) CancelMultipleRequestForQuotes(ctx context.Context, arg *Canc
 	if arg == nil {
 		return nil, common.ErrNilPointer
 	}
-	switch n := len(arg.RequestForQuoteIDs) + len(arg.ClientRequestForQuoteIDs); {
+	n := len(arg.RequestForQuoteIDs)
+	if n == 0 {
+		// OKX reads the client RFQ IDs only when no RFQ ID is set
+		n = len(arg.ClientRequestForQuoteIDs)
+	}
+	switch {
 	case n == 0:
 		return nil, order.ErrOrderIDNotSet
 	case n > maxRequestForQuoteCancelIDs:
@@ -284,7 +289,12 @@ func (e *Exchange) CancelMultipleQuotes(ctx context.Context, arg *CancelMultiple
 	if arg == nil {
 		return nil, common.ErrNilPointer
 	}
-	switch n := len(arg.QuoteIDs) + len(arg.ClientQuoteIDs); {
+	n := len(arg.QuoteIDs)
+	if n == 0 {
+		// OKX reads the client quote IDs only when no quote ID is set
+		n = len(arg.ClientQuoteIDs)
+	}
+	switch {
 	case n == 0:
 		return nil, order.ErrOrderIDNotSet
 	case n > maxRequestForQuoteCancelIDs:

@@ -8,7 +8,9 @@ import (
 	"log"
 	"os"
 	"testing"
+	"time"
 
+	"github.com/thrasher-corp/gocryptotrader/exchanges/trade"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
 	"github.com/thrasher-corp/gocryptotrader/internal/testing/livetest"
 )
@@ -20,6 +22,8 @@ func TestMain(m *testing.M) {
 		log.Printf(livetest.LiveTestingSkipped, "Okx")
 		os.Exit(0)
 	}
+	// The trade processor empties the buffer the tests read on each tick
+	trade.BufferProcessorIntervalTime = time.Hour
 	e = new(Exchange)
 	if err := testexch.Setup(e); err != nil {
 		log.Fatalf("Okx Setup error: %s", err)

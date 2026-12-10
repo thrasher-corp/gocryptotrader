@@ -160,6 +160,12 @@ func triggerTimeInForce(advanceOrderType string) order.TimeInForce {
 	}
 }
 
+// triggerTimeInForceFilter reports whether a cancel-all's time in force is one
+// a trigger order reads back with, as triggerTimeInForce reads them
+func triggerTimeInForceFilter(tif order.TimeInForce) bool {
+	return tif == order.FillOrKill || tif == order.ImmediateOrCancel
+}
+
 // spreadOrderTypeString returns the ordType a spread order places for the
 // order type and time in force. The spread endpoints document only market,
 // limit, post_only and ioc: fok is rejected outright rather than silently

@@ -1971,8 +1971,11 @@ func TestPlaceOrderRequestValidate(t *testing.T) {
 			{TradeModeCash, orderRPI},
 			{TradeModeCash, orderOptionFOK},
 		} {
-			arg := &PlaceOrderRequest{InstrumentID: mainPair.String(), Side: "buy", TradeMode: tc.tradeMode, OrderType: tc.orderType, Size: 1}
-			assert.NoErrorf(t, arg.Validate(), "Validate should accept trade mode %q with order type %q", tc.tradeMode, tc.orderType)
+			t.Run(tc.tradeMode+" with "+tc.orderType, func(t *testing.T) {
+				t.Parallel()
+				arg := &PlaceOrderRequest{InstrumentID: mainPair.String(), Side: "buy", TradeMode: tc.tradeMode, OrderType: tc.orderType, Size: 1}
+				assert.NoErrorf(t, arg.Validate(), "Validate should accept trade mode %q with order type %q", tc.tradeMode, tc.orderType)
+			})
 		}
 	})
 }

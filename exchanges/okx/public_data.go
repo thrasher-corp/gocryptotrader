@@ -647,6 +647,32 @@ func (e *Exchange) GetEconomicCalendarData(ctx context.Context, arg *EconomicCal
 	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, getEconomicCalendarEPL, http.MethodGet, common.EncodeURLValues("public/economic-calendar", params), nil, &resp, request.AuthenticatedRequest)
 }
 
+// historicalMarketDataRangeExceeded reports whether a historical market data
+// range spans more than the 10 days of daily or 10 months of monthly files OKX
+// serves at once, counted as OKX counts them: whole days or months between the
+// dates of begin and end, which OKX reads in UTC for the order book modules and
+// in UTC+8 for the others
+func historicalMarketDataRangeExceeded(module, dateAggregationType string, begin, end time.Time) bool {
+	location := utc8Location
+	switch module {
+	case "4", "5", "6":
+		location = time.UTC
+	}
+	beginYear, beginMonth, beginDay := begin.In(location).Date()
+	endYear, endMonth, endDay := end.In(location).Date()
+	switch dateAggregationType {
+	case "daily":
+		return time.Date(endYear, endMonth, endDay, 0, 0, 0, 0, time.UTC).Sub(time.Date(beginYear, beginMonth, beginDay, 0, 0, 0, 0, time.UTC)) >= 10*24*time.Hour
+	case "monthly":
+		months := (endYear-beginYear)*12 + int(endMonth-beginMonth)
+		if endDay < beginDay {
+			months--
+		}
+		return months >= 10
+	}
+	return false
+}
+
 // GetHistoricalMarketData retrieves the download links of historical market data files
 func (e *Exchange) GetHistoricalMarketData(ctx context.Context, arg *HistoricalMarketDataRequest) ([]HistoricalMarketDataResponse, error) {
 	if arg == nil {
@@ -671,6 +697,9 @@ func (e *Exchange) GetHistoricalMarketData(ctx context.Context, arg *HistoricalM
 	if len(arg.InstrumentFamilies) > maxHistoricalMarketDataFilterEntries {
 		return nil, fmt.Errorf("%w: %d instrument families exceed the maximum of %d", errExceedLimit, len(arg.InstrumentFamilies), maxHistoricalMarketDataFilterEntries)
 	}
+	if arg.Module == "6" && arg.InstrumentType == instTypeOption && len(arg.InstrumentFamilies) > 1 {
+		return nil, fmt.Errorf("%w: %d instrument families exceed the one option family of the 50-level order book module", errExceedLimit, len(arg.InstrumentFamilies))
+	}
 	if arg.DateAggregationType == "" {
 		return nil, errDateAggregationTypeRequired
 	}
@@ -682,6 +711,9 @@ func (e *Exchange) GetHistoricalMarketData(ctx context.Context, arg *HistoricalM
 	}
 	if arg.Begin.After(arg.End) {
 		return nil, common.ErrStartAfterEnd
+	}
+	if historicalMarketDataRangeExceeded(arg.Module, arg.DateAggregationType, arg.Begin, arg.End) {
+		return nil, fmt.Errorf("%w: %s data from %s to %s exceeds the 10 days or months OKX serves at once", errExceedLimit, arg.DateAggregationType, arg.Begin, arg.End)
 	}
 	params := url.Values{}
 	params.Set("module", arg.Module)

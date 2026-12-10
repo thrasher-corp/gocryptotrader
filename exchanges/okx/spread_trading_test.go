@@ -1288,8 +1288,8 @@ func TestSpreadCandlestickParams(t *testing.T) {
 		for interval, bar := range map[kline.Interval]string{
 			kline.OneMin: "1m", kline.ThreeMin: "3m", kline.FiveMin: "5m", kline.FifteenMin: "15m", kline.ThirtyMin: "30m",
 			kline.OneHour: "1H", kline.TwoHour: "2H", kline.FourHour: "4H", kline.SixHour: "6Hutc", kline.TwelveHour: "12Hutc",
-			kline.OneDay: "1Dutc", kline.TwoDay: "2Dutc", kline.ThreeDay: "3Dutc", kline.OneWeek: "1Wutc", kline.OneMonth: "1Mutc",
-			kline.ThreeMonth: "3Mutc",
+			kline.OneDay: "1Dutc", kline.TwoDay: "2Dutc", kline.ThreeDay: "3Dutc", kline.FiveDay: "5Dutc", kline.OneWeek: "1Wutc",
+			kline.OneMonth: "1Mutc", kline.ThreeMonth: "3Mutc",
 		} {
 			t.Run(bar, func(t *testing.T) {
 				t.Parallel()
@@ -1302,7 +1302,7 @@ func TestSpreadCandlestickParams(t *testing.T) {
 
 	t.Run("market bars the spread endpoints do not list", func(t *testing.T) {
 		t.Parallel()
-		for _, interval := range []kline.Interval{kline.ThousandMilliseconds, kline.EightHour, kline.FiveDay, kline.SixMonth, kline.OneYear} {
+		for _, interval := range []kline.Interval{kline.ThousandMilliseconds, kline.EightHour, kline.SixMonth, kline.OneYear} {
 			t.Run(interval.Short(), func(t *testing.T) {
 				t.Parallel()
 				params, err := spreadCandlestickParams(&GetSpreadCandlesticksRequest{SpreadID: spreadPair.String(), Interval: interval})

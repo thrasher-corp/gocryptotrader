@@ -330,6 +330,12 @@ func TestOrderActionResponseError(t *testing.T) {
 	assert.ErrorIs(t, (&OrderActionResponse{OrderID: "1001", statusCodeMissing: true}).Error(), errMissingStatusCode, "Error should report a row stating no status")
 }
 
+func TestResultResponseError(t *testing.T) {
+	t.Parallel()
+	assert.NoError(t, (&ResultResponse{Result: true}).Error(), "Error should report nothing for a row stating success")
+	assert.EqualError(t, (&ResultResponse{StatusCode: 51000, StatusMessage: "Parameter instFamily error"}).Error(), "status code: `51000` status message: \"Parameter instFamily error\"", "Error should report a failed row's status")
+}
+
 func TestAlgoOrderActionResponseUnmarshalJSON(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

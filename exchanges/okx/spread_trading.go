@@ -379,7 +379,7 @@ func spreadCandlestickParams(arg *GetSpreadCandlesticksRequest) (url.Values, err
 		// The spread candle endpoints list fewer bars than the market ones
 		switch arg.Interval {
 		case kline.OneMin, kline.ThreeMin, kline.FiveMin, kline.FifteenMin, kline.ThirtyMin, kline.OneHour, kline.TwoHour, kline.FourHour,
-			kline.SixHour, kline.TwelveHour, kline.OneDay, kline.TwoDay, kline.ThreeDay, kline.OneWeek, kline.OneMonth, kline.ThreeMonth:
+			kline.SixHour, kline.TwelveHour, kline.OneDay, kline.TwoDay, kline.ThreeDay, kline.FiveDay, kline.OneWeek, kline.OneMonth, kline.ThreeMonth:
 			params.Set("bar", IntervalFromString(arg.Interval, true))
 		default:
 			return nil, fmt.Errorf("%w: %s", kline.ErrUnsupportedInterval, arg.Interval)

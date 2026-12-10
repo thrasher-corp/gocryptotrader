@@ -375,7 +375,12 @@ func TestCancelMultipleRequestForQuotes(t *testing.T) {
 		{name: "nil request", err: common.ErrNilPointer},
 		{name: "no RFQ IDs", arg: &CancelMultipleRequestForQuotesRequest{}, err: order.ErrOrderIDNotSet},
 		{name: "one more RFQ ID than allowed", arg: &CancelMultipleRequestForQuotesRequest{RequestForQuoteIDs: make([]string, maxRequestForQuoteCancelIDs+1)}, err: errTooManyCancelIDs},
-		{name: "IDs of both kinds over the maximum", arg: &CancelMultipleRequestForQuotesRequest{RequestForQuoteIDs: make([]string, 100), ClientRequestForQuoteIDs: make([]string, 100)}, err: errTooManyCancelIDs},
+		{name: "one more client RFQ ID than allowed", arg: &CancelMultipleRequestForQuotesRequest{ClientRequestForQuoteIDs: make([]string, maxRequestForQuoteCancelIDs+1)}, err: errTooManyCancelIDs},
+		{
+			name: "one more RFQ than allowed, each named both ways",
+			arg:  &CancelMultipleRequestForQuotesRequest{RequestForQuoteIDs: make([]string, maxRequestForQuoteCancelIDs+1), ClientRequestForQuoteIDs: make([]string, maxRequestForQuoteCancelIDs+1)},
+			err:  errTooManyCancelIDs,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -389,6 +394,15 @@ func TestCancelMultipleRequestForQuotes(t *testing.T) {
 		ex := newEntryCountExchange(t, "rfqIds", maxRequestForQuoteCancelIDs, []map[string]string{{"rfqId": "2201", "sCode": "0"}})
 		_, err := ex.CancelMultipleRequestForQuotes(t.Context(), &CancelMultipleRequestForQuotesRequest{RequestForQuoteIDs: make([]string, maxRequestForQuoteCancelIDs)})
 		require.NoError(t, err, "CancelMultipleRequestForQuotes must send the maximum number of RFQ IDs")
+	})
+
+	t.Run("the maximum number of RFQs, each named both ways", func(t *testing.T) {
+		t.Parallel()
+		ex := newEntryCountExchange(t, "rfqIds", maxRequestForQuoteCancelIDs, []map[string]string{{"rfqId": "2201", "sCode": "0"}})
+		_, err := ex.CancelMultipleRequestForQuotes(t.Context(), &CancelMultipleRequestForQuotesRequest{
+			RequestForQuoteIDs: make([]string, maxRequestForQuoteCancelIDs), ClientRequestForQuoteIDs: make([]string, maxRequestForQuoteCancelIDs),
+		})
+		require.NoError(t, err, "CancelMultipleRequestForQuotes must send the maximum number of RFQs named both ways")
 	})
 
 	t.Run("request body", func(t *testing.T) {
@@ -853,7 +867,13 @@ func TestCancelMultipleQuotes(t *testing.T) {
 	}{
 		{name: "nil request", err: common.ErrNilPointer},
 		{name: "no quote IDs", arg: &CancelMultipleQuotesRequest{}, err: order.ErrOrderIDNotSet},
-		{name: "one more quote ID than allowed", arg: &CancelMultipleQuotesRequest{QuoteIDs: make([]string, maxRequestForQuoteCancelIDs-1), ClientQuoteIDs: make([]string, 2)}, err: errTooManyCancelIDs},
+		{name: "one more quote ID than allowed", arg: &CancelMultipleQuotesRequest{QuoteIDs: make([]string, maxRequestForQuoteCancelIDs+1)}, err: errTooManyCancelIDs},
+		{name: "one more client quote ID than allowed", arg: &CancelMultipleQuotesRequest{ClientQuoteIDs: make([]string, maxRequestForQuoteCancelIDs+1)}, err: errTooManyCancelIDs},
+		{
+			name: "one more quote than allowed, each named both ways",
+			arg:  &CancelMultipleQuotesRequest{QuoteIDs: make([]string, maxRequestForQuoteCancelIDs+1), ClientQuoteIDs: make([]string, maxRequestForQuoteCancelIDs+1)},
+			err:  errTooManyCancelIDs,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -867,6 +887,13 @@ func TestCancelMultipleQuotes(t *testing.T) {
 		ex := newEntryCountExchange(t, "clQuoteIds", maxRequestForQuoteCancelIDs, []map[string]string{{"quoteId": "1150", "sCode": "0"}})
 		_, err := ex.CancelMultipleQuotes(t.Context(), &CancelMultipleQuotesRequest{ClientQuoteIDs: make([]string, maxRequestForQuoteCancelIDs)})
 		require.NoError(t, err, "CancelMultipleQuotes must send the maximum number of quote IDs")
+	})
+
+	t.Run("the maximum number of quotes, each named both ways", func(t *testing.T) {
+		t.Parallel()
+		ex := newEntryCountExchange(t, "quoteIds", maxRequestForQuoteCancelIDs, []map[string]string{{"quoteId": "1150", "sCode": "0"}})
+		_, err := ex.CancelMultipleQuotes(t.Context(), &CancelMultipleQuotesRequest{QuoteIDs: make([]string, maxRequestForQuoteCancelIDs), ClientQuoteIDs: make([]string, maxRequestForQuoteCancelIDs)})
+		require.NoError(t, err, "CancelMultipleQuotes must send the maximum number of quotes named both ways")
 	})
 
 	t.Run("request body", func(t *testing.T) {
@@ -1199,6 +1226,7 @@ func TestGetBlockTicker(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
 		instrumentID string
+		liveFuture   bool
 		exp          *BlockTickerResponse
 	}{
 		{
@@ -1209,6 +1237,7 @@ func TestGetBlockTicker(t *testing.T) {
 		{
 			name:         "future with block volume",
 			instrumentID: "BTC-USD_UM_XPERP-310404",
+			liveFuture:   true,
 			exp: &BlockTickerResponse{
 				InstrumentType:                instTypeFutures,
 				InstrumentID:                  "BTC-USD_UM_XPERP-310404",
@@ -1220,14 +1249,18 @@ func TestGetBlockTicker(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			result, err := e.GetBlockTicker(contextGenerate(), tc.instrumentID)
+			instrumentID := tc.instrumentID
+			if tc.liveFuture && !mockTests {
+				instrumentID = listedFuturesContract(t).String()
+			}
+			result, err := e.GetBlockTicker(contextGenerate(), instrumentID)
 			require.NoError(t, err, "GetBlockTicker must not error")
 			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetBlockTicker should decode every field")
 				return
 			}
 			require.NotNil(t, result, "GetBlockTicker must return a ticker")
-			assert.Equal(t, tc.instrumentID, result.InstrumentID, "GetBlockTicker should return the requested instrument")
+			assert.Equal(t, instrumentID, result.InstrumentID, "GetBlockTicker should return the requested instrument")
 			assert.NotZero(t, result.Timestamp, "GetBlockTicker should return the ticker time")
 		})
 	}

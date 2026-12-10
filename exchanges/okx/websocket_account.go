@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
@@ -24,7 +25,9 @@ var errUnknownPushAccount = errors.New("the push's connection has not logged in,
 // its connection logged in as, as UpdateAccountBalances saves the trading
 // account's, and relays the push. Every push, a snapshot's pages included,
 // merges its currencies into the stored balances, which UpdateAccountBalances
-// replaces.
+// replaces. A balance the store refuses, such as one older than the stored
+// balance, is reported beside the relayed push, whose other balances are
+// saved.
 func (e *Exchange) wsProcessAccount(ctx context.Context, conn websocket.Connection, respRaw []byte) error {
 	resp := new(WebsocketAccountPush)
 	if err := json.Unmarshal(respRaw, resp); err != nil {
@@ -46,16 +49,15 @@ func (e *Exchange) wsProcessAccount(ctx context.Context, conn websocket.Connecti
 			})
 		}
 	}
+	var saveErr error
 	if len(subAcct.Balances) != 0 {
 		creds, err := e.websocketLoginCredentials(conn)
 		if err != nil {
 			return err
 		}
-		if err := e.Accounts.Save(accounts.DeployCredentialsToContext(ctx, creds), accounts.SubAccounts{subAcct}, false); err != nil {
-			return err
-		}
+		saveErr = e.Accounts.Save(accounts.DeployCredentialsToContext(ctx, creds), accounts.SubAccounts{subAcct}, false)
 	}
-	return e.Websocket.DataHandler.Send(ctx, resp)
+	return common.AppendError(saveErr, e.Websocket.DataHandler.Send(ctx, resp))
 }
 
 // wsProcessBalanceAndPosition relays a balance_and_position push carrying
@@ -162,6 +164,11 @@ func (e *Exchange) wsProcessFills(respRaw []byte) error {
 			errs = common.AppendError(errs, fmt.Errorf("fill trade ID %s: %w", resp.Data[i].TradeID, err))
 			continue
 		}
+		clientOrderID := resp.Data[i].ClientOrderID
+		if clientOrderID == "0" {
+			// OKX's fills channel sends 0 for an order without a positive integer client order ID
+			clientOrderID = ""
+		}
 		fills = append(fills, fill.Data{
 			ID:            resp.Data[i].TradeID,
 			Timestamp:     resp.Data[i].Timestamp.Time(),
@@ -170,7 +177,7 @@ func (e *Exchange) wsProcessFills(respRaw []byte) error {
 			CurrencyPair:  resp.Data[i].InstrumentID,
 			Side:          resp.Data[i].Side,
 			OrderID:       resp.Data[i].OrderID,
-			ClientOrderID: resp.Data[i].ClientOrderID,
+			ClientOrderID: clientOrderID,
 			TradeID:       resp.Data[i].TradeID,
 			Price:         resp.Data[i].FillPrice.Float64(),
 			Amount:        resp.Data[i].FillSize.Float64(),
@@ -234,6 +241,8 @@ func (e *Exchange) wsProcessSpreadTrades(respRaw []byte) error {
 	if err := json.Unmarshal(respRaw, &resp); err != nil {
 		return err
 	}
+	// OKX also pushes the trades it rejected, which executed nothing
+	resp.Data = slices.DeleteFunc(resp.Data, func(t WebsocketSpreadTrade) bool { return t.State != "filled" })
 	var saveErr error
 	if e.IsSaveTradeDataEnabled() {
 		trades := make([]trade.Data, len(resp.Data))
