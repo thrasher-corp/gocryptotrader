@@ -2,11 +2,11 @@ package main
 
 import (
 	"context"
-	"encoding/pem"
+	"crypto/tls"
 	"flag"
 	"io"
 	"net/http/httptest"
-	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/margin"
 	"github.com/thrasher-corp/gocryptotrader/gctrpc"
+	"github.com/thrasher-corp/gocryptotrader/gctrpc/grpcserver"
 	"github.com/urfave/cli/v2"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -52,15 +53,16 @@ func TestSubmitOrder(t *testing.T) {
 				return stream.SendMsg(&gctrpc.SubmitOrderResponse{})
 			}))
 			t.Cleanup(rpc.Stop)
+			tlsDir := t.TempDir()
+			require.NoError(t, grpcserver.GenerateCert(tlsDir), "GenerateCert must not error")
+			keyPair, err := tls.LoadX509KeyPair(filepath.Join(tlsDir, "cert.pem"), filepath.Join(tlsDir, "key.pem"))
+			require.NoError(t, err, "LoadX509KeyPair must not error")
 			server := httptest.NewUnstartedServer(rpc)
 			server.EnableHTTP2 = true
+			server.TLS = &tls.Config{Certificates: []tls.Certificate{keyPair}, MinVersion: tls.VersionTLS13}
 			server.StartTLS()
 			t.Cleanup(server.Close)
-			cert, err := os.CreateTemp(t.TempDir(), "gctcli-test-cert-*.pem")
-			require.NoError(t, err, "test certificate file must be created")
-			require.NoError(t, pem.Encode(cert, &pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), "server certificate must be written")
-			require.NoError(t, cert.Close(), "test certificate must close")
-			host, certPath = strings.TrimPrefix(server.URL, "https://"), cert.Name()
+			host, certPath = strings.TrimPrefix(server.URL, "https://"), filepath.Join(tlsDir, "cert.pem")
 			command := *submitOrderCommand
 			command.Action = submitOrder
 			app := &cli.App{Writer: io.Discard, ErrWriter: io.Discard, Commands: []*cli.Command{&command}}

@@ -4,8 +4,10 @@
 ## {{.CapitalName}} overview
 
 The GoCryptoTrader Backtester utilises gRPC for client/server interaction. Authentication is done
-by a self signed TLS cert, which only supports connections from localhost and also
-through basic authorisation specified by the users config file.
+by a self signed ML-DSA-87 TLS cert, which only supports connections from localhost and also
+through basic authorisation specified by the users config file. Clients need TLS 1.3 with
+ML-DSA support, such as Go 1.27 or later. The GoCryptoTrader Backtester replaces a certificate
+it generated with an older key type at start-up, so copy the new `cert.pem` to any remote clients.
 
 The GoCryptoTrader Backtester also supports a gRPC JSON proxy service for applications which can
 be toggled on or off depending on the users preference. This can be found in your config file

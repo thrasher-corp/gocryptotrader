@@ -1,10 +1,7 @@
 package grpcclient
 
 import (
-	"encoding/pem"
 	"io/fs"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -12,6 +9,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/thrasher-corp/gocryptotrader/gctrpc/grpcserver"
 	"google.golang.org/grpc/resolver"
 	"google.golang.org/grpc/resolver/manual"
 )
@@ -52,12 +50,9 @@ func TestNew(t *testing.T) {
 
 	t.Run("valid certificate", func(t *testing.T) {
 		t.Parallel()
-		srv := httptest.NewTLSServer(http.NotFoundHandler())
-		t.Cleanup(srv.Close)
-		certFile := filepath.Join(t.TempDir(), "cert.pem")
-		certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
-		require.NoError(t, os.WriteFile(certFile, certPEM, 0o600), "WriteFile must not error")
-		conn, err := New("localhost:9052", certFile, "user", "pass")
+		tlsDir := t.TempDir()
+		require.NoError(t, grpcserver.GenerateCert(tlsDir), "GenerateCert must not error")
+		conn, err := New("localhost:9052", filepath.Join(tlsDir, "cert.pem"), "user", "pass")
 		require.NoError(t, err, "New must not error")
 		assert.Equal(t, "localhost:9052", conn.Target(), "New should connect to the given target")
 		assert.NoError(t, conn.Close(), "Close should not error")
@@ -65,12 +60,9 @@ func TestNew(t *testing.T) {
 
 	t.Run("skips the service config lookup", func(t *testing.T) {
 		t.Parallel()
-		srv := httptest.NewTLSServer(http.NotFoundHandler())
-		t.Cleanup(srv.Close)
-		certFile := filepath.Join(t.TempDir(), "cert.pem")
-		certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
-		require.NoError(t, os.WriteFile(certFile, certPEM, 0o600), "WriteFile must not error")
-		conn, err := New(probeScheme+":///localhost:9052", certFile, "user", "pass")
+		tlsDir := t.TempDir()
+		require.NoError(t, grpcserver.GenerateCert(tlsDir), "GenerateCert must not error")
+		conn, err := New(probeScheme+":///localhost:9052", filepath.Join(tlsDir, "cert.pem"), "user", "pass")
 		require.NoError(t, err, "New must not error")
 		t.Cleanup(func() { assert.NoError(t, conn.Close(), "Close should not error") })
 		conn.Connect()
