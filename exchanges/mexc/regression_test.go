@@ -14,6 +14,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	gws "github.com/gorilla/websocket"
@@ -29,6 +30,7 @@ import (
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/deposit"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/fill"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/mexc/mexc_proto_types"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
@@ -36,6 +38,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/ticker"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
+	mockws "github.com/thrasher-corp/gocryptotrader/internal/testing/websocket"
 )
 
 const (
@@ -2381,6 +2384,73 @@ func TestSubmitOrderReadsBackAMarketOrderWithoutAQuantity(t *testing.T) {
 	assert.ErrorIs(t, err, common.ErrNoResponse, "a null read-back should be reported")
 }
 
+func TestWebsocketListenKey(t *testing.T) {
+	t.Parallel()
+	t.Run("a cancelled request leaves the next repair eligible", func(t *testing.T) {
+		t.Parallel()
+		ex := newSignedTestExchange(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"listenKey":"issued"}`))
+		}))
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		_, err := ex.websocketListenKey(ctx)
+		require.ErrorIs(t, err, context.Canceled, "a cancelled request must return its cause")
+		key, err := ex.websocketListenKey(t.Context())
+		require.NoError(t, err, "the next caller must be able to request a key immediately")
+		assert.Equal(t, "issued", key, "the next caller should receive the key")
+	})
+	t.Run("an empty key starts the backoff", func(t *testing.T) {
+		t.Parallel()
+		var requests atomic.Int64
+		ex := newSignedTestExchange(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			requests.Add(1)
+			_, _ = w.Write([]byte(`{}`))
+		}))
+		for range 2 {
+			_, err := ex.websocketListenKey(t.Context())
+			require.ErrorIs(t, err, errNoListenKey, "a private connection must have a key before dialling")
+		}
+		assert.Equal(t, int64(1), requests.Load(), "the second request should wait for the key backoff")
+	})
+	t.Run("a rate limited request backs off across repairs and recovers", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			var requests atomic.Int64
+			var available atomic.Bool
+			ex := newSignedTestExchange(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				requests.Add(1)
+				if available.Load() {
+					_, _ = w.Write([]byte(`{"listenKey":"issued"}`))
+					return
+				}
+				w.WriteHeader(http.StatusTooManyRequests)
+				_, _ = w.Write([]byte(`{"code":429,"msg":"too many requests"}`))
+			}))
+			for i := range 12 { // Includes two attempts at the one-hour cap.
+				delay := min(5*time.Second<<i, time.Hour)
+				_, err := ex.websocketListenKey(t.Context())
+				require.ErrorIs(t, err, errNoListenKey, "the refusal must identify the private key")
+				time.Sleep(delay - time.Millisecond)
+				_, err = ex.websocketListenKey(t.Context())
+				require.ErrorIs(t, err, errNoListenKey, "an early repair must report the unavailable key")
+				require.Equal(t, int64(i+1), requests.Load(), "each backoff window must allow just one request")
+				time.Sleep(time.Millisecond)
+			}
+			available.Store(true)
+			key, err := ex.websocketListenKey(t.Context())
+			require.NoError(t, err, "the next eligible repair must obtain the available key")
+			assert.Equal(t, "issued", key, "the repaired connection should receive its own key")
+			available.Store(false)
+			_, err = ex.websocketListenKey(t.Context())
+			require.ErrorIs(t, err, errNoListenKey, "another refused key must report the refusal")
+			time.Sleep(5 * time.Second)
+			available.Store(true)
+			_, err = ex.websocketListenKey(t.Context())
+			require.NoError(t, err, "a successful request must reset the backoff to the initial interval")
+		})
+	})
+}
+
 func TestWebsocketKeepsMarketDataWhenNoListenKeyCanBeMinted(t *testing.T) {
 	t.Parallel()
 	var publicSubscribed, privateSubscribed atomic.Int64
@@ -2531,6 +2601,96 @@ func TestWsHandleData(t *testing.T) {
 // accepted channel is removed, the refused one stays subscribed, and the caller sees ErrSubscriptionFailure.
 func TestHandleSubscription(t *testing.T) {
 	t.Parallel()
+	t.Run("a missing wallet acknowledgement preserves the live fills subscription", func(t *testing.T) {
+		t.Parallel()
+		ex := newSignedTestExchange(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"listenKey":"key"}`))
+		}))
+		ex.Name = t.Name()
+		ex.API.AuthenticatedWebsocketSupport = true
+		ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+		ex.Features.Subscriptions = subscription.List{
+			{Channel: subscription.MyTradesChannel, Asset: asset.Spot, Enabled: true, Authenticated: true},
+			{Channel: subscription.MyAccountChannel, Asset: asset.Spot, Enabled: true, Authenticated: true},
+		}
+		raw := wsPushFrame(t, "spot@"+channelPrivateDealsV3, 1736409765052, &mexc_proto_types.PrivateDealsV3Api{
+			Price: "100", Quantity: "1", TradeId: "fill-1", OrderId: "order-1", Time: 1736409765051,
+		})
+		var mu sync.Mutex
+		var walletRequests int
+		var fillSubscribers []*gws.Conn
+		server := httptest.NewServer(mockws.CurryWsMockUpgrader(t, func(_ testing.TB, data []byte, conn *gws.Conn) error {
+			var req WsSubscriptionPayload
+			if err := json.Unmarshal(data, &req); err != nil {
+				return err
+			}
+			if req.Method != "SUBSCRIPTION" {
+				return nil
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			switch req.Params[0] {
+			case "spot@" + channelPrivateDealsV3:
+				fillSubscribers = append(fillSubscribers, conn)
+			case "spot@" + channelAccountV3:
+				walletRequests++
+				if walletRequests == 1 {
+					return nil // Withhold the first wallet acknowledgement after accepting the fills.
+				}
+				for _, peer := range fillSubscribers {
+					if err := peer.WriteMessage(gws.BinaryMessage, raw); err != nil {
+						return err
+					}
+				}
+			}
+			return conn.WriteJSON(WsSubscriptionResponse{ID: req.ID, Message: req.Params[0]})
+		}))
+		t.Cleanup(server.Close)
+		require.NoError(t, ex.Websocket.SetAllConnectionURLs("ws"+strings.TrimPrefix(server.URL, "http")), "the manager must use the local venue")
+		t.Cleanup(func() {
+			assert.NoError(t, ex.Websocket.Disable(), "cleanup should stop connection retries")
+			if ex.Websocket.IsConnected() {
+				assert.NoError(t, ex.Websocket.Shutdown(), "cleanup should release the sockets")
+			}
+		})
+		require.ErrorIs(t, ex.Websocket.Connect(t.Context()), websocket.ErrSignatureTimeout, "the missing wallet acknowledgement must time out")
+		require.NoError(t, ex.Websocket.FlushChannels(t.Context()), "a refresh must subscribe the missing wallet")
+		mu.Lock()
+		assert.Len(t, fillSubscribers, 1, "only the first socket should receive private fills")
+		assert.Equal(t, 2, walletRequests, "the wallet should be retried once")
+		mu.Unlock()
+		timeout := time.After(5 * time.Second)
+		for {
+			select {
+			case payload := <-ex.Websocket.DataHandler.C:
+				if fills, ok := payload.Data.([]fill.Data); ok {
+					require.Len(t, fills, 1, "the consumer must receive one fill")
+					assert.Equal(t, "fill-1", fills[0].ID, "the fill should retain its exchange ID")
+					return
+				}
+			case <-timeout:
+				require.FailNow(t, "the fill must reach the consumer after the refresh")
+			}
+		}
+	})
+	t.Run("a malformed unsubscribe acknowledgement preserves earlier outcomes", func(t *testing.T) {
+		t.Parallel()
+		ex := newSignedTestExchange(t, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+		orders := &subscription.Subscription{Channel: channelPrivateOrdersAPI, QualifiedChannel: "spot@" + channelPrivateOrdersAPI}
+		fills := &subscription.Subscription{Channel: channelPrivateDealsV3, QualifiedChannel: "spot@" + channelPrivateDealsV3}
+		wallet := &subscription.Subscription{Channel: channelAccountV3, QualifiedChannel: "spot@" + channelAccountV3}
+		conn := &subscriptionTestConn{replies: map[string]string{
+			orders.QualifiedChannel: `{"code":1,"msg":"rejected"}`,
+			fills.QualifiedChannel:  `{"code":0,"msg":"` + fills.QualifiedChannel + `"}`,
+			wallet.QualifiedChannel: `{`,
+		}}
+		subs := subscription.List{orders, fills, wallet}
+		require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, subs...), "all three channels must start subscribed")
+		err := ex.handleSubscription(t.Context(), conn, "UNSUBSCRIPTION", subs)
+		assert.ErrorIs(t, err, websocket.ErrSubscriptionFailure, "the first rejection should still be reported")
+		assert.ErrorContains(t, err, "unexpected end", "the decoding failure should also be reported")
+		assert.ElementsMatch(t, subscription.List{orders, wallet}, ex.Websocket.GetSubscriptions(), "only the confirmed unsubscription should be removed")
+	})
 	for _, tc := range []struct{ name, reply string }{
 		{"non-zero code", `{"code":1,"msg":"rejected"}`},
 		{"zero code without channel echo", `{"code":0,"msg":"Not Unsubscribed successfully!"}`},

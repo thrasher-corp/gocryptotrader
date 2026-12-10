@@ -74,8 +74,8 @@ func (e *Exchange) SetDefaults() {
 				MultiChainWithdrawals: true,
 				AutoPairUpdates:       true,
 			},
-			// Orders use REST. A spot websocket refresh opens new sockets for added channels and
-			// replaces sockets that own removed channels. Partly accepted batches keep their sockets.
+			// Orders use REST. A spot websocket refresh opens sockets for missing channels and replaces
+			// those carrying removed channels. Each acknowledged channel stays on its socket if a later request fails.
 			WebsocketCapabilities: protocol.Features{
 				TickerFetching:         true,
 				OrderbookFetching:      true,

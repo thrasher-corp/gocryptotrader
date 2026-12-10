@@ -60,6 +60,27 @@ const privateConnection = "private"
 
 var errNoListenKey = errors.New("the private channels need a listen key")
 
+// websocketListenKey backs off refused key requests across private socket repairs. The manager
+// can retry a route frequently while the venue's account-wide key limit is still in effect.
+func (e *Exchange) websocketListenKey(ctx context.Context) (string, error) {
+	e.listenKeyMu.Lock()
+	defer e.listenKeyMu.Unlock()
+	if time.Now().Before(e.listenKeyRetryAt) {
+		return "", fmt.Errorf("%w: next attempt at %s", errNoListenKey, e.listenKeyRetryAt.UTC().Format(time.RFC3339))
+	}
+	key, err := e.GenerateListenKey(request.WithRetryNotAllowed(ctx))
+	if err != nil || key == "" {
+		if ctx.Err() == nil {
+			e.listenKeyRetryWait = min(time.Hour, max(5*time.Second, 2*e.listenKeyRetryWait))
+			e.listenKeyRetryAt = time.Now().Add(e.listenKeyRetryWait)
+		}
+		return "", common.AppendError(errNoListenKey, err)
+	}
+	e.listenKeyRetryAt = time.Time{}
+	e.listenKeyRetryWait = 0
+	return key, nil
+}
+
 // WsConnect initiates a public websocket connection
 func (e *Exchange) WsConnect(ctx context.Context, conn websocket.Connection) error {
 	return e.wsDial(ctx, conn, false)
@@ -77,8 +98,8 @@ func (e *Exchange) wsDial(ctx context.Context, conn websocket.Connection, privat
 	var listenKey string
 	if private && e.Websocket.CanUseAuthenticatedEndpoints() {
 		var err error
-		if listenKey, err = e.GenerateListenKey(ctx); err != nil {
-			return fmt.Errorf("%w: %w", errNoListenKey, err)
+		if listenKey, err = e.websocketListenKey(ctx); err != nil {
+			return err
 		}
 		conn.SetURL(conn.GetURL() + "?listenKey=" + listenKey)
 	}
@@ -311,7 +332,10 @@ func subscriptionAccepted(method, qualifiedChannel, msg string) bool {
 }
 
 func (e *Exchange) handleSubscription(ctx context.Context, conn websocket.Connection, method string, subs subscription.List) error {
-	var confirmed, rejected subscription.List
+	var errs error
+	var rejected subscription.List
+	// A later acknowledgement can time out while this socket still delivers its confirmed channels.
+	// Record each acknowledgement before requesting the next channel so a refresh only retries missing ones.
 	for s := range subs {
 		id := e.MessageSequence()
 		data, err := conn.SendMessageReturnResponse(ctx, request.UnAuth, id, &WsSubscriptionPayload{
@@ -320,32 +344,25 @@ func (e *Exchange) handleSubscription(ctx context.Context, conn websocket.Connec
 			Params: []string{subs[s].QualifiedChannel},
 		})
 		if err != nil {
-			return err
+			errs = common.AppendError(errs, err)
+			break
 		}
-		var resp *WsSubscriptionResponse
+		var resp WsSubscriptionResponse
 		if err := json.Unmarshal(data, &resp); err != nil {
-			return err
+			errs = common.AppendError(errs, err)
+			break
 		} else if resp.Code != 0 || !subscriptionAccepted(method, subs[s].QualifiedChannel, resp.Message) {
 			rejected = append(rejected, subs[s])
+		} else if method == "UNSUBSCRIPTION" {
+			errs = common.AppendError(errs, e.Websocket.RemoveSubscriptions(conn, subs[s]))
 		} else {
-			confirmed = append(confirmed, subs[s])
+			errs = common.AppendError(errs, e.Websocket.AddSuccessfulSubscriptions(conn, subs[s]))
 		}
 	}
-	// A confirmed request updates the local set either way: an unsubscription removes the channels, a
-	// subscription registers them. A rejected channel keeps its previous state - a rejected unsubscribe
-	// is still live, a rejected subscription was never stored - and is named in the returned error so
-	// the caller is not told the request succeeded. The earlier code returned straight after removing
-	// the confirmed unsubscriptions, dropping the rejected ones silently.
-	var err error
-	if method == "UNSUBSCRIPTION" {
-		err = e.Websocket.RemoveSubscriptions(conn, confirmed...)
-	} else {
-		err = e.Websocket.AddSuccessfulSubscriptions(conn, confirmed...)
-	}
 	if len(rejected) > 0 {
-		err = common.AppendError(err, fmt.Errorf("%w: %s", websocket.ErrSubscriptionFailure, rejected))
+		errs = common.AppendError(errs, fmt.Errorf("%w: %s", websocket.ErrSubscriptionFailure, rejected))
 	}
-	return err
+	return errs
 }
 
 // wsUpdateSpotTicker merges a partial spot ticker update into the cached ticker and publishes it.
