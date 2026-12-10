@@ -1949,9 +1949,9 @@ func TestCurrencyFieldsDecodeAsCodes(t *testing.T) {
 	assert.True(t, symbol.BaseAsset.Equal(currency.BTC), "BaseAsset should decode as BTC")
 	assert.True(t, symbol.QuoteAsset.Equal(currency.USDT), "QuoteAsset should decode as USDT")
 
-	var fill AccountTrade
-	require.NoError(t, json.Unmarshal([]byte(`{"commissionAsset":"MX"}`), &fill), "Unmarshal must not error")
-	assert.True(t, fill.CommissionAsset.Equal(currency.MX), "CommissionAsset should decode as MX")
+	var accountTrade AccountTrade
+	require.NoError(t, json.Unmarshal([]byte(`{"commissionAsset":"MX"}`), &accountTrade), "Unmarshal must not error")
+	assert.True(t, accountTrade.CommissionAsset.Equal(currency.MX), "CommissionAsset should decode as MX")
 
 	var info CurrencyInformation
 	require.NoError(t, json.Unmarshal([]byte(`{"coin":"usdt","networkList":[{"coin":"USDT","netWork":"TRX"}]}`), &info), "Unmarshal must not error")
@@ -1965,9 +1965,9 @@ func TestSignedFieldsDecodeNegatives(t *testing.T) {
 	var o OrderDetail
 	require.NoError(t, json.Unmarshal([]byte(`{"orderId":"1","orderListId":-1}`), &o), "Unmarshal must not error")
 	assert.Equal(t, int64(-1), o.OrderListID, "OrderDetail.OrderListID should decode -1")
-	var fill AccountTrade
-	require.NoError(t, json.Unmarshal([]byte(`{"id":"1","orderListId":-1}`), &fill), "Unmarshal must not error")
-	assert.Equal(t, int64(-1), fill.OrderListID, "AccountTrade.OrderListID should decode -1")
+	var accountTrade AccountTrade
+	require.NoError(t, json.Unmarshal([]byte(`{"id":"1","orderListId":-1}`), &accountTrade), "Unmarshal must not error")
+	assert.Equal(t, int64(-1), accountTrade.OrderListID, "AccountTrade.OrderListID should decode -1")
 	var r BatchOrderResult
 	require.NoError(t, json.Unmarshal([]byte(`{"code":-1121,"msg":"Invalid symbol."}`), &r), "Unmarshal must not error")
 	assert.Equal(t, int64(-1121), r.Code, "a negative error code should decode")

@@ -300,7 +300,7 @@ func TestStartSubscribeKey(t *testing.T) {
 			lifetime, retire := context.WithCancel(t.Context())
 			conn := &struct {
 				*recordingConnection
-				context.Context
+				socketLifetime
 			}{&recordingConnection{connected: true}, lifetime}
 			flush, cancel := context.WithCancel(t.Context())
 			require.NoError(t, ex.startSubscribeKey(flush, conn, defaultSubscribeKeyTimings), "the flush must start the key worker")

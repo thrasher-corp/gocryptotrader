@@ -163,12 +163,16 @@ func connectionGone(conn websocket.Connection) bool {
 	return ok && !c.IsConnected()
 }
 
+type socketLifetime interface {
+	Done() <-chan struct{}
+}
+
 // startSubscribeKey creates a connection's subscribe key and starts the renewer that keeps it alive until the websocket
 // shuts down or the connection ends. Its caller holds the account lock, and the manager's lock, which reading ShutdownC
 // and adding to Wg need
 func (e *Exchange) startSubscribeKey(ctx context.Context, conn websocket.Connection, timings subscribeKeyTimings) error {
 	var shutdown <-chan struct{} = e.Websocket.ShutdownC
-	if socket, ok := conn.(interface{ Done() <-chan struct{} }); ok {
+	if socket, ok := conn.(socketLifetime); ok {
 		shutdown = socket.Done()
 	}
 	key, err := e.CreateSubscribeKey(ctx)
