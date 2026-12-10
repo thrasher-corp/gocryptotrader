@@ -209,8 +209,8 @@ func assertOwnRateLimits(t *testing.T, ex, other *Exchange) {
 }
 
 // assertWebsocketAPIDrawsOnOwnLimits checks that ex's WebSocket API connection draws on the exchange's own order limiter
-// rather than the package's shared one, while nothing has drawn on either; received returns how many requests the
-// connection's server has received
+// rather than the package's shared one, while nothing has drawn on either; received returns how many
+// session.subscriptions requests the connection's server has received
 func assertWebsocketAPIDrawsOnOwnLimits(t *testing.T, ex *Exchange, received func() int) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
