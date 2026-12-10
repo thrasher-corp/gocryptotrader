@@ -78,7 +78,6 @@ const (
 	contractPayloadOverrideParam = "contractPayloadOverride"
 	omitContractParam            = "omitContract"
 	requiresUserPlaceholderParam = "requiresUserPlaceholder"
-	invalidUserID                = "invalidUserID"
 )
 
 // WebsocketFuturesConnect initiates a websocket connection for a perpetual futures asset
@@ -161,9 +160,7 @@ func (e *Exchange) GenerateFuturesDefaultSubscriptions(ctx context.Context, a as
 			if err != nil {
 				return nil, err
 			}
-			if userID = e.getFuturesUserID(creds.Key, settlementCurrency); userID == "" {
-				userID = invalidUserID
-			}
+			userID = e.getFuturesUserID(creds.Key, settlementCurrency)
 		}
 	}
 
@@ -220,8 +217,7 @@ func (e *Exchange) GenerateFuturesDefaultSubscriptions(ctx context.Context, a as
 				// Gate deprecated the user ID value but still requires its positional placeholder.
 				params[requiresUserPlaceholderParam] = true
 			case futuresBalancesChannel:
-				if userID == invalidUserID {
-					log.Errorf(log.WebsocketMgr, "%s: skipping authenticated channel subscription: invalid user ID for %s channel", e.Name, channel)
+				if userID == "" {
 					continue channels
 				}
 				delete(params, contractPayloadOverrideParam)
@@ -229,8 +225,7 @@ func (e *Exchange) GenerateFuturesDefaultSubscriptions(ctx context.Context, a as
 				params["user"] = userID
 			case futuresAutoOrdersChannel:
 			default:
-				if userID == invalidUserID {
-					log.Errorf(log.WebsocketMgr, "%s: skipping authenticated channel subscription: invalid user ID for %s channel", e.Name, channel)
+				if userID == "" {
 					continue channels
 				}
 				params["user"] = userID
@@ -241,6 +236,9 @@ func (e *Exchange) GenerateFuturesDefaultSubscriptions(ctx context.Context, a as
 				Params:  params,
 				Asset:   a,
 			})
+		}
+		if userID == "" {
+			return subscriptions, fmt.Errorf("%w: %s futures account user ID", websocket.ErrSubscriptionDeferred, a)
 		}
 	}
 	return subscriptions, nil

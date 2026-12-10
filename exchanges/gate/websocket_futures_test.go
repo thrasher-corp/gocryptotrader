@@ -734,10 +734,10 @@ func TestGenerateFuturesDefaultSubscriptions(t *testing.T) {
 		}
 
 		_, err = ex.GenerateFuturesDefaultSubscriptions(t.Context(), asset.CoinMarginedFutures)
-		require.NoError(t, err, "A user ID cached for another settlement account must not affect generation")
+		require.ErrorIs(t, err, websocket.ErrSubscriptionDeferred, "A user ID cached for another settlement account must not affect generation")
 		ex.SetCredentials(&accounts.Credentials{Key: "rotated-key", Secret: "secret"})
 		_, err = ex.GenerateFuturesDefaultSubscriptions(t.Context(), asset.USDTMarginedFutures)
-		require.NoError(t, err, "A user ID cached for another API key must not affect generation")
+		require.ErrorIs(t, err, websocket.ErrSubscriptionDeferred, "A user ID cached for another API key must not affect generation")
 	})
 
 	t.Run("cold account ID cache", func(t *testing.T) {
@@ -760,7 +760,7 @@ func TestGenerateFuturesDefaultSubscriptions(t *testing.T) {
 		ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
 
 		subs, err := ex.GenerateFuturesDefaultSubscriptions(t.Context(), asset.CoinMarginedFutures)
-		require.NoError(t, err, "Missing cached account ID must not prevent futures subscription generation")
+		require.ErrorIs(t, err, websocket.ErrSubscriptionDeferred, "Missing cached account ID must not prevent futures subscription generation")
 		assert.Zero(t, accountRequests.Load(), "subscription generation should not perform an account request")
 
 		authenticatedChannels := map[string]bool{
@@ -787,6 +787,24 @@ func TestGenerateFuturesDefaultSubscriptions(t *testing.T) {
 			}
 			assert.Falsef(t, generated, "%s should be skipped without a valid user ID", channel)
 		}
+
+		ex.prepareFuturesUserIDs(t.Context())
+		for _, a := range []asset.Item{asset.CoinMarginedFutures, asset.USDTMarginedFutures} {
+			subscriptions, err := ex.GenerateFuturesDefaultSubscriptions(t.Context(), a)
+			require.NoError(t, err, "successful account preparation must clear the deferred generation error")
+			var withID []string
+			for _, sub := range subscriptions {
+				if sub.Params["user"] == "20011" {
+					withID = append(withID, sub.Channel)
+				}
+			}
+			assert.ElementsMatch(t, []string{
+				futuresOrdersChannel, futuresUserTradesChannel, futuresLiquidatesChannel,
+				futuresAutoDeleveragesChannel, futuresAutoPositionCloseChannel, futuresBalancesChannel,
+				futuresReduceRiskLimitsChannel,
+			}, withID, "all seven channels should use their settlement account's user ID")
+		}
+		assert.EqualValues(t, 2, accountRequests.Load(), "each settlement account should be fetched once")
 	})
 
 	t.Run("missing credentials", func(t *testing.T) {
