@@ -145,7 +145,8 @@ other channels take their options from the subscription's parameters:
 + `index_name`, such as `btc_usd`, selects an index channel's index, and is required
 + `currency` selects a currency channel's currency, such as for `user.portfolio`, and defaults to `any`
 + `group`, with 1, 10 or 20 levels, subscribes a grouped orderbook, whose prices it groups, such as by `none` or `5`;
-  an instrument's orderbook is kept from one book channel, so a second one for it, plain or grouped, is refused
+  an instrument's orderbook is kept from one book channel, so another one for it, plain or grouped, is refused, and
+  different book channels for it in one call to `Subscribe` are all refused
 
 An enabled orderbook subscription in the configuration whose levels are set to a nonzero value other than 1, 10 or 20,
 such as 5, is treated as one without levels, which selects the ungrouped book, and a warning is logged at setup.
@@ -154,7 +155,8 @@ Qualifying the channel of an otherwise valid one made in code at such levels ret
 Subscriptions are held by their qualified channel, so channels differing only by a parameter, such as two indexes, are
 held apart. The websocket manager's `SubscribeToChannels` checks a request for duplicates before Deribit qualifies its
 channels, comparing their channel, asset, pairs, levels and interval but not their parameters, so subscribe to a second
-channel differing only by a parameter through `Subscribe`, with one of the websocket's subscription connections.
+channel differing only by a parameter, other than a book channel, through `Subscribe`, with one of the websocket's
+subscription connections.
 
 Intervals of 100ms, 1s (Deribit's `agg2`) or, when authenticated, raw set how often a channel notifies, and candles take
 their resolution from the interval. An orderbook change that does not follow the last one applied invalidates the book
@@ -176,9 +178,8 @@ address.
 
 `public/ticker`, `public/get_order_book` and `public/get_order_book_by_instrument_id` also share a limit of their own,
 which Deribit charges on top of the non-matching engine one, so each attempt to send one waits on the non-matching
-engine limit and then on theirs, the last wait before the attempt is sent. Deribit documents 5 of them a second, but
-after the first few it accepted unauthenticated ones, which it counts per IP address, at only about one a second, so
-they are limited to one a second.
+engine limit and then on theirs, the last wait before the attempt is sent. Deribit documents one request a second
+across the three, sustained, with a burst of five, and the limit here is one a second, without the burst.
 
 A request Deribit answers with code 10040, which it sends when it did not process the request, is sent again, up to five
 times in all, unless its context is marked by `request.WithRetryNotAllowed`, which sends it once. A REST request whose

@@ -70,8 +70,8 @@ func newTestExchange(tb testing.TB) *Exchange {
 	return ex
 }
 
-// websocketTestExchange connects, on first use, the websocket of the exchange every live test shares, authenticated
-// when the credentials above are set, so the tests do not exhaust Deribit's connection limits
+// websocketTestExchange connects, on first use, the websocket of e, which newWebsocketTestExchange's callers share,
+// authenticated when the credentials above are set, so the tests do not exhaust Deribit's connection limits
 var websocketTestExchange = sync.OnceValues(func() (*Exchange, error) {
 	e.Websocket.SetSubscriptionsNotRequired()
 	e.Websocket.SetCanUseAuthenticatedEndpoints(apiCredentials.Key != "")

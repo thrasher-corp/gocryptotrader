@@ -37,9 +37,7 @@ const (
 	// private/mass_quote is limited by the account's maximum_mass_quotes rate, 10 a second by default
 	massQuoteRate = 10
 	// public/ticker, public/get_order_book and public/get_order_book_by_instrument_id share a limit of their own, which
-	// Deribit charges on top of the non-matching engine one. Deribit documents 5 a second, but after the first few it
-	// accepted unauthenticated requests, which it counts per IP address, at only about one a second, so they are limited
-	// to one a second
+	// Deribit charges on top of the non-matching engine one and refills at one a second
 	tickerOrderBookRate = 1
 )
 

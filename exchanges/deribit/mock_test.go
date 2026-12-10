@@ -76,7 +76,8 @@ func setupMockExchange(ex *Exchange, edits ...func(*config.Exchange)) error {
 // TestRecordingSkipsMockOnlySubtests checks the tests that send no request through e while it records: with the mock
 // keys, those no recording runs and, unless canManipulateRealOrders permits them, those that change the account; without
 // keys, every authenticated test, as in a keyless live run. With the mock keys, it also checks that TestChangeMarginModel
-// records the replay's dry run. It runs serially, as recording changes the exchange every test shares
+// records the replay's dry run. TestRecordingSkipsMockOnlySubtests runs serially, as it changes e, which other tests
+// use, and the working directory
 func TestRecordingSkipsMockOnlySubtests(t *testing.T) {
 	notRecorded := map[string]func(*testing.T){
 		"TestAuthenticate":                  TestAuthenticate,
