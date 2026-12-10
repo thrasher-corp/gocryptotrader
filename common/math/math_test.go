@@ -239,7 +239,12 @@ func TestFloatQuotientOfDecimals(t *testing.T) {
 	}
 	// The default backend holds decimals with more fractional digits than math/big parses, which the other cannot hold
 	if decimal.MaxFractionalDigits == 0 {
-		tiny := decimal.MustFromString("3e-1000001")
+		// By default shopspring refuses to decode exponents beyond 10,000, so build 3e-1000001 with exact multiplication instead
+		tiny := decimal.MustFromString("0.3")
+		exponentStep := decimal.MustFromString("1e-10000")
+		for range 100 {
+			tiny = tiny.Mul(exponentStep)
+		}
 		assert.Zero(t, FloatQuotientOfDecimals(tiny, decimal.NewFromInt(1)), "FloatQuotientOfDecimals should return zero for a dividend math/big cannot parse")
 		assert.Zero(t, FloatQuotientOfDecimals(decimal.NewFromInt(1), tiny), "FloatQuotientOfDecimals should return zero for a divisor math/big cannot parse")
 	}
@@ -830,9 +835,7 @@ func TestDecimalStandardDeviation2(t *testing.T) {
 		decimal.NewFromInt(7),
 	}
 	mean, err := DecimalArithmeticMean(r)
-	if err != nil {
-		t.Error(err)
-	}
+	require.NoError(t, err, "DecimalArithmeticMean must not error")
 	superMean := make([]decimal.Decimal, len(r))
 	for i := range r {
 		result := r[i].Sub(mean).Pow(decimal.NewFromInt(2))
@@ -842,11 +845,30 @@ func TestDecimalStandardDeviation2(t *testing.T) {
 	manualCalculation := decimal.MustFromFloat(math.Sqrt(superMeany.InexactFloat64()))
 	var codeCalcu decimal.Decimal
 	codeCalcu, err = DecimalSampleStandardDeviation(r)
-	if err != nil {
-		t.Error(err)
-	}
-	if !manualCalculation.Equal(codeCalcu) && codeCalcu.Equal(decimal.MustFromFloat(3.619)) {
-		t.Error("expected 3.619")
+	// The sample variance of 13.1 has no exact float representation
+	assert.ErrorIs(t, err, ErrInexactConversion, "DecimalSampleStandardDeviation should report the inexact variance conversion")
+	assert.Truef(t, manualCalculation.Equal(codeCalcu), "DecimalSampleStandardDeviation should equal manual calculation %v, got %v", manualCalculation, codeCalcu)
+
+	for _, tc := range []struct {
+		name     string
+		values   []decimal.Decimal
+		expected decimal.Decimal
+		err      error
+	}{
+		{name: "no values", expected: decimal.Zero},
+		{name: "one value", values: []decimal.Decimal{decimal.NewFromInt(5)}, expected: decimal.Zero},
+		{name: "two values", values: []decimal.Decimal{decimal.MustFromString("4.1"), decimal.MustFromString("2.1")}, expected: decimal.MustFromString("1.4142135623730951")},
+		{name: "identical values", values: []decimal.Decimal{decimal.NewFromInt(5), decimal.NewFromInt(5)}, expected: decimal.Zero},
+		{name: "four values with repeats", values: []decimal.Decimal{decimal.MustFromString("-0.125"), decimal.MustFromString("-0.125"), decimal.MustFromString("0.125"), decimal.MustFromString("-0.125")}, expected: decimal.MustFromString("0.125")},
+		{name: "negative values ending at zero", values: []decimal.Decimal{decimal.NewFromInt(-1), decimal.MustFromString("-0.5"), decimal.MustFromString("-0.5"), decimal.MustFromString("-0.5"), decimal.Zero}, expected: decimal.MustFromString("0.3535533905932738")},
+		{name: "variance overflows float64", values: []decimal.Decimal{decimal.MustFromString("1e154"), decimal.MustFromString("-1e154")}, expected: decimal.Zero, err: errNonFiniteFloat},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			result, err := DecimalSampleStandardDeviation(tc.values)
+			require.ErrorIs(t, err, tc.err, "DecimalSampleStandardDeviation must return the expected error")
+			assert.Truef(t, tc.expected.Equal(result), "DecimalSampleStandardDeviation should return %v, got %v", tc.expected, result)
+		})
 	}
 }
 
