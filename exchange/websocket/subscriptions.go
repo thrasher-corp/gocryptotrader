@@ -572,10 +572,11 @@ func (m *Manager) scaleConnectionsToSubscriptions(ctx context.Context, ws *webso
 		}
 
 		// Spawn new connections if there are still subscriptions left to process
+		var errs error
 		for _, batch := range common.Batch(currentSubs, m.maxSubscriptions(ws)) {
 			toConnect, err := m.absorbTrackableSubscriptionsAndValidate(ctx, ws, batch)
 			if err != nil {
-				return err
+				return common.AppendError(errs, err)
 			}
 			if len(toConnect) == 0 {
 				continue
@@ -585,8 +586,15 @@ func (m *Manager) scaleConnectionsToSubscriptions(ctx context.Context, ws *webso
 					// A static refresh must dial again on retry. Release sockets that accepted no channels.
 					m.closeEmptyConnections(ws)
 				}
-				return err
+				errs = common.AppendError(errs, err)
+				// Without subscribe support a refresh stands in for a reconnect, which carries on past a refused batch
+				if m.features.Subscribe || errors.Is(err, common.ErrFatal) {
+					return errs
+				}
 			}
+		}
+		if errs != nil {
+			return errs
 		}
 
 		if missing := ws.subscriptions.Missing(subs); len(missing) > 0 {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"slices"
 	"sync"
@@ -12,6 +13,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	gws "github.com/gorilla/websocket"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/common"
@@ -1416,6 +1418,136 @@ func TestScaleConnectionsToSubscriptions(t *testing.T) {
 		m, ws := setup(t, false)
 		err := m.scaleConnectionsToSubscriptions(t.Context(), ws, nil)
 		require.NoError(t, err)
+	})
+
+	channelsOf := func(subs subscription.List) []string {
+		channels := make([]string, 0, len(subs))
+		for _, sub := range subs {
+			channels = append(channels, sub.Channel)
+		}
+		return channels
+	}
+
+	t.Run("static refresh subscribes the batches after a refused one", func(t *testing.T) {
+		t.Parallel()
+		m, ws := setup(t, true)
+		m.features.Subscribe, m.features.Unsubscribe = false, false
+		m.MaxSubscriptionsPerConnection = 1
+		errFirstRefusal, errSecondRefusal := errors.New("first refusal"), errors.New("second refusal")
+		refusals := map[string]error{"refused-1": errFirstRefusal, "refused-2": errSecondRefusal}
+		ws.setup.Subscriber = func(_ context.Context, c Connection, s subscription.List) error {
+			if err := refusals[s[0].Channel]; err != nil {
+				return err
+			}
+			return m.AddSuccessfulSubscriptions(c, s...)
+		}
+		subs := subscription.List{{Channel: "refused-1"}, {Channel: "refused-2"}, {Channel: "later"}}
+		err := m.scaleConnectionsToSubscriptions(t.Context(), ws, subs)
+		assert.ErrorIs(t, err, errFirstRefusal, "the first refusal should be reported")
+		assert.ErrorIs(t, err, errSecondRefusal, "the second refusal should be reported")
+		assert.Equal(t, []string{"later"}, channelsOf(ws.subscriptions.List()), "the batch after the refused ones should still subscribe")
+		require.Len(t, ws.connections, 1, "only the later batch's socket must stay open")
+		conn, ok := ws.connections[0].(*connection)
+		require.True(t, ok, "the later batch's socket must be a managed connection")
+		assert.True(t, conn.IsConnected(), "the later batch's socket should stay connected")
+		assert.Equal(t, []string{"later"}, channelsOf(conn.Subscriptions().List()), "the remaining socket should carry the later batch")
+	})
+
+	t.Run("static refresh subscribes the batches after a partly refused one", func(t *testing.T) {
+		t.Parallel()
+		m, ws := setup(t, true)
+		m.features.Subscribe, m.features.Unsubscribe = false, false
+		m.MaxSubscriptionsPerConnection = 2
+		errRefusal := errors.New("refusal")
+		ws.setup.Subscriber = func(_ context.Context, c Connection, s subscription.List) error {
+			var errs error
+			for _, sub := range s {
+				if sub.Channel == "refused" {
+					errs = common.AppendError(errs, errRefusal)
+					continue
+				}
+				errs = common.AppendError(errs, m.AddSuccessfulSubscriptions(c, sub))
+			}
+			return errs
+		}
+		err := m.scaleConnectionsToSubscriptions(t.Context(), ws, subscription.List{{Channel: "accepted"}, {Channel: "refused"}, {Channel: "later"}})
+		assert.ErrorIs(t, err, errRefusal, "the refusal should be reported")
+		assert.ElementsMatch(t, []string{"accepted", "later"}, channelsOf(ws.subscriptions.List()), "the batch after the partly refused one should still subscribe")
+		assert.Len(t, ws.connections, 2, "the partly accepted batch's socket should stay beside the later batch's")
+		connected := make(map[string]bool)
+		for _, c := range ws.connections {
+			conn, ok := c.(*connection)
+			require.True(t, ok, "each socket must be a managed connection")
+			for _, sub := range conn.Subscriptions().List() {
+				connected[sub.Channel] = conn.IsConnected()
+			}
+		}
+		assert.Equal(t, map[string]bool{"accepted": true, "later": true}, connected, "each accepted channel should stay on a connected socket")
+	})
+
+	t.Run("static refresh stops at a failed dial", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name string
+			size int
+		}{{"one channel a socket", 1}, {"two channels a socket", 2}} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				m, ws := setup(t, true)
+				m.features.Subscribe, m.features.Unsubscribe = false, false
+				m.MaxSubscriptionsPerConnection = tc.size
+				connect := ws.setup.Connector
+				var dials int
+				var refused *connection
+				ws.setup.Connector = func(ctx context.Context, c Connection) error {
+					dials++
+					if dials == 1 {
+						refused, _ = c.(*connection)
+						return connect(ctx, c)
+					}
+					if assert.NotNil(t, refused, "the first dial should be a managed connection") {
+						err := refused.Connection.WriteControl(gws.PingMessage, nil, time.Time{})
+						assert.ErrorIs(t, err, net.ErrClosed, "the refused batch's socket should be closed before the next dial")
+					}
+					return errDastardlyReason
+				}
+				errRefusal := errors.New("refusal")
+				ws.setup.Subscriber = func(context.Context, Connection, subscription.List) error {
+					return errRefusal
+				}
+				channels := []string{"refused", "undialled", "never dialled"}
+				subs := make(subscription.List, 0, len(channels)*tc.size)
+				for _, channel := range channels {
+					for i := range tc.size {
+						subs = append(subs, &subscription.Subscription{Channel: fmt.Sprintf("%s %d", channel, i)})
+					}
+				}
+				err := m.scaleConnectionsToSubscriptions(t.Context(), ws, subs)
+				assert.ErrorIs(t, err, common.ErrFatal, "the failed dial should be reported as fatal")
+				assert.ErrorIs(t, err, errDastardlyReason, "the failed dial's cause should be reported")
+				assert.ErrorIs(t, err, errRefusal, "the refusal before the failed dial should be reported")
+				assert.Equal(t, 2, dials, "no batch should be dialled after a failed dial")
+				assert.Empty(t, ws.connections, "no socket should be left registered")
+				assert.Zero(t, ws.subscriptions.Len(), "no subscription should be recorded")
+			})
+		}
+	})
+
+	t.Run("refresh with subscribe support stops at a refused batch", func(t *testing.T) {
+		t.Parallel()
+		m, ws := setup(t, true)
+		m.MaxSubscriptionsPerConnection = 1
+		var attempts []string
+		ws.setup.Subscriber = func(_ context.Context, c Connection, s subscription.List) error {
+			attempts = append(attempts, s[0].Channel)
+			if s[0].Channel == "refused" {
+				return errDastardlyReason
+			}
+			return m.AddSuccessfulSubscriptions(c, s...)
+		}
+		err := m.scaleConnectionsToSubscriptions(t.Context(), ws, subscription.List{{Channel: "refused"}, {Channel: "later"}})
+		assert.ErrorIs(t, err, errDastardlyReason, "the refusal should be reported")
+		assert.Equal(t, []string{"refused"}, attempts, "no batch should be subscribed after the refused one")
 	})
 
 	t.Run("Scale Up (Add Subs)", func(t *testing.T) {
