@@ -5515,7 +5515,7 @@
       "time": 1672196571239
      },
      "queryString": "",
-     "bodyParams": "{\"accountType\":\"FUND\",\"address\":\"234234234\",\"amount\":\"0.1\",\"beneficiary\":{\"beneficiaryAddressBuilding\":\"Example Tower\",\"beneficiaryAddressCity\":\"Dubai\",\"beneficiaryAddressCountry\":\"ARE\",\"beneficiaryAddressPostalCode\":\"00000\",\"beneficiaryAddressState\":\"Dubai\",\"beneficiaryAddressStreet\":\"1 Example Street\",\"beneficiaryDateOfBirth\":\"1990-02-15\",\"beneficiaryLegalType\":\"company\",\"beneficiaryName\":\"Example Co., Ltd.\",\"beneficiaryPlaceOfBirth\":\"Dubai\",\"beneficiaryPoiExpiredDate\":\"2099-12-31\",\"beneficiaryPoiIssuingCountry\":\"KAZ\",\"beneficiaryPoiNumber\":\"BIN1234567890\",\"beneficiaryPoiType\":\"OTHER\",\"beneficiaryRepresentativeFirstName\":\"Min-jun\",\"beneficiaryRepresentativeLastName\":\"Kim\",\"beneficiaryTransactionPurpose\":\"Payment for consulting services rendered\",\"beneficiaryUnhostedWalletType\":\"1\",\"beneficiaryWalletType\":\"1\",\"vaspEntityId\":\"others\"},\"chain\":\"LTC\",\"coin\":\"LTC\",\"feeType\":1,\"forceChain\":1,\"questionnaire\":\"{\\\"firstName\\\":\\\"Ahmet\\\",\\\"isSelfWallet\\\":true,\\\"lastName\\\":\\\"Yilmaz\\\",\\\"legalType\\\":\\\"individual\\\",\\\"poiExpiredDate\\\":\\\"2030-06-15\\\",\\\"poiIssuingCountry\\\":\\\"TUR\\\",\\\"poiNumber\\\":\\\"12345678901\\\",\\\"poiType\\\":\\\"ID_CARD\\\",\\\"transactionPurpose\\\":\\\"Long-term holding for retirement savings purpose\\\",\\\"walletType\\\":1}\",\"requestId\":\"test00001\",\"tag\":\"memo1\",\"timestamp\":1672196561407,\"transactionPurpose\":\"Long-term holding for retirement savings purpose\"}",
+     "bodyParams": "{\"accountType\":\"FUND\",\"address\":\"234234234\",\"amount\":\"0.1\",\"chain\":\"LTC\",\"coin\":\"LTC\",\"feeType\":1,\"forceChain\":1,\"questionnaire\":\"{\\\"firstName\\\":\\\"Ahmet\\\",\\\"isSelfWallet\\\":true,\\\"lastName\\\":\\\"Yilmaz\\\",\\\"legalType\\\":\\\"individual\\\",\\\"poiExpiredDate\\\":\\\"2030-06-15\\\",\\\"poiIssuingCountry\\\":\\\"TUR\\\",\\\"poiNumber\\\":\\\"12345678901\\\",\\\"poiType\\\":\\\"ID_CARD\\\",\\\"transactionPurpose\\\":\\\"Long-term holding for retirement savings purpose\\\",\\\"walletType\\\":1}\",\"requestId\":\"test00001\",\"tag\":\"memo1\",\"timestamp\":1672196561407}",
      "headers": {
       "Content-Type": [
        "application/json"
@@ -32210,49 +32210,6 @@
        "application/json"
       ]
      }
-    }
-   ]
-  },
-  "/v5/system/status": {
-   "GET": [
-    {
-     "data": {
-      "retCode": 0,
-      "retMsg": "",
-      "result": {
-       "list": [
-        {
-         "id": "4d95b2a0-587f-11f0-bcc9-56f28c94d6ea",
-         "title": "t06",
-         "state": "completed",
-         "begin": "1751596902000",
-         "end": "1751597011000",
-         "href": "https://announcements.bybit.com/en/article/system-maintenance-4d95b2a0",
-         "serviceTypes": [
-          2,
-          3,
-          4,
-          5
-         ],
-         "product": [
-          1,
-          2
-         ],
-         "uidSuffix": [
-          3,
-          7
-         ],
-         "maintainType": 1,
-         "env": 1
-        }
-       ]
-      },
-      "retExtInfo": {},
-      "time": 1751858399649
-     },
-     "queryString": "id=4d95b2a0-587f-11f0-bcc9-56f28c94d6ea\u0026state=completed",
-     "bodyParams": "",
-     "headers": {}
     }
    ]
   },

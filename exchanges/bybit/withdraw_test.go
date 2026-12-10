@@ -261,7 +261,6 @@ func TestWithdrawCurrency(t *testing.T) {
 	arg.Tag = "memo1"
 	arg.FeeType = 1
 	arg.RequestID = "test00001"
-	arg.TransactionPurpose = "Long-term holding for retirement savings purpose"
 	arg.Questionnaire = &TravelRuleQuestionnaire{
 		WalletType:                    1,
 		LegalType:                     "individual",
@@ -274,28 +273,6 @@ func TestWithdrawCurrency(t *testing.T) {
 		ProofOfIdentityIssuingCountry: "TUR",
 		ProofOfIdentityExpiredDate:    time.Date(2030, time.June, 15, 0, 0, 0, 0, time.UTC),
 	}
-	arg.Beneficiary = &WithdrawalBeneficiary{
-		TransactionPurpose:                  "Payment for consulting services rendered",
-		RepresentativeFirstName:             "Min-jun",
-		RepresentativeLastName:              "Kim",
-		VirtualAssetServiceProviderEntityID: "others",
-		Name:                                "Example Co., Ltd.",
-		LegalType:                           "company",
-		WalletType:                          "1",
-		UnhostedWalletType:                  "1",
-		ProofOfIdentityNumber:               "BIN1234567890",
-		ProofOfIdentityType:                 "OTHER",
-		ProofOfIdentityIssuingCountry:       "KAZ",
-		ProofOfIdentityExpiredDate:          time.Date(2099, time.December, 31, 0, 0, 0, 0, time.UTC),
-		AddressCountry:                      "ARE",
-		AddressState:                        "Dubai",
-		AddressCity:                         "Dubai",
-		AddressBuilding:                     "Example Tower",
-		AddressStreet:                       "1 Example Street",
-		AddressPostalCode:                   "00000",
-		DateOfBirth:                         "1990-02-15",
-		PlaceOfBirth:                        "Dubai",
-	}
 	result, err := e.WithdrawCurrency(t.Context(), arg)
 	require.NoError(t, err, "WithdrawCurrency must not error")
 	if mockTests && !e.HTTPRecording {
@@ -306,56 +283,6 @@ func TestWithdrawCurrency(t *testing.T) {
 		return
 	}
 	assert.NotEmpty(t, result.ID, "WithdrawCurrency should return the withdrawal ID")
-}
-
-func TestWithdrawalBeneficiaryPayload(t *testing.T) {
-	t.Parallel()
-	got := (&WithdrawalBeneficiary{
-		TransactionPurpose:                  "Payment for consulting services rendered",
-		RepresentativeFirstName:             "Min-jun",
-		RepresentativeLastName:              "Kim",
-		VirtualAssetServiceProviderEntityID: "others",
-		Name:                                "Example Co., Ltd.",
-		LegalType:                           "company",
-		WalletType:                          "1",
-		UnhostedWalletType:                  "1",
-		ProofOfIdentityNumber:               "BIN1234567890",
-		ProofOfIdentityType:                 "OTHER",
-		ProofOfIdentityIssuingCountry:       "KAZ",
-		ProofOfIdentityExpiredDate:          time.Date(2099, time.December, 31, 0, 0, 0, 0, time.UTC),
-		AddressCountry:                      "ARE",
-		AddressState:                        "Dubai",
-		AddressCity:                         "Dubai",
-		AddressBuilding:                     "Example Tower",
-		AddressStreet:                       "1 Example Street",
-		AddressPostalCode:                   "00000",
-		DateOfBirth:                         "1990-02-15",
-		PlaceOfBirth:                        "Dubai",
-	}).payload()
-	exp := map[string]any{
-		"beneficiaryTransactionPurpose":      "Payment for consulting services rendered",
-		"beneficiaryRepresentativeFirstName": "Min-jun",
-		"beneficiaryRepresentativeLastName":  "Kim",
-		"vaspEntityId":                       "others",
-		"beneficiaryName":                    "Example Co., Ltd.",
-		"beneficiaryLegalType":               "company",
-		"beneficiaryWalletType":              "1",
-		"beneficiaryUnhostedWalletType":      "1",
-		"beneficiaryPoiNumber":               "BIN1234567890",
-		"beneficiaryPoiType":                 "OTHER",
-		"beneficiaryPoiIssuingCountry":       "KAZ",
-		"beneficiaryPoiExpiredDate":          "2099-12-31",
-		"beneficiaryAddressCountry":          "ARE",
-		"beneficiaryAddressState":            "Dubai",
-		"beneficiaryAddressCity":             "Dubai",
-		"beneficiaryAddressBuilding":         "Example Tower",
-		"beneficiaryAddressStreet":           "1 Example Street",
-		"beneficiaryAddressPostalCode":       "00000",
-		"beneficiaryDateOfBirth":             "1990-02-15",
-		"beneficiaryPlaceOfBirth":            "Dubai",
-	}
-	assert.Equal(t, exp, got, "payload should send every field set under its documented key")
-	assert.Empty(t, (&WithdrawalBeneficiary{}).payload(), "payload should omit unset fields")
 }
 
 func TestCancelWithdrawal(t *testing.T) {

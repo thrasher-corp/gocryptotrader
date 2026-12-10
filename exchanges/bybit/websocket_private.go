@@ -415,8 +415,8 @@ func (e *Exchange) authUnsubscribe(ctx context.Context, conn websocket.Connectio
 	return e.sendSubscriptions(ctx, conn, unsubscribeOperation, qualifyByChannelName(subs))
 }
 
-// qualifyByChannelName sets the topic of each subscription that has none to its channel name. Private and system topics
-// take no symbol, so a subscription names its topic, such as position, order.spot or dcp.future, by its channel
+// qualifyByChannelName sets the topic of each subscription that has none to its channel name. Private topics take no
+// symbol, so a subscription names its topic, such as position, order.spot or dcp.future, by its channel
 func qualifyByChannelName(subs subscription.List) subscription.List {
 	for _, s := range subs {
 		if s.QualifiedChannel == "" {

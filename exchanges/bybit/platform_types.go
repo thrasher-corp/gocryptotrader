@@ -61,26 +61,3 @@ type DemoApplyMoney struct {
 type CreateDemoAccountResponse struct {
 	SubMemberID string `json:"subMemberId"`
 }
-
-// SystemStatusResponse holds platform maintenance and service incidents
-type SystemStatusResponse struct {
-	List []SystemStatus `json:"list"`
-}
-
-// SystemStatus holds a platform maintenance or service incident
-type SystemStatus struct {
-	ID    string     `json:"id"`
-	Title string     `json:"title"`
-	State string     `json:"state"`
-	Begin types.Time `json:"begin"`
-	// End is the expected end time until the maintenance completes, then the actual end time
-	End          types.Time `json:"end"`
-	Href         string     `json:"href"`
-	ServiceTypes []uint64   `json:"serviceTypes"`
-	Product      []uint64   `json:"product"`
-	UIDSuffix    []uint64   `json:"uidSuffix"`
-	// MaintainType and Environment are documented as strings but sent as bare numbers in the docs' examples, so
-	// they decode either form
-	MaintainType types.Number `json:"maintainType"`
-	Environment  types.Number `json:"env"`
-}

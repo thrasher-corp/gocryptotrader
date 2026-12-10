@@ -73,17 +73,3 @@ func (e *Exchange) CreateDemoAccount(ctx context.Context) (*CreateDemoAccountRes
 	var resp *CreateDemoAccountResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodPost, "/v5/user/create-demo-member", nil, nil, &resp, createDemoAccountEPL)
 }
-
-// GetSystemStatus returns platform maintenance and service incidents, optionally filtered by ID and state (Get
-// System Status)
-func (e *Exchange) GetSystemStatus(ctx context.Context, id, state string) (*SystemStatusResponse, error) {
-	params := url.Values{}
-	if id != "" {
-		params.Set("id", id)
-	}
-	if state != "" {
-		params.Set("state", state)
-	}
-	var resp *SystemStatusResponse
-	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, common.EncodeURLValues("/v5/system/status", params), defaultEPL, &resp)
-}

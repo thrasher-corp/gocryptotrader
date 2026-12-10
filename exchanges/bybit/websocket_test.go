@@ -321,9 +321,7 @@ func TestAuxiliaryStreamURL(t *testing.T) {
 	for _, tc := range []struct {
 		url string
 		exp string
-		// expStatus is the origin of the system status stream where it differs from the other streams'
-		expStatus string
-		err       error
+		err error
 	}{
 		{url: spotPublic, exp: mainnetStreamOrigin},
 		{url: "wss://stream-testnet.bybit.com/v5/public/spot", exp: "wss://stream-testnet.bybit.com"},
@@ -331,7 +329,7 @@ func TestAuxiliaryStreamURL(t *testing.T) {
 		{url: "wss://stream.bybit.tr/v5/public/spot", exp: mainnetStreamOrigin},
 		{url: "wss://stream.bybit.kz/v5/public/spot", exp: mainnetStreamOrigin},
 		{url: "wss://stream.bybit.ae/v5/public/spot", exp: mainnetStreamOrigin},
-		{url: "wss://stream.bybit.eu/v5/public/spot", exp: mainnetStreamOrigin, expStatus: "wss://stream.bybit.eu"},
+		{url: "wss://stream.bybit.eu/v5/public/spot", exp: mainnetStreamOrigin},
 		{url: "wss://stream.bybitgeorgia.ge:443/v5/public/spot", exp: mainnetStreamOrigin},
 		{url: "wss://stream.bybit.id/v5/public/spot", exp: mainnetStreamOrigin},
 		{url: "wss://stream.manepa.jp/v5/public/spot", exp: mainnetStreamOrigin},
@@ -339,17 +337,17 @@ func TestAuxiliaryStreamURL(t *testing.T) {
 		// The regional sites' testnet hosts lack most of the same streams, which Bybit's testnet serves
 		{url: "wss://stream-testnet.spark-fintech.com/v5/public/spot", exp: "wss://stream-testnet.bybit.com"},
 		{url: "wss://stream-testnet.bybit.kz/v5/public/spot", exp: "wss://stream-testnet.bybit.com"},
-		{url: "wss://stream-testnet.bybit.eu/v5/public/spot", exp: "wss://stream-testnet.bybit.com", expStatus: "wss://stream-testnet.bybit.eu"},
+		{url: "wss://stream-testnet.bybit.eu/v5/public/spot", exp: "wss://stream-testnet.bybit.com"},
 		{url: "wss://STREAM-TESTNET.BYBIT.AE/v5/public/spot", exp: "wss://stream-testnet.bybit.com"},
 		// Hosts compare without regard to case, and a server Bybit does not name keeps its streams
 		{url: "wss://STREAM.BYBIT.TR/v5/public/spot", exp: mainnetStreamOrigin},
-		{url: "wss://STREAM.BYBIT.EU/v5/public/spot", exp: mainnetStreamOrigin, expStatus: "wss://STREAM.BYBIT.EU"},
+		{url: "wss://STREAM.BYBIT.EU/v5/public/spot", exp: mainnetStreamOrigin},
 		{url: "ws://stream.localhost:8443/v5/public/spot", exp: "ws://stream.localhost:8443"},
 		{url: "wss://stream-testnet.bybits.org/v5/public/spot", exp: "wss://stream-testnet.bybits.org"},
 		{url: "/v5/public/spot", err: errNoStreamOrigin},
 	} {
 		t.Run(strconv.Quote(tc.url), func(t *testing.T) {
-			for _, path := range []string{systemStatusPath, advancedEarnPath, spreadPublicPath, rfqPublicPath, eventPublicPath} {
+			for _, path := range []string{advancedEarnPath, spreadPublicPath, rfqPublicPath, eventPublicPath} {
 				t.Run(path, func(t *testing.T) {
 					got, err := auxiliaryStreamURL(tc.url, path)
 					if tc.err != nil {
@@ -357,30 +355,22 @@ func TestAuxiliaryStreamURL(t *testing.T) {
 						return
 					}
 					require.NoErrorf(t, err, "auxiliaryStreamURL must not error for %q", tc.url)
-					exp := tc.exp
-					if path == systemStatusPath && tc.expStatus != "" {
-						exp = tc.expStatus
-					}
-					assert.Equalf(t, exp+path, got, "auxiliaryStreamURL should place %s of %q on %s", path, tc.url, exp)
+					assert.Equalf(t, tc.exp+path, got, "auxiliaryStreamURL should place %s of %q on %s", path, tc.url, tc.exp)
 				})
 			}
 		})
 	}
-	// Every regional site's testnet host sends them to Bybit's testnet, apart from the EU testnet's status stream
+	// Every regional site's testnet host sends them to Bybit's testnet
 	for _, host := range regionalStreamHosts {
 		t.Run(host, func(t *testing.T) {
 			t.Parallel()
 			testnet := "wss://" + strings.Replace(host, "stream.", "stream-testnet.", 1)
-			for _, path := range []string{systemStatusPath, advancedEarnPath, spreadPublicPath, rfqPublicPath, eventPublicPath} {
+			for _, path := range []string{advancedEarnPath, spreadPublicPath, rfqPublicPath, eventPublicPath} {
 				t.Run(path, func(t *testing.T) {
 					t.Parallel()
 					got, err := auxiliaryStreamURL(testnet+"/v5/public/spot", path)
 					require.NoErrorf(t, err, "auxiliaryStreamURL must not error for %q", testnet)
-					exp := testnetStreamOrigin + path
-					if host == euStreamHost && path == systemStatusPath {
-						exp = testnet + path
-					}
-					assert.Equalf(t, exp, got, "auxiliaryStreamURL should place %s of %q on %s", path, testnet, exp)
+					assert.Equalf(t, testnetStreamOrigin+path, got, "auxiliaryStreamURL should place %s of %q on %s", path, testnet, testnetStreamOrigin)
 				})
 			}
 		})
@@ -400,24 +390,6 @@ func TestAuxiliaryStreamSubscriptions(t *testing.T) {
 		// subscriptions returns the channels to configure and the topics Bybit is asked for
 		subscriptions func(*testing.T) (subscription.List, []string)
 	}{
-		{
-			name: "system status",
-			path: systemStatusPath,
-			setup: func(ex *Exchange, streamURL string) *websocket.ConnectionSetup {
-				return ex.SystemStatusConnectionSetup(streamURL)
-			},
-			reply: func(tb testing.TB) func(*SubscriptionRequest) []byte {
-				tb.Helper()
-				return func(req *SubscriptionRequest) []byte {
-					b, err := optionsReply(req)
-					require.NoError(tb, err, "optionsReply must not error")
-					return b
-				}
-			},
-			subscriptions: func(*testing.T) (subscription.List, []string) {
-				return subscription.List{{Enabled: true, Channel: chanSystemStatus}}, []string{chanSystemStatus}
-			},
-		},
 		{
 			name: "event public",
 			path: eventPublicPath,
@@ -1933,7 +1905,7 @@ func TestShareTopicsWhileUnsubscribing(t *testing.T) {
 	require.ErrorIs(t, ex.sendSubscriptions(t.Context(), failing, unsubscribeOperation, subscription.List{kept}), errFixtureSend, "sendSubscriptions must return a failed unsubscribe")
 	require.NoError(t, ex.sendSubscriptions(t.Context(), failing, subscribeOperation, subscription.List{ticker(chanPublicTicker, "SOL")}), "sendSubscriptions must not error")
 	assert.Len(t, failing.sent, 1, "a subscribe to a topic a holder still holds after a failed unsubscribe should not be sent")
-	// The option and system status streams' sender does the same
+	// The option stream's sender does the same
 	option := &subscription.Subscription{Channel: chanPublicTrade, Asset: asset.Options, Pairs: currency.Pairs{fixtureOptionPair}, QualifiedChannel: "publicTrade.BTC"}
 	require.NoError(t, ex.recordSubscriptions(failing, subscribeOperation, subscription.List{option}), "recordSubscriptions must not error")
 	require.ErrorIs(t, ex.sendCommandSubscriptions(t.Context(), failing, unsubscribeOperation, subscription.List{option}), errFixtureSend, "sendCommandSubscriptions must return a failed unsubscribe")
@@ -2044,7 +2016,7 @@ func TestDedicatedConnectionChannel(t *testing.T) {
 		ChannelEventOrderbook, ChannelEventPublicTrade, ChannelEventPosition, ChannelEventExecution, ChannelEventOrder,
 		ChannelRFQPublicTrades, ChannelRFQQuotes, ChannelRFQTrades, ChannelRFQInquiries,
 		AdvancedEarnDualAssetsOffersChannel, AdvancedEarnSmartLeverageOffersChannel, AdvancedEarnDiscountBuyOffersChannel,
-		AdvancedEarnDoubleWinOffersChannel, chanSystemStatus,
+		AdvancedEarnDoubleWinOffersChannel,
 	} {
 		t.Run(channel, func(t *testing.T) {
 			assert.Truef(t, dedicatedConnectionChannel(channel), "dedicatedConnectionChannel should report %s as subscribed on a connection of its own", channel)
@@ -2139,7 +2111,6 @@ func TestIsSymbolChannel(t *testing.T) {
 		{name: chanWallet},
 		{name: chanInsurancePool},
 		{name: chanAutoDeleveragingAlert},
-		{name: chanSystemStatus},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

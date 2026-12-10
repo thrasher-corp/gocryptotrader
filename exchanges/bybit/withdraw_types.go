@@ -127,49 +127,8 @@ type WithdrawalRequest struct {
 	FeeType uint64
 	// RequestID is an optional idempotency key of 1 to 32 letters and digits
 	RequestID string
-	// TransactionPurpose is required for Bybit Turkey users and is at least 20 characters
-	TransactionPurpose string
-	// Questionnaire carries the Travel Rule information and supersedes Beneficiary and TransactionPurpose
+	// Questionnaire carries the Travel Rule information
 	Questionnaire *TravelRuleQuestionnaire
-	// Beneficiary is the legacy Travel Rule information
-	Beneficiary *WithdrawalBeneficiary
-}
-
-// WithdrawalBeneficiary holds the legacy Travel Rule information of a withdrawal, which Bybit Korea, India, Turkey,
-// Kazakhstan, Indonesia and UAE users need in some form; TravelRuleQuestionnaire supersedes it
-type WithdrawalBeneficiary struct {
-	// TransactionPurpose, RepresentativeFirstName and RepresentativeLastName are required when Korean users withdraw to
-	// a company through the Korean CODE channel
-	TransactionPurpose      string
-	RepresentativeFirstName string
-	RepresentativeLastName  string
-	// VirtualAssetServiceProviderEntityID is the receiving platform from GetAvailableVirtualAssetServiceProviders,
-	// required for Korean users
-	VirtualAssetServiceProviderEntityID string
-	// Name is the receiver's KYC name, individual or company
-	Name string
-	// LegalType is individual, the API's default, or company
-	LegalType string
-	// WalletType is 0 for a custodial wallet, the API's default, or 1 for a non-custodial wallet
-	WalletType string
-	// UnhostedWalletType is 0 for the user's own wallet or 1 for another's, for a non-custodial wallet
-	UnhostedWalletType string
-	// ProofOfIdentityNumber, ProofOfIdentityType, ProofOfIdentityIssuingCountry and ProofOfIdentityExpiredDate describe
-	// the receiver's identity document, required for Turkey and Kazakhstan users; ProofOfIdentityIssuingCountry is an
-	// ISO 3166-1 alpha-3 code
-	ProofOfIdentityNumber         string
-	ProofOfIdentityType           string
-	ProofOfIdentityIssuingCountry string
-	ProofOfIdentityExpiredDate    time.Time
-	// The address, date of birth and place of birth fields are required for UAE users
-	AddressCountry    string
-	AddressState      string
-	AddressCity       string
-	AddressBuilding   string
-	AddressStreet     string
-	AddressPostalCode string
-	DateOfBirth       string
-	PlaceOfBirth      string
 }
 
 // WithdrawalResponse identifies a withdrawal

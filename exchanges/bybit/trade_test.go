@@ -89,7 +89,7 @@ func TestPlaceOrderRequestPayload(t *testing.T) {
 
 	r := &PlaceOrderRequest{
 		Category: cLinear, Symbol: "BTCUSDT", IsLeverage: true, Side: "Buy", OrderType: "Limit", Quantity: 0.01,
-		MarketUnit: "baseCoin", RetailPriceImprovementTakerAccess: true, SlippageToleranceType: "Percent", SlippageTolerance: 0.5,
+		MarketUnit: "baseCoin", SlippageToleranceType: "Percent", SlippageTolerance: 0.5,
 		Price: 28000, TriggerDirection: 1, OrderFilter: "Order", TriggerPrice: 27500, TriggerBy: "MarkPrice",
 		OrderImpliedVolatility: 0.1, TimeInForce: "GTC", PositionIndex: 1, OrderLinkID: "usdt-test-03",
 		TakeProfit: 35000, StopLoss: 27000, TPTriggerBy: "LastPrice", SLTriggerBy: "IndexPrice", ReduceOnly: true,
@@ -98,7 +98,7 @@ func TestPlaceOrderRequestPayload(t *testing.T) {
 	}
 	exp := map[string]any{
 		"category": "linear", "symbol": "BTCUSDT", "isLeverage": 1, "side": "Buy", "orderType": "Limit", "qty": "0.01",
-		"marketUnit": "baseCoin", "rpiTakerAccess": true, "slippageToleranceType": "Percent", "slippageTolerance": "0.5",
+		"marketUnit": "baseCoin", "slippageToleranceType": "Percent", "slippageTolerance": "0.5",
 		"price": "28000", "triggerDirection": uint64(1), "orderFilter": "Order", "triggerPrice": "27500",
 		"triggerBy": "MarkPrice", "orderIv": "0.1", "timeInForce": "GTC", "positionIdx": uint64(1),
 		"orderLinkId": "usdt-test-03", "takeProfit": "35000", "stopLoss": "27000", "tpTriggerBy": "LastPrice",

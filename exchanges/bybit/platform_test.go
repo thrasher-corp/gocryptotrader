@@ -89,32 +89,3 @@ func TestCreateDemoAccount(t *testing.T) {
 	}
 	assert.NotEmpty(t, result.SubMemberID, "CreateDemoAccount should return the demo account ID")
 }
-
-func TestGetSystemStatus(t *testing.T) {
-	t.Parallel()
-	result, err := e.GetSystemStatus(t.Context(), "4d95b2a0-587f-11f0-bcc9-56f28c94d6ea", "completed")
-	require.NoError(t, err, "GetSystemStatus must not error")
-	if mockTests && !e.HTTPRecording {
-		exp := &SystemStatusResponse{
-			List: []SystemStatus{
-				{
-					ID:           "4d95b2a0-587f-11f0-bcc9-56f28c94d6ea",
-					Title:        "t06",
-					State:        "completed",
-					Begin:        types.Time(time.UnixMilli(1751596902000)),
-					End:          types.Time(time.UnixMilli(1751597011000)),
-					Href:         "https://announcements.bybit.com/en/article/system-maintenance-4d95b2a0",
-					ServiceTypes: []uint64{2, 3, 4, 5},
-					Product:      []uint64{1, 2},
-					UIDSuffix:    []uint64{3, 7},
-					MaintainType: 1,
-					Environment:  1,
-				},
-			},
-		}
-		assert.Equal(t, exp, result, "GetSystemStatus should decode every field")
-		return
-	}
-	// Bybit lists an incident only while it is announced, so a live list is usually empty
-	assert.NotNil(t, result, "GetSystemStatus should return a result")
-}

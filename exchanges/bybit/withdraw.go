@@ -138,9 +138,6 @@ func (e *Exchange) WithdrawCurrency(ctx context.Context, arg *WithdrawalRequest)
 	if arg.RequestID != "" {
 		body["requestId"] = arg.RequestID
 	}
-	if arg.TransactionPurpose != "" {
-		body["transactionPurpose"] = arg.TransactionPurpose
-	}
 	if arg.Questionnaire != nil {
 		questionnaire, err := arg.Questionnaire.encode()
 		if err != nil {
@@ -148,45 +145,8 @@ func (e *Exchange) WithdrawCurrency(ctx context.Context, arg *WithdrawalRequest)
 		}
 		body["questionnaire"] = questionnaire
 	}
-	if arg.Beneficiary != nil {
-		body["beneficiary"] = arg.Beneficiary.payload()
-	}
 	var resp *WithdrawalResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodPost, "/v5/asset/withdraw/create", nil, body, &resp, withdrawCurrencyEPL)
-}
-
-// payload returns the beneficiary object the Withdraw endpoint takes, with the keys of the fields that are set
-func (b *WithdrawalBeneficiary) payload() map[string]any {
-	fields := make(map[string]any)
-	for key, value := range map[string]string{
-		"beneficiaryTransactionPurpose":      b.TransactionPurpose,
-		"beneficiaryRepresentativeFirstName": b.RepresentativeFirstName,
-		"beneficiaryRepresentativeLastName":  b.RepresentativeLastName,
-		"vaspEntityId":                       b.VirtualAssetServiceProviderEntityID,
-		"beneficiaryName":                    b.Name,
-		"beneficiaryLegalType":               b.LegalType,
-		"beneficiaryWalletType":              b.WalletType,
-		"beneficiaryUnhostedWalletType":      b.UnhostedWalletType,
-		"beneficiaryPoiNumber":               b.ProofOfIdentityNumber,
-		"beneficiaryPoiType":                 b.ProofOfIdentityType,
-		"beneficiaryPoiIssuingCountry":       b.ProofOfIdentityIssuingCountry,
-		"beneficiaryAddressCountry":          b.AddressCountry,
-		"beneficiaryAddressState":            b.AddressState,
-		"beneficiaryAddressCity":             b.AddressCity,
-		"beneficiaryAddressBuilding":         b.AddressBuilding,
-		"beneficiaryAddressStreet":           b.AddressStreet,
-		"beneficiaryAddressPostalCode":       b.AddressPostalCode,
-		"beneficiaryDateOfBirth":             b.DateOfBirth,
-		"beneficiaryPlaceOfBirth":            b.PlaceOfBirth,
-	} {
-		if value != "" {
-			fields[key] = value
-		}
-	}
-	if !b.ProofOfIdentityExpiredDate.IsZero() {
-		fields["beneficiaryPoiExpiredDate"] = b.ProofOfIdentityExpiredDate.Format(time.DateOnly)
-	}
-	return fields
 }
 
 // CancelWithdrawal cancels a withdrawal (Cancel Withdrawal)

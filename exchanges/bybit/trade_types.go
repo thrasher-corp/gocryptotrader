@@ -25,8 +25,6 @@ type PlaceOrderRequest struct {
 	Quantity float64
 	// MarketUnit selects the unit of Quantity for spot market orders: baseCoin or quoteCoin
 	MarketUnit string
-	// RetailPriceImprovementTakerAccess lets the order match RPI quotes; market orders and IOC or FOK limit orders only
-	RetailPriceImprovementTakerAccess bool
 	// SlippageToleranceType is TickSize or Percent, for market orders
 	SlippageToleranceType string
 	// SlippageTolerance is a number of ticks or a percentage, as SlippageToleranceType selects
@@ -99,9 +97,6 @@ func (r *PlaceOrderRequest) Payload() (map[string]any, error) {
 	}
 	if r.MarketUnit != "" {
 		body["marketUnit"] = r.MarketUnit
-	}
-	if r.RetailPriceImprovementTakerAccess {
-		body["rpiTakerAccess"] = true
 	}
 	if r.SlippageToleranceType != "" {
 		body["slippageToleranceType"] = r.SlippageToleranceType

@@ -36,13 +36,10 @@ const (
 	websocketPrivate = "wss://stream.bybit.com/v5/private"
 	websocketTrade   = "wss://stream.bybit.com/v5/trade"
 
-	// mainnetStreamOrigin serves the system status, Advanced Earn, spread, RFQ and event streams the regional hosts lack,
-	// and testnetStreamOrigin those their testnet hosts lack
+	// mainnetStreamOrigin serves the Advanced Earn, spread, RFQ and event streams the regional hosts lack, and
+	// testnetStreamOrigin those their testnet hosts lack
 	mainnetStreamOrigin = "wss://stream.bybit.com"
 	testnetStreamOrigin = "wss://stream-testnet.bybit.com"
-
-	// euStreamHost is the stream host of EU accounts, which Bybit's docs give a system status stream of their own
-	euStreamHost = "stream.bybit.eu"
 
 	// subscriptionBatchSize is the most topics spot accepts in one request; the other streams accept more, but share the
 	// limit so a rejected request costs at most ten topics a resend
@@ -56,13 +53,13 @@ const (
 	unsubscribeOperation = "unsubscribe"
 	authOperation        = "auth"
 
-	// commandResponseType marks option and system status replies, which echo no request ID and so are matched on it
+	// commandResponseType marks option replies, which echo no request ID and so are matched on it
 	commandResponseType = "COMMAND_RESP"
 
 	snapshotType = "snapshot"
 )
 
-// Public, private and system topic names
+// Public and private topic names
 const (
 	chanOrderbook                       = "orderbook"
 	chanRetailPriceImprovementOrderbook = "orderbook.rpi"
@@ -82,8 +79,6 @@ const (
 	chanWallet        = "wallet"
 	chanGreeks        = "greeks"
 	chanStrategy      = "strategy"
-
-	chanSystemStatus = "system.status"
 )
 
 var defaultSubscriptions = subscription.List{
@@ -114,8 +109,8 @@ var (
 	errOrderbookDepthConflict     = errors.New("orderbook subscriptions of a symbol must share one depth")
 )
 
-// commandResponseMu lets one option or system status request at a time wait for its reply, since the replies carry no
-// request ID to tell them apart
+// commandResponseMu lets one option request at a time wait for its reply, since the replies carry no request ID to tell
+// them apart
 var commandResponseMu sync.Mutex
 
 // streamOrigin returns the scheme and host of a websocket URL
@@ -132,16 +127,16 @@ func streamOrigin(rawURL string) (string, error) {
 
 // regionalStreamHosts are the stream hosts of Bybit's regional sites: those its docs give accounts registered with them,
 // and the UAE site's, whose REST host api.bybit.ae the docs name. They serve the spot, futures and option streams, but
-// answer 404 for the public streams without a configurable endpoint, apart from the EU host's system status stream.
-// Their stream-testnet hosts answer most of those with 504 Gateway Timeout
+// answer 404 for the public streams without a configurable endpoint. Their stream-testnet hosts answer most of those
+// with 504 Gateway Timeout
 var regionalStreamHosts = []string{
-	"stream.bybit.ae", euStreamHost, "stream.bybit.id", "stream.bybit.kz", "stream.bybit.tr", "stream.bybitgeorgia.ge",
+	"stream.bybit.ae", "stream.bybit.eu", "stream.bybit.id", "stream.bybit.kz", "stream.bybit.tr", "stream.bybitgeorgia.ge",
 	"stream.manepa.jp", "stream.spark-fintech.com",
 }
 
 // auxiliaryStreamURL returns the URL of the public stream at path, one without a configurable endpoint. It follows the
 // configured spot stream to testnet or another server, but stays on mainnet when that is one of Bybit's regional hosts,
-// and on testnet when it is one of their testnet hosts, apart from the EU hosts' system status stream
+// and on testnet when it is one of their testnet hosts
 func auxiliaryStreamURL(spotURL, path string) (string, error) {
 	origin, err := streamOrigin(spotURL)
 	if err != nil {
@@ -152,7 +147,7 @@ func auxiliaryStreamURL(spotURL, path string) (string, error) {
 		if site, ok := strings.CutPrefix(host, "stream-testnet."); ok {
 			host, fallback = "stream."+site, testnetStreamOrigin
 		}
-		if slices.Contains(regionalStreamHosts, host) && (host != euStreamHost || path != systemStatusPath) {
+		if slices.Contains(regionalStreamHosts, host) {
 			return fallback + path, nil
 		}
 	}
@@ -272,9 +267,8 @@ func splitRejectedSubscriptions(batch subscription.List, message string) (reject
 	return rejected, remaining
 }
 
-// sendCommandSubscriptions sends subscribe or unsubscribe requests for subs on the option and system status streams,
-// whose replies list the topics applied and rejected, and records those sharing a topic another subscription holds
-// without a request
+// sendCommandSubscriptions sends subscribe or unsubscribe requests for subs on the option stream, whose replies list the
+// topics applied and rejected, and records those sharing a topic another subscription holds without a request
 func (e *Exchange) sendCommandSubscriptions(ctx context.Context, conn websocket.Connection, operation string, subs subscription.List) error {
 	subs, marks, errs := e.shareTopics(conn, operation, subs)
 	defer e.keepHolders(marks)
@@ -634,15 +628,15 @@ func (e *Exchange) generateSubscriptions(_ context.Context) (subscription.List, 
 	return subs, nil
 }
 
-// dedicatedConnectionChannel reports whether a channel belongs to a stream other than spot's: the spread, event, RFQ,
-// Advanced Earn and system status streams, public or private
+// dedicatedConnectionChannel reports whether a channel belongs to a stream other than spot's: the spread, event, RFQ
+// and Advanced Earn streams, public or private
 func dedicatedConnectionChannel(channel string) bool {
 	switch channel {
 	case ChannelSpreadOrderbook, ChannelSpreadPublicTrade, ChannelSpreadTicker, ChannelSpreadOrder, ChannelSpreadExecution,
 		ChannelEventOrderbook, ChannelEventPublicTrade, ChannelEventPosition, ChannelEventExecution, ChannelEventOrder,
 		ChannelRFQPublicTrades, ChannelRFQQuotes, ChannelRFQTrades, ChannelRFQInquiries,
 		AdvancedEarnDualAssetsOffersChannel, AdvancedEarnSmartLeverageOffersChannel, AdvancedEarnDiscountBuyOffersChannel,
-		AdvancedEarnDoubleWinOffersChannel, chanSystemStatus:
+		AdvancedEarnDoubleWinOffersChannel:
 		return true
 	}
 	return false
@@ -669,7 +663,7 @@ func channelName(s *subscription.Subscription) string {
 // isSymbolChannel returns whether the channel accepts a symbol parameter
 func isSymbolChannel(name string) bool {
 	switch name {
-	case chanPositions, chanExecution, chanOrder, chanWallet, chanInsurancePool, chanAutoDeleveragingAlert, chanSystemStatus:
+	case chanPositions, chanExecution, chanOrder, chanWallet, chanInsurancePool, chanAutoDeleveragingAlert:
 		return false
 	}
 	return true

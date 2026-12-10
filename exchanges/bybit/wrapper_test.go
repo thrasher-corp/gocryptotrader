@@ -1103,7 +1103,7 @@ func TestSetup(t *testing.T) {
 		{
 			// The spread connection is one of those that subscribe only to the channels a user configures
 			name: "coin margined stream on the spread URL", configure: withURL(exchange.WebsocketCoinMargined, mainnetStreamOrigin+spreadPublicPath), errText: "duplicate connection setup",
-			registered: []string{spotPublic, optionPublic, linearPublic, mainnetStreamOrigin + spreadPublicPath, mainnetStreamOrigin + systemStatusPath, mainnetStreamOrigin + advancedEarnPath},
+			registered: []string{spotPublic, optionPublic, linearPublic, mainnetStreamOrigin + spreadPublicPath, mainnetStreamOrigin + advancedEarnPath},
 		},
 		{
 			// The streams without an endpoint of their own are placed on the spot stream's origin
@@ -1141,8 +1141,8 @@ func TestSetup(t *testing.T) {
 		registered, err := ex.Websocket.GetConfiguredWebsocketURLs()
 		require.NoError(t, err, "GetConfiguredWebsocketURLs must not error")
 		exp := []string{
-			spotPublic, optionPublic, linearPublic, inversePublic, mainnetStreamOrigin + systemStatusPath, mainnetStreamOrigin + advancedEarnPath,
-			mainnetStreamOrigin + spreadPublicPath, mainnetStreamOrigin + rfqPublicPath, mainnetStreamOrigin + eventPublicPath, websocketTrade, websocketPrivate,
+			spotPublic, optionPublic, linearPublic, inversePublic, mainnetStreamOrigin + advancedEarnPath, mainnetStreamOrigin + spreadPublicPath,
+			mainnetStreamOrigin + rfqPublicPath, mainnetStreamOrigin + eventPublicPath, websocketTrade, websocketPrivate,
 		}
 		assert.ElementsMatch(t, exp, registered, "Setup should register a connection to every stream")
 		// USDT and USDC margined futures share the linear stream, so their connections are told apart by message filter.
@@ -1150,7 +1150,6 @@ func TestSetup(t *testing.T) {
 		for filter, url := range map[any]string{
 			asset.USDTMarginedFutures:    linearPublic,
 			asset.USDCMarginedFutures:    linearPublic,
-			SystemStatusConnection:       mainnetStreamOrigin + systemStatusPath,
 			AdvancedEarnOffersConnection: mainnetStreamOrigin + advancedEarnPath,
 			OutboundTradeConnection:      websocketTrade,
 			InboundPrivateConnection:     websocketPrivate,
@@ -1183,7 +1182,6 @@ func TestSetup(t *testing.T) {
 			optionPublic:                           {nil: 0},
 			linearPublic:                           {asset.USDTMarginedFutures: publicConnectionArgsLimit, asset.USDCMarginedFutures: publicConnectionArgsLimit},
 			inversePublic:                          {nil: publicConnectionArgsLimit},
-			mainnetStreamOrigin + systemStatusPath: {SystemStatusConnection: 0},
 			mainnetStreamOrigin + advancedEarnPath: {AdvancedEarnOffersConnection: 0},
 			mainnetStreamOrigin + spreadPublicPath: {nil: 0},
 			mainnetStreamOrigin + rfqPublicPath:    {nil: 0},
@@ -1202,6 +1200,7 @@ func TestSetup(t *testing.T) {
 			"wss://stream-testnet.bybit.com": "wss://stream-testnet.bybit.com",
 			"ws://127.0.0.1:8443":            "ws://127.0.0.1:8443",
 			"wss://stream.bybit.tr":          mainnetStreamOrigin,
+			"wss://stream.bybit.eu":          mainnetStreamOrigin,
 		} {
 			// Each case is named by its host, since the slashes of a scheme would split a subtest name
 			_, host, _ := strings.Cut(spotOrigin, "://")
@@ -1216,32 +1215,10 @@ func TestSetup(t *testing.T) {
 				registered, err := ex.Websocket.GetConfiguredWebsocketURLs()
 				require.NoError(t, err, "GetConfiguredWebsocketURLs must not error")
 				exp := []string{
-					spotOrigin + "/v5/public/spot", optionPublic, linearPublic, inversePublic, origin + systemStatusPath, origin + advancedEarnPath,
-					origin + spreadPublicPath, origin + rfqPublicPath, origin + eventPublicPath, websocketTrade, websocketPrivate,
+					spotOrigin + "/v5/public/spot", optionPublic, linearPublic, inversePublic, origin + advancedEarnPath, origin + spreadPublicPath,
+					origin + rfqPublicPath, origin + eventPublicPath, websocketTrade, websocketPrivate,
 				}
 				assert.ElementsMatchf(t, exp, registered, "Setup should register the streams without an endpoint of their own on %s for a spot stream on %s", origin, spotOrigin)
-			})
-		}
-	})
-
-	// Bybit's docs give EU accounts a system status stream of their own on the EU host, which serves none of the others
-	t.Run("EU system status stream", func(t *testing.T) {
-		t.Parallel()
-		ex := new(Exchange)
-		ex.SetDefaults()
-		cfg, err := ex.GetStandardConfig()
-		require.NoError(t, err, "GetStandardConfig must not error")
-		cfg.API.Endpoints = map[string]string{exchange.WebsocketSpot.String(): "wss://stream.bybit.eu/v5/public/spot"}
-		require.NoError(t, ex.Setup(cfg), "Setup must not error")
-		// The cases share ex, so they run in order
-		for filter, url := range map[string]string{
-			SystemStatusConnection:       "wss://stream.bybit.eu" + systemStatusPath,
-			AdvancedEarnOffersConnection: mainnetStreamOrigin + advancedEarnPath,
-		} {
-			t.Run(filter, func(t *testing.T) {
-				conn, err := ex.Websocket.CreateTestConnection(filter)
-				require.NoErrorf(t, err, "CreateTestConnection must not error for %s", filter)
-				assert.Equalf(t, url, conn.GetURL(), "Setup should connect %s to %s for a spot stream on the EU host", filter, url)
 			})
 		}
 	})
@@ -7373,6 +7350,76 @@ func TestGetLatestFundingRates(t *testing.T) {
 		_, err := instance.GetLatestFundingRates(t.Context(), &fundingrate.LatestRateRequest{Asset: asset.USDCMarginedFutures, Pair: currency.NewPair(currency.BTC, currency.NewCode("26DEC25"))})
 		assert.ErrorIs(t, err, futures.ErrNotPerpetualFuture, "GetLatestFundingRates should report a dated future, which has no funding rate")
 	})
+	t.Run("perpetuals at a zero funding rate", func(t *testing.T) {
+		t.Parallel()
+		// Bybit's linear tickers and instruments of 2026-12-10 for nine contracts, in the order Bybit lists them: two
+		// adjacent dated futures, the first trading below its index, another between perpetuals and one at the end, all
+		// enabled, and TAOUSDT left disabled. The instrument listing leaves out the pre-market OURAUSDT, so the two listings
+		// do not line up, and the funding rate of "0" of SHEINUSDT, whose pre-market phase has finished, and of XAUUSDT
+		// decodes as a dated future's empty rate does
+		const (
+			discountedFutureTicker     = `{"symbol":"BTCUSDT-11DEC26","lastPrice":"47442.4","indexPrice":"47524.9","markPrice":"47469.3","prevPrice24h":"50740.1","price24hPcnt":"-0.064991","highPrice24h":"50842.6","lowPrice24h":"47442.4","prevPrice1h":"47442.4","openInterest":"145.834","openInterestValue":"6922637.90","singleOpenInterest":"72.917","singleOpenInterestValue":"3461318.95","turnover24h":"55181.7201","volume24h":"1.1180","fundingRate":"","nextFundingTime":"0","predictedDeliveryPrice":"0.0","basisRate":"-0.00180158","deliveryFeeRate":"0","deliveryTime":"1796976000000","ask1Size":"0.002","bid1Price":"47310.3","ask1Price":"47568.3","bid1Size":"0.102","basis":"-82.52","preOpenPrice":"","preQty":"","curPreListingPhase":"","fundingIntervalHour":"","basisRateYear":"-0.68322329","fundingCap":""}`
+			discountedFutureInstrument = `{"symbol":"BTCUSDT-11DEC26","contractType":"LinearFutures","status":"Trading","baseCoin":"BTC","quoteCoin":"USDT","launchTime":"1795161600000","deliveryTime":"1796976000000","deliveryFeeRate":"0","priceScale":"1","leverageFilter":{"minLeverage":"1","maxLeverage":"50.00","leverageStep":"0.01"},"priceFilter":{"minPrice":"0.1","maxPrice":"1999999.8","tickSize":"0.1"},"lotSizeFilter":{"maxOrderQty":"10.000","minOrderQty":"0.001","qtyStep":"0.001","postOnlyMaxOrderQty":"10.000","maxMktOrderQty":"10.000","minNotionalValue":"5"},"unifiedMarginTrade":true,"fundingInterval":0,"settleCoin":"USDT","copyTrading":"none","upperFundingRate":"0","lowerFundingRate":"0","isPreListing":false,"preListingInfo":null,"riskParameters":{"priceLimitRatioX":"0.05","priceLimitRatioY":"0.1"},"displayName":"BTCUSDT-11DEC26","symbolType":"","forbidUplWithdrawal":false,"symbolId":1563,"fullName":"Bitcoin","marketRegion":"","underlyingTicker":"","tags":[]}`
+			datedFutureTicker          = `{"symbol":"BTCUSDT-24SEP27","lastPrice":"49000.0","indexPrice":"47524.9","markPrice":"48953.5","prevPrice24h":"52284.0","price24hPcnt":"-0.06281","highPrice24h":"52703.5","lowPrice24h":"48800.0","prevPrice1h":"48800.0","openInterest":"54.336","openInterestValue":"2659937.38","singleOpenInterest":"27.168","singleOpenInterestValue":"1329968.69","turnover24h":"126383.4790","volume24h":"2.5260","fundingRate":"","nextFundingTime":"0","predictedDeliveryPrice":"0.0","basisRate":"0.02974397","deliveryFeeRate":"0","deliveryTime":"1821772800000","ask1Size":"0.408","bid1Price":"48825.8","ask1Price":"49051.2","bid1Size":"0.102","basis":"1475.08","preOpenPrice":"","preQty":"","curPreListingPhase":"","fundingIntervalHour":"","basisRateYear":"0.03823754","fundingCap":""}`
+			datedFutureInstrument      = `{"symbol":"BTCUSDT-24SEP27","contractType":"LinearFutures","status":"Trading","baseCoin":"BTC","quoteCoin":"USDT","launchTime":"1791532800000","deliveryTime":"1821772800000","deliveryFeeRate":"0","priceScale":"1","leverageFilter":{"minLeverage":"1","maxLeverage":"50.00","leverageStep":"0.01"},"priceFilter":{"minPrice":"0.1","maxPrice":"1999999.8","tickSize":"0.1"},"lotSizeFilter":{"maxOrderQty":"10.000","minOrderQty":"0.001","qtyStep":"0.001","postOnlyMaxOrderQty":"10.000","maxMktOrderQty":"10.000","minNotionalValue":"5"},"unifiedMarginTrade":true,"fundingInterval":0,"settleCoin":"USDT","copyTrading":"none","upperFundingRate":"0","lowerFundingRate":"0","isPreListing":false,"preListingInfo":null,"riskParameters":{"priceLimitRatioX":"0.05","priceLimitRatioY":"0.1"},"displayName":"BTCUSDT-24SEP27","symbolType":"","forbidUplWithdrawal":false,"symbolId":1515,"fullName":"Bitcoin","marketRegion":"","underlyingTicker":"","tags":[]}`
+			ethTicker                  = `{"symbol":"ETHUSDT","lastPrice":"1464.13","indexPrice":"1464.82","markPrice":"1464.13","prevPrice24h":"1510.49","price24hPcnt":"-0.030692","highPrice24h":"1518.11","lowPrice24h":"1445.36","prevPrice1h":"1475.39","openInterest":"752301.87","openInterestValue":"1101467736.92","singleOpenInterest":"376150.94","singleOpenInterestValue":"550733875.78","turnover24h":"2065222653.7643","volume24h":"1395983.8800","fundingRate":"-0.00002186","nextFundingTime":"1796947200000","predictedDeliveryPrice":"","basisRate":"","deliveryFeeRate":"","deliveryTime":"0","ask1Size":"0.78","bid1Price":"1464.08","ask1Price":"1464.09","bid1Size":"77.65","basis":"","preOpenPrice":"","preQty":"","curPreListingPhase":"","fundingIntervalHour":"8","basisRateYear":"","fundingCap":"0.00333"}`
+			ethInstrument              = `{"symbol":"ETHUSDT","contractType":"LinearPerpetual","status":"Trading","baseCoin":"ETH","quoteCoin":"USDT","launchTime":"1615766400000","deliveryTime":"0","deliveryFeeRate":"","priceScale":"2","leverageFilter":{"minLeverage":"1","maxLeverage":"150.00","leverageStep":"0.01"},"priceFilter":{"minPrice":"0.01","maxPrice":"199999.98","tickSize":"0.01"},"lotSizeFilter":{"maxOrderQty":"10000.00","minOrderQty":"0.01","qtyStep":"0.01","postOnlyMaxOrderQty":"10000.00","maxMktOrderQty":"2000.00","minNotionalValue":"5"},"unifiedMarginTrade":true,"fundingInterval":480,"settleCoin":"USDT","copyTrading":"both","upperFundingRate":"0.00333","lowerFundingRate":"-0.00333","isPreListing":false,"preListingInfo":null,"riskParameters":{"priceLimitRatioX":"0.02","priceLimitRatioY":"0.04"},"displayName":"ETHUSDT","symbolType":"","forbidUplWithdrawal":false,"symbolId":6,"fullName":"Ethereum","marketRegion":"","underlyingTicker":"","tags":[]}`
+			preMarketTicker            = `{"symbol":"OURAUSDT","lastPrice":"49.94","indexPrice":"50.14","markPrice":"50.07","prevPrice24h":"49.91","price24hPcnt":"0.000601","highPrice24h":"50.50","lowPrice24h":"49.37","prevPrice1h":"50.01","openInterest":"12148.22","openInterestValue":"608261.38","singleOpenInterest":"6074.11","singleOpenInterestValue":"304130.69","turnover24h":"168337.4744","volume24h":"3359.2300","fundingRate":"0","nextFundingTime":"1796947200000","predictedDeliveryPrice":"","basisRate":"","deliveryFeeRate":"","deliveryTime":"0","ask1Size":"0.29","bid1Price":"49.91","ask1Price":"50.23","bid1Size":"400.00","basis":"","preOpenPrice":"150.00","preQty":"43.63","curPreListingPhase":"ContinuousTrading","fundingIntervalHour":"8","basisRateYear":"","fundingCap":"0.025"}`
+			sheinTicker                = `{"symbol":"SHEINUSDT","lastPrice":"4.313","indexPrice":"4.302","markPrice":"4.302","prevPrice24h":"4.084","price24hPcnt":"0.056072","highPrice24h":"4.351","lowPrice24h":"4.073","prevPrice1h":"4.291","openInterest":"18767.4","openInterestValue":"80737.35","singleOpenInterest":"9383.7","singleOpenInterestValue":"40368.68","turnover24h":"9595.0448","volume24h":"2260.1000","fundingRate":"0","nextFundingTime":"1796947200000","predictedDeliveryPrice":"","basisRate":"","deliveryFeeRate":"","deliveryTime":"0","ask1Size":"5.2","bid1Price":"4.288","ask1Price":"4.307","bid1Size":"3.2","basis":"","preOpenPrice":"","preQty":"","curPreListingPhase":"Finished","fundingIntervalHour":"8","basisRateYear":"","fundingCap":"0.02"}`
+			sheinInstrument            = `{"symbol":"SHEINUSDT","contractType":"LinearPerpetual","status":"Trading","baseCoin":"SHEIN","quoteCoin":"USDT","launchTime":"1787808289000","deliveryTime":"0","deliveryFeeRate":"","priceScale":"3","leverageFilter":{"minLeverage":"1","maxLeverage":"25.00","leverageStep":"0.01"},"priceFilter":{"minPrice":"0.001","maxPrice":"19999.998","tickSize":"0.001"},"lotSizeFilter":{"maxOrderQty":"4400.0","minOrderQty":"0.1","qtyStep":"0.1","postOnlyMaxOrderQty":"4400.0","maxMktOrderQty":"1100.0","minNotionalValue":"5"},"unifiedMarginTrade":true,"fundingInterval":480,"settleCoin":"USDT","copyTrading":"both","upperFundingRate":"0.02","lowerFundingRate":"-0.02","isPreListing":false,"preListingInfo":null,"riskParameters":{"priceLimitRatioX":"0.03","priceLimitRatioY":"0.05"},"displayName":"SHEINUSDT","symbolType":"stock","forbidUplWithdrawal":false,"symbolId":2888,"fullName":"Shein","marketRegion":"HK","underlyingTicker":"00625","tags":[]}`
+			solFutureTicker            = `{"symbol":"SOLUSDT-25DEC26","lastPrice":"59.50","indexPrice":"59.13","markPrice":"59.16","prevPrice24h":"62.16","price24hPcnt":"-0.042792","highPrice24h":"62.50","lowPrice24h":"59.19","prevPrice1h":"59.24","openInterest":"12661.42","openInterestValue":"749049.61","singleOpenInterest":"6330.71","singleOpenInterestValue":"374524.80","turnover24h":"78858.5415","volume24h":"1282.4400","fundingRate":"","nextFundingTime":"0","predictedDeliveryPrice":"0.00","basisRate":"0.00049047","deliveryFeeRate":"0","deliveryTime":"1798185600000","ask1Size":"0.42","bid1Price":"59.10","ask1Price":"59.21","bid1Size":"0.28","basis":"0.374","preOpenPrice":"","preQty":"","curPreListingPhase":"","fundingIntervalHour":"","basisRateYear":"0.01442166","fundingCap":""}`
+			solFutureInstrument        = `{"symbol":"SOLUSDT-25DEC26","contractType":"LinearFutures","status":"Trading","baseCoin":"SOL","quoteCoin":"USDT","launchTime":"1793952000000","deliveryTime":"1798185600000","deliveryFeeRate":"0","priceScale":"2","leverageFilter":{"minLeverage":"1","maxLeverage":"50.00","leverageStep":"0.01"},"priceFilter":{"minPrice":"0.01","maxPrice":"199999.98","tickSize":"0.01"},"lotSizeFilter":{"maxOrderQty":"1000.00","minOrderQty":"0.01","qtyStep":"0.01","postOnlyMaxOrderQty":"1000.00","maxMktOrderQty":"200.00","minNotionalValue":"5"},"unifiedMarginTrade":true,"fundingInterval":0,"settleCoin":"USDT","copyTrading":"none","upperFundingRate":"0","lowerFundingRate":"0","isPreListing":false,"preListingInfo":null,"riskParameters":{"priceLimitRatioX":"0.05","priceLimitRatioY":"0.1"},"displayName":"SOLUSDT-25DEC26","symbolType":"","forbidUplWithdrawal":false,"symbolId":1549,"fullName":"Solana","marketRegion":"","underlyingTicker":"","tags":[]}`
+			taoTicker                  = `{"symbol":"TAOUSDT","lastPrice":"146.91","indexPrice":"146.79","markPrice":"146.79","prevPrice24h":"151.14","price24hPcnt":"-0.027987","highPrice24h":"153.90","lowPrice24h":"145.95","prevPrice1h":"147.67","openInterest":"136574.108","openInterestValue":"20047713.31","singleOpenInterest":"68287.054","singleOpenInterestValue":"10023856.66","turnover24h":"17559244.7023","volume24h":"117389.5480","fundingRate":"0.00005","nextFundingTime":"1796932800000","predictedDeliveryPrice":"","basisRate":"","deliveryFeeRate":"","deliveryTime":"0","ask1Size":"1.008","bid1Price":"146.90","ask1Price":"146.91","bid1Size":"0.444","basis":"","preOpenPrice":"","preQty":"","curPreListingPhase":"","fundingIntervalHour":"4","basisRateYear":"","fundingCap":"0.0043"}`
+			taoInstrument              = `{"symbol":"TAOUSDT","contractType":"LinearPerpetual","status":"Trading","baseCoin":"TAO","quoteCoin":"USDT","launchTime":"1706601081000","deliveryTime":"0","deliveryFeeRate":"","priceScale":"2","leverageFilter":{"minLeverage":"1","maxLeverage":"75.00","leverageStep":"0.01"},"priceFilter":{"minPrice":"0.01","maxPrice":"199999.98","tickSize":"0.01"},"lotSizeFilter":{"maxOrderQty":"4900.000","minOrderQty":"0.001","qtyStep":"0.001","postOnlyMaxOrderQty":"4900.000","maxMktOrderQty":"980.000","minNotionalValue":"5"},"unifiedMarginTrade":true,"fundingInterval":240,"settleCoin":"USDT","copyTrading":"both","upperFundingRate":"0.0043","lowerFundingRate":"-0.0043","isPreListing":false,"preListingInfo":null,"riskParameters":{"priceLimitRatioX":"0.15","priceLimitRatioY":"0.3"},"displayName":"TAOUSDT","symbolType":"","forbidUplWithdrawal":false,"symbolId":426,"fullName":"bittensor","marketRegion":"","underlyingTicker":"","tags":[]}`
+			xauTicker                  = `{"symbol":"XAUUSDT","lastPrice":"3725.49","indexPrice":"3724.24","markPrice":"3725.49","prevPrice24h":"3784.01","price24hPcnt":"-0.015465","highPrice24h":"3856.84","lowPrice24h":"3719.69","prevPrice1h":"3721.66","openInterest":"23982.083","openInterestValue":"89345010.40","singleOpenInterest":"11991.042","singleOpenInterestValue":"44672507.06","turnover24h":"451097302.9666","volume24h":"119324.4800","fundingRate":"0","nextFundingTime":"1796932800000","predictedDeliveryPrice":"","basisRate":"","deliveryFeeRate":"","deliveryTime":"0","ask1Size":"0.537","bid1Price":"3725.64","ask1Price":"3725.65","bid1Size":"0.126","basis":"","preOpenPrice":"","preQty":"","curPreListingPhase":"","fundingIntervalHour":"4","basisRateYear":"","fundingCap":"0.00267"}`
+			xauInstrument              = `{"symbol":"XAUUSDT","contractType":"LinearPerpetual","status":"Trading","baseCoin":"XAU","quoteCoin":"USDT","launchTime":"1773022440000","deliveryTime":"0","deliveryFeeRate":"","priceScale":"2","leverageFilter":{"minLeverage":"1","maxLeverage":"150.00","leverageStep":"0.01"},"priceFilter":{"minPrice":"0.01","maxPrice":"199999.98","tickSize":"0.01"},"lotSizeFilter":{"maxOrderQty":"1500.000","minOrderQty":"0.001","qtyStep":"0.001","postOnlyMaxOrderQty":"1500.000","maxMktOrderQty":"375.000","minNotionalValue":"5"},"unifiedMarginTrade":true,"fundingInterval":240,"settleCoin":"USDT","copyTrading":"both","upperFundingRate":"0.00267","lowerFundingRate":"-0.00267","isPreListing":false,"preListingInfo":null,"riskParameters":{"priceLimitRatioX":"0.02","priceLimitRatioY":"0.05"},"displayName":"XAUUSDT","symbolType":"commodity","forbidUplWithdrawal":false,"symbolId":2589,"fullName":"XAU","marketRegion":"","underlyingTicker":"","tags":[]}`
+			xrpFutureTicker            = `{"symbol":"XRPUSDT-29JAN27","lastPrice":"0.8027","indexPrice":"0.7962","markPrice":"0.8000","prevPrice24h":"0.8190","price24hPcnt":"-0.019902","highPrice24h":"0.8223","lowPrice24h":"0.7965","prevPrice1h":"0.8005","openInterest":"281882.8","openInterestValue":"225506.24","singleOpenInterest":"140941.4","singleOpenInterestValue":"112753.12","turnover24h":"179364.0708","volume24h":"221472.4000","fundingRate":"","nextFundingTime":"0","predictedDeliveryPrice":"0.0000","basisRate":"0.00483546","deliveryFeeRate":"0","deliveryTime":"1801209600000","ask1Size":"1562.4","bid1Price":"0.7995","ask1Price":"0.8006","bid1Size":"137.6","basis":"0.0065","preOpenPrice":"","preQty":"","curPreListingPhase":"","fundingIntervalHour":"","basisRateYear":"0.03562261","fundingCap":""}`
+			xrpFutureInstrument        = `{"symbol":"XRPUSDT-29JAN27","contractType":"LinearFutures","status":"Trading","baseCoin":"XRP","quoteCoin":"USDT","launchTime":"1796371200000","deliveryTime":"1801209600000","deliveryFeeRate":"0","priceScale":"4","leverageFilter":{"minLeverage":"1","maxLeverage":"50.00","leverageStep":"0.01"},"priceFilter":{"minPrice":"0.0001","maxPrice":"1999.9998","tickSize":"0.0001"},"lotSizeFilter":{"maxOrderQty":"83000.0","minOrderQty":"0.1","qtyStep":"0.1","postOnlyMaxOrderQty":"83000.0","maxMktOrderQty":"16600.0","minNotionalValue":"5"},"unifiedMarginTrade":true,"fundingInterval":0,"settleCoin":"USDT","copyTrading":"none","upperFundingRate":"0","lowerFundingRate":"0","isPreListing":false,"preListingInfo":null,"riskParameters":{"priceLimitRatioX":"0.05","priceLimitRatioY":"0.1"},"displayName":"XRPUSDT-29JAN27","symbolType":"","forbidUplWithdrawal":false,"symbolId":1582,"fullName":"XRP","marketRegion":"","underlyingTicker":"","tags":[]}`
+		)
+		instance := datedInstance(t, map[string]string{
+			linearTickers:     linearReply(discountedFutureTicker, datedFutureTicker, ethTicker, preMarketTicker, sheinTicker, solFutureTicker, taoTicker, xauTicker, xrpFutureTicker),
+			linearInstruments: linearReply(discountedFutureInstrument, datedFutureInstrument, ethInstrument, sheinInstrument, solFutureInstrument, taoInstrument, xauInstrument, xrpFutureInstrument),
+			"/v5/market/tickers?category=linear&symbol=XAUUSDT":                     linearReply(xauTicker),
+			"/v5/market/instruments-info?category=linear&limit=1000&symbol=XAUUSDT": linearReply(xauInstrument),
+		})
+		discountedFuture := currency.NewPairWithDelimiter("BTC", "USDT-11DEC26", "_")
+		ethUSDT := currency.NewPairWithDelimiter("ETH", "USDT", "_")
+		sheinUSDT := currency.NewPairWithDelimiter("SHEIN", "USDT", "_")
+		solFuture := currency.NewPairWithDelimiter("SOL", "USDT-25DEC26", "_")
+		xauUSDT := currency.NewPairWithDelimiter("XAU", "USDT", "_")
+		xrpFuture := currency.NewPairWithDelimiter("XRP", "USDT-29JAN27", "_")
+		available, err := instance.GetAvailablePairs(asset.USDTMarginedFutures)
+		require.NoError(t, err, "GetAvailablePairs must not error")
+		require.NoError(t, instance.CurrencyPairs.StorePairs(asset.USDTMarginedFutures, append(available, discountedFuture, sheinUSDT, solFuture, xauUSDT, xrpFuture), false), "StorePairs must not error")
+		for _, p := range []currency.Pair{discountedFuture, ethUSDT, sheinUSDT, solFuture, xauUSDT, xrpFuture} {
+			require.NoErrorf(t, instance.CurrencyPairs.EnablePair(asset.USDTMarginedFutures, p), "EnablePair must not error for %s", p)
+		}
+		latest := time.UnixMilli(1796918400000)
+		exp := []fundingrate.LatestRateResponse{
+			{Exchange: instance.Name, Asset: asset.USDTMarginedFutures, Pair: ethUSDT, LatestRate: fundingrate.Rate{Time: latest, Rate: decimal.MustFromFloat(-0.00002186)}, TimeOfNextRate: time.UnixMilli(1796947200000)},
+			{Exchange: instance.Name, Asset: asset.USDTMarginedFutures, Pair: sheinUSDT, LatestRate: fundingrate.Rate{Time: latest, Rate: decimal.MustFromFloat(0)}, TimeOfNextRate: time.UnixMilli(1796947200000)},
+			{Exchange: instance.Name, Asset: asset.USDTMarginedFutures, Pair: xauUSDT, LatestRate: fundingrate.Rate{Time: latest, Rate: decimal.MustFromFloat(0)}, TimeOfNextRate: time.UnixMilli(1796932800000)},
+		}
+		for _, tc := range []struct {
+			name string
+			pair currency.Pair
+			exp  []fundingrate.LatestRateResponse
+		}{
+			{name: "pair", pair: xauUSDT, exp: exp[2:]},
+			{name: "every enabled pair", pair: currency.EMPTYPAIR, exp: exp},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				rates, err := instance.GetLatestFundingRates(t.Context(), &fundingrate.LatestRateRequest{Asset: asset.USDTMarginedFutures, Pair: tc.pair})
+				require.NoError(t, err, "GetLatestFundingRates must not error")
+				for i := range rates {
+					assert.WithinDuration(t, time.Now(), rates[i].TimeChecked, time.Minute, "GetLatestFundingRates should stamp when it checked the rate")
+					rates[i].TimeChecked = time.Time{}
+				}
+				assert.ElementsMatch(t, tc.exp, rates, "GetLatestFundingRates should return the requested perpetuals' rates, zero rates included")
+			})
+		}
+	})
 }
 
 func TestGetOpenInterest(t *testing.T) {
@@ -7572,7 +7619,6 @@ func TestGenerateSubscriptions(t *testing.T) {
 			{Enabled: true, Asset: asset.Spot, Channel: chanRetailPriceImprovementOrderbook},
 			{Enabled: true, Asset: asset.USDTMarginedFutures, Channel: subscription.TickerChannel},
 			{Enabled: true, Asset: asset.Spot, Channel: chanInsurancePool},
-			{Enabled: true, Channel: chanSystemStatus},
 			// Channels with connections of their own are left to those, whatever asset they are configured for
 			{Enabled: true, Asset: asset.Spot, Channel: ChannelSpreadTicker, Params: map[string]any{"symbol": "SOLUSDT_SOL/USDT"}},
 			{Enabled: true, Asset: asset.All, Channel: ChannelEventOrderbook, Params: map[string]any{"symbol": "BTCUSDT-PRED"}},

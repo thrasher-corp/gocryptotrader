@@ -12,7 +12,7 @@ type AuthenticationRequest struct {
 	Arguments []any `json:"args"`
 }
 
-// SubscriptionRequest subscribes to or unsubscribes from topics on a public, private or system stream (Connect: How to
+// SubscriptionRequest subscribes to or unsubscribes from topics on a public or private stream (Connect: How to
 // Subscribe to Topics)
 type SubscriptionRequest struct {
 	RequestID string   `json:"req_id,omitempty"`
@@ -21,9 +21,9 @@ type SubscriptionRequest struct {
 }
 
 // SubscriptionResponse is the reply to a subscribe, unsubscribe, auth or ping request (Connect: Understanding the
-// Subscription Response). Spot, linear, inverse and private streams echo the request ID and operation; option and system
-// status streams reply with Type set to COMMAND_RESP and list the topics in Data instead, and answer pings with an
-// operation of pong and the server time in Arguments
+// Subscription Response). Spot, linear, inverse and private streams echo the request ID and operation; the option stream
+// replies with Type set to COMMAND_RESP and lists the topics in Data instead, and answers pings with an operation of pong
+// and the server time in Arguments
 type SubscriptionResponse struct {
 	Success       bool               `json:"success"`
 	ReturnMessage string             `json:"ret_msg"`
@@ -35,7 +35,7 @@ type SubscriptionResponse struct {
 	Arguments     []types.Time       `json:"args"`
 }
 
-// SubscriptionTopics lists the topics an option or system status request applied and the ones it rejected
+// SubscriptionTopics lists the topics an option request applied and the ones it rejected
 type SubscriptionTopics struct {
 	FailTopics    []string `json:"failTopics"`
 	SuccessTopics []string `json:"successTopics"`
