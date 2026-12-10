@@ -1,6 +1,8 @@
 package grpcserver
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/x509"
@@ -28,7 +30,7 @@ var (
 )
 
 // CheckCerts verifies the gRPC TLS certificate and key in certDir, generating a new pair when either is missing, the
-// certificate has expired or GoCryptoTrader generated it with a key other than ML-DSA-87
+// certificate has expired or it has the shape of the P-256 certificates earlier releases generated for this host
 func CheckCerts(certDir string) error {
 	certFile := filepath.Join(certDir, "cert.pem")
 	keyFile := filepath.Join(certDir, "key.pem")
@@ -82,15 +84,19 @@ func verifyCert(pemData []byte) (*x509.Certificate, error) {
 	return cert, nil
 }
 
-// generatedWithOutdatedKey reports whether cert is a self-signed GoCryptoTrader certificate, as GenerateCert and earlier
-// releases write, whose key is not ML-DSA-87
+// generatedWithOutdatedKey reports whether cert has the shape of the P-256 certificates earlier releases generated for
+// this host: signed with its own P-256 key for GoCryptoTrader's organisation alone, with no DNS name but this host and
+// localhost and no IP address but 127.0.0.1 and ::1
 func generatedWithOutdatedKey(cert *x509.Certificate) bool {
-	if !slices.Equal(cert.Subject.Organization, []string{certOrganisation}) ||
+	pub, ok := cert.PublicKey.(*ecdsa.PublicKey)
+	if !ok || pub.Curve != elliptic.P256() || !slices.Equal(cert.Subject.Organization, []string{certOrganisation}) ||
 		cert.CheckSignature(cert.SignatureAlgorithm, cert.RawTBSCertificate, cert.Signature) != nil {
 		return false
 	}
-	pub, ok := cert.PublicKey.(*mldsa.PublicKey)
-	return !ok || pub.Parameters() != mldsa.MLDSA87()
+	host, err := os.Hostname()
+	return err == nil &&
+		!slices.ContainsFunc(cert.DNSNames, func(name string) bool { return name != host && name != "localhost" }) &&
+		!slices.ContainsFunc(cert.IPAddresses, func(ip net.IP) bool { return !ip.Equal(net.IPv4(127, 0, 0, 1)) && !ip.Equal(net.IPv6loopback) })
 }
 
 // GenerateCert writes a new self-signed ML-DSA-87 certificate and its key to cert.pem and key.pem in targetDir
