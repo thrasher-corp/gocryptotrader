@@ -1056,7 +1056,7 @@ func TestGetHistoricTrades(t *testing.T) {
 	}
 }
 
-// raiseCandleLimit lets an exchange request candles beyond the 720 most recent Kraken serves, so recorded candles stay
+// raiseCandleLimit lifts the exchange's limit on how far back spot candles can be requested, so recorded candles stay
 // requestable as they age
 func raiseCandleLimit(ex *Exchange) {
 	ex.Features.Enabled.Kline.GlobalResultLimit = 1000000
@@ -1093,7 +1093,7 @@ func TestGetHistoricCandles(t *testing.T) {
 	_, err = ex.GetHistoricCandles(t.Context(), spotTestPair, asset.Spot, kline.ThirtySecond, start, end)
 	require.ErrorIs(t, err, kline.ErrCannotConstructInterval, "GetHistoricCandles must reject an interval it cannot build")
 	_, err = ex.GetHistoricCandles(t.Context(), spotTestPair, asset.Spot, kline.OneDay, end.AddDate(0, 0, -1000), end.AddDate(0, 0, -998))
-	require.ErrorIs(t, err, kline.ErrRequestExceedsExchangeLimits, "GetHistoricCandles must reject spot candles older than the 720 most recent")
+	require.ErrorIs(t, err, kline.ErrRequestExceedsExchangeLimits, "GetHistoricCandles must reject spot candles older than the 720 most recent committed ones")
 	_, err = newMarginTestExchange(t).GetHistoricCandles(t.Context(), spotTestPair, asset.Margin, kline.OneHour, start, end)
 	require.ErrorIs(t, err, asset.ErrNotSupported, "GetHistoricCandles must reject an unsupported asset")
 	errEx := newErrorReplyTestExchange(t)
@@ -1195,7 +1195,8 @@ func TestGetHistoricCandles(t *testing.T) {
 			},
 		},
 		{
-			// The charts serve every candle from a market's listing, unlike Get OHLC Data's 720 most recent
+			// Get OHLC Data serves only the current candle and up to the 720 most recent committed ones, while the
+			// futures charts serve older candles too
 			name:     "futures older than the 720 most recent",
 			ex:       ex,
 			pair:     futuresTestPair,
@@ -1226,7 +1227,7 @@ func TestGetHistoricCandlesExtended(t *testing.T) {
 	t.Parallel()
 	start, end := time.Unix(1791489600, 0), time.Unix(1791504000, 0)
 	_, err := e.GetHistoricCandlesExtended(t.Context(), spotTestPair, asset.Spot, kline.OneHour, start, end)
-	require.ErrorIs(t, err, asset.ErrNotSupported, "GetHistoricCandlesExtended must reject spot, whose candles are limited to the 720 most recent")
+	require.ErrorIs(t, err, asset.ErrNotSupported, "GetHistoricCandlesExtended must reject spot, whose candles are limited to the current one and up to the 720 most recent committed ones")
 	_, err = e.GetHistoricCandlesExtended(t.Context(), futuresTestPair, asset.Futures, kline.ThirtySecond, start, end)
 	require.ErrorIs(t, err, kline.ErrCannotConstructInterval, "GetHistoricCandlesExtended must reject an interval it cannot build")
 	_, err = newErrorReplyTestExchange(t).GetHistoricCandlesExtended(t.Context(), futuresTestPair, asset.Futures, kline.OneHour, start, end)

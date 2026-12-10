@@ -2895,7 +2895,7 @@ func (e *Exchange) ValidateAPICredentials(ctx context.Context, a asset.Item) err
 // GetHistoricCandles returns candles between a time period for a set time interval
 func (e *Exchange) GetHistoricCandles(ctx context.Context, pair currency.Pair, a asset.Item, interval kline.Interval, start, end time.Time) (*kline.Item, error) {
 	// Get OHLC Data serves only the current candle and up to the 720 most recent committed ones, while the futures
-	// charts serve every candle since listing
+	// charts serve older candles too
 	req, err := e.GetKlineRequest(pair, a, interval, start, end, a == asset.Spot)
 	if err != nil {
 		return nil, err
