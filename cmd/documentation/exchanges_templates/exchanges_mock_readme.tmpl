@@ -176,7 +176,7 @@ func TestDummyTest(t *testing.T) {
 
 + Recording as above runs in the mock build, so a subtest that runs only when mocked, because its request would change the account, must skip while recording too: `if !mockTests || e.HTTPRecording {`
 
-+ Recording blanks credential headers, query parameters and form fields, such as API keys, signatures and passphrases, and writes `redacted` for credentials in JSON request bodies and responses and for the websocket tokens and subscribe keys some endpoints return. Replay ignores those values when matching requests, and a recorded key or token reads `redacted` in tests
++ Recording blanks credentials such as API keys, signatures and passphrases in headers, query parameters and bodies whose `Content-Type` is exactly `application/x-www-form-urlencoded`, and replay ignores those values when matching requests. In JSON request bodies and responses, a credential field's string reads `redacted`, its number 0 and its non-empty list null, and the websocket tokens and subscribe keys some endpoints return read `redacted` too. When recording JSON, a field named just `key`, which venues also use for currencies and stored files, isn't treated as a credential, nor is a name ending in `keys`, such as Bitstamp's `revoked_api_keys`, so recordings of Gate's sub-account key replies and Bitstamp's revoke-all reply keep their API keys. Check the whole recording, including request paths, for API keys before committing it
 
 {{template "donations" .}}
 {{end}}

@@ -15,7 +15,6 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/common/file"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 )
@@ -140,7 +139,7 @@ func HTTPRecord(res *http.Response, service string, respContents []byte, mockDat
 
 	default:
 		// Replay compares the exclusion list's names exactly, so only credential names are filtered
-		httpResponse.BodyParams, err = filterJSONDocument(body, new(Exclusion))
+		httpResponse.BodyParams, err = filterJSONDocument(body, new(Exclusion), false)
 		if err != nil {
 			return fmt.Errorf("error filtering request body: %w", err)
 		}
@@ -321,8 +320,12 @@ func GetFilteredURLVals(vals url.Values, items Exclusion) string {
 // CheckResponsePayload checks to see if there are any response body variables
 // that should not be there.
 func CheckResponsePayload(data []byte, items Exclusion, mockDataSliceLimit int) ([]byte, error) {
-	var intermediary any
-	if err := decodeLeadingJSONValue(data, &intermediary); err != nil {
+	var leading json.RawMessage
+	if err := decodeLeadingJSONValue(data, &leading); err != nil {
+		return nil, err
+	}
+	intermediary, err := decodeJSON(leading)
+	if err != nil {
 		return nil, err
 	}
 
@@ -369,15 +372,23 @@ func decodeLeadingJSONValue(data []byte, target any) error {
 }
 
 // CheckJSON recursively parses json data to retract the values of excluded and
-// credential names, including in JSON objects and arrays held in string fields.
-// Credential strings read redactedValue and other excluded strings are blanked
+// credential names, including in JSON objects and arrays held in strings.
+// Credential strings read redactedValue and other excluded strings are blanked.
+// Numbers within objects are returned as jsonNumber, and a jsonNumber given keeps
+// its digits
 func CheckJSON(data any, excluded *Exclusion, limit int) (any, error) {
+	return filterJSONValue(data, excluded, limit, false)
+}
+
+// filterJSONValue filters data as CheckJSON describes and, for matching, re-encodes JSON held in its strings that
+// carries a credential, as filterJSONDocument does
+func filterJSONValue(data any, excluded *Exclusion, limit int, matching bool) (any, error) {
 	if value, ok := data.([]any); ok {
 		sData := []any{}
 		for i := range value {
 			switch subvalue := value[i].(type) {
 			case []any, map[string]any:
-				checkedData, err := CheckJSON(subvalue, excluded, limit)
+				checkedData, err := filterJSONValue(subvalue, excluded, limit, matching)
 				if err != nil {
 					return nil, err
 				}
@@ -385,8 +396,10 @@ func CheckJSON(data any, excluded *Exclusion, limit int) (any, error) {
 				if limit > 0 && len(sData) >= limit {
 					return sData, nil
 				}
+			case string:
+				sData = append(sData, filterJSONText(subvalue, excluded, matching))
 			default:
-				// Primitive value doesn't need exclusions applied, e.g. float64 or string
+				// Numbers, bools and nulls don't need exclusions applied
 				sData = append(sData, subvalue)
 			}
 		}
@@ -398,8 +411,8 @@ func CheckJSON(data any, excluded *Exclusion, limit int) (any, error) {
 		return nil, err
 	}
 
-	var contextValue map[string]any
-	if err := json.Unmarshal(conv, &contextValue); err != nil {
+	contextValue, err := decodeJSONObject(conv)
+	if err != nil {
 		return nil, err
 	}
 
@@ -409,49 +422,39 @@ func CheckJSON(data any, excluded *Exclusion, limit int) (any, error) {
 	}
 
 	for key, val := range contextValue {
-		switch reflect.ValueOf(val).Kind().String() {
-		case String:
+		switch value := val.(type) {
+		case string:
 			switch {
 			case excluded.redactsField(key):
 				contextValue[key] = redactedValue
 			case IsExcluded(key, excluded.Variables):
 				contextValue[key] = "" // Zero val string
 			default:
-				// A string that only starts like JSON is kept as it is
-				if text, ok := val.(string); ok {
-					if filtered, err := filterJSONDocument(text, excluded); err == nil {
-						contextValue[key] = filtered
-					}
-				}
+				contextValue[key] = filterJSONText(value, excluded, matching)
 			}
-		case Float64:
+		case jsonNumber:
 			if excluded.excludesField(key) {
-				contextValue[key] = 0.0 // Zero val float
+				contextValue[key] = jsonNumber("0") // Zero val number
 			}
-		case Slice:
-			slice, ok := val.([]any)
-			if !ok {
-				return nil, common.GetTypeAssertError("[]any", val)
-			}
+		case []any:
 			switch {
-			case len(slice) == 0:
+			case len(value) == 0:
 				// Empty slice found
-				contextValue[key] = slice
 			case excluded.excludesField(key):
 				contextValue[key] = nil // Zero val slice
 			default:
-				contextValue[key], err = CheckJSON(slice, excluded, limit)
+				contextValue[key], err = filterJSONValue(value, excluded, limit, matching)
 				if err != nil {
 					return nil, err
 				}
 			}
-		case Bool, Invalid: // Skip these bad boys for now
-		default:
-			// Recursively check map data
-			contextValue[key], err = CheckJSON(val, excluded, limit)
+		case map[string]any:
+			contextValue[key], err = filterJSONValue(value, excluded, limit, matching)
 			if err != nil {
 				return nil, err
 			}
+		default:
+			// Bools and nulls are kept
 		}
 	}
 
@@ -468,21 +471,26 @@ func IsExcluded(key string, excludedVars []string) bool {
 	return false
 }
 
-// filterJSONDocument returns a JSON object or array with the values of excluded and credential names filtered by
-// CheckJSON, re-encoded only when a value changed, and any other document as it is
-func filterJSONDocument(document string, excluded *Exclusion) (string, error) {
+// filterJSONDocument returns a JSON object or array with the values of excluded and credential names filtered as
+// CheckJSON filters them, and any other document as it is. The document is re-encoded with its numbers as sent only
+// when a value changed or, for matching, when it carries a credential, so requests compare in one form whatever their
+// key order
+func filterJSONDocument(document string, excluded *Exclusion, matching bool) (string, error) {
 	if getJSONBodyShape(strings.TrimSpace(document)) == jsonBodyUnknown {
 		return document, nil
 	}
-	var decoded any
-	if err := json.Unmarshal([]byte(document), &decoded); err != nil {
+	decoded, err := decodeJSON([]byte(document))
+	if err != nil {
 		return "", fmt.Errorf("%w: %w", errInvalidJSONDocument, err)
 	}
-	filtered, err := CheckJSON(decoded, excluded, 0)
+	if !excluded.carriesCredential(decoded) {
+		return document, nil
+	}
+	filtered, err := filterJSONValue(decoded, excluded, 0, matching)
 	if err != nil {
 		return "", err
 	}
-	if reflect.DeepEqual(decoded, filtered) {
+	if !matching && reflect.DeepEqual(decoded, filtered) {
 		return document, nil
 	}
 	encoded, err := json.Marshal(filtered)
@@ -490,6 +498,81 @@ func filterJSONDocument(document string, excluded *Exclusion) (string, error) {
 		return "", err
 	}
 	return string(encoded), nil
+}
+
+// filterJSONText returns JSON held in a string as filterJSONDocument filters it, and a string that only starts like
+// JSON as it is
+func filterJSONText(text string, excluded *Exclusion, matching bool) string {
+	if filtered, err := filterJSONDocument(text, excluded, matching); err == nil {
+		return filtered
+	}
+	return text
+}
+
+// jsonNumber holds a JSON number as it was sent, so filtering keeps its digits, such as those of an integer above 2^53
+type jsonNumber string
+
+// MarshalJSON returns the number as it was sent
+func (n jsonNumber) MarshalJSON() ([]byte, error) {
+	return []byte(n), nil
+}
+
+// decodeJSON decodes a JSON value as Unmarshal into any does, refusing what it refuses, even in a member that a later
+// one of the same name replaces, and holds each number as the jsonNumber it was sent as
+func decodeJSON(data []byte) (any, error) {
+	if err := json.Unmarshal(data, new(any)); err != nil {
+		return nil, err
+	}
+	return decodeJSONValue(data)
+}
+
+// decodeJSONValue decodes a JSON value as decodeJSON does, apart from leaving unchecked a member that a later one of the
+// same name replaces
+func decodeJSONValue(data []byte) (any, error) {
+	// Only JSON's own whitespace, as Unmarshal refuses other spaces such as U+00A0
+	data = bytes.Trim(data, " \t\r\n")
+	switch getJSONBodyShape(string(data)) {
+	case jsonBodyObject:
+		return decodeJSONObject(data)
+	case jsonBodyArray:
+		var elements []json.RawMessage
+		if err := json.Unmarshal(data, &elements); err != nil {
+			return nil, err
+		}
+		decoded := make([]any, len(elements))
+		for i := range elements {
+			var err error
+			if decoded[i], err = decodeJSONValue(elements[i]); err != nil {
+				return nil, err
+			}
+		}
+		return decoded, nil
+	}
+	var value any
+	if err := json.Unmarshal(data, &value); err != nil {
+		return nil, err
+	}
+	if _, ok := value.(float64); ok {
+		return jsonNumber(data), nil
+	}
+	return value, nil
+}
+
+// decodeJSONObject decodes a JSON object as decodeJSONValue does, and JSON null as an empty object
+func decodeJSONObject(data []byte) (map[string]any, error) {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return nil, err
+	}
+	decoded := make(map[string]any, len(fields))
+	for name, field := range fields {
+		value, err := decodeJSONValue(field)
+		if err != nil {
+			return nil, err
+		}
+		decoded[name] = value
+	}
+	return decoded, nil
 }
 
 // credentialNameSuffixes are matched against the end of a name in lower case without hyphens or underscores, so
@@ -575,6 +658,27 @@ func (e *Exclusion) redactsField(name string) bool {
 // excludesField reports whether a JSON field's value is redacted or blanked
 func (e *Exclusion) excludesField(name string) bool {
 	return e.redactsField(name) || IsExcluded(name, e.Variables)
+}
+
+// carriesCredential reports whether a decoded JSON value holds a field whose value excludesField reports, at any depth,
+// including in JSON held in strings
+func (e *Exclusion) carriesCredential(value any) bool {
+	switch value := value.(type) {
+	case map[string]any:
+		for name, field := range value {
+			if e.excludesField(name) || e.carriesCredential(field) {
+				return true
+			}
+		}
+	case []any:
+		return slices.ContainsFunc(value, e.carriesCredential)
+	case string:
+		if getJSONBodyShape(strings.TrimSpace(value)) != jsonBodyUnknown {
+			decoded, err := decodeJSON([]byte(value))
+			return err == nil && e.carriesCredential(decoded)
+		}
+	}
+	return false
 }
 
 // getExcludedItems checks to see if the variable is in the exclusion list as to

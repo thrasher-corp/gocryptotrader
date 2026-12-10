@@ -2,6 +2,7 @@ package mock
 
 import (
 	"bytes"
+	"encoding/base64"
 	"io"
 	"net/http"
 	"net/url"
@@ -270,6 +271,31 @@ func TestCheckResponsePayload(t *testing.T) {
  "subscribeKey": 0
 }`),
 		},
+		{
+			name: "numbers keep their digits",
+			in:   json.RawMessage(`{"apiKey":"placeholder-api-key","fills":[9007199254740993,1.50],"orderId":9007199254740993,"price":1.50,"rate":1E+5,"step":1e-7}`),
+			exp: []byte(`{
+ "apiKey": "redacted",
+ "fills": [
+  9007199254740993,
+  1.50
+ ],
+ "orderId": 9007199254740993,
+ "price": 1.50,
+ "rate": 1E+5,
+ "step": 1e-7
+}`),
+		},
+		{
+			name: "JSON in a string held in a list",
+			in:   json.RawMessage(`{"echo":["{\"api_key\":\"placeholder-api-key\",\"id\":9007199254740993}","plain"]}`),
+			exp: []byte(`{
+ "echo": [
+  "{\"api_key\":\"redacted\",\"id\":9007199254740993}",
+  "plain"
+ ]
+}`),
+		},
 	}
 
 	items, err := getExcludedItems()
@@ -285,6 +311,21 @@ func TestCheckResponsePayload(t *testing.T) {
 			data, err := CheckResponsePayload(payload, items, 5)
 			require.NoError(t, err, "CheckResponsePayload must not error")
 			assert.Equal(t, string(tc.exp), string(data), "CheckResponsePayload should return the filtered payload")
+		})
+	}
+
+	for _, tc := range []struct {
+		name    string
+		payload string
+	}{
+		{name: "number beyond the float64 range", payload: `{"amount":1e400,"apiKey":"placeholder-api-key"}`},
+		{name: "repeated member hiding a number beyond the float64 range", payload: `{"amount":1e400,"amount":7,"apiKey":"placeholder-api-key"}`},
+		{name: "repeated member hiding a number beyond the float64 range in an array", payload: `[{"amount":1e400,"amount":7,"apiKey":"placeholder-api-key"}]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := CheckResponsePayload([]byte(tc.payload), items, 5)
+			require.Error(t, err, "CheckResponsePayload must error for a number beyond the float64 range")
 		})
 	}
 }
@@ -402,6 +443,120 @@ func TestCheckJSON(t *testing.T) {
 	assert.Empty(t, newStruct[0].StructVal.OtherData.BadVal2, "BadVal2 should be removed")
 	assert.Len(t, newStruct[0].MixedSlice[0], 4)
 	assert.Len(t, newStruct[0].MixedSlice[1], 7)
+
+	t.Run("JSON in strings held in a list", func(t *testing.T) {
+		got, err := CheckJSON([]any{`{"api_key":"placeholder-api-key"}`, `[{"sign":"placeholder-sign"}]`, "{plain", jsonNumber("1")}, new(Exclusion), 0)
+		require.NoError(t, err, "CheckJSON must not error")
+		assert.Equal(t, []any{`{"api_key":"redacted"}`, `[{"sign":"redacted"}]`, "{plain", jsonNumber("1")}, got, "CheckJSON should filter JSON held in strings in a list")
+	})
+
+	t.Run("JSON in strings held in lists within a list string", func(t *testing.T) {
+		got, err := CheckJSON([]any{`["{\"api_key\":\"placeholder-api-key\"}","plain"]`}, new(Exclusion), 0)
+		require.NoError(t, err, "CheckJSON must not error")
+		assert.Equal(t, []any{`["{\"api_key\":\"redacted\"}","plain"]`}, got, "CheckJSON should filter JSON held in strings at every depth")
+	})
+
+	t.Run("JSON in a string with credentials already redacted is kept as sent", func(t *testing.T) {
+		got, err := CheckJSON(map[string]any{"settings": `{"perm":"read_only","passphrase":"redacted"}`}, new(Exclusion), 0)
+		require.NoError(t, err, "CheckJSON must not error")
+		assert.Equal(t, map[string]any{"settings": `{"perm":"read_only","passphrase":"redacted"}`}, got, "CheckJSON should keep JSON held in a string as sent when no value changes")
+	})
+
+	t.Run("numbers keep their digits", func(t *testing.T) {
+		decoded, err := decodeJSON([]byte(`{"apiKey":"placeholder-api-key","id":9007199254740993,"list":[9007199254740993,1.50],"order":"{\"id\":9007199254740993,\"sign\":\"placeholder-sign\"}","subscribeKey":12345}`))
+		require.NoError(t, err, "decodeJSON must not error")
+		got, err := CheckJSON(decoded, new(Exclusion), 0)
+		require.NoError(t, err, "CheckJSON must not error")
+		assert.Equal(t, map[string]any{
+			"apiKey":       redactedValue,
+			"id":           jsonNumber("9007199254740993"),
+			"list":         []any{jsonNumber("9007199254740993"), jsonNumber("1.50")},
+			"order":        `{"id":9007199254740993,"sign":"redacted"}`,
+			"subscribeKey": jsonNumber("0"),
+		}, got, "CheckJSON should keep the digits of each number")
+	})
+
+	t.Run("session secret in JSON held in a string", func(t *testing.T) {
+		got, err := CheckJSON(map[string]any{"data": `{"expires":900,"token":"placeholder-token"}`}, &Exclusion{sessionSecrets: []string{"token"}}, 0)
+		require.NoError(t, err, "CheckJSON must not error")
+		assert.Equal(t, map[string]any{"data": `{"expires":900,"token":"redacted"}`}, got, "CheckJSON should redact a session secret in JSON held in a string")
+	})
+
+	t.Run("numbers within objects are returned as jsonNumber", func(t *testing.T) {
+		got, err := CheckJSON([]any{1.5, map[string]any{"price": 1.5}}, new(Exclusion), 0)
+		require.NoError(t, err, "CheckJSON must not error")
+		assert.Equal(t, []any{1.5, map[string]any{"price": jsonNumber("1.5")}}, got, "CheckJSON should return numbers within objects as jsonNumber")
+	})
+
+	t.Run("number beyond the float64 range", func(t *testing.T) {
+		_, err := CheckJSON(map[string]any{"amount": jsonNumber("1e400")}, new(Exclusion), 0)
+		require.Error(t, err, "CheckJSON must error for a number beyond the float64 range")
+	})
+}
+
+func TestFilterJSONValue(t *testing.T) {
+	t.Parallel()
+	const asSent = `{"perm":"read_only","passphrase":"redacted"}`
+	const oneForm = `{"passphrase":"redacted","perm":"read_only"}`
+	for _, tc := range []struct {
+		name     string
+		data     any
+		recorded any
+		matched  any
+	}{
+		{
+			name:     "JSON in a string field",
+			data:     map[string]any{"settings": asSent},
+			recorded: map[string]any{"settings": asSent},
+			matched:  map[string]any{"settings": oneForm},
+		},
+		{
+			name:     "JSON in a string held in a list",
+			data:     map[string]any{"echo": []any{asSent, "plain"}},
+			recorded: map[string]any{"echo": []any{asSent, "plain"}},
+			matched:  map[string]any{"echo": []any{oneForm, "plain"}},
+		},
+		{
+			name:     "JSON in a string field of a nested object",
+			data:     map[string]any{"params": map[string]any{"settings": asSent}},
+			recorded: map[string]any{"params": map[string]any{"settings": asSent}},
+			matched:  map[string]any{"params": map[string]any{"settings": oneForm}},
+		},
+		{
+			name:     "JSON in a string field of an object in a list",
+			data:     []any{map[string]any{"settings": asSent}},
+			recorded: []any{map[string]any{"settings": asSent}},
+			matched:  []any{map[string]any{"settings": oneForm}},
+		},
+		{
+			name:     "JSON in a string element of a list",
+			data:     []any{asSent, "plain"},
+			recorded: []any{asSent, "plain"},
+			matched:  []any{oneForm, "plain"},
+		},
+		{
+			name:     "JSON in a string element of a nested list",
+			data:     []any{[]any{asSent}},
+			recorded: []any{[]any{asSent}},
+			matched:  []any{[]any{oneForm}},
+		},
+		{
+			name:     "JSON in a string without credentials",
+			data:     map[string]any{"payload": `{"b":1, "a":2}`},
+			recorded: map[string]any{"payload": `{"b":1, "a":2}`},
+			matched:  map[string]any{"payload": `{"b":1, "a":2}`},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			recorded, err := filterJSONValue(tc.data, new(Exclusion), 0, false)
+			require.NoError(t, err, "filterJSONValue must not error when recording")
+			assert.Equal(t, tc.recorded, recorded, "filterJSONValue should keep JSON held in strings as sent when recording")
+			matched, err := filterJSONValue(tc.data, new(Exclusion), 0, true)
+			require.NoError(t, err, "filterJSONValue must not error when matching")
+			assert.Equal(t, tc.matched, matched, "filterJSONValue should put JSON held in strings that carries a credential in one form when matching")
+		})
+	}
 }
 
 func TestHTTPRecord(t *testing.T) {
@@ -758,6 +913,50 @@ func TestHTTPRecord(t *testing.T) {
 				},
 				replay: `{"result":{"continuationToken":"page-2","rows":[{"coin":"USDT","key":"USDT","marginToken":"USDT","token":"USDT"}]},"retCode":0}`,
 			},
+			{
+				name:       "JSON body credentials in a string held in a list",
+				method:     http.MethodPost,
+				path:       "/v1/private/echo-list",
+				header:     map[string]string{contentType: applicationJSON},
+				body:       `{"echo":["{\"api_key\":\"CREDS-echo-key\"}","plain"]}`,
+				response:   `{"echo":["{\"api_key\":\"CREDS-echo-key\"}","plain"]}`,
+				wantBody:   `{"echo":["{\"api_key\":\"redacted\"}","plain"]}`,
+				wantHeader: http.Header{contentType: {applicationJSON}},
+				replay:     `{"echo":["{\"api_key\":\"redacted\"}","plain"]}`,
+			},
+			{
+				name:       "JSON array body credentials in a string element",
+				method:     http.MethodPost,
+				path:       "/v1/private/batch-strings",
+				header:     map[string]string{contentType: applicationJSON},
+				body:       `["{\"api_key\":\"CREDS-batch-key\",\"symbol\":\"BTC_USDT\"}","ETH_USDT"]`,
+				response:   `{"code":0}`,
+				wantBody:   `["{\"api_key\":\"redacted\",\"symbol\":\"BTC_USDT\"}","ETH_USDT"]`,
+				wantHeader: http.Header{contentType: {applicationJSON}},
+				replay:     `{"code":0}`,
+			},
+			{
+				name:       "large integers beside JSON array body credentials",
+				method:     http.MethodPost,
+				path:       "/v1/private/cancel-batch",
+				header:     map[string]string{contentType: applicationJSON},
+				body:       `[9007199254740993,{"apiKey":"CREDS-batch-key","price":1.50}]`,
+				response:   `{"apiKey":"CREDS-response-key","orderId":9007199254740993,"price":1.50}`,
+				wantBody:   `[9007199254740993,{"apiKey":"redacted","price":1.50}]`,
+				wantHeader: http.Header{contentType: {applicationJSON}},
+				replay:     `{"apiKey":"redacted","orderId":9007199254740993,"price":1.50}`,
+			},
+			{
+				name:       "large integers in a JSON string beside credentials",
+				method:     http.MethodPost,
+				path:       "/v1/private/amend-order",
+				header:     map[string]string{contentType: applicationJSON},
+				body:       `{"order":"{\"id\":9007199254740993,\"sign\":\"CREDS-order-signature\"}"}`,
+				response:   `{"original":"{\"id\":9007199254740993,\"sign\":\"CREDS-order-signature\"}"}`,
+				wantBody:   `{"order":"{\"id\":9007199254740993,\"sign\":\"redacted\"}"}`,
+				wantHeader: http.Header{contentType: {applicationJSON}},
+				replay:     `{"original":"{\"id\":9007199254740993,\"sign\":\"redacted\"}"}`,
+			},
 		}
 
 		for _, tc := range tcs {
@@ -808,7 +1007,196 @@ func TestHTTPRecord(t *testing.T) {
 				assert.NoError(t, resp.Body.Close(), "Close should not error")
 				require.NoError(t, err, "ReadAll must not error")
 				require.Equal(t, http.StatusOK, resp.StatusCode, "replay must find the recorded response")
-				assert.JSONEq(t, tc.replay, string(body), "replay should return the recorded response")
+				// Compared as text, as JSONEq reads numbers as float64 and would pass a rounded integer
+				assert.Equal(t, tc.replay, strings.TrimSpace(string(body)), "replay should return the recorded response")
+			})
+		}
+	})
+
+	// Cases share the recorded mock file and run in order
+	t.Run("JSON held in a string compares in one form whatever its key order", func(t *testing.T) {
+		const path = "/api/v5/users/subaccount/modify-apikey"
+		record := func(body, response string) {
+			t.Helper()
+			parsed, err := url.Parse("https://api.example.com" + path)
+			require.NoError(t, err, "url.Parse must not error")
+			req := &http.Request{Method: http.MethodPost, URL: parsed, Header: http.Header{contentType: {applicationJSON}}}
+			req.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(strings.NewReader(body)), nil }
+			require.NoError(t, HTTPRecord(&http.Response{Request: req}, service, []byte(response), 0), "HTTPRecord must not error")
+		}
+		const readOnly = `{"perm":"read_only"}`
+		const trade = `{"perm":"trade"}`
+		record(`{"label":"desk","settings":"{\"perm\":\"read_only\",\"passphrase\":\"recorded-passphrase\"}"}`, readOnly)
+		const redactedAlready = `{"label":"desk","settings":"{\"perm\":\"read_only\",\"passphrase\":\"redacted\"}"}`
+		record(redactedAlready, readOnly)
+		record(`{"label":"desk","settings":"{\"perm\":\"trade\",\"passphrase\":\"recorded-passphrase\"}"}`, trade)
+
+		recording, err := os.ReadFile(filePath)
+		require.NoError(t, err, "ReadFile must not error")
+		var vcr VCRMock
+		require.NoError(t, json.Unmarshal(recording, &vcr), "Unmarshal must not error")
+		entries := vcr.Routes[path][http.MethodPost]
+		require.Len(t, entries, 2, "recording a request again with its credentials already redacted must replace its entry")
+		assert.Equal(t, []string{
+			redactedAlready,
+			`{"label":"desk","settings":"{\"passphrase\":\"redacted\",\"perm\":\"trade\"}"}`,
+		}, []string{entries[0].BodyParams, entries[1].BodyParams}, "a request whose credentials already read redacted should be recorded as sent and another request should keep its own entry")
+
+		serverURL, client, err := NewVCRServer(filePath)
+		require.NoError(t, err, "NewVCRServer must not error")
+		for _, tc := range []struct {
+			name string
+			body string
+			want string
+		}{
+			{name: "redacted in the order recorded", body: redactedAlready, want: readOnly},
+			{name: "replayed credentials in another order", body: `{"label":"desk","settings":"{\"passphrase\":\"replayed-passphrase\",\"perm\":\"read_only\"}"}`, want: readOnly},
+			{name: "redacted in another order than recorded", body: `{"label":"desk","settings":"{\"perm\":\"trade\",\"passphrase\":\"redacted\"}"}`, want: trade},
+			{name: "replayed credentials in the order sent", body: `{"label":"desk","settings":"{\"perm\":\"trade\",\"passphrase\":\"replayed-passphrase\"}"}`, want: trade},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, serverURL+path, strings.NewReader(tc.body))
+				require.NoError(t, err, "NewRequestWithContext must not error")
+				req.Header.Set(contentType, applicationJSON)
+				resp, err := client.Do(req)
+				require.NoError(t, err, "Do must not error")
+				body, err := io.ReadAll(resp.Body)
+				assert.NoError(t, resp.Body.Close(), "Close should not error")
+				require.NoError(t, err, "ReadAll must not error")
+				require.Equal(t, http.StatusOK, resp.StatusCode, "replay must find the recorded response")
+				assert.Equal(t, tc.want, strings.TrimSpace(string(body)), "replay should return the response recorded for the request")
+			})
+		}
+	})
+
+	// Cases share the recorded mock file and run in order
+	t.Run("recording a request again replaces only its own entry", func(t *testing.T) {
+		for _, tc := range []struct {
+			name      string
+			method    string
+			mediaType string
+			query     string
+			body      string
+		}{
+			{name: "query on a get", method: http.MethodGet, query: "signature=CREDS&symbol=SYMBOL&timestamp=NONCE"},
+			{name: "query on a post", method: http.MethodPost, query: "signature=CREDS&symbol=SYMBOL&timestamp=NONCE"},
+			{name: "query on a delete", method: http.MethodDelete, query: "apiKey=CREDS&nonce=NONCE&symbol=SYMBOL"},
+			{name: "form body", method: http.MethodPost, mediaType: applicationURLEncoded, body: "nonce=NONCE&passphrase=CREDS&symbol=SYMBOL"},
+			{name: "json object body", method: http.MethodPost, mediaType: applicationJSON, body: `{"apiSecret":"CREDS","nonce":NONCE,"symbol":"SYMBOL"}`},
+			{name: "json object body on a delete", method: http.MethodDelete, mediaType: applicationJSON, body: `{"apiSecret":"CREDS","nonce":NONCE,"symbol":"SYMBOL"}`},
+			{name: "json object body on a put", method: http.MethodPut, mediaType: applicationJSON, body: `{"apiSecret":"CREDS","nonce":NONCE,"symbol":"SYMBOL"}`},
+			{name: "json object body on a patch", method: http.MethodPatch, mediaType: applicationJSON, body: `{"apiSecret":"CREDS","nonce":NONCE,"symbol":"SYMBOL"}`},
+			{name: "json array body", method: http.MethodPost, mediaType: applicationJSON, body: `[{"apiKey":"CREDS","nonce":NONCE,"symbol":"XRP_USDT"},{"apiKey":"CREDS","nonce":NONCE,"symbol":"SYMBOL"},{"apiKey":"CREDS","nonce":NONCE,"symbol":"DOGE_USDT"}]`},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				path := "/test/rerecord/" + strings.ReplaceAll(tc.name, " ", "-")
+				sent := make(map[string]http.Header)
+				record := func(method, symbol, credentials, nonce string, header http.Header) {
+					t.Helper()
+					values := strings.NewReplacer("SYMBOL", symbol, "CREDS", credentials, "NONCE", nonce)
+					parsed, err := url.Parse("https://api.abc.com" + path + "?" + values.Replace(tc.query))
+					require.NoError(t, err, "url.Parse must not error")
+					req := &http.Request{Method: method, URL: parsed, Header: header}
+					if tc.mediaType != "" {
+						req.Header.Set(contentType, tc.mediaType)
+					}
+					if body := values.Replace(tc.body); body != "" {
+						req.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(strings.NewReader(body)), nil }
+					}
+					sent[symbol] = header.Clone()
+					response := `{"nonce":"` + nonce + `","symbol":"` + symbol + `"}`
+					require.NoError(t, HTTPRecord(&http.Response{Request: req}, service, []byte(response), 0), "HTTPRecord must not error")
+				}
+				otherMethod := http.MethodGet
+				if tc.method == http.MethodGet {
+					otherMethod = http.MethodPost
+				}
+				record(otherMethod, "SOL_USDT", "first-credentials", "0", http.Header{"X-Recording": {"other"}})
+				record(tc.method, "ETH_USDT", "first-credentials", "1", http.Header{"X-Recording": {"first"}, "X-Sub-Account": {"desk"}})
+				record(tc.method, "BTC_USDT", "first-credentials", "2", http.Header{"X-Recording": {"first"}, "X-Sub-Account": {"desk"}})
+				record(tc.method, "LTC_USDT", "first-credentials", "3", http.Header{"X-Recording": {"first"}, "X-Sub-Account": {"desk"}})
+				record(tc.method, "BTC_USDT", "second-credentials", "4", http.Header{"X-Recording": {"second"}})
+
+				recording, err := os.ReadFile(filePath)
+				require.NoError(t, err, "ReadFile must not error")
+				var vcr VCRMock
+				require.NoError(t, json.Unmarshal(recording, &vcr), "Unmarshal must not error")
+				assert.Len(t, vcr.Routes[path][otherMethod], 1, "recording a request again should keep the route's entries for other methods")
+				entries := vcr.Routes[path][tc.method]
+				require.Len(t, entries, 3, "recording a request again must replace its entry")
+				want := map[string]string{"BTC_USDT": "4", "ETH_USDT": "1", "LTC_USDT": "3"}
+				for _, entry := range entries {
+					var response map[string]string
+					require.NoError(t, json.Unmarshal(entry.Data, &response), "Unmarshal must not error")
+					symbol, nonce := response["symbol"], response["nonce"]
+					assert.Equal(t, want[symbol], nonce, "each request should keep only its latest response")
+					request := entry.QueryString + entry.BodyParams
+					assert.Contains(t, request, symbol, "each entry should hold the request sent with its response")
+					// Nonces are the only digits in a recorded request
+					digits := strings.Map(func(r rune) rune {
+						if r < '0' || r > '9' {
+							return -1
+						}
+						return r
+					}, request)
+					assert.Equal(t, strings.Repeat(nonce, strings.Count(tc.query+tc.body, "NONCE")), digits, "each entry should hold the request sent with its response")
+					assert.Equal(t, map[string][]string(sent[symbol]), entry.Headers, "each entry should hold the headers sent with its response")
+					delete(want, symbol)
+				}
+				assert.Empty(t, want, "recording a request again should keep every other request's entry")
+			})
+		}
+	})
+
+	// Cases share the recorded mock file and run in order
+	t.Run("numbers beyond the float64 range", func(t *testing.T) {
+		require.NoError(t, os.WriteFile(filePath, []byte(`{"routes": null}`), 0o644), "WriteFile must not error")
+		const objectPath, arrayPath = "/v1/order/beyond-range", "/v1/orders/beyond-range"
+		jsonHeader := func() http.Header { return http.Header{contentType: {applicationJSON}} }
+		geminiHeader := func(payload string) http.Header {
+			return http.Header{contentType: {textPlain}, "X-Gemini-Payload": {base64.StdEncoding.EncodeToString([]byte(payload))}}
+		}
+		record := func(path string, header http.Header, body, response string) error {
+			t.Helper()
+			parsed, err := url.Parse("https://api.example.com" + path)
+			require.NoError(t, err, "url.Parse must not error")
+			req := &http.Request{Method: http.MethodPost, URL: parsed, Header: header}
+			if body != "" {
+				req.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(strings.NewReader(body)), nil }
+			}
+			return HTTPRecord(&http.Response{Request: req}, service, []byte(response), 0)
+		}
+
+		err := record(objectPath, jsonHeader(), `{"id":1e400,"id":7}`, `{"id":7}`)
+		require.ErrorIs(t, err, errInvalidJSONDocument, "HTTPRecord must refuse a body whose repeated member hides a number beyond the float64 range")
+		require.NoError(t, record(objectPath, jsonHeader(), `{"id":9}`, `{"id":9}`), "HTTPRecord must record a later request on the same path")
+		require.NoError(t, record(arrayPath, geminiHeader(`[1e400]`), "", `{"id":1}`), "HTTPRecord must record a header payload as sent")
+		require.NoError(t, record(arrayPath, jsonHeader(), `[7]`, `{"id":7}`), "HTTPRecord must record an array beside a recorded array holding a number beyond the float64 range")
+
+		serverURL, client, err := NewVCRServer(filePath)
+		require.NoError(t, err, "NewVCRServer must not error")
+		for _, tc := range []struct {
+			name   string
+			path   string
+			header http.Header
+			body   string
+			want   string
+		}{
+			{name: "object recorded after a refused one", path: objectPath, header: jsonHeader(), body: `{"id":9}`, want: `{"id":9}`},
+			{name: "array recorded beside one holding a number beyond the float64 range", path: arrayPath, header: jsonHeader(), body: `[7]`, want: `{"id":7}`},
+			{name: "header payload holding a number beyond the float64 range", path: arrayPath, header: geminiHeader(`[1e400]`), want: `{"id":1}`},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, serverURL+tc.path, strings.NewReader(tc.body))
+				require.NoError(t, err, "NewRequestWithContext must not error")
+				req.Header = tc.header
+				resp, err := client.Do(req)
+				require.NoError(t, err, "Do must not error")
+				body, err := io.ReadAll(resp.Body)
+				assert.NoError(t, resp.Body.Close(), "Close should not error")
+				require.NoError(t, err, "ReadAll must not error")
+				require.Equal(t, http.StatusOK, resp.StatusCode, "replay must find the recorded response")
+				assert.Equal(t, tc.want, strings.TrimSpace(string(body)), "replay should return the response recorded for the request")
 			})
 		}
 	})
@@ -875,12 +1263,99 @@ func TestIsCredentialName(t *testing.T) {
 	}
 }
 
+func TestExclusionRedactsField(t *testing.T) {
+	t.Parallel()
+	excluded := &Exclusion{Variables: []string{"Name"}, sessionSecrets: []string{"token", "data"}}
+	for _, tc := range []struct {
+		field string
+		want  bool
+	}{
+		{field: "apiSecret", want: true},
+		{field: "apiKey", want: true},
+		{field: "apikey", want: true},
+		{field: "key"},
+		{field: "KEY"},
+		{field: "token", want: true},
+		{field: "TOKEN", want: true},
+		{field: "data", want: true},
+		{field: "continuationToken"},
+		{field: "token_type"},
+		{field: "name"},
+		{field: "symbol"},
+	} {
+		t.Run(tc.field, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.want, excluded.redactsField(tc.field), "redactsField should report whether the field's value is redacted")
+		})
+	}
+}
+
+func TestExclusionExcludesField(t *testing.T) {
+	t.Parallel()
+	excluded := &Exclusion{Variables: []string{"Name"}, sessionSecrets: []string{"token"}}
+	for _, tc := range []struct {
+		field string
+		want  bool
+	}{
+		{field: "apiSecret", want: true},
+		{field: "key"},
+		{field: "token", want: true},
+		{field: "name", want: true},
+		{field: "NAME", want: true},
+		{field: "symbol"},
+	} {
+		t.Run(tc.field, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.want, excluded.excludesField(tc.field), "excludesField should report whether the field's value is redacted or blanked")
+		})
+	}
+}
+
+func TestExclusionCarriesCredential(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		excluded *Exclusion
+		value    any
+		want     bool
+	}{
+		{name: "credential field", value: map[string]any{"apiKey": redactedValue}, want: true},
+		{name: "credential field holding a number", value: map[string]any{"subscribeKey": jsonNumber("0")}, want: true},
+		{name: "credential field in a nested object", value: map[string]any{"params": map[string]any{"sig": "placeholder-signature"}}, want: true},
+		{name: "credential field in a list", value: []any{"BTC_USDT", map[string]any{"sign": "placeholder-sign"}}, want: true},
+		{name: "JSON object in a string", value: map[string]any{"settings": `{"passphrase":"redacted"}`}, want: true},
+		{name: "JSON array in a string held in a list", value: []any{`[{"sign":"redacted"}]`}, want: true},
+		{name: "JSON in a string with surrounding whitespace", value: " {\"sign\":\"redacted\"}\n", want: true},
+		{name: "credential field holding null", value: map[string]any{"sign": nil}, want: true},
+		{name: "credential field in an earlier list element", value: []any{map[string]any{"apiKey": redactedValue}, map[string]any{"symbol": "BTC_USDT"}}, want: true},
+		{name: "name in the exclusion list", excluded: &Exclusion{Variables: []string{"user"}}, value: map[string]any{"user": ""}, want: true},
+		{name: "session secret in JSON held in a string", excluded: &Exclusion{sessionSecrets: []string{"token"}}, value: map[string]any{"data": `{"token":"placeholder-token"}`}, want: true},
+		{name: "key alone", value: map[string]any{"key": "BTC"}},
+		{name: "JSON in a string without credentials", value: map[string]any{"payload": `{"b":1,"a":2}`, "symbol": "BTC_USDT"}},
+		{name: "string that only starts like JSON", value: map[string]any{"memo": `{"sign":`}},
+		{name: "JSON in a string with a repeated member hiding a number beyond the float64 range", value: map[string]any{"payload": `{"id":1e400,"id":7,"sign":"placeholder-sign"}`}},
+		{name: "string that is not JSON", value: "sign"},
+		{name: "number", value: jsonNumber("9007199254740993")},
+		{name: "null"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			excluded := tc.excluded
+			if excluded == nil {
+				excluded = new(Exclusion)
+			}
+			assert.Equal(t, tc.want, excluded.carriesCredential(tc.value), "carriesCredential should report whether the value holds a credential")
+		})
+	}
+}
+
 func TestFilterJSONDocument(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		document string
 		excluded *Exclusion
+		matching bool
 		want     string
 		wantErr  error
 	}{
@@ -916,6 +1391,12 @@ func TestFilterJSONDocument(t *testing.T) {
 			want:     `{"currency":"btc","user":""}`,
 		},
 		{
+			name:     "session secrets of the exclusion",
+			document: `{"expires":900,"token":"placeholder-token"}`,
+			excluded: &Exclusion{sessionSecrets: []string{"token"}},
+			want:     `{"expires":900,"token":"redacted"}`,
+		},
+		{
 			name:     "surrounding whitespace",
 			document: " {\"sign\":\"placeholder-sign\"}\n",
 			want:     `{"sign":"redacted"}`,
@@ -925,11 +1406,73 @@ func TestFilterJSONDocument(t *testing.T) {
 			document: `{ "symbol": "BTC_USDT", "clientId": "order-1", "token": "USDT", "memo": "{not json" }`,
 			want:     `{ "symbol": "BTC_USDT", "clientId": "order-1", "token": "USDT", "memo": "{not json" }`,
 		},
+		{
+			name:     "document without credentials keeps its surrounding whitespace",
+			document: "\n {\"symbol\":\"BTC_USDT\"} \n",
+			want:     "\n {\"symbol\":\"BTC_USDT\"} \n",
+		},
+		{
+			name:     "document with credentials already redacted keeps its surrounding whitespace",
+			document: "\n {\"sign\":\"redacted\"} \n",
+			want:     "\n {\"sign\":\"redacted\"} \n",
+		},
+		{
+			name:     "array with credentials already redacted is kept as sent",
+			document: `[ {"apiKey": "redacted", "symbol": "BTC_USDT"} ]`,
+			want:     `[ {"apiKey": "redacted", "symbol": "BTC_USDT"} ]`,
+		},
+		{
+			name:     "JSON object in a string held in a list",
+			document: `{"echo":["{\"api_key\":\"placeholder-api-key\"}","plain"]}`,
+			want:     `{"echo":["{\"api_key\":\"redacted\"}","plain"]}`,
+		},
+		{
+			name:     "JSON object in a string element of an array",
+			document: `["{\"api_key\":\"placeholder-api-key\",\"symbol\":\"BTC_USDT\"}","ETH_USDT"]`,
+			want:     `["{\"api_key\":\"redacted\",\"symbol\":\"BTC_USDT\"}","ETH_USDT"]`,
+		},
+		{
+			name:     "numbers keep their digits",
+			document: `[9007199254740993,{"apiKey":"placeholder-api-key","price":1.50,"rate":1E+5,"size":-0,"step":1e-7}]`,
+			want:     `[9007199254740993,{"apiKey":"redacted","price":1.50,"rate":1E+5,"size":-0,"step":1e-7}]`,
+		},
+		{
+			name:     "numbers in a JSON string keep their digits",
+			document: `{"order":"{\"id\":9007199254740993,\"price\":1.50,\"sign\":\"placeholder-sign\"}"}`,
+			want:     `{"order":"{\"id\":9007199254740993,\"price\":1.50,\"sign\":\"redacted\"}"}`,
+		},
+		{
+			name:     "credentials already redacted are kept as sent",
+			document: `{"settings":"{\"perm\":\"read_only\",\"passphrase\":\"redacted\"}"}`,
+			want:     `{"settings":"{\"perm\":\"read_only\",\"passphrase\":\"redacted\"}"}`,
+		},
+		{
+			name:     "for matching, JSON in a string with credentials already redacted is put in one form",
+			document: `{"settings":"{\"perm\":\"read_only\",\"passphrase\":\"redacted\"}"}`,
+			matching: true,
+			want:     `{"settings":"{\"passphrase\":\"redacted\",\"perm\":\"read_only\"}"}`,
+		},
+		{
+			name:     "for matching, a document with credentials already redacted keeps its numbers",
+			document: `[9007199254740993, {"apiKey":"redacted","price":1.50}]`,
+			matching: true,
+			want:     `[9007199254740993,{"apiKey":"redacted","price":1.50}]`,
+		},
+		{
+			name:     "for matching, a document without credentials is kept as sent",
+			document: `{ "symbol": "BTC_USDT", "payload": "{\"b\":1, \"a\":2}" }`,
+			matching: true,
+			want:     `{ "symbol": "BTC_USDT", "payload": "{\"b\":1, \"a\":2}" }`,
+		},
 		{name: "text that is not JSON", document: "currency=btc&amount=1", want: "currency=btc&amount=1"},
 		{name: "empty document"},
 		{name: "truncated object", document: `{"api_key":"placeholder-api-key"`, wantErr: errInvalidJSONDocument},
 		{name: "truncated array", document: `[{"sign":`, wantErr: errInvalidJSONDocument},
 		{name: "trailing content", document: `{"sign":"placeholder-sign"}{"sign":"placeholder-sign"}`, wantErr: errInvalidJSONDocument},
+		{name: "number beyond the float64 range", document: `{"amount":1e400,"sign":"placeholder-sign"}`, wantErr: errInvalidJSONDocument},
+		{name: "repeated member hiding a number beyond the float64 range", document: `{"id":1e400,"id":7,"sign":"placeholder-sign"}`, wantErr: errInvalidJSONDocument},
+		{name: "repeated member hiding a malformed escape", document: `{"id":"\uQQQQ","id":7,"sign":"redacted"}`, wantErr: errInvalidJSONDocument},
+		{name: "document padded with a non-breaking space", document: "\u00a0{\"sign\":\"placeholder-sign\"}", wantErr: errInvalidJSONDocument},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -937,7 +1480,7 @@ func TestFilterJSONDocument(t *testing.T) {
 			if excluded == nil {
 				excluded = new(Exclusion)
 			}
-			got, err := filterJSONDocument(tc.document, excluded)
+			got, err := filterJSONDocument(tc.document, excluded, tc.matching)
 			if tc.wantErr != nil {
 				require.ErrorIs(t, err, tc.wantErr, "filterJSONDocument must return the expected error")
 				assert.Empty(t, got, "filterJSONDocument should return no document with an error")
@@ -945,6 +1488,157 @@ func TestFilterJSONDocument(t *testing.T) {
 			}
 			require.NoError(t, err, "filterJSONDocument must not error")
 			assert.Equal(t, tc.want, got, "filterJSONDocument should return the expected document")
+		})
+	}
+}
+
+func TestFilterJSONText(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		excluded *Exclusion
+		matching bool
+		text     string
+		want     string
+	}{
+		{name: "JSON object with credentials", text: `{"symbol":"BTC_USDT","sign":"placeholder-sign"}`, want: `{"sign":"redacted","symbol":"BTC_USDT"}`},
+		{name: "JSON array with credentials", text: `[{"apiKey":"placeholder-api-key"}]`, want: `[{"apiKey":"redacted"}]`},
+		{name: "names in the exclusion list", excluded: &Exclusion{Variables: []string{"user"}}, text: `{"currency":"btc","user":"placeholder-user"}`, want: `{"currency":"btc","user":""}`},
+		{name: "credentials already redacted", text: `{"symbol":"BTC_USDT","sign":"redacted"}`, want: `{"symbol":"BTC_USDT","sign":"redacted"}`},
+		{name: "for matching, credentials already redacted", matching: true, text: `{"symbol":"BTC_USDT","sign":"redacted"}`, want: `{"sign":"redacted","symbol":"BTC_USDT"}`},
+		{name: "for matching, JSON without credentials", matching: true, text: `{"symbol":"BTC_USDT", "side":"buy"}`, want: `{"symbol":"BTC_USDT", "side":"buy"}`},
+		{name: "text that only starts like JSON", text: `{"sign":"placeholder-sign"`, want: `{"sign":"placeholder-sign"`},
+		{name: "number beyond the float64 range", text: `{"amount":1e400,"sign":"placeholder-sign"}`, want: `{"amount":1e400,"sign":"placeholder-sign"}`},
+		{name: "repeated member hiding a number beyond the float64 range", text: `{"id":1e400,"id":7,"sign":"placeholder-sign"}`, want: `{"id":1e400,"id":7,"sign":"placeholder-sign"}`},
+		{name: "text that is not JSON", text: "sign", want: "sign"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			excluded := tc.excluded
+			if excluded == nil {
+				excluded = new(Exclusion)
+			}
+			assert.Equal(t, tc.want, filterJSONText(tc.text, excluded, tc.matching), "filterJSONText should return the expected text")
+		})
+	}
+}
+
+func TestJSONNumberMarshalJSON(t *testing.T) {
+	t.Parallel()
+	for _, number := range []string{"9007199254740993", "1.50", "1E+5", "-0", "1e-7"} {
+		t.Run(number, func(t *testing.T) {
+			t.Parallel()
+			got, err := jsonNumber(number).MarshalJSON()
+			require.NoError(t, err, "MarshalJSON must not error")
+			assert.Equal(t, number, string(got), "MarshalJSON should return the number as it was sent")
+			encoded, err := json.Marshal(map[string]any{"number": jsonNumber(number)})
+			require.NoError(t, err, "Marshal must not error")
+			assert.Equal(t, `{"number":`+number+`}`, string(encoded), "Marshal should write the number as it was sent")
+		})
+	}
+}
+
+func TestDecodeJSON(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		data    string
+		want    any
+		wantErr bool
+	}{
+		{
+			name: "object",
+			data: `{"id":9007199254740993,"list":[1.50,"BTC_USDT",true,null],"params":{"size":-0}}`,
+			want: map[string]any{
+				"id":     jsonNumber("9007199254740993"),
+				"list":   []any{jsonNumber("1.50"), "BTC_USDT", true, nil},
+				"params": map[string]any{"size": jsonNumber("-0")},
+			},
+		},
+		{name: "array with surrounding whitespace", data: " [1E+5, \"ETH_USDT\", {}, []]\n", want: []any{jsonNumber("1E+5"), "ETH_USDT", map[string]any{}, []any{}}},
+		{name: "object padded with JSON whitespace", data: "\r\n\t {\"id\":9007199254740993} \t\r\n", want: map[string]any{"id": jsonNumber("9007199254740993")}},
+		{name: "number", data: "1e-7", want: jsonNumber("1e-7")},
+		{name: "string", data: `"9007199254740993"`, want: "9007199254740993"},
+		{name: "bool", data: "false", want: false},
+		{name: "null", data: "null"},
+		{name: "number beyond the float64 range in an array", data: "[1e400]", wantErr: true},
+		{name: "number beyond the float64 range in an object", data: `{"amount":1e400}`, wantErr: true},
+		{name: "repeated member hiding a number beyond the float64 range", data: `{"id":1e400,"id":7}`, wantErr: true},
+		{name: "repeated member hiding a number beyond the float64 range in an array", data: `[{"id":1e400,"id":7}]`, wantErr: true},
+		{name: "repeated member hiding a malformed escape", data: `{"id":"\uQQQQ","id":7,"sign":"redacted"}`, wantErr: true},
+		{name: "truncated object", data: `{"sign":`, wantErr: true},
+		{name: "truncated array", data: "[1,", wantErr: true},
+		{name: "text that is not JSON", data: "sign", wantErr: true},
+		{name: "value padded with a non-breaking space", data: "\u00a0{\"id\":1}", wantErr: true},
+		{name: "empty", wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := decodeJSON([]byte(tc.data))
+			if tc.wantErr {
+				require.Error(t, err, "decodeJSON must error")
+				assert.Nil(t, got, "decodeJSON should return no value with an error")
+				return
+			}
+			require.NoError(t, err, "decodeJSON must not error")
+			assert.Equal(t, tc.want, got, "decodeJSON should return the expected value")
+		})
+	}
+}
+
+func TestDecodeJSONValue(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		data    string
+		want    any
+		wantErr bool
+	}{
+		{name: "object padded with JSON whitespace", data: "\r\n\t {\"id\":9007199254740993} \t\r\n", want: map[string]any{"id": jsonNumber("9007199254740993")}},
+		{name: "array padded with JSON whitespace", data: "\r\n[9007199254740993]\t", want: []any{jsonNumber("9007199254740993")}},
+		{name: "member that a later one of the same name replaces is left unchecked", data: `{"id":1e400,"id":7}`, want: map[string]any{"id": jsonNumber("7")}},
+		{name: "number beyond the float64 range in an array", data: "[1e400]", wantErr: true},
+		{name: "truncated array", data: "[1,", wantErr: true},
+		{name: "value padded with a non-breaking space", data: "\u00a0{\"id\":1}", wantErr: true},
+		{name: "value padded with a vertical tab", data: "\v{\"id\":1}", wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := decodeJSONValue([]byte(tc.data))
+			if tc.wantErr {
+				require.Error(t, err, "decodeJSONValue must error")
+				assert.Nil(t, got, "decodeJSONValue should return no value with an error")
+				return
+			}
+			require.NoError(t, err, "decodeJSONValue must not error")
+			assert.Equal(t, tc.want, got, "decodeJSONValue should return the expected value")
+		})
+	}
+}
+
+func TestDecodeJSONObject(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		data    string
+		want    map[string]any
+		wantErr bool
+	}{
+		{name: "object", data: `{"apiKey":"placeholder-api-key","id":9007199254740993}`, want: map[string]any{"apiKey": "placeholder-api-key", "id": jsonNumber("9007199254740993")}},
+		{name: "null", data: "null", want: map[string]any{}},
+		{name: "array", data: `[{"id":1}]`, wantErr: true},
+		{name: "number beyond the float64 range", data: `{"amount":1e400}`, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := decodeJSONObject([]byte(tc.data))
+			if tc.wantErr {
+				require.Error(t, err, "decodeJSONObject must error")
+				assert.Nil(t, got, "decodeJSONObject should return no value with an error")
+				return
+			}
+			require.NoError(t, err, "decodeJSONObject must not error")
+			assert.Equal(t, tc.want, got, "decodeJSONObject should return the expected object")
 		})
 	}
 }

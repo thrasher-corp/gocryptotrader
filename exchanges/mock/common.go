@@ -46,13 +46,20 @@ func MatchURLVals(v1, v2 url.Values) bool {
 }
 
 // DeriveURLValsFromJSONArray converts a JSON array into a slice of url.Values, one per array element: an object's
-// fields, an array's elements keyed by index, or a scalar's JSON text keyed by an empty string, as for a list of IDs
+// fields, an array's elements keyed by index, or a scalar's JSON text keyed by an empty string, as for a list of IDs.
+// Credential values are redacted at any depth, as recordings redact them, and JSON held in any string that carries a
+// credential is compared in one form. An array that filtering refuses, such as one holding a number beyond the float64
+// range, has its scalar elements compared as sent
 func DeriveURLValsFromJSONArray(payload []byte) ([]url.Values, error) {
 	if len(payload) == 0 {
 		return []url.Values{}, nil
 	}
+	document := string(payload)
+	if filtered, err := filterJSONDocument(document, new(Exclusion), true); err == nil {
+		document = filtered
+	}
 	var intermediary []json.RawMessage
-	err := json.Unmarshal(payload, &intermediary)
+	err := json.Unmarshal([]byte(document), &intermediary)
 	if err != nil {
 		return nil, err
 	}
@@ -78,7 +85,8 @@ func DeriveURLValsFromJSONArray(payload []byte) ([]url.Values, error) {
 }
 
 // DeriveURLValsFromJSONMap gets url vals from a map[string]string encoded JSON body,
-// with credential values redacted at any depth, as recordings redact them
+// with credential values redacted at any depth, as recordings redact them, and JSON
+// held in any string that carries a credential compared in one form
 func DeriveURLValsFromJSONMap(payload []byte) (url.Values, error) {
 	vals := url.Values{}
 	if len(payload) == 0 {
@@ -87,17 +95,13 @@ func DeriveURLValsFromJSONMap(payload []byte) (url.Values, error) {
 	if getJSONBodyShape(strings.TrimSpace(string(payload))) == jsonBodyArray {
 		return nil, errJSONMapPayloadMustBeObject
 	}
-	intermediary := make(map[string]any)
-	if err := json.Unmarshal(payload, &intermediary); err != nil {
-		return nil, err
-	}
-	filtered, err := CheckJSON(intermediary, new(Exclusion), 0)
+	filtered, err := filterJSONDocument(string(payload), new(Exclusion), true)
 	if err != nil {
 		return nil, err
 	}
-	fields, ok := filtered.(map[string]any)
-	if !ok {
-		return nil, common.GetTypeAssertError("map[string]any", filtered)
+	fields := make(map[string]any)
+	if err := json.Unmarshal([]byte(filtered), &fields); err != nil {
+		return nil, err
 	}
 
 	for k, v := range fields {
@@ -124,7 +128,8 @@ func DeriveURLValsFromJSONMap(payload []byte) (url.Values, error) {
 
 // DeriveURLValsFromJSONArrayAsMap converts a JSON array into url.Values,
 // using indices as keys and stringified values, with credential values redacted
-// at any depth, as recordings redact them
+// at any depth, as recordings redact them, and JSON held in any string that
+// carries a credential compared in one form
 func DeriveURLValsFromJSONArrayAsMap(payload []byte) (url.Values, error) {
 	vals := url.Values{}
 	if len(payload) == 0 {
@@ -137,7 +142,7 @@ func DeriveURLValsFromJSONArrayAsMap(payload []byte) (url.Values, error) {
 	if err := json.Unmarshal(payload, &intermediary); err != nil {
 		return nil, err
 	}
-	filtered, err := CheckJSON(intermediary, new(Exclusion), 0)
+	filtered, err := filterJSONValue(intermediary, new(Exclusion), 0, true)
 	if err != nil {
 		return nil, err
 	}
