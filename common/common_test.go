@@ -802,6 +802,161 @@ func TestSeenCheckAndRecordStructKeys(t *testing.T) {
 	assert.Len(t, seen, 3, "CheckAndRecord should retain each distinct struct key")
 }
 
+// TestRegisterContextKey runs serially, as it replaces the package's registered keys
+func TestRegisterContextKey(t *testing.T) {
+	keys := contextKeys.Load()
+	t.Cleanup(func() { contextKeys.Store(keys) })
+	type key string
+	k := key("TestRegisterContextKey")
+	// The cases run in turn on the package's registered keys, so each case also covers what earlier registrations left
+	contextKeys.Store(nil)
+	RegisterContextKey(k)
+	before := contextKeys.Load()
+	require.NotNil(t, before, "RegisterContextKey must publish the keys")
+
+	t.Run("new key", func(t *testing.T) {
+		assert.Contains(t, *before, k, "RegisterContextKey should publish the key")
+	})
+
+	t.Run("key already registered", func(t *testing.T) {
+		RegisterContextKey(k)
+		assert.Same(t, before, contextKeys.Load(), "RegisterContextKey should not republish a key it already holds")
+	})
+
+	t.Run("another key", func(t *testing.T) {
+		other := key("TestRegisterContextKeyOther")
+		RegisterContextKey(other)
+		after := contextKeys.Load()
+		assert.Contains(t, *after, other, "RegisterContextKey should publish a new key")
+		assert.NotContains(t, *before, other, "RegisterContextKey should leave keys already published unchanged")
+	})
+}
+
+// TestFreezeContext runs serially, as it replaces the package's registered keys
+func TestFreezeContext(t *testing.T) {
+	keys := contextKeys.Load()
+	t.Cleanup(func() { contextKeys.Store(keys) })
+	type key string
+	k := key("TestFreezeContext")
+	withValue := context.WithValue(context.Background(), k, "value")
+
+	// The cases run in turn on the package's registered keys, changed between them, so each case also covers what
+	// earlier calls left on them
+	contextKeys.Store(nil)
+	t.Run("no key registered", func(t *testing.T) {
+		assert.Nil(t, FreezeContext(withValue), "FreezeContext should return nil when no key is registered")
+	})
+
+	RegisterContextKey(k)
+	t.Run("context without the registered key", func(t *testing.T) {
+		assert.Nil(t, FreezeContext(context.Background()), "FreezeContext should return nil when the context holds no registered key")
+	})
+
+	t.Run("context with the registered key", func(t *testing.T) {
+		assert.Equal(t, FrozenContext{k: "value"}, FreezeContext(withValue), "FreezeContext should capture the registered key's value")
+	})
+}
+
+// The context benchmarks store their results here, so that what they return is allocated as it is for their callers,
+// which pass it on
+var (
+	benchmarkFrozenContextSink FrozenContext
+	benchmarkContextSink       any
+)
+
+// BenchmarkFreezeContext freezes a context without and with a value for the registered key, as relaying each websocket
+// message does
+func BenchmarkFreezeContext(b *testing.B) {
+	keys := contextKeys.Load()
+	b.Cleanup(func() { contextKeys.Store(keys) })
+	type key string
+	k := key("BenchmarkFreezeContext")
+	contextKeys.Store(nil)
+	RegisterContextKey(k)
+	for _, tc := range []struct {
+		name  string
+		value any
+	}{
+		{name: "registered key absent"},
+		{name: "registered key present", value: "value"},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			ctx := context.Background()
+			if tc.value != nil {
+				ctx = context.WithValue(ctx, k, tc.value)
+			}
+			for b.Loop() {
+				benchmarkFrozenContextSink = FreezeContext(ctx)
+			}
+		})
+	}
+}
+
+func TestThawContext(t *testing.T) { //nolint:tparallel // The cases run in turn, so the frozen values case catches a thaw that reuses the context it returned for nothing frozen
+	t.Parallel()
+	type key string
+
+	t.Run("nothing frozen", func(t *testing.T) {
+		assert.Equal(t, context.Background(), ThawContext(nil), "ThawContext should return the background context for nothing frozen")
+	})
+
+	t.Run("frozen values", func(t *testing.T) {
+		assert.Equal(t, "value", ThawContext(FrozenContext{key("k"): "value"}).Value(key("k")), "ThawContext should restore frozen values")
+	})
+}
+
+func TestMergeContext(t *testing.T) { //nolint:tparallel // The cases run in turn, as most merge into the same parent
+	t.Parallel()
+	type key string
+	parent := context.WithValue(context.Background(), key("parent"), "parent value")
+
+	t.Run("nothing frozen", func(t *testing.T) {
+		assert.Same(t, parent, MergeContext(parent, nil), "MergeContext should return the parent when nothing is frozen")
+	})
+
+	t.Run("nil parent", func(t *testing.T) {
+		var nilParent context.Context
+		assert.IsType(t, &mergedContext{}, MergeContext(nilParent, nil), "MergeContext should still wrap a nil parent")
+	})
+
+	t.Run("typed-nil parent", func(t *testing.T) {
+		var typedNilParent *mergedContext
+		assert.Same(t, typedNilParent, MergeContext(typedNilParent, nil), "MergeContext should return a typed-nil parent when nothing is frozen")
+	})
+
+	t.Run("values frozen after merging", func(t *testing.T) {
+		empty := FrozenContext{}
+		mergedEmpty := MergeContext(parent, empty)
+		empty[key("later")] = "later value"
+		assert.Equal(t, "later value", mergedEmpty.Value(key("later")), "MergeContext should observe values added to a frozen context after merging")
+	})
+
+	t.Run("frozen and parent values", func(t *testing.T) {
+		merged := MergeContext(parent, FrozenContext{key("frozen"): "frozen value"})
+		assert.Equal(t, "frozen value", merged.Value(key("frozen")), "MergeContext should expose frozen values")
+		assert.Equal(t, "parent value", merged.Value(key("parent")), "MergeContext should fall back to the parent's values")
+	})
+}
+
+// BenchmarkMergeContext merges nothing and a frozen value into a context, as thawing a buffered orderbook update's
+// context does
+func BenchmarkMergeContext(b *testing.B) {
+	type key string
+	for _, tc := range []struct {
+		name   string
+		frozen FrozenContext
+	}{
+		{name: "nothing frozen"},
+		{name: "frozen value", frozen: FrozenContext{key("k"): "value"}},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			for b.Loop() {
+				benchmarkContextSink = MergeContext(context.Background(), tc.frozen)
+			}
+		})
+	}
+}
+
 func TestContextFunctions(t *testing.T) {
 	t.Parallel()
 

@@ -67,84 +67,68 @@ func BenchmarkRetrieve(b *testing.B) {
 	}
 }
 
-func BenchmarkUpdateInsertByPrice_Amend(b *testing.B) {
-	a := askLevels{}
-	a.load(ask)
-
-	updates := Levels{
-		{
-			Price:  1337, // Amend
-			Amount: 2,
-		},
-		{
-			Price:  1337, // Amend
-			Amount: 1,
-		},
-	}
-
-	for b.Loop() {
-		a.updateInsertByPrice(updates, 0)
-	}
-}
-
-func BenchmarkUpdateInsertByPrice_Insert_Delete(b *testing.B) {
-	a := askLevels{}
-
-	a.load(ask)
-
-	updates := Levels{
-		{
-			Price:  1337.5, // Insert
-			Amount: 2,
-		},
-		{
-			Price:  1337.5, // Delete
-			Amount: 0,
-		},
-	}
-
-	for b.Loop() {
-		a.updateInsertByPrice(updates, 0)
+func BenchmarkUpdateInsertByPrice(b *testing.B) {
+	for _, tc := range []struct {
+		name    string
+		book    Levels
+		updates Levels
+	}{
+		{name: "amend", book: ask, updates: Levels{{Price: 1337, Amount: 2}, {Price: 1337, Amount: 1}}},
+		{name: "insert and delete", book: ask, updates: Levels{{Price: 1337.5, Amount: 2}, {Price: 1337.5, Amount: 0}}},
+		{name: "1000 levels", book: newAsks(0, 1000), updates: Levels{
+			{Price: 1338, Amount: 2},   // top of book
+			{Price: 1600, Amount: 3},   // quarter depth
+			{Price: 1838, Amount: 4},   // mid book
+			{Price: 2100.5, Amount: 2}, // deep insert
+			{Price: 2100.5, Amount: 0}, // deep delete
+			{Price: 2337, Amount: 5},   // tail
+		}},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			a := askLevels{}
+			a.load(tc.book)
+			a.updateInsertByPrice(tc.updates, 0) // Grows the book for an insert before updates are timed
+			b.ReportAllocs()
+			for b.Loop() {
+				a.updateInsertByPrice(tc.updates, 0)
+			}
+		})
 	}
 }
 
-func BenchmarkUpdateInsertByID_asks(b *testing.B) {
-	asks := Levels{}
-	asksSnapshot := Levels{
-		{Price: 1, Amount: 1, ID: 1},
-		{Price: 3, Amount: 1, ID: 3},
-		{Price: 5, Amount: 1, ID: 5},
-		{Price: 7, Amount: 1, ID: 7},
-		{Price: 9, Amount: 1, ID: 9},
-		{Price: 11, Amount: 1, ID: 11},
-	}
-	asks.load(asksSnapshot)
-
-	for b.Loop() {
-		err := asks.updateInsertByID(asksSnapshot, askCompare)
-		if err != nil {
-			b.Fatal(err)
-		}
-	}
-}
-
-func BenchmarkUpdateInsertByID_bids(b *testing.B) {
-	bids := Levels{}
-	bidsSnapshot := Levels{
-		{Price: 0.5, Amount: 2, ID: 0},
-		{Price: 1, Amount: 2, ID: 1},
-		{Price: 3, Amount: 2, ID: 3},
-		{Price: 12, Amount: 2, ID: 5},
-		{Price: 7, Amount: 2, ID: 7},
-		{Price: 9, Amount: 2, ID: 9},
-		{Price: 11, Amount: 2, ID: 11},
-	}
-	bids.load(bidsSnapshot)
-
-	for b.Loop() {
-		err := bids.updateInsertByID(bidsSnapshot, bidCompare)
-		if err != nil {
-			b.Fatal(err)
-		}
+func BenchmarkUpdateInsertByID(b *testing.B) {
+	for _, tc := range []struct {
+		name    string
+		book    Levels
+		compare comparison
+	}{
+		{name: "asks", compare: askCompare, book: Levels{
+			{Price: 1, Amount: 1, ID: 1},
+			{Price: 3, Amount: 1, ID: 3},
+			{Price: 5, Amount: 1, ID: 5},
+			{Price: 7, Amount: 1, ID: 7},
+			{Price: 9, Amount: 1, ID: 9},
+			{Price: 11, Amount: 1, ID: 11},
+		}},
+		{name: "bids", compare: bidCompare, book: Levels{
+			{Price: 0.5, Amount: 2, ID: 0},
+			{Price: 1, Amount: 2, ID: 1},
+			{Price: 3, Amount: 2, ID: 3},
+			{Price: 12, Amount: 2, ID: 5},
+			{Price: 7, Amount: 2, ID: 7},
+			{Price: 9, Amount: 2, ID: 9},
+			{Price: 11, Amount: 2, ID: 11},
+		}},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			levels := Levels{}
+			levels.load(tc.book)
+			b.ReportAllocs()
+			for b.Loop() {
+				if err := levels.updateInsertByID(tc.book, tc.compare); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
 	}
 }

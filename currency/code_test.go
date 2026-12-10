@@ -1,6 +1,7 @@
 package currency
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -449,6 +450,110 @@ func TestBaseCode(t *testing.T) {
 	}
 	if main.Items["CATS"][0].ID != 1338 {
 		t.Error("ID not updated")
+	}
+}
+
+func TestRegister(t *testing.T) {
+	t.Parallel()
+	type registered struct {
+		Symbol, Lower string
+		Role          Role
+	}
+	long := strings.Repeat("LONGCODE", 5)
+	for _, tc := range []struct {
+		name          string
+		first, second string
+		firstRole     Role
+		secondRole    Role
+		exp           registered
+		upperCase     bool
+	}{
+		{name: "upper case of an existing code", first: "CATS", second: "CATS", exp: registered{"CATS", "cats", Unset}, upperCase: true},
+		{name: "lower case of an existing code", first: "CATS", second: "cats", exp: registered{"CATS", "cats", Unset}},
+		{name: "mixed case of an existing code", first: "cats", second: "cAtS", exp: registered{"CATS", "cats", Unset}, upperCase: true},
+		{name: "existing code keeps its role", first: "CATS", firstRole: Fiat, second: "cats", exp: registered{"CATS", "cats", Fiat}},
+		{name: "role is set on an existing code", first: "CATS", second: "cats", secondRole: Fiat, exp: registered{"CATS", "cats", Fiat}},
+		{name: "non-ASCII code", first: "ÜBER", second: "über", exp: registered{"ÜBER", "über", Unset}},
+		{name: "code longer than 32 bytes", first: long, second: strings.ToLower(long), exp: registered{long, strings.ToLower(long), Unset}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var b BaseCodes
+			first := b.Register(tc.first, tc.firstRole)
+			second := b.Register(tc.second, tc.secondRole)
+			require.NotNil(t, second.Item, "Register must return an item")
+			assert.Same(t, first.Item, second.Item, "Register should return the existing item")
+			assert.Equal(t, tc.exp, registered{second.Item.Symbol, second.Item.Lower, second.Item.Role}, "Register should return the expected item")
+			assert.Equal(t, tc.upperCase, second.upperCase, "Register should keep the case of its input")
+			assert.Len(t, b.Items, 1, "Register should not add an item for an existing code")
+		})
+	}
+
+	t.Run("empty", func(t *testing.T) {
+		t.Parallel()
+		var b BaseCodes
+		assert.Equal(t, EMPTYCODE, b.Register("", Unset), "Register should return an empty code for an empty string")
+		assert.Empty(t, b.Items, "Register should not add an empty code")
+	})
+
+	t.Run("existing code with another role", func(t *testing.T) {
+		t.Parallel()
+		var b BaseCodes
+		fiat := b.Register("CATS", Fiat)
+		crypto := b.Register("cats", Cryptocurrency)
+		require.NotNil(t, crypto.Item, "Register must return an item")
+		assert.NotSame(t, fiat.Item, crypto.Item, "Register should add another item for a code registered with another role")
+		assert.Equal(t, Cryptocurrency, crypto.Item.Role, "Register should give the added item its role")
+		assert.Len(t, b.Items["CATS"], 2, "Register should keep both items under the code")
+		assert.Same(t, fiat.Item, b.Register("cats", Unset).Item, "Register should return the first item for a code registered without a role")
+	})
+
+	t.Run("new code", func(t *testing.T) {
+		t.Parallel()
+		var b BaseCodes
+		c := b.Register("dogs", Unset)
+		require.NotNil(t, c.Item, "Register must return an item")
+		assert.Equal(t, "DOGS", c.Item.Symbol, "Register should store the code upper cased")
+		assert.Equal(t, "dogs", c.Item.Lower, "Register should store the lower case code")
+		assert.False(t, c.upperCase, "Register should keep the case of its input")
+	})
+}
+
+func TestLookup(t *testing.T) {
+	t.Parallel()
+	var b BaseCodes
+	cats := b.Register("CATS", Unset)
+	exact := strings.Repeat("A", 32)
+	exactCode := b.Register(exact, Unset)
+	b.Register("ÜBER", Unset)
+	long := strings.Repeat("B", 33)
+	b.Register(long, Unset)
+
+	for _, tc := range []struct {
+		name      string
+		code      string
+		exp       *Item
+		upperCase bool
+	}{
+		{name: "upper case", code: "CATS", exp: cats.Item, upperCase: true},
+		{name: "lower case", code: "cats", exp: cats.Item},
+		{name: "mixed case", code: "caTs", exp: cats.Item, upperCase: true},
+		{name: "32 bytes", code: strings.ToLower(exact), exp: exactCode.Item},
+		{name: "not registered", code: "dogs"},
+		{name: "non-ASCII", code: "über"},
+		{name: "longer than 32 bytes", code: long},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			c, ok := b.lookup(tc.code)
+			if tc.exp == nil {
+				assert.False(t, ok, "lookup should not find the code")
+				assert.Equal(t, EMPTYCODE, c, "lookup should return an empty code when it does not find one")
+				return
+			}
+			assert.True(t, ok, "lookup should find the code")
+			assert.Equal(t, Code{Item: tc.exp, upperCase: tc.upperCase}, c, "lookup should return the registered item in the case of its input")
+		})
 	}
 }
 

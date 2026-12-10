@@ -2,29 +2,11 @@ package orderbook
 
 import (
 	"fmt"
+	"math"
 
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/log"
 )
-
-// checker defines specific functionality to determine ascending/descending validation
-type checker func(current, previous Level) error
-
-// isAsc specifically defines ascending price check
-var isAsc = func(current, previous Level) error {
-	if current.Price < previous.Price {
-		return errPriceOutOfOrder
-	}
-	return nil
-}
-
-// isDsc specifically defines descending price check
-var isDsc = func(current, previous Level) error {
-	if current.Price > previous.Price {
-		return errPriceOutOfOrder
-	}
-	return nil
-}
 
 // Validate ensures that the orderbook items are correctly sorted and all fields are valid
 // Bids should always go from a high price to a low price and Asks should always go from a low price to a higher price
@@ -44,11 +26,11 @@ func validate(b *Book) error {
 	if (len(b.Asks) == 0 || len(b.Bids) == 0) && !b.Asset.IsOptions() {
 		log.Warnf(log.OrderBook, bookLengthIssue, b.Exchange, b.Pair, b.Asset, len(b.Bids), len(b.Asks))
 	}
-	err := checkAlignment(b.Bids, b.IsFundingRate, b.PriceDuplication, b.IDAlignment, b.ChecksumStringRequired, isDsc, b.Exchange)
+	err := checkAlignment(b.Bids, b.IsFundingRate, b.PriceDuplication, b.IDAlignment, b.ChecksumStringRequired, false, b.Exchange)
 	if err != nil {
 		return fmt.Errorf(bidLoadBookFailure, b.Exchange, b.Pair, b.Asset, err)
 	}
-	err = checkAlignment(b.Asks, b.IsFundingRate, b.PriceDuplication, b.IDAlignment, b.ChecksumStringRequired, isAsc, b.Exchange)
+	err = checkAlignment(b.Asks, b.IsFundingRate, b.PriceDuplication, b.IDAlignment, b.ChecksumStringRequired, true, b.Exchange)
 	if err != nil {
 		return fmt.Errorf(askLoadBookFailure, b.Exchange, b.Pair, b.Asset, err)
 	}
@@ -56,8 +38,12 @@ func validate(b *Book) error {
 }
 
 // checkAlignment validates an orderbook side is sequential and does not contain any invalid data
-func checkAlignment(depth Levels, fundingRate, priceDuplication, isIDAligned, requiresChecksumString bool, c checker, exch string) error {
+// Asks ascend and bids descend in price
+func checkAlignment(depth Levels, fundingRate, priceDuplication, isIDAligned, requiresChecksumString, ascending bool, exch string) error {
 	for i := range depth {
+		if math.IsNaN(depth[i].Price) {
+			return errPriceNaN
+		}
 		if depth[i].Price == 0 {
 			switch {
 			case exch == "Bitfinex" && fundingRate: /* funding rate can be 0 it seems on Bitfinex */
@@ -78,8 +64,8 @@ func checkAlignment(depth Levels, fundingRate, priceDuplication, isIDAligned, re
 
 		if i != 0 {
 			prev := i - 1
-			if err := c(depth[i], depth[prev]); err != nil {
-				return err
+			if ascending && depth[i].Price < depth[prev].Price || !ascending && depth[i].Price > depth[prev].Price {
+				return errPriceOutOfOrder
 			}
 			if isIDAligned && depth[i].ID < depth[prev].ID {
 				return errIDOutOfOrder

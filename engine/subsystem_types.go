@@ -72,7 +72,7 @@ type iPortfolioManager interface {
 type iCurrencyPairSyncer interface {
 	IsRunning() bool
 	PrintTickerSummary(*ticker.Price, string, error)
-	PrintOrderbookSummary(*orderbook.Book, string, error)
+	handleWebsocketDepth(string, *orderbook.Depth) error
 	WebsocketUpdate(string, currency.Pair, asset.Item, syncItemType, error) error
 }
 

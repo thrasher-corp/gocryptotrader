@@ -2198,6 +2198,8 @@ func TestParseBinaryResponse(t *testing.T) {
 	require.NoError(t, g.Close(), "gzip.Close must not error")
 	corruptGZIPPayload := bytes.Clone(gzipBuffer.Bytes())
 	corruptGZIPPayload[len(corruptGZIPPayload)-1] ^= 0xff
+	var emptyGZIP bytes.Buffer
+	require.NoError(t, gzip.NewWriter(&emptyGZIP).Close(), "gzip.Close must not error")
 
 	// Captured from MEXC's public spot websocket for
 	// spot@public.aggre.bookTicker.v3.api.pb@100ms@KASUSDT.
@@ -2214,6 +2216,7 @@ func TestParseBinaryResponse(t *testing.T) {
 		err    error
 	}{
 		{name: "gzip", input: gzipBuffer.Bytes(), expect: []byte("hello")},
+		{name: "empty gzip payload", input: emptyGZIP.Bytes(), expect: []byte{}},
 		{name: "uncompressed MEXC protobuf", input: mexcFrame, expect: bytes.Clone(mexcFrame)},
 		{name: "unrecognised binary", input: []byte{0x01, 0x02, 0x03}, expect: []byte{0x01, 0x02, 0x03}},
 		{name: "nil"},
@@ -2235,8 +2238,27 @@ func TestParseBinaryResponse(t *testing.T) {
 			}
 			require.NoError(t, err, "parseBinaryResponse must not error")
 			assert.Equal(t, tc.expect, resp, "parseBinaryResponse should return the expected response")
+			if tc.expect != nil {
+				assert.NotNil(t, resp, "parseBinaryResponse should not return a nil payload, which the reader takes as a closed connection")
+			}
 		})
 	}
+
+	t.Run("a decoded frame does not change when later frames are decoded", func(t *testing.T) {
+		t.Parallel()
+		var other bytes.Buffer
+		g := gzip.NewWriter(&other)
+		_, err := g.Write([]byte("world!"))
+		require.NoError(t, err, "gzip.Write must not error")
+		require.NoError(t, g.Close(), "gzip.Close must not error")
+		first, err := parseBinaryResponse(gzipBuffer.Bytes())
+		require.NoError(t, err, "parseBinaryResponse must not error")
+		for range 4 {
+			_, err = parseBinaryResponse(other.Bytes())
+			require.NoError(t, err, "parseBinaryResponse must not error")
+		}
+		assert.Equal(t, []byte("hello"), first, "an earlier decoded frame should not change when later frames are decoded")
+	})
 }
 
 // TestReadMessageBinary ensures binary frames reach the caller as the exchange handler expects

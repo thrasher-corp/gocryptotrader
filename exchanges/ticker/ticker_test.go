@@ -1,11 +1,13 @@
 package ticker
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log"
 	"math/rand/v2"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -519,6 +521,41 @@ func TestProcessBatch(t *testing.T) {
 	})
 }
 
+// BenchmarkProcessBatch updates 50 tickers of one exchange in a batch, as a websocket message carrying many tickers does
+func BenchmarkProcessBatch(b *testing.B) {
+	// A service of its own keeps the batch's tickers out of the package's service, and its dispatcher, which is not
+	// running, publishes nothing, so that subscribers earlier tests leave on the package's dispatcher can neither fill its
+	// job queue nor allocate in its workers while the batch is measured
+	saved := service
+	service = &Service{
+		Tickers:  make(map[key.ExchangeAssetPair]*Ticker),
+		Exchange: make(map[string]uuid.UUID),
+		mux:      dispatch.GetNewMux(dispatch.NewDispatcher()),
+	}
+	b.Cleanup(func() { service = saved })
+	var codes currency.BaseCodes // Keeps the batch's currencies out of the shared currency storage
+	batch := make([]Price, 50)
+	for i := range batch {
+		batch[i] = Price{
+			ExchangeName: "BenchmarkProcessBatch",
+			Pair:         currency.NewPair(codes.Register("PB"+strconv.Itoa(i), currency.Unset), currency.USDT),
+			AssetType:    asset.Spot,
+			Bid:          1,
+			Ask:          2,
+			Last:         1.5,
+			LastUpdated:  time.Unix(1, 0),
+		}
+	}
+	processed, err := ProcessBatch(batch)
+	require.NoError(b, err, "ProcessBatch must store the batch's tickers")
+	require.Len(b, processed, len(batch), "ProcessBatch must process every ticker in the batch")
+	for b.Loop() {
+		if _, err := ProcessBatch(batch); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
 func TestValidateTicker(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -548,34 +585,122 @@ func TestValidateTicker(t *testing.T) {
 	}
 }
 
+// TestServiceUpdate is not parallel, as other tests publish through the package's dispatcher, whose pooled channels can
+// hand one test's update to another test's subscriber
+func TestServiceUpdate(t *testing.T) {
+	p := &Price{ExchangeName: t.Name(), Pair: currency.NewBTCUSD(), AssetType: asset.Spot, Last: 1}
+	exchange := strings.ToLower(p.ExchangeName)
+	type route struct {
+		name string
+		id   uuid.UUID
+	}
+	tickerRoute := func(_ *Service, tick *Ticker) route { return route{name: "ticker's ID", id: tick.Main} }
+	exchangeRoute := func(s *Service, _ *Ticker) route { return route{name: "exchange's ID", id: s.Exchange[exchange]} }
+	test := t
+	// published creates a ticker on a service of its own, subscribes to the routes given and expects the ticker's next
+	// update on each. Cases calling it subscribe and publish for themselves, so a case that -run or -skip leaves out leaves
+	// no update unread for the dispatcher's pooled channels to hand to a later subscriber. The subscribers stay until the
+	// test ends, so in a whole run the no-mux case follows a service that has published with its subscriber still attached
+	published := func(t *testing.T, routes ...func(*Service, *Ticker) route) {
+		t.Helper()
+		s := &Service{Tickers: make(map[key.ExchangeAssetPair]*Ticker), Exchange: make(map[string]uuid.UUID), mux: cpyMux}
+		require.NoError(t, s.update(p), "update must create a ticker")
+		tick := s.Tickers[key.NewExchangeAssetPair(exchange, asset.Spot, p.Pair)]
+		require.NotNil(t, tick, "update must store a new ticker")
+		require.NotEqual(t, s.Exchange[exchange], tick.Main, "update must give a new ticker an ID of its own")
+		subscribed := make([]route, len(routes))
+		pipes := make([]dispatch.Pipe, len(routes))
+		for i, routeOf := range routes {
+			r := routeOf(s, tick)
+			pipe, err := cpyMux.Subscribe(r.id)
+			require.NoErrorf(t, err, "Subscribe must not error for the %s", r.name)
+			test.Cleanup(func() {
+				assert.NoErrorf(test, pipe.Release(), "the subscriber to the %s should be released", r.name)
+			})
+			subscribed[i], pipes[i] = r, pipe
+		}
+
+		update := *p
+		update.Last = 2
+		require.NoError(t, s.update(&update), "update must update an existing ticker")
+		for i, r := range subscribed {
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			data, err := pipes[i].Wait[*Price](ctx)
+			cancel()
+			require.NoErrorf(t, err, "update must publish the updated ticker to the %s", r.name)
+			assert.Samef(t, &update, data, "update should publish the updated ticker to the %s", r.name)
+		}
+	}
+
+	t.Run("ticker's ID", func(t *testing.T) { published(t, tickerRoute) })
+
+	t.Run("no mux", func(t *testing.T) {
+		noMux := &Service{Tickers: make(map[key.ExchangeAssetPair]*Ticker), Exchange: make(map[string]uuid.UUID)}
+		assert.ErrorIs(t, noMux.update(p), common.ErrNilPointer, "update should report a ticker it cannot store")
+	})
+
+	t.Run("exchange's ID", func(t *testing.T) { published(t, exchangeRoute) })
+
+	t.Run("ticker's and exchange's IDs", func(t *testing.T) { published(t, tickerRoute, exchangeRoute) })
+}
+
 func TestServiceStore(t *testing.T) {
 	t.Parallel()
-	s := &Service{
-		Tickers:  make(map[key.ExchangeAssetPair]*Ticker),
-		Exchange: make(map[string]uuid.UUID),
-		mux:      dispatch.GetNewMux(nil),
+	newService := func(mux *dispatch.Mux) *Service {
+		return &Service{Tickers: make(map[key.ExchangeAssetPair]*Ticker), Exchange: make(map[string]uuid.UUID), mux: mux}
 	}
-	p := &Price{ExchangeName: t.Name(), Pair: currency.NewBTCUSD(), AssetType: asset.Spot, Last: 100}
-	s.mu.Lock()
-	ids, err := s.store(p)
-	s.mu.Unlock()
-	require.NoError(t, err, "store must create a ticker")
-	assert.Empty(t, ids, "a newly created ticker should not publish")
+	store := func(s *Service, p *Price, ids []uuid.UUID) ([]uuid.UUID, error) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.store(p, ids)
+	}
 
-	p.Last = 200
-	s.mu.Lock()
-	ids, err = s.store(p)
-	s.mu.Unlock()
-	require.NoError(t, err, "store must update an existing ticker")
-	require.Len(t, ids, 2, "an existing ticker must publish to its exchange and pair IDs")
-	mapKey := key.NewExchangeAssetPair(strings.ToLower(t.Name()), asset.Spot, p.Pair)
-	assert.Equal(t, 200.0, s.Tickers[mapKey].Last, "store should retain the updated price")
+	t.Run("publishes updates to the ticker's exchange and pair IDs", func(t *testing.T) {
+		t.Parallel()
+		s := newService(dispatch.GetNewMux(nil))
+		p := &Price{ExchangeName: t.Name(), Pair: currency.NewBTCUSD(), AssetType: asset.Spot, Last: 100}
+		ids, err := store(s, p, nil)
+		require.NoError(t, err, "store must create a ticker")
+		assert.Empty(t, ids, "a newly created ticker should not publish")
 
-	failed := &Service{Tickers: make(map[key.ExchangeAssetPair]*Ticker), Exchange: make(map[string]uuid.UUID)}
-	failed.mu.Lock()
-	_, err = failed.store(p)
-	failed.mu.Unlock()
-	assert.ErrorIs(t, err, common.ErrNilPointer, "store should report an ID allocation failure")
+		tick := s.Tickers[key.NewExchangeAssetPair(strings.ToLower(t.Name()), asset.Spot, p.Pair)]
+		require.NotNil(t, tick, "store must keep a new ticker")
+		p.Last = 200
+		ids, err = store(s, p, nil)
+		require.NoError(t, err, "store must update an existing ticker")
+		assert.Equal(t, []uuid.UUID{s.Exchange[strings.ToLower(t.Name())], tick.Main}, ids, "store should publish to the ticker's exchange and pair IDs")
+		assert.Equal(t, 200.0, tick.Last, "store should retain the updated price")
+
+		var buf [2]uuid.UUID
+		ids, err = store(s, p, buf[:0])
+		require.NoError(t, err, "store must update an existing ticker")
+		require.Len(t, ids, 2, "store must append the ticker's exchange and pair IDs")
+		assert.Same(t, &buf[0], &ids[0], "store should append to a slice with room for the IDs")
+
+		associated := uuid.NewV4()
+		tick.Assoc = append(slices.Clone(tick.Assoc), associated)
+		ids, err = store(s, p, buf[:0])
+		require.NoError(t, err, "store must update an existing ticker")
+		assert.Equal(t, []uuid.UUID{s.Exchange[strings.ToLower(t.Name())], associated, tick.Main}, ids, "store should publish to the ticker's current associations")
+	})
+
+	t.Run("exchange names in any case share a ticker", func(t *testing.T) {
+		t.Parallel()
+		s := newService(dispatch.GetNewMux(nil))
+		_, err := store(s, &Price{ExchangeName: "MixedCase", Pair: currency.NewBTCUSD(), AssetType: asset.Spot, Last: 1}, nil)
+		require.NoError(t, err, "store must create a ticker")
+		_, err = store(s, &Price{ExchangeName: "MIXEDCASE", Pair: currency.NewBTCUSD(), AssetType: asset.Spot, Last: 2}, nil)
+		require.NoError(t, err, "store must update the ticker")
+		require.Len(t, s.Tickers, 1, "store must key tickers by the lower case exchange name")
+		assert.Equal(t, 2.0, s.Tickers[key.NewExchangeAssetPair("mixedcase", asset.Spot, currency.NewBTCUSD())].Last, "store should update the shared ticker")
+		assert.Equal(t, map[string]string{"MixedCase": "mixedcase", "MIXEDCASE": "mixedcase"}, s.lowerNames, "store should remember each exchange name's lower case form")
+	})
+
+	t.Run("ID allocation failure", func(t *testing.T) {
+		t.Parallel()
+		_, err := store(newService(nil), &Price{ExchangeName: t.Name(), Pair: currency.NewBTCUSD(), AssetType: asset.Spot}, nil)
+		assert.ErrorIs(t, err, common.ErrNilPointer, "store should report an ID allocation failure")
+	})
 }
 
 func TestGetAssociation(t *testing.T) {
@@ -624,4 +749,31 @@ func TestGetExchangeTickers(t *testing.T) {
 		t.Fatal("unexpected length")
 	}
 	assert.Equal(t, 1337.0, resp[0].OpenInterest)
+}
+
+func BenchmarkProcessTicker(b *testing.B) {
+	s := &Service{
+		Tickers:  make(map[key.ExchangeAssetPair]*Ticker),
+		Exchange: make(map[string]uuid.UUID),
+		mux:      dispatch.GetNewMux(dispatch.NewDispatcher()),
+	}
+	p := &Price{
+		ExchangeName: "Binance",
+		Pair:         currency.NewBTCUSDT(),
+		AssetType:    asset.Spot,
+		Bid:          50000,
+		Ask:          50001,
+		Last:         50000.5,
+		LastUpdated:  time.Unix(1, 0),
+	}
+	require.NoError(b, s.update(p), "update must create a ticker")
+	b.ReportAllocs()
+	for b.Loop() {
+		if err := validateTicker(p); err != nil {
+			b.Fatal(err)
+		}
+		if err := s.update(p); err != nil {
+			b.Fatal(err)
+		}
+	}
 }
