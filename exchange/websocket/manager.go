@@ -175,6 +175,7 @@ type websocket struct {
 	connections       []Connection
 	downSince         time.Time
 	lostSubscriptions *subscription.Store // Records only the subscriptions on sockets reported lost. Protected by Manager.m.
+	repackPending     bool                // A static refresh released a slot and is waiting for its replacement. Protected by Manager.m.
 	retry             bool                // A transport or setup failure left some connections to establish. Protected by Manager.m.
 }
 
@@ -634,7 +635,7 @@ func (m *Manager) connectSetup(ctx context.Context, ws *websocket) error {
 		defer m.reportConnectionsRestored(ctx, ws, ws.matchLostSubscriptions(subs), err != nil)
 		if recovering && err == nil {
 			_, obsolete := ws.subscriptions.Diff(subs)
-			if len(obsolete) > 0 {
+			if len(obsolete) > 0 || ws.repackPending {
 				if err := m.scaleConnectionsToSubscriptions(ctx, ws, subs); err != nil {
 					return err
 				}
@@ -1096,6 +1097,7 @@ func (m *Manager) teardown() (nonFatalCloseConnectionErrors, err error) {
 	// Shutdown managed connections
 	m.connectionManagerMu.Lock()
 	for _, ws := range m.connectionManager {
+		ws.repackPending = false
 		for _, conn := range ws.connections {
 			if err := conn.Shutdown(); err != nil {
 				nonFatalCloseConnectionErrors = common.AppendError(nonFatalCloseConnectionErrors, err)

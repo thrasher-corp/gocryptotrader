@@ -554,6 +554,11 @@ func (m *Manager) scaleConnectionsToSubscriptions(ctx context.Context, ws *webso
 		}
 	}
 	if len(subs) != 0 {
+		if ws.repackPending {
+			if repacked, err := m.repackStaticConnections(ctx, ws, incoming); repacked {
+				return err
+			}
+		}
 		// First, absorb subscriptions that should be tracked on existing
 		// connections (e.g. OKX spot/margin equivalents) before the
 		// generic capacity-based routing can misplace them.
@@ -608,6 +613,7 @@ func (m *Manager) scaleConnectionsToSubscriptions(ctx context.Context, ws *webso
 		}
 	}
 
+	ws.repackPending = false
 	m.closeEmptyConnections(ws)
 	return nil
 }
@@ -627,13 +633,22 @@ func (m *Manager) repackStaticConnections(ctx context.Context, ws *websocket, de
 		underfilled = append(underfilled, conn)
 		pending = append(pending, held...)
 	}
-	if len(underfilled) == 0 || (limit > 0 && (len(pending)-1)/len(underfilled) >= limit) {
+	slots := len(underfilled)
+	if ws.repackPending {
+		slots++ // The previous attempt already released one slot.
+	}
+	if len(underfilled) == 0 || (limit > 0 && (len(pending)-1)/slots >= limit) {
+		ws.repackPending = false
 		return false, nil
 	}
-	if _, err := m.retireConnection(ws, underfilled[0]); err != nil {
-		return true, fmt.Errorf("%w: %w", common.ErrFatal, err)
+	peers := underfilled
+	if !ws.repackPending {
+		ws.repackPending = true
+		if _, err := m.retireConnection(ws, underfilled[0]); err != nil {
+			return true, fmt.Errorf("%w: %w", common.ErrFatal, err)
+		}
+		peers = underfilled[1:]
 	}
-	peers := underfilled[1:]
 	var errs error
 	for _, batch := range common.Batch(pending, limit) {
 		err := m.createConnectAndSubscribe(ctx, ws, batch, false, peers...)
@@ -641,9 +656,10 @@ func (m *Manager) repackStaticConnections(ctx context.Context, ws *websocket, de
 		if err != nil {
 			errs = common.AppendError(errs, err)
 			if errors.Is(err, common.ErrFatal) {
-				break
+				return true, errs
 			}
 		}
+		ws.repackPending = false
 	}
 	return true, errs
 }

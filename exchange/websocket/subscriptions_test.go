@@ -1378,40 +1378,70 @@ func TestAbsorbTrackedSubscriptions(t *testing.T) {
 func TestRepackStaticConnections(t *testing.T) {
 	t.Parallel()
 
-	t.Run("repack static channels at the venue socket limit", func(t *testing.T) {
-		t.Parallel()
-		synctest.Test(t, func(t *testing.T) {
-			var live, rejected atomic.Int64
-			srv, dialer := mockws.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if live.Load() >= 2 {
-					rejected.Add(1)
-					w.WriteHeader(http.StatusTooManyRequests)
-					return
+	for _, delayed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("venue delays releasing a slot %t", delayed), func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				var live, rejected atomic.Int64
+				free := make(chan struct{})
+				release := sync.OnceFunc(func() { close(free) })
+				srv, dialer := mockws.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if rejected.Load() == 1 {
+						if delayed {
+							rejected.Add(1)
+							w.WriteHeader(http.StatusTooManyRequests)
+							return
+						}
+						// The immediate-release venue observes the retired peer before processing its replacement.
+						select {
+						case <-free:
+						case <-time.After(time.Second):
+						}
+					}
+					if live.Load() >= 2 {
+						rejected.Add(1)
+						w.WriteHeader(http.StatusTooManyRequests)
+						return
+					}
+					live.Add(1)
+					defer func() {
+						live.Add(-1)
+						release()
+					}()
+					mockws.WsMockUpgrader(t, w, r, mockws.EchoHandler)
+				}))
+				m := newRetryTestManager(t, true, "ws"+srv.URL[len("http"):], dialer)
+				m.features.Subscribe = false
+				m.trafficTimeout = time.Hour
+				ws := m.connectionManager[0]
+				ws.setup.MaxSubscriptions = 4
+				channels := subscription.List{{Channel: "one"}, {Channel: "two"}, {Channel: "three"}}
+				desired := channels[:1]
+				ws.setup.GenerateSubscriptions = func(context.Context) (subscription.List, error) { return desired, nil }
+				require.NoError(t, m.Connect(t.Context()), "the first channel must connect")
+				desired = channels[:2]
+				require.NoError(t, m.FlushChannels(t.Context()), "the second channel must connect")
+				desired = channels
+				err := m.FlushChannels(t.Context())
+				expectedRejections := 1
+				if delayed {
+					expectedRejections++
+					require.ErrorIs(t, err, errUpgradeRefused, "the venue must refuse the first replacement")
+					assert.NotNil(t, ws.subscriptions.Get(channels[1]), "the sibling should keep serving during the refusal")
+					time.Sleep(m.connectionMonitorDelay)
+					synctest.Wait()
+				} else {
+					require.NoError(t, err, "the replacement must be admitted after the slot is released")
 				}
-				live.Add(1)
-				defer live.Add(-1)
-				mockws.WsMockUpgrader(t, w, r, mockws.EchoHandler)
-			}))
-			m := newRetryTestManager(t, true, "ws"+srv.URL[len("http"):], dialer)
-			m.features.Subscribe = false
-			ws := m.connectionManager[0]
-			ws.setup.MaxSubscriptions = 4
-			channels := subscription.List{{Channel: "one"}, {Channel: "two"}, {Channel: "three"}}
-			desired := channels[:1]
-			ws.setup.GenerateSubscriptions = func(context.Context) (subscription.List, error) { return desired, nil }
-			require.NoError(t, m.Connect(t.Context()), "the first channel must connect")
-			for n := 2; n <= len(channels); n++ {
-				desired = channels[:n]
-				require.NoError(t, m.FlushChannels(t.Context()), "all added channels must fit within the venue limit")
-			}
-			conns := m.snapshotManagedConnections(ws)
-			require.Len(t, conns, 1, "all three channels must fit on one replacement socket")
-			assert.Empty(t, conns[0].Subscriptions().Missing(desired), "the replacement should own all three channels")
-			assert.EqualValues(t, 1, rejected.Load(), "a single refused upgrade should trigger repacking")
-			require.NoError(t, m.FlushChannels(t.Context()), "the packed configuration must be stable")
-			assert.Same(t, conns[0], m.snapshotManagedConnections(ws)[0], "an identical refresh should preserve the replacement")
+				conns := m.snapshotManagedConnections(ws)
+				require.Len(t, conns, 1, "all three channels must fit on one replacement socket")
+				assert.Empty(t, conns[0].Subscriptions().Missing(desired), "the replacement should own all three channels")
+				assert.EqualValues(t, expectedRejections, rejected.Load(), "recovery should finish once the venue releases a slot")
+				require.NoError(t, m.FlushChannels(t.Context()), "the packed configuration must be stable")
+				assert.Same(t, conns[0], m.snapshotManagedConnections(ws)[0], "an identical refresh should preserve the replacement")
+			})
 		})
-	})
+	}
 
 	for _, tc := range []struct {
 		name        string
