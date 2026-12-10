@@ -93,9 +93,10 @@ func (e *Exchange) WsConnect(ctx context.Context, conn websocket.Connection) err
 		return err
 	}
 	conn.SetupPingHandler(request.Unset, websocket.PingHandler{
-		MessageType: gws.TextMessage,
-		Message:     []byte(`{"op": "ping"}`),
-		Delay:       bybitWebsocketTimer,
+		ExpectsResponse: true,
+		MessageType:     gws.TextMessage,
+		Message:         []byte(`{"op": "ping"}`),
+		Delay:           bybitWebsocketTimer,
 	})
 	return nil
 }

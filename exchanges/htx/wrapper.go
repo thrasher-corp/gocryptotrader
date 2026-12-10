@@ -277,7 +277,6 @@ func (e *Exchange) Setup(exch *config.Exchange) error {
 			// request-only socket without sending a market subscription to HTX.
 			setup.SubscriptionsNotRequired = false
 			setup.PeerHeartbeatInterval = 0
-			setup.AllowIdle = true
 			setup.Authenticated = true
 			setup.GenerateSubscriptions = func(context.Context) (subscription.List, error) {
 				if err := e.CurrencyPairs.IsAssetEnabled(asset.USDTMarginedFutures); err != nil {

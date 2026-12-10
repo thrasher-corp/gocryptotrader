@@ -1052,8 +1052,9 @@ func getWSPingHandler(channel string) (websocket.PingHandler, error) {
 		return websocket.PingHandler{}, err
 	}
 	return websocket.PingHandler{
-		Delay:       time.Second * 10, // Arbitrary reasonable delay
-		Message:     pingMessage,
-		MessageType: gws.TextMessage,
+		ExpectsResponse: true,
+		Delay:           time.Second * 10, // Arbitrary reasonable delay
+		Message:         pingMessage,
+		MessageType:     gws.TextMessage,
 	}, nil
 }

@@ -1428,7 +1428,8 @@ func TestConnectStartsTrafficMonitorOnceConnected(t *testing.T) {
 		connectorErr := errDastardlyReason
 		var dials atomic.Int64
 		require.NoError(t, ws.SetupNewConnection(&ConnectionSetup{
-			URL: "ws" + mock.URL[len("http"):] + "/ws",
+			PeerHeartbeatInterval: testTrafficTimeout / 2,
+			URL:                   "ws" + mock.URL[len("http"):] + "/ws",
 			Connector: func(ctx context.Context, conn Connection) error {
 				if connectorErr != nil {
 					return connectorErr
@@ -1992,6 +1993,7 @@ func TestRepairManagedConnections(t *testing.T) {
 			m.MaxSubscriptionsPerConnection = 1
 			m.connectionMonitorDelay = 100 * time.Millisecond
 			ws := m.connectionManager[0]
+			ws.setup.PeerHeartbeatInterval = m.trafficTimeout / 2
 			subscriptions := subscription.List{{Channel: "active"}, {Channel: "silent"}}
 			ws.setup.GenerateSubscriptions = func(context.Context) (subscription.List, error) { return subscriptions, nil }
 			require.NoError(t, m.Connect(t.Context()), "both batches must connect")
@@ -2030,6 +2032,7 @@ func TestRepairManagedConnections(t *testing.T) {
 					return peer.WriteControl(tc.frame, msg, time.Now().Add(time.Second))
 				}))
 				m := newRetryTestManager(t, true, "ws"+mock.URL[len("http"):]+"/ws", dialer)
+				m.connectionManager[0].setup.PeerHeartbeatInterval = m.trafficTimeout / 2
 				require.NoError(t, m.Connect(t.Context()), "the managed socket must connect")
 				ws := m.connectionManager[0]
 				conns := m.snapshotManagedConnections(ws)
@@ -2049,19 +2052,29 @@ func TestRepairManagedConnections(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
 		requestOnly bool
-		allowIdle   bool
+		oneWayProbe bool
 	}{
 		{name: "request-only socket", requestOnly: true},
-		{name: "quiet private event stream", allowIdle: true},
+		{name: "quiet subscribed stream"},
+		{name: "one-way application keepalive", oneWayProbe: true},
 	} {
 		t.Run(tc.name+" tolerates silence and recovers a read fault", func(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
-				url, dialer, _ := newConnectionCountingServer(t)
-				m := newRetryTestManager(t, true, url, dialer)
+				srv, dialer := mockws.NewTestServer(t, mockws.CurryWsMockUpgrader(t, func(testing.TB, []byte, *gws.Conn) error { return nil }))
+				m := newRetryTestManager(t, true, "ws"+srv.URL[len("http"):], dialer)
 				ws := m.connectionManager[0]
 				ws.setup.SubscriptionsNotRequired = tc.requestOnly
-				ws.setup.AllowIdle = tc.allowIdle
+				if tc.oneWayProbe {
+					dial := ws.setup.Connector
+					ws.setup.Connector = func(ctx context.Context, c Connection) error {
+						if err := dial(ctx, c); err != nil {
+							return err
+						}
+						c.SetupPingHandler(request.Unset, PingHandler{Delay: m.trafficTimeout / 2, MessageType: gws.TextMessage, Message: []byte("keepalive")})
+						return nil
+					}
+				}
 				require.NoError(t, m.Connect(t.Context()), "the quiet route must connect")
 				conns := m.snapshotManagedConnections(ws)
 				require.Len(t, conns, 1, "one socket must be available")
@@ -2102,7 +2115,7 @@ func TestRepairManagedConnections(t *testing.T) {
 				if err := dial(ctx, c); err != nil {
 					return err
 				}
-				c.SetupPingHandler(request.Unset, PingHandler{Delay: interval, MessageType: gws.TextMessage, Message: []byte("ping")})
+				c.SetupPingHandler(request.Unset, PingHandler{ExpectsResponse: true, Delay: interval, MessageType: gws.TextMessage, Message: []byte("ping")})
 				return nil
 			}
 			require.NoError(t, m.Connect(t.Context()), "the request route must connect")
@@ -2744,6 +2757,16 @@ func readMessages(t *testing.T, wc *connection) {
 func TestSetupPingHandler(t *testing.T) {
 	t.Parallel()
 
+	t.Run("protocol ping expects a pong without adapter configuration", func(t *testing.T) {
+		t.Parallel()
+		c := &connection{Wg: &sync.WaitGroup{}, shutdown: make(chan struct{})}
+		c.cancel = func() { close(c.shutdown) }
+		c.SetupPingHandler(request.Unset, PingHandler{MessageType: gws.PingMessage, Delay: time.Hour})
+		assert.Equal(t, 2*time.Hour, c.trafficCheckInterval(&ConnectionSetup{}, time.Second), "a protocol ping should enable the heartbeat monitor")
+		require.NoError(t, c.Shutdown(), "the ping worker must shut down")
+		c.Wg.Wait()
+	})
+
 	synctest.Test(t, func(t *testing.T) {
 		var pings atomic.Int64
 		mock, dialer := mockws.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -2786,9 +2809,10 @@ func TestSetupPingHandler(t *testing.T) {
 
 		require.NoError(t, wc.Dial(t.Context(), dialer, http.Header{}, nil), "Dial must not error")
 		wc.SetupPingHandler(request.Unset, PingHandler{
-			MessageType: gws.TextMessage,
-			Message:     []byte(Ping),
-			Delay:       200 * time.Millisecond,
+			ExpectsResponse: true,
+			MessageType:     gws.TextMessage,
+			Message:         []byte(Ping),
+			Delay:           200 * time.Millisecond,
 		})
 		assert.Zero(t, wc.probeInterval.Load(), "a legacy ping handler should leave liveness to the shared traffic monitor")
 
@@ -3030,7 +3054,6 @@ func TestSetupNewConnection(t *testing.T) {
 			require.NoError(t, m.SetupNewConnection(&ConnectionSetup{
 				URL:                   "wss://example.invalid",
 				Authenticated:         private,
-				AllowIdle:             true,
 				PeerHeartbeatInterval: time.Minute,
 			}), "legacy socket setup must succeed")
 		}
@@ -3715,8 +3738,9 @@ func TestConnectionReports(t *testing.T) {
 			filters := []string{"timeout-one", "timeout-two"}
 			for _, filter := range filters {
 				require.NoError(t, ws.SetupNewConnection(&ConnectionSetup{
-					URL:           wsURL,
-					MessageFilter: filter,
+					PeerHeartbeatInterval: testTrafficTimeout / 2,
+					URL:                   wsURL,
+					MessageFilter:         filter,
 					Connector: func(ctx context.Context, conn Connection) error {
 						return conn.Dial(ctx, dialer, nil, nil)
 					},

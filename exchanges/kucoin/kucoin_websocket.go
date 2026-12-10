@@ -132,9 +132,10 @@ func (e *Exchange) WsConnect(ctx context.Context, conn websocket.Connection) err
 		return err
 	}
 	conn.SetupPingHandler(request.Unset, websocket.PingHandler{
-		Delay:       time.Millisecond * time.Duration(instances.InstanceServers[0].PingInterval),
-		Message:     []byte(`{"type":"ping"}`),
-		MessageType: gws.TextMessage,
+		ExpectsResponse: true,
+		Delay:           time.Millisecond * time.Duration(instances.InstanceServers[0].PingInterval),
+		Message:         []byte(`{"type":"ping"}`),
+		MessageType:     gws.TextMessage,
 	})
 	return nil
 }

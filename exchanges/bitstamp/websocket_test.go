@@ -251,7 +251,7 @@ func TestWebsocketConnect(t *testing.T) {
 	conn := &fixtureConnection{}
 	require.NoError(t, e.WebsocketConnect(t.Context(), conn), "WebsocketConnect must not error")
 	assert.True(t, conn.dialled, "WebsocketConnect should dial the connection")
-	assert.Equal(t, websocket.PingHandler{MessageType: gws.TextMessage, Message: hbMsg, Delay: hbInterval}, conn.pingHandler, "WebsocketConnect should send heartbeats on the connection")
+	assert.Equal(t, websocket.PingHandler{ExpectsResponse: true, MessageType: gws.TextMessage, Message: hbMsg, Delay: hbInterval}, conn.pingHandler, "WebsocketConnect should send heartbeats on the connection")
 
 	errDial := errors.New("dial failed")
 	conn = &fixtureConnection{dialErr: errDial}

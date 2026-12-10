@@ -80,11 +80,8 @@ type ConnectionSetup struct {
 	// management only; SetupNewConnection rejects a positive value otherwise.
 	MaxSubscriptions int
 	// PeerHeartbeatInterval is the expected interval between heartbeats initiated by the server.
-	// Managed routes use it to allow time for inbound activity when application data is quiet.
+	// A managed socket without a peer heartbeat or a periodic probe expecting a reply can stay idle.
 	PeerHeartbeatInterval time.Duration
-	// AllowIdle disables idle expiry on managed routes where neither data nor a heartbeat is guaranteed.
-	// Request-only routes without a periodic heartbeat already allow silence. Read faults still trigger recovery.
-	AllowIdle bool
 
 	// URL defines the websocket server URL to connect to
 	URL string
@@ -290,7 +287,7 @@ func (c *connection) SetupPingHandler(epl request.EndpointLimit, handler PingHan
 		})
 		return
 	}
-	if c.cancel != nil && (handler.MessageType == gws.PingMessage || handler.MessageType == gws.TextMessage || handler.MessageType == gws.BinaryMessage) {
+	if c.cancel != nil && (handler.MessageType == gws.PingMessage || handler.ExpectsResponse) {
 		c.probeInterval.Store(int64(handler.Delay))
 	}
 	c.Wg.Go(func() {
@@ -352,7 +349,7 @@ func (c *connection) ReadMessage() Response {
 // peer has time to send a heartbeat or answer a probe even on a quiet route.
 func (c *connection) trafficCheckInterval(setup *ConnectionSetup, timeout time.Duration) time.Duration {
 	interval := max(time.Duration(c.probeInterval.Load()), setup.PeerHeartbeatInterval)
-	if timeout <= 0 || setup.AllowIdle || (setup.SubscriptionsNotRequired && interval <= 0) {
+	if timeout <= 0 || interval <= 0 {
 		return 0
 	}
 	// Retain at least one interval even when doubling an unusually large duration overflows.

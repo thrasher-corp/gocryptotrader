@@ -11,6 +11,9 @@ import (
 
 // PingHandler container for ping handler settings
 type PingHandler struct {
+	// ExpectsResponse marks a periodic application heartbeat whose peer sends a reply.
+	// Managed sockets also expect a pong for WebSocket protocol pings.
+	ExpectsResponse   bool
 	UseGorillaHandler bool
 	MessageType       int
 	Message           []byte

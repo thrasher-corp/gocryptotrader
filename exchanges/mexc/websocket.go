@@ -116,9 +116,10 @@ func (e *Exchange) wsDial(ctx context.Context, conn websocket.Connection, privat
 		return err
 	}
 	conn.SetupPingHandler(request.Unset, websocket.PingHandler{
-		MessageType: gws.TextMessage,
-		Message:     []byte(`{"method": "PING"}`),
-		Delay:       time.Second * 20,
+		ExpectsResponse: true,
+		MessageType:     gws.TextMessage,
+		Message:         []byte(`{"method": "PING"}`),
+		Delay:           time.Second * 20,
 	})
 	if listenKey != "" {
 		// The stream closes 60 minutes after creation unless a keepalive is sent; renew this
