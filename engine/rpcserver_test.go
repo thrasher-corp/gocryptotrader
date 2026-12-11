@@ -6515,6 +6515,18 @@ func TestWebsocketSetEnabled(t *testing.T) {
 	_, err := s.WebsocketSetEnabled(t.Context(), &gctrpc.WebsocketSetEnabledRequest{Exchange: name, Enable: true})
 	assert.ErrorIs(t, err, common.ErrFunctionNotSupported, "WebsocketSetEnabled should return the exchange's websocket error")
 
+	t.Run("repeated disable corrects a stale saved flag", func(t *testing.T) {
+		t.Parallel()
+		s, name := newWebsocketTestServer(t, true)
+		cfg, err := s.Config.GetExchangeConfig(name)
+		require.NoError(t, err, "exchange configuration must exist")
+		cfg.Features = &config.FeaturesConfig{Enabled: config.FeaturesEnabledConfig{Websocket: true}}
+		resp, err := s.WebsocketSetEnabled(t.Context(), &gctrpc.WebsocketSetEnabledRequest{Exchange: name})
+		require.ErrorIs(t, err, websocket.ErrAlreadyDisabled, "the RPC must report the manager's refusal")
+		assert.Nil(t, resp, "a refused disable should have no success response")
+		assert.False(t, cfg.Features.Enabled.Websocket, "the saved flag should reflect the disabled manager")
+	})
+
 	for _, tc := range []struct {
 		name             string
 		connectErr       error

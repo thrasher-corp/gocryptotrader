@@ -2549,11 +2549,10 @@ func (s *RPCServer) WebsocketSetEnabled(ctx context.Context, r *gctrpc.Websocket
 		return nil, err
 	}
 
+	// Enable can start the manager even when the connection or subscription fails.
+	defer func() { exchCfg.Features.Enabled.Websocket = w.IsEnabled() }()
 	if r.Enable {
-		err := w.Enable(context.WithoutCancel(ctx))
-		// Enable starts the manager even when a connection or subscription attempt returns an error.
-		exchCfg.Features.Enabled.Websocket = w.IsEnabled()
-		if err != nil {
+		if err := w.Enable(context.WithoutCancel(ctx)); err != nil {
 			return nil, err
 		}
 		return &gctrpc.GenericResponse{Status: MsgStatusSuccess, Data: "websocket enabled"}, nil
@@ -2562,7 +2561,6 @@ func (s *RPCServer) WebsocketSetEnabled(ctx context.Context, r *gctrpc.Websocket
 	if err := w.Disable(); err != nil {
 		return nil, err
 	}
-	exchCfg.Features.Enabled.Websocket = false
 	return &gctrpc.GenericResponse{Status: MsgStatusSuccess, Data: "websocket disabled"}, nil
 }
 
