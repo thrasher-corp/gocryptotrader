@@ -14,6 +14,7 @@ import (
 	gws "github.com/gorilla/websocket"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/thrasher-corp/gocryptotrader/config"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchange/websocket"
@@ -234,13 +235,12 @@ func TestDialWebsocket(t *testing.T) {
 		}))
 		server.Start()
 		ex := new(Exchange)
-		require.NoError(t, testexch.Setup(ex), "Setup must succeed")
 		websocketURL := "ws" + strings.TrimPrefix(server.URL, "http")
-		ex.Config.API.Endpoints[exchange.WebsocketSpot.String()] = websocketURL
-		ex.Config.Features.Enabled.Websocket = true
-		ex.Config.ConnectionMonitorDelay = time.Hour
-		ex.Websocket = websocket.NewManager()
-		require.NoError(t, ex.Setup(ex.Config), "Setup must retain the custom endpoint")
+		require.NoError(t, testexch.SetupWithConfig(ex, func(cfg *config.Exchange) {
+			cfg.API.Endpoints = map[string]string{exchange.WebsocketSpot.String(): websocketURL}
+			cfg.Features.Enabled.Websocket = true
+			cfg.ConnectionMonitorDelay = time.Hour
+		}), "exchange must use the test websocket")
 		ex.Features.Subscriptions = subscription.List{{Enabled: true, Asset: asset.Spot, Channel: subscription.TickerChannel, Interval: kline.ThirtyMin}}
 		t.Cleanup(func() { _ = ex.Websocket.Disable(); _ = ex.Websocket.Shutdown() })
 		for i := range 2 {
@@ -277,7 +277,6 @@ func TestDialWebsocket(t *testing.T) {
 		}
 		pair := currency.NewPairWithDelimiter("XLM", "KRW", "_")
 		var dials, updates atomic.Int32
-		sockets := make(chan *gws.Conn, 2)
 		server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if !gws.IsWebSocketUpgrade(r) {
 				assert.Equal(t, "/public/orderbook/XLM_KRW", r.URL.Path, "server should be asked for the pair's order book")
@@ -290,8 +289,7 @@ func TestDialWebsocket(t *testing.T) {
 			if !assert.NoError(t, err, "server should upgrade the connection") {
 				return
 			}
-			defer func() { _ = conn.Close() }()
-			defer context.AfterFunc(t.Context(), func() { _ = conn.Close() })()
+			defer conn.Close()
 			dials.Add(1)
 			for {
 				_, payload, err := conn.ReadMessage()
@@ -300,28 +298,22 @@ func TestDialWebsocket(t *testing.T) {
 				}
 				var subscribeRequest WsSubscribe
 				if json.Unmarshal(payload, &subscribeRequest) == nil && subscribeRequest.Type == "orderbookdepth" && currency.Pairs(subscribeRequest.Symbols).Contains(pair, true) {
-					break
-				}
-			}
-			select {
-			case sockets <- conn:
-			case <-t.Context().Done():
-				return
-			}
-			for {
-				if _, _, err := conn.ReadMessage(); err != nil {
-					return
+					updates.Add(1)
+					if !assert.NoError(t, conn.WriteMessage(gws.TextMessage, wsOrderbookResp), "server should send the order book update") {
+						return
+					}
 				}
 			}
 		}))
 		server.Start()
 		ex := new(Exchange)
-		require.NoError(t, testexch.Setup(ex), "Setup must succeed")
-		ex.Config.API.Endpoints[exchange.RestSpot.String()] = server.URL
-		ex.Config.API.Endpoints[exchange.WebsocketSpot.String()] = "ws" + strings.TrimPrefix(server.URL, "http")
-		ex.Config.Features.Enabled.Websocket = false
-		ex.Websocket = websocket.NewManager()
-		require.NoError(t, ex.Setup(ex.Config), "Setup must retain the custom endpoints")
+		require.NoError(t, testexch.SetupWithConfig(ex, func(cfg *config.Exchange) {
+			cfg.API.Endpoints = map[string]string{
+				exchange.RestSpot.String():      server.URL,
+				exchange.WebsocketSpot.String(): "ws" + strings.TrimPrefix(server.URL, "http"),
+			}
+			cfg.Features.Enabled.Websocket = false
+		}), "exchange must use the test REST and websocket endpoints")
 		ex.Name = t.Name()
 		require.NoError(t, ex.CurrencyPairs.StorePairs(asset.Spot, currency.Pairs{pair}, true), "order book pair must be enabled")
 		t.Cleanup(func() {
@@ -337,14 +329,6 @@ func TestDialWebsocket(t *testing.T) {
 		} {
 			ex.Features.Subscriptions = dial.subscriptions
 			require.NoError(t, ex.Websocket.Enable(t.Context()), "enabling the manager must dial the configured websocket")
-			var conn *gws.Conn
-			select {
-			case conn = <-sockets:
-			case <-time.After(5 * time.Second):
-				t.Fatal("order book subscription must reach server")
-			}
-			updates.Add(1)
-			require.NoError(t, conn.WriteMessage(gws.TextMessage, wsOrderbookResp), "server must send the order book update")
 			assert.Eventuallyf(t, func() bool {
 				book, err := ex.Websocket.Orderbook.GetOrderbook(pair, asset.Spot)
 				return err == nil && len(book.Bids) != 0 && book.Bids[0].Price == dial.bid
