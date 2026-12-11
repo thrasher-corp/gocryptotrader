@@ -634,7 +634,7 @@ func (m *Manager) repackStaticConnections(ctx context.Context, ws *websocket, de
 		retiring = append(retiring, held...)
 	}
 	// A subscriber can stop at the first acknowledgement that doesn't come, so the live channels go first.
-	pending := append(slices.Clone(retiring), ws.subscriptions.Missing(desired)...)
+	pending := slices.Concat(retiring, ws.subscriptions.Missing(desired))
 	slots := len(underfilled)
 	if ws.repackPending {
 		slots++ // The previous attempt already released one slot.
