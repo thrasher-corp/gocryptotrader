@@ -1602,7 +1602,7 @@ func (m *Manager) abandonAuthenticationRecovery(ctx context.Context) error {
 // awaitingAuthentication includes both a refused socket login and a private setup retrying signed subscriptions.
 // The caller holds the manager lock protecting pendingAuthentication.
 func (ws *websocket) awaitingAuthentication(conn Connection) bool {
-	return ws.pendingAuthentication[conn] || (ws.setup != nil && ws.setup.Authenticated && ws.setup.Authenticate == nil && ws.retryAuthentication.Load())
+	return ws.pendingAuthentication[conn] || (ws.setup.Authenticated && ws.setup.Authenticate == nil && ws.retryAuthentication.Load())
 }
 
 // sweepClosedConnections removes closed sockets awaiting authentication and reports whether any other tracked socket has

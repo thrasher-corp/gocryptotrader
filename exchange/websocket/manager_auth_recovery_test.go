@@ -1159,7 +1159,7 @@ func TestAwaitingAuthentication(t *testing.T) {
 func TestSweepClosedConnections(t *testing.T) {
 	t.Parallel()
 	m := NewManager()
-	ws := &websocket{subscriptions: subscription.NewStore()}
+	ws := &websocket{setup: &ConnectionSetup{}, subscriptions: subscription.NewStore()}
 	m.connectionManager = []*websocket{ws}
 	pending := &connection{subscriptions: subscription.NewStore()}
 	healthy := &connection{}
