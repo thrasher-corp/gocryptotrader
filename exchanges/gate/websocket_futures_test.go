@@ -1067,16 +1067,54 @@ func TestCacheFuturesUserID(t *testing.T) {
 		t.Parallel()
 		ex := newRoutedExchange(t, nil)
 		key := futuresUserIDKey("key", currency.USDT)
-		for _, delay := range []time.Duration{2, 4, 8, 16, 32, 60, 60} {
+		for _, seconds := range []int{2, 4, 8, 16, 32, 60, 60} {
 			start := time.Now()
 			require.ErrorIs(t, ex.cacheFuturesUserID(t.Context(), "key", currency.USDT), request.ErrBadStatus, "an eligible lookup must reach the venue")
 			entry := ex.futuresUserIDs[key]
-			assert.Equal(t, delay*time.Second, entry.retryDelay, "retry delay should double to its cap")
+			assert.Equal(t, time.Duration(seconds)*time.Second, entry.retryDelay, "retry delay should double to its cap")
 			assert.False(t, entry.retryAt.Before(start.Add(entry.retryDelay)), "the retry should allow the full delay")
 			require.ErrorIs(t, ex.cacheFuturesUserID(t.Context(), "key", currency.USDT), websocket.ErrSubscriptionDeferred, "a lookup inside the delay must be deferred")
 			entry.retryAt = time.Time{}
 			ex.futuresUserIDs[key] = entry
 		}
+	})
+
+	t.Run("a cancelled in-flight lookup can be retried immediately", func(t *testing.T) {
+		t.Parallel()
+		started := make(chan struct{})
+		var requests atomic.Int64
+		ex := newServedExchange(t, func(w http.ResponseWriter, r *http.Request) {
+			if requests.Add(1) == 1 {
+				close(started)
+				select {
+				case <-r.Context().Done():
+				case <-time.After(5 * time.Second):
+					t.Error("the first request should be cancelled")
+				}
+				return
+			}
+			_, err := w.Write([]byte(`{"user":20011}`))
+			assert.NoError(t, err, "the retry should receive an account ID")
+		})
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		done := make(chan error, 1)
+		go func() { done <- ex.cacheFuturesUserID(ctx, "mock-api-key", currency.USDT) }()
+		select {
+		case <-started:
+		case <-time.After(5 * time.Second):
+			require.FailNow(t, "the first request must reach the venue")
+		}
+		require.ErrorIs(t, ex.cacheFuturesUserID(t.Context(), "mock-api-key", currency.USDT), websocket.ErrSubscriptionDeferred, "an overlapping caller must defer")
+		cancel()
+		select {
+		case err := <-done:
+			require.ErrorIs(t, err, context.Canceled, "the original caller must receive its cancellation")
+		case <-time.After(5 * time.Second):
+			require.FailNow(t, "the cancelled request must return")
+		}
+		require.NoError(t, ex.cacheFuturesUserID(t.Context(), "mock-api-key", currency.USDT), "the next caller must be allowed to retry immediately")
+		assert.EqualValues(t, 2, requests.Load(), "only the first attempt and the retry should reach the venue")
 	})
 
 	t.Run("caches the account's user ID", func(t *testing.T) {
