@@ -13,6 +13,7 @@ import (
 	gws "github.com/gorilla/websocket"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
 	mockws "github.com/thrasher-corp/gocryptotrader/internal/testing/websocket"
 )
@@ -27,6 +28,7 @@ func TestAuthenticationRecoveryIntegration(t *testing.T) {
 		disableAfterFailure bool
 		permanent           bool
 		remoteClose         bool
+		signedSubscription  bool
 		removeChannels      bool
 		timerDriven         bool
 		mixedBatch          bool
@@ -47,6 +49,7 @@ func TestAuthenticationRecoveryIntegration(t *testing.T) {
 		{name: "request-only connection recovers", requestOnly: true},
 		{name: "monitor retries private login", timerDriven: true},
 		{name: "private refusal and remote close preserve public", remoteClose: true},
+		{name: "refused signed subscription and remote close preserve public", remoteClose: true, signedSubscription: true},
 		{name: "removed private channels stay removed", removeChannels: true},
 		{name: "private dial recovers", dialFailure: true},
 		{name: "mixed login recovers on public connection", mixed: true},
@@ -166,6 +169,15 @@ func TestAuthenticationRecoveryIntegration(t *testing.T) {
 				privateSetup.MessageFilter = "private"
 				privateSetup.Authenticated = true
 				privateSetup.Authenticate = authenticate
+				if tc.signedSubscription {
+					privateSetup.Authenticate = nil
+					privateSetup.Subscriber = func(ctx context.Context, conn Connection, subs subscription.List) error {
+						if privateDials.Load() == 1 {
+							return request.ErrAuthRequestFailed
+						}
+						return subscribe(ctx, conn, subs)
+					}
+				}
 				if tc.requestOnly {
 					privateSetup.Authenticated = false
 					privateSetup.SubscriptionsNotRequired = true
@@ -186,9 +198,16 @@ func TestAuthenticationRecoveryIntegration(t *testing.T) {
 				require.NoError(t, manager.SetupNewConnection(&privateSetup), "private registration must succeed")
 			}
 			err := manager.Connect(t.Context())
-			if tc.disabled {
+			switch {
+			case tc.disabled:
 				require.NoError(t, err, "public connection must succeed with auth disabled")
-			} else {
+			case tc.signedSubscription:
+				require.ErrorIs(t, err, request.ErrAuthRequestFailed, "the refused signature must remain visible")
+				private, err := manager.GetConnection("private")
+				require.NoError(t, err, "private socket must still be tracked")
+				require.NoError(t, private.SendRawMessage(t.Context(), 0, gws.TextMessage, []byte("close")), "venue must receive the close trigger")
+				require.Eventually(t, func() bool { return len(manager.ReadMessageErrors) > 0 }, time.Second, time.Millisecond, "remote close must reach the connection monitor")
+			default:
 				require.ErrorIs(t, err, errDastardlyReason, "initial attempt must expose private failure")
 			}
 			if tc.mixedBatch {
@@ -1108,6 +1127,31 @@ func TestRetryAuthentication(t *testing.T) {
 			err := m.retryAuthentication(t.Context())
 			require.ErrorIs(t, err, errDastardlyReason, "retry must preserve the first setup's generation error")
 			assert.ErrorIs(t, err, errFailedToAuthenticate, "retry should report the disabled login on the next setup")
+		})
+	}
+}
+
+func TestAwaitingAuthentication(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name                                string
+		private, login, queued, retry, want bool
+	}{
+		{name: "refused login on this socket", login: true, queued: true, retry: true, want: true},
+		{name: "refused login on another socket", private: true, login: true, retry: true},
+		{name: "private signed subscriptions pending", private: true, retry: true, want: true},
+		{name: "private subscriptions recovered", private: true},
+		{name: "public socket", retry: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			conn := &connection{}
+			ws := &websocket{setup: &ConnectionSetup{Authenticated: tc.private}, pendingAuthentication: map[Connection]bool{conn: tc.queued}}
+			if tc.login {
+				ws.setup.Authenticate = func(context.Context, Connection) error { return nil }
+			}
+			ws.retryAuthentication.Store(tc.retry)
+			assert.Equal(t, tc.want, ws.awaitingAuthentication(conn), "only sockets awaiting authentication should be recovered independently")
 		})
 	}
 }

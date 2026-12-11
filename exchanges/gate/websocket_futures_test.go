@@ -22,6 +22,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
 	"github.com/thrasher-corp/gocryptotrader/exchange/websocket"
+	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/fill"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/futures"
@@ -73,6 +74,46 @@ func TestProcessFuturesTickers(t *testing.T) {
 
 func TestGenerateFuturesPayload(t *testing.T) {
 	t.Parallel()
+
+	t.Run("managed account subscriptions use the signing credential at send time", func(t *testing.T) {
+		t.Parallel()
+		ex := new(Exchange)
+		require.NoError(t, testexch.Setup(ex), "exchange setup must succeed")
+		ex.API.AuthenticatedWebsocketSupport = true
+		ex.Websocket.SetAuthenticatedWebsocketSupport(true)
+		ex.SetCredentials(&accounts.Credentials{Key: "configured", Secret: "secret"})
+		ex.futuresUserIDs = map[futuresAccountKey]futuresUserIDEntry{{"configured", currency.USDT}: {id: "20011"}, {"override", currency.USDT}: {id: "20012"}}
+		subs, err := ex.generateFuturesSubscriptions(t.Context(), asset.USDTMarginedFutures, accountFuturesSubscriptions)
+		require.NoError(t, err, "account subscriptions must generate")
+		for _, event := range []string{subscribeEvent, unsubscribeEvent} {
+			ctx := accounts.DeployCredentialsToContext(t.Context(), &accounts.Credentials{Key: "override", Secret: "secret"})
+			requests, err := ex.generateFuturesPayload(ctx, event, subs)
+			require.NoError(t, err, "signed payloads must generate")
+			require.Len(t, requests, 7, "all seven channels must produce requests")
+			for _, req := range requests {
+				want := []string{"20012", allFuturesContracts}
+				if req.Channel == futuresBalancesChannel {
+					want = want[:1]
+				}
+				assert.Equal(t, want, req.Payload, "the ID should match the credential signing the request")
+				require.NotNil(t, req.Auth, "account requests must be signed")
+				assert.Equal(t, "override", req.Auth.Key, "the request should use the context credential")
+			}
+		}
+		missing := accounts.DeployCredentialsToContext(t.Context(), &accounts.Credentials{Key: "cold", Secret: "secret"})
+		_, err = ex.generateFuturesPayload(missing, subscribeEvent, subs)
+		require.ErrorIs(t, err, errFuturesUserIDPending, "a different key must never borrow a cached ID")
+		ex.Websocket.SetAuthenticatedWebsocketSupport(false)
+		_, err = ex.generateFuturesPayload(t.Context(), subscribeEvent, subs)
+		require.ErrorIs(t, err, exchange.ErrAuthenticationSupportNotEnabled, "withdrawn permission must prevent new subscriptions")
+		cancel, err := ex.generateFuturesPayload(t.Context(), unsubscribeEvent, subs)
+		require.NoError(t, err, "withdrawal must allow signed cancellation of existing subscriptions")
+		require.Len(t, cancel, len(subs), "every channel must have a cancellation")
+		for _, req := range cancel {
+			require.NotNil(t, req.Auth, "the cancellation must be signed")
+			assert.Equal(t, "configured", req.Auth.Key, "cancellation should use the signing credential")
+		}
+	})
 
 	t.Run("empty channels", func(t *testing.T) {
 		t.Parallel()
@@ -709,7 +750,7 @@ func TestGenerateFuturesDefaultSubscriptions(t *testing.T) {
 		ex.SetCredentials(&accounts.Credentials{Key: "key", Secret: "secret"})
 		ex.Websocket.SetAuthenticatedWebsocketSupport(true)
 
-		err := ex.cacheFuturesUserID(t.Context(), "key", currency.USDT)
+		err := ex.cacheFuturesUserID(t.Context(), currency.USDT, fetchBeforeConnect)
 		require.NoError(t, err, "Initial account lookup must populate the futures user ID cache")
 		subs, err := ex.GenerateFuturesDefaultSubscriptions(t.Context(), asset.USDTMarginedFutures)
 		require.NoError(t, err, "Subscription generation must reuse the matching cached user ID")
@@ -861,7 +902,7 @@ func TestGenerateFuturesDefaultSubscriptions(t *testing.T) {
 	e.API.AuthenticatedWebsocketSupport = true
 	e.SetCredentials(&accounts.Credentials{Key: "key", Secret: "secret"})
 	e.Websocket.SetAuthenticatedWebsocketSupport(true)
-	e.setFuturesUserID("key", currency.USDT, "20011")
+	e.futuresUserIDs = map[futuresAccountKey]futuresUserIDEntry{{"key", currency.USDT}: {id: "20011"}}
 	continueBootstrap, err := e.Bootstrap(t.Context())
 	require.NoError(t, err, "Bootstrap must not error")
 	assert.True(t, continueBootstrap, "Bootstrap should continue with common startup actions")
@@ -993,7 +1034,11 @@ func TestPreConnectWiring(t *testing.T) {
 	assert.Empty(t, ex.getFuturesUserID("key", currency.USDT), "a failed lookup should leave the cache cold")
 
 	healthy.Store(true)
-	require.Error(t, ex.Websocket.Connect(t.Context()), "Connect must fail against the rejecting mock")
+	require.Error(t, ex.Websocket.Connect(t.Context()), "the mock must still reject the websocket upgrade")
+	assert.EqualValues(t, 2, accountRequests.Load(), "a reconnect during backoff should not repeat account requests")
+	require.Eventually(t, func() bool {
+		return ex.Websocket.Connect(t.Context()) != nil && ex.getFuturesUserID("key", currency.USDT) != "" && ex.getFuturesUserID("key", currency.BTC) != ""
+	}, 5*time.Second, 100*time.Millisecond, "a reconnect after backoff must populate the cache")
 	assert.Equal(t, int64(4), accountRequests.Load(), "a later connection attempt should retry the failed lookup")
 	assert.Equal(t, "20011", ex.getFuturesUserID("key", currency.USDT), "a successful retry should populate the cache")
 
@@ -1033,12 +1078,74 @@ func TestPrepareFuturesUserIDs(t *testing.T) {
 func TestCacheFuturesUserID(t *testing.T) {
 	t.Parallel()
 
+	t.Run("concurrent recovery and preparation share only the same credential and settlement", func(t *testing.T) {
+		t.Parallel()
+		var requests atomic.Int64
+		entered, release := make(chan struct{}, 1), make(chan struct{})
+		ex := newServedExchange(t, func(w http.ResponseWriter, r *http.Request) {
+			requests.Add(1)
+			id := "11"
+			switch {
+			case r.Header.Get("KEY") == "second":
+				id = "22"
+			case strings.Contains(r.URL.Path, "/btc/"):
+				id = "33"
+			default:
+				select {
+				case entered <- struct{}{}:
+				default:
+				}
+				select {
+				case <-release:
+				case <-r.Context().Done():
+					return
+				case <-time.After(5 * time.Second):
+					t.Error("timed out waiting to release the account response")
+					return
+				}
+			}
+			_, err := fmt.Fprintf(w, `{"user":%s}`, id)
+			assert.NoError(t, err, "writing the account should succeed")
+		})
+		ctx, cancel := context.WithCancel(t.Context())
+		t.Cleanup(func() {
+			cancel()
+			done := make(chan struct{})
+			go func() { ex.Websocket.Wg.Wait(); close(done) }()
+			select {
+			case <-done:
+			case <-time.After(3 * time.Second):
+				t.Error("account fetch did not finish")
+			}
+		})
+		require.ErrorIs(t, ex.cacheFuturesUserID(ctx, currency.USDT, fetchInBackground), errFuturesUserIDPending, "the private connector must return while the request is in flight")
+		select {
+		case <-entered:
+		case <-time.After(3 * time.Second):
+			t.Fatal("the first account request did not arrive")
+		}
+		for _, mode := range []futuresUserIDFetchMode{fetchInBackground, fetchBeforeConnect} {
+			assert.ErrorIs(t, ex.cacheFuturesUserID(ctx, currency.USDT, mode), errFuturesUserIDPending, "concurrent callers should leave the existing fetch in charge")
+		}
+		require.NoError(t, ex.cacheFuturesUserID(ctx, currency.BTC, fetchBeforeConnect), "BTC must progress while USDT is waiting")
+		// The same API key can be overridden by a caller; use that caller's actual credentials for the lookup.
+		other := accounts.DeployCredentialsToContext(ctx, &accounts.Credentials{Key: "second", Secret: "secret"})
+		require.NoError(t, ex.cacheFuturesUserID(other, currency.USDT, fetchBeforeConnect), "another key must progress independently")
+		ex.SetCredentials(&accounts.Credentials{Key: "second", Secret: "secret"})
+		close(release)
+		require.Eventually(t, func() bool { return ex.getFuturesUserID("mock-api-key", currency.USDT) == "11" }, 3*time.Second, time.Millisecond, "the outstanding request must complete for the original key")
+		assert.Equal(t, "33", ex.getFuturesUserID("mock-api-key", currency.BTC), "BTC should have its own cached ID")
+		assert.Equal(t, "22", ex.getFuturesUserID("second", currency.USDT), "the context credential should have its own cached ID")
+		require.NoError(t, ex.cacheFuturesUserID(ctx, currency.USDT, fetchInBackground), "a warm cache must be ready immediately")
+		assert.EqualValues(t, 3, requests.Load(), "only one lookup should be made per key and settlement")
+	})
+
 	t.Run("caches the account's user ID", func(t *testing.T) {
 		t.Parallel()
 		ex := newRoutedExchange(t, map[string]string{"/api/v4/futures/usdt/accounts": `{"user":20011}`})
-		require.NoError(t, ex.cacheFuturesUserID(t.Context(), "key", currency.USDT), "cacheFuturesUserID must not error")
-		assert.Equal(t, "20011", ex.getFuturesUserID("key", currency.USDT), "cacheFuturesUserID should cache the user ID for the credential and settlement currency")
-		assert.Empty(t, ex.getFuturesUserID("key", currency.BTC), "cacheFuturesUserID should not cache the user ID for another settlement currency")
+		require.NoError(t, ex.cacheFuturesUserID(t.Context(), currency.USDT, fetchBeforeConnect), "cacheFuturesUserID must not error")
+		assert.Equal(t, "20011", ex.getFuturesUserID("mock-api-key", currency.USDT), "cacheFuturesUserID should cache the user ID for the credential and settlement currency")
+		assert.Empty(t, ex.getFuturesUserID("mock-api-key", currency.BTC), "cacheFuturesUserID should not cache the user ID for another settlement currency")
 		assert.Empty(t, ex.getFuturesUserID("rotated-key", currency.USDT), "cacheFuturesUserID should not cache the user ID for another credential")
 	})
 
@@ -1052,34 +1159,38 @@ func TestCacheFuturesUserID(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			ex := newRoutedExchange(t, map[string]string{"/api/v4/futures/usdt/accounts": tc.reply})
-			assert.ErrorContains(t, ex.cacheFuturesUserID(t.Context(), "key", currency.USDT), "futures account user ID missing for USDT", "cacheFuturesUserID should refuse an account without a user ID")
-			assert.Empty(t, ex.getFuturesUserID("key", currency.USDT), "cacheFuturesUserID should leave the cache cold")
+			err := ex.cacheFuturesUserID(t.Context(), currency.USDT, fetchBeforeConnect)
+			require.ErrorIs(t, err, errUserIDRequired, "an account without a user ID must be refused")
+			assert.ErrorContains(t, err, "USDT", "the error should identify the affected settlement")
+			assert.Empty(t, ex.getFuturesUserID("mock-api-key", currency.USDT), "cacheFuturesUserID should leave the cache cold")
 		})
 	}
 
 	t.Run("failed lookup", func(t *testing.T) {
 		t.Parallel()
 		ex := newRoutedExchange(t, nil)
-		assert.ErrorIs(t, ex.cacheFuturesUserID(t.Context(), "key", currency.USDT), request.ErrBadStatus, "cacheFuturesUserID should return the failed lookup")
-		assert.Empty(t, ex.getFuturesUserID("key", currency.USDT), "cacheFuturesUserID should leave the cache cold")
+		assert.ErrorIs(t, ex.cacheFuturesUserID(t.Context(), currency.USDT, fetchBeforeConnect), request.ErrBadStatus, "cacheFuturesUserID should return the failed lookup")
+		assert.Empty(t, ex.getFuturesUserID("mock-api-key", currency.USDT), "cacheFuturesUserID should leave the cache cold")
 	})
 
 	t.Run("empty settlement currency", func(t *testing.T) {
 		t.Parallel()
 		ex := newRoutedExchange(t, nil)
-		assert.ErrorIs(t, ex.cacheFuturesUserID(t.Context(), "key", currency.EMPTYCODE), currency.ErrCurrencyCodeEmpty, "cacheFuturesUserID should refuse an empty settlement currency")
+		assert.ErrorIs(t, ex.cacheFuturesUserID(t.Context(), currency.EMPTYCODE, fetchBeforeConnect), currency.ErrCurrencyCodeEmpty, "cacheFuturesUserID should refuse an empty settlement currency")
 	})
 
 	t.Run("account from the API", func(t *testing.T) {
 		t.Parallel()
 		ex := newIsolatedExchange(t)
 		sharedtestvalues.SkipTestIfCredentialsUnset(t, ex)
-		require.NoError(t, ex.cacheFuturesUserID(t.Context(), "key", currency.USDT), "cacheFuturesUserID must not error")
+		creds, err := ex.GetCredentials(t.Context())
+		require.NoError(t, err, "account credentials must be available")
+		require.NoError(t, ex.cacheFuturesUserID(t.Context(), currency.USDT, fetchBeforeConnect), "cacheFuturesUserID must not error")
 		if mockTests {
-			assert.Equal(t, "1666", ex.getFuturesUserID("key", currency.USDT), "cacheFuturesUserID should cache the recorded account's user ID")
+			assert.Equal(t, "1666", ex.getFuturesUserID(creds.Key, currency.USDT), "cacheFuturesUserID should cache the recorded account's user ID")
 			return
 		}
-		assert.NotEmpty(t, ex.getFuturesUserID("key", currency.USDT), "cacheFuturesUserID should cache the account's user ID")
+		assert.NotEmpty(t, ex.getFuturesUserID(creds.Key, currency.USDT), "cacheFuturesUserID should cache the account's user ID")
 	})
 }
 

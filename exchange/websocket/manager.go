@@ -925,7 +925,7 @@ func (m *Manager) createConnectAndSubscribe(ctx context.Context, ws *websocket, 
 		}
 		return authenticationError
 	}
-	if err := ws.setup.Subscriber(ctx, conn, subs); err != nil {
+	if err := ws.subscribe(ctx, conn, subs); err != nil {
 		return common.AppendError(authenticationError, common.AppendError(fmt.Errorf("%w: %w", ErrSubscriptionFailure, err), recordConnectionSubscriptions(conn.Subscriptions(), ws.subscriptions, subs)))
 	}
 	if missing := ws.subscriptions.Missing(subs); len(missing) > 0 {
@@ -1384,7 +1384,7 @@ func (m *Manager) observeConnection(ctx context.Context, t *time.Timer) (exit bo
 					if conn.Subscriptions() != readError.subscriptions {
 						continue
 					}
-					staleAuthenticationFault = ws.pendingAuthentication[conn]
+					staleAuthenticationFault = ws.awaitingAuthentication(conn)
 					if staleAuthenticationFault {
 						err = common.AppendError(err, m.removeFailedAuthenticationConnection(ctx, ws, conn, err))
 					}
@@ -1599,7 +1599,13 @@ func (m *Manager) abandonAuthenticationRecovery(ctx context.Context) error {
 	return errs
 }
 
-// sweepClosedConnections removes closed sockets whose login is pending and reports whether any other tracked socket has
+// awaitingAuthentication includes both a refused socket login and a private setup retrying signed subscriptions.
+// The caller holds the manager lock protecting pendingAuthentication.
+func (ws *websocket) awaitingAuthentication(conn Connection) bool {
+	return ws.pendingAuthentication[conn] || (ws.setup != nil && ws.setup.Authenticated && ws.setup.Authenticate == nil && ws.retryAuthentication.Load())
+}
+
+// sweepClosedConnections removes closed sockets awaiting authentication and reports whether any other tracked socket has
 // closed. The fault channel holds one error, so faults from sockets closing while one is queued are dropped.
 func (m *Manager) sweepClosedConnections(ctx context.Context) (closed bool, err error) {
 	for _, ws := range m.snapshotConnectionManager() {
@@ -1607,7 +1613,7 @@ func (m *Manager) sweepClosedConnections(ctx context.Context) (closed bool, err 
 			if c, ok := conn.(*connection); !ok || c.IsConnected() {
 				continue
 			}
-			if ws.pendingAuthentication[conn] {
+			if ws.awaitingAuthentication(conn) {
 				err = common.AppendError(err, m.removeFailedAuthenticationConnection(ctx, ws, conn, errConnectionFault))
 				continue
 			}

@@ -15,9 +15,40 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
 	mockws "github.com/thrasher-corp/gocryptotrader/internal/testing/websocket"
 )
+
+func TestSubscribe(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name                  string
+		private, login, retry bool
+		err                   error
+	}{
+		{name: "signed subscription refused", private: true, err: request.ErrAuthRequestFailed, retry: true},
+		{name: "invalid subscription", private: true, err: subscription.ErrDuplicate},
+		{name: "private setup with a separate login", private: true, login: true, err: request.ErrAuthRequestFailed},
+		{name: "public setup", err: request.ErrAuthRequestFailed},
+		{name: "signed subscription accepted", private: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ws := &websocket{setup: &ConnectionSetup{
+				Authenticated: tc.private,
+				Subscriber:    func(context.Context, Connection, subscription.List) error { return tc.err },
+			}}
+			if tc.login {
+				ws.setup.Authenticate = func(context.Context, Connection) error { return nil }
+			}
+			err := ws.subscribe(t.Context(), nil, nil)
+			assert.ErrorIs(t, err, tc.err, "the original subscription result should be preserved")
+			assert.Equal(t, tc.retry, errors.Is(err, errFailedToAuthenticate), "only a refused signed subscription should be an authentication failure")
+			assert.Equal(t, tc.retry, ws.retryAuthentication.Load(), "only the refused private setup should be scheduled for retry")
+		})
+	}
+}
 
 func TestSubscribeUnsubscribe(t *testing.T) {
 	t.Parallel()
@@ -907,6 +938,54 @@ func TestFlushChannels(t *testing.T) {
 				assert.NotNil(t, manager.GetSubscription(&subscription.Subscription{Channel: "orders"}), "private subscription should return once support is re-enabled")
 			})
 		}
+	})
+
+	t.Run("re-enabling private sockets schedules each refused connection", func(t *testing.T) {
+		t.Parallel()
+		server, dialer := mockws.NewTestServer(t, mockws.CurryWsMockUpgrader(t, mockws.EchoHandler))
+		m := newHandDrivenRecoveryManager(t)
+		m.SetAuthenticatedWebsocketSupport(false)
+		var refuse atomic.Bool
+		refuse.Store(true)
+		for _, channel := range []string{"ticker", "orders", "fills"} {
+			private := channel != "ticker"
+			require.NoError(t, m.SetupNewConnection(&ConnectionSetup{
+				URL:           "ws" + server.URL[len("http"):],
+				MessageFilter: channel,
+				Authenticated: private,
+				Connector: func(ctx context.Context, conn Connection) error {
+					if private && refuse.Load() {
+						return errDastardlyReason
+					}
+					return conn.Dial(ctx, dialer, nil, nil)
+				},
+				GenerateSubscriptions: func(context.Context) (subscription.List, error) {
+					return subscription.List{{Channel: channel, Authenticated: private}}, nil
+				},
+				Subscriber: func(_ context.Context, conn Connection, subs subscription.List) error {
+					return m.AddSuccessfulSubscriptions(conn, subs...)
+				},
+				Unsubscriber: func(_ context.Context, conn Connection, subs subscription.List) error {
+					return m.RemoveSubscriptions(conn, subs...)
+				},
+				Handler: func(context.Context, Connection, []byte) error { return nil },
+			}), "each setup must be registered")
+		}
+		require.NoError(t, m.Connect(t.Context()), "the public connection must start with private support disabled")
+		public, err := m.GetConnection("ticker")
+		require.NoError(t, err, "the public socket must exist")
+		m.SetAuthenticatedWebsocketSupport(true)
+		err = m.FlushChannels(t.Context())
+		require.ErrorIs(t, err, ErrNotConnected, "flush must report the refused private dial")
+		assert.NotErrorIs(t, err, errFailedToAuthenticate, "a refused dial should retain its error classification")
+		refuse.Store(false)
+		require.NoError(t, m.retryAuthentication(t.Context()), "a single retry must restore both enabled private setups")
+		for _, channel := range []string{"orders", "fills"} {
+			assert.NotNil(t, m.GetSubscription(&subscription.Subscription{Channel: channel}), "each private setup should recover")
+		}
+		current, err := m.GetConnection("ticker")
+		require.NoError(t, err, "the public socket must still exist")
+		assert.Same(t, public, current, "the public socket should stay connected")
 	})
 
 	t.Run("failed public refresh still releases later private sockets", func(t *testing.T) {

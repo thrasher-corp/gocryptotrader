@@ -15,6 +15,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
 	"github.com/thrasher-corp/gocryptotrader/exchange/websocket"
+	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/fill"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/futures"
@@ -24,7 +25,6 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/ticker"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/trade"
-	"github.com/thrasher-corp/gocryptotrader/log"
 )
 
 const (
@@ -78,7 +78,6 @@ const (
 	contractPayloadOverrideParam = "contractPayloadOverride"
 	omitContractParam            = "omitContract"
 	requiresUserPlaceholderParam = "requiresUserPlaceholder"
-	invalidUserID                = "invalidUserID"
 )
 
 // WebsocketFuturesConnect initiates a websocket connection for a perpetual futures asset
@@ -97,76 +96,104 @@ func (e *Exchange) WebsocketFuturesConnect(ctx context.Context, conn websocket.C
 	return nil
 }
 
-// prepareFuturesUserIDs warms the credential and settlement-scoped account ID cache used by
-// authenticated futures subscriptions. Bootstrap calls it eagerly and websocket pre-connect
-// calls it outside the manager lock, allowing a later reconnect to retry failed lookups without
-// putting REST requests in subscription generation. A failed lookup leaves the cache cold so
-// generation can retain public and user-ID-independent channels.
-func (e *Exchange) prepareFuturesUserIDs(ctx context.Context) {
-	if !e.Websocket.IsEnabled() || !e.Websocket.CanAttemptAuthentication() {
-		return
-	}
-	creds, err := e.GetCredentials(ctx)
-	if err != nil {
-		e.Websocket.SetCanUseAuthenticatedEndpoints(false)
-		return
-	}
-
-	for _, a := range []asset.Item{asset.USDTMarginedFutures, asset.CoinMarginedFutures} {
-		pairs, err := e.GetEnabledPairs(a)
-		if err != nil || len(pairs) == 0 {
-			continue
-		}
-		settlementCurrency, err := getSettlementCurrency(currency.EMPTYPAIR, a)
-		if err != nil || e.getFuturesUserID(creds.Key, settlementCurrency) != "" {
-			continue
-		}
-		if err := e.cacheFuturesUserID(ctx, creds.Key, settlementCurrency); err != nil {
-			log.Errorf(log.ExchangeSys, "%s: error preparing futures account user ID: %v", e.Name, err)
-		}
-	}
-}
-
 // GenerateFuturesDefaultSubscriptions returns default subscriptions information.
 // TODO: Update to use the new subscription template system
 func (e *Exchange) GenerateFuturesDefaultSubscriptions(ctx context.Context, a asset.Item) (subscription.List, error) {
+	return e.generateFuturesSubscriptions(ctx, a, allFuturesSubscriptions)
+}
+
+type futuresSubscriptionGroup uint8
+
+const (
+	allFuturesSubscriptions    futuresSubscriptionGroup = iota
+	marketFuturesSubscriptions                          // Also serves the two signed channels that need no account ID.
+	accountFuturesSubscriptions
+)
+
+func (e *Exchange) generateFuturesSubscriptions(ctx context.Context, a asset.Item, group futuresSubscriptionGroup) (subscription.List, error) {
 	if a != asset.USDTMarginedFutures && a != asset.CoinMarginedFutures {
 		return nil, fmt.Errorf("%w: %s", asset.ErrNotSupported, a)
 	}
+	pairs, err := e.GetEnabledPairs(a)
+	if errors.Is(err, asset.ErrNotEnabled) {
+		return nil, nil
+	}
+	if err != nil || len(pairs) == 0 {
+		return nil, err
+	}
 
+	var subs subscription.List
+	if group != accountFuturesSubscriptions {
+		subs, err = e.futuresMarketDataSubscriptions(a, pairs)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if !e.Websocket.CanGenerateAuthenticatedSubscriptions() {
+		return subs, nil
+	}
+	// The public generator exposes ready-to-send subscriptions. The managed account setup
+	// must also declare its channels while the ID is missing so the monitor can retry it.
+	var userID string
+	if group != accountFuturesSubscriptions {
+		creds, err := e.GetCredentials(ctx)
+		if err != nil {
+			e.Websocket.SetCanUseAuthenticatedEndpoints(false)
+			return subs, nil //nolint:nilerr // Missing credentials leave the public feeds available.
+		}
+		if group == allFuturesSubscriptions {
+			settle, err := getSettlementCurrency(currency.EMPTYPAIR, a)
+			if err != nil {
+				return nil, err
+			}
+			userID = e.getFuturesUserID(creds.Key, settle)
+		}
+	}
+	if group == accountFuturesSubscriptions || userID != "" {
+		for _, channel := range []string{
+			futuresOrdersChannel, futuresUserTradesChannel, futuresLiquidatesChannel,
+			futuresAutoDeleveragesChannel, futuresAutoPositionCloseChannel, futuresBalancesChannel, futuresReduceRiskLimitsChannel,
+		} {
+			params := map[string]any{"user": userID}
+			if channel == futuresBalancesChannel {
+				params[omitContractParam] = true
+			} else {
+				params[contractPayloadOverrideParam] = allFuturesContracts
+			}
+			subs = append(subs, &subscription.Subscription{
+				Channel:       channel,
+				Pairs:         pairs[:1],
+				Asset:         a,
+				Params:        params,
+				Authenticated: group == accountFuturesSubscriptions,
+			})
+		}
+	}
+	if group != accountFuturesSubscriptions {
+		subs = append(subs,
+			// Gate requires the deprecated user ID position in the positions payload.
+			&subscription.Subscription{
+				Channel: futuresPositionsChannel,
+				Pairs:   pairs[:1],
+				Asset:   a,
+				Params:  map[string]any{contractPayloadOverrideParam: allFuturesContracts, requiresUserPlaceholderParam: true},
+			},
+			&subscription.Subscription{
+				Channel: futuresAutoOrdersChannel,
+				Pairs:   pairs[:1],
+				Asset:   a,
+				Params:  map[string]any{contractPayloadOverrideParam: allFuturesContracts},
+			},
+		)
+	}
+	return subs, nil
+}
+
+func (e *Exchange) futuresMarketDataSubscriptions(a asset.Item, pairs currency.Pairs) (subscription.List, error) {
 	channelsToSubscribe := defaultFuturesSubscriptions
 	if a == asset.CoinMarginedFutures {
 		channelsToSubscribe = defaultCoinMarginedFuturesSubscriptions
 	}
-
-	pairs, err := e.GetEnabledPairs(a)
-	if err != nil {
-		if errors.Is(err, asset.ErrNotEnabled) {
-			return nil, nil // no enabled pairs, subscriptions require an associated pair.
-		}
-		return nil, err
-	}
-
-	if len(pairs) == 0 {
-		return nil, nil
-	}
-
-	var userID string
-	if e.Websocket.CanGenerateAuthenticatedSubscriptions() {
-		creds, err := e.GetCredentials(ctx)
-		if err != nil {
-			e.Websocket.SetCanUseAuthenticatedEndpoints(false)
-		} else {
-			settlementCurrency, err := getSettlementCurrency(currency.EMPTYPAIR, a)
-			if err != nil {
-				return nil, err
-			}
-			if userID = e.getFuturesUserID(creds.Key, settlementCurrency); userID == "" {
-				userID = invalidUserID
-			}
-		}
-	}
-
 	var subscriptions subscription.List
 	for i := range channelsToSubscribe {
 		for j := range pairs {
@@ -201,82 +228,7 @@ func (e *Exchange) GenerateFuturesDefaultSubscriptions(ctx context.Context, a as
 			subscriptions = append(subscriptions, sub)
 		}
 	}
-	if e.Websocket.CanGenerateAuthenticatedSubscriptions() && userID != "" {
-	channels:
-		for _, channel := range []string{
-			futuresOrdersChannel,
-			futuresUserTradesChannel,
-			futuresLiquidatesChannel,
-			futuresAutoDeleveragesChannel,
-			futuresAutoPositionCloseChannel,
-			futuresBalancesChannel,
-			futuresReduceRiskLimitsChannel,
-			futuresPositionsChannel,
-			futuresAutoOrdersChannel,
-		} {
-			params := map[string]any{contractPayloadOverrideParam: allFuturesContracts}
-			switch channel {
-			case futuresPositionsChannel:
-				// Gate deprecated the user ID value but still requires its positional placeholder.
-				params[requiresUserPlaceholderParam] = true
-			case futuresBalancesChannel:
-				if userID == invalidUserID {
-					log.Errorf(log.WebsocketMgr, "%s: skipping authenticated channel subscription: invalid user ID for %s channel", e.Name, channel)
-					continue channels
-				}
-				delete(params, contractPayloadOverrideParam)
-				params[omitContractParam] = true
-				params["user"] = userID
-			case futuresAutoOrdersChannel:
-			default:
-				if userID == invalidUserID {
-					log.Errorf(log.WebsocketMgr, "%s: skipping authenticated channel subscription: invalid user ID for %s channel", e.Name, channel)
-					continue channels
-				}
-				params["user"] = userID
-			}
-			subscriptions = append(subscriptions, &subscription.Subscription{
-				Channel: channel,
-				Pairs:   pairs[0:1],
-				Params:  params,
-				Asset:   a,
-			})
-		}
-	}
 	return subscriptions, nil
-}
-
-// futuresUserIDKey scopes a cached account ID to one credential and settlement account;
-// Gate treats each settlement currency as a separate futures account.
-func futuresUserIDKey(credentialKey string, settlementCurrency currency.Code) string {
-	return credentialKey + "/" + settlementCurrency.Upper().String()
-}
-
-func (e *Exchange) setFuturesUserID(credentialKey string, settlementCurrency currency.Code, userID string) {
-	e.futuresUserIDMu.Lock()
-	defer e.futuresUserIDMu.Unlock()
-	if e.futuresUserIDs == nil {
-		e.futuresUserIDs = make(map[string]string)
-	}
-	e.futuresUserIDs[futuresUserIDKey(credentialKey, settlementCurrency)] = userID
-}
-
-func (e *Exchange) getFuturesUserID(credentialKey string, settlementCurrency currency.Code) string {
-	e.futuresUserIDMu.RLock()
-	defer e.futuresUserIDMu.RUnlock()
-	return e.futuresUserIDs[futuresUserIDKey(credentialKey, settlementCurrency)]
-}
-
-func (e *Exchange) cacheFuturesUserID(ctx context.Context, credentialKey string, settlementCurrency currency.Code) error {
-	account, err := e.QueryFuturesAccount(ctx, settlementCurrency)
-	if err != nil {
-		return err
-	}
-	if account == nil || account.User == 0 {
-		return fmt.Errorf("futures account user ID missing for %s", settlementCurrency)
-	}
-	e.setFuturesUserID(credentialKey, settlementCurrency, strconv.FormatUint(account.User, 10))
-	return nil
 }
 
 // FuturesSubscribe sends a websocket message to stop receiving data from the channel
@@ -362,7 +314,9 @@ func (e *Exchange) generateFuturesPayload(ctx context.Context, event string, cha
 
 	var creds *accounts.Credentials
 	var err error
-	if e.Websocket.CanAttemptAuthentication() {
+	// Releasing a signed subscription still requires its signature when Flush
+	// withdraws permission and unsubscribes before closing the connection.
+	if e.Websocket.CanAttemptAuthentication() || event == unsubscribeEvent {
 		creds, err = e.GetCredentials(ctx)
 		if err != nil {
 			e.Websocket.SetCanUseAuthenticatedEndpoints(false)
@@ -382,6 +336,12 @@ func (e *Exchange) generateFuturesPayload(ctx context.Context, event string, cha
 		} else if contractOverride, ok := channelsToSubscribe[i].Params[contractPayloadOverrideParam].(string); ok {
 			params[0] = contractOverride
 		}
+		if channelsToSubscribe[i].Authenticated && creds == nil {
+			if err != nil {
+				return nil, err
+			}
+			return nil, exchange.ErrAuthenticationSupportNotEnabled
+		}
 		if creds != nil {
 			switch channelsToSubscribe[i].Channel {
 			case futuresOrdersChannel, futuresUserTradesChannel,
@@ -390,6 +350,18 @@ func (e *Exchange) generateFuturesPayload(ctx context.Context, event string, cha
 				futuresReduceRiskLimitsChannel, futuresPositionsChannel,
 				futuresAutoOrdersChannel:
 				userID, hasUserID := channelsToSubscribe[i].Params["user"].(string)
+				// The private setup plans before its connector can fetch the ID. Resolve it
+				// with the credentials that sign this request, including on unsubscribe.
+				if channelsToSubscribe[i].Authenticated && hasUserID && userID == "" {
+					settle, err := getSettlementCurrency(currency.EMPTYPAIR, channelsToSubscribe[i].Asset)
+					if err != nil {
+						return nil, err
+					}
+					userID = e.getFuturesUserID(creds.Key, settle)
+					if userID == "" {
+						return nil, fmt.Errorf("%w: %s", errFuturesUserIDPending, settle)
+					}
+				}
 				if channelsToSubscribe[i].Channel == futuresAutoPositionCloseChannel && (!hasUserID || userID == "") {
 					return nil, fmt.Errorf("%w: user ID for %s", common.ErrParameterRequired, futuresAutoPositionCloseChannel)
 				}

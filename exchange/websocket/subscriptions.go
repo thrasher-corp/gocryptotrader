@@ -7,6 +7,7 @@ import (
 	"slices"
 
 	"github.com/thrasher-corp/gocryptotrader/common"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
 	"github.com/thrasher-corp/gocryptotrader/log"
 )
@@ -126,7 +127,7 @@ func (m *Manager) SubscribeToChannels(ctx context.Context, conn Connection, subs
 	}
 
 	if ws, ok := m.managedWebsocket(conn); ok {
-		return ws.setup.Subscriber(ctx, conn, subs)
+		return ws.subscribe(ctx, conn, subs)
 	}
 
 	if m.Subscriber == nil {
@@ -137,6 +138,17 @@ func (m *Manager) SubscribeToChannels(ctx context.Context, conn Connection, subs
 		return fmt.Errorf("%w: %w", ErrSubscriptionFailure, err)
 	}
 	return nil
+}
+
+// Some private connections authenticate each subscription. A refused signature
+// leaves the missing channels for the same monitor that retries a refused login.
+func (ws *websocket) subscribe(ctx context.Context, conn Connection, subs subscription.List) error {
+	err := ws.setup.Subscriber(ctx, conn, subs)
+	if ws.setup.Authenticated && ws.setup.Authenticate == nil && errors.Is(err, request.ErrAuthRequestFailed) {
+		ws.retryAuthentication.Store(true)
+		return fmt.Errorf("%w: %w", errFailedToAuthenticate, err)
+	}
+	return err
 }
 
 // AddSubscriptions adds subscriptions to the subscription store
@@ -409,7 +421,10 @@ func (m *Manager) flushChannels(ctx context.Context) error {
 
 		if err := m.scaleConnectionsToSubscriptions(ctx, ws, newSubs); err != nil {
 			subscriptionError = common.AppendError(subscriptionError, err)
-			flushAborted = !errors.Is(err, errFailedToAuthenticate)
+			// A failed private dial has already scheduled this setup for retry. Visit the
+			// remaining setups so newly enabled private connections get their own attempt.
+			privateDialPending := ws.setup.Authenticated && ws.retryAuthentication.Load() && errors.Is(err, ErrNotConnected)
+			flushAborted = !privateDialPending && !errors.Is(err, errFailedToAuthenticate)
 		}
 	}
 	return subscriptionError
