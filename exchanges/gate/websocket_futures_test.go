@@ -1014,6 +1014,11 @@ func TestPreConnectWiring(t *testing.T) {
 
 	healthy.Store(true)
 	require.Error(t, ex.Websocket.Connect(t.Context()), "Connect must fail against the rejecting mock")
+	assert.EqualValues(t, 2, accountRequests.Load(), "an immediate reconnect should respect both accounts' backoff")
+	require.Eventually(t, func() bool {
+		_ = ex.Websocket.Connect(t.Context())
+		return ex.getFuturesUserID("key", currency.USDT) != "" && ex.getFuturesUserID("key", currency.BTC) != ""
+	}, 6*time.Second, 100*time.Millisecond, "the next eligible reconnect must populate both account IDs")
 	assert.Equal(t, int64(4), accountRequests.Load(), "a later connection attempt should retry the failed lookup")
 	assert.Equal(t, "20011", ex.getFuturesUserID("key", currency.USDT), "a successful retry should populate the cache")
 
@@ -1047,11 +1052,32 @@ func TestPrepareFuturesUserIDs(t *testing.T) {
 		assert.Equal(t, int64(2), accountRequests.Load(), "preparation should try each enabled futures settlement account")
 		assert.Empty(t, ex.getFuturesUserID("key", currency.USDT), "failed preparation should leave the USDT account ID uncached")
 		assert.Empty(t, ex.getFuturesUserID("key", currency.BTC), "failed preparation should leave the BTC account ID uncached")
+		ex.prepareFuturesUserIDs(t.Context())
+		assert.EqualValues(t, 2, accountRequests.Load(), "monitor ticks during the backoff should reuse each settlement's pending retry")
+		ex.SetCredentials(&accounts.Credentials{Key: "another-key", Secret: "secret"})
+		ex.prepareFuturesUserIDs(t.Context())
+		assert.EqualValues(t, 4, accountRequests.Load(), "another key should get its own attempt for each settlement")
 	})
 }
 
 func TestCacheFuturesUserID(t *testing.T) {
 	t.Parallel()
+
+	t.Run("failed lookups double the retry delay up to one minute", func(t *testing.T) {
+		t.Parallel()
+		ex := newRoutedExchange(t, nil)
+		key := futuresUserIDKey("key", currency.USDT)
+		for _, delay := range []time.Duration{2, 4, 8, 16, 32, 60, 60} {
+			start := time.Now()
+			require.ErrorIs(t, ex.cacheFuturesUserID(t.Context(), "key", currency.USDT), request.ErrBadStatus, "an eligible lookup must reach the venue")
+			entry := ex.futuresUserIDs[key]
+			assert.Equal(t, delay*time.Second, entry.retryDelay, "retry delay should double to its cap")
+			assert.False(t, entry.retryAt.Before(start.Add(entry.retryDelay)), "the retry should allow the full delay")
+			require.ErrorIs(t, ex.cacheFuturesUserID(t.Context(), "key", currency.USDT), websocket.ErrSubscriptionDeferred, "a lookup inside the delay must be deferred")
+			entry.retryAt = time.Time{}
+			ex.futuresUserIDs[key] = entry
+		}
+	})
 
 	t.Run("caches the account's user ID", func(t *testing.T) {
 		t.Parallel()
@@ -1072,7 +1098,9 @@ func TestCacheFuturesUserID(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			ex := newRoutedExchange(t, map[string]string{"/api/v4/futures/usdt/accounts": tc.reply})
-			assert.ErrorContains(t, ex.cacheFuturesUserID(t.Context(), "key", currency.USDT), "futures account user ID missing for USDT", "cacheFuturesUserID should refuse an account without a user ID")
+			err := ex.cacheFuturesUserID(t.Context(), "key", currency.USDT)
+			require.ErrorIs(t, err, errUserIDRequired, "an account without a user ID must be refused")
+			assert.ErrorContains(t, err, "USDT", "the error should identify the settlement")
 			assert.Empty(t, ex.getFuturesUserID("key", currency.USDT), "cacheFuturesUserID should leave the cache cold")
 		})
 	}

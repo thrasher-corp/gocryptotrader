@@ -110,6 +110,7 @@ func (e *Exchange) prepareFuturesUserIDs(ctx context.Context) {
 		e.Websocket.SetCanUseAuthenticatedEndpoints(false)
 		return
 	}
+	ctx = accounts.DeployCredentialsToContext(ctx, creds)
 
 	for _, a := range []asset.Item{asset.USDTMarginedFutures, asset.CoinMarginedFutures} {
 		pairs, err := e.GetEnabledPairs(a)
@@ -117,10 +118,10 @@ func (e *Exchange) prepareFuturesUserIDs(ctx context.Context) {
 			continue
 		}
 		settlementCurrency, err := getSettlementCurrency(currency.EMPTYPAIR, a)
-		if err != nil || e.getFuturesUserID(creds.Key, settlementCurrency) != "" {
+		if err != nil {
 			continue
 		}
-		if err := e.cacheFuturesUserID(ctx, creds.Key, settlementCurrency); err != nil {
+		if err := e.cacheFuturesUserID(ctx, creds.Key, settlementCurrency); err != nil && !errors.Is(err, websocket.ErrSubscriptionDeferred) {
 			log.Errorf(log.ExchangeSys, "%s: error preparing futures account user ID: %v", e.Name, err)
 		}
 	}
@@ -250,31 +251,67 @@ func futuresUserIDKey(credentialKey string, settlementCurrency currency.Code) st
 	return credentialKey + "/" + settlementCurrency.Upper().String()
 }
 
+type futuresUserIDEntry struct {
+	id         string
+	fetching   bool
+	retryAt    time.Time
+	retryDelay time.Duration
+}
+
 func (e *Exchange) setFuturesUserID(credentialKey string, settlementCurrency currency.Code, userID string) {
 	e.futuresUserIDMu.Lock()
 	defer e.futuresUserIDMu.Unlock()
 	if e.futuresUserIDs == nil {
-		e.futuresUserIDs = make(map[string]string)
+		e.futuresUserIDs = make(map[string]futuresUserIDEntry)
 	}
-	e.futuresUserIDs[futuresUserIDKey(credentialKey, settlementCurrency)] = userID
+	e.futuresUserIDs[futuresUserIDKey(credentialKey, settlementCurrency)] = futuresUserIDEntry{id: userID}
 }
 
 func (e *Exchange) getFuturesUserID(credentialKey string, settlementCurrency currency.Code) string {
 	e.futuresUserIDMu.RLock()
 	defer e.futuresUserIDMu.RUnlock()
-	return e.futuresUserIDs[futuresUserIDKey(credentialKey, settlementCurrency)]
+	return e.futuresUserIDs[futuresUserIDKey(credentialKey, settlementCurrency)].id
 }
 
 func (e *Exchange) cacheFuturesUserID(ctx context.Context, credentialKey string, settlementCurrency currency.Code) error {
+	if settlementCurrency.IsEmpty() {
+		return currency.ErrCurrencyCodeEmpty
+	}
+	key := futuresUserIDKey(credentialKey, settlementCurrency)
+	e.futuresUserIDMu.Lock()
+	entry := e.futuresUserIDs[key]
+	switch {
+	case entry.id != "":
+		e.futuresUserIDMu.Unlock()
+		return nil
+	case entry.fetching || time.Now().Before(entry.retryAt):
+		e.futuresUserIDMu.Unlock()
+		return websocket.ErrSubscriptionDeferred
+	}
+	entry.fetching = true
+	if e.futuresUserIDs == nil {
+		e.futuresUserIDs = make(map[string]futuresUserIDEntry)
+	}
+	e.futuresUserIDs[key] = entry
+	e.futuresUserIDMu.Unlock()
+
 	account, err := e.QueryFuturesAccount(ctx, settlementCurrency)
-	if err != nil {
-		return err
+	if err == nil && account != nil && account.User != 0 {
+		e.setFuturesUserID(credentialKey, settlementCurrency, strconv.FormatUint(account.User, 10))
+		return nil
 	}
-	if account == nil || account.User == 0 {
-		return fmt.Errorf("futures account user ID missing for %s", settlementCurrency)
+	if err == nil {
+		err = fmt.Errorf("futures account user ID missing for %s: %w", settlementCurrency, errUserIDRequired)
 	}
-	e.setFuturesUserID(credentialKey, settlementCurrency, strconv.FormatUint(account.User, 10))
-	return nil
+	e.futuresUserIDMu.Lock()
+	defer e.futuresUserIDMu.Unlock()
+	entry.fetching = false
+	if ctx.Err() == nil {
+		entry.retryDelay = min(time.Minute, max(2*time.Second, 2*entry.retryDelay))
+		entry.retryAt = time.Now().Add(entry.retryDelay)
+	}
+	e.futuresUserIDs[key] = entry
+	return err
 }
 
 // FuturesSubscribe sends a websocket message to stop receiving data from the channel
