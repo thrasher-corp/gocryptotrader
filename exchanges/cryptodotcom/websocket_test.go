@@ -92,8 +92,71 @@ func TestDecodeWebsocketResponse(t *testing.T) {
 			assert.ErrorIsf(t, err, common.ErrNoResponse, "decodeWebsocketResponse should error for %s where one is expected", tc.name)
 			assert.ErrorContainsf(t, err, tc.method, "decodeWebsocketResponse should name the method answered with %s", tc.name)
 			assert.Equalf(t, OrderIDResponse{OrderID: "5"}, result, "decodeWebsocketResponse should leave the result alone for %s", tc.name)
+			type entries []OrderListEntryResponse
+			type entriesPointer *[]OrderListEntryResponse
+			for _, destination := range []struct {
+				name string
+				seed func() any
+			}{
+				{name: "a raw JSON value", seed: func() any { return new(json.RawMessage(`{"order_id":"5"}`)) }},
+				{name: "a named slice type", seed: func() any { return new(entries{{OrderID: "5"}}) }},
+				{name: "a named slice type that decodes itself", seed: func() any { return new(currency.Pairs{currency.NewBTCUSD()}) }},
+				{name: "a byte slice", seed: func() any { return new([]byte("OK")) }},
+				{name: "a nil byte slice", seed: func() any { return new([]byte(nil)) }},
+				{name: "a named pointer type to a list", seed: func() any { return entriesPointer(new([]OrderListEntryResponse{{OrderID: "5"}})) }},
+				{name: "a pointer to a pointer holding a list", seed: func() any { return new(new([]OrderListEntryResponse{{OrderID: "5"}})) }},
+				{name: "a pointer to an interface holding a list", seed: func() any { return new(any([]OrderListEntryResponse{{OrderID: "5"}})) }},
+				{name: "a nil pointer to a list", seed: func() any { return (*[]OrderListEntryResponse)(nil) }},
+			} {
+				t.Run(destination.name, func(t *testing.T) {
+					t.Parallel()
+					got := destination.seed()
+					assert.ErrorIsf(t, decodeWebsocketResponse([]byte(tc.response), got), common.ErrNoResponse, "decodeWebsocketResponse should error for %s where %s is expected", tc.name, destination.name)
+					assert.Equalf(t, destination.seed(), got, "decodeWebsocketResponse should leave %s alone for %s", destination.name, tc.name)
+				})
+			}
 		})
 	}
+	lists := []struct {
+		name string
+		seed []OrderListEntryResponse
+	}{
+		{name: "a nil list"},
+		{name: "an allocated empty list", seed: make([]OrderListEntryResponse, 0, 4)},
+		{name: "a list holding entries", seed: []OrderListEntryResponse{{OrderID: "5"}}},
+	}
+	t.Run("no result where a list is expected", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range lists {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				list := slices.Clone(tc.seed)
+				err := decodeWebsocketResponse([]byte(`{"id":1,"method":"private/create-order-list","code":0}`), &list)
+				assert.ErrorIsf(t, err, common.ErrNoResponse, "decodeWebsocketResponse should error for no result where %s is expected", tc.name)
+				assert.ErrorContainsf(t, err, "private/create-order-list", "decodeWebsocketResponse should name the method answered with no result for %s", tc.name)
+				assert.Equalf(t, tc.seed, list, "decodeWebsocketResponse should leave %s alone for no result", tc.name)
+			})
+		}
+	})
+	t.Run("a null result where a list is expected", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range lists {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				list := slices.Clone(tc.seed)
+				require.NoErrorf(t, decodeWebsocketResponse([]byte(`{"id":1,"method":"private/create-order-list","code":0,"result":null}`), &list), "decodeWebsocketResponse must take a null result as an empty list for %s", tc.name)
+				assert.Nilf(t, list, "decodeWebsocketResponse should decode a null result as an empty list for %s", tc.name)
+			})
+		}
+	})
+	t.Run("an error Crypto.com reports over a null list", func(t *testing.T) {
+		t.Parallel()
+		list := []OrderListEntryResponse{{OrderID: "5"}}
+		var apiErr *APIError
+		require.ErrorAs(t, decodeWebsocketResponse([]byte(`{"id":1,"method":"private/create-order-list","code":40001,"message":"BAD_REQUEST","result":null}`), &list), &apiErr, "decodeWebsocketResponse must return the error Crypto.com reports over a null list")
+		assert.Equal(t, &APIError{Code: 40001, Message: "BAD_REQUEST"}, apiErr, "decodeWebsocketResponse should report the code and message over a null list")
+		assert.Equal(t, []OrderListEntryResponse{{OrderID: "5"}}, list, "decodeWebsocketResponse should leave the list alone for an error Crypto.com reports")
+	})
 	for _, tc := range []struct{ name, response string }{
 		{name: "a result", response: `{"id":1,"method":"private/cancel-order","code":0,"result":{}}`},
 		{name: "no result", response: `{"id":1,"method":"private/cancel-all-orders","code":0}`},
@@ -185,6 +248,21 @@ func TestSendWebsocketRequest(t *testing.T) {
 		ex.Websocket.SetCanUseAuthenticatedEndpoints(false)
 		err = ex.SendWebsocketRequest(t.Context(), "private/test-method", nil, &result)
 		assert.ErrorIs(t, err, errWebsocketNotAuthenticated, "SendWebsocketRequest should refuse to send over a connected websocket without authentication")
+	})
+
+	t.Run("a null result respects the destination", func(t *testing.T) {
+		t.Parallel()
+		venue := newWebsocketVenue(t)
+		ex := newTestExchange(t)
+		connectWebsocketVenue(t, ex, venue)
+		venue.respond("private/test-method", `null`)
+		var result *OrderIDResponse
+		assert.ErrorIs(t, ex.SendWebsocketRequest(t.Context(), "private/test-method", nil, &result), common.ErrNoResponse, "SendWebsocketRequest should require a wanted result")
+		var list []OrderIDResponse
+		assert.NoError(t, ex.SendWebsocketRequest(t.Context(), "private/test-method", nil, &list), "SendWebsocketRequest should take a null list as an empty one")
+		assert.Empty(t, list, "SendWebsocketRequest should return no entries for a null list")
+		assert.NoError(t, ex.SendWebsocketRequest(t.Context(), "private/test-method", nil, nil), "SendWebsocketRequest should accept a null result when none is wanted")
+		assert.Len(t, venue.received("private/test-method"), 3, "SendWebsocketRequest should send each request")
 	})
 
 	t.Run("connected without a trade connection", func(t *testing.T) {

@@ -250,8 +250,9 @@ func TestWebsocketAPICreateOrderList(t *testing.T) { //nolint:tparallel // the r
 		assert.JSONEq(t, tradingTestOrderListParams, string(requests[0].Params), "CreateOrderList should send the list")
 
 		venue.respond("private/create-order-list", `null`)
-		_, err = ex.WebsocketAPI().CreateOrderList(t.Context(), orders)
-		assert.ErrorIs(t, err, common.ErrNoResponse, "CreateOrderList should error for a null result")
+		result, err = ex.WebsocketAPI().CreateOrderList(t.Context(), orders)
+		require.NoError(t, err, "CreateOrderList must not error for a null result")
+		assert.Empty(t, result, "CreateOrderList should return no outcomes for a null result")
 	} else {
 		for i := range result {
 			if result[i].Code == 0 {
@@ -294,8 +295,9 @@ func TestWebsocketAPICancelOrderList(t *testing.T) { //nolint:tparallel // the r
 		assert.JSONEq(t, `{"contingency_type":"LIST","order_list":[{"instrument_name":"CRO_USD","client_oid":"api_leg1"},{"instrument_name":"CRO_USD","client_oid":"api_leg2"}]}`, string(requests[0].Params), "CancelOrderList should send the list")
 
 		venue.respond("private/cancel-order-list", `null`)
-		_, err = ex.WebsocketAPI().CancelOrderList(t.Context(), orders)
-		assert.ErrorIs(t, err, common.ErrNoResponse, "CancelOrderList should error for a null result")
+		result, err = ex.WebsocketAPI().CancelOrderList(t.Context(), orders)
+		require.NoError(t, err, "CancelOrderList must not error for a null result")
+		assert.Empty(t, result, "CancelOrderList should return no outcomes for a null result")
 	} else {
 		assertListOutcomes(t, result, len(orders), "CancelOrderList", "cancel")
 	}

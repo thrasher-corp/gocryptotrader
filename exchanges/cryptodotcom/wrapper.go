@@ -1160,8 +1160,8 @@ func (e *Exchange) WithdrawFiatFundsToInternationalBank(context.Context, *withdr
 // GetFeeByType returns a trading fee, at the account's fee rate for the pair, an estimate of a trading fee, at the highest
 // rate of Crypto.com's spot fee schedule, or a withdrawal fee, on the currency's default network or its only one
 func (e *Exchange) GetFeeByType(ctx context.Context, f *exchange.FeeBuilder) (float64, error) {
-	if f == nil {
-		return 0, common.ErrNilPointer
+	if err := common.NilGuard(f); err != nil {
+		return 0, err
 	}
 	switch f.FeeType {
 	case exchange.OfflineTradeFee:
@@ -2549,8 +2549,8 @@ func (e *Exchange) GetCollateralMode(_ context.Context, a asset.Item) (collatera
 // GetLatestFundingRates returns the funding rate of a perpetual swap, or of every enabled one, which settles hourly at
 // the end of the hour, and with IncludePredictedRate the rate estimated for the next funding interval
 func (e *Exchange) GetLatestFundingRates(ctx context.Context, r *fundingrate.LatestRateRequest) ([]fundingrate.LatestRateResponse, error) {
-	if r == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(r); err != nil {
+		return nil, err
 	}
 	if r.Asset != asset.PerpetualSwap {
 		return nil, fmt.Errorf("%w: %s", futures.ErrNotPerpetualFuture, r.Asset)
@@ -2609,8 +2609,8 @@ func (e *Exchange) latestValuation(ctx context.Context, instrumentName, valuatio
 // its start, so the window is requested 14 days at a time from its end and rates outside each request's window dropped.
 // With IncludePayments the account's funding payments over the window are summed from its funding transactions
 func (e *Exchange) GetHistoricalFundingRates(ctx context.Context, r *fundingrate.HistoricalRatesRequest) (*fundingrate.HistoricalRates, error) {
-	if r == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(r); err != nil {
+		return nil, err
 	}
 	if r.Asset != asset.PerpetualSwap {
 		return nil, fmt.Errorf("%w: %s", futures.ErrNotPerpetualFuture, r.Asset)
@@ -2762,8 +2762,8 @@ func (e *Exchange) GetOpenInterest(ctx context.Context, keys ...key.PairAsset) (
 // requirements an isolated position's own. A cross margin position is returned without the account's margin when
 // user-balance reports no USD balance
 func (e *Exchange) GetFuturesPositionSummary(ctx context.Context, r *futures.PositionSummaryRequest) (*futures.PositionSummary, error) {
-	if r == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(r); err != nil {
+		return nil, err
 	}
 	if !r.Asset.IsFutures() || !e.SupportsAsset(r.Asset) {
 		return nil, fmt.Errorf("%w: %s", futures.ErrNotFuturesAsset, r.Asset)
@@ -2846,8 +2846,8 @@ func (e *Exchange) GetFuturesPositionSummary(ctx context.Context, r *futures.Pos
 // current time. Crypto.com keeps six months of order history, so a window starting earlier, a default one included, is
 // refused, or moved up to the history kept when the request respects the order history limits
 func (e *Exchange) GetFuturesPositionOrders(ctx context.Context, r *futures.PositionsRequest) ([]futures.PositionResponse, error) {
-	if r == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(r); err != nil {
+		return nil, err
 	}
 	if !r.Asset.IsFutures() || !e.SupportsAsset(r.Asset) {
 		return nil, fmt.Errorf("%w: %s", futures.ErrNotFuturesAsset, r.Asset)
@@ -2992,7 +2992,7 @@ func (e *Exchange) crossMarginLeverage(ctx context.Context, instrumentName strin
 		return 0, err
 	}
 	if len(settings) == 0 {
-		return 0, common.ErrNoResponse
+		return 0, fmt.Errorf("%w: private/get-account-settings", common.ErrNoResponse)
 	}
 	instruments, err := e.GetInstruments(ctx)
 	if err != nil {
@@ -3043,8 +3043,8 @@ func (e *Exchange) SetLeverage(ctx context.Context, a asset.Item, p currency.Pai
 // ChangePositionMargin moves margin between the account and a derivative's isolated position, to give the position the
 // new allocated margin
 func (e *Exchange) ChangePositionMargin(ctx context.Context, r *margin.PositionChangeRequest) (*margin.PositionChangeResponse, error) {
-	if r == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(r); err != nil {
+		return nil, err
 	}
 	if !r.Asset.IsFutures() || !e.SupportsAsset(r.Asset) {
 		return nil, fmt.Errorf("%w: %s", futures.ErrNotFuturesAsset, r.Asset)

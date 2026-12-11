@@ -26,8 +26,8 @@ func (e *Exchange) GetFiatAccess(ctx context.Context, onBehalfOfAccountUUID stri
 
 // GetFiatDepositInfo returns the bank accounts to deposit fiat to, one for each payment network
 func (e *Exchange) GetFiatDepositInfo(ctx context.Context, req *FiatPaymentNetworksRequest) ([]FiatDepositInfoResponse, error) {
-	if req == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(req); err != nil {
+		return nil, err
 	}
 	params := &fiatPaymentNetworksParams{PaymentNetworks: strings.Join(req.PaymentNetworks, ", ")}
 	var resp fiatDepositInfoListResponse
@@ -56,8 +56,8 @@ func (e *Exchange) GetFiatWithdrawHistory(ctx context.Context, req *FiatHistoryR
 
 // CreateFiatWithdrawal withdraws fiat to a linked bank account; the API key needs the withdrawal permission
 func (e *Exchange) CreateFiatWithdrawal(ctx context.Context, req *FiatWithdrawalRequest) (*FiatWithdrawalResponse, error) {
-	if req == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(req); err != nil {
+		return nil, err
 	}
 	if req.BankAccountID == "" {
 		return nil, errBankAccountIDRequired
@@ -106,8 +106,8 @@ func (e *Exchange) GetFiatTransactionLimit(ctx context.Context, paymentNetwork s
 // CreateFiatBankAccount links a bank account for fiat withdrawals through Plaid, and returns the account's bank
 // accounts, the new one among them
 func (e *Exchange) CreateFiatBankAccount(ctx context.Context, req *FiatBankAccountRequest) ([]FiatBankAccountResponse, error) {
-	if req == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(req); err != nil {
+		return nil, err
 	}
 	if req.PlaidAccountID == "" {
 		return nil, errPlaidAccountIDRequired
@@ -127,8 +127,8 @@ func (e *Exchange) CreateFiatBankAccount(ctx context.Context, req *FiatBankAccou
 
 // GetFiatBankAccounts returns the bank accounts linked for fiat withdrawals
 func (e *Exchange) GetFiatBankAccounts(ctx context.Context, req *FiatPaymentNetworksRequest) ([]FiatBankAccountResponse, error) {
-	if req == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(req); err != nil {
+		return nil, err
 	}
 	params := &fiatPaymentNetworksParams{PaymentNetworks: strings.Join(req.PaymentNetworks, ", ")}
 	var resp fiatBankAccountsResponse
@@ -137,8 +137,8 @@ func (e *Exchange) GetFiatBankAccounts(ctx context.Context, req *FiatPaymentNetw
 
 // newFiatHistoryParams validates a fiat deposit or withdrawal history request and returns its params
 func newFiatHistoryParams(req *FiatHistoryRequest) (*fiatHistoryParams, error) {
-	if req == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(req); err != nil {
+		return nil, err
 	}
 	if req.PageSize == 0 {
 		return nil, errPageSizeRequired

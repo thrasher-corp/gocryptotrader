@@ -9554,10 +9554,19 @@ func TestCrossMarginLeverage(t *testing.T) {
 	}
 	t.Run("no settings", func(t *testing.T) {
 		t.Parallel()
-		ex, received := newRoutesServerExchange(t, map[string]testRoute{"private/get-account-settings": testResult(`[]`)})
-		_, err := ex.crossMarginLeverage(t.Context(), "BTCUSD-PERP")
-		assert.ErrorIs(t, err, common.ErrNoResponse, "crossMarginLeverage should refuse a reply without settings")
-		assert.Len(t, received(), 1, "crossMarginLeverage should not read the instruments without settings")
+		for _, tc := range []struct{ name, settings string }{
+			{name: "an empty list", settings: `[]`},
+			{name: "a null list", settings: `null`},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				ex, received := newRoutesServerExchange(t, map[string]testRoute{"private/get-account-settings": testResult(tc.settings)})
+				_, err := ex.crossMarginLeverage(t.Context(), "BTCUSD-PERP")
+				assert.ErrorIsf(t, err, common.ErrNoResponse, "crossMarginLeverage should refuse %s of settings", tc.name)
+				assert.EqualErrorf(t, err, common.ErrNoResponse.Error()+": private/get-account-settings", "crossMarginLeverage should name the method that returned %s", tc.name)
+				assert.Lenf(t, received(), 1, "crossMarginLeverage should not read the instruments after %s of settings", tc.name)
+			})
+		}
 	})
 	for _, tc := range []struct {
 		name   string

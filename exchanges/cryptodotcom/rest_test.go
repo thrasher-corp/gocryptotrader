@@ -640,9 +640,15 @@ func TestDecodeResult(t *testing.T) {
 		assert.Equal(t, &APIError{Code: 40401, Message: "NOT_FOUND"}, apiErr, "decodeResult should report the response's code and message")
 		assert.Nil(t, result, "decodeResult should not decode the result of a failed request")
 		require.ErrorAs(t, decodeResult(&apiResponse{Code: 40401, Message: "NOT_FOUND", Result: json.RawMessage(`["1"]`)}, nil, "private/get-order-detail", &result, request.UnauthenticatedRequest), &apiErr, "decodeResult must return the response's error over a result of the wrong type")
+		list := []OrderIDResponse{{OrderID: "1"}}
+		assert.ErrorIs(t, decodeResult(&apiResponse{Result: json.RawMessage(`null`)}, request.ErrBadStatus, "private/create-order-list", &list, request.UnauthenticatedRequest), request.ErrBadStatus, "decodeResult should return the request's error over a null list")
+		require.ErrorAs(t, decodeResult(&apiResponse{Code: 40001, Message: "BAD_REQUEST", Result: json.RawMessage(`null`)}, nil, "private/create-order-list", &list, request.UnauthenticatedRequest), &apiErr, "decodeResult must return the response's error over a null list")
+		assert.Equal(t, []OrderIDResponse{{OrderID: "1"}}, list, "decodeResult should leave a list alone for a failed request")
 	})
 	t.Run("missing result", func(t *testing.T) {
 		t.Parallel()
+		type entries []OrderIDResponse
+		type entriesPointer *[]OrderIDResponse
 		for _, tc := range []struct{ name, result string }{
 			{name: "absent"},
 			{name: "null", result: "null"},
@@ -650,24 +656,56 @@ func TestDecodeResult(t *testing.T) {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
 				resp := &apiResponse{Result: json.RawMessage(tc.result)}
-				var pointer *OrderIDResponse
-				var value OrderIDResponse
-				var list []OrderIDResponse
-				held := &OrderIDResponse{OrderID: "1"}
 				for _, destination := range []struct {
-					name   string
-					result any
+					name string
+					seed func() any
 				}{
-					{name: "pointer", result: &pointer},
-					{name: "struct", result: &value},
-					{name: "list", result: &list},
-					{name: "pointer holding an earlier result", result: &held},
+					{name: "pointer", seed: func() any { return new(*OrderIDResponse) }},
+					{name: "struct", seed: func() any { return new(OrderIDResponse) }},
+					{name: "struct holding an earlier result", seed: func() any { return new(OrderIDResponse{OrderID: "1"}) }},
+					{name: "pointer holding an earlier result", seed: func() any { return new(&OrderIDResponse{OrderID: "1"}) }},
+					{name: "raw JSON value", seed: func() any { return new(json.RawMessage(`{"order_id":"1"}`)) }},
+					{name: "named slice type", seed: func() any { return new(entries{{OrderID: "1"}}) }},
+					{name: "named slice type that decodes itself", seed: func() any { return new(currency.Pairs{currency.NewBTCUSD()}) }},
+					{name: "byte slice", seed: func() any { return new([]byte("OK")) }},
+					{name: "nil byte slice", seed: func() any { return new([]byte(nil)) }},
+					{name: "named pointer type to a list", seed: func() any { return entriesPointer(new([]OrderIDResponse{{OrderID: "1"}})) }},
+					{name: "pointer to a pointer holding a list", seed: func() any { return new(new([]OrderIDResponse{{OrderID: "1"}})) }},
+					{name: "pointer to an interface holding a list", seed: func() any { return new(any([]OrderIDResponse{{OrderID: "1"}})) }},
+					{name: "nil pointer to a list", seed: func() any { return (*[]OrderIDResponse)(nil) }},
 				} {
-					assert.ErrorIsf(t, decodeResult(resp, nil, "private/get-order-detail", destination.result, request.UnauthenticatedRequest), common.ErrNoResponse, "decodeResult should require a wanted result for a %s", destination.name)
+					t.Run(destination.name, func(t *testing.T) {
+						t.Parallel()
+						result := destination.seed()
+						assert.ErrorIsf(t, decodeResult(resp, nil, "private/get-order-detail", result, request.UnauthenticatedRequest), common.ErrNoResponse, "decodeResult should require a wanted result for a %s", destination.name)
+						assert.Equalf(t, destination.seed(), result, "decodeResult should leave a %s of a missing result as it was", destination.name)
+					})
 				}
-				assert.Equal(t, &OrderIDResponse{OrderID: "1"}, held, "decodeResult should leave the destination of a missing result as it was")
+				var pointer *OrderIDResponse
 				assert.ErrorContains(t, decodeResult(resp, nil, "private/get-order-detail", &pointer, request.UnauthenticatedRequest), "private/get-order-detail", "decodeResult should name the method whose result is missing")
 				assert.NoError(t, decodeResult(resp, nil, "private/get-order-detail", nil, request.UnauthenticatedRequest), "decodeResult should accept no result when none is wanted")
+			})
+		}
+	})
+	t.Run("missing list", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name, result string
+			seed, exp    []OrderIDResponse
+			err          error
+		}{
+			{name: "an absent result for a nil list", err: common.ErrNoResponse},
+			{name: "an absent result for a list holding entries", seed: []OrderIDResponse{{OrderID: "1"}}, exp: []OrderIDResponse{{OrderID: "1"}}, err: common.ErrNoResponse},
+			{name: "an absent result for an allocated empty list", seed: make([]OrderIDResponse, 0, 4), exp: []OrderIDResponse{}, err: common.ErrNoResponse},
+			{name: "a null result for a nil list", result: "null"},
+			{name: "a null result for a list holding entries", result: "null", seed: []OrderIDResponse{{OrderID: "1"}}},
+			{name: "a null result for an allocated empty list", result: "null", seed: make([]OrderIDResponse, 0, 4)},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				list := slices.Clone(tc.seed)
+				assert.ErrorIsf(t, decodeResult(&apiResponse{Result: json.RawMessage(tc.result)}, nil, "private/get-order-detail", &list, request.UnauthenticatedRequest), tc.err, "decodeResult should require an absent list and take a null one as empty, for %s", tc.name)
+				assert.Equalf(t, tc.exp, list, "decodeResult should leave an absent list as it was and empty a null one, for %s", tc.name)
 			})
 		}
 	})
@@ -705,6 +743,61 @@ func TestDecodeResult(t *testing.T) {
 		assert.Error(t, decodeResult(resp, nil, "private/get-order-detail", typedNil, request.UnauthenticatedRequest), "decodeResult should error for a nil pointer destination")
 		assert.Error(t, decodeResult(resp, nil, "private/get-order-detail", OrderIDResponse{}, request.UnauthenticatedRequest), "decodeResult should error for a destination that is not a pointer")
 	})
+}
+
+func TestIsList(t *testing.T) {
+	t.Parallel()
+	type entries []OrderIDResponse
+	type entriesPointer *[]OrderIDResponse
+	type octet uint8
+	var list []OrderIDResponse
+	var names []string
+	var codes []currency.Code
+	var codePointers []*currency.Code
+	var named entries
+	var raw json.RawMessage
+	var pairs currency.Pairs
+	var data []byte
+	var octets []octet
+	var pointer *OrderIDResponse
+	var value OrderIDResponse
+	var listPointer *[]OrderIDResponse
+	var anything any
+	var array [1]OrderIDResponse
+	var byID map[string]OrderIDResponse
+	for _, tc := range []struct {
+		name   string
+		result any
+		exp    bool
+	}{
+		{name: "a pointer to a slice", result: &list, exp: true},
+		{name: "a pointer to a slice of strings", result: &names, exp: true},
+		{name: "a pointer to a slice of a type that decodes itself", result: &codes, exp: true},
+		{name: "a pointer to a slice of pointers to a type that decodes itself", result: &codePointers, exp: true},
+		{name: "a pointer to a named slice type", result: &named},
+		{name: "a pointer to a raw JSON value", result: &raw},
+		{name: "a pointer to a slice that decodes itself", result: &pairs},
+		{name: "a pointer to a byte slice", result: &data},
+		{name: "a pointer to a slice of a named byte type", result: &octets},
+		{name: "a named pointer type to a slice", result: entriesPointer(&list)},
+		{name: "a nil pointer to a slice", result: (*[]OrderIDResponse)(nil)},
+		{name: "a slice", result: list},
+		{name: "a pointer to a struct", result: &value},
+		{name: "a struct", result: value},
+		{name: "a pointer to a pointer to a struct", result: &pointer},
+		{name: "a pointer to a pointer to a slice", result: &listPointer},
+		{name: "a pointer to a pointer holding a slice", result: new(&list)},
+		{name: "a pointer to an interface", result: &anything},
+		{name: "a pointer to an interface holding a slice", result: new(any(list))},
+		{name: "a pointer to an array", result: &array},
+		{name: "a pointer to a map", result: &byID},
+		{name: "nil"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equalf(t, tc.exp, isList(tc.result), "isList should report whether %s is a list destination", tc.name)
+		})
+	}
 }
 
 func TestSendHTTPRequest(t *testing.T) {
@@ -750,8 +843,11 @@ func TestSendHTTPRequest(t *testing.T) {
 	})
 	t.Run("missing result respects the destination", func(t *testing.T) {
 		t.Parallel()
-		for _, tc := range []struct{ name, body string }{
-			{name: "missing", body: `{"code":0}`},
+		for _, tc := range []struct {
+			name, body string
+			listErr    error
+		}{
+			{name: "missing", body: `{"code":0}`, listErr: common.ErrNoResponse},
 			{name: "null", body: `{"code":0,"result":null}`},
 			{name: "null between spaces", body: `{"code":0,"result" : null }`},
 		} {
@@ -763,6 +859,9 @@ func TestSendHTTPRequest(t *testing.T) {
 				var value OrderIDResponse
 				assert.ErrorIs(t, ex.SendHTTPRequest(t.Context(), publicEPL, "public/get-tickers", nil, &value), common.ErrNoResponse, "SendHTTPRequest should require a wanted result of a destination that cannot be nil")
 				assert.NoError(t, ex.SendHTTPRequest(t.Context(), publicEPL, "public/get-tickers", nil, nil), "SendHTTPRequest should accept no result when none is wanted")
+				var list []OrderIDResponse
+				assert.ErrorIsf(t, ex.SendHTTPRequest(t.Context(), publicEPL, "public/get-tickers", nil, &list), tc.listErr, "SendHTTPRequest should require a missing list and take a null one as empty, for a %s result", tc.name)
+				assert.Emptyf(t, list, "SendHTTPRequest should return no entries for a %s list", tc.name)
 			})
 		}
 	})
@@ -854,8 +953,11 @@ func TestSendAuthenticatedHTTPRequest(t *testing.T) {
 	})
 	t.Run("missing result respects the destination", func(t *testing.T) {
 		t.Parallel()
-		for _, tc := range []struct{ name, body string }{
-			{name: "missing", body: `{"code":0}`},
+		for _, tc := range []struct {
+			name, body string
+			listErr    error
+		}{
+			{name: "missing", body: `{"code":0}`, listErr: common.ErrNoResponse},
 			{name: "null", body: `{"code":0,"result":null}`},
 			{name: "null between spaces", body: `{"code":0,"result" : null }`},
 		} {
@@ -867,6 +969,9 @@ func TestSendAuthenticatedHTTPRequest(t *testing.T) {
 				var value OrderIDResponse
 				assert.ErrorIs(t, ex.SendAuthenticatedHTTPRequest(t.Context(), getOrderDetailEPL, "private/get-order-detail", nil, &value), common.ErrNoResponse, "SendAuthenticatedHTTPRequest should require a wanted result of a destination that cannot be nil")
 				assert.NoError(t, ex.SendAuthenticatedHTTPRequest(t.Context(), getOrderDetailEPL, "private/get-order-detail", nil, nil), "SendAuthenticatedHTTPRequest should accept no result when none is wanted")
+				var list []OrderIDResponse
+				assert.ErrorIsf(t, ex.SendAuthenticatedHTTPRequest(t.Context(), getOrderDetailEPL, "private/get-order-detail", nil, &list), tc.listErr, "SendAuthenticatedHTTPRequest should require a missing list and take a null one as empty, for a %s result", tc.name)
+				assert.Emptyf(t, list, "SendAuthenticatedHTTPRequest should return no entries for a %s list", tc.name)
 			})
 		}
 	})

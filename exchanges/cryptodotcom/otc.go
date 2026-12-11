@@ -165,8 +165,8 @@ func (r *otcUnsettledAmountsResponse) amounts() ([]OTCUnsettledAmountResponse, e
 
 // newOTCQuoteRequestParams checks a quote request and returns its params, which the REST and websocket forms send
 func newOTCQuoteRequestParams(req *OTCQuoteRequest) (*otcQuoteRequestParams, error) {
-	if req == nil {
-		return nil, fmt.Errorf("%w: %T", common.ErrNilPointer, req)
+	if err := common.NilGuard(req); err != nil {
+		return nil, err
 	}
 	if req.ClientQuoteRequestID == "" {
 		return nil, errOTCClientQuoteRequestIDRequired
@@ -208,8 +208,8 @@ func newOTCQuoteRequestParams(req *OTCQuoteRequest) (*otcQuoteRequestParams, err
 
 // newOTCDealParams checks a deal request and returns its params, which the REST and websocket forms send
 func newOTCDealParams(req *OTCDealRequest) (*otcDealParams, error) {
-	if req == nil {
-		return nil, fmt.Errorf("%w: %T", common.ErrNilPointer, req)
+	if err := common.NilGuard(req); err != nil {
+		return nil, err
 	}
 	if req.ClientDealID == "" {
 		return nil, errOTCClientDealIDRequired
@@ -277,8 +277,8 @@ func otcDurationParam(d time.Duration, allowed []time.Duration, invalid error) (
 
 // newOTCQuoteRequestHistoryParams checks a quote request query and returns its params
 func newOTCQuoteRequestHistoryParams(req *OTCQuoteRequestHistoryRequest) (*otcQuoteRequestHistoryParams, error) {
-	if req == nil {
-		return nil, fmt.Errorf("%w: %T", common.ErrNilPointer, req)
+	if err := common.NilGuard(req); err != nil {
+		return nil, err
 	}
 	window, err := newOTCWindow(req.StartTime, req.EndTime, req.Limit)
 	if err != nil {
@@ -295,8 +295,8 @@ func newOTCQuoteRequestHistoryParams(req *OTCQuoteRequestHistoryRequest) (*otcQu
 
 // newOTCQuoteHistoryParams checks a quote query and returns its params
 func newOTCQuoteHistoryParams(req *OTCQuoteHistoryRequest) (*otcQuoteHistoryParams, error) {
-	if req == nil {
-		return nil, fmt.Errorf("%w: %T", common.ErrNilPointer, req)
+	if err := common.NilGuard(req); err != nil {
+		return nil, err
 	}
 	window, err := newOTCWindow(req.StartTime, req.EndTime, req.Limit)
 	if err != nil {
@@ -313,8 +313,8 @@ func newOTCQuoteHistoryParams(req *OTCQuoteHistoryRequest) (*otcQuoteHistoryPara
 
 // newOTCDealHistoryParams checks a deal query and returns its params, which always name the only deal type
 func newOTCDealHistoryParams(req *OTCDealHistoryRequest) (*otcDealHistoryParams, error) {
-	if req == nil {
-		return nil, fmt.Errorf("%w: %T", common.ErrNilPointer, req)
+	if err := common.NilGuard(req); err != nil {
+		return nil, err
 	}
 	window, err := newOTCWindow(req.StartTime, req.EndTime, 0)
 	if err != nil {

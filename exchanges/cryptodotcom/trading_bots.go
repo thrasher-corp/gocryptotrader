@@ -43,8 +43,8 @@ var (
 
 // CreateTradingBot creates a trading bot of a type with that type's settings, and returns its ID
 func (e *Exchange) CreateTradingBot(ctx context.Context, req *CreateTradingBotRequest) (*CreateTradingBotResponse, error) {
-	if req == nil {
-		return nil, fmt.Errorf("%w: %T", common.ErrNilPointer, req)
+	if err := common.NilGuard(req); err != nil {
+		return nil, err
 	}
 	if err := validateTradingBotType(req.BotType); err != nil {
 		return nil, err
@@ -66,8 +66,8 @@ func (e *Exchange) CreateTradingBot(ctx context.Context, req *CreateTradingBotRe
 // UpdateTradingBot updates a running or paused trading bot's notifications and display name, and a DCA or grid bot's
 // settings
 func (e *Exchange) UpdateTradingBot(ctx context.Context, req *UpdateTradingBotRequest) error {
-	if req == nil {
-		return fmt.Errorf("%w: %T", common.ErrNilPointer, req)
+	if err := common.NilGuard(req); err != nil {
+		return err
 	}
 	botID, err := tradingBotIDParam(req.BotID)
 	if err != nil {
@@ -95,8 +95,8 @@ func (e *Exchange) UpdateTradingBot(ctx context.Context, req *UpdateTradingBotRe
 
 // TerminateTradingBot terminates a trading bot, cancelling its open orders
 func (e *Exchange) TerminateTradingBot(ctx context.Context, req *TerminateTradingBotRequest) error {
-	if req == nil {
-		return fmt.Errorf("%w: %T", common.ErrNilPointer, req)
+	if err := common.NilGuard(req); err != nil {
+		return err
 	}
 	botID, err := tradingBotIDParam(req.BotID)
 	if err != nil {
@@ -132,8 +132,8 @@ func (e *Exchange) ResumeTradingBot(ctx context.Context, req *TradingBotRequest)
 
 // GetTradingBots returns the trading bots of some types, by ID or by state, latest updated first
 func (e *Exchange) GetTradingBots(ctx context.Context, req *TradingBotsRequest) ([]TradingBotResponse, error) {
-	if req == nil {
-		return nil, fmt.Errorf("%w: %T", common.ErrNilPointer, req)
+	if err := common.NilGuard(req); err != nil {
+		return nil, err
 	}
 	var botID uint64
 	if req.BotID != "" {
@@ -176,8 +176,8 @@ func (e *Exchange) GetTradingBots(ctx context.Context, req *TradingBotsRequest) 
 
 // GetTradingBotExecutions returns the orders a trading bot placed
 func (e *Exchange) GetTradingBotExecutions(ctx context.Context, req *TradingBotExecutionsRequest) ([]TradingBotExecutionResponse, error) {
-	if req == nil {
-		return nil, fmt.Errorf("%w: %T", common.ErrNilPointer, req)
+	if err := common.NilGuard(req); err != nil {
+		return nil, err
 	}
 	botID, err := tradingBotIDParam(req.BotID)
 	if err != nil {
@@ -196,8 +196,8 @@ func (e *Exchange) GetTradingBotExecutions(ctx context.Context, req *TradingBotE
 
 // validateSettings checks a DCA bot's settings
 func (s *TradingBotDollarCostAveragingSettings) validateSettings() error {
-	if s == nil {
-		return fmt.Errorf("%w: %T", common.ErrNilPointer, s)
+	if err := common.NilGuard(s); err != nil {
+		return err
 	}
 	if len(s.Allocations) == 0 {
 		return errTradingBotAllocationsRequired
@@ -249,8 +249,8 @@ func (s *TradingBotDollarCostAveragingSettings) validateSettings() error {
 
 // validateSettings checks a TWAP bot's settings; its start may be in the future, so only its order is checked
 func (s *TradingBotTimeWeightedAveragePriceSettings) validateSettings() error {
-	if s == nil {
-		return fmt.Errorf("%w: %T", common.ErrNilPointer, s)
+	if err := common.NilGuard(s); err != nil {
+		return err
 	}
 	if s.InstrumentName == "" {
 		return errInstrumentNameRequired
@@ -285,8 +285,8 @@ func (s *TradingBotTimeWeightedAveragePriceSettings) validateSettings() error {
 
 // validateSettings checks a grid bot's settings
 func (s *TradingBotGridSettings) validateSettings() error {
-	if s == nil {
-		return fmt.Errorf("%w: %T", common.ErrNilPointer, s)
+	if err := common.NilGuard(s); err != nil {
+		return err
 	}
 	if s.InstrumentName == "" {
 		return errInstrumentNameRequired
@@ -316,8 +316,8 @@ func (s *TradingBotGridSettings) validateSettings() error {
 
 // validateSettings checks a funding arbitrage bot's settings
 func (s *TradingBotFundingArbitrageSettings) validateSettings() error {
-	if s == nil {
-		return fmt.Errorf("%w: %T", common.ErrNilPointer, s)
+	if err := common.NilGuard(s); err != nil {
+		return err
 	}
 	if s.TotalInvestment <= 0 {
 		return errInvalidAmount
@@ -345,8 +345,8 @@ func (l *TradingBotLeg) validate() error {
 // updateSettingsParams checks a DCA bot's settings update and returns it as Crypto.com takes it, the frequency in
 // milliseconds
 func (s *TradingBotDollarCostAveragingUpdateSettings) updateSettingsParams() (any, error) {
-	if s == nil {
-		return nil, fmt.Errorf("%w: %T", common.ErrNilPointer, s)
+	if err := common.NilGuard(s); err != nil {
+		return nil, err
 	}
 	if err := validateTradingBotAllocations(s.Allocations); err != nil {
 		return nil, err
@@ -382,8 +382,8 @@ func (s *TradingBotDollarCostAveragingUpdateSettings) updateSettingsParams() (an
 
 // updateSettingsParams checks a grid bot's settings update and returns it, which Crypto.com takes as it is
 func (s *TradingBotGridUpdateSettings) updateSettingsParams() (any, error) {
-	if s == nil {
-		return nil, fmt.Errorf("%w: %T", common.ErrNilPointer, s)
+	if err := common.NilGuard(s); err != nil {
+		return nil, err
 	}
 	if s.StopPrice < 0 || s.TakeProfitPrice < 0 || s.TrailingUpPriceCap < 0 {
 		return nil, errInvalidPrice
@@ -437,8 +437,8 @@ func validateTradingBotOrderType(orderType string) error {
 
 // newTradingBotParams checks a pause or resume request and returns its params
 func newTradingBotParams(req *TradingBotRequest) (*tradingBotParams, error) {
-	if req == nil {
-		return nil, fmt.Errorf("%w: %T", common.ErrNilPointer, req)
+	if err := common.NilGuard(req); err != nil {
+		return nil, err
 	}
 	botID, err := tradingBotIDParam(req.BotID)
 	if err != nil {

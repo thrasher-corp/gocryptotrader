@@ -323,7 +323,8 @@ func (e *Exchange) sendConnectionRequest(ctx context.Context, conn websocket.Con
 }
 
 // decodeWebsocketResponse returns the error a websocket response reports, else decodes its result into result; a
-// response holding no result, or a null one, errs when result is set, as the caller expects one
+// response holding no result, or a null one where isList reports no list, errs when result is set, as the caller
+// expects one, while a null list is an empty one
 func decodeWebsocketResponse(data []byte, result any) error {
 	var resp websocketResponse
 	if err := json.Unmarshal(data, &resp); err != nil {
@@ -335,7 +336,7 @@ func decodeWebsocketResponse(data []byte, result any) error {
 	if result == nil {
 		return nil
 	}
-	if len(resp.Result) == 0 || string(resp.Result) == json.Null {
+	if len(resp.Result) == 0 || (string(resp.Result) == json.Null && !isList(result)) {
 		return fmt.Errorf("%w: %s", common.ErrNoResponse, resp.Method)
 	}
 	return json.Unmarshal(resp.Result, result)

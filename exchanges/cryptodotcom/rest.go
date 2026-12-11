@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -254,14 +255,14 @@ func responseError(resp *apiResponse, requestErr error) error {
 }
 
 // decodeResult returns the error a response or its request reports, else decodes the response's result into result
-// when one is wanted; a wanted result that is missing or null is common.ErrNoResponse, naming the method, while an
-// empty list or object is a result. A result an authenticated request cannot decode is marked as the requester marks
-// that request's failures
+// when one is wanted; a wanted result that is missing, or null where isList reports no list, is common.ErrNoResponse,
+// naming the method, while a null list is an empty one and an empty list or object is a result. A result an
+// authenticated request cannot decode is marked as the requester marks that request's failures
 func decodeResult(resp *apiResponse, requestErr error, method string, result any, requestType request.AuthType) error {
 	if err := responseError(resp, requestErr); err != nil || result == nil {
 		return err
 	}
-	if len(resp.Result) == 0 || string(resp.Result) == json.Null {
+	if len(resp.Result) == 0 || (string(resp.Result) == json.Null && !isList(result)) {
 		return fmt.Errorf("%w: %s", common.ErrNoResponse, method)
 	}
 	err := json.Unmarshal(resp.Result, result)
@@ -269,6 +270,18 @@ func decodeResult(resp *apiResponse, requestErr error, method string, result any
 		return common.AppendError(err, request.ErrAuthRequestFailed)
 	}
 	return err
+}
+
+// isList reports whether result is a non-nil *[]T for a T of any kind but uint8, a list every JSON backend empties for
+// a null result. A named slice type can decode itself, as json.RawMessage and currency.Pairs do, the backends differ on
+// named pointer types, and a slice of a uint8 kind can hold base64 text instead of a list
+func isList(result any) bool {
+	v := reflect.ValueOf(result)
+	if v.Kind() != reflect.Pointer || v.IsNil() || v.Type().Name() != "" {
+		return false
+	}
+	t := v.Type().Elem()
+	return t.Kind() == reflect.Slice && t.Name() == "" && t.Elem().Kind() != reflect.Uint8
 }
 
 // encodeParams returns params as the JSON object a request sends, an empty object when params is nil, as Crypto.com

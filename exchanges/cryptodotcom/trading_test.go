@@ -981,8 +981,9 @@ func TestCreateOrderList(t *testing.T) { //nolint:tparallel // the cases run in 
 		{Index: 1, Code: 306, ClientOrderID: "1698068111133_1", OrderID: "6142909896519488207", Message: "INSUFFICIENT_AVAILABLE_BALANCE"},
 	}
 	assert.Equal(t, exp, result, "CreateOrderList should report the refused order in its entry")
-	_, err = newResponseServerExchange(t, `{"id":1,"method":"private/create-order-list","code":0,"result":null}`).CreateOrderList(t.Context(), tradingTestOrderList())
-	assert.ErrorIs(t, err, common.ErrNoResponse, "CreateOrderList should error for a null result")
+	result, err = newResponseServerExchange(t, `{"id":1,"method":"private/create-order-list","code":0,"result":null}`).CreateOrderList(t.Context(), tradingTestOrderList())
+	require.NoError(t, err, "CreateOrderList must not error for a null result")
+	assert.Empty(t, result, "CreateOrderList should return no outcomes for a null result")
 	_, err = newUnavailableServerExchange(t).CreateOrderList(t.Context(), tradingTestOrderList())
 	assert.ErrorIs(t, err, request.ErrBadStatus, "CreateOrderList should return a request failure")
 
@@ -1054,8 +1055,9 @@ func TestCancelOrderList(t *testing.T) { //nolint:tparallel // the cases run in 
 	}
 	_, err = newResponseServerExchange(t, testResponse("private/cancel-order-list", `[{"code":"0","index":"0"}]`)).CancelOrderList(t.Context(), tenOrders)
 	assert.NoError(t, err, "CancelOrderList should send a list of 10 orders")
-	_, err = newResponseServerExchange(t, `{"id":1,"method":"private/cancel-order-list","code":0,"result":null}`).CancelOrderList(t.Context(), orders)
-	assert.ErrorIs(t, err, common.ErrNoResponse, "CancelOrderList should error for a null result")
+	results, err := newResponseServerExchange(t, `{"id":1,"method":"private/cancel-order-list","code":0,"result":null}`).CancelOrderList(t.Context(), orders)
+	require.NoError(t, err, "CancelOrderList must not error for a null result")
+	assert.Empty(t, results, "CancelOrderList should return no outcomes for a null result")
 	_, err = newUnavailableServerExchange(t).CancelOrderList(t.Context(), orders)
 	assert.ErrorIs(t, err, request.ErrBadStatus, "CancelOrderList should return a request failure")
 
@@ -1186,8 +1188,9 @@ func TestGetAccountSettings(t *testing.T) {
 	ex := newSignedParamsServer(t, "private/get-account-settings", `{}`, testResponse("private/get-account-settings", `[]`))
 	_, err := ex.GetAccountSettings(t.Context())
 	assert.NoError(t, err, "GetAccountSettings should not error")
-	_, err = newResponseServerExchange(t, `{"id":1,"method":"private/get-account-settings","code":0,"result":null}`).GetAccountSettings(t.Context())
-	assert.ErrorIs(t, err, common.ErrNoResponse, "GetAccountSettings should error for a null result")
+	settings, err := newResponseServerExchange(t, `{"id":1,"method":"private/get-account-settings","code":0,"result":null}`).GetAccountSettings(t.Context())
+	require.NoError(t, err, "GetAccountSettings must not error for a null result")
+	assert.Empty(t, settings, "GetAccountSettings should return no settings for a null result")
 	_, err = newUnavailableServerExchange(t).GetAccountSettings(t.Context())
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetAccountSettings should return a request failure")
 

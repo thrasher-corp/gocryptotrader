@@ -15,8 +15,8 @@ const maxWalletHistoryPageSize = 200
 // CreateWithdrawal withdraws a currency to an address whitelisted for the API key, which needs the withdrawal
 // permission
 func (e *Exchange) CreateWithdrawal(ctx context.Context, req *WithdrawalRequest) (*WithdrawalResponse, error) {
-	if req == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(req); err != nil {
+		return nil, err
 	}
 	if req.Currency.IsEmpty() {
 		return nil, currency.ErrCurrencyCodeEmpty
@@ -73,8 +73,8 @@ func (e *Exchange) GetWithdrawalHistory(ctx context.Context, req *WalletHistoryR
 
 // newWalletHistoryParams validates a deposit or withdrawal history request and returns its params
 func newWalletHistoryParams(req *WalletHistoryRequest) (*walletHistoryParams, error) {
-	if req == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(req); err != nil {
+		return nil, err
 	}
 	if req.PageSize > maxWalletHistoryPageSize {
 		return nil, fmt.Errorf("%w: page size %d above %d", errInvalidCount, req.PageSize, maxWalletHistoryPageSize)

@@ -604,8 +604,9 @@ func TestGetDepositInstruments(t *testing.T) {
 		assert.NotEmpty(t, result, "GetDepositInstruments should return deposit instruments")
 	}
 
-	_, err = newResponseServerExchange(t, `{"id":-1,"method":"public/get-deposit-instruments","code":0,"result":null}`).GetDepositInstruments(t.Context())
-	assert.ErrorIs(t, err, common.ErrNoResponse, "GetDepositInstruments should error for a null result")
+	result, err = newResponseServerExchange(t, `{"id":-1,"method":"public/get-deposit-instruments","code":0,"result":null}`).GetDepositInstruments(t.Context())
+	require.NoError(t, err, "GetDepositInstruments must not error for a null result")
+	assert.Empty(t, result, "GetDepositInstruments should return no deposit instruments for a null result")
 	_, err = newUnavailableServerExchange(t).GetDepositInstruments(t.Context())
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetDepositInstruments should return a request failure")
 }

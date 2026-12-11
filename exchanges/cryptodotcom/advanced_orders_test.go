@@ -1328,8 +1328,9 @@ func TestCreateAdvancedOrderList(t *testing.T) { //nolint:tparallel // the refus
 		{Index: 1, Code: 229, Message: "INVALID_REF_PRICE"},
 	}
 	assert.Equal(t, expRefused, result, "CreateAdvancedOrderList should decode a refused order's outcome")
-	_, err = newResponseServerExchange(t, `{"id":1,"method":"private/advanced/create-order-list","code":0,"result":null}`).CreateAdvancedOrderList(t.Context(), orders)
-	assert.ErrorIs(t, err, common.ErrNoResponse, "CreateAdvancedOrderList should error for a null result")
+	result, err = newResponseServerExchange(t, `{"id":1,"method":"private/advanced/create-order-list","code":0,"result":null}`).CreateAdvancedOrderList(t.Context(), orders)
+	require.NoError(t, err, "CreateAdvancedOrderList must not error for a null result")
+	assert.Empty(t, result, "CreateAdvancedOrderList should return no outcomes for a null result")
 	_, err = newUnavailableServerExchange(t).CreateAdvancedOrderList(t.Context(), orders)
 	assert.ErrorIs(t, err, request.ErrBadStatus, "CreateAdvancedOrderList should error for an unavailable server")
 
@@ -1386,8 +1387,9 @@ func TestCancelAdvancedOrderList(t *testing.T) { //nolint:tparallel // the refus
 	require.NoError(t, err, "CancelAdvancedOrderList must not error for a list with a refused cancel")
 	expRefused := []OrderListEntryResponse{{}, {Index: 1, Code: 316, Message: "NO_ACTIVE_ORDER"}}
 	assert.Equal(t, expRefused, result, "CancelAdvancedOrderList should decode a refused cancel's outcome")
-	_, err = newResponseServerExchange(t, `{"id":1,"method":"private/advanced/cancel-order-list","code":0,"result":null}`).CancelAdvancedOrderList(t.Context(), orders)
-	assert.ErrorIs(t, err, common.ErrNoResponse, "CancelAdvancedOrderList should error for a null result")
+	result, err = newResponseServerExchange(t, `{"id":1,"method":"private/advanced/cancel-order-list","code":0,"result":null}`).CancelAdvancedOrderList(t.Context(), orders)
+	require.NoError(t, err, "CancelAdvancedOrderList must not error for a null result")
+	assert.Empty(t, result, "CancelAdvancedOrderList should return no outcomes for a null result")
 	_, err = newUnavailableServerExchange(t).CancelAdvancedOrderList(t.Context(), orders)
 	assert.ErrorIs(t, err, request.ErrBadStatus, "CancelAdvancedOrderList should error for an unavailable server")
 

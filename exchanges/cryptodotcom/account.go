@@ -33,8 +33,8 @@ func (e *Exchange) GetUserBalance(ctx context.Context) ([]UserBalanceResponse, e
 // GetUserBalanceHistory returns the account's total cash balance over time, which may for a while differ from what
 // Crypto.com's website shows
 func (e *Exchange) GetUserBalanceHistory(ctx context.Context, req *UserBalanceHistoryRequest) (*UserBalanceHistoryResponse, error) {
-	if req == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(req); err != nil {
+		return nil, err
 	}
 	maxLimit := uint64(maxDailyBalanceHistoryLimit)
 	switch req.Timeframe {
@@ -58,8 +58,8 @@ func (e *Exchange) GetUserBalanceHistory(ctx context.Context, req *UserBalanceHi
 
 // GetAccounts returns the API key's account, its master account and a page of the master account's sub-accounts
 func (e *Exchange) GetAccounts(ctx context.Context, req *AccountsRequest) (*AccountsResponse, error) {
-	if req == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(req); err != nil {
+		return nil, err
 	}
 	var resp *AccountsResponse
 	return resp, e.SendAuthenticatedHTTPRequest(ctx, privateEPL, "private/get-accounts", req, &resp)
@@ -67,8 +67,8 @@ func (e *Exchange) GetAccounts(ctx context.Context, req *AccountsRequest) (*Acco
 
 // CreateSubAccountTransfer moves funds between the master account and a sub-account, or between two sub-accounts
 func (e *Exchange) CreateSubAccountTransfer(ctx context.Context, req *SubAccountTransferRequest) error {
-	if req == nil {
-		return common.ErrNilPointer
+	if err := common.NilGuard(req); err != nil {
+		return err
 	}
 	if req.FromAccountUUID == "" {
 		return errFromAccountRequired
@@ -97,8 +97,8 @@ func (e *Exchange) GetSubAccountBalances(ctx context.Context) ([]UserBalanceResp
 // GetPositions returns the account's open derivatives positions; the user.positions channel also reports their mark
 // and liquidation prices and margins
 func (e *Exchange) GetPositions(ctx context.Context, req *PositionsRequest) ([]PositionResponse, error) {
-	if req == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(req); err != nil {
+		return nil, err
 	}
 	var resp dataResponse[PositionResponse]
 	return resp.Data, e.SendAuthenticatedHTTPRequest(ctx, privateEPL, "private/get-positions", req, &resp)
@@ -106,8 +106,8 @@ func (e *Exchange) GetPositions(ctx context.Context, req *PositionsRequest) ([]P
 
 // GetFeeCreditBalances returns a page of the account's fee credits, by expiry date in ascending order
 func (e *Exchange) GetFeeCreditBalances(ctx context.Context, req *FeeCreditBalancesRequest) ([]FeeCreditResponse, error) {
-	if req == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(req); err != nil {
+		return nil, err
 	}
 	var resp feeCreditBalancesResponse
 	return resp.FeeCredits, e.SendAuthenticatedHTTPRequest(ctx, privateEPL, "private/get-fee-credit-balances", req, &resp)

@@ -10,11 +10,11 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
-// testWebsocketAPIAdvancedFailures checks a websocket method reports a null result, when it returns a result, and
+// testWebsocketAPIAdvancedFailures checks a websocket method reports a null result, when it returns an object, and
 // returns the error Crypto.com answers it with
-func testWebsocketAPIAdvancedFailures(t *testing.T, venue *websocketVenue, name, method string, returnsResult bool, call func() error) {
+func testWebsocketAPIAdvancedFailures(t *testing.T, venue *websocketVenue, name, method string, returnsObject bool, call func() error) {
 	t.Helper()
-	if returnsResult {
+	if returnsObject {
 		venue.respond(method, `null`)
 		assert.ErrorIsf(t, call(), common.ErrNoResponse, "%s should error for a null result", name)
 	}
@@ -352,7 +352,11 @@ func TestWebsocketAPICreateAdvancedOrderList(t *testing.T) { //nolint:tparallel 
 	requests := venue.received("private/advanced/create-order-list")
 	require.Len(t, requests, 1, "CreateAdvancedOrderList must send one request")
 	assert.JSONEq(t, `{"order_list":[{"instrument_name":"BTC_USD","side":"SELL","type":"STOP_LOSS","quantity":"0.0001","ref_price":"40000","client_oid":"my_sl_order"},{"instrument_name":"BTC_USD","side":"SELL","type":"TAKE_PROFIT","quantity":"0.0001","ref_price":"120000","client_oid":"my_tp_order"}]}`, string(requests[0].Params), "CreateAdvancedOrderList should send the orders")
-	testWebsocketAPIAdvancedFailures(t, venue, "CreateAdvancedOrderList", "private/advanced/create-order-list", true, func() error {
+	venue.respond("private/advanced/create-order-list", `null`)
+	result, err = ex.WebsocketAPI().CreateAdvancedOrderList(t.Context(), advancedOrderListOrders())
+	require.NoError(t, err, "CreateAdvancedOrderList must not error for a null result")
+	assert.Empty(t, result, "CreateAdvancedOrderList should return no outcomes for a null result")
+	testWebsocketAPIAdvancedFailures(t, venue, "CreateAdvancedOrderList", "private/advanced/create-order-list", false, func() error {
 		_, err := ex.WebsocketAPI().CreateAdvancedOrderList(t.Context(), advancedOrderListOrders())
 		return err
 	})
@@ -391,7 +395,11 @@ func TestWebsocketAPICancelAdvancedOrderList(t *testing.T) { //nolint:tparallel 
 	requests := venue.received("private/advanced/cancel-order-list")
 	require.Len(t, requests, 1, "CancelAdvancedOrderList must send one request")
 	assert.JSONEq(t, `{"order_list":[{"order_id":"289991951579667814"},{"client_oid":"my_tp_order"}]}`, string(requests[0].Params), "CancelAdvancedOrderList should send the orders")
-	testWebsocketAPIAdvancedFailures(t, venue, "CancelAdvancedOrderList", "private/advanced/cancel-order-list", true, func() error {
+	venue.respond("private/advanced/cancel-order-list", `null`)
+	result, err = ex.WebsocketAPI().CancelAdvancedOrderList(t.Context(), orders)
+	require.NoError(t, err, "CancelAdvancedOrderList must not error for a null result")
+	assert.Empty(t, result, "CancelAdvancedOrderList should return no outcomes for a null result")
+	testWebsocketAPIAdvancedFailures(t, venue, "CancelAdvancedOrderList", "private/advanced/cancel-order-list", false, func() error {
 		_, err := ex.WebsocketAPI().CancelAdvancedOrderList(t.Context(), orders)
 		return err
 	})

@@ -91,8 +91,8 @@ func (e *Exchange) ClosePosition(ctx context.Context, r *ClosePositionRequest) (
 
 // GetOpenOrders returns the open orders of an instrument, or of every instrument
 func (e *Exchange) GetOpenOrders(ctx context.Context, r *OpenOrdersRequest) ([]OrderResponse, error) {
-	if r == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(r); err != nil {
+		return nil, err
 	}
 	var resp dataResponse[OrderResponse]
 	return resp.Data, e.SendAuthenticatedHTTPRequest(ctx, privateEPL, "private/get-open-orders", r, &resp)
@@ -100,8 +100,8 @@ func (e *Exchange) GetOpenOrders(ctx context.Context, r *OpenOrdersRequest) ([]O
 
 // GetOrderDetail returns an order
 func (e *Exchange) GetOrderDetail(ctx context.Context, r *OrderDetailRequest) (*OrderResponse, error) {
-	if r == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(r); err != nil {
+		return nil, err
 	}
 	if r.OrderID == "" && r.ClientOrderID == "" {
 		return nil, errOrderIDRequired
@@ -135,8 +135,8 @@ func (e *Exchange) CancelOrderList(ctx context.Context, orders []CancelOrderList
 
 // ChangeAccountLeverage sets the account's maximum leverage
 func (e *Exchange) ChangeAccountLeverage(ctx context.Context, r *ChangeAccountLeverageRequest) error {
-	if r == nil {
-		return common.ErrNilPointer
+	if err := common.NilGuard(r); err != nil {
+		return err
 	}
 	if r.AccountID == "" {
 		return errAccountIDRequired
@@ -149,8 +149,8 @@ func (e *Exchange) ChangeAccountLeverage(ctx context.Context, r *ChangeAccountLe
 
 // ChangeAccountSettings changes the account's self-trade prevention settings or maximum leverage
 func (e *Exchange) ChangeAccountSettings(ctx context.Context, r *ChangeAccountSettingsRequest) error {
-	if r == nil {
-		return common.ErrNilPointer
+	if err := common.NilGuard(r); err != nil {
+		return err
 	}
 	if *r == (ChangeAccountSettingsRequest{}) {
 		return errAccountSettingsRequired
@@ -173,8 +173,8 @@ func (e *Exchange) GetAccountSettings(ctx context.Context) ([]AccountSettingsRes
 
 // CreateIsolatedMarginTransfer moves USD margin between the account and an isolated position
 func (e *Exchange) CreateIsolatedMarginTransfer(ctx context.Context, r *CreateIsolatedMarginTransferRequest) error {
-	if r == nil {
-		return common.ErrNilPointer
+	if err := common.NilGuard(r); err != nil {
+		return err
 	}
 	if r.IsolationID == "" {
 		return errIsolationIDRequired
@@ -193,8 +193,8 @@ func (e *Exchange) CreateIsolatedMarginTransfer(ctx context.Context, r *CreateIs
 
 // ChangeIsolatedMarginLeverage sets an isolated position's maximum leverage
 func (e *Exchange) ChangeIsolatedMarginLeverage(ctx context.Context, r *ChangeIsolatedMarginLeverageRequest) error {
-	if r == nil {
-		return common.ErrNilPointer
+	if err := common.NilGuard(r); err != nil {
+		return err
 	}
 	if r.IsolationID == "" {
 		return errIsolationIDRequired
@@ -223,8 +223,8 @@ func (e *Exchange) GetInstrumentFeeRate(ctx context.Context, instrumentName stri
 // GetUserOrderHistory returns the account's past orders, for recovering what the user.order channel missed; Crypto.com
 // keeps six months of history
 func (e *Exchange) GetUserOrderHistory(ctx context.Context, r *UserOrderHistoryRequest) ([]OrderResponse, error) {
-	if r == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(r); err != nil {
+		return nil, err
 	}
 	params, err := newTradingHistoryParams(r.InstrumentName, "", r.StartTime, r.EndTime, r.Limit, r.IsolationID)
 	if err != nil {
@@ -237,8 +237,8 @@ func (e *Exchange) GetUserOrderHistory(ctx context.Context, r *UserOrderHistoryR
 // GetUserTrades returns the account's trades, for recovering what the user.trade channel missed; Crypto.com keeps six
 // months of history
 func (e *Exchange) GetUserTrades(ctx context.Context, r *UserTradesRequest) ([]UserTradeResponse, error) {
-	if r == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(r); err != nil {
+		return nil, err
 	}
 	params, err := newTradingHistoryParams(r.InstrumentName, "", r.StartTime, r.EndTime, r.Limit, r.IsolationID)
 	if err != nil {
@@ -251,8 +251,8 @@ func (e *Exchange) GetUserTrades(ctx context.Context, r *UserTradesRequest) ([]U
 // GetTransactions returns the account's transactions, such as trades, fees, funding and settlements; Crypto.com keeps
 // six months of history
 func (e *Exchange) GetTransactions(ctx context.Context, r *TransactionsRequest) ([]TransactionResponse, error) {
-	if r == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(r); err != nil {
+		return nil, err
 	}
 	params, err := newTradingHistoryParams(r.InstrumentName, r.JournalType, r.StartTime, r.EndTime, r.Limit, r.IsolationID)
 	if err != nil {
@@ -264,8 +264,8 @@ func (e *Exchange) GetTransactions(ctx context.Context, r *TransactionsRequest) 
 
 // newCreateOrderParams validates an order and returns the params creating it
 func newCreateOrderParams(r *CreateOrderRequest) (*createOrderParams, error) {
-	if r == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(r); err != nil {
+		return nil, err
 	}
 	if r.InstrumentName == "" {
 		return nil, errInstrumentNameRequired
@@ -403,8 +403,8 @@ func validateSelfTradePrevention(scope, instruction string, id uint64) error {
 
 // validate checks an amend request
 func (r *AmendOrderRequest) validate() error {
-	if r == nil {
-		return common.ErrNilPointer
+	if err := common.NilGuard(r); err != nil {
+		return err
 	}
 	if r.OrderID == "" && r.OriginalClientOrderID == "" {
 		return errOrderIDRequired
@@ -423,8 +423,8 @@ func (r *AmendOrderRequest) validate() error {
 
 // validate checks a cancel request, alone or in a batch
 func (r *CancelOrderRequest) validate() error {
-	if r == nil {
-		return common.ErrNilPointer
+	if err := common.NilGuard(r); err != nil {
+		return err
 	}
 	if r.OrderID == "" && r.ClientOrderID == "" {
 		return errOrderIDRequired
@@ -434,8 +434,8 @@ func (r *CancelOrderRequest) validate() error {
 
 // validate checks a cancel-all request, whose type cannot be TRIGGER, which only the advanced order methods cancel
 func (r *CancelAllOrdersRequest) validate() error {
-	if r == nil {
-		return common.ErrNilPointer
+	if err := common.NilGuard(r); err != nil {
+		return err
 	}
 	switch r.OrderType {
 	case "", CancelOrderTypeLimit, CancelOrderTypeAll:
@@ -447,8 +447,8 @@ func (r *CancelAllOrdersRequest) validate() error {
 
 // validate checks a close request; a limit price is only taken by a LIMIT order, which needs one
 func (r *ClosePositionRequest) validate() error {
-	if r == nil {
-		return common.ErrNilPointer
+	if err := common.NilGuard(r); err != nil {
+		return err
 	}
 	if r.InstrumentName == "" {
 		return errInstrumentNameRequired
@@ -541,8 +541,8 @@ func newTradingHistoryParams(instrumentName, journalType string, start, end time
 // newBatchOrderParams validates a batch and returns its params; its creates inherit its instrument, so each leaves its
 // own out, and one naming another instrument is refused rather than placed on the batch's
 func newBatchOrderParams(r *BatchOrderRequest) (*batchOrderParams, error) {
-	if r == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(r); err != nil {
+		return nil, err
 	}
 	if r.InstrumentName == "" {
 		return nil, errInstrumentNameRequired

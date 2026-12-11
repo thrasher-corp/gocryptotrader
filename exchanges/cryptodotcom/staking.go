@@ -33,8 +33,8 @@ func (e *Exchange) GetStakingConversionRate(ctx context.Context, instrumentName 
 
 // Stake requests a quantity of a staking instrument be staked on-chain to earn rewards
 func (e *Exchange) Stake(ctx context.Context, req *StakeRequest) (*StakeResponse, error) {
-	if req == nil {
-		return nil, fmt.Errorf("%w: %T", common.ErrNilPointer, req)
+	if err := common.NilGuard(req); err != nil {
+		return nil, err
 	}
 	if err := validateStakingQuantity(req.InstrumentName, req.Quantity); err != nil {
 		return nil, err
@@ -47,8 +47,8 @@ func (e *Exchange) Stake(ctx context.Context, req *StakeRequest) (*StakeResponse
 // Unstake requests a quantity of a staking instrument be unstaked, which may wait on the underlying blockchain's
 // unbonding period
 func (e *Exchange) Unstake(ctx context.Context, req *UnstakeRequest) (*UnstakeResponse, error) {
-	if req == nil {
-		return nil, fmt.Errorf("%w: %T", common.ErrNilPointer, req)
+	if err := common.NilGuard(req); err != nil {
+		return nil, err
 	}
 	if err := validateStakingQuantity(req.InstrumentName, req.Quantity); err != nil {
 		return nil, err
@@ -60,8 +60,8 @@ func (e *Exchange) Unstake(ctx context.Context, req *UnstakeRequest) (*UnstakeRe
 
 // GetStakingPosition returns the staking positions, of one instrument or of every one
 func (e *Exchange) GetStakingPosition(ctx context.Context, req *StakingPositionRequest) ([]StakingPositionResponse, error) {
-	if req == nil {
-		return nil, fmt.Errorf("%w: %T", common.ErrNilPointer, req)
+	if err := common.NilGuard(req); err != nil {
+		return nil, err
 	}
 	var resp dataResponse[StakingPositionResponse]
 	return resp.Data, e.SendAuthenticatedHTTPRequest(ctx, stakingEPL, "private/staking/get-staking-position", req, &resp)
@@ -106,8 +106,8 @@ func (e *Exchange) GetStakingRewardHistory(ctx context.Context, req *StakingHist
 // ConvertStakedToken requests a conversion between a staked token and its liquid staking token, such as ETH.staked and
 // CDCETH
 func (e *Exchange) ConvertStakedToken(ctx context.Context, req *ConvertStakedTokenRequest) (*ConvertStakedTokenResponse, error) {
-	if req == nil {
-		return nil, fmt.Errorf("%w: %T", common.ErrNilPointer, req)
+	if err := common.NilGuard(req); err != nil {
+		return nil, err
 	}
 	if req.FromInstrumentName == "" {
 		return nil, fmt.Errorf("%w: from instrument", errInstrumentNameRequired)
@@ -169,16 +169,16 @@ func validateStakingQuantity(instrumentName string, quantity types.Number) error
 
 // newStakingHistoryParams checks a staking history query and returns its params
 func newStakingHistoryParams(req *StakingHistoryRequest) (*stakingHistoryParams, error) {
-	if req == nil {
-		return nil, fmt.Errorf("%w: %T", common.ErrNilPointer, req)
+	if err := common.NilGuard(req); err != nil {
+		return nil, err
 	}
 	return newStakingWindowParams(req.InstrumentName, req.StartTime, req.EndTime, req.Limit)
 }
 
 // newStakingConvertHistoryParams checks a convert history query and returns its params, which name no instrument
 func newStakingConvertHistoryParams(req *StakingConvertHistoryRequest) (*stakingHistoryParams, error) {
-	if req == nil {
-		return nil, fmt.Errorf("%w: %T", common.ErrNilPointer, req)
+	if err := common.NilGuard(req); err != nil {
+		return nil, err
 	}
 	return newStakingWindowParams("", req.StartTime, req.EndTime, req.Limit)
 }
