@@ -264,18 +264,21 @@ func TestSendHTTPRequest(t *testing.T) {
 	assert.ErrorIs(t, err, exchange.ErrEndpointPathNotFound, "SendHTTPRequest should error without an endpoint")
 
 	for _, tc := range []struct {
-		name      string
-		status    int
-		body      string
-		result    any
-		exp       any
-		err       error
-		decodeErr bool
+		name         string
+		status       int
+		body         string
+		result       any
+		exp          any
+		err          error
+		decodeErr    bool
+		unmarshalErr bool
 	}{
 		{name: "a null object", body: `null`, result: new(*L2BookResponse), exp: new(*L2BookResponse), err: common.ErrNoResponse},
 		{name: "an empty object with a 204 status", status: http.StatusNoContent, result: new(*L2BookResponse), exp: new(*L2BookResponse), err: common.ErrNoResponse},
 		{name: "an empty object with a 200 status", result: new(*L2BookResponse), exp: new(*L2BookResponse), decodeErr: true},
 		{name: "a null list", body: `null`, result: &[]BasicOrderResponse{{Coin: "BTC"}}, exp: new([]BasicOrderResponse)},
+		{name: "a typed-nil object", body: `{"coin":"BTC"}`, result: (*L2BookResponse)(nil), exp: (*L2BookResponse)(nil), unmarshalErr: true},
+		{name: "a typed-nil list", body: `[]`, result: (*[]BasicOrderResponse)(nil), exp: (*[]BasicOrderResponse)(nil), unmarshalErr: true},
 		{name: "no result for a null response", body: `null`},
 		{name: "no result for an empty response"},
 	} {
@@ -289,9 +292,14 @@ func TestSendHTTPRequest(t *testing.T) {
 				}
 			}))
 			err := ex.SendHTTPRequest(t.Context(), infoStandardEPL, &InfoRequest{Type: "meta"}, tc.result)
-			if tc.decodeErr {
+			switch {
+			case tc.decodeErr:
 				assert.Error(t, err, "SendHTTPRequest should return the request's decoding error")
-			} else {
+			case tc.unmarshalErr:
+				want := json.Unmarshal([]byte(tc.body), tc.result)
+				require.Error(t, want, "Decoding the response into the result must error")
+				assert.Equal(t, want, err, "SendHTTPRequest should return the decoder's error")
+			default:
 				assert.ErrorIs(t, err, tc.err, "SendHTTPRequest should return the expected error")
 			}
 			assert.Equal(t, tc.exp, tc.result, "SendHTTPRequest should leave the expected result")
@@ -303,14 +311,18 @@ func TestDecodeInfoResponse(t *testing.T) {
 	t.Parallel()
 	type definedByte byte
 	for _, tc := range []struct {
-		name     string
-		response string
-		result   any
-		exp      any
-		err      error
+		name         string
+		response     string
+		result       any
+		exp          any
+		err          error
+		unmarshalErr bool
 	}{
 		{name: "no result for a null response", response: `null`},
 		{name: "no result for an empty response"},
+		{name: "a typed-nil object", response: `{"coin":"BTC"}`, result: (*L2BookResponse)(nil), exp: (*L2BookResponse)(nil), unmarshalErr: true},
+		{name: "a typed-nil list", response: `[]`, result: (*[]string)(nil), exp: (*[]string)(nil), unmarshalErr: true},
+		{name: "a null typed-nil list", response: `null`, result: (*[]string)(nil), exp: (*[]string)(nil), unmarshalErr: true},
 		{name: "an empty object", result: new(*L2BookResponse), exp: new(*L2BookResponse), err: common.ErrNoResponse},
 		{name: "a null object", response: `null`, result: new(*L2BookResponse), exp: new(*L2BookResponse), err: common.ErrNoResponse},
 		{name: "a padded null object", response: " null\n", result: new(*L2BookResponse), exp: new(*L2BookResponse), err: common.ErrNoResponse},
@@ -327,7 +339,14 @@ func TestDecodeInfoResponse(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			assert.ErrorIs(t, decodeInfoResponse(json.RawMessage(tc.response), tc.result), tc.err, "decodeInfoResponse should return the expected error")
+			err := decodeInfoResponse(json.RawMessage(tc.response), tc.result)
+			if tc.unmarshalErr {
+				want := json.Unmarshal([]byte(tc.response), tc.result)
+				require.Error(t, want, "Decoding the response into the result must error")
+				assert.Equal(t, want, err, "decodeInfoResponse should return the decoder's error")
+			} else {
+				assert.ErrorIs(t, err, tc.err, "decodeInfoResponse should return the expected error")
+			}
 			assert.Equal(t, tc.exp, tc.result, "decodeInfoResponse should leave the expected result")
 		})
 	}
