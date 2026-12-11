@@ -27,13 +27,7 @@ func (e *Exchange) GetPerpetualDEXs(ctx context.Context) ([]*PerpetualDEXRespons
 // GetPerpetualMetadata returns the markets and margin tables of a perpetual DEX; an empty dex selects the default DEX
 func (e *Exchange) GetPerpetualMetadata(ctx context.Context, dex string) (*PerpetualMetadataResponse, error) {
 	var resp *PerpetualMetadataResponse
-	if err := e.SendHTTPRequest(ctx, infoStandardEPL, &InfoRequest{Type: "meta", DEX: dex}, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.SendHTTPRequest(ctx, infoStandardEPL, &InfoRequest{Type: "meta", DEX: dex}, &resp)
 }
 
 // GetPerpetualMetadataAndAssetContexts returns a perpetual DEX's metadata and the current context of each market
@@ -41,9 +35,6 @@ func (e *Exchange) GetPerpetualMetadataAndAssetContexts(ctx context.Context, dex
 	var resp *PerpetualMetadataAndAssetContextsResponse
 	if err := e.SendHTTPRequest(ctx, infoStandardEPL, &InfoRequest{Type: "metaAndAssetCtxs", DEX: dex}, &resp); err != nil {
 		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
 	}
 	if len(resp.Metadata.Universe) != len(resp.AssetContexts) {
 		return nil, fmt.Errorf("%w: %d perpetual markets but %d contexts", errUnexpectedResponseLength, len(resp.Metadata.Universe), len(resp.AssetContexts))
@@ -59,13 +50,7 @@ func (e *Exchange) GetClearinghouseState(ctx context.Context, user, dex string) 
 		return nil, err
 	}
 	var resp *ClearinghouseStateResponse
-	if err := e.SendHTTPRequest(ctx, infoLightEPL, &InfoRequest{Type: "clearinghouseState", User: user, DEX: dex}, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.SendHTTPRequest(ctx, infoLightEPL, &InfoRequest{Type: "clearinghouseState", User: user, DEX: dex}, &resp)
 }
 
 // GetUserFunding returns up to 500 of an account's funding payments across every perpetual DEX over an inclusive time
@@ -73,8 +58,8 @@ func (e *Exchange) GetClearinghouseState(ctx context.Context, user, dex string) 
 // Payments at one funding instant share a timestamp, so callers paging by the last returned time must drop repeated
 // payments, and older history is returned as daily aggregates with NumberOfSamples set
 func (e *Exchange) GetUserFunding(ctx context.Context, arg *UserFundingRequest) ([]UserFundingUpdateResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	user, _, err := normaliseAddress(arg.User)
 	if err != nil {
@@ -96,8 +81,8 @@ func (e *Exchange) GetUserFunding(ctx context.Context, arg *UserFundingRequest) 
 // GetUserNonFundingLedgerUpdates returns up to 2000 of an account's non-funding ledger updates, such as deposits,
 // transfers and withdrawals, over an inclusive time range; a zero end time ends the range now
 func (e *Exchange) GetUserNonFundingLedgerUpdates(ctx context.Context, arg *UserNonFundingLedgerUpdatesRequest) ([]UserLedgerUpdateResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	user, _, err := normaliseAddress(arg.User)
 	if err != nil {
@@ -119,8 +104,8 @@ func (e *Exchange) GetUserNonFundingLedgerUpdates(ctx context.Context, arg *User
 // GetFundingHistory returns up to 500 of a perpetual market's hourly funding rates over an inclusive time range; a zero
 // end time ends the range now
 func (e *Exchange) GetFundingHistory(ctx context.Context, arg *FundingHistoryRequest) ([]FundingRateHistoryResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if strings.TrimSpace(arg.Coin) == "" {
 		return nil, errCoinRequired
@@ -154,13 +139,7 @@ func (e *Exchange) GetPerpetualsAtOpenInterestCap(ctx context.Context, dex strin
 // GetPerpetualDeployAuctionStatus returns the gas auction for deploying a builder perpetual DEX or market
 func (e *Exchange) GetPerpetualDeployAuctionStatus(ctx context.Context) (*GasAuctionResponse, error) {
 	var resp *GasAuctionResponse
-	if err := e.SendHTTPRequest(ctx, infoStandardEPL, &InfoRequest{Type: "perpDeployAuctionStatus"}, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.SendHTTPRequest(ctx, infoStandardEPL, &InfoRequest{Type: "perpDeployAuctionStatus"}, &resp)
 }
 
 // GetActiveAssetData returns an account's leverage and trading capacity for one perpetual market; coin is the market's
@@ -174,13 +153,7 @@ func (e *Exchange) GetActiveAssetData(ctx context.Context, user, coin string) (*
 		return nil, errCoinRequired
 	}
 	var resp *ActiveAssetDataResponse
-	if err := e.SendHTTPRequest(ctx, infoStandardEPL, &InfoRequest{Type: "activeAssetData", User: user, Coin: coin}, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.SendHTTPRequest(ctx, infoStandardEPL, &InfoRequest{Type: "activeAssetData", User: user, Coin: coin}, &resp)
 }
 
 // GetPerpetualDEXLimits returns a builder-deployed perpetual DEX's open interest and transfer limits
@@ -189,25 +162,13 @@ func (e *Exchange) GetPerpetualDEXLimits(ctx context.Context, dex string) (*Perp
 		return nil, errDEXRequired
 	}
 	var resp *PerpetualDEXLimitsResponse
-	if err := e.SendHTTPRequest(ctx, infoStandardEPL, &InfoRequest{Type: "perpDexLimits", DEX: dex}, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.SendHTTPRequest(ctx, infoStandardEPL, &InfoRequest{Type: "perpDexLimits", DEX: dex}, &resp)
 }
 
 // GetPerpetualDEXStatus returns a perpetual DEX's total net deposits; an empty dex selects the default DEX
 func (e *Exchange) GetPerpetualDEXStatus(ctx context.Context, dex string) (*PerpetualDEXStatusResponse, error) {
 	var resp *PerpetualDEXStatusResponse
-	if err := e.SendHTTPRequest(ctx, infoStandardEPL, &DEXInfoRequest{Type: "perpDexStatus", DEX: dex}, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.SendHTTPRequest(ctx, infoStandardEPL, &DEXInfoRequest{Type: "perpDexStatus", DEX: dex}, &resp)
 }
 
 // GetAllPerpetualMetadata returns the metadata of every perpetual DEX in GetPerpetualDEXs order, starting with the
@@ -231,13 +192,7 @@ func (e *Exchange) GetPerpetualAnnotation(ctx context.Context, coin string) (*Pe
 		return nil, errCoinRequired
 	}
 	var resp *PerpetualAnnotationResponse
-	if err := e.SendHTTPRequest(ctx, infoStandardEPL, &InfoRequest{Type: "perpAnnotation", Coin: coin}, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.SendHTTPRequest(ctx, infoStandardEPL, &InfoRequest{Type: "perpAnnotation", Coin: coin}, &resp)
 }
 
 // GetPerpetualCategories returns the category of every annotated builder-deployed perpetual market
@@ -261,13 +216,7 @@ func (e *Exchange) GetUserStarState(ctx context.Context, user string) (*UserStar
 		return nil, err
 	}
 	var resp *UserStarStateResponse
-	if err := e.SendHTTPRequest(ctx, infoStandardEPL, &InfoRequest{Type: "userStarState", User: user}, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.SendHTTPRequest(ctx, infoStandardEPL, &InfoRequest{Type: "userStarState", User: user}, &resp)
 }
 
 // timeRangeMilli converts an inclusive time range to Unix milliseconds; a zero end time is omitted, which Hyperliquid

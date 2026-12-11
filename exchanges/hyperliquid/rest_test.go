@@ -262,6 +262,75 @@ func TestSendHTTPRequest(t *testing.T) {
 	ex.API.Endpoints = ex.NewEndpoints()
 	err := ex.SendHTTPRequest(t.Context(), infoStandardEPL, &InfoRequest{Type: "meta"}, nil)
 	assert.ErrorIs(t, err, exchange.ErrEndpointPathNotFound, "SendHTTPRequest should error without an endpoint")
+
+	for _, tc := range []struct {
+		name      string
+		status    int
+		body      string
+		result    any
+		exp       any
+		err       error
+		decodeErr bool
+	}{
+		{name: "a null object", body: `null`, result: new(*L2BookResponse), exp: new(*L2BookResponse), err: common.ErrNoResponse},
+		{name: "an empty object with a 204 status", status: http.StatusNoContent, result: new(*L2BookResponse), exp: new(*L2BookResponse), err: common.ErrNoResponse},
+		{name: "an empty object with a 200 status", result: new(*L2BookResponse), exp: new(*L2BookResponse), decodeErr: true},
+		{name: "a null list", body: `null`, result: &[]BasicOrderResponse{{Coin: "BTC"}}, exp: new([]BasicOrderResponse)},
+		{name: "no result for a null response", body: `null`},
+		{name: "no result for an empty response"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(cmp.Or(tc.status, http.StatusOK))
+				if tc.body != "" {
+					_, err := w.Write([]byte(tc.body))
+					assert.NoError(t, err, "Writing the response should not error")
+				}
+			}))
+			err := ex.SendHTTPRequest(t.Context(), infoStandardEPL, &InfoRequest{Type: "meta"}, tc.result)
+			if tc.decodeErr {
+				assert.Error(t, err, "SendHTTPRequest should return the request's decoding error")
+			} else {
+				assert.ErrorIs(t, err, tc.err, "SendHTTPRequest should return the expected error")
+			}
+			assert.Equal(t, tc.exp, tc.result, "SendHTTPRequest should leave the expected result")
+		})
+	}
+}
+
+func TestDecodeInfoResponse(t *testing.T) {
+	t.Parallel()
+	type definedByte byte
+	for _, tc := range []struct {
+		name     string
+		response string
+		result   any
+		exp      any
+		err      error
+	}{
+		{name: "no result for a null response", response: `null`},
+		{name: "no result for an empty response"},
+		{name: "an empty object", result: new(*L2BookResponse), exp: new(*L2BookResponse), err: common.ErrNoResponse},
+		{name: "a null object", response: `null`, result: new(*L2BookResponse), exp: new(*L2BookResponse), err: common.ErrNoResponse},
+		{name: "a padded null object", response: " null\n", result: new(*L2BookResponse), exp: new(*L2BookResponse), err: common.ErrNoResponse},
+		{name: "a blank object", response: " \n", result: new(*L2BookResponse), exp: new(*L2BookResponse), err: common.ErrNoResponse},
+		{name: "a null map", response: `null`, result: new(map[string]types.Number), exp: new(map[string]types.Number), err: common.ErrNoResponse},
+		{name: "a null string", response: `null`, result: new(AccountAbstraction), exp: new(AccountAbstraction), err: common.ErrNoResponse},
+		{name: "a null raw message", response: `null`, result: new(json.RawMessage), exp: new(json.RawMessage), err: common.ErrNoResponse},
+		{name: "a null byte slice", response: `null`, result: &[]byte{1}, exp: &[]byte{1}, err: common.ErrNoResponse},
+		{name: "an empty list", result: &[]string{"BTC"}, exp: &[]string{"BTC"}, err: common.ErrNoResponse},
+		{name: "a null list", response: `null`, result: &[]string{"BTC"}, exp: new([]string)},
+		{name: "a null list of a defined byte type", response: `null`, result: &[]definedByte{1}, exp: new([]definedByte)},
+		{name: "a list", response: `["BTC"]`, result: new([]string), exp: &[]string{"BTC"}},
+		{name: "an object", response: `{"BTC":"1.5"}`, result: new(map[string]types.Number), exp: &map[string]types.Number{"BTC": 1.5}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.ErrorIs(t, decodeInfoResponse(json.RawMessage(tc.response), tc.result), tc.err, "decodeInfoResponse should return the expected error")
+			assert.Equal(t, tc.exp, tc.result, "decodeInfoResponse should leave the expected result")
+		})
+	}
 }
 
 //nolint:tparallel // The cases send payload in order before the requests after them, which send it too
@@ -1359,6 +1428,10 @@ func TestGetUserAbstraction(t *testing.T) {
 			assert.Equalf(t, mode, result, "GetUserAbstraction should return %s", mode)
 		})
 	}
+	t.Run("null response", func(t *testing.T) {
+		_, err := newResponseServerExchange(t, `null`).GetUserAbstraction(t.Context(), testVaultAddress)
+		assert.ErrorIs(t, err, common.ErrNoResponse, "GetUserAbstraction should reject a null response")
+	})
 	_, err = newResponseServerExchange(t, `"unknown"`).GetUserAbstraction(t.Context(), testVaultAddress)
 	assert.ErrorIs(t, err, errAccountAbstractionInvalid, "GetUserAbstraction should reject an unknown mode")
 	_, err = newUnavailableServerExchange(t).GetUserAbstraction(t.Context(), testVaultAddress)

@@ -3987,8 +3987,8 @@ func TestWebsocketAPIPostInfo(t *testing.T) {
 		assert.Positive(t, mids["BTC"].Float64(), "WebsocketAPI.PostInfo should return BTC's mid price")
 	}
 	annotation := &PerpetualAnnotationResponse{Category: "other"}
-	require.NoError(t, venue.WebsocketAPI().PostInfo(t.Context(), &InfoRequest{Type: "perpAnnotation", Coin: "BTC"}, &annotation), "WebsocketAPI.PostInfo must not error for an info response without data")
-	assert.Nil(t, annotation, "WebsocketAPI.PostInfo should leave no result for an info response without data")
+	assert.ErrorIs(t, venue.WebsocketAPI().PostInfo(t.Context(), &InfoRequest{Type: "perpAnnotation", Coin: "BTC"}, &annotation), common.ErrNoResponse, "WebsocketAPI.PostInfo should reject an info response without data")
+	assert.Equal(t, &PerpetualAnnotationResponse{Category: "other"}, annotation, "WebsocketAPI.PostInfo should leave the result unchanged for an info response without data")
 	orders := []BasicOrderResponse{{Coin: "BTC"}}
 	require.NoError(t, venue.WebsocketAPI().PostInfo(t.Context(), &InfoRequest{Type: "openOrders", User: testZeroAddress}, &orders), "WebsocketAPI.PostInfo must not error for an empty list")
 	assert.Equal(t, []BasicOrderResponse{}, orders, "WebsocketAPI.PostInfo should replace the result with the empty list")
@@ -4004,6 +4004,37 @@ func TestWebsocketAPIPostInfo(t *testing.T) {
 	connection.reply = replyToPost(`{"type":"info","payload":null}`)
 	assert.ErrorIs(t, ex.WebsocketAPI().PostInfo(t.Context(), &InfoRequest{Type: "l2Book", Coin: "ETH"}, &book), common.ErrNoResponse, "WebsocketAPI.PostInfo should reject an empty info payload")
 	assert.Nil(t, book, "WebsocketAPI.PostInfo should leave the result unset for an empty info payload")
+
+	for _, tc := range []struct {
+		name     string
+		request  *InfoRequest
+		response string
+		result   any
+		exp      any
+		err      error
+	}{
+		{name: "a null object", request: &InfoRequest{Type: "l2Book", Coin: "ETH"}, response: `{"type":"info","payload":{"type":"l2Book","data":null}}`, result: new(*L2BookResponse), exp: new(*L2BookResponse), err: common.ErrNoResponse},
+		{name: "a missing object", request: &InfoRequest{Type: "l2Book", Coin: "ETH"}, response: `{"type":"info","payload":{"type":"l2Book"}}`, result: new(*L2BookResponse), exp: new(*L2BookResponse), err: common.ErrNoResponse},
+		{name: "a missing payload", request: &InfoRequest{Type: "l2Book", Coin: "ETH"}, response: `{"type":"info"}`, result: new(*L2BookResponse), exp: new(*L2BookResponse), err: common.ErrNoResponse},
+		{name: "a null list", request: &InfoRequest{Type: "openOrders", User: testZeroAddress}, response: `{"type":"info","payload":{"type":"openOrders","data":null}}`, result: &[]BasicOrderResponse{{Coin: "BTC"}}, exp: new([]BasicOrderResponse)},
+		{name: "a null raw message", request: &InfoRequest{Type: "perpAnnotation", Coin: "BTC"}, response: `{"type":"info","payload":{"type":"perpAnnotation","data":null}}`, result: new(json.RawMessage), exp: new(json.RawMessage), err: common.ErrNoResponse},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newWebsocketTestExchange(t)
+			publicConn(t, ex).setReply(replyToPost(tc.response))
+			assert.ErrorIs(t, ex.WebsocketAPI().PostInfo(t.Context(), tc.request, tc.result), tc.err, "WebsocketAPI.PostInfo should return the expected error")
+			assert.Equal(t, tc.exp, tc.result, "WebsocketAPI.PostInfo should leave the expected result")
+		})
+	}
+
+	t.Run("typed-nil payload and result", func(t *testing.T) {
+		t.Parallel()
+		ex := newWebsocketTestExchange(t)
+		assert.ErrorIs(t, ex.WebsocketAPI().PostInfo(t.Context(), (*InfoRequest)(nil), new(*L2BookResponse)), common.ErrNilPointer, "WebsocketAPI.PostInfo should require a payload")
+		assert.ErrorIs(t, ex.WebsocketAPI().PostInfo(t.Context(), &InfoRequest{Type: "l2Book", Coin: "ETH"}, (*L2BookResponse)(nil)), common.ErrNilPointer, "WebsocketAPI.PostInfo should require a result")
+		assert.Empty(t, publicConn(t, ex).sentRequests(), "WebsocketAPI.PostInfo should send nothing for a typed-nil payload or result")
+	})
 }
 
 func TestWebsocketAPIPlaceOrders(t *testing.T) {
@@ -4463,6 +4494,29 @@ func TestFailWebsocketPendingOperation(t *testing.T) {
 
 func TestRollbackWebsocketPending(t *testing.T) {
 	t.Parallel()
+	for _, tc := range []struct {
+		name         string
+		connection   websocket.Connection
+		subscription bool
+	}{
+		{name: "typed-nil connection", connection: (*websocketConnectionFixture)(nil), subscription: true},
+		{name: "nil connection", subscription: true},
+		{name: "nil subscription", connection: new(websocketConnectionFixture)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newWebsocketTestExchange(t)
+			sub, _ := testOrderbookSubscription()
+			require.NoError(t, ex.Websocket.AddSubscriptions(publicConn(t, ex), sub), "AddSubscriptions must not error")
+			operation := &websocketPendingOperation{method: wsMethodSubscribe, connection: tc.connection}
+			if tc.subscription {
+				operation.subscription = sub
+			}
+			assert.ErrorIs(t, ex.rollbackWebsocketPending(operation), common.ErrNilPointer, "rollbackWebsocketPending should reject an incomplete operation")
+			assert.NotNil(t, ex.Websocket.GetSubscription(sub), "rollbackWebsocketPending should keep the subscription for an incomplete operation")
+		})
+	}
+
 	ex := newWebsocketTestExchange(t)
 	assert.ErrorIs(t, ex.rollbackWebsocketPending(nil), common.ErrNilPointer, "rollbackWebsocketPending should reject a nil operation")
 	assert.ErrorIs(t, ex.rollbackWebsocketPending(&websocketPendingOperation{}), common.ErrNilPointer, "rollbackWebsocketPending should reject an operation without a subscription")
@@ -5883,6 +5937,14 @@ func TestManageWebsocketSubscription(t *testing.T) {
 		assert.Equal(t, 2, key.lookups, "manageWebsocketSubscription should reach the second duplicate check")
 		assert.Empty(t, publicConn(t, ex).sentRequests(), "manageWebsocketSubscription should send no failed registration")
 		assert.Nil(t, pendingWebsocketOperation(ex, &websocketPendingKey{subscription: WebsocketSubscription{Type: wsChannelAllMids}}), "manageWebsocketSubscription should register no pending operation")
+	})
+
+	t.Run("typed-nil connection", func(t *testing.T) {
+		t.Parallel()
+		ex := newWebsocketTestExchange(t)
+		sub, _ := testOrderbookSubscription()
+		assert.ErrorIs(t, ex.manageWebsocketSubscription(t.Context(), (*websocketConnectionFixture)(nil), wsMethodSubscribe, sub), common.ErrNilPointer, "manageWebsocketSubscription should reject a typed-nil connection")
+		assert.Nil(t, ex.Websocket.GetSubscription(sub), "manageWebsocketSubscription should store no subscription for a typed-nil connection")
 	})
 
 	ex := newWebsocketTestExchange(t)

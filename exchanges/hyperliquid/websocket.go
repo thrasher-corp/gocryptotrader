@@ -487,8 +487,11 @@ func (e *Exchange) failWebsocketPendingOperation(conn websocket.Connection, meth
 
 // rollbackWebsocketPending restores the local subscription state of an operation the server did not complete
 func (e *Exchange) rollbackWebsocketPending(pending *websocketPendingOperation) error {
-	if pending == nil || pending.connection == nil || pending.subscription == nil {
-		return common.ErrNilPointer
+	if err := common.NilGuard(pending); err != nil {
+		return err
+	}
+	if err := common.NilGuard(pending.connection, pending.subscription); err != nil {
+		return err
 	}
 	switch pending.method {
 	case wsMethodSubscribe:
@@ -1607,23 +1610,26 @@ func (e *Exchange) WebsocketAPI() WebsocketAPI {
 }
 
 // PostInfo sends an info request body, such as an InfoRequest, over the public websocket connection and decodes the
-// info endpoint's response into result
+// info endpoint's response into result. An empty or null response returns common.ErrNoResponse, except a null list,
+// which decodes as an empty list
 func (w WebsocketAPI) PostInfo(ctx context.Context, payload, result any) error {
-	if payload == nil || result == nil {
-		return common.ErrNilPointer
+	if err := common.NilGuard(payload, result); err != nil {
+		return err
 	}
 	response, err := w.e.sendWebsocketPost(ctx, wsPostTypeInfo, payload)
 	if err != nil {
 		return err
 	}
 	var info *WebsocketPostInfoResponse
-	if err := json.Unmarshal(response, &info); err != nil {
-		return fmt.Errorf("decoding info post payload: %w", err)
+	if len(response) != 0 {
+		if err := json.Unmarshal(response, &info); err != nil {
+			return fmt.Errorf("decoding info post payload: %w", err)
+		}
 	}
 	if info == nil {
 		return fmt.Errorf("decoding info post payload: %w", common.ErrNoResponse)
 	}
-	if err := json.Unmarshal(info.Data, result); err != nil {
+	if err := decodeInfoResponse(info.Data, result); err != nil {
 		return fmt.Errorf("decoding %s info response: %w", info.Type, err)
 	}
 	return nil
@@ -1712,8 +1718,8 @@ func (e *Exchange) sendWebsocketPost(ctx context.Context, requestType string, pa
 // websocketChannelName returns the Hyperliquid subscription type a subscription's channel refers to: a standard
 // channel's type, or the type the channel names
 func websocketChannelName(sub *subscription.Subscription) (string, error) {
-	if sub == nil {
-		return "", common.ErrNilPointer
+	if err := common.NilGuard(sub); err != nil {
+		return "", err
 	}
 	if name, ok := websocketStandardChannels[sub.Channel]; ok {
 		return name, nil
@@ -2033,8 +2039,8 @@ func (e *Exchange) websocketUnsubscribe(ctx context.Context, conn websocket.Conn
 // An unsubscribe repeats the feed its subscription subscribed, as Hyperliquid requires, rather than rebuilding it from
 // metadata that no longer lists a delisted market or from a configured address that has since changed
 func (e *Exchange) manageWebsocketSubscription(ctx context.Context, connection websocket.Connection, method string, sub *subscription.Subscription) error {
-	if sub == nil || connection == nil {
-		return common.ErrNilPointer
+	if err := common.NilGuard(sub, connection); err != nil {
+		return err
 	}
 	var payload WebsocketSubscription
 	switch method {

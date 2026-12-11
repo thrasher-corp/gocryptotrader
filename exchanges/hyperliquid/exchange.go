@@ -96,8 +96,8 @@ func (e *Exchange) PlaceOrders(ctx context.Context, arg *PlaceOrdersRequest) ([]
 
 // placeOrders places a batch of orders through the exchange endpoint, or over the websocket when overWebsocket is set
 func (e *Exchange) placeOrders(ctx context.Context, arg *PlaceOrdersRequest, overWebsocket bool) ([]OrderActionStatusResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if len(arg.Orders) == 0 {
 		return nil, fmt.Errorf("%w: orders", errNoActionItems)
@@ -148,8 +148,8 @@ func (e *Exchange) CancelOrders(ctx context.Context, arg *CancelOrdersRequest) (
 // cancelOrders cancels a batch of orders by order ID through the exchange endpoint, or over the websocket when
 // overWebsocket is set
 func (e *Exchange) cancelOrders(ctx context.Context, arg *CancelOrdersRequest, overWebsocket bool) ([]CancelActionStatusResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if len(arg.Cancels) == 0 {
 		return nil, fmt.Errorf("%w: cancels", errNoActionItems)
@@ -176,8 +176,8 @@ func (e *Exchange) CancelOrdersByClientOrderID(ctx context.Context, arg *CancelO
 // cancelOrdersByClientOrderID cancels a batch of orders by client order ID through the exchange endpoint, or over the
 // websocket when overWebsocket is set
 func (e *Exchange) cancelOrdersByClientOrderID(ctx context.Context, arg *CancelOrdersByClientOrderIDRequest, overWebsocket bool) ([]CancelActionStatusResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if len(arg.Cancels) == 0 {
 		return nil, fmt.Errorf("%w: cancels", errNoActionItems)
@@ -200,8 +200,8 @@ func (e *Exchange) cancelOrdersByClientOrderID(ctx context.Context, arg *CancelO
 // ScheduleCancel schedules a cancellation of every open order, or clears the schedule when the time is zero
 // Hyperliquid allows 10 scheduled cancellations a day, reset at 00:00 UTC, once the account has traded enough volume
 func (e *Exchange) ScheduleCancel(ctx context.Context, arg *ScheduleCancelRequest) error {
-	if arg == nil {
-		return common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return err
 	}
 	action := ScheduleCancelAction{Type: "scheduleCancel"}
 	if !arg.Time.IsZero() {
@@ -223,8 +223,8 @@ func (e *Exchange) ModifySingleOrder(ctx context.Context, arg *ModifyOrderReques
 
 // modifySingleOrder replaces one order through the exchange endpoint, or over the websocket when overWebsocket is set
 func (e *Exchange) modifySingleOrder(ctx context.Context, arg *ModifyOrderRequest, overWebsocket bool) error {
-	if arg == nil {
-		return common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return err
 	}
 	orderID, err := modifyOrderID(arg.OrderID, arg.ClientOrderID)
 	if err != nil {
@@ -248,8 +248,8 @@ func (e *Exchange) ModifyOrders(ctx context.Context, arg *ModifyOrdersRequest) (
 
 // modifyOrders replaces a batch of orders through the exchange endpoint, or over the websocket when overWebsocket is set
 func (e *Exchange) modifyOrders(ctx context.Context, arg *ModifyOrdersRequest, overWebsocket bool) ([]OrderActionStatusResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if len(arg.Modifies) == 0 {
 		return nil, fmt.Errorf("%w: modifies", errNoActionItems)
@@ -276,8 +276,8 @@ func (e *Exchange) modifyOrders(ctx context.Context, arg *ModifyOrdersRequest, o
 
 // UpdateLeverage sets a perpetual market's margin mode and leverage
 func (e *Exchange) UpdateLeverage(ctx context.Context, arg *UpdateLeverageRequest) error {
-	if arg == nil {
-		return common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return err
 	}
 	if arg.Leverage == 0 {
 		return errInvalidLeverage
@@ -289,8 +289,8 @@ func (e *Exchange) UpdateLeverage(ctx context.Context, arg *UpdateLeverageReques
 
 // UpdateIsolatedMargin adds margin to, or removes it from, an isolated position
 func (e *Exchange) UpdateIsolatedMargin(ctx context.Context, arg *UpdateIsolatedMarginRequest) error {
-	if arg == nil {
-		return common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return err
 	}
 	if arg.SignedNotional == 0 {
 		return errMarginChangeInvalid
@@ -302,8 +302,8 @@ func (e *Exchange) UpdateIsolatedMargin(ctx context.Context, arg *UpdateIsolated
 
 // TopUpIsolatedOnlyMargin sets an isolated-only position's margin to reach a target leverage
 func (e *Exchange) TopUpIsolatedOnlyMargin(ctx context.Context, arg *TopUpIsolatedOnlyMarginRequest) error {
-	if arg == nil {
-		return common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return err
 	}
 	if arg.Leverage <= 0 {
 		return errTargetLeverageInvalid
@@ -320,8 +320,8 @@ func (e *Exchange) TopUpIsolatedOnlyMargin(ctx context.Context, arg *TopUpIsolat
 // SendAsset transfers a token between perpetual DEX balances, spot, users and owned subaccounts, and returns the
 // action's nonce
 func (e *Exchange) SendAsset(ctx context.Context, arg *SendAssetRequest) (uint64, error) {
-	if arg == nil {
-		return 0, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return 0, err
 	}
 	destination, err := normaliseRecipientAddress(arg.Destination)
 	if err != nil {
@@ -361,8 +361,8 @@ func (e *Exchange) SendAsset(ctx context.Context, arg *SendAssetRequest) (uint64
 // AgentSendAsset transfers a token as SendAsset does, but as an L1 action that an approved API wallet can sign, and
 // returns the action's nonce; the destination must be the account or one of its subaccounts
 func (e *Exchange) AgentSendAsset(ctx context.Context, arg *AgentSendAssetRequest) (uint64, error) {
-	if arg == nil {
-		return 0, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return 0, err
 	}
 	destination, err := normaliseRecipientAddress(arg.Destination)
 	if err != nil {
@@ -411,8 +411,8 @@ func (e *Exchange) AgentSendAsset(ctx context.Context, arg *AgentSendAssetReques
 // SendToEVMWithData transfers a token from HyperCore to a HyperEVM contract with a data payload, and returns the action's
 // nonce
 func (e *Exchange) SendToEVMWithData(ctx context.Context, arg *SendToEVMWithDataRequest) (uint64, error) {
-	if arg == nil {
-		return 0, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return 0, err
 	}
 	if err := validateTransferAmount(arg.Amount); err != nil {
 		return 0, err
@@ -468,8 +468,8 @@ func (e *Exchange) SendToEVMWithData(ctx context.Context, arg *SendToEVMWithData
 // SendCoreUSDC sends USDC from the default perpetual DEX balance to another address without using the EVM bridge, and
 // returns the action's nonce
 func (e *Exchange) SendCoreUSDC(ctx context.Context, arg *SendCoreUSDCRequest) (uint64, error) {
-	if arg == nil {
-		return 0, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return 0, err
 	}
 	destination, amountText, err := prepareTransfer(arg.Destination, arg.Amount)
 	if err != nil {
@@ -480,8 +480,8 @@ func (e *Exchange) SendCoreUSDC(ctx context.Context, arg *SendCoreUSDCRequest) (
 
 // SendCoreSpot sends a spot token to another address without using the EVM bridge, and returns the action's nonce
 func (e *Exchange) SendCoreSpot(ctx context.Context, arg *SendCoreSpotRequest) (uint64, error) {
-	if arg == nil {
-		return 0, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return 0, err
 	}
 	destination, err := normaliseRecipientAddress(arg.Destination)
 	if err != nil {
@@ -511,8 +511,8 @@ func (e *Exchange) SendCoreSpot(ctx context.Context, arg *SendCoreSpotRequest) (
 // TransferUSDCBetweenSpotAndPerp transfers USDC between the spot and default perpetual DEX balances of the account or its
 // configured subaccount, and returns the action's nonce
 func (e *Exchange) TransferUSDCBetweenSpotAndPerp(ctx context.Context, arg *TransferUSDCBetweenSpotAndPerpRequest) (uint64, error) {
-	if arg == nil {
-		return 0, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return 0, err
 	}
 	amountText, err := formatTransferAmount(arg.Amount)
 	if err != nil {
@@ -552,8 +552,8 @@ func (e *Exchange) WithdrawFromStaking(ctx context.Context, amountInWei uint64) 
 // DelegateStake delegates staked HYPE to, or undelegates it from, a validator, and returns the action's nonce
 // Delegations are locked for a day
 func (e *Exchange) DelegateStake(ctx context.Context, arg *DelegateStakeRequest) (uint64, error) {
-	if arg == nil {
-		return 0, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return 0, err
 	}
 	validator, err := normaliseRecipientAddress(arg.Validator)
 	if err != nil {
@@ -567,8 +567,8 @@ func (e *Exchange) DelegateStake(ctx context.Context, arg *DelegateStakeRequest)
 
 // TransferVaultUSDC deposits USDC into, or withdraws it from, a vault
 func (e *Exchange) TransferVaultUSDC(ctx context.Context, arg *VaultTransferRequest) error {
-	if arg == nil {
-		return common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return err
 	}
 	vault, err := normaliseRecipientAddress(arg.VaultAddress)
 	if err != nil {
@@ -584,8 +584,8 @@ func (e *Exchange) TransferVaultUSDC(ctx context.Context, arg *VaultTransferRequ
 
 // TransferHIP3BackstopLiquidator deposits into, or withdraws from, a HIP-3 DEX's backstop liquidator
 func (e *Exchange) TransferHIP3BackstopLiquidator(ctx context.Context, arg *HIP3LiquidatorTransferRequest) error {
-	if arg == nil {
-		return common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return err
 	}
 	if arg.NotionalInMicroQuoteTokens == 0 || arg.NotionalInMicroQuoteTokens%liquidatorTransferStep != 0 {
 		return fmt.Errorf("%w: got %d", errLiquidatorTransferInvalid, arg.NotionalInMicroQuoteTokens)
@@ -608,8 +608,8 @@ func (e *Exchange) TransferHIP3BackstopLiquidator(ctx context.Context, arg *HIP3
 
 // ApproveAgent approves an API wallet to trade for the account, and returns the action's nonce
 func (e *Exchange) ApproveAgent(ctx context.Context, arg *ApproveAgentRequest) (uint64, error) {
-	if arg == nil {
-		return 0, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return 0, err
 	}
 	agent, err := normaliseRecipientAddress(arg.AgentAddress)
 	if err != nil {
@@ -634,8 +634,8 @@ func (e *Exchange) ApproveAgent(ctx context.Context, arg *ApproveAgentRequest) (
 
 // ApproveBuilderFee approves the maximum fee a builder may charge the account, and returns the action's nonce
 func (e *Exchange) ApproveBuilderFee(ctx context.Context, arg *ApproveBuilderFeeRequest) (uint64, error) {
-	if arg == nil {
-		return 0, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return 0, err
 	}
 	builder, err := normaliseRecipientAddress(arg.Builder)
 	if err != nil {
@@ -646,8 +646,8 @@ func (e *Exchange) ApproveBuilderFee(ctx context.Context, arg *ApproveBuilderFee
 
 // PlaceTWAPOrder places a time-weighted average price order and returns its running status
 func (e *Exchange) PlaceTWAPOrder(ctx context.Context, arg *TWAPOrderRequest) (*TWAPOrderStatusResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.Minutes < minimumTWAPMinutes || arg.Minutes > maximumTWAPMinutes {
 		return nil, fmt.Errorf("%w: got %d", errTWAPMinutesInvalid, arg.Minutes)
@@ -679,8 +679,8 @@ func (e *Exchange) PlaceTWAPOrder(ctx context.Context, arg *TWAPOrderRequest) (*
 
 // CancelTWAPOrder cancels a running TWAP order
 func (e *Exchange) CancelTWAPOrder(ctx context.Context, arg *TWAPCancelRequest) error {
-	if arg == nil {
-		return common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return err
 	}
 	if arg.TWAPID == 0 {
 		return errTWAPIDRequired
@@ -702,8 +702,8 @@ func (e *Exchange) CancelTWAPOrder(ctx context.Context, arg *TWAPCancelRequest) 
 
 // PlaceTrailingStopOrder places a trailing stop order, whose trigger follows the mark price, and returns its order ID
 func (e *Exchange) PlaceTrailingStopOrder(ctx context.Context, arg *TrailingStopRequest) (uint64, error) {
-	if arg == nil {
-		return 0, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return 0, err
 	}
 	if arg.Size <= 0 {
 		return 0, order.ErrAmountIsInvalid
@@ -754,8 +754,8 @@ func (e *Exchange) PlaceTrailingStopOrder(ctx context.Context, arg *TrailingStop
 
 // ReserveRequestWeight buys additional address-based action capacity for the account or another existing user
 func (e *Exchange) ReserveRequestWeight(ctx context.Context, arg *ReserveRequestWeightRequest) error {
-	if arg == nil {
-		return common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return err
 	}
 	if arg.Weight == 0 {
 		return errRequestWeightInvalid
@@ -774,8 +774,8 @@ func (e *Exchange) ReserveRequestWeight(ctx context.Context, arg *ReserveRequest
 // InvalidatePendingNonce signs a noop with the nonce of an action that has not yet been processed, so that action is
 // rejected
 func (e *Exchange) InvalidatePendingNonce(ctx context.Context, arg *InvalidatePendingNonceRequest) error {
-	if arg == nil {
-		return common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return err
 	}
 	if arg.Nonce == 0 {
 		return errNonceRequired
@@ -787,8 +787,8 @@ func (e *Exchange) InvalidatePendingNonce(ctx context.Context, arg *InvalidatePe
 // SetUserAbstraction sets how the account or one of its subaccounts shares balances across spot and perpetual DEXs, and
 // returns the action's nonce
 func (e *Exchange) SetUserAbstraction(ctx context.Context, arg *SetUserAbstractionRequest) (uint64, error) {
-	if arg == nil {
-		return 0, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return 0, err
 	}
 	switch arg.Abstraction {
 	case AccountAbstractionDisabled, AccountAbstractionUnifiedAccount, AccountAbstractionPortfolioMargin:
@@ -826,8 +826,8 @@ func (e *Exchange) AgentSetUserAbstraction(ctx context.Context, abstraction Acco
 
 // SplitOutcome splits quote tokens into both sides of an outcome
 func (e *Exchange) SplitOutcome(ctx context.Context, arg *SplitOutcomeRequest) error {
-	if arg == nil {
-		return common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return err
 	}
 	amount, err := formatOutcomeAmount(arg.Amount)
 	if err != nil {
@@ -840,8 +840,8 @@ func (e *Exchange) SplitOutcome(ctx context.Context, arg *SplitOutcomeRequest) e
 
 // MergeOutcome merges both sides of an outcome back into quote tokens
 func (e *Exchange) MergeOutcome(ctx context.Context, arg *MergeOutcomeRequest) error {
-	if arg == nil {
-		return common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return err
 	}
 	amount, err := formatMergeAmount(arg.Amount)
 	if err != nil {
@@ -854,8 +854,8 @@ func (e *Exchange) MergeOutcome(ctx context.Context, arg *MergeOutcomeRequest) e
 
 // MergeQuestion merges a side 0 token of every outcome of a question back into quote tokens
 func (e *Exchange) MergeQuestion(ctx context.Context, arg *MergeQuestionRequest) error {
-	if arg == nil {
-		return common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return err
 	}
 	amount, err := formatMergeAmount(arg.Amount)
 	if err != nil {
@@ -868,8 +868,8 @@ func (e *Exchange) MergeQuestion(ctx context.Context, arg *MergeQuestionRequest)
 
 // NegateOutcome converts an outcome's side 1 tokens into side 0 tokens of every other outcome of its question
 func (e *Exchange) NegateOutcome(ctx context.Context, arg *NegateOutcomeRequest) error {
-	if arg == nil {
-		return common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return err
 	}
 	amount, err := formatOutcomeAmount(arg.Amount)
 	if err != nil {
@@ -888,8 +888,8 @@ func (e *Exchange) ClaimRewards(ctx context.Context) error {
 
 // BidGossipPriority bids in a gossip priority auction for an IP address
 func (e *Exchange) BidGossipPriority(ctx context.Context, arg *GossipPriorityBidRequest) error {
-	if arg == nil {
-		return common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return err
 	}
 	if arg.SlotID > 2 {
 		return fmt.Errorf("%w: got %d", errGossipSlotInvalid, arg.SlotID)

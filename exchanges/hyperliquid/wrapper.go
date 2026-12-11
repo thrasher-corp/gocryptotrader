@@ -1753,8 +1753,8 @@ func orderStatusRank(status string) int {
 // them; Hyperliquid documents no aligned quote assets on mainnet, so their discounts are not applied
 // A pair enabled for both spot and perpetuals cannot identify its fee schedule, so it fails rather than guessing
 func (e *Exchange) GetFeeByType(ctx context.Context, feeBuilder *exchange.FeeBuilder) (float64, error) {
-	if feeBuilder == nil {
-		return 0, common.ErrNilPointer
+	if err := common.NilGuard(feeBuilder); err != nil {
+		return 0, err
 	}
 	switch feeBuilder.FeeType {
 	case exchange.CryptocurrencyTradeFee, exchange.OfflineTradeFee:
@@ -1948,8 +1948,8 @@ func (e *Exchange) GetFuturesContractDetails(context.Context, asset.Item) ([]fut
 
 // GetLatestFundingRates returns the current hourly rates of one or all active perpetual markets
 func (e *Exchange) GetLatestFundingRates(ctx context.Context, arg *fundingrate.LatestRateRequest) ([]fundingrate.LatestRateResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.Asset != asset.PerpetualContract {
 		return nil, fmt.Errorf("%w: %s", asset.ErrNotSupported, arg.Asset)
@@ -1997,8 +1997,8 @@ func (e *Exchange) GetLatestFundingRates(ctx context.Context, arg *fundingrate.L
 
 // GetHistoricalFundingRates returns the hourly funding rates of one perpetual market, paging through the range
 func (e *Exchange) GetHistoricalFundingRates(ctx context.Context, arg *fundingrate.HistoricalRatesRequest) (*fundingrate.HistoricalRates, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.Asset != asset.PerpetualContract {
 		return nil, fmt.Errorf("%w: %s", asset.ErrNotSupported, arg.Asset)

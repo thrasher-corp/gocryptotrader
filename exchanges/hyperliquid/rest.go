@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"reflect"
 	"strings"
 	"time"
 
@@ -44,7 +45,9 @@ var (
 	errSignerRejected            = errors.New("exchange rejected the signer")
 )
 
-// SendHTTPRequest sends an unauthenticated request to the info endpoint
+// SendHTTPRequest sends an unauthenticated request to the info endpoint and decodes its response into result. A nil
+// result discards the response; a null or 204 No Content response returns common.ErrNoResponse, except a null list,
+// which decodes as an empty list
 func (e *Exchange) SendHTTPRequest(ctx context.Context, epl request.EndpointLimit, payload, result any) error {
 	endpoint, err := e.API.Endpoints.GetURL(exchange.RestSpot)
 	if err != nil {
@@ -54,19 +57,45 @@ func (e *Exchange) SendHTTPRequest(ctx context.Context, epl request.EndpointLimi
 	if err != nil {
 		return err
 	}
-	return e.SendPayload(ctx, epl, func() (*request.Item, error) {
-		return &request.Item{
+	var response json.RawMessage
+	if err := e.SendPayload(ctx, epl, func() (*request.Item, error) {
+		item := &request.Item{
 			Method:                 http.MethodPost,
 			Path:                   endpoint + "/info",
 			Headers:                map[string]string{"Content-Type": "application/json"},
 			Body:                   bytes.NewReader(body),
-			Result:                 result,
 			Verbose:                e.Verbose,
 			HTTPDebugging:          e.HTTPDebugging,
 			HTTPRecording:          e.HTTPRecording,
 			HTTPMockDataSliceLimit: e.HTTPMockDataSliceLimit,
-		}, nil
-	}, request.UnauthenticatedRequest)
+		}
+		if result != nil {
+			item.Result = &response
+		}
+		return item, nil
+	}, request.UnauthenticatedRequest); err != nil {
+		return err
+	}
+	return decodeInfoResponse(response, result)
+}
+
+// decodeInfoResponse decodes an info response into result, unless result is nil. An empty or null response returns
+// common.ErrNoResponse, except a null list, which decodes as an empty list
+func decodeInfoResponse(response json.RawMessage, result any) error {
+	if result == nil {
+		return nil
+	}
+	response = bytes.TrimSpace(response)
+	if len(response) == 0 {
+		return common.ErrNoResponse
+	}
+	if string(response) == "null" {
+		// A byte slice, such as json.RawMessage, holds a JSON string or raw JSON rather than a list
+		if t := reflect.TypeOf(result); t.Kind() != reflect.Pointer || t.Elem().Kind() != reflect.Slice || t.Elem().Elem() == reflect.TypeFor[byte]() {
+			return common.ErrNoResponse
+		}
+	}
+	return json.Unmarshal(response, result)
 }
 
 // SendSignedAction signs an L1 action with the configured key and returns the response payload of an accepted action
@@ -182,13 +211,7 @@ func actionResponseData(resp *ExchangeActionResponse) (json.RawMessage, error) {
 // GetAllMids returns mid prices for every actively traded coin on a perpetual DEX; the first DEX also includes spot coins
 func (e *Exchange) GetAllMids(ctx context.Context, dex string) (map[string]types.Number, error) {
 	var resp map[string]types.Number
-	if err := e.SendHTTPRequest(ctx, infoLightEPL, &InfoRequest{Type: "allMids", DEX: dex}, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.SendHTTPRequest(ctx, infoLightEPL, &InfoRequest{Type: "allMids", DEX: dex}, &resp)
 }
 
 // GetOpenOrders returns every open order of an account on a perpetual DEX, newest first; the first DEX also includes
@@ -233,8 +256,8 @@ func (e *Exchange) GetUserFills(ctx context.Context, user string, aggregateByTim
 // Fills of one millisecond can straddle the 2000 fill limit, so callers paging by the last fill's time must de-duplicate
 // fills by trade ID
 func (e *Exchange) GetUserFillsByTime(ctx context.Context, arg *UserFillsByTimeRequest) ([]FillResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	user, _, err := normaliseAddress(arg.User)
 	if err != nil {
@@ -261,19 +284,13 @@ func (e *Exchange) GetUserRateLimit(ctx context.Context, user string) (*UserRate
 		return nil, err
 	}
 	var resp *UserRateLimitResponse
-	if err := e.SendHTTPRequest(ctx, infoStandardEPL, &InfoRequest{Type: "userRateLimit", User: user}, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.SendHTTPRequest(ctx, infoStandardEPL, &InfoRequest{Type: "userRateLimit", User: user}, &resp)
 }
 
 // GetOrderStatus returns an order's latest status by exchange order ID or client order ID
 func (e *Exchange) GetOrderStatus(ctx context.Context, arg *OrderStatusRequest) (*OrderStatusResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	user, _, err := normaliseAddress(arg.User)
 	if err != nil {
@@ -294,19 +311,13 @@ func (e *Exchange) GetOrderStatus(ctx context.Context, arg *OrderStatusRequest) 
 		return nil, order.ErrOrderIDNotSet
 	}
 	var resp *OrderStatusResponse
-	if err := e.SendHTTPRequest(ctx, infoLightEPL, body, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.SendHTTPRequest(ctx, infoLightEPL, body, &resp)
 }
 
 // GetL2Book returns an L2 book snapshot of up to 20 levels per side, optionally aggregated
 func (e *Exchange) GetL2Book(ctx context.Context, arg *L2BookRequest) (*L2BookResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if strings.TrimSpace(arg.Coin) == "" {
 		return nil, errCoinRequired
@@ -322,9 +333,6 @@ func (e *Exchange) GetL2Book(ctx context.Context, arg *L2BookRequest) (*L2BookRe
 		Mantissa:                   arg.Mantissa,
 	}, &resp); err != nil {
 		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
 	}
 	if len(resp.Levels) != 2 {
 		return nil, fmt.Errorf("%w: expected 2 sides, got %d", errInvalidBookLevelCount, len(resp.Levels))
@@ -356,8 +364,8 @@ func validateBookAggregation(significantFigures, mantissa uint64) error {
 // GetCandleSnapshot returns candles over an inclusive time range, or up to now when the end time is zero; only the most
 // recent 5000 candles are available
 func (e *Exchange) GetCandleSnapshot(ctx context.Context, arg *CandleSnapshotRequest) ([]CandleResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if strings.TrimSpace(arg.Coin) == "" {
 		return nil, errCoinRequired
@@ -395,14 +403,8 @@ func (e *Exchange) GetMaxBuilderFee(ctx context.Context, user, builder string) (
 	if builder, _, err = normaliseAddress(builder); err != nil {
 		return 0, err
 	}
-	var resp *TenthsOfABasisPoint
-	if err := e.SendHTTPRequest(ctx, infoStandardEPL, &InfoRequest{Type: "maxBuilderFee", User: user, Builder: builder}, &resp); err != nil {
-		return 0, err
-	}
-	if resp == nil {
-		return 0, common.ErrNoResponse
-	}
-	return *resp, nil
+	var resp TenthsOfABasisPoint
+	return resp, e.SendHTTPRequest(ctx, infoStandardEPL, &InfoRequest{Type: "maxBuilderFee", User: user, Builder: builder}, &resp)
 }
 
 // GetHistoricalOrders returns an account's 2000 most recent order status changes, newest first; an order is listed once
@@ -449,13 +451,7 @@ func (e *Exchange) GetVaultDetails(ctx context.Context, vaultAddress, user strin
 		}
 	}
 	var resp *VaultDetailsResponse
-	if err := e.SendHTTPRequest(ctx, infoStandardEPL, &InfoRequest{Type: "vaultDetails", VaultAddress: vaultAddress, User: user}, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.SendHTTPRequest(ctx, infoStandardEPL, &InfoRequest{Type: "vaultDetails", VaultAddress: vaultAddress, User: user}, &resp)
 }
 
 // GetUserVaultEquities returns an account's equity in each vault it has deposited into
@@ -475,13 +471,7 @@ func (e *Exchange) GetUserRole(ctx context.Context, user string) (*UserRoleRespo
 		return nil, err
 	}
 	var resp *UserRoleResponse
-	if err := e.SendHTTPRequest(ctx, infoUserRoleEPL, &InfoRequest{Type: "userRole", User: user}, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.SendHTTPRequest(ctx, infoUserRoleEPL, &InfoRequest{Type: "userRole", User: user}, &resp)
 }
 
 // GetPortfolio returns an account's account value and PNL history and its volume over each portfolio period
@@ -501,13 +491,7 @@ func (e *Exchange) GetReferral(ctx context.Context, user string) (*ReferralRespo
 		return nil, err
 	}
 	var resp *ReferralResponse
-	if err := e.SendHTTPRequest(ctx, infoStandardEPL, &InfoRequest{Type: "referral", User: user}, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.SendHTTPRequest(ctx, infoStandardEPL, &InfoRequest{Type: "referral", User: user}, &resp)
 }
 
 // GetUserFees returns an account's effective fee rates, the fee schedule and its recent daily volume
@@ -517,13 +501,7 @@ func (e *Exchange) GetUserFees(ctx context.Context, user string) (*UserFeesRespo
 		return nil, err
 	}
 	var resp *UserFeesResponse
-	if err := e.SendHTTPRequest(ctx, infoStandardEPL, &InfoRequest{Type: "userFees", User: user}, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.SendHTTPRequest(ctx, infoStandardEPL, &InfoRequest{Type: "userFees", User: user}, &resp)
 }
 
 // GetDelegations returns an account's staking delegations to each validator
@@ -543,13 +521,7 @@ func (e *Exchange) GetDelegatorSummary(ctx context.Context, user string) (*Deleg
 		return nil, err
 	}
 	var resp *DelegatorSummaryResponse
-	if err := e.SendHTTPRequest(ctx, infoStandardEPL, &InfoRequest{Type: "delegatorSummary", User: user}, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.SendHTTPRequest(ctx, infoStandardEPL, &InfoRequest{Type: "delegatorSummary", User: user}, &resp)
 }
 
 // GetDelegatorHistory returns an account's staking deposits, delegations and withdrawals, newest first
@@ -597,26 +569,14 @@ func (e *Exchange) GetBorrowLendUserState(ctx context.Context, user string) (*Bo
 		return nil, err
 	}
 	var resp *BorrowLendUserStateResponse
-	if err := e.SendHTTPRequest(ctx, infoStandardEPL, &InfoRequest{Type: "borrowLendUserState", User: user}, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.SendHTTPRequest(ctx, infoStandardEPL, &InfoRequest{Type: "borrowLendUserState", User: user}, &resp)
 }
 
 // GetBorrowLendReserveState returns the borrow/lend reserve of a spot token index; a token without a reserve returns an
 // error
 func (e *Exchange) GetBorrowLendReserveState(ctx context.Context, token uint64) (*BorrowLendReserveStateResponse, error) {
 	var resp *BorrowLendReserveStateResponse
-	if err := e.SendHTTPRequest(ctx, infoStandardEPL, &InfoRequest{Type: "borrowLendReserveState", Token: &token}, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.SendHTTPRequest(ctx, infoStandardEPL, &InfoRequest{Type: "borrowLendReserveState", Token: &token}, &resp)
 }
 
 // GetAllBorrowLendReserveStates returns the borrow/lend reserve of every token that has one
@@ -639,13 +599,7 @@ func (e *Exchange) GetApprovedBuilders(ctx context.Context, user string) ([]stri
 // The info endpoint documentation omits exchangeStatus, but its rate limit table weighs it
 func (e *Exchange) GetExchangeStatus(ctx context.Context) (*ExchangeStatusResponse, error) {
 	var resp *ExchangeStatusResponse
-	if err := e.SendHTTPRequest(ctx, infoLightEPL, &InfoRequest{Type: "exchangeStatus"}, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.SendHTTPRequest(ctx, infoLightEPL, &InfoRequest{Type: "exchangeStatus"}, &resp)
 }
 
 // GetRecentTradesForCoin returns a coin's most recent public trades
@@ -674,8 +628,8 @@ func (e *Exchange) GetTWAPHistory(ctx context.Context, user string) ([]TWAPHisto
 // de-duplicate fills by trade ID
 // The info endpoint documentation omits userTwapSliceFillsByTime, but its rate limit table weighs it
 func (e *Exchange) GetUserTWAPSliceFillsByTime(ctx context.Context, arg *UserTWAPSliceFillsByTimeRequest) ([]TWAPSliceFillResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	user, _, err := normaliseAddress(arg.User)
 	if err != nil {
@@ -698,13 +652,7 @@ func (e *Exchange) GetUserTWAPSliceFillsByTime(ctx context.Context, arg *UserTWA
 // auction
 func (e *Exchange) GetGossipPriorityAuctionStatus(ctx context.Context) (*GossipPriorityAuctionStatusResponse, error) {
 	var resp *GossipPriorityAuctionStatusResponse
-	if err := e.SendHTTPRequest(ctx, infoStandardEPL, &InfoRequest{Type: "gossipPriorityAuctionStatus"}, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.SendHTTPRequest(ctx, infoStandardEPL, &InfoRequest{Type: "gossipPriorityAuctionStatus"}, &resp)
 }
 
 func formatInterval(interval kline.Interval) (string, error) {
