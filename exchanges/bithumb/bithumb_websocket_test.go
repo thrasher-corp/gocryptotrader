@@ -267,4 +267,89 @@ func TestDialWebsocket(t *testing.T) {
 			assert.EqualValues(t, i+1, connections.Load(), "each lifecycle should establish one connection")
 		}
 	})
+
+	t.Run("order book reseeds after each dial", func(t *testing.T) {
+		t.Parallel()
+		// Both seeds postdate wsOrderbookResp, so its buffered update is dropped and each book is its dial's seed
+		seeds := map[int32]string{
+			1: `{"status":"0000","data":{"timestamp":"1628835823605","bids":[{"price":"398","quantity":"2"}],"asks":[{"price":"402","quantity":"1"}]}}`,
+			2: `{"status":"0000","data":{"timestamp":"1628835823605","bids":[{"price":"399","quantity":"2"}],"asks":[{"price":"402","quantity":"1"}]}}`,
+		}
+		pair := currency.NewPairWithDelimiter("XLM", "KRW", "_")
+		var dials, updates atomic.Int32
+		sockets := make(chan *gws.Conn, 2)
+		server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if !gws.IsWebSocketUpgrade(r) {
+				assert.Equal(t, "/public/orderbook/XLM_KRW", r.URL.Path, "server should be asked for the pair's order book")
+				assert.Equal(t, dials.Load(), updates.Load(), "order book seed should be requested only after the dial's update")
+				_, err := w.Write([]byte(seeds[dials.Load()]))
+				assert.NoError(t, err, "server should send the order book seed")
+				return
+			}
+			conn, err := (&gws.Upgrader{}).Upgrade(w, r, nil)
+			if !assert.NoError(t, err, "server should upgrade the connection") {
+				return
+			}
+			defer func() { _ = conn.Close() }()
+			defer context.AfterFunc(t.Context(), func() { _ = conn.Close() })()
+			dials.Add(1)
+			for {
+				_, payload, err := conn.ReadMessage()
+				if err != nil {
+					return
+				}
+				var subscribeRequest WsSubscribe
+				if json.Unmarshal(payload, &subscribeRequest) == nil && subscribeRequest.Type == "orderbookdepth" && currency.Pairs(subscribeRequest.Symbols).Contains(pair, true) {
+					break
+				}
+			}
+			select {
+			case sockets <- conn:
+			case <-t.Context().Done():
+				return
+			}
+			for {
+				if _, _, err := conn.ReadMessage(); err != nil {
+					return
+				}
+			}
+		}))
+		server.Start()
+		ex := new(Exchange)
+		require.NoError(t, testexch.Setup(ex), "Setup must succeed")
+		ex.Config.API.Endpoints[exchange.RestSpot.String()] = server.URL
+		ex.Config.API.Endpoints[exchange.WebsocketSpot.String()] = "ws" + strings.TrimPrefix(server.URL, "http")
+		ex.Config.Features.Enabled.Websocket = true
+		ex.Websocket = websocket.NewManager()
+		require.NoError(t, ex.Setup(ex.Config), "Setup must retain the custom endpoints")
+		ex.Name = t.Name()
+		require.NoError(t, ex.CurrencyPairs.StorePairs(asset.Spot, currency.Pairs{pair}, true), "order book pair must be enabled")
+		t.Cleanup(func() {
+			_ = ex.Websocket.Disable()
+			_ = ex.Websocket.Shutdown()
+		})
+		for i, dial := range []struct {
+			subscriptions subscription.List
+			bid           float64
+		}{
+			{subscriptions: defaultSubscriptions.Clone(), bid: 398},
+			{subscriptions: subscription.List{{Enabled: true, Asset: asset.All, Channel: subscription.OrderbookChannel}}, bid: 399},
+		} {
+			ex.Features.Subscriptions = dial.subscriptions
+			require.NoError(t, ex.WsConnect(), "managed connection must connect")
+			var conn *gws.Conn
+			select {
+			case conn = <-sockets:
+			case <-time.After(5 * time.Second):
+				t.Fatal("order book subscription must reach server")
+			}
+			updates.Add(1)
+			require.NoError(t, conn.WriteMessage(gws.TextMessage, wsOrderbookResp), "server must send the order book update")
+			assert.Eventuallyf(t, func() bool {
+				book, err := ex.Websocket.Orderbook.GetOrderbook(pair, asset.Spot)
+				return err == nil && len(book.Bids) != 0 && book.Bids[0].Price == dial.bid
+			}, 5*time.Second, 10*time.Millisecond, "dial %d should serve the order book from its own REST seed", i+1)
+			require.NoError(t, ex.Websocket.Shutdown(), "shutdown must stop the reader and orderbook workers")
+		}
+	})
 }
