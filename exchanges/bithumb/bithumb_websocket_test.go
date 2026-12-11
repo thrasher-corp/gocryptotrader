@@ -1,16 +1,27 @@
 package bithumb
 
 import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	gws "github.com/gorilla/websocket"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/thrasher-corp/gocryptotrader/config"
 	"github.com/thrasher-corp/gocryptotrader/currency"
+	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchange/websocket"
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/kline"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/ticker"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
@@ -53,19 +64,19 @@ func TestWsHandleData(t *testing.T) {
 	dummy.API.Endpoints = e.NewEndpoints()
 
 	welcomeMsg := []byte(`{"status":"0000","resmsg":"Connected Successfully"}`)
-	err := dummy.wsHandleData(t.Context(), welcomeMsg)
+	err := dummy.wsHandleData(t.Context(), nil, welcomeMsg)
 	require.NoError(t, err, "wsHandleData must not error for the welcome message")
 
-	err = dummy.wsHandleData(t.Context(), []byte(`{"status":"1336","resmsg":"Failed"}`))
+	err = dummy.wsHandleData(t.Context(), nil, []byte(`{"status":"1336","resmsg":"Failed"}`))
 	require.ErrorIs(t, err, websocket.ErrSubscriptionFailure, "wsHandleData must return a subscription failure for a failed status")
 
-	err = dummy.wsHandleData(t.Context(), wsTransResp)
+	err = dummy.wsHandleData(t.Context(), nil, wsTransResp)
 	require.NoError(t, err, "wsHandleData must not error for a transaction")
 
-	err = dummy.wsHandleData(t.Context(), wsOrderbookResp)
+	err = dummy.wsHandleData(t.Context(), nil, wsOrderbookResp)
 	require.NoError(t, err, "wsHandleData must not error for an orderbook")
 
-	err = dummy.wsHandleData(t.Context(), wsTickerResp)
+	err = dummy.wsHandleData(t.Context(), nil, wsTickerResp)
 	require.NoError(t, err, "wsHandleData must not error for a ticker")
 	tick, ok := (<-dummy.Websocket.DataHandler.C).Data.(*ticker.Price)
 	require.True(t, ok, "ticker must send a price to the DataHandler")
@@ -75,21 +86,24 @@ func TestWsHandleData(t *testing.T) {
 func TestSubToReq(t *testing.T) {
 	t.Parallel()
 	p := currency.Pairs{currency.NewPairWithDelimiter("BTC", "KRW", "_"), currency.NewPairWithDelimiter("ETH", "KRW", "_")}
-	r := subToReq(&subscription.Subscription{Channel: subscription.AllTradesChannel}, p)
+	r, err := subToReq(&subscription.Subscription{Channel: subscription.AllTradesChannel}, p)
+	require.NoError(t, err, "trade request must be supported")
 	assert.Equal(t, "transaction", r.Type)
 	assert.True(t, p.Equal(r.Symbols))
-	r = subToReq(&subscription.Subscription{Channel: subscription.OrderbookChannel}, p)
+	r, err = subToReq(&subscription.Subscription{Channel: subscription.OrderbookChannel}, p)
+	require.NoError(t, err, "orderbook request must be supported")
 	assert.Equal(t, "orderbookdepth", r.Type)
 	assert.True(t, p.Equal(r.Symbols))
-	r = subToReq(&subscription.Subscription{Channel: subscription.TickerChannel, Interval: kline.OneHour}, p)
+	r, err = subToReq(&subscription.Subscription{Channel: subscription.TickerChannel, Interval: kline.OneHour}, p)
+	require.NoError(t, err, "ticker request must be supported")
 	assert.Equal(t, "ticker", r.Type)
 	assert.True(t, p.Equal(r.Symbols))
 	assert.Equal(t, []string{"1H"}, r.TickTypes)
-	assert.PanicsWithError(t,
-		"subscription channel not supported: myTrades",
-		func() { subToReq(&subscription.Subscription{Channel: subscription.MyTradesChannel}, p) },
-		"should panic on invalid channel",
-	)
+	t.Run("unsupported channel", func(t *testing.T) {
+		t.Parallel()
+		_, err := subToReq(&subscription.Subscription{Channel: subscription.MyTradesChannel}, p)
+		assert.ErrorIs(t, err, subscription.ErrNotSupported, "unsupported channel should return its sentinel")
+	})
 }
 
 func TestGenerateSubscriptions(t *testing.T) {
@@ -110,4 +124,220 @@ func TestGenerateSubscriptions(t *testing.T) {
 		},
 	}
 	testsubs.EqualLists(t, exp, subs)
+	t.Run("unsupported channel", func(t *testing.T) {
+		t.Parallel()
+		_, err := subscription.List{{Channel: subscription.MyTradesChannel, Asset: asset.Spot, Pairs: p}}.ExpandTemplates(e)
+		assert.ErrorIs(t, err, subscription.ErrNotSupported, "template expansion should preserve the unsupported channel error")
+	})
+}
+
+type migrationTestConnection struct {
+	websocket.Connection
+	err     error
+	payload []byte
+}
+
+func (c *migrationTestConnection) Dial(context.Context, *gws.Dialer, http.Header, url.Values) error {
+	return c.err
+}
+
+func (c *migrationTestConnection) SendJSONMessage(_ context.Context, _ request.EndpointLimit, payload any) error {
+	c.payload, _ = json.Marshal(payload)
+	return c.err
+}
+
+func TestSubscribe(t *testing.T) {
+	t.Parallel()
+	for _, fail := range []bool{false, true} {
+		name := "success"
+		if fail {
+			name = "send failure"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ex := new(Exchange)
+			require.NoError(t, testexch.Setup(ex), "Setup must succeed")
+			base, err := ex.Websocket.CreateTestConnection(asset.Spot)
+			require.NoError(t, err, "managed connection must be configured")
+			conn := &migrationTestConnection{Connection: base}
+			require.NoError(t, ex.Websocket.TrackTestConnection(asset.Spot, conn), "connection must be tracked")
+			if fail {
+				conn.err = errors.New("send failed")
+			}
+			sub := &subscription.Subscription{Asset: asset.Spot, Channel: subscription.TickerChannel, QualifiedChannel: `{"type":"ticker","symbols":["BTC_KRW"],"tickTypes":["30M"]}`}
+			err = ex.Subscribe(t.Context(), conn, subscription.List{sub})
+			assert.JSONEq(t, sub.QualifiedChannel, string(conn.payload), "wire request should retain the qualified payload")
+			if fail {
+				assert.ErrorIs(t, err, conn.err, "send failure should propagate")
+				assert.Nil(t, ex.Websocket.GetSubscription(sub), "failed subscription should not be registered")
+			} else {
+				require.NoError(t, err, "subscription must succeed")
+				assert.Same(t, sub, ex.Websocket.GetSubscription(sub), "successful subscription should be registered")
+				assert.Equal(t, subscription.SubscribedState, sub.State(), "subscription should be active")
+			}
+		})
+	}
+}
+
+func TestWebsocketConnect(t *testing.T) {
+	t.Parallel()
+	t.Run("disabled exchange", func(t *testing.T) {
+		t.Parallel()
+		ex := new(Exchange)
+		require.NoError(t, testexch.Setup(ex), "Setup must succeed")
+		ex.SetEnabled(false)
+		assert.ErrorIs(t, ex.WsConnect(), websocket.ErrWebsocketNotEnabled, "disabled exchange should not start a connection")
+	})
+	t.Run("disabled websocket", func(t *testing.T) {
+		t.Parallel()
+		ex := new(Exchange)
+		require.NoError(t, testexch.Setup(ex), "Setup must succeed")
+		if ex.Websocket.IsEnabled() {
+			require.NoError(t, ex.Websocket.Disable(), "websocket must be disabled")
+		}
+		assert.ErrorIs(t, ex.WsConnect(), websocket.ErrWebsocketNotEnabled, "disabled websocket should not start a connection")
+	})
+}
+
+func TestDialWebsocket(t *testing.T) {
+	t.Parallel()
+	t.Run("dial failure", func(t *testing.T) {
+		t.Parallel()
+		ex := new(Exchange)
+		require.NoError(t, testexch.Setup(ex), "Setup must succeed")
+		errDial := errors.New("dial failed")
+		err := ex.dialWebsocket(t.Context(), &migrationTestConnection{err: errDial})
+		assert.ErrorIs(t, err, errDial, "dial error should propagate")
+		assert.Nil(t, ex.obm.jobs, "failed dial should not start orderbook workers")
+	})
+
+	t.Run("managed reconnect", func(t *testing.T) {
+		t.Parallel()
+		var connections atomic.Int32
+		requests := make(chan []byte, 2)
+		server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			conn, err := (&gws.Upgrader{}).Upgrade(w, r, nil)
+			if !assert.NoError(t, err, "server should upgrade the connection") {
+				return
+			}
+			defer conn.Close()
+			connections.Add(1)
+			for {
+				_, payload, err := conn.ReadMessage()
+				if err != nil {
+					return
+				}
+				requests <- payload
+				if err := conn.WriteMessage(gws.TextMessage, wsTickerResp); err != nil {
+					return
+				}
+			}
+		}))
+		server.Start()
+		ex := new(Exchange)
+		websocketURL := "ws" + strings.TrimPrefix(server.URL, "http")
+		require.NoError(t, testexch.SetupWithConfig(ex, func(cfg *config.Exchange) {
+			cfg.API.Endpoints = map[string]string{exchange.WebsocketSpot.String(): websocketURL}
+			cfg.Features.Enabled.Websocket = true
+			cfg.ConnectionMonitorDelay = time.Hour
+		}), "exchange must use the test websocket")
+		ex.Features.Subscriptions = subscription.List{{Enabled: true, Asset: asset.Spot, Channel: subscription.TickerChannel, Interval: kline.ThirtyMin}}
+		t.Cleanup(func() { _ = ex.Websocket.Disable(); _ = ex.Websocket.Shutdown() })
+		for i := range 2 {
+			require.NoError(t, ex.WsConnect(), "managed connection must connect")
+			conn, err := ex.Websocket.GetConnection(asset.Spot)
+			require.NoError(t, err, "spot route must exist")
+			assert.Equal(t, websocketURL, conn.GetURL(), "managed route should use configured endpoint")
+			select {
+			case payload := <-requests:
+				var subscribeRequest WsSubscribe
+				require.NoError(t, json.Unmarshal(payload, &subscribeRequest), "subscription request must decode")
+				assert.Equal(t, "ticker", subscribeRequest.Type, "request should preserve the ticker channel")
+				assert.Equal(t, []string{"30M"}, subscribeRequest.TickTypes, "request should preserve the interval")
+			case <-time.After(5 * time.Second):
+				t.Fatal("subscription must reach server")
+			}
+			select {
+			case msg := <-ex.Websocket.DataHandler.C:
+				assert.IsType(t, &ticker.Price{}, msg.Data, "manager reader should deliver the ticker")
+			case <-time.After(5 * time.Second):
+				t.Fatal("manager reader must deliver data")
+			}
+			require.NoError(t, ex.Websocket.Shutdown(), "shutdown must stop the reader and orderbook workers")
+			assert.EqualValues(t, i+1, connections.Load(), "each lifecycle should establish one connection")
+		}
+	})
+
+	t.Run("order book reseeds after each dial", func(t *testing.T) {
+		t.Parallel()
+		// Both seeds postdate wsOrderbookResp, so its buffered update is dropped and each book is its dial's seed
+		seeds := map[int32]string{
+			1: `{"status":"0000","data":{"timestamp":"1628835823605","bids":[{"price":"398","quantity":"2"}],"asks":[{"price":"402","quantity":"1"}]}}`,
+			2: `{"status":"0000","data":{"timestamp":"1628835823605","bids":[{"price":"399","quantity":"2"}],"asks":[{"price":"402","quantity":"1"}]}}`,
+		}
+		pair := currency.NewPairWithDelimiter("XLM", "KRW", "_")
+		var dials, updates atomic.Int32
+		server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if !gws.IsWebSocketUpgrade(r) {
+				assert.Equal(t, "/public/orderbook/XLM_KRW", r.URL.Path, "server should be asked for the pair's order book")
+				assert.Equal(t, dials.Load(), updates.Load(), "order book seed should be requested only after the dial's update")
+				_, err := w.Write([]byte(seeds[dials.Load()]))
+				assert.NoError(t, err, "server should send the order book seed")
+				return
+			}
+			conn, err := (&gws.Upgrader{}).Upgrade(w, r, nil)
+			if !assert.NoError(t, err, "server should upgrade the connection") {
+				return
+			}
+			defer conn.Close()
+			dials.Add(1)
+			for {
+				_, payload, err := conn.ReadMessage()
+				if err != nil {
+					return
+				}
+				var subscribeRequest WsSubscribe
+				if json.Unmarshal(payload, &subscribeRequest) == nil && subscribeRequest.Type == "orderbookdepth" && currency.Pairs(subscribeRequest.Symbols).Contains(pair, true) {
+					updates.Add(1)
+					if !assert.NoError(t, conn.WriteMessage(gws.TextMessage, wsOrderbookResp), "server should send the order book update") {
+						return
+					}
+				}
+			}
+		}))
+		server.Start()
+		ex := new(Exchange)
+		require.NoError(t, testexch.SetupWithConfig(ex, func(cfg *config.Exchange) {
+			cfg.API.Endpoints = map[string]string{
+				exchange.RestSpot.String():      server.URL,
+				exchange.WebsocketSpot.String(): "ws" + strings.TrimPrefix(server.URL, "http"),
+			}
+			cfg.Features.Enabled.Websocket = false
+		}), "exchange must use the test REST and websocket endpoints")
+		ex.Name = t.Name()
+		require.NoError(t, ex.CurrencyPairs.StorePairs(asset.Spot, currency.Pairs{pair}, true), "order book pair must be enabled")
+		t.Cleanup(func() {
+			_ = ex.Websocket.Disable()
+			_ = ex.Websocket.Shutdown()
+		})
+		for i, dial := range []struct {
+			subscriptions subscription.List
+			bid           float64
+		}{
+			{subscriptions: defaultSubscriptions.Clone(), bid: 398},
+			{subscriptions: subscription.List{{Enabled: true, Asset: asset.All, Channel: subscription.OrderbookChannel}}, bid: 399},
+		} {
+			ex.Features.Subscriptions = dial.subscriptions
+			require.NoError(t, ex.Websocket.Enable(t.Context()), "enabling the manager must dial the configured websocket")
+			assert.Eventuallyf(t, func() bool {
+				book, err := ex.Websocket.Orderbook.GetOrderbook(pair, asset.Spot)
+				return err == nil && len(book.Bids) != 0 && book.Bids[0].Price == dial.bid
+			}, 5*time.Second, 10*time.Millisecond, "dial %d should serve the order book from its own REST seed", i+1)
+			// Keep the monitor from redialling while the next subscription set is installed.
+			require.NoError(t, ex.Websocket.Disable(), "the monitor must stop retrying the connection")
+			if err := ex.Websocket.Shutdown(); err != nil {
+				require.ErrorIs(t, err, websocket.ErrNotConnected, "only a socket already closed by the monitor may skip shutdown")
+			}
+		}
+	})
 }
