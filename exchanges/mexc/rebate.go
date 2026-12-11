@@ -1,0 +1,255 @@
+package mexc
+
+import (
+	"context"
+	"net/http"
+	"net/url"
+	"strconv"
+	"time"
+
+	"github.com/thrasher-corp/gocryptotrader/common"
+	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
+)
+
+// GetRebateHistoryRecords retrieves a rebate history record
+func (e *Exchange) GetRebateHistoryRecords(ctx context.Context, startTime, endTime time.Time, page uint64) (*RebateHistory, error) {
+	if err := common.StartEndTimeCheckSkipZero(startTime, endTime); err != nil {
+		return nil, err
+	}
+	params := url.Values{}
+	if !startTime.IsZero() {
+		params.Set("startTime", strconv.FormatInt(startTime.UnixMilli(), 10))
+	}
+	if !endTime.IsZero() {
+		params.Set("endTime", strconv.FormatInt(endTime.UnixMilli(), 10))
+	}
+
+	if page > 0 {
+		params.Set("page", strconv.FormatUint(page, 10))
+	}
+	var resp *RebateHistory
+	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, getUserRebateHistoryEPL, http.MethodGet, "rebate/taxQuery", params, nil, &resp, true)
+}
+
+// GetRebateRecordsDetail retrieves a rebate record detail
+func (e *Exchange) GetRebateRecordsDetail(ctx context.Context, startTime, endTime time.Time, page uint64) (*RebateRecordDetail, error) {
+	if err := common.StartEndTimeCheckSkipZero(startTime, endTime); err != nil {
+		return nil, err
+	}
+	params := url.Values{}
+	if !startTime.IsZero() {
+		params.Set("startTime", strconv.FormatInt(startTime.UnixMilli(), 10))
+	}
+	if !endTime.IsZero() {
+		params.Set("endTime", strconv.FormatInt(endTime.UnixMilli(), 10))
+	}
+
+	if page > 0 {
+		params.Set("page", strconv.FormatUint(page, 10))
+	}
+	var resp *RebateRecordDetail
+	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, getRebateRecordsDetailEPL, http.MethodGet, "rebate/detail", params, nil, &resp, true)
+}
+
+// GetSelfRebateRecordsDetail retrieves self rebate records details
+func (e *Exchange) GetSelfRebateRecordsDetail(ctx context.Context, startTime, endTime time.Time, page uint64) (*RebateRecordDetail, error) {
+	if err := common.StartEndTimeCheckSkipZero(startTime, endTime); err != nil {
+		return nil, err
+	}
+	params := url.Values{}
+	if !startTime.IsZero() {
+		params.Set("startTime", strconv.FormatInt(startTime.UnixMilli(), 10))
+	}
+	if !endTime.IsZero() {
+		params.Set("endTime", strconv.FormatInt(endTime.UnixMilli(), 10))
+	}
+
+	if page > 0 {
+		params.Set("page", strconv.FormatUint(page, 10))
+	}
+	var resp *RebateRecordDetail
+	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, selfRebateRecordsDetailsEPL, http.MethodGet, "rebate/detail/kickback", params, nil, &resp, true)
+}
+
+// GetReferCode retrieves refer code
+func (e *Exchange) GetReferCode(ctx context.Context) (*ReferCode, error) {
+	var resp *ReferCode
+	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, getReferCodeEPL, http.MethodGet, "rebate/referCode", nil, nil, &resp, true)
+}
+
+// GetAffiliateCommissionRecord retrieves affiliate commission record
+func (e *Exchange) GetAffiliateCommissionRecord(ctx context.Context, req *AffiliateCommissionRecordRequest) (*AffiliateCommissionRecord, error) {
+	if err := common.NilGuard(req); err != nil {
+		return nil, err
+	}
+	if err := common.StartEndTimeCheckSkipZero(req.StartTime, req.EndTime); err != nil {
+		return nil, err
+	}
+	params := url.Values{}
+	if !req.StartTime.IsZero() {
+		params.Set("startTime", strconv.FormatInt(req.StartTime.UnixMilli(), 10))
+	}
+	if !req.EndTime.IsZero() {
+		params.Set("endTime", strconv.FormatInt(req.EndTime.UnixMilli(), 10))
+	}
+
+	if req.UID != "" {
+		params.Set("uid", req.UID)
+	}
+	if req.InviteCode != "" {
+		params.Set("inviteCode", req.InviteCode)
+	}
+	if req.Page > 0 {
+		params.Set("page", strconv.FormatUint(req.Page, 10))
+	}
+	if req.PageSize > 0 {
+		params.Set("pageSize", strconv.FormatUint(req.PageSize, 10))
+	}
+	var resp *AffiliateCommissionRecord
+	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, getAffiliateCommissionRecordEPL, http.MethodGet, "rebate/affiliate/commission", params, nil, &resp, true)
+}
+
+// GetAffiliateWithdrawRecord retrieves affiliate withdrawal records
+func (e *Exchange) GetAffiliateWithdrawRecord(ctx context.Context, startTime, endTime time.Time, page, pageSize uint64) (*AffiliateWithdrawRecords, error) {
+	if err := common.StartEndTimeCheckSkipZero(startTime, endTime); err != nil {
+		return nil, err
+	}
+	params := url.Values{}
+	if !startTime.IsZero() {
+		params.Set("startTime", strconv.FormatInt(startTime.UnixMilli(), 10))
+	}
+	if !endTime.IsZero() {
+		params.Set("endTime", strconv.FormatInt(endTime.UnixMilli(), 10))
+	}
+
+	if page > 0 {
+		params.Set("page", strconv.FormatUint(page, 10))
+	}
+	if pageSize > 0 {
+		params.Set("pageSize", strconv.FormatUint(pageSize, 10))
+	}
+	var resp *AffiliateWithdrawRecords
+	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, getAffiliateWithdrawRecordEPL, http.MethodGet, "rebate/affiliate/withdraw", params, nil, &resp, true)
+}
+
+// GetAffiliateCommissionDetailRecord retrieves an affiliate commission detail record
+func (e *Exchange) GetAffiliateCommissionDetailRecord(ctx context.Context, req *AffiliateCommissionDetailRecordRequest) (*RebateAffiliateCommissionDetail, error) {
+	if err := common.NilGuard(req); err != nil {
+		return nil, err
+	}
+	if err := common.StartEndTimeCheckSkipZero(req.StartTime, req.EndTime); err != nil {
+		return nil, err
+	}
+	params := url.Values{}
+	if !req.StartTime.IsZero() {
+		params.Set("startTime", strconv.FormatInt(req.StartTime.UnixMilli(), 10))
+	}
+	if !req.EndTime.IsZero() {
+		params.Set("endTime", strconv.FormatInt(req.EndTime.UnixMilli(), 10))
+	}
+
+	if req.UID != "" {
+		params.Set("uid", req.UID)
+	}
+	if req.InviteCode != "" {
+		params.Set("inviteCode", req.InviteCode)
+	}
+	if req.Type != 0 {
+		params.Set("type", strconv.FormatUint(req.Type, 10))
+	}
+	if req.Page > 0 {
+		params.Set("page", strconv.FormatUint(req.Page, 10))
+	}
+	if req.PageSize > 0 {
+		params.Set("pageSize", strconv.FormatUint(req.PageSize, 10))
+	}
+	var resp *RebateAffiliateCommissionDetail
+	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, getAffiliateCommissionDetailEPL, http.MethodGet, "rebate/affiliate/commission/detail", params, nil, &resp, true)
+}
+
+// GetAffiliateCampaignData retrieves an affiliate campaign data
+func (e *Exchange) GetAffiliateCampaignData(ctx context.Context, startTime, endTime time.Time, page, pageSize uint64) (*AffiliateCampaignData, error) {
+	if err := common.StartEndTimeCheckSkipZero(startTime, endTime); err != nil {
+		return nil, err
+	}
+	params := url.Values{}
+	if !startTime.IsZero() {
+		params.Set("startTime", strconv.FormatInt(startTime.UnixMilli(), 10))
+	}
+	if !endTime.IsZero() {
+		params.Set("endTime", strconv.FormatInt(endTime.UnixMilli(), 10))
+	}
+
+	if page > 0 {
+		params.Set("page", strconv.FormatUint(page, 10))
+	}
+	if pageSize > 0 {
+		params.Set("pageSize", strconv.FormatUint(pageSize, 10))
+	}
+	var resp *AffiliateCampaignData
+	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, affiliateCampaignDataEPL, http.MethodGet, "rebate/affiliate/campaign", params, nil, &resp, true)
+}
+
+// GetAffiliateReferralData retrieves an affiliate referral data
+func (e *Exchange) GetAffiliateReferralData(ctx context.Context, req *AffiliateReferralDataRequest) (*AffiliateReferralData, error) {
+	if err := common.NilGuard(req); err != nil {
+		return nil, err
+	}
+	if err := common.StartEndTimeCheckSkipZero(req.StartTime, req.EndTime); err != nil {
+		return nil, err
+	}
+	params := url.Values{}
+	if !req.StartTime.IsZero() {
+		params.Set("startTime", strconv.FormatInt(req.StartTime.UnixMilli(), 10))
+	}
+	if !req.EndTime.IsZero() {
+		params.Set("endTime", strconv.FormatInt(req.EndTime.UnixMilli(), 10))
+	}
+
+	if req.InviteCode != "" {
+		params.Set("inviteCode", req.InviteCode)
+	}
+	if req.UID != "" {
+		params.Set("uid", req.UID)
+	}
+	if req.Page > 0 {
+		params.Set("page", strconv.FormatUint(req.Page, 10))
+	}
+	if req.PageSize > 0 {
+		params.Set("pageSize", strconv.FormatUint(req.PageSize, 10))
+	}
+	var resp *AffiliateReferralData
+	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, affiliateReferralDataEPL, http.MethodGet, "rebate/affiliate/referral", params, nil, &resp, true)
+}
+
+// GetSubAffiliateData retrieve a sub-affiliate data
+func (e *Exchange) GetSubAffiliateData(ctx context.Context, req *SubAffiliateDataRequest) (*SubAffiliateData, error) {
+	if err := common.NilGuard(req); err != nil {
+		return nil, err
+	}
+	if err := common.StartEndTimeCheckSkipZero(req.StartTime, req.EndTime); err != nil {
+		return nil, err
+	}
+	params := url.Values{}
+	if !req.StartTime.IsZero() {
+		params.Set("startTime", strconv.FormatInt(req.StartTime.UnixMilli(), 10))
+	}
+	if !req.EndTime.IsZero() {
+		params.Set("endTime", strconv.FormatInt(req.EndTime.UnixMilli(), 10))
+	}
+
+	if req.UID != "" {
+		params.Set("uid", req.UID)
+	}
+	if req.InviteCode != "" {
+		params.Set("inviteCode", req.InviteCode)
+	}
+	if req.Page > 0 {
+		params.Set("page", strconv.FormatUint(req.Page, 10))
+	}
+	if req.PageSize > 0 {
+		params.Set("pageSize", strconv.FormatUint(req.PageSize, 10))
+	}
+	var resp *SubAffiliateData
+	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, subAffiliateDataEPL, http.MethodGet, "rebate/affiliate/subaffiliates", params, nil, &resp, true)
+}

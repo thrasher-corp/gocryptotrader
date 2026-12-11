@@ -2,8 +2,11 @@ package mexc
 
 import (
 	"strings"
+	"time"
 
 	"github.com/thrasher-corp/gocryptotrader/currency"
+	"github.com/thrasher-corp/gocryptotrader/encoding/json"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
@@ -54,14 +57,32 @@ type BrokerSubAccountAPIKey struct {
 	SubAccount  string     `json:"subAccount"`
 	Permissions string     `json:"permissions"`
 	Note        string     `json:"note"`
-	APIkey      string     `json:"apikey"`
+	APIKey      string     `json:"apikey"`
 	SecretKey   string     `json:"secretKey"`
 	CreateTime  types.Time `json:"createTime"`
 	IP          string     `json:"ip"`
 }
 
-// BrokerSubAccountAPIKeyParams holds a broker subaccount API key creation parameters
-type BrokerSubAccountAPIKeyParams struct {
+// UnmarshalJSON decodes a BrokerSubAccountAPIKey, reading its creation time from createTime, as the creation reply
+// sends it, or creatTime, as MEXC documents the query reply
+func (k *BrokerSubAccountAPIKey) UnmarshalJSON(data []byte) error {
+	type alias BrokerSubAccountAPIKey
+	var key struct {
+		alias
+		CreatTime types.Time `json:"creatTime"`
+	}
+	if err := json.Unmarshal(data, &key); err != nil {
+		return err
+	}
+	*k = BrokerSubAccountAPIKey(key.alias)
+	if k.CreateTime.Time().IsZero() {
+		k.CreateTime = key.CreatTime
+	}
+	return nil
+}
+
+// BrokerSubAccountAPIKeyCreationRequest holds a broker subaccount API key creation parameters
+type BrokerSubAccountAPIKeyCreationRequest struct {
 	SubAccount  string     `json:"subAccount"`
 	Permissions StringList `json:"permissions"`
 	IP          StringList `json:"ip,omitempty"`
@@ -82,15 +103,15 @@ type BrokerSubAccountAPIKeys struct {
 	SubAccount []*BrokerSubAccountAPIKey `json:"subAccount"`
 }
 
-// BrokerSubAccountAPIKeyDeletionParams holds request parameters for deleting a subaccount API key
-type BrokerSubAccountAPIKeyDeletionParams struct {
+// BrokerSubAccountAPIKeyDeletionRequest holds request parameters for deleting a subaccount API key
+type BrokerSubAccountAPIKeyDeletionRequest struct {
 	SubAccount string `json:"subAccount"`
 	APIKey     string `json:"apiKey"`
 }
 
-// BrokerSubAccountCreationParams holds request parameters for creating a broker sub-account. The
+// BrokerSubAccountCreationRequest holds request parameters for creating a broker sub-account. The
 // endpoint requires the sub-account name and note; the password is optional.
-type BrokerSubAccountCreationParams struct {
+type BrokerSubAccountCreationRequest struct {
 	SubAccount string `json:"subAccount"`
 	Note       string `json:"note"`
 	Password   string `json:"password,omitempty"`
@@ -104,8 +125,8 @@ type BrokerSubAccountDepositAddress struct {
 	Memo    string        `json:"memo"`
 }
 
-// BrokerSubAccountDepositAddressCreationParams holds sub-account deposit address creation parameter
-type BrokerSubAccountDepositAddressCreationParams struct {
+// BrokerSubAccountDepositAddressCreationRequest holds sub-account deposit address creation parameter
+type BrokerSubAccountDepositAddressCreationRequest struct {
 	Coin    currency.Code `json:"coin"`
 	Network string        `json:"network"`
 }
@@ -128,4 +149,27 @@ type BrokerSubAccountDepositDetail struct {
 	ConfirmTimes  types.Number  `json:"confirmTimes"`
 	InsertTime    types.Time    `json:"insertTime"`
 	Memo          string        `json:"memo"`
+}
+
+// BrokerUniversalTransferHistoryRequest holds the parameters of a broker universal transfer history request
+type BrokerUniversalTransferHistoryRequest struct {
+	ClientTransactionID string
+	FromAccountType     asset.Item
+	ToAccountType       asset.Item
+	FromAccount         string
+	ToAccount           string
+	StartTime           time.Time
+	EndTime             time.Time
+	Page                uint64
+	Limit               uint64
+}
+
+// SubAccountDepositHistoryRequest holds the parameters of a broker sub-account deposit history request
+type SubAccountDepositHistoryRequest struct {
+	Coin      currency.Code
+	Status    string
+	StartTime time.Time
+	EndTime   time.Time
+	Limit     uint64
+	Page      uint64
 }
