@@ -1216,6 +1216,18 @@ func TestExchangeSetEnabled(t *testing.T) {
 	assert.Equal(t, []string{"exchange0"}, cfg.GetDisabledExchanges(), "SetEnabled should disable the exchange config")
 }
 
+func TestExchangeSyncWebsocketEnabled(t *testing.T) {
+	t.Parallel()
+	var cfg Exchange
+	cfg.SyncWebsocketEnabled(func() bool { return true })
+	require.NotNil(t, cfg.Features, "syncing an empty exchange config must initialise its features")
+	assert.True(t, cfg.Features.Enabled.Websocket, "the config should reflect an enabled manager")
+	cfg.Features.Enabled.FillsFeed = true
+	cfg.SyncWebsocketEnabled(func() bool { return false })
+	assert.False(t, cfg.Features.Enabled.Websocket, "the config should reflect a disabled manager")
+	assert.True(t, cfg.Features.Enabled.FillsFeed, "syncing the websocket should preserve other features")
+}
+
 func TestGetForexProviders(t *testing.T) {
 	t.Parallel()
 	fxr := "Fixer"

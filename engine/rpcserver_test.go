@@ -6527,6 +6527,26 @@ func TestWebsocketSetEnabled(t *testing.T) {
 		assert.False(t, cfg.Features.Enabled.Websocket, "the saved flag should reflect the disabled manager")
 	})
 
+	t.Run("saving config during repeated disables", func(t *testing.T) {
+		t.Parallel()
+		s, name := newWebsocketTestServer(t, true)
+		cfg, err := s.Config.GetExchangeConfig(name)
+		require.NoError(t, err, "exchange configuration must exist")
+		cfg.Features = &config.FeaturesConfig{Enabled: config.FeaturesEnabledConfig{Websocket: true}}
+		var wg sync.WaitGroup
+		for range 8 {
+			wg.Go(func() {
+				_, err := s.WebsocketSetEnabled(t.Context(), &gctrpc.WebsocketSetEnabledRequest{Exchange: name})
+				assert.ErrorIs(t, err, websocket.ErrAlreadyDisabled, "the RPC should preserve the manager's error")
+			})
+			wg.Go(func() {
+				assert.NoError(t, s.Config.Save(func() (io.Writer, error) { return io.Discard, nil }), "concurrent config saves should succeed")
+			})
+		}
+		wg.Wait()
+		assert.False(t, cfg.Features.Enabled.Websocket, "the saved flag should reflect the manager's final state")
+	})
+
 	for _, tc := range []struct {
 		name             string
 		connectErr       error

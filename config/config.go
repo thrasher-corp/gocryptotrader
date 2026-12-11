@@ -839,6 +839,17 @@ func (c *Exchange) SetEnabled(enabled bool) {
 	c.Enabled = enabled
 }
 
+// SyncWebsocketEnabled reads the manager's current flag under the config lock so overlapping
+// RPC completions cannot overwrite a newer state or race with Save. isEnabled must only read the flag.
+func (c *Exchange) SyncWebsocketEnabled(isEnabled func() bool) {
+	m.Lock()
+	defer m.Unlock()
+	if c.Features == nil {
+		c.Features = new(FeaturesConfig)
+	}
+	c.Features.Enabled.Websocket = isEnabled()
+}
+
 // UpdateExchangeConfig updates exchange configurations
 func (c *Config) UpdateExchangeConfig(e *Exchange) error {
 	m.Lock()
