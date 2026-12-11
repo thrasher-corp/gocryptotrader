@@ -844,9 +844,6 @@ func (c *Exchange) SetEnabled(enabled bool) {
 func (c *Exchange) SyncWebsocketEnabled(isEnabled func() bool) {
 	m.Lock()
 	defer m.Unlock()
-	if c.Features == nil {
-		c.Features = new(FeaturesConfig)
-	}
 	c.Features.Enabled.Websocket = isEnabled()
 }
 
