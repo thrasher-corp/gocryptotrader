@@ -13,7 +13,8 @@ import (
 // OrderRequest places a buy or a sell order; Amount or Contracts sets its size
 type OrderRequest struct {
 	InstrumentName string `json:"instrument_name"`
-	// Amount is in USD for perpetuals and inverse futures, and in the base currency for options and linear futures
+	// Amount is in USD for inverse perpetuals and futures, and in the base currency for options, linear perpetuals and
+	// futures, and spot
 	Amount float64 `json:"amount,omitempty"`
 	// Contracts is the size in contracts, which can replace Amount; Deribit rejects the order when both are set and
 	// differ
@@ -252,7 +253,8 @@ type ClosePositionRequest struct {
 // EditOrderRequest edits an open order; Amount or Contracts sets its size
 type EditOrderRequest struct {
 	OrderID string `json:"order_id"`
-	// Amount is in USD for perpetuals and inverse futures, and in the base currency for options and linear futures
+	// Amount is in USD for inverse perpetuals and futures, and in the base currency for options, linear perpetuals and
+	// futures, and spot
 	Amount float64 `json:"amount,omitempty"`
 	// Contracts is the size in contracts, which can replace Amount; Deribit rejects the edit when both are set and
 	// differ
@@ -286,7 +288,8 @@ type EditOrderParams struct {
 type EditOrderByLabelRequest struct {
 	Label          string `json:"label,omitempty"`
 	InstrumentName string `json:"instrument_name"`
-	// Amount is in USD for perpetuals and inverse futures, and in the base currency for options and linear futures
+	// Amount is in USD for inverse perpetuals and futures, and in the base currency for options, linear perpetuals and
+	// futures, and spot
 	Amount    float64 `json:"amount,omitempty"`
 	Contracts float64 `json:"contracts,omitempty"`
 	Price     float64 `json:"price,omitempty"`
@@ -313,8 +316,8 @@ type EditOrderByLabelParams struct {
 // MarginsRequest requests the margins and fees of a hypothetical order
 type MarginsRequest struct {
 	InstrumentName string `json:"instrument_name"`
-	// Amount is in USD for perpetuals and inverse futures, in the base currency for options and linear futures, and for
-	// spot in the unit AmountType selects
+	// Amount is in USD for inverse perpetuals and futures, in the base currency for options and linear perpetuals and
+	// futures, and for spot in the unit AmountType selects
 	Amount float64 `json:"amount"`
 	// AmountType is base, which Deribit defaults to, for a base currency amount with fees on top, or quote for a quote
 	// currency spend including fees; spot only
@@ -820,8 +823,8 @@ type PositionMove struct {
 	InstrumentName string `json:"instrument_name"`
 	// Price is the trade's price; zero moves the position at its average price
 	Price float64 `json:"price,omitempty"`
-	// Amount is in USD for perpetuals and inverse futures, and in the base currency for options and linear futures, and
-	// cannot exceed the position
+	// Amount is in USD for inverse perpetuals and futures, and in the base currency for options and linear perpetuals
+	// and futures, and cannot exceed the position
 	Amount float64 `json:"amount"`
 }
 

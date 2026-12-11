@@ -67,8 +67,8 @@ func (e *Exchange) AcceptBlockRFQ(ctx context.Context, arg *AcceptBlockRFQReques
 }
 
 func (e *Exchange) acceptBlockRFQ(ctx context.Context, arg *AcceptBlockRFQRequest, overWebsocket bool) (*AcceptBlockRFQResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.BlockRFQID == 0 {
 		return nil, errBlockRFQIDRequired
@@ -89,13 +89,7 @@ func (e *Exchange) acceptBlockRFQ(ctx context.Context, arg *AcceptBlockRFQReques
 		return nil, err
 	}
 	var resp *AcceptBlockRFQResponse
-	if err := e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/accept_block_rfq", arg, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/accept_block_rfq", arg, &resp)
 }
 
 // AddBlockRFQQuote quotes a Block RFQ as a maker, pricing each leg; private/get_leg_prices derives leg prices from a
@@ -105,8 +99,8 @@ func (e *Exchange) AddBlockRFQQuote(ctx context.Context, arg *AddBlockRFQQuoteRe
 }
 
 func (e *Exchange) addBlockRFQQuote(ctx context.Context, arg *AddBlockRFQQuoteRequest, overWebsocket bool) (*BlockRFQQuoteResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.BlockRFQID == 0 {
 		return nil, errBlockRFQIDRequired
@@ -133,13 +127,7 @@ func (e *Exchange) addBlockRFQQuote(ctx context.Context, arg *AddBlockRFQQuoteRe
 	}
 	params := &AddBlockRFQQuoteParams{AddBlockRFQQuoteRequest: arg, ExpiresAt: unixMilli(arg.ExpiresAt)}
 	var resp *BlockRFQQuoteResponse
-	if err := e.sendRequest(ctx, overWebsocket, blockRFQQuoteEPL, "private/add_block_rfq_quote", params, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, blockRFQQuoteEPL, "private/add_block_rfq_quote", params, &resp)
 }
 
 // CancelAllBlockRFQQuotes cancels the account's quotes on every Block RFQ, or on one, whatever their labels, and
@@ -149,17 +137,11 @@ func (e *Exchange) CancelAllBlockRFQQuotes(ctx context.Context, arg *CancelAllBl
 }
 
 func (e *Exchange) cancelAllBlockRFQQuotes(ctx context.Context, arg *CancelAllBlockRFQQuotesRequest, overWebsocket bool) (*CancelAllBlockRFQQuotesResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
-	}
-	var resp *CancelAllBlockRFQQuotesResponse
-	if err := e.sendRequest(ctx, overWebsocket, blockRFQQuoteEPL, "private/cancel_all_block_rfq_quotes", arg, &resp); err != nil {
+	if err := common.NilGuard(arg); err != nil {
 		return nil, err
 	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	var resp *CancelAllBlockRFQQuotesResponse
+	return resp, e.sendRequest(ctx, overWebsocket, blockRFQQuoteEPL, "private/cancel_all_block_rfq_quotes", arg, &resp)
 }
 
 // CancelBlockRFQ cancels a Block RFQ as its taker and returns it
@@ -173,13 +155,7 @@ func (e *Exchange) cancelBlockRFQ(ctx context.Context, blockRFQID uint64, method
 		return nil, errBlockRFQIDRequired
 	}
 	var resp *BlockRFQResponse
-	if err := e.sendRequest(ctx, overWebsocket, nonMatchingEPL, method, &BlockRFQIDRequest{BlockRFQID: blockRFQID}, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, nonMatchingEPL, method, &BlockRFQIDRequest{BlockRFQID: blockRFQID}, &resp)
 }
 
 // CancelBlockRFQQuote cancels one of the account's Block RFQ quotes, identified by its ID, or by its Block RFQ and
@@ -189,20 +165,14 @@ func (e *Exchange) CancelBlockRFQQuote(ctx context.Context, arg *CancelBlockRFQQ
 }
 
 func (e *Exchange) cancelBlockRFQQuote(ctx context.Context, arg *CancelBlockRFQQuoteRequest, overWebsocket bool) (*BlockRFQQuoteResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if err := validateBlockRFQQuoteIdentifier(arg.BlockRFQQuoteID, arg.BlockRFQID, arg.Label); err != nil {
 		return nil, err
 	}
 	var resp *BlockRFQQuoteResponse
-	if err := e.sendRequest(ctx, overWebsocket, blockRFQQuoteEPL, "private/cancel_block_rfq_quote", arg, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, blockRFQQuoteEPL, "private/cancel_block_rfq_quote", arg, &resp)
 }
 
 // CancelBlockRFQTrigger cancels the active trade trigger of a Block RFQ as its taker and returns the Block RFQ
@@ -216,8 +186,8 @@ func (e *Exchange) CreateBlockRFQ(ctx context.Context, arg *CreateBlockRFQReques
 }
 
 func (e *Exchange) createBlockRFQ(ctx context.Context, arg *CreateBlockRFQRequest, overWebsocket bool) (*BlockRFQResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if err := validateCreateBlockRFQLegs(arg.Legs); err != nil {
 		return nil, err
@@ -232,13 +202,7 @@ func (e *Exchange) createBlockRFQ(ctx context.Context, arg *CreateBlockRFQReques
 		return nil, err
 	}
 	var resp *BlockRFQResponse
-	if err := e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/create_block_rfq", arg, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/create_block_rfq", arg, &resp)
 }
 
 // EditBlockRFQQuote replaces the amount, legs and prices of one of the account's Block RFQ quotes, identified by its
@@ -248,8 +212,8 @@ func (e *Exchange) EditBlockRFQQuote(ctx context.Context, arg *EditBlockRFQQuote
 }
 
 func (e *Exchange) editBlockRFQQuote(ctx context.Context, arg *EditBlockRFQQuoteRequest, overWebsocket bool) (*BlockRFQQuoteResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if err := validateBlockRFQQuoteIdentifier(arg.BlockRFQQuoteID, arg.BlockRFQID, arg.Label); err != nil {
 		return nil, err
@@ -264,13 +228,7 @@ func (e *Exchange) editBlockRFQQuote(ctx context.Context, arg *EditBlockRFQQuote
 		return nil, err
 	}
 	var resp *BlockRFQQuoteResponse
-	if err := e.sendRequest(ctx, overWebsocket, blockRFQQuoteEPL, "private/edit_block_rfq_quote", arg, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, blockRFQQuoteEPL, "private/edit_block_rfq_quote", arg, &resp)
 }
 
 // GetBlockRFQMakers returns the aliases of the makers a Block RFQ can target
@@ -289,8 +247,8 @@ func (e *Exchange) GetBlockRFQQuotes(ctx context.Context, arg *GetBlockRFQQuotes
 }
 
 func (e *Exchange) getBlockRFQQuotes(ctx context.Context, arg *GetBlockRFQQuotesRequest, overWebsocket bool) ([]BlockRFQQuoteResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	var resp []BlockRFQQuoteResponse
 	return resp, e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/get_block_rfq_quotes", arg, &resp)
@@ -303,13 +261,7 @@ func (e *Exchange) GetBlockRFQUserInfo(ctx context.Context) (*BlockRFQUserInfoRe
 
 func (e *Exchange) getBlockRFQUserInfo(ctx context.Context, overWebsocket bool) (*BlockRFQUserInfoResponse, error) {
 	var resp *BlockRFQUserInfoResponse
-	if err := e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/get_block_rfq_user_info", nil, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/get_block_rfq_user_info", nil, &resp)
 }
 
 // GetBlockRFQs returns the Block RFQs the account created or was asked to quote, newest first; a taker also sees the
@@ -319,8 +271,8 @@ func (e *Exchange) GetBlockRFQs(ctx context.Context, arg *GetBlockRFQsRequest) (
 }
 
 func (e *Exchange) getBlockRFQs(ctx context.Context, arg *GetBlockRFQsRequest, overWebsocket bool) (*BlockRFQsResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	switch arg.State {
 	case "", BlockRFQStateOpen, BlockRFQStateFilled, BlockRFQStateTraded, BlockRFQStateCancelled, BlockRFQStateExpired, BlockRFQStateClosed:
@@ -333,13 +285,7 @@ func (e *Exchange) getBlockRFQs(ctx context.Context, arg *GetBlockRFQsRequest, o
 		return nil, fmt.Errorf("%w: %q", errInvalidBlockRFQRole, arg.Role)
 	}
 	var resp *BlockRFQsResponse
-	if err := e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/get_block_rfqs", arg, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/get_block_rfqs", arg, &resp)
 }
 
 // GetBlockRFQTrades returns recent public Block RFQ trades, newest first
@@ -348,8 +294,8 @@ func (e *Exchange) GetBlockRFQTrades(ctx context.Context, arg *GetBlockRFQTrades
 }
 
 func (e *Exchange) getBlockRFQTrades(ctx context.Context, arg *GetBlockRFQTradesRequest, overWebsocket bool) (*BlockRFQTradesResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.Currency.IsEmpty() {
 		return nil, currency.ErrCurrencyCodeEmpty
@@ -357,13 +303,7 @@ func (e *Exchange) getBlockRFQTrades(ctx context.Context, arg *GetBlockRFQTrades
 	params := *arg
 	params.Currency = marketDataCurrency(arg.Currency)
 	var resp *BlockRFQTradesResponse
-	if err := e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "public/get_block_rfq_trades", &params, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "public/get_block_rfq_trades", &params, &resp)
 }
 
 // validateBlockRFQLegs checks a quote or an acceptance has legs, each with an instrument, a direction and a ratio

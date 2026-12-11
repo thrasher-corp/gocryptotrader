@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"reflect"
 	"strconv"
 	"strings"
 	"time"
@@ -53,12 +54,15 @@ var (
 	errWebsocketNotAuthenticated = errors.New("websocket connection is not authenticated")
 )
 
-// SendHTTPRequest sends an unauthenticated JSON-RPC request for a public method and decodes its result
+// SendHTTPRequest sends an unauthenticated JSON-RPC request for a public method and decodes the reply's result into
+// result when one is given; a successful reply's missing or null result then returns common.ErrNoResponse, except that
+// a null leaves a list as it was
 func (e *Exchange) SendHTTPRequest(ctx context.Context, epl request.EndpointLimit, method string, params, result any) error {
 	return e.sendHTTPRequest(ctx, epl, method, params, result, nil)
 }
 
-// SendAuthenticatedHTTPRequest sends a JSON-RPC request signed with the configured credentials and decodes its result
+// SendAuthenticatedHTTPRequest sends a JSON-RPC request signed with the configured credentials and decodes its result as
+// SendHTTPRequest does
 func (e *Exchange) SendAuthenticatedHTTPRequest(ctx context.Context, epl request.EndpointLimit, method string, params, result any) error {
 	creds, err := e.GetCredentials(ctx)
 	if err != nil {
@@ -97,12 +101,7 @@ func (e *Exchange) sendHTTPRequest(ctx context.Context, epl request.EndpointLimi
 	}
 	limits := attemptRateLimits(epl)
 	return retryRequest(ctx, func() error {
-		resp := &JSONRPCResponse{Result: result}
-		var challenged privateResult
-		if creds != nil {
-			challenged.result = result
-			resp.Result = &challenged
-		}
+		resp := &jsonRPCReply{result: result, private: creds != nil}
 		err := e.SendPayload(sendCtx, limits[0], func() (*request.Item, error) {
 			// The requester calls this for each attempt it sends, its own resends included, once the first limit has
 			// admitted the attempt
@@ -122,10 +121,7 @@ func (e *Exchange) sendHTTPRequest(ctx context.Context, epl request.EndpointLimi
 		if err != nil {
 			return err
 		}
-		if challenged.challenge != nil {
-			return challenged.challenge
-		}
-		return nil
+		return resp.resultError()
 	})
 }
 
@@ -164,7 +160,7 @@ func (e *Exchange) sendHTTPQueryRequest(ctx context.Context, method string, para
 	}
 	path := common.EncodeURLValues(endpoint+apiPath+method, params)
 	return retryRequest(ctx, func() error {
-		resp := &JSONRPCResponse{Result: result}
+		resp := &jsonRPCReply{result: result}
 		err := e.SendPayload(ctx, nonMatchingEPL, func() (*request.Item, error) {
 			return &request.Item{
 				Method:                 http.MethodGet,
@@ -180,8 +176,69 @@ func (e *Exchange) sendHTTPQueryRequest(ctx context.Context, method string, para
 		if resp.Error != nil {
 			return resp.Error
 		}
-		return err
+		if err != nil {
+			return err
+		}
+		return resp.resultError()
 	})
+}
+
+// jsonRPCReply decodes a reply's envelope and then its result into the caller's result, so a result that does not
+// decode fails the request as any other reply that does not decode does; a private method's result can be the security
+// key challenge Deribit sends in its place
+type jsonRPCReply struct {
+	JSONRPCResponse
+	result    any
+	private   bool
+	challenge *SecurityKeyChallengeError
+}
+
+// UnmarshalJSON decodes the envelope and then its result, unless the result is missing or null, which leaves the
+// caller's result as it was
+func (r *jsonRPCReply) UnmarshalJSON(data []byte) error {
+	if err := json.Unmarshal(data, &r.JSONRPCResponse); err != nil || len(r.Result) == 0 || string(r.Result) == "null" {
+		return err
+	}
+	if r.private {
+		decoded := privateResult{result: r.result}
+		err := decoded.UnmarshalJSON(r.Result)
+		r.challenge = decoded.challenge
+		return err
+	}
+	if r.result == nil {
+		return nil
+	}
+	return json.Unmarshal(r.Result, r.result)
+}
+
+// missingResult reports whether a reply has no result for the caller: none at all, or a null one other than a list's,
+// which a null leaves as it was. A list's result is a non-nil pointer to a slice of any kind but uint8, as a byte
+// slice, such as json.RawMessage, holds a single JSON value
+func (r *jsonRPCReply) missingResult() bool {
+	if len(r.Result) == 0 {
+		return true
+	}
+	if string(r.Result) != "null" {
+		return false
+	}
+	v := reflect.ValueOf(r.result)
+	if v.Kind() != reflect.Pointer || v.IsNil() {
+		return true
+	}
+	t := v.Type().Elem()
+	return t.Kind() != reflect.Slice || t.Elem().Kind() == reflect.Uint8
+}
+
+// resultError returns the security key challenge sent in place of a reply's result, or common.ErrNoResponse when the
+// caller wants a result and the reply has none
+func (r *jsonRPCReply) resultError() error {
+	if r.challenge != nil {
+		return r.challenge
+	}
+	if r.result != nil && r.missingResult() {
+		return common.ErrNoResponse
+	}
+	return nil
 }
 
 // signHTTPRequest returns the Authorization header of a request, signing its timestamp, nonce, method, path and body

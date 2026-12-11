@@ -15,7 +15,8 @@ const (
 // ComboTrade contains a trade of a combo structure, which defines a combo's legs or prices one
 type ComboTrade struct {
 	InstrumentName string `json:"instrument_name"`
-	// Amount is in USD for perpetuals and inverse futures, and in the base currency for options and linear futures
+	// Amount is in USD for inverse perpetuals and futures, and in the base currency for options and linear perpetuals
+	// and futures
 	Amount float64 `json:"amount"`
 	// Direction is buy or sell
 	Direction string `json:"direction"`

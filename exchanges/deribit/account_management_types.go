@@ -546,8 +546,9 @@ type PositionResponse struct {
 	UserID uint64 `json:"user_id"`
 	// Direction is buy, sell or zero
 	Direction string `json:"direction"`
-	// Size is in USD for futures and in the base currency for options, and SizeCurrency, for futures only, in the base
-	// currency
+	// Size is in USD for inverse perpetuals and futures and in the base currency for options; Deribit's schema gives a
+	// linear perpetual's or future's in the quote currency, though its order amounts are in the base currency.
+	// SizeCurrency, for futures only, is in the base currency
 	Size         float64 `json:"size"`
 	SizeCurrency float64 `json:"size_currency"`
 	AveragePrice float64 `json:"average_price"`

@@ -286,7 +286,9 @@ func TestForkToken(t *testing.T) {
 	})
 
 	_, err = newResponseServerExchange(t, `{"jsonrpc":"2.0","result":null}`).ForkToken(t.Context(), &ForkTokenRequest{RefreshToken: mockRefreshToken, SessionName: mockSessionName})
-	assert.ErrorIs(t, err, errNoAccessToken, "ForkToken should reject a null result")
+	assert.ErrorIs(t, err, common.ErrNoResponse, "ForkToken should reject a null result")
+	_, err = newResponseServerExchange(t, `{"jsonrpc":"2.0","result":{"access_token":""}}`).ForkToken(t.Context(), &ForkTokenRequest{RefreshToken: mockRefreshToken, SessionName: mockSessionName})
+	assert.ErrorIs(t, err, errNoAccessToken, "ForkToken should reject a result without an access token")
 	_, err = newUnavailableServerExchange(t).ForkToken(t.Context(), &ForkTokenRequest{RefreshToken: mockRefreshToken, SessionName: mockSessionName})
 	assert.ErrorIs(t, err, request.ErrBadStatus, "ForkToken should return the request failure")
 }

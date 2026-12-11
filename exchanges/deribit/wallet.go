@@ -74,15 +74,15 @@ var (
 	errTransactionHashRequired          = errors.New("transaction hash is required")
 )
 
-// AddToAddressBook adds an address, or a Coinbase wallet type account's Coinbase Travel Network counterparty, to the
+// AddToAddressBook adds an address, or a Coinbase wallet type account's Coinbase Transfer Network counterparty, to the
 // address book; a new withdrawal address is usable once the account's address delay, three days by default, has passed
 func (e *Exchange) AddToAddressBook(ctx context.Context, arg *AddToAddressBookRequest) (*AddressBookEntryResponse, error) {
 	return e.addToAddressBook(ctx, arg, false)
 }
 
 func (e *Exchange) addToAddressBook(ctx context.Context, arg *AddToAddressBookRequest, overWebsocket bool) (*AddressBookEntryResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if err := validateAddressBookType(arg.Type, AddressBookTypeTransfer, AddressBookTypeWithdrawal, AddressBookTypeDepositSource); err != nil {
 		return nil, err
@@ -103,13 +103,7 @@ func (e *Exchange) addToAddressBook(ctx context.Context, arg *AddToAddressBookRe
 		return nil, err
 	}
 	var resp *AddressBookEntryResponse
-	if err := e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/add_to_address_book", arg, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/add_to_address_book", arg, &resp)
 }
 
 // CancelTransferByID cancels a transfer that has not been processed
@@ -118,8 +112,8 @@ func (e *Exchange) CancelTransferByID(ctx context.Context, arg *CancelTransferBy
 }
 
 func (e *Exchange) cancelTransferByID(ctx context.Context, arg *CancelTransferByIDRequest, overWebsocket bool) (*TransferResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.Currency.IsEmpty() {
 		return nil, currency.ErrCurrencyCodeEmpty
@@ -128,13 +122,7 @@ func (e *Exchange) cancelTransferByID(ctx context.Context, arg *CancelTransferBy
 		return nil, errTransferIDRequired
 	}
 	var resp *TransferResponse
-	if err := e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/cancel_transfer_by_id", arg, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/cancel_transfer_by_id", arg, &resp)
 }
 
 // CancelWithdrawal cancels a withdrawal that has not been processed; Deribit may already be processing one it still
@@ -144,8 +132,8 @@ func (e *Exchange) CancelWithdrawal(ctx context.Context, arg *CancelWithdrawalRe
 }
 
 func (e *Exchange) cancelWithdrawal(ctx context.Context, arg *CancelWithdrawalRequest, overWebsocket bool) (*WithdrawalResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.Currency.IsEmpty() {
 		return nil, currency.ErrCurrencyCodeEmpty
@@ -154,13 +142,7 @@ func (e *Exchange) cancelWithdrawal(ctx context.Context, arg *CancelWithdrawalRe
 		return nil, errWithdrawalIDRequired
 	}
 	var resp *WithdrawalResponse
-	if err := e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/cancel_withdrawal", arg, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/cancel_withdrawal", arg, &resp)
 }
 
 // CoinbaseEstimateWithdrawalFee estimates the network fee of a withdrawal on one of a currency's Coinbase networks;
@@ -170,8 +152,8 @@ func (e *Exchange) CoinbaseEstimateWithdrawalFee(ctx context.Context, arg *Coinb
 }
 
 func (e *Exchange) coinbaseEstimateWithdrawalFee(ctx context.Context, arg *CoinbaseEstimateWithdrawalFeeRequest, overWebsocket bool) (*WithdrawalFeeEstimateResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.Currency.IsEmpty() {
 		return nil, currency.ErrCurrencyCodeEmpty
@@ -180,13 +162,7 @@ func (e *Exchange) coinbaseEstimateWithdrawalFee(ctx context.Context, arg *Coinb
 		return nil, errNetworkNameRequired
 	}
 	var resp *WithdrawalFeeEstimateResponse
-	if err := e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/coinbase/estimate_withdrawal_fee", arg, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/coinbase/estimate_withdrawal_fee", arg, &resp)
 }
 
 // CreateDepositAddress creates a deposit address, or returns common.ErrNoResponse when Deribit creates none: it creates
@@ -197,20 +173,18 @@ func (e *Exchange) CreateDepositAddress(ctx context.Context, arg *CreateDepositA
 }
 
 func (e *Exchange) createDepositAddress(ctx context.Context, arg *CreateDepositAddressRequest, overWebsocket bool) (*AddressBookEntryResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.Currency.IsEmpty() {
 		return nil, currency.ErrCurrencyCodeEmpty
 	}
 	var resp *AddressBookEntryResponse
-	if err := e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/create_deposit_address", arg, &resp); err != nil {
-		return nil, err
+	err := e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/create_deposit_address", arg, &resp)
+	if errors.Is(err, common.ErrNoResponse) {
+		return nil, fmt.Errorf("%w: no %s deposit address was created", err, arg.Currency)
 	}
-	if resp == nil {
-		return nil, fmt.Errorf("%w: no %s deposit address was created", common.ErrNoResponse, arg.Currency)
-	}
-	return resp, nil
+	return resp, err
 }
 
 // DeleteAddressBeneficiary deletes an address's beneficiary information
@@ -235,19 +209,13 @@ func (e *Exchange) getAddressBeneficiary(ctx context.Context, arg *AddressBenefi
 		return nil, err
 	}
 	var resp *AddressBeneficiaryResponse
-	if err := e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/get_address_beneficiary", arg, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/get_address_beneficiary", arg, &resp)
 }
 
 // validate checks an address beneficiary request names the address's currency and the address
 func (a *AddressBeneficiaryRequest) validate() error {
-	if a == nil {
-		return common.ErrNilPointer
+	if err := common.NilGuard(a); err != nil {
+		return err
 	}
 	if a.Currency.IsEmpty() {
 		return currency.ErrCurrencyCodeEmpty
@@ -259,14 +227,14 @@ func (a *AddressBeneficiaryRequest) validate() error {
 }
 
 // GetAddressBook returns the address book entries of a currency and type; a Coinbase wallet type account's Coinbase
-// Travel Network counterparties are only listed under the "all" currency
+// Transfer Network counterparties carry the currency "all", as they apply to every currency
 func (e *Exchange) GetAddressBook(ctx context.Context, arg *GetAddressBookRequest) ([]AddressBookEntryResponse, error) {
 	return e.getAddressBook(ctx, arg, false)
 }
 
 func (e *Exchange) getAddressBook(ctx context.Context, arg *GetAddressBookRequest, overWebsocket bool) ([]AddressBookEntryResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.Currency.IsEmpty() {
 		return nil, currency.ErrCurrencyCodeEmpty
@@ -288,20 +256,18 @@ func (e *Exchange) GetCurrentDepositAddress(ctx context.Context, arg *GetCurrent
 }
 
 func (e *Exchange) getCurrentDepositAddress(ctx context.Context, arg *GetCurrentDepositAddressRequest, overWebsocket bool) (*AddressBookEntryResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.Currency.IsEmpty() {
 		return nil, currency.ErrCurrencyCodeEmpty
 	}
 	var resp *AddressBookEntryResponse
-	if err := e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/get_current_deposit_address", arg, &resp); err != nil {
-		return nil, err
+	err := e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/get_current_deposit_address", arg, &resp)
+	if errors.Is(err, common.ErrNoResponse) {
+		return nil, fmt.Errorf("%w: no %s deposit address exists", err, arg.Currency)
 	}
-	if resp == nil {
-		return nil, fmt.Errorf("%w: no %s deposit address exists", common.ErrNoResponse, arg.Currency)
-	}
-	return resp, nil
+	return resp, err
 }
 
 // GetDeposits returns a page of a currency's latest deposits
@@ -314,19 +280,13 @@ func (e *Exchange) getDeposits(ctx context.Context, arg *WalletHistoryRequest, o
 		return nil, err
 	}
 	var resp *DepositsResponse
-	if err := e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/get_deposits", arg, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/get_deposits", arg, &resp)
 }
 
 // validate checks a wallet history request names a currency and a page size Deribit accepts
 func (w *WalletHistoryRequest) validate() error {
-	if w == nil {
-		return common.ErrNilPointer
+	if err := common.NilGuard(w); err != nil {
+		return err
 	}
 	if w.Currency.IsEmpty() {
 		return currency.ErrCurrencyCodeEmpty
@@ -345,13 +305,7 @@ func (e *Exchange) GetRewardEligibility(ctx context.Context) (RewardEligibilityR
 
 func (e *Exchange) getRewardEligibility(ctx context.Context, overWebsocket bool) (RewardEligibilityResponse, error) {
 	var resp RewardEligibilityResponse
-	if err := e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/get_reward_eligibility", nil, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/get_reward_eligibility", nil, &resp)
 }
 
 // GetTransfers returns a page of a currency's latest transfers between the account and its subaccounts or other users
@@ -364,13 +318,7 @@ func (e *Exchange) getTransfers(ctx context.Context, arg *WalletHistoryRequest, 
 		return nil, err
 	}
 	var resp *TransfersResponse
-	if err := e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/get_transfers", arg, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/get_transfers", arg, &resp)
 }
 
 // GetWithdrawals returns a page of a currency's latest withdrawals
@@ -383,13 +331,7 @@ func (e *Exchange) getWithdrawals(ctx context.Context, arg *WalletHistoryRequest
 		return nil, err
 	}
 	var resp *WithdrawalsResponse
-	if err := e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/get_withdrawals", arg, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/get_withdrawals", arg, &resp)
 }
 
 // ListAddressBeneficiaries returns a page of address beneficiaries matching every filter set
@@ -398,8 +340,8 @@ func (e *Exchange) ListAddressBeneficiaries(ctx context.Context, arg *ListAddres
 }
 
 func (e *Exchange) listAddressBeneficiaries(ctx context.Context, arg *ListAddressBeneficiariesRequest, overWebsocket bool) (*AddressBeneficiariesResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.Limit > maximumAddressBeneficiariesLimit {
 		return nil, fmt.Errorf("%w: %d", errInvalidAddressBeneficiariesLimit, arg.Limit)
@@ -418,13 +360,7 @@ func (e *Exchange) listAddressBeneficiaries(ctx context.Context, arg *ListAddres
 		UpdatedAfter:                    unixMilli(arg.UpdatedAfter),
 	}
 	var resp *AddressBeneficiariesResponse
-	if err := e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/list_address_beneficiaries", params, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/list_address_beneficiaries", params, &resp)
 }
 
 // RemoveFromAddressBook removes an address book entry
@@ -433,8 +369,8 @@ func (e *Exchange) RemoveFromAddressBook(ctx context.Context, arg *RemoveFromAdd
 }
 
 func (e *Exchange) removeFromAddressBook(ctx context.Context, arg *RemoveFromAddressBookRequest, overWebsocket bool) error {
-	if arg == nil {
-		return common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return err
 	}
 	if err := validateAddressBookEntry(arg.Currency, arg.Type, arg.Address, arg.EntryID, AddressBookTypeTransfer, AddressBookTypeWithdrawal); err != nil {
 		return err
@@ -449,8 +385,8 @@ func (e *Exchange) SaveAddressBeneficiary(ctx context.Context, arg *SaveAddressB
 }
 
 func (e *Exchange) saveAddressBeneficiary(ctx context.Context, arg *SaveAddressBeneficiaryRequest, overWebsocket bool) (*AddressBeneficiaryResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.Currency.IsEmpty() {
 		return nil, currency.ErrCurrencyCodeEmpty
@@ -468,13 +404,7 @@ func (e *Exchange) saveAddressBeneficiary(ctx context.Context, arg *SaveAddressB
 		return nil, errBeneficiaryAddressRequired
 	}
 	var resp *AddressBeneficiaryResponse
-	if err := e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/save_address_beneficiary", arg, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/save_address_beneficiary", arg, &resp)
 }
 
 // SetAddressRequiresSecurityKey sets whether withdrawals to an address book entry need a security key, and returns the
@@ -484,20 +414,14 @@ func (e *Exchange) SetAddressRequiresSecurityKey(ctx context.Context, arg *SetAd
 }
 
 func (e *Exchange) setAddressRequiresSecurityKey(ctx context.Context, arg *SetAddressRequiresSecurityKeyRequest, overWebsocket bool) (*AddressBookEntryResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if err := validateAddressBookEntry(arg.Currency, arg.Type, arg.Address, arg.EntryID, AddressBookTypeTransfer, AddressBookTypeWithdrawal); err != nil {
 		return nil, err
 	}
 	var resp *AddressBookEntryResponse
-	if err := e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/set_address_requires_security_key", arg, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/set_address_requires_security_key", arg, &resp)
 }
 
 // SetClearanceOriginator sets the originator of a deposit, which the travel rule needs before the deposit clears, and
@@ -507,8 +431,8 @@ func (e *Exchange) SetClearanceOriginator(ctx context.Context, arg *SetClearance
 }
 
 func (e *Exchange) setClearanceOriginator(ctx context.Context, arg *SetClearanceOriginatorRequest, overWebsocket bool) (*DepositResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.Deposit.Currency.IsEmpty() {
 		return nil, currency.ErrCurrencyCodeEmpty
@@ -523,13 +447,7 @@ func (e *Exchange) setClearanceOriginator(ctx context.Context, arg *SetClearance
 		return nil, errTransactionHashRequired
 	}
 	var resp *DepositResponse
-	if err := e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/set_clearance_originator", arg, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/set_clearance_originator", arg, &resp)
 }
 
 // SetCoinbaseSubaccountWithdrawalsAllowed allows or forbids withdrawals from a Coinbase wallet type account's
@@ -540,13 +458,7 @@ func (e *Exchange) SetCoinbaseSubaccountWithdrawalsAllowed(ctx context.Context, 
 
 func (e *Exchange) setCoinbaseSubaccountWithdrawalsAllowed(ctx context.Context, enabled, overWebsocket bool) (*CoinbaseSubaccountWithdrawalsResponse, error) {
 	var resp *CoinbaseSubaccountWithdrawalsResponse
-	if err := e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/set_coinbase_subaccount_withdrawals_allowed", &SetCoinbaseSubaccountWithdrawalsAllowedRequest{Enabled: enabled}, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/set_coinbase_subaccount_withdrawals_allowed", &SetCoinbaseSubaccountWithdrawalsAllowedRequest{Enabled: enabled}, &resp)
 }
 
 // SubmitTransferBetweenSubaccounts transfers funds between subaccounts, or a subaccount and the main account; Deribit
@@ -556,8 +468,8 @@ func (e *Exchange) SubmitTransferBetweenSubaccounts(ctx context.Context, arg *Su
 }
 
 func (e *Exchange) submitTransferBetweenSubaccounts(ctx context.Context, arg *SubmitTransferBetweenSubaccountsRequest, overWebsocket bool) (*TransferResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.Currency.IsEmpty() {
 		return nil, currency.ErrCurrencyCodeEmpty
@@ -572,13 +484,7 @@ func (e *Exchange) submitTransferBetweenSubaccounts(ctx context.Context, arg *Su
 		return nil, err
 	}
 	var resp *TransferResponse
-	if err := e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/submit_transfer_between_subaccounts", arg, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/submit_transfer_between_subaccounts", arg, &resp)
 }
 
 // SubmitTransferToSubaccount transfers funds from the main account to a subaccount
@@ -587,8 +493,8 @@ func (e *Exchange) SubmitTransferToSubaccount(ctx context.Context, arg *SubmitTr
 }
 
 func (e *Exchange) submitTransferToSubaccount(ctx context.Context, arg *SubmitTransferToSubaccountRequest, overWebsocket bool) (*TransferResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.Currency.IsEmpty() {
 		return nil, currency.ErrCurrencyCodeEmpty
@@ -600,13 +506,7 @@ func (e *Exchange) submitTransferToSubaccount(ctx context.Context, arg *SubmitTr
 		return nil, errTransferDestinationRequired
 	}
 	var resp *TransferResponse
-	if err := e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/submit_transfer_to_subaccount", arg, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/submit_transfer_to_subaccount", arg, &resp)
 }
 
 // SubmitTransferToUser transfers funds from the main account to another Deribit user's address book address, without a
@@ -616,8 +516,8 @@ func (e *Exchange) SubmitTransferToUser(ctx context.Context, arg *SubmitTransfer
 }
 
 func (e *Exchange) submitTransferToUser(ctx context.Context, arg *SubmitTransferToUserRequest, overWebsocket bool) (*TransferResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.Currency.IsEmpty() {
 		return nil, currency.ErrCurrencyCodeEmpty
@@ -629,13 +529,7 @@ func (e *Exchange) submitTransferToUser(ctx context.Context, arg *SubmitTransfer
 		return nil, errTransferDestinationRequired
 	}
 	var resp *TransferResponse
-	if err := e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/submit_transfer_to_user", arg, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/submit_transfer_to_user", arg, &resp)
 }
 
 // UpdateInAddressBook updates an address book entry's label and beneficiary information, which addresses added before
@@ -645,8 +539,8 @@ func (e *Exchange) UpdateInAddressBook(ctx context.Context, arg *UpdateInAddress
 }
 
 func (e *Exchange) updateInAddressBook(ctx context.Context, arg *UpdateInAddressBookRequest, overWebsocket bool) (*UpdateInAddressBookResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if err := validateAddressBookEntry(arg.Currency, arg.Type, arg.Address, arg.EntryID, AddressBookTypeTransfer, AddressBookTypeWithdrawal, AddressBookTypeDepositSource); err != nil {
 		return nil, err
@@ -655,13 +549,7 @@ func (e *Exchange) updateInAddressBook(ctx context.Context, arg *UpdateInAddress
 		return nil, err
 	}
 	var resp *UpdateInAddressBookResponse
-	if err := e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/update_in_address_book", arg, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/update_in_address_book", arg, &resp)
 }
 
 // Withdraw withdraws funds to an address book address, which needs the mainaccount scope, although a Coinbase wallet
@@ -674,8 +562,8 @@ func (e *Exchange) Withdraw(ctx context.Context, arg *WithdrawRequest) (*Withdra
 }
 
 func (e *Exchange) withdraw(ctx context.Context, arg *WithdrawRequest, overWebsocket bool) (*WithdrawalResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.Currency.IsEmpty() {
 		return nil, currency.ErrCurrencyCodeEmpty
@@ -696,13 +584,7 @@ func (e *Exchange) withdraw(ctx context.Context, arg *WithdrawRequest, overWebso
 		return nil, err
 	}
 	var resp *WithdrawalResponse
-	if err := e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/withdraw", arg, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/withdraw", arg, &resp)
 }
 
 // validateAddressBookType checks an address book type is one a method accepts

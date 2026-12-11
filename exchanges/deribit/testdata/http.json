@@ -1331,6 +1331,19 @@
       ]
      },
      "queryString": ""
+    },
+    {
+     "bodyParams": "{\"jsonrpc\":\"2.0\",\"method\":\"private/disable_cancel_on_disconnect\",\"params\":{\"scope\":\"account\"}}",
+     "data": {
+      "jsonrpc": "2.0",
+      "result": "ok"
+     },
+     "headers": {
+      "Content-Type": [
+       "application/json"
+      ]
+     },
+     "queryString": ""
     }
    ]
   },
@@ -1648,6 +1661,19 @@
    "POST": [
     {
      "bodyParams": "{\"jsonrpc\":\"2.0\",\"method\":\"private/enable_cancel_on_disconnect\",\"params\":{\"scope\":\"connection\"}}",
+     "data": {
+      "jsonrpc": "2.0",
+      "result": "ok"
+     },
+     "headers": {
+      "Content-Type": [
+       "application/json"
+      ]
+     },
+     "queryString": ""
+    },
+    {
+     "bodyParams": "{\"jsonrpc\":\"2.0\",\"method\":\"private/enable_cancel_on_disconnect\",\"params\":{\"scope\":\"account\"}}",
      "data": {
       "jsonrpc": "2.0",
       "result": "ok"

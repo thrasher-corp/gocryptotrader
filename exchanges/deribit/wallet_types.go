@@ -15,8 +15,8 @@ import (
 
 var errInvalidWithdrawalID = errors.New("invalid withdrawal ID")
 
-// AddToAddressBookRequest adds an address, or a Coinbase wallet type account's Coinbase Travel Network counterparty, to
-// the address book
+// AddToAddressBookRequest adds an address, or a Coinbase wallet type account's Coinbase Transfer Network counterparty,
+// to the address book
 type AddToAddressBookRequest struct {
 	// Currency is required, except for a counterparty, which applies to every currency
 	Currency currency.Code `json:"currency,omitzero"`
@@ -68,13 +68,13 @@ type AddToAddressBookRequest struct {
 type AddressBookEntryResponse struct {
 	// ID identifies a Coinbase wallet type entry, in place of its address
 	ID string `json:"id"`
-	// Currency is "all" for a Coinbase Travel Network counterparty, which applies to every currency
+	// Currency is "all" for a Coinbase Transfer Network counterparty, which applies to every currency
 	Currency currency.Code `json:"currency"`
-	// Address is a Coinbase Travel Network counterparty's ID when Kind is ctn
+	// Address is a Coinbase Transfer Network counterparty's ID when Kind is ctn
 	Address string `json:"address"`
 	// Type is transfer, withdrawal, deposit_source or, for a deposit address, deposit
 	Type string `json:"type"`
-	// Kind is onchain for a blockchain address and ctn for a Coinbase Travel Network counterparty
+	// Kind is onchain for a blockchain address and ctn for a Coinbase Transfer Network counterparty
 	Kind              string     `json:"kind"`
 	Label             string     `json:"label"`
 	CreationTimestamp types.Time `json:"creation_timestamp"`
@@ -180,7 +180,7 @@ type WithdrawalResponse struct {
 	// withdrawal, which starts as prepared until confirmed by email unless the address is trusted
 	State  string  `json:"state"`
 	Amount float64 `json:"amount"`
-	// Address is a Coinbase Travel Network counterparty's ID for a withdrawal to one
+	// Address is a Coinbase Transfer Network counterparty's ID for a withdrawal to one
 	Address string `json:"address"`
 	// TransactionID is empty until the transaction is broadcast
 	TransactionID string `json:"transaction_id"`
@@ -197,12 +197,12 @@ type WithdrawalResponse struct {
 	DestinationTag         string `json:"destination_tag"`
 	// PaymentID is assigned by the custodian
 	PaymentID string `json:"payment_id"`
-	// SourceCoinbaseTravelNetworkID and DestinationCoinbaseTravelNetworkID identify the Coinbase Travel Network
+	// SourceCoinbaseTransferNetworkID and DestinationCoinbaseTransferNetworkID identify the Coinbase Transfer Network
 	// counterparties of a withdrawal to one
-	SourceCoinbaseTravelNetworkID      string     `json:"source_ctn_id"`
-	DestinationCoinbaseTravelNetworkID string     `json:"destination_ctn_id"`
-	CreatedTimestamp                   types.Time `json:"created_timestamp"`
-	UpdatedTimestamp                   types.Time `json:"updated_timestamp"`
+	SourceCoinbaseTransferNetworkID      string     `json:"source_ctn_id"`
+	DestinationCoinbaseTransferNetworkID string     `json:"destination_ctn_id"`
+	CreatedTimestamp                     types.Time `json:"created_timestamp"`
+	UpdatedTimestamp                     types.Time `json:"updated_timestamp"`
 	// ConfirmedTimestamp is zero until the withdrawal is confirmed
 	ConfirmedTimestamp types.Time `json:"confirmed_timestamp"`
 	// ClearanceState is the compliance clearance state, left out until a clearance decision is recorded
@@ -609,7 +609,7 @@ type WithdrawRequest struct {
 	Amount   float64       `json:"amount"`
 	// Address is the destination, which must be in the address book; Coinbase wallet type accounts may identify its
 	// entry by EntryID instead, tell it apart from entries sharing its address by Network and Tag, or give a Coinbase
-	// Travel Network counterparty's ID as the address
+	// Transfer Network counterparty's ID as the address
 	Address string `json:"address,omitempty"`
 	Network string `json:"network,omitempty"`
 	Tag     string `json:"tag,omitempty"`

@@ -118,9 +118,11 @@ type websocketChannel struct {
 	// instrument channels may be qualified per pair by its instrument name, for a subscription with an asset
 	instrument bool
 	// kindCurrency channels may be qualified by the kind and currency parameters, each any when unset, for a
-	// subscription without an asset; kindRequired ones need an instrument kind, as Deribit refuses any
+	// subscription without an asset; kindRequired ones need an instrument kind, as Deribit refuses any, and a
+	// defaultKind replaces any for a channel whose kinds have none
 	kindCurrency bool
 	kindRequired bool
+	defaultKind  string
 	// interval channels end with the subscription's interval: 100ms, raw (one millisecond) or agg2 (one second)
 	interval bool
 	// resolution channels end with the subscription's interval as a candle resolution
@@ -159,7 +161,7 @@ var websocketChannels = map[string]websocketChannel{
 	ChannelUserMarketMakerProtectionTrigger: {indexName: true, private: true},
 	ChannelUserPortfolio:                    {currency: true, private: true},
 	ChannelUserTrades:                       {instrument: true, kindCurrency: true, interval: true, private: true},
-	ChannelUserComboTrades:                  {instrument: true, kindCurrency: true, interval: true, private: true},
+	ChannelUserComboTrades:                  {instrument: true, kindCurrency: true, defaultKind: KindCombo, interval: true, private: true},
 	ChannelUserOrders:                       {instrument: true, kindCurrency: true, interval: true, private: true},
 	ChannelUserChanges:                      {instrument: true, kindCurrency: true, interval: true, private: true},
 	ChannelUserAccessLog:                    {private: true},
@@ -205,7 +207,8 @@ var defaultSubscriptions = subscription.List{
 }
 
 // WebsocketAPI calls Deribit's methods over the websocket's request connection rather than REST; a method with a REST
-// form takes that form's name and arguments
+// form takes that form's name and arguments, and the cancel on disconnect methods also take a scope, which over REST
+// is always the account
 type WebsocketAPI struct {
 	e *Exchange
 }
@@ -291,8 +294,8 @@ func (e *Exchange) requestConnection(method string) (websocket.Connection, error
 	return conn, nil
 }
 
-// SendWebsocketRequest sends a JSON-RPC request over the websocket's request connection and decodes its result; a
-// private method needs the connection to be authenticated
+// SendWebsocketRequest sends a JSON-RPC request over the websocket's request connection and decodes its result as
+// SendHTTPRequest does; a private method needs the connection to be authenticated
 func (e *Exchange) SendWebsocketRequest(ctx context.Context, epl request.EndpointLimit, method string, params, result any) error {
 	if isPrivateMethod(method) && !e.Websocket.CanUseAuthenticatedEndpoints() {
 		return fmt.Errorf("%w: %s", errWebsocketNotAuthenticated, method)
@@ -334,22 +337,14 @@ func (e *Exchange) sendWebsocketRequest(ctx context.Context, conn websocket.Conn
 		if err != nil {
 			return err
 		}
-		resp := &JSONRPCResponse{Result: result}
-		var challenged privateResult
-		if private {
-			challenged.result = result
-			resp.Result = &challenged
-		}
+		resp := &jsonRPCReply{result: result, private: private}
 		if err := json.Unmarshal(raw, resp); err != nil {
 			return err
 		}
 		if resp.Error != nil {
 			return resp.Error
 		}
-		if challenged.challenge != nil {
-			return challenged.challenge
-		}
-		return nil
+		return resp.resultError()
 	})
 }
 
@@ -381,8 +376,7 @@ func (e *Exchange) wsHandleData(ctx context.Context, conn websocket.Connection, 
 // wsAnswerHeartbeat answers a heartbeat test request with a public/test request on the connection it arrived on, without
 // which Deribit closes that connection
 func (e *Exchange) wsAnswerHeartbeat(ctx context.Context, conn websocket.Connection) {
-	var resp *TestConnectionResponse
-	if err := e.sendWebsocketRequest(ctx, conn, nonMatchingEPL, "public/test", nil, &resp); err != nil {
+	if err := e.sendWebsocketRequest(ctx, conn, nonMatchingEPL, "public/test", nil, nil); err != nil {
 		log.Errorf(log.WebsocketMgr, "%s websocket heartbeat test request could not be answered: %s", e.Name, err)
 	}
 }
@@ -647,8 +641,8 @@ const websocketSubscriptionTemplate = `
 // websocketChannelName returns the Deribit channel a subscription refers to: a standard channel's Deribit channel, or
 // the channel it names
 func websocketChannelName(sub *subscription.Subscription) (string, error) {
-	if sub == nil {
-		return "", common.ErrNilPointer
+	if err := common.NilGuard(sub); err != nil {
+		return "", err
 	}
 	if name, ok := websocketStandardChannels[sub.Channel]; ok {
 		return name, nil
@@ -688,7 +682,7 @@ func qualifyChannel(sub *subscription.Subscription) (string, error) {
 	qualified := name
 	switch {
 	case channel.kindCurrency:
-		kind, err := channelParameter(sub.Params, "kind", channelAny)
+		kind, err := channelParameter(sub.Params, "kind", cmp.Or(channel.defaultKind, channelAny))
 		if err != nil {
 			return "", err
 		}

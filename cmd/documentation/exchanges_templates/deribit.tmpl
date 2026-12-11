@@ -9,9 +9,9 @@
 + Every method of Deribit's JSON-RPC API: market data, trading, combo books, account management, wallet, block trades,
   Block RFQ, the Liquidity Support Program, supporting methods, authentication, session management and subscription
   management
-+ Each method is available over REST, and under the same name over the websocket through `WebsocketAPI()`, which also
-  holds the methods Deribit serves only over the websocket: heartbeats, cancel on disconnect, subscriptions, hello and
-  logout
++ Most methods are available over REST, and under the same name over the websocket through `WebsocketAPI()`, which
+  also holds methods Deribit serves only over the websocket, including heartbeats, cancel on disconnect for the
+  connection, mass quotes, subscriptions, hello and logout
 + Every websocket notification channel, decoded into typed payloads; tickers, orderbooks, candles, trades, account
   orders and account trades also update GoCryptoTrader's stores and feeds
 + Security key (two-factor authentication) confirmation of withdrawals, API key management and other sensitive requests
@@ -57,8 +57,8 @@ sent this way, and the challenge is returned instead.
 
 ### Orders
 
-+ Amounts are in Deribit's units: USD for perpetuals and inverse futures, and the base currency for options, linear
-  futures and spot.
++ Amounts are in Deribit's units: USD for inverse perpetuals and futures, and the base currency for options, linear
+  perpetuals and futures, and spot.
 + `SubmitOrder` places limit, market, stop limit, stop market, take profit limit, take profit market and trailing stop
   orders. Trigger orders trigger on the last price unless `TriggerPriceType` selects the index or mark price, and a
   trailing stop needs a `TrackingMode` of `order.Distance` with its distance as the `TrackingValue`. An order placed
@@ -112,9 +112,12 @@ Deribit reports on a network other than the one requested.
 
 `GetFeeByType` estimates a trade's fee at its instrument's standard maker or taker commission of what Deribit charges it
 on: the value traded for spot and linear futures, the USD amount of an inverse future, and an option's underlying,
-capped at 12.5% of the option's price. Without valid credentials it estimates the fee at the highest standard
-commission, 0.05% of the value traded. It returns a currency's withdrawal fee, and deposits are free. Estimates leave
-out the fees of a combo's legs, as a combo's own commission is zero, and fee tier discounts.
+capped at 12.5% of the option's price. Asked for an offline estimate, or for a trade's fee with credentials that fail
+local validation, it estimates the fee at the highest standard commission, 0.05%, of the USD amount of a pair it
+recognises as an inverse future or inverse future combo among the available pairs and of the amount times the price
+of any other pair, even an inverse future missing from them, and gives no fee for an estimate below zero. It returns a
+currency's withdrawal fee, and deposits are free. Estimates leave out the fees of a combo's legs, as a combo's own
+commission is zero, and fee tier discounts.
 
 ### Market data
 
@@ -141,7 +144,8 @@ its positions. An instrument's channels are subscribed for each enabled pair of 
 other channels take their options from the subscription's parameters:
 
 + `kind` and `currency` select the instruments of a channel such as `trades` subscribed without an asset, and default
-  to `any`, except that `trades` needs a kind, such as `future`, as Deribit refuses `any`
+  to `any`, except that `user.combo_trades` defaults its kind to `combo`, Deribit's kind for every combo, and `trades`
+  needs a kind, such as `future`, as Deribit refuses `any`
 + `index_name`, such as `btc_usd`, selects an index channel's index, and is required
 + `currency` selects a currency channel's currency, such as for `user.portfolio`, and defaults to `any`
 + `group`, with 1, 10 or 20 levels, subscribes a grouped orderbook, whose prices it groups, such as by `none` or `5`;

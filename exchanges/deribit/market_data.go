@@ -31,20 +31,14 @@ func (e *Exchange) GetAPRHistory(ctx context.Context, arg *APRHistoryRequest) (*
 }
 
 func (e *Exchange) getAPRHistory(ctx context.Context, arg *APRHistoryRequest, overWebsocket bool) (*APRHistoryResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.Currency.IsEmpty() {
 		return nil, currency.ErrCurrencyCodeEmpty
 	}
 	var resp *APRHistoryResponse
-	if err := e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "public/get_apr_history", arg, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "public/get_apr_history", arg, &resp)
 }
 
 // GetBasketIndexComposition returns a basket index's latest constituents and weights; COIN50 is the only basket index
@@ -58,13 +52,7 @@ func (e *Exchange) getBasketIndexComposition(ctx context.Context, indexName stri
 		return nil, errIndexNameRequired
 	}
 	var resp *BasketIndexCompositionResponse
-	if err := e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "public/get_basket_index_composition", &IndexNameRequest{IndexName: indexName}, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "public/get_basket_index_composition", &IndexNameRequest{IndexName: indexName}, &resp)
 }
 
 // GetBookSummaryByCurrency returns the market summaries of a currency's instruments, optionally of one kind; Deribit
@@ -74,8 +62,8 @@ func (e *Exchange) GetBookSummaryByCurrency(ctx context.Context, arg *BookSummar
 }
 
 func (e *Exchange) getBookSummaryByCurrency(ctx context.Context, arg *BookSummaryByCurrencyRequest, overWebsocket bool) ([]BookSummaryResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.Currency.IsEmpty() {
 		return nil, currency.ErrCurrencyCodeEmpty
@@ -110,13 +98,7 @@ func (e *Exchange) getContractSize(ctx context.Context, instrumentName string, o
 		return nil, errInstrumentNameRequired
 	}
 	var resp *ContractSizeResponse
-	if err := e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "public/get_contract_size", &InstrumentNameRequest{InstrumentName: instrumentName}, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "public/get_contract_size", &InstrumentNameRequest{InstrumentName: instrumentName}, &resp)
 }
 
 // GetCurrencies returns every currency Deribit supports and its deposit and withdrawal parameters
@@ -135,20 +117,14 @@ func (e *Exchange) GetDeliveryPrices(ctx context.Context, arg *DeliveryPricesReq
 }
 
 func (e *Exchange) getDeliveryPrices(ctx context.Context, arg *DeliveryPricesRequest, overWebsocket bool) (*DeliveryPricesResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.IndexName == "" {
 		return nil, errIndexNameRequired
 	}
 	var resp *DeliveryPricesResponse
-	if err := e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "public/get_delivery_prices", arg, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "public/get_delivery_prices", arg, &resp)
 }
 
 // GetExpirations returns the expiration labels of listed futures and options, such as 27NOV26 or PERPETUAL, not
@@ -158,20 +134,14 @@ func (e *Exchange) GetExpirations(ctx context.Context, arg *ExpirationsRequest) 
 }
 
 func (e *Exchange) getExpirations(ctx context.Context, arg *ExpirationsRequest, overWebsocket bool) (*ExpirationsResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if err := validateMarketDataKind(arg.Kind, KindFuture, KindOption, KindAny); err != nil {
 		return nil, err
 	}
 	var resp *ExpirationsResponse
-	if err := e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "public/get_expirations", arg, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "public/get_expirations", arg, &resp)
 }
 
 // GetFundingChartData returns a perpetual's current funding and its 8 hour funding and index price over a period, a
@@ -181,8 +151,8 @@ func (e *Exchange) GetFundingChartData(ctx context.Context, arg *FundingChartDat
 }
 
 func (e *Exchange) getFundingChartData(ctx context.Context, arg *FundingChartDataRequest, overWebsocket bool) (*FundingChartDataResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.InstrumentName == "" {
 		return nil, errInstrumentNameRequired
@@ -193,13 +163,7 @@ func (e *Exchange) getFundingChartData(ctx context.Context, arg *FundingChartDat
 		return nil, fmt.Errorf("%w: %q", errInvalidFundingChartLength, arg.Length)
 	}
 	var resp *FundingChartDataResponse
-	if err := e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "public/get_funding_chart_data", arg, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "public/get_funding_chart_data", arg, &resp)
 }
 
 // GetFundingRateHistory returns a perpetual's hourly funding over the hours ending after StartTime and up to EndTime,
@@ -227,20 +191,14 @@ func (e *Exchange) getFundingRateValue(ctx context.Context, arg *InstrumentTimeR
 	if err != nil {
 		return 0, err
 	}
-	var resp *float64
-	if err := e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "public/get_funding_rate_value", params, &resp); err != nil {
-		return 0, err
-	}
-	if resp == nil {
-		return 0, common.ErrNoResponse
-	}
-	return *resp, nil
+	var resp float64
+	return resp, e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "public/get_funding_rate_value", params, &resp)
 }
 
 // params returns an instrument time range request's params, checking its instrument and time range are set
 func (r *InstrumentTimeRangeRequest) params() (*InstrumentTimeRangeParams, error) {
-	if r == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(r); err != nil {
+		return nil, err
 	}
 	if r.InstrumentName == "" {
 		return nil, errInstrumentNameRequired
@@ -275,8 +233,8 @@ func (e *Exchange) GetIndexChartData(ctx context.Context, arg *IndexChartDataReq
 }
 
 func (e *Exchange) getIndexChartData(ctx context.Context, arg *IndexChartDataRequest, overWebsocket bool) ([]IndexChartPointResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.IndexName == "" {
 		return nil, errIndexNameRequired
@@ -300,13 +258,7 @@ func (e *Exchange) getIndexPrice(ctx context.Context, indexName string, overWebs
 		return nil, errIndexNameRequired
 	}
 	var resp *IndexPriceResponse
-	if err := e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "public/get_index_price", &IndexNameRequest{IndexName: indexName}, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "public/get_index_price", &IndexNameRequest{IndexName: indexName}, &resp)
 }
 
 // GetIndexPriceNames returns the names of every price index and, when extended is set, whether future and option combos
@@ -331,13 +283,7 @@ func (e *Exchange) getInstrument(ctx context.Context, instrumentName string, ove
 		return nil, errInstrumentNameRequired
 	}
 	var resp *InstrumentResponse
-	if err := e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "public/get_instrument", &InstrumentNameRequest{InstrumentName: instrumentName}, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "public/get_instrument", &InstrumentNameRequest{InstrumentName: instrumentName}, &resp)
 }
 
 // GetInstruments returns a settlement currency's instruments, optionally of one kind; unexpired instruments include
@@ -347,8 +293,8 @@ func (e *Exchange) GetInstruments(ctx context.Context, arg *InstrumentsRequest) 
 }
 
 func (e *Exchange) getInstruments(ctx context.Context, arg *InstrumentsRequest, overWebsocket bool) ([]InstrumentResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.Currency.IsEmpty() {
 		return nil, currency.ErrCurrencyCodeEmpty
@@ -369,8 +315,8 @@ func (e *Exchange) GetLastSettlementsByCurrency(ctx context.Context, arg *LastSe
 }
 
 func (e *Exchange) getLastSettlementsByCurrency(ctx context.Context, arg *LastSettlementsByCurrencyRequest, overWebsocket bool) (*SettlementsResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.Currency.IsEmpty() {
 		return nil, currency.ErrCurrencyCodeEmpty
@@ -383,13 +329,7 @@ func (e *Exchange) getLastSettlementsByCurrency(ctx context.Context, arg *LastSe
 		SearchStartTimestamp:             unixMilli(arg.SearchStartTime),
 	}
 	var resp *SettlementsResponse
-	if err := e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "public/get_last_settlements_by_currency", params, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "public/get_last_settlements_by_currency", params, &resp)
 }
 
 // GetLastSettlementsByInstrument returns an instrument's settlement, delivery and bankruptcy events, newest first;
@@ -399,8 +339,8 @@ func (e *Exchange) GetLastSettlementsByInstrument(ctx context.Context, arg *Last
 }
 
 func (e *Exchange) getLastSettlementsByInstrument(ctx context.Context, arg *LastSettlementsByInstrumentRequest, overWebsocket bool) (*SettlementsResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.InstrumentName == "" {
 		return nil, errInstrumentNameRequired
@@ -413,13 +353,7 @@ func (e *Exchange) getLastSettlementsByInstrument(ctx context.Context, arg *Last
 		SearchStartTimestamp:               unixMilli(arg.SearchStartTime),
 	}
 	var resp *SettlementsResponse
-	if err := e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "public/get_last_settlements_by_instrument", params, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "public/get_last_settlements_by_instrument", params, &resp)
 }
 
 // GetLastTradesByCurrency returns a currency's latest trades, optionally within a trade ID or time range; Deribit only
@@ -429,8 +363,8 @@ func (e *Exchange) GetLastTradesByCurrency(ctx context.Context, arg *LastTradesB
 }
 
 func (e *Exchange) getLastTradesByCurrency(ctx context.Context, arg *LastTradesByCurrencyRequest, overWebsocket bool) (*LastTradesResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.Currency.IsEmpty() {
 		return nil, currency.ErrCurrencyCodeEmpty
@@ -450,13 +384,7 @@ func (e *Exchange) getLastTradesByCurrency(ctx context.Context, arg *LastTradesB
 		EndTimestamp:                unixMilli(arg.EndTime),
 	}
 	var resp *LastTradesResponse
-	if err := e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "public/get_last_trades_by_currency", params, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "public/get_last_trades_by_currency", params, &resp)
 }
 
 // GetLastTradesByCurrencyAndTime returns a currency's latest trades within a time range, which needs a start or an end
@@ -466,8 +394,8 @@ func (e *Exchange) GetLastTradesByCurrencyAndTime(ctx context.Context, arg *Last
 }
 
 func (e *Exchange) getLastTradesByCurrencyAndTime(ctx context.Context, arg *LastTradesByCurrencyAndTimeRequest, overWebsocket bool) (*LastTradesResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.Currency.IsEmpty() {
 		return nil, currency.ErrCurrencyCodeEmpty
@@ -487,13 +415,7 @@ func (e *Exchange) getLastTradesByCurrencyAndTime(ctx context.Context, arg *Last
 		EndTimestamp:                       unixMilli(arg.EndTime),
 	}
 	var resp *LastTradesResponse
-	if err := e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "public/get_last_trades_by_currency_and_time", params, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "public/get_last_trades_by_currency_and_time", params, &resp)
 }
 
 // GetLastTradesByInstrument returns an instrument's latest trades, optionally within a trade sequence or time range;
@@ -503,8 +425,8 @@ func (e *Exchange) GetLastTradesByInstrument(ctx context.Context, arg *LastTrade
 }
 
 func (e *Exchange) getLastTradesByInstrument(ctx context.Context, arg *LastTradesByInstrumentRequest, overWebsocket bool) (*LastTradesResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.InstrumentName == "" {
 		return nil, errInstrumentNameRequired
@@ -521,13 +443,7 @@ func (e *Exchange) getLastTradesByInstrument(ctx context.Context, arg *LastTrade
 		EndTimestamp:                  unixMilli(arg.EndTime),
 	}
 	var resp *LastTradesResponse
-	if err := e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "public/get_last_trades_by_instrument", params, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "public/get_last_trades_by_instrument", params, &resp)
 }
 
 // GetLastTradesByInstrumentAndTime returns an instrument's latest trades within a time range, which needs a start or an
@@ -537,8 +453,8 @@ func (e *Exchange) GetLastTradesByInstrumentAndTime(ctx context.Context, arg *La
 }
 
 func (e *Exchange) getLastTradesByInstrumentAndTime(ctx context.Context, arg *LastTradesByInstrumentAndTimeRequest, overWebsocket bool) (*LastTradesResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.InstrumentName == "" {
 		return nil, errInstrumentNameRequired
@@ -555,13 +471,7 @@ func (e *Exchange) getLastTradesByInstrumentAndTime(ctx context.Context, arg *La
 		EndTimestamp:                         unixMilli(arg.EndTime),
 	}
 	var resp *LastTradesResponse
-	if err := e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "public/get_last_trades_by_instrument_and_time", params, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "public/get_last_trades_by_instrument_and_time", params, &resp)
 }
 
 // GetMarkPriceHistory returns an option's mark prices within a time range, oldest first; Deribit keeps about the last 5
@@ -586,20 +496,14 @@ func (e *Exchange) GetOrderBook(ctx context.Context, arg *OrderBookRequest) (*Or
 }
 
 func (e *Exchange) getOrderBook(ctx context.Context, arg *OrderBookRequest, overWebsocket bool) (*OrderBookResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.InstrumentName == "" {
 		return nil, errInstrumentNameRequired
 	}
 	var resp *OrderBookResponse
-	if err := e.sendRequest(ctx, overWebsocket, tickerOrderBookEPL, "public/get_order_book", arg, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, tickerOrderBookEPL, "public/get_order_book", arg, &resp)
 }
 
 // GetOrderBookByInstrumentID returns the order book of an instrument identified by its ID, up to a depth on each side,
@@ -609,20 +513,14 @@ func (e *Exchange) GetOrderBookByInstrumentID(ctx context.Context, arg *OrderBoo
 }
 
 func (e *Exchange) getOrderBookByInstrumentID(ctx context.Context, arg *OrderBookByInstrumentIDRequest, overWebsocket bool) (*OrderBookResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.InstrumentID == 0 {
 		return nil, errInstrumentIDRequired
 	}
 	var resp *OrderBookResponse
-	if err := e.sendRequest(ctx, overWebsocket, tickerOrderBookEPL, "public/get_order_book_by_instrument_id", arg, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, tickerOrderBookEPL, "public/get_order_book_by_instrument_id", arg, &resp)
 }
 
 // GetSupportedIndexNames returns the names of the price indexes of a type, all, spot or derivative, or of every type
@@ -657,8 +555,8 @@ func (e *Exchange) GetTradingViewChartData(ctx context.Context, arg *TradingView
 }
 
 func (e *Exchange) getTradingViewChartData(ctx context.Context, arg *TradingViewChartDataRequest, overWebsocket bool) (*TradingViewChartDataResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.InstrumentName == "" {
 		return nil, errInstrumentNameRequired
@@ -689,13 +587,7 @@ func (e *Exchange) getTradingViewChartData(ctx context.Context, arg *TradingView
 			"resolution":      {resolution},
 		}, &resp)
 	}
-	if err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, err
 }
 
 // tradingViewResolution returns Deribit's chart resolution for a candle interval
@@ -716,8 +608,8 @@ func (e *Exchange) GetVolatilityIndexData(ctx context.Context, arg *VolatilityIn
 }
 
 func (e *Exchange) getVolatilityIndexData(ctx context.Context, arg *VolatilityIndexDataRequest, overWebsocket bool) (*VolatilityIndexDataResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.Currency.IsEmpty() {
 		return nil, currency.ErrCurrencyCodeEmpty
@@ -736,13 +628,7 @@ func (e *Exchange) getVolatilityIndexData(ctx context.Context, arg *VolatilityIn
 		IndexResolution:            resolution,
 	}
 	var resp *VolatilityIndexDataResponse
-	if err := e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "public/get_volatility_index_data", params, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "public/get_volatility_index_data", params, &resp)
 }
 
 // volatilityIndexResolution returns Deribit's volatility index resolution, in seconds or 1D, for a candle interval
@@ -774,13 +660,7 @@ func (e *Exchange) getTicker(ctx context.Context, instrumentName string, overWeb
 		return nil, errInstrumentNameRequired
 	}
 	var resp *TickerResponse
-	if err := e.sendRequest(ctx, overWebsocket, tickerOrderBookEPL, "public/ticker", &InstrumentNameRequest{InstrumentName: instrumentName}, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, tickerOrderBookEPL, "public/ticker", &InstrumentNameRequest{InstrumentName: instrumentName}, &resp)
 }
 
 // marketDataCurrency returns a currency as Deribit's market data methods accept it, lowercasing ANY, which Deribit

@@ -634,6 +634,86 @@ func setWrapperTestPairs(t *testing.T, ex *Exchange, a asset.Item, pairs ...curr
 	require.NoError(t, ex.SetPairs(pairs, a, true), "SetPairs must not error for the enabled pairs")
 }
 
+// inverseFutureTestCases are the pairs the inverse future tests classify, each available under its asset unless the
+// asset is empty, and enabled unless disabled is set
+var inverseFutureTestCases = []struct {
+	name     string
+	a        asset.Item
+	pair     currency.Pair
+	disabled bool
+	inverse  bool
+}{
+	{name: "spot pair", a: asset.Spot, pair: currency.NewPairWithDelimiter("BTC", "USDC", currency.UnderscoreDelimiter)},
+	{name: "spot pair written with a dash", pair: currency.NewPairWithDelimiter("BTC", "USDC", currency.DashDelimiter)},
+	{name: "inverse perpetual", a: asset.Futures, pair: currency.NewPairWithDelimiter("BTC", "PERPETUAL", currency.DashDelimiter), inverse: true},
+	{name: "inverse dated future", a: asset.Futures, pair: currency.NewPairWithDelimiter("ETH", "25DEC26", currency.DashDelimiter), inverse: true},
+	{name: "inverse future that is available but not enabled", a: asset.Futures, pair: currency.NewPairWithDelimiter("ETH", "1JAN27", currency.DashDelimiter), disabled: true, inverse: true},
+	{name: "inverse future combo", a: asset.FutureCombo, pair: currency.NewPairWithDelimiter("BTC", "FS-25DEC26_PERP", currency.DashDelimiter), inverse: true},
+	{name: "inverse future combo that is available but not enabled", a: asset.FutureCombo, pair: currency.NewPairWithDelimiter("ETH", "FS-25DEC26_11DEC26", currency.DashDelimiter), disabled: true, inverse: true},
+	{name: "linear perpetual", a: asset.Futures, pair: currency.NewPairWithDelimiter("BTC", "USDC-PERPETUAL", currency.DashDelimiter)},
+	{name: "linear dated future", a: asset.Futures, pair: currency.NewPairWithDelimiter("BTC", "USDC-25DEC26", currency.DashDelimiter)},
+	{name: "linear dated future of another currency", a: asset.Futures, pair: currency.NewPairWithDelimiter("TRX", "USDC-25DEC26", currency.DashDelimiter)},
+	{name: "linear future combo", a: asset.FutureCombo, pair: currency.NewPairWithDelimiter("BTC", "USDC-FS-25DEC26_PERP", currency.DashDelimiter)},
+	{name: "call option", a: asset.Options, pair: currency.NewPairWithDelimiter("BTC", "25DEC26-50000-C", currency.DashDelimiter)},
+	{name: "put option", a: asset.Options, pair: currency.NewPairWithDelimiter("BTC", "25DEC26-50000-P", currency.DashDelimiter)},
+	{name: "linear call option", a: asset.Options, pair: currency.NewPairWithDelimiter("BTC", "USDC-25DEC26-50000-C", currency.DashDelimiter)},
+	{name: "option combo", a: asset.OptionCombo, pair: currency.NewPairWithDelimiter("BTC", "CS-26MAR27-100000_130000", currency.DashDelimiter)},
+	{name: "unavailable spot pair written with a dash", pair: currency.NewPairWithDelimiter("AAVE", "USDC", currency.DashDelimiter)},
+	{name: "unavailable inverse perpetual", pair: currency.NewPairWithDelimiter("ETH", "PERPETUAL", currency.DashDelimiter)},
+	{name: "unavailable inverse dated future", pair: currency.NewPairWithDelimiter("BTC", "26MAR27", currency.DashDelimiter)},
+	{name: "unavailable inverse future combo", pair: currency.NewPairWithDelimiter("ETH", "FS-25DEC26_PERP", currency.DashDelimiter)},
+	{name: "inverse perpetual with its base and quote swapped", pair: currency.NewPairWithDelimiter("PERPETUAL", "BTC", currency.DashDelimiter)},
+	{name: "empty pair", pair: currency.EMPTYPAIR},
+}
+
+var pairSpellings = []struct {
+	name   string
+	format func(currency.Pair) currency.Pair
+}{
+	{name: "as written", format: func(p currency.Pair) currency.Pair { return p }},
+	{name: "in lower case", format: currency.Pair.Lower},
+	{name: "without a delimiter", format: func(p currency.Pair) currency.Pair { return p.Format(currency.PairFormat{Uppercase: true}) }},
+	{name: "in lower case without a delimiter", format: func(p currency.Pair) currency.Pair { return p.Format(currency.PairFormat{}) }},
+	{name: "with a slash", format: func(p currency.Pair) currency.Pair {
+		return p.Format(currency.PairFormat{Delimiter: currency.ForwardSlashDelimiter, Uppercase: true})
+	}},
+	{name: "in lower case with a slash", format: func(p currency.Pair) currency.Pair {
+		return p.Format(currency.PairFormat{Delimiter: currency.ForwardSlashDelimiter})
+	}},
+	{name: "with an underscore", format: func(p currency.Pair) currency.Pair {
+		return p.Format(currency.PairFormat{Delimiter: currency.UnderscoreDelimiter, Uppercase: true})
+	}},
+	{name: "in lower case with an underscore", format: func(p currency.Pair) currency.Pair {
+		return p.Format(currency.PairFormat{Delimiter: currency.UnderscoreDelimiter})
+	}},
+	{name: "with a colon", format: func(p currency.Pair) currency.Pair {
+		return p.Format(currency.PairFormat{Delimiter: currency.ColonDelimiter, Uppercase: true})
+	}},
+	{name: "with its base in lower case", format: func(p currency.Pair) currency.Pair {
+		return currency.Pair{Base: p.Base.Lower(), Delimiter: p.Delimiter, Quote: p.Quote.Upper()}
+	}},
+}
+
+// setInverseFutureTestPairs makes inverseFutureTestCases' pairs the only available pairs of their assets, and those not
+// disabled the only enabled ones
+func setInverseFutureTestPairs(t *testing.T, ex *Exchange) {
+	t.Helper()
+	available, enabled := make(map[asset.Item]currency.Pairs), make(map[asset.Item]currency.Pairs)
+	for _, tc := range inverseFutureTestCases {
+		if tc.a == asset.Empty {
+			continue
+		}
+		available[tc.a] = append(available[tc.a], tc.pair)
+		if !tc.disabled {
+			enabled[tc.a] = append(enabled[tc.a], tc.pair)
+		}
+	}
+	for a, pairs := range available {
+		require.NoErrorf(t, ex.SetPairs(pairs, a, false), "SetPairs must not error for the available %s pairs", a)
+		require.NoErrorf(t, ex.SetPairs(enabled[a], a, true), "SetPairs must not error for the enabled %s pairs", a)
+	}
+}
+
 // wrapperHistoricTradesWindow returns the minute of BTC-PERPETUAL trades GetHistoricTrades tests ask for: the mock
 // window, or the last minute live
 func wrapperHistoricTradesWindow() (start, end time.Time) {
@@ -4015,7 +4095,7 @@ func liquidityName(isMaker bool) string {
 	return "taker"
 }
 
-func TestGetFeeByType(t *testing.T) { //nolint:tparallel // Its fees are worked out serially on one exchange each, in order
+func TestGetFeeByType(t *testing.T) {
 	t.Parallel()
 	_, err := e.GetFeeByType(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetFeeByType must reject a nil builder")
@@ -4023,33 +4103,39 @@ func TestGetFeeByType(t *testing.T) { //nolint:tparallel // Its fees are worked 
 	ex := newTestExchange(t)
 	// The commissions are public, but without valid credentials a trade's fee is the offline estimate
 	setTestCredentials(ex, &accounts.Credentials{Key: testClientID, Secret: testClientSecret})
-	// The trade fees run serially and in order on ex before its offline estimate below, so an estimate that relies on an
-	// earlier fee fails
-	for _, tc := range []struct {
-		a            asset.Item
-		maker, taker float64
-	}{
-		{a: asset.Spot, maker: 0.06, taker: 0.15},
-		{a: asset.Futures, maker: 0.00045, taker: 0.00105},
-		{a: asset.Options, maker: 0.0009, taker: 0.0009},
-		{a: asset.FutureCombo},
-		{a: asset.OptionCombo},
-	} {
-		t.Run(tc.a.String(), func(t *testing.T) {
-			pair := wrapperTestPair(t, tc.a)
-			for isMaker, exp := range map[bool]float64{true: tc.maker, false: tc.taker} {
-				t.Run(liquidityName(isMaker), func(t *testing.T) {
-					fee, err := ex.GetFeeByType(t.Context(), &exchange.FeeBuilder{FeeType: exchange.CryptocurrencyTradeFee, Pair: pair, IsMaker: isMaker, Amount: 3, PurchasePrice: 100})
-					require.NoErrorf(t, err, "GetFeeByType must not error for a %s trade with maker %t", tc.a, isMaker)
-					if mockTests {
-						assert.InDeltaf(t, exp, fee, 1e-12, "GetFeeByType should charge a %s trade with maker %t its instrument's commission", tc.a, isMaker)
-					} else {
-						assert.GreaterOrEqualf(t, fee, 0.0, "GetFeeByType should not charge a %s trade a negative fee", tc.a)
-					}
-				})
-			}
-		})
-	}
+	t.Run("offline estimate after online fees for the same pair", func(t *testing.T) {
+		// Run the trade fees serially with futures last so the following offline estimate can catch reuse of either
+		// mock BTC-PERPETUAL fee
+		for _, tc := range []struct {
+			a            asset.Item
+			maker, taker float64
+		}{
+			{a: asset.Spot, maker: 0.06, taker: 0.15},
+			{a: asset.Options, maker: 0.0009, taker: 0.0009},
+			{a: asset.FutureCombo},
+			{a: asset.OptionCombo},
+			{a: asset.Futures, maker: 0.00045, taker: 0.00105},
+		} {
+			t.Run(tc.a.String(), func(t *testing.T) {
+				pair := wrapperTestPair(t, tc.a)
+				for isMaker, exp := range map[bool]float64{true: tc.maker, false: tc.taker} {
+					t.Run(liquidityName(isMaker), func(t *testing.T) {
+						fee, err := ex.GetFeeByType(t.Context(), &exchange.FeeBuilder{FeeType: exchange.CryptocurrencyTradeFee, Pair: pair, IsMaker: isMaker, Amount: 3, PurchasePrice: 100})
+						require.NoErrorf(t, err, "GetFeeByType must not error for a %s trade with maker %t", tc.a, isMaker)
+						if mockTests {
+							assert.InDeltaf(t, exp, fee, 1e-12, "GetFeeByType should charge a %s trade with maker %t its instrument's commission", tc.a, isMaker)
+						} else {
+							assert.GreaterOrEqualf(t, fee, 0.0, "GetFeeByType should not charge a %s trade a negative fee", tc.a)
+						}
+					})
+				}
+			})
+		}
+		fee, err := ex.GetFeeByType(t.Context(), &exchange.FeeBuilder{FeeType: exchange.OfflineTradeFee, Pair: wrapperTestPair(t, asset.Futures), Amount: 3, PurchasePrice: 100})
+		require.NoError(t, err, "GetFeeByType must not error for an inverse perpetual's offline fee")
+		assert.InDelta(t, 0.0015, fee, 1e-12, "GetFeeByType should estimate an inverse perpetual's offline fee on its USD amount")
+	})
+
 	_, err = ex.GetFeeByType(t.Context(), &exchange.FeeBuilder{FeeType: exchange.CryptocurrencyTradeFee, Amount: 3, PurchasePrice: 100})
 	assert.ErrorIs(t, err, currency.ErrCurrencyPairEmpty, "GetFeeByType should reject a trade without a pair")
 
@@ -4074,15 +4160,166 @@ func TestGetFeeByType(t *testing.T) { //nolint:tparallel // Its fees are worked 
 	require.NoError(t, err, "GetFeeByType must not error for a maker rebate")
 	assert.Zero(t, fee, "GetFeeByType should report a maker rebate as no fee")
 
-	offline := newUnavailableServerExchange(t)
+	t.Run("trade with credentials only in the context", func(t *testing.T) {
+		t.Parallel()
+		contextOnly := newWrapperServerExchange(t, func(method string, params json.RawMessage) string {
+			assert.Equal(t, "public/get_instrument", method, "GetFeeByType should look up the trade's instrument")
+			assert.JSONEq(t, `{"instrument_name":"BTC-PERPETUAL"}`, string(params), "GetFeeByType should look up the instrument the trade names")
+			return `{"jsonrpc":"2.0","result":{"instrument_name":"BTC-PERPETUAL","kind":"future","instrument_type":"reversed","maker_commission":-0.0001,"taker_commission":0.00035}}`
+		})
+		contextOnly.SetCredentials(nil)
+		fee, err := contextOnly.GetFeeByType(accounts.DeployCredentialsToContext(t.Context(), &accounts.Credentials{Key: testClientID, Secret: testClientSecret}), &exchange.FeeBuilder{FeeType: exchange.CryptocurrencyTradeFee, Pair: wrapperTestPair(t, asset.Futures), Amount: 3, PurchasePrice: 100})
+		require.NoError(t, err, "GetFeeByType must not error for a trade with credentials only in the context")
+		assert.InDelta(t, 0.00105, fee, 1e-12, "GetFeeByType should charge a trade its instrument's commission with credentials only in the context")
+	})
+
+	noRequest := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Fail(t, "GetFeeByType should not send a request for an offline estimate, but requested "+r.URL.Path)
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+	})
+	keyed := newTestServerExchange(t, noRequest)
+	offline := newTestServerExchange(t, noRequest)
 	offline.SetCredentials(nil)
-	fee, err = offline.GetFeeByType(t.Context(), &exchange.FeeBuilder{FeeType: exchange.CryptocurrencyTradeFee, Pair: wrapperTestPair(t, asset.Futures), Amount: 3, PurchasePrice: 100})
-	require.NoError(t, err, "GetFeeByType must not error for a trade without credentials")
-	assert.InDelta(t, 0.15, fee, 1e-12, "GetFeeByType should estimate a trade's fee offline without credentials")
-	// The other fee types run serially on offline after its trade fee, so a fee kept from the one before fails
+	keyOnly := newTestServerExchange(t, noRequest)
+	keyOnly.SetCredentials(&accounts.Credentials{Key: testClientID})
+	secretOnly := newTestServerExchange(t, noRequest)
+	secretOnly.SetCredentials(&accounts.Credentials{Secret: testClientSecret})
+	authDisabled := newTestServerExchange(t, noRequest)
+	authDisabled.API.AuthenticatedSupport = false
+	authDisabled.API.AuthenticatedWebsocketSupport = false
+	for _, x := range []*Exchange{keyed, offline, keyOnly, secretOnly, authDisabled} {
+		setInverseFutureTestPairs(t, x)
+	}
+	trades := []struct {
+		name            string
+		amount, price   float64
+		exp, inverseExp float64
+	}{
+		{name: "3 at 100", amount: 3, price: 100, exp: 0.15, inverseExp: 0.0015},
+		{name: "0.5 at 100.4", amount: 0.5, price: 100.4, exp: 0.0251, inverseExp: 0.00025},
+		{name: "0.5 at 100", amount: 0.5, price: 100, exp: 0.025, inverseExp: 0.00025},
+		{name: "0.05 at 47515.5", amount: 0.05, price: 47515.5, exp: 1.1878875, inverseExp: 0.000025},
+		{name: "10 at 0.3445", amount: 10, price: 0.3445, exp: 0.0017225, inverseExp: 0.005},
+		{name: "1000 at 0.02", amount: 1000, price: 0.02, exp: 0.01, inverseExp: 0.5},
+		{name: "3 without a price", amount: 3, inverseExp: 0.0015},
+		{name: "nothing at 100", price: 100},
+		{name: "3 at -2", amount: 3, price: -2, inverseExp: 0.0015},
+		{name: "-3 at 100", amount: -3, price: 100},
+	}
+	for _, est := range []struct {
+		name         string
+		ex           *Exchange
+		feeType      exchange.FeeType
+		keyInContext bool
+	}{
+		{name: "offline with credentials", ex: keyed, feeType: exchange.OfflineTradeFee},
+		{name: "offline without credentials", ex: offline, feeType: exchange.OfflineTradeFee},
+		{name: "trade without credentials", ex: offline, feeType: exchange.CryptocurrencyTradeFee},
+		{name: "trade with a key but no secret", ex: keyOnly, feeType: exchange.CryptocurrencyTradeFee},
+		{name: "trade with a secret but no key", ex: secretOnly, feeType: exchange.CryptocurrencyTradeFee},
+		{name: "trade with authenticated support disabled", ex: authDisabled, feeType: exchange.CryptocurrencyTradeFee},
+		{name: "trade with only a key in the context", ex: keyed, feeType: exchange.CryptocurrencyTradeFee, keyInContext: true},
+	} {
+		t.Run(est.name, func(t *testing.T) {
+			t.Parallel()
+			estimate := func(t *testing.T, b exchange.FeeBuilder, exp float64) {
+				t.Helper()
+				ctx := t.Context()
+				if est.keyInContext {
+					ctx = accounts.DeployCredentialsToContext(ctx, &accounts.Credentials{Key: testClientID})
+				}
+				want := b
+				fee, err := est.ex.GetFeeByType(ctx, &b)
+				require.NoErrorf(t, err, "GetFeeByType must not error for %q", b.Pair)
+				assert.InDeltaf(t, exp, fee, 1e-12, "GetFeeByType should return the expected estimate for %q", b.Pair)
+				if est.feeType == exchange.CryptocurrencyTradeFee {
+					// The fallback to an offline estimate rewrites a trade's fee type
+					want.FeeType = b.FeeType
+				}
+				assert.Equal(t, want, b, "GetFeeByType should leave the builder as given")
+			}
+			for _, tc := range inverseFutureTestCases {
+				t.Run(tc.name, func(t *testing.T) {
+					t.Parallel()
+					for _, spelling := range pairSpellings {
+						t.Run(spelling.name, func(t *testing.T) {
+							t.Parallel()
+							exp := 0.15
+							if tc.inverse {
+								exp = 0.0015
+							}
+							estimate(t, exchange.FeeBuilder{FeeType: est.feeType, Pair: spelling.format(tc.pair), Amount: 3, PurchasePrice: 100}, exp)
+						})
+					}
+					for _, trade := range trades {
+						for _, isMaker := range []bool{false, true} {
+							t.Run(trade.name+" "+liquidityName(isMaker), func(t *testing.T) {
+								t.Parallel()
+								exp := trade.exp
+								if tc.inverse {
+									exp = trade.inverseExp
+								}
+								estimate(t, exchange.FeeBuilder{FeeType: est.feeType, Pair: tc.pair, IsMaker: isMaker, Amount: trade.amount, PurchasePrice: trade.price}, exp)
+							})
+						}
+					}
+				})
+			}
+		})
+	}
+
+	t.Run("pair listed, its asset disabled and the pair delisted", func(t *testing.T) {
+		t.Parallel()
+		for _, lc := range []struct {
+			name        string
+			feeType     exchange.FeeType
+			a           asset.Item
+			other, pair currency.Pair
+		}{
+			{name: "inverse perpetual offline", feeType: exchange.OfflineTradeFee, a: asset.Futures, other: currency.NewPairWithDelimiter("BTC", "PERPETUAL", currency.DashDelimiter), pair: currency.NewPairWithDelimiter("ETH", "PERPETUAL", currency.DashDelimiter)},
+			{name: "inverse perpetual trade without credentials", feeType: exchange.CryptocurrencyTradeFee, a: asset.Futures, other: currency.NewPairWithDelimiter("BTC", "PERPETUAL", currency.DashDelimiter), pair: currency.NewPairWithDelimiter("ETH", "PERPETUAL", currency.DashDelimiter)},
+			{name: "inverse future combo offline", feeType: exchange.OfflineTradeFee, a: asset.FutureCombo, other: currency.NewPairWithDelimiter("BTC", "FS-25DEC26_PERP", currency.DashDelimiter), pair: currency.NewPairWithDelimiter("ETH", "FS-25DEC26_PERP", currency.DashDelimiter)},
+			{name: "inverse future combo trade without credentials", feeType: exchange.CryptocurrencyTradeFee, a: asset.FutureCombo, other: currency.NewPairWithDelimiter("BTC", "FS-25DEC26_PERP", currency.DashDelimiter), pair: currency.NewPairWithDelimiter("ETH", "FS-25DEC26_PERP", currency.DashDelimiter)},
+		} {
+			t.Run(lc.name, func(t *testing.T) {
+				t.Parallel()
+				listed := newTestServerExchange(t, noRequest)
+				listed.SetCredentials(nil)
+				// Each step changes listed for the next, so they run serially and in order
+				for _, step := range []struct {
+					name         string
+					listed       bool
+					assetEnabled bool
+					exp          float64
+				}{
+					{name: "before its listing", assetEnabled: true, exp: 0.15},
+					{name: "listed", listed: true, assetEnabled: true, exp: 0.0015},
+					{name: "its asset disabled", listed: true, exp: 0.0015},
+					{name: "delisted", exp: 0.15},
+				} {
+					t.Run(step.name, func(t *testing.T) {
+						available := currency.Pairs{lc.other}
+						if step.listed {
+							available = append(available, lc.pair)
+						}
+						require.NoError(t, listed.SetPairs(available, lc.a, false), "SetPairs must not error")
+						require.NoError(t, listed.CurrencyPairs.SetAssetEnabled(lc.a, step.assetEnabled), "SetAssetEnabled must not error")
+						fee, err := listed.GetFeeByType(t.Context(), &exchange.FeeBuilder{FeeType: lc.feeType, Pair: lc.pair, Amount: 3, PurchasePrice: 100})
+						require.NoError(t, err, "GetFeeByType must not error")
+						assert.InDelta(t, step.exp, fee, 1e-12, "GetFeeByType should estimate an inverse future on its USD amount only while it is available")
+					})
+				}
+			})
+		}
+	})
+
+	// Each other fee type follows a trade's fee for the same pair on offline, so a fee kept from the one before fails
 	for name, feeType := range map[string]exchange.FeeType{"bank": exchange.BankFee, "international bank deposit": exchange.InternationalBankDepositFee, "international bank withdrawal": exchange.InternationalBankWithdrawalFee, "cryptocurrency deposit": exchange.CryptocurrencyDepositFee} {
 		t.Run(name, func(t *testing.T) {
-			fee, err := offline.GetFeeByType(t.Context(), &exchange.FeeBuilder{FeeType: feeType, Pair: currency.NewPair(currency.XRP, currency.USDC), Amount: 3, PurchasePrice: 100})
+			fee, err := offline.GetFeeByType(t.Context(), &exchange.FeeBuilder{FeeType: exchange.CryptocurrencyTradeFee, Pair: currency.NewPair(currency.XRP, currency.USDC), Amount: 3, PurchasePrice: 100})
+			require.NoError(t, err, "GetFeeByType must not error for a trade")
+			require.NotZero(t, fee, "GetFeeByType must estimate a trade's fee")
+			fee, err = offline.GetFeeByType(t.Context(), &exchange.FeeBuilder{FeeType: feeType, Pair: currency.NewPair(currency.XRP, currency.USDC), Amount: 3, PurchasePrice: 100})
 			require.NoErrorf(t, err, "GetFeeByType must not error for fee type %d", feeType)
 			assert.Zerof(t, fee, "GetFeeByType should charge nothing for fee type %d", feeType)
 		})
@@ -4186,6 +4423,31 @@ func TestPairInstrumentWithoutAsset(t *testing.T) {
 			assert.Equalf(t, tc.exp, name, "pairInstrumentWithoutAsset should return %s's instrument name", tc.pair)
 		})
 	}
+}
+
+func TestIsInverseFuture(t *testing.T) {
+	t.Parallel()
+	ex := newTestExchange(t)
+	setInverseFutureTestPairs(t, ex)
+	for _, tc := range inverseFutureTestCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			for _, spelling := range pairSpellings {
+				t.Run(spelling.name, func(t *testing.T) {
+					t.Parallel()
+					p := spelling.format(tc.pair)
+					assert.Equalf(t, tc.inverse, ex.isInverseFuture(p), "isInverseFuture should report whether %q is an available inverse future or inverse future combo", p)
+				})
+			}
+		})
+	}
+	t.Run("available inverse perpetual whose asset has no request format", func(t *testing.T) {
+		t.Parallel()
+		unformatted := newTestExchange(t)
+		setInverseFutureTestPairs(t, unformatted)
+		unformatted.CurrencyPairs.Pairs[asset.Futures].RequestFormat = nil
+		assert.False(t, unformatted.isInverseFuture(currency.NewPairWithDelimiter("BTC", "PERPETUAL", currency.DashDelimiter)), "isInverseFuture should not report a pair whose instrument name cannot be formatted")
+	})
 }
 
 func TestCurrencyDetail(t *testing.T) { //nolint:tparallel // Its currencies are looked up serially on one exchange before the refusals

@@ -6,6 +6,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 )
@@ -1009,6 +1010,32 @@ func TestWebsocketAPIGetUserTradesByOrder(t *testing.T) {
 
 func TestWebsocketAPIMassQuote(t *testing.T) {
 	t.Parallel()
+	_, err := newTestExchange(t).WebsocketAPI().MassQuote(t.Context(), nil)
+	require.ErrorIs(t, err, common.ErrNilPointer, "WebsocketAPI.MassQuote must reject a nil request")
+	_, err = newTestExchange(t).WebsocketAPI().MassQuote(t.Context(), &MassQuoteRequest{MarketMakerProtectionGroup: "default"})
+	require.ErrorIs(t, err, errMassQuoteIDRequired, "WebsocketAPI.MassQuote must reject an empty quote ID")
+
+	t.Run("params", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests {
+			t.Skip("the mock websocket venue's requests are checked in mock mode")
+		}
+		ex, venue := newWebsocketTestExchange(t)
+		venue.answerNext("private/mass_quote", `{"result":{"orders":[]}}`)
+		_, err := ex.WebsocketAPI().MassQuote(t.Context(), &MassQuoteRequest{
+			WaitForResponse:            new(false),
+			QuoteID:                    "2",
+			MarketMakerProtectionGroup: "default",
+			ValidUntil:                 time.UnixMilli(1700000000000),
+			Quotes:                     []MassQuoteEntry{{InstrumentName: "BTC-PERPETUAL", Bid: &MassQuoteSide{Amount: new(0.0)}, Ask: &MassQuoteSide{Price: new(43800.0), PostOnly: true}}},
+		})
+		require.NoError(t, err, "WebsocketAPI.MassQuote must not error")
+		sent := venue.received("private/mass_quote")
+		require.Len(t, sent, 1, "WebsocketAPI.MassQuote must send one private/mass_quote over the websocket")
+		exp := `{"wait_for_response":false,"quote_id":"2","mmp_group":"default","valid_until":1700000000000,"quotes":[{"instrument_name":"BTC-PERPETUAL","bid":{"amount":0},"ask":{"price":43800,"post_only":true}}]}`
+		assert.JSONEq(t, exp, string(sent[0].Params), "WebsocketAPI.MassQuote should send a false wait_for_response and a zero amount, which cancels the side, and leave out an unset price")
+	})
+
 	t.Run("live API", func(t *testing.T) {
 		t.Parallel()
 		if mockTests {
@@ -1032,7 +1059,7 @@ func TestWebsocketAPIMassQuote(t *testing.T) {
 		assert.Equal(t, testMassQuoteResponse(), result, "WebsocketAPI.MassQuote should decode every field")
 	})
 
-	_, err := newTestExchange(t).WebsocketAPI().MassQuote(t.Context(), mockMassQuoteRequest())
+	_, err = newTestExchange(t).WebsocketAPI().MassQuote(t.Context(), mockMassQuoteRequest())
 	assert.ErrorIs(t, err, errWebsocketNotAuthenticated, "WebsocketAPI.MassQuote should error without an authenticated connection")
 }
 

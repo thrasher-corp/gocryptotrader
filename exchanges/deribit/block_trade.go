@@ -32,8 +32,8 @@ func (e *Exchange) ApproveBlockTrade(ctx context.Context, arg *BlockTradeApprova
 
 // decidePendingBlockTrade approves or rejects a pending block trade with the given method
 func (e *Exchange) decidePendingBlockTrade(ctx context.Context, arg *BlockTradeApprovalRequest, method string, overWebsocket bool) error {
-	if arg == nil {
-		return common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return err
 	}
 	if err := validateBlockTradeKey(arg.Timestamp, arg.Nonce, arg.Role); err != nil {
 		return err
@@ -49,8 +49,8 @@ func (e *Exchange) ExecuteBlockTrade(ctx context.Context, arg *ExecuteBlockTrade
 }
 
 func (e *Exchange) executeBlockTrade(ctx context.Context, arg *ExecuteBlockTradeRequest, overWebsocket bool) (*BlockTradeResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if err := validateBlockTradeKey(arg.Timestamp, arg.Nonce, arg.Role); err != nil {
 		return nil, err
@@ -63,13 +63,7 @@ func (e *Exchange) executeBlockTrade(ctx context.Context, arg *ExecuteBlockTrade
 	}
 	params := &ExecuteBlockTradeParams{ExecuteBlockTradeRequest: arg, Timestamp: unixMilli(arg.Timestamp)}
 	var resp *BlockTradeResponse
-	if err := e.sendRequest(ctx, overWebsocket, matchingEPL, "private/execute_block_trade", params, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, matchingEPL, "private/execute_block_trade", params, &resp)
 }
 
 // GetBlockTrade returns one of the account's block trades and its trades
@@ -82,13 +76,7 @@ func (e *Exchange) getBlockTrade(ctx context.Context, id string, overWebsocket b
 		return nil, errBlockTradeIDRequired
 	}
 	var resp *BlockTradeResponse
-	if err := e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/get_block_trade", &BlockTradeIDRequest{ID: id}, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/get_block_trade", &BlockTradeIDRequest{ID: id}, &resp)
 }
 
 // GetBlockTradeRequests returns the block trade requests awaiting the account's approval, and those declined or let
@@ -108,8 +96,8 @@ func (e *Exchange) GetBlockTrades(ctx context.Context, arg *GetBlockTradesReques
 }
 
 func (e *Exchange) getBlockTrades(ctx context.Context, arg *GetBlockTradesRequest, overWebsocket bool) ([]BlockTradeResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.EndID != "" && arg.StartID == "" {
 		return nil, errBlockTradeStartIDRequired
@@ -125,8 +113,8 @@ func (e *Exchange) GetBrokerClients(ctx context.Context, arg *GetBrokerClientsRe
 }
 
 func (e *Exchange) getBrokerClients(ctx context.Context, arg *GetBrokerClientsRequest, overWebsocket bool) ([]BrokerClientResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	var resp []BrokerClientResponse
 	return resp, e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/get_broker_clients", arg, &resp)
@@ -150,20 +138,14 @@ func (e *Exchange) GetBrokerTrades(ctx context.Context, arg *GetBrokerTradesRequ
 }
 
 func (e *Exchange) getBrokerTrades(ctx context.Context, arg *GetBrokerTradesRequest, overWebsocket bool) (*BrokerTradesResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.EndID != "" && arg.StartID == "" {
 		return nil, errBlockTradeStartIDRequired
 	}
 	var resp *BrokerTradesResponse
-	if err := e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/get_broker_trades", arg, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/get_broker_trades", arg, &resp)
 }
 
 // InvalidateBlockTradeSignature invalidates a signature VerifyBlockTrade returned, cancelling the block trade unless
@@ -191,8 +173,8 @@ func (e *Exchange) SimulateBlockTrade(ctx context.Context, arg *SimulateBlockTra
 }
 
 func (e *Exchange) simulateBlockTrade(ctx context.Context, arg *SimulateBlockTradeRequest, overWebsocket bool) (bool, error) {
-	if arg == nil {
-		return false, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return false, err
 	}
 	if arg.Role != "" {
 		if err := validateBlockTradeRole(arg.Role); err != nil {
@@ -202,14 +184,8 @@ func (e *Exchange) simulateBlockTrade(ctx context.Context, arg *SimulateBlockTra
 	if err := validateBlockTradeLegs(arg.Trades); err != nil {
 		return false, err
 	}
-	var resp *bool
-	if err := e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/simulate_block_trade", arg, &resp); err != nil {
-		return false, err
-	}
-	if resp == nil {
-		return false, common.ErrNoResponse
-	}
-	return *resp, nil
+	var resp bool
+	return resp, e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/simulate_block_trade", arg, &resp)
 }
 
 // VerifyBlockTrade verifies a block trade and returns the signature the counterparty executes it with, which is the
@@ -219,8 +195,8 @@ func (e *Exchange) VerifyBlockTrade(ctx context.Context, arg *VerifyBlockTradeRe
 }
 
 func (e *Exchange) verifyBlockTrade(ctx context.Context, arg *VerifyBlockTradeRequest, overWebsocket bool) (*VerifyBlockTradeResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if err := validateBlockTradeKey(arg.Timestamp, arg.Nonce, arg.Role); err != nil {
 		return nil, err
@@ -230,13 +206,7 @@ func (e *Exchange) verifyBlockTrade(ctx context.Context, arg *VerifyBlockTradeRe
 	}
 	params := &VerifyBlockTradeParams{VerifyBlockTradeRequest: arg, Timestamp: unixMilli(arg.Timestamp)}
 	var resp *VerifyBlockTradeResponse
-	if err := e.sendRequest(ctx, overWebsocket, matchingEPL, "private/verify_block_trade", params, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, matchingEPL, "private/verify_block_trade", params, &resp)
 }
 
 // validateBlockTradeKey checks a block trade's timestamp and nonce, which its parties share, are set and the caller's

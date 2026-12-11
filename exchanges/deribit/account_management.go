@@ -73,8 +73,8 @@ func (e *Exchange) ChangeAPIKeyName(ctx context.Context, arg *ChangeAPIKeyNameRe
 }
 
 func (e *Exchange) changeAPIKeyName(ctx context.Context, arg *ChangeAPIKeyNameRequest, overWebsocket bool) (*APIKeyResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.ID == 0 {
 		return nil, errAPIKeyIDRequired
@@ -83,13 +83,7 @@ func (e *Exchange) changeAPIKeyName(ctx context.Context, arg *ChangeAPIKeyNameRe
 		return nil, errAPIKeyNameRequired
 	}
 	var resp *APIKeyResponse
-	if err := e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/change_api_key_name", arg, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/change_api_key_name", arg, &resp)
 }
 
 // ChangeMarginModel changes the margin model of the account or a subaccount, which changes its margin requirements and
@@ -99,8 +93,8 @@ func (e *Exchange) ChangeMarginModel(ctx context.Context, arg *ChangeMarginModel
 }
 
 func (e *Exchange) changeMarginModel(ctx context.Context, arg *ChangeMarginModelRequest, overWebsocket bool) ([]MarginModelChangeResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	switch arg.MarginModel {
 	case MarginModelCrossPortfolio, MarginModelCrossStandard, MarginModelSegregatedPortfolio, MarginModelSegregatedStandard:
@@ -119,8 +113,8 @@ func (e *Exchange) ChangeScopeInAPIKey(ctx context.Context, arg *ChangeScopeInAP
 }
 
 func (e *Exchange) changeScopeInAPIKey(ctx context.Context, arg *ChangeScopeInAPIKeyRequest, overWebsocket bool) (*APIKeyResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.ID == 0 {
 		return nil, errAPIKeyIDRequired
@@ -129,13 +123,7 @@ func (e *Exchange) changeScopeInAPIKey(ctx context.Context, arg *ChangeScopeInAP
 		return nil, errAPIKeyMaxScopeRequired
 	}
 	var resp *APIKeyResponse
-	if err := e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/change_scope_in_api_key", arg, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/change_scope_in_api_key", arg, &resp)
 }
 
 // ChangeSubaccountName renames a subaccount; only the main account can
@@ -144,8 +132,8 @@ func (e *Exchange) ChangeSubaccountName(ctx context.Context, arg *ChangeSubaccou
 }
 
 func (e *Exchange) changeSubaccountName(ctx context.Context, arg *ChangeSubaccountNameRequest, overWebsocket bool) error {
-	if arg == nil {
-		return common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return err
 	}
 	if arg.SubaccountID == 0 {
 		return errSubaccountIDRequired
@@ -164,8 +152,8 @@ func (e *Exchange) CreateAPIKey(ctx context.Context, arg *CreateAPIKeyRequest) (
 }
 
 func (e *Exchange) createAPIKey(ctx context.Context, arg *CreateAPIKeyRequest, overWebsocket bool) (*APIKeyResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if len(arg.MaxScope) == 0 {
 		return nil, errAPIKeyMaxScopeRequired
@@ -174,13 +162,7 @@ func (e *Exchange) createAPIKey(ctx context.Context, arg *CreateAPIKeyRequest, o
 		return nil, err
 	}
 	var resp *APIKeyResponse
-	if err := e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/create_api_key", arg, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/create_api_key", arg, &resp)
 }
 
 // validateAPIKeyFeatures checks every API key feature is one Deribit documents
@@ -202,13 +184,7 @@ func (e *Exchange) CreateSubaccount(ctx context.Context) (*SubaccountResponse, e
 
 func (e *Exchange) createSubaccount(ctx context.Context, overWebsocket bool) (*SubaccountResponse, error) {
 	var resp *SubaccountResponse
-	if err := e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/create_subaccount", nil, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/create_subaccount", nil, &resp)
 }
 
 // DeleteMember deletes a Direct Access member of the main account and returns the remaining members; it needs Direct
@@ -222,13 +198,7 @@ func (e *Exchange) deleteMember(ctx context.Context, memberID uint64, overWebsoc
 		return nil, errMemberIDRequired
 	}
 	var resp *MembersResponse
-	if err := e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/delete_member", &MemberIDRequest{MemberID: memberID}, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/delete_member", &MemberIDRequest{MemberID: memberID}, &resp)
 }
 
 // DisableAPIKey disables an API key, rejecting its requests until it is enabled again; on an account with two-factor
@@ -243,13 +213,7 @@ func (e *Exchange) disableAPIKey(ctx context.Context, id uint64, overWebsocket b
 		return nil, errAPIKeyIDRequired
 	}
 	var resp *APIKeyResponse
-	if err := e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/disable_api_key", &APIKeyIDRequest{ID: id}, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/disable_api_key", &APIKeyIDRequest{ID: id}, &resp)
 }
 
 // EditAPIKey edits an API key's maximum scope and, optionally, its name, state, features and IP whitelist, which take
@@ -260,8 +224,8 @@ func (e *Exchange) EditAPIKey(ctx context.Context, arg *EditAPIKeyRequest) (*API
 }
 
 func (e *Exchange) editAPIKey(ctx context.Context, arg *EditAPIKeyRequest, overWebsocket bool) (*APIKeyResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.ID == 0 {
 		return nil, errAPIKeyIDRequired
@@ -273,13 +237,7 @@ func (e *Exchange) editAPIKey(ctx context.Context, arg *EditAPIKeyRequest, overW
 		return nil, err
 	}
 	var resp *APIKeyResponse
-	if err := e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/edit_api_key", arg, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/edit_api_key", arg, &resp)
 }
 
 // EnableAffiliateProgram enables the account's affiliate program, which pays commission on the trading of users it
@@ -298,13 +256,7 @@ func (e *Exchange) enableAPIKey(ctx context.Context, id uint64, overWebsocket bo
 		return nil, errAPIKeyIDRequired
 	}
 	var resp *APIKeyResponse
-	if err := e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/enable_api_key", &APIKeyIDRequest{ID: id}, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/enable_api_key", &APIKeyIDRequest{ID: id}, &resp)
 }
 
 // GetAccessLog returns a page of the account's access log, newest first: its logins and the changes to its security
@@ -314,17 +266,11 @@ func (e *Exchange) GetAccessLog(ctx context.Context, arg *GetAccessLogRequest) (
 }
 
 func (e *Exchange) getAccessLog(ctx context.Context, arg *GetAccessLogRequest, overWebsocket bool) (*AccessLogResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
-	}
-	var resp *AccessLogResponse
-	if err := e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/get_access_log", arg, &resp); err != nil {
+	if err := common.NilGuard(arg); err != nil {
 		return nil, err
 	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	var resp *AccessLogResponse
+	return resp, e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/get_access_log", arg, &resp)
 }
 
 // GetAccountSummaries returns the summary of the account, or a subaccount, in every currency it holds, which Deribit
@@ -334,17 +280,11 @@ func (e *Exchange) GetAccountSummaries(ctx context.Context, arg *GetAccountSumma
 }
 
 func (e *Exchange) getAccountSummaries(ctx context.Context, arg *GetAccountSummariesRequest, overWebsocket bool) (*AccountSummariesResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
-	}
-	var resp *AccountSummariesResponse
-	if err := e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/get_account_summaries", arg, &resp); err != nil {
+	if err := common.NilGuard(arg); err != nil {
 		return nil, err
 	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	var resp *AccountSummariesResponse
+	return resp, e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/get_account_summaries", arg, &resp)
 }
 
 // GetAccountSummary returns the summary of the account, or a subaccount, in one currency: its cash balance, equity,
@@ -354,20 +294,14 @@ func (e *Exchange) GetAccountSummary(ctx context.Context, arg *GetAccountSummary
 }
 
 func (e *Exchange) getAccountSummary(ctx context.Context, arg *GetAccountSummaryRequest, overWebsocket bool) (*AccountSummaryResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.Currency.IsEmpty() {
 		return nil, currency.ErrCurrencyCodeEmpty
 	}
 	var resp *AccountSummaryResponse
-	if err := e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/get_account_summary", arg, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/get_account_summary", arg, &resp)
 }
 
 // GetAffiliateProgramInfo returns the account's affiliate program status, referral link, number of affiliates and the
@@ -378,13 +312,7 @@ func (e *Exchange) GetAffiliateProgramInfo(ctx context.Context) (*AffiliateProgr
 
 func (e *Exchange) getAffiliateProgramInfo(ctx context.Context, overWebsocket bool) (*AffiliateProgramInfoResponse, error) {
 	var resp *AffiliateProgramInfoResponse
-	if err := e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/get_affiliate_program_info", nil, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/get_affiliate_program_info", nil, &resp)
 }
 
 // GetAccountCurrencies returns the currencies available to the account, which Deribit recommends driving wallet and
@@ -422,13 +350,7 @@ func (e *Exchange) GetMembers(ctx context.Context) (*MembersResponse, error) {
 
 func (e *Exchange) getMembers(ctx context.Context, overWebsocket bool) (*MembersResponse, error) {
 	var resp *MembersResponse
-	if err := e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/get_members", nil, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/get_members", nil, &resp)
 }
 
 // GetNewAnnouncements returns the announcements the account has not read, which SetAnnouncementAsRead or viewing them
@@ -452,13 +374,7 @@ func (e *Exchange) getPosition(ctx context.Context, instrumentName string, overW
 		return nil, errInstrumentNameRequired
 	}
 	var resp *PositionResponse
-	if err := e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/get_position", &InstrumentNameRequest{InstrumentName: instrumentName}, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/get_position", &InstrumentNameRequest{InstrumentName: instrumentName}, &resp)
 }
 
 // GetPositions returns the open positions of the account or a subaccount, optionally in one settlement currency and of
@@ -468,8 +384,8 @@ func (e *Exchange) GetPositions(ctx context.Context, arg *GetPositionsRequest) (
 }
 
 func (e *Exchange) getPositions(ctx context.Context, arg *GetPositionsRequest, overWebsocket bool) ([]PositionResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	switch arg.Kind {
 	case "", KindFuture, KindOption, KindFutureCombo, KindOptionCombo:
@@ -498,8 +414,8 @@ func (e *Exchange) GetSubaccountsDetails(ctx context.Context, arg *GetSubaccount
 }
 
 func (e *Exchange) getSubaccountsDetails(ctx context.Context, arg *GetSubaccountsDetailsRequest, overWebsocket bool) ([]SubaccountDetailsResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.Currency.IsEmpty() {
 		return nil, currency.ErrCurrencyCodeEmpty
@@ -516,8 +432,8 @@ func (e *Exchange) GetTransactionLog(ctx context.Context, arg *GetTransactionLog
 }
 
 func (e *Exchange) getTransactionLog(ctx context.Context, arg *GetTransactionLogRequest, overWebsocket bool) (*TransactionLogResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.Currency.IsEmpty() {
 		return nil, currency.ErrCurrencyCodeEmpty
@@ -537,13 +453,7 @@ func (e *Exchange) getTransactionLog(ctx context.Context, arg *GetTransactionLog
 		EndTimestamp:             unixMilli(arg.EndTime),
 	}
 	var resp *TransactionLogResponse
-	if err := e.sendRequest(ctx, overWebsocket, transactionLogEPL, "private/get_transaction_log", params, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, transactionLogEPL, "private/get_transaction_log", params, &resp)
 }
 
 // GetUserLocks returns whether the account is locked in each currency, and why
@@ -587,20 +497,14 @@ func (e *Exchange) PMESimulate(ctx context.Context, arg *SimulatePortfolioReques
 }
 
 func (e *Exchange) pmeSimulate(ctx context.Context, arg *SimulatePortfolioRequest, overWebsocket bool) (*PMESimulateResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.Currency.IsEmpty() {
 		return nil, currency.ErrCurrencyCodeEmpty
 	}
 	var resp *PMESimulateResponse
-	if err := e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/pme/simulate", arg, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/pme/simulate", arg, &resp)
 }
 
 // RemoveAPIKey removes an API key permanently, so the applications using it lose access; DisableAPIKey suspends one
@@ -641,13 +545,7 @@ func (e *Exchange) resetAPIKey(ctx context.Context, id uint64, overWebsocket boo
 		return nil, errAPIKeyIDRequired
 	}
 	var resp *APIKeyResponse
-	if err := e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/reset_api_key", &APIKeyIDRequest{ID: id}, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/reset_api_key", &APIKeyIDRequest{ID: id}, &resp)
 }
 
 // SetAnnouncementAsRead marks an announcement read, which removes it from GetNewAnnouncements but not from
@@ -671,8 +569,8 @@ func (e *Exchange) SetDisabledTradingProducts(ctx context.Context, arg *SetDisab
 }
 
 func (e *Exchange) setDisabledTradingProducts(ctx context.Context, arg *SetDisabledTradingProductsRequest, overWebsocket bool) error {
-	if arg == nil {
-		return common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return err
 	}
 	if arg.UserID == 0 {
 		return errTradingProductsUserIDRequired
@@ -700,8 +598,8 @@ func (e *Exchange) SetEmailForSubaccount(ctx context.Context, arg *SetEmailForSu
 }
 
 func (e *Exchange) setEmailForSubaccount(ctx context.Context, arg *SetEmailForSubaccountRequest, overWebsocket bool) error {
-	if arg == nil {
-		return common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return err
 	}
 	if arg.SubaccountID == 0 {
 		return errSubaccountIDRequired
@@ -732,8 +630,8 @@ func (e *Exchange) SetMember(ctx context.Context, arg *SetMemberRequest) (*Membe
 }
 
 func (e *Exchange) setMember(ctx context.Context, arg *SetMemberRequest, overWebsocket bool) (*MembersResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.Name == "" {
 		return nil, errMemberNameRequired
@@ -747,13 +645,7 @@ func (e *Exchange) setMember(ctx context.Context, arg *SetMemberRequest, overWeb
 		}
 	}
 	var resp *MembersResponse
-	if err := e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/set_member", arg, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/set_member", arg, &resp)
 }
 
 // SetSelfTradingConfig configures how the account prevents its orders trading with each other, and optionally Block
@@ -763,8 +655,8 @@ func (e *Exchange) SetSelfTradingConfig(ctx context.Context, arg *SetSelfTrading
 }
 
 func (e *Exchange) setSelfTradingConfig(ctx context.Context, arg *SetSelfTradingConfigRequest, overWebsocket bool) error {
-	if arg == nil {
-		return common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return err
 	}
 	switch arg.Mode {
 	case SelfTradingModeRejectTaker, SelfTradingModeCancelMaker:
@@ -781,20 +673,14 @@ func (e *Exchange) SimulatePortfolio(ctx context.Context, arg *SimulatePortfolio
 }
 
 func (e *Exchange) simulatePortfolio(ctx context.Context, arg *SimulatePortfolioRequest, overWebsocket bool) (*SimulatePortfolioResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.Currency.IsEmpty() {
 		return nil, currency.ErrCurrencyCodeEmpty
 	}
 	var resp *SimulatePortfolioResponse
-	if err := e.sendRequest(ctx, overWebsocket, simulatePortfolioEPL, "private/simulate_portfolio", arg, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, simulatePortfolioEPL, "private/simulate_portfolio", arg, &resp)
 }
 
 // ToggleNotificationsFromSubaccount enables or disables the notifications sent to a subaccount's email; on an account
@@ -805,8 +691,8 @@ func (e *Exchange) ToggleNotificationsFromSubaccount(ctx context.Context, arg *T
 }
 
 func (e *Exchange) toggleNotificationsFromSubaccount(ctx context.Context, arg *ToggleNotificationsFromSubaccountRequest, overWebsocket bool) error {
-	if arg == nil {
-		return common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return err
 	}
 	if arg.SubaccountID == 0 {
 		return errSubaccountIDRequired
@@ -822,8 +708,8 @@ func (e *Exchange) ToggleSubaccountLogin(ctx context.Context, arg *ToggleSubacco
 }
 
 func (e *Exchange) toggleSubaccountLogin(ctx context.Context, arg *ToggleSubaccountLoginRequest, overWebsocket bool) error {
-	if arg == nil {
-		return common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return err
 	}
 	if arg.SubaccountID == 0 {
 		return errSubaccountIDRequired
@@ -842,8 +728,8 @@ func (e *Exchange) GetAnnouncements(ctx context.Context, arg *GetAnnouncementsRe
 }
 
 func (e *Exchange) getAnnouncements(ctx context.Context, arg *GetAnnouncementsRequest, overWebsocket bool) ([]AnnouncementResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	params := &GetAnnouncementsParams{GetAnnouncementsRequest: arg, StartTimestamp: unixMilli(arg.StartTime)}
 	var resp []AnnouncementResponse

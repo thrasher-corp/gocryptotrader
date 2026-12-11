@@ -125,6 +125,41 @@ func TestSendWebsocketRequest(t *testing.T) {
 	err = newTestExchange(t).SendWebsocketRequest(t.Context(), nonMatchingEPL, "public/get_time", nil, &result)
 	assert.ErrorIs(t, err, websocket.ErrNotConnected, "SendWebsocketRequest should error without a connection")
 
+	t.Run("missing, null and empty results", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests {
+			t.Skip("the mock websocket venue's answers are checked in mock mode")
+		}
+		ex, venue := newWebsocketTestExchange(t)
+		// The cases share the mock, which answers only the next request of a method as told, so they run serially
+		for _, method := range []string{"public/ticker", "private/get_position"} {
+			t.Run(method, func(t *testing.T) {
+				testResultShapes(t, "SendWebsocketRequest", false, func(t *testing.T, reply string, result any) error {
+					t.Helper()
+					venue.answerNext(method, reply)
+					return ex.SendWebsocketRequest(t.Context(), nonMatchingEPL, method, nil, result)
+				})
+			})
+		}
+	})
+
+	t.Run("security key challenge", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests {
+			t.Skip("the mock websocket venue's answers are checked in mock mode")
+		}
+		ex, venue := newWebsocketTestExchange(t)
+		challenged := `{"result":` + testSecurityKeyChallengeResult + `}`
+		venue.answerNext("private/get_position", challenged)
+		var challenge *SecurityKeyChallengeError
+		err := ex.SendWebsocketRequest(t.Context(), nonMatchingEPL, "private/get_position", nil, nil)
+		assert.ErrorAs(t, err, &challenge, "SendWebsocketRequest should return the security key challenge of a private method without a result wanted")
+		venue.answerNext("public/ticker", challenged)
+		var fields map[string]any
+		require.NoError(t, ex.SendWebsocketRequest(t.Context(), nonMatchingEPL, "public/ticker", nil, &fields), "SendWebsocketRequest must not error for a public method's result holding the challenge's fields")
+		assert.Equal(t, true, fields["security_key_authorization_required"], "SendWebsocketRequest should decode a public method's result holding the challenge's fields as its result")
+	})
+
 	t.Run("each attempt within the ticker and order book limit and the non-matching engine limit", func(t *testing.T) {
 		t.Parallel()
 		if !mockTests {
@@ -205,6 +240,20 @@ func TestSendWebsocketRequestOverConnection(t *testing.T) {
 				assert.ErrorIsf(t, err, websocket.ErrNotConnected, "sendWebsocketRequest should report a %s connection as not connected", tc.name)
 			})
 		}
+	})
+	t.Run("missing, null and empty results", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests {
+			t.Skip("the mock websocket venue's answers are checked in mock mode")
+		}
+		shapes, shapesVenue := newWebsocketTestExchange(t)
+		conn := subscriptionConnection(t, shapes)
+		// The cases share the mock, which answers only the next request of a method as told, so they run serially
+		testResultShapes(t, "sendWebsocketRequest", false, func(t *testing.T, reply string, result any) error {
+			t.Helper()
+			shapesVenue.answerNext("public/ticker", reply)
+			return shapes.sendWebsocketRequest(t.Context(), conn, nonMatchingEPL, "public/ticker", nil, result)
+		})
 	})
 	if mockTests {
 		venue.answerNext("public/get_time", `{"result":"soon"}`)
@@ -937,49 +986,49 @@ func TestWebsocketHandleNotification(t *testing.T) { //nolint:tparallel // Its n
 func TestNotificationChannelName(t *testing.T) {
 	t.Parallel()
 	for channel, exp := range map[string]string{
-		"book.BTC-PERPETUAL.100ms":                ChannelBook,
-		"book.BTC-PERPETUAL.none.10.100ms":        ChannelBook,
-		"trades.future.BTC.100ms":                 ChannelTrades,
-		"user.trades.BTC-PERPETUAL.raw":           ChannelUserTrades,
-		"user.combo_trades.future.any.100ms":      ChannelUserComboTrades,
-		"chart.trades.BTC-PERPETUAL.1":            ChannelChartTrades,
-		"block_rfq.maker.quotes.any":              ChannelBlockRFQMakerQuotes,
-		"block_rfq.maker.BTC":                     ChannelBlockRFQMaker,
-		"platform_state":                          ChannelPlatformState,
-		"platform_state.public_methods_state":     ChannelPlatformPublicMethodsState,
-		"user.isolated.liquidation":               ChannelUserIsolatedLiquidation,
-		"user.liquidation":                        ChannelUserLiquidation,
-		"block_trade_confirmations":               ChannelBlockTradeConfirmations,
-		"block_trade_confirmations.BTC":           ChannelBlockTradeConfirmations,
-		"incremental_ticker.BTC-PERPETUAL":        ChannelIncrementalTicker,
-		"ticker.BTC-PERPETUAL.100ms":              ChannelTicker,
-		"deribit_price_index.btc_usd":             ChannelPriceIndex,
-		"tickers.BTC-PERPETUAL.100ms":             "",
-		"bookkeeping":                             "",
-		"user":                                    "",
-		"block_rfq":                               "",
-		"markprice.options.btc_usd":               ChannelMarkPriceOptions,
-		"instrument.creation.option.BTC":          ChannelInstrumentCreation,
-		"user.orders.BTC-PERPETUAL.raw":           ChannelUserOrders,
-		"user.changes.BTC-PERPETUAL.100ms":        ChannelUserChanges,
-		"user.portfolio.any":                      ChannelUserPortfolio,
-		"user.access_log":                         ChannelUserAccessLog,
-		"estimated_expiration_price.btc_usd":      ChannelEstimatedExpirationPrice,
-		"perpetual.BTC-PERPETUAL.100ms":           ChannelPerpetual,
-		"quote.BTC-PERPETUAL":                     ChannelQuote,
-		"announcements":                           ChannelAnnouncements,
-		"user.lsp":                                ChannelUserLiquiditySupportProgram,
-		"user.lock":                               ChannelUserLock,
-		"user.mmp_trigger.btc_usd":                ChannelUserMarketMakerProtectionTrigger,
-		"deribit_price_ranking.btc_usd":           ChannelPriceRanking,
-		"deribit_price_statistics.btc_usd":        ChannelPriceStatistics,
-		"deribit_volatility_index.btc_usd":        ChannelVolatilityIndex,
-		"block_rfq.taker.any":                     ChannelBlockRFQTaker,
-		"block_rfq.trades.any":                    ChannelBlockRFQTrades,
-		"instrument.state.future.any":             ChannelInstrumentState,
-		"user.trades.option.BTC.100ms":            ChannelUserTrades,
-		"user.orders.future.BTC.raw":              ChannelUserOrders,
-		"user.combo_trades.BTC-FS-30OCT26_PERP.1": ChannelUserComboTrades,
+		"book.BTC-PERPETUAL.100ms":                 ChannelBook,
+		"book.BTC-PERPETUAL.none.10.100ms":         ChannelBook,
+		"trades.future.BTC.100ms":                  ChannelTrades,
+		"user.trades.BTC-PERPETUAL.raw":            ChannelUserTrades,
+		"user.combo_trades.future_combo.any.100ms": ChannelUserComboTrades,
+		"chart.trades.BTC-PERPETUAL.1":             ChannelChartTrades,
+		"block_rfq.maker.quotes.any":               ChannelBlockRFQMakerQuotes,
+		"block_rfq.maker.BTC":                      ChannelBlockRFQMaker,
+		"platform_state":                           ChannelPlatformState,
+		"platform_state.public_methods_state":      ChannelPlatformPublicMethodsState,
+		"user.isolated.liquidation":                ChannelUserIsolatedLiquidation,
+		"user.liquidation":                         ChannelUserLiquidation,
+		"block_trade_confirmations":                ChannelBlockTradeConfirmations,
+		"block_trade_confirmations.BTC":            ChannelBlockTradeConfirmations,
+		"incremental_ticker.BTC-PERPETUAL":         ChannelIncrementalTicker,
+		"ticker.BTC-PERPETUAL.100ms":               ChannelTicker,
+		"deribit_price_index.btc_usd":              ChannelPriceIndex,
+		"tickers.BTC-PERPETUAL.100ms":              "",
+		"bookkeeping":                              "",
+		"user":                                     "",
+		"block_rfq":                                "",
+		"markprice.options.btc_usd":                ChannelMarkPriceOptions,
+		"instrument.creation.option.BTC":           ChannelInstrumentCreation,
+		"user.orders.BTC-PERPETUAL.raw":            ChannelUserOrders,
+		"user.changes.BTC-PERPETUAL.100ms":         ChannelUserChanges,
+		"user.portfolio.any":                       ChannelUserPortfolio,
+		"user.access_log":                          ChannelUserAccessLog,
+		"estimated_expiration_price.btc_usd":       ChannelEstimatedExpirationPrice,
+		"perpetual.BTC-PERPETUAL.100ms":            ChannelPerpetual,
+		"quote.BTC-PERPETUAL":                      ChannelQuote,
+		"announcements":                            ChannelAnnouncements,
+		"user.lsp":                                 ChannelUserLiquiditySupportProgram,
+		"user.lock":                                ChannelUserLock,
+		"user.mmp_trigger.btc_usd":                 ChannelUserMarketMakerProtectionTrigger,
+		"deribit_price_ranking.btc_usd":            ChannelPriceRanking,
+		"deribit_price_statistics.btc_usd":         ChannelPriceStatistics,
+		"deribit_volatility_index.btc_usd":         ChannelVolatilityIndex,
+		"block_rfq.taker.any":                      ChannelBlockRFQTaker,
+		"block_rfq.trades.any":                     ChannelBlockRFQTrades,
+		"instrument.state.future.any":              ChannelInstrumentState,
+		"user.trades.option.BTC.100ms":             ChannelUserTrades,
+		"user.orders.future.BTC.raw":               ChannelUserOrders,
+		"user.combo_trades.BTC-FS-30OCT26_PERP.1":  ChannelUserComboTrades,
 	} {
 		t.Run(subtestName(channel), func(t *testing.T) {
 			t.Parallel()
@@ -1618,6 +1667,9 @@ func TestQualifyChannel(t *testing.T) {
 		err  error
 	}{
 		{name: "user trades of a kind and currency", sub: &subscription.Subscription{Channel: ChannelUserTrades, Authenticated: true, Interval: kline.HundredMilliseconds, Params: map[string]any{"kind": KindOption, "currency": "BTC"}}, exp: "user.trades.option.BTC.100ms"},
+		{name: "user trades without a kind", sub: &subscription.Subscription{Channel: ChannelUserTrades, Authenticated: true, Interval: kline.HundredMilliseconds}, exp: "user.trades.any.any.100ms"},
+		{name: "user combo trades without a kind", sub: &subscription.Subscription{Channel: ChannelUserComboTrades, Authenticated: true, Interval: kline.HundredMilliseconds}, exp: "user.combo_trades.combo.any.100ms"},
+		{name: "user combo trades of a kind and currency", sub: &subscription.Subscription{Channel: ChannelUserComboTrades, Authenticated: true, Interval: kline.HundredMilliseconds, Params: map[string]any{"kind": KindFutureCombo, "currency": "BTC"}}, exp: "user.combo_trades.future_combo.BTC.100ms"},
 		{name: "instrument creation", sub: &subscription.Subscription{Channel: ChannelInstrumentCreation}, exp: "instrument.creation.any.any"},
 		{name: "instrument creation of a kind not a string", sub: &subscription.Subscription{Channel: ChannelInstrumentCreation, Params: map[string]any{"kind": 5}}, err: errChannelParameter},
 		{name: "instrument creation of a currency not a string", sub: &subscription.Subscription{Channel: ChannelInstrumentCreation, Params: map[string]any{"currency": 5}}, err: errChannelParameter},

@@ -26,7 +26,8 @@ type BlockRFQHedge struct {
 	InstrumentName string  `json:"instrument_name"`
 	Direction      string  `json:"direction"`
 	Price          float64 `json:"price"`
-	// Amount is in USD for perpetuals and inverse futures, and in the base currency for options and linear futures
+	// Amount is in USD for inverse perpetuals and futures, and in the base currency for options, linear perpetuals and
+	// futures, and spot
 	Amount float64 `json:"amount"`
 }
 
@@ -247,7 +248,8 @@ type CreateBlockRFQRequest struct {
 // CreateBlockRFQLeg contains one instrument's leg of a Block RFQ to create
 type CreateBlockRFQLeg struct {
 	InstrumentName string `json:"instrument_name"`
-	// Amount is in USD for perpetuals and inverse futures, and in the base currency for options and linear futures
+	// Amount is in USD for inverse perpetuals and futures, and in the base currency for options, linear perpetuals and
+	// futures, and spot
 	Amount    float64 `json:"amount"`
 	Direction string  `json:"direction"`
 }

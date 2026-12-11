@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -390,6 +391,228 @@ type invalidParamsData struct {
 	Param string `json:"param"`
 }
 
+// testTickerList is a list result already holding a ticker, so a reply that empties it or leaves it can be told apart
+func testTickerList() *[]TickerResponse {
+	return &[]TickerResponse{{InstrumentName: "BTC-PERPETUAL"}}
+}
+
+// testTicker is an object result already holding a ticker, so a reply that clears it or leaves it can be told apart
+func testTicker() **TickerResponse {
+	ticker := &TickerResponse{InstrumentName: "BTC-PERPETUAL"}
+	return &ticker
+}
+
+// tickerListPointer is a named pointer type to a list
+type tickerListPointer *[]TickerResponse
+
+// testByte is a defined byte kind, whose slices a null result does not count as a list, as for a byte slice
+type testByte uint8
+
+// resultShapeCases are replies with a missing, null, empty or zero result, each sent for a result of a kind, already
+// holding a value where that tells a decoded result apart, or none, with the value the result holds afterwards and the
+// error a sender returns
+var resultShapeCases = []struct {
+	name   string
+	reply  string
+	result func() any
+	exp    any
+	err    error
+}{
+	{name: "null object", reply: `{"jsonrpc":"2.0","result":null}`, result: func() any { return new(*TickerResponse) }, exp: (*TickerResponse)(nil), err: common.ErrNoResponse},
+	{name: "null object already held", reply: `{"jsonrpc":"2.0","result":null}`, result: func() any { return testTicker() }, exp: *testTicker(), err: common.ErrNoResponse},
+	{name: "null object between spaces", reply: `{"jsonrpc":"2.0","result" : null }`, result: func() any { return testTicker() }, exp: *testTicker(), err: common.ErrNoResponse},
+	{name: "missing object", reply: `{"jsonrpc":"2.0"}`, result: func() any { return testTicker() }, exp: *testTicker(), err: common.ErrNoResponse},
+	{name: "empty object", reply: `{"jsonrpc":"2.0","result":{}}`, result: func() any { return new(*TickerResponse) }, exp: &TickerResponse{}},
+	{name: "null value", reply: `{"jsonrpc":"2.0","result":null}`, result: func() any { return new("kept") }, exp: "kept", err: common.ErrNoResponse},
+	{name: "null raw JSON value", reply: `{"jsonrpc":"2.0","result":null}`, result: func() any { return new(json.RawMessage(`"kept"`)) }, exp: json.RawMessage(`"kept"`), err: common.ErrNoResponse},
+	{name: "null list", reply: `{"jsonrpc":"2.0","result":null}`, result: func() any { return new([]TickerResponse) }, exp: []TickerResponse(nil)},
+	{name: "null list already held", reply: `{"jsonrpc":"2.0","result":null}`, result: func() any { return testTickerList() }, exp: *testTickerList()},
+	{name: "missing list", reply: `{"jsonrpc":"2.0"}`, result: func() any { return testTickerList() }, exp: *testTickerList(), err: common.ErrNoResponse},
+	{name: "null named list", reply: `{"jsonrpc":"2.0","result":null}`, result: func() any { return &positionMoveTrades{{InstrumentName: "BTC-PERPETUAL"}} }, exp: positionMoveTrades{{InstrumentName: "BTC-PERPETUAL"}}},
+	{name: "null list behind a named pointer type", reply: `{"jsonrpc":"2.0","result":null}`, result: func() any { return tickerListPointer(testTickerList()) }, exp: *testTickerList()},
+	{name: "null array", reply: `{"jsonrpc":"2.0","result":null}`, result: func() any { return &[1]TickerResponse{{InstrumentName: "BTC-PERPETUAL"}} }, exp: [1]TickerResponse{{InstrumentName: "BTC-PERPETUAL"}}, err: common.ErrNoResponse},
+	{name: "empty list", reply: `{"jsonrpc":"2.0","result":[]}`, result: func() any { return testTickerList() }, exp: []TickerResponse{}},
+	{name: "false", reply: `{"jsonrpc":"2.0","result":false}`, result: func() any { return new(true) }, exp: false},
+	{name: "empty string", reply: `{"jsonrpc":"2.0","result":""}`, result: func() any { return new("kept") }, exp: ""},
+	{name: "zero", reply: `{"jsonrpc":"2.0","result":0}`, result: func() any { return new(1.5) }, exp: 0.0},
+	{name: "null without a result wanted", reply: `{"jsonrpc":"2.0","result":null}`},
+	{name: "missing without a result wanted", reply: `{"jsonrpc":"2.0"}`},
+	{name: "object without a result wanted", reply: `{"jsonrpc":"2.0","result":{"instrument_name":"BTC-PERPETUAL"}}`},
+}
+
+// testResultShapes checks that send, a sender called with each resultShapeCases reply and a new result of the case's
+// kind, leaves the result and returns the error the case expects
+func testResultShapes(t *testing.T, sender string, parallel bool, send func(t *testing.T, reply string, result any) error) {
+	t.Helper()
+	for _, tc := range resultShapeCases {
+		t.Run(tc.name, func(t *testing.T) {
+			if parallel {
+				t.Parallel()
+			}
+			var result any
+			if tc.result != nil {
+				result = tc.result()
+			}
+			err := send(t, tc.reply, result)
+			if tc.err != nil {
+				assert.ErrorIsf(t, err, tc.err, "%s should return %v for a %s result", sender, tc.err, tc.name)
+			} else {
+				assert.NoErrorf(t, err, "%s should not error for a %s result", sender, tc.name)
+			}
+			if result != nil {
+				assert.Equalf(t, tc.exp, reflect.ValueOf(result).Elem().Interface(), "%s should leave the expected result for a %s result", sender, tc.name)
+			}
+		})
+	}
+}
+
+func TestJSONRPCReplyUnmarshalJSON(t *testing.T) {
+	t.Parallel()
+	var result map[string]string
+	reply := jsonRPCReply{result: &result}
+	require.NoError(t, json.Unmarshal([]byte(`{"jsonrpc":"2.0","id":7,"result":{"currency":"BTC"},"testnet":true}`), &reply), "Unmarshal must not error for a result")
+	assert.Equal(t, JSONRPCResponse{JSONRPC: "2.0", ID: 7, Result: json.RawMessage(`{"currency":"BTC"}`), Testnet: true}, reply.JSONRPCResponse, "Unmarshal should decode the envelope")
+	assert.Equal(t, map[string]string{"currency": "BTC"}, result, "Unmarshal should decode the result into the caller's result")
+
+	result = nil
+	reply = jsonRPCReply{result: &result}
+	require.NoError(t, json.Unmarshal([]byte(`{"jsonrpc":"2.0","error":{"code":10040,"message":"retry"}}`), &reply), "Unmarshal must not error for an error object")
+	assert.Equal(t, &APIError{Code: 10040, Message: "retry"}, reply.Error, "Unmarshal should decode the error object")
+	assert.Nil(t, result, "Unmarshal should leave the result of a reply holding an error object")
+
+	for _, tc := range []struct {
+		name      string
+		data      string
+		private   bool
+		exp       map[string]string
+		challenge bool
+	}{
+		{name: "private method's result", data: `{"result":{"currency":"BTC"}}`, private: true, exp: map[string]string{"currency": "BTC"}},
+		{name: "private method's security key challenge", data: `{"result":` + testSecurityKeyChallengeResult + `}`, private: true, challenge: true},
+		{name: "public method's result holding the challenge's field", data: `{"result":{"security_key_authorization_required":"true"}}`, exp: map[string]string{"security_key_authorization_required": "true"}},
+		{name: "null result", data: `{"result":null}`},
+		{name: "private method's null result", data: `{"result":null}`, private: true},
+		{name: "missing result", data: `{}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var decoded map[string]string
+			reply := jsonRPCReply{result: &decoded, private: tc.private}
+			require.NoErrorf(t, json.Unmarshal([]byte(tc.data), &reply), "Unmarshal must not error for a %s", tc.name)
+			assert.Equalf(t, tc.exp, decoded, "Unmarshal should decode a %s into the caller's result", tc.name)
+			if tc.challenge {
+				assert.Equalf(t, testSecurityKeyChallengeError(), reply.challenge, "Unmarshal should decode a %s", tc.name)
+			} else {
+				assert.Nilf(t, reply.challenge, "Unmarshal should not decode a %s as a challenge", tc.name)
+			}
+		})
+	}
+
+	for _, tc := range []struct {
+		name string
+		data string
+		exp  map[string]string
+		err  bool
+	}{
+		{name: "result beside an error object", data: `{"error":{"code":13001,"message":"refused"},"result":{"currency":"BTC"}}`, exp: map[string]string{"currency": "BTC"}},
+		{name: "result that does not decode beside an error object", data: `{"result":"BTC","error":{"code":13001,"message":"refused"}}`, err: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var decoded map[string]string
+			reply := jsonRPCReply{result: &decoded}
+			err := json.Unmarshal([]byte(tc.data), &reply)
+			if tc.err {
+				assert.Errorf(t, err, "Unmarshal should error for a %s", tc.name)
+			} else {
+				assert.NoErrorf(t, err, "Unmarshal should not error for a %s", tc.name)
+			}
+			assert.Equalf(t, &APIError{Code: 13001, Message: "refused"}, reply.Error, "Unmarshal should decode the error object for a %s", tc.name)
+			assert.Equalf(t, tc.exp, decoded, "Unmarshal should leave the expected result for a %s", tc.name)
+		})
+	}
+
+	list := testTickerList()
+	require.NoError(t, json.Unmarshal([]byte(`{"result":null}`), &jsonRPCReply{result: list}), "Unmarshal must not error for a null list")
+	assert.Equal(t, *testTickerList(), *list, "Unmarshal should leave a list as it was for a null result")
+	list = testTickerList()
+	require.NoError(t, json.Unmarshal([]byte(`{"result":null}`), &jsonRPCReply{result: list, private: true}), "Unmarshal must not error for a private method's null list")
+	assert.Equal(t, *testTickerList(), *list, "Unmarshal should leave a private method's list as it was for a null result")
+
+	assert.NoError(t, json.Unmarshal([]byte(`{"result":{"currency":"BTC"}}`), new(jsonRPCReply)), "Unmarshal should discard a result without a destination")
+	assert.NoError(t, json.Unmarshal([]byte(`{"result":{"currency":"BTC"}}`), &jsonRPCReply{private: true}), "Unmarshal should discard a private method's result without a destination")
+	assert.Error(t, json.Unmarshal([]byte(`{"result":"BTC"}`), &jsonRPCReply{result: &result}), "Unmarshal should error for a result that does not match its destination")
+	assert.Error(t, new(jsonRPCReply).UnmarshalJSON([]byte(`[`)), "UnmarshalJSON should error for a reply that is not an envelope")
+}
+
+func TestJSONRPCReplyMissingResult(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		payload string
+		result  any
+		missing bool
+	}{
+		{name: "missing object", result: new(*TickerResponse), missing: true},
+		{name: "missing list", result: new([]TickerResponse), missing: true},
+		{name: "missing without a destination", missing: true},
+		{name: "null object", payload: "null", result: new(*TickerResponse), missing: true},
+		{name: "null value", payload: "null", result: new(float64), missing: true},
+		{name: "null list", payload: "null", result: new([]TickerResponse)},
+		{name: "null named list", payload: "null", result: new(positionMoveTrades)},
+		{name: "null list held by value", payload: "null", result: []TickerResponse{}, missing: true},
+		{name: "null list behind a second pointer", payload: "null", result: new(*[]TickerResponse), missing: true},
+		{name: "null raw JSON value", payload: "null", result: new(json.RawMessage), missing: true},
+		{name: "null bytes", payload: "null", result: new([]byte), missing: true},
+		{name: "null slice of a defined byte kind", payload: "null", result: new([]testByte), missing: true},
+		{name: "null list behind a nil pointer", payload: "null", result: (*[]TickerResponse)(nil), missing: true},
+		{name: "null list behind a named pointer type", payload: "null", result: tickerListPointer(new([]TickerResponse))},
+		{name: "null array", payload: "null", result: new([1]TickerResponse), missing: true},
+		{name: "null without a destination", payload: "null", missing: true},
+		{name: "empty object", payload: "{}", result: new(*TickerResponse)},
+		{name: "empty list", payload: "[]", result: new([]TickerResponse)},
+		{name: "string holding null", payload: `"null"`, result: new(string)},
+		{name: "empty string", payload: `""`, result: new(string)},
+		{name: "false", payload: "false", result: new(bool)},
+		{name: "zero", payload: "0", result: new(float64)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			reply := jsonRPCReply{Result: json.RawMessage(tc.payload), result: tc.result}
+			assert.Equalf(t, tc.missing, reply.missingResult(), "missingResult should report whether a %s result is missing", tc.name)
+		})
+	}
+}
+
+func TestJSONRPCReplyResultError(t *testing.T) {
+	t.Parallel()
+	challenge := testSecurityKeyChallengeError()
+	for _, tc := range []struct {
+		name      string
+		payload   string
+		result    any
+		challenge *SecurityKeyChallengeError
+		err       error
+	}{
+		{name: "result", payload: `{"currency":"BTC"}`, result: new(map[string]string)},
+		{name: "missing result", result: new(*TickerResponse), err: common.ErrNoResponse},
+		{name: "null result", payload: "null", result: new(*TickerResponse), err: common.ErrNoResponse},
+		{name: "null list", payload: "null", result: new([]TickerResponse)},
+		{name: "missing result without a destination"},
+		{name: "null result without a destination", payload: "null"},
+		{name: "security key challenge sent in place of the result", payload: testSecurityKeyChallengeResult, result: new(*TickerResponse), challenge: challenge, err: challenge},
+		{name: "security key challenge beside a missing result", result: new(*TickerResponse), challenge: challenge, err: challenge},
+		{name: "security key challenge beside a null result", payload: "null", result: new(*TickerResponse), challenge: challenge, err: challenge},
+		{name: "security key challenge without a destination", payload: testSecurityKeyChallengeResult, challenge: challenge, err: challenge},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			reply := jsonRPCReply{Result: json.RawMessage(tc.payload), result: tc.result, challenge: tc.challenge}
+			assert.ErrorIsf(t, reply.resultError(), tc.err, "resultError should return the expected error for a %s", tc.name)
+		})
+	}
+}
+
 func TestSendHTTPRequest(t *testing.T) {
 	t.Parallel()
 	t.Run("Deribit's time", func(t *testing.T) {
@@ -448,6 +671,14 @@ func TestSendHTTPRequest(t *testing.T) {
 	ex.API.Endpoints = ex.NewEndpoints()
 	err = ex.SendHTTPRequest(t.Context(), nonMatchingEPL, "public/get_time", nil, &result)
 	assert.ErrorIs(t, err, exchange.ErrEndpointPathNotFound, "SendHTTPRequest should error without an endpoint")
+
+	t.Run("missing, null and empty results", func(t *testing.T) {
+		t.Parallel()
+		testResultShapes(t, "SendHTTPRequest", true, func(t *testing.T, reply string, result any) error {
+			t.Helper()
+			return newResponseServerExchange(t, reply).SendHTTPRequest(t.Context(), nonMatchingEPL, "public/ticker", nil, result)
+		})
+	})
 
 	t.Run("security key authorisation ignored", func(t *testing.T) {
 		t.Parallel()
@@ -590,6 +821,21 @@ func TestSendAuthenticatedHTTPRequest(t *testing.T) {
 	assert.ErrorIs(t, err, request.ErrAuthRequestFailed, "SendAuthenticatedHTTPRequest should report missing credentials as an authentication failure")
 	assert.ErrorIs(t, err, exchange.ErrCredentialsAreEmpty, "SendAuthenticatedHTTPRequest should return the credentials error")
 
+	t.Run("missing, null and empty results", func(t *testing.T) {
+		t.Parallel()
+		testResultShapes(t, "SendAuthenticatedHTTPRequest", true, func(t *testing.T, reply string, result any) error {
+			t.Helper()
+			return newResponseServerExchange(t, reply).SendAuthenticatedHTTPRequest(t.Context(), nonMatchingEPL, "private/get_position", nil, result)
+		})
+	})
+
+	t.Run("result that does not decode", func(t *testing.T) {
+		t.Parallel()
+		var number int
+		err := newResponseServerExchange(t, `{"jsonrpc":"2.0","result":"BTC"}`).SendAuthenticatedHTTPRequest(t.Context(), nonMatchingEPL, "private/get_position", nil, &number)
+		assert.ErrorIs(t, err, request.ErrAuthRequestFailed, "SendAuthenticatedHTTPRequest should report a result it cannot decode as an authentication failure")
+	})
+
 	// The cases run serially and decode into the result the request above filled, so a request that keeps it after its
 	// response times out fails
 	for _, tc := range []struct {
@@ -598,7 +844,7 @@ func TestSendAuthenticatedHTTPRequest(t *testing.T) {
 		sent   int
 	}{
 		{method: "private/buy", epl: matchingEPL, sent: 1},
-		{method: "private/mass_quote", epl: massQuoteEPL, sent: 1},
+		{method: "private/close_position", epl: matchingEPL, sent: 1},
 		{method: "private/withdraw", epl: nonMatchingEPL, sent: 1},
 		{method: "private/submit_transfer_to_user", epl: nonMatchingEPL, sent: 1},
 		{method: "private/get_account_summary", epl: nonMatchingEPL, sent: request.MaxRetryAttempts + 1},
@@ -692,6 +938,9 @@ func TestSendAuthenticatedHTTPRequest(t *testing.T) {
 
 		err = ex.SendAuthenticatedHTTPRequest(ctx, nonMatchingEPL, "private/list_api_keys", []string{"BTC"}, &result)
 		assert.ErrorIs(t, err, errSecurityKeyParams, "SendAuthenticatedHTTPRequest should reject params that cannot carry the authorisation")
+
+		err = ex.SendAuthenticatedHTTPRequest(t.Context(), nonMatchingEPL, "private/list_api_keys", map[string]string{"currency": "BTC"}, nil)
+		assert.ErrorAs(t, err, &challenge, "SendAuthenticatedHTTPRequest should return the security key challenge without a result wanted")
 	})
 }
 
@@ -816,6 +1065,22 @@ func TestSendHTTPQueryRequest(t *testing.T) {
 
 	err = newUnavailableServerExchange(t).sendHTTPQueryRequest(t.Context(), "public/get_index_price", nil, &result)
 	assert.ErrorIs(t, err, request.ErrBadStatus, "sendHTTPQueryRequest should return a request failure without an error object")
+
+	t.Run("missing, null and empty results", func(t *testing.T) {
+		t.Parallel()
+		testResultShapes(t, "sendHTTPQueryRequest", true, func(t *testing.T, reply string, result any) error {
+			t.Helper()
+			return newResponseServerExchange(t, reply).sendHTTPQueryRequest(t.Context(), "public/ticker", nil, result)
+		})
+	})
+
+	t.Run("result holding the security key challenge's fields", func(t *testing.T) {
+		t.Parallel()
+		var fields map[string]any
+		err := newResponseServerExchange(t, `{"jsonrpc":"2.0","result":`+testSecurityKeyChallengeResult+`}`).sendHTTPQueryRequest(t.Context(), "public/ticker", nil, &fields)
+		require.NoError(t, err, "sendHTTPQueryRequest must not error for a result holding the challenge's fields")
+		assert.Equal(t, true, fields["security_key_authorization_required"], "sendHTTPQueryRequest should decode a result holding the challenge's fields as its result")
+	})
 }
 
 // assertHTTPSignature checks an Authorization header signs the request's timestamp, nonce, path and body with the test

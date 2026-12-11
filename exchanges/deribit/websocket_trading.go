@@ -174,10 +174,16 @@ func (w WebsocketAPI) GetUserTradesByOrder(ctx context.Context, arg *UserTradesB
 	return w.e.getUserTradesByOrder(ctx, arg, true)
 }
 
-// MassQuote places or amends quotes as Exchange.MassQuote does, over the websocket, whose connection can enable cancel
-// on disconnect
+// MassQuote places or amends up to 100 quotes on instruments of one index in a single request, linked to an MMP group;
+// Deribit takes it only over the websocket, and it needs Deribit's approval and cancel on disconnect enabled, without
+// which Deribit rejects the whole request
 func (w WebsocketAPI) MassQuote(ctx context.Context, arg *MassQuoteRequest) (*MassQuoteResponse, error) {
-	return w.e.massQuote(ctx, arg, true)
+	if err := arg.validate(); err != nil {
+		return nil, err
+	}
+	params := &MassQuoteParams{MassQuoteRequest: arg, ValidUntil: unixMilli(arg.ValidUntil)}
+	var resp *MassQuoteResponse
+	return resp, w.e.sendRequest(ctx, true, massQuoteEPL, "private/mass_quote", params, &resp)
 }
 
 // MovePositions moves positions as Exchange.MovePositions does, over the websocket

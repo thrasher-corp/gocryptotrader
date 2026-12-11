@@ -96,10 +96,11 @@ type JSONRPCRequest struct {
 type JSONRPCResponse struct {
 	JSONRPC string `json:"jsonrpc"`
 	// ID echoes the request's ID, an int64 as MessageSequence hands out
-	ID      int64     `json:"id"`
-	Result  any       `json:"result"`
-	Error   *APIError `json:"error"`
-	Testnet bool      `json:"testnet"`
+	ID int64 `json:"id"`
+	// Result is kept as sent, so a missing or null result can be told apart from an empty one
+	Result  json.RawMessage `json:"result"`
+	Error   *APIError       `json:"error"`
+	Testnet bool            `json:"testnet"`
 }
 
 // APIError is the error object Deribit returns in place of a result
@@ -192,7 +193,8 @@ type OrderResponse struct {
 	// RefreshAmount is the display amount an iceberg order refreshes to, and DisplayAmount its current display amount
 	RefreshAmount float64 `json:"refresh_amount"`
 	DisplayAmount float64 `json:"display_amount"`
-	// Amount is in USD for perpetuals and inverse futures, and in the base currency for options and linear futures
+	// Amount is in USD for inverse perpetuals and futures, and in the base currency for options, linear perpetuals and
+	// futures, and spot
 	Amount       float64 `json:"amount"`
 	Contracts    float64 `json:"contracts"`
 	FilledAmount float64 `json:"filled_amount"`
@@ -256,7 +258,8 @@ type UserTradeResponse struct {
 	TickDirection uint64  `json:"tick_direction"`
 	IndexPrice    float64 `json:"index_price"`
 	Price         float64 `json:"price"`
-	// Amount is in USD for perpetuals and inverse futures, and in the base currency for options and linear futures
+	// Amount is in USD for inverse perpetuals and futures, and in the base currency for options, linear perpetuals and
+	// futures, and spot
 	Amount            float64 `json:"amount"`
 	Contracts         float64 `json:"contracts"`
 	ImpliedVolatility float64 `json:"iv"`

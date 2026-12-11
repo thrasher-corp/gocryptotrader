@@ -42,13 +42,7 @@ func (e *Exchange) GetStatus(ctx context.Context) (*StatusResponse, error) {
 
 func (e *Exchange) getStatus(ctx context.Context, overWebsocket bool) (*StatusResponse, error) {
 	var resp *StatusResponse
-	if err := e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "public/status", nil, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "public/status", nil, &resp)
 }
 
 // TestConnection checks the API is reachable and returns its version; an expectedResult of "exception" makes Deribit
@@ -67,11 +61,5 @@ func (e *Exchange) testConnection(ctx context.Context, expectedResult string, ov
 		params = &TestConnectionRequest{ExpectedResult: expectedResult}
 	}
 	var resp *TestConnectionResponse
-	if err := e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "public/test", params, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "public/test", params, &resp)
 }

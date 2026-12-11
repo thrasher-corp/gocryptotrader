@@ -13,7 +13,8 @@ type BlockTradeLeg struct {
 	// Direction is always the maker's, buy or sell, whichever role the caller takes
 	Direction string  `json:"direction"`
 	Price     float64 `json:"price"`
-	// Amount is in USD for perpetuals and inverse futures, and in the base currency for options and linear futures
+	// Amount is in USD for inverse perpetuals and futures, and in the base currency for options, linear perpetuals and
+	// futures, and spot
 	Amount float64 `json:"amount"`
 }
 

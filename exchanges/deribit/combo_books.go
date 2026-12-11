@@ -25,13 +25,7 @@ func (e *Exchange) createCombo(ctx context.Context, trades []ComboTrade, overWeb
 		return nil, err
 	}
 	var resp *ComboResponse
-	if err := e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/create_combo", &CreateComboRequest{Trades: trades}, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/create_combo", &CreateComboRequest{Trades: trades}, &resp)
 }
 
 // GetLegPrices returns each leg's price for a price of the whole combo structure, derived from the legs' mark prices;
@@ -41,20 +35,14 @@ func (e *Exchange) GetLegPrices(ctx context.Context, arg *LegPricesRequest) (*Le
 }
 
 func (e *Exchange) getLegPrices(ctx context.Context, arg *LegPricesRequest, overWebsocket bool) (*LegPricesResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if err := validateComboTrades(arg.Legs); err != nil {
 		return nil, err
 	}
 	var resp *LegPricesResponse
-	if err := e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/get_leg_prices", arg, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/get_leg_prices", arg, &resp)
 }
 
 // validateComboTrades checks a combo structure has trades, each with an instrument, a positive amount and a direction
@@ -87,13 +75,7 @@ func (e *Exchange) getComboDetails(ctx context.Context, comboID string, overWebs
 		return nil, errComboIDRequired
 	}
 	var resp *ComboResponse
-	if err := e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "public/get_combo_details", &ComboIDRequest{ComboID: comboID}, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "public/get_combo_details", &ComboIDRequest{ComboID: comboID}, &resp)
 }
 
 // GetComboIDs returns the IDs of a settlement currency's active and inactive combos, or of those in one state; any is
@@ -103,8 +85,8 @@ func (e *Exchange) GetComboIDs(ctx context.Context, arg *ComboIDsRequest) ([]str
 }
 
 func (e *Exchange) getComboIDs(ctx context.Context, arg *ComboIDsRequest, overWebsocket bool) ([]string, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.Currency.IsEmpty() {
 		return nil, currency.ErrCurrencyCodeEmpty

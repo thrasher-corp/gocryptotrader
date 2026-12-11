@@ -611,7 +611,8 @@ type PublicTrade struct {
 	// TickDirection is 0 for a plus tick, 1 for a zero plus tick, 2 for a minus tick and 3 for a zero minus tick
 	TickDirection uint64  `json:"tick_direction"`
 	Price         float64 `json:"price"`
-	// Amount is in USD for perpetuals and inverse futures, and in the base currency for options and linear futures
+	// Amount is in USD for inverse perpetuals and futures, and in the base currency for options, linear perpetuals and
+	// futures, and spot
 	Amount            float64 `json:"amount"`
 	Contracts         float64 `json:"contracts"`
 	MarkPrice         float64 `json:"mark_price"`

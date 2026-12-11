@@ -68,13 +68,7 @@ func (e *Exchange) placeOrder(ctx context.Context, method string, arg *OrderRequ
 	}
 	params := &OrderParams{OrderRequest: arg, ValidUntil: unixMilli(arg.ValidUntil)}
 	var resp *OrderWithTradesResponse
-	if err := e.sendRequest(ctx, overWebsocket, matchingEPL, method, params, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, matchingEPL, method, params, &resp)
 }
 
 // CancelOrderByID cancels an open order or trigger order and returns it
@@ -87,13 +81,7 @@ func (e *Exchange) cancelOrderByID(ctx context.Context, orderID string, overWebs
 		return nil, errOrderIDRequired
 	}
 	var resp *OrderResponse
-	if err := e.sendRequest(ctx, overWebsocket, matchingEPL, "private/cancel", &OrderIDRequest{OrderID: orderID}, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, matchingEPL, "private/cancel", &OrderIDRequest{OrderID: orderID}, &resp)
 }
 
 // CancelAll cancels every open order and trigger order of the account and returns the number cancelled, or with
@@ -103,20 +91,14 @@ func (e *Exchange) CancelAll(ctx context.Context, arg *CancelAllRequest) (*Cance
 }
 
 func (e *Exchange) cancelAll(ctx context.Context, arg *CancelAllRequest, overWebsocket bool) (*CancelAllResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.IncludeStarbaseOrders && arg.Detailed {
 		return nil, errStarbaseOrdersWithDetailed
 	}
 	var resp *CancelAllResponse
-	if err := e.sendRequest(ctx, overWebsocket, matchingEPL, "private/cancel_all", arg, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, matchingEPL, "private/cancel_all", arg, &resp)
 }
 
 // CancelAllByCurrency cancels the open orders of a currency's instruments, by instrument kind and order type, and
@@ -126,8 +108,8 @@ func (e *Exchange) CancelAllByCurrency(ctx context.Context, arg *CancelAllByCurr
 }
 
 func (e *Exchange) cancelAllByCurrency(ctx context.Context, arg *CancelAllByCurrencyRequest, overWebsocket bool) (*CancelAllResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.Currency.IsEmpty() {
 		return nil, currency.ErrCurrencyCodeEmpty
@@ -139,13 +121,7 @@ func (e *Exchange) cancelAllByCurrency(ctx context.Context, arg *CancelAllByCurr
 		return nil, err
 	}
 	var resp *CancelAllResponse
-	if err := e.sendRequest(ctx, overWebsocket, matchingEPL, "private/cancel_all_by_currency", arg, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, matchingEPL, "private/cancel_all_by_currency", arg, &resp)
 }
 
 // CancelAllByCurrencyPair cancels the open orders of a currency pair's instruments, by instrument kind and order type,
@@ -155,8 +131,8 @@ func (e *Exchange) CancelAllByCurrencyPair(ctx context.Context, arg *CancelAllBy
 }
 
 func (e *Exchange) cancelAllByCurrencyPair(ctx context.Context, arg *CancelAllByCurrencyPairRequest, overWebsocket bool) (*CancelAllResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.CurrencyPair == "" {
 		return nil, errCancelCurrencyPairRequired
@@ -168,13 +144,7 @@ func (e *Exchange) cancelAllByCurrencyPair(ctx context.Context, arg *CancelAllBy
 		return nil, err
 	}
 	var resp *CancelAllResponse
-	if err := e.sendRequest(ctx, overWebsocket, matchingEPL, "private/cancel_all_by_currency_pair", arg, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, matchingEPL, "private/cancel_all_by_currency_pair", arg, &resp)
 }
 
 // CancelAllByInstrument cancels the open orders of an instrument, by order type, and returns the number cancelled, or
@@ -184,8 +154,8 @@ func (e *Exchange) CancelAllByInstrument(ctx context.Context, arg *CancelAllByIn
 }
 
 func (e *Exchange) cancelAllByInstrument(ctx context.Context, arg *CancelAllByInstrumentRequest, overWebsocket bool) (*CancelAllResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.InstrumentName == "" {
 		return nil, errInstrumentNameRequired
@@ -194,13 +164,7 @@ func (e *Exchange) cancelAllByInstrument(ctx context.Context, arg *CancelAllByIn
 		return nil, err
 	}
 	var resp *CancelAllResponse
-	if err := e.sendRequest(ctx, overWebsocket, matchingEPL, "private/cancel_all_by_instrument", arg, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, matchingEPL, "private/cancel_all_by_instrument", arg, &resp)
 }
 
 // CancelAllByKindOrType cancels the open orders of one or more currencies, by instrument kind and order type, and
@@ -210,8 +174,8 @@ func (e *Exchange) CancelAllByKindOrType(ctx context.Context, arg *CancelAllByKi
 }
 
 func (e *Exchange) cancelAllByKindOrType(ctx context.Context, arg *CancelAllByKindOrTypeRequest, overWebsocket bool) (*CancelAllResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if len(arg.Currencies) == 0 {
 		return nil, currency.ErrCurrencyCodeEmpty
@@ -235,13 +199,7 @@ func (e *Exchange) cancelAllByKindOrType(ctx context.Context, arg *CancelAllByKi
 		params.Currency = arg.Currencies[0]
 	}
 	var resp *CancelAllResponse
-	if err := e.sendRequest(ctx, overWebsocket, matchingEPL, "private/cancel_all_by_kind_or_type", params, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, matchingEPL, "private/cancel_all_by_kind_or_type", params, &resp)
 }
 
 // CancelByLabel cancels the open orders and trigger orders with a label, in every currency or one, and returns the
@@ -251,20 +209,14 @@ func (e *Exchange) CancelByLabel(ctx context.Context, arg *CancelByLabelRequest)
 }
 
 func (e *Exchange) cancelByLabel(ctx context.Context, arg *CancelByLabelRequest, overWebsocket bool) (*CancelAllResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.Label == "" {
 		return nil, errLabelRequired
 	}
 	var resp *CancelAllResponse
-	if err := e.sendRequest(ctx, overWebsocket, matchingEPL, "private/cancel_by_label", arg, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, matchingEPL, "private/cancel_by_label", arg, &resp)
 }
 
 // CancelQuotes cancels the mass quotes CancelType selects and returns the number cancelled, or with Detailed the
@@ -282,13 +234,7 @@ func (e *Exchange) cancelQuotes(ctx context.Context, arg *CancelQuotesRequest, o
 		params.MinDelta, params.MaxDelta = &arg.MinDelta, &arg.MaxDelta
 	}
 	var resp *CancelAllResponse
-	if err := e.sendRequest(ctx, overWebsocket, matchingEPL, "private/cancel_quotes", params, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, matchingEPL, "private/cancel_quotes", params, &resp)
 }
 
 // ClosePosition closes a position with a reduce only limit or market order and returns the order with the trades it
@@ -298,8 +244,8 @@ func (e *Exchange) ClosePosition(ctx context.Context, arg *ClosePositionRequest)
 }
 
 func (e *Exchange) closePosition(ctx context.Context, arg *ClosePositionRequest, overWebsocket bool) (*OrderWithTradesResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.InstrumentName == "" {
 		return nil, errInstrumentNameRequired
@@ -308,13 +254,7 @@ func (e *Exchange) closePosition(ctx context.Context, arg *ClosePositionRequest,
 		return nil, fmt.Errorf("%w: %q", errInvalidOrderType, arg.Type)
 	}
 	var resp *OrderWithTradesResponse
-	if err := e.sendRequest(ctx, overWebsocket, matchingEPL, "private/close_position", arg, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, matchingEPL, "private/close_position", arg, &resp)
 }
 
 // EditOrder edits an open order's size, price and flags and returns it with the trades it made at once; Deribit
@@ -324,8 +264,8 @@ func (e *Exchange) EditOrder(ctx context.Context, arg *EditOrderRequest) (*Order
 }
 
 func (e *Exchange) editOrder(ctx context.Context, arg *EditOrderRequest, overWebsocket bool) (*OrderWithTradesResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.OrderID == "" {
 		return nil, errOrderIDRequired
@@ -338,13 +278,7 @@ func (e *Exchange) editOrder(ctx context.Context, arg *EditOrderRequest, overWeb
 	}
 	params := &EditOrderParams{EditOrderRequest: arg, ValidUntil: unixMilli(arg.ValidUntil)}
 	var resp *OrderWithTradesResponse
-	if err := e.sendRequest(ctx, overWebsocket, matchingEPL, "private/edit", params, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, matchingEPL, "private/edit", params, &resp)
 }
 
 // EditOrderByLabel edits the only open order of an instrument with a label, as EditOrder does; Deribit rejects the edit
@@ -354,8 +288,8 @@ func (e *Exchange) EditOrderByLabel(ctx context.Context, arg *EditOrderByLabelRe
 }
 
 func (e *Exchange) editOrderByLabel(ctx context.Context, arg *EditOrderByLabelRequest, overWebsocket bool) (*OrderWithTradesResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.InstrumentName == "" {
 		return nil, errInstrumentNameRequired
@@ -368,13 +302,7 @@ func (e *Exchange) editOrderByLabel(ctx context.Context, arg *EditOrderByLabelRe
 	}
 	params := &EditOrderByLabelParams{EditOrderByLabelRequest: arg, ValidUntil: unixMilli(arg.ValidUntil)}
 	var resp *OrderWithTradesResponse
-	if err := e.sendRequest(ctx, overWebsocket, matchingEPL, "private/edit_by_label", params, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, matchingEPL, "private/edit_by_label", params, &resp)
 }
 
 // GetMargins returns the margins and fees a hypothetical order would need, and the prices orders are clamped to
@@ -383,8 +311,8 @@ func (e *Exchange) GetMargins(ctx context.Context, arg *MarginsRequest) (*Margin
 }
 
 func (e *Exchange) getMargins(ctx context.Context, arg *MarginsRequest, overWebsocket bool) (*MarginsResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.InstrumentName == "" {
 		return nil, errInstrumentNameRequired
@@ -396,13 +324,7 @@ func (e *Exchange) getMargins(ctx context.Context, arg *MarginsRequest, overWebs
 		return nil, fmt.Errorf("%w: %q", errInvalidMarginAmountType, arg.AmountType)
 	}
 	var resp *MarginsResponse
-	if err := e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/get_margins", arg, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/get_margins", arg, &resp)
 }
 
 // GetMarketMakerProtectionConfig returns the MMP configurations of an index's group, or of every group without an
@@ -445,8 +367,8 @@ func (e *Exchange) GetOpenOrders(ctx context.Context, arg *OpenOrdersRequest) ([
 }
 
 func (e *Exchange) getOpenOrders(ctx context.Context, arg *OpenOrdersRequest, overWebsocket bool) ([]OrderResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if err := validateTradingKind(arg.Kind, false); err != nil {
 		return nil, err
@@ -467,8 +389,8 @@ func (e *Exchange) GetOpenOrdersByCurrency(ctx context.Context, arg *OpenOrdersB
 }
 
 func (e *Exchange) getOpenOrdersByCurrency(ctx context.Context, arg *OpenOrdersByCurrencyRequest, overWebsocket bool) ([]OrderResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.Currency.IsEmpty() {
 		return nil, currency.ErrCurrencyCodeEmpty
@@ -492,8 +414,8 @@ func (e *Exchange) GetOpenOrdersByInstrument(ctx context.Context, arg *OpenOrder
 }
 
 func (e *Exchange) getOpenOrdersByInstrument(ctx context.Context, arg *OpenOrdersByInstrumentRequest, overWebsocket bool) ([]OrderResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.InstrumentName == "" {
 		return nil, errInstrumentNameRequired
@@ -515,8 +437,8 @@ func (e *Exchange) GetOpenOrdersByLabel(ctx context.Context, arg *OrdersByLabelR
 
 // getOrdersByLabel returns the open orders or the recent order states with a label, which take the same params
 func (e *Exchange) getOrdersByLabel(ctx context.Context, method string, arg *OrdersByLabelRequest, overWebsocket bool) ([]OrderResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.Currency.IsEmpty() {
 		return nil, currency.ErrCurrencyCodeEmpty
@@ -538,8 +460,8 @@ func (e *Exchange) GetOrderHistoryByCurrency(ctx context.Context, arg *OrderHist
 }
 
 func (e *Exchange) getOrderHistoryByCurrency(ctx context.Context, arg *OrderHistoryByCurrencyRequest, overWebsocket bool) (*OrderHistoryResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.Currency.IsEmpty() {
 		return nil, currency.ErrCurrencyCodeEmpty
@@ -551,13 +473,7 @@ func (e *Exchange) getOrderHistoryByCurrency(ctx context.Context, arg *OrderHist
 		return nil, err
 	}
 	var resp *OrderHistoryResponse
-	if err := e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/get_order_history_by_currency", arg, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/get_order_history_by_currency", arg, &resp)
 }
 
 // GetOrderHistoryByInstrument returns a page of an instrument's order history; recent orders are kept for 30 minutes,
@@ -567,8 +483,8 @@ func (e *Exchange) GetOrderHistoryByInstrument(ctx context.Context, arg *OrderHi
 }
 
 func (e *Exchange) getOrderHistoryByInstrument(ctx context.Context, arg *OrderHistoryByInstrumentRequest, overWebsocket bool) (*OrderHistoryResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.InstrumentName == "" {
 		return nil, errInstrumentNameRequired
@@ -577,13 +493,7 @@ func (e *Exchange) getOrderHistoryByInstrument(ctx context.Context, arg *OrderHi
 		return nil, err
 	}
 	var resp *OrderHistoryResponse
-	if err := e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/get_order_history_by_instrument", arg, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/get_order_history_by_instrument", arg, &resp)
 }
 
 // GetOrderMarginByIDs returns the initial margin each order holds
@@ -618,13 +528,7 @@ func (e *Exchange) getOrderState(ctx context.Context, orderID string, overWebsoc
 		return nil, errOrderIDRequired
 	}
 	var resp *OrderResponse
-	if err := e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/get_order_state", &OrderIDRequest{OrderID: orderID}, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/get_order_state", &OrderIDRequest{OrderID: orderID}, &resp)
 }
 
 // GetOrderStateByLabel returns the orders with a label in a currency's instruments that are open or closed within the
@@ -640,8 +544,8 @@ func (e *Exchange) GetSettlementHistoryByCurrency(ctx context.Context, arg *Sett
 }
 
 func (e *Exchange) getSettlementHistoryByCurrency(ctx context.Context, arg *SettlementHistoryByCurrencyRequest, overWebsocket bool) (*SettlementsResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.Currency.IsEmpty() {
 		return nil, currency.ErrCurrencyCodeEmpty
@@ -654,13 +558,7 @@ func (e *Exchange) getSettlementHistoryByCurrency(ctx context.Context, arg *Sett
 	}
 	params := &SettlementHistoryByCurrencyParams{SettlementHistoryByCurrencyRequest: arg, SearchStartTimestamp: unixMilli(arg.SearchStartTime)}
 	var resp *SettlementsResponse
-	if err := e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/get_settlement_history_by_currency", params, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/get_settlement_history_by_currency", params, &resp)
 }
 
 // GetSettlementHistoryByInstrument returns a page of the settlement, delivery and bankruptcy events that affected the
@@ -670,8 +568,8 @@ func (e *Exchange) GetSettlementHistoryByInstrument(ctx context.Context, arg *Se
 }
 
 func (e *Exchange) getSettlementHistoryByInstrument(ctx context.Context, arg *SettlementHistoryByInstrumentRequest, overWebsocket bool) (*SettlementsResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.InstrumentName == "" {
 		return nil, errInstrumentNameRequired
@@ -684,13 +582,7 @@ func (e *Exchange) getSettlementHistoryByInstrument(ctx context.Context, arg *Se
 	}
 	params := &SettlementHistoryByInstrumentParams{SettlementHistoryByInstrumentRequest: arg, SearchStartTimestamp: unixMilli(arg.SearchStartTime)}
 	var resp *SettlementsResponse
-	if err := e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/get_settlement_history_by_instrument", params, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/get_settlement_history_by_instrument", params, &resp)
 }
 
 // GetTriggerOrderHistory returns a page of the account's trigger order log in a currency, recording each trigger
@@ -700,8 +592,8 @@ func (e *Exchange) GetTriggerOrderHistory(ctx context.Context, arg *TriggerOrder
 }
 
 func (e *Exchange) getTriggerOrderHistory(ctx context.Context, arg *TriggerOrderHistoryRequest, overWebsocket bool) (*TriggerOrderHistoryResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.Currency.IsEmpty() {
 		return nil, currency.ErrCurrencyCodeEmpty
@@ -710,13 +602,7 @@ func (e *Exchange) getTriggerOrderHistory(ctx context.Context, arg *TriggerOrder
 		return nil, err
 	}
 	var resp *TriggerOrderHistoryResponse
-	if err := e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/get_trigger_order_history", arg, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/get_trigger_order_history", arg, &resp)
 }
 
 // GetUserTradesByCurrency returns the account's latest trades in a currency's instruments; recent trades are kept for
@@ -726,8 +612,8 @@ func (e *Exchange) GetUserTradesByCurrency(ctx context.Context, arg *UserTradesB
 }
 
 func (e *Exchange) getUserTradesByCurrency(ctx context.Context, arg *UserTradesByCurrencyRequest, overWebsocket bool) (*UserTradesResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.Currency.IsEmpty() {
 		return nil, currency.ErrCurrencyCodeEmpty
@@ -747,13 +633,7 @@ func (e *Exchange) getUserTradesByCurrency(ctx context.Context, arg *UserTradesB
 	}
 	params := &UserTradesByCurrencyParams{UserTradesByCurrencyRequest: arg, StartTimestamp: startTimestamp, EndTimestamp: endTimestamp}
 	var resp *UserTradesResponse
-	if err := e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/get_user_trades_by_currency", params, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/get_user_trades_by_currency", params, &resp)
 }
 
 // GetUserTradesByCurrencyAndTime returns the account's trades in a currency's instruments within a time range, which
@@ -763,8 +643,8 @@ func (e *Exchange) GetUserTradesByCurrencyAndTime(ctx context.Context, arg *User
 }
 
 func (e *Exchange) getUserTradesByCurrencyAndTime(ctx context.Context, arg *UserTradesByCurrencyAndTimeRequest, overWebsocket bool) (*UserTradesResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.Currency.IsEmpty() {
 		return nil, currency.ErrCurrencyCodeEmpty
@@ -787,13 +667,7 @@ func (e *Exchange) getUserTradesByCurrencyAndTime(ctx context.Context, arg *User
 	}
 	params := &UserTradesByCurrencyAndTimeParams{UserTradesByCurrencyAndTimeRequest: arg, StartTimestamp: startTimestamp, EndTimestamp: endTimestamp}
 	var resp *UserTradesResponse
-	if err := e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/get_user_trades_by_currency_and_time", params, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/get_user_trades_by_currency_and_time", params, &resp)
 }
 
 // GetUserTradesByInstrument returns the account's latest trades in an instrument; recent trades are kept for 24 hours,
@@ -803,8 +677,8 @@ func (e *Exchange) GetUserTradesByInstrument(ctx context.Context, arg *UserTrade
 }
 
 func (e *Exchange) getUserTradesByInstrument(ctx context.Context, arg *UserTradesByInstrumentRequest, overWebsocket bool) (*UserTradesResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.InstrumentName == "" {
 		return nil, errInstrumentNameRequired
@@ -821,13 +695,7 @@ func (e *Exchange) getUserTradesByInstrument(ctx context.Context, arg *UserTrade
 	}
 	params := &UserTradesByInstrumentParams{UserTradesByInstrumentRequest: arg, StartTimestamp: startTimestamp, EndTimestamp: endTimestamp}
 	var resp *UserTradesResponse
-	if err := e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/get_user_trades_by_instrument", params, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/get_user_trades_by_instrument", params, &resp)
 }
 
 // GetUserTradesByInstrumentAndTime returns the account's trades in an instrument within a time range, which needs a
@@ -837,8 +705,8 @@ func (e *Exchange) GetUserTradesByInstrumentAndTime(ctx context.Context, arg *Us
 }
 
 func (e *Exchange) getUserTradesByInstrumentAndTime(ctx context.Context, arg *UserTradesByInstrumentAndTimeRequest, overWebsocket bool) (*UserTradesResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.InstrumentName == "" {
 		return nil, errInstrumentNameRequired
@@ -858,13 +726,7 @@ func (e *Exchange) getUserTradesByInstrumentAndTime(ctx context.Context, arg *Us
 	}
 	params := &UserTradesByInstrumentAndTimeParams{UserTradesByInstrumentAndTimeRequest: arg, StartTimestamp: startTimestamp, EndTimestamp: endTimestamp}
 	var resp *UserTradesResponse
-	if err := e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/get_user_trades_by_instrument_and_time", params, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/get_user_trades_by_instrument_and_time", params, &resp)
 }
 
 // GetUserTradesByOrder returns the trades an order made; recent trades are kept for 24 hours, and Historical returns
@@ -874,8 +736,8 @@ func (e *Exchange) GetUserTradesByOrder(ctx context.Context, arg *UserTradesByOr
 }
 
 func (e *Exchange) getUserTradesByOrder(ctx context.Context, arg *UserTradesByOrderRequest, overWebsocket bool) ([]UserTradeResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.OrderID == "" {
 		return nil, errOrderIDRequired
@@ -886,27 +748,6 @@ func (e *Exchange) getUserTradesByOrder(ctx context.Context, arg *UserTradesByOr
 	var resp []UserTradeResponse
 	if err := e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/get_user_trades_by_order", arg, &resp); err != nil {
 		return nil, err
-	}
-	return resp, nil
-}
-
-// MassQuote places or amends up to 100 quotes on instruments of one index in a single request, linked to an MMP group;
-// it needs Deribit's approval and cancel on disconnect enabled, and Deribit rejects the whole request when either fails
-func (e *Exchange) MassQuote(ctx context.Context, arg *MassQuoteRequest) (*MassQuoteResponse, error) {
-	return e.massQuote(ctx, arg, false)
-}
-
-func (e *Exchange) massQuote(ctx context.Context, arg *MassQuoteRequest, overWebsocket bool) (*MassQuoteResponse, error) {
-	if err := arg.validate(); err != nil {
-		return nil, err
-	}
-	params := &MassQuoteParams{MassQuoteRequest: arg, ValidUntil: unixMilli(arg.ValidUntil)}
-	var resp *MassQuoteResponse
-	if err := e.sendRequest(ctx, overWebsocket, massQuoteEPL, "private/mass_quote", params, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
 	}
 	return resp, nil
 }
@@ -936,8 +777,8 @@ func (e *Exchange) ResetMarketMakerProtection(ctx context.Context, arg *MarketMa
 }
 
 func (e *Exchange) resetMarketMakerProtection(ctx context.Context, arg *MarketMakerProtectionGroupRequest, overWebsocket bool) error {
-	if arg == nil {
-		return common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return err
 	}
 	if arg.IndexName == "" {
 		return errMarketMakerProtectionIndexNameRequired
@@ -962,8 +803,8 @@ func (e *Exchange) SetMarketMakerProtectionConfig(ctx context.Context, arg *SetM
 }
 
 func (e *Exchange) setMarketMakerProtectionConfig(ctx context.Context, arg *SetMarketMakerProtectionConfigRequest, overWebsocket bool) ([]MarketMakerProtectionConfigResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.IndexName == "" {
 		return nil, errMarketMakerProtectionIndexNameRequired
@@ -992,8 +833,8 @@ func (e *Exchange) setMarketMakerProtectionConfig(ctx context.Context, arg *SetM
 // validate checks an order request carries an instrument, a size and documented enum values, and that a trigger order
 // carries its trigger
 func (o *OrderRequest) validate() error {
-	if o == nil {
-		return common.ErrNilPointer
+	if err := common.NilGuard(o); err != nil {
+		return err
 	}
 	if o.InstrumentName == "" {
 		return errInstrumentNameRequired
@@ -1050,8 +891,8 @@ func (s *SecondaryOrder) validate() error {
 
 // validate checks a cancel quotes request carries a documented cancel type and the field that type selects by
 func (c *CancelQuotesRequest) validate() error {
-	if c == nil {
-		return common.ErrNilPointer
+	if err := common.NilGuard(c); err != nil {
+		return err
 	}
 	switch c.CancelType {
 	case "delta", "all":
@@ -1083,8 +924,8 @@ func (c *CancelQuotesRequest) validate() error {
 
 // validateQuery checks an MMP configuration or status query names an index for an MMP group, as Deribit needs
 func (m *MarketMakerProtectionGroupRequest) validateQuery() error {
-	if m == nil {
-		return common.ErrNilPointer
+	if err := common.NilGuard(m); err != nil {
+		return err
 	}
 	if m.MarketMakerProtectionGroup != "" && m.IndexName == "" {
 		return fmt.Errorf("%w: MMP group %q needs its index", errMarketMakerProtectionIndexNameRequired, m.MarketMakerProtectionGroup)
@@ -1094,8 +935,8 @@ func (m *MarketMakerProtectionGroupRequest) validateQuery() error {
 
 // validate checks a mass quote request carries its quote ID, MMP group and quotes, each with an instrument and a side
 func (m *MassQuoteRequest) validate() error {
-	if m == nil {
-		return common.ErrNilPointer
+	if err := common.NilGuard(m); err != nil {
+		return err
 	}
 	if m.QuoteID == "" {
 		return errMassQuoteIDRequired
@@ -1119,8 +960,8 @@ func (m *MassQuoteRequest) validate() error {
 
 // validate checks a position move request carries both subaccounts and moves, each with an instrument and an amount
 func (m *MovePositionsRequest) validate() error {
-	if m == nil {
-		return common.ErrNilPointer
+	if err := common.NilGuard(m); err != nil {
+		return err
 	}
 	if m.SourceUID == 0 {
 		return errSourceUIDRequired

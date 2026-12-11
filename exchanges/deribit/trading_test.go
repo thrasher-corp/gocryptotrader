@@ -2190,52 +2190,6 @@ func TestGetUserTradesByOrder(t *testing.T) {
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetUserTradesByOrder should return the request failure")
 }
 
-func TestMassQuote(t *testing.T) {
-	t.Parallel()
-	_, err := e.MassQuote(t.Context(), nil)
-	require.ErrorIs(t, err, common.ErrNilPointer, "MassQuote must reject a nil request")
-	_, err = e.MassQuote(t.Context(), &MassQuoteRequest{MarketMakerProtectionGroup: "default"})
-	require.ErrorIs(t, err, errMassQuoteIDRequired, "MassQuote must reject an empty quote ID")
-
-	ex, lastParams := newTradingParamsCaptureExchange(t, `{"jsonrpc":"2.0","result":{"orders":[]}}`)
-	_, err = ex.MassQuote(t.Context(), &MassQuoteRequest{
-		WaitForResponse:            new(false),
-		QuoteID:                    "2",
-		MarketMakerProtectionGroup: "default",
-		ValidUntil:                 time.UnixMilli(1700000000000),
-		Quotes:                     []MassQuoteEntry{{InstrumentName: "BTC-PERPETUAL", Bid: &MassQuoteSide{Amount: new(0.0)}, Ask: &MassQuoteSide{Price: new(43800.0), PostOnly: true}}},
-	})
-	require.NoError(t, err, "MassQuote must not error")
-	exp := `{"wait_for_response":false,"quote_id":"2","mmp_group":"default","valid_until":1700000000000,"quotes":[{"instrument_name":"BTC-PERPETUAL","bid":{"amount":0},"ask":{"price":43800,"post_only":true}}]}`
-	assert.JSONEq(t, exp, lastParams(), "MassQuote should send a false wait_for_response and a zero amount, which cancels the side, and leave out an unset price")
-
-	t.Run("live API", func(t *testing.T) {
-		t.Parallel()
-		if mockTests && !e.HTTPRecording {
-			t.Skip("the mocked case below checks the recorded replies")
-		}
-		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-		_, err := e.MassQuote(t.Context(), newLiveTradingMassQuoteRequest())
-		cancelLiveTradingQuoteIfPlaced(t, err)
-		requireRefusedOnMerits(t, err, "MassQuote")
-	})
-
-	t.Run("mocked", func(t *testing.T) {
-		t.Parallel()
-		if !mockTests || e.HTTPRecording {
-			t.Skip("the recorded replies are checked in mock mode")
-		}
-		result, err := e.MassQuote(t.Context(), mockMassQuoteRequest())
-		require.NoError(t, err, "MassQuote must not error")
-		assert.Equal(t, testMassQuoteResponse(), result, "MassQuote should decode every field")
-	})
-
-	_, err = newResponseServerExchange(t, `{"jsonrpc":"2.0","result":null}`).MassQuote(t.Context(), mockMassQuoteRequest())
-	assert.ErrorIs(t, err, common.ErrNoResponse, "MassQuote should reject a null result")
-	_, err = newUnavailableServerExchange(t).MassQuote(t.Context(), mockMassQuoteRequest())
-	assert.ErrorIs(t, err, request.ErrBadStatus, "MassQuote should return the request failure")
-}
-
 func TestMovePositions(t *testing.T) {
 	t.Parallel()
 	_, err := e.MovePositions(t.Context(), nil)

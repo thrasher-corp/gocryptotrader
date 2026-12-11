@@ -65,8 +65,8 @@ func accessTokenResult(resp *AccessTokenResponse) (*AccessTokenResponse, error) 
 
 // validate checks an authentication request carries the fields its grant type needs
 func (a *AuthenticateRequest) validate() error {
-	if a == nil {
-		return common.ErrNilPointer
+	if err := common.NilGuard(a); err != nil {
+		return err
 	}
 	switch a.GrantType {
 	case GrantTypeClientCredentials:
@@ -124,8 +124,8 @@ func (e *Exchange) ExchangeToken(ctx context.Context, arg *ExchangeTokenRequest)
 }
 
 func (e *Exchange) exchangeToken(ctx context.Context, arg *ExchangeTokenRequest, overWebsocket bool) (*AccessTokenResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.RefreshToken == "" {
 		return nil, errRefreshTokenRequired
@@ -149,8 +149,8 @@ func (e *Exchange) ForkToken(ctx context.Context, arg *ForkTokenRequest) (*Acces
 }
 
 func (e *Exchange) forkToken(ctx context.Context, arg *ForkTokenRequest, overWebsocket bool) (*AccessTokenResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.RefreshToken == "" {
 		return nil, errRefreshTokenRequired

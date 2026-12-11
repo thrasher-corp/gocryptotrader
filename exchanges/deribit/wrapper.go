@@ -1505,8 +1505,8 @@ func (e *Exchange) filteredOrders(req *order.MultiOrderRequest, orders []OrderRe
 // and a deposit's nothing. It leaves out the fees of a combo's legs, as a combo's own commission is zero, and fee tier
 // discounts
 func (e *Exchange) GetFeeByType(ctx context.Context, feeBuilder *exchange.FeeBuilder) (float64, error) {
-	if feeBuilder == nil {
-		return 0, fmt.Errorf("%T %w", feeBuilder, common.ErrNilPointer)
+	if err := common.NilGuard(feeBuilder); err != nil {
+		return 0, err
 	}
 	if !e.AreCredentialsValid(ctx) && // Todo check connection status
 		feeBuilder.FeeType == exchange.CryptocurrencyTradeFee {
@@ -1526,7 +1526,11 @@ func (e *Exchange) GetFeeByType(ctx context.Context, feeBuilder *exchange.FeeBui
 		}
 		fee = detail.WithdrawalFee
 	case exchange.OfflineTradeFee:
-		fee = getOfflineTradeFee(feeBuilder.PurchasePrice, feeBuilder.Amount)
+		price := feeBuilder.PurchasePrice
+		if e.isInverseFuture(feeBuilder.Pair) {
+			price = 1
+		}
+		fee = getOfflineTradeFee(price, feeBuilder.Amount)
 	}
 	if fee < 0 {
 		fee = 0
@@ -1585,6 +1589,22 @@ func (e *Exchange) pairInstrumentWithoutAsset(p currency.Pair) (string, error) {
 		}
 	}
 	return e.pairInstrument(p, a)
+}
+
+// isInverseFuture reports whether a pair is among the exchange's available inverse futures and inverse future combos,
+// whose USD amount is the value traded; a linear one's underlying is a pair, such as BTC_USDC, and a pair missing from
+// the available pairs is not taken for one, as its name alone cannot tell a future from a spot pair written with a dash
+func (e *Exchange) isInverseFuture(p currency.Pair) bool {
+	a, err := e.GetPairAssetType(p)
+	if err != nil || (a != asset.Futures && a != asset.FutureCombo) {
+		return false
+	}
+	name, err := e.pairInstrument(p, a)
+	if err != nil {
+		return false
+	}
+	underlying, _, _ := strings.Cut(name, currency.DashDelimiter)
+	return !strings.Contains(underlying, currency.UnderscoreDelimiter)
 }
 
 // currencyDetail returns a currency's deposit and withdrawal parameters
@@ -1720,8 +1740,8 @@ func (e *Exchange) UpdateOrderExecutionLimits(ctx context.Context, a asset.Item)
 // Deribit's total profit and loss, which it reckons from the position's average price and so leaves the realised
 // profit out
 func (e *Exchange) GetFuturesPositionSummary(ctx context.Context, r *futures.PositionSummaryRequest) (*futures.PositionSummary, error) {
-	if r == nil {
-		return nil, fmt.Errorf("%w: %T", common.ErrNilPointer, r)
+	if err := common.NilGuard(r); err != nil {
+		return nil, err
 	}
 	if r.Asset != asset.Futures {
 		return nil, fmt.Errorf("%w: %s", futures.ErrNotFuturesAsset, r.Asset)
@@ -1848,8 +1868,8 @@ func (e *Exchange) IsPerpetualFutureCurrency(assetType asset.Item, pair currency
 // GetLatestFundingRates returns a perpetual's latest hourly funding rate, which Deribit records at the end of each
 // hour, and the time of the next record, an hour later
 func (e *Exchange) GetLatestFundingRates(ctx context.Context, r *fundingrate.LatestRateRequest) ([]fundingrate.LatestRateResponse, error) {
-	if r == nil {
-		return nil, fmt.Errorf("%w: %T", common.ErrNilPointer, r)
+	if err := common.NilGuard(r); err != nil {
+		return nil, err
 	}
 	name, err := e.perpetualInstrument(r.Asset, r.Pair)
 	if err != nil {
@@ -1877,8 +1897,8 @@ func (e *Exchange) GetLatestFundingRates(ctx context.Context, r *fundingrate.Lat
 // GetHistoricalFundingRates returns a perpetual's hourly funding rates within a time range. Deribit returns the latest
 // 744 hours of a range, oldest first, so earlier pages end before the first record of the last
 func (e *Exchange) GetHistoricalFundingRates(ctx context.Context, r *fundingrate.HistoricalRatesRequest) (*fundingrate.HistoricalRates, error) {
-	if r == nil {
-		return nil, fmt.Errorf("%w: %T", common.ErrNilPointer, r)
+	if err := common.NilGuard(r); err != nil {
+		return nil, err
 	}
 	if r.IncludePayments {
 		return nil, fmt.Errorf("include payments %w", common.ErrNotYetImplemented)

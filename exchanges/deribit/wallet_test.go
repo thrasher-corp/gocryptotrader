@@ -28,7 +28,7 @@ const (
 	mockCoinbaseAddress    = "0x742d35Cc6634C0532925a3b844Bc454e4438f44e"
 	mockEthereumNetwork    = "networks/ethereum-mainnet"
 	mockAddressBookEntryID = "0190a1b2-7c3d-7e5f-8a9b-0c1d2e3f4a5b"
-	// mockCounterpartyID is the Coinbase Travel Network counterparty of the Coinbase wallet type examples
+	// mockCounterpartyID is the Coinbase Transfer Network counterparty of the Coinbase wallet type examples
 	mockCounterpartyID = "cp-8f3e2a1b9c4d"
 	// mockBitcoinNetwork is the network of the withdrawal fee estimate example
 	mockBitcoinNetwork = "networks/bitcoin-mainnet"
@@ -82,14 +82,14 @@ func testCoinbaseAddToAddressBookRequest() *AddToAddressBookRequest {
 	}
 }
 
-// testCounterpartyAddToAddressBookRequest is the documented Coinbase wallet type request adding a Coinbase Travel
+// testCounterpartyAddToAddressBookRequest is the documented Coinbase wallet type request adding a Coinbase Transfer
 // Network counterparty, which leaves the currency out
 func testCounterpartyAddToAddressBookRequest() *AddToAddressBookRequest {
 	return &AddToAddressBookRequest{Type: AddressBookTypeWithdrawal, CounterpartyID: mockCounterpartyID, Label: "CTN Partner"}
 }
 
-// testCounterpartyAddressBookEntry is the documented Coinbase Travel Network counterparty entry, listed under every
-// currency
+// testCounterpartyAddressBookEntry is the documented Coinbase Transfer Network counterparty entry, which carries the
+// currency "all" as it applies to every currency
 func testCounterpartyAddressBookEntry() *AddressBookEntryResponse {
 	return &AddressBookEntryResponse{
 		ID:                  "0190a1b2-7c3d-7e5f-8a9b-0c1d2e3f4a5c",

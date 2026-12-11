@@ -15,8 +15,8 @@ func (w WebsocketAPI) GetTime(ctx context.Context) (time.Time, error) {
 // Hello introduces the client software to Deribit, which collects its name and version for statistics, and returns the
 // API version; Deribit only accepts it over the websocket
 func (w WebsocketAPI) Hello(ctx context.Context, arg *HelloRequest) (*HelloResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.ClientName == "" {
 		return nil, errClientNameRequired
@@ -25,13 +25,7 @@ func (w WebsocketAPI) Hello(ctx context.Context, arg *HelloRequest) (*HelloRespo
 		return nil, errClientVersionRequired
 	}
 	var resp *HelloResponse
-	if err := w.e.SendWebsocketRequest(ctx, nonMatchingEPL, "public/hello", arg, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, w.e.SendWebsocketRequest(ctx, nonMatchingEPL, "public/hello", arg, &resp)
 }
 
 // GetStatus returns the platform's lock status as Exchange.GetStatus does, over the websocket

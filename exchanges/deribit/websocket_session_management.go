@@ -25,7 +25,7 @@ func (w WebsocketAPI) DisableHeartbeat(ctx context.Context) error {
 
 // EnableCancelOnDisconnect makes Deribit cancel the orders a connection placed once it closes, other than by
 // WebsocketAPI.Logout; the connection scope, which an empty scope defaults to, applies to this connection, and the
-// account scope to every connection opened afterwards. Deribit only accepts it over the websocket
+// account scope as the starting setting of every connection opened afterwards. The connection scope is websocket-only
 func (w WebsocketAPI) EnableCancelOnDisconnect(ctx context.Context, scope string) error {
 	if err := validateCancelOnDisconnectScope(scope); err != nil {
 		return err
@@ -34,7 +34,8 @@ func (w WebsocketAPI) EnableCancelOnDisconnect(ctx context.Context, scope string
 }
 
 // DisableCancelOnDisconnect stops Deribit cancelling the orders a connection placed once it closes, for the connection
-// or, with the account scope, for every connection opened afterwards; Deribit only accepts it over the websocket
+// or, with the account scope, as the starting setting of every connection opened afterwards; the connection scope is
+// websocket-only
 func (w WebsocketAPI) DisableCancelOnDisconnect(ctx context.Context, scope string) error {
 	if err := validateCancelOnDisconnectScope(scope); err != nil {
 		return err
