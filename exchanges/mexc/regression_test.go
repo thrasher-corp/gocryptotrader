@@ -14,6 +14,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	gws "github.com/gorilla/websocket"
@@ -29,6 +30,7 @@ import (
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/deposit"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/fill"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/mexc/mexc_proto_types"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
@@ -36,6 +38,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/ticker"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
+	mockws "github.com/thrasher-corp/gocryptotrader/internal/testing/websocket"
 )
 
 const (
@@ -1046,8 +1049,8 @@ func TestKeepListenKeyAliveRenewsEachConnectionsOwnKey(t *testing.T) {
 	}))
 	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
-	go ex.keepListenKeyAlive(ctx, nil, "KEY_A")
-	go ex.keepListenKeyAlive(ctx, nil, "KEY_B")
+	ex.Websocket.Wg.Go(func() { ex.keepListenKeyAlive(ctx, nil, "KEY_A") })
+	ex.Websocket.Wg.Go(func() { ex.keepListenKeyAlive(ctx, nil, "KEY_B") })
 	require.Eventually(t, func() bool {
 		mu.Lock()
 		defer mu.Unlock()
@@ -1084,9 +1087,6 @@ func (c *listenKeyTestConn) Dial(context.Context, *gws.Dialer, http.Header, url.
 func (c *listenKeyTestConn) SetupPingHandler(request.EndpointLimit, websocket.PingHandler) {}
 func (c *listenKeyTestConn) IsConnected() bool                                             { return !c.closed.Load() }
 
-// TestKeepListenKeyAliveStopsWithItsConnection stops renewing a key once its own connection is closed. When
-// a later connection fails, the manager rolls back the ones already made without closing ShutdownC, so a
-// renewer watching only ShutdownC keeps the dead key alive until the next full shutdown.
 func TestKeepListenKeyAliveStopsWithItsConnection(t *testing.T) {
 	prev := listenKeyKeepAliveInterval
 	listenKeyKeepAliveInterval = 5 * time.Millisecond
@@ -1720,6 +1720,7 @@ func TestWebsocketTakesOneListenKeyForThePrivateChannels(t *testing.T) {
 	ex.SetCredentials(&accounts.Credentials{Key: testCredentialKey, Secret: testCredentialSecret})
 	ex.SkipAuthCheck = true
 	require.NoError(t, ex.SetHTTPClient(srv.Client()), "SetHTTPClient must not error")
+	require.NoError(t, ex.Requester.DisableRateLimiter(), "DisableRateLimiter must not error")
 	require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestSpot.String(), srv.URL), "SetRunningURL must not error")
 	ex.API.AuthenticatedWebsocketSupport = true
 	ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
@@ -1753,11 +1754,7 @@ func TestWebsocketTakesOneListenKeyForThePrivateChannels(t *testing.T) {
 	assert.Equal(t, want, keyed, "each channel should be subscribed once, over a connection with a listen key only if it is private")
 }
 
-// TestWebsocketMintsNoListenKeyWhenAPublicConnectionFails connects through the websocket manager to a local
-// venue that refuses every connection dialled without a listen key. The public connections are made first,
-// so the connect fails before a key is minted: a key minted first would be held after the manager rolls the
-// connect back, until its renewer next wakes, and every retry would mint another.
-func TestWebsocketMintsNoListenKeyWhenAPublicConnectionFails(t *testing.T) {
+func TestWebsocketKeepsPrivateChannelsWhenAPublicConnectionFails(t *testing.T) {
 	t.Parallel()
 	var minted atomic.Int64
 	var upgrader gws.Upgrader
@@ -1780,7 +1777,15 @@ func TestWebsocketMintsNoListenKeyWhenAPublicConnectionFails(t *testing.T) {
 		go func() {
 			defer c.Close()
 			for {
-				if _, _, err := c.ReadMessage(); err != nil {
+				_, msg, err := c.ReadMessage()
+				if err != nil {
+					return
+				}
+				var req WsSubscriptionPayload
+				if json.Unmarshal(msg, &req) == nil && len(req.Params) == 1 {
+					err = c.WriteJSON(&WsSubscriptionResponse{ID: req.ID, Message: req.Params[0]})
+				}
+				if err != nil {
 					return
 				}
 			}
@@ -1803,9 +1808,16 @@ func TestWebsocketMintsNoListenKeyWhenAPublicConnectionFails(t *testing.T) {
 		{Enabled: true, Asset: asset.Spot, Channel: subscription.MyOrdersChannel, Authenticated: true},
 	}
 	// The failed Connect below starts the connection monitor, which retries until the websocket is disabled
-	t.Cleanup(func() { assert.NoError(t, ex.Websocket.Disable(), "Disable should not error") })
-	require.Error(t, ex.Websocket.Connect(t.Context()), "Connect must fail when the venue refuses the public connection")
-	assert.Zero(t, minted.Load(), "no listen key should be minted when a public connection fails")
+	t.Cleanup(func() {
+		assert.NoError(t, ex.Websocket.Disable(), "Disable should not error")
+		if ex.Websocket.IsConnected() {
+			assert.NoError(t, ex.Websocket.Shutdown(), "Shutdown should not error")
+		}
+	})
+	require.ErrorIs(t, ex.Websocket.Connect(t.Context()), gws.ErrBadHandshake, "Connect must report the refused public connection")
+	assert.Equal(t, int64(1), minted.Load(), "the private socket should receive its listen key")
+	_, err := ex.Websocket.GetConnection(privateConnection)
+	require.NoError(t, err, "the private route must remain available")
 }
 
 // TestCreateBatchOrderMarketParameters applies the single-order market rules to each batch entry: no
@@ -1938,9 +1950,9 @@ func TestCurrencyFieldsDecodeAsCodes(t *testing.T) {
 	assert.True(t, symbol.BaseAsset.Equal(currency.BTC), "BaseAsset should decode as BTC")
 	assert.True(t, symbol.QuoteAsset.Equal(currency.USDT), "QuoteAsset should decode as USDT")
 
-	var fill AccountTrade
-	require.NoError(t, json.Unmarshal([]byte(`{"commissionAsset":"MX"}`), &fill), "Unmarshal must not error")
-	assert.True(t, fill.CommissionAsset.Equal(currency.MX), "CommissionAsset should decode as MX")
+	var accountTrade AccountTrade
+	require.NoError(t, json.Unmarshal([]byte(`{"commissionAsset":"MX"}`), &accountTrade), "Unmarshal must not error")
+	assert.True(t, accountTrade.CommissionAsset.Equal(currency.MX), "CommissionAsset should decode as MX")
 
 	var info CurrencyInformation
 	require.NoError(t, json.Unmarshal([]byte(`{"coin":"usdt","networkList":[{"coin":"USDT","netWork":"TRX"}]}`), &info), "Unmarshal must not error")
@@ -1954,9 +1966,9 @@ func TestSignedFieldsDecodeNegatives(t *testing.T) {
 	var o OrderDetail
 	require.NoError(t, json.Unmarshal([]byte(`{"orderId":"1","orderListId":-1}`), &o), "Unmarshal must not error")
 	assert.Equal(t, int64(-1), o.OrderListID, "OrderDetail.OrderListID should decode -1")
-	var fill AccountTrade
-	require.NoError(t, json.Unmarshal([]byte(`{"id":"1","orderListId":-1}`), &fill), "Unmarshal must not error")
-	assert.Equal(t, int64(-1), fill.OrderListID, "AccountTrade.OrderListID should decode -1")
+	var accountTrade AccountTrade
+	require.NoError(t, json.Unmarshal([]byte(`{"id":"1","orderListId":-1}`), &accountTrade), "Unmarshal must not error")
+	assert.Equal(t, int64(-1), accountTrade.OrderListID, "AccountTrade.OrderListID should decode -1")
 	var r BatchOrderResult
 	require.NoError(t, json.Unmarshal([]byte(`{"code":-1121,"msg":"Invalid symbol."}`), &r), "Unmarshal must not error")
 	assert.Equal(t, int64(-1121), r.Code, "a negative error code should decode")
@@ -2373,15 +2385,84 @@ func TestSubmitOrderReadsBackAMarketOrderWithoutAQuantity(t *testing.T) {
 	assert.ErrorIs(t, err, common.ErrNoResponse, "a null read-back should be reported")
 }
 
-// TestWebsocketKeepsMarketDataWhenNoListenKeyCanBeMinted connects through the websocket manager to a local venue whose
-// listen key endpoint refuses, as it does once an account holds its 60 keys. The public connections are made first and
-// the manager rolls them back when a later one fails, so the market data must not depend on the key.
+func TestWebsocketListenKey(t *testing.T) {
+	t.Parallel()
+	t.Run("a cancelled request leaves the next repair eligible", func(t *testing.T) {
+		t.Parallel()
+		ex := newSignedTestExchange(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"listenKey":"issued"}`))
+		}))
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		_, err := ex.websocketListenKey(ctx)
+		require.ErrorIs(t, err, context.Canceled, "a cancelled request must return its cause")
+		key, err := ex.websocketListenKey(t.Context())
+		require.NoError(t, err, "the next caller must be able to request a key immediately")
+		assert.Equal(t, "issued", key, "the next caller should receive the key")
+	})
+	t.Run("an empty key starts the backoff", func(t *testing.T) {
+		t.Parallel()
+		var requests atomic.Int64
+		ex := newSignedTestExchange(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			requests.Add(1)
+			_, _ = w.Write([]byte(`{}`))
+		}))
+		for range 2 {
+			_, err := ex.websocketListenKey(t.Context())
+			require.ErrorIs(t, err, errNoListenKey, "a private connection must have a key before dialling")
+		}
+		assert.Equal(t, int64(1), requests.Load(), "the second request should wait for the key backoff")
+	})
+	t.Run("a rate limited request backs off across repairs and recovers", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			var requests atomic.Int64
+			var available atomic.Bool
+			ex := newSignedTestExchange(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				requests.Add(1)
+				if available.Load() {
+					_, _ = w.Write([]byte(`{"listenKey":"issued"}`))
+					return
+				}
+				w.WriteHeader(http.StatusTooManyRequests)
+				_, _ = w.Write([]byte(`{"code":429,"msg":"too many requests"}`))
+			}))
+			for i := range 12 { // Includes two attempts at the one-hour cap.
+				delay := min(5*time.Second<<i, time.Hour)
+				_, err := ex.websocketListenKey(t.Context())
+				require.ErrorIs(t, err, errNoListenKey, "the refusal must identify the private key")
+				time.Sleep(delay - time.Millisecond)
+				_, err = ex.websocketListenKey(t.Context())
+				require.ErrorIs(t, err, errNoListenKey, "an early repair must report the unavailable key")
+				require.Equal(t, int64(i+1), requests.Load(), "each backoff window must allow just one request")
+				time.Sleep(time.Millisecond)
+			}
+			available.Store(true)
+			key, err := ex.websocketListenKey(t.Context())
+			require.NoError(t, err, "the next eligible repair must obtain the available key")
+			assert.Equal(t, "issued", key, "the repaired connection should receive its own key")
+			available.Store(false)
+			_, err = ex.websocketListenKey(t.Context())
+			require.ErrorIs(t, err, errNoListenKey, "another refused key must report the refusal")
+			time.Sleep(5 * time.Second)
+			available.Store(true)
+			_, err = ex.websocketListenKey(t.Context())
+			require.NoError(t, err, "a successful request must reset the backoff to the initial interval")
+		})
+	})
+}
+
 func TestWebsocketKeepsMarketDataWhenNoListenKeyCanBeMinted(t *testing.T) {
 	t.Parallel()
-	var publicSubscribed atomic.Int64
+	var publicSubscribed, privateSubscribed atomic.Int64
+	var keysAvailable atomic.Bool
 	var upgrader gws.Upgrader
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.Contains(r.URL.Path, "userDataStream") {
+			if keysAvailable.Load() {
+				_, _ = w.Write([]byte(`{"listenKey":"test-key"}`))
+				return
+			}
 			w.WriteHeader(http.StatusBadRequest)
 			_, _ = w.Write([]byte(`{"code":700003,"msg":"listen key limit reached"}`))
 			return
@@ -2403,6 +2484,8 @@ func TestWebsocketKeepsMarketDataWhenNoListenKeyCanBeMinted(t *testing.T) {
 				}
 				if !strings.Contains(req.Params[0], "@private.") {
 					publicSubscribed.Add(1)
+				} else if r.URL.Query().Get("listenKey") == "test-key" {
+					privateSubscribed.Add(1)
 				}
 				resp, err := json.Marshal(&WsSubscriptionResponse{ID: req.ID, Message: req.Params[0]})
 				if err != nil || c.WriteMessage(gws.TextMessage, resp) != nil {
@@ -2434,13 +2517,14 @@ func TestWebsocketKeepsMarketDataWhenNoListenKeyCanBeMinted(t *testing.T) {
 		}
 		assert.NoError(t, ex.Websocket.Disable(), "Disable should not error")
 	})
-	assert.ErrorIs(t, err, websocket.ErrSubscriptionFailure, "the private channels should be reported as not subscribed")
 	assert.ErrorIs(t, err, errNoListenKey, "the missing listen key should be named")
 	require.True(t, ex.Websocket.IsConnected(), "the websocket must stay connected for the market data")
 	public, err := ex.generatePublicSubscriptions(t.Context())
 	require.NoError(t, err, "generatePublicSubscriptions must not error")
 	assert.Equal(t, int64(len(public)), publicSubscribed.Load(), "every public channel should be subscribed")
-	assert.False(t, ex.Websocket.CanUseAuthenticatedEndpoints(), "the private channels should be left out of later connects")
+	keysAvailable.Store(true)
+	require.Eventually(t, func() bool { return privateSubscribed.Load() > 0 }, 30*time.Second, 10*time.Millisecond, "the private route must subscribe once a key becomes available")
+	assert.Equal(t, int64(len(public)), publicSubscribed.Load(), "private recovery should preserve public subscriptions")
 }
 
 // TestGetAnnouncementsReportsRejectedParameters reports the error MEXC answers a rejected parameter with. A language it
@@ -2518,9 +2602,102 @@ func TestWsHandleData(t *testing.T) {
 // accepted channel is removed, the refused one stays subscribed, and the caller sees ErrSubscriptionFailure.
 func TestHandleSubscription(t *testing.T) {
 	t.Parallel()
+	t.Run("a missing wallet acknowledgement preserves the live fills subscription", func(t *testing.T) {
+		t.Parallel()
+		ex := newSignedTestExchange(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"listenKey":"key"}`))
+		}))
+		ex.Name = t.Name()
+		ex.API.AuthenticatedWebsocketSupport = true
+		ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+		ex.Features.Subscriptions = subscription.List{
+			{Channel: subscription.MyTradesChannel, Asset: asset.Spot, Enabled: true, Authenticated: true},
+			{Channel: subscription.MyAccountChannel, Asset: asset.Spot, Enabled: true, Authenticated: true},
+		}
+		raw := wsPushFrame(t, "spot@"+channelPrivateDealsV3, 1736409765052, &mexc_proto_types.PrivateDealsV3Api{
+			Price: "100", Quantity: "1", TradeId: "fill-1", OrderId: "order-1", Time: 1736409765051,
+		})
+		var mu sync.Mutex
+		var walletRequests int
+		var fillSubscribers []*gws.Conn
+		server := httptest.NewServer(mockws.CurryWsMockUpgrader(t, func(_ testing.TB, data []byte, conn *gws.Conn) error {
+			var req WsSubscriptionPayload
+			if err := json.Unmarshal(data, &req); err != nil {
+				return err
+			}
+			if req.Method != "SUBSCRIPTION" {
+				return nil
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			switch req.Params[0] {
+			case "spot@" + channelPrivateDealsV3:
+				fillSubscribers = append(fillSubscribers, conn)
+			case "spot@" + channelAccountV3:
+				walletRequests++
+				if walletRequests == 1 {
+					return nil // Withhold the first wallet acknowledgement after accepting the fills.
+				}
+				for _, peer := range fillSubscribers {
+					if err := peer.WriteMessage(gws.BinaryMessage, raw); err != nil {
+						return err
+					}
+				}
+			}
+			return conn.WriteJSON(WsSubscriptionResponse{ID: req.ID, Message: req.Params[0]})
+		}))
+		t.Cleanup(server.Close)
+		require.NoError(t, ex.Websocket.SetAllConnectionURLs("ws"+strings.TrimPrefix(server.URL, "http")), "the manager must use the local venue")
+		t.Cleanup(func() {
+			assert.NoError(t, ex.Websocket.Disable(), "cleanup should stop connection retries")
+			if ex.Websocket.IsConnected() {
+				assert.NoError(t, ex.Websocket.Shutdown(), "cleanup should release the sockets")
+			}
+		})
+		require.ErrorIs(t, ex.Websocket.Connect(t.Context()), websocket.ErrSignatureTimeout, "the missing wallet acknowledgement must time out")
+		require.NoError(t, ex.Websocket.FlushChannels(t.Context()), "a refresh must subscribe the missing wallet")
+		mu.Lock()
+		assert.Len(t, fillSubscribers, 1, "only the first socket should receive private fills")
+		assert.Equal(t, 2, walletRequests, "the wallet should be retried once")
+		mu.Unlock()
+		timeout := time.After(5 * time.Second)
+		for {
+			select {
+			case payload := <-ex.Websocket.DataHandler.C:
+				if fills, ok := payload.Data.([]fill.Data); ok {
+					require.Len(t, fills, 1, "the consumer must receive one fill")
+					assert.Equal(t, "fill-1", fills[0].ID, "the fill should retain its exchange ID")
+					return
+				}
+			case <-timeout:
+				require.FailNow(t, "the fill must reach the consumer after the refresh")
+			}
+		}
+	})
+	t.Run("a malformed unsubscribe acknowledgement preserves earlier outcomes", func(t *testing.T) {
+		t.Parallel()
+		ex := newSignedTestExchange(t, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+		orders := &subscription.Subscription{Channel: channelPrivateOrdersAPI, QualifiedChannel: "spot@" + channelPrivateOrdersAPI}
+		fills := &subscription.Subscription{Channel: channelPrivateDealsV3, QualifiedChannel: "spot@" + channelPrivateDealsV3}
+		wallet := &subscription.Subscription{Channel: channelAccountV3, QualifiedChannel: "spot@" + channelAccountV3}
+		conn := &subscriptionTestConn{replies: map[string]string{
+			orders.QualifiedChannel: `{"code":1,"msg":"rejected"}`,
+			fills.QualifiedChannel:  `{"code":0,"msg":"` + fills.QualifiedChannel + `"}`,
+			wallet.QualifiedChannel: `{`,
+		}}
+		subs := subscription.List{orders, fills, wallet}
+		require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, subs...), "all three channels must start subscribed")
+		err := ex.handleSubscription(t.Context(), conn, "UNSUBSCRIPTION", subs)
+		assert.ErrorIs(t, err, websocket.ErrSubscriptionFailure, "the first rejection should still be reported")
+		decodeErr := json.Unmarshal([]byte(conn.replies[wallet.QualifiedChannel]), new(WsSubscriptionResponse))
+		require.Error(t, decodeErr, "the truncated reply must not decode")
+		assert.ErrorContains(t, err, decodeErr.Error(), "the decoding failure should also be reported")
+		assert.ElementsMatch(t, subscription.List{orders, wallet}, ex.Websocket.GetSubscriptions(), "only the confirmed unsubscription should be removed")
+	})
 	for _, tc := range []struct{ name, reply string }{
 		{"non-zero code", `{"code":1,"msg":"rejected"}`},
 		{"zero code without channel echo", `{"code":0,"msg":"Not Unsubscribed successfully!"}`},
+		{"null reply", `null`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

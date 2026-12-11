@@ -294,7 +294,7 @@ func TestGetFuturesPrivateSubscription(t *testing.T) {
 			sub := &subscription.Subscription{Key: "orders.*", QualifiedChannel: "orders.*", Asset: tc.asset, Channel: subscription.MyOrdersChannel, Authenticated: true}
 			sub.SetKey(wsSubscriptionKey{ExactKey: &subscription.ExactKey{Subscription: sub}, connection: conn})
 			require.NoError(t, h.Websocket.AddSubscriptions(conn, sub), "pending subscription must enter setup store")
-			assert.Empty(t, conn.Subscriptions().List(), "local store should still await full batch completion")
+			assert.Same(t, sub, conn.Subscriptions().Get(sub), "the socket should own its pending wildcard before batch completion")
 			assert.Same(t, sub, h.getFuturesPrivateSubscription(conn, "orders.BTC-USD"), "early notification should resolve its own setup wildcard")
 			assert.Same(t, sub, h.getFuturesPrivateSubscription(conn, "orders.*"), "exact topic should resolve its own setup")
 			require.NoError(t, h.wsHandleData(t.Context(), conn, []byte(`{"op":"notify","topic":"orders.BTC-USD","contract_code":"BTC-USD","direction":"buy","order_price_type":"limit","status":6,"order_id":1,"volume":2,"trade_volume":1}`)), "notification must dispatch before the batch finishes")

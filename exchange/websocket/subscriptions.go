@@ -16,7 +16,9 @@ var (
 	ErrSubscriptionFailure = errors.New("subscription failure")
 	// ErrSubscriptionPartial reports degraded multi-connection generation. Returned
 	// subscriptions must remain complete for removals because refresh treats the list as authoritative.
-	ErrSubscriptionPartial     = errors.New("partial subscription generation")
+	ErrSubscriptionPartial = errors.New("partial subscription generation")
+	// ErrSubscriptionDeferred requests another preparation and generation pass for a managed setup.
+	ErrSubscriptionDeferred    = fmt.Errorf("%w: subscriptions awaiting preparation", ErrSubscriptionPartial)
 	ErrSubscriptionsNotAdded   = errors.New("subscriptions not added")
 	ErrSubscriptionsNotRemoved = errors.New("subscriptions not removed")
 )
@@ -25,6 +27,7 @@ var (
 var (
 	errSubscriptionsExceedsLimit = errors.New("subscriptions exceeds limit")
 	errConnectionNotFound        = errors.New("connection not found")
+	errUpgradeRefused            = errors.New("websocket upgrade refused")
 )
 
 // UnsubscribeChannels unsubscribes from a list of websocket channel
@@ -41,7 +44,7 @@ func (m *Manager) UnsubscribeChannels(ctx context.Context, conn Connection, chan
 		if !ok {
 			return fmt.Errorf("%w: %q", errConnectionNotFound, conn.GetURL())
 		}
-		return m.unsubscribe(ws.subscriptions, channels, func(channels subscription.List) error {
+		return m.unsubscribe(conn.Subscriptions(), channels, func(channels subscription.List) error {
 			return ws.setup.Unsubscriber(ctx, conn, channels)
 		})
 	}
@@ -145,6 +148,9 @@ func (m *Manager) AddSubscriptions(conn Connection, subs ...*subscription.Subscr
 	if m == nil {
 		return fmt.Errorf("%w: AddSubscriptions called on nil Websocket", common.ErrNilPointer)
 	}
+	if managed, err := m.updateManagedSubscriptions(conn, subscription.SubscribingState, subs); managed {
+		return err
+	}
 	subscriptionStore := m.initSubscriptionStore(conn)
 	var errs error
 	for _, s := range subs {
@@ -165,6 +171,9 @@ func (m *Manager) AddSuccessfulSubscriptions(conn Connection, subs ...*subscript
 	if m == nil {
 		return fmt.Errorf("%w: AddSuccessfulSubscriptions called on nil Websocket", common.ErrNilPointer)
 	}
+	if managed, err := m.updateManagedSubscriptions(conn, subscription.SubscribedState, subs); managed {
+		return err
+	}
 	subscriptionStore := m.initSubscriptionStore(conn)
 
 	var errs error
@@ -184,6 +193,9 @@ func (m *Manager) RemoveSubscriptions(conn Connection, subs ...*subscription.Sub
 	if m == nil {
 		return fmt.Errorf("%w: RemoveSubscriptions called on nil Websocket", common.ErrNilPointer)
 	}
+	if managed, err := m.updateManagedSubscriptions(conn, subscription.UnsubscribedState, subs); managed {
+		return err
+	}
 	subscriptionStore := m.subscriptionStore(conn)
 
 	if subscriptionStore == nil {
@@ -200,6 +212,69 @@ func (m *Manager) RemoveSubscriptions(conn Connection, subs ...*subscription.Sub
 		}
 	}
 	return errs
+}
+
+// updateManagedSubscriptions records acknowledgements in both stores under the registration lock.
+// A callback finishing after its socket is retired cannot modify a replacement or the legacy store.
+func (m *Manager) updateManagedSubscriptions(conn Connection, state subscription.State, subs subscription.List) (managed bool, err error) {
+	if conn == nil || !m.useMultiConnectionManagement {
+		return false, nil
+	}
+	ws, tracked := m.managedWebsocket(conn)
+	if !tracked {
+		if c, ok := conn.(*connection); ok && c != nil && c.cancel != nil {
+			return true, errConnectionNotFound
+		}
+		return false, nil
+	}
+
+	owner := conn.Subscriptions()
+	if err := common.NilGuard(owner); err != nil {
+		return true, fmt.Errorf("websocket connection %w", err)
+	}
+	m.connectionManagerMu.Lock()
+	defer m.connectionManagerMu.Unlock()
+	if m.connections[conn] != ws {
+		return true, errConnectionNotFound
+	}
+	if ws.subscriptions == nil {
+		if state == subscription.UnsubscribedState {
+			return true, fmt.Errorf("%w: websocket subscriptions", common.ErrNilPointer)
+		}
+		ws.subscriptions = subscription.NewStore()
+	}
+	var errs error
+	for _, s := range subs {
+		if s == nil {
+			errs = common.AppendError(errs, fmt.Errorf("%w: subscription", common.ErrNilPointer))
+			continue
+		}
+		if state == subscription.UnsubscribedState {
+			// The acknowledgement may carry an equivalent key. Only the owning socket can remove the held instance.
+			held := owner.Get(s)
+			if held == nil || ws.subscriptions.Get(s) != held {
+				errs = common.AppendError(errs, fmt.Errorf("%w: %s", subscription.ErrNotFound, s))
+				continue
+			}
+			errs = common.AppendError(errs, owner.Remove(held))
+			errs = common.AppendError(errs, ws.subscriptions.Remove(held))
+			s = held
+		} else if err := ws.subscriptions.Add(s); err != nil {
+			errs = common.AppendError(errs, err)
+			if owner.Get(s) != s {
+				continue
+			}
+		} else if err := owner.Add(s); err != nil {
+			errs = common.AppendError(errs, common.AppendError(err, ws.subscriptions.Remove(s)))
+			continue
+		}
+		if state != subscription.SubscribingState || s.State() == subscription.InactiveState {
+			if err := s.SetState(state); err != nil {
+				errs = common.AppendError(errs, fmt.Errorf("%w: %s", err, s))
+			}
+		}
+	}
+	return true, errs
 }
 
 // GetSubscription returns a subscription at the key provided
@@ -314,25 +389,19 @@ func (m *Manager) flushChannels(ctx context.Context) error {
 		return fmt.Errorf("%s %w", m.exchangeName, ErrNotConnected)
 	}
 
-	// If the exchange does not support subscribing and or unsubscribing the full connection needs to be flushed to
-	// maintain consistency.
-	if !m.features.Subscribe || !m.features.Unsubscribe {
-		if err := m.shutdown(); err != nil {
-			return err
-		}
-		return m.connect(ctx)
-	}
-
 	if !m.useMultiConnectionManagement {
+		if !m.features.Subscribe || !m.features.Unsubscribe {
+			if err := m.shutdown(); err != nil {
+				return err
+			}
+			return m.connect(ctx)
+		}
 		newSubs, err := m.GenerateSubs(ctx)
 		if err != nil {
 			return err
 		}
 		return m.updateChannelSubscriptions(ctx, m.subscriptions, newSubs)
 	}
-
-	// A flush can connect a setup that a reconnect left without connections after an outage
-	defer m.reportConnectionsRestored(ctx)
 
 	var subscriptionError error
 	for _, ws := range m.snapshotConnectionManager() {
@@ -341,10 +410,13 @@ func (m *Manager) flushChannels(ctx context.Context) error {
 		}
 
 		newSubs, err := ws.setup.GenerateSubscriptions(ctx)
-		var fatalErr error
-		subscriptionError, fatalErr = collectSubscriptionGenerationError(subscriptionError, err)
-		if fatalErr != nil {
-			return fatalErr
+		deferred := errors.Is(err, ErrSubscriptionDeferred)
+		ws.retry = ws.retry || deferred
+		if err != nil {
+			subscriptionError = common.AppendError(subscriptionError, fmt.Errorf("[%s]: %w", ws.setup.URL, err))
+			if !errors.Is(err, ErrSubscriptionPartial) {
+				continue
+			}
 		}
 
 		// Case if there is nothing to unsubscribe from and the connection is nil
@@ -352,21 +424,17 @@ func (m *Manager) flushChannels(ctx context.Context) error {
 			continue
 		}
 
-		if err := m.scaleConnectionsToSubscriptions(ctx, ws, newSubs); err != nil {
-			return err
+		recovering := ws.matchLostSubscriptions(newSubs)
+		scaleErr := m.scaleConnectionsToSubscriptions(ctx, ws, newSubs)
+		m.reportConnectionsRestored(ctx, ws, recovering, err != nil)
+		if scaleErr != nil {
+			ws.retry = ws.retry || errors.Is(scaleErr, common.ErrFatal)
+			subscriptionError = common.AppendError(subscriptionError, fmt.Errorf("[%s]: %w", ws.setup.URL, scaleErr))
+			continue
 		}
+		ws.retry = deferred // A successful refresh can complete a pending recovery before the next monitor cycle.
 	}
 	return subscriptionError
-}
-
-func collectSubscriptionGenerationError(subscriptionError, generationError error) (updatedSubscriptionError, fatalError error) {
-	if generationError == nil {
-		return subscriptionError, nil
-	}
-	if errors.Is(generationError, ErrSubscriptionPartial) {
-		return common.AppendError(subscriptionError, generationError), nil
-	}
-	return subscriptionError, generationError
 }
 
 // updateChannelSubscriptions subscribes or unsubscribes from channels and checks that the correct number of channels
@@ -394,26 +462,6 @@ func (m *Manager) updateChannelSubscriptions(ctx context.Context, store *subscri
 	return nil
 }
 
-// applyTrackedSubscriptions records tracked subscriptions in both manager-level and connection-level stores for the provided connection.
-func (m *Manager) applyTrackedSubscriptions(conn Connection, tracked subscription.List) error {
-	if len(tracked) == 0 {
-		return nil
-	}
-	if err := m.AddSuccessfulSubscriptions(conn, tracked...); err != nil {
-		return err
-	}
-	store := conn.Subscriptions()
-	if err := common.NilGuard(store); err != nil {
-		return fmt.Errorf("websocket connection %w", err)
-	}
-	for _, sub := range tracked {
-		if err := store.Add(sub); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 // absorbTrackedSubscriptions asks each managed connection whether a subset of subs can be logically tracked on that existing connection.
 // It applies tracked subscriptions to manager and connection stores and returns the remaining subscriptions that still need outbound subscribe traffic/new capacity plus the list that were tracked.
 func (m *Manager) absorbTrackedSubscriptions(ctx context.Context, ws *websocket, subs subscription.List) (remaining, tracked subscription.List, err error) {
@@ -432,10 +480,10 @@ func (m *Manager) absorbTrackedSubscriptions(ctx context.Context, ws *websocket,
 		if err != nil {
 			return nil, nil, err
 		}
-		if err := m.applyTrackedSubscriptions(conn, connTracked); err != nil {
-			return nil, nil, err
-		}
 		if len(connTracked) != 0 {
+			if err := m.AddSuccessfulSubscriptions(conn, connTracked...); err != nil {
+				return nil, nil, err
+			}
 			tracked = append(tracked, connTracked...)
 		}
 		remaining = connRemaining
@@ -467,6 +515,18 @@ func (m *Manager) scaleConnectionsToSubscriptions(ctx context.Context, ws *webso
 		return err
 	}
 	subs, unsubs := ws.subscriptions.Diff(incoming)
+	if !m.features.Unsubscribe && len(unsubs) > 0 {
+		for _, conn := range m.snapshotManagedConnections(ws) {
+			if len(conn.Subscriptions().Contained(unsubs)) == 0 {
+				continue
+			}
+			if _, err := m.retireConnection(ws, conn); err != nil {
+				log.Warnf(log.WebsocketMgr, "%s websocket: closing connection for subscription refresh: %v", m.exchangeName, err)
+			}
+		}
+		// Recreate still-wanted subscriptions that shared a socket with a removed one.
+		subs, unsubs = ws.subscriptions.Diff(incoming)
+	}
 	if len(unsubs) != 0 {
 		currentUnsubs := slices.Clone(unsubs)
 		// Unsubscribe first to free up capacity on existing connections
@@ -494,6 +554,11 @@ func (m *Manager) scaleConnectionsToSubscriptions(ctx context.Context, ws *webso
 		}
 	}
 	if len(subs) != 0 {
+		if ws.repackPending {
+			if repacked, err := m.repackStaticConnections(ctx, ws, incoming); repacked {
+				return err
+			}
+		}
 		// First, absorb subscriptions that should be tracked on existing
 		// connections (e.g. OKX spot/margin equivalents) before the
 		// generic capacity-based routing can misplace them.
@@ -502,30 +567,45 @@ func (m *Manager) scaleConnectionsToSubscriptions(ctx context.Context, ws *webso
 			return err
 		}
 
-		// Subscribe to existing connections to use up existing capacity
-		for _, conn := range m.snapshotManagedConnections(ws) {
-			leftOver, err := m.subscribeToConnection(ctx, conn, currentSubs)
-			if err != nil {
-				return err
-			}
-			currentSubs = leftOver
-			if len(currentSubs) == 0 {
-				break
+		if m.features.Subscribe {
+			// Subscribe to existing connections to use up existing capacity
+			for _, conn := range m.snapshotManagedConnections(ws) {
+				leftOver, err := m.subscribeToConnection(ctx, conn, currentSubs)
+				if err != nil {
+					return err
+				}
+				currentSubs = leftOver
+				if len(currentSubs) == 0 {
+					break
+				}
 			}
 		}
 
 		// Spawn new connections if there are still subscriptions left to process
+		var errs error
 		for _, batch := range common.Batch(currentSubs, m.maxSubscriptions(ws)) {
 			toConnect, err := m.absorbTrackableSubscriptionsAndValidate(ctx, ws, batch)
 			if err != nil {
-				return err
+				return common.AppendError(errs, err)
 			}
 			if len(toConnect) == 0 {
 				continue
 			}
-			if err := m.createConnectAndSubscribe(ctx, ws, toConnect); err != nil {
-				return err
+			if err := m.createConnectAndSubscribe(ctx, ws, toConnect, m.features.Subscribe); err != nil {
+				if !m.features.Subscribe && errs == nil && ctx.Err() == nil && errors.Is(err, errUpgradeRefused) {
+					if repacked, packErr := m.repackStaticConnections(ctx, ws, incoming); repacked {
+						return packErr
+					}
+				}
+				errs = common.AppendError(errs, err)
+				// Without subscribe support a refresh stands in for a reconnect, which carries on past a refused batch
+				if m.features.Subscribe || errors.Is(err, common.ErrFatal) {
+					return errs
+				}
 			}
+		}
+		if errs != nil {
+			return errs
 		}
 
 		if missing := ws.subscriptions.Missing(subs); len(missing) > 0 {
@@ -533,43 +613,92 @@ func (m *Manager) scaleConnectionsToSubscriptions(ctx context.Context, ws *webso
 		}
 	}
 
-	// Clean up any connections that have no subscriptions left to reduce resource usage
+	ws.repackPending = false
+	m.closeEmptyConnections(ws)
+	return nil
+}
+
+// repackStaticConnections tries a denser layout when the venue refuses an extra socket.
+// Release one slot to test the replacement. The other underfilled sockets keep serving
+// until it has connected and authenticated. Full sockets and empty request routes stay live.
+func (m *Manager) repackStaticConnections(ctx context.Context, ws *websocket, desired subscription.List) (bool, error) {
+	limit := m.maxSubscriptions(ws)
+	var retiring subscription.List
+	var underfilled []Connection
+	for _, conn := range m.snapshotManagedConnections(ws) {
+		held := conn.Subscriptions().List()
+		if len(held) == 0 || (limit > 0 && len(held) >= limit) {
+			continue
+		}
+		underfilled = append(underfilled, conn)
+		retiring = append(retiring, held...)
+	}
+	// A subscriber can stop at the first acknowledgement that doesn't come, so the live channels go first.
+	pending := slices.Concat(retiring, ws.subscriptions.Missing(desired))
+	slots := len(underfilled)
+	if ws.repackPending {
+		slots++ // The previous attempt already released one slot.
+	}
+	if len(underfilled) == 0 || (limit > 0 && (len(pending)-1)/slots >= limit) {
+		ws.repackPending = false
+		return false, nil
+	}
+	peers := underfilled
+	if !ws.repackPending {
+		ws.repackPending = true
+		if _, err := m.retireConnection(ws, underfilled[0]); err != nil {
+			return true, fmt.Errorf("%w: %w", common.ErrFatal, err)
+		}
+		peers = underfilled[1:]
+	}
+	var errs error
+	for _, batch := range common.Batch(pending, limit) {
+		err := m.createConnectAndSubscribe(ctx, ws, batch, false, peers...)
+		peers = nil
+		if err != nil {
+			errs = common.AppendError(errs, err)
+			if errors.Is(err, common.ErrFatal) {
+				return true, errs
+			}
+		}
+		ws.repackPending = false
+	}
+	// The monitor retries what the retired sockets carried when their replacement could not take it over.
+	ws.retry = ws.retry || len(ws.subscriptions.Missing(retiring)) > 0
+	return true, errs
+}
+
+// closeEmptyConnections removes empty sockets from this setup and closes their transports.
+func (m *Manager) closeEmptyConnections(ws *websocket) {
 	connections := m.snapshotManagedConnections(ws)
-	clean := make([]Connection, 0, len(connections))
-	stale := make([]Connection, 0, len(connections))
+	if len(connections) == 0 {
+		return
+	}
+	stores := make(map[Connection]*subscription.Store, len(connections))
 	for _, conn := range connections {
-		if conn.Subscriptions().Len() != 0 {
-			clean = append(clean, conn)
-			continue
-		}
-		stale = append(stale, conn)
+		stores[conn] = conn.Subscriptions()
 	}
-	if len(stale) == 0 {
-		return nil
-	}
-	staleSet := make(map[Connection]struct{}, len(stale))
-	for _, conn := range stale {
-		staleSet[conn] = struct{}{}
-	}
+
+	// Check ownership under the same lock as acknowledgements. A socket can gain a
+	// subscription while another connection is returning its store.
+	var stale []Connection
 	m.connectionManagerMu.Lock()
-	for _, conn := range stale {
-		delete(m.connections, conn)
-	}
-	clean = clean[:0]
-	for _, conn := range ws.connections {
-		if _, ok := staleSet[conn]; ok {
-			continue
+	ws.connections = slices.DeleteFunc(ws.connections, func(conn Connection) bool {
+		store, inspected := stores[conn]
+		if !inspected || store.Len() != 0 {
+			return false
 		}
-		clean = append(clean, conn)
-	}
-	ws.connections = clean
+		delete(m.connections, conn)
+		stale = append(stale, conn)
+		return true
+	})
 	m.connectionManagerMu.Unlock()
+
 	for _, conn := range stale {
 		if err := conn.Shutdown(); err != nil {
 			log.Warnf(log.WebsocketMgr, "%v websocket: failed to shutdown connection: %v", m.exchangeName, err)
 		}
 	}
-	return nil
 }
 
 // ResubscribeFromConnection unsubscribes and resubscribes to a subscription on a connection
@@ -612,11 +741,28 @@ func (m *Manager) unsubscribeFromConnection(ctx context.Context, conn Connection
 
 	managerStore := m.subscriptionStore(conn)
 	held := managerStore.Contained(remove)
-	if err := m.UnsubscribeChannels(ctx, conn, remove); err != nil {
+	ws, managed := m.managedWebsocket(conn)
+	var missing subscription.List
+	if managed {
+		missing = store.Missing(subs)
+	}
+	err := m.UnsubscribeChannels(ctx, conn, remove)
+	if managed {
+		m.connectionManagerMu.Lock()
+		defer m.connectionManagerMu.Unlock()
+		if m.connections[conn] != ws {
+			return nil, common.AppendError(err, errConnectionNotFound)
+		}
+		// A managed acknowledgement may have released ownership before the unsubscriber returned.
+		held = store.Contained(held)
+		remove = store.Contained(remove)
+	} else {
+		missing = store.Missing(subs)
+	}
+	if err != nil {
 		return nil, common.AppendError(err, releaseConnectionSubscriptions(store, managerStore, held))
 	}
 
-	missing := store.Missing(subs)
 	for _, r := range remove {
 		if err := store.Remove(r); err != nil {
 			return nil, err
@@ -655,7 +801,18 @@ func (m *Manager) subscribeToConnection(ctx context.Context, conn Connection, su
 	if err != nil {
 		return nil, err
 	}
-	if err := m.SubscribeToChannels(ctx, conn, toSubscribe); err != nil {
+	err = m.SubscribeToChannels(ctx, conn, toSubscribe)
+	if ws != nil {
+		m.connectionManagerMu.Lock()
+		defer m.connectionManagerMu.Unlock()
+		if m.connections[conn] != ws {
+			return nil, common.AppendError(err, errConnectionNotFound)
+		}
+		// Managed acknowledgements already recorded their accepted subscriptions.
+		pending = store.Missing(pending)
+		toSubscribe = store.Missing(toSubscribe)
+	}
+	if err != nil {
 		return nil, common.AppendError(err, recordConnectionSubscriptions(store, managerStore, pending))
 	}
 

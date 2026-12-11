@@ -6,6 +6,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
 )
 
@@ -39,6 +40,9 @@ func TestOptionSubscribe(t *testing.T) {
 
 	err = e.OptionsSubscribe(t.Context(), &FixtureConnection{}, subs)
 	require.NoError(t, err, "OptionsSubscribe must not error")
+	for _, s := range subs {
+		assert.Equalf(t, subscription.SubscribedState, s.State(), "%s should be subscribed once sent", s)
+	}
 }
 
 func TestOptionsUnsubscribe(t *testing.T) {
