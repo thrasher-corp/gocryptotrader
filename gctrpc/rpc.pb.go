@@ -1158,6 +1158,7 @@ type TickerResponse struct {
 	BidPeriod                  float64                `protobuf:"fixed64,28,opt,name=bid_period,json=bidPeriod,proto3" json:"bid_period,omitempty"`
 	AskPeriod                  float64                `protobuf:"fixed64,29,opt,name=ask_period,json=askPeriod,proto3" json:"ask_period,omitempty"`
 	FlashReturnRateAmount      float64                `protobuf:"fixed64,30,opt,name=flash_return_rate_amount,json=flashReturnRateAmount,proto3" json:"flash_return_rate_amount,omitempty"`
+	PreviousClose              float64                `protobuf:"fixed64,31,opt,name=previous_close,json=previousClose,proto3" json:"previous_close,omitempty"`
 	unknownFields              protoimpl.UnknownFields
 	sizeCache                  protoimpl.SizeCache
 }
@@ -1391,6 +1392,13 @@ func (x *TickerResponse) GetAskPeriod() float64 {
 func (x *TickerResponse) GetFlashReturnRateAmount() float64 {
 	if x != nil {
 		return x.FlashReturnRateAmount
+	}
+	return 0
+}
+
+func (x *TickerResponse) GetPreviousClose() float64 {
+	if x != nil {
+		return x.PreviousClose
 	}
 	return 0
 }
@@ -14776,7 +14784,7 @@ const file_rpc_proto_rawDesc = "" +
 	"\fCurrencyPair\x12\x1c\n" +
 	"\tdelimiter\x18\x01 \x01(\tR\tdelimiter\x12\x12\n" +
 	"\x04base\x18\x02 \x01(\tR\x04base\x12\x14\n" +
-	"\x05quote\x18\x03 \x01(\tR\x05quote\"\xde\a\n" +
+	"\x05quote\x18\x03 \x01(\tR\x05quote\"\x85\b\n" +
 	"\x0eTickerResponse\x12(\n" +
 	"\x04pair\x18\x01 \x01(\v2\x14.gctrpc.CurrencyPairR\x04pair\x12!\n" +
 	"\flast_updated\x18\x02 \x01(\x03R\vlastUpdated\x12#\n" +
@@ -14813,7 +14821,8 @@ const file_rpc_proto_rawDesc = "" +
 	"bid_period\x18\x1c \x01(\x01R\tbidPeriod\x12\x1d\n" +
 	"\n" +
 	"ask_period\x18\x1d \x01(\x01R\taskPeriod\x127\n" +
-	"\x18flash_return_rate_amount\x18\x1e \x01(\x01R\x15flashReturnRateAmountJ\x04\b\n" +
+	"\x18flash_return_rate_amount\x18\x1e \x01(\x01R\x15flashReturnRateAmount\x12%\n" +
+	"\x0eprevious_close\x18\x1f \x01(\x01R\rpreviousCloseJ\x04\b\n" +
 	"\x10\vR\tprice_ath\"\x13\n" +
 	"\x11GetTickersRequest\"W\n" +
 	"\aTickers\x12\x1a\n" +

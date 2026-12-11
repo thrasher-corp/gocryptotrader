@@ -213,18 +213,18 @@ func (e *Exchange) UpdateTicker(ctx context.Context, p currency.Pair, assetType 
 				return nil, err
 			}
 			err = ticker.ProcessTicker(&ticker.Price{
-				Last:         tick[y].LastPrice,
-				High:         tick[y].HighPrice,
-				Low:          tick[y].LowPrice,
-				Bid:          tick[y].BidPrice,
-				Ask:          tick[y].AskPrice,
-				BaseVolume:   tick[y].Volume,
-				QuoteVolume:  tick[y].QuoteVolume,
-				Open:         tick[y].OpenPrice,
-				Close:        tick[y].PrevClosePrice,
-				Pair:         cp,
-				ExchangeName: e.Name,
-				AssetType:    assetType,
+				Last:          tick[y].LastPrice,
+				High:          tick[y].HighPrice,
+				Low:           tick[y].LowPrice,
+				Bid:           tick[y].BidPrice,
+				Ask:           tick[y].AskPrice,
+				BaseVolume:    tick[y].Volume,
+				QuoteVolume:   tick[y].QuoteVolume,
+				Open:          tick[y].OpenPrice,
+				PreviousClose: tick[y].PrevClosePrice,
+				Pair:          cp,
+				ExchangeName:  e.Name,
+				AssetType:     assetType,
 			})
 			if err != nil {
 				return nil, err
@@ -248,18 +248,18 @@ func (e *Exchange) UpdateTickers(ctx context.Context, assetType asset.Item) erro
 				return err
 			}
 			err = ticker.ProcessTicker(&ticker.Price{
-				Last:         tick[y].LastPrice,
-				High:         tick[y].HighPrice,
-				Low:          tick[y].LowPrice,
-				Bid:          tick[y].BidPrice,
-				Ask:          tick[y].AskPrice,
-				BaseVolume:   tick[y].Volume,
-				QuoteVolume:  tick[y].QuoteVolume,
-				Open:         tick[y].OpenPrice,
-				Close:        tick[y].PrevClosePrice,
-				Pair:         cp,
-				ExchangeName: e.Name,
-				AssetType:    assetType,
+				Last:          tick[y].LastPrice,
+				High:          tick[y].HighPrice,
+				Low:           tick[y].LowPrice,
+				Bid:           tick[y].BidPrice,
+				Ask:           tick[y].AskPrice,
+				BaseVolume:    tick[y].Volume,
+				QuoteVolume:   tick[y].QuoteVolume,
+				Open:          tick[y].OpenPrice,
+				PreviousClose: tick[y].PrevClosePrice,
+				Pair:          cp,
+				ExchangeName:  e.Name,
+				AssetType:     assetType,
 			})
 			if err != nil {
 				return err
