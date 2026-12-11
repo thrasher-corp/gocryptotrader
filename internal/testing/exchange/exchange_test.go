@@ -1075,7 +1075,7 @@ func TestSetupWebsocket(t *testing.T) {
 				}
 			}
 		})
-		e.Base.Websocket.SetCanUseAuthenticatedEndpoints(true)
+		e.Base.Websocket.SetAuthenticatedWebsocketSupport(true)
 		t.Cleanup(func() { assert.NoError(t, e.Base.Websocket.Disable(), "Websocket disable should not error") })
 
 		SetupWebsocket(t, e)

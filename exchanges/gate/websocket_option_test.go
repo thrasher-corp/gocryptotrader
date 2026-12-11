@@ -252,7 +252,7 @@ func TestGenerateOptionsDefaultSubscriptions(t *testing.T) {
 		ex := new(Exchange)
 		ex.SetDefaults()
 		ex.API.AuthenticatedWebsocketSupport = true
-		ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+		ex.Websocket.SetAuthenticatedWebsocketSupport(true)
 
 		require.NoError(t, ex.CurrencyPairs.SetAssetEnabled(asset.Options, false), "SetAssetEnabled must not error")
 		got, err := ex.GenerateOptionsDefaultSubscriptions(t.Context())
@@ -265,7 +265,7 @@ func TestGenerateOptionsDefaultSubscriptions(t *testing.T) {
 	if !mockTests {
 		sharedtestvalues.SkipTestIfCredentialsUnset(t, ex)
 	}
-	ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+	ex.Websocket.SetAuthenticatedWebsocketSupport(true)
 	subs, err := ex.GenerateOptionsDefaultSubscriptions(t.Context())
 	require.NoError(t, err, "GenerateOptionsDefaultSubscriptions must not error")
 	var userChannels int

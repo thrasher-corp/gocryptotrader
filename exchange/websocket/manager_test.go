@@ -254,7 +254,14 @@ func cleanupManagerMonitors(t *testing.T, ws *Manager) {
 		return
 	}
 	ws.setEnabled(false)
-	err := ws.Shutdown()
+	shutdown := make(chan error, 1)
+	go func() { shutdown <- ws.Shutdown() }()
+	var err error
+	select {
+	case err = <-shutdown:
+	case <-time.After(5 * time.Second):
+		require.FailNow(t, "manager shutdown must finish during cleanup")
+	}
 	if err != nil {
 		if errors.Is(err, ErrNotConnected) || errors.Is(err, errAlreadyReconnecting) {
 			closeChanNoPanic(ws.ShutdownC)
@@ -753,9 +760,42 @@ func TestConnectionMessageErrors(t *testing.T) { //nolint:tparallel // top-level
 			require.ErrorIs(t, err, errDastardlyReason)
 		})
 
+		t.Run("support disabled while generating the initial subscriptions", func(t *testing.T) {
+			t.Parallel()
+			m := newConfiguredMultiManager(t, nil)
+			m.SetAuthenticatedWebsocketSupport(true)
+			setup := &ConnectionSetup{URL: mockURL, GenerateSubscriptions: func(context.Context) (subscription.List, error) {
+				m.SetAuthenticatedWebsocketSupport(false)
+				return testSubs, nil
+			}}
+			m.connectionManager = []*websocket{{setup: setup, subscriptions: subscription.NewStore()}}
+			require.ErrorIs(t, m.Connect(t.Context()), errFailedToAuthenticate, "Connect must report authentication disabled by generation")
+		})
+
+		t.Run("private-only mixed connection closes after failed authentication", func(t *testing.T) {
+			ws := newConfiguredMultiManager(t, nil)
+			private := &websocket{subscriptions: subscription.NewStore(), setup: &ConnectionSetup{URL: mockURL, Connector: dial, Handler: noopHandler, Authenticate: func(context.Context, Connection) error { return errDastardlyReason }, GenerateSubscriptions: func(context.Context) (subscription.List, error) {
+				return subscription.List{{Channel: "private", Authenticated: true}}, nil
+			}, Subscriber: func(context.Context, Connection, subscription.List) error {
+				assert.Fail(t, "empty subscriber should not run")
+				return nil
+			}}}
+			ws.connectionManager = []*websocket{private}
+			require.ErrorIs(t, ws.Connect(t.Context()), errFailedToAuthenticate, "private-only failure must be reported")
+			readersDone := make(chan struct{})
+			go func() { ws.Wg.Wait(); close(readersDone) }()
+			select {
+			case <-readersDone:
+			case <-time.After(10 * time.Second):
+				require.FailNow(t, "reader goroutines must exit")
+			}
+			assert.Empty(t, private.connections, "empty private socket should be removed")
+		})
+
 		t.Run("authenticate error", func(t *testing.T) {
 			ws := newConfiguredMultiManager(t, &ConnectionSetup{
-				URL: mockURL,
+				URL:           mockURL,
+				Authenticated: true,
 				Authenticate: func(context.Context, Connection) error {
 					return errDastardlyReason
 				},
@@ -769,6 +809,57 @@ func TestConnectionMessageErrors(t *testing.T) { //nolint:tparallel // top-level
 
 			err := ws.Connect(t.Context())
 			require.ErrorIs(t, err, errDastardlyReason)
+		})
+
+		t.Run("authentication failure preserves public connection", func(t *testing.T) {
+			ws := newConfiguredMultiManager(t, nil)
+			public := &websocket{subscriptions: subscription.NewStore(), setup: &ConnectionSetup{URL: mockURL, Connector: dial, Handler: noopHandler, SubscriptionsNotRequired: true}}
+			var privateConn *connection
+			private := &websocket{subscriptions: subscription.NewStore(), setup: &ConnectionSetup{URL: mockURL, Handler: noopHandler, SubscriptionsNotRequired: true, Authenticated: true, Authenticate: func(context.Context, Connection) error { return errDastardlyReason }, Connector: func(ctx context.Context, conn Connection) error {
+				privateConn, _ = conn.(*connection)
+				return dial(ctx, conn)
+			}}}
+			t.Cleanup(func() {
+				// A removed connection is unreachable from manager Shutdown if cleanup regresses.
+				if privateConn != nil && privateConn.IsConnected() {
+					assert.NoError(t, privateConn.Shutdown(), "leaked private connection should close")
+				}
+			})
+			ws.connectionManager = []*websocket{public, private}
+			err := ws.Connect(t.Context())
+			require.ErrorIs(t, err, errFailedToAuthenticate, "Connect must report failed authentication")
+			assert.True(t, ws.IsConnected(), "public connection should remain connected")
+			assert.False(t, ws.CanUseAuthenticatedEndpoints(), "private operations should be disabled")
+			require.Len(t, public.connections, 1, "public connection must remain tracked")
+			assert.Empty(t, private.connections, "failed private connection should be removed")
+			require.NotNil(t, privateConn, "private connection must be dialled")
+			require.False(t, privateConn.IsConnected(), "failed private connection must be closed")
+			require.NoError(t, public.connections[0].SendJSONMessage(t.Context(), request.Unset, map[string]string{"ping": "test"}), "public connection must remain usable")
+			require.NoError(t, ws.Shutdown(), "Shutdown must succeed")
+		})
+
+		t.Run("mixed connection retains public subscriptions after authentication failure", func(t *testing.T) {
+			ws := newConfiguredMultiManager(t, nil)
+			public := &subscription.Subscription{Channel: "public"}
+			private := &subscription.Subscription{Channel: "private", Authenticated: true}
+			setup := &ConnectionSetup{
+				URL: mockURL, Connector: dial, Handler: noopHandler,
+				Authenticate:          func(context.Context, Connection) error { return errDastardlyReason },
+				GenerateSubscriptions: func(context.Context) (subscription.List, error) { return subscription.List{public, private}, nil },
+				Subscriber: func(_ context.Context, conn Connection, subs subscription.List) error {
+					assert.Equal(t, subscription.List{public}, subs, "only public subscriptions should be sent")
+					return ws.AddSuccessfulSubscriptions(conn, subs...)
+				},
+			}
+			ws.connectionManager = []*websocket{{setup: setup, subscriptions: subscription.NewStore()}}
+			require.ErrorIs(t, ws.Connect(t.Context()), errFailedToAuthenticate, "authentication failure must be reported")
+			assert.True(t, ws.IsConnected(), "mixed connection should remain usable for public data")
+			assert.Same(t, public, ws.GetSubscription(public), "public subscription should remain stored")
+			assert.Nil(t, ws.GetSubscription(private), "private subscription should not be stored")
+			connections := ws.snapshotManagedConnections(ws.connectionManager[0])
+			require.Len(t, connections, 1, "mixed stream must retain its physical connection")
+			assert.Equal(t, subscription.List{public}, connections[0].Subscriptions().List(), "physical ownership should contain only the accepted public subscription")
+			require.NoError(t, ws.Shutdown(), "Shutdown must succeed")
 		})
 
 		t.Run("subscriber error", func(t *testing.T) {
@@ -944,6 +1035,14 @@ func TestCreateConnectAndSubscribe(t *testing.T) {
 	require.ErrorIs(t, err, common.ErrFatal, "must return fatal error when calling ws.setup.Connector")
 	assert.ErrorIs(t, err, errConnectionFault, "should return the correct error when calling ws.setup.Connector")
 
+	ws.setup.Authenticated = true
+	mgr.SetCanUseAuthenticatedEndpoints(true)
+	err = mgr.createConnectAndSubscribe(t.Context(), ws, subs)
+	require.ErrorIs(t, err, ErrNotConnected, "dial failure must remain a connection failure")
+	assert.NotErrorIs(t, err, errFailedToAuthenticate, "dial failure should not imply bad credentials")
+	assert.True(t, mgr.CanUseAuthenticatedEndpoints(), "dial failure should preserve authentication capability")
+	ws.setup.Authenticated = false
+
 	ws.setup.Connector = func(context.Context, Connection) error { return nil }
 	err = mgr.createConnectAndSubscribe(t.Context(), ws, subs)
 	require.ErrorIs(t, err, common.ErrFatal, "must return fatal error when not connected after a potential failed ws.setup.Connector call")
@@ -958,21 +1057,25 @@ func TestCreateConnectAndSubscribe(t *testing.T) {
 	ws.setup.Connector = func(ctx context.Context, conn Connection) error {
 		return conn.Dial(ctx, dialer, nil, nil)
 	}
+	ws.setup.Authenticated = true
 	ws.setup.Authenticate = func(context.Context, Connection) error { return errConnectionFault }
 	mgr.SetCanUseAuthenticatedEndpoints(true)
 
 	err = mgr.createConnectAndSubscribe(t.Context(), ws, subs)
-	require.ErrorIs(t, err, common.ErrFatal, "authenticate failure must be fatal")
+	require.NotErrorIs(t, err, common.ErrFatal, "authentication failure must allow healthy connections to survive")
 	assert.ErrorIs(t, err, errConnectionFault, "should wrap authentication failure reason")
 	assert.ErrorIs(t, err, errFailedToAuthenticate, "should wrap authentication failure")
-	require.Len(t, ws.connections, 1, "connection must be tracked by websocket")
-	require.Len(t, mgr.connections, 1, "websocket connection association must be tracked by manager")
-	require.Equal(t, mgr.connections[ws.connections[0]], ws, "manager connections map must track the websocket owner")
-	require.NoError(t, ws.connections[0].Shutdown())
-	delete(mgr.connections, ws.connections[0])
-	ws.connections = nil
-	mgr.Wg.Wait()
+	assert.Empty(t, ws.connections, "failed connection should be removed from websocket")
+	assert.Empty(t, mgr.connections, "failed connection should be removed from manager")
+	readersDone := make(chan struct{})
+	go func() { mgr.Wg.Wait(); close(readersDone) }()
+	select {
+	case <-readersDone:
+	case <-time.After(10 * time.Second):
+		require.FailNow(t, "reader goroutines must exit")
+	}
 
+	ws.setup.Authenticated = false
 	ws.setup.Authenticate = func(context.Context, Connection) error { return nil }
 	ws.setup.SubscriptionsNotRequired = true
 	err = mgr.createConnectAndSubscribe(t.Context(), ws, subs)
@@ -1043,6 +1146,45 @@ func TestCreateConnectAndSubscribe(t *testing.T) {
 	delete(mgr.connections, ws.connections[0])
 	ws.connections = nil
 	mgr.Wg.Wait()
+
+	for _, privateOnly := range []bool{false, true} {
+		t.Run(fmt.Sprintf("support disabled by connector/private=%t", privateOnly), func(t *testing.T) {
+			t.Parallel()
+			m := newHandDrivenRecoveryManager(t)
+			m.SetAuthenticatedWebsocketSupport(true)
+			var dialled *connection
+			setup := &ConnectionSetup{
+				URL:           "ws" + server.URL[len("http"):] + "/authentication-disabled",
+				Handler:       func(context.Context, Connection, []byte) error { return nil },
+				Authenticated: privateOnly,
+				Connector: func(ctx context.Context, conn Connection) error {
+					dialled, _ = conn.(*connection)
+					t.Cleanup(func() { _ = conn.Shutdown() })
+					m.SetAuthenticatedWebsocketSupport(false)
+					return conn.Dial(ctx, dialer, nil, nil)
+				},
+				Authenticate: func(context.Context, Connection) error { return nil },
+			}
+			ws := &websocket{setup: setup, subscriptions: subscription.NewStore()}
+			err := m.createConnectAndSubscribe(t.Context(), ws, subscription.List{{Channel: "orders", Authenticated: true}})
+			require.ErrorIs(t, err, errFailedToAuthenticate, "private subscription must fail when support is disabled during dial")
+			require.NotNil(t, dialled, "connector must receive a managed socket")
+			assert.False(t, dialled.IsConnected(), "refused socket should be closed")
+			m.connectionManagerMu.RLock()
+			assert.Empty(t, m.connections, "refused socket should not stay tracked")
+			m.connectionManagerMu.RUnlock()
+			resetManagerForNextConnectAttempt(t, m)
+		})
+	}
+
+	t.Run("disabled private connection does not dial", func(t *testing.T) {
+		t.Parallel()
+		manager := NewManager()
+		ws := &websocket{setup: &ConnectionSetup{Authenticated: true}}
+		err := manager.createConnectAndSubscribe(t.Context(), ws, nil)
+		assert.ErrorIs(t, err, errFailedToAuthenticate, "disabled authentication should prevent a private connection")
+		assert.Empty(t, manager.connections, "disabled authentication should not register a socket")
+	})
 
 	t.Run("connection subscription limit overrides manager limit", func(t *testing.T) {
 		t.Parallel()
@@ -1871,6 +2013,101 @@ func TestSetCanUseAuthenticatedEndpoints(t *testing.T) {
 	assert.False(t, ws.CanUseAuthenticatedEndpoints(), "CanUseAuthenticatedEndpoints should return false")
 	ws.SetCanUseAuthenticatedEndpoints(true)
 	assert.True(t, ws.CanUseAuthenticatedEndpoints(), "CanUseAuthenticatedEndpoints should return true")
+
+	t.Run("managed runtime denial", func(t *testing.T) {
+		t.Parallel()
+		m := NewManager()
+		m.useMultiConnectionManagement = true
+		m.SetAuthenticatedWebsocketSupport(true)
+		m.SetCanUseAuthenticatedEndpoints(false)
+		assert.False(t, m.CanUseAuthenticatedEndpoints(), "runtime denial should withdraw authenticated use")
+	})
+}
+
+func TestCanAttemptAuthentication(t *testing.T) {
+	t.Parallel()
+	for _, managed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("managed=%t", managed), func(t *testing.T) {
+			t.Parallel()
+			m := NewManager()
+			m.useMultiConnectionManagement = managed
+			m.SetAuthenticatedWebsocketSupport(true)
+			m.SetCanUseAuthenticatedEndpoints(false)
+			assert.Equal(t, managed, m.CanAttemptAuthentication(), "managed attempts should depend on configuration while legacy attempts retain runtime checks")
+			m.SetAuthenticatedWebsocketSupport(false)
+			assert.False(t, m.CanAttemptAuthentication(), "configured disable should prevent authentication attempts")
+		})
+	}
+}
+
+func TestUpdateAuthenticationStatus(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		pending []bool
+		ready   bool
+	}{
+		{name: "first setup awaiting a login", pending: []bool{true, false}},
+		{name: "last setup awaiting a login", pending: []bool{false, true}},
+		{name: "no setup awaiting a login", pending: []bool{false, false}, ready: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			m := NewManager()
+			m.useMultiConnectionManagement = true
+			m.SetAuthenticatedWebsocketSupport(true)
+			for _, pending := range tc.pending {
+				ws := &websocket{}
+				ws.retryAuthentication.Store(pending)
+				m.connectionManager = append(m.connectionManager, ws)
+			}
+			m.updateAuthenticationStatus()
+			assert.Equal(t, tc.ready, m.CanUseAuthenticatedEndpoints(), "authenticated use should wait for every setup's login")
+			m.SetAuthenticatedWebsocketSupport(false)
+			m.updateAuthenticationStatus()
+			m.SetAuthenticatedWebsocketSupport(true)
+			assert.Equal(t, tc.ready, m.CanUseAuthenticatedEndpoints(), "re-enabling support should not skip an outstanding login")
+		})
+	}
+}
+
+func TestCanGenerateAuthenticatedSubscriptions(t *testing.T) {
+	t.Parallel()
+	m := NewManager()
+	m.useMultiConnectionManagement = true
+	m.SetAuthenticatedWebsocketSupport(true)
+	m.authenticationPending.Store(true)
+	assert.True(t, m.CanGenerateAuthenticatedSubscriptions(), "pending login should retain configured subscription eligibility")
+	assert.False(t, m.CanUseAuthenticatedEndpoints(), "generation eligibility should not grant runtime access")
+	m.publicOnlyGeneration.Store(true)
+	assert.False(t, m.CanGenerateAuthenticatedSubscriptions(), "public fallback generation should exclude private subscriptions")
+	m.publicOnlyGeneration.Store(false)
+	m.authenticationPending.Store(false)
+	m.SetAuthenticatedWebsocketSupport(false)
+	m.SetCanUseAuthenticatedEndpoints(true)
+	assert.False(t, m.CanGenerateAuthenticatedSubscriptions(), "disabled configuration should override callback runtime state")
+	assert.False(t, m.CanUseAuthenticatedEndpoints(), "disabled configuration should prevent callback runtime access")
+
+	t.Run("single-connection runtime denial", func(t *testing.T) {
+		t.Parallel()
+		m := NewManager()
+		m.SetAuthenticatedWebsocketSupport(true)
+		m.SetCanUseAuthenticatedEndpoints(false)
+		assert.False(t, m.CanGenerateAuthenticatedSubscriptions(), "single-connection generation should follow a runtime denial")
+	})
+}
+
+func TestSetAuthenticatedWebsocketSupport(t *testing.T) {
+	t.Parallel()
+	m := NewManager()
+	m.SetAuthenticatedWebsocketSupport(true)
+	assert.True(t, m.CanUseAuthenticatedEndpoints(), "configured support should enable authentication")
+	m.SetCanUseAuthenticatedEndpoints(false)
+	assert.True(t, m.authenticatedWebsocketSupport.Load(), "failed login should preserve configured permission to retry")
+	assert.False(t, m.CanUseAuthenticatedEndpoints(), "failed login should remain visible in runtime status")
+	m.SetAuthenticatedWebsocketSupport(false)
+	assert.False(t, m.authenticatedWebsocketSupport.Load(), "credential validation should disable retries")
+	assert.False(t, m.CanUseAuthenticatedEndpoints(), "configured disable should disable runtime authentication")
 }
 
 // TestDial logic test
@@ -3579,48 +3816,78 @@ func TestShutdownLost(t *testing.T) {
 func TestCreateConnectAndSubscribeRecordsPartialSubscriptions(t *testing.T) {
 	t.Parallel()
 
-	mgr := NewManager()
-	mgr.useMultiConnectionManagement = true
-	server, dialer := mockws.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mockws.WsMockUpgrader(t, w, r, mockws.EchoHandler)
-	}))
+	for _, tc := range []struct {
+		name                string
+		authenticationFails bool
+	}{
+		{name: "public"},
+		{name: "authentication failure", authenticationFails: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			mgr := NewManager()
+			mgr.useMultiConnectionManagement = true
+			server, dialer := mockws.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mockws.WsMockUpgrader(t, w, r, mockws.EchoHandler)
+			}))
 
-	ws := &websocket{subscriptions: subscription.NewStore(), setup: &ConnectionSetup{
-		URL: "ws" + server.URL[len("http"):] + "/ws",
-		Connector: func(ctx context.Context, conn Connection) error {
-			return conn.Dial(ctx, dialer, nil, nil)
-		},
-		Subscriber: partialSubscriber(mgr),
-		Handler:    func(context.Context, Connection, []byte) error { return nil },
-	}}
-	t.Cleanup(func() { cleanupManagedConnectionReaders(t, mgr, ws) })
+			ws := &websocket{subscriptions: subscription.NewStore(), setup: &ConnectionSetup{
+				URL: "ws" + server.URL[len("http"):] + "/ws",
+				Connector: func(ctx context.Context, conn Connection) error {
+					return conn.Dial(ctx, dialer, nil, nil)
+				},
+				Subscriber: partialSubscriber(mgr),
+				Handler:    func(context.Context, Connection, []byte) error { return nil },
+			}}
+			if tc.authenticationFails {
+				mgr.SetAuthenticatedWebsocketSupport(true)
+				ws.setup.Authenticate = func(context.Context, Connection) error { return errConnectionFault }
+			}
+			t.Cleanup(func() { cleanupManagedConnectionReaders(t, mgr, ws) })
 
-	accepted := &subscription.Subscription{Channel: "accepted"}
-	rejected := &subscription.Subscription{Channel: "rejected"}
-	err := mgr.createConnectAndSubscribe(t.Context(), ws, subscription.List{accepted, rejected})
-	require.ErrorIs(t, err, ErrSubscriptionFailure, "subscriber error must bubble as subscription failure")
-	require.ErrorIs(t, err, errSubscriptionRejected, "must include wrapped subscriber error")
-	require.Len(t, ws.connections, 1, "connection must be tracked by websocket")
-	connStore := ws.connections[0].Subscriptions()
-	assert.NotNil(t, connStore.Get(accepted), "accepted subscription should be recorded against the connection")
-	assert.Nil(t, connStore.Get(rejected), "rejected subscription should not be recorded against the connection")
-	assert.Equal(t, 1, connStore.Len(), "connection store should only hold the accepted subscription")
+			accepted := &subscription.Subscription{Channel: "accepted"}
+			rejected := &subscription.Subscription{Channel: "rejected"}
+			err := mgr.createConnectAndSubscribe(t.Context(), ws, subscription.List{accepted, rejected})
+			if tc.authenticationFails {
+				assert.ErrorIs(t, err, errFailedToAuthenticate, "authentication failure should remain wrapped alongside the subscriber failure")
+			}
+			require.ErrorIs(t, err, ErrSubscriptionFailure, "subscriber error must bubble as subscription failure")
+			require.ErrorIs(t, err, errSubscriptionRejected, "must include wrapped subscriber error")
+			require.Len(t, ws.connections, 1, "connection must be tracked by websocket")
+			connStore := ws.connections[0].Subscriptions()
+			assert.NotNil(t, connStore.Get(accepted), "accepted subscription should be recorded against the connection")
+			assert.Nil(t, connStore.Get(rejected), "rejected subscription should not be recorded against the connection")
+			assert.Equal(t, 1, connStore.Len(), "connection store should only hold the accepted subscription")
 
-	require.NoError(t, ws.connections[0].Shutdown())
-	delete(mgr.connections, ws.connections[0])
-	ws.connections = nil
-	mgr.Wg.Wait()
+			require.NoError(t, ws.connections[0].Shutdown())
+			delete(mgr.connections, ws.connections[0])
+			ws.connections = nil
+			readersDone := make(chan struct{})
+			go func() { mgr.Wg.Wait(); close(readersDone) }()
+			select {
+			case <-readersDone:
+			case <-time.After(10 * time.Second):
+				require.FailNow(t, "reader goroutines must exit")
+			}
 
-	accepted = &subscription.Subscription{Channel: "accepted-again"}
-	rejected = &subscription.Subscription{Channel: "missing"}
-	ws.setup.Subscriber = func(_ context.Context, c Connection, subs subscription.List) error {
-		return mgr.AddSuccessfulSubscriptions(c, subs[0])
+			accepted = &subscription.Subscription{Channel: "accepted-again"}
+			rejected = &subscription.Subscription{Channel: "missing"}
+			ws.setup.Subscriber = func(_ context.Context, c Connection, subs subscription.List) error {
+				return mgr.AddSuccessfulSubscriptions(c, subs[0])
+			}
+			if tc.authenticationFails {
+				mgr.SetAuthenticatedWebsocketSupport(true)
+			}
+			err = mgr.createConnectAndSubscribe(t.Context(), ws, subscription.List{accepted, rejected})
+			require.ErrorIs(t, err, ErrSubscriptionFailure, "missing subscriptions must return subscription failure")
+			require.ErrorIs(t, err, ErrSubscriptionsNotAdded, "missing subscriptions must return subs not added error")
+			if tc.authenticationFails {
+				assert.ErrorIs(t, err, errFailedToAuthenticate, "authentication failure should remain wrapped alongside missing subscriptions")
+			}
+			require.Len(t, ws.connections, 1, "connection must be tracked by websocket")
+			connStore = ws.connections[0].Subscriptions()
+			assert.NotNil(t, connStore.Get(accepted), "accepted subscription should be recorded against the connection")
+			assert.Nil(t, connStore.Get(rejected), "missing subscription should not be recorded against the connection")
+		})
 	}
-	err = mgr.createConnectAndSubscribe(t.Context(), ws, subscription.List{accepted, rejected})
-	require.ErrorIs(t, err, ErrSubscriptionFailure, "missing subscriptions must return subscription failure")
-	require.ErrorIs(t, err, ErrSubscriptionsNotAdded, "missing subscriptions must return subs not added error")
-	require.Len(t, ws.connections, 1, "connection must be tracked by websocket")
-	connStore = ws.connections[0].Subscriptions()
-	assert.NotNil(t, connStore.Get(accepted), "accepted subscription should be recorded against the connection")
-	assert.Nil(t, connStore.Get(rejected), "missing subscription should not be recorded against the connection")
 }

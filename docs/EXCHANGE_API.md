@@ -88,3 +88,29 @@ supplied meet the requirements to make an authenticated request.
     }
     fmt.Println(resp.OrderID)
 ```
+
+## Managed websocket authentication recovery
+
+Managed connections retry failed private login and connection attempts without
+reconnecting healthy public streams. A failed login remains visible through
+`CanUseAuthenticatedEndpoints`; it does not permanently disable future attempts.
+
+Use `SetAuthenticatedWebsocketSupport(false)` to disable authenticated websocket
+access deliberately, including after credential validation fails.
+`SetCanUseAuthenticatedEndpoints` records runtime login status separately from
+that permission. Managed connections recompute readiness from the configured permission
+and pending login retries during connection, channel refresh and authentication retry.
+A refresh can therefore change readiness without a login. During connection and retry,
+runtime availability stays false while authentication is pending,
+even if a callback reports success before returning. Connectors use
+`CanAttemptAuthentication` for permission to log in; subscription generators use
+`CanGenerateAuthenticatedSubscriptions` to include eligible private channels.
+Neither eligibility check indicates that authenticated requests are ready to send.
+
+Channel refreshes apply public subscription changes to mixed setups awaiting recovery.
+Private subscriptions require successful authentication. A request-only setup awaiting
+login has no channels to refresh and contributes no authentication error to the flush.
+With authenticated support disabled, an incremental refresh closes sockets for setups
+marked `Authenticated` even if an earlier setup fails.
+After authentication succeeds, the manager regenerates its current subscriptions
+so that recovery does not restore channels removed while authentication was down.

@@ -177,6 +177,7 @@ func TestWebsocketLogin(t *testing.T) {
 	h.SetCredentials(&accounts.Credentials{Key: "key", Secret: "secret"})
 	conn, err := h.Websocket.GetConnection(exchange.WebsocketPrivate)
 	require.NoError(t, err, "private spot websocket connection must be available")
+	h.Websocket.SetAuthenticatedWebsocketSupport(true)
 	h.Websocket.SetCanUseAuthenticatedEndpoints(false)
 	require.NoError(t, h.wsLogin(t.Context(), conn), "spot websocket login must not error")
 	assert.True(t, h.Websocket.CanUseAuthenticatedEndpoints(), "successful login should enable authenticated endpoints")

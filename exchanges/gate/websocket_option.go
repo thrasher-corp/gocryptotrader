@@ -91,7 +91,7 @@ func (e *Exchange) GenerateOptionsDefaultSubscriptions(ctx context.Context) (sub
 		return nil, err
 	}
 	var userID uint64
-	if e.Websocket.CanUseAuthenticatedEndpoints() {
+	if e.Websocket.CanGenerateAuthenticatedSubscriptions() {
 		if _, err = e.GetCredentials(ctx); err != nil {
 			e.Websocket.SetCanUseAuthenticatedEndpoints(false)
 			goto buildSubscriptions
