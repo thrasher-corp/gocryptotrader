@@ -75,6 +75,21 @@ func TestProcessFuturesTickers(t *testing.T) {
 func TestGenerateFuturesPayload(t *testing.T) {
 	t.Parallel()
 
+	t.Run("public candle before a private channel preserves the credential error", func(t *testing.T) {
+		t.Parallel()
+		ex := new(Exchange)
+		require.NoError(t, testexch.Setup(ex), "exchange setup must succeed")
+		ex.API.AuthenticatedWebsocketSupport = true
+		ex.Websocket.SetAuthenticatedWebsocketSupport(true)
+		ex.SetCredentials(nil)
+		pairs := currency.Pairs{currency.NewBTCUSDT()}
+		_, err := ex.generateFuturesPayload(t.Context(), subscribeEvent, subscription.List{
+			{Channel: futuresCandlesticksChannel, Pairs: pairs, Params: map[string]any{"interval": kline.FiveMin}},
+			{Channel: futuresOrdersChannel, Pairs: pairs, Authenticated: true},
+		})
+		assert.ErrorIs(t, err, exchange.ErrCredentialsAreEmpty, "formatting a public payload should preserve the missing credentials error")
+	})
+
 	t.Run("managed account subscriptions use the signing credential at send time", func(t *testing.T) {
 		t.Parallel()
 		ex := new(Exchange)

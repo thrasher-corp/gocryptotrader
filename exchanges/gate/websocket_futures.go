@@ -1,6 +1,7 @@
 package gate
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -313,47 +314,44 @@ func (e *Exchange) generateFuturesPayload(ctx context.Context, event string, cha
 	}
 
 	var creds *accounts.Credentials
-	var err error
+	var credentialErr error
 	// Releasing a signed subscription still requires its signature when Flush
 	// withdraws permission and unsubscribes before closing the connection.
 	if e.Websocket.CanAttemptAuthentication() || event == unsubscribeEvent {
-		creds, err = e.GetCredentials(ctx)
-		if err != nil {
+		creds, credentialErr = e.GetCredentials(ctx)
+		if credentialErr != nil {
 			e.Websocket.SetCanUseAuthenticatedEndpoints(false)
 		}
 	}
 
 	outbound := make([]*WebsocketChannelRequest, len(channelsToSubscribe))
-	for i := range channelsToSubscribe {
-		if len(channelsToSubscribe[i].Pairs) != 1 {
+	for i, sub := range channelsToSubscribe {
+		if len(sub.Pairs) != 1 {
 			return nil, subscription.ErrNotSinglePair
 		}
 		var auth *WebsocketAuthInput
 		timestamp := time.Now()
-		params := []string{channelsToSubscribe[i].Pairs[0].String()}
-		if omitContract, _ := channelsToSubscribe[i].Params[omitContractParam].(bool); omitContract {
+		params := []string{sub.Pairs[0].String()}
+		if omitContract, _ := sub.Params[omitContractParam].(bool); omitContract {
 			params = nil
-		} else if contractOverride, ok := channelsToSubscribe[i].Params[contractPayloadOverrideParam].(string); ok {
+		} else if contractOverride, ok := sub.Params[contractPayloadOverrideParam].(string); ok {
 			params[0] = contractOverride
 		}
-		if channelsToSubscribe[i].Authenticated && creds == nil {
-			if err != nil {
-				return nil, err
-			}
-			return nil, exchange.ErrAuthenticationSupportNotEnabled
+		if sub.Authenticated && creds == nil {
+			return nil, cmp.Or(credentialErr, exchange.ErrAuthenticationSupportNotEnabled)
 		}
 		if creds != nil {
-			switch channelsToSubscribe[i].Channel {
+			switch sub.Channel {
 			case futuresOrdersChannel, futuresUserTradesChannel,
 				futuresLiquidatesChannel, futuresAutoDeleveragesChannel,
 				futuresAutoPositionCloseChannel, futuresBalancesChannel,
 				futuresReduceRiskLimitsChannel, futuresPositionsChannel,
 				futuresAutoOrdersChannel:
-				userID, hasUserID := channelsToSubscribe[i].Params["user"].(string)
+				userID, hasUserID := sub.Params["user"].(string)
 				// The private setup plans before its connector can fetch the ID. Resolve it
 				// with the credentials that sign this request, including on unsubscribe.
-				if channelsToSubscribe[i].Authenticated && hasUserID && userID == "" {
-					settle, err := getSettlementCurrency(currency.EMPTYPAIR, channelsToSubscribe[i].Asset)
+				if sub.Authenticated && hasUserID && userID == "" {
+					settle, err := getSettlementCurrency(currency.EMPTYPAIR, sub.Asset)
 					if err != nil {
 						return nil, err
 					}
@@ -362,65 +360,56 @@ func (e *Exchange) generateFuturesPayload(ctx context.Context, event string, cha
 						return nil, fmt.Errorf("%w: %s", errFuturesUserIDPending, settle)
 					}
 				}
-				if channelsToSubscribe[i].Channel == futuresAutoPositionCloseChannel && (!hasUserID || userID == "") {
+				if sub.Channel == futuresAutoPositionCloseChannel && userID == "" {
 					return nil, fmt.Errorf("%w: user ID for %s", common.ErrParameterRequired, futuresAutoPositionCloseChannel)
 				}
-				if requiresUserPlaceholder, _ := channelsToSubscribe[i].Params[requiresUserPlaceholderParam].(bool); requiresUserPlaceholder {
+				if requiresUserPlaceholder, _ := sub.Params[requiresUserPlaceholderParam].(bool); requiresUserPlaceholder {
 					params = append([]string{""}, params...)
 				} else if hasUserID {
 					params = append([]string{userID}, params...)
 				}
-				var sigTemp string
-				sigTemp, err = e.generateWebsocketSignature(creds.Secret, event, channelsToSubscribe[i].Channel, unixSeconds(timestamp))
+				signature, err := e.generateWebsocketSignature(creds.Secret, event, sub.Channel, unixSeconds(timestamp))
 				if err != nil {
 					return nil, err
 				}
 				auth = &WebsocketAuthInput{
 					Method: "api_key",
 					Key:    creds.Key,
-					Sign:   sigTemp,
+					Sign:   signature,
 				}
 			}
 		}
-		frequency, okay := channelsToSubscribe[i].Params["frequency"].(kline.Interval)
-		if okay {
-			var frequencyString string
-			frequencyString, err = getIntervalString(frequency)
+		if frequency, ok := sub.Params["frequency"].(kline.Interval); ok {
+			frequencyString, err := getIntervalString(frequency)
 			if err != nil {
 				return nil, err
 			}
 			params = append(params, frequencyString)
 		}
-		levelString, okay := channelsToSubscribe[i].Params["level"].(string)
-		if okay {
+		if levelString, ok := sub.Params["level"].(string); ok {
 			params = append(params, levelString)
 		}
-		limit, okay := channelsToSubscribe[i].Params["limit"].(int)
-		if okay {
+		if limit, ok := sub.Params["limit"].(int); ok {
 			params = append(params, strconv.Itoa(limit))
 		}
-		accuracy, okay := channelsToSubscribe[i].Params["accuracy"].(string)
-		if okay {
+		if accuracy, ok := sub.Params["accuracy"].(string); ok {
 			params = append(params, accuracy)
 		}
-		switch channelsToSubscribe[i].Channel {
+		switch sub.Channel {
 		case futuresCandlesticksChannel:
-			interval, okay := channelsToSubscribe[i].Params["interval"].(kline.Interval)
-			if okay {
-				var intervalString string
-				intervalString, err = getIntervalString(interval)
+			if interval, ok := sub.Params["interval"].(kline.Interval); ok {
+				intervalString, err := getIntervalString(interval)
 				if err != nil {
 					return nil, err
 				}
 				params = append([]string{intervalString}, params...)
 			}
 		case futuresOrderbookChannel:
-			intervalString, okay := channelsToSubscribe[i].Params["interval"].(string)
-			if okay {
+			if intervalString, ok := sub.Params["interval"].(string); ok {
 				params = append(params, intervalString)
 			}
 		case futuresOrderbookV2:
-			level, ok := channelsToSubscribe[i].Params["level"]
+			level, ok := sub.Params["level"]
 			if !ok {
 				return nil, fmt.Errorf("%w: %q for %q", common.ErrParameterRequired, "level", futuresOrderbookV2)
 			}
@@ -436,7 +425,7 @@ func (e *Exchange) generateFuturesPayload(ctx context.Context, event string, cha
 		outbound[i] = &WebsocketChannelRequest{
 			ID:      e.MessageSequence(),
 			Event:   event,
-			Channel: channelsToSubscribe[i].Channel,
+			Channel: sub.Channel,
 			Payload: params,
 			Auth:    auth,
 			Time:    unixSeconds(timestamp),
