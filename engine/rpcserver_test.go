@@ -6505,7 +6505,7 @@ func newWebsocketTestServer(t *testing.T, withWebsocket bool) (s *RPCServer, exc
 	if withWebsocket {
 		b.Websocket = websocket.NewManager()
 	}
-	cfg := &config.Config{Exchanges: []config.Exchange{{Name: b.Name}}}
+	cfg := &config.Config{Exchanges: []config.Exchange{{Name: b.Name, Features: &config.FeaturesConfig{}}}}
 	return &RPCServer{Engine: &Engine{Config: cfg, ExchangeManager: em}}, b.Name
 }
 
@@ -6515,29 +6515,18 @@ func TestWebsocketSetEnabled(t *testing.T) {
 	_, err := s.WebsocketSetEnabled(t.Context(), &gctrpc.WebsocketSetEnabledRequest{Exchange: name, Enable: true})
 	assert.ErrorIs(t, err, common.ErrFunctionNotSupported, "WebsocketSetEnabled should return the exchange's websocket error")
 
-	t.Run("repeated disable corrects a stale saved flag", func(t *testing.T) {
+	t.Run("repeated disables correct a stale flag during config saves", func(t *testing.T) {
 		t.Parallel()
 		s, name := newWebsocketTestServer(t, true)
 		cfg, err := s.Config.GetExchangeConfig(name)
 		require.NoError(t, err, "exchange configuration must exist")
-		cfg.Features = &config.FeaturesConfig{Enabled: config.FeaturesEnabledConfig{Websocket: true}}
-		resp, err := s.WebsocketSetEnabled(t.Context(), &gctrpc.WebsocketSetEnabledRequest{Exchange: name})
-		require.ErrorIs(t, err, websocket.ErrAlreadyDisabled, "the RPC must report the manager's refusal")
-		assert.Nil(t, resp, "a refused disable should have no success response")
-		assert.False(t, cfg.Features.Enabled.Websocket, "the saved flag should reflect the disabled manager")
-	})
-
-	t.Run("saving config during repeated disables", func(t *testing.T) {
-		t.Parallel()
-		s, name := newWebsocketTestServer(t, true)
-		cfg, err := s.Config.GetExchangeConfig(name)
-		require.NoError(t, err, "exchange configuration must exist")
-		cfg.Features = &config.FeaturesConfig{Enabled: config.FeaturesEnabledConfig{Websocket: true}}
+		cfg.Features.Enabled.Websocket = true
 		var wg sync.WaitGroup
 		for range 8 {
 			wg.Go(func() {
-				_, err := s.WebsocketSetEnabled(t.Context(), &gctrpc.WebsocketSetEnabledRequest{Exchange: name})
+				resp, err := s.WebsocketSetEnabled(t.Context(), &gctrpc.WebsocketSetEnabledRequest{Exchange: name})
 				assert.ErrorIs(t, err, websocket.ErrAlreadyDisabled, "the RPC should preserve the manager's error")
+				assert.Nil(t, resp, "a refused disable should have no success response")
 			})
 			wg.Go(func() {
 				assert.NoError(t, s.Config.Save(func() (io.Writer, error) { return io.Discard, nil }), "concurrent config saves should succeed")
@@ -6567,7 +6556,6 @@ func TestWebsocketSetEnabled(t *testing.T) {
 			require.NoError(t, err, "websocket manager must exist")
 			cfg, err := s.Config.GetExchangeConfig(name)
 			require.NoError(t, err, "exchange configuration must exist")
-			cfg.Features = &config.FeaturesConfig{}
 			cfg.WebsocketTrafficTimeout = time.Hour
 			require.NoError(t, w.Setup(&websocket.ManagerSetup{ExchangeConfig: cfg, Features: &protocol.Features{}, UseMultiConnectionManagement: true}), "managed websocket must initialise")
 			server, dialer := mockws.NewTestServer(t, mockws.CurryWsMockUpgrader(t, mockws.EchoHandler))
