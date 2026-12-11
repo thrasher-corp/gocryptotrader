@@ -319,7 +319,7 @@ func TestDialWebsocket(t *testing.T) {
 		require.NoError(t, testexch.Setup(ex), "Setup must succeed")
 		ex.Config.API.Endpoints[exchange.RestSpot.String()] = server.URL
 		ex.Config.API.Endpoints[exchange.WebsocketSpot.String()] = "ws" + strings.TrimPrefix(server.URL, "http")
-		ex.Config.Features.Enabled.Websocket = true
+		ex.Config.Features.Enabled.Websocket = false
 		ex.Websocket = websocket.NewManager()
 		require.NoError(t, ex.Setup(ex.Config), "Setup must retain the custom endpoints")
 		ex.Name = t.Name()
@@ -336,7 +336,7 @@ func TestDialWebsocket(t *testing.T) {
 			{subscriptions: subscription.List{{Enabled: true, Asset: asset.All, Channel: subscription.OrderbookChannel}}, bid: 399},
 		} {
 			ex.Features.Subscriptions = dial.subscriptions
-			require.NoError(t, ex.WsConnect(), "managed connection must connect")
+			require.NoError(t, ex.Websocket.Enable(t.Context()), "enabling the manager must dial the configured websocket")
 			var conn *gws.Conn
 			select {
 			case conn = <-sockets:
@@ -349,7 +349,11 @@ func TestDialWebsocket(t *testing.T) {
 				book, err := ex.Websocket.Orderbook.GetOrderbook(pair, asset.Spot)
 				return err == nil && len(book.Bids) != 0 && book.Bids[0].Price == dial.bid
 			}, 5*time.Second, 10*time.Millisecond, "dial %d should serve the order book from its own REST seed", i+1)
-			require.NoError(t, ex.Websocket.Shutdown(), "shutdown must stop the reader and orderbook workers")
+			// Keep the monitor from redialling while the next subscription set is installed.
+			require.NoError(t, ex.Websocket.Disable(), "the monitor must stop retrying the connection")
+			if err := ex.Websocket.Shutdown(); err != nil {
+				require.ErrorIs(t, err, websocket.ErrNotConnected, "only a socket already closed by the monitor may skip shutdown")
+			}
 		}
 	})
 }
