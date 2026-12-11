@@ -199,6 +199,36 @@ func subtestName(s string) string {
 	return s
 }
 
+// testEmptyPayloads sends requests through send in two subtests, one to a local server replying null with HTTP 200 and
+// the other to one replying empty with HTTP 204, checking that the sender returns common.ErrNoResponse for an object
+// result, leaves a list empty without an error and returns no error without a result
+func testEmptyPayloads(t *testing.T, sender string, send func(ctx context.Context, ex *Exchange, result any) error) {
+	t.Helper()
+	for _, payload := range []struct {
+		name   string
+		status int
+		body   string
+	}{
+		{name: "null", status: http.StatusOK, body: `null`},
+		{name: "empty", status: http.StatusNoContent},
+	} {
+		t.Run(payload.name+" payload", func(t *testing.T) {
+			t.Parallel()
+			ex := newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(payload.status)
+				_, err := w.Write([]byte(payload.body))
+				assert.NoError(t, err, "Writing the response should not error")
+			}))
+			var object *PlatformStatusResponse
+			assert.ErrorIsf(t, send(t.Context(), ex, &object), common.ErrNoResponse, "%s should error for an object when the payload is %s", sender, payload.name)
+			var list []float64
+			assert.NoErrorf(t, send(t.Context(), ex, &list), "%s should not error for a list when the payload is %s", sender, payload.name)
+			assert.Emptyf(t, list, "%s should leave a list empty when the payload is %s", sender, payload.name)
+			assert.NoErrorf(t, send(t.Context(), ex, nil), "%s should not error without a result when the payload is %s", sender, payload.name)
+		})
+	}
+}
+
 func TestSendHTTPRequest(t *testing.T) {
 	t.Parallel()
 	ex := newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -245,6 +275,10 @@ func TestSendHTTPRequest(t *testing.T) {
 	ex.API.Endpoints = ex.NewEndpoints()
 	err = ex.SendHTTPRequest(t.Context(), tickerEPL, http.MethodGet, "ticker/tBTCUSD", nil, &result)
 	assert.ErrorIs(t, err, exchange.ErrEndpointPathNotFound, "SendHTTPRequest should error without an endpoint")
+
+	testEmptyPayloads(t, "SendHTTPRequest", func(ctx context.Context, ex *Exchange, result any) error {
+		return ex.SendHTTPRequest(ctx, tickerEPL, http.MethodGet, "ticker/tBTCUSD", nil, result)
+	})
 }
 
 func TestSendAuthenticatedHTTPRequest(t *testing.T) {
@@ -300,6 +334,10 @@ func TestSendAuthenticatedHTTPRequest(t *testing.T) {
 	require.NoError(t, testexch.Setup(unauthenticated), "Setup must not error")
 	err = unauthenticated.SendAuthenticatedHTTPRequest(t.Context(), walletsEPL, "auth/r/wallets", nil, &result)
 	assert.ErrorIs(t, err, exchange.ErrAuthenticationSupportNotEnabled, "SendAuthenticatedHTTPRequest should error without authentication support")
+
+	testEmptyPayloads(t, "SendAuthenticatedHTTPRequest", func(ctx context.Context, ex *Exchange, result any) error {
+		return ex.SendAuthenticatedHTTPRequest(ctx, walletsEPL, "auth/r/wallets", nil, result)
+	})
 }
 
 func TestResponseError(t *testing.T) { //nolint:tparallel // responseError is called again after the cases
@@ -345,6 +383,48 @@ func TestDecodeResponse(t *testing.T) {
 	assert.NoError(t, decodeResponse(json.RawMessage(`[1]`), nil, nil), "decodeResponse should not error without a result")
 	assert.NoError(t, decodeResponse(nil, nil, &result), "decodeResponse should not error for an empty body")
 	assert.Error(t, decodeResponse(json.RawMessage(`["x"]`), nil, &result), "decodeResponse should return a decoding error")
+
+	t.Run("object payload", func(t *testing.T) {
+		t.Parallel()
+		var object *PlatformStatusResponse
+		require.NoError(t, decodeResponse(json.RawMessage(`[1]`), nil, &object), "decodeResponse must not error for an object")
+		assert.Equal(t, &PlatformStatusResponse{Operative: true}, object, "decodeResponse should decode the object")
+	})
+	for _, payload := range []struct {
+		name string
+		body json.RawMessage
+	}{
+		{name: "empty"},
+		{name: "null", body: json.RawMessage(`null`)},
+		{name: "null between spaces", body: json.RawMessage(` null `)},
+	} {
+		t.Run(payload.name+" payload", func(t *testing.T) {
+			t.Parallel()
+			var object *PlatformStatusResponse
+			assert.ErrorIsf(t, decodeResponse(payload.body, nil, &object), common.ErrNoResponse, "decodeResponse should error for an object when the payload is %s", payload.name)
+			var list []int64
+			assert.NoErrorf(t, decodeResponse(payload.body, nil, &list), "decodeResponse should not error for a list when the payload is %s", payload.name)
+			assert.Emptyf(t, list, "decodeResponse should leave a list empty when the payload is %s", payload.name)
+			var invoices lightningNetworkInvoiceListResponse
+			assert.NoErrorf(t, decodeResponse(payload.body, nil, &invoices), "decodeResponse should not error for a value when the payload is %s", payload.name)
+			assert.Zerof(t, invoices, "decodeResponse should leave a value zero when the payload is %s", payload.name)
+			assert.NoErrorf(t, decodeResponse(payload.body, nil, nil), "decodeResponse should not error without a result when the payload is %s", payload.name)
+		})
+	}
+	for _, payload := range []struct {
+		name string
+		body json.RawMessage
+	}{
+		{name: "an object", body: json.RawMessage(`[1]`)},
+		{name: "a null", body: json.RawMessage(`null`)},
+	} {
+		t.Run("typed nil result with "+payload.name+" payload", func(t *testing.T) {
+			t.Parallel()
+			want := json.Unmarshal(payload.body, (*PlatformStatusResponse)(nil))
+			require.Errorf(t, want, "Decoding %s payload into a typed nil result must error", payload.name)
+			assert.Equalf(t, want, decodeResponse(payload.body, nil, (*PlatformStatusResponse)(nil)), "decodeResponse should return the decoding error for a typed nil result with %s payload", payload.name)
+		})
+	}
 }
 
 func TestTimeParam(t *testing.T) {

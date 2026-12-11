@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"reflect"
 	"strconv"
 	"sync"
 	"time"
@@ -121,7 +122,9 @@ func responseError(body []byte) error {
 }
 
 // decodeResponse returns the error a response body reports, else the request's error, else decodes the body into
-// result. Bitfinex reports errors in the body with any status, and the recorded mock responses always succeed
+// result. Bitfinex reports errors in the body with any status, and the recorded mock responses always succeed. An
+// empty or null body that leaves a result's pointer nil returns common.ErrNoResponse, while a list it leaves empty
+// returns no error, which paging relies on
 func decodeResponse(body json.RawMessage, requestErr error, result any) error {
 	if err := responseError(body); err != nil {
 		// The request system marks every failed authenticated request, which callers tell auth failures by
@@ -133,10 +136,18 @@ func decodeResponse(body json.RawMessage, requestErr error, result any) error {
 	if requestErr != nil {
 		return requestErr
 	}
-	if result == nil || len(body) == 0 {
+	if result == nil {
 		return nil
 	}
-	return json.Unmarshal(body, result)
+	if len(body) != 0 {
+		if err := json.Unmarshal(body, result); err != nil {
+			return err
+		}
+	}
+	if v := reflect.ValueOf(result); v.Kind() == reflect.Pointer && v.Elem().Kind() == reflect.Pointer && v.Elem().IsNil() {
+		return common.ErrNoResponse
+	}
+	return nil
 }
 
 // SendHTTPRequest sends an unauthenticated request. path follows the version path and may hold a query string, and a
@@ -251,9 +262,6 @@ func sendNotificationRequest[T any](ctx context.Context, e *Exchange, epl reques
 	var resp *Notification[T]
 	if err := e.SendAuthenticatedHTTPRequest(ctx, epl, path, body, &resp); err != nil {
 		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
 	}
 	if err := resp.Err(); err != nil {
 		return nil, err

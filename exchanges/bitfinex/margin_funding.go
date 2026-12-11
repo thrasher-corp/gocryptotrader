@@ -260,11 +260,5 @@ func (e *Exchange) GetFundingInfo(ctx context.Context, symbol string) (*FundingI
 		return nil, errFundingSymbolRequired
 	}
 	var resp *FundingInfoResponse
-	if err := e.SendAuthenticatedHTTPRequest(ctx, fundingInfoEPL, "auth/r/info/funding/"+symbol, nil, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.SendAuthenticatedHTTPRequest(ctx, fundingInfoEPL, "auth/r/info/funding/"+symbol, nil, &resp)
 }

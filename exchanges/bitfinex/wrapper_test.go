@@ -5539,6 +5539,13 @@ func TestIntermediaryBankAccount(t *testing.T) {
 	}
 }
 
+func TestSendLegacyAuthenticatedRequest(t *testing.T) {
+	t.Parallel()
+	testEmptyPayloads(t, "sendLegacyAuthenticatedRequest", func(ctx context.Context, ex *Exchange, result any) error {
+		return ex.sendLegacyAuthenticatedRequest(ctx, fiatWithdrawalEPL, "withdraw", new(fiatWithdrawalBody), result)
+	})
+}
+
 // testWireWithdrawal returns the wire withdrawal the recorded replies answer
 func testWireWithdrawal() *withdraw.Request {
 	return &withdraw.Request{

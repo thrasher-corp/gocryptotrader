@@ -68,13 +68,7 @@ var leaderboardTimeFrames = map[kline.Interval]string{
 // placed nor cancelled
 func (e *Exchange) GetPlatformStatus(ctx context.Context) (*PlatformStatusResponse, error) {
 	var resp *PlatformStatusResponse
-	if err := e.SendHTTPRequest(ctx, platformStatusEPL, http.MethodGet, "platform/status", nil, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.SendHTTPRequest(ctx, platformStatusEPL, http.MethodGet, "platform/status", nil, &resp)
 }
 
 // GetTicker returns a trading pair's ticker, for a symbol such as tBTCUSD
@@ -83,13 +77,7 @@ func (e *Exchange) GetTicker(ctx context.Context, symbol string) (*TickerRespons
 		return nil, errTradingSymbolRequired
 	}
 	var resp *TickerResponse
-	if err := e.SendHTTPRequest(ctx, tickerEPL, http.MethodGet, "ticker/"+symbol, nil, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.SendHTTPRequest(ctx, tickerEPL, http.MethodGet, "ticker/"+symbol, nil, &resp)
 }
 
 // GetFundingTicker returns a funding currency's ticker, for a symbol such as fUSD
@@ -98,13 +86,7 @@ func (e *Exchange) GetFundingTicker(ctx context.Context, symbol string) (*Fundin
 		return nil, errFundingSymbolRequired
 	}
 	var resp *FundingTickerResponse
-	if err := e.SendHTTPRequest(ctx, tickerEPL, http.MethodGet, "ticker/"+symbol, nil, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.SendHTTPRequest(ctx, tickerEPL, http.MethodGet, "ticker/"+symbol, nil, &resp)
 }
 
 // GetTickers returns the tickers of trading pair and funding currency symbols, such as tBTCUSD and fUSD, or of every
@@ -116,13 +98,7 @@ func (e *Exchange) GetTickers(ctx context.Context, symbols []string) (*TickersRe
 		params.Set("symbols", strings.Join(symbols, ","))
 	}
 	var resp *TickersResponse
-	if err := e.SendHTTPRequest(ctx, tickersEPL, http.MethodGet, common.EncodeURLValues("tickers", params), nil, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.SendHTTPRequest(ctx, tickersEPL, http.MethodGet, common.EncodeURLValues("tickers", params), nil, &resp)
 }
 
 // GetTickersHistory returns the hourly best bid and ask of trading pairs, such as tBTCUSD, or of every pair when
@@ -288,13 +264,7 @@ func (e *Exchange) GetLastStat(ctx context.Context, req *StatsRequest) (*StatRes
 		return nil, err
 	}
 	var resp *StatResponse
-	if err := e.SendHTTPRequest(ctx, statsEPL, http.MethodGet, "stats1/"+key+"/last", nil, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.SendHTTPRequest(ctx, statsEPL, http.MethodGet, "stats1/"+key+"/last", nil, &resp)
 }
 
 // GetStatsHistory returns a statistic's values, newest first unless sorted otherwise; Bitfinex keeps a value every
@@ -368,13 +338,7 @@ func (e *Exchange) GetLastCandle(ctx context.Context, req *CandlesRequest) (*Can
 		return nil, err
 	}
 	var resp *CandleResponse
-	if err := e.SendHTTPRequest(ctx, candlesEPL, http.MethodGet, "candles/"+key+"/last", nil, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.SendHTTPRequest(ctx, candlesEPL, http.MethodGet, "candles/"+key+"/last", nil, &resp)
 }
 
 // GetCandlesHistory returns a trading pair's or funding currency's candles, the latest 100 unless limited otherwise
@@ -675,13 +639,7 @@ func (e *Exchange) GetMarketAveragePrice(ctx context.Context, req *MarketAverage
 		params.Set("rate_limit", strconv.FormatFloat(req.PriceLimit, 'f', -1, 64))
 	}
 	var resp *MarketAveragePriceResponse
-	if err := e.SendHTTPRequest(ctx, marketAveragePriceEPL, http.MethodPost, common.EncodeURLValues("calc/trade/avg", params), nil, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.SendHTTPRequest(ctx, marketAveragePriceEPL, http.MethodPost, common.EncodeURLValues("calc/trade/avg", params), nil, &resp)
 }
 
 // GetFundingMarketAveragePrice returns the average daily rate at which a funding currency's book would fill an amount,
@@ -708,13 +666,7 @@ func (e *Exchange) GetFundingMarketAveragePrice(ctx context.Context, req *Fundin
 		params.Set("rate_limit", strconv.FormatFloat(req.RateLimit, 'f', -1, 64))
 	}
 	var resp *FundingMarketAveragePriceResponse
-	if err := e.SendHTTPRequest(ctx, marketAveragePriceEPL, http.MethodPost, common.EncodeURLValues("calc/trade/avg", params), nil, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.SendHTTPRequest(ctx, marketAveragePriceEPL, http.MethodPost, common.EncodeURLValues("calc/trade/avg", params), nil, &resp)
 }
 
 // GetForeignExchangeRate returns the exchange rate between two currencies, such as BTC in USD
@@ -731,7 +683,7 @@ func (e *Exchange) GetForeignExchangeRate(ctx context.Context, req *ForeignExcha
 		return nil, err
 	}
 	// Bitfinex answers [null] for a currency it has no rate for, which leaves the rate zero
-	if resp == nil || resp.CurrentRate == 0 {
+	if resp.CurrentRate == 0 {
 		return nil, common.ErrNoResponse
 	}
 	return resp, nil

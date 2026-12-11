@@ -1252,6 +1252,12 @@ func TestGetForeignExchangeRate(t *testing.T) {
 	require.NoError(t, err, "GetForeignExchangeRate must not error for lower case currencies")
 	_, err = newUnavailableServerExchange(t).GetForeignExchangeRate(t.Context(), &ForeignExchangeRateRequest{BaseCurrency: currency.BTC, QuoteCurrency: currency.USD})
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetForeignExchangeRate should return the request failure")
+
+	t.Run("null response", func(t *testing.T) {
+		t.Parallel()
+		_, err := newResponseServerExchange(t, `null`).GetForeignExchangeRate(t.Context(), &ForeignExchangeRateRequest{BaseCurrency: currency.BTC, QuoteCurrency: currency.USD})
+		assert.ErrorIs(t, err, common.ErrNoResponse, "GetForeignExchangeRate should error for a null response")
+	})
 }
 
 // TestPublicRecordsEveryPosition decodes each public record from an array with a distinct value at every tagged

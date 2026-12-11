@@ -26,13 +26,7 @@ func (e *Exchange) RequestThalexDeposit(ctx context.Context, req *ThalexTransfer
 		return nil, err
 	}
 	var resp *ThalexTransferResponse
-	if err := e.SendAuthenticatedHTTPRequest(ctx, thalexDepositEPL, "auth/w/ext/wallets/deposits/request", body, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.SendAuthenticatedHTTPRequest(ctx, thalexDepositEPL, "auth/w/ext/wallets/deposits/request", body, &resp)
 }
 
 // RequestThalexWithdrawal transfers funds from the account's Thalex derivatives account to the account, which
@@ -46,13 +40,7 @@ func (e *Exchange) RequestThalexWithdrawal(ctx context.Context, req *ThalexTrans
 		return nil, err
 	}
 	var resp *ThalexTransferResponse
-	if err := e.SendAuthenticatedHTTPRequest(ctx, thalexWithdrawalEPL, "auth/w/ext/wallets/withdrawals/request", body, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.SendAuthenticatedHTTPRequest(ctx, thalexWithdrawalEPL, "auth/w/ext/wallets/withdrawals/request", body, &resp)
 }
 
 // GetThalexFreeTransferCount returns how many free transfers to and from Thalex the account has left, and when they
@@ -61,13 +49,7 @@ func (e *Exchange) GetThalexFreeTransferCount(ctx context.Context) (*ThalexFreeT
 	// The docs name this provider Provider, unlike the transfers' provider, which the same service reads
 	body := &thalexProviderBody{Provider: thalexProvider}
 	var resp *ThalexFreeTransferCountResponse
-	if err := e.SendAuthenticatedHTTPRequest(ctx, thalexFreeTransferCountEPL, "auth/r/ext/wallets/transfers/free/count", body, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.SendAuthenticatedHTTPRequest(ctx, thalexFreeTransferCountEPL, "auth/r/ext/wallets/transfers/free/count", body, &resp)
 }
 
 // newThalexTransferBody returns the body of a transfer to or from Thalex, erroring for a transfer Bitfinex would refuse

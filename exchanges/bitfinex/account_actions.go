@@ -42,26 +42,14 @@ var (
 // GetUserInfo returns the account's details, such as its verification level and two factor methods
 func (e *Exchange) GetUserInfo(ctx context.Context) (*UserInfoResponse, error) {
 	var resp *UserInfoResponse
-	if err := e.SendAuthenticatedHTTPRequest(ctx, userInfoEPL, "auth/r/info/user", nil, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.SendAuthenticatedHTTPRequest(ctx, userInfoEPL, "auth/r/info/user", nil, &resp)
 }
 
 // GetAccountSummary returns the account's maker and taker fee rates, its trading volume, fees and funding earnings
 // over the last 30 days, and its LEO discount level
 func (e *Exchange) GetAccountSummary(ctx context.Context) (*AccountSummaryResponse, error) {
 	var resp *AccountSummaryResponse
-	if err := e.SendAuthenticatedHTTPRequest(ctx, summaryEPL, "auth/r/summary", nil, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.SendAuthenticatedHTTPRequest(ctx, summaryEPL, "auth/r/summary", nil, &resp)
 }
 
 // GetLoginHistory returns the account's logins, at most 250 a request
@@ -112,13 +100,7 @@ func (e *Exchange) GenerateToken(ctx context.Context, req *GenerateTokenRequest)
 		UserIP:          req.UserIP,
 	}
 	var resp *GenerateTokenResponse
-	if err := e.SendAuthenticatedHTTPRequest(ctx, generateTokenEPL, "auth/w/token", body, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.SendAuthenticatedHTTPRequest(ctx, generateTokenEPL, "auth/w/token", body, &resp)
 }
 
 // GetChangelog returns the changes made to the account, such as API keys created, at most 500 a request
@@ -215,13 +197,7 @@ func (e *Exchange) GenerateInvoice(ctx context.Context, amount float64) (*Genera
 	}
 	body := &generateInvoiceBody{Wallet: WalletTypeExchange, Currency: "LNX", Amount: strconv.FormatFloat(amount, 'f', -1, 64)}
 	var resp *GenerateInvoiceResponse
-	if err := e.SendAuthenticatedHTTPRequest(ctx, generateInvoiceEPL, "auth/w/deposit/invoice", body, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.SendAuthenticatedHTTPRequest(ctx, generateInvoiceEPL, "auth/w/deposit/invoice", body, &resp)
 }
 
 // lightningNetworkInvoicePayments sends an LNX Invoice Payments query, whose response depends on its action
@@ -253,13 +229,7 @@ func (e *Exchange) GetLightningNetworkInvoice(ctx context.Context, paymentHash s
 		return nil, errLightningNetworkPaymentHashRequired
 	}
 	var resp *LightningNetworkInvoiceResponse
-	if err := e.lightningNetworkInvoicePayments(ctx, "getInvoiceById", lightningNetworkInvoicePaymentsQuery{PaymentHash: paymentHash}, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.lightningNetworkInvoicePayments(ctx, "getInvoiceById", lightningNetworkInvoicePaymentsQuery{PaymentHash: paymentHash}, &resp)
 }
 
 // GetLightningNetworkPayment returns the account's Lightning Network payment with a payment hash
@@ -268,13 +238,7 @@ func (e *Exchange) GetLightningNetworkPayment(ctx context.Context, paymentHash s
 		return nil, errLightningNetworkPaymentHashRequired
 	}
 	var resp *LightningNetworkInvoiceResponse
-	if err := e.lightningNetworkInvoicePayments(ctx, "getPaymentById", lightningNetworkInvoicePaymentsQuery{PaymentHash: paymentHash}, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.lightningNetworkInvoicePayments(ctx, "getPaymentById", lightningNetworkInvoicePaymentsQuery{PaymentHash: paymentHash}, &resp)
 }
 
 // RequestWithdrawal requests a withdrawal from one of the account's wallets to an address, or with
@@ -361,13 +325,7 @@ func (e *Exchange) GetMovementInfo(ctx context.Context, id uint64) (*MovementInf
 		return nil, errMovementIDRequired
 	}
 	var resp *MovementInfoResponse
-	if err := e.SendAuthenticatedHTTPRequest(ctx, movementInfoEPL, "auth/r/movements/info", &movementInfoBody{ID: id}, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.SendAuthenticatedHTTPRequest(ctx, movementInfoEPL, "auth/r/movements/info", &movementInfoBody{ID: id}, &resp)
 }
 
 // GetAlertList returns the account's active price alerts
@@ -391,13 +349,7 @@ func (e *Exchange) SetAlert(ctx context.Context, req *SetAlertRequest) (*AlertRe
 	}
 	body := &setAlertBody{Type: alertTypePrice, Symbol: req.Symbol, Price: strconv.FormatFloat(req.Price, 'f', -1, 64), Count: req.Count}
 	var resp *AlertResponse
-	if err := e.SendAuthenticatedHTTPRequest(ctx, alertSetEPL, "auth/w/alert/set", body, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.SendAuthenticatedHTTPRequest(ctx, alertSetEPL, "auth/w/alert/set", body, &resp)
 }
 
 // DeleteAlert deletes the price alert on a trading pair at a price
@@ -414,13 +366,7 @@ func (e *Exchange) DeleteAlert(ctx context.Context, req *DeleteAlertRequest) (*D
 	// The path is the alert's key, which formats its price as SetAlert sends it
 	path := "auth/w/alert/" + alertTypePrice + ":" + req.Symbol + ":" + strconv.FormatFloat(req.Price, 'f', -1, 64) + "/del"
 	var resp *DeleteAlertResponse
-	if err := e.SendAuthenticatedHTTPRequest(ctx, alertDeleteEPL, path, nil, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.SendAuthenticatedHTTPRequest(ctx, alertDeleteEPL, path, nil, &resp)
 }
 
 // GetBalanceAvailable returns the largest amount an order on a trading pair, or a funding offer of a currency, can be
@@ -454,13 +400,7 @@ func (e *Exchange) GetBalanceAvailable(ctx context.Context, req *BalanceAvailabl
 		body.Leverage = strconv.FormatFloat(req.Leverage, 'f', -1, 64)
 	}
 	var resp *BalanceAvailableResponse
-	if err := e.SendAuthenticatedHTTPRequest(ctx, balanceAvailableEPL, "auth/calc/order/avail", body, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.SendAuthenticatedHTTPRequest(ctx, balanceAvailableEPL, "auth/calc/order/avail", body, &resp)
 }
 
 // WriteUserSettings creates or changes the account's custom settings, whose keys are api: followed by letters, digits,

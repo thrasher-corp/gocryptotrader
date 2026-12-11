@@ -20,13 +20,7 @@ var (
 // trading only, not derivatives
 func (e *Exchange) GetMarginInfoBase(ctx context.Context) (*MarginInfoBaseResponse, error) {
 	var resp *MarginInfoBaseResponse
-	if err := e.SendAuthenticatedHTTPRequest(ctx, marginInfoEPL, "auth/r/info/margin/base", nil, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.SendAuthenticatedHTTPRequest(ctx, marginInfoEPL, "auth/r/info/margin/base", nil, &resp)
 }
 
 // GetMarginInfoBySymbol returns the account's buying power on a margin trading pair, such as tBTCUSD
@@ -35,13 +29,7 @@ func (e *Exchange) GetMarginInfoBySymbol(ctx context.Context, symbol string) (*M
 		return nil, errTradingSymbolRequired
 	}
 	var resp *MarginInfoSymbolResponse
-	if err := e.SendAuthenticatedHTTPRequest(ctx, marginInfoEPL, "auth/r/info/margin/"+symbol, nil, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.SendAuthenticatedHTTPRequest(ctx, marginInfoEPL, "auth/r/info/margin/"+symbol, nil, &resp)
 }
 
 // GetMarginInfoAllSymbols returns the account's buying power on every margin trading pair
@@ -106,13 +94,7 @@ func (e *Exchange) GetIncreasePositionInfo(ctx context.Context, req *IncreasePos
 		body.Amount = strconv.FormatFloat(req.Amount, 'f', -1, 64)
 	}
 	var resp *IncreasePositionInfoResponse
-	if err := e.SendAuthenticatedHTTPRequest(ctx, increasePositionInfoEPL, "auth/r/position/increase/info", body, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.SendAuthenticatedHTTPRequest(ctx, increasePositionInfoEPL, "auth/r/position/increase/info", body, &resp)
 }
 
 // GetPositionsHistory returns the account's past positions, up to 50 a request
@@ -207,11 +189,5 @@ func (e *Exchange) GetDerivativePositionCollateralLimits(ctx context.Context, sy
 		return nil, errTradingSymbolRequired
 	}
 	var resp *DerivativePositionCollateralLimitsResponse
-	if err := e.SendAuthenticatedHTTPRequest(ctx, derivativePositionCollateralLimitsEPL, "auth/calc/deriv/collateral/limits", &derivativePositionCollateralLimitsBody{Symbol: symbol}, &resp); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, common.ErrNoResponse
-	}
-	return resp, nil
+	return resp, e.SendAuthenticatedHTTPRequest(ctx, derivativePositionCollateralLimitsEPL, "auth/calc/deriv/collateral/limits", &derivativePositionCollateralLimitsBody{Symbol: symbol}, &resp)
 }
