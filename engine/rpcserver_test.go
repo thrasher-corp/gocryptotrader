@@ -6532,7 +6532,16 @@ func TestWebsocketSetEnabled(t *testing.T) {
 				assert.NoError(t, s.Config.Save(func() (io.Writer, error) { return io.Discard, nil }), "concurrent config saves should succeed")
 			})
 		}
-		wg.Wait()
+		done := make(chan struct{})
+		go func() {
+			wg.Wait()
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			require.FailNow(t, "concurrent websocket disables and config saves must finish within five seconds")
+		}
 		assert.False(t, cfg.Features.Enabled.Websocket, "the saved flag should reflect the manager's final state")
 	})
 
