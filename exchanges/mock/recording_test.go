@@ -48,7 +48,7 @@ func TestGetFilteredHeader(t *testing.T) {
 			{name: "Coinbase", blanked: []string{"Authorization"}},
 			{name: "Coinut", blanked: []string{"X-User", "X-Signature"}},
 			{name: "Gate", blanked: []string{"Key", "Sign"}, kept: []string{"Timestamp"}},
-			{name: "Gemini", blanked: []string{"X-Gemini-Apikey", "X-Gemini-Signature"}, kept: []string{"X-Gemini-Payload"}},
+			{name: "Gemini", blanked: []string{"X-Gemini-Apikey", "X-Gemini-Signature"}},
 			{name: "Kraken", blanked: []string{"Api-Key", "Api-Sign"}},
 			{name: "Kraken futures", blanked: []string{"Apikey", "Authent"}, kept: []string{"Nonce"}},
 			{name: "KuCoin", blanked: []string{"Kc-Api-Key", "Kc-Api-Sign", "Kc-Api-Passphrase"}, kept: []string{"Kc-Api-Key-Version", "Kc-Api-Timestamp"}},
@@ -87,6 +87,174 @@ func TestGetFilteredHeader(t *testing.T) {
 		t.Parallel()
 		assert.Empty(t, GetFilteredHeader(&http.Response{Request: &http.Request{}}, Exclusion{}), "GetFilteredHeader should return no headers")
 	})
+
+	t.Run("headers without values", func(t *testing.T) {
+		t.Parallel()
+		resp := &http.Response{Request: &http.Request{Header: http.Header{"Authorization": {}, geminiPayloadHeader: nil}}}
+		assert.Equal(t, http.Header{"Authorization": {}, geminiPayloadHeader: nil}, GetFilteredHeader(resp, Exclusion{}), "headers without values should be kept without values")
+	})
+
+	t.Run("payload headers", func(t *testing.T) {
+		t.Parallel()
+		encode := func(payload string) string { return base64.StdEncoding.EncodeToString([]byte(payload)) }
+		withCredentials := encode(`{"apiKey":"placeholder-api-key","nonce":"1700000000000","request":"/v1/balances"}`)
+		filtered := encode(`{"apiKey":"redacted","nonce":"1700000000000","request":"/v1/balances"}`)
+		withoutCredentials := encode(`{"request": "/v1/order/status", "nonce": "1700000000000", "order_id": 265563260}`)
+		for _, tc := range []struct {
+			name     string
+			header   http.Header
+			excluded Exclusion
+			want     map[string][]string
+		}{
+			{
+				name:   "credentials in the payload read redacted",
+				header: http.Header{contentType: {textPlain}, geminiPayloadHeader: {withCredentials}},
+				want:   map[string][]string{contentType: {textPlain}, geminiPayloadHeader: {filtered}},
+			},
+			{
+				name:   "payload without credentials is kept as sent",
+				header: http.Header{contentType: {textPlain}, geminiPayloadHeader: {withoutCredentials}},
+				want:   map[string][]string{contentType: {textPlain}, geminiPayloadHeader: {withoutCredentials}},
+			},
+			{
+				name:   "every value is filtered",
+				header: http.Header{geminiPayloadHeader: {withCredentials, withoutCredentials, withCredentials}},
+				want:   map[string][]string{geminiPayloadHeader: {filtered, withoutCredentials, filtered}},
+			},
+			{
+				name:   "values after an empty first value are filtered",
+				header: http.Header{"X-Bfx-Payload": {"", withCredentials}},
+				want:   map[string][]string{"X-Bfx-Payload": {"", filtered}},
+			},
+			{
+				name:   "a value that is not base64 is blanked and the others filtered",
+				header: http.Header{"X-Bfx-Payload": {withCredentials, "placeholder-payload"}},
+				want:   map[string][]string{"X-Bfx-Payload": {filtered, ""}},
+			},
+			{
+				name:   "payload header named in another case",
+				header: http.Header{"x-gemini-payload": {withCredentials}},
+				want:   map[string][]string{"x-gemini-payload": {filtered}},
+			},
+			{
+				name:   "payload header beside another content type",
+				header: http.Header{contentType: {applicationJSON}, geminiPayloadHeader: {withCredentials}},
+				want:   map[string][]string{contentType: {applicationJSON}, geminiPayloadHeader: {filtered}},
+			},
+			{
+				name:   "Bitfinex payload header",
+				header: http.Header{"X-Bfx-Apikey": {"placeholder-key"}, "X-Bfx-Payload": {withCredentials}},
+				want:   map[string][]string{"X-Bfx-Apikey": {""}, "X-Bfx-Payload": {filtered}},
+			},
+			{
+				name:   "another header ending in payload is kept as sent",
+				header: http.Header{"X-Trace-Payload": {withCredentials}},
+				want:   map[string][]string{"X-Trace-Payload": {withCredentials}},
+			},
+			{
+				name:   "another header starting with a payload header's name is kept as sent",
+				header: http.Header{"X-Gemini-Payload-Version": {"v1"}, geminiPayloadHeader: {withCredentials}},
+				want:   map[string][]string{"X-Gemini-Payload-Version": {"v1"}, geminiPayloadHeader: {filtered}},
+			},
+			{
+				name:   "another header ending in a payload header's name is kept as sent",
+				header: http.Header{"X-Original-X-Gemini-Payload": {"archive-v2"}, geminiPayloadHeader: {withCredentials}},
+				want:   map[string][]string{"X-Original-X-Gemini-Payload": {"archive-v2"}, geminiPayloadHeader: {filtered}},
+			},
+			{
+				name:     "payload header in the exclusion list is blanked",
+				header:   http.Header{geminiPayloadHeader: {withoutCredentials}},
+				excluded: Exclusion{Headers: []string{"x-gemini-payload"}},
+				want:     map[string][]string{geminiPayloadHeader: {""}},
+			},
+			{
+				name:     "names in the exclusion list are kept in the payload",
+				header:   http.Header{geminiPayloadHeader: {encode(`{"name":"desk","nonce":"1700000000000","request":"/v1/account/create"}`)}},
+				excluded: Exclusion{Variables: []string{"name"}},
+				want:     map[string][]string{geminiPayloadHeader: {encode(`{"name":"desk","nonce":"1700000000000","request":"/v1/account/create"}`)}},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				sent := tc.header.Clone()
+				resp := &http.Response{Request: &http.Request{Header: tc.header}}
+				assert.Equal(t, tc.want, map[string][]string(GetFilteredHeader(resp, tc.excluded)), "GetFilteredHeader should filter the payload header")
+				assert.Equal(t, sent, resp.Request.Header, "the request's headers should be left as sent")
+			})
+		}
+	})
+}
+
+func TestFilterPayloadHeader(t *testing.T) {
+	t.Parallel()
+	encode := func(payload string) string { return base64.StdEncoding.EncodeToString([]byte(payload)) }
+	for _, tc := range []struct {
+		name   string
+		header string
+		want   string
+	}{
+		{
+			name:   "credentials in a payload object read redacted",
+			header: encode(`{"apiKey":"placeholder-api-key","nonce":"1700000000000","params":{"secret":"placeholder-secret","symbol":"btcusd"},"request":"/v1/account/transfer"}`),
+			want:   encode(`{"apiKey":"redacted","nonce":"1700000000000","params":{"secret":"redacted","symbol":"btcusd"},"request":"/v1/account/transfer"}`),
+		},
+		{
+			name:   "credentials in a payload array read redacted",
+			header: encode(`[{"sign":"placeholder-sign","symbol":"btcusd"},{"symbol":"ethusd"}]`),
+			want:   encode(`[{"sign":"redacted","symbol":"btcusd"},{"symbol":"ethusd"}]`),
+		},
+		{
+			name:   "credentials in JSON held in a payload string read redacted",
+			header: encode(`{"nonce":"1700000000000","request":"/v1/account/transfer","settings":"{\"passphrase\":\"placeholder-passphrase\"}"}`),
+			want:   encode(`{"nonce":"1700000000000","request":"/v1/account/transfer","settings":"{\"passphrase\":\"redacted\"}"}`),
+		},
+		{
+			name:   "credential as long as redacted in a payload whose base64 holds a slash reads redacted",
+			header: encode(`{"label":"trading?","nonce":"1700000000000","request":"/v1/deposit/bitcoin/newAddress","sign":"sig-1234"}`),
+			want:   encode(`{"label":"trading?","nonce":"1700000000000","request":"/v1/deposit/bitcoin/newAddress","sign":"redacted"}`),
+		},
+		{
+			name:   "object under a credential name reads null",
+			header: encode(`{"nonce":"1700000000000","request":"/v1/account/transfer","signature":{"value":"placeholder-signature"}}`),
+			want:   encode(`{"nonce":"1700000000000","request":"/v1/account/transfer","signature":null}`),
+		},
+		{
+			name:   "integers in a re-encoded payload keep their digits",
+			header: encode(`{"nonce":"1700000000000","order_id":9007199254740993,"request":"/v1/order/status","signature":"placeholder-signature"}`),
+			want:   encode(`{"nonce":"1700000000000","order_id":9007199254740993,"request":"/v1/order/status","signature":"redacted"}`),
+		},
+		{
+			name:   "payload without credentials is kept as sent",
+			header: encode(`{"request": "/v1/order/status", "nonce": "1700000000000", "order_id": 265563260}`),
+			want:   encode(`{"request": "/v1/order/status", "nonce": "1700000000000", "order_id": 265563260}`),
+		},
+		{
+			name:   "payload whose base64 holds a plus is kept as sent",
+			header: encode(`{"label":"reserve~","nonce":"1700000000000","request":"/v1/deposit/bitcoin/newAddress"}`),
+			want:   encode(`{"label":"reserve~","nonce":"1700000000000","request":"/v1/deposit/bitcoin/newAddress"}`),
+		},
+		{
+			name:   "payload whose credentials already read redacted is kept as sent",
+			header: encode(`{"request": "/v1/order/status", "nonce": "1700000000000", "signature": "redacted"}`),
+			want:   encode(`{"request": "/v1/order/status", "nonce": "1700000000000", "signature": "redacted"}`),
+		},
+		{
+			name:   "payload whose padding bits are set is kept as sent",
+			header: "eyJhIjoxfR==",
+			want:   "eyJhIjoxfR==",
+		},
+		{name: "text that is not JSON is kept as sent", header: encode("currency=btc&amount=1"), want: encode("currency=btc&amount=1")},
+		{name: "empty payload"},
+		{name: "payload that is not base64 is blanked", header: "placeholder-payload"},
+		{name: "payload in another base64 alphabet is blanked", header: base64.URLEncoding.EncodeToString([]byte(`{"sign":"placeholder-sign?>"}`))},
+		{name: "truncated JSON is blanked", header: encode(`{"sign":"placeholder-sign"`)},
+		{name: "number beyond the float64 range is blanked", header: encode(`{"amount":1e400,"sign":"placeholder-sign"}`)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.want, filterPayloadHeader(tc.header), "filterPayloadHeader should return the expected header")
+		})
+	}
 }
 
 func TestGetFilteredURLVals(t *testing.T) {
@@ -483,6 +651,27 @@ func TestCheckJSON(t *testing.T) {
 		assert.Equal(t, map[string]any{"data": `{"expires":900,"token":"redacted"}`}, got, "CheckJSON should redact a session secret in JSON held in a string")
 	})
 
+	t.Run("objects under excluded names read null", func(t *testing.T) {
+		t.Parallel()
+		got, err := CheckJSON(map[string]any{
+			"account_number": map[string]any{"branch": "north", "number": "placeholder-account"},
+			"apiSecret":      map[string]any{"value": "placeholder-secret"},
+			"client_id":      map[string]any{"value": "placeholder-client-id"},
+			"order":          map[string]any{"id": "1234", "secret": "placeholder-secret"},
+			"token":          map[string]any{"value": "placeholder-token"},
+			"user":           map[string]any{"id": "placeholder-user"},
+		}, &Exclusion{Variables: []string{"account_number", "user"}, sessionSecrets: []string{"token"}}, 0)
+		require.NoError(t, err, "CheckJSON must not error")
+		assert.Equal(t, map[string]any{
+			"account_number": nil,
+			"apiSecret":      nil,
+			"client_id":      nil,
+			"order":          map[string]any{"id": "1234", "secret": redactedValue},
+			"token":          nil,
+			"user":           nil,
+		}, got, "CheckJSON should null objects under excluded names and filter other objects")
+	})
+
 	t.Run("numbers within objects are returned as jsonNumber", func(t *testing.T) {
 		t.Parallel()
 		got, err := CheckJSON([]any{1.5, map[string]any{"price": 1.5}}, new(Exclusion), 0)
@@ -501,6 +690,27 @@ func TestCheckJSON(t *testing.T) {
 		got, err := CheckJSON(map[string]any{"bids": []any{[]any{"31.25", "2"}, []any{"31.00", "3"}}}, new(Exclusion), 1)
 		require.NoError(t, err, "CheckJSON must not error")
 		assert.Equal(t, map[string]any{"bids": []any{[]any{"31.25", "2"}}}, got, "CheckJSON should keep only as many lists held in a list as the slice limit")
+	})
+
+	t.Run("objects in a list within an object count towards the slice limit", func(t *testing.T) {
+		t.Parallel()
+		got, err := CheckJSON(map[string]any{"result": map[string]any{"list": []any{map[string]any{"fee": "1"}, map[string]any{"fee": "2"}}}}, new(Exclusion), 1)
+		require.NoError(t, err, "CheckJSON must not error")
+		assert.Equal(t, map[string]any{"result": map[string]any{"list": []any{map[string]any{"fee": "1"}}}}, got, "CheckJSON should keep only as many objects in a list within an object as the slice limit")
+	})
+
+	t.Run("a slice limit above the default applies within an object", func(t *testing.T) {
+		t.Parallel()
+		tickers := func(symbols ...string) []any {
+			list := make([]any, 0, len(symbols))
+			for _, symbol := range symbols {
+				list = append(list, map[string]any{"symbol": symbol})
+			}
+			return list
+		}
+		got, err := CheckJSON(map[string]any{"result": map[string]any{"list": tickers("BTCUSDT", "ETHUSDT", "XRPUSDT", "SOLUSDT", "DOGEUSDT", "ADAUSDT", "LTCUSDT")}}, new(Exclusion), defaultDataSliceLimit+1)
+		require.NoError(t, err, "CheckJSON must not error")
+		assert.Equal(t, map[string]any{"result": map[string]any{"list": tickers("BTCUSDT", "ETHUSDT", "XRPUSDT", "SOLUSDT", "DOGEUSDT", "ADAUSDT")}}, got, "CheckJSON should keep as many objects in a list within an object as a slice limit above the default")
 	})
 
 	t.Run("strings and numbers in a list count towards the slice limit", func(t *testing.T) {
@@ -568,6 +778,12 @@ func TestFilterJSONValue(t *testing.T) {
 			data:     map[string]any{"payload": `{"b":1, "a":2}`},
 			recorded: map[string]any{"payload": `{"b":1, "a":2}`},
 			matched:  map[string]any{"payload": `{"b":1, "a":2}`},
+		},
+		{
+			name:     "object under a credential name",
+			data:     map[string]any{"params": map[string]any{"signature": map[string]any{"settings": asSent}}},
+			recorded: map[string]any{"params": map[string]any{"signature": nil}},
+			matched:  map[string]any{"params": map[string]any{"signature": nil}},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -776,6 +992,7 @@ func TestHTTPRecord(t *testing.T) {
 
 		// CREDS stands in for each request's credentials, which differ between recording, recording again and replay
 		withCredentials := func(s, label string) string { return strings.ReplaceAll(s, "CREDS", label) }
+		encode := func(payload string) string { return base64.StdEncoding.EncodeToString([]byte(payload)) }
 		tcs := []struct {
 			name       string
 			method     string
@@ -783,6 +1000,7 @@ func TestHTTPRecord(t *testing.T) {
 			query      string
 			header     map[string]string
 			body       string
+			payload    string
 			response   string
 			wantQuery  string
 			wantBody   string
@@ -998,6 +1216,128 @@ func TestHTTPRecord(t *testing.T) {
 				wantHeader: http.Header{contentType: {applicationJSON}},
 				replay:     `{"original":"{\"id\":9007199254740993,\"sign\":\"redacted\"}"}`,
 			},
+			{
+				name:       "JSON body and response objects under credential names",
+				method:     http.MethodPost,
+				path:       "/v1/private/sign-order",
+				header:     map[string]string{contentType: applicationJSON},
+				body:       `{"order":{"price":"1","symbol":"BTC_USDT"},"signature":{"nonce":1700000000000,"value":"CREDS-object-signature"}}`,
+				response:   `{"apiSecret":{"value":"CREDS-response-secret"},"order":{"id":"1234","secret":"CREDS-order-secret"}}`,
+				wantBody:   `{"order":{"price":"1","symbol":"BTC_USDT"},"signature":null}`,
+				wantHeader: http.Header{contentType: {applicationJSON}},
+				replay:     `{"apiSecret":null,"order":{"id":"1234","secret":"redacted"}}`,
+			},
+			{
+				name:   "text/plain payload credentials",
+				method: http.MethodPost,
+				path:   "/v1/account/transfer/btc",
+				header: map[string]string{
+					contentType:          textPlain,
+					"X-Gemini-Apikey":    "CREDS-gemini-key",
+					"X-Gemini-Signature": "CREDS-gemini-signature",
+				},
+				payload:  `{"amount":"1","apiKey":"CREDS-payload-key","nonce":"1700000000000","params":{"secret":"CREDS-payload-secret","sourceAccount":"primary"},"request":"/v1/account/transfer/btc"}`,
+				response: `{"amount":"1","currency":"BTC","status":"Complete"}`,
+				wantBody: `{"amount":"1","apiKey":"redacted","nonce":"1700000000000","params":{"secret":"redacted","sourceAccount":"primary"},"request":"/v1/account/transfer/btc"}`,
+				wantHeader: http.Header{
+					contentType:          {textPlain},
+					"X-Gemini-Apikey":    {""},
+					geminiPayloadHeader:  {encode(`{"amount":"1","apiKey":"redacted","nonce":"1700000000000","params":{"secret":"redacted","sourceAccount":"primary"},"request":"/v1/account/transfer/btc"}`)},
+					"X-Gemini-Signature": {""},
+				},
+				replay: `{"amount":"1","currency":"BTC","status":"Complete"}`,
+			},
+			{
+				name:   "text/plain payload names in the exclusion list",
+				method: http.MethodPost,
+				path:   "/v1/account/create",
+				header: map[string]string{
+					contentType:          textPlain,
+					"X-Gemini-Apikey":    "CREDS-gemini-key",
+					"X-Gemini-Signature": "CREDS-gemini-signature",
+				},
+				payload:  `{"name":"My Secondary Account","nonce":"1700000000000","request":"/v1/account/create","type":"exchange"}`,
+				response: `{"account":"my-secondary-account","name":"My Secondary Account","type":"exchange"}`,
+				wantBody: `{"name":"My Secondary Account","nonce":"1700000000000","request":"/v1/account/create","type":"exchange"}`,
+				wantHeader: http.Header{
+					contentType:          {textPlain},
+					"X-Gemini-Apikey":    {""},
+					geminiPayloadHeader:  {encode(`{"name":"My Secondary Account","nonce":"1700000000000","request":"/v1/account/create","type":"exchange"}`)},
+					"X-Gemini-Signature": {""},
+				},
+				replay: `{"account":"my-secondary-account","name":"","type":"exchange"}`,
+			},
+			{
+				name:   "text/plain payload whose base64 holds a slash",
+				method: http.MethodPost,
+				path:   "/v1/deposit/bitcoin/newAddress",
+				header: map[string]string{
+					contentType:          textPlain,
+					"X-Gemini-Apikey":    "CREDS-gemini-key",
+					"X-Gemini-Signature": "CREDS-gemini-signature",
+				},
+				payload:  `{"label":"trading?","nonce":"1700000000000","request":"/v1/deposit/bitcoin/newAddress","signature":"CREDS-payload-signature"}`,
+				response: `{"address":"placeholder-address","label":"trading?"}`,
+				wantBody: `{"label":"trading?","nonce":"1700000000000","request":"/v1/deposit/bitcoin/newAddress","signature":"redacted"}`,
+				wantHeader: http.Header{
+					contentType:          {textPlain},
+					"X-Gemini-Apikey":    {""},
+					geminiPayloadHeader:  {encode(`{"label":"trading?","nonce":"1700000000000","request":"/v1/deposit/bitcoin/newAddress","signature":"redacted"}`)},
+					"X-Gemini-Signature": {""},
+				},
+				replay: `{"address":"placeholder-address","label":"trading?"}`,
+			},
+			{
+				name:   "text/plain payload holding a plus sign and a percent escape is stored as sent",
+				method: http.MethodPost,
+				path:   "/v1/deposit/btc/newAddress",
+				header: map[string]string{
+					contentType:          textPlain,
+					"X-Gemini-Apikey":    "CREDS-gemini-key",
+					"X-Gemini-Signature": "CREDS-gemini-signature",
+				},
+				payload:  `{"label":"savings+fees%2F2026~","nonce":"1700000000000","request":"/v1/deposit/btc/newAddress"}`,
+				response: `{"address":"placeholder-address","label":"savings+fees%2F2026~"}`,
+				wantBody: `{"label":"savings+fees%2F2026~","nonce":"1700000000000","request":"/v1/deposit/btc/newAddress"}`,
+				wantHeader: http.Header{
+					contentType:          {textPlain},
+					"X-Gemini-Apikey":    {""},
+					geminiPayloadHeader:  {encode(`{"label":"savings+fees%2F2026~","nonce":"1700000000000","request":"/v1/deposit/btc/newAddress"}`)},
+					"X-Gemini-Signature": {""},
+				},
+				replay: `{"address":"placeholder-address","label":"savings+fees%2F2026~"}`,
+			},
+			{
+				name:   "text/plain payload whose credential needs no change is stored as sent",
+				method: http.MethodPost,
+				path:   "/v1/heartbeat",
+				header: map[string]string{
+					contentType:          textPlain,
+					"X-Gemini-Apikey":    "CREDS-gemini-key",
+					"X-Gemini-Signature": "CREDS-gemini-signature",
+				},
+				payload:  `{"request": "/v1/heartbeat", "nonce": "1700000000000", "signature": null}`,
+				response: `{"result":"ok"}`,
+				wantBody: `{"request": "/v1/heartbeat", "nonce": "1700000000000", "signature": null}`,
+				wantHeader: http.Header{
+					contentType:          {textPlain},
+					"X-Gemini-Apikey":    {""},
+					geminiPayloadHeader:  {encode(`{"request": "/v1/heartbeat", "nonce": "1700000000000", "signature": null}`)},
+					"X-Gemini-Signature": {""},
+				},
+				replay: `{"result":"ok"}`,
+			},
+			{
+				name:       "JSON body whose credential needs no change is stored as sent",
+				method:     http.MethodPost,
+				path:       "/v1/private/cancel-all",
+				header:     map[string]string{contentType: applicationJSON},
+				body:       `{"symbol": "BTC_USDT", "signature": null}`,
+				response:   `{"code":0}`,
+				wantBody:   `{"symbol": "BTC_USDT", "signature": null}`,
+				wantHeader: http.Header{contentType: {applicationJSON}},
+				replay:     `{"code":0}`,
+			},
 		}
 
 		for _, tc := range tcs {
@@ -1007,6 +1347,9 @@ func TestHTTPRecord(t *testing.T) {
 				req := &http.Request{Method: tc.method, URL: parsed, Header: http.Header{}}
 				for name, value := range tc.header {
 					req.Header.Set(name, withCredentials(value, label))
+				}
+				if tc.payload != "" {
+					req.Header.Set(geminiPayloadHeader, encode(withCredentials(tc.payload, label)))
 				}
 				if body := withCredentials(tc.body, label); body != "" {
 					req.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(strings.NewReader(body)), nil }
@@ -1031,8 +1374,10 @@ func TestHTTPRecord(t *testing.T) {
 
 		serverURL, client, err := NewVCRServer(filePath)
 		require.NoError(t, err, "NewVCRServer must not error")
+		t.Cleanup(client.CloseIdleConnections)
 		for _, tc := range tcs {
 			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
 				target := serverURL + tc.path
 				if tc.query != "" {
 					target += "?" + withCredentials(tc.query, "replayed")
@@ -1041,6 +1386,9 @@ func TestHTTPRecord(t *testing.T) {
 				require.NoError(t, err, "NewRequestWithContext must not error")
 				for name, value := range tc.header {
 					req.Header.Set(name, withCredentials(value, "replayed"))
+				}
+				if tc.payload != "" {
+					req.Header.Set(geminiPayloadHeader, encode(withCredentials(tc.payload, "replayed")))
 				}
 				resp, err := client.Do(req)
 				require.NoError(t, err, "Do must not error")
@@ -1085,6 +1433,7 @@ func TestHTTPRecord(t *testing.T) {
 
 		serverURL, client, err := NewVCRServer(filePath)
 		require.NoError(t, err, "NewVCRServer must not error")
+		t.Cleanup(client.CloseIdleConnections)
 		for _, tc := range []struct {
 			name string
 			body string
@@ -1096,6 +1445,7 @@ func TestHTTPRecord(t *testing.T) {
 			{name: "replayed credentials in the order sent", body: `{"label":"desk","settings":"{\"perm\":\"trade\",\"passphrase\":\"replayed-passphrase\"}"}`, want: trade},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
 				req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, serverURL+path, strings.NewReader(tc.body))
 				require.NoError(t, err, "NewRequestWithContext must not error")
 				req.Header.Set(contentType, applicationJSON)
@@ -1128,6 +1478,7 @@ func TestHTTPRecord(t *testing.T) {
 			{name: "json object body on a put", method: http.MethodPut, mediaType: applicationJSON, body: `{"apiSecret":"CREDS","nonce":NONCE,"symbol":"SYMBOL"}`},
 			{name: "json object body on a patch", method: http.MethodPatch, mediaType: applicationJSON, body: `{"apiSecret":"CREDS","nonce":NONCE,"symbol":"SYMBOL"}`},
 			{name: "json array body", method: http.MethodPost, mediaType: applicationJSON, body: `[{"apiKey":"CREDS","nonce":NONCE,"symbol":"XRP_USDT"},{"apiKey":"CREDS","nonce":NONCE,"symbol":"SYMBOL"},{"apiKey":"CREDS","nonce":NONCE,"symbol":"DOGE_USDT"}]`},
+			{name: "text/plain payload", method: http.MethodPost, mediaType: textPlain, body: `{"apiSecret":"CREDS","nonce":NONCE,"symbol":"SYMBOL"}`},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				path := "/test/rerecord/" + strings.ReplaceAll(tc.name, " ", "-")
@@ -1141,10 +1492,16 @@ func TestHTTPRecord(t *testing.T) {
 					if tc.mediaType != "" {
 						req.Header.Set(contentType, tc.mediaType)
 					}
-					if body := values.Replace(tc.body); body != "" {
+					if body := values.Replace(tc.body); tc.mediaType == textPlain {
+						req.Header.Set(geminiPayloadHeader, base64.StdEncoding.EncodeToString([]byte(body)))
+					} else if body != "" {
 						req.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(strings.NewReader(body)), nil }
 					}
 					sent[symbol] = header.Clone()
+					if tc.mediaType == textPlain {
+						recorded := strings.NewReplacer("SYMBOL", symbol, "CREDS", redactedValue, "NONCE", nonce)
+						sent[symbol].Set(geminiPayloadHeader, base64.StdEncoding.EncodeToString([]byte(recorded.Replace(tc.body))))
+					}
 					response := `{"method":"` + method + `","nonce":"` + nonce + `","symbol":"` + symbol + `"}`
 					require.NoError(t, HTTPRecord(&http.Response{Request: req}, service, []byte(response), 0), "HTTPRecord must not error")
 				}
@@ -1176,6 +1533,9 @@ func TestHTTPRecord(t *testing.T) {
 				copyRequest.Header = http.Header{"X-Recording": {"first"}, "X-Sub-Account": {"desk"}}
 				if tc.mediaType != "" {
 					copyRequest.Header.Set(contentType, tc.mediaType)
+				}
+				if tc.mediaType == textPlain {
+					copyRequest.Header.Set(geminiPayloadHeader, base64.StdEncoding.EncodeToString([]byte(values.Replace(tc.body))))
 				}
 				require.NoError(t, HTTPRecord(&http.Response{Request: copyRequest}, service, []byte(`{"method":"`+tc.method+`","nonce":"2","symbol":"BTC_USDT"}`), 0), "HTTPRecord must not error")
 				record(fourthMethod, "BTC_USDT", "first-credentials", "2", http.Header{"X-Recording": {"other"}})
@@ -1237,6 +1597,50 @@ func TestHTTPRecord(t *testing.T) {
 	})
 
 	// Cases share the recorded mock file and run in order
+	t.Run("recording text/plain requests matches an entry whose payload header is blank by its body", func(t *testing.T) {
+		const path = "/v1/order/status"
+		stored, err := json.Marshal(&VCRMock{Routes: map[string]map[string][]HTTPResponse{path: {http.MethodPost: {{
+			Headers:    map[string][]string{contentType: {textPlain}, geminiPayloadHeader: {""}},
+			BodyParams: `{"nonce":"1700000000000","order_id":301,"request":"/v1/order/status","signature":"redacted"}`,
+			Data:       json.RawMessage(`{"order_id":301,"status":"open"}`),
+		}}}}})
+		require.NoError(t, err, "Marshal must not error")
+		require.NoError(t, os.WriteFile(filePath, stored, 0o644), "WriteFile must not error")
+
+		record := func(orderID, status string) {
+			t.Helper()
+			parsed, err := url.Parse("https://api.example.com" + path)
+			require.NoError(t, err, "url.Parse must not error")
+			req := &http.Request{Method: http.MethodPost, URL: parsed, Header: http.Header{contentType: {textPlain}}}
+			req.Header.Set(geminiPayloadHeader, base64.StdEncoding.EncodeToString([]byte(`{"nonce":"1700000000000","order_id":`+orderID+`,"request":"/v1/order/status","signature":"placeholder-signature"}`)))
+			require.NoError(t, HTTPRecord(&http.Response{Request: req}, service, []byte(`{"order_id":`+orderID+`,"status":"`+status+`"}`), 0), "HTTPRecord must not error")
+		}
+		type orderStatus struct {
+			OrderID int64  `json:"order_id"`
+			Status  string `json:"status"`
+		}
+		entries := func() []orderStatus {
+			t.Helper()
+			recording, err := os.ReadFile(filePath)
+			require.NoError(t, err, "ReadFile must not error")
+			var vcr VCRMock
+			require.NoError(t, json.Unmarshal(recording, &vcr), "Unmarshal must not error")
+			got := make([]orderStatus, 0, len(vcr.Routes[path][http.MethodPost]))
+			for _, entry := range vcr.Routes[path][http.MethodPost] {
+				var order orderStatus
+				require.NoError(t, json.Unmarshal(entry.Data, &order), "Unmarshal must not error")
+				got = append(got, order)
+			}
+			return got
+		}
+
+		record("302", "open")
+		assert.ElementsMatch(t, []orderStatus{{OrderID: 301, Status: "open"}, {OrderID: 302, Status: "open"}}, entries(), "recording another order should keep the entry whose payload header is blank")
+		record("301", "filled")
+		assert.ElementsMatch(t, []orderStatus{{OrderID: 301, Status: "filled"}, {OrderID: 302, Status: "open"}}, entries(), "recording the same order again should replace the entry whose payload header is blank")
+	})
+
+	// Cases share the recorded mock file and run in order
 	t.Run("recording a request again keeps another method's entries for the same request", func(t *testing.T) {
 		require.NoError(t, os.WriteFile(filePath, []byte(`{"routes": null}`), 0o644), "WriteFile must not error")
 		const orderPath, orderIDPath, ordersPath = "/test/methods/order", "/test/methods/order/1234", "/test/methods/orders"
@@ -1280,22 +1684,36 @@ func TestHTTPRecord(t *testing.T) {
 		}
 
 		after := readRoutes()
-		for path, method := range map[string]string{orderPath: http.MethodGet, orderIDPath: http.MethodGet, ordersPath: http.MethodPost} {
-			assert.Equalf(t, before[path][method], after[path][method], "recording a cancel again should keep the %s entries on %s as recorded", method, path)
-			cancels := after[path][http.MethodDelete]
-			require.Lenf(t, cancels, 1, "recording a cancel again must replace its entry on %s", path)
-			assert.JSONEqf(t, `{"status":"cancelled","symbol":"BTC_USDT"}`, string(cancels[0].Data), "recording a cancel again should store its latest response on %s", path)
+		for _, tc := range []struct{ name, path, otherMethod string }{
+			{name: "cancel by query", path: orderPath, otherMethod: http.MethodGet},
+			{name: "cancel by path", path: orderIDPath, otherMethod: http.MethodGet},
+			{name: "cancel by JSON body", path: ordersPath, otherMethod: http.MethodPost},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				assert.Equalf(t, before[tc.path][tc.otherMethod], after[tc.path][tc.otherMethod], "recording a cancel again should keep the %s entries as recorded", tc.otherMethod)
+				cancels := after[tc.path][http.MethodDelete]
+				require.Len(t, cancels, 1, "recording a cancel again must replace its entry")
+				assert.JSONEq(t, `{"status":"cancelled","symbol":"BTC_USDT"}`, string(cancels[0].Data), "recording a cancel again should store its latest response")
+			})
 		}
 	})
 
 	// Cases share the recorded mock file and run in order
 	t.Run("numbers beyond the float64 range", func(t *testing.T) {
-		require.NoError(t, os.WriteFile(filePath, []byte(`{"routes": null}`), 0o644), "WriteFile must not error")
 		const objectPath, arrayPath = "/v1/order/beyond-range", "/v1/orders/beyond-range"
 		jsonHeader := func() http.Header { return http.Header{contentType: {applicationJSON}} }
 		geminiHeader := func(payload string) http.Header {
 			return http.Header{contentType: {textPlain}, "X-Gemini-Payload": {base64.StdEncoding.EncodeToString([]byte(payload))}}
 		}
+		// A fixture can hold a payload that HTTPRecord refuses to record
+		fixture, err := json.Marshal(&VCRMock{Routes: map[string]map[string][]HTTPResponse{arrayPath: {http.MethodPost: {{
+			Data:       json.RawMessage(`{"id":1}`),
+			BodyParams: `[1e400]`,
+			Headers:    geminiHeader(`[1e400]`),
+		}}}}})
+		require.NoError(t, err, "Marshal must not error")
+		require.NoError(t, os.WriteFile(filePath, fixture, 0o644), "WriteFile must not error")
 		record := func(path string, header http.Header, body, response string) error {
 			t.Helper()
 			parsed, err := url.Parse("https://api.example.com" + path)
@@ -1307,14 +1725,16 @@ func TestHTTPRecord(t *testing.T) {
 			return HTTPRecord(&http.Response{Request: req}, service, []byte(response), 0)
 		}
 
-		err := record(objectPath, jsonHeader(), `{"id":1e400,"id":7}`, `{"id":7}`)
+		err = record(objectPath, jsonHeader(), `{"id":1e400,"id":7}`, `{"id":7}`)
 		require.ErrorIs(t, err, errInvalidJSONDocument, "HTTPRecord must refuse a body whose repeated member hides a number beyond the float64 range")
 		require.NoError(t, record(objectPath, jsonHeader(), `{"id":9}`, `{"id":9}`), "HTTPRecord must record a later request on the same path")
-		require.NoError(t, record(arrayPath, geminiHeader(`[1e400]`), "", `{"id":1}`), "HTTPRecord must record a header payload as sent")
+		err = record(arrayPath, geminiHeader(`[1e400]`), "", `{"id":2}`)
+		require.ErrorIs(t, err, errInvalidJSONDocument, "HTTPRecord must refuse a header payload holding a number beyond the float64 range")
 		require.NoError(t, record(arrayPath, jsonHeader(), `[7]`, `{"id":7}`), "HTTPRecord must record an array beside a recorded array holding a number beyond the float64 range")
 
 		serverURL, client, err := NewVCRServer(filePath)
 		require.NoError(t, err, "NewVCRServer must not error")
+		t.Cleanup(client.CloseIdleConnections)
 		for _, tc := range []struct {
 			name   string
 			path   string
@@ -1327,6 +1747,7 @@ func TestHTTPRecord(t *testing.T) {
 			{name: "header payload holding a number beyond the float64 range", path: arrayPath, header: geminiHeader(`[1e400]`), want: `{"id":1}`},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
 				req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, serverURL+tc.path, strings.NewReader(tc.body))
 				require.NoError(t, err, "NewRequestWithContext must not error")
 				req.Header = tc.header
@@ -1724,6 +2145,76 @@ func TestFilterJSONDocument(t *testing.T) {
 			name:     "list of lists under a credential name reads null",
 			document: `{"sig":[["placeholder-signature"]],"symbol":"BTC_USDT"}`,
 			want:     `{"sig":null,"symbol":"BTC_USDT"}`,
+		},
+		{
+			name:     "empty object under a credential name is kept as sent",
+			document: `{"sig":{},"symbol":"BTC_USDT"}`,
+			want:     `{"sig":{},"symbol":"BTC_USDT"}`,
+		},
+		{
+			name:     "object under a credential name reads null",
+			document: `{"sig":{"algorithm":"HmacSHA256","value":"placeholder-signature"},"symbol":"BTC_USDT"}`,
+			want:     `{"sig":null,"symbol":"BTC_USDT"}`,
+		},
+		{
+			name:     "object of nulls under a credential name reads null",
+			document: `{"sig":{"value":null},"symbol":"BTC_USDT"}`,
+			want:     `{"sig":null,"symbol":"BTC_USDT"}`,
+		},
+		{
+			name:     "object under a credential name in a nested object reads null",
+			document: `{"params":{"order_id":"1234","secretKey":{"value":"placeholder-secret"}}}`,
+			want:     `{"params":{"order_id":"1234","secretKey":null}}`,
+		},
+		{
+			name:     "object under a credential name in a list reads null",
+			document: `[{"symbol":"BTC_USDT"},{"signature":{"value":"placeholder-signature"},"symbol":"ETH_USDT"}]`,
+			want:     `[{"symbol":"BTC_USDT"},{"signature":null,"symbol":"ETH_USDT"}]`,
+		},
+		{
+			name:     "object under a credential name in a JSON string reads null",
+			document: `{"settings":"{\"passphrase\":{\"value\":\"placeholder-passphrase\"},\"perm\":\"read_only\"}"}`,
+			want:     `{"settings":"{\"passphrase\":null,\"perm\":\"read_only\"}"}`,
+		},
+		{
+			name:     "objects under credential names in another case read null",
+			document: `{"Api_Secret":{"value":"placeholder-secret"},"SIGNATURE":{"value":"placeholder-signature"}}`,
+			want:     `{"Api_Secret":null,"SIGNATURE":null}`,
+		},
+		{
+			name:     "object under a name in the exclusion list reads null",
+			document: `{"currency":"btc","user":{"id":"placeholder-user"}}`,
+			excluded: &Exclusion{Variables: []string{"user"}},
+			want:     `{"currency":"btc","user":null}`,
+		},
+		{
+			name:     "object under a session secret reads null",
+			document: `{"expires":900,"token":{"value":"placeholder-token"}}`,
+			excluded: &Exclusion{sessionSecrets: []string{"token"}},
+			want:     `{"expires":900,"token":null}`,
+		},
+		{
+			name:     "object under key alone is filtered like any other object",
+			document: `{"key":{"file":"otc_temp/certificate.pdf","secret":"placeholder-secret"}}`,
+			want:     `{"key":{"file":"otc_temp/certificate.pdf","secret":"redacted"}}`,
+		},
+		{
+			name:     "object under key alone in the exclusion list reads null",
+			document: `{"key":{"file":"otc_temp/certificate.pdf"}}`,
+			excluded: &Exclusion{Variables: []string{"Key"}},
+			want:     `{"key":null}`,
+		},
+		{
+			name:     "object under a header name in the exclusion is filtered like any other object",
+			document: `{"Key":{"file":"otc_temp/certificate.pdf","sign":"placeholder-sign"}}`,
+			excluded: &Exclusion{Headers: []string{"Key"}},
+			want:     `{"Key":{"file":"otc_temp/certificate.pdf","sign":"redacted"}}`,
+		},
+		{
+			name:     "for matching, an object under a credential name reads null",
+			document: `{"signature":{"value":"placeholder-signature"},"symbol":"BTC_USDT"}`,
+			matching: true,
+			want:     `{"signature":null,"symbol":"BTC_USDT"}`,
 		},
 		{
 			name:     "for matching, a JSON array in a string with credentials already redacted is put in one form",

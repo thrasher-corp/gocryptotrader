@@ -182,6 +182,11 @@ func TestDeriveURLValsFromJSONMap(t *testing.T) {
 			body: `{"apiKey":"placeholder-api-key","size":-0.0}`,
 			want: url.Values{"apiKey": {"redacted"}, "size": {"-0"}},
 		},
+		{
+			name: "objects under credential names read null",
+			body: `{"params":{"order_id":"1234","sig":{"value":"placeholder-signature"}},"signature":{"value":"placeholder-signature"}}`,
+			want: url.Values{"params": {`{"order_id":"1234","sig":null}`}, "signature": {"null"}},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

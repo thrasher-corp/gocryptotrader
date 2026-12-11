@@ -129,14 +129,13 @@ func HTTPRecord(res *http.Response, service string, respContents []byte, mockDat
 
 		httpResponse.BodyParams = GetFilteredURLVals(vals, items)
 	case textPlain:
-		payload := res.Request.Header.Get("X-Gemini-Payload")
-		j, dErr := base64.StdEncoding.DecodeString(payload)
+		payload, dErr := base64.StdEncoding.DecodeString(res.Request.Header.Get(geminiPayloadHeader))
 		if dErr != nil {
 			return dErr
 		}
-
-		httpResponse.BodyParams = string(j)
-
+		// The header carries the request's body, which is stored and compared as a JSON body is
+		body = string(payload)
+		fallthrough
 	default:
 		// Replay compares the exclusion list's names exactly, so only credential names are filtered
 		httpResponse.BodyParams, err = filterJSONDocument(body, new(Exclusion), false)
@@ -295,15 +294,42 @@ func getJSONBodyShape(body string) jsonBodyShape {
 }
 
 // GetFilteredHeader returns a copy of the request's http headers with excluded
-// and credential headers blanked for insertion into a mock test file
+// and credential headers blanked, and credentials filtered from the JSON a
+// payload header carries, for insertion into a mock test file
 func GetFilteredHeader(res *http.Response, items Exclusion) http.Header {
 	headers := res.Request.Header.Clone()
 	for name, values := range headers {
-		if len(values) > 0 && (isCredentialName(name) || IsExcluded(name, items.Headers)) {
+		if len(values) == 0 {
+			continue
+		}
+		switch {
+		case isCredentialName(name) || IsExcluded(name, items.Headers):
 			headers[name] = []string{""}
+		case IsExcluded(name, payloadHeaders):
+			for i := range values {
+				values[i] = filterPayloadHeader(values[i])
+			}
 		}
 	}
 	return headers
+}
+
+// filterPayloadHeader returns a payload header with credentials filtered from the JSON it carries as they are from a
+// JSON request body, re-encoded only when a value changes, or blank when it is not base64 or its JSON cannot be filtered
+func filterPayloadHeader(encoded string) string {
+	payload, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil {
+		return ""
+	}
+	filtered, err := filterJSONDocument(string(payload), new(Exclusion), false)
+	switch {
+	case err != nil:
+		return ""
+	case filtered == string(payload):
+		return encoded
+	default:
+		return base64.StdEncoding.EncodeToString([]byte(filtered))
+	}
 }
 
 // GetFilteredURLVals filters excluded and credential url value variables for
@@ -373,7 +399,8 @@ func decodeLeadingJSONValue(data []byte, target any) error {
 
 // CheckJSON recursively parses json data to retract the values of excluded and
 // credential names, including in JSON objects and arrays held in strings.
-// Credential strings read redactedValue and other excluded strings are blanked.
+// Credential strings read redactedValue and other excluded strings are blanked,
+// numbers under those names read 0 and non-empty lists and objects null.
 // Numbers within objects are returned as jsonNumber, and a jsonNumber given keeps
 // its digits
 func CheckJSON(data any, excluded *Exclusion, limit int) (any, error) {
@@ -449,6 +476,10 @@ func filterJSONValue(data any, excluded *Exclusion, limit int, matching bool) (a
 				}
 			}
 		case map[string]any:
+			if len(value) > 0 && excluded.excludesField(key) {
+				contextValue[key] = nil
+				continue
+			}
 			contextValue[key], err = filterJSONValue(value, excluded, limit, matching)
 			if err != nil {
 				return nil, err
@@ -601,6 +632,12 @@ func isCredentialName(name string) bool {
 // redactedValue replaces the strings of JSON credential fields, so code reading a recorded key or token back still gets
 // one
 const redactedValue = "redacted"
+
+// geminiPayloadHeader carries a text/plain request's JSON body, base64 encoded, in place of the body
+const geminiPayloadHeader = "X-Gemini-Payload"
+
+// payloadHeaders name the headers carrying a request's JSON, base64 encoded: Gemini's, and Bitfinex's for its v1 API
+var payloadHeaders = []string{geminiPayloadHeader, "X-Bfx-Payload"}
 
 // sessionSecretFields names, by request path, the response fields holding a session secret under a name other responses
 // use for public data, such as a currency named token

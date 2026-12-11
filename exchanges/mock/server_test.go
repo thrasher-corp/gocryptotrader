@@ -278,6 +278,20 @@ func TestRegisterHandlerAndMatching(t *testing.T) {
 			requestBody: "api_key=replayed-api-key&currency=btc&sign=replayed-sign",
 			bodyParams:  "api_key=&currency=btc&sign=",
 		},
+		{
+			name:          "post_text_plain_object_with_credentials",
+			method:        http.MethodPost,
+			contentType:   textPlain,
+			geminiPayload: `{"apiKey":"replayed-api-key","nonce":"1700000000001","params":{"secret":"replayed-secret","symbol":"btcusd"},"request":"/v1/account/transfer"}`,
+			bodyParams:    `{"apiKey":"redacted","nonce":"1700000000000","params":{"secret":"redacted","symbol":"btcusd"},"request":"/v1/account/transfer"}`,
+		},
+		{
+			name:          "post_text_plain_object_with_an_object_under_a_credential_name",
+			method:        http.MethodPost,
+			contentType:   textPlain,
+			geminiPayload: `{"nonce":"1700000000001","params":{"signature":{"value":"replayed-signature"},"symbol":"btcusd"},"request":"/v1/account/transfer"}`,
+			bodyParams:    `{"nonce":"1700000000000","params":{"signature":null,"symbol":"btcusd"},"request":"/v1/account/transfer"}`,
+		},
 	}
 
 	for _, tc := range tcs {
