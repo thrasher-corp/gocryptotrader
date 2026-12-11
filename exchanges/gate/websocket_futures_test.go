@@ -877,7 +877,7 @@ func TestGenerateFuturesDefaultSubscriptions(t *testing.T) {
 	e.API.AuthenticatedWebsocketSupport = true
 	e.SetCredentials(&accounts.Credentials{Key: "key", Secret: "secret"})
 	e.Websocket.SetCanUseAuthenticatedEndpoints(true)
-	e.setFuturesUserID("key", currency.USDT, "20011")
+	e.futuresUserIDs = map[futuresAccountKey]futuresUserIDEntry{{"key", currency.USDT}: {id: "20011"}}
 	continueBootstrap, err := e.Bootstrap(t.Context())
 	require.NoError(t, err, "Bootstrap must not error")
 	assert.True(t, continueBootstrap, "Bootstrap should continue with common startup actions")
@@ -1066,7 +1066,7 @@ func TestCacheFuturesUserID(t *testing.T) {
 	t.Run("failed lookups double the retry delay up to one minute", func(t *testing.T) {
 		t.Parallel()
 		ex := newRoutedExchange(t, nil)
-		key := futuresUserIDKey("key", currency.USDT)
+		key := futuresAccountKey{"key", currency.USDT}
 		for _, seconds := range []int{2, 4, 8, 16, 32, 60, 60} {
 			start := time.Now()
 			require.ErrorIs(t, ex.cacheFuturesUserID(t.Context(), "key", currency.USDT), request.ErrBadStatus, "an eligible lookup must reach the venue")
@@ -1121,7 +1121,7 @@ func TestCacheFuturesUserID(t *testing.T) {
 		t.Parallel()
 		ex := newRoutedExchange(t, map[string]string{"/api/v4/futures/usdt/accounts": `{"user":20011}`})
 		require.NoError(t, ex.cacheFuturesUserID(t.Context(), "key", currency.USDT), "cacheFuturesUserID must not error")
-		assert.Equal(t, "20011", ex.getFuturesUserID("key", currency.USDT), "cacheFuturesUserID should cache the user ID for the credential and settlement currency")
+		assert.Equal(t, "20011", ex.getFuturesUserID("key", currency.USDT.Lower()), "the same settlement should reuse its cached ID regardless of case")
 		assert.Empty(t, ex.getFuturesUserID("key", currency.BTC), "cacheFuturesUserID should not cache the user ID for another settlement currency")
 		assert.Empty(t, ex.getFuturesUserID("rotated-key", currency.USDT), "cacheFuturesUserID should not cache the user ID for another credential")
 	})

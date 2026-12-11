@@ -245,10 +245,10 @@ func (e *Exchange) GenerateFuturesDefaultSubscriptions(ctx context.Context, a as
 	return subscriptions, nil
 }
 
-// futuresUserIDKey scopes a cached account ID to one credential and settlement account;
 // Gate treats each settlement currency as a separate futures account.
-func futuresUserIDKey(credentialKey string, settlementCurrency currency.Code) string {
-	return credentialKey + "/" + settlementCurrency.Upper().String()
+type futuresAccountKey struct {
+	apiKey string
+	settle currency.Code
 }
 
 type futuresUserIDEntry struct {
@@ -258,26 +258,17 @@ type futuresUserIDEntry struct {
 	retryDelay time.Duration
 }
 
-func (e *Exchange) setFuturesUserID(credentialKey string, settlementCurrency currency.Code, userID string) {
-	e.futuresUserIDMu.Lock()
-	defer e.futuresUserIDMu.Unlock()
-	if e.futuresUserIDs == nil {
-		e.futuresUserIDs = make(map[string]futuresUserIDEntry)
-	}
-	e.futuresUserIDs[futuresUserIDKey(credentialKey, settlementCurrency)] = futuresUserIDEntry{id: userID}
-}
-
 func (e *Exchange) getFuturesUserID(credentialKey string, settlementCurrency currency.Code) string {
 	e.futuresUserIDMu.RLock()
 	defer e.futuresUserIDMu.RUnlock()
-	return e.futuresUserIDs[futuresUserIDKey(credentialKey, settlementCurrency)].id
+	return e.futuresUserIDs[futuresAccountKey{credentialKey, settlementCurrency.Upper()}].id
 }
 
 func (e *Exchange) cacheFuturesUserID(ctx context.Context, credentialKey string, settlementCurrency currency.Code) error {
 	if settlementCurrency.IsEmpty() {
 		return currency.ErrCurrencyCodeEmpty
 	}
-	key := futuresUserIDKey(credentialKey, settlementCurrency)
+	key := futuresAccountKey{credentialKey, settlementCurrency.Upper()}
 	e.futuresUserIDMu.Lock()
 	entry := e.futuresUserIDs[key]
 	switch {
@@ -290,21 +281,21 @@ func (e *Exchange) cacheFuturesUserID(ctx context.Context, credentialKey string,
 	}
 	entry.fetching = true
 	if e.futuresUserIDs == nil {
-		e.futuresUserIDs = make(map[string]futuresUserIDEntry)
+		e.futuresUserIDs = make(map[futuresAccountKey]futuresUserIDEntry)
 	}
 	e.futuresUserIDs[key] = entry
 	e.futuresUserIDMu.Unlock()
 
 	account, err := e.QueryFuturesAccount(ctx, settlementCurrency)
+	e.futuresUserIDMu.Lock()
+	defer e.futuresUserIDMu.Unlock()
 	if err == nil && account != nil && account.User != 0 {
-		e.setFuturesUserID(credentialKey, settlementCurrency, strconv.FormatUint(account.User, 10))
+		e.futuresUserIDs[key] = futuresUserIDEntry{id: strconv.FormatUint(account.User, 10)}
 		return nil
 	}
 	if err == nil {
 		err = fmt.Errorf("futures account user ID missing for %s: %w", settlementCurrency, errUserIDRequired)
 	}
-	e.futuresUserIDMu.Lock()
-	defer e.futuresUserIDMu.Unlock()
 	entry.fetching = false
 	if ctx.Err() == nil {
 		entry.retryDelay = min(time.Minute, max(2*time.Second, 2*entry.retryDelay))
