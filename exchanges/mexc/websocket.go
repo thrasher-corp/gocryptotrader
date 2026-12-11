@@ -348,13 +348,13 @@ func (e *Exchange) handleSubscription(ctx context.Context, conn websocket.Connec
 			errs = common.AppendError(errs, err)
 			break
 		}
-		var resp WsSubscriptionResponse
+		var resp *WsSubscriptionResponse
 		if err := json.Unmarshal(data, &resp); err != nil {
 			errs = common.AppendError(errs, err)
 			break
 		}
 		switch {
-		case resp.Code != 0 || !subscriptionAccepted(method, subs[s].QualifiedChannel, resp.Message):
+		case resp == nil || resp.Code != 0 || !subscriptionAccepted(method, subs[s].QualifiedChannel, resp.Message):
 			rejected = append(rejected, subs[s])
 		case method == "UNSUBSCRIPTION":
 			errs = common.AppendError(errs, e.Websocket.RemoveSubscriptions(conn, subs[s]))

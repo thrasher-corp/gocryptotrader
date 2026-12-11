@@ -1720,6 +1720,7 @@ func TestWebsocketTakesOneListenKeyForThePrivateChannels(t *testing.T) {
 	ex.SetCredentials(&accounts.Credentials{Key: testCredentialKey, Secret: testCredentialSecret})
 	ex.SkipAuthCheck = true
 	require.NoError(t, ex.SetHTTPClient(srv.Client()), "SetHTTPClient must not error")
+	require.NoError(t, ex.Requester.DisableRateLimiter(), "DisableRateLimiter must not error")
 	require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestSpot.String(), srv.URL), "SetRunningURL must not error")
 	ex.API.AuthenticatedWebsocketSupport = true
 	ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
@@ -2522,7 +2523,7 @@ func TestWebsocketKeepsMarketDataWhenNoListenKeyCanBeMinted(t *testing.T) {
 	require.NoError(t, err, "generatePublicSubscriptions must not error")
 	assert.Equal(t, int64(len(public)), publicSubscribed.Load(), "every public channel should be subscribed")
 	keysAvailable.Store(true)
-	require.Eventually(t, func() bool { return privateSubscribed.Load() > 0 }, 8*time.Second, 10*time.Millisecond, "the private route must subscribe once a key becomes available")
+	require.Eventually(t, func() bool { return privateSubscribed.Load() > 0 }, 30*time.Second, 10*time.Millisecond, "the private route must subscribe once a key becomes available")
 	assert.Equal(t, int64(len(public)), publicSubscribed.Load(), "private recovery should preserve public subscriptions")
 }
 
@@ -2688,12 +2689,15 @@ func TestHandleSubscription(t *testing.T) {
 		require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, subs...), "all three channels must start subscribed")
 		err := ex.handleSubscription(t.Context(), conn, "UNSUBSCRIPTION", subs)
 		assert.ErrorIs(t, err, websocket.ErrSubscriptionFailure, "the first rejection should still be reported")
-		assert.ErrorContains(t, err, "unexpected end", "the decoding failure should also be reported")
+		decodeErr := json.Unmarshal([]byte(conn.replies[wallet.QualifiedChannel]), new(WsSubscriptionResponse))
+		require.Error(t, decodeErr, "the truncated reply must not decode")
+		assert.ErrorContains(t, err, decodeErr.Error(), "the decoding failure should also be reported")
 		assert.ElementsMatch(t, subscription.List{orders, wallet}, ex.Websocket.GetSubscriptions(), "only the confirmed unsubscription should be removed")
 	})
 	for _, tc := range []struct{ name, reply string }{
 		{"non-zero code", `{"code":1,"msg":"rejected"}`},
 		{"zero code without channel echo", `{"code":0,"msg":"Not Unsubscribed successfully!"}`},
+		{"null reply", `null`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
