@@ -888,19 +888,56 @@ func TestValidateSettingsWithdrawCacheSize(t *testing.T) {
 	oldCache, oldSize := withdraw.Cache, withdraw.CacheSize
 	t.Cleanup(func() { withdraw.Cache, withdraw.CacheSize = oldCache, oldSize })
 
-	for _, size := range []uint64{1, 3, 26} {
-		withdraw.Cache = cache.New(oldSize)
+	// These subtests share the package-level withdrawal cache and must run serially.
+	t.Run("shrinking retains the newest withdrawal", func(t *testing.T) {
+		withdraw.Cache, withdraw.CacheSize = cache.New(2), 2
 		original := withdraw.Cache
-		original.Add("retained", "withdrawal")
-		validateSettings(&Engine{Config: &config.Config{}}, &Settings{WithdrawCacheSize: size}, FlagSet{"withdrawcachesize": true})
-		assert.Same(t, original, withdraw.Cache, "resizing should retain the cache pointer")
-		assert.Equal(t, "withdrawal", withdraw.Cache.Get("retained"), "resizing should retain cached withdrawals")
-		assert.Equal(t, size, withdraw.CacheSize, "CacheSize should take the flag's value")
-		for i := range size + 1 {
-			withdraw.Cache.Add(i, i)
-		}
-		assert.Equalf(t, size, withdraw.Cache.Len(), "the withdrawal cache should hold the flag's size of %d", size)
-		assert.Falsef(t, withdraw.Cache.Contains(uint64(0)), "the withdrawal cache should evict its oldest entry beyond %d", size)
+		original.Add("oldest", "old withdrawal")
+		original.Add("newest", "new withdrawal")
+		validateSettings(&Engine{Config: &config.Config{}}, &Settings{WithdrawCacheSize: 1}, FlagSet{"withdrawcachesize": true})
+		assert.Same(t, original, withdraw.Cache, "shrinking should retain the cache pointer")
+		assert.Equal(t, uint64(1), withdraw.CacheSize, "CacheSize should take the flag's value")
+		assert.Equal(t, uint64(1), withdraw.Cache.Len(), "shrinking should evict entries immediately")
+		assert.False(t, withdraw.Cache.Contains("oldest"), "shrinking should evict the oldest withdrawal")
+		assert.Equal(t, "new withdrawal", withdraw.Cache.Get("newest"), "shrinking should retain the newest withdrawal")
+	})
+
+	for _, size := range []uint64{0, 1, 3, 26} {
+		t.Run(fmt.Sprintf("empty cache with capacity %d", size), func(t *testing.T) {
+			withdraw.Cache, withdraw.CacheSize = cache.New(oldSize), oldSize
+			original := withdraw.Cache
+			validateSettings(&Engine{Config: &config.Config{}}, &Settings{WithdrawCacheSize: size}, FlagSet{"withdrawcachesize": true})
+			assert.Same(t, original, withdraw.Cache, "resizing should retain the empty cache pointer")
+			assert.Equal(t, size, withdraw.CacheSize, "CacheSize should take the flag's value")
+			for i := range size + 1 {
+				withdraw.Cache.Add(i, i)
+			}
+			assert.Equal(t, size, withdraw.Cache.Len(), "the resized cache should enforce its capacity")
+			assert.False(t, withdraw.Cache.Contains(uint64(0)), "the resized cache should evict its oldest entry")
+		})
+	}
+
+	for _, tc := range []struct{ from, size uint64 }{
+		{from: oldSize, size: 1},
+		{from: oldSize, size: 3},
+		{from: 1, size: 3},
+		{from: 3, size: 26},
+		{from: oldSize, size: oldSize + 1},
+	} {
+		t.Run(fmt.Sprintf("resize from %d to %d", tc.from, tc.size), func(t *testing.T) {
+			withdraw.Cache, withdraw.CacheSize = cache.New(tc.from), tc.from
+			original := withdraw.Cache
+			original.Add("retained", "withdrawal")
+			validateSettings(&Engine{Config: &config.Config{}}, &Settings{WithdrawCacheSize: tc.size}, FlagSet{"withdrawcachesize": true})
+			assert.Same(t, original, withdraw.Cache, "resizing should retain the cache pointer")
+			assert.Equal(t, "withdrawal", withdraw.Cache.Get("retained"), "resizing should retain cached withdrawals")
+			assert.Equal(t, tc.size, withdraw.CacheSize, "CacheSize should take the flag's value")
+			for i := range tc.size + 1 {
+				withdraw.Cache.Add(i, i)
+			}
+			assert.Equalf(t, tc.size, withdraw.Cache.Len(), "the withdrawal cache should hold the flag's size of %d", tc.size)
+			assert.Falsef(t, withdraw.Cache.Contains(uint64(0)), "the withdrawal cache should evict its oldest entry beyond %d", tc.size)
+		})
 	}
 
 	unflagged := cache.New(oldSize)
