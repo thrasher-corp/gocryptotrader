@@ -48,6 +48,15 @@ func TestMatchURLVals(t *testing.T) { //nolint:tparallel // Cases share their ur
 		{"different signs", signVal1, signVal2, true},
 		{"blank api_key against another key", apiKeyVal1, testVal, false},
 		{"blank api_key against a set one", apiKeyVal1, apiKeyVal2, true},
+		{"blank AccessKeyId against a set one", url.Values{"AccessKeyId": {""}}, url.Values{"AccessKeyId": {"replayed-access-key-id"}}, true},
+		{"blank Signature against a set one", url.Values{"Signature": {""}}, url.Values{"Signature": {"replayed-signature"}}, true},
+		{"blank client_secret against a set one", url.Values{"client_secret": {""}}, url.Values{"client_secret": {"replayed-client-secret"}}, true},
+		{"blank passphrase against another key", url.Values{"passphrase": {""}}, testVal, false},
+		{"different clientIds", url.Values{"clientId": {"order-1"}}, url.Values{"clientId": {"order-2"}}, false},
+		{"different tokens", url.Values{"token": {"USDT"}}, url.Values{"token": {"USDC"}}, false},
+		{"different SignatureMethods", url.Values{"SignatureMethod": {"HmacSHA256"}}, url.Values{"SignatureMethod": {"Ed25519"}}, false},
+		{"values differing only in case", url.Values{"symbol": {"btc_usdt"}}, url.Values{"symbol": {"BTC_USDT"}}, false},
+		{"array elements differing only in case", url.Values{"": {`"t-Desk9"`}}, url.Values{"": {`"t-desk9"`}}, false},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -74,7 +83,7 @@ type uniqueTypesHolder struct {
 	SomeString string          `json:"somestring"`
 }
 
-func TestDeriveURLValsFromJSON(t *testing.T) {
+func TestDeriveURLValsFromJSONMap(t *testing.T) {
 	t.Parallel()
 	test1 := uniqueTypesHolder{
 		Things: []string{"hello", "world"},
@@ -114,11 +123,98 @@ func TestDeriveURLValsFromJSON(t *testing.T) {
 	require.Equal(t, 7, len(values), "DeriveURLValsFromJSONMap must return the correct number of values")
 	for key, val := range values {
 		require.Len(t, val, 1)
-		assert.Equalf(t, test2[key], val[0], "DeriveURLValsFromJSON should return the correct value for %s", key)
+		assert.Equalf(t, test2[key], val[0], "DeriveURLValsFromJSONMap should return the correct value for %s", key)
 	}
 
 	_, err = DeriveURLValsFromJSONMap([]byte(`{"a":"b",}`))
 	assert.Error(t, err)
+
+	t.Run("credential values are redacted at any depth", func(t *testing.T) {
+		t.Parallel()
+		values, err := DeriveURLValsFromJSONMap([]byte(`{"amount":1.5,"api_key":"placeholder-api-key","clientId":"order-1","params":{"order_id":"1234","sig":"placeholder-signature"},"settings":"{\"perm\":\"read_only\",\"passphrase\":\"placeholder-passphrase\"}"}`))
+		require.NoError(t, err, "DeriveURLValsFromJSONMap must not error")
+		assert.Equal(t, url.Values{
+			"amount":   {"1.5"},
+			"api_key":  {"redacted"},
+			"clientId": {"order-1"},
+			"params":   {`{"order_id":"1234","sig":"redacted"}`},
+			"settings": {`{"passphrase":"redacted","perm":"read_only"}`},
+		}, values, "DeriveURLValsFromJSONMap should redact credential values at any depth")
+	})
+
+	for _, tc := range []struct {
+		name string
+		body string
+		want url.Values
+	}{
+		{
+			name: "JSON in a string with credentials already redacted is put in one form",
+			body: `{"settings":"{\"perm\":\"read_only\",\"passphrase\":\"redacted\"}"}`,
+			want: url.Values{"settings": {`{"passphrase":"redacted","perm":"read_only"}`}},
+		},
+		{
+			name: "JSON in a string held in a list is filtered",
+			body: `{"echo":["{\"symbol\":\"BTC_USDT\",\"api_key\":\"placeholder-api-key\"}","plain"]}`,
+			want: url.Values{"echo": {`["{\"api_key\":\"redacted\",\"symbol\":\"BTC_USDT\"}","plain"]`}},
+		},
+		{
+			name: "numbers in a JSON string keep their digits",
+			body: `{"order":"{\"sign\":\"placeholder-sign\",\"id\":9007199254740993}"}`,
+			want: url.Values{"order": {`{"id":9007199254740993,"sign":"redacted"}`}},
+		},
+		{
+			name: "JSON in a string without credentials is kept as sent",
+			body: `{"payload":"{\"b\":1, \"a\":2}"}`,
+			want: url.Values{"payload": {`{"b":1, "a":2}`}},
+		},
+		{
+			name: "numbers are written in decimal notation",
+			body: `{"apiKey":"placeholder-api-key","id":16777217,"large":1e21,"price":1.50,"small":1e-7,"text":"1e-7"}`,
+			want: url.Values{"apiKey": {"redacted"}, "id": {"16777217"}, "large": {"1000000000000000000000"}, "price": {"1.5"}, "small": {"0.0000001"}, "text": {"1e-7"}},
+		},
+		{
+			name: "negative zero keeps its sign",
+			body: `{"size":-0.0}`,
+			want: url.Values{"size": {"-0"}},
+		},
+		{
+			name: "negative zero beside a credential keeps its sign",
+			body: `{"apiKey":"placeholder-api-key","size":-0.0}`,
+			want: url.Values{"apiKey": {"redacted"}, "size": {"-0"}},
+		},
+		{
+			name: "objects under credential names read null",
+			body: `{"params":{"order_id":"1234","sig":{"value":"placeholder-signature"}},"signature":{"value":"placeholder-signature"}}`,
+			want: url.Values{"params": {`{"order_id":"1234","sig":null}`}, "signature": {"null"}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			values, err := DeriveURLValsFromJSONMap([]byte(tc.body))
+			require.NoError(t, err, "DeriveURLValsFromJSONMap must not error")
+			assert.Equal(t, tc.want, values, "DeriveURLValsFromJSONMap should return the expected values")
+		})
+	}
+
+	for _, tc := range []struct {
+		name    string
+		body    string
+		wantErr error
+	}{
+		{name: "payload that is not an object", body: `"BTC_USDT"`},
+		{name: "repeated member hiding a number beyond the float64 range", body: `{"id":1e400,"id":7}`, wantErr: errInvalidJSONDocument},
+		{name: "repeated member hiding a number beyond the float64 range beside a credential", body: `{"id":1e400,"id":7,"sign":"placeholder-sign"}`, wantErr: errInvalidJSONDocument},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := DeriveURLValsFromJSONMap([]byte(tc.body))
+			if tc.wantErr != nil {
+				assert.ErrorIs(t, err, tc.wantErr, "DeriveURLValsFromJSONMap should return the expected error")
+				return
+			}
+			assert.Error(t, err, "DeriveURLValsFromJSONMap should error")
+		})
+	}
 }
 
 var tcs = []uniqueTypesHolder{
@@ -192,6 +288,77 @@ func TestDeriveURLValsFromJSONArray(t *testing.T) {
 			assert.True(t, MatchURLVals(values[i], val), "MatchURLVals should be true")
 		})
 	}
+
+	t.Run("credential values are redacted in objects and arrays", func(t *testing.T) {
+		t.Parallel()
+		values, err := DeriveURLValsFromJSONArray([]byte(`[{"apiKey":"placeholder-api-key","symbol":"BTC_USDT"},["ETH_USDT",{"sig":"placeholder-signature"}]]`))
+		require.NoError(t, err, "DeriveURLValsFromJSONArray must not error")
+		assert.Equal(t, []url.Values{
+			{"apiKey": {"redacted"}, "symbol": {"BTC_USDT"}},
+			{"0": {"ETH_USDT"}, "1": {`{"sig":"redacted"}`}},
+		}, values, "DeriveURLValsFromJSONArray should redact credential values")
+	})
+
+	for _, tc := range []struct {
+		name       string
+		body       string
+		want       []url.Values
+		wantErr    error
+		wantAnyErr bool
+	}{
+		{
+			name: "JSON in a string element is filtered",
+			body: `["{\"symbol\":\"BTC_USDT\",\"api_key\":\"placeholder-api-key\"}","ETH_USDT"]`,
+			want: []url.Values{{"": {`"{\"api_key\":\"redacted\",\"symbol\":\"BTC_USDT\"}"`}}, {"": {`"ETH_USDT"`}}},
+		},
+		{
+			name: "JSON in a string element with credentials already redacted is put in one form",
+			body: `["{\"symbol\":\"BTC_USDT\",\"api_key\":\"redacted\"}","ETH_USDT"]`,
+			want: []url.Values{{"": {`"{\"api_key\":\"redacted\",\"symbol\":\"BTC_USDT\"}"`}}, {"": {`"ETH_USDT"`}}},
+		},
+		{
+			name: "large integers beside credentials keep their digits",
+			body: `[9007199254740993, {"apiKey":"placeholder-api-key","price":1.50}]`,
+			want: []url.Values{{"": {"9007199254740993"}}, {"apiKey": {"redacted"}, "price": {"1.5"}}},
+		},
+		{
+			name: "large integers without credentials keep their digits",
+			body: `[9007199254740993,"ETH_USDT"]`,
+			want: []url.Values{{"": {"9007199254740993"}}, {"": {`"ETH_USDT"`}}},
+		},
+		{
+			name: "number beyond the float64 range is compared as sent",
+			body: `[1e400,{"apiKey":"placeholder-api-key"}]`,
+			want: []url.Values{{"": {"1e400"}}, {"apiKey": {"redacted"}}},
+		},
+		{
+			name: "number beyond the float64 range after an object is compared as sent",
+			body: `[{"apiKey":"placeholder-api-key"},1e400]`,
+			want: []url.Values{{"apiKey": {"redacted"}}, {"": {"1e400"}}},
+		},
+		{
+			name: "number beyond the float64 range after an array is compared as sent",
+			body: `[["ETH_USDT",{"sig":"placeholder-signature"}],1e400]`,
+			want: []url.Values{{"0": {"ETH_USDT"}, "1": {`{"sig":"redacted"}`}}, {"": {"1e400"}}},
+		},
+		{name: "repeated member hiding a number beyond the float64 range", body: `[{"id":1e400,"id":7,"sign":"placeholder-sign"}]`, wantErr: errInvalidJSONDocument},
+		{name: "object", body: `{"apiKey":"placeholder-api-key"}`, wantAnyErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			values, err := DeriveURLValsFromJSONArray([]byte(tc.body))
+			switch {
+			case tc.wantErr != nil:
+				require.ErrorIs(t, err, tc.wantErr, "DeriveURLValsFromJSONArray must return the expected error")
+				return
+			case tc.wantAnyErr:
+				require.Error(t, err, "DeriveURLValsFromJSONArray must error")
+				return
+			}
+			require.NoError(t, err, "DeriveURLValsFromJSONArray must not error")
+			assert.Equal(t, tc.want, values, "DeriveURLValsFromJSONArray should return the expected values")
+		})
+	}
 }
 
 func TestDeriveURLValsFromJSONArrayOfScalars(t *testing.T) {
@@ -247,4 +414,26 @@ func TestDeriveURLValsFromJSONArrayAsMap(t *testing.T) {
 	assert.Equal(t, "true", value.Get("0"), "bool should be formatted as string")
 	assert.Equal(t, "1.5", value.Get("1"), "float64 should be formatted as string")
 	assert.Equal(t, "hello", value.Get("2"), "string value should be stored correctly")
+
+	t.Run("credential values are redacted", func(t *testing.T) {
+		t.Parallel()
+		value, err := DeriveURLValsFromJSONArrayAsMap([]byte(`[{"sign":"placeholder-sign","symbol":"BTC_USDT"},"ETH_USDT"]`))
+		require.NoError(t, err, "DeriveURLValsFromJSONArrayAsMap must not error")
+		assert.Equal(t, url.Values{"0": {`{"sign":"redacted","symbol":"BTC_USDT"}`}, "1": {"ETH_USDT"}}, value, "DeriveURLValsFromJSONArrayAsMap should redact credential values")
+	})
+
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{name: "JSON in a string element with credentials", body: `["{\"sign\":\"placeholder-sign\",\"symbol\":\"BTC_USDT\"}","ETH_USDT"]`},
+		{name: "JSON in a string element with credentials already redacted", body: `["{\"symbol\":\"BTC_USDT\",\"sign\":\"redacted\"}","ETH_USDT"]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			value, err := DeriveURLValsFromJSONArrayAsMap([]byte(tc.body))
+			require.NoError(t, err, "DeriveURLValsFromJSONArrayAsMap must not error")
+			assert.Equal(t, url.Values{"0": {`{"sign":"redacted","symbol":"BTC_USDT"}`}, "1": {"ETH_USDT"}}, value, "DeriveURLValsFromJSONArrayAsMap should put JSON held in a string element in one form")
+		})
+	}
 }

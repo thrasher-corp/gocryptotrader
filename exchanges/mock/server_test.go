@@ -250,6 +250,48 @@ func TestRegisterHandlerAndMatching(t *testing.T) {
 			method:      http.MethodPost,
 			queryString: "currency=btc",
 		},
+		{
+			name:        "post_application_json_object_with_credentials",
+			method:      http.MethodPost,
+			contentType: applicationJSON,
+			requestBody: `{"api_key":"replayed-api-key","params":{"order_id":"1234","sig":"replayed-signature"},"sig":"replayed-signature"}`,
+			bodyParams:  `{"api_key":"redacted","params":{"order_id":"1234","sig":"redacted"},"sig":"redacted"}`,
+		},
+		{
+			name:        "post_application_json_object_with_credentials_in_a_json_string",
+			method:      http.MethodPost,
+			contentType: applicationJSON,
+			requestBody: `{"settings":"{\"perm\":\"read_only\",\"passphrase\":\"replayed-passphrase\"}"}`,
+			bodyParams:  `{"settings":"{\"passphrase\":\"redacted\",\"perm\":\"read_only\"}"}`,
+		},
+		{
+			name:        "post_application_json_array_with_credentials",
+			method:      http.MethodPost,
+			contentType: applicationJSON,
+			requestBody: `[{"apiKey":"replayed-api-key","symbol":"BTC_USDT"}]`,
+			bodyParams:  `[{"apiKey":"redacted","symbol":"BTC_USDT"}]`,
+		},
+		{
+			name:        "post_application_x-www-form-urlencoded_with_credentials",
+			method:      http.MethodPost,
+			contentType: applicationURLEncoded,
+			requestBody: "api_key=replayed-api-key&currency=btc&sign=replayed-sign",
+			bodyParams:  "api_key=&currency=btc&sign=",
+		},
+		{
+			name:          "post_text_plain_object_with_credentials",
+			method:        http.MethodPost,
+			contentType:   textPlain,
+			geminiPayload: `{"apiKey":"replayed-api-key","nonce":"1700000000001","params":{"secret":"replayed-secret","symbol":"btcusd"},"request":"/v1/account/transfer"}`,
+			bodyParams:    `{"apiKey":"redacted","nonce":"1700000000000","params":{"secret":"redacted","symbol":"btcusd"},"request":"/v1/account/transfer"}`,
+		},
+		{
+			name:          "post_text_plain_object_with_an_object_under_a_credential_name",
+			method:        http.MethodPost,
+			contentType:   textPlain,
+			geminiPayload: `{"nonce":"1700000000001","params":{"signature":{"value":"replayed-signature"},"symbol":"btcusd"},"request":"/v1/account/transfer"}`,
+			bodyParams:    `{"nonce":"1700000000000","params":{"signature":null,"symbol":"btcusd"},"request":"/v1/account/transfer"}`,
+		},
 	}
 
 	for _, tc := range tcs {
@@ -340,6 +382,17 @@ func TestMatchAndGetResponseJSONSlice(t *testing.T) {
 				},
 			},
 			wantErr: true,
+		},
+		{
+			name:     "match_array_payload_recorded_with_credentials",
+			mockBody: `[{"apiKey":"recorded-api-key","coin":"btc"}]`,
+			request: []url.Values{
+				{
+					"apiKey": {"replayed-api-key"},
+					"coin":   {"btc"},
+				},
+			},
+			wantResult: `{"match":"array"}`,
 		},
 		{
 			name:     "no_match_array_payload",
@@ -462,6 +515,25 @@ func TestMatchAndGetResponse(t *testing.T) {
 			mockData:    []HTTPResponse{{Data: json.RawMessage(`{"match":"empty"}`)}},
 			isQueryData: false,
 			wantResult:  `{"match":"empty"}`,
+		},
+		{
+			name:        "query string with blanked credentials matches set ones",
+			mockData:    []HTTPResponse{{QueryString: "AccessKeyId=&Signature=&symbol=BTCUSDT", Data: json.RawMessage(`{"match":"query"}`)}},
+			requestVals: url.Values{"AccessKeyId": {"replayed-access-key-id"}, "Signature": {"replayed-signature"}, "symbol": {"BTCUSDT"}},
+			isQueryData: true,
+			wantResult:  `{"match":"query"}`,
+		},
+		{
+			name:        "json body recorded with credentials matches other credentials",
+			mockData:    []HTTPResponse{{BodyParams: `{"api_key":"recorded-api-key","params":{"order_id":"1234","sig":"recorded-signature"}}`, Data: json.RawMessage(`{"match":"recorded"}`)}},
+			requestVals: url.Values{"api_key": {"replayed-api-key"}, "params": {`{"order_id":"1234","sig":"redacted"}`}},
+			wantResult:  `{"match":"recorded"}`,
+		},
+		{
+			name:        "json body with redacted credentials and a different nested value",
+			mockData:    []HTTPResponse{{BodyParams: `{"api_key":"redacted","params":{"order_id":"1234","sig":"redacted"}}`, Data: json.RawMessage(`{"match":"redacted"}`)}},
+			requestVals: url.Values{"api_key": {"replayed-api-key"}, "params": {`{"order_id":"9999","sig":"redacted"}`}},
+			wantErr:     errNoDataMatched,
 		},
 	}
 
