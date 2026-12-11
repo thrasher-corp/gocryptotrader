@@ -1161,7 +1161,7 @@ func (e *Exchange) submitFuturesOrder(ctx context.Context, s *order.Submit) (*or
 	if err != nil {
 		return nil, err
 	}
-	if placed == nil || placed.OrderID == "" {
+	if placed.OrderID == "" {
 		return nil, common.ErrNoResponse
 	}
 	resp, err := s.DeriveSubmitResponse(placed.OrderID.String())
@@ -1693,7 +1693,7 @@ func (e *Exchange) GetOrderInfo(ctx context.Context, orderID string, pair curren
 		if err != nil {
 			return nil, err
 		}
-		if result == nil || result.OrderID == "" {
+		if result.OrderID == "" {
 			return nil, common.ErrNoResponse
 		}
 		// The caller's pair stands in when the order's symbol cannot be resolved, so the order is still reported
@@ -2232,9 +2232,6 @@ func (e *Exchange) futuresCandles(ctx context.Context, pair currency.Pair, inter
 	if err != nil {
 		return nil, err
 	}
-	if result == nil {
-		return nil, common.ErrNoResponse
-	}
 	n := len(result.Time)
 	if len(result.Open) != n || len(result.High) != n || len(result.Low) != n || len(result.Close) != n || len(result.Volume) != n || len(result.Amount) != n {
 		return nil, fmt.Errorf("%w: candle fields of unequal lengths", errMalformedCandles)
@@ -2417,12 +2414,10 @@ func (e *Exchange) GetHistoricalFundingRates(ctx context.Context, r *fundingrate
 	var rates []fundingrate.Rate
 	seen := make(common.Seen[int64])
 	for page := uint64(1); page <= futuresFundingRateHistoryMaxPages; page++ {
-		history, err := e.GetFuturesFundingRateHistory(ctx, fPair, &FuturesPageRequest{PageNumber: page, PageSize: futuresFundingRateHistoryPageSizeLimit})
-		if err != nil {
+		// Read into an allocated page, so that a page without data is an empty page that ends the paging rather than an error
+		history := new(FuturesPageResponse[FuturesFundingRateHistoryResponse])
+		if err := e.getFuturesFundingRateHistoryInto(ctx, fPair, &FuturesPageRequest{PageNumber: page, PageSize: futuresFundingRateHistoryPageSizeLimit}, history); err != nil {
 			return nil, err
-		}
-		if history == nil {
-			break
 		}
 		var added, reachedStart bool
 		for i := range history.ResultList {
@@ -2714,9 +2709,6 @@ func (e *Exchange) GetFuturesPositionSummary(ctx context.Context, r *futures.Pos
 	fair, err := e.GetFuturesFairPrice(ctx, fPair)
 	if err != nil {
 		return nil, err
-	}
-	if fair == nil {
-		return nil, common.ErrNoResponse
 	}
 	if fair.FairPrice <= 0 {
 		return nil, fmt.Errorf("%w: %v for %s", errInvalidFairPrice, fair.FairPrice, fPair)

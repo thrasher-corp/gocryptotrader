@@ -334,11 +334,13 @@ func (e *Exchange) sendFuturesHTTPRequestWithContentType(ctx context.Context, ep
 		}
 		return nil
 	}
-	if len(resp.Data) == 0 {
-		return nil
+	if len(resp.Data) != 0 {
+		if err := json.Unmarshal(resp.Data, result); err != nil {
+			return fmt.Errorf("error decoding %s reply data: %w", requestPath, err)
+		}
 	}
-	if err := json.Unmarshal(resp.Data, result); err != nil {
-		return fmt.Errorf("error decoding %s reply data: %w", requestPath, err)
+	if noReply(result) {
+		return common.ErrNoResponse
 	}
 	return nil
 }

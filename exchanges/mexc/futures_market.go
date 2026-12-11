@@ -264,16 +264,22 @@ func (e *Exchange) GetFuturesInsuranceFundBalanceHistory(ctx context.Context, sy
 // GetFuturesFundingRateHistory returns a page of a contract's settled funding rates, newest first; the page size is
 // at most 1000
 func (e *Exchange) GetFuturesFundingRateHistory(ctx context.Context, symbol currency.Pair, page *FuturesPageRequest) (*FuturesPageResponse[FuturesFundingRateHistoryResponse], error) {
+	var resp *FuturesPageResponse[FuturesFundingRateHistoryResponse]
+	return resp, e.getFuturesFundingRateHistoryInto(ctx, symbol, page, &resp)
+}
+
+// getFuturesFundingRateHistoryInto reads a page of a contract's settled funding rates into result. A reply without data
+// leaves an allocated page as it was, and a nil page pointer nil, which the sender refuses with common.ErrNoResponse
+func (e *Exchange) getFuturesFundingRateHistoryInto(ctx context.Context, symbol currency.Pair, page *FuturesPageRequest, result any) error {
 	if symbol.IsEmpty() {
-		return nil, currency.ErrSymbolStringEmpty
+		return currency.ErrSymbolStringEmpty
 	}
 	params := url.Values{}
 	params.Set("symbol", symbol.String())
 	if err := setFuturesPage(params, page, futuresFundingRateHistoryPageSizeLimit); err != nil {
-		return nil, err
+		return err
 	}
-	var resp *FuturesPageResponse[FuturesFundingRateHistoryResponse]
-	return resp, e.SendFuturesHTTPRequest(ctx, futuresFundingRateHistoryEPL, http.MethodGet, "contract/funding_rate/history", params, nil, &resp, false)
+	return e.SendFuturesHTTPRequest(ctx, futuresFundingRateHistoryEPL, http.MethodGet, "contract/funding_rate/history", params, nil, result, false)
 }
 
 // storeFuturesContracts records the details of contracts read, by symbol

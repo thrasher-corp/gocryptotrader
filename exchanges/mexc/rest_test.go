@@ -403,20 +403,103 @@ func TestSendFuturesHTTPRequest(t *testing.T) {
 		})
 	}
 
-	// Close All documents its success with an empty list, and the other requests sent without a result with no data.
-	// A pointer result is left nil by a reply without data, as a history page past the last one has none
+	// Close All documents its success with an empty list, and the other requests sent without a result with no data. A
+	// reply without data which leaves a pointer result nil is no response, which a method would otherwise return without
+	// an error; the sender refuses no list, map or value result for it
 	for _, tc := range []struct {
-		name   string
-		data   string
-		result func() any
-		err    error
+		name string
+		// noContent answers 204 No Content with no body, which the request layer does not decode
+		noContent bool
+		data      string
+		result    func() any
+		// exp is the value the result points to after the call
+		exp any
+		err error
 	}{
-		{name: "absent data into a pointer result", result: func() any { return new(*FuturesFairPriceResponse) }},
-		{name: "null data into a pointer result", data: `null`, result: func() any { return new(*FuturesFairPriceResponse) }},
-		{name: "absent data into a list result", result: func() any { return new([]*FuturesAccountAssetResponse) }},
-		{name: "null data into a list result", data: `null`, result: func() any { return new([]*FuturesAccountAssetResponse) }},
+		{name: "absent data into a pointer result", result: func() any { return new(*FuturesFairPriceResponse) }, exp: (*FuturesFairPriceResponse)(nil), err: common.ErrNoResponse},
+		{name: "null data into a pointer result", data: `null`, result: func() any { return new(*FuturesFairPriceResponse) }, exp: (*FuturesFairPriceResponse)(nil), err: common.ErrNoResponse},
+		{name: "an empty 204 reply into a pointer result", noContent: true, result: func() any { return new(*FuturesFairPriceResponse) }, exp: (*FuturesFairPriceResponse)(nil), err: common.ErrNoResponse},
+		{name: "an empty object into a pointer result", data: `{}`, result: func() any { return new(*FuturesFairPriceResponse) }, exp: &FuturesFairPriceResponse{}},
+		{
+			name: "null data into a pointer result holding a value", data: `null`,
+			result: func() any { held := &FuturesFairPriceResponse{FairPrice: 123}; return &held },
+			exp:    (*FuturesFairPriceResponse)(nil), err: common.ErrNoResponse,
+		},
+		{
+			name:   "absent data into a pointer result holding a value",
+			result: func() any { held := &FuturesFairPriceResponse{FairPrice: 123}; return &held },
+			exp:    &FuturesFairPriceResponse{FairPrice: 123},
+		},
+		{
+			name: "an empty 204 reply into a pointer result holding a value", noContent: true,
+			result: func() any { held := &FuturesFairPriceResponse{FairPrice: 123}; return &held },
+			exp:    &FuturesFairPriceResponse{FairPrice: 123},
+		},
+		{name: "absent data into a list result", result: func() any { return new([]*FuturesAccountAssetResponse) }, exp: []*FuturesAccountAssetResponse(nil)},
+		{name: "null data into a list result", data: `null`, result: func() any { return new([]*FuturesAccountAssetResponse) }, exp: []*FuturesAccountAssetResponse(nil)},
+		{name: "an empty 204 reply into a list result", noContent: true, result: func() any { return new([]*FuturesAccountAssetResponse) }, exp: []*FuturesAccountAssetResponse(nil)},
+		{
+			name: "null data into a list result holding entries", data: `null`,
+			result: func() any { return &[]*FuturesAccountAssetResponse{{AvailableBalance: 42}} },
+			exp:    []*FuturesAccountAssetResponse(nil),
+		},
+		{
+			name:   "absent data into a list result holding entries",
+			result: func() any { return &[]*FuturesAccountAssetResponse{{AvailableBalance: 42}} },
+			exp:    []*FuturesAccountAssetResponse{{AvailableBalance: 42}},
+		},
+		{
+			name: "an empty 204 reply into a list result holding entries", noContent: true,
+			result: func() any { return &[]*FuturesAccountAssetResponse{{AvailableBalance: 42}} },
+			exp:    []*FuturesAccountAssetResponse{{AvailableBalance: 42}},
+		},
+		{name: "null data into a paged list result", data: `null`, result: func() any { return new(pagedList[*FuturesOrderResponse]) }, exp: pagedList[*FuturesOrderResponse](nil)},
+		{name: "null data into a one or many result", data: `null`, result: func() any { return new(oneOrMany[*FuturesTickerResponse]) }, exp: oneOrMany[*FuturesTickerResponse](nil)},
+		{name: "absent data into a map result", result: func() any { return new(map[string][]*FuturesRiskLimitResponse) }, exp: map[string][]*FuturesRiskLimitResponse(nil)},
+		{name: "null data into a map result", data: `null`, result: func() any { return new(map[string][]*FuturesRiskLimitResponse) }, exp: map[string][]*FuturesRiskLimitResponse(nil)},
+		{name: "an empty 204 reply into a map result", noContent: true, result: func() any { return new(map[string][]*FuturesRiskLimitResponse) }, exp: map[string][]*FuturesRiskLimitResponse(nil)},
+		{
+			name: "null data into a map result holding entries", data: `null`,
+			result: func() any { return &map[string][]*FuturesRiskLimitResponse{"BTC_USDT": {{Level: 42}}} },
+			exp:    map[string][]*FuturesRiskLimitResponse(nil),
+		},
+		{
+			name:   "absent data into a map result holding entries",
+			result: func() any { return &map[string][]*FuturesRiskLimitResponse{"BTC_USDT": {{Level: 42}}} },
+			exp:    map[string][]*FuturesRiskLimitResponse{"BTC_USDT": {{Level: 42}}},
+		},
+		{
+			name: "an empty 204 reply into a map result holding entries", noContent: true,
+			result: func() any { return &map[string][]*FuturesRiskLimitResponse{"BTC_USDT": {{Level: 42}}} },
+			exp:    map[string][]*FuturesRiskLimitResponse{"BTC_USDT": {{Level: 42}}},
+		},
+		{name: "absent data into a value result", result: func() any { return new(uint8) }, exp: uint8(0)},
+		{name: "null data into a value result", data: `null`, result: func() any { return new(uint8) }, exp: uint8(0)},
+		{name: "an empty 204 reply into a value result", noContent: true, result: func() any { return new(uint8) }, exp: uint8(0)},
+		{name: "absent data into an object value result", result: func() any { return new(FuturesFairPriceResponse) }, exp: FuturesFairPriceResponse{}},
+		{name: "null data into an object value result", data: `null`, result: func() any { return new(FuturesFairPriceResponse) }, exp: FuturesFairPriceResponse{}},
+		{name: "an empty 204 reply into an object value result", noContent: true, result: func() any { return new(FuturesFairPriceResponse) }, exp: FuturesFairPriceResponse{}},
+		{name: "absent data into a value result holding a value", result: func() any { held := uint8(7); return &held }, exp: uint8(7)},
+		{name: "null data into a value result holding a value", data: `null`, result: func() any { held := uint8(7); return &held }, exp: uint8(7)},
+		{name: "an empty 204 reply into a value result holding a value", noContent: true, result: func() any { held := uint8(7); return &held }, exp: uint8(7)},
+		{
+			name:   "absent data into an object value result holding a value",
+			result: func() any { return &FuturesFairPriceResponse{FairPrice: 123} },
+			exp:    FuturesFairPriceResponse{FairPrice: 123},
+		},
+		{
+			name: "null data into an object value result holding a value", data: `null`,
+			result: func() any { return &FuturesFairPriceResponse{FairPrice: 123} },
+			exp:    FuturesFairPriceResponse{FairPrice: 123},
+		},
+		{
+			name: "an empty 204 reply into an object value result holding a value", noContent: true,
+			result: func() any { return &FuturesFairPriceResponse{FairPrice: 123} },
+			exp:    FuturesFairPriceResponse{FairPrice: 123},
+		},
 		{name: "absent data without a result", result: func() any { return nil }},
 		{name: "null data without a result", data: `null`, result: func() any { return nil }},
+		{name: "an empty 204 reply without a result", noContent: true, result: func() any { return nil }},
 		{name: "an empty list without a result", data: `[]`, result: func() any { return nil }},
 		{name: "an empty object without a result", data: `{}`, result: func() any { return nil }},
 		{name: "a value without a result", data: `true`, result: func() any { return nil }, err: errUnreadReplyData},
@@ -425,9 +508,21 @@ func TestSendFuturesHTTPRequest(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			ex := newPrivateTestExchange(t, futuresHandler(t, futuresRoute{method: http.MethodPost, path: "private/position/close_all", body: `{}`, data: tc.data}))
-			err := ex.SendFuturesHTTPRequest(t.Context(), futuresCloseAllPositionsEPL, http.MethodPost, "private/position/close_all", nil, struct{}{}, tc.result(), true)
-			assert.ErrorIs(t, err, tc.err, "SendFuturesHTTPRequest should refuse reply data no result reads, and only that")
+			venue := futuresHandler(t, futuresRoute{method: http.MethodPost, path: "private/position/close_all", body: `{}`, data: tc.data})
+			ex := newPrivateTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+				if !tc.noContent {
+					venue(w, r)
+					return
+				}
+				venue(httptest.NewRecorder(), r)
+				w.WriteHeader(http.StatusNoContent)
+			})
+			result := tc.result()
+			err := ex.SendFuturesHTTPRequest(t.Context(), futuresCloseAllPositionsEPL, http.MethodPost, "private/position/close_all", nil, struct{}{}, result, true)
+			assert.ErrorIs(t, err, tc.err, "SendFuturesHTTPRequest should report a reply which leaves a pointer result nil, or data no result reads, and only that")
+			if result != nil {
+				assert.Equal(t, tc.exp, reflect.ValueOf(result).Elem().Interface(), "the result should hold what the reply's data gives it")
+			}
 		})
 	}
 

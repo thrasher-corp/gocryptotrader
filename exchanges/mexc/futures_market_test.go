@@ -1190,6 +1190,82 @@ func TestGetFuturesFundingRateHistory(t *testing.T) {
 		exp := &FuturesPageResponse[FuturesFundingRateHistoryResponse]{PageSize: 2, TotalCount: 1620, TotalPage: 810, CurrentPage: math.MaxUint64, ResultList: []FuturesFundingRateHistoryResponse{}}
 		assert.Equal(t, exp, result, "GetFuturesFundingRateHistory should decode the page past the last")
 	})
+
+	t.Run("no page asked for reads the first", func(t *testing.T) {
+		t.Parallel()
+		ex := testExchangeFor(t, futuresHandler(t, futuresRoute{
+			method: http.MethodGet,
+			path:   "contract/funding_rate/history",
+			query:  "page_num=1&symbol=BTC_USDT",
+			data:   `{"pageSize":20,"totalCount":1620,"totalPage":81,"currentPage":1,"resultList":[]}`,
+		}), liveUnavailable)
+		result, err := ex.GetFuturesFundingRateHistory(t.Context(), futuresTradablePair, nil)
+		require.NoError(t, err, "GetFuturesFundingRateHistory must not error")
+		exp := &FuturesPageResponse[FuturesFundingRateHistoryResponse]{PageSize: 20, TotalCount: 1620, TotalPage: 81, CurrentPage: 1, ResultList: []FuturesFundingRateHistoryResponse{}}
+		assert.Equal(t, exp, result, "GetFuturesFundingRateHistory should decode the first page")
+	})
+
+	for name, tc := range map[string]struct {
+		data string
+		exp  *FuturesPageResponse[FuturesFundingRateHistoryResponse]
+		err  error
+	}{
+		"a page reply with absent data":     {err: common.ErrNoResponse},
+		"a page reply with null data":       {data: "null", err: common.ErrNoResponse},
+		"a page reply with an empty object": {data: "{}", exp: &FuturesPageResponse[FuturesFundingRateHistoryResponse]{}},
+		"a page reply with a null rate list": {
+			data: `{"currentPage":7,"resultList":null}`,
+			exp:  &FuturesPageResponse[FuturesFundingRateHistoryResponse]{CurrentPage: 7},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ex := testExchangeFor(t, futuresHandler(t, futuresRoute{method: http.MethodGet, path: "contract/funding_rate/history", query: "page_num=1&page_size=2&symbol=BTC_USDT", data: tc.data}), liveUnavailable)
+			result, err := ex.GetFuturesFundingRateHistory(t.Context(), futuresTradablePair, &FuturesPageRequest{PageNumber: 1, PageSize: 2})
+			assert.ErrorIs(t, err, tc.err, "GetFuturesFundingRateHistory should report a page reply without one, and only that")
+			assert.Equal(t, tc.exp, result, "GetFuturesFundingRateHistory should return the page a reply holds, and none for a reply without one")
+		})
+	}
+}
+
+func TestGetFuturesFundingRateHistoryInto(t *testing.T) {
+	t.Parallel()
+	t.Run("a page read into an allocated page", func(t *testing.T) {
+		t.Parallel()
+		page := new(FuturesPageResponse[FuturesFundingRateHistoryResponse])
+		err := e.getFuturesFundingRateHistoryInto(t.Context(), futuresTradablePair, &FuturesPageRequest{PageNumber: 1, PageSize: 2}, page)
+		require.NoError(t, err, "getFuturesFundingRateHistoryInto must not error")
+		if mockTests {
+			exp := &FuturesPageResponse[FuturesFundingRateHistoryResponse]{
+				PageSize:    2,
+				TotalCount:  1620,
+				TotalPage:   810,
+				CurrentPage: 1,
+				ResultList: []FuturesFundingRateHistoryResponse{
+					{Symbol: "BTC_USDT", FundingRate: 0.000035, SettleTime: types.Time(time.Unix(1792828800, 0)), CollectCycleHours: 8},
+					{Symbol: "BTC_USDT", FundingRate: 0.000039, SettleTime: types.Time(time.Unix(1792800000, 0)), CollectCycleHours: 8},
+				},
+			}
+			assert.Equal(t, exp, page, "getFuturesFundingRateHistoryInto should decode the whole page into it, newest first")
+			return
+		}
+		assertLiveFuturesPage(t, page, 2)
+		require.Len(t, page.ResultList, 2, "the page size asked for must be read into the page")
+		for i, r := range page.ResultList {
+			assert.Equalf(t, futuresTradablePair.String(), r.Symbol, "rate %d should be of the contract asked for", i)
+		}
+	})
+
+	for name, data := range map[string]string{"absent": "", "null": "null"} {
+		t.Run("a page reply with "+name+" data read into an allocated page", func(t *testing.T) {
+			t.Parallel()
+			ex := testExchangeFor(t, futuresHandler(t, futuresRoute{method: http.MethodGet, path: "contract/funding_rate/history", query: "page_num=1&page_size=2&symbol=BTC_USDT", data: data}), liveUnavailable)
+			page := new(FuturesPageResponse[FuturesFundingRateHistoryResponse])
+			err := ex.getFuturesFundingRateHistoryInto(t.Context(), futuresTradablePair, &FuturesPageRequest{PageNumber: 1, PageSize: 2}, page)
+			require.NoError(t, err, "getFuturesFundingRateHistoryInto must not error reading a page without data into an allocated page")
+			assert.Zero(t, *page, "an allocated page should be left empty by a reply without data")
+		})
+	}
 }
 
 func TestFuturesIDUnmarshalJSON(t *testing.T) {

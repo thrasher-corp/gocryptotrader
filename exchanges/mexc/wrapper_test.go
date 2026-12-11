@@ -9,6 +9,7 @@ import (
 	"maps"
 	"math"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"slices"
 	"strconv"
@@ -672,8 +673,10 @@ func TestGetHistoricalFundingRates(t *testing.T) {
 			routes     []futuresRoute
 			// refusedPage, where set, is the page whose read the venue refuses in its reply
 			refusedPage int
-			exp         []fundingrate.Rate
-			err         error
+			// noContentPage, where set, is the page the venue answers with 204 No Content and no body
+			noContentPage int
+			exp           []fundingrate.Rate
+			err           error
 		}{
 			// The venue lists no settlement for a contract without one, such as one not listed
 			"no rate settled": {
@@ -693,6 +696,14 @@ func TestGetHistoricalFundingRates(t *testing.T) {
 			"no history": {
 				routes: []futuresRoute{page(1, "null")},
 				err:    fundingrate.ErrNoFundingRatesFound,
+			},
+			"no history, its data absent": {
+				routes: []futuresRoute{page(1, "")},
+				err:    fundingrate.ErrNoFundingRatesFound,
+			},
+			"no history, an empty 204 reply": {
+				noContentPage: 1,
+				err:           fundingrate.ErrNoFundingRatesFound,
 			},
 			"the first page read refused": {
 				refusedPage: 1,
@@ -752,6 +763,26 @@ func TestGetHistoricalFundingRates(t *testing.T) {
 				routes: []futuresRoute{page(1, fundingRatePage(newest, 0, 1000, 0.0001)), page(2, "null")},
 				exp:    rates(999, 0, 0.0001),
 			},
+			"a page with its data absent after a full page": {
+				start:  settled(1500),
+				routes: []futuresRoute{page(1, fundingRatePage(newest, 0, 1000, 0.0001)), page(2, "")},
+				exp:    rates(999, 0, 0.0001),
+			},
+			"an empty 204 reply after a full page": {
+				start:         settled(1500),
+				routes:        []futuresRoute{page(1, fundingRatePage(newest, 0, 1000, 0.0001))},
+				noContentPage: 2,
+				exp:           rates(999, 0, 0.0001),
+			},
+			// The page read after a full one decodes its rates afresh, so a rate the venue leaves out reads as zero
+			"a later page's rate absent": {
+				start: settled(1000),
+				routes: []futuresRoute{
+					page(1, fundingRatePage(newest, 0, 1000, 0.0001)),
+					page(2, `{"pageSize":1000,"currentPage":2,"resultList":[{"symbol":"BTC_USDT","collectCycle":8,"settleTime":`+strconv.FormatInt(settled(1000).UnixMilli(), 10)+`}]}`),
+				},
+				exp: append(rates(1000, 1000, 0), rates(999, 0, 0.0001)...),
+			},
 			"start a nanosecond after a settlement": {
 				start:  settled(1).Add(time.Nanosecond),
 				routes: []futuresRoute{page(1, fundingRatePage(newest, 0, 1000, 0.0001))},
@@ -766,7 +797,7 @@ func TestGetHistoricalFundingRates(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
 				handler := futuresHandler(t, tc.routes...)
-				refused := page(tc.refusedPage, "")
+				refused, noContent := page(tc.refusedPage, ""), page(tc.noContentPage, "")
 				var mu sync.Mutex
 				var pagesRead []string
 				ex := testExchangeFor(t, func(w http.ResponseWriter, r *http.Request) {
@@ -776,6 +807,10 @@ func TestGetHistoricalFundingRates(t *testing.T) {
 					if tc.refusedPage != 0 && refused.matches(t, r, nil) {
 						w.Header().Set("Content-Type", "application/json")
 						_, _ = w.Write([]byte(`{"success":false,"code":510,"message":"Requests are too frequent, please try again later"}`))
+						return
+					}
+					if tc.noContentPage != 0 && noContent.matches(t, r, nil) {
+						w.WriteHeader(http.StatusNoContent)
 						return
 					}
 					handler(w, r)
@@ -815,6 +850,82 @@ func TestGetHistoricalFundingRates(t *testing.T) {
 			})
 		}
 	})
+
+	// A retry policy may refuse a read with any error, and a read cancelled once its headers arrive fails with the
+	// cancellation's cause, so a read failing either way with common.ErrNoResponse shows a failed read is returned
+	// rather than taken for a page without data
+	for failedPage := 1; failedPage <= 2; failedPage++ {
+		for form, readErr := range map[string]error{
+			"no response":                   common.ErrNoResponse,
+			"an error wrapping no response": fmt.Errorf("page read refused: %w", common.ErrNoResponse),
+		} {
+			for how, cancelled := range map[string]bool{"refused": false, "cancelled": true} {
+				t.Run("page "+strconv.Itoa(failedPage)+" read "+how+" with "+form, func(t *testing.T) {
+					t.Parallel()
+					ctx, cancel := context.WithCancelCause(t.Context())
+					defer cancel(nil)
+					newest := time.UnixMilli(1792800000000).UTC()
+					page := func(n int) futuresRoute {
+						return futuresRoute{method: http.MethodGet, path: "contract/funding_rate/history", query: "page_num=" + strconv.Itoa(n) + "&page_size=1000&symbol=BTC_USDT", data: fundingRatePage(newest, (n-1)*1000, 1000, 0.0001)}
+					}
+					routes := futuresHandler(t, page(1), page(2))
+					var mu sync.Mutex
+					var pagesRead []string
+					venue := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						mu.Lock()
+						pagesRead = append(pagesRead, r.URL.Query().Get("page_num"))
+						read := len(pagesRead)
+						mu.Unlock()
+						if read > failedPage {
+							t.Errorf("the pages should not be read past the failed read, the last for %s", r.URL)
+							http.Error(w, "read past the failed page", http.StatusBadRequest)
+							return
+						}
+						if !cancelled || read != failedPage {
+							routes(w, r)
+							return
+						}
+						// The body is held open, so that its read fails with the cancellation rather than completing
+						w.Header().Set("Content-Type", "application/json")
+						_, _ = w.Write([]byte(`{"success":true,"code":0,"data":{"resultList":[`))
+						assert.NoError(t, http.NewResponseController(w).Flush(), "Flush should not error")
+						select {
+						case <-r.Context().Done():
+						case <-time.After(5 * time.Second):
+							t.Error("the cancelled read should close its connection")
+						}
+					}))
+					ex := newPrivateTestExchange(t, func(_ http.ResponseWriter, r *http.Request) { t.Errorf("unexpected request %s", r.URL) })
+					setup := ex.Requester
+					t.Cleanup(func() { assert.NoError(t, setup.Shutdown(), "Shutdown should not error") })
+					requester, err := request.New(ex.Name, venue.Client(), request.WithRetryPolicy(func(resp *http.Response, err error) (bool, error) {
+						if err == nil && resp.Request.URL.Query().Get("page_num") == strconv.Itoa(failedPage) {
+							if cancelled {
+								cancel(readErr)
+								return false, nil
+							}
+							return false, readErr
+						}
+						return request.DefaultRetryPolicy(resp, err)
+					}))
+					require.NoError(t, err, "request.New must not error")
+					t.Cleanup(func() { assert.NoError(t, requester.Shutdown(), "Shutdown should not error") })
+					require.NoError(t, ex.SetRequester(requester), "SetRequester must not error")
+					require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestFutures.String(), venue.URL), "SetRunningURL must not error")
+					result, err := ex.GetHistoricalFundingRates(ctx, &fundingrate.HistoricalRatesRequest{Asset: asset.Futures, Pair: futuresTradablePair, StartDate: newest.Add(-1500 * 8 * time.Hour)})
+					assert.ErrorIs(t, err, readErr, "GetHistoricalFundingRates should return a failed page read's error")
+					assert.Nil(t, result, "no rates should be returned with an error")
+					expPages := make([]string, failedPage)
+					for i := range expPages {
+						expPages[i] = strconv.Itoa(i + 1)
+					}
+					mu.Lock()
+					defer mu.Unlock()
+					assert.Equal(t, expPages, pagesRead, "the pages should be read in order up to the failed one")
+				})
+			}
+		}
+	}
 
 	t.Run("the predicted rate asked for", func(t *testing.T) {
 		t.Parallel()
@@ -5354,6 +5465,15 @@ func TestUpdateOrderbook(t *testing.T) {
 		}
 		assert.Equal(t, exp, result, "the futures book should be loaded")
 	})
+
+	for name, data := range map[string]string{"absent": "", "null": "null"} {
+		t.Run("a futures book reply with "+name+" data", func(t *testing.T) {
+			t.Parallel()
+			ex := testExchangeFor(t, futuresHandler(t, futuresRoute{method: http.MethodGet, path: "contract/depth/BTC_USDT", data: data}), liveUnavailable)
+			_, err := ex.UpdateOrderbook(t.Context(), futuresTradablePair, asset.Futures)
+			assert.ErrorIs(t, err, common.ErrNoResponse, "UpdateOrderbook should report a futures book reply without one")
+		})
+	}
 }
 
 // assertWrapperLiveBook checks a book loaded from the live venue is the pair's, recent and uncrossed, with levels in price
@@ -7292,6 +7412,18 @@ func TestGetOrderInfo(t *testing.T) {
 			})
 		}
 	})
+	for name, data := range map[string]string{
+		"a futures order without an order ID": `{"symbol":"BTC_USDT","dealVol":0}`,
+		"a futures order with order ID zero":  `{"orderId":0,"symbol":"BTC_USDT","dealVol":0}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ex := testExchangeFor(t, futuresHandler(t, futuresRoute{method: http.MethodGet, path: "private/order/get/42", data: data}), liveUnavailable)
+			result, err := ex.GetOrderInfo(t.Context(), "42", futuresTradablePair, asset.Futures)
+			assert.ErrorIs(t, err, common.ErrNoResponse, "GetOrderInfo should report an order reply naming no order")
+			assert.Nil(t, result, "no order should be returned for a reply naming none")
+		})
+	}
 	// Serial, so its calls on e come before the checks below, which fail if a call leaves a request for the next
 	t.Run("futures", func(t *testing.T) {
 		_, err := e.GetOrderInfo(t.Context(), "", futuresTradablePair, asset.Futures)
