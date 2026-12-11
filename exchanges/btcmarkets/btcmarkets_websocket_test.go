@@ -27,8 +27,9 @@ import (
 
 type subscriptionConnection struct {
 	websocket.Connection
-	messages []WsSubscribe
-	onSend   func() error
+	messages    []WsSubscribe
+	sendErrors  map[int]error // Keyed by send attempt, starting at one.
+	onFirstSend func() error
 }
 
 func (c *subscriptionConnection) SendJSONMessage(_ context.Context, _ request.EndpointLimit, payload any) error {
@@ -41,12 +42,10 @@ func (c *subscriptionConnection) SendJSONMessage(_ context.Context, _ request.En
 		return err
 	}
 	c.messages = append(c.messages, message)
-	if c.onSend != nil {
-		callback := c.onSend
-		c.onSend = nil
-		return callback()
+	if len(c.messages) == 1 && c.onFirstSend != nil {
+		return c.onFirstSend()
 	}
-	return nil
+	return c.sendErrors[len(c.messages)]
 }
 
 func newSubscriptionConnection(t *testing.T, e *Exchange) *subscriptionConnection {
@@ -222,7 +221,7 @@ func TestSubscribe(t *testing.T) {
 		e := new(Exchange)
 		require.NoError(t, testexch.Setup(e), "exchange must initialise")
 		conn := newSubscriptionConnection(t, e)
-		conn.onSend = func() error { return websocket.ErrNotConnected }
+		conn.sendErrors = map[int]error{1: websocket.ErrNotConnected}
 		subs := subscription.List{
 			{Channel: subscription.OrderbookChannel, QualifiedChannel: wsOrderbookUpdate, Asset: asset.Spot, Pairs: currency.Pairs{spotTestPair}},
 			{Channel: subscription.HeartbeatChannel, QualifiedChannel: heartbeat},
@@ -259,17 +258,17 @@ func TestSubscribe(t *testing.T) {
 		require.Len(t, conn.messages, 2, "each pair group must be sent")
 		assert.Equal(t, subscribe, conn.messages[0].MessageType, "mixed call should open the session with its first batch")
 		assert.Equal(t, addSubscription, conn.messages[1].MessageType, "mixed call should add its second batch to the session")
-		i := slices.IndexFunc(conn.messages, func(m WsSubscribe) bool { return slices.Contains(m.Channels, tick) })
-		require.NotEqual(t, -1, i, "ticker batch must be sent")
-		assert.Equal(t, []string{tick}, conn.messages[i].Channels, "ticker batch should carry only the ticker")
-		assert.Equal(t, []string{spotTestPair.String()}, conn.messages[i].MarketIDs, "ticker batch should name its market")
-		i = slices.IndexFunc(conn.messages, func(m WsSubscribe) bool { return slices.Contains(m.Channels, orderChange) })
-		require.NotEqual(t, -1, i, "order stream batch must be sent")
-		assert.Equal(t, []string{orderChange}, conn.messages[i].Channels, "order stream batch should carry only the order stream")
-		assert.Empty(t, conn.messages[i].MarketIDs, "order stream batch should name no market")
-		assert.Equal(t, "mock-key", conn.messages[i].Key, "order stream batch should include credentials")
-		assert.NotEmpty(t, conn.messages[i].Signature, "order stream batch should carry a signature")
-		assert.NotEmpty(t, conn.messages[i].Timestamp, "order stream batch should carry its signed timestamp")
+		tickerBatch, orderBatch := conn.messages[0], conn.messages[1]
+		if slices.Contains(orderBatch.Channels, tick) {
+			tickerBatch, orderBatch = orderBatch, tickerBatch
+		}
+		assert.Equal(t, []string{tick}, tickerBatch.Channels, "ticker batch should carry only the ticker")
+		assert.Equal(t, []string{spotTestPair.String()}, tickerBatch.MarketIDs, "ticker batch should name its market")
+		assert.Equal(t, []string{orderChange}, orderBatch.Channels, "order stream batch should carry only the order stream")
+		assert.Empty(t, orderBatch.MarketIDs, "order stream batch should name no market")
+		assert.Equal(t, "mock-key", orderBatch.Key, "order stream batch should include credentials")
+		assert.NotEmpty(t, orderBatch.Signature, "order stream batch should carry a signature")
+		assert.NotEmpty(t, orderBatch.Timestamp, "order stream batch should carry its signed timestamp")
 		for _, sub := range subs {
 			assert.Equal(t, subscription.SubscribedState, sub.State(), "mixed subscription should be marked subscribed")
 			assert.Same(t, sub, e.Websocket.GetSubscription(sub), "mixed subscription should be recorded")
@@ -370,7 +369,7 @@ func TestResubscribeOrderbookOnConnection(t *testing.T) {
 		require.NoError(t, testexch.Setup(e), "exchange must initialise")
 		conn := newSubscriptionConnection(t, e)
 		sub := &subscription.Subscription{Channel: subscription.OrderbookChannel, QualifiedChannel: wsOrderbookUpdate, Asset: asset.Spot, Pairs: currency.Pairs{spotTestPair}}
-		conn.onSend = func() error {
+		conn.onFirstSend = func() error {
 			assert.Empty(t, conn.Subscriptions().List(), "response should arrive before ownership is copied")
 			return e.resubscribeOrderbookOnConnection(t.Context(), conn, spotTestPair)
 		}

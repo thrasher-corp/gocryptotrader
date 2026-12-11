@@ -719,11 +719,11 @@ func TestWsOrderbookUpdate(t *testing.T) {
 		})
 	}
 	for _, tc := range []struct {
-		name    string
-		failAdd bool
+		name       string
+		failOnSend int
 	}{
-		{name: "failed removal is reported"},
-		{name: "failed re-add is reported", failAdd: true},
+		{name: "failed removal is reported", failOnSend: 1},
+		{name: "failed re-add is reported", failOnSend: 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ex := new(Exchange)
@@ -731,13 +731,7 @@ func TestWsOrderbookUpdate(t *testing.T) {
 			ex.Name = t.Name()
 			conn := newSubscriptionConnection(t, ex)
 			require.NoError(t, ex.wsHandleData(t.Context(), conn, snapshot), "snapshot must load")
-			conn.onSend = func() error { return io.ErrClosedPipe }
-			if tc.failAdd {
-				conn.onSend = func() error {
-					conn.onSend = func() error { return io.ErrClosedPipe }
-					return nil
-				}
-			}
+			conn.sendErrors = map[int]error{tc.failOnSend: io.ErrClosedPipe}
 			assert.ErrorIs(t, ex.wsHandleData(t.Context(), conn, update), io.ErrClosedPipe, "failed refresh should be reported")
 		})
 	}
