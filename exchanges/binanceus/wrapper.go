@@ -1710,8 +1710,8 @@ func pagedOrderHistory[T any](start, end time.Time, fromID uint64, maxSpan time.
 
 // GetFeeByType returns an estimate of fee based on type of transaction
 func (e *Exchange) GetFeeByType(ctx context.Context, feeBuilder *exchange.FeeBuilder) (float64, error) {
-	if feeBuilder == nil {
-		return 0, fmt.Errorf("%T %w", feeBuilder, common.ErrNilPointer)
+	if err := common.NilGuard(feeBuilder); err != nil {
+		return 0, err
 	}
 	if (!e.AreCredentialsValid(ctx) || e.SkipAuthCheck) && feeBuilder.FeeType == exchange.CryptocurrencyTradeFee {
 		feeBuilder.FeeType = exchange.OfflineTradeFee
@@ -1722,8 +1722,8 @@ func (e *Exchange) GetFeeByType(ctx context.Context, feeBuilder *exchange.FeeBui
 // GetFee returns an estimate of fee based on type of transaction. Trade fees are at the account's commission rates for
 // the pair, and withdrawal fees those of the coin's default network
 func (e *Exchange) GetFee(ctx context.Context, feeBuilder *exchange.FeeBuilder) (float64, error) {
-	if feeBuilder == nil {
-		return 0, fmt.Errorf("%T %w", feeBuilder, common.ErrNilPointer)
+	if err := common.NilGuard(feeBuilder); err != nil {
+		return 0, err
 	}
 	var fee float64
 	switch feeBuilder.FeeType {

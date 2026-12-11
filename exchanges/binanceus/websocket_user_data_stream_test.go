@@ -86,6 +86,17 @@ func (v *userDataStreamVenue) count(method string) int {
 	return v.requests[method]
 }
 
+// total returns the number of requests of every method
+func (v *userDataStreamVenue) total() int {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	var requests int
+	for _, n := range v.requests {
+		requests += n
+	}
+	return requests
+}
+
 // subscriptions returns a copy of the parameters of the subscription requests received so far, as the venue's handler
 // goes on appending to them
 func (v *userDataStreamVenue) subscriptions() []map[string]string {
@@ -386,12 +397,18 @@ func TestSubscribeUserDataStream(t *testing.T) {
 						ex := newUserDataTestExchange(t, venue)
 						ex.SetCredentials(&accounts.Credentials{Key: "mock-api-key", Secret: "mock-api-secret"})
 						requireOneDrawn := limitToTwoRequests(t, ex, userDataStreamSubscriptionRate)
-						_, err := ex.subscribeUserDataStream(withCredentials(tc.first), ex.wsAPI.get())
-						require.NoError(t, err, "subscribeUserDataStream must not error on the User Data Stream subscription limit")
+						subscribe := func(creds *accounts.Credentials) func() error {
+							return func() error {
+								_, err := ex.subscribeUserDataStream(withCredentials(creds), ex.wsAPI.get())
+								return err
+							}
+						}
+						require.NoError(t, returnsWithin(t, subscribe(tc.first)), "subscribeUserDataStream must not error on the User Data Stream subscription limit")
 						requireOneDrawn(t)
-						_, err = ex.subscribeUserDataStream(withCredentials(tc.second), ex.wsAPI.get())
+						err := returnsWithin(t, subscribe(tc.second))
 						assert.ErrorIs(t, err, request.ErrDelayNotAllowed, "subscribeUserDataStream should draw on the User Data Stream subscription limit")
 						assert.Equal(t, 1, venue.count("userDataStream.subscribe.signature"), "subscribeUserDataStream should send only the subscription its rate limit admits")
+						assert.Equal(t, 1, venue.total(), "subscribeUserDataStream should send nothing beside the subscription its rate limit admits")
 					})
 				}
 			})

@@ -266,6 +266,27 @@ func limitToTwoRequests(tb testing.TB, ex *Exchange, epl request.EndpointLimit) 
 	}
 }
 
+// requestWait bounds how long the draw rows wait for a request to return: each request they send is admitted or
+// refused at once, and after the check the endpoint's pool admits a waiting request of the endpoint's weight about
+// ten seconds later
+const requestWait = 15 * time.Second
+
+// returnsWithin returns the error send returns, failing tb if send has not returned within requestWait, so that a
+// request left waiting on a limit with a context of its own fails the test rather than holding it until go test's
+// timeout
+func returnsWithin(tb testing.TB, send func() error) error {
+	tb.Helper()
+	sent := make(chan error, 1)
+	go func() { sent <- send() }()
+	select {
+	case err := <-sent:
+		return err
+	case <-time.After(requestWait):
+		require.FailNow(tb, "the request must return within 15 seconds")
+		return nil
+	}
+}
+
 // requestDeadline is a deadline a caller's request may carry, none when timeout is 0
 type requestDeadline struct {
 	name    string
@@ -297,7 +318,8 @@ func useMockWebsocket(tb testing.TB, ex *Exchange, setup *websocket.ConnectionSe
 	useWebsocket(tb, ex, setup)
 }
 
-// useWebsocket sets an exchange's websocket up with one connection, and shuts it down when the test ends
+// useWebsocket sets an exchange's websocket up with one connection, and shuts it down when the test ends, failing the
+// test if that takes over 10 seconds, as work the shutdown waits for can be left waiting on a limit
 func useWebsocket(tb testing.TB, ex *Exchange, setup *websocket.ConnectionSetup) {
 	tb.Helper()
 	ex.Config.ConnectionMonitorDelay = time.Hour
@@ -306,8 +328,20 @@ func useWebsocket(tb testing.TB, ex *Exchange, setup *websocket.ConnectionSetup)
 	ex.Websocket.SetCanUseAuthenticatedEndpoints(false)
 	require.NoError(tb, ex.Websocket.SetupNewConnection(setup), "SetupNewConnection must not error")
 	tb.Cleanup(func() {
-		if ex.Websocket.IsConnected() {
-			assert.NoError(tb, ex.Websocket.Shutdown(), "Shutdown should not error")
+		if !ex.Websocket.IsConnected() {
+			return
+		}
+		var shutdownErr error
+		stopped := make(chan struct{})
+		go func() {
+			defer close(stopped)
+			shutdownErr = ex.Websocket.Shutdown()
+		}()
+		select {
+		case <-stopped:
+			assert.NoError(tb, shutdownErr, "Shutdown should not error")
+		case <-time.After(10 * time.Second):
+			assert.Fail(tb, "the websocket should shut down within 10 seconds")
 		}
 	})
 }
@@ -1455,13 +1489,14 @@ func TestSendSignedWebsocketAPIRequest(t *testing.T) {
 						}
 						ex := newLocalTestExchange(t)
 						ex.SetCredentials(&accounts.Credentials{Key: "mock-api-key", Secret: "mock-api-secret"})
-						var received atomic.Int32
+						var received, total atomic.Int32
 						useMockWebsocket(t, ex, ex.websocketAPIConnectionSetup(ex.Config), func(tb testing.TB, msg []byte, w *gws.Conn) error {
 							tb.Helper()
 							var req WebsocketAPIRequest
 							if err := json.Unmarshal(msg, &req); err != nil {
 								return err
 							}
+							total.Add(1)
 							if req.Method != tc.method {
 								return answerWithEmptyResult(tb, msg, w)
 							}
@@ -1474,11 +1509,13 @@ func TestSendSignedWebsocketAPIRequest(t *testing.T) {
 						})
 						require.NoError(t, ex.Websocket.Connect(t.Context()), "Connect must not error")
 						requireOneDrawn := limitToTwoRequests(t, ex, tc.epl)
-						require.NoError(t, ex.SendSignedWebsocketAPIRequest(ctx, tc.epl, tc.method, tc.params, result), "SendSignedWebsocketAPIRequest must not error on the endpoint limit it is given")
+						send := func() error { return ex.SendSignedWebsocketAPIRequest(ctx, tc.epl, tc.method, tc.params, result) }
+						require.NoError(t, returnsWithin(t, send), "SendSignedWebsocketAPIRequest must not error on the endpoint limit it is given")
 						requireOneDrawn(t)
-						err := ex.SendSignedWebsocketAPIRequest(ctx, tc.epl, tc.method, tc.params, result)
+						err := returnsWithin(t, send)
 						assert.ErrorIs(t, err, request.ErrDelayNotAllowed, "SendSignedWebsocketAPIRequest should draw on the endpoint limit it is given")
 						assert.EqualValues(t, 1, received.Load(), "only the admitted request should reach the server")
+						assert.EqualValues(t, 1, total.Load(), "SendSignedWebsocketAPIRequest should send nothing beside the request its rate limit admits")
 					})
 				}
 			})
