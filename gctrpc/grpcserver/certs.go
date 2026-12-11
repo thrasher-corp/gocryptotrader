@@ -30,7 +30,8 @@ var (
 )
 
 // CheckCerts verifies the gRPC TLS certificate and key in certDir, generating a new pair when either is missing, the
-// certificate has expired or it has the shape of the P-256 certificates earlier releases generated for this host
+// certificate has expired or it has the shape of the P-256 certificates earlier releases generated for this host, and
+// warns when it keeps a certificate not signed with ML-DSA-87
 func CheckCerts(certDir string) error {
 	certFile := filepath.Join(certDir, "cert.pem")
 	keyFile := filepath.Join(certDir, "key.pem")
@@ -57,6 +58,14 @@ func CheckCerts(certDir string) error {
 	if generatedWithOutdatedKey(cert) {
 		log.Warnf(log.Global, "gRPC certificate is signed with %s, regenerating it with ML-DSA-87. Copy the new cert.pem to any remote gRPC clients\n", cert.SignatureAlgorithm)
 		return GenerateCert(certDir)
+	}
+
+	if cert.SignatureAlgorithm != x509.MLDSA87 {
+		algorithm := cert.SignatureAlgorithm.String()
+		if cert.SignatureAlgorithm == x509.UnknownSignatureAlgorithm {
+			algorithm = "an unrecognised algorithm"
+		}
+		log.Warnf(log.Global, "gRPC certificate is signed with %s rather than ML-DSA-87. Remove %s and %s and restart to generate an ML-DSA-87 pair naming localhost and this host, then copy the new cert.pem to any remote gRPC clients\n", algorithm, certFile, keyFile)
 	}
 
 	log.Infoln(log.Global, "gRPC TLS certificate and key files exist, will use them.")

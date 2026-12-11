@@ -27,7 +27,11 @@ ML-DSA-87 support, replace `cert.pem` and `key.pem` with your own self signed EC
 RSA-2048 pair for an organisation other than `gocryptotrader`, covering the names clients connect
 to and, for the JSON proxy, the gRPC listen address's host (`localhost` when it names none),
 then copy that `cert.pem` to the clients. GoCryptoTrader keeps that pair until it expires, and
-generates an ML-DSA-87 pair in its place at the first start-up after that.
+generates an ML-DSA-87 pair in its place at the first start-up after that. If the cert is not
+signed with ML-DSA-87, as with an earlier release's P-256 cert generated under another host name,
+GoCryptoTrader warns at start-up and gctcli before it sends a request. To replace such a cert,
+remove `cert.pem` and `key.pem`, restart GoCryptoTrader and copy the new `cert.pem` to any remote
+clients.
 
 ## Usage
 

@@ -1,8 +1,10 @@
 package grpcserver
 
 import (
+	"bytes"
 	"crypto"
 	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/mldsa"
 	"crypto/rand"
@@ -11,6 +13,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"fmt"
 	"math/big"
 	"net"
 	"os"
@@ -22,6 +25,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/thrasher-corp/gocryptotrader/log"
 )
 
 func mockCert(t *testing.T, pemType string, notAfter time.Time) []byte {
@@ -68,6 +72,69 @@ func writePair(t *testing.T, dir string, cert *x509.Certificate, key crypto.Sign
 	require.NoError(t, err, "MarshalPKCS8PrivateKey must not error")
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "cert.pem"), pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw}), 0o600), "WriteFile must not error")
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "key.pem"), pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER}), 0o600), "WriteFile must not error")
+}
+
+// earlierReleaseCert returns a certificate for key from the template earlier releases generated their P-256 certificates
+// from on a machine named host, changed by modify when set
+func earlierReleaseCert(t *testing.T, key crypto.Signer, host string, modify func(*x509.Certificate)) *x509.Certificate {
+	t.Helper()
+	serialNumber, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
+	require.NoError(t, err, "Int must not error")
+	dnsNames := []string{host}
+	if host != "localhost" {
+		dnsNames = append(dnsNames, "localhost")
+	}
+	template := &x509.Certificate{
+		SerialNumber:          serialNumber,
+		Subject:               pkix.Name{Organization: []string{"gocryptotrader"}, CommonName: host},
+		NotBefore:             time.Now(),
+		NotAfter:              time.Now().Add(time.Hour * 24 * 365),
+		IsCA:                  true,
+		BasicConstraintsValid: true,
+		KeyUsage:              x509.KeyUsageKeyEncipherment | x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		IPAddresses:           []net.IP{net.ParseIP("127.0.0.1"), net.ParseIP("::1")},
+		DNSNames:              dnsNames,
+	}
+	if modify != nil {
+		modify(template)
+	}
+	derBytes, err := x509.CreateCertificate(rand.Reader, template, template, key.Public(), key)
+	require.NoError(t, err, "CreateCertificate must not error")
+	cert, err := x509.ParseCertificate(derBytes)
+	require.NoError(t, err, "ParseCertificate must not error")
+	return cert
+}
+
+// withUnrecognisedSignatureAlgorithm returns cert with its SHA256-RSA signature algorithm identifiers changed to
+// SHA224-RSA, which x509 does not recognise
+func withUnrecognisedSignatureAlgorithm(t *testing.T, cert *x509.Certificate) *x509.Certificate {
+	t.Helper()
+	sha256WithRSA := []byte{0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b}
+	sha224WithRSA := []byte{0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0e}
+	require.Equal(t, 2, bytes.Count(cert.Raw, sha256WithRSA), "certificate must name its signature algorithm twice")
+	changed, err := x509.ParseCertificate(bytes.ReplaceAll(cert.Raw, sha256WithRSA, sha224WithRSA))
+	require.NoError(t, err, "ParseCertificate must not error")
+	require.Equal(t, x509.UnknownSignatureAlgorithm, changed.SignatureAlgorithm, "x509 must not recognise the signature algorithm")
+	return changed
+}
+
+// captureLogs collects GoCryptoTrader's log messages, each after its level's header and its sublogger's name, until the
+// test ends. The log config and hook are process-wide, so neither the test nor its parents may run in parallel
+func captureLogs(t *testing.T) *strings.Builder {
+	t.Helper()
+	logged := new(strings.Builder)
+	require.NoError(t, log.SetGlobalLogConfig(log.GenDefaultSettings()), "SetGlobalLogConfig must not error")
+	require.NoError(t, log.SetupGlobalLogger("captureLogs", false), "SetupGlobalLogger must not error")
+	log.SetCustomLogHook(func(header, subLoggerName string, a ...any) bool {
+		fmt.Fprintln(logged, append([]any{header, subLoggerName}, a...)...)
+		return true
+	})
+	t.Cleanup(func() {
+		log.SetCustomLogHook(nil)
+		assert.NoError(t, log.SetGlobalLogConfig(&log.Config{}), "SetGlobalLogConfig should not error")
+	})
+	return logged
 }
 
 func TestVerifyCert(t *testing.T) {
@@ -156,34 +223,8 @@ func TestGeneratedWithOutdatedKey(t *testing.T) {
 	if host == recasedLocalhost {
 		recasedLocalhost = "LocalHost"
 	}
-	// Earlier releases generated their P-256 certificates from this template
 	earlierRelease := func(key crypto.Signer, modify func(*x509.Certificate)) *x509.Certificate {
-		serialNumber, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
-		require.NoError(t, err, "Int must not error")
-		dnsNames := []string{host}
-		if host != "localhost" {
-			dnsNames = append(dnsNames, "localhost")
-		}
-		template := &x509.Certificate{
-			SerialNumber:          serialNumber,
-			Subject:               pkix.Name{Organization: []string{"gocryptotrader"}, CommonName: host},
-			NotBefore:             time.Now(),
-			NotAfter:              time.Now().Add(time.Hour * 24 * 365),
-			IsCA:                  true,
-			BasicConstraintsValid: true,
-			KeyUsage:              x509.KeyUsageKeyEncipherment | x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
-			ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-			IPAddresses:           []net.IP{net.ParseIP("127.0.0.1"), net.ParseIP("::1")},
-			DNSNames:              dnsNames,
-		}
-		if modify != nil {
-			modify(template)
-		}
-		derBytes, err := x509.CreateCertificate(rand.Reader, template, template, key.Public(), key)
-		require.NoError(t, err, "CreateCertificate must not error")
-		cert, err := x509.ParseCertificate(derBytes)
-		require.NoError(t, err, "ParseCertificate must not error")
-		return cert
+		return earlierReleaseCert(t, key, host, modify)
 	}
 	for _, tc := range []struct {
 		name string
@@ -236,9 +277,8 @@ func TestGeneratedWithOutdatedKey(t *testing.T) {
 	}
 }
 
-func TestCheckCerts(t *testing.T) {
-	t.Parallel()
-
+func TestCheckCerts(t *testing.T) { //nolint:tparallel // The warning cases capture process-wide log output, so they run before the parallel cases
+	// Not parallel: the warning cases set the process-wide log config, hook and working directory
 	t.Run("generates a missing pair", func(t *testing.T) {
 		t.Parallel()
 		dir := t.TempDir()
@@ -331,4 +371,94 @@ func TestCheckCerts(t *testing.T) {
 		require.NoError(t, os.WriteFile(filepath.Join(dir, "cert.pem"), []byte("not a certificate"), 0o600), "WriteFile must not error")
 		assert.ErrorIs(t, CheckCerts(dir), errCertDataIsNil, "CheckCerts should return the verification error")
 	})
+
+	host, err := os.Hostname()
+	require.NoError(t, err, "Hostname must not error")
+	writeRSAPair := func(t *testing.T, dir string) {
+		t.Helper()
+		key, err := rsa.GenerateKey(rand.Reader, 2048)
+		require.NoError(t, err, "GenerateKey must not error")
+		writePair(t, dir, newCert(t, key, "example", nil, nil), key)
+	}
+	for _, tc := range []struct {
+		name          string
+		write         func(t *testing.T, dir string)
+		inWorkingDir  bool
+		wantReplaced  bool
+		wantAlgorithm string
+	}{
+		{name: "warns about a kept P-256 pair an earlier release generated under another host name", write: func(t *testing.T, dir string) {
+			t.Helper()
+			key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+			require.NoError(t, err, "GenerateKey must not error")
+			writePair(t, dir, earlierReleaseCert(t, key, "other-"+host, nil), key)
+		}, wantAlgorithm: "ECDSA-SHA256"},
+		{name: "warns about a kept RSA pair", write: writeRSAPair, wantAlgorithm: "SHA256-RSA"},
+		{name: "warns about a kept Ed25519 pair", write: func(t *testing.T, dir string) {
+			t.Helper()
+			_, key, err := ed25519.GenerateKey(rand.Reader)
+			require.NoError(t, err, "GenerateKey must not error")
+			writePair(t, dir, newCert(t, key, "example", nil, nil), key)
+		}, wantAlgorithm: "Ed25519"},
+		{name: "warns about a kept P-256 end-entity pair", write: func(t *testing.T, dir string) {
+			t.Helper()
+			key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+			require.NoError(t, err, "GenerateKey must not error")
+			writePair(t, dir, earlierReleaseCert(t, key, host, func(c *x509.Certificate) {
+				c.Subject.Organization = []string{"example"}
+				c.IsCA = false
+				c.KeyUsage = x509.KeyUsageDigitalSignature
+			}), key)
+		}, wantAlgorithm: "ECDSA-SHA256"},
+		{name: "warns about a kept ML-DSA-65 pair", write: func(t *testing.T, dir string) {
+			t.Helper()
+			key, err := mldsa.GenerateKey(mldsa.MLDSA65())
+			require.NoError(t, err, "GenerateKey must not error")
+			writePair(t, dir, newCert(t, key, certOrganisation, nil, nil), key)
+		}, wantAlgorithm: "ML-DSA-65"},
+		{name: "warns about a kept pair signed with an algorithm x509 does not recognise", write: func(t *testing.T, dir string) {
+			t.Helper()
+			key, err := rsa.GenerateKey(rand.Reader, 2048)
+			require.NoError(t, err, "GenerateKey must not error")
+			writePair(t, dir, withUnrecognisedSignatureAlgorithm(t, newCert(t, key, "example", nil, nil)), key)
+		}, wantAlgorithm: "an unrecognised algorithm"},
+		{name: "names the files alone for a kept pair in the working directory", write: writeRSAPair, inWorkingDir: true, wantAlgorithm: "SHA256-RSA"},
+		{name: "does not warn about an ML-DSA-87 pair", write: func(t *testing.T, dir string) {
+			t.Helper()
+			require.NoError(t, GenerateCert(dir), "GenerateCert must not error")
+		}},
+		{name: "does not warn about keeping a P-256 pair an earlier release generated for this host, which it replaces", write: func(t *testing.T, dir string) {
+			t.Helper()
+			key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+			require.NoError(t, err, "GenerateKey must not error")
+			writePair(t, dir, earlierReleaseCert(t, key, host, nil), key)
+		}, wantReplaced: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Not parallel: captureLogs sets the process-wide log config and hook, and t.Chdir changes the working directory
+			dir := t.TempDir()
+			tc.write(t, dir)
+			certDir := dir
+			if tc.inWorkingDir {
+				t.Chdir(dir)
+				certDir = ""
+			}
+			before, err := os.ReadFile(filepath.Join(dir, "cert.pem"))
+			require.NoError(t, err, "ReadFile must not error")
+			logged := captureLogs(t)
+			require.NoError(t, CheckCerts(certDir), "CheckCerts must not error")
+			after, err := os.ReadFile(filepath.Join(dir, "cert.pem"))
+			require.NoError(t, err, "ReadFile must not error")
+			if tc.wantReplaced {
+				assert.NotEqual(t, before, after, "CheckCerts should replace the certificate")
+			} else {
+				assert.Equal(t, before, after, "CheckCerts should keep the certificate")
+			}
+			if tc.wantAlgorithm == "" {
+				assert.NotContains(t, logged.String(), "rather than ML-DSA-87", "CheckCerts should not warn about keeping the certificate")
+				return
+			}
+			assert.Equal(t, "[WARN] LOG gRPC certificate is signed with "+tc.wantAlgorithm+" rather than ML-DSA-87. Remove "+filepath.Join(certDir, "cert.pem")+" and "+filepath.Join(certDir, "key.pem")+" and restart to generate an ML-DSA-87 pair naming localhost and this host, then copy the new cert.pem to any remote gRPC clients\n\n[INFO] LOG gRPC TLS certificate and key files exist, will use them.\n", logged.String(), "CheckCerts should warn once on the global logger that the certificate is not signed with ML-DSA-87, then use the pair")
+		})
+	}
 }

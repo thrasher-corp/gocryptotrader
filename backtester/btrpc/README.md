@@ -28,6 +28,10 @@ P-256 or RSA-2048 pair for an organisation other than `gocryptotrader`, covering
 connect to and, for the JSON proxy, the gRPC listen address's host (`localhost` when it names
 none), then copy that `cert.pem` to the clients. The GoCryptoTrader Backtester keeps that pair
 until it expires, and generates an ML-DSA-87 pair in its place at the first start-up after that.
+If the cert is not signed with ML-DSA-87, as with an earlier release's P-256 cert generated under
+another host name, the GoCryptoTrader Backtester warns at start-up and btcli before it sends a
+request. To replace such a cert, remove `cert.pem` and `key.pem`, restart the GoCryptoTrader
+Backtester and copy the new `cert.pem` to any remote clients.
 
 The GoCryptoTrader Backtester also supports a gRPC JSON proxy service for applications which can
 be toggled on or off depending on the users preference. This can be found in your config file
