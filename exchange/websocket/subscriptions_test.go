@@ -1443,14 +1443,27 @@ func TestRepackStaticConnections(t *testing.T) {
 		})
 	}
 
+	oneEach := [][]string{{"one"}, {"two"}}
 	for _, tc := range []struct {
-		name        string
-		limit       int
-		persistent  bool
-		wantSockets int
+		name       string
+		limit      int
+		layout     [][]string
+		added      []string
+		admitted   bool
+		unanswered string
+		persistent bool
+		wantErr    error
+		wantHeld   [][]string
+		wantRetry  bool
 	}{
-		{name: "full sockets stay live", limit: 1, wantSockets: 2},
-		{name: "another refused upgrade leaves siblings live", limit: 4, persistent: true, wantSockets: 1},
+		{name: "full sockets stay live", limit: 1, layout: oneEach, added: []string{"three"}, wantHeld: [][]string{{"one"}, {"two"}}},
+		{name: "another refused upgrade leaves siblings live", limit: 4, layout: oneEach, added: []string{"three"}, persistent: true, wantErr: errUpgradeRefused, wantHeld: [][]string{{"two"}}},
+		{name: "an unanswered new channel leaves the live channels on the replacement", limit: 4, layout: oneEach, added: []string{"three"}, admitted: true, unanswered: "three", persistent: true, wantErr: errDastardlyReason, wantHeld: [][]string{{"one", "two"}}},
+		{name: "an unanswered live channel is left to the monitor", limit: 4, layout: oneEach, added: []string{"three"}, admitted: true, unanswered: "one", persistent: true, wantErr: errDastardlyReason, wantRetry: true},
+		{name: "an unanswered channel of a later retired socket is left to the monitor", limit: 4, layout: oneEach, added: []string{"three"}, admitted: true, unanswered: "two", persistent: true, wantErr: errDastardlyReason, wantHeld: [][]string{{"one"}}, wantRetry: true},
+		{name: "a full socket keeps its channels out of the replacement", limit: 4, layout: [][]string{{"four", "five", "six", "seven"}, {"one"}}, added: []string{"two", "three"}, admitted: true, persistent: true, wantHeld: [][]string{{"four", "five", "six", "seven"}, {"one", "two", "three"}}},
+		{name: "an exactly full layout is repacked", limit: 3, layout: [][]string{{"one", "two"}, {"three"}}, added: []string{"four", "five", "six"}, admitted: true, persistent: true, wantHeld: [][]string{{"one", "two", "three"}, {"four", "five", "six"}}},
+		{name: "an unanswered batch does not stop the batches after it", limit: 2, layout: oneEach, added: []string{"three", "four"}, admitted: true, unanswered: "one", persistent: true, wantErr: errDastardlyReason, wantHeld: [][]string{{"three", "four"}}, wantRetry: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -1459,21 +1472,72 @@ func TestRepackStaticConnections(t *testing.T) {
 				m := newRetryTestManager(t, true, url, dialer)
 				ws := m.connectionManager[0]
 				ws.setup.MaxSubscriptions = tc.limit
-				desired := subscription.List{{Channel: "one"}, {Channel: "two"}, {Channel: "three"}}
-				for _, sub := range desired[:2] {
-					require.NoError(t, m.createConnectAndSubscribe(t.Context(), ws, subscription.List{sub}, false), "the original socket must connect")
+				var desired subscription.List
+				for _, channels := range tc.layout {
+					var subs subscription.List
+					for _, channel := range channels {
+						subs = append(subs, &subscription.Subscription{Channel: channel})
+					}
+					require.NoError(t, m.createConnectAndSubscribe(t.Context(), ws, subs, false), "the original socket must connect")
+					desired = append(desired, subs...)
+				}
+				for _, channel := range tc.added {
+					desired = append(desired, &subscription.Subscription{Channel: channel})
 				}
 				defer cleanupManagedConnectionReaders(t, m, ws)
-				ws.setup.Connector = func(context.Context, Connection) error { return errUpgradeRefused }
+				var full []Connection
+				for _, conn := range m.snapshotManagedConnections(ws) {
+					if len(conn.Subscriptions().List()) >= tc.limit {
+						full = append(full, conn)
+					}
+				}
+				if tc.admitted {
+					ws.setup.Subscriber = func(_ context.Context, conn Connection, subs subscription.List) error {
+						for _, sub := range subs {
+							if sub.Channel == tc.unanswered {
+								return errDastardlyReason
+							}
+							if err := m.AddSuccessfulSubscriptions(conn, sub); err != nil {
+								return err
+							}
+						}
+						return nil
+					}
+				} else {
+					ws.setup.Connector = func(context.Context, Connection) error { return errUpgradeRefused }
+				}
 				repacked, err := m.repackStaticConnections(t.Context(), ws, desired)
 				assert.Equal(t, tc.persistent, repacked, "only a feasible repack may release a socket")
-				if tc.persistent {
-					require.ErrorIs(t, err, errUpgradeRefused, "the replacement refusal must reach the caller")
+				if tc.wantErr == nil {
+					require.NoError(t, err, "a repack the venue accepts or does not need must not error")
 				} else {
-					require.NoError(t, err, "full sockets must be left alone")
+					require.ErrorIs(t, err, tc.wantErr, "the venue's refusal must reach the caller")
 				}
-				assert.Len(t, m.snapshotManagedConnections(ws), tc.wantSockets, "siblings should survive a refused replacement")
-				assert.NotNil(t, ws.subscriptions.Get(desired[1]), "the second channel should stay subscribed")
+				conns := m.snapshotManagedConnections(ws)
+				for _, conn := range full {
+					assert.Contains(t, conns, conn, "a full socket should stay live")
+				}
+				held := make([][]string, 0, len(conns))
+				for _, conn := range conns {
+					var channels []string
+					for _, sub := range conn.Subscriptions().List() {
+						channels = append(channels, sub.Channel)
+					}
+					slices.Sort(channels)
+					held = append(held, channels)
+				}
+				wantHeld := make([][]string, 0, len(tc.wantHeld))
+				for _, channels := range tc.wantHeld {
+					wantHeld = append(wantHeld, slices.Sorted(slices.Values(channels)))
+				}
+				assert.ElementsMatch(t, wantHeld, held, "each remaining socket should hold the channels the repack left on it")
+				subs := ws.subscriptions.List()
+				tracked := make([]string, 0, len(subs))
+				for _, sub := range subs {
+					tracked = append(tracked, sub.Channel)
+				}
+				assert.ElementsMatch(t, slices.Concat(tc.wantHeld...), tracked, "the manager should track exactly the channels its sockets hold")
+				assert.Equal(t, tc.wantRetry, ws.retry, "the repack should ask the monitor to retry only when a retired channel is missing")
 			})
 		})
 	}

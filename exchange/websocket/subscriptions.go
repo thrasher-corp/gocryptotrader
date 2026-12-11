@@ -623,7 +623,7 @@ func (m *Manager) scaleConnectionsToSubscriptions(ctx context.Context, ws *webso
 // until it has connected and authenticated. Full sockets and empty request routes stay live.
 func (m *Manager) repackStaticConnections(ctx context.Context, ws *websocket, desired subscription.List) (bool, error) {
 	limit := m.maxSubscriptions(ws)
-	pending := ws.subscriptions.Missing(desired)
+	var retiring subscription.List
 	var underfilled []Connection
 	for _, conn := range m.snapshotManagedConnections(ws) {
 		held := conn.Subscriptions().List()
@@ -631,8 +631,10 @@ func (m *Manager) repackStaticConnections(ctx context.Context, ws *websocket, de
 			continue
 		}
 		underfilled = append(underfilled, conn)
-		pending = append(pending, held...)
+		retiring = append(retiring, held...)
 	}
+	// A subscriber can stop at the first acknowledgement that doesn't come, so the live channels go first.
+	pending := append(slices.Clone(retiring), ws.subscriptions.Missing(desired)...)
 	slots := len(underfilled)
 	if ws.repackPending {
 		slots++ // The previous attempt already released one slot.
@@ -661,6 +663,8 @@ func (m *Manager) repackStaticConnections(ctx context.Context, ws *websocket, de
 		}
 		ws.repackPending = false
 	}
+	// The monitor retries what the retired sockets carried when their replacement could not take it over.
+	ws.retry = ws.retry || len(ws.subscriptions.Missing(retiring)) > 0
 	return true, errs
 }
 
