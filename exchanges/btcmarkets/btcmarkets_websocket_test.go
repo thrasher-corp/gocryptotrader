@@ -140,6 +140,141 @@ func TestSubscribe(t *testing.T) {
 		assert.Equal(t, addSubscription, second.messages[1].MessageType, "next successful batch should add subscriptions")
 		assert.Equal(t, clientType, second.messages[1].ClientType, "addSubscription should include clientType")
 	})
+	pairs := currency.Pairs{spotTestPair, currency.NewPairWithDelimiter("ETH", "AUD", currency.DashDelimiter)}
+	for _, tc := range []struct {
+		name     string
+		held     subscription.List
+		state    subscription.State
+		incoming subscription.List
+		channels []string
+		markets  []string
+		key      string
+	}{
+		{
+			name:  "public channels beside the order and account streams",
+			held:  subscription.List{{Channel: subscription.MyOrdersChannel, QualifiedChannel: orderChange, Authenticated: true}, {Channel: subscription.MyAccountChannel, QualifiedChannel: fundChange, Authenticated: true}},
+			state: subscription.SubscribedState,
+			incoming: subscription.List{
+				{Channel: subscription.TickerChannel, QualifiedChannel: tick, Asset: asset.Spot, Pairs: pairs},
+				{Channel: subscription.OrderbookChannel, QualifiedChannel: wsOrderbookUpdate, Asset: asset.Spot, Pairs: pairs},
+			},
+			channels: []string{tick, wsOrderbookUpdate},
+			markets:  pairs.Strings(),
+		},
+		{
+			name:  "account streams beside a public ticker",
+			held:  subscription.List{{Channel: subscription.TickerChannel, QualifiedChannel: tick, Asset: asset.Spot, Pairs: currency.Pairs{spotTestPair}}},
+			state: subscription.SubscribedState,
+			incoming: subscription.List{
+				{Channel: subscription.MyOrdersChannel, QualifiedChannel: orderChange, Authenticated: true},
+				{Channel: subscription.MyAccountChannel, QualifiedChannel: fundChange, Authenticated: true},
+			},
+			channels: []string{orderChange, fundChange},
+			key:      "mock-key",
+		},
+		{
+			name:     "a ticker beside the heartbeat",
+			held:     subscription.List{{Channel: subscription.HeartbeatChannel, QualifiedChannel: heartbeat}},
+			state:    subscription.SubscribedState,
+			incoming: subscription.List{{Channel: subscription.TickerChannel, QualifiedChannel: tick, Asset: asset.Spot, Pairs: currency.Pairs{spotTestPair}}},
+			channels: []string{tick},
+			markets:  []string{spotTestPair.String()},
+		},
+		{
+			name:     "a ticker beside a heartbeat whose removal failed",
+			held:     subscription.List{{Channel: subscription.HeartbeatChannel, QualifiedChannel: heartbeat}},
+			state:    subscription.ResubscribingState,
+			incoming: subscription.List{{Channel: subscription.TickerChannel, QualifiedChannel: tick, Asset: asset.Spot, Pairs: currency.Pairs{spotTestPair}}},
+			channels: []string{tick},
+			markets:  []string{spotTestPair.String()},
+		},
+	} {
+		t.Run("later call adds "+tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := new(Exchange)
+			require.NoError(t, testexch.Setup(e), "exchange must initialise")
+			e.SkipAuthCheck = true
+			e.SetCredentials(&accounts.Credentials{Key: "mock-key", Secret: "bW9jay1zZWNyZXQ="})
+			conn := newSubscriptionConnection(t, e)
+			for _, held := range tc.held {
+				require.NoError(t, held.SetState(tc.state), "held subscription must take the state the manager leaves")
+				require.NoError(t, conn.Subscriptions().Add(held), "connection must already hold the subscription")
+			}
+			require.NoError(t, e.Subscribe(t.Context(), conn, tc.incoming), "later subscription must succeed")
+			require.Len(t, conn.messages, 1, "later subscription must be sent once")
+			assert.Equal(t, addSubscription, conn.messages[0].MessageType, "later call should add to the session rather than replace it")
+			assert.Equal(t, clientType, conn.messages[0].ClientType, "addSubscription should include clientType")
+			assert.ElementsMatch(t, tc.channels, conn.messages[0].Channels, "addSubscription should name every new channel")
+			assert.ElementsMatch(t, tc.markets, conn.messages[0].MarketIDs, "addSubscription should name every market in the group")
+			assert.Equal(t, tc.key, conn.messages[0].Key, "addSubscription should carry the key only when the call adds private channels")
+			assert.Equal(t, tc.key != "", conn.messages[0].Signature != "", "addSubscription should carry a signature only when the call adds private channels")
+			assert.Equal(t, tc.key != "", conn.messages[0].Timestamp != "", "addSubscription should carry its signed timestamp only when the call adds private channels")
+			for _, sub := range tc.incoming {
+				assert.Equal(t, subscription.SubscribedState, sub.State(), "added subscription should be marked subscribed")
+				assert.Same(t, sub, e.Websocket.GetSubscription(sub), "added subscription should be recorded")
+				assert.NoError(t, e.Websocket.RemoveSubscriptions(conn, sub), "added subscription should be removable through its connection")
+				assert.Nil(t, e.Websocket.GetSubscription(sub), "removed subscription should leave no other record")
+			}
+		})
+	}
+	t.Run("failed first batch leaves the next to subscribe", func(t *testing.T) {
+		t.Parallel()
+		e := new(Exchange)
+		require.NoError(t, testexch.Setup(e), "exchange must initialise")
+		conn := newSubscriptionConnection(t, e)
+		conn.onSend = func() error { return websocket.ErrNotConnected }
+		subs := subscription.List{
+			{Channel: subscription.OrderbookChannel, QualifiedChannel: wsOrderbookUpdate, Asset: asset.Spot, Pairs: currency.Pairs{spotTestPair}},
+			{Channel: subscription.HeartbeatChannel, QualifiedChannel: heartbeat},
+		}
+		assert.ErrorIs(t, e.Subscribe(t.Context(), conn, subs), websocket.ErrNotConnected, "failed batch should be reported")
+		require.Len(t, conn.messages, 2, "both batches must be attempted")
+		assert.ElementsMatch(t, [][]string{{wsOrderbookUpdate}, {heartbeat}}, [][]string{conn.messages[0].Channels, conn.messages[1].Channels}, "each batch should be attempted once")
+		assert.Equal(t, subscribe, conn.messages[1].MessageType, "next batch should subscribe while the session has no subscription")
+		for _, sub := range subs {
+			if slices.Contains(conn.messages[1].Channels, sub.QualifiedChannel) {
+				assert.Equal(t, subscription.SubscribedState, sub.State(), "sent subscription should be marked subscribed")
+				assert.Same(t, sub, e.Websocket.GetSubscription(sub), "sent subscription should be recorded")
+				assert.NoError(t, e.Websocket.RemoveSubscriptions(conn, sub), "sent subscription should be removable through its connection")
+				assert.Nil(t, e.Websocket.GetSubscription(sub), "removed subscription should leave no other record")
+			} else {
+				assert.Equal(t, subscription.InactiveState, sub.State(), "unsent subscription should stay inactive")
+				assert.Nil(t, e.Websocket.GetSubscription(sub), "unsent subscription should not be recorded")
+				assert.Nil(t, conn.Subscriptions().Get(sub), "unsent subscription should not be held by the connection")
+			}
+		}
+	})
+	t.Run("mixed call sends the ticker and signs the order stream", func(t *testing.T) {
+		t.Parallel()
+		e := new(Exchange)
+		require.NoError(t, testexch.Setup(e), "exchange must initialise")
+		e.SkipAuthCheck = true
+		e.SetCredentials(&accounts.Credentials{Key: "mock-key", Secret: "bW9jay1zZWNyZXQ="})
+		conn := newSubscriptionConnection(t, e)
+		subs := subscription.List{
+			{Channel: subscription.TickerChannel, QualifiedChannel: tick, Asset: asset.Spot, Pairs: currency.Pairs{spotTestPair}},
+			{Channel: subscription.MyOrdersChannel, QualifiedChannel: orderChange, Authenticated: true},
+		}
+		require.NoError(t, e.Subscribe(t.Context(), conn, subs), "mixed subscription must succeed")
+		require.Len(t, conn.messages, 2, "each pair group must be sent")
+		assert.Equal(t, subscribe, conn.messages[0].MessageType, "mixed call should open the session with its first batch")
+		assert.Equal(t, addSubscription, conn.messages[1].MessageType, "mixed call should add its second batch to the session")
+		i := slices.IndexFunc(conn.messages, func(m WsSubscribe) bool { return slices.Contains(m.Channels, tick) })
+		require.NotEqual(t, -1, i, "ticker batch must be sent")
+		assert.Equal(t, []string{tick}, conn.messages[i].Channels, "ticker batch should carry only the ticker")
+		assert.Equal(t, []string{spotTestPair.String()}, conn.messages[i].MarketIDs, "ticker batch should name its market")
+		i = slices.IndexFunc(conn.messages, func(m WsSubscribe) bool { return slices.Contains(m.Channels, orderChange) })
+		require.NotEqual(t, -1, i, "order stream batch must be sent")
+		assert.Equal(t, []string{orderChange}, conn.messages[i].Channels, "order stream batch should carry only the order stream")
+		assert.Empty(t, conn.messages[i].MarketIDs, "order stream batch should name no market")
+		assert.Equal(t, "mock-key", conn.messages[i].Key, "order stream batch should include credentials")
+		assert.NotEmpty(t, conn.messages[i].Signature, "order stream batch should carry a signature")
+		assert.NotEmpty(t, conn.messages[i].Timestamp, "order stream batch should carry its signed timestamp")
+		for _, sub := range subs {
+			assert.Equal(t, subscription.SubscribedState, sub.State(), "mixed subscription should be marked subscribed")
+			assert.Same(t, sub, e.Websocket.GetSubscription(sub), "mixed subscription should be recorded")
+		}
+	})
 	t.Run("private subscription is signed before sending", func(t *testing.T) {
 		t.Parallel()
 		e := new(Exchange)
