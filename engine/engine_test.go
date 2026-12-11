@@ -917,19 +917,27 @@ func TestValidateSettingsWithdrawCacheSize(t *testing.T) {
 		})
 	}
 
-	for _, size := range []uint64{1, 3, 26} {
-		withdraw.Cache, withdraw.CacheSize = cache.New(oldSize), oldSize
-		original := withdraw.Cache
-		original.Add("retained", "withdrawal")
-		validateSettings(&Engine{Config: &config.Config{}}, &Settings{WithdrawCacheSize: size}, FlagSet{"withdrawcachesize": true})
-		assert.Same(t, original, withdraw.Cache, "resizing should retain the cache pointer")
-		assert.Equal(t, "withdrawal", withdraw.Cache.Get("retained"), "resizing should retain cached withdrawals")
-		assert.Equal(t, size, withdraw.CacheSize, "CacheSize should take the flag's value")
-		for i := range size + 1 {
-			withdraw.Cache.Add(i, i)
-		}
-		assert.Equalf(t, size, withdraw.Cache.Len(), "the withdrawal cache should hold the flag's size of %d", size)
-		assert.Falsef(t, withdraw.Cache.Contains(uint64(0)), "the withdrawal cache should evict its oldest entry beyond %d", size)
+	for _, tc := range []struct{ from, size uint64 }{
+		{from: oldSize, size: 1},
+		{from: oldSize, size: 3},
+		{from: 1, size: 3},
+		{from: 3, size: 26},
+		{from: oldSize, size: oldSize + 1},
+	} {
+		t.Run(fmt.Sprintf("resize from %d to %d", tc.from, tc.size), func(t *testing.T) {
+			withdraw.Cache, withdraw.CacheSize = cache.New(tc.from), tc.from
+			original := withdraw.Cache
+			original.Add("retained", "withdrawal")
+			validateSettings(&Engine{Config: &config.Config{}}, &Settings{WithdrawCacheSize: tc.size}, FlagSet{"withdrawcachesize": true})
+			assert.Same(t, original, withdraw.Cache, "resizing should retain the cache pointer")
+			assert.Equal(t, "withdrawal", withdraw.Cache.Get("retained"), "resizing should retain cached withdrawals")
+			assert.Equal(t, tc.size, withdraw.CacheSize, "CacheSize should take the flag's value")
+			for i := range tc.size + 1 {
+				withdraw.Cache.Add(i, i)
+			}
+			assert.Equalf(t, tc.size, withdraw.Cache.Len(), "the withdrawal cache should hold the flag's size of %d", tc.size)
+			assert.Falsef(t, withdraw.Cache.Contains(uint64(0)), "the withdrawal cache should evict its oldest entry beyond %d", tc.size)
+		})
 	}
 
 	unflagged := cache.New(oldSize)
