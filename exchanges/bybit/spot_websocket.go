@@ -30,7 +30,7 @@ func (e *Exchange) handleSpotSubscription(ctx context.Context, conn websocket.Co
 		if operation == "unsubscribe" {
 			err = e.Websocket.RemoveSubscriptions(conn, payload.associatedSubs...)
 		} else {
-			err = e.Websocket.AddSubscriptions(conn, payload.associatedSubs...)
+			err = e.Websocket.AddSuccessfulSubscriptions(conn, payload.associatedSubs...)
 		}
 		if err != nil {
 			return err

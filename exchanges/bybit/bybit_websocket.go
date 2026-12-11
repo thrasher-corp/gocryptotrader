@@ -844,7 +844,7 @@ func (e *Exchange) submitDirectSubscription(ctx context.Context, conn websocket.
 		return err
 	}
 
-	op := e.Websocket.AddSubscriptions
+	op := e.Websocket.AddSuccessfulSubscriptions
 	if operation == "unsubscribe" {
 		op = e.Websocket.RemoveSubscriptions
 	}
