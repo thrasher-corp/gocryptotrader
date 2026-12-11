@@ -26,8 +26,9 @@ func (e *Exchange) WebsocketAddOrder(ctx context.Context, req *WebsocketAddOrder
 	if err := common.NilGuard(req); err != nil {
 		return nil, err
 	}
-	if !req.Pair.IsPopulated() {
-		return nil, currency.ErrCurrencyPairEmpty
+	symbol, err := e.websocketPairSymbol(req.Pair, req.PairName)
+	if err != nil {
+		return nil, err
 	}
 	orderParams, err := req.Order.params()
 	if err != nil {
@@ -35,7 +36,7 @@ func (e *Exchange) WebsocketAddOrder(ctx context.Context, req *WebsocketAddOrder
 	}
 	params := &wsAddOrderParams{
 		wsOrderParams: *orderParams,
-		Symbol:        e.displaySymbol(req.Pair),
+		Symbol:        symbol,
 		Validate:      req.Validate,
 	}
 	if !req.Deadline.IsZero() {
@@ -58,15 +59,16 @@ func (e *Exchange) WebsocketEditOrder(ctx context.Context, req *WebsocketEditOrd
 	if req.OrderID == "" {
 		return nil, order.ErrOrderIDNotSet
 	}
-	if !req.Pair.IsPopulated() {
-		return nil, currency.ErrCurrencyPairEmpty
+	symbol, err := e.websocketPairSymbol(req.Pair, req.PairName)
+	if err != nil {
+		return nil, err
 	}
 	if !isFiniteNonNegative(req.Quantity) || !isFiniteNonNegative(req.DisplayQuantity) {
 		return nil, fmt.Errorf("%w: quantities must be finite and not negative", order.ErrAmountIsInvalid)
 	}
 	params := &wsEditOrderParams{
 		OrderID:            req.OrderID,
-		Symbol:             e.displaySymbol(req.Pair),
+		Symbol:             symbol,
 		OrderQuantity:      req.Quantity,
 		LimitPrice:         req.LimitPrice,
 		DisplayQuantity:    req.DisplayQuantity,
@@ -115,8 +117,12 @@ func (e *Exchange) WebsocketAmendOrder(ctx context.Context, req *WebsocketAmendO
 	if err := checkPairFilter(req.Pair); err != nil {
 		return nil, err
 	}
-	if !req.Pair.IsEmpty() {
-		params.Symbol = e.displaySymbol(req.Pair)
+	if req.PairName != "" || !req.Pair.IsEmpty() {
+		symbol, err := e.websocketPairSymbol(req.Pair, req.PairName)
+		if err != nil {
+			return nil, err
+		}
+		params.Symbol = symbol
 	}
 	if !req.Deadline.IsZero() {
 		params.Deadline = req.Deadline.UTC().Format(time.RFC3339Nano)
@@ -205,11 +211,12 @@ func (e *Exchange) WebsocketBatchAddOrders(ctx context.Context, req *WebsocketBa
 	if len(req.Orders) < 2 || len(req.Orders) > 15 {
 		return nil, fmt.Errorf("%w: %d orders, 2 to 15 are allowed", errBatchSize, len(req.Orders))
 	}
-	if !req.Pair.IsPopulated() {
-		return nil, currency.ErrCurrencyPairEmpty
+	symbol, err := e.websocketPairSymbol(req.Pair, req.PairName)
+	if err != nil {
+		return nil, err
 	}
 	params := &wsBatchAddParams{
-		Symbol:   e.displaySymbol(req.Pair),
+		Symbol:   symbol,
 		Orders:   make([]wsOrderParams, len(req.Orders)),
 		Validate: req.Validate,
 	}
@@ -252,6 +259,20 @@ func (e *Exchange) WebsocketBatchCancelOrders(ctx context.Context, req *Websocke
 	}
 	result := &WebsocketBatchCancelOrdersResponse{TimeIn: resp.TimeIn, TimeOut: resp.TimeOut}
 	return result, json.Unmarshal(resp.Result, result)
+}
+
+// websocketPairSymbol returns the symbol a websocket request sends: pairName as given, for symbols a Pair's currency
+// codes would change, or else pair's display symbol
+func (e *Exchange) websocketPairSymbol(pair currency.Pair, pairName string) (string, error) {
+	switch {
+	case pairName != "" && !pair.IsEmpty():
+		return "", errPairNameConflict
+	case pairName != "":
+		return pairName, nil
+	case !pair.IsPopulated():
+		return "", currency.ErrCurrencyPairEmpty
+	}
+	return e.displaySymbol(pair), nil
 }
 
 // params validates an order and returns its request parameters

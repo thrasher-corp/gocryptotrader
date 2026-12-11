@@ -9,8 +9,6 @@ import (
 	"time"
 
 	"github.com/thrasher-corp/gocryptotrader/common"
-	"github.com/thrasher-corp/gocryptotrader/currency"
-	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
 )
 
@@ -27,8 +25,9 @@ func (e *Exchange) AddOrder(ctx context.Context, req *AddOrderRequest) (*AddOrde
 	if err := common.NilGuard(req); err != nil {
 		return nil, err
 	}
-	if !req.Pair.IsPopulated() {
-		return nil, currency.ErrCurrencyPairEmpty
+	symbol, err := e.spotPairSymbol(req.Pair, req.PairName)
+	if err != nil {
+		return nil, err
 	}
 	body, closeOrder, err := req.Order.params()
 	if err != nil {
@@ -37,10 +36,6 @@ func (e *Exchange) AddOrder(ctx context.Context, req *AddOrderRequest) (*AddOrde
 	// Add Order names the conditional close order's parameters with form style keys, where Add Order Batch nests them
 	for k, v := range closeOrder {
 		body["close["+k+"]"] = v
-	}
-	symbol, err := e.FormatSymbol(req.Pair, asset.Spot)
-	if err != nil {
-		return nil, err
 	}
 	body["pair"] = symbol
 	if req.AssetClass != "" {
@@ -102,8 +97,8 @@ func (e *Exchange) AmendOrder(ctx context.Context, req *AmendOrderRequest) (*Ame
 	if err := checkPairFilter(req.Pair); err != nil {
 		return nil, err
 	}
-	if !req.Pair.IsEmpty() {
-		symbol, err := e.FormatSymbol(req.Pair, asset.Spot)
+	if req.PairName != "" || !req.Pair.IsEmpty() {
+		symbol, err := e.spotPairSymbol(req.Pair, req.PairName)
 		if err != nil {
 			return nil, err
 		}
@@ -128,8 +123,9 @@ func (e *Exchange) EditOrder(ctx context.Context, req *EditOrderRequest) (*EditO
 	if err := common.NilGuard(req); err != nil {
 		return nil, err
 	}
-	if !req.Pair.IsPopulated() {
-		return nil, currency.ErrCurrencyPairEmpty
+	symbol, err := e.spotPairSymbol(req.Pair, req.PairName)
+	if err != nil {
+		return nil, err
 	}
 	if req.TransactionID == "" && req.OrderUserReference == 0 {
 		return nil, order.ErrOrderIDNotSet
@@ -144,10 +140,6 @@ func (e *Exchange) EditOrder(ctx context.Context, req *EditOrderRequest) (*EditO
 		return nil, err
 	}
 	if err := checkOrderPrice(req.SecondaryPrice, "+-#"); err != nil {
-		return nil, err
-	}
-	symbol, err := e.FormatSymbol(req.Pair, asset.Spot)
-	if err != nil {
 		return nil, err
 	}
 	body := map[string]any{"pair": symbol}
@@ -247,8 +239,9 @@ func (e *Exchange) AddOrderBatch(ctx context.Context, req *AddOrderBatchRequest)
 	if err := common.NilGuard(req); err != nil {
 		return nil, err
 	}
-	if !req.Pair.IsPopulated() {
-		return nil, currency.ErrCurrencyPairEmpty
+	symbol, err := e.spotPairSymbol(req.Pair, req.PairName)
+	if err != nil {
+		return nil, err
 	}
 	if len(req.Orders) < 2 || len(req.Orders) > 15 {
 		return nil, fmt.Errorf("%w: %d orders, a batch takes 2 to 15", errInvalidCount, len(req.Orders))
@@ -263,10 +256,6 @@ func (e *Exchange) AddOrderBatch(ctx context.Context, req *AddOrderBatchRequest)
 			params["close"] = closeOrder
 		}
 		orders[i] = params
-	}
-	symbol, err := e.FormatSymbol(req.Pair, asset.Spot)
-	if err != nil {
-		return nil, err
 	}
 	body := map[string]any{"orders": orders, "pair": symbol}
 	if req.AssetClass != "" {

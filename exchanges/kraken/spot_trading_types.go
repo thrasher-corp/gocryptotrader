@@ -152,6 +152,9 @@ type ConditionalCloseOrder struct {
 // AddOrderRequest holds the parameters of Add Order
 type AddOrderRequest struct {
 	Pair currency.Pair
+	// PairName sends the pair's Kraken name as given, in place of Pair, for names a Pair's currency codes or format
+	// would change, such as the xStock AAPLxUSD
+	PairName string
 	// AssetClass is tokenized_asset, which xStocks pairs require
 	AssetClass string
 	Order      OrderParameters
@@ -187,8 +190,11 @@ type AmendOrderRequest struct {
 	// LimitPrice and TriggerPrice take + and - offsets from the reference price, but not #
 	LimitPrice   OrderPrice
 	TriggerPrice OrderPrice
-	// Pair is required to amend an xStocks order
+	// Pair or PairName names the order's pair, which an order on a non-crypto pair, such as an xStock, requires
 	Pair currency.Pair
+	// PairName sends the pair's Kraken name as given, in place of Pair, for names a Pair's currency codes or format
+	// would change, such as the xStock AAPLxUSD
+	PairName string
 	// PostOnly rejects a limit price amend that would not rest in the book
 	PostOnly bool
 	// Deadline rejects the amend if the engine has not processed it by then, 2 to 60 seconds ahead, and is sent to the
@@ -212,6 +218,9 @@ type EditOrderRequest struct {
 	// Kraken's user references are 32-bit integers that may be negative
 	NewUserReference int32
 	Pair             currency.Pair
+	// PairName sends the pair's Kraken name as given, in place of Pair, for names a Pair's currency codes or format
+	// would change, such as the xStock AAPLxUSD
+	PairName string
 	// AssetClass is tokenized_asset, which xStocks pairs require
 	AssetClass     string
 	Volume         float64
@@ -301,6 +310,9 @@ func (c *CancelAllOrdersAfterResponse) UnmarshalJSON(data []byte) error {
 // AddOrderBatchRequest holds the parameters of Add Order Batch
 type AddOrderBatchRequest struct {
 	Pair currency.Pair
+	// PairName sends the pair's Kraken name as given, in place of Pair, for names a Pair's currency codes or format
+	// would change, such as the xStock AAPLxUSD
+	PairName string
 	// AssetClass is tokenized_asset, which xStocks pairs require
 	AssetClass string
 	// Orders holds 2 to 15 orders

@@ -105,14 +105,12 @@ type FuturesFlexCurrency struct {
 
 // FuturesPortfolioMarginBreakdown breaks a portfolio margin calculation down into its components
 type FuturesPortfolioMarginBreakdown struct {
-	TotalCrossAssetNettedMarketRisk          float64   `json:"totalCrossAssetNettedMarketRisk"`
-	TotalMarketRisk                          float64   `json:"totalMarketRisk"`
-	TotalScenarioPNLs                        []float64 `json:"totalScenarioPnls"`
-	TotalAbsoluteOptionPositionDeltaNotional float64   `json:"totalAbsoluteOptionPositionDeltaNotional"`
-	NetPortfolioDelta                        float64   `json:"netPortfolioDelta"`
-	TotalPremium                             float64   `json:"totalPremium"`
-	IsBuyOnly                                bool      `json:"isBuyOnly"`
-	FuturesMaintenanceMargin                 float64   `json:"futuresMaintenanceMargin"`
+	TotalMarketRisk                          float64 `json:"totalMarketRisk"`
+	TotalAbsoluteOptionPositionDeltaNotional float64 `json:"totalAbsoluteOptionPositionDeltaNotional"`
+	NetPortfolioDelta                        float64 `json:"netPortfolioDelta"`
+	TotalPremium                             float64 `json:"totalPremium"`
+	IsBuyOnly                                bool    `json:"isBuyOnly"`
+	FuturesMaintenanceMargin                 float64 `json:"futuresMaintenanceMargin"`
 }
 
 // FuturesMarginAccount is a single-collateral margin account, whose auxiliary values, margin requirements and trigger
@@ -167,19 +165,8 @@ type FuturesOpenPosition struct {
 	// CrossMaximumLeverage is set for a cross margined position whose leverage is capped, its initial margin floored at
 	// 1 / CrossMaximumLeverage
 	CrossMaximumLeverage float64 `json:"crossMaxLeverage"`
-	// Greeks is set for an option position
-	Greeks *FuturesPositionGreeks `json:"greeks"`
-}
-
-// FuturesPositionGreeks holds an option position's greeks
-type FuturesPositionGreeks struct {
-	// ImpliedVolatility is -1 when it cannot be calculated or is out of bounds
-	ImpliedVolatility float64 `json:"iv"`
-	Delta             float64 `json:"delta"`
-	Gamma             float64 `json:"gamma"`
-	Vega              float64 `json:"vega"`
-	Theta             float64 `json:"theta"`
-	Rho               float64 `json:"rho"`
+	// Greeks is set for an option position, with Delta, Gamma, Vega, Theta and Rho multiplied by the position's size
+	Greeks *FuturesOptionGreeks `json:"greeks"`
 }
 
 // FuturesUnwindQueueResponse holds where each open position ranks in the unwind queue
@@ -198,7 +185,6 @@ type FuturesUnwindQueuePosition struct {
 // FuturesPortfolioMarginParametersResponse holds the parameters of the portfolio margin calculation and the
 // account's options trading limits
 type FuturesPortfolioMarginParametersResponse struct {
-	CrossAssetNettingFactor             float64 `json:"crossAssetNettingFactor"`
 	ExtremePriceShockMultiplier         float64 `json:"extremePriceShockMultiplier"`
 	VolatilityShockMultiplicationFactor float64 `json:"volShockMultiplicationFactor"`
 	VolatilityShockExponentFactor       float64 `json:"volShockExponentFactor"`
@@ -258,10 +244,11 @@ type futuresSimulatedPositionJSON struct {
 
 // FuturesSimulatePortfolioResponse holds the margin requirements, PnL and option greeks of a simulated portfolio
 type FuturesSimulatePortfolioResponse struct {
-	MaintenanceMargin        float64                          `json:"maintenanceMargin"`
-	InitialMargin            float64                          `json:"initialMargin"`
-	PNL                      float64                          `json:"pnl"`
-	PortfolioMarginBreakdown FuturesPortfolioMarginBreakdown  `json:"portfolioMarginBreakdown"`
-	Greeks                   map[string]FuturesPositionGreeks `json:"greeks"`
-	ServerTime               time.Time                        `json:"serverTime"`
+	MaintenanceMargin        float64                         `json:"maintenanceMargin"`
+	InitialMargin            float64                         `json:"initialMargin"`
+	PNL                      float64                         `json:"pnl"`
+	PortfolioMarginBreakdown FuturesPortfolioMarginBreakdown `json:"portfolioMarginBreakdown"`
+	// Greeks holds each option's greeks for one unit of the option, keyed by symbol
+	Greeks     map[string]FuturesOptionGreeks `json:"greeks"`
+	ServerTime time.Time                      `json:"serverTime"`
 }

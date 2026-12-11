@@ -2,6 +2,7 @@ package kraken
 
 import (
 	"maps"
+	"net/http"
 	"net/url"
 	"slices"
 	"testing"
@@ -359,10 +360,13 @@ func TestGetOHLCData(t *testing.T) {
 	_, err = e.GetOHLCData(t.Context(), &OHLCDataRequest{Pair: spotTestPair, Interval: kline.TwoHour})
 	require.ErrorIs(t, err, kline.ErrUnsupportedInterval, "GetOHLCData must reject an unsupported interval")
 
-	t.Run("pair name", func(t *testing.T) {
+	t.Run("pair with a pair name", func(t *testing.T) {
 		t.Parallel()
 		_, err := e.GetOHLCData(t.Context(), &OHLCDataRequest{Pair: spotTestPair, PairName: "AAPLxUSD"})
 		assert.ErrorIs(t, err, errPairNameConflict, "GetOHLCData should reject a pair together with a pair name")
+	})
+	t.Run("pair name", func(t *testing.T) {
+		t.Parallel()
 		result, err := e.GetOHLCData(t.Context(), &OHLCDataRequest{PairName: "AAPLxUSD", AssetClass: "tokenized_asset", Interval: kline.OneDay, Since: time.Unix(1796688000, 0)})
 		require.NoError(t, err, "GetOHLCData must not error with a pair name")
 		if mockTests && !e.HTTPRecording {
@@ -409,10 +413,13 @@ func TestGetOrderBook(t *testing.T) {
 	_, err = e.GetOrderBook(t.Context(), &OrderBookRequest{Pair: spotTestPair, Count: 501})
 	require.ErrorIs(t, err, errInvalidCount, "GetOrderBook must reject a count above 500")
 
-	t.Run("pair name", func(t *testing.T) {
+	t.Run("pair with a pair name", func(t *testing.T) {
 		t.Parallel()
 		_, err := e.GetOrderBook(t.Context(), &OrderBookRequest{Pair: spotTestPair, PairName: "AAPLxUSD"})
 		assert.ErrorIs(t, err, errPairNameConflict, "GetOrderBook should reject a pair together with a pair name")
+	})
+	t.Run("pair name", func(t *testing.T) {
+		t.Parallel()
 		result, err := e.GetOrderBook(t.Context(), &OrderBookRequest{PairName: "AAPLxUSD", AssetClass: "tokenized_asset", Count: 1})
 		require.NoError(t, err, "GetOrderBook must not error with a pair name")
 		if mockTests && !e.HTTPRecording {
@@ -448,7 +455,7 @@ func TestGetOrderBook(t *testing.T) {
 	assert.Len(t, result["XXBTZUSD"].Asks, 2, "GetOrderBook should return the requested number of asks")
 }
 
-func TestGetLevel3OrderBook(t *testing.T) { //nolint:tparallel // serial cases run before the later calls of the same method
+func TestGetLevel3OrderBook(t *testing.T) {
 	t.Parallel()
 	_, err := e.GetLevel3OrderBook(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetLevel3OrderBook must reject a nil request")
@@ -465,6 +472,18 @@ func TestGetLevel3OrderBook(t *testing.T) { //nolint:tparallel // serial cases r
 	require.ErrorIs(t, err, errInvalidDepth, "GetLevel3OrderBook must reject an undocumented depth")
 	_, err = e.GetLevel3OrderBook(t.Context(), &Level3OrderBookRequest{Pair: spotTestPair, Depth: 10, FullBook: true})
 	require.ErrorIs(t, err, errInvalidDepth, "GetLevel3OrderBook must reject a depth with the full book")
+	t.Run("pair with a pair name", func(t *testing.T) {
+		t.Parallel()
+		_, err := e.GetLevel3OrderBook(t.Context(), &Level3OrderBookRequest{Pair: spotTestPair, PairName: "AAPLxUSD"})
+		assert.ErrorIs(t, err, errPairNameConflict, "GetLevel3OrderBook should reject a pair together with a pair name")
+	})
+	t.Run("pair name", func(t *testing.T) {
+		t.Parallel()
+		ex := newTradingRequestServer(t, "/0/private/Level3", `{"pair":"AAPLxUSD","depth":10}`, `{"error":[],"result":{"pair":"AAPLxUSD","bids":[],"asks":[]}}`)
+		result, err := ex.GetLevel3OrderBook(t.Context(), &Level3OrderBookRequest{PairName: "AAPLxUSD", Depth: 10})
+		require.NoError(t, err, "GetLevel3OrderBook must not error with a pair name")
+		assert.Equal(t, &Level3OrderBookResponse{Pair: "AAPLxUSD", Bids: []Level3Order{}, Asks: []Level3Order{}}, result, "GetLevel3OrderBook should decode the reply")
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetLevel3OrderBook(t.Context(), &Level3OrderBookRequest{Pair: spotTestPair, Depth: 10})
@@ -486,7 +505,7 @@ func TestGetLevel3OrderBook(t *testing.T) { //nolint:tparallel // serial cases r
 	assert.NotEmpty(t, result.Bids, "GetLevel3OrderBook should return bids")
 }
 
-func TestGetGroupedOrderBook(t *testing.T) { //nolint:tparallel // serial cases run before the later calls of the same method
+func TestGetGroupedOrderBook(t *testing.T) {
 	t.Parallel()
 	_, err := e.GetGroupedOrderBook(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetGroupedOrderBook must reject a nil request")
@@ -503,6 +522,63 @@ func TestGetGroupedOrderBook(t *testing.T) { //nolint:tparallel // serial cases 
 	require.ErrorIs(t, err, errInvalidDepth, "GetGroupedOrderBook must reject an undocumented depth")
 	_, err = e.GetGroupedOrderBook(t.Context(), &GroupedOrderBookRequest{Pair: spotTestPair, Grouping: 2})
 	require.ErrorIs(t, err, errInvalidGrouping, "GetGroupedOrderBook must reject an undocumented grouping")
+
+	t.Run("pair with a pair name", func(t *testing.T) {
+		t.Parallel()
+		_, err := e.GetGroupedOrderBook(t.Context(), &GroupedOrderBookRequest{Pair: spotTestPair, PairName: "AAPLxUSD"})
+		assert.ErrorIs(t, err, errPairNameConflict, "GetGroupedOrderBook should reject a pair together with a pair name")
+	})
+	t.Run("pair name", func(t *testing.T) {
+		t.Parallel()
+		result, err := e.GetGroupedOrderBook(t.Context(), &GroupedOrderBookRequest{PairName: "AAPLxUSD", AssetClass: "tokenized_asset"})
+		require.NoError(t, err, "GetGroupedOrderBook must not error with a pair name")
+		if mockTests && !e.HTTPRecording {
+			exp := &GroupedOrderBookResponse{
+				Pair:     "AAPLxUSD",
+				Grouping: 1,
+				Bids: []GroupedOrderLevel{
+					{Price: 340.96355, Quantity: 1.466415},
+					{Price: 340.9237, Quantity: 3.666446},
+					{Price: 340.81412, Quantity: 7.335204},
+					{Price: 340.76431, Quantity: 0.574475},
+					{Price: 340.69458, Quantity: 1.3909},
+				},
+				Asks: []GroupedOrderLevel{
+					{Price: 341.05321, Quantity: 1.466062},
+					{Price: 341.0831, Quantity: 3.664812},
+					{Price: 341.09306, Quantity: 0.574475},
+					{Price: 341.17276, Quantity: 7.327699},
+					{Price: 341.30227, Quantity: 14.649977},
+				},
+			}
+			assert.Equal(t, exp, result, "GetGroupedOrderBook should decode the recorded book")
+			return
+		}
+		assert.Equal(t, "AAPLxUSD", result.Pair, "GetGroupedOrderBook should return the pair name's book")
+		assert.NotEmpty(t, result.Bids, "GetGroupedOrderBook should return bids")
+		assert.NotEmpty(t, result.Asks, "GetGroupedOrderBook should return asks")
+	})
+	for _, tc := range []struct {
+		name  string
+		req   *GroupedOrderBookRequest
+		query url.Values
+	}{
+		{name: "pair with an asset class", req: &GroupedOrderBookRequest{Pair: spotTestPair, AssetClass: "forex"}, query: url.Values{"pair": {"XBTUSD"}, "asset_class": {"forex"}}},
+		{name: "pair name with a synthetic pair class", req: &GroupedOrderBookRequest{PairName: "KSM/USDT", AssetClass: "synthetic_pair"}, query: url.Values{"pair": {"KSM/USDT"}, "asset_class": {"synthetic_pair"}}},
+		{name: "depth alone", req: &GroupedOrderBookRequest{Pair: spotTestPair, Depth: 25}, query: url.Values{"pair": {"XBTUSD"}, "depth": {"25"}}},
+		{name: "grouping alone", req: &GroupedOrderBookRequest{Pair: spotTestPair, Grouping: 5}, query: url.Values{"pair": {"XBTUSD"}, "grouping": {"5"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newHTTPTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, "/0/public/GroupedBook", r.URL.Path, "request path should match")
+				assert.Equal(t, tc.query, r.URL.Query(), "request query should match")
+				_, _ = w.Write([]byte(`{"error":[],"result":{"pair":"XBTUSD","grouping":1,"bids":[],"asks":[]}}`))
+			})
+			_, err := ex.GetGroupedOrderBook(t.Context(), tc.req)
+			assert.NoError(t, err, "GetGroupedOrderBook should not error")
+		})
+	}
 
 	result, err := e.GetGroupedOrderBook(t.Context(), &GroupedOrderBookRequest{Pair: spotTestPair, Depth: 10, Grouping: 1000})
 	require.NoError(t, err, "GetGroupedOrderBook must not error")
@@ -528,10 +604,13 @@ func TestGetTrades(t *testing.T) {
 	_, err = e.GetTrades(t.Context(), &RecentTradesRequest{Pair: spotTestPair, Count: 1001})
 	require.ErrorIs(t, err, errInvalidCount, "GetTrades must reject a count above 1000")
 
-	t.Run("pair name", func(t *testing.T) {
+	t.Run("pair with a pair name", func(t *testing.T) {
 		t.Parallel()
 		_, err := e.GetTrades(t.Context(), &RecentTradesRequest{Pair: spotTestPair, PairName: "AAPLxUSD"})
 		assert.ErrorIs(t, err, errPairNameConflict, "GetTrades should reject a pair together with a pair name")
+	})
+	t.Run("pair name", func(t *testing.T) {
+		t.Parallel()
 		result, err := e.GetTrades(t.Context(), &RecentTradesRequest{PairName: "AAPLxUSD", AssetClass: "tokenized_asset", Count: 2})
 		require.NoError(t, err, "GetTrades must not error with a pair name")
 		if mockTests && !e.HTTPRecording {
@@ -575,10 +654,13 @@ func TestGetRecentSpreads(t *testing.T) {
 	_, err = e.GetRecentSpreads(t.Context(), &RecentSpreadsRequest{})
 	require.ErrorIs(t, err, currency.ErrCurrencyPairEmpty, "GetRecentSpreads must reject an empty pair")
 
-	t.Run("pair name", func(t *testing.T) {
+	t.Run("pair with a pair name", func(t *testing.T) {
 		t.Parallel()
 		_, err := e.GetRecentSpreads(t.Context(), &RecentSpreadsRequest{Pair: spotTestPair, PairName: "AAPLxUSD"})
 		assert.ErrorIs(t, err, errPairNameConflict, "GetRecentSpreads should reject a pair together with a pair name")
+	})
+	t.Run("pair name", func(t *testing.T) {
+		t.Parallel()
 		result, err := e.GetRecentSpreads(t.Context(), &RecentSpreadsRequest{PairName: "AAPLxUSD", AssetClass: "tokenized_asset", Since: time.Unix(1796935834, 0)})
 		require.NoError(t, err, "GetRecentSpreads must not error with a pair name")
 		if mockTests && !e.HTTPRecording {
@@ -793,6 +875,60 @@ func TestSpotPairParams(t *testing.T) {
 		t.Parallel()
 		_, err := new(Exchange).spotPairParams(spotTestPair, "", "", false)
 		assert.ErrorIs(t, err, currency.ErrPairManagerNotInitialised, "spotPairParams should return the error formatting the pair")
+	})
+}
+
+func TestSpotPairSymbol(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, pairName, exp string
+		pair                currency.Pair
+	}{
+		{name: "pair", pair: spotTestPair, exp: "XBTUSD"},
+		{name: "xStock pair name", pairName: "AAPLxUSD", exp: "AAPLxUSD"},
+		{name: "pair name beside an empty pair with a delimiter", pair: currency.EMPTYPAIR.Format(currency.PairFormat{Delimiter: "/"}), pairName: "AAPLxUSD", exp: "AAPLxUSD"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			symbol, err := e.spotPairSymbol(tc.pair, tc.pairName)
+			require.NoError(t, err, "spotPairSymbol must not error")
+			assert.Equal(t, tc.exp, symbol, "spotPairSymbol should return the pair Kraken takes")
+		})
+	}
+	t.Run("empty pair", func(t *testing.T) {
+		t.Parallel()
+		_, err := e.spotPairSymbol(currency.EMPTYPAIR, "")
+		assert.ErrorIs(t, err, currency.ErrCurrencyPairEmpty, "spotPairSymbol should reject an empty pair")
+	})
+	for _, pair := range partialTestPairs {
+		t.Run(pair.String(), func(t *testing.T) {
+			t.Parallel()
+			_, err := e.spotPairSymbol(pair, "")
+			assert.ErrorIsf(t, err, currency.ErrCurrencyPairEmpty, "spotPairSymbol should reject %q, which lacks a base or a quote", pair)
+		})
+	}
+	for _, pair := range append([]currency.Pair{spotTestPair}, partialTestPairs...) {
+		t.Run(pair.String()+" with a pair name", func(t *testing.T) {
+			t.Parallel()
+			_, err := e.spotPairSymbol(pair, "AAPLxUSD")
+			assert.ErrorIsf(t, err, errPairNameConflict, "spotPairSymbol should reject %q together with a pair name", pair)
+		})
+	}
+	t.Run("pair with its own symbol as a pair name", func(t *testing.T) {
+		t.Parallel()
+		_, err := e.spotPairSymbol(spotTestPair, "XBTUSD")
+		assert.ErrorIs(t, err, errPairNameConflict, "spotPairSymbol should reject a pair together with its own symbol as a pair name")
+	})
+	t.Run("pair name without a pair format", func(t *testing.T) {
+		t.Parallel()
+		symbol, err := new(Exchange).spotPairSymbol(currency.EMPTYPAIR, "AAPLxUSD")
+		require.NoError(t, err, "spotPairSymbol must not need a pair format to send a pair name")
+		assert.Equal(t, "AAPLxUSD", symbol, "spotPairSymbol should send the pair name as given")
+	})
+	t.Run("pair without a pair format", func(t *testing.T) {
+		t.Parallel()
+		_, err := new(Exchange).spotPairSymbol(spotTestPair, "")
+		assert.ErrorIs(t, err, currency.ErrPairManagerNotInitialised, "spotPairSymbol should return the error formatting the pair")
 	})
 }
 

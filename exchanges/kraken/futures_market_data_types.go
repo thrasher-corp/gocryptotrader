@@ -68,21 +68,25 @@ type FuturesTicker struct {
 	IndexPrice                    float64 `json:"indexPrice"`
 	PostOnly                      bool    `json:"postOnly"`
 	// Change24Hour is the price change in percent
-	Change24Hour float64             `json:"change24h"`
-	Greeks       FuturesOptionGreeks `json:"greeks"`
+	Change24Hour float64 `json:"change24h"`
+	// Greeks is set only for an option, for one unit of it
+	Greeks *FuturesOptionGreeks `json:"greeks"`
 	// IsUnderlyingMarketClosed is sent for a traditional finance market only
 	IsUnderlyingMarketClosed bool `json:"isUnderlyingMarketClosed"`
 }
 
-// FuturesOptionGreeks holds an option's greeks. ImpliedVolatility is -1 when it cannot be calculated, and a greek
-// Kraken sends as null decodes as 0
+// FuturesOptionGreeks holds an option's implied volatility and greeks. ImpliedVolatility is -1 when it cannot be
+// calculated or is out of bounds. Gamma, Vega, Theta and Rho are nil when Kraken sends null, as a greek can be 0
 type FuturesOptionGreeks struct {
-	ImpliedVolatility float64 `json:"iv"`
-	Delta             float64 `json:"delta"`
-	Gamma             float64 `json:"gamma"`
-	Vega              float64 `json:"vega"`
-	Theta             float64 `json:"theta"`
-	Rho               float64 `json:"rho"`
+	ImpliedVolatility float64  `json:"iv"`
+	Delta             float64  `json:"delta"`
+	Gamma             *float64 `json:"gamma"`
+	// Vega is the change in value for a 1.00 change in implied volatility, which is 100 volatility points
+	Vega *float64 `json:"vega"`
+	// Theta is the change in value per year of time decay, on an Actual/365 day count
+	Theta *float64 `json:"theta"`
+	// Rho is the change in value for a 1.00 change in the interest rate
+	Rho *float64 `json:"rho"`
 }
 
 // FuturesOrderbookResponse holds a market's order book

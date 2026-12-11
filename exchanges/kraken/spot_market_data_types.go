@@ -331,6 +331,9 @@ func (o *OrderBookLevel) UnmarshalJSON(data []byte) error {
 // Level3OrderBookRequest holds the parameters of Query L3 Order Book
 type Level3OrderBookRequest struct {
 	Pair currency.Pair
+	// PairName sends the pair's Kraken name as given, in place of Pair, for names a Pair's currency codes or format
+	// would change, such as the xStock AAPLxUSD
+	PairName string
 	// Depth is the number of price levels per side: 10, 25, 100, the default when it is not set, 250, 1000, or the
 	// whole book when FullBook is set
 	Depth    uint64
@@ -355,6 +358,12 @@ type Level3Order struct {
 // GroupedOrderBookRequest holds the parameters of Get Grouped Order Book
 type GroupedOrderBookRequest struct {
 	Pair currency.Pair
+	// PairName sends the pair's Kraken name as given, in place of Pair, for names a Pair's currency codes or format
+	// would change, such as the xStock AAPLxUSD
+	PairName string
+	// AssetClass is the pair's class, such as tokenized_asset, which xStocks require, though Kraken does not document it
+	// for this endpoint
+	AssetClass string
 	// Depth is the number of grouped levels per side: 10, the default when it is 0, 25, 100, 250 or 1000
 	Depth uint64
 	// Grouping is the number of ticks in each level: 1, the default when it is 0, 5, 10, 25, 50, 100, 250, 500 or 1000

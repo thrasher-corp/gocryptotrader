@@ -47,9 +47,10 @@ func TestGetFuturesTickers(t *testing.T) {
 	require.ErrorIs(t, err, currency.ErrCurrencyPairEmpty, "GetFuturesTickers must reject an empty pair")
 
 	for _, tc := range []struct {
-		name string
-		req  *FuturesTickersRequest
-		exp  *FuturesTickersResponse
+		name    string
+		req     *FuturesTickersRequest
+		options bool
+		exp     *FuturesTickersResponse
 	}{
 		{
 			name: "every futures market",
@@ -84,8 +85,9 @@ func TestGetFuturesTickers(t *testing.T) {
 			},
 		},
 		{
-			name: "options",
-			req:  &FuturesTickersRequest{ContractTypes: []string{"options"}},
+			name:    "options",
+			req:     &FuturesTickersRequest{ContractTypes: []string{"options"}},
+			options: true,
 			exp: &FuturesTickersResponse{
 				Tickers: []FuturesTicker{
 					{
@@ -111,13 +113,13 @@ func TestGetFuturesTickers(t *testing.T) {
 						MarkImpliedVolatility:            0.32968840788,
 						IndexPrice:                       81735.84,
 						Change24Hour:                     1.08,
-						Greeks: FuturesOptionGreeks{
+						Greeks: &FuturesOptionGreeks{
 							ImpliedVolatility: 0.329733331356438,
 							Delta:             -0.660429663114145,
-							Gamma:             0.0000560698741738512,
-							Vega:              7254.74552254084,
-							Theta:             -20487.1892918115,
-							Rho:               -3419.59881938167,
+							Gamma:             new(0.0000560698741738512),
+							Vega:              new(7254.74552254084),
+							Theta:             new(-20487.1892918115),
+							Rho:               new(-3419.59881938167),
 						},
 					},
 				},
@@ -203,6 +205,70 @@ func TestGetFuturesTickers(t *testing.T) {
 				return
 			}
 			assert.NotEmpty(t, result.Tickers, "GetFuturesTickers should return tickers")
+			if !tc.options {
+				return
+			}
+			for i := range result.Tickers {
+				if greeks := result.Tickers[i].Greeks; assert.NotNilf(t, greeks, "GetFuturesTickers should return %s's greeks", result.Tickers[i].Symbol) {
+					assert.NotZerof(t, greeks.ImpliedVolatility, "GetFuturesTickers should return %s's implied volatility", result.Tickers[i].Symbol)
+				}
+			}
+			assert.Empty(t, missingOptionGreeks(result.Tickers), "GetFuturesTickers should return each greek for some option")
+		})
+	}
+}
+
+// missingOptionGreeks names each greek no option among tickers carries, as any one option's gamma, vega, theta or rho
+// may be null and a tiny delta is rounded to 0
+func missingOptionGreeks(tickers []FuturesTicker) []string {
+	var delta, gamma, vega, theta, rho bool
+	for i := range tickers {
+		greeks := tickers[i].Greeks
+		if greeks == nil {
+			continue
+		}
+		delta = delta || greeks.Delta != 0
+		gamma = gamma || greeks.Gamma != nil
+		vega = vega || greeks.Vega != nil
+		theta = theta || greeks.Theta != nil
+		rho = rho || greeks.Rho != nil
+	}
+	var missing []string
+	for _, greek := range []struct {
+		name    string
+		carried bool
+	}{{"delta", delta}, {"gamma", gamma}, {"vega", vega}, {"theta", theta}, {"rho", rho}} {
+		if !greek.carried {
+			missing = append(missing, greek.name)
+		}
+	}
+	return missing
+}
+
+func TestMissingOptionGreeks(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		greeks []*FuturesOptionGreeks
+		exp    []string
+	}{
+		{name: "no options", exp: []string{"delta", "gamma", "vega", "theta", "rho"}},
+		{name: "option without greeks", greeks: []*FuturesOptionGreeks{nil}, exp: []string{"delta", "gamma", "vega", "theta", "rho"}},
+		{name: "greeks of 0 beside a delta", greeks: []*FuturesOptionGreeks{{Delta: 0.3, Gamma: new(0.0), Vega: new(0.0), Theta: new(0.0), Rho: new(0.0)}}},
+		{name: "greeks spread over options", greeks: []*FuturesOptionGreeks{{Delta: 0.3, Gamma: new(0.1)}, nil, {Vega: new(2.0), Theta: new(-3.0), Rho: new(4.0)}}},
+		{name: "zero delta", greeks: []*FuturesOptionGreeks{{Gamma: new(0.1), Vega: new(2.0), Theta: new(-3.0), Rho: new(4.0)}}, exp: []string{"delta"}},
+		{name: "null gamma", greeks: []*FuturesOptionGreeks{{Delta: 0.3, Vega: new(2.0), Theta: new(-3.0), Rho: new(4.0)}}, exp: []string{"gamma"}},
+		{name: "null vega", greeks: []*FuturesOptionGreeks{{Delta: 0.3, Gamma: new(0.1), Theta: new(-3.0), Rho: new(4.0)}}, exp: []string{"vega"}},
+		{name: "null theta", greeks: []*FuturesOptionGreeks{{Delta: 0.3, Gamma: new(0.1), Vega: new(2.0), Rho: new(4.0)}}, exp: []string{"theta"}},
+		{name: "null rho", greeks: []*FuturesOptionGreeks{{Delta: 0.3, Gamma: new(0.1), Vega: new(2.0), Theta: new(-3.0)}}, exp: []string{"rho"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tickers := make([]FuturesTicker, len(tc.greeks))
+			for i := range tc.greeks {
+				tickers[i].Greeks = tc.greeks[i]
+			}
+			assert.Equal(t, tc.exp, missingOptionGreeks(tickers), "missingOptionGreeks should name each greek no option carries")
 		})
 	}
 }
@@ -339,6 +405,27 @@ func TestFuturesTradeUnmarshalJSON(t *testing.T) {
 	var trade FuturesTrade
 	require.NoError(t, json.Unmarshal([]byte(`{"sequence_id":"18446744073709551615","size":"0.5"}`), &trade), "Unmarshal must not error")
 	assert.Equal(t, FuturesTrade{SequenceID: math.MaxUint64, Size: 0.5}, trade, "Unmarshal should keep a 64-bit sequence ID exact and accept the size as the string Kraken documents")
+}
+
+func TestFuturesOptionGreeksUnmarshalJSON(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, data string
+		exp        FuturesOptionGreeks
+	}{
+		{name: "zero greeks", data: `{"iv":0,"delta":0,"gamma":0,"vega":0,"theta":0,"rho":0}`, exp: FuturesOptionGreeks{Gamma: new(0.0), Vega: new(0.0), Theta: new(0.0), Rho: new(0.0)}},
+		{name: "null greeks", data: `{"iv":-1,"delta":0,"gamma":null,"vega":null,"theta":null,"rho":null}`, exp: FuturesOptionGreeks{ImpliedVolatility: -1}},
+		{name: "omitted greeks", data: `{"iv":-1,"delta":0}`, exp: FuturesOptionGreeks{ImpliedVolatility: -1}},
+		{name: "one null greek", data: `{"iv":0.5,"delta":0.3,"gamma":null,"vega":0,"theta":-3,"rho":2}`, exp: FuturesOptionGreeks{ImpliedVolatility: 0.5, Delta: 0.3, Vega: new(0.0), Theta: new(-3.0), Rho: new(2.0)}},
+		{name: "unavailable implied volatility", data: `{"iv":-1,"delta":0,"gamma":0,"vega":null,"theta":-3,"rho":2}`, exp: FuturesOptionGreeks{ImpliedVolatility: -1, Gamma: new(0.0), Theta: new(-3.0), Rho: new(2.0)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var greeks FuturesOptionGreeks
+			require.NoError(t, json.Unmarshal([]byte(tc.data), &greeks), "Unmarshal must not error")
+			assert.Equal(t, tc.exp, greeks, "Unmarshal should keep a greek of 0 apart from a null or omitted one")
+		})
+	}
 }
 
 func TestFuturesMarketSymbol(t *testing.T) { //nolint:tparallel // the cases share e's pair formats and run before the later calls

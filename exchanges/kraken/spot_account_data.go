@@ -10,7 +10,6 @@ import (
 
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency"
-	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
@@ -155,8 +154,8 @@ func (e *Exchange) GetTradesHistory(ctx context.Context, req *TradesHistoryReque
 	if err := checkPairFilter(req.Pair); err != nil {
 		return nil, err
 	}
-	if !req.Pair.IsEmpty() {
-		pair, err := e.FormatSymbol(req.Pair, asset.Spot)
+	if req.PairName != "" || !req.Pair.IsEmpty() {
+		pair, err := e.spotPairSymbol(req.Pair, req.PairName)
 		if err != nil {
 			return nil, err
 		}

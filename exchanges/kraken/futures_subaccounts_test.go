@@ -70,9 +70,7 @@ func TestGetFuturesSubaccounts(t *testing.T) {
 						AvailableMargin:         1763.54,
 						MarginEquity:            1801.04,
 						PortfolioMarginBreakdown: &FuturesPortfolioMarginBreakdown{
-							TotalCrossAssetNettedMarketRisk:          28.4,
 							TotalMarketRisk:                          31.9,
-							TotalScenarioPNLs:                        []float64{-31.9, -12.6, 18.3},
 							TotalAbsoluteOptionPositionDeltaNotional: 1520.75,
 							NetPortfolioDelta:                        0.0215,
 							TotalPremium:                             42.5,

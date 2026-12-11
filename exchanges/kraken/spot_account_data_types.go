@@ -364,10 +364,13 @@ type TradesHistoryRequest struct {
 	IncludeLedgers bool
 	// RebaseMultiplier shows xStocks rebased, the default, in terms of the underlying equity, or base, in SPV tokens
 	RebaseMultiplier string
-	// AssetClass is the class of Pair: forex, the default, equity_pair, futures_contract, synthetic_pair or
+	// AssetClass is the class of the pair filter: forex, the default, equity_pair, futures_contract, synthetic_pair or
 	// external_pair
 	AssetClass string
 	Pair       currency.Pair
+	// PairName sends the pair's Kraken name as given, in place of Pair, for names a Pair's currency codes or format
+	// would change, such as the xStock AAPLxUSD
+	PairName string
 	// Limit is the number of trades a page, 50 when it is 0; Kraken lowers a limit above 100 to 100
 	Limit uint64
 	// WithCursor pages through the trades; set Cursor to the previous page's Cursor.Next to request the next page

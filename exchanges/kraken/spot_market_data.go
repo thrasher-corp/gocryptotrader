@@ -183,18 +183,15 @@ func (e *Exchange) GetLevel3OrderBook(ctx context.Context, req *Level3OrderBookR
 	if err := common.NilGuard(req); err != nil {
 		return nil, err
 	}
-	if !req.Pair.IsPopulated() {
-		return nil, currency.ErrCurrencyPairEmpty
+	pair, err := e.spotPairSymbol(req.Pair, req.PairName)
+	if err != nil {
+		return nil, err
 	}
 	if req.FullBook && req.Depth != 0 {
 		return nil, fmt.Errorf("%w: depth cannot be set with the full book", errInvalidDepth)
 	}
 	if req.Depth != 0 && !slices.Contains([]uint64{10, 25, 100, 250, 1000}, req.Depth) {
 		return nil, fmt.Errorf("%w: %d", errInvalidDepth, req.Depth)
-	}
-	pair, err := e.FormatSymbol(req.Pair, asset.Spot)
-	if err != nil {
-		return nil, err
 	}
 	body := map[string]any{"pair": pair}
 	switch {
@@ -212,8 +209,9 @@ func (e *Exchange) GetGroupedOrderBook(ctx context.Context, req *GroupedOrderBoo
 	if err := common.NilGuard(req); err != nil {
 		return nil, err
 	}
-	if !req.Pair.IsPopulated() {
-		return nil, currency.ErrCurrencyPairEmpty
+	params, err := e.spotPairParams(req.Pair, req.PairName, req.AssetClass, false)
+	if err != nil {
+		return nil, err
 	}
 	if req.Depth != 0 && !slices.Contains([]uint64{10, 25, 100, 250, 1000}, req.Depth) {
 		return nil, fmt.Errorf("%w: %d", errInvalidDepth, req.Depth)
@@ -221,12 +219,6 @@ func (e *Exchange) GetGroupedOrderBook(ctx context.Context, req *GroupedOrderBoo
 	if req.Grouping != 0 && !slices.Contains([]uint64{1, 5, 10, 25, 50, 100, 250, 500, 1000}, req.Grouping) {
 		return nil, fmt.Errorf("%w: %d", errInvalidGrouping, req.Grouping)
 	}
-	pair, err := e.FormatSymbol(req.Pair, asset.Spot)
-	if err != nil {
-		return nil, err
-	}
-	params := url.Values{}
-	params.Set("pair", pair)
 	if req.Depth != 0 {
 		params.Set("depth", strconv.FormatUint(req.Depth, 10))
 	}
@@ -278,21 +270,11 @@ func (e *Exchange) GetRecentSpreads(ctx context.Context, req *RecentSpreadsReque
 
 // spotPairParams returns the parameters every single pair market data endpoint shares
 func (e *Exchange) spotPairParams(pair currency.Pair, pairName, assetClass string, displayNames bool) (url.Values, error) {
-	params := url.Values{}
-	switch {
-	case pairName != "" && !pair.IsEmpty():
-		return nil, errPairNameConflict
-	case pairName != "":
-		params.Set("pair", pairName)
-	case !pair.IsPopulated():
-		return nil, currency.ErrCurrencyPairEmpty
-	default:
-		symbol, err := e.FormatSymbol(pair, asset.Spot)
-		if err != nil {
-			return nil, err
-		}
-		params.Set("pair", symbol)
+	symbol, err := e.spotPairSymbol(pair, pairName)
+	if err != nil {
+		return nil, err
 	}
+	params := url.Values{"pair": {symbol}}
 	if assetClass != "" {
 		params.Set("asset_class", assetClass)
 	}
@@ -300,6 +282,20 @@ func (e *Exchange) spotPairParams(pair currency.Pair, pairName, assetClass strin
 		params.Set("assetVersion", "1")
 	}
 	return params, nil
+}
+
+// spotPairSymbol returns the pair a spot request sends: pairName as given, for names a Pair's currency codes or format
+// would change, or else pair in the spot request format, such as XBTUSD
+func (e *Exchange) spotPairSymbol(pair currency.Pair, pairName string) (string, error) {
+	switch {
+	case pairName != "" && !pair.IsEmpty():
+		return "", errPairNameConflict
+	case pairName != "":
+		return pairName, nil
+	case !pair.IsPopulated():
+		return "", currency.ErrCurrencyPairEmpty
+	}
+	return e.FormatSymbol(pair, asset.Spot)
 }
 
 // formatSpotPairs returns pairs as the comma separated list Kraken takes, each formatted as its alternative name, such

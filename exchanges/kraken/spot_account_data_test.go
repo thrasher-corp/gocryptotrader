@@ -581,6 +581,28 @@ func TestGetTradesHistory(t *testing.T) {
 			require.ErrorIsf(t, err, currency.ErrCurrencyCodeEmpty, "GetTradesHistory must reject %q, which lacks a base or a quote", pair)
 		})
 	}
+	t.Run("pair with a pair name", func(t *testing.T) {
+		t.Parallel()
+		_, err := e.GetTradesHistory(t.Context(), &TradesHistoryRequest{Pair: spotTestPair, PairName: "AAPLxUSD"})
+		assert.ErrorIs(t, err, errPairNameConflict, "GetTradesHistory should reject a pair together with a pair name")
+	})
+	for _, tc := range []struct {
+		name string
+		req  *TradesHistoryRequest
+		body string
+	}{
+		{name: "pair name", req: &TradesHistoryRequest{PairName: "AAPLxUSD", AssetClass: "equity_pair"}, body: `{"pair":"AAPLxUSD","aclass":"equity_pair"}`},
+		{name: "pair name without an asset class", req: &TradesHistoryRequest{PairName: "XBTUSD"}, body: `{"pair":"XBTUSD"}`},
+		{name: "empty pair with a delimiter", req: &TradesHistoryRequest{Pair: currency.EMPTYPAIR.Format(currency.PairFormat{Delimiter: "/"})}, body: `{}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newTradingRequestServer(t, "/0/private/TradesHistory", tc.body, `{"error":[],"result":{"count":0,"trades":{}}}`)
+			result, err := ex.GetTradesHistory(t.Context(), tc.req)
+			require.NoError(t, err, "GetTradesHistory must not error")
+			assert.Equal(t, &TradesHistoryResponse{Trades: map[string]TradeInfoResponse{}}, result, "GetTradesHistory should decode the reply")
+		})
+	}
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	for _, tc := range []struct {

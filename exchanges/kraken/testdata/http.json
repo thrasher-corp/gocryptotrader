@@ -4317,6 +4317,62 @@
      },
      "headers": {},
      "queryString": "depth=10&grouping=1000&pair=XBTUSD"
+    },
+    {
+     "bodyParams": "",
+     "data": {
+      "error": [],
+      "result": {
+       "asks": [
+        {
+         "price": "341.05321",
+         "qty": "1.466062"
+        },
+        {
+         "price": "341.08310",
+         "qty": "3.664812"
+        },
+        {
+         "price": "341.09306",
+         "qty": "0.574475"
+        },
+        {
+         "price": "341.17276",
+         "qty": "7.327699"
+        },
+        {
+         "price": "341.30227",
+         "qty": "14.649977"
+        }
+       ],
+       "bids": [
+        {
+         "price": "340.96355",
+         "qty": "1.466415"
+        },
+        {
+         "price": "340.92370",
+         "qty": "3.666446"
+        },
+        {
+         "price": "340.81412",
+         "qty": "7.335204"
+        },
+        {
+         "price": "340.76431",
+         "qty": "0.574475"
+        },
+        {
+         "price": "340.69458",
+         "qty": "1.390900"
+        }
+       ],
+       "grouping": 1,
+       "pair": "AAPLxUSD"
+      }
+     },
+     "headers": {},
+     "queryString": "asset_class=tokenized_asset&pair=AAPLxUSD"
     }
    ]
   },
@@ -6226,15 +6282,8 @@
          "isBuyOnly": true,
          "netPortfolioDelta": 0.05,
          "totalAbsoluteOptionPositionDeltaNotional": 4091.9,
-         "totalCrossAssetNettedMarketRisk": 61.2,
          "totalMarketRisk": 73.5,
-         "totalPremium": 125.4,
-         "totalScenarioPnls": [
-          -73.5,
-          -36.75,
-          36.75,
-          73.4
-         ]
+         "totalPremium": 125.4
         },
         "portfolioValue": 14712.06,
         "spotMarginPnl": 2.18,
@@ -8010,12 +8059,12 @@
        },
        {
         "greeks": {
-         "delta": 0.3125,
-         "gamma": 4.12e-05,
+         "delta": 0.03125,
+         "gamma": 4.12e-06,
          "iv": 0.4812,
-         "rho": 61.08,
-         "theta": -45.21,
-         "vega": 152.37
+         "rho": 6.108,
+         "theta": -4.521,
+         "vega": 15.237
         },
         "maxFixedLeverage": null,
         "pnlCurrency": "USD",
@@ -8036,6 +8085,24 @@
         "symbol": "PF_ETHUSD",
         "unrealizedFunding": -0.0021,
         "unrealizedPnl": 3.25
+       },
+       {
+        "greeks": {
+         "delta": 0,
+         "gamma": null,
+         "iv": -1,
+         "rho": null,
+         "theta": null,
+         "vega": null
+        },
+        "maxFixedLeverage": null,
+        "pnlCurrency": "USD",
+        "price": 12.5,
+        "side": "short",
+        "size": 0.5,
+        "symbol": "OF_XBTUSD_261225_150000_C",
+        "unrealizedFunding": null,
+        "unrealizedPnl": -1.75
        }
       ],
       "result": "success",
@@ -8299,7 +8366,6 @@
         "volShockMultiplicationFactor": 0.8
        }
       },
-      "crossAssetNettingFactor": 0.5,
       "extremePriceShockMultiplier": 3,
       "optionExpiryTimeShockHours": 24,
       "optionsInitialMarginFactor": 1.3,
@@ -8340,12 +8406,12 @@
      "data": {
       "greeks": {
        "OP_XBTUSD_261225_C_90000": {
-        "delta": -0.625,
-        "gamma": -8.24e-05,
+        "delta": 0.3125,
+        "gamma": 4.12e-05,
         "iv": 0.4813,
-        "rho": -122.16,
-        "theta": 90.42,
-        "vega": -304.74
+        "rho": 61.08,
+        "theta": -45.21,
+        "vega": 152.37
        }
       },
       "initialMargin": 4082.6,
@@ -8356,15 +8422,8 @@
        "isBuyOnly": true,
        "netPortfolioDelta": -0.125,
        "totalAbsoluteOptionPositionDeltaNotional": 102297.5,
-       "totalCrossAssetNettedMarketRisk": 1530.2,
        "totalMarketRisk": 1836.24,
-       "totalPremium": 2501,
-       "totalScenarioPnls": [
-        -1836.24,
-        -918.12,
-        918.12,
-        1836.2
-       ]
+       "totalPremium": 2501
       },
       "result": "success",
       "serverTime": "2026-10-09T08:34:00.442Z"
@@ -9354,14 +9413,8 @@
           "isBuyOnly": true,
           "netPortfolioDelta": 0.0215,
           "totalAbsoluteOptionPositionDeltaNotional": 1520.75,
-          "totalCrossAssetNettedMarketRisk": 28.4,
           "totalMarketRisk": 31.9,
-          "totalPremium": 42.5,
-          "totalScenarioPnls": [
-           -31.9,
-           -12.6,
-           18.3
-          ]
+          "totalPremium": 42.5
          },
          "portfolioValue": 1904.08,
          "totalUnrealized": 7.5,

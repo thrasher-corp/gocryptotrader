@@ -38,6 +38,17 @@ func tradingRequestBody(t *testing.T, r *http.Request) string {
 	return string(stripped)
 }
 
+// newTradingRequestServer returns an exchange whose server checks a Spot REST private request's path and JSON body,
+// without its nonce, then replies with response
+func newTradingRequestServer(t *testing.T, path, body, response string) *Exchange {
+	t.Helper()
+	return newHTTPTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, path, r.URL.Path, "request path should match")
+		assert.JSONEq(t, body, tradingRequestBody(t, r), "request body should match")
+		_, _ = w.Write([]byte(response))
+	})
+}
+
 func TestAddOrder(t *testing.T) {
 	t.Parallel()
 	_, err := e.AddOrder(t.Context(), nil)
@@ -98,6 +109,25 @@ func TestAddOrder(t *testing.T) {
 			require.ErrorIsf(t, err, tc.err, "AddOrder must reject %s", tc.name)
 		})
 	}
+	t.Run("pair with a pair name", func(t *testing.T) {
+		t.Parallel()
+		_, err := e.AddOrder(t.Context(), &AddOrderRequest{Pair: spotTestPair, PairName: "AAPLxUSD", Order: valid})
+		assert.ErrorIs(t, err, errPairNameConflict, "AddOrder should reject a pair together with a pair name")
+	})
+	t.Run("pair name", func(t *testing.T) {
+		t.Parallel()
+		ex := newTradingRequestServer(t, "/0/private/AddOrder",
+			`{"ordertype":"limit","type":"buy","volume":"0.5","price":"230.5","pair":"AAPLxUSD","asset_class":"tokenized_asset","validate":true}`,
+			`{"error":[],"result":{"descr":{"order":"buy 0.50000000 AAPLxUSD @ limit 230.50"}}}`)
+		result, err := ex.AddOrder(t.Context(), &AddOrderRequest{
+			PairName:   "AAPLxUSD",
+			AssetClass: "tokenized_asset",
+			Order:      OrderParameters{OrderType: "limit", Side: "buy", Volume: 0.5, Price: OrderPrice{Value: 230.5}},
+			Validate:   true,
+		})
+		require.NoError(t, err, "AddOrder must not error with a pair name")
+		assert.Equal(t, &AddOrderResponse{Description: AddOrderDescription{Order: "buy 0.50000000 AAPLxUSD @ limit 230.50"}}, result, "AddOrder should decode the reply")
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	for _, tc := range []struct {
@@ -237,6 +267,35 @@ func TestAmendOrder(t *testing.T) {
 	}
 	_, err = new(Exchange).AmendOrder(t.Context(), &AmendOrderRequest{TransactionID: "OHYO67-6LP66-HMQ437", Pair: spotTestPair})
 	require.ErrorIs(t, err, currency.ErrPairManagerNotInitialised, "AmendOrder must return the error formatting the pair")
+	t.Run("pair with a pair name", func(t *testing.T) {
+		t.Parallel()
+		_, err := e.AmendOrder(t.Context(), &AmendOrderRequest{TransactionID: "OHYO67-6LP66-HMQ437", Pair: spotTestPair, PairName: "AAPLxUSD"})
+		assert.ErrorIs(t, err, errPairNameConflict, "AmendOrder should reject a pair together with a pair name")
+	})
+	for _, tc := range []struct {
+		name string
+		req  *AmendOrderRequest
+		body string
+	}{
+		{
+			name: "pair name",
+			req:  &AmendOrderRequest{TransactionID: "OHYO67-6LP66-HMQ437", OrderQuantity: 2, PairName: "AAPLxUSD"},
+			body: `{"txid":"OHYO67-6LP66-HMQ437","order_qty":"2","pair":"AAPLxUSD"}`,
+		},
+		{
+			name: "empty pair with a delimiter",
+			req:  &AmendOrderRequest{TransactionID: "OHYO67-6LP66-HMQ437", OrderQuantity: 2, Pair: currency.EMPTYPAIR.Format(currency.PairFormat{Delimiter: "/"})},
+			body: `{"txid":"OHYO67-6LP66-HMQ437","order_qty":"2"}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newTradingRequestServer(t, "/0/private/AmendOrder", tc.body, `{"error":[],"result":{"amend_id":"TEZA4R-DSDGT-IJBOJK"}}`)
+			result, err := ex.AmendOrder(t.Context(), tc.req)
+			require.NoError(t, err, "AmendOrder must not error")
+			assert.Equal(t, &AmendOrderResponse{AmendID: "TEZA4R-DSDGT-IJBOJK"}, result, "AmendOrder should decode the reply")
+		})
+	}
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	for _, tc := range []struct {
@@ -298,6 +357,21 @@ func TestEditOrder(t *testing.T) {
 	require.ErrorIs(t, err, errInvalidOrderPrice, "EditOrder must reject a negative price")
 	_, err = e.EditOrder(t.Context(), &EditOrderRequest{Pair: spotTestPair, TransactionID: "OHYO67-6LP66-HMQ437", SecondaryPrice: OrderPrice{Value: 1, Offset: "%"}})
 	require.ErrorIs(t, err, errInvalidOrderPrice, "EditOrder must reject an undocumented secondary price offset")
+	t.Run("pair with a pair name", func(t *testing.T) {
+		t.Parallel()
+		_, err := e.EditOrder(t.Context(), &EditOrderRequest{Pair: spotTestPair, PairName: "AAPLxUSD", TransactionID: "OHYO67-6LP66-HMQ437"})
+		assert.ErrorIs(t, err, errPairNameConflict, "EditOrder should reject a pair together with a pair name")
+	})
+	t.Run("pair name", func(t *testing.T) {
+		t.Parallel()
+		ex := newTradingRequestServer(t, "/0/private/EditOrder",
+			`{"pair":"AAPLxUSD","asset_class":"tokenized_asset","txid":"OHYO67-6LP66-HMQ437","volume":"2"}`,
+			`{"error":[],"result":{"status":"ok","txid":"OFVXHJ-KPQ3B-VS7ELA","originaltxid":"OHYO67-6LP66-HMQ437","orders_cancelled":1}}`)
+		result, err := ex.EditOrder(t.Context(), &EditOrderRequest{PairName: "AAPLxUSD", AssetClass: "tokenized_asset", TransactionID: "OHYO67-6LP66-HMQ437", Volume: 2})
+		require.NoError(t, err, "EditOrder must not error with a pair name")
+		exp := &EditOrderResponse{TransactionID: "OFVXHJ-KPQ3B-VS7ELA", OriginalTransactionID: "OHYO67-6LP66-HMQ437", OrdersCancelled: 1, Status: "ok"}
+		assert.Equal(t, exp, result, "EditOrder should decode the reply")
+	})
 	_, err = new(Exchange).EditOrder(t.Context(), &EditOrderRequest{Pair: spotTestPair, TransactionID: "OHYO67-6LP66-HMQ437"})
 	require.ErrorIs(t, err, currency.ErrPairManagerNotInitialised, "EditOrder must return the error formatting the pair")
 
@@ -509,6 +583,32 @@ func TestAddOrderBatch(t *testing.T) {
 	_, err = e.AddOrderBatch(t.Context(), &AddOrderBatchRequest{Pair: spotTestPair, Orders: []OrderParameters{limitOrder, {OrderType: "limit", Volume: 1}}})
 	require.ErrorIs(t, err, order.ErrSideIsInvalid, "AddOrderBatch must reject an invalid order")
 	assert.ErrorContains(t, err, "order 1", "AddOrderBatch should name the invalid order")
+	t.Run("pair with a pair name", func(t *testing.T) {
+		t.Parallel()
+		_, err := e.AddOrderBatch(t.Context(), &AddOrderBatchRequest{Pair: spotTestPair, PairName: "AAPLxUSD", Orders: []OrderParameters{limitOrder, limitOrder}})
+		assert.ErrorIs(t, err, errPairNameConflict, "AddOrderBatch should reject a pair together with a pair name")
+	})
+	t.Run("pair name", func(t *testing.T) {
+		t.Parallel()
+		ex := newTradingRequestServer(t, "/0/private/AddOrderBatch",
+			`{"orders":[{"ordertype":"limit","type":"buy","volume":"0.5","price":"230.5"},{"ordertype":"limit","type":"sell","volume":"0.5","price":"245"}],"pair":"AAPLxUSD","asset_class":"tokenized_asset","validate":true}`,
+			`{"error":[],"result":{"orders":[{"descr":{"order":"buy 0.50000000 AAPLxUSD @ limit 230.50"}},{"descr":{"order":"sell 0.50000000 AAPLxUSD @ limit 245.00"}}]}}`)
+		result, err := ex.AddOrderBatch(t.Context(), &AddOrderBatchRequest{
+			PairName:   "AAPLxUSD",
+			AssetClass: "tokenized_asset",
+			Orders: []OrderParameters{
+				{OrderType: "limit", Side: "buy", Volume: 0.5, Price: OrderPrice{Value: 230.5}},
+				{OrderType: "limit", Side: "sell", Volume: 0.5, Price: OrderPrice{Value: 245}},
+			},
+			Validate: true,
+		})
+		require.NoError(t, err, "AddOrderBatch must not error with a pair name")
+		exp := &AddOrderBatchResponse{Orders: []BatchOrderResult{
+			{Description: AddOrderDescription{Order: "buy 0.50000000 AAPLxUSD @ limit 230.50"}},
+			{Description: AddOrderDescription{Order: "sell 0.50000000 AAPLxUSD @ limit 245.00"}},
+		}}
+		assert.Equal(t, exp, result, "AddOrderBatch should decode the reply")
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	for _, tc := range []struct {

@@ -47,9 +47,7 @@ func TestGetFuturesAccounts(t *testing.T) {
 					AvailableMargin:         14411.33,
 					MarginEquity:            14493.17,
 					PortfolioMarginBreakdown: &FuturesPortfolioMarginBreakdown{
-						TotalCrossAssetNettedMarketRisk:          61.2,
 						TotalMarketRisk:                          73.5,
-						TotalScenarioPNLs:                        []float64{-73.5, -36.75, 36.75, 73.4},
 						TotalAbsoluteOptionPositionDeltaNotional: 4091.9,
 						NetPortfolioDelta:                        0.05,
 						TotalPremium:                             125.4,
@@ -147,13 +145,13 @@ func TestGetFuturesOpenPositions(t *testing.T) {
 					AverageEntryPrice: 1250.5,
 					UnrealisedPNL:     12.34,
 					PNLCurrency:       currency.USD,
-					Greeks: &FuturesPositionGreeks{
+					Greeks: &FuturesOptionGreeks{
 						ImpliedVolatility: 0.4812,
-						Delta:             0.3125,
-						Gamma:             0.0000412,
-						Vega:              152.37,
-						Theta:             -45.21,
-						Rho:               61.08,
+						Delta:             0.03125,
+						Gamma:             new(0.00000412),
+						Vega:              new(15.237),
+						Theta:             new(-4.521),
+						Rho:               new(6.108),
 					},
 				},
 				{
@@ -166,6 +164,15 @@ func TestGetFuturesOpenPositions(t *testing.T) {
 					PNLCurrency:          currency.USD,
 					CrossMaximumLeverage: 12.5,
 				},
+				{
+					Symbol:            "OF_XBTUSD_261225_150000_C",
+					Side:              "short",
+					Size:              0.5,
+					AverageEntryPrice: 12.5,
+					UnrealisedPNL:     -1.75,
+					PNLCurrency:       currency.USD,
+					Greeks:            &FuturesOptionGreeks{ImpliedVolatility: -1},
+				},
 			},
 			ServerTime: futuresTradingTestTime(8, 31, 0, 375),
 		}
@@ -173,6 +180,11 @@ func TestGetFuturesOpenPositions(t *testing.T) {
 		return
 	}
 	assert.NotZero(t, result.ServerTime, "GetFuturesOpenPositions should return the server time")
+	for i := range result.OpenPositions {
+		if greeks := result.OpenPositions[i].Greeks; greeks != nil {
+			assert.NotZerof(t, greeks.ImpliedVolatility, "GetFuturesOpenPositions should return %s's implied volatility", result.OpenPositions[i].Symbol)
+		}
+	}
 }
 
 func TestGetFuturesUnwindQueue(t *testing.T) {
@@ -202,10 +214,17 @@ func TestGetFuturesPortfolioMarginParameters(t *testing.T) {
 	require.NoError(t, err, "GetFuturesPortfolioMarginParameters must not error")
 	if !mockTests || e.HTTPRecording {
 		assert.NotZero(t, result.ServerTime, "GetFuturesPortfolioMarginParameters should return the server time")
+		assert.NotZero(t, result.ExtremePriceShockMultiplier, "GetFuturesPortfolioMarginParameters should return the extreme price shock multiplier")
+		assert.NotZero(t, result.OptionsInitialMarginFactor, "GetFuturesPortfolioMarginParameters should return the options initial margin factor")
+		assert.NotNil(t, result.PriceShockLevels, "GetFuturesPortfolioMarginParameters should return the price shock levels")
+		assert.NotNil(t, result.ByAsset, "GetFuturesPortfolioMarginParameters should return each base asset's risk scenario parameters")
+		for code, params := range result.ByAsset {
+			assert.NotZerof(t, params.ExtremePriceShockMultiplier, "GetFuturesPortfolioMarginParameters should return %s's extreme price shock multiplier", code)
+			assert.NotNilf(t, params.PriceShockLevels, "GetFuturesPortfolioMarginParameters should return %s's price shock levels", code)
+		}
 		return
 	}
 	exp := &FuturesPortfolioMarginParametersResponse{
-		CrossAssetNettingFactor:             0.5,
 		ExtremePriceShockMultiplier:         3,
 		VolatilityShockMultiplicationFactor: 0.75,
 		VolatilityShockExponentFactor:       0.33,
@@ -274,6 +293,12 @@ func TestSimulateFuturesPortfolio(t *testing.T) {
 	require.NoError(t, err, "SimulateFuturesPortfolio must not error")
 	if !mockTests || e.HTTPRecording {
 		assert.NotZero(t, result.ServerTime, "SimulateFuturesPortfolio should return the server time")
+		assert.Positive(t, result.MaintenanceMargin, "SimulateFuturesPortfolio should return the maintenance margin")
+		assert.Positive(t, result.InitialMargin, "SimulateFuturesPortfolio should return the initial margin")
+		symbol, err := e.futuresMarketSymbol(option)
+		require.NoError(t, err, "futuresMarketSymbol must not error")
+		require.Contains(t, result.Greeks, symbol, "SimulateFuturesPortfolio must return the option's greeks")
+		assert.NotZero(t, result.Greeks[symbol].ImpliedVolatility, "SimulateFuturesPortfolio should return the option's implied volatility")
 		return
 	}
 	exp := &FuturesSimulatePortfolioResponse{
@@ -281,17 +306,15 @@ func TestSimulateFuturesPortfolio(t *testing.T) {
 		InitialMargin:     4082.6,
 		PNL:               -152.75,
 		PortfolioMarginBreakdown: FuturesPortfolioMarginBreakdown{
-			TotalCrossAssetNettedMarketRisk:          1530.2,
 			TotalMarketRisk:                          1836.24,
-			TotalScenarioPNLs:                        []float64{-1836.24, -918.12, 918.12, 1836.2},
 			TotalAbsoluteOptionPositionDeltaNotional: 102297.5,
 			NetPortfolioDelta:                        -0.125,
 			TotalPremium:                             2501,
 			IsBuyOnly:                                true,
 			FuturesMaintenanceMargin:                 203.75,
 		},
-		Greeks: map[string]FuturesPositionGreeks{
-			"OP_XBTUSD_261225_C_90000": {ImpliedVolatility: 0.4813, Delta: -0.625, Gamma: -0.0000824, Vega: -304.74, Theta: 90.42, Rho: -122.16},
+		Greeks: map[string]FuturesOptionGreeks{
+			"OP_XBTUSD_261225_C_90000": {ImpliedVolatility: 0.4813, Delta: 0.3125, Gamma: new(0.0000412), Vega: new(152.37), Theta: new(-45.21), Rho: new(61.08)},
 		},
 		ServerTime: futuresTradingTestTime(8, 34, 0, 442),
 	}

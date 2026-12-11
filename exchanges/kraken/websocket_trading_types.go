@@ -75,8 +75,11 @@ type WebsocketConditionalOrder struct {
 
 // WebsocketAddOrderRequest holds the parameters of add_order
 type WebsocketAddOrderRequest struct {
-	Pair  currency.Pair
-	Order WebsocketOrder
+	Pair currency.Pair
+	// PairName sends the pair's websocket symbol as given, in place of Pair, for symbols a Pair's currency codes would
+	// change, such as the xStock AAPLx/USD
+	PairName string
+	Order    WebsocketOrder
 	// Deadline is when the engine stops trying to match the order, from 500 milliseconds to 60 seconds ahead; Kraken
 	// defaults to 5 seconds
 	Deadline time.Time
@@ -101,7 +104,10 @@ type WebsocketAddOrderResponse struct {
 type WebsocketEditOrderRequest struct {
 	OrderID string
 	// Pair is the order's pair, which cannot be changed
-	Pair            currency.Pair
+	Pair currency.Pair
+	// PairName sends the pair's websocket symbol as given, in place of Pair, for symbols a Pair's currency codes would
+	// change, such as the xStock AAPLx/USD
+	PairName        string
 	Quantity        float64
 	LimitPrice      float64
 	DisplayQuantity float64
@@ -129,8 +135,11 @@ type WebsocketEditOrderResponse struct {
 type WebsocketAmendOrderRequest struct {
 	OrderID       string
 	ClientOrderID string
-	// Pair is required for xStocks only
-	Pair     currency.Pair
+	// Pair or PairName names the order's pair, which an order on a non-crypto pair, such as an xStock, requires
+	Pair currency.Pair
+	// PairName sends the pair's websocket symbol as given, in place of Pair, for symbols a Pair's currency codes would
+	// change, such as the xStock AAPLx/USD
+	PairName string
 	Quantity float64
 	// DisplayQuantity is at least a fifteenth of the remaining quantity
 	DisplayQuantity float64
@@ -200,7 +209,10 @@ func (c *WebsocketCancelAllOrdersAfterResponse) UnmarshalJSON(data []byte) error
 
 // WebsocketBatchAddOrdersRequest holds the parameters of batch_add
 type WebsocketBatchAddOrdersRequest struct {
-	Pair     currency.Pair
+	Pair currency.Pair
+	// PairName sends the pair's websocket symbol as given, in place of Pair, for symbols a Pair's currency codes would
+	// change, such as the xStock AAPLx/USD
+	PairName string
 	Orders   []WebsocketOrder
 	Deadline time.Time
 	Validate bool

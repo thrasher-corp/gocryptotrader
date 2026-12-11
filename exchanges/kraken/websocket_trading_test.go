@@ -103,6 +103,7 @@ func TestWebsocketAddOrder(t *testing.T) {
 		{"pair", &WebsocketAddOrderRequest{Order: valid}, currency.ErrCurrencyPairEmpty},
 		{"pair without a quote", &WebsocketAddOrderRequest{Pair: partialTestPairs[0], Order: valid}, currency.ErrCurrencyPairEmpty},
 		{"pair without a base", &WebsocketAddOrderRequest{Pair: partialTestPairs[1], Order: valid}, currency.ErrCurrencyPairEmpty},
+		{"pair with a pair name", &WebsocketAddOrderRequest{Pair: spotTestPair, PairName: "AAPLx/USD", Order: valid}, errPairNameConflict},
 		{"order type", &WebsocketAddOrderRequest{Pair: spotTestPair, Order: WebsocketOrder{Side: "buy", Quantity: 1}}, order.ErrTypeIsInvalid},
 		{"side", &WebsocketAddOrderRequest{Pair: spotTestPair, Order: WebsocketOrder{OrderType: "market", Quantity: 1}}, order.ErrSideIsInvalid},
 		{"quantity", &WebsocketAddOrderRequest{Pair: spotTestPair, Order: WebsocketOrder{OrderType: "market", Side: "buy"}}, order.ErrAmountIsInvalid},
@@ -163,6 +164,26 @@ func TestWebsocketAddOrder(t *testing.T) {
 	require.ErrorIs(t, err, errAPIResponse, "WebsocketAddOrder must return a rejection as an API error")
 	assert.ErrorContains(t, err, "EOrder:Insufficient funds", "the error should carry Kraken's reason")
 
+	t.Run("pair name", func(t *testing.T) {
+		t.Parallel()
+		ex := newWsTradingTestExchange(t,
+			`{"method":"add_order","params":{"order_type":"limit","side":"buy","order_qty":0.5,"limit_price":230.5,"symbol":"AAPLx/USD","validate":true,"token":"`+wsTradingTestToken+`"}}`,
+			`{"method":"add_order","result":{"order_id":"AA5JGQ-SBMRC-SCJ7J7","warnings":["Order validated but not placed"]},"success":true,"time_in":"2023-09-21T14:15:07.197274Z","time_out":"2023-09-21T14:15:07.205301Z"}`,
+		)
+		result, err := ex.WebsocketAddOrder(t.Context(), &WebsocketAddOrderRequest{
+			PairName: "AAPLx/USD",
+			Order:    WebsocketOrder{OrderType: "limit", Side: "buy", Quantity: 0.5, LimitPrice: 230.5},
+			Validate: true,
+		})
+		require.NoError(t, err, "WebsocketAddOrder must not error with a pair name")
+		assert.Equal(t, &WebsocketAddOrderResponse{
+			OrderID:  "AA5JGQ-SBMRC-SCJ7J7",
+			Warnings: []string{"Order validated but not placed"},
+			TimeIn:   wsTestTime(t, "2023-09-21T14:15:07.197274Z"),
+			TimeOut:  wsTestTime(t, "2023-09-21T14:15:07.205301Z"),
+		}, result, "WebsocketAddOrder should decode the reply")
+	})
+
 	t.Run("live API", func(t *testing.T) {
 		t.Parallel()
 		ex := newLiveWsTradingTestExchange(t.Context(), t)
@@ -183,6 +204,11 @@ func TestWebsocketEditOrder(t *testing.T) {
 	require.ErrorIs(t, err, order.ErrOrderIDNotSet, "WebsocketEditOrder must reject a missing order ID")
 	_, err = e.WebsocketEditOrder(t.Context(), &WebsocketEditOrderRequest{OrderID: "ORDERX-IDXXX-XXXXX1"})
 	require.ErrorIs(t, err, currency.ErrCurrencyPairEmpty, "WebsocketEditOrder must reject a missing pair")
+	t.Run("pair with a pair name", func(t *testing.T) {
+		t.Parallel()
+		_, err := e.WebsocketEditOrder(t.Context(), &WebsocketEditOrderRequest{OrderID: "ORDERX-IDXXX-XXXXX1", Pair: spotTestPair, PairName: "AAPLx/USD"})
+		assert.ErrorIs(t, err, errPairNameConflict, "WebsocketEditOrder should reject a pair together with a pair name")
+	})
 	// Serial, so the cases run before the calls below to the same method
 	for _, pair := range partialTestPairs {
 		t.Run(pair.String(), func(t *testing.T) {
@@ -229,6 +255,22 @@ func TestWebsocketEditOrder(t *testing.T) {
 		TimeOut:         wsTestTime(t, "2022-07-15T12:56:09.923422Z"),
 	}, result, "WebsocketEditOrder should decode every field")
 
+	t.Run("pair name", func(t *testing.T) {
+		t.Parallel()
+		ex := newWsTradingTestExchange(t,
+			`{"method":"edit_order","params":{"order_id":"ORDERX-IDXXX-XXXXX1","symbol":"AAPLx/USD","order_qty":2,"token":"`+wsTradingTestToken+`"}}`,
+			`{"method":"edit_order","result":{"order_id":"ORDERX-IDXXX-XXXXX2","original_order_id":"ORDERX-IDXXX-XXXXX1"},"success":true,"time_in":"2022-07-15T12:56:09.876488Z","time_out":"2022-07-15T12:56:09.923422Z"}`,
+		)
+		result, err := ex.WebsocketEditOrder(t.Context(), &WebsocketEditOrderRequest{OrderID: "ORDERX-IDXXX-XXXXX1", PairName: "AAPLx/USD", Quantity: 2})
+		require.NoError(t, err, "WebsocketEditOrder must not error with a pair name")
+		assert.Equal(t, &WebsocketEditOrderResponse{
+			OrderID:         "ORDERX-IDXXX-XXXXX2",
+			OriginalOrderID: "ORDERX-IDXXX-XXXXX1",
+			TimeIn:          wsTestTime(t, "2022-07-15T12:56:09.876488Z"),
+			TimeOut:         wsTestTime(t, "2022-07-15T12:56:09.923422Z"),
+		}, result, "WebsocketEditOrder should decode the reply")
+	})
+
 	t.Run("live API", func(t *testing.T) {
 		t.Parallel()
 		ex := newLiveWsTradingTestExchange(t.Context(), t)
@@ -245,6 +287,11 @@ func TestWebsocketAmendOrder(t *testing.T) {
 	require.ErrorIs(t, err, errOrderIdentifierRequired, "WebsocketAmendOrder must reject a request without an identifier")
 	_, err = e.WebsocketAmendOrder(t.Context(), &WebsocketAmendOrderRequest{OrderID: "OAIYAU-LGI3M-PFM5VW", ClientOrderID: "a", LimitPrice: 1})
 	require.ErrorIs(t, err, errOrderIdentifierRequired, "WebsocketAmendOrder must reject a request with both identifiers")
+	t.Run("pair with a pair name", func(t *testing.T) {
+		t.Parallel()
+		_, err := e.WebsocketAmendOrder(t.Context(), &WebsocketAmendOrderRequest{OrderID: "OAIYAU-LGI3M-PFM5VW", LimitPrice: 1, Pair: spotTestPair, PairName: "TSLAx/USD"})
+		assert.ErrorIs(t, err, errPairNameConflict, "WebsocketAmendOrder should reject a pair together with a pair name")
+	})
 	// Serial, so the cases run before the calls below to the same method
 	for _, pair := range partialTestPairs {
 		t.Run(pair.String(), func(t *testing.T) {
@@ -295,11 +342,91 @@ func TestWebsocketAmendOrder(t *testing.T) {
 	_, err = ex.WebsocketAmendOrder(t.Context(), &WebsocketAmendOrderRequest{ClientOrderID: "2c6be801-1f53-4f79-a0bb-4ea1c95dfae9", LimitPrice: 490795, Quantity: 1.2})
 	assert.NoError(t, err, "WebsocketAmendOrder should amend by client order ID")
 
+	for _, tc := range []struct {
+		name    string
+		req     *WebsocketAmendOrderRequest
+		request string
+	}{
+		{
+			name:    "pair name",
+			req:     &WebsocketAmendOrderRequest{OrderID: "OAIYAU-LGI3M-PFM5VW", LimitPrice: 412.5, PairName: "TSLAx/USD"},
+			request: `{"method":"amend_order","params":{"order_id":"OAIYAU-LGI3M-PFM5VW","limit_price":412.5,"symbol":"TSLAx/USD","token":"` + wsTradingTestToken + `"}}`,
+		},
+		{
+			name:    "empty pair with a delimiter",
+			req:     &WebsocketAmendOrderRequest{OrderID: "OAIYAU-LGI3M-PFM5VW", LimitPrice: 412.5, Pair: currency.EMPTYPAIR.Format(currency.PairFormat{Delimiter: "/"})},
+			request: `{"method":"amend_order","params":{"order_id":"OAIYAU-LGI3M-PFM5VW","limit_price":412.5,"token":"` + wsTradingTestToken + `"}}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newWsTradingTestExchange(t, tc.request,
+				`{"method":"amend_order","result":{"amend_id":"TTW6PD-RC36L-ZZSWNU","order_id":"OAIYAU-LGI3M-PFM5VW"},"success":true,"time_in":"2024-07-26T13:39:04.922699Z","time_out":"2024-07-26T13:39:04.924912Z"}`,
+			)
+			result, err := ex.WebsocketAmendOrder(t.Context(), tc.req)
+			require.NoError(t, err, "WebsocketAmendOrder must not error")
+			assert.Equal(t, &WebsocketAmendOrderResponse{
+				AmendID: "TTW6PD-RC36L-ZZSWNU",
+				OrderID: "OAIYAU-LGI3M-PFM5VW",
+				TimeIn:  wsTestTime(t, "2024-07-26T13:39:04.922699Z"),
+				TimeOut: wsTestTime(t, "2024-07-26T13:39:04.924912Z"),
+			}, result, "WebsocketAmendOrder should decode the reply")
+		})
+	}
+
 	t.Run("live API", func(t *testing.T) {
 		t.Parallel()
 		ex := newLiveWsTradingTestExchange(t.Context(), t)
 		_, err := ex.WebsocketAmendOrder(t.Context(), &WebsocketAmendOrderRequest{OrderID: liveUnknownOrderID, LimitPrice: 10000})
 		assert.ErrorIs(t, err, order.ErrOrderNotFound, "WebsocketAmendOrder should report an order Kraken does not know as not found")
+	})
+}
+
+func TestWebsocketPairSymbol(t *testing.T) {
+	t.Parallel()
+	ex := newTestExchange(t)
+	seedTestAssetNames(ex)
+	for _, tc := range []struct {
+		name, pairName, exp string
+		pair                currency.Pair
+	}{
+		{name: "pair", pair: spotTestPair, exp: "BTC/USD"},
+		{name: "pair with an aliased quote", pair: currency.NewPair(currency.ETH, currency.XBT), exp: "ETH/BTC"},
+		{name: "pair with two aliases", pair: currency.NewPair(currency.XDG, currency.XBT), exp: "DOGE/BTC"},
+		{name: "lower case pair", pair: currency.NewPairWithDelimiter("xdg", "usd", "_"), exp: "DOGE/USD"},
+		{name: "xStock pair name", pairName: "AAPLx/USD", exp: "AAPLx/USD"},
+		{name: "pair name beside an empty pair with a delimiter", pair: currency.EMPTYPAIR.Format(currency.PairFormat{Delimiter: "/"}), pairName: "AAPLx/USD", exp: "AAPLx/USD"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			symbol, err := ex.websocketPairSymbol(tc.pair, tc.pairName)
+			require.NoError(t, err, "websocketPairSymbol must not error")
+			assert.Equal(t, tc.exp, symbol, "websocketPairSymbol should return the symbol Kraken takes")
+		})
+	}
+	t.Run("empty pair", func(t *testing.T) {
+		t.Parallel()
+		_, err := ex.websocketPairSymbol(currency.EMPTYPAIR, "")
+		assert.ErrorIs(t, err, currency.ErrCurrencyPairEmpty, "websocketPairSymbol should reject an empty pair")
+	})
+	for _, pair := range partialTestPairs {
+		t.Run(pair.String(), func(t *testing.T) {
+			t.Parallel()
+			_, err := ex.websocketPairSymbol(pair, "")
+			assert.ErrorIsf(t, err, currency.ErrCurrencyPairEmpty, "websocketPairSymbol should reject %q, which lacks a base or a quote", pair)
+		})
+	}
+	for _, pair := range append([]currency.Pair{spotTestPair}, partialTestPairs...) {
+		t.Run(pair.String()+" with a pair name", func(t *testing.T) {
+			t.Parallel()
+			_, err := ex.websocketPairSymbol(pair, "AAPLx/USD")
+			assert.ErrorIsf(t, err, errPairNameConflict, "websocketPairSymbol should reject %q together with a pair name", pair)
+		})
+	}
+	t.Run("pair with its own symbol as a pair name", func(t *testing.T) {
+		t.Parallel()
+		_, err := ex.websocketPairSymbol(spotTestPair, "BTC/USD")
+		assert.ErrorIs(t, err, errPairNameConflict, "websocketPairSymbol should reject a pair together with its own symbol as a pair name")
 	})
 }
 
@@ -491,6 +618,32 @@ func TestWebsocketBatchAddOrders(t *testing.T) {
 	}
 	_, err = e.WebsocketBatchAddOrders(t.Context(), &WebsocketBatchAddOrdersRequest{Pair: spotTestPair, Orders: []WebsocketOrder{valid, {OrderType: "limit", Side: "sell"}}})
 	require.ErrorIs(t, err, order.ErrAmountIsInvalid, "WebsocketBatchAddOrders must reject an invalid order")
+	t.Run("pair with a pair name", func(t *testing.T) {
+		t.Parallel()
+		_, err := e.WebsocketBatchAddOrders(t.Context(), &WebsocketBatchAddOrdersRequest{Pair: spotTestPair, PairName: "AAPLx/USD", Orders: []WebsocketOrder{valid, valid}})
+		assert.ErrorIs(t, err, errPairNameConflict, "WebsocketBatchAddOrders should reject a pair together with a pair name")
+	})
+	t.Run("pair name", func(t *testing.T) {
+		t.Parallel()
+		ex := newWsTradingTestExchange(t,
+			`{"method":"batch_add","params":{"orders":[{"limit_price":230.5,"order_qty":0.5,"order_type":"limit","side":"buy"},{"limit_price":245,"order_qty":0.5,"order_type":"limit","side":"sell"}],"symbol":"AAPLx/USD","validate":true,"token":"`+wsTradingTestToken+`"}}`,
+			`{"method":"batch_add","result":[{"order_id":"ORDERX-IDXXX-XXXXX1"},{"order_id":"ORDERX-IDXXX-XXXXX2"}],"success":true,"time_in":"2022-06-13T08:09:10.123456Z","time_out":"2022-06-13T08:09:10.7890123Z"}`,
+		)
+		result, err := ex.WebsocketBatchAddOrders(t.Context(), &WebsocketBatchAddOrdersRequest{
+			PairName: "AAPLx/USD",
+			Orders: []WebsocketOrder{
+				{OrderType: "limit", Side: "buy", Quantity: 0.5, LimitPrice: 230.5},
+				{OrderType: "limit", Side: "sell", Quantity: 0.5, LimitPrice: 245},
+			},
+			Validate: true,
+		})
+		require.NoError(t, err, "WebsocketBatchAddOrders must not error with a pair name")
+		inTime, outTime := wsTestTime(t, "2022-06-13T08:09:10.123456Z"), wsTestTime(t, "2022-06-13T08:09:10.7890123Z")
+		assert.Equal(t, []WebsocketAddOrderResponse{
+			{OrderID: "ORDERX-IDXXX-XXXXX1", TimeIn: inTime, TimeOut: outTime},
+			{OrderID: "ORDERX-IDXXX-XXXXX2", TimeIn: inTime, TimeOut: outTime},
+		}, result, "WebsocketBatchAddOrders should decode the reply")
+	})
 
 	ex := newWsTradingTestExchange(t,
 		`{"method":"batch_add","params":{"deadline":"2022-06-13T08:09:10.123456Z","orders":[{"limit_price":1010.1,"order_qty":0.123456789,"order_type":"limit","order_userref":1,"side":"buy"},{"limit_price":2020.2,"order_qty":0.987654321,"order_type":"limit","order_userref":2,"side":"sell","stp_type":"cancel_both"}],"symbol":"BTC/USD","token":"`+wsTradingTestToken+`"}}`,
