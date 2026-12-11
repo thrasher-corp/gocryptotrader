@@ -1066,18 +1066,18 @@ func TestGetHistoricCandles(t *testing.T) {
 	t.Parallel()
 	t.Run("converted interval's current period", func(t *testing.T) {
 		t.Parallel()
-		// A 12 hour candle is built from 4 hour candles, of which the current period holds too few
+		// A 12 hour candle is built from three 4 hour candles, which the current period holds only in its last 4 hours
 		ex := newHTTPTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
 			from, err := strconv.ParseInt(r.URL.Query().Get("from"), 10, 64)
 			assert.NoError(t, err, "ParseInt should not error for the time requested from")
 			_, _ = w.Write([]byte(`{"candles":[{"time":` + strconv.FormatInt(from*1000, 10) + `,"open":"100","high":"101","low":"99","close":"100","volume":"1"}],"more_candles":false}`))
 		})
-		// A period that turned while the request was made leaves it a past period's, which holds enough, so it is made again
+		// A period that turned during the request can leave it a past period's, which holds enough, so it is made again
 		for {
 			start := time.Now().UTC().Truncate(12 * time.Hour)
 			_, err := ex.GetHistoricCandles(t.Context(), futuresTestPair, asset.Futures, kline.TwelveHour, start, start.Add(12*time.Hour))
 			if time.Now().UTC().Truncate(12 * time.Hour).Equal(start) {
-				assert.ErrorIs(t, err, kline.ErrInsufficientCandleData, "GetHistoricCandles should return an error for a converted interval's current period")
+				assert.ErrorIs(t, err, kline.ErrInsufficientCandleData, "GetHistoricCandles should return an error for a converted interval's current period while it holds too few candles")
 				return
 			}
 		}
@@ -1225,7 +1225,7 @@ func TestGetHistoricCandles(t *testing.T) {
 
 func TestGetHistoricCandlesExtended(t *testing.T) {
 	t.Parallel()
-	start, end := time.Unix(1791489600, 0), time.Unix(1791504000, 0)
+	start, end := time.Unix(1791489600, 0), time.Unix(1791507600, 0)
 	_, err := e.GetHistoricCandlesExtended(t.Context(), spotTestPair, asset.Spot, kline.OneHour, start, end)
 	require.ErrorIs(t, err, asset.ErrNotSupported, "GetHistoricCandlesExtended must reject spot, whose candles are limited to the current one and up to the 720 most recent committed ones")
 	_, err = e.GetHistoricCandlesExtended(t.Context(), futuresTestPair, asset.Futures, kline.ThirtySecond, start, end)
@@ -1241,9 +1241,9 @@ func TestGetHistoricCandlesExtended(t *testing.T) {
 		assert.Len(t, result.Candles, 6, "GetHistoricCandlesExtended should return every candle of the window")
 		return
 	}
-	// Two candles a request split the window into two requests
+	// Two candles a request split the window's five into three requests, the last for a single candle
 	ex.Features.Enabled.Kline.GlobalResultLimit = 2
-	result, err := ex.GetHistoricCandlesExtended(t.Context(), futuresTestPair, asset.Futures, kline.OneHour, start, end)
+	result, err := ex.GetHistoricCandlesExtended(boundedContext(t), futuresTestPair, asset.Futures, kline.OneHour, start, end)
 	require.NoError(t, err, "GetHistoricCandlesExtended must not error")
 	if ex.HTTPRecording {
 		return
@@ -1258,6 +1258,7 @@ func TestGetHistoricCandlesExtended(t *testing.T) {
 			{Time: time.UnixMilli(1791493200000), Open: 81773, High: 81773, Low: 81561, Close: 81652, Volume: 82.449},
 			{Time: time.UnixMilli(1791496800000), Open: 81652, High: 81898, Low: 81632, Close: 81840, Volume: 83.9653},
 			{Time: time.UnixMilli(1791500400000), Open: 81840, High: 81886, Low: 81639, Close: 81688, Volume: 56.1316},
+			{Time: time.UnixMilli(1791504000000), Open: 81688, High: 81862, Low: 81640, Close: 81749, Volume: 103.3696},
 		},
 	}
 	assert.Equal(t, exp, result, "GetHistoricCandlesExtended should return the candles of every request")

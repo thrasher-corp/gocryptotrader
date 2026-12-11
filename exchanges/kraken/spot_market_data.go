@@ -37,8 +37,9 @@ func (e *Exchange) GetMaintenanceSchedule(ctx context.Context) (*MaintenanceSche
 	return resp, e.SendHTTPRequest(ctx, "/0/public/MaintenanceSchedule", &resp)
 }
 
-// GetAssets calls Get Asset Info, returning assets keyed by internal name, or by display name with DisplayNames set. A
-// nil request returns every asset
+// GetAssets calls Get Asset Info, returning assets keyed by internal name, or by display name with DisplayNames set or
+// when the first asset Kraken reads is a display name other than its alternative name, such as BTC for XBT. A nil
+// request returns every asset of the default class, currency
 func (e *Exchange) GetAssets(ctx context.Context, req *AssetsRequest) (map[string]AssetInfoResponse, error) {
 	params := url.Values{}
 	if req != nil {
@@ -64,7 +65,9 @@ func (e *Exchange) GetAssets(ctx context.Context, req *AssetsRequest) (map[strin
 }
 
 // GetAssetPairs calls Get Tradable Asset Pairs, returning pairs keyed by internal name, or by display name with
-// DisplayNames set. A nil request returns every pair's details
+// DisplayNames set or when the first pair Kraken reads is a display name, such as BTC/USD from a request format
+// delimited by a slash. A nil request returns the details of the pairs on the default venue, international, whose base
+// is of the default class, currency
 func (e *Exchange) GetAssetPairs(ctx context.Context, req *AssetPairsRequest) (map[string]AssetPairResponse, error) {
 	params := url.Values{}
 	if req != nil {
@@ -96,11 +99,27 @@ func (e *Exchange) GetAssetPairs(ctx context.Context, req *AssetPairsRequest) (m
 }
 
 // GetTickerInformation calls Get Ticker Information, returning tickers keyed by internal pair name, or by display name
-// with DisplayNames set. A nil request returns every tradable pair's ticker
+// with DisplayNames set or when the first pair Kraken reads is a display name, such as BTC/USD from PairNames or a
+// request format delimited by a slash; tokenised pairs are keyed by the name Kraken reads instead, the last one where
+// two name one pair, or by internal name when none is. A nil request returns the tickers of every tradable pair of the
+// default class
 func (e *Exchange) GetTickerInformation(ctx context.Context, req *TickerInformationRequest) (map[string]TickerInformationResponse, error) {
 	params := url.Values{}
 	if req != nil {
-		if len(req.Pairs) != 0 {
+		switch {
+		case len(req.Pairs) != 0 && len(req.PairNames) != 0:
+			return nil, errPairNameConflict
+		case len(req.PairNames) != 0:
+			for _, name := range req.PairNames {
+				if name == "" {
+					return nil, currency.ErrCurrencyPairEmpty
+				}
+				if strings.Contains(name, ",") {
+					return nil, fmt.Errorf("%w: %q", errPairNameComma, name)
+				}
+			}
+			params.Set("pair", strings.Join(req.PairNames, ","))
+		case len(req.Pairs) != 0:
 			pairs, err := e.formatSpotPairs(req.Pairs)
 			if err != nil {
 				return nil, err
@@ -123,7 +142,7 @@ func (e *Exchange) GetOHLCData(ctx context.Context, req *OHLCDataRequest) (*OHLC
 	if err := common.NilGuard(req); err != nil {
 		return nil, err
 	}
-	params, err := e.spotPairParams(req.Pair, req.AssetClass, req.DisplayNames)
+	params, err := e.spotPairParams(req.Pair, req.PairName, req.AssetClass, req.DisplayNames)
 	if err != nil {
 		return nil, err
 	}
@@ -148,7 +167,7 @@ func (e *Exchange) GetOrderBook(ctx context.Context, req *OrderBookRequest) (map
 	if req.Count > 500 {
 		return nil, fmt.Errorf("%w: %d exceeds 500", errInvalidCount, req.Count)
 	}
-	params, err := e.spotPairParams(req.Pair, req.AssetClass, req.DisplayNames)
+	params, err := e.spotPairParams(req.Pair, req.PairName, req.AssetClass, req.DisplayNames)
 	if err != nil {
 		return nil, err
 	}
@@ -226,7 +245,7 @@ func (e *Exchange) GetTrades(ctx context.Context, req *RecentTradesRequest) (*Re
 	if req.Count > 1000 {
 		return nil, fmt.Errorf("%w: %d exceeds 1000", errInvalidCount, req.Count)
 	}
-	params, err := e.spotPairParams(req.Pair, req.AssetClass, req.DisplayNames)
+	params, err := e.spotPairParams(req.Pair, req.PairName, req.AssetClass, req.DisplayNames)
 	if err != nil {
 		return nil, err
 	}
@@ -246,7 +265,7 @@ func (e *Exchange) GetRecentSpreads(ctx context.Context, req *RecentSpreadsReque
 	if err := common.NilGuard(req); err != nil {
 		return nil, err
 	}
-	params, err := e.spotPairParams(req.Pair, req.AssetClass, req.DisplayNames)
+	params, err := e.spotPairParams(req.Pair, req.PairName, req.AssetClass, req.DisplayNames)
 	if err != nil {
 		return nil, err
 	}
@@ -258,16 +277,22 @@ func (e *Exchange) GetRecentSpreads(ctx context.Context, req *RecentSpreadsReque
 }
 
 // spotPairParams returns the parameters every single pair market data endpoint shares
-func (e *Exchange) spotPairParams(pair currency.Pair, assetClass string, displayNames bool) (url.Values, error) {
-	if !pair.IsPopulated() {
-		return nil, currency.ErrCurrencyPairEmpty
-	}
-	symbol, err := e.FormatSymbol(pair, asset.Spot)
-	if err != nil {
-		return nil, err
-	}
+func (e *Exchange) spotPairParams(pair currency.Pair, pairName, assetClass string, displayNames bool) (url.Values, error) {
 	params := url.Values{}
-	params.Set("pair", symbol)
+	switch {
+	case pairName != "" && !pair.IsEmpty():
+		return nil, errPairNameConflict
+	case pairName != "":
+		params.Set("pair", pairName)
+	case !pair.IsPopulated():
+		return nil, currency.ErrCurrencyPairEmpty
+	default:
+		symbol, err := e.FormatSymbol(pair, asset.Spot)
+		if err != nil {
+			return nil, err
+		}
+		params.Set("pair", symbol)
+	}
 	if assetClass != "" {
 		params.Set("asset_class", assetClass)
 	}

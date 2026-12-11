@@ -16,6 +16,8 @@ var (
 	errInvalidGrouping  = errors.New("invalid grouping")
 	errInvalidCount     = errors.New("invalid count")
 	errUnexpectedLength = errors.New("unexpected array length")
+	errPairNameConflict = errors.New("pair cannot be combined with a pair name")
+	errPairNameComma    = errors.New("pair name cannot contain a comma")
 )
 
 // ServerTimeResponse holds Kraken's server time
@@ -77,11 +79,12 @@ type MaintenanceScheduleResponse struct {
 
 // AssetsRequest holds the parameters of Get Asset Info
 type AssetsRequest struct {
-	// Assets limits the response to these assets; every asset is returned when it is empty
+	// Assets limits the response to these assets; every asset of AssetClass is returned when it is empty
 	Assets []currency.Code
 	// AssetClass is currency, the default, or tokenized_asset for xStocks
 	AssetClass string
-	// DisplayNames keys the response by display names, such as BTC, rather than internal names, such as XXBT
+	// DisplayNames keys the response by display names, such as BTC, rather than internal names, such as XXBT, as Kraken
+	// also does when the first asset it reads is a display name other than its alternative name
 	DisplayNames bool
 }
 
@@ -95,11 +98,14 @@ type AssetInfoResponse struct {
 	CollateralValue float64      `json:"collateral_value"`
 	Status          string       `json:"status"`
 	MarginRate      types.Number `json:"margin_rate"`
+	// TokenMultiplier is sent for the rebased tokenised assets, such as AAPLx, and not for their SPV entries
+	TokenMultiplier                  types.Number `json:"token_multiplier"`
+	MaximumCollateralBalanceUSDValue types.Number `json:"max_collateral_balance_usd_value"`
 }
 
 // AssetPairsRequest holds the parameters of Get Tradable Asset Pairs
 type AssetPairsRequest struct {
-	// Pairs limits the response to these pairs; every pair is returned when it is empty
+	// Pairs limits the response to these pairs; every pair the other fields select is returned when it is empty
 	Pairs currency.Pairs
 	// BaseAssetClass is currency, the default, or tokenized_asset for xStocks
 	BaseAssetClass string
@@ -148,11 +154,17 @@ type AssetPairResponse struct {
 
 // TickerInformationRequest holds the parameters of Get Ticker Information
 type TickerInformationRequest struct {
-	// Pairs limits the response to these pairs; every tradable pair is returned when it is empty
+	// Pairs limits the response to these pairs; every tradable pair of AssetClass is returned when it and
+	// PairNames are empty
 	Pairs currency.Pairs
+	// PairNames limits the response to pairs sent by their Kraken names as given, in place of Pairs, for names a
+	// Pair's currency codes or format would change, such as the xStock AAPLxUSD
+	PairNames []string
 	// AssetClass is forex, the default, or tokenized_asset for xStocks
 	AssetClass string
-	// DisplayNames keys the response by display names, such as BTC/USD, rather than internal names, such as XXBTZUSD
+	// DisplayNames keys the response by display names, such as BTC/USD, rather than internal names, such as XXBTZUSD,
+	// as Kraken also does when the first pair it reads is one; tokenised pairs are keyed by the name Kraken reads either
+	// way, the last one where two name one pair, or by internal name when none is
 	DisplayNames bool
 }
 
@@ -221,6 +233,9 @@ func (t *TickerTradeCounts) UnmarshalJSON(data []byte) error {
 // OHLCDataRequest holds the parameters of Get OHLC Data
 type OHLCDataRequest struct {
 	Pair currency.Pair
+	// PairName sends the pair's Kraken name as given, in place of Pair, for names a Pair's currency codes or
+	// format would change, such as the xStock AAPLxUSD
+	PairName string
 	// Interval is one minute, the default, or 5, 15 or 30 minutes, 1 or 4 hours, 1 day, 1 week or 15 days
 	Interval kline.Interval
 	// Since returns the committed candles that open at or after it, its fraction of a second dropped, and always the
@@ -235,7 +250,8 @@ type OHLCDataRequest struct {
 // OHLCDataResponse holds a pair's candles, keyed by pair name. The last candle is the current, uncommitted one
 type OHLCDataResponse struct {
 	Candles map[string][]Candle
-	// Last is the open time of the last committed candle, to poll with as OHLCDataRequest's Since
+	// Last is the open time of the last committed candle, or of the current one for tokenised and synthetic pairs, to
+	// poll with as OHLCDataRequest's Since
 	Last types.Time
 }
 
@@ -283,6 +299,9 @@ func (c *Candle) UnmarshalJSON(data []byte) error {
 // OrderBookRequest holds the parameters of Get Order Book
 type OrderBookRequest struct {
 	Pair currency.Pair
+	// PairName sends the pair's Kraken name as given, in place of Pair, for names a Pair's currency codes or
+	// format would change, such as the xStock AAPLxUSD
+	PairName string
 	// Count is the number of levels per side, 1 to 500, and 100 when it is 0
 	Count uint64
 	// AssetClass is tokenized_asset for xStocks
@@ -360,6 +379,9 @@ type GroupedOrderLevel struct {
 // RecentTradesRequest holds the parameters of Get Recent Trades
 type RecentTradesRequest struct {
 	Pair currency.Pair
+	// PairName sends the pair's Kraken name as given, in place of Pair, for names a Pair's currency codes or
+	// format would change, such as the xStock AAPLxUSD
+	PairName string
 	// Since returns the trades at or after it, so polling with the previous response's Last can return its last
 	// trade again
 	Since time.Time
@@ -422,6 +444,9 @@ func (r *RecentTrade) UnmarshalJSON(data []byte) error {
 // RecentSpreadsRequest holds the parameters of Get Recent Spreads
 type RecentSpreadsRequest struct {
 	Pair currency.Pair
+	// PairName sends the pair's Kraken name as given, in place of Pair, for names a Pair's currency codes or
+	// format would change, such as the xStock AAPLxUSD
+	PairName string
 	// Since returns the spreads at or after it, its fraction of a second dropped, so polling with the previous
 	// response's Last can return its last spreads again
 	Since time.Time

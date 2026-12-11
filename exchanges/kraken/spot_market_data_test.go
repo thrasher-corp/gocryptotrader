@@ -1,7 +1,9 @@
 package kraken
 
 import (
+	"maps"
 	"net/url"
+	"slices"
 	"testing"
 	"time"
 
@@ -138,6 +140,19 @@ func TestGetAssets(t *testing.T) {
 	require.NoError(t, err, "GetAssets must not error with display names")
 	require.Contains(t, result, "BTC", "GetAssets must key the asset by its display name")
 	assert.Equal(t, "XBT", result["BTC"].AlternativeName, "GetAssets should keep the alternative name")
+
+	t.Run("xStock", func(t *testing.T) {
+		t.Parallel()
+		result, err := e.GetAssets(t.Context(), &AssetsRequest{Assets: []currency.Code{currency.NewCode("AAPLx")}, AssetClass: "tokenized_asset"})
+		require.NoError(t, err, "GetAssets must not error for an xStock")
+		require.Contains(t, result, "AAPLx", "GetAssets must key the xStock by its name")
+		if mockTests && !e.HTTPRecording {
+			exp := AssetInfoResponse{AssetClass: "tokenized_asset", AlternativeName: "AAPLx", Decimals: 8, DisplayDecimals: 8, CollateralValue: 0.8, Status: "enabled", MarginRate: 0.02, TokenMultiplier: 1.0038023030588032, MaximumCollateralBalanceUSDValue: 250000}
+			assert.Equal(t, exp, result["AAPLx"], "GetAssets should decode every field of an xStock")
+			return
+		}
+		assert.Positive(t, result["AAPLx"].TokenMultiplier.Float64(), "GetAssets should return the xStock's token multiplier")
+	})
 }
 
 func TestGetAssetPairs(t *testing.T) {
@@ -205,6 +220,111 @@ func TestGetTickerInformation(t *testing.T) {
 	_, err := e.GetTickerInformation(t.Context(), &TickerInformationRequest{Pairs: currency.Pairs{currency.EMPTYPAIR}})
 	require.ErrorIs(t, err, currency.ErrCurrencyPairEmpty, "GetTickerInformation must reject an empty pair")
 
+	t.Run("pair names", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name      string
+			pairNames []string
+			err       error
+		}{
+			{"empty name", []string{""}, currency.ErrCurrencyPairEmpty},
+			{"empty first name", []string{"", "AAPLxUSD"}, currency.ErrCurrencyPairEmpty},
+			{"empty middle name", []string{"AAPLxUSD", "", "TSLAxUSD"}, currency.ErrCurrencyPairEmpty},
+			{"empty last name", []string{"AAPLxUSD", ""}, currency.ErrCurrencyPairEmpty},
+			{"name holding two names", []string{"TSLAxUSD,NVDAxUSD"}, errPairNameComma},
+			{"name holding three names", []string{"TSLAxUSD,NVDAxUSD,AAPLxUSD"}, errPairNameComma},
+			{"name with a leading comma", []string{",AAPLxUSD"}, errPairNameComma},
+			{"middle name holding two names", []string{"AAPLxUSD", "TSLAxUSD,NVDAxUSD", "SPYxUSD"}, errPairNameComma},
+			{"last name with a trailing comma", []string{"AAPLxUSD", "TSLAxUSD,"}, errPairNameComma},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				_, err := e.GetTickerInformation(t.Context(), &TickerInformationRequest{PairNames: tc.pairNames})
+				assert.ErrorIs(t, err, tc.err, "GetTickerInformation should reject the pair names")
+			})
+		}
+		for _, tc := range []struct {
+			name      string
+			pairs     currency.Pairs
+			pairNames []string
+		}{
+			{"XBTUSD with pair names", currency.Pairs{spotTestPair}, []string{"XBTUSD"}},
+			{"XBT with pair names", currency.Pairs{{Base: currency.XBT}}, []string{"XBTUSD"}},
+			{"USD with pair names", currency.Pairs{{Quote: currency.USD}}, []string{"XBTUSD"}},
+			{"empty pair with pair names", currency.Pairs{currency.EMPTYPAIR}, []string{"XBTUSD"}},
+			{"pairs led by an empty pair with pair names", currency.Pairs{currency.EMPTYPAIR, spotTestPair}, []string{"XBTUSD"}},
+			{"pairs ending with an empty pair with pair names", currency.Pairs{spotTestPair, currency.EMPTYPAIR}, []string{"XBTUSD"}},
+			{"pair with two pair names", currency.Pairs{spotTestPair}, []string{"XBTUSD", "ETHUSD"}},
+			{"pair with an empty name", currency.Pairs{spotTestPair}, []string{""}},
+			{"pair with a name holding two names", currency.Pairs{spotTestPair}, []string{"TSLAxUSD,NVDAxUSD"}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				_, err := e.GetTickerInformation(t.Context(), &TickerInformationRequest{Pairs: tc.pairs, PairNames: tc.pairNames})
+				assert.ErrorIs(t, err, errPairNameConflict, "GetTickerInformation should reject pairs together with pair names")
+			})
+		}
+		for _, tc := range []struct {
+			name    string
+			request *TickerInformationRequest
+			asks    map[string]float64
+		}{
+			{"pair name", &TickerInformationRequest{PairNames: []string{"XBTUSD"}}, map[string]float64{"XXBTZUSD": 81720.1}},
+			{"pair name with an empty pair list", &TickerInformationRequest{Pairs: currency.Pairs{}, PairNames: []string{"XBTUSD"}}, map[string]float64{"XXBTZUSD": 81720.1}},
+			{"pair with an empty pair name list", &TickerInformationRequest{Pairs: currency.Pairs{spotTestPair}, PairNames: []string{}}, map[string]float64{"XXBTZUSD": 81720.1}},
+			{"pair name with display names", &TickerInformationRequest{PairNames: []string{"XBTUSD"}, AssetClass: "forex", DisplayNames: true}, map[string]float64{"BTC/USD": 81720.1}},
+			{"xStock names", &TickerInformationRequest{PairNames: []string{"TSLAxUSD", "AAPLxUSD", "NVDAxUSD"}, AssetClass: "tokenized_asset"}, map[string]float64{"TSLAxUSD": 347.5, "AAPLxUSD": 342.38, "NVDAxUSD": 125.53}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				result, err := e.GetTickerInformation(t.Context(), tc.request)
+				require.NoError(t, err, "GetTickerInformation must not error with pair names")
+				if mockTests && !e.HTTPRecording {
+					asks := make(map[string]float64, len(result))
+					for name, ticker := range result {
+						asks[name] = ticker.Ask.Price.Float64()
+					}
+					assert.Equal(t, tc.asks, asks, "GetTickerInformation should return the recorded asks")
+					return
+				}
+				for name := range tc.asks {
+					assert.Containsf(t, result, name, "GetTickerInformation should return the ticker of %s", name)
+				}
+				assert.Len(t, result, len(tc.asks), "GetTickerInformation should return only the tickers asked for")
+			})
+		}
+		for _, tc := range []struct {
+			name      string
+			pairs     currency.Pairs
+			pairNames []string
+		}{
+			{"empty pair list alone", currency.Pairs{}, nil},
+			{"empty pair name list alone", nil, []string{}},
+			{"empty pair and pair name lists", currency.Pairs{}, []string{}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				// DisplayNames, as the recorded listing of every pair was asked for with it
+				result, err := e.GetTickerInformation(t.Context(), &TickerInformationRequest{Pairs: tc.pairs, PairNames: tc.pairNames, DisplayNames: true})
+				require.NoError(t, err, "GetTickerInformation must treat empty lists as unset")
+				if mockTests && !e.HTTPRecording {
+					assert.ElementsMatch(t, []string{"AI/USD", "BTC/USD", "BTC/USD:BTNL", "DOGE/USD", "ETH/BTC", "SOL/USD"}, slices.Collect(maps.Keys(result)), "GetTickerInformation should return every recorded ticker")
+					return
+				}
+				assert.Greater(t, len(result), 1, "GetTickerInformation should return every pair's ticker")
+			})
+		}
+	})
+
+	t.Run("two pairs", func(t *testing.T) {
+		t.Parallel()
+		result, err := e.GetTickerInformation(t.Context(), &TickerInformationRequest{Pairs: currency.Pairs{spotTestPair, currency.NewPair(currency.ETH, currency.USD)}})
+		require.NoError(t, err, "GetTickerInformation must not error for two pairs")
+		assert.Len(t, result, 2, "GetTickerInformation should return only the two pairs' tickers")
+		assert.Contains(t, result, "XXBTZUSD", "GetTickerInformation should return the first pair's ticker")
+		assert.Contains(t, result, "XETHZUSD", "GetTickerInformation should return the second pair's ticker")
+	})
+
 	result, err := e.GetTickerInformation(t.Context(), &TickerInformationRequest{Pairs: currency.Pairs{spotTestPair}})
 	require.NoError(t, err, "GetTickerInformation must not error")
 	require.Contains(t, result, "XXBTZUSD", "GetTickerInformation must key the ticker by its internal pair name")
@@ -239,6 +359,29 @@ func TestGetOHLCData(t *testing.T) {
 	_, err = e.GetOHLCData(t.Context(), &OHLCDataRequest{Pair: spotTestPair, Interval: kline.TwoHour})
 	require.ErrorIs(t, err, kline.ErrUnsupportedInterval, "GetOHLCData must reject an unsupported interval")
 
+	t.Run("pair name", func(t *testing.T) {
+		t.Parallel()
+		_, err := e.GetOHLCData(t.Context(), &OHLCDataRequest{Pair: spotTestPair, PairName: "AAPLxUSD"})
+		assert.ErrorIs(t, err, errPairNameConflict, "GetOHLCData should reject a pair together with a pair name")
+		result, err := e.GetOHLCData(t.Context(), &OHLCDataRequest{PairName: "AAPLxUSD", AssetClass: "tokenized_asset", Interval: kline.OneDay, Since: time.Unix(1796688000, 0)})
+		require.NoError(t, err, "GetOHLCData must not error with a pair name")
+		if mockTests && !e.HTTPRecording {
+			exp := &OHLCDataResponse{
+				Candles: map[string][]Candle{
+					"AAPLxUSD": {
+						{Time: types.Time(time.Unix(1796688000, 0)), Open: 348.49, High: 354.33, Low: 347.68, Close: 352.57, VolumeWeightedAveragePrice: 351.28, Volume: 3702.897591, TradeCount: 1186},
+						{Time: types.Time(time.Unix(1796774400, 0)), Open: 352.66, High: 353.74, Low: 348.14, Close: 349.91, VolumeWeightedAveragePrice: 351.31, Volume: 4032.939929, TradeCount: 1580},
+						{Time: types.Time(time.Unix(1796860800, 0)), Open: 349.69, High: 351.39, Low: 341.17, Close: 341.17, VolumeWeightedAveragePrice: 345.36, Volume: 3769.723272, TradeCount: 1203},
+					},
+				},
+				Last: types.Time(time.Unix(1796860800, 0)),
+			}
+			assert.Equal(t, exp, result, "GetOHLCData should decode the recorded candles")
+			return
+		}
+		assert.NotEmpty(t, result.Candles["AAPLxUSD"], "GetOHLCData should return the named pair's candles")
+	})
+
 	result, err := e.GetOHLCData(t.Context(), &OHLCDataRequest{Pair: spotTestPair, Interval: kline.OneDay, Since: time.Unix(1791400000, 0)})
 	require.NoError(t, err, "GetOHLCData must not error")
 	if mockTests {
@@ -265,6 +408,25 @@ func TestGetOrderBook(t *testing.T) {
 	require.ErrorIs(t, err, currency.ErrCurrencyPairEmpty, "GetOrderBook must reject an empty pair")
 	_, err = e.GetOrderBook(t.Context(), &OrderBookRequest{Pair: spotTestPair, Count: 501})
 	require.ErrorIs(t, err, errInvalidCount, "GetOrderBook must reject a count above 500")
+
+	t.Run("pair name", func(t *testing.T) {
+		t.Parallel()
+		_, err := e.GetOrderBook(t.Context(), &OrderBookRequest{Pair: spotTestPair, PairName: "AAPLxUSD"})
+		assert.ErrorIs(t, err, errPairNameConflict, "GetOrderBook should reject a pair together with a pair name")
+		result, err := e.GetOrderBook(t.Context(), &OrderBookRequest{PairName: "AAPLxUSD", AssetClass: "tokenized_asset", Count: 1})
+		require.NoError(t, err, "GetOrderBook must not error with a pair name")
+		if mockTests && !e.HTTPRecording {
+			exp := map[string]OrderBookResponse{
+				"AAPLxUSD": {
+					Asks: []OrderBookLevel{{Price: 341.42, Volume: 2.929089, Timestamp: types.Time(time.Unix(1796935812, 0))}},
+					Bids: []OrderBookLevel{{Price: 341.31, Volume: 2.929833, Timestamp: types.Time(time.Unix(1796935815, 0))}},
+				},
+			}
+			assert.Equal(t, exp, result, "GetOrderBook should decode the recorded book")
+			return
+		}
+		assert.Contains(t, result, "AAPLxUSD", "GetOrderBook should key the book by the pair name")
+	})
 
 	result, err := e.GetOrderBook(t.Context(), &OrderBookRequest{Pair: spotTestPair, Count: 2})
 	require.NoError(t, err, "GetOrderBook must not error")
@@ -366,6 +528,28 @@ func TestGetTrades(t *testing.T) {
 	_, err = e.GetTrades(t.Context(), &RecentTradesRequest{Pair: spotTestPair, Count: 1001})
 	require.ErrorIs(t, err, errInvalidCount, "GetTrades must reject a count above 1000")
 
+	t.Run("pair name", func(t *testing.T) {
+		t.Parallel()
+		_, err := e.GetTrades(t.Context(), &RecentTradesRequest{Pair: spotTestPair, PairName: "AAPLxUSD"})
+		assert.ErrorIs(t, err, errPairNameConflict, "GetTrades should reject a pair together with a pair name")
+		result, err := e.GetTrades(t.Context(), &RecentTradesRequest{PairName: "AAPLxUSD", AssetClass: "tokenized_asset", Count: 2})
+		require.NoError(t, err, "GetTrades must not error with a pair name")
+		if mockTests && !e.HTTPRecording {
+			exp := &RecentTradesResponse{
+				Trades: map[string][]RecentTrade{
+					"AAPLxUSD": {
+						{Price: 341.3, Volume: 0.141795, Time: types.Time(time.Unix(1796935808, 583278000)), Side: "s", OrderType: "l", TradeID: 114217},
+						{Price: 341.17, Volume: 0.228164, Time: types.Time(time.Unix(1796935809, 60400500)), Side: "b", OrderType: "l", TradeID: 114218},
+					},
+				},
+				Last: types.Time(time.Unix(0, 1796935809060400568)),
+			}
+			assert.Equal(t, exp, result, "GetTrades should decode the recorded trades")
+			return
+		}
+		assert.Contains(t, result.Trades, "AAPLxUSD", "GetTrades should key the trades by the pair name")
+	})
+
 	result, err := e.GetTrades(t.Context(), &RecentTradesRequest{Pair: spotTestPair, Since: time.Unix(1791504600, 0), Count: 2})
 	require.NoError(t, err, "GetTrades must not error")
 	if mockTests {
@@ -390,6 +574,38 @@ func TestGetRecentSpreads(t *testing.T) {
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetRecentSpreads must reject a nil request")
 	_, err = e.GetRecentSpreads(t.Context(), &RecentSpreadsRequest{})
 	require.ErrorIs(t, err, currency.ErrCurrencyPairEmpty, "GetRecentSpreads must reject an empty pair")
+
+	t.Run("pair name", func(t *testing.T) {
+		t.Parallel()
+		_, err := e.GetRecentSpreads(t.Context(), &RecentSpreadsRequest{Pair: spotTestPair, PairName: "AAPLxUSD"})
+		assert.ErrorIs(t, err, errPairNameConflict, "GetRecentSpreads should reject a pair together with a pair name")
+		result, err := e.GetRecentSpreads(t.Context(), &RecentSpreadsRequest{PairName: "AAPLxUSD", AssetClass: "tokenized_asset", Since: time.Unix(1796935834, 0)})
+		require.NoError(t, err, "GetRecentSpreads must not error with a pair name")
+		if mockTests && !e.HTTPRecording {
+			exp := &RecentSpreadsResponse{
+				Spreads: map[string][]Spread{
+					"AAPLxUSD": {
+						{Time: types.Time(time.Unix(1796935834, 0)), Bid: 341.33, Ask: 341.42},
+						{Time: types.Time(time.Unix(1796935834, 0)), Bid: 341.39, Ask: 341.42},
+						{Time: types.Time(time.Unix(1796935835, 0)), Bid: 341.36, Ask: 341.42},
+						{Time: types.Time(time.Unix(1796935835, 0)), Bid: 341.34, Ask: 341.42},
+						{Time: types.Time(time.Unix(1796935835, 0)), Bid: 341.35, Ask: 341.42},
+						{Time: types.Time(time.Unix(1796935835, 0)), Bid: 341.36, Ask: 341.42},
+						{Time: types.Time(time.Unix(1796935836, 0)), Bid: 341.4, Ask: 341.42},
+						{Time: types.Time(time.Unix(1796935836, 0)), Bid: 341.4, Ask: 341.46},
+						{Time: types.Time(time.Unix(1796935836, 0)), Bid: 341.36, Ask: 341.46},
+						{Time: types.Time(time.Unix(1796935836, 0)), Bid: 341.37, Ask: 341.46},
+						{Time: types.Time(time.Unix(1796935836, 0)), Bid: 341.42, Ask: 341.46},
+						{Time: types.Time(time.Unix(1796935836, 0)), Bid: 341.42, Ask: 341.45},
+					},
+				},
+				Last: types.Time(time.Unix(1796935836, 0)),
+			}
+			assert.Equal(t, exp, result, "GetRecentSpreads should decode the recorded spreads")
+			return
+		}
+		assert.Contains(t, result.Spreads, "AAPLxUSD", "GetRecentSpreads should key the spreads by the pair name")
+	})
 
 	result, err := e.GetRecentSpreads(t.Context(), &RecentSpreadsRequest{Pair: spotTestPair, Since: time.Unix(1791504000, 0)})
 	require.NoError(t, err, "GetRecentSpreads must not error")
@@ -521,23 +737,63 @@ func TestPairKeyedResponseUnmarshalJSON(t *testing.T) { //nolint:tparallel // th
 	}
 }
 
-func TestSpotPairParams(t *testing.T) { //nolint:tparallel // serial cases run before the later calls of the same method
+func TestSpotPairParams(t *testing.T) {
 	t.Parallel()
-	_, err := e.spotPairParams(currency.EMPTYPAIR, "", false)
+	_, err := e.spotPairParams(currency.EMPTYPAIR, "", "", false)
 	assert.ErrorIs(t, err, currency.ErrCurrencyPairEmpty, "spotPairParams should reject an empty pair")
 	// Serial, as the spotPairParams calls after the loop would otherwise run before these cases
 	for _, pair := range partialTestPairs {
 		t.Run(pair.String(), func(t *testing.T) {
-			_, err = e.spotPairParams(pair, "", false)
+			_, err = e.spotPairParams(pair, "", "", false)
 			assert.ErrorIsf(t, err, currency.ErrCurrencyPairEmpty, "spotPairParams should reject %q, which lacks a base or a quote", pair)
 		})
 	}
-	params, err := e.spotPairParams(spotTestPair, "", false)
+	params, err := e.spotPairParams(spotTestPair, "", "", false)
 	require.NoError(t, err, "spotPairParams must not error")
 	assert.Equal(t, url.Values{"pair": {"XBTUSD"}}, params, "spotPairParams should set the pair")
-	params, err = e.spotPairParams(spotTestPair, "tokenized_asset", true)
+	params, err = e.spotPairParams(spotTestPair, "", "tokenized_asset", true)
 	require.NoError(t, err, "spotPairParams must not error with an asset class and display names")
 	assert.Equal(t, url.Values{"pair": {"XBTUSD"}, "asset_class": {"tokenized_asset"}, "assetVersion": {"1"}}, params, "spotPairParams should set the asset class and ask for display names")
+	for _, tc := range []struct {
+		name, pairName, assetClass string
+		displayNames               bool
+		expected                   url.Values
+	}{
+		{"xStock", "AAPLxUSD", "tokenized_asset", false, url.Values{"pair": {"AAPLxUSD"}, "asset_class": {"tokenized_asset"}}},
+		{"synthetic pair with display names", "KSM/USDT", "synthetic_pair", true, url.Values{"pair": {"KSM/USDT"}, "asset_class": {"synthetic_pair"}, "assetVersion": {"1"}}},
+		{"pair name without an asset class", "XBTUSD", "", false, url.Values{"pair": {"XBTUSD"}}},
+		{"display name without an asset class", "BTC/USD", "", false, url.Values{"pair": {"BTC/USD"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			params, err := e.spotPairParams(currency.EMPTYPAIR, tc.pairName, tc.assetClass, tc.displayNames)
+			require.NoError(t, err, "spotPairParams must not error with a pair name")
+			assert.Equal(t, tc.expected, params, "spotPairParams should send the pair name as given")
+		})
+	}
+	for _, pair := range append([]currency.Pair{spotTestPair}, partialTestPairs...) {
+		t.Run(pair.String()+" with a pair name", func(t *testing.T) {
+			t.Parallel()
+			_, err := e.spotPairParams(pair, "AAPLxUSD", "tokenized_asset", false)
+			assert.ErrorIsf(t, err, errPairNameConflict, "spotPairParams should reject %q together with a pair name", pair)
+		})
+	}
+	t.Run("pair with its own pair name", func(t *testing.T) {
+		t.Parallel()
+		_, err := e.spotPairParams(spotTestPair, "XBTUSD", "", false)
+		assert.ErrorIs(t, err, errPairNameConflict, "spotPairParams should reject a pair together with its own pair name")
+	})
+	t.Run("pair name without a pair format", func(t *testing.T) {
+		t.Parallel()
+		params, err := new(Exchange).spotPairParams(currency.EMPTYPAIR, "AAPLxUSD", "", false)
+		require.NoError(t, err, "spotPairParams must not need a pair format to send a pair name")
+		assert.Equal(t, url.Values{"pair": {"AAPLxUSD"}}, params, "spotPairParams should send the pair name as given")
+	})
+	t.Run("pair without a pair format", func(t *testing.T) {
+		t.Parallel()
+		_, err := new(Exchange).spotPairParams(spotTestPair, "", "", false)
+		assert.ErrorIs(t, err, currency.ErrPairManagerNotInitialised, "spotPairParams should return the error formatting the pair")
+	})
 }
 
 func TestFormatSpotPairs(t *testing.T) { //nolint:tparallel // serial cases run before the later calls of the same method
