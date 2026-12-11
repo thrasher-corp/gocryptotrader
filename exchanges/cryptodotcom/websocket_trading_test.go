@@ -355,8 +355,8 @@ func TestWebsocketAPISendBatchOrderRequest(t *testing.T) { //nolint:tparallel //
 		return
 	}
 	exp := &BatchOrderResponse{
-		Cancels: []OrderListEntryResponse{{Code: 0, OrderID: tradingTestOrderID}, {Code: 0, ClientOrderID: "my-client-order-id"}},
-		Creates: []OrderListEntryResponse{{Code: 0, OrderID: "6530219466236720409", ClientOrderID: "optional-client-id"}, {Code: 0, OrderID: "6530219466236720410", ClientOrderID: "1792890506012"}},
+		Cancels: []OrderListEntryResponse{{Index: -1, Code: 0, OrderID: tradingTestOrderID}, {Index: -1, Code: 0, ClientOrderID: "my-client-order-id"}},
+		Creates: []OrderListEntryResponse{{Index: -1, Code: 0, OrderID: "6530219466236720409", ClientOrderID: "optional-client-id"}, {Index: -1, Code: 0, OrderID: "6530219466236720410", ClientOrderID: "1792890506012"}},
 	}
 	assert.Equal(t, exp, result, "SendBatchOrderRequest should decode every field")
 

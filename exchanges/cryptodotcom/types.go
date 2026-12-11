@@ -176,11 +176,35 @@ type OrderIDResponse struct {
 // OrderListEntryResponse is the outcome of one order of an order list request, by its index in the request; Code is 0
 // when the order was accepted, and the order IDs are only set for a created order
 type OrderListEntryResponse struct {
+	// Index is -1 for an entry naming no order: one missing its index or its code, a null one included
 	Index         types.Number `json:"index"`
 	Code          types.Number `json:"code"`
 	OrderID       string       `json:"order_id"`
 	ClientOrderID string       `json:"client_oid"`
 	Message       string       `json:"message"`
+}
+
+// UnmarshalJSON decodes an entry, with an Index of -1 when it is missing its index or its code, as an entry giving
+// no order's outcome would otherwise read as the first order's acceptance
+func (r *OrderListEntryResponse) UnmarshalJSON(data []byte) error {
+	type Alias OrderListEntryResponse
+	var aux struct {
+		Alias
+		Index *types.Number `json:"index"`
+		Code  *types.Number `json:"code"`
+	}
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	*r = OrderListEntryResponse(aux.Alias)
+	r.Index = -1
+	if aux.Code != nil {
+		r.Code = *aux.Code
+		if aux.Index != nil {
+			r.Index = *aux.Index
+		}
+	}
+	return nil
 }
 
 // NumericID is an identifier Crypto.com's docs give both as a JSON string and as a bare JSON integer, such as an

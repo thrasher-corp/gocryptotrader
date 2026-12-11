@@ -279,8 +279,8 @@ type TransactionResponse struct {
 	IsolationType       string              `json:"isolation_type"`
 }
 
-// BatchOrderResponse is the outcome of each cancel and create of a batch; Crypto.com reports no index for them, and
-// its documented example lists them in the request's order
+// BatchOrderResponse is the outcome of each cancel and create of a batch; Crypto.com reports no index for them, so
+// each entry's Index is -1, and its documented example lists them in the request's order
 type BatchOrderResponse struct {
 	Cancels []OrderListEntryResponse `json:"cancels"`
 	Creates []OrderListEntryResponse `json:"creates"`

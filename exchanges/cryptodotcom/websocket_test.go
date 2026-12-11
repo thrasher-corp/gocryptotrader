@@ -78,19 +78,23 @@ func TestDecodeWebsocketResponse(t *testing.T) {
 	t.Run("a result where one is expected", func(t *testing.T) {
 		t.Parallel()
 		var result OrderIDResponse
-		require.NoError(t, decodeWebsocketResponse([]byte(`{"id":1,"method":"private/create-order","code":0,"result":{"order_id":"5"}}`), &result), "decodeWebsocketResponse must not error")
+		require.NoError(t, decodeWebsocketResponse([]byte(`{"id":1,"method":"private/create-order","code":0,"result":{"order_id":"5"}}`), "private/create-order", &result), "decodeWebsocketResponse must not error")
 		assert.Equal(t, OrderIDResponse{OrderID: "5"}, result, "decodeWebsocketResponse should decode the result")
 	})
+	// The method named is the request's, which a response can leave out or misname
 	for _, tc := range []struct{ name, response, method string }{
 		{name: "no result", response: `{"id":1,"method":"private/cancel-order","code":0}`, method: "private/cancel-order"},
 		{name: "a null result", response: `{"id":1,"method":"private/amend-order","code":0,"result":null}`, method: "private/amend-order"},
+		{name: "no result in a response naming no method", response: `{"id":1,"code":0}`, method: "private/cancel-order"},
+		{name: "a null result in a response naming another method", response: `{"id":1,"method":"private/cancel-order","code":0,"result":null}`, method: "private/amend-order"},
+		{name: "no result for an advanced order method", response: `{"id":1,"method":"private/advanced/create-order","code":0}`, method: "private/advanced/create-order"},
 	} {
 		t.Run(tc.name+" where one is expected", func(t *testing.T) {
 			t.Parallel()
 			result := OrderIDResponse{OrderID: "5"}
-			err := decodeWebsocketResponse([]byte(tc.response), &result)
+			err := decodeWebsocketResponse([]byte(tc.response), tc.method, &result)
 			assert.ErrorIsf(t, err, common.ErrNoResponse, "decodeWebsocketResponse should error for %s where one is expected", tc.name)
-			assert.ErrorContainsf(t, err, tc.method, "decodeWebsocketResponse should name the method answered with %s", tc.name)
+			assert.EqualErrorf(t, err, common.ErrNoResponse.Error()+": "+tc.method, "decodeWebsocketResponse should name the method requested for %s", tc.name)
 			assert.Equalf(t, OrderIDResponse{OrderID: "5"}, result, "decodeWebsocketResponse should leave the result alone for %s", tc.name)
 			type entries []OrderListEntryResponse
 			type entriesPointer *[]OrderListEntryResponse
@@ -111,7 +115,9 @@ func TestDecodeWebsocketResponse(t *testing.T) {
 				t.Run(destination.name, func(t *testing.T) {
 					t.Parallel()
 					got := destination.seed()
-					assert.ErrorIsf(t, decodeWebsocketResponse([]byte(tc.response), got), common.ErrNoResponse, "decodeWebsocketResponse should error for %s where %s is expected", tc.name, destination.name)
+					err := decodeWebsocketResponse([]byte(tc.response), tc.method, got)
+					assert.ErrorIsf(t, err, common.ErrNoResponse, "decodeWebsocketResponse should error for %s where %s is expected", tc.name, destination.name)
+					assert.EqualErrorf(t, err, common.ErrNoResponse.Error()+": "+tc.method, "decodeWebsocketResponse should name the method requested for %s where %s is expected", tc.name, destination.name)
 					assert.Equalf(t, destination.seed(), got, "decodeWebsocketResponse should leave %s alone for %s", destination.name, tc.name)
 				})
 			}
@@ -127,14 +133,23 @@ func TestDecodeWebsocketResponse(t *testing.T) {
 	}
 	t.Run("no result where a list is expected", func(t *testing.T) {
 		t.Parallel()
-		for _, tc := range lists {
-			t.Run(tc.name, func(t *testing.T) {
+		for _, response := range []struct{ name, data string }{
+			{name: "in a response naming the method requested", data: `{"id":1,"method":"private/create-order-list","code":0}`},
+			{name: "in a response naming no method", data: `{"id":1,"code":0}`},
+			{name: "in a response naming another method", data: `{"id":1,"method":"private/cancel-order-list","code":0}`},
+		} {
+			t.Run(response.name, func(t *testing.T) {
 				t.Parallel()
-				list := slices.Clone(tc.seed)
-				err := decodeWebsocketResponse([]byte(`{"id":1,"method":"private/create-order-list","code":0}`), &list)
-				assert.ErrorIsf(t, err, common.ErrNoResponse, "decodeWebsocketResponse should error for no result where %s is expected", tc.name)
-				assert.ErrorContainsf(t, err, "private/create-order-list", "decodeWebsocketResponse should name the method answered with no result for %s", tc.name)
-				assert.Equalf(t, tc.seed, list, "decodeWebsocketResponse should leave %s alone for no result", tc.name)
+				for _, tc := range lists {
+					t.Run(tc.name, func(t *testing.T) {
+						t.Parallel()
+						list := slices.Clone(tc.seed)
+						err := decodeWebsocketResponse([]byte(response.data), "private/create-order-list", &list)
+						assert.ErrorIsf(t, err, common.ErrNoResponse, "decodeWebsocketResponse should error for no result where %s is expected", tc.name)
+						assert.EqualErrorf(t, err, common.ErrNoResponse.Error()+": private/create-order-list", "decodeWebsocketResponse should name the method requested with no result for %s %s", tc.name, response.name)
+						assert.Equalf(t, tc.seed, list, "decodeWebsocketResponse should leave %s alone for no result", tc.name)
+					})
+				}
 			})
 		}
 	})
@@ -144,7 +159,7 @@ func TestDecodeWebsocketResponse(t *testing.T) {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
 				list := slices.Clone(tc.seed)
-				require.NoErrorf(t, decodeWebsocketResponse([]byte(`{"id":1,"method":"private/create-order-list","code":0,"result":null}`), &list), "decodeWebsocketResponse must take a null result as an empty list for %s", tc.name)
+				require.NoErrorf(t, decodeWebsocketResponse([]byte(`{"id":1,"method":"private/create-order-list","code":0,"result":null}`), "private/create-order-list", &list), "decodeWebsocketResponse must take a null result as an empty list for %s", tc.name)
 				assert.Nilf(t, list, "decodeWebsocketResponse should decode a null result as an empty list for %s", tc.name)
 			})
 		}
@@ -153,23 +168,23 @@ func TestDecodeWebsocketResponse(t *testing.T) {
 		t.Parallel()
 		list := []OrderListEntryResponse{{OrderID: "5"}}
 		var apiErr *APIError
-		require.ErrorAs(t, decodeWebsocketResponse([]byte(`{"id":1,"method":"private/create-order-list","code":40001,"message":"BAD_REQUEST","result":null}`), &list), &apiErr, "decodeWebsocketResponse must return the error Crypto.com reports over a null list")
+		require.ErrorAs(t, decodeWebsocketResponse([]byte(`{"id":1,"method":"private/create-order-list","code":40001,"message":"BAD_REQUEST","result":null}`), "private/create-order-list", &list), &apiErr, "decodeWebsocketResponse must return the error Crypto.com reports over a null list")
 		assert.Equal(t, &APIError{Code: 40001, Message: "BAD_REQUEST"}, apiErr, "decodeWebsocketResponse should report the code and message over a null list")
 		assert.Equal(t, []OrderListEntryResponse{{OrderID: "5"}}, list, "decodeWebsocketResponse should leave the list alone for an error Crypto.com reports")
 	})
-	for _, tc := range []struct{ name, response string }{
-		{name: "a result", response: `{"id":1,"method":"private/cancel-order","code":0,"result":{}}`},
-		{name: "no result", response: `{"id":1,"method":"private/cancel-all-orders","code":0}`},
-		{name: "a null result", response: `{"id":1,"method":"private/cancel-all-orders","code":0,"result":null}`},
+	for _, tc := range []struct{ name, response, method string }{
+		{name: "a result", response: `{"id":1,"method":"private/cancel-order","code":0,"result":{}}`, method: "private/cancel-order"},
+		{name: "no result", response: `{"id":1,"method":"private/cancel-all-orders","code":0}`, method: "private/cancel-all-orders"},
+		{name: "a null result", response: `{"id":1,"method":"private/cancel-all-orders","code":0,"result":null}`, method: "private/cancel-all-orders"},
 	} {
 		t.Run(tc.name+" where none is expected", func(t *testing.T) {
 			t.Parallel()
-			assert.NoErrorf(t, decodeWebsocketResponse([]byte(tc.response), nil), "decodeWebsocketResponse should not error for %s where none is expected", tc.name)
+			assert.NoErrorf(t, decodeWebsocketResponse([]byte(tc.response), tc.method, nil), "decodeWebsocketResponse should not error for %s where none is expected", tc.name)
 		})
 	}
 	t.Run("an error Crypto.com reports", func(t *testing.T) {
 		t.Parallel()
-		err := decodeWebsocketResponse([]byte(`{"id":11,"method":"public/auth","code":40101,"message":"Unauthorized","original":"{\"api_key\":\"mock-api-key\"}"}`), nil)
+		err := decodeWebsocketResponse([]byte(`{"id":11,"method":"public/auth","code":40101,"message":"Unauthorized","original":"{\"api_key\":\"mock-api-key\"}"}`), websocketMethodAuth, nil)
 		var apiErr *APIError
 		require.ErrorAs(t, err, &apiErr, "decodeWebsocketResponse must return the error Crypto.com reports")
 		assert.Equal(t, &APIError{Code: 40101, Message: "Unauthorized"}, apiErr, "decodeWebsocketResponse should leave out the original request, which carries the API key")
@@ -181,7 +196,7 @@ func TestDecodeWebsocketResponse(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			var result OrderIDResponse
-			assert.Errorf(t, decodeWebsocketResponse([]byte(tc.response), &result), "decodeWebsocketResponse should error for %s", tc.name)
+			assert.Errorf(t, decodeWebsocketResponse([]byte(tc.response), "private/create-order", &result), "decodeWebsocketResponse should error for %s", tc.name)
 		})
 	}
 }
@@ -334,6 +349,21 @@ func TestSendConnectionRequest(t *testing.T) {
 		holdAnswers(t, venue, "private/test-method")
 		assert.ErrorIs(t, ex.sendConnectionRequest(endedContext(t), conn, "private/test-method", nil, nil), context.Canceled, "sendConnectionRequest should stop at its context's end")
 	})
+
+	for _, tc := range []struct{ name, response string }{
+		{"no result in a response naming no method", `{"id":1,"code":0}`},
+		{"no result in a response naming another method", `{"id":1,"method":"private/cancel-order","code":0}`},
+		{"a null result in a response naming another method", `{"id":1,"method":"private/cancel-order","code":0,"result":null}`},
+	} {
+		t.Run("names the method requested for "+tc.name, func(t *testing.T) {
+			t.Parallel()
+			conn := newScriptedConnection(scriptedAnswer{responses: []string{tc.response}})
+			var result OrderIDResponse
+			err := newTestExchange(t).sendConnectionRequest(t.Context(), conn, "private/amend-order", nil, &result)
+			assert.ErrorIsf(t, err, common.ErrNoResponse, "sendConnectionRequest should report no response for %s", tc.name)
+			assert.EqualErrorf(t, err, common.ErrNoResponse.Error()+": private/amend-order", "sendConnectionRequest should name the method requested for %s", tc.name)
+		})
+	}
 }
 
 func TestWebsocketAuthenticate(t *testing.T) {

@@ -264,7 +264,7 @@ func (e *Exchange) wsAuthenticate(ctx context.Context, conn websocket.Connection
 	if err != nil {
 		return err
 	}
-	return decodeWebsocketResponse(data, nil)
+	return decodeWebsocketResponse(data, websocketMethodAuth, nil)
 }
 
 // SetCancelOnDisconnect has Crypto.com cancel the orders the trade connection placed if it disconnects
@@ -319,13 +319,14 @@ func (e *Exchange) sendConnectionRequest(ctx context.Context, conn websocket.Con
 	if err != nil {
 		return err
 	}
-	return decodeWebsocketResponse(data, result)
+	return decodeWebsocketResponse(data, method, result)
 }
 
-// decodeWebsocketResponse returns the error a websocket response reports, else decodes its result into result; a
-// response holding no result, or a null one where isList reports no list, errs when result is set, as the caller
-// expects one, while a null list is an empty one
-func decodeWebsocketResponse(data []byte, result any) error {
+// decodeWebsocketResponse returns the error a websocket response to a method's request reports, else decodes its result
+// into result; a response holding no result, or a null one where isList reports no list, errs naming the method when
+// result is set, as the caller expects one, while a null list is an empty one. The method is the request's, as a
+// response need not name it
+func decodeWebsocketResponse(data []byte, method string, result any) error {
 	var resp websocketResponse
 	if err := json.Unmarshal(data, &resp); err != nil {
 		return err
@@ -337,7 +338,7 @@ func decodeWebsocketResponse(data []byte, result any) error {
 		return nil
 	}
 	if len(resp.Result) == 0 || (string(resp.Result) == json.Null && !isList(result)) {
-		return fmt.Errorf("%w: %s", common.ErrNoResponse, resp.Method)
+		return fmt.Errorf("%w: %s", common.ErrNoResponse, method)
 	}
 	return json.Unmarshal(resp.Result, result)
 }

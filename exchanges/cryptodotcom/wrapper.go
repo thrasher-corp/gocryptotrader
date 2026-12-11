@@ -93,8 +93,10 @@ var (
 	errIsolatedPositionNotOpen   = errors.New("isolated position not open yet")
 	errInstrumentNotFound        = errors.New("instrument not found")
 	errNoMaximumLeverage         = errors.New("instrument has no maximum leverage")
+	errNoAccountLeverage         = errors.New("account has no leverage")
 	errOrderListOutcomeUnknown   = errors.New("order outcome unknown")
 	errTimeInForceNotSelectable  = errors.New("open orders cannot be selected by their time in force")
+	errOrderIDShared             = errors.New("order ID or client order ID shared")
 )
 
 // SetDefaults sets the basic defaults for Crypto.com
@@ -1500,7 +1502,7 @@ func (e *Exchange) WebsocketSubmitOrders(ctx context.Context, orders []*order.Su
 			e.trackListRefused(orders, requests, regular, err)
 			return responses, err
 		}
-		if err := listSubmitResponses(orders, regular, entries, responses); err != nil {
+		if err := listSubmitResponses(orders, requests, regular, entries, responses); err != nil {
 			return responses, err
 		}
 		e.trackListAnswered(orders, requests, regular, responses)
@@ -1516,7 +1518,7 @@ func (e *Exchange) WebsocketSubmitOrders(ctx context.Context, orders []*order.Su
 			e.trackListRefused(orders, requests, triggers, err)
 			return responses, err
 		}
-		if err := listSubmitResponses(orders, triggers, entries, responses); err != nil {
+		if err := listSubmitResponses(orders, requests, triggers, entries, responses); err != nil {
 			return responses, err
 		}
 		e.trackListAnswered(orders, requests, triggers, responses)
@@ -1557,9 +1559,10 @@ func (e *Exchange) trackListAnswered(orders []*order.Submit, requests []*orderRe
 
 // listSubmitResponses sets the submit responses of a list of orders, by their indexes in the submitted orders, from the
 // list's entries, which give each order's outcome by its index in the list. An order without an entry may have been
-// placed, so its outcome is unknown rather than rejected. An entry it cannot read leaves the list's responses unset,
-// rather than reporting rejected the orders whose entries it has not read
-func listSubmitResponses(orders []*order.Submit, list []int, entries []OrderListEntryResponse, responses []*order.SubmitResponse) error {
+// placed, so its outcome is unknown rather than rejected, and its response carries the client order ID its request
+// was sent with, generated for a margin order given none, by which it can be found. An entry it cannot read leaves
+// the list's responses unset, rather than reporting rejected the orders whose entries it has not read
+func listSubmitResponses(orders []*order.Submit, requests []*orderRequest, list []int, entries []OrderListEntryResponse, responses []*order.SubmitResponse) error {
 	listResponses := make([]*order.SubmitResponse, len(list))
 	for k, i := range list {
 		listResponses[k] = &order.SubmitResponse{
@@ -1568,7 +1571,7 @@ func listSubmitResponses(orders []*order.Submit, list []int, entries []OrderList
 			Side:            orders[i].Side,
 			Pair:            orders[i].Pair,
 			AssetType:       orders[i].AssetType,
-			ClientOrderID:   orders[i].ClientOrderID,
+			ClientOrderID:   requests[i].clientOrderID,
 			Status:          order.UnknownStatus,
 			SubmissionError: errOrderListOutcomeUnknown,
 		}
@@ -1865,28 +1868,36 @@ type orderCancel struct {
 // takes 10: trigger orders, when their type is given, go straight to the list the advanced order methods cancel, and
 // the orders the trading methods refuse to cancel for the order named join them there. An order of an asset the
 // exchange does not support, or of a type SubmitOrder does not place, is refused before any list is sent; an order may
-// leave out its asset or give asset.All, and leave out its type or give order.AnyType. A list whose request fails stops
-// the list after it, and the outcomes of the list sent before it are returned with the error
+// leave out its asset or give asset.All, and leave out its type or give order.AnyType. Each outcome is returned by its
+// order's order ID, or by its client order ID when it has none, so two orders returned by the same ID are refused
+// before any list is sent too: one order given twice, or an order ID that another order without an order ID gives as
+// its client order ID. A list whose request fails stops the list after it, and the outcomes of the list sent before it
+// are returned with the error
 func (e *Exchange) CancelBatchOrders(ctx context.Context, orders []order.Cancel) (*order.CancelBatchResponse, error) {
 	if err := checkOrderListLength(len(orders), min(maxOrderListLength, maxAdvancedOrderListLength)); err != nil {
 		return nil, err
 	}
 	cancels := make([]orderCancel, len(orders))
+	named := make(map[string]int, len(orders))
 	for i := range orders {
 		if orders[i].OrderID == "" && orders[i].ClientOrderID == "" {
 			return nil, fmt.Errorf("order %d: %w", i, order.ErrOrderIDNotSet)
 		}
+		cancels[i] = orderCancel{OrderID: orders[i].OrderID, ClientOrderID: orders[i].ClientOrderID}
+		id := cancels[i].cancelID()
+		if j, ok := named[id]; ok {
+			return nil, fmt.Errorf("orders %d and %d: %w: %s", j, i, errOrderIDShared, id)
+		}
+		named[id] = i
 		if a := orders[i].AssetType; a != asset.Empty && a != asset.All && !e.SupportsAsset(a) {
 			return nil, fmt.Errorf("order %d: %w: %s", i, asset.ErrNotSupported, a)
 		}
-		var trigger bool
 		if t := orders[i].Type; t != order.UnknownType && t != order.AnyType {
 			var err error
-			if _, trigger, err = orderTypeString(t); err != nil {
+			if _, cancels[i].Advanced, err = orderTypeString(t); err != nil {
 				return nil, fmt.Errorf("order %d: %w", i, err)
 			}
 		}
-		cancels[i] = orderCancel{OrderID: orders[i].OrderID, ClientOrderID: orders[i].ClientOrderID, Advanced: trigger}
 	}
 	status, err := e.cancelOrders(ctx, cancels)
 	return &order.CancelBatchResponse{Status: status}, err
@@ -2985,7 +2996,8 @@ func (e *Exchange) GetLeverage(ctx context.Context, a asset.Item, p currency.Pai
 }
 
 // crossMarginLeverage returns the leverage of an instrument's cross margin position, the lower of the account's
-// leverage and the instrument's maximum, as Crypto.com applies whichever is lower
+// leverage and the instrument's maximum, as Crypto.com applies whichever is lower; an account leverage that is not a
+// positive finite number is refused, so that the leverage returned is one
 func (e *Exchange) crossMarginLeverage(ctx context.Context, instrumentName string) (types.Number, error) {
 	settings, err := e.GetAccountSettings(ctx)
 	if err != nil {
@@ -2993,6 +3005,9 @@ func (e *Exchange) crossMarginLeverage(ctx context.Context, instrumentName strin
 	}
 	if len(settings) == 0 {
 		return 0, fmt.Errorf("%w: private/get-account-settings", common.ErrNoResponse)
+	}
+	if leverage := settings[0].Leverage.Float64(); leverage <= 0 || math.IsNaN(leverage) || math.IsInf(leverage, 0) {
+		return 0, fmt.Errorf("%w: %s", errNoAccountLeverage, settings[0].Leverage)
 	}
 	instruments, err := e.GetInstruments(ctx)
 	if err != nil {

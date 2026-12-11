@@ -2381,6 +2381,48 @@ func TestBareIntegerFields(t *testing.T) {
 	}
 }
 
+func TestOrderListEntryResponseUnmarshalJSON(t *testing.T) {
+	t.Parallel()
+	const insufficient = "INSUFFICIENT_AVAILABLE_BALANCE"
+	for _, tc := range []struct {
+		name, data string
+		exp        OrderListEntryResponse
+	}{
+		{"an acceptance", `{"index":1,"code":0}`, OrderListEntryResponse{Index: 1}},
+		{"a quoted acceptance", `{"code":"0","index":"0"}`, OrderListEntryResponse{}},
+		{"a created order's acceptance", `{"index":0,"code":0,"order_id":"6530219466236720401","client_oid":"c5"}`, OrderListEntryResponse{OrderID: "6530219466236720401", ClientOrderID: "c5"}},
+		{"a rejection", `{"index":2,"code":306,"message":"` + insufficient + `"}`, OrderListEntryResponse{Index: 2, Code: 306, Message: insufficient}},
+		{"a null entry", `null`, OrderListEntryResponse{Index: -1}},
+		{"an empty entry", `{}`, OrderListEntryResponse{Index: -1}},
+		{"an entry missing its code", `{"index":0}`, OrderListEntryResponse{Index: -1}},
+		{"an entry with a null code", `{"index":0,"code":null}`, OrderListEntryResponse{Index: -1}},
+		{"an entry missing its code beside an order ID", `{"index":0,"order_id":"41"}`, OrderListEntryResponse{Index: -1, OrderID: "41"}},
+		{"an entry with a null code beside an order ID", `{"index":0,"code":null,"order_id":"41"}`, OrderListEntryResponse{Index: -1, OrderID: "41"}},
+		{"an acceptance missing its index", `{"code":0,"order_id":"1"}`, OrderListEntryResponse{Index: -1, OrderID: "1"}},
+		{"an acceptance with a null index", `{"index":null,"code":0}`, OrderListEntryResponse{Index: -1}},
+		{"a rejection missing its index", `{"code":306,"message":"` + insufficient + `"}`, OrderListEntryResponse{Index: -1, Code: 306, Message: insufficient}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			// A reused entry keeps nothing of what it held
+			direct := OrderListEntryResponse{Index: 3, Code: 5, OrderID: "7", ClientOrderID: "c7", Message: "held"}
+			require.NoErrorf(t, direct.UnmarshalJSON([]byte(tc.data)), "UnmarshalJSON must not error for %s", tc.data)
+			assert.Equalf(t, tc.exp, direct, "UnmarshalJSON should decode %s", tc.data)
+			var list []OrderListEntryResponse
+			require.NoErrorf(t, json.Unmarshal([]byte("["+tc.data+"]"), &list), "Unmarshal must not error for a list of %s", tc.data)
+			assert.Equalf(t, []OrderListEntryResponse{tc.exp}, list, "Unmarshal should decode a list of %s", tc.data)
+		})
+	}
+	for _, data := range []string{`{"index":"x","code":0}`, `{"index":0,"code":true}`, `[]`, `"entry"`} {
+		t.Run("refuses "+data, func(t *testing.T) {
+			t.Parallel()
+			held := OrderListEntryResponse{Index: 3, Code: 5, OrderID: "7", ClientOrderID: "desk", Message: "previous refusal"}
+			assert.Errorf(t, held.UnmarshalJSON([]byte(data)), "UnmarshalJSON should refuse %s", data)
+			assert.Equalf(t, OrderListEntryResponse{Index: 3, Code: 5, OrderID: "7", ClientOrderID: "desk", Message: "previous refusal"}, held, "UnmarshalJSON should leave an entry unchanged refusing %s", data)
+		})
+	}
+}
+
 func TestNumericIDUnmarshalJSON(t *testing.T) { //nolint:tparallel // the cases run in order before the later calls of the same function
 	t.Parallel()
 	// The cases run in order before the later calls of the same function, so each also checks that a call keeps

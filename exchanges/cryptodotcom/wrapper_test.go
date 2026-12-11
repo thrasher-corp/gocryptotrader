@@ -3214,6 +3214,54 @@ func TestWebsocketSubmitOrders(t *testing.T) {
 				assert.Falsef(t, ex.isMarginOrder("", clientOrderID), "WebsocketSubmitOrders should stop tracking client order ID %q, which the answer omits, once order %s is placed", clientOrderID, orderID)
 			}
 		})
+		t.Run("an order given no client order ID and no outcome carries the one generated for it", func(t *testing.T) {
+			t.Parallel()
+			for _, tc := range []struct{ name, answer string }{
+				{"no entry", `[]`},
+				{"a null entry", `[null]`},
+				{"an empty entry", `[{}]`},
+				{"an entry missing its code", `[{"index":0}]`},
+				{"an entry missing its code beside an order ID", `[{"index":0,"order_id":"41"}]`},
+				{"an entry with a null code beside an order ID", `[{"index":0,"code":null,"order_id":"41"}]`},
+				{"an acceptance missing its index", `[{"code":0,"order_id":"41"}]`},
+				{"a rejection missing its index", `[{"code":306,"message":"INSUFFICIENT_AVAILABLE_BALANCE"}]`},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					t.Parallel()
+					ex, venue := newWebsocketTestExchange(t)
+					venue.respond("private/create-order-list", tc.answer)
+					venue.respond("private/advanced/create-order-list", tc.answer)
+					limit := &order.Submit{Exchange: ex.Name, Type: order.Limit, Side: order.Buy, Pair: testSpotPair, AssetType: asset.Margin, Price: 50000, Amount: 0.001}
+					trigger := &order.Submit{Exchange: ex.Name, Type: order.StopLimit, Side: order.Buy, Pair: testSpotPair, AssetType: asset.Margin, Price: 49000, TriggerPrice: 49500, Amount: 0.001}
+					got, err := ex.WebsocketSubmitOrders(t.Context(), []*order.Submit{limit, trigger})
+					require.NoErrorf(t, err, "WebsocketSubmitOrders must not error for an answer of %s", tc.name)
+					require.Lenf(t, got, 2, "WebsocketSubmitOrders must return a response for each order for an answer of %s", tc.name)
+					limitRequests := venue.received("private/create-order-list")
+					require.Len(t, limitRequests, 1, "WebsocketSubmitOrders must send the limit order in a list")
+					var sentLimits createOrderListParams
+					require.NoError(t, json.Unmarshal(limitRequests[0].Params, &sentLimits), "the limit order list's params must decode")
+					require.Len(t, sentLimits.OrderList, 1, "the limit order list must hold the limit order")
+					triggerRequests := venue.received("private/advanced/create-order-list")
+					require.Len(t, triggerRequests, 1, "WebsocketSubmitOrders must send the trigger order in a list")
+					var sentTriggers advancedOrderListParams[CreateAdvancedOrderRequest]
+					require.NoError(t, json.Unmarshal(triggerRequests[0].Params, &sentTriggers), "the trigger order list's params must decode")
+					require.Len(t, sentTriggers.OrderList, 1, "the trigger order list must hold the trigger order")
+					for i, clientOrderID := range []string{sentLimits.OrderList[0].ClientOrderID, sentTriggers.OrderList[0].ClientOrderID} {
+						require.NotEmptyf(t, clientOrderID, "margin order %d must be sent with a client order ID generated for it", i)
+						require.NotNilf(t, got[i], "WebsocketSubmitOrders must return a response for order %d for an answer of %s", i, tc.name)
+						assert.Equalf(t, order.UnknownStatus, got[i].Status, "WebsocketSubmitOrders should give order %d an unknown status for an answer of %s", i, tc.name)
+						assert.ErrorIsf(t, got[i].SubmissionError, errOrderListOutcomeUnknown, "WebsocketSubmitOrders should report order %d's outcome unknown for an answer of %s", i, tc.name)
+						assert.Equalf(t, clientOrderID, got[i].ClientOrderID, "WebsocketSubmitOrders should return the client order ID order %d was sent with for an answer of %s", i, tc.name)
+						assert.Emptyf(t, got[i].OrderID, "WebsocketSubmitOrders should return no order ID for order %d for an answer of %s", i, tc.name)
+						assert.Truef(t, ex.isMarginOrder("", clientOrderID), "WebsocketSubmitOrders should go on tracking order %d's client order ID for an answer of %s", i, tc.name)
+					}
+					assert.NotEqualf(t, sentLimits.OrderList[0].ClientOrderID, sentTriggers.OrderList[0].ClientOrderID, "WebsocketSubmitOrders should generate a client order ID for each margin order for an answer of %s", tc.name)
+					for i, o := range []*order.Submit{limit, trigger} {
+						assert.Emptyf(t, o.ClientOrderID, "WebsocketSubmitOrders should leave order %d's submission without a client order ID for an answer of %s", i, tc.name)
+					}
+				})
+			}
+		})
 		t.Run("missing acknowledgement leaves the outcome unknown", func(t *testing.T) {
 			t.Parallel()
 			ex, venue := newWebsocketTestExchange(t)
@@ -3595,27 +3643,56 @@ func TestWebsocketSubmitOrders(t *testing.T) {
 
 func TestListSubmitResponses(t *testing.T) {
 	t.Parallel()
+	sent := func(orders []*order.Submit) []*orderRequest {
+		requests := make([]*orderRequest, len(orders))
+		for i, s := range orders {
+			requests[i] = &orderRequest{clientOrderID: s.ClientOrderID}
+		}
+		return requests
+	}
 	orders := []*order.Submit{testSubmit(), testSubmit()}
 	responses := make([]*order.SubmitResponse, 2)
-	require.NoError(t, listSubmitResponses(orders, []int{1}, []OrderListEntryResponse{{Index: 3}}, responses), "listSubmitResponses must not error for an entry out of range")
+	require.NoError(t, listSubmitResponses(orders, sent(orders), []int{1}, []OrderListEntryResponse{{Index: 3}}, responses), "listSubmitResponses must not error for an entry out of range")
 	assert.Nil(t, responses[0], "listSubmitResponses should only set the responses of the list's orders")
 	assert.ErrorIs(t, responses[1].SubmissionError, errOrderListOutcomeUnknown, "listSubmitResponses should report an order without an entry as having an unknown outcome")
 	assert.Equal(t, order.UnknownStatus, responses[1].Status, "listSubmitResponses should give an order without an entry an unknown status")
 	t.Run("entries indexed at the list's length or below zero", func(t *testing.T) {
 		t.Parallel()
 		outside := make([]*order.SubmitResponse, 2)
-		require.NoError(t, listSubmitResponses([]*order.Submit{testSubmit(), testSubmit()}, []int{1}, []OrderListEntryResponse{{Index: 1, Code: 306}, {Index: -1, Code: 306}}, outside), "listSubmitResponses must not error for entries outside the list")
+		insideOrders := []*order.Submit{testSubmit(), testSubmit()}
+		require.NoError(t, listSubmitResponses(insideOrders, sent(insideOrders), []int{1}, []OrderListEntryResponse{{Index: 1, Code: 306}, {Index: -1, Code: 306}}, outside), "listSubmitResponses must not error for entries outside the list")
 		require.NotNil(t, outside[1], "listSubmitResponses must set the response of the list's order")
 		assert.Equal(t, order.UnknownStatus, outside[1].Status, "listSubmitResponses should ignore entries outside the list")
 	})
-	err := listSubmitResponses(orders, []int{0}, []OrderListEntryResponse{{Index: 0}}, responses)
+	t.Run("an order without an entry or rejected carries the client order ID it was sent with", func(t *testing.T) {
+		t.Parallel()
+		marginOrders := []*order.Submit{testSubmit(), testSubmit(), testSubmit()}
+		for _, s := range marginOrders {
+			s.Pair, s.AssetType, s.TimeInForce, s.ClientOrderID = testSpotPair, asset.Margin, order.GoodTillCancel, ""
+		}
+		requests := []*orderRequest{{clientOrderID: "generated_0"}, {clientOrderID: "generated_1"}, {clientOrderID: "generated_2"}}
+		got := make([]*order.SubmitResponse, 3)
+		// The rejection echoes another client order ID than the one sent, which is the one the order is found by
+		require.NoError(t, listSubmitResponses(marginOrders, requests, []int{2, 0}, []OrderListEntryResponse{{Index: 1, Code: 306, Message: "INSUFFICIENT_AVAILABLE_BALANCE", ClientOrderID: "echoed"}}, got), "listSubmitResponses must not error")
+		assert.Nil(t, got[1], "listSubmitResponses should only set the responses of the list's orders")
+		require.NotNil(t, got[2], "listSubmitResponses must set the response of the order without an entry")
+		assert.Equal(t, order.UnknownStatus, got[2].Status, "listSubmitResponses should give an order without an entry an unknown status")
+		assert.Equal(t, "generated_2", got[2].ClientOrderID, "listSubmitResponses should give an order without an entry the client order ID its request was sent with")
+		require.NotNil(t, got[0], "listSubmitResponses must set the response of the rejected order")
+		assert.Equal(t, order.Rejected, got[0].Status, "listSubmitResponses should report the order its entry rejects rejected")
+		assert.Equal(t, "generated_0", got[0].ClientOrderID, "listSubmitResponses should give a rejected order the client order ID its request was sent with")
+		for i, s := range marginOrders {
+			assert.Emptyf(t, s.ClientOrderID, "listSubmitResponses should leave order %d's submission without a client order ID", i)
+		}
+	})
+	err := listSubmitResponses(orders, sent(orders), []int{0}, []OrderListEntryResponse{{Index: 0}}, responses)
 	assert.ErrorIs(t, err, order.ErrOrderIDNotSet, "listSubmitResponses should refuse an accepted entry without an order ID")
 	assert.Nil(t, responses[0], "listSubmitResponses should leave a list's responses unset when it cannot read an entry")
 
 	// The orders after an entry it cannot read may have been placed, so none of the list is reported rejected
 	orders = []*order.Submit{testSubmit(), testSubmit(), testSubmit()}
 	responses = make([]*order.SubmitResponse, 3)
-	err = listSubmitResponses(orders, []int{0, 1, 2}, []OrderListEntryResponse{{Index: 0, OrderID: "100"}, {Index: 1}, {Index: 2, OrderID: "102"}}, responses)
+	err = listSubmitResponses(orders, sent(orders), []int{0, 1, 2}, []OrderListEntryResponse{{Index: 0, OrderID: "100"}, {Index: 1}, {Index: 2, OrderID: "102"}}, responses)
 	assert.ErrorIs(t, err, order.ErrOrderIDNotSet, "listSubmitResponses should refuse an accepted entry without an order ID among others")
 	assert.Equal(t, make([]*order.SubmitResponse, 3), responses, "listSubmitResponses should leave every response of a list unset when it cannot read one of its entries")
 }
@@ -4963,6 +5040,101 @@ func TestCancelBatchOrders(t *testing.T) {
 				assert.Empty(t, received(), "CancelBatchOrders should send no list of a batch it refuses")
 			})
 		}
+	}
+	for _, tc := range []struct {
+		name   string
+		orders []order.Cancel
+		err    string
+	}{
+		{"an order ID that a later order without one gives as its client order ID", []order.Cancel{{OrderID: "101"}, {ClientOrderID: "101", Type: order.Stop}}, "orders 0 and 1: order ID or client order ID shared: 101"},
+		{"the client order ID of an order without an order ID that a later order gives as its order ID", []order.Cancel{{ClientOrderID: "101"}, {OrderID: "1"}, {OrderID: "101"}}, "orders 0 and 2: order ID or client order ID shared: 101"},
+		{"an order ID beside a client order ID that an earlier order without an order ID gives as its client order ID", []order.Cancel{{ClientOrderID: "1"}, {OrderID: "2", ClientOrderID: "c"}, {OrderID: "1", ClientOrderID: "d"}}, "orders 0 and 2: order ID or client order ID shared: 1"},
+		{"an order twice", []order.Cancel{{OrderID: "1"}, {OrderID: "1"}}, "orders 0 and 1: order ID or client order ID shared: 1"},
+		{"an order twice as different types", []order.Cancel{{OrderID: "1", Type: order.Limit}, {OrderID: "1", Type: order.Stop}}, "orders 0 and 1: order ID or client order ID shared: 1"},
+		{"an order ID twice beside different client order IDs", []order.Cancel{{OrderID: "1", ClientOrderID: "a"}, {OrderID: "1", ClientOrderID: "b"}}, "orders 0 and 1: order ID or client order ID shared: 1"},
+		{"a client order ID twice", []order.Cancel{{ClientOrderID: "c"}, {ClientOrderID: "c", Type: order.Stop}}, "orders 0 and 1: order ID or client order ID shared: c"},
+		{"a client order ID twice on different assets", []order.Cancel{{ClientOrderID: "basket", AssetType: asset.Spot}, {ClientOrderID: "basket", AssetType: asset.Margin}}, "orders 0 and 1: order ID or client order ID shared: basket"},
+	} {
+		t.Run("refuses "+tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex, received := newRoutesServerExchange(t, map[string]testRoute{
+				"private/cancel-order-list":          acceptCancelList,
+				"private/advanced/cancel-order-list": acceptCancelList,
+			})
+			_, err := ex.CancelBatchOrders(t.Context(), tc.orders)
+			assert.ErrorIs(t, err, errOrderIDShared, "CancelBatchOrders should refuse orders whose outcomes would share an ID")
+			assert.EqualError(t, err, tc.err, "CancelBatchOrders should name the orders and the ID they share")
+			assert.Empty(t, received(), "CancelBatchOrders should send no list of a batch it refuses")
+		})
+	}
+	for _, tc := range []struct {
+		name, params string
+		orders       []order.Cancel
+		exp          map[string]string
+	}{
+		{
+			name:   "sends an order whose client order ID is a later order's order ID",
+			orders: []order.Cancel{{OrderID: "1", ClientOrderID: "2"}, {OrderID: "2"}},
+			params: `{"contingency_type":"LIST","order_list":[{"order_id":"1","client_oid":"2"},{"order_id":"2"}]}`,
+			exp:    map[string]string{"1": "PENDING_CANCEL", "2": "42901 TOO_MANY_REQUESTS"},
+		},
+		{
+			name:   "sends an order whose client order ID is an earlier order's order ID",
+			orders: []order.Cancel{{OrderID: "2"}, {OrderID: "1", ClientOrderID: "2"}},
+			params: `{"contingency_type":"LIST","order_list":[{"order_id":"2"},{"order_id":"1","client_oid":"2"}]}`,
+			exp:    map[string]string{"2": "PENDING_CANCEL", "1": "42901 TOO_MANY_REQUESTS"},
+		},
+		{
+			name:   "sends two orders by client order IDs that differ only in case",
+			orders: []order.Cancel{{ClientOrderID: "Desk-A"}, {ClientOrderID: "desk-a"}},
+			params: `{"contingency_type":"LIST","order_list":[{"client_oid":"Desk-A"},{"client_oid":"desk-a"}]}`,
+			exp:    map[string]string{"Desk-A": "PENDING_CANCEL", "desk-a": "42901 TOO_MANY_REQUESTS"},
+		},
+		{
+			name:   "sends two orders by client order IDs that differ only in a leading zero",
+			orders: []order.Cancel{{ClientOrderID: "01"}, {ClientOrderID: "1"}},
+			params: `{"contingency_type":"LIST","order_list":[{"client_oid":"01"},{"client_oid":"1"}]}`,
+			exp:    map[string]string{"01": "PENDING_CANCEL", "1": "42901 TOO_MANY_REQUESTS"},
+		},
+		{
+			name:   "sends two orders by their order IDs beside one client order ID",
+			orders: []order.Cancel{{OrderID: "101", ClientOrderID: "basket"}, {OrderID: "202", ClientOrderID: "basket"}},
+			params: `{"contingency_type":"LIST","order_list":[{"order_id":"101","client_oid":"basket"},{"order_id":"202","client_oid":"basket"}]}`,
+			exp:    map[string]string{"101": "PENDING_CANCEL", "202": "42901 TOO_MANY_REQUESTS"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex, received := newRoutesServerExchange(t, map[string]testRoute{
+				"private/cancel-order-list": testResult(`[{"code":0,"index":0},{"code":42901,"index":1,"message":"TOO_MANY_REQUESTS"}]`),
+			})
+			got, err := ex.CancelBatchOrders(t.Context(), tc.orders)
+			assert.NoError(t, err, "CancelBatchOrders should not error")
+			assert.Equal(t, &order.CancelBatchResponse{Status: tc.exp}, got, "CancelBatchOrders should return each order's outcome by its own ID")
+			assertJSONRequests(t, []testRequest{{Method: "private/cancel-order-list", Params: tc.params}}, received())
+		})
+	}
+	for _, tc := range []struct{ name, entry string }{
+		{"a null entry", `null`},
+		{"an empty entry", `{}`},
+		{"an entry missing its code", `{"index":0}`},
+		{"an acceptance missing its index", `{"code":0}`},
+	} {
+		t.Run("takes "+tc.name+" as no order's outcome", func(t *testing.T) {
+			t.Parallel()
+			ex, received := newRoutesServerExchange(t, map[string]testRoute{
+				"private/cancel-order-list":          testResult(`[` + tc.entry + `,{"code":0,"index":1}]`),
+				"private/advanced/cancel-order-list": testResult(`[` + tc.entry + `]`),
+			})
+			got, err := ex.CancelBatchOrders(t.Context(), []order.Cancel{{OrderID: "1"}, {OrderID: "2"}, {OrderID: "101", Type: order.Stop}})
+			require.NoErrorf(t, err, "CancelBatchOrders must not error for %s", tc.name)
+			exp := &order.CancelBatchResponse{Status: map[string]string{"1": "no result for the order", "2": "PENDING_CANCEL", "101": "no result for the order"}}
+			assert.Equalf(t, exp, got, "CancelBatchOrders should report no result for the order whose entry is %s", tc.name)
+			assertJSONRequests(t, []testRequest{
+				{Method: "private/cancel-order-list", Params: `{"contingency_type":"LIST","order_list":[{"order_id":"1"},{"order_id":"2"}]}`},
+				{Method: "private/advanced/cancel-order-list", Params: `{"order_list":[{"order_id":"101"}]}`},
+			}, received())
+		})
 	}
 	t.Run("cancels an order of an asset whose pairs are disabled", func(t *testing.T) {
 		t.Parallel()
@@ -6559,6 +6731,21 @@ func TestGetFuturesPositionSummary(t *testing.T) {
 			assert.Equal(t, &tc.exp, summary, "GetFuturesPositionSummary should take the account's margin from its USD balance alone")
 		})
 	}
+	for _, leverage := range []string{"NaN", "-5"} {
+		t.Run("a cross margin position refused for an account leverage of "+leverage, func(t *testing.T) {
+			t.Parallel()
+			routes := maps.Clone(cross)
+			routes["private/get-account-settings"] = testResult(`[{"leverage":"` + leverage + `"}]`)
+			leverageEx, _ := newRoutesServerExchange(t, routes)
+			var summary *futures.PositionSummary
+			var err error
+			require.NotPanicsf(t, func() {
+				summary, err = leverageEx.GetFuturesPositionSummary(t.Context(), &futures.PositionSummaryRequest{Asset: asset.PerpetualSwap, Pair: testPerpetualPair})
+			}, "GetFuturesPositionSummary must not panic for an account leverage of %s", leverage)
+			assert.ErrorIsf(t, err, errNoAccountLeverage, "GetFuturesPositionSummary should refuse an account leverage of %s", leverage)
+			assert.Nilf(t, summary, "GetFuturesPositionSummary should return no summary for an account leverage of %s", leverage)
+		})
+	}
 
 	isolated := maps.Clone(testPositionRoutes)
 	isolated["private/get-positions"] = testResult(`{"data":[{"quantity":"0.0002","open_pos_cost":"10.959000","open_position_pnl":"-0.003000","instrument_name":"BTCUSD-PERP","isolation_id":"19848526","isolation_type":"ISOLATED_MARGIN"}]}`)
@@ -7142,6 +7329,19 @@ func TestGetLeverage(t *testing.T) {
 		require.ErrorAs(t, err, &apiErr, "GetLeverage must return the catalogue's failure")
 		assert.Equal(t, &APIError{Code: 50001, Message: "INTERNAL_SERVER_ERROR"}, apiErr, "GetLeverage should return the catalogue's error")
 	})
+	for _, leverage := range []string{"NaN", "-5"} {
+		t.Run("refuses an account leverage of "+leverage, func(t *testing.T) {
+			t.Parallel()
+			exch, received := newRoutesServerExchange(t, map[string]testRoute{
+				"private/get-account-settings": testResult(`[{"leverage":"` + leverage + `"}]`),
+				"public/get-instruments":       testResult(`{"data":[{"symbol":"BTCUSD-PERP","inst_type":"PERPETUAL_SWAP","max_leverage":"20","tradable":true}]}`),
+			})
+			got, err := exch.GetLeverage(t.Context(), asset.PerpetualSwap, testPerpetualPair, margin.Multi, order.UnknownSide)
+			assert.ErrorIsf(t, err, errNoAccountLeverage, "GetLeverage should refuse an account leverage of %s", leverage)
+			assert.Zerof(t, got, "GetLeverage should return no leverage for an account leverage of %s", leverage)
+			assert.Lenf(t, received(), 1, "GetLeverage should not read the instruments after an account leverage of %s", leverage)
+		})
+	}
 	for name, mt := range map[string]margin.Type{"an unset": margin.Unset, "a cross": margin.Multi, "an isolated": margin.Isolated} {
 		t.Run("refuses an empty pair on "+name+" margin type before any request", func(t *testing.T) {
 			t.Parallel()
@@ -9518,6 +9718,7 @@ func TestCrossMarginLeverage(t *testing.T) {
 		{name: "the account's leverage at the instrument's maximum", settings: `[{"leverage":"20"}]`, instruments: btcPerpetual("20"), exp: 20},
 		{name: "the account's leverage above the instrument's maximum", settings: `[{"leverage":"50"}]`, instruments: btcPerpetual("20"), exp: 20},
 		{name: "the first of several settings", settings: `[{"leverage":"10"},{"leverage":"30"}]`, instruments: btcPerpetual("20"), exp: 10},
+		{name: "the first of several settings beside a later one without a leverage", settings: `[{"leverage":"10"},{}]`, instruments: btcPerpetual("20"), exp: 10},
 		{
 			name:        "the instrument among others",
 			settings:    `[{"leverage":"50"}]`,
@@ -9529,7 +9730,7 @@ func TestCrossMarginLeverage(t *testing.T) {
 			t.Parallel()
 			ex, received := newRoutesServerExchange(t, map[string]testRoute{"private/get-account-settings": testResult(tc.settings), "public/get-instruments": tc.instruments})
 			got, err := ex.crossMarginLeverage(t.Context(), "BTCUSD-PERP")
-			require.NoErrorf(t, err, "crossMarginLeverage must not error for %s", tc.name)
+			assert.NoErrorf(t, err, "crossMarginLeverage should not error for %s", tc.name)
 			assert.Equalf(t, tc.exp, got, "crossMarginLeverage should return the lower of the account's leverage and the instrument's maximum for %s", tc.name)
 			assert.Equalf(t, []testRequest{{Method: "private/get-account-settings", Params: `{}`}, {Method: "public/get-instruments"}}, received(), "crossMarginLeverage should read the account's settings and the instruments for %s", tc.name)
 		})
@@ -9565,6 +9766,28 @@ func TestCrossMarginLeverage(t *testing.T) {
 				assert.ErrorIsf(t, err, common.ErrNoResponse, "crossMarginLeverage should refuse %s of settings", tc.name)
 				assert.EqualErrorf(t, err, common.ErrNoResponse.Error()+": private/get-account-settings", "crossMarginLeverage should name the method that returned %s", tc.name)
 				assert.Lenf(t, received(), 1, "crossMarginLeverage should not read the instruments after %s of settings", tc.name)
+			})
+		}
+	})
+	t.Run("an account leverage that is not a positive finite number", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct{ name, settings, err string }{
+			{name: "missing", settings: `[{}]`, err: "account has no leverage: 0"},
+			{name: "null", settings: `[{"leverage":null}]`, err: "account has no leverage: 0"},
+			{name: "zero", settings: `[{"leverage":"0"}]`, err: "account has no leverage: 0"},
+			{name: "negative", settings: `[{"leverage":"-5"}]`, err: "account has no leverage: -5"},
+			{name: "not a number", settings: `[{"leverage":"NaN"}]`, err: "account has no leverage: NaN"},
+			{name: "infinite", settings: `[{"leverage":"Infinity"}]`, err: "account has no leverage: +Inf"},
+			{name: "negatively infinite", settings: `[{"leverage":"-Inf"}]`, err: "account has no leverage: -Inf"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				ex, received := newRoutesServerExchange(t, map[string]testRoute{"private/get-account-settings": testResult(tc.settings), "public/get-instruments": btcPerpetual("20")})
+				got, err := ex.crossMarginLeverage(t.Context(), "BTCUSD-PERP")
+				assert.ErrorIsf(t, err, errNoAccountLeverage, "crossMarginLeverage should refuse an account leverage %s", tc.name)
+				assert.EqualErrorf(t, err, tc.err, "crossMarginLeverage should name the account leverage %s", tc.name)
+				assert.Zerof(t, got, "crossMarginLeverage should return no leverage for an account leverage %s", tc.name)
+				assert.Lenf(t, received(), 1, "crossMarginLeverage should not read the instruments after an account leverage %s", tc.name)
 			})
 		}
 	})
