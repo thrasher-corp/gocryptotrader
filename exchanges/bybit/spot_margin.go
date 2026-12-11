@@ -401,3 +401,21 @@ func (e *Exchange) CancelSpotMarginFixedRateBorrowOrder(ctx context.Context, ord
 		"orderId": orderID,
 	}, nil, cancelSpotMarginFixedRateBorrowOrderEPL)
 }
+
+// GetSpotMarginTradeAutoRepay returns whether a coin a spot trade credits repays the coin's own flexible-rate borrowing
+// without conversion. It is separate from GetSpotMarginAutoRepayMode's scheduled repayment (Get Trade Auto Repay)
+func (e *Exchange) GetSpotMarginTradeAutoRepay(ctx context.Context) (*SpotMarginTradeAutoRepayResponse, error) {
+	var resp *SpotMarginTradeAutoRepayResponse
+	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/v5/spot-margin-trade/get-trade-auto-repay", nil, nil, &resp, getSpotMarginTradeAutoRepayEPL)
+}
+
+// SetSpotMarginTradeAutoRepay turns trade auto repayment on or off. Bybit saves the setting in isolated margin mode
+// too, but repays only in cross and portfolio margin modes (Set Trade Auto Repay)
+func (e *Exchange) SetSpotMarginTradeAutoRepay(ctx context.Context, autoRepay bool) (*SpotMarginTradeAutoRepayResponse, error) {
+	body := map[string]any{"autoRepay": "0"}
+	if autoRepay {
+		body["autoRepay"] = "1"
+	}
+	var resp *SpotMarginTradeAutoRepayResponse
+	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodPost, "/v5/spot-margin-trade/set-trade-auto-repay", nil, body, &resp, setSpotMarginTradeAutoRepayEPL)
+}

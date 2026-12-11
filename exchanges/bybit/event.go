@@ -3,17 +3,22 @@ package bybit
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strconv"
+	"time"
 
 	"github.com/thrasher-corp/gocryptotrader/common"
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
 )
 
-// errInvalidGrossPayoutRatio is returned when an event contract quote has no gross payout ratio
-var errInvalidGrossPayoutRatio = errors.New("gross payout ratio must be greater than zero")
+// Event trading errors
+var (
+	errInvalidGrossPayoutRatio = errors.New("gross payout ratio must be greater than zero")
+	errInvalidQuoteCancelAfter = errors.New("quote cancel-after duration must be zero or at least a millisecond")
+)
 
 // GetEventInstrumentsInfo returns event contract specifications (Event Trading: Get Instrument Info)
 func (e *Exchange) GetEventInstrumentsInfo(ctx context.Context, req *EventInstrumentsInfoRequest) (*EventInstrumentsInfoResponse, error) {
@@ -222,11 +227,19 @@ func (e *Exchange) SubmitEventQuote(ctx context.Context, req *SubmitEventQuoteRe
 	if req.Amount <= 0 {
 		return nil, order.ErrAmountIsInvalid
 	}
+	// Bybit reads a cancel-after of 0 ms as the instrument's longest validity, so a positive duration under a
+	// millisecond would leave the quote open longer than asked
+	if req.CancelAfter != 0 && req.CancelAfter < time.Millisecond {
+		return nil, fmt.Errorf("%w: %s", errInvalidQuoteCancelAfter, req.CancelAfter)
+	}
 	body := make(map[string]any)
 	body["symbol"] = req.Symbol
 	body["orderLinkId"] = req.OrderLinkID
 	body["grossPayoutRatio"] = strconv.FormatFloat(req.GrossPayoutRatio, 'f', -1, 64)
 	body["amount"] = strconv.FormatFloat(req.Amount, 'f', -1, 64)
+	if req.CancelAfter != 0 {
+		body["cancelAfterMs"] = req.CancelAfter.Milliseconds()
+	}
 	var resp *EventQuoteResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodPost, "/v5/event/quotes", nil, body, &resp, defaultEPL)
 }
@@ -246,4 +259,15 @@ func (e *Exchange) CancelEventQuote(ctx context.Context, orderID, orderLinkID st
 	}
 	var resp *EventQuoteResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodPost, "/v5/event/cancel", nil, body, &resp, defaultEPL)
+}
+
+// CancelAllEventQuotes cancels every active event contract quote for a symbol; only event contract market makers can
+// call it (Event Trading: Cancel All Quotes)
+func (e *Exchange) CancelAllEventQuotes(ctx context.Context, symbol string) (*CancelAllEventQuotesResponse, error) {
+	if symbol == "" {
+		return nil, errSymbolMissing
+	}
+	body := map[string]any{"symbol": symbol}
+	var resp *CancelAllEventQuotesResponse
+	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodPost, "/v5/event/cancel-all", nil, body, &resp, defaultEPL)
 }

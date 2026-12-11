@@ -4425,26 +4425,23 @@
       "retMsg": "ok",
       "result": {
        "result": {
-        "accountType": "eb_convert_uta",
-        "convertRate": "0.046765815395",
-        "createdAt": "1754528298061",
+        "accountType": "eb_convert_funding",
+        "convertRate": "0.0534882723991",
+        "createdAt": "1720071899995",
         "exchangeStatus": "success",
-        "exchangeTxId": "10414247553864074960678912",
-        "extInfo": {
-         "paramType": "opFrom",
-         "paramValue": "broker-id-001"
-        },
-        "fromAmount": "49.96",
-        "fromCoin": "PIRATE",
+        "exchangeTxId": "10100108106409343501030232064",
+        "extInfo": {},
+        "fromAmount": "0.1",
+        "fromCoin": "ETH",
         "fromCoinType": "crypto",
-        "toAmount": "2.3364201371342",
-        "toCoin": "USDT",
+        "toAmount": "0.00534882723991",
+        "toCoin": "BTC",
         "toCoinType": "crypto",
-        "userId": "100000001"
+        "userId": "XXXXX"
        }
       },
       "retExtInfo": {},
-      "time": 1758260135835
+      "time": 1720073660696
      },
      "queryString": "accountType=eb_convert_uta\u0026quoteTxId=10414247553864074960678912",
      "bodyParams": "",
@@ -6381,6 +6378,280 @@
     }
    ]
   },
+  "/v5/card/limit/get": {
+   "POST": [
+    {
+     "data": {
+      "retCode": 0,
+      "retMsg": "OK",
+      "result": {
+       "limitItems": [
+        {
+         "baseFiat": "USD",
+         "itemType": "SPENDING",
+         "singleAllowed": 2500,
+         "singleCustomLimit": null,
+         "dailyUsed": 1000,
+         "dailyAllowed": 5000,
+         "dailyCustomLimit": null,
+         "monthlyUsed": 5000,
+         "monthlyAllowed": 50000,
+         "monthlyCustomLimit": null,
+         "yearlyUsed": null,
+         "yearlyAllowed": null,
+         "lifeTimeUsed": null,
+         "lifeTimeAllowed": null
+        },
+        {
+         "baseFiat": "USD",
+         "itemType": "ATM_WITHDRAW",
+         "singleAllowed": 500,
+         "singleCustomLimit": null,
+         "dailyUsed": 200,
+         "dailyAllowed": 1000,
+         "dailyCustomLimit": null,
+         "monthlyUsed": 1000,
+         "monthlyAllowed": 10000,
+         "monthlyCustomLimit": null,
+         "yearlyUsed": null,
+         "yearlyAllowed": null,
+         "lifeTimeUsed": null,
+         "lifeTimeAllowed": null
+        },
+        {
+         "baseFiat": "USD",
+         "itemType": "5",
+         "singleAllowed": 300,
+         "singleCustomLimit": 150,
+         "dailyUsed": 0,
+         "dailyAllowed": 1000,
+         "dailyCustomLimit": 400.5,
+         "monthlyUsed": 120.25,
+         "monthlyAllowed": 5000,
+         "monthlyCustomLimit": 2000,
+         "yearlyUsed": 860.75,
+         "yearlyAllowed": 20000,
+         "lifeTimeUsed": 1860.75,
+         "lifeTimeAllowed": 100000
+        }
+       ]
+      },
+      "retExtInfo": {},
+      "time": 1672211918471
+     },
+     "queryString": "",
+     "bodyParams": "{\"cardId\":\"180585395564494848\"}",
+     "headers": {
+      "Content-Type": [
+       "application/json"
+      ]
+     }
+    }
+   ]
+  },
+  "/v5/card/list": {
+   "POST": [
+    {
+     "data": {
+      "retCode": 0,
+      "retMsg": "OK",
+      "result": {
+       "pageNo": 1,
+       "pageSize": 1,
+       "totalPage": 1,
+       "totalCount": 1,
+       "data": [
+        {
+         "cardId": "180585395564494848",
+         "cardProductCode": 1,
+         "productId": 4,
+         "cardHolderName": "TEST HOLDER",
+         "cardType": 1,
+         "maskedCardNumber": "539900******5497",
+         "pan6": "539900",
+         "pan4": "5497",
+         "cardExpireDate": "12/29",
+         "cardCurrency": "USD",
+         "status": 2,
+         "subStatus": 200,
+         "countryAlpha3": "AUS",
+         "cardActivateTime": 1672211918471,
+         "createTime": 1672211918471,
+         "allowOnlineTransaction": true,
+         "allowAtmWithdrawal": true,
+         "supportedCurrencyList": [
+          "USD"
+         ],
+         "shippingInfo": null,
+         "isGooglePayAvailable": false,
+         "isApplePayAvailable": false
+        }
+       ]
+      },
+      "retExtInfo": {},
+      "time": 1672211918471
+     },
+     "queryString": "",
+     "bodyParams": "{}",
+     "headers": {
+      "Content-Type": [
+       "application/json"
+      ]
+     }
+    },
+    {
+     "data": {
+      "retCode": 0,
+      "retMsg": "OK",
+      "result": {
+       "pageNo": 1,
+       "pageSize": 4,
+       "totalPage": 1,
+       "totalCount": 4,
+       "data": [
+        {
+         "cardId": "180585395564494848",
+         "cardProductCode": 1,
+         "productId": 4,
+         "cardHolderName": "TEST HOLDER",
+         "cardType": 1,
+         "maskedCardNumber": "539900******5497",
+         "pan6": "539900",
+         "pan4": "5497",
+         "cardExpireDate": "12/29",
+         "cardCurrency": "USD",
+         "status": 2,
+         "subStatus": 200,
+         "countryAlpha3": "AUS",
+         "cardActivateTime": 1672211918471,
+         "createTime": 1672211918471,
+         "allowOnlineTransaction": true,
+         "allowAtmWithdrawal": true,
+         "supportedCurrencyList": [
+          "USD"
+         ],
+         "shippingInfo": null,
+         "isGooglePayAvailable": false,
+         "isApplePayAvailable": false
+        },
+        {
+         "cardId": "180585395564494849",
+         "cardProductCode": 2,
+         "productId": 5,
+         "cardHolderName": "TEST HOLDER",
+         "cardType": 2,
+         "maskedCardNumber": "539900******6120",
+         "pan6": "539900",
+         "pan4": "6120",
+         "cardExpireDate": "03/28",
+         "cardCurrency": "EUR",
+         "status": 5,
+         "subStatus": 501,
+         "countryAlpha3": "AUS",
+         "cardActivateTime": 1672298318471,
+         "createTime": 1672211918000,
+         "allowOnlineTransaction": null,
+         "allowAtmWithdrawal": false,
+         "supportedCurrencyList": [
+          "EUR",
+          null
+         ],
+         "shippingInfo": {
+          "delvProvider": "DHL",
+          "trackingNo": "JD014600006281230000",
+          "shipmentTime": 1672225518471,
+          "shippingStatus": "DELIVERED",
+          "shippingStatusDetail": "Delivered to the cardholder",
+          "trackingUrl": "https://www.dhl.com/track?trackingNo=JD014600006281230000",
+          "allowToChangeAddress": false,
+          "deliverReminderCode": "R01"
+         },
+         "isGooglePayAvailable": true,
+         "isApplePayAvailable": true
+        },
+        {
+         "cardId": "180585395564494850",
+         "cardProductCode": 2,
+         "productId": 5,
+         "cardHolderName": "TEST HOLDER",
+         "cardType": 2,
+         "maskedCardNumber": "539900******7301",
+         "pan6": "539900",
+         "pan4": "7301",
+         "cardExpireDate": "06/30",
+         "cardCurrency": "GBP",
+         "status": 3,
+         "subStatus": 300,
+         "countryAlpha3": "AUS",
+         "cardActivateTime": 1672384718471,
+         "createTime": 1672298318000,
+         "allowOnlineTransaction": false,
+         "allowAtmWithdrawal": null,
+         "supportedCurrencyList": [
+          "GBP"
+         ],
+         "shippingInfo": {
+          "delvProvider": "",
+          "trackingNo": "",
+          "shipmentTime": null,
+          "shippingStatus": "",
+          "shippingStatusDetail": "",
+          "trackingUrl": "",
+          "allowToChangeAddress": null,
+          "deliverReminderCode": ""
+         },
+         "isGooglePayAvailable": false,
+         "isApplePayAvailable": false
+        },
+        {
+         "cardId": "180585395564494851",
+         "cardProductCode": 2,
+         "productId": 5,
+         "cardHolderName": "TEST HOLDER",
+         "cardType": 2,
+         "maskedCardNumber": "539900******8402",
+         "pan6": "539900",
+         "pan4": "8402",
+         "cardExpireDate": "09/31",
+         "cardCurrency": "USD",
+         "status": 1,
+         "subStatus": 100,
+         "countryAlpha3": "AUS",
+         "cardActivateTime": null,
+         "createTime": 1672427918000,
+         "allowOnlineTransaction": true,
+         "allowAtmWithdrawal": true,
+         "supportedCurrencyList": [
+          "USD"
+         ],
+         "shippingInfo": {
+          "delvProvider": "DHL",
+          "trackingNo": "JD014600006281230001",
+          "shipmentTime": 1672441118471,
+          "shippingStatus": "IN_TRANSIT",
+          "shippingStatusDetail": "On its way to the cardholder",
+          "trackingUrl": "https://www.dhl.com/track?trackingNo=JD014600006281230001",
+          "allowToChangeAddress": true,
+          "deliverReminderCode": ""
+         },
+         "isGooglePayAvailable": false,
+         "isApplePayAvailable": false
+        }
+       ]
+      },
+      "retExtInfo": {},
+      "time": 1672471118471
+     },
+     "queryString": "",
+     "bodyParams": "{\"includeFinalCards\":true}",
+     "headers": {
+      "Content-Type": [
+       "application/json"
+      ]
+     }
+    }
+   ]
+  },
   "/v5/card/reward/mall/item/list": {
    "POST": [
     {
@@ -6701,6 +6972,127 @@
       "time": 1672211918471
      },
      "queryString": "orderNo=ORD20230101001\u0026txnId=TXN20230101001",
+     "bodyParams": "",
+     "headers": {}
+    }
+   ]
+  },
+  "/v5/compliance/appeal/commit": {
+   "POST": [
+    {
+     "data": {
+      "retCode": 0,
+      "retMsg": "",
+      "result": {},
+      "retExtInfo": {},
+      "time": 1787053595200
+     },
+     "queryString": "",
+     "bodyParams": "{\"appealId\":\"01K599X8PGM0HYJCWFR6CSN3ZD\",\"decisionType\":0,\"itemsData\":[{\"documentCode\":\"OnchainAttachScreenshot\",\"resources\":[{\"resourceId\":\"1234567890\",\"fileType\":\"fiat-image\"}]},{\"documentCode\":\"OnchainWithdrawPurpose\",\"content\":\"investment\"},{\"documentCode\":\"OnchainTransactionDescription\",\"content\":\"Regular withdrawal to my personal cold wallet for long-term holding.\"}]}",
+     "headers": {
+      "Content-Type": [
+       "application/json"
+      ]
+     }
+    },
+    {
+     "data": {
+      "retCode": 0,
+      "retMsg": "",
+      "result": {},
+      "retExtInfo": {},
+      "time": 1787053595201
+     },
+     "queryString": "",
+     "bodyParams": "{\"appealId\":\"01K599X8PGM0HYJCWFR6CSN3ZD\",\"decisionType\":1,\"itemsData\":[{\"documentCode\":\"OnchainFundSource\",\"mulContent\":[\"salary\",\"other\"],\"detailContent\":\"Proceeds from the sale of a car\"}]}",
+     "headers": {
+      "Content-Type": [
+       "application/json"
+      ]
+     }
+    }
+   ]
+  },
+  "/v5/compliance/appeal/detail": {
+   "GET": [
+    {
+     "data": {
+      "retCode": 0,
+      "retMsg": "",
+      "result": {
+       "appealId": "01K599X8PGM0HYJCWFR6CSN3ZD",
+       "appealType": "TM_Onchain",
+       "status": "PENDING",
+       "createdAt": "1787053595",
+       "documents": [
+        {
+         "documentCode": "OnchainAttachScreenshot",
+         "styleBox": "UPLOAD",
+         "title": "Please upload screenshots of your withdrawal transaction"
+        },
+        {
+         "documentCode": "OnchainTransactionPurpose",
+         "styleBox": "SELECT",
+         "title": "Purpose of the transaction"
+        }
+       ],
+       "relatedOrder": [
+        {
+         "orderId": "1951463729150617344",
+         "amount": "1500 USDT",
+         "bizType": "WITHDRAW",
+         "paymentMethod": "On-chain",
+         "date": "2026-08-28 06:26:35",
+         "merchantName": "Example Merchant",
+         "goodsName": "Example Goods",
+         "requestId": "d54a802dfc364921a68684389a2c72bd"
+        }
+       ]
+      },
+      "retExtInfo": {},
+      "time": 1787053595200
+     },
+     "queryString": "appealId=01K599X8PGM0HYJCWFR6CSN3ZD",
+     "bodyParams": "",
+     "headers": {}
+    }
+   ]
+  },
+  "/v5/compliance/appeal/list": {
+   "GET": [
+    {
+     "data": {
+      "retCode": 0,
+      "retMsg": "",
+      "result": {
+       "total": "1",
+       "page": "1",
+       "pageSize": "20",
+       "cases": [
+        {
+         "appealId": "01K599X8PGM0HYJCWFR6CSN3ZD",
+         "appealType": "TM_Onchain",
+         "triggerType": "Auto-create-Initial",
+         "uid": "305461592",
+         "triggerUid": "100669644",
+         "createdAt": "1787053595",
+         "direction": "withdraw",
+         "accountRestriction": {
+          "ban": [
+           "Withdraw Ban",
+           "Trading Ban (Allow to Close Position)"
+          ],
+          "unban": []
+         },
+         "fundStatus": "Deposit Intercepted",
+         "resultStatus": "PENDING"
+        }
+       ]
+      },
+      "retExtInfo": {},
+      "time": 1787053595200
+     },
+     "queryString": "appealTypes=TM_Onchain\u0026page=1\u0026pageSize=20",
      "bodyParams": "",
      "headers": {}
     }
@@ -11639,20 +12031,20 @@
          "orderId": "550e8400-e29b-41d4-a716-446655440000",
          "orderLinkId": "my-stake-001",
          "orderType": "Stake",
-         "productId": "3",
+         "productId": 1001,
          "coin": "USDC",
-         "stakeAmount": "500",
+         "stakeAmount": "100",
          "status": "Success",
          "accountType": "FUND",
-         "createdTime": 1791072600,
-         "updatedTime": 1791076200,
-         "settledShares": "491.918"
+         "createdTime": 1710691200,
+         "updatedTime": 1710694800,
+         "settledShares": "97.560975"
         }
        ],
        "nextPageCursor": "eyJpZCI6MTIzNDU2fQ=="
       },
       "retExtInfo": {},
-      "time": 1791534104265
+      "time": 1710691200000
      },
      "queryString": "endTime=1791331200\u0026limit=20\u0026orderType=Stake\u0026productId=3\u0026startTime=1791072000",
      "bodyParams": "",
@@ -11715,7 +12107,7 @@
        "orderLinkId": "my-stake-001"
       },
       "retExtInfo": {},
-      "time": 1791534101265
+      "time": 1710691200000
      },
      "queryString": "",
      "bodyParams": "{\"accountType\":\"FUND\",\"coin\":\"USDC\",\"orderLinkId\":\"my-stake-001\",\"orderType\":\"Stake\",\"productId\":3,\"stakeAmount\":\"500\"}",
@@ -11755,15 +12147,15 @@
       "result": {
        "list": [
         {
-         "productId": "3",
+         "productId": 1001,
          "coin": "USDC",
-         "assetSymbol": "OPAL",
+         "assetSymbol": "IGBF",
          "effectiveShare": "100",
          "processingStakeAmount": "50",
          "processingRedeemShare": "10",
          "bonusEarned": "1.25",
-         "nav": "1.016426",
-         "holdAmount": "101.6426",
+         "nav": "1.025",
+         "holdAmount": "102.50",
          "duration": 0
         },
         {
@@ -11781,7 +12173,7 @@
        ]
       },
       "retExtInfo": {},
-      "time": 1791534103265
+      "time": 1710691200000
      },
      "queryString": "",
      "bodyParams": "",
@@ -12225,6 +12617,42 @@
      },
      "queryString": "",
      "bodyParams": "{\"orderLinkId\":\"event-gct-001\",\"orderId\":\"746a6c87-a6dd-4008-8889-37e694046681\"}",
+     "headers": {
+      "Content-Type": [
+       "application/json"
+      ]
+     }
+    }
+   ]
+  },
+  "/v5/event/cancel-all": {
+   "POST": [
+    {
+     "data": {
+      "retCode": 0,
+      "retMsg": "OK",
+      "result": {
+       "list": [
+        {
+         "orderId": "96fc8deb-6b65-4af6-8666-38bf7e96aaab",
+         "orderLinkId": "cjm1150"
+        },
+        {
+         "orderId": "3f5edf32-d94d-41cf-87ee-0b9a004a3de6",
+         "orderLinkId": "cjm1143"
+        },
+        {
+         "orderId": "69b32753-f232-49e5-8a08-296e644d91b2",
+         "orderLinkId": "cjm1145"
+        }
+       ],
+       "success": "1"
+      },
+      "retExtInfo": {},
+      "time": 1793762591450
+     },
+     "queryString": "",
+     "bodyParams": "{\"symbol\":\"ETHUSDT-6NOV26-2200-BELOW\"}",
      "headers": {
       "Content-Type": [
        "application/json"
@@ -12909,6 +13337,25 @@
      },
      "queryString": "",
      "bodyParams": "{\"symbol\":\"ETHUSDT-6NOV26-2200-BELOW\",\"orderLinkId\":\"event-gct-001\",\"grossPayoutRatio\":\"3.4907\",\"amount\":\"500\"}",
+     "headers": {
+      "Content-Type": [
+       "application/json"
+      ]
+     }
+    },
+    {
+     "data": {
+      "retCode": 0,
+      "retMsg": "OK",
+      "result": {
+       "orderLinkId": "event-gct-002",
+       "orderId": "2c1e8f4a-7b3d-4e6f-9a0b-5d8c7e6f1a2b"
+      },
+      "retExtInfo": {},
+      "time": 1672217377164
+     },
+     "queryString": "",
+     "bodyParams": "{\"symbol\":\"ETHUSDT-6NOV26-2200-BELOW\",\"orderLinkId\":\"event-gct-002\",\"grossPayoutRatio\":\"3.4907\",\"amount\":\"500\",\"cancelAfterMs\":5000}",
      "headers": {
       "Content-Type": [
        "application/json"
@@ -14377,6 +14824,53 @@
     }
    ]
   },
+  "/v5/file/get-file-upload-sign": {
+   "POST": [
+    {
+     "data": {
+      "retCode": 0,
+      "retMsg": "success",
+      "result": {
+       "resourceId": "f1e8a33e-67cb-4683-803f-bb61238e435c",
+       "urlSign": "https://testnet-pay-security-xxx.s3.ap-southeast-1.amazonaws.com/user/appeal/2026-09-07f1e8a33e-67cb-4683-803f-bb61238e435c.png?X-Amz-Algorithm=AWS4-HMAC-SHA256\u0026X-Amz-Credential=...\u0026X-Amz-Date=20260907T082401Z\u0026X-Amz-Expires=1800\u0026X-Amz-SignedHeaders=content-length%3Bcontent-md5%3Bcontent-type%3Bhost%3Bx-amz-acl\u0026x-id=PutObject\u0026X-Amz-Signature=..."
+      },
+      "retExtInfo": {},
+      "time": 1787053595200
+     },
+     "queryString": "",
+     "bodyParams": "{\"fileType\":\"fiat-image\",\"fileMd5\":\"2kKrf8GF2KJkDRtNGMDSXA==\",\"fileLen\":67,\"fileName\":\"test.png\",\"fileMimeType\":\"image/png\"}",
+     "headers": {
+      "Content-Type": [
+       "application/json"
+      ]
+     }
+    }
+   ]
+  },
+  "/v5/file/report-file-upload": {
+   "POST": [
+    {
+     "data": {
+      "retCode": 0,
+      "retMsg": "success",
+      "result": {
+       "shortTimeUrl": "https://fiat-ua-testnet.bycsi.com/user/appeal/2026-09-07f1e8a33e-67cb-4683-803f-bb61238e435c.png",
+       "sign": "exp=1788771243~hmac=a78b4bf589406d115a75a020f771870072023cbc30f651fe603d69711a437e22",
+       "encryptedContentMd5": "LcTyh50nY2jm/tBnZWpKug=="
+      },
+      "retExtInfo": {},
+      "time": 1787053595200
+     },
+     "queryString": "",
+     "bodyParams": "{\"resourceId\":\"f1e8a33e-67cb-4683-803f-bb61238e435c\"}",
+     "headers": {
+      "Content-Type": [
+       "application/json"
+      ]
+     }
+    }
+   ]
+  },
   "/v5/fmartingalebot/close": {
    "POST": [
     {
@@ -15461,6 +15955,95 @@
        "application/json"
       ]
      }
+    }
+   ]
+  },
+  "/v5/ins/connection-limit": {
+   "GET": [
+    {
+     "data": {
+      "retCode": 0,
+      "retMsg": "OK",
+      "result": [
+       {
+        "host": "SELF_USE",
+        "endpointDomain": "8ipum71s9p2t5m25.bybit-ws-tkyo.com",
+        "spot": {
+         "json": {
+          "max": 1500,
+          "current": 0
+         },
+         "sbe": {
+          "max": 1500,
+          "current": 0
+         }
+        },
+        "derivative": {
+         "json": {
+          "max": 3000,
+          "current": 0
+         },
+         "sbe": {
+          "max": 3000,
+          "current": 0
+         }
+        }
+       },
+       {
+        "host": "SELF_USE",
+        "endpointDomain": "primary-nggxtax0ux4uwvfu.bybit-ws-tkyo.com",
+        "spot": {
+         "json": {
+          "max": 1500,
+          "current": 5
+         },
+         "sbe": {
+          "max": 1500,
+          "current": 7
+         }
+        },
+        "derivative": {
+         "json": {
+          "max": 3000,
+          "current": 14
+         },
+         "sbe": {
+          "max": 3000,
+          "current": 15
+         }
+        }
+       },
+       {
+        "host": "SELF_USE",
+        "endpointDomain": "vgx0s429h1x03zkn.bybit-tkyo.com",
+        "spot": {
+         "json": {
+          "max": 1500,
+          "current": 0
+         },
+         "sbe": {
+          "max": 1500,
+          "current": 0
+         }
+        },
+        "derivative": {
+         "json": {
+          "max": 3000,
+          "current": 0
+         },
+         "sbe": {
+          "max": 3000,
+          "current": 0
+         }
+        }
+       }
+      ],
+      "retExtInfo": {},
+      "time": 1794457439807
+     },
+     "queryString": "",
+     "bodyParams": "",
+     "headers": {}
     }
    ]
   },
@@ -21463,11 +22046,12 @@
       "retCode": 0,
       "retMsg": "OK",
       "result": {
-       "timeSecond": "1791534103",
-       "timeNano": "1791534103963033914"
+       "timeSecond": "1796948954",
+       "timeNano": "1796948954132900692",
+       "timeMicro": "1796948954132900"
       },
       "retExtInfo": {},
-      "time": 1791534103963
+      "time": 1796948954132
      },
      "queryString": "",
      "bodyParams": "",
@@ -23189,7 +23773,7 @@
       "retExtInfo": {},
       "time": 1791885200000
      },
-     "queryString": "category=spot\u0026limit=50",
+     "queryString": "category=spot\u0026limit=50\u0026symbol=BTCUSDT",
      "bodyParams": "",
      "headers": {}
     },
@@ -23252,65 +23836,13 @@
          "extraFees": "",
          "rpiTakerAccess": false,
          "rpiMatchedQty": "0"
-        },
-        {
-         "orderId": "1321003749386327554",
-         "orderLinkId": "spot-test-03",
-         "blockTradeId": "",
-         "symbol": "MKRUSDT",
-         "price": "1300",
-         "qty": "0.1",
-         "side": "Buy",
-         "isLeverage": "0",
-         "positionIdx": 0,
-         "orderStatus": "Cancelled",
-         "cancelType": "CancelByAdmin",
-         "rejectReason": "EC_NoError",
-         "avgPrice": "0",
-         "leavesQty": "0",
-         "leavesValue": "0",
-         "cumExecQty": "0",
-         "cumExecValue": "0",
-         "cumExecFee": "0",
-         "timeInForce": "GTC",
-         "orderType": "Limit",
-         "stopOrderType": "",
-         "orderIv": "",
-         "marketUnit": "",
-         "triggerPrice": "0",
-         "takeProfit": "0",
-         "stopLoss": "0",
-         "tpslMode": "",
-         "ocoTriggerBy": "",
-         "tpLimitPrice": "0",
-         "slLimitPrice": "0",
-         "tpTriggerBy": "",
-         "slTriggerBy": "",
-         "triggerDirection": 0,
-         "triggerBy": "",
-         "lastPriceOnCreated": "",
-         "basePrice": "1359.5",
-         "reduceOnly": false,
-         "closeOnTrigger": false,
-         "placeType": "",
-         "smpType": "None",
-         "smpGroup": "0",
-         "smpOrderId": "",
-         "createdTime": "1684738650000",
-         "updatedTime": "1684738650000",
-         "cumFeeDetail": {},
-         "slippageToleranceType": "UNKNOWN",
-         "slippageTolerance": "",
-         "extraFees": "",
-         "rpiTakerAccess": false,
-         "rpiMatchedQty": "0"
         }
        ]
       },
       "retExtInfo": {},
       "time": 1791885200000
      },
-     "queryString": "category=spot\u0026cursor=page_args%253D1321003749386327570%2526symbol%253D1%2526\u0026limit=50",
+     "queryString": "category=spot\u0026cursor=page_args%253D1321003749386327570%2526symbol%253D1%2526\u0026limit=50\u0026symbol=BTCUSDT",
      "bodyParams": "",
      "headers": {}
     },
@@ -23524,7 +24056,7 @@
       "retExtInfo": {},
       "time": 1791885200000
      },
-     "queryString": "category=linear\u0026limit=50\u0026settleCoin=USDC",
+     "queryString": "category=linear\u0026limit=50\u0026symbol=ETHPERP",
      "bodyParams": "",
      "headers": {}
     },
@@ -23593,7 +24125,7 @@
       "retExtInfo": {},
       "time": 1791885200000
      },
-     "queryString": "category=inverse\u0026limit=50",
+     "queryString": "category=inverse\u0026limit=50\u0026symbol=ADAUSD",
      "bodyParams": "",
      "headers": {}
     },
@@ -23662,7 +24194,7 @@
       "retExtInfo": {},
       "time": 1791885200000
      },
-     "queryString": "category=option\u0026limit=50",
+     "queryString": "category=option\u0026limit=50\u0026symbol=BTC-26NOV24-92000-C",
      "bodyParams": "",
      "headers": {}
     },
@@ -23782,7 +24314,7 @@
       "retExtInfo": {},
       "time": 1791885200000
      },
-     "queryString": "category=linear\u0026limit=50\u0026orderStatus=Cancelled%2CRejected%2CDeactivated\u0026settleCoin=USDC",
+     "queryString": "category=linear\u0026limit=50\u0026orderStatus=Cancelled%2CRejected%2CDeactivated\u0026symbol=ETHPERP",
      "bodyParams": "",
      "headers": {}
     },
@@ -23798,7 +24330,7 @@
       "retExtInfo": {},
       "time": 1791885200000
      },
-     "queryString": "category=inverse\u0026limit=50\u0026orderStatus=Cancelled%2CRejected%2CDeactivated",
+     "queryString": "category=inverse\u0026limit=50\u0026orderStatus=Cancelled%2CRejected%2CDeactivated\u0026symbol=ADAUSD",
      "bodyParams": "",
      "headers": {}
     },
@@ -23814,7 +24346,7 @@
       "retExtInfo": {},
       "time": 1791885200000
      },
-     "queryString": "category=option\u0026limit=50\u0026orderStatus=Cancelled%2CRejected%2CDeactivated",
+     "queryString": "category=option\u0026limit=50\u0026orderStatus=Cancelled%2CRejected%2CDeactivated\u0026symbol=BTC-26NOV24-92000-C",
      "bodyParams": "",
      "headers": {}
     },
@@ -23831,6 +24363,214 @@
       "time": 1791885200000
      },
      "queryString": "category=option\u0026orderId=b551f227-7059-4fb5-a6a6-699c04dbd2f2\u0026orderStatus=Cancelled%2CRejected%2CDeactivated\u0026symbol=BTC-26NOV24-92000-C",
+     "bodyParams": "",
+     "headers": {}
+    },
+    {
+     "data": {
+      "retCode": 0,
+      "retMsg": "OK",
+      "result": {
+       "category": "spot",
+       "nextPageCursor": "page_args%3D1321003749386327570%26symbol%3D1%26",
+       "list": [
+        {
+         "orderId": "1321003749386327570",
+         "orderLinkId": "spot-test-05",
+         "blockTradeId": "",
+         "symbol": "BTCUSDT",
+         "price": "0",
+         "qty": "25",
+         "side": "Buy",
+         "isLeverage": "0",
+         "positionIdx": 0,
+         "orderStatus": "Filled",
+         "cancelType": "UNKNOWN",
+         "rejectReason": "EC_NoError",
+         "avgPrice": "26040.57",
+         "leavesQty": "0",
+         "leavesValue": "0",
+         "cumExecQty": "0.00096",
+         "cumExecValue": "24.9989472",
+         "cumExecFee": "0.00000096",
+         "timeInForce": "IOC",
+         "orderType": "Market",
+         "stopOrderType": "",
+         "orderIv": "",
+         "marketUnit": "quoteCoin",
+         "triggerPrice": "0",
+         "takeProfit": "0",
+         "stopLoss": "0",
+         "tpslMode": "",
+         "ocoTriggerBy": "",
+         "tpLimitPrice": "0",
+         "slLimitPrice": "0",
+         "tpTriggerBy": "",
+         "slTriggerBy": "",
+         "triggerDirection": 0,
+         "triggerBy": "",
+         "lastPriceOnCreated": "",
+         "basePrice": "26040.58",
+         "reduceOnly": false,
+         "closeOnTrigger": false,
+         "placeType": "",
+         "smpType": "None",
+         "smpGroup": "0",
+         "smpOrderId": "",
+         "createdTime": "1693087635000",
+         "updatedTime": "1693087635012",
+         "cumFeeDetail": {
+          "BTC": "0.00000096"
+         },
+         "slippageToleranceType": "UNKNOWN",
+         "slippageTolerance": "",
+         "extraFees": "",
+         "rpiTakerAccess": false,
+         "rpiMatchedQty": "0"
+        }
+       ]
+      },
+      "retExtInfo": {},
+      "time": 1791885200000
+     },
+     "queryString": "category=spot\u0026limit=50",
+     "bodyParams": "",
+     "headers": {}
+    },
+    {
+     "data": {
+      "retCode": 0,
+      "retMsg": "OK",
+      "result": {
+       "category": "spot",
+       "nextPageCursor": "",
+       "list": [
+        {
+         "orderId": "1321003749386327571",
+         "orderLinkId": "spot-test-06",
+         "blockTradeId": "",
+         "symbol": "BTCUSDT",
+         "price": "27000",
+         "qty": "0.01",
+         "side": "Sell",
+         "isLeverage": "0",
+         "positionIdx": 0,
+         "orderStatus": "Cancelled",
+         "cancelType": "CancelByUser",
+         "rejectReason": "EC_NoError",
+         "avgPrice": "0",
+         "leavesQty": "0",
+         "leavesValue": "0",
+         "cumExecQty": "0",
+         "cumExecValue": "0",
+         "cumExecFee": "0",
+         "timeInForce": "GTC",
+         "orderType": "Limit",
+         "stopOrderType": "",
+         "orderIv": "",
+         "marketUnit": "",
+         "triggerPrice": "0",
+         "takeProfit": "0",
+         "stopLoss": "0",
+         "tpslMode": "",
+         "ocoTriggerBy": "",
+         "tpLimitPrice": "0",
+         "slLimitPrice": "0",
+         "tpTriggerBy": "",
+         "slTriggerBy": "",
+         "triggerDirection": 0,
+         "triggerBy": "",
+         "lastPriceOnCreated": "",
+         "basePrice": "26040.58",
+         "reduceOnly": false,
+         "closeOnTrigger": false,
+         "placeType": "",
+         "smpType": "None",
+         "smpGroup": "0",
+         "smpOrderId": "",
+         "createdTime": "1693087700000",
+         "updatedTime": "1693091300000",
+         "cumFeeDetail": {},
+         "slippageToleranceType": "UNKNOWN",
+         "slippageTolerance": "",
+         "extraFees": "",
+         "rpiTakerAccess": false,
+         "rpiMatchedQty": "0"
+        },
+        {
+         "orderId": "1321003749386327554",
+         "orderLinkId": "spot-test-03",
+         "blockTradeId": "",
+         "symbol": "MKRUSDT",
+         "price": "1300",
+         "qty": "0.1",
+         "side": "Buy",
+         "isLeverage": "0",
+         "positionIdx": 0,
+         "orderStatus": "Cancelled",
+         "cancelType": "CancelByAdmin",
+         "rejectReason": "EC_NoError",
+         "avgPrice": "0",
+         "leavesQty": "0",
+         "leavesValue": "0",
+         "cumExecQty": "0",
+         "cumExecValue": "0",
+         "cumExecFee": "0",
+         "timeInForce": "GTC",
+         "orderType": "Limit",
+         "stopOrderType": "",
+         "orderIv": "",
+         "marketUnit": "",
+         "triggerPrice": "0",
+         "takeProfit": "0",
+         "stopLoss": "0",
+         "tpslMode": "",
+         "ocoTriggerBy": "",
+         "tpLimitPrice": "0",
+         "slLimitPrice": "0",
+         "tpTriggerBy": "",
+         "slTriggerBy": "",
+         "triggerDirection": 0,
+         "triggerBy": "",
+         "lastPriceOnCreated": "",
+         "basePrice": "1359.5",
+         "reduceOnly": false,
+         "closeOnTrigger": false,
+         "placeType": "",
+         "smpType": "None",
+         "smpGroup": "0",
+         "smpOrderId": "",
+         "createdTime": "1684738650000",
+         "updatedTime": "1684738650000",
+         "cumFeeDetail": {},
+         "slippageToleranceType": "UNKNOWN",
+         "slippageTolerance": "",
+         "extraFees": "",
+         "rpiTakerAccess": false,
+         "rpiMatchedQty": "0"
+        }
+       ]
+      },
+      "retExtInfo": {},
+      "time": 1791885200000
+     },
+     "queryString": "category=spot\u0026cursor=page_args%253D1321003749386327570%2526symbol%253D1%2526\u0026limit=50",
+     "bodyParams": "",
+     "headers": {}
+    },
+    {
+     "data": {
+      "retCode": 0,
+      "retMsg": "OK",
+      "result": {
+       "category": "spot",
+       "nextPageCursor": "",
+       "list": []
+      },
+      "retExtInfo": {},
+      "time": 1791885200000
+     },
+     "queryString": "category=spot\u0026limit=50\u0026orderStatus=Cancelled%2CRejected%2CDeactivated\u0026symbol=BTCUSDT",
      "bodyParams": "",
      "headers": {}
     }
@@ -27376,6 +28116,7 @@
          "execFee": "0.0001",
          "status": "Filled",
          "execId": "677ad344-6bb4-4ace-baca-128fcffcaca7",
+         "reduceOnly": false,
          "resultCode": 0,
          "resultMessage": "",
          "createdAt": 1697186522865,
@@ -27410,6 +28151,7 @@
          "execFee": "0",
          "status": "Rejected",
          "execId": "",
+         "reduceOnly": true,
          "resultCode": 110007,
          "resultMessage": "Insufficient available balance",
          "createdAt": 1788300000000,
@@ -27460,6 +28202,24 @@
      },
      "queryString": "",
      "bodyParams": "{\"fromUid\":\"100307601\",\"toUid\":\"592324\",\"list\":[{\"category\":\"linear\",\"symbol\":\"BTCUSDT\",\"price\":\"61800\",\"side\":\"Buy\",\"qty\":\"0.5\"},{\"category\":\"option\",\"symbol\":\"BTC-26NOV24-92000-C\",\"price\":\"3495\",\"side\":\"Sell\",\"qty\":\"0.3\"}]}",
+     "headers": {
+      "Content-Type": [
+       "application/json"
+      ]
+     }
+    },
+    {
+     "data": {
+      "retCode": 0,
+      "retMsg": "OK",
+      "result": {
+       "blockTradeId": "7d3c1a9e5b2f4e60a8c4d2b1f0e9a8c7",
+       "status": "Processing",
+       "rejectParty": ""
+      }
+     },
+     "queryString": "",
+     "bodyParams": "{\"fromUid\":\"100307601\",\"toUid\":\"592324\",\"list\":[{\"category\":\"linear\",\"symbol\":\"BTCUSDT\",\"price\":\"61800\",\"side\":\"Sell\",\"qty\":\"0.5\",\"reduceOnly\":true}]}",
      "headers": {
       "Content-Type": [
        "application/json"
@@ -30446,6 +31206,24 @@
     }
    ]
   },
+  "/v5/spot-margin-trade/get-trade-auto-repay": {
+   "GET": [
+    {
+     "data": {
+      "retCode": 0,
+      "retMsg": "success",
+      "result": {
+       "autoRepay": "1"
+      },
+      "retExtInfo": {},
+      "time": 1792117143000
+     },
+     "queryString": "",
+     "bodyParams": "",
+     "headers": {}
+    }
+   ]
+  },
   "/v5/spot-margin-trade/interest-rate-history": {
    "GET": [
     {
@@ -30725,6 +31503,46 @@
      },
      "queryString": "",
      "bodyParams": "{\"leverage\":\"3\",\"currency\":\"BTC\"}",
+     "headers": {
+      "Content-Type": [
+       "application/json"
+      ]
+     }
+    }
+   ]
+  },
+  "/v5/spot-margin-trade/set-trade-auto-repay": {
+   "POST": [
+    {
+     "data": {
+      "retCode": 0,
+      "retMsg": "success",
+      "result": {
+       "autoRepay": "1"
+      },
+      "retExtInfo": {},
+      "time": 1792117143000
+     },
+     "queryString": "",
+     "bodyParams": "{\"autoRepay\":\"1\"}",
+     "headers": {
+      "Content-Type": [
+       "application/json"
+      ]
+     }
+    },
+    {
+     "data": {
+      "retCode": 0,
+      "retMsg": "success",
+      "result": {
+       "autoRepay": "0"
+      },
+      "retExtInfo": {},
+      "time": 1792117143001
+     },
+     "queryString": "",
+     "bodyParams": "{\"autoRepay\":\"0\"}",
      "headers": {
       "Content-Type": [
        "application/json"

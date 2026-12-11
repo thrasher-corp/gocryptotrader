@@ -440,7 +440,7 @@ func TestGetAdvancedEarnProductQuote(t *testing.T) {
 				MaxInvestmentAmount: 9500,
 			},
 		}},
-		{name: AdvancedEarnCategoryDoubleWin, category: AdvancedEarnCategoryDoubleWin, productID: "45904", exp: &AdvancedEarnProductQuoteResponse{
+		{name: AdvancedEarnCategoryDoubleWin, category: AdvancedEarnCategoryDoubleWin, productID: doubleWinReplayProductID, exp: &AdvancedEarnProductQuoteResponse{
 			Category: "DoubleWin",
 			DoubleWin: &DoubleWinProductQuote{
 				Category:            "DoubleWin",
@@ -516,42 +516,63 @@ func TestGetAdvancedEarnProductQuote(t *testing.T) {
 	}
 }
 
-// advancedEarnTestProductID returns the product a test asks for: the fixture's product when mocked, and a listed BTC
-// product of the category when live, since Advanced Earn products expire. DoubleWin quotes need a fixed range product
+// advancedEarnTestProductID returns the product a test asks for: the fixture's product on replay, and a listed BTC
+// product of the category live or while recording, since Advanced Earn products expire. DoubleWin quotes need a fixed
+// range product that Bybit quotes. A recording passes over the fixture's product, which Bybit may still list, so it
+// cannot save Bybit's refusal or a new quote over the quote replay reads, and skips when the fixture's is the only listed
+// product it can use
 func advancedEarnTestProductID(t *testing.T, category, mockProductID string) string {
 	t.Helper()
-	if mockTests {
+	if sendsReplayInputs(e) {
 		return mockProductID
 	}
 	products, err := e.GetAdvancedEarnProductInfo(t.Context(), &AdvancedEarnProductInfoRequest{Category: category, Coin: currency.BTC})
 	require.NoError(t, err, "GetAdvancedEarnProductInfo must not error")
+	var listed []string
 	switch category {
 	case AdvancedEarnCategoryDualAssets:
-		require.NotEmpty(t, products.DualAssets, "GetAdvancedEarnProductInfo must return DualAssets products")
-		return products.DualAssets[0].ProductID
+		for i := range products.DualAssets {
+			listed = append(listed, products.DualAssets[i].ProductID)
+		}
 	case AdvancedEarnCategorySmartLeverage:
-		require.NotEmpty(t, products.SmartLeverage, "GetAdvancedEarnProductInfo must return SmartLeverage products")
-		return products.SmartLeverage[0].ProductID
+		for i := range products.SmartLeverage {
+			listed = append(listed, products.SmartLeverage[i].ProductID)
+		}
 	case AdvancedEarnCategoryDoubleWin:
 		for i := range products.DoubleWin {
-			if products.DoubleWin[i].IsRFQProduct {
-				continue
+			if !products.DoubleWin[i].IsRFQProduct {
+				listed = append(listed, products.DoubleWin[i].ProductID)
 			}
-			_, err := e.GetAdvancedEarnProductQuote(t.Context(), category, products.DoubleWin[i].ProductID)
-			// Bybit lists fixed range products whose quotes it refuses with 180007 Product not available. A type
-			// assertion, unlike errors.As, matches only that bare refusal, so any other error still fails
-			if apiErr, ok := err.(*APIError); ok && apiErr.Code == 180007 {
-				continue
-			}
-			require.NoErrorf(t, err, "GetAdvancedEarnProductQuote must not error for DoubleWin product %s", products.DoubleWin[i].ProductID)
-			return products.DoubleWin[i].ProductID
 		}
-		require.Fail(t, "GetAdvancedEarnProductInfo must return a quoted fixed range DoubleWin product")
 	case AdvancedEarnCategoryDiscountBuy:
-		require.NotEmpty(t, products.DiscountBuy, "GetAdvancedEarnProductInfo must return DiscountBuy products")
-		return products.DiscountBuy[0].ProductID
+		for i := range products.DiscountBuy {
+			listed = append(listed, products.DiscountBuy[i].ProductID)
+		}
+	default:
+		require.Failf(t, "unhandled category", "advancedEarnTestProductID must know category %s", category)
 	}
-	require.Failf(t, "unhandled category", "advancedEarnTestProductID must know category %s", category)
+	var passedOver bool
+	for _, productID := range listed {
+		if e.HTTPRecording && productID == mockProductID {
+			passedOver = true
+			continue
+		}
+		if category != AdvancedEarnCategoryDoubleWin {
+			return productID
+		}
+		_, err := e.GetAdvancedEarnProductQuote(t.Context(), category, productID)
+		// Bybit lists fixed range products whose quotes it refuses with 180007 Product not available. A type
+		// assertion, unlike errors.As, matches only that bare refusal, so any other error still fails
+		if apiErr, ok := err.(*APIError); ok && apiErr.Code == 180007 {
+			continue
+		}
+		require.NoErrorf(t, err, "GetAdvancedEarnProductQuote must not error for DoubleWin product %s", productID)
+		return productID
+	}
+	if passedOver {
+		t.Skipf("Bybit lists no %s product to quote but the fixture's, whose quote replay reads", category)
+	}
+	require.Failf(t, "no product", "GetAdvancedEarnProductInfo must return a %s product to quote", category)
 	return ""
 }
 
@@ -1445,8 +1466,12 @@ func TestGetDoubleWinCustomProductQuote(t *testing.T) {
 	req.UpperPrice = 70000
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
-	if !mockTests {
+	if !sendsReplayInputs(e) {
+		replayed := *req
 		req = liveDoubleWinCustomQuoteRequest(t)
+		if e.HTTPRecording && *req == replayed {
+			t.Skip("Bybit's prices give the quote request replay sends, whose reply a recording would replace")
+		}
 	}
 	result, err := e.GetDoubleWinCustomProductQuote(t.Context(), req)
 	require.NoError(t, err, "GetDoubleWinCustomProductQuote must not error")
@@ -1467,19 +1492,30 @@ func TestGetDoubleWinCustomProductQuote(t *testing.T) {
 	assert.Positive(t, result.Leverage.Float64(), "GetDoubleWinCustomProductQuote should quote a leverage")
 }
 
+// doubleWinReplayProductID is the fixed range DoubleWin product whose quote replay reads
+const doubleWinReplayProductID = "45904"
+
 // liveDoubleWinCustomQuoteRequest asks for a quote on a listed RFQ Double Win product, around the index price a fixed
-// range product's quote reports and within the RFQ product's allowed deviation
+// range product's quote reports and within the RFQ product's allowed deviation. A recording passes over the fixed range
+// product whose quote replay reads, and skips when that is the only fixed range product Bybit lists
 func liveDoubleWinCustomQuoteRequest(t *testing.T) *DoubleWinCustomQuoteRequest {
 	t.Helper()
 	products, err := e.GetAdvancedEarnProductInfo(t.Context(), &AdvancedEarnProductInfoRequest{Category: AdvancedEarnCategoryDoubleWin, Coin: currency.BTC})
 	require.NoError(t, err, "GetAdvancedEarnProductInfo must not error")
 	var fixed, rfq *DoubleWinProduct
+	var passedOver bool
 	for i := range products.DoubleWin {
-		if products.DoubleWin[i].IsRFQProduct {
+		switch {
+		case products.DoubleWin[i].IsRFQProduct:
 			rfq = &products.DoubleWin[i]
-		} else {
+		case e.HTTPRecording && products.DoubleWin[i].ProductID == doubleWinReplayProductID:
+			passedOver = true
+		default:
 			fixed = &products.DoubleWin[i]
 		}
+	}
+	if fixed == nil && passedOver {
+		t.Skip("Bybit lists no fixed range DoubleWin product to quote but the fixture's, whose quote replay reads")
 	}
 	require.NotNil(t, fixed, "GetAdvancedEarnProductInfo must return a fixed range DoubleWin product")
 	require.NotNil(t, rfq, "GetAdvancedEarnProductInfo must return an RFQ DoubleWin product")

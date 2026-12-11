@@ -15,7 +15,8 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
-// Event contracts of each type in the fixtures; they expire, so live tests look up a listed contract instead
+// Event contracts of each type in the fixtures. They expire, so live tests that need a listed contract look one up with
+// eventTestSymbol, and the other tests that take a contract send these
 const (
 	eventTestTargetSymbol = "ETHUSDT-6NOV26-2200-BELOW"
 	eventTestRangeSymbol  = "ETHUSDT-10OCT26-2580-2640-OUT"
@@ -30,15 +31,20 @@ var (
 	eventTestEnd   = time.UnixMilli(1791331200000)
 )
 
-// eventTestSymbol returns the fixtures' Target contract offline and a currently trading contract live
+// eventTestSymbol returns the fixtures' Target contract on replay, and a currently trading contract live or while
+// recording. A recording skips when that is the fixtures' contract, as it would save Bybit's replies over those replay
+// reads
 func eventTestSymbol(t *testing.T) string {
 	t.Helper()
-	if mockTests {
+	if sendsReplayInputs(e) {
 		return eventTestTargetSymbol
 	}
 	resp, err := e.GetEventInstrumentsInfo(t.Context(), &EventInstrumentsInfoRequest{Status: "Trading", Limit: 1})
 	require.NoError(t, err, "GetEventInstrumentsInfo must not error")
 	require.NotEmpty(t, resp.List, "GetEventInstrumentsInfo must return a trading event contract")
+	if e.HTTPRecording && resp.List[0].Symbol == eventTestTargetSymbol {
+		t.Skip("a recording for the fixtures' contract would save Bybit's replies over those replay reads")
+	}
 	return resp.List[0].Symbol
 }
 
@@ -179,8 +185,18 @@ func TestGetEventInstrumentsInfo(t *testing.T) {
 		require.NotEmpty(t, result.List, "GetEventInstrumentsInfo must return trading event contracts")
 	}
 
-	result, err = e.GetEventInstrumentsInfo(t.Context(), &EventInstrumentsInfoRequest{Symbol: eventTestSymbol(t), Cursor: "0%2C3"})
-	require.NoError(t, err, "GetEventInstrumentsInfo must not error for a symbol and cursor")
+	req := &EventInstrumentsInfoRequest{Symbol: eventTestSymbol(t)}
+	if sendsReplayInputs(e) {
+		// Bybit's cursors continue the listing that returned them, so only replay, whose lookup was recorded with the
+		// listing's cursor, sends one
+		req.Cursor = result.NextPageCursor
+	}
+	result, err = e.GetEventInstrumentsInfo(t.Context(), req)
+	require.NoError(t, err, "GetEventInstrumentsInfo must not error for a contract")
+	require.NotEmpty(t, result.List, "GetEventInstrumentsInfo must return the contract asked for")
+	for i := range result.List {
+		assert.Equalf(t, req.Symbol, result.List[i].Symbol, "GetEventInstrumentsInfo should return only the contract asked for, not entry %d's", i)
+	}
 	if mockTests && !e.HTTPRecording {
 		exp := &EventInstrumentsInfoResponse{
 			List: []EventInstrument{
@@ -295,6 +311,7 @@ func TestGetEventOrderHistory(t *testing.T) {
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetEventOrderHistory must reject a start time after the end time")
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+	skipWhileRecording(t, e)
 	result, err := e.GetEventOrderHistory(t.Context(), &EventOrderHistoryRequest{StartTime: eventTestStart, EndTime: eventTestEnd, Limit: 3, Cursor: eventTestCursor})
 	require.NoError(t, err, "GetEventOrderHistory must not error")
 	if mockTests && !e.HTTPRecording {
@@ -421,6 +438,7 @@ func TestGetEventActiveOrders(t *testing.T) {
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetEventActiveOrders must reject a nil request")
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+	skipWhileRecording(t, e)
 	result, err := e.GetEventActiveOrders(t.Context(), &EventActiveOrdersRequest{Limit: 3, Cursor: eventTestCursor})
 	require.NoError(t, err, "GetEventActiveOrders must not error")
 	if mockTests && !e.HTTPRecording {
@@ -527,6 +545,7 @@ func TestGetEventPositionInfo(t *testing.T) {
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetEventPositionInfo must reject a nil request")
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+	skipWhileRecording(t, e)
 	result, err := e.GetEventPositionInfo(t.Context(), &EventPositionInfoRequest{BaseCoin: currency.ETH, SettleCoin: currency.USDT, Limit: 2, Cursor: eventTestCursor})
 	require.NoError(t, err, "GetEventPositionInfo must not error")
 	if mockTests && !e.HTTPRecording {
@@ -601,6 +620,7 @@ func TestGetEventSettlementRecords(t *testing.T) {
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetEventSettlementRecords must reject a start time after the end time")
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+	skipWhileRecording(t, e)
 	result, err := e.GetEventSettlementRecords(t.Context(), &EventSettlementRecordsRequest{Symbol: eventTestTargetSymbol, StartTime: eventTestStart, EndTime: eventTestEnd, Limit: 1, Cursor: eventTestCursor})
 	require.NoError(t, err, "GetEventSettlementRecords must not error for a Target contract")
 	if mockTests && !e.HTTPRecording {
@@ -703,6 +723,7 @@ func TestGetEventTradeHistory(t *testing.T) {
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetEventTradeHistory must reject a start time after the end time")
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+	skipWhileRecording(t, e)
 	result, err := e.GetEventTradeHistory(t.Context(), &EventTradeHistoryRequest{Symbol: eventTestTargetSymbol, StartTime: eventTestStart, EndTime: eventTestEnd, Limit: 1, Cursor: eventTestCursor})
 	require.NoError(t, err, "GetEventTradeHistory must not error for a Target contract")
 	if mockTests && !e.HTTPRecording {
@@ -821,14 +842,57 @@ func TestSubmitEventQuote(t *testing.T) {
 	require.ErrorIs(t, err, errInvalidGrossPayoutRatio, "SubmitEventQuote must reject a zero gross payout ratio")
 	_, err = e.SubmitEventQuote(t.Context(), &SubmitEventQuoteRequest{Symbol: eventTestTargetSymbol, OrderLinkID: "event-gct-001", GrossPayoutRatio: 3.4907})
 	require.ErrorIs(t, err, order.ErrAmountIsInvalid, "SubmitEventQuote must reject a zero amount")
+	for _, cancelAfter := range []time.Duration{-time.Second, time.Millisecond - 1} {
+		_, err = e.SubmitEventQuote(t.Context(), &SubmitEventQuoteRequest{Symbol: eventTestTargetSymbol, OrderLinkID: "event-gct-001", GrossPayoutRatio: 3.4907, Amount: 500, CancelAfter: cancelAfter})
+		require.ErrorIsf(t, err, errInvalidQuoteCancelAfter, "SubmitEventQuote must reject a cancel-after of %s", cancelAfter)
+	}
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-	result, err := e.SubmitEventQuote(t.Context(), &SubmitEventQuoteRequest{Symbol: eventTestTargetSymbol, OrderLinkID: "event-gct-001", GrossPayoutRatio: 3.4907, Amount: 500})
-	require.NoError(t, err, "SubmitEventQuote must not error")
+	t.Run("fixture contract", func(t *testing.T) {
+		t.Parallel()
+		skipWhileRecording(t, e)
+		result, err := e.SubmitEventQuote(t.Context(), &SubmitEventQuoteRequest{Symbol: eventTestTargetSymbol, OrderLinkID: "event-gct-001", GrossPayoutRatio: 3.4907, Amount: 500})
+		require.NoError(t, err, "SubmitEventQuote must not error")
+		if mockTests && !e.HTTPRecording {
+			exp := &EventQuoteResponse{OrderLinkID: "event-gct-001", OrderID: "746a6c87-a6dd-4008-8889-37e694046681"}
+			assert.Equal(t, exp, result, "SubmitEventQuote should decode every field")
+		}
+	})
+
+	t.Run("cancelled after five seconds", func(t *testing.T) {
+		t.Parallel()
+		result, err := e.SubmitEventQuote(t.Context(), &SubmitEventQuoteRequest{Symbol: eventTestSymbol(t), OrderLinkID: "event-gct-002", GrossPayoutRatio: 3.4907, Amount: 500, CancelAfter: 5 * time.Second})
+		require.NoError(t, err, "SubmitEventQuote must not error")
+		if mockTests && !e.HTTPRecording {
+			exp := &EventQuoteResponse{OrderLinkID: "event-gct-002", OrderID: "2c1e8f4a-7b3d-4e6f-9a0b-5d8c7e6f1a2b"}
+			assert.Equal(t, exp, result, "SubmitEventQuote should send the cancel-after in milliseconds and decode every field")
+			return
+		}
+		assert.NotEmpty(t, result.OrderID, "SubmitEventQuote should return the order ID")
+	})
+}
+
+func TestCancelAllEventQuotes(t *testing.T) {
+	t.Parallel()
+	_, err := e.CancelAllEventQuotes(t.Context(), "")
+	require.ErrorIs(t, err, errSymbolMissing, "CancelAllEventQuotes must reject an empty symbol")
+
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+	result, err := e.CancelAllEventQuotes(t.Context(), eventTestSymbol(t))
+	require.NoError(t, err, "CancelAllEventQuotes must not error")
 	if mockTests && !e.HTTPRecording {
-		exp := &EventQuoteResponse{OrderLinkID: "event-gct-001", OrderID: "746a6c87-a6dd-4008-8889-37e694046681"}
-		assert.Equal(t, exp, result, "SubmitEventQuote should decode every field")
+		exp := &CancelAllEventQuotesResponse{
+			List: []EventQuoteResponse{
+				{OrderID: "96fc8deb-6b65-4af6-8666-38bf7e96aaab", OrderLinkID: "cjm1150"},
+				{OrderID: "3f5edf32-d94d-41cf-87ee-0b9a004a3de6", OrderLinkID: "cjm1143"},
+				{OrderID: "69b32753-f232-49e5-8a08-296e644d91b2", OrderLinkID: "cjm1145"},
+			},
+			Success: true,
+		}
+		assert.Equal(t, exp, result, "CancelAllEventQuotes should decode every field")
+		return
 	}
+	assert.True(t, result.Success.Bool(), "CancelAllEventQuotes should succeed")
 }
 
 func TestCancelEventQuote(t *testing.T) {
@@ -837,6 +901,7 @@ func TestCancelEventQuote(t *testing.T) {
 	require.ErrorIs(t, err, order.ErrOrderIDNotSet, "CancelEventQuote must reject a request without an order ID or order link ID")
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+	skipWhileRecording(t, e)
 	result, err := e.CancelEventQuote(t.Context(), eventTestOrderID, "event-gct-001")
 	require.NoError(t, err, "CancelEventQuote must not error")
 	if mockTests && !e.HTTPRecording {

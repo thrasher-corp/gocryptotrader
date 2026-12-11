@@ -74,6 +74,85 @@ type CardAssetRecord struct {
 	MerchantCategoryDescription string `json:"merchCategoryDesc"`
 }
 
+// CardListResponse holds the user's Bybit Cards, all on one page
+type CardListResponse struct {
+	PageNumber uint64       `json:"pageNo"`
+	PageSize   uint64       `json:"pageSize"`
+	TotalPages uint64       `json:"totalPage"`
+	TotalCount uint64       `json:"totalCount"`
+	Data       []CardDetail `json:"data"`
+}
+
+// CardDetail is a Bybit Card. Bybit may send null for any field but IsGooglePayAvailable and IsApplePayAvailable
+type CardDetail struct {
+	CardID string `json:"cardId"`
+	// CardProductCode and ProductID identify the card product together
+	CardProductCode uint64 `json:"cardProductCode"`
+	ProductID       uint64 `json:"productId"`
+	CardHolderName  string `json:"cardHolderName"`
+	// CardType is 1 for a virtual card or 2 for a physical card
+	CardType         uint64 `json:"cardType"`
+	MaskedCardNumber string `json:"maskedCardNumber"`
+	PAN6             string `json:"pan6"`
+	PAN4             string `json:"pan4"`
+	// CardExpireDate is in MM/yy format
+	CardExpireDate string        `json:"cardExpireDate"`
+	CardCurrency   currency.Code `json:"cardCurrency"`
+	// Status is 0 undefined, 1 inactive, 2 active, 3 frozen, 4 banned, 5 cancelled, 6 invalid or 7 created
+	Status uint64 `json:"status"`
+	// SubStatus is a code such as 200 active, 300 regular freeze, 501 cancelled by the user or 601 expired
+	SubStatus        uint64     `json:"subStatus"`
+	CountryAlpha3    string     `json:"countryAlpha3"`
+	CardActivateTime types.Time `json:"cardActivateTime"`
+	CreateTime       types.Time `json:"createTime"`
+	// AllowOnlineTransaction and AllowATMWithdrawal are nil when Bybit does not say, which is not the same as false
+	AllowOnlineTransaction *bool           `json:"allowOnlineTransaction"`
+	AllowATMWithdrawal     *bool           `json:"allowAtmWithdrawal"`
+	SupportedCurrencyList  []currency.Code `json:"supportedCurrencyList"`
+	// ShippingInfo is nil for a virtual card
+	ShippingInfo         *CardShippingInfo `json:"shippingInfo"`
+	IsGooglePayAvailable bool              `json:"isGooglePayAvailable"`
+	IsApplePayAvailable  bool              `json:"isApplePayAvailable"`
+}
+
+// CardShippingInfo describes a physical Bybit Card's delivery. Bybit may send null for any field
+type CardShippingInfo struct {
+	DeliveryProvider     string     `json:"delvProvider"`
+	TrackingNumber       string     `json:"trackingNo"`
+	ShipmentTime         types.Time `json:"shipmentTime"`
+	ShippingStatus       string     `json:"shippingStatus"`
+	ShippingStatusDetail string     `json:"shippingStatusDetail"`
+	TrackingURL          string     `json:"trackingUrl"`
+	// AllowToChangeAddress is nil when Bybit does not say, which is not the same as false
+	AllowToChangeAddress *bool  `json:"allowToChangeAddress"`
+	DeliverReminderCode  string `json:"deliverReminderCode"`
+}
+
+// CardLimitsResponse holds a Bybit Card's limits
+type CardLimitsResponse struct {
+	LimitItems []CardLimitItem `json:"limitItems"`
+}
+
+// CardLimitItem holds a kind of Bybit Card limit and its usage, in BaseFiat. A nil amount is one Bybit did not provide
+type CardLimitItem struct {
+	BaseFiat currency.Code `json:"baseFiat"`
+	// ItemType is SPENDING, ATM_WITHDRAW, or the code of another type, such as 3 for total cash, 4 for cash-like
+	// spending other than ordinary payments or 5 for QR Pay
+	ItemType           string   `json:"itemType"`
+	SingleAllowed      *float64 `json:"singleAllowed"`
+	SingleCustomLimit  *float64 `json:"singleCustomLimit"`
+	DailyUsed          *float64 `json:"dailyUsed"`
+	DailyAllowed       *float64 `json:"dailyAllowed"`
+	DailyCustomLimit   *float64 `json:"dailyCustomLimit"`
+	MonthlyUsed        *float64 `json:"monthlyUsed"`
+	MonthlyAllowed     *float64 `json:"monthlyAllowed"`
+	MonthlyCustomLimit *float64 `json:"monthlyCustomLimit"`
+	YearlyUsed         *float64 `json:"yearlyUsed"`
+	YearlyAllowed      *float64 `json:"yearlyAllowed"`
+	LifetimeUsed       *float64 `json:"lifeTimeUsed"`
+	LifetimeAllowed    *float64 `json:"lifeTimeAllowed"`
+}
+
 // CardPointBalanceResponse holds the card reward point balance
 type CardPointBalanceResponse struct {
 	AccountID string `json:"accountId"`

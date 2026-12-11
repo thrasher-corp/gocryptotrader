@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"text/template"
 	"time"
 	"unicode"
@@ -53,7 +52,7 @@ const (
 	unsubscribeOperation = "unsubscribe"
 	authOperation        = "auth"
 
-	// commandResponseType marks option replies, which echo no request ID and so are matched on it
+	// commandResponseType marks option replies, which echo no request ID and so are matched on the topics they list
 	commandResponseType = "COMMAND_RESP"
 
 	snapshotType = "snapshot"
@@ -72,13 +71,14 @@ const (
 	chanPriceLimit                      = "priceLimit"
 	chanAutoDeleveragingAlert           = "adlAlert"
 
-	chanPositions     = "position"
-	chanExecution     = "execution"
-	chanFastExecution = "execution.fast"
-	chanOrder         = "order"
-	chanWallet        = "wallet"
-	chanGreeks        = "greeks"
-	chanStrategy      = "strategy"
+	chanPositions        = "position"
+	chanExecution        = "execution"
+	chanFastExecution    = "execution.fast"
+	chanOrder            = "order"
+	chanWallet           = "wallet"
+	chanGreeks           = "greeks"
+	chanStrategy         = "strategy"
+	chanComplianceAppeal = "fiat.compliance.appeal"
 )
 
 var defaultSubscriptions = subscription.List{
@@ -108,10 +108,6 @@ var (
 	errNoStreamOrigin             = errors.New("websocket URL has no scheme and host")
 	errOrderbookDepthConflict     = errors.New("orderbook subscriptions of a symbol must share one depth")
 )
-
-// commandResponseMu lets one option request at a time wait for its reply, since the replies carry no request ID to tell
-// them apart
-var commandResponseMu sync.Mutex
 
 // streamOrigin returns the scheme and host of a websocket URL
 func streamOrigin(rawURL string) (string, error) {
@@ -268,8 +264,22 @@ func splitRejectedSubscriptions(batch subscription.List, message string) (reject
 }
 
 // sendCommandSubscriptions sends subscribe or unsubscribe requests for subs on the option stream, whose replies list the
-// topics applied and rejected, and records those sharing a topic another subscription holds without a request
+// topics applied and rejected, and records those sharing a topic another subscription holds without a request. The
+// exchange's option requests take turns, from deciding which topics to send until what their replies applied is
+// recorded, so none decides which topics are held before the request ahead of it has recorded its own. A request whose
+// context ends before its turn, or has ended by then, sends and records nothing
 func (e *Exchange) sendCommandSubscriptions(ctx context.Context, conn websocket.Connection, operation string, subs subscription.List) error {
+	e.optionRequestSlotOnce.Do(func() { e.optionRequestSlot = make(chan struct{}, 1) })
+	select {
+	case e.optionRequestSlot <- struct{}{}:
+	case <-ctx.Done():
+		return fmt.Errorf("%w: %s %s: %w", websocket.ErrSubscriptionFailure, operation, strings.Join(uniqueTopics(subs), ","), ctx.Err())
+	}
+	defer func() { <-e.optionRequestSlot }()
+	// A select with both cases ready picks either, so an ended context can still take a free slot
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("%w: %s %s: %w", websocket.ErrSubscriptionFailure, operation, strings.Join(uniqueTopics(subs), ","), err)
+	}
 	subs, marks, errs := e.shareTopics(conn, operation, subs)
 	defer e.keepHolders(marks)
 	for _, batch := range topicBatches(subs, subscriptionBatchSize) {
@@ -278,11 +288,15 @@ func (e *Exchange) sendCommandSubscriptions(ctx context.Context, conn websocket.
 	return errs
 }
 
+// sendCommandSubscriptionBatch sends an option subscribe or unsubscribe request and records what its reply applied.
+// Bybit's replies carry no request ID, so the request waits for the reply naming its topics. A request whose context
+// has ended, as it can between batches, sends nothing
 func (e *Exchange) sendCommandSubscriptionBatch(ctx context.Context, conn websocket.Connection, operation string, batch subscription.List) error {
 	req := &SubscriptionRequest{RequestID: e.MessageID(), Operation: operation, Arguments: uniqueTopics(batch)}
-	commandResponseMu.Lock()
-	respRaw, err := conn.SendMessageReturnResponse(ctx, wsSubscriptionEPL, commandResponseType, req)
-	commandResponseMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("%w: %s %s: %w", websocket.ErrSubscriptionFailure, operation, strings.Join(req.Arguments, ","), err)
+	}
+	respRaw, err := conn.SendMessageReturnResponse(ctx, wsSubscriptionEPL, commandSignature(req.Arguments), req)
 	if err != nil {
 		return fmt.Errorf("%w: %s %s: %w", websocket.ErrSubscriptionFailure, operation, strings.Join(req.Arguments, ","), err)
 	}
@@ -373,11 +387,12 @@ type bookDepth struct {
 // the first of them and unsubscribed with the last; resubscribing one of them sends nothing while another holds the
 // topic. Each subscription unsubscribed takes the holder it names, itself or an equal copy, off its topic, so
 // subscriptions unsubscribed together leave their topic to be unsubscribed, and a holder whose unsubscribe is sent is
-// marked leaving, so that a request made while it is in flight does not count it. Requests are not held back for one
-// another, so two subscribes of a topic sent at once can still both go out. Every orderbook depth of a symbol loads the
-// one book the symbol has, so a subscribe to a depth is refused while a connection to the stream holds another depth
-// of the symbol, even one being unsubscribed, which can fail, a request in flight asks for one, or an earlier
-// subscription in the request does
+// marked leaving, so that a request made while it is in flight does not count it. Option requests take turns from this
+// decision until their replies are recorded, but other requests are not held back for one another, so two subscribes of
+// a topic sent at once on another stream can still both go out. Every orderbook depth of a symbol loads the one book
+// the symbol has, so a subscribe to a depth is refused while a connection to the stream holds another depth of the
+// symbol, even one being unsubscribed, which can fail, a request in flight asks for one, or an earlier subscription in
+// the request does
 func (e *Exchange) shareTopics(conn websocket.Connection, operation string, subs subscription.List) (pending subscription.List, marks topicMarks, err error) {
 	e.topicMu.Lock()
 	defer e.topicMu.Unlock()
@@ -591,8 +606,16 @@ func (e *Exchange) handleNoTopicWebsocketResponse(ctx context.Context, conn webs
 	case resp == nil:
 		// A null frame answers no request, so it is relayed below as an unknown frame
 	case resp.Type == commandResponseType:
-		if !conn.IncomingWithData(commandResponseType, respRaw) && len(resp.Data.FailTopics) != 0 {
+		// A reply goes to the request for the topics it names, so a late reply to a request that gave up reaches no
+		// request for other topics. A reply naming no topics, such as a refusal of a whole request, could be a late reply
+		// too, so it answers no request
+		topics := slices.Concat(resp.Data.SuccessTopics, resp.Data.FailTopics)
+		switch {
+		case len(topics) != 0 && conn.IncomingWithData(commandSignature(topics), respRaw):
+		case len(resp.Data.FailTopics) != 0:
 			return fmt.Errorf("%w: %s rejected", websocket.ErrSubscriptionFailure, strings.Join(resp.Data.FailTopics, ","))
+		case !resp.Success:
+			return fmt.Errorf("%w: %s", websocket.ErrSubscriptionFailure, resp.ReturnMessage)
 		}
 		return nil
 	case resp.Operation == subscribeOperation, resp.Operation == unsubscribeOperation, resp.Operation == authOperation:

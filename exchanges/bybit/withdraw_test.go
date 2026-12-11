@@ -3,6 +3,8 @@ package bybit
 import (
 	"fmt"
 	"net/http"
+	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -234,9 +236,12 @@ func TestWithdrawCurrency(t *testing.T) {
 	_, err = e.WithdrawCurrency(t.Context(), arg)
 	require.ErrorIs(t, err, errMissingAccountType, "WithdrawCurrency must reject an empty account type")
 	arg.AccountType = "FUND"
-	arg.Questionnaire = &TravelRuleQuestionnaire{WalletType: 1}
+	arg.Questionnaire = &TravelRuleQuestionnaire{WalletType: new(uint64(1))}
 	_, err = e.WithdrawCurrency(t.Context(), arg)
 	require.ErrorIs(t, err, errLegalTypeRequired, "WithdrawCurrency must reject a questionnaire without a legal type")
+	arg.Questionnaire = &TravelRuleQuestionnaire{LegalType: "individual", FirstName: "Rahul", LastName: "Sharma"}
+	_, err = e.WithdrawCurrency(t.Context(), arg)
+	require.ErrorIs(t, err, errWalletTypeRequired, "WithdrawCurrency must reject a questionnaire without a wallet type")
 
 	// The timestamp guards against replays, so it goes in milliseconds and is the current time unless one is given
 	var sent map[string]any
@@ -256,13 +261,126 @@ func TestWithdrawCurrency(t *testing.T) {
 	require.NoError(t, err, "WithdrawCurrency must not error for a withdrawal with a timestamp")
 	assert.Equal(t, float64(given.UnixMilli()), sent["timestamp"], "WithdrawCurrency should send the timestamp it is given")
 
+	t.Run("Brazil questionnaires", func(t *testing.T) {
+		t.Parallel()
+		internal := &TravelRuleQuestionnaire{SameEconomicGroup: new(false), TransactionPurposeCategory: "giftDonation"}
+		for _, tc := range []struct {
+			name          string
+			chain         string
+			forceChain    uint64
+			questionnaire *TravelRuleQuestionnaire
+			exp           string
+			err           error
+		}{
+			{name: "internal transfer to a Bybit address", chain: "LTC", questionnaire: internal, exp: `{"sameEconomicGroup":"no","transactionPurposeCategory":"giftDonation"}`},
+			{name: "internal transfer to a UID", forceChain: 2, questionnaire: internal, exp: `{"sameEconomicGroup":"no","transactionPurposeCategory":"giftDonation"}`},
+			{name: "internal transfer forced on-chain", chain: "LTC", forceChain: 1, questionnaire: internal, err: errWalletTypeRequired},
+			{
+				name:       "internal transfer with a zero expiry date in another location forced on-chain",
+				chain:      "LTC",
+				forceChain: 1,
+				questionnaire: &TravelRuleQuestionnaire{
+					SameEconomicGroup:          new(false),
+					TransactionPurposeCategory: "giftDonation",
+					ProofOfIdentityExpiredDate: time.Time{}.In(time.FixedZone("BRT", -3*60*60)),
+				},
+				err: errWalletTypeRequired,
+			},
+			{
+				name:       "someone else's non-custodial wallet from 50,000 USD forced on-chain",
+				chain:      "LTC",
+				forceChain: 1,
+				questionnaire: &TravelRuleQuestionnaire{
+					WalletType:                 new(uint64(1)),
+					UnhostedWalletType:         new(uint64(1)),
+					LegalType:                  "individual",
+					FirstName:                  "Ana",
+					LastName:                   "Silva",
+					ProofOfIdentityType:        "CPF",
+					ProofOfIdentityNumber:      "00000000000",
+					SameEconomicGroup:          new(false),
+					TransactionPurposeCategory: "familyTransfers",
+					TransactionPurposeDetail:   "giftDonation",
+				},
+				exp: `{"walletType":1,"unhostWalletType":1,"legalType":"individual","firstName":"Ana","lastName":"Silva","poiType":"CPF","poiNumber":"00000000000",` +
+					`"sameEconomicGroup":"no","transactionPurposeCategory":"familyTransfers","transactionPurposeDetail":"giftDonation"}`,
+			},
+			{
+				name:       "company's custodial wallet from 50,000 USD forced on-chain",
+				chain:      "LTC",
+				forceChain: 1,
+				questionnaire: &TravelRuleQuestionnaire{
+					WalletType:                      new(uint64(0)),
+					VirtualAssetServiceProviderCode: "EXAMPLE_VASP",
+					LegalType:                       "company",
+					CompanyName:                     "Example Ltda.",
+					Country:                         "BRA",
+					ProofOfIdentityType:             "CNPJ",
+					ProofOfIdentityNumber:           "00000000000000",
+					SameEconomicGroup:               new(false),
+				},
+				exp: `{"walletType":0,"vaspCode":"EXAMPLE_VASP","legalType":"company","companyName":"Example Ltda.","country":"BRA","poiType":"CNPJ",` +
+					`"poiNumber":"00000000000000","sameEconomicGroup":"no"}`,
+			},
+			{
+				name:          "own non-custodial wallet forced on-chain",
+				chain:         "LTC",
+				forceChain:    1,
+				questionnaire: &TravelRuleQuestionnaire{WalletType: new(uint64(1)), UnhostedWalletType: new(uint64(0)), TransactionPurposeCategory: "servicesOrSalary"},
+				exp:           `{"transactionPurposeCategory":"servicesOrSalary","unhostWalletType":0,"walletType":1}`,
+			},
+			{
+				name:          "own non-custodial wallet named by the deposit field",
+				chain:         "LTC",
+				forceChain:    1,
+				questionnaire: &TravelRuleQuestionnaire{WalletType: new(uint64(1)), IsSelfWallet: new(true), TransactionPurposeCategory: "servicesOrSalary"},
+				err:           errLegalTypeRequired,
+			},
+			{
+				name:          "own non-custodial wallet with the economic group but no wallet type",
+				chain:         "LTC",
+				questionnaire: &TravelRuleQuestionnaire{UnhostedWalletType: new(uint64(0)), SameEconomicGroup: new(true), TransactionPurposeCategory: "ownAccountTransfer"},
+				err:           errWalletTypeRequired,
+			},
+			{
+				name:          "someone else's non-custodial wallet with the economic group but no wallet or legal type",
+				chain:         "LTC",
+				questionnaire: &TravelRuleQuestionnaire{UnhostedWalletType: new(uint64(1)), SameEconomicGroup: new(true), TransactionPurposeCategory: "cryptoTrade"},
+				err:           errLegalTypeRequired,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				ex, sent := newRequestCapture(t, `{"retCode":0,"retMsg":"success","result":{"id":"10196"},"retExtInfo":{},"time":1672196571239}`)
+				_, err := ex.WithdrawCurrency(t.Context(), &WithdrawalRequest{Coin: currency.LTC, Chain: tc.chain, Address: "234234234", Amount: 0.1, AccountType: "FUND", ForceChain: tc.forceChain, Questionnaire: tc.questionnaire})
+				if tc.err != nil {
+					require.ErrorIs(t, err, tc.err, "WithdrawCurrency must reject the questionnaire")
+					assert.Empty(t, sent(), "WithdrawCurrency should send nothing")
+					return
+				}
+				require.NoError(t, err, "WithdrawCurrency must not error")
+				bodies := sent()
+				require.Len(t, bodies, 1, "WithdrawCurrency must send one request")
+				questionnaire, ok := bodies[0]["questionnaire"].(string)
+				require.True(t, ok, "WithdrawCurrency must send the questionnaire as a string")
+				assert.JSONEq(t, tc.exp, questionnaire, "WithdrawCurrency should send the questionnaire")
+				forceChain, ok := bodies[0]["forceChain"]
+				if tc.forceChain == 0 {
+					assert.False(t, ok, "WithdrawCurrency should leave out the default forceChain")
+					return
+				}
+				assert.Equal(t, float64(tc.forceChain), forceChain, "WithdrawCurrency should send forceChain")
+			})
+		}
+	})
+
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	isSelfWallet := true
 	arg.Tag = "memo1"
 	arg.FeeType = 1
 	arg.RequestID = "test00001"
 	arg.Questionnaire = &TravelRuleQuestionnaire{
-		WalletType:                    1,
+		WalletType:                    new(uint64(1)),
 		LegalType:                     "individual",
 		IsSelfWallet:                  &isSelfWallet,
 		FirstName:                     "Ahmet",
@@ -305,29 +423,383 @@ func TestCancelWithdrawal(t *testing.T) {
 
 func TestTravelRuleQuestionnaireEncode(t *testing.T) {
 	t.Parallel()
-	_, err := (&TravelRuleQuestionnaire{FirstName: "Rahul"}).encode()
-	require.ErrorIs(t, err, errLegalTypeRequired, "encode must reject a questionnaire without a legal type")
+	// The Brazil cases follow Bybit's Questionnaire - Brazil page, and those that encode include each of its examples.
+	// Each runs for both endpoints, as encode tells them apart only by the field naming Brazil's own non-custodial wallet
+	for _, tc := range []struct {
+		name                      string
+		q                         *TravelRuleQuestionnaire
+		exp                       string
+		depositErr, withdrawalErr error
+	}{
+		{name: "no legal type", q: &TravelRuleQuestionnaire{FirstName: "Rahul"}, depositErr: errLegalTypeRequired, withdrawalErr: errLegalTypeRequired},
+		{name: "nothing set", q: &TravelRuleQuestionnaire{}, depositErr: errLegalTypeRequired, withdrawalErr: errLegalTypeRequired},
+		{name: "no wallet type", q: &TravelRuleQuestionnaire{LegalType: "individual", FirstName: "Rahul", LastName: "Sharma"}, depositErr: errWalletTypeRequired, withdrawalErr: errWalletTypeRequired},
+		{
+			name:          "Brazil withdrawal to the user's own non-custodial wallet without a wallet type",
+			q:             &TravelRuleQuestionnaire{UnhostedWalletType: new(uint64(0)), TransactionPurposeCategory: "servicesOrSalary"},
+			depositErr:    errLegalTypeRequired,
+			withdrawalErr: errWalletTypeRequired,
+		},
+		{
+			name:          "Brazil deposit from the user's own non-custodial wallet without a wallet type",
+			q:             &TravelRuleQuestionnaire{IsSelfWallet: new(true), TransactionPurposeCategory: "servicesOrSalary"},
+			depositErr:    errWalletTypeRequired,
+			withdrawalErr: errLegalTypeRequired,
+		},
+		{
+			name:          "Brazil custodial wallet without a legal type",
+			q:             &TravelRuleQuestionnaire{WalletType: new(uint64(0)), VirtualAssetServiceProviderCode: "EXAMPLE_VASP", TransactionPurposeCategory: "cryptoTrade"},
+			depositErr:    errLegalTypeRequired,
+			withdrawalErr: errLegalTypeRequired,
+		},
+		{
+			name:          "Brazil custodial wallet answering both ownership fields without a legal type",
+			q:             &TravelRuleQuestionnaire{WalletType: new(uint64(0)), IsSelfWallet: new(true), UnhostedWalletType: new(uint64(0)), TransactionPurposeCategory: "cryptoTrade"},
+			depositErr:    errLegalTypeRequired,
+			withdrawalErr: errLegalTypeRequired,
+		},
+		{
+			name:          "Brazil custodial wallet answering the economic group without a legal type",
+			q:             &TravelRuleQuestionnaire{WalletType: new(uint64(0)), SameEconomicGroup: new(false), TransactionPurposeCategory: "cryptoTrade"},
+			depositErr:    errLegalTypeRequired,
+			withdrawalErr: errLegalTypeRequired,
+		},
+		{
+			name:          "Brazil withdrawal to someone else's non-custodial wallet without a legal type",
+			q:             &TravelRuleQuestionnaire{WalletType: new(uint64(1)), UnhostedWalletType: new(uint64(1)), TransactionPurposeCategory: "giftDonation"},
+			depositErr:    errLegalTypeRequired,
+			withdrawalErr: errLegalTypeRequired,
+		},
+		{
+			name:          "Brazil deposit from someone else's non-custodial wallet without a legal type",
+			q:             &TravelRuleQuestionnaire{WalletType: new(uint64(1)), IsSelfWallet: new(false), TransactionPurposeCategory: "giftDonation"},
+			depositErr:    errLegalTypeRequired,
+			withdrawalErr: errLegalTypeRequired,
+		},
+		{
+			name:          "Brazil non-custodial wallet the user's own by isSelfWallet and someone else's by unhostWalletType",
+			q:             &TravelRuleQuestionnaire{WalletType: new(uint64(1)), IsSelfWallet: new(true), UnhostedWalletType: new(uint64(1)), TransactionPurposeCategory: "giftDonation"},
+			exp:           `{"isSelfWallet":true,"transactionPurposeCategory":"giftDonation","unhostWalletType":1,"walletType":1}`,
+			withdrawalErr: errLegalTypeRequired,
+		},
+		{
+			name:       "Brazil non-custodial wallet the user's own by unhostWalletType and someone else's by isSelfWallet",
+			q:          &TravelRuleQuestionnaire{WalletType: new(uint64(1)), IsSelfWallet: new(false), UnhostedWalletType: new(uint64(0)), TransactionPurposeCategory: "giftDonation"},
+			exp:        `{"isSelfWallet":false,"transactionPurposeCategory":"giftDonation","unhostWalletType":0,"walletType":1}`,
+			depositErr: errLegalTypeRequired,
+		},
+		{name: "own non-custodial wallet in another zone without a legal type", q: &TravelRuleQuestionnaire{WalletType: new(uint64(1)), IsSelfWallet: new(true)}, depositErr: errLegalTypeRequired, withdrawalErr: errLegalTypeRequired},
+		{
+			name:          "own non-custodial wallet by unhostWalletType in another zone without a legal type",
+			q:             &TravelRuleQuestionnaire{WalletType: new(uint64(1)), UnhostedWalletType: new(uint64(0))},
+			depositErr:    errLegalTypeRequired,
+			withdrawalErr: errLegalTypeRequired,
+		},
+		{name: "economic group answer alone", q: &TravelRuleQuestionnaire{SameEconomicGroup: new(false)}, depositErr: errLegalTypeRequired, withdrawalErr: errLegalTypeRequired},
+		{name: "Brazil purpose category alone", q: &TravelRuleQuestionnaire{TransactionPurposeCategory: "giftDonation"}, depositErr: errLegalTypeRequired, withdrawalErr: errLegalTypeRequired},
+		{
+			name:          "Brazil on-chain company from 50,000 USD without a wallet type",
+			q:             &TravelRuleQuestionnaire{LegalType: "company", CompanyName: "Example Ltda.", SameEconomicGroup: new(false), TransactionPurposeCategory: "cryptoTrade"},
+			depositErr:    errWalletTypeRequired,
+			withdrawalErr: errWalletTypeRequired,
+		},
+		{
+			name:          "Brazil deposit from someone else's non-custodial wallet with the economic group but no wallet or legal type",
+			q:             &TravelRuleQuestionnaire{IsSelfWallet: new(false), SameEconomicGroup: new(true), TransactionPurposeCategory: "cryptoTrade"},
+			depositErr:    errLegalTypeRequired,
+			withdrawalErr: errLegalTypeRequired,
+		},
+		{
+			name:          "Brazil withdrawal to someone else's non-custodial wallet with the economic group but no wallet or legal type",
+			q:             &TravelRuleQuestionnaire{UnhostedWalletType: new(uint64(1)), SameEconomicGroup: new(true), TransactionPurposeCategory: "cryptoTrade"},
+			depositErr:    errLegalTypeRequired,
+			withdrawalErr: errLegalTypeRequired,
+		},
+		{
+			name:          "Brazil deposit from the user's own non-custodial wallet with the economic group but no wallet type",
+			q:             &TravelRuleQuestionnaire{IsSelfWallet: new(true), SameEconomicGroup: new(false), TransactionPurposeCategory: "ownAccountTransfer"},
+			depositErr:    errWalletTypeRequired,
+			withdrawalErr: errLegalTypeRequired,
+		},
+		{
+			name:          "Brazil withdrawal to the user's own non-custodial wallet with the economic group but no wallet type",
+			q:             &TravelRuleQuestionnaire{UnhostedWalletType: new(uint64(0)), SameEconomicGroup: new(false), TransactionPurposeCategory: "ownAccountTransfer"},
+			depositErr:    errLegalTypeRequired,
+			withdrawalErr: errWalletTypeRequired,
+		},
+		{
+			name:          "Brazil custodial wallet's VASP code with the economic group but no wallet or legal type",
+			q:             &TravelRuleQuestionnaire{VirtualAssetServiceProviderCode: "EXAMPLE_VASP", SameEconomicGroup: new(false), TransactionPurposeCategory: "cryptoTrade"},
+			depositErr:    errLegalTypeRequired,
+			withdrawalErr: errLegalTypeRequired,
+		},
+		{
+			name:          "Brazil undocumented wallet type answering both ownership fields without a legal type",
+			q:             &TravelRuleQuestionnaire{WalletType: new(uint64(2)), IsSelfWallet: new(true), UnhostedWalletType: new(uint64(0)), TransactionPurposeCategory: "ownAccountTransfer"},
+			depositErr:    errLegalTypeRequired,
+			withdrawalErr: errLegalTypeRequired,
+		},
+		{
+			name: "every field of the other zones",
+			q: &TravelRuleQuestionnaire{
+				WalletType:                      new(uint64(0)),
+				LegalType:                       "company",
+				VirtualAssetServiceProviderCode: "EXAMPLE_VASP",
+				IsSelfWallet:                    new(false),
+				FirstName:                       "John",
+				LastName:                        "Smith",
+				CompanyName:                     "Example LLC",
+				TransactionPurpose:              "Settlement of an invoice for services",
+				ProofOfIdentityType:             "OTHER",
+				ProofOfIdentityNumber:           "BIN1234567890",
+				ProofOfIdentityIssuingCountry:   "KAZ",
+				ProofOfIdentityExpiredDate:      time.Date(2099, time.December, 31, 0, 0, 0, 0, time.UTC),
+				RepresentativeFirstName:         "Min-jun",
+				RepresentativeLastName:          "Kim",
+			},
+			exp: `{"companyName":"Example LLC","firstName":"John","isSelfWallet":false,"lastName":"Smith","legalType":"company",` +
+				`"poiExpiredDate":"2099-12-31","poiIssuingCountry":"KAZ","poiNumber":"BIN1234567890","poiType":"OTHER",` +
+				`"representativeFirstName":"Min-jun","representativeLastName":"Kim","transactionPurpose":"Settlement of an invoice for services",` +
+				`"vaspCode":"EXAMPLE_VASP","walletType":0}`,
+		},
+		{
+			name: "Brazil internal transfer below 50,000 USD",
+			q:    &TravelRuleQuestionnaire{SameEconomicGroup: new(false), TransactionPurposeCategory: "giftDonation"},
+			exp:  `{"sameEconomicGroup":"no","transactionPurposeCategory":"giftDonation"}`,
+		},
+		{
+			name: "Brazil internal transfer within an economic group",
+			q:    &TravelRuleQuestionnaire{SameEconomicGroup: new(true), TransactionPurposeCategory: "ownAccountTransfer"},
+			exp:  `{"sameEconomicGroup":"yes","transactionPurposeCategory":"ownAccountTransfer"}`,
+		},
+		{
+			name: "Brazil internal transfer with a zero expiry date in another location",
+			q: &TravelRuleQuestionnaire{
+				SameEconomicGroup:          new(false),
+				TransactionPurposeCategory: "giftDonation",
+				ProofOfIdentityExpiredDate: time.Time{}.In(time.FixedZone("BRT", -3*60*60)),
+			},
+			exp: `{"sameEconomicGroup":"no","transactionPurposeCategory":"giftDonation"}`,
+		},
+		{
+			name: "Brazil deposit below 50,000 USD from an individual's custodial wallet",
+			q: &TravelRuleQuestionnaire{
+				WalletType:                      new(uint64(0)),
+				VirtualAssetServiceProviderCode: "EXAMPLE_VASP",
+				LegalType:                       "individual",
+				FirstName:                       "Ana",
+				LastName:                        "Silva",
+				Country:                         "BRA",
+				ProofOfIdentityType:             "CPF",
+				ProofOfIdentityNumber:           "00000000000",
+				TransactionPurposeCategory:      "other",
+				TransactionPurposeText:          "Event fee",
+			},
+			exp: `{"country":"BRA","firstName":"Ana","lastName":"Silva","legalType":"individual","poiNumber":"00000000000","poiType":"CPF",` +
+				`"transactionPurposeCategory":"other","transactionPurposeText":"Event fee","vaspCode":"EXAMPLE_VASP","walletType":0}`,
+		},
+		{
+			name:       "Brazil withdrawal below 50,000 USD to the user's own non-custodial wallet",
+			q:          &TravelRuleQuestionnaire{WalletType: new(uint64(1)), UnhostedWalletType: new(uint64(0)), TransactionPurposeCategory: "servicesOrSalary"},
+			exp:        `{"transactionPurposeCategory":"servicesOrSalary","unhostWalletType":0,"walletType":1}`,
+			depositErr: errLegalTypeRequired,
+		},
+		{
+			name:          "Brazil deposit below 50,000 USD from the user's own non-custodial wallet",
+			q:             &TravelRuleQuestionnaire{WalletType: new(uint64(1)), IsSelfWallet: new(true), TransactionPurposeCategory: "servicesOrSalary"},
+			exp:           `{"isSelfWallet":true,"transactionPurposeCategory":"servicesOrSalary","walletType":1}`,
+			withdrawalErr: errLegalTypeRequired,
+		},
+		{
+			name:       "Brazil withdrawal from 50,000 USD to the user's own non-custodial wallet",
+			q:          &TravelRuleQuestionnaire{WalletType: new(uint64(1)), UnhostedWalletType: new(uint64(0)), SameEconomicGroup: new(true), TransactionPurposeCategory: "ownAccountTransfer"},
+			exp:        `{"sameEconomicGroup":"yes","transactionPurposeCategory":"ownAccountTransfer","unhostWalletType":0,"walletType":1}`,
+			depositErr: errLegalTypeRequired,
+		},
+		{
+			name: "Brazil withdrawal from 50,000 USD to a company's custodial wallet",
+			q: &TravelRuleQuestionnaire{
+				WalletType:                      new(uint64(0)),
+				VirtualAssetServiceProviderCode: "EXAMPLE_VASP",
+				LegalType:                       "company",
+				CompanyName:                     "Example Ltda.",
+				Country:                         "BRA",
+				ProofOfIdentityType:             "CNPJ",
+				ProofOfIdentityNumber:           "00000000000000",
+				SameEconomicGroup:               new(false),
+			},
+			exp: `{"companyName":"Example Ltda.","country":"BRA","legalType":"company","poiNumber":"00000000000000","poiType":"CNPJ",` +
+				`"sameEconomicGroup":"no","vaspCode":"EXAMPLE_VASP","walletType":0}`,
+		},
+		{
+			name: "Brazil withdrawal from 50,000 USD to someone else's non-custodial wallet",
+			q: &TravelRuleQuestionnaire{
+				WalletType:                 new(uint64(1)),
+				UnhostedWalletType:         new(uint64(1)),
+				LegalType:                  "individual",
+				FirstName:                  "Ana",
+				LastName:                   "Silva",
+				ProofOfIdentityType:        "CPF",
+				ProofOfIdentityNumber:      "00000000000",
+				SameEconomicGroup:          new(false),
+				TransactionPurposeCategory: "familyTransfers",
+				TransactionPurposeDetail:   "giftDonation",
+			},
+			exp: `{"firstName":"Ana","lastName":"Silva","legalType":"individual","poiNumber":"00000000000","poiType":"CPF","sameEconomicGroup":"no",` +
+				`"transactionPurposeCategory":"familyTransfers","transactionPurposeDetail":"giftDonation","unhostWalletType":1,"walletType":1}`,
+		},
+	} {
+		for _, endpoint := range []struct {
+			name     string
+			endpoint questionnaireEndpoint
+			err      error
+		}{
+			{name: "deposit", endpoint: depositQuestionnaire, err: tc.depositErr},
+			{name: "withdrawal", endpoint: withdrawalQuestionnaire, err: tc.withdrawalErr},
+		} {
+			t.Run(tc.name+"/"+endpoint.name, func(t *testing.T) {
+				t.Parallel()
+				got, err := tc.q.encode(endpoint.endpoint)
+				if endpoint.err != nil {
+					require.ErrorIs(t, err, endpoint.err, "encode must reject the questionnaire")
+					return
+				}
+				require.NoError(t, err, "encode must not error")
+				assert.JSONEq(t, tc.exp, got, "encode should send every field set, and only those")
+			})
+		}
+	}
+}
 
-	isSelfWallet := false
-	got, err := (&TravelRuleQuestionnaire{
-		LegalType:                       "company",
-		VirtualAssetServiceProviderCode: "EXAMPLE_VASP",
-		IsSelfWallet:                    &isSelfWallet,
-		FirstName:                       "John",
-		LastName:                        "Smith",
-		CompanyName:                     "Example LLC",
-		TransactionPurpose:              "Settlement of an invoice for services",
-		ProofOfIdentityType:             "OTHER",
-		ProofOfIdentityNumber:           "BIN1234567890",
-		ProofOfIdentityIssuingCountry:   "KAZ",
-		ProofOfIdentityExpiredDate:      time.Date(2099, time.December, 31, 0, 0, 0, 0, time.UTC),
-		RepresentativeFirstName:         "Min-jun",
-		RepresentativeLastName:          "Kim",
-	}).encode()
-	require.NoError(t, err, "encode must not error")
-	exp := `{"companyName":"Example LLC","firstName":"John","isSelfWallet":false,"lastName":"Smith","legalType":"company",` +
-		`"poiExpiredDate":"2099-12-31","poiIssuingCountry":"KAZ","poiNumber":"BIN1234567890","poiType":"OTHER",` +
-		`"representativeFirstName":"Min-jun","representativeLastName":"Kim","transactionPurpose":"Settlement of an invoice for services",` +
-		`"vaspCode":"EXAMPLE_VASP","walletType":0}`
-	assert.Equal(t, exp, got, "encode should send every field set, the custodial wallet type and an explicit false")
+func TestTravelRuleQuestionnaireInternalTransfer(t *testing.T) {
+	t.Parallel()
+	zeroWithOffset, err := time.Parse(time.RFC3339, "0001-01-01T00:00:00+00:00")
+	require.NoError(t, err, "time.Parse must not error")
+	for _, tc := range []struct {
+		name string
+		q    *TravelRuleQuestionnaire
+		exp  bool
+	}{
+		{name: "Brazil internal transfer", q: &TravelRuleQuestionnaire{SameEconomicGroup: new(false), TransactionPurposeCategory: "giftDonation"}, exp: true},
+		{
+			name: "Brazil internal transfer with a purpose detail",
+			q:    &TravelRuleQuestionnaire{SameEconomicGroup: new(true), TransactionPurposeCategory: "familyTransfers", TransactionPurposeDetail: "familyAid"},
+			exp:  true,
+		},
+		{
+			name: "Brazil internal transfer with purpose text",
+			q:    &TravelRuleQuestionnaire{SameEconomicGroup: new(false), TransactionPurposeCategory: "other", TransactionPurposeText: "Repayment of a shared expense"},
+			exp:  true,
+		},
+		{
+			name: "Brazil internal transfer with a zero expiry date in another location",
+			q: &TravelRuleQuestionnaire{
+				ProofOfIdentityExpiredDate: time.Time{}.In(time.FixedZone("BRT", -3*60*60)),
+				SameEconomicGroup:          new(false),
+				TransactionPurposeCategory: "giftDonation",
+			},
+			exp: true,
+		},
+		{
+			name: "Brazil internal transfer with a zero expiry date in local time",
+			q:    &TravelRuleQuestionnaire{ProofOfIdentityExpiredDate: time.Time{}.Local(), SameEconomicGroup: new(false), TransactionPurposeCategory: "giftDonation"},
+			exp:  true,
+		},
+		{
+			name: "Brazil internal transfer with a zero expiry date parsed with an offset",
+			q:    &TravelRuleQuestionnaire{ProofOfIdentityExpiredDate: zeroWithOffset, SameEconomicGroup: new(false), TransactionPurposeCategory: "giftDonation"},
+			exp:  true,
+		},
+		{name: "economic group without a purpose category", q: &TravelRuleQuestionnaire{SameEconomicGroup: new(false)}},
+		{name: "purpose category without the economic group", q: &TravelRuleQuestionnaire{TransactionPurposeCategory: "giftDonation"}},
+		{name: "with a wallet type", q: &TravelRuleQuestionnaire{WalletType: new(uint64(1)), SameEconomicGroup: new(false), TransactionPurposeCategory: "giftDonation"}},
+		{name: "with a legal type", q: &TravelRuleQuestionnaire{LegalType: "individual", SameEconomicGroup: new(false), TransactionPurposeCategory: "giftDonation"}},
+		{name: "with a VASP code", q: &TravelRuleQuestionnaire{VirtualAssetServiceProviderCode: "EXAMPLE_VASP", SameEconomicGroup: new(false), TransactionPurposeCategory: "giftDonation"}},
+		{name: "with isSelfWallet true", q: &TravelRuleQuestionnaire{IsSelfWallet: new(true), SameEconomicGroup: new(false), TransactionPurposeCategory: "giftDonation"}},
+		{name: "with isSelfWallet false", q: &TravelRuleQuestionnaire{IsSelfWallet: new(false), SameEconomicGroup: new(true), TransactionPurposeCategory: "cryptoTrade"}},
+		{name: "with unhostWalletType 0", q: &TravelRuleQuestionnaire{UnhostedWalletType: new(uint64(0)), SameEconomicGroup: new(false), TransactionPurposeCategory: "giftDonation"}},
+		{name: "with unhostWalletType 1", q: &TravelRuleQuestionnaire{UnhostedWalletType: new(uint64(1)), SameEconomicGroup: new(true), TransactionPurposeCategory: "cryptoTrade"}},
+		{name: "with a first name", q: &TravelRuleQuestionnaire{FirstName: "Ana", SameEconomicGroup: new(false), TransactionPurposeCategory: "giftDonation"}},
+		{name: "with a last name", q: &TravelRuleQuestionnaire{LastName: "Silva", SameEconomicGroup: new(false), TransactionPurposeCategory: "giftDonation"}},
+		{name: "with a company name", q: &TravelRuleQuestionnaire{CompanyName: "Example Ltda.", SameEconomicGroup: new(false), TransactionPurposeCategory: "giftDonation"}},
+		{name: "with a country", q: &TravelRuleQuestionnaire{Country: "BRA", SameEconomicGroup: new(false), TransactionPurposeCategory: "giftDonation"}},
+		{
+			name: "with the other zones' purpose",
+			q:    &TravelRuleQuestionnaire{TransactionPurpose: "Settlement of an invoice for services", SameEconomicGroup: new(false), TransactionPurposeCategory: "giftDonation"},
+		},
+		{name: "with a document type", q: &TravelRuleQuestionnaire{ProofOfIdentityType: "CPF", SameEconomicGroup: new(false), TransactionPurposeCategory: "giftDonation"}},
+		{name: "with a document number", q: &TravelRuleQuestionnaire{ProofOfIdentityNumber: "00000000000", SameEconomicGroup: new(false), TransactionPurposeCategory: "giftDonation"}},
+		{
+			name: "with a document issuing country",
+			q:    &TravelRuleQuestionnaire{ProofOfIdentityIssuingCountry: "KAZ", SameEconomicGroup: new(false), TransactionPurposeCategory: "giftDonation"},
+		},
+		{
+			name: "with a document expiry date",
+			q: &TravelRuleQuestionnaire{
+				ProofOfIdentityExpiredDate: time.Date(2099, time.December, 31, 0, 0, 0, 0, time.UTC),
+				SameEconomicGroup:          new(false),
+				TransactionPurposeCategory: "giftDonation",
+			},
+		},
+		{
+			name: "with a representative's first name",
+			q:    &TravelRuleQuestionnaire{RepresentativeFirstName: "Min-jun", SameEconomicGroup: new(false), TransactionPurposeCategory: "giftDonation"},
+		},
+		{
+			name: "with a representative's last name",
+			q:    &TravelRuleQuestionnaire{RepresentativeLastName: "Kim", SameEconomicGroup: new(false), TransactionPurposeCategory: "giftDonation"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.exp, tc.q.internalTransfer(), "internalTransfer should report only Brazil's internal transfer shape")
+		})
+	}
+}
+
+func TestTravelRuleQuestionnaireOwnNonCustodialWallet(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name                string
+		q                   *TravelRuleQuestionnaire
+		deposit, withdrawal bool
+	}{
+		{name: "own by isSelfWallet", q: &TravelRuleQuestionnaire{WalletType: new(uint64(1)), IsSelfWallet: new(true), TransactionPurposeCategory: "giftDonation"}, deposit: true},
+		{name: "own by unhostWalletType", q: &TravelRuleQuestionnaire{WalletType: new(uint64(1)), UnhostedWalletType: new(uint64(0)), TransactionPurposeCategory: "giftDonation"}, withdrawal: true},
+		{name: "own by both fields", q: &TravelRuleQuestionnaire{WalletType: new(uint64(1)), IsSelfWallet: new(true), UnhostedWalletType: new(uint64(0)), TransactionPurposeCategory: "giftDonation"}, deposit: true, withdrawal: true},
+		{name: "own without a wallet type", q: &TravelRuleQuestionnaire{IsSelfWallet: new(true), UnhostedWalletType: new(uint64(0)), TransactionPurposeCategory: "giftDonation"}, deposit: true, withdrawal: true},
+		{name: "someone else's", q: &TravelRuleQuestionnaire{WalletType: new(uint64(1)), IsSelfWallet: new(false), UnhostedWalletType: new(uint64(1)), TransactionPurposeCategory: "giftDonation"}},
+		{name: "custodial", q: &TravelRuleQuestionnaire{WalletType: new(uint64(0)), IsSelfWallet: new(true), UnhostedWalletType: new(uint64(0)), TransactionPurposeCategory: "giftDonation"}},
+		{name: "undocumented wallet type", q: &TravelRuleQuestionnaire{WalletType: new(uint64(2)), IsSelfWallet: new(true), UnhostedWalletType: new(uint64(0)), TransactionPurposeCategory: "giftDonation"}},
+		{name: "without a purpose category", q: &TravelRuleQuestionnaire{WalletType: new(uint64(1)), IsSelfWallet: new(true), UnhostedWalletType: new(uint64(0))}},
+		{name: "ownership unsaid", q: &TravelRuleQuestionnaire{WalletType: new(uint64(1)), TransactionPurposeCategory: "giftDonation"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.deposit, tc.q.ownNonCustodialWallet(depositQuestionnaire), "ownNonCustodialWallet should read isSelfWallet on a deposit")
+			assert.Equal(t, tc.withdrawal, tc.q.ownNonCustodialWallet(withdrawalQuestionnaire), "ownNonCustodialWallet should read unhostWalletType on a withdrawal")
+		})
+	}
+}
+
+// newRequestCapture returns an exchange whose signed requests reach a local server answering reply, and a function
+// returning the bodies the server has received
+func newRequestCapture(t *testing.T, reply string) (ex *Exchange, received func() []map[string]any) {
+	t.Helper()
+	var mu sync.Mutex
+	var bodies []map[string]any
+	ex = newTransportTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		assert.NoError(t, json.NewDecoder(r.Body).Decode(&body), "decoding the request should not error")
+		mu.Lock()
+		bodies = append(bodies, body)
+		mu.Unlock()
+		_, err := fmt.Fprint(w, reply)
+		assert.NoError(t, err, "writing the reply should not error")
+	})
+	return ex, func() []map[string]any {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(bodies)
+	}
 }

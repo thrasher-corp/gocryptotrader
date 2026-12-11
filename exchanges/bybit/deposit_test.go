@@ -403,10 +403,66 @@ func TestSubmitDepositOriginatorInfo(t *testing.T) {
 	arg.Questionnaire = &TravelRuleQuestionnaire{VirtualAssetServiceProviderCode: "BINANCEUS_VASP", FirstName: "John", LastName: "Smith"}
 	_, err = e.SubmitDepositOriginatorInfo(t.Context(), arg)
 	require.ErrorIs(t, err, errLegalTypeRequired, "SubmitDepositOriginatorInfo must reject a questionnaire without a legal type")
+	arg.Questionnaire.LegalType = "individual"
+	_, err = e.SubmitDepositOriginatorInfo(t.Context(), arg)
+	require.ErrorIs(t, err, errWalletTypeRequired, "SubmitDepositOriginatorInfo must reject a questionnaire without a wallet type")
+
+	t.Run("Brazil questionnaires", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name          string
+			questionnaire *TravelRuleQuestionnaire
+			exp           string
+			err           error
+		}{
+			{
+				name:          "internal transfer",
+				questionnaire: &TravelRuleQuestionnaire{SameEconomicGroup: new(false), TransactionPurposeCategory: "giftDonation"},
+				exp:           `{"sameEconomicGroup":"no","transactionPurposeCategory":"giftDonation"}`,
+			},
+			{
+				name:          "own non-custodial wallet",
+				questionnaire: &TravelRuleQuestionnaire{WalletType: new(uint64(1)), IsSelfWallet: new(true), TransactionPurposeCategory: "servicesOrSalary"},
+				exp:           `{"isSelfWallet":true,"transactionPurposeCategory":"servicesOrSalary","walletType":1}`,
+			},
+			{
+				name:          "own non-custodial wallet named by the withdrawal field",
+				questionnaire: &TravelRuleQuestionnaire{WalletType: new(uint64(1)), UnhostedWalletType: new(uint64(0)), TransactionPurposeCategory: "servicesOrSalary"},
+				err:           errLegalTypeRequired,
+			},
+			{
+				name:          "own non-custodial wallet with the economic group but no wallet type",
+				questionnaire: &TravelRuleQuestionnaire{IsSelfWallet: new(true), SameEconomicGroup: new(true), TransactionPurposeCategory: "ownAccountTransfer"},
+				err:           errWalletTypeRequired,
+			},
+			{
+				name:          "someone else's non-custodial wallet with the economic group but no wallet or legal type",
+				questionnaire: &TravelRuleQuestionnaire{IsSelfWallet: new(false), SameEconomicGroup: new(true), TransactionPurposeCategory: "cryptoTrade"},
+				err:           errLegalTypeRequired,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				ex, sent := newRequestCapture(t, `{"retCode":0,"retMsg":"success","result":{"travelRuleStatus":2},"retExtInfo":{},"time":1672196571239}`)
+				_, err := ex.SubmitDepositOriginatorInfo(t.Context(), &DepositOriginatorInfoRequest{DepositID: 1234567890, Questionnaire: tc.questionnaire})
+				if tc.err != nil {
+					require.ErrorIs(t, err, tc.err, "SubmitDepositOriginatorInfo must reject the questionnaire")
+					assert.Empty(t, sent(), "SubmitDepositOriginatorInfo should send nothing")
+					return
+				}
+				require.NoError(t, err, "SubmitDepositOriginatorInfo must not error")
+				bodies := sent()
+				require.Len(t, bodies, 1, "SubmitDepositOriginatorInfo must send one request")
+				questionnaire, ok := bodies[0]["questionnaire"].(string)
+				require.True(t, ok, "SubmitDepositOriginatorInfo must send the questionnaire as a string")
+				assert.JSONEq(t, tc.exp, questionnaire, "SubmitDepositOriginatorInfo should send the questionnaire")
+			})
+		}
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	arg.SubAccountID = 100000002
-	arg.Questionnaire.LegalType = "individual"
+	arg.Questionnaire.WalletType = new(uint64(0))
 	arg.Questionnaire.TransactionPurpose = "Personal investment in long-term holdings"
 	result, err := e.SubmitDepositOriginatorInfo(t.Context(), arg)
 	require.NoError(t, err, "SubmitDepositOriginatorInfo must not error")

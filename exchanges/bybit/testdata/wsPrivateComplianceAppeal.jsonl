@@ -1,0 +1,1 @@
+{"topic":"fiat.compliance.appeal","data":{"appealId":"01K599X8PGM0HYJCWFR6CSN3ZD","appealType":"TM_Onchain","uid":10001234,"triggerUid":574968702,"createdAt":1783937150,"direction":"withdraw","resultStatus":"PENDING","accountRestriction":{"ban":["Withdraw Ban","Trading Ban (Allow to Close Position)"],"unban":[]},"fundStatus":"Deposit Intercepted"}}

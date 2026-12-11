@@ -378,3 +378,28 @@ func (f *ExtraFees) UnmarshalJSON(data []byte) error {
 	*f = fees
 	return nil
 }
+
+// WebsocketComplianceAppealUpdate is a push from the fiat.compliance.appeal topic, sent to the master account when a
+// TM Onchain appeal's status changes to any but COMMITTED (WebSocket Appeal Status Push)
+type WebsocketComplianceAppealUpdate struct {
+	Topic string                    `json:"topic"`
+	Data  WebsocketComplianceAppeal `json:"data"`
+}
+
+// WebsocketComplianceAppeal is a TM Onchain appeal's new status
+type WebsocketComplianceAppeal struct {
+	AppealID string `json:"appealId"`
+	// AppealType is TM_Onchain or TM_Onchain_KYB
+	AppealType string `json:"appealType"`
+	// UID is the master account's, and TriggerUID the account's whose transaction raised the appeal
+	UID        uint64     `json:"uid"`
+	TriggerUID uint64     `json:"triggerUid"`
+	CreatedAt  types.Time `json:"createdAt"`
+	// Direction is deposit or withdraw
+	Direction string `json:"direction"`
+	// ResultStatus is PENDING, REJECTED, PASS, REFUSE or DISUSED
+	ResultStatus       string                       `json:"resultStatus"`
+	AccountRestriction ComplianceAccountRestriction `json:"accountRestriction"`
+	// FundStatus is empty when no action was taken on the funds, or Deposit Intercepted, Refund, Guilty or Recharge
+	FundStatus string `json:"fundStatus"`
+}

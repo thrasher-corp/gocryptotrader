@@ -20,6 +20,7 @@ var (
 	errFromUIDRequired   = errors.New("from UID required")
 	errToUIDRequired     = errors.New("to UID required")
 	errNoPositionsToMove = errors.New("no positions to move")
+	errTooManyLegs       = errors.New("more legs than one request takes")
 )
 
 // GetPositionInfo returns real-time position data, such as size and cumulative realised PNL (Get Position Info)
@@ -297,6 +298,8 @@ func (e *Exchange) MovePositions(ctx context.Context, r *MovePositionsRequest) (
 		return nil, errToUIDRequired
 	case len(r.List) == 0:
 		return nil, errNoPositionsToMove
+	case len(r.List) > 25:
+		return nil, fmt.Errorf("%w: %d legs, at most 25", errTooManyLegs, len(r.List))
 	}
 	legs := make([]map[string]any, len(r.List))
 	for i := range r.List {
@@ -318,6 +321,9 @@ func (e *Exchange) MovePositions(ctx context.Context, r *MovePositionsRequest) (
 		leg["price"] = strconv.FormatFloat(r.List[i].Price, 'f', -1, 64)
 		leg["side"] = r.List[i].Side
 		leg["qty"] = strconv.FormatFloat(r.List[i].Quantity, 'f', -1, 64)
+		if r.List[i].ReduceOnly {
+			leg["reduceOnly"] = true
+		}
 		legs[i] = leg
 	}
 	body := make(map[string]any)

@@ -301,6 +301,9 @@ type MovePositionLeg struct {
 	// Side is the side FromUID trades
 	Side     string
 	Quantity float64
+	// ReduceOnly reduces or closes FromUID's futures or options position without opening one the other way; a
+	// quantity above the position closes it
+	ReduceOnly bool
 }
 
 // MovePositionsResponse holds the block trade a Move Position request started
@@ -348,6 +351,7 @@ type MovePositionRecord struct {
 	// Status is Processing, Filled or Rejected
 	Status      string `json:"status"`
 	ExecutionID string `json:"execId"`
+	ReduceOnly  bool   `json:"reduceOnly"`
 	// ResultCode is 0 on success, when ResultMessage is empty
 	ResultCode    int64      `json:"resultCode"`
 	ResultMessage string     `json:"resultMessage"`

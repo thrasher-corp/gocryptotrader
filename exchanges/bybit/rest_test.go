@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"runtime"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -144,6 +145,12 @@ func TestStringToOrderStatus(t *testing.T) {
 	}
 }
 
+// genericRefusalCodes are the codes the error page's UTA section gives for refusals that say nothing of the appeal or
+// upload a live test sends: for the request's timing, key, signature, permissions, rate limits, IP, symbol or route,
+// for the account, its type, mode or region, or for Bybit's own load or fault. The live tests take the section's other
+// codes, such as those for an order, a position, a product, collateral or a UID, as Bybit refusing what they send
+var genericRefusalCodes = []int64{-2015, -1, 429, 10000, 10002, 10003, 10004, 10005, 10006, 10007, 10008, 10009, 10010, 10016, 10017, 10018, 10027, 10028, 10029, 33004, 100028, 110037, 110067, 110077, 182103, 3100197, 3400214}
+
 // newTransportTestExchange returns an exchange whose REST requests reach handler, with placeholder credentials
 func newTransportTestExchange(t *testing.T, handler http.HandlerFunc) *Exchange {
 	t.Helper()
@@ -209,6 +216,117 @@ func setFirstEnabledPairs(tb testing.TB) {
 // Bybit's refusal or empty reply over the reply replay reads
 func sendsReplayInputs(ex *Exchange) bool {
 	return mockTests && !ex.HTTPRecording
+}
+
+// skipWhileRecording skips a test that sends replay's inputs live as well, while ex records, as the recording would
+// save Bybit's refusal or empty reply over the reply replay reads
+func skipWhileRecording(tb testing.TB, ex *Exchange) {
+	tb.Helper()
+	if ex.HTTPRecording {
+		tb.Skip("a recording would save Bybit's reply to the fixtures' inputs over the reply replay reads")
+	}
+}
+
+// recordingProduct returns the first of the products Bybit lists, passing over replay's, which isReplays reports, while
+// ex records, so that a recording sends none of replay's inputs. It fails the test if Bybit lists no product, and skips
+// it if Bybit lists only replay's
+func recordingProduct[T any](tb testing.TB, ex *Exchange, listed []T, isReplays func(T) bool) T {
+	tb.Helper()
+	require.NotEmpty(tb, listed, "Bybit must list a product")
+	for _, p := range listed {
+		if !ex.HTTPRecording || !isReplays(p) {
+			return p
+		}
+	}
+	tb.Skip("Bybit lists no product other than the one replay reads")
+	var none T
+	return none
+}
+
+func TestRecordingProduct(t *testing.T) {
+	t.Parallel()
+	isReplays := func(productID string) bool { return productID == "8" }
+	for _, tc := range []struct {
+		name      string
+		recording bool
+		listed    []string
+		exp       string
+		expSkip   bool
+		expFail   bool
+	}{
+		{name: "replay takes the first product", listed: []string{"8", "9"}, exp: "8"},
+		{name: "replay takes the first product when it is not replay's", listed: []string{"7", "8"}, exp: "7"},
+		{name: "a recording takes the first product when it is not replay's", recording: true, listed: []string{"7", "8"}, exp: "7"},
+		{name: "a recording passes over replay's product", recording: true, listed: []string{"8", "9"}, exp: "9"},
+		{name: "a recording takes the first product after replay's", recording: true, listed: []string{"8", "7", "9"}, exp: "7"},
+		{name: "a recording passes over each listing of replay's product", recording: true, listed: []string{"8", "8", "7"}, exp: "7"},
+		{name: "a recording skips when Bybit lists only replay's product", recording: true, listed: []string{"8"}, expSkip: true},
+		{name: "a recording skips when Bybit lists only replay's product more than once", recording: true, listed: []string{"8", "8"}, expSkip: true},
+		{name: "replay fails when Bybit's list is null", expFail: true},
+		{name: "a recording fails when Bybit's list is null", recording: true, expFail: true},
+		{name: "replay fails when Bybit's list is empty", listed: []string{}, expFail: true},
+		{name: "a recording fails when Bybit's list is empty", recording: true, listed: []string{}, expFail: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := new(Exchange)
+			ex.HTTPRecording = tc.recording
+			var got string
+			var returned bool
+			var failed, skipped atomic.Bool
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				got = recordingProduct(outcomeTB{TB: t, failed: &failed, skipped: &skipped}, ex, tc.listed, isReplays) //nolint:testifylint // outcomeTB records a failure and ends only this goroutine
+				returned = true
+			}()
+			select {
+			case <-done:
+			case <-time.After(5 * time.Second):
+				require.Fail(t, "recordingProduct must return, fail or skip")
+			}
+			assert.Equal(t, tc.expFail, failed.Load(), "recordingProduct should fail the test only when Bybit lists no product")
+			// A test that fails and then skips fails, so only a skip without a failure counts as one
+			assert.Equal(t, tc.expSkip, skipped.Load() && !failed.Load(), "recordingProduct should skip, without failing, only when it has no product to take")
+			assert.Equal(t, !tc.expFail && !tc.expSkip, returned, "recordingProduct should return only a product it takes")
+			assert.Equal(t, tc.exp, got, "recordingProduct should take the expected product")
+		})
+	}
+}
+
+// outcomeTB records whether a test failed or skipped, and reports it, rather than failing or skipping the test, ending
+// the calling goroutine where testing.TB would
+type outcomeTB struct {
+	testing.TB
+	failed, skipped *atomic.Bool
+}
+
+func (o outcomeTB) Error(...any) { o.Fail() }
+
+func (o outcomeTB) Errorf(string, ...any) { o.Fail() }
+
+func (o outcomeTB) Fail() { o.failed.Store(true) }
+
+func (o outcomeTB) Failed() bool { return o.failed.Load() }
+
+func (o outcomeTB) FailNow() {
+	o.Fail()
+	runtime.Goexit()
+}
+
+func (o outcomeTB) Fatal(...any) { o.FailNow() }
+
+func (o outcomeTB) Fatalf(string, ...any) { o.FailNow() }
+
+func (o outcomeTB) Skip(...any) { o.SkipNow() }
+
+func (o outcomeTB) Skipf(string, ...any) { o.SkipNow() }
+
+func (o outcomeTB) Skipped() bool { return o.skipped.Load() }
+
+func (o outcomeTB) SkipNow() {
+	o.skipped.Store(true)
+	runtime.Goexit()
 }
 
 // recentWindow returns the days up to now in UTC, where a week is 168 hours: a local week across the end of daylight

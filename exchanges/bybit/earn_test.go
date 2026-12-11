@@ -479,7 +479,7 @@ func TestGetEarnHourlyYieldHistory(t *testing.T) {
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	start, end := time.UnixMilli(1759395200000), time.UnixMilli(1760000000000)
-	if !mockTests {
+	if !sendsReplayInputs(e) {
 		start, end = recentWindow(time.Now(), 7)
 	}
 	req := &EarnYieldHistoryRequest{Category: "FlexibleSaving", ProductID: "428", StartTime: start, EndTime: end, Limit: 20}
@@ -523,11 +523,11 @@ func TestGetEarnAPRHistory(t *testing.T) {
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetEarnAPRHistory must reject a start time after the end time")
 
 	req := &EarnAPRHistoryRequest{Category: "OnChain", ProductID: "8", StartTime: time.UnixMilli(1791072000000), EndTime: time.UnixMilli(1791331200000)}
-	if !mockTests {
+	if !sendsReplayInputs(e) {
 		products, err := e.GetEarnProductInfo(t.Context(), "OnChain", currency.EMPTYCODE)
 		require.NoError(t, err, "GetEarnProductInfo must not error")
-		require.NotEmpty(t, products.List, "GetEarnProductInfo must return products")
-		req.ProductID = products.List[0].ProductID
+		replayProductID := req.ProductID
+		req.ProductID = recordingProduct(t, e, products.List, func(p EarnProduct) bool { return p.ProductID == replayProductID }).ProductID
 		// The API only keeps six months of APRs
 		req.EndTime = time.Now()
 		req.StartTime = req.EndTime.AddDate(0, 0, -3)

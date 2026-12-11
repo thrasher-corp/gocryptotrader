@@ -14,10 +14,12 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -165,6 +167,32 @@ func newStreamInstance(t *testing.T, setup func(*Exchange) *websocket.Connection
 	ex.Features.Subscriptions = subs
 	t.Cleanup(func() { stopWebsocket(t, ex) })
 	return ex
+}
+
+// optionStreamConnection returns an exchange of its own and its connection to a mock option stream that handler
+// answers; the connection waits a minute for each reply, so a test's own context ends a request it leaves unanswered
+func optionStreamConnection(t *testing.T, handler mockws.WsMockFunc) (*Exchange, websocket.Connection) {
+	t.Helper()
+	server := httptest.NewTestServer(t, mockws.CurryWsMockUpgrader(t, handler))
+	server.Start()
+	streamURL := "ws" + strings.TrimPrefix(server.URL, "http")
+	ex := newStreamInstance(t, func(ex *Exchange) *websocket.ConnectionSetup {
+		return &websocket.ConnectionSetup{
+			URL:                  streamURL,
+			ResponseCheckTimeout: ex.WebsocketResponseCheckTimeout,
+			ResponseMaxLimit:     time.Minute,
+			Connector:            ex.WebsocketConnect,
+			Handler: func(ctx context.Context, conn websocket.Connection, resp []byte) error {
+				return ex.wsHandleData(ctx, conn, asset.Options, resp)
+			},
+			SubscriptionsNotRequired: true,
+			MessageFilter:            asset.Options,
+		}
+	}, nil)
+	require.NoError(t, ex.Websocket.Connect(t.Context()), "Connect must not error")
+	conn, err := ex.Websocket.GetConnection(asset.Options)
+	require.NoError(t, err, "GetConnection must not error")
+	return ex, conn
 }
 
 // streamMock answers each subscription request with what reply builds from it, and each ping with a pong, recording
@@ -1218,6 +1246,790 @@ func TestSendCommandSubscriptions(t *testing.T) {
 	require.True(t, ok, "sendCommandSubscriptions must send a SubscriptionRequest")
 	assert.Equal(t, []string{"orderbook.25.BTC-24SEP27-170000-P-USDT"}, req.Arguments, "sendCommandSubscriptions should not send the refused depth")
 	assert.Equal(t, []string{"orderbook.25.BTC-24SEP27-170000-P-USDT"}, ex.Websocket.GetSubscriptions().QualifiedChannels(), "sendCommandSubscriptions should not store the refused depth")
+
+	trades := func(contract string) *subscription.Subscription {
+		return &subscription.Subscription{Channel: chanPublicTrade, Asset: asset.Options, Pairs: currency.Pairs{currency.NewPairWithDelimiter("BTC", contract, currency.DashDelimiter)}, QualifiedChannel: "publicTrade.BTC"}
+	}
+
+	t.Run("another exchange's unanswered request", func(t *testing.T) {
+		t.Parallel()
+		received := make(chan struct{}, 1)
+		silent, silentConn := optionStreamConnection(t, func(_ testing.TB, msg []byte, _ *gws.Conn) error {
+			var req SubscriptionRequest
+			if err := json.Unmarshal(msg, &req); err != nil || req.Operation != subscribeOperation {
+				return err
+			}
+			received <- struct{}{}
+			return nil
+		})
+		ex, conn := optionStreamConnection(t, func(_ testing.TB, msg []byte, c *gws.Conn) error {
+			var req SubscriptionRequest
+			if err := json.Unmarshal(msg, &req); err != nil || req.Operation != subscribeOperation {
+				return err
+			}
+			return c.WriteJSON(&SubscriptionResponse{Success: true, ConnectionID: "dat43eb07optjqfk6030-1k2ih", Type: commandResponseType, Data: SubscriptionTopics{FailTopics: []string{}, SuccessTopics: req.Arguments}})
+		})
+		waiting, cancel := context.WithCancel(t.Context())
+		t.Cleanup(cancel)
+		go func() {
+			_ = silent.sendCommandSubscriptions(waiting, silentConn, subscribeOperation, optionTickers("24SEP27-170000-P-USDT"))
+		}()
+		select {
+		case <-received:
+		case <-time.After(5 * time.Second):
+			require.Fail(t, "the silent stream must receive its request")
+		}
+
+		result := make(chan error, 1)
+		go func() {
+			result <- ex.sendCommandSubscriptions(t.Context(), conn, subscribeOperation, optionTickers("10OCT26-82750-C-USDT"))
+		}()
+		require.NoError(t, awaitError(t, result, "sendCommandSubscriptions must not wait for another exchange's reply"), "sendCommandSubscriptions must not error")
+		assert.Equal(t, []string{"tickers.BTC-10OCT26-82750-C-USDT"}, ex.Websocket.GetSubscriptions().QualifiedChannels(), "sendCommandSubscriptions should store the applied subscription")
+	})
+
+	t.Run("context ends while the exchange's other request waits", func(t *testing.T) {
+		t.Parallel()
+		received := make(chan []string, 2)
+		ex, conn := optionStreamConnection(t, func(_ testing.TB, msg []byte, _ *gws.Conn) error {
+			var req SubscriptionRequest
+			if err := json.Unmarshal(msg, &req); err != nil || req.Operation != subscribeOperation {
+				return err
+			}
+			received <- req.Arguments
+			return nil
+		})
+		waiting, cancel := context.WithCancel(t.Context())
+		t.Cleanup(cancel)
+		first := make(chan error, 1)
+		go func() {
+			first <- ex.sendCommandSubscriptions(waiting, conn, subscribeOperation, optionTickers("24SEP27-170000-P-USDT"))
+		}()
+		select {
+		case <-received:
+		case <-time.After(5 * time.Second):
+			require.Fail(t, "the stream must receive the first request")
+		}
+
+		ending, end := context.WithTimeout(t.Context(), 100*time.Millisecond)
+		defer end()
+		second := make(chan error, 1)
+		go func() {
+			second <- ex.sendCommandSubscriptions(ending, conn, subscribeOperation, optionTickers("10OCT26-82750-C-USDT"))
+		}()
+		err := awaitError(t, second, "sendCommandSubscriptions must stop waiting for the other request's reply when its context ends")
+		require.ErrorIs(t, err, context.DeadlineExceeded, "sendCommandSubscriptions must return the context's error")
+		assert.ErrorIs(t, err, websocket.ErrSubscriptionFailure, "sendCommandSubscriptions should report a subscription failure")
+		assert.ErrorContains(t, err, "tickers.BTC-10OCT26-82750-C-USDT", "error should name the topic not sent")
+		assert.Empty(t, received, "sendCommandSubscriptions should not send a request once its context ends")
+
+		cancel()
+		err = awaitError(t, first, "the waiting request must end when its context does")
+		assert.ErrorIs(t, err, context.Canceled, "the waiting request should end with its context")
+	})
+
+	t.Run("a request for a topic one in flight asks for waits until it is recorded", func(t *testing.T) {
+		t.Parallel()
+		received, release := make(chan struct{}), make(chan struct{})
+		var mu sync.Mutex
+		var sent []string // The operation and topics of each request the stream receives
+		ex, conn := optionStreamConnection(t, func(_ testing.TB, msg []byte, c *gws.Conn) error {
+			var req SubscriptionRequest
+			if err := json.Unmarshal(msg, &req); err != nil || (req.Operation != subscribeOperation && req.Operation != unsubscribeOperation) {
+				return err
+			}
+			mu.Lock()
+			sent = append(sent, req.Operation+" "+strings.Join(req.Arguments, ","))
+			first := len(sent) == 1
+			mu.Unlock()
+			if first {
+				close(received)
+				select {
+				case <-release:
+				case <-time.After(5 * time.Second):
+					return errors.New("the first reply was not released")
+				}
+			}
+			return c.WriteJSON(&SubscriptionResponse{Success: true, ConnectionID: "dat43eb07optjqfk6030-1k2ih", Type: commandResponseType, Data: SubscriptionTopics{FailTopics: []string{}, SuccessTopics: req.Arguments}})
+		})
+		held, sharer := trades("24SEP27-170000-P-USDT"), trades("10OCT26-82750-C-USDT")
+		first := make(chan error, 1)
+		go func() {
+			first <- ex.sendCommandSubscriptions(t.Context(), conn, subscribeOperation, subscription.List{held})
+		}()
+		select {
+		case <-received:
+		case <-time.After(5 * time.Second):
+			require.Fail(t, "the stream must receive the first request")
+		}
+		second, id := goRequest(t, func() error {
+			return ex.sendCommandSubscriptions(t.Context(), conn, subscribeOperation, subscription.List{sharer})
+		})
+		awaitBlocked(t, id)
+		close(release)
+		require.NoError(t, awaitError(t, first, "the first request must end once its reply is released"), "the first request must not error")
+		require.NoError(t, awaitError(t, second, "the second request must end once the first is recorded"), "the second request must not error")
+		assert.NotNil(t, ex.Websocket.GetSubscription(held), "sendCommandSubscriptions should store the first subscription")
+		assert.NotNil(t, ex.Websocket.GetSubscription(sharer), "sendCommandSubscriptions should store the subscription sharing its topic")
+
+		require.NoError(t, ex.sendCommandSubscriptions(t.Context(), conn, unsubscribeOperation, subscription.List{held}), "sendCommandSubscriptions must not error")
+		require.NoError(t, ex.sendCommandSubscriptions(t.Context(), conn, unsubscribeOperation, subscription.List{sharer}), "sendCommandSubscriptions must not error")
+		mu.Lock()
+		defer mu.Unlock()
+		assert.Equal(t, []string{"subscribe publicTrade.BTC", "unsubscribe publicTrade.BTC"}, sent, "sendCommandSubscriptions should subscribe the topic with its first holder and unsubscribe it with its last")
+		assert.Empty(t, ex.Websocket.GetSubscriptions(), "sendCommandSubscriptions should remove both subscriptions")
+	})
+
+	t.Run("an ended context sends and records nothing", func(t *testing.T) {
+		t.Parallel()
+		ex := websocketTestInstance(t)
+		conn := &FixtureConnection{reply: func(req any) ([]byte, error) {
+			r, ok := req.(*SubscriptionRequest)
+			if !ok {
+				return nil, errUnexpectedRequest
+			}
+			return json.Marshal(&SubscriptionResponse{Success: true, ConnectionID: "dat43eb07optjqfk6030-1k2ih", Type: commandResponseType, Data: SubscriptionTopics{FailTopics: []string{}, SuccessTopics: r.Arguments}})
+		}}
+		held, sharer, joiner := trades("24SEP27-170000-P-USDT"), trades("10OCT26-82750-C-USDT"), trades("31DEC26-90000-C-USDT")
+		require.NoError(t, ex.sendCommandSubscriptions(t.Context(), conn, subscribeOperation, subscription.List{held, sharer}), "sendCommandSubscriptions must not error")
+		ended, end := context.WithCancel(t.Context())
+		end()
+		// With the slot free, both cases of its select are ready and either may be taken, so each request is made often
+		for range 20 {
+			err := ex.sendCommandSubscriptions(ended, conn, unsubscribeOperation, subscription.List{held})
+			require.ErrorIs(t, err, context.Canceled, "sendCommandSubscriptions must not take a holder off its shared topic once its context has ended")
+			err = ex.sendCommandSubscriptions(ended, conn, subscribeOperation, subscription.List{joiner})
+			require.ErrorIs(t, err, context.Canceled, "sendCommandSubscriptions must not share a held topic once its context has ended")
+			err = ex.sendCommandSubscriptions(ended, conn, subscribeOperation, optionTickers("10OCT26-82750-C-USDT"))
+			require.ErrorIs(t, err, context.Canceled, "sendCommandSubscriptions must not subscribe once its context has ended")
+		}
+		assert.Len(t, conn.sent, 1, "sendCommandSubscriptions should send nothing once its context has ended")
+		assert.NotNil(t, ex.Websocket.GetSubscription(held), "sendCommandSubscriptions should keep the holder whose unsubscribe ended")
+		assert.NotNil(t, ex.Websocket.GetSubscription(sharer), "sendCommandSubscriptions should keep the other holder")
+		assert.Nil(t, ex.Websocket.GetSubscription(joiner), "sendCommandSubscriptions should not store a subscription whose request ended")
+	})
+
+	t.Run("a context ending as the turn frees sends and records nothing", func(t *testing.T) {
+		t.Parallel()
+		// A select finds which of its cases are ready, and picks one of them at random, once it has asked for each
+		// channel, so a context ended and a turn freed as the request asks for the context's Done channel to wait for its
+		// turn leave either case to be taken. A request may ask for the channel once before, to check the context first
+		for _, tc := range []struct {
+			name  string
+			endAt int32
+		}{
+			{name: "ended at the first Done call", endAt: 1},
+			{name: "ended at the second Done call", endAt: 2},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				ex := websocketTestInstance(t)
+				var aheadTopic string               // The request ahead's, whose reply waits for release
+				var received, release chan struct{} // Made afresh for each request ahead
+				conn := &FixtureConnection{reply: func(req any) ([]byte, error) {
+					r, ok := req.(*SubscriptionRequest)
+					if !ok {
+						return nil, errUnexpectedRequest
+					}
+					if slices.Equal(r.Arguments, []string{aheadTopic}) {
+						close(received)
+						select {
+						case <-release:
+						case <-time.After(5 * time.Second):
+							return nil, errors.New("the request ahead was not released")
+						}
+					}
+					return json.Marshal(&SubscriptionResponse{Success: true, ConnectionID: "dat43eb07optjqfk6030-1k2ih", Type: commandResponseType, Data: SubscriptionTopics{FailTopics: []string{}, SuccessTopics: r.Arguments}})
+				}}
+				held, sharer, joiner, fresh := trades("24SEP27-170000-P-USDT"), trades("10OCT26-82750-C-USDT"), trades("31DEC26-90000-C-USDT"), optionTickers("10OCT26-82750-C-USDT")
+				require.NoError(t, ex.sendCommandSubscriptions(t.Context(), conn, subscribeOperation, subscription.List{held, sharer}), "sendCommandSubscriptions must not error")
+				exp := []string{"subscribe publicTrade.BTC"}
+				// behind makes a request behind one holding the turn, ending its context and freeing the turn at its
+				// endAt-th Done call. A request waiting for its turn after fewer calls has its context ended, then the turn
+				// freed, and one that has made none a second on has both done
+				behind := func(operation string, subs subscription.List) error {
+					t.Helper()
+					ahead := optionTickers("27NOV26-" + strconv.Itoa(80000+500*len(exp)) + "-P-USDT")
+					aheadTopic = ahead[0].QualifiedChannel
+					exp = append(exp, subscribeOperation+" "+aheadTopic)
+					received, release = make(chan struct{}), make(chan struct{})
+					freed, aheadDone := release, make(chan struct{})
+					var aheadErr error
+					go func() {
+						aheadErr = ex.sendCommandSubscriptions(t.Context(), conn, subscribeOperation, ahead)
+						close(aheadDone)
+					}()
+					select {
+					case <-received:
+					case <-time.After(5 * time.Second):
+						require.Fail(t, "the request ahead must be sent")
+					}
+					ctx, cancel := context.WithCancel(t.Context())
+					defer cancel()
+					ending := &endingContext{Context: ctx, endAt: tc.endAt, end: sync.OnceFunc(func() {
+						cancel()
+						close(freed)
+						select {
+						case <-aheadDone:
+						case <-time.After(5 * time.Second):
+						}
+					})}
+					result, id := goRequest(t, func() error { return ex.sendCommandSubscriptions(ending, conn, operation, subs) })
+					var err error
+					for start := time.Now(); ; {
+						select {
+						case err = <-result:
+						case <-time.After(time.Millisecond):
+							calls := ending.calls.Load()
+							if (calls > 0 && calls < tc.endAt && requestWaiting(id)) || (calls == 0 && time.Since(start) > time.Second) {
+								ending.end()
+							}
+							require.Less(t, time.Since(start), 5*time.Second, "the request behind must end")
+							continue
+						}
+						break
+					}
+					select {
+					case <-aheadDone:
+					case <-time.After(5 * time.Second):
+						require.Fail(t, "the request ahead must end once released")
+					}
+					require.NoError(t, aheadErr, "the request ahead must not error")
+					return err
+				}
+				for i := range 20 {
+					err := behind(subscribeOperation, subscription.List{joiner})
+					require.ErrorIsf(t, err, context.Canceled, "sendCommandSubscriptions must not share a held topic once its context has ended, iteration %d", i)
+					err = behind(unsubscribeOperation, subscription.List{held})
+					require.ErrorIsf(t, err, context.Canceled, "sendCommandSubscriptions must not take a holder off its shared topic once its context has ended, iteration %d", i)
+					err = behind(subscribeOperation, fresh)
+					require.ErrorIsf(t, err, context.Canceled, "sendCommandSubscriptions must not subscribe once its context has ended, iteration %d", i)
+				}
+				assert.Equal(t, exp, sentRequests(t, conn), "sendCommandSubscriptions should send nothing for a request whose context has ended")
+				assert.Nil(t, ex.Websocket.GetSubscription(joiner), "sendCommandSubscriptions should not store a subscription whose request ended")
+				assert.Nil(t, ex.Websocket.GetSubscription(fresh[0]), "sendCommandSubscriptions should not store a subscription whose request ended")
+				assert.NotNil(t, ex.Websocket.GetSubscription(held), "sendCommandSubscriptions should keep the holder whose unsubscribe ended")
+				assert.NotNil(t, ex.Websocket.GetSubscription(sharer), "sendCommandSubscriptions should keep the other holder")
+			})
+		}
+	})
+
+	t.Run("a request waiting its turn goes after every batch of the request ahead", func(t *testing.T) {
+		t.Parallel()
+		for _, ahead := range []string{subscribeOperation, unsubscribeOperation} {
+			for _, waiter := range []string{subscribeOperation, unsubscribeOperation} {
+				t.Run(waiter+" behind "+ahead, func(t *testing.T) {
+					t.Parallel()
+					ex := websocketTestInstance(t)
+					aheadSubs, topics := optionTickerBatches(2)
+					waiterSubs := optionTickers("24SEP27-170000-P-USDT")
+					var second <-chan error
+					var started bool
+					var conn *FixtureConnection
+					// The replies may be made on any goroutine, so they report a failure as the request's error rather than
+					// stopping the test
+					conn = &FixtureConnection{reply: func(req any) ([]byte, error) {
+						r, ok := req.(*SubscriptionRequest)
+						if !ok {
+							return nil, errUnexpectedRequest
+						}
+						if r.Operation == ahead && slices.Equal(r.Arguments, topics[:subscriptionBatchSize]) && !started {
+							started = true
+							var id string
+							var err error
+							if second, id, err = startRequest(func() error { return ex.sendCommandSubscriptions(t.Context(), conn, waiter, waiterSubs) }); err != nil {
+								return nil, err
+							}
+							if err := waitBlocked(id); err != nil {
+								return nil, err
+							}
+						}
+						return json.Marshal(&SubscriptionResponse{Success: true, ConnectionID: "dat43eb07optjqfk6030-1k2ih", Type: commandResponseType, Data: SubscriptionTopics{FailTopics: []string{}, SuccessTopics: r.Arguments}})
+					}}
+					var exp []string
+					if waiter == unsubscribeOperation {
+						require.NoError(t, ex.sendCommandSubscriptions(t.Context(), conn, subscribeOperation, waiterSubs), "sendCommandSubscriptions must not error")
+						exp = append(exp, subscribeOperation+" tickers.BTC-24SEP27-170000-P-USDT")
+					}
+					if ahead == unsubscribeOperation {
+						require.NoError(t, ex.sendCommandSubscriptions(t.Context(), conn, subscribeOperation, aheadSubs), "sendCommandSubscriptions must not error")
+						exp = append(exp, subscribeOperation+" "+strings.Join(topics[:subscriptionBatchSize], ","), subscribeOperation+" "+topics[subscriptionBatchSize])
+					}
+					require.NoError(t, ex.sendCommandSubscriptions(t.Context(), conn, ahead, aheadSubs), "sendCommandSubscriptions must not error")
+					require.NoError(t, awaitError(t, second, "the second request must end once the first is recorded"), "the second request must not error")
+					exp = append(exp, ahead+" "+strings.Join(topics[:subscriptionBatchSize], ","), ahead+" "+topics[subscriptionBatchSize], waiter+" tickers.BTC-24SEP27-170000-P-USDT")
+					assert.Equal(t, exp, sentRequests(t, conn), "sendCommandSubscriptions should send every batch of a request before the request waiting its turn")
+				})
+			}
+		}
+	})
+
+	t.Run("a request on another connection waits its turn", func(t *testing.T) {
+		t.Parallel()
+		for _, ahead := range []string{subscribeOperation, unsubscribeOperation} {
+			for _, waiter := range []string{subscribeOperation, unsubscribeOperation} {
+				t.Run(waiter+" behind "+ahead, func(t *testing.T) {
+					t.Parallel()
+					ex := websocketTestInstance(t)
+					aheadSubs, topics := optionTickerBatches(2)
+					waiterSubs := optionTickers("24SEP27-170000-P-USDT")
+					var mu sync.Mutex
+					var sent []string // The connection, operation and topics of each request, in the order the connections receive them
+					reply := func(name string, r *SubscriptionRequest) ([]byte, error) {
+						mu.Lock()
+						sent = append(sent, name+" "+r.Operation+" "+strings.Join(r.Arguments, ","))
+						mu.Unlock()
+						return json.Marshal(&SubscriptionResponse{Success: true, ConnectionID: "dat43eb07optjqfk6030-1k2ih", Type: commandResponseType, Data: SubscriptionTopics{FailTopics: []string{}, SuccessTopics: r.Arguments}})
+					}
+					other := &FixtureConnection{reply: func(req any) ([]byte, error) {
+						r, ok := req.(*SubscriptionRequest)
+						if !ok {
+							return nil, errUnexpectedRequest
+						}
+						return reply("other", r)
+					}}
+					var second <-chan error
+					var started bool
+					// The replies may be made on any goroutine, so they report a failure as the request's error rather than
+					// stopping the test
+					conn := &FixtureConnection{reply: func(req any) ([]byte, error) {
+						r, ok := req.(*SubscriptionRequest)
+						if !ok {
+							return nil, errUnexpectedRequest
+						}
+						if r.Operation == ahead && slices.Equal(r.Arguments, topics[:subscriptionBatchSize]) && !started {
+							started = true
+							var id string
+							var err error
+							if second, id, err = startRequest(func() error { return ex.sendCommandSubscriptions(t.Context(), other, waiter, waiterSubs) }); err != nil {
+								return nil, err
+							}
+							if err := waitBlocked(id); err != nil {
+								return nil, err
+							}
+						}
+						return reply("first", r)
+					}}
+					var exp []string
+					if waiter == unsubscribeOperation {
+						require.NoError(t, ex.sendCommandSubscriptions(t.Context(), other, subscribeOperation, waiterSubs), "sendCommandSubscriptions must not error")
+						exp = append(exp, "other subscribe tickers.BTC-24SEP27-170000-P-USDT")
+					}
+					if ahead == unsubscribeOperation {
+						require.NoError(t, ex.sendCommandSubscriptions(t.Context(), conn, subscribeOperation, aheadSubs), "sendCommandSubscriptions must not error")
+						exp = append(exp, "first subscribe "+strings.Join(topics[:subscriptionBatchSize], ","), "first subscribe "+topics[subscriptionBatchSize])
+					}
+					require.NoError(t, ex.sendCommandSubscriptions(t.Context(), conn, ahead, aheadSubs), "sendCommandSubscriptions must not error")
+					require.NoError(t, awaitError(t, second, "the request on the other connection must end once the first is recorded"), "the request on the other connection must not error")
+					exp = append(exp, "first "+ahead+" "+strings.Join(topics[:subscriptionBatchSize], ","), "first "+ahead+" "+topics[subscriptionBatchSize], "other "+waiter+" tickers.BTC-24SEP27-170000-P-USDT")
+					mu.Lock()
+					defer mu.Unlock()
+					assert.Equal(t, exp, sent, "sendCommandSubscriptions should take turns across the exchange's connections")
+				})
+			}
+		}
+	})
+
+	t.Run("a refused batch does not stop the later batches", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name    string
+			refused []bool // Whether Bybit refuses each batch the request sends
+		}{
+			{name: "first batch refused", refused: []bool{true, false}},
+			{name: "both batches refused", refused: []bool{true, true}},
+			{name: "second batch refused", refused: []bool{false, true}},
+			{name: "first of three batches refused", refused: []bool{true, false, false}},
+			{name: "first two of three batches refused", refused: []bool{true, true, false}},
+			{name: "first and last of three batches refused", refused: []bool{true, false, true}},
+			{name: "middle of three batches refused", refused: []bool{false, true, false}},
+			{name: "last two of three batches refused", refused: []bool{false, true, true}},
+			{name: "last of three batches refused", refused: []bool{false, false, true}},
+			{name: "all three batches refused", refused: []bool{true, true, true}},
+		} {
+			for _, operation := range []string{subscribeOperation, unsubscribeOperation} {
+				t.Run(tc.name+" on "+operation, func(t *testing.T) {
+					t.Parallel()
+					ex := websocketTestInstance(t)
+					subs, topics := optionTickerBatches(len(tc.refused))
+					batches := slices.Collect(slices.Chunk(topics, subscriptionBatchSize))
+					var sent int // The request's batches sent, whose replies are made one at a time
+					conn := &FixtureConnection{reply: func(req any) ([]byte, error) {
+						r, ok := req.(*SubscriptionRequest)
+						if !ok {
+							return nil, errUnexpectedRequest
+						}
+						applied := SubscriptionTopics{FailTopics: []string{}, SuccessTopics: r.Arguments}
+						if r.Operation == operation {
+							if sent < len(tc.refused) && tc.refused[sent] {
+								applied = SubscriptionTopics{FailTopics: r.Arguments, SuccessTopics: []string{}}
+							}
+							sent++
+						}
+						return json.Marshal(&SubscriptionResponse{Success: true, ConnectionID: "dat43eb07optjqfk6030-1k2ih", Type: commandResponseType, Data: applied})
+					}}
+					var exp, expStored []string
+					if operation == unsubscribeOperation {
+						require.NoError(t, ex.sendCommandSubscriptions(t.Context(), conn, subscribeOperation, subs), "sendCommandSubscriptions must not error")
+						for _, batch := range batches {
+							exp = append(exp, subscribeOperation+" "+strings.Join(batch, ","))
+						}
+					}
+					err := ex.sendCommandSubscriptions(t.Context(), conn, operation, subs)
+					require.ErrorIs(t, err, websocket.ErrSubscriptionFailure, "sendCommandSubscriptions must report the refused batches")
+					for i, batch := range batches {
+						exp = append(exp, operation+" "+strings.Join(batch, ","))
+						// A refused subscribe stores nothing and a refused unsubscribe keeps what it was to remove
+						if tc.refused[i] == (operation == unsubscribeOperation) {
+							expStored = append(expStored, batch...)
+						}
+						for _, topic := range batch {
+							if tc.refused[i] {
+								assert.ErrorContainsf(t, err, topic, "error should name refused batch %d's topic %s", i+1, topic)
+							} else {
+								assert.NotContainsf(t, err.Error(), topic, "error should not name applied batch %d's topic %s", i+1, topic)
+							}
+						}
+					}
+					assert.Equal(t, exp, sentRequests(t, conn), "sendCommandSubscriptions should send every batch after a refused one")
+					assert.ElementsMatch(t, expStored, ex.Websocket.GetSubscriptions().QualifiedChannels(), "sendCommandSubscriptions should record what each batch's reply applied")
+				})
+			}
+		}
+	})
+
+	t.Run("a context ending between batches sends no later batch", func(t *testing.T) {
+		t.Parallel()
+		for _, operation := range []string{subscribeOperation, unsubscribeOperation} {
+			t.Run(operation, func(t *testing.T) {
+				t.Parallel()
+				ex := websocketTestInstance(t)
+				ahead, topics := optionTickerBatches(2)
+				ending, end := context.WithCancel(t.Context())
+				t.Cleanup(end)
+				conn := &FixtureConnection{reply: func(req any) ([]byte, error) {
+					r, ok := req.(*SubscriptionRequest)
+					if !ok {
+						return nil, errUnexpectedRequest
+					}
+					if r.Operation == operation {
+						end()
+					}
+					return json.Marshal(&SubscriptionResponse{Success: true, ConnectionID: "dat43eb07optjqfk6030-1k2ih", Type: commandResponseType, Data: SubscriptionTopics{FailTopics: []string{}, SuccessTopics: r.Arguments}})
+				}}
+				exp := []string{subscribeOperation + " " + strings.Join(topics[:subscriptionBatchSize], ",")}
+				expStored := topics[:subscriptionBatchSize]
+				if operation == unsubscribeOperation {
+					require.NoError(t, ex.sendCommandSubscriptions(t.Context(), conn, subscribeOperation, ahead), "sendCommandSubscriptions must not error")
+					exp = append(exp, subscribeOperation+" "+topics[subscriptionBatchSize], unsubscribeOperation+" "+strings.Join(topics[:subscriptionBatchSize], ","))
+					expStored = topics[subscriptionBatchSize:]
+				}
+				err := ex.sendCommandSubscriptions(ending, conn, operation, ahead)
+				require.ErrorIs(t, err, context.Canceled, "sendCommandSubscriptions must return the context's error")
+				assert.ErrorIs(t, err, websocket.ErrSubscriptionFailure, "sendCommandSubscriptions should report a subscription failure")
+				assert.ErrorContains(t, err, topics[subscriptionBatchSize], "error should name the topic not sent")
+				assert.Equal(t, exp, sentRequests(t, conn), "sendCommandSubscriptions should send no batch once its context has ended")
+				assert.ElementsMatch(t, expStored, ex.Websocket.GetSubscriptions().QualifiedChannels(), "sendCommandSubscriptions should record only the batch sent")
+			})
+		}
+	})
+
+	t.Run("a request waiting its turn goes once the request ahead has kept its holders", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name            string
+			operation       string                     // the refused request ahead's
+			ahead           *subscription.Subscription // the request ahead's subscription, stored first when unsubscribing
+			waiter          *subscription.Subscription // subscribed by the request waiting its turn
+			otherConnection bool                       // whether the waiter's request is on a connection of its own
+			expSent         []string                   // the requests sent on the request ahead's connection
+			expWaiterSent   []string                   // the requests sent on the waiter's own connection
+			expStored       []string
+		}{
+			{
+				// The refused unsubscribe keeps the topic held, so the waiter shares it without a request
+				name:      "refused unsubscribe with the waiter on the same connection",
+				operation: unsubscribeOperation,
+				ahead:     trades("24SEP27-170000-P-USDT"),
+				waiter:    trades("10OCT26-82750-C-USDT"),
+				expSent:   []string{"subscribe publicTrade.BTC", "unsubscribe publicTrade.BTC"},
+				expStored: []string{"publicTrade.BTC", "publicTrade.BTC"},
+			},
+			{
+				// The topic is held on the request ahead's connection alone, so the waiter subscribes it on its own
+				name:            "refused unsubscribe with the waiter on another connection",
+				operation:       unsubscribeOperation,
+				ahead:           trades("24SEP27-170000-P-USDT"),
+				waiter:          trades("10OCT26-82750-C-USDT"),
+				otherConnection: true,
+				expSent:         []string{"subscribe publicTrade.BTC", "unsubscribe publicTrade.BTC"},
+				expWaiterSent:   []string{"subscribe publicTrade.BTC"},
+				expStored:       []string{"publicTrade.BTC", "publicTrade.BTC"},
+			},
+			{
+				// The refused depth no longer asks for the option's book, so the waiter may load it at another depth
+				name:      "refused orderbook depth subscribe with the waiter on the same connection",
+				operation: subscribeOperation,
+				ahead:     optionBook(25),
+				waiter:    optionBook(100),
+				expSent:   []string{"subscribe orderbook.25.BTC-24SEP27-170000-P-USDT", "subscribe orderbook.100.BTC-24SEP27-170000-P-USDT"},
+				expStored: []string{"orderbook.100.BTC-24SEP27-170000-P-USDT"},
+			},
+			{
+				// Both connections are to the one stream, whose symbol has one book
+				name:            "refused orderbook depth subscribe with the waiter on another connection",
+				operation:       subscribeOperation,
+				ahead:           optionBook(25),
+				waiter:          optionBook(100),
+				otherConnection: true,
+				expSent:         []string{"subscribe orderbook.25.BTC-24SEP27-170000-P-USDT"},
+				expWaiterSent:   []string{"subscribe orderbook.100.BTC-24SEP27-170000-P-USDT"},
+				expStored:       []string{"orderbook.100.BTC-24SEP27-170000-P-USDT"},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				ex := websocketTestInstance(t)
+				locked := make(chan struct{})
+				reply := func(req any) ([]byte, error) {
+					r, ok := req.(*SubscriptionRequest)
+					if !ok {
+						return nil, errUnexpectedRequest
+					}
+					if r.Operation == tc.operation && slices.Equal(r.Arguments, []string{tc.ahead.QualifiedChannel}) {
+						// Holding topicMu stops the refused request keeping its holders until the test lets it
+						ex.topicMu.Lock()
+						close(locked)
+						return json.Marshal(&SubscriptionResponse{Success: true, ConnectionID: "dat43eb07optjqfk6030-1k2ih", Type: commandResponseType, Data: SubscriptionTopics{FailTopics: r.Arguments, SuccessTopics: []string{}}})
+					}
+					return json.Marshal(&SubscriptionResponse{Success: true, ConnectionID: "dat43eb07optjqfk6030-1k2ih", Type: commandResponseType, Data: SubscriptionTopics{FailTopics: []string{}, SuccessTopics: r.Arguments}})
+				}
+				conn := &FixtureConnection{reply: reply}
+				waiterConn := conn
+				if tc.otherConnection {
+					waiterConn = &FixtureConnection{reply: reply}
+				}
+				if tc.operation == unsubscribeOperation {
+					require.NoError(t, ex.sendCommandSubscriptions(t.Context(), conn, subscribeOperation, subscription.List{tc.ahead}), "sendCommandSubscriptions must not error")
+				}
+				first, _ := goRequest(t, func() error {
+					return ex.sendCommandSubscriptions(t.Context(), conn, tc.operation, subscription.List{tc.ahead})
+				})
+				select {
+				case <-locked:
+				case <-time.After(5 * time.Second):
+					require.Fail(t, "the request ahead must be refused")
+				}
+				unlock := sync.OnceFunc(ex.topicMu.Unlock)
+				t.Cleanup(unlock)
+				require.Eventually(t, func() bool {
+					return mutexWaiters(&ex.topicMu) != 0
+				}, 5*time.Second, time.Millisecond, "the refused request must wait for topicMu to keep its holders")
+				// A request given its turn before the request ahead has kept its holders waits for topicMu, which its
+				// context ending does not stop, rather than for its turn
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				second, secondID := goRequest(t, func() error {
+					return ex.sendCommandSubscriptions(ctx, waiterConn, subscribeOperation, subscription.List{tc.waiter})
+				})
+				awaitBlocked(t, secondID)
+				cancel()
+				err := awaitError(t, second, "the second request must stop waiting for its turn once its context ends")
+				require.ErrorIs(t, err, context.Canceled, "the second request must return its context's error")
+				unlock()
+				err = awaitError(t, first, "the refused request must end once its holders are kept")
+				require.ErrorIs(t, err, websocket.ErrSubscriptionFailure, "sendCommandSubscriptions must report the refused request")
+				require.NoError(t, ex.sendCommandSubscriptions(t.Context(), waiterConn, subscribeOperation, subscription.List{tc.waiter}), "sendCommandSubscriptions must not error once the request ahead has kept its holders")
+				assert.Equal(t, tc.expSent, sentRequests(t, conn), "sendCommandSubscriptions should send the requests in turn")
+				if tc.otherConnection {
+					assert.Equal(t, tc.expWaiterSent, sentRequests(t, waiterConn), "sendCommandSubscriptions should send the waiter's request on its connection")
+				}
+				assert.ElementsMatch(t, tc.expStored, ex.Websocket.GetSubscriptions().QualifiedChannels(), "sendCommandSubscriptions should store what the replies applied")
+			})
+		}
+	})
+}
+
+// optionTickers returns the ticker subscription of a BTC option contract
+func optionTickers(contract string) subscription.List {
+	pair := currency.NewPairWithDelimiter("BTC", contract, currency.DashDelimiter)
+	return subscription.List{{Channel: chanPublicTicker, Asset: asset.Options, Pairs: currency.Pairs{pair}, QualifiedChannel: "tickers.BTC-" + contract}}
+}
+
+// optionTickerBatches returns the ticker subscriptions of BTC option contracts that a request sends in the given number
+// of batches, the last taking one contract, and their topics in order
+func optionTickerBatches(batches int) (subs subscription.List, topics []string) {
+	topics = make([]string, (batches-1)*subscriptionBatchSize+1)
+	subs = make(subscription.List, 0, len(topics))
+	for i := range topics {
+		contract := strconv.Itoa(i+1) + "DEC26-90000-C-USDT"
+		subs = append(subs, optionTickers(contract)...)
+		topics[i] = "tickers.BTC-" + contract
+	}
+	return subs, topics
+}
+
+// sentRequests returns the operation and topics of each request sent on conn, in order
+func sentRequests(t *testing.T, conn *FixtureConnection) []string {
+	t.Helper()
+	sent := make([]string, 0, len(conn.sent))
+	for _, req := range conn.sent {
+		r, ok := req.(*SubscriptionRequest)
+		require.True(t, ok, "the connection must send only SubscriptionRequests")
+		sent = append(sent, r.Operation+" "+strings.Join(r.Arguments, ","))
+	}
+	return sent
+}
+
+// awaitError returns the error a request sends on result, failing the test if it does not end in time
+func awaitError(t *testing.T, result <-chan error, failure string) error {
+	t.Helper()
+	select {
+	case err := <-result:
+		return err
+	case <-time.After(5 * time.Second):
+		require.Fail(t, failure)
+		return nil
+	}
+}
+
+// blockedWaits are the wait reasons a stack dump gives a goroutine waiting for a mutex, on a channel, semaphore,
+// condition or wait group, or sleeping
+var blockedWaits = []string{"sync.Mutex.Lock", "sync.RWMutex.Lock", "sync.RWMutex.RLock", "select", "chan send", "chan receive", "semacquire", "sync.Cond.Wait", "sync.WaitGroup.Wait", "sleep"}
+
+// goroutineID returns the ID of the goroutine calling it
+func goroutineID() string {
+	buf := make([]byte, 64)
+	id, _, _ := strings.Cut(strings.TrimPrefix(string(buf[:runtime.Stack(buf, false)]), "goroutine "), " ")
+	return id
+}
+
+// startRequest runs send on a goroutine of its own, and returns the channel its error is sent on and the goroutine's
+// ID, or an error if the goroutine does not start in time. It takes no test, so a fixture connection's reply, which
+// may be made on any goroutine, can return its error
+func startRequest(send func() error) (result <-chan error, id string, err error) {
+	errs, ids := make(chan error, 1), make(chan string, 1)
+	go func() {
+		ids <- goroutineID()
+		errs <- send()
+	}()
+	select {
+	case id = <-ids:
+		return errs, id, nil
+	case <-time.After(5 * time.Second):
+		return nil, "", errors.New("the request's goroutine did not start")
+	}
+}
+
+// goRequest is startRequest on the test's goroutine
+func goRequest(t *testing.T, send func() error) (result <-chan error, id string) {
+	t.Helper()
+	result, id, err := startRequest(send)
+	require.NoError(t, err, "the request's goroutine must start")
+	return result, id
+}
+
+// traces is the buffer goroutineTraces dumps every goroutine's stack trace into, kept between calls
+var traces struct {
+	sync.Mutex
+	buf []byte
+}
+
+// goroutineTraces returns every goroutine's stack trace. Each dump stops every goroutine, and the package's tests run
+// thousands, whose traces take about 1KB each, so the buffer is sized from their count to need one dump rather than one
+// for each doubling
+func goroutineTraces() string {
+	traces.Lock()
+	defer traces.Unlock()
+	if size := 2048 * runtime.NumGoroutine(); len(traces.buf) < size {
+		traces.buf = make([]byte, size)
+	}
+	for {
+		if n := runtime.Stack(traces.buf, true); n < len(traces.buf) {
+			return string(traces.buf[:n])
+		}
+		traces.buf = make([]byte, 2*len(traces.buf))
+	}
+}
+
+// mutexWaiters returns how many goroutines wait for mu, whose address a stack trace gives as the receiver of the
+// mutex's slow path
+func mutexWaiters(mu *sync.Mutex) int {
+	return strings.Count(goroutineTraces(), fmt.Sprintf(".(*Mutex).lockSlow(%p)\n", mu))
+}
+
+// requestWaiting returns whether, of the goroutines with the IDs given and those one of them started directly or
+// through another yet to exit, at least one is yet to exit and each yet to exit waits for one of blockedWaits
+func requestWaiting(ids ...string) bool {
+	blocked, starters := make(map[string]bool), make(map[string]string)
+	for g := range strings.SplitSeq(goroutineTraces(), "\n\n") {
+		header, trace, _ := strings.Cut(g, "\n")
+		id, wait, ok := strings.Cut(strings.TrimPrefix(header, "goroutine "), " [")
+		if !ok {
+			continue
+		}
+		wait, _, _ = strings.Cut(wait, "]")
+		wait, _, _ = strings.Cut(wait, ",")
+		blocked[id] = slices.Contains(blockedWaits, wait)
+		if _, starter, ok := strings.CutLast(trace, " in goroutine "); ok {
+			starters[id], _, _ = strings.Cut(starter, "\n")
+		}
+	}
+	family := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		family[id] = true
+	}
+	for grown := true; grown; {
+		grown = false
+		for g, starter := range starters {
+			if family[starter] && !family[g] {
+				family[g], grown = true, true
+			}
+		}
+	}
+	var waiting bool
+	for g := range family {
+		if b, ok := blocked[g]; ok {
+			if !b {
+				return false
+			}
+			waiting = true
+		}
+	}
+	return waiting
+}
+
+// waitBlocked waits until requestWaiting reports the goroutines with the IDs given waiting, and returns an error if they
+// do not within 5s. It takes no test, so a fixture connection's reply, which may be made on any goroutine, can return
+// its error
+func waitBlocked(ids ...string) error {
+	for deadline := time.Now().Add(5 * time.Second); !requestWaiting(ids...); time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			return fmt.Errorf("goroutines %v and those they started did not wait", ids)
+		}
+	}
+	return nil
+}
+
+// awaitBlocked is waitBlocked on the test's goroutine
+func awaitBlocked(t *testing.T, ids ...string) {
+	t.Helper()
+	require.NoError(t, waitBlocked(ids...), "the goroutines must wait")
+}
+
+// endingContext calls end the endAt-th time a request asks for its Done channel
+type endingContext struct {
+	context.Context //nolint:containedctx // endingContext implements context.Context
+	end             func()
+	endAt           int32
+	calls           atomic.Int32
+}
+
+func (c *endingContext) Done() <-chan struct{} {
+	if c.calls.Add(1) == c.endAt {
+		c.end()
+	}
+	return c.Context.Done()
 }
 
 func TestSendCommandSubscriptionBatch(t *testing.T) {
@@ -1244,6 +2056,24 @@ func TestSendCommandSubscriptionBatch(t *testing.T) {
 		{name: "null reply", operation: subscribeOperation, reply: `null`, expErrs: []error{websocket.ErrSubscriptionFailure, common.ErrNoResponse}, expNamed: []string{"tickers.BTC-24SEP27-170000-P-USDT", "publicTrade.BTC"}},
 		{name: "unsubscribed", operation: unsubscribeOperation, stored: true, reply: applied},
 		{name: "unsubscribed topics not stored", operation: unsubscribeOperation, reply: applied, expErrs: []error{subscription.ErrNotFound}},
+		{
+			name:      "unsubscribe with a failed topic",
+			operation: unsubscribeOperation,
+			stored:    true,
+			reply:     tradesFailed,
+			expStored: []string{"publicTrade.BTC", "publicTrade.BTC"},
+			expErrs:   []error{websocket.ErrSubscriptionFailure},
+			expNamed:  []string{"publicTrade.BTC"},
+		},
+		{
+			name:      "unsubscribe refused by an unsuccessful reply",
+			operation: unsubscribeOperation,
+			stored:    true,
+			reply:     unsuccessful,
+			expStored: []string{"tickers.BTC-24SEP27-170000-P-USDT", "publicTrade.BTC", "publicTrade.BTC"},
+			expErrs:   []error{websocket.ErrSubscriptionFailure},
+			expNamed:  []string{"tickers.BTC-24SEP27-170000-P-USDT", "publicTrade.BTC"},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -1264,7 +2094,7 @@ func TestSendCommandSubscriptionBatch(t *testing.T) {
 			require.True(t, ok, "sendCommandSubscriptionBatch must send a SubscriptionRequest")
 			assert.Equal(t, tc.operation, req.Operation, "sendCommandSubscriptionBatch should send the operation")
 			assert.Equal(t, []string{"tickers.BTC-24SEP27-170000-P-USDT", "publicTrade.BTC"}, req.Arguments, "sendCommandSubscriptionBatch should send a topic shared by subscriptions once")
-			assert.Equal(t, []any{commandResponseType}, conn.signatures, "sendCommandSubscriptionBatch should wait on COMMAND_RESP, since the reply echoes no request ID")
+			assert.Equal(t, []any{"COMMAND_RESP publicTrade.BTC,tickers.BTC-24SEP27-170000-P-USDT"}, conn.signatures, "sendCommandSubscriptionBatch should wait on the topics, since the reply echoes no request ID")
 			assert.ElementsMatch(t, tc.expStored, ex.Websocket.GetSubscriptions().QualifiedChannels(), "sendCommandSubscriptionBatch should store only the applied subscriptions")
 			if len(tc.expErrs) == 0 {
 				require.NoError(t, err, "sendCommandSubscriptionBatch must not error")
@@ -1278,6 +2108,136 @@ func TestSendCommandSubscriptionBatch(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("a reply failing two of its topics", func(t *testing.T) {
+		t.Parallel()
+		for _, operation := range []string{subscribeOperation, unsubscribeOperation} {
+			t.Run(operation, func(t *testing.T) {
+				t.Parallel()
+				ex := websocketTestInstance(t)
+				batch := slices.Concat(optionTickers("24SEP27-170000-P-USDT"), optionTickers("10OCT26-82750-C-USDT"), optionTickers("31DEC26-90000-C-USDT"))
+				conn := &FixtureConnection{reply: replySequence(`{"success":true,"conn_id":"dat43eb07optjqfk6030-1k2ih","data":{"failTopics":["tickers.BTC-10OCT26-82750-C-USDT","tickers.BTC-31DEC26-90000-C-USDT"],"successTopics":["tickers.BTC-24SEP27-170000-P-USDT"]},"type":"COMMAND_RESP"}`)}
+				expStored := []string{"tickers.BTC-24SEP27-170000-P-USDT"}
+				if operation == unsubscribeOperation {
+					require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, batch...), "AddSuccessfulSubscriptions must not error")
+					expStored = []string{"tickers.BTC-10OCT26-82750-C-USDT", "tickers.BTC-31DEC26-90000-C-USDT"}
+				}
+				err := ex.sendCommandSubscriptionBatch(t.Context(), conn, operation, batch)
+				require.ErrorIs(t, err, websocket.ErrSubscriptionFailure, "sendCommandSubscriptionBatch must report the failed topics")
+				for _, topic := range []string{"tickers.BTC-10OCT26-82750-C-USDT", "tickers.BTC-31DEC26-90000-C-USDT"} {
+					assert.ErrorContainsf(t, err, topic, "error should name failed topic %s", topic)
+				}
+				assert.NotContains(t, err.Error(), "tickers.BTC-24SEP27-170000-P-USDT", "error should not name the applied topic")
+				assert.ElementsMatch(t, expStored, ex.Websocket.GetSubscriptions().QualifiedChannels(), "sendCommandSubscriptionBatch should record only what the reply applied")
+			})
+		}
+	})
+
+	t.Run("late reply to a request that gave up", func(t *testing.T) {
+		t.Parallel()
+		received := make(chan struct{}, 1)
+		var unanswered []string // The topics of the request the stream leaves unanswered; only the stream reads it
+		ex, conn := optionStreamConnection(t, func(_ testing.TB, msg []byte, c *gws.Conn) error {
+			var req SubscriptionRequest
+			if err := json.Unmarshal(msg, &req); err != nil || req.Operation != subscribeOperation {
+				return err
+			}
+			if unanswered == nil {
+				unanswered = req.Arguments
+				received <- struct{}{}
+				return nil
+			}
+			if err := c.WriteJSON(&SubscriptionResponse{Success: true, ConnectionID: "dat43eb07optjqfk6030-1k2ih", Type: commandResponseType, Data: SubscriptionTopics{FailTopics: []string{}, SuccessTopics: unanswered}}); err != nil {
+				return err
+			}
+			return c.WriteJSON(&SubscriptionResponse{Success: true, ConnectionID: "dat43eb07optjqfk6030-1k2ih", Type: commandResponseType, Data: SubscriptionTopics{FailTopics: req.Arguments, SuccessTopics: []string{}}})
+		})
+		gaveUp, cancel := context.WithCancel(t.Context())
+		result := make(chan error, 1)
+		go func() {
+			result <- ex.sendCommandSubscriptionBatch(gaveUp, conn, subscribeOperation, optionTickers("24SEP27-170000-P-USDT"))
+		}()
+		select {
+		case <-received:
+		case <-time.After(5 * time.Second):
+			require.Fail(t, "the stream must receive the first request")
+		}
+		cancel()
+		require.ErrorIs(t, awaitError(t, result, "sendCommandSubscriptionBatch must end when its context does"), context.Canceled, "sendCommandSubscriptionBatch must end when its context does")
+
+		// A request that waited out its context instead would name the topic too, so the error must be the rejection
+		ctx, cancelNext := context.WithTimeout(t.Context(), 3*time.Second)
+		defer cancelNext()
+		err := ex.sendCommandSubscriptionBatch(ctx, conn, subscribeOperation, optionTickers("10OCT26-82750-C-USDT"))
+		require.ErrorIs(t, err, websocket.ErrSubscriptionFailure, "sendCommandSubscriptionBatch must take its own reply, not the late reply to a request that gave up")
+		assert.ErrorContains(t, err, "tickers.BTC-10OCT26-82750-C-USDT rejected", "error should be the stream's rejection of the topic")
+		assert.Empty(t, ex.Websocket.GetSubscriptions(), "sendCommandSubscriptionBatch should store neither request's subscription")
+	})
+
+	// A reply naming no topics could be a late reply to a request that gave up, so the stream's own reply after it
+	// decides each request
+	for _, tc := range []struct {
+		name    string
+		first   string
+		applied bool // the request's own reply applies its topic
+	}{
+		// Bybit's reply to an operation it does not know names no topics
+		{name: "refusal naming no topics answers no request", first: `{"success":false,"conn_id":"dcd4b71nk6o1e14aruv0-54m3","ret_msg":"10001","type":"COMMAND_RESP"}`, applied: true},
+		{name: "success naming no topics answers no request", first: `{"success":true,"conn_id":"dat43eb07optjqfk6030-1k2ih","data":{"failTopics":[],"successTopics":[]},"type":"COMMAND_RESP"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex, conn := optionStreamConnection(t, func(_ testing.TB, msg []byte, c *gws.Conn) error {
+				var req SubscriptionRequest
+				if err := json.Unmarshal(msg, &req); err != nil || req.Operation != subscribeOperation {
+					return err
+				}
+				if err := c.WriteMessage(gws.TextMessage, []byte(tc.first)); err != nil {
+					return err
+				}
+				topics := SubscriptionTopics{FailTopics: req.Arguments, SuccessTopics: []string{}}
+				if tc.applied {
+					topics = SubscriptionTopics{FailTopics: []string{}, SuccessTopics: req.Arguments}
+				}
+				return c.WriteJSON(&SubscriptionResponse{Success: true, ConnectionID: "dat43eb07optjqfk6030-1k2ih", Type: commandResponseType, Data: topics})
+			})
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			err := ex.sendCommandSubscriptionBatch(ctx, conn, subscribeOperation, optionTickers("10OCT26-82750-C-USDT"))
+			if tc.applied {
+				require.NoError(t, err, "sendCommandSubscriptionBatch must take its own reply")
+				assert.Equal(t, []string{"tickers.BTC-10OCT26-82750-C-USDT"}, ex.Websocket.GetSubscriptions().QualifiedChannels(), "sendCommandSubscriptionBatch should store the subscription its reply applied")
+				return
+			}
+			require.ErrorIs(t, err, websocket.ErrSubscriptionFailure, "sendCommandSubscriptionBatch must take its own reply")
+			assert.ErrorContains(t, err, "tickers.BTC-10OCT26-82750-C-USDT rejected", "error should be the stream's rejection of the topic")
+			assert.Empty(t, ex.Websocket.GetSubscriptions(), "sendCommandSubscriptionBatch should store nothing its reply rejected")
+		})
+	}
+
+	t.Run("an ended context sends nothing", func(t *testing.T) {
+		t.Parallel()
+		for _, operation := range []string{subscribeOperation, unsubscribeOperation} {
+			t.Run(operation, func(t *testing.T) {
+				t.Parallel()
+				ex := websocketTestInstance(t)
+				conn := &FixtureConnection{reply: replySequence(`{"success":true,"conn_id":"dat43eb07optjqfk6030-1k2ih","data":{"failTopics":[],"successTopics":["tickers.BTC-10OCT26-82750-C-USDT"]},"type":"COMMAND_RESP"}`)}
+				batch := optionTickers("10OCT26-82750-C-USDT")
+				var expStored []string
+				if operation == unsubscribeOperation {
+					require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, batch...), "AddSuccessfulSubscriptions must not error")
+					expStored = []string{"tickers.BTC-10OCT26-82750-C-USDT"}
+				}
+				ended, end := context.WithCancel(t.Context())
+				end()
+				err := ex.sendCommandSubscriptionBatch(ended, conn, operation, batch)
+				require.ErrorIs(t, err, context.Canceled, "sendCommandSubscriptionBatch must return the context's error")
+				assert.ErrorIs(t, err, websocket.ErrSubscriptionFailure, "sendCommandSubscriptionBatch should report a subscription failure")
+				assert.Empty(t, conn.sent, "sendCommandSubscriptionBatch should not send a request once its context has ended")
+				assert.ElementsMatch(t, expStored, ex.Websocket.GetSubscriptions().QualifiedChannels(), "sendCommandSubscriptionBatch should record nothing once its context has ended")
+			})
+		}
+	})
 }
 
 func TestRecordSubscriptions(t *testing.T) {
@@ -1320,9 +2280,13 @@ func TestHandleNoTopicWebsocketResponse(t *testing.T) {
 		{name: "auth reply", frame: `{"success":true,"ret_msg":"","op":"auth","conn_id":"cejreaspqfh3sjdnldmg-p","req_id":"10003"}`, match: "10003", consumed: true},
 		{name: "unmatched reply", frame: `{"success":true,"ret_msg":"","op":"auth","conn_id":"cejreaspqfh3sjdnldmg-p","req_id":"noMatch"}`, err: websocket.ErrSignatureNotMatched},
 		{name: "reply without request ID", frame: `{"success":true,"ret_msg":"","op":"subscribe","conn_id":"cejreassvfrsfvb9v1a0-2m"}`},
-		{name: "option subscribe reply", frame: `{"success":true,"conn_id":"aa01fbfffe80af37-00000001-000b37b9-7147f432704fd28c-00e1c172","data":{"failTopics":[],"successTopics":["orderbook.100.BTC-6JAN23-18000-C"]},"type":"COMMAND_RESP"}`, match: commandResponseType, consumed: true},
+		{name: "option subscribe reply", frame: `{"success":true,"conn_id":"aa01fbfffe80af37-00000001-000b37b9-7147f432704fd28c-00e1c172","data":{"failTopics":[],"successTopics":["orderbook.100.BTC-6JAN23-18000-C"]},"type":"COMMAND_RESP"}`, match: "COMMAND_RESP orderbook.100.BTC-6JAN23-18000-C", consumed: true},
+		{name: "option reply listing topics in another order", frame: `{"success":true,"conn_id":"dat43eb07optjqfk6030-1k2ih","data":{"failTopics":["publicTrade.BTC"],"successTopics":["tickers.BTC-24SEP27-170000-P-USDT"]},"type":"COMMAND_RESP"}`, match: "COMMAND_RESP publicTrade.BTC,tickers.BTC-24SEP27-170000-P-USDT", consumed: true},
+		{name: "option reply to a request for other topics", frame: `{"success":true,"conn_id":"aa01fbfffe80af37-00000001-000b37b9-7147f432704fd28c-00e1c172","data":{"failTopics":[],"successTopics":["orderbook.100.BTC-6JAN23-18000-C"]},"type":"COMMAND_RESP"}`, match: "COMMAND_RESP tickers.BTC-24SEP27-170000-P-USDT"},
 		{name: "unsolicited option reply", frame: `{"success":true,"conn_id":"aa01fbfffe80af37-00000001-000b37b9-7147f432704fd28c-00e1c172","data":{"failTopics":[],"successTopics":["orderbook.100.BTC-6JAN23-18000-C"]},"type":"COMMAND_RESP"}`},
 		{name: "unsolicited option failure", frame: `{"success":true,"conn_id":"aa01fbfffe80af37-00000001-000b37b9-7147f432704fd28c-00e1c172","data":{"failTopics":["orderbook.100.BTC-6JAN23-18000-C"],"successTopics":[]},"type":"COMMAND_RESP"}`, err: websocket.ErrSubscriptionFailure},
+		{name: "option failure naming no topics", frame: `{"success":false,"conn_id":"dcd4b71nk6o1e14aruv0-54m3","ret_msg":"10001","type":"COMMAND_RESP"}`, match: "COMMAND_RESP tickers.BTC-24SEP27-170000-P-USDT", err: websocket.ErrSubscriptionFailure},
+		{name: "option success naming no topics", frame: `{"success":true,"conn_id":"dat43eb07optjqfk6030-1k2ih","data":{"failTopics":[],"successTopics":[]},"type":"COMMAND_RESP"}`, match: "COMMAND_RESP tickers.BTC-24SEP27-170000-P-USDT"},
 		{name: "spot pong", frame: `{"success":true,"ret_msg":"pong","conn_id":"0970e817-426e-429a-a679-ff7f55e0b16a","op":"ping"}`},
 		{name: "option pong", frame: `{"args":["1672916271846"],"op":"pong"}`},
 		{name: "private pong", frame: `{"req_id":"test","op":"pong","args":["1675418560633"],"conn_id":"cfcb4ocsvfriu23r3er0-1b"}`},
@@ -1352,6 +2316,8 @@ func TestHandleNoTopicWebsocketResponse(t *testing.T) {
 			if tc.consumed {
 				require.Len(t, ch, 1, "the reply must reach its request")
 				assert.Equal(t, tc.frame, string(<-ch), "the reply should reach its request unchanged")
+			} else if ch != nil {
+				assert.Empty(t, ch, "the reply should not reach a request it does not answer")
 			}
 			if tc.relayed {
 				require.Len(t, ex.Websocket.DataHandler.C, 1, "an unknown frame must be relayed")

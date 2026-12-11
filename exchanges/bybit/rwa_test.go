@@ -17,6 +17,18 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
+// realWorldAssetTestProductID returns the ID of the product recordingProduct takes from the RWA products Bybit lists
+func realWorldAssetTestProductID(t *testing.T, listed []RealWorldAssetProduct, replayProductID uint64) uint64 {
+	t.Helper()
+	product := recordingProduct(t, e, listed, func(p RealWorldAssetProduct) bool {
+		return p.ProductID.String() == strconv.FormatUint(replayProductID, 10)
+	})
+	productID, err := strconv.ParseUint(product.ProductID.String(), 10, 64)
+	require.NoError(t, err, "GetRealWorldAssetProductList must return an unsigned integer product ID")
+	require.NotZero(t, productID, "GetRealWorldAssetProductList must return a product ID")
+	return productID
+}
+
 func TestGetRealWorldAssetProductList(t *testing.T) {
 	t.Parallel()
 	// Signed requests return account specific fields, so the method signs whenever credentials are set
@@ -116,6 +128,7 @@ func TestPlaceRealWorldAssetOrder(t *testing.T) {
 	require.ErrorIs(t, err, order.ErrTypeIsInvalid, "PlaceRealWorldAssetOrder must reject an order type other than Stake and Redeem")
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+	skipWhileRecording(t, e)
 	for _, tc := range []struct {
 		name string
 		req  *PlaceRealWorldAssetOrderRequest
@@ -160,15 +173,15 @@ func TestGetRealWorldAssetPositionList(t *testing.T) {
 		exp := &RealWorldAssetPositionListResponse{
 			List: []RealWorldAssetPosition{
 				{
-					ProductID:             3,
+					ProductID:             1001,
 					Coin:                  currency.USDC,
-					AssetSymbol:           "OPAL",
+					AssetSymbol:           "IGBF",
 					EffectiveShare:        100,
 					ProcessingStakeAmount: 50,
 					ProcessingRedeemShare: 10,
 					BonusEarned:           1.25,
-					NAV:                   1.016426,
-					HoldAmount:            101.6426,
+					NAV:                   1.025,
+					HoldAmount:            102.5,
 				},
 				{
 					ProductID:      2,
@@ -195,42 +208,49 @@ func TestGetRealWorldAssetOrderList(t *testing.T) {
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetRealWorldAssetOrderList must reject a start time after the end time")
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
-	start, end := time.Unix(1791072000, 0), time.Unix(1791331200, 0)
-	if !mockTests {
+	productID, start, end := uint64(3), time.Unix(1791072000, 0), time.Unix(1791331200, 0)
+	if !sendsReplayInputs(e) {
 		// Orders older than 180 days cannot be queried
 		end = time.Now()
 		start = end.AddDate(0, 0, -3)
 	}
+	if e.HTTPRecording {
+		products, err := e.GetRealWorldAssetProductList(t.Context(), currency.EMPTYCODE)
+		require.NoError(t, err, "GetRealWorldAssetProductList must not error")
+		productID = realWorldAssetTestProductID(t, products.List, productID)
+	}
 	for _, tc := range []struct {
-		name string
-		req  *RealWorldAssetOrderListRequest
-		exp  *RealWorldAssetOrderListResponse
+		name         string
+		req          *RealWorldAssetOrderListRequest
+		fixtureOrder bool
+		exp          *RealWorldAssetOrderListResponse
 	}{
 		{
 			name: "list",
-			req:  &RealWorldAssetOrderListRequest{OrderType: "Stake", ProductID: 3, StartTime: start, EndTime: end, Limit: 20},
+			req:  &RealWorldAssetOrderListRequest{OrderType: "Stake", ProductID: productID, StartTime: start, EndTime: end, Limit: 20},
 			exp: &RealWorldAssetOrderListResponse{
 				List: []RealWorldAssetOrder{
 					{
 						OrderID:       "550e8400-e29b-41d4-a716-446655440000",
 						OrderLinkID:   "my-stake-001",
 						OrderType:     "Stake",
-						ProductID:     3,
+						ProductID:     1001,
 						Coin:          currency.USDC,
-						StakeAmount:   500,
+						StakeAmount:   100,
 						Status:        "Success",
 						AccountType:   "FUND",
-						CreatedTime:   types.Time(time.Unix(1791072600, 0)),
-						UpdatedTime:   types.Time(time.Unix(1791076200, 0)),
-						SettledShares: 491.918,
+						CreatedTime:   types.Time(time.Unix(1710691200, 0)),
+						UpdatedTime:   types.Time(time.Unix(1710694800, 0)),
+						SettledShares: 97.560975,
 					},
 				},
 				NextPageCursor: "eyJpZCI6MTIzNDU2fQ==",
 			},
 		},
 		{
-			name: "single order",
-			req:  &RealWorldAssetOrderListRequest{OrderID: "6ba7b810-9dad-41d1-80b4-00c04fd430c8", OrderLinkID: "my-redeem-001"},
+			name:         "single order",
+			req:          &RealWorldAssetOrderListRequest{OrderID: "6ba7b810-9dad-41d1-80b4-00c04fd430c8", OrderLinkID: "my-redeem-001"},
+			fixtureOrder: true,
 			exp: &RealWorldAssetOrderListResponse{
 				List: []RealWorldAssetOrder{
 					{
@@ -252,6 +272,9 @@ func TestGetRealWorldAssetOrderList(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
+			if tc.fixtureOrder {
+				skipWhileRecording(t, e)
+			}
 			result, err := e.GetRealWorldAssetOrderList(t.Context(), tc.req)
 			require.NoError(t, err, "GetRealWorldAssetOrderList must not error")
 			if mockTests && !e.HTTPRecording {
@@ -290,12 +313,10 @@ func TestGetRealWorldAssetNAVChart(t *testing.T) {
 	assert.Len(t, nav.List, 1, "GetRealWorldAssetNAVChart should return the day's NAV")
 
 	req := &RealWorldAssetNAVChartRequest{ProductID: 3, StartTime: time.Unix(1791072000, 0), EndTime: time.Unix(1791331200, 0)}
-	if !mockTests {
+	if !sendsReplayInputs(e) {
 		products, err := e.GetRealWorldAssetProductList(t.Context(), currency.EMPTYCODE)
 		require.NoError(t, err, "GetRealWorldAssetProductList must not error")
-		require.NotEmpty(t, products.List, "GetRealWorldAssetProductList must return products")
-		req.ProductID, err = strconv.ParseUint(products.List[0].ProductID.String(), 10, 64)
-		require.NoError(t, err, "GetRealWorldAssetProductList must return an unsigned integer product ID")
+		req.ProductID = realWorldAssetTestProductID(t, products.List, req.ProductID)
 		req.EndTime = time.Now()
 		req.StartTime = req.EndTime.AddDate(0, 0, -3)
 	}

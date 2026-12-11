@@ -1,6 +1,11 @@
 package bybit
 
 import (
+	"fmt"
+	"net/http"
+	"slices"
+	"strconv"
+	"sync"
 	"testing"
 	"time"
 
@@ -8,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency"
+	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchange/order/limits"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
@@ -671,6 +677,7 @@ func TestMovePositions(t *testing.T) {
 		{name: "no price", req: &MovePositionsRequest{FromUID: 100307601, ToUID: 592324, List: []MovePositionLeg{{Category: cSpot, Symbol: "BTCUSDT"}}}, err: limits.ErrPriceBelowMin},
 		{name: "no side", req: &MovePositionsRequest{FromUID: 100307601, ToUID: 592324, List: []MovePositionLeg{{Category: cSpot, Symbol: "BTCUSDT", Price: 100}}}, err: order.ErrSideIsInvalid},
 		{name: "no quantity", req: &MovePositionsRequest{FromUID: 100307601, ToUID: 592324, List: []MovePositionLeg{leg, {Category: cSpot, Symbol: "BTCUSDT", Price: 100, Side: "Sell"}}}, err: limits.ErrAmountBelowMin},
+		{name: "26 legs", req: &MovePositionsRequest{FromUID: 100307601, ToUID: 592324, List: slices.Repeat([]MovePositionLeg{leg}, 26)}, err: errTooManyLegs},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -679,11 +686,46 @@ func TestMovePositions(t *testing.T) {
 		})
 	}
 
+	t.Run("25 legs", func(t *testing.T) {
+		t.Parallel()
+		var mu sync.Mutex
+		var sent []string
+		ex := newTransportTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+			var body struct {
+				List []struct {
+					Price string `json:"price"`
+				} `json:"list"`
+			}
+			assert.NoError(t, json.NewDecoder(r.Body).Decode(&body), "the request body should decode")
+			mu.Lock()
+			for _, l := range body.List {
+				sent = append(sent, l.Price)
+			}
+			mu.Unlock()
+			_, err := fmt.Fprint(w, `{"retCode":0,"retMsg":"","result":{"blockTradeId":"e9bb926c95f54cf1ba3e315a58b8597b","status":"Processing","rejectParty":""},"retExtInfo":{},"time":1709864263000}`)
+			assert.NoError(t, err, "writing the reply should not error")
+		})
+		legs := make([]MovePositionLeg, 25)
+		prices := make([]string, len(legs))
+		for i := range legs {
+			legs[i] = leg
+			legs[i].Price = float64(100 + i)
+			prices[i] = strconv.Itoa(100 + i)
+		}
+		_, err := ex.MovePositions(t.Context(), &MovePositionsRequest{FromUID: 100307601, ToUID: 592324, List: legs})
+		require.NoError(t, err, "MovePositions must send the most legs Bybit takes")
+		mu.Lock()
+		defer mu.Unlock()
+		assert.Equal(t, prices, sent, "MovePositions should send every leg in order")
+	})
+
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	for _, tc := range []struct {
 		name string
 		req  *MovePositionsRequest
-		exp  *MovePositionsResponse
+		// mockOnly marks requests for the docs' accounts, which hold no position to reduce live
+		mockOnly bool
+		exp      *MovePositionsResponse
 	}{
 		{
 			name: "accepted",
@@ -705,9 +747,23 @@ func TestMovePositions(t *testing.T) {
 				RejectParty:  "Taker",
 			},
 		},
+		{
+			name: "reduce only",
+			req: &MovePositionsRequest{FromUID: 100307601, ToUID: 592324, List: []MovePositionLeg{
+				{Category: cLinear, Symbol: "BTCUSDT", Price: 61800, Side: "Sell", Quantity: 0.5, ReduceOnly: true},
+			}},
+			mockOnly: true,
+			exp: &MovePositionsResponse{
+				BlockTradeID: "7d3c1a9e5b2f4e60a8c4d2b1f0e9a8c7",
+				Status:       "Processing",
+			},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
+			if tc.mockOnly && !sendsReplayInputs(e) {
+				t.Skip("request reduces a position only the fixtures hold")
+			}
 			result, err := e.MovePositions(t.Context(), tc.req)
 			require.NoError(t, err, "MovePositions must not error")
 			if mockTests && !e.HTTPRecording {
@@ -773,6 +829,7 @@ func TestGetMovePositionHistory(t *testing.T) {
 						Price:         61800,
 						Quantity:      0.5,
 						Status:        "Rejected",
+						ReduceOnly:    true,
 						ResultCode:    110007,
 						ResultMessage: "Insufficient available balance",
 						CreatedAt:     types.Time(time.Unix(1788300000, 0)),

@@ -17,6 +17,7 @@ import (
 type ServerTimeResponse struct {
 	TimeSecond types.Time `json:"timeSecond"`
 	TimeNano   types.Time `json:"timeNano"`
+	TimeMicro  types.Time `json:"timeMicro"`
 }
 
 // KlineRequest holds the parameters for GetKlines, GetMarkPriceKline, GetIndexPriceKline and GetPremiumIndexPriceKline

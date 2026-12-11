@@ -3,6 +3,7 @@ package bybit
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -15,10 +16,25 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
 )
 
-// forceChainUID is the forceChain value that withdraws to a Bybit UID, the only mode that needs no chain
-const forceChainUID = 2
+const (
+	// forceChainOnChain is the forceChain value that withdraws on-chain, even to a Bybit address
+	forceChainOnChain = 1
+	// forceChainUID is the forceChain value that withdraws to a Bybit UID, the only mode that needs no chain
+	forceChainUID = 2
+)
 
-var errLegalTypeRequired = errors.New("legal type required")
+// questionnaireEndpoint is the endpoint a Travel Rule questionnaire is sent to
+type questionnaireEndpoint uint8
+
+const (
+	depositQuestionnaire questionnaireEndpoint = iota
+	withdrawalQuestionnaire
+)
+
+var (
+	errLegalTypeRequired  = errors.New("legal type required")
+	errWalletTypeRequired = errors.New("wallet type required")
+)
 
 // GetWithdrawalAddressList returns the withdrawal addresses in the address book; the API key needs the withdrawal
 // permission (Get Withdrawal Address List)
@@ -139,7 +155,10 @@ func (e *Exchange) WithdrawCurrency(ctx context.Context, arg *WithdrawalRequest)
 		body["requestId"] = arg.RequestID
 	}
 	if arg.Questionnaire != nil {
-		questionnaire, err := arg.Questionnaire.encode()
+		if arg.ForceChain == forceChainOnChain && arg.Questionnaire.internalTransfer() {
+			return nil, fmt.Errorf("%w: an on-chain withdrawal takes no internal transfer questionnaire", errWalletTypeRequired)
+		}
+		questionnaire, err := arg.Questionnaire.encode(withdrawalQuestionnaire)
 		if err != nil {
 			return nil, err
 		}
@@ -160,37 +179,85 @@ func (e *Exchange) CancelWithdrawal(ctx context.Context, id string) (*StatusResp
 }
 
 // encode returns the questionnaire as the JSON string the Withdraw and Submit Deposit Originator Info endpoints take
-// (Questionnaire)
-func (q *TravelRuleQuestionnaire) encode() (string, error) {
-	if q.LegalType == "" {
+// (Questionnaire), refusing one without the legal type or wallet type its zone and endpoint require
+func (q *TravelRuleQuestionnaire) encode(endpoint questionnaireEndpoint) (string, error) {
+	internal := q.internalTransfer()
+	if q.LegalType == "" && !internal && !q.ownNonCustodialWallet(endpoint) {
 		return "", errLegalTypeRequired
 	}
-	fields := map[string]any{
-		"walletType": q.WalletType,
-		"legalType":  q.LegalType,
+	if q.WalletType == nil && !internal {
+		return "", errWalletTypeRequired
 	}
+	fields := make(map[string]any)
 	for key, value := range map[string]string{
-		"vaspCode":                q.VirtualAssetServiceProviderCode,
-		"firstName":               q.FirstName,
-		"lastName":                q.LastName,
-		"companyName":             q.CompanyName,
-		"transactionPurpose":      q.TransactionPurpose,
-		"poiType":                 q.ProofOfIdentityType,
-		"poiNumber":               q.ProofOfIdentityNumber,
-		"poiIssuingCountry":       q.ProofOfIdentityIssuingCountry,
-		"representativeFirstName": q.RepresentativeFirstName,
-		"representativeLastName":  q.RepresentativeLastName,
+		"legalType":                  q.LegalType,
+		"vaspCode":                   q.VirtualAssetServiceProviderCode,
+		"firstName":                  q.FirstName,
+		"lastName":                   q.LastName,
+		"companyName":                q.CompanyName,
+		"country":                    q.Country,
+		"transactionPurpose":         q.TransactionPurpose,
+		"transactionPurposeCategory": q.TransactionPurposeCategory,
+		"transactionPurposeDetail":   q.TransactionPurposeDetail,
+		"transactionPurposeText":     q.TransactionPurposeText,
+		"poiType":                    q.ProofOfIdentityType,
+		"poiNumber":                  q.ProofOfIdentityNumber,
+		"poiIssuingCountry":          q.ProofOfIdentityIssuingCountry,
+		"representativeFirstName":    q.RepresentativeFirstName,
+		"representativeLastName":     q.RepresentativeLastName,
 	} {
 		if value != "" {
 			fields[key] = value
 		}
 	}
+	if q.WalletType != nil {
+		fields["walletType"] = *q.WalletType
+	}
 	if q.IsSelfWallet != nil {
 		fields["isSelfWallet"] = *q.IsSelfWallet
+	}
+	if q.UnhostedWalletType != nil {
+		fields["unhostWalletType"] = *q.UnhostedWalletType
+	}
+	if q.SameEconomicGroup != nil {
+		// Bybit documents yes or no here, not a boolean
+		fields["sameEconomicGroup"] = "no"
+		if *q.SameEconomicGroup {
+			fields["sameEconomicGroup"] = "yes"
+		}
 	}
 	if !q.ProofOfIdentityExpiredDate.IsZero() {
 		fields["poiExpiredDate"] = q.ProofOfIdentityExpiredDate.Format(time.DateOnly)
 	}
 	encoded, err := json.Marshal(fields)
 	return string(encoded), err
+}
+
+// internalTransfer reports whether q is Brazil's internal transfer questionnaire, which gives the economic group and a
+// purpose category, and nothing but the purpose detail or text besides. Any other field belongs to an on-chain
+// questionnaire or another zone's, which needs a wallet type. The expiry date counts as given only when encode sends it,
+// as comparing it would also compare its location
+func (q *TravelRuleQuestionnaire) internalTransfer() bool {
+	return q.TransactionPurposeCategory != "" && q.SameEconomicGroup != nil && q.ProofOfIdentityExpiredDate.IsZero() &&
+		*q == TravelRuleQuestionnaire{
+			SameEconomicGroup:          q.SameEconomicGroup,
+			TransactionPurposeCategory: q.TransactionPurposeCategory,
+			TransactionPurposeDetail:   q.TransactionPurposeDetail,
+			TransactionPurposeText:     q.TransactionPurposeText,
+			ProofOfIdentityExpiredDate: q.ProofOfIdentityExpiredDate,
+		}
+}
+
+// ownNonCustodialWallet reports whether q says, as Brazil's questionnaire for the user's own non-custodial wallet does,
+// that the wallet is the user's: a purpose category, wallet type 1, and isSelfWallet true on a deposit or
+// unhostWalletType 0 on a withdrawal. encode asks only when q gives no legal type, as that questionnaire gives none. A
+// wallet type left out counts, so that its absence is what encode reports
+func (q *TravelRuleQuestionnaire) ownNonCustodialWallet(endpoint questionnaireEndpoint) bool {
+	if q.TransactionPurposeCategory == "" || q.WalletType != nil && *q.WalletType != 1 {
+		return false
+	}
+	if endpoint == withdrawalQuestionnaire {
+		return q.UnhostedWalletType != nil && *q.UnhostedWalletType == 0
+	}
+	return q.IsSelfWallet != nil && *q.IsSelfWallet
 }

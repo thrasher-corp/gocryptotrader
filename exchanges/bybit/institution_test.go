@@ -10,6 +10,30 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 )
 
+func TestGetInstitutionConnectionLimit(t *testing.T) {
+	t.Parallel()
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+	result, err := e.GetInstitutionConnectionLimit(t.Context())
+	require.NoError(t, err, "GetInstitutionConnectionLimit must not error")
+	if mockTests && !e.HTTPRecording {
+		idle := InstitutionConnectionLimits{JSON: InstitutionConnectionCount{Maximum: 1500}, SBE: InstitutionConnectionCount{Maximum: 1500}}
+		idleDerivative := InstitutionConnectionLimits{JSON: InstitutionConnectionCount{Maximum: 3000}, SBE: InstitutionConnectionCount{Maximum: 3000}}
+		exp := []InstitutionConnectionLimitResponse{
+			{Host: "SELF_USE", EndpointDomain: "8ipum71s9p2t5m25.bybit-ws-tkyo.com", Spot: idle, Derivative: idleDerivative},
+			{
+				Host:           "SELF_USE",
+				EndpointDomain: "primary-nggxtax0ux4uwvfu.bybit-ws-tkyo.com",
+				Spot:           InstitutionConnectionLimits{JSON: InstitutionConnectionCount{Maximum: 1500, Current: 5}, SBE: InstitutionConnectionCount{Maximum: 1500, Current: 7}},
+				Derivative:     InstitutionConnectionLimits{JSON: InstitutionConnectionCount{Maximum: 3000, Current: 14}, SBE: InstitutionConnectionCount{Maximum: 3000, Current: 15}},
+			},
+			{Host: "SELF_USE", EndpointDomain: "vgx0s429h1x03zkn.bybit-tkyo.com", Spot: idle, Derivative: idleDerivative},
+		}
+		assert.Equal(t, exp, result, "GetInstitutionConnectionLimit should decode every field")
+		return
+	}
+	assert.NotNil(t, result, "GetInstitutionConnectionLimit should return a result")
+}
+
 func TestGetInstitutionWhitelistIP(t *testing.T) {
 	t.Parallel()
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)

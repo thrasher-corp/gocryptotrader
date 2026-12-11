@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 
 	"github.com/thrasher-corp/gocryptotrader/common"
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
@@ -17,10 +18,11 @@ var (
 	errCardQueryTypeRequired           = errors.New("query type required without a transaction ID or order number")
 	errCardBusinessTransactionIDNotSet = errors.New("business transaction ID not set")
 	errCardTransactionIDAndOrderNotSet = errors.New("query type needs both a transaction ID and an order number")
+	errCardIDNotSet                    = errors.New("card ID not set")
 )
 
-// GetCardAssetRecords returns a page of Bybit Card transactions (Query Asset Records). The Bybit Card endpoints are
-// POST requests that take their parameters in the query string, as every example on their pages sends them
+// GetCardAssetRecords returns a page of Bybit Card transactions (Query Asset Records). It and the reward point endpoints
+// are POST requests that take their parameters in the query string, as every example on their pages sends them
 func (e *Exchange) GetCardAssetRecords(ctx context.Context, req *CardAssetRecordsRequest) (*CardAssetRecordsResponse, error) {
 	if err := common.NilGuard(req); err != nil {
 		return nil, err
@@ -70,6 +72,26 @@ func (e *Exchange) GetCardAssetRecords(ctx context.Context, req *CardAssetRecord
 	}
 	var resp *CardAssetRecordsResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodPost, "/v5/card/transaction/query-asset-records", params, nil, &resp, defaultEPL)
+}
+
+// GetCardList returns the user's virtual and physical Bybit Cards, cancelled and invalid cards included when
+// includeFinalCards is true (Query Card List)
+func (e *Exchange) GetCardList(ctx context.Context, includeFinalCards bool) (*CardListResponse, error) {
+	var body map[string]any
+	if includeFinalCards {
+		body = map[string]any{"includeFinalCards": true}
+	}
+	var resp *CardListResponse
+	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodPost, "/v5/card/list", nil, body, &resp, defaultEPL)
+}
+
+// GetCardLimits returns a Bybit Card's system and user-configured limits and their current usage (Query Card Limits)
+func (e *Exchange) GetCardLimits(ctx context.Context, cardID string) (*CardLimitsResponse, error) {
+	if strings.TrimSpace(cardID) == "" {
+		return nil, errCardIDNotSet
+	}
+	var resp *CardLimitsResponse
+	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodPost, "/v5/card/limit/get", nil, map[string]any{"cardId": cardID}, &resp, defaultEPL)
 }
 
 // GetCardPointBalance returns the Bybit Card reward point balance (Query Point Balance)

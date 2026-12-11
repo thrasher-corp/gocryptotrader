@@ -365,3 +365,9 @@ type SpotMarginFixedRateBorrowPenaltyInterest struct {
 	InterestRate types.Number `json:"interestRate"`
 	Timestamp    types.Time   `json:"ts"`
 }
+
+// SpotMarginTradeAutoRepayResponse holds whether a coin a spot trade credits repays the coin's own flexible-rate
+// borrowing without conversion
+type SpotMarginTradeAutoRepayResponse struct {
+	AutoRepay types.Boolean `json:"autoRepay"`
+}

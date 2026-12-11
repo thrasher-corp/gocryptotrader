@@ -137,27 +137,46 @@ type WithdrawalResponse struct {
 }
 
 // TravelRuleQuestionnaire holds Travel Rule compliance information for withdrawals and deposits. The fields a
-// compliance zone requires differ: see the Questionnaire documentation page (Questionnaire)
+// compliance zone requires differ: see the Questionnaire and Questionnaire - Brazil documentation pages
+// (Questionnaire)
 type TravelRuleQuestionnaire struct {
-	// WalletType is 0 for a custodial (VASP) wallet or 1 for a non-custodial personal wallet
-	WalletType uint64
-	// LegalType is individual or company, and is required
+	// WalletType is 0 for a custodial (VASP) wallet or 1 for a non-custodial wallet. Every zone requires it but for
+	// Brazil's internal transfers, which leave it nil
+	WalletType *uint64
+	// LegalType is individual or company. Every zone requires it but Brazil, which leaves it out for internal
+	// transfers and the user's own non-custodial wallet
 	LegalType string
 	// VirtualAssetServiceProviderCode is the counterparty's VASP code from GetAvailableVirtualAssetServiceProviders,
 	// others when not listed; custodial wallets need it
 	VirtualAssetServiceProviderCode string
-	// IsSelfWallet says whether a non-custodial wallet belongs to the user
+	// IsSelfWallet says whether a non-custodial wallet belongs to the user; Brazil's withdrawals say it with
+	// UnhostedWalletType instead
 	IsSelfWallet *bool
+	// UnhostedWalletType is 0 for the user's own non-custodial wallet or 1 for someone else's, on Brazil's withdrawals
+	UnhostedWalletType *uint64
 	// FirstName and LastName are required for an individual
 	FirstName string
 	LastName  string
 	// CompanyName is required for a company
 	CompanyName string
+	// Country is the counterparty's country of residence, an ISO 3166-1 alpha-3 code, for Brazil
+	Country string
 	// TransactionPurpose is required in the EU and Turkey and is at least 20 characters
 	TransactionPurpose string
+	// SameEconomicGroup says whether both parties belong to the same economic group, for Brazil's internal transfers
+	// and its transactions of 50,000 USD and above
+	SameEconomicGroup *bool
+	// TransactionPurposeCategory, TransactionPurposeDetail and TransactionPurposeText give Brazil's purpose in place of
+	// TransactionPurpose: a category such as cryptoTrade, a detail such as salary that some categories need from
+	// 50,000 USD, and the text the category other needs
+	TransactionPurposeCategory string
+	TransactionPurposeDetail   string
+	TransactionPurposeText     string
 	// ProofOfIdentityType, ProofOfIdentityNumber, ProofOfIdentityIssuingCountry and ProofOfIdentityExpiredDate describe
-	// the proof of identity document Turkey and Kazakhstan require. ProofOfIdentityType is ID_CARD, PASSPORT, DRIVERS,
-	// RESIDENCE_PERMIT or OTHER, and ProofOfIdentityIssuingCountry an ISO 3166-1 alpha-3 code
+	// the proof of identity document Turkey and Kazakhstan require; Brazil asks for only its type and number.
+	// ProofOfIdentityType is ID_CARD, PASSPORT, DRIVERS, RESIDENCE_PERMIT or OTHER; Brazil takes the first four, CPF for
+	// an individual, COMPANY_DOC or CNPJ for a company, PAN in some cases, or another document's own type in place of
+	// OTHER. ProofOfIdentityIssuingCountry is an ISO 3166-1 alpha-3 code
 	ProofOfIdentityType           string
 	ProofOfIdentityNumber         string
 	ProofOfIdentityIssuingCountry string

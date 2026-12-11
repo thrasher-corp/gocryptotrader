@@ -183,7 +183,7 @@ func (e *Exchange) SubmitDepositOriginatorInfo(ctx context.Context, arg *Deposit
 	if arg.Questionnaire == nil {
 		return nil, errQuestionnaireRequired
 	}
-	questionnaire, err := arg.Questionnaire.encode()
+	questionnaire, err := arg.Questionnaire.encode(depositQuestionnaire)
 	if err != nil {
 		return nil, err
 	}

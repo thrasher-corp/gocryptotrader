@@ -10,6 +10,14 @@ import (
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 )
 
+// GetInstitutionConnectionLimit returns how many websocket connections each of the account's dedicated hosts allows
+// and holds open, for the JSON and SBE spot and derivatives streams (Get Institution Connection Limit). It needs a main
+// account API key
+func (e *Exchange) GetInstitutionConnectionLimit(ctx context.Context) ([]InstitutionConnectionLimitResponse, error) {
+	var resp []InstitutionConnectionLimitResponse
+	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/v5/ins/connection-limit", nil, nil, &resp, getInstitutionConnectionLimitEPL)
+}
+
 // GetInstitutionWhitelistIP returns the account's dedicated institution hostnames and the IP addresses whitelisted for
 // them (Get Institution Whitelist IP). It needs a main account API key
 func (e *Exchange) GetInstitutionWhitelistIP(ctx context.Context) ([]InstitutionWhitelistIPResponse, error) {

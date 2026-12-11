@@ -41,8 +41,9 @@ func TestGetBybitServerTime(t *testing.T) {
 	require.NoError(t, err, "GetBybitServerTime must not error")
 	if mockTests && !e.HTTPRecording {
 		exp := &ServerTimeResponse{
-			TimeSecond: types.Time(time.Unix(1791534103, 0)),
-			TimeNano:   types.Time(time.Unix(0, 1791534103963033914)),
+			TimeSecond: types.Time(time.Unix(1796948954, 0)),
+			TimeNano:   types.Time(time.Unix(0, 1796948954132900692)),
+			TimeMicro:  types.Time(time.UnixMicro(1796948954132900)),
 		}
 		assert.Equal(t, exp, result, "GetBybitServerTime should decode every field")
 		return

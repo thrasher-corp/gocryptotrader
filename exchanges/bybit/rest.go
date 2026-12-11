@@ -39,6 +39,11 @@ type Exchange struct {
 	topicHolders  map[*subscription.Subscription]topicHolder
 	topicRequests uint64
 	bookDepths    map[bookDepth]int
+
+	// optionRequestSlot, made once by optionRequestSlotOnce, lets one option subscribe or unsubscribe at a time decide
+	// which topics to send and record what Bybit's replies applied
+	optionRequestSlotOnce sync.Once
+	optionRequestSlot     chan struct{}
 }
 
 const (
@@ -121,7 +126,7 @@ func (e *Exchange) SendHTTPRequest(ctx context.Context, ePath exchange.URL, path
 // SendAuthHTTPRequest sends a signed request. A GET request is signed over its query string and any other request over
 // its body, never both. A GET request carries params in its query string. Any other request sends body as JSON, or an
 // empty object when body is nil or a nil pointer, map or slice, unless it has params, which it then carries in its query
-// string with no body, as the Bybit Card endpoints take them
+// string with no body, as the Bybit Card asset and reward endpoints take them
 func (e *Exchange) SendAuthHTTPRequest(ctx context.Context, ePath exchange.URL, method, path string, params url.Values, body, result any, f request.EndpointLimit) error {
 	hasBody := !isNil(body)
 	if method == http.MethodGet && hasBody {

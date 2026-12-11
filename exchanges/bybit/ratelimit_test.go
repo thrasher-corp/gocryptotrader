@@ -206,6 +206,8 @@ func TestEndpointBudgets(t *testing.T) {
 		{getSpotMarginAvailableAmountToRepayEPL, time.Second, 50, "GET /v5/spot-margin-trade/repayment-available-amount"},
 		{setSpotMarginAutoRepayModeEPL, time.Second, 5, "POST /v5/spot-margin-trade/set-auto-repay-mode"},
 		{getSpotMarginAutoRepayModeEPL, time.Second, 50, "GET /v5/spot-margin-trade/get-auto-repay-mode"},
+		{getSpotMarginTradeAutoRepayEPL, time.Second, 50, "GET /v5/spot-margin-trade/get-trade-auto-repay"},
+		{setSpotMarginTradeAutoRepayEPL, time.Second, 5, "POST /v5/spot-margin-trade/set-trade-auto-repay"},
 		{getSpotMarginFixedRateBorrowOrderQuoteEPL, time.Second, 5, "GET /v5/spot-margin-trade/fixedborrow-order-quote"},
 		{spotMarginFixedRateBorrowEPL, time.Second, 1, "POST /v5/spot-margin-trade/fixedborrow"},
 		{renewSpotMarginFixedRateBorrowEPL, time.Second, 1, "POST /v5/spot-margin-trade/fixedborrow-renew"},
@@ -253,6 +255,12 @@ func TestEndpointBudgets(t *testing.T) {
 		// Demo trading
 		{requestDemoTradingFundsEPL, time.Minute, 1, "POST /v5/account/demo-apply-money"},
 		{createDemoAccountEPL, time.Second, 5, "POST /v5/user/create-demo-member"},
+		// Institution connection
+		{getInstitutionConnectionLimitEPL, time.Minute, 1, "GET /v5/ins/connection-limit"},
+		// Compliance
+		{getComplianceAppealListEPL, time.Second, 10, "GET /v5/compliance/appeal/list"},
+		{getComplianceAppealDetailEPL, time.Second, 10, "GET /v5/compliance/appeal/detail"},
+		{commitComplianceAppealEPL, time.Second, 10, "POST /v5/compliance/appeal/commit"},
 		// Tax
 		{batchCreateTaxReportsEPL, time.Second, 5, "POST /v5/fht/compliance/tax/private/batch_create"},
 		{getBatchTaxReportsStatusEPL, time.Second, 20, "GET /v5/fht/compliance/tax/private/batch_query"},
@@ -290,6 +298,9 @@ func TestEndpointBudgets(t *testing.T) {
 		{setBrokerRateLimitEPL, time.Second, 1, "POST /v5/broker/apilimit/set"},
 		{getBrokerRateLimitCapEPL, time.Second, 5, "GET /v5/broker/apilimit/query-cap"},
 		{getBrokerAllRateLimitsEPL, time.Second, 1, "GET /v5/broker/apilimit/query-all"},
+		// File
+		{getFileUploadSignEPL, time.Second, 10, "POST /v5/file/get-file-upload-sign"},
+		{reportFileUploadEPL, time.Second, 10, "POST /v5/file/report-file-upload"},
 		// Earn
 		{getEarnCouponListEPL, time.Second, 10, "GET /v5/earn/coupons"},
 		{getFixedSavingProductInfoEPL, time.Second, 50, "GET /v5/earn/fixed-term/product"},

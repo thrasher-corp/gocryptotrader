@@ -71,11 +71,14 @@ func TestWebsocketHandleAuthenticatedData(t *testing.T) { //nolint:tparallel // 
 	// Cases share ex, and the pong and undecodable pushes share conn, so they run in order
 	ex := websocketTestInstance(t)
 	ctx := t.Context()
-	t.Run("a topic without documented pushes", func(t *testing.T) {
-		err := ex.wsHandleAuthenticatedData(ctx, nil, []byte(`{"id":"1","topic":"dcp.future","creationTime":1672364262482,"data":[]}`))
-		require.ErrorIs(t, err, errUnhandledStreamData, "wsHandleAuthenticatedData must error for a topic without documented pushes")
-		assert.ErrorContains(t, err, "dcp.future", "error should name the topic")
-	})
+	// The appeal topic is matched whole, so topics it shares a prefix with are not taken for it
+	for _, topic := range []string{"dcp.future", "fiat.compliance", "fiat.compliance.appeal.v2"} {
+		t.Run("a topic without documented pushes: "+topic, func(t *testing.T) {
+			err := ex.wsHandleAuthenticatedData(ctx, nil, []byte(`{"id":"1","topic":"`+topic+`","creationTime":1672364262482,"data":[]}`))
+			require.ErrorIsf(t, err, errUnhandledStreamData, "wsHandleAuthenticatedData must error for %s, a topic without documented pushes", topic)
+			assert.ErrorContains(t, err, topic, "error should name the topic")
+		})
+	}
 	t.Run("a topic that is not a string", func(t *testing.T) {
 		err := ex.wsHandleAuthenticatedData(ctx, nil, []byte(`{"topic":1}`))
 		require.Error(t, err, "wsHandleAuthenticatedData must error for a topic that is not a string")
@@ -85,7 +88,7 @@ func TestWebsocketHandleAuthenticatedData(t *testing.T) { //nolint:tparallel // 
 		err := ex.wsHandleAuthenticatedData(ctx, conn, []byte(`{"req_id":"test","op":"pong","args":["1675418560633"],"conn_id":"cfcb4ocsvfriu23r3er0-1b"}`))
 		require.NoError(t, err, "wsHandleAuthenticatedData must handle a pong")
 	})
-	for _, topic := range []string{"position", "execution", "execution.fast", "order", "wallet", "greeks", "strategy"} {
+	for _, topic := range []string{"position", "execution", "execution.fast", "order", "wallet", "greeks", "strategy", "fiat.compliance.appeal"} {
 		t.Run("an undecodable "+topic+" push", func(t *testing.T) {
 			err := ex.wsHandleAuthenticatedData(ctx, conn, []byte(`{"topic":"`+topic+`","data":"bad"}`))
 			assert.Errorf(t, err, "wsHandleAuthenticatedData should error for an undecodable %s push", topic)
@@ -1799,6 +1802,33 @@ func TestWebsocketStrategy(t *testing.T) {
 					LeverageType:         1,
 					OrderType:            "1",
 				},
+			},
+		},
+	})
+}
+
+func TestWebsocketComplianceAppeal(t *testing.T) {
+	t.Parallel()
+	if !mockTests {
+		livePrivateSubscription(t, "fiat.compliance.appeal")
+		return
+	}
+	testRelayedPrivateStream[WebsocketComplianceAppealUpdate](t, "testdata/wsPrivateComplianceAppeal.jsonl", []WebsocketComplianceAppealUpdate{
+		{
+			Topic: "fiat.compliance.appeal",
+			Data: WebsocketComplianceAppeal{
+				AppealID:     "01K599X8PGM0HYJCWFR6CSN3ZD",
+				AppealType:   "TM_Onchain",
+				UID:          10001234,
+				TriggerUID:   574968702,
+				CreatedAt:    types.Time(time.Unix(1783937150, 0)),
+				Direction:    "withdraw",
+				ResultStatus: "PENDING",
+				AccountRestriction: ComplianceAccountRestriction{
+					Ban:   []string{"Withdraw Ban", "Trading Ban (Allow to Close Position)"},
+					Unban: []string{},
+				},
+				FundStatus: "Deposit Intercepted",
 			},
 		},
 	})

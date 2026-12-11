@@ -53,6 +53,8 @@ func (e *Exchange) wsHandleAuthenticatedData(ctx context.Context, conn websocket
 		return relayWebsocketResponse[WebsocketGreeksUpdate](ctx, e, respRaw)
 	case name == chanStrategy:
 		return relayWebsocketResponse[WebsocketStrategyUpdate](ctx, e, respRaw)
+	case topic == chanComplianceAppeal:
+		return relayWebsocketResponse[WebsocketComplianceAppealUpdate](ctx, e, respRaw)
 	}
 	return fmt.Errorf("%w: %s", errUnhandledStreamData, topic)
 }
@@ -398,8 +400,8 @@ func (e *Exchange) generateAuthSubscriptions(_ context.Context) (subscription.Li
 		return nil, nil
 	}
 
-	// The dcp, fast execution, greeks and strategy topics are left for callers to subscribe to: a dcp subscription
-	// changes when Bybit cancels the account's orders on disconnection
+	// The dcp, fast execution, greeks, strategy and compliance appeal topics are left for callers to subscribe to: a
+	// dcp subscription changes when Bybit cancels the account's orders on disconnection
 	var subscriptions subscription.List
 	for _, channel := range []string{chanPositions, chanExecution, chanOrder, chanWallet} {
 		subscriptions = append(subscriptions, &subscription.Subscription{Channel: channel, Asset: asset.All})

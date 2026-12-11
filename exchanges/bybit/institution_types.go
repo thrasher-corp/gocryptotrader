@@ -2,6 +2,27 @@ package bybit
 
 import "time"
 
+// InstitutionConnectionLimitResponse holds a dedicated host's websocket connection limits
+type InstitutionConnectionLimitResponse struct {
+	Host           string                      `json:"host"`
+	EndpointDomain string                      `json:"endpointDomain"`
+	Spot           InstitutionConnectionLimits `json:"spot"`
+	Derivative     InstitutionConnectionLimits `json:"derivative"`
+}
+
+// InstitutionConnectionLimits holds a dedicated host's connection limits for the JSON and SBE streams of spot or
+// derivatives
+type InstitutionConnectionLimits struct {
+	JSON InstitutionConnectionCount `json:"json"`
+	SBE  InstitutionConnectionCount `json:"sbe"`
+}
+
+// InstitutionConnectionCount holds the most connections a stream allows and how many are open
+type InstitutionConnectionCount struct {
+	Maximum uint64 `json:"max"`
+	Current uint64 `json:"current"`
+}
+
 // InstitutionWhitelistIPResponse holds a dedicated institution hostname and the IP addresses whitelisted for it
 type InstitutionWhitelistIPResponse struct {
 	Name           string   `json:"name"` // Client name

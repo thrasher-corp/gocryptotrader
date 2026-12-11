@@ -1,6 +1,7 @@
 package bybit
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -204,36 +205,36 @@ func TestGetConvertStatus(t *testing.T) {
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	accountType, quoteTransactionID := "eb_convert_uta", "10414247553864074960678912"
-	if !mockTests {
-		// A quote belongs to its account, so query one from the account's own history
+	if !sendsReplayInputs(e) {
+		// A quote belongs to its account, so query one from the account's own history. A recording passes over the
+		// fixture's quote, so it cannot save a new reply over the reply replay reads
 		history, err := e.GetConvertHistory(t.Context(), &ConvertHistoryRequest{AccountTypes: []string{"eb_convert_uta", "eb_convert_funding"}})
 		require.NoError(t, err, "GetConvertHistory must not error")
-		if len(history.List) == 0 {
+		i := slices.IndexFunc(history.List, func(r ConvertRecord) bool {
+			return !e.HTTPRecording || r.ExchangeTransactionID != quoteTransactionID
+		})
+		if i < 0 {
 			t.Skip("no conversion to query")
 		}
-		accountType, quoteTransactionID = history.List[0].AccountType, history.List[0].ExchangeTransactionID
+		accountType, quoteTransactionID = history.List[i].AccountType, history.List[i].ExchangeTransactionID
 	}
 	result, err := e.GetConvertStatus(t.Context(), accountType, quoteTransactionID)
 	require.NoError(t, err, "GetConvertStatus must not error")
 	if mockTests && !e.HTTPRecording {
 		exp := &ConvertStatusResponse{
 			Result: ConvertRecord{
-				AccountType:           "eb_convert_uta",
-				ExchangeTransactionID: "10414247553864074960678912",
-				UserID:                "100000001",
-				FromCoin:              currency.NewCode("PIRATE"),
+				AccountType:           "eb_convert_funding",
+				ExchangeTransactionID: "10100108106409343501030232064",
+				UserID:                "XXXXX",
+				FromCoin:              currency.ETH,
 				FromCoinType:          "crypto",
-				FromAmount:            49.96,
-				ToCoin:                currency.USDT,
+				FromAmount:            0.1,
+				ToCoin:                currency.BTC,
 				ToCoinType:            "crypto",
-				ToAmount:              2.3364201371342,
+				ToAmount:              0.00534882723991,
 				ExchangeStatus:        "success",
-				ExtendedInfo: ConvertExtendedInfo{
-					ParamType:  "opFrom",
-					ParamValue: "broker-id-001",
-				},
-				ConvertRate: 0.046765815395,
-				CreatedAt:   types.Time(time.UnixMilli(1754528298061)),
+				ConvertRate:           0.0534882723991,
+				CreatedAt:             types.Time(time.UnixMilli(1720071899995)),
 			},
 		}
 		assert.Equal(t, exp, result, "GetConvertStatus should decode every field")

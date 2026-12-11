@@ -205,6 +205,22 @@ func TestSendsReplayInputs(t *testing.T) {
 	assert.Empty(t, sent, "A recording should send no replay input, so it cannot save Bybit's refusal over the reply replay reads")
 }
 
+// TestSkipWhileRecording checks that the tests which skip while e records, as they send the fixtures' IDs, send nothing
+// then. It runs serially, as recording changes the exchange every test shares
+func TestSkipWhileRecording(t *testing.T) {
+	// The Cancel Event Quote and Place RWA Order tests reach their recording skip only when canManipulateRealOrders is set
+	sent := testexch.RequestsWhileRecording(t, e, map[string]func(*testing.T){
+		"CancelEventQuote":          TestCancelEventQuote,
+		"GetEventActiveOrders":      TestGetEventActiveOrders,
+		"GetEventOrderHistory":      TestGetEventOrderHistory,
+		"GetEventPositionInfo":      TestGetEventPositionInfo,
+		"GetEventSettlementRecords": TestGetEventSettlementRecords,
+		"GetEventTradeHistory":      TestGetEventTradeHistory,
+		"PlaceRealWorldAssetOrder":  TestPlaceRealWorldAssetOrder,
+	})
+	assert.Empty(t, sent, "A recording should send none of the fixtures' IDs, so it cannot save Bybit's reply to them over the reply replay reads")
+}
+
 // TestMockFixtureContentTypes checks that each recorded POST names the content type it is sent with, which
 // mock.HTTPRecord reads to match a re-recorded request by its body or by its query string
 func TestMockFixtureContentTypes(t *testing.T) {
@@ -215,7 +231,8 @@ func TestMockFixtureContentTypes(t *testing.T) {
 	require.NoError(t, json.Unmarshal(b, &fixtures), "Unmarshal must not error")
 	for path, methods := range fixtures.Routes {
 		for _, r := range methods[http.MethodPost] {
-			// Bybit Card requests carry their parameters in the query string and send no body or content type
+			// The Bybit Card asset record and reward requests that take parameters carry them in the query string and send
+			// no body or content type
 			if r.BodyParams == "" {
 				assert.Emptyf(t, r.Headers["Content-Type"], "POST %s without a body should record no content type", path)
 				continue

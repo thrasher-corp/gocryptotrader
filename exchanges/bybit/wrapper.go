@@ -1823,7 +1823,9 @@ func (e *Exchange) ConstructOrderDetails(tradeOrders []OpenOrder, assetType asse
 // of orders per request, so a longer time range is fetched a week at a time, and a start time alone, or a range that
 // ends in the future, is fetched up to now; an end time alone returns the 7 days before it, and no time range the last
 // 7 days. Bybit keeps unfilled cancelled, rejected and deactivated orders for only 24 hours, so the range's part before
-// that returns none of them, and lists only the most recent 10,000, so a busier account needs a narrower range
+// that returns none of them, and lists only the most recent 10,000, so a busier account needs a narrower range. A
+// request for one pair names its symbol, so that other symbols' orders do not count towards those 10,000 if Bybit
+// filters by symbol before it caps, which its docs leave open
 func (e *Exchange) GetOrderHistory(ctx context.Context, req *order.MultiOrderRequest) (order.FilteredOrders, error) {
 	if err := req.Validate(); err != nil {
 		return nil, err
@@ -1853,6 +1855,13 @@ func (e *Exchange) GetOrderHistory(ctx context.Context, req *order.MultiOrderReq
 		}
 		requested[symbol] = p
 	}
+	var symbol string
+	settleCoin := orderSettleCoin(req.AssetType)
+	if len(req.Pairs) == 1 {
+		if s, err := e.orderSymbol(req.Pairs[0], req.AssetType); err == nil {
+			symbol, settleCoin = s, currency.EMPTYCODE
+		}
+	}
 	windows := [][2]time.Time{{req.StartTime, req.EndTime}}
 	if !req.StartTime.IsZero() {
 		// No order is created after now, so a range ending later is fetched up to now
@@ -1874,7 +1883,7 @@ func (e *Exchange) GetOrderHistory(ctx context.Context, req *order.MultiOrderReq
 	fetch := func(status string, start, end time.Time) error {
 		var cursor string
 		for {
-			resp, err := e.GetTradeOrderHistory(ctx, &OrderHistoryRequest{Category: category, SettleCoin: orderSettleCoin(req.AssetType), OrderID: req.FromOrderID, OrderStatus: status, StartTime: start, EndTime: end, Limit: 50, Cursor: cursor})
+			resp, err := e.GetTradeOrderHistory(ctx, &OrderHistoryRequest{Category: category, Symbol: symbol, SettleCoin: settleCoin, OrderID: req.FromOrderID, OrderStatus: status, StartTime: start, EndTime: end, Limit: 50, Cursor: cursor})
 			if err != nil {
 				return err
 			}

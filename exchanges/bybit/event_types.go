@@ -355,10 +355,20 @@ type SubmitEventQuoteRequest struct {
 	GrossPayoutRatio float64
 	// Amount is in the settle coin
 	Amount float64
+	// CancelAfter cancels the quote once it has been open this long, sent in whole milliseconds; it may not exceed the
+	// instrument's QuoteMaxValidity, which a zero CancelAfter leaves the quote open for
+	CancelAfter time.Duration
 }
 
 // EventQuoteResponse holds the identifiers of a submitted or cancelled event contract quote
 type EventQuoteResponse struct {
 	OrderLinkID string `json:"orderLinkId"`
 	OrderID     string `json:"orderId"`
+}
+
+// CancelAllEventQuotesResponse lists the event contract quotes Cancel All Quotes cancelled
+type CancelAllEventQuotesResponse struct {
+	List []EventQuoteResponse `json:"list"`
+	// Success is false when the cancellation failed
+	Success types.Boolean `json:"success"`
 }

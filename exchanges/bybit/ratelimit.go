@@ -212,6 +212,8 @@ const (
 	getSpotMarginAvailableAmountToRepayEPL
 	setSpotMarginAutoRepayModeEPL
 	getSpotMarginAutoRepayModeEPL
+	getSpotMarginTradeAutoRepayEPL
+	setSpotMarginTradeAutoRepayEPL
 	getSpotMarginFixedRateBorrowOrderQuoteEPL
 	spotMarginFixedRateBorrowEPL
 	renewSpotMarginFixedRateBorrowEPL
@@ -265,6 +267,14 @@ const (
 	requestDemoTradingFundsEPL
 	createDemoAccountEPL
 
+	// Institution connection
+	getInstitutionConnectionLimitEPL
+
+	// Compliance
+	getComplianceAppealListEPL
+	getComplianceAppealDetailEPL
+	commitComplianceAppealEPL
+
 	// Tax
 	batchCreateTaxReportsEPL
 	getBatchTaxReportsStatusEPL
@@ -304,6 +314,10 @@ const (
 	setBrokerRateLimitEPL
 	getBrokerRateLimitCapEPL
 	getBrokerAllRateLimitsEPL
+
+	// File
+	getFileUploadSignEPL
+	reportFileUploadEPL
 
 	// Earn
 	getEarnCouponListEPL
@@ -579,6 +593,8 @@ var endpointBudgets = map[request.EndpointLimit]rateLimitBudget{
 	getSpotMarginAvailableAmountToRepayEPL:         {time.Second, 50},
 	setSpotMarginAutoRepayModeEPL:                  {time.Second, 5},
 	getSpotMarginAutoRepayModeEPL:                  {time.Second, 50},
+	getSpotMarginTradeAutoRepayEPL:                 {time.Second, 50},
+	setSpotMarginTradeAutoRepayEPL:                 {time.Second, 5},
 	getSpotMarginFixedRateBorrowOrderQuoteEPL:      {time.Second, 5},
 	spotMarginFixedRateBorrowEPL:                   {time.Second, 1},
 	renewSpotMarginFixedRateBorrowEPL:              {time.Second, 1},
@@ -632,6 +648,14 @@ var endpointBudgets = map[request.EndpointLimit]rateLimitBudget{
 	requestDemoTradingFundsEPL: {time.Minute, 1},
 	createDemoAccountEPL:       {time.Second, 5},
 
+	// Institution connection
+	getInstitutionConnectionLimitEPL: {time.Minute, 1},
+
+	// Compliance
+	getComplianceAppealListEPL:   {time.Second, 10},
+	getComplianceAppealDetailEPL: {time.Second, 10},
+	commitComplianceAppealEPL:    {time.Second, 10},
+
 	// Tax
 	batchCreateTaxReportsEPL:    {time.Second, 5},
 	getBatchTaxReportsStatusEPL: {time.Second, 20},
@@ -671,6 +695,10 @@ var endpointBudgets = map[request.EndpointLimit]rateLimitBudget{
 	setBrokerRateLimitEPL:                {time.Second, 1},
 	getBrokerRateLimitCapEPL:             {time.Second, 5},
 	getBrokerAllRateLimitsEPL:            {time.Second, 1},
+
+	// File
+	getFileUploadSignEPL: {time.Second, 10},
+	reportFileUploadEPL:  {time.Second, 10},
 
 	// Earn
 	getEarnCouponListEPL:            {time.Second, 10},

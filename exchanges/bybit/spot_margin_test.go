@@ -1075,3 +1075,34 @@ func TestCancelSpotMarginFixedRateBorrowOrder(t *testing.T) {
 	}
 	assert.NoError(t, e.CancelSpotMarginFixedRateBorrowOrder(t.Context(), "FIXED_BORROW_9b0c2b8f6a4d4e1b8f3c2a1d0e9f8a7b112"), "CancelSpotMarginFixedRateBorrowOrder should not error")
 }
+
+func TestGetSpotMarginTradeAutoRepay(t *testing.T) {
+	t.Parallel()
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+	result, err := e.GetSpotMarginTradeAutoRepay(t.Context())
+	require.NoError(t, err, "GetSpotMarginTradeAutoRepay must not error")
+	if mockTests && !e.HTTPRecording {
+		assert.Equal(t, &SpotMarginTradeAutoRepayResponse{AutoRepay: true}, result, "GetSpotMarginTradeAutoRepay should decode every field")
+		return
+	}
+	assert.NotNil(t, result, "GetSpotMarginTradeAutoRepay should return the setting")
+}
+
+func TestSetSpotMarginTradeAutoRepay(t *testing.T) {
+	t.Parallel()
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+	for _, tc := range []struct {
+		name      string
+		autoRepay bool
+	}{
+		{name: "turn on", autoRepay: true},
+		{name: "turn off"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			result, err := e.SetSpotMarginTradeAutoRepay(t.Context(), tc.autoRepay)
+			require.NoError(t, err, "SetSpotMarginTradeAutoRepay must not error")
+			assert.Equal(t, types.Boolean(tc.autoRepay), result.AutoRepay, "SetSpotMarginTradeAutoRepay should return the saved setting")
+		})
+	}
+}

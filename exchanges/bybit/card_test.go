@@ -1,8 +1,12 @@
 package bybit
 
 import (
+	"fmt"
+	"slices"
+	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -174,6 +178,218 @@ func TestGetCardAssetRecords(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestGetCardList(t *testing.T) {
+	t.Parallel()
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+	active := CardDetail{
+		CardID:                 "180585395564494848",
+		CardProductCode:        1,
+		ProductID:              4,
+		CardHolderName:         "TEST HOLDER",
+		CardType:               1,
+		MaskedCardNumber:       "539900******5497",
+		PAN6:                   "539900",
+		PAN4:                   "5497",
+		CardExpireDate:         "12/29",
+		CardCurrency:           currency.USD,
+		Status:                 2,
+		SubStatus:              200,
+		CountryAlpha3:          "AUS",
+		CardActivateTime:       types.Time(time.UnixMilli(1672211918471)),
+		CreateTime:             types.Time(time.UnixMilli(1672211918471)),
+		AllowOnlineTransaction: new(true),
+		AllowATMWithdrawal:     new(true),
+		SupportedCurrencyList:  []currency.Code{currency.USD},
+	}
+	for _, tc := range []struct {
+		name              string
+		includeFinalCards bool
+		exp               *CardListResponse
+	}{
+		{
+			name: "default filtering",
+			exp:  &CardListResponse{PageNumber: 1, PageSize: 1, TotalPages: 1, TotalCount: 1, Data: []CardDetail{active}},
+		},
+		{
+			name:              "final cards included",
+			includeFinalCards: true,
+			exp: &CardListResponse{PageNumber: 1, PageSize: 4, TotalPages: 1, TotalCount: 4, Data: []CardDetail{active, {
+				CardID:           "180585395564494849",
+				CardProductCode:  2,
+				ProductID:        5,
+				CardHolderName:   "TEST HOLDER",
+				CardType:         2,
+				MaskedCardNumber: "539900******6120",
+				PAN6:             "539900",
+				PAN4:             "6120",
+				CardExpireDate:   "03/28",
+				CardCurrency:     currency.EUR,
+				Status:           5,
+				SubStatus:        501,
+				CountryAlpha3:    "AUS",
+				CardActivateTime: types.Time(time.UnixMilli(1672298318471)),
+				CreateTime:       types.Time(time.UnixMilli(1672211918000)),
+				// Bybit may send null for a permission, which stays nil rather than false
+				AllowOnlineTransaction: nil,
+				AllowATMWithdrawal:     new(false),
+				// Bybit documents that entries of the list can be null
+				SupportedCurrencyList: []currency.Code{currency.EUR, currency.EMPTYCODE},
+				ShippingInfo: &CardShippingInfo{
+					DeliveryProvider:     "DHL",
+					TrackingNumber:       "JD014600006281230000",
+					ShipmentTime:         types.Time(time.UnixMilli(1672225518471)),
+					ShippingStatus:       "DELIVERED",
+					ShippingStatusDetail: "Delivered to the cardholder",
+					TrackingURL:          "https://www.dhl.com/track?trackingNo=JD014600006281230000",
+					AllowToChangeAddress: new(false),
+					DeliverReminderCode:  "R01",
+				},
+				IsGooglePayAvailable: true,
+				IsApplePayAvailable:  true,
+			}, {
+				CardID:                 "180585395564494850",
+				CardProductCode:        2,
+				ProductID:              5,
+				CardHolderName:         "TEST HOLDER",
+				CardType:               2,
+				MaskedCardNumber:       "539900******7301",
+				PAN6:                   "539900",
+				PAN4:                   "7301",
+				CardExpireDate:         "06/30",
+				CardCurrency:           currency.GBP,
+				Status:                 3,
+				SubStatus:              300,
+				CountryAlpha3:          "AUS",
+				CardActivateTime:       types.Time(time.UnixMilli(1672384718471)),
+				CreateTime:             types.Time(time.UnixMilli(1672298318000)),
+				AllowOnlineTransaction: new(false),
+				AllowATMWithdrawal:     nil,
+				SupportedCurrencyList:  []currency.Code{currency.GBP},
+				// Bybit documents that some physical cards without shipping records return a shipping object of empty fields
+				ShippingInfo: &CardShippingInfo{AllowToChangeAddress: nil},
+			}, {
+				CardID:                 "180585395564494851",
+				CardProductCode:        2,
+				ProductID:              5,
+				CardHolderName:         "TEST HOLDER",
+				CardType:               2,
+				MaskedCardNumber:       "539900******8402",
+				PAN6:                   "539900",
+				PAN4:                   "8402",
+				CardExpireDate:         "09/31",
+				CardCurrency:           currency.USD,
+				Status:                 1,
+				SubStatus:              100,
+				CountryAlpha3:          "AUS",
+				CreateTime:             types.Time(time.UnixMilli(1672427918000)),
+				AllowOnlineTransaction: new(true),
+				AllowATMWithdrawal:     new(true),
+				SupportedCurrencyList:  []currency.Code{currency.USD},
+				ShippingInfo: &CardShippingInfo{
+					DeliveryProvider:     "DHL",
+					TrackingNumber:       "JD014600006281230001",
+					ShipmentTime:         types.Time(time.UnixMilli(1672441118471)),
+					ShippingStatus:       "IN_TRANSIT",
+					ShippingStatusDetail: "On its way to the cardholder",
+					TrackingURL:          "https://www.dhl.com/track?trackingNo=JD014600006281230001",
+					AllowToChangeAddress: new(true),
+				},
+			}}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			result, err := e.GetCardList(t.Context(), tc.includeFinalCards)
+			require.NoError(t, err, "GetCardList must not error")
+			if mockTests && !e.HTTPRecording {
+				assert.Equal(t, tc.exp, result, "GetCardList should decode every field")
+				return
+			}
+			assert.NotNil(t, result, "GetCardList should return a result")
+		})
+	}
+}
+
+func TestGetCardLimits(t *testing.T) {
+	t.Parallel()
+	const whiteSpace = "\t\n\v\f\r \u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000"
+	blank := []struct{ name, cardID string }{
+		{"empty card ID", ""},
+		{"card ID of spaces", "   "},
+		{"card ID of a tab and a newline", "\t\n"},
+		{"card ID of a carriage return, a vertical tab and a form feed", "\r\v\f"},
+		{"card ID of a no-break space and an em space", "\u00a0\u2003"},
+		{"card ID of every Unicode white space character", whiteSpace},
+	}
+	blank = slices.Grow(blank, utf8.RuneCountInString(whiteSpace))
+	for _, r := range whiteSpace {
+		blank = append(blank, struct{ name, cardID string }{fmt.Sprintf("card ID of U+%04X alone", r), string(r)})
+	}
+	for _, tc := range blank {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := e.GetCardLimits(t.Context(), tc.cardID)
+			assert.ErrorIs(t, err, errCardIDNotSet, "GetCardLimits should refuse a blank card ID before sending it")
+		})
+	}
+
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+	cardID := "180585395564494848"
+	if !sendsReplayInputs(e) {
+		cards, err := e.GetCardList(t.Context(), false)
+		require.NoError(t, err, "GetCardList must not error")
+		// Bybit may send null for a card's ID
+		i := slices.IndexFunc(cards.Data, func(c CardDetail) bool { return strings.TrimSpace(c.CardID) != "" })
+		if i < 0 {
+			t.Skip("the account has no card to query the limits of")
+		}
+		cardID = cards.Data[i].CardID
+	}
+	result, err := e.GetCardLimits(t.Context(), cardID)
+	require.NoError(t, err, "GetCardLimits must not error")
+	if mockTests && !e.HTTPRecording {
+		exp := &CardLimitsResponse{LimitItems: []CardLimitItem{
+			{
+				BaseFiat:       currency.USD,
+				ItemType:       "SPENDING",
+				SingleAllowed:  new(2500.0),
+				DailyUsed:      new(1000.0),
+				DailyAllowed:   new(5000.0),
+				MonthlyUsed:    new(5000.0),
+				MonthlyAllowed: new(50000.0),
+			},
+			{
+				BaseFiat:       currency.USD,
+				ItemType:       "ATM_WITHDRAW",
+				SingleAllowed:  new(500.0),
+				DailyUsed:      new(200.0),
+				DailyAllowed:   new(1000.0),
+				MonthlyUsed:    new(1000.0),
+				MonthlyAllowed: new(10000.0),
+			},
+			{
+				BaseFiat:           currency.USD,
+				ItemType:           "5",
+				SingleAllowed:      new(300.0),
+				SingleCustomLimit:  new(150.0),
+				DailyUsed:          new(0.0),
+				DailyAllowed:       new(1000.0),
+				DailyCustomLimit:   new(400.5),
+				MonthlyUsed:        new(120.25),
+				MonthlyAllowed:     new(5000.0),
+				MonthlyCustomLimit: new(2000.0),
+				YearlyUsed:         new(860.75),
+				YearlyAllowed:      new(20000.0),
+				LifetimeUsed:       new(1860.75),
+				LifetimeAllowed:    new(100000.0),
+			},
+		}}
+		assert.Equal(t, exp, result, "GetCardLimits should decode every field, and leave null amounts nil")
+		return
+	}
+	assert.NotNil(t, result, "GetCardLimits should return a result")
 }
 
 func TestGetCardPointBalance(t *testing.T) {

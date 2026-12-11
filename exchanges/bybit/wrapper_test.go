@@ -5548,7 +5548,12 @@ func TestGetOrderHistory(t *testing.T) {
 			byStatus int
 		}{
 			{name: "no time range", req: &order.MultiOrderRequest{AssetType: asset.USDTMarginedFutures, Side: order.AnySide, Type: order.AnyType}, query: listingQuery, ids: every, byStatus: 3},
-			{name: "one pair", req: &order.MultiOrderRequest{AssetType: asset.USDTMarginedFutures, Side: order.AnySide, Type: order.AnyType, Pairs: currency.Pairs{currency.NewBTCUSDT()}}, query: listingQuery, ids: every, byStatus: 3},
+			// A request for one pair names its symbol, which keeps other symbols' orders out of Bybit's 10,000 if it filters by symbol first
+			{name: "one pair", req: &order.MultiOrderRequest{AssetType: asset.USDTMarginedFutures, Side: order.AnySide, Type: order.AnyType, Pairs: currency.Pairs{currency.NewBTCUSDT()}}, query: url.Values{"category": {"linear"}, "symbol": {"BTCUSDT"}, "limit": {"50"}}, ids: every, byStatus: 3},
+			// A pair given the other way round names its own symbol, as it may be a market Bybit no longer lists
+			{name: "one pair given the other way round", req: &order.MultiOrderRequest{AssetType: asset.USDTMarginedFutures, Side: order.AnySide, Type: order.AnyType, Pairs: currency.Pairs{currency.NewPair(currency.USDT, currency.BTC)}}, query: url.Values{"category": {"linear"}, "symbol": {"USDTBTC"}, "limit": {"50"}}, ids: every, byStatus: 3},
+			{name: "two pairs", req: &order.MultiOrderRequest{AssetType: asset.USDTMarginedFutures, Side: order.AnySide, Type: order.AnyType, Pairs: currency.Pairs{currency.NewBTCUSDT(), currency.NewPair(currency.ETH, currency.USDT)}}, query: listingQuery, ids: every, byStatus: 3},
+			{name: "the empty pair, which asks for every pair", req: &order.MultiOrderRequest{AssetType: asset.USDTMarginedFutures, Side: order.AnySide, Type: order.AnyType, Pairs: currency.Pairs{currency.EMPTYPAIR}}, query: listingQuery, ids: every, byStatus: 3},
 			{
 				name:     "range within the past day for one order ID",
 				req:      &order.MultiOrderRequest{AssetType: asset.USDTMarginedFutures, Side: order.AnySide, Type: order.AnyType, StartTime: from, EndTime: to, FromOrderID: "moving"},
@@ -5906,9 +5911,15 @@ func TestGetOrderHistory(t *testing.T) {
 		exp  order.FilteredOrders
 	}{
 		{
-			// Two pages; the order for a symbol Bybit no longer lists is left out
+			// Two pages
 			name: "spot",
 			req:  &order.MultiOrderRequest{Pairs: currency.Pairs{spotTradablePair}, AssetType: asset.Spot, Side: order.AnySide, Type: order.AnyType},
+			exp:  order.FilteredOrders{orders.spotFilledByValue, orders.spotCancelled},
+		},
+		{
+			// The order for a symbol Bybit no longer lists is left out
+			name: "spot without a pair",
+			req:  &order.MultiOrderRequest{AssetType: asset.Spot, Side: order.AnySide, Type: order.AnyType},
 			exp:  order.FilteredOrders{orders.spotFilledByValue, orders.spotCancelled},
 		},
 		{
@@ -6621,7 +6632,7 @@ func TestGetServerTime(t *testing.T) {
 	serverTime, err := e.GetServerTime(t.Context(), asset.Empty)
 	require.NoError(t, err, "GetServerTime must not error")
 	if mockTests && !e.HTTPRecording {
-		assert.Equal(t, time.Unix(0, 1791534103963033914), serverTime, "GetServerTime should return the server time to the nanosecond")
+		assert.Equal(t, time.Unix(0, 1796948954132900692), serverTime, "GetServerTime should return the server time to the nanosecond")
 		return
 	}
 	assert.WithinDuration(t, time.Now(), serverTime, time.Minute, "GetServerTime should return the current time")
