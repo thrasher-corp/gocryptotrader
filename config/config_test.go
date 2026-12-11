@@ -1217,9 +1217,16 @@ func TestExchangeSetEnabled(t *testing.T) {
 }
 
 func TestExchangeSyncWebsocketEnabled(t *testing.T) {
-	t.Parallel()
+	// Run serially so only SyncWebsocketEnabled can hold the config lock during the callback.
 	cfg := Exchange{Features: &FeaturesConfig{Enabled: FeaturesEnabledConfig{FillsFeed: true}}}
-	cfg.SyncWebsocketEnabled(func() bool { return true })
+	cfg.SyncWebsocketEnabled(func() bool {
+		acquired := m.TryLock()
+		if acquired {
+			m.Unlock()
+		}
+		assert.False(t, acquired, "the manager's flag should be read with the config lock held")
+		return true
+	})
 	assert.True(t, cfg.Features.Enabled.Websocket, "the config should reflect an enabled manager")
 	cfg.SyncWebsocketEnabled(func() bool { return false })
 	assert.False(t, cfg.Features.Enabled.Websocket, "the config should reflect a disabled manager")
