@@ -145,6 +145,7 @@ type connection struct {
 	Wg                   *sync.WaitGroup
 	Connection           *gws.Conn
 	shutdown             chan struct{}
+	readerStopped        chan struct{}
 	cancel               context.CancelFunc // Only managed sockets own a cancellable lifecycle.
 	Match                *Match
 	ResponseMaxLimit     time.Duration
@@ -518,18 +519,13 @@ func (c *connection) waitForResponses(ctx context.Context, signature any, ch <-c
 	timeout := time.NewTimer(c.ResponseMaxLimit * time.Duration(expected))
 	defer timeout.Stop()
 
-	var retired <-chan struct{}
-	if c.cancel != nil {
-		retired = c.shutdown
-	}
-
+	// The reader stops after the frame it is dispatching, so a reply read before retirement still reaches its match.
 	resps := make([][]byte, 0, expected)
 	for range expected {
 		var resp []byte
 		select {
 		case resp = <-ch:
-		case <-retired:
-			// A reply delivered before retirement is still authoritative.
+		case <-c.readerStopped:
 			select {
 			case resp = <-ch:
 			default:

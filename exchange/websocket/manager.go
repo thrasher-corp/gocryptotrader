@@ -929,6 +929,7 @@ func (m *Manager) createConnectAndSubscribe(ctx context.Context, ws *websocket, 
 	conn := m.createConnectionFromSetup(ws.setup)
 	ctx, cancel := context.WithCancel(ctx)
 	conn.shutdown = make(chan struct{})
+	conn.readerStopped = make(chan struct{})
 	conn.cancel = sync.OnceFunc(func() {
 		cancel()
 		close(conn.shutdown)
@@ -939,10 +940,12 @@ func (m *Manager) createConnectAndSubscribe(ctx context.Context, ws *websocket, 
 
 	// A connector can dial and start workers before returning an error.
 	if err := ws.setup.Connector(ctx, conn); err != nil {
+		close(conn.readerStopped) // No reader will start for this connection.
 		return fmt.Errorf("%w: %w", common.ErrFatal, common.AppendError(err, conn.Shutdown()))
 	}
 
 	if !conn.IsConnected() {
+		close(conn.readerStopped)
 		return fmt.Errorf("%w: %w", common.ErrFatal, common.AppendError(ErrNotConnected, conn.Shutdown()))
 	}
 
@@ -963,7 +966,10 @@ func (m *Manager) createConnectAndSubscribe(ctx context.Context, ws *websocket, 
 	m.trackConnection(conn, ws)
 
 	m.Wg.Add(1)
-	go m.Reader(ctx, conn, ws.setup.Handler)
+	go func() {
+		defer close(conn.readerStopped)
+		m.Reader(ctx, conn, ws.setup.Handler)
+	}()
 
 	if ws.setup.Authenticate != nil && m.CanUseAuthenticatedEndpoints() {
 		if err := ws.setup.Authenticate(ctx, conn); err != nil {

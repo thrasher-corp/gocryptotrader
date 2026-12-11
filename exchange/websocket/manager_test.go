@@ -1671,6 +1671,49 @@ func TestRetireConnection(t *testing.T) {
 	assert.Empty(t, first.Subscriptions().List(), "the retired socket should release its subscriptions")
 	assert.Equal(t, second.Subscriptions().List(), ws.subscriptions.List(), "the endpoint should retain the sibling subscription")
 	assert.Equal(t, []Connection{second}, m.snapshotManagedConnections(ws), "the sibling socket should remain tracked")
+
+	t.Run("a reply the reader is dispatching reaches its caller", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			url, dialer, _ := newConnectionCountingServer(t)
+			m := newRetryTestManager(t, true, url, dialer)
+			ws := m.connectionManager[0]
+			ws.setup.ResponseMaxLimit = time.Hour
+			dispatching, release := make(chan struct{}), make(chan struct{})
+			releaseHandler := sync.OnceFunc(func() { close(release) })
+			t.Cleanup(releaseHandler)
+			ws.setup.Handler = func(_ context.Context, conn Connection, data []byte) error {
+				close(dispatching)
+				select {
+				case <-release:
+				case <-time.After(time.Second):
+					assert.Fail(t, "retirement should not wait for the reader's handler")
+				}
+				return conn.RequireMatchWithData("order", data)
+			}
+			require.NoError(t, m.createConnectAndSubscribe(t.Context(), ws, subscription.List{{Channel: "test"}}, false), "the socket must connect")
+			conn := m.snapshotManagedConnections(ws)[0]
+			replies, err := conn.MatchReturnResponses(t.Context(), "order", 1)
+			require.NoError(t, err, "the request must register its match")
+			require.NoError(t, conn.SendRawMessage(t.Context(), request.Unset, gws.TextMessage, []byte("placed")), "the request must be written")
+			select {
+			case <-dispatching:
+			case <-time.After(time.Second):
+				require.Fail(t, "the reader must hand the reply to its handler")
+			}
+			_, err = m.retireConnection(ws, conn)
+			require.NoError(t, err, "retiring the socket must succeed")
+			synctest.Wait()
+			releaseHandler()
+			select {
+			case reply := <-replies:
+				require.NoError(t, reply.Err, "a reply read before retirement must not be reported as a disconnection")
+				assert.Equal(t, [][]byte{[]byte("placed")}, reply.Responses, "the caller should receive the reply")
+			case <-time.After(time.Second):
+				require.Fail(t, "the caller must be answered")
+			}
+		})
+	})
 }
 
 func TestRepairManagedConnections(t *testing.T) {

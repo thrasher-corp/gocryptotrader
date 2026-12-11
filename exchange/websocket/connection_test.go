@@ -25,13 +25,16 @@ func TestMatchReturnResponses(t *testing.T) {
 		t.Parallel()
 		synctest.Test(t, func(t *testing.T) {
 			retired := make(chan struct{})
-			conn := &connection{shutdown: retired, cancel: func() { close(retired) }, Match: NewMatch(), ResponseMaxLimit: time.Hour}
+			conn := &connection{shutdown: retired, readerStopped: retired, cancel: func() { close(retired) }, Match: NewMatch(), ResponseMaxLimit: time.Hour}
 			conn.setConnectedStatus(true)
 			missing, err := conn.MatchReturnResponses(t.Context(), "pending", 1)
 			require.NoError(t, err, "a live socket must accept a match")
 			confirmed, err := conn.MatchReturnResponses(t.Context(), "confirmed", 1)
 			require.NoError(t, err, "a live socket must accept another match")
 			require.NoError(t, conn.RequireMatchWithData("confirmed", []byte("ack")), "reply must be routed before retirement")
+			partial, err := conn.MatchReturnResponses(t.Context(), "partial", 2)
+			require.NoError(t, err, "a live socket must accept a match for two replies")
+			require.NoError(t, conn.RequireMatchWithData("partial", []byte("received")), "the first reply must be routed before retirement")
 			require.NoError(t, conn.Shutdown(), "managed socket must retire")
 			synctest.Wait()
 			require.Len(t, missing, 1, "retirement must release a pending match before its timeout")
@@ -41,6 +44,8 @@ func TestMatchReturnResponses(t *testing.T) {
 			reply := <-confirmed
 			require.NoError(t, reply.Err, "retirement must preserve a matched reply")
 			assert.Equal(t, [][]byte{[]byte("ack")}, reply.Responses, "the matched reply should reach its caller")
+			require.Len(t, partial, 1, "retirement must release a partly answered match")
+			assert.ErrorIs(t, (<-partial).Err, ErrNotConnected, "a match still missing a reply should report retirement rather than the replies so far")
 			_, err = conn.MatchReturnResponses(t.Context(), "late", 1)
 			assert.ErrorIs(t, err, ErrNotConnected, "a retired socket should reject new matches")
 		})
