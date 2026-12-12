@@ -1215,6 +1215,157 @@ func TestConvertToNewInterval(t *testing.T) {
 	}
 }
 
+func TestConvertToNewIntervalEdgeCases(t *testing.T) {
+	t.Parallel()
+
+	makeDaily := func(start time.Time, days int, fn func(day int, ts time.Time) Candle) *Item {
+		candles := make([]Candle, days)
+		for i := range days {
+			ts := start.AddDate(0, 0, i)
+			candles[i] = fn(i, ts)
+			candles[i].Time = ts
+		}
+		return &Item{
+			Exchange: "test",
+			Pair:     currency.NewBTCUSDT(),
+			Asset:    asset.Spot,
+			Interval: OneDay,
+			Candles:  candles,
+		}
+	}
+
+	t.Run("flat zero-volume candles dated at period start", func(t *testing.T) {
+		t.Parallel()
+		start := time.Date(2026, 11, 5, 0, 0, 0, 0, time.UTC)
+		src := makeDaily(start, 14, func(day int, _ time.Time) Candle {
+			switch day {
+			case 5: // Tue Nov 10
+				return Candle{Open: 100, High: 110, Low: 95, Close: 105, Volume: 10}
+			case 6: // Wed Nov 11
+				return Candle{Open: 105, High: 112, Low: 102, Close: 108, Volume: 12}
+			default:
+				return Candle{Open: 99, High: 99, Low: 99, Close: 99, Volume: 0}
+			}
+		})
+		got, err := src.ConvertToNewInterval(OneWeek)
+		require.NoError(t, err)
+		require.Len(t, got.Candles, 2)
+		assert.Equal(t, start, got.Candles[0].Time)
+		assert.InDelta(t, 99, got.Candles[0].Open, 1e-9)
+		assert.InDelta(t, 112, got.Candles[0].High, 1e-9)
+		assert.InDelta(t, 95, got.Candles[0].Low, 1e-9)
+		assert.InDelta(t, 108, got.Candles[0].Close, 1e-9)
+		assert.InDelta(t, 22, got.Candles[0].Volume, 1e-9)
+
+		assert.Equal(t, start.AddDate(0, 0, 7), got.Candles[1].Time)
+		assert.InDelta(t, 99, got.Candles[1].Open, 1e-9)
+		assert.InDelta(t, 0, got.Candles[1].Volume, 1e-9)
+	})
+
+	t.Run("leading zero padding keeps period start date", func(t *testing.T) {
+		t.Parallel()
+		start := time.Date(2026, 11, 5, 0, 0, 0, 0, time.UTC)
+		src := makeDaily(start, 14, func(day int, _ time.Time) Candle {
+			if day == 0 || day == 1 || day == 7 {
+				return Candle{}
+			}
+			return Candle{Open: float64(100 + day), High: float64(110 + day), Low: float64(90 + day), Close: float64(105 + day), Volume: 5}
+		})
+		got, err := src.ConvertToNewInterval(OneWeek)
+		require.NoError(t, err)
+		require.Len(t, got.Candles, 2)
+		assert.Equal(t, start, got.Candles[0].Time)
+		assert.InDelta(t, 102, got.Candles[0].Open, 1e-9)
+		assert.Equal(t, start.AddDate(0, 0, 7), got.Candles[1].Time)
+		assert.InDelta(t, 108, got.Candles[1].Open, 1e-9)
+	})
+
+	t.Run("all-padding period keeps period start date", func(t *testing.T) {
+		t.Parallel()
+		start := time.Date(2026, 11, 5, 0, 0, 0, 0, time.UTC)
+		src := makeDaily(start, 7, func(_ int, _ time.Time) Candle { return Candle{} })
+		got, err := src.ConvertToNewInterval(OneWeek)
+		require.NoError(t, err)
+		require.Len(t, got.Candles, 1)
+		assert.Equal(t, start, got.Candles[0].Time)
+		assert.False(t, got.Candles[0].Time.IsZero())
+	})
+
+	t.Run("negative and zero prices", func(t *testing.T) {
+		t.Parallel()
+		start := time.Date(2026, 11, 5, 0, 0, 0, 0, time.UTC)
+		neg := makeDaily(start, 2, func(day int, _ time.Time) Candle {
+			if day == 0 {
+				return Candle{Open: -5, High: -3, Low: -6, Close: -4, Volume: 10}
+			}
+			return Candle{Open: -4, High: -3.5, Low: -5.5, Close: -4.5, Volume: 15}
+		})
+		gotNeg, err := neg.ConvertToNewInterval(TwoDay)
+		require.NoError(t, err)
+		require.Len(t, gotNeg.Candles, 1)
+		assert.InDelta(t, -3, gotNeg.Candles[0].High, 1e-9)
+		assert.InDelta(t, -6, gotNeg.Candles[0].Low, 1e-9)
+
+		zeroHigh := makeDaily(start, 2, func(day int, _ time.Time) Candle {
+			if day == 0 {
+				return Candle{Open: 1, High: 2, Low: 0.5, Close: 1.5, Volume: 10}
+			}
+			return Candle{Open: -1, High: 0, Low: -2, Close: -0.5, Volume: 20}
+		})
+		gotZero, err := zeroHigh.ConvertToNewInterval(TwoDay)
+		require.NoError(t, err)
+		require.Len(t, gotZero.Candles, 1)
+		assert.InDelta(t, -0.5, gotZero.Candles[0].Close, 1e-9)
+		assert.InDelta(t, 30, gotZero.Candles[0].Volume, 1e-9)
+	})
+
+	t.Run("calendar months and leap year", func(t *testing.T) {
+		t.Parallel()
+
+		octNov := makeDaily(time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC), 61, func(day int, _ time.Time) Candle {
+			return Candle{Open: float64(day + 1), High: float64(day + 2), Low: float64(day + 1), Close: float64(day + 1), Volume: 1}
+		})
+		gotOctNov, err := octNov.ConvertToNewInterval(OneMonth)
+		require.NoError(t, err)
+		require.Len(t, gotOctNov.Candles, 2)
+		assert.Equal(t, time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC), gotOctNov.Candles[0].Time)
+		assert.InDelta(t, 31, gotOctNov.Candles[0].Close, 1e-9)
+		assert.InDelta(t, 31, gotOctNov.Candles[0].Volume, 1e-9)
+		assert.Equal(t, time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC), gotOctNov.Candles[1].Time)
+		assert.InDelta(t, 61, gotOctNov.Candles[1].Close, 1e-9)
+		assert.InDelta(t, 30, gotOctNov.Candles[1].Volume, 1e-9)
+
+		feb := makeDaily(time.Date(2027, 2, 1, 0, 0, 0, 0, time.UTC), 28, func(day int, _ time.Time) Candle {
+			return Candle{Open: 10, High: 12, Low: 9, Close: float64(day + 1), Volume: 2}
+		})
+		gotFeb, err := feb.ConvertToNewInterval(OneMonth)
+		require.NoError(t, err)
+		require.Len(t, gotFeb.Candles, 1)
+		assert.Equal(t, time.Date(2027, 2, 1, 0, 0, 0, 0, time.UTC), gotFeb.Candles[0].Time)
+		assert.InDelta(t, 56, gotFeb.Candles[0].Volume, 1e-9)
+
+		febMar := makeDaily(time.Date(2027, 2, 1, 0, 0, 0, 0, time.UTC), 59, func(day int, _ time.Time) Candle {
+			return Candle{Open: float64(day + 1), High: float64(day + 1), Low: float64(day + 1), Close: float64(day + 1), Volume: 1}
+		})
+		gotFebMar, err := febMar.ConvertToNewInterval(OneMonth)
+		require.NoError(t, err)
+		require.Len(t, gotFebMar.Candles, 2)
+		assert.Equal(t, time.Date(2027, 2, 1, 0, 0, 0, 0, time.UTC), gotFebMar.Candles[0].Time)
+		assert.Equal(t, time.Date(2027, 3, 1, 0, 0, 0, 0, time.UTC), gotFebMar.Candles[1].Time)
+		assert.InDelta(t, 31, gotFebMar.Candles[1].Volume, 1e-9)
+
+		leap := makeDaily(time.Date(2028, 1, 1, 0, 0, 0, 0, time.UTC), 366, func(day int, _ time.Time) Candle {
+			return Candle{Open: 1, High: 2, Low: 1, Close: float64(day + 1), Volume: 1}
+		})
+		gotLeap, err := leap.ConvertToNewInterval(OneYear)
+		require.NoError(t, err)
+		require.Len(t, gotLeap.Candles, 1)
+		assert.Equal(t, time.Date(2028, 1, 1, 0, 0, 0, 0, time.UTC), gotLeap.Candles[0].Time)
+		assert.InDelta(t, 366, gotLeap.Candles[0].Close, 1e-9)
+		assert.InDelta(t, 366, gotLeap.Candles[0].Volume, 1e-9)
+	})
+}
+
 func TestAddPadding(t *testing.T) {
 	t.Parallel()
 
