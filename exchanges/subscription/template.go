@@ -76,11 +76,7 @@ func (l List) IsExpanded() (bool, error) {
 // expanded entries are new and unkeyed. Keys are opaque handles and are not deep copied; values
 // nested inside Params remain shared with the input Subscription
 func (l List) ExpandTemplates(e IExchange) (List, error) {
-	expanded, err := l.IsExpanded()
-	if err != nil {
-		return nil, err
-	}
-	if expanded {
+	if expanded, _ := l.IsExpanded(); expanded {
 		// Empty list, or already processed
 		return l.cloneWithKeys(), nil
 	}
@@ -137,11 +133,7 @@ func (l List) ExpandTemplates(e IExchange) (List, error) {
 // while leaving direct callers, which subscribe with unqualified lists, unchanged.
 // See #2372
 func (l List) ExpandTemplatesIfNeeded(e IExchange) (List, error) {
-	expanded, err := l.IsExpanded()
-	if err != nil {
-		return nil, err
-	}
-	if expanded {
+	if expanded, _ := l.IsExpanded(); expanded {
 		return l, nil
 	}
 	return l.ExpandTemplates(e)
