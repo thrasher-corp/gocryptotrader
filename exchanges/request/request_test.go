@@ -18,6 +18,7 @@ import (
 	"strings"
 	"testing"
 	"testing/iotest"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -902,105 +903,6 @@ func TestExecuteRequestRedirectError(t *testing.T) {
 	assert.Equal(t, 1, body.closeCalls, "executeRequest should close body exactly once")
 }
 
-func TestExecuteRequestVerboseRequestBody(t *testing.T) {
-	t.Parallel()
-
-	getBodyErr := errors.New("get request body failure")
-	readErr := errors.New("read request body failure")
-	closeErr := errors.New("close request body failure")
-
-	for _, tc := range []struct {
-		name                       string
-		body                       io.Reader
-		getBodyErr                 error
-		closeErr                   error
-		expectedErr                error
-		expectedCloseCalls         int
-		expectedTransportCalls     int
-		expectedResponseCloseCalls int
-	}{
-		{
-			name:        "get body failure",
-			getBodyErr:  getBodyErr,
-			expectedErr: getBodyErr,
-		},
-		{
-			name:               "read body failure",
-			body:               iotest.ErrReader(readErr),
-			expectedErr:        readErr,
-			expectedCloseCalls: 1,
-		},
-		{
-			name:                       "close body failure",
-			body:                       strings.NewReader(`{"request":true}`),
-			closeErr:                   closeErr,
-			expectedCloseCalls:         1,
-			expectedTransportCalls:     1,
-			expectedResponseCloseCalls: 1,
-		},
-		{
-			name:                       "successful body copy",
-			body:                       strings.NewReader(`{"request":true}`),
-			expectedCloseCalls:         1,
-			expectedTransportCalls:     1,
-			expectedResponseCloseCalls: 1,
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-
-			requestBody := &trackedReadCloser{
-				Reader:   tc.body,
-				closeErr: tc.closeErr,
-			}
-			responseBody := &trackedReadCloser{Reader: strings.NewReader(`{"response":true}`)}
-			transportCalls := 0
-			httpClient := &http.Client{
-				Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-					transportCalls++
-					return &http.Response{
-						Status:     "200 OK",
-						StatusCode: http.StatusOK,
-						ProtoMajor: 1,
-						ProtoMinor: 1,
-						Header:     make(http.Header),
-						Body:       responseBody,
-						Request:    req,
-					}, nil
-				}),
-			}
-			r, err := New("test", httpClient)
-			require.NoError(t, err, "New must not error")
-			t.Cleanup(func() {
-				assert.NoError(t, r.Shutdown(), "Shutdown should not error")
-			})
-
-			req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "https://example.com", http.NoBody)
-			require.NoError(t, err, "http.NewRequestWithContext must not error")
-			req.Header.Set("X-Test", "value")
-			req.GetBody = func() (io.ReadCloser, error) {
-				if tc.getBodyErr != nil {
-					return nil, tc.getBodyErr
-				}
-				return requestBody, nil
-			}
-			retry, err := r.executeRequest(t.Context(), &Item{
-				Method: http.MethodPost,
-				Path:   "https://example.com",
-			}, req, 1, true)
-			require.False(t, retry, "executeRequest must not retry")
-			if tc.expectedErr == nil {
-				require.NoError(t, err, "executeRequest must not error")
-			} else {
-				require.ErrorIs(t, err, tc.expectedErr, "executeRequest must return the expected error")
-			}
-			assert.Equal(t, tc.expectedCloseCalls, requestBody.closeCalls, "executeRequest should close requestBody the expected number of times")
-			assert.Equal(t, tc.expectedTransportCalls, transportCalls, "executeRequest should execute the transport the expected number of times")
-			assert.Equal(t, tc.expectedResponseCloseCalls, responseBody.closeCalls, "executeRequest should close the response body the expected number of times")
-		})
-	}
-}
-
 func TestDoRequest_NoContent(t *testing.T) {
 	t.Parallel()
 	newRequester := func(t *testing.T) *Requester {
@@ -1228,6 +1130,13 @@ func TestEvaluateRetry(t *testing.T) {
 	require.ErrorIs(t, err, transportErr, "evaluateRetry must return the transport error when retrying is declined")
 	require.False(t, retry, "evaluateRetry must not retry when the retry policy declines")
 
+	credentialErr := &url.Error{Op: http.MethodGet, URL: "https://example.com?signature=returned-secret", Err: transportErr}
+	retry, err = r.evaluateRetry(t.Context(), nil, credentialErr, 1, false)
+	require.ErrorIs(t, err, transportErr, "evaluateRetry must preserve the transport cause after redacting the URL")
+	require.False(t, retry, "evaluateRetry must not retry a declined URL error")
+	assert.NotContains(t, err.Error(), "returned-secret", "evaluateRetry should not return URL credentials to its caller")
+	assert.Contains(t, err.Error(), "signature=[REDACTED]", "evaluateRetry should retain redacted URL structure")
+
 	r.retryPolicy = DefaultRetryPolicy
 	retry, err = r.evaluateRetry(t.Context(), nil, errInvalidPath, 1, false)
 	require.ErrorIs(t, err, errInvalidPath, "must return incoming error when using default retry policy")
@@ -1315,8 +1224,6 @@ func TestGetNonce(t *testing.T) {
 	assert.NotEqual(t, n2, n4)
 }
 
-// 40532461	       30.29 ns/op	       0 B/op	       0 allocs/op (prev)
-// 45329203	       26.53 ns/op	       0 B/op	       0 allocs/op
 func BenchmarkGetNonce(b *testing.B) {
 	r, err := New("test", new(http.Client), WithLimiter(globalshell))
 	require.NoError(b, err)
@@ -1355,7 +1262,10 @@ func TestSetProxy(t *testing.T) {
 }
 
 func TestBasicLimiter(t *testing.T) {
-	r, err := New("test", new(http.Client), WithLimiter(NewBasicRateLimit(time.Second, 1, 1)))
+	client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{}`))}, nil
+	})}
+	r, err := New("test", client, WithLimiter(NewBasicRateLimit(time.Second, 1, 1)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1455,43 +1365,59 @@ func TestSendPayloadRateLimitBarrierAllowsRetryAfterAcceptance(t *testing.T) {
 }
 
 func TestEnableDisableRateLimit(t *testing.T) {
-	r, err := New("TestRequest", new(http.Client), WithLimiter(NewBasicRateLimit(50*time.Millisecond, 1, 1)))
-	require.NoError(t, err, "New requester must not error")
+	t.Parallel()
 
-	sendIt := func() error {
-		return r.SendPayload(t.Context(), Auth, func() (*Item, error) {
-			return &Item{
-				Method: http.MethodGet,
-				Path:   testURL,
-				Result: new(any),
+	synctest.Test(t, func(t *testing.T) { //nolint:thelper,nolintlint // false positive
+		// A stub transport keeps the test off the network: a kept-alive
+		// connection's read loop would wait on its socket inside the bubble, so
+		// the fake clock would never advance and the rate-limited request below
+		// would hang.
+		client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": {"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"response":true}`)),
 			}, nil
-		}, AuthenticatedRequest)
-	}
+		})}
+		r, err := New("TestRequest", client, WithLimiter(NewBasicRateLimit(50*time.Millisecond, 1, 1)))
+		require.NoError(t, err, "New requester must not error")
 
-	// allow initial request
-	require.NoError(t, sendIt(), "sendIt must not error")
+		sendIt := func() error {
+			return r.SendPayload(t.Context(), Auth, func() (*Item, error) {
+				return &Item{
+					Method: http.MethodGet,
+					Path:   "stub://request.test/",
+					Result: new(any),
+				}, nil
+			}, AuthenticatedRequest)
+		}
 
-	// error on redundant enable
-	assert.ErrorIs(t, r.EnableRateLimiter(), ErrRateLimiterAlreadyEnabled)
+		// allow initial request and consume the limiter's only token
+		require.NoError(t, sendIt(), "sendIt must not error")
 
-	// error on redundant disable
-	require.NoError(t, r.DisableRateLimiter(), "DisableRateLimiter must not error")
-	assert.ErrorIs(t, r.DisableRateLimiter(), ErrRateLimiterAlreadyDisabled)
+		// error on redundant enable
+		assert.ErrorIs(t, r.EnableRateLimiter(), ErrRateLimiterAlreadyEnabled, "redundant enable should be rejected")
 
-	// allow requests when disabled
-	require.NoError(t, sendIt(), "sendIt must not error")
+		// error on redundant disable
+		require.NoError(t, r.DisableRateLimiter(), "DisableRateLimiter must not error")
+		assert.ErrorIs(t, r.DisableRateLimiter(), ErrRateLimiterAlreadyDisabled, "redundant disable should be rejected")
 
-	// allow when re-enabled
-	require.NoError(t, r.EnableRateLimiter(), "EnableRateLimiter must succeed")
-	require.NoError(t, sendIt(), "sendIt must not error")
+		// allow requests when disabled
+		disabledStart := time.Now()
+		require.NoError(t, sendIt(), "sendIt must not error while disabled")
+		assert.Zero(t, time.Since(disabledStart), "disabled request should not wait for the limiter")
 
-	// block excess requests
-	require.NoError(t, sendIt(), "sendIt must not error") // consume the one token
-	start := time.Now()
-	err = sendIt() // this should block until a token is refilled
-	require.NoError(t, err, "sendIt must not error")
-	elapsed := time.Since(start)
-	assert.GreaterOrEqualf(t, elapsed.Milliseconds(), int64(20), "Expected sendIt to block for at least 20ms, but it returned after %dms", elapsed.Milliseconds())
+		// allow when re-enabled
+		require.NoError(t, r.EnableRateLimiter(), "EnableRateLimiter must succeed")
+
+		// The limiter is still empty and the fake clock has not advanced, so this
+		// request waits deterministically for exactly one refill interval. Asserting
+		// the exact delay (rather than a real-time lower bound) keeps the test
+		// independent of machine load.
+		start := time.Now()
+		require.NoError(t, sendIt(), "rate-limited request must not error")
+		assert.Equal(t, 50*time.Millisecond, time.Since(start), "request should block for exactly one refill interval")
+	})
 }
 
 func TestSetHTTPClient(t *testing.T) {

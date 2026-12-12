@@ -31,9 +31,7 @@ import (
 const (
 	// SimpleTimeFormatWithTimezone a common, but non-implemented time format in golang
 	SimpleTimeFormatWithTimezone = time.DateTime + " MST"
-	// GctExt is the extension for GCT Tengo script files
-	GctExt         = ".gct"
-	defaultTimeout = time.Second * 15
+	defaultTimeout               = time.Second * 15
 )
 
 // Strings representing the full lower, upper case English character alphabet and base-10 numbers for generating a random string.
@@ -68,6 +66,7 @@ var (
 	ErrNilPointer                = errors.New("nil pointer")
 	ErrEmptyParams               = errors.New("empty parameters")
 	ErrParameterRequired         = errors.New("parameter is required")
+	ErrInvalidPeriod             = errors.New("invalid period")
 	ErrCannotCalculateOffline    = errors.New("cannot calculate offline, unsupported")
 	ErrNoResponse                = errors.New("no response")
 	ErrInvalidResponse           = errors.New("invalid response")
@@ -344,18 +343,6 @@ func ExtractPortOrDefault(host string) int {
 	return portInt
 }
 
-// GetURIPath returns the path of a URL given a URI
-func GetURIPath(uri string) string {
-	urip, err := url.Parse(uri)
-	if err != nil {
-		return ""
-	}
-	if urip.RawQuery != "" {
-		return urip.Path + "?" + urip.RawQuery
-	}
-	return urip.Path
-}
-
 // GetExecutablePath returns the executables launch path
 func GetExecutablePath() (string, error) {
 	ex, err := os.Executable()
@@ -618,6 +605,15 @@ func StartEndTimeCheck(start, end time.Time) error {
 	return nil
 }
 
+// StartEndTimeCheckSkipZero checks a time range with StartEndTimeCheck when both its start and end are set, and returns
+// nil when either is zero, for requests whose start and end are optional
+func StartEndTimeCheckSkipZero(start, end time.Time) error {
+	if start.IsZero() || end.IsZero() {
+		return nil
+	}
+	return StartEndTimeCheck(start, end)
+}
+
 // GenerateRandomString generates a random string provided a length and list of Character types { SmallLetters, CapitalLetters, NumberCharacters}.
 // if no characters are provided, the function uses a NumberCharacters(string of numeric characters).
 func GenerateRandomString(length uint, characters ...string) (string, error) {
@@ -754,4 +750,19 @@ func (m *mergedContext) Value(key any) any {
 		return val
 	}
 	return m.Context.Value(key)
+}
+
+// Seen is a generic set-like type that tracks whether items of type T have been seen before.
+// It is not safe for concurrent use without external synchronisation.
+type Seen[T comparable] map[T]bool
+
+// CheckAndRecord reports whether item has been seen before, and records it if not.
+// An entry stored as false counts as unseen.
+// When sharing a Seen instance, callers must synchronise the entire CheckAndRecord call and any direct map access.
+func (s Seen[T]) CheckAndRecord(item T) bool {
+	if s[item] {
+		return true
+	}
+	s[item] = true
+	return false
 }

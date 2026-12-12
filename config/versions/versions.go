@@ -21,6 +21,7 @@ import (
 	"os"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 
 	"github.com/buger/jsonparser"
@@ -67,13 +68,14 @@ var Manager = newManager()
 
 // Deploy upgrades or downgrades the config between versions
 // Pass UseLatestVersion for version to use the latest version automatically
-// Prints an error and exits if the config file version or version param is not registered
+// For a valid config file version, prints an error and returns it if that version or the requested version is
+// above the latest registered version, unless the config is already at the requested version
 func (m *manager) Deploy(ctx context.Context, j []byte, version uint16) ([]byte, error) {
 	if err := m.checkVersions(); err != nil {
 		return j, err
 	}
 
-	latest, err := m.latest()
+	latest, err := m.Latest()
 	if err != nil {
 		return j, err
 	}
@@ -182,7 +184,7 @@ func exchangeDeploy(ctx context.Context, patch ExchangeVersion, method func(Exch
 			return
 		}
 		for _, want := range wanted {
-			if want != "*" && want != name {
+			if want != "*" && !strings.EqualFold(want, name) {
 				continue
 			}
 			exchNew, err := method(patch, ctx, exchOrig)
@@ -233,8 +235,8 @@ func (m *manager) Version(version uint16) any {
 	return nil
 }
 
-// latest returns the highest version number
-func (m *manager) latest() (uint16, error) {
+// Latest returns the highest registered config version
+func (m *manager) Latest() (uint16, error) {
 	m.m.RLock()
 	defer m.m.RUnlock()
 	if len(m.versions) == 0 {

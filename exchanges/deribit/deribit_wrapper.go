@@ -16,7 +16,6 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
 	"github.com/thrasher-corp/gocryptotrader/exchange/order/limits"
 	"github.com/thrasher-corp/gocryptotrader/exchange/websocket"
-	"github.com/thrasher-corp/gocryptotrader/exchange/websocket/buffer"
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/deposit"
@@ -154,7 +153,6 @@ func (e *Exchange) SetDefaults() {
 	e.Websocket = websocket.NewManager()
 	e.WebsocketResponseMaxLimit = exchange.DefaultWebsocketResponseMaxLimit
 	e.WebsocketResponseCheckTimeout = exchange.DefaultWebsocketResponseCheckTimeout
-	e.WebsocketOrderbookBufferLimit = exchange.DefaultWebsocketOrderbookBufferLimit
 }
 
 // Setup takes in the supplied exchange configuration details and sets params
@@ -180,10 +178,6 @@ func (e *Exchange) Setup(exch *config.Exchange) error {
 		Unsubscriber:          e.Unsubscribe,
 		GenerateSubscriptions: e.generateSubscriptions,
 		Features:              &e.Features.Supports.WebsocketCapabilities,
-		OrderbookBufferConfig: buffer.Config{
-			SortBuffer:            true,
-			SortBufferByUpdateIDs: true,
-		},
 	})
 	if err != nil {
 		return err
@@ -1479,11 +1473,8 @@ func (e *Exchange) GetHistoricalFundingRates(ctx context.Context, r *fundingrate
 		return nil, currency.ErrCurrencyPairEmpty
 	}
 
-	if !r.StartDate.IsZero() && !r.EndDate.IsZero() {
-		err := common.StartEndTimeCheck(r.StartDate, r.EndDate)
-		if err != nil {
-			return nil, err
-		}
+	if err := common.StartEndTimeCheckSkipZero(r.StartDate, r.EndDate); err != nil {
+		return nil, err
 	}
 	if r.IncludePayments {
 		return nil, fmt.Errorf("include payments %w", common.ErrNotYetImplemented)
@@ -1497,7 +1488,7 @@ func (e *Exchange) GetHistoricalFundingRates(ctx context.Context, r *fundingrate
 	ed := r.EndDate
 
 	var fundingRates []fundingrate.Rate
-	mfr := make(map[int64]struct{})
+	mfr := make(common.Seen[int64])
 	for ed.After(r.StartDate) {
 		var records []FundingRateHistory
 		if e.Websocket.IsConnected() {
@@ -1508,7 +1499,7 @@ func (e *Exchange) GetHistoricalFundingRates(ctx context.Context, r *fundingrate
 		if err != nil {
 			return nil, err
 		}
-		if len(records) == 0 || ed.Equal(records[0].Timestamp.Time()) {
+		if len(records) == 0 {
 			break
 		}
 		for i := range records {
@@ -1516,16 +1507,20 @@ func (e *Exchange) GetHistoricalFundingRates(ctx context.Context, r *fundingrate
 			if rt.Before(r.StartDate) || rt.After(r.EndDate) {
 				continue
 			}
-			if _, ok := mfr[rt.UnixMilli()]; ok {
+			if mfr.CheckAndRecord(rt.UnixMilli()) {
 				continue
 			}
 			fundingRates = append(fundingRates, fundingrate.Rate{
 				Rate: decimal.MustFromFloat(records[i].Interest1Hour),
 				Time: rt,
 			})
-			mfr[rt.UnixMilli()] = struct{}{}
 		}
-		ed = records[0].Timestamp.Time()
+		nextEnd := records[0].Timestamp.Time()
+		// Retain an unseen boundary record before stopping a page that cannot advance.
+		if !nextEnd.Before(ed) {
+			break
+		}
+		ed = nextEnd
 	}
 	if len(fundingRates) == 0 {
 		return nil, fundingrate.ErrNoFundingRatesFound

@@ -18,7 +18,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
 	"github.com/thrasher-corp/gocryptotrader/exchange/websocket"
-	"github.com/thrasher-corp/gocryptotrader/exchange/websocket/buffer"
+	"github.com/thrasher-corp/gocryptotrader/exchange/websocket/orderbookmanager"
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/kline"
@@ -101,12 +101,12 @@ func TestPushData(t *testing.T) {
 	e.API.AuthenticatedSupport = true
 	e.API.AuthenticatedWebsocketSupport = true
 
-	e.wsOBUpdateMgr = buffer.NewUpdateManager(&buffer.UpdateManagerParams{
-		BufferInstance: &e.Websocket.Orderbook,
+	e.wsOBUpdateMgr = orderbookmanager.NewUpdateManager(&orderbookmanager.UpdateManagerParams{
+		Orderbook: &e.Websocket.Orderbook,
 		CheckPendingUpdate: func(_, _ int64, _ *orderbook.Update) (skip bool, err error) {
 			return false, nil
 		},
-		FetchDeadline: buffer.DefaultWSOrderbookUpdateDeadline,
+		FetchDeadline: orderbookmanager.DefaultWSOrderbookUpdateDeadline,
 		FetchOrderbook: func(_ context.Context, p currency.Pair, a asset.Item) (*orderbook.Book, error) {
 			if p.Equal(currency.NewBTCUSDT()) && a == asset.Spot {
 				return &orderbook.Book{
@@ -132,7 +132,7 @@ func TestPushData(t *testing.T) {
 		},
 	})
 
-	fErrs := testexch.FixtureToDataHandlerWithErrors(t, "testdata/wsHandleData.json", func(ctx context.Context, r []byte) error {
+	fErrs := testexch.FixtureToDataHandlerWithErrors(t, "testdata/wsHandleData.jsonl", func(ctx context.Context, r []byte) error {
 		if bytes.Contains(r, []byte("FANGLE-ACCOUNTS")) {
 			hold := e.Accounts
 			e.Accounts = nil
@@ -141,7 +141,19 @@ func TestPushData(t *testing.T) {
 		return e.wsHandleData(ctx, nil, r)
 	})
 
-	require.Eventually(t, func() bool { return len(e.Websocket.DataHandler.C) == 31 }, time.Second, time.Millisecond*10, "must receive 31 messages")
+	messageCount := 0
+	require.Eventually(t, func() bool {
+		for len(e.Websocket.DataHandler.C) > 0 {
+			response := <-e.Websocket.DataHandler.C
+			if prices, ok := response.Data.([]ticker.Price); ok {
+				assert.NotEmpty(t, prices, "ticker batch should contain at least one price")
+				messageCount += len(prices)
+				continue
+			}
+			messageCount++
+		}
+		return messageCount == 31
+	}, time.Second, time.Millisecond*10, "must receive 31 messages")
 	require.Len(t, fErrs, 1, "Must get exactly one error message")
 	assert.ErrorContains(t, fErrs[0].Err, "cannot save holdings: nil pointer: *accounts.Accounts")
 }
@@ -175,7 +187,7 @@ func TestGenerateSubscriptions(t *testing.T) {
 	exp = append(exp, expectedPerPairSubscriptions(subscription.OrderbookChannel, asset.Futures, pairs["futures"], futuresOrderbookDepth5Channel, kline.HundredMilliseconds, nil)...)
 	exp = append(exp, expectedPerPairSubscriptions(subscription.AllTradesChannel, asset.Spot, pairs["both"], marketMatchChannel, 0, nil)...)
 
-	publicSubs, err := ku.generateSubscriptions()
+	publicSubs, err := ku.generateSubscriptions(t.Context())
 	require.NoError(t, err, "generateSubscriptions must not error")
 	testsubs.EqualLists(t, exp, publicSubs)
 
@@ -201,7 +213,7 @@ func TestGenerateSubscriptions(t *testing.T) {
 		{Channel: accountBalanceChannel, QualifiedChannel: "/account/balance"},
 	}...)
 
-	subs, err := ku.generateSubscriptions()
+	subs, err := ku.generateSubscriptions(t.Context())
 	require.NoError(t, err, "generateSubscriptions with Auth must not error")
 	testsubs.EqualLists(t, exp, subs)
 }
@@ -219,7 +231,7 @@ func TestGenerateRealtimeOrderbookIntervals(t *testing.T) {
 				ku := testInstance(t)
 				ku.Websocket.SetCanUseAuthenticatedEndpoints(true)
 				ku.Features.Subscriptions = subscription.List{{Channel: subscription.OrderbookChannel, Asset: assetType, Interval: interval, Levels: 50}}
-				subs, err := ku.generateSubscriptions()
+				subs, err := ku.generateSubscriptions(t.Context())
 				require.NoError(t, err, "realtime subscriptions must generate")
 				require.NotEmpty(t, subs, "realtime subscriptions must include enabled pairs")
 				gotTopics := make([]string, 0, len(subs))
@@ -253,7 +265,7 @@ func TestGenerateRealtimeOrderbooksPreservesConfiguredSubscriptions(t *testing.T
 				ku.Features.Subscriptions = append(ku.Features.Subscriptions, &subscription.Subscription{Channel: subscription.TickerChannel, Asset: asset.Spot})
 			}
 			ku.Websocket.SetCanUseAuthenticatedEndpoints(true)
-			subs, err := ku.generateSubscriptions()
+			subs, err := ku.generateSubscriptions(t.Context())
 			require.NoError(t, err, "mixed and qualified subscriptions must generate")
 			require.NotEmpty(t, subs, "generated subscriptions must contain the orderbook")
 			assert.NotSame(t, configured, subs[0], "rewritten orderbook should not alias its configuration")
@@ -261,7 +273,7 @@ func TestGenerateRealtimeOrderbooksPreservesConfiguredSubscriptions(t *testing.T
 			assert.Equal(t, "/market/level2:ETH-BTC", subs[0].QualifiedChannel, "realtime topic should omit the candle suffix")
 			assert.Zero(t, subs[0].Levels, "realtime subscriptions should not retain the configured depth limit")
 			ku.Websocket.SetCanUseAuthenticatedEndpoints(false)
-			public, err := ku.generateSubscriptions()
+			public, err := ku.generateSubscriptions(t.Context())
 			require.NoError(t, err, "public subscriptions must generate after authentication is disabled")
 			require.NotEmpty(t, public, "public subscriptions must contain the orderbook")
 			assert.Equal(t, original, public[0], "disabling authentication should restore the configured public subscription")
@@ -277,7 +289,7 @@ func TestGenerateRealtimeOrderbooksFormatsPreExpandedPairs(t *testing.T) {
 		QualifiedChannel: marketOrderbookDepth5Channel + ":BTC-USDT",
 	}}
 	ku.Websocket.SetCanUseAuthenticatedEndpoints(true)
-	subs, err := ku.generateSubscriptions()
+	subs, err := ku.generateSubscriptions(t.Context())
 	require.NoError(t, err, "pre-expanded realtime orderbook must generate")
 	require.Len(t, subs, 1, "pre-expanded realtime orderbook must remain singular")
 	assert.Equal(t, marketOrderbookChannel+":BTC-USDT", subs[0].QualifiedChannel, "realtime topic should retain request-formatted pair spelling")
@@ -289,7 +301,7 @@ func TestGenerateOrderbooksSkipsEmptyAsset(t *testing.T) {
 		ku := testInstance(t)
 		ku.Features.Subscriptions = subscription.List{{Channel: subscription.OrderbookChannel}}
 		ku.Websocket.SetCanUseAuthenticatedEndpoints(authenticated)
-		subs, err := ku.generateSubscriptions()
+		subs, err := ku.generateSubscriptions(t.Context())
 		require.NoErrorf(t, err, "assetless orderbook must not fail with authentication=%t", authenticated)
 		assert.Empty(t, subs, "assetless orderbook should not generate subscriptions")
 	}
@@ -323,7 +335,7 @@ func TestGenerateRealtimeOrderbooksCoalescesNormalisedKeys(t *testing.T) {
 			require.NoError(t, restarted.Setup(restored), "configured subscriptions must survive setup")
 			for _, authenticated := range []bool{false, true} {
 				restarted.Websocket.SetCanUseAuthenticatedEndpoints(authenticated)
-				subs, genErr := restarted.generateSubscriptions()
+				subs, genErr := restarted.generateSubscriptions(t.Context())
 				require.NoError(t, genErr, "distinct configured subscriptions must generate")
 				_, err = subscription.NewStoreFromList(subs)
 				require.NoError(t, err, "normalised subscriptions must fit the connection store")
@@ -357,7 +369,7 @@ func TestGenerateRealtimeOrderbooksCoalescesSameAssetSettings(t *testing.T) {
 		{Channel: subscription.OrderbookChannel, Asset: asset.Spot, Interval: kline.HundredMilliseconds, Levels: 50},
 	}
 	ku.Websocket.SetCanUseAuthenticatedEndpoints(true)
-	subs, err := ku.generateSubscriptions()
+	subs, err := ku.generateSubscriptions(t.Context())
 	require.NoError(t, err, "same-asset orderbooks that differ only in depth must coalesce")
 	assert.Len(t, subs, 4, "each spot pair should be subscribed once after normalisation")
 }
@@ -373,7 +385,7 @@ func TestGenerateOrderbooksRejectsConfiguredDuplicates(t *testing.T) {
 				{Channel: subscription.OrderbookChannel, Asset: asset.Spot, Pairs: currency.Pairs{currency.NewBTCUSDT()}},
 			}
 			ku.Websocket.SetCanUseAuthenticatedEndpoints(authenticated)
-			subs, err := ku.generateSubscriptions()
+			subs, err := ku.generateSubscriptions(t.Context())
 			if err == nil {
 				_, err = subscription.NewStoreFromList(subs)
 			}
@@ -426,7 +438,7 @@ func TestGenerateTickerAllSub(t *testing.T) {
 	exp := subscription.List{
 		{Channel: subscription.TickerChannel, Asset: asset.Spot, QualifiedChannel: "/market/ticker:all", Pairs: avail[:11]},
 	}
-	subs, err := ku.generateSubscriptions()
+	subs, err := ku.generateSubscriptions(t.Context())
 	require.NoError(t, err, "generateSubscriptions with Auth must not error")
 	testsubs.EqualLists(t, exp, subs)
 }
@@ -449,7 +461,7 @@ func TestGenerateOtherSubscriptions(t *testing.T) {
 
 	for _, s := range subs {
 		ku.Features.Subscriptions = subscription.List{s}
-		got, err := ku.generateSubscriptions()
+		got, err := ku.generateSubscriptions(t.Context())
 		require.NoError(t, err, "generateSubscriptions must not error")
 
 		var exp subscription.List
@@ -489,14 +501,14 @@ func TestGenerateMarginSubscriptions(t *testing.T) {
 	require.NoError(t, err, "StorePairs must not error storing spot pairs")
 
 	ku.Features.Subscriptions = subscription.List{{Channel: subscription.TickerChannel, Asset: asset.Margin}}
-	subs, err := ku.generateSubscriptions()
+	subs, err := ku.generateSubscriptions(t.Context())
 	require.NoError(t, err, "generateSubscriptions must not error")
 	testsubs.EqualLists(t, expectedPerPairSubscriptions(subscription.TickerChannel, asset.Margin, marginAvail[:6], marketTickerChannel, 0, nil), subs)
 
 	require.NoError(t, ku.CurrencyPairs.SetAssetEnabled(asset.Margin, false), "SetAssetEnabled Spot must not error")
 	require.NoError(t, err, "SetAssetEnabled must not error")
 	ku.Features.Subscriptions = subscription.List{{Channel: subscription.TickerChannel, Asset: asset.All}}
-	subs, err = ku.generateSubscriptions()
+	subs, err = ku.generateSubscriptions(t.Context())
 	require.NoError(t, err, "mergeMarginPairs must not cause errAssetRecords by adding an empty asset when Margin is disabled")
 	require.NotEmpty(t, subs, "generateSubscriptions must return some subs")
 
@@ -504,7 +516,7 @@ func TestGenerateMarginSubscriptions(t *testing.T) {
 	require.NoError(t, ku.CurrencyPairs.SetAssetEnabled(asset.Spot, false), "SetAssetEnabled Spot must not error")
 	require.NoError(t, ku.CurrencyPairs.SetAssetEnabled(asset.Futures, false), "SetAssetEnabled Futures must not error")
 	ku.Features.Subscriptions = subscription.List{{Channel: subscription.TickerChannel, Asset: asset.All}}
-	subs, err = ku.generateSubscriptions()
+	subs, err = ku.generateSubscriptions(t.Context())
 	require.NoError(t, err, "mergeMarginPairs must not cause errAssetRecords by adding an empty asset when Spot is disabled")
 	require.NotEmpty(t, subs, "generateSubscriptions must return some subs")
 }
@@ -597,20 +609,19 @@ func TestGenerateSharedSpotMarginFeeds(t *testing.T) {
 			}
 			for _, authenticated := range []bool{false, true} {
 				ku.Websocket.SetCanUseAuthenticatedEndpoints(authenticated)
-				got, err := ku.generateSubscriptions()
+				got, err := ku.generateSubscriptions(t.Context())
 				require.NoErrorf(t, err, "shared feeds must generate with authentication=%t", authenticated)
 				wantCount := test.publicCount
 				if authenticated {
 					wantCount = test.authCount
 				}
 				assert.Len(t, got, wantCount, "shared feeds should retain the expected pair coverage")
-				seen := make(map[string]bool, len(got))
+				seen := make(common.Seen[string], len(got))
 				for _, sub := range got {
-					assert.Falsef(t, seen[sub.QualifiedChannel], "topic %s should only be generated once", sub.QualifiedChannel)
+					assert.Falsef(t, seen.CheckAndRecord(sub.QualifiedChannel), "topic %s should only be generated once", sub.QualifiedChannel)
 					if test.threshold {
 						assert.NotEqual(t, marketTickerChannel+":all", sub.QualifiedChannel, "restricted ticker subscriptions should not widen to ticker:all")
 					}
-					seen[sub.QualifiedChannel] = true
 				}
 				_, err = subscription.NewStoreFromList(got)
 				require.NoError(t, err, "shared feeds must fit the subscription store")
@@ -628,7 +639,7 @@ func TestGenerateFuturesOrderbookOverlap(t *testing.T) {
 	}
 	for _, authenticated := range []bool{false, true} {
 		ku.Websocket.SetCanUseAuthenticatedEndpoints(authenticated)
-		subs, err := ku.generateSubscriptions()
+		subs, err := ku.generateSubscriptions(t.Context())
 		require.NoErrorf(t, err, "overlapping futures orderbooks must generate with authentication=%t", authenticated)
 		var symbols []string
 		for _, sub := range subs {
@@ -655,7 +666,7 @@ func TestGenerateRealtimeOrderbooksLeavesDepthFedPairs(t *testing.T) {
 		},
 	}
 	ku.Websocket.SetCanUseAuthenticatedEndpoints(true)
-	subs, err := ku.generateSubscriptions()
+	subs, err := ku.generateSubscriptions(t.Context())
 	require.NoError(t, err, "generateSubscriptions must not error")
 	feeds := make(map[string][]string)
 	for _, sub := range subs {
@@ -699,7 +710,7 @@ func TestGenerateRealtimeOrderbooksKeepsUnservedDepthPairs(t *testing.T) {
 				test.sub,
 			}
 			ku.Websocket.SetCanUseAuthenticatedEndpoints(true)
-			subs, err := ku.generateSubscriptions()
+			subs, err := ku.generateSubscriptions(t.Context())
 			require.NoError(t, err, "generateSubscriptions must not error")
 			assert.True(t, slices.ContainsFunc(subs, func(sub *subscription.Subscription) bool {
 				return sub.QualifiedChannel == test.topic
@@ -742,12 +753,12 @@ func TestGenerateOrderbooksAuthFlipKeepsSharedTopics(t *testing.T) {
 			ku.Features.Subscriptions = test.subs.Clone()
 			for _, authenticated := range []bool{false, true} {
 				ku.Websocket.SetCanUseAuthenticatedEndpoints(authenticated)
-				before, err := ku.generateSubscriptions()
+				before, err := ku.generateSubscriptions(t.Context())
 				require.NoErrorf(t, err, "subscriptions must generate with authentication=%t", authenticated)
 				store, err := subscription.NewStoreFromList(before)
 				require.NoErrorf(t, err, "subscriptions must fit the store with authentication=%t", authenticated)
 				ku.Websocket.SetCanUseAuthenticatedEndpoints(!authenticated)
-				after, err := ku.generateSubscriptions()
+				after, err := ku.generateSubscriptions(t.Context())
 				require.NoErrorf(t, err, "subscriptions must generate with authentication=%t", !authenticated)
 				added, removed := store.Diff(after)
 				kept := slices.DeleteFunc(slices.Clone(after), func(sub *subscription.Subscription) bool { return slices.Contains(added, sub) })
@@ -779,7 +790,7 @@ func TestGeneratePublicOrderbooksKeepServedTopics(t *testing.T) {
 			t.Parallel()
 			ku := testInstance(t)
 			ku.Features.Subscriptions = test.subs
-			subs, err := ku.generateSubscriptions()
+			subs, err := ku.generateSubscriptions(t.Context())
 			require.NoError(t, err, "generateSubscriptions must not error")
 			for _, sub := range subs {
 				assert.NotContainsf(t, sub.QualifiedChannel, "_1min", "orderbook topic %s should not carry a candle suffix", sub.QualifiedChannel)
@@ -798,7 +809,7 @@ func TestGeneratePublicOrderbooksKeepRankAmongSuffixedEntries(t *testing.T) {
 		{Channel: subscription.OrderbookChannel, Asset: asset.Spot, Interval: kline.OneMin},
 		{Channel: subscription.OrderbookChannel, Asset: asset.Spot, Interval: kline.OneMin, Levels: 5, Pairs: currency.Pairs{currency.NewBTCUSDT()}},
 	}
-	subs, err := ku.generateSubscriptions()
+	subs, err := ku.generateSubscriptions(t.Context())
 	require.NoError(t, err, "generateSubscriptions must not error")
 	topics := make(map[string]int)
 	for _, sub := range subs {
@@ -852,7 +863,7 @@ func TestMergeMarginPairsWithSpotDisabled(t *testing.T) {
 			require.NoError(t, ku.checkSubscriptions(), "margin subscription migration must succeed")
 			for _, authenticated := range []bool{false, true} {
 				ku.Websocket.SetCanUseAuthenticatedEndpoints(authenticated)
-				subs, err := ku.generateSubscriptions()
+				subs, err := ku.generateSubscriptions(t.Context())
 				require.NoError(t, err, "margin-only feeds must generate")
 				symbols := make([]string, 0, len(subs))
 				for _, sub := range subs {
@@ -976,10 +987,10 @@ func TestCheckSubscriptionsPreservesRealtimeOrderbooks(t *testing.T) {
 			for _, instance := range []*Exchange{ku, restarted} {
 				for _, authenticated := range []bool{false, true} {
 					instance.Websocket.SetCanUseAuthenticatedEndpoints(authenticated)
-					subs, err := instance.generateSubscriptions()
+					subs, err := instance.generateSubscriptions(t.Context())
 					require.NoError(t, err, "migrated subscriptions must generate before and after restart")
 					generatedAssets := make(map[asset.Item]bool)
-					topics := make(map[string]bool)
+					topics := make(common.Seen[string])
 					var generatedSymbols []string
 					for _, sub := range subs {
 						if sub.Channel != subscription.OrderbookChannel && sub.Channel != marketOrderbookChannel && sub.Channel != futuresOrderbookChannel {
@@ -990,8 +1001,7 @@ func TestCheckSubscriptionsPreservesRealtimeOrderbooks(t *testing.T) {
 							generatedAsset = asset.Spot
 						}
 						generatedAssets[generatedAsset] = true
-						assert.Falsef(t, topics[sub.QualifiedChannel], "orderbook topic %s should not be duplicated", sub.QualifiedChannel)
-						topics[sub.QualifiedChannel] = true
+						assert.Falsef(t, topics.CheckAndRecord(sub.QualifiedChannel), "orderbook topic %s should not be duplicated", sub.QualifiedChannel)
 						_, symbols, ok := strings.Cut(sub.QualifiedChannel, ":")
 						require.True(t, ok, "orderbook topic must contain symbols")
 						generatedSymbols = append(generatedSymbols, strings.Split(symbols, ",")...)
@@ -1043,7 +1053,7 @@ func TestCheckSubscriptionsMigrationEdgeCases(t *testing.T) {
 		require.NoError(t, ku.checkSubscriptions(), "restricted all-assets migration must succeed")
 		for _, authenticated := range []bool{false, true} {
 			ku.Websocket.SetCanUseAuthenticatedEndpoints(authenticated)
-			subs, err := ku.generateSubscriptions()
+			subs, err := ku.generateSubscriptions(t.Context())
 			require.NoErrorf(t, err, "migrated subscriptions must generate with authentication=%t", authenticated)
 			_, err = subscription.NewStoreFromList(subs)
 			require.NoErrorf(t, err, "migrated subscriptions must not contain duplicate topics with authentication=%t: %v", authenticated, subs)
@@ -1062,7 +1072,7 @@ func TestCheckSubscriptionsMigrationEdgeCases(t *testing.T) {
 		require.NoError(t, ku.checkSubscriptions(), "migration without websocket authentication must succeed")
 		require.Len(t, ku.Config.Features.Subscriptions, 1, "legacy coverage must consolidate with the authenticated generic entry")
 		assert.False(t, ku.Config.Features.Subscriptions[0].Authenticated, "replacement coverage should generate without authentication")
-		subs, err := ku.generateSubscriptions()
+		subs, err := ku.generateSubscriptions(t.Context())
 		require.NoError(t, err, "replacement coverage must generate without authentication")
 		require.Len(t, subs, 3, "replacement coverage must retain all enabled futures pairs")
 	})
@@ -1091,7 +1101,7 @@ func TestCheckSubscriptionsMigrationEdgeCases(t *testing.T) {
 					ku.Features.Subscriptions = ku.Config.Features.Subscriptions.Enabled()
 					require.NoErrorf(t, ku.checkSubscriptions(), "migration must succeed with websocket authentication=%t", auth.migrated)
 					ku.Websocket.SetCanUseAuthenticatedEndpoints(auth.running)
-					subs, err := ku.generateSubscriptions()
+					subs, err := ku.generateSubscriptions(t.Context())
 					require.NoErrorf(t, err, "migrated subscriptions must generate with authentication=%t", auth.running)
 					channel := test.depth
 					if auth.running {
@@ -1125,7 +1135,7 @@ func TestCheckSubscriptionsMigrationEdgeCases(t *testing.T) {
 		require.NoError(t, err, "enabled spot pairs must load")
 		dogeUSDT := currency.NewPair(currency.DOGE, currency.USDT)
 		require.NoError(t, ku.CurrencyPairs.StorePairs(asset.Spot, pairs.Add(dogeUSDT), true), "new spot pair must be enabled")
-		subs, err := ku.generateSubscriptions()
+		subs, err := ku.generateSubscriptions(t.Context())
 		require.NoError(t, err, "widened wildcard must generate")
 		assert.True(t, slices.ContainsFunc(subs, func(sub *subscription.Subscription) bool {
 			return sub.QualifiedChannel == marketOrderbookDepth5Channel+":DOGE-USDT"
@@ -1190,17 +1200,16 @@ func TestCheckSubscriptionsOverlappingCoverage(t *testing.T) {
 			require.NoError(t, ku.checkSubscriptions(), "overlapping migration must succeed")
 			for _, authenticated := range []bool{false, true} {
 				ku.Websocket.SetCanUseAuthenticatedEndpoints(authenticated)
-				got, err := ku.generateSubscriptions()
+				got, err := ku.generateSubscriptions(t.Context())
 				require.NoErrorf(t, err, "migrated coverage must generate with authentication=%t", authenticated)
 				wantCount := test.publicCount
 				if authenticated {
 					wantCount = test.authCount
 				}
 				assert.Len(t, got, wantCount, "migration should retain all covered pairs")
-				seen := make(map[string]bool, len(got))
+				seen := make(common.Seen[string], len(got))
 				for _, sub := range got {
-					assert.Falsef(t, seen[sub.QualifiedChannel], "topic %s should only be generated once", sub.QualifiedChannel)
-					seen[sub.QualifiedChannel] = true
+					assert.Falsef(t, seen.CheckAndRecord(sub.QualifiedChannel), "topic %s should only be generated once", sub.QualifiedChannel)
 				}
 				_, err = subscription.NewStoreFromList(got)
 				require.NoError(t, err, "migrated coverage must fit the subscription store")
@@ -1222,7 +1231,7 @@ func TestProcessOrderbook(t *testing.T) {
 		require.NoError(t, err, "CalculateAssets must not error")
 		require.NotEmpty(t, assets, "must resolve at least one asset for the orderbook pair")
 
-		err = ku.processOrderbook([]byte(`{"asks":[["0.0500","1.5"],["0.0500","0.5"],["0.0600","2"]],"bids":[["0.0400","3"],["0.0400","1"],["0.0300","4"]],"timestamp":1700555340197}`), pair.String(), marketOrderbookDepth50Channel)
+		err = ku.processOrderbook(t.Context(), []byte(`{"asks":[["0.0500","1.5"],["0.0500","0.5"],["0.0600","2"]],"bids":[["0.0400","3"],["0.0400","1"],["0.0300","4"]],"timestamp":1700555340197}`), pair.String(), marketOrderbookDepth50Channel)
 		require.NoError(t, err, "processOrderbook must not error")
 
 		for _, a := range assets {
@@ -1267,7 +1276,7 @@ func TestProcessOrderbook(t *testing.T) {
 		require.NotEmpty(t, assets, "must resolve at least one asset for the orderbook pair")
 
 		before := time.Now()
-		err = ku.processOrderbook([]byte(`{"asks":[["0.0500","1"]],"bids":[["0.0400","1"]]}`), pair.String(), marketOrderbookDepth50Channel)
+		err = ku.processOrderbook(t.Context(), []byte(`{"asks":[["0.0500","1"]],"bids":[["0.0400","1"]]}`), pair.String(), marketOrderbookDepth50Channel)
 		after := time.Now()
 		require.NoError(t, err, "processOrderbook must not error when timestamp is absent")
 
@@ -1284,21 +1293,21 @@ func TestProcessOrderbook(t *testing.T) {
 		t.Run("invalid_json", func(t *testing.T) {
 			t.Parallel()
 			ku := testInstance(t)
-			err := ku.processOrderbook([]byte(`{"asks":`), "ETH-BTC", marketOrderbookDepth50Channel)
+			err := ku.processOrderbook(t.Context(), []byte(`{"asks":`), "ETH-BTC", marketOrderbookDepth50Channel)
 			require.Error(t, err)
 		})
 
 		t.Run("invalid_symbol", func(t *testing.T) {
 			t.Parallel()
 			ku := testInstance(t)
-			err := ku.processOrderbook([]byte(`{"asks":[["0.0500","1"]],"bids":[["0.0400","1"]],"timestamp":1700555340197}`), "a", marketOrderbookDepth50Channel)
+			err := ku.processOrderbook(t.Context(), []byte(`{"asks":[["0.0500","1"]],"bids":[["0.0400","1"]],"timestamp":1700555340197}`), "a", marketOrderbookDepth50Channel)
 			require.ErrorIs(t, err, currency.ErrCreatingPair)
 		})
 
 		t.Run("calculate_assets", func(t *testing.T) {
 			t.Parallel()
 			ku := new(Exchange)
-			err := ku.processOrderbook([]byte(`{"asks":[["0.0500","1"]],"bids":[["0.0400","1"]],"timestamp":1700555340197}`), "ETH-BTC", marketOrderbookDepth50Channel)
+			err := ku.processOrderbook(t.Context(), []byte(`{"asks":[["0.0500","1"]],"bids":[["0.0400","1"]],"timestamp":1700555340197}`), "ETH-BTC", marketOrderbookDepth50Channel)
 			require.ErrorIs(t, err, currency.ErrPairManagerNotInitialised)
 		})
 
@@ -1306,7 +1315,7 @@ func TestProcessOrderbook(t *testing.T) {
 			t.Parallel()
 			ku := testInstance(t)
 			ku.Name = ""
-			err := ku.processOrderbook([]byte(`{"asks":[["0.0500","1"]],"bids":[["0.0400","1"]],"timestamp":1700555340197}`), "ETH-BTC", marketOrderbookDepth50Channel)
+			err := ku.processOrderbook(t.Context(), []byte(`{"asks":[["0.0500","1"]],"bids":[["0.0400","1"]],"timestamp":1700555340197}`), "ETH-BTC", marketOrderbookDepth50Channel)
 			require.ErrorIs(t, err, common.ErrExchangeNameNotSet)
 		})
 	})
@@ -1314,10 +1323,10 @@ func TestProcessOrderbook(t *testing.T) {
 
 func TestProcessSpotOrderbookWithDepth(t *testing.T) {
 	t.Parallel()
-	newUpdateManager := func(ku *Exchange) *buffer.UpdateManager {
-		return buffer.NewUpdateManager(&buffer.UpdateManagerParams{
+	newUpdateManager := func(ku *Exchange) *orderbookmanager.UpdateManager {
+		return orderbookmanager.NewUpdateManager(&orderbookmanager.UpdateManagerParams{
 			FetchDelay:    0,
-			FetchDeadline: buffer.DefaultWSOrderbookUpdateDeadline,
+			FetchDeadline: orderbookmanager.DefaultWSOrderbookUpdateDeadline,
 			FetchOrderbook: func(_ context.Context, p currency.Pair, a asset.Item) (*orderbook.Book, error) {
 				return &orderbook.Book{
 					Exchange: ku.Name, Pair: p, Asset: a,
@@ -1326,7 +1335,7 @@ func TestProcessSpotOrderbookWithDepth(t *testing.T) {
 				}, nil
 			},
 			CheckPendingUpdate: checkPendingUpdate,
-			BufferInstance:     &ku.Websocket.Orderbook,
+			Orderbook:          &ku.Websocket.Orderbook,
 		})
 	}
 
@@ -1399,14 +1408,14 @@ func TestProcessFuturesOrderbookLevel2(t *testing.T) {
 		t.Parallel()
 		ku := testInstance(t)
 		ku.Name += "-TestProcessFuturesOrderbookLevel2"
-		require.False(t, futuresTradablePair.IsEmpty(), "futuresTradablePair must be initialised")
+		require.False(t, futuresTradablePair(t).IsEmpty(), "futuresTradablePair must be initialised")
 
 		const updateID = int64(18)
-		ku.wsOBUpdateMgr = buffer.NewUpdateManager(&buffer.UpdateManagerParams{
+		ku.wsOBUpdateMgr = orderbookmanager.NewUpdateManager(&orderbookmanager.UpdateManagerParams{
 			FetchDelay:    0,
-			FetchDeadline: buffer.DefaultWSOrderbookUpdateDeadline,
+			FetchDeadline: orderbookmanager.DefaultWSOrderbookUpdateDeadline,
 			FetchOrderbook: func(_ context.Context, p currency.Pair, a asset.Item) (*orderbook.Book, error) {
-				if !p.Equal(futuresTradablePair) {
+				if !p.Equal(futuresTradablePair(t)) {
 					return nil, fmt.Errorf("unexpected pair %s", p)
 				}
 				if a != asset.Futures {
@@ -1414,7 +1423,7 @@ func TestProcessFuturesOrderbookLevel2(t *testing.T) {
 				}
 				return &orderbook.Book{
 					Exchange:     ku.Name,
-					Pair:         futuresTradablePair,
+					Pair:         futuresTradablePair(t),
 					Asset:        asset.Futures,
 					Bids:         orderbook.Levels{{Price: 4990, Amount: 1, ID: updateID - 1}},
 					Asks:         orderbook.Levels{{Price: 5010, Amount: 1, ID: updateID - 1}},
@@ -1424,18 +1433,18 @@ func TestProcessFuturesOrderbookLevel2(t *testing.T) {
 				}, nil
 			},
 			CheckPendingUpdate: checkPendingUpdate,
-			BufferInstance:     &ku.Websocket.Orderbook,
+			Orderbook:          &ku.Websocket.Orderbook,
 		})
 
-		err := ku.processFuturesOrderbookLevel2(t.Context(), validPayload, futuresTradablePair.String())
+		err := ku.processFuturesOrderbookLevel2(t.Context(), validPayload, futuresTradablePair(t).String())
 		require.NoError(t, err, "processFuturesOrderbookLevel2 must not error for buy updates")
 
 		require.Eventually(t, func() bool {
-			id, err := ku.Websocket.Orderbook.LastUpdateID(futuresTradablePair, asset.Futures)
+			id, err := ku.Websocket.Orderbook.LastUpdateID(futuresTradablePair(t), asset.Futures)
 			return err == nil && id == updateID
 		}, time.Second*5, time.Millisecond*50, "futures orderbook buy update must eventually sync")
 
-		book, err := ku.Websocket.Orderbook.GetOrderbook(futuresTradablePair, asset.Futures)
+		book, err := ku.Websocket.Orderbook.GetOrderbook(futuresTradablePair(t), asset.Futures)
 		require.NoError(t, err, "GetOrderbook must not error for futures buy updates")
 		require.NotEmpty(t, book.Bids, "bids must not be empty after processing a buy update")
 		assert.Equal(t, updateID, book.LastUpdateID, "LastUpdateID should be updated from the websocket sequence")
@@ -1447,14 +1456,14 @@ func TestProcessFuturesOrderbookLevel2(t *testing.T) {
 		t.Parallel()
 		ku := testInstance(t)
 		ku.Name += "-TestProcessFuturesOrderbookLevel2Sell"
-		require.False(t, futuresTradablePair.IsEmpty(), "futuresTradablePair must be initialised")
+		require.False(t, futuresTradablePair(t).IsEmpty(), "futuresTradablePair must be initialised")
 
 		const updateID = int64(18)
-		ku.wsOBUpdateMgr = buffer.NewUpdateManager(&buffer.UpdateManagerParams{
+		ku.wsOBUpdateMgr = orderbookmanager.NewUpdateManager(&orderbookmanager.UpdateManagerParams{
 			FetchDelay:    0,
-			FetchDeadline: buffer.DefaultWSOrderbookUpdateDeadline,
+			FetchDeadline: orderbookmanager.DefaultWSOrderbookUpdateDeadline,
 			FetchOrderbook: func(_ context.Context, p currency.Pair, a asset.Item) (*orderbook.Book, error) {
-				if !p.Equal(futuresTradablePair) {
+				if !p.Equal(futuresTradablePair(t)) {
 					return nil, fmt.Errorf("unexpected pair %s", p)
 				}
 				if a != asset.Futures {
@@ -1462,7 +1471,7 @@ func TestProcessFuturesOrderbookLevel2(t *testing.T) {
 				}
 				return &orderbook.Book{
 					Exchange:     ku.Name,
-					Pair:         futuresTradablePair,
+					Pair:         futuresTradablePair(t),
 					Asset:        asset.Futures,
 					Bids:         orderbook.Levels{{Price: 4990, Amount: 1, ID: updateID - 1}},
 					Asks:         orderbook.Levels{{Price: 5010, Amount: 1, ID: updateID - 1}},
@@ -1472,18 +1481,18 @@ func TestProcessFuturesOrderbookLevel2(t *testing.T) {
 				}, nil
 			},
 			CheckPendingUpdate: checkPendingUpdate,
-			BufferInstance:     &ku.Websocket.Orderbook,
+			Orderbook:          &ku.Websocket.Orderbook,
 		})
 
-		err := ku.processFuturesOrderbookLevel2(t.Context(), []byte(`{"sequence":18,"change":"5000.0,sell,83","timestamp":1551770400000}`), futuresTradablePair.String())
+		err := ku.processFuturesOrderbookLevel2(t.Context(), []byte(`{"sequence":18,"change":"5000.0,sell,83","timestamp":1551770400000}`), futuresTradablePair(t).String())
 		require.NoError(t, err, "processFuturesOrderbookLevel2 must not error for sell updates")
 
 		require.Eventually(t, func() bool {
-			id, err := ku.Websocket.Orderbook.LastUpdateID(futuresTradablePair, asset.Futures)
+			id, err := ku.Websocket.Orderbook.LastUpdateID(futuresTradablePair(t), asset.Futures)
 			return err == nil && id == updateID
 		}, time.Second*5, time.Millisecond*50, "futures orderbook sell update must eventually sync")
 
-		book, err := ku.Websocket.Orderbook.GetOrderbook(futuresTradablePair, asset.Futures)
+		book, err := ku.Websocket.Orderbook.GetOrderbook(futuresTradablePair(t), asset.Futures)
 		require.NoError(t, err, "GetOrderbook must not error for futures sell updates")
 		require.NotEmpty(t, book.Asks, "asks must not be empty after processing a sell update")
 		assert.Equal(t, updateID, book.LastUpdateID, "LastUpdateID should be updated from the websocket sequence")
@@ -1503,35 +1512,35 @@ func TestProcessFuturesOrderbookLevel2(t *testing.T) {
 		t.Run("invalid_json", func(t *testing.T) {
 			t.Parallel()
 			ku := testInstance(t)
-			err := ku.processFuturesOrderbookLevel2(t.Context(), []byte(`{"sequence":`), futuresTradablePair.String())
+			err := ku.processFuturesOrderbookLevel2(t.Context(), []byte(`{"sequence":`), futuresTradablePair(t).String())
 			require.Error(t, err)
 		})
 
 		t.Run("invalid_change_format", func(t *testing.T) {
 			t.Parallel()
 			ku := testInstance(t)
-			err := ku.processFuturesOrderbookLevel2(t.Context(), []byte(`{"sequence":18,"change":"5000.0,buy","timestamp":1551770400000}`), futuresTradablePair.String())
+			err := ku.processFuturesOrderbookLevel2(t.Context(), []byte(`{"sequence":18,"change":"5000.0,buy","timestamp":1551770400000}`), futuresTradablePair(t).String())
 			require.ErrorContains(t, err, "unexpected orderbook change format")
 		})
 
 		t.Run("invalid_price", func(t *testing.T) {
 			t.Parallel()
 			ku := testInstance(t)
-			err := ku.processFuturesOrderbookLevel2(t.Context(), []byte(`{"sequence":18,"change":"bad,buy,83","timestamp":1551770400000}`), futuresTradablePair.String())
+			err := ku.processFuturesOrderbookLevel2(t.Context(), []byte(`{"sequence":18,"change":"bad,buy,83","timestamp":1551770400000}`), futuresTradablePair(t).String())
 			require.ErrorContains(t, err, "invalid syntax")
 		})
 
 		t.Run("invalid_amount", func(t *testing.T) {
 			t.Parallel()
 			ku := testInstance(t)
-			err := ku.processFuturesOrderbookLevel2(t.Context(), []byte(`{"sequence":18,"change":"5000.0,buy,bad","timestamp":1551770400000}`), futuresTradablePair.String())
+			err := ku.processFuturesOrderbookLevel2(t.Context(), []byte(`{"sequence":18,"change":"5000.0,buy,bad","timestamp":1551770400000}`), futuresTradablePair(t).String())
 			require.ErrorContains(t, err, "invalid syntax")
 		})
 
 		t.Run("invalid_side", func(t *testing.T) {
 			t.Parallel()
 			ku := testInstance(t)
-			err := ku.processFuturesOrderbookLevel2(t.Context(), []byte(`{"sequence":18,"change":"5000.0,hold,83","timestamp":1551770400000}`), futuresTradablePair.String())
+			err := ku.processFuturesOrderbookLevel2(t.Context(), []byte(`{"sequence":18,"change":"5000.0,hold,83","timestamp":1551770400000}`), futuresTradablePair(t).String())
 			require.ErrorContains(t, err, "unexpected orderbook side")
 		})
 	})
@@ -1540,11 +1549,12 @@ func TestProcessFuturesOrderbookLevel2(t *testing.T) {
 func TestProcessTicker(t *testing.T) {
 	t.Parallel()
 	ku := testInstance(t)
+	ku.Name = t.Name()
 	// size is the quantity of the latest fill rather than a 24 hour volume
 	msg := []byte(`{"topic":"/market/ticker:BTC-USDT","type":"message","subject":"trade.ticker","data":{"bestAsk":"76330.2","bestAskSize":"1.06213577","bestBid":"76330.1","bestBidSize":"0.00480864","price":"76330.1","sequence":"37257610995","size":"0.00002628","time":1789624664495}}`)
 	require.NoError(t, ku.wsHandleData(t.Context(), nil, msg), "wsHandleData must not error")
-	require.Len(t, ku.Websocket.DataHandler.C, 1, "wsHandleData must send one ticker for a pair enabled on spot alone")
-	exp := &ticker.Price{
+	require.Len(t, ku.Websocket.DataHandler.C, 1, "wsHandleData must send one ticker batch for a pair enabled on spot alone")
+	exp := ticker.Price{
 		Last:         76330.1,
 		LastSize:     0.00002628,
 		Bid:          76330.1,
@@ -1556,12 +1566,24 @@ func TestProcessTicker(t *testing.T) {
 		AssetType:    asset.Spot,
 		LastUpdated:  time.UnixMilli(1789624664495),
 	}
-	assert.Equal(t, exp, (<-ku.Websocket.DataHandler.C).Data, "processTicker should map the latest fill's size to LastSize rather than a volume")
+	got, ok := (<-ku.Websocket.DataHandler.C).Data.([]ticker.Price)
+	require.True(t, ok, "processTicker must send a ticker batch")
+	assert.Equal(t, []ticker.Price{exp}, got, "processTicker should map the latest fill's size to LastSize rather than a volume")
+	stored, err := ticker.GetTicker(ku.Name, exp.Pair, asset.Spot)
+	require.NoError(t, err, "processTicker must store the ticker before dispatch")
+	assert.Equal(t, exp.Last, stored.Last, "stored ticker should contain the latest price")
+
+	msg = []byte(`{"topic":"/market/ticker:all","type":"message","subject":"UNTRACKED-USDT","data":{"price":"1","time":1789624664495}}`)
+	require.NoError(t, ku.wsHandleData(t.Context(), nil, msg), "wsHandleData must ignore a ticker for an untracked pair")
+	assert.Empty(t, ku.Websocket.DataHandler.C, "wsHandleData should not send an empty ticker batch")
 }
 
 func TestProcessFuturesTickerV2(t *testing.T) {
 	t.Parallel()
 	ku := testInstance(t)
+	// The ticker store is shared by the whole test process and UpdateTickers leaves a
+	// snapshot behind, so a scoped name keeps those values out of these cases.
+	ku.Name = t.Name()
 	pair := currency.NewPairWithDelimiter("SOL", "USDTM", "_")
 	for _, tc := range []struct {
 		name    string
@@ -1603,56 +1625,147 @@ func TestProcessFuturesTickerV2(t *testing.T) {
 		require.NoErrorf(t, ku.wsHandleData(t.Context(), nil, []byte(tc.message)), "wsHandleData must not error for %s", tc.name)
 		require.Lenf(t, ku.Websocket.DataHandler.C, 1, "wsHandleData must send one ticker for %s", tc.name)
 		assert.Equalf(t, tc.exp, (<-ku.Websocket.DataHandler.C).Data, "processFuturesTickerV2 should map %s with any fill size in LastSize rather than a volume", tc.name)
+		stored, err := ticker.GetTicker(ku.Name, pair, asset.Futures)
+		require.NoErrorf(t, err, "processFuturesTickerV2 must store %s before dispatch", tc.name)
+		assert.Equalf(t, tc.exp, stored, "the stored ticker should match the dispatched %s ticker", tc.name)
 	}
+}
+
+// TestProcessFuturesTickerV2KeepsStoredSnapshot covers the tickerV2 channel reporting only
+// the best bid and ask, where replacing the stored ticker would clear the snapshot the REST
+// ticker request left behind.
+func TestProcessFuturesTickerV2KeepsStoredSnapshot(t *testing.T) {
+	t.Parallel()
+	ku := testInstance(t)
+	// The ticker store is shared by the whole test process, so a scoped name keeps the
+	// seeded snapshot below away from every other case.
+	ku.Name = t.Name()
+	pair := currency.NewPairWithDelimiter("ETH", "USDCM", "_")
+	require.NoError(t, ticker.ProcessTicker(&ticker.Price{
+		ExchangeName: ku.Name,
+		AssetType:    asset.Futures,
+		Pair:         pair,
+		Last:         3551,
+		LastSize:     12,
+		High:         3600,
+		Low:          3400,
+		BaseVolume:   30449670,
+		QuoteVolume:  845169919063,
+		OpenInterest: 1234567,
+	}), "seeding the stored ticker must not error")
+
+	msg := []byte(`{"topic":"/contractMarket/tickerV2:ETHUSDCM","type":"message","subject":"tickerV2","data":{"symbol":"ETHUSDCM","sequence":1739524604832,"bestBidSize":795,"bestBidPrice":"3200","bestAskPrice":"3600","bestAskSize":284,"ts":1789627572494000000}}`)
+	require.NoError(t, ku.wsHandleData(t.Context(), nil, msg), "wsHandleData must not error")
+	require.Len(t, ku.Websocket.DataHandler.C, 1, "the push must emit a single ticker")
+
+	got, ok := (<-ku.Websocket.DataHandler.C).Data.(*ticker.Price)
+	require.True(t, ok, "the push must emit a ticker price")
+
+	stored, err := ticker.GetTicker(ku.Name, pair, asset.Futures)
+	require.NoError(t, err, "the ticker must remain stored")
+	exp := &ticker.Price{
+		Last:         3551,
+		LastSize:     12,
+		High:         3600,
+		Low:          3400,
+		Bid:          3200,
+		BidSize:      795,
+		Ask:          3600,
+		AskSize:      284,
+		BaseVolume:   30449670,
+		QuoteVolume:  845169919063,
+		OpenInterest: 1234567,
+		Pair:         pair,
+		ExchangeName: ku.Name,
+		AssetType:    asset.Futures,
+		LastUpdated:  time.Unix(0, 1789627572494000000),
+	}
+	assert.Equal(t, exp, stored, "the best bid/ask push should keep every stored field it does not report")
+	assert.Equal(t, stored, got, "the stored ticker should match the dispatched ticker")
+}
+
+// TestProcessFuturesTickerV2WithoutTimestamp covers a tickerV2 frame that carries no ts. The
+// stored snapshot's timestamp must not be carried onto the fresh bid and ask, which would make
+// the exchange store them under a stale time.
+func TestProcessFuturesTickerV2WithoutTimestamp(t *testing.T) {
+	t.Parallel()
+	ku := testInstance(t)
+	// The ticker store is shared by the whole test process, so a scoped name keeps the
+	// seeded snapshot below away from every other case.
+	ku.Name = t.Name()
+	pair := currency.NewPairWithDelimiter("ETH", "USDCM", "_")
+	require.NoError(t, ticker.ProcessTicker(&ticker.Price{
+		ExchangeName: ku.Name,
+		AssetType:    asset.Futures,
+		Pair:         pair,
+		Last:         3551,
+		High:         3600,
+		Low:          3400,
+		LastUpdated:  time.Now().Add(-time.Hour),
+	}), "seeding the stored ticker must not error")
+
+	msg := []byte(`{"topic":"/contractMarket/tickerV2:ETHUSDCM","type":"message","subject":"tickerV2","data":{"symbol":"ETHUSDCM","sequence":1739524604832,"bestBidSize":795,"bestBidPrice":"3200","bestAskPrice":"3600","bestAskSize":284}}`)
+	before := time.Now()
+	require.NoError(t, ku.wsHandleData(t.Context(), nil, msg), "wsHandleData must not error")
+	require.Len(t, ku.Websocket.DataHandler.C, 1, "the push must emit a single ticker")
+
+	got, ok := (<-ku.Websocket.DataHandler.C).Data.(*ticker.Price)
+	require.True(t, ok, "the push must emit a ticker price")
+	assert.False(t, got.LastUpdated.Before(before), "a frame without ts should carry its own receipt time")
+	stored, err := ticker.GetTicker(ku.Name, pair, asset.Futures)
+	require.NoError(t, err, "the ticker must remain stored")
+	assert.False(t, stored.LastUpdated.Before(before), "the untimestamped push should be stored under its own store time")
+	exp := &ticker.Price{
+		Last:         3551,
+		High:         3600,
+		Low:          3400,
+		Bid:          3200,
+		BidSize:      795,
+		Ask:          3600,
+		AskSize:      284,
+		Pair:         pair,
+		ExchangeName: ku.Name,
+		AssetType:    asset.Futures,
+		LastUpdated:  stored.LastUpdated,
+	}
+	assert.Equal(t, exp, stored, "the untimestamped push should keep every stored field it does not report")
 }
 
 func TestProcessMarketSnapshot(t *testing.T) {
 	t.Parallel()
 	ku := testInstance(t)
-	testexch.FixtureToDataHandler(t, "testdata/wsMarketSnapshot.json", func(ctx context.Context, b []byte) error { return ku.wsHandleData(ctx, nil, b) })
+	ku.Name = t.Name()
+	testexch.FixtureToDataHandler(t, "testdata/wsMarketSnapshot.jsonl", func(ctx context.Context, b []byte) error { return ku.wsHandleData(ctx, nil, b) })
 	ku.Websocket.DataHandler.Close()
-	assert.Len(t, ku.Websocket.DataHandler.C, 4, "Should see 4 tickers")
-	seenAssetTypes := map[asset.Item]int{}
+	var tickers []ticker.Price
 	for resp := range ku.Websocket.DataHandler.C {
 		switch v := resp.Data.(type) {
-		case *ticker.Price:
-			switch len(ku.Websocket.DataHandler.C) {
-			case 3:
-				assert.Equal(t, asset.Margin, v.AssetType, "AssetType")
-				assert.Equal(t, time.UnixMilli(1700555342007), v.LastUpdated, "datetime")
-				assert.Equal(t, 0.004445, v.High, "high")
-				assert.Equal(t, 0.004415, v.Last, "lastTradedPrice")
-				assert.Equal(t, 0.004191, v.Low, "low")
-				assert.Equal(t, currency.NewPairWithDelimiter("TRX", "BTC", "-"), v.Pair, "symbol")
-				assert.Equal(t, 13097.3357, v.BaseVolume, "BaseVolume should decode from vol")
-				assert.Equal(t, 57.44552981, v.QuoteVolume, "volValue")
-			case 2, 1:
-				assert.Equal(t, time.UnixMilli(1700555340197), v.LastUpdated, "datetime")
-				assert.Contains(t, []asset.Item{asset.Spot, asset.Margin}, v.AssetType, "AssetType is Spot or Margin")
-				seenAssetTypes[v.AssetType]++
-				assert.Equal(t, 1, seenAssetTypes[v.AssetType], "Each Asset Type is sent only once per unique snapshot")
-				assert.Equal(t, 0.054846, v.High, "high")
-				assert.Equal(t, 0.053778, v.Last, "lastTradedPrice")
-				assert.Equal(t, 0.05364, v.Low, "low")
-				assert.Equal(t, currency.NewPairWithDelimiter("ETH", "BTC", "-"), v.Pair, "symbol")
-				assert.Equal(t, 2958.3139116, v.BaseVolume, "BaseVolume should decode from vol")
-				assert.Equal(t, 160.7847672784213, v.QuoteVolume, "volValue")
-			case 0:
-				assert.Equal(t, asset.Spot, v.AssetType, "AssetType")
-				assert.Equal(t, time.UnixMilli(1700555342151), v.LastUpdated, "datetime")
-				assert.Equal(t, 37750.0, v.High, "high")
-				assert.Equal(t, 37366.8, v.Last, "lastTradedPrice")
-				assert.Equal(t, 36700.0, v.Low, "low")
-				assert.Equal(t, currency.NewPairWithDelimiter("BTC", "USDT", "-"), v.Pair, "symbol")
-				assert.Equal(t, 2900.37846402, v.BaseVolume, "BaseVolume should decode from vol")
-				assert.Equal(t, 108210331.34015164, v.QuoteVolume, "volValue")
-			}
+		case []ticker.Price:
+			tickers = append(tickers, v...)
 		case error:
 			t.Error(v)
 		default:
 			t.Errorf("Got unexpected data: %T %v", v, v)
 		}
 	}
+	require.Len(t, tickers, 4, "processMarketSnapshot must send four tickers")
+	for i := range tickers {
+		stored, err := ticker.GetTicker(ku.Name, tickers[i].Pair, tickers[i].AssetType)
+		require.NoError(t, err, "processMarketSnapshot must store each ticker before dispatch")
+		assert.Equal(t, tickers[i].Last, stored.Last, "stored ticker should contain the dispatched price")
+	}
+	exp := []ticker.Price{
+		{ExchangeName: ku.Name, AssetType: asset.Margin, Pair: currency.NewPairWithDelimiter("TRX", "BTC", "-"), Last: 0.004415, High: 0.004445, Low: 0.004191, Open: 0.004415, Close: 0.004415, BaseVolume: 13097.3357, QuoteVolume: 57.44552981, LastUpdated: time.UnixMilli(1700555342007)},
+		{ExchangeName: ku.Name, AssetType: asset.Spot, Pair: currency.NewPairWithDelimiter("ETH", "BTC", "-"), Last: 0.053778, High: 0.054846, Low: 0.05364, Open: 0.054236, Close: 0.053778, BaseVolume: 2958.3139116, QuoteVolume: 160.7847672784213, LastUpdated: time.UnixMilli(1700555340197)},
+		{ExchangeName: ku.Name, AssetType: asset.Margin, Pair: currency.NewPairWithDelimiter("ETH", "BTC", "-"), Last: 0.053778, High: 0.054846, Low: 0.05364, Open: 0.054236, Close: 0.053778, BaseVolume: 2958.3139116, QuoteVolume: 160.7847672784213, LastUpdated: time.UnixMilli(1700555340197)},
+		{ExchangeName: ku.Name, AssetType: asset.Spot, Pair: currency.NewPairWithDelimiter("BTC", "USDT", "-"), Last: 37366.8, High: 37750, Low: 36700, Open: 37195.3, Close: 37366.8, BaseVolume: 2900.37846402, QuoteVolume: 108210331.34015164, LastUpdated: time.UnixMilli(1700555342151)},
+	}
+	assert.Equal(t, exp, tickers, "processMarketSnapshot should send a ticker per enabled asset with every snapshot field mapped")
+
+	ku = testInstance(t)
+	msg := []byte(`{"data":{"symbol":"UNTRACKED-USDT"}}`)
+	require.NoError(t, ku.processMarketSnapshot(t.Context(), msg, marketSnapshotChannel), "processMarketSnapshot must ignore an untracked pair")
+	assert.Empty(t, ku.Websocket.DataHandler.C, "processMarketSnapshot should not send an empty ticker batch")
 }
 
 // TestSubscribeBatches ensures that endpoints support batching, contrary to kucoin api docs
@@ -1661,7 +1774,8 @@ func TestSubscribeBatches(t *testing.T) {
 
 	ku := testInstance(t)
 	ku.Features.Subscriptions = subscription.List{}
-	testexch.SetupWs(t, ku)
+	t.Cleanup(func() { assert.NoError(t, ku.Shutdown(), "Shutdown should not error") })
+	testexch.SetupWebsocket(t, ku)
 
 	ku.Features.Subscriptions = subscription.List{
 		{Asset: asset.Spot, Channel: subscription.CandlesChannel, Interval: kline.OneMin},
@@ -1669,7 +1783,7 @@ func TestSubscribeBatches(t *testing.T) {
 		{Asset: asset.Spot, Channel: marketSnapshotChannel},
 	}
 
-	subs, err := ku.generateSubscriptions()
+	subs, err := ku.generateSubscriptions(t.Context())
 	require.NoError(t, err, "generateSubscriptions must not error")
 	spotPairs, err := ku.GetEnabledPairs(asset.Spot)
 	require.NoError(t, err, "GetEnabledPairs must not error for spot pairs")
@@ -1725,7 +1839,8 @@ func TestSubscribeBatchLimit(t *testing.T) {
 		tb.Helper()
 		ku := testInstance(tb)
 		ku.Features.Subscriptions = subscription.List{}
-		testexch.SetupWs(tb, ku)
+		tb.Cleanup(func() { assert.NoError(tb, ku.Shutdown(), "Shutdown should not error") })
+		testexch.SetupWebsocket(tb, ku)
 
 		avail, err := ku.GetAvailablePairs(asset.Spot)
 		require.NoError(tb, err, "GetAvailablePairs must not error")
@@ -1735,7 +1850,7 @@ func TestSubscribeBatchLimit(t *testing.T) {
 		require.NoError(tb, err, "StorePairs must not error")
 
 		ku.Features.Subscriptions = subscription.List{{Asset: asset.Spot, Channel: subscription.AllTradesChannel}}
-		subs, err := ku.generateSubscriptions()
+		subs, err := ku.generateSubscriptions(t.Context())
 		require.NoError(tb, err, "generateSubscriptions must not error")
 		return ku, subs
 	}
@@ -1793,7 +1908,8 @@ func TestSubscribeTickerAll(t *testing.T) {
 
 	ku := testInstance(t)
 	ku.Features.Subscriptions = subscription.List{}
-	testexch.SetupWs(t, ku)
+	t.Cleanup(func() { assert.NoError(t, ku.Shutdown(), "Shutdown should not error") })
+	testexch.SetupWebsocket(t, ku)
 	done := make(chan struct{})
 	go func() { // drain websocket messages when subscribed to all tickers
 		for {
@@ -1817,7 +1933,7 @@ func TestSubscribeTickerAll(t *testing.T) {
 
 	ku.Features.Subscriptions = subscription.List{{Asset: asset.Spot, Channel: subscription.TickerChannel}}
 
-	subs, err := ku.generateSubscriptions()
+	subs, err := ku.generateSubscriptions(t.Context())
 	require.NoError(t, err, "generateSubscriptions must not error")
 	require.Len(t, subs, 1, "Must generate one subscription")
 	assert.Equal(t, "/market/ticker:all", subs[0].QualifiedChannel, "QualifiedChannel should be correct")
@@ -1903,7 +2019,7 @@ func TestProcessFuturesKline(t *testing.T) {
 	ku := new(Exchange)
 	require.NoError(t, testexch.Setup(ku), "Test instance Setup must not error")
 
-	data := fmt.Sprintf(`{"symbol":%q,"candles":["1714964400","63815.1","63890.8","63928.5","63797.8","17553.0","17553"],"time":1714964823722}`, futuresTradablePair.String())
+	data := fmt.Sprintf(`{"symbol":%q,"candles":["1714964400","63815.1","63890.8","63928.5","63797.8","17553.0","17553"],"time":1714964823722}`, futuresTradablePair(t).String())
 	err := ku.processFuturesKline(t.Context(), []byte(data), "1hour")
 	require.NoError(t, err)
 
@@ -1914,7 +2030,7 @@ func TestProcessFuturesKline(t *testing.T) {
 		assert.Equal(t, &kline.Item{
 			Asset:    asset.Futures,
 			Exchange: ku.Name,
-			Pair:     futuresTradablePair,
+			Pair:     futuresTradablePair(t),
 			Interval: kline.OneHour,
 			Candles: []kline.Candle{{
 				Time:   time.Unix(1714964400, 0),

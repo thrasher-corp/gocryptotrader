@@ -12,7 +12,6 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/currency"
-	"github.com/thrasher-corp/gocryptotrader/exchange/stream"
 	"github.com/thrasher-corp/gocryptotrader/exchange/websocket"
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
@@ -49,9 +48,7 @@ func GetWebsocketStructChannelOverride() chan struct{} {
 
 // NewTestWebsocket returns a test websocket object
 func NewTestWebsocket() *websocket.Manager {
-	w := websocket.NewManager()
-	w.DataHandler = stream.NewRelay(WebsocketChannelOverrideCapacity)
-	return w
+	return websocket.NewManager(websocket.WithDataHandlerCapacity(WebsocketChannelOverrideCapacity))
 }
 
 // SkipTestIfCredentialsUnset is a test helper function checking if the
@@ -82,6 +79,19 @@ func SkipTestIfCredentialsUnset(tb testing.TB, exch exchange.IBotExchange, canMa
 	}
 	out = append(out, warningHowTo)
 	tb.Skip(strings.Join(out, ", "))
+}
+
+// SkipLiveTestIfCredentialsUnset applies SkipTestIfCredentialsUnset's checks to a live test, and to a mocked test whose
+// exchange is recording, since responses are recorded from the venue. Other mocked tests always run, as a mock server
+// needs no credentials and its orders are not real
+func SkipLiveTestIfCredentialsUnset(tb testing.TB, exch exchange.IBotExchange, mockTests bool, canManipulateOrders ...bool) {
+	tb.Helper()
+	if mockTests {
+		if b := exch.GetBase(); b == nil || !b.HTTPRecording {
+			return
+		}
+	}
+	SkipTestIfCredentialsUnset(tb, exch, canManipulateOrders...)
 }
 
 // SkipTestIfCannotManipulateOrders will only skip if the credentials are set

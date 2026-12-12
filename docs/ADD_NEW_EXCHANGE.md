@@ -129,13 +129,14 @@ Similar to the configs, spot support is inbuilt but other asset types will need 
 | COINUT | Yes | Yes | NA |
 | Deribit | Yes | Yes | NA |
 | Coinbase | Yes | Yes | No|
-| GateIO | Yes | Yes | NA |
+| Gate | Yes | Yes | NA |
 | Gemini | Yes | Yes | No |
 | HitBTC | Yes | Yes | No |
-| Huobi.Pro | Yes | Yes | NA |
+| HTX | Yes | Yes | NA |
 | Kraken | Yes | Yes | NA |
 | Kucoin | Yes | Yes | No |
-| Lbank | Yes | No | NA |
+| Lbank | Yes | Yes | NA |
+| MEXC | Yes | Yes | NA |
 | Okx | Yes | Yes | NA |
 | Poloniex | Yes | Yes | NA |
 | Yobit | Yes | NA | NA |
@@ -156,13 +157,14 @@ var Exchanges = []string{
     "coinbase",
     "coinut",
     "deribit",
-    "gateio",
+    "gate",
     "gemini",
     "hitbtc",
-    "huobi",
+    "htx",
     "kraken",
     "kucoin",
     "lbank",
+    "mexc",
     "okx",
     "poloniex",
     "yobit",
@@ -709,7 +711,7 @@ func (e *Exchange) KeepAuthKeyAlive(ctx context.Context) {
 
 ```go
 // generateSubscriptions generates default subscription
-func (e *Exchange) generateSubscriptions() (subscription.List, error) {
+func (e *Exchange) generateSubscriptions(_ context.Context) (subscription.List, error) {
     for _, s := range e.Features.Subscriptions {
         if s.Asset == asset.Empty {
             // Handle backwards compatibility with config without assets, all binance subs are spot
@@ -866,7 +868,7 @@ If a suitable struct does not exist in wshandler, wrapper types are the next pre
         if err := json.Unmarshal(respRaw, &resultData);err != nil {
             return err
         }
-        return e.Websocket.DataHandler.Send(ctx, &ticker.Price{
+        tickPrice := &ticker.Price{
             ExchangeName: e.Name,
             Bid:          resultData.Ticker.Bid,
             Ask:          resultData.Ticker.Ask,
@@ -874,7 +876,11 @@ If a suitable struct does not exist in wshandler, wrapper types are the next pre
             LastUpdated:  resultData.Ticker.Time,
             Pair:         p,
             AssetType:    a,
-        })
+        }
+        if err := ticker.ProcessTicker(tickPrice); err != nil {
+            return err
+        }
+        return e.Websocket.DataHandler.Send(ctx, tickPrice)
     }
 ```
 
@@ -1017,12 +1023,6 @@ func (e *Exchange) Setup(exch *config.Exchange) error {
         // appropriately if we have a pair/asset enable/disable change. This is 
         // outlined below.
         Features:               &e.Features.Supports.WebsocketCapabilities, 
-
-        // Orderbook buffer specific variables for processing orderbook updates 
-        // via websocket feed: 
-        // SortBuffer            bool 
-        // SortBufferByUpdateIDs bool 
-        // UpdateEntriesByID     bool 
     })
     if err != nil {
         return err

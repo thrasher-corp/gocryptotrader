@@ -14,11 +14,10 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/core"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
-	"github.com/thrasher-corp/gocryptotrader/gctrpc/auth"
+	"github.com/thrasher-corp/gocryptotrader/gctrpc/grpcclient"
 	"github.com/thrasher-corp/gocryptotrader/signaler"
 	"github.com/urfave/cli/v2"
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/metadata"
 )
 
@@ -57,28 +56,6 @@ func rejectPositionalArguments(commands []*cli.Command) {
 	}
 }
 
-// Flag names shared across command definitions and their lookups
-const (
-	exchangeFlag = "exchange"
-	assetFlag    = "asset"
-	pairFlag     = "pair"
-	startFlag    = "start"
-	endFlag      = "end"
-	amountFlag   = "amount"
-	sideFlag     = "side"
-	enableFlag   = "enable"
-)
-
-// Usage strings shared across command definitions
-const (
-	exchangeUsage        = "the exchange to act on"
-	pairUsage            = "the currency pair"
-	assetUsage           = "the asset type of the currency pair"
-	assetFlagUsage       = "asset"
-	futuresAssetUsage    = "the asset type of the currency pair, must be a futures type"
-	futuresExchangeUsage = "the exchange to retrieve futures positions from"
-)
-
 func jsonOutput(in any) {
 	j, err := json.MarshalIndent(in, "", " ")
 	if err != nil {
@@ -88,17 +65,9 @@ func jsonOutput(in any) {
 }
 
 func setupClient(c *cli.Context) (*grpc.ClientConn, context.CancelFunc, error) {
-	creds, err := credentials.NewClientTLSFromFile(certPath, "")
+	conn, err := grpcclient.New(host, certPath, username, password)
 	if err != nil {
 		return nil, nil, err
-	}
-
-	opts := []grpc.DialOption{
-		grpc.WithTransportCredentials(creds),
-		grpc.WithPerRPCCredentials(auth.BasicAuth{
-			Username: username,
-			Password: password,
-		}),
 	}
 
 	var cancel context.CancelFunc
@@ -112,8 +81,7 @@ func setupClient(c *cli.Context) (*grpc.ClientConn, context.CancelFunc, error) {
 	if verbose {
 		c.Context = metadata.AppendToOutgoingContext(c.Context, "verbose", "true")
 	}
-	conn, err := grpc.NewClient(host, opts...)
-	return conn, cancel, err
+	return conn, cancel, nil
 }
 
 func main() {
@@ -260,7 +228,6 @@ func main() {
 		getHistoricCandlesCommand,
 		getHistoricCandlesExtendedCommand,
 		findMissingSavedCandleIntervalsCommand,
-		gctScriptCommand,
 		websocketManagerCommand,
 		tradeCommand,
 		dataHistoryCommands,

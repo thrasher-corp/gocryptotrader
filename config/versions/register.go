@@ -9,7 +9,15 @@ import (
 	v13 "github.com/thrasher-corp/gocryptotrader/config/versions/v13"
 	v14 "github.com/thrasher-corp/gocryptotrader/config/versions/v14"
 	v15 "github.com/thrasher-corp/gocryptotrader/config/versions/v15"
+	v16 "github.com/thrasher-corp/gocryptotrader/config/versions/v16"
+	v17 "github.com/thrasher-corp/gocryptotrader/config/versions/v17"
+	v18 "github.com/thrasher-corp/gocryptotrader/config/versions/v18"
+	v19 "github.com/thrasher-corp/gocryptotrader/config/versions/v19"
 	v2 "github.com/thrasher-corp/gocryptotrader/config/versions/v2"
+	v20 "github.com/thrasher-corp/gocryptotrader/config/versions/v20"
+	v21 "github.com/thrasher-corp/gocryptotrader/config/versions/v21"
+	v22 "github.com/thrasher-corp/gocryptotrader/config/versions/v22"
+	v23 "github.com/thrasher-corp/gocryptotrader/config/versions/v23"
 	v3 "github.com/thrasher-corp/gocryptotrader/config/versions/v3"
 	v4 "github.com/thrasher-corp/gocryptotrader/config/versions/v4"
 	v5 "github.com/thrasher-corp/gocryptotrader/config/versions/v5"
@@ -37,5 +45,13 @@ func newManager() *manager {
 	m.registerVersion(13, &v13.Version{})
 	m.registerVersion(14, &v14.Version{})
 	m.registerVersion(15, &v15.Version{})
+	m.registerVersion(16, &v16.Version{})
+	m.registerVersion(17, &v17.Version{})
+	m.registerVersion(18, &v18.Version{})
+	m.registerVersion(19, &v19.Version{})
+	m.registerVersion(20, &v20.Version{})
+	m.registerVersion(21, &v21.Version{})
+	m.registerVersion(22, &v22.Version{})
+	m.registerVersion(23, &v23.Version{})
 	return m
 }

@@ -55,7 +55,6 @@ func (e *Exchange) SetDefault() {
     e.Websocket = websocket.NewManager()
     e.WebsocketResponseMaxLimit = exchange.DefaultWebsocketResponseMaxLimit
     e.WebsocketResponseCheckTimeout = exchange.DefaultWebsocketResponseCheckTimeout
-    e.WebsocketOrderbookBufferLimit = exchange.DefaultWebsocketOrderbookBufferLimit
 }
 
 // In the exchange wrapper this is the original setup pattern for the websocket services
@@ -71,7 +70,6 @@ func (e *Exchange) Setup(exch *config.Exchange) error {
         GenerateSubscriptions:                  e.GenerateDefaultSubscriptions,
         Features:                               &e.Features.Supports.WebsocketCapabilities,
         MaxWebsocketSubscriptionsPerConnection: 240,
-        OrderbookBufferConfig: buffer.Config{ Checksum: e.CalculateUpdateOrderbookChecksum },
     }); err != nil {
         return err
     }
@@ -117,32 +115,32 @@ func (e *Exchange) Setup(exch *config.Exchange) error {
     // Spot connection
     if err := g.Websocket.SetupNewConnection(&websocket.ConnectionSetup{
         URL:                      connectionURLStringForSpot,
-        RateLimit:                request.NewWeightedRateLimitByDuration(gateioWebsocketRateLimit),
+        RateLimit:                request.NewWeightedRateLimitByDuration(gateWebsocketRateLimit),
         ResponseCheckTimeout:     exch.WebsocketResponseCheckTimeout,
         ResponseMaxLimit:         exch.WebsocketResponseMaxLimit,
         // Custom handlers for the specific connection:
-        Handler:                  e.WsHandleSpotData,
+        Handler:                  e.WebsocketHandleSpotData,
         Subscriber:               e.SpotSubscribe,
         Unsubscriber:             e.SpotUnsubscribe,
         GenerateSubscriptions:    e.GenerateDefaultSubscriptionsSpot,
-        Connector:                e.WsConnectSpot,
+        Connector:                e.WebsocketConnectSpot,
     }); err != nil {
         return err
     }
     // Futures connection - USDT margined
     if err := g.Websocket.SetupNewConnection(&websocket.ConnectionSetup{
         URL:                  connectionURLStringForSpotForFutures,
-        RateLimit:            request.NewWeightedRateLimitByDuration(gateioWebsocketRateLimit),
+        RateLimit:            request.NewWeightedRateLimitByDuration(gateWebsocketRateLimit),
         ResponseCheckTimeout: exch.WebsocketResponseCheckTimeout,
         ResponseMaxLimit:     exch.WebsocketResponseMaxLimit,
         // Custom handlers for the specific connection:
         Handler: func(ctx context.Context, incoming []byte) error {
-            return e.WsHandleFuturesData(ctx, incoming, asset.Futures)
+            return e.WebsocketHandleFuturesData(ctx, incoming, asset.Futures)
         },
         Subscriber:               e.FuturesSubscribe,
         Unsubscriber:             e.FuturesUnsubscribe,
-        GenerateSubscriptions:    func() (subscription.List, error) { return e.GenerateFuturesDefaultSubscriptions(currency.USDT) },
-        Connector:                e.WsFuturesConnect,
+        GenerateSubscriptions:    func(ctx context.Context) (subscription.List, error) { return e.GenerateFuturesDefaultSubscriptions(ctx, currency.USDT) },
+        Connector:                e.WebsocketFuturesConnect,
     }); err != nil {
         return err
     }

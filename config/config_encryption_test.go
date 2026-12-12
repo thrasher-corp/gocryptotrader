@@ -189,7 +189,7 @@ func aesCFBEncrypt(t *testing.T, data, key []byte) ([]byte, error) {
 		return nil, err
 	}
 
-	stream := cipher.NewCFBEncrypter(block, iv) //nolint:staticcheck // For testing purposes only
+	stream := cipher.NewCFBEncrypter(block, iv) //nolint:gosec,staticcheck // Legacy CFB format under test; iv is read from crypto/rand
 	stream.XORKeyStream(ciphertext[aes.BlockSize:], data)
 	return ciphertext, nil
 }
@@ -207,7 +207,7 @@ func TestEncryptAESGCMCiphertext(t *testing.T) {
 	aead, err := cipher.NewGCMWithRandomNonce(block)
 	require.NoError(t, err)
 
-	ciphertext := aead.Seal(nil, nil, []byte("MEOWMEOWMEOWMEOWMEOW"), nil)
+	ciphertext := aead.Seal(nil, nil, []byte("MEOWMEOWMEOWMEOWMEOW"), nil) //nolint:gosec // NewGCMWithRandomNonce generates the nonce itself, so Seal takes none
 
 	data, err := decryptAESGCMCiphertext(ciphertext, validKey)
 	require.NoError(t, err)
@@ -371,8 +371,11 @@ func TestReadConfigWithPrompt(t *testing.T) {
 	assert.True(t, IsEncrypted(data), "data should be encrypted after prompts")
 }
 
+// TestReadEncryptedConfigFromReader is not parallel, as it restores the production scryptCost that its fixture was encrypted with
 func TestReadEncryptedConfigFromReader(t *testing.T) {
-	t.Parallel()
+	testCost := scryptCost
+	scryptCost = defaultScryptCost
+	t.Cleanup(func() { scryptCost = testCost })
 	c := &Config{
 		EncryptionKeyProvider: func(_ bool) ([]byte, error) { return []byte("pass"), nil },
 	}

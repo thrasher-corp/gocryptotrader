@@ -252,6 +252,7 @@ func (m *Manager) GetSubscriptions() subscription.List {
 func (m *Manager) checkSubscriptions(conn Connection, subs subscription.List) error {
 	var subscriptionStore *subscription.Store
 	var usedCapacity int
+	maxSubs := m.MaxSubscriptionsPerConnection
 	if ws, ok := m.managedWebsocket(conn); ok {
 		if ws.subscriptions == nil {
 			return fmt.Errorf("%w: Websocket.subscriptions", common.ErrNilPointer)
@@ -268,6 +269,7 @@ func (m *Manager) checkSubscriptions(conn Connection, subs subscription.List) er
 		}
 		subscriptionStore = ws.subscriptions
 		usedCapacity = connSubStore.Len()
+		maxSubs = m.maxSubscriptions(ws)
 	} else {
 		subscriptionStore = m.subscriptionStore(nil)
 		if subscriptionStore == nil {
@@ -276,12 +278,12 @@ func (m *Manager) checkSubscriptions(conn Connection, subs subscription.List) er
 		usedCapacity = subscriptionStore.Len()
 	}
 
-	if m.MaxSubscriptionsPerConnection > 0 && usedCapacity+len(subs) > m.MaxSubscriptionsPerConnection {
+	if maxSubs > 0 && usedCapacity+len(subs) > maxSubs {
 		return fmt.Errorf("%w: current subscriptions: %v, incoming subscriptions: %v, max subscriptions per connection: %v",
 			errSubscriptionsExceedsLimit,
 			usedCapacity,
 			len(subs),
-			m.MaxSubscriptionsPerConnection)
+			maxSubs)
 	}
 
 	for _, s := range subs {
@@ -322,12 +324,15 @@ func (m *Manager) flushChannels(ctx context.Context) error {
 	}
 
 	if !m.useMultiConnectionManagement {
-		newSubs, err := m.GenerateSubs()
+		newSubs, err := m.GenerateSubs(ctx)
 		if err != nil {
 			return err
 		}
 		return m.updateChannelSubscriptions(ctx, m.subscriptions, newSubs)
 	}
+
+	// A flush can connect a setup that a reconnect left without connections after an outage
+	defer m.reportConnectionsRestored(ctx)
 
 	var subscriptionError error
 	for _, ws := range m.snapshotConnectionManager() {
@@ -335,7 +340,7 @@ func (m *Manager) flushChannels(ctx context.Context) error {
 			continue
 		}
 
-		newSubs, err := ws.setup.GenerateSubscriptions()
+		newSubs, err := ws.setup.GenerateSubscriptions(ctx)
 		var fatalErr error
 		subscriptionError, fatalErr = collectSubscriptionGenerationError(subscriptionError, err)
 		if fatalErr != nil {
@@ -510,7 +515,7 @@ func (m *Manager) scaleConnectionsToSubscriptions(ctx context.Context, ws *webso
 		}
 
 		// Spawn new connections if there are still subscriptions left to process
-		for _, batch := range common.Batch(currentSubs, m.MaxSubscriptionsPerConnection) {
+		for _, batch := range common.Batch(currentSubs, m.maxSubscriptions(ws)) {
 			toConnect, err := m.absorbTrackableSubscriptionsAndValidate(ctx, ws, batch)
 			if err != nil {
 				return err
@@ -593,6 +598,7 @@ func (m *Manager) ResubscribeFromConnection(ctx context.Context, conn Connection
 }
 
 // unsubscribeFromConnection unsubscribes for a connection and removes subscriptions from the connection's store
+// On error, subscriptions the unsubscriber removed from the manager's store are also removed from the connection's store, because flushing uses it to decide whether the connection is still in use
 func (m *Manager) unsubscribeFromConnection(ctx context.Context, conn Connection, subs subscription.List) (subscription.List, error) {
 	store := conn.Subscriptions()
 	if err := common.NilGuard(store); err != nil {
@@ -604,8 +610,10 @@ func (m *Manager) unsubscribeFromConnection(ctx context.Context, conn Connection
 		return subs, nil
 	}
 
+	managerStore := m.subscriptionStore(conn)
+	held := managerStore.Contained(remove)
 	if err := m.UnsubscribeChannels(ctx, conn, remove); err != nil {
-		return nil, err
+		return nil, common.AppendError(err, releaseConnectionSubscriptions(store, managerStore, held))
 	}
 
 	missing := store.Missing(subs)
@@ -618,20 +626,23 @@ func (m *Manager) unsubscribeFromConnection(ctx context.Context, conn Connection
 }
 
 // subscribeToConnection subscribes for a connection and adds subscriptions to the connection's store
+// On error, subscriptions the subscriber added to the manager's store are still added to the connection's store, because flushing uses it to decide whether the connection is still in use
 func (m *Manager) subscribeToConnection(ctx context.Context, conn Connection, subs subscription.List) (subscription.List, error) {
 	store := conn.Subscriptions()
 	if err := common.NilGuard(store); err != nil {
 		return nil, fmt.Errorf("websocket connection %w", err)
 	}
 
+	ws, _ := m.managedWebsocket(conn)
+	maxSubs := m.maxSubscriptions(ws)
 	usedCap := store.Len()
-	if m.MaxSubscriptionsPerConnection > 0 && usedCap >= m.MaxSubscriptionsPerConnection {
+	if maxSubs > 0 && usedCap >= maxSubs {
 		return subs, nil // No capacity left for this connection
 	}
 
 	availableCap := len(subs)
-	if m.MaxSubscriptionsPerConnection > 0 {
-		availableCap = m.MaxSubscriptionsPerConnection - usedCap
+	if maxSubs > 0 {
+		availableCap = maxSubs - usedCap
 	}
 
 	if availableCap > len(subs) {
@@ -639,8 +650,13 @@ func (m *Manager) subscribeToConnection(ctx context.Context, conn Connection, su
 	}
 
 	toSubscribe := subs[:availableCap]
-	if err := m.SubscribeToChannels(ctx, conn, toSubscribe); err != nil {
+	managerStore := m.subscriptionStore(conn)
+	pending, err := unheldSubscriptions(managerStore, toSubscribe)
+	if err != nil {
 		return nil, err
+	}
+	if err := m.SubscribeToChannels(ctx, conn, toSubscribe); err != nil {
+		return nil, common.AppendError(err, recordConnectionSubscriptions(store, managerStore, pending))
 	}
 
 	for _, s := range toSubscribe {
@@ -650,4 +666,67 @@ func (m *Manager) subscribeToConnection(ctx context.Context, conn Connection, su
 	}
 
 	return subs[availableCap:], nil
+}
+
+// unheldSubscriptions returns the subscriptions in subs that the manager's store does not hold as the exact instance
+func unheldSubscriptions(managerStore *subscription.Store, subs subscription.List) (subscription.List, error) {
+	if err := common.NilGuard(managerStore); err != nil {
+		return nil, fmt.Errorf("websocket manager %w", err)
+	}
+	if slices.Contains(subs, nil) {
+		return nil, fmt.Errorf("%w: List parameter contains a nil element", common.ErrNilPointer)
+	}
+	unheld := make(subscription.List, 0, len(subs))
+	for _, s := range subs {
+		if managerStore.Get(s) != s {
+			unheld = append(unheld, s)
+		}
+	}
+	return unheld, nil
+}
+
+// recordConnectionSubscriptions adds the subscriptions in subs that the manager's store holds as the exact instance to the connection's store
+// An equivalent subscription held by the manager may belong to another connection, so it is not recorded here
+func recordConnectionSubscriptions(connStore, managerStore *subscription.Store, subs subscription.List) error {
+	if err := common.NilGuard(connStore); err != nil {
+		return fmt.Errorf("websocket connection %w", err)
+	}
+	if err := common.NilGuard(managerStore); err != nil {
+		return fmt.Errorf("websocket manager %w", err)
+	}
+	if slices.Contains(subs, nil) {
+		return fmt.Errorf("%w: List parameter contains a nil element", common.ErrNilPointer)
+	}
+	for _, s := range subs {
+		if managerStore.Get(s) != s {
+			continue
+		}
+		// Store subscription against this specific connection for tracking
+		if err := connStore.Add(s); err != nil {
+			return fmt.Errorf("%w: adding subscriptions to the specific connection subscription store: %w", ErrSubscriptionFailure, err)
+		}
+	}
+	return nil
+}
+
+// releaseConnectionSubscriptions removes the subscriptions in subs that the manager's store no longer holds from the connection's store
+func releaseConnectionSubscriptions(connStore, managerStore *subscription.Store, subs subscription.List) error {
+	if err := common.NilGuard(connStore); err != nil {
+		return fmt.Errorf("websocket connection %w", err)
+	}
+	if err := common.NilGuard(managerStore); err != nil {
+		return fmt.Errorf("websocket manager %w", err)
+	}
+	if slices.Contains(subs, nil) {
+		return fmt.Errorf("%w: List parameter contains a nil element", common.ErrNilPointer)
+	}
+	for _, s := range subs {
+		if managerStore.Get(s) != nil {
+			continue
+		}
+		if err := connStore.Remove(s); err != nil {
+			return fmt.Errorf("removing subscriptions from the specific connection subscription store: %w", err)
+		}
+	}
+	return nil
 }

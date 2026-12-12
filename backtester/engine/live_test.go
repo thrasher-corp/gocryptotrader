@@ -21,6 +21,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/binance"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/binanceus"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/kline"
+	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
 )
 
 func TestSetupLiveDataHandler(t *testing.T) {
@@ -30,7 +31,7 @@ func TestSetupLiveDataHandler(t *testing.T) {
 	err = bt.SetupLiveDataHandler(-1, -1, false, false)
 	assert.ErrorIs(t, err, gctcommon.ErrNilPointer)
 
-	bt.exchangeManager = engine.NewExchangeManager()
+	bt.exchangeManager = newExchangeManager()
 	err = bt.SetupLiveDataHandler(-1, -1, false, false)
 	assert.ErrorIs(t, err, gctcommon.ErrNilPointer)
 
@@ -145,6 +146,25 @@ func TestLiveHandlerStopFromError(t *testing.T) {
 	var dh *dataChecker
 	err = dh.SignalStopFromError(errNoCredsNoLive)
 	assert.ErrorIs(t, err, gctcommon.ErrNilPointer)
+
+	t.Run("without a reader", func(t *testing.T) {
+		t.Parallel()
+		dc := &dataChecker{shutdownErr: make(chan bool)}
+		dc.started.Store(true)
+		signalled := make(chan error, 1)
+		go func() { signalled <- dc.SignalStopFromError(errNoCredsNoLive) }()
+		select {
+		case err := <-signalled:
+			require.NoError(t, err, "SignalStopFromError must not error")
+		case <-time.After(time.Second * 5):
+			require.FailNow(t, "SignalStopFromError must not block when nothing waits for the signal")
+		}
+		select {
+		case <-dc.HasShutdownFromError():
+		default:
+			assert.Fail(t, "HasShutdownFromError should report the stop to a later reader")
+		}
+	})
 }
 
 func TestDataFetcher(t *testing.T) {
@@ -168,6 +188,24 @@ func TestDataFetcher(t *testing.T) {
 	var dh *dataChecker
 	err = dh.DataFetcher()
 	assert.ErrorIs(t, err, gctcommon.ErrNilPointer)
+}
+
+func TestCheckData(t *testing.T) {
+	t.Parallel()
+	t.Run("once stopped", func(t *testing.T) {
+		t.Parallel()
+		dc := &dataChecker{shutdown: make(chan bool), dataUpdated: make(chan bool)}
+		dc.started.Store(true)
+		close(dc.shutdown)
+		checked := make(chan error, 1)
+		go func() { checked <- dc.checkData() }()
+		select {
+		case err := <-checked:
+			assert.NoError(t, err, "checkData should not error once the data checker is stopped")
+		case <-time.After(time.Second * 5):
+			require.FailNow(t, "checkData must not block on an update nothing reads once the data checker is stopped")
+		}
+	})
 }
 
 func TestUpdated(t *testing.T) {
@@ -267,7 +305,7 @@ func TestFetchLatestData(t *testing.T) {
 	require.NoError(t, fb.CurrencyPairs.StorePairs(asset.Spot, currency.Pairs{cp}, true), "StorePairs must not error")
 	dataHandler.sourcesToCheck = []*liveDataSourceDataHandler{
 		{
-			exchange:                  f,
+			exchange:                  testexch.OfflineIfMocked(f),
 			exchangeName:              testExchange,
 			asset:                     asset.Spot,
 			pair:                      cp,
@@ -327,7 +365,7 @@ func TestLoadCandleData(t *testing.T) {
 	eba.Available = eba.Available.Add(cp)
 	eba.Enabled = eba.Enabled.Add(cp)
 	eba.AssetEnabled = true
-	l.exchange = exch
+	l.exchange = testexch.OfflineIfMocked(exch)
 	l.dataType = common.DataCandle
 	l.asset = asset.Spot
 	l.pair = cp
@@ -369,7 +407,7 @@ func TestSetDataForClosingAllPositions(t *testing.T) {
 	require.NoError(t, err, "StorePairs must not error")
 	dataHandler.sourcesToCheck = []*liveDataSourceDataHandler{
 		{
-			exchange:                  f,
+			exchange:                  testexch.OfflineIfMocked(f),
 			exchangeName:              testExchange,
 			asset:                     asset.Spot,
 			pair:                      cp,

@@ -81,7 +81,7 @@ func (e *Exchange) WsConnect() error {
 }
 
 // generateSubscriptions returns a list of subscriptions from the configured subscriptions feature
-func (e *Exchange) generateSubscriptions() (subscription.List, error) {
+func (e *Exchange) generateSubscriptions(_ context.Context) (subscription.List, error) {
 	return e.Features.Subscriptions.ExpandTemplates(e)
 }
 
@@ -474,7 +474,7 @@ func (e *Exchange) wsProcessUpdate(ctx context.Context, result *wsL2MarketData) 
 		newOrderBook.Exchange = e.Name
 		newOrderBook.ValidateOrderbook = e.ValidateOrderbook
 		newOrderBook.LastUpdated = time.Now() // No time is sent
-		err := e.Websocket.Orderbook.LoadSnapshot(&newOrderBook)
+		err := e.Websocket.Orderbook.LoadSnapshot(ctx, &newOrderBook)
 		if err != nil {
 			return err
 		}
@@ -482,7 +482,7 @@ func (e *Exchange) wsProcessUpdate(ctx context.Context, result *wsL2MarketData) 
 		if len(asks) == 0 && len(bids) == 0 {
 			return nil
 		}
-		err := e.Websocket.Orderbook.Update(&orderbook.Update{
+		err := e.Websocket.Orderbook.Update(ctx, &orderbook.Update{
 			Asks:       asks,
 			Bids:       bids,
 			Pair:       pair,

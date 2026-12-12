@@ -2,26 +2,19 @@ package engine
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
 	"fmt"
-	"net"
-	"net/http"
-	"os"
-	"path/filepath"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 	"uuid"
 
-	grpcauth "github.com/grpc-ecosystem/go-grpc-middleware/auth"
 	"github.com/grpc-ecosystem/grpc-gateway/v2/runtime"
 	"github.com/pquerna/otp/totp"
 	"github.com/thrasher-corp/gct-ta/indicators"
 	"github.com/thrasher-corp/gocryptotrader/common"
-	"github.com/thrasher-corp/gocryptotrader/common/file"
-	"github.com/thrasher-corp/gocryptotrader/common/file/archive"
 	"github.com/thrasher-corp/gocryptotrader/common/key"
 	"github.com/thrasher-corp/gocryptotrader/common/timeperiods"
 	"github.com/thrasher-corp/gocryptotrader/currency"
@@ -46,7 +39,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/trade"
 	"github.com/thrasher-corp/gocryptotrader/gctrpc"
 	"github.com/thrasher-corp/gocryptotrader/gctrpc/auth"
-	gctscript "github.com/thrasher-corp/gocryptotrader/gctscript/vm"
+	"github.com/thrasher-corp/gocryptotrader/gctrpc/grpcserver"
 	"github.com/thrasher-corp/gocryptotrader/log"
 	"github.com/thrasher-corp/gocryptotrader/portfolio"
 	"github.com/thrasher-corp/gocryptotrader/portfolio/banking"
@@ -54,12 +47,10 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/types/decimal"
 	"github.com/thrasher-corp/gocryptotrader/utils"
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
-
-const grpcServerGracefulStopTimeout = 5 * time.Second
 
 var (
 	errExchangeNotLoaded       = errors.New("exchange is not loaded/doesn't exist")
@@ -67,6 +58,8 @@ var (
 	errExchangeBaseNotFound    = errors.New("cannot get exchange base")
 	errInvalidArguments        = errors.New("invalid arguments received")
 	errCurrencyPairUnset       = errors.New("currency pair unset")
+	errRangeTooLarge           = errors.New("time range spans too many intervals")
+	errOtherPairUnset          = errors.New("other pair is empty, to compare this must be specified")
 	errInvalidTimes            = errors.New("invalid start and end times")
 	errAssetTypeUnset          = errors.New("asset type unset")
 	errDispatchSystem          = errors.New("dispatch system offline")
@@ -79,7 +72,25 @@ var (
 	errGRPCShutdownSignalIsNil = errors.New("cannot shutdown, gRPC shutdown channel is nil")
 	errInvalidStrategy         = errors.New("invalid strategy")
 	errSpecificPairNotEnabled  = errors.New("specified pair is not enabled")
+	errDuplicateOrderID        = errors.New("duplicate order id received")
 )
+
+// maxRequestIntervals bounds the candle or trade intervals a single request may span, as handlers allocate for every
+// interval in the range; longer back-fills belong in data history jobs
+const maxRequestIntervals = 100_000
+
+// checkIntervalCount rejects an unset interval, and a time range which spans more than limit intervals
+func checkIntervalCount(start, end time.Time, interval time.Duration, limit float64) error {
+	if interval <= 0 {
+		return fmt.Errorf("%w: %s", kline.ErrInvalidInterval, interval)
+	}
+	// Wall clock seconds and nanoseconds are combined as floats, as a time.Duration saturates on ranges longer than 292 years
+	window := float64(end.Unix()-start.Unix())*float64(time.Second) + float64(end.Nanosecond()-start.Nanosecond())
+	if count := window / float64(interval); count > limit {
+		return fmt.Errorf("%w: %.0f exceeds %.0f, reduce the range or use a larger interval", errRangeTooLarge, math.Ceil(count), limit)
+	}
+	return nil
+}
 
 // RPCServer struct
 type RPCServer struct {
@@ -88,33 +99,11 @@ type RPCServer struct {
 }
 
 func (s *RPCServer) authenticateClient(ctx context.Context) (context.Context, error) {
-	md, ok := metadata.FromIncomingContext(ctx)
-	if !ok {
-		return ctx, errors.New("unable to extract metadata")
-	}
-
-	authStr, ok := md["authorization"]
-	if !ok {
-		return ctx, errors.New("authorization header missing")
-	}
-
-	if !strings.Contains(authStr[0], "Basic") {
-		return ctx, errors.New("basic not found in authorization header")
-	}
-
-	decoded, err := base64.StdEncoding.DecodeString(strings.Split(authStr[0], " ")[1])
+	ctx, err := auth.BasicAuthFunc(s.Config.RemoteControl.Username, s.Config.RemoteControl.Password)(ctx)
 	if err != nil {
-		return ctx, errors.New("unable to base64 decode authorization header")
+		return ctx, err
 	}
-
-	cred := strings.Split(string(decoded), ":")
-	username := cred[0]
-	password := cred[1]
-
-	if username != s.Config.RemoteControl.Username ||
-		password != s.Config.RemoteControl.Password {
-		return ctx, errors.New("username/password mismatch")
-	}
+	md, _ := metadata.FromIncomingContext(ctx)
 	ctx, err = accounts.ParseCredentialsMetadata(ctx, md)
 	if err != nil {
 		return ctx, err
@@ -126,135 +115,97 @@ func (s *RPCServer) authenticateClient(ctx context.Context) (context.Context, er
 	return ctx, nil
 }
 
-// StartRPCServer starts a gRPC server with TLS auth
+// StartRPCServer starts a gRPC server with TLS auth, and the REST proxy when enabled
 func StartRPCServer(ctx context.Context, engine *Engine) {
-	targetDir := utils.GetTLSDir(engine.Settings.DataDir)
-	if err := CheckCerts(targetDir); err != nil {
-		log.Errorf(log.GRPCSys, "gRPC CheckCerts failed. err: %s\n", err)
-		return
+	s := &RPCServer{Engine: engine}
+	cfg := &grpcserver.Config{
+		ListenAddress: engine.Config.RemoteControl.GRPC.ListenAddress,
+		TLSDir:        utils.GetTLSDir(engine.Settings.DataDir),
+		Username:      engine.Config.RemoteControl.Username,
+		Password:      engine.Config.RemoteControl.Password,
+		Authenticate:  s.authenticateClient,
+		StatusCode:    rpcStatusCode,
+		Register: func(r grpc.ServiceRegistrar) {
+			gctrpc.RegisterGoCryptoTraderServiceServer(r, s)
+		},
+		RegisterProxy:   gctrpc.RegisterGoCryptoTraderServiceHandlerFromEndpoint,
+		ProxyMuxOptions: []runtime.ServeMuxOption{runtime.WithIncomingHeaderMatcher(rpcProxyHeaderMatcher)},
 	}
-	log.Debugf(log.GRPCSys, "gRPC server support enabled. Starting gRPC server on https://%v.\n", engine.Config.RemoteControl.GRPC.ListenAddress)
-	listenConfig := net.ListenConfig{}
-	lis, err := listenConfig.Listen(ctx, "tcp", engine.Config.RemoteControl.GRPC.ListenAddress)
-	if err != nil {
+	if engine.Settings.EnableGRPCProxy {
+		cfg.ProxyListenAddress = engine.Config.RemoteControl.GRPC.GRPCProxyListenAddress
+	}
+	if err := grpcserver.Start(ctx, cfg); err != nil {
 		if ctx.Err() != nil {
-			log.Debugf(log.GRPCSys, "gRPC server listen cancelled: %s\n", err)
+			log.Debugf(log.GRPCSys, "gRPC server start cancelled: %s", err)
 			return
 		}
-		log.Errorf(log.GRPCSys, "gRPC server failed to bind to port: %s", err)
-		return
-	}
-
-	creds, err := credentials.NewServerTLSFromFile(filepath.Join(targetDir, "cert.pem"), filepath.Join(targetDir, "key.pem"))
-	if err != nil {
-		_ = lis.Close()
-		log.Errorf(log.GRPCSys, "gRPC server could not load TLS keys: %s\n", err)
-		return
-	}
-
-	s := RPCServer{Engine: engine}
-	opts := []grpc.ServerOption{
-		grpc.Creds(creds),
-		grpc.UnaryInterceptor(grpcauth.UnaryServerInterceptor(s.authenticateClient)),
-		grpc.StreamInterceptor(grpcauth.StreamServerInterceptor(s.authenticateClient)),
-	}
-	server := grpc.NewServer(opts...)
-	gctrpc.RegisterGoCryptoTraderServiceServer(server, &s)
-
-	context.AfterFunc(ctx, func() {
-		done := make(chan struct{})
-		go func() {
-			server.GracefulStop()
-			close(done)
-		}()
-
-		select {
-		case <-done:
-		case <-time.After(grpcServerGracefulStopTimeout):
-			server.Stop()
-			<-done
-		}
-
-		_ = lis.Close()
-	})
-
-	go func() {
-		if err := server.Serve(lis); err != nil && !errors.Is(err, net.ErrClosed) && !errors.Is(err, grpc.ErrServerStopped) {
-			log.Errorf(log.GRPCSys, "gRPC server failed to serve: %s\n", err)
-			return
-		}
-	}()
-
-	log.Debugln(log.GRPCSys, "gRPC server started!")
-
-	if s.Settings.EnableGRPCProxy {
-		s.startRPCRESTProxy(ctx)
+		log.Errorf(log.GRPCSys, "gRPC server failed to start: %s", err)
 	}
 }
 
-func (s *RPCServer) startRPCRESTProxy(ctx context.Context) {
-	log.Debugf(log.GRPCSys, "gRPC proxy server support enabled. Starting gRPC proxy server on https://%v.\n", s.Config.RemoteControl.GRPC.GRPCProxyListenAddress)
-
-	targetDir := utils.GetTLSDir(s.Settings.DataDir)
-	certFile := filepath.Join(targetDir, "cert.pem")
-	keyFile := filepath.Join(targetDir, "key.pem")
-	creds, err := credentials.NewClientTLSFromFile(certFile, "")
-	if err != nil {
-		log.Errorf(log.GRPCSys, "Unable to start gRPC proxy. Err: %s\n", err)
-		return
-	}
-
-	mux := runtime.NewServeMux()
-	opts := []grpc.DialOption{
-		grpc.WithTransportCredentials(creds),
-		grpc.WithPerRPCCredentials(auth.BasicAuth{
-			Username: s.Config.RemoteControl.Username,
-			Password: s.Config.RemoteControl.Password,
-		}),
-	}
-	err = gctrpc.RegisterGoCryptoTraderServiceHandlerFromEndpoint(context.Background(),
-		mux, s.Config.RemoteControl.GRPC.ListenAddress, opts)
-	if err != nil {
-		log.Errorf(log.GRPCSys, "Failed to register gRPC proxy. Err: %s\n", err)
-		return
-	}
-	server := &http.Server{
-		Addr:              s.Config.RemoteControl.GRPC.GRPCProxyListenAddress,
-		ReadHeaderTimeout: time.Minute,
-		ReadTimeout:       time.Minute,
-		Handler:           s.authClient(mux),
-	}
-
-	go func() { //nolint:gosec // Shutdown must outlive ctx, which has just been cancelled
-		<-ctx.Done()
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), time.Second*5)
-		defer cancel()
-		if err := server.Shutdown(shutdownCtx); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			log.Errorf(log.GRPCSys, "gRPC proxy server shutdown failed: %s\n", err)
-		}
-	}()
-
-	go func() {
-		if err := server.ListenAndServeTLS(certFile, keyFile); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			log.Errorf(log.GRPCSys, "gRPC proxy server failed to serve: %s\n", err)
-			return
-		}
-	}()
-
-	log.Debugln(log.GRPCSys, "gRPC proxy server started!")
+// rpcErrorCodes lists the errors which mean something more specific to a client than codes.Unknown
+// The first group an error matches decides its code
+var rpcErrorCodes = []struct {
+	code codes.Code
+	errs []error
+}{
+	{code: codes.Unimplemented, errs: []error{common.ErrFunctionNotSupported, common.ErrNotYetImplemented}},
+	{code: codes.NotFound, errs: []error{
+		ErrExchangeNotFound, errExchangeNotLoaded, ErrOrderNotFound, errJobNotFound, currency.ErrPairNotFound,
+	}},
+	{code: codes.FailedPrecondition, errs: []error{
+		ErrSubSystemNotStarted, ErrNilSubsystem, errExchangeNotEnabled, errCurrencyNotEnabled, errSpecificPairNotEnabled,
+		errShutdownNotAllowed, asset.ErrNotEnabled, currency.ErrPairNotEnabled, database.ErrDatabaseSupportDisabled,
+		exchange.ErrCredentialsAreEmpty, exchange.ErrAuthenticationSupportNotEnabled,
+	}},
+	{code: codes.InvalidArgument, errs: []error{
+		errInvalidArguments, errCurrencyPairUnset, errOtherPairUnset, errInvalidTimes, errAssetTypeUnset,
+		errCurrencyNotSpecified, errCurrencyPairInvalid, errNilRequestData, errInvalidStrategy, errDuplicateOrderID,
+		errRangeTooLarge, errInvalidDecimalPlaces, errIntervalNotWholeSeconds, errNicknameIDUnset, errOnlyNicknameOrID,
+		ErrOrderIDCannotBeEmpty, common.ErrExchangeNameNotSet, common.ErrNilPointer, common.ErrDateUnset, common.ErrStartAfterEnd,
+		common.ErrStartEqualsEnd, common.ErrStartAfterTimeNow, common.ErrAddressIsEmptyOrInvalid,
+		asset.ErrNotSupported, currency.ErrCurrencyPairEmpty, currency.ErrCurrencyCodeEmpty,
+		order.ErrSideIsInvalid, order.ErrTypeIsInvalid, kline.ErrInvalidInterval, kline.ErrUnsupportedInterval,
+		kline.ErrInvalidPeriod, kline.ErrNotEnoughData, kline.ErrInvalidMovingAverageType,
+		futures.ErrNotFuturesAsset, futures.ErrGetFundingDataRequired, withdraw.ErrRequestCannotBeNil,
+	}},
 }
 
-func (s *RPCServer) authClient(handler http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		username, password, ok := r.BasicAuth()
-		if !ok || username != s.Config.RemoteControl.Username || password != s.Config.RemoteControl.Password {
-			w.Header().Set("WWW-Authenticate", `Basic realm="restricted"`)
-			http.Error(w, "Access denied", http.StatusUnauthorized)
-			log.Warnf(log.GRPCSys, "gRPC proxy server unauthorised access attempt. IP: %s Path: %s\n", r.RemoteAddr, r.URL.Path)
-			return
+// upstreamError marks an error the order manager or an exchange returned once a handler had checked its request. It can
+// carry the errors of a bad request or a missing item without either being the client's, while what it says the server
+// or exchange cannot do still holds
+type upstreamError struct{ error }
+
+func (e upstreamError) Unwrap() error { return e.error }
+
+// rpcStatusCode maps a handler error to a gRPC code, so that clients can tell a bad request from a server failure
+func rpcStatusCode(err error) codes.Code {
+	upstream := errors.As(err, new(upstreamError))
+	for i := range rpcErrorCodes {
+		if upstream && (rpcErrorCodes[i].code == codes.NotFound || rpcErrorCodes[i].code == codes.InvalidArgument) {
+			continue
 		}
-		handler.ServeHTTP(w, r)
-	})
+		for _, target := range rpcErrorCodes[i].errs {
+			if errors.Is(err, target) {
+				return rpcErrorCodes[i].code
+			}
+		}
+	}
+	return codes.Unknown
+}
+
+// rpcProxyHeaderMatcher forwards the Grpc-Metadata- headers that authenticateClient reads, which grpc-gateway no longer
+// forwards by default, so REST clients keep their per-request credential and verbose overrides. Other Grpc-Metadata-
+// headers are dropped, so REST clients cannot set gRPC metadata that the server does not read from them
+func rpcProxyHeaderMatcher(header string) (string, bool) {
+	if mdKey, ok := strings.CutPrefix(strings.ToLower(header), strings.ToLower(runtime.MetadataHeaderPrefix)); ok {
+		switch mdKey {
+		case string(accounts.ContextCredentialsFlag), "verbose":
+			return mdKey, true
+		}
+		return "", false
+	}
+	return runtime.DefaultHeaderMatcher(header)
 }
 
 // GetInfo returns info about the current GoCryptoTrader session
@@ -421,22 +372,48 @@ func (s *RPCServer) GetExchangeInfo(_ context.Context, r *gctrpc.GenericExchange
 	return resp, nil
 }
 
-// GetTicker returns the ticker for a specified exchange, currency pair and
-// asset type
+// tickerResponse maps the stored ticker fields to their RPC representation.
+func (s *RPCServer) tickerResponse(p *ticker.Price) *gctrpc.TickerResponse {
+	return &gctrpc.TickerResponse{
+		Pair: &gctrpc.CurrencyPair{
+			Base:      p.Pair.Base.String(),
+			Quote:     p.Pair.Quote.String(),
+			Delimiter: p.Pair.Delimiter,
+		},
+		LastUpdated:                s.unixTimestamp(p.LastUpdated),
+		CurrencyPair:               p.Pair.String(),
+		Last:                       p.Last,
+		LastSize:                   p.LastSize,
+		VolumeWeightedAveragePrice: p.VolumeWeightedAveragePrice,
+		High:                       p.High,
+		Low:                        p.Low,
+		Bid:                        p.Bid,
+		BidSize:                    p.BidSize,
+		Ask:                        p.Ask,
+		AskSize:                    p.AskSize,
+		Volume:                     p.BaseVolume,
+		BaseVolume:                 p.BaseVolume,
+		QuoteVolume:                p.QuoteVolume,
+		Open:                       p.Open,
+		Open24Hour:                 p.Open24Hour,
+		PercentChange24Hour:        p.PercentChange24Hour,
+		Close:                      p.Close,
+		OpenInterest:               p.OpenInterest,
+		OpenInterestValue:          p.OpenInterestValue,
+		MarkPrice:                  p.MarkPrice,
+		IndexPrice:                 p.IndexPrice,
+		ExchangeName:               p.ExchangeName,
+		AssetType:                  p.AssetType.String(),
+		FlashReturnRate:            p.FlashReturnRate,
+		BidPeriod:                  p.BidPeriod,
+		AskPeriod:                  p.AskPeriod,
+		FlashReturnRateAmount:      p.FlashReturnRateAmount,
+	}
+}
+
+// GetTicker returns the cached ticker for an exchange, pair and asset type.
 func (s *RPCServer) GetTicker(_ context.Context, r *gctrpc.GetTickerRequest) (*gctrpc.TickerResponse, error) {
-	a, err := asset.New(r.AssetType)
-	if err != nil {
-		return nil, err
-	}
-
-	e, err := s.GetExchangeByName(r.Exchange)
-	if err != nil {
-		return nil, err
-	}
-
-	pair := currency.NewPairWithDelimiter(r.Pair.Base, r.Pair.Quote, r.Pair.Delimiter)
-
-	err = checkParams(r.Exchange, e, a, pair)
+	e, a, pair, err := s.exchangeAssetPair(r.GetExchange(), r.GetAssetType(), r.GetPair())
 	if err != nil {
 		return nil, err
 	}
@@ -446,18 +423,14 @@ func (s *RPCServer) GetTicker(_ context.Context, r *gctrpc.GetTickerRequest) (*g
 		return nil, err
 	}
 
-	resp := &gctrpc.TickerResponse{
-		Pair:        r.Pair,
-		LastUpdated: s.unixTimestamp(t.LastUpdated),
-		Last:        t.Last,
-		High:        t.High,
-		Low:         t.Low,
-		Bid:         t.Bid,
-		Ask:         t.Ask,
-		Volume:      t.BaseVolume,
-		PriceAth:    t.PriceATH,
+	resp := s.tickerResponse(t)
+	// GetTicker echoes the caller's pair format even when the cache uses another format.
+	resp.Pair = &gctrpc.CurrencyPair{
+		Base:      r.Pair.Base,
+		Quote:     r.Pair.Quote,
+		Delimiter: r.Pair.Delimiter,
 	}
-
+	resp.CurrencyPair = r.Pair.Base + r.Pair.Delimiter + r.Pair.Quote
 	return resp, nil
 }
 
@@ -469,21 +442,7 @@ func (s *RPCServer) GetTickers(_ context.Context, _ *gctrpc.GetTickersRequest) (
 	for x := range activeTickers {
 		ticks := make([]*gctrpc.TickerResponse, len(activeTickers[x].ExchangeValues))
 		for y, val := range activeTickers[x].ExchangeValues {
-			ticks[y] = &gctrpc.TickerResponse{
-				Pair: &gctrpc.CurrencyPair{
-					Delimiter: val.Pair.Delimiter,
-					Base:      val.Pair.Base.String(),
-					Quote:     val.Pair.Quote.String(),
-				},
-				LastUpdated: s.unixTimestamp(val.LastUpdated),
-				Last:        val.Last,
-				High:        val.High,
-				Low:         val.Low,
-				Bid:         val.Bid,
-				Ask:         val.Ask,
-				Volume:      val.BaseVolume,
-				PriceAth:    val.PriceATH,
-			}
+			ticks[y] = s.tickerResponse(val)
 		}
 		tickers[x] = &gctrpc.Tickers{Exchange: activeTickers[x].ExchangeName, Tickers: ticks}
 	}
@@ -491,9 +450,29 @@ func (s *RPCServer) GetTickers(_ context.Context, _ *gctrpc.GetTickersRequest) (
 	return &gctrpc.GetTickersResponse{Tickers: tickers}, nil
 }
 
+// orderbookItems keeps level conversion consistent across snapshot and stream endpoints.
+func orderbookItems(levels orderbook.Levels, includeIDs bool) []*gctrpc.OrderbookItem {
+	items := make([]*gctrpc.OrderbookItem, len(levels))
+	for i := range levels {
+		items[i] = &gctrpc.OrderbookItem{
+			Amount:    levels[i].Amount,
+			Price:     levels[i].Price,
+			StrAmount: levels[i].StrAmount,
+			StrPrice:  levels[i].StrPrice,
+		}
+		if includeIDs {
+			items[i].Id = levels[i].ID
+		}
+	}
+	return items
+}
+
 // GetOrderbook returns an orderbook for a specific exchange, currency pair
 // and asset type
 func (s *RPCServer) GetOrderbook(_ context.Context, r *gctrpc.GetOrderbookRequest) (*gctrpc.OrderbookResponse, error) {
+	if r.GetPair() == nil {
+		return nil, errCurrencyPairUnset
+	}
 	a, err := asset.New(r.AssetType)
 	if err != nil {
 		return nil, err
@@ -511,20 +490,10 @@ func (s *RPCServer) GetOrderbook(_ context.Context, r *gctrpc.GetOrderbookReques
 		return nil, err
 	}
 
-	bids := make([]*gctrpc.OrderbookItem, len(ob.Bids))
-	for x := range ob.Bids {
-		bids[x] = &gctrpc.OrderbookItem{Amount: ob.Bids[x].Amount, Price: ob.Bids[x].Price}
-	}
-
-	asks := make([]*gctrpc.OrderbookItem, len(ob.Asks))
-	for x := range ob.Asks {
-		asks[x] = &gctrpc.OrderbookItem{Amount: ob.Asks[x].Amount, Price: ob.Asks[x].Price}
-	}
-
 	resp := &gctrpc.OrderbookResponse{
 		Pair:        r.Pair,
-		Bids:        bids,
-		Asks:        asks,
+		Bids:        orderbookItems(ob.Bids, false),
+		Asks:        orderbookItems(ob.Asks, false),
 		LastUpdated: s.unixTimestamp(ob.LastUpdated),
 		AssetType:   r.AssetType,
 	}
@@ -540,11 +509,11 @@ func (s *RPCServer) GetOrderbooks(_ context.Context, _ *gctrpc.GetOrderbooksRequ
 		return nil, err
 	}
 	obResponse := make([]*gctrpc.Orderbooks, 0, len(exchanges))
-	var obs []*gctrpc.OrderbookResponse
 	for _, e := range exchanges {
 		if !e.IsEnabled() {
 			continue
 		}
+		var obs []*gctrpc.OrderbookResponse
 		for _, a := range e.GetAssetTypes(true) {
 			pairs, err := e.GetEnabledPairs(a)
 			if err != nil {
@@ -565,14 +534,8 @@ func (s *RPCServer) GetOrderbooks(_ context.Context, _ *gctrpc.GetOrderbooksRequ
 					},
 					AssetType:   a.String(),
 					LastUpdated: s.unixTimestamp(resp.LastUpdated),
-					Bids:        make([]*gctrpc.OrderbookItem, len(resp.Bids)),
-					Asks:        make([]*gctrpc.OrderbookItem, len(resp.Asks)),
-				}
-				for i := range resp.Bids {
-					ob.Bids[i] = &gctrpc.OrderbookItem{Amount: resp.Bids[i].Amount, Price: resp.Bids[i].Price}
-				}
-				for i := range resp.Asks {
-					ob.Asks[i] = &gctrpc.OrderbookItem{Amount: resp.Asks[i].Amount, Price: resp.Asks[i].Price}
+					Bids:        orderbookItems(resp.Bids, false),
+					Asks:        orderbookItems(resp.Asks, false),
 				}
 				obs = append(obs, ob)
 			}
@@ -625,7 +588,7 @@ func (s *RPCServer) UpdateAccountBalances(ctx context.Context, r *gctrpc.GetAcco
 
 	resp, err := e.UpdateAccountBalances(ctx, assetType)
 	if err != nil {
-		return nil, err
+		return nil, upstreamError{err}
 	}
 
 	return accountBalanceResp(r.Exchange, resp), nil
@@ -638,6 +601,9 @@ func accountBalanceResp(eName string, s accounts.SubAccounts) *gctrpc.GetAccount
 			Id: sa.ID,
 		}
 		for curr, bal := range sa.Balances {
+			if bal.Total == 0 && bal.Hold == 0 && bal.Free == 0 && bal.AvailableWithoutBorrow == 0 && bal.Borrowed == 0 {
+				continue
+			}
 			subAccts[i].Currencies = append(subAccts[i].Currencies, &gctrpc.AccountCurrencyInfo{
 				Currency:          curr.String(),
 				TotalValue:        bal.Total,
@@ -822,7 +788,6 @@ func (s *RPCServer) GetForexProviders(_ context.Context, _ *gctrpc.GetForexProvi
 			Enabled:          providers[x].Enabled,
 			Verbose:          providers[x].Verbose,
 			RestPollingDelay: s.Config.Currency.ForeignExchangeUpdateDuration.String(),
-			ApiKey:           providers[x].APIKey,
 			ApiKeyLevel:      int64(providers[x].APIKeyLvl),
 			PrimaryProvider:  providers[x].PrimaryProvider,
 		}
@@ -882,7 +847,8 @@ func (s *RPCServer) GetOrders(ctx context.Context, r *gctrpc.GetOrdersRequest) (
 	cp := currency.NewPairWithDelimiter(
 		r.Pair.Base,
 		r.Pair.Quote,
-		r.Pair.Delimiter)
+		r.Pair.Delimiter,
+	)
 
 	exch, err := s.GetExchangeByName(r.Exchange)
 	if err != nil {
@@ -907,8 +873,11 @@ func (s *RPCServer) GetOrders(ctx context.Context, r *gctrpc.GetOrdersRequest) (
 			return nil, err
 		}
 	}
-	if err := common.StartEndTimeCheck(start, end); err != nil {
-		return nil, err
+	// The order filter applies a time range only when both dates are set, so one date alone is refused
+	if r.StartDate != "" || r.EndDate != "" {
+		if err := common.StartEndTimeCheck(start, end); err != nil {
+			return nil, err
+		}
 	}
 
 	req := &order.MultiOrderRequest{
@@ -927,7 +896,7 @@ func (s *RPCServer) GetOrders(ctx context.Context, r *gctrpc.GetOrdersRequest) (
 	var resp []order.Detail
 	resp, err = exch.GetActiveOrders(ctx, req)
 	if err != nil {
-		return nil, err
+		return nil, upstreamError{err}
 	}
 
 	orders := make([]*gctrpc.OrderDetails, len(resp))
@@ -963,6 +932,7 @@ func (s *RPCServer) GetOrders(ctx context.Context, r *gctrpc.GetOrdersRequest) (
 			Amount:        resp[x].Amount,
 			OpenVolume:    resp[x].Amount - resp[x].ExecutedAmount,
 			Fee:           resp[x].Fee,
+			FeeCurrency:   resp[x].FeeAsset.String(),
 			Cost:          resp[x].Cost,
 			Trades:        trades,
 		}
@@ -996,7 +966,8 @@ func (s *RPCServer) GetManagedOrders(_ context.Context, r *gctrpc.GetOrdersReque
 	cp := currency.NewPairWithDelimiter(
 		r.Pair.Base,
 		r.Pair.Quote,
-		r.Pair.Delimiter)
+		r.Pair.Delimiter,
+	)
 
 	exch, err := s.GetExchangeByName(r.Exchange)
 	if err != nil {
@@ -1052,6 +1023,7 @@ func (s *RPCServer) GetManagedOrders(_ context.Context, r *gctrpc.GetOrdersReque
 			Amount:        resp[x].Amount,
 			OpenVolume:    resp[x].Amount - resp[x].ExecutedAmount,
 			Fee:           resp[x].Fee,
+			FeeCurrency:   resp[x].FeeAsset.String(),
 			Cost:          resp[x].Cost,
 			Trades:        trades,
 		}
@@ -1073,25 +1045,12 @@ func (s *RPCServer) GetOrder(ctx context.Context, r *gctrpc.GetOrderRequest) (*g
 		return nil, errInvalidArguments
 	}
 
-	if r.Pair == nil {
-		return nil, errCurrencyPairUnset
-	}
-
-	a, err := asset.New(r.Asset)
+	_, a, pair, err := s.exchangeAssetPair(r.GetExchange(), r.GetAsset(), r.GetPair())
 	if err != nil {
 		return nil, err
 	}
-
-	exch, err := s.GetExchangeByName(r.Exchange)
-	if err != nil {
-		return nil, err
-	}
-
-	pair := currency.NewPairWithDelimiter(r.Pair.Base, r.Pair.Quote, r.Pair.Delimiter)
-
-	err = checkParams(r.Exchange, exch, a, pair)
-	if err != nil {
-		return nil, err
+	if r.OrderId == "" {
+		return nil, ErrOrderIDCannotBeEmpty
 	}
 
 	result, err := s.OrderManager.GetOrderInfo(ctx,
@@ -1100,7 +1059,7 @@ func (s *RPCServer) GetOrder(ctx context.Context, r *gctrpc.GetOrderRequest) (*g
 		pair,
 		a)
 	if err != nil {
-		return nil, fmt.Errorf("error whilst trying to retrieve info for order %s: %w", r.OrderId, err)
+		return nil, upstreamError{fmt.Errorf("error whilst trying to retrieve info for order %s: %w", r.OrderId, err)}
 	}
 	trades := make([]*gctrpc.TradeHistory, len(result.Trades))
 	for i := range result.Trades {
@@ -1110,7 +1069,7 @@ func (s *RPCServer) GetOrder(ctx context.Context, r *gctrpc.GetOrderRequest) (*g
 			Price:        result.Trades[i].Price,
 			Amount:       result.Trades[i].Amount,
 			Exchange:     result.Trades[i].Exchange,
-			AssetType:    result.Trades[i].Type.String(),
+			AssetType:    result.AssetType.String(),
 			OrderSide:    result.Trades[i].Side.String(),
 			Fee:          result.Trades[i].Fee,
 			Total:        result.Trades[i].Total,
@@ -1140,6 +1099,7 @@ func (s *RPCServer) GetOrder(ctx context.Context, r *gctrpc.GetOrderRequest) (*g
 		Amount:        result.Amount,
 		OpenVolume:    result.RemainingAmount,
 		Fee:           result.Fee,
+		FeeCurrency:   result.FeeAsset.String(),
 		Trades:        trades,
 		Cost:          result.Cost,
 		UpdateTime:    updateTime,
@@ -1193,7 +1153,7 @@ func (s *RPCServer) SubmitOrder(ctx context.Context, r *gctrpc.SubmitOrderReques
 		Amount:        r.Amount,
 		Price:         r.Price,
 		ClientID:      r.ClientId,
-		ClientOrderID: r.ClientId,
+		ClientOrderID: r.ClientOrderId,
 		Exchange:      r.Exchange,
 		AssetType:     a,
 	}
@@ -1223,6 +1183,20 @@ func (s *RPCServer) SubmitOrder(ctx context.Context, r *gctrpc.SubmitOrderReques
 	}, nil
 }
 
+// isBuySide reports whether an orderbook simulation buys; only buy, bid, sell and ask are accepted
+func isBuySide(side string) (bool, error) {
+	switch s, err := order.StringToOrderSide(side); {
+	case err != nil:
+		return false, err
+	case s == order.Buy || s == order.Bid:
+		return true, nil
+	case s == order.Sell || s == order.Ask:
+		return false, nil
+	default:
+		return false, fmt.Errorf("%q %w", side, order.ErrSideIsInvalid)
+	}
+}
+
 // SimulateOrder simulates an order specified by exchange, currency pair and asset
 // type
 func (s *RPCServer) SimulateOrder(_ context.Context, r *gctrpc.SimulateOrderRequest) (*gctrpc.SimulateOrderResponse, error) {
@@ -1247,7 +1221,10 @@ func (s *RPCServer) SimulateOrder(_ context.Context, r *gctrpc.SimulateOrderRequ
 		return nil, err
 	}
 
-	buy := strings.EqualFold(r.Side, order.Buy.String()) || strings.EqualFold(r.Side, order.Bid.String())
+	buy, err := isBuySide(r.Side)
+	if err != nil {
+		return nil, err
+	}
 
 	result, err := o.SimulateOrder(r.Amount, buy)
 	if err != nil {
@@ -1299,7 +1276,10 @@ func (s *RPCServer) WhaleBomb(_ context.Context, r *gctrpc.WhaleBombRequest) (*g
 		return nil, err
 	}
 
-	buy := strings.EqualFold(r.Side, order.Buy.String()) || strings.EqualFold(r.Side, order.Bid.String())
+	buy, err := isBuySide(r.Side)
+	if err != nil {
+		return nil, err
+	}
 
 	result, err := o.WhaleBomb(r.PriceTarget, buy)
 	if err != nil {
@@ -1324,23 +1304,7 @@ func (s *RPCServer) WhaleBomb(_ context.Context, r *gctrpc.WhaleBombRequest) (*g
 // CancelOrder cancels an order specified by exchange, currency pair and asset
 // type
 func (s *RPCServer) CancelOrder(ctx context.Context, r *gctrpc.CancelOrderRequest) (*gctrpc.GenericResponse, error) {
-	if r.Pair == nil {
-		return nil, errCurrencyPairUnset
-	}
-
-	a, err := asset.New(r.AssetType)
-	if err != nil {
-		return nil, err
-	}
-
-	exch, err := s.GetExchangeByName(r.Exchange)
-	if err != nil {
-		return nil, err
-	}
-
-	p := currency.NewPairWithDelimiter(r.Pair.Base, r.Pair.Quote, r.Pair.Delimiter)
-
-	err = checkParams(r.Exchange, exch, a, p)
+	_, a, p, err := s.exchangeAssetPair(r.GetExchange(), r.GetAssetType(), r.GetPair())
 	if err != nil {
 		return nil, err
 	}
@@ -1361,7 +1325,7 @@ func (s *RPCServer) CancelOrder(ctx context.Context, r *gctrpc.CancelOrderReques
 			AssetType: a,
 		})
 	if err != nil {
-		return nil, err
+		return nil, upstreamError{err}
 	}
 	return &gctrpc.GenericResponse{
 		Status: MsgStatusSuccess,
@@ -1371,19 +1335,7 @@ func (s *RPCServer) CancelOrder(ctx context.Context, r *gctrpc.CancelOrderReques
 
 // CancelBatchOrders cancels an orders specified by exchange, currency pair and asset type
 func (s *RPCServer) CancelBatchOrders(ctx context.Context, r *gctrpc.CancelBatchOrdersRequest) (*gctrpc.CancelBatchOrdersResponse, error) {
-	assetType, err := asset.New(r.AssetType)
-	if err != nil {
-		return nil, err
-	}
-
-	exch, err := s.GetExchangeByName(r.Exchange)
-	if err != nil {
-		return nil, err
-	}
-
-	pair := currency.NewPairWithDelimiter(r.Pair.Base, r.Pair.Quote, r.Pair.Delimiter)
-
-	err = checkParams(r.Exchange, exch, assetType, pair)
+	exch, assetType, pair, err := s.exchangeAssetPair(r.GetExchange(), r.GetAssetType(), r.GetPair())
 	if err != nil {
 		return nil, err
 	}
@@ -1394,15 +1346,28 @@ func (s *RPCServer) CancelBatchOrders(ctx context.Context, r *gctrpc.CancelBatch
 		return nil, err
 	}
 
-	status := make(map[string]string)
-	orders := strings.Split(r.OrdersId, ",")
+	if r.OrdersId == "" {
+		return nil, order.ErrCancelOrderIsNil
+	}
+
+	rawOrders := strings.Split(r.OrdersId, ",")
+	orders := make([]string, 0, len(rawOrders))
+	seen := make(common.Seen[string], len(rawOrders))
+	for _, id := range rawOrders {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			return nil, ErrOrderIDCannotBeEmpty
+		}
+		if seen.CheckAndRecord(id) {
+			return nil, fmt.Errorf("%w: %s", errDuplicateOrderID, id)
+		}
+		orders = append(orders, id)
+	}
 	req := make([]order.Cancel, len(orders))
 	for x := range orders {
-		orderID := orders[x]
-		status[orderID] = order.Cancelled.String()
 		req[x] = order.Cancel{
 			AccountID: r.AccountId,
-			OrderID:   orderID,
+			OrderID:   orders[x],
 			Side:      side,
 			Pair:      pair,
 			AssetType: assetType,
@@ -1410,9 +1375,23 @@ func (s *RPCServer) CancelBatchOrders(ctx context.Context, r *gctrpc.CancelBatch
 	}
 
 	// TODO: Change to order manager
-	_, err = exch.CancelBatchOrders(ctx, req)
+	resp, err := exch.CancelBatchOrders(ctx, req)
 	if err != nil {
 		return nil, err
+	}
+
+	status := make(map[string]string, len(orders))
+	for _, id := range orders {
+		if resp == nil {
+			// A wrapper that returns no response reports any failed cancel through its error
+			status[id] = order.Cancelled.String()
+			continue
+		}
+		reported, ok := resp.Status[id]
+		if !ok {
+			reported = order.UnknownStatus.String()
+		}
+		status[id] = reported
 	}
 
 	return &gctrpc.CancelBatchOrdersResponse{
@@ -1433,7 +1412,7 @@ func (s *RPCServer) CancelAllOrders(ctx context.Context, r *gctrpc.CancelAllOrde
 	// TODO: Change to order manager
 	resp, err := exch.CancelAllOrders(ctx, nil)
 	if err != nil {
-		return nil, err
+		return nil, upstreamError{err}
 	}
 
 	cancelledOrders := new(gctrpc.Orders)
@@ -1445,19 +1424,7 @@ func (s *RPCServer) CancelAllOrders(ctx context.Context, r *gctrpc.CancelAllOrde
 
 // ModifyOrder modifies an existing order if it exists
 func (s *RPCServer) ModifyOrder(ctx context.Context, r *gctrpc.ModifyOrderRequest) (*gctrpc.ModifyOrderResponse, error) {
-	assetType, err := asset.New(r.Asset)
-	if err != nil {
-		return nil, err
-	}
-
-	exch, err := s.GetExchangeByName(r.Exchange)
-	if err != nil {
-		return nil, err
-	}
-
-	pair := currency.NewPairWithDelimiter(r.Pair.Base, r.Pair.Quote, r.Pair.Delimiter)
-
-	err = checkParams(r.Exchange, exch, assetType, pair)
+	_, assetType, pair, err := s.exchangeAssetPair(r.GetExchange(), r.GetAsset(), r.GetPair())
 	if err != nil {
 		return nil, err
 	}
@@ -1484,6 +1451,12 @@ func (s *RPCServer) GetEvents(_ context.Context, _ *gctrpc.GetEventsRequest) (*g
 
 // AddEvent adds an event
 func (s *RPCServer) AddEvent(_ context.Context, r *gctrpc.AddEventRequest) (*gctrpc.AddEventResponse, error) {
+	if r.GetConditionParams() == nil {
+		return nil, fmt.Errorf("%w: condition parameters unset", errInvalidArguments)
+	}
+	if r.GetPair() == nil {
+		return nil, errCurrencyPairUnset
+	}
 	evtCondition := EventConditionParams{
 		CheckBids:       r.ConditionParams.CheckBids,
 		CheckAsks:       r.ConditionParams.CheckAsks,
@@ -1574,7 +1547,8 @@ func (s *RPCServer) GetCryptocurrencyDepositAddress(ctx context.Context, r *gctr
 		return nil, fmt.Errorf("%s, %w", r.Exchange, exchange.ErrAuthenticationSupportNotEnabled)
 	}
 
-	addr, err := s.GetExchangeCryptocurrencyDepositAddress(ctx,
+	addr, err := s.GetExchangeCryptocurrencyDepositAddress(
+		ctx,
 		r.Exchange,
 		"",
 		r.Chain,
@@ -1763,7 +1737,7 @@ func (s *RPCServer) WithdrawalEventByID(_ context.Context, r *gctrpc.WithdrawalE
 			Id: v.ID.String(),
 			Exchange: &gctrpc.WithdrawalExchangeEvent{
 				Name:   v.Exchange.Name,
-				Id:     v.Exchange.Name,
+				Id:     v.Exchange.ID,
 				Status: v.Exchange.Status,
 			},
 			Request: &gctrpc.WithdrawalRequestEvent{
@@ -1919,7 +1893,7 @@ func (s *RPCServer) GetExchangePairs(_ context.Context, r *gctrpc.GetExchangePai
 	var resp gctrpc.GetExchangePairsResponse
 	resp.SupportedAssets = make(map[string]*gctrpc.PairsSupported)
 	for x := range assetTypes {
-		if r.Asset != "" && !strings.EqualFold(assetTypes[x].String(), r.Asset) {
+		if r.Asset != "" && assetTypes[x] != a {
 			continue
 		}
 
@@ -1974,6 +1948,8 @@ func (s *RPCServer) SetExchangePair(_ context.Context, r *gctrpc.SetExchangePair
 	if err != nil {
 		return nil, err
 	}
+	// A config without its own pairs shares the running exchange's pair manager, which then takes each change once
+	sharedPairs := exchCfg.CurrencyPairs == &base.CurrencyPairs
 	var pass bool
 	var newErrors error
 	for i := range r.Pairs {
@@ -1989,10 +1965,14 @@ func (s *RPCServer) SetExchangePair(_ context.Context, r *gctrpc.SetExchangePair
 				newErrors = common.AppendError(newErrors, fmt.Errorf("%s %w", r.Pairs[i], err))
 				continue
 			}
-			err = base.CurrencyPairs.EnablePair(a, p)
-			if err != nil {
-				newErrors = common.AppendError(newErrors, fmt.Errorf("%s %w", r.Pairs[i], err))
-				continue
+			if !sharedPairs {
+				err = base.CurrencyPairs.EnablePair(a, p)
+				if err != nil {
+					// Keep the config in step with the running exchange
+					err = common.AppendError(err, exchCfg.CurrencyPairs.DisablePair(a, p.Format(pairFmt)))
+					newErrors = common.AppendError(newErrors, fmt.Errorf("%s %w", r.Pairs[i], err))
+					continue
+				}
 			}
 			pass = true
 			continue
@@ -2007,13 +1987,17 @@ func (s *RPCServer) SetExchangePair(_ context.Context, r *gctrpc.SetExchangePair
 			return nil, err
 		}
 
-		err = base.CurrencyPairs.DisablePair(a, p)
-		if err != nil {
-			if errors.Is(err, currency.ErrPairNotFound) {
-				newErrors = common.AppendError(newErrors, fmt.Errorf("%s %w", r.Pairs[i], errSpecificPairNotEnabled))
-				continue
+		if !sharedPairs {
+			err = base.CurrencyPairs.DisablePair(a, p)
+			if err != nil {
+				// Keep the config in step with the running exchange
+				revertErr := exchCfg.CurrencyPairs.EnablePair(a, p.Format(pairFmt))
+				if errors.Is(err, currency.ErrPairNotFound) {
+					newErrors = common.AppendError(newErrors, common.AppendError(fmt.Errorf("%s %w", r.Pairs[i], errSpecificPairNotEnabled), revertErr))
+					continue
+				}
+				return nil, common.AppendError(err, revertErr)
 			}
-			return nil, err
 		}
 		pass = true
 	}
@@ -2034,19 +2018,7 @@ func (s *RPCServer) SetExchangePair(_ context.Context, r *gctrpc.SetExchangePair
 
 // GetOrderbookStream streams the requested updated orderbook
 func (s *RPCServer) GetOrderbookStream(r *gctrpc.GetOrderbookStreamRequest, stream gctrpc.GoCryptoTraderService_GetOrderbookStreamServer) error {
-	a, err := asset.New(r.AssetType)
-	if err != nil {
-		return err
-	}
-
-	exch, err := s.GetExchangeByName(r.Exchange)
-	if err != nil {
-		return err
-	}
-
-	p := currency.NewPairWithDelimiter(r.Pair.Base, r.Pair.Quote, r.Pair.Delimiter)
-
-	err = checkParams(r.Exchange, exch, a, p)
+	exch, a, p, err := s.exchangeAssetPair(r.GetExchange(), r.GetAssetType(), r.GetPair())
 	if err != nil {
 		return err
 	}
@@ -2067,28 +2039,16 @@ func (s *RPCServer) GetOrderbookStream(r *gctrpc.GetOrderbookStreamRequest, stre
 			resp.LastUpdated = time.Now().UnixMicro()
 		} else {
 			resp.LastUpdated = base.LastUpdated.UnixMicro()
-			resp.Bids = make([]*gctrpc.OrderbookItem, len(base.Bids))
-			for i := range base.Bids {
-				resp.Bids[i] = &gctrpc.OrderbookItem{
-					Amount: base.Bids[i].Amount,
-					Price:  base.Bids[i].Price,
-					Id:     base.Bids[i].ID,
-				}
-			}
-			resp.Asks = make([]*gctrpc.OrderbookItem, len(base.Asks))
-			for i := range base.Asks {
-				resp.Asks[i] = &gctrpc.OrderbookItem{
-					Amount: base.Asks[i].Amount,
-					Price:  base.Asks[i].Price,
-					Id:     base.Asks[i].ID,
-				}
-			}
+			resp.Bids = orderbookItems(base.Bids, true)
+			resp.Asks = orderbookItems(base.Asks, true)
 		}
 
 		if err := stream.Send(resp); err != nil {
 			return err
 		}
-		<-depth.Wait(nil)
+		if cancelled := <-depth.Wait(stream.Context().Done()); cancelled {
+			return stream.Context().Err()
+		}
 	}
 }
 
@@ -2115,18 +2075,13 @@ func (s *RPCServer) GetExchangeOrderbookStream(r *gctrpc.GetExchangeOrderbookStr
 	}()
 
 	for {
-		data, ok := <-pipe.Channel()
-		if !ok {
-			return errDispatchSystem
-		}
-
-		d, ok := data.(orderbook.Outbound)
-		if !ok {
-			return common.GetTypeAssertError("orderbook.Outbound", data)
+		o, err := pipe.Wait[orderbook.Outbound](stream.Context())
+		if err != nil {
+			return err
 		}
 
 		resp := &gctrpc.OrderbookResponse{}
-		ob, err := d.Retrieve()
+		ob, err := o.Retrieve()
 		if err != nil {
 			resp.Error = err.Error()
 			resp.LastUpdated = time.Now().UnixMicro()
@@ -2137,22 +2092,8 @@ func (s *RPCServer) GetExchangeOrderbookStream(r *gctrpc.GetExchangeOrderbookStr
 				Quote: ob.Pair.Quote.String(),
 			}
 			resp.AssetType = ob.Asset.String()
-			resp.Bids = make([]*gctrpc.OrderbookItem, len(ob.Bids))
-			for i := range ob.Bids {
-				resp.Bids[i] = &gctrpc.OrderbookItem{
-					Amount: ob.Bids[i].Amount,
-					Price:  ob.Bids[i].Price,
-					Id:     ob.Bids[i].ID,
-				}
-			}
-			resp.Asks = make([]*gctrpc.OrderbookItem, len(ob.Asks))
-			for i := range ob.Asks {
-				resp.Asks[i] = &gctrpc.OrderbookItem{
-					Amount: ob.Asks[i].Amount,
-					Price:  ob.Asks[i].Price,
-					Id:     ob.Asks[i].ID,
-				}
-			}
+			resp.Bids = orderbookItems(ob.Bids, true)
+			resp.Asks = orderbookItems(ob.Asks, true)
 		}
 
 		if err := stream.Send(resp); err != nil {
@@ -2163,6 +2104,9 @@ func (s *RPCServer) GetExchangeOrderbookStream(r *gctrpc.GetExchangeOrderbookStr
 
 // GetTickerStream streams the requested updated ticker
 func (s *RPCServer) GetTickerStream(r *gctrpc.GetTickerStreamRequest, stream gctrpc.GoCryptoTraderService_GetTickerStreamServer) error {
+	if r.GetPair() == nil {
+		return errCurrencyPairUnset
+	}
 	if r.Exchange == "" {
 		return common.ErrExchangeNameNotSet
 	}
@@ -2171,17 +2115,13 @@ func (s *RPCServer) GetTickerStream(r *gctrpc.GetTickerStreamRequest, stream gct
 		return err
 	}
 
+	if r.AssetType == "" {
+		return errAssetTypeUnset
+	}
+
 	a, err := asset.New(r.AssetType)
 	if err != nil {
 		return err
-	}
-
-	if r.Pair.String() == "" {
-		return errCurrencyPairUnset
-	}
-
-	if r.AssetType == "" {
-		return errAssetTypeUnset
 	}
 
 	p, err := currency.NewPairFromStrings(r.Pair.Base, r.Pair.Quote)
@@ -2202,32 +2142,12 @@ func (s *RPCServer) GetTickerStream(r *gctrpc.GetTickerStreamRequest, stream gct
 	}()
 
 	for {
-		data, ok := <-pipe.Channel()
-		if !ok {
-			return errDispatchSystem
-		}
-
-		t, ok := data.(*ticker.Price)
-		if !ok {
-			return common.GetTypeAssertError("*ticker.Price", data)
-		}
-
-		err := stream.Send(&gctrpc.TickerResponse{
-			Pair: &gctrpc.CurrencyPair{
-				Base:      t.Pair.Base.String(),
-				Quote:     t.Pair.Quote.String(),
-				Delimiter: t.Pair.Delimiter,
-			},
-			LastUpdated: s.unixTimestamp(t.LastUpdated),
-			Last:        t.Last,
-			High:        t.High,
-			Low:         t.Low,
-			Bid:         t.Bid,
-			Ask:         t.Ask,
-			Volume:      t.BaseVolume,
-			PriceAth:    t.PriceATH,
-		})
+		tp, err := pipe.Wait[*ticker.Price](stream.Context())
 		if err != nil {
+			return err
+		}
+
+		if err := stream.Send(s.tickerResponse(tp)); err != nil {
 			return err
 		}
 	}
@@ -2256,32 +2176,12 @@ func (s *RPCServer) GetExchangeTickerStream(r *gctrpc.GetExchangeTickerStreamReq
 	}()
 
 	for {
-		data, ok := <-pipe.Channel()
-		if !ok {
-			return errDispatchSystem
-		}
-
-		t, ok := data.(*ticker.Price)
-		if !ok {
-			return common.GetTypeAssertError("*ticker.Price", data)
-		}
-
-		err := stream.Send(&gctrpc.TickerResponse{
-			Pair: &gctrpc.CurrencyPair{
-				Base:      t.Pair.Base.String(),
-				Quote:     t.Pair.Quote.String(),
-				Delimiter: t.Pair.Delimiter,
-			},
-			LastUpdated: s.unixTimestamp(t.LastUpdated),
-			Last:        t.Last,
-			High:        t.High,
-			Low:         t.Low,
-			Bid:         t.Bid,
-			Ask:         t.Ask,
-			Volume:      t.BaseVolume,
-			PriceAth:    t.PriceATH,
-		})
+		tp, err := pipe.Wait[*ticker.Price](stream.Context())
 		if err != nil {
+			return err
+		}
+
+		if err := stream.Send(s.tickerResponse(tp)); err != nil {
 			return err
 		}
 	}
@@ -2347,28 +2247,15 @@ func (s *RPCServer) GetHistoricCandles(ctx context.Context, r *gctrpc.GetHistori
 	if err := common.StartEndTimeCheck(start, end); err != nil {
 		return nil, err
 	}
-	if r.Pair == nil {
-		return nil, errCurrencyPairUnset
-	}
-
-	a, err := asset.New(r.AssetType)
-	if err != nil {
-		return nil, err
-	}
-
-	exch, err := s.GetExchangeByName(r.Exchange)
-	if err != nil {
-		return nil, err
-	}
-
-	pair := currency.NewPairWithDelimiter(r.Pair.Base, r.Pair.Quote, r.Pair.Delimiter)
-
-	err = checkParams(r.Exchange, exch, a, pair)
+	exch, a, pair, err := s.exchangeAssetPair(r.GetExchange(), r.GetAssetType(), r.GetPair())
 	if err != nil {
 		return nil, err
 	}
 
 	interval := kline.Interval(r.TimeInterval)
+	if err := checkIntervalCount(start, end, interval.Duration(), maxRequestIntervals); err != nil {
+		return nil, err
+	}
 
 	resp := gctrpc.GetHistoricCandlesResponse{
 		Interval: interval.Short(),
@@ -2470,322 +2357,19 @@ func fillMissingCandlesWithStoredTrades(startTime, endTime time.Time, klineItem 
 		}
 		response.Candles = append(response.Candles, tradeCandles.Candles...)
 
-		for i := range response.Candles {
-			log.Infof(log.GRPCSys,
+		for i := range tradeCandles.Candles {
+			log.Infof(
+				log.GRPCSys,
 				"Filled requested OHLCV data for %v %v %v interval at %v with trade data",
 				klineItem.Exchange,
 				klineItem.Pair.String(),
 				klineItem.Asset,
-				response.Candles[i].Time.In(time.UTC).Format(common.SimpleTimeFormatWithTimezone),
+				tradeCandles.Candles[i].Time.In(time.UTC).Format(common.SimpleTimeFormatWithTimezone),
 			)
 		}
 	}
 
 	return &response, nil
-}
-
-// GCTScriptStatus returns a slice of current running scripts that includes next run time and uuid
-func (s *RPCServer) GCTScriptStatus(_ context.Context, _ *gctrpc.GCTScriptStatusRequest) (*gctrpc.GCTScriptStatusResponse, error) {
-	if !s.gctScriptManager.IsRunning() {
-		return &gctrpc.GCTScriptStatusResponse{Status: gctscript.ErrScriptingDisabled.Error()}, nil
-	}
-
-	if gctscript.VMSCount.Len() < 1 {
-		return &gctrpc.GCTScriptStatusResponse{Status: "no scripts running"}, nil
-	}
-
-	resp := &gctrpc.GCTScriptStatusResponse{
-		Status: fmt.Sprintf("%v of %v virtual machines running", gctscript.VMSCount.Len(), s.gctScriptManager.GetMaxVirtualMachines()),
-	}
-
-	gctscript.AllVMSync.Range(func(_, v any) bool {
-		vm, ok := v.(*gctscript.VM)
-		if !ok {
-			log.Errorf(log.GRPCSys, "%v", common.GetTypeAssertError("*gctscript.VM", v))
-			return false
-		}
-		resp.Scripts = append(resp.Scripts, &gctrpc.GCTScript{
-			Uuid:    vm.ID.String(),
-			Name:    vm.ShortName(),
-			NextRun: vm.NextRun.String(),
-		})
-
-		return true
-	})
-
-	return resp, nil
-}
-
-// GCTScriptQuery queries a running script and returns script running information
-func (s *RPCServer) GCTScriptQuery(_ context.Context, r *gctrpc.GCTScriptQueryRequest) (*gctrpc.GCTScriptQueryResponse, error) {
-	if !s.gctScriptManager.IsRunning() {
-		return &gctrpc.GCTScriptQueryResponse{Status: gctscript.ErrScriptingDisabled.Error()}, nil
-	}
-
-	UUID, err := uuid.Parse(r.Script.Uuid)
-	if err != nil {
-		//nolint:nilerr // error is returned in the GCTScriptQueryResponse
-		return &gctrpc.GCTScriptQueryResponse{Status: MsgStatusError, Data: err.Error()}, nil
-	}
-
-	v, f := gctscript.AllVMSync.Load(UUID)
-	if !f {
-		return &gctrpc.GCTScriptQueryResponse{Status: MsgStatusError, Data: "UUID not found"}, nil
-	}
-
-	vm, ok := v.(*gctscript.VM)
-	if !ok {
-		return nil, common.GetTypeAssertError("*gctscript.VM", v)
-	}
-	resp := &gctrpc.GCTScriptQueryResponse{
-		Status: MsgStatusOK,
-		Script: &gctrpc.GCTScript{
-			Name:    vm.ShortName(),
-			Uuid:    vm.ID.String(),
-			Path:    vm.Path,
-			NextRun: vm.NextRun.String(),
-		},
-	}
-	data, err := vm.Read()
-	if err != nil {
-		return nil, err
-	}
-	resp.Data = string(data)
-	return resp, nil
-}
-
-// GCTScriptExecute execute a script
-func (s *RPCServer) GCTScriptExecute(_ context.Context, r *gctrpc.GCTScriptExecuteRequest) (*gctrpc.GenericResponse, error) {
-	if !s.gctScriptManager.IsRunning() {
-		return &gctrpc.GenericResponse{Status: gctscript.ErrScriptingDisabled.Error()}, nil
-	}
-
-	if r.Script.Path == "" {
-		r.Script.Path = gctscript.ScriptPath
-	}
-
-	gctVM := s.gctScriptManager.New()
-	if gctVM == nil {
-		return &gctrpc.GenericResponse{Status: MsgStatusError, Data: "unable to create VM instance"}, nil
-	}
-
-	script := filepath.Join(r.Script.Path, r.Script.Name)
-	if err := gctVM.Load(script); err != nil {
-		return &gctrpc.GenericResponse{ //nolint:nilerr // error is returned in the generic response
-			Status: MsgStatusError,
-			Data:   err.Error(),
-		}, nil
-	}
-
-	go gctVM.CompileAndRun()
-
-	return &gctrpc.GenericResponse{
-		Status: MsgStatusOK,
-		Data:   gctVM.ShortName() + " (" + gctVM.ID.String() + ") executed",
-	}, nil
-}
-
-// GCTScriptStop terminate a running script
-func (s *RPCServer) GCTScriptStop(_ context.Context, r *gctrpc.GCTScriptStopRequest) (*gctrpc.GenericResponse, error) {
-	if !s.gctScriptManager.IsRunning() {
-		return &gctrpc.GenericResponse{Status: gctscript.ErrScriptingDisabled.Error()}, nil
-	}
-
-	UUID, err := uuid.Parse(r.Script.Uuid)
-	if err != nil {
-		return &gctrpc.GenericResponse{Status: MsgStatusError, Data: err.Error()}, nil //nolint:nilerr // error is returned in the generic response
-	}
-
-	v, f := gctscript.AllVMSync.Load(UUID)
-	if !f {
-		return &gctrpc.GenericResponse{Status: MsgStatusError, Data: "no running script found"}, nil
-	}
-
-	vm, ok := v.(*gctscript.VM)
-	if !ok {
-		return nil, common.GetTypeAssertError("*gctscript.VM", v)
-	}
-	err = vm.Shutdown()
-	status := " terminated"
-	if err != nil {
-		status = " " + err.Error()
-	}
-	return &gctrpc.GenericResponse{Status: MsgStatusOK, Data: vm.ID.String() + status}, nil
-}
-
-// GCTScriptUpload upload a new script to ScriptPath
-func (s *RPCServer) GCTScriptUpload(_ context.Context, r *gctrpc.GCTScriptUploadRequest) (*gctrpc.GenericResponse, error) {
-	if !s.gctScriptManager.IsRunning() {
-		return &gctrpc.GenericResponse{Status: gctscript.ErrScriptingDisabled.Error()}, nil
-	}
-
-	fPath := filepath.Join(gctscript.ScriptPath, r.ScriptName)
-	fPathExits := fPath
-	if filepath.Ext(fPath) == ".zip" {
-		fPathExits = fPathExits[0 : len(fPathExits)-4]
-	}
-
-	if s, err := os.Stat(fPathExits); !os.IsNotExist(err) {
-		if !r.Overwrite {
-			return nil, fmt.Errorf("%s script found and overwrite set to false", r.ScriptName)
-		}
-		f := filepath.Join(gctscript.ScriptPath, "version_history")
-		if err := os.MkdirAll(f, file.DefaultPermissionOctal); err != nil {
-			return nil, err
-		}
-		timeString := strconv.FormatInt(time.Now().UnixNano(), 10)
-		renamedFile := filepath.Join(f, timeString+"-"+filepath.Base(fPathExits))
-		if s.IsDir() {
-			if err := archive.Zip(fPathExits, renamedFile+".zip"); err != nil {
-				return nil, err
-			}
-		} else {
-			if err := file.Move(fPathExits, renamedFile); err != nil {
-				return nil, err
-			}
-		}
-	}
-
-	newFile, err := os.Create(fPath)
-	if err != nil {
-		return nil, err
-	}
-
-	_, err = newFile.Write(r.Data)
-	if err != nil {
-		return nil, err
-	}
-	err = newFile.Close()
-	if err != nil {
-		log.Errorln(log.Global, "Failed to close file handle, archive removal may fail")
-	}
-
-	if r.Archived {
-		files, errExtract := archive.UnZip(fPath, filepath.Join(gctscript.ScriptPath, r.ScriptName[:len(r.ScriptName)-4]))
-		if errExtract != nil {
-			log.Errorf(log.Global, "Failed to archive zip file %v", errExtract)
-			return &gctrpc.GenericResponse{Status: MsgStatusError, Data: errExtract.Error()}, nil
-		}
-		var failedFiles []string
-		for x := range files {
-			err = s.gctScriptManager.Validate(files[x])
-			if err != nil {
-				failedFiles = append(failedFiles, files[x])
-			}
-		}
-		if err := os.Remove(fPath); err != nil {
-			return nil, err
-		}
-		if len(failedFiles) > 0 {
-			err = os.RemoveAll(filepath.Join(gctscript.ScriptPath, r.ScriptName[:len(r.ScriptName)-4]))
-			if err != nil {
-				log.Errorf(log.GCTScriptMgr, "Failed to remove file %v (%v), manual deletion required", filepath.Base(fPath), err)
-			}
-			return &gctrpc.GenericResponse{Status: gctscript.ErrScriptFailedValidation, Data: strings.Join(failedFiles, ", ")}, nil
-		}
-	} else {
-		err = s.gctScriptManager.Validate(fPath)
-		if err != nil {
-			errRemove := os.Remove(fPath)
-			if errRemove != nil {
-				log.Errorf(log.GCTScriptMgr, "Failed to remove file %v, manual deletion required: %v", filepath.Base(fPath), errRemove)
-			}
-			return &gctrpc.GenericResponse{Status: gctscript.ErrScriptFailedValidation, Data: err.Error()}, nil
-		}
-	}
-
-	return &gctrpc.GenericResponse{
-		Status: MsgStatusOK,
-		Data:   fmt.Sprintf("script %s written", newFile.Name()),
-	}, nil
-}
-
-// GCTScriptReadScript read a script and return contents
-func (s *RPCServer) GCTScriptReadScript(_ context.Context, r *gctrpc.GCTScriptReadScriptRequest) (*gctrpc.GCTScriptQueryResponse, error) {
-	if !s.gctScriptManager.IsRunning() {
-		return &gctrpc.GCTScriptQueryResponse{Status: gctscript.ErrScriptingDisabled.Error()}, nil
-	}
-
-	filename := filepath.Join(gctscript.ScriptPath, r.Script.Name)
-	if !strings.HasPrefix(filename, filepath.Clean(gctscript.ScriptPath)+string(os.PathSeparator)) {
-		return nil, fmt.Errorf("%s: invalid file path", filename)
-	}
-	data, err := os.ReadFile(filename)
-	if err != nil {
-		return nil, err
-	}
-
-	return &gctrpc.GCTScriptQueryResponse{
-		Status: MsgStatusOK,
-		Script: &gctrpc.GCTScript{
-			Name: filepath.Base(filename),
-			Path: filepath.Dir(filename),
-		},
-		Data: string(data),
-	}, nil
-}
-
-// GCTScriptListAll lists all scripts inside the default script path
-func (s *RPCServer) GCTScriptListAll(context.Context, *gctrpc.GCTScriptListAllRequest) (*gctrpc.GCTScriptStatusResponse, error) {
-	if !s.gctScriptManager.IsRunning() {
-		return &gctrpc.GCTScriptStatusResponse{Status: gctscript.ErrScriptingDisabled.Error()}, nil
-	}
-
-	resp := &gctrpc.GCTScriptStatusResponse{}
-	err := filepath.Walk(gctscript.ScriptPath,
-		func(path string, _ os.FileInfo, err error) error {
-			if err != nil {
-				return err
-			}
-			if filepath.Ext(path) == common.GctExt {
-				resp.Scripts = append(resp.Scripts, &gctrpc.GCTScript{
-					Name: path,
-				})
-			}
-			return nil
-		})
-	if err != nil {
-		return nil, err
-	}
-
-	return resp, nil
-}
-
-// GCTScriptStopAll stops all running scripts
-func (s *RPCServer) GCTScriptStopAll(context.Context, *gctrpc.GCTScriptStopAllRequest) (*gctrpc.GenericResponse, error) {
-	if !s.gctScriptManager.IsRunning() {
-		return &gctrpc.GenericResponse{Status: gctscript.ErrScriptingDisabled.Error()}, nil
-	}
-
-	if err := s.gctScriptManager.ShutdownAll(); err != nil {
-		return &gctrpc.GenericResponse{Status: "error", Data: err.Error()}, nil //nolint:nilerr // error is returned in the generic response
-	}
-
-	return &gctrpc.GenericResponse{
-		Status: MsgStatusOK,
-		Data:   "all running scripts have been stopped",
-	}, nil
-}
-
-// GCTScriptAutoLoadToggle adds or removes an entry to the autoload list
-func (s *RPCServer) GCTScriptAutoLoadToggle(_ context.Context, r *gctrpc.GCTScriptAutoLoadRequest) (*gctrpc.GenericResponse, error) {
-	if !s.gctScriptManager.IsRunning() {
-		return &gctrpc.GenericResponse{Status: gctscript.ErrScriptingDisabled.Error()}, nil
-	}
-
-	if r.Status {
-		err := s.gctScriptManager.Autoload(r.Script, true)
-		if err != nil {
-			//nolint:nilerr // error is returned in the generic response
-			return &gctrpc.GenericResponse{Status: "error", Data: err.Error()}, nil
-		}
-		return &gctrpc.GenericResponse{Status: "success", Data: "script " + r.Script + " removed from autoload list"}, nil
-	}
-
-	if err := s.gctScriptManager.Autoload(r.Script, false); err != nil {
-		return &gctrpc.GenericResponse{Status: "error", Data: err.Error()}, nil //nolint:nilerr // error is returned in the generic response
-	}
-	return &gctrpc.GenericResponse{Status: "success", Data: "script " + r.Script + " added to autoload list"}, nil
 }
 
 // SetExchangeAsset enables or disables an exchanges asset type
@@ -2957,7 +2541,7 @@ func (s *RPCServer) WebsocketSetEnabled(ctx context.Context, r *gctrpc.Websocket
 
 	w, err := exch.GetWebsocket()
 	if err != nil {
-		return nil, fmt.Errorf("websocket not supported for exchange %s", r.Exchange)
+		return nil, fmt.Errorf("websocket not supported for exchange %s: %w", r.Exchange, err)
 	}
 
 	exchCfg, err := s.Config.GetExchangeConfig(r.Exchange)
@@ -2989,7 +2573,7 @@ func (s *RPCServer) WebsocketGetSubscriptions(_ context.Context, r *gctrpc.Webso
 
 	w, err := exch.GetWebsocket()
 	if err != nil {
-		return nil, fmt.Errorf("websocket not supported for exchange %s", r.Exchange)
+		return nil, fmt.Errorf("websocket not supported for exchange %s: %w", r.Exchange, err)
 	}
 
 	payload := new(gctrpc.WebsocketGetSubscriptionsResponse)
@@ -3020,7 +2604,7 @@ func (s *RPCServer) WebsocketSetProxy(ctx context.Context, r *gctrpc.WebsocketSe
 
 	w, err := exch.GetWebsocket()
 	if err != nil {
-		return nil, fmt.Errorf("websocket not supported for exchange %s", r.Exchange)
+		return nil, fmt.Errorf("websocket not supported for exchange %s: %w", r.Exchange, err)
 	}
 
 	if err := w.SetProxyAddress(context.WithoutCancel(ctx), r.Proxy); err != nil {
@@ -3028,7 +2612,7 @@ func (s *RPCServer) WebsocketSetProxy(ctx context.Context, r *gctrpc.WebsocketSe
 	}
 	return &gctrpc.GenericResponse{
 		Status: MsgStatusSuccess,
-		Data:   fmt.Sprintf("new proxy has been set [%s] for %s websocket connection", r.Exchange, r.Proxy),
+		Data:   fmt.Sprintf("new proxy has been set [%s] for %s websocket connection", r.Proxy, r.Exchange),
 	}, nil
 }
 
@@ -3041,7 +2625,7 @@ func (s *RPCServer) WebsocketSetURL(_ context.Context, r *gctrpc.WebsocketSetURL
 
 	w, err := exch.GetWebsocket()
 	if err != nil {
-		return nil, fmt.Errorf("websocket not supported for exchange %s", r.Exchange)
+		return nil, fmt.Errorf("websocket not supported for exchange %s: %w", r.Exchange, err)
 	}
 
 	if err := w.SetWebsocketURL(r.Url, false, true); err != nil {
@@ -3050,8 +2634,8 @@ func (s *RPCServer) WebsocketSetURL(_ context.Context, r *gctrpc.WebsocketSetURL
 	return &gctrpc.GenericResponse{
 		Status: MsgStatusSuccess,
 		Data: fmt.Sprintf("new URL has been set [%s] for %s websocket connection",
-			r.Exchange,
-			r.Url),
+			r.Url,
+			r.Exchange),
 	}, nil
 }
 
@@ -3201,19 +2785,7 @@ func (s *RPCServer) FindMissingSavedCandleIntervals(_ context.Context, r *gctrpc
 		return nil, errInvalidArguments
 	}
 
-	a, err := asset.New(r.AssetType)
-	if err != nil {
-		return nil, err
-	}
-
-	exch, err := s.GetExchangeByName(r.ExchangeName)
-	if err != nil {
-		return nil, err
-	}
-
-	p := currency.NewPairWithDelimiter(r.Pair.Base, r.Pair.Quote, r.Pair.Delimiter)
-
-	err = checkParams(r.ExchangeName, exch, a, p)
+	_, a, p, err := s.exchangeAssetPair(r.GetExchangeName(), r.GetAssetType(), r.GetPair())
 	if err != nil {
 		return nil, err
 	}
@@ -3227,6 +2799,9 @@ func (s *RPCServer) FindMissingSavedCandleIntervals(_ context.Context, r *gctrpc
 		return nil, fmt.Errorf("%w cannot parse end time %v", errInvalidTimes, err)
 	}
 	if err := common.StartEndTimeCheck(start, end); err != nil {
+		return nil, err
+	}
+	if err := checkIntervalCount(start, end, time.Duration(r.Interval), maxRequestIntervals); err != nil {
 		return nil, err
 	}
 	klineItem, err := kline.LoadFromDatabase(
@@ -3268,7 +2843,8 @@ func (s *RPCServer) FindMissingSavedCandleIntervals(_ context.Context, r *gctrpc
 	}
 
 	if len(resp.MissingPeriods) == 0 {
-		resp.Status = fmt.Sprintf("no missing candles found between %v and %v",
+		resp.Status = fmt.Sprintf(
+			"no missing candles found between %v and %v",
 			r.Start,
 			r.End,
 		)
@@ -3318,12 +2894,8 @@ func (s *RPCServer) FindMissingSavedTradeIntervals(_ context.Context, r *gctrpc.
 	}
 	start = start.Truncate(time.Hour)
 	end = end.Truncate(time.Hour)
-
-	intervalMap := make(map[int64]bool)
-	iterationTime := start
-	for iterationTime.Before(end) {
-		intervalMap[iterationTime.Unix()] = false
-		iterationTime = iterationTime.Add(time.Hour)
+	if err := checkIntervalCount(start, end, time.Hour, maxRequestIntervals); err != nil {
+		return nil, err
 	}
 
 	var trades []trade.Data
@@ -3366,7 +2938,8 @@ func (s *RPCServer) FindMissingSavedTradeIntervals(_ context.Context, r *gctrpc.
 	}
 
 	if len(resp.MissingPeriods) == 0 {
-		resp.Status = fmt.Sprintf("no missing periods found between %v and %v",
+		resp.Status = fmt.Sprintf(
+			"no missing periods found between %v and %v",
 			r.Start,
 			r.End,
 		)
@@ -3402,19 +2975,7 @@ func (s *RPCServer) GetHistoricTrades(r *gctrpc.GetSavedTradesRequest, stream gc
 		return errInvalidArguments
 	}
 
-	a, err := asset.New(r.AssetType)
-	if err != nil {
-		return err
-	}
-
-	exch, err := s.GetExchangeByName(r.Exchange)
-	if err != nil {
-		return err
-	}
-
-	cp := currency.NewPairWithDelimiter(r.Pair.Base, r.Pair.Quote, r.Pair.Delimiter)
-
-	err = checkParams(r.Exchange, exch, a, cp)
+	exch, a, cp, err := s.exchangeAssetPair(r.GetExchange(), r.GetAssetType(), r.GetPair())
 	if err != nil {
 		return err
 	}
@@ -3477,19 +3038,7 @@ func (s *RPCServer) GetRecentTrades(ctx context.Context, r *gctrpc.GetSavedTrade
 		return nil, errInvalidArguments
 	}
 
-	a, err := asset.New(r.AssetType)
-	if err != nil {
-		return nil, err
-	}
-
-	exch, err := s.GetExchangeByName(r.Exchange)
-	if err != nil {
-		return nil, err
-	}
-
-	cp := currency.NewPairWithDelimiter(r.Pair.Base, r.Pair.Quote, r.Pair.Delimiter)
-
-	err = checkParams(r.Exchange, exch, a, cp)
+	exch, a, cp, err := s.exchangeAssetPair(r.GetExchange(), r.GetAssetType(), r.GetPair())
 	if err != nil {
 		return nil, err
 	}
@@ -3518,6 +3067,26 @@ func (s *RPCServer) GetRecentTrades(ctx context.Context, r *gctrpc.GetSavedTrade
 	}
 
 	return resp, nil
+}
+
+// exchangeAssetPair resolves the exchange, asset type and pair a request names, and checks that they are enabled
+func (s *RPCServer) exchangeAssetPair(exchName, assetType string, pair *gctrpc.CurrencyPair) (exchange.IBotExchange, asset.Item, currency.Pair, error) {
+	if pair == nil {
+		return nil, asset.Empty, currency.EMPTYPAIR, errCurrencyPairUnset
+	}
+	a, err := asset.New(assetType)
+	if err != nil {
+		return nil, asset.Empty, currency.EMPTYPAIR, err
+	}
+	exch, err := s.GetExchangeByName(exchName)
+	if err != nil {
+		return nil, asset.Empty, currency.EMPTYPAIR, err
+	}
+	p := currency.NewPairWithDelimiter(pair.Base, pair.Quote, pair.Delimiter)
+	if err := checkParams(exchName, exch, a, p); err != nil {
+		return nil, asset.Empty, currency.EMPTYPAIR, err
+	}
+	return exch, a, p, nil
 }
 
 func checkParams(exchName string, e exchange.IBotExchange, a asset.Item, p currency.Pair) error {
@@ -3650,7 +3219,7 @@ func parseSingleEvents(ret *withdraw.Response) *gctrpc.WithdrawalEventsByExchang
 		Id: ret.ID.String(),
 		Exchange: &gctrpc.WithdrawalExchangeEvent{
 			Name:   ret.Exchange.Name,
-			Id:     ret.Exchange.Name,
+			Id:     ret.Exchange.ID,
 			Status: ret.Exchange.Status,
 		},
 		Request: &gctrpc.WithdrawalRequestEvent{
@@ -3712,6 +3281,9 @@ func (s *RPCServer) UpsertDataHistoryJob(_ context.Context, r *gctrpc.UpsertData
 		return nil, err
 	}
 
+	if r.Pair == nil {
+		return nil, errCurrencyPairUnset
+	}
 	p := currency.NewPairWithDelimiter(r.Pair.Base, r.Pair.Quote, r.Pair.Delimiter)
 
 	err = checkParams(r.Exchange, e, a, p)
@@ -3796,22 +3368,32 @@ func (s *RPCServer) GetDataHistoryJobDetails(_ context.Context, r *gctrpc.GetDat
 		if err != nil {
 			return nil, fmt.Errorf("%s %w", r.Id, err)
 		}
+		if r.FullDetails {
+			// Job results are only loaded by nickname, which another job can take over between the two reads
+			result, err = s.dataHistoryManager.GetByNickname(result.Nickname, true)
+			if err != nil {
+				return nil, fmt.Errorf("%s %w", r.Id, err)
+			}
+			if result.ID != id {
+				return nil, fmt.Errorf("%s %w", r.Id, errJobNotFound)
+			}
+		}
 	} else {
 		result, err = s.dataHistoryManager.GetByNickname(r.Nickname, r.FullDetails)
 		if err != nil {
 			return nil, fmt.Errorf("%s %w", r.Nickname, err)
 		}
-		if r.FullDetails {
-			for _, v := range result.Results {
-				for i := range v {
-					jobResults = append(jobResults, &gctrpc.DataHistoryJobResult{
-						StartDate: v[i].IntervalStartDate.Format(time.DateTime),
-						EndDate:   v[i].IntervalEndDate.Format(time.DateTime),
-						HasData:   v[i].Status == dataHistoryStatusComplete,
-						Message:   v[i].Result,
-						RunDate:   v[i].Date.Format(time.DateTime),
-					})
-				}
+	}
+	if r.FullDetails {
+		for _, v := range result.Results {
+			for i := range v {
+				jobResults = append(jobResults, &gctrpc.DataHistoryJobResult{
+					StartDate: v[i].IntervalStartDate.Format(time.DateTime),
+					EndDate:   v[i].IntervalEndDate.Format(time.DateTime),
+					HasData:   v[i].Status == dataHistoryStatusComplete,
+					Message:   v[i].Result,
+					RunDate:   v[i].Date.Format(time.DateTime),
+				})
 			}
 		}
 	}
@@ -4149,9 +3731,10 @@ func (s *RPCServer) buildFuturePosition(position *futures.Position, getFundingPa
 				CreationTime:  position.Orders[i].Date.Format(common.SimpleTimeFormatWithTimezone),
 				Status:        position.Orders[i].Status.String(),
 				Price:         position.Orders[i].Price,
-				Amount:        position.Orders[i].Cost,
+				Amount:        position.Orders[i].Amount,
 				OpenVolume:    position.Orders[i].RemainingAmount,
 				Fee:           position.Orders[i].Fee,
+				FeeCurrency:   position.Orders[i].FeeAsset.String(),
 				Cost:          position.Orders[i].Cost,
 			}
 			if !position.Orders[i].LastUpdated.IsZero() {
@@ -4181,7 +3764,7 @@ func (s *RPCServer) GetManagedPosition(_ context.Context, r *gctrpc.GetManagedPo
 	if r == nil {
 		return nil, fmt.Errorf("%w GetManagedPositionRequest", common.ErrNilPointer)
 	}
-	if err := futures.CheckFundingRatePrerequisites(r.GetFundingPayments, r.IncludePredictedRate, r.GetFundingPayments); err != nil {
+	if err := futures.CheckFundingRatePrerequisites(r.GetFundingPayments, r.IncludePredictedRate, r.IncludeFullFundingRates); err != nil {
 		return nil, err
 	}
 	if r.Pair == nil {
@@ -4234,7 +3817,7 @@ func (s *RPCServer) GetAllManagedPositions(_ context.Context, r *gctrpc.GetAllMa
 	if r == nil {
 		return nil, fmt.Errorf("%w GetAllManagedPositionsRequest", common.ErrNilPointer)
 	}
-	if err := futures.CheckFundingRatePrerequisites(r.GetFundingPayments, r.IncludePredictedRate, r.GetFundingPayments); err != nil {
+	if err := futures.CheckFundingRatePrerequisites(r.GetFundingPayments, r.IncludePredictedRate, r.IncludeFullFundingRates); err != nil {
 		return nil, err
 	}
 	positions, err := s.OrderManager.GetAllOpenFuturesPositions()
@@ -4413,6 +3996,9 @@ func (s *RPCServer) GetFuturesPositionsOrders(ctx context.Context, r *gctrpc.Get
 	if r.SyncWithOrderManager && !feat.FuturesCapabilities.OrderManagerPositionTracking {
 		return nil, fmt.Errorf("%w OrderManagerPositionTracking", common.ErrFunctionNotSupported)
 	}
+	if r.SyncWithOrderManager && s.OrderManager == nil {
+		return nil, fmt.Errorf("%w: order manager", ErrNilSubsystem)
+	}
 	if !exch.IsEnabled() {
 		return nil, fmt.Errorf("%s %w", r.Exchange, errExchangeNotEnabled)
 	}
@@ -4457,7 +4043,7 @@ func (s *RPCServer) GetFuturesPositionsOrders(ctx context.Context, r *gctrpc.Get
 		RespectOrderHistoryLimits: r.RespectOrderHistoryLimits,
 	})
 	if err != nil {
-		return nil, err
+		return nil, upstreamError{err}
 	}
 	response := &gctrpc.GetFuturesPositionsOrdersResponse{}
 	positions := make([]*gctrpc.FuturePosition, len(positionDetails))
@@ -4492,6 +4078,7 @@ func (s *RPCServer) GetFuturesPositionsOrders(ctx context.Context, r *gctrpc.Get
 				Amount:         positionDetails[i].Orders[j].Amount,
 				OpenVolume:     positionDetails[i].Orders[j].RemainingAmount,
 				Fee:            positionDetails[i].Orders[j].Fee,
+				FeeCurrency:    positionDetails[i].Orders[j].FeeAsset.String(),
 				Cost:           positionDetails[i].Orders[j].Cost,
 				ContractAmount: positionDetails[i].Orders[j].ContractAmount,
 			}
@@ -4505,7 +4092,7 @@ func (s *RPCServer) GetFuturesPositionsOrders(ctx context.Context, r *gctrpc.Get
 	if r.SyncWithOrderManager {
 		for i := range positionDetails {
 			if err := s.OrderManager.processFuturesPositions(ctx, exch, &positionDetails[i]); err != nil {
-				return nil, err
+				return nil, upstreamError{err}
 			}
 		}
 	}
@@ -4551,6 +4138,9 @@ func (s *RPCServer) GetFundingRates(ctx context.Context, r *gctrpc.GetFundingRat
 		return nil, err
 	}
 
+	if r.Pair == nil {
+		return nil, errCurrencyPairUnset
+	}
 	cp, err := exch.MatchSymbolWithAvailablePairs(r.Pair.Base+r.Pair.Quote, a, false)
 	if err != nil {
 		return nil, err
@@ -4649,6 +4239,9 @@ func (s *RPCServer) GetLatestFundingRate(ctx context.Context, r *gctrpc.GetLates
 		return nil, fmt.Errorf("%s %w", a, futures.ErrNotFuturesAsset)
 	}
 
+	if r.Pair == nil {
+		return nil, errCurrencyPairUnset
+	}
 	cp, err := exch.MatchSymbolWithAvailablePairs(r.Pair.Base+r.Pair.Quote, a, false)
 	if err != nil {
 		return nil, err
@@ -4930,11 +4523,17 @@ func (s *RPCServer) GetTechnicalAnalysis(ctx context.Context, r *gctrpc.GetTechn
 		return nil, err
 	}
 
+	if r.Pair == nil {
+		return nil, errCurrencyPairUnset
+	}
 	pair, err := currency.NewPairFromStrings(r.Pair.Base, r.Pair.Quote)
 	if err != nil {
 		return nil, err
 	}
 
+	if err := checkIntervalCount(r.Start.AsTime(), r.End.AsTime(), time.Duration(r.Interval), maxRequestIntervals); err != nil {
+		return nil, err
+	}
 	klines, err := exch.GetHistoricCandlesExtended(ctx, pair,
 		as,
 		kline.Interval(r.Interval),
@@ -4996,8 +4595,9 @@ func (s *RPCServer) GetTechnicalAnalysis(ctx context.Context, r *gctrpc.GetTechn
 			}
 		}
 
-		if r.OtherPair.String() == "" {
-			return nil, errors.New("other pair is empty, to compare this must be specified")
+		// A margin funding instrument, such as Bitfinex's, has a base currency and no quote
+		if r.OtherPair.GetBase() == "" && r.OtherPair.GetQuote() == "" {
+			return nil, errOtherPairUnset
 		}
 
 		var otherPair currency.Pair
@@ -5267,6 +4867,9 @@ func (s *RPCServer) GetOrderbookMovement(_ context.Context, r *gctrpc.GetOrderbo
 		return nil, err
 	}
 
+	if r.Pair == nil {
+		return nil, errCurrencyPairUnset
+	}
 	pair, err := currency.NewPairFromStrings(r.Pair.Base, r.Pair.Quote)
 	if err != nil {
 		return nil, err
@@ -5344,6 +4947,9 @@ func (s *RPCServer) GetOrderbookAmountByNominal(_ context.Context, r *gctrpc.Get
 		return nil, err
 	}
 
+	if r.Pair == nil {
+		return nil, errCurrencyPairUnset
+	}
 	pair, err := currency.NewPairFromStrings(r.Pair.Base, r.Pair.Quote)
 	if err != nil {
 		return nil, err
@@ -5417,6 +5023,9 @@ func (s *RPCServer) GetOrderbookAmountByImpact(_ context.Context, r *gctrpc.GetO
 		return nil, err
 	}
 
+	if r.Pair == nil {
+		return nil, errCurrencyPairUnset
+	}
 	pair, err := currency.NewPairFromStrings(r.Pair.Base, r.Pair.Quote)
 	if err != nil {
 		return nil, err
@@ -5799,6 +5408,9 @@ func (s *RPCServer) GetOpenInterest(ctx context.Context, r *gctrpc.GetOpenIntere
 	}
 	keys := make([]key.PairAsset, len(r.Data))
 	for i := range r.Data {
+		if r.Data[i].GetPair().GetBase() == "" || r.Data[i].GetPair().GetQuote() == "" {
+			return nil, fmt.Errorf("%w: open interest data %d", currency.ErrCurrencyPairEmpty, i)
+		}
 		var a asset.Item
 		a, err = asset.New(r.Data[i].Asset)
 		if err != nil {
@@ -5819,8 +5431,8 @@ func (s *RPCServer) GetOpenInterest(ctx context.Context, r *gctrpc.GetOpenIntere
 		resp[i] = &gctrpc.OpenInterestDataResponse{
 			Exchange: openInterest[i].Key.Exchange,
 			Pair: &gctrpc.CurrencyPair{
-				Base:  openInterest[i].Key.Base.String(),
-				Quote: openInterest[i].Key.Quote.String(),
+				Base:  openInterest[i].Key.Base.Currency().String(),
+				Quote: openInterest[i].Key.Quote.Currency().String(),
 			},
 			Asset:        openInterest[i].Key.Asset.String(),
 			OpenInterest: openInterest[i].OpenInterest,
