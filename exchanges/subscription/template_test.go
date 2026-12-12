@@ -26,7 +26,7 @@ func TestExpandTemplates(t *testing.T) {
 		{Channel: "expand-assets", Asset: asset.All, Interval: kline.FifteenMin},
 		{Channel: "expand-pairs", Asset: asset.All, Levels: 1},
 		{Channel: "expand-pairs", Asset: asset.Spot, Levels: 2},
-		{Channel: "single-channel", QualifiedChannel: "just one sub already processed"},
+
 		{Channel: "update-asset-pairs", Asset: asset.All},
 		{Channel: "expand-pairs", Asset: asset.Spot, Pairs: e.pairs[asset.Spot][0:2], Levels: 3},
 		{Channel: "batching", Asset: asset.Spot},
@@ -46,7 +46,7 @@ func TestExpandTemplates(t *testing.T) {
 		{Channel: "single-channel", QualifiedChannel: "single-channel"},
 		{Channel: "expand-assets", QualifiedChannel: "spot-expand-assets@15m", Asset: asset.Spot, Pairs: e.pairs[asset.Spot], Interval: kline.FifteenMin},
 		{Channel: "expand-assets", QualifiedChannel: "future-expand-assets@15m", Asset: asset.Futures, Pairs: e.pairs[asset.Futures], Interval: kline.FifteenMin},
-		{Channel: "single-channel", QualifiedChannel: "just one sub already processed"},
+
 		{Channel: "update-asset-pairs", QualifiedChannel: "spot-btcusdt-update-asset-pairs", Asset: asset.Spot, Pairs: currency.Pairs{btcusdtPair}},
 		{Channel: "expand-pairs", QualifiedChannel: "spot-USDTBTC-expand-pairs@3", Asset: asset.Spot, Pairs: e.pairs[asset.Spot][1:2], Levels: 3},
 		{Channel: "expand-pairs", QualifiedChannel: "spot-USDCETH-expand-pairs@3", Asset: asset.Spot, Pairs: e.pairs[asset.Spot][:1], Levels: 3},
@@ -213,58 +213,10 @@ func TestExpandTemplatesOwnership(t *testing.T) {
 		qualified := &Subscription{Channel: "single-channel", QualifiedChannel: "already qualified"}
 		unexpanded := &Subscription{Channel: "single-channel"}
 
-		got, err := List{qualified, unexpanded}.ExpandTemplates(e)
-		require.NoError(t, err, "ExpandTemplates must not error")
-		require.Len(t, got, 2, "Must get both subscriptions back")
-		assert.NotSame(t, qualified, got[0], "Should not return the qualified input subscription")
-		assert.NotSame(t, unexpanded, got[1], "Should not return the unexpanded input subscription")
-
-		got[0].Channel, got[0].QualifiedChannel = "changed", "changed"
-		got[1].Channel = "changed"
-		assert.Equal(t, "single-channel", qualified.Channel, "Modifying the result should not change the qualified input")
-		assert.Equal(t, "already qualified", qualified.QualifiedChannel, "Modifying the result should not change the qualified input")
-		assert.Equal(t, "single-channel", unexpanded.Channel, "Modifying the result should not change the unexpanded input")
-	})
-
-	t.Run("MixedKeys", func(t *testing.T) {
-		t.Parallel()
-		custom := &Subscription{Channel: "single-channel", QualifiedChannel: "custom keyed", Key: "custom-key"}
-		pointerKeyed := &Subscription{Channel: "single-channel", QualifiedChannel: "pointer keyed"}
-		pointerKey := &ExactKey{pointerKeyed}
-		pointerKeyed.SetKey(pointerKey)
-		valueKeyed := &Subscription{Channel: "single-channel", QualifiedChannel: "value keyed"}
-		valueKeyed.SetKey(ChannelKey{valueKeyed})
-		otherKeyed := &Subscription{Channel: "single-channel", QualifiedChannel: "other keyed"}
-		otherKey := &ExactKey{otherKeyed.Clone()}
-		otherKeyed.SetKey(otherKey)
-
-		got, err := List{custom, pointerKeyed, valueKeyed, otherKeyed, {Channel: "single-channel"}}.ExpandTemplates(e)
-		require.NoError(t, err, "ExpandTemplates must not error")
-		require.Len(t, got, 5, "Must get every subscription back")
-		assert.Equal(t, "custom-key", got[0].Key, "Should keep a custom key")
-		if key, ok := got[1].Key.(*ExactKey); assert.True(t, ok, "Should keep a pointer key's type") {
-			assert.Same(t, got[1], key.Subscription, "Pointer key should reference the returned subscription")
-		}
-		if key, ok := got[2].Key.(ChannelKey); assert.True(t, ok, "Should keep a value key's type") {
-			assert.Same(t, got[2], key.Subscription, "Value key should reference the returned subscription")
-		}
-		assert.Same(t, otherKey, got[3].Key, "Should carry over a key for another subscription untouched")
-		assert.Same(t, pointerKey, pointerKeyed.Key, "Should leave the input key in place")
-		assert.Same(t, pointerKeyed, pointerKey.Subscription, "Should leave the input key referencing the input")
-	})
-
-	t.Run("CustomKey", func(t *testing.T) {
-		t.Parallel()
-		in := &Subscription{Channel: OrderbookChannel, QualifiedChannel: "orderbook:BTCUSDT", Key: "custom-key"}
-		st := NewStore()
-		require.NoError(t, st.Add(in), "Add must not error")
-
-		got, err := List{in}.ExpandTemplates(e)
-		require.NoError(t, err, "ExpandTemplates must not error")
-		require.Len(t, got, 1, "Must get one subscription back")
-		assert.Equal(t, "custom-key", got[0].Key, "Should keep a custom key so the subscription stays reconcilable")
-		assert.Same(t, in, st.Get(got[0]), "Should find the store entry through the returned subscription")
-		assert.NoError(t, st.Remove(got[0]), "Should remove the store entry through the returned subscription")
+		_, err := List{qualified, unexpanded}.ExpandTemplates(e)
+		require.ErrorIs(t, err, ErrMixedExpansion, "ExpandTemplates must reject a mixed list")
+		assert.Equal(t, "single-channel", unexpanded.Channel, "A rejected mixed list must not mutate its entries")
+		assert.Equal(t, "already qualified", qualified.QualifiedChannel, "A rejected mixed list must not mutate its entries")
 	})
 
 	t.Run("DefaultKey", func(t *testing.T) {
@@ -388,4 +340,31 @@ func TestExpandTemplatesIfNeeded(t *testing.T) {
 		assert.Equal(t, "custom-key", qualified.Key, "Should leave the key of a qualified subscription alone")
 		assert.Equal(t, SubscribedState, qualified.State(), "Should leave the state of a qualified subscription alone")
 	})
+}
+
+func TestIsExpanded(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name string
+		list List
+		want bool
+		err  error
+	}{
+		{name: "empty", list: List{}, want: true},
+		{name: "unexpanded", list: List{{Channel: "a"}, {Channel: "b"}}},
+		{name: "expanded", list: List{{Channel: "a", QualifiedChannel: "a"}, {Channel: "b", QualifiedChannel: "b"}}, want: true},
+		{name: "mixed", list: List{{Channel: "a"}, {Channel: "b", QualifiedChannel: "b"}}, err: ErrMixedExpansion},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := tc.list.IsExpanded()
+			if tc.err != nil {
+				require.ErrorIs(t, err, tc.err, "IsExpanded must report the mixed list")
+			} else {
+				require.NoError(t, err, "IsExpanded must not error")
+			}
+			assert.Equal(t, tc.want, got, "IsExpanded result should match")
+		})
+	}
 }

@@ -25,6 +25,8 @@ var (
 	errTooManyBatchSizePerAsset = errors.New("more than one BatchSize directive inside an AssetSeparator")
 	errNoTemplateContent        = errors.New("subscription template did not generate content")
 	errInvalidTemplate          = errors.New("GetSubscriptionTemplate did not return a template")
+	// ErrMixedExpansion reports a list which mixes expanded and unexpanded subscriptions
+	ErrMixedExpansion = errors.New("subscription list mixes expanded and unexpanded entries")
 )
 
 type tplCtx struct {
@@ -33,6 +35,32 @@ type tplCtx struct {
 	PairSeparator  string
 	AssetSeparator string
 	BatchSize      string
+}
+
+// IsExpanded reports whether every subscription in the list has already been expanded.
+// It returns true for an empty list, false when no entry is expanded, and ErrMixedExpansion
+// when the list mixes the two, since a mixed list has no unambiguous expansion stage.
+func (l List) IsExpanded() (bool, error) {
+	if len(l) == 0 {
+		return true, nil
+	}
+	expanded := 0
+	for _, s := range l {
+		if s == nil {
+			return false, fmt.Errorf("%w: list contains a nil subscription", common.ErrNilPointer)
+		}
+		if s.QualifiedChannel != "" {
+			expanded++
+		}
+	}
+	switch expanded {
+	case 0:
+		return false, nil
+	case len(l):
+		return true, nil
+	default:
+		return false, ErrMixedExpansion
+	}
 }
 
 // ExpandTemplates returns a list of Subscriptions with Template expanded
@@ -48,7 +76,11 @@ type tplCtx struct {
 // expanded entries are new and unkeyed. Keys are opaque handles and are not deep copied; values
 // nested inside Params remain shared with the input Subscription
 func (l List) ExpandTemplates(e IExchange) (List, error) {
-	if !slices.ContainsFunc(l, func(s *Subscription) bool { return s.QualifiedChannel == "" }) {
+	expanded, err := l.IsExpanded()
+	if err != nil {
+		return nil, err
+	}
+	if expanded {
 		// Empty list, or already processed
 		return l.cloneWithKeys(), nil
 	}
@@ -105,7 +137,11 @@ func (l List) ExpandTemplates(e IExchange) (List, error) {
 // while leaving direct callers, which subscribe with unqualified lists, unchanged.
 // See #2372
 func (l List) ExpandTemplatesIfNeeded(e IExchange) (List, error) {
-	if !slices.ContainsFunc(l, func(s *Subscription) bool { return s.QualifiedChannel == "" }) {
+	expanded, err := l.IsExpanded()
+	if err != nil {
+		return nil, err
+	}
+	if expanded {
 		return l, nil
 	}
 	return l.ExpandTemplates(e)
