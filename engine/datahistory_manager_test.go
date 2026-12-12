@@ -2445,10 +2445,9 @@ func TestConvertCandleData(t *testing.T) {
 			name:        "source candles without volume",
 			source:      append(minutes(0, 5*time.Minute, 1, 0), minutes(5*time.Minute, 10*time.Minute, 1337, 1337)...),
 			end:         10 * time.Minute,
-			wantStatus:  dataHistoryStatusFailed,
-			wantResult:  "missing 1 of 2 converted candles",
-			wantSaves:   [][]time.Time{{start.Add(5 * time.Minute)}},
-			wantTargets: map[time.Duration]ohlcv{5 * time.Minute: {1337, 1337, 1337, 1337, 6685}},
+			wantStatus:  dataHistoryStatusComplete,
+			wantSaves:   [][]time.Time{{start, start.Add(5 * time.Minute)}},
+			wantTargets: map[time.Duration]ohlcv{0: {1, 1, 1, 1, 0}, 5 * time.Minute: {1337, 1337, 1337, 1337, 6685}},
 		},
 		{
 			name:        "source candles starting after the batch start",
@@ -2507,7 +2506,7 @@ func TestConvertCandleData(t *testing.T) {
 		},
 		{
 			name:        "interval without a converted candle between two with",
-			source:      append(append(minutes(0, 5*time.Minute, 1337, 1337), minutes(5*time.Minute, 10*time.Minute, 1, 0)...), minutes(10*time.Minute, 15*time.Minute, 1337, 1337)...),
+			source:      append(append(minutes(0, 5*time.Minute, 1337, 1337), minutes(5*time.Minute, 10*time.Minute, 0, 0)...), minutes(10*time.Minute, 15*time.Minute, 1337, 1337)...),
 			existing:    []kline.Candle{candleAt(5*time.Minute, 777, 777)},
 			overwrite:   true,
 			end:         15 * time.Minute,
@@ -2536,7 +2535,7 @@ func TestConvertCandleData(t *testing.T) {
 		},
 		{
 			name:        "no converted candles",
-			source:      minutes(0, 10*time.Minute, 1, 0),
+			source:      minutes(0, 10*time.Minute, 0, 0),
 			end:         10 * time.Minute,
 			wantStatus:  dataHistoryStatusFailed,
 			wantResult:  "missing 2 of 2 converted candles",
