@@ -191,7 +191,7 @@ func (e *Exchange) GetSubscriptionTemplate(_ *subscription.Subscription) (*templ
 // Subscribe sends a websocket message to receive data from the channel
 func (e *Exchange) Subscribe(subs subscription.List) error {
 	ctx := context.TODO()
-	subs, errs := subs.ExpandTemplates(e)
+	subs, errs := subs.ExpandTemplatesIfNeeded(e)
 	return common.AppendError(errs, e.ParallelChanOp(ctx, subs, func(ctx context.Context, l subscription.List) error {
 		conn, err := e.getWebsocketConnection(l[0])
 		if err != nil {
@@ -204,7 +204,7 @@ func (e *Exchange) Subscribe(subs subscription.List) error {
 // Unsubscribe sends a websocket message to stop receiving data from the channel
 func (e *Exchange) Unsubscribe(subs subscription.List) error {
 	ctx := context.TODO()
-	subs, errs := subs.ExpandTemplates(e)
+	subs, errs := subs.ExpandTemplatesIfNeeded(e)
 	return common.AppendError(errs, e.ParallelChanOp(ctx, subs, func(ctx context.Context, l subscription.List) error {
 		conn, err := e.getWebsocketConnection(l[0])
 		if err != nil {
@@ -489,7 +489,7 @@ func (e *Exchange) getWebsocketConnection(sub *subscription.Subscription) (webso
 
 // subscribeConnection subscribes through the connection selected by the websocket manager.
 func (e *Exchange) subscribeConnection(ctx context.Context, conn websocket.Connection, subs subscription.List) error {
-	subs, errs := subs.ExpandTemplates(e)
+	subs, errs := subs.ExpandTemplatesIfNeeded(e)
 	return common.AppendError(errs, e.ParallelChanOp(ctx, subs, func(ctx context.Context, batch subscription.List) error {
 		return e.manageSubs(ctx, conn, wsSubOp, batch)
 	}, 1))
@@ -497,7 +497,7 @@ func (e *Exchange) subscribeConnection(ctx context.Context, conn websocket.Conne
 
 // unsubscribeConnection unsubscribes through the connection selected by the websocket manager.
 func (e *Exchange) unsubscribeConnection(ctx context.Context, conn websocket.Connection, subs subscription.List) error {
-	subs, errs := subs.ExpandTemplates(e)
+	subs, errs := subs.ExpandTemplatesIfNeeded(e)
 	return common.AppendError(errs, e.ParallelChanOp(ctx, subs, func(ctx context.Context, batch subscription.List) error {
 		return e.manageSubs(ctx, conn, wsUnsubOp, batch)
 	}, 1))
