@@ -50,6 +50,7 @@ var (
 	errReadMessageErrorsNil                 = errors.New("read message errors is nil")
 	errWebsocketSubscriptionsGeneratorUnset = errors.New("websocket subscriptions generator function needs to be set")
 	errInvalidMaxSubscriptions              = errors.New("max subscriptions cannot be less than 0")
+	errMaxSubscriptionsNeedsMultiConnection = errors.New("connection max subscriptions requires multi-connection management")
 	errSameProxyAddress                     = errors.New("cannot set proxy address to the same address")
 	errNoConnectFunc                        = errors.New("websocket connect func not set")
 	errAlreadyConnected                     = errors.New("websocket already connected")
@@ -63,6 +64,7 @@ var (
 	errCannotObtainOutboundConnection       = errors.New("cannot obtain outbound connection")
 	errMessageFilterNotComparable           = errors.New("message filter is not comparable")
 	errFailedToAuthenticate                 = errors.New("failed to authenticate")
+	errTrafficTimeout                       = errors.New("traffic timeout")
 )
 
 // Websocket functionality list and state consts
@@ -96,6 +98,7 @@ type Manager struct {
 	features                      *protocol.Features
 	m                             sync.Mutex
 	connectionManagerMu           sync.RWMutex
+	downSince                     time.Time
 	connections                   map[Connection]*websocket
 	subscriptions                 *subscription.Store
 	connector                     func() error
@@ -103,7 +106,7 @@ type Manager struct {
 	rateLimitDefinitions          request.RateLimitDefinitions // rate limiters shared between Websocket and REST connections
 	Subscriber                    func(subscription.List) error
 	Unsubscriber                  func(subscription.List) error
-	GenerateSubs                  func() (subscription.List, error)
+	GenerateSubs                  func(context.Context) (subscription.List, error)
 	useMultiConnectionManagement  bool
 	DataHandler                   *stream.Relay
 	Match                         *Match
@@ -143,7 +146,7 @@ type ManagerSetup struct {
 	PreConnect            func(context.Context)
 	Subscriber            func(subscription.List) error
 	Unsubscriber          func(subscription.List) error
-	GenerateSubscriptions func() (subscription.List, error)
+	GenerateSubscriptions func(context.Context) (subscription.List, error)
 	// ExpandSubscriptions converts a generated subscription list into an ExpandedList at the manager
 	// boundary. Exchanges which return configuration templates from GenerateSubscriptions must set
 	// this (for example func(l) { return l.Expand(e) }); when nil the generated list is expected to be
@@ -176,6 +179,7 @@ type websocket struct {
 	setup         *ConnectionSetup
 	subscriptions *subscription.Store
 	connections   []Connection
+	downSince     time.Time
 }
 
 var globalReporter Reporter
@@ -186,10 +190,22 @@ func SetupGlobalReporter(r Reporter) {
 	globalReporter = r
 }
 
+// ManagerOption configures a Manager that NewManager creates
+type ManagerOption func(*Manager)
+
+// WithDataHandlerCapacity gives the new Manager a DataHandler of the capacity given in place of the default one, so a
+// caller wanting another capacity does not allocate and discard the default; zero keeps the default
+func WithDataHandlerCapacity(capacity uint) ManagerOption {
+	return func(m *Manager) {
+		if capacity > 0 {
+			m.DataHandler = stream.NewRelay(capacity)
+		}
+	}
+}
+
 // NewManager initialises the websocket struct
-func NewManager() *Manager {
-	return &Manager{
-		DataHandler:  stream.NewRelay(jobBuffer),
+func NewManager(opts ...ManagerOption) *Manager {
+	m := &Manager{
 		ShutdownC:    make(chan struct{}),
 		TrafficAlert: make(chan struct{}, 1),
 		// ReadMessageErrors is buffered for an edge case when `Connect` fails
@@ -203,6 +219,13 @@ func NewManager() *Manager {
 		Orderbook:         orderbookmanager.Orderbook{},
 		connections:       make(map[Connection]*websocket),
 	}
+	for _, opt := range opts {
+		opt(m)
+	}
+	if m.DataHandler == nil {
+		m.DataHandler = stream.NewRelay(jobBuffer)
+	}
+	return m
 }
 
 // Setup sets main variables for websocket connection
@@ -368,19 +391,26 @@ func (m *Manager) SetupNewConnection(c *ConnectionSetup) error {
 		if c.MessageFilter != nil && !reflect.TypeOf(c.MessageFilter).Comparable() {
 			return errMessageFilterNotComparable
 		}
+		if c.MaxSubscriptions < 0 {
+			return fmt.Errorf("%w: %w", errConnSetup, errInvalidMaxSubscriptions)
+		}
 
 		m.connectionManagerMu.Lock()
 		defer m.connectionManagerMu.Unlock()
 		for x := range m.connectionManager {
 			// Below allows for multiple connections to the same URL with different outbound request signatures. This
-			// allows for easier determination of inbound and outbound messages. e.g. Gateio cross_margin, margin on
-			// a spot connection.
+			// allows for easier determination of inbound and outbound messages. e.g. MEXC's public and private spot
+			// connections.
 			if m.connectionManager[x].setup.URL == c.URL && c.MessageFilter == m.connectionManager[x].setup.MessageFilter {
 				return fmt.Errorf("%w: %w", errConnSetup, errDuplicateConnectionSetup)
 			}
 		}
 		m.connectionManager = append(m.connectionManager, &websocket{setup: c, subscriptions: subscription.NewStore()})
 		return nil
+	}
+
+	if c.MaxSubscriptions > 0 {
+		return fmt.Errorf("%w: %w", errConnSetup, errMaxSubscriptionsNeedsMultiConnection)
 	}
 
 	if c.Authenticated {
@@ -461,7 +491,11 @@ func (m *Manager) trackConnection(conn Connection, ws *websocket) {
 }
 
 // Connect initiates a websocket connection by using a package defined connection
-// function
+// function. Once running, the connection monitor retries a disconnected websocket while it is enabled, so callers
+// should not retry it themselves. It is not started when there is nothing to connect (no connector in single
+// connection mode, no connection setups in multi connection mode) or when a multi connection attempt leaves the
+// websocket disconnected after ctx has ended. The monitor reuses the ctx of the attempt that started it for every
+// retry and reconnection, even after it ends, so pass a ctx that stays live for as long as the websocket is wanted.
 func (m *Manager) Connect(ctx context.Context) error {
 	if m.IsEnabled() && !m.IsConnecting() && !m.IsConnected() && m.preConnect != nil {
 		m.preConnect(ctx)
@@ -493,6 +527,16 @@ func (m *Manager) connect(ctx context.Context) error {
 		if m.connector == nil {
 			return fmt.Errorf("%v %w", m.exchangeName, errNoConnectFunc)
 		}
+
+		// Started once this attempt has finished, whatever its outcome, so that a failed initial connection is retried
+		// without the monitor acting on a connection that is still being set up.
+		defer func() {
+			if m.connectionMonitorRunning.CompareAndSwap(false, true) {
+				// This oversees all connections and does not need to be part of wait group management.
+				go m.monitorFrame(ctx, nil, m.monitorConnection)
+			}
+		}()
+
 		err := m.connector()
 		if err != nil {
 			// The connector may have dialled and started readers before failing. Release them so the next attempt does
@@ -504,16 +548,14 @@ func (m *Manager) connect(ctx context.Context) error {
 			return fmt.Errorf("%v Error connecting %w", m.exchangeName, err)
 		}
 		m.setState(connectedState)
+		defer func() {
+			// Must reportConnectionRestored before starting monitorTraffic to avoid a new connection loss race
+			m.reportConnectionRestored(ctx)
+			m.Wg.Add(1)
+			go m.monitorFrame(ctx, &m.Wg, m.monitorTraffic)
+		}()
 
-		m.Wg.Add(1)
-		go m.monitorFrame(ctx, &m.Wg, m.monitorTraffic)
-
-		if m.connectionMonitorRunning.CompareAndSwap(false, true) {
-			// This oversees all connections and does not need to be part of wait group management.
-			go m.monitorFrame(ctx, nil, m.monitorConnection)
-		}
-
-		subs, err := m.GenerateSubs() // regenerate state on new connection
+		subs, err := m.GenerateSubs(ctx) // regenerate state on new connection
 		if err != nil {
 			return fmt.Errorf("%s websocket: %w", m.exchangeName, common.AppendError(ErrSubscriptionFailure, err))
 		}
@@ -540,6 +582,16 @@ func (m *Manager) connect(ctx context.Context) error {
 		return fmt.Errorf("cannot connect: %w", errNoPendingConnections)
 	}
 
+	// Started once this attempt has finished, so that a failed initial connection is retried without the monitor acting
+	// on connections that are still being set up, unless the attempt failed after its context ended: every retry would
+	// dial with that context.
+	defer func() {
+		if (m.IsConnected() || ctx.Err() == nil) && m.connectionMonitorRunning.CompareAndSwap(false, true) {
+			// This oversees all connections and does not need to be part of wait group management.
+			go m.monitorFrame(ctx, nil, m.monitorConnection)
+		}
+	}()
+
 	// multiConnectFatalError is a fatal error that will cause all connections to
 	// be shutdown and the websocket to be disconnected.
 	var multiConnectFatalError error
@@ -557,7 +609,7 @@ func (m *Manager) connect(ctx context.Context) error {
 			}
 
 			var err error
-			subs, err = ws.setup.GenerateSubscriptions() // regenerate state on new connection
+			subs, err = ws.setup.GenerateSubscriptions(ctx) // regenerate state on new connection
 			if err == nil {
 				var expanded subscription.ExpandedList
 				if expanded, err = m.toExpandedSubscriptions(subs, ws.setup.ExpandSubscriptions); err == nil {
@@ -623,7 +675,7 @@ func (m *Manager) connect(ctx context.Context) error {
 			continue
 		}
 
-		for _, batchCandidates := range common.Batch(remainingSubs, m.MaxSubscriptionsPerConnection) {
+		for _, batchCandidates := range common.Batch(remainingSubs, m.maxSubscriptions(ws)) {
 			batchRemainingSubs, err := m.absorbTrackableSubscriptionsAndValidate(ctx, ws, batchCandidates)
 			if err != nil {
 				subscriptionError = common.AppendError(subscriptionError, fmt.Errorf("subscription error on [conn:%d] [URL:%s]: %w ", i+1, ws.setup.URL, err))
@@ -687,19 +739,99 @@ func (m *Manager) connect(ctx context.Context) error {
 	m.Wg.Add(1)
 	go m.monitorFrame(ctx, &m.Wg, m.monitorTraffic)
 
-	if m.connectionMonitorRunning.CompareAndSwap(false, true) {
-		// This oversees all connections and does not need to be part of wait group management.
-		go m.monitorFrame(ctx, nil, m.monitorConnection)
-	}
+	m.reportConnectionsRestored(ctx)
 
 	return subscriptionError
+}
+
+// reportConnectionsLost marks every setup that has connections down.
+// Informs DataHandler consumers of the outage.
+func (m *Manager) reportConnectionsLost(ctx context.Context, reason error) {
+	var reports []ConnectionLost
+	now := time.Now()
+	m.connectionManagerMu.Lock()
+	if m.useMultiConnectionManagement {
+		for _, ws := range m.connectionManager {
+			if ws == nil || ws.setup == nil || len(ws.connections) == 0 || !ws.downSince.IsZero() {
+				continue
+			}
+			ws.downSince = now
+			reports = append(reports, ConnectionLost{
+				URL:           ws.setup.URL,
+				MessageFilter: ws.setup.MessageFilter,
+				Subscriptions: ws.subscriptions.List(),
+				Err:           reason,
+			})
+		}
+	} else if m.downSince.IsZero() {
+		m.downSince = now
+		reports = append(reports, ConnectionLost{
+			URL:           m.defaultURL,
+			Subscriptions: m.subscriptions.List(),
+			Err:           reason,
+		})
+	}
+	m.connectionManagerMu.Unlock()
+
+	for _, report := range reports {
+		if err := m.DataHandler.Send(ctx, report); err != nil {
+			log.Errorf(log.WebsocketMgr, "%v websocket: reporting connection down: %s", m.exchangeName, err)
+		}
+	}
+}
+
+// reportConnectionsRestored reports every lost setup that has connections again.
+// Informs DataHandler consumers of the restoration.
+func (m *Manager) reportConnectionsRestored(ctx context.Context) {
+	now := time.Now()
+	var reports []ConnectionRestored
+	m.connectionManagerMu.Lock()
+	for _, ws := range m.connectionManager {
+		if ws == nil || ws.setup == nil || ws.downSince.IsZero() || len(ws.connections) == 0 {
+			continue
+		}
+		reports = append(reports, ConnectionRestored{
+			URL:           ws.setup.URL,
+			MessageFilter: ws.setup.MessageFilter,
+			Subscriptions: ws.subscriptions.List(),
+			Downtime:      now.Sub(ws.downSince),
+		})
+		ws.downSince = time.Time{}
+	}
+	m.connectionManagerMu.Unlock()
+	for _, report := range reports {
+		if err := m.DataHandler.Send(ctx, report); err != nil {
+			log.Errorf(log.WebsocketMgr, "%v websocket: reporting connection up: %s", m.exchangeName, err)
+		}
+	}
+}
+
+// reportConnectionRestored reports the single-connection websocket restored.
+// Informs DataHandler consumers of the restoration.
+func (m *Manager) reportConnectionRestored(ctx context.Context) {
+	m.connectionManagerMu.Lock()
+	if m.downSince.IsZero() {
+		m.connectionManagerMu.Unlock()
+		return
+	}
+	downSince := m.downSince
+	m.downSince = time.Time{}
+	m.connectionManagerMu.Unlock()
+	report := ConnectionRestored{
+		URL:           m.defaultURL,
+		Subscriptions: m.subscriptions.List(),
+		Downtime:      time.Since(downSince),
+	}
+	if err := m.DataHandler.Send(ctx, report); err != nil {
+		log.Errorf(log.WebsocketMgr, "%v websocket: reporting connection up: %s", m.exchangeName, err)
+	}
 }
 
 // createConnectAndSubscribe creates a new connection for the websocket and subscribes to subs on it
 // The connection's store also records subscriptions accepted before the subscriber fails, because flushing uses it to decide whether the connection is still in use
 func (m *Manager) createConnectAndSubscribe(ctx context.Context, ws *websocket, subs subscription.List) error {
-	if m.MaxSubscriptionsPerConnection > 0 && len(subs) > m.MaxSubscriptionsPerConnection {
-		return fmt.Errorf("%w %w: max subs allowed %d, requested %d", common.ErrFatal, errSubscriptionsExceedsLimit, m.MaxSubscriptionsPerConnection, len(subs))
+	if maxSubs := m.maxSubscriptions(ws); maxSubs > 0 && len(subs) > maxSubs {
+		return fmt.Errorf("%w %w: max subs allowed %d, requested %d", common.ErrFatal, errSubscriptionsExceedsLimit, maxSubs, len(subs))
 	}
 
 	conn := m.createConnectionFromSetup(ws.setup)
@@ -750,6 +882,14 @@ func (m *Manager) createConnectAndSubscribe(ctx context.Context, ws *websocket, 
 	return nil
 }
 
+// maxSubscriptions returns the subscription limit for each connection made from ws, falling back to the manager's limit
+func (m *Manager) maxSubscriptions(ws *websocket) int {
+	if ws != nil && ws.setup != nil && ws.setup.MaxSubscriptions > 0 {
+		return ws.setup.MaxSubscriptions
+	}
+	return m.MaxSubscriptionsPerConnection
+}
+
 // Disable disables the exchange websocket protocol
 // Note that connectionMonitor will be responsible for shutting down the websocket after disabling
 func (m *Manager) Disable() error {
@@ -776,6 +916,17 @@ func (m *Manager) Enable(ctx context.Context) error {
 func (m *Manager) Shutdown() error {
 	m.m.Lock()
 	defer m.m.Unlock()
+	return m.shutdown()
+}
+
+// shutdownLost reports the connections lost and shuts them down under one hold of m.m, so a Connect cannot report them
+// restored in between
+func (m *Manager) shutdownLost(ctx context.Context, reason error) error {
+	m.m.Lock()
+	defer m.m.Unlock()
+	if m.IsConnected() {
+		m.reportConnectionsLost(ctx, reason)
+	}
 	return m.shutdown()
 }
 
@@ -981,15 +1132,14 @@ func (m *Manager) GetConfiguredWebsocketURLs() ([]string, error) {
 		m.connectionManagerMu.RLock()
 		defer m.connectionManagerMu.RUnlock()
 		urls := make([]string, 0, len(m.connectionManager))
-		seen := make(map[string]struct{}, len(m.connectionManager))
+		seen := make(common.Seen[string], len(m.connectionManager))
 		for _, ws := range m.connectionManager {
 			if ws == nil || ws.setup.URL == "" {
 				continue
 			}
-			if _, ok := seen[ws.setup.URL]; ok {
+			if seen.CheckAndRecord(ws.setup.URL) {
 				continue
 			}
-			seen[ws.setup.URL] = struct{}{}
 			urls = append(urls, ws.setup.URL)
 		}
 		return urls, nil
@@ -1137,7 +1287,7 @@ func (m *Manager) observeConnection(ctx context.Context, t *time.Timer) (exit bo
 		if errors.Is(err, errConnectionFault) {
 			log.Warnf(log.WebsocketMgr, "%v websocket has been disconnected. Reason: %v", m.exchangeName, err)
 			if m.IsConnected() {
-				if shutdownErr := m.Shutdown(); shutdownErr != nil {
+				if shutdownErr := m.shutdownLost(ctx, err); shutdownErr != nil {
 					log.Errorf(log.WebsocketMgr, "%v websocket: connectionMonitor shutdown err: %s", m.exchangeName, shutdownErr)
 				}
 			} else {
@@ -1150,8 +1300,10 @@ func (m *Manager) observeConnection(ctx context.Context, t *time.Timer) (exit bo
 				log.Errorln(log.WebsocketMgr, connectErr)
 			}
 		}
-		if err := m.DataHandler.Send(ctx, err); err != nil {
-			log.Errorf(log.WebsocketMgr, "%v websocket: connectionMonitor data handler err: %s", m.exchangeName, err)
+		if !errors.Is(err, errConnectionFault) {
+			if err := m.DataHandler.Send(ctx, err); err != nil {
+				log.Errorf(log.WebsocketMgr, "%v websocket: connectionMonitor data handler err: %s", m.exchangeName, err)
+			}
 		}
 	case <-t.C:
 		if m.verbose {
@@ -1186,11 +1338,11 @@ func (m *Manager) observeConnection(ctx context.Context, t *time.Timer) (exit bo
 
 // monitorTraffic monitors to see if there has been traffic within the trafficTimeout time window. If there is no traffic
 // the connection is shutdown and will be reconnected by the connectionMonitor routine.
-func (m *Manager) monitorTraffic(context.Context) func() bool {
+func (m *Manager) monitorTraffic(ctx context.Context) func() bool {
 	return func() bool {
 		return m.observeTraffic(time.After(m.trafficTimeout), func() {
 			go func() {
-				if err := m.Shutdown(); err != nil {
+				if err := m.shutdownLost(ctx, errTrafficTimeout); err != nil {
 					log.Errorf(log.WebsocketMgr, "%v websocket: trafficMonitor shutdown err: %s", m.exchangeName, err)
 				}
 			}()

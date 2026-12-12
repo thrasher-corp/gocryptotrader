@@ -60,7 +60,7 @@ func TestToExpandedSubscriptionsBoundary(t *testing.T) {
 		setup := newDefaultSetup()
 		setup.ExpandSubscriptions = fanOutExpander(2)
 		require.NoError(t, m.Setup(setup), "Setup must not error")
-		x, err := m.toExpandedSubscriptions(subscription.List{{Channel: "x"}}, nil)
+		x, err := m.toExpandedSubscriptions(subscription.List{{Channel: "x", QualifiedChannel: "x"}}, nil)
 		require.NoError(t, err)
 		assert.Equal(t, 2, x.Len(), "Setup should adopt the manager-level expander")
 	})
@@ -88,7 +88,7 @@ func fanOutExpander(count int) func(subscription.List) (subscription.ExpandedLis
 func TestConnectDrivesTheExpandedBoundary(t *testing.T) {
 	t.Parallel()
 
-	newManager := func(t *testing.T, gen func() (subscription.List, error), connected *bool) *Manager {
+	newManager := func(t *testing.T, gen func(context.Context) (subscription.List, error), connected *bool) *Manager {
 		t.Helper()
 		m := NewManager()
 		setup := newDefaultSetup()
@@ -108,7 +108,7 @@ func TestConnectDrivesTheExpandedBoundary(t *testing.T) {
 	t.Run("rejects an unexpanded generated list before connecting", func(t *testing.T) {
 		t.Parallel()
 		var connected bool
-		m := newManager(t, func() (subscription.List, error) {
+		m := newManager(t, func(context.Context) (subscription.List, error) {
 			return subscription.List{{Channel: "ticker"}}, nil
 		}, &connected)
 		err := m.Connect(t.Context())
@@ -120,7 +120,7 @@ func TestConnectDrivesTheExpandedBoundary(t *testing.T) {
 	t.Run("accepts an expanded generated list and reaches the connector", func(t *testing.T) {
 		t.Parallel()
 		var connected bool
-		m := newManager(t, func() (subscription.List, error) {
+		m := newManager(t, func(context.Context) (subscription.List, error) {
 			return subscription.List{{Channel: "ticker", QualifiedChannel: "ticker-spot"}}, nil
 		}, &connected)
 		err := m.Connect(t.Context())
@@ -134,7 +134,7 @@ func TestConnectDrivesTheExpandedBoundary(t *testing.T) {
 func TestFlushChannelsDrivesTheExpandedBoundary(t *testing.T) {
 	t.Parallel()
 
-	newManager := func(t *testing.T, gen func() (subscription.List, error)) *Manager {
+	newManager := func(t *testing.T, gen func(context.Context) (subscription.List, error)) *Manager {
 		t.Helper()
 		m := NewManager()
 		setup := newDefaultSetup()
@@ -154,7 +154,7 @@ func TestFlushChannelsDrivesTheExpandedBoundary(t *testing.T) {
 
 	t.Run("rejects an unexpanded regenerated list", func(t *testing.T) {
 		t.Parallel()
-		m := newManager(t, func() (subscription.List, error) {
+		m := newManager(t, func(context.Context) (subscription.List, error) {
 			return subscription.List{{Channel: "ticker"}}, nil
 		})
 		err := m.FlushChannels(t.Context())
@@ -163,7 +163,7 @@ func TestFlushChannelsDrivesTheExpandedBoundary(t *testing.T) {
 
 	t.Run("accepts an expanded regenerated list", func(t *testing.T) {
 		t.Parallel()
-		m := newManager(t, func() (subscription.List, error) {
+		m := newManager(t, func(context.Context) (subscription.List, error) {
 			return subscription.List{{Channel: "ticker", QualifiedChannel: "ticker-spot"}}, nil
 		})
 		err := m.FlushChannels(t.Context())

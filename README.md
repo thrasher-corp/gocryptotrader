@@ -29,13 +29,13 @@ Join our slack to discuss all things related to GoCryptoTrader! [GoCryptoTrader 
 | Coinbase | Yes | Yes | No|
 | COINUT | Yes | Yes | NA |
 | Deribit | Yes | Yes | No |
-| GateIO | Yes | Yes | NA |
+| Gate | Yes | Yes | NA |
 | Gemini | Yes | Yes | No |
 | HitBTC | Yes | Yes | No |
-| Huobi.Pro | Yes | Yes | NA |
+| HTX | Yes | Yes | NA |
 | Kraken | Yes | Yes | NA |
 | Kucoin | Yes | Yes | NA |
-| Lbank | Yes | No | NA |
+| Lbank | Yes | Yes | NA |
 | MEXC | Yes | Yes | NA |
 | Okx | Yes | Yes | NA |
 | Poloniex | Yes | Yes | NA |
@@ -63,7 +63,7 @@ However, we welcome pull requests for any exchange which does not match this cri
 + Connection monitor package.
 + gRPC service and JSON RPC proxy. See [gRPC service](./gctrpc/README.md).
 + gRPC client. See [gctcli](./cmd/gctcli/README.md).
-+ Forex currency converter packages (CurrencyConverterAPI, CurrencyLayer, Exchange Rates, Fixer.io, FXMacroData, OpenExchangeRates, Exchange Rate Host).
++ Forex currency converter packages (AllRatesToday, CurrencyConverterAPI, CurrencyLayer, Exchange Rates, Fixer.io, FXMacroData, OpenExchangeRates, Exchange Rate Host).
 + Packages for handling currency pairs, tickers and orderbooks.
 + Portfolio management tool; fetches balances from supported exchanges and allows for custom address tracking.
 + Basic event trigger system.
@@ -72,6 +72,7 @@ However, we welcome pull requests for any exchange which does not match this cri
 + Backtesting application. An event-driven backtesting tool to test and iterate trading strategies using historical or custom data. See [backtester](./backtester/README.md).
 + Exchange HTTP mock testing. See [mock](./exchanges/mock/README.md).
 + Exchange multichain deposits and withdrawals for specific exchanges. See [multichain transfer support](./docs/MULTICHAIN_TRANSFER_SUPPORT.md).
++ BSON support for `currency.Code`, `currency.Pair`, `asset.Item`, `margin.Type`, `decimal.Decimal` and the order `Side`, `Type`, `Status` and `TimeInForce` types, so structs that hold them in named fields, such as `order.Detail`, can be stored and read back. Decimals are stored as Decimal128, which holds up to 34 significant digits, and [Decimal handling](#decimal-handling) lists the udecimal build's other limits. Only the v2 [BSON driver](https://pkg.go.dev/go.mongodb.org/mongo-driver/v2/bson) is supported.
 
 ## Development Tracking
 
@@ -140,9 +141,10 @@ The tag changes both the implementation and some decimal behaviour. Before enabl
 
 + **Precision:** udecimal retains up to 19 fractional digits. Arithmetic and float conversion truncate anything beyond that without returning an error, so a non-zero result with a magnitude below `1e-19` becomes zero. Parsing does not truncate: `NewFromString` rejects inputs requiring more than 19 fractional digits.
 + **Division:** The udecimal build truncates division results to 19 fractional digits. The default shopspring build rounds division results to 16 fractional digits, so the final digits can differ between builds.
-+ **Large values:** Plain decimal values round-trip through text, JSON and SQL codecs even when they exceed udecimal's native 200-character parser limit. Scientific notation is rejected when expanding it would produce more than 200 digits.
-+ **API behaviour:** Fractional `Pow` exponents are rejected.
-+ **Representation:** A udecimal-backed `Decimal` occupies 32 bytes instead of 16 bytes. Its binary encoding is not compatible with shopspring's and rejects values whose native encoding would exceed its one-byte length field.
++ **Large values:** Plain decimal values round-trip through text, JSON and SQL codecs even when they exceed udecimal's native 200-character parser limit. Scientific notation is rejected when expanding its exponent into trailing zeros would produce more than 200 digits.
++ **API behaviour:** `Pow` rejects fractional exponents and, unless the base is zero, exponents beyond ±2,147,483,647. `Scan` parses a shopspring `Decimal` from its coefficient and exponent as scientific notation, so it rejects values that `NewFromString` would reject in that form instead of storing them unchanged. `%#v` prints a `decimal.MustFromString` call instead of shopspring's Go syntax, such as `decimal.New(314, -2)`.
++ **Representation:** On 64-bit platforms, a udecimal-backed `Decimal` occupies 32 bytes instead of 16 bytes. Its binary encoding is not compatible with shopspring's and rejects values whose text exceeds udecimal's 200-character parser limit, which its binary decoder also enforces.
++ **BSON:** Both builds store a `Decimal` as a BSON Decimal128 for the MongoDB Go driver v2. The udecimal build reads only Decimal128 values within the precision and large-value limits above, and truncates BSON doubles as it does other floats. Where the builds hold a value with different trailing zeros, such as text with an exponent or `NewFromString` input with trailing fractional zeros, they can store the same value with different exponents.
 
 Without the tag, `Decimal` remains an alias of shopspring's type.
 
@@ -176,8 +178,8 @@ Binaries will be published once the codebase reaches a stable condition.
 |--|--|
 | [thrasher-](https://github.com/thrasher-) | 790 |
 | [dependabot[bot]](https://github.com/apps/dependabot) | 490 |
-| [shazbert](https://github.com/shazbert) | 424 |
-| [gloriousCode](https://github.com/gloriousCode) | 248 |
+| [shazbert](https://github.com/shazbert) | 427 |
+| [gloriousCode](https://github.com/gloriousCode) | 249 |
 | [gbjk](https://github.com/gbjk) | 146 |
 | [dependabot-preview[bot]](https://github.com/apps/dependabot-preview) | 88 |
 | [xtda](https://github.com/xtda) | 47 |
@@ -197,12 +199,14 @@ Binaries will be published once the codebase reaches a stable condition.
 | [140am](https://github.com/140am) | 8 |
 | [romanornr](https://github.com/romanornr) | 6 |
 | [TaltaM](https://github.com/TaltaM) | 6 |
+| [Robin1987China](https://github.com/Robin1987China) | 6 |
 | [dackroyd](https://github.com/dackroyd) | 5 |
 | [khcchiu](https://github.com/khcchiu) | 5 |
 | [yangrq1018](https://github.com/yangrq1018) | 4 |
 | [woshidama323](https://github.com/woshidama323) | 3 |
 | [crackcomm](https://github.com/crackcomm) | 3 |
-| [dsinuela-taurus](https://github.com/dsinuela-taurus) | 2 |
+| [bretep](https://github.com/bretep) | 2 |
+| [evgmalkov](https://github.com/evgmalkov) | 2 |
 | [goyusia](https://github.com/goyusia) | 2 |
 | [lozdog245](https://github.com/lozdog245) | 2 |
 | [Asalei](https://github.com/Asalei) | 2 |
@@ -211,24 +215,22 @@ Binaries will be published once the codebase reaches a stable condition.
 | [tk42](https://github.com/tk42) | 2 |
 | [herenow](https://github.com/herenow) | 2 |
 | [mshogin](https://github.com/mshogin) | 2 |
-| [bretep](https://github.com/bretep) | 2 |
 | [andreygrehov](https://github.com/andreygrehov) | 2 |
 | [azhang](https://github.com/azhang) | 2 |
 | [Christian-Achilli](https://github.com/Christian-Achilli) | 2 |
 | [MarkDzulko](https://github.com/MarkDzulko) | 2 |
+| [dsinuela-taurus](https://github.com/dsinuela-taurus) | 2 |
 | [cornelk](https://github.com/cornelk) | 2 |
 | [alaningtrump](https://github.com/alaningtrump) | 2 |
-| [gam-phon](https://github.com/gam-phon) | 2 |
 | [MathieuCesbron](https://github.com/MathieuCesbron) | 2 |
 | [roberttidball](https://github.com/roberttidball) | 2 |
+| [gam-phon](https://github.com/gam-phon) | 2 |
 | [whilei](https://github.com/whilei) | 1 |
 | [gopherorg](https://github.com/gopherorg) | 1 |
 | [ginavalent](https://github.com/ginavalent) | 1 |
 | [gcmutator](https://github.com/gcmutator) | 1 |
-| [arttobe](https://github.com/arttobe) | 1 |
 | [fmterrors](https://github.com/fmterrors) | 1 |
 | [findfluctuate](https://github.com/findfluctuate) | 1 |
-| [evgmalkov](https://github.com/evgmalkov) | 1 |
 | [elonfliter](https://github.com/elonfliter) | 1 |
 | [dazi005](https://github.com/dazi005) | 1 |
 | [cuoguojida](https://github.com/cuoguojida) | 1 |
@@ -237,6 +239,8 @@ Binaries will be published once the codebase reaches a stable condition.
 | [cangqiaoyuzhuo](https://github.com/cangqiaoyuzhuo) | 1 |
 | [box4wangjing](https://github.com/box4wangjing) | 1 |
 | [shoman4eg](https://github.com/shoman4eg) | 1 |
+| [arttobe](https://github.com/arttobe) | 1 |
+| [lookfirst](https://github.com/lookfirst) | 1 |
 | [yuhangcangqian](https://github.com/yuhangcangqian) | 1 |
 | [youzichuan](https://github.com/youzichuan) | 1 |
 | [xiiiew](https://github.com/xiiiew) | 1 |
@@ -255,7 +259,6 @@ Binaries will be published once the codebase reaches a stable condition.
 | [nuxtreact](https://github.com/nuxtreact) | 1 |
 | [mickychang9](https://github.com/mickychang9) | 1 |
 | [keeghcet](https://github.com/keeghcet) | 1 |
-| [lookfirst](https://github.com/lookfirst) | 1 |
 | [jimexist](https://github.com/jimexist) | 1 |
 | [Jdpurohit](https://github.com/Jdpurohit) | 1 |
 | [gemscng](https://github.com/gemscng) | 1 |

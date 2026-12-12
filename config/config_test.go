@@ -5,7 +5,6 @@ import (
 	"errors"
 	"io"
 	stdlog "log"
-	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -17,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/buger/jsonparser"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/common"
@@ -28,7 +28,11 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/database"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/kline"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
+	"github.com/thrasher-corp/gocryptotrader/internal/testing/configversion"
 	"github.com/thrasher-corp/gocryptotrader/log"
+	"github.com/thrasher-corp/gocryptotrader/portfolio"
 	"github.com/thrasher-corp/gocryptotrader/portfolio/banking"
 )
 
@@ -63,6 +67,11 @@ func (e closeErrorWriteCloser) Write(p []byte) (int, error) {
 
 func (e closeErrorWriteCloser) Close() error {
 	return io.ErrClosedPipe
+}
+
+func TestMain(m *testing.M) {
+	scryptCost = 1 << 10
+	os.Exit(m.Run())
 }
 
 func TestGetNonExistentDefaultFilePathDoesNotCreateDefaultDir(t *testing.T) {
@@ -1534,6 +1543,7 @@ func TestCheckExchangeConfigValues(t *testing.T) {
 }
 
 func TestReadConfigFromFile(t *testing.T) {
+	t.Parallel()
 	cfg := &Config{}
 	err := cfg.ReadConfigFromFile(TestFile, true)
 	if err != nil {
@@ -1543,6 +1553,252 @@ func TestReadConfigFromFile(t *testing.T) {
 	err = cfg.ReadConfigFromFile("bla", true)
 	if err == nil {
 		t.Error("TestReadConfig error cannot be nil")
+	}
+
+	// Version 21's downgrade leaves a customised list's enabled perpetual funding rate as it is
+	t.Run("version 20 Bitstamp customised subscriptions", func(t *testing.T) {
+		t.Parallel()
+		const subscriptions = `[{"enabled":true,"channel":"orderbook","asset":"spot","interval":"100ms"},{"enabled":false,"channel":"allTrades","asset":"spot"},{"enabled":true,"channel":"funding_rate","asset":"perpetualcontract"}]`
+		migrated := readSavedConfig(t, []byte(`{"version":20,"exchanges":[{"name":"Bitstamp","features":{"subscriptions":`+subscriptions+`}}]}`))
+		exch, err := migrated.GetExchangeConfig("Bitstamp")
+		require.NoError(t, err, "GetExchangeConfig must find Bitstamp")
+		require.NotNil(t, exch.Features, "ReadConfigFromFile must load Bitstamp's features")
+		var expected subscription.List
+		require.NoError(t, json.Unmarshal([]byte(subscriptions), &expected), "Unmarshal must decode the saved subscriptions")
+		assert.Equal(t, expected, exch.Features.Subscriptions, "ReadConfigFromFile should keep Bitstamp's customised subscriptions as saved")
+	})
+}
+
+// latestConfigVersion returns the version the loader upgrades every config to
+func latestConfigVersion(t *testing.T) int {
+	t.Helper()
+	latest, err := versions.Manager.Latest()
+	require.NoError(t, err, "Latest must not error")
+	return int(latest)
+}
+
+// droppedDefaults lists the endpoints that downgrades below version before drop when they hold that version's defaults,
+// so the earlier release applies its own, and that upgrades leave unset. Downgrades below version since drop them
+// whatever they hold, as earlier releases cannot use them
+var droppedDefaults = []struct {
+	before    uint16
+	since     uint16
+	exchange  string
+	endpoints map[string]string
+}{
+	{before: 20, exchange: "Lbank", endpoints: map[string]string{
+		"RestSpotURL":                "https://api.lbank.info",
+		"RestUSDTMarginedFuturesURL": "https://lbkperp.lbank.com",
+		"WebsocketSpotURL":           "wss://api.lbank.info/ws/V2/",
+	}},
+	{before: 22, exchange: "Gate", endpoints: map[string]string{
+		"RestSpotURL":    "https://api.gateio.ws",
+		"RestFuturesURL": "https://fx-api.gateio.ws",
+	}},
+}
+
+// droppedEndpointPaths returns the paths of the droppedDefaults endpoints that a config saved from data at the given
+// version must leave unset: below since every listed endpoint, and below before each that data holds at its default.
+// Deleting them from data gives the config the round trip is expected to restore
+func droppedEndpointPaths(t *testing.T, data []byte, version uint16) [][]string {
+	t.Helper()
+	names := savedExchangeNames(t, data)
+	remaining := bytes.Clone(data)
+	var paths [][]string
+	for _, d := range droppedDefaults {
+		if version >= d.before && version >= d.since {
+			continue
+		}
+		i := slices.Index(names, d.exchange)
+		require.NotEqualf(t, -1, i, "config must contain %s", d.exchange)
+		for key, defaultEndpoint := range d.endpoints {
+			endpointPath := []string{"exchanges", "[" + strconv.Itoa(i) + "]", "api", "urlEndpoints", key}
+			endpoint, err := jsonparser.GetString(remaining, endpointPath...)
+			if errors.Is(err, jsonparser.KeyPathNotFoundError) {
+				if version < d.since {
+					paths = append(paths, endpointPath)
+				}
+				continue
+			}
+			require.NoErrorf(t, err, "config must hold %s's %s as a string", d.exchange, key)
+			if version < d.since || endpoint == defaultEndpoint {
+				paths = append(paths, endpointPath)
+				remaining = jsonparser.Delete(remaining, endpointPath...)
+			}
+		}
+	}
+	return paths
+}
+
+// restoredFixture returns a config fixture as a round trip through the given version restores it: without the
+// droppedDefaults endpoints that a downgrade to that version drops
+func restoredFixture(t *testing.T, fixture []byte, version uint16) []byte {
+	t.Helper()
+	restored := bytes.Clone(fixture)
+	for _, endpointPath := range droppedEndpointPaths(t, fixture, version) {
+		restored = jsonparser.Delete(restored, endpointPath...)
+	}
+	return restored
+}
+
+// assertEndpointsDropped checks that a config saved from data at the given version leaves unset each droppedDefaults
+// endpoint it must, finding each exchange at its position in data, which downgrades keep
+func assertEndpointsDropped(t *testing.T, data, saved []byte, version uint16) {
+	t.Helper()
+	for _, endpointPath := range droppedEndpointPaths(t, data, version) {
+		_, _, _, err := jsonparser.Get(saved, endpointPath...)
+		assert.ErrorIsf(t, err, jsonparser.KeyPathNotFoundError, "Deploy should leave %s unset when saving version %d", strings.Join(endpointPath, "."), version)
+	}
+}
+
+// requireSavedVersion checks that a config saved at the given version holds that version, so a case that upgrades it
+// again starts from the version it names
+func requireSavedVersion(t *testing.T, saved []byte, version uint16) {
+	t.Helper()
+	savedVersion, err := jsonparser.GetInt(saved, "version")
+	require.NoError(t, err, "GetInt must read the saved config version")
+	require.EqualValuesf(t, version, savedVersion, "saved config must hold version %d", version)
+}
+
+// savedConfigAt returns the config fixture as the given version saves it, and the config the loader must make of it
+// unedited: the fixture as a round trip through that version restores it
+func savedConfigAt(t *testing.T, version uint16) (data []byte, expected *Config) {
+	t.Helper()
+	fixture, err := os.ReadFile(TestFile)
+	require.NoError(t, err, "ReadFile must load the config fixture")
+	expected = new(Config)
+	require.NoError(t, json.Unmarshal(restoredFixture(t, fixture, version), expected), "Unmarshal must decode the restored config fixture")
+	data = configversion.SavedConfig(t, version)
+	requireSavedVersion(t, data, version)
+	require.Equalf(t, expected, readSavedConfig(t, data), "ReadConfigFromFile must load the unedited version %d config as the restored fixture", version)
+	return data, expected
+}
+
+// setJSON returns data with the JSON value set at path, appending when an array index is past the end
+func setJSON(t *testing.T, data []byte, value string, path ...string) []byte {
+	t.Helper()
+	data, err := jsonparser.Set(data, []byte(value), path...)
+	require.NoErrorf(t, err, "jsonparser.Set must set %v", path)
+	return data
+}
+
+// savedExchangeNames returns the names of a saved config's exchanges in the order it saves them
+func savedExchangeNames(t *testing.T, data []byte) []string {
+	t.Helper()
+	var names []string
+	_, err := jsonparser.ArrayEach(data, func(exch []byte, _ jsonparser.ValueType, _ int, _ error) {
+		name, _ := jsonparser.GetString(exch, "name")
+		names = append(names, name)
+	}, "exchanges")
+	require.NoError(t, err, "ArrayEach must read the saved exchanges")
+	return names
+}
+
+// readSavedConfig loads data as a saved config file, which the loader must upgrade to the latest version
+func readSavedConfig(t *testing.T, data []byte) *Config {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "config.json")
+	require.NoError(t, os.WriteFile(path, data, 0o600), "WriteFile must save the config")
+	var c Config
+	require.NoError(t, c.ReadConfigFromFile(path, true), "ReadConfigFromFile must load the saved config")
+	assert.Equal(t, latestConfigVersion(t), c.Version, "ReadConfigFromFile should upgrade the config to the latest version")
+	return &c
+}
+
+func TestConfigFixturesUseLatestVersion(t *testing.T) {
+	t.Parallel()
+	for _, path := range []string{TestFile, filepath.Join("..", "config_example.json")} {
+		t.Run(filepath.Base(path), func(t *testing.T) {
+			t.Parallel()
+			data, err := os.ReadFile(path)
+			require.NoError(t, err, "ReadFile must load the config")
+			version, err := jsonparser.GetInt(data, "version")
+			require.NoError(t, err, "GetInt must read the config version")
+			assert.EqualValues(t, latestConfigVersion(t), version, "config should be saved at the latest config version")
+		})
+	}
+}
+
+// TestConfigFixturesRoundTrip downgrades each config fixture to every earlier version and upgrades it back, so a version
+// that changes settings it should leave alone fails here
+func TestConfigFixturesRoundTrip(t *testing.T) {
+	t.Parallel()
+	latest, err := versions.Manager.Latest()
+	require.NoError(t, err, "Latest must not error")
+	for _, path := range []string{TestFile, filepath.Join("..", "config_example.json")} {
+		fixture, err := os.ReadFile(path)
+		require.NoError(t, err, "ReadFile must load the config")
+		for version := range latest {
+			t.Run(filepath.Base(path)+"/"+strconv.Itoa(int(version)), func(t *testing.T) {
+				t.Parallel()
+				saved, err := versions.Manager.Deploy(t.Context(), bytes.Clone(fixture), version)
+				require.NoErrorf(t, err, "Deploy must downgrade the config to version %d", version)
+				requireSavedVersion(t, saved, version)
+				assertEndpointsDropped(t, fixture, saved, version)
+				upgraded, err := versions.Manager.Deploy(t.Context(), saved, versions.UseLatestVersion)
+				require.NoErrorf(t, err, "Deploy must upgrade the config from version %d", version)
+				assert.JSONEqf(t, string(restoredFixture(t, fixture, version)), string(upgraded), "Deploy should restore the config after a round trip through version %d", version)
+			})
+		}
+		// Custom values for the dropped endpoints, paths ending in a slash on hosts of their own or on the default host, go
+		// through version 0, each since version and the version before the latest and before each entry's version and
+		// since, where no earlier downgrade can mend what that version's downgrade changes
+		names := savedExchangeNames(t, fixture)
+		floors := []uint16{0, latest - 1}
+		for _, d := range droppedDefaults {
+			if d.before > 0 {
+				floors = append(floors, d.before-1)
+			}
+			if d.since > 0 {
+				floors = append(floors, d.since-1, d.since)
+			}
+		}
+		slices.Sort(floors)
+		for _, floor := range slices.Compact(floors) {
+			for _, custom := range []struct {
+				hosts    string
+				endpoint func(exchange, key, defaultEndpoint string) string
+			}{
+				{hosts: "own", endpoint: func(exchange, key, defaultEndpoint string) string {
+					scheme, _, _ := strings.Cut(defaultEndpoint, "://")
+					// Exchange names can hold characters a host cannot, such as the space in BTC Markets
+					host := strings.Map(func(r rune) rune {
+						if 'a' <= r && r <= 'z' || '0' <= r && r <= '9' || r == '-' || r == '.' {
+							return r
+						}
+						return -1
+					}, strings.ToLower(exchange+"-"+key))
+					return scheme + "://" + host + ".example/custom/"
+				}},
+				{hosts: "default", endpoint: func(_, key, defaultEndpoint string) string {
+					return strings.TrimSuffix(defaultEndpoint, "/") + "/Custom/" + key + "/"
+				}},
+			} {
+				customised := bytes.Clone(fixture)
+				for _, d := range droppedDefaults {
+					i := slices.Index(names, d.exchange)
+					require.NotEqualf(t, -1, i, "config must contain %s", d.exchange)
+					for key, defaultEndpoint := range d.endpoints {
+						customised = setJSON(t, customised, `"`+custom.endpoint(d.exchange, key, defaultEndpoint)+`"`, "exchanges", "["+strconv.Itoa(i)+"]", "api", "urlEndpoints", key)
+					}
+				}
+				t.Run(filepath.Base(path)+"/custom endpoints on "+custom.hosts+" hosts loaded from version "+strconv.Itoa(int(floor)), func(t *testing.T) {
+					t.Parallel()
+					saved, err := versions.Manager.Deploy(t.Context(), bytes.Clone(customised), floor)
+					require.NoErrorf(t, err, "Deploy must save the config at version %d", floor)
+					requireSavedVersion(t, saved, floor)
+					assertEndpointsDropped(t, customised, saved, floor)
+					upgraded, err := versions.Manager.Deploy(t.Context(), bytes.Clone(saved), versions.UseLatestVersion)
+					require.NoErrorf(t, err, "Deploy must bring the config saved at version %d to the latest version", floor)
+					restored := restoredFixture(t, customised, floor)
+					assert.JSONEqf(t, string(restored), string(upgraded), "Deploy should restore the expected config after a round trip through version %d", floor)
+					// JSONEq compares numbers as float64, while the loader decodes each into its field's type
+					var expected Config
+					require.NoError(t, json.Unmarshal(restored, &expected), "Unmarshal must decode the config")
+					assert.Equalf(t, &expected, readSavedConfig(t, saved), "ReadConfigFromFile should load the version %d config as the round trip restores it", floor)
+				})
+			}
+		}
 	}
 }
 
@@ -1555,86 +1811,91 @@ func TestReadVersion0ConfigFromFile(t *testing.T) {
 
 	legacy := &Config{}
 	require.NoError(t, legacy.ReadConfigFromFile(TestFileV0, true), "ReadConfigFromFile must not error for version 0 fixture")
-
-	latestCfg, err := versions.Manager.Deploy(t.Context(), []byte(`{}`), versions.UseLatestVersion)
-	require.NoError(t, err, "Deploy must not error when resolving latest config version")
-
-	var latest struct {
-		Version int `json:"version"`
-	}
-	require.NoError(t, json.Unmarshal(latestCfg, &latest), "json.Unmarshal must not error when reading latest config version")
-	assert.Equal(t, latest.Version, legacy.Version, "ReadConfigFromFile should upgrade version 0 fixture to the latest registered version")
-	_, err = legacy.GetExchangeConfig("Bitmex")
+	assert.Equal(t, latestConfigVersion(t), legacy.Version, "ReadConfigFromFile should upgrade version 0 fixture to the latest registered version")
+	_, err := legacy.GetExchangeConfig("Bitmex")
 	assert.ErrorIs(t, err, ErrExchangeNotFound, "GetExchangeConfig should return ErrExchangeNotFound for retired BitMEX")
 }
 
 func TestReadVersion14ConfigFromFile(t *testing.T) {
 	t.Parallel()
 
-	data, err := os.ReadFile(TestFile)
-	require.NoError(t, err, "ReadFile must load the config fixture")
-	var expected Config
-	require.NoError(t, json.Unmarshal(data, &expected), "Unmarshal must decode the current config fixture")
-	require.Equal(t, 17, expected.Version, "Config.Version must use version 17")
-
-	var saved map[string]json.RawMessage
-	require.NoError(t, json.Unmarshal(data, &saved), "Unmarshal must preserve saved config fields")
-	exchanges := make([]json.RawMessage, 0, len(expected.Exchanges)+1)
-	require.NoError(t, json.Unmarshal(saved["exchanges"], &exchanges), "Unmarshal must preserve saved exchanges")
-	exchanges = append(exchanges, json.RawMessage(`{"name":"Bitmex","enabled":true,"api":{"credentials":{"key":"retired-key","secret":"retired-secret"}}}`))
-	saved["exchanges"], err = json.Marshal(exchanges)
-	require.NoError(t, err, "Marshal must encode the saved exchanges")
-	saved["version"] = json.RawMessage(`14`)
-	data, err = json.Marshal(saved)
-	require.NoError(t, err, "Marshal must encode the version 14 config")
-	path := filepath.Join(t.TempDir(), "config.json")
-	require.NoError(t, os.WriteFile(path, data, 0o600), "WriteFile must save the version 14 config")
-
-	var migrated Config
-	require.NoError(t, migrated.ReadConfigFromFile(path, true), "ReadConfigFromFile must upgrade the version 14 config")
-	assert.Equal(t, expected.Version, migrated.Version, "ReadConfigFromFile should advance the config to version 17")
+	data, expected := savedConfigAt(t, 14)
+	data = setJSON(t, data, `{"name":"Bitmex","enabled":true,"api":{"credentials":{"key":"retired-key","secret":"retired-secret"}}}`, "exchanges", "["+strconv.Itoa(len(savedExchangeNames(t, data)))+"]")
+	migrated := readSavedConfig(t, data)
 	assert.Equal(t, expected.Exchanges, migrated.Exchanges, "ReadConfigFromFile should remove BitMEX credentials while preserving all other exchanges")
 	assert.Equal(t, expected.Currency, migrated.Currency, "ReadConfigFromFile should preserve currency settings")
+}
+
+func TestReadVersion21GateIOEndpointsConfigFromFile(t *testing.T) {
+	t.Parallel()
+	data, _ := savedConfigAt(t, 21)
+	gate := slices.Index(savedExchangeNames(t, data), "GateIO")
+	require.NotEqual(t, -1, gate, "Version 21 config must contain GateIO")
+	// The engine finds an exchange by its name in any case, so a saved name in another case must migrate too
+	for _, name := range []string{"GateIO", "gateio", "GATEIO"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			saved := setJSON(t, data, `"`+name+`"`, "exchanges", "["+strconv.Itoa(gate)+"]", "name")
+			// Version 21 endpoints carry the API version prefix: the old spot default and a custom futures endpoint
+			saved = setJSON(t, saved, `{"RestSpotURL":"https://api.gateio.ws/api/v4/","RestFuturesURL":"https://proxy.example/gate-fx/api/v4/","RestSpotSupplementaryURL":"https://fx-api-testnet.gateio.ws","WebsocketSpotURL":"wss://api.gateio.ws/ws/v4/"}`, "exchanges", "["+strconv.Itoa(gate)+"]", "api", "urlEndpoints")
+			migrated := readSavedConfig(t, saved)
+			exch, err := migrated.GetExchangeConfig("Gate")
+			require.NoError(t, err, "GetExchangeConfig must find GateIO under its new name, Gate")
+			assert.Equal(t, "Gate", exch.Name, "ReadConfigFromFile should rename GateIO to Gate whatever its case")
+			assert.Equal(t, map[string]string{
+				"RestFuturesURL":           "https://proxy.example/gate-fx/api/v4/",
+				"RestSpotSupplementaryURL": "https://fx-api-testnet.gateio.ws",
+				"WebsocketSpotURL":         "wss://api.gateio.ws/ws/v4/",
+			}, exch.API.Endpoints, "ReadConfigFromFile should drop the old spot default and keep the custom endpoint")
+		})
+	}
+}
+
+// TestReadVersion22GateIOReferencesConfigFromFile loads a version 22 config naming GateIO outside its exchange config,
+// and checks the portfolio and bank accounts find the exchange under its new name
+func TestReadVersion22GateIOReferencesConfigFromFile(t *testing.T) {
+	t.Parallel()
+	data, _ := savedConfigAt(t, 22)
+	require.Contains(t, savedExchangeNames(t, data), "GateIO", "Version 22 config must name the exchange GateIO")
+	const wallet = "1JCe8z4jJVNXSjohjM4i9Hh813dLCNx2Sy"
+	// The ETH balance spells its keys in lower case, which the loader accepts as it reads keys in any case
+	data = setJSON(t, data, `{"addresses":[{"Address":"GateIO","CoinType":"BTC","Balance":1,"Description":"Exchange"},{"address":"GateIO","coinType":"ETH","balance":3,"description":"Exchange"},{"Address":"`+wallet+`","CoinType":"BTC","Balance":2,"Description":"Personal","SupportedExchanges":"Kraken,GateIO"}],"verbose":false}`, "portfolioAddresses")
+	data = setJSON(t, data, `[{"enabled":false,"bankName":"test","accountName":"TestAccount","supportedCurrencies":"USD","supportedExchanges":"Kraken,GateIO"}]`, "bankAccounts")
+	migrated := readSavedConfig(t, data)
+	_, err := migrated.GetExchangeConfig("Gate")
+	assert.NoError(t, err, "GetExchangeConfig should find GateIO under its new name, Gate")
+	require.NotNil(t, migrated.Portfolio, "ReadConfigFromFile must load the portfolio")
+	balance, ok := migrated.Portfolio.GetAddressBalance("Gate", portfolio.ExchangeAddress, currency.BTC)
+	assert.True(t, ok, "The portfolio should hold GateIO's balance under Gate, the name the exchange now reports")
+	assert.Equal(t, 1.0, balance, "The portfolio should keep GateIO's balance")
+	balance, ok = migrated.Portfolio.GetAddressBalance("Gate", portfolio.ExchangeAddress, currency.ETH)
+	assert.True(t, ok, "The portfolio should hold the balance with lower case keys under Gate")
+	assert.Equal(t, 3.0, balance, "The portfolio should keep the balance with lower case keys")
+	assert.False(t, migrated.Portfolio.ExchangeExists("GateIO"), "The portfolio should no longer hold a balance under GateIO")
+	require.Len(t, migrated.Portfolio.Addresses, 3, "ReadConfigFromFile must keep every portfolio address")
+	assert.Equal(t, "Kraken,Gate", migrated.Portfolio.Addresses[2].SupportedExchanges, "The wallet should list Gate among its exchanges")
+	require.Len(t, migrated.BankAccounts, 1, "ReadConfigFromFile must keep the bank account")
+	assert.True(t, migrated.BankAccounts[0].ExchangeSupported("Gate"), "The bank account should support Gate")
 }
 
 func TestReadVersion16OrderbookBufferConfigFromFile(t *testing.T) {
 	t.Parallel()
 
-	data, err := os.ReadFile(TestFile)
-	require.NoError(t, err, "ReadFile must load the current config fixture")
-	var expected Config
-	require.NoError(t, json.Unmarshal(data, &expected), "Unmarshal must decode the current config fixture")
-	require.Equal(t, 17, expected.Version, "Config.Version must use version 17")
-
-	var saved map[string]json.RawMessage
-	require.NoError(t, json.Unmarshal(data, &saved), "Unmarshal must preserve saved config fields")
-	var exchanges []map[string]json.RawMessage
-	require.NoError(t, json.Unmarshal(saved["exchanges"], &exchanges), "Unmarshal must preserve saved exchanges")
-	require.GreaterOrEqual(t, len(exchanges), 2, "Config fixture must contain two exchanges")
-	for i, settings := range []string{
-		`{"verificationBypass":true,"websocketBufferEnabled":true,"websocketBufferLimit":0}`,
-		`{"verificationBypass":true,"websocketBufferEnabled":false,"websocketBufferLimit":5}`,
+	data, expected := savedConfigAt(t, 16)
+	names := savedExchangeNames(t, data)
+	require.GreaterOrEqual(t, len(names), 2, "Version 16 config must contain two exchanges")
+	for i, settings := range []map[string]string{
+		{"verificationBypass": "true", "websocketBufferEnabled": "true", "websocketBufferLimit": "0"},
+		{"verificationBypass": "true", "websocketBufferEnabled": "false", "websocketBufferLimit": "5"},
 	} {
-		var orderbookSettings map[string]json.RawMessage
-		require.NoError(t, json.Unmarshal(exchanges[i]["orderbook"], &orderbookSettings), "Unmarshal must preserve orderbook settings")
-		var legacySettings map[string]json.RawMessage
-		require.NoError(t, json.Unmarshal([]byte(settings), &legacySettings), "Unmarshal must decode legacy buffer settings")
-		maps.Copy(orderbookSettings, legacySettings)
-		expected.Exchanges[i].Orderbook.VerificationBypass = true
-		exchanges[i]["orderbook"], err = json.Marshal(orderbookSettings)
-		require.NoError(t, err, "Marshal must encode legacy orderbook settings")
+		for key, value := range settings {
+			data = setJSON(t, data, value, "exchanges", "["+strconv.Itoa(i)+"]", "orderbook", key)
+		}
+		exch, err := expected.GetExchangeConfig(names[i])
+		require.NoErrorf(t, err, "GetExchangeConfig must find %s", names[i])
+		exch.Orderbook.VerificationBypass = true
 	}
-	saved["exchanges"], err = json.Marshal(exchanges)
-	require.NoError(t, err, "Marshal must encode saved exchanges")
-	saved["version"] = json.RawMessage(`16`)
-	data, err = json.Marshal(saved)
-	require.NoError(t, err, "Marshal must encode the version 16 config")
-	path := filepath.Join(t.TempDir(), "config.json")
-	require.NoError(t, os.WriteFile(path, data, 0o600), "WriteFile must save the version 16 config")
-
-	var migrated Config
-	require.NoError(t, migrated.ReadConfigFromFile(path, true), "ReadConfigFromFile must upgrade the version 16 config")
-	assert.Equal(t, expected.Version, migrated.Version, "ReadConfigFromFile should advance the config to version 17")
+	migrated := readSavedConfig(t, data)
 	assert.Equal(t, expected.Exchanges, migrated.Exchanges, "ReadConfigFromFile should preserve exchanges apart from obsolete buffer settings")
 
 	var output bytes.Buffer
@@ -1643,16 +1904,66 @@ func TestReadVersion16OrderbookBufferConfigFromFile(t *testing.T) {
 	assert.NotContains(t, output.String(), `"websocketBufferLimit"`, "Save should omit removed buffer limit settings")
 }
 
+// TestReadVersion19LbankEndpointFromFile checks a version 19 config saved with LBank's previous default REST host loads
+// without it, so the current default applies, while custom endpoints and every other exchange are kept
+func TestReadVersion19LbankEndpointFromFile(t *testing.T) {
+	t.Parallel()
+
+	data, expected := savedConfigAt(t, 19)
+	lbank := slices.Index(savedExchangeNames(t, data), "Lbank")
+	require.NotEqual(t, -1, lbank, "Version 19 config must contain LBank")
+	for _, tc := range []struct {
+		name      string
+		endpoints map[string]string
+		exp       map[string]string
+		lbankOnly bool
+	}{
+		{name: "previous default", endpoints: map[string]string{"RestSpotURL": "https://api.lbkex.com"}, exp: map[string]string{}},
+		{name: "custom", endpoints: map[string]string{"RestSpotURL": "https://proxy.example/lbank"}, exp: map[string]string{"RestSpotURL": "https://proxy.example/lbank"}},
+		{
+			name:      "previous default beside other endpoints",
+			endpoints: map[string]string{"RestSpotURL": "https://api.lbkex.com", "RestUSDTMarginedFuturesURL": "https://proxy.example/lbank-futures", "WebsocketSpotURL": "wss://proxy.example/ws/V2/"},
+			exp:       map[string]string{"RestUSDTMarginedFuturesURL": "https://proxy.example/lbank-futures", "WebsocketSpotURL": "wss://proxy.example/ws/V2/"},
+			lbankOnly: true,
+		},
+		{
+			name:      "custom host beside other endpoints",
+			endpoints: map[string]string{"RestSpotURL": "https://proxy.example", "RestUSDTMarginedFuturesURL": "https://proxy.example", "WebsocketSpotURL": "wss://proxy.example/ws/V2/"},
+			exp:       map[string]string{"RestSpotURL": "https://proxy.example", "RestUSDTMarginedFuturesURL": "https://proxy.example", "WebsocketSpotURL": "wss://proxy.example/ws/V2/"},
+			lbankOnly: true,
+		},
+		{
+			name:      "other endpoints without a REST host",
+			endpoints: map[string]string{"RestUSDTMarginedFuturesURL": "https://proxy.example", "WebsocketSpotURL": "wss://proxy.example/lbank-ws"},
+			exp:       map[string]string{"RestUSDTMarginedFuturesURL": "https://proxy.example", "WebsocketSpotURL": "wss://proxy.example/lbank-ws"},
+			lbankOnly: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			endpoints, err := json.Marshal(tc.endpoints)
+			require.NoError(t, err, "Marshal must encode LBank's endpoints")
+			saved, i := data, lbank
+			if tc.lbankOnly {
+				saved, i = []byte(`{"version":19,"exchanges":[{"name":"Lbank"}]}`), 0
+			}
+			migrated := readSavedConfig(t, setJSON(t, saved, string(endpoints), "exchanges", "["+strconv.Itoa(i)+"]", "api", "urlEndpoints"))
+			exch, err := migrated.GetExchangeConfig("Lbank")
+			require.NoError(t, err, "GetExchangeConfig must find LBank")
+			assert.Equal(t, tc.exp, exch.API.Endpoints, "ReadConfigFromFile should drop only the previous default REST host")
+			for i := range migrated.Exchanges {
+				if migrated.Exchanges[i].Name != "Lbank" {
+					assert.Equalf(t, expected.Exchanges[i], migrated.Exchanges[i], "ReadConfigFromFile should leave %s unchanged", migrated.Exchanges[i].Name)
+				}
+			}
+		})
+	}
+}
+
 func TestReadVersion15ConfigRetainsSafeGCTScriptSubLogger(t *testing.T) {
 	t.Parallel()
 
-	path := filepath.Join(t.TempDir(), "config.json")
-	data := []byte(`{"name":"test","version":15,"encryptConfig":-1,"logging":{"subloggers":[{"name":"GCTSCRIPT","output":"console"}]}}`)
-	require.NoError(t, os.WriteFile(path, data, 0o600), "WriteFile must save the version 15 config")
-
-	var migrated Config
-	require.NoError(t, migrated.ReadConfigFromFile(path, true), "ReadConfigFromFile must upgrade the version 15 config")
-	assert.Equal(t, 17, migrated.Version, "ReadConfigFromFile should advance the config to version 17")
+	migrated := readSavedConfig(t, []byte(`{"name":"test","version":15,"encryptConfig":-1,"logging":{"subloggers":[{"name":"GCTSCRIPT","output":"console"}]}}`))
 	require.Len(t, migrated.Logging.SubLoggers, 1, "ReadConfigFromFile must preserve the obsolete GCTScript sublogger")
 	assert.Equal(t, "GCTSCRIPT", migrated.Logging.SubLoggers[0].Name, "ReadConfigFromFile should preserve the obsolete sublogger name")
 	require.NoError(t, log.SetupSubLoggers(migrated.Logging.SubLoggers), "SetupSubLoggers must safely ignore the obsolete GCTScript sublogger")
@@ -1668,6 +1979,53 @@ func TestReadConfigFromReader(t *testing.T) {
 
 	err = c.readConfig(strings.NewReader("{}"))
 	require.NoError(t, err, "Reading a config shorter than encryptionPrefix must not error EOF")
+	for _, name := range []string{"Huobi", "huobi", "HTX"} {
+		t.Run("HTX derivative migration "+name, func(t *testing.T) {
+			t.Parallel()
+			input := `{"version":18,"exchanges":[{"name":"` + name + `","currencyPairs":{"pairs":{}},"features":{"subscriptions":[{"enabled":true,"channel":"myAccount","authenticated":true},{"enabled":true,"channel":"myOrders","asset":"Futures"},{"enabled":true,"channel":"fundingRate","asset":"USDTMarginedFutures"}]}}]}`
+			cfg := new(Config)
+			require.NoError(t, cfg.readConfig(strings.NewReader(input)), "real config loader must migrate derivative subscriptions")
+			assert.Equal(t, latestConfigVersion(t), cfg.Version, "HTX configuration should advance from upstream version 18 to the latest version")
+			require.Len(t, cfg.Exchanges, 1, "loader must retain the exchange")
+			loaded := &cfg.Exchanges[0]
+			assert.Equal(t, "HTX", loaded.Name, "loader should canonicalise the exchange name")
+			require.NotNil(t, loaded.CurrencyPairs, "migrated pair manager must be present")
+			assert.Contains(t, loaded.CurrencyPairs.Pairs, asset.USDTMarginedFutures, "USDT pairs should load under the runtime asset key")
+			require.NotNil(t, loaded.Features, "migrated features must be present")
+			require.Len(t, loaded.Features.Subscriptions, 31, "loader must preserve user entries and add all derivative defaults")
+			assert.Equal(t, asset.Spot, loaded.Features.Subscriptions[0].Asset, "implicit spot account scope should remain spot")
+			assert.False(t, loaded.Features.Subscriptions[1].Authenticated, "existing unauthenticated user entry should remain unchanged")
+			var candles, privateOrders int
+			for _, sub := range loaded.Features.Subscriptions {
+				assert.NotEqual(t, "fundingRate", sub.Channel, "unsupported mixed-case funding default should be removed")
+				if sub.Channel == subscription.CandlesChannel {
+					candles++
+					assert.Equal(t, kline.OneMin, sub.Interval, "candle interval should decode through runtime types")
+				}
+				if sub.Asset == asset.Futures && sub.Channel == subscription.MyOrdersChannel && sub.Authenticated {
+					privateOrders++
+					assert.False(t, sub.Enabled, "added private default should remain disabled")
+				}
+			}
+			assert.Equal(t, 3, candles, "all derivative candle defaults should load")
+			assert.Equal(t, 1, privateOrders, "unauthenticated user entry should not suppress the authenticated default")
+		})
+	}
+	t.Run("OKX saved endpoint migration", func(t *testing.T) {
+		t.Parallel()
+		for _, name := range []string{"Okx", "OKX", "okx", "oKx"} {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				var cfg Config
+				require.NoError(t, cfg.readConfig(strings.NewReader(`{"version":17,"exchanges":[{"name":"`+name+`","api":{"urlEndpoints":{"WebsocketSpotURL":"wss://ws.okx.com:8443/ws/v5/public","WebsocketPrivateURL":"wss://ws.okx.com:8443/ws/v5/private","WebsocketSpotSupplementaryURL":"wss://ws.okx.com:8443/ws/v5/business"}}}]}`)), "saved configuration must load and migrate")
+				assert.Equal(t, latestConfigVersion(t), cfg.Version, "saved configuration should advance to the latest version")
+				require.Len(t, cfg.Exchanges, 1, "OKX entry must survive loading")
+				assert.Equal(t, "wss://ws.okx.com/ws/v5/public", cfg.Exchanges[0].API.Endpoints["WebsocketSpotURL"], "public endpoint should migrate")
+				assert.Equal(t, "wss://ws.okx.com/ws/v5/private", cfg.Exchanges[0].API.Endpoints["WebsocketPrivateURL"], "private endpoint should migrate")
+				assert.Equal(t, "wss://ws.okx.com/ws/v5/business", cfg.Exchanges[0].API.Endpoints["WebsocketSpotSupplementaryURL"], "business endpoint should migrate")
+			})
+		}
+	})
 }
 
 func TestLoadConfig(t *testing.T) {
@@ -2062,14 +2420,13 @@ func TestUpdateConfig(t *testing.T) {
 
 func BenchmarkUpdateConfig(b *testing.B) {
 	var c Config
-	err := c.LoadConfig(TestFile, true)
-	if err != nil {
-		b.Errorf("Unable to benchmark UpdateConfig(): %s", err)
-	}
+	require.NoError(b, c.LoadConfig(TestFile, true), "LoadConfig must not error")
 
 	newCfg := c
 	for b.Loop() {
-		_ = c.UpdateConfig(TestFile, &newCfg, true)
+		if err := c.UpdateConfig(TestFile, &newCfg, true); err != nil {
+			b.Fatal(err)
+		}
 	}
 }
 

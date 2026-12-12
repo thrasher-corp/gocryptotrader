@@ -164,6 +164,7 @@ func validateSettings(b *Engine, s *Settings, flagSet FlagSet) {
 	flagSet.WithBool("coinmarketcap", &b.Settings.EnableCoinmarketcapAnalysis, b.Config.Currency.CryptocurrencyProvider.Enabled)
 	flagSet.WithBool("ordermanager", &b.Settings.EnableOrderManager, b.Config.OrderManager.Enabled)
 
+	flagSet.WithBool("allratestoday", &b.Settings.EnableAllRatesToday, b.Config.Currency.ForexProviders.IsEnabled("allratestoday"))
 	flagSet.WithBool("currencyconverter", &b.Settings.EnableCurrencyConverter, b.Config.Currency.ForexProviders.IsEnabled("currencyconverter"))
 
 	flagSet.WithBool("currencylayer", &b.Settings.EnableCurrencyLayer, b.Config.Currency.ForexProviders.IsEnabled("currencylayer"))
@@ -197,6 +198,7 @@ func validateSettings(b *Engine, s *Settings, flagSet FlagSet) {
 
 	if flagSet["withdrawcachesize"] {
 		withdraw.CacheSize = b.Settings.WithdrawCacheSize
+		withdraw.Cache.SetCapacity(withdraw.CacheSize)
 	}
 
 	if b.Settings.EnableEventManager && b.Settings.EventManagerDelay <= 0 {
@@ -399,6 +401,7 @@ func (bot *Engine) Start() error {
 
 	if err := currency.RunStorageUpdater(
 		currency.BotOverrides{
+			AllRatesToday:     bot.Settings.EnableAllRatesToday,
 			Coinmarketcap:     bot.Settings.EnableCoinmarketcapAnalysis,
 			CurrencyConverter: bot.Settings.EnableCurrencyConverter,
 			CurrencyLayer:     bot.Settings.EnableCurrencyLayer,
@@ -413,22 +416,7 @@ func (bot *Engine) Start() error {
 		gctlog.Errorf(gctlog.Global, "Currency Converter system failed to start %s", err)
 	}
 
-	if bot.Settings.EnableGRPC {
-		go StartRPCServer(runtimeCtx, bot)
-	}
-
-	if bot.Settings.EnablePortfolioManager {
-		if bot.portfolioManager == nil {
-			if p, err := setupPortfolioManager(bot.ExchangeManager, bot.Settings.PortfolioManagerDelay, bot.Config.Portfolio); err != nil {
-				gctlog.Errorf(gctlog.Global, "portfolio manager unable to setup: %s", err)
-			} else {
-				bot.portfolioManager = p
-				if err := bot.portfolioManager.Start(runtimeCtx, &bot.ServicesWG); err != nil {
-					gctlog.Errorf(gctlog.Global, "portfolio manager unable to start: %s", err)
-				}
-			}
-		}
-	}
+	bot.initPortfolioManager(runtimeCtx)
 
 	if bot.Settings.EnableDataHistoryManager {
 		if bot.dataHistoryManager == nil {
@@ -553,8 +541,33 @@ func (bot *Engine) Start() error {
 		}
 	}
 
+	// Started last so that requests never see subsystems which are still being set up
+	if bot.Settings.EnableGRPC {
+		go StartRPCServer(runtimeCtx, bot)
+	}
+
 	startSuccessful = true
 	return nil
+}
+
+// initPortfolioManager sets up the portfolio manager even when it is disabled, so that the withdraw manager holds the
+// instance which a later enable starts
+func (bot *Engine) initPortfolioManager(ctx context.Context) {
+	if bot.portfolioManager != nil {
+		return
+	}
+	p, err := setupPortfolioManager(bot.ExchangeManager, bot.Settings.PortfolioManagerDelay, bot.Config.Portfolio)
+	if err != nil {
+		gctlog.Errorf(gctlog.Global, "portfolio manager unable to setup: %s", err)
+		return
+	}
+	bot.portfolioManager = p
+	if !bot.Settings.EnablePortfolioManager {
+		return
+	}
+	if err := p.Start(ctx, &bot.ServicesWG); err != nil {
+		gctlog.Errorf(gctlog.Global, "portfolio manager unable to start: %s", err)
+	}
 }
 
 func (bot *Engine) getRuntimeContext() context.Context {
@@ -770,6 +783,13 @@ func (bot *Engine) UnloadExchange(exchName string) error {
 		return err
 	}
 
+	if bot.WebsocketRoutineManager != nil {
+		err = bot.WebsocketRoutineManager.unregisterExchange(exchName)
+		if err != nil {
+			return err
+		}
+	}
+
 	exchCfg.SetEnabled(false)
 	return nil
 }
@@ -883,7 +903,16 @@ func (bot *Engine) LoadExchange(name string) error {
 		}
 	}
 
-	return exchange.Bootstrap(ctx, exch)
+	if err := exchange.Bootstrap(ctx, exch); err != nil {
+		return err
+	}
+
+	if bot.WebsocketRoutineManager != nil {
+		if err := bot.WebsocketRoutineManager.registerExchange(ctx, exch); err != nil {
+			gctlog.Errorf(gctlog.ExchangeSys, "%s unable to start websocket after runtime load: %v", exch.GetName(), err)
+		}
+	}
+	return nil
 }
 
 func validateAPICredentials(ctx context.Context, exchangeName string, enabledAssets asset.Items, validate func(context.Context, asset.Item) error) error {

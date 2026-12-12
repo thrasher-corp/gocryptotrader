@@ -75,6 +75,10 @@ type ConnectionSetup struct {
 	Authenticated            bool // unused for multi-connection websocket
 	SubscriptionsNotRequired bool
 	ConnectionLevelReporter  Reporter
+	// MaxSubscriptions is the most subscriptions each connection made from this setup can hold, for endpoints whose
+	// limit differs from the manager's. Zero uses the manager's MaxSubscriptionsPerConnection. Multi-connection
+	// management only; SetupNewConnection rejects a positive value otherwise.
+	MaxSubscriptions int
 
 	// URL defines the websocket server URL to connect to
 	URL string
@@ -84,7 +88,7 @@ type ConnectionSetup struct {
 	Connector func(ctx context.Context, conn Connection) error
 	// GenerateSubscriptions is a function that will be called to generate a
 	// list of subscriptions to be made to the exchange's websocket server.
-	GenerateSubscriptions func() (subscription.List, error)
+	GenerateSubscriptions func(ctx context.Context) (subscription.List, error)
 	// ExpandSubscriptions converts the generated subscriptions into the manager's expanded boundary
 	// type. When nil the manager uses the manager-level ExpandSubscriptions if set, otherwise it
 	// validates that GenerateSubscriptions already returned an expanded list. Expansion runs once,

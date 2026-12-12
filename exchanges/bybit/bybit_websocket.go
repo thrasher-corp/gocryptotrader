@@ -192,7 +192,7 @@ func (e *Exchange) handleSubscriptions(_ websocket.Connection, operation string,
 }
 
 // generateSubscriptions generates default subscription
-func (e *Exchange) generateSubscriptions() (subscription.List, error) {
+func (e *Exchange) generateSubscriptions(_ context.Context) (subscription.List, error) {
 	return e.Features.Subscriptions.ExpandTemplates(e)
 }
 
@@ -891,7 +891,7 @@ func (e *Exchange) directSubscriptionPayload(assetType asset.Item, operation str
 		Arguments: []string{},
 	}
 
-	chanMap := map[string]bool{}
+	chanMap := make(common.Seen[string])
 	pairFmt, err := e.GetPairFormat(assetType, true)
 	if err != nil {
 		return nil, err
@@ -919,12 +919,10 @@ func (e *Exchange) directSubscriptionPayload(assetType asset.Item, operation str
 			arg.Arguments = append(arg.Arguments, s.Channel+"."+interval+"."+pairFmt.Format(pair))
 			arg.associatedSubs = append(arg.associatedSubs, s)
 		case chanPositions, chanExecution, chanOrder, chanWallet, chanGreeks:
-			if chanMap[s.Channel] {
+			if chanMap.CheckAndRecord(s.Channel) {
 				continue
 			}
 			authArg.Arguments = append(authArg.Arguments, s.Channel)
-			// add channel name to map so we only subscribe to channel once
-			chanMap[s.Channel] = true
 			authArg.associatedSubs = append(authArg.associatedSubs, s)
 		}
 
@@ -949,7 +947,7 @@ func (e *Exchange) directSubscriptionPayload(assetType asset.Item, operation str
 // generateAuthSubscriptions generates default subscription for the dedicated auth websocket connection. These are
 // agnostic to the asset type and pair as all account level data will be routed through this connection.
 // TODO: Remove this function when template expansion is across all assets
-func (e *Exchange) generateAuthSubscriptions() (subscription.List, error) {
+func (e *Exchange) generateAuthSubscriptions(_ context.Context) (subscription.List, error) {
 	if !e.Websocket.CanUseAuthenticatedEndpoints() {
 		return nil, nil
 	}
