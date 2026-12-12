@@ -259,12 +259,9 @@ func (m *SyncManager) getTickerBatchRefreshGuard(k key.ExchangeAsset) *tickerBat
 	m.mux.Lock()
 	defer m.mux.Unlock()
 
-	if m.tickerBatchRefreshGuards == nil {
-		m.tickerBatchRefreshGuards = make(map[key.ExchangeAsset]*tickerBatchRefreshGuard)
-	}
 	guard, ok := m.tickerBatchRefreshGuards[k]
 	if !ok {
-		guard = &tickerBatchRefreshGuard{mux: new(sync.Mutex)}
+		guard = new(tickerBatchRefreshGuard)
 		m.tickerBatchRefreshGuards[k] = guard
 	}
 	return guard

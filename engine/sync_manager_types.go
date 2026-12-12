@@ -30,7 +30,7 @@ type currencyPairSyncAgent struct {
 
 // tickerBatchRefreshGuard serialises batch ticker refreshes per exchange and asset.
 type tickerBatchRefreshGuard struct {
-	mux           sync.Locker
+	mux           sync.Mutex
 	lastRequested time.Time
 }
 

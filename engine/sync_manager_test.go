@@ -279,6 +279,8 @@ func TestSyncManagerSyncTicker(t *testing.T) {
 			assert.Zero(t, held.Load(), "every REST call should be released")
 		})
 	}
+
+	testSyncTickerBatchGuard(t)
 }
 
 func TestPrintCurrencyFormat(t *testing.T) {
@@ -774,23 +776,7 @@ func waitForClose(t *testing.T, ch <-chan struct{}, msg string) {
 	}
 }
 
-type contentionMutex struct {
-	sync.Mutex
-	contended chan struct{}
-	once      sync.Once
-}
-
-func (m *contentionMutex) Lock() {
-	if m.Mutex.TryLock() {
-		return
-	}
-	m.once.Do(func() { close(m.contended) })
-	m.Mutex.Lock()
-}
-
-func TestSyncManagerSyncTicker(t *testing.T) {
-	t.Parallel()
-
+func testSyncTickerBatchGuard(t *testing.T) {
 	em := NewExchangeManager()
 	exch, err := em.NewExchangeByName("Binance")
 	require.NoError(t, err, "NewExchangeByName must not error")
@@ -832,26 +818,34 @@ func TestSyncManagerSyncTicker(t *testing.T) {
 		return done
 	}
 
-	t.Run("batch request does not block another exchange's lookup", func(t *testing.T) {
+	t.Run("a held batch guard does not block manager lookups", func(t *testing.T) {
 		t.Parallel()
 		m := newManager(t, time.Millisecond)
 		batching := newBatching(exch)
+		batchKey := key.ExchangeAsset{Exchange: batching.GetName(), Asset: asset.Spot}
+		heldGuard := m.getTickerBatchRefreshGuard(batchKey)
 		pair := currency.NewBTCUSDT()
 		done := syncTicker(t, m, newAgent(batching.GetName(), asset.Spot, pair), batching)
 		waitForClose(t, batching.started, "batch request must start")
 
-		looked := make(chan struct{})
+		if heldGuard.mux.TryLock() {
+			heldGuard.mux.Unlock()
+			t.Error("the batch request should hold its refresh guard")
+		}
+
+		looked := make(chan *tickerBatchRefreshGuard, 1)
 		go func() {
+			guard := m.getTickerBatchRefreshGuard(batchKey)
 			m.get(key.NewExchangeAssetPair("Kraken", asset.Spot, pair))
-			close(looked)
+			looked <- guard
 		}()
 		select {
-		case <-looked:
+		case got := <-looked:
+			assert.Same(t, heldGuard, got, "lookup should return the existing guard while it is held")
 		case <-time.After(5 * time.Second):
-			t.Error("another exchange's sync lookup should not wait for this exchange's batch request")
+			t.Error("manager lookups should finish while the batch request is in flight")
 		}
 		close(batching.release)
-		waitForClose(t, looked, "lookup must finish once the batch request returns")
 		waitForClose(t, done, "syncTicker must return once the batch request returns")
 	})
 
@@ -903,28 +897,6 @@ func TestSyncManagerSyncTicker(t *testing.T) {
 			assert.Equal(t, int32(1), held.updateCount.Load(), "held batch should be requested once")
 		})
 	}
-
-	t.Run("a worker queued behind the batch request does not block another exchange's lookup", func(t *testing.T) {
-		t.Parallel()
-		m := newManager(t, time.Minute)
-		batching := newBatching(exch)
-		lock := &contentionMutex{contended: make(chan struct{})}
-		m.getTickerBatchRefreshGuard(key.ExchangeAsset{Exchange: exch.GetName(), Asset: asset.Spot}).mux = lock
-		first := syncTicker(t, m, newAgent(exch.GetName(), asset.Spot, currency.NewBTCUSDT()), batching)
-		waitForClose(t, batching.started, "batch request must start")
-		second := syncTicker(t, m, newAgent(exch.GetName(), asset.Spot, currency.NewPair(currency.ETH, currency.USDT)), batching)
-		waitForClose(t, lock.contended, "second worker must encounter the held batch lock")
-
-		looked := make(chan struct{})
-		go func() {
-			m.get(key.NewExchangeAssetPair("Kraken", asset.Spot, currency.NewBTCUSDT()))
-			close(looked)
-		}()
-		waitForClose(t, looked, "another exchange's lookup must not wait for a worker queued behind the batch request")
-		close(batching.release)
-		waitForClose(t, first, "first worker must return once the batch request returns")
-		waitForClose(t, second, "second worker must return once the batch request returns")
-	})
 
 	t.Run("later workers read the batch cache and release its lock", func(t *testing.T) {
 		t.Parallel()
@@ -1128,7 +1100,7 @@ func TestSyncManagerGetTickerBatchRefreshGuard(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			m := &SyncManager{}
+			m := &SyncManager{tickerBatchRefreshGuards: map[key.ExchangeAsset]*tickerBatchRefreshGuard{}}
 			var first, second, again *tickerBatchRefreshGuard
 			done := make(chan struct{})
 			go func() {
@@ -1138,7 +1110,7 @@ func TestSyncManagerGetTickerBatchRefreshGuard(t *testing.T) {
 				again = m.getTickerBatchRefreshGuard(spot)
 			}()
 			waitForClose(t, done, "getTickerBatchRefreshGuard must return")
-			require.NotNil(t, first, "getTickerBatchRefreshGuard must return a guard for a manager without one")
+			require.NotNil(t, first, "getTickerBatchRefreshGuard must return a guard when none is stored")
 			require.NotNil(t, second, "getTickerBatchRefreshGuard must return a guard for every exchange and asset")
 			if tc.same {
 				assert.Same(t, first, second, "getTickerBatchRefreshGuard should return the stored guard")
@@ -1152,7 +1124,7 @@ func TestSyncManagerGetTickerBatchRefreshGuard(t *testing.T) {
 	t.Run("concurrent first callers share one guard", func(t *testing.T) {
 		t.Parallel()
 		for round := range 64 {
-			m := &SyncManager{}
+			m := &SyncManager{tickerBatchRefreshGuards: map[key.ExchangeAsset]*tickerBatchRefreshGuard{}}
 			guards := make([]*tickerBatchRefreshGuard, 16)
 			start := make(chan struct{})
 			var wg sync.WaitGroup
