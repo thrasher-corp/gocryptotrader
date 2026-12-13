@@ -5566,7 +5566,9 @@ func TestWebsocketFeedOptions(t *testing.T) {
 		{name: "fast aggregated orderbook", sub: testBookSubscription(5, map[string]any{"nSigFigs": 5.0, "mantissa": 2}), exp: WebsocketSubscription{Type: wsChannelOrderbook, NumberOfSignificantFigures: 5, Mantissa: 2, Fast: true}},
 		{name: "builder DEX allMids", sub: &subscription.Subscription{Channel: wsChannelAllMids, Params: map[string]any{"dex": "xyz"}}, exp: WebsocketSubscription{Type: wsChannelAllMids, DEX: "xyz"}},
 		{name: "aggregated userFills", sub: &subscription.Subscription{Channel: wsChannelUserFills, Params: map[string]any{"aggregateByTime": true, "dex": "xyz"}}, exp: WebsocketSubscription{Type: wsChannelUserFills, AggregateByTime: true}},
+		{name: "userFills with a null aggregateByTime", sub: &subscription.Subscription{Channel: wsChannelUserFills, Params: map[string]any{"aggregateByTime": nil}}, exp: WebsocketSubscription{Type: wsChannelUserFills}},
 		{name: "spotState without portfolio margin", sub: &subscription.Subscription{Channel: wsChannelSpotState, Params: map[string]any{"ignorePortfolioMargin": true}}, exp: WebsocketSubscription{Type: wsChannelSpotState, IgnorePortfolioMargin: true}},
+		{name: "spotState with a null ignorePortfolioMargin", sub: &subscription.Subscription{Channel: wsChannelSpotState, Params: map[string]any{"ignorePortfolioMargin": nil}}, exp: WebsocketSubscription{Type: wsChannelSpotState}},
 		{name: "trades with levels and an interval", sub: &subscription.Subscription{Channel: wsChannelTrades, Levels: 5, Interval: kline.OneMin}, exp: WebsocketSubscription{Type: wsChannelTrades}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -6685,12 +6687,19 @@ func TestWebsocketOrderbookOptions(t *testing.T) {
 		err    error
 	}{
 		{name: "default levels", exp: WebsocketSubscription{}},
+		{name: "null significant figures", params: map[string]any{"nSigFigs": nil}, exp: WebsocketSubscription{}},
+		{name: "5 significant figures with a null mantissa", params: map[string]any{"nSigFigs": 5.0, "mantissa": nil}, exp: WebsocketSubscription{NumberOfSignificantFigures: 5}},
+		{name: "a null mantissa", params: map[string]any{"mantissa": nil}, exp: WebsocketSubscription{}},
+		{name: "null significant figures and mantissa", params: map[string]any{"nSigFigs": nil, "mantissa": nil}, exp: WebsocketSubscription{}},
+		{name: "4 significant figures with a null mantissa", params: map[string]any{"nSigFigs": 4.0, "mantissa": nil}, exp: WebsocketSubscription{NumberOfSignificantFigures: 4}},
 		{name: "20 levels with 4 significant figures", levels: 20, params: map[string]any{"nSigFigs": 4}, exp: WebsocketSubscription{NumberOfSignificantFigures: 4}},
 		{name: "5 fast levels with a mantissa", levels: 5, params: map[string]any{"nSigFigs": uint64(5), "mantissa": 5}, exp: WebsocketSubscription{NumberOfSignificantFigures: 5, Mantissa: 5, Fast: true}},
 		{name: "10 levels", levels: 10, err: subscription.ErrInvalidLevel},
 		{name: "significant figures as a string", params: map[string]any{"nSigFigs": "5"}, err: errWebsocketParameter},
 		{name: "a negative mantissa", params: map[string]any{"mantissa": -1}, err: errWebsocketParameter},
 		{name: "7 significant figures", params: map[string]any{"nSigFigs": 7}, err: errInvalidSignificantFigures},
+		{name: "a mantissa without significant figures", params: map[string]any{"mantissa": 2.0}, err: errInvalidMantissa},
+		{name: "a mantissa with null significant figures", params: map[string]any{"nSigFigs": nil, "mantissa": 2.0}, err: errInvalidMantissa},
 		{name: "a mantissa without 5 significant figures", params: map[string]any{"nSigFigs": 4, "mantissa": 2}, err: errInvalidMantissa},
 		{name: "a mantissa of 1", params: map[string]any{"nSigFigs": 5, "mantissa": 1}, err: errInvalidMantissa},
 	} {
@@ -6722,6 +6731,7 @@ func TestWebsocketDEXName(t *testing.T) {
 		{name: "a builder DEX", params: map[string]any{"dex": "xyz"}, exp: "xyz"},
 		{name: "a builder DEX in upper case", params: map[string]any{"dex": "XYZ"}, exp: "XYZ"},
 		{name: "a number", params: map[string]any{"dex": 1}, err: errWebsocketParameter},
+		{name: "a typed-nil dex", params: map[string]any{"dex": (*string)(nil)}, err: errWebsocketParameter},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -6765,6 +6775,7 @@ func TestWebsocketUintParameter(t *testing.T) {
 		{name: "a fractional JSON number", value: 5.5, err: errWebsocketParameter},
 		{name: "a JSON number past the uint32 range", value: float64(math.MaxUint32) + 1, err: errWebsocketParameter},
 		{name: "a string", value: "5", err: errWebsocketParameter},
+		{name: "a typed-nil pointer", value: (*uint64)(nil), err: errWebsocketParameter},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -6795,6 +6806,7 @@ func TestWebsocketBoolParameter(t *testing.T) {
 		{name: "true", value: true, exp: true},
 		{name: "false", value: false},
 		{name: "a string", value: "true", err: errWebsocketParameter},
+		{name: "a typed-nil pointer", value: (*bool)(nil), err: errWebsocketParameter},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

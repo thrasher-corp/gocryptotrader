@@ -181,8 +181,19 @@ func setTestPairs(t *testing.T, ex *Exchange, a asset.Item, mappings ...pairMapp
 
 func TestLogDefaultError(t *testing.T) {
 	t.Parallel()
-	assert.NotPanics(t, func() { logDefaultError(nil) }, "logDefaultError should not panic for a nil error")
-	assert.NotPanics(t, func() { logDefaultError(assert.AnError) }, "logDefaultError should not panic for an error")
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{name: "a nil error"},
+		{name: "an error", err: assert.AnError},
+		{name: "a typed-nil error", err: (*os.PathError)(nil)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.NotPanicsf(t, func() { logDefaultError(tc.err) }, "logDefaultError should not panic for %s", tc.name)
+		})
+	}
 }
 
 //nolint:tparallel // The subtests share ex in order
