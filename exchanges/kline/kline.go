@@ -159,6 +159,15 @@ func calendarIntervalMonths(interval Interval) int {
 	}
 }
 
+// tilesCalendarInterval reports whether every period of a calendar target holds whole source candles, as whole days and
+// whole calendar months do, rather than candles straddling the end of a month
+func tilesCalendarInterval(source, target Interval) bool {
+	if months := calendarIntervalMonths(source); months != 0 {
+		return calendarIntervalMonths(target)%months == 0
+	}
+	return source > 0 && OneDay%source == 0
+}
+
 // alignIntervalStart keeps calendar-based intervals pinned to real UTC month
 // boundaries instead of Unix epoch duration buckets.
 func alignIntervalStart(t time.Time, interval Interval) time.Time {
@@ -169,10 +178,11 @@ func alignIntervalStart(t time.Time, interval Interval) time.Time {
 	}
 
 	year, month, _ := t.Date()
-	monthIndex := int(month) - 1
+	// Months count from year zero rather than from each January, as a year holds no whole number of nine-month periods
+	monthIndex := year*12 + int(month) - 1
 	monthIndex -= monthIndex % months
 
-	return time.Date(year, time.Month(monthIndex+1), 1, 0, 0, 0, 0, time.UTC)
+	return time.Date(monthIndex/12, time.Month(monthIndex%12+1), 1, 0, 0, 0, 0, time.UTC)
 }
 
 func nextIntervalStart(t time.Time, interval Interval) time.Time {
@@ -565,9 +575,8 @@ func (k *Item) ConvertToNewInterval(newInterval Interval) (*Item, error) {
 	}
 
 	start := k.Candles[0].Time
-	end := k.Candles[len(k.Candles)-1].Time.Add(k.Interval.Duration())
-	window := end.Sub(start)
-	if expected := int(window / k.Interval.Duration()); expected != len(k.Candles) {
+	end := nextIntervalStart(k.Candles[len(k.Candles)-1].Time, k.Interval)
+	if expected := intervalCount(start, end, k.Interval); expected != uint64(len(k.Candles)) {
 		return nil, fmt.Errorf("%w expected candles %d but have only %d when converting from %s to %s interval",
 			errCandleDataNotPadded,
 			expected,
@@ -589,6 +598,9 @@ func (k *Item) ConvertToNewInterval(newInterval Interval) (*Item, error) {
 			candles = append(candles, mergePeriodCandles(group[0].Time, group))
 		}
 	} else {
+		if !tilesCalendarInterval(k.Interval, newInterval) {
+			return nil, fmt.Errorf("%s %w %s calendar periods", k.Interval, ErrWholeNumberScaling, newInterval)
+		}
 		i := 0
 		for i < len(k.Candles) && !k.Candles[i].Time.Equal(alignIntervalStart(k.Candles[i].Time, newInterval)) {
 			i++
@@ -600,7 +612,7 @@ func (k *Item) ConvertToNewInterval(newInterval Interval) (*Item, error) {
 			for j < len(k.Candles) && k.Candles[j].Time.Before(periodEnd) {
 				j++
 			}
-			if j == i || k.Candles[j-1].Time.Add(k.Interval.Duration()).Before(periodEnd) {
+			if j == i || nextIntervalStart(k.Candles[j-1].Time, k.Interval).Before(periodEnd) {
 				break
 			}
 			candles = append(candles, mergePeriodCandles(periodStart, k.Candles[i:j]))
@@ -621,10 +633,12 @@ func (k *Item) ConvertToNewInterval(newInterval Interval) (*Item, error) {
 
 func mergePeriodCandles(periodStart time.Time, group []Candle) Candle {
 	out := Candle{Time: periodStart}
+	// Venues carry the last price through untraded candles at zero volume, and build a longer candle from its traded ones
+	traded := slices.ContainsFunc(group, func(c Candle) bool { return c.Volume != 0 })
 	hasData := false
 	for i := range group {
 		c := group[i]
-		if c.Open == 0 && c.High == 0 && c.Low == 0 && c.Close == 0 && c.Volume == 0 {
+		if (traded && c.Volume == 0) || (c.Open == 0 && c.High == 0 && c.Low == 0 && c.Close == 0 && c.Volume == 0) {
 			continue
 		}
 		if !hasData {
@@ -918,7 +932,8 @@ func (e *ExchangeIntervals) Construct(required Interval) (Interval, error) {
 	}
 
 	for x := len(e.aligned) - 1; x > -1; x-- {
-		if e.aligned[x].Interval < required && required%e.aligned[x].Interval == 0 {
+		if e.aligned[x].Interval < required && required%e.aligned[x].Interval == 0 &&
+			(!required.IsCalendar() || tilesCalendarInterval(e.aligned[x].Interval, required)) {
 			// Indirectly supported by exchange. Can generate required candle
 			// from this lower time frame supported candle.
 			return e.aligned[x].Interval, nil

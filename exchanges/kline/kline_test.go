@@ -1066,6 +1066,7 @@ func TestIntervalsPerYear(t *testing.T) {
 }
 
 func TestConvertToNewInterval(t *testing.T) {
+	t.Parallel()
 	_, err := (*Item)(nil).ConvertToNewInterval(OneMin)
 	assert.ErrorIs(t, err, errNilKline)
 
@@ -1213,10 +1214,6 @@ func TestConvertToNewInterval(t *testing.T) {
 	if len(newCandle.Candles) != 3 {
 		t.Errorf("received '%v' expected '%v'", len(newCandle.Candles), 3)
 	}
-}
-
-func TestConvertToNewIntervalEdgeCases(t *testing.T) {
-	t.Parallel()
 
 	makeDaily := func(start time.Time, days int, fn func(day int, ts time.Time) Candle) *Item {
 		candles := make([]Candle, days)
@@ -1251,7 +1248,7 @@ func TestConvertToNewIntervalEdgeCases(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, got.Candles, 2)
 		assert.Equal(t, start, got.Candles[0].Time)
-		assert.InDelta(t, 99, got.Candles[0].Open, 1e-9)
+		assert.InDelta(t, 100, got.Candles[0].Open, 1e-9)
 		assert.InDelta(t, 112, got.Candles[0].High, 1e-9)
 		assert.InDelta(t, 95, got.Candles[0].Low, 1e-9)
 		assert.InDelta(t, 108, got.Candles[0].Close, 1e-9)
@@ -1260,6 +1257,52 @@ func TestConvertToNewIntervalEdgeCases(t *testing.T) {
 		assert.Equal(t, start.AddDate(0, 0, 7), got.Candles[1].Time)
 		assert.InDelta(t, 99, got.Candles[1].Open, 1e-9)
 		assert.InDelta(t, 0, got.Candles[1].Volume, 1e-9)
+	})
+
+	t.Run("flat zero-volume candles carrying a price outside the traded range", func(t *testing.T) {
+		t.Parallel()
+		start := time.Date(2026, 11, 5, 0, 0, 0, 0, time.UTC)
+		src := makeDaily(start, 21, func(day int, _ time.Time) Candle {
+			switch day {
+			case 2:
+				return Candle{Open: 100, High: 110, Low: 95, Close: 105, Volume: 10}
+			case 4:
+				return Candle{Open: 105, High: 112, Low: 102, Close: 108, Volume: 12}
+			case 10:
+				return Candle{Open: 115, High: 118, Low: 113, Close: 116, Volume: 5}
+			case 14, 15:
+				return Candle{}
+			}
+			// Untraded days carry the last close: 120 from the week before, then each traded day's
+			price := 120.0
+			switch {
+			case day > 10:
+				price = 116
+			case day > 4:
+				price = 108
+			case day > 2:
+				price = 105
+			}
+			return Candle{Open: price, High: price, Low: price, Close: price}
+		})
+		got, err := src.ConvertToNewInterval(OneWeek)
+		require.NoError(t, err, "ConvertToNewInterval must not error")
+		assert.Equal(t, []Candle{
+			{Time: start, Open: 100, High: 112, Low: 95, Close: 108, Volume: 22},
+			{Time: start.AddDate(0, 0, 7), Open: 115, High: 118, Low: 113, Close: 116, Volume: 5},
+			{Time: start.AddDate(0, 0, 14), Open: 116, High: 116, Low: 116, Close: 116},
+		}, got.Candles, "ConvertToNewInterval should build each week from its traded days, or from its untraded ones without padding")
+	})
+
+	t.Run("zero-volume candles at moving prices", func(t *testing.T) {
+		t.Parallel()
+		start := time.Date(2026, 11, 5, 0, 0, 0, 0, time.UTC)
+		src := makeDaily(start, 7, func(day int, _ time.Time) Candle {
+			return Candle{Open: float64(10 + day), High: float64(12 + day), Low: float64(9 + day), Close: float64(11 + day)}
+		})
+		got, err := src.ConvertToNewInterval(OneWeek)
+		require.NoError(t, err, "ConvertToNewInterval must not error")
+		assert.Equal(t, []Candle{{Time: start, Open: 10, High: 18, Low: 9, Close: 17}}, got.Candles, "ConvertToNewInterval should build a week without trades from all of its candles")
 	})
 
 	t.Run("leading zero padding keeps period start date", func(t *testing.T) {
@@ -1289,6 +1332,26 @@ func TestConvertToNewIntervalEdgeCases(t *testing.T) {
 		require.Len(t, got.Candles, 1)
 		assert.Equal(t, start, got.Candles[0].Time)
 		assert.False(t, got.Candles[0].Time.IsZero())
+	})
+
+	t.Run("sources straddling calendar months", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			source, target Interval
+		}{
+			{source: ThreeDay, target: OneMonth},
+			{source: FifteenDay, target: ThreeMonth},
+		} {
+			t.Run(tc.source.Word()+" into "+tc.target.Word(), func(t *testing.T) {
+				t.Parallel()
+				src := &Item{Exchange: "test", Pair: currency.NewBTCUSDT(), Asset: asset.Spot, Interval: tc.source}
+				for ts := time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC); ts.Before(time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)); ts = ts.Add(tc.source.Duration()) {
+					src.Candles = append(src.Candles, Candle{Time: ts, Open: 1, High: 2, Low: 1, Close: 1, Volume: 1})
+				}
+				_, err := src.ConvertToNewInterval(tc.target)
+				assert.ErrorIs(t, err, ErrWholeNumberScaling, "ConvertToNewInterval should refuse candles that straddle calendar months")
+			})
+		}
 	})
 
 	t.Run("negative and zero prices", func(t *testing.T) {
@@ -1364,6 +1427,85 @@ func TestConvertToNewIntervalEdgeCases(t *testing.T) {
 		assert.InDelta(t, 366, gotLeap.Candles[0].Close, 1e-9)
 		assert.InDelta(t, 366, gotLeap.Candles[0].Volume, 1e-9)
 	})
+
+	t.Run("calendar candles into longer calendar periods", func(t *testing.T) {
+		t.Parallel()
+		minusFive := time.FixedZone("UTC-5", -5*60*60)
+		quarters := []Candle{
+			{Time: time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC), Open: 1, High: 4, Low: 0, Close: 3.5, Volume: 6},
+			{Time: time.Date(2025, 4, 1, 0, 0, 0, 0, time.UTC), Open: 4, High: 7, Low: 3, Close: 6.5, Volume: 15},
+			{Time: time.Date(2025, 7, 1, 0, 0, 0, 0, time.UTC), Open: 7, High: 10, Low: 6, Close: 9.5, Volume: 24},
+			{Time: time.Date(2025, 10, 1, 0, 0, 0, 0, time.UTC), Open: 10, High: 13, Low: 9, Close: 12.5, Volume: 33},
+		}
+		quartersFiveHoursBehind := make([]Candle, len(quarters))
+		for i := range quarters {
+			quartersFiveHoursBehind[i] = quarters[i]
+			quartersFiveHoursBehind[i].Time = quarters[i].Time.In(minusFive)
+		}
+		for _, tc := range []struct {
+			name     string
+			source   Interval
+			count    int
+			location *time.Location
+			interval Interval
+			want     []Candle
+		}{
+			{name: "monthly into quarters", source: OneMonth, count: 12, interval: ThreeMonth, want: quarters},
+			{name: "monthly into quarters without the incomplete last", source: OneMonth, count: 11, interval: ThreeMonth, want: quarters[:3]},
+			{name: "monthly into half years", source: OneMonth, count: 12, interval: SixMonth, want: []Candle{
+				{Time: time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC), Open: 1, High: 7, Low: 0, Close: 6.5, Volume: 21},
+				{Time: time.Date(2025, 7, 1, 0, 0, 0, 0, time.UTC), Open: 7, High: 13, Low: 6, Close: 12.5, Volume: 57},
+			}},
+			{name: "monthly five hours behind UTC into quarters", source: OneMonth, count: 12, location: minusFive, interval: ThreeMonth, want: quartersFiveHoursBehind},
+			{name: "quarterly into half years without the incomplete last", source: ThreeMonth, count: 3, interval: SixMonth, want: []Candle{
+				{Time: time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC), Open: 1, High: 3, Low: 0, Close: 2.5, Volume: 3},
+			}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				src := &Item{Exchange: "test", Pair: currency.NewBTCUSDT(), Asset: asset.Spot, Interval: tc.source}
+				for i := range tc.count {
+					v := float64(i + 1)
+					open := time.Date(2025, time.Month(1+i*calendarIntervalMonths(tc.source)), 1, 0, 0, 0, 0, time.UTC)
+					if tc.location != nil {
+						open = open.In(tc.location)
+					}
+					src.Candles = append(src.Candles, Candle{Time: open, Open: v, High: v + 1, Low: v - 1, Close: v + 0.5, Volume: v})
+				}
+				got, err := src.ConvertToNewInterval(tc.interval)
+				require.NoError(t, err, "ConvertToNewInterval must not error")
+				assert.Equal(t, tc.want, got.Candles, "ConvertToNewInterval should build each whole period from its calendar candles")
+			})
+		}
+	})
+}
+
+func TestTilesCalendarInterval(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		source, target Interval
+		want           bool
+	}{
+		{source: Raw, target: OneMonth, want: false},
+		{source: 0, target: OneMonth, want: false},
+		{source: OneHour, target: OneMonth, want: true},
+		{source: SevenHour, target: OneMonth, want: false},
+		{source: OneDay, target: OneYear, want: true},
+		{source: TwoDay, target: OneMonth, want: false},
+		{source: ThreeDay, target: OneMonth, want: false},
+		{source: FiveDay, target: OneYear, want: false},
+		{source: FifteenDay, target: ThreeMonth, want: false},
+		{source: OneMonth, target: ThreeMonth, want: true},
+		{source: ThreeMonth, target: NineMonth, want: true},
+		{source: ThreeMonth, target: OneYear, want: true},
+		{source: ThreeMonth, target: OneMonth, want: false},
+		{source: SixMonth, target: NineMonth, want: false},
+	} {
+		t.Run(tc.source.Word()+" into "+tc.target.Word(), func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.want, tilesCalendarInterval(tc.source, tc.target), "tilesCalendarInterval should report whether the source fits whole in each period")
+		})
+	}
 }
 
 func TestAddPadding(t *testing.T) {
@@ -1602,6 +1744,34 @@ func TestDeployExchangeIntervals(t *testing.T) {
 
 	if request != OneDay {
 		t.Errorf("received '%v' expected '%v'", request, OneDay)
+	}
+
+	for _, tc := range []struct {
+		name      string
+		supported []Interval
+		required  Interval
+		want      Interval
+		wantErr   error
+	}{
+		{name: "months from days rather than three or fifteen days", supported: []Interval{OneDay, ThreeDay, FifteenDay}, required: OneMonth, want: OneDay},
+		{name: "months from days rather than two days", supported: []Interval{OneDay, TwoDay}, required: OneMonth, want: OneDay},
+		{name: "half years from days rather than fifteen days", supported: []Interval{OneDay, FifteenDay}, required: SixMonth, want: OneDay},
+		{name: "years from days rather than five days", supported: []Interval{OneDay, FiveDay}, required: OneYear, want: OneDay},
+		{name: "quarters from months", supported: []Interval{OneDay, ThreeDay, FifteenDay, OneMonth}, required: ThreeMonth, want: OneMonth},
+		{name: "fixed spans from the longest divisor", supported: []Interval{OneDay, ThreeDay, FifteenDay}, required: 3 * FifteenDay, want: FifteenDay},
+		{name: "months from three days alone", supported: []Interval{ThreeDay}, required: OneMonth, wantErr: ErrCannotConstructInterval},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			capacities := make([]IntervalCapacity, len(tc.supported))
+			for i, interval := range tc.supported {
+				capacities[i] = IntervalCapacity{Interval: interval}
+			}
+			intervals := DeployExchangeIntervals(capacities...)
+			got, err := intervals.Construct(tc.required)
+			require.ErrorIs(t, err, tc.wantErr, "Construct must return the expected error")
+			assert.Equal(t, tc.want, got, "Construct should pick the longest supported interval whose candles fit whole in each period")
+		})
 	}
 }
 
