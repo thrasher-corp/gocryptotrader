@@ -31,8 +31,6 @@ func (e *Exchange) wsHandleAuthenticatedData(ctx context.Context, conn websocket
 		return e.handleNoTopicWebsocketResponse(ctx, conn, respRaw)
 	}
 	switch name, _, _ := strings.Cut(topic, "."); {
-	case topic == ChannelSpreadOrder, topic == ChannelSpreadExecution:
-		return e.wsHandleSpreadPrivateData(ctx, respRaw)
 	case topic == ChannelRFQQuotes, topic == ChannelRFQTrades, topic == ChannelRFQInquiries:
 		return e.wsHandleRFQPrivateData(ctx, respRaw)
 	// Event contract executions and orders also arrive on the generic execution and order topics, with category event

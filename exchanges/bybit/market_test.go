@@ -994,8 +994,8 @@ func TestGetInstrumentSummary(t *testing.T) {
 	}
 }
 
-// TestOrderbooksWithoutOrdersUnmarshal checks the RPI, spread and event books read the -1 Bybit sends for a book that has
-// no orders on options and event contracts
+// TestOrderbooksWithoutOrdersUnmarshal checks the RPI and event books read the -1 Bybit sends for a book that has no
+// orders on options and event contracts
 func TestOrderbooksWithoutOrdersUnmarshal(t *testing.T) {
 	t.Parallel()
 	const (
@@ -1025,25 +1025,9 @@ func TestOrderbooksWithoutOrdersUnmarshal(t *testing.T) {
 		CreationTimestamp: types.Time(time.UnixMilli(1793406613770)),
 	}, retailPriceImprovement, "an RPI book should decode every field")
 
-	var spread SpreadOrderbookResponse
-	require.NoError(t, json.Unmarshal([]byte(rest), &spread), "Unmarshal must not error for a spread book")
-	assert.Equal(t, SpreadOrderbookResponse{
-		Symbol:            "BTCUSDT",
-		Bids:              orderbook.LevelsArrayPriceAmount{},
-		Asks:              orderbook.LevelsArrayPriceAmount{},
-		Timestamp:         types.Time(time.UnixMilli(1793406613771)),
-		UpdateID:          -1,
-		Sequence:          -1,
-		CreationTimestamp: types.Time(time.UnixMilli(1793406613770)),
-	}, spread, "a spread book should decode every field")
-
 	var retailPriceImprovementPush WebsocketRetailPriceImprovementOrderbook
 	require.NoError(t, json.Unmarshal([]byte(push), &retailPriceImprovementPush), "Unmarshal must not error for an RPI push")
 	assert.Equal(t, WebsocketRetailPriceImprovementOrderbook{Symbol: "BTCUSDT", Bids: []RetailPriceImprovementOrderbookLevel{}, Asks: []RetailPriceImprovementOrderbookLevel{}, UpdateID: 1, Sequence: -1}, retailPriceImprovementPush, "an RPI push should decode every field")
-
-	var spreadPush SpreadOrderbookData
-	require.NoError(t, json.Unmarshal([]byte(push), &spreadPush), "Unmarshal must not error for a spread push")
-	assert.Equal(t, SpreadOrderbookData{Symbol: "BTCUSDT", Bids: orderbook.LevelsArrayPriceAmount{}, Asks: orderbook.LevelsArrayPriceAmount{}, UpdateID: 1, Sequence: -1}, spreadPush, "a spread push should decode every field")
 }
 
 func TestGetOrderBook(t *testing.T) {

@@ -95,7 +95,7 @@ func TestWebsocketHandleAuthenticatedData(t *testing.T) { //nolint:tparallel // 
 		})
 	}
 
-	// Spread, RFQ and event contract pushes share the private connection and are relayed as their own frames; event
+	// RFQ and event contract pushes share the private connection and are relayed as their own frames; event
 	// executions and orders also arrive on the generic execution and order topics. The handler is not a pure function,
 	// so these cases run in fixture order too
 	for _, tc := range []struct {
@@ -103,7 +103,6 @@ func TestWebsocketHandleAuthenticatedData(t *testing.T) { //nolint:tparallel // 
 		fixture string
 		exp     []any // the frame each push should be relayed as, decoded from the push
 	}{
-		{name: "spread pushes", fixture: "testdata/wsSpreadPrivate.jsonl", exp: []any{new(WebsocketSpreadOrderUpdate), new(WebsocketSpreadExecutionUpdate)}},
 		{name: "RFQ pushes", fixture: "testdata/wsRFQPrivate.jsonl", exp: []any{new(WebsocketRFQQuoteUpdate), new(WebsocketRFQQuoteUpdate), new(WebsocketRFQTradeUpdate), new(WebsocketRFQInquiryUpdate)}},
 		{name: "event contract pushes", fixture: "testdata/wsEventPrivate.jsonl", exp: []any{new(WebsocketEventPositionUpdate), new(WebsocketEventExecutionUpdate), new(WebsocketEventExecutionUpdate), new(WebsocketEventOrderUpdate), new(WebsocketEventOrderUpdate)}},
 	} {

@@ -40,3 +40,18 @@ type SubscriptionTopics struct {
 	FailTopics    []string `json:"failTopics"`
 	SuccessTopics []string `json:"successTopics"`
 }
+
+// CommandResponse is the reply the event public connection sends to a subscribe or unsubscribe request. It carries
+// no request ID, so a request is matched to its reply by the topics it names
+type CommandResponse struct {
+	Success      bool                  `json:"success"`
+	ConnectionID string                `json:"conn_id"`
+	Data         CommandResponseTopics `json:"data"`
+	Type         string                `json:"type"`
+}
+
+// CommandResponseTopics lists the topics a subscribe or unsubscribe request succeeded and failed for
+type CommandResponseTopics struct {
+	FailTopics    []string `json:"failTopics"`
+	SuccessTopics []string `json:"successTopics"`
+}

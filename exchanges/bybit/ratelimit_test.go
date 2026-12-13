@@ -216,15 +216,6 @@ func TestEndpointBudgets(t *testing.T) {
 		{getSpotMarginLiabilityEPL, time.Second, 5, "GET /v5/spot-margin-trade/liability"},
 		{getSpotMarginFixedRateBorrowPenaltyInterestEPL, time.Second, 5, "GET /v5/spot-margin-trade/fixedborrow-interest-accrued"},
 		{cancelSpotMarginFixedRateBorrowOrderEPL, time.Second, 1, "POST /v5/spot-margin-trade/fixedborrow-order-cancel"},
-		// Spread trading
-		{createSpreadOrderEPL, time.Second, 20, "POST /v5/spread/order/create"},
-		{amendSpreadOrderEPL, time.Second, 20, "POST /v5/spread/order/amend"},
-		{cancelSpreadOrderEPL, time.Second, 20, "POST /v5/spread/order/cancel"},
-		{cancelAllSpreadOrdersEPL, time.Second, 5, "POST /v5/spread/order/cancel-all"},
-		{getSpreadOpenOrdersEPL, time.Second, 50, "GET /v5/spread/order/realtime"},
-		{getSpreadOrderHistoryEPL, time.Second, 50, "GET /v5/spread/order/history"},
-		{getSpreadTradeHistoryEPL, time.Second, 50, "GET /v5/spread/execution/list"},
-		{getSpreadMaxQuantityEPL, time.Second, 50, "GET /v5/spread/max-qty"},
 		// RFQ
 		{cancelAllRFQQuotesEPL, time.Second, 50, "POST /v5/rfq/cancel-all-quotes"},
 		{cancelRFQQuoteEPL, time.Second, 50, "POST /v5/rfq/cancel-quote"},

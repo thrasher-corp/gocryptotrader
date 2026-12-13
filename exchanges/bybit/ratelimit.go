@@ -223,16 +223,6 @@ const (
 	getSpotMarginFixedRateBorrowPenaltyInterestEPL
 	cancelSpotMarginFixedRateBorrowOrderEPL
 
-	// Spread trading
-	createSpreadOrderEPL
-	amendSpreadOrderEPL
-	cancelSpreadOrderEPL
-	cancelAllSpreadOrdersEPL
-	getSpreadOpenOrdersEPL
-	getSpreadOrderHistoryEPL
-	getSpreadTradeHistoryEPL
-	getSpreadMaxQuantityEPL
-
 	// RFQ
 	cancelAllRFQQuotesEPL
 	cancelRFQQuoteEPL
@@ -603,16 +593,6 @@ var endpointBudgets = map[request.EndpointLimit]rateLimitBudget{
 	getSpotMarginLiabilityEPL:                      {time.Second, 5},
 	getSpotMarginFixedRateBorrowPenaltyInterestEPL: {time.Second, 5},
 	cancelSpotMarginFixedRateBorrowOrderEPL:        {time.Second, 1},
-
-	// Spread trading
-	createSpreadOrderEPL:     {time.Second, 20},
-	amendSpreadOrderEPL:      {time.Second, 20},
-	cancelSpreadOrderEPL:     {time.Second, 20},
-	cancelAllSpreadOrdersEPL: {time.Second, 5},
-	getSpreadOpenOrdersEPL:   {time.Second, 50},
-	getSpreadOrderHistoryEPL: {time.Second, 50},
-	getSpreadTradeHistoryEPL: {time.Second, 50},
-	getSpreadMaxQuantityEPL:  {time.Second, 50},
 
 	// RFQ
 	cancelAllRFQQuotesEPL:   {time.Second, 50},

@@ -1101,9 +1101,9 @@ func TestSetup(t *testing.T) {
 		{name: "options stream on the spot URL", configure: withURL(exchange.WebsocketOptions, spotPublic), errText: "duplicate connection setup", registered: []string{spotPublic}},
 		{name: "coin margined stream on the spot URL", configure: withURL(exchange.WebsocketCoinMargined, spotPublic), errText: "duplicate connection setup", registered: []string{spotPublic, optionPublic, linearPublic}},
 		{
-			// The spread connection is one of those that subscribe only to the channels a user configures
-			name: "coin margined stream on the spread URL", configure: withURL(exchange.WebsocketCoinMargined, mainnetStreamOrigin+spreadPublicPath), errText: "duplicate connection setup",
-			registered: []string{spotPublic, optionPublic, linearPublic, mainnetStreamOrigin + spreadPublicPath, mainnetStreamOrigin + advancedEarnPath},
+			// The RFQ connection is one of those that subscribe only to the channels a user configures
+			name: "coin margined stream on the RFQ URL", configure: withURL(exchange.WebsocketCoinMargined, mainnetStreamOrigin+rfqPublicPath), errText: "duplicate connection setup",
+			registered: []string{spotPublic, optionPublic, linearPublic, mainnetStreamOrigin + rfqPublicPath, mainnetStreamOrigin + advancedEarnPath},
 		},
 		{
 			// The streams without an endpoint of their own are placed on the spot stream's origin
@@ -1141,7 +1141,7 @@ func TestSetup(t *testing.T) {
 		registered, err := ex.Websocket.GetConfiguredWebsocketURLs()
 		require.NoError(t, err, "GetConfiguredWebsocketURLs must not error")
 		exp := []string{
-			spotPublic, optionPublic, linearPublic, inversePublic, mainnetStreamOrigin + advancedEarnPath, mainnetStreamOrigin + spreadPublicPath,
+			spotPublic, optionPublic, linearPublic, inversePublic, mainnetStreamOrigin + advancedEarnPath,
 			mainnetStreamOrigin + rfqPublicPath, mainnetStreamOrigin + eventPublicPath, websocketTrade, websocketPrivate,
 		}
 		assert.ElementsMatch(t, exp, registered, "Setup should register a connection to every stream")
@@ -1183,7 +1183,6 @@ func TestSetup(t *testing.T) {
 			linearPublic:                           {asset.USDTMarginedFutures: publicConnectionArgsLimit, asset.USDCMarginedFutures: publicConnectionArgsLimit},
 			inversePublic:                          {nil: publicConnectionArgsLimit},
 			mainnetStreamOrigin + advancedEarnPath: {AdvancedEarnOffersConnection: 0},
-			mainnetStreamOrigin + spreadPublicPath: {nil: 0},
 			mainnetStreamOrigin + rfqPublicPath:    {nil: 0},
 			mainnetStreamOrigin + eventPublicPath:  {nil: 0},
 			websocketTrade:                         {OutboundTradeConnection: 0},
@@ -1215,7 +1214,7 @@ func TestSetup(t *testing.T) {
 				registered, err := ex.Websocket.GetConfiguredWebsocketURLs()
 				require.NoError(t, err, "GetConfiguredWebsocketURLs must not error")
 				exp := []string{
-					spotOrigin + "/v5/public/spot", optionPublic, linearPublic, inversePublic, origin + advancedEarnPath, origin + spreadPublicPath,
+					spotOrigin + "/v5/public/spot", optionPublic, linearPublic, inversePublic, origin + advancedEarnPath,
 					origin + rfqPublicPath, origin + eventPublicPath, websocketTrade, websocketPrivate,
 				}
 				assert.ElementsMatchf(t, exp, registered, "Setup should register the streams without an endpoint of their own on %s for a spot stream on %s", origin, spotOrigin)
@@ -7631,7 +7630,6 @@ func TestGenerateSubscriptions(t *testing.T) {
 			{Enabled: true, Asset: asset.USDTMarginedFutures, Channel: subscription.TickerChannel},
 			{Enabled: true, Asset: asset.Spot, Channel: chanInsurancePool},
 			// Channels with connections of their own are left to those, whatever asset they are configured for
-			{Enabled: true, Asset: asset.Spot, Channel: ChannelSpreadTicker, Params: map[string]any{"symbol": "SOLUSDT_SOL/USDT"}},
 			{Enabled: true, Asset: asset.All, Channel: ChannelEventOrderbook, Params: map[string]any{"symbol": "BTCUSDT-PRED"}},
 			{Enabled: true, Asset: asset.Spot, Channel: ChannelRFQPublicTrades},
 			{Enabled: true, Asset: asset.All, Channel: AdvancedEarnDualAssetsOffersChannel},

@@ -13,6 +13,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/buger/jsonparser"
 	gws "github.com/gorilla/websocket"
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency"
@@ -21,6 +22,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/kline"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
+	"github.com/thrasher-corp/gocryptotrader/log"
 )
 
 const (
@@ -35,7 +37,7 @@ const (
 	websocketPrivate = "wss://stream.bybit.com/v5/private"
 	websocketTrade   = "wss://stream.bybit.com/v5/trade"
 
-	// mainnetStreamOrigin serves the Advanced Earn, spread, RFQ and event streams the regional hosts lack, and
+	// mainnetStreamOrigin serves the Advanced Earn, RFQ and event streams the regional hosts lack, and
 	// testnetStreamOrigin those their testnet hosts lack
 	mainnetStreamOrigin = "wss://stream.bybit.com"
 	testnetStreamOrigin = "wss://stream-testnet.bybit.com"
@@ -45,7 +47,7 @@ const (
 	subscriptionBatchSize = 10
 
 	// publicConnectionArgsLimit is the most args, or topics, Bybit lets one connection to the spot or futures public
-	// streams subscribe to from 26 Nov 2026; the option stream allows 2000 and the spread stream any number
+	// streams subscribe to from 26 Nov 2026; the option stream allows 2000
 	publicConnectionArgsLimit = 100
 
 	subscribeOperation   = "subscribe"
@@ -651,12 +653,11 @@ func (e *Exchange) generateSubscriptions(_ context.Context) (subscription.List, 
 	return subs, nil
 }
 
-// dedicatedConnectionChannel reports whether a channel belongs to a stream other than spot's: the spread, event, RFQ
-// and Advanced Earn streams, public or private
+// dedicatedConnectionChannel reports whether a channel belongs to a stream other than spot's: the event, RFQ and
+// Advanced Earn streams, public or private
 func dedicatedConnectionChannel(channel string) bool {
 	switch channel {
-	case ChannelSpreadOrderbook, ChannelSpreadPublicTrade, ChannelSpreadTicker, ChannelSpreadOrder, ChannelSpreadExecution,
-		ChannelEventOrderbook, ChannelEventPublicTrade, ChannelEventPosition, ChannelEventExecution, ChannelEventOrder,
+	case ChannelEventOrderbook, ChannelEventPublicTrade, ChannelEventPosition, ChannelEventExecution, ChannelEventOrder,
 		ChannelRFQPublicTrades, ChannelRFQQuotes, ChannelRFQTrades, ChannelRFQInquiries,
 		AdvancedEarnDualAssetsOffersChannel, AdvancedEarnSmartLeverageOffersChannel, AdvancedEarnDiscountBuyOffersChannel,
 		AdvancedEarnDoubleWinOffersChannel:
@@ -763,4 +764,193 @@ func stringToInterval(s string) (kline.Interval, error) {
 		return interval, nil
 	}
 	return 0, kline.ErrInvalidInterval
+}
+
+const defaultTopicOrderbookDepth = 25
+
+// Websocket topic errors
+var (
+	errSubscriptionSymbolMissing = errors.New("subscription symbol param missing")
+	errTopicsRejected            = errors.New("subscription topics rejected")
+)
+
+// relayFrame decodes a frame into frame and relays it
+func (e *Exchange) relayFrame(ctx context.Context, respRaw []byte, frame any) error {
+	if err := json.Unmarshal(respRaw, frame); err != nil {
+		return err
+	}
+	return e.Websocket.DataHandler.Send(ctx, frame)
+}
+
+// topicKey keys a subscription by the Bybit topic it subscribes to, for connections whose subscriptions name a Bybit
+// symbol rather than an asset and pairs
+type topicKey struct {
+	*subscription.Subscription
+}
+
+var _ subscription.MatchableKey = topicKey{}
+
+// GetSubscription returns the underlying subscription
+func (k topicKey) GetSubscription() *subscription.Subscription {
+	return k.Subscription
+}
+
+// String returns the subscription's channel and topic
+func (k topicKey) String() string {
+	if k.Subscription == nil {
+		return "Uninitialised topicKey"
+	}
+	return k.Channel + " " + k.QualifiedChannel
+}
+
+// Match returns whether eachKey subscribes to the same channel and topic
+func (k topicKey) Match(eachKey subscription.MatchableKey) bool {
+	if k.Subscription == nil || eachKey == nil {
+		return false
+	}
+	s := eachKey.GetSubscription()
+	return s != nil && s.Channel == k.Channel && s.QualifiedChannel == k.QualifiedChannel
+}
+
+// topicSubscription returns a copy of s qualified and keyed by the Bybit topic it subscribes to
+func topicSubscription(s *subscription.Subscription, topic string) *subscription.Subscription {
+	c := s.Clone()
+	c.QualifiedChannel = topic
+	c.SetKey(topicKey{c})
+	return c
+}
+
+// subscriptionSymbol returns the Bybit symbol a subscription names in Params["symbol"]
+func subscriptionSymbol(s *subscription.Subscription) (string, error) {
+	if symbol, ok := s.Params["symbol"].(string); ok && symbol != "" {
+		return symbol, nil
+	}
+	return "", fmt.Errorf("%w: %s", errSubscriptionSymbolMissing, s.Channel)
+}
+
+// disableUnusableSubscriptions disables, with a warning, each configured authenticated subscription, since the private
+// connection generates its own, and each configured event subscription without a usable symbol, and then takes
+// the enabled subscriptions from the configuration again. Setup runs it before any connection generates subscriptions:
+// a generation error would stop every connection, and changing the configuration once the websocket runs would race
+// with whatever reads it
+func (e *Exchange) disableUnusableSubscriptions() {
+	var disabled bool
+	for _, s := range e.Config.Features.Subscriptions {
+		if !s.Enabled {
+			continue
+		}
+		if s.Authenticated {
+			log.Warnf(log.WebsocketMgr, "%s has an authenticated subscription %q in config which is not supported. Please remove.", e.Name, s.Channel)
+			s.Enabled = false
+			disabled = true
+			continue
+		}
+		if !needsSymbol(s.Channel) {
+			continue
+		}
+		if _, err := subscriptionSymbol(s); err != nil {
+			log.Warnf(log.WebsocketMgr, "%s disabled a subscription in config: %v. Please correct or remove it.", e.Name, err)
+			s.Enabled = false
+			disabled = true
+		}
+	}
+	if disabled {
+		e.SetSubscriptionsFromConfig()
+	}
+}
+
+// needsSymbol reports whether subscriptions to a channel name their event contract in Params["symbol"]
+func needsSymbol(channel string) bool {
+	switch channel {
+	case ChannelEventOrderbook, ChannelEventPublicTrade:
+		return true
+	}
+	return false
+}
+
+// topicOrderbookDepth returns the orderbook depth a subscription asks for, which Bybit documents as 25 for event
+// contracts
+func topicOrderbookDepth(s *subscription.Subscription) int {
+	if s.Levels != 0 {
+		return s.Levels
+	}
+	return defaultTopicOrderbookDepth
+}
+
+// manageCommandSubscriptions subscribes or unsubscribes topics in batches on a connection that answers with a
+// COMMAND_RESP frame. A failed batch does not stop the batches after it; the error names every topic that failed
+func (e *Exchange) manageCommandSubscriptions(ctx context.Context, conn websocket.Connection, operation string, subs subscription.List) error {
+	var errs error
+	for _, batch := range common.Batch(subs, 10) {
+		// Bybit lists a topic once in its reply however often a batch names it, and QualifiedChannels sorts the topics
+		topics := slices.Compact(batch.QualifiedChannels())
+		resp, err := conn.SendMessageReturnResponse(ctx, wsSubscriptionEPL, commandSignature(topics), &SubscriptionRequest{
+			RequestID: e.MessageID(),
+			Operation: operation,
+			Arguments: topics,
+		})
+		if err != nil {
+			errs = common.AppendError(errs, fmt.Errorf("%s %s: %w", operation, strings.Join(topics, ", "), err))
+			continue
+		}
+		var reply *CommandResponse
+		if err := json.Unmarshal(resp, &reply); err != nil {
+			errs = common.AppendError(errs, err)
+			continue
+		}
+		failTopics := topics
+		if reply != nil && reply.Success {
+			failTopics = reply.Data.FailTopics
+		}
+		errs = common.AppendError(errs, e.applyTopicResults(conn, operation, batch, failTopics))
+	}
+	return errs
+}
+
+// applyTopicResults stores or removes the subscriptions whose topics did not fail, and returns an error naming the
+// topics that did
+func (e *Exchange) applyTopicResults(conn websocket.Connection, operation string, batch subscription.List, failTopics []string) error {
+	var accepted subscription.List
+	var failed []string
+	for _, s := range batch {
+		if slices.Contains(failTopics, s.QualifiedChannel) {
+			failed = append(failed, s.QualifiedChannel)
+			continue
+		}
+		accepted = append(accepted, s)
+	}
+	var err error
+	if len(accepted) != 0 {
+		if operation == "unsubscribe" {
+			err = e.Websocket.RemoveSubscriptions(conn, accepted...)
+		} else {
+			err = e.Websocket.AddSuccessfulSubscriptions(conn, accepted...)
+		}
+	}
+	if len(failed) != 0 {
+		err = common.AppendError(err, fmt.Errorf("%w: %s %s", errTopicsRejected, operation, strings.Join(failed, ", ")))
+	}
+	return err
+}
+
+// commandSignature identifies a COMMAND_RESP frame by the topics of the request it answers, which it lists in any
+// order
+func commandSignature(topics []string) string {
+	return "COMMAND_RESP " + strings.Join(slices.Sorted(slices.Values(topics)), ",")
+}
+
+// handleCommandFrame passes an event connection's COMMAND_RESP frame to the request awaiting it; pongs need no
+// handling
+func handleCommandFrame(conn websocket.Connection, respRaw []byte) error {
+	if op, err := jsonparser.GetString(respRaw, "op"); err == nil && op == "pong" {
+		return nil
+	}
+	var reply *CommandResponse
+	if err := json.Unmarshal(respRaw, &reply); err != nil {
+		return err
+	}
+	if reply == nil || reply.Type != "COMMAND_RESP" {
+		return fmt.Errorf("%w: %s", errUnhandledStreamData, respRaw)
+	}
+	return conn.RequireMatchWithData(commandSignature(slices.Concat(reply.Data.SuccessTopics, reply.Data.FailTopics)), respRaw)
 }

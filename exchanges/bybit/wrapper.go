@@ -495,8 +495,8 @@ func (e *Exchange) Setup(exch *config.Exchange) error {
 		return err
 	}
 	// The streams below without an endpoint of their own follow the spot stream to testnet
-	auxiliaryURLs := make(map[string]string, 4)
-	for _, path := range []string{advancedEarnPath, spreadPublicPath, rfqPublicPath, eventPublicPath} {
+	auxiliaryURLs := make(map[string]string, 3)
+	for _, path := range []string{advancedEarnPath, rfqPublicPath, eventPublicPath} {
 		if auxiliaryURLs[path], err = auxiliaryStreamURL(wsSpotURL, path); err != nil {
 			return fmt.Errorf("%s: %w", exchange.WebsocketSpot, err)
 		}
@@ -592,7 +592,6 @@ func (e *Exchange) Setup(exch *config.Exchange) error {
 		// These connections subscribe only to the channels a user configures, none by default, so none of them is made
 		// unless asked for
 		e.AdvancedEarnConnectionSetup(exch, auxiliaryURLs[advancedEarnPath]),
-		e.SpreadPublicConnectionSetup(exch, auxiliaryURLs[spreadPublicPath]),
 		e.RFQPublicConnectionSetup(exch, auxiliaryURLs[rfqPublicPath]),
 		e.EventPublicConnectionSetup(exch, auxiliaryURLs[eventPublicPath]),
 		// Trade - Dedicated trade connection for all outbound trading requests.
