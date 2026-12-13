@@ -24,6 +24,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/gctrpc/grpcserver"
+	"github.com/thrasher-corp/gocryptotrader/internal/testing/certificate"
 	"google.golang.org/grpc/resolver"
 	"google.golang.org/grpc/resolver/manual"
 )
@@ -86,20 +87,6 @@ func issuedCert(t *testing.T, key, caKey crypto.Signer) []byte {
 	derBytes, err := x509.CreateCertificate(rand.Reader, template, ca, key.Public(), caKey)
 	require.NoError(t, err, "CreateCertificate must not error")
 	return derBytes
-}
-
-// withUnrecognisedSignatureAlgorithm returns der with its SHA256-RSA signature algorithm identifiers changed to
-// SHA224-RSA, which x509 does not recognise
-func withUnrecognisedSignatureAlgorithm(t *testing.T, der []byte) []byte {
-	t.Helper()
-	sha256WithRSA := []byte{0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b}
-	sha224WithRSA := []byte{0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0e}
-	require.Equal(t, 2, bytes.Count(der, sha256WithRSA), "certificate must name its signature algorithm twice")
-	changed := bytes.ReplaceAll(der, sha256WithRSA, sha224WithRSA)
-	cert, err := x509.ParseCertificate(changed)
-	require.NoError(t, err, "ParseCertificate must not error")
-	require.Equal(t, x509.UnknownSignatureAlgorithm, cert.SignatureAlgorithm, "x509 must not recognise the signature algorithm")
-	return changed
 }
 
 // writeCertFile writes blocks to cert.pem in a new directory and returns its path
@@ -238,7 +225,7 @@ func TestCheckCertificateAlgorithm(t *testing.T) {
 		{name: "ECDSA P-256 certificate in a file with a .crt extension", blocks: []*pem.Block{{Type: "CERTIFICATE", Bytes: p256Cert}}, fileName: "server.crt", wantAlgorithm: "ECDSA-SHA256"},
 		{name: "symbolic link to an ECDSA P-256 certificate", blocks: []*pem.Block{{Type: "CERTIFICATE", Bytes: p256Cert}}, symlink: true, wantAlgorithm: "ECDSA-SHA256"},
 		{name: "ML-DSA-65 certificate", blocks: []*pem.Block{{Type: "CERTIFICATE", Bytes: selfSignedCert(t, mldsa65Key)}}, wantAlgorithm: "ML-DSA-65"},
-		{name: "certificate signed with an algorithm x509 does not recognise", blocks: []*pem.Block{{Type: "CERTIFICATE", Bytes: withUnrecognisedSignatureAlgorithm(t, rsaCert)}}, wantAlgorithm: "an unrecognised algorithm"},
+		{name: "certificate signed with an algorithm x509 does not recognise", blocks: []*pem.Block{{Type: "CERTIFICATE", Bytes: certificate.WithUnrecognisedSignatureAlgorithm(t, rsaCert).Raw}}, wantAlgorithm: "an unrecognised algorithm"},
 		{name: "ECDSA P-256 certificate after an ML-DSA-87 one", blocks: []*pem.Block{mldsa87Block, {Type: "CERTIFICATE", Bytes: p256Cert}}, wantAlgorithm: "ECDSA-SHA256"},
 		{name: "RSA certificate before an ECDSA P-256 one", blocks: []*pem.Block{{Type: "CERTIFICATE", Bytes: rsaCert}, {Type: "CERTIFICATE", Bytes: p256Cert}}, wantAlgorithm: "SHA256-RSA"},
 		{name: "ECDSA P-256 certificate signed with ML-DSA-87", blocks: []*pem.Block{{Type: "CERTIFICATE", Bytes: issuedCert(t, p256Key, mldsa87Key)}}},

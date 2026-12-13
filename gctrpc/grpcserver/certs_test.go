@@ -1,7 +1,6 @@
 package grpcserver
 
 import (
-	"bytes"
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/ed25519"
@@ -25,6 +24,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/thrasher-corp/gocryptotrader/internal/testing/certificate"
 	"github.com/thrasher-corp/gocryptotrader/log"
 )
 
@@ -104,19 +104,6 @@ func earlierReleaseCert(t *testing.T, key crypto.Signer, host string, modify fun
 	cert, err := x509.ParseCertificate(derBytes)
 	require.NoError(t, err, "ParseCertificate must not error")
 	return cert
-}
-
-// withUnrecognisedSignatureAlgorithm returns cert with its SHA256-RSA signature algorithm identifiers changed to
-// SHA224-RSA, which x509 does not recognise
-func withUnrecognisedSignatureAlgorithm(t *testing.T, cert *x509.Certificate) *x509.Certificate {
-	t.Helper()
-	sha256WithRSA := []byte{0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b}
-	sha224WithRSA := []byte{0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0e}
-	require.Equal(t, 2, bytes.Count(cert.Raw, sha256WithRSA), "certificate must name its signature algorithm twice")
-	changed, err := x509.ParseCertificate(bytes.ReplaceAll(cert.Raw, sha256WithRSA, sha224WithRSA))
-	require.NoError(t, err, "ParseCertificate must not error")
-	require.Equal(t, x509.UnknownSignatureAlgorithm, changed.SignatureAlgorithm, "x509 must not recognise the signature algorithm")
-	return changed
 }
 
 // captureLogs collects GoCryptoTrader's log messages, each after its level's header and its sublogger's name, until the
@@ -393,6 +380,14 @@ func TestCheckCerts(t *testing.T) { //nolint:tparallel // The warning cases capt
 			require.NoError(t, err, "GenerateKey must not error")
 			writePair(t, dir, earlierReleaseCert(t, key, "other-"+host, nil), key)
 		}, wantAlgorithm: "ECDSA-SHA256"},
+		{name: "warns about a kept ML-DSA-87 pair issued by a P-256 CA", write: func(t *testing.T, dir string) {
+			t.Helper()
+			caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+			require.NoError(t, err, "GenerateKey must not error")
+			key, err := mldsa.GenerateKey(mldsa.MLDSA87())
+			require.NoError(t, err, "GenerateKey must not error")
+			writePair(t, dir, newCert(t, key, "example", newCert(t, caKey, "example CA", nil, nil), caKey), key)
+		}, wantAlgorithm: "ECDSA-SHA256"},
 		{name: "warns about a kept RSA pair", write: writeRSAPair, wantAlgorithm: "SHA256-RSA"},
 		{name: "warns about a kept Ed25519 pair", write: func(t *testing.T, dir string) {
 			t.Helper()
@@ -420,7 +415,7 @@ func TestCheckCerts(t *testing.T) { //nolint:tparallel // The warning cases capt
 			t.Helper()
 			key, err := rsa.GenerateKey(rand.Reader, 2048)
 			require.NoError(t, err, "GenerateKey must not error")
-			writePair(t, dir, withUnrecognisedSignatureAlgorithm(t, newCert(t, key, "example", nil, nil)), key)
+			writePair(t, dir, certificate.WithUnrecognisedSignatureAlgorithm(t, newCert(t, key, "example", nil, nil).Raw), key)
 		}, wantAlgorithm: "an unrecognised algorithm"},
 		{name: "names the files alone for a kept pair in the working directory", write: writeRSAPair, inWorkingDir: true, wantAlgorithm: "SHA256-RSA"},
 		{name: "does not warn about an ML-DSA-87 pair", write: func(t *testing.T, dir string) {
@@ -433,6 +428,14 @@ func TestCheckCerts(t *testing.T) { //nolint:tparallel // The warning cases capt
 			require.NoError(t, err, "GenerateKey must not error")
 			writePair(t, dir, earlierReleaseCert(t, key, host, nil), key)
 		}, wantReplaced: true},
+		{name: "does not warn about a kept P-256 pair issued by an ML-DSA-87 CA", write: func(t *testing.T, dir string) {
+			t.Helper()
+			caKey, err := mldsa.GenerateKey(mldsa.MLDSA87())
+			require.NoError(t, err, "GenerateKey must not error")
+			key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+			require.NoError(t, err, "GenerateKey must not error")
+			writePair(t, dir, newCert(t, key, "example", newCert(t, caKey, "example CA", nil, nil), caKey), key)
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			// Not parallel: captureLogs sets the process-wide log config and hook, and t.Chdir changes the working directory
@@ -454,8 +457,12 @@ func TestCheckCerts(t *testing.T) { //nolint:tparallel // The warning cases capt
 			} else {
 				assert.Equal(t, before, after, "CheckCerts should keep the certificate")
 			}
-			if tc.wantAlgorithm == "" {
+			if tc.wantReplaced {
 				assert.NotContains(t, logged.String(), "rather than ML-DSA-87", "CheckCerts should not warn about keeping the certificate")
+				return
+			}
+			if tc.wantAlgorithm == "" {
+				assert.Equal(t, "[INFO] LOG gRPC TLS certificate and key files exist, will use them.\n", logged.String(), "CheckCerts should use the pair without a warning")
 				return
 			}
 			assert.Equal(t, "[WARN] LOG gRPC certificate is signed with "+tc.wantAlgorithm+" rather than ML-DSA-87. Remove "+filepath.Join(certDir, "cert.pem")+" and "+filepath.Join(certDir, "key.pem")+" and restart to generate an ML-DSA-87 pair naming localhost and this host, then copy the new cert.pem to any remote gRPC clients\n\n[INFO] LOG gRPC TLS certificate and key files exist, will use them.\n", logged.String(), "CheckCerts should warn once on the global logger that the certificate is not signed with ML-DSA-87, then use the pair")
