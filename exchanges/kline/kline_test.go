@@ -1615,6 +1615,15 @@ func TestConvertToNewInterval(t *testing.T) {
 			interval Interval
 			want     []Candle
 		}{
+			{name: "monthly into years", source: OneMonth, count: 12, interval: OneYear, want: []Candle{
+				{Time: time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC), Open: 1, High: 13, Low: 0, Close: 12.5, Volume: 78},
+			}},
+			{name: "quarterly into years", source: ThreeMonth, count: 4, interval: OneYear, want: []Candle{
+				{Time: time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC), Open: 1, High: 5, Low: 0, Close: 4.5, Volume: 10},
+			}},
+			{name: "half-yearly into years", source: SixMonth, count: 2, interval: OneYear, want: []Candle{
+				{Time: time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC), Open: 1, High: 3, Low: 0, Close: 2.5, Volume: 3},
+			}},
 			{name: "monthly into quarters", source: OneMonth, count: 12, interval: ThreeMonth, want: quarters},
 			{name: "monthly into quarters without the incomplete last", source: OneMonth, count: 11, interval: ThreeMonth, want: quarters[:3]},
 			{name: "monthly into half years", source: OneMonth, count: 12, interval: SixMonth, want: []Candle{
@@ -1922,6 +1931,8 @@ func TestDeployExchangeIntervals(t *testing.T) {
 		{name: "months from days rather than two days", supported: []Interval{OneDay, TwoDay}, required: OneMonth, want: OneDay},
 		{name: "half years from days rather than fifteen days", supported: []Interval{OneDay, FifteenDay}, required: SixMonth, want: OneDay},
 		{name: "years from days rather than five days", supported: []Interval{OneDay, FiveDay}, required: OneYear, want: OneDay},
+		{name: "years from months", supported: []Interval{OneDay, OneMonth}, required: OneYear, want: OneMonth},
+		{name: "years from half years excluding nine months", supported: []Interval{ThreeMonth, SixMonth, NineMonth}, required: OneYear, want: SixMonth},
 		{name: "quarters from months", supported: []Interval{OneDay, ThreeDay, FifteenDay, OneMonth}, required: ThreeMonth, want: OneMonth},
 		{name: "fixed spans from the longest divisor", supported: []Interval{OneDay, ThreeDay, FifteenDay}, required: 3 * FifteenDay, want: FifteenDay},
 		{name: "months from three days alone", supported: []Interval{ThreeDay}, required: OneMonth, wantErr: ErrCannotConstructInterval},

@@ -159,6 +159,14 @@ func calendarIntervalMonths(interval Interval) int {
 	}
 }
 
+// Calendar periods must fit by month boundaries because their nominal durations do not divide evenly into a year.
+func tilesInterval(source, target Interval) bool {
+	if target.IsCalendar() {
+		return tilesCalendarInterval(source, target)
+	}
+	return source > 0 && target%source == 0
+}
+
 // tilesCalendarInterval reports whether every period of a calendar target holds whole source candles, as whole days and
 // whole calendar months do, rather than candles straddling the end of a month
 func tilesCalendarInterval(source, target Interval) bool {
@@ -567,7 +575,7 @@ func (k *Item) ConvertToNewInterval(newInterval Interval) (*Item, error) {
 			newInterval,
 			k.Interval)
 	}
-	if newInterval%k.Interval != 0 {
+	if !tilesInterval(k.Interval, newInterval) {
 		return nil, fmt.Errorf("%s %w %s",
 			k.Interval,
 			ErrWholeNumberScaling,
@@ -606,9 +614,6 @@ func (k *Item) ConvertToNewInterval(newInterval Interval) (*Item, error) {
 			candles = append(candles, mergePeriodCandles(group[0].Time, group))
 		}
 	} else {
-		if !tilesCalendarInterval(k.Interval, newInterval) {
-			return nil, fmt.Errorf("%s %w %s calendar periods", k.Interval, ErrWholeNumberScaling, newInterval)
-		}
 		i := 0
 		for i < len(k.Candles) && !k.Candles[i].Time.Equal(alignIntervalStart(k.Candles[i].Time, newInterval)) {
 			i++
@@ -940,8 +945,7 @@ func (e *ExchangeIntervals) Construct(required Interval) (Interval, error) {
 	}
 
 	for x := len(e.aligned) - 1; x > -1; x-- {
-		if e.aligned[x].Interval < required && required%e.aligned[x].Interval == 0 &&
-			(!required.IsCalendar() || tilesCalendarInterval(e.aligned[x].Interval, required)) {
+		if e.aligned[x].Interval < required && tilesInterval(e.aligned[x].Interval, required) {
 			// Indirectly supported by exchange. Can generate required candle
 			// from this lower time frame supported candle.
 			return e.aligned[x].Interval, nil
