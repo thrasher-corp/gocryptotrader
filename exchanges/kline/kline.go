@@ -574,9 +574,17 @@ func (k *Item) ConvertToNewInterval(newInterval Interval) (*Item, error) {
 			newInterval)
 	}
 
+	if len(k.Candles) == 0 {
+		return nil, fmt.Errorf("%w to %v no candle data", ErrInsufficientCandleData, newInterval)
+	}
+
 	start := k.Candles[0].Time
 	end := nextIntervalStart(k.Candles[len(k.Candles)-1].Time, k.Interval)
-	if expected := intervalCount(start, end, k.Interval); expected != uint64(len(k.Candles)) {
+	expected, err := intervalCountAsInt(start, end, k.Interval)
+	if err != nil {
+		return nil, err
+	}
+	if expected != len(k.Candles) {
 		return nil, fmt.Errorf("%w expected candles %d but have only %d when converting from %s to %s interval",
 			errCandleDataNotPadded,
 			expected,

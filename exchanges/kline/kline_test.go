@@ -260,6 +260,36 @@ func TestAlignIntervalStart(t *testing.T) {
 			interval: ThreeMonth,
 			expected: time.Date(2024, 4, 1, 0, 0, 0, 0, time.UTC),
 		},
+		{
+			name:     "SixMonth",
+			input:    time.Date(2026, 8, 15, 10, 45, 59, 123, offset),
+			interval: SixMonth,
+			expected: time.Date(2026, 7, 1, 0, 0, 0, 0, time.UTC),
+		},
+		{
+			name:     "NineMonth after a January start",
+			input:    time.Date(2026, 8, 15, 10, 45, 59, 123, offset),
+			interval: NineMonth,
+			expected: time.Date(2026, 7, 1, 0, 0, 0, 0, time.UTC),
+		},
+		{
+			name:     "NineMonth a month before a start",
+			input:    time.Date(2026, 6, 30, 10, 45, 59, 123, offset),
+			interval: NineMonth,
+			expected: time.Date(2025, 10, 1, 0, 0, 0, 0, time.UTC),
+		},
+		{
+			name:     "NineMonth across a year end",
+			input:    time.Date(2026, 2, 15, 10, 45, 59, 123, offset),
+			interval: NineMonth,
+			expected: time.Date(2025, 10, 1, 0, 0, 0, 0, time.UTC),
+		},
+		{
+			name:     "NineMonth opening in April",
+			input:    time.Date(2027, 5, 15, 10, 45, 59, 123, offset),
+			interval: NineMonth,
+			expected: time.Date(2027, 4, 1, 0, 0, 0, 0, time.UTC),
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -294,6 +324,12 @@ func TestNextIntervalStart(t *testing.T) {
 			input:    time.Date(2024, 5, 15, 10, 45, 59, 0, time.UTC),
 			interval: ThreeMonth,
 			expected: time.Date(2024, 7, 1, 0, 0, 0, 0, time.UTC),
+		},
+		{
+			name:     "NineMonth",
+			input:    time.Date(2026, 8, 15, 10, 45, 59, 0, time.UTC),
+			interval: NineMonth,
+			expected: time.Date(2027, 4, 1, 0, 0, 0, 0, time.UTC),
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1380,6 +1416,135 @@ func TestConvertToNewInterval(t *testing.T) {
 		require.Len(t, gotZero.Candles, 1)
 		assert.InDelta(t, -0.5, gotZero.Candles[0].Close, 1e-9)
 		assert.InDelta(t, 30, gotZero.Candles[0].Volume, 1e-9)
+	})
+
+	t.Run("traded candles touching zero", func(t *testing.T) {
+		t.Parallel()
+		start := time.Date(2026, 11, 5, 0, 0, 0, 0, time.UTC)
+		src := makeDaily(start, 7, func(day int, _ time.Time) Candle {
+			switch day {
+			case 0:
+				return Candle{Open: 0, High: 2, Low: 0, Close: 1, Volume: 3}
+			case 1:
+				return Candle{Open: 1, High: 3, Low: 0.5, Close: 2, Volume: 4}
+			case 2:
+				return Candle{Open: 0, High: 0, Low: 0, Close: 0, Volume: 5}
+			case 3:
+				return Candle{Open: 0.5, High: 1, Low: 0.25, Close: 0, Volume: 6}
+			}
+			return Candle{}
+		})
+		got, err := src.ConvertToNewInterval(OneWeek)
+		require.NoError(t, err, "ConvertToNewInterval must not error")
+		assert.Equal(t, []Candle{{Time: start, Open: 0, High: 3, Low: 0, Close: 0, Volume: 18}}, got.Candles, "ConvertToNewInterval should keep every traded candle, whichever of its prices are zero")
+	})
+
+	t.Run("padding after the last trade and through a whole period", func(t *testing.T) {
+		t.Parallel()
+		start := time.Date(2026, 11, 5, 0, 0, 0, 0, time.UTC)
+		src := makeDaily(start, 21, func(day int, _ time.Time) Candle {
+			switch day {
+			case 0:
+				return Candle{Open: 10, High: 12, Low: 9, Close: 11, Volume: 1}
+			case 1:
+				return Candle{Open: 11, High: 13, Low: 10, Close: 12, Volume: 2}
+			case 16:
+				return Candle{Open: 12, High: 14, Low: 11, Close: 13, Volume: 3}
+			}
+			return Candle{}
+		})
+		got, err := src.ConvertToNewInterval(OneWeek)
+		require.NoError(t, err, "ConvertToNewInterval must not error")
+		assert.Equal(t, []Candle{
+			{Time: start, Open: 10, High: 13, Low: 9, Close: 12, Volume: 3},
+			{Time: start.AddDate(0, 0, 7)},
+			{Time: start.AddDate(0, 0, 14), Open: 12, High: 14, Low: 11, Close: 13, Volume: 3},
+		}, got.Candles, "ConvertToNewInterval should close each period on its last real candle and leave a period of padding without prices")
+	})
+
+	t.Run("untraded week at a negative price", func(t *testing.T) {
+		t.Parallel()
+		start := time.Date(2026, 11, 5, 0, 0, 0, 0, time.UTC)
+		src := makeDaily(start, 7, func(int, time.Time) Candle {
+			return Candle{Open: -5, High: -5, Low: -5, Close: -5}
+		})
+		got, err := src.ConvertToNewInterval(OneWeek)
+		require.NoError(t, err, "ConvertToNewInterval must not error")
+		assert.Equal(t, []Candle{{Time: start, Open: -5, High: -5, Low: -5, Close: -5}}, got.Candles, "ConvertToNewInterval should keep an untraded period's negative price")
+	})
+
+	t.Run("calendar periods from shorter candles", func(t *testing.T) {
+		t.Parallel()
+		tenHours := time.FixedZone("UTC+10", 10*60*60)
+		for _, tc := range []struct {
+			name     string
+			interval Interval
+			source   Interval
+			from, to time.Time
+			location *time.Location
+			padding  []time.Time
+			want     []Candle
+		}{
+			{
+				name: "daily candles into quarters", interval: ThreeMonth, source: OneDay,
+				from: time.Date(2025, 4, 1, 0, 0, 0, 0, time.UTC), to: time.Date(2025, 10, 1, 0, 0, 0, 0, time.UTC),
+				want: []Candle{
+					{Time: time.Date(2025, 4, 1, 0, 0, 0, 0, time.UTC), Open: 1, High: 92, Low: 1, Close: 91, Volume: 91},
+					{Time: time.Date(2025, 7, 1, 0, 0, 0, 0, time.UTC), Open: 92, High: 184, Low: 92, Close: 183, Volume: 92},
+				},
+			},
+			{
+				name: "hourly candles into months, an hour short of the second", interval: OneMonth, source: OneHour,
+				from: time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC), to: time.Date(2026, 11, 30, 23, 0, 0, 0, time.UTC),
+				want: []Candle{
+					{Time: time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC), Open: 1, High: 745, Low: 1, Close: 744, Volume: 744},
+				},
+			},
+			{
+				name: "February alone from mid-January to a day short of April", interval: OneMonth, source: OneDay,
+				from: time.Date(2024, 1, 16, 0, 0, 0, 0, time.UTC), to: time.Date(2024, 3, 31, 0, 0, 0, 0, time.UTC),
+				padding: []time.Time{time.Date(2024, 2, 1, 0, 0, 0, 0, time.UTC)},
+				want: []Candle{
+					{Time: time.Date(2024, 2, 1, 0, 0, 0, 0, time.UTC), Open: 18, High: 46, Low: 18, Close: 45, Volume: 28},
+				},
+			},
+			{
+				name: "daily candles in another time zone", interval: OneMonth, source: OneDay,
+				from: time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC), to: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC),
+				location: tenHours,
+				want: []Candle{
+					{Time: time.Date(2026, 10, 1, 10, 0, 0, 0, tenHours), Open: 1, High: 32, Low: 1, Close: 31, Volume: 31},
+					{Time: time.Date(2026, 11, 1, 10, 0, 0, 0, tenHours), Open: 32, High: 62, Low: 32, Close: 61, Volume: 30},
+				},
+			},
+			{
+				name: "two years of daily candles", interval: OneYear, source: OneDay,
+				from: time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC), to: time.Date(2029, 1, 1, 0, 0, 0, 0, time.UTC),
+				want: []Candle{
+					{Time: time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC), Open: 1, High: 366, Low: 1, Close: 365, Volume: 365},
+					{Time: time.Date(2028, 1, 1, 0, 0, 0, 0, time.UTC), Open: 366, High: 732, Low: 366, Close: 731, Volume: 366},
+				},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				src := &Item{Exchange: "test", Pair: currency.NewBTCUSDT(), Asset: asset.Spot, Interval: tc.source}
+				for ts := tc.from; ts.Before(tc.to); ts = ts.Add(tc.source.Duration()) {
+					c := Candle{Time: ts}
+					if tc.location != nil {
+						c.Time = ts.In(tc.location)
+					}
+					if !slices.Contains(tc.padding, ts) {
+						v := float64(len(src.Candles) + 1)
+						c.Open, c.High, c.Low, c.Close, c.Volume = v, v+1, v, v, 1
+					}
+					src.Candles = append(src.Candles, c)
+				}
+				got, err := src.ConvertToNewInterval(tc.interval)
+				require.NoError(t, err, "ConvertToNewInterval must not error")
+				assert.Equal(t, tc.want, got.Candles, "ConvertToNewInterval should build each whole calendar period from its own candles")
+			})
+		}
 	})
 
 	t.Run("calendar months and leap year", func(t *testing.T) {
