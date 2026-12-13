@@ -187,6 +187,26 @@ func TestDeriveURLValsFromJSONMap(t *testing.T) {
 			body: `{"params":{"order_id":"1234","sig":{"value":"placeholder-signature"}},"signature":{"value":"placeholder-signature"}}`,
 			want: url.Values{"params": {`{"order_id":"1234","sig":null}`}, "signature": {"null"}},
 		},
+		{
+			name: "repeated member compares as its last occurrence",
+			body: `{"side":"buy","sign":"placeholder-sign","side":"sell","sign":null}`,
+			want: url.Values{"side": {"sell"}, "sign": {"null"}},
+		},
+		{
+			name: "JSON in a string repeating a member name in a nested object compares as its last occurrence",
+			body: `{"payload":"{\"params\":{\"id\":1,\"id\":2}}"}`,
+			want: url.Values{"payload": {`{"params":{"id":2}}`}},
+		},
+		{
+			name: "JSON array in a string repeating a member name compares as its last occurrence",
+			body: `{"batch":"[{\"side\":\"buy\",\"side\":\"sell\"}]"}`,
+			want: url.Values{"batch": {`[{"side":"sell"}]`}},
+		},
+		{
+			name: "JSON in a string repeating a member name compares as its last occurrence",
+			body: `{"payload":"{\"b\":1, \"b\":2}","settings":"{\"perm\":\"read_only\",\"passphrase\":\"placeholder-passphrase\",\"perm\":\"trade\"}"}`,
+			want: url.Values{"payload": {`{"b":2}`}, "settings": {`{"passphrase":"redacted","perm":"trade"}`}},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

@@ -315,7 +315,8 @@ func GetFilteredHeader(res *http.Response, items Exclusion) http.Header {
 }
 
 // filterPayloadHeader returns a payload header with credentials filtered from the JSON it carries as they are from a
-// JSON request body, re-encoded only when a value changes, or blank when it is not base64 or its JSON cannot be filtered
+// JSON request body, re-encoded only when filtering rewrites that JSON, or blank when it is not base64 or its JSON cannot
+// be filtered
 func filterPayloadHeader(encoded string) string {
 	payload, err := base64.StdEncoding.DecodeString(encoded)
 	if err != nil {
@@ -350,7 +351,7 @@ func CheckResponsePayload(data []byte, items Exclusion, mockDataSliceLimit int) 
 	if err := decodeLeadingJSONValue(data, &leading); err != nil {
 		return nil, err
 	}
-	intermediary, err := decodeJSON(leading)
+	intermediary, _, err := decodeJSON(leading)
 	if err != nil {
 		return nil, err
 	}
@@ -438,7 +439,7 @@ func filterJSONValue(data any, excluded *Exclusion, limit int, matching bool) (a
 		return nil, err
 	}
 
-	contextValue, err := decodeJSONObject(conv)
+	contextValue, _, err := decodeJSONObject(conv)
 	if err != nil {
 		return nil, err
 	}
@@ -504,24 +505,24 @@ func IsExcluded(key string, excludedVars []string) bool {
 
 // filterJSONDocument returns a JSON object or array with the values of excluded and credential names filtered as
 // CheckJSON filters them, and any other document as it is. The document is re-encoded with its numbers as sent only
-// when a value changed or, for matching, when it carries a credential, so requests compare in one form whatever their
-// key order
+// when a value changed, when one of its objects repeats a member name, keeping the last member of that name as decoding
+// does, or, for matching, when it carries a credential, so requests compare in one form whatever their key order
 func filterJSONDocument(document string, excluded *Exclusion, matching bool) (string, error) {
 	if getJSONBodyShape(strings.TrimSpace(document)) == jsonBodyUnknown {
 		return document, nil
 	}
-	decoded, err := decodeJSON([]byte(document))
+	decoded, repeated, err := decodeJSON([]byte(document))
 	if err != nil {
 		return "", fmt.Errorf("%w: %w", errInvalidJSONDocument, err)
 	}
-	if !excluded.carriesCredential(decoded) {
+	if !repeated && !excluded.carriesCredential(decoded) {
 		return document, nil
 	}
 	filtered, err := filterJSONValue(decoded, excluded, 0, matching)
 	if err != nil {
 		return "", err
 	}
-	if !matching && reflect.DeepEqual(decoded, filtered) {
+	if !matching && !repeated && reflect.DeepEqual(decoded, filtered) {
 		return document, nil
 	}
 	encoded, err := json.Marshal(filtered)
@@ -549,17 +550,18 @@ func (n jsonNumber) MarshalJSON() ([]byte, error) {
 }
 
 // decodeJSON decodes a JSON value as Unmarshal into any does, refusing what it refuses, even in a member that a later
-// one of the same name replaces, and holds each number as the jsonNumber it was sent as
-func decodeJSON(data []byte) (any, error) {
+// one of the same name replaces, and holds each number as the jsonNumber it was sent as. It also reports whether an
+// object at any depth of the value repeats a member name
+func decodeJSON(data []byte) (value any, repeated bool, err error) {
 	if err := json.Unmarshal(data, new(any)); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	return decodeJSONValue(data)
 }
 
 // decodeJSONValue decodes a JSON value as decodeJSON does, apart from leaving unchecked a member that a later one of the
 // same name replaces
-func decodeJSONValue(data []byte) (any, error) {
+func decodeJSONValue(data []byte) (value any, repeated bool, err error) {
 	// Only JSON's own whitespace, as Unmarshal refuses other spaces such as U+00A0
 	data = bytes.Trim(data, " \t\r\n")
 	switch getJSONBodyShape(string(data)) {
@@ -568,42 +570,74 @@ func decodeJSONValue(data []byte) (any, error) {
 	case jsonBodyArray:
 		var elements []json.RawMessage
 		if err := json.Unmarshal(data, &elements); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		decoded := make([]any, len(elements))
 		for i := range elements {
-			var err error
-			if decoded[i], err = decodeJSONValue(elements[i]); err != nil {
-				return nil, err
+			element, elementRepeated, err := decodeJSONValue(elements[i])
+			if err != nil {
+				return nil, false, err
 			}
+			decoded[i] = element
+			repeated = repeated || elementRepeated
 		}
-		return decoded, nil
+		return decoded, repeated, nil
 	}
-	var value any
 	if err := json.Unmarshal(data, &value); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if _, ok := value.(float64); ok {
-		return jsonNumber(data), nil
+		return jsonNumber(data), false, nil
 	}
-	return value, nil
+	return value, false, nil
 }
 
 // decodeJSONObject decodes a JSON object as decodeJSONValue does, and JSON null as an empty object
-func decodeJSONObject(data []byte) (map[string]any, error) {
+func decodeJSONObject(data []byte) (decoded map[string]any, repeated bool, err error) {
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(data, &fields); err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	decoded := make(map[string]any, len(fields))
+	repeated = countMembers(data) > len(fields)
+	decoded = make(map[string]any, len(fields))
 	for name, field := range fields {
-		value, err := decodeJSONValue(field)
+		value, fieldRepeated, err := decodeJSONValue(field)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		decoded[name] = value
+		repeated = repeated || fieldRepeated
 	}
-	return decoded, nil
+	return decoded, repeated, nil
+}
+
+// countMembers returns how many members a JSON object holds, those that a later member of the same name replaces
+// included, by counting the name separators outside its strings and nested objects
+func countMembers(object []byte) int {
+	var count, depth int
+	var inString, escaped bool
+	for _, c := range object {
+		switch {
+		case escaped:
+			escaped = false
+		case inString:
+			switch c {
+			case '\\':
+				escaped = true
+			case '"':
+				inString = false
+			}
+		case c == '"':
+			inString = true
+		case c == '{':
+			depth++
+		case c == '}':
+			depth--
+		case c == ':' && depth == 1:
+			count++
+		}
+	}
+	return count
 }
 
 // credentialNameSuffixes are matched against the end of a name in lower case without hyphens or underscores, so
@@ -698,7 +732,8 @@ func (e *Exclusion) excludesField(name string) bool {
 }
 
 // carriesCredential reports whether a decoded JSON value holds a field whose value excludesField reports, at any depth,
-// including in JSON held in strings
+// including in JSON held in strings. JSON held in a string that repeats a member name counts as carrying one, as its
+// decoded value keeps only the last member of each name
 func (e *Exclusion) carriesCredential(value any) bool {
 	switch value := value.(type) {
 	case map[string]any:
@@ -711,8 +746,8 @@ func (e *Exclusion) carriesCredential(value any) bool {
 		return slices.ContainsFunc(value, e.carriesCredential)
 	case string:
 		if getJSONBodyShape(strings.TrimSpace(value)) != jsonBodyUnknown {
-			decoded, err := decodeJSON([]byte(value))
-			return err == nil && e.carriesCredential(decoded)
+			decoded, repeated, err := decodeJSON([]byte(value))
+			return err == nil && (repeated || e.carriesCredential(decoded))
 		}
 	}
 	return false

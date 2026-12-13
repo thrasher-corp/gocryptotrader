@@ -173,6 +173,11 @@ func TestGetFilteredHeader(t *testing.T) {
 				excluded: Exclusion{Variables: []string{"name"}},
 				want:     map[string][]string{geminiPayloadHeader: {encode(`{"name":"desk","nonce":"1700000000000","request":"/v1/account/create"}`)}},
 			},
+			{
+				name:   "a payload repeating a member name is re-encoded",
+				header: http.Header{"X-Bfx-Payload": {encode(`{"apiKey":"placeholder-api-key","apiKey":"redacted","nonce":"1700000000000","request":"/v1/balances"}`), withoutCredentials}},
+				want:   map[string][]string{"X-Bfx-Payload": {encode(`{"apiKey":"redacted","nonce":"1700000000000","request":"/v1/balances"}`), withoutCredentials}},
+			},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
@@ -242,6 +247,56 @@ func TestFilterPayloadHeader(t *testing.T) {
 			name:   "payload whose padding bits are set is kept as sent",
 			header: "eyJhIjoxfR==",
 			want:   "eyJhIjoxfR==",
+		},
+		{
+			name:   "repeated credential member whose last occurrence reads redacted is re-encoded",
+			header: encode(`{"nonce":"1700000000000","request":"/v1/order/status","signature":"placeholder-signature","signature":"redacted"}`),
+			want:   encode(`{"nonce":"1700000000000","request":"/v1/order/status","signature":"redacted"}`),
+		},
+		{
+			name:   "repeated credential member whose last occurrence is null is re-encoded",
+			header: encode(`{"nonce":"1700000000000","signature":"placeholder-signature","request":"/v1/order/status","signature":null}`),
+			want:   encode(`{"nonce":"1700000000000","request":"/v1/order/status","signature":null}`),
+		},
+		{
+			name:   "repeated member without credentials is re-encoded",
+			header: encode(`{"request": "/v1/order/status", "nonce": "1700000000000", "request": "/v1/balances"}`),
+			want:   encode(`{"nonce":"1700000000000","request":"/v1/balances"}`),
+		},
+		{
+			name:   "repeated member hiding an object with a credential is re-encoded",
+			header: encode(`{"nonce":"1700000000000","params":{"secret":"placeholder-secret"},"params":{"symbol":"btcusd"},"request":"/v1/account/transfer"}`),
+			want:   encode(`{"nonce":"1700000000000","params":{"symbol":"btcusd"},"request":"/v1/account/transfer"}`),
+		},
+		{
+			name:   "repeated member in a nested payload object is re-encoded",
+			header: encode(`{"nonce":"1700000000000","params":{"secret":"placeholder-secret","secret":"redacted"},"request":"/v1/account/transfer"}`),
+			want:   encode(`{"nonce":"1700000000000","params":{"secret":"redacted"},"request":"/v1/account/transfer"}`),
+		},
+		{
+			name:   "repeated credential member in a payload array whose last occurrence holds a credential",
+			header: encode(`[{"sign":"placeholder-sign","sign":"placeholder-last-sign"}]`),
+			want:   encode(`[{"sign":"redacted"}]`),
+		},
+		{
+			name:   "repeated member in a payload array is re-encoded",
+			header: encode(`[{"sign":"placeholder-sign","sign":null,"symbol":"btcusd"}]`),
+			want:   encode(`[{"sign":null,"symbol":"btcusd"}]`),
+		},
+		{
+			name:   "repeated member hiding an object with a credential in a payload array is re-encoded",
+			header: encode(`[{"params":{"secret":"placeholder-secret"},"params":{"symbol":"btcusd"}}]`),
+			want:   encode(`[{"params":{"symbol":"btcusd"}}]`),
+		},
+		{
+			name:   "repeated member in JSON held in a payload string is re-encoded",
+			header: encode(`{"nonce":"1700000000000","request":"/v1/account/transfer","settings":"{\"passphrase\":\"placeholder-passphrase\",\"passphrase\":\"redacted\"}"}`),
+			want:   encode(`{"nonce":"1700000000000","request":"/v1/account/transfer","settings":"{\"passphrase\":\"redacted\"}"}`),
+		},
+		{
+			name:   "repeated member hiding a credential in JSON held in a payload string is re-encoded",
+			header: encode(`{"nonce":"1700000000000","request":"/v1/account/transfer","settings":"{\"note\":\"{\\\"sign\\\":\\\"placeholder-sign\\\"}\",\"note\":\"plain\"}"}`),
+			want:   encode(`{"nonce":"1700000000000","request":"/v1/account/transfer","settings":"{\"note\":\"plain\"}"}`),
 		},
 		{name: "text that is not JSON is kept as sent", header: encode("currency=btc&amount=1"), want: encode("currency=btc&amount=1")},
 		{name: "empty payload"},
@@ -466,6 +521,31 @@ func TestCheckResponsePayload(t *testing.T) {
  ]
 }`),
 		},
+		{
+			name: "response repeating a member name is filtered",
+			in:   json.RawMessage(`{"seq":1,"seq":2,"api_key":"placeholder-api-key"}`),
+			exp: []byte(`{
+ "api_key": "redacted",
+ "seq": 2
+}`),
+		},
+		{
+			name: "response repeating a member name without credentials keeps to the slice limit",
+			in:   json.RawMessage(`{"trades":[{"id":1,"id":2},{},{},{},{"id":6},{"id":7}]}`),
+			exp: []byte(`{
+ "trades": [
+  {
+   "id": 2
+  },
+  {},
+  {},
+  {},
+  {
+   "id": 6
+  }
+ ]
+}`),
+		},
 		{name: "number beyond the float64 range", in: json.RawMessage(`{"amount":1e400,"apiKey":"placeholder-api-key"}`), wantErr: true},
 		{name: "repeated member hiding a number beyond the float64 range", in: json.RawMessage(`{"amount":1e400,"amount":7,"apiKey":"placeholder-api-key"}`), wantErr: true},
 		{name: "repeated member hiding a number beyond the float64 range in an array", in: json.RawMessage(`[{"amount":1e400,"amount":7,"apiKey":"placeholder-api-key"}]`), wantErr: true},
@@ -629,9 +709,24 @@ func TestCheckJSON(t *testing.T) {
 		assert.Equal(t, map[string]any{"settings": `{"perm":"read_only","passphrase":"redacted"}`}, got, "CheckJSON should keep JSON held in a string as sent when no value changes")
 	})
 
+	t.Run("JSON in a string repeating a member name is re-encoded", func(t *testing.T) {
+		t.Parallel()
+		items, err := getExcludedItems()
+		require.NoError(t, err, "getExcludedItems must not error")
+		got, err := CheckJSON(map[string]any{
+			"note":     `{"memo":"{\"sign\":\"placeholder-sign\"}","memo":"plain"}`,
+			"original": `{"sign":"placeholder-sign","sign":"redacted","symbol":"BTC_USDT"}`,
+		}, &items, 0)
+		require.NoError(t, err, "CheckJSON must not error")
+		assert.Equal(t, map[string]any{
+			"note":     `{"memo":"plain"}`,
+			"original": `{"sign":"redacted","symbol":"BTC_USDT"}`,
+		}, got, "CheckJSON should re-encode JSON held in a string that repeats a member name")
+	})
+
 	t.Run("numbers keep their digits", func(t *testing.T) {
 		t.Parallel()
-		decoded, err := decodeJSON([]byte(`{"apiKey":"placeholder-api-key","id":9007199254740993,"list":[9007199254740993,1.50],"order":"{\"id\":9007199254740993,\"sign\":\"placeholder-sign\"}","subscribeKey":12345}`))
+		decoded, _, err := decodeJSON([]byte(`{"apiKey":"placeholder-api-key","id":9007199254740993,"list":[9007199254740993,1.50],"order":"{\"id\":9007199254740993,\"sign\":\"placeholder-sign\"}","subscribeKey":12345}`))
 		require.NoError(t, err, "decodeJSON must not error")
 		got, err := CheckJSON(decoded, new(Exclusion), 0)
 		require.NoError(t, err, "CheckJSON must not error")
@@ -1338,6 +1433,48 @@ func TestHTTPRecord(t *testing.T) {
 				wantHeader: http.Header{contentType: {applicationJSON}},
 				replay:     `{"code":0}`,
 			},
+			{
+				name:       "JSON body repeating credential members whose last occurrences need no change",
+				method:     http.MethodPost,
+				path:       "/v1/private/amend-all",
+				header:     map[string]string{contentType: applicationJSON},
+				body:       `{"api_key":"CREDS-first-key","api_key":"redacted","params":{"sig":"CREDS-first-signature","sig":null},"symbol":"BTC_USDT"}`,
+				response:   `{"code":0}`,
+				wantBody:   `{"api_key":"redacted","params":{"sig":null},"symbol":"BTC_USDT"}`,
+				wantHeader: http.Header{contentType: {applicationJSON}},
+				replay:     `{"code":0}`,
+			},
+			{
+				name:       "JSON body repeating a member name over JSON with a credential in a string",
+				method:     http.MethodPost,
+				path:       "/v1/private/annotate-order",
+				header:     map[string]string{contentType: applicationJSON},
+				body:       `{"note":"{\"sign\":\"CREDS-note-signature\"}","note":"plain","symbol":"BTC_USDT"}`,
+				response:   `{"code":0}`,
+				wantBody:   `{"note":"plain","symbol":"BTC_USDT"}`,
+				wantHeader: http.Header{contentType: {applicationJSON}},
+				replay:     `{"code":0}`,
+			},
+			{
+				name:   "text/plain payload repeating a credential member whose last occurrence needs no change",
+				method: http.MethodPost,
+				path:   "/v1/order/cancel/session",
+				header: map[string]string{
+					contentType:          textPlain,
+					"X-Gemini-Apikey":    "CREDS-gemini-key",
+					"X-Gemini-Signature": "CREDS-gemini-signature",
+				},
+				payload:  `{"nonce":"1700000000000","request":"/v1/order/cancel/session","signature":"CREDS-payload-signature","signature":"redacted"}`,
+				response: `{"result":"ok"}`,
+				wantBody: `{"nonce":"1700000000000","request":"/v1/order/cancel/session","signature":"redacted"}`,
+				wantHeader: http.Header{
+					contentType:          {textPlain},
+					"X-Gemini-Apikey":    {""},
+					geminiPayloadHeader:  {encode(`{"nonce":"1700000000000","request":"/v1/order/cancel/session","signature":"redacted"}`)},
+					"X-Gemini-Signature": {""},
+				},
+				replay: `{"result":"ok"}`,
+			},
 		}
 
 		for _, tc := range tcs {
@@ -1928,6 +2065,10 @@ func TestExclusionCarriesCredential(t *testing.T) {
 		{name: "credential field in an earlier list element", value: []any{map[string]any{"apiKey": redactedValue}, map[string]any{"symbol": "BTC_USDT"}}, want: true},
 		{name: "name in the exclusion list", excluded: &Exclusion{Variables: []string{"user"}}, value: map[string]any{"user": ""}, want: true},
 		{name: "session secret in JSON held in a string", excluded: &Exclusion{sessionSecrets: []string{"token"}}, value: map[string]any{"data": `{"token":"placeholder-token"}`}, want: true},
+		{name: "JSON in a string repeating a member name", value: map[string]any{"payload": `{"side":"buy","side":"sell"}`}, want: true},
+		{name: "JSON in a string repeating a member name in a nested object", value: []any{"BTC_USDT", `[{"params":{"side":"buy","side":"sell"}}]`}, want: true},
+		{name: "JSON in a string held in JSON in a string repeating a member name", value: map[string]any{"payload": `{"inner":"{\"side\":\"buy\",\"side\":\"sell\"}"}`}, want: true},
+		{name: "JSON in a string whose member names differ in case", value: map[string]any{"payload": `{"Side":"buy","side":"sell"}`}},
 		{name: "key alone", value: map[string]any{"key": "BTC"}},
 		{name: "JSON in a string without credentials", value: map[string]any{"payload": `{"b":1,"a":2}`, "symbol": "BTC_USDT"}},
 		{name: "string that only starts like JSON", value: map[string]any{"memo": `{"sign":`}},
@@ -2252,6 +2393,184 @@ func TestFilterJSONDocument(t *testing.T) {
 			matching: true,
 			want:     `{"orders":"[ {\"symbol\": \"BTC_USDT\"} ]"}`,
 		},
+		{
+			name:     "repeated credential member whose last occurrence reads redacted is re-encoded",
+			document: `{"sign":"placeholder-sign","sign":"redacted","symbol":"BTC_USDT"}`,
+			want:     `{"sign":"redacted","symbol":"BTC_USDT"}`,
+		},
+		{
+			name:     "repeated credential member whose last occurrence is null is re-encoded",
+			document: `{"sign":"placeholder-sign","symbol":"BTC_USDT","sign":null}`,
+			want:     `{"sign":null,"symbol":"BTC_USDT"}`,
+		},
+		{
+			name:     "repeated credential member whose last occurrence holds a credential",
+			document: `{"sign":"redacted","sign":"placeholder-sign"}`,
+			want:     `{"sign":"redacted"}`,
+		},
+		{
+			name:     "repeated member name spelt with an escape is re-encoded",
+			document: "{\"sign\":\"placeholder-sign\",\"\x5cu0073ign\":\"redacted\"}",
+			want:     `{"sign":"redacted"}`,
+		},
+		{
+			name:     "repeated member without credentials is re-encoded",
+			document: `{ "symbol": "BTC_USDT", "symbol": "ETH_USDT" }`,
+			want:     `{"symbol":"ETH_USDT"}`,
+		},
+		{
+			name:     "member repeated three times is re-encoded",
+			document: `{"symbol":"BTC_USDT","symbol":"ETH_USDT","symbol":"SOL_USDT"}`,
+			want:     `{"symbol":"SOL_USDT"}`,
+		},
+		{
+			name:     "repeated member hiding an object with a credential is re-encoded",
+			document: `{"params":{"sign":"placeholder-sign"},"params":{"symbol":"BTC_USDT"}}`,
+			want:     `{"params":{"symbol":"BTC_USDT"}}`,
+		},
+		{
+			name:     "repeated member hiding a list with a credential is re-encoded",
+			document: `{"orders":[{"sign":"placeholder-sign"}],"orders":[]}`,
+			want:     `{"orders":[]}`,
+		},
+		{
+			name:     "repeated member hiding JSON with a credential in a string is re-encoded",
+			document: `{"note":"{\"sign\":\"placeholder-sign\"}","note":"plain"}`,
+			want:     `{"note":"plain"}`,
+		},
+		{
+			name:     "repeated member in a nested object is re-encoded",
+			document: `{"params":{"sig":"placeholder-signature","sig":"redacted"},"symbol":"BTC_USDT"}`,
+			want:     `{"params":{"sig":"redacted"},"symbol":"BTC_USDT"}`,
+		},
+		{
+			name:     "repeated member in an object in an array is re-encoded",
+			document: `[{"symbol":"BTC_USDT"},{"apiKey":"placeholder-api-key","apiKey":null}]`,
+			want:     `[{"symbol":"BTC_USDT"},{"apiKey":null}]`,
+		},
+		{
+			name:     "repeated member hiding an object with a credential in an array is re-encoded",
+			document: `[{"params":{"sign":"placeholder-sign"},"params":{"symbol":"BTC_USDT"}}]`,
+			want:     `[{"params":{"symbol":"BTC_USDT"}}]`,
+		},
+		{
+			name:     "repeated members in two elements of an array are re-encoded",
+			document: `[{"sign":"placeholder-sign","sign":null},{"side":"buy","side":"sell"}]`,
+			want:     `[{"sign":null},{"side":"sell"}]`,
+		},
+		{
+			name:     "repeated member after an opening brace in a string is re-encoded",
+			document: `{"memo":"left {","sign":"placeholder-sign","sign":null}`,
+			want:     `{"memo":"left {","sign":null}`,
+		},
+		{
+			name:     "repeated member after an opening brace in a nested string is re-encoded",
+			document: `{"params":{"memo":"left {"},"side":"buy","side":"sell"}`,
+			want:     `{"params":{"memo":"left {"},"side":"sell"}`,
+		},
+		{
+			name:     "repeated member after an escaped backslash and an escaped quote in a string is re-encoded",
+			document: `{"memo":"end\\\"quoted","side":"buy","side":"sell"}`,
+			want:     `{"memo":"end\\\"quoted","side":"sell"}`,
+		},
+		{
+			name:     "repeated member in an array field followed by a null element is re-encoded",
+			document: `{"events":[{"id":1,"id":2},null]}`,
+			want:     `{"events":[{"id":2},null]}`,
+		},
+		{
+			name:     "repeated member beside JSON in a string that needs no change keeps that JSON as sent",
+			document: `{"seq":1,"seq":2,"note":"{\"z\":\"\\u0041\",\"sign\":null}"}`,
+			want:     `{"note":"{\"z\":\"\\u0041\",\"sign\":null}","seq":2}`,
+		},
+		{
+			name:     "repeated member spaced around its colons is re-encoded",
+			document: `{"sign" : "placeholder-sign", "sign" : null}`,
+			want:     `{"sign":null}`,
+		},
+		{
+			name:     "repeated member in a list held in a list is re-encoded",
+			document: `[[{"sig":"placeholder-signature","sig":"redacted"}]]`,
+			want:     `[[{"sig":"redacted"}]]`,
+		},
+		{
+			name:     "repeated credential member in JSON held in a string is re-encoded",
+			document: `{"settings":"{\"passphrase\":\"placeholder-passphrase\",\"passphrase\":\"redacted\"}"}`,
+			want:     `{"settings":"{\"passphrase\":\"redacted\"}"}`,
+		},
+		{
+			name:     "repeated member hiding a credential in JSON held in a string is re-encoded",
+			document: `{"settings":"{\"params\":{\"secret\":\"placeholder-secret\"},\"params\":{}}"}`,
+			want:     `{"settings":"{\"params\":{}}"}`,
+		},
+		{
+			name:     "repeated member in JSON held in a string held in JSON in a string is re-encoded",
+			document: `{"settings":"{\"note\":\"{\\\"sign\\\":\\\"placeholder-sign\\\",\\\"sign\\\":\\\"redacted\\\"}\"}"}`,
+			want:     `{"settings":"{\"note\":\"{\\\"sign\\\":\\\"redacted\\\"}\"}"}`,
+		},
+		{
+			name:     "repeated member hiding JSON with a credential in a string held in JSON in a string is re-encoded",
+			document: `{"settings":"{\"note\":\"{\\\"sign\\\":\\\"placeholder-sign\\\"}\",\"note\":\"plain\"}"}`,
+			want:     `{"settings":"{\"note\":\"plain\"}"}`,
+		},
+		{
+			name:     "repeated member in JSON held in a string held in a list is re-encoded",
+			document: `{"echo":["{\"api_key\":\"placeholder-api-key\",\"api_key\":\"redacted\"}","plain"]}`,
+			want:     `{"echo":["{\"api_key\":\"redacted\"}","plain"]}`,
+		},
+		{
+			name:     "repeated member in JSON held in a string element of an array is re-encoded",
+			document: `["{\"sign\":\"placeholder-sign\",\"sign\":null}","ETH_USDT"]`,
+			want:     `["{\"sign\":null}","ETH_USDT"]`,
+		},
+		{
+			name:     "repeated member without credentials in JSON held in a string is re-encoded",
+			document: `{"payload":"{\"b\":1, \"b\":2}","symbol":"BTC_USDT"}`,
+			want:     `{"payload":"{\"b\":2}","symbol":"BTC_USDT"}`,
+		},
+		{
+			name:     "repeated member in a document keeps its numbers",
+			document: `{"id":9007199254740993,"price":1.50,"price":1E+5}`,
+			want:     `{"id":9007199254740993,"price":1E+5}`,
+		},
+		{
+			name:     "member names that differ in case are kept as sent",
+			document: `{"Sign":"redacted", "sign":"redacted"}`,
+			want:     `{"Sign":"redacted", "sign":"redacted"}`,
+		},
+		{
+			name:     "colons and braces in strings are kept as sent",
+			document: `{"memo":"a:{\"b\":1}, c:[d]", "sign":"redacted"}`,
+			want:     `{"memo":"a:{\"b\":1}, c:[d]", "sign":"redacted"}`,
+		},
+		{
+			name:     "member after a nested object's own nested object is kept as sent",
+			document: `{ "params": {"filter": {}, "symbol": "BTC_USDT"}, "side": "buy" }`,
+			want:     `{ "params": {"filter": {}, "symbol": "BTC_USDT"}, "side": "buy" }`,
+		},
+		{
+			name:     "colon in a string of an object without nesting is kept as sent",
+			document: `{ "time": "10:30", "side": "buy" }`,
+			want:     `{ "time": "10:30", "side": "buy" }`,
+		},
+		{
+			name:     "for matching, a repeated member without credentials is re-encoded",
+			document: `{ "symbol": "BTC_USDT", "symbol": "ETH_USDT" }`,
+			matching: true,
+			want:     `{"symbol":"ETH_USDT"}`,
+		},
+		{
+			name:     "for matching, a repeated member without credentials in JSON held in a string is re-encoded",
+			document: `{"payload":"{\"b\":1, \"b\":2}"}`,
+			matching: true,
+			want:     `{"payload":"{\"b\":2}"}`,
+		},
+		{
+			name:     "for matching, a repeated member beside JSON with a credential in a string re-encodes that JSON",
+			document: `{"side":"buy","side":"sell","params":"{\"symbol\":\"BTC_USDT\",\"sign\":\"redacted\"}"}`,
+			matching: true,
+			want:     `{"params":"{\"sign\":\"redacted\",\"symbol\":\"BTC_USDT\"}","side":"sell"}`,
+		},
 		{name: "text that is not JSON", document: "currency=btc&amount=1", want: "currency=btc&amount=1"},
 		{name: "empty document"},
 		{name: "truncated object", document: `{"api_key":"placeholder-api-key"`, wantErr: errInvalidJSONDocument},
@@ -2295,6 +2614,9 @@ func TestFilterJSONText(t *testing.T) {
 		{name: "credentials already redacted", text: `{"symbol":"BTC_USDT","sign":"redacted"}`, want: `{"symbol":"BTC_USDT","sign":"redacted"}`},
 		{name: "for matching, credentials already redacted", matching: true, text: `{"symbol":"BTC_USDT","sign":"redacted"}`, want: `{"sign":"redacted","symbol":"BTC_USDT"}`},
 		{name: "for matching, JSON without credentials", matching: true, text: `{"symbol":"BTC_USDT", "side":"buy"}`, want: `{"symbol":"BTC_USDT", "side":"buy"}`},
+		{name: "repeated credential member whose last occurrence reads redacted", text: `{"symbol":"BTC_USDT","sign":"placeholder-sign","sign":"redacted"}`, want: `{"sign":"redacted","symbol":"BTC_USDT"}`},
+		{name: "repeated member without credentials", text: `{"side":"buy", "side":"sell"}`, want: `{"side":"sell"}`},
+		{name: "for matching, repeated member without credentials", matching: true, text: `{"side":"buy", "side":"sell"}`, want: `{"side":"sell"}`},
 		{name: "text that only starts like JSON", text: `{"sign":"placeholder-sign"`, want: `{"sign":"placeholder-sign"`},
 		{name: "number beyond the float64 range", text: `{"amount":1e400,"sign":"placeholder-sign"}`, want: `{"amount":1e400,"sign":"placeholder-sign"}`},
 		{name: "repeated member hiding a number beyond the float64 range", text: `{"id":1e400,"id":7,"sign":"placeholder-sign"}`, want: `{"id":1e400,"id":7,"sign":"placeholder-sign"}`},
@@ -2329,10 +2651,11 @@ func TestJSONNumberMarshalJSON(t *testing.T) {
 func TestDecodeJSON(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name    string
-		data    string
-		want    any
-		wantErr bool
+		name         string
+		data         string
+		want         any
+		wantRepeated bool
+		wantErr      bool
 	}{
 		{
 			name: "object",
@@ -2349,6 +2672,12 @@ func TestDecodeJSON(t *testing.T) {
 		{name: "string", data: `"9007199254740993"`, want: "9007199254740993"},
 		{name: "bool", data: "false", want: false},
 		{name: "null", data: "null"},
+		{name: "repeated member keeps the last", data: `{"sign":"placeholder-sign","sign":"redacted"}`, want: map[string]any{"sign": "redacted"}, wantRepeated: true},
+		{name: "repeated member in a nested object", data: `{"params":{"id":1,"id":2},"symbol":"BTC_USDT"}`, want: map[string]any{"params": map[string]any{"id": jsonNumber("2")}, "symbol": "BTC_USDT"}, wantRepeated: true},
+		{name: "repeated member in an object in an array", data: `[{"id":1},{"id":2,"id":3}]`, want: []any{map[string]any{"id": jsonNumber("1")}, map[string]any{"id": jsonNumber("3")}}, wantRepeated: true},
+		{name: "repeated member name spelt with an escape", data: "{\"sign\":\"placeholder-sign\",\"\x5cu0073ign\":null}", want: map[string]any{"sign": nil}, wantRepeated: true},
+		{name: "member names that differ in case", data: `{"Sign":"placeholder-sign","sign":"redacted"}`, want: map[string]any{"Sign": "placeholder-sign", "sign": "redacted"}},
+		{name: "repeated member in JSON held in a string is left in the string", data: `{"settings":"{\"perm\":1,\"perm\":2}"}`, want: map[string]any{"settings": `{"perm":1,"perm":2}`}},
 		{name: "number beyond the float64 range in an array", data: "[1e400]", wantErr: true},
 		{name: "number beyond the float64 range in an object", data: `{"amount":1e400}`, wantErr: true},
 		{name: "repeated member hiding a number beyond the float64 range", data: `{"id":1e400,"id":7}`, wantErr: true},
@@ -2362,14 +2691,16 @@ func TestDecodeJSON(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			got, err := decodeJSON([]byte(tc.data))
+			got, repeated, err := decodeJSON([]byte(tc.data))
 			if tc.wantErr {
 				require.Error(t, err, "decodeJSON must error")
 				assert.Nil(t, got, "decodeJSON should return no value with an error")
+				assert.False(t, repeated, "decodeJSON should report no repeated member with an error")
 				return
 			}
 			require.NoError(t, err, "decodeJSON must not error")
 			assert.Equal(t, tc.want, got, "decodeJSON should return the expected value")
+			assert.Equal(t, tc.wantRepeated, repeated, "decodeJSON should report whether an object repeats a member name")
 		})
 	}
 }
@@ -2377,29 +2708,36 @@ func TestDecodeJSON(t *testing.T) {
 func TestDecodeJSONValue(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name    string
-		data    string
-		want    any
-		wantErr bool
+		name         string
+		data         string
+		want         any
+		wantRepeated bool
+		wantErr      bool
 	}{
 		{name: "object padded with JSON whitespace", data: "\r\n\t {\"id\":9007199254740993} \t\r\n", want: map[string]any{"id": jsonNumber("9007199254740993")}},
 		{name: "array padded with JSON whitespace", data: "\r\n[9007199254740993]\t", want: []any{jsonNumber("9007199254740993")}},
-		{name: "member that a later one of the same name replaces is left unchecked", data: `{"id":1e400,"id":7}`, want: map[string]any{"id": jsonNumber("7")}},
+		{name: "member that a later one of the same name replaces is left unchecked", data: `{"id":1e400,"id":7}`, want: map[string]any{"id": jsonNumber("7")}, wantRepeated: true},
+		{name: "repeated member in a later element of an array", data: `[{"id":1},[{"id":2,"id":3}]]`, want: []any{map[string]any{"id": jsonNumber("1")}, []any{map[string]any{"id": jsonNumber("3")}}}, wantRepeated: true},
+		{name: "repeated member in an earlier element of an array", data: `[{"id":2,"id":3},{"id":1}]`, want: []any{map[string]any{"id": jsonNumber("3")}, map[string]any{"id": jsonNumber("1")}}, wantRepeated: true},
+		{name: "repeated members in two elements of an array", data: `[{"id":1,"id":2},{"id":3,"id":4}]`, want: []any{map[string]any{"id": jsonNumber("2")}, map[string]any{"id": jsonNumber("4")}}, wantRepeated: true},
 		{name: "number beyond the float64 range in an array", data: "[1e400]", wantErr: true},
+		{name: "repeated member before a number beyond the float64 range in an array", data: `[{"id":1,"id":2},1e400]`, wantErr: true},
 		{name: "truncated array", data: "[1,", wantErr: true},
 		{name: "value padded with a non-breaking space", data: "\u00a0{\"id\":1}", wantErr: true},
 		{name: "value padded with a vertical tab", data: "\v{\"id\":1}", wantErr: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			got, err := decodeJSONValue([]byte(tc.data))
+			got, repeated, err := decodeJSONValue([]byte(tc.data))
 			if tc.wantErr {
 				require.Error(t, err, "decodeJSONValue must error")
 				assert.Nil(t, got, "decodeJSONValue should return no value with an error")
+				assert.False(t, repeated, "decodeJSONValue should report no repeated member with an error")
 				return
 			}
 			require.NoError(t, err, "decodeJSONValue must not error")
 			assert.Equal(t, tc.want, got, "decodeJSONValue should return the expected value")
+			assert.Equal(t, tc.wantRepeated, repeated, "decodeJSONValue should report whether an object repeats a member name")
 		})
 	}
 }
@@ -2407,26 +2745,62 @@ func TestDecodeJSONValue(t *testing.T) {
 func TestDecodeJSONObject(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name    string
-		data    string
-		want    map[string]any
-		wantErr bool
+		name         string
+		data         string
+		want         map[string]any
+		wantRepeated bool
+		wantErr      bool
 	}{
 		{name: "object", data: `{"apiKey":"placeholder-api-key","id":9007199254740993}`, want: map[string]any{"apiKey": "placeholder-api-key", "id": jsonNumber("9007199254740993")}},
 		{name: "null", data: "null", want: map[string]any{}},
+		{name: "repeated member", data: `{"apiKey":"placeholder-api-key","apiKey":null}`, want: map[string]any{"apiKey": nil}, wantRepeated: true},
+		{name: "repeated member in a nested object", data: `{"params":{"secret":"placeholder-secret","secret":"redacted"}}`, want: map[string]any{"params": map[string]any{"secret": "redacted"}}, wantRepeated: true},
+		{name: "repeated member in a list", data: `{"orders":[{"sign":"placeholder-sign","sign":"redacted"}]}`, want: map[string]any{"orders": []any{map[string]any{"sign": "redacted"}}}, wantRepeated: true},
+		{name: "member repeated three times", data: `{"side":"buy","side":"sell","side":"buy"}`, want: map[string]any{"side": "buy"}, wantRepeated: true},
 		{name: "array", data: `[{"id":1}]`, wantErr: true},
 		{name: "number beyond the float64 range", data: `{"amount":1e400}`, wantErr: true},
+		{name: "repeated member beside a number beyond the float64 range", data: `{"amount":1e400,"sign":"placeholder-sign","sign":"redacted"}`, wantErr: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			got, err := decodeJSONObject([]byte(tc.data))
+			got, repeated, err := decodeJSONObject([]byte(tc.data))
 			if tc.wantErr {
 				require.Error(t, err, "decodeJSONObject must error")
 				assert.Nil(t, got, "decodeJSONObject should return no value with an error")
+				assert.False(t, repeated, "decodeJSONObject should report no repeated member with an error")
 				return
 			}
 			require.NoError(t, err, "decodeJSONObject must not error")
 			assert.Equal(t, tc.want, got, "decodeJSONObject should return the expected object")
+			assert.Equal(t, tc.wantRepeated, repeated, "decodeJSONObject should report whether the object repeats a member name")
+		})
+	}
+}
+
+func TestCountMembers(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		object string
+		want   int
+	}{
+		{name: "empty object", object: `{}`},
+		{name: "null", object: "null"},
+		{name: "one member", object: `{"sign":"placeholder-sign"}`, want: 1},
+		{name: "members of a repeated name", object: `{"sign":"placeholder-sign","sign":"redacted","sign":null}`, want: 3},
+		{name: "members spaced over lines", object: "{\n \"id\" : 1 ,\n \"sign\" : \"redacted\"\n}", want: 2},
+		{name: "members of nested objects and arrays are not counted", object: `{"params":{"id":1,"sign":"redacted"},"orders":[{"id":2},[{"id":3}]],"symbol":"BTC_USDT"}`, want: 3},
+		{name: "colons and brackets in strings are not counted", object: `{"memo":"a:{b}[c]:d","note":":"}`, want: 2},
+		{name: "escaped quotes in strings are not counted", object: `{"memo":"say \"id\":1","note":"\":"}`, want: 2},
+		{name: "escaped backslash ending a string", object: `{"path":"C:\\","sign":"redacted"}`, want: 2},
+		{name: "member names holding colons", object: `{"a:b":1,"c:d":{"e:f":2}}`, want: 2},
+		{name: "member after a nested object's own nested object", object: `{"params":{"filter":{},"symbol":"BTC_USDT"},"side":"buy"}`, want: 2},
+		{name: "colon in a string of an object without nesting", object: `{"time":"10:30","id":1}`, want: 2},
+		{name: "opening brace in a string", object: `{"memo":"left {","sign":"redacted","sign":null}`, want: 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.want, countMembers([]byte(tc.object)), "countMembers should count the object's own members")
 		})
 	}
 }
