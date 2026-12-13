@@ -385,10 +385,11 @@ func (e *Exchange) GetFuturesSelfTradePreventionGroups(ctx context.Context, conf
 	return resp, e.SendFuturesHTTPRequest(ctx, futuresSelfTradePreventionGroupsEPL, http.MethodGet, "private/market_maker/self_trade/blacklist", params, nil, &resp, true)
 }
 
-// GetFuturesSelfTradePreventionGroup returns the self-trade prevention group the account belongs to
+// GetFuturesSelfTradePreventionGroup returns the self-trade prevention group the account belongs to. MEXC documents
+// the reply as its common parameters alone, so a reply without data returns an empty group
 func (e *Exchange) GetFuturesSelfTradePreventionGroup(ctx context.Context) (*FuturesSelfTradePreventionGroupResponse, error) {
-	var resp *FuturesSelfTradePreventionGroupResponse
-	return resp, e.SendFuturesHTTPRequest(ctx, futuresSelfTradePreventionGroupEPL, http.MethodGet, "private/market_maker/self_trade/blacklist/search", nil, nil, &resp, true)
+	resp := new(FuturesSelfTradePreventionGroupResponse)
+	return resp, e.SendFuturesHTTPRequest(ctx, futuresSelfTradePreventionGroupEPL, http.MethodGet, "private/market_maker/self_trade/blacklist/search", nil, nil, resp, true)
 }
 
 // CreateFuturesSelfTradePreventionGroup creates a self-trade prevention group of at least two sub-accounts and

@@ -2,6 +2,7 @@ package mexc
 
 import (
 	"context"
+	"fmt"
 	"math"
 	"net/http"
 	"slices"
@@ -1443,7 +1444,7 @@ func TestGetFuturesSelfTradePreventionGroup(t *testing.T) {
 		skipUnlessMarketMaker(t)
 		result, err := ex.GetFuturesSelfTradePreventionGroup(t.Context())
 		require.NoError(t, answeredOnMerits(err), "GetFuturesSelfTradePreventionGroup must be answered on its merits")
-		if err == nil && result != nil {
+		if err == nil && !assert.ObjectsAreEqual(&FuturesSelfTradePreventionGroupResponse{}, result) {
 			assert.NotEmpty(t, result.GroupName, "the account's group should carry its name")
 			assert.NotEmpty(t, result.BlackList, "the account's group should hold its members")
 			assert.False(t, result.CreateTime.Time().After(time.Now()), "the account's group should not be made in the future")
@@ -1459,6 +1460,106 @@ func TestGetFuturesSelfTradePreventionGroup(t *testing.T) {
 	// The member is sent as a number
 	exp := &FuturesSelfTradePreventionGroupResponse{GroupName: "stpconfi001", BlackList: []FuturesID{"45359845"}, CreateTime: types.Time(time.UnixMilli(1768804555000))}
 	assert.Equal(t, exp, result, "GetFuturesSelfTradePreventionGroup should decode every field")
+
+	for name, data := range map[string]string{"the documented reply without data": "", "a reply with null data": "null"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ex := testExchangeFor(t, futuresHandler(t, futuresRoute{method: http.MethodGet, path: "private/market_maker/self_trade/blacklist/search", data: data}), liveUnavailable)
+			result, err := ex.GetFuturesSelfTradePreventionGroup(t.Context())
+			require.NoError(t, err, "GetFuturesSelfTradePreventionGroup must not error for a reply without a group")
+			assert.Equal(t, &FuturesSelfTradePreventionGroupResponse{}, result, "a reply without data should return an empty group")
+		})
+	}
+
+	for name, tc := range map[string]struct {
+		data string
+		exp  *FuturesSelfTradePreventionGroupResponse
+	}{
+		"an empty group": {
+			data: `{}`,
+			exp:  &FuturesSelfTradePreventionGroupResponse{},
+		},
+		"a group without a name": {
+			data: `{"blackList":["45359845","72009483"],"createTime":1768804555000}`,
+			exp:  &FuturesSelfTradePreventionGroupResponse{BlackList: []FuturesID{"45359845", "72009483"}, CreateTime: types.Time(time.UnixMilli(1768804555000))},
+		},
+		"a group without members": {
+			data: `{"groupName":"stpconfi001","createTime":1768804555000}`,
+			exp:  &FuturesSelfTradePreventionGroupResponse{GroupName: "stpconfi001", CreateTime: types.Time(time.UnixMilli(1768804555000))},
+		},
+		"a group with an empty member list": {
+			data: `{"groupName":"stpconfi001","blackList":[],"createTime":1768804555000}`,
+			exp:  &FuturesSelfTradePreventionGroupResponse{GroupName: "stpconfi001", BlackList: []FuturesID{}, CreateTime: types.Time(time.UnixMilli(1768804555000))},
+		},
+		"a group with only an update time": {
+			data: `{"updateTime":1768804556000}`,
+			exp:  &FuturesSelfTradePreventionGroupResponse{UpdateTime: types.Time(time.UnixMilli(1768804556000))},
+		},
+		"a group without a creation time": {
+			data: `{"groupName":"stpconfi001","blackList":[72009483,"45359845"],"updateTime":1768804556000}`,
+			exp:  &FuturesSelfTradePreventionGroupResponse{GroupName: "stpconfi001", BlackList: []FuturesID{"72009483", "45359845"}, UpdateTime: types.Time(time.UnixMilli(1768804556000))},
+		},
+		"a group as the group list documents it": {
+			data: `{"groupName":"stpconfi001","blackList":["45359845","72009483"],"createTime":1768804555000,"updateTime":1768804555000}`,
+			exp: &FuturesSelfTradePreventionGroupResponse{
+				GroupName:  "stpconfi001",
+				BlackList:  []FuturesID{"45359845", "72009483"},
+				CreateTime: types.Time(time.UnixMilli(1768804555000)),
+				UpdateTime: types.Time(time.UnixMilli(1768804555000)),
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ex := testExchangeFor(t, futuresHandler(t, futuresRoute{method: http.MethodGet, path: "private/market_maker/self_trade/blacklist/search", data: tc.data}), liveUnavailable)
+			result, err := ex.GetFuturesSelfTradePreventionGroup(t.Context())
+			require.NoError(t, err, "GetFuturesSelfTradePreventionGroup must not error")
+			assert.Equal(t, tc.exp, result, "GetFuturesSelfTradePreventionGroup should return the group as sent")
+		})
+	}
+
+	t.Run("a member ID that doesn't parse is refused", func(t *testing.T) {
+		t.Parallel()
+		ex := testExchangeFor(t, futuresHandler(t, futuresRoute{method: http.MethodGet, path: "private/market_maker/self_trade/blacklist/search", data: `{"groupName":"stpconfi001","blackList":[1.5]}`}), liveUnavailable)
+		_, err := ex.GetFuturesSelfTradePreventionGroup(t.Context())
+		assert.ErrorIs(t, err, errInvalidFuturesID, "a member ID that doesn't parse should be refused")
+	})
+
+	t.Run("a venue refusal is returned", func(t *testing.T) {
+		t.Parallel()
+		ex := testExchangeFor(t, futuresHandler(t, futuresRoute{
+			method:   http.MethodGet,
+			path:     "private/market_maker/self_trade/blacklist/search",
+			envelope: `"success":false,"code":510,"message":"Requests are too frequent, please try again later"`,
+		}), liveUnavailable)
+		_, err := ex.GetFuturesSelfTradePreventionGroup(t.Context())
+		assert.ErrorIs(t, err, errFuturesRequestFailed, "the venue's refusal should be returned")
+		assert.ErrorContains(t, err, "code 510: Requests are too frequent, please try again later", "the refusal should carry the venue's code and message")
+	})
+
+	t.Run("an HTTP error status is returned", func(t *testing.T) {
+		t.Parallel()
+		ex := testExchangeFor(t, func(w http.ResponseWriter, _ *http.Request) {
+			http.Error(w, "Forbidden", http.StatusForbidden)
+		}, liveUnavailable)
+		_, err := ex.GetFuturesSelfTradePreventionGroup(t.Context())
+		assert.ErrorIs(t, err, request.ErrBadStatus, "an HTTP error status should be returned")
+		assert.ErrorIs(t, err, request.ErrAuthRequestFailed, "an authenticated request failure should still report as such")
+	})
+
+	for name, readErr := range map[string]error{
+		"a failed read with no response as its error is returned": common.ErrNoResponse,
+		"a failed read wrapping no response is returned":          fmt.Errorf("read refused: %w", common.ErrNoResponse),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ex := testExchangeFor(t, futuresHandler(t, futuresRoute{method: http.MethodGet, path: "private/market_maker/self_trade/blacklist/search"}), liveUnavailable)
+			request.WithRetryPolicy(func(*http.Response, error) (bool, error) { return false, readErr })(ex.Requester)
+			_, err := ex.GetFuturesSelfTradePreventionGroup(t.Context())
+			assert.ErrorIs(t, err, readErr, "a failed read should be returned rather than taken for a reply without data")
+			assert.ErrorIs(t, err, request.ErrAuthRequestFailed, "an authenticated request failure should still report as such")
+		})
+	}
 }
 
 func TestCreateFuturesSelfTradePreventionGroup(t *testing.T) {
