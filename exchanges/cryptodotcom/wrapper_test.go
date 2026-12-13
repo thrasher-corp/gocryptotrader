@@ -406,10 +406,8 @@ func TestTickerPrice(t *testing.T) {
 	})
 }
 
-func TestPercentFromFraction(t *testing.T) { //nolint:tparallel // the cases run in order before the later calls of the same function
+func TestPercentFromFraction(t *testing.T) {
 	t.Parallel()
-	// The cases run in order before the later calls of the same function, so each also checks that a call keeps
-	// nothing from the last
 	for _, tc := range []struct {
 		fraction types.Number
 		exp      float64
@@ -417,16 +415,14 @@ func TestPercentFromFraction(t *testing.T) { //nolint:tparallel // the cases run
 		{-0.0078, -0.78},
 		{-0.0156, -1.56},
 		{0, 0},
-		{types.Number(math.Inf(1)), math.Inf(1)},
-		{types.Number(math.Inf(-1)), math.Inf(-1)},
+		{0.0001, 0.01},
+		{-1, -100},
 	} {
 		t.Run(strconv.FormatFloat(tc.fraction.Float64(), 'g', -1, 64), func(t *testing.T) {
+			t.Parallel()
 			assert.Equalf(t, tc.exp, percentFromFraction(tc.fraction), "percentFromFraction should return %s as a percentage", tc.fraction)
 		})
 	}
-	var fraction types.Number
-	require.NoError(t, json.Unmarshal([]byte(`"NaN"`), &fraction), "Unmarshal must not error")
-	assert.True(t, math.IsNaN(percentFromFraction(fraction)), "percentFromFraction should return NaN for a fraction that is not a number")
 }
 
 func TestUpdateOrderbook(t *testing.T) { //nolint:tparallel // the cases share ex and run in order
@@ -2910,7 +2906,7 @@ func TestSubmitOrderWith(t *testing.T) {
 			t.Parallel()
 			ex := newTestExchange(t)
 			placing := func(_ context.Context, r *CreateOrderRequest) (*OrderIDResponse, error) {
-				ex.trackMarginOrder(asset.Margin, "", r.ClientOrderID)
+				ex.trackClientOrderID(asset.Margin, r.ClientOrderID)
 				if tc.err != nil {
 					return nil, tc.err
 				}
@@ -2920,7 +2916,38 @@ func TestSubmitOrderWith(t *testing.T) {
 			require.ErrorIs(t, err, tc.err, "submitOrderWith must return the spot order's outcome")
 			assert.True(t, ex.isMarginOrder("302", "mixed"), "submitOrderWith should leave the client order ID tracked for the margin order awaiting its order ID")
 		})
+		t.Run("a spot order "+tc.name+" after a margin order sent with its client order ID, which awaits its outcome", func(t *testing.T) {
+			t.Parallel()
+			ex := newTestExchange(t)
+			ex.trackClientOrderID(asset.Margin, "mixed")
+			placing := func(_ context.Context, r *CreateOrderRequest) (*OrderIDResponse, error) {
+				assert.False(t, ex.isMarginOrder("", r.ClientOrderID), "the spot order's trades arriving before its order ID should be filled as spot")
+				if tc.err != nil {
+					return nil, tc.err
+				}
+				return &OrderIDResponse{OrderID: "301", ClientOrderID: r.ClientOrderID}, nil
+			}
+			_, err := ex.submitOrderWith(t.Context(), &order.Submit{Exchange: ex.Name, Type: order.Limit, Side: order.Buy, Pair: testSpotPair, AssetType: asset.Spot, Price: 50000, Amount: 0.001, ClientOrderID: "mixed"}, placing, nil)
+			require.ErrorIs(t, err, tc.err, "submitOrderWith must return the spot order's outcome")
+			assert.True(t, ex.isMarginOrder("302", "mixed"), "submitOrderWith should leave the client order ID tracked for the margin order awaiting its outcome")
+		})
 	}
+	t.Run("a margin order read while its answer replaces its client order ID", func(t *testing.T) {
+		t.Parallel()
+		ex := newTestExchange(t)
+		for range 200 {
+			ex.marginOrders.Clear()
+			// The order is read from when it is sent, tracked by its client order ID, until its answer is tracked
+			var stop func()
+			placing := func(_ context.Context, r *CreateOrderRequest) (*OrderIDResponse, error) {
+				stop = readMarginOrder(t, ex, "m1", r.ClientOrderID)
+				return &OrderIDResponse{OrderID: "m1", ClientOrderID: r.ClientOrderID}, nil
+			}
+			_, err := ex.submitOrderWith(t.Context(), &order.Submit{Exchange: ex.Name, Type: order.Limit, Side: order.Buy, Pair: testSpotPair, AssetType: asset.Margin, Price: 50000, Amount: 0.001, ClientOrderID: "c1"}, placing, nil)
+			require.NoError(t, err, "submitOrderWith must not error")
+			stop()
+		}
+	})
 	ex := newTestExchange(t)
 	// placing records the order sent and whether its client order ID was tracked as a margin order's when it was sent,
 	// then answers it with orderID, or with err
@@ -2972,20 +2999,43 @@ func TestSubmitOrderWith(t *testing.T) {
 	require.ErrorIs(t, err, context.Canceled, "submitOrderWith must return the request's error")
 	assert.True(t, ex.isMarginOrder("", "unknown"), "submitOrderWith should go on tracking the client order ID of an order whose outcome is unknown")
 
-	// A spot order reusing that client order ID stops it marking a margin order before the spot order is placed, as the
-	// spot order's trades can arrive first
+	t.Run("an answer without an order ID leaves the order tracked", func(t *testing.T) {
+		t.Parallel()
+		exch := newTestExchange(t)
+		answer := func(_ context.Context, r *CreateOrderRequest) (*OrderIDResponse, error) {
+			return &OrderIDResponse{ClientOrderID: r.ClientOrderID}, nil
+		}
+		got, err := exch.submitOrderWith(t.Context(), &order.Submit{Exchange: exch.Name, Type: order.Limit, Side: order.Buy, Pair: testSpotPair, AssetType: asset.Margin, Price: 50000, Amount: 0.001, ClientOrderID: "unnumbered"}, answer, nil)
+		require.ErrorIs(t, err, order.ErrOrderIDNotSet, "submitOrderWith must refuse an answer without an order ID")
+		assert.Nil(t, got, "submitOrderWith should return no response for an answer without an order ID")
+		assert.True(t, exch.isMarginOrder("", "unnumbered"), "submitOrderWith should go on tracking the client order ID of an order whose answer gives no order ID")
+	})
+
+	// A spot order reusing that client order ID is tracked behind the margin order until it is placed, as the spot
+	// order's trades can arrive first
 	s.AssetType = asset.Spot
 	_, err = ex.submitOrderWith(t.Context(), s, placing("11", nil), nil)
 	require.NoError(t, err, "submitOrderWith must not error for a spot order reusing a client order ID")
-	assert.False(t, trackedWhenSent, "submitOrderWith should stop tracking a client order ID a spot order reuses before placing it")
+	assert.False(t, trackedWhenSent, "submitOrderWith should track a spot order reusing a client order ID as no margin order while placing it")
 	assert.False(t, ex.isMarginOrder("11", s.ClientOrderID), "submitOrderWith should track a placed spot order as no margin order")
+	assert.True(t, ex.isMarginOrder("", s.ClientOrderID), "submitOrderWith should leave the client order ID tracked for the margin order whose outcome is unknown once the spot order reusing it is placed")
 
-	t.Run("acknowledgement omits client ID", func(t *testing.T) {
+	t.Run("acknowledgement without the client order ID sent", func(t *testing.T) {
 		t.Parallel()
-		// A margin order is sent with the client order ID it is given, else one generated for it
-		for _, tc := range []struct{ name, clientOrderID string }{
-			{name: "given", clientOrderID: "margin_given"},
-			{name: "generated"},
+		// A margin order is sent with the client order ID it is given, else one generated for it, and its acknowledgement
+		// omits that ID or names another
+		for _, tc := range []struct {
+			name, clientOrderID, echoed string
+			trigger                     bool
+		}{
+			{name: "given, omitted", clientOrderID: "margin_given"},
+			{name: "generated, omitted"},
+			{name: "given, another named", clientOrderID: "margin_given", echoed: "other"},
+			{name: "generated, another named", echoed: "other"},
+			{name: "a trigger order's given, omitted", clientOrderID: "margin_given", trigger: true},
+			{name: "a trigger order's generated, omitted", trigger: true},
+			{name: "a trigger order's given, another named", clientOrderID: "margin_given", echoed: "other", trigger: true},
+			{name: "a trigger order's generated, another named", echoed: "other", trigger: true},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
@@ -2993,14 +3043,23 @@ func TestSubmitOrderWith(t *testing.T) {
 				var sentClientOrderID string
 				acknowledge := func(_ context.Context, r *CreateOrderRequest) (*OrderIDResponse, error) {
 					sentClientOrderID = r.ClientOrderID
-					return &OrderIDResponse{OrderID: "41"}, nil
+					return &OrderIDResponse{OrderID: "41", ClientOrderID: tc.echoed}, nil
+				}
+				acknowledgeTrigger := func(_ context.Context, r *CreateAdvancedOrderRequest) (*OrderIDResponse, error) {
+					sentClientOrderID = r.ClientOrderID
+					return &OrderIDResponse{OrderID: "41", ClientOrderID: tc.echoed}, nil
 				}
 				s := &order.Submit{Exchange: ex.Name, Type: order.Limit, Side: order.Buy, Pair: testSpotPair, AssetType: asset.Margin, Price: 50000, Amount: 0.001, ClientOrderID: tc.clientOrderID}
-				_, err := ex.submitOrderWith(t.Context(), s, acknowledge, nil)
-				require.NoError(t, err, "submitOrderWith must not error for an acknowledgement without a client order ID")
+				if tc.trigger {
+					s.Type, s.TriggerPrice = order.StopLimit, 49500
+				}
+				got, err := ex.submitOrderWith(t.Context(), s, acknowledge, acknowledgeTrigger)
+				require.NoError(t, err, "submitOrderWith must not error for an acknowledgement without the client order ID sent")
 				require.NotEmpty(t, sentClientOrderID, "submitOrderWith must send a margin order with a client order ID")
+				require.Equal(t, cmp.Or(tc.clientOrderID, sentClientOrderID), sentClientOrderID, "submitOrderWith must send a margin order with the client order ID it is given")
+				assert.Equal(t, sentClientOrderID, got.ClientOrderID, "submitOrderWith should return the client order ID it sent the margin order with")
 				assert.True(t, ex.isMarginOrder("41", ""), "submitOrderWith should track the placed margin order by its order ID")
-				assert.False(t, ex.isMarginOrder("", sentClientOrderID), "submitOrderWith should stop tracking the client order ID it sent the margin order with, which the acknowledgement omits")
+				assert.False(t, ex.isMarginOrder("", sentClientOrderID), "submitOrderWith should stop tracking the client order ID it sent the margin order with")
 			})
 		}
 	})
@@ -3200,8 +3259,9 @@ func TestWebsocketSubmitOrders(t *testing.T) {
 			given := &order.Submit{Exchange: ex.Name, Type: order.Limit, Side: order.Buy, Pair: testSpotPair, AssetType: asset.Margin, Price: 50000, Amount: 0.001, ClientOrderID: "margin_given"}
 			generated := &order.Submit{Exchange: ex.Name, Type: order.Limit, Side: order.Buy, Pair: testSpotPair, AssetType: asset.Margin, Price: 50000, Amount: 0.001}
 			venue.respond("private/create-order-list", `[{"code":0,"index":0,"order_id":"41"},{"code":0,"index":1,"order_id":"42"}]`)
-			_, err := ex.WebsocketSubmitOrders(t.Context(), []*order.Submit{given, generated})
+			got, err := ex.WebsocketSubmitOrders(t.Context(), []*order.Submit{given, generated})
 			require.NoError(t, err, "WebsocketSubmitOrders must not error for an answer without client order IDs")
+			require.Len(t, got, 2, "WebsocketSubmitOrders must return a response for each order")
 			requests := venue.received("private/create-order-list")
 			require.Len(t, requests, 1, "WebsocketSubmitOrders must send both orders in one list")
 			var sent createOrderListParams
@@ -3210,6 +3270,8 @@ func TestWebsocketSubmitOrders(t *testing.T) {
 			for i, orderID := range []string{"41", "42"} {
 				clientOrderID := sent.OrderList[i].ClientOrderID
 				require.NotEmptyf(t, clientOrderID, "order %s must be sent with a client order ID", orderID)
+				require.NotNilf(t, got[i], "WebsocketSubmitOrders must return order %s's response", orderID)
+				assert.Equalf(t, clientOrderID, got[i].ClientOrderID, "WebsocketSubmitOrders should return the client order ID order %s was sent with, which the answer omits", orderID)
 				assert.Truef(t, ex.isMarginOrder(orderID, ""), "WebsocketSubmitOrders should track margin order %s by its order ID", orderID)
 				assert.Falsef(t, ex.isMarginOrder("", clientOrderID), "WebsocketSubmitOrders should stop tracking client order ID %q, which the answer omits, once order %s is placed", clientOrderID, orderID)
 			}
@@ -3259,6 +3321,120 @@ func TestWebsocketSubmitOrders(t *testing.T) {
 					for i, o := range []*order.Submit{limit, trigger} {
 						assert.Emptyf(t, o.ClientOrderID, "WebsocketSubmitOrders should leave order %d's submission without a client order ID for an answer of %s", i, tc.name)
 					}
+				})
+			}
+		})
+		t.Run("entries naming an order differently leave its outcome unknown", func(t *testing.T) {
+			t.Parallel()
+			for _, tc := range []struct{ name, answer string }{
+				{"an acceptance, then a rejection", `[{"code":0,"index":0,"order_id":"41"},{"code":306,"index":0,"message":"INSUFFICIENT_AVAILABLE_BALANCE"},{"code":0,"index":1,"order_id":"42"},{"code":0,"index":1,"order_id":"42"}]`},
+				{"a rejection, then an acceptance", `[{"code":306,"index":0,"message":"INSUFFICIENT_AVAILABLE_BALANCE"},{"code":0,"index":0,"order_id":"41"},{"code":0,"index":1,"order_id":"42"},{"code":0,"index":1,"order_id":"42"}]`},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					t.Parallel()
+					ex, venue := newWebsocketTestExchange(t)
+					venue.respond("private/create-order-list", tc.answer)
+					orders := make([]*order.Submit, 0, 2)
+					for _, id := range []string{"contested", "agreed"} {
+						orders = append(orders, &order.Submit{Exchange: ex.Name, Type: order.Limit, Side: order.Buy, Pair: testSpotPair, AssetType: asset.Margin, Price: 50000, Amount: 0.001, ClientOrderID: id})
+					}
+					got, err := ex.WebsocketSubmitOrders(t.Context(), orders)
+					require.NoErrorf(t, err, "WebsocketSubmitOrders must not error for %s", tc.name)
+					require.Lenf(t, got, 2, "WebsocketSubmitOrders must return a response for each order for %s", tc.name)
+					assert.Equalf(t, order.UnknownStatus, got[0].Status, "WebsocketSubmitOrders should give the order whose entries conflict an unknown status for %s", tc.name)
+					assert.ErrorIsf(t, got[0].SubmissionError, errOrderListOutcomeUnknown, "WebsocketSubmitOrders should report the outcome of the order whose entries conflict unknown for %s", tc.name)
+					assert.Emptyf(t, got[0].OrderID, "WebsocketSubmitOrders should give the order whose entries conflict no order ID for %s", tc.name)
+					assert.Equalf(t, "contested", got[0].ClientOrderID, "WebsocketSubmitOrders should give the order whose entries conflict its client order ID for %s", tc.name)
+					assert.Truef(t, ex.isMarginOrder("", "contested"), "WebsocketSubmitOrders should go on tracking the client order ID of the order whose entries conflict for %s", tc.name)
+					assert.Falsef(t, ex.isMarginOrder("41", ""), "WebsocketSubmitOrders should not track an order ID entries conflict over for %s", tc.name)
+					assert.Equalf(t, order.New, got[1].Status, "WebsocketSubmitOrders should take identical entries for an order as one for %s", tc.name)
+					assert.Equalf(t, "42", got[1].OrderID, "WebsocketSubmitOrders should return the order ID identical entries give for %s", tc.name)
+					assert.Truef(t, ex.isMarginOrder("42", ""), "WebsocketSubmitOrders should track the order identical entries place by its order ID for %s", tc.name)
+				})
+			}
+		})
+		t.Run("an answer whose entry is not an integer leaves the list's outcome unknown", func(t *testing.T) {
+			t.Parallel()
+			for _, answer := range []string{`[{"code":"","index":0,"order_id":"41"}]`, `[{"code":0.5,"index":0}]`, `[{"code":"NaN","index":0}]`, `[{"code":0,"index":"","order_id":"41"}]`, `[{"code":0,"index":0.5,"order_id":"41"}]`} {
+				t.Run(answer, func(t *testing.T) {
+					t.Parallel()
+					ex, venue := newWebsocketTestExchange(t)
+					venue.respond("private/create-order-list", answer)
+					got, err := ex.WebsocketSubmitOrders(t.Context(), []*order.Submit{{Exchange: ex.Name, Type: order.Limit, Side: order.Buy, Pair: testSpotPair, AssetType: asset.Margin, Price: 50000, Amount: 0.001, ClientOrderID: "unread"}})
+					assert.ErrorIsf(t, err, errInvalidInteger, "WebsocketSubmitOrders should refuse an answer of %s", answer)
+					assert.Equalf(t, []*order.SubmitResponse{nil}, got, "WebsocketSubmitOrders should leave the list's responses unset for an answer of %s", answer)
+					assert.Truef(t, ex.isMarginOrder("", "unread"), "WebsocketSubmitOrders should go on tracking the client order ID of an order whose answer cannot be read, for %s", answer)
+				})
+			}
+		})
+		lists := []struct {
+			name, method string
+			trigger      bool
+		}{
+			{name: "orders", method: "private/create-order-list"},
+			{name: "trigger orders", method: "private/advanced/create-order-list", trigger: true},
+		}
+		t.Run("an entry accepted without an order ID leaves the other orders' entries settled", func(t *testing.T) {
+			t.Parallel()
+			for _, list := range lists {
+				for _, tc := range []struct{ name, answer, spotOrderID string }{
+					{name: "the spot order refused", answer: `[{"code":306,"index":0,"message":"INSUFFICIENT_AVAILABLE_BALANCE"},{"code":0,"index":1},{"code":0,"index":2,"order_id":"52"}]`},
+					{name: "the spot order placed", answer: `[{"code":0,"index":0,"order_id":"51"},{"code":0,"index":1},{"code":0,"index":2,"order_id":"52"}]`, spotOrderID: "51"},
+				} {
+					t.Run(list.name+", "+tc.name, func(t *testing.T) {
+						t.Parallel()
+						ex, venue := newWebsocketTestExchange(t)
+						marginOrder := func(clientOrderID string) *order.Submit {
+							return &order.Submit{Exchange: ex.Name, Type: order.Limit, Side: order.Buy, Pair: testSpotPair, AssetType: asset.Margin, Price: 50000, Amount: 0.001, ClientOrderID: clientOrderID}
+						}
+						// The margin order sent with client order ID shared is answered with no entry, so its outcome is unknown
+						venue.respond("private/create-order-list", `[]`)
+						_, err := ex.WebsocketSubmitOrders(t.Context(), []*order.Submit{marginOrder("shared")})
+						require.NoError(t, err, "WebsocketSubmitOrders must not error for an answer without entries")
+						require.True(t, ex.isMarginOrder("", "shared"), "the margin order whose outcome is unknown must be tracked by its client order ID")
+						spot := marginOrder("shared")
+						spot.AssetType = asset.Spot
+						listed := []*order.Submit{spot, marginOrder("unnumbered"), marginOrder("placed")}
+						if list.trigger {
+							for _, o := range listed {
+								o.Type, o.Price, o.TriggerPrice = order.StopLimit, 49000, 49500
+							}
+						}
+						venue.respond(list.method, tc.answer)
+						_, err = ex.WebsocketSubmitOrders(t.Context(), listed)
+						require.ErrorIsf(t, err, order.ErrOrderIDNotSet, "WebsocketSubmitOrders must refuse an acceptance without an order ID with %s", tc.name)
+						assert.Truef(t, ex.isMarginOrder("", "shared"), "WebsocketSubmitOrders should track the client order ID as the margin order's again once the spot order sharing it is settled, with %s", tc.name)
+						assert.Falsef(t, ex.isMarginOrder("51", ""), "WebsocketSubmitOrders should track no order ID as a margin order's but one it places, with %s", tc.name)
+						if tc.spotOrderID != "" {
+							assert.Falsef(t, ex.isMarginOrder(tc.spotOrderID, "shared"), "WebsocketSubmitOrders should track the placed spot order by its order ID, telling it apart from the margin order sharing its client order ID, with %s", tc.name)
+						}
+						assert.Truef(t, ex.isMarginOrder("", "unnumbered"), "WebsocketSubmitOrders should go on tracking the client order ID of an order accepted without an order ID, with %s", tc.name)
+						assert.Truef(t, ex.isMarginOrder("52", ""), "WebsocketSubmitOrders should track the placed margin order by its order ID, with %s", tc.name)
+						assert.Falsef(t, ex.isMarginOrder("", "placed"), "WebsocketSubmitOrders should stop tracking the placed margin order by its client order ID, with %s", tc.name)
+					})
+				}
+			}
+		})
+		t.Run("entries in conflict beside an acceptance without an order ID leave the contested order unsettled", func(t *testing.T) {
+			t.Parallel()
+			for _, list := range lists {
+				t.Run(list.name, func(t *testing.T) {
+					t.Parallel()
+					ex, venue := newWebsocketTestExchange(t)
+					venue.respond(list.method, `[{"code":0,"index":0,"order_id":"41"},{"code":306,"index":0,"message":"INSUFFICIENT_AVAILABLE_BALANCE"},{"code":0,"index":1}]`)
+					orders := make([]*order.Submit, 0, 2)
+					for _, id := range []string{"contested", "unnumbered"} {
+						o := &order.Submit{Exchange: ex.Name, Type: order.Limit, Side: order.Buy, Pair: testSpotPair, AssetType: asset.Margin, Price: 50000, Amount: 0.001, ClientOrderID: id}
+						if list.trigger {
+							o.Type, o.Price, o.TriggerPrice = order.StopLimit, 49000, 49500
+						}
+						orders = append(orders, o)
+					}
+					_, err := ex.WebsocketSubmitOrders(t.Context(), orders)
+					require.ErrorIs(t, err, order.ErrOrderIDNotSet, "WebsocketSubmitOrders must refuse an acceptance without an order ID")
+					assert.False(t, ex.isMarginOrder("41", ""), "WebsocketSubmitOrders should not track an order ID entries conflict over")
+					assert.True(t, ex.isMarginOrder("", "contested"), "WebsocketSubmitOrders should go on tracking the client order ID of the order whose entries conflict")
+					assert.True(t, ex.isMarginOrder("", "unnumbered"), "WebsocketSubmitOrders should go on tracking the client order ID of the order accepted without an order ID")
 				})
 			}
 		})
@@ -3685,6 +3861,49 @@ func TestListSubmitResponses(t *testing.T) {
 			assert.Emptyf(t, s.ClientOrderID, "listSubmitResponses should leave order %d's submission without a client order ID", i)
 		}
 	})
+	t.Run("an accepted order carries the client order ID it was sent with", func(t *testing.T) {
+		t.Parallel()
+		marginOrders := []*order.Submit{testSubmit(), testSubmit()}
+		for _, s := range marginOrders {
+			s.Pair, s.AssetType, s.TimeInForce, s.ClientOrderID = testSpotPair, asset.Margin, order.GoodTillCancel, ""
+		}
+		requests := []*orderRequest{{clientOrderID: "generated_0"}, {clientOrderID: "generated_1"}}
+		got := make([]*order.SubmitResponse, 2)
+		require.NoError(t, listSubmitResponses(marginOrders, requests, []int{0, 1}, []OrderListEntryResponse{{Index: 0, OrderID: "100"}, {Index: 1, OrderID: "101", ClientOrderID: "echoed"}}, got), "listSubmitResponses must not error")
+		for i, orderID := range []string{"100", "101"} {
+			require.NotNilf(t, got[i], "listSubmitResponses must set order %d's response", i)
+			assert.Equalf(t, order.New, got[i].Status, "listSubmitResponses should report order %d new", i)
+			assert.Equalf(t, orderID, got[i].OrderID, "listSubmitResponses should return order %d's order ID", i)
+			assert.Equalf(t, requests[i].clientOrderID, got[i].ClientOrderID, "listSubmitResponses should give order %d the client order ID its request was sent with, whatever its entry names", i)
+		}
+	})
+	accepted := OrderListEntryResponse{Index: 0, OrderID: "100"}
+	rejected := OrderListEntryResponse{Index: 0, Code: 306, Message: "INSUFFICIENT_AVAILABLE_BALANCE"}
+	for _, tc := range []struct {
+		name    string
+		entries []OrderListEntryResponse
+	}{
+		{"an acceptance, then a rejection", []OrderListEntryResponse{accepted, rejected}},
+		{"a rejection, then an acceptance", []OrderListEntryResponse{rejected, accepted}},
+		{"acceptances with different order IDs", []OrderListEntryResponse{accepted, {Index: 0, OrderID: "101"}}},
+		{"an acceptance, a rejection and the acceptance again", []OrderListEntryResponse{accepted, rejected, accepted}},
+	} {
+		t.Run("entries naming an order differently: "+tc.name, func(t *testing.T) {
+			t.Parallel()
+			listOrders := []*order.Submit{testSubmit(), testSubmit()}
+			got := make([]*order.SubmitResponse, 2)
+			entries := append(slices.Clone(tc.entries), OrderListEntryResponse{Index: 1, OrderID: "102"}, OrderListEntryResponse{Index: 1, OrderID: "102"})
+			require.NoError(t, listSubmitResponses(listOrders, sent(listOrders), []int{0, 1}, entries, got), "listSubmitResponses must not error")
+			require.NotNil(t, got[0], "listSubmitResponses must set the response of the order whose entries conflict")
+			assert.Equal(t, order.UnknownStatus, got[0].Status, "listSubmitResponses should give an order whose entries conflict an unknown status")
+			assert.ErrorIs(t, got[0].SubmissionError, errOrderListOutcomeUnknown, "listSubmitResponses should report the outcome of an order whose entries conflict unknown")
+			assert.Empty(t, got[0].OrderID, "listSubmitResponses should give an order whose entries conflict no order ID")
+			assert.Equal(t, tradingTestOrderClientOrderID, got[0].ClientOrderID, "listSubmitResponses should give an order whose entries conflict the client order ID it was sent with")
+			require.NotNil(t, got[1], "listSubmitResponses must set the response of the order whose entries agree")
+			assert.Equal(t, order.New, got[1].Status, "listSubmitResponses should take identical entries for an order as one")
+			assert.Equal(t, "102", got[1].OrderID, "listSubmitResponses should return the order ID identical entries give")
+		})
+	}
 	err := listSubmitResponses(orders, sent(orders), []int{0}, []OrderListEntryResponse{{Index: 0}}, responses)
 	assert.ErrorIs(t, err, order.ErrOrderIDNotSet, "listSubmitResponses should refuse an accepted entry without an order ID")
 	assert.Nil(t, responses[0], "listSubmitResponses should leave a list's responses unset when it cannot read an entry")
@@ -3695,6 +3914,57 @@ func TestListSubmitResponses(t *testing.T) {
 	err = listSubmitResponses(orders, sent(orders), []int{0, 1, 2}, []OrderListEntryResponse{{Index: 0, OrderID: "100"}, {Index: 1}, {Index: 2, OrderID: "102"}}, responses)
 	assert.ErrorIs(t, err, order.ErrOrderIDNotSet, "listSubmitResponses should refuse an accepted entry without an order ID among others")
 	assert.Equal(t, make([]*order.SubmitResponse, 3), responses, "listSubmitResponses should leave every response of a list unset when it cannot read one of its entries")
+}
+
+func TestOrderListOutcomes(t *testing.T) {
+	t.Parallel()
+	accepted := OrderListEntryResponse{Index: 0, OrderID: "100"}
+	rejected := OrderListEntryResponse{Index: 0, Code: 306, Message: "INSUFFICIENT_AVAILABLE_BALANCE"}
+	second := OrderListEntryResponse{Index: 1, OrderID: "101"}
+	for _, tc := range []struct {
+		name        string
+		orders      int
+		entries     []OrderListEntryResponse
+		outcomes    []*OrderListEntryResponse
+		conflicting []bool
+	}{
+		{name: "no orders", outcomes: []*OrderListEntryResponse{}, conflicting: []bool{}},
+		{name: "no entries", orders: 2, outcomes: []*OrderListEntryResponse{nil, nil}, conflicting: []bool{false, false}},
+		{name: "an entry for each order, out of order", orders: 2, entries: []OrderListEntryResponse{second, accepted}, outcomes: []*OrderListEntryResponse{&accepted, &second}, conflicting: []bool{false, false}},
+		{name: "an entry for one order of two", orders: 2, entries: []OrderListEntryResponse{second}, outcomes: []*OrderListEntryResponse{nil, &second}, conflicting: []bool{false, false}},
+		{
+			name:        "entries naming no order of the list",
+			orders:      2,
+			entries:     []OrderListEntryResponse{{Index: -1}, {Index: 2}, {Index: math.MaxInt64}, {Index: math.MinInt64}},
+			outcomes:    []*OrderListEntryResponse{nil, nil},
+			conflicting: []bool{false, false},
+		},
+		{name: "identical entries for an order", orders: 1, entries: []OrderListEntryResponse{accepted, accepted}, outcomes: []*OrderListEntryResponse{&accepted}, conflicting: []bool{false}},
+		{name: "an acceptance and a rejection", orders: 2, entries: []OrderListEntryResponse{accepted, second, rejected}, outcomes: []*OrderListEntryResponse{nil, &second}, conflicting: []bool{true, false}},
+		{name: "a rejection and an acceptance", orders: 1, entries: []OrderListEntryResponse{rejected, accepted}, outcomes: []*OrderListEntryResponse{nil}, conflicting: []bool{true}},
+		{name: "conflicting entries, then one of them again", orders: 1, entries: []OrderListEntryResponse{accepted, rejected, accepted}, outcomes: []*OrderListEntryResponse{nil}, conflicting: []bool{true}},
+		{name: "acceptances with different order IDs", orders: 1, entries: []OrderListEntryResponse{accepted, {Index: 0, OrderID: "200"}}, outcomes: []*OrderListEntryResponse{nil}, conflicting: []bool{true}},
+		{name: "entries differing only in their messages", orders: 1, entries: []OrderListEntryResponse{rejected, {Index: 0, Code: 306, Message: "OTHER"}}, outcomes: []*OrderListEntryResponse{nil}, conflicting: []bool{true}},
+		{name: "acceptances differing only in their messages", orders: 1, entries: []OrderListEntryResponse{accepted, {Index: 0, OrderID: "100", Message: "ok"}}, outcomes: []*OrderListEntryResponse{nil}, conflicting: []bool{true}},
+		{name: "acceptances differing only in their client order IDs", orders: 1, entries: []OrderListEntryResponse{accepted, {Index: 0, OrderID: "100", ClientOrderID: "other"}}, outcomes: []*OrderListEntryResponse{nil}, conflicting: []bool{true}},
+		{name: "entries differing only in their codes", orders: 1, entries: []OrderListEntryResponse{accepted, {Index: 0, Code: 316, OrderID: "100"}}, outcomes: []*OrderListEntryResponse{nil}, conflicting: []bool{true}},
+		{name: "a conflict beside an entry out of range", orders: 1, entries: []OrderListEntryResponse{accepted, {Index: 1, Code: 306}, rejected}, outcomes: []*OrderListEntryResponse{nil}, conflicting: []bool{true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			outcomes, conflicting := orderListOutcomes(tc.orders, tc.entries)
+			assert.Equal(t, tc.outcomes, outcomes, "orderListOutcomes should return the entry giving each order its outcome")
+			assert.Equal(t, tc.conflicting, conflicting, "orderListOutcomes should report which orders' entries conflict")
+		})
+	}
+	t.Run("an outcome is the entry itself", func(t *testing.T) {
+		t.Parallel()
+		entries := []OrderListEntryResponse{second, accepted}
+		outcomes, _ := orderListOutcomes(2, entries)
+		require.Len(t, outcomes, 2, "orderListOutcomes must return an outcome for each order")
+		assert.Same(t, &entries[1], outcomes[0], "orderListOutcomes should point to the first order's entry")
+		assert.Same(t, &entries[0], outcomes[1], "orderListOutcomes should point to the second order's entry")
+	})
 }
 
 // riskManagementFieldSettings returns, by name, risk management modes each setting one of their fields alone
@@ -5136,6 +5406,35 @@ func TestCancelBatchOrders(t *testing.T) {
 			}, received())
 		})
 	}
+	for _, tc := range []struct{ name, entries string }{
+		{"an acceptance, then a refusal", `{"code":0,"index":0},{"code":316,"index":0,"message":"NO_ACTIVE_ORDER"}`},
+		{"a refusal, then an acceptance", `{"code":316,"index":0,"message":"NO_ACTIVE_ORDER"},{"code":0,"index":0}`},
+	} {
+		t.Run("does not retry an order whose entries conflict: "+tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex, received := newRoutesServerExchange(t, map[string]testRoute{
+				"private/cancel-order-list":          testResult(`[` + tc.entries + `,{"code":0,"index":1},{"code":0,"index":1}]`),
+				"private/advanced/cancel-order-list": acceptCancelList,
+			})
+			got, err := ex.CancelBatchOrders(t.Context(), []order.Cancel{{OrderID: "1"}, {OrderID: "2"}})
+			require.NoErrorf(t, err, "CancelBatchOrders must not error for %s", tc.name)
+			exp := &order.CancelBatchResponse{Status: map[string]string{"1": "conflicting results for the order", "2": "PENDING_CANCEL"}}
+			assert.Equalf(t, exp, got, "CancelBatchOrders should report the order's entries conflicting for %s", tc.name)
+			assertJSONRequests(t, []testRequest{{Method: "private/cancel-order-list", Params: `{"contingency_type":"LIST","order_list":[{"order_id":"1"},{"order_id":"2"}]}`}}, received())
+		})
+	}
+	for _, entry := range []string{`{"code":"","index":0}`, `{"code":0.5,"index":0}`, `{"code":"NaN","index":0}`, `{"code":0,"index":""}`, `{"code":0,"index":0.5}`} {
+		t.Run("refuses an answer whose entry is "+entry, func(t *testing.T) {
+			t.Parallel()
+			ex, received := newRoutesServerExchange(t, map[string]testRoute{
+				"private/cancel-order-list":          testResult(`[` + entry + `,{"code":0,"index":1}]`),
+				"private/advanced/cancel-order-list": acceptCancelList,
+			})
+			_, err := ex.CancelBatchOrders(t.Context(), []order.Cancel{{OrderID: "1"}, {OrderID: "2"}})
+			assert.ErrorIsf(t, err, errInvalidInteger, "CancelBatchOrders should refuse an answer whose entry is %s", entry)
+			assert.Lenf(t, received(), 1, "CancelBatchOrders should not retry an order of an answer whose entry is %s", entry)
+		})
+	}
 	t.Run("cancels an order of an asset whose pairs are disabled", func(t *testing.T) {
 		t.Parallel()
 		ex, received := newRoutesServerExchange(t, map[string]testRoute{"private/cancel-order-list": acceptCancelList})
@@ -5742,9 +6041,30 @@ func TestListCancelStatus(t *testing.T) {
 		t.Run(strconv.FormatInt(code, 10), func(t *testing.T) {
 			t.Parallel()
 			status := make(map[string]string)
-			refused := listCancelStatus([]orderCancel{{OrderID: "1"}, {OrderID: "2"}}, []OrderListEntryResponse{{Index: 0, Code: types.Number(code), Message: "REFUSED"}, {Index: 1, Code: 316, Message: "NO_ACTIVE_ORDER"}}, status)
+			refused := listCancelStatus([]orderCancel{{OrderID: "1"}, {OrderID: "2"}}, []OrderListEntryResponse{{Index: 0, Code: Integer(code), Message: "REFUSED"}, {Index: 1, Code: 316, Message: "NO_ACTIVE_ORDER"}}, status)
 			assert.Equalf(t, map[string]string{"1": strconv.FormatInt(code, 10) + " REFUSED", "2": "316 NO_ACTIVE_ORDER"}, status, "listCancelStatus should report an entry refused with code %d", code)
 			assert.Equalf(t, []int{1}, refused, "listCancelStatus should leave out an entry refused with code %d for the request", code)
+		})
+	}
+
+	accepted := OrderListEntryResponse{Index: 0}
+	noActiveOrder := OrderListEntryResponse{Index: 0, Code: 316, Message: "NO_ACTIVE_ORDER"}
+	for _, tc := range []struct {
+		name    string
+		entries []OrderListEntryResponse
+	}{
+		{"an acceptance, then a refusal", []OrderListEntryResponse{accepted, noActiveOrder}},
+		{"a refusal, then an acceptance", []OrderListEntryResponse{noActiveOrder, accepted}},
+		{"an acceptance, a refusal and the acceptance again", []OrderListEntryResponse{accepted, noActiveOrder, accepted}},
+		{"refusals with different codes", []OrderListEntryResponse{noActiveOrder, {Index: 0, Code: 40401, Message: "NOT_FOUND"}}},
+	} {
+		t.Run("entries naming an order differently: "+tc.name, func(t *testing.T) {
+			t.Parallel()
+			status := make(map[string]string)
+			entries := append(slices.Clone(tc.entries), OrderListEntryResponse{Index: 1, Code: 316, Message: "NO_ACTIVE_ORDER"}, OrderListEntryResponse{Index: 1, Code: 316, Message: "NO_ACTIVE_ORDER"})
+			refused := listCancelStatus([]orderCancel{{OrderID: "1"}, {OrderID: "2"}}, entries, status)
+			assert.Equal(t, map[string]string{"1": "conflicting results for the order", "2": "316 NO_ACTIVE_ORDER"}, status, "listCancelStatus should report entries naming an order differently as conflicting, and take identical entries as one")
+			assert.Equal(t, []int{1}, refused, "listCancelStatus should not retry an order whose entries conflict")
 		})
 	}
 }
@@ -6731,19 +7051,27 @@ func TestGetFuturesPositionSummary(t *testing.T) {
 			assert.Equal(t, &tc.exp, summary, "GetFuturesPositionSummary should take the account's margin from its USD balance alone")
 		})
 	}
-	for _, leverage := range []string{"NaN", "-5"} {
-		t.Run("a cross margin position refused for an account leverage of "+leverage, func(t *testing.T) {
+	for _, tc := range []struct {
+		leverage string
+		err      error
+	}{
+		{"NaN", types.ErrNonFiniteNumber},
+		{"-5", errInvalidAccountLeverage},
+		{"0.5", errInvalidAccountLeverage},
+		{"101", errInvalidAccountLeverage},
+	} {
+		t.Run("a cross margin position refused for an account leverage of "+tc.leverage, func(t *testing.T) {
 			t.Parallel()
 			routes := maps.Clone(cross)
-			routes["private/get-account-settings"] = testResult(`[{"leverage":"` + leverage + `"}]`)
+			routes["private/get-account-settings"] = testResult(`[{"leverage":"` + tc.leverage + `"}]`)
 			leverageEx, _ := newRoutesServerExchange(t, routes)
 			var summary *futures.PositionSummary
 			var err error
 			require.NotPanicsf(t, func() {
 				summary, err = leverageEx.GetFuturesPositionSummary(t.Context(), &futures.PositionSummaryRequest{Asset: asset.PerpetualSwap, Pair: testPerpetualPair})
-			}, "GetFuturesPositionSummary must not panic for an account leverage of %s", leverage)
-			assert.ErrorIsf(t, err, errNoAccountLeverage, "GetFuturesPositionSummary should refuse an account leverage of %s", leverage)
-			assert.Nilf(t, summary, "GetFuturesPositionSummary should return no summary for an account leverage of %s", leverage)
+			}, "GetFuturesPositionSummary must not panic for an account leverage of %s", tc.leverage)
+			assert.ErrorIsf(t, err, tc.err, "GetFuturesPositionSummary should refuse an account leverage of %s", tc.leverage)
+			assert.Nilf(t, summary, "GetFuturesPositionSummary should return no summary for an account leverage of %s", tc.leverage)
 		})
 	}
 
@@ -7306,7 +7634,7 @@ func TestGetLeverage(t *testing.T) {
 	}{
 		{"an instrument missing from the catalogue", `{"data":[{"symbol":"ETHUSD-PERP","max_leverage":"20"}]}`, errInstrumentNotFound},
 		{"an instrument without a maximum leverage", `{"data":[{"symbol":"BTCUSD-PERP"}]}`, errNoMaximumLeverage},
-		{"an instrument whose maximum leverage is not a number", `{"data":[{"symbol":"BTCUSD-PERP","max_leverage":"NaN"}]}`, errNoMaximumLeverage},
+		{"an instrument whose maximum leverage is not a number", `{"data":[{"symbol":"BTCUSD-PERP","max_leverage":"NaN"}]}`, types.ErrNonFiniteNumber},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -7329,17 +7657,25 @@ func TestGetLeverage(t *testing.T) {
 		require.ErrorAs(t, err, &apiErr, "GetLeverage must return the catalogue's failure")
 		assert.Equal(t, &APIError{Code: 50001, Message: "INTERNAL_SERVER_ERROR"}, apiErr, "GetLeverage should return the catalogue's error")
 	})
-	for _, leverage := range []string{"NaN", "-5"} {
-		t.Run("refuses an account leverage of "+leverage, func(t *testing.T) {
+	for _, tc := range []struct {
+		leverage string
+		err      error
+	}{
+		{"NaN", types.ErrNonFiniteNumber},
+		{"-5", errInvalidAccountLeverage},
+		{"0.5", errInvalidAccountLeverage},
+		{"101", errInvalidAccountLeverage},
+	} {
+		t.Run("refuses an account leverage of "+tc.leverage, func(t *testing.T) {
 			t.Parallel()
 			exch, received := newRoutesServerExchange(t, map[string]testRoute{
-				"private/get-account-settings": testResult(`[{"leverage":"` + leverage + `"}]`),
+				"private/get-account-settings": testResult(`[{"leverage":"` + tc.leverage + `"}]`),
 				"public/get-instruments":       testResult(`{"data":[{"symbol":"BTCUSD-PERP","inst_type":"PERPETUAL_SWAP","max_leverage":"20","tradable":true}]}`),
 			})
 			got, err := exch.GetLeverage(t.Context(), asset.PerpetualSwap, testPerpetualPair, margin.Multi, order.UnknownSide)
-			assert.ErrorIsf(t, err, errNoAccountLeverage, "GetLeverage should refuse an account leverage of %s", leverage)
-			assert.Zerof(t, got, "GetLeverage should return no leverage for an account leverage of %s", leverage)
-			assert.Lenf(t, received(), 1, "GetLeverage should not read the instruments after an account leverage of %s", leverage)
+			assert.ErrorIsf(t, err, tc.err, "GetLeverage should refuse an account leverage of %s", tc.leverage)
+			assert.Zerof(t, got, "GetLeverage should return no leverage for an account leverage of %s", tc.leverage)
+			assert.Lenf(t, received(), 1, "GetLeverage should not read the instruments after an account leverage of %s", tc.leverage)
 		})
 	}
 	for name, mt := range map[string]margin.Type{"an unset": margin.Unset, "a cross": margin.Multi, "an isolated": margin.Isolated} {
@@ -8631,22 +8967,46 @@ func TestSubmitResponse(t *testing.T) {
 		}
 	}
 	for _, tc := range []struct {
-		name   string
-		submit *order.Submit
-		resp   OrderIDResponse
-		exp    order.SubmitResponse
+		name          string
+		submit        *order.Submit
+		clientOrderID string
+		resp          OrderIDResponse
+		exp           order.SubmitResponse
 	}{
 		{
-			name:   "an order placed with a client order ID",
-			submit: testSubmit(),
-			resp:   OrderIDResponse{OrderID: tradingTestOrderID, ClientOrderID: tradingTestOrderClientOrderID},
-			exp:    placed(tradingTestOrderClientOrderID),
+			name:          "an order placed with a client order ID",
+			submit:        testSubmit(),
+			clientOrderID: tradingTestOrderClientOrderID,
+			resp:          OrderIDResponse{OrderID: tradingTestOrderID, ClientOrderID: tradingTestOrderClientOrderID},
+			exp:           placed(tradingTestOrderClientOrderID),
 		},
 		{
-			name:   "an order keeping its client order ID over another its answer names",
-			submit: testSubmit(),
-			resp:   OrderIDResponse{OrderID: tradingTestOrderID, ClientOrderID: "1792890506012"},
-			exp:    placed(tradingTestOrderClientOrderID),
+			name:          "an order keeping its client order ID over another its answer names",
+			submit:        testSubmit(),
+			clientOrderID: tradingTestOrderClientOrderID,
+			resp:          OrderIDResponse{OrderID: tradingTestOrderID, ClientOrderID: "1792890506012"},
+			exp:           placed(tradingTestOrderClientOrderID),
+		},
+		{
+			name:          "an order keeping its client order ID its answer omits",
+			submit:        testSubmit(),
+			clientOrderID: tradingTestOrderClientOrderID,
+			resp:          OrderIDResponse{OrderID: tradingTestOrderID},
+			exp:           placed(tradingTestOrderClientOrderID),
+		},
+		{
+			name:          "an order sent with a client order ID generated for it, which its answer omits",
+			submit:        withoutClientOrderID,
+			clientOrderID: "generated",
+			resp:          OrderIDResponse{OrderID: tradingTestOrderID},
+			exp:           placed("generated"),
+		},
+		{
+			name:          "an order sent with a client order ID generated for it, keeping it over another its answer names",
+			submit:        withoutClientOrderID,
+			clientOrderID: "generated",
+			resp:          OrderIDResponse{OrderID: tradingTestOrderID, ClientOrderID: "1792890506012"},
+			exp:           placed("generated"),
 		},
 		{
 			name:   "an order placed without a client order ID, given Crypto.com's",
@@ -8661,15 +9021,16 @@ func TestSubmitResponse(t *testing.T) {
 			exp:    placed(""),
 		},
 		{
-			name:   "a market order, new until Crypto.com matches it",
-			submit: &order.Submit{Exchange: e.Name, Type: order.Market, Side: order.Sell, Pair: testSpotPair, AssetType: asset.Spot, Amount: 0.001, ClientOrderID: "market"},
-			resp:   OrderIDResponse{OrderID: "1", ClientOrderID: "market"},
-			exp:    order.SubmitResponse{Exchange: e.Name, Type: order.Market, Side: order.Sell, Pair: testSpotPair, AssetType: asset.Spot, Amount: 0.001, ClientOrderID: "market", Status: order.New, OrderID: "1"},
+			name:          "a market order, new until Crypto.com matches it",
+			submit:        &order.Submit{Exchange: e.Name, Type: order.Market, Side: order.Sell, Pair: testSpotPair, AssetType: asset.Spot, Amount: 0.001, ClientOrderID: "market"},
+			clientOrderID: "market",
+			resp:          OrderIDResponse{OrderID: "1", ClientOrderID: "market"},
+			exp:           order.SubmitResponse{Exchange: e.Name, Type: order.Market, Side: order.Sell, Pair: testSpotPair, AssetType: asset.Spot, Amount: 0.001, ClientOrderID: "market", Status: order.New, OrderID: "1"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			got, err := submitResponse(tc.submit, &tc.resp)
+			got, err := submitResponse(tc.submit, tc.clientOrderID, &tc.resp)
 			require.NoErrorf(t, err, "submitResponse must not error for %s", tc.name)
 			clearSubmitTimes(t, got)
 			assert.Equalf(t, &tc.exp, got, "submitResponse should return the submit response of %s", tc.name)
@@ -8677,7 +9038,7 @@ func TestSubmitResponse(t *testing.T) {
 	}
 	t.Run("an answer without an order ID", func(t *testing.T) {
 		t.Parallel()
-		got, err := submitResponse(testSubmit(), &OrderIDResponse{ClientOrderID: tradingTestOrderClientOrderID})
+		got, err := submitResponse(testSubmit(), tradingTestOrderClientOrderID, &OrderIDResponse{ClientOrderID: tradingTestOrderClientOrderID})
 		assert.ErrorIs(t, err, order.ErrOrderIDNotSet, "submitResponse should refuse an answer without an order ID")
 		assert.Nil(t, got, "submitResponse should return no response for an answer without an order ID")
 	})
@@ -8692,6 +9053,7 @@ func TestTrackListSent(t *testing.T) {
 		orders := []*order.Submit{{AssetType: asset.Margin}, {AssetType: asset.Spot}, {AssetType: asset.Margin}, {AssetType: asset.PerpetualSwap}}
 		requests := []*orderRequest{{clientOrderID: "margin"}, {clientOrderID: "spot"}, {clientOrderID: "unsent"}, {clientOrderID: "perpetual"}}
 		ex.trackListSent(orders, requests, []int{0, 1, 3})
+		assert.NotZero(t, requests[0].sent, "trackListSent should keep the margin order it tracks for the list's answer")
 		assert.True(t, ex.isMarginOrder("", "margin"), "trackListSent should track the list's margin order by its client order ID")
 		assert.False(t, ex.isMarginOrder("", "spot"), "trackListSent should not track the list's spot order")
 		assert.False(t, ex.isMarginOrder("", "perpetual"), "trackListSent should not track the list's derivative order")
@@ -8702,15 +9064,17 @@ func TestTrackListSent(t *testing.T) {
 		t.Parallel()
 		ex := new(Exchange)
 		ex.SetDefaults()
-		ex.trackMarginOrder(asset.Margin, "", "shared")
-		ex.trackListSent([]*order.Submit{{AssetType: asset.Spot}}, []*orderRequest{{clientOrderID: "shared"}}, []int{0})
-		assert.False(t, ex.isMarginOrder("", "shared"), "trackListSent should stop tracking a client order ID a spot order of the list reuses, as its trades can arrive first")
+		ex.trackClientOrderID(asset.Margin, "shared")
+		requests := []*orderRequest{{clientOrderID: "shared"}}
+		ex.trackListSent([]*order.Submit{{AssetType: asset.Spot}}, requests, []int{0})
+		assert.NotZero(t, requests[0].sent, "trackListSent should keep the spot order it tracks for the list's answer")
+		assert.False(t, ex.isMarginOrder("", "shared"), "trackListSent should track a spot order of the list reusing a margin order's client order ID as no margin order, as its trades can arrive first")
 	})
 	t.Run("an empty list", func(t *testing.T) {
 		t.Parallel()
 		ex := new(Exchange)
 		ex.SetDefaults()
-		ex.trackMarginOrder(asset.Margin, "", "tracked")
+		ex.trackClientOrderID(asset.Margin, "tracked")
 		ex.trackListSent([]*order.Submit{{AssetType: asset.Spot}}, []*orderRequest{{clientOrderID: "tracked"}}, nil)
 		assert.True(t, ex.isMarginOrder("", "tracked"), "trackListSent should change nothing for an empty list")
 		assert.Equal(t, uint64(1), ex.marginOrders.Len(), "trackListSent should track nothing for an empty list")
@@ -8736,14 +9100,17 @@ func TestTrackListRefused(t *testing.T) {
 			t.Parallel()
 			ex := new(Exchange)
 			ex.SetDefaults()
-			// The client order IDs are tracked as margin orders', as when the list was sent, or as when other margin orders
-			// share them
 			orders := []*order.Submit{{AssetType: tc.a}, {AssetType: tc.a}, {AssetType: asset.Margin}}
 			requests := []*orderRequest{{clientOrderID: "first"}, {clientOrderID: "second"}, {clientOrderID: "unsent"}}
-			for _, r := range requests {
-				ex.trackMarginOrder(asset.Margin, "", r.clientOrderID)
+			// Other margin orders awaiting their outcomes share the spot orders' client order IDs
+			if tc.a == asset.Spot {
+				for _, r := range requests[:2] {
+					ex.trackClientOrderID(asset.Margin, r.clientOrderID)
+				}
 			}
-			ex.trackListRefused(orders, requests, []int{0, 1}, tc.err)
+			ex.trackClientOrderID(asset.Margin, "unsent")
+			ex.trackListSent(orders, requests, []int{0, 1})
+			ex.trackListRefused(requests, []int{0, 1}, tc.err)
 			for _, clientOrderID := range []string{"first", "second"} {
 				assert.Equalf(t, tc.tracked, ex.isMarginOrder("", clientOrderID), "trackListRefused should leave %s tracked unless Crypto.com refused the margin order sent with it, for %s", clientOrderID, tc.name)
 			}
@@ -8757,8 +9124,8 @@ func TestTrackListRefused(t *testing.T) {
 		orders := []*order.Submit{{AssetType: asset.Margin}, {AssetType: asset.Margin}}
 		requests := []*orderRequest{{clientOrderID: "shared"}, {clientOrderID: "shared"}}
 		ex.trackListSent(orders, requests, []int{0, 1})
-		ex.trackListRefused(orders, requests, []int{0, 1}, &APIError{Code: 40001, Message: "BAD_REQUEST"})
-		assert.False(t, ex.isMarginOrder("", "shared"), "trackListRefused should count out every margin order of the refused list sent with the shared client order ID")
+		ex.trackListRefused(requests, []int{0, 1}, &APIError{Code: 40001, Message: "BAD_REQUEST"})
+		assert.False(t, ex.isMarginOrder("", "shared"), "trackListRefused should stop tracking every margin order of the refused list sent with the shared client order ID")
 	})
 	for _, tc := range []struct {
 		name     string
@@ -8774,9 +9141,9 @@ func TestTrackListRefused(t *testing.T) {
 			ex.SetDefaults()
 			ex.trackListSent(tc.orders, tc.requests, []int{0, 1})
 			// Another margin order, awaiting its order ID, shares the spot order's client order ID
-			ex.trackMarginOrder(asset.Margin, "", "spot")
-			ex.trackListRefused(tc.orders, tc.requests, []int{0, 1}, &APIError{Code: 40001, Message: "BAD_REQUEST"})
-			assert.False(t, ex.isMarginOrder("", "margin"), "trackListRefused should count out the refused margin order")
+			ex.trackClientOrderID(asset.Margin, "spot")
+			ex.trackListRefused(tc.requests, []int{0, 1}, &APIError{Code: 40001, Message: "BAD_REQUEST"})
+			assert.False(t, ex.isMarginOrder("", "margin"), "trackListRefused should stop tracking the refused margin order")
 			assert.True(t, ex.isMarginOrder("", "spot"), "trackListRefused should leave the refused spot order's client order ID tracked for the margin order awaiting its order ID")
 		})
 	}
@@ -8784,47 +9151,77 @@ func TestTrackListRefused(t *testing.T) {
 
 func TestTrackListAnswered(t *testing.T) {
 	t.Parallel()
-	rejected := fmt.Errorf("%w: %w", order.ErrUnableToPlaceOrder, &APIError{Code: 318, Message: "EXCEEDS_MAX_ALLOWED_ORDERS"})
+	rejected := OrderListEntryResponse{Index: 0, Code: 318, Message: "EXCEEDS_MAX_ALLOWED_ORDERS"}
 	for _, tc := range []struct {
 		name           string
 		a              asset.Item
-		response       order.SubmitResponse
+		entries        []OrderListEntryResponse
 		clientTracked  bool
 		orderIsMargin  bool
 		trackedOrderID string
 	}{
-		{name: "a margin order placed", a: asset.Margin, response: order.SubmitResponse{Status: order.New, OrderID: "11"}, orderIsMargin: true, trackedOrderID: "11"},
-		{name: "a spot order placed", a: asset.Spot, response: order.SubmitResponse{Status: order.New, OrderID: "13"}, clientTracked: true, trackedOrderID: "13"},
-		{name: "a margin order Crypto.com rejected", a: asset.Margin, response: order.SubmitResponse{Status: order.Rejected, SubmissionError: rejected}},
-		{name: "a spot order Crypto.com rejected", a: asset.Spot, response: order.SubmitResponse{Status: order.Rejected, SubmissionError: rejected}, clientTracked: true},
-		{name: "a margin order whose outcome is unknown", a: asset.Margin, response: order.SubmitResponse{Status: order.UnknownStatus, SubmissionError: errOrderListOutcomeUnknown}, clientTracked: true},
+		{name: "a margin order placed", a: asset.Margin, entries: []OrderListEntryResponse{{Index: 0, OrderID: "11"}}, orderIsMargin: true, trackedOrderID: "11"},
+		{name: "a spot order placed", a: asset.Spot, entries: []OrderListEntryResponse{{Index: 0, OrderID: "13"}}, clientTracked: true, trackedOrderID: "13"},
+		{name: "a margin order Crypto.com rejected", a: asset.Margin, entries: []OrderListEntryResponse{rejected}},
+		{name: "a spot order Crypto.com rejected", a: asset.Spot, entries: []OrderListEntryResponse{rejected}, clientTracked: true},
+		{name: "a margin order whose outcome is unknown", a: asset.Margin, clientTracked: true},
+		{name: "a margin order accepted without an order ID", a: asset.Margin, entries: []OrderListEntryResponse{{Index: 0}}, clientTracked: true},
+		{name: "a margin order accepted with its client order ID but no order ID", a: asset.Margin, entries: []OrderListEntryResponse{{Index: 0, ClientOrderID: "answered"}}, clientTracked: true},
+		{name: "a margin order Crypto.com rejected without a message", a: asset.Margin, entries: []OrderListEntryResponse{{Index: 0, Code: 306}}},
+		{name: "a margin order whose entries differ", a: asset.Margin, entries: []OrderListEntryResponse{{Index: 0, OrderID: "11"}, rejected}, clientTracked: true, trackedOrderID: "11"},
+		{name: "a margin order whose entry names no order", a: asset.Margin, entries: []OrderListEntryResponse{{Index: -1, OrderID: "11"}}, clientTracked: true, trackedOrderID: "11"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			ex := new(Exchange)
 			ex.SetDefaults()
-			// The client order IDs are tracked as margin orders' as when the list was sent, a spot order's as when another
-			// margin order shares it
-			ex.trackMarginOrder(asset.Margin, "", "answered")
-			ex.trackMarginOrder(asset.Margin, "", "unsent")
 			orders := []*order.Submit{{AssetType: tc.a}, {AssetType: asset.Margin}}
 			requests := []*orderRequest{{clientOrderID: "answered"}, {clientOrderID: "unsent"}}
-			ex.trackListAnswered(orders, requests, []int{0}, []*order.SubmitResponse{&tc.response, nil})
+			// Another margin order awaiting its outcome shares the spot order's client order ID
+			if tc.a == asset.Spot {
+				ex.trackClientOrderID(asset.Margin, "answered")
+			}
+			ex.trackClientOrderID(asset.Margin, "unsent")
+			ex.trackListSent(orders, requests, []int{0})
+			ex.trackListAnswered(orders, requests, []int{0}, tc.entries)
 			assert.Equalf(t, tc.clientTracked, ex.isMarginOrder("", "answered"), "trackListAnswered should leave the client order ID tracked only while a margin order sent with it has no known outcome, for %s", tc.name)
 			if tc.trackedOrderID != "" {
-				assert.Equalf(t, tc.orderIsMargin, ex.isMarginOrder(tc.trackedOrderID, "answered"), "trackListAnswered should track %s by its order ID", tc.name)
+				assert.Equalf(t, tc.orderIsMargin, ex.isMarginOrder(tc.trackedOrderID, ""), "trackListAnswered should track an order ID only for an order it places, as the asset it trades as, for %s", tc.name)
+				if tc.a == asset.Spot {
+					assert.Falsef(t, ex.isMarginOrder(tc.trackedOrderID, "answered"), "trackListAnswered should track the placed spot order by its order ID, telling it apart from the margin order sharing its client order ID, for %s", tc.name)
+				}
 			}
 			assert.Truef(t, ex.isMarginOrder("", "unsent"), "trackListAnswered should leave an order outside the list tracked, for %s", tc.name)
+		})
+	}
+	// The list holds the second order submitted, so its entry's index in the list is not the order's
+	for _, tc := range []struct {
+		name   string
+		orders []*order.Submit
+		margin bool
+	}{
+		{name: "a margin order placed from a list leaving out the spot order submitted before it", orders: []*order.Submit{{AssetType: asset.Spot}, {AssetType: asset.Margin}}, margin: true},
+		{name: "a spot order placed from a list leaving out the margin order submitted before it", orders: []*order.Submit{{AssetType: asset.Margin}, {AssetType: asset.Spot}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := new(Exchange)
+			ex.SetDefaults()
+			requests := []*orderRequest{{clientOrderID: "unlisted"}, {clientOrderID: "listed"}}
+			ex.trackListSent(tc.orders, requests, []int{1})
+			ex.trackListAnswered(tc.orders, requests, []int{1}, []OrderListEntryResponse{{Index: 0, OrderID: "42"}})
+			assert.Equalf(t, tc.margin, ex.isMarginOrder("42", ""), "trackListAnswered should track the placed order by its order ID as the asset of the submitted order at its entry's place in the list, for %s", tc.name)
 		})
 	}
 	// Two margin orders of a list share a client order ID, and the first is placed
 	for _, tc := range []struct {
 		name    string
-		second  order.SubmitResponse
+		second  []OrderListEntryResponse
 		tracked bool
 	}{
-		{name: "the second rejected", second: order.SubmitResponse{Status: order.Rejected, SubmissionError: rejected}},
-		{name: "the second's outcome unknown", second: order.SubmitResponse{Status: order.UnknownStatus, SubmissionError: errOrderListOutcomeUnknown}, tracked: true},
+		{name: "the second rejected", second: []OrderListEntryResponse{{Index: 1, Code: 318, Message: "EXCEEDS_MAX_ALLOWED_ORDERS"}}},
+		{name: "the second's outcome unknown", tracked: true},
+		{name: "the second accepted without an order ID", second: []OrderListEntryResponse{{Index: 1}}, tracked: true},
 	} {
 		t.Run("margin orders sharing a client order ID, "+tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -8833,11 +9230,26 @@ func TestTrackListAnswered(t *testing.T) {
 			orders := []*order.Submit{{AssetType: asset.Margin}, {AssetType: asset.Margin}}
 			requests := []*orderRequest{{clientOrderID: "shared"}, {clientOrderID: "shared"}}
 			ex.trackListSent(orders, requests, []int{0, 1})
-			ex.trackListAnswered(orders, requests, []int{0, 1}, []*order.SubmitResponse{{Status: order.New, OrderID: "21"}, &tc.second})
+			ex.trackListAnswered(orders, requests, []int{0, 1}, append([]OrderListEntryResponse{{Index: 0, OrderID: "21"}}, tc.second...))
 			assert.Equalf(t, tc.tracked, ex.isMarginOrder("", "shared"), "trackListAnswered should track the shared client order ID only while a margin order sent with it has no known outcome, with %s", tc.name)
 			assert.True(t, ex.isMarginOrder("21", ""), "trackListAnswered should track the placed margin order by its order ID")
 		})
 	}
+	t.Run("a margin order read while its answer replaces its client order ID", func(t *testing.T) {
+		t.Parallel()
+		ex := new(Exchange)
+		ex.SetDefaults()
+		orders := []*order.Submit{{AssetType: asset.Margin}}
+		entries := []OrderListEntryResponse{{Index: 0, OrderID: "m1"}}
+		for range 200 {
+			ex.marginOrders.Clear()
+			requests := []*orderRequest{{clientOrderID: "c1"}}
+			ex.trackListSent(orders, requests, []int{0})
+			stop := readMarginOrder(t, ex, "m1", "c1")
+			ex.trackListAnswered(orders, requests, []int{0}, entries)
+			stop()
+		}
+	})
 }
 
 func TestModifyResponse(t *testing.T) {
@@ -9719,6 +10131,9 @@ func TestCrossMarginLeverage(t *testing.T) {
 		{name: "the account's leverage above the instrument's maximum", settings: `[{"leverage":"50"}]`, instruments: btcPerpetual("20"), exp: 20},
 		{name: "the first of several settings", settings: `[{"leverage":"10"},{"leverage":"30"}]`, instruments: btcPerpetual("20"), exp: 10},
 		{name: "the first of several settings beside a later one without a leverage", settings: `[{"leverage":"10"},{}]`, instruments: btcPerpetual("20"), exp: 10},
+		{name: "the lowest account leverage", settings: `[{"leverage":"1"}]`, instruments: btcPerpetual("20"), exp: 1},
+		{name: "the highest account leverage", settings: `[{"leverage":"100"}]`, instruments: btcPerpetual("100"), exp: 100},
+		{name: "a whole account leverage given with a fraction of zero", settings: `[{"leverage":"10.0"}]`, instruments: btcPerpetual("20"), exp: 10},
 		{
 			name:        "the instrument among others",
 			settings:    `[{"leverage":"50"}]`,
@@ -9743,7 +10158,8 @@ func TestCrossMarginLeverage(t *testing.T) {
 		{name: "an instrument missing from the instruments", instruments: testResult(`{"data":[{"symbol":"ETHUSD-PERP","max_leverage":"20"}]}`), err: errInstrumentNotFound},
 		{name: "an instrument without a maximum leverage", instruments: testResult(`{"data":[{"symbol":"BTCUSD-PERP"}]}`), err: errNoMaximumLeverage},
 		{name: "a negative maximum leverage", instruments: btcPerpetual("-1"), err: errNoMaximumLeverage},
-		{name: "a maximum leverage that is not a number", instruments: btcPerpetual("NaN"), err: errNoMaximumLeverage},
+		{name: "a maximum leverage that is not a number", instruments: btcPerpetual("NaN"), err: types.ErrNonFiniteNumber},
+		{name: "an infinite maximum leverage", instruments: btcPerpetual("Infinity"), err: types.ErrNonFiniteNumber},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -9769,25 +10185,39 @@ func TestCrossMarginLeverage(t *testing.T) {
 			})
 		}
 	})
-	t.Run("an account leverage that is not a positive finite number", func(t *testing.T) {
+	t.Run("an account leverage other than a whole number from 1 to 100", func(t *testing.T) {
 		t.Parallel()
-		for _, tc := range []struct{ name, settings, err string }{
-			{name: "missing", settings: `[{}]`, err: "account has no leverage: 0"},
-			{name: "null", settings: `[{"leverage":null}]`, err: "account has no leverage: 0"},
-			{name: "zero", settings: `[{"leverage":"0"}]`, err: "account has no leverage: 0"},
-			{name: "negative", settings: `[{"leverage":"-5"}]`, err: "account has no leverage: -5"},
-			{name: "not a number", settings: `[{"leverage":"NaN"}]`, err: "account has no leverage: NaN"},
-			{name: "infinite", settings: `[{"leverage":"Infinity"}]`, err: "account has no leverage: +Inf"},
-			{name: "negatively infinite", settings: `[{"leverage":"-Inf"}]`, err: "account has no leverage: -Inf"},
+		for _, tc := range []struct{ name, settings, leverage string }{
+			{name: "missing", settings: `[{}]`, leverage: "0"},
+			{name: "null", settings: `[{"leverage":null}]`, leverage: "0"},
+			{name: "zero", settings: `[{"leverage":"0"}]`, leverage: "0"},
+			{name: "negative", settings: `[{"leverage":"-5"}]`, leverage: "-5"},
+			{name: "a fraction below 1", settings: `[{"leverage":"0.5"}]`, leverage: "0.5"},
+			{name: "a fraction above 1", settings: `[{"leverage":"1.5"}]`, leverage: "1.5"},
+			{name: "a fraction below 100", settings: `[{"leverage":"99.9"}]`, leverage: "99.9"},
+			{name: "above 100", settings: `[{"leverage":"101"}]`, leverage: "101"},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
-				ex, received := newRoutesServerExchange(t, map[string]testRoute{"private/get-account-settings": testResult(tc.settings), "public/get-instruments": btcPerpetual("20")})
+				ex, received := newRoutesServerExchange(t, map[string]testRoute{"private/get-account-settings": testResult(tc.settings), "public/get-instruments": btcPerpetual("100")})
 				got, err := ex.crossMarginLeverage(t.Context(), "BTCUSD-PERP")
-				assert.ErrorIsf(t, err, errNoAccountLeverage, "crossMarginLeverage should refuse an account leverage %s", tc.name)
-				assert.EqualErrorf(t, err, tc.err, "crossMarginLeverage should name the account leverage %s", tc.name)
+				assert.ErrorIsf(t, err, errInvalidAccountLeverage, "crossMarginLeverage should refuse an account leverage %s", tc.name)
+				assert.EqualErrorf(t, err, "invalid account leverage: "+tc.leverage+", not a whole number from 1 to 100", "crossMarginLeverage should name the account leverage %s", tc.name)
 				assert.Zerof(t, got, "crossMarginLeverage should return no leverage for an account leverage %s", tc.name)
 				assert.Lenf(t, received(), 1, "crossMarginLeverage should not read the instruments after an account leverage %s", tc.name)
+			})
+		}
+	})
+	t.Run("an account leverage that is not a finite number", func(t *testing.T) {
+		t.Parallel()
+		for _, leverage := range []string{"NaN", "Infinity", "-Inf"} {
+			t.Run(leverage, func(t *testing.T) {
+				t.Parallel()
+				ex, received := newRoutesServerExchange(t, map[string]testRoute{"private/get-account-settings": testResult(`[{"leverage":"` + leverage + `"}]`), "public/get-instruments": btcPerpetual("100")})
+				got, err := ex.crossMarginLeverage(t.Context(), "BTCUSD-PERP")
+				assert.ErrorIsf(t, err, types.ErrNonFiniteNumber, "crossMarginLeverage should refuse an account leverage of %s", leverage)
+				assert.Zerof(t, got, "crossMarginLeverage should return no leverage for an account leverage of %s", leverage)
+				assert.Lenf(t, received(), 1, "crossMarginLeverage should not read the instruments after an account leverage of %s", leverage)
 			})
 		}
 	})

@@ -93,7 +93,7 @@ var (
 	errIsolatedPositionNotOpen   = errors.New("isolated position not open yet")
 	errInstrumentNotFound        = errors.New("instrument not found")
 	errNoMaximumLeverage         = errors.New("instrument has no maximum leverage")
-	errNoAccountLeverage         = errors.New("account has no leverage")
+	errInvalidAccountLeverage    = errors.New("invalid account leverage")
 	errOrderListOutcomeUnknown   = errors.New("order outcome unknown")
 	errTimeInForceNotSelectable  = errors.New("open orders cannot be selected by their time in force")
 	errOrderIDShared             = errors.New("order ID or client order ID shared")
@@ -493,12 +493,8 @@ func (e *Exchange) tickerPrice(t *TickerResponse, a asset.Item, p currency.Pair)
 }
 
 // percentFromFraction returns a fraction as a percentage, in decimal arithmetic so a fraction such as -0.0078 is -0.78
-// rather than the -0.7799999999999999 a float multiplication gives. A quoted "NaN" or "Inf" decodes to a fraction no
-// decimal holds, which is multiplied as a float instead
+// rather than the -0.7799999999999999 a float multiplication gives
 func percentFromFraction(fraction types.Number) float64 {
-	if f := fraction.Float64(); math.IsNaN(f) || math.IsInf(f, 0) {
-		return f * 100
-	}
 	return fraction.Decimal().Mul(decimal.NewFromInt(100)).InexactFloat64()
 }
 
@@ -1212,11 +1208,13 @@ func (e *Exchange) GetServerTime(context.Context, asset.Item) (time.Time, error)
 }
 
 // orderRequest is an order as one of the two create requests: a trigger order is placed by the advanced order methods,
-// any other by the trading methods. The client order ID is the request's, given or generated
+// any other by the trading methods. The client order ID is the request's, given or generated, and sent tracks the order
+// by it once the request is sent
 type orderRequest struct {
 	order         *CreateOrderRequest
 	trigger       *CreateAdvancedOrderRequest
 	clientOrderID string
+	sent          clientOrderSend
 }
 
 // newOrderRequest returns the request placing an order. A margin order is a spot order on margin, which a trigger order
@@ -1398,18 +1396,16 @@ func referencePriceType(t order.PriceType) (string, error) {
 	}
 }
 
-// submitResponse returns a placed order's submit response, with the client order ID Crypto.com gave an order placed
-// without one. Crypto.com answers before its matching engine takes the order, so the order is new whatever its type,
-// rather than the filled DeriveSubmitResponse assumes of a market order
-func submitResponse(s *order.Submit, resp *OrderIDResponse) (*order.SubmitResponse, error) {
+// submitResponse returns a placed order's submit response, with the client order ID it was sent with, or the one
+// Crypto.com gave an order sent without one. Crypto.com answers before its matching engine takes the order, so the
+// order is new whatever its type, rather than the filled DeriveSubmitResponse assumes of a market order
+func submitResponse(s *order.Submit, clientOrderID string, resp *OrderIDResponse) (*order.SubmitResponse, error) {
 	sr, err := s.DeriveSubmitResponse(resp.OrderID)
 	if err != nil {
 		return nil, err
 	}
 	sr.Status = order.New
-	if sr.ClientOrderID == "" {
-		sr.ClientOrderID = resp.ClientOrderID
-	}
+	sr.ClientOrderID = cmp.Or(clientOrderID, resp.ClientOrderID)
 	return sr, nil
 }
 
@@ -1424,10 +1420,10 @@ func (e *Exchange) WebsocketSubmitOrder(ctx context.Context, s *order.Submit) (*
 }
 
 // submitOrderWith places an order with the advanced order methods' create for a trigger order, and otherwise with the
-// trading methods'. A margin order is tracked by its client order ID before it is placed, as its trades can arrive
-// before its order ID does, until Crypto.com gives its order ID or refuses it; one whose outcome is unknown, as when
-// the request fails or is cancelled, may have been placed, so is still tracked. An isolated margin order is placed on
-// its instrument's isolated position, when the account holds one
+// trading methods'. An order is tracked by its client order ID before it is placed, as trackClientOrderID tracks one,
+// until Crypto.com gives its order ID or refuses it; one whose outcome is unknown, as when the request fails or is
+// cancelled, or its answer gives no order ID, may have been placed, so is still tracked. An isolated margin order is
+// placed on its instrument's isolated position, when the account holds one
 func (e *Exchange) submitOrderWith(ctx context.Context, s *order.Submit, create func(context.Context, *CreateOrderRequest) (*OrderIDResponse, error), createAdvanced func(context.Context, *CreateAdvancedOrderRequest) (*OrderIDResponse, error)) (*order.SubmitResponse, error) {
 	r, err := e.newOrderRequest(s)
 	if err != nil {
@@ -1436,7 +1432,7 @@ func (e *Exchange) submitOrderWith(ctx context.Context, s *order.Submit, create 
 	if err := e.setIsolationID(ctx, s, r); err != nil {
 		return nil, err
 	}
-	e.trackMarginOrder(s.AssetType, "", r.clientOrderID)
+	sent := e.trackClientOrderID(s.AssetType, r.clientOrderID)
 	var resp *OrderIDResponse
 	if r.trigger != nil {
 		resp, err = createAdvanced(ctx, r.trigger)
@@ -1445,23 +1441,28 @@ func (e *Exchange) submitOrderWith(ctx context.Context, s *order.Submit, create 
 	}
 	if err != nil {
 		if _, refused := errors.AsType[*APIError](err); refused {
-			e.untrackClientOrderID(s.AssetType, r.clientOrderID)
+			e.untrackClientOrderID(sent)
 		}
 		return nil, err
 	}
-	e.trackMarginOrder(s.AssetType, resp.OrderID, r.clientOrderID)
-	return submitResponse(s, resp)
+	sr, err := submitResponse(s, r.clientOrderID, resp)
+	if err != nil {
+		return nil, err
+	}
+	e.trackMarginOrder(s.AssetType, resp.OrderID)
+	e.untrackClientOrderID(sent)
+	return sr, nil
 }
 
 // WebsocketSubmitOrders places up to 10 orders over the websocket in a list, trigger orders in a list of their own, and
 // refuses more, as each list takes 10; an order Crypto.com rejects has its submission error set, and one its answer
-// leaves out an unknown status, as it may have been placed. A list whose request fails, or whose answer cannot be read,
-// stops the list after it, and the responses of the list placed before it are returned with the error, the rest left
-// nil. Each list's margin orders are tracked as submitOrderWith tracks an order, by their client order IDs before the
-// list is sent and by their order IDs once it is answered, and an isolated margin order is placed as submitOrderWith
-// places one, on its instrument's isolated position. Orders naming none open a new isolated position each, and
-// Crypto.com refuses a second on one instrument, so a second isolated margin order on an instrument without one is
-// refused before any list is sent
+// leaves out, or answers with entries that differ, an unknown status, as it may have been placed. A list whose request
+// fails, or whose answer cannot be read, stops the list after it, and the responses of the list placed before it are
+// returned with the error, the rest left nil. Each list's orders are tracked as submitOrderWith tracks an order, by
+// their client order IDs before the list is sent and by their order IDs once it is answered, and an isolated margin
+// order is placed as submitOrderWith places one, on its instrument's isolated position. Orders naming none open a new
+// isolated position each, and Crypto.com refuses a second on one instrument, so a second isolated margin order on an
+// instrument without one is refused before any list is sent
 func (e *Exchange) WebsocketSubmitOrders(ctx context.Context, orders []*order.Submit) ([]*order.SubmitResponse, error) {
 	if err := checkOrderListLength(len(orders), min(maxOrderListLength, maxAdvancedOrderListLength)); err != nil {
 		return nil, err
@@ -1499,13 +1500,13 @@ func (e *Exchange) WebsocketSubmitOrders(ctx context.Context, orders []*order.Su
 		e.trackListSent(orders, requests, regular)
 		entries, err := e.WebsocketAPI().CreateOrderList(ctx, creates)
 		if err != nil {
-			e.trackListRefused(orders, requests, regular, err)
+			e.trackListRefused(requests, regular, err)
 			return responses, err
 		}
+		e.trackListAnswered(orders, requests, regular, entries)
 		if err := listSubmitResponses(orders, requests, regular, entries, responses); err != nil {
 			return responses, err
 		}
-		e.trackListAnswered(orders, requests, regular, responses)
 	}
 	if len(triggers) > 0 {
 		creates := make([]CreateAdvancedOrderRequest, len(triggers))
@@ -1515,56 +1516,72 @@ func (e *Exchange) WebsocketSubmitOrders(ctx context.Context, orders []*order.Su
 		e.trackListSent(orders, requests, triggers)
 		entries, err := e.WebsocketAPI().CreateAdvancedOrderList(ctx, creates)
 		if err != nil {
-			e.trackListRefused(orders, requests, triggers, err)
+			e.trackListRefused(requests, triggers, err)
 			return responses, err
 		}
+		e.trackListAnswered(orders, requests, triggers, entries)
 		if err := listSubmitResponses(orders, requests, triggers, entries, responses); err != nil {
 			return responses, err
 		}
-		e.trackListAnswered(orders, requests, triggers, responses)
 	}
 	return responses, nil
 }
 
-// trackListSent tracks the margin orders of a list about to be sent by their client order IDs
+// trackListSent tracks the orders of a list about to be sent by their client order IDs
 func (e *Exchange) trackListSent(orders []*order.Submit, requests []*orderRequest, list []int) {
 	for _, i := range list {
-		e.trackMarginOrder(orders[i].AssetType, "", requests[i].clientOrderID)
+		requests[i].sent = e.trackClientOrderID(orders[i].AssetType, requests[i].clientOrderID)
 	}
 }
 
-// trackListRefused counts out the margin orders of a list Crypto.com refused on the client order IDs they were sent
-// with; a list whose request failed otherwise may have been placed
-func (e *Exchange) trackListRefused(orders []*order.Submit, requests []*orderRequest, list []int, err error) {
+// trackListRefused stops tracking the orders of a list Crypto.com refused by the client order IDs they were sent with;
+// a list whose request failed otherwise may have been placed
+func (e *Exchange) trackListRefused(requests []*orderRequest, list []int, err error) {
 	if _, refused := errors.AsType[*APIError](err); !refused {
 		return
 	}
 	for _, i := range list {
-		e.untrackClientOrderID(orders[i].AssetType, requests[i].clientOrderID)
+		e.untrackClientOrderID(requests[i].sent)
 	}
 }
 
 // trackListAnswered tracks the orders Crypto.com placed from an answered list by their order IDs in place of the client
-// order IDs they were sent with, and counts out those it rejected on theirs; an order the answer gives no outcome for
-// may have been placed
-func (e *Exchange) trackListAnswered(orders []*order.Submit, requests []*orderRequest, list []int, responses []*order.SubmitResponse) {
-	for _, i := range list {
-		if responses[i].SubmissionError == nil {
-			e.trackMarginOrder(orders[i].AssetType, responses[i].OrderID, requests[i].clientOrderID)
-		} else if _, rejected := errors.AsType[*APIError](responses[i].SubmissionError); rejected {
-			e.untrackClientOrderID(orders[i].AssetType, requests[i].clientOrderID)
+// order IDs they were sent with, and stops tracking those it rejected by theirs, from the list's entries, so that each
+// order an entry settles is settled even when another entry cannot be read; an order the answer gives no outcome for,
+// or accepts without an order ID, may have been placed, so is still tracked
+func (e *Exchange) trackListAnswered(orders []*order.Submit, requests []*orderRequest, list []int, entries []OrderListEntryResponse) {
+	outcomes, _ := orderListOutcomes(len(list), entries)
+	for k, i := range list {
+		switch entry := outcomes[k]; {
+		case entry == nil:
+		case entry.Code != 0:
+			e.untrackClientOrderID(requests[i].sent)
+		case entry.OrderID != "":
+			e.trackMarginOrder(orders[i].AssetType, entry.OrderID)
+			e.untrackClientOrderID(requests[i].sent)
 		}
 	}
 }
 
 // listSubmitResponses sets the submit responses of a list of orders, by their indexes in the submitted orders, from the
-// list's entries, which give each order's outcome by its index in the list. An order without an entry may have been
-// placed, so its outcome is unknown rather than rejected, and its response carries the client order ID its request
-// was sent with, generated for a margin order given none, by which it can be found. An entry it cannot read leaves
-// the list's responses unset, rather than reporting rejected the orders whose entries it has not read
+// list's entries, which give each order's outcome by its index in the list. An order without an entry, or whose
+// entries differ, may have been placed, so its outcome is unknown rather than rejected, and its response carries the
+// client order ID its request was sent with, generated for a margin order given none, by which it can be found. An
+// entry it cannot read leaves the list's responses unset, rather than reporting rejected the orders whose entries it
+// has not read
 func listSubmitResponses(orders []*order.Submit, requests []*orderRequest, list []int, entries []OrderListEntryResponse, responses []*order.SubmitResponse) error {
+	outcomes, _ := orderListOutcomes(len(list), entries)
 	listResponses := make([]*order.SubmitResponse, len(list))
 	for k, i := range list {
+		entry := outcomes[k]
+		if entry != nil && entry.Code == 0 {
+			sr, err := submitResponse(orders[i], requests[i].clientOrderID, &OrderIDResponse{OrderID: entry.OrderID, ClientOrderID: entry.ClientOrderID})
+			if err != nil {
+				return err
+			}
+			listResponses[k] = sr
+			continue
+		}
 		listResponses[k] = &order.SubmitResponse{
 			Exchange:        orders[i].Exchange,
 			Type:            orders[i].Type,
@@ -1575,27 +1592,36 @@ func listSubmitResponses(orders []*order.Submit, requests []*orderRequest, list 
 			Status:          order.UnknownStatus,
 			SubmissionError: errOrderListOutcomeUnknown,
 		}
-	}
-	for j := range entries {
-		index := entries[j].Index.Int64()
-		if index < 0 || index >= int64(len(list)) {
-			continue
+		if entry != nil {
+			listResponses[k].Status = order.Rejected
+			listResponses[k].SubmissionError = fmt.Errorf("%w: %w", order.ErrUnableToPlaceOrder, &APIError{Code: int64(entry.Code), Message: entry.Message})
 		}
-		if code := entries[j].Code.Int64(); code != 0 {
-			listResponses[index].Status = order.Rejected
-			listResponses[index].SubmissionError = fmt.Errorf("%w: %w", order.ErrUnableToPlaceOrder, &APIError{Code: code, Message: entries[j].Message})
-			continue
-		}
-		sr, err := submitResponse(orders[list[index]], &OrderIDResponse{OrderID: entries[j].OrderID, ClientOrderID: entries[j].ClientOrderID})
-		if err != nil {
-			return err
-		}
-		listResponses[index] = sr
 	}
 	for k, i := range list {
 		responses[i] = listResponses[k]
 	}
 	return nil
+}
+
+// orderListOutcomes returns the entry giving each of a list's orders its outcome, by the order's index in the list, nil
+// for an order no entry names, and whether entries naming the same order differ, which leaves its outcome unknown and
+// its entry nil
+func orderListOutcomes(orders int, entries []OrderListEntryResponse) (outcomes []*OrderListEntryResponse, conflicting []bool) {
+	outcomes = make([]*OrderListEntryResponse, orders)
+	conflicting = make([]bool, orders)
+	for j := range entries {
+		index := int64(entries[j].Index)
+		if index < 0 || index >= int64(orders) {
+			continue
+		}
+		switch {
+		case outcomes[index] == nil && !conflicting[index]:
+			outcomes[index] = &entries[j]
+		case outcomes[index] != nil && *outcomes[index] != entries[j]:
+			outcomes[index], conflicting[index] = nil, true
+		}
+	}
+	return outcomes, conflicting
 }
 
 // orderAmendment is an order modification as one of the two amend requests: a trigger order is amended by the advanced
@@ -2040,25 +2066,26 @@ func (c *orderCancel) cancelID() string {
 // listCancelStatus sets the outcome of each order of a cancelled list from the list's entries, which give each order's
 // outcome by its index in the list, and returns the indexes of the orders Crypto.com refused to cancel for the order
 // named, which the advanced order methods may hold. An order Crypto.com accepted to cancel is pending cancellation, as
-// it cancels asynchronously and can still fill the order first
+// it cancels asynchronously and can still fill the order first; one the entries name more than once, and differently,
+// has no outcome known, so is neither pending nor tried again
 func listCancelStatus(list []orderCancel, entries []OrderListEntryResponse, status map[string]string) (refused []int) {
+	outcomes, conflicting := orderListOutcomes(len(list), entries)
 	for i := range list {
-		status[list[i].cancelID()] = "no result for the order"
-	}
-	for i := range entries {
-		index := entries[i].Index.Int64()
-		if index < 0 || index >= int64(len(list)) {
-			continue
-		}
-		if code := entries[i].Code.Int64(); code != 0 {
-			apiErr := &APIError{Code: code, Message: entries[i].Message}
-			status[list[index].cancelID()] = apiErr.Error()
+		entry := outcomes[i]
+		switch {
+		case conflicting[i]:
+			status[list[i].cancelID()] = "conflicting results for the order"
+		case entry == nil:
+			status[list[i].cancelID()] = "no result for the order"
+		case entry.Code != 0:
+			apiErr := &APIError{Code: int64(entry.Code), Message: entry.Message}
+			status[list[i].cancelID()] = apiErr.Error()
 			if refusedForOrder(apiErr) {
-				refused = append(refused, int(index))
+				refused = append(refused, i)
 			}
-			continue
+		default:
+			status[list[i].cancelID()] = order.PendingCancel.String()
 		}
-		status[list[index].cancelID()] = order.PendingCancel.String()
 	}
 	return refused
 }
@@ -2996,8 +3023,8 @@ func (e *Exchange) GetLeverage(ctx context.Context, a asset.Item, p currency.Pai
 }
 
 // crossMarginLeverage returns the leverage of an instrument's cross margin position, the lower of the account's
-// leverage and the instrument's maximum, as Crypto.com applies whichever is lower; an account leverage that is not a
-// positive finite number is refused, so that the leverage returned is one
+// leverage and the instrument's maximum, as Crypto.com applies whichever is lower; an account leverage other than the
+// whole numbers from 1 to 100 the account's leverage is set to is refused
 func (e *Exchange) crossMarginLeverage(ctx context.Context, instrumentName string) (types.Number, error) {
 	settings, err := e.GetAccountSettings(ctx)
 	if err != nil {
@@ -3006,8 +3033,8 @@ func (e *Exchange) crossMarginLeverage(ctx context.Context, instrumentName strin
 	if len(settings) == 0 {
 		return 0, fmt.Errorf("%w: private/get-account-settings", common.ErrNoResponse)
 	}
-	if leverage := settings[0].Leverage.Float64(); leverage <= 0 || math.IsNaN(leverage) || math.IsInf(leverage, 0) {
-		return 0, fmt.Errorf("%w: %s", errNoAccountLeverage, settings[0].Leverage)
+	if leverage := settings[0].Leverage.Float64(); leverage < 1 || leverage > maxAccountLeverage || leverage != math.Trunc(leverage) {
+		return 0, fmt.Errorf("%w: %s, not a whole number from 1 to %d", errInvalidAccountLeverage, settings[0].Leverage, maxAccountLeverage)
 	}
 	instruments, err := e.GetInstruments(ctx)
 	if err != nil {
@@ -3018,7 +3045,7 @@ func (e *Exchange) crossMarginLeverage(ctx context.Context, instrumentName strin
 		return 0, fmt.Errorf("%w: %s", errInstrumentNotFound, instrumentName)
 	}
 	maximum := instruments[i].MaximumLeverage
-	if maximum <= 0 || math.IsNaN(maximum.Float64()) {
+	if maximum <= 0 {
 		return 0, fmt.Errorf("%w: %s", errNoMaximumLeverage, instrumentName)
 	}
 	return min(settings[0].Leverage, maximum), nil

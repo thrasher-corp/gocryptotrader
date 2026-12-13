@@ -303,7 +303,7 @@ func TestWebsocketAPICancelOrderList(t *testing.T) { //nolint:tparallel // the r
 	}
 }
 
-func TestWebsocketAPISendBatchOrderRequest(t *testing.T) { //nolint:tparallel // the cases run in order on e, then on ex and its venue
+func TestWebsocketAPISendBatchOrderRequest(t *testing.T) {
 	t.Parallel()
 	elevenCreates := make([]CreateOrderRequest, 11)
 	for i := range elevenCreates {
@@ -337,6 +337,37 @@ func TestWebsocketAPISendBatchOrderRequest(t *testing.T) { //nolint:tparallel //
 			_, err := e.WebsocketAPI().SendBatchOrderRequest(t.Context(), req)
 			assert.ErrorIsf(t, err, tc.err, "SendBatchOrderRequest should refuse %s", tc.name)
 			assert.ErrorContainsf(t, err, "create 1:", "SendBatchOrderRequest should name the index of %s", tc.name)
+		})
+	}
+	t.Run("entries missing their codes", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests {
+			t.Skip("answers missing or misstating their codes are tested against the mock websocket")
+		}
+		ex, venue := newWebsocketTestExchange(t)
+		venue.respond("private/batch-order-request", `{"cancels":[{"order_id":"1"},{"code":0,"order_id":"2"}],"creates":[{"code":null,"order_id":"3"},{"code":306,"message":"INSUFFICIENT_AVAILABLE_BALANCE"}]}`)
+		result, err := ex.WebsocketAPI().SendBatchOrderRequest(t.Context(), tradingTestBatch())
+		require.NoError(t, err, "SendBatchOrderRequest must not error for entries missing their codes")
+		exp := &BatchOrderResponse{
+			Cancels: []OrderListEntryResponse{{Index: -1, Code: -1, OrderID: "1"}, {Index: -1, Code: 0, OrderID: "2"}},
+			Creates: []OrderListEntryResponse{{Index: -1, Code: -1, OrderID: "3"}, {Index: -1, Code: 306, Message: "INSUFFICIENT_AVAILABLE_BALANCE"}},
+		}
+		assert.Equal(t, exp, result, "SendBatchOrderRequest should tell an entry missing its code from an acceptance")
+	})
+	for _, tc := range []struct{ name, answer string }{
+		{"an empty code", `{"cancels":[{"code":"","order_id":"1"}]}`},
+		{"a fractional code", `{"creates":[{"code":0.5,"order_id":"1"}]}`},
+		{"a code that is not a number", `{"creates":[{"code":"NaN","order_id":"1"}]}`},
+	} {
+		t.Run("an entry with "+tc.name, func(t *testing.T) {
+			t.Parallel()
+			if !mockTests {
+				t.Skip("answers missing or misstating their codes are tested against the mock websocket")
+			}
+			ex, venue := newWebsocketTestExchange(t)
+			venue.respond("private/batch-order-request", tc.answer)
+			_, err := ex.WebsocketAPI().SendBatchOrderRequest(t.Context(), tradingTestBatch())
+			assert.ErrorIsf(t, err, errInvalidInteger, "SendBatchOrderRequest should refuse an answer of %s", tc.answer)
 		})
 	}
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)

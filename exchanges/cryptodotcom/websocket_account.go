@@ -3,6 +3,7 @@ package cryptodotcom
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency"
@@ -101,9 +102,9 @@ func (e *Exchange) userOrderDetail(o *OrderResponse) (*order.Detail, error) {
 	a := orderAsset(o.InstrumentName, o.ExecutionInstructions)
 	// A client order ID is tracked only until the submission that sent it learns its outcome, as another order sharing
 	// the ID may be in flight
-	e.trackMarginOrder(a, o.OrderID, "")
+	e.trackMarginOrder(a, o.OrderID)
 	// An accepted leg's trades may name the exchange order ID Crypto.com assigns it rather than the leg's order ID
-	e.trackMarginOrder(a, o.ExchangeOrderID, "")
+	e.trackMarginOrder(a, o.ExchangeOrderID)
 	p, err := pairFromInstrument(a, o.InstrumentName)
 	if err != nil {
 		return nil, err
@@ -121,65 +122,86 @@ type marginOrderKey struct {
 	client bool
 }
 
-// trackMarginOrder tracks whether an order on a spot instrument trades on margin, for its trades, which name no asset,
-// to be filled as the asset it trades as: by its order ID, and by its client order ID as a margin order's until its
-// order ID is known, as orders can share a client order ID. A client order ID stays tracked while any margin order
-// sent with it awaits its order ID, and a spot order sent with it stops it being tracked. Either ID may be empty
-func (e *Exchange) trackMarginOrder(a asset.Item, orderID, clientOrderID string) {
-	if e.marginOrders == nil || (a != asset.Spot && a != asset.Margin) {
+// clientOrderSend is an order sent with a client order ID, which the margin order cache tracks under the ID, in the
+// order sent, until the order's outcome is known; seq is 0 for an order the cache does not track
+type clientOrderSend struct {
+	clientOrderID string
+	seq           uint64
+	margin        bool
+}
+
+// trackMarginOrder tracks whether an order on a spot instrument trades on margin by its order ID, for its trades, which
+// name no asset, to be filled as the asset it trades as; an empty order ID is not tracked
+func (e *Exchange) trackMarginOrder(a asset.Item, orderID string) {
+	if e.marginOrders == nil || orderID == "" || (a != asset.Spot && a != asset.Margin) {
 		return
 	}
-	if orderID != "" {
-		e.marginOrders.Add(marginOrderKey{id: orderID}, a == asset.Margin)
-		e.untrackClientOrderID(a, clientOrderID)
-		return
-	}
-	if clientOrderID == "" {
-		return
+	e.marginOrders.Add(marginOrderKey{id: orderID}, a == asset.Margin)
+}
+
+// trackClientOrderID tracks an order on a spot instrument about to be sent with a client order ID, for its trades,
+// which can arrive before its order ID does, until untrackClientOrderID is given the send it returns. Orders can share
+// a client order ID, so each sent with one is tracked under it, and the latest still awaiting its outcome tells whether
+// the ID's trades are a margin order's. An order trading as spot is tracked only behind a margin order, as the ID's
+// trades are otherwise filled as spot already
+func (e *Exchange) trackClientOrderID(a asset.Item, clientOrderID string) clientOrderSend {
+	if e.marginOrders == nil || clientOrderID == "" || (a != asset.Spot && a != asset.Margin) {
+		return clientOrderSend{}
 	}
 	key := marginOrderKey{id: clientOrderID, client: true}
 	e.clientOrderIDsMu.Lock()
 	defer e.clientOrderIDsMu.Unlock()
-	if a == asset.Spot {
+	sends, _ := e.marginOrders.Get(key).([]clientOrderSend)
+	if a == asset.Spot && len(sends) == 0 {
+		return clientOrderSend{}
+	}
+	e.clientOrderSends++
+	send := clientOrderSend{clientOrderID: clientOrderID, seq: e.clientOrderSends, margin: a == asset.Margin}
+	// The tracked sends are replaced rather than changed, as isMarginOrder reads them without the lock
+	e.marginOrders.Add(key, append(slices.Clip(sends), send))
+	return send
+}
+
+// untrackClientOrderID stops tracking an order sent with a client order ID once its outcome is known, as when
+// Crypto.com placed or refused it, and stops tracking the ID once no margin order sent with it awaits its outcome. The
+// outcome of an order no longer tracked under the ID leaves the ID's place in the cache as it was
+func (e *Exchange) untrackClientOrderID(send clientOrderSend) {
+	if e.marginOrders == nil || send.seq == 0 {
+		return
+	}
+	key := marginOrderKey{id: send.clientOrderID, client: true}
+	e.clientOrderIDsMu.Lock()
+	defer e.clientOrderIDsMu.Unlock()
+	sends, _ := e.marginOrders.Peek(key).([]clientOrderSend)
+	i := slices.IndexFunc(sends, func(s clientOrderSend) bool { return s.seq == send.seq })
+	if i == -1 {
+		return
+	}
+	sends = slices.Delete(slices.Clone(sends), i, i+1)
+	if !slices.ContainsFunc(sends, func(s clientOrderSend) bool { return s.margin }) {
 		e.marginOrders.Remove(key)
 		return
 	}
-	awaiting, _ := e.marginOrders.Get(key).(uint64)
-	e.marginOrders.Add(key, awaiting+1)
-}
-
-// untrackClientOrderID counts out a margin order sent with a client order ID, as when Crypto.com placed or refused it,
-// and stops tracking the ID once no margin order sent with it awaits its order ID; an order of another asset counts
-// nothing out, as only margin orders count on the ID
-func (e *Exchange) untrackClientOrderID(a asset.Item, clientOrderID string) {
-	if e.marginOrders == nil || a != asset.Margin || clientOrderID == "" {
-		return
-	}
-	key := marginOrderKey{id: clientOrderID, client: true}
-	e.clientOrderIDsMu.Lock()
-	defer e.clientOrderIDsMu.Unlock()
-	if awaiting, _ := e.marginOrders.Get(key).(uint64); awaiting > 1 {
-		e.marginOrders.Add(key, awaiting-1)
-		return
-	}
-	e.marginOrders.Remove(key)
+	e.marginOrders.Add(key, sends)
 }
 
 // isMarginOrder reports whether an order is tracked as a margin order: by its order ID when that is tracked, else by
-// its client order ID
+// its client order ID, as the latest order sent with it that awaits its outcome is
 func (e *Exchange) isMarginOrder(orderID, clientOrderID string) bool {
 	if e.marginOrders == nil {
 		return false
 	}
-	// The client order ID is read first, as an answer tracks the order ID before it counts the client order ID out, so a
-	// read during the answer finds the order by one or the other
-	clientTracked := clientOrderID != "" && e.marginOrders.Contains(marginOrderKey{id: clientOrderID, client: true})
-	if orderID != "" {
-		if isMargin, ok := e.marginOrders.Get(marginOrderKey{id: orderID}).(bool); ok {
-			return isMargin
-		}
+	// The client order ID is read before the order ID, as an answer tracks the order ID before it stops tracking the order
+	// by its client order ID, so a read during the answer finds the order by one or the other. Of the two, only the ID that
+	// tells the order is marked as used in the cache
+	key := marginOrderKey{id: clientOrderID, client: true}
+	sends, _ := e.marginOrders.Peek(key).([]clientOrderSend)
+	isMargin, ok := e.marginOrders.Get(marginOrderKey{id: orderID}).(bool)
+	if ok || len(sends) == 0 {
+		return isMargin
 	}
-	return clientTracked
+	e.marginOrders.Get(key)
+	return sends[len(sends)-1].margin
 }
 
 // wsHandleUserTrades relays the account's trades through the fills feed when it is enabled, else to the data handler as

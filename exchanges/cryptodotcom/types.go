@@ -177,27 +177,28 @@ type OrderIDResponse struct {
 // when the order was accepted, and the order IDs are only set for a created order
 type OrderListEntryResponse struct {
 	// Index is -1 for an entry naming no order: one missing its index or its code, a null one included
-	Index         types.Number `json:"index"`
-	Code          types.Number `json:"code"`
-	OrderID       string       `json:"order_id"`
-	ClientOrderID string       `json:"client_oid"`
-	Message       string       `json:"message"`
+	Index Integer `json:"index"`
+	// Code is -1 for an entry missing its code, so that it does not read as an acceptance
+	Code          Integer `json:"code"`
+	OrderID       string  `json:"order_id"`
+	ClientOrderID string  `json:"client_oid"`
+	Message       string  `json:"message"`
 }
 
 // UnmarshalJSON decodes an entry, with an Index of -1 when it is missing its index or its code, as an entry giving
-// no order's outcome would otherwise read as the first order's acceptance
+// no order's outcome would otherwise read as the first order's acceptance, and a Code of -1 when it is missing its code
 func (r *OrderListEntryResponse) UnmarshalJSON(data []byte) error {
 	type Alias OrderListEntryResponse
 	var aux struct {
 		Alias
-		Index *types.Number `json:"index"`
-		Code  *types.Number `json:"code"`
+		Index *Integer `json:"index"`
+		Code  *Integer `json:"code"`
 	}
 	if err := json.Unmarshal(data, &aux); err != nil {
 		return err
 	}
 	*r = OrderListEntryResponse(aux.Alias)
-	r.Index = -1
+	r.Index, r.Code = -1, -1
 	if aux.Code != nil {
 		r.Code = *aux.Code
 		if aux.Index != nil {

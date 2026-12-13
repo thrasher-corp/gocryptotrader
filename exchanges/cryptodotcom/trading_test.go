@@ -380,8 +380,8 @@ func assertListOutcomes(t *testing.T, result []OrderListEntryResponse, n int, me
 	require.Lenf(t, result, n, "%s must report one outcome for each order", method)
 	indexes := make([]int64, n)
 	for i := range result {
-		indexes[i] = result[i].Index.Int64()
-		assert.Zerof(t, result[i].Code.Int64(), "%s should %s order %d: %s", method, action, indexes[i], result[i].Message)
+		indexes[i] = int64(result[i].Index)
+		assert.Zerof(t, result[i].Code, "%s should %s order %d: %s", method, action, indexes[i], result[i].Message)
 	}
 	want := make([]int64, n)
 	for i := range want {
@@ -2392,12 +2392,14 @@ func TestOrderListEntryResponseUnmarshalJSON(t *testing.T) {
 		{"a quoted acceptance", `{"code":"0","index":"0"}`, OrderListEntryResponse{}},
 		{"a created order's acceptance", `{"index":0,"code":0,"order_id":"6530219466236720401","client_oid":"c5"}`, OrderListEntryResponse{OrderID: "6530219466236720401", ClientOrderID: "c5"}},
 		{"a rejection", `{"index":2,"code":306,"message":"` + insufficient + `"}`, OrderListEntryResponse{Index: 2, Code: 306, Message: insufficient}},
-		{"a null entry", `null`, OrderListEntryResponse{Index: -1}},
-		{"an empty entry", `{}`, OrderListEntryResponse{Index: -1}},
-		{"an entry missing its code", `{"index":0}`, OrderListEntryResponse{Index: -1}},
-		{"an entry with a null code", `{"index":0,"code":null}`, OrderListEntryResponse{Index: -1}},
-		{"an entry missing its code beside an order ID", `{"index":0,"order_id":"41"}`, OrderListEntryResponse{Index: -1, OrderID: "41"}},
-		{"an entry with a null code beside an order ID", `{"index":0,"code":null,"order_id":"41"}`, OrderListEntryResponse{Index: -1, OrderID: "41"}},
+		{"a null entry", `null`, OrderListEntryResponse{Index: -1, Code: -1}},
+		{"an empty entry", `{}`, OrderListEntryResponse{Index: -1, Code: -1}},
+		{"an entry missing its code", `{"index":0}`, OrderListEntryResponse{Index: -1, Code: -1}},
+		{"an entry with a null code", `{"index":0,"code":null}`, OrderListEntryResponse{Index: -1, Code: -1}},
+		{"an entry missing its code beside an order ID", `{"index":0,"order_id":"41"}`, OrderListEntryResponse{Index: -1, Code: -1, OrderID: "41"}},
+		{"an entry with a null code beside an order ID", `{"index":0,"code":null,"order_id":"41"}`, OrderListEntryResponse{Index: -1, Code: -1, OrderID: "41"}},
+		{"an unindexed entry missing its code", `{"order_id":"41","client_oid":"c5"}`, OrderListEntryResponse{Index: -1, Code: -1, OrderID: "41", ClientOrderID: "c5"}},
+		{"an unindexed acceptance", `{"code":0,"order_id":"41"}`, OrderListEntryResponse{Index: -1, OrderID: "41"}},
 		{"an acceptance missing its index", `{"code":0,"order_id":"1"}`, OrderListEntryResponse{Index: -1, OrderID: "1"}},
 		{"an acceptance with a null index", `{"index":null,"code":0}`, OrderListEntryResponse{Index: -1}},
 		{"a rejection missing its index", `{"code":306,"message":"` + insufficient + `"}`, OrderListEntryResponse{Index: -1, Code: 306, Message: insufficient}},
@@ -2419,6 +2421,29 @@ func TestOrderListEntryResponseUnmarshalJSON(t *testing.T) {
 			held := OrderListEntryResponse{Index: 3, Code: 5, OrderID: "7", ClientOrderID: "desk", Message: "previous refusal"}
 			assert.Errorf(t, held.UnmarshalJSON([]byte(data)), "UnmarshalJSON should refuse %s", data)
 			assert.Equalf(t, OrderListEntryResponse{Index: 3, Code: 5, OrderID: "7", ClientOrderID: "desk", Message: "previous refusal"}, held, "UnmarshalJSON should leave an entry unchanged refusing %s", data)
+		})
+	}
+	for _, data := range []string{
+		`{"index":"","code":0}`,
+		`{"index":0,"code":""}`,
+		`{"index":0.5,"code":0}`,
+		`{"index":"0.5","code":0}`,
+		`{"index":0,"code":0.5}`,
+		`{"index":0,"code":"0.5"}`,
+		`{"index":"NaN","code":0}`,
+		`{"index":0,"code":"NaN"}`,
+		`{"code":""}`,
+		`{"index":1.0,"code":0}`,
+		`{"index":"1.00000000000000001","code":0}`,
+		`{"index":0,"code":0e0}`,
+		`{"index":0,"code":"1e-400"}`,
+	} {
+		t.Run("refuses an index or code that is not an integer: "+data, func(t *testing.T) {
+			t.Parallel()
+			var entry OrderListEntryResponse
+			assert.ErrorIsf(t, entry.UnmarshalJSON([]byte(data)), errInvalidInteger, "UnmarshalJSON should refuse %s", data)
+			var list []OrderListEntryResponse
+			assert.ErrorIsf(t, json.Unmarshal([]byte("["+data+"]"), &list), errInvalidInteger, "Unmarshal should refuse a list of %s", data)
 		})
 	}
 }

@@ -19,7 +19,8 @@ import (
 // sonic differs from v1 in the few places tested below; for the unpinned options see the package comment
 const sonicImpl = "bytedance/sonic"
 
-// number mirrors types.Number, which cannot be imported here without a cycle
+// number stands in for types.Number, which cannot be imported here without a cycle; unlike types.Number, it keeps the
+// non-finite values it parses
 type number float64
 
 func (n *number) UnmarshalJSON(data []byte) error {
