@@ -48,7 +48,7 @@ type DualInvestmentProductResponse struct {
 // DualInvestmentQuoteRequest holds a dual investment quote request
 type DualInvestmentQuoteRequest struct {
 	ProductID        string        `json:"productId"`
-	NotionalSize     float64       `json:"notionalSz,string"`
+	NotionalSize     types.Number  `json:"notionalSz"`
 	NotionalCurrency currency.Code `json:"notionalCcy"`
 }
 

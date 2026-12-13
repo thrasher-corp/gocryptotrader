@@ -30,8 +30,8 @@ const (
 
 // PlaceAlgoOrder places a trigger, OCO, chase, conditional, TWAP, trailing stop or smart iceberg algo order
 func (e *Exchange) PlaceAlgoOrder(ctx context.Context, arg *PlaceAlgoOrderRequest) (*AlgoOrderActionResponse, error) {
-	if arg == nil {
-		return nil, fmt.Errorf("%T: %w", arg, common.ErrNilPointer)
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.InstrumentID == "" {
 		return nil, errMissingInstrumentID
@@ -56,8 +56,8 @@ func (e *Exchange) PlaceAlgoOrder(ctx context.Context, arg *PlaceAlgoOrderReques
 
 // PlaceStopOrder places a conditional take profit stop order
 func (e *Exchange) PlaceStopOrder(ctx context.Context, arg *PlaceAlgoOrderRequest) (*AlgoOrderActionResponse, error) {
-	if arg == nil {
-		return nil, fmt.Errorf("%T: %w", arg, common.ErrNilPointer)
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.TakeProfitTriggerPrice <= 0 {
 		return nil, fmt.Errorf("%w, take profit trigger price is required", limits.ErrPriceBelowMin)
@@ -70,8 +70,8 @@ func (e *Exchange) PlaceStopOrder(ctx context.Context, arg *PlaceAlgoOrderReques
 
 // PlaceTrailingStopOrder places a trailing stop order
 func (e *Exchange) PlaceTrailingStopOrder(ctx context.Context, arg *PlaceAlgoOrderRequest) (*AlgoOrderActionResponse, error) {
-	if arg == nil {
-		return nil, fmt.Errorf("%T: %w", arg, common.ErrNilPointer)
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.OrderType != orderMoveOrderStop {
 		return nil, fmt.Errorf("%w: order type value %q is only supported for trailing stop orders", order.ErrTypeIsInvalid, orderMoveOrderStop)
@@ -84,8 +84,8 @@ func (e *Exchange) PlaceTrailingStopOrder(ctx context.Context, arg *PlaceAlgoOrd
 
 // PlaceIcebergOrder places a smart iceberg order
 func (e *Exchange) PlaceIcebergOrder(ctx context.Context, arg *PlaceAlgoOrderRequest) (*AlgoOrderActionResponse, error) {
-	if arg == nil {
-		return nil, fmt.Errorf("%T: %w", arg, common.ErrNilPointer)
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.OrderType != orderSmartIceberg {
 		return nil, fmt.Errorf("%w: order type value %q is only supported for iceberg orders", order.ErrTypeIsInvalid, orderSmartIceberg)
@@ -104,8 +104,8 @@ func (e *Exchange) PlaceIcebergOrder(ctx context.Context, arg *PlaceAlgoOrderReq
 
 // PlaceTWAPOrder places a TWAP algo order
 func (e *Exchange) PlaceTWAPOrder(ctx context.Context, arg *PlaceAlgoOrderRequest) (*AlgoOrderActionResponse, error) {
-	if arg == nil {
-		return nil, fmt.Errorf("%T: %w", arg, common.ErrNilPointer)
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.OrderType != orderTWAP {
 		return nil, fmt.Errorf("%w: order type value %q is only supported for TWAP orders", order.ErrTypeIsInvalid, orderTWAP)
@@ -125,8 +125,8 @@ func (e *Exchange) PlaceTWAPOrder(ctx context.Context, arg *PlaceAlgoOrderReques
 // PlaceTakeProfitStopLossOrder places a conditional order; with both take-profit and stop-loss parameters set, OKX
 // performs the stop-loss only
 func (e *Exchange) PlaceTakeProfitStopLossOrder(ctx context.Context, arg *PlaceAlgoOrderRequest) (*AlgoOrderActionResponse, error) {
-	if arg == nil {
-		return nil, fmt.Errorf("%T: %w", arg, common.ErrNilPointer)
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.OrderType != orderConditional {
 		return nil, fmt.Errorf("%w for TPSL: %q", order.ErrTypeIsInvalid, arg.OrderType)
@@ -144,8 +144,8 @@ func (e *Exchange) PlaceTakeProfitStopLossOrder(ctx context.Context, arg *PlaceA
 
 // PlaceChaseAlgoOrder places a chase order, which keeps amending a post-only order to the best bid or ask price
 func (e *Exchange) PlaceChaseAlgoOrder(ctx context.Context, arg *PlaceAlgoOrderRequest) (*AlgoOrderActionResponse, error) {
-	if arg == nil {
-		return nil, fmt.Errorf("%T: %w", arg, common.ErrNilPointer)
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.OrderType != orderChase {
 		return nil, fmt.Errorf("%w: order type value %q is only supported for chase orders", order.ErrTypeIsInvalid, orderChase)
@@ -159,8 +159,8 @@ func (e *Exchange) PlaceChaseAlgoOrder(ctx context.Context, arg *PlaceAlgoOrderR
 // PlaceTriggerAlgoOrder places a trigger order, which places a market or limit order, or a chase order for futures and
 // perpetual swaps, once the trigger price is crossed
 func (e *Exchange) PlaceTriggerAlgoOrder(ctx context.Context, arg *PlaceAlgoOrderRequest) (*AlgoOrderActionResponse, error) {
-	if arg == nil {
-		return nil, fmt.Errorf("%T: %w", arg, common.ErrNilPointer)
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.OrderType != orderTrigger {
 		return nil, fmt.Errorf("%w for Trigger: %q", order.ErrTypeIsInvalid, arg.OrderType)
@@ -209,8 +209,8 @@ func (e *Exchange) CancelAlgoOrder(ctx context.Context, args []CancelAlgoOrderRe
 
 // AmendAlgoOrder amends an unfilled stop or trigger algo order
 func (e *Exchange) AmendAlgoOrder(ctx context.Context, arg *AmendAlgoOrderRequest) (*AmendAlgoOrderResponse, error) {
-	if arg == nil {
-		return nil, fmt.Errorf("%T: %w", arg, common.ErrNilPointer)
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.InstrumentID == "" {
 		return nil, errMissingInstrumentID
@@ -224,8 +224,8 @@ func (e *Exchange) AmendAlgoOrder(ctx context.Context, arg *AmendAlgoOrderReques
 
 // GetAlgoOrderDetail retrieves an algo order's details by its algo ID or algo client order ID
 func (e *Exchange) GetAlgoOrderDetail(ctx context.Context, arg *AlgoOrderDetailRequest) (*AlgoOrderResponse, error) {
-	if arg == nil {
-		return nil, fmt.Errorf("%T: %w", arg, common.ErrNilPointer)
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.AlgoID == "" && arg.AlgoClientOrderID == "" {
 		return nil, fmt.Errorf("%w, either algo ID or algo client order ID is required", order.ErrOrderIDNotSet)
@@ -243,8 +243,8 @@ func (e *Exchange) GetAlgoOrderDetail(ctx context.Context, arg *AlgoOrderDetailR
 
 // GetAlgoOrderList retrieves the account's untriggered algo orders
 func (e *Exchange) GetAlgoOrderList(ctx context.Context, arg *AlgoOrderListRequest) ([]AlgoOrderResponse, error) {
-	if arg == nil {
-		return nil, fmt.Errorf("%T: %w", arg, common.ErrNilPointer)
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.OrderType == "" {
 		return nil, order.ErrTypeIsInvalid
@@ -278,8 +278,8 @@ func (e *Exchange) GetAlgoOrderList(ctx context.Context, arg *AlgoOrderListReque
 
 // GetAlgoOrderHistory retrieves the account's algo orders of the last 3 months
 func (e *Exchange) GetAlgoOrderHistory(ctx context.Context, arg *AlgoOrderHistoryRequest) ([]AlgoOrderResponse, error) {
-	if arg == nil {
-		return nil, fmt.Errorf("%T: %w", arg, common.ErrNilPointer)
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.OrderType == "" {
 		return nil, order.ErrTypeIsInvalid

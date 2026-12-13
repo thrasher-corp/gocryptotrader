@@ -35,8 +35,8 @@ type OKUSDRedemptionLimit struct {
 
 // OKUSDSubscribeRequest holds an OKUSD subscription
 type OKUSDSubscribeRequest struct {
-	Amount        float64 `json:"amt,string"`
-	ClientOrderID string  `json:"clOrdId"`
+	Amount        types.Number `json:"amt"`
+	ClientOrderID string       `json:"clOrdId"`
 }
 
 // OKUSDSubscribeResponse holds an OKUSD subscription order
@@ -58,9 +58,9 @@ const OKUSDRedeemTypeStandard = "2"
 
 // OKUSDRedeemRequest holds an OKUSD redemption
 type OKUSDRedeemRequest struct {
-	Amount        float64 `json:"amt,string"`
-	RedeemType    string  `json:"redeemType"`
-	ClientOrderID string  `json:"clOrdId"`
+	Amount        types.Number `json:"amt"`
+	RedeemType    string       `json:"redeemType"`
+	ClientOrderID string       `json:"clOrdId"`
 }
 
 // OKUSDRedeemResponse holds an OKUSD redemption order

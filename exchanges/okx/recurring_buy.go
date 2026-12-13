@@ -41,8 +41,8 @@ const (
 // PlaceRecurringBuyOrder places a recurring buy order, which invests a fixed amount in one or more currencies at
 // fixed intervals
 func (e *Exchange) PlaceRecurringBuyOrder(ctx context.Context, arg *PlaceRecurringBuyOrderRequest) (*TradingBotOrderResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.StrategyName == "" {
 		return nil, errStrategyNameRequired
@@ -99,8 +99,8 @@ func validateRecurringBuySchedule(period string, recurringDay, recurringHour uin
 
 // AmendRecurringBuyOrder renames a recurring buy order
 func (e *Exchange) AmendRecurringBuyOrder(ctx context.Context, arg *AmendRecurringBuyOrderRequest) (*TradingBotOrderResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.AlgoID == "" {
 		return nil, errAlgoIDRequired
@@ -160,8 +160,8 @@ func (e *Exchange) GetRecurringBuyOrderHistory(ctx context.Context, arg *Recurri
 
 // recurringBuyOrderListParams validates a recurring buy order list request and returns its query parameters
 func recurringBuyOrderListParams(arg *RecurringBuyOrderListRequest) (url.Values, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	params := url.Values{}
 	if arg.AlgoID != "" {
@@ -192,8 +192,8 @@ func (e *Exchange) GetRecurringBuyOrderDetails(ctx context.Context, algoID strin
 
 // GetRecurringBuySubOrders retrieves a recurring buy order's sub orders
 func (e *Exchange) GetRecurringBuySubOrders(ctx context.Context, arg *RecurringBuySubOrdersRequest) ([]RecurringBuySubOrderResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.AlgoID == "" {
 		return nil, errAlgoIDRequired
@@ -218,8 +218,8 @@ func (e *Exchange) GetRecurringBuySubOrders(ctx context.Context, arg *RecurringB
 
 // AmendRecurringBuyTime amends a recurring buy order's schedule
 func (e *Exchange) AmendRecurringBuyTime(ctx context.Context, arg *AmendRecurringBuyTimeRequest) (*TradingBotOrderResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.AlgoID == "" {
 		return nil, errAlgoIDRequired
@@ -271,8 +271,8 @@ func (e *Exchange) AddRecurringBuyInvestment(ctx context.Context, arg *Recurring
 
 // validateRecurringBuyAmountRequest checks a recurring buy amount request carries its algo ID and amount
 func validateRecurringBuyAmountRequest(arg *RecurringBuyAmountRequest) error {
-	if arg == nil {
-		return common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return err
 	}
 	if arg.AlgoID == "" {
 		return errAlgoIDRequired
@@ -303,8 +303,8 @@ func (e *Exchange) RestartRecurringBuy(ctx context.Context, algoID string) (*Tra
 
 // AmendRecurringBuyPriceRange amends the price ranges a recurring buy order buys its currencies within
 func (e *Exchange) AmendRecurringBuyPriceRange(ctx context.Context, arg *AmendRecurringBuyPriceRangeRequest) (*TradingBotOrderResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.AlgoID == "" {
 		return nil, errAlgoIDRequired

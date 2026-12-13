@@ -4,7 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
+	"math"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -175,8 +178,14 @@ func (e *Exchange) SendHTTPRequest(ctx context.Context, ep exchange.URL, f reque
 	}
 	if resp.Code.Int64() != 0 {
 		// A failed batch reply can still carry per-order results for the parts
-		// that succeeded; decode best-effort so callers can report them.
+		// that succeeded; decode best-effort so callers can report them. A
+		// failed reply without them reports its failure: unmarshalResponseData
+		// returns common.ErrNoResponse itself only for data holding no rows,
+		// whereas a row's own error wrapping it is a decoding failure.
 		decodeErr := unmarshalResponseData(resp.Data, result)
+		if decodeErr == common.ErrNoResponse {
+			decodeErr = nil
+		}
 		if requestType == request.AuthenticatedRequest {
 			err = request.ErrAuthRequestFailed
 		}
@@ -224,8 +233,16 @@ func (r *ResponseError) Unwrap() error {
 
 // unmarshalResponseData decodes response data into result, which is usually
 // the data itself; some endpoints wrap a single item in an array for a
-// non-slice result.
+// non-slice result. A nil result wants no data. Missing data, or a null where
+// result is not a list, as the data or its single item, is
+// common.ErrNoResponse; a null list decodes as an empty one.
 func unmarshalResponseData(data json.RawMessage, result any) error {
+	if result == nil {
+		return nil
+	}
+	if noResponse(data, result) {
+		return common.ErrNoResponse
+	}
 	// Most endpoints can be unmarshalled directly (objects and full arrays).
 	directErr := json.Unmarshal(data, result)
 	if directErr == nil {
@@ -243,7 +260,41 @@ func unmarshalResponseData(data json.RawMessage, result any) error {
 	if firstErr := json.Unmarshal(items[0], result); firstErr != nil {
 		return fmt.Errorf("cannot unmarshal response data directly (error: %w) or as the first array item (error: %w)", directErr, firstErr)
 	}
+	if string(bytes.TrimSpace(items[0])) == "null" {
+		return common.ErrNoResponse
+	}
 	return nil
+}
+
+// noResponse reports whether data holds no response for result, which wants
+// one unless nil: data is missing, or null where result is not a list
+func noResponse(data json.RawMessage, result any) bool {
+	data = bytes.TrimSpace(data)
+	return result != nil && (len(data) == 0 || (string(data) == "null" && !isList(result)))
+}
+
+// isList reports whether result is a non-nil *[]T for a T of any kind but
+// uint8, a list every JSON backend empties for a null. A named slice type can
+// decode itself, as json.RawMessage does, and a slice of a uint8 kind can hold
+// base64 text instead of a list.
+func isList(result any) bool {
+	v := reflect.ValueOf(result)
+	if v.Kind() != reflect.Pointer || v.IsNil() || v.Type().Name() != "" {
+		return false
+	}
+	t := v.Type().Elem()
+	return t.Kind() == reflect.Slice && t.Name() == "" && t.Elem().Kind() != reflect.Uint8
+}
+
+var errNonFiniteNumber = errors.New("request number is not finite")
+
+// formatDecimal formats a request number OKX reads as a plain decimal string, zero included. NaN and infinities have
+// no such form, so they are refused, naming the field that would carry them.
+func formatDecimal(field string, number float64) (string, error) {
+	if math.IsNaN(number) || math.IsInf(number, 0) {
+		return "", fmt.Errorf("%w: %s is %v", errNonFiniteNumber, field, number)
+	}
+	return strconv.FormatFloat(number, 'f', -1, 64), nil
 }
 
 func getStatusError(statusCode uint64, statusMessage string) error {

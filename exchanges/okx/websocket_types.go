@@ -83,16 +83,16 @@ type WebsocketOperationRequest struct {
 	Arguments any    `json:"args"`
 }
 
-// WebsocketOperationResponse holds an order operation reply; Data decodes into
-// the operation's result type
+// WebsocketOperationResponse holds an order operation reply; Data holds the
+// rows, which decode into the operation's result type
 type WebsocketOperationResponse struct {
-	ID        string     `json:"id"`
-	Operation string     `json:"op"`
-	Code      uint64     `json:"code,string"`
-	Message   string     `json:"msg"`
-	Data      any        `json:"data"`
-	InTime    types.Time `json:"inTime"`
-	OutTime   types.Time `json:"outTime"`
+	ID        string          `json:"id"`
+	Operation string          `json:"op"`
+	Code      uint64          `json:"code,string"`
+	Message   string          `json:"msg"`
+	Data      json.RawMessage `json:"data"`
+	InTime    types.Time      `json:"inTime"`
+	OutTime   types.Time      `json:"outTime"`
 }
 
 // MassCancelOrderRequest holds the parameters for cancelling all MMP pending
@@ -1383,19 +1383,19 @@ type WebsocketEventContractMarketsPush struct {
 
 // WebsocketEventContractMarket holds the state of an event contract market
 type WebsocketEventContractMarket struct {
-	SeriesID     string        `json:"seriesId"`
-	EventID      string        `json:"eventId"`
-	InstrumentID currency.Pair `json:"instId"`
-	ListTime     types.Time    `json:"listTime"`
-	FixTime      types.Time    `json:"fixTime"`
-	ExpiryTime   types.Time    `json:"expTime"`
-	State        string        `json:"state"`
-	Outcome      string        `json:"outcome"`
-	FloorStrike  types.Number  `json:"floorStrike"`
-	CapStrike    string        `json:"capStrike"` // A number, or "INF" when there is no cap
-	SettleValue  types.Number  `json:"settleValue"`
-	Disputed     bool          `json:"disputed"`
-	HitDirection string        `json:"hitDir"`
+	SeriesID     string                 `json:"seriesId"`
+	EventID      string                 `json:"eventId"`
+	InstrumentID currency.Pair          `json:"instId"`
+	ListTime     types.Time             `json:"listTime"`
+	FixTime      types.Time             `json:"fixTime"`
+	ExpiryTime   types.Time             `json:"expTime"`
+	State        string                 `json:"state"`
+	Outcome      string                 `json:"outcome"`
+	FloorStrike  types.Number           `json:"floorStrike"`
+	CapStrike    EventContractCapStrike `json:"capStrike"`
+	SettleValue  types.Number           `json:"settleValue"`
+	Disputed     bool                   `json:"disputed"`
+	HitDirection string                 `json:"hitDir"`
 }
 
 // WebsocketOpenInterestPush holds an open-interest channel push

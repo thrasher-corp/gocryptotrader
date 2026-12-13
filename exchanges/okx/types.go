@@ -293,17 +293,17 @@ type PlaceOrderRequest struct {
 	Side                    string                   `json:"side"`
 	PositionSide            string                   `json:"posSide,omitempty"`
 	OrderType               string                   `json:"ordType"`
-	Size                    float64                  `json:"sz,string"`
-	Price                   float64                  `json:"px,string,omitempty"`
+	Size                    types.Number             `json:"sz"`
+	Price                   types.Number             `json:"px,omitempty"`
 	Outcome                 string                   `json:"outcome,omitempty"`
-	PriceUSD                float64                  `json:"pxUsd,omitempty,string"`
-	PriceVolatility         float64                  `json:"pxVol,omitempty,string"`
+	PriceUSD                types.Number             `json:"pxUsd,omitempty"`
+	PriceVolatility         types.Number             `json:"pxVol,omitempty"`
 	ReduceOnly              bool                     `json:"reduceOnly,omitempty"`
 	TargetCurrency          string                   `json:"tgtCcy,omitempty"` // base_ccy or quote_ccy
 	BanAmend                bool                     `json:"banAmend,omitempty"`
 	PriceAmendType          string                   `json:"pxAmendType,omitempty"`
 	TradeQuoteCurrency      currency.Code            `json:"tradeQuoteCcy,omitzero"`
-	SlippagePercentage      float64                  `json:"slippagePct,omitempty,string"`
+	SlippagePercentage      types.Number             `json:"slippagePct,omitempty"`
 	SelfTradePreventionMode string                   `json:"stpMode,omitempty"`
 	RPITakerAccess          bool                     `json:"rpiTakerAccess,omitempty"`
 	RPIPriceRound           bool                     `json:"rpiPxRound,omitempty"`
@@ -312,8 +312,8 @@ type PlaceOrderRequest struct {
 
 // Validate checks the PlaceOrderRequest for REST placement, which identifies the instrument by its instrument ID
 func (arg *PlaceOrderRequest) Validate() error {
-	if arg == nil {
-		return fmt.Errorf("%T: %w", arg, common.ErrNilPointer)
+	if err := common.NilGuard(arg); err != nil {
+		return err
 	}
 	if arg.InstrumentID == "" {
 		return errMissingInstrumentID
@@ -445,51 +445,51 @@ type PlaceAlgoOrderRequest struct {
 	Side               string        `json:"side"`
 	PositionSide       string        `json:"posSide,omitempty"`
 	OrderType          string        `json:"ordType"`
-	Size               float64       `json:"sz,omitempty,string"`
+	Size               types.Number  `json:"sz,omitempty"`
 	OrderTag           string        `json:"tag,omitempty"`
 	TargetCurrency     string        `json:"tgtCcy,omitempty"` // base_ccy or quote_ccy
 	AlgoClientOrderID  string        `json:"algoClOrdId,omitempty"`
-	CloseFraction      float64       `json:"closeFraction,omitempty,string"`
+	CloseFraction      types.Number  `json:"closeFraction,omitempty"`
 	TradeQuoteCurrency currency.Code `json:"tradeQuoteCcy,omitzero"`
 	ReduceOnly         bool          `json:"reduceOnly,omitempty"`
 
 	// Take profit and stop loss orders
-	TakeProfitTriggerPrice     float64 `json:"tpTriggerPx,omitempty,string"`
-	TakeProfitTriggerPriceType string  `json:"tpTriggerPxType,omitempty"`
-	TakeProfitOrderPrice       float64 `json:"tpOrdPx,omitempty,string"`
-	TakeProfitOrderKind        string  `json:"tpOrdKind,omitempty"`
-	StopLossTriggerPrice       float64 `json:"slTriggerPx,omitempty,string"`
-	StopLossTriggerPriceType   string  `json:"slTriggerPxType,omitempty"`
-	StopLossOrderPrice         float64 `json:"slOrdPx,omitempty,string"`
-	CancelOnClosePosition      bool    `json:"cxlOnClosePos,omitempty"`
+	TakeProfitTriggerPrice     types.Number `json:"tpTriggerPx,omitempty"`
+	TakeProfitTriggerPriceType string       `json:"tpTriggerPxType,omitempty"`
+	TakeProfitOrderPrice       types.Number `json:"tpOrdPx,omitempty"`
+	TakeProfitOrderKind        string       `json:"tpOrdKind,omitempty"`
+	StopLossTriggerPrice       types.Number `json:"slTriggerPx,omitempty"`
+	StopLossTriggerPriceType   string       `json:"slTriggerPxType,omitempty"`
+	StopLossOrderPrice         types.Number `json:"slOrdPx,omitempty"`
+	CancelOnClosePosition      bool         `json:"cxlOnClosePos,omitempty"`
 
 	// Chase orders
-	ChaseType     string  `json:"chaseType,omitempty"`
-	ChaseValue    float64 `json:"chaseVal,omitempty,string"`
-	MaxChaseType  string  `json:"maxChaseType,omitempty"`
-	MaxChaseValue float64 `json:"maxChaseVal,omitempty,string"`
+	ChaseType     string       `json:"chaseType,omitempty"`
+	ChaseValue    types.Number `json:"chaseVal,omitempty"`
+	MaxChaseType  string       `json:"maxChaseType,omitempty"`
+	MaxChaseValue types.Number `json:"maxChaseVal,omitempty"`
 
 	// Trigger orders; an order price of -1 places a market order when triggered
-	TriggerPrice            float64                   `json:"triggerPx,omitempty,string"`
-	OrderPrice              float64                   `json:"orderPx,omitempty,string"`
+	TriggerPrice            types.Number              `json:"triggerPx,omitempty"`
+	OrderPrice              types.Number              `json:"orderPx,omitempty"`
 	AdvanceOrderType        string                    `json:"advanceOrdType,omitempty"`
 	AdvancedChaseParameters []AdvancedChaseParameters `json:"advChaseParams,omitempty"`
 	TriggerPriceType        string                    `json:"triggerPxType,omitempty"`
 	AttachAlgoOrders        []AttachAlgoOrderRequest  `json:"attachAlgoOrds,omitempty"`
 
 	// Trailing stop orders
-	CallbackRatio  float64 `json:"callbackRatio,omitempty,string"`
-	CallbackSpread float64 `json:"callbackSpread,omitempty,string"`
-	ActivePrice    float64 `json:"activePx,omitempty,string"`
+	CallbackRatio  types.Number `json:"callbackRatio,omitempty"`
+	CallbackSpread types.Number `json:"callbackSpread,omitempty"`
+	ActivePrice    types.Number `json:"activePx,omitempty"`
 
 	// TWAP and smart iceberg orders
-	PriceVariance    float64 `json:"pxVar,omitempty,string"`
-	PriceSpread      float64 `json:"pxSpread,omitempty,string"`
-	SizeLimit        float64 `json:"szLimit,omitempty,string"`
-	PriceLimit       float64 `json:"pxLimit,omitempty,string"`
-	TimeInterval     uint64  `json:"timeInterval,omitempty,string"` // In seconds
-	LimitOrderNumber uint64  `json:"lmtOrderNumber,omitempty,string"`
-	Aggressiveness   string  `json:"aggressiveness,omitempty"`
+	PriceVariance    types.Number `json:"pxVar,omitempty"`
+	PriceSpread      types.Number `json:"pxSpread,omitempty"`
+	SizeLimit        types.Number `json:"szLimit,omitempty"`
+	PriceLimit       types.Number `json:"pxLimit,omitempty"`
+	TimeInterval     uint64       `json:"timeInterval,omitempty,string"` // In seconds
+	LimitOrderNumber uint64       `json:"lmtOrderNumber,omitempty,string"`
+	Aggressiveness   string       `json:"aggressiveness,omitempty"`
 
 	TriggerParameters []IcebergTriggerRequest `json:"triggerParams,omitempty"`
 }
@@ -505,13 +505,13 @@ type AdvancedChaseParameters struct {
 
 // IcebergTriggerRequest holds a condition that starts a smart iceberg order
 type IcebergTriggerRequest struct {
-	TriggerAction    string  `json:"triggerAction"`
-	TriggerStrategy  string  `json:"triggerStrategy"`
-	TriggerPrice     float64 `json:"triggerPx,omitempty,string"`
-	TriggerCondition string  `json:"triggerCond,omitempty"`
-	Timeframe        string  `json:"timeframe,omitempty"`
-	Threshold        float64 `json:"thold,omitempty,string"`
-	TimePeriod       uint64  `json:"timePeriod,omitempty,string"`
+	TriggerAction    string       `json:"triggerAction"`
+	TriggerStrategy  string       `json:"triggerStrategy"`
+	TriggerPrice     types.Number `json:"triggerPx,omitempty"`
+	TriggerCondition string       `json:"triggerCond,omitempty"`
+	Timeframe        string       `json:"timeframe,omitempty"`
+	Threshold        types.Number `json:"thold,omitempty"`
+	TimePeriod       uint64       `json:"timePeriod,omitempty,string"`
 }
 
 // AlgoOrderActionResponse holds the result of placing or cancelling an algo
@@ -751,7 +751,7 @@ type FiatItemInfo struct {
 
 // BorrowAndRepay manual holds manual borrow and repay in quick margin mode
 type BorrowAndRepay struct {
-	Amount       float64       `json:"amt,string"`
+	Amount       types.Number  `json:"amt"`
 	InstrumentID string        `json:"instId"`
 	LoanCurrency currency.Code `json:"ccy"`
 	Side         string        `json:"side"` // possible values: 'borrow' and 'repay'
@@ -785,33 +785,37 @@ type QuoteLeg struct {
 // differential between the spread's legs, which can be zero or negative, and
 // is sent with every order type but market.
 type PlaceSpreadOrderRequest struct {
-	SpreadID      string  `json:"sprdId,omitempty"`
-	ClientOrderID string  `json:"clOrdId,omitempty"`
-	Side          string  `json:"side"`    // Order side, buy sell
-	OrderType     string  `json:"ordType"` // Order type  'limit': Limit order  'post_only': Post-only order 'ioc': Immediate-or-cancel order
-	Size          float64 `json:"sz,string"`
-	Price         float64 `json:"-"`
-	Tag           string  `json:"tag,omitempty"`
+	SpreadID      string       `json:"sprdId,omitempty"`
+	ClientOrderID string       `json:"clOrdId,omitempty"`
+	Side          string       `json:"side"`    // Order side, buy sell
+	OrderType     string       `json:"ordType"` // Order type  'limit': Limit order  'post_only': Post-only order 'ioc': Immediate-or-cancel order
+	Size          types.Number `json:"sz"`
+	Price         float64      `json:"-"`
+	Tag           string       `json:"tag,omitempty"`
 }
 
 // MarshalJSON sends px with every order type that takes a price, zero
 // included, and leaves it out of a market order, which takes none
-func (arg *PlaceSpreadOrderRequest) MarshalJSON() ([]byte, error) {
+func (arg PlaceSpreadOrderRequest) MarshalJSON() ([]byte, error) { //nolint:gocritic // hugeParam: a value receiver lets every JSON backend call this for an order passed by value
 	type alias PlaceSpreadOrderRequest
 	body := &struct {
 		*alias
 		Price string `json:"px,omitempty"`
-	}{alias: (*alias)(arg)}
+	}{alias: (*alias)(&arg)}
 	if !strings.EqualFold(arg.OrderType, orderMarket) {
-		body.Price = strconv.FormatFloat(arg.Price, 'f', -1, 64)
+		price, err := formatDecimal("px", arg.Price)
+		if err != nil {
+			return nil, err
+		}
+		body.Price = price
 	}
 	return json.Marshal(body)
 }
 
 // Validate checks if the parameters are valid
 func (arg *PlaceSpreadOrderRequest) Validate() error {
-	if arg == nil {
-		return fmt.Errorf("%T: %w", arg, common.ErrNilPointer)
+	if err := common.NilGuard(arg); err != nil {
+		return err
 	}
 	if arg.SpreadID == "" {
 		return fmt.Errorf("%w, spread ID missing", errMissingInstrumentID)

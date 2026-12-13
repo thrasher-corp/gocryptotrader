@@ -2859,7 +2859,7 @@ func TestWebsocketProcessOrderBooks(t *testing.T) {
 			_, err := tracked.Websocket.Orderbook.GetOrderbook(mainPair, a)
 			require.ErrorIsf(t, err, orderbook.ErrOrderbookInvalid, "The %s orderbook must remain invalid until a new snapshot arrives", a)
 		}
-		require.Eventually(t, func() bool { return len(conn.Requests()) == 2 }, time.Second, 10*time.Millisecond, "Recovery must send an unsubscribe and subscribe request")
+		require.Eventually(t, resubscribed(tracked, conn, subs...), time.Second, 10*time.Millisecond, "Recovery must send an unsubscribe and subscribe request")
 		requests := conn.Requests()
 		assert.Equal(t, operationUnsubscribe, requests[0].Operation, "Recovery should unsubscribe first")
 		require.Len(t, requests[0].Arguments, 1, "Recovery must deduplicate equivalent unsubscribe arguments")
@@ -3351,7 +3351,7 @@ func TestWebsocketProcessOrderBooks(t *testing.T) {
 							tail := []string{recovered, later}
 							if tc.recovery {
 								require.NoError(t, ex.wsProcessOrderBooks(t.Context(), conn, frame(next)), "the next push must recover both books")
-								require.Eventually(t, func() bool { return len(conn.Requests()) == 2 }, time.Second, 10*time.Millisecond, "the channel must be resubscribed for a snapshot of both books")
+								require.Eventually(t, resubscribed(ex, conn, margin, spot), time.Second, 10*time.Millisecond, "the channel must be resubscribed for a snapshot of both books")
 								setWebsocketTestPairEnabled(t, ex, asset.Spot, wholeAsset, false)
 								require.NoError(t, ex.wsProcessOrderBooks(t.Context(), conn, frame(recovered)), "the recovery's snapshot must load the margin book")
 								setWebsocketTestPairEnabled(t, ex, asset.Spot, wholeAsset, true)
@@ -4467,11 +4467,15 @@ func TestApplyOrderBookPush(t *testing.T) { //nolint:tparallel // The failed res
 		conn := &subscriptionRecorderConnection{subscriptions: subscription.NewStore()}
 		require.NoError(t, ex.Websocket.TrackTestConnection(publicConnection, conn), "TrackTestConnection must not error")
 		// The deeper channel's subscriptions keep the books while the RPI channel is resubscribed
+		var rpi []*subscription.Subscription
 		for _, channel := range []string{channelOrderBooksRPI, channelOrderBooks} {
 			for _, a := range []asset.Item{asset.Spot, asset.Margin} {
 				sub := &subscription.Subscription{Asset: a, Pairs: currency.Pairs{mainPair}, Channel: channel, QualifiedChannel: orderBookArgument(channel, mainPair)}
 				require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, sub), "AddSuccessfulSubscriptions must not error")
 				require.NoError(t, conn.Subscriptions().Add(sub), "the connection must hold the subscription")
+				if channel == channelOrderBooksRPI {
+					rpi = append(rpi, sub)
+				}
 			}
 		}
 		require.NoError(t, ex.applyOrderBookPush(t.Context(), conn, channelOrderBooksRPI, mainPair, []asset.Item{asset.Spot, asset.Margin}, push, true), "the RPI snapshot must load both books")
@@ -4480,7 +4484,7 @@ func TestApplyOrderBookPush(t *testing.T) { //nolint:tparallel // The failed res
 		require.NoError(t, ex.applyOrderBookPush(t.Context(), conn, channelOrderBooksRPI, mainPair, []asset.Item{asset.Margin}, update, false), "the RPI update must apply to the margin book")
 		gap := &orderBookPush{updated: time.UnixMilli(1659792392740), previousSequenceID: 20, sequenceID: 21}
 		require.NoError(t, ex.applyOrderBookPush(t.Context(), conn, channelOrderBooksRPI, mainPair, []asset.Item{asset.Margin}, gap, false), "the RPI update after a gap must start a recovery")
-		require.Eventually(t, func() bool { return len(conn.Requests()) == 2 }, time.Second, 10*time.Millisecond, "the RPI channel must be resubscribed")
+		require.Eventually(t, resubscribed(ex, conn, rpi...), time.Second, 10*time.Millisecond, "the RPI channel must be resubscribed")
 		// The deeper channel holds the books, so the RPI recovery's snapshot is relayed rather than loaded, and the deeper
 		// channel's snapshot reaches the margin book alone, as the spot pair is still disabled
 		snapshot := &orderBookPush{asks: push.asks, bids: push.bids, updated: time.UnixMilli(1659792392840), sequenceID: 14}
@@ -4582,11 +4586,15 @@ func TestApplyOrderBookPush(t *testing.T) { //nolint:tparallel // The failed res
 		conn := &subscriptionRecorderConnection{subscriptions: subscription.NewStore()}
 		require.NoError(t, ex.Websocket.TrackTestConnection(publicConnection, conn), "TrackTestConnection must not error")
 		// The books5 subscriptions keep the books while the books channel is resubscribed
+		var books []*subscription.Subscription
 		for _, channel := range []string{channelOrderBooks, channelOrderBooks5} {
 			for _, a := range []asset.Item{asset.Spot, asset.Margin} {
 				sub := &subscription.Subscription{Asset: a, Pairs: currency.Pairs{mainPair}, Channel: channel, QualifiedChannel: orderBookArgument(channel, mainPair)}
 				require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, sub), "AddSuccessfulSubscriptions must not error")
 				require.NoError(t, conn.Subscriptions().Add(sub), "the connection must hold the subscription")
+				if channel == channelOrderBooks {
+					books = append(books, sub)
+				}
 			}
 		}
 		require.NoError(t, ex.applyOrderBookPush(t.Context(), conn, channelOrderBooks, mainPair, []asset.Item{asset.Spot, asset.Margin}, push, true), "the snapshot must load both books")
@@ -4595,7 +4603,7 @@ func TestApplyOrderBookPush(t *testing.T) { //nolint:tparallel // The failed res
 		require.NoError(t, ex.applyOrderBookPush(t.Context(), conn, channelOrderBooks, mainPair, []asset.Item{asset.Spot}, update, false), "the update must apply to the spot book")
 		gap := &orderBookPush{updated: time.UnixMilli(1659792392740), previousSequenceID: 20, sequenceID: 21}
 		require.NoError(t, ex.applyOrderBookPush(t.Context(), conn, channelOrderBooks, mainPair, []asset.Item{asset.Spot}, gap, false), "the update after a gap must start a recovery")
-		require.Eventually(t, func() bool { return len(conn.Requests()) == 2 }, time.Second, 10*time.Millisecond, "the channel must be resubscribed")
+		require.Eventually(t, resubscribed(ex, conn, books...), time.Second, 10*time.Millisecond, "the channel must be resubscribed")
 		assert.True(t, ex.orderBookStates.missed(mainPair.String(), channelOrderBooks, asset.Margin), "the margin book the recovering push did not reach should keep its miss")
 		// No snapshot answers the recovery, as when OKX refuses its subscribe; the margin pair is enabled again
 		next := &orderBookPush{updated: time.UnixMilli(1659792392840), previousSequenceID: 21, sequenceID: 22}

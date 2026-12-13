@@ -21,10 +21,10 @@ type SavingBalanceResponse struct {
 // SavingsPurchaseRedemptionRequest holds a savings purchase or redemption
 type SavingsPurchaseRedemptionRequest struct {
 	Currency currency.Code `json:"ccy"`
-	Amount   float64       `json:"amt,string"`
+	Amount   types.Number  `json:"amt"`
 	Side     string        `json:"side"`
 	// Rate is the minimum annual lending rate of a purchase, which replaces the previous purchase's rate
-	Rate float64 `json:"rate,string,omitempty"`
+	Rate types.Number `json:"rate,omitempty"`
 }
 
 // SavingsPurchaseRedemptionResponse holds a savings purchase or redemption

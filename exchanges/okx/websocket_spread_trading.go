@@ -3,7 +3,6 @@ package okx
 import (
 	"context"
 	"errors"
-	"fmt"
 
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
@@ -27,8 +26,8 @@ func (w WebsocketAPI) PlaceSpreadOrder(ctx context.Context, arg *PlaceSpreadOrde
 // AmendSpreadOrder amends a spread order through the business websocket
 // connection which logs in
 func (w WebsocketAPI) AmendSpreadOrder(ctx context.Context, arg *AmendSpreadOrderRequest) (*SpreadOrderResponse, error) {
-	if arg == nil {
-		return nil, fmt.Errorf("%T: %w", arg, common.ErrNilPointer)
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.OrderID == "" && arg.ClientOrderID == "" {
 		return nil, order.ErrOrderIDNotSet

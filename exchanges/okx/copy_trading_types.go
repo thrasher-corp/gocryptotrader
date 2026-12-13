@@ -2,6 +2,7 @@ package okx
 
 import (
 	"github.com/thrasher-corp/gocryptotrader/currency"
+	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
@@ -71,17 +72,17 @@ type LeadPositionHistoryResponse struct {
 
 // PlaceLeadStopOrderRequest holds the take-profit and stop-loss settings for an open lead position
 type PlaceLeadStopOrderRequest struct {
-	InstrumentType         string  `json:"instType,omitempty"`
-	SubPositionID          string  `json:"subPosId"`
-	TakeProfitTriggerPrice float64 `json:"tpTriggerPx,omitempty,string"`
-	StopLossTriggerPrice   float64 `json:"slTriggerPx,omitempty,string"`
+	InstrumentType         string       `json:"instType,omitempty"`
+	SubPositionID          string       `json:"subPosId"`
+	TakeProfitTriggerPrice types.Number `json:"tpTriggerPx,omitempty"`
+	StopLossTriggerPrice   types.Number `json:"slTriggerPx,omitempty"`
 	// TakeProfitOrderPrice is -1 for the market price
-	TakeProfitOrderPrice float64 `json:"tpOrdPx,omitempty,string"`
+	TakeProfitOrderPrice types.Number `json:"tpOrdPx,omitempty"`
 	// StopLossOrderPrice is -1 for the market price
-	StopLossOrderPrice         float64 `json:"slOrdPx,omitempty,string"`
-	TakeProfitTriggerPriceType string  `json:"tpTriggerPxType,omitempty"`
-	StopLossTriggerPriceType   string  `json:"slTriggerPxType,omitempty"`
-	Tag                        string  `json:"tag,omitempty"`
+	StopLossOrderPrice         types.Number `json:"slOrdPx,omitempty"`
+	TakeProfitTriggerPriceType string       `json:"tpTriggerPxType,omitempty"`
+	StopLossTriggerPriceType   string       `json:"slTriggerPxType,omitempty"`
+	Tag                        string       `json:"tag,omitempty"`
 }
 
 // LeadPositionActionResponse holds the lead position a stop order or close request acted on
@@ -92,11 +93,11 @@ type LeadPositionActionResponse struct {
 
 // CloseLeadPositionRequest holds the parameters to close a lead position
 type CloseLeadPositionRequest struct {
-	InstrumentType string  `json:"instType,omitempty"`
-	SubPositionID  string  `json:"subPosId"`
-	OrderType      string  `json:"ordType,omitempty"`
-	Price          float64 `json:"px,omitempty,string"`
-	Tag            string  `json:"tag,omitempty"`
+	InstrumentType string       `json:"instType,omitempty"`
+	SubPositionID  string       `json:"subPosId"`
+	OrderType      string       `json:"ordType,omitempty"`
+	Price          types.Number `json:"px,omitempty"`
+	Tag            string       `json:"tag,omitempty"`
 }
 
 // LeadingInstrumentResponse holds an instrument and whether the lead trader leads it
@@ -163,6 +164,23 @@ type AmendProfitSharingRatioRequest struct {
 	ProfitSharingRatio float64 `json:"profitSharingRatio,string"`
 }
 
+// MarshalJSON sends profitSharingRatio as a plain decimal, zero included. Its value receiver lets every JSON backend
+// call it for a request passed by value
+func (r AmendProfitSharingRatioRequest) MarshalJSON() ([]byte, error) {
+	ratio, err := formatDecimal("profitSharingRatio", r.ProfitSharingRatio)
+	if err != nil {
+		return nil, err
+	}
+	type alias AmendProfitSharingRatioRequest
+	return json.Marshal(&struct {
+		*alias
+		ProfitSharingRatio string `json:"profitSharingRatio"`
+	}{
+		alias:              (*alias)(&r),
+		ProfitSharingRatio: ratio,
+	})
+}
+
 // CopyTradingResultResponse holds whether a copy trading setting was applied
 type CopyTradingResultResponse struct {
 	Result bool `json:"result"`
@@ -192,16 +210,16 @@ type CopySettingsRequest struct {
 	CopyMarginMode       string `json:"copyMgnMode"`
 	CopyInstrumentIDType string `json:"copyInstIdType"`
 	// InstrumentID takes several instruments separated by commas
-	InstrumentID         string  `json:"instId,omitempty"`
-	CopyMode             string  `json:"copyMode,omitempty"`
-	CopyTotalAmount      float64 `json:"copyTotalAmt,string"`
-	CopyAmount           float64 `json:"copyAmt,omitempty,string"`
-	CopyRatio            float64 `json:"copyRatio,omitempty,string"`
-	TakeProfitRatio      float64 `json:"tpRatio,omitempty,string"`
-	StopLossRatio        float64 `json:"slRatio,omitempty,string"`
-	StopLossTotalAmount  float64 `json:"slTotalAmt,omitempty,string"`
-	SubPositionCloseType string  `json:"subPosCloseType"`
-	Tag                  string  `json:"tag,omitempty"`
+	InstrumentID         string       `json:"instId,omitempty"`
+	CopyMode             string       `json:"copyMode,omitempty"`
+	CopyTotalAmount      types.Number `json:"copyTotalAmt"`
+	CopyAmount           types.Number `json:"copyAmt,omitempty"`
+	CopyRatio            types.Number `json:"copyRatio,omitempty"`
+	TakeProfitRatio      types.Number `json:"tpRatio,omitempty"`
+	StopLossRatio        types.Number `json:"slRatio,omitempty"`
+	StopLossTotalAmount  types.Number `json:"slTotalAmt,omitempty"`
+	SubPositionCloseType string       `json:"subPosCloseType"`
+	Tag                  string       `json:"tag,omitempty"`
 }
 
 // StopCopyingRequest holds the lead trader to stop copying

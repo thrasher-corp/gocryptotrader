@@ -11,21 +11,21 @@ import (
 // AttachAlgoOrderRequest holds a take-profit, stop-loss or trailing stop order
 // attached to a placed order
 type AttachAlgoOrderRequest struct {
-	AttachAlgoClientOrderID    string  `json:"attachAlgoClOrdId,omitempty"`
-	TakeProfitTriggerPrice     float64 `json:"tpTriggerPx,omitempty,string"`
-	TakeProfitTriggerRatio     float64 `json:"tpTriggerRatio,omitempty,string"`
-	TakeProfitOrderPrice       float64 `json:"tpOrdPx,omitempty,string"`
-	TakeProfitOrderKind        string  `json:"tpOrdKind,omitempty"`
-	StopLossTriggerPrice       float64 `json:"slTriggerPx,omitempty,string"`
-	StopLossTriggerRatio       float64 `json:"slTriggerRatio,omitempty,string"`
-	StopLossOrderPrice         float64 `json:"slOrdPx,omitempty,string"`
-	TakeProfitTriggerPriceType string  `json:"tpTriggerPxType,omitempty"`
-	StopLossTriggerPriceType   string  `json:"slTriggerPxType,omitempty"`
-	Size                       float64 `json:"sz,omitempty,string"`
-	AmendPriceOnTriggerType    string  `json:"amendPxOnTriggerType,omitempty"`
-	CallbackRatio              float64 `json:"callbackRatio,omitempty,string"`
-	CallbackSpread             float64 `json:"callbackSpread,omitempty,string"`
-	ActivePrice                float64 `json:"activePx,omitempty,string"`
+	AttachAlgoClientOrderID    string       `json:"attachAlgoClOrdId,omitempty"`
+	TakeProfitTriggerPrice     types.Number `json:"tpTriggerPx,omitempty"`
+	TakeProfitTriggerRatio     types.Number `json:"tpTriggerRatio,omitempty"`
+	TakeProfitOrderPrice       types.Number `json:"tpOrdPx,omitempty"`
+	TakeProfitOrderKind        string       `json:"tpOrdKind,omitempty"`
+	StopLossTriggerPrice       types.Number `json:"slTriggerPx,omitempty"`
+	StopLossTriggerRatio       types.Number `json:"slTriggerRatio,omitempty"`
+	StopLossOrderPrice         types.Number `json:"slOrdPx,omitempty"`
+	TakeProfitTriggerPriceType string       `json:"tpTriggerPxType,omitempty"`
+	StopLossTriggerPriceType   string       `json:"slTriggerPxType,omitempty"`
+	Size                       types.Number `json:"sz,omitempty"`
+	AmendPriceOnTriggerType    string       `json:"amendPxOnTriggerType,omitempty"`
+	CallbackRatio              types.Number `json:"callbackRatio,omitempty"`
+	CallbackSpread             types.Number `json:"callbackSpread,omitempty"`
+	ActivePrice                types.Number `json:"activePx,omitempty"`
 }
 
 // CancelOrderRequest represents order parameters to cancel an order
@@ -44,10 +44,10 @@ type AmendOrderRequest struct {
 	OrderID            string                          `json:"ordId,omitempty"`
 	ClientOrderID      string                          `json:"clOrdId,omitempty"`
 	ClientRequestID    string                          `json:"reqId,omitempty"`
-	NewSize            float64                         `json:"newSz,omitempty,string"`
-	NewPrice           float64                         `json:"newPx,omitempty,string"`
-	NewPriceUSD        float64                         `json:"newPxUsd,omitempty,string"`
-	NewPriceVolatility float64                         `json:"newPxVol,omitempty,string"`
+	NewSize            types.Number                    `json:"newSz,omitempty"`
+	NewPrice           types.Number                    `json:"newPx,omitempty"`
+	NewPriceUSD        types.Number                    `json:"newPxUsd,omitempty"`
+	NewPriceVolatility types.Number                    `json:"newPxVol,omitempty"`
 	PriceAmendType     string                          `json:"pxAmendType,omitempty"`
 	AttachAlgoOrders   []AmendAttachedAlgoOrderRequest `json:"attachAlgoOrds,omitempty"`
 	RPITakerAccess     bool                            `json:"rpiTakerAccess,omitempty"`
@@ -57,22 +57,22 @@ type AmendOrderRequest struct {
 // AmendAttachedAlgoOrderRequest holds the new values of an attached
 // take-profit, stop-loss or trailing stop order
 type AmendAttachedAlgoOrderRequest struct {
-	AttachAlgoID                  string  `json:"attachAlgoId,omitempty"`
-	AttachAlgoClientOrderID       string  `json:"attachAlgoClOrdId,omitempty"`
-	NewTakeProfitTriggerPrice     float64 `json:"newTpTriggerPx,omitempty,string"`
-	NewTakeProfitTriggerRatio     float64 `json:"newTpTriggerRatio,omitempty,string"`
-	NewTakeProfitOrderPrice       float64 `json:"newTpOrdPx,omitempty,string"`
-	NewTakeProfitOrderKind        string  `json:"newTpOrdKind,omitempty"`
-	NewStopLossTriggerPrice       float64 `json:"newSlTriggerPx,omitempty,string"`
-	NewStopLossTriggerRatio       float64 `json:"newSlTriggerRatio,omitempty,string"`
-	NewStopLossOrderPrice         float64 `json:"newSlOrdPx,omitempty,string"`
-	NewTakeProfitTriggerPriceType string  `json:"newTpTriggerPxType,omitempty"`
-	NewStopLossTriggerPriceType   string  `json:"newSlTriggerPxType,omitempty"`
-	NewSize                       float64 `json:"sz,omitempty,string"`
-	AmendPriceOnTriggerType       string  `json:"amendPxOnTriggerType,omitempty"`
-	NewCallbackRatio              float64 `json:"newCallbackRatio,omitempty,string"`
-	NewCallbackSpread             float64 `json:"newCallbackSpread,omitempty,string"`
-	NewActivePrice                float64 `json:"newActivePx,omitempty,string"`
+	AttachAlgoID                  string       `json:"attachAlgoId,omitempty"`
+	AttachAlgoClientOrderID       string       `json:"attachAlgoClOrdId,omitempty"`
+	NewTakeProfitTriggerPrice     types.Number `json:"newTpTriggerPx,omitempty"`
+	NewTakeProfitTriggerRatio     types.Number `json:"newTpTriggerRatio,omitempty"`
+	NewTakeProfitOrderPrice       types.Number `json:"newTpOrdPx,omitempty"`
+	NewTakeProfitOrderKind        string       `json:"newTpOrdKind,omitempty"`
+	NewStopLossTriggerPrice       types.Number `json:"newSlTriggerPx,omitempty"`
+	NewStopLossTriggerRatio       types.Number `json:"newSlTriggerRatio,omitempty"`
+	NewStopLossOrderPrice         types.Number `json:"newSlOrdPx,omitempty"`
+	NewTakeProfitTriggerPriceType string       `json:"newTpTriggerPxType,omitempty"`
+	NewStopLossTriggerPriceType   string       `json:"newSlTriggerPxType,omitempty"`
+	NewSize                       types.Number `json:"sz,omitempty"`
+	AmendPriceOnTriggerType       string       `json:"amendPxOnTriggerType,omitempty"`
+	NewCallbackRatio              types.Number `json:"newCallbackRatio,omitempty"`
+	NewCallbackSpread             types.Number `json:"newCallbackSpread,omitempty"`
+	NewActivePrice                types.Number `json:"newActivePx,omitempty"`
 }
 
 // ClosePositionsRequest holds the parameters to close a position
@@ -419,8 +419,8 @@ type OrderPreCheckRequest struct {
 	Side             string                   `json:"side"`
 	PositionSide     string                   `json:"posSide,omitempty"`
 	OrderType        string                   `json:"ordType"`
-	Size             float64                  `json:"sz,string"`
-	Price            float64                  `json:"px,omitempty,string"`
+	Size             types.Number             `json:"sz"`
+	Price            types.Number             `json:"px,omitempty"`
 	Outcome          string                   `json:"outcome,omitempty"`
 	ReduceOnly       bool                     `json:"reduceOnly,omitempty"`
 	TargetCurrency   string                   `json:"tgtCcy,omitempty"` // base_ccy or quote_ccy

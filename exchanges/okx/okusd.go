@@ -37,10 +37,10 @@ func (e *Exchange) GetOKUSDLimits(ctx context.Context) (*OKUSDLimitsResponse, er
 // SubscribeOKUSD subscribes USDT from the funding account for OKUSD at 1:1; resubmitting a client order ID returns the
 // original order without subscribing again
 func (e *Exchange) SubscribeOKUSD(ctx context.Context, arg *OKUSDSubscribeRequest) (*OKUSDSubscribeResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
-	if err := validateOKUSDTransaction(arg.Amount, arg.ClientOrderID); err != nil {
+	if err := validateOKUSDTransaction(arg.Amount.Float64(), arg.ClientOrderID); err != nil {
 		return nil, err
 	}
 	var resp *OKUSDSubscribeResponse
@@ -53,10 +53,10 @@ func (e *Exchange) SubscribeOKUSD(ctx context.Context, arg *OKUSDSubscribeReques
 // RedeemOKUSD redeems OKUSD from the funding account for USDT by fast or standard redemption; resubmitting a client
 // order ID returns the original order without redeeming again
 func (e *Exchange) RedeemOKUSD(ctx context.Context, arg *OKUSDRedeemRequest) (*OKUSDRedeemResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
-	if err := validateOKUSDTransaction(arg.Amount, arg.ClientOrderID); err != nil {
+	if err := validateOKUSDTransaction(arg.Amount.Float64(), arg.ClientOrderID); err != nil {
 		return nil, err
 	}
 	switch arg.RedeemType {
@@ -84,8 +84,8 @@ func (e *Exchange) GetOKUSDAccount(ctx context.Context) (*OKUSDAccountResponse, 
 
 // GetOKUSDSubscriptionHistory returns the account's OKUSD subscriptions, newest first
 func (e *Exchange) GetOKUSDSubscriptionHistory(ctx context.Context, arg *OKUSDHistoryRequest) ([]OKUSDSubscriptionHistoryResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	params, err := okusdHistoryValues(arg.Limit, arg.Begin, arg.End)
 	if err != nil {
@@ -101,8 +101,8 @@ func (e *Exchange) GetOKUSDSubscriptionHistory(ctx context.Context, arg *OKUSDHi
 // GetOKUSDRedemptionHistory returns the account's OKUSD redemptions, newest first; OKX returns standard redemptions
 // when no type is set
 func (e *Exchange) GetOKUSDRedemptionHistory(ctx context.Context, arg *OKUSDRedemptionHistoryRequest) ([]OKUSDRedemptionHistoryResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	params, err := okusdHistoryValues(arg.Limit, arg.Begin, arg.End)
 	if err != nil {
@@ -120,8 +120,8 @@ func (e *Exchange) GetOKUSDRedemptionHistory(ctx context.Context, arg *OKUSDRede
 
 // GetOKUSDRewardsHistory returns the account's daily OKUSD yield distributions, newest first
 func (e *Exchange) GetOKUSDRewardsHistory(ctx context.Context, arg *OKUSDHistoryRequest) ([]OKUSDRewardsHistoryResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	params, err := okusdHistoryValues(arg.Limit, arg.Begin, arg.End)
 	if err != nil {
@@ -136,8 +136,8 @@ func (e *Exchange) GetOKUSDRewardsHistory(ctx context.Context, arg *OKUSDHistory
 
 // GetOKUSDAPRHistory returns OKUSD's APR snapshots, newest first
 func (e *Exchange) GetOKUSDAPRHistory(ctx context.Context, arg *OKUSDHistoryRequest) ([]OKUSDAPRHistoryResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	params, err := okusdHistoryValues(arg.Limit, arg.Begin, arg.End)
 	if err != nil {

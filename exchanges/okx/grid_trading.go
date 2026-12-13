@@ -33,8 +33,8 @@ const maxStopGridAlgoOrders = 10
 
 // PlaceGridAlgoOrder places a spot or contract grid algo order
 func (e *Exchange) PlaceGridAlgoOrder(ctx context.Context, arg *PlaceGridAlgoOrderRequest) (*TradingBotOrderResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.InstrumentID == "" {
 		return nil, errMissingInstrumentID
@@ -83,8 +83,8 @@ func (e *Exchange) PlaceGridAlgoOrder(ctx context.Context, arg *PlaceGridAlgoOrd
 // AmendGridAlgoOrderBasicParameters amends a grid algo order's price range and grid quantity. When OKX rejects the
 // amendment for a too small or too large investment the response carries the top up required alongside the error
 func (e *Exchange) AmendGridAlgoOrderBasicParameters(ctx context.Context, arg *AmendGridAlgoOrderBasicParametersRequest) (*AmendGridAlgoOrderBasicParametersResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.AlgoID == "" {
 		return nil, errAlgoIDRequired
@@ -105,8 +105,8 @@ func (e *Exchange) AmendGridAlgoOrderBasicParameters(ctx context.Context, arg *A
 // AmendGridAlgoOrder amends a grid algo order's take profit and stop loss settings, top up amount or trigger
 // parameters
 func (e *Exchange) AmendGridAlgoOrder(ctx context.Context, arg *AmendGridAlgoOrderRequest) (*TradingBotOrderResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.AlgoID == "" {
 		return nil, errAlgoIDRequired
@@ -162,8 +162,8 @@ func (e *Exchange) StopGridAlgoOrder(ctx context.Context, args []StopGridAlgoOrd
 
 // ClosePositionForContractGrid closes a contract grid's position when its stop type keeps positions
 func (e *Exchange) ClosePositionForContractGrid(ctx context.Context, arg *ClosePositionForContractGridRequest) (*ContractGridCloseOrderResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.AlgoID == "" {
 		return nil, errAlgoIDRequired
@@ -182,8 +182,8 @@ func (e *Exchange) ClosePositionForContractGrid(ctx context.Context, arg *CloseP
 
 // CancelClosePositionOrderForContractGrid cancels a contract grid's close position order
 func (e *Exchange) CancelClosePositionOrderForContractGrid(ctx context.Context, arg *CancelClosePositionOrderRequest) (*ContractGridCloseOrderResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.AlgoID == "" {
 		return nil, errAlgoIDRequired
@@ -197,8 +197,8 @@ func (e *Exchange) CancelClosePositionOrderForContractGrid(ctx context.Context, 
 
 // InstantTriggerGridAlgoOrder triggers a grid algo order that is waiting for its trigger condition
 func (e *Exchange) InstantTriggerGridAlgoOrder(ctx context.Context, arg *InstantTriggerGridAlgoOrderRequest) (*InstantTriggerGridAlgoOrderResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.AlgoID == "" {
 		return nil, errAlgoIDRequired
@@ -229,8 +229,8 @@ func (e *Exchange) GetGridAlgoOrderHistory(ctx context.Context, arg *GridAlgoOrd
 
 // gridAlgoOrderListParams validates a grid algo order list request and returns its query parameters
 func gridAlgoOrderListParams(arg *GridAlgoOrderListRequest) (url.Values, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.AlgoOrderType == "" {
 		return nil, errInvalidAlgoOrderType
@@ -270,8 +270,8 @@ func (e *Exchange) GetGridAlgoOrderDetails(ctx context.Context, arg *GridAlgoOrd
 
 // GetGridAlgoSubOrders retrieves a grid algo order's live or filled sub orders
 func (e *Exchange) GetGridAlgoSubOrders(ctx context.Context, arg *GridAlgoSubOrdersRequest) ([]GridSubOrderResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.AlgoOrderType == "" {
 		return nil, errInvalidAlgoOrderType
@@ -314,8 +314,8 @@ func (e *Exchange) GetGridAlgoOrderPositions(ctx context.Context, arg *GridAlgoO
 
 // gridAlgoOrderParams validates a grid algo order identifier and returns its query parameters
 func gridAlgoOrderParams(arg *GridAlgoOrderRequest) (url.Values, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.AlgoOrderType == "" {
 		return nil, errInvalidAlgoOrderType
@@ -340,8 +340,8 @@ func (e *Exchange) SpotGridWithdrawProfit(ctx context.Context, algoID string) (*
 
 // ComputeGridMarginBalance computes the margin balance a contract grid can add or reduce
 func (e *Exchange) ComputeGridMarginBalance(ctx context.Context, arg *ComputeGridMarginBalanceRequest) (*ComputeGridMarginBalanceResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.AlgoID == "" {
 		return nil, errAlgoIDRequired
@@ -355,8 +355,8 @@ func (e *Exchange) ComputeGridMarginBalance(ctx context.Context, arg *ComputeGri
 
 // AdjustGridMarginBalance adds or reduces a contract grid's margin balance
 func (e *Exchange) AdjustGridMarginBalance(ctx context.Context, arg *AdjustGridMarginBalanceRequest) (*AdjustGridMarginBalanceResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.AlgoID == "" {
 		return nil, errAlgoIDRequired
@@ -373,8 +373,8 @@ func (e *Exchange) AdjustGridMarginBalance(ctx context.Context, arg *AdjustGridM
 
 // AddGridInvestment adds investment to a grid algo order
 func (e *Exchange) AddGridInvestment(ctx context.Context, arg *AddGridInvestmentRequest) (*TradingBotAlgoIDResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.AlgoID == "" {
 		return nil, errAlgoIDRequired
@@ -388,8 +388,8 @@ func (e *Exchange) AddGridInvestment(ctx context.Context, arg *AddGridInvestment
 
 // GetGridAIParameter retrieves the grid parameters OKX's AI suggests for an instrument
 func (e *Exchange) GetGridAIParameter(ctx context.Context, arg *GridAIParameterRequest) ([]GridAIParameterResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.AlgoOrderType == "" {
 		return nil, errInvalidAlgoOrderType
@@ -415,8 +415,8 @@ func (e *Exchange) GetGridAIParameter(ctx context.Context, arg *GridAIParameterR
 
 // ComputeMinInvestment computes a grid's minimum investment
 func (e *Exchange) ComputeMinInvestment(ctx context.Context, arg *ComputeMinInvestmentRequest) (*ComputeMinInvestmentResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.InstrumentID == "" {
 		return nil, errMissingInstrumentID
@@ -458,8 +458,8 @@ func (e *Exchange) ComputeMinInvestment(ctx context.Context, arg *ComputeMinInve
 
 // RSIBackTesting back tests a relative strength index (RSI) trigger, returning how often it would have fired
 func (e *Exchange) RSIBackTesting(ctx context.Context, arg *RSIBackTestingRequest) (*RSIBackTestingResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.InstrumentID == "" {
 		return nil, errMissingInstrumentID
@@ -490,8 +490,8 @@ func (e *Exchange) RSIBackTesting(ctx context.Context, arg *RSIBackTestingReques
 
 // GetMaxGridQuantity retrieves the maximum grid quantity for a price range; the minimum is always 2
 func (e *Exchange) GetMaxGridQuantity(ctx context.Context, arg *MaxGridQuantityRequest) (*MaxGridQuantityResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.InstrumentID == "" {
 		return nil, errMissingInstrumentID
@@ -526,8 +526,8 @@ func (e *Exchange) GetMaxGridQuantity(ctx context.Context, arg *MaxGridQuantityR
 
 // CopyGridAlgoOrder places a grid algo order copying a lead trader's grid algo order
 func (e *Exchange) CopyGridAlgoOrder(ctx context.Context, arg *CopyGridAlgoOrderRequest) (*TradingBotOrderResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.InstrumentID == "" {
 		return nil, errMissingInstrumentID

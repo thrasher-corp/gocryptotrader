@@ -46,8 +46,8 @@ func (e *Exchange) GetStableRewardsBalance(ctx context.Context, ccy currency.Cod
 
 // GetStableRewardsAPYHistory returns a stablecoin's daily APY at the account's VIP level
 func (e *Exchange) GetStableRewardsAPYHistory(ctx context.Context, arg *StableRewardsAPYHistoryRequest) ([]APYHistoryResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.Currency.IsEmpty() {
 		return nil, currency.ErrCurrencyCodeEmpty

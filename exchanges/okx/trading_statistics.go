@@ -36,8 +36,8 @@ func (e *Exchange) GetContractOpenInterestHistory(ctx context.Context, arg *Cont
 
 // GetTakerVolume retrieves a currency's taker sell and buy volumes
 func (e *Exchange) GetTakerVolume(ctx context.Context, arg *TakerVolumeRequest) ([]TakerVolumeResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.InstrumentType == "" {
 		return nil, errInvalidInstrumentType
@@ -53,8 +53,8 @@ func (e *Exchange) GetTakerVolume(ctx context.Context, arg *TakerVolumeRequest) 
 
 // GetContractTakerVolume retrieves a futures or perpetual swap contract's taker sell and buy volumes
 func (e *Exchange) GetContractTakerVolume(ctx context.Context, arg *ContractTakerVolumeRequest) ([]TakerVolumeResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	params, err := contractStatisticsParams(&ContractStatisticsRequest{InstrumentID: arg.InstrumentID, Period: arg.Period, Begin: arg.Begin, End: arg.End, Limit: arg.Limit})
 	if err != nil {
@@ -69,8 +69,8 @@ func (e *Exchange) GetContractTakerVolume(ctx context.Context, arg *ContractTake
 
 // GetMarginLendingRatio retrieves the ratio of a currency's cumulative margin loans of quote currency to base currency
 func (e *Exchange) GetMarginLendingRatio(ctx context.Context, arg *CurrencyStatisticsRequest) ([]MarginLendingRatioResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	params, err := currencyStatisticsParams(arg.Currency, arg.Begin, arg.End, arg.Period)
 	if err != nil {
@@ -109,8 +109,8 @@ func (e *Exchange) getContractLongShortRatio(ctx context.Context, path string, e
 // GetLongShortRatio retrieves the ratio of users with net long to net short expiry futures and perpetual swap positions
 // of a currency
 func (e *Exchange) GetLongShortRatio(ctx context.Context, arg *CurrencyStatisticsRequest) ([]LongShortRatioResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	params, err := currencyStatisticsParams(arg.Currency, arg.Begin, arg.End, arg.Period)
 	if err != nil {
@@ -123,8 +123,8 @@ func (e *Exchange) GetLongShortRatio(ctx context.Context, arg *CurrencyStatistic
 // GetContractsOpenInterestAndVolume retrieves a currency's expiry futures and perpetual swap open interest and trading
 // volume, in USD
 func (e *Exchange) GetContractsOpenInterestAndVolume(ctx context.Context, arg *CurrencyStatisticsRequest) ([]OpenInterestVolumeResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	params, err := currencyStatisticsParams(arg.Currency, arg.Begin, arg.End, arg.Period)
 	if err != nil {
@@ -168,8 +168,8 @@ func (e *Exchange) GetOpenInterestAndVolumeExpiry(ctx context.Context, arg *Opti
 // GetOpenInterestAndVolumeStrike retrieves a currency's call and put open interest and trading volume of each strike
 // of an option expiry
 func (e *Exchange) GetOpenInterestAndVolumeStrike(ctx context.Context, arg *OpenInterestVolumeStrikeRequest) ([]OpenInterestVolumeStrikeResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.ExpiryTime.IsZero() {
 		return nil, errMissingExpiryTimeParameter
@@ -195,8 +195,8 @@ func (e *Exchange) GetTakerFlow(ctx context.Context, arg *OptionStatisticsReques
 }
 
 func contractStatisticsParams(arg *ContractStatisticsRequest) (url.Values, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.InstrumentID == "" {
 		return nil, errMissingInstrumentID
@@ -233,8 +233,8 @@ func currencyStatisticsParams(ccy currency.Code, begin, end time.Time, period kl
 }
 
 func optionStatisticsParams(arg *OptionStatisticsRequest) (url.Values, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.Currency.IsEmpty() {
 		return nil, currency.ErrCurrencyCodeEmpty

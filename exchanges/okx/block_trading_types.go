@@ -31,9 +31,9 @@ type CreateRequestForQuoteLeg struct {
 	InstrumentID string        `json:"instId"`
 	TradeMode    string        `json:"tdMode,omitempty"`
 	Currency     currency.Code `json:"ccy,omitzero"`
-	Size         float64       `json:"sz,string"`
+	Size         types.Number  `json:"sz"`
 	// LimitPrice executes the RFQ automatically against a quote at that price or better; set it on every leg or on none
-	LimitPrice         float64       `json:"lmtPx,string,omitempty"`
+	LimitPrice         types.Number  `json:"lmtPx,omitempty"`
 	Side               string        `json:"side"`
 	PositionSide       string        `json:"posSide,omitempty"`
 	TargetCurrency     string        `json:"tgtCcy,omitempty"` // base_ccy or quote_ccy, the unit of Size
@@ -49,7 +49,7 @@ type CreateRequestForQuoteAccountAllocation struct {
 // CreateRequestForQuoteAllocationLeg holds one leg of an account allocation of an RFQ to create
 type CreateRequestForQuoteAllocationLeg struct {
 	InstrumentID string        `json:"instId"`
-	Size         float64       `json:"sz,string"`
+	Size         types.Number  `json:"sz"`
 	TradeMode    string        `json:"tdMode,omitempty"`
 	Currency     currency.Code `json:"ccy,omitzero"`
 	PositionSide string        `json:"posSide,omitempty"`
@@ -142,8 +142,8 @@ type ExecuteQuoteRequest struct {
 
 // ExecuteQuoteLeg holds the execution size of one leg of a quote
 type ExecuteQuoteLeg struct {
-	InstrumentID string  `json:"instId"`
-	Size         float64 `json:"sz,string"`
+	InstrumentID string       `json:"instId"`
+	Size         types.Number `json:"sz"`
 }
 
 // ExecuteQuoteResponse holds the block trade an executed quote made
@@ -198,10 +198,10 @@ type SetQuoteProductRequest struct {
 // MakerInstrumentSetting holds a product a maker quotes and its limits; FUTURES, OPTION and SWAP take an instrument
 // family and SPOT an instrument ID
 type MakerInstrumentSetting struct {
-	InstrumentFamily string  `json:"instFamily,omitempty"`
-	InstrumentID     string  `json:"instId,omitempty"`
-	MaxBlockSize     float64 `json:"maxBlockSz,string,omitempty"`
-	MakerPriceBand   float64 `json:"makerPxBand,string,omitempty"` // in ticks from the mark price
+	InstrumentFamily string       `json:"instFamily,omitempty"`
+	InstrumentID     string       `json:"instId,omitempty"`
+	MaxBlockSize     types.Number `json:"maxBlockSz,omitempty"`
+	MakerPriceBand   types.Number `json:"makerPxBand,omitempty"` // in ticks from the mark price
 }
 
 // SetQuoteProductsResponse holds whether OKX applied the quote products
@@ -248,8 +248,8 @@ type CreateQuoteLeg struct {
 	InstrumentID       string        `json:"instId"`
 	TradeMode          string        `json:"tdMode,omitempty"`
 	Currency           currency.Code `json:"ccy,omitzero"`
-	Size               float64       `json:"sz,string"`
-	Price              float64       `json:"px,string"`
+	Size               types.Number  `json:"sz"`
+	Price              types.Number  `json:"px"`
 	Side               string        `json:"side"`
 	PositionSide       string        `json:"posSide,omitempty"`
 	TargetCurrency     string        `json:"tgtCcy,omitempty"` // base_ccy or quote_ccy, the unit of Size

@@ -108,7 +108,7 @@ type AssetValuationDetails struct {
 type FundingTransferRequest struct {
 	TransferType           string        `json:"type,omitempty"`
 	Currency               currency.Code `json:"ccy"`
-	Amount                 float64       `json:"amt,string"`
+	Amount                 types.Number  `json:"amt"`
 	RemittingAccountType   string        `json:"from"`
 	BeneficiaryAccountType string        `json:"to"`
 	SubAccountName         string        `json:"subAcct,omitempty"`
@@ -273,7 +273,7 @@ type UnlockTravelRuleDepositResponse struct {
 // WithdrawalRequest holds the parameters for Withdrawal
 type WithdrawalRequest struct {
 	Currency             currency.Code                   `json:"ccy"`
-	Amount               float64                         `json:"amt,string"`
+	Amount               types.Number                    `json:"amt"`
 	Destination          string                          `json:"dest"`
 	ToAddress            string                          `json:"toAddr"`
 	ToAddressType        string                          `json:"toAddrType,omitempty"`
@@ -382,8 +382,9 @@ type ApplyForMonthlyStatementRequest struct {
 	Month time.Month
 }
 
-// MarshalJSON sends the month as the three letter abbreviation OKX expects
-func (r *ApplyForMonthlyStatementRequest) MarshalJSON() ([]byte, error) {
+// MarshalJSON sends the month as the three letter abbreviation OKX expects. Its value receiver lets every JSON
+// backend call it for a request passed by value
+func (r ApplyForMonthlyStatementRequest) MarshalJSON() ([]byte, error) {
 	if r.Month == 0 {
 		return []byte("{}"), nil
 	}
@@ -436,7 +437,7 @@ type EstimateQuoteRequest struct {
 	BaseCurrency            currency.Code `json:"baseCcy"`
 	QuoteCurrency           currency.Code `json:"quoteCcy"`
 	Side                    string        `json:"side"`
-	RequestForQuoteSize     float64       `json:"rfqSz,string"`
+	RequestForQuoteSize     types.Number  `json:"rfqSz"`
 	RequestForQuoteCurrency currency.Code `json:"rfqSzCcy"`
 	ClientQuoteRequestID    string        `json:"clQReqId,omitempty"`
 	Tag                     string        `json:"tag,omitempty"`
@@ -466,7 +467,7 @@ type ConvertTradeRequest struct {
 	BaseCurrency         currency.Code `json:"baseCcy"`
 	QuoteCurrency        currency.Code `json:"quoteCcy"`
 	Side                 string        `json:"side"`
-	Size                 float64       `json:"sz,string"`
+	Size                 types.Number  `json:"sz"`
 	SizeCurrency         currency.Code `json:"szCcy"`
 	ClientTradeRequestID string        `json:"clTReqId,omitempty"`
 	Tag                  string        `json:"tag,omitempty"`
@@ -550,7 +551,7 @@ type FiatPaymentAccount struct {
 type CreateFiatWithdrawalOrderRequest struct {
 	PaymentAccountID string        `json:"paymentAcctId"`
 	Currency         currency.Code `json:"ccy"`
-	Amount           float64       `json:"amt,string"`
+	Amount           types.Number  `json:"amt"`
 	PaymentMethod    string        `json:"paymentMethod"`
 	ClientID         string        `json:"clientId"`
 }
@@ -625,7 +626,7 @@ type BuySellQuoteRequest struct {
 	Side                    string        `json:"side"`
 	FromCurrency            currency.Code `json:"fromCcy"`
 	ToCurrency              currency.Code `json:"toCcy"`
-	RequestForQuoteAmount   float64       `json:"rfqAmt,string"`
+	RequestForQuoteAmount   types.Number  `json:"rfqAmt"`
 	RequestForQuoteCurrency currency.Code `json:"rfqCcy"`
 }
 
@@ -652,7 +653,7 @@ type BuySellTradeRequest struct {
 	Side                    string        `json:"side"`
 	FromCurrency            currency.Code `json:"fromCcy"`
 	ToCurrency              currency.Code `json:"toCcy"`
-	RequestForQuoteAmount   float64       `json:"rfqAmt,string"`
+	RequestForQuoteAmount   types.Number  `json:"rfqAmt"`
 	RequestForQuoteCurrency currency.Code `json:"rfqCcy"`
 	PaymentMethod           string        `json:"paymentMethod"`
 	ClientOrderID           string        `json:"clOrdId"`

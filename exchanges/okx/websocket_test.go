@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -60,6 +61,9 @@ type websocketTestFrame struct {
 // logins with loginCode, acknowledges each subscription argument, or rejects it
 // with the error code reject returns, and sends the pushes push returns for
 // each subscription, and answers order operations with reply
+// omittedData is the data a websocketTestServer reply leaves out of its operation reply
+type omittedData struct{}
+
 type websocketTestServer struct {
 	loginCode string
 	reject    func(path, operation string, argument json.RawMessage) (code string)
@@ -133,7 +137,11 @@ func (s *websocketTestServer) serve(t *testing.T, w http.ResponseWriter, r *http
 		if s.reply != nil {
 			code, data = s.reply(path, req.Operation, req.Arguments)
 		}
-		reply, err := json.Marshal(map[string]any{"id": req.ID, "op": req.Operation, "code": code, "msg": "", "data": data, "inTime": "1795406820638123", "outTime": "1795406820639456"})
+		body := map[string]any{"id": req.ID, "op": req.Operation, "code": code, "msg": "", "data": data, "inTime": "1795406820638123", "outTime": "1795406820639456"}
+		if _, omitted := data.(omittedData); omitted {
+			delete(body, "data")
+		}
+		reply, err := json.Marshal(body)
 		if err != nil {
 			return err
 		}
@@ -860,34 +868,160 @@ func TestSendWebsocketRequest(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		code   string
+		data   any
 		expErr error
 		rows   int
+		seeded bool
 	}{
 		{name: "success", code: "0", rows: 1},
 		{name: "operation failed", code: "1", expErr: errOperationFailed, rows: 1},
 		{name: "partial success", code: "2", expErr: errPartialSuccess, rows: 1},
-		{name: "rejected", code: "60013", rows: 0},
+		{name: "rejected", code: "60013", rows: 1},
+		{name: "success with null data", code: "0", data: json.RawMessage("null")},
+		{name: "success with null data into a populated list", code: "0", data: json.RawMessage("null"), seeded: true},
+		{name: "success without data", code: "0", data: omittedData{}, expErr: common.ErrNoResponse},
+		{name: "failure without data", code: "1", data: omittedData{}, expErr: errOperationFailed},
+		{name: "partial success with null data", code: "2", data: json.RawMessage("null"), expErr: errPartialSuccess},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			srv := &websocketTestServer{reply: func(_, _ string, _ json.RawMessage) (string, any) {
-				return tc.code, []map[string]string{{"ordId": "12345", "sCode": "51008", "sMsg": "Order failed"}}
+				return tc.code, cmp.Or[any](tc.data, []map[string]string{{"ordId": "12345", "sCode": "51008", "sMsg": "Order failed"}})
 			}}
 			ex := newWebsocketTestExchange(t, srv, true, nil)
 			var resp []*OrderActionResponse
+			if tc.seeded {
+				resp = []*OrderActionResponse{{OrderID: "12345"}}
+			}
 			err := ex.sendWebsocketRequest(t.Context(), privateConnection, placeOrderEPL, "order", []PlaceOrderRequest{}, &resp)
 			switch {
 			case tc.expErr != nil:
 				require.ErrorIs(t, err, tc.expErr, "sendWebsocketRequest must return the reply's outcome")
-				assert.ErrorContains(t, err, "Order failed", "a failed row should report its message")
+				if tc.rows != 0 {
+					assert.ErrorContains(t, err, "Order failed", "a failed row should report its message")
+				}
 			case tc.code != "0":
 				require.ErrorContains(t, err, tc.code, "sendWebsocketRequest must report the reply's code")
 			default:
 				require.NoError(t, err, "sendWebsocketRequest must not error")
 			}
-			assert.Len(t, resp, 1, "the reply's rows should decode whatever its code")
+			assert.Len(t, resp, tc.rows, "the reply's rows should decode whatever its code")
 		})
 	}
+
+	t.Run("an object result", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name      string
+			data      any
+			exp       *OrderActionResponse
+			err       error
+			decodeErr bool
+		}{
+			{name: "null", data: json.RawMessage("null"), err: common.ErrNoResponse},
+			{name: "missing", data: omittedData{}, err: common.ErrNoResponse},
+			{name: "decoded", data: map[string]string{"ordId": "12345", "sCode": "0"}, exp: &OrderActionResponse{OrderID: "12345"}},
+			{name: "undecodable", data: "12345", decodeErr: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				srv := &websocketTestServer{reply: func(_, _ string, _ json.RawMessage) (string, any) { return "0", tc.data }}
+				ex := newWebsocketTestExchange(t, srv, true, nil)
+				var resp *OrderActionResponse
+				err := ex.sendWebsocketRequest(t.Context(), privateConnection, placeOrderEPL, "order", []PlaceOrderRequest{}, &resp)
+				if tc.decodeErr {
+					data, marshalErr := json.Marshal(tc.data)
+					require.NoError(t, marshalErr, "the reply's data must marshal")
+					decodeErr := json.Unmarshal(data, new(*OrderActionResponse))
+					require.Error(t, decodeErr, "the reply's data must not decode into an order action")
+					assert.EqualError(t, err, decodeErr.Error(), "sendWebsocketRequest should return the data's decoding error")
+					return
+				}
+				require.ErrorIs(t, err, tc.err, "sendWebsocketRequest must report an object result's reply without data")
+				assert.Equal(t, tc.exp, resp, "sendWebsocketRequest should decode an object result")
+			})
+		}
+	})
+
+	t.Run("no result", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name string
+			code string
+			data any
+			err  error
+		}{
+			{name: "success with data", code: "0"},
+			{name: "success without data", code: "0", data: omittedData{}},
+			{name: "operation failed", code: "1", err: errOperationFailed},
+			{name: "partial success", code: "2", err: errPartialSuccess},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				srv := &websocketTestServer{reply: func(_, _ string, _ json.RawMessage) (string, any) {
+					return tc.code, cmp.Or[any](tc.data, []map[string]string{{"ordId": "12345", "sCode": "51008", "sMsg": "Order failed"}})
+				}}
+				ex := newWebsocketTestExchange(t, srv, true, nil)
+				err := ex.sendWebsocketRequest(t.Context(), privateConnection, placeOrderEPL, "order", []PlaceOrderRequest{}, nil)
+				assert.ErrorIs(t, err, tc.err, "a request wanting no result should only report the reply's outcome")
+			})
+		}
+	})
+
+	t.Run("refuses a non-finite number without sending it", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name  string
+			price float64
+		}{
+			{"NaN", math.NaN()},
+			{"positive infinity", math.Inf(1)},
+			{"negative infinity", math.Inf(-1)},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				srv := &websocketTestServer{reply: websocketOperationReply("0", []map[string]string{{"ordId": "12345", "sCode": "0"}})}
+				ex := newWebsocketTestExchange(t, srv, true, nil)
+				var resp []*OrderActionResponse
+				err := ex.sendWebsocketRequest(t.Context(), privateConnection, placeOrderEPL, "order", []PlaceOrderRequest{{InstrumentIDCode: 1, Size: 1, Price: types.Number(tc.price)}}, &resp)
+				require.ErrorIs(t, err, types.ErrNonFiniteNumber, "sendWebsocketRequest must refuse a payload holding a non-finite number")
+				assert.Empty(t, srv.requests("order"), "a refused operation should not be sent")
+			})
+		}
+	})
+
+	t.Run("a typed nil result", func(t *testing.T) {
+		t.Parallel()
+		rows := []map[string]string{{"ordId": "12345", "sCode": "0"}}
+		for _, tc := range []struct {
+			name string
+			code string
+			data any
+			err  error
+		}{
+			{name: "success with data", code: "0", data: rows},
+			{name: "success without data", code: "0", data: omittedData{}, err: common.ErrNoResponse},
+			{name: "operation failed without data", code: "1", data: omittedData{}, err: errOperationFailed},
+			{name: "partial success without data", code: "2", data: omittedData{}, err: errPartialSuccess},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				srv := &websocketTestServer{reply: func(_, _ string, _ json.RawMessage) (string, any) { return tc.code, tc.data }}
+				ex := newWebsocketTestExchange(t, srv, true, nil)
+				var result *[]*OrderActionResponse
+				err := ex.sendWebsocketRequest(t.Context(), privateConnection, placeOrderEPL, "order", []PlaceOrderRequest{}, result)
+				if tc.err != nil {
+					assert.ErrorIs(t, err, tc.err, "a typed nil result should report the reply's outcome")
+					return
+				}
+				data, marshalErr := json.Marshal(tc.data)
+				require.NoError(t, marshalErr, "the reply's data must marshal")
+				decodeErr := json.Unmarshal(data, result)
+				require.Error(t, decodeErr, "the reply's data must not decode into a typed nil result")
+				assert.EqualError(t, err, decodeErr.Error(), "sendWebsocketRequest should return the decoder's error for a typed nil result")
+			})
+		}
+	})
 }
 
 type mockHasError struct {
@@ -903,6 +1037,15 @@ func TestParseWebsocketResponseErrors(t *testing.T) {
 
 	require.Panics(t, func() { _ = parseWebsocketResponseErrors(123, nil) }, "result must be a pointer")
 	require.Panics(t, func() { _ = parseWebsocketResponseErrors(&mockHasError{}, nil) }, "result must be a slice")
+
+	t.Run("no result", func(t *testing.T) {
+		t.Parallel()
+		require.ErrorIs(t, parseWebsocketResponseErrors(nil, errOperationFailed), errOperationFailed, "a request wanting no result must keep the reply's error")
+	})
+	t.Run("typed nil result", func(t *testing.T) {
+		t.Parallel()
+		require.ErrorIs(t, parseWebsocketResponseErrors((*[]*mockHasError)(nil), errOperationFailed), errOperationFailed, "a typed nil result must keep the reply's error")
+	})
 
 	var emptySlice []*mockHasError
 	require.NoError(t, parseWebsocketResponseErrors(&emptySlice, nil), "an empty reply without an error must not error")
@@ -982,6 +1125,24 @@ func (c *subscriptionRecorderConnection) Requests() []WebsocketSubscriptionReque
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return slices.Clone(c.requests)
+}
+
+// resubscribed returns a condition holding once conn has recorded one recovery's unsubscribe and subscribe requests and
+// holds each of subs again, tracked by the manager: the subscribe request is recorded before the subscriptions are
+// tracked, their relayed books refreshed and the connection given them, and a push meanwhile meets the recovery midway
+func resubscribed(ex *Exchange, conn *subscriptionRecorderConnection, subs ...*subscription.Subscription) func() bool {
+	return func() bool {
+		if len(conn.Requests()) != 2 {
+			return false
+		}
+		tracked, held := ex.trackedSubscriptions(), conn.Subscriptions().List()
+		for _, s := range subs {
+			if !tracked[s] || !slices.Contains(held, s) {
+				return false
+			}
+		}
+		return true
+	}
 }
 
 // acknowledgeArguments returns OKX's replies acknowledging each argument of a
@@ -3122,6 +3283,32 @@ func TestWebsocketHandleData(t *testing.T) {
 		require.Len(t, response.Data, 1, "funding push must contain one rate")
 		assert.Equal(t, "BTC-USDT-SWAP", response.Argument.InstrumentID.String(), "routing metadata should remain available")
 		assert.Equal(t, 0.0001, response.Data[0].FundingRate.Float64(), "funding rate should decode into its numeric type")
+	})
+
+	t.Run("event contract market without an upper bound", func(t *testing.T) {
+		t.Parallel()
+		ex := new(Exchange)
+		require.NoError(t, testexch.Setup(ex), "Setup must not error")
+		push := `{"arg":{"channel":"event-contract-markets","instType":"EVENTS"},"data":[{"capStrike":"INF","disputed":false,"eventId":"BTC-BETWEEN-DAILY-261129-1600","expTime":"1795939200000","fixTime":"","floorStrike":"66000","hitDir":"","instId":"BTC-BETWEEN-DAILY-261129-1600-66000-INF","listTime":"1795247974000","outcome":"0","seriesId":"BTC-BETWEEN-DAILY","settleValue":"","state":"live"}]}`
+		require.NoError(t, ex.wsHandleData(t.Context(), nil, []byte(push)), "the event contract market push must decode through its channel type")
+		require.Len(t, ex.Websocket.DataHandler.C, 1, "one event contract market push must be relayed")
+		exp := &WebsocketEventContractMarketsPush{
+			Argument: SubscriptionArgument{Channel: "event-contract-markets", InstrumentType: "EVENTS"},
+			Data: []WebsocketEventContractMarket{
+				{
+					SeriesID:     "BTC-BETWEEN-DAILY",
+					EventID:      "BTC-BETWEEN-DAILY-261129-1600",
+					InstrumentID: currency.NewPairWithDelimiter("BTC", "BETWEEN-DAILY-261129-1600-66000-INF", "-"),
+					ListTime:     types.Time(time.UnixMilli(1795247974000)),
+					ExpiryTime:   types.Time(time.UnixMilli(1795939200000)),
+					State:        "live",
+					Outcome:      "0",
+					FloorStrike:  66000,
+					CapStrike:    EventContractCapStrike(math.Inf(1)),
+				},
+			},
+		}
+		assert.Equal(t, exp, (<-ex.Websocket.DataHandler.C).Data, "the push should relay OKX's INF as a market without an upper bound")
 	})
 
 	t.Run("routes a reply to its request", func(t *testing.T) {

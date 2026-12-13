@@ -17,7 +17,6 @@ import (
 )
 
 var (
-	errIndexComponentNotFound               = errors.New("unable to fetch index components")
 	errIndexRequired                        = errors.New("index is required")
 	errLimitValueExceedsMaxOf100            = errors.New("limit value exceeds the maximum value 100")
 	errInvalidTradeMode                     = errors.New("unacceptable required argument, trade mode")
@@ -36,8 +35,8 @@ const (
 
 // GetInstruments retrieves a list of instruments with open contracts
 func (e *Exchange) GetInstruments(ctx context.Context, arg *InstrumentsRequest) ([]InstrumentResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.InstrumentType == "" {
 		return nil, errInvalidInstrumentType
@@ -74,8 +73,8 @@ func (e *Exchange) GetInstruments(ctx context.Context, arg *InstrumentsRequest) 
 
 // GetEventContractSeries retrieves the prediction market series, or one series
 func (e *Exchange) GetEventContractSeries(ctx context.Context, arg *EventContractSeriesRequest) ([]EventContractSeriesResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	params := url.Values{}
 	if arg.SeriesID != "" {
@@ -87,8 +86,8 @@ func (e *Exchange) GetEventContractSeries(ctx context.Context, arg *EventContrac
 
 // GetEventContractEvents retrieves a prediction market series' events, expired ones included, newest expiry first
 func (e *Exchange) GetEventContractEvents(ctx context.Context, arg *EventContractEventsRequest) ([]EventContractEventResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.SeriesID == "" {
 		return nil, errSeriesIDRequired
@@ -114,8 +113,8 @@ func (e *Exchange) GetEventContractEvents(ctx context.Context, arg *EventContrac
 
 // GetCorporateActions retrieves the corporate action events of the stocks underlying OKX instruments
 func (e *Exchange) GetCorporateActions(ctx context.Context, arg *CorporateActionsRequest) (*CorporateActionsResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.Ticker != "" && arg.InstrumentID != "" {
 		return nil, errTickerAndInstrumentIDExclusive
@@ -142,8 +141,8 @@ func (e *Exchange) GetCorporateActions(ctx context.Context, arg *CorporateAction
 
 // GetEventContractMarkets retrieves the markets of a prediction market series' events, newest expiry first
 func (e *Exchange) GetEventContractMarkets(ctx context.Context, arg *EventContractMarketsRequest) ([]EventContractMarketResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.SeriesID == "" {
 		return nil, errSeriesIDRequired
@@ -184,8 +183,8 @@ func (e *Exchange) GetEstimatedDeliveryPrice(ctx context.Context, instrumentID s
 
 // GetDeliveryHistory retrieves the futures deliveries and option exercises of the last 3 months
 func (e *Exchange) GetDeliveryHistory(ctx context.Context, arg *DeliveryHistoryRequest) ([]DeliveryHistoryResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.InstrumentType == "" {
 		return nil, errInvalidInstrumentType
@@ -224,8 +223,8 @@ func (e *Exchange) GetEstimatedSettlementPrice(ctx context.Context, instrumentID
 
 // GetFuturesSettlementHistory retrieves an instrument family's futures settlements of the last 3 months
 func (e *Exchange) GetFuturesSettlementHistory(ctx context.Context, arg *FuturesSettlementHistoryRequest) ([]FuturesSettlementHistoryResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.InstrumentFamily == "" {
 		return nil, errInstrumentFamilyRequired
@@ -258,8 +257,8 @@ func (e *Exchange) GetFundingRate(ctx context.Context, instrumentID string) ([]F
 // GetFundingRateHistory retrieves a perpetual swap's or X-Perps futures contract's funding rates of the last 3 months.
 // OKX excludes funding times equal to either bound
 func (e *Exchange) GetFundingRateHistory(ctx context.Context, arg *FundingRateHistoryRequest) ([]FundingRateResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.InstrumentID == "" {
 		return nil, errMissingInstrumentID
@@ -280,8 +279,8 @@ func (e *Exchange) GetFundingRateHistory(ctx context.Context, arg *FundingRateHi
 // GetOpenInterestData retrieves the total open interest of contracts. An option query must name its instrument family;
 // an underlying spans several families (BTC-USD spans BTC-USD and BTC-USD_UM), so it cannot substitute for one
 func (e *Exchange) GetOpenInterestData(ctx context.Context, arg *OpenInterestRequest) ([]OpenInterestResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.InstrumentType == "" {
 		return nil, errInvalidInstrumentType
@@ -314,8 +313,8 @@ func (e *Exchange) GetLimitPrice(ctx context.Context, instrumentID string) (*Lim
 
 // GetOptionMarketData retrieves the market data of an option instrument family's options
 func (e *Exchange) GetOptionMarketData(ctx context.Context, arg *OptionMarketDataRequest) ([]OptionMarketDataResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.InstrumentFamily == "" {
 		return nil, errInstrumentFamilyRequired
@@ -332,8 +331,8 @@ func (e *Exchange) GetOptionMarketData(ctx context.Context, arg *OptionMarketDat
 // GetDiscountRateAndInterestFreeQuota retrieves the collateral discount rate tiers and interest-free quota of every
 // currency, or of one currency
 func (e *Exchange) GetDiscountRateAndInterestFreeQuota(ctx context.Context, arg *DiscountRateRequest) ([]DiscountRateResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	params := url.Values{}
 	if !arg.Currency.IsEmpty() {
@@ -352,16 +351,13 @@ func (e *Exchange) GetSystemTime(ctx context.Context) (time.Time, error) {
 	if err := e.SendHTTPRequest(ctx, exchange.RestSpot, getSystemTimeEPL, http.MethodGet, "public/time", nil, &resp, request.UnauthenticatedRequest); err != nil {
 		return time.Time{}, err
 	}
-	if resp == nil {
-		return time.Time{}, common.ErrNoResponse
-	}
 	return resp.Timestamp.Time(), nil
 }
 
 // GetMarkPrice retrieves the mark prices of an instrument type's instruments
 func (e *Exchange) GetMarkPrice(ctx context.Context, arg *MarkPriceRequest) ([]MarkPriceResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.InstrumentType == "" {
 		return nil, errInvalidInstrumentType
@@ -380,8 +376,8 @@ func (e *Exchange) GetMarkPrice(ctx context.Context, arg *MarkPriceRequest) ([]M
 
 // GetPositionTiers retrieves position tiers; the maximum leverage depends on the borrowings and maintenance margin ratio
 func (e *Exchange) GetPositionTiers(ctx context.Context, arg *PositionTiersRequest) ([]PositionTierResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.InstrumentType == "" {
 		return nil, errInvalidInstrumentType
@@ -443,8 +439,8 @@ func (e *Exchange) GetPublicUnderlyings(ctx context.Context, instrumentType stri
 
 // GetInsuranceFundInformation retrieves the security fund balance of an instrument family, or of a margin currency
 func (e *Exchange) GetInsuranceFundInformation(ctx context.Context, arg *InsuranceFundRequest) (*InsuranceFundResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.InstrumentType == "" {
 		return nil, errInvalidInstrumentType
@@ -483,8 +479,8 @@ func (e *Exchange) GetInsuranceFundInformation(ctx context.Context, arg *Insuran
 
 // CurrencyUnitConvert converts a currency amount to a number of contracts, or a number of contracts to a currency amount
 func (e *Exchange) CurrencyUnitConvert(ctx context.Context, arg *UnitConvertRequest) (*UnitConvertResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.InstrumentID == "" {
 		return nil, errMissingInstrumentID
@@ -513,8 +509,8 @@ func (e *Exchange) CurrencyUnitConvert(ctx context.Context, arg *UnitConvertRequ
 
 // GetInstrumentTickBands retrieves the tick size bands of option instrument families or event contract series
 func (e *Exchange) GetInstrumentTickBands(ctx context.Context, arg *InstrumentTickBandsRequest) ([]InstrumentTickBandResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.InstrumentType == "" {
 		return nil, errInvalidInstrumentType
@@ -530,8 +526,8 @@ func (e *Exchange) GetInstrumentTickBands(ctx context.Context, arg *InstrumentTi
 
 // GetPremiumHistory retrieves a perpetual swap's premium index history of the last 6 months
 func (e *Exchange) GetPremiumHistory(ctx context.Context, arg *PremiumHistoryRequest) ([]PremiumHistoryResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.InstrumentID == "" {
 		return nil, errMissingInstrumentID
@@ -551,8 +547,8 @@ func (e *Exchange) GetPremiumHistory(ctx context.Context, arg *PremiumHistoryReq
 
 // GetIndexTickers retrieves the index tickers of a quote currency, or of one index
 func (e *Exchange) GetIndexTickers(ctx context.Context, arg *IndexTickersRequest) ([]IndexTickerResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.InstrumentID == "" && arg.QuoteCurrency.IsEmpty() {
 		return nil, errEitherInstIDOrCcyIsRequired
@@ -589,8 +585,8 @@ func (e *Exchange) GetMarkPriceCandlesticksHistory(ctx context.Context, arg *Pri
 }
 
 func (e *Exchange) getPriceCandlesticks(ctx context.Context, path string, epl request.EndpointLimit, arg *PriceCandlesticksRequest) ([]PriceCandlestickResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	params, err := candlestickParams(arg.InstrumentID, arg.Bar, arg.After, arg.Before, arg.Limit)
 	if err != nil {
@@ -614,20 +610,14 @@ func (e *Exchange) GetIndexComponents(ctx context.Context, index string) (*Index
 	params := url.Values{}
 	params.Set("index", index)
 	var resp *IndexComponentsResponse
-	if err := e.SendHTTPRequest(ctx, exchange.RestSpot, getIndexComponentsEPL, http.MethodGet, common.EncodeURLValues("market/index-components", params), nil, &resp, request.UnauthenticatedRequest); err != nil {
-		return nil, err
-	}
-	if resp == nil {
-		return nil, errIndexComponentNotFound
-	}
-	return resp, nil
+	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, getIndexComponentsEPL, http.MethodGet, common.EncodeURLValues("market/index-components", params), nil, &resp, request.UnauthenticatedRequest)
 }
 
 // GetEconomicCalendarData retrieves the macro-economic calendar of the last 3 months; older data needs trading fee tier
 // VIP1 or above
 func (e *Exchange) GetEconomicCalendarData(ctx context.Context, arg *EconomicCalendarRequest) ([]EconomicCalendarEventResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if !arg.Before.IsZero() && !arg.After.IsZero() && arg.Before.After(arg.After) {
 		return nil, common.ErrStartAfterEnd
@@ -675,8 +665,8 @@ func historicalMarketDataRangeExceeded(module, dateAggregationType string, begin
 
 // GetHistoricalMarketData retrieves the download links of historical market data files
 func (e *Exchange) GetHistoricalMarketData(ctx context.Context, arg *HistoricalMarketDataRequest) ([]HistoricalMarketDataResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.Module == "" {
 		return nil, errModuleRequired
@@ -733,8 +723,8 @@ func (e *Exchange) GetHistoricalMarketData(ctx context.Context, arg *HistoricalM
 
 // GetMMInstrumentTypes retrieves the market maker program classifications of spot and perpetual swap instruments
 func (e *Exchange) GetMMInstrumentTypes(ctx context.Context, arg *MMInstrumentTypesRequest) ([]MMInstrumentTypeResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	params := url.Values{}
 	if arg.InstrumentType != "" {
@@ -750,8 +740,8 @@ func (e *Exchange) GetMMInstrumentTypes(ctx context.Context, arg *MMInstrumentTy
 // GetDeltaHedgeCurrencies retrieves the currencies sharing an underlying asset, which can form a delta hedge, such as
 // ETH and BETH
 func (e *Exchange) GetDeltaHedgeCurrencies(ctx context.Context, arg *DeltaHedgeCurrenciesRequest) ([]DeltaHedgeCurrencyResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	params := url.Values{}
 	if !arg.Currency.IsEmpty() {

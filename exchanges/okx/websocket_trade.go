@@ -55,8 +55,8 @@ func (w WebsocketAPI) PlaceMultipleOrders(ctx context.Context, args []PlaceOrder
 // instruments by in place of the instrument ID, and no take profit or stop
 // loss, which OKX's websocket order operation does not take
 func validateWebsocketPlace(arg *PlaceOrderRequest) error {
-	if arg == nil {
-		return fmt.Errorf("%T: %w", arg, common.ErrNilPointer)
+	if err := common.NilGuard(arg); err != nil {
+		return err
 	}
 	if err := arg.validateOrder(); err != nil {
 		return err
@@ -72,8 +72,8 @@ func validateWebsocketPlace(arg *PlaceOrderRequest) error {
 
 // CancelSingleOrder cancels an order through the private websocket connection
 func (w WebsocketAPI) CancelSingleOrder(ctx context.Context, arg *CancelOrderRequest) (*OrderActionResponse, error) {
-	if arg == nil {
-		return nil, fmt.Errorf("%T: %w", arg, common.ErrNilPointer)
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if err := validateWebsocketCancel(arg); err != nil {
 		return nil, err
@@ -120,8 +120,8 @@ func validateWebsocketCancel(arg *CancelOrderRequest) error {
 
 // AmendOrder amends an order through the private websocket connection
 func (w WebsocketAPI) AmendOrder(ctx context.Context, arg *AmendOrderRequest) (*OrderActionResponse, error) {
-	if arg == nil {
-		return nil, fmt.Errorf("%T: %w", arg, common.ErrNilPointer)
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if err := validateWebsocketAmend(arg); err != nil {
 		return nil, err
@@ -174,8 +174,8 @@ func validateWebsocketAmend(arg *AmendOrderRequest) error {
 // of an option instrument family through the private websocket connection.
 // It needs the portfolio margin mode and the MMP privilege.
 func (w WebsocketAPI) CancelAllMMPOrders(ctx context.Context, arg *MassCancelOrderRequest) error {
-	if arg == nil {
-		return fmt.Errorf("%T: %w", arg, common.ErrNilPointer)
+	if err := common.NilGuard(arg); err != nil {
+		return err
 	}
 	if arg.InstrumentType == "" {
 		return fmt.Errorf("%w, instrument type can not be empty", errInvalidInstrumentType)

@@ -978,13 +978,27 @@ func TestApplyForMonthlyStatementRequestMarshalJSON(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			body, err := json.Marshal(&ApplyForMonthlyStatementRequest{Month: tc.month})
-			if tc.err != nil {
-				assert.ErrorIs(t, err, tc.err, "MarshalJSON should reject the month")
-				return
+			req := ApplyForMonthlyStatementRequest{Month: tc.month}
+			for _, payload := range []struct {
+				name  string
+				value any
+				body  string
+			}{
+				{name: "a pointer", value: &req, body: tc.body},
+				{name: "a value", value: req, body: tc.body},
+				{name: "a map value", value: map[string]ApplyForMonthlyStatementRequest{"request": req}, body: `{"request":` + tc.body + `}`},
+			} {
+				t.Run(payload.name, func(t *testing.T) {
+					t.Parallel()
+					body, err := json.Marshal(payload.value)
+					if tc.err != nil {
+						assert.ErrorIs(t, err, tc.err, "MarshalJSON should reject the month")
+						return
+					}
+					require.NoError(t, err, "MarshalJSON must not error")
+					assert.JSONEq(t, payload.body, string(body), "MarshalJSON should send the month's abbreviation")
+				})
 			}
-			require.NoError(t, err, "MarshalJSON must not error")
-			assert.JSONEq(t, tc.body, string(body), "MarshalJSON should send the month's abbreviation")
 		})
 	}
 }

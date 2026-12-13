@@ -34,8 +34,8 @@ func (e *Exchange) GetFlexibleLoanBorrowableCurrencies(ctx context.Context) ([]F
 // GetFlexibleLoanCollateralAssets returns the funding account collateral a flexible loan holds; OKX picks the earliest
 // order when no order ID is set
 func (e *Exchange) GetFlexibleLoanCollateralAssets(ctx context.Context, arg *FlexibleLoanCollateralAssetsRequest) ([]FlexibleLoanCollateralAssetsResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	params := url.Values{}
 	if !arg.Currency.IsEmpty() {
@@ -54,8 +54,8 @@ func (e *Exchange) GetFlexibleLoanCollateralAssets(ctx context.Context, arg *Fle
 // GetFlexibleLoanMaximumLoanAmount returns the most a flexible loan can borrow of a currency, optionally with
 // supplementary collateral; OKX picks the earliest order when no order ID is set
 func (e *Exchange) GetFlexibleLoanMaximumLoanAmount(ctx context.Context, arg *FlexibleLoanMaximumLoanRequest) ([]FlexibleLoanMaximumLoanResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.BorrowCurrency.IsEmpty() {
 		return nil, fmt.Errorf("%w: borrowCcy", currency.ErrCurrencyCodeEmpty)
@@ -73,8 +73,8 @@ func (e *Exchange) GetFlexibleLoanMaximumLoanAmount(ctx context.Context, arg *Fl
 // GetFlexibleLoanMaximumCollateralRedeemAmount returns the most collateral of a currency a flexible loan can release;
 // OKX picks the earliest order when no order ID is set
 func (e *Exchange) GetFlexibleLoanMaximumCollateralRedeemAmount(ctx context.Context, arg *FlexibleLoanMaximumCollateralRedeemRequest) ([]FlexibleLoanMaximumCollateralRedeemResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.Currency.IsEmpty() {
 		return nil, currency.ErrCurrencyCodeEmpty
@@ -94,8 +94,8 @@ func (e *Exchange) GetFlexibleLoanMaximumCollateralRedeemAmount(ctx context.Cont
 // AdjustFlexibleLoanCollateral adds or reduces a flexible loan's collateral; OKX picks the earliest order when no order
 // ID is set
 func (e *Exchange) AdjustFlexibleLoanCollateral(ctx context.Context, arg *FlexibleLoanAdjustCollateralRequest) error {
-	if arg == nil {
-		return common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return err
 	}
 	if arg.Type == "" {
 		return fmt.Errorf("%w: type", errMissingRequiredParameter)
@@ -112,8 +112,8 @@ func (e *Exchange) AdjustFlexibleLoanCollateral(ctx context.Context, arg *Flexib
 
 // BorrowFlexibleLoan creates a flexible loan, or borrows more on an existing one when an order ID is set
 func (e *Exchange) BorrowFlexibleLoan(ctx context.Context, arg *FlexibleLoanBorrowRequest) (*FlexibleLoanBorrowResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.LoanData.Currency.IsEmpty() {
 		return nil, fmt.Errorf("%w: loanData", currency.ErrCurrencyCodeEmpty)
@@ -142,8 +142,8 @@ func (e *Exchange) BorrowFlexibleLoan(ctx context.Context, arg *FlexibleLoanBorr
 
 // RepayFlexibleLoan repays a flexible loan in its borrowed currency; repaying the whole balance closes the loan
 func (e *Exchange) RepayFlexibleLoan(ctx context.Context, arg *FlexibleLoanRepayRequest) (*FlexibleLoanRepayResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.OrderID == "" {
 		return nil, order.ErrOrderIDNotSet
@@ -188,8 +188,8 @@ func (e *Exchange) GetFlexibleLoanInfo(ctx context.Context, orderID string) ([]F
 
 // GetFlexibleLoanHistory returns the account's flexible loan actions, every loan's when no order ID is set
 func (e *Exchange) GetFlexibleLoanHistory(ctx context.Context, arg *FlexibleLoanHistoryRequest) ([]FlexibleLoanHistoryResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	params := url.Values{}
 	if arg.Type != "" {
@@ -217,8 +217,8 @@ func (e *Exchange) GetFlexibleLoanHistory(ctx context.Context, arg *FlexibleLoan
 // GetFlexibleLoanAccruedInterest returns the flexible loan interest accrued over the past 30 days, every loan's when no
 // order ID is set
 func (e *Exchange) GetFlexibleLoanAccruedInterest(ctx context.Context, arg *FlexibleLoanAccruedInterestRequest) ([]FlexibleLoanAccruedInterestResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	params := url.Values{}
 	if !arg.Currency.IsEmpty() {

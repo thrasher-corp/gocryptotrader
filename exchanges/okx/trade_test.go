@@ -86,6 +86,11 @@ func TestPlaceOrder(t *testing.T) {
 				body: `{"instId":"BTC-USDT","tdMode":"cash","side":"buy","ordType":"market","sz":"100"}`,
 			},
 			{
+				name: "a price and size below 1e-6 as plain decimals",
+				arg:  &PlaceOrderRequest{InstrumentID: mainPair.String(), TradeMode: TradeModeCash, Side: order.Buy.Lower(), OrderType: orderLimit, Size: 0.0000005, Price: 0.000000000217},
+				body: `{"instId":"BTC-USDT","tdMode":"cash","side":"buy","ordType":"limit","sz":"0.0000005","px":"0.000000000217"}`,
+			},
+			{
 				name: "every optional parameter",
 				arg: &PlaceOrderRequest{
 					AssetType:               asset.Spot,

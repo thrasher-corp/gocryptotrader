@@ -35,8 +35,8 @@ const (
 
 // GetSubAccountList returns the master account's sub-accounts
 func (e *Exchange) GetSubAccountList(ctx context.Context, req *SubAccountListRequest) ([]SubAccountResponse, error) {
-	if req == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(req); err != nil {
+		return nil, err
 	}
 	if err := checkFundingTimeWindow(req.StartTime, req.EndTime); err != nil {
 		return nil, err
@@ -63,8 +63,8 @@ func (e *Exchange) GetSubAccountList(ctx context.Context, req *SubAccountListReq
 
 // CreateSubAccount creates a sub-account; the master account's API key must be linked to IP addresses
 func (e *Exchange) CreateSubAccount(ctx context.Context, req *CreateSubAccountRequest) (*CreateSubAccountResponse, error) {
-	if req == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(req); err != nil {
+		return nil, err
 	}
 	if req.SubAccountName == "" {
 		return nil, errSubAccountNameRequired
@@ -79,8 +79,8 @@ func (e *Exchange) CreateSubAccount(ctx context.Context, req *CreateSubAccountRe
 // CreateSubAccountAPIKey creates an API key for a sub-account; the master account's API key must be linked to IP
 // addresses
 func (e *Exchange) CreateSubAccountAPIKey(ctx context.Context, req *CreateSubAccountAPIKeyRequest) (*CreateSubAccountAPIKeyResponse, error) {
-	if req == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(req); err != nil {
+		return nil, err
 	}
 	if req.SubAccountName == "" {
 		return nil, errSubAccountNameRequired
@@ -100,8 +100,8 @@ func (e *Exchange) CreateSubAccountAPIKey(ctx context.Context, req *CreateSubAcc
 
 // GetSubAccountAPIKeys returns a sub-account's API keys
 func (e *Exchange) GetSubAccountAPIKeys(ctx context.Context, req *SubAccountAPIKeysRequest) ([]SubAccountAPIKeyResponse, error) {
-	if req == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(req); err != nil {
+		return nil, err
 	}
 	if req.SubAccountName == "" {
 		return nil, errSubAccountNameRequired
@@ -118,8 +118,8 @@ func (e *Exchange) GetSubAccountAPIKeys(ctx context.Context, req *SubAccountAPIK
 // ResetSubAccountAPIKey resets a sub-account API key's label, permissions or linked IP addresses; the master account's
 // API key must be linked to IP addresses
 func (e *Exchange) ResetSubAccountAPIKey(ctx context.Context, req *ResetSubAccountAPIKeyRequest) (*ResetSubAccountAPIKeyResponse, error) {
-	if req == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(req); err != nil {
+		return nil, err
 	}
 	if req.SubAccountName == "" {
 		return nil, errSubAccountNameRequired
@@ -139,8 +139,8 @@ func (e *Exchange) ResetSubAccountAPIKey(ctx context.Context, req *ResetSubAccou
 
 // DeleteSubAccountAPIKey deletes a sub-account API key; the master account's API key must be linked to IP addresses
 func (e *Exchange) DeleteSubAccountAPIKey(ctx context.Context, req *DeleteSubAccountAPIKeyRequest) (*SubAccountNameResponse, error) {
-	if req == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(req); err != nil {
+		return nil, err
 	}
 	if req.SubAccountName == "" {
 		return nil, errSubAccountNameRequired
@@ -165,8 +165,8 @@ func (e *Exchange) GetSubAccountTradingBalance(ctx context.Context, subAccountNa
 
 // GetSubAccountFundingBalance returns a sub-account's funding account balances
 func (e *Exchange) GetSubAccountFundingBalance(ctx context.Context, req *SubAccountFundingBalanceRequest) ([]FundingBalanceResponse, error) {
-	if req == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(req); err != nil {
+		return nil, err
 	}
 	if req.SubAccountName == "" {
 		return nil, errSubAccountNameRequired
@@ -187,8 +187,8 @@ func (e *Exchange) GetSubAccountFundingBalance(ctx context.Context, req *SubAcco
 // GetSubAccountMaximumWithdrawal returns the most each currency can withdraw from a sub-account, for every currency the
 // sub-account holds when no currency is given
 func (e *Exchange) GetSubAccountMaximumWithdrawal(ctx context.Context, req *SubAccountMaximumWithdrawalRequest) ([]SubAccountMaximumWithdrawalResponse, error) {
-	if req == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(req); err != nil {
+		return nil, err
 	}
 	if req.SubAccountName == "" {
 		return nil, errSubAccountNameRequired
@@ -208,8 +208,8 @@ func (e *Exchange) GetSubAccountMaximumWithdrawal(ctx context.Context, req *SubA
 
 // GetSubAccountTransferHistory returns the master account's transfers with its sub-accounts since 28 September 2022
 func (e *Exchange) GetSubAccountTransferHistory(ctx context.Context, req *SubAccountTransferHistoryRequest) ([]SubAccountTransferResponse, error) {
-	if req == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(req); err != nil {
+		return nil, err
 	}
 	if err := checkFundingTimeWindow(req.StartTime, req.EndTime); err != nil {
 		return nil, err
@@ -240,8 +240,8 @@ func (e *Exchange) GetSubAccountTransferHistory(ctx context.Context, req *SubAcc
 // GetManagedSubAccountTransferHistory returns the transfers of the managed sub-accounts entrusted to a trading team's
 // master account
 func (e *Exchange) GetManagedSubAccountTransferHistory(ctx context.Context, req *ManagedSubAccountTransferHistoryRequest) ([]ManagedSubAccountTransferResponse, error) {
-	if req == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(req); err != nil {
+		return nil, err
 	}
 	if err := checkFundingTimeWindow(req.StartTime, req.EndTime); err != nil {
 		return nil, err
@@ -274,8 +274,8 @@ func (e *Exchange) GetManagedSubAccountTransferHistory(ctx context.Context, req 
 
 // TransferBetweenSubAccounts transfers funds between two of the master account's sub-accounts
 func (e *Exchange) TransferBetweenSubAccounts(ctx context.Context, req *TransferBetweenSubAccountsRequest) (*TransferIDResponse, error) {
-	if req == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(req); err != nil {
+		return nil, err
 	}
 	if req.Currency.IsEmpty() {
 		return nil, currency.ErrCurrencyCodeEmpty
@@ -302,8 +302,8 @@ func (e *Exchange) TransferBetweenSubAccounts(ctx context.Context, req *Transfer
 // SetPermissionOfTransferOut sets whether sub-accounts can transfer out; sub-accounts can transfer to the master
 // account by default
 func (e *Exchange) SetPermissionOfTransferOut(ctx context.Context, req *PermissionOfTransferOutRequest) ([]PermissionOfTransferOutResponse, error) {
-	if req == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(req); err != nil {
+		return nil, err
 	}
 	if len(req.SubAccountNames) == 0 {
 		return nil, errSubAccountNameRequired
@@ -320,8 +320,8 @@ func (e *Exchange) SetPermissionOfTransferOut(ctx context.Context, req *Permissi
 
 // GetCustodyTradingSubAccountList returns the sub-accounts a trading team holds in custody
 func (e *Exchange) GetCustodyTradingSubAccountList(ctx context.Context, req *CustodyTradingSubAccountListRequest) ([]SubAccountNameResponse, error) {
-	if req == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(req); err != nil {
+		return nil, err
 	}
 	params := url.Values{}
 	if req.SubAccountName != "" {

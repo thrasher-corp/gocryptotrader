@@ -12,6 +12,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchange/order/limits"
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
+	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
 // GetSOLStakingProductInfo returns the SOL staking product's limits and yield
@@ -29,7 +30,7 @@ func (e *Exchange) PurchaseSOLStaking(ctx context.Context, amount float64) error
 		return limits.ErrAmountBelowMin
 	}
 	var resp []json.RawMessage
-	return e.SendHTTPRequest(ctx, exchange.RestSpot, purchaseSOLStakingEPL, http.MethodPost, "finance/staking-defi/sol/purchase", &StakingAmountRequest{Amount: amount}, &resp, request.AuthenticatedRequest)
+	return e.SendHTTPRequest(ctx, exchange.RestSpot, purchaseSOLStakingEPL, http.MethodPost, "finance/staking-defi/sol/purchase", &StakingAmountRequest{Amount: types.Number(amount)}, &resp, request.AuthenticatedRequest)
 }
 
 // RedeemSOLStaking redeems OKSOL held in the funding account for SOL
@@ -38,7 +39,7 @@ func (e *Exchange) RedeemSOLStaking(ctx context.Context, amount float64) error {
 		return limits.ErrAmountBelowMin
 	}
 	var resp []json.RawMessage
-	return e.SendHTTPRequest(ctx, exchange.RestSpot, redeemSOLStakingEPL, http.MethodPost, "finance/staking-defi/sol/redeem", &StakingAmountRequest{Amount: amount}, &resp, request.AuthenticatedRequest)
+	return e.SendHTTPRequest(ctx, exchange.RestSpot, redeemSOLStakingEPL, http.MethodPost, "finance/staking-defi/sol/redeem", &StakingAmountRequest{Amount: types.Number(amount)}, &resp, request.AuthenticatedRequest)
 }
 
 // GetSOLStakingBalance returns the account's OKSOL holdings across the trading and funding accounts, redemptions in

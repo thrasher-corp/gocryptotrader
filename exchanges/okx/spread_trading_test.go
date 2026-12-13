@@ -3,6 +3,7 @@ package okx
 import (
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -130,12 +131,39 @@ func TestPlaceSpreadOrder(t *testing.T) {
 				arg:  &PlaceSpreadOrderRequest{SpreadID: spreadPair.String(), Side: order.Buy.Lower(), OrderType: orderLimit, Size: 2},
 				body: `{"sprdId":"BTC-USDT_BTC-USDT-SWAP","side":"buy","ordType":"limit","sz":"2","px":"0"}`,
 			},
+			{
+				name: "market order given a NaN price, which it does not send",
+				arg:  &PlaceSpreadOrderRequest{SpreadID: spreadPair.String(), Side: order.Buy.Lower(), OrderType: orderMarket, Size: 1, Price: math.NaN()},
+				body: `{"sprdId":"BTC-USDT_BTC-USDT-SWAP","side":"buy","ordType":"market","sz":"1"}`,
+			},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
 				ex := newRequestPinExchange(t, "/sprd/order", tc.body, []map[string]string{{"ordId": "312269865356374016", "sCode": "0"}})
 				_, err := ex.PlaceSpreadOrder(t.Context(), tc.arg)
 				require.NoError(t, err, "PlaceSpreadOrder must not error")
+			})
+		}
+	})
+
+	t.Run("refuses a non-finite number without sending it", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name string
+			arg  *PlaceSpreadOrderRequest
+			err  error
+		}{
+			{name: "NaN price", arg: &PlaceSpreadOrderRequest{SpreadID: spreadPair.String(), Side: "buy", OrderType: orderLimit, Size: 1, Price: math.NaN()}, err: errNonFiniteNumber},
+			{name: "positive infinite price", arg: &PlaceSpreadOrderRequest{SpreadID: spreadPair.String(), Side: "buy", OrderType: orderLimit, Size: 1, Price: math.Inf(1)}, err: errNonFiniteNumber},
+			{name: "negative infinite price", arg: &PlaceSpreadOrderRequest{SpreadID: spreadPair.String(), Side: "buy", OrderType: orderLimit, Size: 1, Price: math.Inf(-1)}, err: errNonFiniteNumber},
+			{name: "NaN size", arg: &PlaceSpreadOrderRequest{SpreadID: spreadPair.String(), Side: "buy", OrderType: orderLimit, Size: types.Number(math.NaN()), Price: 1}, err: types.ErrNonFiniteNumber},
+			{name: "positive infinite size", arg: &PlaceSpreadOrderRequest{SpreadID: spreadPair.String(), Side: "buy", OrderType: orderLimit, Size: types.Number(math.Inf(1)), Price: 1}, err: types.ErrNonFiniteNumber},
+			{name: "negative infinite size", arg: &PlaceSpreadOrderRequest{SpreadID: spreadPair.String(), Side: "buy", OrderType: orderLimit, Size: types.Number(math.Inf(-1)), Price: 1}, err: limits.ErrAmountBelowMin},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				_, err := newNoRequestExchange(t).PlaceSpreadOrder(t.Context(), tc.arg)
+				assert.ErrorIs(t, err, tc.err, "PlaceSpreadOrder should refuse a non-finite number")
 			})
 		}
 	})
@@ -318,6 +346,28 @@ func TestAmendSpreadOrder(t *testing.T) {
 				ex := newRequestPinExchange(t, "/sprd/amend-order", tc.body, []map[string]string{{"ordId": "2510789768709120", "sCode": "0"}})
 				_, err := ex.AmendSpreadOrder(t.Context(), tc.arg)
 				require.NoError(t, err, "AmendSpreadOrder must not error")
+			})
+		}
+	})
+
+	t.Run("refuses a non-finite number without sending it", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name string
+			arg  *AmendSpreadOrderRequest
+			err  error
+		}{
+			{"NaN price", &AmendSpreadOrderRequest{OrderID: "2510789768709120", NewPrice: new(math.NaN())}, errNonFiniteNumber},
+			{"positive infinite price", &AmendSpreadOrderRequest{OrderID: "2510789768709120", NewPrice: new(math.Inf(1))}, errNonFiniteNumber},
+			{"negative infinite price", &AmendSpreadOrderRequest{OrderID: "2510789768709120", NewPrice: new(math.Inf(-1))}, errNonFiniteNumber},
+			{"NaN size", &AmendSpreadOrderRequest{OrderID: "2510789768709120", NewSize: types.Number(math.NaN())}, types.ErrNonFiniteNumber},
+			{"positive infinite size", &AmendSpreadOrderRequest{OrderID: "2510789768709120", NewSize: types.Number(math.Inf(1))}, types.ErrNonFiniteNumber},
+			{"negative infinite size", &AmendSpreadOrderRequest{OrderID: "2510789768709120", NewSize: types.Number(math.Inf(-1))}, types.ErrNonFiniteNumber},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				_, err := newNoRequestExchange(t).AmendSpreadOrder(t.Context(), tc.arg)
+				assert.ErrorIs(t, err, tc.err, "AmendSpreadOrder should refuse a non-finite number")
 			})
 		}
 	})
@@ -1387,17 +1437,156 @@ func TestPlaceSpreadOrderRequestMarshalJSON(t *testing.T) {
 		{"limit at a zero price", &PlaceSpreadOrderRequest{SpreadID: spreadPair.String(), Side: "buy", OrderType: orderLimit, Size: 1}, `{"sprdId":"BTC-USDT_BTC-USDT-SWAP","side":"buy","ordType":"limit","sz":"1","px":"0"}`},
 		{"post only at a negative price", &PlaceSpreadOrderRequest{SpreadID: spreadPair.String(), ClientOrderID: "b15", Tag: "tag-here", Side: "sell", OrderType: orderPostOnly, Size: 1, Price: -41.2}, `{"sprdId":"BTC-USDT_BTC-USDT-SWAP","clOrdId":"b15","side":"sell","ordType":"post_only","sz":"1","px":"-41.2","tag":"tag-here"}`},
 		{"market given a price", &PlaceSpreadOrderRequest{SpreadID: spreadPair.String(), Side: "buy", OrderType: "MARKET", Size: 1, Price: 2}, `{"sprdId":"BTC-USDT_BTC-USDT-SWAP","side":"buy","ordType":"MARKET","sz":"1"}`},
+		{"market given a NaN price", &PlaceSpreadOrderRequest{SpreadID: spreadPair.String(), Side: "buy", OrderType: orderMarket, Size: 1, Price: math.NaN()}, `{"sprdId":"BTC-USDT_BTC-USDT-SWAP","side":"buy","ordType":"market","sz":"1"}`},
+		{"a price and size below 1e-6 as plain decimals", &PlaceSpreadOrderRequest{SpreadID: spreadPair.String(), Side: "buy", OrderType: orderLimit, Size: 0.0000005, Price: 0.000000000217}, `{"sprdId":"BTC-USDT_BTC-USDT-SWAP","side":"buy","ordType":"limit","sz":"0.0000005","px":"0.000000000217"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			for _, holder := range []struct {
+				name  string
+				value any
+				exp   string
+			}{
+				{name: "a pointer", value: tc.arg, exp: tc.exp},
+				{name: "a value", value: *tc.arg, exp: tc.exp},
+				{name: "a websocket argument list", value: []PlaceSpreadOrderRequest{*tc.arg}, exp: "[" + tc.exp + "]"},
+				{name: "a map value", value: map[string]PlaceSpreadOrderRequest{"order": *tc.arg}, exp: `{"order":` + tc.exp + `}`},
+			} {
+				t.Run(holder.name, func(t *testing.T) {
+					t.Parallel()
+					body, err := json.Marshal(holder.value)
+					require.NoError(t, err, "Marshal must not error")
+					assert.JSONEq(t, holder.exp, string(body), "the spread order should send px with every order type but market")
+				})
+			}
+		})
+	}
+
+	t.Run("refuses a non-finite number", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name string
+			arg  *PlaceSpreadOrderRequest
+			err  error
+			text string
+		}{
+			{"NaN price", &PlaceSpreadOrderRequest{SpreadID: spreadPair.String(), Side: "buy", OrderType: orderLimit, Size: 1, Price: math.NaN()}, errNonFiniteNumber, "px is NaN"},
+			{"positive infinite price", &PlaceSpreadOrderRequest{SpreadID: spreadPair.String(), Side: "buy", OrderType: orderPostOnly, Size: 1, Price: math.Inf(1)}, errNonFiniteNumber, "px is +Inf"},
+			{"negative infinite price", &PlaceSpreadOrderRequest{SpreadID: spreadPair.String(), Side: "buy", OrderType: orderLimit, Size: 1, Price: math.Inf(-1)}, errNonFiniteNumber, "px is -Inf"},
+			{"NaN size", &PlaceSpreadOrderRequest{SpreadID: spreadPair.String(), Side: "buy", OrderType: orderLimit, Size: types.Number(math.NaN()), Price: 1}, types.ErrNonFiniteNumber, "NaN"},
+			{"positive infinite size", &PlaceSpreadOrderRequest{SpreadID: spreadPair.String(), Side: "buy", OrderType: orderMarket, Size: types.Number(math.Inf(1))}, types.ErrNonFiniteNumber, "+Inf"},
+			{"negative infinite size", &PlaceSpreadOrderRequest{SpreadID: spreadPair.String(), Side: "buy", OrderType: orderLimit, Size: types.Number(math.Inf(-1)), Price: 1}, types.ErrNonFiniteNumber, "-Inf"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				for _, holder := range []struct {
+					name  string
+					value any
+				}{
+					{name: "a pointer", value: tc.arg},
+					{name: "a value", value: *tc.arg},
+					{name: "a websocket argument list", value: []PlaceSpreadOrderRequest{*tc.arg}},
+					{name: "a map value", value: map[string]PlaceSpreadOrderRequest{"order": *tc.arg}},
+				} {
+					t.Run(holder.name, func(t *testing.T) {
+						t.Parallel()
+						_, err := json.Marshal(holder.value)
+						assert.ErrorIs(t, err, tc.err, "Marshal should refuse a non-finite number")
+						assert.ErrorContains(t, err, tc.err.Error()+": "+tc.text, "Marshal should name the refused number")
+					})
+				}
+			})
+		}
+	})
+}
+
+func TestAmendSpreadOrderRequestMarshalJSON(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		arg  *AmendSpreadOrderRequest
+		exp  string
+	}{
+		{"a new size alone", &AmendSpreadOrderRequest{OrderID: "1", NewSize: 2}, `{"ordId":"1","newSz":"2"}`},
+		{"a zero price", &AmendSpreadOrderRequest{OrderID: "1", NewPrice: new(0.0)}, `{"ordId":"1","newPx":"0"}`},
+		{"a negative price", &AmendSpreadOrderRequest{ClientOrderID: "b1", NewPrice: new(-30.5)}, `{"clOrdId":"b1","newPx":"-30.5"}`},
+		{"a price and size below 1e-6 as plain decimals", &AmendSpreadOrderRequest{OrderID: "1", NewSize: 0.0000005, NewPrice: new(0.000000000217)}, `{"ordId":"1","newSz":"0.0000005","newPx":"0.000000000217"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			body, err := json.Marshal(tc.arg)
 			require.NoError(t, err, "Marshal must not error")
-			assert.JSONEq(t, tc.exp, string(body), "the spread order should send px with every order type but market")
-			body, err = json.Marshal([]PlaceSpreadOrderRequest{*tc.arg})
-			require.NoError(t, err, "Marshal must not error for a websocket argument list")
-			assert.JSONEq(t, "["+tc.exp+"]", string(body), "a websocket argument list should send each order the same way")
+			assert.Equal(t, tc.exp, string(body), "the amendment should send newPx once as a plain decimal whenever a new price is set")
+			decoded := new(AmendSpreadOrderRequest)
+			require.NoError(t, json.Unmarshal(body, decoded), "Unmarshal must not error")
+			assert.Equal(t, tc.arg, decoded, "the amendment should decode from what it sends")
+			for _, holder := range []struct {
+				name  string
+				value any
+				exp   string
+			}{
+				{name: "a value", value: *tc.arg, exp: tc.exp},
+				{name: "a websocket argument list", value: []AmendSpreadOrderRequest{*tc.arg}, exp: "[" + tc.exp + "]"},
+				{name: "a map value", value: map[string]AmendSpreadOrderRequest{"amendment": *tc.arg}, exp: `{"amendment":` + tc.exp + `}`},
+			} {
+				t.Run(holder.name, func(t *testing.T) {
+					t.Parallel()
+					body, err := json.Marshal(holder.value)
+					require.NoError(t, err, "Marshal must not error")
+					assert.Equal(t, holder.exp, string(body), "the amendment should be sent as it is by pointer")
+				})
+			}
 		})
 	}
+
+	t.Run("a negative zero size", func(t *testing.T) {
+		t.Parallel()
+		body, err := json.Marshal(&AmendSpreadOrderRequest{OrderID: "1", NewSize: types.Number(math.Copysign(0, -1)), NewPrice: new(1.5)})
+		require.NoError(t, err, "Marshal must not error")
+		exp := `{"ordId":"1","newPx":"1.5"}`
+		if json.Implementation == "bytedance/sonic" {
+			// sonic's omitempty keeps a negative zero, which types.Number writes as an empty string
+			exp = `{"ordId":"1","newSz":"","newPx":"1.5"}`
+		}
+		assert.Equal(t, exp, string(body), "a negative zero size should be left out, or sent empty where the encoder keeps it")
+	})
+
+	t.Run("refuses a non-finite number", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name string
+			arg  *AmendSpreadOrderRequest
+			err  error
+			text string
+		}{
+			{"NaN price", &AmendSpreadOrderRequest{OrderID: "1", NewPrice: new(math.NaN())}, errNonFiniteNumber, "newPx is NaN"},
+			{"positive infinite price", &AmendSpreadOrderRequest{OrderID: "1", NewSize: 2, NewPrice: new(math.Inf(1))}, errNonFiniteNumber, "newPx is +Inf"},
+			{"negative infinite price", &AmendSpreadOrderRequest{ClientOrderID: "b1", NewPrice: new(math.Inf(-1))}, errNonFiniteNumber, "newPx is -Inf"},
+			{"NaN size", &AmendSpreadOrderRequest{OrderID: "1", NewSize: types.Number(math.NaN())}, types.ErrNonFiniteNumber, "NaN"},
+			{"positive infinite size", &AmendSpreadOrderRequest{OrderID: "1", NewSize: types.Number(math.Inf(1)), NewPrice: new(1.5)}, types.ErrNonFiniteNumber, "+Inf"},
+			{"negative infinite size", &AmendSpreadOrderRequest{ClientOrderID: "b1", NewSize: types.Number(math.Inf(-1))}, types.ErrNonFiniteNumber, "-Inf"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				for _, holder := range []struct {
+					name  string
+					value any
+				}{
+					{name: "a pointer", value: tc.arg},
+					{name: "a value", value: *tc.arg},
+					{name: "a websocket argument list", value: []AmendSpreadOrderRequest{*tc.arg}},
+					{name: "a map value", value: map[string]AmendSpreadOrderRequest{"amendment": *tc.arg}},
+				} {
+					t.Run(holder.name, func(t *testing.T) {
+						t.Parallel()
+						_, err := json.Marshal(holder.value)
+						assert.ErrorIs(t, err, tc.err, "Marshal should refuse a non-finite number")
+						assert.ErrorContains(t, err, tc.err.Error()+": "+tc.text, "Marshal should name the refused number")
+					})
+				}
+			})
+		}
+	})
 }
 
 func TestGetSpreadOrderHistoryDetails(t *testing.T) {

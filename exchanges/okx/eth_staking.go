@@ -14,6 +14,7 @@ import (
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
+	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
 // maxStakingAPYHistoryDays is the longest APY history the ETH and SOL staking endpoints return
@@ -36,7 +37,7 @@ func (e *Exchange) PurchaseETHStaking(ctx context.Context, amount float64) error
 		return limits.ErrAmountBelowMin
 	}
 	var resp []json.RawMessage
-	return e.SendHTTPRequest(ctx, exchange.RestSpot, purchaseETHStakingEPL, http.MethodPost, "finance/staking-defi/eth/purchase", &StakingAmountRequest{Amount: amount}, &resp, request.AuthenticatedRequest)
+	return e.SendHTTPRequest(ctx, exchange.RestSpot, purchaseETHStakingEPL, http.MethodPost, "finance/staking-defi/eth/purchase", &StakingAmountRequest{Amount: types.Number(amount)}, &resp, request.AuthenticatedRequest)
 }
 
 // RedeemETHStaking redeems BETH held in the funding account for ETH
@@ -45,7 +46,7 @@ func (e *Exchange) RedeemETHStaking(ctx context.Context, amount float64) error {
 		return limits.ErrAmountBelowMin
 	}
 	var resp []json.RawMessage
-	return e.SendHTTPRequest(ctx, exchange.RestSpot, redeemETHStakingEPL, http.MethodPost, "finance/staking-defi/eth/redeem", &StakingAmountRequest{Amount: amount}, &resp, request.AuthenticatedRequest)
+	return e.SendHTTPRequest(ctx, exchange.RestSpot, redeemETHStakingEPL, http.MethodPost, "finance/staking-defi/eth/redeem", &StakingAmountRequest{Amount: types.Number(amount)}, &resp, request.AuthenticatedRequest)
 }
 
 // CancelETHStakingRedemption cancels a pending ETH staking redemption
@@ -99,8 +100,8 @@ func (e *Exchange) GetETHStakingAPYHistory(ctx context.Context, days uint64) ([]
 
 // values validates the purchase and redemption history filters and encodes them as query parameters
 func (r *StakingPurchaseRedeemHistoryRequest) values() (url.Values, error) {
-	if r == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(r); err != nil {
+		return nil, err
 	}
 	if !r.After.IsZero() && !r.Before.IsZero() && r.Before.After(r.After) {
 		return nil, fmt.Errorf("%w: Before %s must not be later than After %s", common.ErrStartAfterEnd, r.Before, r.After)

@@ -40,8 +40,8 @@ func (e *Exchange) GetSavingBalance(ctx context.Context, ccy currency.Code) ([]S
 
 // SavingsPurchaseOrRedemption purchases savings shares with funding account assets or redeems them
 func (e *Exchange) SavingsPurchaseOrRedemption(ctx context.Context, arg *SavingsPurchaseRedemptionRequest) (*SavingsPurchaseRedemptionResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.Currency.IsEmpty() {
 		return nil, currency.ErrCurrencyCodeEmpty
@@ -64,8 +64,8 @@ func (e *Exchange) SavingsPurchaseOrRedemption(ctx context.Context, arg *Savings
 
 // GetLendingHistory returns the account's savings lending over the past month
 func (e *Exchange) GetLendingHistory(ctx context.Context, arg *LendingHistoryRequest) ([]LendingHistoryResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	params, err := savingsHistoryValues(arg.Currency, arg.After, arg.Before, arg.Limit)
 	if err != nil {
@@ -93,8 +93,8 @@ func (e *Exchange) GetPublicBorrowInfo(ctx context.Context, ccy currency.Code) (
 
 // GetPublicBorrowHistory returns the market's borrowing and lending rate history
 func (e *Exchange) GetPublicBorrowHistory(ctx context.Context, arg *PublicBorrowHistoryRequest) ([]PublicBorrowHistoryResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	params, err := savingsHistoryValues(arg.Currency, arg.After, arg.Before, arg.Limit)
 	if err != nil {

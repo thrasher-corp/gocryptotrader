@@ -16,20 +16,20 @@ const AlgoOrdTypeContractDCA = "contract_dca"
 type PlaceDCAAlgoOrderRequest struct {
 	InstrumentID         string                       `json:"instId"`
 	AlgoOrderType        string                       `json:"algoOrdType"`
-	InitialOrderAmount   float64                      `json:"initOrdAmt,string"`
+	InitialOrderAmount   types.Number                 `json:"initOrdAmt"`
 	AllowReinvest        *bool                        `json:"allowReinvest,omitempty"`
-	SafetyOrderAmount    float64                      `json:"safetyOrdAmt,string,omitempty"`
+	SafetyOrderAmount    types.Number                 `json:"safetyOrdAmt,omitempty"`
 	MaxSafetyOrders      uint64                       `json:"maxSafetyOrds,string"`
-	PriceSteps           float64                      `json:"pxSteps,string,omitempty"`
-	PriceStepsMultiplier float64                      `json:"pxStepsMult,string,omitempty"`
-	VolumeMultiplier     float64                      `json:"volMult,string,omitempty"`
-	TakeProfitPercentage float64                      `json:"tpPct,string"`
-	StopLossPercentage   float64                      `json:"slPct,string,omitempty"`
+	PriceSteps           types.Number                 `json:"pxSteps,omitempty"`
+	PriceStepsMultiplier types.Number                 `json:"pxStepsMult,omitempty"`
+	VolumeMultiplier     types.Number                 `json:"volMult,omitempty"`
+	TakeProfitPercentage types.Number                 `json:"tpPct"`
+	StopLossPercentage   types.Number                 `json:"slPct,omitempty"`
 	StopLossMode         string                       `json:"slMode,omitempty"`
 	Direction            string                       `json:"direction,omitempty"`
-	Leverage             float64                      `json:"lever,string,omitempty"`
+	Leverage             types.Number                 `json:"lever,omitempty"`
 	TriggerParameters    []TradingBotTriggerParameter `json:"triggerParams"`
-	ProfitSharingRatio   float64                      `json:"profitSharingRatio,string,omitempty"`
+	ProfitSharingRatio   types.Number                 `json:"profitSharingRatio,omitempty"`
 	TrackingMode         string                       `json:"trackingMode,omitempty"`
 	Tag                  string                       `json:"tag,omitempty"`
 	AlgoClientOrderID    string                       `json:"algoClOrdId,omitempty"`
@@ -39,13 +39,13 @@ type PlaceDCAAlgoOrderRequest struct {
 // AmendSpotDCABasicParametersRequest holds the new settings of a spot DCA algo order
 type AmendSpotDCABasicParametersRequest struct {
 	AlgoID               string                       `json:"algoId"`
-	PriceSteps           float64                      `json:"pxSteps,string"`
-	PriceStepsMultiplier float64                      `json:"pxStepsMult,string"`
-	VolumeMultiplier     float64                      `json:"volMult,string"`
-	TakeProfitPercentage float64                      `json:"tpPct,string"`
-	StopLossPercentage   float64                      `json:"slPct,string"`
-	InitialOrderAmount   float64                      `json:"initOrdAmt,string"`
-	SafetyOrderAmount    float64                      `json:"safetyOrdAmt,string"`
+	PriceSteps           types.Number                 `json:"pxSteps"`
+	PriceStepsMultiplier types.Number                 `json:"pxStepsMult"`
+	VolumeMultiplier     types.Number                 `json:"volMult"`
+	TakeProfitPercentage types.Number                 `json:"tpPct"`
+	StopLossPercentage   types.Number                 `json:"slPct"`
+	InitialOrderAmount   types.Number                 `json:"initOrdAmt"`
+	SafetyOrderAmount    types.Number                 `json:"safetyOrdAmt"`
 	MaxSafetyOrders      uint64                       `json:"maxSafetyOrds,string"`
 	ReserveFunds         bool                         `json:"reserveFunds"`
 	TriggerParameters    []TradingBotTriggerParameter `json:"triggerParams"`
@@ -142,8 +142,8 @@ type DCASubOrderResponse struct {
 type AddDCAInvestmentRequest struct {
 	AlgoID             string        `json:"algoId"`
 	AlgoOrderType      string        `json:"algoOrdType"`
-	Price              float64       `json:"price,string"`
-	Amount             float64       `json:"amt,string"`
+	Price              types.Number  `json:"price"`
+	Amount             types.Number  `json:"amt"`
 	OrderType          string        `json:"ordType,omitempty"`
 	TradeQuoteCurrency currency.Code `json:"tradeQuoteCcy,omitzero"`
 }
@@ -169,9 +169,9 @@ type AmendDCAReinvestmentRequest struct {
 
 // AmendDCATakeProfitRequest holds a contract DCA algo order's new take profit price
 type AmendDCATakeProfitRequest struct {
-	AlgoID          string  `json:"algoId"`
-	AlgoOrderType   string  `json:"algoOrdType"`
-	TakeProfitPrice float64 `json:"tpPrice,string"`
+	AlgoID          string       `json:"algoId"`
+	AlgoOrderType   string       `json:"algoOrdType"`
+	TakeProfitPrice types.Number `json:"tpPrice"`
 }
 
 // DCASettingResponse holds the result of changing a DCA algo order's settings or margin
@@ -240,6 +240,6 @@ type DCACycleResponse struct {
 
 // DCAMarginRequest holds an amount of margin to add to or reduce from a contract DCA algo order
 type DCAMarginRequest struct {
-	AlgoID string  `json:"algoId"`
-	Amount float64 `json:"amt,string"`
+	AlgoID string       `json:"algoId"`
+	Amount types.Number `json:"amt"`
 }

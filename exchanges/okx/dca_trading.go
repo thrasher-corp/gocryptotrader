@@ -24,8 +24,8 @@ var (
 
 // PlaceDCAAlgoOrder places a spot or contract DCA (martingale) algo order
 func (e *Exchange) PlaceDCAAlgoOrder(ctx context.Context, arg *PlaceDCAAlgoOrderRequest) (*TradingBotOrderResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.InstrumentID == "" {
 		return nil, errMissingInstrumentID
@@ -37,7 +37,7 @@ func (e *Exchange) PlaceDCAAlgoOrder(ctx context.Context, arg *PlaceDCAAlgoOrder
 		return nil, fmt.Errorf("%w: initial order amount", order.ErrAmountMustBeSet)
 	}
 	if arg.MaxSafetyOrders > 0 {
-		if err := validateDCASafetyOrderSettings(arg.SafetyOrderAmount, arg.PriceSteps, arg.PriceStepsMultiplier, arg.VolumeMultiplier); err != nil {
+		if err := validateDCASafetyOrderSettings(arg.SafetyOrderAmount.Float64(), arg.PriceSteps.Float64(), arg.PriceStepsMultiplier.Float64(), arg.VolumeMultiplier.Float64()); err != nil {
 			return nil, err
 		}
 	}
@@ -59,13 +59,13 @@ func (e *Exchange) PlaceDCAAlgoOrder(ctx context.Context, arg *PlaceDCAAlgoOrder
 
 // AmendSpotDCABasicParameters amends a spot DCA algo order's settings
 func (e *Exchange) AmendSpotDCABasicParameters(ctx context.Context, arg *AmendSpotDCABasicParametersRequest) (*TradingBotOrderResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.AlgoID == "" {
 		return nil, errAlgoIDRequired
 	}
-	if err := validateDCASafetyOrderSettings(arg.SafetyOrderAmount, arg.PriceSteps, arg.PriceStepsMultiplier, arg.VolumeMultiplier); err != nil {
+	if err := validateDCASafetyOrderSettings(arg.SafetyOrderAmount.Float64(), arg.PriceSteps.Float64(), arg.PriceStepsMultiplier.Float64(), arg.VolumeMultiplier.Float64()); err != nil {
 		return nil, err
 	}
 	if arg.TakeProfitPercentage <= 0 {
@@ -103,8 +103,8 @@ func validateDCASafetyOrderSettings(safetyOrderAmount, priceSteps, priceStepsMul
 
 // StopDCAAlgoOrder stops a DCA algo order
 func (e *Exchange) StopDCAAlgoOrder(ctx context.Context, arg *StopDCAAlgoOrderRequest) (*TradingBotOrderResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.AlgoID == "" {
 		return nil, errAlgoIDRequired
@@ -141,8 +141,8 @@ func (e *Exchange) GetDCAAlgoOrderHistory(ctx context.Context, arg *DCAAlgoOrder
 
 // dcaAlgoOrderListParams validates a DCA algo order list request and returns its query parameters
 func dcaAlgoOrderListParams(arg *DCAAlgoOrderListRequest) (url.Values, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.AlgoOrderType == "" {
 		return nil, errInvalidAlgoOrderType
@@ -166,8 +166,8 @@ func dcaAlgoOrderListParams(arg *DCAAlgoOrderListRequest) (url.Values, error) {
 
 // GetDCASubOrders retrieves a DCA algo order's sub orders
 func (e *Exchange) GetDCASubOrders(ctx context.Context, arg *DCASubOrdersRequest) ([]DCASubOrderResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.AlgoID == "" {
 		return nil, errAlgoIDRequired
@@ -196,8 +196,8 @@ func (e *Exchange) GetDCASubOrders(ctx context.Context, arg *DCASubOrdersRequest
 
 // AddDCAInvestment adds investment to a DCA algo order with a manual buy
 func (e *Exchange) AddDCAInvestment(ctx context.Context, arg *AddDCAInvestmentRequest) (*AddDCAInvestmentResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.AlgoID == "" {
 		return nil, errAlgoIDRequired
@@ -217,8 +217,8 @@ func (e *Exchange) AddDCAInvestment(ctx context.Context, arg *AddDCAInvestmentRe
 
 // AmendDCAReinvestment sets whether a contract DCA algo order reinvests its profit
 func (e *Exchange) AmendDCAReinvestment(ctx context.Context, arg *AmendDCAReinvestmentRequest) (*DCASettingResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.AlgoID == "" {
 		return nil, errAlgoIDRequired
@@ -232,8 +232,8 @@ func (e *Exchange) AmendDCAReinvestment(ctx context.Context, arg *AmendDCAReinve
 
 // AmendDCATakeProfit sets a contract DCA algo order's take profit price
 func (e *Exchange) AmendDCATakeProfit(ctx context.Context, arg *AmendDCATakeProfitRequest) (*DCASettingResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.AlgoID == "" {
 		return nil, errAlgoIDRequired
@@ -250,8 +250,8 @@ func (e *Exchange) AmendDCATakeProfit(ctx context.Context, arg *AmendDCATakeProf
 
 // GetDCAPositionDetails retrieves a DCA algo order's position in its current cycle
 func (e *Exchange) GetDCAPositionDetails(ctx context.Context, arg *DCAAlgoOrderRequest) (*DCAPositionDetailsResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.AlgoID == "" {
 		return nil, errAlgoIDRequired
@@ -268,8 +268,8 @@ func (e *Exchange) GetDCAPositionDetails(ctx context.Context, arg *DCAAlgoOrderR
 
 // GetDCACycleList retrieves a DCA algo order's cycles
 func (e *Exchange) GetDCACycleList(ctx context.Context, arg *DCACycleListRequest) ([]DCACycleResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.AlgoID == "" {
 		return nil, errAlgoIDRequired
@@ -316,8 +316,8 @@ func (e *Exchange) ReduceDCAMargin(ctx context.Context, arg *DCAMarginRequest) (
 
 // validateDCAMarginRequest checks a DCA margin request carries its algo ID and amount
 func validateDCAMarginRequest(arg *DCAMarginRequest) error {
-	if arg == nil {
-		return common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return err
 	}
 	if arg.AlgoID == "" {
 		return errAlgoIDRequired

@@ -243,9 +243,22 @@ func TestCreateSubAccountAPIKeyRequestMarshalJSON(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			body, err := json.Marshal(tc.req)
-			require.NoError(t, err, "MarshalJSON must not error")
-			assert.JSONEq(t, tc.body, string(body), "MarshalJSON should send comma-separated lists")
+			for _, payload := range []struct {
+				name  string
+				value any
+				body  string
+			}{
+				{name: "a pointer", value: tc.req, body: tc.body},
+				{name: "a value", value: *tc.req, body: tc.body},
+				{name: "a map value", value: map[string]CreateSubAccountAPIKeyRequest{"request": *tc.req}, body: `{"request":` + tc.body + `}`},
+			} {
+				t.Run(payload.name, func(t *testing.T) {
+					t.Parallel()
+					body, err := json.Marshal(payload.value)
+					require.NoError(t, err, "MarshalJSON must not error")
+					assert.JSONEq(t, payload.body, string(body), "MarshalJSON should send comma-separated lists")
+				})
+			}
 		})
 	}
 }
@@ -384,9 +397,22 @@ func TestResetSubAccountAPIKeyRequestMarshalJSON(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			body, err := json.Marshal(tc.req)
-			require.NoError(t, err, "MarshalJSON must not error")
-			assert.JSONEq(t, tc.body, string(body), "MarshalJSON should send comma-separated lists")
+			for _, payload := range []struct {
+				name  string
+				value any
+				body  string
+			}{
+				{name: "a pointer", value: tc.req, body: tc.body},
+				{name: "a value", value: *tc.req, body: tc.body},
+				{name: "a map value", value: map[string]ResetSubAccountAPIKeyRequest{"request": *tc.req}, body: `{"request":` + tc.body + `}`},
+			} {
+				t.Run(payload.name, func(t *testing.T) {
+					t.Parallel()
+					body, err := json.Marshal(payload.value)
+					require.NoError(t, err, "MarshalJSON must not error")
+					assert.JSONEq(t, payload.body, string(body), "MarshalJSON should send comma-separated lists")
+				})
+			}
 		})
 	}
 }
@@ -809,9 +835,22 @@ func TestPermissionOfTransferOutRequestMarshalJSON(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			body, err := json.Marshal(tc.req)
-			require.NoError(t, err, "MarshalJSON must not error")
-			assert.JSONEq(t, tc.body, string(body), "MarshalJSON should send the sub-account names comma-separated")
+			for _, payload := range []struct {
+				name  string
+				value any
+				body  string
+			}{
+				{name: "a pointer", value: tc.req, body: tc.body},
+				{name: "a value", value: *tc.req, body: tc.body},
+				{name: "a map value", value: map[string]PermissionOfTransferOutRequest{"request": *tc.req}, body: `{"request":` + tc.body + `}`},
+			} {
+				t.Run(payload.name, func(t *testing.T) {
+					t.Parallel()
+					body, err := json.Marshal(payload.value)
+					require.NoError(t, err, "MarshalJSON must not error")
+					assert.JSONEq(t, payload.body, string(body), "MarshalJSON should send the sub-account names comma-separated")
+				})
+			}
 		})
 	}
 }

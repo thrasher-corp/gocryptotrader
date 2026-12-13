@@ -39,7 +39,7 @@ type FlexibleLoanMaximumLoanRequest struct {
 // FlexibleLoanCurrencyAmount holds a currency and amount a flexible loan request borrows or posts as collateral
 type FlexibleLoanCurrencyAmount struct {
 	Currency currency.Code `json:"ccy"`
-	Amount   float64       `json:"amt,string"`
+	Amount   types.Number  `json:"amt"`
 }
 
 // FlexibleLoanMaximumLoanResponse holds the most a flexible loan can borrow of a currency
@@ -67,7 +67,7 @@ type FlexibleLoanMaximumCollateralRedeemResponse struct {
 type FlexibleLoanAdjustCollateralRequest struct {
 	Type               string        `json:"type"`
 	CollateralCurrency currency.Code `json:"collateralCcy"`
-	CollateralAmount   float64       `json:"collateralAmt,string"`
+	CollateralAmount   types.Number  `json:"collateralAmt"`
 	OrderID            string        `json:"ordId,omitempty"`
 }
 
@@ -91,7 +91,7 @@ type FlexibleLoanBorrowResponse struct {
 type FlexibleLoanRepayRequest struct {
 	OrderID       string        `json:"ordId"`
 	Currency      currency.Code `json:"ccy"`
-	Amount        float64       `json:"amt,string"`
+	Amount        types.Number  `json:"amt"`
 	ClientOrderID string        `json:"clOrdId"`
 }
 

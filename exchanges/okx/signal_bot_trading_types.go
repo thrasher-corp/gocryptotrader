@@ -56,22 +56,22 @@ type SignalBotExitSetting struct {
 // CreateSignalBotRequest holds the parameters to create a signal bot
 type CreateSignalBotRequest struct {
 	SignalChannelID  string                 `json:"signalChanId"`
-	Leverage         float64                `json:"lever,string"`
-	InvestmentAmount float64                `json:"investAmt,string"`
+	Leverage         types.Number           `json:"lever"`
+	InvestmentAmount types.Number           `json:"investAmt"`
 	SubOrderType     string                 `json:"subOrdType"`
 	IncludeAll       bool                   `json:"includeAll,omitempty"`
 	InstrumentIDs    []string               `json:"instIds,omitempty"`
-	Ratio            float64                `json:"ratio,string,omitempty"`
+	Ratio            types.Number           `json:"ratio,omitempty"`
 	EntrySetting     *SignalBotEntrySetting `json:"entrySettingParam,omitempty"`
 	ExitSetting      *SignalBotExitSetting  `json:"exitSettingParam,omitempty"`
 }
 
 // AdjustSignalBotMarginBalanceRequest holds the parameters to add or reduce a signal bot's margin balance
 type AdjustSignalBotMarginBalanceRequest struct {
-	AlgoID                  string  `json:"algoId"`
-	AdjustMarginBalanceType string  `json:"type"`
-	Amount                  float64 `json:"amt,string"`
-	AllowReinvest           bool    `json:"allowReinvest,omitempty"`
+	AlgoID                  string       `json:"algoId"`
+	AdjustMarginBalanceType string       `json:"type"`
+	Amount                  types.Number `json:"amt"`
+	AllowReinvest           bool         `json:"allowReinvest,omitempty"`
 }
 
 // AmendSignalBotTakeProfitStopLossRequest holds a signal bot's new take profit and stop loss settings
@@ -163,13 +163,13 @@ type CloseSignalBotPositionRequest struct {
 
 // PlaceSignalBotSubOrderRequest holds a sub order to place for a signal bot
 type PlaceSignalBotSubOrderRequest struct {
-	InstrumentID string  `json:"instId"`
-	AlgoID       string  `json:"algoId"`
-	Side         string  `json:"side"`
-	OrderType    string  `json:"ordType"`
-	Size         float64 `json:"sz,string"`
-	Price        float64 `json:"px,string,omitempty"`
-	ReduceOnly   bool    `json:"reduceOnly,omitempty"`
+	InstrumentID string       `json:"instId"`
+	AlgoID       string       `json:"algoId"`
+	Side         string       `json:"side"`
+	OrderType    string       `json:"ordType"`
+	Size         types.Number `json:"sz"`
+	Price        types.Number `json:"px,omitempty"`
+	ReduceOnly   bool         `json:"reduceOnly,omitempty"`
 }
 
 // CancelSignalBotSubOrderRequest holds a signal bot sub order to cancel

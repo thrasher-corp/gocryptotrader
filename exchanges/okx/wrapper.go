@@ -48,8 +48,8 @@ var timeNow = time.Now
 
 // GetFee returns Cryptocurrency trade fee, and offline trade fee
 func (e *Exchange) GetFee(ctx context.Context, feeBuilder *exchange.FeeBuilder) (float64, error) {
-	if feeBuilder == nil {
-		return 0, common.ErrNilPointer
+	if err := common.NilGuard(feeBuilder); err != nil {
+		return 0, err
 	}
 	switch feeBuilder.FeeType {
 	case exchange.CryptocurrencyTradeFee:
@@ -502,7 +502,7 @@ func (e *Exchange) UpdateTicker(ctx context.Context, p currency.Pair, a asset.It
 		if err != nil {
 			return nil, err
 		}
-		if mdata == nil || mdata.InstrumentID.IsEmpty() {
+		if mdata.InstrumentID.IsEmpty() {
 			return nil, fmt.Errorf("%w: ticker reply has no instrument for %s", common.ErrInvalidResponse, p)
 		}
 		baseVolume, quoteVolume := tickerVolumes(mdata, a)
@@ -708,9 +708,6 @@ func (e *Exchange) UpdateOrderbook(ctx context.Context, pair currency.Pair, asse
 		orderBookD, err = e.GetOrderBookDepth(ctx, &OrderBookRequest{InstrumentID: instrumentID, Depth: 400})
 		if err != nil {
 			return book, err
-		}
-		if orderBookD == nil {
-			return book, fmt.Errorf("%w: order book reply has no book for %s", common.ErrInvalidResponse, instrumentID)
 		}
 
 		book.Bids = make(orderbook.Levels, len(orderBookD.Bids))
@@ -1196,7 +1193,7 @@ func deriveSpreadOrderParam(s *order.Submit, p *submitPrelude) (*PlaceSpreadOrde
 		ClientOrderID: s.ClientOrderID,
 		Side:          p.sideType,
 		OrderType:     spreadOrderType,
-		Size:          s.Amount,
+		Size:          types.Number(s.Amount),
 		Price:         s.Price,
 	}, nil
 }
@@ -1285,7 +1282,7 @@ func derivePlaceOrderRequest(s *order.Submit, p *submitPrelude, oType string) *P
 		Currency:      p.marginCurrency,
 		Side:          p.sideType,
 		OrderType:     oType,
-		Size:          s.Amount,
+		Size:          types.Number(s.Amount),
 		ClientOrderID: s.ClientOrderID,
 		AssetType:     s.AssetType,
 	}
@@ -1293,7 +1290,7 @@ func derivePlaceOrderRequest(s *order.Submit, p *submitPrelude, oType string) *P
 	// order carries no price even when the submit set one.
 	switch oType {
 	case orderLimit, orderPostOnly, orderFOK, orderIOC, orderMarketMakerProtection, orderMarketMakerProtectionAndPostOnly:
-		orderRequest.Price = s.Price
+		orderRequest.Price = types.Number(s.Price)
 	case orderMarket:
 		// OKX reads tgtCcy on SPOT market orders only, so a market submit
 		// placed as ioc or fok keeps its base currency size.
@@ -1301,11 +1298,11 @@ func derivePlaceOrderRequest(s *order.Submit, p *submitPrelude, oType string) *P
 		case placesSpotMarketOrder(s):
 			orderRequest.TargetCurrency = targetCurrencyBase
 			if s.QuoteAmount > 0 {
-				orderRequest.Size = s.QuoteAmount
+				orderRequest.Size = types.Number(s.QuoteAmount)
 				orderRequest.TargetCurrency = targetCurrencyQuote
 			}
 		case quoteSizedOnly(s):
-			orderRequest.Size = s.QuoteAmount
+			orderRequest.Size = types.Number(s.QuoteAmount)
 		}
 	}
 	// OKX applies reduceOnly to MARGIN orders, which a spot instrument places
@@ -1382,8 +1379,8 @@ func attachedAlgoOrder(modes *order.RiskManagementModes) (*AttachAlgoOrderReques
 		if err != nil {
 			return nil, fmt.Errorf("take profit: %w", err)
 		}
-		attached.TakeProfitTriggerPrice = takeProfit.Price
-		attached.TakeProfitOrderPrice = orderPrice
+		attached.TakeProfitTriggerPrice = types.Number(takeProfit.Price)
+		attached.TakeProfitOrderPrice = types.Number(orderPrice)
 		attached.TakeProfitTriggerPriceType = priceTypeString(takeProfit.TriggerPriceType)
 	}
 	if *stopLoss != (order.RiskManagement{}) {
@@ -1391,8 +1388,8 @@ func attachedAlgoOrder(modes *order.RiskManagementModes) (*AttachAlgoOrderReques
 		if err != nil {
 			return nil, fmt.Errorf("stop loss: %w", err)
 		}
-		attached.StopLossTriggerPrice = stopLoss.Price
-		attached.StopLossOrderPrice = orderPrice
+		attached.StopLossTriggerPrice = types.Number(stopLoss.Price)
+		attached.StopLossOrderPrice = types.Number(orderPrice)
 		attached.StopLossTriggerPriceType = priceTypeString(stopLoss.TriggerPriceType)
 	}
 	if attached == (AttachAlgoOrderRequest{}) {
@@ -1476,7 +1473,7 @@ func deriveAmendSpreadOrderRequest(action *order.Modify) (*AmendSpreadOrderReque
 	amendRequest := &AmendSpreadOrderRequest{
 		OrderID:       action.OrderID,
 		ClientOrderID: action.ClientOrderID,
-		NewSize:       action.Amount,
+		NewSize:       types.Number(action.Amount),
 	}
 	if action.Price != 0 {
 		amendRequest.NewPrice = new(action.Price)
@@ -1601,10 +1598,10 @@ func (e *Exchange) SubmitOrder(ctx context.Context, s *order.Submit) (*order.Sub
 			Side:              p.sideType,
 			PositionSide:      positionSide,
 			OrderType:         orderTypeStr,
-			Size:              algoOrderSize(s),
+			Size:              types.Number(algoOrderSize(s)),
 			ReduceOnly:        reduceOnly,
-			TriggerPrice:      s.TriggerPrice,
-			OrderPrice:        s.Price,
+			TriggerPrice:      types.Number(s.TriggerPrice),
+			OrderPrice:        types.Number(s.Price),
 			AdvanceOrderType:  advanceOrderType,
 			TriggerPriceType:  priceTypeString(s.TriggerPriceType),
 			AttachAlgoOrders:  attachedOrders,
@@ -1623,11 +1620,11 @@ func (e *Exchange) SubmitOrder(ctx context.Context, s *order.Submit) (*order.Sub
 			Side:                     p.sideType,
 			PositionSide:             positionSide,
 			OrderType:                orderTypeStr,
-			Size:                     algoOrderSize(s),
+			Size:                     types.Number(algoOrderSize(s)),
 			TargetCurrency:           spotAlgoTargetCurrency(s, orderPrice == marketOrderPrice),
 			ReduceOnly:               reduceOnly,
-			StopLossTriggerPrice:     s.TriggerPrice,
-			StopLossOrderPrice:       orderPrice,
+			StopLossTriggerPrice:     types.Number(s.TriggerPrice),
+			StopLossOrderPrice:       types.Number(orderPrice),
 			StopLossTriggerPriceType: priceTypeString(s.TriggerPriceType),
 		})
 	case orderChase:
@@ -1651,10 +1648,10 @@ func (e *Exchange) SubmitOrder(ctx context.Context, s *order.Submit) (*order.Sub
 			Side:              p.sideType,
 			PositionSide:      positionSide,
 			OrderType:         orderTypeStr,
-			Size:              s.Amount,
+			Size:              types.Number(s.Amount),
 			ReduceOnly:        reduceOnly,
 			ChaseType:         chaseType,
-			ChaseValue:        s.TrackingValue,
+			ChaseValue:        types.Number(s.TrackingValue),
 		})
 	case orderMoveOrderStop:
 		if err := refuseRiskManagement(&s.RiskManagementModes, s.Type); err != nil {
@@ -1678,11 +1675,11 @@ func (e *Exchange) SubmitOrder(ctx context.Context, s *order.Submit) (*order.Sub
 			Side:              p.sideType,
 			PositionSide:      positionSide,
 			OrderType:         orderTypeStr,
-			Size:              algoOrderSize(s),
+			Size:              types.Number(algoOrderSize(s)),
 			ReduceOnly:        reduceOnly,
-			CallbackRatio:     callbackRatio,
-			CallbackSpread:    callbackSpread,
-			ActivePrice:       s.TriggerPrice,
+			CallbackRatio:     types.Number(callbackRatio),
+			CallbackSpread:    types.Number(callbackSpread),
+			ActivePrice:       types.Number(s.TriggerPrice),
 		})
 	case orderTWAP:
 		if err := refuseRiskManagement(&s.RiskManagementModes, s.Type); err != nil {
@@ -1706,12 +1703,12 @@ func (e *Exchange) SubmitOrder(ctx context.Context, s *order.Submit) (*order.Sub
 			Side:              p.sideType,
 			PositionSide:      positionSide,
 			OrderType:         orderTypeStr,
-			Size:              s.Amount,
+			Size:              types.Number(s.Amount),
 			ReduceOnly:        reduceOnly,
-			PriceVariance:     priceVar,
-			PriceSpread:       priceSpread,
-			SizeLimit:         s.Amount,
-			PriceLimit:        s.Price,
+			PriceVariance:     types.Number(priceVar),
+			PriceSpread:       types.Number(priceSpread),
+			SizeLimit:         types.Number(s.Amount),
+			PriceLimit:        types.Number(s.Price),
 			// order.Submit has no interval field, so the wrapper keeps the 15
 			// minute default, sent in seconds as OKX's timeInterval takes it.
 			TimeInterval: uint64(kline.FifteenMin.Duration().Seconds()),
@@ -1737,15 +1734,15 @@ func (e *Exchange) SubmitOrder(ctx context.Context, s *order.Submit) (*order.Sub
 			Side:              p.sideType,
 			PositionSide:      positionSide,
 			OrderType:         orderTypeStr,
-			Size:              algoOrderSize(s),
+			Size:              types.Number(algoOrderSize(s)),
 			ReduceOnly:        reduceOnly,
 
-			TakeProfitTriggerPrice:     s.RiskManagementModes.TakeProfit.Price,
-			TakeProfitOrderPrice:       takeProfitOrderPrice,
+			TakeProfitTriggerPrice:     types.Number(s.RiskManagementModes.TakeProfit.Price),
+			TakeProfitOrderPrice:       types.Number(takeProfitOrderPrice),
 			TakeProfitTriggerPriceType: priceTypeString(s.RiskManagementModes.TakeProfit.TriggerPriceType),
 
-			StopLossTriggerPrice:     s.RiskManagementModes.StopLoss.Price,
-			StopLossOrderPrice:       stopLossOrderPrice,
+			StopLossTriggerPrice:     types.Number(s.RiskManagementModes.StopLoss.Price),
+			StopLossOrderPrice:       types.Number(stopLossOrderPrice),
 			StopLossTriggerPriceType: priceTypeString(s.RiskManagementModes.StopLoss.TriggerPriceType),
 		})
 	default:
@@ -1784,9 +1781,6 @@ func (e *Exchange) contractPositionMode(ctx context.Context) (string, error) {
 	accountConfig, err := e.GetAccountConfiguration(ctx)
 	if err != nil {
 		return "", fmt.Errorf("error fetching the account position mode: %w", err)
-	}
-	if accountConfig == nil {
-		return "", fmt.Errorf("error fetching the account position mode: %w", common.ErrNoResponse)
 	}
 	if accountConfig.PositionMode != positionModeNet && accountConfig.PositionMode != positionModeLongShort {
 		return "", fmt.Errorf("%w %q", errInvalidPositionMode, accountConfig.PositionMode)
@@ -1843,9 +1837,6 @@ func (e *Exchange) accountLevel(ctx context.Context) (uint64, error) {
 	accountConfig, err := e.GetAccountConfiguration(ctx)
 	if err != nil {
 		return 0, fmt.Errorf("error fetching the account level: %w", err)
-	}
-	if accountConfig == nil {
-		return 0, fmt.Errorf("error fetching the account level: %w", common.ErrNoResponse)
 	}
 	fetched := accountConfig.AccountLevel.Int64()
 	if fetched <= 0 {
@@ -2107,10 +2098,10 @@ func (e *Exchange) ModifyOrder(ctx context.Context, action *order.Modify) (*orde
 		var reply *OrderActionResponse
 		reply, err = e.AmendOrder(ctx, &AmendOrderRequest{
 			InstrumentID:  instrumentID,
-			NewSize:       action.Amount,
+			NewSize:       types.Number(action.Amount),
 			OrderID:       action.OrderID,
 			ClientOrderID: action.ClientOrderID,
-			NewPrice:      action.Price,
+			NewPrice:      types.Number(action.Price),
 		})
 		if err != nil {
 			return nil, err
@@ -2155,7 +2146,7 @@ func deriveAmendAlgoOrderRequest(action *order.Modify) (*AmendAlgoOrderRequest, 
 	algoAmend := &AmendAlgoOrderRequest{
 		AlgoID:            action.OrderID,
 		AlgoClientOrderID: action.ClientOrderID,
-		NewSize:           action.Amount,
+		NewSize:           types.Number(action.Amount),
 	}
 	takeProfit, stopLoss := action.RiskManagementModes.TakeProfit, action.RiskManagementModes.StopLoss
 	switch action.Type {
@@ -2168,8 +2159,8 @@ func deriveAmendAlgoOrderRequest(action *order.Modify) (*AmendAlgoOrderRequest, 
 			// price as -1 would turn a limit trigger into a market one
 			return nil, fmt.Errorf("%w, order price is required, -1 amends to a market order when triggered", limits.ErrPriceBelowMin)
 		}
-		algoAmend.NewTriggerPrice = action.TriggerPrice
-		algoAmend.NewOrderPrice = action.Price
+		algoAmend.NewTriggerPrice = types.Number(action.TriggerPrice)
+		algoAmend.NewOrderPrice = types.Number(action.Price)
 		algoAmend.NewTriggerPriceType = priceTypeString(action.TriggerPriceType)
 		attached, err := amendedAttachedAlgoOrder(&action.RiskManagementModes)
 		if err != nil {
@@ -2187,8 +2178,8 @@ func deriveAmendAlgoOrderRequest(action *order.Modify) (*AmendAlgoOrderRequest, 
 		if action.Amount <= 0 && action.TriggerPrice <= 0 && action.Price == 0 {
 			return nil, fmt.Errorf("%w: a conditional order amends its size, trigger price or order price", errInvalidNewSizeOrPriceInformation)
 		}
-		algoAmend.NewStopLossTriggerPrice = action.TriggerPrice
-		algoAmend.NewStopLossOrderPrice = action.Price
+		algoAmend.NewStopLossTriggerPrice = types.Number(action.TriggerPrice)
+		algoAmend.NewStopLossOrderPrice = types.Number(action.Price)
 		algoAmend.NewStopLossTriggerPriceType = amendedTriggerPriceType(action.TriggerPrice, action.TriggerPriceType)
 	case order.OCO:
 		if err := checkRiskManagementExtras(&action.RiskManagementModes); err != nil {
@@ -2203,11 +2194,11 @@ func deriveAmendAlgoOrderRequest(action *order.Modify) (*AmendAlgoOrderRequest, 
 				return nil, fmt.Errorf("%w, either stop loss trigger price or order price is required", limits.ErrPriceBelowMin)
 			}
 		}
-		algoAmend.NewTakeProfitTriggerPrice = takeProfit.Price
-		algoAmend.NewTakeProfitOrderPrice = takeProfit.LimitPrice
+		algoAmend.NewTakeProfitTriggerPrice = types.Number(takeProfit.Price)
+		algoAmend.NewTakeProfitOrderPrice = types.Number(takeProfit.LimitPrice)
 		algoAmend.NewTakeProfitTriggerPriceType = amendedTriggerPriceType(takeProfit.Price, takeProfit.TriggerPriceType)
-		algoAmend.NewStopLossTriggerPrice = stopLoss.Price
-		algoAmend.NewStopLossOrderPrice = stopLoss.LimitPrice
+		algoAmend.NewStopLossTriggerPrice = types.Number(stopLoss.Price)
+		algoAmend.NewStopLossOrderPrice = types.Number(stopLoss.LimitPrice)
 		algoAmend.NewStopLossTriggerPriceType = amendedTriggerPriceType(stopLoss.Price, stopLoss.TriggerPriceType)
 	default:
 		return nil, fmt.Errorf("%w, could not amend order of type %v", order.ErrUnsupportedOrderType, action.Type)
@@ -2233,9 +2224,6 @@ func (e *Exchange) amendedAlgoOrder(ctx context.Context, action *order.Modify) (
 	algo, err := e.GetAlgoOrderDetail(ctx, &AlgoOrderDetailRequest{AlgoID: action.OrderID, AlgoClientOrderID: action.ClientOrderID})
 	if err != nil {
 		return nil, fmt.Errorf("reading the algo order to amend: %w", err)
-	}
-	if algo == nil {
-		return nil, fmt.Errorf("%w reading algo order ID %q client order ID %q to amend", common.ErrNoResponse, action.OrderID, action.ClientOrderID)
 	}
 	if (action.OrderID != "" && algo.AlgoID != action.OrderID) || (action.ClientOrderID != "" && algo.AlgoClientOrderID != action.ClientOrderID) {
 		return nil, fmt.Errorf("%w: read algo order ID %q client order ID %q for algo order ID %q client order ID %q", errAmendedAlgoOrderMismatch, algo.AlgoID, algo.AlgoClientOrderID, action.OrderID, action.ClientOrderID)
@@ -2505,9 +2493,6 @@ func (e *Exchange) CancelAllOrders(ctx context.Context, orderCancellation *order
 		cancelled, err = e.CancelAllSpreadOrders(ctx, &CancelAllSpreadOrdersRequest{SpreadID: spreadID})
 		if err != nil {
 			return cancelAllResponse, err
-		}
-		if cancelled == nil {
-			return cancelAllResponse, fmt.Errorf("%w cancelling all spread orders for spread ID %q", common.ErrNoResponse, spreadID)
 		}
 		// The result is keyed by the scope the request sent, since the order ID
 		// and client order ID scope nothing on a mass cancel.
@@ -2882,10 +2867,10 @@ func (e *Exchange) WebsocketModifyOrder(ctx context.Context, action *order.Modif
 		reply, err := e.WebsocketAPI().AmendOrder(ctx, &AmendOrderRequest{
 			InstrumentID:     instrumentID,
 			InstrumentIDCode: code,
-			NewSize:          action.Amount,
+			NewSize:          types.Number(action.Amount),
 			OrderID:          action.OrderID,
 			ClientOrderID:    action.ClientOrderID,
-			NewPrice:         action.Price,
+			NewPrice:         types.Number(action.Price),
 		})
 		if err != nil {
 			return nil, err
@@ -3783,11 +3768,6 @@ func (e *Exchange) GetOrderInfo(ctx context.Context, orderID string, pair curren
 		if err != nil {
 			return nil, err
 		}
-		if resp == nil {
-			// A success reply reports the requested order; a missing row
-			// leaves the order's state unknown.
-			return nil, fmt.Errorf("%w: spread order details reply has no row", common.ErrInvalidResponse)
-		}
 		oSide, err := order.StringToOrderSide(resp.Side)
 		if err != nil {
 			return nil, err
@@ -3866,7 +3846,7 @@ func (e *Exchange) GetOrderInfo(ctx context.Context, orderID string, pair curren
 		}
 		return algoDetail, nil
 	}
-	if orderDetail == nil || orderDetail.OrderID == "" {
+	if orderDetail.OrderID == "" {
 		return nil, fmt.Errorf("%w: order details reply has no order", common.ErrInvalidResponse)
 	}
 	a, err := replyAsset(orderDetail.InstrumentType, assetType)
@@ -3923,9 +3903,6 @@ func (e *Exchange) algoOrderInfo(ctx context.Context, algoID, instrumentID strin
 	algo, err := e.GetAlgoOrderDetail(ctx, &AlgoOrderDetailRequest{AlgoID: algoID})
 	if err != nil {
 		return nil, err
-	}
-	if algo == nil {
-		return nil, fmt.Errorf("%w: algo order details reply has no row", common.ErrInvalidResponse)
 	}
 	if algo.InstrumentID != instrumentID {
 		return nil, fmt.Errorf("%w, unexpected instrument ID %s for algo order ID %s", order.ErrOrderNotFound, algo.InstrumentID, algoID)
@@ -4241,7 +4218,7 @@ func (e *Exchange) WithdrawCryptocurrencyFunds(ctx context.Context, withdrawRequ
 	}
 	input := WithdrawalRequest{
 		Chain:       withdrawRequest.Crypto.Chain,
-		Amount:      withdrawRequest.Amount,
+		Amount:      types.Number(withdrawRequest.Amount),
 		Currency:    withdrawRequest.Currency,
 		ToAddress:   withdrawRequest.Crypto.Address,
 		Destination: withdrawalDestinationOnChain,
@@ -4261,11 +4238,12 @@ func (e *Exchange) WithdrawCryptocurrencyFunds(ctx context.Context, withdrawRequ
 		input.RecipientInformation = recipient
 	}
 	resp, err := e.Withdrawal(ctx, &input)
-	if err != nil {
+	// Only the sender's own sentinel means the reply had no data; an error wrapping it is another failure
+	if err != nil && err != common.ErrNoResponse {
 		return nil, err
 	}
-	if resp == nil || resp.WithdrawalID == "" {
-		return nil, fmt.Errorf("%w: OKX accepted the withdrawal request but returned no withdrawal ID, so check the withdrawal history for client ID %q before retrying", common.ErrInvalidResponse, withdrawRequest.ClientOrderID)
+	if err != nil || resp.WithdrawalID == "" {
+		return nil, fmt.Errorf("%w: the withdrawal reply has no withdrawal ID, so check the withdrawal history for client ID %q before retrying", common.ErrInvalidResponse, withdrawRequest.ClientOrderID)
 	}
 	return &withdraw.ExchangeResponse{
 		ID: resp.WithdrawalID,
@@ -5055,8 +5033,8 @@ func (e *Exchange) getStandardOrderHistoryDetails(ctx context.Context, req *orde
 
 // GetFeeByType returns an estimate of fee based on the type of transaction
 func (e *Exchange) GetFeeByType(ctx context.Context, feeBuilder *exchange.FeeBuilder) (float64, error) {
-	if feeBuilder == nil {
-		return 0, fmt.Errorf("%T %w", feeBuilder, common.ErrNilPointer)
+	if err := common.NilGuard(feeBuilder); err != nil {
+		return 0, err
 	}
 	if !e.AreCredentialsValid(ctx) && feeBuilder.FeeType == exchange.CryptocurrencyTradeFee {
 		feeBuilder.FeeType = exchange.OfflineTradeFee
@@ -5540,8 +5518,8 @@ func (e *Exchange) cacheInstrumentsLocked(instruments []InstrumentResponse, gene
 
 // GetLatestFundingRates returns the latest funding rates data
 func (e *Exchange) GetLatestFundingRates(ctx context.Context, r *fundingrate.LatestRateRequest) ([]fundingrate.LatestRateResponse, error) {
-	if r == nil {
-		return nil, fmt.Errorf("%w LatestRateRequest", common.ErrNilPointer)
+	if err := common.NilGuard(r); err != nil {
+		return nil, err
 	}
 	if r.Asset != asset.PerpetualSwap {
 		return nil, fmt.Errorf("%w %v", futures.ErrNotPerpetualFuture, r.Asset)
@@ -5580,8 +5558,8 @@ func (e *Exchange) GetLatestFundingRates(ctx context.Context, r *fundingrate.Lat
 
 // GetHistoricalFundingRates returns funding rates for a given asset and currency for a time period
 func (e *Exchange) GetHistoricalFundingRates(ctx context.Context, r *fundingrate.HistoricalRatesRequest) (*fundingrate.HistoricalRates, error) {
-	if r == nil {
-		return nil, fmt.Errorf("%w HistoricalRatesRequest", common.ErrNilPointer)
+	if err := common.NilGuard(r); err != nil {
+		return nil, err
 	}
 	// OKX publishes funding history for perpetual swaps and X-Perps futures
 	if r.Asset != asset.PerpetualSwap && r.Asset != asset.Futures {
@@ -5791,9 +5769,6 @@ func (e *Exchange) GetCollateralMode(ctx context.Context, item asset.Item) (coll
 	if err != nil {
 		return 0, err
 	}
-	if cfg == nil {
-		return 0, fmt.Errorf("error fetching the account level: %w", common.ErrNoResponse)
-	}
 	switch cfg.AccountLevel {
 	case 1:
 		if item != asset.Spot {
@@ -5816,8 +5791,8 @@ func (e *Exchange) GetCollateralMode(ctx context.Context, item asset.Item) (coll
 // margin is adjusted in the currency the position reports it holds its margin
 // in, which may be either currency of its pair
 func (e *Exchange) ChangePositionMargin(ctx context.Context, req *margin.PositionChangeRequest) (*margin.PositionChangeResponse, error) {
-	if req == nil {
-		return nil, fmt.Errorf("%w PositionChangeRequest", common.ErrNilPointer)
+	if err := common.NilGuard(req); err != nil {
+		return nil, err
 	}
 	switch req.Asset {
 	case asset.Margin, asset.PerpetualSwap, asset.Futures, asset.Options:
@@ -5916,8 +5891,8 @@ func validContractValue(value float64) bool {
 // short position at once: the request's Direction selects one, and a request
 // that would match more than one position is refused
 func (e *Exchange) GetFuturesPositionSummary(ctx context.Context, req *futures.PositionSummaryRequest) (*futures.PositionSummary, error) {
-	if req == nil {
-		return nil, fmt.Errorf("%w PositionSummaryRequest", common.ErrNilPointer)
+	if err := common.NilGuard(req); err != nil {
+		return nil, err
 	}
 	if req.CalculateOffline {
 		return nil, common.ErrCannotCalculateOffline
@@ -6098,8 +6073,8 @@ func startEndTimeCheckAt(start, end, now time.Time) error {
 // contract the instrument list does not value, such as an expired one, is
 // refused, as GetFuturesPositionSummary refuses it
 func (e *Exchange) GetFuturesPositionOrders(ctx context.Context, req *futures.PositionsRequest) ([]futures.PositionResponse, error) {
-	if req == nil {
-		return nil, fmt.Errorf("%w PositionSummaryRequest", common.ErrNilPointer)
+	if err := common.NilGuard(req); err != nil {
+		return nil, err
 	}
 	if !e.SupportsAsset(req.Asset) || !req.Asset.IsFutures() || req.Asset == asset.Spread {
 		return nil, fmt.Errorf("%w %v", asset.ErrNotSupported, req.Asset)

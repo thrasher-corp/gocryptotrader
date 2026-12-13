@@ -4,6 +4,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"strconv"
 	"testing"
 	"time"
 
@@ -432,7 +433,7 @@ func TestGetEventContractMarkets(t *testing.T) {
 					State:        "live",
 					Outcome:      "0",
 					FloorStrike:  66000,
-					CapStrike:    types.Number(math.Inf(1)),
+					CapStrike:    EventContractCapStrike(math.Inf(1)),
 				},
 			}
 			assert.Equal(t, exp, result, "GetEventContractMarkets should decode every field")
@@ -476,6 +477,98 @@ func TestGetEventContractMarkets(t *testing.T) {
 			assert.NotEmpty(t, result, "GetEventContractMarkets should return markets")
 		}
 	})
+}
+
+func TestEventContractCapStrikeUnmarshalJSON(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		input string
+		exp   EventContractCapStrike
+	}{
+		{name: "a strike", input: `"61295.6"`, exp: 61295.6},
+		{name: "a bare number", input: `61295.6`, exp: 61295.6},
+		{name: "OKX's INF for no upper bound", input: `"INF"`, exp: EventContractCapStrike(math.Inf(1))},
+		{name: "an empty string for a market taking no cap", input: `""`, exp: 0},
+		{name: "null", input: `null`, exp: 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			strike := EventContractCapStrike(42)
+			require.NoError(t, json.Unmarshal([]byte(tc.input), &strike), "Unmarshal must not error")
+			assert.Equal(t, tc.exp, strike, "Unmarshal should replace a held cap strike")
+			market := EventContractMarketResponse{CapStrike: 42}
+			require.NoError(t, json.Unmarshal([]byte(`{"capStrike":`+tc.input+`}`), &market), "Unmarshal must not error for a market")
+			assert.Equal(t, tc.exp, market.CapStrike, "Unmarshal should replace a market's held cap strike")
+			pushed := WebsocketEventContractMarket{CapStrike: 42}
+			require.NoError(t, json.Unmarshal([]byte(`{"capStrike":`+tc.input+`}`), &pushed), "Unmarshal must not error for a pushed market")
+			assert.Equal(t, tc.exp, pushed.CapStrike, "Unmarshal should replace a pushed market's held cap strike")
+		})
+	}
+
+	for _, tc := range []struct {
+		name  string
+		input string
+	}{
+		{name: "refuses a word", input: `"unbounded"`},
+		{name: "refuses a boolean", input: `true`},
+		{name: "refuses an object", input: `{}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var strike EventContractCapStrike
+			assert.Error(t, json.Unmarshal([]byte(tc.input), &strike), "Unmarshal should refuse a cap strike that is not a number")
+			var market EventContractMarketResponse
+			assert.Error(t, json.Unmarshal([]byte(`{"capStrike":`+tc.input+`}`), &market), "Unmarshal should refuse a market whose cap strike is not a number")
+			var pushed WebsocketEventContractMarket
+			assert.Error(t, json.Unmarshal([]byte(`{"capStrike":`+tc.input+`}`), &pushed), "Unmarshal should refuse a pushed market whose cap strike is not a number")
+		})
+	}
+}
+
+func TestEventContractCapStrikeMarshalJSON(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		strike EventContractCapStrike
+		exp    string
+	}{
+		{name: "a strike", strike: 61295.6, exp: `"61295.6"`},
+		{name: "a strike below 1e-6 as a plain decimal", strike: 0.000000000217, exp: `"0.000000000217"`},
+		{name: "no upper bound as OKX's INF", strike: EventContractCapStrike(math.Inf(1)), exp: `"INF"`},
+		{name: "zero as OKX's empty string", strike: 0, exp: `""`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			body, err := json.Marshal(tc.strike)
+			require.NoError(t, err, "Marshal must not error")
+			assert.Equal(t, tc.exp, string(body), "Marshal should encode the cap strike as OKX sends it")
+			var decoded EventContractCapStrike
+			require.NoError(t, json.Unmarshal(body, &decoded), "Unmarshal must not error")
+			assert.Equal(t, tc.strike, decoded, "the cap strike should decode from what it encodes")
+			body, err = json.Marshal(EventContractMarketResponse{CapStrike: tc.strike})
+			require.NoError(t, err, "Marshal must not error for a market")
+			assert.Contains(t, string(body), `"capStrike":`+tc.exp, "Marshal should encode a market's cap strike as OKX sends it")
+		})
+	}
+
+	for _, strike := range []EventContractCapStrike{EventContractCapStrike(math.NaN()), EventContractCapStrike(math.Inf(-1))} {
+		t.Run("refuses "+strconv.FormatFloat(float64(strike), 'f', -1, 64), func(t *testing.T) {
+			t.Parallel()
+			_, err := json.Marshal(strike)
+			assert.ErrorIs(t, err, types.ErrNonFiniteNumber, "Marshal should refuse NaN and negative infinity")
+		})
+	}
+}
+
+func TestEventContractCapStrikeFloat64(t *testing.T) {
+	t.Parallel()
+	for _, strike := range []float64{61295.6, math.Inf(1), 0} {
+		t.Run(strconv.FormatFloat(strike, 'f', -1, 64), func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, strike, EventContractCapStrike(strike).Float64(), "Float64 should return the cap strike")
+		})
+	}
 }
 
 func TestGetEstimatedDeliveryPrice(t *testing.T) {
@@ -1771,7 +1864,7 @@ func TestGetIndexComponents(t *testing.T) {
 			writeOKXData(t, w, nil)
 		}))
 		_, err := ex.GetIndexComponents(t.Context(), mainPair.String())
-		assert.ErrorIs(t, err, errIndexComponentNotFound, "GetIndexComponents should reject a reply without components")
+		assert.ErrorIs(t, err, common.ErrNoResponse, "GetIndexComponents should reject a reply without components")
 	})
 
 	result, err := e.GetIndexComponents(contextGenerate(), mainPair.String())
@@ -1902,7 +1995,7 @@ func TestGetHistoricalMarketData(t *testing.T) {
 		ex := newQueryPinExchange(t, "/public/market-data-history", url.Values{
 			"module": {"6"}, "instType": {instTypeOption}, "instFamilyList": {"BTC-USD"}, "dateAggrType": {"daily"}, "begin": {"1794758400000"}, "end": {"1794844800000"},
 		}, []map[string]string{{"dateAggrType": "daily", "totalSizeMB": "0"}})
-		_, err := ex.GetHistoricalMarketData(t.Context(), &HistoricalMarketDataRequest{Module: "6", InstrumentType: instTypeOption, InstrumentFamilies: []string{"BTC-USD"}, DateAggregationType: "daily", Begin: begin, End: end})
+		_, err := ex.GetHistoricalMarketData(t.Context(), &HistoricalMarketDataRequest{Module: "6", InstrumentType: instTypeOption, InstrumentFamilies: []string{"BTC-USD"}, DateAggregationType: "daily", Begin: time.UnixMilli(1794758400000), End: time.UnixMilli(1794844800000)})
 		require.NoError(t, err, "GetHistoricalMarketData must send one option family for the 50-level order book")
 	})
 

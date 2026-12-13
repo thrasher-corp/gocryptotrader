@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/thrasher-corp/gocryptotrader/currency"
+	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/kline"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
@@ -31,9 +32,27 @@ type AmendSpreadOrderRequest struct {
 	ClientOrderID string `json:"clOrdId,omitempty"`
 	RequestID     string `json:"reqId,omitempty"`
 	// NewSize includes any size already filled; zero leaves the size unchanged
-	NewSize float64 `json:"newSz,string,omitempty"`
+	NewSize types.Number `json:"newSz,omitempty"`
 	// NewPrice is nil to leave the price unchanged, as a spread trades at zero and negative prices too
 	NewPrice *float64 `json:"newPx,omitempty,string"`
+}
+
+// MarshalJSON sends newPx as a plain decimal when NewPrice is set, zero included. Its value receiver lets every JSON
+// backend call it for an amendment passed by value
+func (arg AmendSpreadOrderRequest) MarshalJSON() ([]byte, error) {
+	type alias AmendSpreadOrderRequest
+	body := &struct {
+		*alias
+		NewPrice string `json:"newPx,omitempty"`
+	}{alias: (*alias)(&arg)}
+	if arg.NewPrice != nil {
+		price, err := formatDecimal("newPx", *arg.NewPrice)
+		if err != nil {
+			return nil, err
+		}
+		body.NewPrice = price
+	}
+	return json.Marshal(body)
 }
 
 // GetSpreadOrderDetailsRequest holds the spread order to retrieve; OKX uses OrderID when both IDs are set, and the

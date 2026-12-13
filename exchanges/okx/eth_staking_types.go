@@ -17,7 +17,7 @@ type ETHStakingProductInfoResponse struct {
 
 // StakingAmountRequest holds the amount of an ETH or SOL staking purchase or redemption
 type StakingAmountRequest struct {
-	Amount float64 `json:"amt,string"`
+	Amount types.Number `json:"amt"`
 }
 
 // ETHStakingCancelRedemptionRequest holds the ETH staking redemption to cancel

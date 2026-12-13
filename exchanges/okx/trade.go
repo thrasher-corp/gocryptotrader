@@ -17,6 +17,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/margin"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
+	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
 var (
@@ -81,8 +82,8 @@ func (e *Exchange) PlaceMultipleOrders(ctx context.Context, args []PlaceOrderReq
 
 // CancelSingleOrder cancels an incomplete order
 func (e *Exchange) CancelSingleOrder(ctx context.Context, arg *CancelOrderRequest) (*OrderActionResponse, error) {
-	if arg == nil {
-		return nil, fmt.Errorf("%T: %w", arg, common.ErrNilPointer)
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.InstrumentID == "" {
 		return nil, errMissingInstrumentID
@@ -156,7 +157,7 @@ func (arg *AmendOrderRequest) validateAmendment() error {
 		return errInvalidNewSizeOrPriceInformation
 	}
 	var prices int
-	for _, price := range []float64{arg.NewPrice, arg.NewPriceUSD, arg.NewPriceVolatility} {
+	for _, price := range []types.Number{arg.NewPrice, arg.NewPriceUSD, arg.NewPriceVolatility} {
 		if price != 0 {
 			prices++
 		}
@@ -169,8 +170,8 @@ func (arg *AmendOrderRequest) validateAmendment() error {
 
 // AmendOrder amends an incomplete order
 func (e *Exchange) AmendOrder(ctx context.Context, arg *AmendOrderRequest) (*OrderActionResponse, error) {
-	if arg == nil {
-		return nil, fmt.Errorf("%T: %w", arg, common.ErrNilPointer)
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if err := arg.validate(); err != nil {
 		return nil, err
@@ -208,8 +209,8 @@ func (e *Exchange) AmendMultipleOrders(ctx context.Context, args []AmendOrderReq
 
 // ClosePositions closes the position of an instrument with a market order
 func (e *Exchange) ClosePositions(ctx context.Context, arg *ClosePositionsRequest) (*ClosePositionResponse, error) {
-	if arg == nil {
-		return nil, fmt.Errorf("%T: %w", arg, common.ErrNilPointer)
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.InstrumentID == "" {
 		return nil, errMissingInstrumentID
@@ -234,8 +235,8 @@ func (e *Exchange) ClosePositions(ctx context.Context, arg *ClosePositionsReques
 // GetOrderDetail retrieves an order's details by its order ID or client order
 // ID
 func (e *Exchange) GetOrderDetail(ctx context.Context, arg *OrderDetailRequest) (*OrderDetailResponse, error) {
-	if arg == nil {
-		return nil, fmt.Errorf("%T: %w", arg, common.ErrNilPointer)
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.InstrumentID == "" {
 		return nil, errMissingInstrumentID
@@ -256,8 +257,8 @@ func (e *Exchange) GetOrderDetail(ctx context.Context, arg *OrderDetailRequest) 
 
 // GetOrderList retrieves the account's incomplete orders
 func (e *Exchange) GetOrderList(ctx context.Context, arg *OrderListRequest) ([]OrderDetailResponse, error) {
-	if arg == nil {
-		return nil, fmt.Errorf("%T: %w", arg, common.ErrNilPointer)
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	params := url.Values{}
 	if arg.InstrumentType != "" {
@@ -301,8 +302,8 @@ func (e *Exchange) Get3MonthOrderHistory(ctx context.Context, arg *OrderHistoryR
 
 // getOrderHistory retrieves completed orders from the given history listing
 func (e *Exchange) getOrderHistory(ctx context.Context, arg *OrderHistoryRequest, route string, rateLimit request.EndpointLimit) ([]OrderDetailResponse, error) {
-	if arg == nil {
-		return nil, fmt.Errorf("%T: %w", arg, common.ErrNilPointer)
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.InstrumentType == "" {
 		return nil, fmt.Errorf("%w, empty instrument type", errInvalidInstrumentType)
@@ -348,16 +349,16 @@ func (e *Exchange) getOrderHistory(ctx context.Context, arg *OrderHistoryRequest
 
 // GetTransactionDetailsLast3Days retrieves the transactions filled in the last 3 days
 func (e *Exchange) GetTransactionDetailsLast3Days(ctx context.Context, arg *TransactionDetailRequest) ([]TransactionDetailResponse, error) {
-	if arg == nil {
-		return nil, fmt.Errorf("%T: %w", arg, common.ErrNilPointer)
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	return e.getTransactionDetails(ctx, arg, "trade/fills", getTransactionDetail3DaysEPL)
 }
 
 // GetTransactionDetailsLast3Months retrieves the transactions filled in the last 3 months
 func (e *Exchange) GetTransactionDetailsLast3Months(ctx context.Context, arg *TransactionDetailRequest) ([]TransactionDetailResponse, error) {
-	if arg == nil {
-		return nil, fmt.Errorf("%T: %w", arg, common.ErrNilPointer)
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.InstrumentType == "" {
 		return nil, fmt.Errorf("%w, empty instrument type", errInvalidInstrumentType)
@@ -408,8 +409,8 @@ func (e *Exchange) getTransactionDetails(ctx context.Context, arg *TransactionDe
 // GetEasyConvertCurrencyList retrieves the small currencies, worth less than $10, easy convert can convert and the
 // mainstream currencies it converts them to
 func (e *Exchange) GetEasyConvertCurrencyList(ctx context.Context, arg *EasyConvertCurrencyListRequest) (*EasyConvertCurrencyListResponse, error) {
-	if arg == nil {
-		return nil, fmt.Errorf("%T: %w", arg, common.ErrNilPointer)
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	params := url.Values{}
 	if arg.Source != "" {
@@ -421,8 +422,8 @@ func (e *Exchange) GetEasyConvertCurrencyList(ctx context.Context, arg *EasyConv
 
 // PlaceEasyConvert converts up to 5 small currencies to a mainstream currency
 func (e *Exchange) PlaceEasyConvert(ctx context.Context, arg *PlaceEasyConvertRequest) ([]EasyConvertResponse, error) {
-	if arg == nil {
-		return nil, fmt.Errorf("%T: %w", arg, common.ErrNilPointer)
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if len(arg.FromCurrencies) == 0 {
 		return nil, fmt.Errorf("%w, missing from currencies", currency.ErrCurrencyCodeEmpty)
@@ -444,8 +445,8 @@ func (e *Exchange) PlaceEasyConvert(ctx context.Context, arg *PlaceEasyConvertRe
 
 // GetEasyConvertHistory retrieves the easy convert trades of the past 7 days
 func (e *Exchange) GetEasyConvertHistory(ctx context.Context, arg *EasyConvertHistoryRequest) ([]EasyConvertResponse, error) {
-	if arg == nil {
-		return nil, fmt.Errorf("%T: %w", arg, common.ErrNilPointer)
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	params, err := timePageParams(arg.Before, arg.After, arg.Limit)
 	if err != nil {
@@ -476,8 +477,8 @@ func timePageParams(before, after time.Time, limit uint64) (url.Values, error) {
 
 // GetOneClickRepayCurrencyList retrieves the cross and isolated debt currencies and the currencies that can repay them
 func (e *Exchange) GetOneClickRepayCurrencyList(ctx context.Context, arg *OneClickRepayCurrencyListRequest) ([]OneClickRepayCurrencyListResponse, error) {
-	if arg == nil {
-		return nil, fmt.Errorf("%T: %w", arg, common.ErrNilPointer)
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	params := url.Values{}
 	if arg.DebtType != "" {
@@ -490,8 +491,8 @@ func (e *Exchange) GetOneClickRepayCurrencyList(ctx context.Context, arg *OneCli
 // TradeOneClickRepay repays up to 5 cross debt currencies with a repay currency, up to the available balance of the
 // funding and trading accounts
 func (e *Exchange) TradeOneClickRepay(ctx context.Context, arg *TradeOneClickRepayRequest) ([]OneClickRepayResponse, error) {
-	if arg == nil {
-		return nil, fmt.Errorf("%T: %w", arg, common.ErrNilPointer)
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if len(arg.DebtCurrencies) == 0 {
 		return nil, fmt.Errorf("%w, missing debt currencies", currency.ErrCurrencyCodeEmpty)
@@ -513,8 +514,8 @@ func (e *Exchange) TradeOneClickRepay(ctx context.Context, arg *TradeOneClickRep
 
 // GetOneClickRepayHistory retrieves the one-click repay trades of the past 7 days
 func (e *Exchange) GetOneClickRepayHistory(ctx context.Context, arg *OneClickRepayHistoryRequest) ([]OneClickRepayResponse, error) {
-	if arg == nil {
-		return nil, fmt.Errorf("%T: %w", arg, common.ErrNilPointer)
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	params, err := timePageParams(arg.Before, arg.After, arg.Limit)
 	if err != nil {
@@ -534,8 +535,8 @@ func (e *Exchange) GetOneClickRepayCurrencyListV2(ctx context.Context) (*OneClic
 // TradeOneClickRepayV2 repays a debt currency with the repay currencies in priority order through the new one-click
 // repay
 func (e *Exchange) TradeOneClickRepayV2(ctx context.Context, arg *TradeOneClickRepayV2Request) (*TradeOneClickRepayV2Response, error) {
-	if arg == nil {
-		return nil, fmt.Errorf("%T: %w", arg, common.ErrNilPointer)
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.DebtCurrency.IsEmpty() {
 		return nil, fmt.Errorf("%w, missing debt currency", currency.ErrCurrencyCodeEmpty)
@@ -554,8 +555,8 @@ func (e *Exchange) TradeOneClickRepayV2(ctx context.Context, arg *TradeOneClickR
 
 // GetOneClickRepayHistoryV2 retrieves the new one-click repay trades of the past 7 days
 func (e *Exchange) GetOneClickRepayHistoryV2(ctx context.Context, arg *OneClickRepayHistoryRequest) ([]OneClickRepayHistoryV2Response, error) {
-	if arg == nil {
-		return nil, fmt.Errorf("%T: %w", arg, common.ErrNilPointer)
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	params, err := timePageParams(arg.Before, arg.After, arg.Limit)
 	if err != nil {
@@ -568,8 +569,8 @@ func (e *Exchange) GetOneClickRepayHistoryV2(ctx context.Context, arg *OneClickR
 // CancelAllMMPOrders cancels all the MMP pending orders of an instrument family; only applicable to options in
 // Portfolio Margin mode with the MMP privilege
 func (e *Exchange) CancelAllMMPOrders(ctx context.Context, arg *MassCancelOrderRequest) (*MassCancelOrderResponse, error) {
-	if arg == nil {
-		return nil, fmt.Errorf("%T: %w", arg, common.ErrNilPointer)
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.InstrumentType == "" {
 		return nil, fmt.Errorf("%w, empty instrument type", errInvalidInstrumentType)
@@ -587,8 +588,8 @@ func (e *Exchange) CancelAllMMPOrders(ctx context.Context, arg *MassCancelOrderR
 // CancelAllDelayed cancels all pending orders, spread orders aside, once the countdown times out; a zero countdown
 // disables it
 func (e *Exchange) CancelAllDelayed(ctx context.Context, arg *CancelAllAfterRequest) (*CancelAllAfterResponse, error) {
-	if arg == nil {
-		return nil, fmt.Errorf("%T: %w", arg, common.ErrNilPointer)
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.TimeOut != 0 && (arg.TimeOut < 10 || arg.TimeOut > 120) {
 		return nil, fmt.Errorf("%w, range of value can be 0, [10, 120]", errCountdownTimeoutRequired)
@@ -607,8 +608,8 @@ func (e *Exchange) GetTradeAccountRateLimit(ctx context.Context) (*AccountRateLi
 // PreCheckOrder returns the account information before and after placing a potential order; only applicable to
 // Multi-currency margin and Portfolio margin modes
 func (e *Exchange) PreCheckOrder(ctx context.Context, arg *OrderPreCheckRequest) (*OrderPreCheckResponse, error) {
-	if arg == nil {
-		return nil, fmt.Errorf("%T: %w", arg, common.ErrNilPointer)
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.InstrumentID == "" {
 		return nil, errMissingInstrumentID

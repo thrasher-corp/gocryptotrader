@@ -20,8 +20,8 @@ var errMissingRequiredParameter = errors.New("missing required parameter")
 
 // GetOnChainEarnOffers returns the on-chain earn products available to purchase
 func (e *Exchange) GetOnChainEarnOffers(ctx context.Context, arg *OnChainEarnOffersRequest) ([]OnChainEarnOfferResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	params := url.Values{}
 	if arg.ProductID != "" {
@@ -42,8 +42,8 @@ func (e *Exchange) GetOnChainEarnOffers(ctx context.Context, arg *OnChainEarnOff
 
 // PurchaseOnChainEarn invests funding account assets in an on-chain earn product
 func (e *Exchange) PurchaseOnChainEarn(ctx context.Context, arg *OnChainEarnPurchaseRequest) (*OnChainEarnOrderIDResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.ProductID == "" {
 		return nil, fmt.Errorf("%w: productId", errMissingRequiredParameter)
@@ -68,8 +68,8 @@ func (e *Exchange) PurchaseOnChainEarn(ctx context.Context, arg *OnChainEarnPurc
 
 // RedeemOnChainEarn redeems an on-chain earn investment
 func (e *Exchange) RedeemOnChainEarn(ctx context.Context, arg *OnChainEarnRedeemRequest) (*OnChainEarnOrderIDResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.OrderID == "" {
 		return nil, order.ErrOrderIDNotSet
@@ -87,8 +87,8 @@ func (e *Exchange) RedeemOnChainEarn(ctx context.Context, arg *OnChainEarnRedeem
 // CancelOnChainEarnPurchaseOrRedemption cancels a pending on-chain earn purchase or redemption; the returned funds go to
 // the funding account
 func (e *Exchange) CancelOnChainEarnPurchaseOrRedemption(ctx context.Context, arg *OnChainEarnCancelRequest) (*OnChainEarnOrderIDResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.OrderID == "" {
 		return nil, order.ErrOrderIDNotSet
@@ -105,8 +105,8 @@ func (e *Exchange) CancelOnChainEarnPurchaseOrRedemption(ctx context.Context, ar
 
 // GetOnChainEarnActiveOrders returns the account's active on-chain earn orders
 func (e *Exchange) GetOnChainEarnActiveOrders(ctx context.Context, arg *OnChainEarnActiveOrdersRequest) ([]OnChainEarnActiveOrderResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	params := url.Values{}
 	if arg.ProductID != "" {
@@ -130,8 +130,8 @@ func (e *Exchange) GetOnChainEarnActiveOrders(ctx context.Context, arg *OnChainE
 
 // GetOnChainEarnOrderHistory returns the account's completed on-chain earn orders
 func (e *Exchange) GetOnChainEarnOrderHistory(ctx context.Context, arg *OnChainEarnOrderHistoryRequest) ([]OnChainEarnOrderHistoryResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	params := url.Values{}
 	if arg.ProductID != "" {

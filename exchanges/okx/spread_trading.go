@@ -38,8 +38,8 @@ func (e *Exchange) PlaceSpreadOrder(ctx context.Context, arg *PlaceSpreadOrderRe
 
 // CancelSpreadOrder cancels a pending spread order
 func (e *Exchange) CancelSpreadOrder(ctx context.Context, arg *CancelSpreadOrderRequest) (*SpreadOrderResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.OrderID == "" && arg.ClientOrderID == "" {
 		return nil, order.ErrOrderIDNotSet
@@ -57,8 +57,8 @@ func (e *Exchange) CancelSpreadOrder(ctx context.Context, arg *CancelSpreadOrder
 // CancelAllSpreadOrders cancels the pending orders of a spread, or of every spread when the request's SpreadID is
 // empty
 func (e *Exchange) CancelAllSpreadOrders(ctx context.Context, arg *CancelAllSpreadOrdersRequest) (*CancelAllSpreadOrdersResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	var resp *CancelAllSpreadOrdersResponse
 	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, cancelAllSpreadOrderEPL, http.MethodPost, "sprd/mass-cancel", arg, &resp, request.AuthenticatedRequest)
@@ -81,8 +81,8 @@ func (e *Exchange) AmendSpreadOrder(ctx context.Context, arg *AmendSpreadOrderRe
 
 // Validate checks the amend request names an order and a new size or price
 func (arg *AmendSpreadOrderRequest) Validate() error {
-	if arg == nil {
-		return fmt.Errorf("%T: %w", arg, common.ErrNilPointer)
+	if err := common.NilGuard(arg); err != nil {
+		return err
 	}
 	if arg.OrderID == "" && arg.ClientOrderID == "" {
 		return order.ErrOrderIDNotSet
@@ -95,8 +95,8 @@ func (arg *AmendSpreadOrderRequest) Validate() error {
 
 // GetSpreadOrderDetails retrieves a spread order
 func (e *Exchange) GetSpreadOrderDetails(ctx context.Context, arg *GetSpreadOrderDetailsRequest) (*SpreadOrderDetailResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.OrderID == "" && arg.ClientOrderID == "" {
 		return nil, order.ErrOrderIDNotSet
@@ -114,8 +114,8 @@ func (e *Exchange) GetSpreadOrderDetails(ctx context.Context, arg *GetSpreadOrde
 
 // GetActiveSpreadOrders retrieves the account's pending spread orders, newest first
 func (e *Exchange) GetActiveSpreadOrders(ctx context.Context, arg *GetActiveSpreadOrdersRequest) ([]SpreadOrderDetailResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	params := url.Values{}
 	if arg.SpreadID != "" {
@@ -143,8 +143,8 @@ func (e *Exchange) GetActiveSpreadOrders(ctx context.Context, arg *GetActiveSpre
 // GetCompletedSpreadOrdersLast21Days retrieves the spread orders completed in the last 21 days, newest first.
 // Cancelled orders that filled nothing are kept for 2 hours
 func (e *Exchange) GetCompletedSpreadOrdersLast21Days(ctx context.Context, arg *GetCompletedSpreadOrdersRequest) ([]SpreadOrderDetailResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	params, err := spreadOrderHistoryParams(arg.SpreadID, arg.OrderType, arg.State, arg.BeginID, arg.EndID, arg.BeginTime, arg.EndTime, arg.Limit)
 	if err != nil {
@@ -157,8 +157,8 @@ func (e *Exchange) GetCompletedSpreadOrdersLast21Days(ctx context.Context, arg *
 // GetCompletedSpreadOrdersLast3Months retrieves the spread orders completed in the last 3 months, newest first. Recent
 // orders can lag behind GetCompletedSpreadOrdersLast21Days while they reach the archive
 func (e *Exchange) GetCompletedSpreadOrdersLast3Months(ctx context.Context, arg *GetCompletedSpreadOrdersArchiveRequest) ([]SpreadOrderDetailResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	params, err := spreadOrderHistoryParams(arg.SpreadID, arg.OrderType, arg.State, arg.BeginID, arg.EndID, arg.BeginTime, arg.EndTime, arg.Limit)
 	if err != nil {
@@ -209,8 +209,8 @@ func spreadOrderHistoryParams(spreadID, orderType, state, beginID, endID string,
 
 // GetSpreadTradesOfLast7Days retrieves the account's spread trades of the last 7 days, newest first
 func (e *Exchange) GetSpreadTradesOfLast7Days(ctx context.Context, arg *GetSpreadTradesRequest) ([]SpreadTradeResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if !arg.BeginTime.IsZero() && !arg.EndTime.IsZero() && arg.BeginTime.After(arg.EndTime) {
 		return nil, common.ErrStartAfterEnd
@@ -246,8 +246,8 @@ func (e *Exchange) GetSpreadTradesOfLast7Days(ctx context.Context, arg *GetSprea
 
 // GetPublicSpreads retrieves the spreads matching the request's filters
 func (e *Exchange) GetPublicSpreads(ctx context.Context, arg *GetPublicSpreadsRequest) ([]SpreadInstrumentResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	params := url.Values{}
 	if !arg.BaseCurrency.IsEmpty() {
@@ -268,8 +268,8 @@ func (e *Exchange) GetPublicSpreads(ctx context.Context, arg *GetPublicSpreadsRe
 
 // GetPublicSpreadOrderBooks retrieves a spread's order book
 func (e *Exchange) GetPublicSpreadOrderBooks(ctx context.Context, arg *GetPublicSpreadOrderBooksRequest) ([]SpreadOrderBookResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.SpreadID == "" {
 		return nil, fmt.Errorf("%w, spread ID missing", errMissingInstrumentID)
@@ -331,8 +331,8 @@ func spreadBookTop(levels [][]types.Number) (price, size types.Number) {
 // GetPublicSpreadTrades retrieves up to 500 of the latest public trades of a spread, or of every spread when the
 // request's SpreadID is empty, newest first
 func (e *Exchange) GetPublicSpreadTrades(ctx context.Context, arg *GetPublicSpreadTradesRequest) ([]SpreadPublicTradeResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	params := url.Values{}
 	if arg.SpreadID != "" {
@@ -364,8 +364,8 @@ func (e *Exchange) GetSpreadCandlesticksHistory(ctx context.Context, arg *GetSpr
 
 // spreadCandlestickParams validates a spread candlestick request and returns its query
 func spreadCandlestickParams(arg *GetSpreadCandlesticksRequest) (url.Values, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.SpreadID == "" {
 		return nil, fmt.Errorf("%w, spread ID is required", errMissingInstrumentID)

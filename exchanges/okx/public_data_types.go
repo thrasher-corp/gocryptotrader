@@ -1,6 +1,7 @@
 package okx
 
 import (
+	"math"
 	"time"
 
 	"github.com/thrasher-corp/gocryptotrader/currency"
@@ -102,21 +103,54 @@ type EventContractMarketsRequest struct {
 	After        time.Time // returns markets whose expiry time is earlier than this time
 }
 
+// EventContractCapStrike is an event contract market's cap strike. OKX sends "INF" for the topmost bracket of a
+// between market, which has no upper bound, and "" for markets settled by another method, which take no cap; the
+// first is held as positive infinity and the second as zero
+type EventContractCapStrike float64
+
+// UnmarshalJSON decodes a cap strike as types.Number does, reading OKX's "INF" as positive infinity
+func (s *EventContractCapStrike) UnmarshalJSON(data []byte) error {
+	if string(data) == `"INF"` {
+		*s = EventContractCapStrike(math.Inf(1))
+		return nil
+	}
+	var strike types.Number
+	if err := strike.UnmarshalJSON(data); err != nil {
+		return err
+	}
+	*s = EventContractCapStrike(strike)
+	return nil
+}
+
+// MarshalJSON encodes a cap strike as OKX sends it, positive infinity as "INF" and zero as "", and refuses NaN and
+// negative infinity with types.ErrNonFiniteNumber
+func (s EventContractCapStrike) MarshalJSON() ([]byte, error) {
+	if math.IsInf(float64(s), 1) {
+		return []byte(`"INF"`), nil
+	}
+	return types.Number(s).MarshalJSON()
+}
+
+// Float64 returns the cap strike as a float64
+func (s EventContractCapStrike) Float64() float64 {
+	return float64(s)
+}
+
 // EventContractMarketResponse holds one prediction market
 type EventContractMarketResponse struct {
-	SeriesID     string       `json:"seriesId"`
-	EventID      string       `json:"eventId"`
-	InstrumentID string       `json:"instId"`
-	ListTime     types.Time   `json:"listTime"`
-	FixTime      types.Time   `json:"fixTime"`
-	ExpiryTime   types.Time   `json:"expTime"`
-	State        string       `json:"state"`
-	Disputed     bool         `json:"disputed"`
-	Outcome      string       `json:"outcome"`
-	FloorStrike  types.Number `json:"floorStrike"`
-	CapStrike    types.Number `json:"capStrike"` // OKX's INF, no upper bound, decodes as positive infinity
-	SettleValue  types.Number `json:"settleValue"`
-	HitDirection string       `json:"hitDir"`
+	SeriesID     string                 `json:"seriesId"`
+	EventID      string                 `json:"eventId"`
+	InstrumentID string                 `json:"instId"`
+	ListTime     types.Time             `json:"listTime"`
+	FixTime      types.Time             `json:"fixTime"`
+	ExpiryTime   types.Time             `json:"expTime"`
+	State        string                 `json:"state"`
+	Disputed     bool                   `json:"disputed"`
+	Outcome      string                 `json:"outcome"`
+	FloorStrike  types.Number           `json:"floorStrike"`
+	CapStrike    EventContractCapStrike `json:"capStrike"`
+	SettleValue  types.Number           `json:"settleValue"`
+	HitDirection string                 `json:"hitDir"`
 }
 
 // EstimatedDeliveryPriceResponse holds an instrument's estimated delivery or exercise price

@@ -29,8 +29,8 @@ const maxCancelSignalBots = 10
 
 // CreateSignal creates a signal channel
 func (e *Exchange) CreateSignal(ctx context.Context, arg *CreateSignalRequest) (*CreateSignalResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.SignalChannelName == "" {
 		return nil, errSignalChannelNameRequired
@@ -41,8 +41,8 @@ func (e *Exchange) CreateSignal(ctx context.Context, arg *CreateSignalRequest) (
 
 // GetSignals retrieves signal channels
 func (e *Exchange) GetSignals(ctx context.Context, arg *SignalsRequest) ([]SignalResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.SignalSourceType == "" {
 		return nil, errSignalSourceTypeRequired
@@ -61,8 +61,8 @@ func (e *Exchange) GetSignals(ctx context.Context, arg *SignalsRequest) ([]Signa
 
 // CreateSignalBot creates a signal bot trading a signal channel's signals
 func (e *Exchange) CreateSignalBot(ctx context.Context, arg *CreateSignalBotRequest) (*TradingBotOrderResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.SignalChannelID == "" {
 		return nil, errSignalChannelIDRequired
@@ -108,8 +108,8 @@ func (e *Exchange) CancelSignalBots(ctx context.Context, algoIDs []string) ([]Tr
 
 // AdjustSignalBotMarginBalance adds or reduces a signal bot's margin balance
 func (e *Exchange) AdjustSignalBotMarginBalance(ctx context.Context, arg *AdjustSignalBotMarginBalanceRequest) (*TradingBotAlgoIDResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.AlgoID == "" {
 		return nil, errAlgoIDRequired
@@ -126,8 +126,8 @@ func (e *Exchange) AdjustSignalBotMarginBalance(ctx context.Context, arg *Adjust
 
 // AmendSignalBotTakeProfitStopLoss amends a signal bot's take profit and stop loss settings
 func (e *Exchange) AmendSignalBotTakeProfitStopLoss(ctx context.Context, arg *AmendSignalBotTakeProfitStopLossRequest) (*TradingBotAlgoIDResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.AlgoID == "" {
 		return nil, errAlgoIDRequired
@@ -141,8 +141,8 @@ func (e *Exchange) AmendSignalBotTakeProfitStopLoss(ctx context.Context, arg *Am
 
 // SetSignalBotInstruments sets the instruments a signal bot trades
 func (e *Exchange) SetSignalBotInstruments(ctx context.Context, arg *SetSignalBotInstrumentsRequest) (*TradingBotAlgoIDResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.AlgoID == "" {
 		return nil, errAlgoIDRequired
@@ -166,8 +166,8 @@ func (e *Exchange) GetSignalBotOrderDetails(ctx context.Context, arg *SignalBotO
 
 // GetActiveSignalBots retrieves active signal bots
 func (e *Exchange) GetActiveSignalBots(ctx context.Context, arg *SignalBotListRequest) ([]SignalBotOrderResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	params, err := signalBotListParams(arg)
 	if err != nil {
@@ -179,8 +179,8 @@ func (e *Exchange) GetActiveSignalBots(ctx context.Context, arg *SignalBotListRe
 
 // GetSignalBotHistory retrieves a stopped signal bot
 func (e *Exchange) GetSignalBotHistory(ctx context.Context, arg *SignalBotListRequest) ([]SignalBotOrderResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.AlgoID == "" {
 		return nil, errAlgoIDRequired
@@ -221,8 +221,8 @@ func (e *Exchange) GetSignalBotOrderPositions(ctx context.Context, arg *SignalBo
 
 // signalBotOrderParams validates a signal bot identifier and returns its query parameters
 func signalBotOrderParams(arg *SignalBotOrderRequest) (url.Values, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.AlgoOrderType == "" {
 		return nil, errInvalidAlgoOrderType
@@ -238,8 +238,8 @@ func signalBotOrderParams(arg *SignalBotOrderRequest) (url.Values, error) {
 
 // GetSignalBotPositionHistory retrieves a signal bot's positions updated in the last three months, latest first
 func (e *Exchange) GetSignalBotPositionHistory(ctx context.Context, arg *SignalBotPositionHistoryRequest) ([]SignalBotPositionHistoryResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.AlgoID == "" {
 		return nil, errAlgoIDRequired
@@ -258,8 +258,8 @@ func (e *Exchange) GetSignalBotPositionHistory(ctx context.Context, arg *SignalB
 
 // CloseSignalBotPosition closes a signal bot's position in an instrument at market
 func (e *Exchange) CloseSignalBotPosition(ctx context.Context, arg *CloseSignalBotPositionRequest) (*TradingBotAlgoIDResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.AlgoID == "" {
 		return nil, errAlgoIDRequired
@@ -273,8 +273,8 @@ func (e *Exchange) CloseSignalBotPosition(ctx context.Context, arg *CloseSignalB
 
 // PlaceSignalBotSubOrder places a sub order for a signal bot; OKX documents no fields for its reply
 func (e *Exchange) PlaceSignalBotSubOrder(ctx context.Context, arg *PlaceSignalBotSubOrderRequest) error {
-	if arg == nil {
-		return common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return err
 	}
 	if arg.InstrumentID == "" {
 		return errMissingInstrumentID
@@ -300,8 +300,8 @@ func (e *Exchange) PlaceSignalBotSubOrder(ctx context.Context, arg *PlaceSignalB
 
 // CancelSignalBotSubOrder cancels a signal bot's incomplete sub order
 func (e *Exchange) CancelSignalBotSubOrder(ctx context.Context, arg *CancelSignalBotSubOrderRequest) (*CancelSignalBotSubOrderResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.AlgoID == "" {
 		return nil, errAlgoIDRequired
@@ -318,8 +318,8 @@ func (e *Exchange) CancelSignalBotSubOrder(ctx context.Context, arg *CancelSigna
 
 // GetSignalBotSubOrders retrieves a signal bot's sub orders by state or by sub order ID
 func (e *Exchange) GetSignalBotSubOrders(ctx context.Context, arg *SignalBotSubOrdersRequest) ([]SignalBotSubOrderResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.AlgoID == "" {
 		return nil, errAlgoIDRequired
@@ -369,8 +369,8 @@ func (e *Exchange) GetSignalBotSubOrders(ctx context.Context, arg *SignalBotSubO
 
 // GetSignalBotEventHistory retrieves a signal bot's events
 func (e *Exchange) GetSignalBotEventHistory(ctx context.Context, arg *SignalBotEventHistoryRequest) ([]SignalBotEventHistoryResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.AlgoID == "" {
 		return nil, errAlgoIDRequired

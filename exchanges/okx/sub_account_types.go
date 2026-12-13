@@ -61,14 +61,14 @@ type CreateSubAccountAPIKeyRequest struct {
 }
 
 // MarshalJSON sends the permissions and IP addresses as the comma-separated lists OKX expects
-func (r *CreateSubAccountAPIKeyRequest) MarshalJSON() ([]byte, error) {
+func (r CreateSubAccountAPIKeyRequest) MarshalJSON() ([]byte, error) { //nolint:gocritic // hugeParam: a value receiver lets every JSON backend call this for a request passed by value
 	type Alias CreateSubAccountAPIKeyRequest
 	return json.Marshal(&struct {
 		*Alias
 		Permissions string `json:"perm,omitempty"`
 		IPAddresses string `json:"ip,omitempty"`
 	}{
-		Alias:       (*Alias)(r),
+		Alias:       (*Alias)(&r),
 		Permissions: strings.Join(r.Permissions, ","),
 		IPAddresses: strings.Join(r.IPAddresses, ","),
 	})
@@ -113,14 +113,14 @@ type ResetSubAccountAPIKeyRequest struct {
 }
 
 // MarshalJSON sends the permissions and IP addresses as the comma-separated lists OKX expects
-func (r *ResetSubAccountAPIKeyRequest) MarshalJSON() ([]byte, error) {
+func (r ResetSubAccountAPIKeyRequest) MarshalJSON() ([]byte, error) { //nolint:gocritic // hugeParam: a value receiver lets every JSON backend call this for a request passed by value
 	type Alias ResetSubAccountAPIKeyRequest
 	body := &struct {
 		*Alias
 		Permissions string  `json:"perm,omitempty"`
 		IPAddresses *string `json:"ip,omitempty"`
 	}{
-		Alias:       (*Alias)(r),
+		Alias:       (*Alias)(&r),
 		Permissions: strings.Join(r.Permissions, ","),
 	}
 	if r.UnlinkIPAddresses || len(r.IPAddresses) > 0 {
@@ -293,7 +293,7 @@ type ManagedSubAccountTransferResponse struct {
 // TransferBetweenSubAccountsRequest holds the parameters for TransferBetweenSubAccounts
 type TransferBetweenSubAccountsRequest struct {
 	Currency               currency.Code `json:"ccy"`
-	Amount                 float64       `json:"amt,string"`
+	Amount                 types.Number  `json:"amt"`
 	RemittingAccountType   string        `json:"from"`
 	BeneficiaryAccountType string        `json:"to"`
 	FromSubAccount         string        `json:"fromSubAccount"`
@@ -313,14 +313,15 @@ type PermissionOfTransferOutRequest struct {
 	CanTransferOut  bool     `json:"canTransOut"`
 }
 
-// MarshalJSON sends the sub-account names as the comma-separated list OKX expects
-func (r *PermissionOfTransferOutRequest) MarshalJSON() ([]byte, error) {
+// MarshalJSON sends the sub-account names as the comma-separated list OKX expects. Its value receiver lets every JSON
+// backend call it for a request passed by value
+func (r PermissionOfTransferOutRequest) MarshalJSON() ([]byte, error) {
 	type Alias PermissionOfTransferOutRequest
 	return json.Marshal(&struct {
 		*Alias
 		SubAccountNames string `json:"subAcct"`
 	}{
-		Alias:           (*Alias)(r),
+		Alias:           (*Alias)(&r),
 		SubAccountNames: strings.Join(r.SubAccountNames, ","),
 	})
 }

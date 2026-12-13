@@ -54,8 +54,8 @@ var (
 
 // GetAccountInstruments retrieves the instruments available to the account
 func (e *Exchange) GetAccountInstruments(ctx context.Context, arg *AccountInstrumentsRequest) ([]AccountInstrumentResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	instrumentType := strings.ToUpper(arg.InstrumentType)
 	switch instrumentType {
@@ -88,8 +88,8 @@ func (e *Exchange) GetAccountInstruments(ctx context.Context, arg *AccountInstru
 // GetAccountBalance retrieves the assets with a non-zero balance, their remaining balance and available amount in the
 // trading account. A null account row in the reply is refused, as it holds no account to report.
 func (e *Exchange) GetAccountBalance(ctx context.Context, arg *AccountBalanceRequest) ([]AccountBalanceResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if err := validateEntryCount("currencies", len(arg.Currencies), 20); err != nil {
 		return nil, err
@@ -114,8 +114,8 @@ func (e *Exchange) GetAccountBalance(ctx context.Context, arg *AccountBalanceReq
 
 // GetPositions retrieves positions: net positions in net mode, and long or short positions in long/short mode
 func (e *Exchange) GetPositions(ctx context.Context, arg *PositionsRequest) ([]AccountPositionResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if err := validateEntryCount("instrument IDs", len(arg.InstrumentIDs), 10); err != nil {
 		return nil, err
@@ -139,8 +139,8 @@ func (e *Exchange) GetPositions(ctx context.Context, arg *PositionsRequest) ([]A
 
 // GetPositionsHistory retrieves the updated position data for the last 3 months
 func (e *Exchange) GetPositionsHistory(ctx context.Context, arg *PositionsHistoryRequest) ([]PositionHistoryResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if err := validateTimeWindow(arg.Before, arg.After); err != nil {
 		return nil, err
@@ -179,8 +179,8 @@ func (e *Exchange) GetPositionsHistory(ctx context.Context, arg *PositionsHistor
 
 // GetAccountAndPositionRisk retrieves account and position information from the same snapshot
 func (e *Exchange) GetAccountAndPositionRisk(ctx context.Context, arg *AccountPositionRiskRequest) ([]AccountPositionRiskResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	params := url.Values{}
 	if arg.InstrumentType != "" {
@@ -201,8 +201,8 @@ func (e *Exchange) GetBillsDetail3Months(ctx context.Context, arg *BillsDetailRe
 }
 
 func (e *Exchange) getBillsDetail(ctx context.Context, arg *BillsDetailRequest, route string, epl request.EndpointLimit) ([]BillsDetailResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if err := validateTimeWindow(arg.BeginTime, arg.EndTime); err != nil {
 		return nil, err
@@ -276,8 +276,8 @@ func (e *Exchange) GetBillsHistoryArchive(ctx context.Context, arg *BillsHistory
 }
 
 func (r *BillsHistoryArchiveRequest) validate() error {
-	if r == nil {
-		return common.ErrNilPointer
+	if err := common.NilGuard(r); err != nil {
+		return err
 	}
 	if r.Year == 0 {
 		return errYearRequired
@@ -290,8 +290,8 @@ func (r *BillsHistoryArchiveRequest) validate() error {
 
 // GetBillTypes retrieves the bill types and their sub-types
 func (e *Exchange) GetBillTypes(ctx context.Context, arg *BillTypesRequest) ([]BillTypeResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	params := url.Values{}
 	if arg.BillTypes != "" {
@@ -333,8 +333,6 @@ func (e *Exchange) SetPositionMode(ctx context.Context, positionMode string) (*P
 			e.forgetAccountModes(apiKey, false)
 		}
 		return nil, err
-	case resp == nil:
-		err = fmt.Errorf("%w setting the account position mode", common.ErrNoResponse)
 	case resp.PositionMode != positionModeLongShort && resp.PositionMode != positionModeNet:
 		err = fmt.Errorf("%w %q", errInvalidPositionMode, resp.PositionMode)
 	case resp.PositionMode != positionMode:
@@ -360,8 +358,8 @@ func (e *Exchange) SetPositionMode(ctx context.Context, positionMode string) (*P
 
 // SetLeverageRate sets the leverage of an instrument, or of a currency for cross MARGIN
 func (e *Exchange) SetLeverageRate(ctx context.Context, arg *SetLeverageRequest) (*SetLeverageResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if *arg == (SetLeverageRequest{}) {
 		return nil, common.ErrEmptyParams
@@ -396,8 +394,8 @@ func (e *Exchange) SetLeverageRate(ctx context.Context, arg *SetLeverageRequest)
 
 // GetMaximumBuySellAmountOrOpenAmount retrieves the maximum quantity to buy or sell, which corresponds to an order's size
 func (e *Exchange) GetMaximumBuySellAmountOrOpenAmount(ctx context.Context, arg *MaximumOrderQuantityRequest) ([]MaximumOrderQuantityResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if len(arg.InstrumentIDs) == 0 {
 		return nil, errMissingInstrumentID
@@ -432,8 +430,8 @@ func (e *Exchange) GetMaximumBuySellAmountOrOpenAmount(ctx context.Context, arg 
 
 // GetMaximumAvailableTradableAmount retrieves the available balance for isolated margin positions and SPOT, or the available equity for cross margin positions
 func (e *Exchange) GetMaximumAvailableTradableAmount(ctx context.Context, arg *MaximumAvailableBalanceRequest) ([]MaximumAvailableBalanceResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if len(arg.InstrumentIDs) == 0 {
 		return nil, errMissingInstrumentID
@@ -465,8 +463,8 @@ func (e *Exchange) GetMaximumAvailableTradableAmount(ctx context.Context, arg *M
 
 // IncreaseDecreaseMargin increases or decreases the margin of an isolated position; a reduction may change the actual leverage
 func (e *Exchange) IncreaseDecreaseMargin(ctx context.Context, arg *IncreaseDecreaseMarginRequest) (*IncreaseDecreaseMarginResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if *arg == (IncreaseDecreaseMarginRequest{}) {
 		return nil, common.ErrEmptyParams
@@ -489,8 +487,8 @@ func (e *Exchange) IncreaseDecreaseMargin(ctx context.Context, arg *IncreaseDecr
 
 // GetLeverageRate retrieves the leverage of instruments, or of currencies for cross MARGIN
 func (e *Exchange) GetLeverageRate(ctx context.Context, arg *LeverageInfoRequest) ([]LeverageResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if len(arg.InstrumentIDs) == 0 && len(arg.Currencies) == 0 {
 		return nil, errEitherInstIDOrCcyIsRequired
@@ -520,8 +518,8 @@ func (e *Exchange) GetLeverageRate(ctx context.Context, arg *LeverageInfoRequest
 
 // GetLeverageEstimatedInfo retrieves the estimated margin, maximum amounts and liquidation price under a leverage
 func (e *Exchange) GetLeverageEstimatedInfo(ctx context.Context, arg *LeverageEstimatedInfoRequest) ([]LeverageEstimatedInfoResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	instrumentType := strings.ToUpper(arg.InstrumentType)
 	if instrumentType == "" {
@@ -557,8 +555,8 @@ func (e *Exchange) GetLeverageEstimatedInfo(ctx context.Context, arg *LeverageEs
 
 // GetMaximumLoanOfInstrument retrieves the maximum loan of instruments, or the maximum manual borrow of a currency in Spot mode
 func (e *Exchange) GetMaximumLoanOfInstrument(ctx context.Context, arg *MaximumLoanRequest) ([]MaximumLoanResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.MarginMode == "" {
 		return nil, margin.ErrInvalidMarginType
@@ -589,8 +587,8 @@ func (e *Exchange) GetMaximumLoanOfInstrument(ctx context.Context, arg *MaximumL
 
 // GetTradeFee retrieves the fee rates of an instrument type
 func (e *Exchange) GetTradeFee(ctx context.Context, arg *TradeFeeRequest) ([]TradeFeeRateResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.InstrumentType == "" {
 		return nil, fmt.Errorf("%w: instrument type is required", errInvalidInstrumentType)
@@ -615,8 +613,8 @@ func (e *Exchange) GetTradeFee(ctx context.Context, arg *TradeFeeRequest) ([]Tra
 
 // GetInterestAccruedData retrieves the interest accrued over the past year
 func (e *Exchange) GetInterestAccruedData(ctx context.Context, arg *InterestAccruedRequest) ([]InterestAccruedResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if err := validateTimeWindow(arg.Before, arg.After); err != nil {
 		return nil, err
@@ -652,8 +650,8 @@ func (e *Exchange) GetInterestAccruedData(ctx context.Context, arg *InterestAccr
 
 // GetInterestRate retrieves the current hourly market borrowing interest rate of leveraged currencies
 func (e *Exchange) GetInterestRate(ctx context.Context, arg *InterestRateRequest) ([]InterestRateResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	params := url.Values{}
 	if !arg.Currency.IsEmpty() {
@@ -683,8 +681,8 @@ func (e *Exchange) SetGreeks(ctx context.Context, greeksType string) (*GreeksTyp
 
 // SetIsolatedMarginTradingSettings sets the isolated margin trading mode of MARGIN or of futures and perpetual contracts
 func (e *Exchange) SetIsolatedMarginTradingSettings(ctx context.Context, arg *IsolatedMarginTradingSettingsRequest) (*IsolatedMarginTradingSettingsResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if *arg == (IsolatedMarginTradingSettingsRequest{}) {
 		return nil, common.ErrEmptyParams
@@ -701,8 +699,8 @@ func (e *Exchange) SetIsolatedMarginTradingSettings(ctx context.Context, arg *Is
 
 // GetMaximumWithdrawals retrieves the maximum amounts transferable from the trading account to the funding account
 func (e *Exchange) GetMaximumWithdrawals(ctx context.Context, arg *MaximumWithdrawalsRequest) ([]MaximumWithdrawalResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if err := validateEntryCount("currencies", len(arg.Currencies), 20); err != nil {
 		return nil, err
@@ -723,8 +721,8 @@ func (e *Exchange) GetAccountRiskState(ctx context.Context) ([]AccountRiskStateR
 
 // GetBorrowInterestAndLimit retrieves borrow interest and limits
 func (e *Exchange) GetBorrowInterestAndLimit(ctx context.Context, arg *BorrowInterestAndLimitRequest) ([]BorrowInterestAndLimitResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	params := url.Values{}
 	if arg.LoanType != "" {
@@ -739,8 +737,8 @@ func (e *Exchange) GetBorrowInterestAndLimit(ctx context.Context, arg *BorrowInt
 
 // ManualBorrowOrRepay borrows or repays a currency; only applicable to Spot mode with borrowing enabled
 func (e *Exchange) ManualBorrowOrRepay(ctx context.Context, arg *ManualBorrowRepayRequest) (*ManualBorrowRepayResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.Currency.IsEmpty() {
 		return nil, currency.ErrCurrencyCodeEmpty
@@ -763,8 +761,8 @@ func (e *Exchange) SetAutoRepay(ctx context.Context, autoRepay bool) (*AutoRepay
 
 // GetBorrowRepayHistory retrieves the borrow and repay history in Spot mode
 func (e *Exchange) GetBorrowRepayHistory(ctx context.Context, arg *BorrowRepayHistoryRequest) ([]BorrowRepayHistoryResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if err := validateTimeWindow(arg.Before, arg.After); err != nil {
 		return nil, err
@@ -794,8 +792,8 @@ func (e *Exchange) GetBorrowRepayHistory(ctx context.Context, arg *BorrowRepayHi
 
 // NewPositionBuilder calculates portfolio margin information for simulated positions and assets, or the current positions of the account
 func (e *Exchange) NewPositionBuilder(ctx context.Context, arg *PositionBuilderRequest) (*PositionBuilderResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if err := validateEntryCount("simulated positions", len(arg.SimulatedPositions), 200); err != nil {
 		return nil, err
@@ -812,8 +810,8 @@ func (e *Exchange) NewPositionBuilder(ctx context.Context, arg *PositionBuilderR
 
 // GetPositionBuilderTrendGraph calculates the maintenance margin requirement of simulated positions and assets, or the current positions of the account, across price changes
 func (e *Exchange) GetPositionBuilderTrendGraph(ctx context.Context, arg *PositionBuilderTrendGraphRequest) (*PositionBuilderTrendGraphResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.GraphType == "" {
 		return nil, errGraphTypeRequired
@@ -827,8 +825,8 @@ func (e *Exchange) GetPositionBuilderTrendGraph(ctx context.Context, arg *Positi
 
 // SetRiskOffsetAmount sets the spot risk offset amount defined by the user, which is not the spot risk offset amount in use; only applicable to Portfolio margin
 func (e *Exchange) SetRiskOffsetAmount(ctx context.Context, arg *SetRiskOffsetAmountRequest) (*RiskOffsetAmountResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.Currency.IsEmpty() {
 		return nil, currency.ErrCurrencyCodeEmpty
@@ -842,8 +840,8 @@ func (e *Exchange) SetRiskOffsetAmount(ctx context.Context, arg *SetRiskOffsetAm
 
 // GetGreeks retrieves the greeks of the assets in the account
 func (e *Exchange) GetGreeks(ctx context.Context, arg *GreeksRequest) ([]GreeksResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	params := url.Values{}
 	if !arg.Currency.IsEmpty() {
@@ -855,8 +853,8 @@ func (e *Exchange) GetGreeks(ctx context.Context, arg *GreeksRequest) ([]GreeksR
 
 // GetPMPositionLimitation retrieves the cross position limitation of SWAP, FUTURES and OPTION in Portfolio margin mode
 func (e *Exchange) GetPMPositionLimitation(ctx context.Context, arg *PMPositionLimitationRequest) ([]PMLimitationResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.InstrumentType == "" {
 		return nil, fmt.Errorf("%w: instrument type is required", errInvalidInstrumentType)
@@ -897,8 +895,8 @@ func (e *Exchange) SetAutoLoan(ctx context.Context, autoLoan bool) (*AutoLoanRes
 
 // PresetAccountModeSwitch presets the information an account mode switch requires, such as the leverage of cross margin contract positions when leaving Portfolio margin
 func (e *Exchange) PresetAccountModeSwitch(ctx context.Context, arg *PresetAccountModeSwitchRequest) (*PresetAccountModeSwitchResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.AccountLevel == "" {
 		return nil, errAccountLevelRequired
@@ -940,10 +938,6 @@ func (e *Exchange) SetAccountMode(ctx context.Context, accountLevel string) (*Ac
 			e.forgetAccountModes(apiKey, true)
 		}
 		return nil, err
-	}
-	if resp == nil {
-		e.forgetAccountModes(apiKey, true)
-		return nil, fmt.Errorf("%w setting the account level", common.ErrNoResponse)
 	}
 	// A success reply which confirms no level, or another level, leaves the
 	// switch's outcome unknown
@@ -1021,8 +1015,8 @@ func (e *Exchange) forgetAccountModes(apiKey string, levelSwitch bool) {
 
 // SetCollateralAssets sets whether assets are used as collateral
 func (e *Exchange) SetCollateralAssets(ctx context.Context, arg *SetCollateralAssetsRequest) (*CollateralAssetsResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.Type == "custom" && len(arg.Currencies) == 0 {
 		return nil, errCurrencyListRequired
@@ -1033,8 +1027,8 @@ func (e *Exchange) SetCollateralAssets(ctx context.Context, arg *SetCollateralAs
 
 // GetCollateralAssets retrieves whether assets are used as collateral
 func (e *Exchange) GetCollateralAssets(ctx context.Context, arg *CollateralAssetsRequest) ([]CollateralAssetResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if err := validateEntryCount("currencies", len(arg.Currencies), 20); err != nil {
 		return nil, err
@@ -1052,8 +1046,8 @@ func (e *Exchange) GetCollateralAssets(ctx context.Context, arg *CollateralAsset
 
 // ResetMMPStatus unfreezes trading once MMP has been triggered; only applicable to options in Portfolio margin mode with the MMP privilege
 func (e *Exchange) ResetMMPStatus(ctx context.Context, arg *ResetMMPStatusRequest) (*MMPStatusResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.InstrumentFamily == "" {
 		return nil, errInstrumentFamilyRequired
@@ -1064,8 +1058,8 @@ func (e *Exchange) ResetMMPStatus(ctx context.Context, arg *ResetMMPStatusReques
 
 // SetMMP sets the market maker protection configuration; only applicable to options in Portfolio margin mode with the MMP privilege
 func (e *Exchange) SetMMP(ctx context.Context, arg *SetMMPRequest) (*SetMMPResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if *arg == (SetMMPRequest{}) {
 		return nil, common.ErrEmptyParams
@@ -1082,8 +1076,8 @@ func (e *Exchange) SetMMP(ctx context.Context, arg *SetMMPRequest) (*SetMMPRespo
 
 // GetMMPConfig retrieves the market maker protection configuration; only applicable to options in Portfolio margin mode with the MMP privilege
 func (e *Exchange) GetMMPConfig(ctx context.Context, arg *MMPConfigRequest) ([]MMPConfigResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	params := url.Values{}
 	if arg.InstrumentFamily != "" {
@@ -1095,8 +1089,8 @@ func (e *Exchange) GetMMPConfig(ctx context.Context, arg *MMPConfigRequest) ([]M
 
 // MovePositions moves positions between accounts under the same master account; only applicable to VIP6 or higher through the master account's API key
 func (e *Exchange) MovePositions(ctx context.Context, arg *MovePositionsRequest) (*MovePositionsResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.FromAccount == "" {
 		return nil, errSourceAccountRequired
@@ -1134,8 +1128,8 @@ func (e *Exchange) MovePositions(ctx context.Context, arg *MovePositionsRequest)
 
 // GetMovePositionsHistory retrieves positions moved in the last 3 days; only applicable to VIP6 or higher through the master account's API key
 func (e *Exchange) GetMovePositionsHistory(ctx context.Context, arg *MovePositionsHistoryRequest) ([]MovePositionsHistoryResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if err := validateTimeWindow(arg.BeginTime, arg.EndTime); err != nil {
 		return nil, err
@@ -1168,8 +1162,8 @@ func (e *Exchange) GetMovePositionsHistory(ctx context.Context, arg *MovePositio
 
 // SetAutoEarn turns auto earn on or off for a currency
 func (e *Exchange) SetAutoEarn(ctx context.Context, arg *SetAutoEarnRequest) (*AutoEarnResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.Currency.IsEmpty() {
 		return nil, currency.ErrCurrencyCodeEmpty
@@ -1192,8 +1186,8 @@ func (e *Exchange) SetSettleCurrency(ctx context.Context, settlementCurrency cur
 
 // SetTradingConfig sets a trading configuration, such as the strategy type
 func (e *Exchange) SetTradingConfig(ctx context.Context, arg *SetTradingConfigRequest) (*TradingConfigResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.Type == "" {
 		return nil, errTradingConfigTypeRequired
@@ -1215,8 +1209,8 @@ func (e *Exchange) PrecheckSetDeltaNeutral(ctx context.Context, strategyType str
 
 // AdjustDemoAccountBalance increases or reduces the balances of a demo trading account; only applicable to demo trading, and the whole request is rejected if any currency fails
 func (e *Exchange) AdjustDemoAccountBalance(ctx context.Context, arg *AdjustDemoAccountBalanceRequest) (*AdjustDemoAccountBalanceResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.Type == "" {
 		return nil, errAdjustmentTypeRequired
@@ -1254,8 +1248,8 @@ func (e *Exchange) GetGLPTodayPerformance(ctx context.Context) (*GLPTodayPerform
 
 // GetGLPHistoricalPerformance retrieves the daily Global Liquidity Program performance of a program, the newest first
 func (e *Exchange) GetGLPHistoricalPerformance(ctx context.Context, arg *GLPHistoricalPerformanceRequest) ([]GLPHistoricalPerformanceResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.Program == "" {
 		return nil, errProgramRequired

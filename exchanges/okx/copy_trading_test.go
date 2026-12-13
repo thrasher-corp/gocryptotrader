@@ -3,6 +3,7 @@ package okx
 import (
 	"errors"
 	"fmt"
+	"math"
 	"net/url"
 	"sync"
 	"testing"
@@ -12,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency"
+	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchange/order/limits"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	"github.com/thrasher-corp/gocryptotrader/types"
@@ -523,10 +525,99 @@ func TestAmendProfitSharingRatio(t *testing.T) {
 		})
 	}
 
+	t.Run("refuses a non-finite ratio without sending it", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name  string
+			ratio float64
+			err   error
+		}{
+			{"NaN", math.NaN(), errNonFiniteNumber},
+			{"positive infinity", math.Inf(1), errNonFiniteNumber},
+			{"negative infinity", math.Inf(-1), errInvalidProfitSharingRatio},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				_, err := newNoRequestExchange(t).AmendProfitSharingRatio(t.Context(), &AmendProfitSharingRatioRequest{ProfitSharingRatio: tc.ratio})
+				assert.ErrorIs(t, err, tc.err, "AmendProfitSharingRatio should refuse a non-finite ratio")
+			})
+		}
+	})
+
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.AmendProfitSharingRatio(contextGenerate(), &AmendProfitSharingRatioRequest{InstrumentType: instTypeSwap, ProfitSharingRatio: 0.1})
 	require.NoError(t, err, "AmendProfitSharingRatio must not error")
 	assert.Equal(t, &CopyTradingResultResponse{Result: true}, result, "AmendProfitSharingRatio should report the result")
+}
+
+func TestAmendProfitSharingRatioRequestMarshalJSON(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		req  *AmendProfitSharingRatioRequest
+		exp  string
+	}{
+		{"a zero ratio", &AmendProfitSharingRatioRequest{}, `{"profitSharingRatio":"0"}`},
+		{"an instrument type and ratio", &AmendProfitSharingRatioRequest{InstrumentType: instTypeSwap, ProfitSharingRatio: 0.1}, `{"instType":"SWAP","profitSharingRatio":"0.1"}`},
+		{"a ratio below 1e-6 as a plain decimal", &AmendProfitSharingRatioRequest{ProfitSharingRatio: 0.0000001}, `{"profitSharingRatio":"0.0000001"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			body, err := json.Marshal(tc.req)
+			require.NoError(t, err, "Marshal must not error")
+			assert.Equal(t, tc.exp, string(body), "the request should send the ratio once as a plain decimal, zero included")
+			decoded := new(AmendProfitSharingRatioRequest)
+			require.NoError(t, json.Unmarshal(body, decoded), "Unmarshal must not error")
+			assert.Equal(t, tc.req, decoded, "the request should decode from what it sends")
+			for _, holder := range []struct {
+				name  string
+				value any
+				exp   string
+			}{
+				{name: "a value", value: *tc.req, exp: tc.exp},
+				{name: "a map value", value: map[string]AmendProfitSharingRatioRequest{"request": *tc.req}, exp: `{"request":` + tc.exp + `}`},
+			} {
+				t.Run(holder.name, func(t *testing.T) {
+					t.Parallel()
+					body, err := json.Marshal(holder.value)
+					require.NoError(t, err, "Marshal must not error")
+					assert.Equal(t, holder.exp, string(body), "the request should be sent as it is by pointer")
+				})
+			}
+		})
+	}
+
+	t.Run("refuses a non-finite ratio", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name string
+			req  *AmendProfitSharingRatioRequest
+			text string
+		}{
+			{"NaN", &AmendProfitSharingRatioRequest{ProfitSharingRatio: math.NaN()}, "profitSharingRatio is NaN"},
+			{"positive infinity", &AmendProfitSharingRatioRequest{InstrumentType: instTypeSwap, ProfitSharingRatio: math.Inf(1)}, "profitSharingRatio is +Inf"},
+			{"negative infinity", &AmendProfitSharingRatioRequest{ProfitSharingRatio: math.Inf(-1)}, "profitSharingRatio is -Inf"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				for _, holder := range []struct {
+					name  string
+					value any
+				}{
+					{name: "a pointer", value: tc.req},
+					{name: "a value", value: *tc.req},
+					{name: "a map value", value: map[string]AmendProfitSharingRatioRequest{"request": *tc.req}},
+				} {
+					t.Run(holder.name, func(t *testing.T) {
+						t.Parallel()
+						_, err := json.Marshal(holder.value)
+						assert.ErrorIs(t, err, errNonFiniteNumber, "Marshal should refuse a non-finite ratio")
+						assert.ErrorContains(t, err, errNonFiniteNumber.Error()+": "+tc.text, "Marshal should name the refused ratio")
+					})
+				}
+			})
+		}
+	})
 }
 
 func TestGetCopyTradingAccountConfiguration(t *testing.T) {

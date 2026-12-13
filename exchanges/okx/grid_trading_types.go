@@ -80,38 +80,38 @@ type TradingBotPositionResponse struct {
 type PlaceGridAlgoOrderRequest struct {
 	InstrumentID           string                       `json:"instId"`
 	AlgoOrderType          string                       `json:"algoOrdType"`
-	MaxPrice               float64                      `json:"maxPx,string"`
-	MinPrice               float64                      `json:"minPx,string"`
+	MaxPrice               types.Number                 `json:"maxPx"`
+	MinPrice               types.Number                 `json:"minPx"`
 	GridNumber             uint64                       `json:"gridNum,string"`
 	RunType                string                       `json:"runType,omitempty"`
-	TakeProfitTriggerPrice float64                      `json:"tpTriggerPx,string,omitempty"`
-	StopLossTriggerPrice   float64                      `json:"slTriggerPx,string,omitempty"`
+	TakeProfitTriggerPrice types.Number                 `json:"tpTriggerPx,omitempty"`
+	StopLossTriggerPrice   types.Number                 `json:"slTriggerPx,omitempty"`
 	AlgoClientOrderID      string                       `json:"algoClOrdId,omitempty"`
 	Tag                    string                       `json:"tag,omitempty"`
-	ProfitSharingRatio     float64                      `json:"profitSharingRatio,string,omitempty"`
+	ProfitSharingRatio     types.Number                 `json:"profitSharingRatio,omitempty"`
 	TriggerParameters      []TradingBotTriggerParameter `json:"triggerParams,omitempty"`
 
 	// Spot grid
-	QuoteSize          float64       `json:"quoteSz,string,omitempty"`
-	BaseSize           float64       `json:"baseSz,string,omitempty"`
+	QuoteSize          types.Number  `json:"quoteSz,omitempty"`
+	BaseSize           types.Number  `json:"baseSz,omitempty"`
 	TradeQuoteCurrency currency.Code `json:"tradeQuoteCcy,omitzero"`
 
 	// Contract grid
-	Size            float64 `json:"sz,string,omitempty"`
-	Direction       string  `json:"direction,omitempty"`
-	Leverage        float64 `json:"lever,string,omitempty"`
-	BasePosition    bool    `json:"basePos,omitempty"`
-	TakeProfitRatio float64 `json:"tpRatio,string,omitempty"`
-	StopLossRatio   float64 `json:"slRatio,string,omitempty"`
+	Size            types.Number `json:"sz,omitempty"`
+	Direction       string       `json:"direction,omitempty"`
+	Leverage        types.Number `json:"lever,omitempty"`
+	BasePosition    bool         `json:"basePos,omitempty"`
+	TakeProfitRatio types.Number `json:"tpRatio,omitempty"`
+	StopLossRatio   types.Number `json:"slRatio,omitempty"`
 }
 
 // AmendGridAlgoOrderBasicParametersRequest holds the new price range and grid quantity of a grid algo order
 type AmendGridAlgoOrderBasicParametersRequest struct {
-	AlgoID      string  `json:"algoId"`
-	MinPrice    float64 `json:"minPx,string"`
-	MaxPrice    float64 `json:"maxPx,string"`
-	GridNumber  uint64  `json:"gridNum,string"`
-	TopUpAmount float64 `json:"topupAmount,string,omitempty"`
+	AlgoID      string       `json:"algoId"`
+	MinPrice    types.Number `json:"minPx"`
+	MaxPrice    types.Number `json:"maxPx"`
+	GridNumber  uint64       `json:"gridNum,string"`
+	TopUpAmount types.Number `json:"topupAmount,omitempty"`
 }
 
 // AmendGridAlgoOrderBasicParametersResponse holds the investment top up a grid algo order amendment requires
@@ -130,7 +130,7 @@ type AmendGridAlgoOrderRequest struct {
 	TakeProfitTriggerPrice *types.Number                `json:"tpTriggerPx,omitempty"`
 	TakeProfitRatio        *types.Number                `json:"tpRatio,omitempty"`
 	StopLossRatio          *types.Number                `json:"slRatio,omitempty"`
-	TopUpAmount            float64                      `json:"topUpAmt,string,omitempty"`
+	TopUpAmount            types.Number                 `json:"topUpAmt,omitempty"`
 	TriggerParameters      []TradingBotTriggerParameter `json:"triggerParams,omitempty"`
 }
 
@@ -144,10 +144,10 @@ type StopGridAlgoOrderRequest struct {
 
 // ClosePositionForContractGridRequest holds the parameters to close a contract grid's position
 type ClosePositionForContractGridRequest struct {
-	AlgoID                  string  `json:"algoId"`
-	MarketCloseAllPositions bool    `json:"mktClose"`
-	Size                    float64 `json:"sz,string,omitempty"`
-	Price                   float64 `json:"px,string,omitempty"`
+	AlgoID                  string       `json:"algoId"`
+	MarketCloseAllPositions bool         `json:"mktClose"`
+	Size                    types.Number `json:"sz,omitempty"`
+	Price                   types.Number `json:"px,omitempty"`
 }
 
 // CancelClosePositionOrderRequest holds a contract grid close position order to cancel
@@ -166,8 +166,8 @@ type ContractGridCloseOrderResponse struct {
 
 // InstantTriggerGridAlgoOrderRequest holds a grid algo order to trigger immediately
 type InstantTriggerGridAlgoOrderRequest struct {
-	AlgoID      string  `json:"algoId"`
-	TopUpAmount float64 `json:"topUpAmt,string,omitempty"`
+	AlgoID      string       `json:"algoId"`
+	TopUpAmount types.Number `json:"topUpAmt,omitempty"`
 }
 
 // InstantTriggerGridAlgoOrderResponse holds the grid algo order triggered
@@ -313,9 +313,9 @@ type SpotGridWithdrawIncomeResponse struct {
 
 // ComputeGridMarginBalanceRequest holds the parameters to compute a contract grid's adjustable margin balance
 type ComputeGridMarginBalanceRequest struct {
-	AlgoID                  string  `json:"algoId"`
-	AdjustMarginBalanceType string  `json:"type"`
-	Amount                  float64 `json:"amt,string,omitempty"`
+	AlgoID                  string       `json:"algoId"`
+	AdjustMarginBalanceType string       `json:"type"`
+	Amount                  types.Number `json:"amt,omitempty"`
 }
 
 // ComputeGridMarginBalanceResponse holds a contract grid's adjustable margin balance
@@ -327,10 +327,10 @@ type ComputeGridMarginBalanceResponse struct {
 // AdjustGridMarginBalanceRequest holds the parameters to adjust a contract grid's margin balance by an amount or a
 // percentage
 type AdjustGridMarginBalanceRequest struct {
-	AlgoID                  string  `json:"algoId"`
-	AdjustMarginBalanceType string  `json:"type"`
-	Amount                  float64 `json:"amt,string,omitempty"`
-	Percent                 float64 `json:"percent,string,omitempty"`
+	AlgoID                  string       `json:"algoId"`
+	AdjustMarginBalanceType string       `json:"type"`
+	Amount                  types.Number `json:"amt,omitempty"`
+	Percent                 types.Number `json:"percent,omitempty"`
 }
 
 // AdjustGridMarginBalanceResponse holds the contract grid whose margin balance was adjusted
@@ -342,9 +342,9 @@ type AdjustGridMarginBalanceResponse struct {
 // AddGridInvestmentRequest holds an investment to add to a grid algo order. A nil AllowReinvestProfit keeps OKX's
 // default of reinvesting.
 type AddGridInvestmentRequest struct {
-	AlgoID              string  `json:"algoId"`
-	Amount              float64 `json:"amt,string"`
-	AllowReinvestProfit *bool   `json:"allowReinvestProfit,omitempty,string"`
+	AlgoID              string       `json:"algoId"`
+	Amount              types.Number `json:"amt"`
+	AllowReinvestProfit *bool        `json:"allowReinvestProfit,omitempty,string"`
 }
 
 // GridAIParameterRequest holds the parameters to retrieve a grid's AI parameters
@@ -385,16 +385,16 @@ type InvestmentData struct {
 type ComputeMinInvestmentRequest struct {
 	InstrumentID    string           `json:"instId"`
 	AlgoOrderType   string           `json:"algoOrdType"`
-	MaxPrice        float64          `json:"maxPx,string"`
-	MinPrice        float64          `json:"minPx,string"`
+	MaxPrice        types.Number     `json:"maxPx"`
+	MinPrice        types.Number     `json:"minPx"`
 	GridNumber      uint64           `json:"gridNum,string"`
 	RunType         string           `json:"runType"`
 	Direction       string           `json:"direction,omitempty"`
-	Leverage        float64          `json:"lever,string,omitempty"`
+	Leverage        types.Number     `json:"lever,omitempty"`
 	BasePosition    bool             `json:"basePos,omitempty"`
 	InvestmentType  string           `json:"investmentType,omitempty"`
 	TriggerStrategy string           `json:"triggerStrategy,omitempty"`
-	TopUpAmount     float64          `json:"topUpAmt,string,omitempty"`
+	TopUpAmount     types.Number     `json:"topUpAmt,omitempty"`
 	InvestmentData  []InvestmentData `json:"investmentData,omitempty"`
 }
 
@@ -437,15 +437,15 @@ type MaxGridQuantityResponse struct {
 // CopyGridAlgoOrderRequest holds the parameters to copy a lead trader's grid algo order. A nil AutoReserve leaves
 // it unsent, as spot grids require.
 type CopyGridAlgoOrderRequest struct {
-	InstrumentID      string  `json:"instId"`
-	AlgoOrderType     string  `json:"algoOrdType"`
-	SourceAlgoID      string  `json:"sourceAlgoId"`
-	QuoteSize         float64 `json:"quoteSz,string,omitempty"`
-	Leverage          float64 `json:"lever,string,omitempty"`
-	AutoReserve       *bool   `json:"autoReserve,omitempty"`
-	Size              float64 `json:"sz,string,omitempty"`
-	ActualMarginSize  float64 `json:"actualMarginSz,string,omitempty"`
-	ExtraMarginSize   float64 `json:"extraMarginSz,string,omitempty"`
-	AlgoClientOrderID string  `json:"algoClOrdId,omitempty"`
-	Tag               string  `json:"tag,omitempty"`
+	InstrumentID      string       `json:"instId"`
+	AlgoOrderType     string       `json:"algoOrdType"`
+	SourceAlgoID      string       `json:"sourceAlgoId"`
+	QuoteSize         types.Number `json:"quoteSz,omitempty"`
+	Leverage          types.Number `json:"lever,omitempty"`
+	AutoReserve       *bool        `json:"autoReserve,omitempty"`
+	Size              types.Number `json:"sz,omitempty"`
+	ActualMarginSize  types.Number `json:"actualMarginSz,omitempty"`
+	ExtraMarginSize   types.Number `json:"extraMarginSz,omitempty"`
+	AlgoClientOrderID string       `json:"algoClOrdId,omitempty"`
+	Tag               string       `json:"tag,omitempty"`
 }

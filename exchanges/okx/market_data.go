@@ -20,8 +20,8 @@ var errInstrumentIDOrFamilyRequired = errors.New("either instrument ID or instru
 // GetTickers retrieves the latest price snapshot, best bid and ask, and 24 hour trading volume of every instrument of
 // an instrument type
 func (e *Exchange) GetTickers(ctx context.Context, arg *TickersRequest) ([]TickerResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.InstrumentType == "" {
 		return nil, errInvalidInstrumentType
@@ -78,8 +78,8 @@ func (e *Exchange) GetFullOrderBook(ctx context.Context, arg *OrderBookRequest) 
 }
 
 func orderBookParams(arg *OrderBookRequest) (url.Values, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.InstrumentID == "" {
 		return nil, errMissingInstrumentID
@@ -103,8 +103,8 @@ func (e *Exchange) GetCandlesticksHistory(ctx context.Context, arg *Candlesticks
 }
 
 func (e *Exchange) getCandlesticks(ctx context.Context, path string, epl request.EndpointLimit, arg *CandlesticksRequest) ([]CandlestickResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	params, err := candlestickParams(arg.InstrumentID, arg.Bar, arg.After, arg.Before, arg.Limit)
 	if err != nil {
@@ -208,8 +208,8 @@ func IntervalFromString(interval kline.Interval, appendUTC bool) string {
 
 // GetTrades retrieves an instrument's recent trades
 func (e *Exchange) GetTrades(ctx context.Context, arg *TradesRequest) ([]TradeResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.InstrumentID == "" {
 		return nil, errMissingInstrumentID
@@ -225,8 +225,8 @@ func (e *Exchange) GetTrades(ctx context.Context, arg *TradesRequest) ([]TradeRe
 
 // GetTradesHistory retrieves an instrument's trades from the last 3 months with pagination
 func (e *Exchange) GetTradesHistory(ctx context.Context, arg *TradesHistoryRequest) ([]TradeResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.InstrumentID == "" {
 		return nil, errMissingInstrumentID
@@ -262,8 +262,8 @@ func (e *Exchange) GetOptionTradesByInstrumentFamily(ctx context.Context, instru
 
 // GetOptionTrades retrieves the recent trades of an option instrument or instrument family
 func (e *Exchange) GetOptionTrades(ctx context.Context, arg *OptionTradesRequest) ([]OptionTradeResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.InstrumentID == "" && arg.InstrumentFamily == "" {
 		return nil, errInstrumentIDOrFamilyRequired

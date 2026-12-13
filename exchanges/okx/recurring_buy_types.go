@@ -15,7 +15,7 @@ type PlaceRecurringBuyOrderRequest struct {
 	RecurringTime uint64              `json:"recurringTime,string"`           // Hour of the day, an integer between 0 and 23
 	// TimeZone is the UTC offset in hours, an integer between -12 and 14
 	TimeZone           int64         `json:"timeZone,string"`
-	Amount             float64       `json:"amt,string"`
+	Amount             types.Number  `json:"amt"`
 	InvestmentCurrency currency.Code `json:"investmentCcy"`
 	TradeMode          string        `json:"tdMode"`
 	AlgoClientOrderID  string        `json:"algoClOrdId,omitempty"`
@@ -147,8 +147,8 @@ type AmendRecurringBuyTimeRequest struct {
 
 // RecurringBuyAmountRequest holds an amount in a recurring buy order's investment currency
 type RecurringBuyAmountRequest struct {
-	AlgoID string  `json:"algoId"`
-	Amount float64 `json:"amount,string"`
+	AlgoID string       `json:"algoId"`
+	Amount types.Number `json:"amount"`
 }
 
 // AmendRecurringBuyPriceRangeRequest holds the price ranges a recurring buy order buys its currencies within

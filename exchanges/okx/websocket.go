@@ -496,8 +496,10 @@ func (e *Exchange) websocketLoginCredentials(conn websocket.Connection) (*accoun
 
 // sendWebsocketRequest sends an order operation on the connection the message
 // filter selects and decodes the reply's data into result, a pointer to a
-// slice of pointers to the operation's result rows. A partial success or a
-// failure still decodes the rows OKX answered with.
+// slice of pointers to the operation's result rows, or nil when no data is
+// wanted. A partial success or a failure still decodes the rows OKX answered
+// with, and a success whose data is missing, or null where result is not a
+// list, is common.ErrNoResponse.
 func (e *Exchange) sendWebsocketRequest(ctx context.Context, connection string, epl request.EndpointLimit, operation string, payload, result any) error {
 	if operation == "" || payload == nil {
 		return errInvalidWebsocketRequest
@@ -514,12 +516,20 @@ func (e *Exchange) sendWebsocketRequest(ctx context.Context, connection string, 
 	if err != nil {
 		return err
 	}
-	resp := &WebsocketOperationResponse{Data: result}
+	resp := new(WebsocketOperationResponse)
 	if err := json.Unmarshal(incoming, resp); err != nil {
 		return err
 	}
+	if result != nil && len(resp.Data) != 0 {
+		if err := json.Unmarshal(resp.Data, result); err != nil {
+			return err
+		}
+	}
 	switch resp.Code {
 	case 0:
+		if noResponse(resp.Data, result) {
+			return common.ErrNoResponse
+		}
 		return nil
 	case 1:
 		return parseWebsocketResponseErrors(result, errOperationFailed)
@@ -532,7 +542,11 @@ func (e *Exchange) sendWebsocketRequest(ctx context.Context, connection string, 
 
 // parseWebsocketResponseErrors collects the errors of a batch reply's rows
 func parseWebsocketResponseErrors(result any, err error) error {
-	s := reflect.ValueOf(result).Elem()
+	s := reflect.ValueOf(result)
+	if result == nil || s.Kind() == reflect.Pointer && s.IsNil() {
+		return err
+	}
+	s = s.Elem()
 	for i := range s.Len() {
 		v := s.Index(i)
 		if v.Kind() == reflect.Pointer && v.IsNil() {

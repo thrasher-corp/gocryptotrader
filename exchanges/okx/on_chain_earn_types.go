@@ -53,7 +53,7 @@ type OnChainEarnPurchaseRequest struct {
 // OnChainEarnCurrencyAmount holds a currency and amount to invest in an on-chain earn product
 type OnChainEarnCurrencyAmount struct {
 	Currency currency.Code `json:"ccy"`
-	Amount   float64       `json:"amt,string"`
+	Amount   types.Number  `json:"amt"`
 }
 
 // OnChainEarnOrderIDResponse holds the order an on-chain earn purchase, redemption or cancellation acted on

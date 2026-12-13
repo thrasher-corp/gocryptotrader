@@ -1,6 +1,7 @@
 package okx
 
 import (
+	"math"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -11,6 +12,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
+	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
 func TestWebsocketAPIPlaceSpreadOrder(t *testing.T) {
@@ -43,6 +45,27 @@ func TestWebsocketAPIPlaceSpreadOrder(t *testing.T) {
 		assert.Equal(t, &SpreadOrderResponse{OrderID: "12345689", ClientOrderID: "b15"}, got, "PlaceSpreadOrder should decode the reply")
 		frame := requireOneOperation(t, srv, "sprd-order", "/ws/v5/business")
 		assert.JSONEq(t, `[{"sprdId":"BTC-USDT_BTC-USDT-SWAP","clOrdId":"b15","side":"buy","ordType":"limit","sz":"2","px":"-2.15"}]`, string(frame.arguments), "PlaceSpreadOrder should send the order with its negative price")
+	})
+
+	t.Run("refuses a non-finite number without sending it", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name  string
+			price float64
+		}{
+			{"NaN price", math.NaN()},
+			{"positive infinite price", math.Inf(1)},
+			{"negative infinite price", math.Inf(-1)},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				srv := &websocketTestServer{reply: websocketOperationReply("0", []map[string]string{{"ordId": "12345689", "sCode": "0"}})}
+				ex := newWebsocketTestExchange(t, srv, true, nil)
+				_, err := ex.WebsocketAPI().PlaceSpreadOrder(t.Context(), &PlaceSpreadOrderRequest{SpreadID: spreadPair.String(), Side: "buy", OrderType: "limit", Price: tc.price, Size: 2})
+				require.ErrorIs(t, err, errNonFiniteNumber, "PlaceSpreadOrder must refuse a non-finite price")
+				assert.Empty(t, srv.requests("sprd-order"), "a refused spread order should not be sent")
+			})
+		}
 	})
 
 	t.Run("mock websocket rejection", func(t *testing.T) {
@@ -85,6 +108,31 @@ func TestWebsocketAPIAmendSpreadOrder(t *testing.T) {
 		assert.Equal(t, &SpreadOrderResponse{OrderID: "2510789768709120", RequestID: "b12344"}, got, "AmendSpreadOrder should decode the reply")
 		frame := requireOneOperation(t, srv, "sprd-amend-order", "/ws/v5/business")
 		assert.JSONEq(t, `[{"ordId":"2510789768709120","reqId":"b12344","newSz":"2"}]`, string(frame.arguments), "AmendSpreadOrder should send the amendment")
+	})
+
+	t.Run("refuses a non-finite number without sending it", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name string
+			arg  *AmendSpreadOrderRequest
+			err  error
+		}{
+			{"NaN price", &AmendSpreadOrderRequest{OrderID: "2510789768709120", NewPrice: new(math.NaN())}, errNonFiniteNumber},
+			{"positive infinite price", &AmendSpreadOrderRequest{OrderID: "2510789768709120", NewPrice: new(math.Inf(1))}, errNonFiniteNumber},
+			{"negative infinite price", &AmendSpreadOrderRequest{OrderID: "2510789768709120", NewPrice: new(math.Inf(-1))}, errNonFiniteNumber},
+			{"NaN size", &AmendSpreadOrderRequest{OrderID: "2510789768709120", NewSize: types.Number(math.NaN())}, types.ErrNonFiniteNumber},
+			{"positive infinite size", &AmendSpreadOrderRequest{OrderID: "2510789768709120", NewSize: types.Number(math.Inf(1))}, types.ErrNonFiniteNumber},
+			{"negative infinite size", &AmendSpreadOrderRequest{OrderID: "2510789768709120", NewSize: types.Number(math.Inf(-1))}, types.ErrNonFiniteNumber},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				srv := &websocketTestServer{reply: websocketOperationReply("0", []map[string]string{{"ordId": "2510789768709120", "sCode": "0"}})}
+				ex := newWebsocketTestExchange(t, srv, true, nil)
+				_, err := ex.WebsocketAPI().AmendSpreadOrder(t.Context(), tc.arg)
+				require.ErrorIs(t, err, tc.err, "AmendSpreadOrder must refuse a non-finite number")
+				assert.Empty(t, srv.requests("sprd-amend-order"), "a refused amendment should not be sent")
+			})
+		}
 	})
 
 	t.Run("reprices to zero", func(t *testing.T) {

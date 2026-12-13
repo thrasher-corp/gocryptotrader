@@ -48,8 +48,8 @@ const maxFundingCurrencyFilter = 20
 
 // GetFundingCurrencies returns the currencies available to the account's KYC entity, one entry for each chain
 func (e *Exchange) GetFundingCurrencies(ctx context.Context, req *FundingCurrenciesRequest) ([]FundingCurrencyResponse, error) {
-	if req == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(req); err != nil {
+		return nil, err
 	}
 	currencies, err := formatFundingCurrencies(req.Currencies, 0)
 	if err != nil {
@@ -65,8 +65,8 @@ func (e *Exchange) GetFundingCurrencies(ctx context.Context, req *FundingCurrenc
 
 // GetFundingBalances returns the funding account's balances, listing only currencies with a balance above zero
 func (e *Exchange) GetFundingBalances(ctx context.Context, req *FundingBalancesRequest) ([]FundingBalanceResponse, error) {
-	if req == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(req); err != nil {
+		return nil, err
 	}
 	currencies, err := formatFundingCurrencies(req.Currencies, maxFundingCurrencyFilter)
 	if err != nil {
@@ -82,8 +82,8 @@ func (e *Exchange) GetFundingBalances(ctx context.Context, req *FundingBalancesR
 
 // GetNonTradableAssets returns the funding account's non-tradable assets
 func (e *Exchange) GetNonTradableAssets(ctx context.Context, req *NonTradableAssetsRequest) ([]NonTradableAssetResponse, error) {
-	if req == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(req); err != nil {
+		return nil, err
 	}
 	currencies, err := formatFundingCurrencies(req.Currencies, maxFundingCurrencyFilter)
 	if err != nil {
@@ -99,8 +99,8 @@ func (e *Exchange) GetNonTradableAssets(ctx context.Context, req *NonTradableAss
 
 // GetAccountAssetValuation returns the valuation of the account's assets
 func (e *Exchange) GetAccountAssetValuation(ctx context.Context, req *AccountAssetValuationRequest) (*AccountAssetValuationResponse, error) {
-	if req == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(req); err != nil {
+		return nil, err
 	}
 	params := url.Values{}
 	if !req.Currency.IsEmpty() {
@@ -113,8 +113,8 @@ func (e *Exchange) GetAccountAssetValuation(ctx context.Context, req *AccountAss
 // FundingTransfer transfers funds between the funding and trading accounts, or between a master account and its
 // sub-accounts. OKX accepting a transfer does not mean it completed: GetFundsTransferState reports its state
 func (e *Exchange) FundingTransfer(ctx context.Context, req *FundingTransferRequest) (*FundingTransferResponse, error) {
-	if req == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(req); err != nil {
+		return nil, err
 	}
 	if req.Currency.IsEmpty() {
 		return nil, currency.ErrCurrencyCodeEmpty
@@ -140,8 +140,8 @@ func (e *Exchange) FundingTransfer(ctx context.Context, req *FundingTransferRequ
 
 // GetFundsTransferState returns the state of a funds transfer from the last two weeks
 func (e *Exchange) GetFundsTransferState(ctx context.Context, req *FundsTransferStateRequest) ([]FundsTransferStateResponse, error) {
-	if req == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(req); err != nil {
+		return nil, err
 	}
 	if req.TransferID == "" && req.ClientID == "" {
 		return nil, errTransferIDOrClientIDRequired
@@ -162,8 +162,8 @@ func (e *Exchange) GetFundsTransferState(ctx context.Context, req *FundsTransfer
 
 // GetAssetBillsDetails returns the funding account's bills from the last month
 func (e *Exchange) GetAssetBillsDetails(ctx context.Context, req *AssetBillsDetailsRequest) ([]AssetBillResponse, error) {
-	if req == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(req); err != nil {
+		return nil, err
 	}
 	if err := checkFundingTimeWindow(req.StartTime, req.EndTime); err != nil {
 		return nil, err
@@ -181,8 +181,8 @@ func (e *Exchange) GetAssetBillsDetails(ctx context.Context, req *AssetBillsDeta
 
 // GetAssetBillsHistory returns the funding account's bills since 1 February 2021, which OKX updates every 30 seconds
 func (e *Exchange) GetAssetBillsHistory(ctx context.Context, req *AssetBillsHistoryRequest) ([]AssetBillResponse, error) {
-	if req == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(req); err != nil {
+		return nil, err
 	}
 	if req.AfterBillID != "" && !req.EndTime.IsZero() {
 		return nil, errAfterBillIDAndEndTimeSet
@@ -218,8 +218,8 @@ func (e *Exchange) GetCurrencyDepositAddress(ctx context.Context, ccy currency.C
 
 // GetCurrencyDepositHistory returns deposit records newest first, the latest 100 by default
 func (e *Exchange) GetCurrencyDepositHistory(ctx context.Context, req *DepositHistoryRequest) ([]DepositHistoryResponse, error) {
-	if req == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(req); err != nil {
+		return nil, err
 	}
 	if err := checkFundingTimeWindow(req.StartTime, req.EndTime); err != nil {
 		return nil, err
@@ -265,8 +265,8 @@ func (e *Exchange) GetLockedTravelRuleDeposits(ctx context.Context) ([]LockedTra
 // UnlockTravelRuleDeposit submits a deposit originator's information to unlock a deposit locked under the Travel Rule.
 // OKX answers success without reprocessing a deposit that is already unlocked
 func (e *Exchange) UnlockTravelRuleDeposit(ctx context.Context, req *UnlockTravelRuleDepositRequest) (*UnlockTravelRuleDepositResponse, error) {
-	if req == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(req); err != nil {
+		return nil, err
 	}
 	if req.DepositID == "" {
 		return nil, errDepositIDRequired
@@ -299,8 +299,8 @@ func (e *Exchange) UnlockTravelRuleDeposit(ctx context.Context, req *UnlockTrave
 
 // Withdrawal withdraws from the funding account to a verified address or account; common sub-accounts cannot withdraw
 func (e *Exchange) Withdrawal(ctx context.Context, req *WithdrawalRequest) (*WithdrawalResponse, error) {
-	if req == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(req); err != nil {
+		return nil, err
 	}
 	if req.Currency.IsEmpty() {
 		return nil, currency.ErrCurrencyCodeEmpty
@@ -332,8 +332,8 @@ func (e *Exchange) CancelWithdrawal(ctx context.Context, withdrawalID string) (*
 
 // GetWithdrawalHistory returns withdrawal records newest first, the latest 100 by default
 func (e *Exchange) GetWithdrawalHistory(ctx context.Context, req *WithdrawalHistoryRequest) ([]WithdrawalHistoryResponse, error) {
-	if req == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(req); err != nil {
+		return nil, err
 	}
 	if err := checkFundingTimeWindow(req.StartTime, req.EndTime); err != nil {
 		return nil, err
@@ -372,8 +372,8 @@ func (e *Exchange) GetWithdrawalHistory(ctx context.Context, req *WithdrawalHist
 
 // GetDepositWithdrawalStatus returns a deposit's or withdrawal's detailed status and estimated completion time
 func (e *Exchange) GetDepositWithdrawalStatus(ctx context.Context, req *DepositWithdrawalStatusRequest) ([]DepositWithdrawalStatusResponse, error) {
-	if req == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(req); err != nil {
+		return nil, err
 	}
 	if (req.WithdrawalID == "") == (req.TransactionID == "") {
 		return nil, errWithdrawalIDOrTransactionIDRequired
@@ -417,8 +417,8 @@ func (e *Exchange) GetPublicExchangeList(ctx context.Context) ([]ExchangeRespons
 
 // ApplyForMonthlyStatement applies for a monthly statement from the past year
 func (e *Exchange) ApplyForMonthlyStatement(ctx context.Context, req *ApplyForMonthlyStatementRequest) (*ApplyForMonthlyStatementResponse, error) {
-	if req == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(req); err != nil {
+		return nil, err
 	}
 	if req.Month != 0 {
 		if _, err := formatStatementMonth(req.Month); err != nil {
@@ -452,8 +452,8 @@ func (e *Exchange) GetConvertCurrencies(ctx context.Context) ([]ConvertCurrencyR
 
 // GetConvertCurrencyPair returns the convert limits of a currency pair
 func (e *Exchange) GetConvertCurrencyPair(ctx context.Context, req *ConvertCurrencyPairRequest) (*ConvertCurrencyPairResponse, error) {
-	if req == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(req); err != nil {
+		return nil, err
 	}
 	if req.FromCurrency.IsEmpty() {
 		return nil, fmt.Errorf("%w: from currency", currency.ErrCurrencyCodeEmpty)
@@ -473,8 +473,8 @@ func (e *Exchange) GetConvertCurrencyPair(ctx context.Context, req *ConvertCurre
 
 // EstimateQuote requests a convert quote, which ConvertTrade then fills
 func (e *Exchange) EstimateQuote(ctx context.Context, req *EstimateQuoteRequest) (*EstimateQuoteResponse, error) {
-	if req == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(req); err != nil {
+		return nil, err
 	}
 	if req.BaseCurrency.IsEmpty() {
 		return nil, fmt.Errorf("%w: base currency", currency.ErrCurrencyCodeEmpty)
@@ -501,8 +501,8 @@ func (e *Exchange) EstimateQuote(ctx context.Context, req *EstimateQuoteRequest)
 // ConvertTrade converts between a base and quote currency at a quote from EstimateQuote, using the trading account's
 // assets
 func (e *Exchange) ConvertTrade(ctx context.Context, req *ConvertTradeRequest) (*ConvertTradeResponse, error) {
-	if req == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(req); err != nil {
+		return nil, err
 	}
 	if req.BaseCurrency.IsEmpty() {
 		return nil, fmt.Errorf("%w: base currency", currency.ErrCurrencyCodeEmpty)
@@ -531,8 +531,8 @@ func (e *Exchange) ConvertTrade(ctx context.Context, req *ConvertTradeRequest) (
 
 // GetConvertHistory returns convert trades newest first
 func (e *Exchange) GetConvertHistory(ctx context.Context, req *ConvertHistoryRequest) ([]ConvertHistoryResponse, error) {
-	if req == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(req); err != nil {
+		return nil, err
 	}
 	if err := checkFundingTimeWindow(req.StartTime, req.EndTime); err != nil {
 		return nil, err
@@ -582,8 +582,8 @@ func (e *Exchange) GetFiatWithdrawalPaymentMethods(ctx context.Context, ccy curr
 // CreateFiatWithdrawalOrder withdraws fiat from the funding account to a payment account; the API key needs the
 // withdraw permission
 func (e *Exchange) CreateFiatWithdrawalOrder(ctx context.Context, req *CreateFiatWithdrawalOrderRequest) (*FiatOrderResponse, error) {
-	if req == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(req); err != nil {
+		return nil, err
 	}
 	if req.PaymentAccountID == "" {
 		return nil, errPaymentAccountIDRequired
@@ -615,8 +615,8 @@ func (e *Exchange) CancelFiatWithdrawalOrder(ctx context.Context, orderID string
 
 // GetFiatWithdrawalOrderHistory returns fiat withdrawal orders
 func (e *Exchange) GetFiatWithdrawalOrderHistory(ctx context.Context, req *FiatOrderHistoryRequest) ([]FiatOrderResponse, error) {
-	if req == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(req); err != nil {
+		return nil, err
 	}
 	params, err := fiatOrderHistoryParams(req)
 	if err != nil {
@@ -639,8 +639,8 @@ func (e *Exchange) GetFiatWithdrawalOrderDetail(ctx context.Context, orderID str
 
 // GetFiatDepositOrderHistory returns fiat deposit orders
 func (e *Exchange) GetFiatDepositOrderHistory(ctx context.Context, req *FiatOrderHistoryRequest) ([]FiatOrderResponse, error) {
-	if req == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(req); err != nil {
+		return nil, err
 	}
 	params, err := fiatOrderHistoryParams(req)
 	if err != nil {
@@ -669,8 +669,8 @@ func (e *Exchange) GetBuySellCurrencies(ctx context.Context) (*BuySellCurrencies
 
 // GetBuySellCurrencyPair returns a fiat buy and sell currency pair's trade limits and payment methods
 func (e *Exchange) GetBuySellCurrencyPair(ctx context.Context, req *BuySellCurrencyPairRequest) (*BuySellCurrencyPairResponse, error) {
-	if req == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(req); err != nil {
+		return nil, err
 	}
 	if req.FromCurrency.IsEmpty() {
 		return nil, fmt.Errorf("%w: from currency", currency.ErrCurrencyCodeEmpty)
@@ -687,8 +687,8 @@ func (e *Exchange) GetBuySellCurrencyPair(ctx context.Context, req *BuySellCurre
 
 // GetBuySellQuote requests a fiat buy or sell quote, which PlaceBuySellTrade then fills
 func (e *Exchange) GetBuySellQuote(ctx context.Context, req *BuySellQuoteRequest) (*BuySellQuoteResponse, error) {
-	if req == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(req); err != nil {
+		return nil, err
 	}
 	side, err := formatFundingSide(req.Side)
 	if err != nil {
@@ -714,8 +714,8 @@ func (e *Exchange) GetBuySellQuote(ctx context.Context, req *BuySellQuoteRequest
 
 // PlaceBuySellTrade fills a fiat buy or sell quote from GetBuySellQuote
 func (e *Exchange) PlaceBuySellTrade(ctx context.Context, req *BuySellTradeRequest) (*BuySellTradeResponse, error) {
-	if req == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(req); err != nil {
+		return nil, err
 	}
 	if req.QuoteID == "" {
 		return nil, errQuoteIDRequired
@@ -750,8 +750,8 @@ func (e *Exchange) PlaceBuySellTrade(ctx context.Context, req *BuySellTradeReque
 
 // GetBuySellTradeHistory returns fiat buy and sell trades
 func (e *Exchange) GetBuySellTradeHistory(ctx context.Context, req *BuySellTradeHistoryRequest) ([]BuySellTradeHistoryResponse, error) {
-	if req == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(req); err != nil {
+		return nil, err
 	}
 	if err := checkFundingTimeWindow(req.StartTime, req.EndTime); err != nil {
 		return nil, err

@@ -17,24 +17,24 @@ type CancelAlgoOrderRequest struct {
 // AmendAlgoOrderRequest holds the parameters to amend a stop or trigger algo
 // order
 type AmendAlgoOrderRequest struct {
-	InstrumentID      string  `json:"instId"`
-	AlgoID            string  `json:"algoId,omitempty"`
-	AlgoClientOrderID string  `json:"algoClOrdId,omitempty"`
-	CancelOnFail      bool    `json:"cxlOnFail,omitempty"`
-	RequestID         string  `json:"reqId,omitempty"`
-	NewSize           float64 `json:"newSz,omitempty,string"`
+	InstrumentID      string       `json:"instId"`
+	AlgoID            string       `json:"algoId,omitempty"`
+	AlgoClientOrderID string       `json:"algoClOrdId,omitempty"`
+	CancelOnFail      bool         `json:"cxlOnFail,omitempty"`
+	RequestID         string       `json:"reqId,omitempty"`
+	NewSize           types.Number `json:"newSz,omitempty"`
 
 	// Take profit and stop loss orders; a -1 order price executes at market
-	NewTakeProfitTriggerPrice     float64 `json:"newTpTriggerPx,omitempty,string"`
-	NewTakeProfitOrderPrice       float64 `json:"newTpOrdPx,omitempty,string"`
-	NewStopLossTriggerPrice       float64 `json:"newSlTriggerPx,omitempty,string"`
-	NewStopLossOrderPrice         float64 `json:"newSlOrdPx,omitempty,string"`
-	NewTakeProfitTriggerPriceType string  `json:"newTpTriggerPxType,omitempty"`
-	NewStopLossTriggerPriceType   string  `json:"newSlTriggerPxType,omitempty"`
+	NewTakeProfitTriggerPrice     types.Number `json:"newTpTriggerPx,omitempty"`
+	NewTakeProfitOrderPrice       types.Number `json:"newTpOrdPx,omitempty"`
+	NewStopLossTriggerPrice       types.Number `json:"newSlTriggerPx,omitempty"`
+	NewStopLossOrderPrice         types.Number `json:"newSlOrdPx,omitempty"`
+	NewTakeProfitTriggerPriceType string       `json:"newTpTriggerPxType,omitempty"`
+	NewStopLossTriggerPriceType   string       `json:"newSlTriggerPxType,omitempty"`
 
 	// Trigger orders; a -1 order price executes at market
-	NewTriggerPrice         float64                         `json:"newTriggerPx,omitempty,string"`
-	NewOrderPrice           float64                         `json:"newOrdPx,omitempty,string"`
+	NewTriggerPrice         types.Number                    `json:"newTriggerPx,omitempty"`
+	NewOrderPrice           types.Number                    `json:"newOrdPx,omitempty"`
 	NewTriggerPriceType     string                          `json:"newTriggerPxType,omitempty"`
 	AttachAlgoOrders        []AmendAttachedAlgoOrderRequest `json:"attachAlgoOrds,omitempty"`
 	AdvancedChaseParameters []AmendAdvancedChaseRequest     `json:"advChaseParams,omitempty"`
@@ -43,8 +43,8 @@ type AmendAlgoOrderRequest struct {
 // AmendAdvancedChaseRequest holds the new values of a pending trigger order's
 // chase limit order
 type AmendAdvancedChaseRequest struct {
-	NewChaseValue    float64 `json:"newChaseVal,omitempty,string"`
-	NewMaxChaseValue float64 `json:"newMaxChaseVal,omitempty,string"`
+	NewChaseValue    types.Number `json:"newChaseVal,omitempty"`
+	NewMaxChaseValue types.Number `json:"newMaxChaseVal,omitempty"`
 }
 
 // AmendAlgoOrderResponse holds the result of amending an algo order

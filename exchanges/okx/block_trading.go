@@ -49,8 +49,8 @@ func (e *Exchange) GetCounterparties(ctx context.Context) ([]CounterpartiesRespo
 
 // CreateRequestForQuote creates an RFQ and sends it to the counterparties
 func (e *Exchange) CreateRequestForQuote(ctx context.Context, arg *CreateRequestForQuoteRequest) (*RequestForQuoteResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if err := arg.validate(); err != nil {
 		return nil, err
@@ -119,8 +119,8 @@ func normaliseLegSide(side *string) error {
 
 // CancelRequestForQuote cancels an active RFQ the user created
 func (e *Exchange) CancelRequestForQuote(ctx context.Context, arg *CancelRequestForQuoteRequest) (*CancelRequestForQuoteResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.RequestForQuoteID == "" && arg.ClientRequestForQuoteID == "" {
 		return nil, order.ErrOrderIDNotSet
@@ -131,8 +131,8 @@ func (e *Exchange) CancelRequestForQuote(ctx context.Context, arg *CancelRequest
 
 // CancelMultipleRequestForQuotes cancels up to 100 active RFQs in a single batch
 func (e *Exchange) CancelMultipleRequestForQuotes(ctx context.Context, arg *CancelMultipleRequestForQuotesRequest) ([]CancelRequestForQuoteResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	n := len(arg.RequestForQuoteIDs)
 	if n == 0 {
@@ -157,8 +157,8 @@ func (e *Exchange) CancelAllRequestForQuotes(ctx context.Context) (*BlockTrading
 
 // ExecuteQuote executes a quote; only the creator of the RFQ can execute its quotes
 func (e *Exchange) ExecuteQuote(ctx context.Context, arg *ExecuteQuoteRequest) (*ExecuteQuoteResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.RequestForQuoteID == "" {
 		return nil, errMissingRequestForQuoteID
@@ -219,8 +219,8 @@ func (e *Exchange) ResetRequestForQuoteMMPStatus(ctx context.Context) (*BlockTra
 
 // SetRequestForQuoteMMP sets the block trading maker MMP configuration
 func (e *Exchange) SetRequestForQuoteMMP(ctx context.Context, arg *SetRequestForQuoteMMPRequest) (*SetRequestForQuoteMMPResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.TimeInterval > maxRequestForQuoteMMPTimeInterval {
 		return nil, fmt.Errorf("%w: %d milliseconds exceeds the maximum of %d", errInvalidMMPTimeInterval, arg.TimeInterval, maxRequestForQuoteMMPTimeInterval)
@@ -238,8 +238,8 @@ func (e *Exchange) GetRequestForQuoteMMPConfig(ctx context.Context) ([]RequestFo
 // CreateQuote quotes an RFQ the user is a counterparty to. A quote covers the whole RFQ, every leg and its full size,
 // and replaces any active quote the user has for the RFQ
 func (e *Exchange) CreateQuote(ctx context.Context, arg *CreateQuoteRequest) (*QuoteResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.RequestForQuoteID == "" {
 		return nil, errMissingRequestForQuoteID
@@ -274,8 +274,8 @@ func (e *Exchange) CreateQuote(ctx context.Context, arg *CreateQuoteRequest) (*Q
 
 // CancelQuote cancels an active quote the user created in response to an RFQ
 func (e *Exchange) CancelQuote(ctx context.Context, arg *CancelQuoteRequest) (*CancelQuoteResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.QuoteID == "" && arg.ClientQuoteID == "" {
 		return nil, order.ErrOrderIDNotSet
@@ -286,8 +286,8 @@ func (e *Exchange) CancelQuote(ctx context.Context, arg *CancelQuoteRequest) (*C
 
 // CancelMultipleQuotes cancels up to 100 active quotes in a single batch
 func (e *Exchange) CancelMultipleQuotes(ctx context.Context, arg *CancelMultipleQuotesRequest) ([]CancelQuoteResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	n := len(arg.QuoteIDs)
 	if n == 0 {
@@ -323,8 +323,8 @@ func (e *Exchange) CancelAllQuotesAfterCountdown(ctx context.Context, timeout ti
 
 // GetRequestForQuotes retrieves the RFQs the user is a counterparty to, as their creator or a receiver
 func (e *Exchange) GetRequestForQuotes(ctx context.Context, arg *RequestForQuotesRequest) ([]RequestForQuoteResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	params := url.Values{}
 	if arg.RequestForQuoteID != "" {
@@ -351,8 +351,8 @@ func (e *Exchange) GetRequestForQuotes(ctx context.Context, arg *RequestForQuote
 
 // GetQuotes retrieves the quotes the user is a counterparty to, as their creator or a receiver
 func (e *Exchange) GetQuotes(ctx context.Context, arg *QuotesRequest) ([]QuoteResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	params := url.Values{}
 	if arg.RequestForQuoteID != "" {
@@ -386,8 +386,8 @@ func (e *Exchange) GetQuotes(ctx context.Context, arg *QuotesRequest) ([]QuoteRe
 // GetRequestForQuoteTrades retrieves the executed block trades the user is a counterparty to, as their creator or a
 // receiver
 func (e *Exchange) GetRequestForQuoteTrades(ctx context.Context, arg *RequestForQuoteTradesRequest) ([]RequestForQuoteTradeResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if !arg.BeginTime.IsZero() && !arg.EndTime.IsZero() && arg.BeginTime.After(arg.EndTime) {
 		return nil, common.ErrStartAfterEnd
@@ -432,8 +432,8 @@ func (e *Exchange) GetRequestForQuoteTrades(ctx context.Context, arg *RequestFor
 
 // GetBlockTickers retrieves the block trading volume of an instrument type's instruments over the last 24 hours
 func (e *Exchange) GetBlockTickers(ctx context.Context, arg *GetBlockTickersRequest) ([]BlockTickerResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.InstrumentType == "" {
 		return nil, fmt.Errorf("%w, empty instrument type", errInvalidInstrumentType)
@@ -461,8 +461,8 @@ func (e *Exchange) GetBlockTicker(ctx context.Context, instrumentID string) (*Bl
 // GetPublicRequestForQuoteTrades retrieves the executed multi-leg block trades, published 15 minutes after their
 // execution
 func (e *Exchange) GetPublicRequestForQuoteTrades(ctx context.Context, arg *GetPublicRequestForQuoteTradesRequest) ([]PublicTradesResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	params := url.Values{}
 	if arg.BeginID != "" {

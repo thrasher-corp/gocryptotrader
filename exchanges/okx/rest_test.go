@@ -2,8 +2,10 @@ package okx
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -15,6 +17,7 @@ import (
 	gws "github.com/gorilla/websocket"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
@@ -26,12 +29,31 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
+var errRowFieldMissing = errors.New("row field missing")
+
+// noResponseRow fails to decode with an error wrapping common.ErrNoResponse, as a row type's own decoder can
+type noResponseRow struct{}
+
+// UnmarshalJSON reports a missing field as common.ErrNoResponse
+func (*noResponseRow) UnmarshalJSON([]byte) error {
+	return fmt.Errorf("%w: %w", common.ErrNoResponse, errRowFieldMissing)
+}
+
+// bareNoResponseRow fails to decode with common.ErrNoResponse itself, as a row type's own decoder can
+type bareNoResponseRow struct{}
+
+// UnmarshalJSON reports every row as common.ErrNoResponse
+func (*bareNoResponseRow) UnmarshalJSON([]byte) error {
+	return common.ErrNoResponse
+}
+
 func TestSendHTTPRequest(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name, payload, errorText string
-		errorCode                int64
-		slice, text              bool
+		name, payload, errorText                           string
+		errorCode                                          int64
+		err                                                error
+		slice, text, list, noResult, failingRows, bareRows bool
 	}{
 		{name: "object", payload: `{"code":"0","data":{"instId":"BTC-USDT-SWAP"}}`},
 		{name: "single item", payload: `{"code":"0","data":[{"instId":"BTC-USDT-SWAP"}]}`},
@@ -42,7 +64,20 @@ func TestSendHTTPRequest(t *testing.T) {
 		{name: "multiple object results", payload: `{"code":"0","data":[{},{}]}`, errorText: "got 2 items"},
 		{name: "invalid object", payload: `{"code":"0","data":{"fundingRate":"invalid"}}`, errorText: "cannot unmarshal response data directly"},
 		{name: "invalid single item", payload: `{"code":"0","data":[{"fundingRate":"invalid"}]}`, errorText: "as the first array item"},
-		{name: "missing data", payload: `{"code":"0"}`, errorText: "cannot unmarshal response data directly"},
+		{name: "missing data", payload: `{"code":"0"}`, err: common.ErrNoResponse},
+		{name: "null object", payload: `{"code":"0","msg":"","data":null}`, err: common.ErrNoResponse},
+		{name: "null single item", payload: `{"code":"0","msg":"","data":[null]}`, err: common.ErrNoResponse},
+		{name: "null list", payload: `{"code":"0","msg":"","data":null}`, list: true},
+		{name: "partial success with a null list", payload: `{"code":"2","msg":"partial","data":null}`, list: true, err: errPartialSuccess},
+		{name: "partial success with a null object", payload: `{"code":"2","msg":"partial","data":null}`, err: errPartialSuccess},
+		{name: "partial success with a null single item", payload: `{"code":"2","msg":"partial","data":[null]}`, err: errPartialSuccess},
+		{name: "partial success without data", payload: `{"code":"2","msg":"partial"}`, err: errPartialSuccess},
+		{name: "partial success without list data", payload: `{"code":"2","msg":"partial"}`, list: true, err: errPartialSuccess},
+		{name: "partial success with rows failing on a wrapped no response", payload: `{"code":"2","msg":"partial","data":[{"ordId":"42"}]}`, failingRows: true, err: errRowFieldMissing},
+		{name: "partial success with rows failing on no response itself", payload: `{"code":"2","msg":"partial","data":[{"ordId":"42"}]}`, failingRows: true, bareRows: true, err: common.ErrNoResponse},
+		{name: "no result", payload: `{"code":"0","msg":"","data":[{"instId":"BTC-USDT-SWAP"}]}`, noResult: true},
+		{name: "no result without data", payload: `{"code":"0","msg":""}`, noResult: true},
+		{name: "no result with a partial success", payload: `{"code":"2","msg":"partial","data":null}`, noResult: true, err: errPartialSuccess},
 		{name: "API error before incompatible data", payload: `{"code":"50001","msg":"service unavailable","data":42}`, errorText: "service unavailable", errorCode: 50001},
 		{name: "unknown API error", payload: `{"code":"999999","data":[]}`, errorText: "999999", errorCode: 999999},
 		{name: "documented API error without a message", payload: `{"code":"51603","data":[]}`, errorText: "order does not exist", errorCode: 51603},
@@ -59,6 +94,35 @@ func TestSendHTTPRequest(t *testing.T) {
 			}))
 			require.NoError(t, ex.SetHTTPClient(server.Client()), "HTTP client must use the test server")
 			require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestSpot.String(), server.URL+"/"), "endpoint must be local")
+			noResponse := errors.Is(tc.err, common.ErrNoResponse)
+			if tc.noResult {
+				err := ex.SendHTTPRequest(t.Context(), exchange.RestSpot, getFundingRateHistoryEPL, http.MethodGet, "public/funding-rate", nil, nil, request.UnauthenticatedRequest)
+				assert.ErrorIs(t, err, tc.err, "a request wanting no result should only report the reply's outcome")
+				assert.Equal(t, noResponse, errors.Is(err, common.ErrNoResponse), "only a successful reply without data should report no response")
+				return
+			}
+			if tc.failingRows {
+				var err error
+				if tc.bareRows {
+					var result []bareNoResponseRow
+					err = ex.SendHTTPRequest(t.Context(), exchange.RestSpot, getFundingRateHistoryEPL, http.MethodGet, "public/funding-rate", nil, &result, request.UnauthenticatedRequest)
+				} else {
+					var result []noResponseRow
+					err = ex.SendHTTPRequest(t.Context(), exchange.RestSpot, getFundingRateHistoryEPL, http.MethodGet, "public/funding-rate", nil, &result, request.UnauthenticatedRequest)
+				}
+				require.ErrorIs(t, err, tc.err, "a row's own decoding error must be reported")
+				assert.ErrorIs(t, err, common.ErrNoResponse, "a row's decoding error should keep the no response it reports")
+				assert.NotErrorIs(t, err, errPartialSuccess, "rows that failed to decode should not be reported as a partial success")
+				return
+			}
+			if tc.list {
+				var result []FundingRateResponse
+				err := ex.SendHTTPRequest(t.Context(), exchange.RestSpot, getFundingRateHistoryEPL, http.MethodGet, "public/funding-rate", nil, &result, request.UnauthenticatedRequest)
+				assert.ErrorIs(t, err, tc.err, "a null list should report only the reply's outcome")
+				assert.Equal(t, noResponse, errors.Is(err, common.ErrNoResponse), "only a successful reply without data should report no response")
+				assert.Empty(t, result, "a null list should decode as an empty one")
+				return
+			}
 			if tc.slice {
 				var result []FundingRateResponse
 				require.NoError(t, ex.SendHTTPRequest(t.Context(), exchange.RestSpot, getFundingRateHistoryEPL, http.MethodGet, "public/funding-rate", nil, &result, request.UnauthenticatedRequest), "array response must decode")
@@ -74,6 +138,12 @@ func TestSendHTTPRequest(t *testing.T) {
 			}
 			var result *FundingRateResponse
 			err := ex.SendHTTPRequest(t.Context(), exchange.RestSpot, getFundingRateHistoryEPL, http.MethodGet, "public/funding-rate", nil, &result, request.UnauthenticatedRequest)
+			if tc.err != nil {
+				require.ErrorIs(t, err, tc.err, "a reply without an object must report the reply's outcome")
+				assert.Equal(t, noResponse, errors.Is(err, common.ErrNoResponse), "only a successful reply without data should report no response")
+				assert.Nil(t, result, "a reply without an object should leave no result")
+				return
+			}
 			if tc.errorText != "" {
 				require.ErrorContains(t, err, tc.errorText, "invalid response must retain useful error context")
 				if tc.errorCode != 0 {
@@ -88,6 +158,41 @@ func TestSendHTTPRequest(t *testing.T) {
 			assert.Equal(t, "BTC-USDT-SWAP", result.InstrumentID, "instrument should decode")
 		})
 	}
+
+	t.Run("refuses a non-finite number without sending it", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name  string
+			price float64
+		}{
+			{"NaN", math.NaN()},
+			{"positive infinity", math.Inf(1)},
+			{"negative infinity", math.Inf(-1)},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				ex := newNoRequestExchange(t)
+				var result []OrderActionResponse
+				err := ex.SendHTTPRequest(t.Context(), exchange.RestSpot, placeOrderEPL, http.MethodPost, "trade/order", &PlaceOrderRequest{InstrumentID: "BTC-USDT", Size: 1, Price: types.Number(tc.price)}, &result, request.AuthenticatedRequest)
+				assert.ErrorIs(t, err, types.ErrNonFiniteNumber, "SendHTTPRequest should refuse a payload holding a non-finite number")
+				spread := PlaceSpreadOrderRequest{SpreadID: spreadPair.String(), Side: "buy", OrderType: orderLimit, Size: 1, Price: tc.price}
+				for _, payload := range []struct {
+					name  string
+					value any
+				}{
+					{name: "a spread order passed by value", value: spread},
+					{name: "a spread order held in a map", value: map[string]PlaceSpreadOrderRequest{"order": spread}},
+				} {
+					t.Run(payload.name, func(t *testing.T) {
+						t.Parallel()
+						var spreadResult []SpreadOrderResponse
+						err := ex.SendHTTPRequest(t.Context(), exchange.RestSpot, placeSpreadOrderEPL, http.MethodPost, "sprd/order", payload.value, &spreadResult, request.AuthenticatedRequest)
+						assert.ErrorIs(t, err, errNonFiniteNumber, "SendHTTPRequest should refuse a spread order holding a non-finite price")
+					})
+				}
+			})
+		}
+	})
 }
 
 func TestResponseError(t *testing.T) {
@@ -131,16 +236,63 @@ func TestUnmarshalResponseData(t *testing.T) {
 		err := unmarshalResponseData(data, &result)
 		return result, err
 	}
+	intoPopulatedSlice := func(data json.RawMessage) (any, error) {
+		result := []item{{InstrumentID: "BTC-USDT"}}
+		err := unmarshalResponseData(data, &result)
+		return result, err
+	}
+	intoPointerSlice := func(data json.RawMessage) (any, error) {
+		var result []*item
+		err := unmarshalResponseData(data, &result)
+		return result, err
+	}
+	intoBytes := func(data json.RawMessage) (any, error) {
+		var result []byte
+		err := unmarshalResponseData(data, &result)
+		return result, err
+	}
+	intoRawMessage := func(data json.RawMessage) (any, error) {
+		var result json.RawMessage
+		err := unmarshalResponseData(data, &result)
+		return result, err
+	}
+	intoNilSlicePointer := func(data json.RawMessage) (any, error) {
+		return nil, unmarshalResponseData(data, (*[]item)(nil))
+	}
+	intoNilObjectPointer := func(data json.RawMessage) (any, error) {
+		return nil, unmarshalResponseData(data, (**item)(nil))
+	}
+	intoNothing := func(data json.RawMessage) (any, error) {
+		return nil, unmarshalResponseData(data, nil)
+	}
 	for _, tc := range []struct {
 		name   string
 		data   string
 		decode func(json.RawMessage) (any, error)
 		exp    any
 		err    string
+		errIs  error
+		// decodeTarget is the typed nil result whose own decoding error the row expects
+		decodeTarget any
 	}{
 		{name: "object", data: `{"instId":"BTC-USDT","count":2}`, decode: intoPointer, exp: &item{InstrumentID: "BTC-USDT", Count: 2}},
 		{name: "single item array", data: `[{"instId":"BTC-USDT","count":2}]`, decode: intoPointer, exp: &item{InstrumentID: "BTC-USDT", Count: 2}},
-		{name: "null", data: `null`, decode: intoPointer, exp: (*item)(nil)},
+		{name: "null", data: `null`, decode: intoPointer, exp: (*item)(nil), errIs: common.ErrNoResponse},
+		{name: "null padded with whitespace", data: " \n null \t", decode: intoPointer, exp: (*item)(nil), errIs: common.ErrNoResponse},
+		{name: "null single item", data: `[null]`, decode: intoPointer, exp: (*item)(nil), errIs: common.ErrNoResponse},
+		{name: "null into a string", data: `null`, decode: intoString, exp: "", errIs: common.ErrNoResponse},
+		{name: "null into a slice", data: `null`, decode: intoSlice, exp: []item(nil)},
+		{name: "null into a populated slice", data: `null`, decode: intoPopulatedSlice, exp: []item(nil)},
+		{name: "null into a slice of pointers", data: `null`, decode: intoPointerSlice, exp: []*item(nil)},
+		{name: "null row in a slice", data: `[null]`, decode: intoPointerSlice, exp: []*item{nil}},
+		{name: "null into bytes", data: `null`, decode: intoBytes, exp: []byte(nil), errIs: common.ErrNoResponse},
+		{name: "null into a raw message", data: `null`, decode: intoRawMessage, exp: json.RawMessage(nil), errIs: common.ErrNoResponse},
+		{name: "null into a nil slice pointer", data: `null`, decode: intoNilSlicePointer, errIs: common.ErrNoResponse},
+		{name: "object into a nil object pointer", data: `{"instId":"BTC-USDT"}`, decode: intoNilObjectPointer, decodeTarget: (**item)(nil)},
+		{name: "full array into a nil slice pointer", data: `[{"instId":"BTC-USDT"},{"instId":"ETH-USDT"}]`, decode: intoNilSlicePointer, decodeTarget: (*[]item)(nil)},
+		{name: "no result", data: `[{"instId":"BTC-USDT"}]`, decode: intoNothing},
+		{name: "no result without data", decode: intoNothing},
+		{name: "missing data into a slice", decode: intoSlice, exp: []item(nil), errIs: common.ErrNoResponse},
 		{name: "full array", data: `[{"instId":"BTC-USDT"},{"instId":"ETH-USDT"}]`, decode: intoSlice, exp: []item{{InstrumentID: "BTC-USDT"}, {InstrumentID: "ETH-USDT"}}},
 		{name: "empty array into a slice", data: `[]`, decode: intoSlice, exp: []item{}},
 		{name: "string", data: `"a\"b"`, decode: intoString, exp: `a"b`},
@@ -150,11 +302,22 @@ func TestUnmarshalResponseData(t *testing.T) {
 		{name: "undecodable object", data: `{"count":"x"}`, decode: intoPointer, err: "or as an array"},
 		{name: "undecodable single item", data: `[{"count":"x"}]`, decode: intoPointer, err: "or as the first array item"},
 		{name: "number into a single item", data: `42`, decode: intoPointer, err: "or as an array"},
-		{name: "missing data", decode: intoPointer, err: "or as an array"},
+		{name: "missing data", decode: intoPointer, exp: (*item)(nil), errIs: common.ErrNoResponse},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			result, err := tc.decode(json.RawMessage(tc.data))
+			if tc.decodeTarget != nil {
+				decodeErr := json.Unmarshal([]byte(tc.data), tc.decodeTarget)
+				require.Error(t, decodeErr, "the data must not decode into a typed nil result")
+				assert.ErrorContains(t, err, decodeErr.Error(), "unmarshalResponseData should report the decoder's error for a typed nil result")
+				return
+			}
+			if tc.errIs != nil {
+				require.ErrorIs(t, err, tc.errIs, "unmarshalResponseData must report a reply without data")
+				assert.Equal(t, tc.exp, result, "unmarshalResponseData should leave the result without data")
+				return
+			}
 			if tc.err != "" {
 				require.ErrorContains(t, err, "cannot unmarshal response data directly", "unmarshalResponseData must report the direct decoding failure")
 				assert.ErrorContains(t, err, tc.err, "unmarshalResponseData should report why the array fallback failed")
@@ -162,6 +325,96 @@ func TestUnmarshalResponseData(t *testing.T) {
 			}
 			require.NoError(t, err, "unmarshalResponseData must not error")
 			assert.Equal(t, tc.exp, result, "unmarshalResponseData should decode the data")
+		})
+	}
+}
+
+func TestNoResponse(t *testing.T) {
+	t.Parallel()
+	type item struct{}
+	for _, tc := range []struct {
+		name   string
+		data   string
+		result any
+		exp    bool
+	}{
+		{name: "no result", data: `null`},
+		{name: "no result without data"},
+		{name: "missing data", result: new(*item), exp: true},
+		{name: "blank data", data: " \n\t", result: new(*item), exp: true},
+		{name: "null object", data: `null`, result: new(*item), exp: true},
+		{name: "null padded with whitespace", data: " null \n", result: new(*item), exp: true},
+		{name: "null list", data: `null`, result: new([]item)},
+		{name: "null into a typed nil list pointer", data: `null`, result: (*[]item)(nil), exp: true},
+		{name: "object into a typed nil object pointer", data: `{}`, result: (**item)(nil)},
+		{name: "missing data into a list", result: new([]item), exp: true},
+		{name: "object", data: `{}`, result: new(*item)},
+		{name: "empty list", data: `[]`, result: new([]item)},
+		{name: "null row", data: `[null]`, result: new(*item)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.exp, noResponse(json.RawMessage(tc.data), tc.result), "noResponse should report whether the data holds a response for the result")
+		})
+	}
+}
+
+func TestIsList(t *testing.T) {
+	t.Parallel()
+	type item struct{}
+	type items []item
+	for _, tc := range []struct {
+		name   string
+		result any
+		exp    bool
+	}{
+		{name: "nil"},
+		{name: "typed nil list pointer", result: (*[]item)(nil)},
+		{name: "list", result: new([]item), exp: true},
+		{name: "list of pointers", result: new([]*item), exp: true},
+		{name: "list of strings", result: new([]string), exp: true},
+		{name: "list value", result: []item{}},
+		{name: "object pointer", result: new(*item)},
+		{name: "pointer to a list pointer", result: new(*[]item)},
+		{name: "bytes", result: new([]byte)},
+		{name: "raw message", result: new(json.RawMessage)},
+		{name: "named list", result: new(items)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.exp, isList(tc.result), "isList should report whether a null decodes into the result as an empty list")
+		})
+	}
+}
+
+func TestFormatDecimal(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		number float64
+		exp    string
+		err    string
+	}{
+		{name: "zero", exp: "0"},
+		{name: "negative zero", number: math.Copysign(0, -1), exp: "-0"},
+		{name: "a negative number", number: -30.5, exp: "-30.5"},
+		{name: "a number below 1e-6", number: 0.000000000217, exp: "0.000000000217"},
+		{name: "a number above 1e21", number: 2e21, exp: "2000000000000000000000"},
+		{name: "NaN", number: math.NaN(), err: "request number is not finite: px is NaN"},
+		{name: "positive infinity", number: math.Inf(1), err: "request number is not finite: px is +Inf"},
+		{name: "negative infinity", number: math.Inf(-1), err: "request number is not finite: px is -Inf"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := formatDecimal("px", tc.number)
+			if tc.err != "" {
+				require.ErrorIs(t, err, errNonFiniteNumber, "formatDecimal must refuse a non-finite number")
+				assert.EqualError(t, err, tc.err, "formatDecimal should name the field and the number it refuses")
+				assert.Empty(t, got, "formatDecimal should return no text for a number it refuses")
+				return
+			}
+			require.NoError(t, err, "formatDecimal must not error")
+			assert.Equal(t, tc.exp, got, "formatDecimal should return the number as a plain decimal")
 		})
 	}
 }
@@ -399,6 +652,16 @@ func newMockExchange(t *testing.T, h http.Handler) *Exchange {
 		require.NoErrorf(t, b.API.Endpoints.SetRunningURL(k, srv.URL+"/"), "Setup must point endpoint %s at the mock server", k)
 	}
 	return e
+}
+
+// newNoRequestExchange returns an exchange whose mock server fails the test on any request, for requests refused before
+// they are sent
+func newNoRequestExchange(t *testing.T) *Exchange {
+	t.Helper()
+	return newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Failf(t, "unexpected request", "a refused request should not reach %s", r.URL.Path)
+		http.NotFound(w, r)
+	}))
 }
 
 // newRequestPinExchange returns an exchange whose mock server checks each request is a POST to path carrying the JSON

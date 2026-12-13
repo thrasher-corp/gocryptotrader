@@ -26,8 +26,8 @@ func (e *Exchange) GetDualInvestmentCurrencyPairs(ctx context.Context) ([]DualIn
 
 // GetDualInvestmentProducts returns the dual investment products of a currency pair and option type
 func (e *Exchange) GetDualInvestmentProducts(ctx context.Context, arg *DualInvestmentProductsRequest) ([]DualInvestmentProductResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.BaseCurrency.IsEmpty() {
 		return nil, fmt.Errorf("%w: baseCcy", currency.ErrCurrencyCodeEmpty)
@@ -52,8 +52,8 @@ func (e *Exchange) GetDualInvestmentProducts(ctx context.Context, arg *DualInves
 // RequestDualInvestmentQuote requests a quote for investing in a dual investment product, which expires at its
 // ValidUntil time
 func (e *Exchange) RequestDualInvestmentQuote(ctx context.Context, arg *DualInvestmentQuoteRequest) (*DualInvestmentQuoteResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.ProductID == "" {
 		return nil, fmt.Errorf("%w: productId", errMissingRequiredParameter)
@@ -99,8 +99,8 @@ func (e *Exchange) RequestDualInvestmentRedeemQuote(ctx context.Context, orderID
 // RedeemDualInvestment redeems a dual investment order early with an unexpired redeem quote, the second step of an early
 // redemption
 func (e *Exchange) RedeemDualInvestment(ctx context.Context, arg *DualInvestmentRedeemRequest) (*DualInvestmentRedeemResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if arg.OrderID == "" {
 		return nil, order.ErrOrderIDNotSet
@@ -132,8 +132,8 @@ func (e *Exchange) GetDualInvestmentOrderState(ctx context.Context, orderID stri
 // GetDualInvestmentOrderHistory returns the account's dual investment orders; OKX ignores the other filters when an
 // order ID is set
 func (e *Exchange) GetDualInvestmentOrderHistory(ctx context.Context, arg *DualInvestmentOrderHistoryRequest) ([]DualInvestmentOrderHistoryResponse, error) {
-	if arg == nil {
-		return nil, common.ErrNilPointer
+	if err := common.NilGuard(arg); err != nil {
+		return nil, err
 	}
 	if !arg.Begin.IsZero() && !arg.End.IsZero() && arg.Begin.After(arg.End) {
 		return nil, fmt.Errorf("%w: begin %s is after end %s", common.ErrStartAfterEnd, arg.Begin, arg.End)

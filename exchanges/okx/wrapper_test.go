@@ -414,11 +414,12 @@ func TestUpdateTicker(t *testing.T) {
 		t.Parallel()
 		for _, tc := range []struct {
 			name, data string
+			err        error
 		}{
-			{"null", "null"},
-			{"null row", "[null]"},
-			{"empty row", "[{}]"},
-			{"row without an instrument", `[{"instType":"SPOT","last":"60000","bidPx":"59999","askPx":"60001","ts":"1700000000000"}]`},
+			{"null", "null", common.ErrNoResponse},
+			{"null row", "[null]", common.ErrNoResponse},
+			{"empty row", "[{}]", common.ErrInvalidResponse},
+			{"row without an instrument", `[{"instType":"SPOT","last":"60000","bidPx":"59999","askPx":"60001","ts":"1700000000000"}]`, common.ErrInvalidResponse},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
@@ -430,7 +431,7 @@ func TestUpdateTicker(t *testing.T) {
 				ex.Name = t.Name()
 				var err error
 				require.NotPanics(t, func() { _, err = ex.UpdateTicker(t.Context(), mainPair, asset.Spot) }, "UpdateTicker must not panic on a malformed reply")
-				assert.ErrorIs(t, err, common.ErrInvalidResponse, "UpdateTicker should reject a success reply without a ticker")
+				assert.ErrorIs(t, err, tc.err, "UpdateTicker should reject a success reply without a ticker")
 			})
 		}
 	})
@@ -669,7 +670,7 @@ func TestUpdateOrderbook(t *testing.T) {
 				ex.Name = t.Name()
 				var err error
 				require.NotPanics(t, func() { _, err = ex.UpdateOrderbook(t.Context(), mainPair, asset.Spot) }, "UpdateOrderbook must not panic on a malformed reply")
-				assert.ErrorIs(t, err, common.ErrInvalidResponse, "UpdateOrderbook should reject a success reply without a book")
+				assert.ErrorIs(t, err, common.ErrNoResponse, "UpdateOrderbook should reject a success reply without a book")
 			})
 		}
 	})
@@ -1387,8 +1388,8 @@ func TestSubmitOrder(t *testing.T) {
 		defer mu.Unlock()
 		var sent PlaceAlgoOrderRequest
 		require.NoError(t, json.Unmarshal(body, &sent), "the algo order request body must decode")
-		assert.Equal(t, 110.0, sent.TakeProfitTriggerPrice, "the take profit leg should trigger at the take profit price")
-		assert.Equal(t, 90.0, sent.StopLossTriggerPrice, "the stop loss leg should trigger at the stop loss price")
+		assert.Equal(t, types.Number(110), sent.TakeProfitTriggerPrice, "the take profit leg should trigger at the take profit price")
+		assert.Equal(t, types.Number(90), sent.StopLossTriggerPrice, "the stop loss leg should trigger at the stop loss price")
 	})
 	// guards the ordType a limit order
 	// sends for each time in force: post_only, fok and ioc must map to their
@@ -2311,7 +2312,7 @@ func TestSubmitOrder(t *testing.T) {
 				require.NotPanics(t, func() {
 					_, err = ex.SubmitOrder(t.Context(), tc.submit)
 				}, "SubmitOrder must not panic on a success reply without a row")
-				require.ErrorIs(t, err, common.ErrInvalidResponse, "SubmitOrder must reject a success reply without a row")
+				require.ErrorIs(t, err, common.ErrNoResponse, "SubmitOrder must reject a success reply without a row")
 			})
 		}
 	})
@@ -6341,9 +6342,9 @@ func TestModifyOrder(t *testing.T) {
 		require.Len(t, bodies, 2, "both amends must reach OKX")
 		var sent AmendAlgoOrderRequest
 		require.NoError(t, json.Unmarshal([]byte(bodies[0]), &sent), "the algo amend request body must decode")
-		assert.Equal(t, 111.0, sent.NewTakeProfitOrderPrice, "the take profit leg should amend to its limit price")
-		assert.Equal(t, 89.0, sent.NewStopLossOrderPrice, "the stop loss leg should amend to its limit price")
-		assert.Equal(t, 90.0, sent.NewStopLossTriggerPrice, "the stop loss leg should trigger at the stop loss price")
+		assert.Equal(t, types.Number(111), sent.NewTakeProfitOrderPrice, "the take profit leg should amend to its limit price")
+		assert.Equal(t, types.Number(89), sent.NewStopLossOrderPrice, "the stop loss leg should amend to its limit price")
+		assert.Equal(t, types.Number(90), sent.NewStopLossTriggerPrice, "the stop loss leg should trigger at the stop loss price")
 		assert.NotContains(t, bodies[1], "newSlOrdPx", "an unset stop loss order price should be omitted, not sent as zero")
 	})
 
@@ -6387,9 +6388,9 @@ func TestModifyOrder(t *testing.T) {
 		var sent AmendAlgoOrderRequest
 		require.NoError(t, json.Unmarshal(body, &sent), "the algo amend request body must decode")
 		require.Len(t, sent.AttachAlgoOrders, 1, "the amend must attach the take profit and stop loss legs")
-		assert.Equal(t, 111.0, sent.AttachAlgoOrders[0].NewTakeProfitOrderPrice, "the attached take profit leg should carry its limit price")
-		assert.Equal(t, 89.0, sent.AttachAlgoOrders[0].NewStopLossOrderPrice, "the attached stop loss leg should carry the stop loss limit price, not its trigger price")
-		assert.Equal(t, 90.0, sent.AttachAlgoOrders[0].NewStopLossTriggerPrice, "the attached stop loss leg should trigger at the stop loss price")
+		assert.Equal(t, types.Number(111), sent.AttachAlgoOrders[0].NewTakeProfitOrderPrice, "the attached take profit leg should carry its limit price")
+		assert.Equal(t, types.Number(89), sent.AttachAlgoOrders[0].NewStopLossOrderPrice, "the attached stop loss leg should carry the stop loss limit price, not its trigger price")
+		assert.Equal(t, types.Number(90), sent.AttachAlgoOrders[0].NewStopLossTriggerPrice, "the attached stop loss leg should trigger at the stop loss price")
 	})
 
 	t.Run("reports the row error", func(t *testing.T) {
@@ -6600,19 +6601,19 @@ func TestModifyOrder(t *testing.T) {
 			reply  any
 			expErr error
 		}{
-			{"client order ID with null data", limitByClientID(), nil, common.ErrInvalidResponse},
-			{"client order ID with null row", limitByClientID(), []any{nil}, common.ErrInvalidResponse},
+			{"client order ID with null data", limitByClientID(), nil, common.ErrNoResponse},
+			{"client order ID with null row", limitByClientID(), []any{nil}, common.ErrNoResponse},
 			{"client order ID with row without an order ID", limitByClientID(), []map[string]string{{"sCode": "0", "sMsg": ""}}, common.ErrInvalidResponse},
 			{"client order ID with a reply echoing another", limitByClientID(), []map[string]string{{"ordId": "9999", "clOrdId": "client9999", "sCode": "0", "sMsg": ""}}, errReplyOrderMismatch},
-			{"limit by order ID with null data", limitByID(), nil, common.ErrInvalidResponse},
-			{"limit by order ID with a null row", limitByID(), []any{nil}, common.ErrInvalidResponse},
+			{"limit by order ID with null data", limitByID(), nil, common.ErrNoResponse},
+			{"limit by order ID with a null row", limitByID(), []any{nil}, common.ErrNoResponse},
 			{"limit by order ID with an empty row", limitByID(), []map[string]string{{}}, errMissingStatusCode},
 			{"limit by order ID with a row without a status code", limitByID(), []map[string]string{{"ordId": "1301"}}, errMissingStatusCode},
 			{"limit by order ID with a reply naming another order", limitByID(), []map[string]string{{"ordId": "9999", "sCode": "0", "sMsg": ""}}, errReplyOrderMismatch},
-			{"spread by order ID with a null row", spreadByID(), []any{nil}, common.ErrInvalidResponse},
+			{"spread by order ID with a null row", spreadByID(), []any{nil}, common.ErrNoResponse},
 			{"spread by order ID with an empty row", spreadByID(), []map[string]string{{}}, errMissingStatusCode},
 			{"spread by order ID with a reply naming another order", spreadByID(), []map[string]string{{"ordId": "9999", "sCode": "0", "sMsg": ""}}, errReplyOrderMismatch},
-			{"trigger by order ID with a null row", triggerByID(), []any{nil}, common.ErrInvalidResponse},
+			{"trigger by order ID with a null row", triggerByID(), []any{nil}, common.ErrNoResponse},
 			{"trigger by order ID with an empty row", triggerByID(), []map[string]string{{}}, errMissingStatusCode},
 			{"trigger by order ID with a reply naming another order", triggerByID(), []map[string]string{{"algoId": "9999", "sCode": "0", "sMsg": ""}}, errReplyOrderMismatch},
 		} {
@@ -7067,8 +7068,8 @@ func TestGetOrderInfo(t *testing.T) {
 			name, data string
 			expErr     error
 		}{
-			{"null", "null", common.ErrInvalidResponse},
-			{"null row", "[null]", common.ErrInvalidResponse},
+			{"null", "null", common.ErrNoResponse},
+			{"null row", "[null]", common.ErrNoResponse},
 			{"empty row", "[{}]", order.ErrOrderNotFound},
 			{"no rows", "[]", nil},
 		} {
@@ -7095,11 +7096,12 @@ func TestGetOrderInfo(t *testing.T) {
 		t.Parallel()
 		for _, tc := range []struct {
 			name, data string
+			err        error
 		}{
-			{"null", "null"},
-			{"null row", "[null]"},
-			{"empty row", "[{}]"},
-			{"row without an order ID", `[{"instId":"BTC-USDT","ordType":"limit","side":"buy","state":"live","sz":"1","px":"60000","cTime":"1700000000000"}]`},
+			{"null", "null", common.ErrNoResponse},
+			{"null row", "[null]", common.ErrNoResponse},
+			{"empty row", "[{}]", common.ErrInvalidResponse},
+			{"row without an order ID", `[{"instId":"BTC-USDT","ordType":"limit","side":"buy","state":"live","sz":"1","px":"60000","cTime":"1700000000000"}]`, common.ErrInvalidResponse},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
@@ -7110,7 +7112,7 @@ func TestGetOrderInfo(t *testing.T) {
 				}))
 				var err error
 				require.NotPanics(t, func() { _, err = e.GetOrderInfo(t.Context(), "ORD-1", mainPair, asset.Spot) }, "GetOrderInfo must not panic on a malformed order details reply")
-				assert.ErrorIs(t, err, common.ErrInvalidResponse, "GetOrderInfo should reject a success reply without an order")
+				assert.ErrorIs(t, err, tc.err, "GetOrderInfo should reject a success reply without an order")
 			})
 		}
 	})
@@ -7207,7 +7209,7 @@ func TestGetOrderInfo(t *testing.T) {
 		require.NotPanics(t, func() {
 			_, err = e.GetOrderInfo(t.Context(), "SPD-1", spreadPair, asset.Spread)
 		}, "GetOrderInfo must not panic on a success reply without a row")
-		require.ErrorIs(t, err, common.ErrInvalidResponse, "GetOrderInfo must reject a success reply without a row")
+		require.ErrorIs(t, err, common.ErrNoResponse, "GetOrderInfo must reject a success reply without a row")
 	})
 	t.Run("spread order details", func(t *testing.T) {
 		t.Parallel()
@@ -7488,7 +7490,7 @@ func TestAlgoOrderInfo(t *testing.T) {
 		err   error
 	}{
 		{name: "request error", reply: `{"code":"51603","msg":"","data":[]}`, err: ErrorCodes["51603"]},
-		{name: "no reply row", reply: `{"code":"0","msg":"","data":null}`, err: common.ErrInvalidResponse},
+		{name: "no reply row", reply: `{"code":"0","msg":"","data":null}`, err: common.ErrNoResponse},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -7688,12 +7690,16 @@ func TestWithdraw(t *testing.T) {
 	t.Run("rejects a malformed withdrawal reply", func(t *testing.T) {
 		t.Parallel()
 		for _, tc := range []struct {
-			name, data string
+			name, data, clientID string
 		}{
-			{"null", "null"},
-			{"null row", "[null]"},
-			{"empty row", "[{}]"},
-			{"row without a withdrawal ID", `[{"amt":"0.1","ccy":"BTC","clientId":"","chain":"BTC-Bitcoin"}]`},
+			{"null", "null", ""},
+			{"null with a client ID", "null", "withdraw123"},
+			{"null row", "[null]", ""},
+			{"null row with a client ID", "[null]", "withdraw123"},
+			{"empty row", "[{}]", ""},
+			{"empty row with a client ID", "[{}]", "withdraw123"},
+			{"row without a withdrawal ID", `[{"amt":"0.1","ccy":"BTC","clientId":"","chain":"BTC-Bitcoin"}]`, ""},
+			{"row without a withdrawal ID with a client ID", `[{"amt":"0.1","ccy":"BTC","clientId":"withdraw123","chain":"BTC-Bitcoin"}]`, "withdraw123"},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
@@ -7705,13 +7711,134 @@ func TestWithdraw(t *testing.T) {
 				var err error
 				require.NotPanics(t, func() {
 					_, err = ex.WithdrawCryptocurrencyFunds(t.Context(), &withdraw.Request{
-						Exchange: ex.Name, Currency: currency.BTC, Amount: 0.1, Crypto: withdraw.CryptoRequest{Address: core.BitcoinDonationAddress},
+						Exchange: ex.Name, Currency: currency.BTC, Amount: 0.1, ClientOrderID: tc.clientID, Crypto: withdraw.CryptoRequest{Address: core.BitcoinDonationAddress},
 					})
 				}, "WithdrawCryptocurrencyFunds must not panic on a malformed reply")
-				assert.ErrorIs(t, err, common.ErrInvalidResponse, "WithdrawCryptocurrencyFunds should reject a success reply without a withdrawal ID")
+				require.ErrorIs(t, err, common.ErrInvalidResponse, "WithdrawCryptocurrencyFunds must reject a success reply without a withdrawal ID")
+				assert.EqualError(t, err, withdrawalAdvice(tc.clientID), "WithdrawCryptocurrencyFunds should name the client ID to check before retrying")
 			})
 		}
 	})
+
+	t.Run("advises checking the history after a reply without an outcome", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name   string
+			status int
+			reply  string
+		}{
+			{"null body", http.StatusOK, "null"},
+			{"empty object", http.StatusOK, "{}"},
+			{"message only", http.StatusOK, `{"msg":"request rejected"}`},
+			{"null code", http.StatusOK, `{"code":null,"msg":"request rejected"}`},
+			{"empty code", http.StatusOK, `{"code":"","msg":"request rejected"}`},
+			{"no content", http.StatusNoContent, ""},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				ex := newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					assert.Equal(t, "/asset/withdrawal", r.URL.Path, "the withdrawal should reach the withdrawal endpoint")
+					w.WriteHeader(tc.status)
+					_, err := w.Write([]byte(tc.reply))
+					assert.NoError(t, err, "writing the reply should not error")
+				}))
+				_, err := ex.WithdrawCryptocurrencyFunds(t.Context(), &withdraw.Request{
+					Exchange: ex.Name, Currency: currency.BTC, Amount: 0.1, ClientOrderID: "withdraw123", Crypto: withdraw.CryptoRequest{Address: core.BitcoinDonationAddress},
+				})
+				require.ErrorIs(t, err, common.ErrInvalidResponse, "WithdrawCryptocurrencyFunds must reject a reply without a withdrawal ID")
+				assert.EqualError(t, err, withdrawalAdvice("withdraw123"), "WithdrawCryptocurrencyFunds should advise checking the history without saying OKX accepted the request")
+			})
+		}
+	})
+
+	t.Run("reports a transport error", func(t *testing.T) {
+		t.Parallel()
+		errTransport := errors.New("transport stopped")
+		for _, tc := range []struct {
+			name string
+			err  error
+		}{
+			{"wrapping no response", fmt.Errorf("%w: %w", errTransport, common.ErrNoResponse)},
+			{"of no response itself", common.ErrNoResponse},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				ex := newNoRequestExchange(t)
+				require.NoError(t, ex.SetHTTPClient(&http.Client{Transport: failingTransport{err: tc.err}}), "SetHTTPClient must not error")
+				_, err := ex.WithdrawCryptocurrencyFunds(request.WithRetryNotAllowed(t.Context()), &withdraw.Request{
+					Exchange: ex.Name, Currency: currency.BTC, Amount: 0.1, ClientOrderID: "withdraw123", Crypto: withdraw.CryptoRequest{Address: core.BitcoinDonationAddress},
+				})
+				require.ErrorIs(t, err, tc.err, "WithdrawCryptocurrencyFunds must report the transport's error")
+				assert.ErrorIs(t, err, request.ErrAuthRequestFailed, "WithdrawCryptocurrencyFunds should return the request's whole error")
+				assert.NotErrorIs(t, err, common.ErrInvalidResponse, "WithdrawCryptocurrencyFunds should not advise on a request the transport failed")
+			})
+		}
+	})
+
+	t.Run("refuses a non-finite amount without sending it", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name   string
+			amount float64
+		}{
+			{"NaN", math.NaN()},
+			{"positive infinity", math.Inf(1)},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				ex := newNoRequestExchange(t)
+				_, err := ex.WithdrawCryptocurrencyFunds(t.Context(), &withdraw.Request{
+					Exchange: ex.Name, Currency: currency.BTC, Amount: tc.amount, Crypto: withdraw.CryptoRequest{Address: core.BitcoinDonationAddress},
+				})
+				assert.ErrorIs(t, err, types.ErrNonFiniteNumber, "WithdrawCryptocurrencyFunds should refuse a non-finite amount")
+			})
+		}
+	})
+
+	t.Run("reports a failed reply's own error", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name, reply string
+			err         error
+		}{
+			{"partial success with null data", `{"code":"2","msg":"partial","data":null}`, errPartialSuccess},
+			{"partial success with a null row", `{"code":"2","msg":"partial","data":[null]}`, errPartialSuccess},
+			{"partial success without data", `{"code":"2","msg":"partial"}`, errPartialSuccess},
+			{"failure with null data", `{"code":"58350","msg":"Insufficient balance","data":null}`, ErrorCodes["58350"]},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				ex := newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					assert.Equal(t, "/asset/withdrawal", r.URL.Path, "the withdrawal should reach the withdrawal endpoint")
+					_, err := w.Write([]byte(tc.reply))
+					assert.NoError(t, err, "writing the reply should not error")
+				}))
+				_, err := ex.WithdrawCryptocurrencyFunds(t.Context(), &withdraw.Request{
+					Exchange: ex.Name, Currency: currency.BTC, Amount: 0.1, Crypto: withdraw.CryptoRequest{Address: core.BitcoinDonationAddress},
+				})
+				require.ErrorIs(t, err, tc.err, "WithdrawCryptocurrencyFunds must report the failed reply's error")
+				assert.NotErrorIs(t, err, common.ErrInvalidResponse, "WithdrawCryptocurrencyFunds should not report a failed reply as accepted")
+			})
+		}
+	})
+}
+
+// withdrawalAdvice returns the error WithdrawCryptocurrencyFunds reports for a reply without a withdrawal ID
+func withdrawalAdvice(clientID string) string {
+	return fmt.Sprintf("%s: the withdrawal reply has no withdrawal ID, so check the withdrawal history for client ID %q before retrying", common.ErrInvalidResponse, clientID)
+}
+
+// failingTransport fails every request with its error before sending it
+type failingTransport struct {
+	err error
+}
+
+// RoundTrip closes the request's body and returns the transport's error
+func (f failingTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.Body != nil {
+		_ = r.Body.Close()
+	}
+	return nil, f.err
 }
 
 func TestWithdrawalRecipient(t *testing.T) {
@@ -9604,6 +9731,11 @@ func TestGetStandardOrderHistoryDetails(t *testing.T) {
 
 func TestGetFeeByType(t *testing.T) {
 	t.Parallel()
+	t.Run("nil fee builder", func(t *testing.T) {
+		t.Parallel()
+		_, err := e.GetFeeByType(t.Context(), nil)
+		require.ErrorIs(t, err, common.ErrNilPointer, "GetFeeByType must reject a nil fee builder")
+	})
 	sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
 	result, err := e.GetFeeByType(contextGenerate(), &exchange.FeeBuilder{
 		Amount:  1,
@@ -10226,6 +10358,11 @@ func TestGetAvailableTransferChains(t *testing.T) {
 
 func TestGetLatestFundingRates(t *testing.T) {
 	t.Parallel()
+	t.Run("nil request", func(t *testing.T) {
+		t.Parallel()
+		_, err := e.GetLatestFundingRates(t.Context(), nil)
+		require.ErrorIs(t, err, common.ErrNilPointer, "GetLatestFundingRates must reject a nil request")
+	})
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
 		result, err := e.GetLatestFundingRates(contextGenerate(), &fundingrate.LatestRateRequest{
@@ -11171,6 +11308,11 @@ func TestSetMarginType(t *testing.T) {
 
 func TestChangePositionMargin(t *testing.T) {
 	t.Parallel()
+	t.Run("nil request", func(t *testing.T) {
+		t.Parallel()
+		_, err := e.ChangePositionMargin(t.Context(), nil)
+		require.ErrorIs(t, err, common.ErrNilPointer, "ChangePositionMargin must reject a nil request")
+	})
 
 	t.Run("changes the position margin", func(t *testing.T) {
 		t.Parallel()
@@ -19338,6 +19480,11 @@ func TestContractOrdersLeaveCostUnset(t *testing.T) {
 
 func TestGetFuturesPositionOrders(t *testing.T) {
 	t.Parallel()
+	t.Run("nil request", func(t *testing.T) {
+		t.Parallel()
+		_, err := e.GetFuturesPositionOrders(t.Context(), nil)
+		require.ErrorIs(t, err, common.ErrNilPointer, "GetFuturesPositionOrders must reject a nil request")
+	})
 	t.Run("reads a charged fee as positive and a rebate as negative", func(t *testing.T) {
 		t.Parallel()
 		created := strconv.FormatInt(time.Now().Add(-time.Minute).UnixMilli(), 10)
@@ -20043,6 +20190,11 @@ func TestValidContractValue(t *testing.T) {
 
 func TestGetFuturesPositionSummary(t *testing.T) {
 	t.Parallel()
+	t.Run("nil request", func(t *testing.T) {
+		t.Parallel()
+		_, err := e.GetFuturesPositionSummary(t.Context(), nil)
+		require.ErrorIs(t, err, common.ErrNilPointer, "GetFuturesPositionSummary must reject a nil request")
+	})
 	t.Run("signs a net mode short", func(t *testing.T) {
 		t.Parallel()
 		e := newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
