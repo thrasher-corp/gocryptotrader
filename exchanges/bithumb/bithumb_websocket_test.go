@@ -201,15 +201,29 @@ func TestWebsocketConnect(t *testing.T) {
 
 func TestDialWebsocket(t *testing.T) {
 	t.Parallel()
-	t.Run("dial failure", func(t *testing.T) {
-		t.Parallel()
-		ex := new(Exchange)
-		require.NoError(t, testexch.Setup(ex), "Setup must succeed")
-		errDial := errors.New("dial failed")
-		err := ex.dialWebsocket(t.Context(), &migrationTestConnection{err: errDial})
-		assert.ErrorIs(t, err, errDial, "dial error should propagate")
-		assert.Nil(t, ex.obm.jobs, "failed dial should not start orderbook workers")
-	})
+	errDial := errors.New("dial failed")
+	for _, tc := range []struct {
+		name             string
+		exchangeEnabled  bool
+		websocketEnabled bool
+		wantErr          error
+	}{
+		{name: "disabled exchange", websocketEnabled: true, wantErr: websocket.ErrWebsocketNotEnabled},
+		{name: "disabled websocket", exchangeEnabled: true, wantErr: websocket.ErrWebsocketNotEnabled},
+		{name: "dial failure", exchangeEnabled: true, websocketEnabled: true, wantErr: errDial},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := new(Exchange)
+			require.NoError(t, testexch.SetupWithConfig(ex, func(cfg *config.Exchange) {
+				cfg.Features.Enabled.Websocket = tc.websocketEnabled
+			}), "exchange setup must succeed")
+			ex.SetEnabled(tc.exchangeEnabled)
+			err := ex.dialWebsocket(t.Context(), &migrationTestConnection{err: errDial})
+			assert.ErrorIs(t, err, tc.wantErr, "only an enabled exchange and websocket should reach the dialler")
+			assert.Nil(t, ex.obm.jobs, "failed dial should not start orderbook workers")
+		})
+	}
 
 	t.Run("managed reconnect", func(t *testing.T) {
 		t.Parallel()
