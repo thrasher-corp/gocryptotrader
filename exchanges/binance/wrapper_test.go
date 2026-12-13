@@ -1665,6 +1665,62 @@ func TestGetOrderHistory(t *testing.T) {
 		}
 	})
 
+	t.Run("liquidation by client order ID", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name          string
+			a             asset.Item
+			pair          currency.Pair
+			symbol        string
+			path          string
+			clientOrderID string
+			reply         string
+		}{
+			{
+				name: "USDⓈ-M autoclose", a: asset.USDTMarginedFutures, pair: currency.NewBTCUSDT(), symbol: "BTCUSDT", path: "/fapi/v1/allOrders",
+				clientOrderID: "autoclose-1791300000000",
+				reply:         `[{"orderId":8886780,"symbol":"BTCUSDT","status":"FILLED","clientOrderId":"autoclose-1791300000000","price":"84000","avgPrice":"84100","origQty":"0.1","executedQty":"0.1","cumBase":"0","cumQuote":"8410","timeInForce":"IOC","type":"LIMIT","origType":"LIMIT","reduceOnly":true,"closePosition":false,"side":"SELL","positionSide":"BOTH","stopPrice":"0","workingType":"CONTRACT_PRICE","priceProtect":false,"time":1791300000000,"updateTime":1791300000000}]`,
+			},
+			{
+				name: "USDⓈ-M auto-deleverage", a: asset.USDTMarginedFutures, pair: currency.NewBTCUSDT(), symbol: "BTCUSDT", path: "/fapi/v1/allOrders",
+				clientOrderID: "adl_autoclose",
+				reply:         `[{"orderId":8886781,"symbol":"BTCUSDT","status":"FILLED","clientOrderId":"adl_autoclose","price":"84000","avgPrice":"84100","origQty":"0.1","executedQty":"0.1","cumBase":"0","cumQuote":"8410","timeInForce":"IOC","type":"LIMIT","origType":"LIMIT","reduceOnly":true,"closePosition":false,"side":"SELL","positionSide":"BOTH","stopPrice":"0","workingType":"CONTRACT_PRICE","priceProtect":false,"time":1791300000000,"updateTime":1791300000000}]`,
+			},
+			{
+				name: "COIN-M autoclose", a: asset.CoinMarginedFutures, pair: testCoinMarginedFuturesPair, symbol: "BTCUSD_PERP", path: "/dapi/v1/allOrders",
+				clientOrderID: "autoclose-1791300000000",
+				reply:         `[{"orderId":8886782,"symbol":"BTCUSD_PERP","pair":"BTCUSD","status":"FILLED","clientOrderId":"autoclose-1791300000000","price":"84000","avgPrice":"84100","origQty":"2","executedQty":"2","cumBase":"0.001","cumQuote":"168000","timeInForce":"IOC","type":"LIMIT","origType":"LIMIT","reduceOnly":true,"closePosition":false,"side":"SELL","positionSide":"BOTH","stopPrice":"0","workingType":"CONTRACT_PRICE","priceProtect":false,"time":1791300000000,"updateTime":1791300000000}]`,
+			},
+			{
+				name: "COIN-M auto-deleverage", a: asset.CoinMarginedFutures, pair: testCoinMarginedFuturesPair, symbol: "BTCUSD_PERP", path: "/dapi/v1/allOrders",
+				clientOrderID: "adl_autoclose",
+				reply:         `[{"orderId":8886783,"symbol":"BTCUSD_PERP","pair":"BTCUSD","status":"FILLED","clientOrderId":"adl_autoclose","price":"84000","avgPrice":"84100","origQty":"2","executedQty":"2","cumBase":"0.001","cumQuote":"168000","timeInForce":"IOC","type":"LIMIT","origType":"LIMIT","reduceOnly":true,"closePosition":false,"side":"SELL","positionSide":"BOTH","stopPrice":"0","workingType":"CONTRACT_PRICE","priceProtect":false,"time":1791300000000,"updateTime":1791300000000}]`,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				algoPath := "/fapi/v1/allAlgoOrders"
+				if tc.a == asset.CoinMarginedFutures {
+					algoPath = "/dapi/v1/allAlgoOrders"
+				}
+				ex := newRoutedTestExchange(t, map[string]string{tc.path: tc.reply, algoPath: `[]`})
+				history, err := ex.GetOrderHistory(t.Context(), &order.MultiOrderRequest{
+					AssetType: tc.a,
+					Pairs:     currency.Pairs{tc.pair},
+					Type:      order.AnyType,
+					Side:      order.AnySide,
+					StartTime: time.UnixMilli(1791290000000),
+					EndTime:   time.UnixMilli(1791310000000),
+				})
+				require.NoError(t, err, "GetOrderHistory must not error")
+				require.Len(t, history, 1, "the order history must list the liquidation")
+				assert.Equal(t, order.Liquidation, history[0].Type, "the client order ID should mark the order as a liquidation")
+				assert.Equal(t, tc.clientOrderID, history[0].ClientOrderID, "the order should keep its client order ID")
+				assert.Equal(t, tc.pair, history[0].Pair, "the order should keep its pair")
+			})
+		}
+	})
+
 	t.Run("from an order ID", func(t *testing.T) {
 		t.Parallel()
 		// Binance lets a window override the order ID, or refuses the two together, so a request from an order ID carries no

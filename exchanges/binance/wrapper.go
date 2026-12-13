@@ -3682,10 +3682,21 @@ func (e *Exchange) orderListDetail(a asset.Item, orderListID uint64, listClientO
 	}, err
 }
 
+// liquidationOrderType returns order.Liquidation for an order Binance placed to liquidate or auto-deleverage a
+// position, and t otherwise.
+func liquidationOrderType(clientOrderID string, t order.Type) order.Type {
+	// Order history reports these orders as LIMIT, so only the client order ID marks them.
+	if strings.HasPrefix(clientOrderID, "autoclose-") || clientOrderID == "adl_autoclose" {
+		return order.Liquidation
+	}
+	return t
+}
+
 // usdtMarginedFuturesOrderDetail converts a USDⓈ-M order, whose cost is in its margin asset. Values that cannot be
 // converted are left unset and returned as the error
 func (e *Exchange) usdtMarginedFuturesOrderDetail(o *USDTMarginedFuturesOrderResponse, pair currency.Pair) (order.Detail, error) {
 	vars, err := compatibleOrderVars(asset.USDTMarginedFutures, o.Side, o.Status, o.Type, o.TimeInForce)
+	vars.OrderType = liquidationOrderType(o.ClientOrderID, vars.OrderType)
 	d := order.Detail{
 		TimeInForce:          vars.TimeInForce,
 		ReduceOnly:           o.ReduceOnly,
@@ -3757,6 +3768,7 @@ func (e *Exchange) algoOrderDetail(a asset.Item, o *USDTMarginedFuturesAlgoOrder
 // its fills total. Values that cannot be converted are left unset and returned as the error
 func (e *Exchange) coinMarginedFuturesOrderDetail(o *CoinMarginedFuturesOrderDetailResponse, pair currency.Pair) (order.Detail, error) {
 	vars, err := compatibleOrderVars(asset.CoinMarginedFutures, o.Side, o.Status, o.OrderType, o.TimeInForce)
+	vars.OrderType = liquidationOrderType(o.ClientOrderID, vars.OrderType)
 	d := order.Detail{
 		TimeInForce:          vars.TimeInForce,
 		ReduceOnly:           o.ReduceOnly,
