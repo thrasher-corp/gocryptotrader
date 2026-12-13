@@ -55,7 +55,7 @@ func CheckCertificateAlgorithm(certFile string) error {
 		if cert.SignatureAlgorithm == x509.UnknownSignatureAlgorithm {
 			algorithm = "an unrecognised algorithm"
 		}
-		return fmt.Errorf("%w: %s holds a certificate signed with %s. If the server's cert.pem is not signed with ML-DSA-87, remove its cert.pem and key.pem and restart it to generate an ML-DSA-87 pair. Then use only the server's ML-DSA-87 cert.pem", ErrCertificateNotMLDSA87, certFile, algorithm)
+		return fmt.Errorf("%w: %s holds a certificate signed with %s. If the server's cert.pem is not signed with ML-DSA-87, remove its cert.pem and key.pem and restart it to generate an ML-DSA-87 pair naming localhost and the server's host name. Then use only the server's ML-DSA-87 cert.pem", ErrCertificateNotMLDSA87, certFile, algorithm)
 	}
 	return nil
 }

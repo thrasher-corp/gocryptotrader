@@ -368,11 +368,12 @@ func TestCheckCerts(t *testing.T) { //nolint:tparallel // The warning cases capt
 		writePair(t, dir, newCert(t, key, "example", nil, nil), key)
 	}
 	for _, tc := range []struct {
-		name          string
-		write         func(t *testing.T, dir string)
-		inWorkingDir  bool
-		wantReplaced  bool
-		wantAlgorithm string
+		name           string
+		write          func(t *testing.T, dir string)
+		inSubdirectory string
+		inWorkingDir   bool
+		wantReplaced   bool
+		wantAlgorithm  string
 	}{
 		{name: "warns about a kept P-256 pair an earlier release generated under another host name", write: func(t *testing.T, dir string) {
 			t.Helper()
@@ -418,6 +419,7 @@ func TestCheckCerts(t *testing.T) { //nolint:tparallel // The warning cases capt
 			writePair(t, dir, certificate.WithUnrecognisedSignatureAlgorithm(t, newCert(t, key, "example", nil, nil).Raw), key)
 		}, wantAlgorithm: "an unrecognised algorithm"},
 		{name: "names the files alone for a kept pair in the working directory", write: writeRSAPair, inWorkingDir: true, wantAlgorithm: "SHA256-RSA"},
+		{name: "names the files for a kept pair in a directory whose name holds a percent sign", write: writeRSAPair, inSubdirectory: "100%done", wantAlgorithm: "SHA256-RSA"},
 		{name: "does not warn about an ML-DSA-87 pair", write: func(t *testing.T, dir string) {
 			t.Helper()
 			require.NoError(t, GenerateCert(dir), "GenerateCert must not error")
@@ -440,6 +442,10 @@ func TestCheckCerts(t *testing.T) { //nolint:tparallel // The warning cases capt
 		t.Run(tc.name, func(t *testing.T) {
 			// Not parallel: captureLogs sets the process-wide log config and hook, and t.Chdir changes the working directory
 			dir := t.TempDir()
+			if tc.inSubdirectory != "" {
+				dir = filepath.Join(dir, tc.inSubdirectory)
+				require.NoError(t, os.Mkdir(dir, 0o700), "Mkdir must not error")
+			}
 			tc.write(t, dir)
 			certDir := dir
 			if tc.inWorkingDir {
@@ -458,14 +464,14 @@ func TestCheckCerts(t *testing.T) { //nolint:tparallel // The warning cases capt
 				assert.Equal(t, before, after, "CheckCerts should keep the certificate")
 			}
 			if tc.wantReplaced {
-				assert.NotContains(t, logged.String(), "rather than ML-DSA-87", "CheckCerts should not warn about keeping the certificate")
+				assert.Equal(t, "[WARN] LOG gRPC certificate is signed with ECDSA-SHA256, regenerating it with ML-DSA-87. Copy the new cert.pem to any remote gRPC clients\n\n[INFO] LOG gRPC TLS key.pem and cert.pem files written to "+certDir+"\n\n", logged.String(), "CheckCerts should warn once on the global logger that it replaces the certificate, then report the new pair")
 				return
 			}
 			if tc.wantAlgorithm == "" {
 				assert.Equal(t, "[INFO] LOG gRPC TLS certificate and key files exist, will use them.\n", logged.String(), "CheckCerts should use the pair without a warning")
 				return
 			}
-			assert.Equal(t, "[WARN] LOG gRPC certificate is signed with "+tc.wantAlgorithm+" rather than ML-DSA-87. Remove "+filepath.Join(certDir, "cert.pem")+" and "+filepath.Join(certDir, "key.pem")+" and restart to generate an ML-DSA-87 pair naming localhost and this host, then copy the new cert.pem to any remote gRPC clients\n\n[INFO] LOG gRPC TLS certificate and key files exist, will use them.\n", logged.String(), "CheckCerts should warn once on the global logger that the certificate is not signed with ML-DSA-87, then use the pair")
+			assert.Equal(t, "[WARN] LOG gRPC certificate is signed with "+tc.wantAlgorithm+" rather than ML-DSA-87. Remove "+filepath.Join(certDir, "cert.pem")+" and "+filepath.Join(certDir, "key.pem")+" and restart to generate an ML-DSA-87 pair naming localhost and this host's name, then copy the new cert.pem to any remote gRPC clients\n\n[INFO] LOG gRPC TLS certificate and key files exist, will use them.\n", logged.String(), "CheckCerts should warn once on the global logger that the certificate is not signed with ML-DSA-87, then use the pair")
 		})
 	}
 }

@@ -50,7 +50,6 @@ func selfSignedCertificate(t *testing.T, key crypto.Signer, template *x509.Certi
 	return derBytes
 }
 
-// encodedCertificate holds the fields of an encoded certificate
 type encodedCertificate struct {
 	TBSCertificate     asn1.RawValue
 	SignatureAlgorithm asn1.RawValue

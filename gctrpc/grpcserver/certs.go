@@ -65,7 +65,7 @@ func CheckCerts(certDir string) error {
 		if cert.SignatureAlgorithm == x509.UnknownSignatureAlgorithm {
 			algorithm = "an unrecognised algorithm"
 		}
-		log.Warnf(log.Global, "gRPC certificate is signed with %s rather than ML-DSA-87. Remove %s and %s and restart to generate an ML-DSA-87 pair naming localhost and this host, then copy the new cert.pem to any remote gRPC clients\n", algorithm, certFile, keyFile)
+		log.Warnf(log.Global, "gRPC certificate is signed with %s rather than ML-DSA-87. Remove %s and %s and restart to generate an ML-DSA-87 pair naming localhost and this host's name, then copy the new cert.pem to any remote gRPC clients\n", algorithm, certFile, keyFile)
 	}
 
 	log.Infoln(log.Global, "gRPC TLS certificate and key files exist, will use them.")

@@ -223,6 +223,7 @@ func TestCheckCertificateAlgorithm(t *testing.T) {
 		{name: "RSA certificate", blocks: []*pem.Block{{Type: "CERTIFICATE", Bytes: rsaCert}}, wantAlgorithm: "SHA256-RSA"},
 		{name: "ECDSA P-256 certificate", blocks: []*pem.Block{{Type: "CERTIFICATE", Bytes: p256Cert}}, wantAlgorithm: "ECDSA-SHA256"},
 		{name: "ECDSA P-256 certificate in a file with a .crt extension", blocks: []*pem.Block{{Type: "CERTIFICATE", Bytes: p256Cert}}, fileName: "server.crt", wantAlgorithm: "ECDSA-SHA256"},
+		{name: "ECDSA P-256 certificate in a file whose name holds a percent sign", blocks: []*pem.Block{{Type: "CERTIFICATE", Bytes: p256Cert}}, fileName: "100%done.pem", wantAlgorithm: "ECDSA-SHA256"},
 		{name: "symbolic link to an ECDSA P-256 certificate", blocks: []*pem.Block{{Type: "CERTIFICATE", Bytes: p256Cert}}, symlink: true, wantAlgorithm: "ECDSA-SHA256"},
 		{name: "ML-DSA-65 certificate", blocks: []*pem.Block{{Type: "CERTIFICATE", Bytes: selfSignedCert(t, mldsa65Key)}}, wantAlgorithm: "ML-DSA-65"},
 		{name: "certificate signed with an algorithm x509 does not recognise", blocks: []*pem.Block{{Type: "CERTIFICATE", Bytes: certificate.WithUnrecognisedSignatureAlgorithm(t, rsaCert).Raw}}, wantAlgorithm: "an unrecognised algorithm"},
@@ -247,7 +248,7 @@ func TestCheckCertificateAlgorithm(t *testing.T) {
 				certFile = renamed
 			}
 			if tc.symlink {
-				link := filepath.Join(t.TempDir(), "link.pem")
+				link := filepath.Join(t.TempDir(), filepath.Base(certFile))
 				err := os.Symlink(certFile, link)
 				if err != nil && runtime.GOOS == "windows" {
 					t.Skipf("Windows needs Developer Mode or administrator rights to create a symbolic link: %v", err)
@@ -261,7 +262,7 @@ func TestCheckCertificateAlgorithm(t *testing.T) {
 				return
 			}
 			assert.ErrorIs(t, err, ErrCertificateNotMLDSA87, "CheckCertificateAlgorithm should reject a certificate signed with another algorithm")
-			assert.EqualError(t, err, ErrCertificateNotMLDSA87.Error()+": "+certFile+" holds a certificate signed with "+tc.wantAlgorithm+". If the server's cert.pem is not signed with ML-DSA-87, remove its cert.pem and key.pem and restart it to generate an ML-DSA-87 pair. Then use only the server's ML-DSA-87 cert.pem", "CheckCertificateAlgorithm should name the file, the certificate's signature algorithm and how to move to an ML-DSA-87 certificate")
+			assert.EqualError(t, err, ErrCertificateNotMLDSA87.Error()+": "+certFile+" holds a certificate signed with "+tc.wantAlgorithm+". If the server's cert.pem is not signed with ML-DSA-87, remove its cert.pem and key.pem and restart it to generate an ML-DSA-87 pair naming localhost and the server's host name. Then use only the server's ML-DSA-87 cert.pem", "CheckCertificateAlgorithm should name the file, the certificate's signature algorithm and how to move to an ML-DSA-87 certificate")
 		})
 	}
 }
