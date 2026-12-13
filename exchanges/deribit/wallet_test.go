@@ -2,7 +2,10 @@ package deribit
 
 import (
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -12,6 +15,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
+	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	"github.com/thrasher-corp/gocryptotrader/types"
@@ -627,11 +631,121 @@ func TestGetAddressBook(t *testing.T) {
 			return
 		}
 		assert.Equal(t, testLegacyAddressBook(), result, "GetAddressBook should decode every field")
-		assert.Equal(t, []AddressBookEntryResponse{*testCoinbaseAddressBookEntry(), *testCounterpartyAddressBookEntry()}, coinbaseResult, "GetAddressBook should decode Coinbase wallet type entries and counterparties")
+		assert.Equal(t, []AddressBookEntryResponse{*testCoinbaseAddressBookEntry()}, coinbaseResult, "GetAddressBook should decode a Coinbase wallet type entry")
+	})
+
+	t.Run("Coinbase wallet type counterparties", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests || e.HTTPRecording {
+			t.Skip("only a Coinbase wallet type account lists \"all\", so the documented reply is checked in mock mode rather than recorded")
+		}
+		result, err := e.GetAddressBook(t.Context(), &GetAddressBookRequest{Currency: currency.NewCode("all"), Type: AddressBookTypeWithdrawal})
+		require.NoError(t, err, "GetAddressBook must not error for a Coinbase wallet type account's counterparties")
+		assert.Equal(t, []AddressBookEntryResponse{*testCounterpartyAddressBookEntry()}, result, "GetAddressBook should decode the counterparties listed under \"all\"")
 	})
 
 	_, err = newUnavailableServerExchange(t).GetAddressBook(t.Context(), arg)
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetAddressBook should return the request failure")
+}
+
+// testCoinbaseTransferNetworkID is the documented Coinbase Transfer Network ID the mock returns
+func testCoinbaseTransferNetworkID() *CoinbaseTransferNetworkIDResponse {
+	return &CoinbaseTransferNetworkIDResponse{CoinbaseTransferNetworkID: "6a1f2c3d-4b5e-4f60-8a71-9b0c1d2e3f40"}
+}
+
+func TestGetCoinbaseTransferNetworkID(t *testing.T) {
+	t.Parallel()
+	const reply = `{"jsonrpc":"2.0","result":{"ctn_id":"6a1f2c3d-4b5e-4f60-8a71-9b0c1d2e3f40"}}`
+
+	t.Run("live API", func(t *testing.T) {
+		t.Parallel()
+		if mockTests {
+			t.Skip("the mocked case below checks the recorded replies")
+		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		result, err := e.GetCoinbaseTransferNetworkID(t.Context())
+		if requireAnsweredOnMerits(t, err, "GetCoinbaseTransferNetworkID") {
+			assert.NotEmpty(t, result.CoinbaseTransferNetworkID, "GetCoinbaseTransferNetworkID should return the account's ID")
+		}
+	})
+
+	t.Run("mocked", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests {
+			t.Skip("the recorded replies are checked in mock mode")
+		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		result, err := e.GetCoinbaseTransferNetworkID(t.Context())
+		require.NoError(t, err, "GetCoinbaseTransferNetworkID must not error")
+		if e.HTTPRecording {
+			return
+		}
+		assert.Equal(t, testCoinbaseTransferNetworkID(), result, "GetCoinbaseTransferNetworkID should decode the ID")
+	})
+
+	t.Run("non-matching engine rate limit", func(t *testing.T) {
+		t.Parallel()
+		limited, noDelay := newRateLimitedServerExchange(t, reply)
+		_, err := limited.GetCoinbaseTransferNetworkID(noDelay)
+		assert.NoError(t, err, "GetCoinbaseTransferNetworkID should be limited as a non-matching engine request")
+	})
+
+	t.Run("null result", func(t *testing.T) {
+		t.Parallel()
+		_, err := newResponseServerExchange(t, `{"jsonrpc":"2.0","result":null}`).GetCoinbaseTransferNetworkID(t.Context())
+		assert.ErrorIs(t, err, common.ErrNoResponse, "GetCoinbaseTransferNetworkID should reject a null result")
+	})
+
+	t.Run("failed request", func(t *testing.T) {
+		t.Parallel()
+		_, err := newUnavailableServerExchange(t).GetCoinbaseTransferNetworkID(t.Context())
+		assert.ErrorIs(t, err, request.ErrBadStatus, "GetCoinbaseTransferNetworkID should return the request failure")
+	})
+
+	t.Run("refusal", func(t *testing.T) {
+		t.Parallel()
+		ex := newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusBadRequest)
+			_, err := w.Write([]byte(`{"jsonrpc":"2.0","error":{"code":13021,"message":"forbidden"}}`))
+			assert.NoError(t, err, "Writing the response should not error")
+		}))
+		result, err := ex.GetCoinbaseTransferNetworkID(t.Context())
+		var apiErr *APIError
+		require.ErrorAs(t, err, &apiErr, "GetCoinbaseTransferNetworkID must return Deribit's error")
+		assert.Equal(t, &APIError{Code: 13021, Message: "forbidden"}, apiErr, "GetCoinbaseTransferNetworkID should return Deribit's error code and message")
+		assert.ErrorIs(t, err, request.ErrAuthRequestFailed, "GetCoinbaseTransferNetworkID should report Deribit's error as an authenticated request failure")
+		assert.Nil(t, result, "GetCoinbaseTransferNetworkID should return no ID with Deribit's error")
+	})
+
+	t.Run("REST beside an authenticated websocket", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests {
+			t.Skip("the mock websocket venue's requests are checked in mock mode")
+		}
+		ex, venue := newWebsocketTestExchange(t)
+		require.True(t, ex.websocketForWrapper(true), "websocketForWrapper must send private requests over the authenticated mock websocket")
+		var (
+			mu   sync.Mutex
+			sent []string
+		)
+		server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			sent = append(sent, r.Method+" "+r.URL.Path)
+			mu.Unlock()
+			_, err := w.Write([]byte(reply))
+			assert.NoError(t, err, "Writing the response should not error")
+		}))
+		require.NoError(t, ex.SetHTTPClient(server.Client()), "SetHTTPClient must not error")
+		require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestFutures.String(), server.URL), "SetRunningURL must not error")
+		requests := venue.requestCount()
+		result, err := ex.GetCoinbaseTransferNetworkID(t.Context())
+		require.NoError(t, err, "GetCoinbaseTransferNetworkID must not error")
+		assert.Equal(t, testCoinbaseTransferNetworkID(), result, "GetCoinbaseTransferNetworkID should decode the ID from the REST reply")
+		mu.Lock()
+		defer mu.Unlock()
+		assert.Equal(t, []string{http.MethodPost + " /api/v2/private/get_ctn_id"}, sent, "GetCoinbaseTransferNetworkID should send one REST request")
+		assert.Equal(t, requests, venue.requestCount(), "GetCoinbaseTransferNetworkID should send no request over the websocket")
+	})
 }
 
 func TestGetCurrentDepositAddress(t *testing.T) {

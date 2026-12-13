@@ -185,6 +185,7 @@ func TestRecordingSkipsMockOnlySubtests(t *testing.T) {
 		"TestGetBrokerTradeRequests":                      TestGetBrokerTradeRequests,
 		"TestGetBrokerTrades":                             TestGetBrokerTrades,
 		"TestGetCancelOnDisconnect":                       TestGetCancelOnDisconnect,
+		"TestGetCoinbaseTransferNetworkID":                TestGetCoinbaseTransferNetworkID,
 		"TestGetCurrentDepositAddress":                    TestGetCurrentDepositAddress,
 		"TestGetDepositAddress":                           TestGetDepositAddress,
 		"TestGetDeposits":                                 TestGetDeposits,

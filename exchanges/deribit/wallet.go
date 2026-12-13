@@ -227,7 +227,8 @@ func (a *AddressBeneficiaryRequest) validate() error {
 }
 
 // GetAddressBook returns the address book entries of a currency and type; a Coinbase wallet type account's Coinbase
-// Transfer Network counterparties carry the currency "all", as they apply to every currency
+// Transfer Network counterparties carry the currency "all", as they apply to every currency, so only a request for
+// "all" returns them
 func (e *Exchange) GetAddressBook(ctx context.Context, arg *GetAddressBookRequest) ([]AddressBookEntryResponse, error) {
 	return e.getAddressBook(ctx, arg, false)
 }
@@ -247,6 +248,18 @@ func (e *Exchange) getAddressBook(ctx context.Context, arg *GetAddressBookReques
 		return nil, err
 	}
 	return resp, nil
+}
+
+// GetCoinbaseTransferNetworkID returns the account's Coinbase Transfer Network ID, which a sending party adds as a
+// counterparty to send the account funds; only institutional Coinbase wallet type accounts can retrieve it, and Deribit
+// answers other accounts with an error
+func (e *Exchange) GetCoinbaseTransferNetworkID(ctx context.Context) (*CoinbaseTransferNetworkIDResponse, error) {
+	return e.getCoinbaseTransferNetworkID(ctx, false)
+}
+
+func (e *Exchange) getCoinbaseTransferNetworkID(ctx context.Context, overWebsocket bool) (*CoinbaseTransferNetworkIDResponse, error) {
+	var resp *CoinbaseTransferNetworkIDResponse
+	return resp, e.sendRequest(ctx, overWebsocket, nonMatchingEPL, "private/get_ctn_id", nil, &resp)
 }
 
 // GetCurrentDepositAddress returns a currency's most recently created or used deposit address, or common.ErrNoResponse

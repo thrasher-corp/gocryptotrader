@@ -255,6 +255,59 @@ func TestWebsocketAPIGetAddressBook(t *testing.T) {
 	assert.ErrorIs(t, err, errWebsocketNotAuthenticated, "WebsocketAPI.GetAddressBook should error without an authenticated connection")
 }
 
+func TestWebsocketAPIGetCoinbaseTransferNetworkID(t *testing.T) {
+	t.Parallel()
+
+	t.Run("live API", func(t *testing.T) {
+		t.Parallel()
+		if mockTests {
+			t.Skip("the mocked case below checks the recorded replies")
+		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		ex, _ := newWebsocketTestExchange(t)
+		result, err := ex.WebsocketAPI().GetCoinbaseTransferNetworkID(t.Context())
+		if requireAnsweredOnMerits(t, err, "WebsocketAPI.GetCoinbaseTransferNetworkID") {
+			assert.NotEmpty(t, result.CoinbaseTransferNetworkID, "WebsocketAPI.GetCoinbaseTransferNetworkID should return the account's ID")
+		}
+	})
+
+	t.Run("mocked", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests {
+			t.Skip("the recorded replies are checked in mock mode")
+		}
+		ex, venue := newWebsocketTestExchange(t)
+		before := venue.requestCount()
+		result, err := ex.WebsocketAPI().GetCoinbaseTransferNetworkID(t.Context())
+		require.NoError(t, err, "WebsocketAPI.GetCoinbaseTransferNetworkID must not error")
+		assert.Equal(t, testCoinbaseTransferNetworkID(), result, "WebsocketAPI.GetCoinbaseTransferNetworkID should decode the ID")
+		requests := venue.received("private/get_ctn_id")
+		require.Len(t, requests, 1, "WebsocketAPI.GetCoinbaseTransferNetworkID must send one get_ctn_id request")
+		assert.Empty(t, requests[0].Params, "WebsocketAPI.GetCoinbaseTransferNetworkID should send no params")
+		assert.Equal(t, before+1, venue.requestCount(), "WebsocketAPI.GetCoinbaseTransferNetworkID should send no other request")
+	})
+
+	t.Run("refusal", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests {
+			t.Skip("the mock websocket venue's answers are checked in mock mode")
+		}
+		ex, venue := newWebsocketTestExchange(t)
+		venue.answerNext("private/get_ctn_id", `{"error":{"code":13021,"message":"forbidden"}}`)
+		result, err := ex.WebsocketAPI().GetCoinbaseTransferNetworkID(t.Context())
+		var apiErr *APIError
+		require.ErrorAs(t, err, &apiErr, "WebsocketAPI.GetCoinbaseTransferNetworkID must return Deribit's error")
+		assert.Equal(t, &APIError{Code: 13021, Message: "forbidden"}, apiErr, "WebsocketAPI.GetCoinbaseTransferNetworkID should return Deribit's error code and message")
+		assert.Nil(t, result, "WebsocketAPI.GetCoinbaseTransferNetworkID should return no ID with Deribit's error")
+	})
+
+	t.Run("unauthenticated websocket", func(t *testing.T) {
+		t.Parallel()
+		_, err := newTestExchange(t).WebsocketAPI().GetCoinbaseTransferNetworkID(t.Context())
+		assert.ErrorIs(t, err, errWebsocketNotAuthenticated, "WebsocketAPI.GetCoinbaseTransferNetworkID should error without an authenticated connection")
+	})
+}
+
 func TestWebsocketAPIGetCurrentDepositAddress(t *testing.T) {
 	t.Parallel()
 	arg := &GetCurrentDepositAddressRequest{Currency: currency.BTC}

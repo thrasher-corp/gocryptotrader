@@ -2523,7 +2523,21 @@
         "type": "withdrawal",
         "updated_timestamp": 1719993033041,
         "waiting_timestamp": 1720252232860
-       },
+       }
+      ]
+     },
+     "headers": {
+      "Content-Type": [
+       "application/json"
+      ]
+     },
+     "queryString": ""
+    },
+    {
+     "bodyParams": "{\"jsonrpc\":\"2.0\",\"method\":\"private/get_address_book\",\"params\":{\"currency\":\"all\",\"type\":\"withdrawal\"}}",
+     "data": {
+      "jsonrpc": "2.0",
+      "result": [
        {
         "address": "cp-8f3e2a1b9c4d",
         "creation_timestamp": 1719993032041,
@@ -3103,6 +3117,25 @@
       "result": {
        "enabled": false,
        "scope": "connection"
+      }
+     },
+     "headers": {
+      "Content-Type": [
+       "application/json"
+      ]
+     },
+     "queryString": ""
+    }
+   ]
+  },
+  "/api/v2/private/get_ctn_id": {
+   "POST": [
+    {
+     "bodyParams": "{\"jsonrpc\":\"2.0\",\"method\":\"private/get_ctn_id\"}",
+     "data": {
+      "jsonrpc": "2.0",
+      "result": {
+       "ctn_id": "6a1f2c3d-4b5e-4f60-8a71-9b0c1d2e3f40"
       }
      },
      "headers": {

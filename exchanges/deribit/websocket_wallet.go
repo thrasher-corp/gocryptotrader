@@ -47,6 +47,12 @@ func (w WebsocketAPI) GetAddressBook(ctx context.Context, arg *GetAddressBookReq
 	return w.e.getAddressBook(ctx, arg, true)
 }
 
+// GetCoinbaseTransferNetworkID returns the account's Coinbase Transfer Network ID as
+// Exchange.GetCoinbaseTransferNetworkID does, over the websocket
+func (w WebsocketAPI) GetCoinbaseTransferNetworkID(ctx context.Context) (*CoinbaseTransferNetworkIDResponse, error) {
+	return w.e.getCoinbaseTransferNetworkID(ctx, true)
+}
+
 // GetCurrentDepositAddress returns a currency's deposit address as Exchange.GetCurrentDepositAddress does, over the
 // websocket
 func (w WebsocketAPI) GetCurrentDepositAddress(ctx context.Context, arg *GetCurrentDepositAddressRequest) (*AddressBookEntryResponse, error) {

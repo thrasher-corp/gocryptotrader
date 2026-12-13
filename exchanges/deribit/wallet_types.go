@@ -303,6 +303,11 @@ type GetAddressBookRequest struct {
 	Type string `json:"type"`
 }
 
+// CoinbaseTransferNetworkIDResponse contains a Coinbase wallet type account's Coinbase Transfer Network ID
+type CoinbaseTransferNetworkIDResponse struct {
+	CoinbaseTransferNetworkID string `json:"ctn_id"`
+}
+
 // GetCurrentDepositAddressRequest selects a currency's current deposit address
 type GetCurrentDepositAddressRequest struct {
 	Currency currency.Code `json:"currency"`
