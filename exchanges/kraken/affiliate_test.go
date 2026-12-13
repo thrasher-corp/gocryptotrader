@@ -220,7 +220,7 @@ func TestGetAffiliateCPAProgress(t *testing.T) {
 		t.Skip("Kraken answered 403 Forbidden, as it does without an active affiliate plan or the key's affiliate permission")
 	}
 	require.NoError(t, err, "GetAffiliateCPAProgress must not error")
-	if !mockTests {
+	if !mockTests || e.HTTPRecording {
 		assert.NotNil(t, result, "GetAffiliateCPAProgress should return the referee's progress")
 		return
 	}
@@ -334,7 +334,7 @@ func TestGetAffiliatePayoutHistory(t *testing.T) {
 				t.Skip("Kraken answered 403 Forbidden, as it does without an active affiliate plan or the key's affiliate permission")
 			}
 			require.NoError(t, err, "GetAffiliatePayoutHistory must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetAffiliatePayoutHistory should decode every field")
 				return
 			}

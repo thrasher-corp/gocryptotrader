@@ -53,7 +53,7 @@ func TestAccountTransfer(t *testing.T) { //nolint:tparallel // serial cases run 
 		ToAccountID:   "IJKL 0987 MNOP 6543",
 	})
 	require.NoError(t, err, "AccountTransfer must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, &SubaccountTransferResponse{TransferID: "TOH3AS2-LPCWR8-JDQGEU", Status: "complete"}, result, "AccountTransfer should decode every field")
 		return
 	}

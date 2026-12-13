@@ -13,7 +13,7 @@ func TestGetFuturesFeeSchedules(t *testing.T) {
 	t.Parallel()
 	result, err := e.GetFuturesFeeSchedules(t.Context())
 	require.NoError(t, err, "GetFuturesFeeSchedules must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &FuturesFeeSchedulesResponse{
 			FeeSchedules: []FuturesFeeSchedule{
 				{
@@ -43,7 +43,7 @@ func TestGetFuturesFeeScheduleVolumes(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFuturesFeeScheduleVolumes(t.Context())
 	require.NoError(t, err, "GetFuturesFeeScheduleVolumes must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &FuturesFeeScheduleVolumesResponse{
 			VolumesByFeeSchedule: map[string]float64{
 				"4845910e-81a7-4578-bdeb-8faada1b972f": 53823.71,

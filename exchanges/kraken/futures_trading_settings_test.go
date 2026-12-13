@@ -16,7 +16,7 @@ func TestGetFuturesSelfTradeStrategy(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFuturesSelfTradeStrategy(t.Context())
 	require.NoError(t, err, "GetFuturesSelfTradeStrategy must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &FuturesSelfTradeStrategyResponse{
 			Strategy:   "CANCEL_MAKER_CHILD",
 			ServerTime: time.Date(2026, 10, 9, 0, 41, 25, 831000000, time.UTC),
@@ -35,7 +35,7 @@ func TestUpdateFuturesSelfTradeStrategy(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.UpdateFuturesSelfTradeStrategy(t.Context(), "CANCEL_MAKER_SELF")
 	require.NoError(t, err, "UpdateFuturesSelfTradeStrategy must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &FuturesSelfTradeStrategyResponse{
 			Strategy:   "CANCEL_MAKER_SELF",
 			ServerTime: time.Date(2026, 10, 9, 0, 41, 26, 402000000, time.UTC),
@@ -51,7 +51,7 @@ func TestGetFuturesOffBookMaxLeverageCap(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFuturesOffBookMaxLeverageCap(t.Context())
 	require.NoError(t, err, "GetFuturesOffBookMaxLeverageCap must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &FuturesOffBookMaxLeverageResponse{
 			MaxLeverage: new(10.0),
 			ServerTime:  time.Date(2022, 6, 28, 15, 1, 12, 762000000, time.UTC),
@@ -92,7 +92,7 @@ func TestSetFuturesOffBookMaxLeverageCap(t *testing.T) {
 			t.Parallel()
 			result, err := e.SetFuturesOffBookMaxLeverageCap(t.Context(), tc.maxLeverage)
 			require.NoError(t, err, "SetFuturesOffBookMaxLeverageCap must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "SetFuturesOffBookMaxLeverageCap should decode every field")
 				return
 			}

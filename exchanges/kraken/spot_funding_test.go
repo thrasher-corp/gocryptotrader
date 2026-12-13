@@ -26,7 +26,7 @@ func TestGetDepositMethods(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetDepositMethods(t.Context(), &DepositMethodsRequest{Asset: currency.XBT, AssetClass: "currency", RebaseMultiplier: "rebased"})
 	require.NoError(t, err, "GetDepositMethods must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []DepositMethodResponse{
 			{Method: "Bitcoin", Limit: DepositLimit{Unlimited: true}, Fee: 0.00001, AddressSetupFee: 0.00002, GenerateAddress: true, Minimum: 0.0001},
 			{Method: "Bitcoin Lightning", Limit: DepositLimit{Amount: 0.5}, FeePercentage: 0.1, Minimum: 0.00001},
@@ -113,7 +113,7 @@ func TestGetDepositAddresses(t *testing.T) {
 			}
 			result, err := e.GetDepositAddresses(t.Context(), tc.req)
 			require.NoError(t, err, "GetDepositAddresses must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetDepositAddresses should decode every field")
 				return
 			}
@@ -140,7 +140,7 @@ func TestGetRecentDepositsStatus(t *testing.T) {
 		RebaseMultiplier: "rebased",
 	})
 	require.NoError(t, err, "GetRecentDepositsStatus must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &RecentDepositsStatusResponse{
 			Deposits: []RecentDeposit{
 				{
@@ -181,7 +181,7 @@ func TestGetRecentDepositsStatus(t *testing.T) {
 
 	result, err = e.GetRecentDepositsStatus(t.Context(), &RecentTransfersStatusRequest{Paginate: true, Limit: 1})
 	require.NoError(t, err, "GetRecentDepositsStatus must not error for the first page")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &RecentDepositsStatusResponse{
 			Deposits: []RecentDeposit{
 				{
@@ -207,7 +207,7 @@ func TestGetRecentDepositsStatus(t *testing.T) {
 
 	result, err = e.GetRecentDepositsStatus(t.Context(), &RecentTransfersStatusRequest{Cursor: result.NextCursor, Limit: 1})
 	require.NoError(t, err, "GetRecentDepositsStatus must not error for the next page")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &RecentDepositsStatusResponse{
 			Deposits: []RecentDeposit{
 				{
@@ -373,7 +373,7 @@ func TestGetWithdrawalMethods(t *testing.T) {
 			t.Parallel()
 			result, err := e.GetWithdrawalMethods(t.Context(), tc.req)
 			require.NoError(t, err, "GetWithdrawalMethods must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetWithdrawalMethods should decode every field")
 				return
 			}
@@ -416,7 +416,7 @@ func TestGetWithdrawalAddresses(t *testing.T) {
 			t.Parallel()
 			result, err := e.GetWithdrawalAddresses(t.Context(), tc.req)
 			require.NoError(t, err, "GetWithdrawalAddresses must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetWithdrawalAddresses should decode every field")
 				return
 			}
@@ -444,7 +444,7 @@ func TestGetWithdrawalInformation(t *testing.T) { //nolint:tparallel // serial c
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetWithdrawalInformation(t.Context(), &WithdrawalInformationRequest{Asset: currency.XBT, Key: "btc_testnet", Amount: 0.725})
 	require.NoError(t, err, "GetWithdrawalInformation must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &WithdrawalInformationResponse{Method: "Bitcoin", Limit: 332.00956139, Amount: 0.72485, Fee: 0.0002}
 		assert.Equal(t, exp, result, "GetWithdrawalInformation should decode every field")
 		return
@@ -499,7 +499,7 @@ func TestWithdrawFunds(t *testing.T) {
 		RebaseMultiplier: "rebased",
 	})
 	require.NoError(t, err, "WithdrawFunds must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, &WithdrawFundsResponse{ReferenceID: "AGBSO6T-UFMTTQ-I7KGS6"}, result, "WithdrawFunds should decode every field")
 		return
 	}
@@ -524,7 +524,7 @@ func TestGetRecentWithdrawalsStatus(t *testing.T) {
 		RebaseMultiplier: "rebased",
 	})
 	require.NoError(t, err, "GetRecentWithdrawalsStatus must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &RecentWithdrawalsStatusResponse{
 			Withdrawals: []RecentWithdrawal{
 				{
@@ -566,7 +566,7 @@ func TestGetRecentWithdrawalsStatus(t *testing.T) {
 
 	result, err = e.GetRecentWithdrawalsStatus(t.Context(), &RecentTransfersStatusRequest{Paginate: true, Limit: 1})
 	require.NoError(t, err, "GetRecentWithdrawalsStatus must not error for the first page")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &RecentWithdrawalsStatusResponse{
 			Withdrawals: []RecentWithdrawal{
 				{
@@ -594,7 +594,7 @@ func TestGetRecentWithdrawalsStatus(t *testing.T) {
 
 	result, err = e.GetRecentWithdrawalsStatus(t.Context(), &RecentTransfersStatusRequest{Cursor: result.NextCursor, Limit: 1})
 	require.NoError(t, err, "GetRecentWithdrawalsStatus must not error for the next page")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &RecentWithdrawalsStatusResponse{
 			Withdrawals: []RecentWithdrawal{
 				{
@@ -649,7 +649,7 @@ func TestWalletTransfer(t *testing.T) { //nolint:tparallel // serial cases run b
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.WalletTransfer(t.Context(), currency.XBT, 2.54)
 	require.NoError(t, err, "WalletTransfer must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, &WalletTransferResponse{ReferenceID: "FTQcuak-V6Za8qrWnhzTx67yYHz8Tg"}, result, "WalletTransfer should decode every field")
 		return
 	}

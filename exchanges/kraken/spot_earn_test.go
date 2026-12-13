@@ -140,7 +140,7 @@ func TestListEarnStrategies(t *testing.T) {
 				t.Parallel()
 				result, err := e.ListEarnStrategies(t.Context(), tc.req)
 				require.NoError(t, err, "ListEarnStrategies must not error")
-				if mockTests {
+				if mockTests && !e.HTTPRecording {
 					assert.Equal(t, tc.exp, result, "ListEarnStrategies should decode every field")
 					return
 				}
@@ -248,7 +248,7 @@ func TestListEarnAllocations(t *testing.T) {
 			t.Parallel()
 			result, err := e.ListEarnAllocations(t.Context(), tc.req)
 			require.NoError(t, err, "ListEarnAllocations must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "ListEarnAllocations should decode every field")
 				return
 			}
@@ -301,7 +301,7 @@ func TestGetEarnAllocationStatus(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetEarnAllocationStatus(t.Context(), "ESRFUO3-Q62XD-WIOIL7")
 	require.NoError(t, err, "GetEarnAllocationStatus must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, &EarnAllocationStatusResponse{Pending: true}, result, "GetEarnAllocationStatus should decode every field")
 		return
 	}
@@ -316,7 +316,7 @@ func TestGetEarnDeallocationStatus(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetEarnDeallocationStatus(t.Context(), "ESDQCOL-WTZEU-NU55QF")
 	require.NoError(t, err, "GetEarnDeallocationStatus must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, &EarnDeallocationStatusResponse{Pending: true}, result, "GetEarnDeallocationStatus should decode every field")
 		return
 	}

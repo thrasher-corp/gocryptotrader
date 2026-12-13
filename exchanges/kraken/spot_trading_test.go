@@ -228,7 +228,7 @@ func TestAddOrder(t *testing.T) {
 			t.Parallel()
 			result, err := e.AddOrder(t.Context(), tc.req)
 			require.NoError(t, err, "AddOrder must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "AddOrder should decode every field")
 				return
 			}
@@ -318,7 +318,7 @@ func TestAmendOrder(t *testing.T) {
 			t.Parallel()
 			result, err := e.AmendOrder(t.Context(), tc.req)
 			require.NoError(t, err, "AmendOrder must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "AmendOrder should decode every field")
 				return
 			}
@@ -450,12 +450,16 @@ func TestEditOrder(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			result, err := e.EditOrder(t.Context(), tc.req)
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				require.ErrorIs(t, err, tc.err, "EditOrder must return the recorded failed edit as an error, and only that one")
 				if tc.err != nil {
 					assert.ErrorContains(t, err, "EOrder:Insufficient funds", "EditOrder should report the recorded error message")
 				}
 				assert.Equal(t, tc.exp, result, "EditOrder should decode every field")
+				return
+			}
+			if e.HTTPRecording && tc.err != nil {
+				assert.ErrorIs(t, err, tc.err, "EditOrder should return the failed edit as an error")
 				return
 			}
 			require.NoError(t, err, "EditOrder must not error")
@@ -489,7 +493,7 @@ func TestCancelExistingOrder(t *testing.T) {
 			t.Parallel()
 			result, err := e.CancelExistingOrder(t.Context(), tc.req)
 			require.NoError(t, err, "CancelExistingOrder must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "CancelExistingOrder should decode every field")
 				return
 			}
@@ -503,7 +507,7 @@ func TestCancelAllOpenOrders(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CancelAllOpenOrders(t.Context())
 	require.NoError(t, err, "CancelAllOpenOrders must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, &CancelOrderResponse{Count: 4, Pending: true}, result, "CancelAllOpenOrders should decode every field")
 		return
 	}
@@ -539,7 +543,7 @@ func TestCancelAllOrdersAfter(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			result, err := e.CancelAllOrdersAfter(t.Context(), tc.timeout)
 			require.NoErrorf(t, err, "CancelAllOrdersAfter must not error when %s", tc.name)
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equalf(t, tc.exp, result, "CancelAllOrdersAfter should decode every field when %s", tc.name)
 				return
 			}

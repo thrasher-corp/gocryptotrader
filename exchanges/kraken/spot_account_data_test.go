@@ -250,7 +250,7 @@ func TestGetAccountBalance(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetAccountBalance(t.Context(), &BalanceRequest{RebaseMultiplier: "base"})
 	require.NoError(t, err, "GetAccountBalance must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := map[string]types.Number{"ZUSD": 171288.6158, "XXBT": 1011.19088779, "ETH2.S": 198.39708, "USD.M": 1213029.278}
 		assert.Equal(t, exp, result, "GetAccountBalance should decode every field")
 		return
@@ -263,7 +263,7 @@ func TestGetExtendedBalance(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetExtendedBalance(t.Context(), &BalanceRequest{RebaseMultiplier: "rebased"})
 	require.NoError(t, err, "GetExtendedBalance must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := map[string]ExtendedBalanceResponse{
 			"ZUSD": {Balance: 25435.21, Credit: 5000, CreditUsed: 1200.5, HoldTrade: 8249.76},
 			"XXBT": {Balance: 1.2435, HoldTrade: 0.8423},
@@ -321,7 +321,7 @@ func TestGetTradeBalance(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetTradeBalance(t.Context(), &TradeBalanceRequest{Asset: currency.ZUSD, RebaseMultiplier: "base"})
 	require.NoError(t, err, "GetTradeBalance must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &TradeBalanceResponse{
 			EquivalentBalance:            1101.3425,
 			TradeBalance:                 392.2264,
@@ -385,7 +385,7 @@ func TestGetOpenOrders(t *testing.T) {
 			t.Parallel()
 			result, err := e.GetOpenOrders(t.Context(), tc.req)
 			require.NoError(t, err, "GetOpenOrders must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetOpenOrders should decode every field")
 				return
 			}
@@ -451,7 +451,7 @@ func TestGetClosedOrders(t *testing.T) {
 			t.Parallel()
 			result, err := e.GetClosedOrders(t.Context(), tc.req)
 			require.NoError(t, err, "GetClosedOrders must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetClosedOrders should decode every field")
 				return
 			}
@@ -502,7 +502,7 @@ func TestQueryOrdersInfo(t *testing.T) {
 			t.Parallel()
 			result, err := e.QueryOrdersInfo(t.Context(), tc.req)
 			require.NoError(t, err, "QueryOrdersInfo must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "QueryOrdersInfo should decode every field")
 				return
 			}
@@ -521,7 +521,7 @@ func TestGetOrderAmends(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetOrderAmends(t.Context(), &OrderAmendsRequest{OrderID: "OQCLML-BW3P3-BUCMWZ", RebaseMultiplier: "base"})
 	require.NoError(t, err, "GetOrderAmends must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &OrderAmendsResponse{
 			Count: 3,
 			Amends: []OrderAmend{
@@ -649,7 +649,7 @@ func TestGetTradesHistory(t *testing.T) {
 			t.Parallel()
 			result, err := e.GetTradesHistory(t.Context(), tc.req)
 			require.NoError(t, err, "GetTradesHistory must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetTradesHistory should decode every field")
 				return
 			}
@@ -675,7 +675,7 @@ func TestQueryTradesInfo(t *testing.T) {
 		RebaseMultiplier: "base",
 	})
 	require.NoError(t, err, "QueryTradesInfo must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := map[string]TradeInfoResponse{"THVRQM-33VKH-UCI7BS": accountDataClosingTrade, "TCWJEG-FL4SZ-3FKGH6": accountDataOpeningTrade}
 		assert.Equal(t, exp, result, "QueryTradesInfo should decode every field")
 		return
@@ -695,7 +695,7 @@ func TestGetOpenPositions(t *testing.T) {
 		RebaseMultiplier:    "base",
 	})
 	require.NoError(t, err, "GetOpenPositions must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := map[string]OpenPositionResponse{
 			"TF5GVO-T7ZZ2-6NBKBI": {
 				OrderID:          "OLWNFG-LLH4R-D6SFFP",
@@ -754,7 +754,7 @@ func TestGetConsolidatedOpenPositions(t *testing.T) {
 		RebaseMultiplier:    "base",
 	})
 	require.NoError(t, err, "GetConsolidatedOpenPositions must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []ConsolidatedPositionResponse{
 			{
 				Pair:          "XXBTZUSD",
@@ -875,7 +875,7 @@ func TestGetLedgers(t *testing.T) {
 			t.Parallel()
 			result, err := e.GetLedgers(t.Context(), tc.req)
 			require.NoError(t, err, "GetLedgers must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetLedgers should decode every field")
 				return
 			}
@@ -900,7 +900,7 @@ func TestQueryLedgers(t *testing.T) {
 		RebaseMultiplier: "base",
 	})
 	require.NoError(t, err, "QueryLedgers must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		amountToken, err := types.NewPreciseNumberFromString("50000000")
 		require.NoError(t, err, "NewPreciseNumberFromString must not error")
 		exp := map[string]LedgerEntryResponse{
@@ -964,7 +964,7 @@ func TestGetTradeVolume(t *testing.T) {
 		RebaseMultiplier: "base",
 	})
 	require.NoError(t, err, "GetTradeVolume must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &TradeVolumeResponse{
 			Currency:   currency.ZUSD,
 			AssetClass: "currency",
@@ -1051,7 +1051,7 @@ func TestRequestExportReport(t *testing.T) {
 		End:         end,
 	})
 	require.NoError(t, err, "RequestExportReport must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, &ExportReportResponse{ID: "TCJA"}, result, "RequestExportReport should decode every field")
 		return
 	}
@@ -1066,7 +1066,7 @@ func TestGetExportReportStatus(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetExportReportStatus(t.Context(), "trades")
 	require.NoError(t, err, "GetExportReportStatus must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := []ExportReportStatusResponse{
 			{
 				ID:            "VSKC",
@@ -1207,7 +1207,7 @@ func TestDeleteExportReport(t *testing.T) {
 			t.Parallel()
 			result, err := e.DeleteExportReport(t.Context(), tc.id, tc.removalType)
 			require.NoError(t, err, "DeleteExportReport must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "DeleteExportReport should decode every field")
 				return
 			}
@@ -1305,7 +1305,7 @@ func TestListWalletAccounts(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.ListWalletAccounts(t.Context())
 	require.NoError(t, err, "ListWalletAccounts must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &WalletAccountsResponse{
 			Accounts: []WalletAccount{
 				{AccountID: "WX6V-JUKW-KKPB-QE36", Flags: WalletAccountFlags{Active: true}, Status: "active", Type: "main"},

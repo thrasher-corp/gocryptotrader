@@ -21,7 +21,7 @@ func TestGetCurrentServerTime(t *testing.T) {
 	t.Parallel()
 	result, err := e.GetCurrentServerTime(t.Context())
 	require.NoError(t, err, "GetCurrentServerTime must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &ServerTimeResponse{
 			UnixTime: types.Time(time.Unix(1791504602, 0)),
 			RFC1123:  "Fri, 09 Oct 26 00:10:02 +0000",
@@ -36,7 +36,7 @@ func TestGetSystemStatus(t *testing.T) {
 	t.Parallel()
 	result, err := e.GetSystemStatus(t.Context())
 	require.NoError(t, err, "GetSystemStatus must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &SystemStatusResponse{
 			Status:    "cancel_only",
 			Timestamp: time.Date(2026, 5, 8, 14, 28, 0, 0, time.UTC),
@@ -84,7 +84,7 @@ func TestGetMaintenanceSchedule(t *testing.T) {
 	t.Parallel()
 	result, err := e.GetMaintenanceSchedule(t.Context())
 	require.NoError(t, err, "GetMaintenanceSchedule must not error")
-	if !mockTests {
+	if !mockTests || e.HTTPRecording {
 		return
 	}
 	exp := &MaintenanceScheduleResponse{
@@ -131,7 +131,7 @@ func TestGetAssets(t *testing.T) {
 		"XETH": {AssetClass: "currency", AlternativeName: "ETH", Decimals: 10, DisplayDecimals: 5, CollateralValue: 0.99, Status: "enabled", MarginRate: 0.02},
 		"XXBT": {AssetClass: "currency", AlternativeName: "XBT", Decimals: 10, DisplayDecimals: 5, CollateralValue: 0.99, Status: "enabled", MarginRate: 0.01},
 	}
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, exp, result, "GetAssets should decode every field")
 	} else {
 		assert.Len(t, result, 2, "GetAssets should return the requested assets")
@@ -164,7 +164,7 @@ func TestGetAssetPairs(t *testing.T) {
 	result, err := e.GetAssetPairs(t.Context(), &AssetPairsRequest{Pairs: currency.Pairs{spotTestPair}})
 	require.NoError(t, err, "GetAssetPairs must not error")
 	require.Contains(t, result, "XXBTZUSD", "GetAssetPairs must key the pair by its internal name")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := AssetPairResponse{
 			AlternativeName:    "XBTUSD",
 			WebsocketName:      "XBT/USD",
@@ -209,7 +209,7 @@ func TestGetAssetPairs(t *testing.T) {
 	result, err = e.GetAssetPairs(t.Context(), &AssetPairsRequest{Pairs: currency.Pairs{spotTestPair}, Info: "margin"})
 	require.NoError(t, err, "GetAssetPairs must not error for margin info")
 	require.Contains(t, result, "XXBTZUSD", "GetAssetPairs must return the margin info's pair")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, AssetPairResponse{MarginCall: 80, MarginLevel: 40}, result["XXBTZUSD"], "GetAssetPairs should decode the margin info")
 		return
 	}
@@ -329,7 +329,7 @@ func TestGetTickerInformation(t *testing.T) {
 	result, err := e.GetTickerInformation(t.Context(), &TickerInformationRequest{Pairs: currency.Pairs{spotTestPair}})
 	require.NoError(t, err, "GetTickerInformation must not error")
 	require.Contains(t, result, "XXBTZUSD", "GetTickerInformation must key the ticker by its internal pair name")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := TickerInformationResponse{
 			Ask:                        TickerLevel{Price: 81720.1, WholeLotVolume: 1, LotVolume: 1},
 			Bid:                        TickerLevel{Price: 81720, WholeLotVolume: 2, LotVolume: 2},
@@ -388,7 +388,7 @@ func TestGetOHLCData(t *testing.T) {
 
 	result, err := e.GetOHLCData(t.Context(), &OHLCDataRequest{Pair: spotTestPair, Interval: kline.OneDay, Since: time.Unix(1791400000, 0)})
 	require.NoError(t, err, "GetOHLCData must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &OHLCDataResponse{
 			Candles: map[string][]Candle{
 				"XXBTZUSD": {
@@ -438,7 +438,7 @@ func TestGetOrderBook(t *testing.T) {
 	result, err := e.GetOrderBook(t.Context(), &OrderBookRequest{Pair: spotTestPair, Count: 2})
 	require.NoError(t, err, "GetOrderBook must not error")
 	require.Contains(t, result, "XXBTZUSD", "GetOrderBook must key the book by its internal pair name")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := OrderBookResponse{
 			Asks: []OrderBookLevel{
 				{Price: 81720.1, Volume: 0.021, Timestamp: types.Time(time.Unix(1791504605, 0))},
@@ -488,7 +488,7 @@ func TestGetLevel3OrderBook(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetLevel3OrderBook(t.Context(), &Level3OrderBookRequest{Pair: spotTestPair, Depth: 10})
 	require.NoError(t, err, "GetLevel3OrderBook must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &Level3OrderBookResponse{
 			Pair: "XBTUSD",
 			Bids: []Level3Order{
@@ -582,7 +582,7 @@ func TestGetGroupedOrderBook(t *testing.T) {
 
 	result, err := e.GetGroupedOrderBook(t.Context(), &GroupedOrderBookRequest{Pair: spotTestPair, Depth: 10, Grouping: 1000})
 	require.NoError(t, err, "GetGroupedOrderBook must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &GroupedOrderBookResponse{
 			Pair:     "XBTUSD",
 			Grouping: 1000,
@@ -631,7 +631,7 @@ func TestGetTrades(t *testing.T) {
 
 	result, err := e.GetTrades(t.Context(), &RecentTradesRequest{Pair: spotTestPair, Since: time.Unix(1791504600, 0), Count: 2})
 	require.NoError(t, err, "GetTrades must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &RecentTradesResponse{
 			Trades: map[string][]RecentTrade{
 				"XXBTZUSD": {
@@ -691,7 +691,7 @@ func TestGetRecentSpreads(t *testing.T) {
 
 	result, err := e.GetRecentSpreads(t.Context(), &RecentSpreadsRequest{Pair: spotTestPair, Since: time.Unix(1791504000, 0)})
 	require.NoError(t, err, "GetRecentSpreads must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &RecentSpreadsResponse{
 			Spreads: map[string][]Spread{
 				"XXBTZUSD": {

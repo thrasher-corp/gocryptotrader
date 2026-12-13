@@ -89,7 +89,7 @@ func TestFuturesWithdrawToSpotWallet(t *testing.T) {
 			t.Parallel()
 			result, err := e.FuturesWithdrawToSpotWallet(t.Context(), tc.req)
 			require.NoError(t, err, "FuturesWithdrawToSpotWallet must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "FuturesWithdrawToSpotWallet should decode every field")
 				return
 			}

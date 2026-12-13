@@ -18,7 +18,7 @@ func TestGetFuturesPNLCurrencyPreferences(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFuturesPNLCurrencyPreferences(t.Context())
 	require.NoError(t, err, "GetFuturesPNLCurrencyPreferences must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &FuturesPNLCurrencyPreferencesResponse{
 			AccountWidePNLCurrency: currency.USD,
 			Preferences: []FuturesPNLCurrencyPreference{
@@ -60,7 +60,7 @@ func TestSetFuturesPNLCurrencyPreference(t *testing.T) {
 			t.Parallel()
 			result, err := e.SetFuturesPNLCurrencyPreference(t.Context(), tc.symbol, tc.pnlCurrency)
 			require.NoError(t, err, "SetFuturesPNLCurrencyPreference must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "SetFuturesPNLCurrencyPreference should decode every field")
 				return
 			}
@@ -92,7 +92,7 @@ func TestDeleteFuturesPNLCurrencyPreference(t *testing.T) {
 			t.Parallel()
 			result, err := e.DeleteFuturesPNLCurrencyPreference(t.Context(), tc.symbol)
 			require.NoError(t, err, "DeleteFuturesPNLCurrencyPreference must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "DeleteFuturesPNLCurrencyPreference should decode every field")
 				return
 			}
@@ -135,7 +135,7 @@ func TestGetFuturesLeverageSettings(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFuturesLeverageSettings(t.Context())
 	require.NoError(t, err, "GetFuturesLeverageSettings must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &FuturesLeverageSettingsResponse{
 			LeveragePreferences: []FuturesLeverageSetting{
 				{Symbol: "PF_XBTUSD", MaximumLeverage: 10, MarginMode: "isolated"},
@@ -194,7 +194,7 @@ func TestSetFuturesLeverageSetting(t *testing.T) {
 			t.Parallel()
 			result, err := e.SetFuturesLeverageSetting(t.Context(), tc.req)
 			require.NoError(t, err, "SetFuturesLeverageSetting must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "SetFuturesLeverageSetting should decode every field")
 				return
 			}

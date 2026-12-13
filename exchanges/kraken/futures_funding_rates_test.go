@@ -16,7 +16,7 @@ func TestGetFuturesHistoricalFundingRates(t *testing.T) {
 
 	result, err := e.GetFuturesHistoricalFundingRates(t.Context(), futuresTestPair)
 	require.NoError(t, err, "GetFuturesHistoricalFundingRates must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &FuturesHistoricalFundingRatesResponse{
 			Rates: []FuturesFundingRate{
 				{Timestamp: time.Date(2026, 10, 8, 22, 0, 0, 0, time.UTC), FundingRate: 1.741186912535, RelativeFundingRate: 2.133005e-05},

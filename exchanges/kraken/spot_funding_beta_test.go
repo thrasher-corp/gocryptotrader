@@ -100,7 +100,7 @@ func TestCalculateFundingFees(t *testing.T) {
 			t.Parallel()
 			result, err := e.CalculateFundingFees(t.Context(), tc.req)
 			require.NoError(t, err, "CalculateFundingFees must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "CalculateFundingFees should decode every field")
 				return
 			}
@@ -638,7 +638,7 @@ func TestListFundingAssets(t *testing.T) {
 			t.Parallel()
 			result, err := e.ListFundingAssets(t.Context(), tc.req)
 			require.NoError(t, err, "ListFundingAssets must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "ListFundingAssets should decode every field")
 				return
 			}
@@ -743,7 +743,7 @@ func TestListFundingClaimedAddresses(t *testing.T) {
 			t.Parallel()
 			result, err := e.ListFundingClaimedAddresses(t.Context(), tc.req)
 			require.NoError(t, err, "ListFundingClaimedAddresses must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "ListFundingClaimedAddresses should decode every field")
 				return
 			}
@@ -770,7 +770,7 @@ func TestListFundingDepositLimits(t *testing.T) {
 		AccountID:      fundingTestAccountID,
 	})
 	require.NoError(t, err, "ListFundingDepositLimits must not error")
-	if !mockTests {
+	if !mockTests || e.HTTPRecording {
 		assert.NotNil(t, result.DepositLimits, "ListFundingDepositLimits should return limits")
 		return
 	}
@@ -937,7 +937,7 @@ func TestListFundingDeposits(t *testing.T) {
 			t.Parallel()
 			result, err := e.ListFundingDeposits(t.Context(), tc.req)
 			require.NoError(t, err, "ListFundingDeposits must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "ListFundingDeposits should decode every field")
 				return
 			}
@@ -1056,7 +1056,7 @@ func TestListFundingMethods(t *testing.T) {
 			t.Parallel()
 			result, err := e.ListFundingMethods(t.Context(), tc.req)
 			require.NoError(t, err, "ListFundingMethods must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "ListFundingMethods should decode every field")
 				return
 			}
@@ -1108,7 +1108,7 @@ func TestListFundingNetworks(t *testing.T) {
 			t.Parallel()
 			result, err := e.ListFundingNetworks(t.Context(), tc.req)
 			require.NoError(t, err, "ListFundingNetworks must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "ListFundingNetworks should decode every field")
 				return
 			}
@@ -1133,7 +1133,7 @@ func TestListFundingWithdrawalLimits(t *testing.T) {
 		AccountID:      fundingTestAccountID,
 	})
 	require.NoError(t, err, "ListFundingWithdrawalLimits must not error")
-	if !mockTests {
+	if !mockTests || e.HTTPRecording {
 		assert.NotNil(t, result.WithdrawalLimits, "ListFundingWithdrawalLimits should return limits")
 		return
 	}
@@ -1286,7 +1286,7 @@ func TestListFundingWithdrawals(t *testing.T) {
 			t.Parallel()
 			result, err := e.ListFundingWithdrawals(t.Context(), tc.req)
 			require.NoError(t, err, "ListFundingWithdrawals must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "ListFundingWithdrawals should decode every field")
 				return
 			}

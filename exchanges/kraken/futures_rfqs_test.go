@@ -47,7 +47,7 @@ func TestGetFuturesOpenRFQs(t *testing.T) {
 	t.Parallel()
 	result, err := e.GetFuturesOpenRFQs(t.Context())
 	require.NoError(t, err, "GetFuturesOpenRFQs must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &FuturesOpenRFQsResponse{
 			RFQs: []FuturesRFQ{
 				{
@@ -117,7 +117,7 @@ func TestGetFuturesOpenRFQOffers(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFuturesOpenRFQOffers(t.Context())
 	require.NoError(t, err, "GetFuturesOpenRFQOffers must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &FuturesRFQOffersResponse{
 			Offers: []FuturesRFQOffer{
 				{
@@ -152,7 +152,7 @@ func TestGetFuturesClosedRFQOffers(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFuturesClosedRFQOffers(t.Context())
 	require.NoError(t, err, "GetFuturesClosedRFQOffers must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &FuturesRFQOffersResponse{
 			Offers: []FuturesRFQOffer{
 				{
@@ -244,7 +244,7 @@ func TestPlaceFuturesRFQOffer(t *testing.T) {
 				return
 			}
 			require.NoError(t, err, "PlaceFuturesRFQOffer must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "PlaceFuturesRFQOffer should decode every field")
 				return
 			}
@@ -272,7 +272,7 @@ func TestGetFuturesAccountOpenRFQs(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFuturesAccountOpenRFQs(t.Context())
 	require.NoError(t, err, "GetFuturesAccountOpenRFQs must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &FuturesAccountOpenRFQsResponse{
 			RFQs: []FuturesAccountRFQ{
 				{
@@ -359,7 +359,7 @@ func TestCreateFuturesRFQ(t *testing.T) {
 				return
 			}
 			require.NoError(t, err, "CreateFuturesRFQ must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "CreateFuturesRFQ should decode every field")
 				return
 			}
@@ -376,7 +376,7 @@ func TestCancelFuturesRFQ(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CancelFuturesRFQ(t.Context(), futuresTestOwnRFQUID)
 	require.NoError(t, err, "CancelFuturesRFQ must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &FuturesRFQUIDResponse{RFQUID: futuresTestOwnRFQUID, ServerTime: time.Date(2026, 10, 9, 0, 52, 44, 301000000, time.UTC)}
 		assert.Equal(t, exp, result, "CancelFuturesRFQ should decode every field")
 	}
@@ -407,7 +407,7 @@ func TestAcceptFuturesRFQOffer(t *testing.T) { //nolint:tparallel // serial case
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.AcceptFuturesRFQOffer(t.Context(), &FuturesAcceptRFQOfferRequest{RFQUID: futuresTestOwnRFQUID, Bid: new(1395.5)})
 	require.NoError(t, err, "AcceptFuturesRFQOffer must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &FuturesRFQUIDResponse{RFQUID: futuresTestOwnRFQUID, ServerTime: time.Date(2026, 10, 9, 0, 51, 17, 538000000, time.UTC)}
 		assert.Equal(t, exp, result, "AcceptFuturesRFQOffer should decode every field")
 	}

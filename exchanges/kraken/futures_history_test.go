@@ -128,7 +128,7 @@ func TestGetFuturesExecutionEvents(t *testing.T) {
 			t.Parallel()
 			result, err := e.GetFuturesExecutionEvents(t.Context(), tc.req)
 			require.NoError(t, err, "GetFuturesExecutionEvents must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetFuturesExecutionEvents should decode every field")
 				return
 			}
@@ -281,7 +281,7 @@ func TestGetFuturesOrderEvents(t *testing.T) {
 			t.Parallel()
 			result, err := e.GetFuturesOrderEvents(t.Context(), tc.req)
 			require.NoError(t, err, "GetFuturesOrderEvents must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetFuturesOrderEvents should decode every field")
 				return
 			}
@@ -425,7 +425,7 @@ func TestGetFuturesTriggerEvents(t *testing.T) {
 			t.Parallel()
 			result, err := e.GetFuturesTriggerEvents(t.Context(), tc.req)
 			require.NoError(t, err, "GetFuturesTriggerEvents must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetFuturesTriggerEvents should decode every field")
 				return
 			}
@@ -548,7 +548,7 @@ func TestGetFuturesPositionEvents(t *testing.T) {
 			t.Parallel()
 			result, err := e.GetFuturesPositionEvents(t.Context(), tc.req)
 			require.NoError(t, err, "GetFuturesPositionEvents must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetFuturesPositionEvents should decode every field")
 				return
 			}
@@ -635,7 +635,7 @@ func TestGetFuturesAccountLog(t *testing.T) {
 			t.Parallel()
 			result, err := e.GetFuturesAccountLog(t.Context(), tc.req)
 			require.NoError(t, err, "GetFuturesAccountLog must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetFuturesAccountLog should decode every field")
 				return
 			}
@@ -693,7 +693,7 @@ func TestGetFuturesPublicExecutionEvents(t *testing.T) {
 		Count:     2,
 	})
 	require.NoError(t, err, "GetFuturesPublicExecutionEvents must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		taker := FuturesHistoryPublicOrder{
 			UID:            "a2efb3f4-c1c5-4ddb-ba1d-c02d4dde1a7f",
 			Tradeable:      "PF_XBTUSD",
@@ -785,7 +785,7 @@ func TestGetFuturesPublicExecutionEvents(t *testing.T) {
 		Count:             2,
 	})
 	require.NoError(t, err, "GetFuturesPublicExecutionEvents must not error continuing the listing")
-	if !mockTests {
+	if !mockTests || e.HTTPRecording {
 		assert.Len(t, result.Elements, 2, "GetFuturesPublicExecutionEvents should continue the listing")
 		return
 	}
@@ -883,7 +883,7 @@ func TestGetFuturesPublicOrderEvents(t *testing.T) {
 		Count:     2,
 	})
 	require.NoError(t, err, "GetFuturesPublicOrderEvents must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		edited := FuturesHistoryPublicOrder{
 			UID:            "a2efc022-1b1a-41cc-992f-34d3f6504ede",
 			Tradeable:      "PF_XBTUSD",
@@ -942,7 +942,7 @@ func TestGetFuturesPublicOrderEvents(t *testing.T) {
 		Count:             2,
 	})
 	require.NoError(t, err, "GetFuturesPublicOrderEvents must not error continuing the listing")
-	if !mockTests {
+	if !mockTests || e.HTTPRecording {
 		assert.Len(t, result.Elements, 2, "GetFuturesPublicOrderEvents should continue the listing")
 		return
 	}
@@ -1012,7 +1012,7 @@ func TestGetFuturesPublicMarkPriceEvents(t *testing.T) {
 		Count:     2,
 	})
 	require.NoError(t, err, "GetFuturesPublicMarkPriceEvents must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &FuturesHistoryPublicMarkPriceEventsResponse{
 			Length: 2,
 			Elements: []FuturesHistoryPublicMarkPriceElement{
@@ -1042,7 +1042,7 @@ func TestGetFuturesPublicMarkPriceEvents(t *testing.T) {
 		Count:             2,
 	})
 	require.NoError(t, err, "GetFuturesPublicMarkPriceEvents must not error continuing the listing")
-	if !mockTests {
+	if !mockTests || e.HTTPRecording {
 		assert.Len(t, result.Elements, 2, "GetFuturesPublicMarkPriceEvents should continue the listing")
 		return
 	}

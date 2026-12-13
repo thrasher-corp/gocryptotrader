@@ -248,7 +248,7 @@ func TestSendFuturesOrder(t *testing.T) {
 			t.Parallel()
 			result, err := e.SendFuturesOrder(t.Context(), tc.req)
 			require.NoError(t, err, "SendFuturesOrder must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "SendFuturesOrder should decode every field")
 				return
 			}
@@ -366,7 +366,7 @@ func TestEditFuturesOrder(t *testing.T) {
 			t.Parallel()
 			result, err := e.EditFuturesOrder(t.Context(), tc.req)
 			require.NoError(t, err, "EditFuturesOrder must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "EditFuturesOrder should decode every field")
 				return
 			}
@@ -465,7 +465,7 @@ func TestCancelFuturesOrder(t *testing.T) {
 			t.Parallel()
 			result, err := e.CancelFuturesOrder(t.Context(), tc.req)
 			require.NoError(t, err, "CancelFuturesOrder must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "CancelFuturesOrder should decode every field")
 				return
 			}
@@ -541,7 +541,7 @@ func TestCancelAllFuturesOrders(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			result, err := e.CancelAllFuturesOrders(t.Context(), tc.req)
 			require.NoError(t, err, "CancelAllFuturesOrders must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "CancelAllFuturesOrders should decode every field")
 				return
 			}
@@ -589,7 +589,7 @@ func TestCancelAllFuturesOrdersAfter(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			result, err := e.CancelAllFuturesOrdersAfter(t.Context(), tc.req)
 			require.NoError(t, err, "CancelAllFuturesOrdersAfter must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "CancelAllFuturesOrdersAfter should decode every field")
 				return
 			}
@@ -909,7 +909,7 @@ func TestFuturesBatchOrder(t *testing.T) {
 			t.Parallel()
 			result, err := e.FuturesBatchOrder(t.Context(), tc.req)
 			require.NoError(t, err, "FuturesBatchOrder must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "FuturesBatchOrder should decode every field")
 				return
 			}
@@ -923,7 +923,7 @@ func TestGetFuturesOpenOrders(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFuturesOpenOrders(t.Context())
 	require.NoError(t, err, "GetFuturesOpenOrders must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &FuturesOpenOrdersResponse{
 			OpenOrders: []FuturesOpenOrder{
 				{
@@ -981,7 +981,7 @@ func TestGetFuturesOrdersStatus(t *testing.T) {
 		ClientOrderIDs: []string{"gct-trailing-3"},
 	})
 	require.NoError(t, err, "GetFuturesOrdersStatus must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &FuturesOrdersStatusResponse{
 			Orders: []FuturesOrderStatusDetails{
 				{

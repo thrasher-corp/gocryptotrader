@@ -19,7 +19,7 @@ func TestGetFuturesAccounts(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFuturesAccounts(t.Context())
 	require.NoError(t, err, "GetFuturesAccounts must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &FuturesAccountsResponse{
 			Accounts: FuturesAccounts{
 				Cash: FuturesCashAccount{
@@ -117,7 +117,7 @@ func TestGetFuturesOpenPositions(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFuturesOpenPositions(t.Context())
 	require.NoError(t, err, "GetFuturesOpenPositions must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &FuturesOpenPositionsResponse{
 			OpenPositions: []FuturesOpenPosition{
 				{
@@ -192,7 +192,7 @@ func TestGetFuturesUnwindQueue(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFuturesUnwindQueue(t.Context())
 	require.NoError(t, err, "GetFuturesUnwindQueue must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &FuturesUnwindQueueResponse{
 			Queue: []FuturesUnwindQueuePosition{
 				{Symbol: "PF_XBTUSD", Percentile: 20},

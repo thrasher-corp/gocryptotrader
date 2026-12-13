@@ -101,8 +101,9 @@ func (e *Exchange) GetAssetPairs(ctx context.Context, req *AssetPairsRequest) (m
 // GetTickerInformation calls Get Ticker Information, returning tickers keyed by internal pair name, or by display name
 // with DisplayNames set or when the first pair Kraken reads is a display name, such as BTC/USD from PairNames or a
 // request format delimited by a slash; tokenised pairs are keyed by the name Kraken reads instead, the last one where
-// two name one pair, or by internal name when none is. A nil request returns the tickers of every tradable pair of the
-// default class
+// two name one pair, or by internal name when none is. Kraken reads a tokenised pair's name without the ASCII
+// whitespace around it, as observed rather than documented, so "\t AAPLx/USD \t" is keyed AAPLx/USD. A nil request
+// returns the tickers of every tradable pair of the default class
 func (e *Exchange) GetTickerInformation(ctx context.Context, req *TickerInformationRequest) (map[string]TickerInformationResponse, error) {
 	params := url.Values{}
 	if req != nil {

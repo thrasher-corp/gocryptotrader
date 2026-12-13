@@ -211,7 +211,7 @@ func TestGetFuturesInstruments(t *testing.T) {
 			t.Parallel()
 			result, err := e.GetFuturesInstruments(t.Context(), tc.req)
 			require.NoError(t, err, "GetFuturesInstruments must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetFuturesInstruments should decode every field")
 				return
 			}
@@ -336,7 +336,7 @@ func TestGetFuturesTradingInstruments(t *testing.T) {
 			t.Parallel()
 			result, err := e.GetFuturesTradingInstruments(t.Context(), tc.req)
 			require.NoError(t, err, "GetFuturesTradingInstruments must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetFuturesTradingInstruments should decode every field")
 				return
 			}
@@ -375,7 +375,7 @@ func TestGetFuturesInstrumentStatusList(t *testing.T) {
 			t.Parallel()
 			result, err := e.GetFuturesInstrumentStatusList(t.Context(), tc.req)
 			require.NoError(t, err, "GetFuturesInstrumentStatusList must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetFuturesInstrumentStatusList should decode every field")
 				return
 			}
@@ -399,7 +399,7 @@ func TestGetFuturesInstrumentStatus(t *testing.T) {
 
 	result, err := e.GetFuturesInstrumentStatus(t.Context(), futuresTestPair)
 	require.NoError(t, err, "GetFuturesInstrumentStatus must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &FuturesInstrumentStatusResponse{
 			Symbol:                                   "PF_XBTUSD",
 			ExperiencingDislocation:                  true,

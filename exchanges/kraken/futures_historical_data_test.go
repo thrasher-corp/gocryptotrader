@@ -77,7 +77,7 @@ func TestGetFuturesFills(t *testing.T) {
 			t.Parallel()
 			result, err := e.GetFuturesFills(t.Context(), tc.req)
 			require.NoError(t, err, "GetFuturesFills must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetFuturesFills should decode every field")
 				return
 			}

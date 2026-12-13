@@ -36,7 +36,7 @@ func TestGetFuturesSubaccounts(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFuturesSubaccounts(t.Context())
 	require.NoError(t, err, "GetFuturesSubaccounts must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &FuturesSubaccountsResponse{
 			MasterAccountUID: futuresTestMasterAccountUID,
 			Subaccounts: []FuturesSubaccount{

@@ -56,7 +56,7 @@ func TestGetFuturesAssignmentPrograms(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFuturesAssignmentPrograms(t.Context())
 	require.NoError(t, err, "GetFuturesAssignmentPrograms must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &FuturesAssignmentProgramsResponse{
 			Participants: []FuturesAssignmentPreference{
 				{ID: 4521, Participant: futuresTestContractPreference},
@@ -182,7 +182,7 @@ func TestAddFuturesAssignmentPreference(t *testing.T) {
 			t.Parallel()
 			result, err := e.AddFuturesAssignmentPreference(t.Context(), tc.req)
 			require.NoError(t, err, "AddFuturesAssignmentPreference must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "AddFuturesAssignmentPreference should decode every field")
 				return
 			}
@@ -223,7 +223,7 @@ func TestGetFuturesAssignmentPreferencesHistory(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFuturesAssignmentPreferencesHistory(t.Context())
 	require.NoError(t, err, "GetFuturesAssignmentPreferencesHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &FuturesAssignmentPreferencesHistoryResponse{
 			Participants: []FuturesAssignmentPreferenceChange{
 				{Participant: futuresTestPairPreference, Timestamp: time.Date(2026, 10, 8, 9, 15, 22, 0, time.UTC)},

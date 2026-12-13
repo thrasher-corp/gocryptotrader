@@ -200,7 +200,7 @@ func TestGetFuturesTickers(t *testing.T) {
 			t.Parallel()
 			result, err := e.GetFuturesTickers(t.Context(), tc.req)
 			require.NoError(t, err, "GetFuturesTickers must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				assert.Equal(t, tc.exp, result, "GetFuturesTickers should decode every field")
 				return
 			}
@@ -280,7 +280,7 @@ func TestGetFuturesTicker(t *testing.T) {
 
 	result, err := e.GetFuturesTicker(t.Context(), futuresTestPair)
 	require.NoError(t, err, "GetFuturesTicker must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &FuturesTickerResponse{Ticker: futuresTestTicker, ServerTime: time.Date(2026, 10, 9, 0, 34, 8, 878000000, time.UTC)}
 		assert.Equal(t, exp, result, "GetFuturesTicker should decode every field")
 		return
@@ -295,7 +295,7 @@ func TestGetFuturesOrderbook(t *testing.T) {
 
 	result, err := e.GetFuturesOrderbook(t.Context(), futuresTestPair)
 	require.NoError(t, err, "GetFuturesOrderbook must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &FuturesOrderbookResponse{
 			OrderBook: FuturesOrderbook{
 				Asks: []FuturesOrderbookLevel{{Price: 81784, Size: 0.0001}, {Price: 81787, Size: 0.0267}, {Price: 81788, Size: 0.0079}},
@@ -318,7 +318,7 @@ func TestGetFuturesTradeHistory(t *testing.T) {
 
 	result, err := e.GetFuturesTradeHistory(t.Context(), &FuturesTradeHistoryRequest{Pair: futuresTestPair})
 	require.NoError(t, err, "GetFuturesTradeHistory must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &FuturesTradeHistoryResponse{
 			History: []FuturesTrade{
 				{Price: 81830, Side: "buy", Size: 0.8988, Time: time.Date(2026, 10, 9, 0, 33, 31, 277047879, time.UTC), TradeID: 2, Type: "fill", UID: "2a615649-9ca2-4239-99fa-5c6f4a3186f2", SequenceID: 102223859},
@@ -335,7 +335,7 @@ func TestGetFuturesTradeHistory(t *testing.T) {
 	lastTime := time.Date(2026, 10, 9, 10, 36, 10, 123456789, time.FixedZone("AEST", 10*60*60))
 	result, err = e.GetFuturesTradeHistory(t.Context(), &FuturesTradeHistoryRequest{Pair: futuresTestPair, LastTime: lastTime, IncludeMTFData: true})
 	require.NoError(t, err, "GetFuturesTradeHistory must not error with every parameter")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &FuturesTradeHistoryResponse{
 			History: []FuturesTrade{
 				{

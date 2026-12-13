@@ -14,7 +14,7 @@ func TestGetFuturesNotifications(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFuturesNotifications(t.Context())
 	require.NoError(t, err, "GetFuturesNotifications must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &FuturesNotificationsResponse{
 			Notifications: []FuturesNotification{
 				{

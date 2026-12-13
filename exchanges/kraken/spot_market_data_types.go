@@ -164,7 +164,8 @@ type TickerInformationRequest struct {
 	AssetClass string
 	// DisplayNames keys the response by display names, such as BTC/USD, rather than internal names, such as XXBTZUSD,
 	// as Kraken also does when the first pair it reads is one; tokenised pairs are keyed by the name Kraken reads either
-	// way, the last one where two name one pair, or by internal name when none is
+	// way, the last one where two name one pair, or by internal name when none is. Kraken reads a tokenised pair's name
+	// without the ASCII whitespace around it, as observed rather than documented, so "\t AAPLx/USD \t" is keyed AAPLx/USD
 	DisplayNames bool
 }
 

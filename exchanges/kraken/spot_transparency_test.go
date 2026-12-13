@@ -27,7 +27,7 @@ func TestGetPreTradeData(t *testing.T) { //nolint:tparallel // serial cases run 
 
 	result, err := e.GetPreTradeData(t.Context(), currency.NewPair(currency.ETH, currency.XBT))
 	require.NoError(t, err, "GetPreTradeData must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &PreTradeDataResponse{
 			Symbol:            "ETHXBT",
 			Description:       "Ethereum / Bitcoin",
@@ -105,7 +105,7 @@ func TestGetPostTradeData(t *testing.T) {
 
 	result, err := e.GetPostTradeData(t.Context(), &PostTradeDataRequest{Pair: currency.NewPair(currency.ETH, currency.XBT), From: from, To: to, Count: 1})
 	require.NoError(t, err, "GetPostTradeData must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &PostTradeDataResponse{
 			LastTime: time.Date(2026, 10, 9, 0, 7, 53, 340172214, time.UTC),
 			Count:    1,

@@ -22,7 +22,7 @@ func TestGetFuturesTickTypes(t *testing.T) {
 	t.Parallel()
 	result, err := e.GetFuturesTickTypes(t.Context())
 	require.NoError(t, err, "GetFuturesTickTypes must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, []string{"mark", "spot", "trade"}, result, "GetFuturesTickTypes should decode every tick type")
 		return
 	}
@@ -36,7 +36,7 @@ func TestGetFuturesChartMarkets(t *testing.T) {
 
 	result, err := e.GetFuturesChartMarkets(t.Context(), "trade")
 	require.NoError(t, err, "GetFuturesChartMarkets must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, []string{"PF_XBTUSD", "PI_XBTUSD", "FF_XBTUSD_261225"}, result, "GetFuturesChartMarkets should decode every market")
 		return
 	}
@@ -56,7 +56,7 @@ func TestGetFuturesChartResolutions(t *testing.T) {
 	for _, resolution := range result {
 		assert.Containsf(t, supported, resolution, "futuresChartIntervals should map an interval to resolution %s", resolution)
 	}
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, []string{"15m", "1d", "30m", "4h", "12h", "1h", "1m", "5m", "1w"}, result, "GetFuturesChartResolutions should decode every resolution")
 		return
 	}
@@ -80,7 +80,7 @@ func TestGetFuturesCandles(t *testing.T) {
 
 	result, err := e.GetFuturesCandles(t.Context(), &FuturesCandlesRequest{TickType: "trade", Pair: futuresTestPair, Interval: kline.OneHour})
 	require.NoError(t, err, "GetFuturesCandles must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &FuturesCandlesResponse{
 			Candles: []FuturesCandle{
 				{Time: types.Time(time.UnixMilli(1791500400000)), Open: 81840, High: 81886, Low: 81639, Close: 81688, Volume: 56.1316},
@@ -94,7 +94,7 @@ func TestGetFuturesCandles(t *testing.T) {
 
 	result, err = e.GetFuturesCandles(t.Context(), &FuturesCandlesRequest{TickType: "trade", Pair: futuresTestPair, Interval: kline.OneHour, From: from, To: to, Count: 2})
 	require.NoError(t, err, "GetFuturesCandles must not error with every parameter")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &FuturesCandlesResponse{
 			Candles: []FuturesCandle{
 				{Time: types.Time(time.UnixMilli(1791489600000)), Open: 81726, High: 81849, Low: 81640, Close: 81773, Volume: 195.9643},
@@ -124,7 +124,7 @@ func TestGetFuturesLiquidityPoolStatistic(t *testing.T) {
 
 	result, err := e.GetFuturesLiquidityPoolStatistic(t.Context(), &FuturesLiquidityPoolStatisticRequest{Since: since, Interval: kline.OneHour})
 	require.NoError(t, err, "GetFuturesLiquidityPoolStatistic must not error")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &FuturesAnalyticsResponse{
 			Timestamps: []types.Time{types.Time(since), types.Time(time.Unix(1791496800, 0)), types.Time(time.Unix(1791500400, 0))},
 			Data:       FuturesAnalyticsData{USDValue: []types.Number{28898863.81, 28901245.17, 28903377.02}},
@@ -138,7 +138,7 @@ func TestGetFuturesLiquidityPoolStatistic(t *testing.T) {
 	to := time.Unix(1791496800, 0)
 	result, err = e.GetFuturesLiquidityPoolStatistic(t.Context(), &FuturesLiquidityPoolStatisticRequest{Since: since, To: to, Interval: kline.OneHour})
 	require.NoError(t, err, "GetFuturesLiquidityPoolStatistic must not error with every parameter")
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		exp := &FuturesAnalyticsResponse{
 			Timestamps: []types.Time{types.Time(since), types.Time(to)},
 			Data:       FuturesAnalyticsData{USDValue: []types.Number{28898863.81, 28901245.17}},
@@ -272,7 +272,7 @@ func TestGetFuturesMarketAnalytics(t *testing.T) {
 			t.Parallel()
 			result, err := e.GetFuturesMarketAnalytics(t.Context(), &FuturesMarketAnalyticsRequest{Pair: futuresTestPair, AnalyticsType: tc.analyticsType, Since: since, To: to, Interval: kline.OneHour})
 			require.NoError(t, err, "GetFuturesMarketAnalytics must not error")
-			if mockTests {
+			if mockTests && !e.HTTPRecording {
 				exp := &FuturesAnalyticsResponse{Timestamps: []types.Time{types.Time(since), types.Time(to)}, Data: tc.exp}
 				assert.Equal(t, exp, result, "GetFuturesMarketAnalytics should decode every field")
 				return

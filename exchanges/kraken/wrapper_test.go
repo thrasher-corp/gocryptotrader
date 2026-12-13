@@ -180,7 +180,7 @@ func TestBootstrap(t *testing.T) {
 	continueBootstrap, err = ex.Bootstrap(t.Context())
 	require.NoError(t, err, "Bootstrap must not error")
 	assert.True(t, continueBootstrap, "Bootstrap should continue bootstrapping")
-	if !mockTests {
+	if !mockTests || ex.HTTPRecording {
 		assert.True(t, ex.assetNames.seeded(), "Bootstrap should seed the asset names")
 		return
 	}
@@ -329,7 +329,7 @@ func TestFetchTradablePairs(t *testing.T) {
 			t.Parallel()
 			result, err := e.FetchTradablePairs(t.Context(), tc.a)
 			require.NoError(t, err, "FetchTradablePairs must not error")
-			if !mockTests {
+			if !mockTests || e.HTTPRecording {
 				assert.NotEmpty(t, result, "FetchTradablePairs should return pairs")
 				return
 			}
@@ -585,7 +585,7 @@ func TestUpdateTickers(t *testing.T) {
 			started := time.Now()
 			require.NoError(t, ex.UpdateTickers(t.Context(), tc.a), "UpdateTickers must not error")
 			result := storedTickers(t, ex.Name, tc.a)
-			if !mockTests {
+			if !mockTests || ex.HTTPRecording {
 				assert.NotEmpty(t, result, "UpdateTickers should store tickers")
 				return
 			}
@@ -602,6 +602,9 @@ func TestUpdateTickers(t *testing.T) {
 
 	t.Run("crossed books", func(t *testing.T) {
 		t.Parallel()
+		if ex.HTTPRecording {
+			t.Skip("the crossed books follow the recorded tickers")
+		}
 		// As Kraken served some books on 25 September 2026, the ETH/BTC and SOL/USD asks are below their bids
 		tickers := recordedResponse(t, "/0/public/Ticker", "assetVersion=1")
 		var err error
@@ -669,7 +672,7 @@ func TestUpdateTicker(t *testing.T) {
 			started := time.Now()
 			result, err := ex.UpdateTicker(t.Context(), tc.pair, tc.a)
 			require.NoError(t, err, "UpdateTicker must not error")
-			if !mockTests {
+			if !mockTests || ex.HTTPRecording {
 				assert.Positive(t, result.Last, "UpdateTicker should return the last price")
 				return
 			}
@@ -773,7 +776,7 @@ func TestUpdateOrderbook(t *testing.T) {
 			started := time.Now()
 			result, err := ex.UpdateOrderbook(t.Context(), tc.exp.Pair, tc.a)
 			require.NoError(t, err, "UpdateOrderbook must not error")
-			if !mockTests {
+			if !mockTests || ex.HTTPRecording {
 				assert.NotEmpty(t, result.Bids, "UpdateOrderbook should return bids")
 				assert.NotEmpty(t, result.Asks, "UpdateOrderbook should return asks")
 				return
@@ -827,7 +830,7 @@ func TestGetRecentTrades(t *testing.T) {
 			t.Parallel()
 			result, err := e.GetRecentTrades(t.Context(), tc.pair, tc.a)
 			require.NoError(t, err, "GetRecentTrades must not error")
-			if !mockTests {
+			if !mockTests || e.HTTPRecording {
 				assert.NotEmpty(t, result, "GetRecentTrades should return trades")
 				return
 			}
@@ -1275,7 +1278,7 @@ func TestGetServerTime(t *testing.T) { //nolint:tparallel // the cases share e, 
 			asked := time.Now()
 			result, err := e.GetServerTime(t.Context(), a)
 			require.NoErrorf(t, err, "GetServerTime must not error for %s", a)
-			if !mockTests {
+			if !mockTests || e.HTTPRecording {
 				assert.WithinRangef(t, result, asked.Add(-time.Minute), time.Now().Add(time.Minute), "GetServerTime should return the current time for %s", a)
 				return
 			}
@@ -1350,7 +1353,7 @@ func TestGetFuturesContractDetails(t *testing.T) {
 		t.Parallel()
 		result, err := e.GetFuturesContractDetails(t.Context(), asset.Futures)
 		require.NoError(t, err, "GetFuturesContractDetails must not error")
-		if !mockTests {
+		if !mockTests || e.HTTPRecording {
 			assert.NotEmpty(t, result, "GetFuturesContractDetails should return contracts")
 			return
 		}
@@ -1485,7 +1488,7 @@ func TestGetLatestFundingRates(t *testing.T) {
 			t.Parallel()
 			result, err := e.GetLatestFundingRates(t.Context(), tc.req)
 			require.NoError(t, err, "GetLatestFundingRates must not error")
-			if !mockTests {
+			if !mockTests || e.HTTPRecording {
 				assert.NotEmpty(t, result, "GetLatestFundingRates should return rates")
 				return
 			}
@@ -1543,7 +1546,7 @@ func TestGetOpenInterest(t *testing.T) {
 			t.Parallel()
 			result, err := e.GetOpenInterest(t.Context(), tc.keys...)
 			require.NoError(t, err, "GetOpenInterest must not error")
-			if !mockTests {
+			if !mockTests || e.HTTPRecording {
 				if len(tc.keys) == 0 || tc.keys[0] == futuresKey {
 					require.Len(t, result, 1, "GetOpenInterest must return PF_XBTUSD's open interest")
 					assert.Positive(t, result[0].OpenInterest, "GetOpenInterest should return PF_XBTUSD's open interest")
@@ -1696,7 +1699,7 @@ func TestUpdateAccountBalances(t *testing.T) {
 		ended := time.Now()
 		stored, err := ex.GetCachedSubAccounts(t.Context(), asset.Spot)
 		require.NoError(t, err, "GetCachedSubAccounts must not error")
-		if !mockTests {
+		if !mockTests || ex.HTTPRecording {
 			assert.Len(t, result, 1, "UpdateAccountBalances should return the spot account")
 			return
 		}
@@ -1834,7 +1837,7 @@ func TestUpdateAccountBalances(t *testing.T) {
 		ended := time.Now()
 		stored, err := ex.GetCachedSubAccounts(t.Context(), asset.Futures)
 		require.NoError(t, err, "GetCachedSubAccounts must not error")
-		if !mockTests {
+		if !mockTests || ex.HTTPRecording {
 			assert.NotEmpty(t, result, "UpdateAccountBalances should return the cash account")
 			return
 		}
@@ -2648,7 +2651,7 @@ func TestEnsureAssetNames(t *testing.T) {
 
 	ex := newTestExchange(t)
 	require.NoError(t, ex.ensureAssetNames(t.Context()), "ensureAssetNames must not error")
-	if !mockTests {
+	if !mockTests || ex.HTTPRecording {
 		alt, ok := ex.assetNames.alternativeName("XXBT")
 		assert.True(t, ok, "ensureAssetNames should seed XXBT")
 		assert.Equal(t, "XBT", alt, "ensureAssetNames should seed XXBT's alternative name")
@@ -2709,7 +2712,7 @@ func TestGetAccountFundingHistory(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, ex, mockTests)
 	result, err := ex.GetAccountFundingHistory(t.Context())
 	require.NoError(t, err, "GetAccountFundingHistory must not error")
-	if !mockTests {
+	if !mockTests || ex.HTTPRecording {
 		assert.NotNil(t, result, "GetAccountFundingHistory should return the recent deposits and withdrawals")
 		return
 	}
@@ -2808,7 +2811,7 @@ func TestGetWithdrawalsHistory(t *testing.T) {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, ex, mockTests)
 		result, err := ex.GetWithdrawalsHistory(t.Context(), currency.EMPTYCODE, asset.Spot)
 		require.NoError(t, err, "GetWithdrawalsHistory must not error")
-		if !mockTests {
+		if !mockTests || ex.HTTPRecording {
 			assert.NotNil(t, result, "GetWithdrawalsHistory should return the recent withdrawals")
 			return
 		}
@@ -2861,7 +2864,7 @@ func TestGetWithdrawalsHistory(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, ex, mockTests)
 	result, err := ex.GetWithdrawalsHistory(t.Context(), currency.XBT, asset.Spot)
 	require.NoError(t, err, "GetWithdrawalsHistory must not error")
-	if !mockTests {
+	if !mockTests || ex.HTTPRecording {
 		assert.NotNil(t, result, "GetWithdrawalsHistory should return the recent withdrawals")
 		return
 	}
@@ -3021,7 +3024,7 @@ func accountTestWithdrawal(t *testing.T, name string, withdrawFunds func(*Exchan
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := withdrawFunds(e, t.Context(), req)
 	require.NoErrorf(t, err, "%s must not error", name)
-	if mockTests {
+	if mockTests && !e.HTTPRecording {
 		assert.Equalf(t, &withdraw.ExchangeResponse{ID: referenceID}, result, "%s should return the recorded reference ID", name)
 		return
 	}
@@ -3142,7 +3145,7 @@ func TestGetFeeByType(t *testing.T) {
 				return
 			}
 			require.NoError(t, err, "GetFeeByType must not error")
-			if mockTests || !requested {
+			if (mockTests && !e.HTTPRecording) || !requested {
 				assert.Equal(t, tc.exp, result, "GetFeeByType should return the fee")
 				return
 			}
@@ -3625,7 +3628,7 @@ func TestSubmitOrder(t *testing.T) {
 				submitted := time.Now()
 				resp, err := e.SubmitOrder(t.Context(), tc.submit)
 				require.NoError(t, err, "SubmitOrder must not error")
-				if !mockTests {
+				if !mockTests || e.HTTPRecording {
 					assert.NotEmpty(t, resp.OrderID, "SubmitOrder should return the order ID")
 					return
 				}
@@ -4665,7 +4668,7 @@ func TestSubmitSpotOrder(t *testing.T) {
 				submitted := time.Now()
 				resp, err := e.submitSpotOrder(t.Context(), tc.submit)
 				require.NoError(t, err, "submitSpotOrder must not error")
-				if !mockTests {
+				if !mockTests || e.HTTPRecording {
 					assert.NotEmpty(t, resp.OrderID, "submitSpotOrder should return the order ID")
 					return
 				}
@@ -4848,7 +4851,7 @@ func TestSubmitFuturesOrder(t *testing.T) {
 				submitted := time.Now()
 				resp, err := e.submitFuturesOrder(t.Context(), tc.submit)
 				require.NoError(t, err, "submitFuturesOrder must not error")
-				if !mockTests {
+				if !mockTests || e.HTTPRecording {
 					assert.NotEmpty(t, resp.OrderID, "submitFuturesOrder should return the order ID")
 					return
 				}
@@ -5183,8 +5186,12 @@ func TestModifyOrder(t *testing.T) {
 				sent := *tc.modify
 				resp, err := e.ModifyOrder(t.Context(), tc.modify)
 				require.NoError(t, err, "ModifyOrder must not error")
-				assert.Equal(t, tc.exp, resp, "ModifyOrder should return the modification")
 				assert.Equal(t, &sent, tc.modify, "ModifyOrder should leave the caller's modification as it was")
+				if !mockTests || e.HTTPRecording {
+					assert.Equal(t, tc.exp.ClientOrderID, resp.ClientOrderID, "ModifyOrder should return the modified order's client order ID")
+					return
+				}
+				assert.Equal(t, tc.exp, resp, "ModifyOrder should return the modification")
 			})
 		}
 		if !mockTests || e.HTTPRecording {
@@ -6312,7 +6319,7 @@ func TestCancelBatchOrders(t *testing.T) {
 				t.Parallel()
 				resp, err := e.CancelBatchOrders(t.Context(), tc.cancels)
 				require.NoError(t, err, "CancelBatchOrders must not error")
-				if !mockTests {
+				if !mockTests || e.HTTPRecording {
 					assert.Len(t, resp.Status, len(tc.cancels), "CancelBatchOrders should report each order's outcome")
 					return
 				}
