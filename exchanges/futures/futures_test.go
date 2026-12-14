@@ -1,6 +1,7 @@
 package futures
 
 import (
+	"cmp"
 	"context"
 	"testing"
 	"time"
@@ -196,6 +197,94 @@ func TestTrackNewOrder(t *testing.T) {
 	var ptp *PositionTracker
 	err = ptp.TrackNewOrder(nil, false)
 	assert.ErrorIs(t, err, common.ErrNilPointer)
+
+	t.Run("repeated order does not book exposure again", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name string
+			lag  time.Duration
+		}{{"original date", 0}, {"later date", 5 * time.Millisecond}} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				trackerSetup := *setup
+				tracker, err := SetupPositionTracker(&trackerSetup)
+				require.NoError(t, err, "SetupPositionTracker must not error")
+				original := order.Detail{
+					Exchange: exch, AssetType: item, Pair: pair, OrderID: "repeated",
+					Amount: 10, Price: 60, Side: order.Long, Status: order.Open,
+					Date: time.Unix(1700000000, 0),
+				}
+				require.NoError(t, tracker.TrackNewOrder(&original, true), "the original order must be tracked")
+				update := original
+				update.Status = order.Filled
+				update.ExecutedAmount = 10
+				update.Date = update.Date.Add(tc.lag)
+				require.NoError(t, tracker.TrackNewOrder(&update, false), "the update must be merged")
+				assert.Equal(t, order.Filled, tracker.longPositions[0].Status, "the order status should be updated")
+				assert.True(t, tracker.unrealisedPNL.IsZero(), "the repeated order should leave PNL unchanged")
+				require.Len(t, tracker.pnlHistory, 1, "the repeated order must not create a new PNL entry")
+				assert.True(t, tracker.pnlHistory[0].Exposure.Equal(decimal.NewFromInt(10)), "the position should include the order only once")
+			})
+		}
+	})
+
+	t.Run("opening order update uses the order's price as the price basis", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name              string
+			lag               time.Duration
+			orderType         order.Type
+			side              order.Side
+			initialPrice, fee float64
+			mark              float64
+			wantPNL           string
+		}{
+			{name: "original date", initialPrice: 60, fee: 0.6, wantPNL: "-0.6"},
+			{name: "later date", initialPrice: 60, fee: 0.6, lag: 5 * time.Millisecond, wantPNL: "-0.6"},
+			{name: "later date after a mark", initialPrice: 60, fee: 0.6, lag: 5 * time.Millisecond, mark: 61, wantPNL: "10"},
+			{name: "market price first reported without a mark", orderType: order.Market, wantPNL: "0"},
+			{name: "market price first reported after a mark", orderType: order.Market, mark: 61, wantPNL: "10"},
+			{name: "short market price first reported after an adverse mark", orderType: order.Market, side: order.Short, mark: 61, wantPNL: "-10"},
+			{name: "short market price first reported after a favourable mark", orderType: order.Market, side: order.Short, mark: 59, wantPNL: "10"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				trackerSetup := *setup
+				tracker, err := SetupPositionTracker(&trackerSetup)
+				require.NoError(t, err, "SetupPositionTracker must not error")
+				original := order.Detail{
+					Exchange: exch, AssetType: item, Pair: pair, OrderID: "fee-update",
+					Amount: 10, Price: tc.initialPrice, Side: cmp.Or(tc.side, order.Long), Type: tc.orderType, Status: order.Open,
+					Date: time.Unix(1700000000, 0),
+				}
+				require.NoError(t, tracker.TrackNewOrder(&original, true), "the original order must be tracked")
+				wantHistoryLength := 1
+				if tc.mark != 0 {
+					require.NoError(t, tracker.TrackPNLByTime(original.Date.Add(time.Second), tc.mark), "the market price must be tracked")
+					wantHistoryLength++
+				}
+				update := original
+				update.Price = 60
+				update.Status = order.Filled
+				update.ExecutedAmount = 10
+				update.Fee = tc.fee
+				update.Date = update.Date.Add(tc.lag)
+				require.NoError(t, tracker.TrackNewOrder(&update, false), "the restated order must be tracked")
+				require.Len(t, tracker.pnlHistory, wantHistoryLength, "the update must replace the original order entry")
+				entry := tracker.pnlHistory[0]
+				assert.True(t, tracker.openingPrice.Equal(decimal.NewFromInt(60)), "the opening price should be the order's price")
+				assert.True(t, entry.Price.Equal(decimal.NewFromInt(60)), "the entry should carry the order's price")
+				assert.Equal(t, original.Date, entry.Time, "the entry should retain the original date")
+				assert.True(t, entry.Exposure.Equal(decimal.NewFromInt(10)), "the update should keep exposure at ten contracts")
+				assert.True(t, entry.Fee.Equal(decimal.MustFromFloat(tc.fee)), "the history should carry the reported fee")
+				assert.True(t, entry.UnrealisedPNL.Equal(decimal.MustFromFloat(-tc.fee)), "the opening entry should show only the reported fee")
+				if tc.mark != 0 {
+					assert.True(t, tracker.pnlHistory[1].UnrealisedPNL.Equal(decimal.MustFromString(tc.wantPNL)), "the mark should be valued against the order's price")
+				}
+				assert.True(t, tracker.unrealisedPNL.Equal(decimal.MustFromString(tc.wantPNL)), "the current PNL should reflect the latest price basis")
+			})
+		}
+	})
 }
 
 func TestSetupMultiPositionTracker(t *testing.T) {

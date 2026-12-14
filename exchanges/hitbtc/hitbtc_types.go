@@ -1,9 +1,11 @@
 package hitbtc
 
 import (
+	"bytes"
 	"time"
 
 	"github.com/thrasher-corp/gocryptotrader/currency"
+	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
@@ -160,6 +162,26 @@ type OrderHistoryResponse struct {
 	CumQuantity   float64   `json:"cumQuantity,string"`
 	CreatedAt     time.Time `json:"createdAt"`
 	UpdatedAt     time.Time `json:"updatedAt"`
+}
+
+// UnmarshalJSON accepts order IDs encoded as either numbers or strings.
+func (o *OrderHistoryResponse) UnmarshalJSON(data []byte) error {
+	type orderHistoryResponse OrderHistoryResponse
+	wire := struct {
+		ID json.RawMessage `json:"id"`
+		*orderHistoryResponse
+	}{orderHistoryResponse: (*orderHistoryResponse)(o)}
+	if err := json.Unmarshal(data, &wire); err != nil {
+		return err
+	}
+	if len(wire.ID) == 0 || bytes.Equal(wire.ID, []byte("null")) {
+		return nil
+	}
+	if wire.ID[0] == '"' {
+		return json.Unmarshal(wire.ID, &o.ID)
+	}
+	o.ID = string(wire.ID)
+	return nil
 }
 
 // ResultingTrades holds resulting trade information
