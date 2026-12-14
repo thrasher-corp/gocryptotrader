@@ -2115,6 +2115,7 @@ func (e *Exchange) processFuturesOrderTradeUpdate(ctx context.Context, data []by
 	if err != nil {
 		return err
 	}
+	orderType = liquidationOrderType(o.ClientOrderID, orderType)
 	status, err := derivativesOrderStatus(o.OrderStatus)
 	if err != nil {
 		return err

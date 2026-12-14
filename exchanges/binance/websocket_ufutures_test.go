@@ -7764,6 +7764,38 @@ func TestProcessFuturesOrderTradeUpdate(t *testing.T) {
 			})
 		}
 	})
+
+	t.Run("liquidation by client order ID", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			a             asset.Item
+			symbol        string
+			pair          currency.Pair
+			feeAsset      currency.Code
+			clientOrderID string
+		}{
+			{asset.USDTMarginedFutures, "BTCUSDT", testUSDTMarginedFuturesPair, currency.USDT, "autoclose-1791300000000"},
+			{asset.USDTMarginedFutures, "BTCUSDT", testUSDTMarginedFuturesPair, currency.USDT, "adl_autoclose"},
+			{asset.CoinMarginedFutures, "BTCUSD_PERP", testCoinMarginedFuturesPair, currency.BTC, "autoclose-1791300000000"},
+			{asset.CoinMarginedFutures, "BTCUSD_PERP", testCoinMarginedFuturesPair, currency.BTC, "adl_autoclose"},
+		} {
+			t.Run(tc.a.String()+" "+tc.clientOrderID, func(t *testing.T) {
+				t.Parallel()
+				ex := newDerivativesTestExchange(t)
+				// A LIMIT update is recognised as a liquidation by its client order ID alone.
+				frame := fmt.Appendf(nil, `{"stream":%q,"data":{"e":"ORDER_TRADE_UPDATE","E":1791300000001,"T":1791300000000,"o":{"s":%q,"c":%q,"S":"SELL","o":"LIMIT","f":"IOC","q":"0.1","p":"84000","ap":"84100","sp":"0","x":"CALCULATED","X":"FILLED","i":8886780,"l":"0.1","z":"0.1","L":"84100","N":%q,"n":"42.05","T":1791300000000,"t":10200,"b":"0","a":"0","m":false,"R":false,"wt":"CONTRACT_PRICE","ot":"LIMIT","ps":"BOTH","cp":false,"rp":"-190","pP":false}}}`,
+					testListenKey, tc.symbol, tc.clientOrderID, tc.feeAsset)
+				require.NoError(t, ex.handleFuturesUserData(t.Context(), nil, frame, tc.a), "handleFuturesUserData must not error")
+				payloads := relayedPayloads(ex)
+				require.Len(t, payloads, 1, "the update must relay one order")
+				d, ok := payloads[0].(*order.Detail)
+				require.True(t, ok, "the update must relay an order detail")
+				assert.Equal(t, order.Liquidation, d.Type, "the client order ID should mark the order as a liquidation")
+				assert.Equal(t, tc.clientOrderID, d.ClientOrderID, "the order should keep its client order ID")
+				assert.Equal(t, tc.pair, d.Pair, "the order should keep its pair")
+			})
+		}
+	})
 }
 
 func TestFuturesOrderTradeUpdateTrailingStop(t *testing.T) { //nolint:tparallel // the cases share ex, so they run in order while the test runs in parallel
