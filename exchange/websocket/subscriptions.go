@@ -337,16 +337,16 @@ func (m *Manager) flushChannels(ctx context.Context) error {
 
 	var subscriptionError error
 	for i, ws := range m.snapshotConnectionManager() {
+		// A cancelled flush leaves the setups it has not reached as they are
+		if err := ctx.Err(); err != nil {
+			return common.AppendError(subscriptionError, err)
+		}
 		if ws.setup.SubscriptionsNotRequired {
 			continue
 		}
 		unconnected := len(m.snapshotManagedConnections(ws)) == 0
 		if ws.setup.Optional && unconnected && time.Now().Before(ws.retryAt) {
 			continue // The connection monitor retries it when due
-		}
-		// A cancelled flush leaves the setups it has not reached as they are
-		if err := ctx.Err(); err != nil {
-			return common.AppendError(subscriptionError, err)
 		}
 
 		newSubs, err := ws.setup.GenerateSubscriptions(ctx)
@@ -372,9 +372,18 @@ func (m *Manager) flushChannels(ctx context.Context) error {
 
 		err = m.scaleConnectionsToSubscriptions(ctx, ws, newSubs)
 		if !ws.setup.Optional {
-			if err != nil {
+			if err == nil {
+				continue
+			}
+			// A failed login must not stop later setups from flushing
+			if errors.Is(err, errFailedToAuthenticate) {
+				subscriptionError = common.AppendError(subscriptionError, err)
+				continue
+			}
+			if errors.Is(err, common.ErrFatal) {
 				return common.AppendError(subscriptionError, err)
 			}
+			subscriptionError = common.AppendError(subscriptionError, fmt.Errorf("subscription error on [conn:%d] [URL:%s]: %w ", i+1, ws.setup.URL, err))
 			continue
 		}
 		if unconnected && errors.Is(err, common.ErrFatal) {
