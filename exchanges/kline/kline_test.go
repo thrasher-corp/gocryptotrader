@@ -1859,3 +1859,16 @@ func TestIntervalJSON(t *testing.T) {
 	require.NoError(t, json.Unmarshal(b, &s), "Unmarshal must not error on marshalled output")
 	assert.Equal(t, FourHour, s.Interval, "Interval should round-trip through JSON")
 }
+
+func TestSupportedIntervals(t *testing.T) {
+	t.Parallel()
+	seen := make(map[Interval]struct{}, len(SupportedIntervals))
+	for _, interval := range SupportedIntervals {
+		_, dupe := seen[interval]
+		assert.Falsef(t, dupe, "interval %s should only be listed once", interval.Word())
+		seen[interval] = struct{}{}
+	}
+	for _, interval := range []Interval{ThirtySecond, TwoDay, ThreeWeek, NineMonth} {
+		assert.Containsf(t, SupportedIntervals, interval, "interval %s should be supported", interval.Word())
+	}
+}
