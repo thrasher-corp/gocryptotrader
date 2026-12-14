@@ -133,22 +133,20 @@ func (e *Exchange) generateFuturesSubscriptions(ctx context.Context, a asset.Ite
 	if !e.Websocket.CanGenerateAuthenticatedSubscriptions() {
 		return subs, nil
 	}
+	creds, err := e.GetCredentials(ctx)
+	if err != nil {
+		e.Websocket.SetCanUseAuthenticatedEndpoints(false)
+		return subs, nil //nolint:nilerr // Missing credentials leave the public feeds available.
+	}
 	// The public generator exposes ready-to-send subscriptions. The managed account setup
 	// must also declare its channels while the ID is missing so the monitor can retry it.
 	var userID string
-	if group != accountFuturesSubscriptions {
-		creds, err := e.GetCredentials(ctx)
+	if group == allFuturesSubscriptions {
+		settle, err := getSettlementCurrency(currency.EMPTYPAIR, a)
 		if err != nil {
-			e.Websocket.SetCanUseAuthenticatedEndpoints(false)
-			return subs, nil //nolint:nilerr // Missing credentials leave the public feeds available.
+			return nil, err
 		}
-		if group == allFuturesSubscriptions {
-			settle, err := getSettlementCurrency(currency.EMPTYPAIR, a)
-			if err != nil {
-				return nil, err
-			}
-			userID = e.getFuturesUserID(creds.Key, settle)
-		}
+		userID = e.getFuturesUserID(creds.Key, settle)
 	}
 	if group == accountFuturesSubscriptions || userID != "" {
 		for _, channel := range []string{

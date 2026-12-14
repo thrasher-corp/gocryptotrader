@@ -154,6 +154,50 @@ func TestFuturesAccountSubscriptionRecovery(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("credentials Gate refuses keep the public feeds", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name            string
+			stored, request *accounts.Credentials
+		}{
+			{name: "no stored keys", stored: &accounts.Credentials{}},
+			{name: "stored key without its secret", stored: &accounts.Credentials{Key: "mock-api-key"}},
+			{name: "stored placeholder secret", stored: &accounts.Credentials{Key: "mock-api-key", Secret: config.DefaultAPISecret}},
+			{name: "request key without its secret", request: &accounts.Credentials{Key: "mock-api-key"}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				venue := &futuresRecoveryVenue{seen: map[string]map[string]int{"20011": {}, "20012": {}}}
+				venue.usdtReady.Store(true)
+				venue.btcReady.Store(true)
+				ex := venue.setupExchange(t)
+				ex.prepareFuturesUserIDs(t.Context())
+				lookups := venue.lookups.Load()
+				ctx := t.Context()
+				if tc.stored != nil {
+					ex.SetCredentials(tc.stored)
+				}
+				if tc.request != nil {
+					ctx = accounts.DeployCredentialsToContext(ctx, tc.request)
+				}
+				// Logins fail locally without a usable secret, so only a subscription failure is ruled out
+				assert.NotErrorIs(t, ex.Websocket.Connect(ctx), websocket.ErrSubscriptionFailure, "Connect should not fail subscription generation")
+				for _, a := range []asset.Item{asset.Spot, asset.USDTMarginedFutures, asset.CoinMarginedFutures} {
+					_, err := ex.Websocket.GetConnection(a)
+					assert.NoErrorf(t, err, "%s public connection should survive unusable credentials", a)
+				}
+				assert.Never(t, func() bool {
+					for _, a := range []asset.Item{asset.USDTMarginedFutures, asset.CoinMarginedFutures} {
+						if _, err := ex.Websocket.GetConnection(futuresAccountFilter(a)); err == nil {
+							return true
+						}
+					}
+					return venue.lookups.Load() != lookups
+				}, 300*time.Millisecond, 10*time.Millisecond, "no account socket or account lookup should follow unusable credentials")
+			})
+		}
+	})
 }
 
 // futuresRecoveryVenue controls the account and login outages independently and records each signed channel on the wire.

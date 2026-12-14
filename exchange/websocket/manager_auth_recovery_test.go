@@ -332,6 +332,53 @@ func TestAuthenticationRecoveryIntegration(t *testing.T) {
 		})
 	}
 
+	t.Run("deferred private generation is retried quietly until its channels are available", func(t *testing.T) {
+		t.Parallel()
+		server, dialer := mockws.NewTestServer(t, mockws.CurryWsMockUpgrader(t, func(testing.TB, []byte, *gws.Conn) error { return nil }))
+		manager := newHandDrivenRecoveryManager(t)
+		var available, readyDuringGeneration atomic.Bool
+		var generations atomic.Int64
+		for _, filter := range []string{"public", "account"} {
+			require.NoError(t, manager.SetupNewConnection(&ConnectionSetup{
+				URL:           "ws" + strings.TrimPrefix(server.URL, "http") + "/" + filter,
+				MessageFilter: filter,
+				Authenticated: filter == "account",
+				Connector:     func(ctx context.Context, conn Connection) error { return conn.Dial(ctx, dialer, nil, nil) },
+				GenerateSubscriptions: func(context.Context) (subscription.List, error) {
+					if filter == "public" {
+						return subscription.List{{Channel: "ticker"}}, nil
+					}
+					generations.Add(1)
+					readyDuringGeneration.Store(manager.CanUseAuthenticatedEndpoints())
+					if !available.Load() {
+						return nil, fmt.Errorf("account lookup: %w", ErrSubscriptionDeferred)
+					}
+					return subscription.List{{Channel: "orders", Authenticated: true}}, nil
+				},
+				Subscriber: func(_ context.Context, conn Connection, subs subscription.List) error {
+					return manager.AddSuccessfulSubscriptions(conn, subs...)
+				},
+				Unsubscriber: func(_ context.Context, conn Connection, subs subscription.List) error {
+					return manager.RemoveSubscriptions(conn, subs...)
+				},
+				Handler: func(context.Context, Connection, []byte) error { return nil },
+			}), "connection registration must succeed")
+		}
+		require.NoError(t, manager.Connect(t.Context()), "a deferred private generation must not fail Connect")
+		_, err := manager.GetConnection("account")
+		require.ErrorIs(t, err, ErrNotConnected, "a deferred private setup must not dial")
+		assert.True(t, manager.CanUseAuthenticatedEndpoints(), "a deferred private generation should leave authenticated use available")
+		require.NoError(t, manager.FlushChannels(t.Context()), "a deferred private generation must not fail a flush")
+		require.NoError(t, manager.retryAuthentication(t.Context()), "the monitor must retry a deferred generation without reporting an error")
+		assert.True(t, readyDuringGeneration.Load(), "retrying a deferred generation should not withdraw authenticated use")
+		available.Store(true)
+		require.NoError(t, manager.retryAuthentication(t.Context()), "the monitor must subscribe once the private channels are available")
+		require.NotNil(t, manager.GetSubscription(&subscription.Subscription{Channel: "orders"}), "the private channels must be subscribed once available")
+		retried := generations.Load()
+		require.NoError(t, manager.retryAuthentication(t.Context()), "an idle retry must not error")
+		assert.Equal(t, retried, generations.Load(), "a recovered setup should not be regenerated on later ticks")
+	})
+
 	t.Run("request socket lost before or after a successful retry", func(t *testing.T) {
 		t.Parallel()
 		for _, afterRetry := range []bool{false, true} {
