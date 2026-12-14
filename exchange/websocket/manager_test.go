@@ -1264,6 +1264,24 @@ func TestOptionalConnection(t *testing.T) {
 		}
 	})
 
+	t.Run("failing to authenticate a connection already closed reports no close error", func(t *testing.T) {
+		t.Parallel()
+		m, optional, dialOptional := newManager(t, time.Hour)
+		dialOptional.Store(true)
+		// As a handler might close the connection on a login refusal before the login reports it
+		optional.setup.Authenticate = func(_ context.Context, conn Connection) error {
+			return common.AppendError(errRefused, conn.Shutdown())
+		}
+		m.SetCanUseAuthenticatedEndpoints(true)
+		err := m.Connect(t.Context())
+		require.ErrorIs(t, err, errFailedToAuthenticate, "Connect must report the optional connection's failed login")
+		assert.ErrorIs(t, err, common.ErrFatal, "the optional connection's failed login should be fatal to it")
+		assert.ErrorIs(t, err, errRefused, "Connect should keep the login's own error")
+		assert.NotErrorIs(t, err, net.ErrClosed, "releasing a connection already closed should report no close error")
+		assert.True(t, m.IsConnected(), "the websocket should stay connected")
+		assert.Zero(t, connections(m, optional), "the optional connection should be released")
+	})
+
 	t.Run("failing to authenticate releases the connection", func(t *testing.T) {
 		t.Parallel()
 		m, optional, dialOptional := newManager(t, time.Hour)
@@ -1980,6 +1998,64 @@ func TestCreateConnectAndSubscribe(t *testing.T) {
 		require.ErrorIs(t, err, common.ErrFatal, "must return fatal error when exceeding a connection limit below the manager's")
 		assert.ErrorIs(t, err, errSubscriptionsExceedsLimit, "should enforce a connection limit below the manager's")
 	})
+
+	errCloseFault := errors.New("close fault")
+	for _, tc := range []struct {
+		name     string
+		login    func(Connection) error
+		closeErr error
+	}{
+		{
+			name: "failing to authenticate a connection already closed reports no close error",
+			// As a handler might close the connection on a login refusal before the login reports it
+			login: func(conn Connection) error { return common.AppendError(errConnectionFault, conn.Shutdown()) },
+		},
+		{
+			name:     "failing to authenticate reports a failure to close the connection",
+			login:    func(Connection) error { return errConnectionFault },
+			closeErr: errCloseFault,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			m := NewManager()
+			wsURL, dialer, openConnections := newConnectionCountingServer(t)
+			if tc.closeErr != nil {
+				dial := dialer.NetDialContext
+				dialer.NetDialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+					conn, err := dial(ctx, network, addr)
+					if err != nil {
+						return nil, err
+					}
+					return &closeFailureConn{Conn: conn, err: tc.closeErr}, nil
+				}
+			}
+			ws := &websocket{subscriptions: subscription.NewStore(), setup: &ConnectionSetup{
+				URL:          wsURL,
+				Handler:      func(context.Context, Connection, []byte) error { return nil },
+				Connector:    func(ctx context.Context, conn Connection) error { return conn.Dial(ctx, dialer, nil, nil) },
+				Authenticate: func(_ context.Context, conn Connection) error { return tc.login(conn) },
+			}}
+			m.SetCanUseAuthenticatedEndpoints(true)
+			err := m.createConnectAndSubscribe(t.Context(), ws, nil)
+			require.ErrorIs(t, err, errFailedToAuthenticate, "createConnectAndSubscribe must report the failed login")
+			assert.ErrorIs(t, err, common.ErrFatal, "a failed login should be fatal")
+			assert.ErrorIs(t, err, errConnectionFault, "createConnectAndSubscribe should keep the login's own error")
+			assert.NotErrorIs(t, err, net.ErrClosed, "releasing the connection should not report closing a connection already closed")
+			if tc.closeErr != nil {
+				assert.ErrorIs(t, err, tc.closeErr, "releasing the connection should report a failure to close it")
+			}
+			assert.Empty(t, ws.connections, "failed authentication should not leave the connection tracked by websocket")
+			var readersDone atomic.Bool
+			go func() {
+				m.Wg.Wait()
+				readersDone.Store(true)
+			}()
+			require.Eventually(t, func() bool {
+				return openConnections.Load() == 0 && readersDone.Load()
+			}, 5*time.Second, 10*time.Millisecond, "failed authentication must close the connection and stop its reader")
+		})
+	}
 }
 
 func TestConnect(t *testing.T) {
@@ -2060,6 +2136,16 @@ func TestConnect(t *testing.T) {
 
 // newConnectionCountingServer returns a mock server URL and dialer, along with the number of websocket connections the
 // server currently holds open, so that tests can tell whether a client socket was released
+// closeFailureConn closes the connection it wraps but reports err, as a transport can fail to release a connection
+type closeFailureConn struct {
+	net.Conn
+	err error
+}
+
+func (c *closeFailureConn) Close() error {
+	return common.AppendError(c.Conn.Close(), c.err)
+}
+
 func newConnectionCountingServer(t *testing.T) (string, *gws.Dialer, *atomic.Int64) {
 	t.Helper()
 	var open atomic.Int64

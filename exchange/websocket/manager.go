@@ -476,7 +476,12 @@ func (m *Manager) createConnection(dialCtx, ctx context.Context, ws *websocket) 
 			defer m.connectionManagerMu.Unlock()
 			delete(m.connections, conn)
 			ws.connections = slices.DeleteFunc(ws.connections, func(c Connection) bool { return c == conn })
-			return nil, fmt.Errorf("%w %w: %w", common.ErrFatal, errFailedToAuthenticate, common.AppendError(err, conn.Shutdown()))
+			// A connection already closed, by its handler for example, is no failure to close it, as when an optional
+			// connection is dropped
+			if shutdownErr := conn.Shutdown(); !errors.Is(shutdownErr, net.ErrClosed) {
+				err = common.AppendError(err, shutdownErr)
+			}
+			return nil, fmt.Errorf("%w %w: %w", common.ErrFatal, errFailedToAuthenticate, err)
 		}
 	}
 	return conn, nil

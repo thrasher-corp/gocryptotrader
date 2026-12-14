@@ -5846,7 +5846,7 @@ func TestDerivativesTimeInForce(t *testing.T) {
 	t.Parallel()
 	for in, exp := range map[TimeInForce]order.TimeInForce{
 		"GTC": order.GoodTillCancel, "IOC": order.ImmediateOrCancel, "FOK": order.FillOrKill, "GTX": order.PostOnly, "GTD": order.GoodTillDay, "RPI": order.PostOnly,
-		"GTE_GTC": order.GoodTillCancel,
+		"GTE_GTC": order.GoodTillCancel, "OTC": order.UnknownTIF,
 	} {
 		t.Run("time in force "+string(in), func(t *testing.T) {
 			t.Parallel()
@@ -7765,35 +7765,73 @@ func TestProcessFuturesOrderTradeUpdate(t *testing.T) {
 		}
 	})
 
+	t.Run("OTC time in force", func(t *testing.T) {
+		t.Parallel()
+		ex := newDerivativesTestExchange(t)
+		frame := fmt.Appendf(nil, `{"stream":%q,"data":{"e":"ORDER_TRADE_UPDATE","E":1791300000001,"T":1791300000000,"o":{"s":"BTCUSDT","c":"otc-order","S":"BUY","o":"LIMIT","f":"OTC","q":"0.1","p":"84000","ap":"0","sp":"0","x":"NEW","X":"NEW","i":8886790,"l":"0","z":"0","L":"0","N":"USDT","n":"0","T":1791300000000,"t":0,"b":"8400","a":"0","m":false,"R":false,"wt":"CONTRACT_PRICE","ot":"LIMIT","ps":"BOTH","cp":false,"rp":"0","pP":false}}}`,
+			testListenKey)
+		require.NoError(t, ex.handleFuturesUserData(t.Context(), nil, frame, asset.USDTMarginedFutures), "handleFuturesUserData must not error for an OTC order")
+		payloads := relayedPayloads(ex)
+		require.Len(t, payloads, 1, "the update must relay the OTC order")
+		d, ok := payloads[0].(*order.Detail)
+		require.True(t, ok, "the update must relay an order detail")
+		assert.Equal(t, "otc-order", d.ClientOrderID, "the order should keep its client order ID")
+		assert.Equal(t, order.New, d.Status, "the order should keep its status")
+		assert.Equal(t, order.UnknownTIF, d.TimeInForce, "an OTC order should carry no time in force")
+	})
+
 	t.Run("liquidation by client order ID", func(t *testing.T) {
 		t.Parallel()
-		for _, tc := range []struct {
-			a             asset.Item
-			symbol        string
-			pair          currency.Pair
-			feeAsset      currency.Code
-			clientOrderID string
+		// Liquidation and ADL orders can arrive as LIMIT, so their client order ID must mark them whatever the execution
+		const (
+			newOrder  = `"ap":"0","x":"NEW","X":"NEW","l":"0","z":"0","L":"0","n":"0","t":0`
+			fill      = `"ap":"84100","x":"CALCULATED","X":"FILLED","l":"0.1","z":"0.1","L":"84100","n":"42.05","t":10200`
+			tradeFill = `"ap":"84100","x":"TRADE","X":"FILLED","l":"0.1","z":"0.1","L":"84100","n":"42.05","t":10201`
+		)
+		for _, p := range []struct {
+			a        asset.Item
+			symbol   string
+			pair     currency.Pair
+			feeAsset currency.Code
 		}{
-			{asset.USDTMarginedFutures, "BTCUSDT", testUSDTMarginedFuturesPair, currency.USDT, "autoclose-1791300000000"},
-			{asset.USDTMarginedFutures, "BTCUSDT", testUSDTMarginedFuturesPair, currency.USDT, "adl_autoclose"},
-			{asset.CoinMarginedFutures, "BTCUSD_PERP", testCoinMarginedFuturesPair, currency.BTC, "autoclose-1791300000000"},
-			{asset.CoinMarginedFutures, "BTCUSD_PERP", testCoinMarginedFuturesPair, currency.BTC, "adl_autoclose"},
+			{asset.USDTMarginedFutures, "BTCUSDT", testUSDTMarginedFuturesPair, currency.USDT},
+			{asset.CoinMarginedFutures, "BTCUSD_PERP", testCoinMarginedFuturesPair, currency.BTC},
 		} {
-			t.Run(tc.a.String()+" "+tc.clientOrderID, func(t *testing.T) {
-				t.Parallel()
-				ex := newDerivativesTestExchange(t)
-				// A LIMIT update is recognised as a liquidation by its client order ID alone.
-				frame := fmt.Appendf(nil, `{"stream":%q,"data":{"e":"ORDER_TRADE_UPDATE","E":1791300000001,"T":1791300000000,"o":{"s":%q,"c":%q,"S":"SELL","o":"LIMIT","f":"IOC","q":"0.1","p":"84000","ap":"84100","sp":"0","x":"CALCULATED","X":"FILLED","i":8886780,"l":"0.1","z":"0.1","L":"84100","N":%q,"n":"42.05","T":1791300000000,"t":10200,"b":"0","a":"0","m":false,"R":false,"wt":"CONTRACT_PRICE","ot":"LIMIT","ps":"BOTH","cp":false,"rp":"-190","pP":false}}}`,
-					testListenKey, tc.symbol, tc.clientOrderID, tc.feeAsset)
-				require.NoError(t, ex.handleFuturesUserData(t.Context(), nil, frame, tc.a), "handleFuturesUserData must not error")
-				payloads := relayedPayloads(ex)
-				require.Len(t, payloads, 1, "the update must relay one order")
-				d, ok := payloads[0].(*order.Detail)
-				require.True(t, ok, "the update must relay an order detail")
-				assert.Equal(t, order.Liquidation, d.Type, "the client order ID should mark the order as a liquidation")
-				assert.Equal(t, tc.clientOrderID, d.ClientOrderID, "the order should keep its client order ID")
-				assert.Equal(t, tc.pair, d.Pair, "the order should keep its pair")
-			})
+			for _, tc := range []struct {
+				name          string
+				clientOrderID string
+				event         string
+				exp           order.Type
+			}{
+				{name: "liquidation new", clientOrderID: "autoclose-1791300000000", event: newOrder, exp: order.Liquidation},
+				{name: "liquidation fill", clientOrderID: "autoclose-1791300000000", event: fill, exp: order.Liquidation},
+				{name: "auto-deleverage new", clientOrderID: "adl_autoclose", event: newOrder, exp: order.Liquidation},
+				{name: "auto-deleverage fill", clientOrderID: "adl_autoclose", event: fill, exp: order.Liquidation},
+				{name: "auto-deleverage trade", clientOrderID: "adl_autoclose", event: tradeFill, exp: order.Liquidation},
+				{name: "settlement new", clientOrderID: "settlement_autoclose-1791300000000", event: newOrder, exp: order.Limit},
+				{name: "longer auto-deleverage ID new", clientOrderID: "adl_autoclose-1", event: newOrder, exp: order.Limit},
+			} {
+				t.Run(p.a.String()+" "+tc.name, func(t *testing.T) {
+					t.Parallel()
+					ex := newDerivativesTestExchange(t)
+					frame := fmt.Appendf(nil, `{"stream":%q,"data":{"e":"ORDER_TRADE_UPDATE","E":1791300000001,"T":1791300000000,"o":{"s":%q,"c":%q,"S":"SELL","o":"LIMIT","f":"IOC","q":"0.1","p":"84000","sp":"0",%s,"i":8886780,"N":%q,"T":1791300000000,"b":"0","a":"0","m":false,"R":false,"wt":"CONTRACT_PRICE","ot":"LIMIT","ps":"BOTH","cp":false,"rp":"-190","pP":false}}}`,
+						testListenKey, p.symbol, tc.clientOrderID, tc.event, p.feeAsset)
+					require.NoError(t, ex.handleFuturesUserData(t.Context(), nil, frame, p.a), "handleFuturesUserData must not error")
+					payloads := relayedPayloads(ex)
+					require.Len(t, payloads, 1, "the update must relay one order")
+					d, ok := payloads[0].(*order.Detail)
+					require.True(t, ok, "the update must relay an order detail")
+					assert.Equal(t, tc.exp, d.Type, "the client order ID alone should decide whether the order is a liquidation")
+					assert.Equal(t, tc.clientOrderID, d.ClientOrderID, "the order should keep its client order ID")
+					assert.Equal(t, p.pair, d.Pair, "the order should keep its pair")
+					if tc.event == newOrder {
+						assert.Empty(t, d.Trades, "a new order should relay no fill")
+						return
+					}
+					require.Len(t, d.Trades, 1, "the execution must be relayed as the order's fill")
+					assert.Equal(t, tc.exp, d.Trades[0].Type, "the fill should carry the order's type")
+				})
+			}
 		}
 	})
 }

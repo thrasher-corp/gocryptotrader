@@ -2272,13 +2272,16 @@ func derivativesOrderStatus(status string) (order.Status, error) {
 
 // derivativesTimeInForce converts a time in force. GTX, Binance's post only time in force, and RPI orders are post
 // only, as SubmitOrder reports a post only order, and GTE_GTC, the time in force of close position orders, keeps an
-// order until it is cancelled or the position it closes is gone
+// order until it is cancelled or the position it closes is gone. OTC, which USDⓈ-M documents without a meaning, has
+// no equivalent, so its orders convert with no time in force rather than failing
 func derivativesTimeInForce(timeInForce TimeInForce) (order.TimeInForce, error) {
 	switch timeInForce {
 	case "GTX", "RPI":
 		return order.PostOnly, nil
 	case "GTE_GTC":
 		return order.GoodTillCancel, nil
+	case "OTC":
+		return order.UnknownTIF, nil
 	default:
 		return order.StringToTimeInForce(string(timeInForce))
 	}

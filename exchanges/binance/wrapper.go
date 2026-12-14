@@ -5436,7 +5436,19 @@ func (e *Exchange) SetCollateralMode(ctx context.Context, a asset.Item, collater
 	if collateralMode != collateral.MultiMode && collateralMode != collateral.SingleMode {
 		return fmt.Errorf("%w %v", order.ErrCollateralInvalid, collateralMode)
 	}
-	return e.USDTMarginedFuturesSetAssetsMode(ctx, collateralMode == collateral.MultiMode)
+	err := e.USDTMarginedFuturesSetAssetsMode(ctx, collateralMode == collateral.MultiMode)
+	if isCollateralModeAlreadySet(err) {
+		return nil
+	}
+	return err
+}
+
+// isCollateralModeAlreadySet reports whether Binance refused a collateral mode change only because the account already
+// has that mode: the refusal alone or with its reply's HTTP status error, so that another failure beside it, such as a
+// failed recording of the reply, is still returned
+func isCollateralModeAlreadySet(err error) bool {
+	var apiErr *APIError
+	return errors.As(err, &apiErr) && apiErr.Code == -4171 && (err == apiErr || errors.Is(err, request.ErrBadStatus))
 }
 
 // GetCollateralMode returns the USDⓈ-M account's collateral mode: Multi-Assets Mode or Single-Asset Mode
@@ -5474,11 +5486,12 @@ func (e *Exchange) SetMarginType(ctx context.Context, item asset.Item, pair curr
 	return err
 }
 
-// isMarginTypeAlreadySet reports whether Binance refused a margin type change because the symbol already has that
-// margin type
+// isMarginTypeAlreadySet reports whether Binance refused a margin type change only because the symbol already has that
+// margin type: the refusal alone or with its reply's HTTP status error, so that another failure beside it, such as a
+// failed recording of the reply, is still returned
 func isMarginTypeAlreadySet(err error) bool {
 	var apiErr *APIError
-	return errors.As(err, &apiErr) && apiErr.Code == -4046
+	return errors.As(err, &apiErr) && apiErr.Code == -4046 && (err == apiErr || errors.Is(err, request.ErrBadStatus))
 }
 
 // ChangePositionMargin adds margin to or removes margin from an isolated USDⓈ-M or COIN-M position: the difference

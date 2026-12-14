@@ -1671,30 +1671,39 @@ func TestGetOrderHistory(t *testing.T) {
 			name          string
 			a             asset.Item
 			pair          currency.Pair
-			symbol        string
 			path          string
 			clientOrderID string
 			reply         string
 		}{
 			{
-				name: "USDⓈ-M autoclose", a: asset.USDTMarginedFutures, pair: currency.NewBTCUSDT(), symbol: "BTCUSDT", path: "/fapi/v1/allOrders",
+				name: "USDⓈ-M autoclose", a: asset.USDTMarginedFutures, pair: currency.NewBTCUSDT(), path: "/fapi/v1/allOrders",
 				clientOrderID: "autoclose-1791300000000",
 				reply:         `[{"orderId":8886780,"symbol":"BTCUSDT","status":"FILLED","clientOrderId":"autoclose-1791300000000","price":"84000","avgPrice":"84100","origQty":"0.1","executedQty":"0.1","cumBase":"0","cumQuote":"8410","timeInForce":"IOC","type":"LIMIT","origType":"LIMIT","reduceOnly":true,"closePosition":false,"side":"SELL","positionSide":"BOTH","stopPrice":"0","workingType":"CONTRACT_PRICE","priceProtect":false,"time":1791300000000,"updateTime":1791300000000}]`,
 			},
 			{
-				name: "USDⓈ-M auto-deleverage", a: asset.USDTMarginedFutures, pair: currency.NewBTCUSDT(), symbol: "BTCUSDT", path: "/fapi/v1/allOrders",
+				name: "USDⓈ-M auto-deleverage", a: asset.USDTMarginedFutures, pair: currency.NewBTCUSDT(), path: "/fapi/v1/allOrders",
 				clientOrderID: "adl_autoclose",
 				reply:         `[{"orderId":8886781,"symbol":"BTCUSDT","status":"FILLED","clientOrderId":"adl_autoclose","price":"84000","avgPrice":"84100","origQty":"0.1","executedQty":"0.1","cumBase":"0","cumQuote":"8410","timeInForce":"IOC","type":"LIMIT","origType":"LIMIT","reduceOnly":true,"closePosition":false,"side":"SELL","positionSide":"BOTH","stopPrice":"0","workingType":"CONTRACT_PRICE","priceProtect":false,"time":1791300000000,"updateTime":1791300000000}]`,
 			},
 			{
-				name: "COIN-M autoclose", a: asset.CoinMarginedFutures, pair: testCoinMarginedFuturesPair, symbol: "BTCUSD_PERP", path: "/dapi/v1/allOrders",
+				name: "COIN-M autoclose", a: asset.CoinMarginedFutures, pair: testCoinMarginedFuturesPair, path: "/dapi/v1/allOrders",
 				clientOrderID: "autoclose-1791300000000",
 				reply:         `[{"orderId":8886782,"symbol":"BTCUSD_PERP","pair":"BTCUSD","status":"FILLED","clientOrderId":"autoclose-1791300000000","price":"84000","avgPrice":"84100","origQty":"2","executedQty":"2","cumBase":"0.001","cumQuote":"168000","timeInForce":"IOC","type":"LIMIT","origType":"LIMIT","reduceOnly":true,"closePosition":false,"side":"SELL","positionSide":"BOTH","stopPrice":"0","workingType":"CONTRACT_PRICE","priceProtect":false,"time":1791300000000,"updateTime":1791300000000}]`,
 			},
 			{
-				name: "COIN-M auto-deleverage", a: asset.CoinMarginedFutures, pair: testCoinMarginedFuturesPair, symbol: "BTCUSD_PERP", path: "/dapi/v1/allOrders",
+				name: "COIN-M auto-deleverage", a: asset.CoinMarginedFutures, pair: testCoinMarginedFuturesPair, path: "/dapi/v1/allOrders",
 				clientOrderID: "adl_autoclose",
 				reply:         `[{"orderId":8886783,"symbol":"BTCUSD_PERP","pair":"BTCUSD","status":"FILLED","clientOrderId":"adl_autoclose","price":"84000","avgPrice":"84100","origQty":"2","executedQty":"2","cumBase":"0.001","cumQuote":"168000","timeInForce":"IOC","type":"LIMIT","origType":"LIMIT","reduceOnly":true,"closePosition":false,"side":"SELL","positionSide":"BOTH","stopPrice":"0","workingType":"CONTRACT_PRICE","priceProtect":false,"time":1791300000000,"updateTime":1791300000000}]`,
+			},
+			{
+				name: "USDⓈ-M autoclose still open", a: asset.USDTMarginedFutures, pair: currency.NewBTCUSDT(), path: "/fapi/v1/allOrders",
+				clientOrderID: "autoclose-1791300000000",
+				reply:         `[{"orderId":8886784,"symbol":"BTCUSDT","status":"NEW","clientOrderId":"autoclose-1791300000000","price":"84000","avgPrice":"0","origQty":"0.1","executedQty":"0","cumBase":"0","cumQuote":"0","timeInForce":"IOC","type":"LIMIT","origType":"LIMIT","reduceOnly":true,"closePosition":false,"side":"SELL","positionSide":"BOTH","stopPrice":"0","workingType":"CONTRACT_PRICE","priceProtect":false,"time":1791300000000,"updateTime":1791300000000}]`,
+			},
+			{
+				name: "COIN-M autoclose still open", a: asset.CoinMarginedFutures, pair: testCoinMarginedFuturesPair, path: "/dapi/v1/allOrders",
+				clientOrderID: "autoclose-1791300000000",
+				reply:         `[{"orderId":8886785,"symbol":"BTCUSD_PERP","pair":"BTCUSD","status":"NEW","clientOrderId":"autoclose-1791300000000","price":"84000","avgPrice":"0","origQty":"2","executedQty":"0","cumBase":"0","cumQuote":"0","timeInForce":"IOC","type":"LIMIT","origType":"LIMIT","reduceOnly":true,"closePosition":false,"side":"SELL","positionSide":"BOTH","stopPrice":"0","workingType":"CONTRACT_PRICE","priceProtect":false,"time":1791300000000,"updateTime":1791300000000}]`,
 			},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
@@ -9685,7 +9694,7 @@ func TestGetCollateralMode(t *testing.T) { //nolint:tparallel // the rejections 
 	}
 }
 
-func TestSetCollateralMode(t *testing.T) { //nolint:tparallel // the rejections run in order before the SetCollateralMode request
+func TestSetCollateralMode(t *testing.T) {
 	t.Parallel()
 	err := e.SetCollateralMode(t.Context(), asset.USDTMarginedFutures, collateral.PortfolioMode)
 	require.ErrorIs(t, err, order.ErrCollateralInvalid, "SetCollateralMode must reject portfolio mode")
@@ -9697,8 +9706,95 @@ func TestSetCollateralMode(t *testing.T) { //nolint:tparallel // the rejections 
 		})
 	}
 
+	for _, tc := range []struct {
+		name    string
+		reply   string
+		errCode int64
+	}{
+		{
+			name:  "account already has the collateral mode",
+			reply: `{"code":-4171,"msg":"Adjusted asset mode is currently set and does not need to be adjusted repeatedly."}`,
+		},
+		{
+			name:    "collateral mode change refused for another reason",
+			reply:   `{"code":-4167,"msg":"Unable to adjust to Multi-Assets mode with symbols of USDⓈ-M Futures under isolated-margin mode."}`,
+			errCode: -4167,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newRoutedTestExchange(t, map[string]string{"/fapi/v1/multiAssetsMargin": tc.reply})
+			err := ex.SetCollateralMode(t.Context(), asset.USDTMarginedFutures, collateral.MultiMode)
+			if tc.errCode == 0 {
+				assert.NoError(t, err, "SetCollateralMode should not error when Binance reports the account already has the collateral mode")
+				return
+			}
+			var apiErr *APIError
+			require.ErrorAs(t, err, &apiErr, "SetCollateralMode must return a collateral mode change Binance refused for another reason")
+			assert.Equal(t, tc.errCode, apiErr.Code, "SetCollateralMode should return Binance's error")
+			assert.ErrorIs(t, err, request.ErrBadStatus, "SetCollateralMode should return the refusal's HTTP status error with it")
+		})
+	}
+
+	for _, tc := range []struct {
+		name              string
+		mode              collateral.Mode
+		multiAssetsMargin string
+	}{
+		{name: "single-asset mode", mode: collateral.SingleMode, multiAssetsMargin: "false"},
+		{name: "multi-assets mode", mode: collateral.MultiMode, multiAssetsMargin: "true"},
+	} {
+		for _, r := range []struct {
+			name  string
+			reply string
+		}{
+			{name: "changed", reply: `{"code":200,"msg":"success"}`},
+			{name: "already set", reply: `{"code":-4171,"msg":"Adjusted asset mode is currently set and does not need to be adjusted repeatedly."}`},
+		} {
+			t.Run("requests "+tc.name+", "+r.name, func(t *testing.T) {
+				t.Parallel()
+				var requests atomic.Int32
+				ex := newTradingTestExchange(t, func(w http.ResponseWriter, req *http.Request) {
+					requests.Add(1)
+					assert.Equal(t, http.MethodPost, req.Method, "SetCollateralMode should change the mode with a POST")
+					assert.Equal(t, "/fapi/v1/multiAssetsMargin", req.URL.Path, "SetCollateralMode should request the Multi-Assets Mode route")
+					assert.Equal(t, []string{tc.multiAssetsMargin}, req.URL.Query()["multiAssetsMargin"], "SetCollateralMode should request the collateral mode it is given")
+					if strings.Contains(r.reply, `"code":-`) {
+						w.WriteHeader(http.StatusBadRequest)
+					}
+					_, err := w.Write([]byte(r.reply))
+					assert.NoError(t, err, "Write should not error")
+				})
+				assert.NoError(t, ex.SetCollateralMode(t.Context(), asset.USDTMarginedFutures, tc.mode), "SetCollateralMode should not error")
+				assert.Equal(t, int32(1), requests.Load(), "SetCollateralMode should send one request")
+			})
+		}
+	}
+
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	assert.NoError(t, e.SetCollateralMode(t.Context(), asset.USDTMarginedFutures, collateral.MultiMode), "SetCollateralMode should not error")
+}
+
+func TestIsCollateralModeAlreadySet(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		err  error
+		exp  bool
+	}{
+		{name: "no error"},
+		{name: "collateral mode already set", err: &APIError{Code: -4171}, exp: true},
+		{name: "collateral mode already set with a bad status", err: fmt.Errorf("%w: %w", &APIError{Code: -4171}, common.AppendError(fmt.Errorf("Binance %w: 400 raw response", request.ErrBadStatus), request.ErrAuthRequestFailed)), exp: true},
+		{name: "collateral mode already set beside another failure", err: fmt.Errorf("%w: %w", &APIError{Code: -4171}, common.AppendError(fmt.Errorf("mock recording failure %w", errors.New("missing file")), request.ErrAuthRequestFailed))},
+		{name: "another refusal", err: &APIError{Code: -4167}},
+		{name: "margin type already set", err: &APIError{Code: -4046}},
+		{name: "not a Binance error", err: request.ErrBadStatus},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.exp, isCollateralModeAlreadySet(tc.err), "isCollateralModeAlreadySet should report whether Binance refused the change because the mode is already set")
+		})
+	}
 }
 
 func TestChangePositionMargin(t *testing.T) {
@@ -10727,6 +10823,14 @@ func TestSetMarginType(t *testing.T) {
 			reply:   `{"code":-1001,"msg":"Internal error; unable to process your request. Please try again."}`,
 			errCode: -1001,
 		},
+		{
+			name:    "coin-margined margin type change refused for another reason",
+			a:       asset.CoinMarginedFutures,
+			pair:    currency.NewPairWithDelimiter("BTCUSD", "PERP", currency.UnderscoreDelimiter),
+			path:    "/dapi/v1/marginType",
+			reply:   `{"code":-4048,"msg":"Margin type cannot be changed if there exists position."}`,
+			errCode: -4048,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -10739,7 +10843,50 @@ func TestSetMarginType(t *testing.T) {
 			var apiErr *APIError
 			require.ErrorAs(t, err, &apiErr, "SetMarginType must return a margin type change Binance refused for another reason")
 			assert.Equal(t, tc.errCode, apiErr.Code, "SetMarginType should return Binance's error")
+			assert.ErrorIs(t, err, request.ErrBadStatus, "SetMarginType should return the refusal's HTTP status error with it")
 		})
+	}
+
+	for _, tc := range []struct {
+		name       string
+		a          asset.Item
+		pair       currency.Pair
+		marginType margin.Type
+		path       string
+		symbol     string
+		exp        string
+	}{
+		{name: "usdt-margined isolated", a: asset.USDTMarginedFutures, pair: currency.NewBTCUSDT(), marginType: margin.Isolated, path: "/fapi/v1/marginType", symbol: "BTCUSDT", exp: "ISOLATED"},
+		{name: "usdt-margined cross", a: asset.USDTMarginedFutures, pair: currency.NewBTCUSDT(), marginType: margin.Multi, path: "/fapi/v1/marginType", symbol: "BTCUSDT", exp: "CROSSED"},
+		{name: "coin-margined isolated", a: asset.CoinMarginedFutures, pair: currency.NewPairWithDelimiter("BTCUSD", "PERP", currency.UnderscoreDelimiter), marginType: margin.Isolated, path: "/dapi/v1/marginType", symbol: "BTCUSD_PERP", exp: "ISOLATED"},
+		{name: "coin-margined cross", a: asset.CoinMarginedFutures, pair: currency.NewPairWithDelimiter("BTCUSD", "PERP", currency.UnderscoreDelimiter), marginType: margin.Multi, path: "/dapi/v1/marginType", symbol: "BTCUSD_PERP", exp: "CROSSED"},
+	} {
+		for _, r := range []struct {
+			name  string
+			reply string
+		}{
+			{name: "changed", reply: `{"code":200,"msg":"success"}`},
+			{name: "already set", reply: `{"code":-4046,"msg":"No need to change margin type."}`},
+		} {
+			t.Run("requests "+tc.name+", "+r.name, func(t *testing.T) {
+				t.Parallel()
+				var requests atomic.Int32
+				ex := newTradingTestExchange(t, func(w http.ResponseWriter, req *http.Request) {
+					requests.Add(1)
+					assert.Equal(t, http.MethodPost, req.Method, "SetMarginType should change the margin type with a POST")
+					assert.Equal(t, tc.path, req.URL.Path, "SetMarginType should request the product's margin type route")
+					assert.Equal(t, []string{tc.symbol}, req.URL.Query()["symbol"], "SetMarginType should request the pair's symbol")
+					assert.Equal(t, []string{tc.exp}, req.URL.Query()["marginType"], "SetMarginType should request the margin type it is given")
+					if strings.Contains(r.reply, `"code":-`) {
+						w.WriteHeader(http.StatusBadRequest)
+					}
+					_, err := w.Write([]byte(r.reply))
+					assert.NoError(t, err, "Write should not error")
+				})
+				assert.NoError(t, ex.SetMarginType(t.Context(), tc.a, tc.pair, tc.marginType), "SetMarginType should not error")
+				assert.Equal(t, int32(1), requests.Load(), "SetMarginType should send one request")
+			})
+		}
 	}
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
@@ -10755,6 +10902,28 @@ func TestSetMarginType(t *testing.T) {
 	} {
 		t.Run(tc.a.String()+" "+subtestName(tc.mt.String()), func(t *testing.T) {
 			assert.NoErrorf(t, e.SetMarginType(t.Context(), tc.a, assetToTradablePairMap[tc.a], tc.mt), "SetMarginType should not error for %s %s", tc.a, tc.mt)
+		})
+	}
+}
+
+func TestIsMarginTypeAlreadySet(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		err  error
+		exp  bool
+	}{
+		{name: "no error"},
+		{name: "margin type already set", err: &APIError{Code: -4046}, exp: true},
+		{name: "margin type already set with a bad status", err: fmt.Errorf("%w: %w", &APIError{Code: -4046}, common.AppendError(fmt.Errorf("Binance %w: 400 raw response", request.ErrBadStatus), request.ErrAuthRequestFailed)), exp: true},
+		{name: "margin type already set beside another failure", err: fmt.Errorf("%w: %w", &APIError{Code: -4046}, common.AppendError(fmt.Errorf("mock recording failure %w", errors.New("missing file")), request.ErrAuthRequestFailed))},
+		{name: "another refusal", err: &APIError{Code: -4048}},
+		{name: "collateral mode already set", err: &APIError{Code: -4171}},
+		{name: "not a Binance error", err: request.ErrBadStatus},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.exp, isMarginTypeAlreadySet(tc.err), "isMarginTypeAlreadySet should report whether Binance refused the change because the margin type is already set")
 		})
 	}
 }
@@ -11601,6 +11770,29 @@ func TestAlgoOrderStatus(t *testing.T) {
 	}
 	_, err := algoOrderStatus("PAUSED")
 	assert.ErrorIs(t, err, errUnknownOrderStatus, "algoOrderStatus should reject an unknown status")
+}
+
+func TestLiquidationOrderType(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name          string
+		clientOrderID string
+		orderType     order.Type
+		exp           order.Type
+	}{
+		{name: "liquidation", clientOrderID: "autoclose-1791300000000", orderType: order.Limit, exp: order.Liquidation},
+		{name: "auto-deleverage", clientOrderID: "adl_autoclose", orderType: order.Limit, exp: order.Liquidation},
+		{name: "settlement for delisting or delivery", clientOrderID: "settlement_autoclose-1791300000000", orderType: order.Limit, exp: order.Limit},
+		{name: "longer ID starting with the auto-deleverage ID", clientOrderID: "adl_autoclose-1", orderType: order.Limit, exp: order.Limit},
+		{name: "ID starting with the liquidation prefix without its hyphen", clientOrderID: "autocloseDesk", orderType: order.Limit, exp: order.Limit},
+		{name: "the account's own order", clientOrderID: "myOrder1", orderType: order.StopMarket, exp: order.StopMarket},
+		{name: "no client order ID", orderType: order.Market, exp: order.Market},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.exp, liquidationOrderType(tc.clientOrderID, tc.orderType), "liquidationOrderType should type only liquidation and auto-deleverage orders as liquidations")
+		})
+	}
 }
 
 func TestAlgoOrderDetail(t *testing.T) {
