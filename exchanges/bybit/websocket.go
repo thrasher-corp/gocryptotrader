@@ -46,8 +46,8 @@ const (
 	// limit so a rejected request costs at most ten topics a resend
 	subscriptionBatchSize = 10
 
-	// publicConnectionArgsLimit is the most args, or topics, Bybit lets one connection to the spot or futures public
-	// streams subscribe to from 26 Nov 2026; the option stream allows 2000
+	// publicConnectionArgsLimit is the most subscriptions GCT puts on one connection to the spot or futures public
+	// streams; Bybit limits a public connection's args to 21,000 characters, and an option connection's to 2000 args
 	publicConnectionArgsLimit = 100
 
 	subscribeOperation   = "subscribe"

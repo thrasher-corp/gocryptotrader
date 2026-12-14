@@ -1046,7 +1046,7 @@ func TestSpotOrderbookDepthFlush(t *testing.T) {
 	assert.Equal(t, []string{"orderbook.200.BTCUSDT"}, carried, "the stream should carry the held depth only")
 }
 
-// TestPublicConnectionArgsLimit checks through the websocket manager that spot topics beyond Bybit's per-connection args
+// TestPublicConnectionArgsLimit checks through the websocket manager that spot topics beyond the per-connection args
 // limit are spread over connections holding at most that many, when connecting and when flushing, while the option
 // topics, which are left uncapped so that option subscriptions sharing a topic are never split, stay on one connection
 func TestPublicConnectionArgsLimit(t *testing.T) {
@@ -1853,13 +1853,17 @@ func optionTickerBatches(batches int) (subs subscription.List, topics []string) 
 	return subs, topics
 }
 
-// sentRequests returns the operation and topics of each request sent on conn, in order
+// sentRequests returns the operation and topics of each request sent on conn, in order. No topic carries a comma, so
+// one that does would read as two once joined, and fails the test instead
 func sentRequests(t *testing.T, conn *FixtureConnection) []string {
 	t.Helper()
 	sent := make([]string, 0, len(conn.sent))
 	for _, req := range conn.sent {
 		r, ok := req.(*SubscriptionRequest)
 		require.True(t, ok, "the connection must send only SubscriptionRequests")
+		for _, topic := range r.Arguments {
+			require.NotContains(t, topic, ",", "each topic must be an argument of its own")
+		}
 		sent = append(sent, r.Operation+" "+strings.Join(r.Arguments, ","))
 	}
 	return sent

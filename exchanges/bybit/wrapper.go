@@ -2500,8 +2500,8 @@ func getContractLength(contractLength time.Duration) (futures.ContractType, erro
 // GetLatestFundingRates returns the latest funding rates of an asset's enabled perpetual contracts, or of the enabled
 // pair requested, leaving out dated futures, which have none
 func (e *Exchange) GetLatestFundingRates(ctx context.Context, r *fundingrate.LatestRateRequest) ([]fundingrate.LatestRateResponse, error) {
-	if r == nil {
-		return nil, fmt.Errorf("%w LatestRateRequest", common.ErrNilPointer)
+	if err := common.NilGuard(r); err != nil {
+		return nil, err
 	}
 	if r.IncludePredictedRate {
 		return nil, fmt.Errorf("%w IncludePredictedRate", common.ErrFunctionNotSupported)

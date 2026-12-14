@@ -1162,7 +1162,6 @@ func TestSetup(t *testing.T) {
 		}
 	})
 
-	// Bybit limits the topics of one spot or futures public connection, but not those of an option connection
 	t.Run("subscription caps", func(t *testing.T) {
 		t.Parallel()
 		ex := new(Exchange)
@@ -1188,7 +1187,7 @@ func TestSetup(t *testing.T) {
 			websocketTrade:                         {OutboundTradeConnection: 0},
 			websocketPrivate:                       {InboundPrivateConnection: 0},
 		}
-		assert.Equal(t, exp, caps, "Setup should cap the spot and futures public connections at Bybit's args limit and leave the others uncapped")
+		assert.Equal(t, exp, caps, "Setup should cap the spot and futures public connections at the args limit and leave the others uncapped")
 	})
 
 	// The streams without an endpoint of their own follow the configured spot stream to testnet or another host, but
@@ -5455,9 +5454,9 @@ func TestGetOrderHistory(t *testing.T) {
 	assert.GreaterOrEqual(t, excludedStart, requested.Add(-24*time.Hour).UnixMilli(), "GetOrderHistory should request by status no further back than 24 hours")
 	assert.LessOrEqual(t, excludedStart, answered.Add(-24*time.Hour).UnixMilli(), "GetOrderHistory should request by status from 24 hours before it was asked")
 	mu.Unlock()
-	// recorded returns the queries a USDT margined listing of the range sends, each answered with no orders. A request
-	// past limit is refused, so a listing that keeps asking fails rather than waits
-	recorded := func(t *testing.T, start, end time.Time, limit int) []url.Values {
+	// recorded returns the queries a USDT margined listing of the range, and of the pairs given, sends, each answered with
+	// no orders. A request past limit is refused, so a listing that keeps asking fails rather than waits
+	recorded := func(t *testing.T, start, end time.Time, limit int, pairs ...currency.Pair) []url.Values {
 		t.Helper()
 		var mu sync.Mutex
 		var queries []url.Values
@@ -5474,7 +5473,7 @@ func TestGetOrderHistory(t *testing.T) {
 			assert.NoError(t, err, "writing the reply should not error")
 		})
 		require.NoError(t, ex.DisableRateLimiter(), "DisableRateLimiter must not error")
-		req := &order.MultiOrderRequest{AssetType: asset.USDTMarginedFutures, Side: order.AnySide, Type: order.AnyType, StartTime: start, EndTime: end}
+		req := &order.MultiOrderRequest{AssetType: asset.USDTMarginedFutures, Side: order.AnySide, Type: order.AnyType, StartTime: start, EndTime: end, Pairs: pairs}
 		got, err := ex.GetOrderHistory(t.Context(), req)
 		require.NoError(t, err, "GetOrderHistory must not error")
 		assert.Empty(t, got, "GetOrderHistory should return no orders from empty pages")
@@ -5511,6 +5510,29 @@ func TestGetOrderHistory(t *testing.T) {
 		assert.Equal(t, "Cancelled,Rejected,Deactivated", queries[1].Get("orderStatus"), "GetOrderHistory should request the past 24 hours by status")
 		assert.Equal(t, strconv.FormatInt(start.UnixMilli(), 10), queries[1].Get("startTime"), "GetOrderHistory should request by status from the range's start, within the past 24 hours")
 	})
+	// cmd/exchange_wrapper_issues gives pairs a lower case quote and a delimiter of its own, which no symbol carries
+	disrupted := currency.NewPairWithDelimiter("BTC", "usdt", "-TEST-DELIM-")
+	for _, tc := range []struct {
+		name     string
+		start    time.Time
+		end      time.Time
+		requests int
+	}{
+		{name: "one pair from a start time alone", start: time.Now().Add(-3 * time.Hour), requests: 2},
+		{name: "one pair up to an end time alone", end: time.Now().Add(-time.Hour), requests: 2},
+		{name: "one pair across two weekly windows", start: time.Now().Add(-orderHistoryWindow - 3*time.Hour), end: time.Now().Add(-time.Hour), requests: 3},
+		{name: "one pair before the past day", start: time.Now().Add(-74 * time.Hour), end: time.Now().Add(-50 * time.Hour), requests: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			queries := recorded(t, tc.start, tc.end, tc.requests, disrupted)
+			require.Lenf(t, queries, tc.requests, "GetOrderHistory must make %d requests", tc.requests)
+			for i, q := range queries {
+				assert.Equalf(t, "BTCUSDT", q.Get("symbol"), "GetOrderHistory should name the pair's symbol on request %d", i)
+				assert.Emptyf(t, q.Get("settleCoin"), "GetOrderHistory should name no settle coin beside the symbol on request %d", i)
+			}
+		})
+	}
 
 	// listing returns an order of 0.1 of the symbol at 100 as Bybit lists it in the order history, created two hours ago,
 	// with the quantities executed and left open, and last updated at the given time
@@ -5551,12 +5573,40 @@ func TestGetOrderHistory(t *testing.T) {
 			{name: "one pair", req: &order.MultiOrderRequest{AssetType: asset.USDTMarginedFutures, Side: order.AnySide, Type: order.AnyType, Pairs: currency.Pairs{currency.NewBTCUSDT()}}, query: url.Values{"category": {"linear"}, "symbol": {"BTCUSDT"}, "limit": {"50"}}, ids: every, byStatus: 3},
 			// A pair given the other way round names its own symbol, as it may be a market Bybit no longer lists
 			{name: "one pair given the other way round", req: &order.MultiOrderRequest{AssetType: asset.USDTMarginedFutures, Side: order.AnySide, Type: order.AnyType, Pairs: currency.Pairs{currency.NewPair(currency.USDT, currency.BTC)}}, query: url.Values{"category": {"linear"}, "symbol": {"USDTBTC"}, "limit": {"50"}}, ids: every, byStatus: 3},
+			{name: "one pair in lower case with a delimiter", req: &order.MultiOrderRequest{AssetType: asset.USDTMarginedFutures, Side: order.AnySide, Type: order.AnyType, Pairs: currency.Pairs{currency.NewBTCUSDT().Format(currency.PairFormat{Delimiter: currency.UnderscoreDelimiter})}}, query: url.Values{"category": {"linear"}, "symbol": {"BTCUSDT"}, "limit": {"50"}}, ids: every, byStatus: 3},
 			{name: "two pairs", req: &order.MultiOrderRequest{AssetType: asset.USDTMarginedFutures, Side: order.AnySide, Type: order.AnyType, Pairs: currency.Pairs{currency.NewBTCUSDT(), currency.NewPair(currency.ETH, currency.USDT)}}, query: listingQuery, ids: every, byStatus: 3},
 			{name: "the empty pair, which asks for every pair", req: &order.MultiOrderRequest{AssetType: asset.USDTMarginedFutures, Side: order.AnySide, Type: order.AnyType, Pairs: currency.Pairs{currency.EMPTYPAIR}}, query: listingQuery, ids: every, byStatus: 3},
+			// The filter keeps the orders of a pair given the other way round, which its own symbol would leave unlisted, so
+			// a pair beside the empty pair names no symbol
+			{name: "one pair and the empty pair", req: &order.MultiOrderRequest{AssetType: asset.USDTMarginedFutures, Side: order.AnySide, Type: order.AnyType, Pairs: currency.Pairs{currency.NewBTCUSDT(), currency.EMPTYPAIR}}, query: listingQuery, ids: every, byStatus: 3},
+			{name: "the empty pair and one pair", req: &order.MultiOrderRequest{AssetType: asset.USDTMarginedFutures, Side: order.AnySide, Type: order.AnyType, Pairs: currency.Pairs{currency.EMPTYPAIR, currency.NewBTCUSDT()}}, query: listingQuery, ids: every, byStatus: 3},
+			{name: "one pair given the other way round and the empty pair", req: &order.MultiOrderRequest{AssetType: asset.USDTMarginedFutures, Side: order.AnySide, Type: order.AnyType, Pairs: currency.Pairs{currency.NewPair(currency.USDT, currency.BTC), currency.EMPTYPAIR}}, query: listingQuery, ids: every, byStatus: 3},
+			{name: "the empty pair and one pair given the other way round", req: &order.MultiOrderRequest{AssetType: asset.USDTMarginedFutures, Side: order.AnySide, Type: order.AnyType, Pairs: currency.Pairs{currency.EMPTYPAIR, currency.NewPair(currency.USDT, currency.BTC)}}, query: listingQuery, ids: every, byStatus: 3},
 			{
 				name:     "range within the past day for one order ID",
 				req:      &order.MultiOrderRequest{AssetType: asset.USDTMarginedFutures, Side: order.AnySide, Type: order.AnyType, StartTime: from, EndTime: to, FromOrderID: "moving"},
 				query:    url.Values{"category": {"linear"}, "settleCoin": {"USDT"}, "orderId": {"moving"}, "startTime": {strconv.FormatInt(from.UnixMilli(), 10)}, "endTime": {strconv.FormatInt(to.UnixMilli(), 10)}, "limit": {"50"}},
+				ids:      []string{"moving"},
+				byStatus: 2,
+			},
+			{
+				name:     "one pair with a lower case quote and a long delimiter within a range in the past day",
+				req:      &order.MultiOrderRequest{AssetType: asset.USDTMarginedFutures, Side: order.AnySide, Type: order.AnyType, Pairs: currency.Pairs{disrupted}, StartTime: from, EndTime: to},
+				query:    url.Values{"category": {"linear"}, "symbol": {"BTCUSDT"}, "startTime": {strconv.FormatInt(from.UnixMilli(), 10)}, "endTime": {strconv.FormatInt(to.UnixMilli(), 10)}, "limit": {"50"}},
+				ids:      every,
+				byStatus: 3,
+			},
+			{
+				name:     "one pair with a lower case quote and a long delimiter for one order ID",
+				req:      &order.MultiOrderRequest{AssetType: asset.USDTMarginedFutures, Side: order.AnySide, Type: order.AnyType, Pairs: currency.Pairs{disrupted}, FromOrderID: "moving"},
+				query:    url.Values{"category": {"linear"}, "symbol": {"BTCUSDT"}, "orderId": {"moving"}, "limit": {"50"}},
+				ids:      []string{"moving"},
+				byStatus: 2,
+			},
+			{
+				name:     "one pair with a lower case quote and a long delimiter within a range in the past day for one order ID",
+				req:      &order.MultiOrderRequest{AssetType: asset.USDTMarginedFutures, Side: order.AnySide, Type: order.AnyType, Pairs: currency.Pairs{disrupted}, StartTime: from, EndTime: to, FromOrderID: "moving"},
+				query:    url.Values{"category": {"linear"}, "symbol": {"BTCUSDT"}, "orderId": {"moving"}, "startTime": {strconv.FormatInt(from.UnixMilli(), 10)}, "endTime": {strconv.FormatInt(to.UnixMilli(), 10)}, "limit": {"50"}},
 				ids:      []string{"moving"},
 				byStatus: 2,
 			},
@@ -5694,15 +5744,41 @@ func TestGetOrderHistory(t *testing.T) {
 		// A refusal fails the listing, though the orders listed without a status have been fetched. The orders are of the
 		// pair the request names, so each asset's would otherwise be returned
 		for _, p := range []struct {
-			asset  asset.Item
-			pair   currency.Pair
-			symbol string
+			asset   asset.Item
+			pair    currency.Pair
+			symbol  string
+			variant string
 		}{
 			{asset: asset.Spot, pair: currency.NewBTCUSDT(), symbol: "BTCUSDT"},
 			{asset: asset.USDTMarginedFutures, pair: currency.NewBTCUSDT(), symbol: "BTCUSDT"},
 			{asset: asset.USDCMarginedFutures, pair: currency.NewPair(currency.BTC, currency.PERP), symbol: "BTCPERP"},
 			{asset: asset.CoinMarginedFutures, pair: currency.NewBTCUSD(), symbol: "BTCUSD"},
 			{asset: asset.Options, pair: currency.NewPairWithDelimiter("BTC", "16OCT26-70000-C", currency.DashDelimiter), symbol: "BTC-16OCT26-70000-C"},
+			{asset: asset.USDCMarginedFutures, pair: currency.NewPair(currency.BTC, currency.NewCode("16OCT26")), symbol: "BTC-16OCT26", variant: " dated"},
+			{asset: asset.Options, pair: currency.NewPairWithDelimiter("btc", "16oct26-70000-c", currency.UnderscoreDelimiter), symbol: "BTC-16OCT26-70000-C", variant: " lower case with an underscore"},
+			{asset: asset.USDTMarginedFutures, pair: currency.NewBTCUSDT().Format(currency.PairFormat{Uppercase: true, Delimiter: currency.DashDelimiter}), symbol: "BTCUSDT", variant: " with a dash"},
+			{asset: asset.Spot, pair: currency.NewBTCUSDT().Format(currency.PairFormat{Delimiter: currency.UnderscoreDelimiter}), symbol: "BTCUSDT", variant: " lower case with an underscore"},
+			{asset: asset.USDTMarginedFutures, pair: currency.NewPairWithDelimiter("BTC", "USDT-16OCT26", currency.UnderscoreDelimiter), symbol: "BTCUSDT-16OCT26", variant: " dated with an underscore"},
+			{asset: asset.USDCMarginedFutures, pair: currency.NewPair(currency.BTC, currency.PERP).Lower(), symbol: "BTCPERP", variant: " lower case"},
+			{asset: asset.CoinMarginedFutures, pair: currency.NewBTCUSD().Lower(), symbol: "BTCUSD", variant: " lower case"},
+			{asset: asset.USDCMarginedFutures, pair: currency.NewPair(currency.BTC, currency.PERP).Format(currency.PairFormat{Uppercase: true, Delimiter: currency.DashDelimiter}), symbol: "BTCPERP", variant: " with a dash"},
+			{asset: asset.CoinMarginedFutures, pair: currency.NewBTCUSD().Format(currency.PairFormat{Uppercase: true, Delimiter: currency.UnderscoreDelimiter}), symbol: "BTCUSD", variant: " with an underscore"},
+			{asset: asset.Spot, pair: currency.NewPairWithDelimiter("BTC", "usdt", "-TEST-DELIM-"), symbol: "BTCUSDT", variant: " with a lower case quote and a long delimiter"},
+			{asset: asset.USDTMarginedFutures, pair: currency.NewPairWithDelimiter("BTC", "USDT-16OCT26", currency.DashDelimiter), symbol: "BTCUSDT-16OCT26", variant: " dated with a dash"},
+			{asset: asset.Options, pair: currency.NewPairWithDelimiter("BTC", "16OCT26-70000-C-USDT", currency.DashDelimiter), symbol: "BTC-16OCT26-70000-C-USDT", variant: " settled in USDT"},
+			{asset: asset.Options, pair: currency.NewPair(currency.BTC, currency.NewCode("16OCT26-70000-C")), symbol: "BTC-16OCT26-70000-C", variant: " without a delimiter"},
+			{asset: asset.USDTMarginedFutures, pair: currency.NewPairWithDelimiter("BTC", "usdt-16oct26", "-TEST-DELIM-"), symbol: "BTCUSDT-16OCT26", variant: " dated with a lower case quote and a long delimiter"},
+			{asset: asset.USDCMarginedFutures, pair: currency.NewPairWithDelimiter("BTC", "perp", "-TEST-DELIM-"), symbol: "BTCPERP", variant: " with a lower case quote and a long delimiter"},
+			{asset: asset.USDCMarginedFutures, pair: currency.NewPairWithDelimiter("BTC", "16oct26", "-TEST-DELIM-"), symbol: "BTC-16OCT26", variant: " dated with a lower case quote and a long delimiter"},
+			{asset: asset.CoinMarginedFutures, pair: currency.NewPairWithDelimiter("BTC", "usdu26", "-TEST-DELIM-"), symbol: "BTCUSDU26", variant: " dated with a lower case quote and a long delimiter"},
+			{asset: asset.Options, pair: currency.NewPairWithDelimiter("BTC", "16oct26-70000-c", "-TEST-DELIM-"), symbol: "BTC-16OCT26-70000-C", variant: " with a lower case quote and a long delimiter"},
+			{asset: asset.Options, pair: currency.NewPairWithDelimiter("BTC", "16oct26-70000-c-usdt", "-TEST-DELIM-"), symbol: "BTC-16OCT26-70000-C-USDT", variant: " settled in USDT with a lower case quote and a long delimiter"},
+			{asset: asset.USDTMarginedFutures, pair: disrupted, symbol: "BTCUSDT", variant: " with a lower case quote and a long delimiter"},
+			{asset: asset.CoinMarginedFutures, pair: currency.NewPairWithDelimiter("BTC", "usd", "-TEST-DELIM-"), symbol: "BTCUSD", variant: " with a lower case quote and a long delimiter"},
+			{asset: asset.USDCMarginedFutures, pair: currency.NewPairWithDelimiter("btc", "16oct26", currency.DashDelimiter), symbol: "BTC-16OCT26", variant: " dated in lower case with a dash"},
+			{asset: asset.USDTMarginedFutures, pair: currency.NewPairWithDelimiter("10000LADYS", "USDT", currency.UnderscoreDelimiter), symbol: "10000LADYSUSDT", variant: " with a number in its base"},
+			{asset: asset.USDTMarginedFutures, pair: currency.NewPairWithDelimiter("BTC", "USDT-6NOV26", currency.UnderscoreDelimiter), symbol: "BTCUSDT-6NOV26", variant: " dated on a single-digit day with an underscore"},
+			{asset: asset.Options, pair: currency.NewPairWithDelimiter("btc", "9oct26-80500-p-usdt", currency.UnderscoreDelimiter), symbol: "BTC-9OCT26-80500-P-USDT", variant: " expiring on a single-digit day in lower case with an underscore"},
 		} {
 			for _, tc := range []struct {
 				name     string
@@ -5712,7 +5788,7 @@ func TestGetOrderHistory(t *testing.T) {
 				{name: "first page", byStatus: 1},
 				{name: "later page", later: true, byStatus: 2},
 			} {
-				t.Run(p.asset.String()+" "+tc.name, func(t *testing.T) {
+				t.Run(p.asset.String()+p.variant+" "+tc.name, func(t *testing.T) {
 					t.Parallel()
 					var mu sync.Mutex
 					var plain, byStatus, unexpected int
@@ -5720,6 +5796,7 @@ func TestGetOrderHistory(t *testing.T) {
 					category := getCategoryName(p.asset)
 					refused := newTransportTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
 						query := r.URL.Query()
+						assert.Equal(t, p.symbol, query.Get("symbol"), "GetOrderHistory should request the pair's exchange symbol")
 						status, page := query.Get("orderStatus"), query.Get("cursor")
 						reply := refusal()
 						mu.Lock()

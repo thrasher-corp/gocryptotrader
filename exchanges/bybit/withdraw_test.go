@@ -573,6 +573,46 @@ func TestTravelRuleQuestionnaireEncode(t *testing.T) {
 			exp:  `{"sameEconomicGroup":"yes","transactionPurposeCategory":"ownAccountTransfer"}`,
 		},
 		{
+			name: "Brazil internal transfer of 50,000 USD or more with its purpose detail",
+			q:    &TravelRuleQuestionnaire{SameEconomicGroup: new(false), TransactionPurposeCategory: "familyTransfers", TransactionPurposeDetail: "familyAid"},
+			exp:  `{"sameEconomicGroup":"no","transactionPurposeCategory":"familyTransfers","transactionPurposeDetail":"familyAid"}`,
+		},
+		{
+			name: "Brazil internal transfer for another purpose with its text",
+			q:    &TravelRuleQuestionnaire{SameEconomicGroup: new(false), TransactionPurposeCategory: "other", TransactionPurposeText: "Repayment of a family loan"},
+			exp:  `{"sameEconomicGroup":"no","transactionPurposeCategory":"other","transactionPurposeText":"Repayment of a family loan"}`,
+		},
+		{
+			name: "Brazil internal transfer within an economic group of 50,000 USD or more with its purpose detail",
+			q:    &TravelRuleQuestionnaire{SameEconomicGroup: new(true), TransactionPurposeCategory: "servicesOrSalary", TransactionPurposeDetail: "technologySoftware"},
+			exp:  `{"sameEconomicGroup":"yes","transactionPurposeCategory":"servicesOrSalary","transactionPurposeDetail":"technologySoftware"}`,
+		},
+		{
+			name: "Brazil internal transfer within an economic group for another purpose with 15 characters of text",
+			q:    &TravelRuleQuestionnaire{SameEconomicGroup: new(true), TransactionPurposeCategory: "other", TransactionPurposeText: "Loan repayments"},
+			exp:  `{"sameEconomicGroup":"yes","transactionPurposeCategory":"other","transactionPurposeText":"Loan repayments"}`,
+		},
+		{
+			name: "Brazil internal transfer of 50,000 USD or more for an investment with its purpose detail",
+			q:    &TravelRuleQuestionnaire{SameEconomicGroup: new(false), TransactionPurposeCategory: "investmentOrProperty", TransactionPurposeDetail: "stocks"},
+			exp:  `{"sameEconomicGroup":"no","transactionPurposeCategory":"investmentOrProperty","transactionPurposeDetail":"stocks"}`,
+		},
+		{
+			name: "Brazil internal transfer within an economic group of 50,000 USD or more for family with its purpose detail",
+			q:    &TravelRuleQuestionnaire{SameEconomicGroup: new(true), TransactionPurposeCategory: "familyTransfers", TransactionPurposeDetail: "familyAid"},
+			exp:  `{"sameEconomicGroup":"yes","transactionPurposeCategory":"familyTransfers","transactionPurposeDetail":"familyAid"}`,
+		},
+		{
+			name: "Brazil internal transfer of 50,000 USD or more for services with its purpose detail",
+			q:    &TravelRuleQuestionnaire{SameEconomicGroup: new(false), TransactionPurposeCategory: "servicesOrSalary", TransactionPurposeDetail: "technologySoftware"},
+			exp:  `{"sameEconomicGroup":"no","transactionPurposeCategory":"servicesOrSalary","transactionPurposeDetail":"technologySoftware"}`,
+		},
+		{
+			name: "Brazil internal transfer within an economic group of 50,000 USD or more for an investment with its purpose detail",
+			q:    &TravelRuleQuestionnaire{SameEconomicGroup: new(true), TransactionPurposeCategory: "investmentOrProperty", TransactionPurposeDetail: "stocks"},
+			exp:  `{"sameEconomicGroup":"yes","transactionPurposeCategory":"investmentOrProperty","transactionPurposeDetail":"stocks"}`,
+		},
+		{
 			name: "Brazil internal transfer with a zero expiry date in another location",
 			q: &TravelRuleQuestionnaire{
 				SameEconomicGroup:          new(false),
