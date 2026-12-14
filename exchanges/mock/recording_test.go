@@ -577,7 +577,30 @@ func TestCheckResponsePayload(t *testing.T) {
 }
 
 func TestGetExcludedItems(t *testing.T) {
-	t.Parallel()
+	// Serial, so that no other test loads the list between the reset and the first call
+	t.Run("first call returns the loaded list", func(t *testing.T) {
+		m.Lock()
+		saved, wasSet := excludedList, set
+		excludedList, set = Exclusion{}, false
+		m.Unlock()
+		t.Cleanup(func() {
+			m.Lock()
+			excludedList, set = saved, wasSet
+			m.Unlock()
+		})
+		data, err := os.ReadFile(exclusionFile)
+		require.NoError(t, err, "exclusion file must be readable")
+		var expected Exclusion
+		require.NoError(t, json.Unmarshal(data, &expected), "exclusion file must decode")
+
+		first, err := getExcludedItems()
+		require.NoError(t, err, "getExcludedItems must not error when loading the list")
+		assert.Equal(t, expected, first, "first call should return the list in the exclusion file")
+		cached, err := getExcludedItems()
+		require.NoError(t, err, "getExcludedItems must not error once the list is loaded")
+		assert.Equal(t, expected, cached, "later calls should return the list in the exclusion file")
+	})
+
 	exclusionList, err := getExcludedItems()
 	require.NoError(t, err, "getExcludedItems must not error")
 	assert.NotEmpty(t, exclusionList.Headers, "Headers should not be empty")
@@ -677,7 +700,7 @@ func TestFilterJSONValue(t *testing.T) {
 		require.NoError(t, err, "Unmarshal must not error")
 
 		vals, err := filterJSONValue(input, &exclusionList, 4, false)
-		assert.NoError(t, err, "filterJSONValue should not error")
+		require.NoError(t, err, "filterJSONValue must not error")
 
 		payload, err := json.Marshal(vals)
 		require.NoError(t, err, "Marshal must not error")
@@ -686,13 +709,14 @@ func TestFilterJSONValue(t *testing.T) {
 		err = json.Unmarshal(payload, &newStruct)
 		require.NoError(t, err, "Unmarshal must not error")
 
-		assert.Len(t, newStruct, 4)
+		require.Len(t, newStruct, 4, "filterJSONValue must cut the list to the slice limit")
 		assert.Empty(t, newStruct[0].StructVal.BadVal, "StructVal.BadVal should be wiped")
 		assert.Empty(t, newStruct[0].StructVal.BadVal2, "StructVal.BadVal2 should be wiped")
 		assert.Empty(t, newStruct[0].StructVal.OtherData.BadVal, "BadVal should be removed")
 		assert.Empty(t, newStruct[0].StructVal.OtherData.BadVal2, "BadVal2 should be removed")
-		assert.Len(t, newStruct[0].MixedSlice[0], 4)
-		assert.Len(t, newStruct[0].MixedSlice[1], 7)
+		require.Len(t, newStruct[0].MixedSlice, 3, "filterJSONValue must keep each entry of the mixed list")
+		assert.Len(t, newStruct[0].MixedSlice[0], 4, "the list of objects in the mixed list should be cut to the slice limit")
+		assert.Len(t, newStruct[0].MixedSlice[1], 7, "the list of scalars in the mixed list should keep each entry")
 	})
 
 	t.Run("JSON in strings held in a list", func(t *testing.T) {
@@ -1506,9 +1530,10 @@ func TestHTTPRecord(t *testing.T) {
 			assert.Equalf(t, map[string][]string(tc.wantHeader), entries[0].Headers, "the headers of %s should be recorded without credentials", tc.name)
 		}
 
-		serverURL, client, err := NewVCRServer(filePath)
+		server, err := NewVCRServer(filePath)
 		require.NoError(t, err, "NewVCRServer must not error")
-		t.Cleanup(client.CloseIdleConnections)
+		t.Cleanup(server.Close)
+		client, serverURL := server.Client(), server.URL
 		for _, tc := range tcs {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
@@ -1565,9 +1590,10 @@ func TestHTTPRecord(t *testing.T) {
 			`{"label":"desk","settings":"{\"passphrase\":\"redacted\",\"perm\":\"trade\"}"}`,
 		}, []string{entries[0].BodyParams, entries[1].BodyParams}, "a request whose credentials already read redacted should be recorded as sent and another request should keep its own entry")
 
-		serverURL, client, err := NewVCRServer(filePath)
+		server, err := NewVCRServer(filePath)
 		require.NoError(t, err, "NewVCRServer must not error")
-		t.Cleanup(client.CloseIdleConnections)
+		t.Cleanup(server.Close)
+		client, serverURL := server.Client(), server.URL
 		for _, tc := range []struct {
 			name string
 			body string
@@ -1866,9 +1892,10 @@ func TestHTTPRecord(t *testing.T) {
 		require.ErrorIs(t, err, errInvalidJSONDocument, "HTTPRecord must refuse a header payload holding a number beyond the float64 range")
 		require.NoError(t, record(arrayPath, jsonHeader(), `[7]`, `{"id":7}`), "HTTPRecord must record an array beside a recorded array holding a number beyond the float64 range")
 
-		serverURL, client, err := NewVCRServer(filePath)
+		server, err := NewVCRServer(filePath)
 		require.NoError(t, err, "NewVCRServer must not error")
-		t.Cleanup(client.CloseIdleConnections)
+		t.Cleanup(server.Close)
+		client, serverURL := server.Client(), server.URL
 		for _, tc := range []struct {
 			name   string
 			path   string

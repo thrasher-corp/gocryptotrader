@@ -478,7 +478,6 @@ func filterJSONValue(data any, excluded *Exclusion, limit int, matching bool) (a
 	return contextValue, nil
 }
 
-// isExcluded cross references the key with the excluded variables
 func isExcluded(key string, excludedVars []string) bool {
 	for i := range excludedVars {
 		if strings.EqualFold(key, excludedVars[i]) {
