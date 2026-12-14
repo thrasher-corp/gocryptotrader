@@ -1192,6 +1192,49 @@ func TestCreateConnectAndSubscribe(t *testing.T) {
 	ws.connections = nil
 	resetManagerForNextConnectAttempt(t, mgr)
 
+	subscriptionsNotRequired := func(t *testing.T) (*Manager, *websocket, *atomic.Int32) {
+		t.Helper()
+		wsURL, dialer, _ := newConnectionCountingServer(t)
+		m := NewManager()
+		m.SetCanUseAuthenticatedEndpoints(true)
+		var dials atomic.Int32
+		ws := &websocket{subscriptions: subscription.NewStore(), setup: &ConnectionSetup{
+			URL:     wsURL,
+			Handler: func(context.Context, Connection, []byte) error { return nil },
+			Connector: func(ctx context.Context, conn Connection) error {
+				dials.Add(1)
+				return conn.Dial(ctx, dialer, nil, nil)
+			},
+			Authenticate:             func(context.Context, Connection) error { return nil },
+			SubscriptionsNotRequired: true,
+		}}
+		return m, ws, &dials
+	}
+
+	t.Run("subscriptions not required without a subscriber refuses subscriptions", func(t *testing.T) {
+		t.Parallel()
+		m, ws, dials := subscriptionsNotRequired(t)
+		err := m.createConnectAndSubscribe(t.Context(), ws, subscription.List{{Channel: "one"}, {Channel: "two"}})
+		require.ErrorIs(t, err, common.ErrFatal, "subscriptions not required must error when subscriptions are provided")
+		require.ErrorIs(t, err, ErrSubscriptionFailure, "subscriptions not required must error when subscriptions are provided")
+		require.ErrorIs(t, err, errWebsocketSubscriberUnset, "subscriptions not required must report the missing subscriber when subscriptions are provided")
+		assert.Zero(t, dials.Load(), "subscriptions not required should refuse subscriptions without a subscriber before dialling")
+		assert.Empty(t, ws.connections, "subscriptions not required should leave no connection tracked by websocket after refusing subscriptions")
+		assert.Empty(t, m.connections, "subscriptions not required should leave no connection tracked by manager after refusing subscriptions")
+	})
+
+	t.Run("subscriptions not required without a subscriber connects without subscriptions", func(t *testing.T) {
+		t.Parallel()
+		m, ws, _ := subscriptionsNotRequired(t)
+		err := m.createConnectAndSubscribe(t.Context(), ws, nil)
+		require.NoError(t, err, "subscriptions not required with no subscriptions must not error")
+		require.Len(t, ws.connections, 1, "connection must be tracked by websocket")
+		require.Len(t, m.connections, 1, "websocket connection association must be tracked by manager")
+		require.Same(t, ws, m.connections[ws.connections[0]], "manager connections map must track the websocket owner")
+		require.NoError(t, ws.connections[0].Shutdown(), "Shutdown must not error")
+		resetManagerForNextConnectAttempt(t, m)
+	})
+
 	t.Run("connection subscription limit overrides manager limit", func(t *testing.T) {
 		t.Parallel()
 		m := NewManager()
@@ -1209,6 +1252,18 @@ func TestCreateConnectAndSubscribe(t *testing.T) {
 		err = m.createConnectAndSubscribe(t.Context(), ws, subscription.List{{Channel: "one"}, {Channel: "two"}})
 		require.ErrorIs(t, err, common.ErrFatal, "must return fatal error when exceeding the connection limit")
 		assert.ErrorIs(t, err, errSubscriptionsExceedsLimit, "should enforce the connection limit when the manager has none")
+	})
+
+	t.Run("connection subscription limit without a subscriber", func(t *testing.T) {
+		t.Parallel()
+		m := NewManager()
+		ws := &websocket{subscriptions: subscription.NewStore(), setup: &ConnectionSetup{
+			MaxSubscriptions: 1,
+			Connector:        func(context.Context, Connection) error { return errConnectionFault },
+		}}
+		err := m.createConnectAndSubscribe(t.Context(), ws, subscription.List{{Channel: "one"}, {Channel: "two"}})
+		require.ErrorIs(t, err, common.ErrFatal, "must return fatal error when exceeding the connection limit without a subscriber")
+		assert.ErrorIs(t, err, errSubscriptionsExceedsLimit, "should enforce the connection limit when the manager has none and the setup has no subscriber")
 	})
 
 	t.Run("connection subscription limit below manager limit", func(t *testing.T) {
@@ -1491,24 +1546,36 @@ func TestCreateConnectAndSubscribeClosesUntrackedConnection(t *testing.T) {
 		assert.Eventually(t, func() bool { return openConnections.Load() == 0 }, 5*time.Second, 10*time.Millisecond, "server should see the socket closed")
 	})
 
-	t.Run("dialled connection no longer connected", func(t *testing.T) {
-		t.Parallel()
-		ws, openConnections := newWebsocket(t, func(ctx context.Context, conn Connection, dialer *gws.Dialer) error {
-			require.NoError(t, conn.Dial(ctx, dialer, nil, nil), "Dial must not error")
-			c, ok := conn.(*connection)
-			require.True(t, ok, "connection must be a *connection")
-			c.setConnectedStatus(false) // As if a read error was seen before the connector returned
-			return nil
-		})
-		var disconnected []Connection
-		ws.setup.OnDisconnect = func(_ context.Context, conn Connection) { disconnected = append(disconnected, conn) }
+	for _, tc := range []struct {
+		name string
+		hook bool
+	}{
+		{name: "dialled connection no longer connected", hook: true},
+		{name: "dialled connection no longer connected without a disconnect hook"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ws, openConnections := newWebsocket(t, func(ctx context.Context, conn Connection, dialer *gws.Dialer) error {
+				require.NoError(t, conn.Dial(ctx, dialer, nil, nil), "Dial must not error")
+				c, ok := conn.(*connection)
+				require.True(t, ok, "connection must be a *connection")
+				c.setConnectedStatus(false) // As if a read error was seen before the connector returned
+				return nil
+			})
+			var disconnected []Connection
+			if tc.hook {
+				ws.setup.OnDisconnect = func(_ context.Context, conn Connection) { disconnected = append(disconnected, conn) }
+			}
 
-		err := NewManager().createConnectAndSubscribe(t.Context(), ws, nil)
-		assert.Len(t, disconnected, 1, "createConnectAndSubscribe should call the disconnect hook of a connection its connector dialled when no reader will start")
-		require.ErrorIs(t, err, common.ErrFatal, "createConnectAndSubscribe must return a fatal error")
-		assert.ErrorIs(t, err, ErrNotConnected, "createConnectAndSubscribe should return ErrNotConnected")
-		assert.Eventually(t, func() bool { return openConnections.Load() == 0 }, 5*time.Second, 10*time.Millisecond, "server should see the socket closed")
-	})
+			err := NewManager().createConnectAndSubscribe(t.Context(), ws, nil)
+			if tc.hook {
+				assert.Len(t, disconnected, 1, "createConnectAndSubscribe should call the disconnect hook of a connection its connector dialled when no reader will start")
+			}
+			require.ErrorIs(t, err, common.ErrFatal, "createConnectAndSubscribe must return a fatal error")
+			assert.ErrorIs(t, err, ErrNotConnected, "createConnectAndSubscribe should return ErrNotConnected")
+			assert.Eventually(t, func() bool { return openConnections.Load() == 0 }, 5*time.Second, 10*time.Millisecond, "server should see the socket closed")
+		})
+	}
 }
 
 func TestConnectStartsTrafficMonitorOnceConnected(t *testing.T) {
@@ -1834,27 +1901,36 @@ func TestSetSubscriptionsNotRequired(t *testing.T) {
 	require.NoError(t, err, "GenerateSubs must not error after subscriptions are disabled")
 	assert.Empty(t, subs, "GenerateSubs should return no subscriptions after subscriptions are disabled")
 
-	multiConn := NewManager()
-	multiConn.useMultiConnectionManagement = true
 	generate := func(context.Context) (subscription.List, error) { return subscription.List{{Channel: "multi"}}, nil }
-	multiConn.connectionManager = []*websocket{
-		{setup: nil},
-		{setup: &ConnectionSetup{GenerateSubscriptions: generate}},
-		{setup: &ConnectionSetup{SubscriptionsNotRequired: true, GenerateSubscriptions: generate}},
-	}
+	for _, tc := range []struct {
+		name   string
+		setups []*ConnectionSetup
+	}{
+		{name: "setups without generators", setups: []*ConnectionSetup{nil, {}, {SubscriptionsNotRequired: true}}},
+		{name: "setups with generators", setups: []*ConnectionSetup{nil, {GenerateSubscriptions: generate}, {SubscriptionsNotRequired: true, GenerateSubscriptions: generate}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			multiConn := NewManager()
+			multiConn.useMultiConnectionManagement = true
+			for _, setup := range tc.setups {
+				multiConn.connectionManager = append(multiConn.connectionManager, &websocket{setup: setup})
+			}
 
-	multiConn.SetSubscriptionsNotRequired()
+			multiConn.SetSubscriptionsNotRequired()
 
-	for i := range multiConn.connectionManager {
-		require.NotNil(t,
-			multiConn.connectionManager[i].setup,
-			"connection setup must be initialised when missing")
-		assert.True(t,
-			multiConn.connectionManager[i].setup.SubscriptionsNotRequired,
-			"connection setup should not require subscriptions after override")
-		assert.Nil(t,
-			multiConn.connectionManager[i].setup.GenerateSubscriptions,
-			"connection setup should not generate subscriptions after override")
+			for i := range multiConn.connectionManager {
+				require.NotNil(t,
+					multiConn.connectionManager[i].setup,
+					"connection setup must be initialised when missing")
+				assert.True(t,
+					multiConn.connectionManager[i].setup.SubscriptionsNotRequired,
+					"connection setup should not require subscriptions after override")
+				assert.Nil(t,
+					multiConn.connectionManager[i].setup.GenerateSubscriptions,
+					"connection setup should not generate subscriptions after override")
+			}
+		})
 	}
 }
 

@@ -4708,8 +4708,13 @@ func TestWebsocketChannelName(t *testing.T) {
 			assert.Equalf(t, exp, name, "websocketChannelName should name the subscription type of %s", channel)
 		})
 	}
-	_, err = websocketChannelName(&subscription.Subscription{Channel: wsChannelUserEvents})
-	assert.ErrorIs(t, err, subscription.ErrNotSupported, "websocketChannelName should reject a data channel that is not a subscription type")
+	for _, channel := range []string{wsChannelUserEvents, wsChannelActiveSpotAssetContext} {
+		t.Run("data channel "+channel, func(t *testing.T) {
+			t.Parallel()
+			_, err := websocketChannelName(&subscription.Subscription{Channel: channel})
+			assert.ErrorIsf(t, err, subscription.ErrNotSupported, "websocketChannelName should reject the %s data channel, which is not a subscription type", channel)
+		})
+	}
 }
 
 func TestExpandWebsocketSubscriptions(t *testing.T) {
@@ -4814,6 +4819,33 @@ func TestExpandWebsocketSubscriptions(t *testing.T) {
 		generated, err := unsupported.expandWebsocketSubscriptions(false)
 		assert.ErrorIs(t, err, subscription.ErrNotSupported, "expandWebsocketSubscriptions should report the subscriptions it cannot expand")
 		assert.Empty(t, generated, "expandWebsocketSubscriptions should generate nothing of subscriptions it cannot expand")
+	})
+
+	t.Run("a candle interval Hyperliquid does not serve", func(t *testing.T) {
+		t.Parallel()
+		for _, interval := range []kline.Interval{kline.TenMin, kline.ThirtySecond} {
+			t.Run(interval.Short(), func(t *testing.T) {
+				t.Parallel()
+				unserved := newWebsocketTestExchange(t)
+				fastBook := testBookSubscription(5, nil)
+				fastBook.Enabled = true
+				unserved.Features.Subscriptions = subscription.List{{Enabled: true, Channel: subscription.CandlesChannel, Asset: asset.PerpetualContract, Pairs: currency.Pairs{perpetualPair}, Interval: interval}, fastBook}
+				generated, err := unserved.expandWebsocketSubscriptions(false)
+				require.NoErrorf(t, err, "expandWebsocketSubscriptions must leave the %s candle interval Hyperliquid does not serve to the subscription's validation", interval)
+				assert.Lenf(t, generated, 2, "expandWebsocketSubscriptions should generate the %s candle and the book", interval)
+			})
+		}
+	})
+
+	t.Run("a monthly candle", func(t *testing.T) {
+		t.Parallel()
+		monthly := newWebsocketTestExchange(t)
+		fastBook := testBookSubscription(5, nil)
+		fastBook.Enabled = true
+		monthly.Features.Subscriptions = subscription.List{{Enabled: true, Channel: subscription.CandlesChannel, Asset: asset.PerpetualContract, Pairs: currency.Pairs{perpetualPair}, Interval: kline.OneMonth}, fastBook}
+		generated, err := monthly.expandWebsocketSubscriptions(false)
+		require.NoError(t, err, "expandWebsocketSubscriptions must expand a monthly candle, which Hyperliquid serves")
+		assert.Len(t, generated, 2, "expandWebsocketSubscriptions should generate the monthly candle and the book")
 	})
 
 	t.Run("l2Book variants that overlap once expanded", func(t *testing.T) {
@@ -5558,17 +5590,31 @@ func TestWebsocketFeedOptions(t *testing.T) {
 		{name: "unsupported channel", sub: &subscription.Subscription{Channel: "bogus"}, err: subscription.ErrNotSupported},
 		{name: "invalid dex", sub: &subscription.Subscription{Channel: wsChannelAllMids, Params: map[string]any{"dex": 1}}, err: errWebsocketParameter},
 		{name: "unsupported interval", sub: &subscription.Subscription{Channel: subscription.CandlesChannel, Interval: kline.TenMin}, err: kline.ErrUnsupportedInterval},
+		{name: "a sub-minute interval", sub: &subscription.Subscription{Channel: subscription.CandlesChannel, Interval: kline.ThirtySecond}, err: kline.ErrUnsupportedInterval},
 		{name: "unsupported orderbook levels", sub: testBookSubscription(10, nil), err: subscription.ErrInvalidLevel},
+		{name: "a single orderbook level", sub: testBookSubscription(1, nil), err: subscription.ErrInvalidLevel},
+		{name: "unsupported interval by the Hyperliquid channel name", sub: &subscription.Subscription{Channel: wsChannelCandle, Interval: kline.TenMin}, err: kline.ErrUnsupportedInterval},
+		{name: "unsupported orderbook levels by the Hyperliquid channel name", sub: &subscription.Subscription{Channel: wsChannelOrderbook, Asset: asset.PerpetualContract, Pairs: currency.Pairs{perpetualPair}, Levels: 10}, err: subscription.ErrInvalidLevel},
+		{name: "a mantissa without significant figures by the Hyperliquid channel name", sub: &subscription.Subscription{Channel: wsChannelOrderbook, Asset: asset.PerpetualContract, Pairs: currency.Pairs{perpetualPair}, Params: map[string]any{"mantissa": 2.0}}, err: errInvalidMantissa},
+		{name: "candles without an interval", sub: &subscription.Subscription{Channel: subscription.CandlesChannel}, err: kline.ErrUnsupportedInterval},
+		{name: "candles without an interval by the Hyperliquid channel name", sub: &subscription.Subscription{Channel: wsChannelCandle}, err: kline.ErrUnsupportedInterval},
 		{name: "invalid aggregateByTime", sub: &subscription.Subscription{Channel: wsChannelUserFills, Params: map[string]any{"aggregateByTime": "yes"}}, err: errWebsocketParameter},
 		{name: "invalid ignorePortfolioMargin", sub: &subscription.Subscription{Channel: wsChannelSpotState, Params: map[string]any{"ignorePortfolioMargin": 1}}, err: errWebsocketParameter},
 		{name: "ticker", sub: &subscription.Subscription{Channel: subscription.TickerChannel, Asset: asset.Spot, Pairs: currency.Pairs{spotPair}}, exp: WebsocketSubscription{Type: wsChannelActiveAssetContext}},
+		{name: "spot asset context by the Hyperliquid channel name", sub: &subscription.Subscription{Channel: wsChannelActiveAssetContext, Asset: asset.Spot, Pairs: currency.Pairs{spotPair}}, exp: WebsocketSubscription{Type: wsChannelActiveAssetContext}},
 		{name: "candles", sub: &subscription.Subscription{Channel: subscription.CandlesChannel, Interval: kline.OneMonth}, exp: WebsocketSubscription{Type: wsChannelCandle, Interval: "1M"}},
 		{name: "fast aggregated orderbook", sub: testBookSubscription(5, map[string]any{"nSigFigs": 5.0, "mantissa": 2}), exp: WebsocketSubscription{Type: wsChannelOrderbook, NumberOfSignificantFigures: 5, Mantissa: 2, Fast: true}},
+		{name: "candles by the Hyperliquid channel name", sub: &subscription.Subscription{Channel: wsChannelCandle, Interval: kline.OneMonth}, exp: WebsocketSubscription{Type: wsChannelCandle, Interval: "1M"}},
+		{name: "fast aggregated orderbook by the Hyperliquid channel name", sub: &subscription.Subscription{Channel: wsChannelOrderbook, Asset: asset.PerpetualContract, Pairs: currency.Pairs{perpetualPair}, Levels: 5, Params: map[string]any{"nSigFigs": 5.0, "mantissa": 2}}, exp: WebsocketSubscription{Type: wsChannelOrderbook, NumberOfSignificantFigures: 5, Mantissa: 2, Fast: true}},
+		{name: "fast spot orderbook", sub: &subscription.Subscription{Channel: subscription.OrderbookChannel, Asset: asset.Spot, Pairs: currency.Pairs{spotPair}, Levels: 5}, exp: WebsocketSubscription{Type: wsChannelOrderbook, Fast: true}},
+		{name: "fast aggregated spot orderbook", sub: &subscription.Subscription{Channel: subscription.OrderbookChannel, Asset: asset.Spot, Pairs: currency.Pairs{spotPair}, Levels: 5, Params: map[string]any{"nSigFigs": 5.0, "mantissa": 2.0}}, exp: WebsocketSubscription{Type: wsChannelOrderbook, NumberOfSignificantFigures: 5, Mantissa: 2, Fast: true}},
 		{name: "builder DEX allMids", sub: &subscription.Subscription{Channel: wsChannelAllMids, Params: map[string]any{"dex": "xyz"}}, exp: WebsocketSubscription{Type: wsChannelAllMids, DEX: "xyz"}},
 		{name: "aggregated userFills", sub: &subscription.Subscription{Channel: wsChannelUserFills, Params: map[string]any{"aggregateByTime": true, "dex": "xyz"}}, exp: WebsocketSubscription{Type: wsChannelUserFills, AggregateByTime: true}},
 		{name: "userFills with a null aggregateByTime", sub: &subscription.Subscription{Channel: wsChannelUserFills, Params: map[string]any{"aggregateByTime": nil}}, exp: WebsocketSubscription{Type: wsChannelUserFills}},
+		{name: "userFills with a false aggregateByTime", sub: &subscription.Subscription{Channel: wsChannelUserFills, Params: map[string]any{"aggregateByTime": false}}, exp: WebsocketSubscription{Type: wsChannelUserFills}},
 		{name: "spotState without portfolio margin", sub: &subscription.Subscription{Channel: wsChannelSpotState, Params: map[string]any{"ignorePortfolioMargin": true}}, exp: WebsocketSubscription{Type: wsChannelSpotState, IgnorePortfolioMargin: true}},
 		{name: "spotState with a null ignorePortfolioMargin", sub: &subscription.Subscription{Channel: wsChannelSpotState, Params: map[string]any{"ignorePortfolioMargin": nil}}, exp: WebsocketSubscription{Type: wsChannelSpotState}},
+		{name: "spotState with a false ignorePortfolioMargin", sub: &subscription.Subscription{Channel: wsChannelSpotState, Params: map[string]any{"ignorePortfolioMargin": false}}, exp: WebsocketSubscription{Type: wsChannelSpotState}},
 		{name: "trades with levels and an interval", sub: &subscription.Subscription{Channel: wsChannelTrades, Levels: 5, Interval: kline.OneMin}, exp: WebsocketSubscription{Type: wsChannelTrades}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -6575,6 +6621,7 @@ func TestWebsocketSubscriptionPayload(t *testing.T) {
 		{name: "spot activeAssetData", sub: &subscription.Subscription{Channel: wsChannelActiveAssetData, Authenticated: true, Asset: asset.Spot, Pairs: currency.Pairs{spotPair}}, err: asset.ErrNotSupported},
 		{name: "feed with an asset", sub: &subscription.Subscription{Channel: wsChannelAllMids, Asset: asset.Spot}, err: subscription.ErrNotSupported},
 		{name: "unknown DEX", sub: &subscription.Subscription{Channel: wsChannelAllMids, Params: map[string]any{"dex": "abc"}}, err: errInvalidPerpetualDEX},
+		{name: "a DEX registered under another case", sub: &subscription.Subscription{Channel: wsChannelAllMids, Params: map[string]any{"dex": "XYZ"}}, err: errInvalidPerpetualDEX},
 		{name: "unsupported interval", sub: &subscription.Subscription{Channel: subscription.CandlesChannel, Asset: asset.PerpetualContract, Pairs: currency.Pairs{perpetualPair}, Interval: kline.TenMin}, err: kline.ErrUnsupportedInterval},
 		{name: "unsupported orderbook levels", sub: &subscription.Subscription{Channel: subscription.OrderbookChannel, Asset: asset.PerpetualContract, Pairs: currency.Pairs{perpetualPair}, Levels: 10}, err: subscription.ErrInvalidLevel},
 		{name: "invalid aggregateByTime", sub: &subscription.Subscription{Channel: wsChannelUserFills, Authenticated: true, Params: map[string]any{"aggregateByTime": "yes"}}, err: errWebsocketParameter},
@@ -6689,17 +6736,26 @@ func TestWebsocketOrderbookOptions(t *testing.T) {
 		{name: "default levels", exp: WebsocketSubscription{}},
 		{name: "null significant figures", params: map[string]any{"nSigFigs": nil}, exp: WebsocketSubscription{}},
 		{name: "5 significant figures with a null mantissa", params: map[string]any{"nSigFigs": 5.0, "mantissa": nil}, exp: WebsocketSubscription{NumberOfSignificantFigures: 5}},
+		{name: "zero significant figures", params: map[string]any{"nSigFigs": 0.0}, exp: WebsocketSubscription{}},
+		{name: "5 significant figures with a zero mantissa", params: map[string]any{"nSigFigs": 5.0, "mantissa": 0.0}, exp: WebsocketSubscription{NumberOfSignificantFigures: 5}},
+		{name: "4 significant figures with a zero mantissa", params: map[string]any{"nSigFigs": 4.0, "mantissa": 0.0}, exp: WebsocketSubscription{NumberOfSignificantFigures: 4}},
+		{name: "a zero mantissa without significant figures", params: map[string]any{"mantissa": 0.0}, exp: WebsocketSubscription{}},
 		{name: "a null mantissa", params: map[string]any{"mantissa": nil}, exp: WebsocketSubscription{}},
 		{name: "null significant figures and mantissa", params: map[string]any{"nSigFigs": nil, "mantissa": nil}, exp: WebsocketSubscription{}},
 		{name: "4 significant figures with a null mantissa", params: map[string]any{"nSigFigs": 4.0, "mantissa": nil}, exp: WebsocketSubscription{NumberOfSignificantFigures: 4}},
 		{name: "20 levels with 4 significant figures", levels: 20, params: map[string]any{"nSigFigs": 4}, exp: WebsocketSubscription{NumberOfSignificantFigures: 4}},
+		{name: "20 levels with a mantissa", levels: 20, params: map[string]any{"nSigFigs": 5.0, "mantissa": 2.0}, exp: WebsocketSubscription{NumberOfSignificantFigures: 5, Mantissa: 2}},
+		{name: "default levels with a mantissa", params: map[string]any{"nSigFigs": 5, "mantissa": 5}, exp: WebsocketSubscription{NumberOfSignificantFigures: 5, Mantissa: 5}},
 		{name: "5 fast levels with a mantissa", levels: 5, params: map[string]any{"nSigFigs": uint64(5), "mantissa": 5}, exp: WebsocketSubscription{NumberOfSignificantFigures: 5, Mantissa: 5, Fast: true}},
+		{name: "5 fast levels with 3 significant figures", levels: 5, params: map[string]any{"nSigFigs": 3.0}, exp: WebsocketSubscription{NumberOfSignificantFigures: 3, Fast: true}},
 		{name: "10 levels", levels: 10, err: subscription.ErrInvalidLevel},
+		{name: "21 levels", levels: 21, err: subscription.ErrInvalidLevel},
 		{name: "significant figures as a string", params: map[string]any{"nSigFigs": "5"}, err: errWebsocketParameter},
 		{name: "a negative mantissa", params: map[string]any{"mantissa": -1}, err: errWebsocketParameter},
 		{name: "7 significant figures", params: map[string]any{"nSigFigs": 7}, err: errInvalidSignificantFigures},
 		{name: "a mantissa without significant figures", params: map[string]any{"mantissa": 2.0}, err: errInvalidMantissa},
 		{name: "a mantissa with null significant figures", params: map[string]any{"nSigFigs": nil, "mantissa": 2.0}, err: errInvalidMantissa},
+		{name: "a mantissa with zero significant figures", params: map[string]any{"nSigFigs": 0.0, "mantissa": 2.0}, err: errInvalidMantissa},
 		{name: "a mantissa without 5 significant figures", params: map[string]any{"nSigFigs": 4, "mantissa": 2}, err: errInvalidMantissa},
 		{name: "a mantissa of 1", params: map[string]any{"nSigFigs": 5, "mantissa": 1}, err: errInvalidMantissa},
 	} {
