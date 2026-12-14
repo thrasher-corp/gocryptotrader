@@ -107,6 +107,10 @@ even if a callback reports success before returning. Connectors use
 `CanGenerateAuthenticatedSubscriptions` to include eligible private channels.
 Neither eligibility check indicates that authenticated requests are ready to send.
 
+A private subscription generator can return `ErrSubscriptionDeferred` with an empty
+list while a subscription prerequisite is unavailable. The monitor retries generation
+without changing readiness for other authenticated routes.
+
 Channel refreshes apply public subscription changes to mixed setups awaiting recovery.
 Private subscriptions require successful authentication. A request-only setup awaiting
 login has no channels to refresh and contributes no authentication error to the flush.

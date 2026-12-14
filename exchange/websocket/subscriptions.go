@@ -17,7 +17,9 @@ var (
 	ErrSubscriptionFailure = errors.New("subscription failure")
 	// ErrSubscriptionPartial reports degraded multi-connection generation. Returned
 	// subscriptions must remain complete for removals because refresh treats the list as authoritative.
-	ErrSubscriptionPartial     = errors.New("partial subscription generation")
+	ErrSubscriptionPartial = errors.New("partial subscription generation")
+	// ErrSubscriptionDeferred asks the monitor to retry an authenticated setup whose subscriptions are temporarily unavailable.
+	ErrSubscriptionDeferred    = errors.New("subscription generation deferred")
 	ErrSubscriptionsNotAdded   = errors.New("subscriptions not added")
 	ErrSubscriptionsNotRemoved = errors.New("subscriptions not removed")
 )
@@ -360,6 +362,7 @@ func (m *Manager) flushChannels(ctx context.Context) error {
 			}
 			ws.subscriptions.Clear()
 			ws.retryAuthentication.Store(false)
+			ws.retryGeneration = false
 			clear(ws.pendingAuthentication)
 			continue
 		}
@@ -376,6 +379,9 @@ func (m *Manager) flushChannels(ctx context.Context) error {
 			continue
 		}
 		newSubs, err := ws.setup.GenerateSubscriptions(ctx)
+		if ws.deferSubscriptionGeneration(err) {
+			continue
+		}
 		var fatalErr error
 		subscriptionError, fatalErr = collectSubscriptionGenerationError(subscriptionError, err)
 		if fatalErr != nil {
@@ -416,6 +422,7 @@ func (m *Manager) flushChannels(ctx context.Context) error {
 
 		// Case if there is nothing to unsubscribe from and the connection is nil
 		if len(newSubs) == 0 && len(m.snapshotManagedConnections(ws)) == 0 {
+			ws.retryGeneration = false
 			continue
 		}
 
@@ -425,9 +432,24 @@ func (m *Manager) flushChannels(ctx context.Context) error {
 			// remaining setups so newly enabled private connections get their own attempt.
 			privateDialPending := ws.setup.Authenticated && ws.retryAuthentication.Load() && errors.Is(err, ErrNotConnected)
 			flushAborted = !privateDialPending && !errors.Is(err, errFailedToAuthenticate)
+			continue
 		}
+		ws.retryGeneration = false
 	}
 	return subscriptionError
+}
+
+// deferSubscriptionGeneration queues a private setup's subscriptions without marking its authentication failed.
+// The caller must hold the manager lock.
+func (ws *websocket) deferSubscriptionGeneration(err error) bool {
+	if !ws.setup.Authenticated || !errors.Is(err, ErrSubscriptionDeferred) {
+		return false
+	}
+	ws.retryGeneration = true
+	if len(ws.pendingAuthentication) == 0 {
+		ws.retryAuthentication.Store(false)
+	}
+	return true
 }
 
 func collectSubscriptionGenerationError(subscriptionError, generationError error) (updatedSubscriptionError, fatalError error) {

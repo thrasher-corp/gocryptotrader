@@ -34,7 +34,10 @@ const (
 	maxFuturesAccountRetry     = time.Minute
 )
 
-var errFuturesUserIDPending = errors.New("futures account user ID pending")
+var (
+	errFuturesUserIDPending      = errors.New("futures account user ID pending")
+	errFuturesAccountUnavailable = errors.New("futures account unavailable")
+)
 
 // A separate filter keeps outbound API requests on the existing asset connection.
 type futuresAccountFilter asset.Item
@@ -72,13 +75,17 @@ func (e *Exchange) setupFuturesConnections(cfg *config.Exchange, a asset.Item, e
 	account.MessageFilter = futuresAccountFilter(a)
 	account.Authenticated = true
 	account.GenerateSubscriptions = func(ctx context.Context) (subscription.List, error) {
-		return e.generateFuturesSubscriptions(ctx, a, accountFuturesSubscriptions)
-	}
-	account.Connector = func(ctx context.Context, conn websocket.Connection) error {
-		if err := e.cacheFuturesUserID(ctx, settle, fetchInBackground); err != nil {
-			return err
+		subs, err := e.generateFuturesSubscriptions(ctx, a, accountFuturesSubscriptions)
+		if err != nil || len(subs) == 0 {
+			return subs, err
 		}
-		return e.WebsocketFuturesConnect(ctx, conn, a)
+		if err := e.cacheFuturesUserID(ctx, settle, fetchInBackground); err != nil {
+			if errors.Is(err, errFuturesUserIDPending) {
+				err = fmt.Errorf("%w: %w", websocket.ErrSubscriptionDeferred, err)
+			}
+			return nil, err
+		}
+		return subs, nil
 	}
 	if a == asset.USDTMarginedFutures {
 		market.Authenticate = e.authenticateFutures
@@ -107,7 +114,7 @@ func (e *Exchange) prepareFuturesUserIDs(ctx context.Context) {
 		if err != nil {
 			continue
 		}
-		if err := e.cacheFuturesUserID(ctx, settle, fetchBeforeConnect); err != nil && !errors.Is(err, errFuturesUserIDPending) {
+		if err := e.cacheFuturesUserID(ctx, settle, fetchBeforeConnect); err != nil && !errors.Is(err, errFuturesUserIDPending) && !errors.Is(err, errFuturesAccountUnavailable) {
 			log.Errorf(log.ExchangeSys, "%s: preparing %s futures account user ID: %v", e.Name, settle, err)
 		}
 	}
@@ -126,8 +133,8 @@ const (
 	fetchInBackground
 )
 
-// cacheFuturesUserID lets bootstrap, reconnect and the private connector share one
-// lookup per credential and settlement. Only the connector holds the manager lock.
+// cacheFuturesUserID lets bootstrap, reconnect and subscription generation share one
+// lookup per credential and settlement. Generation runs under the manager lock.
 func (e *Exchange) cacheFuturesUserID(ctx context.Context, settle currency.Code, mode futuresUserIDFetchMode) error {
 	if settle.IsEmpty() {
 		return currency.ErrCurrencyCodeEmpty
@@ -163,7 +170,7 @@ func (e *Exchange) cacheFuturesUserID(ctx context.Context, settle currency.Code,
 		// Bound the worker even when the connection monitor uses a long-lived context.
 		fetchCtx, cancel := context.WithTimeout(ctx, exchange.DefaultHTTPTimeout)
 		defer cancel()
-		if err := e.fetchFuturesUserID(fetchCtx, key); err != nil {
+		if err := e.fetchFuturesUserID(fetchCtx, key); err != nil && !errors.Is(err, errFuturesAccountUnavailable) {
 			log.Errorf(log.ExchangeSys, "%s: fetching %s futures account user ID: %v", e.Name, settle, err)
 		}
 	})

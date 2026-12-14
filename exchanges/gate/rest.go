@@ -474,6 +474,12 @@ func (e *Exchange) SendAuthenticatedHTTPRequest(ctx context.Context, ep exchange
 			HeaderResponse:         &respHeaders,
 		}, nil
 	}, request.AuthenticatedRequest); err != nil {
+		if epl == perpetualAccountEPL && errors.Is(err, request.ErrBadStatus) {
+			var reply *errorReply
+			if json.Unmarshal(intermediary, &reply) == nil && reply != nil && (reply.Label == "USER_NOT_FOUND" || reply.Label == "FORBIDDEN") {
+				return fmt.Errorf("%w: %w", errFuturesAccountUnavailable, err)
+			}
+		}
 		return err
 	}
 	if respHeaders.Get("Status") == "204" { // 204 No Content is returned with empty body, so intermediary will be empty but it is not an error

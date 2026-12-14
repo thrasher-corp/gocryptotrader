@@ -171,6 +171,7 @@ type websocket struct {
 	subscriptions         *subscription.Store
 	connections           []Connection
 	retryAuthentication   atomic.Bool
+	retryGeneration       bool // Protected by the manager lock.
 	pendingAuthentication map[Connection]bool
 	downSince             time.Time
 }
@@ -591,6 +592,7 @@ func (m *Manager) connect(ctx context.Context) error {
 	defer m.updateAuthenticationStatus()
 	for i, ws := range connectionManager {
 		ws.retryAuthentication.Store(false)
+		ws.retryGeneration = false
 		if ws.setup.Authenticated && !m.CanAttemptAuthentication() {
 			continue
 		}
@@ -604,6 +606,9 @@ func (m *Manager) connect(ctx context.Context) error {
 			authenticationAllowed := m.CanAttemptAuthentication()
 			var err error
 			subs, err = ws.setup.GenerateSubscriptions(ctx) // regenerate state on new connection
+			if ws.deferSubscriptionGeneration(err) {
+				continue
+			}
 			if authenticationAllowed && !m.CanAttemptAuthentication() {
 				ws.retryAuthentication.Store(true)
 				subscriptionError = common.AppendError(subscriptionError, common.AppendError(errFailedToAuthenticate, err))
@@ -1042,6 +1047,7 @@ func (m *Manager) teardown() (nonFatalCloseConnectionErrors, err error) {
 		ws.connections = nil
 		clear(ws.pendingAuthentication)
 		ws.retryAuthentication.Store(false)
+		ws.retryGeneration = false
 		// Flush any subscriptions from last connection across any managed connections
 		ws.subscriptions.Clear()
 	}
@@ -1502,7 +1508,7 @@ func (m *Manager) updateAuthenticationStatus() {
 	m.authenticationPending.Store(pending)
 }
 
-// retryAuthentication restores failed private work without reconnecting healthy public streams.
+// retryAuthentication restores failed private work and retries deferred subscriptions without reconnecting healthy public streams.
 // Subscription generation is repeated so a pending retry cannot restore removed channels.
 func (m *Manager) retryAuthentication(ctx context.Context) error {
 	m.m.Lock()
@@ -1517,10 +1523,11 @@ func (m *Manager) retryAuthentication(ctx context.Context) error {
 	}
 	var errs error
 	for _, ws := range m.snapshotConnectionManager() {
-		if !ws.retryAuthentication.Load() {
+		if ws.retryAuthentication.Load() {
+			m.authenticationPending.Store(true)
+		} else if !ws.retryGeneration {
 			continue
 		}
-		m.authenticationPending.Store(true)
 		var authenticationError error
 		for conn := range ws.pendingAuthentication {
 			if _, managed := m.managedWebsocket(conn); !managed {
@@ -1557,6 +1564,9 @@ func (m *Manager) retryAuthentication(ctx context.Context) error {
 		} else {
 			var subs subscription.List
 			subs, err = ws.setup.GenerateSubscriptions(ctx)
+			if ws.deferSubscriptionGeneration(err) {
+				continue
+			}
 			errs, err = collectSubscriptionGenerationError(errs, err)
 			if err == nil && !m.CanAttemptAuthentication() {
 				err = errFailedToAuthenticate
@@ -1570,6 +1580,7 @@ func (m *Manager) retryAuthentication(ctx context.Context) error {
 			continue
 		}
 		ws.retryAuthentication.Store(false)
+		ws.retryGeneration = false
 	}
 	return errs
 }
@@ -1579,6 +1590,7 @@ func (m *Manager) retryAuthentication(ctx context.Context) error {
 func (m *Manager) abandonAuthenticationRecovery(ctx context.Context) error {
 	var errs error
 	for _, ws := range m.snapshotConnectionManager() {
+		ws.retryGeneration = false
 		if !ws.retryAuthentication.Load() {
 			continue
 		}

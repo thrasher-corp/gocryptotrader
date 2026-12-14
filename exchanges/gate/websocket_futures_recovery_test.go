@@ -26,26 +26,51 @@ import (
 func TestFuturesAccountSubscriptionRecovery(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name, refusedLogin        string
-		withdraw, refuseSignature bool
+		name, refusedLogin, unavailableLabel string
+		withdraw, refuseSignature            bool
+		usdtStartsReady                      bool
 	}{
 		{name: "refused spot login", refusedLogin: "spot.login"},
 		{name: "refused futures login", refusedLogin: "futures.login"},
 		{name: "account lookup outage alone"},
+		{name: "unfunded BTC settlement", unavailableLabel: "USER_NOT_FOUND", usdtStartsReady: true},
+		{name: "key lacks futures account access", unavailableLabel: "FORBIDDEN"},
 		{name: "warm account with a refused channel signature", refusedLogin: "futures.login", refuseSignature: true},
 		{name: "disable and re-enable private feeds", withdraw: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			venue := &futuresRecoveryVenue{refusedLogin: tc.refusedLogin, refuseSignature: tc.refuseSignature, seen: map[string]map[string]int{"20011": {}, "20012": {}}}
-			if tc.refuseSignature {
+			venue := &futuresRecoveryVenue{
+				refusedLogin: tc.refusedLogin, refuseSignature: tc.refuseSignature, unavailableLabel: tc.unavailableLabel,
+				seen: map[string]map[string]int{"20011": {}, "20012": {}},
+			}
+			if tc.usdtStartsReady || tc.refuseSignature {
 				venue.usdtReady.Store(true)
+			}
+			if tc.refuseSignature {
 				venue.btcReady.Store(true)
 			}
 			ex := venue.setupExchange(t)
 			err := ex.Websocket.Connect(t.Context())
 			if tc.refusedLogin != "" {
 				require.ErrorContains(t, err, "REFUSED", "Connect must report the login refusal")
+			}
+			if tc.unavailableLabel != "" {
+				require.NoError(t, err, "an unavailable futures account must not fail Connect")
+				require.True(t, ex.Websocket.CanUseAuthenticatedEndpoints(), "healthy authenticated routes must remain ready")
+				_, err := ex.Websocket.GetConnection(futuresAccountFilter(asset.CoinMarginedFutures))
+				require.ErrorIs(t, err, websocket.ErrNotConnected, "the unavailable BTC account must not have a socket")
+				_, err = ex.Websocket.GetConnection(futuresAccountFilter(asset.USDTMarginedFutures))
+				if tc.usdtStartsReady {
+					require.NoError(t, err, "the available USDT account must have a socket")
+				} else {
+					require.ErrorIs(t, err, websocket.ErrNotConnected, "the unavailable USDT account must not have a socket")
+				}
+
+				atConnect := venue.lookups.Load()
+				require.Eventually(t, func() bool { return venue.lookups.Load() > atConnect }, 5*time.Second, 10*time.Millisecond, "the monitor must keep trying the account lookup")
+				require.NoError(t, ex.Websocket.FlushChannels(t.Context()), "an unavailable futures account must not fail a channel refresh")
+				assert.True(t, ex.Websocket.CanUseAuthenticatedEndpoints(), "a refresh during account lookup should preserve authentication readiness")
 			}
 			public := make(map[asset.Item]websocket.Connection)
 			for _, a := range []asset.Item{asset.Spot, asset.USDTMarginedFutures, asset.CoinMarginedFutures} {
@@ -71,8 +96,7 @@ func TestFuturesAccountSubscriptionRecovery(t *testing.T) {
 				assert.Never(t, func() bool { return venue.lookups.Load() != atDisable }, initialFuturesAccountRetry+300*time.Millisecond, 50*time.Millisecond, "the monitor should stop account lookups while support is disabled")
 				venue.usdtReady.Store(true)
 				ex.Websocket.SetAuthenticatedWebsocketSupport(true)
-				// Both private connectors become eligible again on the configuration flush.
-				require.ErrorIs(t, ex.Websocket.FlushChannels(t.Context()), errFuturesUserIDPending, "re-enabling must schedule missing account IDs")
+				require.NoError(t, ex.Websocket.FlushChannels(t.Context()), "re-enabling must schedule missing account IDs without failing the refresh")
 			}
 			if tc.refuseSignature {
 				require.ErrorContains(t, err, "authentication fail", "Connect must preserve the refused subscription error")
@@ -134,7 +158,7 @@ func TestFuturesAccountSubscriptionRecovery(t *testing.T) {
 
 // futuresRecoveryVenue controls the account and login outages independently and records each signed channel on the wire.
 type futuresRecoveryVenue struct {
-	refusedLogin                    string
+	refusedLogin, unavailableLabel  string
 	refuseSignature                 bool
 	usdtReady, btcReady, loginReady atomic.Bool
 	lookups                         atomic.Int64
@@ -160,7 +184,16 @@ func (v *futuresRecoveryVenue) setupExchange(t *testing.T) *Exchange {
 		default:
 			t.Errorf("unexpected futures account request %s", r.URL.Path)
 		}
-		w.WriteHeader(http.StatusServiceUnavailable)
+		if v.unavailableLabel == "" {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		if v.unavailableLabel == "FORBIDDEN" {
+			w.WriteHeader(http.StatusForbidden)
+		} else {
+			w.WriteHeader(http.StatusBadRequest)
+		}
+		assert.NoError(t, json.NewEncoder(w).Encode(errorReply{Label: v.unavailableLabel}), "writing the missing account reply should succeed")
 	}))
 	t.Cleanup(rest.Close)
 
