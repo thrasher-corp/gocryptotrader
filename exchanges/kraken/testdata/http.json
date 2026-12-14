@@ -6212,7 +6212,2887 @@
     }
    ]
   },
-  "/api/v3/accounts": {
+  "/api/auth/v1/api-keys/v3/check": {
+   "GET": [
+    {
+     "bodyParams": "",
+     "data": {
+      "accountUid": "ba598ca1-65c1-4f48-927d-0e2b647d627a",
+      "allowedCidrBlock": "192.168.0.0/16",
+      "allowedCidrBlocks": [
+       "192.168.0.0/16",
+       "10.20.0.0/24"
+      ],
+      "apiKey": "mock-api-key",
+      "createdAt": "2019-08-24T14:15:22Z",
+      "iiban": "AA08 N84G CPAR UN7A",
+      "permissions": {
+       "general": "FULL_ACCESS",
+       "transfer": "READ_ONLY"
+      }
+     },
+     "headers": {},
+     "queryString": ""
+    }
+   ]
+  },
+  "/api/charts/v1/": {
+   "GET": [
+    {
+     "bodyParams": "",
+     "data": [
+      "mark",
+      "spot",
+      "trade"
+     ],
+     "headers": {},
+     "queryString": ""
+    }
+   ]
+  },
+  "/api/charts/v1/analytics/PF_XBTUSD/cvd": {
+   "GET": [
+    {
+     "bodyParams": "",
+     "data": {
+      "errors": [],
+      "result": {
+       "data": {
+        "buy_volume": [
+         "49.5412",
+         "58.9854"
+        ],
+        "cvd": [
+         "16.6334",
+         "50.6389"
+        ],
+        "sell_volume": [
+         "32.9078",
+         "24.9799"
+        ]
+       },
+       "more": false,
+       "timestamp": [
+        1791493200,
+        1791496800
+       ]
+      }
+     },
+     "headers": {},
+     "queryString": "interval=3600&since=1791493200&to=1791496800"
+    }
+   ]
+  },
+  "/api/charts/v1/analytics/PF_XBTUSD/funding": {
+   "GET": [
+    {
+     "bodyParams": "",
+     "data": {
+      "errors": [],
+      "result": {
+       "data": {
+        "rate": [
+         [
+          "1.4873250817605",
+          "1.764903990041861",
+          "1.4801",
+          "1.7512"
+         ],
+         [
+          "1.7512",
+          "1.7689",
+          "1.741186912535",
+          "1.7436"
+         ]
+        ],
+        "relativeRate": [
+         [
+          "0.00001820255",
+          "0.000021587529166667",
+          "0.0000181",
+          "0.0000214"
+         ],
+         [
+          "0.0000214",
+          "0.0000216",
+          "0.00002133005",
+          "0.00002134"
+         ]
+        ]
+       },
+       "more": false,
+       "timestamp": [
+        1791493200000,
+        1791496800000
+       ]
+      }
+     },
+     "headers": {},
+     "queryString": "interval=3600&since=1791493200&to=1791496800"
+    }
+   ]
+  },
+  "/api/charts/v1/analytics/PF_XBTUSD/future-basis": {
+   "GET": [
+    {
+     "bodyParams": "",
+     "data": {
+      "errors": [],
+      "result": {
+       "data": {
+        "basis": [
+         "0.0001",
+         "0.0002"
+        ]
+       },
+       "more": false,
+       "timestamp": [
+        1791493200,
+        1791496800
+       ]
+      }
+     },
+     "headers": {},
+     "queryString": "interval=3600&since=1791493200&to=1791496800"
+    }
+   ]
+  },
+  "/api/charts/v1/analytics/PF_XBTUSD/liquidity": {
+   "GET": [
+    {
+     "bodyParams": "",
+     "data": {
+      "errors": [],
+      "result": {
+       "data": {
+        "ask": {
+         "liquidity_005": [
+          "516.624",
+          "360.9437"
+         ],
+         "liquidity_01": [
+          "580.676",
+          "494.2428"
+         ],
+         "liquidity_025": [
+          "697.3085",
+          "589.3401"
+         ],
+         "liquidity_05": [
+          "729.4568",
+          "619.2972"
+         ],
+         "liquidity_10": [
+          "866.9697",
+          "755.9774"
+         ],
+         "liquidity_100": [
+          "908.9167",
+          "797.8923"
+         ]
+        },
+        "bid": {
+         "liquidity_005": [
+          "517.6019",
+          "438.4528"
+         ],
+         "liquidity_01": [
+          "611.8567",
+          "533.7758"
+         ],
+         "liquidity_025": [
+          "749.1745",
+          "664.0817"
+         ],
+         "liquidity_05": [
+          "782.7155",
+          "704.2306"
+         ],
+         "liquidity_10": [
+          "953.1215",
+          "873.34"
+         ],
+         "liquidity_100": [
+          "1435.5449",
+          "1354.9931"
+         ]
+        }
+       },
+       "more": false,
+       "timestamp": [
+        1791493200,
+        1791496800
+       ]
+      }
+     },
+     "headers": {},
+     "queryString": "interval=3600&since=1791493200&to=1791496800"
+    }
+   ]
+  },
+  "/api/charts/v1/analytics/PF_XBTUSD/long-short-info": {
+   "GET": [
+    {
+     "bodyParams": "",
+     "data": {
+      "errors": [],
+      "result": {
+       "data": {
+        "longCount": [
+         3663,
+         3672
+        ],
+        "longPercent": [
+         "66.69",
+         "66.81"
+        ],
+        "ratio": [
+         "0.66",
+         "0.67"
+        ],
+        "shortCount": [
+         1829,
+         1824
+        ],
+        "shortPercent": [
+         "33.31",
+         "33.19"
+        ]
+       },
+       "more": false,
+       "timestamp": [
+        1791493200,
+        1791496800
+       ]
+      }
+     },
+     "headers": {},
+     "queryString": "interval=3600&since=1791493200&to=1791496800"
+    }
+   ]
+  },
+  "/api/charts/v1/analytics/PF_XBTUSD/open-interest": {
+   "GET": [
+    {
+     "bodyParams": "",
+     "data": {
+      "errors": [],
+      "result": {
+       "data": [
+        [
+         "2346.7189",
+         "2362.41",
+         "2346.505",
+         "2360.6244"
+        ],
+        [
+         "2360.6244",
+         "2370.435",
+         "2358.0432",
+         "2370.1928"
+        ]
+       ],
+       "more": false,
+       "timestamp": [
+        1791493200,
+        1791496800
+       ]
+      }
+     },
+     "headers": {},
+     "queryString": "interval=3600&since=1791493200&to=1791496800"
+    }
+   ]
+  },
+  "/api/charts/v1/analytics/PF_XBTUSD/orderbook": {
+   "GET": [
+    {
+     "bodyParams": "",
+     "data": {
+      "errors": [],
+      "result": {
+       "data": {
+        "ask": {
+         "bestPrice": [
+          "81682",
+          "81803"
+         ],
+         "liquidity005": [
+          "516.624",
+          "360.9437"
+         ],
+         "liquidity01": [
+          "580.676",
+          "494.2428"
+         ],
+         "liquidity025": [
+          "697.3085",
+          "589.3401"
+         ],
+         "liquidity05": [
+          "729.4568",
+          "619.2972"
+         ],
+         "liquidity10": [
+          "866.9697",
+          "755.9774"
+         ],
+         "liquidity100": [
+          "908.9167",
+          "797.8923"
+         ],
+         "slippage100k": [
+          "81694.3047614819",
+          "81815.3889436772"
+         ],
+         "slippage10k": [
+          "81686.1836215012",
+          "81804.8529673064"
+         ],
+         "slippage1k": [
+          "81682.04",
+          "81803.03"
+         ],
+         "slippage1m": [
+          "81703.5509287372",
+          "81823.7621736731"
+         ]
+        },
+        "bid": {
+         "bestPrice": [
+          "81681",
+          "81802"
+         ],
+         "liquidity005": [
+          "517.6019",
+          "438.4528"
+         ],
+         "liquidity01": [
+          "611.8567",
+          "533.7758"
+         ],
+         "liquidity025": [
+          "749.1745",
+          "664.0817"
+         ],
+         "liquidity05": [
+          "782.7155",
+          "704.2306"
+         ],
+         "liquidity10": [
+          "953.1215",
+          "873.34"
+         ],
+         "liquidity100": [
+          "1435.5449",
+          "1354.9931"
+         ],
+         "slippage100k": [
+          "81674.9071907578",
+          "81795.8204016833"
+         ],
+         "slippage10k": [
+          "81680.102445837",
+          "81801.3423600281"
+         ],
+         "slippage1k": [
+          "81680.95",
+          "81801.97"
+         ],
+         "slippage1m": [
+          "81669.2786121538",
+          null
+         ]
+        }
+       },
+       "more": false,
+       "timestamp": [
+        1791493200,
+        1791496800
+       ]
+      }
+     },
+     "headers": {},
+     "queryString": "interval=3600&since=1791493200&to=1791496800"
+    }
+   ]
+  },
+  "/api/charts/v1/analytics/PF_XBTUSD/slippage": {
+   "GET": [
+    {
+     "bodyParams": "",
+     "data": {
+      "errors": [],
+      "result": {
+       "data": {
+        "ask": {
+         "slippage_100k": [
+          "81694.3047614819",
+          "81815.3889436772"
+         ],
+         "slippage_10k": [
+          "81686.1836215012",
+          "81804.8529673064"
+         ],
+         "slippage_1k": [
+          "81682.04",
+          "81803.03"
+         ],
+         "slippage_1m": [
+          "81703.5509287372",
+          "81823.7621736731"
+         ]
+        },
+        "bid": {
+         "slippage_100k": [
+          "81674.9071907578",
+          "81795.8204016833"
+         ],
+         "slippage_10k": [
+          "81680.102445837",
+          "81801.3423600281"
+         ],
+         "slippage_1k": [
+          "81680.95",
+          "81801.97"
+         ],
+         "slippage_1m": [
+          "81669.2786121538",
+          null
+         ]
+        }
+       },
+       "more": false,
+       "timestamp": [
+        1791493200,
+        1791496800
+       ]
+      }
+     },
+     "headers": {},
+     "queryString": "interval=3600&since=1791493200&to=1791496800"
+    }
+   ]
+  },
+  "/api/charts/v1/analytics/PF_XBTUSD/spreads": {
+   "GET": [
+    {
+     "bodyParams": "",
+     "data": {
+      "errors": [],
+      "result": {
+       "data": {
+        "ask": {
+         "best_price": [
+          "81682",
+          "81803"
+         ]
+        },
+        "bid": {
+         "best_price": [
+          "81681",
+          "81802"
+         ]
+        }
+       },
+       "more": false,
+       "timestamp": [
+        1791493200,
+        1791496800
+       ]
+      }
+     },
+     "headers": {},
+     "queryString": "interval=3600&since=1791493200&to=1791496800"
+    }
+   ]
+  },
+  "/api/charts/v1/analytics/PF_XBTUSD/top-traders": {
+   "GET": [
+    {
+     "bodyParams": "",
+     "data": {
+      "errors": [],
+      "result": {
+       "data": {
+        "top20Percent": {
+         "longCount": [
+          683,
+          688
+         ],
+         "longPercent": [
+          "62.20",
+          "62.65"
+         ],
+         "openInterest": [
+          "2263.2416",
+          "2271.542"
+         ],
+         "ratio": [
+          "0.62",
+          "0.63"
+         ],
+         "shortCount": [
+          415,
+          410
+         ],
+         "shortPercent": [
+          "37.80",
+          "37.35"
+         ]
+        }
+       },
+       "more": false,
+       "timestamp": [
+        1791493200,
+        1791496800
+       ]
+      }
+     },
+     "headers": {},
+     "queryString": "interval=3600&since=1791493200&to=1791496800"
+    }
+   ]
+  },
+  "/api/charts/v1/analytics/PF_XBTUSD/trade-count": {
+   "GET": [
+    {
+     "bodyParams": "",
+     "data": {
+      "errors": [],
+      "result": {
+       "data": [
+        5204,
+        4866
+       ],
+       "more": false,
+       "timestamp": [
+        1791493200,
+        1791496800
+       ]
+      }
+     },
+     "headers": {},
+     "queryString": "interval=3600&since=1791493200&to=1791496800"
+    }
+   ]
+  },
+  "/api/charts/v1/analytics/PF_XBTUSD/trade-volume": {
+   "GET": [
+    {
+     "bodyParams": "",
+     "data": {
+      "errors": [],
+      "result": {
+       "data": [
+        "82.449",
+        "83.9653"
+       ],
+       "more": false,
+       "timestamp": [
+        1791493200,
+        1791496800
+       ]
+      }
+     },
+     "headers": {},
+     "queryString": "interval=3600&since=1791493200&to=1791496800"
+    }
+   ]
+  },
+  "/api/charts/v1/analytics/liquidity-pool": {
+   "GET": [
+    {
+     "bodyParams": "",
+     "data": {
+      "errors": [],
+      "result": {
+       "data": {
+        "usdValue": [
+         "28898863.81",
+         "28901245.17",
+         "28903377.02"
+        ]
+       },
+       "more": true,
+       "timestamp": [
+        1791493200,
+        1791496800,
+        1791500400
+       ]
+      }
+     },
+     "headers": {},
+     "queryString": "interval=3600&since=1791493200"
+    },
+    {
+     "bodyParams": "",
+     "data": {
+      "errors": [],
+      "result": {
+       "data": {
+        "usdValue": [
+         "28898863.81",
+         "28901245.17"
+        ]
+       },
+       "more": false,
+       "timestamp": [
+        1791493200,
+        1791496800
+       ]
+      }
+     },
+     "headers": {},
+     "queryString": "interval=3600&since=1791493200&to=1791496800"
+    }
+   ]
+  },
+  "/api/charts/v1/trade": {
+   "GET": [
+    {
+     "bodyParams": "",
+     "data": [
+      "PF_XBTUSD",
+      "PI_XBTUSD",
+      "FF_XBTUSD_261225"
+     ],
+     "headers": {},
+     "queryString": ""
+    }
+   ]
+  },
+  "/api/charts/v1/trade/PF_XBTUSD": {
+   "GET": [
+    {
+     "bodyParams": "",
+     "data": [
+      "15m",
+      "1d",
+      "30m",
+      "4h",
+      "12h",
+      "1h",
+      "1m",
+      "5m",
+      "1w"
+     ],
+     "headers": {},
+     "queryString": ""
+    }
+   ]
+  },
+  "/api/charts/v1/trade/PF_XBTUSD/1h": {
+   "GET": [
+    {
+     "bodyParams": "",
+     "data": {
+      "candles": [
+       {
+        "close": "81688.0",
+        "high": "81886",
+        "low": "81639",
+        "open": "81840",
+        "time": 1791500400000,
+        "volume": "56.13160000000"
+       },
+       {
+        "close": "81738",
+        "high": "81830",
+        "low": "81640.0",
+        "open": "81688.0",
+        "time": 1791504000000,
+        "volume": "60.775800000000"
+       }
+      ],
+      "more_candles": false
+     },
+     "headers": {},
+     "queryString": ""
+    },
+    {
+     "bodyParams": "",
+     "data": {
+      "candles": [
+       {
+        "close": "81773",
+        "high": "81849",
+        "low": "81640",
+        "open": "81726.0",
+        "time": 1791489600000,
+        "volume": "195.96430000000"
+       },
+       {
+        "close": "81652",
+        "high": "81780",
+        "low": "81561",
+        "open": "81773",
+        "time": 1791493200000,
+        "volume": "82.44900000000"
+       }
+      ],
+      "more_candles": true
+     },
+     "headers": {},
+     "queryString": "count=2&from=1791489600&to=1791500400"
+    },
+    {
+     "bodyParams": "",
+     "data": {
+      "candles": [
+       {
+        "close": "81773",
+        "high": "81849",
+        "low": "81640",
+        "open": "81726.0",
+        "time": 1791489600000,
+        "volume": "195.96430000000"
+       },
+       {
+        "close": "81652",
+        "high": "81773",
+        "low": "81561",
+        "open": "81773",
+        "time": 1791493200000,
+        "volume": "82.44900000000"
+       },
+       {
+        "close": "81840",
+        "high": "81898",
+        "low": "81632",
+        "open": "81652",
+        "time": 1791496800000,
+        "volume": "83.96530000000"
+       }
+      ],
+      "more_candles": false
+     },
+     "headers": {},
+     "queryString": "from=1791489600&to=1791500399"
+    },
+    {
+     "bodyParams": "",
+     "data": {
+      "candles": [
+       {
+        "close": "121869",
+        "high": "121925",
+        "low": "121312",
+        "open": "121314",
+        "time": 1760000400000,
+        "volume": "125.4147"
+       },
+       {
+        "close": "122253",
+        "high": "122430",
+        "low": "121714",
+        "open": "121869",
+        "time": 1760004000000,
+        "volume": "192.7009000000001"
+       }
+      ],
+      "more_candles": false
+     },
+     "headers": {},
+     "queryString": "from=1760000400&to=1760007599"
+    },
+    {
+     "bodyParams": "",
+     "data": {
+      "candles": [
+       {
+        "close": "81773",
+        "high": "81849",
+        "low": "81640",
+        "open": "81726.0",
+        "time": 1791489600000,
+        "volume": "195.96430000000"
+       },
+       {
+        "close": "81652",
+        "high": "81773",
+        "low": "81561",
+        "open": "81773",
+        "time": 1791493200000,
+        "volume": "82.44900000000"
+       }
+      ],
+      "more_candles": false
+     },
+     "headers": {},
+     "queryString": "from=1791489600&to=1791496799"
+    },
+    {
+     "bodyParams": "",
+     "data": {
+      "candles": [
+       {
+        "close": "81840",
+        "high": "81898",
+        "low": "81632",
+        "open": "81652",
+        "time": 1791496800000,
+        "volume": "83.96530000000"
+       },
+       {
+        "close": "81688.0",
+        "high": "81886",
+        "low": "81639",
+        "open": "81840",
+        "time": 1791500400000,
+        "volume": "56.13160000000"
+       }
+      ],
+      "more_candles": false
+     },
+     "headers": {},
+     "queryString": "from=1791496800&to=1791503999"
+    },
+    {
+     "bodyParams": "",
+     "data": {
+      "candles": [
+       {
+        "close": "81749",
+        "high": "81862",
+        "low": "81640",
+        "open": "81688",
+        "time": 1791504000000,
+        "volume": "103.3696"
+       }
+      ],
+      "more_candles": false
+     },
+     "headers": {},
+     "queryString": "from=1791504000&to=1791507599"
+    }
+   ]
+  },
+  "/api/history/v3/account-log": {
+   "GET": [
+    {
+     "bodyParams": "",
+     "data": {
+      "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
+      "logs": []
+     },
+     "headers": {},
+     "queryString": ""
+    },
+    {
+     "bodyParams": "",
+     "data": {
+      "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
+      "logs": [
+       {
+        "asset": "pf_xbtusd",
+        "booking_uid": "f1c6d7e8-f9a0-475e-6f70-8192a3b4c5d6",
+        "collateral": "usd",
+        "contract": "pf_xbtusd",
+        "conversion_spread_percentage": null,
+        "date": "2026-10-09T00:00:00.455Z",
+        "execution": "9cef6672-8ab8-4d34-8aed-0fd45a9c9851",
+        "fee": 0.0040845,
+        "funding_rate": 1.64955714332e-07,
+        "id": 4242,
+        "info": "futures liquidation",
+        "liquidation_fee": 1.75,
+        "margin_account": "flex",
+        "mark_price": 81698.35759703598,
+        "new_average_entry_price": 81344.5,
+        "new_balance": 0.3,
+        "old_average_entry_price": 81000.25,
+        "old_balance": 0.5,
+        "realized_funding": -1.31965e-06,
+        "realized_pnl": -12.5,
+        "trade_price": 81689.5
+       },
+       {
+        "asset": "eth",
+        "booking_uid": "02d7e8f9-a0b1-486f-7081-92a3b4c5d6e7",
+        "collateral": "eth",
+        "contract": null,
+        "conversion_fee": 0.05,
+        "conversion_spread_percentage": 0.25,
+        "date": "2026-10-09T00:30:00Z",
+        "exchange_rate": 2450.12,
+        "exchange_rate_from": "eth",
+        "execution": "0f1e2d3c-4b5a-4968-8776-655443322110",
+        "fee": null,
+        "funding_rate": null,
+        "id": 4243,
+        "info": "conversion",
+        "liquidation_fee": null,
+        "margin_account": "flex",
+        "mark_price": null,
+        "new_average_entry_price": null,
+        "new_balance": 1.4985,
+        "old_average_entry_price": null,
+        "old_balance": 0.25,
+        "realized_funding": null,
+        "realized_pnl": null,
+        "trade_price": null
+       }
+      ]
+     },
+     "headers": {},
+     "queryString": "before=1791507600000&conversion_details=true&count=2&from=1&info=futures%20liquidation&info=conversion&since=1791504000000&sort=asc&to=5000"
+    }
+   ]
+  },
+  "/api/history/v3/executions": {
+   "GET": [
+    {
+     "bodyParams": "",
+     "data": {
+      "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
+      "elements": [],
+      "len": 0
+     },
+     "headers": {},
+     "queryString": ""
+    },
+    {
+     "bodyParams": "",
+     "data": {
+      "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
+      "continuationToken": "MTc5MTUwNDAwMDQ1NS82MTcyNzE4NzcwMDI=",
+      "elements": [
+       {
+        "event": {
+         "execution": {
+          "execution": {
+           "executionType": "taker",
+           "limitFilled": true,
+           "markPrice": "81698.35759703598",
+           "oldTakerOrder": {
+            "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
+            "clientId": "gct-history-0",
+            "direction": "Buy",
+            "filled": "0",
+            "lastUpdateTimestamp": 1791504000445,
+            "limitPrice": "81689",
+            "memberOfGroupId": "c9f2d3e4-5a6b-4c7d-9e8f-0a1b2c3d4e5f",
+            "orderType": "IoC",
+            "parentOfGroupId": "b8e1c2d3-4f5a-4b6c-8d7e-9f0a1b2c3d4e",
+            "partnerOrderId": "partner-order-7781",
+            "positionUid": "c3f5a8d2-61b4-4e9f-8a7d-0b2c4e6f8a1d",
+            "quantity": "0.0008",
+            "reduceOnly": false,
+            "regulatoryExternalUid": "d0a3e4f5-6b7c-4d8e-af90-1b2c3d4e5f60",
+            "spotData": {
+             "feePreference": "Quote",
+             "margin": true,
+             "quantityPreference": "Base"
+            },
+            "timestamp": 1791504000440,
+            "tradeable": "PF_XBTUSD",
+            "uid": "a2efb3f4-c1c5-4ddb-ba1d-c02d4dde1a80"
+           },
+           "order": {
+            "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
+            "clientId": "gct-history-1",
+            "direction": "Buy",
+            "filled": "0.0001",
+            "lastUpdateTimestamp": 1791504000455,
+            "limitPrice": "81689",
+            "memberOfGroupId": "c9f2d3e4-5a6b-4c7d-9e8f-0a1b2c3d4e5f",
+            "orderType": "IoC",
+            "parentOfGroupId": "b8e1c2d3-4f5a-4b6c-8d7e-9f0a1b2c3d4e",
+            "partnerOrderId": "partner-order-7781",
+            "positionUid": "c3f5a8d2-61b4-4e9f-8a7d-0b2c4e6f8a1d",
+            "quantity": "0.0007",
+            "reduceOnly": false,
+            "regulatoryExternalUid": "d0a3e4f5-6b7c-4d8e-af90-1b2c3d4e5f60",
+            "spotData": {
+             "feePreference": "Quote",
+             "margin": true,
+             "quantityPreference": "Base"
+            },
+            "timestamp": 1791504000450,
+            "tradeable": "PF_XBTUSD",
+            "uid": "a2efb3f4-c1c5-4ddb-ba1d-c02d4dde1a7f"
+           },
+           "orderData": {
+            "fee": "0.0040845",
+            "feeCalculationInfo": {
+             "marketShareRebateCredited": "0.002",
+             "percentageFee": "0.05",
+             "userFeeDiscountApplied": "0.01"
+            },
+            "positionSize": "0.3",
+            "realizedPnl": "1.25"
+           },
+           "partnerTradeId": "partner-trade-5521",
+           "price": "81689.5",
+           "quantity": "0.0001",
+           "regulatoryData": {
+            "counterparty": "984500E2F5A1BD49C863",
+            "externalUid": "e1b4f5a6-7c8d-4e9f-b0a1-2c3d4e5f6071",
+            "venue": "PGSL"
+           },
+           "timestamp": 1791504000455,
+           "uid": "9cef6672-8ab8-4d34-8aed-0fd45a9c9851",
+           "usdValue": "8.17"
+          },
+          "takerReducedQuantity": "0.0002"
+         }
+        },
+        "timestamp": 1791504000456,
+        "uid": "6f1c2b3a-9d8e-4f70-a1b2-c3d4e5f60718"
+       }
+      ],
+      "len": 1
+     },
+     "headers": {},
+     "queryString": "before=1791507600000&continuation_token=MTc5MTUwNDAwMDQ1NS82MTcyNzE4NzY5MDE=&count=1&since=1791504000000&sort=asc&tradeable=PF_XBTUSD"
+    }
+   ]
+  },
+  "/api/history/v3/market/PF_XBTUSD/executions": {
+   "GET": [
+    {
+     "bodyParams": "",
+     "data": {
+      "continuationToken": "MTc5MTUwNDAwMDQ1NS82MTcyNzE4Nzc0Njk=",
+      "elements": [
+       {
+        "event": {
+         "Execution": {
+          "execution": {
+           "limitFilled": true,
+           "makerOrder": {
+            "direction": "Sell",
+            "lastUpdateTimestamp": 1791504000455,
+            "limitPrice": "81689",
+            "orderType": "Post",
+            "quantity": "0.00010",
+            "reduceOnly": false,
+            "timestamp": 1791503937839,
+            "tradeable": "PF_XBTUSD",
+            "uid": "a2efb395-36a7-47cd-9c16-314d7e602c8a"
+           },
+           "markPrice": "81698.35759703598",
+           "price": "81689",
+           "quantity": "0.00010",
+           "takerOrder": {
+            "direction": "Buy",
+            "lastUpdateTimestamp": 1791504000455,
+            "limitPrice": "81689",
+            "orderType": "IoC",
+            "quantity": "0.0007",
+            "reduceOnly": false,
+            "timestamp": 1791504000452,
+            "tradeable": "PF_XBTUSD",
+            "uid": "a2efb3f4-c1c5-4ddb-ba1d-c02d4dde1a7f"
+           },
+           "timestamp": 1791504000455,
+           "uid": "9cef6672-8ab8-4d34-8aed-0fd45a9c9851",
+           "usdValue": "8.17"
+          },
+          "takerReducedQuantity": "0.0003"
+         }
+        },
+        "timestamp": 1791504000455,
+        "uid": "250a7f18-0ea6-48ce-b77b-46240b84026b"
+       },
+       {
+        "event": {
+         "Execution": {
+          "execution": {
+           "limitFilled": true,
+           "makerOrder": {
+            "direction": "Sell",
+            "lastUpdateTimestamp": 1791504000455,
+            "limitPrice": "81689",
+            "orderType": "Post",
+            "quantity": "0.00020",
+            "reduceOnly": false,
+            "timestamp": 1791503941233,
+            "tradeable": "PF_XBTUSD",
+            "uid": "a2efb39a-6482-4592-a9b8-c0331b255cd2"
+           },
+           "markPrice": "81698.35759703598",
+           "oldTakerOrder": {
+            "direction": "Buy",
+            "lastUpdateTimestamp": 1791504000453,
+            "limitPrice": "81689",
+            "orderType": "IoC",
+            "quantity": "0.0007",
+            "reduceOnly": false,
+            "timestamp": 1791504000452,
+            "tradeable": "PF_XBTUSD",
+            "uid": "a2efb3f4-c1c5-4ddb-ba1d-c02d4dde1a7f"
+           },
+           "price": "81689",
+           "quantity": "0.00020",
+           "takerOrder": {
+            "direction": "Buy",
+            "lastUpdateTimestamp": 1791504000455,
+            "limitPrice": "81689",
+            "orderType": "IoC",
+            "quantity": "0.00060",
+            "reduceOnly": false,
+            "timestamp": 1791504000452,
+            "tradeable": "PF_XBTUSD",
+            "uid": "a2efb3f4-c1c5-4ddb-ba1d-c02d4dde1a7f"
+           },
+           "timestamp": 1791504000455,
+           "uid": "c75bf7bf-c56e-4434-b1f8-809dfdae866b",
+           "usdValue": "16.34"
+          },
+          "takerReducedQuantity": ""
+         }
+        },
+        "timestamp": 1791504000455,
+        "uid": "f5da9c7e-380e-4a49-95d1-4515d254dcdd"
+       }
+      ],
+      "len": 2
+     },
+     "headers": {},
+     "queryString": "before=1791507600000&count=2&since=1791504000000&sort=asc"
+    },
+    {
+     "bodyParams": "",
+     "data": {
+      "continuationToken": "MTc5MTUwNDAwMDQ1NS82MTcyNzE4Nzc0NzE=",
+      "elements": [
+       {
+        "event": {
+         "Execution": {
+          "execution": {
+           "limitFilled": true,
+           "makerOrder": {
+            "direction": "Sell",
+            "lastUpdateTimestamp": 1791503951323,
+            "limitPrice": "81689",
+            "orderType": "Post",
+            "quantity": "0.00010",
+            "reduceOnly": false,
+            "timestamp": 1791503951323,
+            "tradeable": "PF_XBTUSD",
+            "uid": "a2efb3a9-c9e0-4051-876a-a29fa329449f"
+           },
+           "markPrice": "81698.35759703598",
+           "price": "81689",
+           "quantity": "0.00010",
+           "takerOrder": {
+            "direction": "Buy",
+            "lastUpdateTimestamp": 1791504000455,
+            "limitPrice": "81689",
+            "orderType": "IoC",
+            "quantity": "0.00040",
+            "reduceOnly": false,
+            "timestamp": 1791504000455,
+            "tradeable": "PF_XBTUSD",
+            "uid": "a2efb3f4-c1c5-4ddb-ba1d-c02d4dde1a7f"
+           },
+           "timestamp": 1791504000455,
+           "uid": "e713e9a5-45fe-4668-9631-3b6e0dad20bc",
+           "usdValue": "8.17"
+          },
+          "takerReducedQuantity": ""
+         }
+        },
+        "timestamp": 1791504000455,
+        "uid": "0e92029a-f9f0-4a75-8887-4c152af49fbd"
+       },
+       {
+        "event": {
+         "Execution": {
+          "execution": {
+           "limitFilled": true,
+           "makerOrder": {
+            "direction": "Sell",
+            "lastUpdateTimestamp": 1791503961685,
+            "limitPrice": "81689",
+            "orderType": "Post",
+            "quantity": "0.00010",
+            "reduceOnly": false,
+            "timestamp": 1791503961685,
+            "tradeable": "PF_XBTUSD",
+            "uid": "a2efb3b9-9955-4218-a21c-c4b6dab41fb4"
+           },
+           "markPrice": "81698.35759703598",
+           "price": "81689",
+           "quantity": "0.00010",
+           "takerOrder": {
+            "direction": "Buy",
+            "lastUpdateTimestamp": 1791504000455,
+            "limitPrice": "81689",
+            "orderType": "IoC",
+            "quantity": "0.00030",
+            "reduceOnly": false,
+            "timestamp": 1791504000455,
+            "tradeable": "PF_XBTUSD",
+            "uid": "a2efb3f4-c1c5-4ddb-ba1d-c02d4dde1a7f"
+           },
+           "timestamp": 1791504000455,
+           "uid": "34328430-c402-427f-a339-37c452655b90",
+           "usdValue": "8.17"
+          },
+          "takerReducedQuantity": ""
+         }
+        },
+        "timestamp": 1791504000455,
+        "uid": "75fa7466-383d-48b5-8392-9aff793bba7a"
+       }
+      ],
+      "len": 2
+     },
+     "headers": {},
+     "queryString": "continuation_token=MTc5MTUwNDAwMDQ1NS82MTcyNzE4Nzc0Njk=&count=2&sort=asc"
+    },
+    {
+     "bodyParams": "",
+     "data": {
+      "continuationToken": "MTc5MTUwNDAwMDQ1NS82MTcyNzE4Nzc0Njk=",
+      "elements": [
+       {
+        "event": {
+         "Execution": {
+          "execution": {
+           "limitFilled": true,
+           "makerOrder": {
+            "direction": "Sell",
+            "lastUpdateTimestamp": 1791504000455,
+            "limitPrice": "81689",
+            "orderType": "Post",
+            "quantity": "0.00010",
+            "reduceOnly": false,
+            "timestamp": 1791503937839,
+            "tradeable": "PF_XBTUSD",
+            "uid": "a2efb395-36a7-47cd-9c16-314d7e602c8a"
+           },
+           "markPrice": "81698.35759703598",
+           "price": "81689",
+           "quantity": "0.00010",
+           "takerOrder": {
+            "direction": "Buy",
+            "lastUpdateTimestamp": 1791504000455,
+            "limitPrice": "81689",
+            "orderType": "IoC",
+            "quantity": "0.0007",
+            "reduceOnly": false,
+            "timestamp": 1791504000452,
+            "tradeable": "PF_XBTUSD",
+            "uid": "a2efb3f4-c1c5-4ddb-ba1d-c02d4dde1a7f"
+           },
+           "timestamp": 1791504000455,
+           "uid": "9cef6672-8ab8-4d34-8aed-0fd45a9c9851",
+           "usdValue": "8.17"
+          },
+          "takerReducedQuantity": "0.0003"
+         }
+        },
+        "timestamp": 1791504000455,
+        "uid": "250a7f18-0ea6-48ce-b77b-46240b84026b"
+       },
+       {
+        "event": {
+         "Execution": {
+          "execution": {
+           "limitFilled": true,
+           "makerOrder": {
+            "direction": "Sell",
+            "lastUpdateTimestamp": 1791504000455,
+            "limitPrice": "81689",
+            "orderType": "Post",
+            "quantity": "0.00020",
+            "reduceOnly": false,
+            "timestamp": 1791503941233,
+            "tradeable": "PF_XBTUSD",
+            "uid": "a2efb39a-6482-4592-a9b8-c0331b255cd2"
+           },
+           "markPrice": "81698.35759703598",
+           "oldTakerOrder": {
+            "direction": "Buy",
+            "lastUpdateTimestamp": 1791504000453,
+            "limitPrice": "81689",
+            "orderType": "IoC",
+            "quantity": "0.0007",
+            "reduceOnly": false,
+            "timestamp": 1791504000452,
+            "tradeable": "PF_XBTUSD",
+            "uid": "a2efb3f4-c1c5-4ddb-ba1d-c02d4dde1a7f"
+           },
+           "price": "81689",
+           "quantity": "0.00020",
+           "takerOrder": {
+            "direction": "Buy",
+            "lastUpdateTimestamp": 1791504000455,
+            "limitPrice": "81689",
+            "orderType": "IoC",
+            "quantity": "0.00060",
+            "reduceOnly": false,
+            "timestamp": 1791504000452,
+            "tradeable": "PF_XBTUSD",
+            "uid": "a2efb3f4-c1c5-4ddb-ba1d-c02d4dde1a7f"
+           },
+           "timestamp": 1791504000455,
+           "uid": "c75bf7bf-c56e-4434-b1f8-809dfdae866b",
+           "usdValue": "16.34"
+          },
+          "takerReducedQuantity": ""
+         }
+        },
+        "timestamp": 1791504000455,
+        "uid": "f5da9c7e-380e-4a49-95d1-4515d254dcdd"
+       }
+      ],
+      "len": 2
+     },
+     "headers": {},
+     "queryString": "before=1791504001000&since=1791504000000&sort=asc"
+    },
+    {
+     "bodyParams": "",
+     "data": {
+      "elements": [
+       {
+        "event": {
+         "Execution": {
+          "execution": {
+           "limitFilled": true,
+           "makerOrder": {
+            "direction": "Sell",
+            "lastUpdateTimestamp": 1791503951323,
+            "limitPrice": "81689",
+            "orderType": "Post",
+            "quantity": "0.00010",
+            "reduceOnly": false,
+            "timestamp": 1791503951323,
+            "tradeable": "PF_XBTUSD",
+            "uid": "a2efb3a9-c9e0-4051-876a-a29fa329449f"
+           },
+           "markPrice": "81698.35759703598",
+           "price": "81689",
+           "quantity": "0.00010",
+           "takerOrder": {
+            "direction": "Buy",
+            "lastUpdateTimestamp": 1791504000455,
+            "limitPrice": "81689",
+            "orderType": "IoC",
+            "quantity": "0.00040",
+            "reduceOnly": false,
+            "timestamp": 1791504000455,
+            "tradeable": "PF_XBTUSD",
+            "uid": "a2efb3f4-c1c5-4ddb-ba1d-c02d4dde1a7f"
+           },
+           "timestamp": 1791504000455,
+           "uid": "e713e9a5-45fe-4668-9631-3b6e0dad20bc",
+           "usdValue": "8.17"
+          },
+          "takerReducedQuantity": ""
+         }
+        },
+        "timestamp": 1791504000455,
+        "uid": "0e92029a-f9f0-4a75-8887-4c152af49fbd"
+       },
+       {
+        "event": {
+         "Execution": {
+          "execution": {
+           "limitFilled": true,
+           "makerOrder": {
+            "direction": "Sell",
+            "lastUpdateTimestamp": 1791503961685,
+            "limitPrice": "81689",
+            "orderType": "Post",
+            "quantity": "0.00010",
+            "reduceOnly": false,
+            "timestamp": 1791503961685,
+            "tradeable": "PF_XBTUSD",
+            "uid": "a2efb3b9-9955-4218-a21c-c4b6dab41fb4"
+           },
+           "markPrice": "81698.35759703598",
+           "price": "81689",
+           "quantity": "0.00010",
+           "takerOrder": {
+            "direction": "Buy",
+            "lastUpdateTimestamp": 1791504000455,
+            "limitPrice": "81689",
+            "orderType": "IoC",
+            "quantity": "0.00030",
+            "reduceOnly": false,
+            "timestamp": 1791504000455,
+            "tradeable": "PF_XBTUSD",
+            "uid": "a2efb3f4-c1c5-4ddb-ba1d-c02d4dde1a7f"
+           },
+           "timestamp": 1791504000455,
+           "uid": "34328430-c402-427f-a339-37c452655b90",
+           "usdValue": "8.17"
+          },
+          "takerReducedQuantity": ""
+         }
+        },
+        "timestamp": 1791504000455,
+        "uid": "75fa7466-383d-48b5-8392-9aff793bba7a"
+       },
+       {
+        "event": {
+         "Execution": {
+          "execution": {
+           "limitFilled": true,
+           "makerOrder": {
+            "direction": "Sell",
+            "lastUpdateTimestamp": 1791503962561,
+            "limitPrice": "81689",
+            "orderType": "Post",
+            "quantity": "0.00010",
+            "reduceOnly": false,
+            "timestamp": 1791503962561,
+            "tradeable": "PF_XBTUSD",
+            "uid": "a2efb3ba-efa5-4833-9b40-5bcec7aac5fa"
+           },
+           "markPrice": "81698.35759703598",
+           "price": "81689",
+           "quantity": "0.00010",
+           "takerOrder": {
+            "direction": "Buy",
+            "lastUpdateTimestamp": 1791504000455,
+            "limitPrice": "81689",
+            "orderType": "IoC",
+            "quantity": "0.00020",
+            "reduceOnly": false,
+            "timestamp": 1791504000455,
+            "tradeable": "PF_XBTUSD",
+            "uid": "a2efb3f4-c1c5-4ddb-ba1d-c02d4dde1a7f"
+           },
+           "timestamp": 1791504000455,
+           "uid": "81428c1d-82fa-4c9b-9135-668bda674df3",
+           "usdValue": "8.17"
+          },
+          "takerReducedQuantity": ""
+         }
+        },
+        "timestamp": 1791504000455,
+        "uid": "59b7371e-9367-4f1b-a14a-3f5768176eaf"
+       },
+       {
+        "event": {
+         "Execution": {
+          "execution": {
+           "limitFilled": true,
+           "makerOrder": {
+            "direction": "Sell",
+            "lastUpdateTimestamp": 1791503995135,
+            "limitPrice": "81689",
+            "orderType": "Post",
+            "quantity": "0.0001",
+            "reduceOnly": false,
+            "timestamp": 1791503995135,
+            "tradeable": "PF_XBTUSD",
+            "uid": "a2efb3ec-a3bf-446e-840f-e09530306352"
+           },
+           "markPrice": "81698.35759703598",
+           "price": "81689",
+           "quantity": "0.0001",
+           "takerOrder": {
+            "direction": "Buy",
+            "lastUpdateTimestamp": 1791504000455,
+            "limitPrice": "81689",
+            "orderType": "IoC",
+            "quantity": "0.00010",
+            "reduceOnly": false,
+            "timestamp": 1791504000455,
+            "tradeable": "PF_XBTUSD",
+            "uid": "a2efb3f4-c1c5-4ddb-ba1d-c02d4dde1a7f"
+           },
+           "timestamp": 1791504000455,
+           "uid": "d44890bf-1c7d-4911-8ebd-a618c9f399e2",
+           "usdValue": "8.17"
+          },
+          "takerReducedQuantity": ""
+         }
+        },
+        "timestamp": 1791504000455,
+        "uid": "165135a0-b05b-4d50-9f44-7c9496149f23"
+       },
+       {
+        "event": {
+         "Execution": {
+          "execution": {
+           "limitFilled": true,
+           "makerOrder": {
+            "direction": "Sell",
+            "lastUpdateTimestamp": 1791503995837,
+            "limitPrice": "81690",
+            "orderType": "Post",
+            "quantity": "0.00020000",
+            "reduceOnly": false,
+            "timestamp": 1791503995837,
+            "tradeable": "PF_XBTUSD",
+            "uid": "a2efb3ed-b614-4c5a-80c4-2398b5b0542d"
+           },
+           "markPrice": "81698.35759703598",
+           "price": "81690",
+           "quantity": "0.00020000",
+           "takerOrder": {
+            "direction": "Buy",
+            "lastUpdateTimestamp": 1791504000455,
+            "limitPrice": "81690",
+            "orderType": "IoC",
+            "quantity": "0.0003",
+            "reduceOnly": false,
+            "timestamp": 1791504000455,
+            "tradeable": "PF_XBTUSD",
+            "uid": "a2efb3f4-c213-4548-952d-ef21883d168f"
+           },
+           "timestamp": 1791504000455,
+           "uid": "7a953137-ddab-47f6-94ac-82ffc2eb8bba",
+           "usdValue": "16.34"
+          },
+          "takerReducedQuantity": ""
+         }
+        },
+        "timestamp": 1791504000455,
+        "uid": "385018a9-4289-4d37-9705-487d9f0abdd3"
+       },
+       {
+        "event": {
+         "Execution": {
+          "execution": {
+           "limitFilled": true,
+           "makerOrder": {
+            "direction": "Sell",
+            "lastUpdateTimestamp": 1791503996177,
+            "limitPrice": "81690",
+            "orderType": "Post",
+            "quantity": "0.00010",
+            "reduceOnly": false,
+            "timestamp": 1791503996177,
+            "tradeable": "PF_XBTUSD",
+            "uid": "a2efb3ee-3aad-41f7-9271-287bfd59f071"
+           },
+           "markPrice": "81698.35759703598",
+           "price": "81690",
+           "quantity": "0.00010",
+           "takerOrder": {
+            "direction": "Buy",
+            "lastUpdateTimestamp": 1791504000455,
+            "limitPrice": "81690",
+            "orderType": "IoC",
+            "quantity": "0.00010000",
+            "reduceOnly": false,
+            "timestamp": 1791504000455,
+            "tradeable": "PF_XBTUSD",
+            "uid": "a2efb3f4-c213-4548-952d-ef21883d168f"
+           },
+           "timestamp": 1791504000455,
+           "uid": "fef1801e-6278-40be-bd5f-c79621b65e9d",
+           "usdValue": "8.17"
+          },
+          "takerReducedQuantity": ""
+         }
+        },
+        "timestamp": 1791504000455,
+        "uid": "b98a52cb-ec7b-4af3-9b8e-e1c5f33ef883"
+       }
+      ],
+      "len": 6
+     },
+     "headers": {},
+     "queryString": "before=1791504001000&continuation_token=MTc5MTUwNDAwMDQ1NS82MTcyNzE4Nzc0Njk=&since=1791504000000&sort=asc"
+    }
+   ]
+  },
+  "/api/history/v3/market/PF_XBTUSD/orders": {
+   "GET": [
+    {
+     "bodyParams": "",
+     "data": {
+      "continuationToken": "MTc5MTUwNDAwMDA1MC82MTcyNzE4NzE3ODU=",
+      "elements": [
+       {
+        "event": {
+         "OrderPlaced": {
+          "order": {
+           "direction": "Buy",
+           "lastUpdateTimestamp": 1791504000004,
+           "limitPrice": "81684.0",
+           "orderType": "Post",
+           "quantity": "0.00010000",
+           "reduceOnly": false,
+           "timestamp": 1791504000004,
+           "tradeable": "PF_XBTUSD",
+           "uid": "a2efb3f4-11ce-418c-94f9-c84128968616"
+          },
+          "origin": null,
+          "reason": "new_user_order",
+          "reducedQuantity": ""
+         }
+        },
+        "timestamp": 1791504000004,
+        "uid": "de77d0fd-f96b-48af-8621-4c9984640ed3"
+       },
+       {
+        "event": {
+         "OrderUpdated": {
+          "newOrder": {
+           "direction": "Buy",
+           "lastUpdateTimestamp": 1791506051169,
+           "limitPrice": "81759",
+           "orderType": "Post",
+           "quantity": "0.0626",
+           "reduceOnly": false,
+           "timestamp": 1791506043440,
+           "tradeable": "PF_XBTUSD",
+           "uid": "a2efc022-1b1a-41cc-992f-34d3f6504ede"
+          },
+          "oldOrder": {
+           "direction": "Buy",
+           "lastUpdateTimestamp": 1791506051092,
+           "limitPrice": "81761",
+           "orderType": "Post",
+           "quantity": "0.0626",
+           "reduceOnly": false,
+           "timestamp": 1791506043440,
+           "tradeable": "PF_XBTUSD",
+           "uid": "a2efc022-1b1a-41cc-992f-34d3f6504ede"
+          },
+          "origin": null,
+          "reason": "edited_by user",
+          "reducedQuantity": "0.0012"
+         }
+        },
+        "timestamp": 1791506051169,
+        "uid": "419afb50-4938-465c-a288-6893604810e3"
+       }
+      ],
+      "len": 2
+     },
+     "headers": {},
+     "queryString": "before=1791507600000&count=2&since=1791504000000&sort=asc"
+    },
+    {
+     "bodyParams": "",
+     "data": {
+      "continuationToken": "MTc5MTUwNDAwMDA1MC82MTcyNzE4NzE3ODc=",
+      "elements": [
+       {
+        "event": {
+         "OrderCancelled": {
+          "order": {
+           "direction": "Sell",
+           "lastUpdateTimestamp": 1791503702193,
+           "limitPrice": "81705",
+           "orderType": "Limit",
+           "quantity": "0.0004",
+           "reduceOnly": true,
+           "timestamp": 1791503702193,
+           "tradeable": "PF_XBTUSD",
+           "uid": "a2efb22d-a547-45ba-bef9-e585fb71c8a1"
+          },
+          "origin": null,
+          "reason": "cancelled_by_user"
+         }
+        },
+        "timestamp": 1791504000050,
+        "uid": "e71001e6-529b-403c-832b-611314a24a0b"
+       },
+       {
+        "event": {
+         "OrderRejected": {
+          "order": {
+           "direction": "Buy",
+           "lastUpdateTimestamp": 1791506051079,
+           "limitPrice": "81784",
+           "orderType": "Post",
+           "quantity": "0.02230000",
+           "reduceOnly": false,
+           "timestamp": 1791506051079,
+           "tradeable": "PF_XBTUSD",
+           "uid": "a2efc02d-c2f0-4a8a-8158-135d45d0cf8e"
+          },
+          "orderError": "post_would_execute",
+          "origin": null,
+          "reason": "new_user_order"
+         }
+        },
+        "timestamp": 1791506051079,
+        "uid": "9229b7e9-4554-44a6-a979-6f6d2792abf9"
+       }
+      ],
+      "len": 2
+     },
+     "headers": {},
+     "queryString": "continuation_token=MTc5MTUwNDAwMDA1MC82MTcyNzE4NzE3ODU=&count=2&sort=asc"
+    }
+   ]
+  },
+  "/api/history/v3/market/PF_XBTUSD/price": {
+   "GET": [
+    {
+     "bodyParams": "",
+     "data": {
+      "continuationToken": "MTc5MTUwNDAwMjAwMS82MTcyNzE4OTMyMzM=",
+      "elements": [
+       {
+        "event": {
+         "MarkPriceChanged": {
+          "price": "81698.35759703598"
+         }
+        },
+        "timestamp": 1791504000001,
+        "uid": "f3e8f9a0-b1c2-497a-8192-a3b4c5d6e7f8"
+       },
+       {
+        "event": {
+         "MarkPriceChanged": {
+          "price": "81698.59355851753"
+         }
+        },
+        "timestamp": 1791504001001,
+        "uid": ""
+       }
+      ],
+      "len": 2
+     },
+     "headers": {},
+     "queryString": "before=1791507600000&count=2&since=1791504000000&sort=asc"
+    },
+    {
+     "bodyParams": "",
+     "data": {
+      "continuationToken": "MTc5MTUwNDAwNDAwMS82MTcyNzE5MDg1MTA=",
+      "elements": [
+       {
+        "event": {
+         "MarkPriceChanged": {
+          "price": "81699.28590958091"
+         }
+        },
+        "timestamp": 1791504002001,
+        "uid": ""
+       },
+       {
+        "event": {
+         "MarkPriceChanged": {
+          "price": "81698.92939928537"
+         }
+        },
+        "timestamp": 1791504003001,
+        "uid": ""
+       }
+      ],
+      "len": 2
+     },
+     "headers": {},
+     "queryString": "continuation_token=MTc5MTUwNDAwMjAwMS82MTcyNzE4OTMyMzM=&count=2&sort=asc"
+    }
+   ]
+  },
+  "/api/history/v3/orders": {
+   "GET": [
+    {
+     "bodyParams": "",
+     "data": {
+      "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
+      "elements": [],
+      "len": 0,
+      "serverTime": "2026-10-09T01:00:00.123Z"
+     },
+     "headers": {},
+     "queryString": ""
+    },
+    {
+     "bodyParams": "",
+     "data": {
+      "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
+      "continuationToken": "MTc5MTUwNDAwMDQ1NS82MTcyNzE4NzcwMDI=",
+      "elements": [
+       {
+        "event": {
+         "OrderPlaced": {
+          "order": {
+           "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
+           "clientId": "gct-order-1",
+           "direction": "Buy",
+           "filled": "0",
+           "lastUpdateTimestamp": 1791504010001,
+           "limitPrice": "81000",
+           "memberOfGroupId": "c9f2d3e4-5a6b-4c7d-9e8f-0a1b2c3d4e5f",
+           "orderType": "Post",
+           "parentOfGroupId": "b8e1c2d3-4f5a-4b6c-8d7e-9f0a1b2c3d4e",
+           "partnerOrderId": "partner-order-7781",
+           "positionUid": "c3f5a8d2-61b4-4e9f-8a7d-0b2c4e6f8a1d",
+           "quantity": "0.5",
+           "reduceOnly": false,
+           "regulatoryExternalUid": "d0a3e4f5-6b7c-4d8e-af90-1b2c3d4e5f60",
+           "spotData": {
+            "feePreference": "Quote",
+            "margin": true,
+            "quantityPreference": "Base"
+           },
+           "timestamp": 1791504010000,
+           "tradeable": "PF_XBTUSD",
+           "uid": "7a1b2c3d-4e5f-4a6b-9c7d-8e9f0a1b2c3d"
+          },
+          "reason": "new_user_order",
+          "reducedQuantity": ""
+         }
+        },
+        "timestamp": 1791504010001,
+        "uid": "11a2b3c4-d5e6-4f70-8192-a3b4c5d6e7f8"
+       },
+       {
+        "event": {
+         "OrderUpdated": {
+          "newOrder": {
+           "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
+           "clientId": "gct-order-1",
+           "direction": "Buy",
+           "filled": "0",
+           "lastUpdateTimestamp": 1791504020000,
+           "limitPrice": "81050",
+           "memberOfGroupId": "c9f2d3e4-5a6b-4c7d-9e8f-0a1b2c3d4e5f",
+           "orderType": "Post",
+           "parentOfGroupId": "b8e1c2d3-4f5a-4b6c-8d7e-9f0a1b2c3d4e",
+           "partnerOrderId": "partner-order-7781",
+           "positionUid": "c3f5a8d2-61b4-4e9f-8a7d-0b2c4e6f8a1d",
+           "quantity": "0.4",
+           "reduceOnly": false,
+           "regulatoryExternalUid": "d0a3e4f5-6b7c-4d8e-af90-1b2c3d4e5f60",
+           "spotData": {
+            "feePreference": "Quote",
+            "margin": true,
+            "quantityPreference": "Base"
+           },
+           "timestamp": 1791504010000,
+           "tradeable": "PF_XBTUSD",
+           "uid": "7a1b2c3d-4e5f-4a6b-9c7d-8e9f0a1b2c3d"
+          },
+          "oldOrder": {
+           "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
+           "clientId": "gct-order-1",
+           "direction": "Buy",
+           "filled": "0",
+           "lastUpdateTimestamp": 1791504010001,
+           "limitPrice": "81000",
+           "memberOfGroupId": "c9f2d3e4-5a6b-4c7d-9e8f-0a1b2c3d4e5f",
+           "orderType": "Post",
+           "parentOfGroupId": "b8e1c2d3-4f5a-4b6c-8d7e-9f0a1b2c3d4e",
+           "partnerOrderId": "partner-order-7781",
+           "positionUid": "c3f5a8d2-61b4-4e9f-8a7d-0b2c4e6f8a1d",
+           "quantity": "0.5",
+           "reduceOnly": false,
+           "regulatoryExternalUid": "d0a3e4f5-6b7c-4d8e-af90-1b2c3d4e5f60",
+           "spotData": {
+            "feePreference": "Quote",
+            "margin": true,
+            "quantityPreference": "Base"
+           },
+           "timestamp": 1791504010000,
+           "tradeable": "PF_XBTUSD",
+           "uid": "7a1b2c3d-4e5f-4a6b-9c7d-8e9f0a1b2c3d"
+          },
+          "reason": "edited_by_user",
+          "reducedQuantity": "0.1"
+         }
+        },
+        "timestamp": 1791504020000,
+        "uid": "22b3c4d5-e6f7-4a81-92a3-b4c5d6e7f809"
+       },
+       {
+        "event": {
+         "OrderNotFound": {
+          "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
+          "orderId": "Uuid(uuid=2ceb1d31-f619-457b-870c-fd4ddbb10d45)"
+         }
+        },
+        "timestamp": 1791504030000,
+        "uid": "33c4d5e6-f7a8-4b92-a3b4-c5d6e7f8091a"
+       }
+      ],
+      "len": 3,
+      "serverTime": "2026-10-09T01:00:01.456Z"
+     },
+     "headers": {},
+     "queryString": "before=1791507600000&closed=false&count=3&opened=true&since=1791504000000&tradeable=PF_XBTUSD"
+    },
+    {
+     "bodyParams": "",
+     "data": {
+      "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
+      "elements": [
+       {
+        "event": {
+         "OrderRejected": {
+          "order": {
+           "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
+           "clientId": "gct-history-3",
+           "direction": "Sell",
+           "filled": "0",
+           "lastUpdateTimestamp": 1791504090001,
+           "limitPrice": "81700",
+           "orderType": "Post",
+           "quantity": "0.75",
+           "reduceOnly": true,
+           "timestamp": 1791504090000,
+           "tradeable": "PF_XBTUSD",
+           "uid": "a2f0c1d2-3e4f-4a5b-8c6d-7e8f9a0b1c3e"
+          },
+          "orderError": "post_would_execute",
+          "reason": "new_user_order"
+         }
+        },
+        "timestamp": 1791504090001,
+        "uid": "44d5e6f7-a8b9-4ca3-b4c5-d6e7f8091a2b"
+       },
+       {
+        "event": {
+         "OrderCancelled": {
+          "order": {
+           "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
+           "clientId": "gct-order-1",
+           "direction": "Buy",
+           "filled": "0",
+           "lastUpdateTimestamp": 1791504020000,
+           "limitPrice": "81050",
+           "memberOfGroupId": "c9f2d3e4-5a6b-4c7d-9e8f-0a1b2c3d4e5f",
+           "orderType": "Post",
+           "parentOfGroupId": "b8e1c2d3-4f5a-4b6c-8d7e-9f0a1b2c3d4e",
+           "partnerOrderId": "partner-order-7781",
+           "positionUid": "c3f5a8d2-61b4-4e9f-8a7d-0b2c4e6f8a1d",
+           "quantity": "0.4",
+           "reduceOnly": false,
+           "regulatoryExternalUid": "d0a3e4f5-6b7c-4d8e-af90-1b2c3d4e5f60",
+           "spotData": {
+            "feePreference": "Quote",
+            "margin": true,
+            "quantityPreference": "Base"
+           },
+           "timestamp": 1791504010000,
+           "tradeable": "PF_XBTUSD",
+           "uid": "7a1b2c3d-4e5f-4a6b-9c7d-8e9f0a1b2c3d"
+          },
+          "reason": "cancelled_by_user"
+         }
+        },
+        "timestamp": 1791504110000,
+        "uid": "55e6f7a8-b9c0-4db4-c5d6-e7f8091a2b3c"
+       },
+       {
+        "event": {
+         "OrderEditRejected": {
+          "attemptedOrder": {
+           "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
+           "clientId": "gct-history-2",
+           "direction": "Sell",
+           "filled": "0.25",
+           "lastUpdateTimestamp": 1791504170000,
+           "limitPrice": "81950",
+           "orderType": "Post",
+           "quantity": "5",
+           "reduceOnly": true,
+           "timestamp": 1791504100000,
+           "tradeable": "PF_XBTUSD",
+           "uid": "a2f0c1d2-3e4f-4a5b-8c6d-7e8f9a0b1c2d"
+          },
+          "oldOrder": {
+           "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
+           "clientId": "gct-history-2",
+           "direction": "Sell",
+           "filled": "0.25",
+           "lastUpdateTimestamp": 1791504160000,
+           "limitPrice": "81950",
+           "orderType": "Post",
+           "quantity": "1.5",
+           "reduceOnly": true,
+           "timestamp": 1791504100000,
+           "tradeable": "PF_XBTUSD",
+           "uid": "a2f0c1d2-3e4f-4a5b-8c6d-7e8f9a0b1c2d"
+          },
+          "orderError": "insufficient_available_funds"
+         }
+        },
+        "timestamp": 1791504170000,
+        "uid": "66f7a8b9-c0d1-4ec5-d6e7-f8091a2b3c4d"
+       }
+      ],
+      "len": 3,
+      "serverTime": "2026-10-09T01:00:02.789Z"
+     },
+     "headers": {},
+     "queryString": "continuation_token=MTc5MTUwNDAwMDQ1NS82MTcyNzE4NzY5MDE=&count=3&sort=asc"
+    },
+    {
+     "bodyParams": "",
+     "data": {
+      "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
+      "continuationToken": "MTc5MTUwNDA5NTAwMC82MTcyNzE4NzcxMDQ=",
+      "elements": [
+       {
+        "event": {
+         "OrderPlaced": {
+          "order": {
+           "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
+           "clientId": "gct-order-1",
+           "direction": "Buy",
+           "filled": "0",
+           "lastUpdateTimestamp": 1791504010001,
+           "limitPrice": "81000",
+           "orderType": "Post",
+           "quantity": "0.5",
+           "reduceOnly": false,
+           "timestamp": 1791504010000,
+           "tradeable": "PF_XBTUSD",
+           "uid": "7a1b2c3d-4e5f-4a6b-9c7d-8e9f0a1b2c3d"
+          },
+          "reason": "new_user_order",
+          "reducedQuantity": ""
+         }
+        },
+        "timestamp": 1791504010001,
+        "uid": "11a2b3c4-d5e6-4f70-8192-a3b4c5d6e7f8"
+       },
+       {
+        "event": {
+         "OrderUpdated": {
+          "newOrder": {
+           "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
+           "clientId": "gct-order-1",
+           "direction": "Buy",
+           "filled": "0",
+           "lastUpdateTimestamp": 1791504020000,
+           "limitPrice": "81050",
+           "orderType": "Post",
+           "quantity": "0.4",
+           "reduceOnly": false,
+           "timestamp": 1791504010000,
+           "tradeable": "PF_XBTUSD",
+           "uid": "7a1b2c3d-4e5f-4a6b-9c7d-8e9f0a1b2c3d"
+          },
+          "oldOrder": {
+           "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
+           "clientId": "gct-order-1",
+           "direction": "Buy",
+           "filled": "0",
+           "lastUpdateTimestamp": 1791504010001,
+           "limitPrice": "81000",
+           "orderType": "Post",
+           "quantity": "0.5",
+           "reduceOnly": false,
+           "timestamp": 1791504010000,
+           "tradeable": "PF_XBTUSD",
+           "uid": "7a1b2c3d-4e5f-4a6b-9c7d-8e9f0a1b2c3d"
+          },
+          "reason": "edited_by_user",
+          "reducedQuantity": "0"
+         }
+        },
+        "timestamp": 1791504020000,
+        "uid": "22b3c4d5-e6f7-4a81-92a3-b4c5d6e7f809"
+       },
+       {
+        "event": {
+         "OrderNotFound": {
+          "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
+          "orderId": "Uuid(uuid=2ceb1d31-f619-457b-870c-fd4ddbb10d45)"
+         }
+        },
+        "timestamp": 1791504030000,
+        "uid": "33c4d5e6-f7a8-4b92-a3b4-c5d6e7f8091a"
+       },
+       {
+        "event": {
+         "OrderRejected": {
+          "order": {
+           "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
+           "clientId": "gct-history-3",
+           "direction": "Sell",
+           "filled": "0",
+           "lastUpdateTimestamp": 1791504090001,
+           "limitPrice": "81700",
+           "orderType": "Post",
+           "quantity": "0.75",
+           "reduceOnly": true,
+           "timestamp": 1791504090000,
+           "tradeable": "PF_XBTUSD",
+           "uid": "a2f0c1d2-3e4f-4a5b-8c6d-7e8f9a0b1c3e"
+          },
+          "orderError": "post_would_execute",
+          "reason": "new_user_order"
+         }
+        },
+        "timestamp": 1791504090001,
+        "uid": "44d5e6f7-a8b9-4ca3-b4c5-d6e7f8091a2b"
+       },
+       {
+        "event": {
+         "OrderPlaced": {
+          "order": {
+           "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
+           "clientId": "",
+           "direction": "Buy",
+           "filled": "0",
+           "lastUpdateTimestamp": 1791504095000,
+           "limitPrice": "0.0821",
+           "orderType": "Limit",
+           "quantity": "2500",
+           "reduceOnly": false,
+           "timestamp": 1791504095000,
+           "tradeable": "PF_ZORAUSD",
+           "uid": "a0a9cb93-9edd-4493-a0ab-ffc731aedff5"
+          },
+          "reason": "new_user_order",
+          "reducedQuantity": ""
+         }
+        },
+        "timestamp": 1791504095000,
+        "uid": "77a8b9c0-d1e2-4f03-9415-a6b7c8d9e0f1"
+       }
+      ],
+      "len": 5,
+      "serverTime": "2026-10-09T01:00:01.456Z"
+     },
+     "headers": {},
+     "queryString": "before=1791507600000&since=1791504000000&sort=asc"
+    },
+    {
+     "bodyParams": "",
+     "data": {
+      "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
+      "elements": [
+       {
+        "event": {
+         "OrderPlaced": {
+          "order": {
+           "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
+           "clientId": "gct-history-2",
+           "direction": "Sell",
+           "filled": "0",
+           "lastUpdateTimestamp": 1791504100000,
+           "limitPrice": "81950",
+           "orderType": "Limit",
+           "quantity": "1.5",
+           "reduceOnly": true,
+           "timestamp": 1791504100000,
+           "tradeable": "PF_XBTUSD",
+           "uid": "44e6100d-b5b9-4b44-9b1b-adf08794d53f"
+          },
+          "reason": "new_user_order",
+          "reducedQuantity": ""
+         }
+        },
+        "timestamp": 1791504100000,
+        "uid": "88b9c0d1-e2f3-4a14-8526-b7c8d9e0f1a2"
+       },
+       {
+        "event": {
+         "OrderUpdated": {
+          "newOrder": {
+           "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
+           "clientId": "gct-history-2",
+           "direction": "Sell",
+           "filled": "0.25",
+           "lastUpdateTimestamp": 1791504160000,
+           "limitPrice": "81950",
+           "orderType": "Limit",
+           "quantity": "1.25",
+           "reduceOnly": true,
+           "timestamp": 1791504100000,
+           "tradeable": "PF_XBTUSD",
+           "uid": "44e6100d-b5b9-4b44-9b1b-adf08794d53f"
+          },
+          "oldOrder": {
+           "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
+           "clientId": "gct-history-2",
+           "direction": "Sell",
+           "filled": "0",
+           "lastUpdateTimestamp": 1791504100000,
+           "limitPrice": "81950",
+           "orderType": "Limit",
+           "quantity": "1.5",
+           "reduceOnly": true,
+           "timestamp": 1791504100000,
+           "tradeable": "PF_XBTUSD",
+           "uid": "44e6100d-b5b9-4b44-9b1b-adf08794d53f"
+          },
+          "reason": "partial_fill",
+          "reducedQuantity": ""
+         }
+        },
+        "timestamp": 1791504160000,
+        "uid": "99c0d1e2-f3a4-4b25-9637-c8d9e0f1a2b3"
+       },
+       {
+        "event": {
+         "OrderEditRejected": {
+          "attemptedOrder": {
+           "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
+           "clientId": "gct-history-2",
+           "direction": "Sell",
+           "filled": "0.25",
+           "lastUpdateTimestamp": 1791504170000,
+           "limitPrice": "81950",
+           "orderType": "Limit",
+           "quantity": "5",
+           "reduceOnly": true,
+           "timestamp": 1791504100000,
+           "tradeable": "PF_XBTUSD",
+           "uid": "44e6100d-b5b9-4b44-9b1b-adf08794d53f"
+          },
+          "oldOrder": {
+           "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
+           "clientId": "gct-history-2",
+           "direction": "Sell",
+           "filled": "0.25",
+           "lastUpdateTimestamp": 1791504160000,
+           "limitPrice": "81950",
+           "orderType": "Limit",
+           "quantity": "1.25",
+           "reduceOnly": true,
+           "timestamp": 1791504100000,
+           "tradeable": "PF_XBTUSD",
+           "uid": "44e6100d-b5b9-4b44-9b1b-adf08794d53f"
+          },
+          "orderError": "insufficient_available_funds"
+         }
+        },
+        "timestamp": 1791504170000,
+        "uid": "66f7a8b9-c0d1-4ec5-d6e7-f8091a2b3c4d"
+       }
+      ],
+      "len": 3,
+      "serverTime": "2026-10-09T01:00:02.789Z"
+     },
+     "headers": {},
+     "queryString": "before=1791507600000&continuation_token=MTc5MTUwNDA5NTAwMC82MTcyNzE4NzcxMDQ%3D&since=1791504000000&sort=asc"
+    },
+    {
+     "bodyParams": "",
+     "data": {
+      "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
+      "elements": [
+       {
+        "event": {
+         "OrderPlaced": {
+          "order": {
+           "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
+           "clientId": "gct-close-1",
+           "direction": "Sell",
+           "filled": "0",
+           "lastUpdateTimestamp": 1791507801988,
+           "limitPrice": "82018",
+           "orderType": "Post",
+           "quantity": "0.0575",
+           "reduceOnly": false,
+           "timestamp": 1791507801988,
+           "tradeable": "PF_XBTUSD",
+           "uid": "1171b7d3-8ba0-449d-af73-f2ee5d34f5e6"
+          },
+          "reason": "new_user_order",
+          "reducedQuantity": ""
+         }
+        },
+        "timestamp": 1791507801988,
+        "uid": "0a1b2c3d-4e5f-4061-8728-394a5b6c7d8e"
+       },
+       {
+        "event": {
+         "OrderCancelled": {
+          "order": {
+           "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
+           "clientId": "gct-close-1",
+           "direction": "Sell",
+           "filled": "0",
+           "lastUpdateTimestamp": 1791507801988,
+           "limitPrice": "82018",
+           "orderType": "Post",
+           "quantity": "0.0575",
+           "reduceOnly": false,
+           "timestamp": 1791507801988,
+           "tradeable": "PF_XBTUSD",
+           "uid": "1171b7d3-8ba0-449d-af73-f2ee5d34f5e6"
+          },
+          "reason": "cancelled_by_user"
+         }
+        },
+        "timestamp": 1791507802196,
+        "uid": "1b2c3d4e-5f60-4172-9839-4a5b6c7d8e9f"
+       },
+       {
+        "event": {
+         "OrderPlaced": {
+          "order": {
+           "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
+           "clientId": "gct-close-2",
+           "direction": "Buy",
+           "filled": "0",
+           "lastUpdateTimestamp": 1791508000000,
+           "limitPrice": "81400",
+           "orderType": "Limit",
+           "quantity": "0.5",
+           "reduceOnly": false,
+           "timestamp": 1791508000000,
+           "tradeable": "PF_XBTUSD",
+           "uid": "72e04257-ca24-4034-b4f8-de017c57e33b"
+          },
+          "reason": "new_user_order",
+          "reducedQuantity": ""
+         }
+        },
+        "timestamp": 1791508000000,
+        "uid": "3d4e5f60-7182-4394-ba5b-6c7d8e9fa0b1"
+       },
+       {
+        "event": {
+         "OrderUpdated": {
+          "newOrder": {
+           "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
+           "clientId": "gct-close-2",
+           "direction": "Buy",
+           "filled": "0.25",
+           "lastUpdateTimestamp": 1791508042517,
+           "limitPrice": "81400",
+           "orderType": "Limit",
+           "quantity": "0.25",
+           "reduceOnly": false,
+           "timestamp": 1791508000000,
+           "tradeable": "PF_XBTUSD",
+           "uid": "72e04257-ca24-4034-b4f8-de017c57e33b"
+          },
+          "oldOrder": {
+           "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
+           "clientId": "gct-close-2",
+           "direction": "Buy",
+           "filled": "0",
+           "lastUpdateTimestamp": 1791508000000,
+           "limitPrice": "81400",
+           "orderType": "Limit",
+           "quantity": "0.5",
+           "reduceOnly": false,
+           "timestamp": 1791508000000,
+           "tradeable": "PF_XBTUSD",
+           "uid": "72e04257-ca24-4034-b4f8-de017c57e33b"
+          },
+          "reason": "partial_fill",
+          "reducedQuantity": ""
+         }
+        },
+        "timestamp": 1791508042517,
+        "uid": "4e5f6071-8293-44a5-8b6c-7d8e9fa0b1c2"
+       },
+       {
+        "event": {
+         "OrderCancelled": {
+          "order": {
+           "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
+           "clientId": "gct-close-2",
+           "direction": "Buy",
+           "filled": "0.25",
+           "lastUpdateTimestamp": 1791508042517,
+           "limitPrice": "81400",
+           "orderType": "Limit",
+           "quantity": "0.25",
+           "reduceOnly": false,
+           "timestamp": 1791508000000,
+           "tradeable": "PF_XBTUSD",
+           "uid": "72e04257-ca24-4034-b4f8-de017c57e33b"
+          },
+          "reason": "cancelled_by_user"
+         }
+        },
+        "timestamp": 1791508100250,
+        "uid": "5f607182-93a4-45b6-9c7d-8e9fa0b1c2d4"
+       }
+      ],
+      "len": 5,
+      "serverTime": "2026-10-09T02:00:00.981Z"
+     },
+     "headers": {},
+     "queryString": "before=1791511200000&since=1791507600000&sort=asc"
+    },
+    {
+     "bodyParams": "",
+     "data": {
+      "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
+      "elements": [
+       {
+        "event": {
+         "OrderPlaced": {
+          "order": {
+           "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
+           "clientId": "gct-undecoded-1",
+           "direction": "Buy",
+           "filled": "0",
+           "lastUpdateTimestamp": 1791511300000,
+           "limitPrice": "81620",
+           "orderType": "Unknown",
+           "quantity": "0.2",
+           "reduceOnly": false,
+           "timestamp": 1791511300000,
+           "tradeable": "PF_XBTUSD",
+           "uid": "eadab10e-d9f0-4af9-ae2d-f85ea491ab7a"
+          },
+          "reason": "new_user_order",
+          "reducedQuantity": ""
+         }
+        },
+        "timestamp": 1791511300000,
+        "uid": "5f607182-93a4-45b6-9c7d-8e9fa0b1c2d3"
+       },
+       {
+        "event": {
+         "OrderPlaced": {
+          "order": {
+           "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
+           "clientId": "gct-undecoded-2",
+           "direction": "Unknown",
+           "filled": "0",
+           "lastUpdateTimestamp": 1791511400000,
+           "limitPrice": "81700",
+           "orderType": "Limit",
+           "quantity": "0.3",
+           "reduceOnly": false,
+           "timestamp": 1791511400000,
+           "tradeable": "PF_XBTUSD",
+           "uid": "a62ee6b7-ad14-47d6-ab3a-f9151713f756"
+          },
+          "reason": "new_user_order",
+          "reducedQuantity": ""
+         }
+        },
+        "timestamp": 1791511400000,
+        "uid": "60718293-a4b5-46c7-8d8e-9fa0b1c2d3e4"
+       },
+       {
+        "event": {
+         "OrderPlaced": {
+          "order": {
+           "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
+           "clientId": "gct-plain-1",
+           "direction": "Sell",
+           "filled": "0",
+           "lastUpdateTimestamp": 1791511500000,
+           "limitPrice": "82200",
+           "orderType": "Limit",
+           "quantity": "0.1",
+           "reduceOnly": false,
+           "timestamp": 1791511500000,
+           "tradeable": "PF_XBTUSD",
+           "uid": "4a7d2506-5dde-45a6-acb9-3c8080bd9ca9"
+          },
+          "reason": "new_user_order",
+          "reducedQuantity": ""
+         }
+        },
+        "timestamp": 1791511500000,
+        "uid": "718293a4-b5c6-47d8-9e9f-a0b1c2d3e4f5"
+       }
+      ],
+      "len": 3,
+      "serverTime": "2026-10-09T03:00:00.402Z"
+     },
+     "headers": {},
+     "queryString": "before=1791514800000&since=1791511200000&sort=asc"
+    }
+   ]
+  },
+  "/api/history/v3/positions": {
+   "GET": [
+    {
+     "bodyParams": "",
+     "data": {
+      "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
+      "elements": [
+       {
+        "event": {
+         "PositionUpdate": {
+          "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
+          "fillTime": null,
+          "newAverageEntryPrice": "0",
+          "newPosition": "0",
+          "oldAverageEntryPrice": "82500",
+          "oldPosition": "2",
+          "positionChange": "close",
+          "settlementPrice": "84012.5",
+          "timestamp": 1790323200000,
+          "tradeable": "FF_XBTUSD_260925",
+          "updateReason": "settlement"
+         }
+        },
+        "timestamp": 1790323200000,
+        "uid": "ccf3a4b5-c6d7-442b-3c4d-5e6f708192a3"
+       }
+      ],
+      "len": 1,
+      "serverTime": "2026-10-09T01:00:06.901Z"
+     },
+     "headers": {},
+     "queryString": ""
+    },
+    {
+     "bodyParams": "",
+     "data": {
+      "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
+      "continuationToken": "MTc5MTUwNDAwMDQ1NS82MTcyNzE4NzcwMDI=",
+      "elements": [
+       {
+        "event": {
+         "PositionUpdate": {
+          "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
+          "executionPrice": "81689",
+          "executionSize": "0.2",
+          "executionUid": "9cef6672-8ab8-4d34-8aed-0fd45a9c9851",
+          "fee": "0.0123",
+          "feeCurrency": "USD",
+          "fillTime": 1791504000455,
+          "newAverageEntryPrice": "81000.5",
+          "newPosition": "0.3",
+          "oldAverageEntryPrice": "81000",
+          "oldPosition": "0.5",
+          "positionChange": "decrease",
+          "realizedPnL": "5.25",
+          "timestamp": 1791504000460,
+          "tradeType": "userExecution",
+          "tradeable": "PF_XBTUSD",
+          "updateReason": "trade"
+         }
+        },
+        "timestamp": 1791504000460,
+        "uid": "dda4b5c6-d7e8-453c-4d5e-6f708192a3b4"
+       },
+       {
+        "event": {
+         "PositionUpdate": {
+          "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
+          "fillTime": null,
+          "fundingRealizationTime": 1791507600000,
+          "newAverageEntryPrice": "81000.5",
+          "newPosition": "0.3",
+          "oldAverageEntryPrice": "81000.5",
+          "oldPosition": "0.3",
+          "positionChange": "noChange",
+          "realizedFunding": "-0.42",
+          "timestamp": 1791507600001,
+          "tradeable": "PF_XBTUSD",
+          "updateReason": "fundingRealisation"
+         }
+        },
+        "timestamp": 1791507600001,
+        "uid": "eeb5c6d7-e8f9-464d-5e6f-708192a3b4c5"
+       }
+      ],
+      "len": 2,
+      "serverTime": "2026-10-09T01:00:07.234Z"
+     },
+     "headers": {},
+     "queryString": "before=1791507600000&closed=true&continuation_token=MTc5MTUwNDAwMDQ1NS82MTcyNzE4NzY5MDE=&count=2&decreased=true&funding_realization=true&increased=true&no_change=true&opened=true&reversed=true&settlement=true&since=1791504000000&sort=asc&tradeable=PF_XBTUSD&trades=true"
+    }
+   ]
+  },
+  "/api/history/v3/triggers": {
+   "GET": [
+    {
+     "bodyParams": "",
+     "data": {
+      "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
+      "elements": [],
+      "len": 0,
+      "serverTime": "2026-10-09T01:00:03.012Z"
+     },
+     "headers": {},
+     "queryString": ""
+    },
+    {
+     "bodyParams": "",
+     "data": {
+      "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
+      "continuationToken": "MTc5MTUwNDAwMDQ1NS82MTcyNzE4NzcwMDI=",
+      "elements": [
+       {
+        "event": {
+         "OrderTriggerPlaced": {
+          "order": {
+           "accountId": 4815162342,
+           "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
+           "clientId": "gct-trigger-1",
+           "direction": "Sell",
+           "lastUpdateTimestamp": 1791504260000,
+           "limitPrice": "80000",
+           "orderType": "Limit",
+           "quantity": "0.5",
+           "reduceOnly": true,
+           "timestamp": 1791504200000,
+           "tradeable": "PF_XBTUSD",
+           "triggerOptions": {
+            "limitPriceOffset": {
+             "priceOffset": "-50",
+             "unit": "QuoteCurrency"
+            },
+            "trailingStopOptions": {
+             "maxDeviation": "1.5",
+             "unit": "Percent"
+            },
+            "triggerPrice": "80500",
+            "triggerSide": "Below",
+            "triggerSignal": "MarkPrice"
+           },
+           "uid": "5d2e8f1a-3b4c-4d5e-9f6a-7b8c9d0e1f2a"
+          },
+          "reason": "new_user_order"
+         }
+        },
+        "timestamp": 1791504260000,
+        "uid": "77a8b9c0-d1e2-4fd6-e7f8-091a2b3c4d5e"
+       },
+       {
+        "event": {
+         "OrderTriggerUpdated": {
+          "newOrderTrigger": {
+           "accountId": 4815162342,
+           "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
+           "clientId": "gct-trigger-1",
+           "direction": "Sell",
+           "lastUpdateTimestamp": 1791504270000,
+           "limitPrice": "80000",
+           "orderType": "Limit",
+           "quantity": "0.5",
+           "reduceOnly": true,
+           "timestamp": 1791504200000,
+           "tradeable": "PF_XBTUSD",
+           "triggerOptions": {
+            "limitPriceOffset": {
+             "priceOffset": "-50",
+             "unit": "QuoteCurrency"
+            },
+            "trailingStopOptions": {
+             "maxDeviation": "1.5",
+             "unit": "Percent"
+            },
+            "triggerPrice": "80400",
+            "triggerSide": "Below",
+            "triggerSignal": "MarkPrice"
+           },
+           "uid": "5d2e8f1a-3b4c-4d5e-9f6a-7b8c9d0e1f2a"
+          },
+          "oldOrderTrigger": {
+           "accountId": 4815162342,
+           "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
+           "clientId": "gct-trigger-1",
+           "direction": "Sell",
+           "lastUpdateTimestamp": 1791504260000,
+           "limitPrice": "80000",
+           "orderType": "Limit",
+           "quantity": "0.5",
+           "reduceOnly": true,
+           "timestamp": 1791504200000,
+           "tradeable": "PF_XBTUSD",
+           "triggerOptions": {
+            "limitPriceOffset": {
+             "priceOffset": "-50",
+             "unit": "QuoteCurrency"
+            },
+            "trailingStopOptions": {
+             "maxDeviation": "1.5",
+             "unit": "Percent"
+            },
+            "triggerPrice": "80500",
+            "triggerSide": "Below",
+            "triggerSignal": "MarkPrice"
+           },
+           "uid": "5d2e8f1a-3b4c-4d5e-9f6a-7b8c9d0e1f2a"
+          },
+          "reason": "edited_by_user"
+         }
+        },
+        "timestamp": 1791504270000,
+        "uid": "88b9c0d1-e2f3-40e7-f809-1a2b3c4d5e6f"
+       },
+       {
+        "event": {
+         "OrderTriggerActivated": {
+          "order": {
+           "accountId": 4815162342,
+           "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
+           "clientId": "gct-trigger-1",
+           "direction": "Sell",
+           "lastUpdateTimestamp": 1791504270000,
+           "limitPrice": "80000",
+           "orderType": "Limit",
+           "quantity": "0.5",
+           "reduceOnly": true,
+           "timestamp": 1791504200000,
+           "tradeable": "PF_XBTUSD",
+           "triggerOptions": {
+            "limitPriceOffset": {
+             "priceOffset": "-50",
+             "unit": "QuoteCurrency"
+            },
+            "trailingStopOptions": {
+             "maxDeviation": "1.5",
+             "unit": "Percent"
+            },
+            "triggerPrice": "80400",
+            "triggerSide": "Below",
+            "triggerSignal": "MarkPrice"
+           },
+           "uid": "5d2e8f1a-3b4c-4d5e-9f6a-7b8c9d0e1f2a"
+          }
+         }
+        },
+        "timestamp": 1791504280000,
+        "uid": "99c0d1e2-f3a4-41f8-091a-2b3c4d5e6f70"
+       }
+      ],
+      "len": 3,
+      "serverTime": "2026-10-09T01:00:04.345Z"
+     },
+     "headers": {},
+     "queryString": "before=1791507600000&closed=true&count=3&opened=false&since=1791504000000&tradeable=PF_XBTUSD"
+    },
+    {
+     "bodyParams": "",
+     "data": {
+      "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
+      "elements": [
+       {
+        "event": {
+         "OrderTriggerEditRejected": {
+          "attemptedOrderTrigger": {
+           "accountId": 4815162342,
+           "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
+           "clientId": "gct-trigger-2",
+           "direction": "Buy",
+           "lastUpdateTimestamp": 1791504340000,
+           "limitPrice": "83000",
+           "orderType": "Market",
+           "quantity": "0.25",
+           "reduceOnly": false,
+           "timestamp": 1791504300000,
+           "tradeable": "PF_XBTUSD",
+           "triggerOptions": {
+            "limitPriceOffset": {
+             "priceOffset": "0.2",
+             "unit": "Percent"
+            },
+            "trailingStopOptions": {
+             "maxDeviation": "250",
+             "unit": "QuoteCurrency"
+            },
+            "triggerPrice": "70000",
+            "triggerSide": "Above",
+            "triggerSignal": "LastPrice"
+           },
+           "uid": "6e3f9a2b-4c5d-4e6f-8a7b-9c0d1e2f3a4b"
+          },
+          "oldOrderTrigger": {
+           "accountId": 4815162342,
+           "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
+           "clientId": "gct-trigger-2",
+           "direction": "Buy",
+           "lastUpdateTimestamp": 1791504330000,
+           "limitPrice": "83000",
+           "orderType": "Market",
+           "quantity": "0.25",
+           "reduceOnly": false,
+           "timestamp": 1791504300000,
+           "tradeable": "PF_XBTUSD",
+           "triggerOptions": {
+            "limitPriceOffset": {
+             "priceOffset": "0.2",
+             "unit": "Percent"
+            },
+            "trailingStopOptions": {
+             "maxDeviation": "250",
+             "unit": "QuoteCurrency"
+            },
+            "triggerPrice": "82900",
+            "triggerSide": "Above",
+            "triggerSignal": "LastPrice"
+           },
+           "uid": "6e3f9a2b-4c5d-4e6f-8a7b-9c0d1e2f3a4b"
+          },
+          "orderError": "invalid_trigger_price",
+          "reason": "edited_by_user"
+         }
+        },
+        "timestamp": 1791504340000,
+        "uid": "aad1e2f3-a4b5-4209-1a2b-3c4d5e6f7081"
+       },
+       {
+        "event": {
+         "OrderTriggerCancelled": {
+          "order": {
+           "accountId": 4815162342,
+           "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
+           "clientId": "gct-trigger-2",
+           "direction": "Buy",
+           "lastUpdateTimestamp": 1791504330000,
+           "limitPrice": "83000",
+           "orderType": "Market",
+           "quantity": "0.25",
+           "reduceOnly": false,
+           "timestamp": 1791504300000,
+           "tradeable": "PF_XBTUSD",
+           "triggerOptions": {
+            "limitPriceOffset": {
+             "priceOffset": "0.2",
+             "unit": "Percent"
+            },
+            "trailingStopOptions": {
+             "maxDeviation": "250",
+             "unit": "QuoteCurrency"
+            },
+            "triggerPrice": "82900",
+            "triggerSide": "Above",
+            "triggerSignal": "LastPrice"
+           },
+           "uid": "6e3f9a2b-4c5d-4e6f-8a7b-9c0d1e2f3a4b"
+          },
+          "reason": "cancelled_by_user"
+         }
+        },
+        "timestamp": 1791504350000,
+        "uid": "bbe2f3a4-b5c6-431a-2b3c-4d5e6f708192"
+       }
+      ],
+      "len": 2,
+      "serverTime": "2026-10-09T01:00:05.678Z"
+     },
+     "headers": {},
+     "queryString": "continuation_token=MTc5MTUwNDAwMDQ1NS82MTcyNzE4NzY5MDE=&count=2&sort=asc"
+    },
+    {
+     "bodyParams": "",
+     "data": {
+      "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
+      "elements": [],
+      "len": 0,
+      "serverTime": "2026-10-09T01:00:06.214Z"
+     },
+     "headers": {},
+     "queryString": "before=1791507600000&since=1791504000000&sort=asc"
+    },
+    {
+     "bodyParams": "",
+     "data": {
+      "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
+      "elements": [],
+      "len": 0,
+      "serverTime": "2026-10-09T02:00:06.381Z"
+     },
+     "headers": {},
+     "queryString": "before=1791511200000&since=1791507600000&sort=asc"
+    },
+    {
+     "bodyParams": "",
+     "data": {
+      "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
+      "elements": [],
+      "len": 0,
+      "serverTime": "2026-10-09T03:00:06.547Z"
+     },
+     "headers": {},
+     "queryString": "before=1791514800000&since=1791511200000&sort=asc"
+    }
+   ]
+  },
+  "/derivatives/api/v3/accounts": {
    "GET": [
     {
      "bodyParams": "",
@@ -6302,7 +9182,7 @@
     }
    ]
   },
-  "/api/v3/assignmentprogram/add": {
+  "/derivatives/api/v3/assignmentprogram/add": {
    "POST": [
     {
      "bodyParams": "",
@@ -6381,7 +9261,7 @@
     }
    ]
   },
-  "/api/v3/assignmentprogram/current": {
+  "/derivatives/api/v3/assignmentprogram/current": {
    "GET": [
     {
      "bodyParams": "",
@@ -6432,7 +9312,7 @@
     }
    ]
   },
-  "/api/v3/assignmentprogram/delete": {
+  "/derivatives/api/v3/assignmentprogram/delete": {
    "POST": [
     {
      "bodyParams": "",
@@ -6461,7 +9341,7 @@
     }
    ]
   },
-  "/api/v3/assignmentprogram/history": {
+  "/derivatives/api/v3/assignmentprogram/history": {
    "GET": [
     {
      "bodyParams": "",
@@ -6514,7 +9394,7 @@
     }
    ]
   },
-  "/api/v3/batchorder": {
+  "/derivatives/api/v3/batchorder": {
    "POST": [
     {
      "bodyParams": "",
@@ -6840,7 +9720,7 @@
     }
    ]
   },
-  "/api/v3/cancelallorders": {
+  "/derivatives/api/v3/cancelallorders": {
    "POST": [
     {
      "bodyParams": "",
@@ -6909,7 +9789,7 @@
     }
    ]
   },
-  "/api/v3/cancelallordersafter": {
+  "/derivatives/api/v3/cancelallordersafter": {
    "POST": [
     {
      "bodyParams": "",
@@ -6939,7 +9819,7 @@
     }
    ]
   },
-  "/api/v3/cancelorder": {
+  "/derivatives/api/v3/cancelorder": {
    "POST": [
     {
      "bodyParams": "",
@@ -7079,7 +9959,7 @@
     }
    ]
   },
-  "/api/v3/editorder": {
+  "/derivatives/api/v3/editorder": {
    "POST": [
     {
      "bodyParams": "",
@@ -7247,7 +10127,7 @@
     }
    ]
   },
-  "/api/v3/feeschedules": {
+  "/derivatives/api/v3/feeschedules": {
    "GET": [
     {
      "bodyParams": "",
@@ -7289,7 +10169,7 @@
     }
    ]
   },
-  "/api/v3/feeschedules/volumes": {
+  "/derivatives/api/v3/feeschedules/volumes": {
    "GET": [
     {
      "bodyParams": "",
@@ -7306,7 +10186,7 @@
     }
    ]
   },
-  "/api/v3/fills": {
+  "/derivatives/api/v3/fills": {
    "GET": [
     {
      "bodyParams": "",
@@ -7370,7 +10250,7 @@
     }
    ]
   },
-  "/api/v3/historical-funding-rates": {
+  "/derivatives/api/v3/historical-funding-rates": {
    "GET": [
     {
      "bodyParams": "",
@@ -7400,7 +10280,7 @@
     }
    ]
   },
-  "/api/v3/history": {
+  "/derivatives/api/v3/history": {
    "GET": [
     {
      "bodyParams": "",
@@ -7488,7 +10368,7 @@
     }
    ]
   },
-  "/api/v3/instruments": {
+  "/derivatives/api/v3/instruments": {
    "GET": [
     {
      "bodyParams": "",
@@ -7828,7 +10708,7 @@
     }
    ]
   },
-  "/api/v3/instruments/PF_XBTUSD/status": {
+  "/derivatives/api/v3/instruments/PF_XBTUSD/status": {
    "GET": [
     {
      "bodyParams": "",
@@ -7846,7 +10726,7 @@
     }
    ]
   },
-  "/api/v3/instruments/status": {
+  "/derivatives/api/v3/instruments/status": {
    "GET": [
     {
      "bodyParams": "",
@@ -7893,7 +10773,7 @@
     }
    ]
   },
-  "/api/v3/leveragepreferences": {
+  "/derivatives/api/v3/leveragepreferences": {
    "GET": [
     {
      "bodyParams": "",
@@ -7956,7 +10836,7 @@
     }
    ]
   },
-  "/api/v3/notifications": {
+  "/derivatives/api/v3/notifications": {
    "GET": [
     {
      "bodyParams": "",
@@ -7984,7 +10864,7 @@
     }
    ]
   },
-  "/api/v3/openorders": {
+  "/derivatives/api/v3/openorders": {
    "GET": [
     {
      "bodyParams": "",
@@ -8031,7 +10911,7 @@
     }
    ]
   },
-  "/api/v3/openpositions": {
+  "/derivatives/api/v3/openpositions": {
    "GET": [
     {
      "bodyParams": "",
@@ -8113,7 +10993,7 @@
     }
    ]
   },
-  "/api/v3/orderbook": {
+  "/derivatives/api/v3/orderbook": {
    "GET": [
     {
      "bodyParams": "",
@@ -8156,7 +11036,7 @@
     }
    ]
   },
-  "/api/v3/orders/status": {
+  "/derivatives/api/v3/orders/status": {
    "POST": [
     {
      "bodyParams": "",
@@ -8271,7 +11151,7 @@
     }
    ]
   },
-  "/api/v3/pnlpreferences": {
+  "/derivatives/api/v3/pnlpreferences": {
    "DELETE": [
     {
      "bodyParams": "",
@@ -8335,7 +11215,7 @@
     }
    ]
   },
-  "/api/v3/portfolio-margining/parameters": {
+  "/derivatives/api/v3/portfolio-margining/parameters": {
    "GET": [
     {
      "bodyParams": "",
@@ -8399,7 +11279,7 @@
     }
    ]
   },
-  "/api/v3/portfolio-margining/simulate": {
+  "/derivatives/api/v3/portfolio-margining/simulate": {
    "POST": [
     {
      "bodyParams": "",
@@ -8433,7 +11313,7 @@
     }
    ]
   },
-  "/api/v3/rfq-assignment/max-leverage": {
+  "/derivatives/api/v3/rfq-assignment/max-leverage": {
    "DELETE": [
     {
      "bodyParams": "",
@@ -8481,7 +11361,7 @@
     }
    ]
   },
-  "/api/v3/rfqs": {
+  "/derivatives/api/v3/rfqs": {
    "GET": [
     {
      "bodyParams": "",
@@ -8527,7 +11407,7 @@
     }
    ]
   },
-  "/api/v3/rfqs/229be048-f3a0-493d-98d4-91152b9ef363": {
+  "/derivatives/api/v3/rfqs/229be048-f3a0-493d-98d4-91152b9ef363": {
    "GET": [
     {
      "bodyParams": "",
@@ -8558,7 +11438,7 @@
     }
    ]
   },
-  "/api/v3/rfqs/cancel-offer/50582b83-991c-4e8e-9033-2e44e99904ee": {
+  "/derivatives/api/v3/rfqs/cancel-offer/50582b83-991c-4e8e-9033-2e44e99904ee": {
    "DELETE": [
     {
      "bodyParams": "",
@@ -8571,7 +11451,7 @@
     }
    ]
   },
-  "/api/v3/rfqs/cancel-offer/de302c7f-e952-449a-8be3-d2adfcef1d5c": {
+  "/derivatives/api/v3/rfqs/cancel-offer/de302c7f-e952-449a-8be3-d2adfcef1d5c": {
    "DELETE": [
     {
      "bodyParams": "",
@@ -8585,7 +11465,7 @@
     }
    ]
   },
-  "/api/v3/rfqs/closed-offers": {
+  "/derivatives/api/v3/rfqs/closed-offers": {
    "GET": [
     {
      "bodyParams": "",
@@ -8628,7 +11508,7 @@
     }
    ]
   },
-  "/api/v3/rfqs/open-offers": {
+  "/derivatives/api/v3/rfqs/open-offers": {
    "GET": [
     {
      "bodyParams": "",
@@ -8679,7 +11559,7 @@
     }
    ]
   },
-  "/api/v3/rfqs/open-rfqs": {
+  "/derivatives/api/v3/rfqs/open-rfqs": {
    "GET": [
     {
      "bodyParams": "",
@@ -8770,7 +11650,7 @@
     }
    ]
   },
-  "/api/v3/rfqs/open-rfqs/0d4c3b2a-1f0e-4d9c-8b7a-6f5e4d3c2b1a": {
+  "/derivatives/api/v3/rfqs/open-rfqs/0d4c3b2a-1f0e-4d9c-8b7a-6f5e4d3c2b1a": {
    "DELETE": [
     {
      "bodyParams": "",
@@ -8784,7 +11664,7 @@
     }
    ]
   },
-  "/api/v3/rfqs/open-rfqs/6e2f9b14-3a7d-4c58-b0e1-5d9a2c7f8e63": {
+  "/derivatives/api/v3/rfqs/open-rfqs/6e2f9b14-3a7d-4c58-b0e1-5d9a2c7f8e63": {
    "DELETE": [
     {
      "bodyParams": "",
@@ -8798,7 +11678,7 @@
     }
    ]
   },
-  "/api/v3/rfqs/open-rfqs/accept-offer/6e2f9b14-3a7d-4c58-b0e1-5d9a2c7f8e63": {
+  "/derivatives/api/v3/rfqs/open-rfqs/accept-offer/6e2f9b14-3a7d-4c58-b0e1-5d9a2c7f8e63": {
    "POST": [
     {
      "bodyParams": "",
@@ -8822,7 +11702,7 @@
     }
    ]
   },
-  "/api/v3/rfqs/place-offer/50582b83-991c-4e8e-9033-2e44e99904ee": {
+  "/derivatives/api/v3/rfqs/place-offer/50582b83-991c-4e8e-9033-2e44e99904ee": {
    "POST": [
     {
      "bodyParams": "",
@@ -8837,7 +11717,7 @@
     }
    ]
   },
-  "/api/v3/rfqs/place-offer/de302c7f-e952-449a-8be3-d2adfcef1d5c": {
+  "/derivatives/api/v3/rfqs/place-offer/de302c7f-e952-449a-8be3-d2adfcef1d5c": {
    "POST": [
     {
      "bodyParams": "",
@@ -8864,7 +11744,7 @@
     }
    ]
   },
-  "/api/v3/self-trade-strategy": {
+  "/derivatives/api/v3/self-trade-strategy": {
    "GET": [
     {
      "bodyParams": "",
@@ -8890,7 +11770,7 @@
     }
    ]
   },
-  "/api/v3/sendorder": {
+  "/derivatives/api/v3/sendorder": {
    "POST": [
     {
      "bodyParams": "",
@@ -9341,7 +12221,7 @@
     }
    ]
   },
-  "/api/v3/subaccount/7f5c528e-2285-45f0-95f5-83d53d4bfcd2/trading-enabled": {
+  "/derivatives/api/v3/subaccount/7f5c528e-2285-45f0-95f5-83d53d4bfcd2/trading-enabled": {
    "GET": [
     {
      "bodyParams": "",
@@ -9371,7 +12251,7 @@
     }
    ]
   },
-  "/api/v3/subaccounts": {
+  "/derivatives/api/v3/subaccounts": {
    "GET": [
     {
      "bodyParams": "",
@@ -9450,7 +12330,7 @@
     }
    ]
   },
-  "/api/v3/tickers": {
+  "/derivatives/api/v3/tickers": {
    "GET": [
     {
      "bodyParams": "",
@@ -9630,7 +12510,7 @@
     }
    ]
   },
-  "/api/v3/tickers/PF_XBTUSD": {
+  "/derivatives/api/v3/tickers/PF_XBTUSD": {
    "GET": [
     {
      "bodyParams": "",
@@ -9671,7 +12551,7 @@
     }
    ]
   },
-  "/api/v3/trading/instruments": {
+  "/derivatives/api/v3/trading/instruments": {
    "GET": [
     {
      "bodyParams": "",
@@ -9830,7 +12710,7 @@
     }
    ]
   },
-  "/api/v3/transfer": {
+  "/derivatives/api/v3/transfer": {
    "POST": [
     {
      "bodyParams": "",
@@ -9843,7 +12723,7 @@
     }
    ]
   },
-  "/api/v3/transfer/subaccount": {
+  "/derivatives/api/v3/transfer/subaccount": {
    "POST": [
     {
      "bodyParams": "",
@@ -9856,7 +12736,7 @@
     }
    ]
   },
-  "/api/v3/unwindqueue": {
+  "/derivatives/api/v3/unwindqueue": {
    "GET": [
     {
      "bodyParams": "",
@@ -9883,7 +12763,7 @@
     }
    ]
   },
-  "/api/v3/withdrawal": {
+  "/derivatives/api/v3/withdrawal": {
    "POST": [
     {
      "bodyParams": "",
@@ -9904,862 +12784,6 @@
      },
      "headers": {},
      "queryString": "amount=0.25&currency=xbt"
-    }
-   ]
-  },
-  "/auth/v1/api-keys/v3/check": {
-   "GET": [
-    {
-     "bodyParams": "",
-     "data": {
-      "accountUid": "ba598ca1-65c1-4f48-927d-0e2b647d627a",
-      "allowedCidrBlock": "192.168.0.0/16",
-      "allowedCidrBlocks": [
-       "192.168.0.0/16",
-       "10.20.0.0/24"
-      ],
-      "apiKey": "mock-api-key",
-      "createdAt": "2019-08-24T14:15:22Z",
-      "iiban": "AA08 N84G CPAR UN7A",
-      "permissions": {
-       "general": "FULL_ACCESS",
-       "transfer": "READ_ONLY"
-      }
-     },
-     "headers": {},
-     "queryString": ""
-    }
-   ]
-  },
-  "/charts/v1/": {
-   "GET": [
-    {
-     "bodyParams": "",
-     "data": [
-      "mark",
-      "spot",
-      "trade"
-     ],
-     "headers": {},
-     "queryString": ""
-    }
-   ]
-  },
-  "/charts/v1/analytics/PF_XBTUSD/cvd": {
-   "GET": [
-    {
-     "bodyParams": "",
-     "data": {
-      "errors": [],
-      "result": {
-       "data": {
-        "buy_volume": [
-         "49.5412",
-         "58.9854"
-        ],
-        "cvd": [
-         "16.6334",
-         "50.6389"
-        ],
-        "sell_volume": [
-         "32.9078",
-         "24.9799"
-        ]
-       },
-       "more": false,
-       "timestamp": [
-        1791493200,
-        1791496800
-       ]
-      }
-     },
-     "headers": {},
-     "queryString": "interval=3600&since=1791493200&to=1791496800"
-    }
-   ]
-  },
-  "/charts/v1/analytics/PF_XBTUSD/funding": {
-   "GET": [
-    {
-     "bodyParams": "",
-     "data": {
-      "errors": [],
-      "result": {
-       "data": {
-        "rate": [
-         [
-          "1.4873250817605",
-          "1.764903990041861",
-          "1.4801",
-          "1.7512"
-         ],
-         [
-          "1.7512",
-          "1.7689",
-          "1.741186912535",
-          "1.7436"
-         ]
-        ],
-        "relativeRate": [
-         [
-          "0.00001820255",
-          "0.000021587529166667",
-          "0.0000181",
-          "0.0000214"
-         ],
-         [
-          "0.0000214",
-          "0.0000216",
-          "0.00002133005",
-          "0.00002134"
-         ]
-        ]
-       },
-       "more": false,
-       "timestamp": [
-        1791493200000,
-        1791496800000
-       ]
-      }
-     },
-     "headers": {},
-     "queryString": "interval=3600&since=1791493200&to=1791496800"
-    }
-   ]
-  },
-  "/charts/v1/analytics/PF_XBTUSD/future-basis": {
-   "GET": [
-    {
-     "bodyParams": "",
-     "data": {
-      "errors": [],
-      "result": {
-       "data": {
-        "basis": [
-         "0.0001",
-         "0.0002"
-        ]
-       },
-       "more": false,
-       "timestamp": [
-        1791493200,
-        1791496800
-       ]
-      }
-     },
-     "headers": {},
-     "queryString": "interval=3600&since=1791493200&to=1791496800"
-    }
-   ]
-  },
-  "/charts/v1/analytics/PF_XBTUSD/liquidity": {
-   "GET": [
-    {
-     "bodyParams": "",
-     "data": {
-      "errors": [],
-      "result": {
-       "data": {
-        "ask": {
-         "liquidity_005": [
-          "516.624",
-          "360.9437"
-         ],
-         "liquidity_01": [
-          "580.676",
-          "494.2428"
-         ],
-         "liquidity_025": [
-          "697.3085",
-          "589.3401"
-         ],
-         "liquidity_05": [
-          "729.4568",
-          "619.2972"
-         ],
-         "liquidity_10": [
-          "866.9697",
-          "755.9774"
-         ],
-         "liquidity_100": [
-          "908.9167",
-          "797.8923"
-         ]
-        },
-        "bid": {
-         "liquidity_005": [
-          "517.6019",
-          "438.4528"
-         ],
-         "liquidity_01": [
-          "611.8567",
-          "533.7758"
-         ],
-         "liquidity_025": [
-          "749.1745",
-          "664.0817"
-         ],
-         "liquidity_05": [
-          "782.7155",
-          "704.2306"
-         ],
-         "liquidity_10": [
-          "953.1215",
-          "873.34"
-         ],
-         "liquidity_100": [
-          "1435.5449",
-          "1354.9931"
-         ]
-        }
-       },
-       "more": false,
-       "timestamp": [
-        1791493200,
-        1791496800
-       ]
-      }
-     },
-     "headers": {},
-     "queryString": "interval=3600&since=1791493200&to=1791496800"
-    }
-   ]
-  },
-  "/charts/v1/analytics/PF_XBTUSD/long-short-info": {
-   "GET": [
-    {
-     "bodyParams": "",
-     "data": {
-      "errors": [],
-      "result": {
-       "data": {
-        "longCount": [
-         3663,
-         3672
-        ],
-        "longPercent": [
-         "66.69",
-         "66.81"
-        ],
-        "ratio": [
-         "0.66",
-         "0.67"
-        ],
-        "shortCount": [
-         1829,
-         1824
-        ],
-        "shortPercent": [
-         "33.31",
-         "33.19"
-        ]
-       },
-       "more": false,
-       "timestamp": [
-        1791493200,
-        1791496800
-       ]
-      }
-     },
-     "headers": {},
-     "queryString": "interval=3600&since=1791493200&to=1791496800"
-    }
-   ]
-  },
-  "/charts/v1/analytics/PF_XBTUSD/open-interest": {
-   "GET": [
-    {
-     "bodyParams": "",
-     "data": {
-      "errors": [],
-      "result": {
-       "data": [
-        [
-         "2346.7189",
-         "2362.41",
-         "2346.505",
-         "2360.6244"
-        ],
-        [
-         "2360.6244",
-         "2370.435",
-         "2358.0432",
-         "2370.1928"
-        ]
-       ],
-       "more": false,
-       "timestamp": [
-        1791493200,
-        1791496800
-       ]
-      }
-     },
-     "headers": {},
-     "queryString": "interval=3600&since=1791493200&to=1791496800"
-    }
-   ]
-  },
-  "/charts/v1/analytics/PF_XBTUSD/orderbook": {
-   "GET": [
-    {
-     "bodyParams": "",
-     "data": {
-      "errors": [],
-      "result": {
-       "data": {
-        "ask": {
-         "bestPrice": [
-          "81682",
-          "81803"
-         ],
-         "liquidity005": [
-          "516.624",
-          "360.9437"
-         ],
-         "liquidity01": [
-          "580.676",
-          "494.2428"
-         ],
-         "liquidity025": [
-          "697.3085",
-          "589.3401"
-         ],
-         "liquidity05": [
-          "729.4568",
-          "619.2972"
-         ],
-         "liquidity10": [
-          "866.9697",
-          "755.9774"
-         ],
-         "liquidity100": [
-          "908.9167",
-          "797.8923"
-         ],
-         "slippage100k": [
-          "81694.3047614819",
-          "81815.3889436772"
-         ],
-         "slippage10k": [
-          "81686.1836215012",
-          "81804.8529673064"
-         ],
-         "slippage1k": [
-          "81682.04",
-          "81803.03"
-         ],
-         "slippage1m": [
-          "81703.5509287372",
-          "81823.7621736731"
-         ]
-        },
-        "bid": {
-         "bestPrice": [
-          "81681",
-          "81802"
-         ],
-         "liquidity005": [
-          "517.6019",
-          "438.4528"
-         ],
-         "liquidity01": [
-          "611.8567",
-          "533.7758"
-         ],
-         "liquidity025": [
-          "749.1745",
-          "664.0817"
-         ],
-         "liquidity05": [
-          "782.7155",
-          "704.2306"
-         ],
-         "liquidity10": [
-          "953.1215",
-          "873.34"
-         ],
-         "liquidity100": [
-          "1435.5449",
-          "1354.9931"
-         ],
-         "slippage100k": [
-          "81674.9071907578",
-          "81795.8204016833"
-         ],
-         "slippage10k": [
-          "81680.102445837",
-          "81801.3423600281"
-         ],
-         "slippage1k": [
-          "81680.95",
-          "81801.97"
-         ],
-         "slippage1m": [
-          "81669.2786121538",
-          null
-         ]
-        }
-       },
-       "more": false,
-       "timestamp": [
-        1791493200,
-        1791496800
-       ]
-      }
-     },
-     "headers": {},
-     "queryString": "interval=3600&since=1791493200&to=1791496800"
-    }
-   ]
-  },
-  "/charts/v1/analytics/PF_XBTUSD/slippage": {
-   "GET": [
-    {
-     "bodyParams": "",
-     "data": {
-      "errors": [],
-      "result": {
-       "data": {
-        "ask": {
-         "slippage_100k": [
-          "81694.3047614819",
-          "81815.3889436772"
-         ],
-         "slippage_10k": [
-          "81686.1836215012",
-          "81804.8529673064"
-         ],
-         "slippage_1k": [
-          "81682.04",
-          "81803.03"
-         ],
-         "slippage_1m": [
-          "81703.5509287372",
-          "81823.7621736731"
-         ]
-        },
-        "bid": {
-         "slippage_100k": [
-          "81674.9071907578",
-          "81795.8204016833"
-         ],
-         "slippage_10k": [
-          "81680.102445837",
-          "81801.3423600281"
-         ],
-         "slippage_1k": [
-          "81680.95",
-          "81801.97"
-         ],
-         "slippage_1m": [
-          "81669.2786121538",
-          null
-         ]
-        }
-       },
-       "more": false,
-       "timestamp": [
-        1791493200,
-        1791496800
-       ]
-      }
-     },
-     "headers": {},
-     "queryString": "interval=3600&since=1791493200&to=1791496800"
-    }
-   ]
-  },
-  "/charts/v1/analytics/PF_XBTUSD/spreads": {
-   "GET": [
-    {
-     "bodyParams": "",
-     "data": {
-      "errors": [],
-      "result": {
-       "data": {
-        "ask": {
-         "best_price": [
-          "81682",
-          "81803"
-         ]
-        },
-        "bid": {
-         "best_price": [
-          "81681",
-          "81802"
-         ]
-        }
-       },
-       "more": false,
-       "timestamp": [
-        1791493200,
-        1791496800
-       ]
-      }
-     },
-     "headers": {},
-     "queryString": "interval=3600&since=1791493200&to=1791496800"
-    }
-   ]
-  },
-  "/charts/v1/analytics/PF_XBTUSD/top-traders": {
-   "GET": [
-    {
-     "bodyParams": "",
-     "data": {
-      "errors": [],
-      "result": {
-       "data": {
-        "top20Percent": {
-         "longCount": [
-          683,
-          688
-         ],
-         "longPercent": [
-          "62.20",
-          "62.65"
-         ],
-         "openInterest": [
-          "2263.2416",
-          "2271.542"
-         ],
-         "ratio": [
-          "0.62",
-          "0.63"
-         ],
-         "shortCount": [
-          415,
-          410
-         ],
-         "shortPercent": [
-          "37.80",
-          "37.35"
-         ]
-        }
-       },
-       "more": false,
-       "timestamp": [
-        1791493200,
-        1791496800
-       ]
-      }
-     },
-     "headers": {},
-     "queryString": "interval=3600&since=1791493200&to=1791496800"
-    }
-   ]
-  },
-  "/charts/v1/analytics/PF_XBTUSD/trade-count": {
-   "GET": [
-    {
-     "bodyParams": "",
-     "data": {
-      "errors": [],
-      "result": {
-       "data": [
-        5204,
-        4866
-       ],
-       "more": false,
-       "timestamp": [
-        1791493200,
-        1791496800
-       ]
-      }
-     },
-     "headers": {},
-     "queryString": "interval=3600&since=1791493200&to=1791496800"
-    }
-   ]
-  },
-  "/charts/v1/analytics/PF_XBTUSD/trade-volume": {
-   "GET": [
-    {
-     "bodyParams": "",
-     "data": {
-      "errors": [],
-      "result": {
-       "data": [
-        "82.449",
-        "83.9653"
-       ],
-       "more": false,
-       "timestamp": [
-        1791493200,
-        1791496800
-       ]
-      }
-     },
-     "headers": {},
-     "queryString": "interval=3600&since=1791493200&to=1791496800"
-    }
-   ]
-  },
-  "/charts/v1/analytics/liquidity-pool": {
-   "GET": [
-    {
-     "bodyParams": "",
-     "data": {
-      "errors": [],
-      "result": {
-       "data": {
-        "usdValue": [
-         "28898863.81",
-         "28901245.17",
-         "28903377.02"
-        ]
-       },
-       "more": true,
-       "timestamp": [
-        1791493200,
-        1791496800,
-        1791500400
-       ]
-      }
-     },
-     "headers": {},
-     "queryString": "interval=3600&since=1791493200"
-    },
-    {
-     "bodyParams": "",
-     "data": {
-      "errors": [],
-      "result": {
-       "data": {
-        "usdValue": [
-         "28898863.81",
-         "28901245.17"
-        ]
-       },
-       "more": false,
-       "timestamp": [
-        1791493200,
-        1791496800
-       ]
-      }
-     },
-     "headers": {},
-     "queryString": "interval=3600&since=1791493200&to=1791496800"
-    }
-   ]
-  },
-  "/charts/v1/trade": {
-   "GET": [
-    {
-     "bodyParams": "",
-     "data": [
-      "PF_XBTUSD",
-      "PI_XBTUSD",
-      "FF_XBTUSD_261225"
-     ],
-     "headers": {},
-     "queryString": ""
-    }
-   ]
-  },
-  "/charts/v1/trade/PF_XBTUSD": {
-   "GET": [
-    {
-     "bodyParams": "",
-     "data": [
-      "15m",
-      "1d",
-      "30m",
-      "4h",
-      "12h",
-      "1h",
-      "1m",
-      "5m",
-      "1w"
-     ],
-     "headers": {},
-     "queryString": ""
-    }
-   ]
-  },
-  "/charts/v1/trade/PF_XBTUSD/1h": {
-   "GET": [
-    {
-     "bodyParams": "",
-     "data": {
-      "candles": [
-       {
-        "close": "81688.0",
-        "high": "81886",
-        "low": "81639",
-        "open": "81840",
-        "time": 1791500400000,
-        "volume": "56.13160000000"
-       },
-       {
-        "close": "81738",
-        "high": "81830",
-        "low": "81640.0",
-        "open": "81688.0",
-        "time": 1791504000000,
-        "volume": "60.775800000000"
-       }
-      ],
-      "more_candles": false
-     },
-     "headers": {},
-     "queryString": ""
-    },
-    {
-     "bodyParams": "",
-     "data": {
-      "candles": [
-       {
-        "close": "81773",
-        "high": "81849",
-        "low": "81640",
-        "open": "81726.0",
-        "time": 1791489600000,
-        "volume": "195.96430000000"
-       },
-       {
-        "close": "81652",
-        "high": "81780",
-        "low": "81561",
-        "open": "81773",
-        "time": 1791493200000,
-        "volume": "82.44900000000"
-       }
-      ],
-      "more_candles": true
-     },
-     "headers": {},
-     "queryString": "count=2&from=1791489600&to=1791500400"
-    },
-    {
-     "bodyParams": "",
-     "data": {
-      "candles": [
-       {
-        "close": "81773",
-        "high": "81849",
-        "low": "81640",
-        "open": "81726.0",
-        "time": 1791489600000,
-        "volume": "195.96430000000"
-       },
-       {
-        "close": "81652",
-        "high": "81773",
-        "low": "81561",
-        "open": "81773",
-        "time": 1791493200000,
-        "volume": "82.44900000000"
-       },
-       {
-        "close": "81840",
-        "high": "81898",
-        "low": "81632",
-        "open": "81652",
-        "time": 1791496800000,
-        "volume": "83.96530000000"
-       }
-      ],
-      "more_candles": false
-     },
-     "headers": {},
-     "queryString": "from=1791489600&to=1791500399"
-    },
-    {
-     "bodyParams": "",
-     "data": {
-      "candles": [
-       {
-        "close": "121869",
-        "high": "121925",
-        "low": "121312",
-        "open": "121314",
-        "time": 1760000400000,
-        "volume": "125.4147"
-       },
-       {
-        "close": "122253",
-        "high": "122430",
-        "low": "121714",
-        "open": "121869",
-        "time": 1760004000000,
-        "volume": "192.7009000000001"
-       }
-      ],
-      "more_candles": false
-     },
-     "headers": {},
-     "queryString": "from=1760000400&to=1760007599"
-    },
-    {
-     "bodyParams": "",
-     "data": {
-      "candles": [
-       {
-        "close": "81773",
-        "high": "81849",
-        "low": "81640",
-        "open": "81726.0",
-        "time": 1791489600000,
-        "volume": "195.96430000000"
-       },
-       {
-        "close": "81652",
-        "high": "81773",
-        "low": "81561",
-        "open": "81773",
-        "time": 1791493200000,
-        "volume": "82.44900000000"
-       }
-      ],
-      "more_candles": false
-     },
-     "headers": {},
-     "queryString": "from=1791489600&to=1791496799"
-    },
-    {
-     "bodyParams": "",
-     "data": {
-      "candles": [
-       {
-        "close": "81840",
-        "high": "81898",
-        "low": "81632",
-        "open": "81652",
-        "time": 1791496800000,
-        "volume": "83.96530000000"
-       },
-       {
-        "close": "81688.0",
-        "high": "81886",
-        "low": "81639",
-        "open": "81840",
-        "time": 1791500400000,
-        "volume": "56.13160000000"
-       }
-      ],
-      "more_candles": false
-     },
-     "headers": {},
-     "queryString": "from=1791496800&to=1791503999"
-    },
-    {
-     "bodyParams": "",
-     "data": {
-      "candles": [
-       {
-        "close": "81749",
-        "high": "81862",
-        "low": "81640",
-        "open": "81688",
-        "time": 1791504000000,
-        "volume": "103.3696"
-       }
-      ],
-      "more_candles": false
-     },
-     "headers": {},
-     "queryString": "from=1791504000&to=1791507599"
     }
    ]
   },
@@ -11934,2030 +13958,6 @@
      },
      "headers": {},
      "queryString": ""
-    }
-   ]
-  },
-  "/history/v3/account-log": {
-   "GET": [
-    {
-     "bodyParams": "",
-     "data": {
-      "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
-      "logs": []
-     },
-     "headers": {},
-     "queryString": ""
-    },
-    {
-     "bodyParams": "",
-     "data": {
-      "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
-      "logs": [
-       {
-        "asset": "pf_xbtusd",
-        "booking_uid": "f1c6d7e8-f9a0-475e-6f70-8192a3b4c5d6",
-        "collateral": "usd",
-        "contract": "pf_xbtusd",
-        "conversion_spread_percentage": null,
-        "date": "2026-10-09T00:00:00.455Z",
-        "execution": "9cef6672-8ab8-4d34-8aed-0fd45a9c9851",
-        "fee": 0.0040845,
-        "funding_rate": 1.64955714332e-07,
-        "id": 4242,
-        "info": "futures liquidation",
-        "liquidation_fee": 1.75,
-        "margin_account": "flex",
-        "mark_price": 81698.35759703598,
-        "new_average_entry_price": 81344.5,
-        "new_balance": 0.3,
-        "old_average_entry_price": 81000.25,
-        "old_balance": 0.5,
-        "realized_funding": -1.31965e-06,
-        "realized_pnl": -12.5,
-        "trade_price": 81689.5
-       },
-       {
-        "asset": "eth",
-        "booking_uid": "02d7e8f9-a0b1-486f-7081-92a3b4c5d6e7",
-        "collateral": "eth",
-        "contract": null,
-        "conversion_fee": 0.05,
-        "conversion_spread_percentage": 0.25,
-        "date": "2026-10-09T00:30:00Z",
-        "exchange_rate": 2450.12,
-        "exchange_rate_from": "eth",
-        "execution": "0f1e2d3c-4b5a-4968-8776-655443322110",
-        "fee": null,
-        "funding_rate": null,
-        "id": 4243,
-        "info": "conversion",
-        "liquidation_fee": null,
-        "margin_account": "flex",
-        "mark_price": null,
-        "new_average_entry_price": null,
-        "new_balance": 1.4985,
-        "old_average_entry_price": null,
-        "old_balance": 0.25,
-        "realized_funding": null,
-        "realized_pnl": null,
-        "trade_price": null
-       }
-      ]
-     },
-     "headers": {},
-     "queryString": "before=1791507600000&conversion_details=true&count=2&from=1&info=futures%20liquidation&info=conversion&since=1791504000000&sort=asc&to=5000"
-    }
-   ]
-  },
-  "/history/v3/executions": {
-   "GET": [
-    {
-     "bodyParams": "",
-     "data": {
-      "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
-      "elements": [],
-      "len": 0
-     },
-     "headers": {},
-     "queryString": ""
-    },
-    {
-     "bodyParams": "",
-     "data": {
-      "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
-      "continuationToken": "MTc5MTUwNDAwMDQ1NS82MTcyNzE4NzcwMDI=",
-      "elements": [
-       {
-        "event": {
-         "execution": {
-          "execution": {
-           "executionType": "taker",
-           "limitFilled": true,
-           "markPrice": "81698.35759703598",
-           "oldTakerOrder": {
-            "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
-            "clientId": "gct-history-0",
-            "direction": "Buy",
-            "filled": "0",
-            "lastUpdateTimestamp": 1791504000445,
-            "limitPrice": "81689",
-            "memberOfGroupId": "c9f2d3e4-5a6b-4c7d-9e8f-0a1b2c3d4e5f",
-            "orderType": "IoC",
-            "parentOfGroupId": "b8e1c2d3-4f5a-4b6c-8d7e-9f0a1b2c3d4e",
-            "partnerOrderId": "partner-order-7781",
-            "positionUid": "c3f5a8d2-61b4-4e9f-8a7d-0b2c4e6f8a1d",
-            "quantity": "0.0008",
-            "reduceOnly": false,
-            "regulatoryExternalUid": "d0a3e4f5-6b7c-4d8e-af90-1b2c3d4e5f60",
-            "spotData": {
-             "feePreference": "Quote",
-             "margin": true,
-             "quantityPreference": "Base"
-            },
-            "timestamp": 1791504000440,
-            "tradeable": "PF_XBTUSD",
-            "uid": "a2efb3f4-c1c5-4ddb-ba1d-c02d4dde1a80"
-           },
-           "order": {
-            "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
-            "clientId": "gct-history-1",
-            "direction": "Buy",
-            "filled": "0.0001",
-            "lastUpdateTimestamp": 1791504000455,
-            "limitPrice": "81689",
-            "memberOfGroupId": "c9f2d3e4-5a6b-4c7d-9e8f-0a1b2c3d4e5f",
-            "orderType": "IoC",
-            "parentOfGroupId": "b8e1c2d3-4f5a-4b6c-8d7e-9f0a1b2c3d4e",
-            "partnerOrderId": "partner-order-7781",
-            "positionUid": "c3f5a8d2-61b4-4e9f-8a7d-0b2c4e6f8a1d",
-            "quantity": "0.0007",
-            "reduceOnly": false,
-            "regulatoryExternalUid": "d0a3e4f5-6b7c-4d8e-af90-1b2c3d4e5f60",
-            "spotData": {
-             "feePreference": "Quote",
-             "margin": true,
-             "quantityPreference": "Base"
-            },
-            "timestamp": 1791504000450,
-            "tradeable": "PF_XBTUSD",
-            "uid": "a2efb3f4-c1c5-4ddb-ba1d-c02d4dde1a7f"
-           },
-           "orderData": {
-            "fee": "0.0040845",
-            "feeCalculationInfo": {
-             "marketShareRebateCredited": "0.002",
-             "percentageFee": "0.05",
-             "userFeeDiscountApplied": "0.01"
-            },
-            "positionSize": "0.3",
-            "realizedPnl": "1.25"
-           },
-           "partnerTradeId": "partner-trade-5521",
-           "price": "81689.5",
-           "quantity": "0.0001",
-           "regulatoryData": {
-            "counterparty": "984500E2F5A1BD49C863",
-            "externalUid": "e1b4f5a6-7c8d-4e9f-b0a1-2c3d4e5f6071",
-            "venue": "PGSL"
-           },
-           "timestamp": 1791504000455,
-           "uid": "9cef6672-8ab8-4d34-8aed-0fd45a9c9851",
-           "usdValue": "8.17"
-          },
-          "takerReducedQuantity": "0.0002"
-         }
-        },
-        "timestamp": 1791504000456,
-        "uid": "6f1c2b3a-9d8e-4f70-a1b2-c3d4e5f60718"
-       }
-      ],
-      "len": 1
-     },
-     "headers": {},
-     "queryString": "before=1791507600000&continuation_token=MTc5MTUwNDAwMDQ1NS82MTcyNzE4NzY5MDE=&count=1&since=1791504000000&sort=asc&tradeable=PF_XBTUSD"
-    }
-   ]
-  },
-  "/history/v3/market/PF_XBTUSD/executions": {
-   "GET": [
-    {
-     "bodyParams": "",
-     "data": {
-      "continuationToken": "MTc5MTUwNDAwMDQ1NS82MTcyNzE4Nzc0Njk=",
-      "elements": [
-       {
-        "event": {
-         "Execution": {
-          "execution": {
-           "limitFilled": true,
-           "makerOrder": {
-            "direction": "Sell",
-            "lastUpdateTimestamp": 1791504000455,
-            "limitPrice": "81689",
-            "orderType": "Post",
-            "quantity": "0.00010",
-            "reduceOnly": false,
-            "timestamp": 1791503937839,
-            "tradeable": "PF_XBTUSD",
-            "uid": "a2efb395-36a7-47cd-9c16-314d7e602c8a"
-           },
-           "markPrice": "81698.35759703598",
-           "price": "81689",
-           "quantity": "0.00010",
-           "takerOrder": {
-            "direction": "Buy",
-            "lastUpdateTimestamp": 1791504000455,
-            "limitPrice": "81689",
-            "orderType": "IoC",
-            "quantity": "0.0007",
-            "reduceOnly": false,
-            "timestamp": 1791504000452,
-            "tradeable": "PF_XBTUSD",
-            "uid": "a2efb3f4-c1c5-4ddb-ba1d-c02d4dde1a7f"
-           },
-           "timestamp": 1791504000455,
-           "uid": "9cef6672-8ab8-4d34-8aed-0fd45a9c9851",
-           "usdValue": "8.17"
-          },
-          "takerReducedQuantity": "0.0003"
-         }
-        },
-        "timestamp": 1791504000455,
-        "uid": "250a7f18-0ea6-48ce-b77b-46240b84026b"
-       },
-       {
-        "event": {
-         "Execution": {
-          "execution": {
-           "limitFilled": true,
-           "makerOrder": {
-            "direction": "Sell",
-            "lastUpdateTimestamp": 1791504000455,
-            "limitPrice": "81689",
-            "orderType": "Post",
-            "quantity": "0.00020",
-            "reduceOnly": false,
-            "timestamp": 1791503941233,
-            "tradeable": "PF_XBTUSD",
-            "uid": "a2efb39a-6482-4592-a9b8-c0331b255cd2"
-           },
-           "markPrice": "81698.35759703598",
-           "oldTakerOrder": {
-            "direction": "Buy",
-            "lastUpdateTimestamp": 1791504000453,
-            "limitPrice": "81689",
-            "orderType": "IoC",
-            "quantity": "0.0007",
-            "reduceOnly": false,
-            "timestamp": 1791504000452,
-            "tradeable": "PF_XBTUSD",
-            "uid": "a2efb3f4-c1c5-4ddb-ba1d-c02d4dde1a7f"
-           },
-           "price": "81689",
-           "quantity": "0.00020",
-           "takerOrder": {
-            "direction": "Buy",
-            "lastUpdateTimestamp": 1791504000455,
-            "limitPrice": "81689",
-            "orderType": "IoC",
-            "quantity": "0.00060",
-            "reduceOnly": false,
-            "timestamp": 1791504000452,
-            "tradeable": "PF_XBTUSD",
-            "uid": "a2efb3f4-c1c5-4ddb-ba1d-c02d4dde1a7f"
-           },
-           "timestamp": 1791504000455,
-           "uid": "c75bf7bf-c56e-4434-b1f8-809dfdae866b",
-           "usdValue": "16.34"
-          },
-          "takerReducedQuantity": ""
-         }
-        },
-        "timestamp": 1791504000455,
-        "uid": "f5da9c7e-380e-4a49-95d1-4515d254dcdd"
-       }
-      ],
-      "len": 2
-     },
-     "headers": {},
-     "queryString": "before=1791507600000&count=2&since=1791504000000&sort=asc"
-    },
-    {
-     "bodyParams": "",
-     "data": {
-      "continuationToken": "MTc5MTUwNDAwMDQ1NS82MTcyNzE4Nzc0NzE=",
-      "elements": [
-       {
-        "event": {
-         "Execution": {
-          "execution": {
-           "limitFilled": true,
-           "makerOrder": {
-            "direction": "Sell",
-            "lastUpdateTimestamp": 1791503951323,
-            "limitPrice": "81689",
-            "orderType": "Post",
-            "quantity": "0.00010",
-            "reduceOnly": false,
-            "timestamp": 1791503951323,
-            "tradeable": "PF_XBTUSD",
-            "uid": "a2efb3a9-c9e0-4051-876a-a29fa329449f"
-           },
-           "markPrice": "81698.35759703598",
-           "price": "81689",
-           "quantity": "0.00010",
-           "takerOrder": {
-            "direction": "Buy",
-            "lastUpdateTimestamp": 1791504000455,
-            "limitPrice": "81689",
-            "orderType": "IoC",
-            "quantity": "0.00040",
-            "reduceOnly": false,
-            "timestamp": 1791504000455,
-            "tradeable": "PF_XBTUSD",
-            "uid": "a2efb3f4-c1c5-4ddb-ba1d-c02d4dde1a7f"
-           },
-           "timestamp": 1791504000455,
-           "uid": "e713e9a5-45fe-4668-9631-3b6e0dad20bc",
-           "usdValue": "8.17"
-          },
-          "takerReducedQuantity": ""
-         }
-        },
-        "timestamp": 1791504000455,
-        "uid": "0e92029a-f9f0-4a75-8887-4c152af49fbd"
-       },
-       {
-        "event": {
-         "Execution": {
-          "execution": {
-           "limitFilled": true,
-           "makerOrder": {
-            "direction": "Sell",
-            "lastUpdateTimestamp": 1791503961685,
-            "limitPrice": "81689",
-            "orderType": "Post",
-            "quantity": "0.00010",
-            "reduceOnly": false,
-            "timestamp": 1791503961685,
-            "tradeable": "PF_XBTUSD",
-            "uid": "a2efb3b9-9955-4218-a21c-c4b6dab41fb4"
-           },
-           "markPrice": "81698.35759703598",
-           "price": "81689",
-           "quantity": "0.00010",
-           "takerOrder": {
-            "direction": "Buy",
-            "lastUpdateTimestamp": 1791504000455,
-            "limitPrice": "81689",
-            "orderType": "IoC",
-            "quantity": "0.00030",
-            "reduceOnly": false,
-            "timestamp": 1791504000455,
-            "tradeable": "PF_XBTUSD",
-            "uid": "a2efb3f4-c1c5-4ddb-ba1d-c02d4dde1a7f"
-           },
-           "timestamp": 1791504000455,
-           "uid": "34328430-c402-427f-a339-37c452655b90",
-           "usdValue": "8.17"
-          },
-          "takerReducedQuantity": ""
-         }
-        },
-        "timestamp": 1791504000455,
-        "uid": "75fa7466-383d-48b5-8392-9aff793bba7a"
-       }
-      ],
-      "len": 2
-     },
-     "headers": {},
-     "queryString": "continuation_token=MTc5MTUwNDAwMDQ1NS82MTcyNzE4Nzc0Njk=&count=2&sort=asc"
-    },
-    {
-     "bodyParams": "",
-     "data": {
-      "continuationToken": "MTc5MTUwNDAwMDQ1NS82MTcyNzE4Nzc0Njk=",
-      "elements": [
-       {
-        "event": {
-         "Execution": {
-          "execution": {
-           "limitFilled": true,
-           "makerOrder": {
-            "direction": "Sell",
-            "lastUpdateTimestamp": 1791504000455,
-            "limitPrice": "81689",
-            "orderType": "Post",
-            "quantity": "0.00010",
-            "reduceOnly": false,
-            "timestamp": 1791503937839,
-            "tradeable": "PF_XBTUSD",
-            "uid": "a2efb395-36a7-47cd-9c16-314d7e602c8a"
-           },
-           "markPrice": "81698.35759703598",
-           "price": "81689",
-           "quantity": "0.00010",
-           "takerOrder": {
-            "direction": "Buy",
-            "lastUpdateTimestamp": 1791504000455,
-            "limitPrice": "81689",
-            "orderType": "IoC",
-            "quantity": "0.0007",
-            "reduceOnly": false,
-            "timestamp": 1791504000452,
-            "tradeable": "PF_XBTUSD",
-            "uid": "a2efb3f4-c1c5-4ddb-ba1d-c02d4dde1a7f"
-           },
-           "timestamp": 1791504000455,
-           "uid": "9cef6672-8ab8-4d34-8aed-0fd45a9c9851",
-           "usdValue": "8.17"
-          },
-          "takerReducedQuantity": "0.0003"
-         }
-        },
-        "timestamp": 1791504000455,
-        "uid": "250a7f18-0ea6-48ce-b77b-46240b84026b"
-       },
-       {
-        "event": {
-         "Execution": {
-          "execution": {
-           "limitFilled": true,
-           "makerOrder": {
-            "direction": "Sell",
-            "lastUpdateTimestamp": 1791504000455,
-            "limitPrice": "81689",
-            "orderType": "Post",
-            "quantity": "0.00020",
-            "reduceOnly": false,
-            "timestamp": 1791503941233,
-            "tradeable": "PF_XBTUSD",
-            "uid": "a2efb39a-6482-4592-a9b8-c0331b255cd2"
-           },
-           "markPrice": "81698.35759703598",
-           "oldTakerOrder": {
-            "direction": "Buy",
-            "lastUpdateTimestamp": 1791504000453,
-            "limitPrice": "81689",
-            "orderType": "IoC",
-            "quantity": "0.0007",
-            "reduceOnly": false,
-            "timestamp": 1791504000452,
-            "tradeable": "PF_XBTUSD",
-            "uid": "a2efb3f4-c1c5-4ddb-ba1d-c02d4dde1a7f"
-           },
-           "price": "81689",
-           "quantity": "0.00020",
-           "takerOrder": {
-            "direction": "Buy",
-            "lastUpdateTimestamp": 1791504000455,
-            "limitPrice": "81689",
-            "orderType": "IoC",
-            "quantity": "0.00060",
-            "reduceOnly": false,
-            "timestamp": 1791504000452,
-            "tradeable": "PF_XBTUSD",
-            "uid": "a2efb3f4-c1c5-4ddb-ba1d-c02d4dde1a7f"
-           },
-           "timestamp": 1791504000455,
-           "uid": "c75bf7bf-c56e-4434-b1f8-809dfdae866b",
-           "usdValue": "16.34"
-          },
-          "takerReducedQuantity": ""
-         }
-        },
-        "timestamp": 1791504000455,
-        "uid": "f5da9c7e-380e-4a49-95d1-4515d254dcdd"
-       }
-      ],
-      "len": 2
-     },
-     "headers": {},
-     "queryString": "before=1791504001000&since=1791504000000&sort=asc"
-    },
-    {
-     "bodyParams": "",
-     "data": {
-      "elements": [
-       {
-        "event": {
-         "Execution": {
-          "execution": {
-           "limitFilled": true,
-           "makerOrder": {
-            "direction": "Sell",
-            "lastUpdateTimestamp": 1791503951323,
-            "limitPrice": "81689",
-            "orderType": "Post",
-            "quantity": "0.00010",
-            "reduceOnly": false,
-            "timestamp": 1791503951323,
-            "tradeable": "PF_XBTUSD",
-            "uid": "a2efb3a9-c9e0-4051-876a-a29fa329449f"
-           },
-           "markPrice": "81698.35759703598",
-           "price": "81689",
-           "quantity": "0.00010",
-           "takerOrder": {
-            "direction": "Buy",
-            "lastUpdateTimestamp": 1791504000455,
-            "limitPrice": "81689",
-            "orderType": "IoC",
-            "quantity": "0.00040",
-            "reduceOnly": false,
-            "timestamp": 1791504000455,
-            "tradeable": "PF_XBTUSD",
-            "uid": "a2efb3f4-c1c5-4ddb-ba1d-c02d4dde1a7f"
-           },
-           "timestamp": 1791504000455,
-           "uid": "e713e9a5-45fe-4668-9631-3b6e0dad20bc",
-           "usdValue": "8.17"
-          },
-          "takerReducedQuantity": ""
-         }
-        },
-        "timestamp": 1791504000455,
-        "uid": "0e92029a-f9f0-4a75-8887-4c152af49fbd"
-       },
-       {
-        "event": {
-         "Execution": {
-          "execution": {
-           "limitFilled": true,
-           "makerOrder": {
-            "direction": "Sell",
-            "lastUpdateTimestamp": 1791503961685,
-            "limitPrice": "81689",
-            "orderType": "Post",
-            "quantity": "0.00010",
-            "reduceOnly": false,
-            "timestamp": 1791503961685,
-            "tradeable": "PF_XBTUSD",
-            "uid": "a2efb3b9-9955-4218-a21c-c4b6dab41fb4"
-           },
-           "markPrice": "81698.35759703598",
-           "price": "81689",
-           "quantity": "0.00010",
-           "takerOrder": {
-            "direction": "Buy",
-            "lastUpdateTimestamp": 1791504000455,
-            "limitPrice": "81689",
-            "orderType": "IoC",
-            "quantity": "0.00030",
-            "reduceOnly": false,
-            "timestamp": 1791504000455,
-            "tradeable": "PF_XBTUSD",
-            "uid": "a2efb3f4-c1c5-4ddb-ba1d-c02d4dde1a7f"
-           },
-           "timestamp": 1791504000455,
-           "uid": "34328430-c402-427f-a339-37c452655b90",
-           "usdValue": "8.17"
-          },
-          "takerReducedQuantity": ""
-         }
-        },
-        "timestamp": 1791504000455,
-        "uid": "75fa7466-383d-48b5-8392-9aff793bba7a"
-       },
-       {
-        "event": {
-         "Execution": {
-          "execution": {
-           "limitFilled": true,
-           "makerOrder": {
-            "direction": "Sell",
-            "lastUpdateTimestamp": 1791503962561,
-            "limitPrice": "81689",
-            "orderType": "Post",
-            "quantity": "0.00010",
-            "reduceOnly": false,
-            "timestamp": 1791503962561,
-            "tradeable": "PF_XBTUSD",
-            "uid": "a2efb3ba-efa5-4833-9b40-5bcec7aac5fa"
-           },
-           "markPrice": "81698.35759703598",
-           "price": "81689",
-           "quantity": "0.00010",
-           "takerOrder": {
-            "direction": "Buy",
-            "lastUpdateTimestamp": 1791504000455,
-            "limitPrice": "81689",
-            "orderType": "IoC",
-            "quantity": "0.00020",
-            "reduceOnly": false,
-            "timestamp": 1791504000455,
-            "tradeable": "PF_XBTUSD",
-            "uid": "a2efb3f4-c1c5-4ddb-ba1d-c02d4dde1a7f"
-           },
-           "timestamp": 1791504000455,
-           "uid": "81428c1d-82fa-4c9b-9135-668bda674df3",
-           "usdValue": "8.17"
-          },
-          "takerReducedQuantity": ""
-         }
-        },
-        "timestamp": 1791504000455,
-        "uid": "59b7371e-9367-4f1b-a14a-3f5768176eaf"
-       },
-       {
-        "event": {
-         "Execution": {
-          "execution": {
-           "limitFilled": true,
-           "makerOrder": {
-            "direction": "Sell",
-            "lastUpdateTimestamp": 1791503995135,
-            "limitPrice": "81689",
-            "orderType": "Post",
-            "quantity": "0.0001",
-            "reduceOnly": false,
-            "timestamp": 1791503995135,
-            "tradeable": "PF_XBTUSD",
-            "uid": "a2efb3ec-a3bf-446e-840f-e09530306352"
-           },
-           "markPrice": "81698.35759703598",
-           "price": "81689",
-           "quantity": "0.0001",
-           "takerOrder": {
-            "direction": "Buy",
-            "lastUpdateTimestamp": 1791504000455,
-            "limitPrice": "81689",
-            "orderType": "IoC",
-            "quantity": "0.00010",
-            "reduceOnly": false,
-            "timestamp": 1791504000455,
-            "tradeable": "PF_XBTUSD",
-            "uid": "a2efb3f4-c1c5-4ddb-ba1d-c02d4dde1a7f"
-           },
-           "timestamp": 1791504000455,
-           "uid": "d44890bf-1c7d-4911-8ebd-a618c9f399e2",
-           "usdValue": "8.17"
-          },
-          "takerReducedQuantity": ""
-         }
-        },
-        "timestamp": 1791504000455,
-        "uid": "165135a0-b05b-4d50-9f44-7c9496149f23"
-       },
-       {
-        "event": {
-         "Execution": {
-          "execution": {
-           "limitFilled": true,
-           "makerOrder": {
-            "direction": "Sell",
-            "lastUpdateTimestamp": 1791503995837,
-            "limitPrice": "81690",
-            "orderType": "Post",
-            "quantity": "0.00020000",
-            "reduceOnly": false,
-            "timestamp": 1791503995837,
-            "tradeable": "PF_XBTUSD",
-            "uid": "a2efb3ed-b614-4c5a-80c4-2398b5b0542d"
-           },
-           "markPrice": "81698.35759703598",
-           "price": "81690",
-           "quantity": "0.00020000",
-           "takerOrder": {
-            "direction": "Buy",
-            "lastUpdateTimestamp": 1791504000455,
-            "limitPrice": "81690",
-            "orderType": "IoC",
-            "quantity": "0.0003",
-            "reduceOnly": false,
-            "timestamp": 1791504000455,
-            "tradeable": "PF_XBTUSD",
-            "uid": "a2efb3f4-c213-4548-952d-ef21883d168f"
-           },
-           "timestamp": 1791504000455,
-           "uid": "7a953137-ddab-47f6-94ac-82ffc2eb8bba",
-           "usdValue": "16.34"
-          },
-          "takerReducedQuantity": ""
-         }
-        },
-        "timestamp": 1791504000455,
-        "uid": "385018a9-4289-4d37-9705-487d9f0abdd3"
-       },
-       {
-        "event": {
-         "Execution": {
-          "execution": {
-           "limitFilled": true,
-           "makerOrder": {
-            "direction": "Sell",
-            "lastUpdateTimestamp": 1791503996177,
-            "limitPrice": "81690",
-            "orderType": "Post",
-            "quantity": "0.00010",
-            "reduceOnly": false,
-            "timestamp": 1791503996177,
-            "tradeable": "PF_XBTUSD",
-            "uid": "a2efb3ee-3aad-41f7-9271-287bfd59f071"
-           },
-           "markPrice": "81698.35759703598",
-           "price": "81690",
-           "quantity": "0.00010",
-           "takerOrder": {
-            "direction": "Buy",
-            "lastUpdateTimestamp": 1791504000455,
-            "limitPrice": "81690",
-            "orderType": "IoC",
-            "quantity": "0.00010000",
-            "reduceOnly": false,
-            "timestamp": 1791504000455,
-            "tradeable": "PF_XBTUSD",
-            "uid": "a2efb3f4-c213-4548-952d-ef21883d168f"
-           },
-           "timestamp": 1791504000455,
-           "uid": "fef1801e-6278-40be-bd5f-c79621b65e9d",
-           "usdValue": "8.17"
-          },
-          "takerReducedQuantity": ""
-         }
-        },
-        "timestamp": 1791504000455,
-        "uid": "b98a52cb-ec7b-4af3-9b8e-e1c5f33ef883"
-       }
-      ],
-      "len": 6
-     },
-     "headers": {},
-     "queryString": "before=1791504001000&continuation_token=MTc5MTUwNDAwMDQ1NS82MTcyNzE4Nzc0Njk=&since=1791504000000&sort=asc"
-    }
-   ]
-  },
-  "/history/v3/market/PF_XBTUSD/orders": {
-   "GET": [
-    {
-     "bodyParams": "",
-     "data": {
-      "continuationToken": "MTc5MTUwNDAwMDA1MC82MTcyNzE4NzE3ODU=",
-      "elements": [
-       {
-        "event": {
-         "OrderPlaced": {
-          "order": {
-           "direction": "Buy",
-           "lastUpdateTimestamp": 1791504000004,
-           "limitPrice": "81684.0",
-           "orderType": "Post",
-           "quantity": "0.00010000",
-           "reduceOnly": false,
-           "timestamp": 1791504000004,
-           "tradeable": "PF_XBTUSD",
-           "uid": "a2efb3f4-11ce-418c-94f9-c84128968616"
-          },
-          "origin": null,
-          "reason": "new_user_order",
-          "reducedQuantity": ""
-         }
-        },
-        "timestamp": 1791504000004,
-        "uid": "de77d0fd-f96b-48af-8621-4c9984640ed3"
-       },
-       {
-        "event": {
-         "OrderUpdated": {
-          "newOrder": {
-           "direction": "Buy",
-           "lastUpdateTimestamp": 1791506051169,
-           "limitPrice": "81759",
-           "orderType": "Post",
-           "quantity": "0.0626",
-           "reduceOnly": false,
-           "timestamp": 1791506043440,
-           "tradeable": "PF_XBTUSD",
-           "uid": "a2efc022-1b1a-41cc-992f-34d3f6504ede"
-          },
-          "oldOrder": {
-           "direction": "Buy",
-           "lastUpdateTimestamp": 1791506051092,
-           "limitPrice": "81761",
-           "orderType": "Post",
-           "quantity": "0.0626",
-           "reduceOnly": false,
-           "timestamp": 1791506043440,
-           "tradeable": "PF_XBTUSD",
-           "uid": "a2efc022-1b1a-41cc-992f-34d3f6504ede"
-          },
-          "origin": null,
-          "reason": "edited_by user",
-          "reducedQuantity": "0.0012"
-         }
-        },
-        "timestamp": 1791506051169,
-        "uid": "419afb50-4938-465c-a288-6893604810e3"
-       }
-      ],
-      "len": 2
-     },
-     "headers": {},
-     "queryString": "before=1791507600000&count=2&since=1791504000000&sort=asc"
-    },
-    {
-     "bodyParams": "",
-     "data": {
-      "continuationToken": "MTc5MTUwNDAwMDA1MC82MTcyNzE4NzE3ODc=",
-      "elements": [
-       {
-        "event": {
-         "OrderCancelled": {
-          "order": {
-           "direction": "Sell",
-           "lastUpdateTimestamp": 1791503702193,
-           "limitPrice": "81705",
-           "orderType": "Limit",
-           "quantity": "0.0004",
-           "reduceOnly": true,
-           "timestamp": 1791503702193,
-           "tradeable": "PF_XBTUSD",
-           "uid": "a2efb22d-a547-45ba-bef9-e585fb71c8a1"
-          },
-          "origin": null,
-          "reason": "cancelled_by_user"
-         }
-        },
-        "timestamp": 1791504000050,
-        "uid": "e71001e6-529b-403c-832b-611314a24a0b"
-       },
-       {
-        "event": {
-         "OrderRejected": {
-          "order": {
-           "direction": "Buy",
-           "lastUpdateTimestamp": 1791506051079,
-           "limitPrice": "81784",
-           "orderType": "Post",
-           "quantity": "0.02230000",
-           "reduceOnly": false,
-           "timestamp": 1791506051079,
-           "tradeable": "PF_XBTUSD",
-           "uid": "a2efc02d-c2f0-4a8a-8158-135d45d0cf8e"
-          },
-          "orderError": "post_would_execute",
-          "origin": null,
-          "reason": "new_user_order"
-         }
-        },
-        "timestamp": 1791506051079,
-        "uid": "9229b7e9-4554-44a6-a979-6f6d2792abf9"
-       }
-      ],
-      "len": 2
-     },
-     "headers": {},
-     "queryString": "continuation_token=MTc5MTUwNDAwMDA1MC82MTcyNzE4NzE3ODU=&count=2&sort=asc"
-    }
-   ]
-  },
-  "/history/v3/market/PF_XBTUSD/price": {
-   "GET": [
-    {
-     "bodyParams": "",
-     "data": {
-      "continuationToken": "MTc5MTUwNDAwMjAwMS82MTcyNzE4OTMyMzM=",
-      "elements": [
-       {
-        "event": {
-         "MarkPriceChanged": {
-          "price": "81698.35759703598"
-         }
-        },
-        "timestamp": 1791504000001,
-        "uid": "f3e8f9a0-b1c2-497a-8192-a3b4c5d6e7f8"
-       },
-       {
-        "event": {
-         "MarkPriceChanged": {
-          "price": "81698.59355851753"
-         }
-        },
-        "timestamp": 1791504001001,
-        "uid": ""
-       }
-      ],
-      "len": 2
-     },
-     "headers": {},
-     "queryString": "before=1791507600000&count=2&since=1791504000000&sort=asc"
-    },
-    {
-     "bodyParams": "",
-     "data": {
-      "continuationToken": "MTc5MTUwNDAwNDAwMS82MTcyNzE5MDg1MTA=",
-      "elements": [
-       {
-        "event": {
-         "MarkPriceChanged": {
-          "price": "81699.28590958091"
-         }
-        },
-        "timestamp": 1791504002001,
-        "uid": ""
-       },
-       {
-        "event": {
-         "MarkPriceChanged": {
-          "price": "81698.92939928537"
-         }
-        },
-        "timestamp": 1791504003001,
-        "uid": ""
-       }
-      ],
-      "len": 2
-     },
-     "headers": {},
-     "queryString": "continuation_token=MTc5MTUwNDAwMjAwMS82MTcyNzE4OTMyMzM=&count=2&sort=asc"
-    }
-   ]
-  },
-  "/history/v3/orders": {
-   "GET": [
-    {
-     "bodyParams": "",
-     "data": {
-      "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
-      "elements": [],
-      "len": 0,
-      "serverTime": "2026-10-09T01:00:00.123Z"
-     },
-     "headers": {},
-     "queryString": ""
-    },
-    {
-     "bodyParams": "",
-     "data": {
-      "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
-      "continuationToken": "MTc5MTUwNDAwMDQ1NS82MTcyNzE4NzcwMDI=",
-      "elements": [
-       {
-        "event": {
-         "OrderPlaced": {
-          "order": {
-           "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
-           "clientId": "gct-order-1",
-           "direction": "Buy",
-           "filled": "0",
-           "lastUpdateTimestamp": 1791504010001,
-           "limitPrice": "81000",
-           "memberOfGroupId": "c9f2d3e4-5a6b-4c7d-9e8f-0a1b2c3d4e5f",
-           "orderType": "Post",
-           "parentOfGroupId": "b8e1c2d3-4f5a-4b6c-8d7e-9f0a1b2c3d4e",
-           "partnerOrderId": "partner-order-7781",
-           "positionUid": "c3f5a8d2-61b4-4e9f-8a7d-0b2c4e6f8a1d",
-           "quantity": "0.5",
-           "reduceOnly": false,
-           "regulatoryExternalUid": "d0a3e4f5-6b7c-4d8e-af90-1b2c3d4e5f60",
-           "spotData": {
-            "feePreference": "Quote",
-            "margin": true,
-            "quantityPreference": "Base"
-           },
-           "timestamp": 1791504010000,
-           "tradeable": "PF_XBTUSD",
-           "uid": "7a1b2c3d-4e5f-4a6b-9c7d-8e9f0a1b2c3d"
-          },
-          "reason": "new_user_order",
-          "reducedQuantity": ""
-         }
-        },
-        "timestamp": 1791504010001,
-        "uid": "11a2b3c4-d5e6-4f70-8192-a3b4c5d6e7f8"
-       },
-       {
-        "event": {
-         "OrderUpdated": {
-          "newOrder": {
-           "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
-           "clientId": "gct-order-1",
-           "direction": "Buy",
-           "filled": "0",
-           "lastUpdateTimestamp": 1791504020000,
-           "limitPrice": "81050",
-           "memberOfGroupId": "c9f2d3e4-5a6b-4c7d-9e8f-0a1b2c3d4e5f",
-           "orderType": "Post",
-           "parentOfGroupId": "b8e1c2d3-4f5a-4b6c-8d7e-9f0a1b2c3d4e",
-           "partnerOrderId": "partner-order-7781",
-           "positionUid": "c3f5a8d2-61b4-4e9f-8a7d-0b2c4e6f8a1d",
-           "quantity": "0.4",
-           "reduceOnly": false,
-           "regulatoryExternalUid": "d0a3e4f5-6b7c-4d8e-af90-1b2c3d4e5f60",
-           "spotData": {
-            "feePreference": "Quote",
-            "margin": true,
-            "quantityPreference": "Base"
-           },
-           "timestamp": 1791504010000,
-           "tradeable": "PF_XBTUSD",
-           "uid": "7a1b2c3d-4e5f-4a6b-9c7d-8e9f0a1b2c3d"
-          },
-          "oldOrder": {
-           "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
-           "clientId": "gct-order-1",
-           "direction": "Buy",
-           "filled": "0",
-           "lastUpdateTimestamp": 1791504010001,
-           "limitPrice": "81000",
-           "memberOfGroupId": "c9f2d3e4-5a6b-4c7d-9e8f-0a1b2c3d4e5f",
-           "orderType": "Post",
-           "parentOfGroupId": "b8e1c2d3-4f5a-4b6c-8d7e-9f0a1b2c3d4e",
-           "partnerOrderId": "partner-order-7781",
-           "positionUid": "c3f5a8d2-61b4-4e9f-8a7d-0b2c4e6f8a1d",
-           "quantity": "0.5",
-           "reduceOnly": false,
-           "regulatoryExternalUid": "d0a3e4f5-6b7c-4d8e-af90-1b2c3d4e5f60",
-           "spotData": {
-            "feePreference": "Quote",
-            "margin": true,
-            "quantityPreference": "Base"
-           },
-           "timestamp": 1791504010000,
-           "tradeable": "PF_XBTUSD",
-           "uid": "7a1b2c3d-4e5f-4a6b-9c7d-8e9f0a1b2c3d"
-          },
-          "reason": "edited_by_user",
-          "reducedQuantity": "0.1"
-         }
-        },
-        "timestamp": 1791504020000,
-        "uid": "22b3c4d5-e6f7-4a81-92a3-b4c5d6e7f809"
-       },
-       {
-        "event": {
-         "OrderNotFound": {
-          "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
-          "orderId": "Uuid(uuid=2ceb1d31-f619-457b-870c-fd4ddbb10d45)"
-         }
-        },
-        "timestamp": 1791504030000,
-        "uid": "33c4d5e6-f7a8-4b92-a3b4-c5d6e7f8091a"
-       }
-      ],
-      "len": 3,
-      "serverTime": "2026-10-09T01:00:01.456Z"
-     },
-     "headers": {},
-     "queryString": "before=1791507600000&closed=false&count=3&opened=true&since=1791504000000&tradeable=PF_XBTUSD"
-    },
-    {
-     "bodyParams": "",
-     "data": {
-      "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
-      "elements": [
-       {
-        "event": {
-         "OrderRejected": {
-          "order": {
-           "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
-           "clientId": "gct-history-3",
-           "direction": "Sell",
-           "filled": "0",
-           "lastUpdateTimestamp": 1791504090001,
-           "limitPrice": "81700",
-           "orderType": "Post",
-           "quantity": "0.75",
-           "reduceOnly": true,
-           "timestamp": 1791504090000,
-           "tradeable": "PF_XBTUSD",
-           "uid": "a2f0c1d2-3e4f-4a5b-8c6d-7e8f9a0b1c3e"
-          },
-          "orderError": "post_would_execute",
-          "reason": "new_user_order"
-         }
-        },
-        "timestamp": 1791504090001,
-        "uid": "44d5e6f7-a8b9-4ca3-b4c5-d6e7f8091a2b"
-       },
-       {
-        "event": {
-         "OrderCancelled": {
-          "order": {
-           "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
-           "clientId": "gct-order-1",
-           "direction": "Buy",
-           "filled": "0",
-           "lastUpdateTimestamp": 1791504020000,
-           "limitPrice": "81050",
-           "memberOfGroupId": "c9f2d3e4-5a6b-4c7d-9e8f-0a1b2c3d4e5f",
-           "orderType": "Post",
-           "parentOfGroupId": "b8e1c2d3-4f5a-4b6c-8d7e-9f0a1b2c3d4e",
-           "partnerOrderId": "partner-order-7781",
-           "positionUid": "c3f5a8d2-61b4-4e9f-8a7d-0b2c4e6f8a1d",
-           "quantity": "0.4",
-           "reduceOnly": false,
-           "regulatoryExternalUid": "d0a3e4f5-6b7c-4d8e-af90-1b2c3d4e5f60",
-           "spotData": {
-            "feePreference": "Quote",
-            "margin": true,
-            "quantityPreference": "Base"
-           },
-           "timestamp": 1791504010000,
-           "tradeable": "PF_XBTUSD",
-           "uid": "7a1b2c3d-4e5f-4a6b-9c7d-8e9f0a1b2c3d"
-          },
-          "reason": "cancelled_by_user"
-         }
-        },
-        "timestamp": 1791504110000,
-        "uid": "55e6f7a8-b9c0-4db4-c5d6-e7f8091a2b3c"
-       },
-       {
-        "event": {
-         "OrderEditRejected": {
-          "attemptedOrder": {
-           "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
-           "clientId": "gct-history-2",
-           "direction": "Sell",
-           "filled": "0.25",
-           "lastUpdateTimestamp": 1791504170000,
-           "limitPrice": "81950",
-           "orderType": "Post",
-           "quantity": "5",
-           "reduceOnly": true,
-           "timestamp": 1791504100000,
-           "tradeable": "PF_XBTUSD",
-           "uid": "a2f0c1d2-3e4f-4a5b-8c6d-7e8f9a0b1c2d"
-          },
-          "oldOrder": {
-           "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
-           "clientId": "gct-history-2",
-           "direction": "Sell",
-           "filled": "0.25",
-           "lastUpdateTimestamp": 1791504160000,
-           "limitPrice": "81950",
-           "orderType": "Post",
-           "quantity": "1.5",
-           "reduceOnly": true,
-           "timestamp": 1791504100000,
-           "tradeable": "PF_XBTUSD",
-           "uid": "a2f0c1d2-3e4f-4a5b-8c6d-7e8f9a0b1c2d"
-          },
-          "orderError": "insufficient_available_funds"
-         }
-        },
-        "timestamp": 1791504170000,
-        "uid": "66f7a8b9-c0d1-4ec5-d6e7-f8091a2b3c4d"
-       }
-      ],
-      "len": 3,
-      "serverTime": "2026-10-09T01:00:02.789Z"
-     },
-     "headers": {},
-     "queryString": "continuation_token=MTc5MTUwNDAwMDQ1NS82MTcyNzE4NzY5MDE=&count=3&sort=asc"
-    },
-    {
-     "bodyParams": "",
-     "data": {
-      "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
-      "continuationToken": "MTc5MTUwNDA5NTAwMC82MTcyNzE4NzcxMDQ=",
-      "elements": [
-       {
-        "event": {
-         "OrderPlaced": {
-          "order": {
-           "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
-           "clientId": "gct-order-1",
-           "direction": "Buy",
-           "filled": "0",
-           "lastUpdateTimestamp": 1791504010001,
-           "limitPrice": "81000",
-           "orderType": "Post",
-           "quantity": "0.5",
-           "reduceOnly": false,
-           "timestamp": 1791504010000,
-           "tradeable": "PF_XBTUSD",
-           "uid": "7a1b2c3d-4e5f-4a6b-9c7d-8e9f0a1b2c3d"
-          },
-          "reason": "new_user_order",
-          "reducedQuantity": ""
-         }
-        },
-        "timestamp": 1791504010001,
-        "uid": "11a2b3c4-d5e6-4f70-8192-a3b4c5d6e7f8"
-       },
-       {
-        "event": {
-         "OrderUpdated": {
-          "newOrder": {
-           "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
-           "clientId": "gct-order-1",
-           "direction": "Buy",
-           "filled": "0",
-           "lastUpdateTimestamp": 1791504020000,
-           "limitPrice": "81050",
-           "orderType": "Post",
-           "quantity": "0.4",
-           "reduceOnly": false,
-           "timestamp": 1791504010000,
-           "tradeable": "PF_XBTUSD",
-           "uid": "7a1b2c3d-4e5f-4a6b-9c7d-8e9f0a1b2c3d"
-          },
-          "oldOrder": {
-           "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
-           "clientId": "gct-order-1",
-           "direction": "Buy",
-           "filled": "0",
-           "lastUpdateTimestamp": 1791504010001,
-           "limitPrice": "81000",
-           "orderType": "Post",
-           "quantity": "0.5",
-           "reduceOnly": false,
-           "timestamp": 1791504010000,
-           "tradeable": "PF_XBTUSD",
-           "uid": "7a1b2c3d-4e5f-4a6b-9c7d-8e9f0a1b2c3d"
-          },
-          "reason": "edited_by_user",
-          "reducedQuantity": "0"
-         }
-        },
-        "timestamp": 1791504020000,
-        "uid": "22b3c4d5-e6f7-4a81-92a3-b4c5d6e7f809"
-       },
-       {
-        "event": {
-         "OrderNotFound": {
-          "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
-          "orderId": "Uuid(uuid=2ceb1d31-f619-457b-870c-fd4ddbb10d45)"
-         }
-        },
-        "timestamp": 1791504030000,
-        "uid": "33c4d5e6-f7a8-4b92-a3b4-c5d6e7f8091a"
-       },
-       {
-        "event": {
-         "OrderRejected": {
-          "order": {
-           "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
-           "clientId": "gct-history-3",
-           "direction": "Sell",
-           "filled": "0",
-           "lastUpdateTimestamp": 1791504090001,
-           "limitPrice": "81700",
-           "orderType": "Post",
-           "quantity": "0.75",
-           "reduceOnly": true,
-           "timestamp": 1791504090000,
-           "tradeable": "PF_XBTUSD",
-           "uid": "a2f0c1d2-3e4f-4a5b-8c6d-7e8f9a0b1c3e"
-          },
-          "orderError": "post_would_execute",
-          "reason": "new_user_order"
-         }
-        },
-        "timestamp": 1791504090001,
-        "uid": "44d5e6f7-a8b9-4ca3-b4c5-d6e7f8091a2b"
-       },
-       {
-        "event": {
-         "OrderPlaced": {
-          "order": {
-           "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
-           "clientId": "",
-           "direction": "Buy",
-           "filled": "0",
-           "lastUpdateTimestamp": 1791504095000,
-           "limitPrice": "0.0821",
-           "orderType": "Limit",
-           "quantity": "2500",
-           "reduceOnly": false,
-           "timestamp": 1791504095000,
-           "tradeable": "PF_ZORAUSD",
-           "uid": "a0a9cb93-9edd-4493-a0ab-ffc731aedff5"
-          },
-          "reason": "new_user_order",
-          "reducedQuantity": ""
-         }
-        },
-        "timestamp": 1791504095000,
-        "uid": "77a8b9c0-d1e2-4f03-9415-a6b7c8d9e0f1"
-       }
-      ],
-      "len": 5,
-      "serverTime": "2026-10-09T01:00:01.456Z"
-     },
-     "headers": {},
-     "queryString": "before=1791507600000&since=1791504000000&sort=asc"
-    },
-    {
-     "bodyParams": "",
-     "data": {
-      "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
-      "elements": [
-       {
-        "event": {
-         "OrderPlaced": {
-          "order": {
-           "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
-           "clientId": "gct-history-2",
-           "direction": "Sell",
-           "filled": "0",
-           "lastUpdateTimestamp": 1791504100000,
-           "limitPrice": "81950",
-           "orderType": "Limit",
-           "quantity": "1.5",
-           "reduceOnly": true,
-           "timestamp": 1791504100000,
-           "tradeable": "PF_XBTUSD",
-           "uid": "44e6100d-b5b9-4b44-9b1b-adf08794d53f"
-          },
-          "reason": "new_user_order",
-          "reducedQuantity": ""
-         }
-        },
-        "timestamp": 1791504100000,
-        "uid": "88b9c0d1-e2f3-4a14-8526-b7c8d9e0f1a2"
-       },
-       {
-        "event": {
-         "OrderUpdated": {
-          "newOrder": {
-           "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
-           "clientId": "gct-history-2",
-           "direction": "Sell",
-           "filled": "0.25",
-           "lastUpdateTimestamp": 1791504160000,
-           "limitPrice": "81950",
-           "orderType": "Limit",
-           "quantity": "1.25",
-           "reduceOnly": true,
-           "timestamp": 1791504100000,
-           "tradeable": "PF_XBTUSD",
-           "uid": "44e6100d-b5b9-4b44-9b1b-adf08794d53f"
-          },
-          "oldOrder": {
-           "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
-           "clientId": "gct-history-2",
-           "direction": "Sell",
-           "filled": "0",
-           "lastUpdateTimestamp": 1791504100000,
-           "limitPrice": "81950",
-           "orderType": "Limit",
-           "quantity": "1.5",
-           "reduceOnly": true,
-           "timestamp": 1791504100000,
-           "tradeable": "PF_XBTUSD",
-           "uid": "44e6100d-b5b9-4b44-9b1b-adf08794d53f"
-          },
-          "reason": "partial_fill",
-          "reducedQuantity": ""
-         }
-        },
-        "timestamp": 1791504160000,
-        "uid": "99c0d1e2-f3a4-4b25-9637-c8d9e0f1a2b3"
-       },
-       {
-        "event": {
-         "OrderEditRejected": {
-          "attemptedOrder": {
-           "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
-           "clientId": "gct-history-2",
-           "direction": "Sell",
-           "filled": "0.25",
-           "lastUpdateTimestamp": 1791504170000,
-           "limitPrice": "81950",
-           "orderType": "Limit",
-           "quantity": "5",
-           "reduceOnly": true,
-           "timestamp": 1791504100000,
-           "tradeable": "PF_XBTUSD",
-           "uid": "44e6100d-b5b9-4b44-9b1b-adf08794d53f"
-          },
-          "oldOrder": {
-           "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
-           "clientId": "gct-history-2",
-           "direction": "Sell",
-           "filled": "0.25",
-           "lastUpdateTimestamp": 1791504160000,
-           "limitPrice": "81950",
-           "orderType": "Limit",
-           "quantity": "1.25",
-           "reduceOnly": true,
-           "timestamp": 1791504100000,
-           "tradeable": "PF_XBTUSD",
-           "uid": "44e6100d-b5b9-4b44-9b1b-adf08794d53f"
-          },
-          "orderError": "insufficient_available_funds"
-         }
-        },
-        "timestamp": 1791504170000,
-        "uid": "66f7a8b9-c0d1-4ec5-d6e7-f8091a2b3c4d"
-       }
-      ],
-      "len": 3,
-      "serverTime": "2026-10-09T01:00:02.789Z"
-     },
-     "headers": {},
-     "queryString": "before=1791507600000&continuation_token=MTc5MTUwNDA5NTAwMC82MTcyNzE4NzcxMDQ%3D&since=1791504000000&sort=asc"
-    },
-    {
-     "bodyParams": "",
-     "data": {
-      "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
-      "elements": [
-       {
-        "event": {
-         "OrderPlaced": {
-          "order": {
-           "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
-           "clientId": "gct-close-1",
-           "direction": "Sell",
-           "filled": "0",
-           "lastUpdateTimestamp": 1791507801988,
-           "limitPrice": "82018",
-           "orderType": "Post",
-           "quantity": "0.0575",
-           "reduceOnly": false,
-           "timestamp": 1791507801988,
-           "tradeable": "PF_XBTUSD",
-           "uid": "1171b7d3-8ba0-449d-af73-f2ee5d34f5e6"
-          },
-          "reason": "new_user_order",
-          "reducedQuantity": ""
-         }
-        },
-        "timestamp": 1791507801988,
-        "uid": "0a1b2c3d-4e5f-4061-8728-394a5b6c7d8e"
-       },
-       {
-        "event": {
-         "OrderCancelled": {
-          "order": {
-           "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
-           "clientId": "gct-close-1",
-           "direction": "Sell",
-           "filled": "0",
-           "lastUpdateTimestamp": 1791507801988,
-           "limitPrice": "82018",
-           "orderType": "Post",
-           "quantity": "0.0575",
-           "reduceOnly": false,
-           "timestamp": 1791507801988,
-           "tradeable": "PF_XBTUSD",
-           "uid": "1171b7d3-8ba0-449d-af73-f2ee5d34f5e6"
-          },
-          "reason": "cancelled_by_user"
-         }
-        },
-        "timestamp": 1791507802196,
-        "uid": "1b2c3d4e-5f60-4172-9839-4a5b6c7d8e9f"
-       },
-       {
-        "event": {
-         "OrderPlaced": {
-          "order": {
-           "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
-           "clientId": "gct-close-2",
-           "direction": "Buy",
-           "filled": "0",
-           "lastUpdateTimestamp": 1791508000000,
-           "limitPrice": "81400",
-           "orderType": "Limit",
-           "quantity": "0.5",
-           "reduceOnly": false,
-           "timestamp": 1791508000000,
-           "tradeable": "PF_XBTUSD",
-           "uid": "72e04257-ca24-4034-b4f8-de017c57e33b"
-          },
-          "reason": "new_user_order",
-          "reducedQuantity": ""
-         }
-        },
-        "timestamp": 1791508000000,
-        "uid": "3d4e5f60-7182-4394-ba5b-6c7d8e9fa0b1"
-       },
-       {
-        "event": {
-         "OrderUpdated": {
-          "newOrder": {
-           "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
-           "clientId": "gct-close-2",
-           "direction": "Buy",
-           "filled": "0.25",
-           "lastUpdateTimestamp": 1791508042517,
-           "limitPrice": "81400",
-           "orderType": "Limit",
-           "quantity": "0.25",
-           "reduceOnly": false,
-           "timestamp": 1791508000000,
-           "tradeable": "PF_XBTUSD",
-           "uid": "72e04257-ca24-4034-b4f8-de017c57e33b"
-          },
-          "oldOrder": {
-           "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
-           "clientId": "gct-close-2",
-           "direction": "Buy",
-           "filled": "0",
-           "lastUpdateTimestamp": 1791508000000,
-           "limitPrice": "81400",
-           "orderType": "Limit",
-           "quantity": "0.5",
-           "reduceOnly": false,
-           "timestamp": 1791508000000,
-           "tradeable": "PF_XBTUSD",
-           "uid": "72e04257-ca24-4034-b4f8-de017c57e33b"
-          },
-          "reason": "partial_fill",
-          "reducedQuantity": ""
-         }
-        },
-        "timestamp": 1791508042517,
-        "uid": "4e5f6071-8293-44a5-8b6c-7d8e9fa0b1c2"
-       },
-       {
-        "event": {
-         "OrderCancelled": {
-          "order": {
-           "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
-           "clientId": "gct-close-2",
-           "direction": "Buy",
-           "filled": "0.25",
-           "lastUpdateTimestamp": 1791508042517,
-           "limitPrice": "81400",
-           "orderType": "Limit",
-           "quantity": "0.25",
-           "reduceOnly": false,
-           "timestamp": 1791508000000,
-           "tradeable": "PF_XBTUSD",
-           "uid": "72e04257-ca24-4034-b4f8-de017c57e33b"
-          },
-          "reason": "cancelled_by_user"
-         }
-        },
-        "timestamp": 1791508100250,
-        "uid": "5f607182-93a4-45b6-9c7d-8e9fa0b1c2d4"
-       }
-      ],
-      "len": 5,
-      "serverTime": "2026-10-09T02:00:00.981Z"
-     },
-     "headers": {},
-     "queryString": "before=1791511200000&since=1791507600000&sort=asc"
-    },
-    {
-     "bodyParams": "",
-     "data": {
-      "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
-      "elements": [
-       {
-        "event": {
-         "OrderPlaced": {
-          "order": {
-           "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
-           "clientId": "gct-undecoded-1",
-           "direction": "Buy",
-           "filled": "0",
-           "lastUpdateTimestamp": 1791511300000,
-           "limitPrice": "81620",
-           "orderType": "Unknown",
-           "quantity": "0.2",
-           "reduceOnly": false,
-           "timestamp": 1791511300000,
-           "tradeable": "PF_XBTUSD",
-           "uid": "eadab10e-d9f0-4af9-ae2d-f85ea491ab7a"
-          },
-          "reason": "new_user_order",
-          "reducedQuantity": ""
-         }
-        },
-        "timestamp": 1791511300000,
-        "uid": "5f607182-93a4-45b6-9c7d-8e9fa0b1c2d3"
-       },
-       {
-        "event": {
-         "OrderPlaced": {
-          "order": {
-           "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
-           "clientId": "gct-undecoded-2",
-           "direction": "Unknown",
-           "filled": "0",
-           "lastUpdateTimestamp": 1791511400000,
-           "limitPrice": "81700",
-           "orderType": "Limit",
-           "quantity": "0.3",
-           "reduceOnly": false,
-           "timestamp": 1791511400000,
-           "tradeable": "PF_XBTUSD",
-           "uid": "a62ee6b7-ad14-47d6-ab3a-f9151713f756"
-          },
-          "reason": "new_user_order",
-          "reducedQuantity": ""
-         }
-        },
-        "timestamp": 1791511400000,
-        "uid": "60718293-a4b5-46c7-8d8e-9fa0b1c2d3e4"
-       },
-       {
-        "event": {
-         "OrderPlaced": {
-          "order": {
-           "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
-           "clientId": "gct-plain-1",
-           "direction": "Sell",
-           "filled": "0",
-           "lastUpdateTimestamp": 1791511500000,
-           "limitPrice": "82200",
-           "orderType": "Limit",
-           "quantity": "0.1",
-           "reduceOnly": false,
-           "timestamp": 1791511500000,
-           "tradeable": "PF_XBTUSD",
-           "uid": "4a7d2506-5dde-45a6-acb9-3c8080bd9ca9"
-          },
-          "reason": "new_user_order",
-          "reducedQuantity": ""
-         }
-        },
-        "timestamp": 1791511500000,
-        "uid": "718293a4-b5c6-47d8-9e9f-a0b1c2d3e4f5"
-       }
-      ],
-      "len": 3,
-      "serverTime": "2026-10-09T03:00:00.402Z"
-     },
-     "headers": {},
-     "queryString": "before=1791514800000&since=1791511200000&sort=asc"
-    }
-   ]
-  },
-  "/history/v3/positions": {
-   "GET": [
-    {
-     "bodyParams": "",
-     "data": {
-      "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
-      "elements": [
-       {
-        "event": {
-         "PositionUpdate": {
-          "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
-          "fillTime": null,
-          "newAverageEntryPrice": "0",
-          "newPosition": "0",
-          "oldAverageEntryPrice": "82500",
-          "oldPosition": "2",
-          "positionChange": "close",
-          "settlementPrice": "84012.5",
-          "timestamp": 1790323200000,
-          "tradeable": "FF_XBTUSD_260925",
-          "updateReason": "settlement"
-         }
-        },
-        "timestamp": 1790323200000,
-        "uid": "ccf3a4b5-c6d7-442b-3c4d-5e6f708192a3"
-       }
-      ],
-      "len": 1,
-      "serverTime": "2026-10-09T01:00:06.901Z"
-     },
-     "headers": {},
-     "queryString": ""
-    },
-    {
-     "bodyParams": "",
-     "data": {
-      "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
-      "continuationToken": "MTc5MTUwNDAwMDQ1NS82MTcyNzE4NzcwMDI=",
-      "elements": [
-       {
-        "event": {
-         "PositionUpdate": {
-          "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
-          "executionPrice": "81689",
-          "executionSize": "0.2",
-          "executionUid": "9cef6672-8ab8-4d34-8aed-0fd45a9c9851",
-          "fee": "0.0123",
-          "feeCurrency": "USD",
-          "fillTime": 1791504000455,
-          "newAverageEntryPrice": "81000.5",
-          "newPosition": "0.3",
-          "oldAverageEntryPrice": "81000",
-          "oldPosition": "0.5",
-          "positionChange": "decrease",
-          "realizedPnL": "5.25",
-          "timestamp": 1791504000460,
-          "tradeType": "userExecution",
-          "tradeable": "PF_XBTUSD",
-          "updateReason": "trade"
-         }
-        },
-        "timestamp": 1791504000460,
-        "uid": "dda4b5c6-d7e8-453c-4d5e-6f708192a3b4"
-       },
-       {
-        "event": {
-         "PositionUpdate": {
-          "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
-          "fillTime": null,
-          "fundingRealizationTime": 1791507600000,
-          "newAverageEntryPrice": "81000.5",
-          "newPosition": "0.3",
-          "oldAverageEntryPrice": "81000.5",
-          "oldPosition": "0.3",
-          "positionChange": "noChange",
-          "realizedFunding": "-0.42",
-          "timestamp": 1791507600001,
-          "tradeable": "PF_XBTUSD",
-          "updateReason": "fundingRealisation"
-         }
-        },
-        "timestamp": 1791507600001,
-        "uid": "eeb5c6d7-e8f9-464d-5e6f-708192a3b4c5"
-       }
-      ],
-      "len": 2,
-      "serverTime": "2026-10-09T01:00:07.234Z"
-     },
-     "headers": {},
-     "queryString": "before=1791507600000&closed=true&continuation_token=MTc5MTUwNDAwMDQ1NS82MTcyNzE4NzY5MDE=&count=2&decreased=true&funding_realization=true&increased=true&no_change=true&opened=true&reversed=true&settlement=true&since=1791504000000&sort=asc&tradeable=PF_XBTUSD&trades=true"
-    }
-   ]
-  },
-  "/history/v3/triggers": {
-   "GET": [
-    {
-     "bodyParams": "",
-     "data": {
-      "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
-      "elements": [],
-      "len": 0,
-      "serverTime": "2026-10-09T01:00:03.012Z"
-     },
-     "headers": {},
-     "queryString": ""
-    },
-    {
-     "bodyParams": "",
-     "data": {
-      "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
-      "continuationToken": "MTc5MTUwNDAwMDQ1NS82MTcyNzE4NzcwMDI=",
-      "elements": [
-       {
-        "event": {
-         "OrderTriggerPlaced": {
-          "order": {
-           "accountId": 4815162342,
-           "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
-           "clientId": "gct-trigger-1",
-           "direction": "Sell",
-           "lastUpdateTimestamp": 1791504260000,
-           "limitPrice": "80000",
-           "orderType": "Limit",
-           "quantity": "0.5",
-           "reduceOnly": true,
-           "timestamp": 1791504200000,
-           "tradeable": "PF_XBTUSD",
-           "triggerOptions": {
-            "limitPriceOffset": {
-             "priceOffset": "-50",
-             "unit": "QuoteCurrency"
-            },
-            "trailingStopOptions": {
-             "maxDeviation": "1.5",
-             "unit": "Percent"
-            },
-            "triggerPrice": "80500",
-            "triggerSide": "Below",
-            "triggerSignal": "MarkPrice"
-           },
-           "uid": "5d2e8f1a-3b4c-4d5e-9f6a-7b8c9d0e1f2a"
-          },
-          "reason": "new_user_order"
-         }
-        },
-        "timestamp": 1791504260000,
-        "uid": "77a8b9c0-d1e2-4fd6-e7f8-091a2b3c4d5e"
-       },
-       {
-        "event": {
-         "OrderTriggerUpdated": {
-          "newOrderTrigger": {
-           "accountId": 4815162342,
-           "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
-           "clientId": "gct-trigger-1",
-           "direction": "Sell",
-           "lastUpdateTimestamp": 1791504270000,
-           "limitPrice": "80000",
-           "orderType": "Limit",
-           "quantity": "0.5",
-           "reduceOnly": true,
-           "timestamp": 1791504200000,
-           "tradeable": "PF_XBTUSD",
-           "triggerOptions": {
-            "limitPriceOffset": {
-             "priceOffset": "-50",
-             "unit": "QuoteCurrency"
-            },
-            "trailingStopOptions": {
-             "maxDeviation": "1.5",
-             "unit": "Percent"
-            },
-            "triggerPrice": "80400",
-            "triggerSide": "Below",
-            "triggerSignal": "MarkPrice"
-           },
-           "uid": "5d2e8f1a-3b4c-4d5e-9f6a-7b8c9d0e1f2a"
-          },
-          "oldOrderTrigger": {
-           "accountId": 4815162342,
-           "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
-           "clientId": "gct-trigger-1",
-           "direction": "Sell",
-           "lastUpdateTimestamp": 1791504260000,
-           "limitPrice": "80000",
-           "orderType": "Limit",
-           "quantity": "0.5",
-           "reduceOnly": true,
-           "timestamp": 1791504200000,
-           "tradeable": "PF_XBTUSD",
-           "triggerOptions": {
-            "limitPriceOffset": {
-             "priceOffset": "-50",
-             "unit": "QuoteCurrency"
-            },
-            "trailingStopOptions": {
-             "maxDeviation": "1.5",
-             "unit": "Percent"
-            },
-            "triggerPrice": "80500",
-            "triggerSide": "Below",
-            "triggerSignal": "MarkPrice"
-           },
-           "uid": "5d2e8f1a-3b4c-4d5e-9f6a-7b8c9d0e1f2a"
-          },
-          "reason": "edited_by_user"
-         }
-        },
-        "timestamp": 1791504270000,
-        "uid": "88b9c0d1-e2f3-40e7-f809-1a2b3c4d5e6f"
-       },
-       {
-        "event": {
-         "OrderTriggerActivated": {
-          "order": {
-           "accountId": 4815162342,
-           "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
-           "clientId": "gct-trigger-1",
-           "direction": "Sell",
-           "lastUpdateTimestamp": 1791504270000,
-           "limitPrice": "80000",
-           "orderType": "Limit",
-           "quantity": "0.5",
-           "reduceOnly": true,
-           "timestamp": 1791504200000,
-           "tradeable": "PF_XBTUSD",
-           "triggerOptions": {
-            "limitPriceOffset": {
-             "priceOffset": "-50",
-             "unit": "QuoteCurrency"
-            },
-            "trailingStopOptions": {
-             "maxDeviation": "1.5",
-             "unit": "Percent"
-            },
-            "triggerPrice": "80400",
-            "triggerSide": "Below",
-            "triggerSignal": "MarkPrice"
-           },
-           "uid": "5d2e8f1a-3b4c-4d5e-9f6a-7b8c9d0e1f2a"
-          }
-         }
-        },
-        "timestamp": 1791504280000,
-        "uid": "99c0d1e2-f3a4-41f8-091a-2b3c4d5e6f70"
-       }
-      ],
-      "len": 3,
-      "serverTime": "2026-10-09T01:00:04.345Z"
-     },
-     "headers": {},
-     "queryString": "before=1791507600000&closed=true&count=3&opened=false&since=1791504000000&tradeable=PF_XBTUSD"
-    },
-    {
-     "bodyParams": "",
-     "data": {
-      "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
-      "elements": [
-       {
-        "event": {
-         "OrderTriggerEditRejected": {
-          "attemptedOrderTrigger": {
-           "accountId": 4815162342,
-           "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
-           "clientId": "gct-trigger-2",
-           "direction": "Buy",
-           "lastUpdateTimestamp": 1791504340000,
-           "limitPrice": "83000",
-           "orderType": "Market",
-           "quantity": "0.25",
-           "reduceOnly": false,
-           "timestamp": 1791504300000,
-           "tradeable": "PF_XBTUSD",
-           "triggerOptions": {
-            "limitPriceOffset": {
-             "priceOffset": "0.2",
-             "unit": "Percent"
-            },
-            "trailingStopOptions": {
-             "maxDeviation": "250",
-             "unit": "QuoteCurrency"
-            },
-            "triggerPrice": "70000",
-            "triggerSide": "Above",
-            "triggerSignal": "LastPrice"
-           },
-           "uid": "6e3f9a2b-4c5d-4e6f-8a7b-9c0d1e2f3a4b"
-          },
-          "oldOrderTrigger": {
-           "accountId": 4815162342,
-           "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
-           "clientId": "gct-trigger-2",
-           "direction": "Buy",
-           "lastUpdateTimestamp": 1791504330000,
-           "limitPrice": "83000",
-           "orderType": "Market",
-           "quantity": "0.25",
-           "reduceOnly": false,
-           "timestamp": 1791504300000,
-           "tradeable": "PF_XBTUSD",
-           "triggerOptions": {
-            "limitPriceOffset": {
-             "priceOffset": "0.2",
-             "unit": "Percent"
-            },
-            "trailingStopOptions": {
-             "maxDeviation": "250",
-             "unit": "QuoteCurrency"
-            },
-            "triggerPrice": "82900",
-            "triggerSide": "Above",
-            "triggerSignal": "LastPrice"
-           },
-           "uid": "6e3f9a2b-4c5d-4e6f-8a7b-9c0d1e2f3a4b"
-          },
-          "orderError": "invalid_trigger_price",
-          "reason": "edited_by_user"
-         }
-        },
-        "timestamp": 1791504340000,
-        "uid": "aad1e2f3-a4b5-4209-1a2b-3c4d5e6f7081"
-       },
-       {
-        "event": {
-         "OrderTriggerCancelled": {
-          "order": {
-           "accountId": 4815162342,
-           "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
-           "clientId": "gct-trigger-2",
-           "direction": "Buy",
-           "lastUpdateTimestamp": 1791504330000,
-           "limitPrice": "83000",
-           "orderType": "Market",
-           "quantity": "0.25",
-           "reduceOnly": false,
-           "timestamp": 1791504300000,
-           "tradeable": "PF_XBTUSD",
-           "triggerOptions": {
-            "limitPriceOffset": {
-             "priceOffset": "0.2",
-             "unit": "Percent"
-            },
-            "trailingStopOptions": {
-             "maxDeviation": "250",
-             "unit": "QuoteCurrency"
-            },
-            "triggerPrice": "82900",
-            "triggerSide": "Above",
-            "triggerSignal": "LastPrice"
-           },
-           "uid": "6e3f9a2b-4c5d-4e6f-8a7b-9c0d1e2f3a4b"
-          },
-          "reason": "cancelled_by_user"
-         }
-        },
-        "timestamp": 1791504350000,
-        "uid": "bbe2f3a4-b5c6-431a-2b3c-4d5e6f708192"
-       }
-      ],
-      "len": 2,
-      "serverTime": "2026-10-09T01:00:05.678Z"
-     },
-     "headers": {},
-     "queryString": "continuation_token=MTc5MTUwNDAwMDQ1NS82MTcyNzE4NzY5MDE=&count=2&sort=asc"
-    },
-    {
-     "bodyParams": "",
-     "data": {
-      "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
-      "elements": [],
-      "len": 0,
-      "serverTime": "2026-10-09T01:00:06.214Z"
-     },
-     "headers": {},
-     "queryString": "before=1791507600000&since=1791504000000&sort=asc"
-    },
-    {
-     "bodyParams": "",
-     "data": {
-      "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
-      "elements": [],
-      "len": 0,
-      "serverTime": "2026-10-09T02:00:06.381Z"
-     },
-     "headers": {},
-     "queryString": "before=1791511200000&since=1791507600000&sort=asc"
-    },
-    {
-     "bodyParams": "",
-     "data": {
-      "accountUid": "4b2e9c1a-7f3d-4e8b-9a6c-2d1f5e8b7c30",
-      "elements": [],
-      "len": 0,
-      "serverTime": "2026-10-09T03:00:06.547Z"
-     },
-     "headers": {},
-     "queryString": "before=1791514800000&since=1791511200000&sort=asc"
     }
    ]
   }

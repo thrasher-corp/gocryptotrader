@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -232,6 +233,16 @@ func TestGetTickerInformation(t *testing.T) {
 			{"empty first name", []string{"", "AAPLxUSD"}, currency.ErrCurrencyPairEmpty},
 			{"empty middle name", []string{"AAPLxUSD", "", "TSLAxUSD"}, currency.ErrCurrencyPairEmpty},
 			{"empty last name", []string{"AAPLxUSD", ""}, currency.ErrCurrencyPairEmpty},
+			{"blank name", []string{"\t \r"}, currency.ErrCurrencyPairEmpty},
+			{"blank first name", []string{"\t", "AAPLxUSD"}, currency.ErrCurrencyPairEmpty},
+			{"blank middle name", []string{"AAPLxUSD", " ", "TSLAxUSD"}, currency.ErrCurrencyPairEmpty},
+			{"blank last name", []string{"AAPLxUSD", "\r"}, currency.ErrCurrencyPairEmpty},
+			{"space name", []string{" "}, currency.ErrCurrencyPairEmpty},
+			{"tab name", []string{"\t"}, currency.ErrCurrencyPairEmpty},
+			{"line feed name", []string{"\n"}, currency.ErrCurrencyPairEmpty},
+			{"vertical tab name", []string{"\v"}, currency.ErrCurrencyPairEmpty},
+			{"form feed name", []string{"\f"}, currency.ErrCurrencyPairEmpty},
+			{"carriage return name", []string{"\r"}, currency.ErrCurrencyPairEmpty},
 			{"name holding two names", []string{"TSLAxUSD,NVDAxUSD"}, errPairNameComma},
 			{"name holding three names", []string{"TSLAxUSD,NVDAxUSD,AAPLxUSD"}, errPairNameComma},
 			{"name with a leading comma", []string{",AAPLxUSD"}, errPairNameComma},
@@ -240,8 +251,23 @@ func TestGetTickerInformation(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
-				_, err := e.GetTickerInformation(t.Context(), &TickerInformationRequest{PairNames: tc.pairNames})
-				assert.ErrorIs(t, err, tc.err, "GetTickerInformation should reject the pair names")
+				for _, variant := range []struct {
+					name    string
+					request TickerInformationRequest
+				}{
+					{"no asset class", TickerInformationRequest{}},
+					{"tokenised asset class", TickerInformationRequest{AssetClass: "tokenized_asset"}},
+					{"tokenised asset class with display names", TickerInformationRequest{AssetClass: "tokenized_asset", DisplayNames: true}},
+					{"tokenised asset class with an empty pair list", TickerInformationRequest{AssetClass: "tokenized_asset", Pairs: currency.Pairs{}}},
+				} {
+					t.Run(variant.name, func(t *testing.T) {
+						t.Parallel()
+						req := variant.request
+						req.PairNames = tc.pairNames
+						_, err := e.GetTickerInformation(t.Context(), &req)
+						assert.ErrorIs(t, err, tc.err, "GetTickerInformation should reject the pair names")
+					})
+				}
 			})
 		}
 		for _, tc := range []struct {
@@ -315,6 +341,20 @@ func TestGetTickerInformation(t *testing.T) {
 				assert.Greater(t, len(result), 1, "GetTickerInformation should return every pair's ticker")
 			})
 		}
+
+		t.Run("padded names", func(t *testing.T) {
+			t.Parallel()
+			var requests atomic.Int32
+			ex := newHTTPTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+				assert.Equal(t, "/0/public/Ticker", r.URL.Path, "request path should match")
+				assert.Equal(t, url.Values{"pair": {"\t AAPLx/USD \t, TSLAxUSD"}, "asset_class": {"tokenized_asset"}}, r.URL.Query(), "GetTickerInformation should send padded names as given")
+				_, _ = w.Write([]byte(`{"error":[],"result":{}}`))
+			})
+			_, err := ex.GetTickerInformation(t.Context(), &TickerInformationRequest{PairNames: []string{"\t AAPLx/USD \t", " TSLAxUSD"}, AssetClass: "tokenized_asset"})
+			require.NoError(t, err, "GetTickerInformation must not error for padded names")
+			assert.Equal(t, int32(1), requests.Load(), "GetTickerInformation should send one request")
+		})
 	})
 
 	t.Run("two pairs", func(t *testing.T) {

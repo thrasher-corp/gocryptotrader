@@ -112,7 +112,8 @@ func (e *Exchange) GetTickerInformation(ctx context.Context, req *TickerInformat
 			return nil, errPairNameConflict
 		case len(req.PairNames) != 0:
 			for _, name := range req.PairNames {
-				if name == "" {
+				// With the tokenised asset class, Kraken drops a blank name without an error
+				if strings.Trim(name, " \t\n\v\f\r") == "" {
 					return nil, currency.ErrCurrencyPairEmpty
 				}
 				if strings.Contains(name, ",") {

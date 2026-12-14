@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -113,7 +114,22 @@ func configureTestExchange(ex *Exchange) error {
 	ex.API.AuthenticatedWebsocketSupport = true
 	// Kraken secrets are base64 encoded
 	ex.SetCredentials(&accounts.Credentials{Key: "mock-api-key", Secret: "bW9jay1hcGktc2VjcmV0"})
-	return testexch.MockHTTPInstance(ex)
+	// Recordings keep the fixture's longest lists whole, such as the 16 daily candles recorded for the spot weeks case
+	ex.HTTPMockDataSliceLimit = 16
+	if err := testexch.MockHTTPInstance(ex); err != nil {
+		return err
+	}
+	server, err := ex.API.Endpoints.GetURL(exchange.RestSpot)
+	if err != nil {
+		return err
+	}
+	// The recorder keys routes by the live request path, which keeps the futures endpoints' base paths
+	for u, suffix := range map[exchange.URL]string{exchange.RestFutures: "/derivatives", exchange.RestFuturesSupplementary: "/api/"} {
+		if err := ex.API.Endpoints.SetRunningURL(u.String(), server+suffix); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // newTestExchange returns an exchange set up from the test configuration under the test's name, so the stores it
@@ -191,6 +207,73 @@ func TestConfigureTestExchange(t *testing.T) {
 	assert.NotSame(t, shared, first.Requester, "configureTestExchange should leave an exchange without the test credentials its own requester")
 	assert.NotSame(t, shared, second.Requester, "configureTestExchange should leave every exchange without the test credentials its own requester")
 	assert.NotSame(t, first.Requester, second.Requester, "configureTestExchange should give each exchange without the test credentials a requester of its own")
+
+	t.Run("recording paths and list limit", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests {
+			t.Skip("configureTestExchange serves the recorded responses in mock tests only")
+		}
+		m, err := recordings()
+		require.NoError(t, err, "testdata/http.json must load")
+		var longest int
+		var walk func(any)
+		walk = func(v any) {
+			switch v := v.(type) {
+			case []any:
+				if slices.ContainsFunc(v, func(x any) bool {
+					switch x.(type) {
+					case []any, map[string]any:
+						return true
+					}
+					return false
+				}) {
+					longest = max(longest, len(v))
+				}
+				for _, x := range v {
+					walk(x)
+				}
+			case map[string]any:
+				for _, x := range v {
+					walk(x)
+				}
+			}
+		}
+		for _, methods := range m.Routes {
+			for _, responses := range methods {
+				for _, r := range responses {
+					var data any
+					require.NoError(t, json.Unmarshal(r.Data, &data), "Unmarshal must not error")
+					walk(data)
+				}
+			}
+		}
+		require.Greater(t, longest, 5, "the fixture must hold a list of objects or arrays longer than the recorder's default of five entries")
+		for _, tc := range []struct {
+			name string
+			ex   *Exchange
+		}{
+			{"shared exchange", e},
+			{"new exchange", first},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				ex := tc.ex
+				server, err := ex.API.Endpoints.GetURL(exchange.RestSpot)
+				require.NoErrorf(t, err, "GetURL must not error for %s", ex.Name)
+				for u, live := range map[exchange.URL]string{exchange.RestFutures: futuresAPIURL, exchange.RestFuturesSupplementary: futuresSupplementaryAPIURL} {
+					t.Run(u.String(), func(t *testing.T) {
+						t.Parallel()
+						liveURL, err := url.Parse(live)
+						require.NoErrorf(t, err, "Parse must not error for %s", u)
+						got, err := ex.API.Endpoints.GetURL(u)
+						require.NoErrorf(t, err, "GetURL must not error for %s's %s", ex.Name, u)
+						assert.Equalf(t, server+liveURL.Path, got, "configureTestExchange should serve %s's %s under its live base path", ex.Name, u)
+					})
+				}
+				assert.GreaterOrEqualf(t, ex.HTTPMockDataSliceLimit, longest, "configureTestExchange should let %s's recordings keep the fixture's longest lists whole", ex.Name)
+			})
+		}
+	})
 }
 
 // testSecret is the private key of Kraken's documented signature example

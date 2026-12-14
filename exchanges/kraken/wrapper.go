@@ -2472,8 +2472,8 @@ func (e *Exchange) WithdrawFiatFundsToInternationalBank(ctx context.Context, r *
 
 // GetFeeByType returns an estimate of fee based on type of transaction
 func (e *Exchange) GetFeeByType(ctx context.Context, f *exchange.FeeBuilder) (float64, error) {
-	if f == nil {
-		return 0, fmt.Errorf("%T %w", f, common.ErrNilPointer)
+	if err := common.NilGuard(f); err != nil {
+		return 0, err
 	}
 	if !e.AreCredentialsValid(ctx) && f.FeeType == exchange.CryptocurrencyTradeFee {
 		f.FeeType = exchange.OfflineTradeFee
@@ -3080,8 +3080,8 @@ func futuresContractType(lastTrading time.Time) futures.ContractType {
 
 // GetLatestFundingRates returns the latest funding rates data
 func (e *Exchange) GetLatestFundingRates(ctx context.Context, r *fundingrate.LatestRateRequest) ([]fundingrate.LatestRateResponse, error) {
-	if r == nil {
-		return nil, fmt.Errorf("%w LatestRateRequest", common.ErrNilPointer)
+	if err := common.NilGuard(r); err != nil {
+		return nil, err
 	}
 	if r.Asset != asset.Futures {
 		return nil, fmt.Errorf("%w %v", asset.ErrNotSupported, r.Asset)

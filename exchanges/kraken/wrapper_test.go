@@ -43,6 +43,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/ticker"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/trade"
+	testutils "github.com/thrasher-corp/gocryptotrader/internal/testing/utils"
 	"github.com/thrasher-corp/gocryptotrader/portfolio/banking"
 	"github.com/thrasher-corp/gocryptotrader/portfolio/withdraw"
 	"github.com/thrasher-corp/gocryptotrader/types"
@@ -74,13 +75,132 @@ func recordedResponse(tb testing.TB, path, query string) []byte {
 	tb.Helper()
 	m, err := recordings()
 	require.NoError(tb, err, "testdata/http.json must load")
+	want, err := url.ParseQuery(query)
+	require.NoError(tb, err, "query must parse")
 	for _, r := range m.Routes[path][http.MethodGet] {
-		if r.QueryString == query {
+		// The recorder writes queries encoded, such as a continuation token's padding as %3D
+		if got, err := url.ParseQuery(r.QueryString); err == nil && got.Encode() == want.Encode() {
 			return slices.Clone(r.Data)
 		}
 	}
 	require.Failf(tb, "response must be recorded", "no response is recorded for GET %s?%s", path, query)
 	return nil
+}
+
+func TestRecordedResponse(t *testing.T) {
+	t.Parallel()
+	const (
+		executions = "/api/history/v3/market/PF_XBTUSD/executions"
+		orders     = "/api/history/v3/orders"
+		accountLog = "/api/history/v3/account-log"
+		tickers    = "/derivatives/api/v3/tickers"
+	)
+	m, err := recordings()
+	require.NoError(t, err, "testdata/http.json must load")
+	recorded := func(path, query string) []byte {
+		t.Helper()
+		want, err := url.ParseQuery(query)
+		require.NoError(t, err, "query must parse")
+		for _, r := range m.Routes[path][http.MethodGet] {
+			got, err := url.ParseQuery(r.QueryString)
+			require.NoError(t, err, "recorded query must parse")
+			if maps.EqualFunc(got, want, slices.Equal[[]string]) {
+				return slices.Clone(r.Data)
+			}
+		}
+		require.Failf(t, "response must be recorded", "no response is recorded for GET %s?%s", path, query)
+		return nil
+	}
+	firstPage := recorded(executions, "before=1791504001000&since=1791504000000&sort=asc")
+	tokenPage := recorded(executions, "before=1791504001000&continuation_token=MTc5MTUwNDAwMDQ1NS82MTcyNzE4Nzc0Njk=&since=1791504000000&sort=asc")
+	require.NotEqual(t, firstPage, tokenPage, "the recorded pages must differ")
+	otherTickers := recorded(tickers, "contractType=flexible_futures&contractType=futures_inverse&symbol=PF_EURUSD&symbol=PI_XBTUSD")
+	ordersTokenPage := recorded(orders, "before=1791507600000&continuation_token=MTc5MTUwNDA5NTAwMC82MTcyNzE4NzcxMDQ%3D&since=1791504000000&sort=asc")
+	conversionLog := recorded(accountLog, "before=1791507600000&conversion_details=true&count=2&from=1&info=futures%20liquidation&info=conversion&since=1791504000000&sort=asc&to=5000")
+	for _, tc := range []struct {
+		name  string
+		path  string
+		query string
+		exp   []byte
+	}{
+		{"query as recorded", executions, "before=1791504001000&since=1791504000000&sort=asc", firstPage},
+		{"parameters in another order", executions, "sort=asc&since=1791504000000&before=1791504001000", firstPage},
+		{"token padding unencoded", executions, "before=1791504001000&continuation_token=MTc5MTUwNDAwMDQ1NS82MTcyNzE4Nzc0Njk=&since=1791504000000&sort=asc", tokenPage},
+		{"token padding encoded", executions, "before=1791504001000&continuation_token=MTc5MTUwNDAwMDQ1NS82MTcyNzE4Nzc0Njk%3D&since=1791504000000&sort=asc", tokenPage},
+		{"token padding encoded and parameters in another order", executions, "sort=asc&since=1791504000000&continuation_token=MTc5MTUwNDAwMDQ1NS82MTcyNzE4Nzc0Njk%3D&before=1791504001000", tokenPage},
+		{"token padding encoded in the recording", orders, "before=1791507600000&continuation_token=MTc5MTUwNDA5NTAwMC82MTcyNzE4NzcxMDQ=&since=1791504000000&sort=asc", ordersTokenPage},
+		{"token padding encoded in the recording and the request", orders, "before=1791507600000&continuation_token=MTc5MTUwNDA5NTAwMC82MTcyNzE4NzcxMDQ%3D&since=1791504000000&sort=asc", ordersTokenPage},
+		{"repeated parameters in another order", tickers, "symbol=PF_EURUSD&symbol=PI_XBTUSD&contractType=flexible_futures&contractType=futures_inverse", otherTickers},
+		{"lowercase percent escape", executions, "before=1791504001000&continuation_token=MTc5MTUwNDAwMDQ1NS82MTcyNzE4Nzc0Njk%3d&since=1791504000000&sort=asc", tokenPage},
+		{"encoded key", tickers, "contractType=flexible_futures&contractType=futures_inverse&%73ymbol=PF_EURUSD&%73ymbol=PI_XBTUSD", otherTickers},
+		{"encoded value", executions, "before=1791504001000&since=1791504000000&sort=%61sc", firstPage},
+		{"space as a plus sign", accountLog, "before=1791507600000&conversion_details=true&count=2&from=1&info=futures+liquidation&info=conversion&since=1791504000000&sort=asc&to=5000", conversionLog},
+		{"interleaved keys", tickers, "symbol=PF_EURUSD&contractType=flexible_futures&symbol=PI_XBTUSD&contractType=futures_inverse", otherTickers},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.exp, recordedResponse(t, tc.path, tc.query), "recordedResponse should return the response recorded for the query")
+		})
+	}
+
+	for _, tc := range []struct {
+		name  string
+		path  string
+		query string
+	}{
+		{"first of each repeated value", tickers, "contractType=flexible_futures&symbol=PF_EURUSD"},
+		{"repeated values in another order", tickers, "contractType=futures_inverse&contractType=flexible_futures&symbol=PI_XBTUSD&symbol=PF_EURUSD"},
+		{"repeated values split elsewhere", tickers, "contractType=flexible_futures&contractType=futures_inverse&symbol=PF_EURUSDPI&symbol=_XBTUSD"},
+		{"other values for the recorded parameters", tickers, "contractType=flexible_futures&contractType=futures_inverse&symbol=PF_EURUSD&symbol=PF_XBTUSD"},
+		{"different token", executions, "before=1791504001000&continuation_token=NTc5MTUwNDAwMDQ1NS82MTcyNzE4Nzc0Njk=&since=1791504000000&sort=asc"},
+		{"before a millisecond later", executions, "before=1791504001001&since=1791504000000&sort=asc"},
+		{"since a millisecond later", executions, "before=1791504001000&since=1791504000001&sort=asc"},
+		{"different sort", executions, "before=1791504001000&since=1791504000000&sort=desc"},
+		{"missing sort", executions, "before=1791504001000&since=1791504000000"},
+		{"extra trailing key", executions, "before=1791504001000&since=1791504000000&sort=asc&tradeable=PF_XBTUSD"},
+		{"extra count", executions, "before=1791504001000&count=2&since=1791504000000&sort=asc"},
+		{"different first symbol", tickers, "contractType=flexible_futures&contractType=futures_inverse&symbol=PF_XBTUSD&symbol=PI_XBTUSD"},
+		{"last of each only", tickers, "contractType=futures_inverse&symbol=PI_XBTUSD"},
+		{"reversed contractType only", tickers, "contractType=futures_inverse&contractType=flexible_futures&symbol=PF_EURUSD&symbol=PI_XBTUSD"},
+		{"reversed symbol only", tickers, "contractType=flexible_futures&contractType=futures_inverse&symbol=PI_XBTUSD&symbol=PF_EURUSD"},
+		{"different second contract type", tickers, "contractType=flexible_futures&contractType=options&symbol=PF_EURUSD&symbol=PI_XBTUSD"},
+		{"extra value", tickers, "contractType=flexible_futures&contractType=futures_inverse&symbol=PF_EURUSD&symbol=PI_XBTUSD&symbol=PF_XBTUSD"},
+		{"repeated value duplicated", tickers, "contractType=flexible_futures&contractType=futures_inverse&symbol=PF_EURUSD&symbol=PI_XBTUSD&symbol=PI_XBTUSD"},
+		{"repeated contract type duplicated", tickers, "contractType=flexible_futures&contractType=futures_inverse&contractType=futures_inverse&symbol=PF_EURUSD&symbol=PI_XBTUSD"},
+		{"empty value", tickers, "symbol="},
+		{"extra empty value", tickers, "contractType=flexible_futures&contractType=futures_inverse&contractType=&symbol=PF_EURUSD&symbol=PI_XBTUSD"},
+		{"different case in token", executions, "before=1791504001000&continuation_token=MTC5MTUwNDAwMDQ1NS82MTcyNzE4Nzc0Njk=&since=1791504000000&sort=asc"},
+		{"lowercase symbols", tickers, "contractType=flexible_futures&contractType=futures_inverse&symbol=pf_eurusd&symbol=pi_xbtusd"},
+		{"uppercase contract types", tickers, "contractType=FLEXIBLE_FUTURES&contractType=FUTURES_INVERSE&symbol=PF_EURUSD&symbol=PI_XBTUSD"},
+		{"different key case", tickers, "contracttype=flexible_futures&contracttype=futures_inverse&symbol=PF_EURUSD&symbol=PI_XBTUSD"},
+		{"values joined by a comma", tickers, "contractType=flexible_futures&contractType=futures_inverse&symbol=PF_EURUSD%2CPI_XBTUSD"},
+		{"values joined by a space", tickers, "contractType=flexible_futures&contractType=futures_inverse&symbol=PF_EURUSD+PI_XBTUSD"},
+		{"values joined by an encoded ampersand", tickers, "contractType=flexible_futures&contractType=futures_inverse&symbol=PF_EURUSD%26PI_XBTUSD"},
+		{"contract types joined by a comma", tickers, "contractType=flexible_futures%2Cfutures_inverse&symbol=PF_EURUSD&symbol=PI_XBTUSD"},
+		{"padded symbol", tickers, "contractType=flexible_futures&contractType=futures_inverse&symbol=PF_EURUSD&symbol=PI_XBTUSD+"},
+		{"padded contract type", tickers, "contractType=flexible_futures&contractType=futures_inverse+&symbol=PF_EURUSD&symbol=PI_XBTUSD"},
+		{"padded key", tickers, "contractType=flexible_futures&contractType=futures_inverse&symbol+=PF_EURUSD&symbol+=PI_XBTUSD"},
+		{"missing token padding", executions, "before=1791504001000&continuation_token=MTc5MTUwNDAwMDQ1NS82MTcyNzE4Nzc0Njk&since=1791504000000&sort=asc"},
+		{"double escaped padding", executions, "before=1791504001000&continuation_token=MTc5MTUwNDAwMDQ1NS82MTcyNzE4Nzc0Njk%253D&since=1791504000000&sort=asc"},
+		{"encoded separator", executions, "before=1791504001000%26since%3D1791504000000&sort=asc"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			failures := testutils.RecordFailures(t, func(tb testing.TB) {
+				tb.Helper()
+				recordedResponse(tb, tc.path, tc.query)
+			})
+			require.Len(t, failures, 1, "recordedResponse must report one failure")
+			assert.Contains(t, failures[0], "no response is recorded for GET "+tc.path+"?"+tc.query, "recordedResponse should report that no response is recorded for the query")
+		})
+	}
+
+	t.Run("copy", func(t *testing.T) {
+		t.Parallel()
+		b := recordedResponse(t, executions, "before=1791504001000&since=1791504000000&sort=asc")
+		b[0] = 0
+		assert.Equal(t, firstPage, recordedResponse(t, executions, "before=1791504001000&since=1791504000000&sort=asc"), "recordedResponse should return a copy the caller may change")
+	})
 }
 
 // newRouteTestExchange returns an exchange named after the test whose REST requests are answered with the body routes
@@ -157,8 +277,8 @@ func listedAndExpiredInstruments(t *testing.T) []byte {
 		Result      string            `json:"result"`
 		ServerTime  string            `json:"serverTime"`
 	}
-	require.NoError(t, json.Unmarshal(recordedResponse(t, "/api/v3/instruments", ""), &listed), "Unmarshal must not error for the listed instruments")
-	require.NoError(t, json.Unmarshal(recordedResponse(t, "/api/v3/instruments", "contractType=futures_inverse&expired=true"), &expired), "Unmarshal must not error for the expired instruments")
+	require.NoError(t, json.Unmarshal(recordedResponse(t, "/derivatives/api/v3/instruments", ""), &listed), "Unmarshal must not error for the listed instruments")
+	require.NoError(t, json.Unmarshal(recordedResponse(t, "/derivatives/api/v3/instruments", "contractType=futures_inverse&expired=true"), &expired), "Unmarshal must not error for the expired instruments")
 	listed.Instruments = append(listed.Instruments, expired.Instruments...)
 	b, err := json.Marshal(&listed)
 	require.NoError(t, err, "Marshal must not error")
@@ -208,6 +328,9 @@ func TestUpdateOrderExecutionLimits(t *testing.T) {
 
 	t.Run("expired futures", func(t *testing.T) {
 		t.Parallel()
+		if ex.HTTPRecording {
+			t.Skip("the expired listing follows the recorded instruments")
+		}
 		expiredEx := newRouteTestExchange(t, map[string][]byte{"/derivatives/api/v3/instruments": listedAndExpiredInstruments(t)})
 		require.NoError(t, expiredEx.UpdateOrderExecutionLimits(t.Context(), asset.Futures), "UpdateOrderExecutionLimits must not error")
 		_, err := expiredEx.GetOrderExecutionLimits(asset.Futures, piXBTUSDPair)
@@ -339,6 +462,9 @@ func TestFetchTradablePairs(t *testing.T) {
 
 	t.Run("expired futures", func(t *testing.T) {
 		t.Parallel()
+		if e.HTTPRecording {
+			t.Skip("the expired listing follows the recorded instruments")
+		}
 		ex := newRouteTestExchange(t, map[string][]byte{"/derivatives/api/v3/instruments": listedAndExpiredInstruments(t)})
 		result, err := ex.FetchTradablePairs(t.Context(), asset.Futures)
 		require.NoError(t, err, "FetchTradablePairs must not error")
@@ -407,21 +533,25 @@ func TestUpdateTradablePairs(t *testing.T) {
 		})
 	}
 
+	ex := newTestExchange(t)
 	t.Run("one asset failing still enables a pair from those updated", func(t *testing.T) {
 		t.Parallel()
-		ex := newRouteTestExchange(t, map[string][]byte{
+		if ex.HTTPRecording {
+			t.Skip("the pairs follow the recorded instruments")
+		}
+		partialEx := newRouteTestExchange(t, map[string][]byte{
 			"/0/public/AssetPairs":            []byte(`{"error":["EService:Unavailable"]}`),
-			"/derivatives/api/v3/instruments": recordedResponse(t, "/api/v3/instruments", ""),
+			"/derivatives/api/v3/instruments": recordedResponse(t, "/derivatives/api/v3/instruments", ""),
 		})
 		// No spot pair is stored, so the pair enabled can only come from the futures pairs that updated
-		require.NoError(t, ex.CurrencyPairs.StorePairs(asset.Spot, nil, false), "StorePairs must not error")
-		for _, a := range ex.GetAssetTypes(false) {
-			require.NoErrorf(t, ex.CurrencyPairs.StorePairs(a, nil, true), "StorePairs must not error for %s", a)
+		require.NoError(t, partialEx.CurrencyPairs.StorePairs(asset.Spot, nil, false), "StorePairs must not error")
+		for _, a := range partialEx.GetAssetTypes(false) {
+			require.NoErrorf(t, partialEx.CurrencyPairs.StorePairs(a, nil, true), "StorePairs must not error for %s", a)
 		}
-		err := ex.UpdateTradablePairs(t.Context())
+		err := partialEx.UpdateTradablePairs(t.Context())
 		assert.ErrorIs(t, err, errAPIResponse, "UpdateTradablePairs should return the spot request's error")
 		assert.ErrorContains(t, err, "spot: ", "UpdateTradablePairs should name the asset that failed")
-		enabled, err := ex.GetEnabledPairs(asset.Futures)
+		enabled, err := partialEx.GetEnabledPairs(asset.Futures)
 		require.NoError(t, err, "GetEnabledPairs must not error")
 		require.Len(t, enabled, 1, "UpdateTradablePairs must enable a futures pair")
 		assert.Contains(t, currency.Pairs{pfAnthropicXUSDPair, pfEURUSDPair, piXBTUSDPair}, enabled[0], "UpdateTradablePairs should enable one of the futures pairs it updated")
@@ -429,26 +559,32 @@ func TestUpdateTradablePairs(t *testing.T) {
 
 	t.Run("one asset failing returns its error though no pair could be enabled", func(t *testing.T) {
 		t.Parallel()
-		ex := newRouteTestExchange(t, map[string][]byte{
+		if ex.HTTPRecording {
+			t.Skip("the pairs follow the recorded instruments")
+		}
+		partialEx := newRouteTestExchange(t, map[string][]byte{
 			"/0/public/AssetPairs":            []byte(`{"error":["EService:Unavailable"]}`),
-			"/derivatives/api/v3/instruments": recordedResponse(t, "/api/v3/instruments", ""),
+			"/derivatives/api/v3/instruments": recordedResponse(t, "/derivatives/api/v3/instruments", ""),
 		})
 		// No spot pair is stored and futures is disabled, so no pair can be enabled from the futures pairs that update
-		require.NoError(t, ex.CurrencyPairs.StorePairs(asset.Spot, nil, false), "StorePairs must not error")
-		for _, a := range ex.GetAssetTypes(false) {
-			require.NoErrorf(t, ex.CurrencyPairs.StorePairs(a, nil, true), "StorePairs must not error for %s", a)
+		require.NoError(t, partialEx.CurrencyPairs.StorePairs(asset.Spot, nil, false), "StorePairs must not error")
+		for _, a := range partialEx.GetAssetTypes(false) {
+			require.NoErrorf(t, partialEx.CurrencyPairs.StorePairs(a, nil, true), "StorePairs must not error for %s", a)
 		}
-		require.NoError(t, ex.CurrencyPairs.SetAssetEnabled(asset.Futures, false), "SetAssetEnabled must not error")
-		err := ex.UpdateTradablePairs(t.Context())
+		require.NoError(t, partialEx.CurrencyPairs.SetAssetEnabled(asset.Futures, false), "SetAssetEnabled must not error")
+		err := partialEx.UpdateTradablePairs(t.Context())
 		assert.ErrorIs(t, err, errAPIResponse, "UpdateTradablePairs should return the spot request's error")
 		assert.NotErrorIs(t, err, currency.ErrCurrencyPairsEmpty, "UpdateTradablePairs should not return the error from enabling a pair")
-		pairs, err := ex.GetAvailablePairs(asset.Futures)
+		pairs, err := partialEx.GetAvailablePairs(asset.Futures)
 		require.NoError(t, err, "GetAvailablePairs must not error")
 		assert.Equal(t, currency.Pairs{pfAnthropicXUSDPair, pfEURUSDPair, piXBTUSDPair}, sortedPairs(pairs), "UpdateTradablePairs should update the disabled futures pairs")
 	})
 
 	t.Run("spot in maintenance", func(t *testing.T) {
 		t.Parallel()
+		if ex.HTTPRecording {
+			t.Skip("the pairs follow the recorded instruments")
+		}
 		// During maintenance no spot pair is online, which leaves no spot pairs to update
 		var assetPairs struct {
 			Error  []string                   `json:"error"`
@@ -462,18 +598,17 @@ func TestUpdateTradablePairs(t *testing.T) {
 		}
 		offline, err := json.Marshal(&assetPairs)
 		require.NoError(t, err, "Marshal must not error")
-		ex := newRouteTestExchange(t, map[string][]byte{
+		maintenanceEx := newRouteTestExchange(t, map[string][]byte{
 			"/0/public/AssetPairs":            offline,
-			"/derivatives/api/v3/instruments": recordedResponse(t, "/api/v3/instruments", ""),
+			"/derivatives/api/v3/instruments": recordedResponse(t, "/derivatives/api/v3/instruments", ""),
 		})
-		err = ex.UpdateTradablePairs(t.Context())
+		err = maintenanceEx.UpdateTradablePairs(t.Context())
 		assert.ErrorIs(t, err, currency.ErrCurrencyPairsEmpty, "UpdateTradablePairs should report that no spot pair is tradable")
-		pairs, err := ex.GetAvailablePairs(asset.Futures)
+		pairs, err := maintenanceEx.GetAvailablePairs(asset.Futures)
 		require.NoError(t, err, "GetAvailablePairs must not error")
 		assert.Equal(t, currency.Pairs{pfAnthropicXUSDPair, pfEURUSDPair, piXBTUSDPair}, sortedPairs(pairs), "UpdateTradablePairs should still update the futures pairs")
 	})
 
-	ex := newTestExchange(t)
 	if !mockTests {
 		require.NoError(t, ex.UpdateTradablePairs(t.Context()), "UpdateTradablePairs must not error")
 		// The cases share ex in order, so each also checks that a call keeps nothing from the last
@@ -633,9 +768,12 @@ func TestUpdateTickers(t *testing.T) {
 
 	t.Run("unreadable symbols", func(t *testing.T) {
 		t.Parallel()
+		if ex.HTTPRecording {
+			t.Skip("the unreadable symbols follow the recorded tickers")
+		}
 		spotTicker, _, _, err := jsonparser.Get(recordedResponse(t, "/0/public/Ticker", "assetVersion=1"), "result", "BTC/USD")
 		require.NoError(t, err, "Get must not error")
-		futuresTickers, err := jsonparser.Set(recordedResponse(t, "/api/v3/tickers", ""), []byte(`""`), "tickers", "[0]", "symbol")
+		futuresTickers, err := jsonparser.Set(recordedResponse(t, "/derivatives/api/v3/tickers", ""), []byte(`""`), "tickers", "[0]", "symbol")
 		require.NoError(t, err, "Set must not error")
 		unreadableEx := newRouteTestExchange(t, map[string][]byte{
 			"/0/public/Ticker":            []byte(`{"error":[],"result":{"XBTUSD":` + string(spotTicker) + `}}`),
@@ -881,8 +1019,11 @@ func TestGetHistoricTrades(t *testing.T) {
 
 	t.Run("futures token repeated", func(t *testing.T) {
 		t.Parallel()
+		if e.HTTPRecording {
+			t.Skip("the pages follow the recorded executions")
+		}
 		const token = "MTc5MTUwNDAwMDQ1NS82MTcyNzE4Nzc0Njk="
-		path := "/history/v3/market/PF_XBTUSD/executions"
+		path := "/api/history/v3/market/PF_XBTUSD/executions"
 		firstPage := recordedResponse(t, path, "before=1791504001000&since=1791504000000&sort=asc")
 		// A page holding the token it was requested with would be requested again forever
 		repeatedPage, err := jsonparser.Set(recordedResponse(t, path, "before=1791504001000&continuation_token="+token+"&since=1791504000000&sort=asc"), []byte(`"`+token+`"`), "continuationToken")
@@ -890,7 +1031,7 @@ func TestGetHistoricTrades(t *testing.T) {
 		var requests atomic.Int32
 		ex := newHTTPTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
 			n := requests.Add(1)
-			assert.Equal(t, "/api"+path, r.URL.Path, "GetHistoricTrades should request the market's executions")
+			assert.Equal(t, path, r.URL.Path, "GetHistoricTrades should request the market's executions")
 			body := firstPage
 			switch {
 			case n > 2:
@@ -909,11 +1050,14 @@ func TestGetHistoricTrades(t *testing.T) {
 
 	t.Run("futures direction unknown", func(t *testing.T) {
 		t.Parallel()
-		path := "/history/v3/market/PF_XBTUSD/executions"
+		if e.HTTPRecording {
+			t.Skip("the pages follow the recorded executions")
+		}
+		path := "/api/history/v3/market/PF_XBTUSD/executions"
 		page, err := jsonparser.Set(recordedResponse(t, path, "before=1791504001000&since=1791504000000&sort=asc"), []byte(`"Unknown"`), "elements", "[1]", "event", "Execution", "execution", "takerOrder", "direction")
 		require.NoError(t, err, "Set must not error")
 		page = jsonparser.Delete(page, "continuationToken")
-		ex := newRouteTestExchange(t, map[string][]byte{"/api" + path: page})
+		ex := newRouteTestExchange(t, map[string][]byte{path: page})
 		result, err := ex.GetHistoricTrades(boundedContext(t), futuresTestPair, asset.Futures, time.UnixMilli(1791504000000), time.UnixMilli(1791504001000))
 		require.NoError(t, err, "GetHistoricTrades must not error")
 		exp := futuresTestExecutions(ex.Name)[:2]
@@ -1362,6 +1506,9 @@ func TestGetFuturesContractDetails(t *testing.T) {
 
 	t.Run("expired", func(t *testing.T) {
 		t.Parallel()
+		if e.HTTPRecording {
+			t.Skip("the expired listing follows the recorded instruments")
+		}
 		ex := newRouteTestExchange(t, map[string][]byte{"/derivatives/api/v3/instruments": listedAndExpiredInstruments(t)})
 		result, err := ex.GetFuturesContractDetails(t.Context(), asset.Futures)
 		require.NoError(t, err, "GetFuturesContractDetails must not error")
@@ -1450,14 +1597,17 @@ func TestGetLatestFundingRates(t *testing.T) {
 
 	t.Run("enabled perpetuals", func(t *testing.T) {
 		t.Parallel()
+		if e.HTTPRecording {
+			t.Skip("the rates follow the recorded tickers")
+		}
 		// The recorded tickers with those of PF_EURUSD and PI_XBTUSD, perpetuals that are available but not enabled
 		var listed, others struct {
 			Result     string            `json:"result"`
 			Tickers    []json.RawMessage `json:"tickers"`
 			ServerTime string            `json:"serverTime"`
 		}
-		require.NoError(t, json.Unmarshal(recordedResponse(t, "/api/v3/tickers", ""), &listed), "Unmarshal must not error for the listed tickers")
-		require.NoError(t, json.Unmarshal(recordedResponse(t, "/api/v3/tickers", "contractType=flexible_futures&contractType=futures_inverse&symbol=PF_EURUSD&symbol=PI_XBTUSD"), &others), "Unmarshal must not error for the other tickers")
+		require.NoError(t, json.Unmarshal(recordedResponse(t, "/derivatives/api/v3/tickers", ""), &listed), "Unmarshal must not error for the listed tickers")
+		require.NoError(t, json.Unmarshal(recordedResponse(t, "/derivatives/api/v3/tickers", "contractType=flexible_futures&contractType=futures_inverse&symbol=PF_EURUSD&symbol=PI_XBTUSD"), &others), "Unmarshal must not error for the other tickers")
 		listed.Tickers = append(listed.Tickers, others.Tickers...)
 		tickers, err := json.Marshal(&listed)
 		require.NoError(t, err, "Marshal must not error")
@@ -9548,7 +9698,7 @@ func TestPagersSingleRecordFinalPage(t *testing.T) {
 
 	t.Run("futures trades", func(t *testing.T) {
 		t.Parallel()
-		path := "/history/v3/market/PF_XBTUSD/executions"
+		path := "/api/history/v3/market/PF_XBTUSD/executions"
 		var executions []string
 		for _, query := range []string{
 			"before=1791504001000&since=1791504000000&sort=asc",
