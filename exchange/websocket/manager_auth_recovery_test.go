@@ -116,7 +116,7 @@ func TestAuthenticationRecoveryIntegration(t *testing.T) {
 					if attempt == 1 {
 						firstRequestSocket = conn
 					} else {
-						assert.Same(t, firstRequestSocket, conn, "retry should log in on the original request socket")
+						assert.NotSame(t, firstRequestSocket, conn, "retry should log in on a replacement request socket")
 					}
 				}
 				if tc.blockedAuth && attempt == 2 {
@@ -304,10 +304,10 @@ func TestAuthenticationRecoveryIntegration(t *testing.T) {
 				assert.Zero(t, private.Subscriptions().Len(), "request-only connection should own no subscriptions")
 				for _, ws := range manager.snapshotConnectionManager() {
 					if ws.setup.MessageFilter == "private" {
-						assert.Len(t, manager.snapshotManagedConnections(ws), 1, "request-only recovery should log in on its existing connection")
+						assert.Len(t, manager.snapshotManagedConnections(ws), 1, "request-only recovery should track one authenticated connection")
 					}
 				}
-				assert.Equal(t, initialPrivateDials, privateDials.Load(), "request-only recovery should not redial")
+				assert.Equal(t, initialPrivateDials+1, privateDials.Load(), "request-only recovery should replace the failed socket")
 				assert.True(t, manager.CanUseAuthenticatedEndpoints(), "request-only recovery should restore authenticated use")
 			case tc.removeChannels:
 				assert.Zero(t, privateSubscriptions.Load(), "recovery should not restore removed channels")
@@ -379,7 +379,7 @@ func TestAuthenticationRecoveryIntegration(t *testing.T) {
 		assert.Equal(t, retried, generations.Load(), "a recovered setup should not be regenerated on later ticks")
 	})
 
-	t.Run("request socket lost before or after a successful retry", func(t *testing.T) {
+	t.Run("request socket recovers after refusal or a later disconnect", func(t *testing.T) {
 		t.Parallel()
 		for _, afterRetry := range []bool{false, true} {
 			t.Run(fmt.Sprintf("after a successful retry=%t", afterRetry), func(t *testing.T) {
@@ -416,21 +416,26 @@ func TestAuthenticationRecoveryIntegration(t *testing.T) {
 					require.NoError(t, manager.SetupNewConnection(setup), "connection registration must succeed")
 				}
 				require.ErrorIs(t, manager.Connect(t.Context()), errFailedToAuthenticate, "Connect must report the refused request login")
+				_, err := manager.GetConnection("request")
+				require.ErrorIs(t, err, ErrNotConnected, "a refused request socket must have no route")
+				var original Connection
 				if afterRetry {
 					require.NoError(t, manager.retryAuthentication(t.Context()), "first retry must log in")
+					original, err = manager.GetConnection("request")
+					require.NoError(t, err, "the authenticated request socket must be available before the drop")
+					require.Eventually(t, func() bool { return venue.open("/request") == 2 }, 3*time.Second, time.Millisecond, "venue must observe the refused socket and its replacement")
+					venue.drop("/request")
+					require.Eventually(t, func() bool { return len(manager.ReadMessageErrors) == 1 }, 3*time.Second, time.Millisecond, "dropped socket's fault must be queued")
+					timer := time.NewTimer(time.Hour)
+					defer timer.Stop()
+					require.False(t, manager.observeConnection(t.Context(), timer), "monitor must keep running")
 				}
-				original, err := manager.GetConnection("request")
-				require.NoError(t, err, "request socket must be tracked before the drop")
-				require.Eventually(t, func() bool { return venue.open("/request") == 1 }, 3*time.Second, time.Millisecond, "venue must hold the request socket")
-				venue.drop("/request")
-				require.Eventually(t, func() bool { return len(manager.ReadMessageErrors) == 1 }, 3*time.Second, time.Millisecond, "dropped socket's fault must be queued")
-				timer := time.NewTimer(time.Hour)
-				defer timer.Stop()
-				require.False(t, manager.observeConnection(t.Context(), timer), "monitor must keep running")
 				require.NoError(t, manager.retryAuthentication(t.Context()), "recovery must succeed")
 				replacement, err := manager.GetConnection("request")
 				require.NoError(t, err, "request route must be available after recovery")
-				assert.NotSame(t, original, replacement, "lost request socket should be replaced")
+				if afterRetry {
+					assert.NotSame(t, original, replacement, "lost request socket should be replaced")
+				}
 				assert.GreaterOrEqual(t, logins.Load(), int64(2), "replacement should log in")
 				assert.True(t, manager.CanUseAuthenticatedEndpoints(), "authenticated use should be restored")
 			})

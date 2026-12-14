@@ -1048,11 +1048,9 @@ func TestCreateConnectAndSubscribe(t *testing.T) {
 	require.ErrorIs(t, err, common.ErrFatal, "must return fatal error when not connected after a potential failed ws.setup.Connector call")
 	assert.ErrorIs(t, err, ErrNotConnected, "should signal connection not established")
 
-	server, dialer := mockws.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mockws.WsMockUpgrader(t, w, r, mockws.EchoHandler)
-	}))
+	wsURL, dialer, openConnections := newConnectionCountingServer(t)
 
-	ws.setup.URL = "ws" + server.URL[len("http"):] + "/ws"
+	ws.setup.URL = wsURL
 	ws.setup.Handler = func(context.Context, Connection, []byte) error { return nil }
 	ws.setup.Connector = func(ctx context.Context, conn Connection) error {
 		return conn.Dial(ctx, dialer, nil, nil)
@@ -1065,15 +1063,16 @@ func TestCreateConnectAndSubscribe(t *testing.T) {
 	require.NotErrorIs(t, err, common.ErrFatal, "authentication failure must allow healthy connections to survive")
 	assert.ErrorIs(t, err, errConnectionFault, "should wrap authentication failure reason")
 	assert.ErrorIs(t, err, errFailedToAuthenticate, "should wrap authentication failure")
-	assert.Empty(t, ws.connections, "failed connection should be removed from websocket")
-	assert.Empty(t, mgr.connections, "failed connection should be removed from manager")
-	readersDone := make(chan struct{})
-	go func() { mgr.Wg.Wait(); close(readersDone) }()
-	select {
-	case <-readersDone:
-	case <-time.After(10 * time.Second):
-		require.FailNow(t, "reader goroutines must exit")
-	}
+	require.Empty(t, ws.connections, "failed authentication must not leave the connection tracked by websocket")
+	require.Empty(t, mgr.connections, "failed authentication must not leave the connection tracked by manager")
+	var readersDone atomic.Bool
+	go func() {
+		mgr.Wg.Wait()
+		readersDone.Store(true)
+	}()
+	require.Eventually(t, func() bool {
+		return openConnections.Load() == 0 && readersDone.Load()
+	}, 5*time.Second, 10*time.Millisecond, "failed authentication must close the connection and stop its reader")
 
 	ws.setup.Authenticated = false
 	ws.setup.Authenticate = func(context.Context, Connection) error { return nil }
@@ -1154,7 +1153,7 @@ func TestCreateConnectAndSubscribe(t *testing.T) {
 			m.SetAuthenticatedWebsocketSupport(true)
 			var dialled *connection
 			setup := &ConnectionSetup{
-				URL:           "ws" + server.URL[len("http"):] + "/authentication-disabled",
+				URL:           wsURL,
 				Handler:       func(context.Context, Connection, []byte) error { return nil },
 				Authenticated: privateOnly,
 				Connector: func(ctx context.Context, conn Connection) error {

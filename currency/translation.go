@@ -14,10 +14,12 @@ var translations = map[*Item]Code{
 	BTC.Item:  XBT,
 	ETH.Item:  XETH,
 	DOGE.Item: XDG,
+	NANO.Item: XNO,
 	USD.Item:  USDT,
 	XBT.Item:  BTC,
 	XETH.Item: ETH,
 	XDG.Item:  DOGE,
+	XNO.Item:  NANO,
 	USDT.Item: USD,
 }
 

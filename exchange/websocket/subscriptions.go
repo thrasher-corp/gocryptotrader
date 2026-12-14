@@ -351,7 +351,10 @@ func (m *Manager) flushChannels(ctx context.Context) error {
 
 	var subscriptionError error
 	var flushAborted bool
-	for _, ws := range m.snapshotConnectionManager() {
+	for i, ws := range m.snapshotConnectionManager() {
+		if err := ctx.Err(); err != nil {
+			return common.AppendError(subscriptionError, err)
+		}
 		if ws.setup.Authenticated && !m.CanAttemptAuthentication() {
 			if ws.subscriptions.Len() != 0 {
 				subscriptionError = common.AppendError(subscriptionError, m.scaleConnectionsToSubscriptions(ctx, ws, nil))
@@ -413,7 +416,7 @@ func (m *Manager) flushChannels(ctx context.Context) error {
 			}
 			if err := m.scaleConnectionsToSubscriptions(ctx, ws, wanted); err != nil {
 				subscriptionError = common.AppendError(subscriptionError, err)
-				flushAborted = !errors.Is(err, errFailedToAuthenticate)
+				flushAborted = errors.Is(err, common.ErrFatal) && !errors.Is(err, errFailedToAuthenticate)
 				continue
 			}
 			subscriptionError = common.AppendError(subscriptionError, errFailedToAuthenticate)
@@ -427,11 +430,11 @@ func (m *Manager) flushChannels(ctx context.Context) error {
 		}
 
 		if err := m.scaleConnectionsToSubscriptions(ctx, ws, newSubs); err != nil {
-			subscriptionError = common.AppendError(subscriptionError, err)
+			subscriptionError = common.AppendError(subscriptionError, fmt.Errorf("subscription error on [conn:%d] [URL:%s]: %w", i+1, ws.setup.URL, err))
 			// A failed private dial has already scheduled this setup for retry. Visit the
 			// remaining setups so newly enabled private connections get their own attempt.
 			privateDialPending := ws.setup.Authenticated && ws.retryAuthentication.Load() && errors.Is(err, ErrNotConnected)
-			flushAborted = !privateDialPending && !errors.Is(err, errFailedToAuthenticate)
+			flushAborted = errors.Is(err, common.ErrFatal) && !privateDialPending && !errors.Is(err, errFailedToAuthenticate)
 			continue
 		}
 		ws.retryGeneration = false

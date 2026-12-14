@@ -915,7 +915,8 @@ func (m *Manager) createConnectAndSubscribe(ctx context.Context, ws *websocket, 
 			}
 			subs = batch.Contained(publicSubs.Public())
 		}
-		if ws.setup.Authenticated || (len(subs) == 0 && !ws.setup.SubscriptionsNotRequired) {
+		failedRequestLogin := ws.setup.SubscriptionsNotRequired && authenticationError != nil
+		if ws.setup.Authenticated || failedRequestLogin || (len(subs) == 0 && !ws.setup.SubscriptionsNotRequired) {
 			if authenticationError == nil {
 				authenticationError = errFailedToAuthenticate
 			}
