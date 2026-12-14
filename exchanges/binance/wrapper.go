@@ -5453,9 +5453,20 @@ func (e *Exchange) SetMarginType(ctx context.Context, item asset.Item, pair curr
 	}
 	if item == asset.CoinMarginedFutures {
 		_, err = e.CoinMarginedFuturesChangeMarginType(ctx, pair, mt)
-		return err
+	} else {
+		err = e.USDTMarginedFuturesChangeInitialMarginType(ctx, pair, mt)
 	}
-	return e.USDTMarginedFuturesChangeInitialMarginType(ctx, pair, mt)
+	if isMarginTypeAlreadySet(err) {
+		return nil
+	}
+	return err
+}
+
+// isMarginTypeAlreadySet reports whether Binance refused a margin type change because the symbol already has that
+// margin type
+func isMarginTypeAlreadySet(err error) bool {
+	var apiErr *APIError
+	return errors.As(err, &apiErr) && apiErr.Code == -4046
 }
 
 // ChangePositionMargin adds margin to or removes margin from an isolated USDⓈ-M or COIN-M position: the difference
