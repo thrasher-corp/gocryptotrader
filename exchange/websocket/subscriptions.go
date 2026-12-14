@@ -377,7 +377,10 @@ func (m *Manager) flushChannels(ctx context.Context) error {
 	defer m.reportConnectionsRestored(ctx)
 
 	var subscriptionError error
-	for _, ws := range m.snapshotConnectionManager() {
+	for i, ws := range m.snapshotConnectionManager() {
+		if err := ctx.Err(); err != nil {
+			return common.AppendError(subscriptionError, err)
+		}
 		if ws.setup.SubscriptionsNotRequired {
 			continue
 		}
@@ -395,7 +398,16 @@ func (m *Manager) flushChannels(ctx context.Context) error {
 		}
 
 		if err := m.scaleConnectionsToSubscriptions(ctx, ws, newSubs); err != nil {
-			subscriptionError = common.AppendError(subscriptionError, err)
+			// A failed login must not stop later setups from flushing
+			if errors.Is(err, errFailedToAuthenticate) {
+				subscriptionError = common.AppendError(subscriptionError, err)
+				continue
+			}
+			if errors.Is(err, common.ErrFatal) {
+				return common.AppendError(subscriptionError, err)
+			}
+			subscriptionError = common.AppendError(subscriptionError, fmt.Errorf("subscription error on [conn:%d] [URL:%s]: %w ", i+1, ws.setup.URL, err))
+			continue
 		}
 	}
 	return subscriptionError
