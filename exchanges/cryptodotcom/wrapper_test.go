@@ -2285,7 +2285,7 @@ func TestNewOrderRequest(t *testing.T) { //nolint:tparallel // the cases build o
 	}{
 		{
 			name: "a post-only limit buy",
-			exp: &orderRequest{clientOrderID: tradingTestOrderClientOrderID, order: &CreateOrderRequest{
+			exp: &orderRequest{clientOrderID: tradingTestOrderClientOrderID, instrument: "BTCUSD-PERP", side: SideBuy, order: &CreateOrderRequest{
 				InstrumentName:        "BTCUSD-PERP",
 				Side:                  SideBuy,
 				OrderType:             OrderTypeLimit,
@@ -2301,7 +2301,7 @@ func TestNewOrderRequest(t *testing.T) { //nolint:tparallel // the cases build o
 			modify: func(s *order.Submit) {
 				s.Type, s.Side, s.Price, s.TimeInForce, s.ReduceOnly, s.MarginType, s.Leverage = order.Market, order.Short, 80000, order.ImmediateOrCancel, true, margin.Isolated, 10
 			},
-			exp: &orderRequest{clientOrderID: tradingTestOrderClientOrderID, order: &CreateOrderRequest{
+			exp: &orderRequest{clientOrderID: tradingTestOrderClientOrderID, instrument: "BTCUSD-PERP", side: SideSell, order: &CreateOrderRequest{
 				InstrumentName:        "BTCUSD-PERP",
 				Side:                  SideSell,
 				OrderType:             OrderTypeMarket,
@@ -2317,7 +2317,7 @@ func TestNewOrderRequest(t *testing.T) { //nolint:tparallel // the cases build o
 			modify: func(s *order.Submit) {
 				s.Type, s.Pair, s.AssetType, s.Price, s.Amount, s.QuoteAmount, s.TimeInForce, s.Leverage = order.Market, testSpotPair, asset.Margin, 0, 0, 25, order.UnknownTIF, 3
 			},
-			exp: &orderRequest{clientOrderID: tradingTestOrderClientOrderID, order: &CreateOrderRequest{
+			exp: &orderRequest{clientOrderID: tradingTestOrderClientOrderID, instrument: "BTC_USD", side: SideBuy, order: &CreateOrderRequest{
 				InstrumentName: "BTC_USD",
 				Side:           SideBuy,
 				OrderType:      OrderTypeMarket,
@@ -2332,7 +2332,7 @@ func TestNewOrderRequest(t *testing.T) { //nolint:tparallel // the cases build o
 			modify: func(s *order.Submit) {
 				s.Pair, s.AssetType, s.TimeInForce, s.Leverage = testSpotPair, asset.Spot, order.UnknownTIF, 1
 			},
-			exp: &orderRequest{clientOrderID: tradingTestOrderClientOrderID, order: &CreateOrderRequest{
+			exp: &orderRequest{clientOrderID: tradingTestOrderClientOrderID, instrument: "BTC_USD", side: SideBuy, order: &CreateOrderRequest{
 				InstrumentName: "BTC_USD",
 				Side:           SideBuy,
 				OrderType:      OrderTypeLimit,
@@ -2344,7 +2344,7 @@ func TestNewOrderRequest(t *testing.T) { //nolint:tparallel // the cases build o
 		{
 			name:   "a stop limit",
 			modify: func(s *order.Submit) { *s = *testTriggerSubmit(); s.Leverage = 1 },
-			exp: &orderRequest{clientOrderID: tradingTestOrderClientOrderID, trigger: &CreateAdvancedOrderRequest{
+			exp: &orderRequest{clientOrderID: tradingTestOrderClientOrderID, instrument: "CRO_USD", side: SideSell, trigger: &CreateAdvancedOrderRequest{
 				InstrumentName:     "CRO_USD",
 				Side:               SideSell,
 				OrderType:          OrderTypeStopLimit,
@@ -2358,7 +2358,7 @@ func TestNewOrderRequest(t *testing.T) { //nolint:tparallel // the cases build o
 		{
 			name:   "a take profit limit",
 			modify: func(s *order.Submit) { *s = *testTriggerSubmit(); s.Type = order.TakeProfitLimit },
-			exp: &orderRequest{clientOrderID: tradingTestOrderClientOrderID, trigger: &CreateAdvancedOrderRequest{
+			exp: &orderRequest{clientOrderID: tradingTestOrderClientOrderID, instrument: "CRO_USD", side: SideSell, trigger: &CreateAdvancedOrderRequest{
 				InstrumentName:     "CRO_USD",
 				Side:               SideSell,
 				OrderType:          OrderTypeTakeProfitLimit,
@@ -2375,7 +2375,7 @@ func TestNewOrderRequest(t *testing.T) { //nolint:tparallel // the cases build o
 				*s = *testTriggerSubmit()
 				s.Type, s.AssetType, s.TriggerPriceType, s.ReduceOnly = order.TakeProfit, asset.Margin, order.MarkPrice, true
 			},
-			exp: &orderRequest{clientOrderID: tradingTestOrderClientOrderID, trigger: &CreateAdvancedOrderRequest{
+			exp: &orderRequest{clientOrderID: tradingTestOrderClientOrderID, instrument: "CRO_USD", side: SideSell, trigger: &CreateAdvancedOrderRequest{
 				InstrumentName:        "CRO_USD",
 				Side:                  SideSell,
 				OrderType:             OrderTypeTakeProfit,
@@ -2854,9 +2854,9 @@ func TestSubmitOrderWith(t *testing.T) {
 		}
 		_, err := ex.submitOrderWith(t.Context(), &order.Submit{Exchange: ex.Name, Type: order.Limit, Side: order.Buy, Pair: testSpotPair, AssetType: asset.Margin, Price: 50000, Amount: 0.001, ClientOrderID: "shared"}, placing, nil)
 		require.NoError(t, err, "submitOrderWith must not error")
-		assert.True(t, ex.isMarginOrder("101", ""), "the older margin order should stay tracked by its order ID")
-		assert.True(t, ex.isMarginOrder("102", ""), "the new margin order should be tracked by its order ID")
-		assert.False(t, ex.isMarginOrder("", "shared"), "the reused client order ID should no longer be tracked once the new order's ID is known")
+		assert.True(t, ex.isMarginOrder("101", "", "BTC_USD", "BUY"), "the older margin order should stay tracked by its order ID")
+		assert.True(t, ex.isMarginOrder("102", "", "BTC_USD", "BUY"), "the new margin order should be tracked by its order ID")
+		assert.False(t, ex.isMarginOrder("", "shared", "BTC_USD", "BUY"), "the reused client order ID should no longer be tracked once the new order's ID is known")
 	})
 	for _, tc := range []struct {
 		name    string
@@ -2891,8 +2891,8 @@ func TestSubmitOrderWith(t *testing.T) {
 			}
 			_, err := ex.submitOrderWith(t.Context(), &s, placing, nil)
 			require.NoError(t, err, "submitOrderWith must not error")
-			assert.True(t, ex.isMarginOrder("201", ""), "the margin order should be tracked by its order ID")
-			assert.False(t, ex.isMarginOrder("", "shared"), "the client order ID should no longer be tracked once both orders' outcomes are known")
+			assert.True(t, ex.isMarginOrder("201", "", "BTC_USD", "BUY"), "the margin order should be tracked by its order ID")
+			assert.False(t, ex.isMarginOrder("", "shared", "BTC_USD", "BUY"), "the client order ID should no longer be tracked once both orders' outcomes are known")
 		})
 	}
 	for _, tc := range []struct {
@@ -2906,7 +2906,7 @@ func TestSubmitOrderWith(t *testing.T) {
 			t.Parallel()
 			ex := newTestExchange(t)
 			placing := func(_ context.Context, r *CreateOrderRequest) (*OrderIDResponse, error) {
-				ex.trackClientOrderID(asset.Margin, r.ClientOrderID)
+				ex.trackClientOrderID(asset.Margin, r.ClientOrderID, "BTC_USD", "BUY")
 				if tc.err != nil {
 					return nil, tc.err
 				}
@@ -2914,14 +2914,14 @@ func TestSubmitOrderWith(t *testing.T) {
 			}
 			_, err := ex.submitOrderWith(t.Context(), &order.Submit{Exchange: ex.Name, Type: order.Limit, Side: order.Buy, Pair: testSpotPair, AssetType: asset.Spot, Price: 50000, Amount: 0.001, ClientOrderID: "mixed"}, placing, nil)
 			require.ErrorIs(t, err, tc.err, "submitOrderWith must return the spot order's outcome")
-			assert.True(t, ex.isMarginOrder("302", "mixed"), "submitOrderWith should leave the client order ID tracked for the margin order awaiting its order ID")
+			assert.True(t, ex.isMarginOrder("302", "mixed", "BTC_USD", "BUY"), "submitOrderWith should leave the client order ID tracked for the margin order awaiting its order ID")
 		})
 		t.Run("a spot order "+tc.name+" after a margin order sent with its client order ID, which awaits its outcome", func(t *testing.T) {
 			t.Parallel()
 			ex := newTestExchange(t)
-			ex.trackClientOrderID(asset.Margin, "mixed")
+			ex.trackClientOrderID(asset.Margin, "mixed", "BTC_USD", "BUY")
 			placing := func(_ context.Context, r *CreateOrderRequest) (*OrderIDResponse, error) {
-				assert.False(t, ex.isMarginOrder("", r.ClientOrderID), "the spot order's trades arriving before its order ID should be filled as spot")
+				assert.False(t, ex.isMarginOrder("", r.ClientOrderID, "BTC_USD", "BUY"), "the spot order's trades arriving before its order ID should be filled as spot")
 				if tc.err != nil {
 					return nil, tc.err
 				}
@@ -2929,7 +2929,7 @@ func TestSubmitOrderWith(t *testing.T) {
 			}
 			_, err := ex.submitOrderWith(t.Context(), &order.Submit{Exchange: ex.Name, Type: order.Limit, Side: order.Buy, Pair: testSpotPair, AssetType: asset.Spot, Price: 50000, Amount: 0.001, ClientOrderID: "mixed"}, placing, nil)
 			require.ErrorIs(t, err, tc.err, "submitOrderWith must return the spot order's outcome")
-			assert.True(t, ex.isMarginOrder("302", "mixed"), "submitOrderWith should leave the client order ID tracked for the margin order awaiting its outcome")
+			assert.True(t, ex.isMarginOrder("302", "mixed", "BTC_USD", "BUY"), "submitOrderWith should leave the client order ID tracked for the margin order awaiting its outcome")
 		})
 	}
 	t.Run("a margin order read while its answer replaces its client order ID", func(t *testing.T) {
@@ -2940,12 +2940,196 @@ func TestSubmitOrderWith(t *testing.T) {
 			// The order is read from when it is sent, tracked by its client order ID, until its answer is tracked
 			var stop func()
 			placing := func(_ context.Context, r *CreateOrderRequest) (*OrderIDResponse, error) {
-				stop = readMarginOrder(t, ex, "m1", r.ClientOrderID)
+				stop = readMarginOrder(t, ex, "m1", r.ClientOrderID, "BTC_USD", "BUY")
 				return &OrderIDResponse{OrderID: "m1", ClientOrderID: r.ClientOrderID}, nil
 			}
 			_, err := ex.submitOrderWith(t.Context(), &order.Submit{Exchange: ex.Name, Type: order.Limit, Side: order.Buy, Pair: testSpotPair, AssetType: asset.Margin, Price: 50000, Amount: 0.001, ClientOrderID: "c1"}, placing, nil)
 			require.NoError(t, err, "submitOrderWith must not error")
 			stop()
+		}
+	})
+	t.Run("orders sharing a client order ID on other instruments and sides", func(t *testing.T) {
+		t.Parallel()
+		// sharedSend is an order sent with client order ID shared while the orders sent before it await their answers, and
+		// answered with orderID, or refused as a duplicate
+		type sharedSend struct {
+			a       asset.Item
+			pair    currency.Pair
+			side    order.Side
+			trigger bool
+			orderID string
+			refused bool
+		}
+		for _, tc := range []struct {
+			name  string
+			sends []sharedSend
+			// inFlight has the trade arrive while the last order sent awaits its answer, else once it is answered
+			inFlight bool
+			trade    WebsocketUserTrade
+			exp      asset.Item
+		}{
+			{
+				name:  "a spot order's trade, once a spot order on its instrument is refused behind a margin order on another",
+				sends: []sharedSend{{a: asset.Spot, pair: testSpotPair, side: order.Buy, orderID: "101"}, {a: asset.Margin, pair: spotETHUSD, side: order.Buy, orderID: "202"}, {a: asset.Spot, pair: testSpotPair, side: order.Buy, refused: true}},
+				trade: WebsocketUserTrade{OrderID: "101", ClientOrderID: "shared", InstrumentName: "BTC_USD", Side: "BUY"},
+				exp:   asset.Spot,
+			},
+			{
+				name:  "a spot order's trade, once a spot order on its side is refused behind a margin order on the other",
+				sends: []sharedSend{{a: asset.Spot, pair: testSpotPair, side: order.Buy, orderID: "101"}, {a: asset.Margin, pair: testSpotPair, side: order.Sell, orderID: "202"}, {a: asset.Spot, pair: testSpotPair, side: order.Buy, refused: true}},
+				trade: WebsocketUserTrade{OrderID: "101", ClientOrderID: "shared", InstrumentName: "BTC_USD", Side: "BUY"},
+				exp:   asset.Spot,
+			},
+			{
+				name:  "a spot trigger order's triggered order's trade by its exchange order ID, once the trigger order is placed behind a margin order on another instrument",
+				sends: []sharedSend{{a: asset.Margin, pair: spotETHUSD, side: order.Buy, orderID: "202"}, {a: asset.Spot, pair: testSpotPair, side: order.Buy, trigger: true, orderID: "103"}},
+				trade: WebsocketUserTrade{OrderID: "303", ClientOrderID: "shared", InstrumentName: "BTC_USD", Side: "BUY"},
+				exp:   asset.Spot,
+			},
+			{
+				name:     "a margin order's trade, while a spot order on another instrument sent behind it awaits its answer",
+				sends:    []sharedSend{{a: asset.Margin, pair: spotETHUSD, side: order.Buy, orderID: "202"}, {a: asset.Spot, pair: testSpotPair, side: order.Buy, orderID: "101"}},
+				inFlight: true,
+				trade:    WebsocketUserTrade{OrderID: "202", ClientOrderID: "shared", InstrumentName: "ETH_USD", Side: "BUY"},
+				exp:      asset.Margin,
+			},
+			{
+				name:     "a margin trigger order's triggered order's trade, while the trigger order awaits its answer",
+				sends:    []sharedSend{{a: asset.Margin, pair: testSpotPair, side: order.Buy, trigger: true, orderID: "103"}},
+				inFlight: true,
+				trade:    WebsocketUserTrade{OrderID: "303", ClientOrderID: "shared", InstrumentName: "BTC_USD", Side: "BUY"},
+				exp:      asset.Margin,
+			},
+			{
+				name:     "a margin order's trade, while it awaits its answer, of an order submitted on a pair without a delimiter as a bid",
+				sends:    []sharedSend{{a: asset.Margin, pair: currency.NewBTCUSD(), side: order.Bid, orderID: "202"}},
+				inFlight: true,
+				trade:    WebsocketUserTrade{OrderID: "202", ClientOrderID: "shared", InstrumentName: "BTC_USD", Side: "BUY"},
+				exp:      asset.Margin,
+			},
+			{
+				name:     "a spot trigger order's triggered order's trade, while the trigger order sent behind a margin order on its instrument and side awaits its answer",
+				sends:    []sharedSend{{a: asset.Margin, pair: testSpotPair, side: order.Buy, orderID: "202"}, {a: asset.Spot, pair: testSpotPair, side: order.Buy, trigger: true, orderID: "103"}},
+				inFlight: true,
+				trade:    WebsocketUserTrade{OrderID: "303", ClientOrderID: "shared", InstrumentName: "BTC_USD", Side: "BUY"},
+				exp:      asset.Spot,
+			},
+			{
+				name:     "a margin trigger order's triggered order's trade, while the trigger order, submitted on a pair without a delimiter as a bid, awaits its answer",
+				sends:    []sharedSend{{a: asset.Margin, pair: currency.NewBTCUSD(), side: order.Bid, trigger: true, orderID: "103"}},
+				inFlight: true,
+				trade:    WebsocketUserTrade{OrderID: "303", ClientOrderID: "shared", InstrumentName: "BTC_USD", Side: "BUY"},
+				exp:      asset.Margin,
+			},
+			{
+				name:     "a spot trigger order's triggered order's trade, while the trigger order, submitted on a pair without a delimiter as a bid behind a margin order on its instrument and side, awaits its answer",
+				sends:    []sharedSend{{a: asset.Margin, pair: testSpotPair, side: order.Buy, orderID: "202"}, {a: asset.Spot, pair: currency.NewBTCUSD(), side: order.Bid, trigger: true, orderID: "103"}},
+				inFlight: true,
+				trade:    WebsocketUserTrade{OrderID: "303", ClientOrderID: "shared", InstrumentName: "BTC_USD", Side: "BUY"},
+				exp:      asset.Spot,
+			},
+			{
+				name:     "a spot order's trade, while the order, submitted on a pair without a delimiter as a bid behind a margin order on its instrument and side, awaits its answer",
+				sends:    []sharedSend{{a: asset.Margin, pair: testSpotPair, side: order.Buy, orderID: "202"}, {a: asset.Spot, pair: currency.NewBTCUSD(), side: order.Bid, orderID: "101"}},
+				inFlight: true,
+				trade:    WebsocketUserTrade{OrderID: "101", ClientOrderID: "shared", InstrumentName: "BTC_USD", Side: "BUY"},
+				exp:      asset.Spot,
+			},
+			{
+				name:     "a spot order's trade naming its instrument and side in lower case, while the order sent behind a margin order on its instrument and side awaits its answer",
+				sends:    []sharedSend{{a: asset.Margin, pair: testSpotPair, side: order.Buy, orderID: "202"}, {a: asset.Spot, pair: testSpotPair, side: order.Buy, orderID: "101"}},
+				inFlight: true,
+				trade:    WebsocketUserTrade{OrderID: "101", ClientOrderID: "shared", InstrumentName: "btc_usd", Side: "buy"},
+				exp:      asset.Spot,
+			},
+			{
+				name:     "a margin order's trade, while it awaits its answer, of an order submitted on a pair with a dash as an ask",
+				sends:    []sharedSend{{a: asset.Margin, pair: currency.NewBTCUSD().Format(currency.PairFormat{Uppercase: true, Delimiter: currency.DashDelimiter}), side: order.Ask, orderID: "202"}},
+				inFlight: true,
+				trade:    WebsocketUserTrade{OrderID: "202", ClientOrderID: "shared", InstrumentName: "BTC_USD", Side: "SELL"},
+				exp:      asset.Margin,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				ex := newTestExchange(t)
+				var filled bool
+				fillTrade := func() {
+					filled = true
+					got, err := ex.userTradeFill(&tc.trade)
+					if assert.NoError(t, err, "userTradeFill should not error") {
+						assert.Equal(t, tc.exp, got.AssetType, "userTradeFill should fill the trade as the asset its own order trades as")
+					}
+				}
+				var place func(i int)
+				place = func(i int) {
+					send, last := tc.sends[i], i == len(tc.sends)-1
+					answer := func() (*OrderIDResponse, error) {
+						switch {
+						case !last:
+							place(i + 1)
+						case tc.inFlight:
+							fillTrade()
+						}
+						if send.refused {
+							return nil, &APIError{Code: 204, Message: "DUPLICATE_CLORDID"}
+						}
+						return &OrderIDResponse{OrderID: send.orderID, ClientOrderID: "shared"}, nil
+					}
+					s := &order.Submit{Exchange: ex.Name, Type: order.Limit, Side: send.side, Pair: send.pair, AssetType: send.a, Price: 50000, Amount: 0.001, ClientOrderID: "shared"}
+					if send.trigger {
+						s.Type, s.TriggerPrice = order.StopLimit, 49500
+					}
+					_, err := ex.submitOrderWith(t.Context(), s,
+						func(context.Context, *CreateOrderRequest) (*OrderIDResponse, error) { return answer() },
+						func(context.Context, *CreateAdvancedOrderRequest) (*OrderIDResponse, error) { return answer() })
+					if send.refused {
+						var apiErr *APIError
+						assert.ErrorAs(t, err, &apiErr, "submitOrderWith should return Crypto.com's refusal")
+					} else {
+						assert.NoError(t, err, "submitOrderWith should not error")
+					}
+					if last && !tc.inFlight {
+						fillTrade()
+					}
+				}
+				place(0)
+				require.True(t, filled, "the trade must be filled")
+			})
+		}
+	})
+	t.Run("a margin order's trade while the order awaits its answer", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name   string
+			submit order.Submit
+		}{
+			{name: "a market order by notional with a client order ID in mixed case", submit: order.Submit{Type: order.Market, Side: order.Buy, Pair: currency.NewBTCUSD(), AssetType: asset.Margin, ClientOrderID: "CaseA", QuoteAmount: 25}},
+			{name: "a trigger order going long with a generated client order ID", submit: order.Submit{Type: order.StopLimit, Side: order.Long, Pair: testSpotPair, AssetType: asset.Margin, TriggerPrice: 49500, Price: 50000, Amount: 0.001}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				ex := newTestExchange(t)
+				tc.submit.Exchange = ex.Name
+				var filled bool
+				answer := func(clientOrderID, orderID string) *OrderIDResponse {
+					require.NotEmpty(t, clientOrderID, "the request must carry a client order ID")
+					got, err := ex.userTradeFill(&WebsocketUserTrade{OrderID: "101", ClientOrderID: clientOrderID, InstrumentName: "BTC_USD", Side: "BUY"})
+					require.NoError(t, err, "userTradeFill must not error")
+					assert.Equal(t, asset.Margin, got.AssetType, "userTradeFill should fill the trade arriving before the order's answer as margin")
+					filled = true
+					return &OrderIDResponse{OrderID: orderID, ClientOrderID: clientOrderID}
+				}
+				_, err := ex.submitOrderWith(t.Context(), &tc.submit,
+					func(_ context.Context, r *CreateOrderRequest) (*OrderIDResponse, error) {
+						return answer(r.ClientOrderID, "101"), nil
+					},
+					func(_ context.Context, r *CreateAdvancedOrderRequest) (*OrderIDResponse, error) {
+						return answer(r.ClientOrderID, "103"), nil
+					})
+				require.NoError(t, err, "submitOrderWith must not error")
+				assert.True(t, filled, "the trade should be filled before the order's answer")
+			})
 		}
 	})
 	ex := newTestExchange(t)
@@ -2955,7 +3139,7 @@ func TestSubmitOrderWith(t *testing.T) {
 	var trackedWhenSent bool
 	placing := func(orderID string, err error) func(context.Context, *CreateOrderRequest) (*OrderIDResponse, error) {
 		return func(_ context.Context, r *CreateOrderRequest) (*OrderIDResponse, error) {
-			sent, trackedWhenSent = r, ex.isMarginOrder("", r.ClientOrderID)
+			sent, trackedWhenSent = r, ex.isMarginOrder("", r.ClientOrderID, "BTC_USD", "BUY")
 			if err != nil {
 				return nil, err
 			}
@@ -2968,16 +3152,16 @@ func TestSubmitOrderWith(t *testing.T) {
 	require.NotEmpty(t, sent.ClientOrderID, "submitOrderWith must give a margin order without a client order ID one")
 	assert.Equal(t, sent.ClientOrderID, got.ClientOrderID, "submitOrderWith should report the client order ID it gave the order")
 	assert.True(t, trackedWhenSent, "submitOrderWith should track a margin order by its client order ID before placing it, as its trades can arrive first")
-	assert.True(t, ex.isMarginOrder("9", ""), "submitOrderWith should track a placed margin order by its order ID")
-	assert.False(t, ex.isMarginOrder("", sent.ClientOrderID), "submitOrderWith should stop tracking a placed margin order by its client order ID, which other orders can share, once its order ID is known")
+	assert.True(t, ex.isMarginOrder("9", "", "BTC_USD", "BUY"), "submitOrderWith should track a placed margin order by its order ID")
+	assert.False(t, ex.isMarginOrder("", sent.ClientOrderID, "BTC_USD", "BUY"), "submitOrderWith should stop tracking a placed margin order by its client order ID, which other orders can share, once its order ID is known")
 
 	// A spot order reusing the client order ID is tracked as no margin order, and the margin order still by its order ID
 	s.AssetType, s.ClientOrderID = asset.Spot, sent.ClientOrderID
 	_, err = ex.submitOrderWith(t.Context(), s, placing("10", nil), nil)
 	require.NoError(t, err, "submitOrderWith must not error for a spot order")
 	assert.False(t, trackedWhenSent, "submitOrderWith should not track a client order ID a spot order reuses when placing it")
-	assert.False(t, ex.isMarginOrder("10", s.ClientOrderID), "submitOrderWith should track a placed spot order as no margin order")
-	assert.True(t, ex.isMarginOrder("9", s.ClientOrderID), "the margin order should still be tracked by its order ID")
+	assert.False(t, ex.isMarginOrder("10", s.ClientOrderID, "BTC_USD", "BUY"), "submitOrderWith should track a placed spot order as no margin order")
+	assert.True(t, ex.isMarginOrder("9", s.ClientOrderID, "BTC_USD", "BUY"), "the margin order should still be tracked by its order ID")
 
 	// A margin order Crypto.com refuses is no longer tracked by its client order ID
 	s.AssetType, s.ClientOrderID = asset.Margin, "refused"
@@ -2985,19 +3169,19 @@ func TestSubmitOrderWith(t *testing.T) {
 	var apiErr *APIError
 	require.ErrorAs(t, err, &apiErr, "submitOrderWith must return Crypto.com's refusal")
 	assert.True(t, trackedWhenSent, "submitOrderWith should track a margin order by its client order ID before placing it")
-	assert.False(t, ex.isMarginOrder("", "refused"), "submitOrderWith should stop tracking the client order ID of an order Crypto.com refused")
+	assert.False(t, ex.isMarginOrder("", "refused", "BTC_USD", "BUY"), "submitOrderWith should stop tracking the client order ID of an order Crypto.com refused")
 
 	// A margin order its own checks refuse is neither sent nor tracked by its client order ID
 	s.ClientOrderID = strings.Repeat("c", 37)
 	_, err = ex.submitOrderWith(t.Context(), s, placing("", nil), nil)
 	require.ErrorIs(t, err, errClientOrderIDTooLong, "submitOrderWith must refuse a client order ID of 37 characters")
-	assert.False(t, ex.isMarginOrder("", s.ClientOrderID), "submitOrderWith should not track the client order ID of an order its checks refuse")
+	assert.False(t, ex.isMarginOrder("", s.ClientOrderID, "BTC_USD", "BUY"), "submitOrderWith should not track the client order ID of an order its checks refuse")
 
 	// A margin order whose request fails otherwise may have been placed, so is still tracked
 	s.ClientOrderID = "unknown"
 	_, err = ex.submitOrderWith(t.Context(), s, placing("", context.Canceled), nil)
 	require.ErrorIs(t, err, context.Canceled, "submitOrderWith must return the request's error")
-	assert.True(t, ex.isMarginOrder("", "unknown"), "submitOrderWith should go on tracking the client order ID of an order whose outcome is unknown")
+	assert.True(t, ex.isMarginOrder("", "unknown", "BTC_USD", "BUY"), "submitOrderWith should go on tracking the client order ID of an order whose outcome is unknown")
 
 	t.Run("an answer without an order ID leaves the order tracked", func(t *testing.T) {
 		t.Parallel()
@@ -3008,7 +3192,7 @@ func TestSubmitOrderWith(t *testing.T) {
 		got, err := exch.submitOrderWith(t.Context(), &order.Submit{Exchange: exch.Name, Type: order.Limit, Side: order.Buy, Pair: testSpotPair, AssetType: asset.Margin, Price: 50000, Amount: 0.001, ClientOrderID: "unnumbered"}, answer, nil)
 		require.ErrorIs(t, err, order.ErrOrderIDNotSet, "submitOrderWith must refuse an answer without an order ID")
 		assert.Nil(t, got, "submitOrderWith should return no response for an answer without an order ID")
-		assert.True(t, exch.isMarginOrder("", "unnumbered"), "submitOrderWith should go on tracking the client order ID of an order whose answer gives no order ID")
+		assert.True(t, exch.isMarginOrder("", "unnumbered", "BTC_USD", "BUY"), "submitOrderWith should go on tracking the client order ID of an order whose answer gives no order ID")
 	})
 
 	// A spot order reusing that client order ID is tracked behind the margin order until it is placed, as the spot
@@ -3017,8 +3201,8 @@ func TestSubmitOrderWith(t *testing.T) {
 	_, err = ex.submitOrderWith(t.Context(), s, placing("11", nil), nil)
 	require.NoError(t, err, "submitOrderWith must not error for a spot order reusing a client order ID")
 	assert.False(t, trackedWhenSent, "submitOrderWith should track a spot order reusing a client order ID as no margin order while placing it")
-	assert.False(t, ex.isMarginOrder("11", s.ClientOrderID), "submitOrderWith should track a placed spot order as no margin order")
-	assert.True(t, ex.isMarginOrder("", s.ClientOrderID), "submitOrderWith should leave the client order ID tracked for the margin order whose outcome is unknown once the spot order reusing it is placed")
+	assert.False(t, ex.isMarginOrder("11", s.ClientOrderID, "BTC_USD", "BUY"), "submitOrderWith should track a placed spot order as no margin order")
+	assert.True(t, ex.isMarginOrder("", s.ClientOrderID, "BTC_USD", "BUY"), "submitOrderWith should leave the client order ID tracked for the margin order whose outcome is unknown once the spot order reusing it is placed")
 
 	t.Run("acknowledgement without the client order ID sent", func(t *testing.T) {
 		t.Parallel()
@@ -3058,8 +3242,8 @@ func TestSubmitOrderWith(t *testing.T) {
 				require.NotEmpty(t, sentClientOrderID, "submitOrderWith must send a margin order with a client order ID")
 				require.Equal(t, cmp.Or(tc.clientOrderID, sentClientOrderID), sentClientOrderID, "submitOrderWith must send a margin order with the client order ID it is given")
 				assert.Equal(t, sentClientOrderID, got.ClientOrderID, "submitOrderWith should return the client order ID it sent the margin order with")
-				assert.True(t, ex.isMarginOrder("41", ""), "submitOrderWith should track the placed margin order by its order ID")
-				assert.False(t, ex.isMarginOrder("", sentClientOrderID), "submitOrderWith should stop tracking the client order ID it sent the margin order with")
+				assert.True(t, ex.isMarginOrder("41", "", "BTC_USD", "BUY"), "submitOrderWith should track the placed margin order by its order ID")
+				assert.False(t, ex.isMarginOrder("", sentClientOrderID, "BTC_USD", "BUY"), "submitOrderWith should stop tracking the client order ID it sent the margin order with")
 			})
 		}
 	})
@@ -3206,10 +3390,10 @@ func TestWebsocketSubmitOrders(t *testing.T) {
 		trigger := marginOrder("margin_trigger")
 		trigger.Type, trigger.Price, trigger.TriggerPrice = order.StopLimit, 49000, 49500
 		var trackedWhenSent, triggerTrackedWhenSent, listTrackedWhenNextSent atomic.Bool
-		venue.beforeAnswering("private/create-order-list", func() { trackedWhenSent.Store(ex.isMarginOrder("", "margin_placed")) })
+		venue.beforeAnswering("private/create-order-list", func() { trackedWhenSent.Store(ex.isMarginOrder("", "margin_placed", "BTC_USD", "BUY")) })
 		venue.beforeAnswering("private/advanced/create-order-list", func() {
-			triggerTrackedWhenSent.Store(ex.isMarginOrder("", "margin_trigger"))
-			listTrackedWhenNextSent.Store(ex.isMarginOrder("11", ""))
+			triggerTrackedWhenSent.Store(ex.isMarginOrder("", "margin_trigger", "BTC_USD", "BUY"))
+			listTrackedWhenNextSent.Store(ex.isMarginOrder("11", "", "BTC_USD", "BUY"))
 		})
 		venue.respond("private/create-order-list", `[{"code":0,"index":0,"client_oid":"margin_placed","order_id":"11"},{"code":318,"index":1,"message":"EXCEEDS_MAX_ALLOWED_ORDERS"},{"code":0,"index":2,"client_oid":"spot_placed","order_id":"13"}]`)
 		venue.respond("private/advanced/create-order-list", `[{"code":0,"index":0,"client_oid":"margin_trigger","order_id":"21"}]`)
@@ -3218,17 +3402,17 @@ func TestWebsocketSubmitOrders(t *testing.T) {
 		assert.True(t, trackedWhenSent.Load(), "WebsocketSubmitOrders should track a margin order by its client order ID before placing it, as its trades can arrive first")
 		assert.True(t, triggerTrackedWhenSent.Load(), "WebsocketSubmitOrders should track a margin trigger order by its client order ID before placing it")
 		assert.True(t, listTrackedWhenNextSent.Load(), "WebsocketSubmitOrders should track a list's placed orders by their order IDs before sending the next list")
-		assert.True(t, ex.isMarginOrder("11", ""), "WebsocketSubmitOrders should track a placed margin order by its order ID")
-		assert.False(t, ex.isMarginOrder("", "margin_placed"), "WebsocketSubmitOrders should stop tracking a placed margin order by its client order ID, which other orders can share, once its order ID is known")
-		assert.False(t, ex.isMarginOrder("", "margin_rejected"), "WebsocketSubmitOrders should stop tracking the client order ID of an order Crypto.com rejected")
-		assert.False(t, ex.isMarginOrder("13", "spot_placed"), "WebsocketSubmitOrders should track a placed spot order as no margin order")
-		assert.True(t, ex.isMarginOrder("21", ""), "WebsocketSubmitOrders should track a placed margin trigger order by its order ID")
+		assert.True(t, ex.isMarginOrder("11", "", "BTC_USD", "BUY"), "WebsocketSubmitOrders should track a placed margin order by its order ID")
+		assert.False(t, ex.isMarginOrder("", "margin_placed", "BTC_USD", "BUY"), "WebsocketSubmitOrders should stop tracking a placed margin order by its client order ID, which other orders can share, once its order ID is known")
+		assert.False(t, ex.isMarginOrder("", "margin_rejected", "BTC_USD", "BUY"), "WebsocketSubmitOrders should stop tracking the client order ID of an order Crypto.com rejected")
+		assert.False(t, ex.isMarginOrder("13", "spot_placed", "BTC_USD", "BUY"), "WebsocketSubmitOrders should track a placed spot order as no margin order")
+		assert.True(t, ex.isMarginOrder("21", "", "BTC_USD", "BUY"), "WebsocketSubmitOrders should track a placed margin trigger order by its order ID")
 
 		venue.fail("private/create-order-list", &APIError{Code: 40001, Message: "BAD_REQUEST"})
 		_, err = ex.WebsocketSubmitOrders(t.Context(), []*order.Submit{marginOrder("margin_refused")})
 		var apiErr *APIError
 		require.ErrorAs(t, err, &apiErr, "WebsocketSubmitOrders must return Crypto.com's refusal of a list")
-		assert.False(t, ex.isMarginOrder("", "margin_refused"), "WebsocketSubmitOrders should stop tracking the client order IDs of a list Crypto.com refused")
+		assert.False(t, ex.isMarginOrder("", "margin_refused", "BTC_USD", "BUY"), "WebsocketSubmitOrders should stop tracking the client order IDs of a list Crypto.com refused")
 
 		// A list whose request fails otherwise may have been placed, so its orders are still tracked
 		done, cancel := context.WithCancel(t.Context())
@@ -3240,7 +3424,7 @@ func TestWebsocketSubmitOrders(t *testing.T) {
 		close(answered)
 		venue.beforeAnswering("private/create-order-list", nil)
 		require.ErrorIs(t, err, context.Canceled, "WebsocketSubmitOrders must return the request's error")
-		assert.True(t, ex.isMarginOrder("", "margin_unknown"), "WebsocketSubmitOrders should go on tracking the client order IDs of a list whose outcome is unknown")
+		assert.True(t, ex.isMarginOrder("", "margin_unknown", "BTC_USD", "BUY"), "WebsocketSubmitOrders should go on tracking the client order IDs of a list whose outcome is unknown")
 
 		// An order an answered list gives no outcome for may have been placed, so is still tracked
 		venue.fail("private/create-order-list", nil)
@@ -3249,7 +3433,7 @@ func TestWebsocketSubmitOrders(t *testing.T) {
 		require.NoError(t, err, "WebsocketSubmitOrders must not error for a list answered for one of its orders")
 		require.Len(t, got, 2, "WebsocketSubmitOrders must return a response for every order")
 		assert.ErrorIs(t, got[1].SubmissionError, errOrderListOutcomeUnknown, "WebsocketSubmitOrders should report an order the answer gives no outcome for as having an unknown outcome")
-		assert.True(t, ex.isMarginOrder("", "margin_unanswered"), "WebsocketSubmitOrders should go on tracking the client order ID of an order the answer gives no outcome for")
+		assert.True(t, ex.isMarginOrder("", "margin_unanswered", "BTC_USD", "BUY"), "WebsocketSubmitOrders should go on tracking the client order ID of an order the answer gives no outcome for")
 
 		t.Run("acknowledgement omits client ID", func(t *testing.T) {
 			t.Parallel()
@@ -3272,8 +3456,8 @@ func TestWebsocketSubmitOrders(t *testing.T) {
 				require.NotEmptyf(t, clientOrderID, "order %s must be sent with a client order ID", orderID)
 				require.NotNilf(t, got[i], "WebsocketSubmitOrders must return order %s's response", orderID)
 				assert.Equalf(t, clientOrderID, got[i].ClientOrderID, "WebsocketSubmitOrders should return the client order ID order %s was sent with, which the answer omits", orderID)
-				assert.Truef(t, ex.isMarginOrder(orderID, ""), "WebsocketSubmitOrders should track margin order %s by its order ID", orderID)
-				assert.Falsef(t, ex.isMarginOrder("", clientOrderID), "WebsocketSubmitOrders should stop tracking client order ID %q, which the answer omits, once order %s is placed", clientOrderID, orderID)
+				assert.Truef(t, ex.isMarginOrder(orderID, "", "BTC_USD", "BUY"), "WebsocketSubmitOrders should track margin order %s by its order ID", orderID)
+				assert.Falsef(t, ex.isMarginOrder("", clientOrderID, "BTC_USD", "BUY"), "WebsocketSubmitOrders should stop tracking client order ID %q, which the answer omits, once order %s is placed", clientOrderID, orderID)
 			}
 		})
 		t.Run("an order given no client order ID and no outcome carries the one generated for it", func(t *testing.T) {
@@ -3315,7 +3499,7 @@ func TestWebsocketSubmitOrders(t *testing.T) {
 						assert.ErrorIsf(t, got[i].SubmissionError, errOrderListOutcomeUnknown, "WebsocketSubmitOrders should report order %d's outcome unknown for an answer of %s", i, tc.name)
 						assert.Equalf(t, clientOrderID, got[i].ClientOrderID, "WebsocketSubmitOrders should return the client order ID order %d was sent with for an answer of %s", i, tc.name)
 						assert.Emptyf(t, got[i].OrderID, "WebsocketSubmitOrders should return no order ID for order %d for an answer of %s", i, tc.name)
-						assert.Truef(t, ex.isMarginOrder("", clientOrderID), "WebsocketSubmitOrders should go on tracking order %d's client order ID for an answer of %s", i, tc.name)
+						assert.Truef(t, ex.isMarginOrder("", clientOrderID, "BTC_USD", "BUY"), "WebsocketSubmitOrders should go on tracking order %d's client order ID for an answer of %s", i, tc.name)
 					}
 					assert.NotEqualf(t, sentLimits.OrderList[0].ClientOrderID, sentTriggers.OrderList[0].ClientOrderID, "WebsocketSubmitOrders should generate a client order ID for each margin order for an answer of %s", tc.name)
 					for i, o := range []*order.Submit{limit, trigger} {
@@ -3345,11 +3529,11 @@ func TestWebsocketSubmitOrders(t *testing.T) {
 					assert.ErrorIsf(t, got[0].SubmissionError, errOrderListOutcomeUnknown, "WebsocketSubmitOrders should report the outcome of the order whose entries conflict unknown for %s", tc.name)
 					assert.Emptyf(t, got[0].OrderID, "WebsocketSubmitOrders should give the order whose entries conflict no order ID for %s", tc.name)
 					assert.Equalf(t, "contested", got[0].ClientOrderID, "WebsocketSubmitOrders should give the order whose entries conflict its client order ID for %s", tc.name)
-					assert.Truef(t, ex.isMarginOrder("", "contested"), "WebsocketSubmitOrders should go on tracking the client order ID of the order whose entries conflict for %s", tc.name)
-					assert.Falsef(t, ex.isMarginOrder("41", ""), "WebsocketSubmitOrders should not track an order ID entries conflict over for %s", tc.name)
+					assert.Truef(t, ex.isMarginOrder("", "contested", "BTC_USD", "BUY"), "WebsocketSubmitOrders should go on tracking the client order ID of the order whose entries conflict for %s", tc.name)
+					assert.Falsef(t, ex.isMarginOrder("41", "", "BTC_USD", "BUY"), "WebsocketSubmitOrders should not track an order ID entries conflict over for %s", tc.name)
 					assert.Equalf(t, order.New, got[1].Status, "WebsocketSubmitOrders should take identical entries for an order as one for %s", tc.name)
 					assert.Equalf(t, "42", got[1].OrderID, "WebsocketSubmitOrders should return the order ID identical entries give for %s", tc.name)
-					assert.Truef(t, ex.isMarginOrder("42", ""), "WebsocketSubmitOrders should track the order identical entries place by its order ID for %s", tc.name)
+					assert.Truef(t, ex.isMarginOrder("42", "", "BTC_USD", "BUY"), "WebsocketSubmitOrders should track the order identical entries place by its order ID for %s", tc.name)
 				})
 			}
 		})
@@ -3363,7 +3547,7 @@ func TestWebsocketSubmitOrders(t *testing.T) {
 					got, err := ex.WebsocketSubmitOrders(t.Context(), []*order.Submit{{Exchange: ex.Name, Type: order.Limit, Side: order.Buy, Pair: testSpotPair, AssetType: asset.Margin, Price: 50000, Amount: 0.001, ClientOrderID: "unread"}})
 					assert.ErrorIsf(t, err, errInvalidInteger, "WebsocketSubmitOrders should refuse an answer of %s", answer)
 					assert.Equalf(t, []*order.SubmitResponse{nil}, got, "WebsocketSubmitOrders should leave the list's responses unset for an answer of %s", answer)
-					assert.Truef(t, ex.isMarginOrder("", "unread"), "WebsocketSubmitOrders should go on tracking the client order ID of an order whose answer cannot be read, for %s", answer)
+					assert.Truef(t, ex.isMarginOrder("", "unread", "BTC_USD", "BUY"), "WebsocketSubmitOrders should go on tracking the client order ID of an order whose answer cannot be read, for %s", answer)
 				})
 			}
 		})
@@ -3391,7 +3575,7 @@ func TestWebsocketSubmitOrders(t *testing.T) {
 						venue.respond("private/create-order-list", `[]`)
 						_, err := ex.WebsocketSubmitOrders(t.Context(), []*order.Submit{marginOrder("shared")})
 						require.NoError(t, err, "WebsocketSubmitOrders must not error for an answer without entries")
-						require.True(t, ex.isMarginOrder("", "shared"), "the margin order whose outcome is unknown must be tracked by its client order ID")
+						require.True(t, ex.isMarginOrder("", "shared", "BTC_USD", "BUY"), "the margin order whose outcome is unknown must be tracked by its client order ID")
 						spot := marginOrder("shared")
 						spot.AssetType = asset.Spot
 						listed := []*order.Submit{spot, marginOrder("unnumbered"), marginOrder("placed")}
@@ -3403,14 +3587,14 @@ func TestWebsocketSubmitOrders(t *testing.T) {
 						venue.respond(list.method, tc.answer)
 						_, err = ex.WebsocketSubmitOrders(t.Context(), listed)
 						require.ErrorIsf(t, err, order.ErrOrderIDNotSet, "WebsocketSubmitOrders must refuse an acceptance without an order ID with %s", tc.name)
-						assert.Truef(t, ex.isMarginOrder("", "shared"), "WebsocketSubmitOrders should track the client order ID as the margin order's again once the spot order sharing it is settled, with %s", tc.name)
-						assert.Falsef(t, ex.isMarginOrder("51", ""), "WebsocketSubmitOrders should track no order ID as a margin order's but one it places, with %s", tc.name)
+						assert.Truef(t, ex.isMarginOrder("", "shared", "BTC_USD", "BUY"), "WebsocketSubmitOrders should track the client order ID as the margin order's again once the spot order sharing it is settled, with %s", tc.name)
+						assert.Falsef(t, ex.isMarginOrder("51", "", "BTC_USD", "BUY"), "WebsocketSubmitOrders should track no order ID as a margin order's but one it places, with %s", tc.name)
 						if tc.spotOrderID != "" {
-							assert.Falsef(t, ex.isMarginOrder(tc.spotOrderID, "shared"), "WebsocketSubmitOrders should track the placed spot order by its order ID, telling it apart from the margin order sharing its client order ID, with %s", tc.name)
+							assert.Falsef(t, ex.isMarginOrder(tc.spotOrderID, "shared", "BTC_USD", "BUY"), "WebsocketSubmitOrders should track the placed spot order by its order ID, telling it apart from the margin order sharing its client order ID, with %s", tc.name)
 						}
-						assert.Truef(t, ex.isMarginOrder("", "unnumbered"), "WebsocketSubmitOrders should go on tracking the client order ID of an order accepted without an order ID, with %s", tc.name)
-						assert.Truef(t, ex.isMarginOrder("52", ""), "WebsocketSubmitOrders should track the placed margin order by its order ID, with %s", tc.name)
-						assert.Falsef(t, ex.isMarginOrder("", "placed"), "WebsocketSubmitOrders should stop tracking the placed margin order by its client order ID, with %s", tc.name)
+						assert.Truef(t, ex.isMarginOrder("", "unnumbered", "BTC_USD", "BUY"), "WebsocketSubmitOrders should go on tracking the client order ID of an order accepted without an order ID, with %s", tc.name)
+						assert.Truef(t, ex.isMarginOrder("52", "", "BTC_USD", "BUY"), "WebsocketSubmitOrders should track the placed margin order by its order ID, with %s", tc.name)
+						assert.Falsef(t, ex.isMarginOrder("", "placed", "BTC_USD", "BUY"), "WebsocketSubmitOrders should stop tracking the placed margin order by its client order ID, with %s", tc.name)
 					})
 				}
 			}
@@ -3432,9 +3616,9 @@ func TestWebsocketSubmitOrders(t *testing.T) {
 					}
 					_, err := ex.WebsocketSubmitOrders(t.Context(), orders)
 					require.ErrorIs(t, err, order.ErrOrderIDNotSet, "WebsocketSubmitOrders must refuse an acceptance without an order ID")
-					assert.False(t, ex.isMarginOrder("41", ""), "WebsocketSubmitOrders should not track an order ID entries conflict over")
-					assert.True(t, ex.isMarginOrder("", "contested"), "WebsocketSubmitOrders should go on tracking the client order ID of the order whose entries conflict")
-					assert.True(t, ex.isMarginOrder("", "unnumbered"), "WebsocketSubmitOrders should go on tracking the client order ID of the order accepted without an order ID")
+					assert.False(t, ex.isMarginOrder("41", "", "BTC_USD", "BUY"), "WebsocketSubmitOrders should not track an order ID entries conflict over")
+					assert.True(t, ex.isMarginOrder("", "contested", "BTC_USD", "BUY"), "WebsocketSubmitOrders should go on tracking the client order ID of the order whose entries conflict")
+					assert.True(t, ex.isMarginOrder("", "unnumbered", "BTC_USD", "BUY"), "WebsocketSubmitOrders should go on tracking the client order ID of the order accepted without an order ID")
 				})
 			}
 		})
@@ -3456,9 +3640,60 @@ func TestWebsocketSubmitOrders(t *testing.T) {
 			assert.NotErrorIs(t, got[1].SubmissionError, order.ErrUnableToPlaceOrder, "WebsocketSubmitOrders should not report the unanswered order as not placed")
 			assert.Equal(t, order.Rejected, got[2].Status, "WebsocketSubmitOrders should report the refused order rejected")
 			assert.ErrorIs(t, got[2].SubmissionError, order.ErrUnableToPlaceOrder, "WebsocketSubmitOrders should report the refused order not placed")
-			assert.True(t, ex.isMarginOrder("", "unanswered"), "WebsocketSubmitOrders should go on tracking the unanswered order's client order ID")
-			assert.False(t, ex.isMarginOrder("", "rejected"), "WebsocketSubmitOrders should stop tracking the refused order's client order ID")
+			assert.True(t, ex.isMarginOrder("", "unanswered", "BTC_USD", "BUY"), "WebsocketSubmitOrders should go on tracking the unanswered order's client order ID")
+			assert.False(t, ex.isMarginOrder("", "rejected", "BTC_USD", "BUY"), "WebsocketSubmitOrders should stop tracking the refused order's client order ID")
 		})
+	})
+	t.Run("a spot order's trade, once a list of a spot order on its side is refused behind a margin order on the other", func(t *testing.T) {
+		t.Parallel()
+		venue := newWebsocketVenue(t)
+		ex := newTestExchange(t)
+		connectWebsocketVenue(t, ex, venue)
+		venue.fail("private/create-order-list", &APIError{Code: 204, Message: "DUPLICATE_CLORDID"})
+		buy := order.Submit{Exchange: ex.Name, Type: order.Limit, Side: order.Buy, Pair: testSpotPair, AssetType: asset.Spot, Price: 50000, Amount: 0.001, ClientOrderID: "shared"}
+		sell := buy
+		sell.Side, sell.AssetType = order.Sell, asset.Margin
+		var filled bool
+		// The spot buy and the margin sell await their answers while the list is refused and the spot buy's trade arrives
+		_, err := ex.submitOrderWith(t.Context(), &buy, func(context.Context, *CreateOrderRequest) (*OrderIDResponse, error) {
+			_, err := ex.submitOrderWith(t.Context(), &sell, func(context.Context, *CreateOrderRequest) (*OrderIDResponse, error) {
+				listed := buy
+				_, err := ex.WebsocketSubmitOrders(t.Context(), []*order.Submit{&listed})
+				var apiErr *APIError
+				assert.ErrorAs(t, err, &apiErr, "WebsocketSubmitOrders should return Crypto.com's refusal of the list")
+				filled = true
+				got, err := ex.userTradeFill(&WebsocketUserTrade{OrderID: "101", ClientOrderID: "shared", InstrumentName: "BTC_USD", Side: "BUY"})
+				if assert.NoError(t, err, "userTradeFill should not error for the spot buy's trade") {
+					assert.Equal(t, asset.Spot, got.AssetType, "userTradeFill should fill the spot buy's trade as spot")
+				}
+				return &OrderIDResponse{OrderID: "202", ClientOrderID: "shared"}, nil
+			}, nil)
+			assert.NoError(t, err, "submitOrderWith should not error for the margin sell")
+			return &OrderIDResponse{OrderID: "101", ClientOrderID: "shared"}, nil
+		}, nil)
+		require.NoError(t, err, "submitOrderWith must not error for the spot buy")
+		require.True(t, filled, "the spot buy's trade must be filled")
+		assert.Len(t, venue.received("private/create-order-list"), 1, "WebsocketSubmitOrders should send the list")
+	})
+	t.Run("the margin order of each list split from orders on other instruments and sides, before the list is answered", func(t *testing.T) {
+		t.Parallel()
+		venue := newWebsocketVenue(t)
+		ex := newTestExchange(t)
+		connectWebsocketVenue(t, ex, venue)
+		var regular, trigger atomic.Bool
+		venue.beforeAnswering("private/create-order-list", func() { regular.Store(ex.isMarginOrder("12", "buy", "BTC_USD", "BUY")) })
+		venue.beforeAnswering("private/advanced/create-order-list", func() { trigger.Store(ex.isMarginOrder("22", "stop", "BTC_USD", "BUY")) })
+		venue.respond("private/create-order-list", `[{"code":0,"index":0,"order_id":"11"},{"code":0,"index":1,"order_id":"12"}]`)
+		venue.respond("private/advanced/create-order-list", `[{"code":0,"index":0,"order_id":"21"},{"code":0,"index":1,"order_id":"22"}]`)
+		_, err := ex.WebsocketSubmitOrders(t.Context(), []*order.Submit{
+			{Exchange: ex.Name, Type: order.StopLimit, Side: order.Sell, Pair: testSpotPair, AssetType: asset.Spot, ClientOrderID: "stopSell", Amount: 0.001, TriggerPrice: 49500, Price: 49000},
+			{Exchange: ex.Name, Type: order.Limit, Side: order.Sell, Pair: spotETHUSD, AssetType: asset.Spot, ClientOrderID: "sell", Amount: 0.01, Price: 3000},
+			{Exchange: ex.Name, Type: order.Limit, Side: order.Long, Pair: currency.NewBTCUSD().Format(currency.PairFormat{Uppercase: true, Delimiter: currency.DashDelimiter}), AssetType: asset.Margin, ClientOrderID: "buy", Amount: 0.001, Price: 50000},
+			{Exchange: ex.Name, Type: order.StopLimit, Side: order.Buy, Pair: testSpotPair, AssetType: asset.Margin, ClientOrderID: "stop", Amount: 0.001, TriggerPrice: 49500, Price: 50000},
+		})
+		require.NoError(t, err, "WebsocketSubmitOrders must not error")
+		assert.True(t, regular.Load(), "WebsocketSubmitOrders should track the list's margin order by the instrument and side its request sends before the list is answered")
+		assert.True(t, trigger.Load(), "WebsocketSubmitOrders should track the trigger list's margin order by the instrument and side its request sends before the list is answered")
 	})
 	ex, venue := newWebsocketTestExchange(t)
 	orders := []*order.Submit{testSubmit(), testTriggerSubmit(), testSubmit()}
@@ -3687,7 +3922,7 @@ func TestWebsocketSubmitOrders(t *testing.T) {
 			_, err = ex.WebsocketSubmitOrders(t.Context(), tc.orders)
 			require.ErrorIsf(t, err, errOrderListTooLong, "WebsocketSubmitOrders must refuse %s, more than a list takes", tc.name)
 			for _, s := range tc.orders {
-				assert.Falsef(t, ex.isMarginOrder("", s.ClientOrderID), "WebsocketSubmitOrders should not track client order ID %q of %s, sending none of them", s.ClientOrderID, tc.name)
+				assert.Falsef(t, ex.isMarginOrder("", s.ClientOrderID, "BTC_USD", "BUY"), "WebsocketSubmitOrders should not track client order ID %q of %s, sending none of them", s.ClientOrderID, tc.name)
 			}
 		})
 	}
@@ -3705,7 +3940,7 @@ func TestWebsocketSubmitOrders(t *testing.T) {
 			require.ErrorIsf(t, err, tc.err, "WebsocketSubmitOrders must refuse %s", tc.name)
 			assert.ErrorContainsf(t, err, tc.named, "WebsocketSubmitOrders should name the order it refuses by its index among %s", tc.name)
 			for _, s := range tc.orders {
-				assert.Falsef(t, ex.isMarginOrder("", s.ClientOrderID), "WebsocketSubmitOrders should not track client order ID %q of %s, sending none of them", s.ClientOrderID, tc.name)
+				assert.Falsef(t, ex.isMarginOrder("", s.ClientOrderID, "BTC_USD", "BUY"), "WebsocketSubmitOrders should not track client order ID %q of %s, sending none of them", s.ClientOrderID, tc.name)
 			}
 		})
 	}
@@ -9054,30 +9289,81 @@ func TestTrackListSent(t *testing.T) {
 		requests := []*orderRequest{{clientOrderID: "margin"}, {clientOrderID: "spot"}, {clientOrderID: "unsent"}, {clientOrderID: "perpetual"}}
 		ex.trackListSent(orders, requests, []int{0, 1, 3})
 		assert.NotZero(t, requests[0].sent, "trackListSent should keep the margin order it tracks for the list's answer")
-		assert.True(t, ex.isMarginOrder("", "margin"), "trackListSent should track the list's margin order by its client order ID")
-		assert.False(t, ex.isMarginOrder("", "spot"), "trackListSent should not track the list's spot order")
-		assert.False(t, ex.isMarginOrder("", "perpetual"), "trackListSent should not track the list's derivative order")
-		assert.False(t, ex.isMarginOrder("", "unsent"), "trackListSent should not track a margin order outside the list")
+		assert.True(t, ex.isMarginOrder("", "margin", "", ""), "trackListSent should track the list's margin order by its client order ID")
+		assert.False(t, ex.isMarginOrder("", "spot", "", ""), "trackListSent should not track the list's spot order")
+		assert.False(t, ex.isMarginOrder("", "perpetual", "", ""), "trackListSent should not track the list's derivative order")
+		assert.False(t, ex.isMarginOrder("", "unsent", "", ""), "trackListSent should not track a margin order outside the list")
 		assert.Equal(t, uint64(1), ex.marginOrders.Len(), "trackListSent should track the list's margin order alone")
 	})
 	t.Run("a spot order reusing a margin order's client order ID", func(t *testing.T) {
 		t.Parallel()
 		ex := new(Exchange)
 		ex.SetDefaults()
-		ex.trackClientOrderID(asset.Margin, "shared")
+		ex.trackClientOrderID(asset.Margin, "shared", "", "")
 		requests := []*orderRequest{{clientOrderID: "shared"}}
 		ex.trackListSent([]*order.Submit{{AssetType: asset.Spot}}, requests, []int{0})
 		assert.NotZero(t, requests[0].sent, "trackListSent should keep the spot order it tracks for the list's answer")
-		assert.False(t, ex.isMarginOrder("", "shared"), "trackListSent should track a spot order of the list reusing a margin order's client order ID as no margin order, as its trades can arrive first")
+		assert.False(t, ex.isMarginOrder("", "shared", "", ""), "trackListSent should track a spot order of the list reusing a margin order's client order ID as no margin order, as its trades can arrive first")
 	})
 	t.Run("an empty list", func(t *testing.T) {
 		t.Parallel()
 		ex := new(Exchange)
 		ex.SetDefaults()
-		ex.trackClientOrderID(asset.Margin, "tracked")
+		ex.trackClientOrderID(asset.Margin, "tracked", "", "")
 		ex.trackListSent([]*order.Submit{{AssetType: asset.Spot}}, []*orderRequest{{clientOrderID: "tracked"}}, nil)
-		assert.True(t, ex.isMarginOrder("", "tracked"), "trackListSent should change nothing for an empty list")
+		assert.True(t, ex.isMarginOrder("", "tracked", "", ""), "trackListSent should change nothing for an empty list")
 		assert.Equal(t, uint64(1), ex.marginOrders.Len(), "trackListSent should track nothing for an empty list")
+	})
+	t.Run("the list's orders on their instruments and sides", func(t *testing.T) {
+		t.Parallel()
+		ex := new(Exchange)
+		ex.SetDefaults()
+		orders := []*order.Submit{{AssetType: asset.Margin}, {AssetType: asset.Spot}}
+		requests := []*orderRequest{{clientOrderID: "shared", instrument: "ETH_USD", side: "BUY"}, {clientOrderID: "shared", instrument: "BTC_USD", side: "SELL"}}
+		ex.trackListSent(orders, requests, []int{0, 1})
+		assert.Equal(t, clientOrderSend{clientOrderID: "shared", instrument: "ETH_USD", side: "BUY", seq: requests[0].sent.seq, margin: true}, requests[0].sent, "trackListSent should track the list's margin order on its request's instrument and side")
+		assert.Equal(t, clientOrderSend{clientOrderID: "shared", instrument: "BTC_USD", side: "SELL", seq: requests[1].sent.seq}, requests[1].sent, "trackListSent should track the list's spot order on its request's instrument and side")
+		assert.True(t, ex.isMarginOrder("", "shared", "ETH_USD", "BUY"), "trackListSent should track the list's margin order by its client order ID, instrument and side")
+		assert.False(t, ex.isMarginOrder("", "shared", "BTC_USD", "SELL"), "trackListSent should track the list's spot order by its client order ID, instrument and side as no margin order")
+	})
+	t.Run("a spot trigger order of the list sent behind a margin order on its instrument and side", func(t *testing.T) {
+		t.Parallel()
+		ex := new(Exchange)
+		ex.SetDefaults()
+		ex.trackClientOrderID(asset.Margin, "shared", "BTC_USD", "BUY")
+		requests := []*orderRequest{{trigger: &CreateAdvancedOrderRequest{}, clientOrderID: "shared", instrument: "BTC_USD", side: "BUY"}}
+		ex.trackListSent([]*order.Submit{{AssetType: asset.Spot}}, requests, []int{0})
+		assert.Equal(t, clientOrderSend{clientOrderID: "shared", instrument: "BTC_USD", side: "BUY", seq: requests[0].sent.seq}, requests[0].sent, "trackListSent should track the list's spot trigger order on its request's instrument and side")
+		assert.False(t, ex.isMarginOrder("", "shared", "BTC_USD", "BUY"), "trackListSent should track the list's spot trigger order as the latest order on its instrument and side")
+	})
+	t.Run("the list's orders submitted on a pair without a delimiter as bids", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name    string
+			a       asset.Item
+			trigger bool
+		}{
+			{name: "a margin trigger order", a: asset.Margin, trigger: true},
+			{name: "a margin order", a: asset.Margin},
+			{name: "a spot trigger order sent behind a margin order on its instrument and side", a: asset.Spot, trigger: true},
+			{name: "a spot order sent behind a margin order on its instrument and side", a: asset.Spot},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				ex := newTestExchange(t)
+				if tc.a == asset.Spot {
+					ex.trackClientOrderID(asset.Margin, "shared", "BTC_USD", "BUY")
+				}
+				s := &order.Submit{Exchange: ex.Name, Type: order.Limit, Side: order.Bid, Pair: currency.NewBTCUSD(), AssetType: tc.a, Price: 50000, Amount: 0.001, ClientOrderID: "shared"}
+				if tc.trigger {
+					s.Type, s.TriggerPrice = order.StopLimit, 49500
+				}
+				r, err := ex.newOrderRequest(s)
+				require.NoError(t, err, "newOrderRequest must not error")
+				ex.trackListSent([]*order.Submit{s}, []*orderRequest{r}, []int{0})
+				assert.Equalf(t, tc.a == asset.Margin, ex.isMarginOrder("", "shared", "BTC_USD", "BUY"), "trackListSent should track the list's %s order by the instrument and side its request sends", tc.a)
+			})
+		}
 	})
 }
 
@@ -9105,16 +9391,16 @@ func TestTrackListRefused(t *testing.T) {
 			// Other margin orders awaiting their outcomes share the spot orders' client order IDs
 			if tc.a == asset.Spot {
 				for _, r := range requests[:2] {
-					ex.trackClientOrderID(asset.Margin, r.clientOrderID)
+					ex.trackClientOrderID(asset.Margin, r.clientOrderID, "", "")
 				}
 			}
-			ex.trackClientOrderID(asset.Margin, "unsent")
+			ex.trackClientOrderID(asset.Margin, "unsent", "", "")
 			ex.trackListSent(orders, requests, []int{0, 1})
 			ex.trackListRefused(requests, []int{0, 1}, tc.err)
 			for _, clientOrderID := range []string{"first", "second"} {
-				assert.Equalf(t, tc.tracked, ex.isMarginOrder("", clientOrderID), "trackListRefused should leave %s tracked unless Crypto.com refused the margin order sent with it, for %s", clientOrderID, tc.name)
+				assert.Equalf(t, tc.tracked, ex.isMarginOrder("", clientOrderID, "", ""), "trackListRefused should leave %s tracked unless Crypto.com refused the margin order sent with it, for %s", clientOrderID, tc.name)
 			}
-			assert.Truef(t, ex.isMarginOrder("", "unsent"), "trackListRefused should leave an order outside the list tracked, for %s", tc.name)
+			assert.Truef(t, ex.isMarginOrder("", "unsent", "", ""), "trackListRefused should leave an order outside the list tracked, for %s", tc.name)
 		})
 	}
 	t.Run("a refused list of margin orders sharing a client order ID", func(t *testing.T) {
@@ -9125,7 +9411,7 @@ func TestTrackListRefused(t *testing.T) {
 		requests := []*orderRequest{{clientOrderID: "shared"}, {clientOrderID: "shared"}}
 		ex.trackListSent(orders, requests, []int{0, 1})
 		ex.trackListRefused(requests, []int{0, 1}, &APIError{Code: 40001, Message: "BAD_REQUEST"})
-		assert.False(t, ex.isMarginOrder("", "shared"), "trackListRefused should stop tracking every margin order of the refused list sent with the shared client order ID")
+		assert.False(t, ex.isMarginOrder("", "shared", "", ""), "trackListRefused should stop tracking every margin order of the refused list sent with the shared client order ID")
 	})
 	for _, tc := range []struct {
 		name     string
@@ -9141,10 +9427,10 @@ func TestTrackListRefused(t *testing.T) {
 			ex.SetDefaults()
 			ex.trackListSent(tc.orders, tc.requests, []int{0, 1})
 			// Another margin order, awaiting its order ID, shares the spot order's client order ID
-			ex.trackClientOrderID(asset.Margin, "spot")
+			ex.trackClientOrderID(asset.Margin, "spot", "", "")
 			ex.trackListRefused(tc.requests, []int{0, 1}, &APIError{Code: 40001, Message: "BAD_REQUEST"})
-			assert.False(t, ex.isMarginOrder("", "margin"), "trackListRefused should stop tracking the refused margin order")
-			assert.True(t, ex.isMarginOrder("", "spot"), "trackListRefused should leave the refused spot order's client order ID tracked for the margin order awaiting its order ID")
+			assert.False(t, ex.isMarginOrder("", "margin", "", ""), "trackListRefused should stop tracking the refused margin order")
+			assert.True(t, ex.isMarginOrder("", "spot", "", ""), "trackListRefused should leave the refused spot order's client order ID tracked for the margin order awaiting its order ID")
 		})
 	}
 }
@@ -9179,19 +9465,19 @@ func TestTrackListAnswered(t *testing.T) {
 			requests := []*orderRequest{{clientOrderID: "answered"}, {clientOrderID: "unsent"}}
 			// Another margin order awaiting its outcome shares the spot order's client order ID
 			if tc.a == asset.Spot {
-				ex.trackClientOrderID(asset.Margin, "answered")
+				ex.trackClientOrderID(asset.Margin, "answered", "", "")
 			}
-			ex.trackClientOrderID(asset.Margin, "unsent")
+			ex.trackClientOrderID(asset.Margin, "unsent", "", "")
 			ex.trackListSent(orders, requests, []int{0})
 			ex.trackListAnswered(orders, requests, []int{0}, tc.entries)
-			assert.Equalf(t, tc.clientTracked, ex.isMarginOrder("", "answered"), "trackListAnswered should leave the client order ID tracked only while a margin order sent with it has no known outcome, for %s", tc.name)
+			assert.Equalf(t, tc.clientTracked, ex.isMarginOrder("", "answered", "", ""), "trackListAnswered should leave the client order ID tracked only while a margin order sent with it has no known outcome, for %s", tc.name)
 			if tc.trackedOrderID != "" {
-				assert.Equalf(t, tc.orderIsMargin, ex.isMarginOrder(tc.trackedOrderID, ""), "trackListAnswered should track an order ID only for an order it places, as the asset it trades as, for %s", tc.name)
+				assert.Equalf(t, tc.orderIsMargin, ex.isMarginOrder(tc.trackedOrderID, "", "", ""), "trackListAnswered should track an order ID only for an order it places, as the asset it trades as, for %s", tc.name)
 				if tc.a == asset.Spot {
-					assert.Falsef(t, ex.isMarginOrder(tc.trackedOrderID, "answered"), "trackListAnswered should track the placed spot order by its order ID, telling it apart from the margin order sharing its client order ID, for %s", tc.name)
+					assert.Falsef(t, ex.isMarginOrder(tc.trackedOrderID, "answered", "", ""), "trackListAnswered should track the placed spot order by its order ID, telling it apart from the margin order sharing its client order ID, for %s", tc.name)
 				}
 			}
-			assert.Truef(t, ex.isMarginOrder("", "unsent"), "trackListAnswered should leave an order outside the list tracked, for %s", tc.name)
+			assert.Truef(t, ex.isMarginOrder("", "unsent", "", ""), "trackListAnswered should leave an order outside the list tracked, for %s", tc.name)
 		})
 	}
 	// The list holds the second order submitted, so its entry's index in the list is not the order's
@@ -9210,7 +9496,7 @@ func TestTrackListAnswered(t *testing.T) {
 			requests := []*orderRequest{{clientOrderID: "unlisted"}, {clientOrderID: "listed"}}
 			ex.trackListSent(tc.orders, requests, []int{1})
 			ex.trackListAnswered(tc.orders, requests, []int{1}, []OrderListEntryResponse{{Index: 0, OrderID: "42"}})
-			assert.Equalf(t, tc.margin, ex.isMarginOrder("42", ""), "trackListAnswered should track the placed order by its order ID as the asset of the submitted order at its entry's place in the list, for %s", tc.name)
+			assert.Equalf(t, tc.margin, ex.isMarginOrder("42", "", "", ""), "trackListAnswered should track the placed order by its order ID as the asset of the submitted order at its entry's place in the list, for %s", tc.name)
 		})
 	}
 	// Two margin orders of a list share a client order ID, and the first is placed
@@ -9231,8 +9517,8 @@ func TestTrackListAnswered(t *testing.T) {
 			requests := []*orderRequest{{clientOrderID: "shared"}, {clientOrderID: "shared"}}
 			ex.trackListSent(orders, requests, []int{0, 1})
 			ex.trackListAnswered(orders, requests, []int{0, 1}, append([]OrderListEntryResponse{{Index: 0, OrderID: "21"}}, tc.second...))
-			assert.Equalf(t, tc.tracked, ex.isMarginOrder("", "shared"), "trackListAnswered should track the shared client order ID only while a margin order sent with it has no known outcome, with %s", tc.name)
-			assert.True(t, ex.isMarginOrder("21", ""), "trackListAnswered should track the placed margin order by its order ID")
+			assert.Equalf(t, tc.tracked, ex.isMarginOrder("", "shared", "", ""), "trackListAnswered should track the shared client order ID only while a margin order sent with it has no known outcome, with %s", tc.name)
+			assert.True(t, ex.isMarginOrder("21", "", "", ""), "trackListAnswered should track the placed margin order by its order ID")
 		})
 	}
 	t.Run("a margin order read while its answer replaces its client order ID", func(t *testing.T) {
@@ -9245,7 +9531,7 @@ func TestTrackListAnswered(t *testing.T) {
 			ex.marginOrders.Clear()
 			requests := []*orderRequest{{clientOrderID: "c1"}}
 			ex.trackListSent(orders, requests, []int{0})
-			stop := readMarginOrder(t, ex, "m1", "c1")
+			stop := readMarginOrder(t, ex, "m1", "c1", "", "")
 			ex.trackListAnswered(orders, requests, []int{0}, entries)
 			stop()
 		}

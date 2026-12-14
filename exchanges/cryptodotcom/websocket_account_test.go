@@ -602,20 +602,20 @@ func TestTrackMarginOrder(t *testing.T) {
 	t.Parallel()
 	ex := newTestExchange(t)
 	ex.trackMarginOrder(asset.Margin, "1")
-	assert.True(t, ex.isMarginOrder("1", ""), "isMarginOrder should report an order tracked as a margin order by its order ID")
-	assert.True(t, ex.isMarginOrder("1", "c1"), "isMarginOrder should report an order tracked as a margin order by its order ID whatever its client order ID")
-	assert.False(t, ex.isMarginOrder("2", ""), "trackMarginOrder should track no order it is not given")
-	assert.False(t, ex.isMarginOrder("", "1"), "isMarginOrder should keep order IDs and client order IDs apart")
+	assert.True(t, ex.isMarginOrder("1", "", "", ""), "isMarginOrder should report an order tracked as a margin order by its order ID")
+	assert.True(t, ex.isMarginOrder("1", "c1", "", ""), "isMarginOrder should report an order tracked as a margin order by its order ID whatever its client order ID")
+	assert.False(t, ex.isMarginOrder("2", "", "", ""), "trackMarginOrder should track no order it is not given")
+	assert.False(t, ex.isMarginOrder("", "1", "", ""), "isMarginOrder should keep order IDs and client order IDs apart")
 
 	ex.trackMarginOrder(asset.PerpetualSwap, "3")
 	ex.trackMarginOrder(asset.Futures, "1")
-	assert.False(t, ex.isMarginOrder("3", ""), "trackMarginOrder should not track a derivative's order")
-	assert.True(t, ex.isMarginOrder("1", ""), "trackMarginOrder should leave a margin order tracked for a derivative's order")
+	assert.False(t, ex.isMarginOrder("3", "", "", ""), "trackMarginOrder should not track a derivative's order")
+	assert.True(t, ex.isMarginOrder("1", "", "", ""), "trackMarginOrder should leave a margin order tracked for a derivative's order")
 
 	ex.trackMarginOrder(asset.Spot, "1")
-	assert.False(t, ex.isMarginOrder("1", ""), "trackMarginOrder should track an order trading as spot as no margin order by its order ID")
+	assert.False(t, ex.isMarginOrder("1", "", "", ""), "trackMarginOrder should track an order trading as spot as no margin order by its order ID")
 	ex.trackMarginOrder(asset.Margin, "1")
-	assert.True(t, ex.isMarginOrder("1", ""), "trackMarginOrder should track an order by the asset it was tracked with last")
+	assert.True(t, ex.isMarginOrder("1", "", "", ""), "trackMarginOrder should track an order by the asset it was tracked with last")
 
 	length := ex.marginOrders.Len()
 	ex.trackMarginOrder(asset.Margin, "")
@@ -625,12 +625,12 @@ func TestTrackMarginOrder(t *testing.T) {
 	// spot by its order ID nor one not known by its order ID is taken for it
 	ex.trackMarginOrder(asset.Spot, "101")
 	ex.trackMarginOrder(asset.Margin, "102")
-	assert.False(t, ex.isMarginOrder("101", "shared"), "isMarginOrder should tell an order known by its order ID by that alone")
-	assert.False(t, ex.isMarginOrder("103", "shared"), "isMarginOrder should not take an order not known by its order ID for the margin order sharing its client order ID once that order's ID is known")
+	assert.False(t, ex.isMarginOrder("101", "shared", "", ""), "isMarginOrder should tell an order known by its order ID by that alone")
+	assert.False(t, ex.isMarginOrder("103", "shared", "", ""), "isMarginOrder should not take an order not known by its order ID for the margin order sharing its client order ID once that order's ID is known")
 
 	var untracked Exchange
 	untracked.trackMarginOrder(asset.Margin, "1")
-	assert.False(t, untracked.isMarginOrder("1", ""), "isMarginOrder should report no order without a margin order cache")
+	assert.False(t, untracked.isMarginOrder("1", "", "", ""), "isMarginOrder should report no order without a margin order cache")
 }
 
 func TestTrackClientOrderID(t *testing.T) {
@@ -638,14 +638,14 @@ func TestTrackClientOrderID(t *testing.T) {
 	ex := newTestExchange(t)
 	// Order 1 is known by its order ID, and the margin order sent with client order ID c1 awaits its outcome
 	ex.trackMarginOrder(asset.Margin, "1")
-	sent := ex.trackClientOrderID(asset.Margin, "c1")
-	assert.Equal(t, clientOrderSend{clientOrderID: "c1", seq: sent.seq, margin: true}, sent, "trackClientOrderID should return the margin order it tracks")
+	sent := ex.trackClientOrderID(asset.Margin, "c1", "BTC_USD", "BUY")
+	assert.Equal(t, clientOrderSend{clientOrderID: "c1", instrument: "BTC_USD", side: "BUY", seq: sent.seq, margin: true}, sent, "trackClientOrderID should return the margin order it tracks, on its instrument and side")
 	assert.NotZero(t, sent.seq, "trackClientOrderID should number the order it tracks")
-	assert.True(t, ex.isMarginOrder("", "c1"), "isMarginOrder should report an order tracked as a margin order by its client order ID")
-	assert.True(t, ex.isMarginOrder("2", "c1"), "isMarginOrder should report an order whose client order ID is tracked")
-	assert.False(t, ex.isMarginOrder("c1", "1"), "isMarginOrder should keep order IDs and client order IDs apart")
-	assert.False(t, ex.isMarginOrder("", ""), "isMarginOrder should not report an order without IDs")
-	next := ex.trackClientOrderID(asset.Margin, "c2")
+	assert.True(t, ex.isMarginOrder("", "c1", "BTC_USD", "BUY"), "isMarginOrder should report an order tracked as a margin order by its client order ID")
+	assert.True(t, ex.isMarginOrder("2", "c1", "BTC_USD", "BUY"), "isMarginOrder should report an order whose client order ID is tracked")
+	assert.False(t, ex.isMarginOrder("c1", "1", "BTC_USD", "BUY"), "isMarginOrder should keep order IDs and client order IDs apart")
+	assert.False(t, ex.isMarginOrder("", "", "BTC_USD", "BUY"), "isMarginOrder should not report an order without IDs")
+	next := ex.trackClientOrderID(asset.Margin, "c2", "", "")
 	assert.Greater(t, next.seq, sent.seq, "trackClientOrderID should number each order it tracks after those tracked before it")
 
 	for _, tc := range []struct {
@@ -660,27 +660,27 @@ func TestTrackClientOrderID(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			assert.Zero(t, ex.trackClientOrderID(tc.a, tc.clientOrderID), "trackClientOrderID should not track the order")
-			assert.False(t, ex.isMarginOrder("", tc.clientOrderID), "isMarginOrder should not report the order as a margin order")
+			assert.Zero(t, ex.trackClientOrderID(tc.a, tc.clientOrderID, "", ""), "trackClientOrderID should not track the order")
+			assert.False(t, ex.isMarginOrder("", tc.clientOrderID, "", ""), "isMarginOrder should not report the order as a margin order")
 		})
 	}
 
 	t.Run("no margin order cache", func(t *testing.T) {
 		t.Parallel()
 		var untracked Exchange
-		assert.Zero(t, untracked.trackClientOrderID(asset.Margin, "c1"), "trackClientOrderID should track nothing without a margin order cache")
-		assert.False(t, untracked.isMarginOrder("", "c1"), "isMarginOrder should report no order without a margin order cache")
+		assert.Zero(t, untracked.trackClientOrderID(asset.Margin, "c1", "", ""), "trackClientOrderID should track nothing without a margin order cache")
+		assert.False(t, untracked.isMarginOrder("", "c1", "", ""), "isMarginOrder should report no order without a margin order cache")
 	})
 
 	t.Run("client ID fallback expires when exchange ID is known", func(t *testing.T) {
 		t.Parallel()
 		ex := newTestExchange(t)
-		sent := ex.trackClientOrderID(asset.Margin, "shared")
-		assert.True(t, ex.isMarginOrder("102", "shared"), "isMarginOrder should report a margin order awaiting its order ID by its client order ID")
+		sent := ex.trackClientOrderID(asset.Margin, "shared", "", "")
+		assert.True(t, ex.isMarginOrder("102", "shared", "", ""), "isMarginOrder should report a margin order awaiting its order ID by its client order ID")
 		ex.trackMarginOrder(asset.Margin, "102")
 		ex.untrackClientOrderID(sent)
-		assert.True(t, ex.isMarginOrder("102", ""), "isMarginOrder should report the margin order by its order ID once known")
-		assert.False(t, ex.isMarginOrder("103", "shared"), "isMarginOrder should not take another order sharing the client order ID for the margin order once its order ID is known")
+		assert.True(t, ex.isMarginOrder("102", "", "", ""), "isMarginOrder should report the margin order by its order ID once known")
+		assert.False(t, ex.isMarginOrder("103", "shared", "", ""), "isMarginOrder should not take another order sharing the client order ID for the margin order once its order ID is known")
 	})
 
 	// Each step sends an order with the shared client order ID, as +m1 for a margin order and +s1 for a spot one, or gives
@@ -720,12 +720,12 @@ func TestTrackClientOrderID(t *testing.T) {
 					a = asset.Spot
 				}
 				if step[0] == '+' {
-					sent[step[1:]] = ex.trackClientOrderID(a, "shared")
+					sent[step[1:]] = ex.trackClientOrderID(a, "shared", "", "")
 				} else {
 					ex.untrackClientOrderID(sent[step[1:]])
 				}
-				assert.Equalf(t, tc.margin[i], ex.isMarginOrder("", "shared"), "isMarginOrder should report whether the client order ID is a margin order's after %s", strings.Join(tc.steps[:i+1], " "))
-				assert.Falsef(t, ex.isMarginOrder("", "other"), "isMarginOrder should not report another client order ID as a margin order's after %s", strings.Join(tc.steps[:i+1], " "))
+				assert.Equalf(t, tc.margin[i], ex.isMarginOrder("", "shared", "", ""), "isMarginOrder should report whether the client order ID is a margin order's after %s", strings.Join(tc.steps[:i+1], " "))
+				assert.Falsef(t, ex.isMarginOrder("", "other", "", ""), "isMarginOrder should not report another client order ID as a margin order's after %s", strings.Join(tc.steps[:i+1], " "))
 			}
 		})
 	}
@@ -737,8 +737,8 @@ func TestTrackClientOrderID(t *testing.T) {
 		for range 8 {
 			wg.Go(func() {
 				for range 500 {
-					sent := ex.trackClientOrderID(asset.Margin, "shared")
-					if !assert.True(t, ex.isMarginOrder("", "shared"), "a client order ID should stay tracked while a margin order sent with it awaits its outcome") {
+					sent := ex.trackClientOrderID(asset.Margin, "shared", "", "")
+					if !assert.True(t, ex.isMarginOrder("", "shared", "", ""), "a client order ID should stay tracked while a margin order sent with it awaits its outcome") {
 						return
 					}
 					ex.untrackClientOrderID(sent)
@@ -755,7 +755,7 @@ func TestTrackClientOrderID(t *testing.T) {
 		case <-time.After(mockRequestTimeout):
 			require.FailNow(t, "the margin orders must be tracked and untracked")
 		}
-		assert.False(t, ex.isMarginOrder("", "shared"), "the client order ID should not be tracked once every margin order sent with it has its outcome")
+		assert.False(t, ex.isMarginOrder("", "shared", "", ""), "the client order ID should not be tracked once every margin order sent with it has its outcome")
 	})
 }
 
@@ -1259,7 +1259,7 @@ func TestWebsocketHandleUserOrders(t *testing.T) { //nolint:tparallel // the cas
 			assert.Equal(t, tc.relayed, relayedData(ex), "wsHandleUserOrders should relay the details of the orders it can tell")
 		})
 	}
-	assert.True(t, ex.isMarginOrder(marginOrder.OrderID, ""), "wsHandleUserOrders should track a margin order as one for its trades")
+	assert.True(t, ex.isMarginOrder(marginOrder.OrderID, "", "", ""), "wsHandleUserOrders should track a margin order as one for its trades")
 
 	t.Run("orders that cannot be relayed", func(t *testing.T) {
 		full := fillDataHandler(t, ex)
@@ -1311,7 +1311,7 @@ func TestUserOrderDetail(t *testing.T) { //nolint:tparallel // the cases share o
 		isMargin               bool
 	}
 	// The margin order was sent with its client order ID, which is tracked until its submission learns its outcome
-	ex.trackClientOrderID(asset.Margin, marginOrder.ClientOrderID)
+	ex.trackClientOrderID(asset.Margin, marginOrder.ClientOrderID, "", "")
 	// The cases share ex and the margin orders it tracks in order
 	for _, tc := range []struct {
 		name     string
@@ -1355,7 +1355,7 @@ func TestUserOrderDetail(t *testing.T) { //nolint:tparallel // the cases share o
 			require.ErrorIs(t, err, tc.err, "userOrderDetail must return the expected error")
 			assert.Equal(t, tc.exp, got, "userOrderDetail should return the order's detail as the asset it trades as")
 			for _, o := range tc.tracked {
-				assert.Equalf(t, o.isMargin, ex.isMarginOrder(o.orderID, o.clientOrderID), "userOrderDetail should leave order %q of client order %q tracked as a margin order or not", o.orderID, o.clientOrderID)
+				assert.Equalf(t, o.isMargin, ex.isMarginOrder(o.orderID, o.clientOrderID, "", ""), "userOrderDetail should leave order %q of client order %q tracked as a margin order or not", o.orderID, o.clientOrderID)
 			}
 		})
 	}
@@ -1370,9 +1370,9 @@ func TestUserOrderDetail(t *testing.T) { //nolint:tparallel // the cases share o
 		_, err = ex.userOrderDetail(&marginLeg)
 		require.NoError(t, err, "userOrderDetail must not error for the leg pushed again")
 		ex.trackMarginOrder(asset.Margin, "19848601")
-		assert.True(t, ex.isMarginOrder(marginLeg.OrderID, ""), "userOrderDetail should keep a leg pushed again tracked by its order ID")
-		assert.True(t, ex.isMarginOrder(marginLeg.ExchangeOrderID, ""), "userOrderDetail should keep a leg pushed again tracked by its exchange order ID")
-		assert.False(t, ex.isMarginOrder("19848600", ""), "the order tracked least recently should be forgotten")
+		assert.True(t, ex.isMarginOrder(marginLeg.OrderID, "", "", ""), "userOrderDetail should keep a leg pushed again tracked by its order ID")
+		assert.True(t, ex.isMarginOrder(marginLeg.ExchangeOrderID, "", "", ""), "userOrderDetail should keep a leg pushed again tracked by its exchange order ID")
+		assert.False(t, ex.isMarginOrder("19848600", "", "", ""), "the order tracked least recently should be forgotten")
 	})
 }
 
@@ -1381,10 +1381,10 @@ func TestUntrackClientOrderID(t *testing.T) {
 	ex := newTestExchange(t)
 	// Client order ID c1 is tracked as a margin order's, with a spot order sent behind it, and c2 as two margin orders',
 	// and c1 is a margin order's order ID too
-	c1 := ex.trackClientOrderID(asset.Margin, "c1")
-	c1Spot := ex.trackClientOrderID(asset.Spot, "c1")
-	c2 := ex.trackClientOrderID(asset.Margin, "c2")
-	c2Again := ex.trackClientOrderID(asset.Margin, "c2")
+	c1 := ex.trackClientOrderID(asset.Margin, "c1", "", "")
+	c1Spot := ex.trackClientOrderID(asset.Spot, "c1", "", "")
+	c2 := ex.trackClientOrderID(asset.Margin, "c2", "", "")
+	c2Again := ex.trackClientOrderID(asset.Margin, "c2", "", "")
 	ex.trackMarginOrder(asset.Margin, "c1")
 	// The cases untrack the orders ex tracks in order
 	for _, tc := range []struct {
@@ -1405,23 +1405,23 @@ func TestUntrackClientOrderID(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ex.untrackClientOrderID(tc.sent)
 			for _, id := range []string{"c1", "c2", "c3"} {
-				assert.Equalf(t, slices.Contains(tc.tracked, id), ex.isMarginOrder("", id), "untrackClientOrderID should leave client order ID %s tracked as a margin order's or not", id)
+				assert.Equalf(t, slices.Contains(tc.tracked, id), ex.isMarginOrder("", id, "", ""), "untrackClientOrderID should leave client order ID %s tracked as a margin order's or not", id)
 			}
-			assert.True(t, ex.isMarginOrder("c1", ""), "untrackClientOrderID should leave an order ID of the same name tracked")
+			assert.True(t, ex.isMarginOrder("c1", "", "", ""), "untrackClientOrderID should leave an order ID of the same name tracked")
 		})
 	}
 
 	t.Run("a spot order left behind once no margin order awaits its outcome", func(t *testing.T) {
 		t.Parallel()
 		ex := newTestExchange(t)
-		marginSent := ex.trackClientOrderID(asset.Margin, "c1")
-		spotSent := ex.trackClientOrderID(asset.Spot, "c1")
+		marginSent := ex.trackClientOrderID(asset.Margin, "c1", "", "")
+		spotSent := ex.trackClientOrderID(asset.Spot, "c1", "", "")
 		require.NotZero(t, spotSent, "trackClientOrderID must track a spot order sent behind a margin order")
 		ex.untrackClientOrderID(marginSent)
 		assert.False(t, ex.marginOrders.Contains(marginOrderKey{id: "c1", client: true}), "untrackClientOrderID should stop tracking the client order ID once no margin order sent with it awaits its outcome")
-		assert.Zero(t, ex.trackClientOrderID(asset.Spot, "c1"), "trackClientOrderID should not track a later spot order whose client order ID no margin order awaits")
+		assert.Zero(t, ex.trackClientOrderID(asset.Spot, "c1", "", ""), "trackClientOrderID should not track a later spot order whose client order ID no margin order awaits")
 		ex.untrackClientOrderID(spotSent)
-		assert.False(t, ex.isMarginOrder("", "c1"), "untrackClientOrderID should leave the client order ID untracked")
+		assert.False(t, ex.isMarginOrder("", "c1", "", ""), "untrackClientOrderID should leave the client order ID untracked")
 	})
 
 	t.Run("a late outcome of an order its client order ID no longer tracks", func(t *testing.T) {
@@ -1430,10 +1430,10 @@ func TestUntrackClientOrderID(t *testing.T) {
 		// Room for the client order ID, tracked again for another margin order, and two order IDs, the client order ID used
 		// least recently
 		ex.marginOrders = cache.New(3)
-		marginSent := ex.trackClientOrderID(asset.Margin, "c1")
-		spotSent := ex.trackClientOrderID(asset.Spot, "c1")
+		marginSent := ex.trackClientOrderID(asset.Margin, "c1", "", "")
+		spotSent := ex.trackClientOrderID(asset.Spot, "c1", "", "")
 		ex.untrackClientOrderID(marginSent)
-		require.NotZero(t, ex.trackClientOrderID(asset.Margin, "c1"), "trackClientOrderID must track the client order ID again for another margin order")
+		require.NotZero(t, ex.trackClientOrderID(asset.Margin, "c1", "", ""), "trackClientOrderID must track the client order ID again for another margin order")
 		ex.trackMarginOrder(asset.Margin, "m1")
 		ex.trackMarginOrder(asset.Margin, "m2")
 		ex.untrackClientOrderID(spotSent)
@@ -1457,44 +1457,64 @@ func TestIsMarginOrder(t *testing.T) {
 	// order ID c1 awaits its order ID
 	ex.trackMarginOrder(asset.Margin, "m1")
 	ex.trackMarginOrder(asset.Spot, "s1")
-	ex.trackClientOrderID(asset.Margin, "c1")
+	ex.trackClientOrderID(asset.Margin, "c1", "", "")
 	// A spot order was sent behind the margin order sent with client order ID c3, both awaiting their outcomes
-	ex.trackClientOrderID(asset.Margin, "c3")
-	ex.trackClientOrderID(asset.Spot, "c3")
+	ex.trackClientOrderID(asset.Margin, "c3", "", "")
+	ex.trackClientOrderID(asset.Spot, "c3", "", "")
+	ex.trackClientOrderID(asset.Margin, "c4", "ETH_USD", "BUY")
+	ex.trackClientOrderID(asset.Margin, "c5", "BTC_USD", "BUY")
+	ex.trackClientOrderID(asset.Spot, "c5", "ETH_USD", "BUY")
+	ex.trackClientOrderID(asset.Spot, "c5", "BTC_USD", "SELL")
+	ex.trackClientOrderID(asset.Margin, "c6", "eth_usd", "Buy")
+	ex.trackClientOrderID(asset.Margin, "c7", "BTC_USD", "BUY")
+	ex.trackClientOrderID(asset.Spot, "c7", "btc_usd", "BUY")
+	ex.trackClientOrderID(asset.Margin, "c7", "BTC_USD", "SELL")
 	for _, tc := range []struct {
 		name                   string
 		orderID, clientOrderID string
+		instrument, side       string
 		exp                    bool
 	}{
-		{"an order tracked as a margin order by its order ID", "m1", "c2", true},
-		{"an order tracked as trading as spot by its order ID", "s1", "", false},
-		{"an order told apart by its order ID from the margin order sharing its client order ID", "s1", "c1", false},
-		{"an order not tracked, of a client order ID tracked as a margin order's", "o1", "c1", true},
-		{"a margin order by its client order ID alone", "", "c1", true},
-		{"an order tracked by neither ID", "o1", "c2", false},
-		{"no IDs", "", "", false},
-		{"an order ID not taken for a client order ID", "", "m1", false},
-		{"a client order ID not taken for an order ID", "c1", "", false},
-		{"a client order ID whose latest order awaiting its outcome trades as spot", "", "c3", false},
-		{"an order tracked as a margin order by its order ID, of a client order ID whose latest order trades as spot", "m1", "c3", true},
+		{name: "an order tracked as a margin order by its order ID", orderID: "m1", clientOrderID: "c2", exp: true},
+		{name: "an order tracked as trading as spot by its order ID", orderID: "s1"},
+		{name: "an order told apart by its order ID from the margin order sharing its client order ID", orderID: "s1", clientOrderID: "c1"},
+		{name: "an order not tracked, of a client order ID tracked as a margin order's", orderID: "o1", clientOrderID: "c1", exp: true},
+		{name: "a margin order by its client order ID alone", clientOrderID: "c1", exp: true},
+		{name: "an order tracked by neither ID", orderID: "o1", clientOrderID: "c2"},
+		{name: "no IDs"},
+		{name: "an order ID not taken for a client order ID", clientOrderID: "m1"},
+		{name: "a client order ID not taken for an order ID", orderID: "c1"},
+		{name: "a client order ID whose latest order awaiting its outcome trades as spot", clientOrderID: "c3"},
+		{name: "an order tracked as a margin order by its order ID, of a client order ID whose latest order trades as spot", orderID: "m1", clientOrderID: "c3", exp: true},
+		{name: "an order on the instrument and side of the margin order sharing its client order ID", orderID: "o1", clientOrderID: "c4", instrument: "ETH_USD", side: "BUY", exp: true},
+		{name: "an order on the instrument and side of the margin order sharing its client order ID, named in another case", orderID: "o1", clientOrderID: "c4", instrument: "eth_usd", side: "Buy", exp: true},
+		{name: "an order on the instrument and side of the margin order sharing its client order ID, tracked in another case", orderID: "o1", clientOrderID: "c6", instrument: "ETH_USD", side: "BUY", exp: true},
+		{name: "an order on another instrument than the margin order sharing its client order ID", orderID: "o1", clientOrderID: "c4", instrument: "BTC_USD", side: "BUY"},
+		{name: "an order on the other side from the margin order sharing its client order ID", orderID: "o1", clientOrderID: "c4", instrument: "ETH_USD", side: "SELL"},
+		{name: "an order tracked as a margin order by its order ID, on another instrument than the margin order sharing its client order ID", orderID: "m1", clientOrderID: "c4", instrument: "BTC_USD", side: "BUY", exp: true},
+		{name: "an order on the instrument and side of a margin order sent before spot orders on others sharing its client order ID", orderID: "o1", clientOrderID: "c5", instrument: "BTC_USD", side: "BUY", exp: true},
+		{name: "an order on the instrument and side of a spot order sent behind a margin order on another instrument", orderID: "o1", clientOrderID: "c5", instrument: "ETH_USD", side: "BUY"},
+		{name: "an order on the instrument and side of a spot order sent behind a margin order on its other side", orderID: "o1", clientOrderID: "c5", instrument: "BTC_USD", side: "SELL"},
+		{name: "an order on an instrument sharing its base currency with the margin order sharing its client order ID", orderID: "o1", clientOrderID: "c5", instrument: "BTC_USDT", side: "BUY"},
+		{name: "an order on the instrument and side of a spot order, tracked in another case, sent between margin orders sharing its client order ID", orderID: "o1", clientOrderID: "c7", instrument: "BTC_USD", side: "BUY"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			assert.Equalf(t, tc.exp, ex.isMarginOrder(tc.orderID, tc.clientOrderID), "isMarginOrder should report whether order %q of client order %q is tracked as a margin order", tc.orderID, tc.clientOrderID)
+			assert.Equalf(t, tc.exp, ex.isMarginOrder(tc.orderID, tc.clientOrderID, tc.instrument, tc.side), "isMarginOrder should report whether order %q of client order %q on %q %q is tracked as a margin order", tc.orderID, tc.clientOrderID, tc.instrument, tc.side)
 		})
 	}
 
 	t.Run("no margin order cache", func(t *testing.T) {
 		t.Parallel()
 		var untracked Exchange
-		assert.False(t, untracked.isMarginOrder("m1", "c1"), "isMarginOrder should report no margin order without a margin order cache")
+		assert.False(t, untracked.isMarginOrder("m1", "c1", "", ""), "isMarginOrder should report no margin order without a margin order cache")
 	})
 
 	t.Run("a full cache keeps the ID that tells an order", func(t *testing.T) {
 		t.Parallel()
 		// The client order ID of a margin order awaiting its outcome, used least recently, and two order IDs
 		clientOrderIDFirst := func(ex *Exchange) {
-			ex.trackClientOrderID(asset.Margin, "c1")
+			ex.trackClientOrderID(asset.Margin, "c1", "", "")
 			ex.trackMarginOrder(asset.Margin, "m1")
 			ex.trackMarginOrder(asset.Spot, "s1")
 		}
@@ -1509,13 +1529,13 @@ func TestIsMarginOrder(t *testing.T) {
 			{name: "told by its order ID as a margin order", track: clientOrderIDFirst, orderID: "m1", exp: true, kept: marginOrderKey{id: "m1"}, forgotten: marginOrderKey{id: "c1", client: true}},
 			{name: "told by its order ID, used least recently, as a margin order", track: func(ex *Exchange) {
 				ex.trackMarginOrder(asset.Margin, "m1")
-				ex.trackClientOrderID(asset.Margin, "c1")
+				ex.trackClientOrderID(asset.Margin, "c1", "", "")
 				ex.trackMarginOrder(asset.Spot, "s1")
 			}, orderID: "m1", exp: true, kept: marginOrderKey{id: "m1"}, forgotten: marginOrderKey{id: "c1", client: true}},
 			{name: "told by its client order ID", track: clientOrderIDFirst, orderID: "o1", exp: true, kept: marginOrderKey{id: "c1", client: true}, forgotten: marginOrderKey{id: "m1"}},
 			{name: "told by its client order ID as trading as spot", track: func(ex *Exchange) {
-				ex.trackClientOrderID(asset.Margin, "c1")
-				ex.trackClientOrderID(asset.Spot, "c1")
+				ex.trackClientOrderID(asset.Margin, "c1", "", "")
+				ex.trackClientOrderID(asset.Spot, "c1", "", "")
 				ex.trackMarginOrder(asset.Margin, "m1")
 				ex.trackMarginOrder(asset.Spot, "s1")
 			}, orderID: "o1", kept: marginOrderKey{id: "c1", client: true}, forgotten: marginOrderKey{id: "m1"}},
@@ -1526,10 +1546,61 @@ func TestIsMarginOrder(t *testing.T) {
 				// Room for the three IDs tracked, so tracking a fourth forgets the one used least recently
 				ex.marginOrders = cache.New(3)
 				tc.track(ex)
-				require.Equalf(t, tc.exp, ex.isMarginOrder(tc.orderID, "c1"), "isMarginOrder must tell whether order %q is a margin order", tc.orderID)
+				require.Equalf(t, tc.exp, ex.isMarginOrder(tc.orderID, "c1", "", ""), "isMarginOrder must tell whether order %q is a margin order", tc.orderID)
 				ex.trackMarginOrder(asset.Spot, "s2")
 				assert.Truef(t, ex.marginOrders.Contains(tc.kept), "isMarginOrder should keep %+v, which told the order, in the cache", tc.kept)
 				assert.Falsef(t, ex.marginOrders.Contains(tc.forgotten), "isMarginOrder should leave %+v, which did not tell the order, to be forgotten first", tc.forgotten)
+			})
+		}
+	})
+
+	t.Run("a full cache keeps a client order ID whose orders are on other instruments or sides", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name, instrument, side string
+		}{
+			{name: "an order on another instrument", instrument: "BTC_USD", side: "BUY"},
+			{name: "an order on the other side", instrument: "ETH_USD", side: "SELL"},
+			{name: "an order on another instrument and the other side", instrument: "BTC_USD", side: "SELL"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				ex := newTestExchange(t)
+				// Room for the client order ID, used least recently, and two order IDs, so tracking a fourth forgets the one
+				// used least recently
+				ex.marginOrders = cache.New(3)
+				ex.trackClientOrderID(asset.Margin, "c1", "ETH_USD", "BUY")
+				ex.trackMarginOrder(asset.Margin, "m1")
+				ex.trackMarginOrder(asset.Spot, "s1")
+				require.Falsef(t, ex.isMarginOrder("o1", "c1", tc.instrument, tc.side), "isMarginOrder must not take an order on %s %s for the margin order sharing its client order ID", tc.instrument, tc.side)
+				ex.trackMarginOrder(asset.Spot, "s2")
+				assert.True(t, ex.marginOrders.Contains(marginOrderKey{id: "c1", client: true}), "isMarginOrder should keep the client order ID, whose margin order awaits its outcome, in the cache")
+				assert.False(t, ex.marginOrders.Contains(marginOrderKey{id: "m1"}), "isMarginOrder should leave the order ID used least recently to be forgotten first")
+				assert.True(t, ex.isMarginOrder("o2", "c1", "ETH_USD", "BUY"), "isMarginOrder should still tell the margin order's trades by its client order ID")
+			})
+		}
+	})
+
+	t.Run("a full cache keeps a client order ID whose margin orders are on two instruments", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name, side string
+			exp        bool
+		}{
+			{name: "an order on neither order's instrument and side", side: "SELL"},
+			{name: "an order on the instrument and side of the order sent first", side: "BUY", exp: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				ex := newTestExchange(t)
+				ex.marginOrders = cache.New(2)
+				ex.trackClientOrderID(asset.Margin, "c1", "BTC_USD", "BUY")
+				ex.trackClientOrderID(asset.Margin, "c1", "ETH_USD", "BUY")
+				ex.trackMarginOrder(asset.Margin, "m1")
+				require.Equalf(t, tc.exp, ex.isMarginOrder("o1", "c1", "BTC_USD", tc.side), "isMarginOrder must tell whether an order on BTC_USD %s is a margin order", tc.side)
+				ex.trackMarginOrder(asset.Spot, "s1")
+				assert.False(t, ex.marginOrders.Contains(marginOrderKey{id: "m1"}), "isMarginOrder should leave the order ID used least recently to be forgotten first")
+				assert.True(t, ex.isMarginOrder("o2", "c1", "BTC_USD", "BUY"), "isMarginOrder should still tell the margin order's trades by its client order ID")
 			})
 		}
 	})
@@ -1539,8 +1610,8 @@ func TestIsMarginOrder(t *testing.T) {
 		ex := newTestExchange(t)
 		for range 200 {
 			ex.marginOrders.Clear()
-			sent := ex.trackClientOrderID(asset.Margin, "c1")
-			stop := readMarginOrder(t, ex, "m1", "c1")
+			sent := ex.trackClientOrderID(asset.Margin, "c1", "", "")
+			stop := readMarginOrder(t, ex, "m1", "c1", "", "")
 			ex.trackMarginOrder(asset.Margin, "m1")
 			ex.untrackClientOrderID(sent)
 			stop()
@@ -1551,7 +1622,7 @@ func TestIsMarginOrder(t *testing.T) {
 // readMarginOrder reads a margin order on another goroutine as fast as it can until the function it returns is called,
 // so that with more than one CPU some reads land within an answer tracked meanwhile; that function stops the reads and
 // fails the test if any read did not report a margin order
-func readMarginOrder(t *testing.T, ex *Exchange, orderID, clientOrderID string) (stop func()) {
+func readMarginOrder(t *testing.T, ex *Exchange, orderID, clientOrderID, instrument, side string) (stop func()) {
 	t.Helper()
 	var stopped, misread atomic.Bool
 	reading, read := make(chan struct{}), make(chan struct{})
@@ -1559,7 +1630,7 @@ func readMarginOrder(t *testing.T, ex *Exchange, orderID, clientOrderID string) 
 	go func() {
 		defer close(read)
 		for reads := 1; !stopped.Load(); reads++ {
-			if !ex.isMarginOrder(orderID, clientOrderID) {
+			if !ex.isMarginOrder(orderID, clientOrderID, instrument, side) {
 				misread.Store(true)
 			}
 			if reads == 1 {
@@ -1696,10 +1767,10 @@ func TestUserTradeFill(t *testing.T) { //nolint:tparallel // the cases share one
 		return &c
 	}
 	// Order 19848530 trades on margin and order 19848600 as spot, known by their order IDs, and the margin order sent with
-	// client order ID c-margin awaits its order ID
+	// client order ID c-margin on the spot trade's instrument and side awaits its order ID
 	ex.trackMarginOrder(asset.Margin, spotTrade.OrderID)
 	ex.trackMarginOrder(asset.Spot, "19848600")
-	ex.trackClientOrderID(asset.Margin, "c-margin")
+	ex.trackClientOrderID(asset.Margin, "c-margin", "BTC_USD", "SELL")
 	// The cases read the orders ex tracks in order
 	for _, tc := range []struct {
 		name  string
@@ -1718,6 +1789,23 @@ func TestUserTradeFill(t *testing.T) { //nolint:tparallel // the cases share one
 			name:  "a spot trade of a margin order known by its client order ID",
 			trade: tradeWith(&spotTrade, func(c *WebsocketUserTrade) { c.OrderID, c.ClientOrderID = "19848602", "c-margin" }),
 			exp:   fillWith(&spotFill, func(f *fill.Data) { f.AssetType, f.OrderID, f.ClientOrderID = asset.Margin, "19848602", "c-margin" }),
+		},
+		{
+			name: "a spot trade on another instrument than the margin order sharing its client order ID",
+			trade: tradeWith(&spotTrade, func(c *WebsocketUserTrade) {
+				c.OrderID, c.ClientOrderID, c.InstrumentName = "19848603", "c-margin", "ETH_USD"
+			}),
+			exp: fillWith(&spotFill, func(f *fill.Data) { f.CurrencyPair, f.OrderID, f.ClientOrderID = spotETHUSD, "19848603", "c-margin" }),
+		},
+		{
+			name:  "a spot trade on the other side from the margin order sharing its client order ID",
+			trade: tradeWith(&spotTrade, func(c *WebsocketUserTrade) { c.OrderID, c.ClientOrderID, c.Side = "19848604", "c-margin", "BUY" }),
+			exp:   fillWith(&spotFill, func(f *fill.Data) { f.Side, f.OrderID, f.ClientOrderID = order.Buy, "19848604", "c-margin" }),
+		},
+		{
+			name:  "a spot trade naming its side in lower case, of a margin order known by its client order ID",
+			trade: tradeWith(&spotTrade, func(c *WebsocketUserTrade) { c.OrderID, c.ClientOrderID, c.Side = "19848605", "c-margin", "sell" }),
+			exp:   fillWith(&spotFill, func(f *fill.Data) { f.AssetType, f.OrderID, f.ClientOrderID = asset.Margin, "19848605", "c-margin" }),
 		},
 		{
 			name:  "a spot trade of an order known to trade as spot, whatever its client order ID",

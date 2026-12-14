@@ -1208,12 +1208,14 @@ func (e *Exchange) GetServerTime(context.Context, asset.Item) (time.Time, error)
 }
 
 // orderRequest is an order as one of the two create requests: a trigger order is placed by the advanced order methods,
-// any other by the trading methods. The client order ID is the request's, given or generated, and sent tracks the order
-// by it once the request is sent
+// any other by the trading methods. The client order ID, given or generated, the instrument and the side are the
+// request's, and sent tracks the order by them once the request is sent
 type orderRequest struct {
 	order         *CreateOrderRequest
 	trigger       *CreateAdvancedOrderRequest
 	clientOrderID string
+	instrument    string
+	side          string
 	sent          clientOrderSend
 }
 
@@ -1316,7 +1318,7 @@ func (e *Exchange) newOrderRequest(s *order.Submit) (*orderRequest, error) {
 		if err := r.validate(); err != nil {
 			return nil, err
 		}
-		return &orderRequest{trigger: r, clientOrderID: clientOrderID}, nil
+		return &orderRequest{trigger: r, clientOrderID: clientOrderID, instrument: name, side: side}, nil
 	}
 	if s.TriggerPrice != 0 {
 		return nil, errTriggerPriceUnsupported
@@ -1347,7 +1349,7 @@ func (e *Exchange) newOrderRequest(s *order.Submit) (*orderRequest, error) {
 	if _, err := newCreateOrderParams(r); err != nil {
 		return nil, err
 	}
-	return &orderRequest{order: r, clientOrderID: clientOrderID}, nil
+	return &orderRequest{order: r, clientOrderID: clientOrderID, instrument: name, side: side}, nil
 }
 
 // assetMarginType reports whether an asset's orders trade on a margin type: spot orders without margin, margin orders on
@@ -1432,7 +1434,7 @@ func (e *Exchange) submitOrderWith(ctx context.Context, s *order.Submit, create 
 	if err := e.setIsolationID(ctx, s, r); err != nil {
 		return nil, err
 	}
-	sent := e.trackClientOrderID(s.AssetType, r.clientOrderID)
+	sent := e.trackClientOrderID(s.AssetType, r.clientOrderID, r.instrument, r.side)
 	var resp *OrderIDResponse
 	if r.trigger != nil {
 		resp, err = createAdvanced(ctx, r.trigger)
@@ -1527,10 +1529,11 @@ func (e *Exchange) WebsocketSubmitOrders(ctx context.Context, orders []*order.Su
 	return responses, nil
 }
 
-// trackListSent tracks the orders of a list about to be sent by their client order IDs
+// trackListSent tracks the orders of a list about to be sent by their client order IDs, instruments and sides
 func (e *Exchange) trackListSent(orders []*order.Submit, requests []*orderRequest, list []int) {
 	for _, i := range list {
-		requests[i].sent = e.trackClientOrderID(orders[i].AssetType, requests[i].clientOrderID)
+		r := requests[i]
+		r.sent = e.trackClientOrderID(orders[i].AssetType, r.clientOrderID, r.instrument, r.side)
 	}
 }
 
