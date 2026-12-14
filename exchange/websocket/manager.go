@@ -471,7 +471,12 @@ func (m *Manager) createConnection(dialCtx, ctx context.Context, ws *websocket) 
 
 	if ws.setup.Authenticate != nil && m.CanUseAuthenticatedEndpoints() {
 		if err := ws.setup.Authenticate(ctx, conn); err != nil {
-			return conn, fmt.Errorf("%w %w: %w", common.ErrFatal, errFailedToAuthenticate, err)
+			// Released so a later flush or request cannot reuse the connection without a login
+			m.connectionManagerMu.Lock()
+			defer m.connectionManagerMu.Unlock()
+			delete(m.connections, conn)
+			ws.connections = slices.DeleteFunc(ws.connections, func(c Connection) bool { return c == conn })
+			return nil, fmt.Errorf("%w %w: %w", common.ErrFatal, errFailedToAuthenticate, common.AppendError(err, conn.Shutdown()))
 		}
 	}
 	return conn, nil
