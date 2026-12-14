@@ -55,6 +55,8 @@ func (e *Exchange) dialWebsocket(ctx context.Context, conn websocket.Connection)
 		return fmt.Errorf("%v - Unable to connect to Websocket. Error: %w", e.Name, err)
 	}
 
+	// TODO: Move order book state reset and worker startup to the manager lifecycle
+	// before allowing this setup to dial multiple sockets.
 	e.setupOrderbookManager(ctx)
 	return nil
 }

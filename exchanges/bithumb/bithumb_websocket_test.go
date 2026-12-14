@@ -350,7 +350,7 @@ func TestDialWebsocket(t *testing.T) {
 			// Keep the monitor from redialling while the next subscription set is installed.
 			require.NoError(t, ex.Websocket.Disable(), "the monitor must stop retrying the connection")
 			if err := ex.Websocket.Shutdown(); err != nil {
-				require.ErrorIs(t, err, websocket.ErrNotConnected, "only a socket already closed by the monitor may skip shutdown")
+				require.ErrorIs(t, err, websocket.ErrNotConnected, "shutdown must succeed unless the connection is already closed")
 			}
 		}
 	})
