@@ -2,7 +2,6 @@ package btcmarkets
 
 import (
 	"context"
-	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
@@ -12,7 +11,6 @@ import (
 	gws "github.com/gorilla/websocket"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/thrasher-corp/gocryptotrader/config"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
@@ -302,48 +300,6 @@ func TestUnsubscribe(t *testing.T) {
 	assert.Nil(t, e.Websocket.GetSubscription(sub), "subscription should leave its managed store")
 }
 
-func TestReSubscribeSpecificOrderbook(t *testing.T) {
-	t.Parallel()
-	t.Run("legacy entry point resolves the managed connection", func(t *testing.T) {
-		t.Parallel()
-		e := new(Exchange)
-		require.NoError(t, testexch.Setup(e), "exchange must initialise")
-		require.ErrorIs(t, e.ReSubscribeSpecificOrderbook(spotTestPair), websocket.ErrNotConnected, "legacy entry point must reject disconnected use")
-
-		server, dialer := mockws.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			mockws.WsMockUpgrader(t, w, r, mockws.EchoHandler)
-		}))
-		e.Websocket = websocket.NewManager()
-		require.NoError(t, e.Websocket.Setup(&websocket.ManagerSetup{
-			UseMultiConnectionManagement: true,
-			ExchangeConfig:               &config.Exchange{Name: e.Name, Features: &config.FeaturesConfig{Enabled: config.FeaturesEnabledConfig{Websocket: true}}, WebsocketTrafficTimeout: time.Hour},
-			Features:                     &e.Features.Supports.WebsocketCapabilities,
-		}), "test manager must initialise")
-		sub := &subscription.Subscription{Channel: subscription.OrderbookChannel, QualifiedChannel: wsOrderbookUpdate, Asset: asset.Spot, Pairs: currency.Pairs{spotTestPair}}
-		require.NoError(t, e.Websocket.SetupNewConnection(&websocket.ConnectionSetup{
-			URL:                   "ws" + server.URL[len("http"):],
-			MessageFilter:         asset.Spot,
-			Connector:             func(ctx context.Context, conn websocket.Connection) error { return conn.Dial(ctx, dialer, nil, nil) },
-			GenerateSubscriptions: func(context.Context) (subscription.List, error) { return subscription.List{sub}, nil },
-			Subscriber:            e.Subscribe,
-			Unsubscriber:          e.Unsubscribe,
-			Handler:               func(context.Context, websocket.Connection, []byte) error { return nil },
-		}), "test connection must register")
-		t.Cleanup(func() {
-			assert.NoError(t, e.Websocket.Disable(), "manager should disable")
-			if err := e.Websocket.Shutdown(); err != nil {
-				assert.ErrorIs(t, err, websocket.ErrNotConnected, "manager should close the socket or already be disconnected")
-			}
-		})
-		require.NoError(t, e.WsConnect(), "legacy connect entry point must start managed lifecycle")
-		conn, err := e.Websocket.GetConnection(asset.Spot)
-		require.NoError(t, err, "managed connection must be available")
-		require.NoError(t, e.ReSubscribeSpecificOrderbook(spotTestPair), "legacy entry point must resolve the owning connection")
-		assert.Same(t, sub, conn.Subscriptions().Get(sub), "legacy recovery should preserve ownership")
-		require.ErrorIs(t, e.ReSubscribeSpecificOrderbook(currency.NewPair(currency.ETH, currency.AUD)), subscription.ErrNotFound, "legacy entry point must not refresh an unowned book")
-	})
-}
-
 func TestResubscribeOrderbookOnConnection(t *testing.T) {
 	t.Parallel()
 	e := new(Exchange)
@@ -381,14 +337,6 @@ func TestResubscribeOrderbookOnConnection(t *testing.T) {
 		assert.Empty(t, conn.Subscriptions().List(), "recovery should not create premature connection ownership")
 		require.NoError(t, conn.Subscriptions().Add(sub), "manager must still be able to copy ownership without duplicates")
 	})
-}
-
-func TestWebsocketConnect(t *testing.T) {
-	t.Parallel()
-	e := new(Exchange)
-	require.NoError(t, testexch.Setup(e), "exchange must initialise")
-	require.False(t, e.Websocket.IsEnabled(), "test setup must leave websocket disabled")
-	require.ErrorIs(t, e.WsConnect(), websocket.ErrWebsocketNotEnabled, "legacy connector must use the manager lifecycle")
 }
 
 func TestDialWebsocket(t *testing.T) {

@@ -34,14 +34,6 @@ var defaultSubscriptions = subscription.List{
 	{Enabled: true, Asset: asset.Spot, Channel: subscription.AllTradesChannel},
 }
 
-// WsConnect initiates the managed websocket lifecycle.
-func (e *Exchange) WsConnect() error {
-	if !e.IsEnabled() {
-		return websocket.ErrWebsocketNotEnabled
-	}
-	return e.Websocket.Connect(context.TODO())
-}
-
 func (e *Exchange) dialWebsocket(ctx context.Context, conn websocket.Connection) error {
 	if !e.Websocket.IsEnabled() || !e.IsEnabled() {
 		return websocket.ErrWebsocketNotEnabled

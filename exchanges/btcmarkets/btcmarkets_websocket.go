@@ -49,11 +49,6 @@ var subscriptionNames = map[string]string{
 	subscription.HeartbeatChannel: heartbeat,
 }
 
-// WsConnect starts the managed websocket lifecycle.
-func (e *Exchange) WsConnect() error {
-	return e.Websocket.Connect(context.TODO())
-}
-
 func (e *Exchange) dialWebsocket(ctx context.Context, conn websocket.Connection) error {
 	if !e.Websocket.IsEnabled() || !e.IsEnabled() {
 		return websocket.ErrWebsocketNotEnabled
@@ -365,20 +360,6 @@ func (e *Exchange) Unsubscribe(ctx context.Context, conn websocket.Connection, s
 		}
 	}
 	return errs
-}
-
-// ReSubscribeSpecificOrderbook requests a new snapshot for a subscribed orderbook.
-func (e *Exchange) ReSubscribeSpecificOrderbook(pair currency.Pair) error {
-	conn, err := e.Websocket.GetConnection(asset.Spot)
-	if err != nil {
-		return err
-	}
-	for _, sub := range conn.Subscriptions().List() {
-		if sub.QualifiedChannel == wsOrderbookUpdate && sub.Pairs.Contains(pair, true) {
-			return e.resubscribeOrderbookOnConnection(context.TODO(), conn, pair)
-		}
-	}
-	return fmt.Errorf("%w: orderbook %s", subscription.ErrNotFound, pair)
 }
 
 func (e *Exchange) resubscribeOrderbookOnConnection(ctx context.Context, conn websocket.Connection, pair currency.Pair) error {
