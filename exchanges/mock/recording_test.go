@@ -323,11 +323,7 @@ func TestGetFilteredURLVals(t *testing.T) {
 	vals.Set("api_key", "form-api-key")
 	vals.Set("currency", "btc")
 
-	result := GetFilteredURLVals(vals, items)
-	assert.NotContains(t, result, "Dr Seuss", "excluded real_name value should be removed")
-	assert.NotContains(t, result, "admin", "excluded user value should be removed")
-	assert.NotContains(t, result, "form-api-key", "excluded api_key value should be removed")
-	assert.Contains(t, result, "currency=btc", "non-excluded currency should survive")
+	assert.Equal(t, "api_key=&currency=btc&real_name=&user=", getFilteredURLVals(vals, items), "getFilteredURLVals should blank only the values of excluded and credential parameters")
 
 	t.Run("credential names", func(t *testing.T) {
 		t.Parallel()
@@ -346,8 +342,8 @@ func TestGetFilteredURLVals(t *testing.T) {
 		}
 		assert.Equal(t,
 			"AccessKeyId=&Signature=&SignatureMethod=HmacSHA256&SignatureVersion=2&api_key=&clientId=order-1&client_id=&client_secret=&sign=&tfa=&timestamp=1700000000000",
-			GetFilteredURLVals(vals, Exclusion{}),
-			"GetFilteredURLVals should blank credential names alone")
+			getFilteredURLVals(vals, Exclusion{}),
+			"getFilteredURLVals should blank only the values of credential parameters")
 	})
 }
 
@@ -482,6 +478,13 @@ func TestCheckResponsePayload(t *testing.T) {
  "memo": "{not json",
  "payload": "{\"b\":1, \"a\":2}",
  "tag": "[1"
+}`),
+		},
+		{
+			name: "JSON in a string with credentials already redacted is kept as sent",
+			in:   json.RawMessage(`{"settings":"{\"perm\":\"read_only\",\"passphrase\":\"redacted\"}"}`),
+			exp: []byte(`{
+ "settings": "{\"perm\":\"read_only\",\"passphrase\":\"redacted\"}"
 }`),
 		},
 		{
@@ -656,107 +659,104 @@ var testVal = []TestStructLevel0{
 	{},
 }
 
-func TestCheckJSON(t *testing.T) {
-	exclusionList, err := getExcludedItems()
-	require.NoError(t, err, "getExcludedItems must not error")
+func TestFilterJSONValue(t *testing.T) {
 	t.Parallel()
-	assert.NotNil(t, exclusionList, "getExcludedItems should not return nil")
 
-	data, err := json.Marshal(testVal)
-	require.NoError(t, err, "Marshal must not error")
-	require.NotNil(t, data, "Marshal must not return nil")
+	t.Run("excluded values are wiped and lists of objects are limited", func(t *testing.T) {
+		exclusionList, err := getExcludedItems()
+		require.NoError(t, err, "getExcludedItems must not error")
+		t.Parallel()
+		assert.NotNil(t, exclusionList, "getExcludedItems should not return nil")
 
-	var input any
-	err = json.Unmarshal(data, &input)
-	require.NoError(t, err, "Unmarshal must not error")
+		data, err := json.Marshal(testVal)
+		require.NoError(t, err, "Marshal must not error")
+		require.NotNil(t, data, "Marshal must not return nil")
 
-	vals, err := CheckJSON(input, &exclusionList, 4)
-	assert.NoError(t, err, "CheckJSON should not error")
+		var input any
+		err = json.Unmarshal(data, &input)
+		require.NoError(t, err, "Unmarshal must not error")
 
-	payload, err := json.Marshal(vals)
-	require.NoError(t, err, "Marshal must not error")
+		vals, err := filterJSONValue(input, &exclusionList, 4, false)
+		assert.NoError(t, err, "filterJSONValue should not error")
 
-	newStruct := []TestStructLevel0{}
-	err = json.Unmarshal(payload, &newStruct)
-	require.NoError(t, err, "Unmarshal must not error")
+		payload, err := json.Marshal(vals)
+		require.NoError(t, err, "Marshal must not error")
 
-	assert.Len(t, newStruct, 4)
-	assert.Empty(t, newStruct[0].StructVal.BadVal, "StructVal.BadVal should be wiped")
-	assert.Empty(t, newStruct[0].StructVal.BadVal2, "StructVal.BadVal2 should be wiped")
-	assert.Empty(t, newStruct[0].StructVal.OtherData.BadVal, "BadVal should be removed")
-	assert.Empty(t, newStruct[0].StructVal.OtherData.BadVal2, "BadVal2 should be removed")
-	assert.Len(t, newStruct[0].MixedSlice[0], 4)
-	assert.Len(t, newStruct[0].MixedSlice[1], 7)
+		newStruct := []TestStructLevel0{}
+		err = json.Unmarshal(payload, &newStruct)
+		require.NoError(t, err, "Unmarshal must not error")
+
+		assert.Len(t, newStruct, 4)
+		assert.Empty(t, newStruct[0].StructVal.BadVal, "StructVal.BadVal should be wiped")
+		assert.Empty(t, newStruct[0].StructVal.BadVal2, "StructVal.BadVal2 should be wiped")
+		assert.Empty(t, newStruct[0].StructVal.OtherData.BadVal, "BadVal should be removed")
+		assert.Empty(t, newStruct[0].StructVal.OtherData.BadVal2, "BadVal2 should be removed")
+		assert.Len(t, newStruct[0].MixedSlice[0], 4)
+		assert.Len(t, newStruct[0].MixedSlice[1], 7)
+	})
 
 	t.Run("JSON in strings held in a list", func(t *testing.T) {
 		t.Parallel()
-		got, err := CheckJSON([]any{`{"api_key":"placeholder-api-key"}`, `[{"sign":"placeholder-sign"}]`, "{plain", jsonNumber("1")}, new(Exclusion), 0)
-		require.NoError(t, err, "CheckJSON must not error")
-		assert.Equal(t, []any{`{"api_key":"redacted"}`, `[{"sign":"redacted"}]`, "{plain", jsonNumber("1")}, got, "CheckJSON should filter JSON held in strings in a list")
+		got, err := filterJSONValue([]any{`{"api_key":"placeholder-api-key"}`, `[{"sign":"placeholder-sign"}]`, "{plain", jsonNumber("1")}, new(Exclusion), 0, false)
+		require.NoError(t, err, "filterJSONValue must not error")
+		assert.Equal(t, []any{`{"api_key":"redacted"}`, `[{"sign":"redacted"}]`, "{plain", jsonNumber("1")}, got, "filterJSONValue should filter JSON held in strings in a list")
 	})
 
 	t.Run("JSON in strings held in lists within a list string", func(t *testing.T) {
 		t.Parallel()
-		got, err := CheckJSON([]any{`["{\"api_key\":\"placeholder-api-key\"}","plain"]`}, new(Exclusion), 0)
-		require.NoError(t, err, "CheckJSON must not error")
-		assert.Equal(t, []any{`["{\"api_key\":\"redacted\"}","plain"]`}, got, "CheckJSON should filter JSON held in strings at every depth")
-	})
-
-	t.Run("JSON in a string with credentials already redacted is kept as sent", func(t *testing.T) {
-		t.Parallel()
-		got, err := CheckJSON(map[string]any{"settings": `{"perm":"read_only","passphrase":"redacted"}`}, new(Exclusion), 0)
-		require.NoError(t, err, "CheckJSON must not error")
-		assert.Equal(t, map[string]any{"settings": `{"perm":"read_only","passphrase":"redacted"}`}, got, "CheckJSON should keep JSON held in a string as sent when no value changes")
+		got, err := filterJSONValue([]any{`["{\"api_key\":\"placeholder-api-key\"}","plain"]`}, new(Exclusion), 0, false)
+		require.NoError(t, err, "filterJSONValue must not error")
+		assert.Equal(t, []any{`["{\"api_key\":\"redacted\"}","plain"]`}, got, "filterJSONValue should filter JSON held in strings at every depth")
 	})
 
 	t.Run("JSON in a string repeating a member name is re-encoded", func(t *testing.T) {
 		t.Parallel()
 		items, err := getExcludedItems()
 		require.NoError(t, err, "getExcludedItems must not error")
-		got, err := CheckJSON(map[string]any{
+		got, err := filterJSONValue(map[string]any{
 			"note":     `{"memo":"{\"sign\":\"placeholder-sign\"}","memo":"plain"}`,
 			"original": `{"sign":"placeholder-sign","sign":"redacted","symbol":"BTC_USDT"}`,
-		}, &items, 0)
-		require.NoError(t, err, "CheckJSON must not error")
+		}, &items, 0, false)
+		require.NoError(t, err, "filterJSONValue must not error")
 		assert.Equal(t, map[string]any{
 			"note":     `{"memo":"plain"}`,
 			"original": `{"sign":"redacted","symbol":"BTC_USDT"}`,
-		}, got, "CheckJSON should re-encode JSON held in a string that repeats a member name")
+		}, got, "filterJSONValue should re-encode JSON held in a string that repeats a member name")
 	})
 
 	t.Run("numbers keep their digits", func(t *testing.T) {
 		t.Parallel()
 		decoded, _, err := decodeJSON([]byte(`{"apiKey":"placeholder-api-key","id":9007199254740993,"list":[9007199254740993,1.50],"order":"{\"id\":9007199254740993,\"sign\":\"placeholder-sign\"}","subscribeKey":12345}`))
 		require.NoError(t, err, "decodeJSON must not error")
-		got, err := CheckJSON(decoded, new(Exclusion), 0)
-		require.NoError(t, err, "CheckJSON must not error")
+		got, err := filterJSONValue(decoded, new(Exclusion), 0, false)
+		require.NoError(t, err, "filterJSONValue must not error")
 		assert.Equal(t, map[string]any{
 			"apiKey":       redactedValue,
 			"id":           jsonNumber("9007199254740993"),
 			"list":         []any{jsonNumber("9007199254740993"), jsonNumber("1.50")},
 			"order":        `{"id":9007199254740993,"sign":"redacted"}`,
 			"subscribeKey": jsonNumber("0"),
-		}, got, "CheckJSON should keep the digits of each number")
+		}, got, "filterJSONValue should keep the digits of each number")
 	})
 
 	t.Run("session secret in JSON held in a string", func(t *testing.T) {
 		t.Parallel()
-		got, err := CheckJSON(map[string]any{"data": `{"expires":900,"token":"placeholder-token"}`}, &Exclusion{sessionSecrets: []string{"token"}}, 0)
-		require.NoError(t, err, "CheckJSON must not error")
-		assert.Equal(t, map[string]any{"data": `{"expires":900,"token":"redacted"}`}, got, "CheckJSON should redact a session secret in JSON held in a string")
+		got, err := filterJSONValue(map[string]any{"data": `{"expires":900,"token":"placeholder-token"}`}, &Exclusion{sessionSecrets: []string{"token"}}, 0, false)
+		require.NoError(t, err, "filterJSONValue must not error")
+		assert.Equal(t, map[string]any{"data": `{"expires":900,"token":"redacted"}`}, got, "filterJSONValue should redact a session secret in JSON held in a string")
 	})
 
 	t.Run("objects under excluded names read null", func(t *testing.T) {
 		t.Parallel()
-		got, err := CheckJSON(map[string]any{
+		got, err := filterJSONValue(map[string]any{
 			"account_number": map[string]any{"branch": "north", "number": "placeholder-account"},
 			"apiSecret":      map[string]any{"value": "placeholder-secret"},
 			"client_id":      map[string]any{"value": "placeholder-client-id"},
 			"order":          map[string]any{"id": "1234", "secret": "placeholder-secret"},
 			"token":          map[string]any{"value": "placeholder-token"},
 			"user":           map[string]any{"id": "placeholder-user"},
-		}, &Exclusion{Variables: []string{"account_number", "user"}, sessionSecrets: []string{"token"}}, 0)
-		require.NoError(t, err, "CheckJSON must not error")
+		}, &Exclusion{Variables: []string{"account_number", "user"}, sessionSecrets: []string{"token"}}, 0, false)
+		require.NoError(t, err, "filterJSONValue must not error")
 		assert.Equal(t, map[string]any{
 			"account_number": nil,
 			"apiSecret":      nil,
@@ -764,34 +764,34 @@ func TestCheckJSON(t *testing.T) {
 			"order":          map[string]any{"id": "1234", "secret": redactedValue},
 			"token":          nil,
 			"user":           nil,
-		}, got, "CheckJSON should null objects under excluded names and filter other objects")
+		}, got, "filterJSONValue should null objects under excluded names and filter other objects")
 	})
 
 	t.Run("numbers within objects are returned as jsonNumber", func(t *testing.T) {
 		t.Parallel()
-		got, err := CheckJSON([]any{1.5, map[string]any{"price": 1.5}}, new(Exclusion), 0)
-		require.NoError(t, err, "CheckJSON must not error")
-		assert.Equal(t, []any{1.5, map[string]any{"price": jsonNumber("1.5")}}, got, "CheckJSON should return numbers within objects as jsonNumber")
+		got, err := filterJSONValue([]any{1.5, map[string]any{"price": 1.5}}, new(Exclusion), 0, false)
+		require.NoError(t, err, "filterJSONValue must not error")
+		assert.Equal(t, []any{1.5, map[string]any{"price": jsonNumber("1.5")}}, got, "filterJSONValue should return numbers within objects as jsonNumber")
 	})
 
 	t.Run("number beyond the float64 range", func(t *testing.T) {
 		t.Parallel()
-		_, err := CheckJSON(map[string]any{"amount": jsonNumber("1e400")}, new(Exclusion), 0)
-		require.Error(t, err, "CheckJSON must error for a number beyond the float64 range")
+		_, err := filterJSONValue(map[string]any{"amount": jsonNumber("1e400")}, new(Exclusion), 0, false)
+		require.Error(t, err, "filterJSONValue must error for a number beyond the float64 range")
 	})
 
 	t.Run("lists held in a list count towards the slice limit", func(t *testing.T) {
 		t.Parallel()
-		got, err := CheckJSON(map[string]any{"bids": []any{[]any{"31.25", "2"}, []any{"31.00", "3"}}}, new(Exclusion), 1)
-		require.NoError(t, err, "CheckJSON must not error")
-		assert.Equal(t, map[string]any{"bids": []any{[]any{"31.25", "2"}}}, got, "CheckJSON should keep only as many lists held in a list as the slice limit")
+		got, err := filterJSONValue(map[string]any{"bids": []any{[]any{"31.25", "2"}, []any{"31.00", "3"}}}, new(Exclusion), 1, false)
+		require.NoError(t, err, "filterJSONValue must not error")
+		assert.Equal(t, map[string]any{"bids": []any{[]any{"31.25", "2"}}}, got, "filterJSONValue should keep only as many lists held in a list as the slice limit")
 	})
 
 	t.Run("objects in a list within an object count towards the slice limit", func(t *testing.T) {
 		t.Parallel()
-		got, err := CheckJSON(map[string]any{"result": map[string]any{"list": []any{map[string]any{"fee": "1"}, map[string]any{"fee": "2"}}}}, new(Exclusion), 1)
-		require.NoError(t, err, "CheckJSON must not error")
-		assert.Equal(t, map[string]any{"result": map[string]any{"list": []any{map[string]any{"fee": "1"}}}}, got, "CheckJSON should keep only as many objects in a list within an object as the slice limit")
+		got, err := filterJSONValue(map[string]any{"result": map[string]any{"list": []any{map[string]any{"fee": "1"}, map[string]any{"fee": "2"}}}}, new(Exclusion), 1, false)
+		require.NoError(t, err, "filterJSONValue must not error")
+		assert.Equal(t, map[string]any{"result": map[string]any{"list": []any{map[string]any{"fee": "1"}}}}, got, "filterJSONValue should keep only as many objects in a list within an object as the slice limit")
 	})
 
 	t.Run("a slice limit above the default applies within an object", func(t *testing.T) {
@@ -803,27 +803,24 @@ func TestCheckJSON(t *testing.T) {
 			}
 			return list
 		}
-		got, err := CheckJSON(map[string]any{"result": map[string]any{"list": tickers("BTCUSDT", "ETHUSDT", "XRPUSDT", "SOLUSDT", "DOGEUSDT", "ADAUSDT", "LTCUSDT")}}, new(Exclusion), defaultDataSliceLimit+1)
-		require.NoError(t, err, "CheckJSON must not error")
-		assert.Equal(t, map[string]any{"result": map[string]any{"list": tickers("BTCUSDT", "ETHUSDT", "XRPUSDT", "SOLUSDT", "DOGEUSDT", "ADAUSDT")}}, got, "CheckJSON should keep as many objects in a list within an object as a slice limit above the default")
+		got, err := filterJSONValue(map[string]any{"result": map[string]any{"list": tickers("BTCUSDT", "ETHUSDT", "XRPUSDT", "SOLUSDT", "DOGEUSDT", "ADAUSDT", "LTCUSDT")}}, new(Exclusion), defaultDataSliceLimit+1, false)
+		require.NoError(t, err, "filterJSONValue must not error")
+		assert.Equal(t, map[string]any{"result": map[string]any{"list": tickers("BTCUSDT", "ETHUSDT", "XRPUSDT", "SOLUSDT", "DOGEUSDT", "ADAUSDT")}}, got, "filterJSONValue should keep as many objects in a list within an object as a slice limit above the default")
 	})
 
 	t.Run("strings and numbers in a list count towards the slice limit", func(t *testing.T) {
 		t.Parallel()
-		got, err := CheckJSON(map[string]any{
+		got, err := filterJSONValue(map[string]any{
 			"book":   []any{"snapshot", "full", map[string]any{"seq": 10}, map[string]any{"seq": 11}},
 			"levels": []any{72, 73, map[string]any{"seq": 10}, map[string]any{"seq": 11}},
-		}, new(Exclusion), 2)
-		require.NoError(t, err, "CheckJSON must not error")
+		}, new(Exclusion), 2, false)
+		require.NoError(t, err, "filterJSONValue must not error")
 		assert.Equal(t, map[string]any{
 			"book":   []any{"snapshot", "full", map[string]any{"seq": jsonNumber("10")}},
 			"levels": []any{jsonNumber("72"), jsonNumber("73"), map[string]any{"seq": jsonNumber("10")}},
-		}, got, "CheckJSON should count strings and numbers towards the slice limit, stopping after the next object")
+		}, got, "filterJSONValue should count strings and numbers towards the slice limit, stopping after the next object")
 	})
-}
 
-func TestFilterJSONValue(t *testing.T) {
-	t.Parallel()
 	const asSent = `{"perm":"read_only","passphrase":"redacted"}`
 	const oneForm = `{"passphrase":"redacted","perm":"read_only"}`
 	for _, tc := range []struct {
@@ -1952,7 +1949,7 @@ func TestIsExcluded(t *testing.T) {
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			assert.Equalf(t, tc.hasExcluded, IsExcluded(tc.key, tc.excluded), "IsExcluded should return %v for key %q", tc.hasExcluded, tc.key)
+			assert.Equalf(t, tc.hasExcluded, isExcluded(tc.key, tc.excluded), "isExcluded should return %v for key %q", tc.hasExcluded, tc.key)
 		})
 	}
 }
