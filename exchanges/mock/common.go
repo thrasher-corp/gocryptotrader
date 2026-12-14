@@ -16,8 +16,8 @@ var (
 	errJSONMapPayloadMustBeArray  = errors.New("json map payload must be an array")
 )
 
-// MatchURLVals matches url.Value query strings, comparing only the presence of
-// credential names, whose values recordings filter, and of nonces and timestamps
+// MatchURLVals matches url.Values query strings, comparing only the presence of credential names, whose values
+// recordings filter, and of parameters named exactly nonce, tonce or timestamp
 func MatchURLVals(v1, v2 url.Values) bool {
 	if len(v1) != len(v2) {
 		return false

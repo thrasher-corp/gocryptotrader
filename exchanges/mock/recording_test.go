@@ -83,6 +83,12 @@ func TestGetFilteredHeader(t *testing.T) {
 		assert.Equal(t, []string{""}, filtered.Values("X-Account-Label"), "a header in the exclusion list should be blanked")
 	})
 
+	t.Run("credential header sent more than once", func(t *testing.T) {
+		t.Parallel()
+		resp := &http.Response{Request: &http.Request{Header: http.Header{"Key": {"placeholder-key-1", "placeholder-key-2"}}}}
+		assert.Equal(t, []string{""}, GetFilteredHeader(resp, Exclusion{}).Values("Key"), "a credential header sent more than once should be stored as one blank value")
+	})
+
 	t.Run("request without headers", func(t *testing.T) {
 		t.Parallel()
 		assert.Empty(t, GetFilteredHeader(&http.Response{Request: &http.Request{}}, Exclusion{}), "GetFilteredHeader should return no headers")
@@ -344,6 +350,12 @@ func TestGetFilteredURLVals(t *testing.T) {
 			"AccessKeyId=&Signature=&SignatureMethod=HmacSHA256&SignatureVersion=2&api_key=&clientId=order-1&client_id=&client_secret=&sign=&tfa=&timestamp=1700000000000",
 			getFilteredURLVals(vals, Exclusion{}),
 			"getFilteredURLVals should blank only the values of credential parameters")
+	})
+
+	t.Run("names sent more than once", func(t *testing.T) {
+		t.Parallel()
+		vals := url.Values{"currency": {"btc", "eth"}, "sign": {"placeholder-sign-1", "placeholder-sign-2"}, "user": {"first", "second"}}
+		assert.Equal(t, "currency=btc&currency=eth&sign=&user=", getFilteredURLVals(vals, Exclusion{Variables: []string{"user"}}), "getFilteredURLVals should store one blank value for a filtered name sent more than once")
 	})
 }
 
@@ -980,6 +992,86 @@ func TestHTTPRecord(t *testing.T) {
 		require.Contains(t, finalMock.Routes, path)
 		assert.Len(t, finalMock.Routes[path][method], expected)
 	}
+
+	t.Run("recording that loads the exclusion list filters with it", func(t *testing.T) {
+		// Serial, so that no other test loads the list between a reset and the recording after it
+		m.Lock()
+		saved, wasSet := excludedList, set
+		m.Unlock()
+		initial, err := os.ReadFile(filePath)
+		require.NoError(t, err, "the recording must be readable")
+		t.Cleanup(func() {
+			m.Lock()
+			excludedList, set = saved, wasSet
+			m.Unlock()
+			assert.NoError(t, os.WriteFile(filePath, initial, 0o644), "the recording should be restored")
+		})
+
+		const query, wantQuery = "?currency=btc&real_name=sample&login=sample", "currency=btc&login=&real_name="
+		payload := []byte(`[{"currency":"btc","name":"sample","user":"sample","login":"sample"}]`)
+		// A bare GET with an array reply comes first, and a JSON POST before the form one, as in the recordings below
+		for _, tc := range []struct {
+			name, method, query, body, wantQuery, wantBody string
+			form, otherRoute                               bool
+		}{
+			{name: "GET without a query", method: http.MethodGet},
+			{name: "GET with a query", method: http.MethodGet, query: query, wantQuery: wantQuery},
+			{name: "POST with a JSON body", method: http.MethodPost, body: `[{"side":"buy","user":"sample"}]`, wantBody: `[{"side":"buy","user":"sample"}]`},
+			{name: "POST with a JSON object body", method: http.MethodPost, body: `{"side":"buy","user":"sample"}`, wantBody: `{"side":"buy","user":"sample"}`},
+			{name: "POST with a query and a JSON object body", method: http.MethodPost, query: query, body: `{"side":"buy","user":"sample"}`, wantQuery: wantQuery, wantBody: `{"side":"buy","user":"sample"}`},
+			{name: "POST with a query and a form body", method: http.MethodPost, query: query, body: "side=buy&user=sample&login=sample", form: true, wantQuery: wantQuery, wantBody: "login=&side=buy&user="},
+			{name: "GET with a query into a recording with another route", method: http.MethodGet, query: query, wantQuery: wantQuery, otherRoute: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				// Keyed first, so that nothing an unkeyed recording leaves behind can hide an unfiltered header
+				for _, credentialHeader := range []bool{true, false} {
+					name := "without a credential header"
+					if credentialHeader {
+						name = "with a credential header"
+					}
+					t.Run(name, func(t *testing.T) {
+						recording := `{"routes": null}`
+						if tc.otherRoute {
+							recording = `{"routes": {"/test/other": {"GET": [{"data": []}]}}}`
+						}
+						require.NoError(t, os.WriteFile(filePath, []byte(recording), 0o644), "the recording must be written")
+						var body []byte
+						if tc.body != "" {
+							body = []byte(tc.body)
+						}
+						resp := makeResponse(t, tc.method, "/test/first"+tc.query, body)
+						if credentialHeader {
+							if resp.Request.Header == nil {
+								resp.Request.Header = http.Header{}
+							}
+							resp.Request.Header.Set("Key", "sample")
+						}
+						if tc.form {
+							resp.Request.Header.Set(contentType, applicationURLEncoded)
+						}
+						t.Cleanup(func() { assert.NoError(t, resp.Body.Close(), "closing the response should succeed") })
+						m.Lock()
+						excludedList, set = Exclusion{}, false
+						m.Unlock()
+						require.NoError(t, HTTPRecord(resp, service, payload, 4), "recording with the list unloaded must succeed")
+
+						raw, err := os.ReadFile(filePath)
+						require.NoError(t, err, "the recording must be readable")
+						var recorded VCRMock
+						require.NoError(t, json.Unmarshal(raw, &recorded), "the recording must decode")
+						entries := recorded.Routes["/test/first"][tc.method]
+						require.Len(t, entries, 1, "the recording must have one entry")
+						assert.Equal(t, tc.wantQuery, entries[0].QueryString, "the query should blank only excluded values")
+						assert.Equal(t, tc.wantBody, entries[0].BodyParams, "the body should be filtered as its content type requires")
+						if credentialHeader {
+							assert.Equal(t, []string{""}, entries[0].Headers["Key"], "the credential header should be blanked")
+						}
+						assert.JSONEq(t, `[{"currency":"btc","name":"","user":"","login":""}]`, string(entries[0].Data), "the response should blank only excluded fields")
+					})
+				}
+			})
+		}
+	})
 
 	// Base GET entry for route initialisation coverage.
 	err = callRecord(t, http.MethodGet, "https://api.abc.com/test/base", nil)
