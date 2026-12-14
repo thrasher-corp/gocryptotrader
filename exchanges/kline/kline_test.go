@@ -1473,6 +1473,31 @@ func TestConvertToNewInterval(t *testing.T) {
 		assert.Equal(t, []Candle{{Time: start, Open: -5, High: -5, Low: -5, Close: -5}}, got.Candles, "ConvertToNewInterval should keep an untraded period's negative price")
 	})
 
+	for _, tc := range []struct {
+		name    string
+		minutes []int
+	}{
+		{name: "duplicate masking a missing minute", minutes: []int{0, 1, 1, 3, 4}},
+		{name: "minutes out of order", minutes: []int{0, 2, 1, 3, 4}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			src := Item{Interval: OneMin}
+			for _, minute := range tc.minutes {
+				src.Candles = append(src.Candles, Candle{Time: time.Date(2025, 1, 1, 0, minute, 0, 0, time.UTC)})
+			}
+			_, err := src.ConvertToNewInterval(FiveMin)
+			assert.ErrorIs(t, err, errCandleDataNotPadded, "source candles should be consecutive")
+		})
+	}
+
+	t.Run("item without candles", func(t *testing.T) {
+		t.Parallel()
+		src := &Item{Exchange: "test", Pair: currency.NewBTCUSDT(), Asset: asset.Spot, Interval: OneDay}
+		_, err := src.ConvertToNewInterval(OneWeek)
+		assert.ErrorIs(t, err, ErrInsufficientCandleData, "ConvertToNewInterval should reject an item with no candles")
+	})
+
 	t.Run("calendar periods from shorter candles", func(t *testing.T) {
 		t.Parallel()
 		tenHours := time.FixedZone("UTC+10", 10*60*60)
@@ -1624,6 +1649,18 @@ func TestConvertToNewInterval(t *testing.T) {
 			{name: "half-yearly into years", source: SixMonth, count: 2, interval: OneYear, want: []Candle{
 				{Time: time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC), Open: 1, High: 3, Low: 0, Close: 2.5, Volume: 3},
 			}},
+			{name: "monthly for one quarter", source: OneMonth, count: 3, interval: ThreeMonth, want: quarters[:1]},
+			{name: "monthly to a February into years", source: OneMonth, count: 14, interval: OneYear, want: []Candle{
+				{Time: time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC), Open: 1, High: 13, Low: 0, Close: 12.5, Volume: 78},
+			}},
+			{name: "six years of monthly candles into years", source: OneMonth, count: 72, interval: OneYear, want: []Candle{
+				{Time: time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC), Open: 1, High: 13, Low: 0, Close: 12.5, Volume: 78},
+				{Time: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), Open: 13, High: 25, Low: 12, Close: 24.5, Volume: 222},
+				{Time: time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC), Open: 25, High: 37, Low: 24, Close: 36.5, Volume: 366},
+				{Time: time.Date(2028, 1, 1, 0, 0, 0, 0, time.UTC), Open: 37, High: 49, Low: 36, Close: 48.5, Volume: 510},
+				{Time: time.Date(2029, 1, 1, 0, 0, 0, 0, time.UTC), Open: 49, High: 61, Low: 48, Close: 60.5, Volume: 654},
+				{Time: time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC), Open: 61, High: 73, Low: 60, Close: 72.5, Volume: 798},
+			}},
 			{name: "monthly into quarters", source: OneMonth, count: 12, interval: ThreeMonth, want: quarters},
 			{name: "monthly into quarters without the incomplete last", source: OneMonth, count: 11, interval: ThreeMonth, want: quarters[:3]},
 			{name: "monthly into half years", source: OneMonth, count: 12, interval: SixMonth, want: []Candle{
@@ -1654,6 +1691,31 @@ func TestConvertToNewInterval(t *testing.T) {
 	})
 }
 
+func TestTilesInterval(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name           string
+		source, target Interval
+		want           bool
+	}{
+		{name: "zero into fixed", source: 0, target: OneHour, want: false},
+		{name: "raw into fixed", source: Raw, target: OneHour, want: false},
+		{name: "fixed into fixed divisor", source: OneMin, target: FiveMin, want: true},
+		{name: "fixed into fixed non-divisor", source: ThreeMin, target: FiveMin, want: false},
+		{name: "fixed into custom two-minute span", source: OneMin, target: 2 * OneMin, want: true},
+		{name: "fixed into custom two-month span", source: OneDay, target: 2 * OneMonth, want: true},
+		{name: "month into custom two-month span", source: OneMonth, target: 2 * OneMonth, want: false},
+		{name: "half year into custom twelve-month span", source: SixMonth, target: 2 * SixMonth, want: false},
+		{name: "three days into calendar month", source: ThreeDay, target: OneMonth, want: false},
+		{name: "calendar month into calendar year", source: OneMonth, target: OneYear, want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.want, tilesInterval(tc.source, tc.target), "tilesInterval should report whether source candles tile target")
+		})
+	}
+}
+
 func TestTilesCalendarInterval(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1678,6 +1740,55 @@ func TestTilesCalendarInterval(t *testing.T) {
 		t.Run(tc.source.Word()+" into "+tc.target.Word(), func(t *testing.T) {
 			t.Parallel()
 			assert.Equal(t, tc.want, tilesCalendarInterval(tc.source, tc.target), "tilesCalendarInterval should report whether the source fits whole in each period")
+		})
+	}
+}
+
+func TestMergePeriodCandles(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, 11, 5, 0, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name  string
+		group []Candle
+		want  Candle
+	}{
+		{
+			name: "highest high and lowest low on later candles",
+			group: []Candle{
+				{Open: 10, High: 12, Low: 9, Close: 11, Volume: 1},
+				{Open: 11, High: 15, Low: 10, Close: 14, Volume: 2},
+				{Open: 14, High: 14, Low: 7, Close: 8, Volume: 3},
+			},
+			want: Candle{Time: start, Open: 10, High: 15, Low: 7, Close: 8, Volume: 6},
+		},
+		{
+			name: "one candle setting a new high and a zero low",
+			group: []Candle{
+				{Open: 10, High: 12, Low: 9, Close: 11, Volume: 1},
+				{Open: 11, High: 15, Low: 0, Close: 5, Volume: 2},
+			},
+			want: Candle{Time: start, Open: 10, High: 15, Low: 0, Close: 5, Volume: 3},
+		},
+		{
+			name: "low falling without trades",
+			group: []Candle{
+				{Open: 10, High: 12, Low: 9, Close: 11},
+				{Open: 11, High: 11, Low: 6, Close: 7},
+			},
+			want: Candle{Time: start, Open: 10, High: 12, Low: 6, Close: 7},
+		},
+		{
+			name: "moving untraded candle before a fractional trade",
+			group: []Candle{
+				{Open: 10, High: 20, Low: 5, Close: 15},
+				{Open: 12, High: 14, Low: 11, Close: 13, Volume: 0.25},
+			},
+			want: Candle{Time: start, Open: 12, High: 14, Low: 11, Close: 13, Volume: 0.25},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.want, mergePeriodCandles(start, tc.group), "mergePeriodCandles should combine the period candles")
 		})
 	}
 }
@@ -1929,12 +2040,17 @@ func TestDeployExchangeIntervals(t *testing.T) {
 	}{
 		{name: "months from days rather than three or fifteen days", supported: []Interval{OneDay, ThreeDay, FifteenDay}, required: OneMonth, want: OneDay},
 		{name: "months from days rather than two days", supported: []Interval{OneDay, TwoDay}, required: OneMonth, want: OneDay},
+		{name: "months from four-hour candles", supported: []Interval{OneHour, FourHour}, required: OneMonth, want: FourHour},
 		{name: "half years from days rather than fifteen days", supported: []Interval{OneDay, FifteenDay}, required: SixMonth, want: OneDay},
 		{name: "years from days rather than five days", supported: []Interval{OneDay, FiveDay}, required: OneYear, want: OneDay},
-		{name: "years from months", supported: []Interval{OneDay, OneMonth}, required: OneYear, want: OneMonth},
-		{name: "years from half years excluding nine months", supported: []Interval{ThreeMonth, SixMonth, NineMonth}, required: OneYear, want: SixMonth},
+		{name: "zero interval", supported: []Interval{0}, required: OneHour, wantErr: ErrCannotConstructInterval},
+		{name: "zero alongside minutes", supported: []Interval{0, OneMin}, required: FiveMin, want: OneMin},
+		{name: "years from days rather than calendar intervals", supported: []Interval{OneDay, OneMonth, ThreeMonth, SixMonth}, required: OneYear, want: OneDay},
+		{name: "years from calendar intervals alone", supported: []Interval{OneMonth, ThreeMonth, SixMonth, NineMonth}, required: OneYear, wantErr: ErrCannotConstructInterval},
 		{name: "quarters from months", supported: []Interval{OneDay, ThreeDay, FifteenDay, OneMonth}, required: ThreeMonth, want: OneMonth},
 		{name: "fixed spans from the longest divisor", supported: []Interval{OneDay, ThreeDay, FifteenDay}, required: 3 * FifteenDay, want: FifteenDay},
+		{name: "custom two-month span from days rather than months", supported: []Interval{OneDay, OneMonth}, required: 2 * OneMonth, want: OneDay},
+		{name: "custom two-minute span from minutes", supported: []Interval{OneMin}, required: 2 * OneMin, want: OneMin},
 		{name: "months from three days alone", supported: []Interval{ThreeDay}, required: OneMonth, wantErr: ErrCannotConstructInterval},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

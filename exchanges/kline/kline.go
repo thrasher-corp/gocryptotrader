@@ -164,7 +164,7 @@ func tilesInterval(source, target Interval) bool {
 	if target.IsCalendar() {
 		return tilesCalendarInterval(source, target)
 	}
-	return source > 0 && target%source == 0
+	return source > 0 && !source.IsCalendar() && target%source == 0
 }
 
 // tilesCalendarInterval reports whether every period of a calendar target holds whole source candles, as whole days and
@@ -586,19 +586,11 @@ func (k *Item) ConvertToNewInterval(newInterval Interval) (*Item, error) {
 		return nil, fmt.Errorf("%w to %v no candle data", ErrInsufficientCandleData, newInterval)
 	}
 
-	start := k.Candles[0].Time
-	end := nextIntervalStart(k.Candles[len(k.Candles)-1].Time, k.Interval)
-	expected, err := intervalCountAsInt(start, end, k.Interval)
-	if err != nil {
-		return nil, err
-	}
-	if expected != len(k.Candles) {
-		return nil, fmt.Errorf("%w expected candles %d but have only %d when converting from %s to %s interval",
-			errCandleDataNotPadded,
-			expected,
-			len(k.Candles),
-			k.Interval,
-			newInterval)
+	for i := 1; i < len(k.Candles); i++ {
+		expected := nextIntervalStart(k.Candles[i-1].Time, k.Interval)
+		if !k.Candles[i].Time.Equal(expected) {
+			return nil, fmt.Errorf("%w at index %d: expected %s, got %s", errCandleDataNotPadded, i, expected, k.Candles[i].Time)
+		}
 	}
 
 	var candles []Candle
@@ -944,11 +936,12 @@ func (e *ExchangeIntervals) Construct(required Interval) (Interval, error) {
 		return required, nil
 	}
 
-	for x := len(e.aligned) - 1; x > -1; x-- {
-		if e.aligned[x].Interval < required && tilesInterval(e.aligned[x].Interval, required) {
-			// Indirectly supported by exchange. Can generate required candle
-			// from this lower time frame supported candle.
-			return e.aligned[x].Interval, nil
+	// Keep exchange requests on exact duration divisors. Gate advertises
+	// six-month candles but its REST API rejects that interval.
+	for i := len(e.aligned) - 1; i >= 0; i-- {
+		source := e.aligned[i].Interval
+		if source > 0 && source < required && required%source == 0 && tilesInterval(source, required) {
+			return source, nil
 		}
 	}
 	return 0, ErrCannotConstructInterval
