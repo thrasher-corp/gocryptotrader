@@ -80,6 +80,34 @@ func BenchmarkDecimalPercentageDifference(b *testing.B) {
 	}
 }
 
+func TestPercentageChangeDecimal(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name     string
+		x        string
+		y        string
+		expected string
+	}{
+		{name: "increase", x: "100", y: "110", expected: "10"},
+		{name: "decrease", x: "110", y: "99", expected: "-10"},
+		{name: "drawdown", x: "200", y: "50", expected: "-75"},
+		{name: "no change", x: "42.5", y: "42.5", expected: "0"},
+		{name: "change to zero", x: "100", y: "0", expected: "-100"},
+		{name: "negative reference", x: "-50", y: "-25", expected: "-50"},
+		{name: "zero reference", x: "0", y: "5", expected: "0"},
+	}
+	for i := range tests {
+		t.Run(tests[i].name, func(t *testing.T) {
+			t.Parallel()
+			result := PercentageChangeDecimal(
+				decimal.MustFromString(tests[i].x),
+				decimal.MustFromString(tests[i].y))
+			assert.Equal(t, tests[i].expected, result.String(),
+				"PercentageChangeDecimal should return the change from x to y as a percentage of x")
+		})
+	}
+}
+
 func TestSignedPercentageDifferenceDecimal(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
