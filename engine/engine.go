@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/thrasher-corp/gocryptotrader/common"
-	"github.com/thrasher-corp/gocryptotrader/common/cache"
 	"github.com/thrasher-corp/gocryptotrader/config"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/database"
@@ -199,7 +198,7 @@ func validateSettings(b *Engine, s *Settings, flagSet FlagSet) {
 
 	if flagSet["withdrawcachesize"] {
 		withdraw.CacheSize = b.Settings.WithdrawCacheSize
-		withdraw.Cache = cache.New(withdraw.CacheSize)
+		withdraw.Cache.SetCapacity(withdraw.CacheSize)
 	}
 
 	if b.Settings.EnableEventManager && b.Settings.EventManagerDelay <= 0 {
@@ -784,6 +783,13 @@ func (bot *Engine) UnloadExchange(exchName string) error {
 		return err
 	}
 
+	if bot.WebsocketRoutineManager != nil {
+		err = bot.WebsocketRoutineManager.unregisterExchange(exchName)
+		if err != nil {
+			return err
+		}
+	}
+
 	exchCfg.SetEnabled(false)
 	return nil
 }
@@ -897,7 +903,16 @@ func (bot *Engine) LoadExchange(name string) error {
 		}
 	}
 
-	return exchange.Bootstrap(ctx, exch)
+	if err := exchange.Bootstrap(ctx, exch); err != nil {
+		return err
+	}
+
+	if bot.WebsocketRoutineManager != nil {
+		if err := bot.WebsocketRoutineManager.registerExchange(ctx, exch); err != nil {
+			gctlog.Errorf(gctlog.ExchangeSys, "%s unable to start websocket after runtime load: %v", exch.GetName(), err)
+		}
+	}
+	return nil
 }
 
 func validateAPICredentials(ctx context.Context, exchangeName string, enabledAssets asset.Items, validate func(context.Context, asset.Item) error) error {
