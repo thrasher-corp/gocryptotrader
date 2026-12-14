@@ -1216,6 +1216,23 @@ func TestExchangeSetEnabled(t *testing.T) {
 	assert.Equal(t, []string{"exchange0"}, cfg.GetDisabledExchanges(), "SetEnabled should disable the exchange config")
 }
 
+func TestExchangeSyncWebsocketEnabled(t *testing.T) {
+	// Run serially so only SyncWebsocketEnabled can hold the config lock during the callback.
+	cfg := Exchange{Features: &FeaturesConfig{Enabled: FeaturesEnabledConfig{FillsFeed: true}}}
+	cfg.SyncWebsocketEnabled(func() bool {
+		acquired := m.TryLock()
+		if acquired {
+			m.Unlock()
+		}
+		assert.False(t, acquired, "the manager's flag should be read with the config lock held")
+		return true
+	})
+	assert.True(t, cfg.Features.Enabled.Websocket, "the config should reflect an enabled manager")
+	cfg.SyncWebsocketEnabled(func() bool { return false })
+	assert.False(t, cfg.Features.Enabled.Websocket, "the config should reflect a disabled manager")
+	assert.True(t, cfg.Features.Enabled.FillsFeed, "syncing the websocket should preserve other features")
+}
+
 func TestGetForexProviders(t *testing.T) {
 	t.Parallel()
 	fxr := "Fixer"
