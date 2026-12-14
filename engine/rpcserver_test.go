@@ -46,13 +46,16 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/margin"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/orderbook"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/protocol"
 	gctrequest "github.com/thrasher-corp/gocryptotrader/exchanges/request"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/ticker"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/trade"
 	"github.com/thrasher-corp/gocryptotrader/gctrpc"
 	"github.com/thrasher-corp/gocryptotrader/gctrpc/grpcserver"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
 	"github.com/thrasher-corp/gocryptotrader/internal/testing/network"
+	mockws "github.com/thrasher-corp/gocryptotrader/internal/testing/websocket"
 	"github.com/thrasher-corp/gocryptotrader/portfolio/banking"
 	"github.com/thrasher-corp/gocryptotrader/portfolio/withdraw"
 	"github.com/thrasher-corp/gocryptotrader/types/decimal"
@@ -6502,7 +6505,7 @@ func newWebsocketTestServer(t *testing.T, withWebsocket bool) (s *RPCServer, exc
 	if withWebsocket {
 		b.Websocket = websocket.NewManager()
 	}
-	cfg := &config.Config{Exchanges: []config.Exchange{{Name: b.Name}}}
+	cfg := &config.Config{Exchanges: []config.Exchange{{Name: b.Name, Features: &config.FeaturesConfig{}}}}
 	return &RPCServer{Engine: &Engine{Config: cfg, ExchangeManager: em}}, b.Name
 }
 
@@ -6511,6 +6514,100 @@ func TestWebsocketSetEnabled(t *testing.T) {
 	s, name := newWebsocketTestServer(t, false)
 	_, err := s.WebsocketSetEnabled(t.Context(), &gctrpc.WebsocketSetEnabledRequest{Exchange: name, Enable: true})
 	assert.ErrorIs(t, err, common.ErrFunctionNotSupported, "WebsocketSetEnabled should return the exchange's websocket error")
+
+	t.Run("repeated disables correct a stale flag during config saves", func(t *testing.T) {
+		t.Parallel()
+		s, name := newWebsocketTestServer(t, true)
+		cfg, err := s.Config.GetExchangeConfig(name)
+		require.NoError(t, err, "exchange configuration must exist")
+		cfg.Features.Enabled.Websocket = true
+		var wg sync.WaitGroup
+		for range 8 {
+			wg.Go(func() {
+				resp, err := s.WebsocketSetEnabled(t.Context(), &gctrpc.WebsocketSetEnabledRequest{Exchange: name})
+				assert.ErrorIs(t, err, websocket.ErrAlreadyDisabled, "the RPC should preserve the manager's error")
+				assert.Nil(t, resp, "a refused disable should have no success response")
+			})
+			wg.Go(func() {
+				assert.NoError(t, s.Config.Save(func() (io.Writer, error) { return io.Discard, nil }), "concurrent config saves should succeed")
+			})
+		}
+		done := make(chan struct{})
+		go func() {
+			wg.Wait()
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			require.FailNow(t, "concurrent websocket disables and config saves must finish within five seconds")
+		}
+		assert.False(t, cfg.Features.Enabled.Websocket, "the saved flag should reflect the manager's final state")
+	})
+
+	for _, tc := range []struct {
+		name             string
+		connectErr       error
+		subscribeErr     error
+		wantConnected    bool
+		wantResponseData string
+	}{
+		{name: "connected websocket stays enabled after a refused subscription", subscribeErr: errExpectedTestError, wantConnected: true},
+		{name: "websocket stays enabled for the connection monitor after a refused connection", connectErr: errExpectedTestError},
+		{name: "websocket is saved as enabled after an accepted subscription", wantConnected: true, wantResponseData: "websocket enabled"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s, name := newWebsocketTestServer(t, true)
+			ex, err := s.GetExchangeByName(name)
+			require.NoError(t, err, "exchange must be registered")
+			w, err := ex.GetWebsocket()
+			require.NoError(t, err, "websocket manager must exist")
+			cfg, err := s.Config.GetExchangeConfig(name)
+			require.NoError(t, err, "exchange configuration must exist")
+			cfg.WebsocketTrafficTimeout = time.Hour
+			require.NoError(t, w.Setup(&websocket.ManagerSetup{ExchangeConfig: cfg, Features: &protocol.Features{}, UseMultiConnectionManagement: true}), "managed websocket must initialise")
+			server, dialer := mockws.NewTestServer(t, mockws.CurryWsMockUpgrader(t, mockws.EchoHandler))
+			require.NoError(t, w.SetupNewConnection(&websocket.ConnectionSetup{
+				URL: "ws" + strings.TrimPrefix(server.URL, "http"),
+				Connector: func(ctx context.Context, conn websocket.Connection) error {
+					if tc.connectErr != nil {
+						return tc.connectErr
+					}
+					return conn.Dial(ctx, dialer, nil, nil)
+				},
+				GenerateSubscriptions: func(context.Context) (subscription.List, error) {
+					return subscription.List{{Channel: subscription.TickerChannel}}, nil
+				},
+				Subscriber: func(_ context.Context, conn websocket.Connection, subs subscription.List) error {
+					if tc.subscribeErr != nil {
+						return tc.subscribeErr
+					}
+					return w.AddSuccessfulSubscriptions(conn, subs...)
+				},
+				Handler: func(context.Context, websocket.Connection, []byte) error { return nil },
+			}), "managed connection must register")
+			t.Cleanup(func() {
+				if err := w.Disable(); err != nil {
+					assert.ErrorIs(t, err, websocket.ErrAlreadyDisabled, "websocket should disable")
+				}
+				if err := w.Shutdown(); err != nil {
+					assert.ErrorIs(t, err, websocket.ErrNotConnected, "websocket should shut down")
+				}
+			})
+			resp, err := s.WebsocketSetEnabled(t.Context(), &gctrpc.WebsocketSetEnabledRequest{Exchange: name, Enable: true})
+			require.ErrorIs(t, err, cmp.Or(tc.connectErr, tc.subscribeErr), "RPC must report the enable outcome")
+			assert.Equal(t, tc.wantResponseData, resp.GetData(), "response should describe the enable outcome")
+			assert.Equal(t, tc.wantConnected, w.IsConnected(), "connection state should match the enable outcome")
+			assert.True(t, cfg.Features.Enabled.Websocket, "saved configuration should reflect the enabled websocket")
+			_, err = s.WebsocketSetEnabled(t.Context(), &gctrpc.WebsocketSetEnabledRequest{Exchange: name, Enable: true})
+			require.ErrorIs(t, err, websocket.ErrWebsocketAlreadyEnabled, "RPC must refuse to enable the websocket again")
+			assert.True(t, cfg.Features.Enabled.Websocket, "saved configuration should still reflect the enabled websocket")
+			_, err = s.WebsocketSetEnabled(t.Context(), &gctrpc.WebsocketSetEnabledRequest{Exchange: name})
+			require.NoError(t, err, "RPC must disable the websocket")
+			assert.False(t, cfg.Features.Enabled.Websocket, "saved configuration should reflect the disabled websocket")
+		})
+	}
 }
 
 func TestWebsocketGetSubscriptions(t *testing.T) {
