@@ -2807,7 +2807,16 @@ func TestSetupPingHandler(t *testing.T) {
 		c.SetupPingHandler(request.Unset, PingHandler{MessageType: gws.PingMessage, Delay: time.Hour})
 		assert.Equal(t, 2*time.Hour, c.trafficCheckInterval(&ConnectionSetup{}, time.Second), "a protocol ping should enable the heartbeat monitor")
 		require.NoError(t, c.Shutdown(), "the ping worker must shut down")
-		c.Wg.Wait()
+		stopped := make(chan struct{})
+		go func() {
+			c.Wg.Wait()
+			close(stopped)
+		}()
+		select {
+		case <-stopped:
+		case <-time.After(5 * time.Second):
+			require.FailNow(t, "the ping worker must stop after shutdown")
+		}
 	})
 
 	synctest.Test(t, func(t *testing.T) {
