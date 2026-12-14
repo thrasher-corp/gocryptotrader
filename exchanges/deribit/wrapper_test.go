@@ -2298,6 +2298,69 @@ func TestGetServerTime(t *testing.T) {
 	} else {
 		assert.WithinDuration(t, time.Now(), serverTime, time.Minute, "GetServerTime should return the current time")
 	}
+
+	t.Run("zero time", func(t *testing.T) {
+		t.Parallel()
+		_, err := newResponseServerExchange(t, `{"jsonrpc":"2.0","result":0}`).GetServerTime(t.Context(), asset.Futures)
+		assert.ErrorIs(t, err, common.ErrNoResponse, "GetServerTime should reject a zero time")
+	})
+
+	for _, tc := range []struct {
+		name        string
+		newExchange func(*testing.T) (*Exchange, *websocketVenue)
+	}{
+		{name: "authenticated websocket", newExchange: newWebsocketTestExchange},
+		{name: "unauthenticated websocket", newExchange: newUnauthenticatedWebsocketTestExchange},
+		{name: "websocket without credentials", newExchange: func(t *testing.T) (*Exchange, *websocketVenue) {
+			t.Helper()
+			ex, venue := newUnauthenticatedWebsocketTestExchange(t)
+			ex.SetCredentials(nil)
+			return ex, venue
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if !mockTests {
+				t.Skip("the mock websocket venue's answers are checked in mock mode")
+			}
+			ex, venue := tc.newExchange(t)
+			serverTime, err := ex.GetServerTime(t.Context(), asset.Futures)
+			require.NoError(t, err, "GetServerTime must not error")
+			assert.Equal(t, time.UnixMilli(mockServerTime), serverTime, "GetServerTime should return the mock websocket's time")
+
+			venue.answerNext("public/get_time", `{"result":0}`)
+			_, err = ex.GetServerTime(t.Context(), asset.Futures)
+			assert.ErrorIs(t, err, common.ErrNoResponse, "GetServerTime should reject a zero time")
+
+			venue.answerNext("public/get_time", `{"error":{"code":10028,"message":"too_many_requests"}}`)
+			_, err = ex.GetServerTime(t.Context(), asset.Futures)
+			var apiErr *APIError
+			require.ErrorAs(t, err, &apiErr, "GetServerTime must return Deribit's error")
+			assert.Equal(t, int64(10028), apiErr.Code, "GetServerTime should return Deribit's error code")
+
+			assert.Len(t, venue.received("public/get_time"), 3, "GetServerTime should request each time over the websocket")
+		})
+	}
+
+	t.Run("refusal", func(t *testing.T) {
+		t.Parallel()
+		ex := newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusBadRequest)
+			_, err := w.Write([]byte(`{"jsonrpc":"2.0","error":{"code":13025,"message":"method_switched_off_by_admin"}}`))
+			assert.NoError(t, err, "Writing the response should not error")
+		}))
+		_, err := ex.GetServerTime(t.Context(), asset.Futures)
+		var apiErr *APIError
+		require.ErrorAs(t, err, &apiErr, "GetServerTime must return Deribit's error")
+		assert.Equal(t, &APIError{Code: errorCodeMethodSwitchedOff, Message: "method_switched_off_by_admin"}, apiErr, "GetServerTime should return Deribit's error code and message")
+	})
+
+	t.Run("request failure", func(t *testing.T) {
+		t.Parallel()
+		_, err := newUnavailableServerExchange(t).GetServerTime(t.Context(), asset.Futures)
+		assert.ErrorIs(t, err, request.ErrBadStatus, "GetServerTime should return the request failure")
+		assert.NotErrorIs(t, err, common.ErrNoResponse, "GetServerTime should not report a failed request as no response")
+	})
 }
 
 // newLiveWrapperOrder returns a post only BTC-PERPETUAL limit buy no market move fills while the test runs, which is

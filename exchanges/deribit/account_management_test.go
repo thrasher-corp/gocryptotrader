@@ -1652,9 +1652,34 @@ func TestGetEmailLanguage(t *testing.T) {
 		assert.Equal(t, mockEmailLanguage, result, "GetEmailLanguage should decode the language")
 	})
 
-	_, err := newResponseServerExchange(t, `{"jsonrpc":"2.0","result":null}`).GetEmailLanguage(t.Context())
-	assert.ErrorIs(t, err, common.ErrNoResponse, "GetEmailLanguage should reject a null result")
-	_, err = newUnavailableServerExchange(t).GetEmailLanguage(t.Context())
+	for _, tc := range []struct {
+		name  string
+		reply string
+	}{
+		{name: "null result", reply: `{"jsonrpc":"2.0","result":null}`},
+		{name: "empty language", reply: `{"jsonrpc":"2.0","result":""}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := newResponseServerExchange(t, tc.reply).GetEmailLanguage(t.Context())
+			assert.ErrorIsf(t, err, common.ErrNoResponse, "GetEmailLanguage should reject the %s", tc.name)
+		})
+	}
+
+	t.Run("refusal", func(t *testing.T) {
+		t.Parallel()
+		ex := newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusBadRequest)
+			_, err := w.Write([]byte(`{"jsonrpc":"2.0","error":{"code":13021,"message":"forbidden"}}`))
+			assert.NoError(t, err, "Writing the response should not error")
+		}))
+		_, err := ex.GetEmailLanguage(t.Context())
+		var apiErr *APIError
+		require.ErrorAs(t, err, &apiErr, "GetEmailLanguage must return Deribit's error")
+		assert.Equal(t, &APIError{Code: 13021, Message: "forbidden"}, apiErr, "GetEmailLanguage should return Deribit's error code and message")
+	})
+
+	_, err := newUnavailableServerExchange(t).GetEmailLanguage(t.Context())
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetEmailLanguage should return the request failure")
 }
 

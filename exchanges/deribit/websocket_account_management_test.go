@@ -7,6 +7,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/exchange/websocket"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
@@ -554,6 +555,17 @@ func TestWebsocketAPIGetEmailLanguage(t *testing.T) {
 		result, err := ex.WebsocketAPI().GetEmailLanguage(t.Context())
 		require.NoError(t, err, "WebsocketAPI.GetEmailLanguage must not error")
 		assert.Equal(t, mockEmailLanguage, result, "WebsocketAPI.GetEmailLanguage should decode the language")
+	})
+
+	t.Run("empty language", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests {
+			t.Skip("the mock websocket venue's answers are checked in mock mode")
+		}
+		ex, venue := newWebsocketTestExchange(t)
+		venue.answerNext("private/get_email_language", `{"result":""}`)
+		_, err := ex.WebsocketAPI().GetEmailLanguage(t.Context())
+		assert.ErrorIs(t, err, common.ErrNoResponse, "WebsocketAPI.GetEmailLanguage should reject an empty language")
 	})
 
 	_, err := newTestExchange(t).WebsocketAPI().GetEmailLanguage(t.Context())

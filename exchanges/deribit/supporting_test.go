@@ -28,8 +28,20 @@ func TestGetTime(t *testing.T) {
 		assert.WithinDuration(t, time.Now(), result, time.Minute, "GetTime should return the current time")
 	}
 
-	_, err = newResponseServerExchange(t, `{"jsonrpc":"2.0","result":null}`).GetTime(t.Context())
-	assert.ErrorIs(t, err, common.ErrNoResponse, "GetTime should reject a null result")
+	for _, tc := range []struct {
+		name  string
+		reply string
+	}{
+		{name: "null result", reply: `{"jsonrpc":"2.0","result":null}`},
+		{name: "zero time", reply: `{"jsonrpc":"2.0","result":0}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := newResponseServerExchange(t, tc.reply).GetTime(t.Context())
+			assert.ErrorIsf(t, err, common.ErrNoResponse, "GetTime should reject the %s", tc.name)
+		})
+	}
+
 	_, err = newUnavailableServerExchange(t).GetTime(t.Context())
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetTime should return the request failure")
 }

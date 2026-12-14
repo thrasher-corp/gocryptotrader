@@ -21,6 +21,17 @@ func TestWebsocketAPIGetTime(t *testing.T) {
 		assert.WithinDuration(t, time.Now(), result, time.Minute, "WebsocketAPI.GetTime should return the current time")
 	}
 
+	t.Run("zero time", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests {
+			t.Skip("the mock websocket venue's answers are checked in mock mode")
+		}
+		ex, venue := newWebsocketTestExchange(t)
+		venue.answerNext("public/get_time", `{"result":0}`)
+		_, err := ex.WebsocketAPI().GetTime(t.Context())
+		assert.ErrorIs(t, err, common.ErrNoResponse, "WebsocketAPI.GetTime should reject a zero time")
+	})
+
 	_, err = newTestExchange(t).WebsocketAPI().GetTime(t.Context())
 	assert.ErrorIs(t, err, websocket.ErrNotConnected, "WebsocketAPI.GetTime should error without a websocket connection")
 }
