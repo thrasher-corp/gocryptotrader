@@ -164,6 +164,11 @@ func TestIsValidCryptoAddress(t *testing.T) {
 		{"Invalid ETH (starts with xx)", "xxb794f5ea0ba39494ce839613fffba74279579268", "eth", ErrAddressIsEmptyOrInvalid},
 		{"Invalid ETH (non-hex character)", "0xg794f5ea0ba39494ce839613fffba74279579268", "eth", ErrAddressIsEmptyOrInvalid},
 		{"Invalid ETH (39 hex characters)", "0xb794f5ea0ba39494ce839613fffba7427957926", "eth", ErrAddressIsEmptyOrInvalid},
+		{"Invalid ETH (41 hex characters)", "0xb794f5ea0ba39494ce839613fffba742795792680", "eth", ErrAddressIsEmptyOrInvalid},
+		{"Invalid ETH (42 hex characters)", "0xb794f5ea0ba39494ce839613fffba7427957926800", "eth", ErrAddressIsEmptyOrInvalid},
+		{"Invalid ETH (upper-case non-hex character)", "0xb794f5ea0ba39494ce839613fffba7427957926G", "eth", ErrAddressIsEmptyOrInvalid},
+		{"Invalid ETH (no 0x prefix)", "b794f5ea0ba39494ce839613fffba74279579268", "eth", ErrAddressIsEmptyOrInvalid},
+		{"Invalid ETH (ethereum: URI prefix)", "ethereum:0xb794f5ea0ba39494ce839613fffba74279579268", "eth", ErrAddressIsEmptyOrInvalid},
 		{"Unsupported crypto", "xxb794f5ea0ba39494ce839613fffba74279579268", "wif", ErrUnsupportedCryptocurrency},
 		{"Empty address", "", "btc", ErrAddressIsEmptyOrInvalid},
 	}
