@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
@@ -336,26 +337,44 @@ func (m *Manager) flushChannels(ctx context.Context) error {
 
 	var subscriptionError error
 	for i, ws := range m.snapshotConnectionManager() {
+		// A cancelled flush leaves the setups it has not reached as they are
 		if err := ctx.Err(); err != nil {
 			return common.AppendError(subscriptionError, err)
 		}
 		if ws.setup.SubscriptionsNotRequired {
 			continue
 		}
+		unconnected := len(m.snapshotManagedConnections(ws)) == 0
+		if ws.setup.Optional && unconnected && time.Now().Before(ws.retryAt) {
+			continue // The connection monitor retries it when due
+		}
 
 		newSubs, err := ws.setup.GenerateSubscriptions(ctx)
 		var fatalErr error
 		subscriptionError, fatalErr = collectSubscriptionGenerationError(subscriptionError, err)
 		if fatalErr != nil {
-			return common.AppendError(subscriptionError, fatalErr)
-		}
-
-		// Case if there is nothing to unsubscribe from and the connection is nil
-		if len(newSubs) == 0 && len(m.snapshotManagedConnections(ws)) == 0 {
+			if !ws.setup.Optional {
+				return common.AppendError(subscriptionError, fatalErr)
+			}
+			// The other setups are flushed whatever becomes of an optional one
+			if unconnected {
+				log.Warnln(log.WebsocketMgr, m.optionalSetupFailed(i, ws, fatalErr))
+			} else {
+				subscriptionError = common.AppendError(subscriptionError, fatalErr)
+			}
 			continue
 		}
 
-		if err := m.scaleConnectionsToSubscriptions(ctx, ws, newSubs); err != nil {
+		// Case if there is nothing to unsubscribe from and the connection is nil
+		if len(newSubs) == 0 && unconnected {
+			continue
+		}
+
+		err = m.scaleConnectionsToSubscriptions(ctx, ws, newSubs)
+		if !ws.setup.Optional {
+			if err == nil {
+				continue
+			}
 			// A failed login must not stop later setups from flushing
 			if errors.Is(err, errFailedToAuthenticate) {
 				subscriptionError = common.AppendError(subscriptionError, err)
@@ -367,6 +386,14 @@ func (m *Manager) flushChannels(ctx context.Context) error {
 			subscriptionError = common.AppendError(subscriptionError, fmt.Errorf("subscription error on [conn:%d] [URL:%s]: %w ", i+1, ws.setup.URL, err))
 			continue
 		}
+		if unconnected && errors.Is(err, common.ErrFatal) {
+			log.Warnln(log.WebsocketMgr, m.optionalSetupFailed(i, ws, err))
+			continue
+		}
+		if unconnected && len(m.snapshotManagedConnections(ws)) != 0 {
+			ws.retryFailures, ws.retryAt = 0, time.Time{}
+		}
+		subscriptionError = common.AppendError(subscriptionError, err)
 	}
 	return subscriptionError
 }
