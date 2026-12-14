@@ -91,6 +91,7 @@ func TestPercentageChangeDecimal(t *testing.T) {
 		{name: "increase", x: "100", y: "110", expected: "10"},
 		{name: "decrease", x: "110", y: "99", expected: "-10"},
 		{name: "drawdown", x: "200", y: "50", expected: "-75"},
+		{name: "repeating decimal", x: "7e-10", y: "6e-10", expected: expectedDecimalPercentageChange},
 		{name: "no change", x: "42.5", y: "42.5", expected: "0"},
 		{name: "change to zero", x: "100", y: "0", expected: "-100"},
 		{name: "negative reference", x: "-50", y: "-25", expected: "-50"},
