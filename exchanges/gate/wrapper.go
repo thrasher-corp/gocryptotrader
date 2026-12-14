@@ -248,54 +248,10 @@ func (e *Exchange) Setup(exch *config.Exchange) error {
 	}); err != nil {
 		return err
 	}
-	// Futures connection - USDT margined
-	wsUSDTMarginedURL, err := e.API.Endpoints.GetURL(exchange.WebsocketUSDTMargined)
-	if err != nil {
+	if err := e.setupFuturesConnections(exch, asset.USDTMarginedFutures, exchange.WebsocketUSDTMargined); err != nil {
 		return err
 	}
-	if err := e.Websocket.SetupNewConnection(&websocket.ConnectionSetup{
-		URL:                  wsUSDTMarginedURL,
-		ResponseCheckTimeout: exch.WebsocketResponseCheckTimeout,
-		ResponseMaxLimit:     exch.WebsocketResponseMaxLimit,
-		Handler: func(ctx context.Context, conn websocket.Connection, incoming []byte) error {
-			return e.WebsocketHandleFuturesData(ctx, conn, incoming, asset.USDTMarginedFutures)
-		},
-		Subscriber:   e.FuturesSubscribe,
-		Unsubscriber: e.FuturesUnsubscribe,
-		GenerateSubscriptions: func(ctx context.Context) (subscription.List, error) {
-			return e.GenerateFuturesDefaultSubscriptions(ctx, asset.USDTMarginedFutures)
-		},
-		Connector: func(ctx context.Context, conn websocket.Connection) error {
-			return e.WebsocketFuturesConnect(ctx, conn, asset.USDTMarginedFutures)
-		},
-		Authenticate:  e.authenticateFutures,
-		MessageFilter: asset.USDTMarginedFutures,
-	}); err != nil {
-		return err
-	}
-
-	// Futures connection - BTC margined
-	wsCoinMarginedURL, err := e.API.Endpoints.GetURL(exchange.WebsocketCoinMargined)
-	if err != nil {
-		return err
-	}
-	if err := e.Websocket.SetupNewConnection(&websocket.ConnectionSetup{
-		URL:                  wsCoinMarginedURL,
-		ResponseCheckTimeout: exch.WebsocketResponseCheckTimeout,
-		ResponseMaxLimit:     exch.WebsocketResponseMaxLimit,
-		Handler: func(ctx context.Context, conn websocket.Connection, incoming []byte) error {
-			return e.WebsocketHandleFuturesData(ctx, conn, incoming, asset.CoinMarginedFutures)
-		},
-		Subscriber:   e.FuturesSubscribe,
-		Unsubscriber: e.FuturesUnsubscribe,
-		GenerateSubscriptions: func(ctx context.Context) (subscription.List, error) {
-			return e.GenerateFuturesDefaultSubscriptions(ctx, asset.CoinMarginedFutures)
-		},
-		Connector: func(ctx context.Context, conn websocket.Connection) error {
-			return e.WebsocketFuturesConnect(ctx, conn, asset.CoinMarginedFutures)
-		},
-		MessageFilter: asset.CoinMarginedFutures,
-	}); err != nil {
+	if err := e.setupFuturesConnections(exch, asset.CoinMarginedFutures, exchange.WebsocketCoinMargined); err != nil {
 		return err
 	}
 

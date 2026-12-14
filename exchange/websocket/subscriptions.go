@@ -7,6 +7,7 @@ import (
 	"slices"
 
 	"github.com/thrasher-corp/gocryptotrader/common"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
 	"github.com/thrasher-corp/gocryptotrader/log"
 )
@@ -16,7 +17,9 @@ var (
 	ErrSubscriptionFailure = errors.New("subscription failure")
 	// ErrSubscriptionPartial reports degraded multi-connection generation. Returned
 	// subscriptions must remain complete for removals because refresh treats the list as authoritative.
-	ErrSubscriptionPartial     = errors.New("partial subscription generation")
+	ErrSubscriptionPartial = errors.New("partial subscription generation")
+	// ErrSubscriptionDeferred asks the monitor to retry an authenticated setup whose subscriptions are temporarily unavailable.
+	ErrSubscriptionDeferred    = errors.New("subscription generation deferred")
 	ErrSubscriptionsNotAdded   = errors.New("subscriptions not added")
 	ErrSubscriptionsNotRemoved = errors.New("subscriptions not removed")
 )
@@ -126,7 +129,7 @@ func (m *Manager) SubscribeToChannels(ctx context.Context, conn Connection, subs
 	}
 
 	if ws, ok := m.managedWebsocket(conn); ok {
-		return ws.setup.Subscriber(ctx, conn, subs)
+		return ws.subscribe(ctx, conn, subs)
 	}
 
 	if m.Subscriber == nil {
@@ -137,6 +140,17 @@ func (m *Manager) SubscribeToChannels(ctx context.Context, conn Connection, subs
 		return fmt.Errorf("%w: %w", ErrSubscriptionFailure, err)
 	}
 	return nil
+}
+
+// Some private connections authenticate each subscription. A refused signature
+// leaves the missing channels for the same monitor that retries a refused login.
+func (ws *websocket) subscribe(ctx context.Context, conn Connection, subs subscription.List) error {
+	err := ws.setup.Subscriber(ctx, conn, subs)
+	if ws.setup.Authenticated && ws.setup.Authenticate == nil && errors.Is(err, request.ErrAuthRequestFailed) {
+		ws.retryAuthentication.Store(true)
+		return fmt.Errorf("%w: %w", errFailedToAuthenticate, err)
+	}
+	return err
 }
 
 // AddSubscriptions adds subscriptions to the subscription store
@@ -331,44 +345,114 @@ func (m *Manager) flushChannels(ctx context.Context) error {
 		return m.updateChannelSubscriptions(ctx, m.subscriptions, newSubs)
 	}
 
+	defer m.updateAuthenticationStatus()
 	// A flush can connect a setup that a reconnect left without connections after an outage
 	defer m.reportConnectionsRestored(ctx)
 
 	var subscriptionError error
+	var flushAborted bool
 	for i, ws := range m.snapshotConnectionManager() {
 		if err := ctx.Err(); err != nil {
 			return common.AppendError(subscriptionError, err)
 		}
-		if ws.setup.SubscriptionsNotRequired {
+		if ws.setup.Authenticated && !m.CanAttemptAuthentication() {
+			if ws.subscriptions.Len() != 0 {
+				subscriptionError = common.AppendError(subscriptionError, m.scaleConnectionsToSubscriptions(ctx, ws, nil))
+			}
+			// A refused unsubscribe must not leave a logged-in socket serving after permission is withdrawn.
+			for _, conn := range m.snapshotManagedConnections(ws) {
+				subscriptionError = common.AppendError(subscriptionError, m.removeFailedAuthenticationConnection(ctx, ws, conn, nil))
+			}
+			ws.subscriptions.Clear()
+			ws.retryAuthentication.Store(false)
+			ws.retryGeneration = false
+			clear(ws.pendingAuthentication)
 			continue
 		}
-
+		// Continue releasing disabled private sockets after a fatal refresh error.
+		if flushAborted {
+			continue
+		}
+		if ws.setup.SubscriptionsNotRequired {
+			if ws.setup.Authenticated && !ws.retryAuthentication.Load() && len(m.snapshotManagedConnections(ws)) == 0 {
+				if err := m.createConnectAndSubscribe(ctx, ws, nil); err != nil {
+					subscriptionError = common.AppendError(subscriptionError, err)
+				}
+			}
+			continue
+		}
 		newSubs, err := ws.setup.GenerateSubscriptions(ctx)
+		if ws.deferSubscriptionGeneration(err) {
+			continue
+		}
 		var fatalErr error
 		subscriptionError, fatalErr = collectSubscriptionGenerationError(subscriptionError, err)
 		if fatalErr != nil {
-			return common.AppendError(subscriptionError, fatalErr)
+			subscriptionError = common.AppendError(subscriptionError, fatalErr)
+			flushAborted = true
+			continue
+		}
+		if ws.retryAuthentication.Load() {
+			// The login may keep failing, so only private channels wait for it
+			wanted := ws.subscriptions.Contained(newSubs)
+			if !ws.setup.Authenticated {
+				// Choose public channels as a refused login does, since some generators select private ones by eligibility
+				m.publicOnlyGeneration.Store(true)
+				publicSubs, err := ws.setup.GenerateSubscriptions(ctx)
+				m.publicOnlyGeneration.Store(false)
+				subscriptionError, fatalErr = collectSubscriptionGenerationError(subscriptionError, err)
+				if fatalErr != nil {
+					subscriptionError = common.AppendError(subscriptionError, fatalErr)
+					flushAborted = true
+					continue
+				}
+				generated, err := subscription.NewStoreFromList(newSubs.Public())
+				if err != nil {
+					subscriptionError = common.AppendError(subscriptionError, err)
+					flushAborted = true
+					continue
+				}
+				wanted = append(wanted, ws.subscriptions.Missing(generated.Contained(publicSubs.Public()))...)
+			}
+			if err := m.scaleConnectionsToSubscriptions(ctx, ws, wanted); err != nil {
+				subscriptionError = common.AppendError(subscriptionError, err)
+				flushAborted = errors.Is(err, common.ErrFatal) && !errors.Is(err, errFailedToAuthenticate)
+				continue
+			}
+			subscriptionError = common.AppendError(subscriptionError, errFailedToAuthenticate)
+			continue
 		}
 
 		// Case if there is nothing to unsubscribe from and the connection is nil
 		if len(newSubs) == 0 && len(m.snapshotManagedConnections(ws)) == 0 {
+			ws.retryGeneration = false
 			continue
 		}
 
 		if err := m.scaleConnectionsToSubscriptions(ctx, ws, newSubs); err != nil {
-			// A failed login must not stop later setups from flushing
-			if errors.Is(err, errFailedToAuthenticate) {
-				subscriptionError = common.AppendError(subscriptionError, err)
-				continue
-			}
-			if errors.Is(err, common.ErrFatal) {
-				return common.AppendError(subscriptionError, err)
-			}
-			subscriptionError = common.AppendError(subscriptionError, fmt.Errorf("subscription error on [conn:%d] [URL:%s]: %w ", i+1, ws.setup.URL, err))
+			subscriptionError = common.AppendError(subscriptionError, fmt.Errorf("subscription error on [conn:%d] [URL:%s]: %w", i+1, ws.setup.URL, err))
+			// A failed private dial has already scheduled this setup for retry. Visit the
+			// remaining setups so newly enabled private connections get their own attempt.
+			privateDialPending := ws.setup.Authenticated && ws.retryAuthentication.Load() && errors.Is(err, ErrNotConnected)
+			flushAborted = errors.Is(err, common.ErrFatal) && !privateDialPending && !errors.Is(err, errFailedToAuthenticate)
 			continue
 		}
+		ws.retryGeneration = false
 	}
 	return subscriptionError
+}
+
+// deferSubscriptionGeneration queues a private setup's subscriptions without marking its authentication failed.
+// The caller must hold the manager lock.
+func (ws *websocket) deferSubscriptionGeneration(err error) bool {
+	if !ws.setup.Authenticated || !errors.Is(err, ErrSubscriptionDeferred) {
+		return false
+	}
+	ws.retryGeneration = true
+	if len(ws.pendingAuthentication) == 0 {
+		ws.retryAuthentication.Store(false)
+	}
+	return true
 }
 
 func collectSubscriptionGenerationError(subscriptionError, generationError error) (updatedSubscriptionError, fatalError error) {
@@ -527,6 +611,7 @@ func (m *Manager) scaleConnectionsToSubscriptions(ctx context.Context, ws *webso
 		}
 
 		// Spawn new connections if there are still subscriptions left to process
+		var loginErr error
 		for _, batch := range common.Batch(currentSubs, m.maxSubscriptions(ws)) {
 			toConnect, err := m.absorbTrackableSubscriptionsAndValidate(ctx, ws, batch)
 			if err != nil {
@@ -536,8 +621,15 @@ func (m *Manager) scaleConnectionsToSubscriptions(ctx context.Context, ws *webso
 				continue
 			}
 			if err := m.createConnectAndSubscribe(ctx, ws, toConnect); err != nil {
-				return err
+				if !errors.Is(err, errFailedToAuthenticate) {
+					return err
+				}
+				// The refused socket keeps its public channels, and later batches still need sockets of their own
+				loginErr = common.AppendError(loginErr, err)
 			}
+		}
+		if loginErr != nil {
+			return loginErr
 		}
 
 		if missing := ws.subscriptions.Missing(subs); len(missing) > 0 {
@@ -565,6 +657,7 @@ func (m *Manager) scaleConnectionsToSubscriptions(ctx context.Context, ws *webso
 	}
 	m.connectionManagerMu.Lock()
 	for _, conn := range stale {
+		delete(ws.pendingAuthentication, conn)
 		delete(m.connections, conn)
 	}
 	clean = clean[:0]
@@ -640,6 +733,9 @@ func (m *Manager) unsubscribeFromConnection(ctx context.Context, conn Connection
 // subscribeToConnection subscribes for a connection and adds subscriptions to the connection's store
 // On error, subscriptions the subscriber added to the manager's store are still added to the connection's store, because flushing uses it to decide whether the connection is still in use
 func (m *Manager) subscribeToConnection(ctx context.Context, conn Connection, subs subscription.List) (subscription.List, error) {
+	if ws, managed := m.managedWebsocket(conn); managed && ws.retryAuthentication.Load() && !m.CanAttemptAuthentication() {
+		return subs, errFailedToAuthenticate
+	}
 	store := conn.Subscriptions()
 	if err := common.NilGuard(store); err != nil {
 		return nil, fmt.Errorf("websocket connection %w", err)

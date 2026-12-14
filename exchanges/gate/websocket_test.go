@@ -3,6 +3,7 @@ package gate
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -30,6 +31,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/kline"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/orderbook"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/trade"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
@@ -1240,7 +1242,7 @@ func TestGenerateSubscriptionsSpot(t *testing.T) {
 	e := new(Exchange)
 	require.NoError(t, testexch.Setup(e), "Test instance Setup must not error")
 
-	e.Websocket.SetCanUseAuthenticatedEndpoints(true)
+	e.Websocket.SetAuthenticatedWebsocketSupport(true)
 	subs, err := e.generateSubscriptionsSpot(t.Context())
 	require.NoError(t, err, "generateSubscriptions must not error")
 	var spotV2Count int
@@ -1324,6 +1326,38 @@ func TestHandleSubscription(t *testing.T) {
 			return []*WebsocketChannelRequest{{}}, nil
 		})
 		assert.Error(t, err, "handleSubscription should reject a malformed reply")
+	})
+
+	t.Run("futures authentication refusal", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name                string
+			a                   asset.Item
+			code                int
+			signed, authFailure bool
+		}{
+			{"USDT signed", asset.USDTMarginedFutures, 4, true, true},
+			{"BTC signed", asset.CoinMarginedFutures, 4, true, true},
+			{"invalid argument", asset.USDTMarginedFutures, 2, true, false},
+			{"public request", asset.CoinMarginedFutures, 4, false, false},
+			{"different protocol", asset.Options, 4, true, false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				ex := new(Exchange)
+				require.NoError(t, testexch.Setup(ex), "exchange setup must succeed")
+				reply := fmt.Appendf(nil, `{"error":{"code":%d,"message":"refused"}}`, tc.code)
+				err := ex.handleSubscription(t.Context(), &replyConnection{reply: reply}, subscribeEvent, subscription.List{{Channel: futuresUserTradesChannel, Asset: tc.a}}, func(context.Context, string, subscription.List) ([]*WebsocketChannelRequest, error) {
+					req := &WebsocketChannelRequest{Event: subscribeEvent, Channel: futuresUserTradesChannel}
+					if tc.signed {
+						req.Auth = &WebsocketAuthInput{Method: "api_key"}
+					}
+					return []*WebsocketChannelRequest{req}, nil
+				})
+				require.ErrorContains(t, err, "refused", "the venue's error must be preserved")
+				assert.Equal(t, tc.authFailure, errors.Is(err, request.ErrAuthRequestFailed), "only a signed futures authentication refusal should schedule recovery")
+			})
+		}
 	})
 
 	t.Run("refused subscription", func(t *testing.T) {
@@ -1708,7 +1742,7 @@ func newLiveWebsocketConnection(t *testing.T, a asset.Item) (*Exchange, websocke
 		ex.API.AuthenticatedSupport = true
 		ex.API.AuthenticatedWebsocketSupport = true
 		ex.SetCredentials(apiCredentials)
-		ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+		ex.Websocket.SetAuthenticatedWebsocketSupport(true)
 	}
 	for _, enabled := range ex.GetAssetTypes(true) {
 		if enabled != a {

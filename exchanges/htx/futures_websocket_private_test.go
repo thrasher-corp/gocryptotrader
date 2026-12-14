@@ -22,6 +22,7 @@ import (
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
 	mockws "github.com/thrasher-corp/gocryptotrader/internal/testing/websocket"
@@ -169,7 +170,7 @@ func TestWebsocketFuturesLogin(t *testing.T) {
 	}
 	for _, tc := range []testCase{
 		{name: "successful trade login", authResponse: `{"op":"auth","err-code":0}`},
-		{name: "rejected trade login", authResponse: `{"op":"auth","err-code":2001,"err-msg":"invalid authentication"}`, connectErr: errAPIResponse, tradeErr: websocket.ErrNotConnected},
+		{name: "rejected trade login", authResponse: `{"op":"auth","err-code":2001,"err-msg":"invalid authentication"}`, connectErr: errAPIResponse, tradeErr: request.ErrAuthRequestFailed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -219,6 +220,7 @@ func TestWebsocketFuturesLogin(t *testing.T) {
 	conn, err := h.Websocket.GetConnection(exchange.WebsocketUSDTMarginedPrivate)
 	require.NoError(t, err, "USDT private websocket connection must be available")
 	conn.SetURL(wsUSDTMarginedPrivateURL)
+	h.Websocket.SetAuthenticatedWebsocketSupport(true)
 	h.Websocket.SetCanUseAuthenticatedEndpoints(false)
 	require.NoError(t, h.wsFuturesLogin(t.Context(), conn), "wsFuturesLogin must accept a successful authentication response")
 	assert.True(t, h.Websocket.CanUseAuthenticatedEndpoints(), "successful login should enable authenticated endpoints")

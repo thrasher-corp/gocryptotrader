@@ -1627,7 +1627,7 @@ func newMockWebsocketExchange(t *testing.T, rest http.HandlerFunc, wsReply func(
 	for k := range e.API.Endpoints.GetURLMap() {
 		require.NoErrorf(t, e.API.Endpoints.SetRunningURL(k, mockURL+"/"), "SetRunningURL must not error for %s", k)
 	}
-	e.Websocket.SetCanUseAuthenticatedEndpoints(true)
+	e.Websocket.SetAuthenticatedWebsocketSupport(true)
 	require.True(t, e.Websocket.CanUseAuthenticatedWebsocketForWrapper(), "the mock websocket must be available to the wrapper")
 	e.instrumentIDCodeMap = map[string]uint64{mainPair.String(): 12345}
 	require.NoError(t, e.DisableRateLimiter(), "DisableRateLimiter must not error")
@@ -2182,7 +2182,7 @@ func TestSpreadOrdersUseRESTWithAuthenticatedWebsocket(t *testing.T) {
 	// A connected websocket with authenticated endpoints available is what the
 	// broken code branches on before sending spread operations to the private
 	// connection.
-	e.Websocket.SetCanUseAuthenticatedEndpoints(true)
+	e.Websocket.SetAuthenticatedWebsocketSupport(true)
 	require.True(t, e.Websocket.CanUseAuthenticatedWebsocketForWrapper(), "the mock websocket must report availability for the wrapper")
 
 	sub, err := e.SubmitOrder(t.Context(), &order.Submit{

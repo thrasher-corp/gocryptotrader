@@ -18,10 +18,12 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/common/cache"
 	"github.com/thrasher-corp/gocryptotrader/config"
 	"github.com/thrasher-corp/gocryptotrader/currency"
+	"github.com/thrasher-corp/gocryptotrader/exchange/websocket"
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/bitfinex"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/bitstamp"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/protocol"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
 	"github.com/thrasher-corp/gocryptotrader/internal/testing/livetest"
@@ -912,6 +914,55 @@ func TestValidateSettingsWithdrawCacheSize(t *testing.T) {
 		unflagged.Add(i, i)
 	}
 	assert.Equal(t, oldSize, unflagged.Len(), "the withdrawal cache should keep its size without the flag")
+}
+
+// multiConnectionAuthenticationBuilder builds the test exchange with a multi-connection websocket configured for
+// authenticated use and no credentials
+type multiConnectionAuthenticationBuilder struct{}
+
+func (*multiConnectionAuthenticationBuilder) NewExchangeByName(name string) (exchange.IBotExchange, error) {
+	if !strings.EqualFold(name, websocketTestExchangeName) {
+		return nil, fmt.Errorf("%s, %w", name, ErrExchangeNotFound)
+	}
+	ws := websocket.NewManager()
+	if err := ws.Setup(&websocket.ManagerSetup{
+		ExchangeConfig: &config.Exchange{
+			Name:                    websocketTestExchangeName,
+			API:                     config.APIConfig{AuthenticatedWebsocketSupport: true},
+			Features:                &config.FeaturesConfig{Enabled: config.FeaturesEnabledConfig{Websocket: true}},
+			WebsocketTrafficTimeout: time.Hour,
+		},
+		Features:                     &protocol.Features{},
+		UseMultiConnectionManagement: true,
+	}); err != nil {
+		return nil, err
+	}
+	exch := &websocketTestExchange{name: websocketTestExchangeName, ws: ws, supportsWebsocket: true}
+	exch.API.AuthenticatedWebsocketSupport = true
+	exch.Websocket = ws
+	return exch, nil
+}
+
+func TestLoadExchange(t *testing.T) {
+	t.Parallel()
+	t.Run("unusable credentials disable websocket authentication", func(t *testing.T) {
+		t.Parallel()
+		e := &Engine{
+			ExchangeManager: NewExchangeManager(),
+			Config:          &config.Config{Exchanges: []config.Exchange{{Name: websocketTestExchangeName}}},
+			runtimeCtx:      t.Context(),
+		}
+		e.ExchangeManager.Builder = &multiConnectionAuthenticationBuilder{}
+		t.Cleanup(func() { _ = e.UnloadExchange(websocketTestExchangeName) })
+		require.NoError(t, e.LoadExchange(websocketTestExchangeName), "LoadExchange must not error")
+		loaded, err := e.GetExchangeByName(websocketTestExchangeName)
+		require.NoError(t, err, "GetExchangeByName must not error")
+		ws, err := loaded.GetWebsocket()
+		require.NoError(t, err, "GetWebsocket must not error")
+		assert.False(t, loaded.GetBase().API.AuthenticatedWebsocketSupport, "authenticated websocket support should be disabled")
+		assert.False(t, ws.CanAttemptAuthentication(), "websocket should not attempt authentication")
+		assert.False(t, ws.CanUseAuthenticatedEndpoints(), "websocket should not report authenticated use")
+	})
 }
 
 // refusedSubscriptionsBuilder builds the test exchange with a websocket that connects but has its

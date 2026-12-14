@@ -38,7 +38,7 @@ func TestMain(m *testing.M) {
 		e.API.AuthenticatedSupport = true
 		e.API.AuthenticatedWebsocketSupport = true
 		e.SetCredentials(apiCredentials)
-		e.Websocket.SetCanUseAuthenticatedEndpoints(true)
+		e.Websocket.SetAuthenticatedWebsocketSupport(true)
 	}
 
 	if useTestNet {
