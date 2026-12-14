@@ -995,11 +995,9 @@ func TestCreateConnectAndSubscribe(t *testing.T) {
 	require.ErrorIs(t, err, common.ErrFatal, "must return fatal error when not connected after a potential failed ws.setup.Connector call")
 	assert.ErrorIs(t, err, ErrNotConnected, "should signal connection not established")
 
-	server, dialer := mockws.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mockws.WsMockUpgrader(t, w, r, mockws.EchoHandler)
-	}))
+	wsURL, dialer, openConnections := newConnectionCountingServer(t)
 
-	ws.setup.URL = "ws" + server.URL[len("http"):] + "/ws"
+	ws.setup.URL = wsURL
 	ws.setup.Handler = func(context.Context, Connection, []byte) error { return nil }
 	ws.setup.Connector = func(ctx context.Context, conn Connection) error {
 		return conn.Dial(ctx, dialer, nil, nil)
@@ -1015,18 +1013,16 @@ func TestCreateConnectAndSubscribe(t *testing.T) {
 	require.ErrorIs(t, err, common.ErrFatal, "authenticate failure must be fatal")
 	assert.ErrorIs(t, err, errConnectionFault, "should wrap authentication failure reason")
 	assert.ErrorIs(t, err, errFailedToAuthenticate, "should wrap authentication failure")
-	assert.Empty(t, ws.connections, "a failed socket should be retired")
-	assert.Empty(t, mgr.connections, "a failed socket should have no route")
-	readerStopped := make(chan struct{})
+	require.Empty(t, ws.connections, "failed authentication must not leave the connection tracked by websocket")
+	require.Empty(t, mgr.connections, "failed authentication must not leave the connection tracked by manager")
+	var readersDone atomic.Bool
 	go func() {
 		mgr.Wg.Wait()
-		close(readerStopped)
+		readersDone.Store(true)
 	}()
-	select {
-	case <-readerStopped:
-	case <-time.After(time.Second):
-		require.FailNow(t, "the reader must stop after authentication fails")
-	}
+	require.Eventually(t, func() bool {
+		return openConnections.Load() == 0 && readersDone.Load()
+	}, 5*time.Second, 10*time.Millisecond, "failed authentication must close the connection and stop its reader")
 
 	ws.setup.Authenticate = func(context.Context, Connection) error { return nil }
 	ws.setup.SubscriptionsNotRequired = true

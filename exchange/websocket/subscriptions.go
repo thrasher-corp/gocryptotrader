@@ -404,7 +404,11 @@ func (m *Manager) flushChannels(ctx context.Context) error {
 	}
 
 	var subscriptionError error
-	for _, ws := range m.snapshotConnectionManager() {
+	// Each managed setup has its own recovery, so refresh the other setups even when one fails.
+	for i, ws := range m.snapshotConnectionManager() {
+		if err := ctx.Err(); err != nil {
+			return common.AppendError(subscriptionError, err)
+		}
 		if ws.setup.SubscriptionsNotRequired {
 			continue
 		}
@@ -429,7 +433,7 @@ func (m *Manager) flushChannels(ctx context.Context) error {
 		m.reportConnectionsRestored(ctx, ws, recovering, err != nil)
 		if scaleErr != nil {
 			ws.retry = ws.retry || errors.Is(scaleErr, common.ErrFatal)
-			subscriptionError = common.AppendError(subscriptionError, fmt.Errorf("[%s]: %w", ws.setup.URL, scaleErr))
+			subscriptionError = common.AppendError(subscriptionError, fmt.Errorf("subscription error on [conn:%d] [URL:%s]: %w", i+1, ws.setup.URL, scaleErr))
 			continue
 		}
 		ws.retry = deferred // A successful refresh can complete a pending recovery before the next monitor cycle.
