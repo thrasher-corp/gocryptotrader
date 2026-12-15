@@ -3,6 +3,8 @@ package orderbook
 import (
 	"errors"
 	"fmt"
+	stdmath "math"
+	"sort"
 
 	"github.com/thrasher-corp/gocryptotrader/common/math"
 )
@@ -115,43 +117,67 @@ func (l Levels) retrieve(count int) Levels {
 
 // updateInsertByPrice amends, inserts, moves and cleaves length of depth by
 // updates
-func (l *Levels) updateInsertByPrice(updts Levels, maxChainLength int, compare func(float64, float64) bool) {
-updates:
+func (l *Levels) updateInsertByPrice(updts Levels, maxChainLength int, ascending bool) {
+	levels := *l
 	for x := range updts {
-		for y := range *l {
-			switch {
-			case (*l)[y].Price == updts[x].Price:
-				if updts[x].Amount <= 0 {
-					// Delete
-					if y+1 == len(*l) {
-						*l = (*l)[:y]
-					} else {
-						copy((*l)[y:], (*l)[y+1:])
-						*l = (*l)[:len(*l)-1]
-					}
-				} else {
-					// Update
-					(*l)[y].Amount = updts[x].Amount
-					(*l)[y].StrAmount = updts[x].StrAmount
-				}
-				continue updates
-			case compare((*l)[y].Price, updts[x].Price):
-				if updts[x].Amount > 0 {
-					*l = append(*l, Level{})   // Extend
-					copy((*l)[y+1:], (*l)[y:]) // Copy elements from index y onwards one position to the right
-					(*l)[y] = updts[x]         // Insert updts[x] at index y
-				}
-				continue updates
-			}
+		// Updates often land on the best level, so it is checked before the book is searched
+		var i int
+		if len(levels) > 0 && levels[0].Price != updts[x].Price {
+			i = levels.searchPrice(updts[x].Price, ascending)
 		}
-		if updts[x].Amount > 0 {
-			*l = append(*l, updts[x])
+		switch {
+		case i < len(levels) && levels[i].Price == updts[x].Price:
+			if updts[x].Amount <= 0 {
+				levels = append(levels[:i], levels[i+1:]...)
+			} else {
+				levels[i].Amount = updts[x].Amount
+				levels[i].StrAmount = updts[x].StrAmount
+			}
+		case updts[x].Amount > 0:
+			levels = append(levels, Level{})
+			copy(levels[i+1:], levels[i:])
+			levels[i] = updts[x]
 		}
 	}
 	// Reduces length of total stored slice length to a maxChainLength value
-	if maxChainLength != 0 && len(*l) > maxChainLength {
-		*l = (*l)[:maxChainLength]
+	if maxChainLength != 0 && len(levels) > maxChainLength {
+		levels = levels[:maxChainLength]
 	}
+	*l = levels
+}
+
+// topOfBookScan is how many levels searchPrice checks in turn before it searches the rest of the book by halves;
+// updates tend to land near the top of the book, where checking in turn is quicker
+const topOfBookScan = 8
+
+// searchPrice returns the index of the first level priced at or beyond price, where bids descend and asks ascend in
+// price, or the book's length when there is none or price is NaN
+func (l Levels) searchPrice(price float64, ascending bool) int {
+	if stdmath.IsNaN(price) {
+		return len(l)
+	}
+	i := 0
+	for i < len(l) && i < topOfBookScan && !l[i].atOrBeyond(price, ascending) {
+		i++
+	}
+	if i == topOfBookScan {
+		rest := l[i:]
+		i += sort.Search(len(rest), func(j int) bool { return rest[j].atOrBeyond(price, ascending) })
+	}
+	// The search stops at a NaN priced level, which no price matches, so carry on in turn past it
+	for i < len(l) && (stdmath.IsNaN(l[i].Price) || !l[i].atOrBeyond(price, ascending)) {
+		i++
+	}
+	return i
+}
+
+// atOrBeyond reports whether the level's price is at price or further from the top of the book. A NaN priced level
+// counts as beyond every price, so that a search over a book holding one stops no later than the level it seeks
+func (lvl *Level) atOrBeyond(price float64, ascending bool) bool {
+	if ascending {
+		return !(lvl.Price < price)
+	}
+	return !(lvl.Price > price)
 }
 
 // updateInsertByID updates or inserts if not found for a bid or ask depth
@@ -329,7 +355,7 @@ func bidCompare(left, right float64) bool {
 // updateInsertByPrice amends, inserts, moves and cleaves length of depth by
 // updates
 func (bids *bidLevels) updateInsertByPrice(updts Levels, maxChainLength int) {
-	bids.Levels.updateInsertByPrice(updts, maxChainLength, bidCompare)
+	bids.Levels.updateInsertByPrice(updts, maxChainLength, false)
 }
 
 // updateInsertByID updates or inserts if not found
@@ -457,7 +483,7 @@ func askCompare(left, right float64) bool {
 // updateInsertByPrice amends, inserts, moves and cleaves length of depth by
 // updates
 func (ask *askLevels) updateInsertByPrice(updts Levels, maxChainLength int) {
-	ask.Levels.updateInsertByPrice(updts, maxChainLength, askCompare)
+	ask.Levels.updateInsertByPrice(updts, maxChainLength, true)
 }
 
 // updateInsertByID updates or inserts if not found

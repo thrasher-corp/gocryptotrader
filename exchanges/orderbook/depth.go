@@ -61,6 +61,28 @@ func (d *Depth) Publish() {
 	}
 }
 
+// Summary returns the depth's details under one read lock without copying its levels; includeTotals also sums each
+// side's amount and value
+func (d *Depth) Summary(includeTotals bool) (DepthSummary, error) {
+	d.m.RLock()
+	defer d.m.RUnlock()
+	if d.validationError != nil {
+		return DepthSummary{}, d.validationError
+	}
+	summary := DepthSummary{
+		Exchange: d.exchange,
+		Pair:     d.pair,
+		Asset:    d.asset,
+		BidCount: len(d.bidLevels.Levels),
+		AskCount: len(d.askLevels.Levels),
+	}
+	if includeTotals {
+		summary.BidsAmount, summary.BidsValue = d.bidLevels.amount()
+		summary.AsksAmount, summary.AsksValue = d.askLevels.amount()
+	}
+	return summary, nil
+}
+
 // Retrieve returns a snapshot of the orderbook
 // spread
 func (d *Depth) Retrieve() (*Book, error) {

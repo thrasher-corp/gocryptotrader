@@ -5,16 +5,14 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
-	"sync"
 	"testing"
 
 	_ "github.com/mattn/go-sqlite3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/thrasher-corp/gocryptotrader/log"
+	"github.com/thrasher-corp/gocryptotrader/internal/testing/logtest"
 )
 
 var errCloseFailed = errors.New("close failed")
@@ -224,21 +222,7 @@ func TestConnectionReplacement(t *testing.T) {
 
 func TestReplaceSQL(t *testing.T) {
 	// Not parallel: the log hook and log config are process-wide, and cleanup removes the hook and disables logging
-	type logEntry struct{ header, message string }
-	var mu sync.Mutex
-	var logged []logEntry
-	require.NoError(t, log.SetGlobalLogConfig(log.GenDefaultSettings()), "SetGlobalLogConfig must not error")
-	require.NoError(t, log.SetupGlobalLogger(t.Name(), false), "SetupGlobalLogger must not error")
-	log.SetCustomLogHook(func(header, _ string, a ...any) bool {
-		mu.Lock()
-		logged = append(logged, logEntry{header, fmt.Sprint(a...)})
-		mu.Unlock()
-		return true
-	})
-	t.Cleanup(func() {
-		log.SetCustomLogHook(nil)
-		assert.NoError(t, log.SetGlobalLogConfig(&log.Config{}), "SetGlobalLogConfig should not error")
-	})
+	logged := logtest.Capture(t)
 
 	inst := &Instance{}
 	first := openMemoryDatabase(t)
@@ -259,9 +243,8 @@ func TestReplaceSQL(t *testing.T) {
 	assert.ErrorContains(t, failsToClose.PingContext(t.Context()), "database is closed", "replaceSQL should close the replaced connection when its Close fails")
 	assert.NoError(t, last.PingContext(t.Context()), "replaceSQL should leave the replacement open")
 
-	mu.Lock()
-	defer mu.Unlock()
-	require.Len(t, logged, 1, "replaceSQL must log only the failed close")
-	assert.Equal(t, "[ERROR]", logged[0].header, "replaceSQL should log the failed close as an error")
-	assert.Contains(t, logged[0].message, errCloseFailed.Error(), "replaceSQL should log the close error")
+	lines := logged()
+	require.Len(t, lines, 1, "replaceSQL must log only the failed close")
+	assert.Equal(t, "[ERROR]", lines[0].Header, "replaceSQL should log the failed close as an error")
+	assert.Contains(t, lines[0].Message, errCloseFailed.Error(), "replaceSQL should log the close error")
 }
