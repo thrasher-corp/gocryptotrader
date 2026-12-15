@@ -7102,6 +7102,10 @@
         "flashReturnRateAmount": {
           "type": "number",
           "format": "double"
+        },
+        "previousClose": {
+          "type": "number",
+          "format": "double"
         }
       }
     },

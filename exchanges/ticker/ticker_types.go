@@ -41,14 +41,17 @@ type Price struct {
 	Open24Hour                 float64
 	PercentChange24Hour        float64
 	Close                      float64
-	OpenInterest               float64
-	OpenInterestValue          float64
-	MarkPrice                  float64
-	IndexPrice                 float64
-	Pair                       currency.Pair
-	ExchangeName               string
-	AssetType                  asset.Item
-	LastUpdated                time.Time
+	// PreviousClose is the close of the period before the ticker's, such as the last price before a rolling 24 hour
+	// window, whereas Close, where a venue fills it, is mostly the latest price
+	PreviousClose     float64
+	OpenInterest      float64
+	OpenInterestValue float64
+	MarkPrice         float64
+	IndexPrice        float64
+	Pair              currency.Pair
+	ExchangeName      string
+	AssetType         asset.Item
+	LastUpdated       time.Time
 	// Funding rate field variables
 	FlashReturnRate       float64
 	BidPeriod             float64
