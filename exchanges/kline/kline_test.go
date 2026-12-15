@@ -1109,6 +1109,7 @@ func TestConvertToNewInterval(t *testing.T) {
 	_, err = (&Item{}).ConvertToNewInterval(OneMin)
 	assert.ErrorIs(t, err, ErrInvalidInterval)
 
+	now := time.Now().UTC()
 	old := &Item{
 		Exchange: "lol",
 		Pair:     currency.NewBTCUSDT(),
@@ -1116,7 +1117,7 @@ func TestConvertToNewInterval(t *testing.T) {
 		Interval: OneDay,
 		Candles: []Candle{
 			{
-				Time:   time.Now(),
+				Time:   now,
 				Open:   1337,
 				High:   1339,
 				Low:    1336,
@@ -1124,7 +1125,7 @@ func TestConvertToNewInterval(t *testing.T) {
 				Volume: 1337,
 			},
 			{
-				Time:   time.Now().AddDate(0, 0, 1),
+				Time:   now.AddDate(0, 0, 1),
 				Open:   1338,
 				High:   2000,
 				Low:    1332,
@@ -1132,7 +1133,7 @@ func TestConvertToNewInterval(t *testing.T) {
 				Volume: 6420,
 			},
 			{
-				Time:   time.Now().AddDate(0, 0, 2),
+				Time:   now.AddDate(0, 0, 2),
 				Open:   1696,
 				High:   1998,
 				Low:    1337,
@@ -1169,7 +1170,7 @@ func TestConvertToNewInterval(t *testing.T) {
 	}
 
 	old.Candles = append(old.Candles, Candle{
-		Time:   time.Now().AddDate(0, 0, 3),
+		Time:   now.AddDate(0, 0, 3),
 		Open:   6969,
 		High:   1998,
 		Low:    2342,
@@ -1186,7 +1187,7 @@ func TestConvertToNewInterval(t *testing.T) {
 	_, err = old.ConvertToNewInterval(OneMonth)
 	assert.ErrorIs(t, err, ErrInsufficientCandleData)
 
-	tn := time.Now().Truncate(time.Duration(OneDay))
+	tn := now.Truncate(OneDay.Duration())
 
 	// Test incorrectly padded candles
 	old.Candles = []Candle{
@@ -1473,21 +1474,42 @@ func TestConvertToNewInterval(t *testing.T) {
 		assert.Equal(t, []Candle{{Time: start, Open: -5, High: -5, Low: -5, Close: -5}}, got.Candles, "ConvertToNewInterval should keep an untraded period's negative price")
 	})
 
+	sydney, err := time.LoadLocation("Australia/Sydney")
+	require.NoError(t, err, "LoadLocation must not error")
+	minute := func(m int) time.Time { return time.Date(2025, 1, 1, 0, m, 0, 0, time.UTC) }
+	month := func(m time.Month) time.Time { return time.Date(2025, m, 1, 0, 0, 0, 0, time.UTC) }
+	// Gate's candles decode in the local zone beside padding in UTC, and Sydney's clocks went back an hour on 6 April 2025
+	inSydney := func(first time.Time, step Interval, count int) []time.Time {
+		opens := make([]time.Time, count)
+		for i := range opens {
+			opens[i] = first.Add(time.Duration(i) * step.Duration()).In(sydney)
+		}
+		return opens
+	}
+	days := inSydney(time.Date(2025, time.April, 1, 0, 0, 0, 0, time.UTC), OneDay, 30)
+	days[9] = days[9].UTC()
 	for _, tc := range []struct {
-		name    string
-		minutes []int
+		name           string
+		source, target Interval
+		opens          []time.Time
+		want           error
 	}{
-		{name: "duplicate masking a missing minute", minutes: []int{0, 1, 1, 3, 4}},
-		{name: "minutes out of order", minutes: []int{0, 2, 1, 3, 4}},
+		{name: "duplicate masking a missing minute", source: OneMin, target: FiveMin, opens: []time.Time{minute(0), minute(1), minute(1), minute(3), minute(4)}, want: errCandleDataNotPadded},
+		{name: "minutes out of order", source: OneMin, target: FiveMin, opens: []time.Time{minute(0), minute(2), minute(1), minute(3), minute(4)}, want: errCandleDataNotPadded},
+		{name: "months with the last repeated", source: OneMonth, target: ThreeMonth, opens: []time.Time{month(time.January), month(time.February), month(time.March), month(time.March)}, want: errCandleDataNotPadded},
+		{name: "hours across a clock change", source: OneHour, target: FourHour, opens: inSydney(time.Date(2025, time.April, 5, 12, 0, 0, 0, time.UTC), OneHour, 8)},
+		{name: "days with a padded day across a clock change", source: OneDay, target: OneMonth, opens: days},
+		{name: "weeks across a clock change", source: OneWeek, target: 2 * OneWeek, opens: inSydney(time.Date(2025, time.March, 31, 0, 0, 0, 0, time.UTC), OneWeek, 2)},
+		{name: "quarters across a clock change", source: ThreeMonth, target: OneYear, opens: []time.Time{month(time.January).In(sydney), month(time.April).In(sydney), month(time.July).In(sydney), month(time.October).In(sydney)}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			src := Item{Interval: OneMin}
-			for _, minute := range tc.minutes {
-				src.Candles = append(src.Candles, Candle{Time: time.Date(2025, 1, 1, 0, minute, 0, 0, time.UTC)})
+			src := Item{Interval: tc.source}
+			for _, open := range tc.opens {
+				src.Candles = append(src.Candles, Candle{Time: open})
 			}
-			_, err := src.ConvertToNewInterval(FiveMin)
-			assert.ErrorIs(t, err, errCandleDataNotPadded, "source candles should be consecutive")
+			_, err := src.ConvertToNewInterval(tc.target)
+			assert.ErrorIs(t, err, tc.want, "ConvertToNewInterval should return the expected error")
 		})
 	}
 
@@ -1706,6 +1728,11 @@ func TestTilesInterval(t *testing.T) {
 		{name: "fixed into custom two-month span", source: OneDay, target: 2 * OneMonth, want: true},
 		{name: "month into custom two-month span", source: OneMonth, target: 2 * OneMonth, want: false},
 		{name: "half year into custom twelve-month span", source: SixMonth, target: 2 * SixMonth, want: false},
+		{name: "year into custom two-year span", source: OneYear, target: 2 * OneYear, want: false},
+		{name: "quarter into custom twelve-month span", source: ThreeMonth, target: 4 * ThreeMonth, want: false},
+		{name: "nine months into custom eighteen-month span", source: NineMonth, target: 2 * NineMonth, want: false},
+		{name: "custom two-month span into custom four-month span", source: 2 * OneMonth, target: 4 * OneMonth, want: true},
+		{name: "calendar quarter into calendar nine months", source: ThreeMonth, target: NineMonth, want: true},
 		{name: "three days into calendar month", source: ThreeDay, target: OneMonth, want: false},
 		{name: "calendar month into calendar year", source: OneMonth, target: OneYear, want: true},
 	} {

@@ -589,7 +589,7 @@ func (k *Item) ConvertToNewInterval(newInterval Interval) (*Item, error) {
 	for i := 1; i < len(k.Candles); i++ {
 		expected := nextIntervalStart(k.Candles[i-1].Time, k.Interval)
 		if !k.Candles[i].Time.Equal(expected) {
-			return nil, fmt.Errorf("%w at index %d: expected %s, got %s", errCandleDataNotPadded, i, expected, k.Candles[i].Time)
+			return nil, fmt.Errorf("%w at index %d: expected %s, got %s", errCandleDataNotPadded, i, expected, k.Candles[i].Time.UTC())
 		}
 	}
 
@@ -938,8 +938,8 @@ func (e *ExchangeIntervals) Construct(required Interval) (Interval, error) {
 
 	// Keep exchange requests on exact duration divisors. Gate advertises
 	// six-month candles but its REST API rejects that interval.
-	for i := len(e.aligned) - 1; i >= 0; i-- {
-		source := e.aligned[i].Interval
+	for _, supported := range slices.Backward(e.aligned) {
+		source := supported.Interval
 		if source > 0 && source < required && required%source == 0 && tilesInterval(source, required) {
 			return source, nil
 		}
