@@ -3719,6 +3719,12 @@ func TestUpdateTicker(t *testing.T) {
 		result, err := e.UpdateTicker(contextGenerate(), p[0], a)
 		require.NoErrorf(t, err, "UpdateTicker for asset %s and pair %s must not error", a, p[0])
 		assert.NotNilf(t, result, "UpdateTicker for asset %s and pair %s should not return nil", a, p[0])
+		if a == asset.Spread {
+			require.NotNil(t, result, "spread ticker must be returned")
+			assert.Equal(t, result.LastUpdated.Round(0).String(), result.LastUpdated.String(), "spread ticker should use the exchange timestamp rather than the local monotonic clock")
+			subMillisecond := result.LastUpdated.UnixNano() % int64(time.Millisecond)
+			assert.Zero(t, subMillisecond, "spread timestamp should preserve the venue's millisecond precision")
+		}
 	}
 
 	ticks, err := e.GetTickers(contextGenerate(), instTypeSwap, "")
@@ -3760,6 +3766,60 @@ func TestUpdateTicker(t *testing.T) {
 func TestUpdateTickers(t *testing.T) {
 	t.Parallel()
 
+	t.Run("stores each asset's available pairs only", func(t *testing.T) {
+		t.Parallel()
+		server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			assert.Equal(t, "/market/tickers", r.URL.Path, "UpdateTickers should request the tickers endpoint")
+			var rows string
+			switch instType := r.URL.Query().Get("instType"); instType {
+			case instTypeSpot:
+				rows = `{"instType":"SPOT","instId":"DOGE-USDT","last":"1","ts":"1789707017483"},` +
+					`{"instType":"SPOT","instId":"BTC-USDT","last":"100","ts":"1789707017483"},` +
+					`{"instType":"SPOT","instId":"BTC-USDC","last":"100","ts":"1789707017483"},` +
+					`{"instType":"SPOT","instId":"ETH-USDT","last":"10","ts":"1789707017483"},` +
+					`{"instType":"SPOT","instId":"SOL-USDT","last":"5","ts":"1789707017483"}`
+			case instTypeSwap:
+				rows = `{"instType":"SWAP","instId":"ETH-USDT-SWAP","last":"10","ts":"1789707017483"},` +
+					`{"instType":"SWAP","instId":"BTC-USDT-SWAP","last":"100","ts":"1789707017483"}`
+			default:
+				assert.Failf(t, "unexpected instrument type", "UpdateTickers should not request %q tickers", instType)
+			}
+			_, err := w.Write([]byte(`{"code":"0","msg":"","data":[` + rows + `]}`))
+			assert.NoError(t, err, "writing the tickers response should not error")
+		}))
+		ex := new(Exchange)
+		require.NoError(t, testexch.Setup(ex), "Setup must not error")
+		ex.Name = t.Name()
+		require.NoError(t, ex.SetHTTPClient(server.Client()), "SetHTTPClient must not error")
+		require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestSpot.String(), server.URL+"/"), "SetRunningURL must not error")
+		btc := currency.NewBTCUSDT()
+		eth := currency.NewPair(currency.ETH, currency.USDT)
+		sol := currency.NewPair(currency.SOL, currency.USDT)
+		btcSwap := currency.NewPairWithDelimiter("BTC", "USDT-SWAP", "-")
+		require.NoError(t, ex.CurrencyPairs.StorePairs(asset.Spot, currency.Pairs{btc, eth, sol}, false), "StorePairs must not error for available spot pairs")
+		require.NoError(t, ex.CurrencyPairs.StorePairs(asset.Spot, currency.Pairs{btc}, true), "StorePairs must not error for enabled spot pairs")
+		require.NoError(t, ex.CurrencyPairs.StorePairs(asset.Margin, currency.Pairs{btc, eth}, false), "StorePairs must not error for available margin pairs")
+		require.NoError(t, ex.CurrencyPairs.StorePairs(asset.Margin, currency.Pairs{btc}, true), "StorePairs must not error for enabled margin pairs")
+		require.NoError(t, ex.CurrencyPairs.StorePairs(asset.PerpetualSwap, currency.Pairs{btcSwap}, false), "StorePairs must not error for available swap pairs")
+		require.NoError(t, ex.CurrencyPairs.StorePairs(asset.PerpetualSwap, currency.Pairs{btcSwap}, true), "StorePairs must not error for enabled swap pairs")
+		want := map[asset.Item]currency.Pairs{asset.Spot: {btc, eth, sol}, asset.Margin: {btc, eth}, asset.PerpetualSwap: {btcSwap}}
+		for a := range want {
+			require.NoErrorf(t, ex.UpdateTickers(t.Context(), a), "UpdateTickers must not error for %s", a)
+		}
+		stored, err := ticker.GetExchangeTickers(ex.Name)
+		require.NoError(t, err, "GetExchangeTickers must not error")
+		got := make(map[asset.Item]currency.Pairs)
+		for _, tick := range stored {
+			got[tick.AssetType] = append(got[tick.AssetType], tick.Pair)
+		}
+		for a, pairs := range want {
+			assert.Lenf(t, got[a], len(pairs), "UpdateTickers should store a %s ticker for each available pair in the reply and no other", a)
+			for _, p := range pairs {
+				assert.Truef(t, got[a].Contains(p, true), "UpdateTickers should store the available %s pair %s", a, p)
+			}
+		}
+	})
+
 	e := new(Exchange)
 	require.NoError(t, testexch.Setup(e), "Test instance Setup must not error")
 	// Renamed before UpdatePairsOnce, which caches by name, so the package's e still loads its own instruments
@@ -3768,6 +3828,10 @@ func TestUpdateTickers(t *testing.T) {
 
 	for _, a := range e.GetAssetTypes(false) {
 		err := e.UpdateTickers(contextGenerate(), a)
+		if a == asset.Spread {
+			require.ErrorIs(t, err, common.ErrFunctionNotSupported, "spread asset must return not supported error")
+			continue
+		}
 		require.NoErrorf(t, err, "UpdateTickers for asset %s must not error", a)
 	}
 
@@ -3810,18 +3874,6 @@ func TestUpdateTickers(t *testing.T) {
 		"UpdateTickers should record the exchange timestamp for spot %s, not the time of the call", mainPair)
 	assert.Zerof(t, spotStored.LastUpdated.UnixNano()%int64(time.Millisecond),
 		"UpdateTickers should record the exchange timestamp for spot %s to the millisecond it was sent in", mainPair)
-
-	// the spread book can move between the store write and a verifying re-fetch, so the same
-	// monotonic check settles this without racing the exchange
-	spreadPairs, err := e.GetEnabledPairs(asset.Spread)
-	require.NoError(t, err, "GetEnabledPairs must not error")
-	require.NotEmpty(t, spreadPairs, "GetEnabledPairs must return spread pairs")
-	spreadStored, err := ticker.GetTicker(e.Name, spreadPairs[0], asset.Spread)
-	require.NoErrorf(t, err, "ticker.GetTicker must not error for spread %s", spreadPairs[0])
-	assert.Equalf(t, spreadStored.LastUpdated.Round(0).String(), spreadStored.LastUpdated.String(),
-		"UpdateTickers should record the exchange timestamp for spread %s, not the time of the call", spreadPairs[0])
-	assert.Zerof(t, spreadStored.LastUpdated.UnixNano()%int64(time.Millisecond),
-		"UpdateTickers should record the exchange timestamp for spread %s to the millisecond it was sent in", spreadPairs[0])
 }
 
 func TestUpdateOrderbook(t *testing.T) {

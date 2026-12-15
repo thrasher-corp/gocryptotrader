@@ -302,25 +302,23 @@ func contractVolumes(c *Contract) (baseVolume, quoteVolume float64) {
 
 // UpdateTickers updates all currency pairs of a given asset type
 func (e *Exchange) UpdateTickers(ctx context.Context, assetType asset.Item) error {
-	var errs error
+	var prices []ticker.Price
 	switch assetType {
 	case asset.Futures:
 		ticks, err := e.GetFuturesOpenContracts(ctx)
 		if err != nil {
 			return err
 		}
-		pairs, err := e.GetEnabledPairs(asset.Futures)
-		if err != nil {
-			return err
-		}
 		for x := range ticks {
-			pair := currency.NewPair(ticks[x].BaseCurrency,
-				currency.NewCode(ticks[x].Symbol[len(ticks[x].BaseCurrency.String()):]))
-			if !pairs.Contains(pair, true) {
+			pair, err := e.MatchSymbolWithAvailablePairs(ticks[x].Symbol, assetType, false)
+			if errors.Is(err, currency.ErrPairNotFound) {
 				continue
 			}
+			if err != nil {
+				return err
+			}
 			baseVolume, quoteVolume := contractVolumes(&ticks[x])
-			err = ticker.ProcessTicker(&ticker.Price{
+			prices = append(prices, ticker.Price{
 				Last:         ticks[x].LastTradePrice,
 				High:         ticks[x].HighPrice,
 				Low:          ticks[x].LowPrice,
@@ -331,9 +329,6 @@ func (e *Exchange) UpdateTickers(ctx context.Context, assetType asset.Item) erro
 				ExchangeName: e.Name,
 				AssetType:    assetType,
 			})
-			if err != nil {
-				errs = common.AppendError(errs, err)
-			}
 		}
 	case asset.Spot, asset.Margin:
 		ticks, err := e.GetTickers(ctx)
@@ -341,15 +336,14 @@ func (e *Exchange) UpdateTickers(ctx context.Context, assetType asset.Item) erro
 			return err
 		}
 		for t := range ticks.Tickers {
-			pair, enabled, err := e.MatchSymbolCheckEnabled(ticks.Tickers[t].Symbol, assetType, true)
-			if err != nil && !errors.Is(err, currency.ErrPairNotFound) {
+			pair, err := e.MatchSymbolWithAvailablePairs(ticks.Tickers[t].Symbol, assetType, true)
+			if err != nil {
+				if errors.Is(err, currency.ErrPairNotFound) {
+					continue
+				}
 				return err
 			}
-			if !enabled {
-				continue
-			}
-
-			err = ticker.ProcessTicker(&ticker.Price{
+			prices = append(prices, ticker.Price{
 				Last:         ticks.Tickers[t].Last.Float64(),
 				LastSize:     ticks.Tickers[t].LastSize.Float64(),
 				High:         ticks.Tickers[t].High.Float64(),
@@ -365,14 +359,11 @@ func (e *Exchange) UpdateTickers(ctx context.Context, assetType asset.Item) erro
 				AssetType:    assetType,
 				LastUpdated:  ticks.Time.Time(),
 			})
-			if err != nil {
-				errs = common.AppendError(errs, err)
-			}
 		}
 	default:
 		return fmt.Errorf("%w %v", asset.ErrNotSupported, assetType)
 	}
-	return errs
+	return e.ProcessRESTTickers(assetType, prices)
 }
 
 // UpdateOrderbook updates and returns the orderbook for a currency pair
