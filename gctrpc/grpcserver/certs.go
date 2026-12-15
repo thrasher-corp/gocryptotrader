@@ -150,12 +150,12 @@ func GenerateCert(targetDir string) error {
 		DNSNames: dnsNames,
 	}
 
-	derBytes, err := x509.CreateCertificate(rand.Reader, &template, &template, privKey.PublicKey(), privKey)
+	certDER, err := x509.CreateCertificate(rand.Reader, &template, &template, privKey.PublicKey(), privKey)
 	if err != nil {
 		return fmt.Errorf("failed to create certificate: %w", err)
 	}
 
-	certData := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: derBytes})
+	certData := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certDER})
 	if certData == nil {
 		return errors.New("cert data is nil")
 	}

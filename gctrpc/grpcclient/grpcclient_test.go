@@ -59,9 +59,9 @@ func selfSignedCert(t *testing.T, key crypto.Signer) []byte {
 		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
 		DNSNames:              []string{"localhost"},
 	}
-	derBytes, err := x509.CreateCertificate(rand.Reader, template, template, key.Public(), key)
+	certDER, err := x509.CreateCertificate(rand.Reader, template, template, key.Public(), key)
 	require.NoError(t, err, "CreateCertificate must not error")
-	return derBytes
+	return certDER
 }
 
 // issuedCert returns a certificate for key naming localhost, issued by a CA whose key is caKey
@@ -84,9 +84,9 @@ func issuedCert(t *testing.T, key, caKey crypto.Signer) []byte {
 		KeyUsage:     x509.KeyUsageDigitalSignature,
 		DNSNames:     []string{"localhost"},
 	}
-	derBytes, err := x509.CreateCertificate(rand.Reader, template, ca, key.Public(), caKey)
+	certDER, err := x509.CreateCertificate(rand.Reader, template, ca, key.Public(), caKey)
 	require.NoError(t, err, "CreateCertificate must not error")
-	return derBytes
+	return certDER
 }
 
 // writeCertFile writes blocks to cert.pem in a new directory and returns its path

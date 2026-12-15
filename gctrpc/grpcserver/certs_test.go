@@ -38,9 +38,9 @@ func mockCert(t *testing.T, pemType string, notAfter time.Time) []byte {
 		NotBefore:    time.Now().Add(-2 * time.Hour),
 		NotAfter:     notAfter,
 	}
-	derBytes, err := x509.CreateCertificate(rand.Reader, &template, &template, &privKey.PublicKey, privKey)
+	certDER, err := x509.CreateCertificate(rand.Reader, &template, &template, &privKey.PublicKey, privKey)
 	require.NoError(t, err, "CreateCertificate must not error")
-	return pem.EncodeToMemory(&pem.Block{Type: pemType, Bytes: derBytes})
+	return pem.EncodeToMemory(&pem.Block{Type: pemType, Bytes: certDER})
 }
 
 // newCert returns a CA certificate for key in organisation, self-signed unless issuer and issuerKey are set
@@ -58,9 +58,9 @@ func newCert(t *testing.T, key crypto.Signer, organisation string, issuer *x509.
 	if issuer == nil {
 		issuer, issuerKey = template, key
 	}
-	derBytes, err := x509.CreateCertificate(rand.Reader, template, issuer, key.Public(), issuerKey)
+	certDER, err := x509.CreateCertificate(rand.Reader, template, issuer, key.Public(), issuerKey)
 	require.NoError(t, err, "CreateCertificate must not error")
-	cert, err := x509.ParseCertificate(derBytes)
+	cert, err := x509.ParseCertificate(certDER)
 	require.NoError(t, err, "ParseCertificate must not error")
 	return cert
 }
@@ -99,9 +99,9 @@ func earlierReleaseCert(t *testing.T, key crypto.Signer, host string, modify fun
 	if modify != nil {
 		modify(template)
 	}
-	derBytes, err := x509.CreateCertificate(rand.Reader, template, template, key.Public(), key)
+	certDER, err := x509.CreateCertificate(rand.Reader, template, template, key.Public(), key)
 	require.NoError(t, err, "CreateCertificate must not error")
-	cert, err := x509.ParseCertificate(derBytes)
+	cert, err := x509.ParseCertificate(certDER)
 	require.NoError(t, err, "ParseCertificate must not error")
 	return cert
 }
