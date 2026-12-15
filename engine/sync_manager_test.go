@@ -777,6 +777,7 @@ func waitForClose(t *testing.T, ch <-chan struct{}, msg string) {
 }
 
 func testSyncTickerBatchGuard(t *testing.T) {
+	t.Helper()
 	em := NewExchangeManager()
 	exch, err := em.NewExchangeByName("Binance")
 	require.NoError(t, err, "NewExchangeByName must not error")
