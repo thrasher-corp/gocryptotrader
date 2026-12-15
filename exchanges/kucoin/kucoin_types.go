@@ -1935,6 +1935,13 @@ type HFMarginOrderTransaction struct {
 	LastID int64                `json:"lastId"`
 }
 
+// Level 1 sends a single [price, size] pair per side, without a surrounding list.
+type wsLevel1 struct {
+	Asks      []types.Number `json:"asks"`
+	Bids      []types.Number `json:"bids"`
+	Timestamp types.Time     `json:"timestamp"`
+}
+
 // Level2Depth5Or20 stores the orderbook data for the level 5 or level 20
 // orderbook
 type Level2Depth5Or20 struct {

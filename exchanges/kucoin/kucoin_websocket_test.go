@@ -690,7 +690,7 @@ func TestGenerateRealtimeOrderbooksLeavesDepthFedPairs(t *testing.T) {
 	}
 }
 
-func TestGenerateRealtimeOrderbooksKeepsUnservedDepthPairs(t *testing.T) {
+func TestGenerateRealtimeOrderbooksKeepsRequestedRealtimePairs(t *testing.T) {
 	t.Parallel()
 	configFormat, err := currency.NewPairFromString("XBT_USDCM")
 	require.NoError(t, err, "config-format futures pair must parse")
@@ -714,7 +714,7 @@ func TestGenerateRealtimeOrderbooksKeepsUnservedDepthPairs(t *testing.T) {
 			require.NoError(t, err, "generateSubscriptions must not error")
 			assert.True(t, slices.ContainsFunc(subs, func(sub *subscription.Subscription) bool {
 				return sub.QualifiedChannel == test.topic
-			}), "a depth topic that cannot feed the book should not displace its realtime feed")
+			}), "the requested realtime feed should remain subscribed")
 		})
 	}
 }
@@ -1220,6 +1220,37 @@ func TestCheckSubscriptionsOverlappingCoverage(t *testing.T) {
 
 func TestProcessOrderbook(t *testing.T) {
 	t.Parallel()
+
+	t.Run("level 1", func(t *testing.T) {
+		t.Parallel()
+		ku := testInstance(t)
+		ku.Name = t.Name()
+		ku.Features.Subscriptions = subscription.List{{Enabled: true, Channel: marketOrderbookDepth1Channel, Asset: asset.Spot}}
+		subs, err := ku.generateSubscriptions(t.Context())
+		require.NoError(t, err, "level 1 subscriptions must expand")
+		require.True(t, slices.ContainsFunc(subs, func(s *subscription.Subscription) bool {
+			return s.QualifiedChannel == "/spotMarket/level1:BTC-USDT"
+		}), "a standalone level 1 subscription must generate the spot topic")
+
+		msg := []byte(`{"topic":"/spotMarket/level1:BTC-USDT","type":"message","subject":"level1","data":{"asks":["68145.8","0.51987471"],"bids":["68145.7","1.29267802"],"timestamp":1729816058766}}`)
+		require.NoError(t, ku.wsHandleData(t.Context(), nil, msg), "the level 1 push must load a snapshot")
+		book, err := ku.Websocket.Orderbook.GetOrderbook(currency.NewBTCUSDT(), asset.Spot)
+		require.NoError(t, err, "the spot book must be available")
+		assert.Equal(t, orderbook.Levels{{Price: 68145.8, Amount: 0.51987471}}, book.Asks, "the book should contain the best ask")
+		assert.Equal(t, orderbook.Levels{{Price: 68145.7, Amount: 1.29267802}}, book.Bids, "the book should contain the best bid")
+		assert.Equal(t, time.UnixMilli(1729816058766), book.LastUpdated, "the book should use the exchange timestamp")
+	})
+
+	for _, tc := range []struct{ name, data string }{
+		{"incomplete level 1 ask", `{"asks":["2"],"bids":["1","4"]}`},
+		{"incomplete level 1 bid", `{"asks":["2","3"],"bids":[]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			err := testInstance(t).processOrderbook(t.Context(), []byte(tc.data), "BTC-USDT", marketOrderbookDepth1Channel)
+			require.ErrorIs(t, err, common.ErrMalformedData, "incomplete levels must be rejected")
+		})
+	}
 
 	t.Run("success", func(t *testing.T) {
 		t.Parallel()

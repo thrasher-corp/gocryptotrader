@@ -893,9 +893,27 @@ func (e *Exchange) processSpotOrderbookWithDepth(ctx context.Context, respData [
 
 // processOrderbook processes orderbook data for a specific symbol.
 func (e *Exchange) processOrderbook(ctx context.Context, respData []byte, symbol, topic string) error {
-	var resp Level2Depth5Or20
-	if err := json.Unmarshal(respData, &resp); err != nil {
-		return err
+	var asks, bids orderbook.Levels
+	var lastUpdatedTime time.Time
+	if topic == marketOrderbookDepth1Channel {
+		var resp wsLevel1
+		if err := json.Unmarshal(respData, &resp); err != nil {
+			return err
+		}
+		if len(resp.Asks) != 2 || len(resp.Bids) != 2 {
+			return common.ErrMalformedData
+		}
+		asks = orderbook.Levels{{Price: resp.Asks[0].Float64(), Amount: resp.Asks[1].Float64()}}
+		bids = orderbook.Levels{{Price: resp.Bids[0].Float64(), Amount: resp.Bids[1].Float64()}}
+		lastUpdatedTime = resp.Timestamp.Time()
+	} else {
+		var resp Level2Depth5Or20
+		if err := json.Unmarshal(respData, &resp); err != nil {
+			return err
+		}
+		asks = mergeRoundedOrderbookLevels(resp.Asks.Levels())
+		bids = mergeRoundedOrderbookLevels(resp.Bids.Levels())
+		lastUpdatedTime = resp.Timestamp.Time()
 	}
 
 	pair, err := currency.NewPairFromString(symbol)
@@ -908,12 +926,9 @@ func (e *Exchange) processOrderbook(ctx context.Context, respData []byte, symbol
 		return err
 	}
 
-	lastUpdatedTime := resp.Timestamp.Time()
 	if lastUpdatedTime.IsZero() {
 		lastUpdatedTime = time.Now()
 	}
-	asks := mergeRoundedOrderbookLevels(resp.Asks.Levels())
-	bids := mergeRoundedOrderbookLevels(resp.Bids.Levels())
 	for x := range assets {
 		err = e.Websocket.Orderbook.LoadSnapshot(ctx, &orderbook.Book{
 			Exchange:    e.Name,
@@ -1077,7 +1092,7 @@ func (e *Exchange) generateSubscriptions(_ context.Context) (subscription.List, 
 	// Depth channels reload the whole book on every push, which would clobber a realtime book for the same pair, so
 	// the realtime upgrade leaves pairs an explicit depth channel already feeds to that channel. Symbols are matched as
 	// the depth topic spells them, so a topic KuCoin will not serve, such as a config-format pair or a candle suffix,
-	// keeps its realtime feed. Level 1 is left out: its best bid and ask never decode as a book.
+	// keeps its realtime feed. A level 1 subscription only requests the best bid and ask.
 	depthFed := make(map[bool]map[string]struct{}, 2)
 	depthTopics := make(map[string]struct{})
 	for _, s := range subs {
