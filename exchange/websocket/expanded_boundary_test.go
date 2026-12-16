@@ -10,9 +10,9 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
 )
 
-// TestToExpandedSubscriptionsBoundary ensures the manager only accepts expanded subscriptions at the
-// boundary and counts fan-out for capacity. Expansion happens once, before the subscribe call.
-func TestToExpandedSubscriptionsBoundary(t *testing.T) {
+// TestToExpandedSubscriptions checks validation without an expander, expander precedence and the
+// expanded length.
+func TestToExpandedSubscriptions(t *testing.T) {
 	t.Parallel()
 
 	t.Run("accepts an already expanded list without replacing instances", func(t *testing.T) {
