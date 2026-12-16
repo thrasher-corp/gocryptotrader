@@ -298,11 +298,9 @@ func (e *Exchange) Setup(exch *config.Exchange) error {
 	}
 	// Authenticated websocket use means the account connection is up, which its connector reports
 	e.Websocket.SetCanUseAuthenticatedEndpoints(false)
-	// Both connections share one limiter, as Hyperliquid limits the messages an IP address sends
-	connectionRateLimit := request.NewWeightedRateLimitByDuration(websocketMessageInterval)
 	if err := e.Websocket.SetupNewConnection(&websocket.ConnectionSetup{
 		URL:                      wsURL,
-		RateLimit:                connectionRateLimit,
+		RateLimit:                websocketRateLimit,
 		ResponseCheckTimeout:     exch.WebsocketResponseCheckTimeout,
 		ResponseMaxLimit:         exch.WebsocketResponseMaxLimit,
 		Connector:                e.connectPublicWebsocket,
@@ -320,7 +318,7 @@ func (e *Exchange) Setup(exch *config.Exchange) error {
 	// it with a backoff that keeps within the 30 new connections a minute Hyperliquid accepts from an IP address
 	return e.Websocket.SetupNewConnection(&websocket.ConnectionSetup{
 		URL:                   wsURL,
-		RateLimit:             connectionRateLimit,
+		RateLimit:             websocketRateLimit,
 		ResponseCheckTimeout:  exch.WebsocketResponseCheckTimeout,
 		ResponseMaxLimit:      exch.WebsocketResponseMaxLimit,
 		Connector:             e.connectAccountWebsocket,

@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/kline"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
+	"golang.org/x/time/rate"
 )
 
 func TestRateLimits(t *testing.T) {
@@ -62,6 +63,12 @@ func TestRateLimits(t *testing.T) {
 	first.SetDefaults()
 	second.SetDefaults()
 	assert.True(t, first.Requester.GetRateLimiterDefinitions()[infoStandardEPL].SharesBudgetWith(second.Requester.GetRateLimiterDefinitions()[infoStandardEPL]), "Exchange instances should share the IP budget")
+
+	t.Run("websocket messages", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, request.Weight(1), websocketRateLimit.Weight(), "websocketRateLimit should count each message once")
+		assert.Equal(t, rate.Every(time.Minute/2000), websocketRateLimit.Limit(), "websocketRateLimit should admit the 2000 messages a minute Hyperliquid allows an IP address")
+	})
 }
 
 func TestCandleEndpointLimit(t *testing.T) {

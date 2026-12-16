@@ -15,8 +15,10 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	gws "github.com/gorilla/websocket"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/common"
@@ -26,6 +28,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
 	"github.com/thrasher-corp/gocryptotrader/exchange/order/limits"
+	"github.com/thrasher-corp/gocryptotrader/exchange/websocket"
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/fundingrate"
@@ -40,6 +43,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/ticker"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/trade"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
+	mockws "github.com/thrasher-corp/gocryptotrader/internal/testing/websocket"
 	"github.com/thrasher-corp/gocryptotrader/portfolio/withdraw"
 	"github.com/thrasher-corp/gocryptotrader/types"
 	"github.com/thrasher-corp/gocryptotrader/types/decimal"
@@ -274,8 +278,8 @@ func TestSetDefaults(t *testing.T) {
 	assert.NotNil(t, ex.websocketPending, "SetDefaults should initialise the pending websocket operations")
 }
 
+//nolint:tparallel // The message budget subtest must run alone, so this test is serial
 func TestSetup(t *testing.T) {
-	t.Parallel()
 	newConfig := func(t *testing.T) (*Exchange, *config.Exchange) {
 		t.Helper()
 		ex := new(Exchange)
@@ -365,6 +369,79 @@ func TestSetup(t *testing.T) {
 	ex, cfg = newConfig(t)
 	ex.Websocket.TrafficAlert = nil
 	require.Error(t, ex.Setup(cfg), "Setup must error when the websocket connection cannot be set up")
+
+	t.Run("websocket connections of every instance share one message budget", func(t *testing.T) {
+		// Serial, as other tests' messages draw on the same limiter and would shift these sends' timing. Each profile applies
+		// to every instance, as instances on one host must share a budget, whichever host it is
+		for _, profile := range []struct {
+			name      string
+			configure func(cfg *config.Exchange, serverURL string)
+		}{
+			{name: "default endpoints", configure: func(*config.Exchange, string) {}},
+			{name: "sandbox", configure: func(cfg *config.Exchange, _ string) { cfg.UseSandbox = true }},
+			{name: "custom endpoint", configure: func(cfg *config.Exchange, serverURL string) {
+				cfg.API.Endpoints = map[string]string{exchange.WebsocketSpot.String(): serverURL}
+			}},
+			{name: "websocket enabled", configure: func(cfg *config.Exchange, _ string) {
+				cfg.Features = &config.FeaturesConfig{Enabled: config.FeaturesEnabledConfig{Websocket: true}}
+			}},
+			{name: "vault", configure: func(cfg *config.Exchange, _ string) { cfg.API.Credentials.Subaccount = testVaultAddress }},
+			{name: "proxy", configure: func(cfg *config.Exchange, _ string) { cfg.ProxyAddress = "http://127.0.0.1:13003" }},
+		} {
+			t.Run(profile.name, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					server, dialer := mockws.NewTestServer(t, mockws.CurryWsMockUpgrader(t, func(testing.TB, []byte, *gws.Conn) error { return nil }))
+					serverURL := "ws" + strings.TrimPrefix(server.URL, "http")
+					// The instances differ in authentication and the connection sending, so a budget split by either is caught
+					instances := []struct {
+						restAuthentication, websocketAuthentication bool
+						role                                        websocketConnectionRole
+					}{
+						{role: websocketPublicConnection},
+						{restAuthentication: true, websocketAuthentication: true, role: websocketAccountConnection},
+						{restAuthentication: true, websocketAuthentication: true, role: websocketPublicConnection},
+						{websocketAuthentication: true, role: websocketAccountConnection},
+						{websocketAuthentication: true, role: websocketPublicConnection},
+						{restAuthentication: true, role: websocketPublicConnection},
+					}
+					connections := make([]websocket.Connection, 0, len(instances))
+					for _, tc := range instances {
+						instance, instanceConfig := newConfig(t)
+						instanceConfig.API.AuthenticatedSupport = tc.restAuthentication
+						instanceConfig.API.AuthenticatedWebsocketSupport = tc.websocketAuthentication
+						if tc.restAuthentication || tc.websocketAuthentication {
+							instanceConfig.API.Credentials.Key = testOtherAddress
+						}
+						profile.configure(instanceConfig, serverURL)
+						require.NoError(t, instance.Setup(instanceConfig), "Setup must not error")
+						require.NoError(t, instance.Websocket.SetAllConnectionURLs(serverURL), "SetAllConnectionURLs must not error")
+						conn, err := instance.Websocket.CreateTestConnection(tc.role)
+						require.NoError(t, err, "CreateTestConnection must not error")
+						// The in-memory server is reached through its dialer, never a proxy
+						conn.SetProxy("")
+						require.NoError(t, conn.Dial(t.Context(), dialer, nil, nil), "Dial must reach the in-memory server")
+						t.Cleanup(func() { assert.NoError(t, conn.Shutdown(), "Shutdown should close the connection") })
+						connections = append(connections, conn)
+					}
+					ping := []byte(`{"method":"ping"}`)
+					// The first send settles reservations made outside the bubble, and waiting two intervals refills any burst
+					// the limiter allows
+					const interval = time.Minute / 2000
+					require.NoError(t, connections[0].SendRawMessage(t.Context(), request.Unset, gws.TextMessage, ping), "SendRawMessage must not error")
+					synctest.Sleep(2 * interval)
+					const rounds = 3
+					start := time.Now()
+					for range rounds {
+						for _, conn := range connections {
+							require.NoError(t, conn.SendRawMessage(t.Context(), request.Unset, gws.TextMessage, ping), "SendRawMessage must not error")
+						}
+					}
+					messages := rounds * len(connections)
+					assert.Equalf(t, time.Duration(messages-1)*interval, time.Since(start), "%d messages should take exactly %d intervals at 2000 messages a minute", messages, messages-1)
+				})
+			})
+		}
+	})
 }
 
 func TestFetchTradablePairs(t *testing.T) {

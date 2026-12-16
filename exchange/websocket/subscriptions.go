@@ -404,7 +404,8 @@ func (m *Manager) flushChannels(ctx context.Context) error {
 
 // SubscribeToSetup subscribes to subscriptions on the connections of the setup with the given message filter, using
 // their spare capacity before dialling new connections, for subscriptions made at runtime under multi-connection
-// management
+// management. Expand subscription templates before calling it: when a subscriber returns an error for a connection,
+// copies the subscriber registered in place of the subscriptions passed in can be left off that connection
 func (m *Manager) SubscribeToSetup(ctx context.Context, messageFilter any, subs subscription.List) error {
 	if slices.Contains(subs, nil) {
 		return fmt.Errorf("%w: List parameter contains an nil element", common.ErrNilPointer)

@@ -74,6 +74,10 @@ var rateLimits = func() request.RateLimitDefinitions {
 	return limits
 }()
 
+// websocketRateLimit spaces the websocket messages of every instance, as Hyperliquid limits the messages an IP address
+// sends across all its websocket connections
+var websocketRateLimit = request.NewWeightedRateLimitByDuration(websocketMessageInterval)
+
 // candleCount returns the most candles a range can return: those of a grid of the interval's length from the Unix
 // epoch, from the one holding the range's start to the one holding its end, of which Hyperliquid omits any before a
 // market's first candle or after the one holding its latest trade
