@@ -35,7 +35,7 @@ func TestSubscribeUnsubscribe(t *testing.T) {
 	assert.Nil(t, ws.GetSubscription(42), "GetSubscription on empty internal map should return")
 	assert.NoError(t, ws.SubscribeToChannels(t.Context(), nil, subs), "Basic Subscribing should not error")
 	assert.Len(t, ws.GetSubscriptions(), 4, "Should have 4 subscriptions")
-	bySub := ws.GetSubscription(subscription.Subscription{Channel: "TestSub", QualifiedChannel: "TestSub"})
+	bySub := ws.GetSubscription(subscription.Subscription{Channel: "TestSub"})
 	if assert.NotNil(t, bySub, "GetSubscription by subscription should find a channel") {
 		assert.Equal(t, "TestSub", bySub.Channel, "GetSubscription by default key should return a pointer a copy of the right channel")
 		assert.Same(t, bySub, subs[0], "GetSubscription returns the same pointer")
@@ -102,7 +102,7 @@ func TestSubscribeUnsubscribe(t *testing.T) {
 	multi.connectionManager[0].connections = []Connection{amazingConn}
 	assert.NoError(t, multi.SubscribeToChannels(t.Context(), amazingConn, subs), "Basic Subscribing should not error")
 	assert.Len(t, multi.GetSubscriptions(), 4, "Should have 4 subscriptions")
-	bySub = multi.GetSubscription(subscription.Subscription{Channel: "TestSub", QualifiedChannel: "TestSub"})
+	bySub = multi.GetSubscription(subscription.Subscription{Channel: "TestSub"})
 	if assert.NotNil(t, bySub, "GetSubscription by subscription should find a channel") {
 		assert.Equal(t, "TestSub", bySub.Channel, "GetSubscription by default key should return a pointer a copy of the right channel")
 		assert.Same(t, bySub, subs[0], "GetSubscription returns the same pointer")
@@ -145,7 +145,7 @@ func TestResubscribe(t *testing.T) {
 	ws.Subscriber = currySimpleSub(ws)
 	ws.Unsubscriber = currySimpleUnsub(ws)
 
-	channel := subscription.List{{Channel: "resubTest", QualifiedChannel: "resubTest"}}
+	channel := subscription.List{{Channel: "resubTest"}}
 
 	assert.ErrorIs(t, ws.ResubscribeToChannel(t.Context(), nil, channel[0]), subscription.ErrNotFound, "Resubscribe should error when channel isn't subscribed yet")
 	assert.NoError(t, ws.SubscribeToChannels(t.Context(), nil, channel), "Subscribe should not error")

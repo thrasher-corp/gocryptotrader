@@ -255,7 +255,8 @@ func (m *Manager) GetSubscriptions() subscription.List {
 // wire messages. Exchanges do not all emit one wire message per entry, so entry count is not wire
 // count; both directions were checked against #2457:
 //
-//   - one message per entry: bitfinex, bitstamp, coinbase, gateio, hitbtc, huobi, poloniex (spot)
+//   - one message per entry: bitfinex, bitstamp, coinbase, gate, hitbtc, htx (none for its trade
+//     connection), poloniex (spot)
 //   - several entries coalesced into one message: bybit, deribit, kraken, kucoin, binance,
 //     binanceus, btse, btcmarkets, gemini, okx
 //
