@@ -238,10 +238,11 @@ func (e *Exchange) GenerateFuturesDefaultSubscriptions(ctx context.Context, a as
 				params["user"] = userID
 			}
 			subscriptions = append(subscriptions, &subscription.Subscription{
-				Channel: channel,
-				Pairs:   pairs[0:1],
-				Params:  params,
-				Asset:   a,
+				Channel:          channel,
+				QualifiedChannel: channel + ":" + pairs[0].String(),
+				Pairs:            pairs[0:1],
+				Params:           params,
+				Asset:            a,
 			})
 		}
 	}

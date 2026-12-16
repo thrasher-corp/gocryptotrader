@@ -285,7 +285,7 @@ func (e *Exchange) Setup(exch *config.Exchange) error {
 				if !e.Websocket.CanUseAuthenticatedEndpoints() {
 					return nil, nil
 				}
-				return subscription.List{{Enabled: true, Asset: asset.USDTMarginedFutures, Channel: "trade", Authenticated: true}}, nil
+				return subscription.List{{Enabled: true, Asset: asset.USDTMarginedFutures, Channel: "trade", QualifiedChannel: "trade", Authenticated: true}}, nil
 			}
 			setup.Subscriber = func(_ context.Context, conn websocket.Connection, subs subscription.List) error {
 				return e.Websocket.AddSuccessfulSubscriptions(conn, subs...)

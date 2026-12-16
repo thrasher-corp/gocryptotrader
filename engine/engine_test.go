@@ -918,6 +918,7 @@ func TestValidateSettingsWithdrawCacheSize(t *testing.T) {
 // subscriptions refused, so Connect returns an error while the socket stays up
 type refusedSubscriptionsBuilder struct {
 	websocketTestExchangeBuilder
+	subscriberCalls atomic.Int32
 }
 
 func (b *refusedSubscriptionsBuilder) NewExchangeByName(name string) (exchange.IBotExchange, error) {
@@ -930,9 +931,12 @@ func (b *refusedSubscriptionsBuilder) NewExchangeByName(name string) (exchange.I
 		return nil, err
 	}
 	ws.GenerateSubs = func(context.Context) (subscription.List, error) {
-		return subscription.List{{Channel: subscription.TickerChannel}}, nil
+		return subscription.List{{Channel: subscription.TickerChannel, QualifiedChannel: subscription.TickerChannel}}, nil
 	}
-	ws.Subscriber = func(subscription.List) error { return errors.New("refused") }
+	ws.Subscriber = func(subscription.List) error {
+		b.subscriberCalls.Add(1)
+		return errors.New("refused")
+	}
 	return exch, nil
 }
 
@@ -954,7 +958,8 @@ func TestLoadExchangeKeepsWebsocketAfterConnectError(t *testing.T) {
 		WebsocketRoutineManager: manager,
 		runtimeCtx:              t.Context(),
 	}
-	e.ExchangeManager.Builder = &refusedSubscriptionsBuilder{}
+	builder := &refusedSubscriptionsBuilder{}
+	e.ExchangeManager.Builder = builder
 	t.Cleanup(func() { _ = e.UnloadExchange(websocketTestExchangeName) })
 
 	require.NoError(t, e.LoadExchange(websocketTestExchangeName), "LoadExchange must not fail on a websocket connect error")
@@ -963,6 +968,7 @@ func TestLoadExchangeKeepsWebsocketAfterConnectError(t *testing.T) {
 	ws, err := loaded.GetWebsocket()
 	require.NoError(t, err, "GetWebsocket must not error")
 	assert.True(t, ws.IsConnected(), "websocket should stay connected after a refused subscription")
+	assert.NotZero(t, builder.subscriberCalls.Load(), "Connect should reach the subscriber that refuses the subscription")
 	require.NoError(t, ws.DataHandler.Send(t.Context(), "after connect error"))
 	select {
 	case data := <-received:
