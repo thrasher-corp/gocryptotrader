@@ -789,7 +789,7 @@ func TestWebsocketRoutineManagerRegisterExchange(t *testing.T) {
 			name:          "subscription refused while connected",
 			connector:     func() error { return nil },
 			subscriber:    func(subscription.List) error { return errRefused },
-			subscriptions: subscription.List{{Channel: subscription.TickerChannel}},
+			subscriptions: subscription.List{{Channel: subscription.TickerChannel, QualifiedChannel: subscription.TickerChannel}},
 			connected:     true,
 		},
 		{

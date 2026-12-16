@@ -42,6 +42,12 @@ type tplCtx struct {
 // See README.md for more details
 // The exchange can optionally implement ListValidator to have custom validation on subscriptions
 func (l List) ExpandTemplates(e IExchange) (List, error) {
+	for _, s := range l {
+		if s == nil {
+			return nil, fmt.Errorf("%w: list contains a nil subscription", common.ErrNilPointer)
+		}
+	}
+
 	if !slices.ContainsFunc(l, func(s *Subscription) bool { return s.QualifiedChannel == "" }) {
 		// Empty list, or already processed
 		return slices.Clone(l), nil

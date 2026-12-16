@@ -6577,7 +6577,7 @@ func TestWebsocketSetEnabled(t *testing.T) {
 					return conn.Dial(ctx, dialer, nil, nil)
 				},
 				GenerateSubscriptions: func(context.Context) (subscription.List, error) {
-					return subscription.List{{Channel: subscription.TickerChannel}}, nil
+					return subscription.List{{Channel: subscription.TickerChannel, QualifiedChannel: subscription.TickerChannel}}, nil
 				},
 				Subscriber: func(_ context.Context, conn websocket.Connection, subs subscription.List) error {
 					if tc.subscribeErr != nil {

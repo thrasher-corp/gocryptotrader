@@ -962,7 +962,7 @@ func (e *Exchange) generateAuthSubscriptions(_ context.Context) (subscription.Li
 	var subscriptions subscription.List
 	// TODO: Implement DCP (Disconnection Protect) subscription
 	for _, channel := range []string{chanPositions, chanExecution, chanOrder, chanWallet} {
-		subscriptions = append(subscriptions, &subscription.Subscription{Channel: channel, Asset: asset.All})
+		subscriptions = append(subscriptions, &subscription.Subscription{Channel: channel, QualifiedChannel: channel, Asset: asset.All})
 	}
 	return subscriptions, nil
 }
