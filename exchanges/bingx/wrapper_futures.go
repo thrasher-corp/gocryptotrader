@@ -161,14 +161,10 @@ func swapContractStatusString(status SwapContractStatus) string {
 	}
 }
 
-// swapFundingPeriodStart returns the start of the funding period a USDT-M contract's current rate applies to
+// swapFundingPeriodStart returns the start of the funding period a USDT-M contract's current rate applies to, taking a
+// negative interval as none
 func swapFundingPeriodStart(r *SwapMarkPriceAndFundingRateResponse) time.Time {
-	return r.NextFundingTime.Time().Add(-swapFundingInterval(r))
-}
-
-// swapFundingInterval returns a USDT-M contract's funding interval, at most the longest duration
-func swapFundingInterval(r *SwapMarkPriceAndFundingRateResponse) time.Duration {
-	return time.Duration(min(r.FundingIntervalHours, uint64(math.MaxInt64/time.Hour))) * time.Hour
+	return r.NextFundingTime.Time().Add(-max(r.FundingInterval.Duration(), 0))
 }
 
 // IsPerpetualFutureCurrency reports whether a pair is a perpetual future, which every BingX futures contract is
@@ -352,7 +348,7 @@ func (e *Exchange) GetHistoricalFundingRates(ctx context.Context, r *fundingrate
 		paymentsStart = kept
 	}
 	resp.PaymentCurrency = settlement
-	interval := swapFundingInterval(&current[0])
+	interval := current[0].FundingInterval.Duration()
 	for windowStart := paymentsStart; windowStart.Before(r.EndDate); windowStart = windowStart.Add(fundingFlowWindow) {
 		flows, err := e.GetSwapFundFlow(ctx, &SwapFundFlowRequest{
 			Symbol:     r.Pair,

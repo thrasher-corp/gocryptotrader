@@ -206,7 +206,7 @@ type CoinMarginedOrderResponse struct {
 	Leverage               string                         `json:"leverage"`
 	TakeProfit             CoinMarginedTakeProfitStopLoss `json:"takeProfit"`
 	StopLoss               CoinMarginedTakeProfitStopLoss `json:"stopLoss"`
-	AdvanceAttr            uint64                         `json:"advanceAttr"`
+	AdvanceAttribute       uint64                         `json:"advanceAttr"`
 	PositionID             NumericID                      `json:"positionID"`
 	TakeProfitEntrustPrice float64                        `json:"takeProfitEntrustPrice"`
 	StopLossEntrustPrice   float64                        `json:"stopLossEntrustPrice"`

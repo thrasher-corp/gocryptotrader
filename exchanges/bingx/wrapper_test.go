@@ -25,6 +25,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/database"
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
 	"github.com/thrasher-corp/gocryptotrader/exchange/order/limits"
+	"github.com/thrasher-corp/gocryptotrader/exchange/websocket"
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/deposit"
@@ -32,7 +33,9 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/orderbook"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/protocol"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/ticker"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/trade"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
@@ -212,6 +215,19 @@ func TestSetDefaults(t *testing.T) {
 			assert.Equalf(t, apiURL, endpoint, "SetDefaults should set the %s endpoint", u)
 		})
 	}
+	t.Run("rate limits shared with other exchanges", func(t *testing.T) {
+		t.Parallel()
+		other := new(Exchange)
+		other.SetDefaults()
+		shared := other.Requester.GetRateLimiterDefinitions()
+		require.Len(t, shared, len(GetRateLimits()), "SetDefaults must define every budget")
+		for f, limit := range ex.Requester.GetRateLimiterDefinitions() {
+			t.Run(fmt.Sprintf("endpoint %d", f), func(t *testing.T) {
+				t.Parallel()
+				assert.Same(t, shared[f], limit, "SetDefaults should share the endpoint's budget between exchanges")
+			})
+		}
+	})
 }
 
 func TestSetup(t *testing.T) {
@@ -273,6 +289,18 @@ func TestSetup(t *testing.T) {
 			assert.ErrorContainsf(t, err, tc.errText, "Setup should return the %s", tc.name)
 		})
 	}
+
+	t.Run("websocket draws on the requester's budgets", func(t *testing.T) {
+		t.Parallel()
+		servers := newTestWebsocketServers(t, asset.Spot)
+		ex := newWebsocketIntegrationExchange(t, servers, asset.Spot, false, func(cfg *config.Exchange) {
+			cfg.Features.Subscriptions = subscription.List{{Enabled: true, Asset: asset.Spot, Channel: subscription.TickerChannel}}
+		})
+		// A budget of weight zero refuses every request at once, so a subscription drawing on it can't be sent
+		ex.Requester.GetRateLimiterDefinitions()[websocketSubscriptionRate] = request.NewRateLimitWithWeight(time.Second, 1, 0)
+		assert.ErrorIs(t, ex.Websocket.Connect(t.Context()), websocket.ErrSubscriptionFailure, "Connect should refuse a subscription the requester's budget refuses")
+		assert.Empty(t, servers.ws[asset.Spot].receivedRequests(), "no subscription should be sent past the requester's budget")
+	})
 }
 
 func TestFetchTradablePairs(t *testing.T) {
@@ -1874,7 +1902,7 @@ func TestAllDeposits(t *testing.T) {
 	deposits, err := ex.allDeposits(t.Context())
 	require.NoError(t, err, "allDeposits must not error")
 	require.Len(t, deposits, fundingRecordsPageLimit+1, "allDeposits must return every page's records")
-	assert.Equal(t, strconv.Itoa(fundingRecordsPageLimit), deposits[fundingRecordsPageLimit].TxID, "allDeposits should end with the last page's record")
+	assert.Equal(t, strconv.Itoa(fundingRecordsPageLimit), deposits[fundingRecordsPageLimit].TransactionID, "allDeposits should end with the last page's record")
 	got := requests()
 	require.Len(t, got, 2, "allDeposits must request pages until one is not full")
 	assert.Equal(t, url.Values{"limit": {"1000"}}, got[0].params, "allDeposits should start at the first record")

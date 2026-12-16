@@ -27,19 +27,19 @@ type PlaceSpotOrderRequest struct {
 
 // SpotOrderResponse holds a spot order as the order placement and cancellation endpoints report it
 type SpotOrderResponse struct {
-	Symbol                   string          `json:"symbol"`
-	OrderID                  NumericID       `json:"orderId"`
-	TransactTime             types.Time      `json:"transactTime"`
-	Price                    types.Number    `json:"price"`
-	StopPrice                types.Number    `json:"stopPrice"`
-	OriginalQuantity         types.Number    `json:"origQty"`
-	ExecutedQuantity         types.Number    `json:"executedQty"`
-	CummulativeQuoteQuantity types.Number    `json:"cummulativeQuoteQty"`
-	Status                   SpotOrderStatus `json:"status"`
-	Type                     OrderType       `json:"type"`
-	Side                     Side            `json:"side"`
-	ClientOrderID            string          `json:"clientOrderID"`
-	CancelRestrictions       SpotOrderStatus `json:"cancelRestrictions"` // Documented for cancel-replace orders
+	Symbol                  string          `json:"symbol"`
+	OrderID                 NumericID       `json:"orderId"`
+	TransactTime            types.Time      `json:"transactTime"`
+	Price                   types.Number    `json:"price"`
+	StopPrice               types.Number    `json:"stopPrice"`
+	OriginalQuantity        types.Number    `json:"origQty"`
+	ExecutedQuantity        types.Number    `json:"executedQty"`
+	CumulativeQuoteQuantity types.Number    `json:"cummulativeQuoteQty"`
+	Status                  SpotOrderStatus `json:"status"`
+	Type                    OrderType       `json:"type"`
+	Side                    Side            `json:"side"`
+	ClientOrderID           string          `json:"clientOrderID"`
+	CancelRestrictions      SpotOrderStatus `json:"cancelRestrictions"` // Documented for cancel-replace orders
 }
 
 // PlaceSpotBatchOrdersRequest holds the orders of a spot batch order request
@@ -151,7 +151,7 @@ type SpotOrderDetailResponse struct {
 	StopPrice                  types.Number    `json:"stopPrice"`
 	OriginalQuantity           types.Number    `json:"origQty"`
 	ExecutedQuantity           types.Number    `json:"executedQty"`
-	CummulativeQuoteQuantity   types.Number    `json:"cummulativeQuoteQty"`
+	CumulativeQuoteQuantity    types.Number    `json:"cummulativeQuoteQty"`
 	Status                     SpotOrderStatus `json:"status"`
 	Type                       OrderType       `json:"type"`
 	Side                       Side            `json:"side"`

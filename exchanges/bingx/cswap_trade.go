@@ -82,10 +82,11 @@ func (e *Exchange) PlaceCoinMarginedOrder(ctx context.Context, req *PlaceCoinMar
 		params.Set("timeInForce", string(req.TimeInForce))
 	}
 	var resp *CoinMarginedOrderData[PlaceCoinMarginedOrderResponse]
+	// Sent once: a timed-out request may have placed the order, and a resend could place another
 	if err := e.SendAuthHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestCoinMargined, http.MethodPost, "/openApi/cswap/v2/trade/order", params, coinMarginedPlaceOrderRate, &resp); err != nil {
 		return nil, err
 	}
-	if resp == nil || resp.Order == nil {
+	if resp.Order == nil {
 		return nil, common.ErrNoResponse
 	}
 	if resp.Order.OrderID == 0 {
@@ -143,6 +144,7 @@ func (e *Exchange) CancelAllCoinMarginedOrders(ctx context.Context, symbol curre
 		return nil, err
 	}
 	var resp *CancelAllCoinMarginedOrdersResponse
+	// Sent once: a resend could cancel orders placed after the timed-out request took effect
 	return resp, e.SendAuthHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestCoinMargined, http.MethodDelete, "/openApi/cswap/v1/trade/allOpenOrders", params, coinMarginedCancelAllOpenOrdersRate, &resp)
 }
 
@@ -154,6 +156,7 @@ func (e *Exchange) CloseAllCoinMarginedPositions(ctx context.Context, symbol cur
 		return nil, err
 	}
 	var resp *CloseAllCoinMarginedPositionsResponse
+	// Sent once: a resend could close positions opened after the timed-out request took effect
 	return resp, e.SendAuthHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestCoinMargined, http.MethodPost, "/openApi/cswap/v1/trade/closeAllPositions", params, coinMarginedCloseAllPositionsRate, &resp)
 }
 
@@ -261,7 +264,7 @@ func (e *Exchange) coinMarginedOrder(ctx context.Context, method, path string, p
 	if err := e.SendAuthHTTPRequest(ctx, exchange.RestCoinMargined, method, path, params, f, &resp); err != nil {
 		return nil, err
 	}
-	if resp == nil || resp.Order == nil {
+	if resp.Order == nil {
 		return nil, common.ErrNoResponse
 	}
 	return resp.Order, nil
@@ -378,5 +381,6 @@ func (e *Exchange) AdjustCoinMarginedIsolatedMargin(ctx context.Context, req *Ad
 	params.Set("amount", strconv.FormatFloat(req.Amount, 'f', -1, 64))
 	params.Set("type", string(req.Type))
 	params.Set("positionSide", string(req.PositionSide))
+	// Sent once: a timed-out request may have adjusted the margin, and a resend could adjust it again
 	return e.SendAuthHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestCoinMargined, http.MethodPost, "/openApi/cswap/v1/trade/positionMargin", params, coinMarginedAdjustIsolatedMarginRate, nil)
 }

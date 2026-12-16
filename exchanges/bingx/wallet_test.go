@@ -37,13 +37,13 @@ func TestGetDepositRecords(t *testing.T) {
 		t.Parallel()
 		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
 		result, err := e.GetDepositRecords(t.Context(), &DepositRecordsRequest{
-			Coin:      currency.NewCode("USDTTRC20"),
-			Status:    new(DepositStatusCompleted),
-			StartTime: time.UnixMilli(1700894588000),
-			EndTime:   time.UnixMilli(1702622588000),
-			Offset:    1,
-			Limit:     1000,
-			TxID:      "60*****1d",
+			Coin:          currency.NewCode("USDTTRC20"),
+			Status:        new(DepositStatusCompleted),
+			StartTime:     time.UnixMilli(1700894588000),
+			EndTime:       time.UnixMilli(1702622588000),
+			Offset:        1,
+			Limit:         1000,
+			TransactionID: "60*****1d",
 		})
 		require.NoError(t, err, "GetDepositRecords must not error")
 		if mockTests {
@@ -54,7 +54,7 @@ func TestGetDepositRecords(t *testing.T) {
 					Network:       "TRC20",
 					Status:        DepositStatusCompleted,
 					Address:       "TP******B4v",
-					TxID:          "60*****1d",
+					TransactionID: "60*****1d",
 					InsertTime:    types.Time(time.UnixMilli(1701557778000)),
 					UnlockConfirm: "2/2",
 					ConfirmTimes:  "2/2",
@@ -82,7 +82,7 @@ func TestGetWithdrawRecords(t *testing.T) {
 		EndTime:         time.UnixMilli(1702536564000),
 		Offset:          1,
 		Limit:           1000,
-		TxID:            "b9***********b67",
+		TransactionID:   "b9***********b67",
 	})
 	require.NoError(t, err, "GetWithdrawRecords must not error")
 	if mockTests {
@@ -99,7 +99,7 @@ func TestGetWithdrawRecords(t *testing.T) {
 				Network:        "TRC20",
 				TransactionFee: 1,
 				ConfirmNumber:  2,
-				TxID:           "b9***********b67",
+				TransactionID:  "b9***********b67",
 				TransferType:   TransferTypeWithdrawal,
 			},
 		}

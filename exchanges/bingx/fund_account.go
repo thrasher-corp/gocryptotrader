@@ -61,39 +61,40 @@ func (e *Exchange) GetAssetTransferRecords(ctx context.Context, req *AssetTransf
 // MainAccountInternalTransfer transfers a coin from the main account to another main account or to one of its
 // sub-accounts. The API key needs the withdraw permission
 func (e *Exchange) MainAccountInternalTransfer(ctx context.Context, req *InternalTransferRequest) (*InternalTransferResponse, error) {
-	body, err := fundAccountInternalTransferBody(req)
+	body, err := req.Body()
 	if err != nil {
 		return nil, err
 	}
 	var resp *InternalTransferResponse
+	// Sent once: a timed-out request may have moved the funds, and a resend could move them again
 	return resp, e.SendAuthJSONBodyHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestSpot, http.MethodPost, "/openApi/wallets/v1/capital/innerTransfer/apply", body, mainAccountInternalTransferRate, &resp)
 }
 
-// fundAccountInternalTransferBody validates an internal transfer and returns the body to send, with its coin upper case
-func fundAccountInternalTransferBody(req *InternalTransferRequest) (*InternalTransferRequest, error) {
-	if err := common.NilGuard(req); err != nil {
+// Body validates an internal transfer and returns the body to send, with its coin upper case
+func (r *InternalTransferRequest) Body() (*InternalTransferRequest, error) {
+	if err := common.NilGuard(r); err != nil {
 		return nil, err
 	}
-	if req.Coin.IsEmpty() {
+	if r.Coin.IsEmpty() {
 		return nil, currency.ErrCurrencyCodeEmpty
 	}
-	if req.UserAccountType == 0 {
+	if r.UserAccountType == 0 {
 		return nil, errUserAccountTypeRequired
 	}
-	if req.UserAccount == "" {
+	if r.UserAccount == "" {
 		return nil, errUserAccountRequired
 	}
-	if req.UserAccountType == UserAccountTypePhoneNumber && req.CallingCode == "" {
+	if r.UserAccountType == UserAccountTypePhoneNumber && r.CallingCode == "" {
 		return nil, errCallingCodeRequired
 	}
-	if req.Amount <= 0 {
+	if r.Amount <= 0 {
 		return nil, limits.ErrAmountBelowMin
 	}
-	if req.WalletType == 0 {
+	if r.WalletType == 0 {
 		return nil, errWalletTypeRequired
 	}
-	body := *req
-	body.Coin = req.Coin.Upper()
+	body := *r
+	body.Coin = r.Coin.Upper()
 	return &body, nil
 }
 
@@ -118,6 +119,7 @@ func (e *Exchange) AssetTransfer(ctx context.Context, req *AssetTransferRequest)
 	params.Set("asset", req.Asset.Upper().String())
 	params.Set("amount", strconv.FormatFloat(req.Amount, 'f', -1, 64))
 	var resp *AssetTransferResponse
+	// Sent once: a timed-out request may have moved the funds, and a resend could move them again
 	return resp, e.SendAuthHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestSpot, http.MethodPost, "/openApi/api/asset/v1/transfer", params, assetTransferRate, &resp)
 }
 
@@ -178,7 +180,7 @@ func (e *Exchange) GetFundAccountAssets(ctx context.Context, ccy currency.Code) 
 
 // GetMainAccountInternalTransferRecords returns the main account's internal transfers of a coin
 func (e *Exchange) GetMainAccountInternalTransferRecords(ctx context.Context, req *InternalTransferRecordsRequest) (*InternalTransferRecordsResponse, error) {
-	params, err := fundAccountInternalTransferRecordsParams(req)
+	params, err := req.Params()
 	if err != nil {
 		return nil, err
 	}
@@ -186,31 +188,31 @@ func (e *Exchange) GetMainAccountInternalTransferRecords(ctx context.Context, re
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/openApi/wallets/v1/capital/innerTransfer/records", params, mainAccountInternalTransferRecordsRate, &resp)
 }
 
-// fundAccountInternalTransferRecordsParams builds the parameters of the main account and sub-account internal transfer
-// record queries
-func fundAccountInternalTransferRecordsParams(req *InternalTransferRecordsRequest) (url.Values, error) {
-	if err := common.NilGuard(req); err != nil {
+// Params validates the request and returns the parameters of the main account and sub-account internal transfer record
+// queries
+func (r *InternalTransferRecordsRequest) Params() (url.Values, error) {
+	if err := common.NilGuard(r); err != nil {
 		return nil, err
 	}
-	if req.Coin.IsEmpty() {
+	if r.Coin.IsEmpty() {
 		return nil, currency.ErrCurrencyCodeEmpty
 	}
 	params := url.Values{}
-	params.Set("coin", req.Coin.Upper().String())
-	if req.ID != "" {
-		params.Set("id", req.ID)
+	params.Set("coin", r.Coin.Upper().String())
+	if r.ID != "" {
+		params.Set("id", r.ID)
 	}
-	if req.TransferClientID != "" {
-		params.Set("transferClientId", req.TransferClientID)
+	if r.TransferClientID != "" {
+		params.Set("transferClientId", r.TransferClientID)
 	}
-	if err := setTimeRange(params, "startTime", "endTime", req.StartTime, req.EndTime); err != nil {
+	if err := setTimeRange(params, "startTime", "endTime", r.StartTime, r.EndTime); err != nil {
 		return nil, err
 	}
-	if req.Offset != 0 {
-		params.Set("offset", strconv.FormatUint(req.Offset, 10))
+	if r.Offset != 0 {
+		params.Set("offset", strconv.FormatUint(r.Offset, 10))
 	}
-	if req.Limit != 0 {
-		params.Set("limit", strconv.FormatUint(req.Limit, 10))
+	if r.Limit != 0 {
+		params.Set("limit", strconv.FormatUint(r.Limit, 10))
 	}
 	return params, nil
 }

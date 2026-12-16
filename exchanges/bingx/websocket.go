@@ -349,6 +349,7 @@ func (e *Exchange) wsReadOpenOrderFees(ctx context.Context, state *websocketConn
 	e.wsState.mu.Lock()
 	timeout := cmp.Or(e.wsState.openOrderReadTimeout, websocketOpenOrderReadTimeout)
 	e.wsState.mu.Unlock()
+	// Sent once: the connection holds its order events until the read ends
 	readCtx, cancelRead := context.WithTimeout(request.WithRetryNotAllowed(context.WithValue(ctx, perpetualOrderFeeReadOwnerKey{}, state)), timeout)
 	state.heldOrders.Lock()
 	state.holding = true

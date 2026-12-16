@@ -504,7 +504,7 @@ type SwapPositionHistoryResponse struct {
 	UpdateTime          types.Time   `json:"updateTime"`
 	AveragePrice        types.Number `json:"avgPrice"`
 	AverageClosePrice   types.Number `json:"avgClosePrice"`
-	RealizedProfit      types.Number `json:"realizedProfit"`
+	RealisedProfit      types.Number `json:"realizedProfit"`
 	NetProfit           types.Number `json:"netProfit"`
 	PositionAmount      types.Number `json:"positionAmt"`
 	ClosePositionAmount types.Number `json:"closePositionAmt"`
@@ -663,7 +663,7 @@ type ReverseSwapPositionResponse struct {
 	Isolated         bool         `json:"isolated"`
 	PositionAmount   types.Number `json:"positionAmt"`
 	AvailableAmount  types.Number `json:"availableAmt"`
-	UnrealizedProfit types.Number `json:"unrealizedProfit"`
+	UnrealisedProfit types.Number `json:"unrealizedProfit"`
 	// RealisedProfit is the documented field, which the documented example sends as RealizedProfit
 	RealisedProfit   types.Number `json:"realisedProfit"`
 	RealizedProfit   types.Number `json:"realizedProfit"`

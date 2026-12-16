@@ -715,18 +715,18 @@ func TestGetSpotOrderHistory(t *testing.T) {
 		if mockTests {
 			exp := []SpotOrderDetailResponse{
 				{
-					Symbol:                   "SWCH-USDT",
-					OrderID:                  1735966927102231300,
-					Price:                    0.8548,
-					OriginalQuantity:         5.9,
-					ExecutedQuantity:         1.1,
-					CummulativeQuoteQuantity: 0.9402800000000001,
-					Status:                   SpotOrderStatusCancelled,
-					Type:                     OrderTypeLimit,
-					Side:                     SideSell,
-					Time:                     types.Time(time.UnixMilli(1702721743000)),
-					UpdateTime:               types.Time(time.UnixMilli(1702721743000)),
-					AveragePrice:             0.8881,
+					Symbol:                  "SWCH-USDT",
+					OrderID:                 1735966927102231300,
+					Price:                   0.8548,
+					OriginalQuantity:        5.9,
+					ExecutedQuantity:        1.1,
+					CumulativeQuoteQuantity: 0.9402800000000001,
+					Status:                  SpotOrderStatusCancelled,
+					Type:                    OrderTypeLimit,
+					Side:                    SideSell,
+					Time:                    types.Time(time.UnixMilli(1702721743000)),
+					UpdateTime:              types.Time(time.UnixMilli(1702721743000)),
+					AveragePrice:            0.8881,
 				},
 			}
 			assert.Equal(t, exp, result, "GetSpotOrderHistory should decode every field")
@@ -1177,7 +1177,7 @@ func TestGetSpotOCOOrderHistory(t *testing.T) {
 	}
 }
 
-func TestSpotValidateOrder(t *testing.T) {
+func TestPlaceSpotOrderRequestValidate(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name string
@@ -1194,12 +1194,12 @@ func TestSpotValidateOrder(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			err := spotValidateOrder(tc.req)
+			err := tc.req.Validate()
 			if tc.err == nil {
-				assert.NoError(t, err, "spotValidateOrder should accept a complete order")
+				assert.NoError(t, err, "Validate should accept a complete order")
 				return
 			}
-			assert.ErrorIs(t, err, tc.err, "spotValidateOrder should reject an incomplete order")
+			assert.ErrorIs(t, err, tc.err, "Validate should reject an incomplete order")
 		})
 	}
 }

@@ -4570,7 +4570,7 @@ func TestSpotOrderDetail(t *testing.T) {
 	t.Parallel()
 	pair := currency.NewBTCUSDT()
 	o := &SpotOrderDetailResponse{
-		Symbol: "BTC-USDT", OrderID: 5, Price: 10, StopPrice: 9, OriginalQuantity: 3, ExecutedQuantity: 1, CummulativeQuoteQuantity: 10.5,
+		Symbol: "BTC-USDT", OrderID: 5, Price: 10, StopPrice: 9, OriginalQuantity: 3, ExecutedQuantity: 1, CumulativeQuoteQuantity: 10.5,
 		Status: "PARTIALLY_FILLED", Type: OrderTypeTakeStopLimit, Side: SideSell, Time: types.Time(time.UnixMilli(1)), UpdateTime: types.Time(time.UnixMilli(2)),
 		OriginalQuoteOrderQuantity: 30, Fee: -0.01, FeeAsset: currency.USDT, ClientOrderID: "c5", AveragePrice: 10.5,
 	}
@@ -4610,7 +4610,7 @@ func TestSpotOrderDetail(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
-				d, err := e.spotOrderDetail(&SpotOrderDetailResponse{OrderID: 5, Status: cmp.Or(tc.status, "PARTIALLY_FILLED"), Type: OrderTypeLimit, Side: SideBuy, Price: 9, OriginalQuantity: 3, ExecutedQuantity: tc.executed, CummulativeQuoteQuantity: tc.quoteAmount, AveragePrice: tc.average}, pair)
+				d, err := e.spotOrderDetail(&SpotOrderDetailResponse{OrderID: 5, Status: cmp.Or(tc.status, "PARTIALLY_FILLED"), Type: OrderTypeLimit, Side: SideBuy, Price: 9, OriginalQuantity: 3, ExecutedQuantity: tc.executed, CumulativeQuoteQuantity: tc.quoteAmount, AveragePrice: tc.average}, pair)
 				require.NoError(t, err, "spotOrderDetail must not error")
 				assert.Equal(t, tc.exp, d.AverageExecutedPrice, "spotOrderDetail should take the reported average price, or else the quote quantity over the executed quantity")
 			})
@@ -4620,7 +4620,7 @@ func TestSpotOrderDetail(t *testing.T) {
 			var d order.Detail
 			assert.NotPanics(t, func() {
 				var err error
-				d, err = e.spotOrderDetail(&SpotOrderDetailResponse{OrderID: 5, Status: "PARTIALLY_FILLED", Type: OrderTypeLimit, Side: SideBuy, OriginalQuantity: 3, ExecutedQuantity: 1e-20, CummulativeQuoteQuantity: 1e-20}, pair)
+				d, err = e.spotOrderDetail(&SpotOrderDetailResponse{OrderID: 5, Status: "PARTIALLY_FILLED", Type: OrderTypeLimit, Side: SideBuy, OriginalQuantity: 3, ExecutedQuantity: 1e-20, CumulativeQuoteQuantity: 1e-20}, pair)
 				assert.NoError(t, err, "spotOrderDetail should not error")
 			}, "spotOrderDetail should not divide by an executed quantity the decimal backend holds as zero")
 			assert.Equal(t, averagePrice(1e-20, 1e-20), d.AverageExecutedPrice, "spotOrderDetail should take averagePrice's average")

@@ -93,7 +93,7 @@ func TestGetCopyTradingPerpetualTraderDetail(t *testing.T) {
 		AverageProfit:  75.25,
 		AverageLosses:  45.12,
 		PNLRatio:       1.67,
-		AverageTime:    3.8,
+		AverageTime:    types.DurationHours(13680 * time.Second),
 		MarginMedian:   250,
 		LeverageMedian: 10,
 		TradeFrequency: 4.2,

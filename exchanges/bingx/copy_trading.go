@@ -112,6 +112,7 @@ func (e *Exchange) SellCopyTradingSpotOrder(ctx context.Context, orderID uint64)
 	params := url.Values{}
 	params.Set("orderId", strconv.FormatUint(orderID, 10))
 	var resp *CopyTradingSpotSellOrderResponse
+	// Sent once: a timed-out request may have sold the assets, and a resend could sell again
 	return resp, e.SendAuthHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestSpot, http.MethodPost, "/openApi/copyTrading/v1/spot/trader/sellOrder", params, copyTradingSpotSellOrderRate, &resp)
 }
 

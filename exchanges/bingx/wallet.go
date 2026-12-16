@@ -35,8 +35,8 @@ func (e *Exchange) GetDepositRecords(ctx context.Context, req *DepositRecordsReq
 	if req.Limit != 0 {
 		params.Set("limit", strconv.FormatUint(req.Limit, 10))
 	}
-	if req.TxID != "" {
-		params.Set("txId", req.TxID)
+	if req.TransactionID != "" {
+		params.Set("txId", req.TransactionID)
 	}
 	var resp []DepositRecordResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/openApi/api/v3/capital/deposit/hisrec", params, depositRecordsRate, &resp)
@@ -69,8 +69,8 @@ func (e *Exchange) GetWithdrawRecords(ctx context.Context, req *WithdrawRecordsR
 	if req.Limit != 0 {
 		params.Set("limit", strconv.FormatUint(req.Limit, 10))
 	}
-	if req.TxID != "" {
-		params.Set("txId", req.TxID)
+	if req.TransactionID != "" {
+		params.Set("txId", req.TransactionID)
 	}
 	var resp []WithdrawRecordResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/openApi/api/v3/capital/withdraw/history", params, withdrawRecordsRate, &resp)
@@ -135,6 +135,7 @@ func (e *Exchange) Withdraw(ctx context.Context, req *WithdrawRequest) (*Withdra
 		params.Set("dateOfbirth", req.DateOfBirth.Format(time.DateOnly))
 	}
 	var resp *WithdrawResponse
+	// Sent once: a timed-out request may have started the withdrawal, and a resend could withdraw again
 	return resp, e.SendAuthHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestSpot, http.MethodPost, "/openApi/wallets/v1/capital/withdraw/apply", params, withdrawRate, &resp)
 }
 

@@ -275,27 +275,28 @@ func TestSwapTradeCheckClientOrderID(t *testing.T) {
 	}
 }
 
-func TestSwapTradeTakeProfitStopLoss(t *testing.T) {
+func TestSwapTakeProfitStopLossRequestJSONString(t *testing.T) {
 	t.Parallel()
-	encoded, err := swapTradeTakeProfitStopLoss(nil)
-	require.NoError(t, err, "swapTradeTakeProfitStopLoss must not error without an order")
-	assert.Empty(t, encoded, "swapTradeTakeProfitStopLoss should return nothing without an order")
+	var none *SwapTakeProfitStopLossRequest
+	encoded, err := none.JSONString()
+	require.NoError(t, err, "JSONString must not error without an order")
+	assert.Empty(t, encoded, "JSONString should return nothing without an order")
 
-	encoded, err = swapTradeTakeProfitStopLoss(swapTradeTakeProfit)
-	require.NoError(t, err, "swapTradeTakeProfitStopLoss must not error")
-	assert.JSONEq(t, `{"type":"TAKE_PROFIT_MARKET","stopPrice":31968,"price":31968,"workingType":"MARK_PRICE"}`, encoded, "swapTradeTakeProfitStopLoss should encode the documented example's fields")
+	encoded, err = swapTradeTakeProfit.JSONString()
+	require.NoError(t, err, "JSONString must not error")
+	assert.JSONEq(t, `{"type":"TAKE_PROFIT_MARKET","stopPrice":31968,"price":31968,"workingType":"MARK_PRICE"}`, encoded, "JSONString should encode the documented example's fields")
 
-	encoded, err = swapTradeTakeProfitStopLoss(&SwapTakeProfitStopLossRequest{Type: OrderTypeStop, StopPrice: 37000, Price: 37000, WorkingType: WorkingTypeContractPrice, Quantity: 1, StopGuaranteed: StopGuaranteedTrue})
-	require.NoError(t, err, "swapTradeTakeProfitStopLoss must not error")
-	assert.JSONEq(t, `{"type":"STOP","stopPrice":37000,"price":37000,"workingType":"CONTRACT_PRICE","quantity":1,"stopGuaranteed":"true"}`, encoded, "swapTradeTakeProfitStopLoss should encode every field")
+	encoded, err = (&SwapTakeProfitStopLossRequest{Type: OrderTypeStop, StopPrice: 37000, Price: 37000, WorkingType: WorkingTypeContractPrice, Quantity: 1, StopGuaranteed: StopGuaranteedTrue}).JSONString()
+	require.NoError(t, err, "JSONString must not error")
+	assert.JSONEq(t, `{"type":"STOP","stopPrice":37000,"price":37000,"workingType":"CONTRACT_PRICE","quantity":1,"stopGuaranteed":"true"}`, encoded, "JSONString should encode every field")
 
-	_, err = swapTradeTakeProfitStopLoss(&SwapTakeProfitStopLossRequest{StopPrice: math.NaN()})
-	assert.Error(t, err, "swapTradeTakeProfitStopLoss should error for a value JSON cannot hold")
+	_, err = (&SwapTakeProfitStopLossRequest{StopPrice: math.NaN()}).JSONString()
+	assert.Error(t, err, "JSONString should error for a value JSON cannot hold")
 }
 
-func TestSwapTradeOrderValues(t *testing.T) {
+func TestSwapBatchOrderRequestParams(t *testing.T) {
 	t.Parallel()
-	assert.Equal(t, url.Values{"symbol": {"BTC-USDT"}, "type": {"MARKET"}, "side": {"BUY"}}, swapTradeOrderValues(&SwapBatchOrderRequest{Symbol: "BTC-USDT", Type: OrderTypeMarket, Side: SideBuy}), "swapTradeOrderValues should leave unset fields out")
+	assert.Equal(t, url.Values{"symbol": {"BTC-USDT"}, "type": {"MARKET"}, "side": {"BUY"}}, (&SwapBatchOrderRequest{Symbol: "BTC-USDT", Type: OrderTypeMarket, Side: SideBuy}).Params(), "Params should leave unset fields out")
 
 	item := &SwapBatchOrderRequest{
 		Symbol: "BTC-USDT", Type: OrderTypeTriggerLimit, Side: SideBuy, PositionSide: PositionSideShort, ReduceOnly: "true", Price: 0.00000001,
@@ -309,7 +310,56 @@ func TestSwapTradeOrderValues(t *testing.T) {
 		"stopLoss": {`{"type":"STOP"}`}, "takeProfit": {`{"type":"TAKE_PROFIT"}`}, "clientOrderId": {"id"}, "timeInForce": {"FOK"},
 		"closePosition": {"true"}, "activationPrice": {"69000"}, "stopGuaranteed": {"false"}, "positionId": {"1"},
 	}
-	assert.Equal(t, exp, swapTradeOrderValues(item), "swapTradeOrderValues should send every field, numbers without exponents")
+	assert.Equal(t, exp, item.Params(), "Params should send every field, numbers without exponents")
+
+	t.Run("nil order", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, url.Values{}, (*SwapBatchOrderRequest)(nil).Params(), "Params should return empty parameters for a nil order")
+	})
+}
+
+func TestSwapBatchCancelReplaceOrderRequestParams(t *testing.T) {
+	t.Parallel()
+	replacement := SwapBatchOrderRequest{Symbol: "BTC-USDT", Type: OrderTypeLimit, Side: SideSell, Price: 81000, Quantity: 0.01, ClientOrderID: "new"}
+	for _, tc := range []struct {
+		name string
+		item *SwapBatchCancelReplaceOrderRequest
+		exp  url.Values
+	}{
+		{name: "nil request", exp: url.Values{}},
+		{
+			name: "cancellation by order ID",
+			item: &SwapBatchCancelReplaceOrderRequest{CancelReplaceMode: CancelReplaceModeStopOnFailure, CancelOrderID: 18446744073709551615, SwapBatchOrderRequest: replacement},
+			exp: url.Values{
+				"cancelReplaceMode": {"STOP_ON_FAILURE"}, "cancelOrderId": {"18446744073709551615"},
+				"symbol": {"BTC-USDT"}, "type": {"LIMIT"}, "side": {"SELL"}, "price": {"81000"}, "quantity": {"0.01"}, "clientOrderId": {"new"},
+			},
+		},
+		{
+			name: "cancellation by client order ID",
+			item: &SwapBatchCancelReplaceOrderRequest{CancelReplaceMode: CancelReplaceModeAllowFailure, CancelClientOrderID: "old", SwapBatchOrderRequest: replacement},
+			exp: url.Values{
+				"cancelReplaceMode": {"ALLOW_FAILURE"}, "cancelClientOrderId": {"old"},
+				"symbol": {"BTC-USDT"}, "type": {"LIMIT"}, "side": {"SELL"}, "price": {"81000"}, "quantity": {"0.01"}, "clientOrderId": {"new"},
+			},
+		},
+		{
+			name: "every cancellation field",
+			item: &SwapBatchCancelReplaceOrderRequest{
+				CancelReplaceMode: CancelReplaceModeAllowFailure, CancelOrderID: 1, CancelClientOrderID: "old", CancelRestrictions: CancelRestrictionsOnlyPartiallyFilled,
+				SwapBatchOrderRequest: replacement,
+			},
+			exp: url.Values{
+				"cancelReplaceMode": {"ALLOW_FAILURE"}, "cancelOrderId": {"1"}, "cancelClientOrderId": {"old"}, "cancelRestrictions": {"ONLY_PARTIALLY_FILLED"},
+				"symbol": {"BTC-USDT"}, "type": {"LIMIT"}, "side": {"SELL"}, "price": {"81000"}, "quantity": {"0.01"}, "clientOrderId": {"new"},
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.exp, tc.item.Params(), "Params should send the cancellation beside the order")
+		})
+	}
 }
 
 func TestPlaceSwapBatchOrders(t *testing.T) {
@@ -1424,7 +1474,7 @@ func TestGetSwapPositionHistory(t *testing.T) {
 			UpdateTime:          types.Time(time.UnixMilli(1720062878000)),
 			AveragePrice:        58942.31,
 			AverageClosePrice:   58930,
-			RealizedProfit:      -0.04,
+			RealisedProfit:      -0.04,
 			NetProfit:           -0.16,
 			PositionAmount:      33,
 			ClosePositionAmount: 33,
@@ -1799,7 +1849,7 @@ func TestReverseSwapPosition(t *testing.T) {
 			PositionSide:     "Long",
 			PositionAmount:   10000,
 			AvailableAmount:  10000,
-			UnrealizedProfit: 4.8768,
+			UnrealisedProfit: 4.8768,
 			RealizedProfit:   -26.9683,
 			InitialMargin:    8989.4302,
 			Margin:           8994.307,

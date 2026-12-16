@@ -60,15 +60,15 @@ type SwapRecentTradeResponse struct {
 // SwapMarkPriceAndFundingRateResponse holds a perpetual contract's mark price and funding rate from Mark Price and
 // Funding Rate
 type SwapMarkPriceAndFundingRateResponse struct {
-	Symbol               string       `json:"symbol"`
-	MarkPrice            types.Number `json:"markPrice"`
-	IndexPrice           types.Number `json:"indexPrice"`
-	LastFundingRate      types.Number `json:"lastFundingRate"`
-	NextFundingTime      types.Time   `json:"nextFundingTime"`
-	FundingIntervalHours uint64       `json:"fundingIntervalHours"`
-	MinFundingRate       types.Number `json:"minFundingRate"`
-	MaxFundingRate       types.Number `json:"maxFundingRate"`
-	UpdateTime           types.Time   `json:"updateTime"`
+	Symbol          string              `json:"symbol"`
+	MarkPrice       types.Number        `json:"markPrice"`
+	IndexPrice      types.Number        `json:"indexPrice"`
+	LastFundingRate types.Number        `json:"lastFundingRate"`
+	NextFundingTime types.Time          `json:"nextFundingTime"`
+	FundingInterval types.DurationHours `json:"fundingIntervalHours"`
+	MinFundingRate  types.Number        `json:"minFundingRate"`
+	MaxFundingRate  types.Number        `json:"maxFundingRate"`
+	UpdateTime      types.Time          `json:"updateTime"`
 }
 
 // SwapFundingRateHistoryRequest holds the parameters of Get Funding Rate History

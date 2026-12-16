@@ -30,7 +30,7 @@ func TestGetActivityList(t *testing.T) {
 		require.NoError(t, err, "GetActivityList must not error")
 		require.NotNil(t, result, "GetActivityList must return a result")
 		if !mockTests {
-			assert.GreaterOrEqual(t, result.Total, uint64(len(result.ActivityCenterInfoVOs)), "Total should count at least the activities on the page")
+			assert.GreaterOrEqual(t, result.Total, uint64(len(result.ActivityCenterInfoValueObjects)), "Total should count at least the activities on the page")
 			return
 		}
 		begin, err := time.Parse(time.RFC3339, "2026-10-13T10:00:00.000+08:00")
@@ -39,7 +39,7 @@ func TestGetActivityList(t *testing.T) {
 		require.NoError(t, err, "time.Parse must not error")
 		exp := &ActivityListResponse{
 			Total: 1,
-			ActivityCenterInfoVOs: []Activity{{
+			ActivityCenterInfoValueObjects: []Activity{{
 				ActivityID:  12345,
 				ActivityURL: "https://bingx.com/en/events/",
 				Title:       "Trading Competition",
@@ -70,8 +70,8 @@ func TestGetPublicActivityList(t *testing.T) {
 		require.NoError(t, err, "GetPublicActivityList must not error")
 		require.NotNil(t, result, "GetPublicActivityList must return a result")
 		if !mockTests {
-			assert.LessOrEqual(t, len(result.ActivityCenterInfoVOs), 10, "GetPublicActivityList should return at most a page of activities")
-			assert.GreaterOrEqual(t, result.Total, uint64(len(result.ActivityCenterInfoVOs)), "Total should count at least the activities on the page")
+			assert.LessOrEqual(t, len(result.ActivityCenterInfoValueObjects), 10, "GetPublicActivityList should return at most a page of activities")
+			assert.GreaterOrEqual(t, result.Total, uint64(len(result.ActivityCenterInfoValueObjects)), "Total should count at least the activities on the page")
 			return
 		}
 		begin, err := time.Parse(time.RFC3339, "2026-11-11T10:00:00.000+08:00")
@@ -80,7 +80,7 @@ func TestGetPublicActivityList(t *testing.T) {
 		require.NoError(t, err, "time.Parse must not error")
 		exp := &ActivityListResponse{
 			Total: 1,
-			ActivityCenterInfoVOs: []Activity{{
+			ActivityCenterInfoValueObjects: []Activity{{
 				ActivityID:             154,
 				ActivityURL:            "https://bingx.com/zh-tc/activity/novsuperx?ch=bingx_Eventcenter",
 				Title:                  "Black Friday! Register for an airdrop and share $6,000,000!",
@@ -95,13 +95,14 @@ func TestGetPublicActivityList(t *testing.T) {
 	})
 }
 
-func TestActivityListParams(t *testing.T) {
+func TestActivityListRequestParams(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		arg  *ActivityListRequest
 		exp  url.Values
 	}{
+		{name: "nil request", exp: url.Values{}},
 		{name: "no filters", arg: &ActivityListRequest{}, exp: url.Values{}},
 		{
 			name: "every filter",
@@ -111,7 +112,7 @@ func TestActivityListParams(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			assert.Equal(t, tc.exp, activityListParams(tc.arg), "activityListParams should return the set filters")
+			assert.Equal(t, tc.exp, tc.arg.Params(), "Params should return the set filters")
 		})
 	}
 }

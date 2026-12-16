@@ -76,6 +76,9 @@ func newWebsocketTestExchange(tb testing.TB, configure ...func(*config.Exchange)
 	require.NoError(tb, cfg.LoadConfig(filepath.Join(root, "testdata", "configtest.json"), true), "LoadConfig must not error")
 	ex := new(Exchange)
 	ex.SetDefaults()
+	// Budgets of its own, as a test that spends or replaces one must leave the budgets every Exchange shares alone
+	ex.Requester, err = request.New(ex.Name, common.NewHTTPClientWithTimeout(exchange.DefaultHTTPTimeout), request.WithLimiter(GetRateLimits()))
+	require.NoError(tb, err, "request.New must not error")
 	exchConf, err := cfg.GetExchangeConfig(ex.Name)
 	require.NoError(tb, err, "GetExchangeConfig must not error")
 	for _, f := range configure {

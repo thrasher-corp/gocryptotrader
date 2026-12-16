@@ -947,11 +947,4 @@ func TestObjectOrArrayUnmarshalJSON(t *testing.T) {
 			assert.Equal(t, held(2, 4), filled, "UnmarshalJSON should leave the slice as it was when it fails")
 		})
 	}
-	for _, input := range []string{`[]`, `[{"symbol":"BTCUSDT"}]`, `null`, `{"symbol":"BTCUSDT"}`, `{`, `[`, `"BTCUSDT"`} {
-		t.Run("nil receiver given "+input, func(t *testing.T) {
-			t.Parallel()
-			var result *ObjectOrArray[map[string]string]
-			assert.ErrorIs(t, result.UnmarshalJSON([]byte(input)), ErrNilPointer, "UnmarshalJSON should refuse a nil receiver")
-		})
-	}
 }

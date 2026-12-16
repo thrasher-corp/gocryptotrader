@@ -1,20 +1,22 @@
 package bingx
 
 import (
+	"time"
+
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
-// DualCurrencyProductsRequest holds the parameters of Dual-Currency Product List; durations are in days
+// DualCurrencyProductsRequest holds the parameters of Dual-Currency Product List; durations are sent in whole days
 type DualCurrencyProductsRequest struct {
 	// PageIndex counts from 0
 	PageIndex uint64
 	// PageSize is 10 when zero, and at most 20
 	PageSize uint64
 	// BeginDuration and EndDuration bound the durations listed; without either, every duration is listed
-	BeginDuration   uint64
-	EndDuration     uint64
-	Duration        uint64
+	BeginDuration   time.Duration
+	EndDuration     time.Duration
+	Duration        time.Duration
 	InvestmentAsset currency.Code
 	ExerciseAsset   currency.Code
 	Direction       DualCurrencyDirection
@@ -26,29 +28,27 @@ type DualCurrencyProductsResponse struct {
 	InvestmentAsset currency.Code         `json:"investmentAsset"`
 	ExerciseAsset   currency.Code         `json:"exerciseAsset"`
 	Direction       DualCurrencyDirection `json:"direction"`
-	// RecommendVO is the recommended product, which only the unfiltered list may include
-	RecommendVO       DualCurrencyRecommendedProduct `json:"recommendVo"`
-	SubVOs            []DualCurrencyProductGroup     `json:"subVos"`
-	DurationRangeList []DualCurrencyDurationRange    `json:"durationRangeList"`
+	// RecommendValueObject is the recommended product, which only the unfiltered list may include
+	RecommendValueObject DualCurrencyRecommendedProduct `json:"recommendVo"`
+	SubValueObjects      []DualCurrencyProductGroup     `json:"subVos"`
+	DurationRangeList    []DualCurrencyDurationRange    `json:"durationRangeList"`
 }
 
 // DualCurrencyRecommendedProduct is the dual-currency product BingX recommends
 type DualCurrencyRecommendedProduct struct {
-	SKU       string `json:"sku"`
-	ProductID uint64 `json:"productId"`
-	// Duration is in days
-	Duration        uint64       `json:"duration"`
-	TimeDescription string       `json:"timeDesc"`
-	StrikePrice     types.Number `json:"strikePrice"`
-	APY             types.Number `json:"apy"`
+	SKU             string             `json:"sku"`
+	ProductID       uint64             `json:"productId"`
+	Duration        types.DurationDays `json:"duration"`
+	TimeDescription string             `json:"timeDesc"`
+	StrikePrice     types.Number       `json:"strikePrice"`
+	APY             types.Number       `json:"apy"`
 }
 
 // DualCurrencyProductGroup holds the dual-currency products of a duration
 type DualCurrencyProductGroup struct {
-	// Duration is in days
-	Duration        uint64 `json:"duration"`
-	Description     string `json:"desc"`
-	TimeDescription string `json:"timeDesc"`
+	Duration        types.DurationDays `json:"duration"`
+	Description     string             `json:"desc"`
+	TimeDescription string             `json:"timeDesc"`
 	// ExpiryTime is in a format the docs leave undocumented
 	ExpiryTime string                `json:"expiryTime"`
 	Items      []DualCurrencyProduct `json:"items"`
@@ -56,11 +56,10 @@ type DualCurrencyProductGroup struct {
 
 // DualCurrencyProduct is a dual-currency product: a duration and strike price
 type DualCurrencyProduct struct {
-	SKU       string `json:"sku"`
-	ProductID uint64 `json:"productId"`
-	// Duration is in days
-	Duration    uint64       `json:"duration"`
-	StrikePrice types.Number `json:"strikePrice"`
+	SKU         string             `json:"sku"`
+	ProductID   uint64             `json:"productId"`
+	Duration    types.DurationDays `json:"duration"`
+	StrikePrice types.Number       `json:"strikePrice"`
 	// TargetDeviationPercentage is the strike price's deviation from the target price, as a percentage
 	TargetDeviationPercentage types.Number `json:"targetDeviationPct"`
 	APY                       types.Number `json:"apy"`
@@ -68,11 +67,11 @@ type DualCurrencyProduct struct {
 	SoldOut uint64 `json:"soldOut"`
 }
 
-// DualCurrencyDurationRange is a range of durations the dual-currency products are grouped by, in days
+// DualCurrencyDurationRange is a range of durations the dual-currency products are grouped by
 type DualCurrencyDurationRange struct {
-	LowerLimit  uint64 `json:"lowerLimit"`
-	UpperLimit  uint64 `json:"upperLimit"`
-	Description string `json:"desc"`
+	LowerLimit  types.DurationDays `json:"lowerLimit"`
+	UpperLimit  types.DurationDays `json:"upperLimit"`
+	Description string             `json:"desc"`
 }
 
 // DualCurrencyPreOrderQuoteRequest holds the parameters of Dual-Currency Pre-Order Quote, all required, which come from
@@ -96,8 +95,7 @@ type DualCurrencyPreOrderQuoteResponse struct {
 	ExpiryPrecision   uint64                `json:"expiryPrecision"`
 	ExerciseAsset     currency.Code         `json:"exerciseAsset"`
 	Direction         DualCurrencyDirection `json:"direction"`
-	// Duration is in days
-	Duration uint64 `json:"duration"`
+	Duration          types.DurationDays    `json:"duration"`
 	// PurchaseEndTime is in a format the docs leave undocumented
 	PurchaseEndTime string       `json:"purchaseEndTime"`
 	EarnRate        types.Number `json:"earnRate"`
@@ -224,9 +222,8 @@ type DualCurrencyOrderRecord struct {
 	// SettledTime is in a format the docs leave undocumented
 	SettledTime string `json:"settledTime"`
 	// CreateTime is the purchase time, in a format the docs leave undocumented
-	CreateTime string `json:"createTime"`
-	// Duration is in days
-	Duration  uint64 `json:"duration"`
-	SKU       string `json:"sku"`
-	ProductID uint64 `json:"productId"`
+	CreateTime string             `json:"createTime"`
+	Duration   types.DurationDays `json:"duration"`
+	SKU        string             `json:"sku"`
+	ProductID  uint64             `json:"productId"`
 }

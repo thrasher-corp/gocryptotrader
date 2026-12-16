@@ -9,13 +9,13 @@ import (
 
 // DepositRecordsRequest holds the parameters of a deposit records query
 type DepositRecordsRequest struct {
-	Coin      currency.Code
-	Status    *DepositStatus
-	StartTime time.Time
-	EndTime   time.Time
-	Offset    uint64
-	Limit     uint64 // Up to 1000; 1000 when unset
-	TxID      string
+	Coin          currency.Code
+	Status        *DepositStatus
+	StartTime     time.Time
+	EndTime       time.Time
+	Offset        uint64
+	Limit         uint64 // Up to 1000; 1000 when unset
+	TransactionID string
 }
 
 // DepositRecordResponse holds a deposit
@@ -26,7 +26,7 @@ type DepositRecordResponse struct {
 	Status        DepositStatus `json:"status"`
 	Address       string        `json:"address"`
 	AddressTag    string        `json:"addressTag"`
-	TxID          string        `json:"txId"`
+	TransactionID string        `json:"txId"`
 	InsertTime    types.Time    `json:"insertTime"`
 	TransferType  TransferType  `json:"transferType"`
 	UnlockConfirm string        `json:"unlockConfirm"` // Confirmations to unlock the deposit, such as 2/2
@@ -44,7 +44,7 @@ type WithdrawRecordsRequest struct {
 	EndTime         time.Time
 	Offset          uint64
 	Limit           uint64 // Up to 1000; 1000 when unset
-	TxID            string
+	TransactionID   string
 }
 
 // WithdrawRecordResponse holds a withdrawal
@@ -60,7 +60,7 @@ type WithdrawRecordResponse struct {
 	TransactionFee  types.Number   `json:"transactionFee"`
 	ConfirmNumber   uint64         `json:"confirmNo"`
 	Info            string         `json:"info"` // Reason for a failed withdrawal
-	TxID            string         `json:"txId"`
+	TransactionID   string         `json:"txId"`
 	SourceAddress   string         `json:"sourceAddress"`
 	TransferType    TransferType   `json:"transferType"`
 	AddressTag      string         `json:"addressTag"`

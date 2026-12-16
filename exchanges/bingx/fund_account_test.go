@@ -159,7 +159,7 @@ func TestMainAccountInternalTransfer(t *testing.T) {
 	})
 }
 
-func TestFundAccountInternalTransferBody(t *testing.T) {
+func TestInternalTransferRequestBody(t *testing.T) {
 	t.Parallel()
 	valid := InternalTransferRequest{
 		Coin:            currency.NewCode("usdt"),
@@ -185,15 +185,16 @@ func TestFundAccountInternalTransferBody(t *testing.T) {
 			t.Parallel()
 			req := valid
 			tc.modify(&req)
-			_, err := fundAccountInternalTransferBody(&req)
-			assert.ErrorIs(t, err, tc.err, "fundAccountInternalTransferBody should return the validation error")
+			_, err := req.Body()
+			assert.ErrorIs(t, err, tc.err, "Body should return the validation error")
 		})
 	}
 
 	t.Run("nil request", func(t *testing.T) {
 		t.Parallel()
-		_, err := fundAccountInternalTransferBody(nil)
-		assert.ErrorIs(t, err, common.ErrNilPointer, "fundAccountInternalTransferBody should reject a nil request")
+		var req *InternalTransferRequest
+		_, err := req.Body()
+		assert.ErrorIs(t, err, common.ErrNilPointer, "Body should reject a nil request")
 	})
 
 	t.Run("valid", func(t *testing.T) {
@@ -201,9 +202,9 @@ func TestFundAccountInternalTransferBody(t *testing.T) {
 		req := valid
 		req.UserAccountType = UserAccountTypePhoneNumber
 		req.CallingCode = "86"
-		body, err := fundAccountInternalTransferBody(&req)
-		require.NoError(t, err, "fundAccountInternalTransferBody must not error")
-		require.NotNil(t, body, "fundAccountInternalTransferBody must return a body")
+		body, err := req.Body()
+		require.NoError(t, err, "Body must not error")
+		require.NotNil(t, body, "Body must return a body")
 		assert.Equal(t, "USDT", body.Coin.String(), "the body's coin should be upper case")
 		assert.Equal(t, "usdt", req.Coin.String(), "the request's coin should be left as it was")
 		body.Coin = req.Coin
@@ -386,7 +387,7 @@ func TestGetMainAccountInternalTransferRecords(t *testing.T) {
 	}
 }
 
-func TestFundAccountInternalTransferRecordsParams(t *testing.T) {
+func TestInternalTransferRecordsRequestParams(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name string
@@ -399,14 +400,14 @@ func TestFundAccountInternalTransferRecordsParams(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			_, err := fundAccountInternalTransferRecordsParams(tc.req)
-			assert.ErrorIs(t, err, tc.err, "fundAccountInternalTransferRecordsParams should return the validation error")
+			_, err := tc.req.Params()
+			assert.ErrorIs(t, err, tc.err, "Params should return the validation error")
 		})
 	}
 
 	t.Run("every parameter", func(t *testing.T) {
 		t.Parallel()
-		params, err := fundAccountInternalTransferRecordsParams(&InternalTransferRecordsRequest{
+		req := &InternalTransferRecordsRequest{
 			Coin:             currency.NewCode("btc"),
 			ID:               "7",
 			TransferClientID: "abc123",
@@ -414,8 +415,9 @@ func TestFundAccountInternalTransferRecordsParams(t *testing.T) {
 			EndTime:          time.UnixMilli(2000),
 			Offset:           3,
 			Limit:            100,
-		})
-		require.NoError(t, err, "fundAccountInternalTransferRecordsParams must not error")
+		}
+		params, err := req.Params()
+		require.NoError(t, err, "Params must not error")
 		exp := url.Values{
 			"coin":             {"BTC"},
 			"id":               {"7"},
@@ -425,14 +427,14 @@ func TestFundAccountInternalTransferRecordsParams(t *testing.T) {
 			"offset":           {"3"},
 			"limit":            {"100"},
 		}
-		assert.Equal(t, exp, params, "fundAccountInternalTransferRecordsParams should set every parameter")
+		assert.Equal(t, exp, params, "Params should set every parameter")
 	})
 
 	t.Run("coin only", func(t *testing.T) {
 		t.Parallel()
-		params, err := fundAccountInternalTransferRecordsParams(&InternalTransferRecordsRequest{Coin: currency.BTC})
-		require.NoError(t, err, "fundAccountInternalTransferRecordsParams must not error")
-		assert.Equal(t, url.Values{"coin": {"BTC"}}, params, "fundAccountInternalTransferRecordsParams should leave unset parameters out")
+		params, err := (&InternalTransferRecordsRequest{Coin: currency.BTC}).Params()
+		require.NoError(t, err, "Params must not error")
+		assert.Equal(t, url.Values{"coin": {"BTC"}}, params, "Params should leave unset parameters out")
 	})
 }
 

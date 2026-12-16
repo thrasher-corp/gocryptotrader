@@ -197,7 +197,10 @@ const (
 	websocketHeartbeatRate
 )
 
-// GetRateLimits returns the rate limit definitions for BingX
+// rateLimits is shared by every Exchange, as BingX budgets requests per IP and per account rather than per client
+var rateLimits = GetRateLimits()
+
+// GetRateLimits returns a new set of BingX's rate limit definitions, separate from the set every Exchange shares
 func GetRateLimits() request.RateLimitDefinitions {
 	marketData := request.NewRateLimitWithWeight(10*time.Second, 490, 1)
 	// undocumented is the conservative limit of an endpoint BingX documents no rate for

@@ -3,9 +3,11 @@ package bingx
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strconv"
+	"time"
 
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
@@ -19,6 +21,7 @@ var (
 	errDualCurrencyProductIDRequired   = errors.New("product ID is required")
 	errDualCurrencyStrikePriceRequired = errors.New("strike price is required")
 	errDualCurrencyQuoteIDRequired     = errors.New("quote ID is required")
+	errDualCurrencyInvalidDuration     = errors.New("duration must be a positive whole number of days")
 )
 
 // GetDualCurrencyProducts returns the dual-currency products, from Dual-Currency Product List
@@ -33,14 +36,14 @@ func (e *Exchange) GetDualCurrencyProducts(ctx context.Context, arg *DualCurrenc
 	if arg.PageSize > 0 {
 		params.Set("pageSize", strconv.FormatUint(arg.PageSize, 10))
 	}
-	if arg.BeginDuration > 0 {
-		params.Set("beginDuration", strconv.FormatUint(arg.BeginDuration, 10))
+	if err := setDays(params, "beginDuration", arg.BeginDuration); err != nil {
+		return nil, err
 	}
-	if arg.EndDuration > 0 {
-		params.Set("endDuration", strconv.FormatUint(arg.EndDuration, 10))
+	if err := setDays(params, "endDuration", arg.EndDuration); err != nil {
+		return nil, err
 	}
-	if arg.Duration > 0 {
-		params.Set("duration", strconv.FormatUint(arg.Duration, 10))
+	if err := setDays(params, "duration", arg.Duration); err != nil {
+		return nil, err
 	}
 	if !arg.InvestmentAsset.IsEmpty() {
 		params.Set("investmentAsset", arg.InvestmentAsset.Upper().String())
@@ -53,6 +56,18 @@ func (e *Exchange) GetDualCurrencyProducts(ctx context.Context, arg *DualCurrenc
 	}
 	var resp *DualCurrencyProductsResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodPost, "/openApi/wealth/v1/product/dual-currency/invest-asset-list", params, dualCurrencyProductsRate, &resp)
+}
+
+// setDays sets parameter key to d in whole days, which BingX takes durations in, and leaves it out when d is zero
+func setDays(params url.Values, key string, d time.Duration) error {
+	if d == 0 {
+		return nil
+	}
+	if d < 0 || d%(24*time.Hour) != 0 {
+		return fmt.Errorf("%w: %s of %s", errDualCurrencyInvalidDuration, key, d)
+	}
+	params.Set(key, strconv.FormatInt(int64(d/(24*time.Hour)), 10))
+	return nil
 }
 
 // GetDualCurrencyPreOrderQuote returns a dual-currency product's quote, which an order needs, from Dual-Currency
@@ -124,6 +139,7 @@ func (e *Exchange) PlaceDualCurrencyOrder(ctx context.Context, arg *DualCurrency
 		params.Set("settleTargetAccount", string(arg.SettleTargetAccount))
 	}
 	var resp *DualCurrencyOrderResponse
+	// Sent once: a timed-out request may have placed the order, and a resend could invest again
 	return resp, e.SendAuthHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestSpot, http.MethodPost, "/openApi/wealth/v1/product/dual-currency/order", params, dualCurrencyPlaceOrderRate, &resp)
 }
 

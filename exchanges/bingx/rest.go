@@ -52,8 +52,6 @@ const (
 	keyHeader = "X-BX-APIKEY"
 
 	defaultRecvWindow = 5 * time.Second
-
-	jsonNull = "null"
 )
 
 var (
@@ -311,7 +309,7 @@ func jsonBodyFields(body any) (map[string]json.RawMessage, error) {
 	if err != nil {
 		return nil, err
 	}
-	if string(encoded) == jsonNull {
+	if string(encoded) == json.Null {
 		return fields, nil
 	}
 	if err := json.Unmarshal(encoded, &fields); err != nil {
@@ -421,14 +419,17 @@ func decodeResponse(raw json.RawMessage, result any) error {
 	if result == nil {
 		return nil
 	}
-	if len(raw) == 0 || string(raw) == jsonNull {
+	if len(raw) == 0 || string(raw) == json.Null {
 		return common.ErrNoResponse
 	}
 	if raw[0] == '{' {
-		data, dataType, _, err := jsonparser.Get(raw, "data")
+		data, dataType, end, err := jsonparser.Get(raw, "data")
 		switch {
 		case err == nil && dataType == jsonparser.Null:
 			return fmt.Errorf("%w: %w", common.ErrNoResponse, errNullData)
+		case err == nil && dataType == jsonparser.String:
+			// jsonparser leaves out a string's quotes, without which "null" would decode as null
+			return json.Unmarshal(raw[end-len(data)-2:end], result)
 		case err == nil:
 			return json.Unmarshal(data, result)
 		case !errors.Is(err, jsonparser.KeyPathNotFoundError):

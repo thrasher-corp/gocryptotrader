@@ -39,10 +39,11 @@ func (e *Exchange) CreateSignal(ctx context.Context, arg *CreateSignalRequest) (
 		return nil, err
 	}
 	var resp *CreateSignalResponse
+	// Sent once: a timed-out request may have published the signal, and a resend could publish it again
 	if err := e.SendAuthJSONBodyHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestSpot, http.MethodPost, "/openApi/social/v1/swap/signal", &body, createSignalRate, &resp); err != nil {
 		return nil, err
 	}
-	if resp == nil || resp.SignalID == "" {
+	if resp.SignalID == "" {
 		return nil, errSignalIDEmpty
 	}
 	return resp, nil

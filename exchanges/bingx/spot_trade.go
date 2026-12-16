@@ -40,7 +40,7 @@ const (
 // PlaceSpotOrder places a spot order. A limit order needs a price, and a quantity or quote order quantity; a market buy
 // takes a quote order quantity and a market sell a quantity. Spot copy traders sell through the copy trading endpoint
 func (e *Exchange) PlaceSpotOrder(ctx context.Context, req *PlaceSpotOrderRequest) (*SpotOrderResponse, error) {
-	if err := spotValidateOrder(req); err != nil {
+	if err := req.Validate(); err != nil {
 		return nil, err
 	}
 	params := url.Values{}
@@ -68,6 +68,7 @@ func (e *Exchange) PlaceSpotOrder(ctx context.Context, req *PlaceSpotOrderReques
 		params.Set("timeInForce", string(req.TimeInForce))
 	}
 	var resp *SpotOrderResponse
+	// Sent once: a timed-out request may have placed the order, and a resend could place another
 	if err := e.SendAuthHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestSpot, http.MethodPost, "/openApi/spot/v1/trade/order", params, spotPlaceOrderRate, &resp); err != nil {
 		return nil, err
 	}
@@ -107,6 +108,7 @@ func (e *Exchange) PlaceSpotBatchOrders(ctx context.Context, req *PlaceSpotBatch
 		params.Set("sync", "true")
 	}
 	var resp *SpotOrdersResponse
+	// Sent once: a timed-out request may have placed the orders, and a resend could place them again
 	if err := e.SendAuthHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestSpot, http.MethodPost, "/openApi/spot/v1/trade/batchOrders", params, spotPlaceBatchOrdersRate, &resp); err != nil {
 		return nil, err
 	}
@@ -193,6 +195,7 @@ func (e *Exchange) CancelSpotOpenOrders(ctx context.Context, symbol currency.Pai
 		}
 	}
 	var resp *SpotOrdersResponse
+	// Sent once: a resend could cancel orders placed after the timed-out request took effect
 	if err := e.SendAuthHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestSpot, http.MethodPost, "/openApi/spot/v1/trade/cancelOpenOrders", params, spotCancelOpenOrdersRate, &resp); err != nil {
 		return nil, err
 	}
@@ -257,6 +260,7 @@ func (e *Exchange) CancelReplaceSpotOrder(ctx context.Context, req *CancelReplac
 		params.Set("newClientOrderId", req.NewClientOrderID)
 	}
 	var resp *CancelReplaceSpotOrderResponse
+	// Sent once: a timed-out request may have placed the replacement, and a resend could place another
 	err := e.SendAuthHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestSpot, http.MethodPost, "/openApi/spot/v1/trade/order/cancelReplace", params, spotCancelReplaceOrderRate, &resp)
 	return spotCancelReplaceOutcome(resp, spotOrderNotFoundError(err))
 }
@@ -412,6 +416,7 @@ func (e *Exchange) CancelAllSpotOrdersAfter(ctx context.Context, requestType Can
 	params.Set("type", string(requestType))
 	params.Set("timeOut", strconv.FormatInt(int64(timeout/time.Second), 10))
 	var resp *CancelAllSpotOrdersAfterResponse
+	// Sent once: a resend could restart the countdown later than asked
 	return resp, e.SendAuthHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestSpot, http.MethodPost, "/openApi/spot/v1/trade/cancelAllAfter", params, spotCancelAllAfterRate, &resp)
 }
 
@@ -457,6 +462,7 @@ func (e *Exchange) PlaceSpotOCOOrder(ctx context.Context, req *PlaceSpotOCOOrder
 		params.Set("belowClientOrderId", req.BelowClientOrderID)
 	}
 	var resp []SpotOCOOrderResponse
+	// Sent once: a timed-out request may have placed the orders, and a resend could place them again
 	return resp, e.SendAuthHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestSpot, http.MethodPost, "/openApi/spot/v1/oco/order", params, spotPlaceOCOOrderRate, &resp)
 }
 
@@ -516,22 +522,22 @@ func (e *Exchange) GetSpotOCOOrderHistory(ctx context.Context, req *SpotOCOOrder
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/openApi/spot/v1/oco/historyOrderList", params, spotOCOOrderHistoryRate, &resp)
 }
 
-// spotValidateOrder checks the parameters every spot order needs: a symbol, side and type, and a quantity or quote
+// Validate checks the parameters every spot order needs: a symbol, side and type, and a quantity or quote
 // order quantity
-func spotValidateOrder(req *PlaceSpotOrderRequest) error {
-	if err := common.NilGuard(req); err != nil {
+func (r *PlaceSpotOrderRequest) Validate() error {
+	if err := common.NilGuard(r); err != nil {
 		return err
 	}
-	if req.Symbol.IsEmpty() {
+	if r.Symbol.IsEmpty() {
 		return currency.ErrCurrencyPairEmpty
 	}
-	if req.Side == "" {
+	if r.Side == "" {
 		return order.ErrSideIsInvalid
 	}
-	if req.Type == "" {
+	if r.Type == "" {
 		return order.ErrTypeIsInvalid
 	}
-	if req.Quantity <= 0 && req.QuoteOrderQuantity <= 0 {
+	if r.Quantity <= 0 && r.QuoteOrderQuantity <= 0 {
 		return order.ErrAmountIsInvalid
 	}
 	return nil
@@ -539,7 +545,7 @@ func spotValidateOrder(req *PlaceSpotOrderRequest) error {
 
 // spotBatchOrderItem validates an order of a spot batch order request and converts it to its data array element
 func (e *Exchange) spotBatchOrderItem(req *PlaceSpotOrderRequest) (SpotBatchOrderItemRequest, error) {
-	if err := spotValidateOrder(req); err != nil {
+	if err := req.Validate(); err != nil {
 		return SpotBatchOrderItemRequest{}, err
 	}
 	symbol, err := e.FormatSymbol(req.Symbol, asset.Spot)

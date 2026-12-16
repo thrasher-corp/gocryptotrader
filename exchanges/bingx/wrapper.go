@@ -178,7 +178,7 @@ func (e *Exchange) SetDefaults() {
 	}
 
 	var err error
-	e.Requester, err = request.New(e.Name, common.NewHTTPClientWithTimeout(exchange.DefaultHTTPTimeout), request.WithLimiter(GetRateLimits()))
+	e.Requester, err = request.New(e.Name, common.NewHTTPClientWithTimeout(exchange.DefaultHTTPTimeout), request.WithLimiter(rateLimits))
 	if err != nil {
 		log.Errorln(log.ExchangeSys, err)
 	}
@@ -852,14 +852,14 @@ func (e *Exchange) GetAccountFundingHistory(ctx context.Context) ([]exchange.Fun
 		resp = append(resp, exchange.FundingHistory{
 			ExchangeName:      e.Name,
 			Status:            depositStatusString(d.Status),
-			TransferID:        d.TxID,
+			TransferID:        d.TransactionID,
 			Timestamp:         d.InsertTime.Time(),
 			Currency:          d.Coin.String(),
 			Amount:            d.Amount.Float64(),
 			TransferType:      depositTransferType,
 			CryptoToAddress:   d.Address,
 			CryptoFromAddress: d.SourceAddress,
-			CryptoTxID:        d.TxID,
+			CryptoTxID:        d.TransactionID,
 			CryptoChain:       d.Network,
 		})
 	}
@@ -877,7 +877,7 @@ func (e *Exchange) GetAccountFundingHistory(ctx context.Context) ([]exchange.Fun
 			TransferType:      withdrawalTransferTypeString(w.TransferType),
 			CryptoToAddress:   w.Address,
 			CryptoFromAddress: w.SourceAddress,
-			CryptoTxID:        w.TxID,
+			CryptoTxID:        w.TransactionID,
 			CryptoChain:       w.Network,
 		})
 	}
@@ -904,7 +904,7 @@ func (e *Exchange) GetWithdrawalsHistory(ctx context.Context, c currency.Code, _
 			Fee:             w.TransactionFee.Float64(),
 			TransferType:    withdrawalTransferTypeString(w.TransferType),
 			CryptoToAddress: w.Address,
-			CryptoTxID:      w.TxID,
+			CryptoTxID:      w.TransactionID,
 			CryptoChain:     w.Network,
 		}
 	}

@@ -45,10 +45,10 @@ type CopyTradingPerpetualTraderDetailResponse struct {
 	AverageProfit types.Number `json:"averageProfit"`
 	AverageLosses types.Number `json:"averageLosses"`
 	PNLRatio      types.Number `json:"PnlRatio"`
-	// AverageTime is the average holding time in hours
-	AverageTime    float64 `json:"averageTime"`
-	MarginMedian   float64 `json:"marginMedian"`
-	LeverageMedian float64 `json:"leverageMedian"`
+	// AverageTime is the average holding time
+	AverageTime    types.DurationHours `json:"averageTime"`
+	MarginMedian   float64             `json:"marginMedian"`
+	LeverageMedian float64             `json:"leverageMedian"`
 	// TradeFrequency is the number of trades a week
 	TradeFrequency types.Number `json:"tradeFrequency"`
 	TradeDays      uint64       `json:"tradeDays"`

@@ -53,6 +53,7 @@ func (e *Exchange) PlaceSwapTestOrder(ctx context.Context, arg *SwapOrderRequest
 // PlaceSwapOrder places a USDT-M perpetual order with Place Order. BingX refuses orders for an offline symbol with
 // code 109418, and an account holds at most 200 open orders, conditional orders included
 func (e *Exchange) PlaceSwapOrder(ctx context.Context, arg *SwapOrderRequest) (*SwapNewOrderResponse, error) {
+	// Sent once: a timed-out request may have placed the order, and a resend could place another
 	return e.swapTradeNewOrder(request.WithRetryNotAllowed(ctx), "/openApi/swap/v2/trade/order", swapPlaceOrderRate, arg)
 }
 
@@ -63,7 +64,7 @@ func (e *Exchange) swapTradeNewOrder(ctx context.Context, path string, f request
 		return nil, err
 	}
 	var resp *SwapNewOrderDataResponse
-	if err := e.SendAuthHTTPRequest(ctx, exchange.RestUSDTMargined, http.MethodPost, path, swapTradeOrderValues(item), f, &resp); err != nil {
+	if err := e.SendAuthHTTPRequest(ctx, exchange.RestUSDTMargined, http.MethodPost, path, item.Params(), f, &resp); err != nil {
 		return nil, err
 	}
 	if resp.Order == nil {
@@ -99,11 +100,11 @@ func (e *Exchange) swapTradeOrder(arg *SwapOrderRequest) (*SwapBatchOrderRequest
 	if err != nil {
 		return nil, err
 	}
-	stopLoss, err := swapTradeTakeProfitStopLoss(arg.StopLoss)
+	stopLoss, err := arg.StopLoss.JSONString()
 	if err != nil {
 		return nil, fmt.Errorf("error encoding stop loss: %w", err)
 	}
-	takeProfit, err := swapTradeTakeProfitStopLoss(arg.TakeProfit)
+	takeProfit, err := arg.TakeProfit.JSONString()
 	if err != nil {
 		return nil, fmt.Errorf("error encoding take profit: %w", err)
 	}
@@ -144,72 +145,94 @@ func swapTradeCheckClientOrderID(orderType OrderType, clientOrderID string) erro
 	return nil
 }
 
-// swapTradeTakeProfitStopLoss returns an attached take profit or stop loss as the JSON string BingX takes, or an empty
-// string for none
-func swapTradeTakeProfitStopLoss(arg *SwapTakeProfitStopLossRequest) (string, error) {
-	if arg == nil {
+// JSONString returns an attached take profit or stop loss as the JSON string BingX takes, or an empty string for none
+func (r *SwapTakeProfitStopLossRequest) JSONString() (string, error) {
+	if r == nil {
 		return "", nil
 	}
-	encoded, err := json.Marshal(arg)
+	encoded, err := json.Marshal(r)
 	if err != nil {
 		return "", err
 	}
 	return string(encoded), nil
 }
 
-// swapTradeOrderValues returns the query parameters of an order swapTradeOrder validated
-func swapTradeOrderValues(item *SwapBatchOrderRequest) url.Values {
+// Params returns the order as the query parameters of a single order request, such as Place Order
+func (r *SwapBatchOrderRequest) Params() url.Values {
 	params := url.Values{}
-	params.Set("symbol", item.Symbol)
-	params.Set("type", string(item.Type))
-	params.Set("side", string(item.Side))
-	if item.PositionSide != "" {
-		params.Set("positionSide", string(item.PositionSide))
+	if r == nil {
+		return params
 	}
-	if item.ReduceOnly != "" {
-		params.Set("reduceOnly", item.ReduceOnly)
+	params.Set("symbol", r.Symbol)
+	params.Set("type", string(r.Type))
+	params.Set("side", string(r.Side))
+	if r.PositionSide != "" {
+		params.Set("positionSide", string(r.PositionSide))
 	}
-	if item.Price != 0 {
-		params.Set("price", strconv.FormatFloat(item.Price, 'f', -1, 64))
+	if r.ReduceOnly != "" {
+		params.Set("reduceOnly", r.ReduceOnly)
 	}
-	if item.Quantity != 0 {
-		params.Set("quantity", strconv.FormatFloat(item.Quantity, 'f', -1, 64))
+	if r.Price != 0 {
+		params.Set("price", strconv.FormatFloat(r.Price, 'f', -1, 64))
 	}
-	if item.QuoteOrderQuantity != 0 {
-		params.Set("quoteOrderQty", strconv.FormatFloat(item.QuoteOrderQuantity, 'f', -1, 64))
+	if r.Quantity != 0 {
+		params.Set("quantity", strconv.FormatFloat(r.Quantity, 'f', -1, 64))
 	}
-	if item.StopPrice != 0 {
-		params.Set("stopPrice", strconv.FormatFloat(item.StopPrice, 'f', -1, 64))
+	if r.QuoteOrderQuantity != 0 {
+		params.Set("quoteOrderQty", strconv.FormatFloat(r.QuoteOrderQuantity, 'f', -1, 64))
 	}
-	if item.PriceRate != 0 {
-		params.Set("priceRate", strconv.FormatFloat(item.PriceRate, 'f', -1, 64))
+	if r.StopPrice != 0 {
+		params.Set("stopPrice", strconv.FormatFloat(r.StopPrice, 'f', -1, 64))
 	}
-	if item.WorkingType != "" {
-		params.Set("workingType", string(item.WorkingType))
+	if r.PriceRate != 0 {
+		params.Set("priceRate", strconv.FormatFloat(r.PriceRate, 'f', -1, 64))
 	}
-	if item.StopLoss != "" {
-		params.Set("stopLoss", item.StopLoss)
+	if r.WorkingType != "" {
+		params.Set("workingType", string(r.WorkingType))
 	}
-	if item.TakeProfit != "" {
-		params.Set("takeProfit", item.TakeProfit)
+	if r.StopLoss != "" {
+		params.Set("stopLoss", r.StopLoss)
 	}
-	if item.ClientOrderID != "" {
-		params.Set("clientOrderId", item.ClientOrderID)
+	if r.TakeProfit != "" {
+		params.Set("takeProfit", r.TakeProfit)
 	}
-	if item.TimeInForce != "" {
-		params.Set("timeInForce", string(item.TimeInForce))
+	if r.ClientOrderID != "" {
+		params.Set("clientOrderId", r.ClientOrderID)
 	}
-	if item.ClosePosition != "" {
-		params.Set("closePosition", item.ClosePosition)
+	if r.TimeInForce != "" {
+		params.Set("timeInForce", string(r.TimeInForce))
 	}
-	if item.ActivationPrice != 0 {
-		params.Set("activationPrice", strconv.FormatFloat(item.ActivationPrice, 'f', -1, 64))
+	if r.ClosePosition != "" {
+		params.Set("closePosition", r.ClosePosition)
 	}
-	if item.StopGuaranteed != "" {
-		params.Set("stopGuaranteed", string(item.StopGuaranteed))
+	if r.ActivationPrice != 0 {
+		params.Set("activationPrice", strconv.FormatFloat(r.ActivationPrice, 'f', -1, 64))
 	}
-	if item.PositionID != 0 {
-		params.Set("positionId", strconv.FormatUint(item.PositionID, 10))
+	if r.StopGuaranteed != "" {
+		params.Set("stopGuaranteed", string(r.StopGuaranteed))
+	}
+	if r.PositionID != 0 {
+		params.Set("positionId", strconv.FormatUint(r.PositionID, 10))
+	}
+	return params
+}
+
+// Params returns the cancel-replace as the query parameters of Cancel an Existing Order and Send a New Order, with the
+// cancellation that the Params method of the order it embeds leaves out
+func (r *SwapBatchCancelReplaceOrderRequest) Params() url.Values {
+	if r == nil {
+		return url.Values{}
+	}
+	params := r.SwapBatchOrderRequest.Params()
+	params.Set("cancelReplaceMode", string(r.CancelReplaceMode))
+	if r.CancelOrderID != 0 {
+		params.Set("cancelOrderId", strconv.FormatUint(r.CancelOrderID, 10))
+	}
+	if r.CancelClientOrderID != "" {
+		params.Set("cancelClientOrderId", r.CancelClientOrderID)
+	}
+	if r.CancelRestrictions != "" {
+		params.Set("cancelRestrictions", string(r.CancelRestrictions))
 	}
 	return params
 }
@@ -238,6 +261,7 @@ func (e *Exchange) PlaceSwapBatchOrders(ctx context.Context, args []SwapOrderReq
 	params := url.Values{}
 	params.Set("batchOrders", string(batchOrders))
 	var resp *SwapNewOrdersDataResponse
+	// Sent once: a timed-out request may have placed the orders, and a resend could place them again
 	if err := e.SendAuthHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestUSDTMargined, http.MethodPost, "/openApi/swap/v2/trade/batchOrders", params, swapPlaceBatchOrdersRate, &resp); err != nil {
 		return nil, err
 	}
@@ -312,6 +336,7 @@ func (e *Exchange) CloseAllSwapPositions(ctx context.Context, symbol currency.Pa
 		return nil, err
 	}
 	var resp *CloseAllSwapPositionsResponse
+	// Sent once: a resend could close positions opened after the timed-out request took effect
 	return resp, e.SendAuthHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestUSDTMargined, http.MethodPost, "/openApi/swap/v2/trade/closeAllPositions", params, swapCloseAllPositionsRate, &resp)
 }
 
@@ -323,6 +348,7 @@ func (e *Exchange) CancelSwapOrder(ctx context.Context, symbol currency.Pair, or
 	if err != nil {
 		return nil, err
 	}
+	// Sent once: BingX asks that cancellations not be resent, and a resend could report one that took effect as failed
 	return e.swapTradeOrderReply(request.WithRetryNotAllowed(ctx), http.MethodDelete, "/openApi/swap/v2/trade/order", params, swapCancelOrderRate)
 }
 
@@ -388,6 +414,7 @@ func (e *Exchange) CancelSwapBatchOrders(ctx context.Context, symbol currency.Pa
 		params.Set("clientOrderIdList", string(ids))
 	}
 	var resp *SwapCancelOrdersResponse
+	// Sent once: a resend could report a cancellation that took effect as failed
 	return resp, e.SendAuthHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestUSDTMargined, http.MethodDelete, "/openApi/swap/v2/trade/batchOrders", params, swapCancelBatchOrdersRate, &resp)
 }
 
@@ -403,6 +430,7 @@ func (e *Exchange) CancelAllSwapOpenOrders(ctx context.Context, symbol currency.
 		params.Set("type", string(orderType))
 	}
 	var resp *SwapCancelOrdersResponse
+	// Sent once: a resend could cancel orders placed after the timed-out request took effect
 	return resp, e.SendAuthHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestUSDTMargined, http.MethodDelete, "/openApi/swap/v2/trade/allOpenOrders", params, swapCancelAllOpenOrdersRate, &resp)
 }
 
@@ -588,6 +616,7 @@ func (e *Exchange) ModifySwapIsolatedPositionMargin(ctx context.Context, arg *Mo
 		params.Set("positionId", strconv.FormatUint(arg.PositionID, 10))
 	}
 	var resp *ModifySwapIsolatedPositionMarginResponse
+	// Sent once: a timed-out request may have adjusted the margin, and a resend could adjust it again
 	return resp, e.SendAuthHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestUSDTMargined, http.MethodPost, "/openApi/swap/v2/trade/positionMargin", params, swapModifyIsolatedPositionMarginRate, &resp)
 }
 
@@ -653,19 +682,9 @@ func (e *Exchange) CancelReplaceSwapOrder(ctx context.Context, arg *CancelReplac
 	if err != nil {
 		return nil, err
 	}
-	params := swapTradeOrderValues(&item.SwapBatchOrderRequest)
-	params.Set("cancelReplaceMode", string(item.CancelReplaceMode))
-	if item.CancelOrderID != 0 {
-		params.Set("cancelOrderId", strconv.FormatUint(item.CancelOrderID, 10))
-	}
-	if item.CancelClientOrderID != "" {
-		params.Set("cancelClientOrderId", item.CancelClientOrderID)
-	}
-	if item.CancelRestrictions != "" {
-		params.Set("cancelRestrictions", string(item.CancelRestrictions))
-	}
 	var resp *SwapCancelReplaceOrderResponse
-	return resp, e.SendAuthHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestUSDTMargined, http.MethodPost, "/openApi/swap/v1/trade/cancelReplace", params, swapCancelReplaceOrderRate, &resp)
+	// Sent once: a timed-out request may have placed the replacement, and a resend could place another
+	return resp, e.SendAuthHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestUSDTMargined, http.MethodPost, "/openApi/swap/v1/trade/cancelReplace", item.Params(), swapCancelReplaceOrderRate, &resp)
 }
 
 // swapTradeCancelReplaceOrder validates a cancel-replace and returns it in the form BingX takes, which single and batch
@@ -717,6 +736,7 @@ func (e *Exchange) CancelReplaceSwapBatchOrders(ctx context.Context, args []Canc
 	params := url.Values{}
 	params.Set("batchOrders", string(batchOrders))
 	var resp []SwapCancelReplaceOrderResponse
+	// Sent once: a timed-out request may have placed the replacements, and a resend could place others
 	return resp, e.SendAuthHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestUSDTMargined, http.MethodPost, "/openApi/swap/v1/trade/batchCancelReplace", params, swapBatchCancelReplaceOrdersRate, &resp)
 }
 
@@ -731,6 +751,7 @@ func (e *Exchange) CancelAllSwapOrdersAfter(ctx context.Context, requestType Can
 	params.Set("type", string(requestType))
 	params.Set("timeOut", strconv.FormatInt(int64(timeout/time.Second), 10))
 	var resp *SwapCancelAllAfterResponse
+	// Sent once: a resend could restart the countdown later than asked
 	return resp, e.SendAuthHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestUSDTMargined, http.MethodPost, "/openApi/swap/v2/trade/cancelAllAfter", params, swapCancelAllAfterRate, &resp)
 }
 
@@ -742,6 +763,7 @@ func (e *Exchange) CloseSwapPosition(ctx context.Context, positionID uint64) (*C
 	params := url.Values{}
 	params.Set("positionId", strconv.FormatUint(positionID, 10))
 	var resp *CloseSwapPositionResponse
+	// Sent once: a timed-out request may have closed the position, and a resend could report it as failed
 	return resp, e.SendAuthHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestUSDTMargined, http.MethodPost, "/openApi/swap/v1/trade/closePosition", params, swapClosePositionRate, &resp)
 }
 
@@ -880,6 +902,7 @@ func (e *Exchange) ApplySwapVST(ctx context.Context, adjustType VSTAdjustType, a
 		params.Set("amount", strconv.FormatUint(amount, 10))
 	}
 	var resp *ApplySwapVSTResponse
+	// Sent once: a timed-out request may have applied the VST, and a resend could apply it again
 	return resp, e.SendAuthHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestUSDTMargined, http.MethodPost, "/openApi/swap/v2/trade/getVst", params, swapApplyVSTRate, &resp)
 }
 
@@ -926,6 +949,7 @@ func (e *Exchange) PlaceSwapTWAPOrder(ctx context.Context, arg *SwapTWAPOrderReq
 	params.Set("amountPerOrder", strconv.FormatFloat(arg.AmountPerOrder, 'f', -1, 64))
 	params.Set("totalAmount", strconv.FormatFloat(arg.TotalAmount, 'f', -1, 64))
 	var resp *PlaceSwapTWAPOrderResponse
+	// Sent once: a timed-out request may have placed the order, and a resend could place another
 	return resp, e.SendAuthHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestUSDTMargined, http.MethodPost, "/openApi/swap/v1/twap/order", params, swapPlaceTWAPOrderRate, &resp)
 }
 
@@ -992,6 +1016,7 @@ func (e *Exchange) CancelSwapTWAPOrder(ctx context.Context, mainOrderID string) 
 	params := url.Values{}
 	params.Set("mainOrderId", mainOrderID)
 	var resp *SwapTWAPOrderResponse
+	// Sent once: a resend could report a cancellation that took effect as failed
 	return resp, e.SendAuthHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestUSDTMargined, http.MethodPost, "/openApi/swap/v1/twap/cancelOrder", params, swapCancelTWAPOrderRate, &resp)
 }
 
@@ -1057,6 +1082,7 @@ func (e *Exchange) ReverseSwapPosition(ctx context.Context, arg *ReverseSwapPosi
 		params.Set("positionId", strconv.FormatUint(arg.PositionID, 10))
 	}
 	var resp *ReverseSwapPositionResponse
+	// Sent once: a timed-out request may have reversed the position, and a resend could reverse it back
 	return resp, e.SendAuthHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestUSDTMargined, http.MethodPost, "/openApi/swap/v1/trade/reverse", params, swapReversePositionRate, &resp)
 }
 

@@ -776,9 +776,6 @@ type ObjectOrArray[T any] []T
 // UnmarshalJSON decodes a JSON object into a one-element slice and a JSON array into a slice. Either is decoded into new
 // elements, so a slice decoded into again keeps none of what it held, and is left as it was when decoding fails
 func (o *ObjectOrArray[T]) UnmarshalJSON(data []byte) error {
-	if err := NilGuard(o); err != nil {
-		return err
-	}
 	if trimmed := bytes.TrimLeft(data, " \t\r\n"); len(trimmed) > 0 && trimmed[0] == '{' {
 		var single T
 		if err := json.Unmarshal(trimmed, &single); err != nil {

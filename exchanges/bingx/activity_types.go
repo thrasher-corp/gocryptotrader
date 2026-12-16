@@ -19,8 +19,8 @@ type ActivityListRequest struct {
 // ActivityListResponse holds a page of activities
 type ActivityListResponse struct {
 	// Total is the number of matching activities, not the number on the page
-	Total                 uint64     `json:"total"`
-	ActivityCenterInfoVOs []Activity `json:"activityCenterInfoVos"`
+	Total                          uint64     `json:"total"`
+	ActivityCenterInfoValueObjects []Activity `json:"activityCenterInfoVos"`
 }
 
 // Activity is a BingX activity, such as a trading competition; BingX sends null for an unavailable value

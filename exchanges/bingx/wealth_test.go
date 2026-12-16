@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/url"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -12,6 +13,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
+	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
 func TestGetDualCurrencyProducts(t *testing.T) {
@@ -21,6 +23,23 @@ func TestGetDualCurrencyProducts(t *testing.T) {
 		_, err := e.GetDualCurrencyProducts(t.Context(), nil)
 		assert.ErrorIs(t, err, common.ErrNilPointer, "GetDualCurrencyProducts should reject a nil request")
 	})
+	for _, tc := range []struct {
+		name string
+		arg  *DualCurrencyProductsRequest
+	}{
+		{name: "begin duration of part of a day", arg: &DualCurrencyProductsRequest{BeginDuration: 36 * time.Hour}},
+		{name: "end duration of part of a day", arg: &DualCurrencyProductsRequest{EndDuration: 36 * time.Hour}},
+		{name: "negative duration", arg: &DualCurrencyProductsRequest{Duration: -24 * time.Hour}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newTestServerExchange(t, func(http.ResponseWriter, *http.Request) {
+				assert.Failf(t, "unexpected request", "GetDualCurrencyProducts should send no request for a %s", tc.name)
+			})
+			_, err := ex.GetDualCurrencyProducts(t.Context(), tc.arg)
+			assert.ErrorIsf(t, err, errDualCurrencyInvalidDuration, "GetDualCurrencyProducts should refuse a %s", tc.name)
+		})
+	}
 	t.Run("every filter sent", func(t *testing.T) {
 		t.Parallel()
 		ex := newTestServerExchange(t, func(w http.ResponseWriter, r *http.Request) {
@@ -39,15 +58,32 @@ func TestGetDualCurrencyProducts(t *testing.T) {
 		result, err := ex.GetDualCurrencyProducts(t.Context(), &DualCurrencyProductsRequest{
 			PageIndex:       2,
 			PageSize:        20,
-			BeginDuration:   1,
-			EndDuration:     7,
-			Duration:        3,
+			BeginDuration:   24 * time.Hour,
+			EndDuration:     7 * 24 * time.Hour,
+			Duration:        3 * 24 * time.Hour,
 			InvestmentAsset: currency.ETH.Lower(),
 			ExerciseAsset:   currency.USDT,
 			Direction:       DualCurrencyDirectionPut,
 		})
 		require.NoError(t, err, "GetDualCurrencyProducts must not error")
 		assert.Equal(t, &DualCurrencyProductsResponse{Direction: DualCurrencyDirectionPut}, result, "GetDualCurrencyProducts should decode the reply")
+	})
+	t.Run("durations in days", func(t *testing.T) {
+		t.Parallel()
+		ex := newTestServerExchange(t, func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(w, `{"code":0,"msg":"","data":{"recommendVo":{"duration":1},"subVos":[{"duration":"2","items":[{"duration":3}]}],"durationRangeList":[{"lowerLimit":4,"upperLimit":"5"}]}}`)
+		})
+		result, err := ex.GetDualCurrencyProducts(t.Context(), &DualCurrencyProductsRequest{})
+		require.NoError(t, err, "GetDualCurrencyProducts must not error")
+		exp := &DualCurrencyProductsResponse{
+			RecommendValueObject: DualCurrencyRecommendedProduct{Duration: types.DurationDays(24 * time.Hour)},
+			SubValueObjects: []DualCurrencyProductGroup{{
+				Duration: types.DurationDays(2 * 24 * time.Hour),
+				Items:    []DualCurrencyProduct{{Duration: types.DurationDays(3 * 24 * time.Hour)}},
+			}},
+			DurationRangeList: []DualCurrencyDurationRange{{LowerLimit: types.DurationDays(4 * 24 * time.Hour), UpperLimit: types.DurationDays(5 * 24 * time.Hour)}},
+		}
+		assert.Equal(t, exp, result, "GetDualCurrencyProducts should read every duration in days")
 	})
 	t.Run("valid request", func(t *testing.T) {
 		t.Parallel()
@@ -64,18 +100,42 @@ func TestGetDualCurrencyProducts(t *testing.T) {
 			return
 		}
 		exp := &DualCurrencyProductsResponse{
-			InvestmentAsset: currency.BTC,
-			ExerciseAsset:   currency.USDT,
-			Direction:       DualCurrencyDirectionCall,
-			RecommendVO:     DualCurrencyRecommendedProduct{Duration: 1},
-			SubVOs: []DualCurrencyProductGroup{{
-				Duration: 1,
-				Items:    []DualCurrencyProduct{{Duration: 1}},
+			InvestmentAsset:      currency.BTC,
+			ExerciseAsset:        currency.USDT,
+			Direction:            DualCurrencyDirectionCall,
+			RecommendValueObject: DualCurrencyRecommendedProduct{Duration: types.DurationDays(24 * time.Hour)},
+			SubValueObjects: []DualCurrencyProductGroup{{
+				Duration: types.DurationDays(24 * time.Hour),
+				Items:    []DualCurrencyProduct{{Duration: types.DurationDays(24 * time.Hour)}},
 			}},
-			DurationRangeList: []DualCurrencyDurationRange{{UpperLimit: 7}},
+			DurationRangeList: []DualCurrencyDurationRange{{UpperLimit: types.DurationDays(7 * 24 * time.Hour)}},
 		}
 		assert.Equal(t, exp, result, "GetDualCurrencyProducts should decode the documented example")
 	})
+}
+
+func TestSetDays(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		duration time.Duration
+		expected url.Values
+		err      error
+	}{
+		{name: "zero left out", expected: url.Values{}},
+		{name: "one day", duration: 24 * time.Hour, expected: url.Values{"duration": {"1"}}},
+		{name: "a week", duration: 7 * 24 * time.Hour, expected: url.Values{"duration": {"7"}}},
+		{name: "negative", duration: -24 * time.Hour, expected: url.Values{}, err: errDualCurrencyInvalidDuration},
+		{name: "part of a day", duration: 36 * time.Hour, expected: url.Values{}, err: errDualCurrencyInvalidDuration},
+		{name: "a nanosecond over a day", duration: 24*time.Hour + time.Nanosecond, expected: url.Values{}, err: errDualCurrencyInvalidDuration},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			params := url.Values{}
+			require.ErrorIs(t, setDays(params, "duration", tc.duration), tc.err, "setDays must return the expected error")
+			assert.Equal(t, tc.expected, params, "setDays should set the duration in whole days alone")
+		})
+	}
 }
 
 func TestGetDualCurrencyPreOrderQuote(t *testing.T) {
@@ -96,6 +156,15 @@ func TestGetDualCurrencyPreOrderQuote(t *testing.T) {
 			assert.ErrorIs(t, err, tc.err, "GetDualCurrencyPreOrderQuote should reject the request")
 		})
 	}
+	t.Run("duration in days", func(t *testing.T) {
+		t.Parallel()
+		ex := newTestServerExchange(t, func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(w, `{"code":0,"msg":"","data":{"duration":3}}`)
+		})
+		result, err := ex.GetDualCurrencyPreOrderQuote(t.Context(), &DualCurrencyPreOrderQuoteRequest{SKU: "DUAL-BTC-USDT-CALL-8H", StrikePrice: 77900, ProductID: 1234567890})
+		require.NoError(t, err, "GetDualCurrencyPreOrderQuote must not error")
+		assert.Equal(t, &DualCurrencyPreOrderQuoteResponse{Duration: types.DurationDays(3 * 24 * time.Hour)}, result, "GetDualCurrencyPreOrderQuote should read the duration in days")
+	})
 	t.Run("valid request", func(t *testing.T) {
 		t.Parallel()
 		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
@@ -267,7 +336,7 @@ func TestGetDualCurrencyOrderRecords(t *testing.T) {
 		exp := &DualCurrencyOrderRecordsResponse{
 			Current: 1,
 			Size:    10,
-			Records: []DualCurrencyOrderRecord{{Status: DualCurrencyOrderStatusSettled, Duration: 1}},
+			Records: []DualCurrencyOrderRecord{{Status: DualCurrencyOrderStatusSettled, Duration: types.DurationDays(24 * time.Hour)}},
 		}
 		assert.Equal(t, exp, result, "GetDualCurrencyOrderRecords should decode the documented example")
 	})

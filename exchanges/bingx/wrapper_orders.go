@@ -463,8 +463,8 @@ func (e *Exchange) submitSpotOrder(ctx context.Context, s *order.Submit) (*order
 	}
 	resp.RemainingAmount = remainingAmount(placed.OriginalQuantity, placed.ExecutedQuantity)
 	if placed.ExecutedQuantity > 0 {
-		resp.Cost = placed.CummulativeQuoteQuantity.Float64()
-		resp.AverageExecutedPrice = averagePrice(placed.CummulativeQuoteQuantity, placed.ExecutedQuantity)
+		resp.Cost = placed.CumulativeQuoteQuantity.Float64()
+		resp.AverageExecutedPrice = averagePrice(placed.CumulativeQuoteQuantity, placed.ExecutedQuantity)
 	}
 	reportExecutedPlacementNew(&resp.Status, resp.Amount, placed.ExecutedQuantity)
 	return resp, nil
@@ -884,6 +884,7 @@ func failedCancellationExecuted(orderID, status string, executed types.Number, c
 // cancelled. The cancellation is sent once, so how it failed shows whether it can have cancelled the order, and one
 // that fails is checked by looking the order up again, as failedCancellationExecuted sets out
 func (e *Exchange) cancelSpotOrderForReplacement(ctx context.Context, pair currency.Pair, orderID NumericID) (types.Number, error) {
+	// Sent once: a resend refused for an order the timed-out request cancelled would stop the replacement
 	cancelled, err := e.CancelSpotOrder(request.WithRetryNotAllowed(ctx), &CancelSpotOrderRequest{Symbol: pair, OrderID: uint64(orderID)})
 	if err == nil {
 		return cancelled.ExecutedQuantity, nil
@@ -1608,7 +1609,7 @@ func (e *Exchange) spotOrderDetail(o *SpotOrderDetailResponse, pair currency.Pai
 		QuoteAmount:          o.OriginalQuoteOrderQuantity.Float64(),
 		ExecutedAmount:       o.ExecutedQuantity.Float64(),
 		RemainingAmount:      remainingAmount(o.OriginalQuantity, o.ExecutedQuantity),
-		Cost:                 o.CummulativeQuoteQuantity.Float64(),
+		Cost:                 o.CumulativeQuoteQuantity.Float64(),
 		CostAsset:            pair.Quote,
 		Fee:                  math.Abs(o.Fee.Float64()),
 		FeeAsset:             o.FeeAsset,
@@ -1627,7 +1628,7 @@ func (e *Exchange) spotOrderDetail(o *SpotOrderDetailResponse, pair currency.Pai
 	case o.ExecutedQuantity <= 0:
 		d.AverageExecutedPrice = 0
 	case d.AverageExecutedPrice == 0:
-		d.AverageExecutedPrice = averagePrice(o.CummulativeQuoteQuantity, o.ExecutedQuantity)
+		d.AverageExecutedPrice = averagePrice(o.CumulativeQuoteQuantity, o.ExecutedQuantity)
 	}
 	return d, common.AppendError(common.AppendError(statusErr, typeErr), sideErr)
 }

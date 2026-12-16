@@ -114,6 +114,10 @@ func newTestServerExchange(tb testing.TB, handler http.HandlerFunc) *Exchange {
 	ex := new(Exchange)
 	require.NoError(tb, testexch.Setup(ex), "Setup must not error")
 	ex.Name = tb.Name()
+	// Budgets of its own, as a test that spends or replaces one must leave the budgets every Exchange shares alone
+	var err error
+	ex.Requester, err = request.New(ex.Name, common.NewHTTPClientWithTimeout(exchange.DefaultHTTPTimeout), request.WithLimiter(GetRateLimits()))
+	require.NoError(tb, err, "request.New must not error")
 	ex.API.AuthenticatedSupport = true
 	ex.SetCredentials(&accounts.Credentials{Key: testAPIKey, Secret: testAPISecret})
 	server := httptest.NewTestServer(tb, handler)
@@ -360,6 +364,16 @@ func TestSendRequest(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("string data where an object is expected", func(t *testing.T) {
+		t.Parallel()
+		ex := newTestServerExchange(t, func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(w, `{"code":0,"msg":"","data":"null"}`)
+		})
+		var resp *SystemTimeResponse
+		err := ex.SendHTTPRequest(t.Context(), exchange.RestSpot, "/openApi/test", systemTimeRate, &resp)
+		assert.Error(t, err, "sendRequest should error rather than leave the result nil")
+	})
 
 	t.Run("endpoint budget alone", func(t *testing.T) {
 		t.Parallel()
@@ -969,6 +983,31 @@ func TestDecodeResponse(t *testing.T) {
 		assert.ErrorIs(t, decodeResponse(json.RawMessage(`{"code":0,"data":null}`), &resp), errNullData, "decodeResponse should say the data is null")
 		assert.NotErrorIs(t, decodeResponse(nil, &resp), errNullData, "decodeResponse should not report an empty body as null data")
 		assert.NotErrorIs(t, decodeResponse(json.RawMessage(`null`), &resp), errNullData, "decodeResponse should not report a null body as null data")
+	})
+	t.Run("string data", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name, body, quoted, text string
+		}{
+			{"null", `{"code":0,"data":"null"}`, `"null"`, "null"},
+			{"escaped quote", `{"code":0,"data":"a\"b"}`, `"a\"b"`, `a"b`},
+			{"empty", `{"code":0,"data":""}`, `""`, ""},
+			{"padded null", `{"code":0,"data":" null "}`, `" null "`, " null "},
+			{"escaped key and spaces beside nested data", `{"other":{"data":null},"d\u0061ta": "a\u0022b" ,"code":0}`, `"a\u0022b"`, `a"b`},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				var s *string
+				require.NoError(t, decodeResponse(json.RawMessage(tc.body), &s), "decodeResponse must not error for string data")
+				require.NotNil(t, s, "decodeResponse must decode string data")
+				assert.Equal(t, tc.text, *s, "decodeResponse should decode string data as the string")
+				var raw json.RawMessage
+				require.NoError(t, decodeResponse(json.RawMessage(tc.body), &raw), "decodeResponse must not error for string data as raw JSON")
+				assert.Equal(t, tc.quoted, string(raw), "decodeResponse should keep string data's quotes and escapes")
+				var resp *ListenKeyResponse
+				assert.Error(t, decodeResponse(json.RawMessage(tc.body), &resp), "decodeResponse should error for string data where an object is expected")
+			})
+		}
 	})
 	t.Run("malformed envelope", func(t *testing.T) {
 		t.Parallel()

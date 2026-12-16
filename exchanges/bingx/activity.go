@@ -16,7 +16,7 @@ func (e *Exchange) GetActivityList(ctx context.Context, arg *ActivityListRequest
 		return nil, err
 	}
 	var resp *ActivityListResponse
-	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/openApi/activity/v1/getActivityList", activityListParams(arg), activityListRate, &resp)
+	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/openApi/activity/v1/getActivityList", arg.Params(), activityListRate, &resp)
 }
 
 // GetPublicActivityList returns a page of the public activities, from Query Public Activity List
@@ -25,26 +25,29 @@ func (e *Exchange) GetPublicActivityList(ctx context.Context, arg *ActivityListR
 		return nil, err
 	}
 	var resp *ActivityListResponse
-	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, common.EncodeURLValues("/openApi/activity/v1/getPublicActivityList", activityListParams(arg)), publicActivityListRate, &resp)
+	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, common.EncodeURLValues("/openApi/activity/v1/getPublicActivityList", arg.Params()), publicActivityListRate, &resp)
 }
 
-// activityListParams returns the query parameters of the activity list queries
-func activityListParams(arg *ActivityListRequest) url.Values {
+// Params returns the query parameters of the activity list queries
+func (r *ActivityListRequest) Params() url.Values {
 	params := url.Values{}
-	if arg.ActivityName != "" {
-		params.Set("activityName", arg.ActivityName)
+	if r == nil {
+		return params
 	}
-	if arg.Status > 0 {
-		params.Set("status", strconv.FormatUint(uint64(arg.Status), 10))
+	if r.ActivityName != "" {
+		params.Set("activityName", r.ActivityName)
 	}
-	if arg.TagURLKey != "" {
-		params.Set("tagUrlKey", arg.TagURLKey)
+	if r.Status > 0 {
+		params.Set("status", strconv.FormatUint(uint64(r.Status), 10))
 	}
-	if arg.PageIndex > 0 {
-		params.Set("pageIndex", strconv.FormatUint(arg.PageIndex, 10))
+	if r.TagURLKey != "" {
+		params.Set("tagUrlKey", r.TagURLKey)
 	}
-	if arg.PageSize > 0 {
-		params.Set("pageSize", strconv.FormatUint(arg.PageSize, 10))
+	if r.PageIndex > 0 {
+		params.Set("pageIndex", strconv.FormatUint(r.PageIndex, 10))
+	}
+	if r.PageSize > 0 {
+		params.Set("pageSize", strconv.FormatUint(r.PageSize, 10))
 	}
 	return params
 }

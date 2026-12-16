@@ -163,7 +163,7 @@ const (
 // UnmarshalJSON decodes a guaranteed stop value from a JSON string or boolean; null leaves the value unchanged
 func (s *StopGuaranteed) UnmarshalJSON(data []byte) error {
 	switch string(data) {
-	case jsonNull:
+	case json.Null:
 		return nil
 	case "true":
 		*s = StopGuaranteedTrue
@@ -787,7 +787,7 @@ type Percentage float64
 // string or null decodes to zero
 func (p *Percentage) UnmarshalJSON(data []byte) error {
 	s := string(data)
-	if s == jsonNull {
+	if s == json.Null {
 		*p = 0
 		return nil
 	}
@@ -823,7 +823,7 @@ type NumericID uint64
 // UnmarshalJSON decodes a JSON number or a string holding one; an empty string or null decodes to zero
 func (n *NumericID) UnmarshalJSON(data []byte) error {
 	s := string(data)
-	if s == jsonNull || s == `""` {
+	if s == json.Null || s == `""` {
 		*n = 0
 		return nil
 	}

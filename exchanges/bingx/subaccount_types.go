@@ -38,7 +38,7 @@ type AccountUIDResponse struct {
 type SubAccountListRequest struct {
 	SubUID           uint64
 	SubAccountString string
-	IsFeeze          *bool  // isFeeze, BingX's spelling: whether to list only frozen or only unfrozen sub-accounts
+	IsFreeze         *bool  // Whether to list only frozen or only unfrozen sub-accounts; BingX spells the parameter isFeeze
 	Page             uint64 // From 1
 	Limit            uint64 // Up to 1000
 }
@@ -150,14 +150,14 @@ type SubAccountDepositAddressRequest struct {
 
 // SubAccountDepositRecordsRequest holds the parameters of a sub-account deposit records query
 type SubAccountDepositRecordsRequest struct {
-	Coin      currency.Code
-	SubUID    uint64 // Every sub-account's deposits when unset
-	Status    *DepositStatus
-	StartTime time.Time
-	EndTime   time.Time
-	Offset    uint64
-	Limit     uint64 // Up to 1000; 100 when unset
-	TxID      string
+	Coin          currency.Code
+	SubUID        uint64 // Every sub-account's deposits when unset
+	Status        *DepositStatus
+	StartTime     time.Time
+	EndTime       time.Time
+	Offset        uint64
+	Limit         uint64 // Up to 1000; 100 when unset
+	TransactionID string
 }
 
 // SubAccountDepositRecordsResponse holds a page of sub-account deposits
@@ -168,16 +168,16 @@ type SubAccountDepositRecordsResponse struct {
 
 // SubAccountDepositRecord holds a sub-account deposit
 type SubAccountDepositRecord struct {
-	SubUID       NumericID     `json:"subUid"`
-	Amount       types.Number  `json:"amount"`
-	Coin         currency.Code `json:"coin"`
-	Network      string        `json:"network"`
-	Status       DepositStatus `json:"status"`
-	Address      string        `json:"address"`
-	AddressTag   string        `json:"addressTag"`
-	TxID         string        `json:"txId"`
-	InsertTime   types.Time    `json:"insertTime"`
-	TransferType TransferType  `json:"transferType"`
+	SubUID        NumericID     `json:"subUid"`
+	Amount        types.Number  `json:"amount"`
+	Coin          currency.Code `json:"coin"`
+	Network       string        `json:"network"`
+	Status        DepositStatus `json:"status"`
+	Address       string        `json:"address"`
+	AddressTag    string        `json:"addressTag"`
+	TransactionID string        `json:"txId"`
+	InsertTime    types.Time    `json:"insertTime"`
+	TransferType  TransferType  `json:"transferType"`
 }
 
 // SubMotherAccountTransferHistoryRequest holds the parameters of a sub-mother account transfer history query

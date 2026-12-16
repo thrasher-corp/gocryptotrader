@@ -292,6 +292,7 @@ func (e *Exchange) wsLookUpSpotOrderFee(ctx context.Context, conn websocket.Conn
 	e.wsState.mu.Lock()
 	timeout := cmp.Or(e.wsState.openOrderReadTimeout, websocketOpenOrderReadTimeout)
 	e.wsState.mu.Unlock()
+	// Sent once: the order's fee waits on the lookup
 	lookupCtx, cancelLookup := context.WithTimeout(request.WithRetryNotAllowed(accounts.DeployCredentialsToContext(ctx, state.credentials)), timeout)
 	relayed := order.Detail{
 		Exchange:      event.Exchange,

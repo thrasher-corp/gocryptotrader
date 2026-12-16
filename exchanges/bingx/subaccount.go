@@ -41,6 +41,7 @@ func (e *Exchange) CreateSubAccount(ctx context.Context, req *CreateSubAccountRe
 		return nil, errSubAccountStringRequired
 	}
 	var resp *CreateSubAccountResponse
+	// Sent once: a timed-out request may have created the sub-account, and a resend would try to create it again
 	return resp, e.SendAuthJSONBodyHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestSpot, http.MethodPost, "/openApi/subAccount/v1/create", req, createSubAccountRate, &resp)
 }
 
@@ -56,7 +57,7 @@ func (e *Exchange) GetAccountUID(ctx context.Context) (*AccountUIDResponse, erro
 	if err := e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/openApi/account/v1/uid", nil, accountUIDRate, &resp); err != nil {
 		return nil, err
 	}
-	if resp == nil || resp.UID == 0 {
+	if resp.UID == 0 {
 		return nil, fmt.Errorf("%w: account UID", common.ErrNoResponse)
 	}
 	return resp, nil
@@ -80,8 +81,8 @@ func (e *Exchange) GetSubAccountList(ctx context.Context, req *SubAccountListReq
 	if req.SubAccountString != "" {
 		params.Set("subAccountString", req.SubAccountString)
 	}
-	if req.IsFeeze != nil {
-		params.Set("isFeeze", strconv.FormatBool(*req.IsFeeze))
+	if req.IsFreeze != nil {
+		params.Set("isFeeze", strconv.FormatBool(*req.IsFreeze))
 	}
 	params.Set("page", strconv.FormatUint(req.Page, 10))
 	params.Set("limit", strconv.FormatUint(req.Limit, 10))
@@ -117,6 +118,7 @@ func (e *Exchange) CreateSubAccountAPIKey(ctx context.Context, req *CreateSubAcc
 		return nil, errAPIKeyPermissionsRequired
 	}
 	var resp *CreateSubAccountAPIKeyResponse
+	// Sent once: a timed-out request may have created the key, and a resend could create another
 	return resp, e.SendAuthJSONBodyHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestSpot, http.MethodPost, "/openApi/subAccount/v1/apiKey/create", req, createSubAccountAPIKeyRate, &resp)
 }
 
@@ -212,11 +214,12 @@ func (e *Exchange) AuthoriseSubAccountInternalTransfer(ctx context.Context, subU
 // SubAccountInternalTransfer transfers a coin from the sub-account making the request to another account. Only a
 // sub-account can transfer, and its API key needs the sub-account internal transfer permission
 func (e *Exchange) SubAccountInternalTransfer(ctx context.Context, req *InternalTransferRequest) (*InternalTransferResponse, error) {
-	body, err := fundAccountInternalTransferBody(req)
+	body, err := req.Body()
 	if err != nil {
 		return nil, err
 	}
 	var resp *InternalTransferResponse
+	// Sent once: a timed-out request may have moved the funds, and a resend could move them again
 	return resp, e.SendAuthJSONBodyHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestSpot, http.MethodPost, "/openApi/wallets/v1/capital/subAccountInnerTransfer/apply", body, subAccountInternalTransferRate, &resp)
 }
 
@@ -298,8 +301,8 @@ func (e *Exchange) GetSubAccountDepositRecords(ctx context.Context, req *SubAcco
 	if req.Limit != 0 {
 		params.Set("limit", strconv.FormatUint(req.Limit, 10))
 	}
-	if req.TxID != "" {
-		params.Set("txId", req.TxID)
+	if req.TransactionID != "" {
+		params.Set("txId", req.TransactionID)
 	}
 	var resp *SubAccountDepositRecordsResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/openApi/wallets/v1/capital/deposit/subHisrec", params, subAccountDepositRecordsRate, &resp)
@@ -308,7 +311,7 @@ func (e *Exchange) GetSubAccountDepositRecords(ctx context.Context, req *SubAcco
 // GetSubAccountInternalTransferRecords returns the internal transfers of a coin by the sub-account making the request.
 // Only a sub-account can query them
 func (e *Exchange) GetSubAccountInternalTransferRecords(ctx context.Context, req *InternalTransferRecordsRequest) (*InternalTransferRecordsResponse, error) {
-	params, err := fundAccountInternalTransferRecordsParams(req)
+	params, err := req.Params()
 	if err != nil {
 		return nil, err
 	}
@@ -404,6 +407,7 @@ func (e *Exchange) SubMotherAccountAssetTransfer(ctx context.Context, req *SubMo
 	body := *req
 	body.AssetName = req.AssetName.Upper()
 	var nested json.RawMessage
+	// Sent once: a timed-out request may have moved the funds, and a resend could move them again
 	if err := e.SendAuthJSONBodyHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestSpot, http.MethodPost, "/openApi/account/transfer/v1/subAccount/transferAsset", &body, subAccountAssetTransferRate, &nested); err != nil {
 		return nil, err
 	}

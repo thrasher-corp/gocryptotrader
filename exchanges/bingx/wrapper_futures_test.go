@@ -170,18 +170,20 @@ func TestSwapContractStatusString(t *testing.T) {
 
 func TestSwapFundingPeriodStart(t *testing.T) {
 	t.Parallel()
-	r := &SwapMarkPriceAndFundingRateResponse{NextFundingTime: types.Time(wrapperNextFundingTime), FundingIntervalHours: 4}
+	r := &SwapMarkPriceAndFundingRateResponse{NextFundingTime: types.Time(wrapperNextFundingTime), FundingInterval: types.DurationHours(4 * time.Hour)}
 	assert.Equal(t, wrapperNextFundingTime.Add(-4*time.Hour), swapFundingPeriodStart(r), "swapFundingPeriodStart should start the period an interval before the next funding time")
-	r.FundingIntervalHours = 0
+	r.FundingInterval = 0
 	assert.Equal(t, wrapperNextFundingTime, swapFundingPeriodStart(r), "swapFundingPeriodStart should start a period without an interval at the next funding time")
-}
-
-func TestSwapFundingInterval(t *testing.T) {
-	t.Parallel()
-	assert.Equal(t, 8*time.Hour, swapFundingInterval(&SwapMarkPriceAndFundingRateResponse{FundingIntervalHours: 8}), "swapFundingInterval should return the interval in hours")
-	longest := swapFundingInterval(&SwapMarkPriceAndFundingRateResponse{FundingIntervalHours: math.MaxUint64})
-	assert.Positive(t, longest, "swapFundingInterval should not overflow an interval beyond any duration")
-	assert.Equal(t, time.Duration(math.MaxInt64).Truncate(time.Hour), longest, "swapFundingInterval should clamp an interval to the longest duration in hours")
+	t.Run("negative interval", func(t *testing.T) {
+		t.Parallel()
+		for _, interval := range []time.Duration{-8 * time.Hour, math.MinInt64} {
+			t.Run(interval.String(), func(t *testing.T) {
+				t.Parallel()
+				r := &SwapMarkPriceAndFundingRateResponse{NextFundingTime: types.Time(wrapperNextFundingTime), FundingInterval: types.DurationHours(interval)}
+				assert.Equal(t, wrapperNextFundingTime, swapFundingPeriodStart(r), "swapFundingPeriodStart should take a negative interval as none")
+			})
+		}
+	})
 }
 
 func TestIsPerpetualFutureCurrency(t *testing.T) {
@@ -492,6 +494,30 @@ func TestGetHistoricalFundingRates(t *testing.T) {
 		got := requests()
 		require.Len(t, got, 4, "GetHistoricalFundingRates must request the rates back to the range's start, the current rate and the payments")
 		assert.Equal(t, url.Values{"symbol": {"BTC-USDT"}, "currency": {"USDT"}, "incomeType": {"FUNDING_FEE"}, "startTime": {wrapperMilliseconds(start)}, "endTime": {wrapperMilliseconds(end)}, "limit": {"1000"}}, got[3].params, "GetHistoricalFundingRates should request the range's funding fees")
+	})
+
+	t.Run("payments by funding interval", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct{ hours, payment string }{
+			{"8", "3"},
+			{"0", "0"},
+			{"-8", "0"},
+			{"-2562047.7880152155023", "0"},
+		} {
+			t.Run(tc.hours+" hours", func(t *testing.T) {
+				t.Parallel()
+				ex, requests := wrapperTestServer(t, map[string][]string{
+					"GET /openApi/swap/v2/quote/fundingRate":  {wrapperFundingRatePage(start)},
+					"GET /openApi/swap/v2/quote/premiumIndex": {`{"code":0,"data":{"symbol":"BTC-USDT","nextFundingTime":` + wrapperMilliseconds(end) + `,"fundingIntervalHours":` + tc.hours + `}}`},
+					"GET /openApi/swap/v2/user/income":        {`{"code":0,"data":[{"symbol":"BTC-USDT","incomeType":"FUNDING_FEE","income":"3","asset":"USDT","time":` + wrapperMilliseconds(start) + `}]}`},
+				})
+				rates, err := ex.GetHistoricalFundingRates(t.Context(), &fundingrate.HistoricalRatesRequest{Asset: asset.USDTMarginedFutures, Pair: currency.NewBTCUSDT(), StartDate: start, EndDate: end, IncludePayments: true})
+				require.NoError(t, err, "GetHistoricalFundingRates must not error")
+				require.Len(t, rates.FundingRates, 1, "GetHistoricalFundingRates must return the range's rate")
+				assert.Len(t, requests(), 3, "GetHistoricalFundingRates should request the rates, the current rate and the payments")
+				assert.Equal(t, []string{tc.payment, tc.payment}, wrapperDecimals(rates.FundingRates[0].Payment, rates.PaymentSum), "GetHistoricalFundingRates should add a fee paid at a rate only with a positive funding interval")
+			})
+		}
 	})
 
 	t.Run("payment retention", func(t *testing.T) {

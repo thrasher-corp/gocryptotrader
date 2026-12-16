@@ -117,13 +117,35 @@ func TestGetSubAccountList(t *testing.T) {
 		})
 	}
 
+	for _, tc := range []struct {
+		name     string
+		isFreeze *bool
+		exp      string
+	}{
+		{name: "frozen", isFreeze: new(true), exp: "true"},
+		{name: "not frozen", isFreeze: new(false), exp: "false"},
+		{name: "either"},
+	} {
+		t.Run(tc.name+" filter", func(t *testing.T) {
+			t.Parallel()
+			ex := newTestServerExchange(t, func(w http.ResponseWriter, r *http.Request) {
+				q := r.URL.Query()
+				assert.Equal(t, tc.isFreeze != nil, q.Has("isFeeze"), "isFeeze should be sent only when set")
+				assert.Equal(t, tc.exp, q.Get("isFeeze"), "isFeeze should be sent as set")
+				_, _ = io.WriteString(w, `{"code":0,"msg":"","data":{}}`)
+			})
+			_, err := ex.GetSubAccountList(t.Context(), &SubAccountListRequest{Page: 1, Limit: 10, IsFreeze: tc.isFreeze})
+			require.NoError(t, err, "GetSubAccountList must not error")
+		})
+	}
+
 	t.Run("recorded", func(t *testing.T) {
 		t.Parallel()
 		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
 		result, err := e.GetSubAccountList(t.Context(), &SubAccountListRequest{
 			SubUID:           16477999,
 			SubAccountString: "abc123456",
-			IsFeeze:          new(false),
+			IsFreeze:         new(false),
 			Page:             1,
 			Limit:            100,
 		})
@@ -483,14 +505,14 @@ func TestGetSubAccountDepositRecords(t *testing.T) {
 
 	sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
 	result, err := e.GetSubAccountDepositRecords(t.Context(), &SubAccountDepositRecordsRequest{
-		Coin:      currency.USDT,
-		SubUID:    16789999,
-		Status:    new(DepositStatusCompleted),
-		StartTime: time.UnixMilli(1702350000000),
-		EndTime:   time.UnixMilli(1702436064748),
-		Offset:    1,
-		Limit:     100,
-		TxID:      "abc123",
+		Coin:          currency.USDT,
+		SubUID:        16789999,
+		Status:        new(DepositStatusCompleted),
+		StartTime:     time.UnixMilli(1702350000000),
+		EndTime:       time.UnixMilli(1702436064748),
+		Offset:        1,
+		Limit:         100,
+		TransactionID: "abc123",
 	})
 	require.NoError(t, err, "GetSubAccountDepositRecords must not error")
 	require.NotNil(t, result, "GetSubAccountDepositRecords must return a result")

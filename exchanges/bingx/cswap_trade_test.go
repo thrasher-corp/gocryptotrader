@@ -630,6 +630,16 @@ func TestGetCoinMarginedOrderDetail(t *testing.T) {
 	_, err := e.GetCoinMarginedOrderDetail(t.Context(), currency.NewBTCUSD(), 0, "")
 	assert.ErrorIs(t, err, order.ErrOrderIDNotSet, "GetCoinMarginedOrderDetail should reject an order without an ID")
 
+	t.Run("advance attribute", func(t *testing.T) {
+		t.Parallel()
+		ex := newTestServerExchange(t, func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(w, `{"code":0,"msg":"","data":{"order":{"symbol":"BTC-USD","orderId":1,"advanceAttr":7}}}`)
+		})
+		result, err := ex.GetCoinMarginedOrderDetail(t.Context(), currency.NewBTCUSD(), 1, "")
+		require.NoError(t, err, "GetCoinMarginedOrderDetail must not error")
+		assert.Equal(t, uint64(7), result.AdvanceAttribute, "GetCoinMarginedOrderDetail should read advanceAttr")
+	})
+
 	sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
 	if !mockTests {
 		t.Skip("querying an order live needs an order the account placed")

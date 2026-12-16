@@ -22,10 +22,11 @@ func (e *Exchange) GenerateListenKey(ctx context.Context) (string, error) {
 // demo host's streams take keys from that host
 func (e *Exchange) generateListenKey(ctx context.Context, ePath exchange.URL) (string, error) {
 	var resp *ListenKeyResponse
+	// Sent once: a timed-out request may have created a key, and a resend could create another
 	if err := e.SendAPIKeyHTTPRequest(request.WithRetryNotAllowed(ctx), ePath, http.MethodPost, "/openApi/user/auth/userDataStream", nil, generateListenKeyRate, &resp); err != nil {
 		return "", err
 	}
-	if resp == nil || resp.ListenKey == "" {
+	if resp.ListenKey == "" {
 		return "", errListenKeyEmpty
 	}
 	return resp.ListenKey, nil
