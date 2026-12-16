@@ -18,8 +18,9 @@ import (
 const eventPublicPath = "/v5/public/event"
 
 // Event trading websocket channels. The public channels are subscribed on the event connection, and a subscription
-// names its event contract symbol in Params["symbol"]; an orderbook subscription takes its depth from Levels, 25 by
-// default. The private channels are Bybit's event topic names and travel on the private connection
+// names its event contract symbol in Params["symbol"]; an orderbook subscription is to 25 levels, the only depth
+// Bybit documents, whatever its Levels. The private channels are Bybit's event topic names and travel on the
+// private connection
 const (
 	ChannelEventOrderbook   = "event.orderbook"
 	ChannelEventPublicTrade = "event.publicTrade"
@@ -55,7 +56,7 @@ func (e *Exchange) generateEventPublicSubscriptions(_ context.Context) (subscrip
 		var prefix string
 		switch s.Channel {
 		case ChannelEventOrderbook:
-			prefix = "orderbook." + strconv.Itoa(topicOrderbookDepth(s)) + "."
+			prefix = "orderbook." + strconv.Itoa(eventOrderbookDepth) + "."
 		case ChannelEventPublicTrade:
 			prefix = "publicTrade."
 		default:

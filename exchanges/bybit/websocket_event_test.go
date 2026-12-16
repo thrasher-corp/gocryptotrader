@@ -37,7 +37,7 @@ func TestGenerateEventPublicSubscriptions(t *testing.T) {
 	subs, err := ex.generateEventPublicSubscriptions(t.Context())
 	require.NoError(t, err, "generateEventPublicSubscriptions must not error")
 	assert.Equal(t, []string{
-		"orderbook.1." + eventTestRangeSymbol,
+		"orderbook.25." + eventTestRangeSymbol,
 		"orderbook.25." + eventTestTargetSymbol,
 		"publicTrade." + eventTestTargetSymbol,
 	}, subs.QualifiedChannels(), "generateEventPublicSubscriptions should qualify each enabled event subscription by its topic")
@@ -141,6 +141,71 @@ func TestGenerateEventPublicSubscriptions(t *testing.T) {
 		require.NoError(t, ex.Websocket.FlushChannels(t.Context()), "FlushChannels must not error")
 		assert.Equal(t, exp, ex.Websocket.GetSubscriptions().QualifiedChannels(), "FlushChannels should keep the subscriptions")
 	})
+
+	t.Run("two contracts at 10000 levels with an asset after a trade", func(t *testing.T) {
+		t.Parallel()
+		ex := testInstance(t)
+		ex.Features.Subscriptions = subscription.List{
+			{Enabled: true, Channel: ChannelEventPublicTrade, Params: map[string]any{"symbol": eventTestTargetSymbol}},
+			{Enabled: true, Channel: ChannelEventOrderbook, Asset: asset.All, Params: map[string]any{"symbol": eventTestTargetSymbol}, Levels: 10000},
+			{Enabled: true, Channel: ChannelEventOrderbook, Asset: asset.All, Params: map[string]any{"symbol": eventTestRangeSymbol}, Levels: 10000},
+		}
+		subs, err := ex.generateEventPublicSubscriptions(t.Context())
+		require.NoError(t, err, "generateEventPublicSubscriptions must not error")
+		assert.Equal(t, []string{
+			"orderbook.25." + eventTestRangeSymbol,
+			"orderbook.25." + eventTestTargetSymbol,
+			"publicTrade." + eventTestTargetSymbol,
+		}, subs.QualifiedChannels(), "generateEventPublicSubscriptions should give each contract its own orderbook.25 topic beside the trade")
+	})
+
+	t.Run("one book per configured entry across depths and outcomes", func(t *testing.T) {
+		t.Parallel()
+		const (
+			below = "BTCUSDT-19DEC26-42000-BELOW"
+			above = "BTCUSDT-19DEC26-42000-ABOVE"
+		)
+		ex := testInstance(t)
+		ex.Features.Subscriptions = subscription.List{
+			{Enabled: true, Channel: ChannelEventOrderbook, Asset: asset.Spot, Pairs: currency.Pairs{currency.NewBTCUSDT(), currency.NewPair(currency.ETH, currency.USDT)}, Params: map[string]any{"symbol": eventTestUpDownSymbol}, Levels: 50},
+			{Enabled: true, Channel: ChannelEventOrderbook, Params: map[string]any{"symbol": below}, Levels: 50},
+			{Enabled: true, Channel: ChannelEventOrderbook, Params: map[string]any{"symbol": below}, Levels: 25},
+			{Enabled: true, Channel: ChannelEventOrderbook, Params: map[string]any{"symbol": above}, Levels: 25},
+		}
+		subs, err := ex.generateEventPublicSubscriptions(t.Context())
+		require.NoError(t, err, "generateEventPublicSubscriptions must not error")
+		assert.Equal(t, []string{
+			"orderbook.25." + eventTestUpDownSymbol,
+			"orderbook.25." + above,
+			"orderbook.25." + below,
+			"orderbook.25." + below,
+		}, subs.QualifiedChannels(), "generateEventPublicSubscriptions should generate one orderbook.25 topic for each configured book, named by its own symbol")
+	})
+
+	for _, tc := range []struct {
+		name   string
+		levels int
+	}{
+		{name: "order book at the default depth"},
+		{name: "order book at one level", levels: 1},
+		{name: "order book at 25 levels", levels: 25},
+		{name: "order book at 50 levels", levels: 50},
+		{name: "order book at 200 levels", levels: 200},
+		{name: "order book at a negative depth", levels: -1},
+		{name: "order book at 10 levels", levels: 10},
+		{name: "order book at 100 levels", levels: 100},
+		{name: "order book at 500 levels", levels: 500},
+		{name: "order book at 1000 levels", levels: 1000},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := testInstance(t)
+			ex.Features.Subscriptions = subscription.List{{Enabled: true, Channel: ChannelEventOrderbook, Params: map[string]any{"symbol": eventTestTargetSymbol}, Levels: tc.levels}}
+			subs, err := ex.generateEventPublicSubscriptions(t.Context())
+			require.NoError(t, err, "generateEventPublicSubscriptions must not error")
+			assert.Equal(t, []string{"orderbook.25." + eventTestTargetSymbol}, subs.QualifiedChannels(), "generateEventPublicSubscriptions should generate the orderbook.25 topic at any configured depth")
+		})
+	}
 }
 
 func TestEventPublicSubscribe(t *testing.T) {

@@ -3488,23 +3488,6 @@ func TestNeedsSymbol(t *testing.T) {
 	}
 }
 
-func TestTopicOrderbookDepth(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		levels int
-		exp    int
-	}{
-		{levels: 0, exp: 25},
-		{levels: 1, exp: 1},
-		{levels: 25, exp: 25},
-	} {
-		t.Run(fmt.Sprintf("%d levels", tc.levels), func(t *testing.T) {
-			t.Parallel()
-			assert.Equalf(t, tc.exp, topicOrderbookDepth(&subscription.Subscription{Channel: ChannelEventOrderbook, Levels: tc.levels}), "topicOrderbookDepth should return the depth of a subscription with %d levels", tc.levels)
-		})
-	}
-}
-
 func TestManageCommandSubscriptions(t *testing.T) {
 	t.Parallel()
 	ex := testInstance(t)

@@ -766,7 +766,9 @@ func stringToInterval(s string) (kline.Interval, error) {
 	return 0, kline.ErrInvalidInterval
 }
 
-const defaultTopicOrderbookDepth = 25
+// eventOrderbookDepth is the only orderbook depth Bybit documents for event contracts. Bybit acknowledges
+// subscriptions to depths 1, 50 and 200 too, but sends nothing on them
+const eventOrderbookDepth = 25
 
 // Websocket topic errors
 var (
@@ -866,15 +868,6 @@ func needsSymbol(channel string) bool {
 		return true
 	}
 	return false
-}
-
-// topicOrderbookDepth returns the orderbook depth a subscription asks for, which Bybit documents as 25 for event
-// contracts
-func topicOrderbookDepth(s *subscription.Subscription) int {
-	if s.Levels != 0 {
-		return s.Levels
-	}
-	return defaultTopicOrderbookDepth
 }
 
 // manageCommandSubscriptions subscribes or unsubscribes topics in batches on a connection that answers with a
