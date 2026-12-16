@@ -266,12 +266,12 @@ func TestSyncManagerSyncTicker(t *testing.T) {
 			c := m.add(key.NewExchangeAssetPair("Bitstamp", asset.Spot, currency.NewBTCUSD()), syncBase{IsUsingREST: true})
 			e := &restTickerSyncExchange{batches: tc.batches, fail: tc.fail, slot: held}
 
-			m.syncTicker(t.Context(), c, e)
+			syncTickerWithin(t, m, c, e)
 			require.Zero(t, e.requests.Load(), "no REST request must be made while the exchange's REST calls are taken")
 			require.Equal(t, tc.updatedWhileTaken, c.trackers[SyncItemTicker].HaveData, "the ticker must only be updated from a fresh batch while the REST calls are taken")
 
 			held.Add(-1)
-			m.syncTicker(t.Context(), c, e)
+			syncTickerWithin(t, m, c, e)
 			assert.Equal(t, tc.requests, e.requests.Load(), "REST requests should be made once a REST call is free")
 			assert.Equal(t, tc.requests, e.requestsHoldingSlot.Load(), "each REST request should hold the exchange's REST call")
 			assert.Equal(t, tc.cacheReads, e.cacheReads.Load(), "the batch cache should be read as expected")
@@ -774,6 +774,17 @@ func waitForClose(t *testing.T, ch <-chan struct{}, msg string) {
 	case <-time.After(5 * time.Second):
 		require.FailNow(t, msg)
 	}
+}
+
+// syncTickerWithin runs syncTicker and fails the test if it has not returned within waitForClose's bound
+func syncTickerWithin(t *testing.T, m *SyncManager, c *currencyPairSyncAgent, e exchange.IBotExchange) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		m.syncTicker(t.Context(), c, e)
+	}()
+	waitForClose(t, done, "syncTicker must return")
 }
 
 func testSyncTickerBatchGuard(t *testing.T) {
