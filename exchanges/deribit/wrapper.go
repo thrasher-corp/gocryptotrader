@@ -45,6 +45,7 @@ var (
 	errTradePagingStalled     = errors.New("trades sharing one timestamp fill a whole page")
 	errDepositAddressNetwork  = errors.New("deposit address is on another network")
 	errQuoteAmountUnsupported = errors.New("quote amount not supported, as Deribit sizes orders by amount")
+	errAssetMismatch          = errors.New("instrument does not belong to the order's asset")
 )
 
 const (
@@ -767,7 +768,7 @@ func (e *Exchange) GetWithdrawalsHistory(ctx context.Context, c currency.Code, _
 			resp = append(resp, exchange.WithdrawalHistory{
 				Status:          withdrawal.State,
 				TransferID:      string(withdrawal.ID),
-				Timestamp:       withdrawal.CreatedTimestamp.Time(),
+				Timestamp:       withdrawal.UpdatedTimestamp.Time(),
 				Currency:        withdrawal.Currency.String(),
 				Amount:          withdrawal.Amount,
 				Fee:             withdrawal.Fee,
@@ -933,7 +934,8 @@ func (e *Exchange) GetServerTime(ctx context.Context, _ asset.Item) (time.Time, 
 
 // SubmitOrder places an order; a post only order is rejected rather than repriced when it would take liquidity, which
 // Coinbase-routed spot requires. An order placed filled or closed is reported as new, as the response carries no
-// executed amount, so the order manager keeps it active rather than storing it finished with nothing executed
+// executed amount, so the order manager keeps it active rather than storing it finished with nothing executed. An order
+// whose pair names another asset's instrument is refused, as Deribit would place it on that instrument
 func (e *Exchange) SubmitOrder(ctx context.Context, s *order.Submit) (*order.SubmitResponse, error) {
 	if err := s.Validate(e.GetTradingRequirements()); err != nil {
 		return nil, err
@@ -941,6 +943,13 @@ func (e *Exchange) SubmitOrder(ctx context.Context, s *order.Submit) (*order.Sub
 	name, err := e.pairInstrument(s.Pair, s.AssetType)
 	if err != nil {
 		return nil, err
+	}
+	instrumentAsset, err := getAssetFromInstrument(name)
+	if err != nil {
+		return nil, err
+	}
+	if instrumentAsset != s.AssetType {
+		return nil, fmt.Errorf("%w: %s is a %s instrument, not %s", errAssetMismatch, name, instrumentAsset, s.AssetType)
 	}
 	req, err := submitOrderRequest(s)
 	if err != nil {
@@ -1311,6 +1320,10 @@ func (e *Exchange) GetOrderInfo(ctx context.Context, orderID string, pair curren
 	overWebsocket := e.websocketForWrapper(true)
 	resp, err := e.getOrderState(ctx, orderID, overWebsocket)
 	if err == nil {
+		if resp.Quote {
+			// Deribit reports a quote's remaining amount as its order state's amount
+			resp.Amount += resp.FilledAmount
+		}
 		return e.orderDetail(resp)
 	}
 	var apiErr *APIError

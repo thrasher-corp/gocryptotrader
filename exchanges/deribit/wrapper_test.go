@@ -1976,15 +1976,18 @@ func TestValidateAPICredentials(t *testing.T) {
 	assert.NoError(t, newTestExchange(t).ValidateAPICredentials(t.Context(), asset.Futures), "ValidateAPICredentials should not error")
 }
 
-// newWalletHistoryServerExchange returns an exchange whose account holds ETH alone, with a deposit and a withdrawal
-// following the withdrawal of Deribit's Coinbase wallet documentation, once its transaction is broadcast
+// newWalletHistoryServerExchange returns an exchange whose account lists USDC, without any history, ahead of ETH, which
+// has a deposit and a withdrawal following the withdrawal of Deribit's Coinbase wallet documentation, once its
+// transaction is broadcast
 func newWalletHistoryServerExchange(t *testing.T) *Exchange {
 	t.Helper()
-	return newWrapperServerExchange(t, func(method string, _ json.RawMessage) string {
-		switch method {
-		case "private/get_currencies":
-			return `{"jsonrpc":"2.0","result":[{"currency":"ETH"}]}`
-		case "private/get_deposits":
+	return newWrapperServerExchange(t, func(method string, params json.RawMessage) string {
+		switch {
+		case method == "private/get_currencies":
+			return `{"jsonrpc":"2.0","result":[{"currency":"USDC"},{"currency":"ETH"}]}`
+		case strings.Contains(string(params), `"USDC"`):
+			return `{"jsonrpc":"2.0","result":{"count":0,"data":[]}}`
+		case method == "private/get_deposits":
 			return `{"jsonrpc":"2.0","result":{"count":1,"data":[{"address":"0x742d35Cc6634C0532925a3b844Bc454e4438f44e","amount":1.25,"currency":"ETH","received_timestamp":1719993000000,"state":"completed","transaction_id":"0x88df016429689c079f3b2f6ad39fa052532c56795b733da78a91ebe6a713944b","source_address":"0x8ba1f109551bD432803012645Ac136ddd64DBA72","updated_timestamp":1719993010000}]}}`
 		default:
 			return `{"jsonrpc":"2.0","result":{"count":1,"data":[{"id":"01912f4e-8b6a-7c1d-9e2f-3a4b5c6d7e8f","currency":"ETH","state":"completed","amount":0.5,"fee":0.00042,"address":"0x742d35Cc6634C0532925a3b844Bc454e4438f44e","network":"networks/ethereum-mainnet","network_display_name":"Ethereum","transaction_id":"0x1b1fb5568515e2b79503501e3d3680b2d0838d5dfc2d15a04eb8cd9fbbe0b572","created_timestamp":1719993033041,"updated_timestamp":1719993093041,"note":""}]}}`
@@ -2032,7 +2035,6 @@ func TestGetAccountFundingHistory(t *testing.T) {
 	if !mockTests || e.HTTPRecording {
 		return
 	}
-	require.Len(t, history, 6, "GetAccountFundingHistory must return a deposit and a withdrawal for each mock currency")
 	exp := []exchange.FundingHistory{
 		{
 			ExchangeName:    e.Name,
@@ -2056,19 +2058,27 @@ func TestGetAccountFundingHistory(t *testing.T) {
 			TransferType:    "withdrawal",
 			CryptoToAddress: "2NBqqD5GRJ8wHy1PYyCXTe9ke5226FhavBz",
 		},
+		{
+			ExchangeName:    e.Name,
+			Status:          "prepared",
+			TransferID:      "01912f4e-8b6a-7c1d-9e2f-3a4b5c6d7e8f",
+			Timestamp:       time.UnixMilli(1719993033041),
+			Currency:        "ETH",
+			Amount:          0.5,
+			TransferType:    "withdrawal",
+			CryptoToAddress: "0x742d35Cc6634C0532925a3b844Bc454e4438f44e",
+			CryptoChain:     "networks/ethereum-mainnet",
+		},
 	}
-	assert.Equal(t, exp, history[:2], "GetAccountFundingHistory should convert the deposits and withdrawals")
+	assert.Equal(t, exp, history, "GetAccountFundingHistory should convert the deposits and withdrawals of each currency available to the account")
 }
 
 func TestGetWithdrawalsHistory(t *testing.T) {
 	t.Parallel()
-	coinbase := newWalletHistoryServerExchange(t)
-	withdrawals, err := coinbase.GetWithdrawalsHistory(t.Context(), currency.ETH, asset.Futures)
-	require.NoError(t, err, "GetWithdrawalsHistory must not error for a broadcast withdrawal")
 	expWithdrawals := []exchange.WithdrawalHistory{{
 		Status:          "completed",
 		TransferID:      "01912f4e-8b6a-7c1d-9e2f-3a4b5c6d7e8f",
-		Timestamp:       time.UnixMilli(1719993033041),
+		Timestamp:       time.UnixMilli(1719993093041),
 		Currency:        "ETH",
 		Amount:          0.5,
 		Fee:             0.00042,
@@ -2077,28 +2087,51 @@ func TestGetWithdrawalsHistory(t *testing.T) {
 		CryptoTxID:      "0x1b1fb5568515e2b79503501e3d3680b2d0838d5dfc2d15a04eb8cd9fbbe0b572",
 		CryptoChain:     "networks/ethereum-mainnet",
 	}}
-	assert.Equal(t, expWithdrawals, withdrawals, "GetWithdrawalsHistory should convert a withdrawal's transaction ID and network")
+	for _, tc := range []struct {
+		name     string
+		currency currency.Code
+	}{
+		{name: "ETH", currency: currency.ETH},
+		{name: "every currency, past USDC without any withdrawals", currency: currency.EMPTYCODE},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			withdrawals, err := newWalletHistoryServerExchange(t).GetWithdrawalsHistory(t.Context(), tc.currency, asset.Futures)
+			require.NoError(t, err, "GetWithdrawalsHistory must not error for a broadcast withdrawal")
+			assert.Equal(t, expWithdrawals, withdrawals, "GetWithdrawalsHistory should convert a withdrawal's transaction ID and network")
+		})
+	}
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	history, err := e.GetWithdrawalsHistory(t.Context(), currency.BTC, asset.Futures)
 	require.NoError(t, err, "GetWithdrawalsHistory must not error")
+	exp := []exchange.WithdrawalHistory{{
+		Status:          "unconfirmed",
+		TransferID:      "1",
+		Timestamp:       time.UnixMilli(1550571443070),
+		Currency:        "BTC",
+		Amount:          0.5,
+		Fee:             0.0001,
+		TransferType:    "withdrawal",
+		CryptoToAddress: "2NBqqD5GRJ8wHy1PYyCXTe9ke5226FhavBz",
+	}}
 	if mockTests && !e.HTTPRecording {
-		exp := []exchange.WithdrawalHistory{{
-			Status:          "unconfirmed",
-			TransferID:      "1",
-			Timestamp:       time.UnixMilli(1550571443070),
-			Currency:        "BTC",
-			Amount:          0.5,
-			Fee:             0.0001,
-			TransferType:    "withdrawal",
-			CryptoToAddress: "2NBqqD5GRJ8wHy1PYyCXTe9ke5226FhavBz",
-		}}
 		assert.Equal(t, exp, history, "GetWithdrawalsHistory should convert the withdrawals")
 	}
 	all, err := e.GetWithdrawalsHistory(t.Context(), currency.EMPTYCODE, asset.Futures)
 	require.NoError(t, err, "GetWithdrawalsHistory must not error for every currency")
 	if mockTests && !e.HTTPRecording {
-		assert.Len(t, all, 3, "GetWithdrawalsHistory should return the withdrawals of each currency available to the account")
+		exp = append(exp, exchange.WithdrawalHistory{
+			Status:          "prepared",
+			TransferID:      "01912f4e-8b6a-7c1d-9e2f-3a4b5c6d7e8f",
+			Timestamp:       time.UnixMilli(1719993033041),
+			Currency:        "ETH",
+			Amount:          0.5,
+			TransferType:    "withdrawal",
+			CryptoToAddress: "0x742d35Cc6634C0532925a3b844Bc454e4438f44e",
+			CryptoChain:     "networks/ethereum-mainnet",
+		})
+		assert.Equal(t, exp, all, "GetWithdrawalsHistory should return the withdrawals of each currency available to the account")
 	}
 }
 
@@ -2390,6 +2423,60 @@ func TestSubmitOrder(t *testing.T) {
 	_, err = e.SubmitOrder(t.Context(), liquidation)
 	assert.ErrorIs(t, err, order.ErrUnsupportedOrderType, "SubmitOrder should reject an order type Deribit cannot place")
 
+	t.Run("pair naming another asset's instrument", func(t *testing.T) {
+		t.Parallel()
+		ex := newWrapperServerExchange(t, func(method string, _ json.RawMessage) string {
+			assert.Failf(t, "unexpected request", "SubmitOrder should not request %s for a pair of another asset", method)
+			return `{"jsonrpc":"2.0","error":{"code":10009,"message":"invalid_arguments"}}`
+		})
+		for _, tc := range []struct {
+			name string
+			pair currency.Pair
+			a    asset.Item
+			// side is the order's side, a buy when unset
+			side order.Side
+			// orderType is the order's type, a limit order at 0.01 when unset
+			orderType  order.Type
+			reduceOnly bool
+			err        error
+		}{
+			{name: "options order for a linear perpetual", pair: currency.NewPair(currency.BTC, currency.NewCode("USDC-PERPETUAL")), a: asset.Options, err: errAssetMismatch},
+			{name: "options order for an inverse perpetual", pair: currency.NewPairWithDelimiter("BTC", perpString, currency.DashDelimiter), a: asset.Options, err: errAssetMismatch},
+			{name: "options market order for an inverse perpetual", pair: currency.NewPairWithDelimiter("BTC", perpString, currency.DashDelimiter), a: asset.Options, orderType: order.Market, err: errAssetMismatch},
+			{name: "reduce-only options sell order for an inverse perpetual", pair: currency.NewPairWithDelimiter("BTC", perpString, currency.DashDelimiter), a: asset.Options, side: order.Sell, reduceOnly: true, err: errAssetMismatch},
+			{name: "options order for an option combo", pair: currency.NewPairWithDelimiter("BTC", "CS-26MAR27-100000_130000", currency.DashDelimiter), a: asset.Options, err: errAssetMismatch},
+			{name: "futures order for an option", pair: currency.NewPair(currency.BTC, currency.NewCode("25DEC26-45000-C")), a: asset.Futures, err: errAssetMismatch},
+			{name: "option combo order for a futures spread", pair: currency.NewPairWithDelimiter("ETH", "FS-25DEC26_PERP", currency.DashDelimiter), a: asset.OptionCombo, err: errAssetMismatch},
+			{name: "option combo order for an option", pair: currency.NewPairWithDelimiter("BTC", "25DEC26-45000-C", currency.DashDelimiter), a: asset.OptionCombo, err: errAssetMismatch},
+			{name: "futures spread order for an inverse perpetual", pair: currency.NewPairWithDelimiter("BTC", perpString, currency.DashDelimiter), a: asset.FutureCombo, err: errAssetMismatch},
+			{name: "spot order for a linear perpetual", pair: currency.NewPair(currency.BTC, currency.NewCode("USDC-PERPETUAL")), a: asset.Spot, err: errAssetMismatch},
+			{name: "spot sell order for a linear perpetual", pair: currency.NewPair(currency.BTC, currency.NewCode("USDC-PERPETUAL")), a: asset.Spot, side: order.Sell, err: errAssetMismatch},
+			{name: "options order for an option missing its put or call", pair: currency.NewPair(currency.BTC, currency.NewCode("25DEC26-45000")), a: asset.Options, err: errUnsupportedInstrumentFormat},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				s := &order.Submit{Exchange: ex.Name, Pair: tc.pair, AssetType: tc.a, Side: cmp.Or(tc.side, order.Buy), Type: cmp.Or(tc.orderType, order.Limit), Amount: 1, ReduceOnly: tc.reduceOnly}
+				if s.Type == order.Limit {
+					s.Price = 0.01
+				}
+				_, err := ex.SubmitOrder(t.Context(), s)
+				assert.ErrorIsf(t, err, tc.err, "SubmitOrder should refuse the %s", tc.name)
+			})
+		}
+
+		t.Run("spot order for a linear perpetual over the websocket", func(t *testing.T) {
+			t.Parallel()
+			if !mockTests {
+				t.Skip("the mock websocket records the requests it receives in mock mode")
+			}
+			wsEx, venue := newWebsocketTestExchange(t)
+			s := &order.Submit{Exchange: wsEx.Name, Pair: currency.NewPair(currency.BTC, currency.NewCode("USDC-PERPETUAL")), AssetType: asset.Spot, Side: order.Buy, Type: order.Limit, Amount: 1, Price: 0.01}
+			_, err := wsEx.SubmitOrder(t.Context(), s)
+			assert.ErrorIs(t, err, errAssetMismatch, "SubmitOrder should refuse the spot order for a linear perpetual over the websocket")
+			assert.Empty(t, venue.received("private/buy"), "SubmitOrder should not request private/buy over the websocket for a pair of another asset")
+		})
+	})
+
 	// Deribit's documented sell example, with the order filled by two trades
 	twoTrades := newWrapperServerExchange(t, func(string, json.RawMessage) string {
 		return `{"jsonrpc":"2.0","result":{"trades":[` +
@@ -2405,6 +2492,170 @@ func TestSubmitOrder(t *testing.T) {
 		{Price: 202.8, Amount: 10, Fee: 3.698e-05, Exchange: twoTrades.Name, TID: "ETH-2696098", Type: order.Limit, Side: order.Sell, Timestamp: time.UnixMilli(1590486335742), FeeAsset: "ETH"},
 	}
 	assert.Equal(t, expTrades, filled.Trades, "SubmitOrder should return every trade the order made")
+
+	t.Run("response to the placed order", func(t *testing.T) {
+		t.Parallel()
+		ethPerpetual := currency.NewPairWithDelimiter("ETH", perpString, currency.DashDelimiter)
+		ethUSDCFuture := currency.NewPair(currency.ETH, currency.NewCode("USDC-25DEC26"))
+		ethUSDCPerpetual := currency.NewPair(currency.ETH, currency.NewCode("USDC-PERPETUAL"))
+		btcCall := currency.NewPair(currency.BTC, currency.NewCode("25DEC26-45000-C"))
+		ethSpot := currency.NewPair(currency.ETH, currency.USDT)
+		ethSpread := currency.NewPairWithDelimiter("ETH", "FS-25DEC26_PERP", currency.DashDelimiter)
+		for _, tc := range []struct {
+			name  string
+			s     *order.Submit
+			reply string
+			exp   *order.SubmitResponse
+		}{
+			{
+				name:  "Deribit's documented market buy",
+				s:     mockWrapperBuySubmit(),
+				reply: `{"jsonrpc":"2.0","result":{"trades":[{"trade_seq":1966056,"trade_id":"ETH-2696083","timestamp":1590483938456,"tick_direction":0,"state":"filled","reduce_only":false,"price":203.3,"post_only":false,"order_type":"market","order_id":"ETH-584849853","matching_id":null,"mark_price":203.28,"liquidity":"T","label":"market0000234","instrument_name":"ETH-PERPETUAL","index_price":203.33,"fee_currency":"ETH","fee":0.00014757,"direction":"buy","amount":40}],"order":{"web":false,"time_in_force":"good_til_cancelled","replaced":false,"reduce_only":false,"price":207.3,"post_only":false,"order_type":"market","order_state":"filled","order_id":"ETH-584849853","max_show":40,"last_update_timestamp":1590483938456,"label":"market0000234","is_rebalance":false,"is_liquidation":false,"instrument_name":"ETH-PERPETUAL","filled_amount":40,"direction":"buy","creation_timestamp":1590483938456,"average_price":203.3,"api":true,"amount":40}}}`,
+				exp: &order.SubmitResponse{
+					Exchange: "Deribit", Type: order.Market, Side: order.Buy, Pair: ethPerpetual, AssetType: asset.Futures, Price: 207.3, Amount: 40, ClientOrderID: "market0000234",
+					AverageExecutedPrice: 203.3, LastUpdated: time.UnixMilli(1590483938456), Date: time.UnixMilli(1590483938456), Status: order.New, OrderID: "ETH-584849853",
+					Trades: []order.TradeHistory{{Price: 203.3, Amount: 40, Fee: 0.00014757, TID: "ETH-2696083", Type: order.Market, Side: order.Buy, Timestamp: time.UnixMilli(1590483938456), FeeAsset: "ETH"}},
+					Fee:    0.00014757, FeeAsset: currency.ETH,
+				},
+			},
+			{
+				name:  "Deribit's documented untriggered stop limit sell",
+				s:     mockWrapperSellSubmit(),
+				reply: `{"jsonrpc":"2.0","result":{"trades":[],"order":{"triggered":false,"trigger":"last_price","time_in_force":"good_til_cancelled","trigger_price":145,"reduce_only":false,"price":145.61,"post_only":false,"order_type":"stop_limit","order_state":"untriggered","order_id":"ETH-SLTS-28","max_show":123,"last_update_timestamp":1550659803407,"label":"","is_rebalance":false,"is_liquidation":false,"instrument_name":"ETH-PERPETUAL","direction":"sell","creation_timestamp":1550659803407,"api":true,"amount":123}}}`,
+				exp: &order.SubmitResponse{
+					Exchange: "Deribit", Type: order.StopLimit, Side: order.Sell, Pair: ethPerpetual, AssetType: asset.Futures, Price: 145.61, Amount: 123, TriggerPrice: 145, RemainingAmount: 123,
+					LastUpdated: time.UnixMilli(1550659803407), Date: time.UnixMilli(1550659803407), Status: order.Pending, OrderID: "ETH-SLTS-28", Trades: []order.TradeHistory{},
+				},
+			},
+			{
+				name: "a linear futures market buy left at the price band",
+				s:    &order.Submit{Exchange: "Deribit", Pair: ethUSDCFuture, AssetType: asset.Futures, Side: order.Long, Type: order.Market, TimeInForce: order.GoodTillCancel, Amount: 0.5, ClientOrderID: "market0000117"},
+				reply: `{"jsonrpc":"2.0","result":{"trades":[` +
+					`{"trade_seq":22720,"trade_id":"USDC-186341020","timestamp":1797401538703,"starbase_timestamp":1797401538703418224,"starbase_match_id":258838631349760000,"starbase_order_id":103148386170,"tick_direction":0,"state":"open","reduce_only":false,"price":1408.5,"post_only":false,"order_type":"limit","original_order_type":"market","order_id":"USDC-60527734","matching_id":null,"mark_price":1403.19,"liquidity":"T","label":"market0000117","instrument_name":"ETH_USDC-25DEC26","index_price":1403.86,"fee_currency":"USDC","fee":0.059157,"direction":"buy","contracts":120,"amount":0.12},` +
+					`{"trade_seq":22721,"trade_id":"USDC-186341021","timestamp":1797401538704,"starbase_timestamp":1797401538704027915,"starbase_match_id":258838631353954304,"starbase_order_id":103148386170,"tick_direction":0,"state":"open","reduce_only":false,"price":1409,"post_only":false,"order_type":"limit","original_order_type":"market","order_id":"USDC-60527734","matching_id":null,"mark_price":1403.19,"liquidity":"T","label":"market0000117","instrument_name":"ETH_USDC-25DEC26","index_price":1403.86,"fee_currency":"USDC","fee":0.088767,"direction":"buy","contracts":180,"amount":0.18}],` +
+					`"order":{"web":false,"time_in_force":"good_til_cancelled","replaced":false,"reduce_only":false,"price":1424.25,"post_only":false,"order_type":"limit","original_order_type":"market","order_state":"open","order_id":"USDC-60527734","starbase_order_id":103148386170,"last_update_timestamp":1797401538706,"starbase_last_update_timestamp":1797401538706112087,"label":"market0000117","is_liquidation":false,"instrument_name":"ETH_USDC-25DEC26","filled_amount":0.3,"direction":"buy","creation_timestamp":1797401538700,"average_price":1408.8,"api":true,"contracts":500,"amount":0.5}}}`,
+				exp: &order.SubmitResponse{
+					Exchange: "Deribit", Type: order.Market, Side: order.Long, Pair: ethUSDCFuture, AssetType: asset.Futures, TimeInForce: order.GoodTillCancel, Price: 1424.25, Amount: 0.5, RemainingAmount: 0.2,
+					ClientOrderID: "market0000117", AverageExecutedPrice: 1408.8, LastUpdated: time.UnixMilli(1797401538706), Date: time.UnixMilli(1797401538700), Status: order.PartiallyFilled, OrderID: "USDC-60527734",
+					Trades: []order.TradeHistory{
+						{Price: 1408.5, Amount: 0.12, Fee: 0.059157, TID: "USDC-186341020", Type: order.Market, Side: order.Buy, Timestamp: time.UnixMilli(1797401538703), FeeAsset: "USDC"},
+						{Price: 1409, Amount: 0.18, Fee: 0.088767, TID: "USDC-186341021", Type: order.Market, Side: order.Buy, Timestamp: time.UnixMilli(1797401538704), FeeAsset: "USDC"},
+					},
+					Fee: 0.147924, FeeAsset: currency.USDC,
+				},
+			},
+			{
+				name: "a linear perpetual market sell partly filled then cancelled",
+				s:    &order.Submit{Exchange: "Deribit", Pair: ethUSDCPerpetual, AssetType: asset.Futures, Side: order.Short, Type: order.Market, TimeInForce: order.ImmediateOrCancel, ReduceOnly: true, Amount: 0.5, ClientOrderID: "close-eth"},
+				reply: `{"jsonrpc":"2.0","result":{"trades":[` +
+					`{"instrument_name":"ETH_USDC-PERPETUAL","order_id":"USDC-60527814","label":"close-eth","direction":"sell","order_type":"limit","original_order_type":"market","reduce_only":true,"trade_seq":52486528,"trade_id":"USDC-186341040","timestamp":1797401540101,"starbase_timestamp":1797401540101342008,"starbase_order_id":103148386200,"starbase_match_id":258838637213396992,"price":1403.4,"amount":0.1,"contracts":1000,"matching_id":null,"state":"cancelled","liquidity":"T","tick_direction":2,"fee":0.049119,"fee_currency":"USDC","index_price":1403.41,"mark_price":1403.53,"profit_loss":0.34},` +
+					`{"instrument_name":"ETH_USDC-PERPETUAL","order_id":"USDC-60527814","label":"close-eth","direction":"sell","order_type":"limit","original_order_type":"market","reduce_only":true,"trade_seq":52486529,"trade_id":"USDC-186341041","timestamp":1797401540102,"starbase_timestamp":1797401540102342008,"starbase_order_id":103148386200,"starbase_match_id":258838637217591296,"price":1403.3,"amount":0.1,"contracts":1000,"matching_id":null,"state":"cancelled","liquidity":"T","tick_direction":2,"fee":0.0491155,"fee_currency":"USDC","index_price":1403.41,"mark_price":1403.53,"profit_loss":0.33},` +
+					`{"instrument_name":"ETH_USDC-PERPETUAL","order_id":"USDC-60527814","label":"close-eth","direction":"sell","order_type":"limit","original_order_type":"market","reduce_only":true,"trade_seq":52486530,"trade_id":"USDC-186341042","timestamp":1797401540103,"starbase_timestamp":1797401540103342008,"starbase_order_id":103148386200,"starbase_match_id":258838637221785600,"price":1403.2,"amount":0.1,"contracts":1000,"matching_id":null,"state":"cancelled","liquidity":"T","tick_direction":2,"fee":0.049112,"fee_currency":"USDC","index_price":1403.41,"mark_price":1403.53,"profit_loss":0.32}],"order":` +
+					`{"instrument_name":"ETH_USDC-PERPETUAL","order_id":"USDC-60527814","label":"close-eth","direction":"sell","order_type":"limit","original_order_type":"market","reduce_only":true,"time_in_force":"immediate_or_cancel","api":true,"post_only":false,"order_state":"cancelled","creation_timestamp":1797401540100,"last_update_timestamp":1797401540106,"starbase_order_id":103148386200,"starbase_last_update_timestamp":1797401540106112087,"amount":0.5,"contracts":5000,"filled_amount":0.3,"price":1382.5,"average_price":1403.3}}}`,
+				exp: &order.SubmitResponse{
+					Exchange: "Deribit", Pair: ethUSDCPerpetual, AssetType: asset.Futures, Side: order.Short, Type: order.Market, TimeInForce: order.ImmediateOrCancel, ReduceOnly: true, Amount: 0.5, ClientOrderID: "close-eth",
+					Price: 1382.5, AverageExecutedPrice: 1403.3, RemainingAmount: 0.2, Status: order.New,
+					Date: time.UnixMilli(1797401540100), LastUpdated: time.UnixMilli(1797401540106), OrderID: "USDC-60527814",
+					Trades: []order.TradeHistory{
+						{Price: 1403.4, Amount: 0.1, Fee: 0.049119, TID: "USDC-186341040", Type: order.Market, Side: order.Sell, Timestamp: time.UnixMilli(1797401540101), FeeAsset: "USDC"},
+						{Price: 1403.3, Amount: 0.1, Fee: 0.0491155, TID: "USDC-186341041", Type: order.Market, Side: order.Sell, Timestamp: time.UnixMilli(1797401540102), FeeAsset: "USDC"},
+						{Price: 1403.2, Amount: 0.1, Fee: 0.049112, TID: "USDC-186341042", Type: order.Market, Side: order.Sell, Timestamp: time.UnixMilli(1797401540103), FeeAsset: "USDC"},
+					},
+					Fee: 0.1473465, FeeAsset: currency.USDC,
+				},
+			},
+			{
+				name: "a reduce-only option sell repriced to the band",
+				s:    &order.Submit{Exchange: "Deribit", Pair: btcCall, AssetType: asset.Options, Side: order.Sell, Type: order.Limit, ReduceOnly: true, Amount: 1, Price: 0.01},
+				reply: `{"jsonrpc":"2.0","result":{"trades":[` +
+					`{"instrument_name":"BTC-25DEC26-45000-C","order_id":"12308402","direction":"sell","order_type":"limit","reduce_only":true,"trade_seq":272,"trade_id":"490078500","timestamp":1797403810103,"starbase_timestamp":1797403810103342008,"starbase_order_id":103148386250,"starbase_match_id":258848158291865600,"price":0.038,"amount":0.5,"contracts":0.5,"matching_id":null,"state":"open","liquidity":"T","tick_direction":2,"fee":0.00015,"fee_currency":"BTC","index_price":44318.8,"mark_price":0.0382,"underlying_price":44275.28,"iv":72.23}],"order":` +
+					`{"instrument_name":"BTC-25DEC26-45000-C","order_id":"12308402","label":"","direction":"sell","order_type":"limit","reduce_only":true,"time_in_force":"good_til_cancelled","api":true,"post_only":false,"order_state":"open","creation_timestamp":1797403810100,"last_update_timestamp":1797403810106,"starbase_order_id":103148386250,"starbase_last_update_timestamp":1797403810106097544,"amount":1,"contracts":1,"filled_amount":0.5,"price":0.011,"average_price":0.038}}}`,
+				exp: &order.SubmitResponse{
+					Exchange: "Deribit", Pair: btcCall, AssetType: asset.Options, Side: order.Sell, Type: order.Limit, ReduceOnly: true, Amount: 1,
+					Price: 0.011, AverageExecutedPrice: 0.038, RemainingAmount: 0.5, Status: order.PartiallyFilled,
+					Date: time.UnixMilli(1797403810100), LastUpdated: time.UnixMilli(1797403810106), OrderID: "12308402",
+					Trades: []order.TradeHistory{
+						{Price: 0.038, Amount: 0.5, Fee: 0.00015, TID: "490078500", Type: order.Limit, Side: order.Sell, Timestamp: time.UnixMilli(1797403810103), FeeAsset: "BTC"},
+					},
+					Fee: 0.00015, FeeAsset: currency.BTC,
+				},
+			},
+			{
+				name:  "a resting reduce-only option sell",
+				s:     &order.Submit{Exchange: "Deribit", Pair: btcCall, AssetType: asset.Options, Side: order.Sell, Type: order.Limit, ReduceOnly: true, Amount: 1, Price: 0.04},
+				reply: `{"jsonrpc":"2.0","result":{"trades":[],"order":{"instrument_name":"BTC-25DEC26-45000-C","order_id":"12308405","label":"","direction":"sell","order_type":"limit","reduce_only":true,"time_in_force":"good_til_cancelled","api":true,"post_only":false,"order_state":"open","creation_timestamp":1797403810110,"last_update_timestamp":1797403810111,"amount":1,"contracts":1,"filled_amount":0,"price":0.04,"average_price":0}}}`,
+				exp: &order.SubmitResponse{
+					Exchange: "Deribit", Pair: btcCall, AssetType: asset.Options, Side: order.Sell, Type: order.Limit, ReduceOnly: true, Amount: 1, Price: 0.04, RemainingAmount: 1,
+					Date: time.UnixMilli(1797403810110), LastUpdated: time.UnixMilli(1797403810111), OrderID: "12308405", Status: order.Open, Trades: []order.TradeHistory{},
+				},
+			},
+			{
+				name: "a futures spread partly filled at a negative price",
+				s:    &order.Submit{Exchange: "Deribit", Pair: ethSpread, AssetType: asset.FutureCombo, Side: order.Sell, Type: order.Market, Amount: 1000},
+				reply: `{"jsonrpc":"2.0","result":{"trades":[` +
+					`{"timestamp":1797402970483,"price":-0.8,"direction":"sell","index_price":1392.8,"instrument_name":"ETH-FS-25DEC26_PERP","trade_seq":7825,"amount":500.0,"mark_price":-1.04,"tick_direction":2,"starbase_match_id":258844636670341120,"trade_id":"ETH-324975157","contracts":500.0,"starbase_timestamp":1797402970483496119,"order_id":"ETH-60211002","matching_id":null,"order_type":"limit","original_order_type":"market","state":"open","liquidity":"T","fee":0.00012572,"fee_currency":"ETH"}],"order":` +
+					`{"instrument_name":"ETH-FS-25DEC26_PERP","order_id":"ETH-60211002","label":"","direction":"sell","order_type":"limit","original_order_type":"market","time_in_force":"good_til_cancelled","api":true,"post_only":false,"order_state":"open","creation_timestamp":1797402970482,"last_update_timestamp":1797402970484,"amount":1000,"contracts":1000,"filled_amount":500,"price":-6.45,"average_price":-0.8}}}`,
+				exp: &order.SubmitResponse{
+					Exchange: "Deribit", Pair: ethSpread, AssetType: asset.FutureCombo, Side: order.Sell, Type: order.Market, Amount: 1000, Price: -6.45,
+					AverageExecutedPrice: -0.8, RemainingAmount: 500, Status: order.PartiallyFilled, OrderID: "ETH-60211002",
+					Date: time.UnixMilli(1797402970482), LastUpdated: time.UnixMilli(1797402970484), Fee: 0.00012572, FeeAsset: currency.ETH,
+					Trades: []order.TradeHistory{{Price: -0.8, Amount: 500, Fee: 0.00012572, TID: "ETH-324975157", Type: order.Market, Side: order.Sell, Timestamp: time.UnixMilli(1797402970483), FeeAsset: "ETH"}},
+				},
+			},
+			{
+				name: "a futures spread partly filled at zero",
+				s:    &order.Submit{Exchange: "Deribit", Pair: ethSpread, AssetType: asset.FutureCombo, Side: order.Sell, Type: order.Market, Amount: 1000},
+				reply: `{"jsonrpc":"2.0","result":{"trades":[` +
+					`{"timestamp":1797333402565,"price":0.0,"direction":"sell","index_price":1385.54,"instrument_name":"ETH-FS-25DEC26_PERP","trade_seq":7746,"amount":493.0,"mark_price":-0.62,"tick_direction":1,"starbase_match_id":258552847673602048,"trade_id":"ETH-324897070","contracts":493.0,"starbase_timestamp":1797333402565317633,"order_id":"ETH-60211001","matching_id":null,"order_type":"limit","original_order_type":"market","state":"open","liquidity":"T","fee":0.0001246,"fee_currency":"ETH"}],"order":` +
+					`{"instrument_name":"ETH-FS-25DEC26_PERP","order_id":"ETH-60211001","label":"","direction":"sell","order_type":"limit","original_order_type":"market","time_in_force":"good_til_cancelled","api":true,"post_only":false,"order_state":"open","creation_timestamp":1797333402564,"last_update_timestamp":1797333402566,"amount":1000,"contracts":1000,"filled_amount":493,"price":-6.45,"average_price":0}}}`,
+				exp: &order.SubmitResponse{
+					Exchange: "Deribit", Pair: ethSpread, AssetType: asset.FutureCombo, Side: order.Sell, Type: order.Market, Amount: 1000, Price: -6.45,
+					AverageExecutedPrice: 0, RemainingAmount: 507, Status: order.PartiallyFilled, OrderID: "ETH-60211001",
+					Date: time.UnixMilli(1797333402564), LastUpdated: time.UnixMilli(1797333402566), Fee: 0.0001246, FeeAsset: currency.ETH,
+					Trades: []order.TradeHistory{{Price: 0, Amount: 493, Fee: 0.0001246, TID: "ETH-324897070", Type: order.Market, Side: order.Sell, Timestamp: time.UnixMilli(1797333402565), FeeAsset: "ETH"}},
+				},
+			},
+			{
+				name: "a spot buy with a fee currency on a zero fee",
+				s:    &order.Submit{Exchange: "Deribit", Pair: ethSpot, AssetType: asset.Spot, Side: order.Buy, Type: order.Limit, Amount: 1, Price: 1405, Leverage: 1, MarginType: margin.NoMargin, ClientID: "account"},
+				reply: `{"jsonrpc":"2.0","result":{"trades":[` +
+					`{"instrument_name":"ETH_USDT","order_id":"ETH_USDT-6201","direction":"buy","order_type":"limit","trade_seq":180,"trade_id":"ETH_USDT-307","timestamp":1797403810203,"price":1403,"amount":1,"matching_id":null,"state":"filled","liquidity":"T","tick_direction":0,"fee":0,"fee_currency":"USDT","index_price":1391.78,"mark_price":1391.78}],"order":` +
+					`{"instrument_name":"ETH_USDT","order_id":"ETH_USDT-6201","label":"","direction":"buy","order_type":"limit","time_in_force":"good_til_cancelled","api":true,"post_only":false,"order_state":"filled","creation_timestamp":1797403810200,"last_update_timestamp":1797403810206,"amount":1,"filled_amount":1,"price":1405,"average_price":1403}}}`,
+				exp: &order.SubmitResponse{
+					Exchange: "Deribit", Pair: ethSpot, AssetType: asset.Spot, Side: order.Buy, Type: order.Limit, Amount: 1, Price: 1405, Leverage: 1, MarginType: margin.NoMargin, ClientID: "account",
+					AverageExecutedPrice: 1403, Status: order.New,
+					Date: time.UnixMilli(1797403810200), LastUpdated: time.UnixMilli(1797403810206), OrderID: "ETH_USDT-6201",
+					Trades: []order.TradeHistory{
+						{Price: 1403, Amount: 1, TID: "ETH_USDT-307", Type: order.Limit, Side: order.Buy, Timestamp: time.UnixMilli(1797403810203), FeeAsset: "USDT"},
+					},
+					Fee: 0, FeeAsset: currency.USDT,
+				},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				ex := newWrapperServerExchange(t, func(string, json.RawMessage) string { return tc.reply })
+				resp, err := ex.SubmitOrder(t.Context(), tc.s)
+				require.NoErrorf(t, err, "SubmitOrder must not error for %s", tc.name)
+				exp := *tc.exp
+				exp.Trades = slices.Clone(tc.exp.Trades)
+				for i := range exp.Trades {
+					exp.Trades[i].Exchange = ex.Name
+				}
+				assert.Equalf(t, &exp, resp, "SubmitOrder should return the response to %s", tc.name)
+				if tc.s.ReduceOnly {
+					t.Run("order larger than the position", func(t *testing.T) {
+						t.Parallel()
+						larger := *tc.s
+						larger.Amount *= 2
+						reduced, err := ex.SubmitOrder(t.Context(), &larger)
+						require.NoError(t, err, "SubmitOrder must accept a reduce-only order capped at the position")
+						assert.Equal(t, tc.exp.RemainingAmount, reduced.RemainingAmount, "the unfilled amount should use the size accepted by Deribit")
+					})
+				}
+			})
+		}
+	})
 
 	t.Run("status of the placed order", func(t *testing.T) {
 		t.Parallel()
@@ -2435,8 +2686,12 @@ func TestSubmitOrder(t *testing.T) {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
 				filled := strconv.FormatFloat(tc.filled, 'f', -1, 64)
+				var average float64
+				if tc.filled > 0 {
+					average = 30050
+				}
 				ex := newWrapperServerExchange(t, func(string, json.RawMessage) string {
-					return `{"jsonrpc":"2.0","result":{"order":{"order_id":"1","order_state":"` + tc.state + `","order_type":"` + tc.wireType + `","time_in_force":"good_til_cancelled","instrument_name":"` + tc.instrument + `","direction":"` + tc.side.Lower() + `","amount":21,"filled_amount":` + filled + `,"price":30100},"trades":[]}}`
+					return `{"jsonrpc":"2.0","result":{"order":{"order_id":"1","order_state":"` + tc.state + `","order_type":"` + tc.wireType + `","time_in_force":"good_til_cancelled","instrument_name":"` + tc.instrument + `","direction":"` + tc.side.Lower() + `","amount":21,"filled_amount":` + filled + `,"average_price":` + strconv.FormatFloat(average, 'f', -1, 64) + `,"price":30100},"trades":[]}}`
 				})
 				pair, err := currency.NewPairFromString(tc.instrument)
 				require.NoErrorf(t, err, "NewPairFromString must not error for %s", tc.instrument)
@@ -2447,6 +2702,9 @@ func TestSubmitOrder(t *testing.T) {
 				resp, err := ex.SubmitOrder(t.Context(), s)
 				require.NoErrorf(t, err, "SubmitOrder must not error for a %s", tc.name)
 				assert.Equalf(t, tc.exp, resp.Status, "SubmitOrder should report the placement status of a %s", tc.name)
+				assert.Equalf(t, 21-tc.filled, resp.RemainingAmount, "SubmitOrder should report the unfilled amount of a %s", tc.name)
+				assert.Equalf(t, average, resp.AverageExecutedPrice, "SubmitOrder should report the average price of a %s", tc.name)
+				assert.Equalf(t, currency.EMPTYCODE, resp.FeeAsset, "SubmitOrder should report no fee currency for a %s without trades", tc.name)
 			})
 		}
 	})
@@ -2544,17 +2802,37 @@ func TestSubmitOrder(t *testing.T) {
 					{name: "archived", state: "archive", filled: "21", exp: order.New},
 				} {
 					t.Run(st.name, func(t *testing.T) {
+						filled, err := strconv.ParseFloat(st.filled, 64)
+						require.NoErrorf(t, err, "filled amount %s must be a number", st.filled)
+						var average float64
+						if filled > 0 {
+							average = 30050
+							if p.side.IsShort() {
+								average = 30150
+							}
+						}
+						requestPrice, price, wirePrice := 30100.0, 30100.0, "30100"
+						if p.orderType == order.StopMarket && st.state == "untriggered" {
+							price, wirePrice = 0, `"market_price"`
+						} else if p.a == asset.Options && p.orderType == order.Limit && p.side == order.Buy && p.tif == order.UnknownTIF && st.exp == order.Open {
+							requestPrice, price, wirePrice = 0.1, 0.08, "0.08"
+						}
 						mu.Lock()
 						placed = nil
-						reply = `{"jsonrpc":"2.0","result":{"order":{"order_id":"1","order_state":"` + st.state + `","order_type":"` + wireTypes[p.orderType] + `","time_in_force":"` + replyTimeInForce + `","post_only":` + strconv.FormatBool(p.tif.Is(order.PostOnly)) + `,"reduce_only":` + strconv.FormatBool(p.reduceOnly) + `,"instrument_name":"` + p.instrument + `","direction":"` + direction + `","amount":21,"filled_amount":` + st.filled + `,"price":30100},"trades":[]}}`
+						reply = `{"jsonrpc":"2.0","result":{"order":{"order_id":"1","order_state":"` + st.state + `","order_type":"` + wireTypes[p.orderType] + `","time_in_force":"` + replyTimeInForce + `","post_only":` + strconv.FormatBool(p.tif.Is(order.PostOnly)) + `,"reduce_only":` + strconv.FormatBool(p.reduceOnly) + `,"instrument_name":"` + p.instrument + `","direction":"` + direction + `","amount":21,"filled_amount":` + st.filled + `,"average_price":` + strconv.FormatFloat(average, 'f', -1, 64) + `,"price":` + wirePrice + `,"label":"` + st.name + `","api":true,"creation_timestamp":1650000000123,"last_update_timestamp":1650000000456},"trades":[]}}`
 						mu.Unlock()
-						s := &order.Submit{Exchange: venueEx.Name, Pair: pair, AssetType: p.a, Side: p.side, Type: p.orderType, TimeInForce: p.tif, ReduceOnly: p.reduceOnly, Amount: 21, Price: 30100, TriggerPrice: 30000, ClientOrderID: st.name}
+						s := &order.Submit{Exchange: venueEx.Name, Pair: pair, AssetType: p.a, Side: p.side, Type: p.orderType, TimeInForce: p.tif, ReduceOnly: p.reduceOnly, Amount: 21, Price: requestPrice, TriggerPrice: 30000, ClientOrderID: st.name}
 						if p.orderType == order.TrailingStop {
 							s.TrackingMode, s.TrackingValue = order.Distance, 10
 						}
 						resp, err := venueEx.SubmitOrder(t.Context(), s)
 						require.NoErrorf(t, err, "SubmitOrder must not error for a %s order %s", name, st.name)
-						assert.Equalf(t, st.exp, resp.Status, "SubmitOrder should report the placement status of a %s order %s", name, st.name)
+						exp := &order.SubmitResponse{
+							Exchange: venueEx.Name, Pair: pair, AssetType: p.a, Side: p.side, Type: p.orderType, TimeInForce: p.tif, ReduceOnly: p.reduceOnly,
+							Amount: 21, Price: price, TriggerPrice: 30000, ClientOrderID: st.name, OrderID: "1", Status: st.exp, RemainingAmount: 21 - filled, AverageExecutedPrice: average,
+							Date: time.UnixMilli(1650000000123), LastUpdated: time.UnixMilli(1650000000456), Trades: []order.TradeHistory{},
+						}
+						assert.Equalf(t, exp, resp, "SubmitOrder should return the response for a %s order %s", name, st.name)
 
 						mu.Lock()
 						sent := placed
@@ -3697,6 +3975,21 @@ func TestGetOrderInfo(t *testing.T) {
 	}
 	btc := wrapperTestPair(t, asset.Futures)
 	filled := order.Detail{OrderID: "146475", Pair: btc, AssetType: asset.Futures, Side: order.Buy, Type: order.Limit, Status: order.Filled, TimeInForce: order.GoodTillCancel, Price: 3886.5, Amount: 40, ExecutedAmount: 40, AverageExecutedPrice: 3659.8, Date: time.UnixMilli(1550661808761), LastUpdated: time.UnixMilli(1550661808761)}
+	mostlyFilled := order.Detail{OrderID: "146475", Pair: btc, AssetType: asset.Futures, Side: order.Buy, Type: order.Limit, Status: order.PartiallyFilled, TimeInForce: order.GoodTillCancel, Price: 3886.5, Amount: 100, ExecutedAmount: 60, RemainingAmount: 40, AverageExecutedPrice: 3659.8, Date: time.UnixMilli(1550661808761), LastUpdated: time.UnixMilli(1550661808761)}
+	partlyFilled := mostlyFilled
+	partlyFilled.ExecutedAmount, partlyFilled.RemainingAmount = 40, 60
+	halfFilled := mostlyFilled
+	halfFilled.ExecutedAmount, halfFilled.RemainingAmount = 50, 50
+	mostlyFilledCancelled := mostlyFilled
+	mostlyFilledCancelled.Status = order.PartiallyFilledCancelled
+	mostlyFilledSell := mostlyFilled
+	mostlyFilledSell.Side = order.Sell
+	mostlyFilledPostOnly := mostlyFilled
+	mostlyFilledPostOnly.TimeInForce = order.GoodTillCancel | order.PostOnly
+	optionPair := currency.NewPairWithDelimiter("BTC", "25DEC26-45000-C", currency.DashDelimiter)
+	mostlyFilledOption := mostlyFilled
+	mostlyFilledOption.Pair, mostlyFilledOption.AssetType, mostlyFilledOption.Price, mostlyFilledOption.AverageExecutedPrice = optionPair, asset.Options, 0.0525, 0.05
+	mostlyFilledOption.Amount, mostlyFilledOption.ExecutedAmount, mostlyFilledOption.RemainingAmount = 0.5, 0.3, 0.2
 	search := OrderHistoryByInstrumentRequest{InstrumentName: "BTC-PERPETUAL", Count: maximumTradingCount, IncludeOld: true, IncludeUnfilled: true, Historical: true}
 	for _, tc := range []struct {
 		name    string
@@ -3714,7 +4007,20 @@ func TestGetOrderInfo(t *testing.T) {
 		errs    []error
 	}{
 		{name: "an order Deribit knows", pair: btc, a: asset.Futures, state: `{"jsonrpc":"2.0","result":{"order_id":"146475","order_state":"filled","order_type":"limit","time_in_force":"good_til_cancelled","instrument_name":"BTC-PERPETUAL","direction":"buy","amount":40,"filled_amount":40,"price":3886.5,"average_price":3659.8,"creation_timestamp":1550661808761,"last_update_timestamp":1550661808761}}`, exp: &filled},
+		{name: "an order with less open than filled", pair: btc, a: asset.Futures, state: `{"jsonrpc":"2.0","result":{"order_id":"146475","order_state":"open","order_type":"limit","time_in_force":"good_til_cancelled","instrument_name":"BTC-PERPETUAL","direction":"buy","amount":100,"filled_amount":60,"price":3886.5,"average_price":3659.8,"creation_timestamp":1550661808761,"last_update_timestamp":1550661808761}}`, exp: &mostlyFilled},
+		{name: "a quote with less open than filled", pair: btc, a: asset.Futures, state: `{"jsonrpc":"2.0","result":{"order_id":"146475","quote":true,"quote_id":"1","quote_set_id":"futures","order_state":"open","order_type":"limit","time_in_force":"good_til_cancelled","instrument_name":"BTC-PERPETUAL","direction":"buy","amount":40,"filled_amount":60,"price":3886.5,"average_price":3659.8,"creation_timestamp":1550661808761,"last_update_timestamp":1550661808761}}`, exp: &mostlyFilled},
+		{name: "a quote under market maker protection with less open than filled", pair: btc, a: asset.Futures, state: `{"jsonrpc":"2.0","result":{"order_id":"146475","quote":true,"quote_id":"1","quote_set_id":"futures","mmp":true,"order_state":"open","order_type":"limit","time_in_force":"good_til_cancelled","instrument_name":"BTC-PERPETUAL","direction":"buy","amount":40,"contracts":4,"filled_amount":60,"price":3886.5,"average_price":3659.8,"creation_timestamp":1550661808761,"last_update_timestamp":1550661808761}}`, exp: &mostlyFilled},
+		{name: "a sell quote with less open than filled", pair: btc, a: asset.Futures, state: `{"jsonrpc":"2.0","result":{"order_id":"146475","quote":true,"quote_id":"1","quote_set_id":"futures","order_state":"open","order_type":"limit","time_in_force":"good_til_cancelled","instrument_name":"BTC-PERPETUAL","direction":"sell","amount":40,"filled_amount":60,"price":3886.5,"average_price":3659.8,"creation_timestamp":1550661808761,"last_update_timestamp":1550661808761}}`, exp: &mostlyFilledSell},
+		{name: "a quote looked up without a pair", pair: currency.EMPTYPAIR, a: asset.Futures, state: `{"jsonrpc":"2.0","result":{"order_id":"146475","quote":true,"quote_id":"1","quote_set_id":"futures","order_state":"open","order_type":"limit","time_in_force":"good_til_cancelled","instrument_name":"BTC-PERPETUAL","direction":"buy","amount":40,"filled_amount":60,"price":3886.5,"average_price":3659.8,"creation_timestamp":1550661808761,"last_update_timestamp":1550661808761}}`, exp: &mostlyFilled},
+		{name: "a quote with more open than filled", pair: btc, a: asset.Futures, state: `{"jsonrpc":"2.0","result":{"order_id":"146475","quote":true,"quote_id":"1","quote_set_id":"futures","order_state":"open","order_type":"limit","time_in_force":"good_til_cancelled","instrument_name":"BTC-PERPETUAL","direction":"buy","amount":60,"filled_amount":40,"price":3886.5,"average_price":3659.8,"creation_timestamp":1550661808761,"last_update_timestamp":1550661808761}}`, exp: &partlyFilled},
+		{name: "a filled quote without a quote ID or quote set ID", pair: btc, a: asset.Futures, state: `{"jsonrpc":"2.0","result":{"order_id":"146475","quote":true,"order_state":"filled","order_type":"limit","time_in_force":"good_til_cancelled","instrument_name":"BTC-PERPETUAL","direction":"buy","amount":0,"filled_amount":40,"price":3886.5,"average_price":3659.8,"creation_timestamp":1550661808761,"last_update_timestamp":1550661808761}}`, exp: &filled},
+		{name: "a quote with as much open as filled", pair: btc, a: asset.Futures, state: `{"jsonrpc":"2.0","result":{"order_id":"146475","quote":true,"quote_id":"1","quote_set_id":"futures","order_state":"open","order_type":"limit","time_in_force":"good_til_cancelled","instrument_name":"BTC-PERPETUAL","direction":"buy","amount":50,"filled_amount":50,"price":3886.5,"average_price":3659.8,"creation_timestamp":1550661808761,"last_update_timestamp":1550661808761}}`, exp: &halfFilled},
+		{name: "a quote cancelled with less open than filled", pair: btc, a: asset.Futures, state: `{"jsonrpc":"2.0","result":{"order_id":"146475","quote":true,"quote_id":"1","quote_set_id":"futures","order_state":"cancelled","order_type":"limit","time_in_force":"good_til_cancelled","instrument_name":"BTC-PERPETUAL","direction":"buy","amount":40,"filled_amount":60,"price":3886.5,"average_price":3659.8,"creation_timestamp":1550661808761,"last_update_timestamp":1550661808761}}`, exp: &mostlyFilledCancelled},
+		{name: "an option quote with less open than filled", pair: optionPair, a: asset.Options, state: `{"jsonrpc":"2.0","result":{"order_id":"146475","quote":true,"quote_id":"1","quote_set_id":"options","order_state":"open","order_type":"limit","time_in_force":"good_til_cancelled","instrument_name":"BTC-25DEC26-45000-C","direction":"buy","amount":0.2,"filled_amount":0.3,"price":0.0525,"average_price":0.05,"creation_timestamp":1550661808761,"last_update_timestamp":1550661808761}}`, exp: &mostlyFilledOption},
+		{name: "an order under market maker protection with less open than filled", pair: btc, a: asset.Futures, state: `{"jsonrpc":"2.0","result":{"order_id":"146475","mmp":true,"order_state":"open","order_type":"limit","time_in_force":"good_til_cancelled","instrument_name":"BTC-PERPETUAL","direction":"buy","amount":100,"filled_amount":60,"price":3886.5,"average_price":3659.8,"creation_timestamp":1550661808761,"last_update_timestamp":1550661808761}}`, exp: &mostlyFilled},
+		{name: "a post-only order with less open than filled", pair: btc, a: asset.Futures, state: `{"jsonrpc":"2.0","result":{"order_id":"146475","post_only":true,"order_state":"open","order_type":"limit","time_in_force":"good_til_cancelled","instrument_name":"BTC-PERPETUAL","direction":"buy","amount":100,"filled_amount":60,"price":3886.5,"average_price":3659.8,"creation_timestamp":1550661808761,"last_update_timestamp":1550661808761}}`, exp: &mostlyFilledPostOnly},
 		{name: "a historical order", pair: btc, a: asset.Futures, state: orderNotFound, history: historicalOrders("limit"), searches: []OrderHistoryByInstrumentRequest{search}, exp: &filled},
+		{name: "a historical quote", pair: btc, a: asset.Futures, state: orderNotFound, history: `{"jsonrpc":"2.0","result":[{"order_id":"146475","quote":true,"quote_id":"1","quote_set_id":"futures","order_state":"filled","order_type":"limit","time_in_force":"good_til_cancelled","instrument_name":"BTC-PERPETUAL","direction":"buy","amount":40,"filled_amount":40,"price":3886.5,"average_price":3659.8,"creation_timestamp":1550661808761,"last_update_timestamp":1550661808761}]}`, searches: []OrderHistoryByInstrumentRequest{search}, exp: &filled},
 		{name: "a historical order that cannot be converted", pair: btc, a: asset.Futures, state: orderNotFound, history: historicalOrders("iceberg"), searches: []OrderHistoryByInstrumentRequest{search}, errs: []error{errUnsupportedOrderType}},
 		{name: "an order missing from the historical orders", pair: btc, a: asset.Futures, state: orderNotFound, history: `{"jsonrpc":"2.0","result":[]}`, searches: []OrderHistoryByInstrumentRequest{search}, errText: "authenticated request failed: code 10004: order_not_found"},
 		{name: "an order whose historical orders fail", pair: btc, a: asset.Futures, state: orderNotFound, history: unavailable, searches: []OrderHistoryByInstrumentRequest{search}, code: errorCodeOrderNotFound, errs: []error{request.ErrBadStatus}},
@@ -3775,6 +4081,29 @@ func TestGetOrderInfo(t *testing.T) {
 			searchesMtx.Lock()
 			assert.Equalf(t, tc.searches, searches, "GetOrderInfo should request the expected historical orders for %s", tc.name)
 			searchesMtx.Unlock()
+		})
+	}
+
+	for _, tc := range []struct {
+		name  string
+		state string
+	}{
+		{name: "a quote over the websocket", state: `{"result":{"order_id":"146475","quote":true,"quote_id":"1","quote_set_id":"futures","order_state":"open","order_type":"limit","time_in_force":"good_til_cancelled","instrument_name":"BTC-PERPETUAL","direction":"buy","amount":40,"filled_amount":60,"price":3886.5,"average_price":3659.8,"creation_timestamp":1550661808761,"last_update_timestamp":1550661808761}}`},
+		{name: "an order with less open than filled over the websocket", state: `{"result":{"order_id":"146475","order_state":"open","order_type":"limit","time_in_force":"good_til_cancelled","instrument_name":"BTC-PERPETUAL","direction":"buy","amount":100,"filled_amount":60,"price":3886.5,"average_price":3659.8,"creation_timestamp":1550661808761,"last_update_timestamp":1550661808761}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if !mockTests {
+				t.Skip("the mock websocket answers with the order state in mock mode")
+			}
+			ex, venue := newWebsocketTestExchange(t)
+			venue.answerNext("private/get_order_state", tc.state)
+			detail, err := ex.GetOrderInfo(t.Context(), "146475", btc, asset.Futures)
+			require.NoErrorf(t, err, "GetOrderInfo must not error for %s", tc.name)
+			exp := mostlyFilled
+			exp.Exchange = ex.Name
+			assert.Equalf(t, &exp, detail, "GetOrderInfo should return %s", tc.name)
+			assert.Lenf(t, venue.received("private/get_order_state"), 1, "GetOrderInfo should request the order state for %s", tc.name)
 		})
 	}
 
@@ -4036,6 +4365,20 @@ func TestGetActiveOrders(t *testing.T) {
 		assert.Equal(t, map[string]order.Status{"open": order.Open, "bumped": order.PartiallyFilled}, statuses, "GetActiveOrders should return a speed bumped order as an open one")
 	})
 
+	t.Run("partly filled quote", func(t *testing.T) {
+		t.Parallel()
+		ex := newResponseServerExchange(t, `{"jsonrpc":"2.0","result":[{"instrument_name":"BTC-PERPETUAL","order_id":"146475","quote":true,"quote_id":"1","quote_set_id":"futures","order_type":"limit","order_state":"open","direction":"buy","time_in_force":"good_til_cancelled","price":3886.5,"average_price":3659.8,"amount":100,"filled_amount":60,"creation_timestamp":1550661808761,"last_update_timestamp":1550661808761}]}`)
+		exp := order.FilteredOrders{{Exchange: ex.Name, OrderID: "146475", Pair: wrapperTestPair(t, asset.Futures), AssetType: asset.Futures, Side: order.Buy, Type: order.Limit, Status: order.PartiallyFilled, TimeInForce: order.GoodTillCancel, Price: 3886.5, Amount: 100, ExecutedAmount: 60, RemainingAmount: 40, AverageExecutedPrice: 3659.8, Date: time.UnixMilli(1550661808761), LastUpdated: time.UnixMilli(1550661808761)}}
+		for name, pairs := range map[string]currency.Pairs{"every pair": nil, "the quote's pair": {wrapperTestPair(t, asset.Futures)}} {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				orders, err := ex.GetActiveOrders(t.Context(), &order.MultiOrderRequest{AssetType: asset.Futures, Side: order.AnySide, Type: order.AnyType, Pairs: pairs})
+				require.NoError(t, err, "GetActiveOrders must not error for a listing holding a quote")
+				assert.Equal(t, exp, orders, "GetActiveOrders should return a quote's amount as the open orders listing gives it")
+			})
+		}
+	})
+
 	if !mockTests {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 		placed, err := e.SubmitOrder(t.Context(), newLiveWrapperOrder(t))
@@ -4131,6 +4474,21 @@ func TestGetOrderHistory(t *testing.T) {
 			assert.ErrorAsf(t, err, &apiErr, "GetOrderHistory should return the failure of the request for historical %t orders", historical)
 		})
 	}
+
+	t.Run("filled quote", func(t *testing.T) {
+		t.Parallel()
+		quoted := newWrapperServerExchange(t, func(_ string, params json.RawMessage) string {
+			var req OrderHistoryByInstrumentRequest
+			if assert.NoError(t, json.Unmarshal(params, &req), "Decoding the order history request should not error") && req.Historical {
+				return `{"jsonrpc":"2.0","result":[]}`
+			}
+			return `{"jsonrpc":"2.0","result":[{"order_id":"146475","quote":true,"quote_id":"1","quote_set_id":"futures","order_state":"filled","order_type":"limit","time_in_force":"good_til_cancelled","instrument_name":"BTC-PERPETUAL","direction":"buy","amount":40,"filled_amount":40,"price":3886.5,"average_price":3659.8,"creation_timestamp":1550661808761,"last_update_timestamp":1550661808761}]}`
+		})
+		orders, err := quoted.GetOrderHistory(t.Context(), &order.MultiOrderRequest{AssetType: asset.Futures, Side: order.AnySide, Type: order.AnyType, Pairs: currency.Pairs{wrapperTestPair(t, asset.Futures)}})
+		require.NoError(t, err, "GetOrderHistory must not error for a filled quote")
+		exp := order.FilteredOrders{{Exchange: quoted.Name, OrderID: "146475", Pair: wrapperTestPair(t, asset.Futures), AssetType: asset.Futures, Side: order.Buy, Type: order.Limit, Status: order.Filled, TimeInForce: order.GoodTillCancel, Price: 3886.5, Amount: 40, ExecutedAmount: 40, AverageExecutedPrice: 3659.8, Date: time.UnixMilli(1550661808761), LastUpdated: time.UnixMilli(1550661808761)}}
+		assert.Equal(t, exp, orders, "GetOrderHistory should return a quote's amount as the order history gives it")
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	pair := wrapperTestPair(t, asset.Futures)

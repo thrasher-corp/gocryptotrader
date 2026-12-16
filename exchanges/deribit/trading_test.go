@@ -97,6 +97,9 @@ func mockMarketMakerProtectionGroupRequest() *MarketMakerProtectionGroupRequest 
 	return &MarketMakerProtectionGroupRequest{IndexName: "btc_usd", MarketMakerProtectionGroup: "MassQuoteBot7"}
 }
 
+// testPartlyFilledQuote is a resting quote with part of it filled
+const testPartlyFilledQuote = `{"order_id":"146475","quote":true,"quote_id":"1","quote_set_id":"futures","mmp":true,"order_state":"open","order_type":"limit","time_in_force":"good_til_cancelled","instrument_name":"BTC-PERPETUAL","direction":"buy","amount":100,"filled_amount":60,"price":3886.5,"average_price":3659.8,"label":"","post_only":false,"api":true,"creation_timestamp":1550661808761,"last_update_timestamp":1550661808761}`
+
 func mockOpenOrdersByCurrencyRequest() *OpenOrdersByCurrencyRequest {
 	return &OpenOrdersByCurrencyRequest{Currency: currency.BTC}
 }
@@ -1548,6 +1551,15 @@ func TestGetOpenOrdersByCurrency(t *testing.T) {
 		assert.Equal(t, testOpenOrders(), result, "GetOpenOrdersByCurrency should decode every field")
 	})
 
+	t.Run("a partly filled quote", func(t *testing.T) {
+		t.Parallel()
+		var exp OrderResponse
+		require.NoError(t, json.Unmarshal([]byte(testPartlyFilledQuote), &exp), "Unmarshal must not error")
+		result, err := newResponseServerExchange(t, `{"jsonrpc":"2.0","result":[`+testPartlyFilledQuote+`]}`).GetOpenOrdersByCurrency(t.Context(), mockOpenOrdersByCurrencyRequest())
+		require.NoError(t, err, "GetOpenOrdersByCurrency must not error for a partly filled quote")
+		assert.Equal(t, []OrderResponse{exp}, result, "GetOpenOrdersByCurrency should return a quote's amount as Deribit gives it")
+	})
+
 	_, err = newUnavailableServerExchange(t).GetOpenOrdersByCurrency(t.Context(), mockOpenOrdersByCurrencyRequest())
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetOpenOrdersByCurrency should return the request failure")
 }
@@ -1660,6 +1672,15 @@ func TestGetOrderHistoryByCurrency(t *testing.T) {
 			return
 		}
 		assert.Equal(t, testOrderHistoryResponse(), result, "GetOrderHistoryByCurrency should decode every field")
+	})
+
+	t.Run("a partly filled quote", func(t *testing.T) {
+		t.Parallel()
+		var exp OrderResponse
+		require.NoError(t, json.Unmarshal([]byte(testPartlyFilledQuote), &exp), "Unmarshal must not error")
+		result, err := newResponseServerExchange(t, `{"jsonrpc":"2.0","result":[`+testPartlyFilledQuote+`]}`).GetOrderHistoryByCurrency(t.Context(), mockOrderHistoryByCurrencyRequest())
+		require.NoError(t, err, "GetOrderHistoryByCurrency must not error for a partly filled quote")
+		assert.Equal(t, &OrderHistoryResponse{Orders: []OrderResponse{exp}}, result, "GetOrderHistoryByCurrency should return a quote's amount as Deribit gives it")
 	})
 
 	_, err = newResponseServerExchange(t, `{"jsonrpc":"2.0","result":null}`).GetOrderHistoryByCurrency(t.Context(), mockOrderHistoryByCurrencyRequest())
@@ -1778,6 +1799,14 @@ func TestGetOrderState(t *testing.T) {
 			return
 		}
 		assert.Equal(t, testOrderState(""), result, "GetOrderState should decode every field")
+	})
+
+	t.Run("a quote's remaining amount", func(t *testing.T) {
+		t.Parallel()
+		quote, err := newResponseServerExchange(t, `{"jsonrpc":"2.0","result":{"order_id":"146475","quote":true,"quote_id":"1","quote_set_id":"futures","order_state":"open","order_type":"limit","instrument_name":"BTC-PERPETUAL","direction":"buy","amount":40,"filled_amount":60,"price":3886.5}}`).GetOrderState(t.Context(), "146475")
+		require.NoError(t, err, "GetOrderState must not error for a quote")
+		assert.Equal(t, 40.0, quote.Amount, "GetOrderState should return the amount Deribit reports still open for a quote")
+		assert.Equal(t, 60.0, quote.FilledAmount, "GetOrderState should return a quote's filled amount")
 	})
 
 	_, err = newResponseServerExchange(t, `{"jsonrpc":"2.0","result":null}`).GetOrderState(t.Context(), mockOrderStateID)

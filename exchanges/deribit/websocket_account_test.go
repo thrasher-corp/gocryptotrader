@@ -52,6 +52,38 @@ func TestWebsocketHandleOrders(t *testing.T) {
 	assertNothingRelayed(t, ex)
 	assert.ErrorIs(t, ex.wsHandleOrders(t.Context(), "user.orders.BTC-PERPETUAL.raw", notification("user.orders.BTC-PERPETUAL.raw", `[]`)), errMalformedNotification, "wsHandleOrders should reject a raw channel's list")
 	assert.ErrorIs(t, ex.wsHandleOrders(t.Context(), "user.orders.future.BTC.100ms", notification("user.orders.future.BTC.100ms", `{}`)), errMalformedNotification, "wsHandleOrders should reject an interval channel's single order")
+
+	t.Run("a partly filled quote", func(t *testing.T) {
+		t.Parallel()
+		quoteEx := newTestExchange(t)
+		exp := []order.Detail{testPartlyFilledQuoteDetail(quoteEx.Name)}
+		require.NoError(t, quoteEx.wsHandleOrders(t.Context(), "user.orders.BTC-PERPETUAL.raw", notification("user.orders.BTC-PERPETUAL.raw", testPartlyFilledQuote)), "wsHandleOrders must not error for a raw channel's quote")
+		assert.Equal(t, exp, relayed(t, quoteEx), "wsHandleOrders should relay a raw channel's quote with the amount Deribit gives it")
+		require.NoError(t, quoteEx.wsHandleOrders(t.Context(), "user.orders.future.BTC.100ms", notification("user.orders.future.BTC.100ms", "["+testPartlyFilledQuote+"]")), "wsHandleOrders must not error for an interval channel's quote")
+		assert.Equal(t, exp, relayed(t, quoteEx), "wsHandleOrders should relay an interval channel's quote with the amount Deribit gives it")
+		assertNothingRelayed(t, quoteEx)
+	})
+}
+
+// testPartlyFilledQuoteDetail returns testPartlyFilledQuote as an order's details
+func testPartlyFilledQuoteDetail(exchangeName string) order.Detail {
+	return order.Detail{
+		Exchange:             exchangeName,
+		OrderID:              "146475",
+		Pair:                 currency.NewPairWithDelimiter("BTC", "PERPETUAL", currency.DashDelimiter),
+		AssetType:            asset.Futures,
+		Side:                 order.Buy,
+		Type:                 order.Limit,
+		Status:               order.PartiallyFilled,
+		TimeInForce:          order.GoodTillCancel,
+		Price:                3886.5,
+		Amount:               100,
+		ExecutedAmount:       60,
+		RemainingAmount:      40,
+		AverageExecutedPrice: 3659.8,
+		Date:                 time.UnixMilli(1550661808761),
+		LastUpdated:          time.UnixMilli(1550661808761),
+	}
 }
 
 func TestRelayOrders(t *testing.T) {
@@ -65,6 +97,8 @@ func TestRelayOrders(t *testing.T) {
 	option := placed
 	option.OrderID, option.InstrumentName, option.Direction, option.Price, option.Amount = "4", "BTC-25DEC26-104000-C", DirectionSell, OrderPrice{Value: 0.0525}, 20
 	unconvertible := OrderResponse{OrderID: "6", InstrumentName: "BTC", Direction: DirectionBuy}
+	quote := placed
+	quote.OrderID, quote.Quote, quote.QuoteID, quote.QuoteSetID, quote.OriginalOrderType, quote.FilledAmount, quote.AveragePrice = "8", true, "1", "futures", "", 60, 10502.52
 	for _, tc := range []struct {
 		name    string
 		orders  []OrderResponse
@@ -72,6 +106,7 @@ func TestRelayOrders(t *testing.T) {
 		err     error
 	}{
 		{name: "an order converted", orders: []OrderResponse{placed}, relayed: []OrderResponse{placed}},
+		{name: "a partly filled quote converted", orders: []OrderResponse{quote}, relayed: []OrderResponse{quote}},
 		{name: "two orders converted", orders: []OrderResponse{placed, second}, relayed: []OrderResponse{placed, second}},
 		{name: "three orders of two assets converted", orders: []OrderResponse{placed, option, second}, relayed: []OrderResponse{placed, option, second}},
 		{name: "an order it cannot convert", orders: []OrderResponse{unconvertible, placed}, relayed: []OrderResponse{placed}, err: errUnsupportedInstrumentFormat},
@@ -183,6 +218,8 @@ func TestWebsocketHandleUserChanges(t *testing.T) {
 		expChanges bool
 		// added counts the orders and trades the notification adds after the documented ones
 		added int
+		// quote is set when the notification's only order is testPartlyFilledQuote
+		quote bool
 	}{
 		{name: "fills feed on", data: testWebsocketUserChanges, fillsFeed: true, expOrders: true, expFills: true, expChanges: true},
 		{name: "fills feed off", data: testWebsocketUserChanges, expOrders: true, expChanges: true},
@@ -207,6 +244,7 @@ func TestWebsocketHandleUserChanges(t *testing.T) {
 		{name: "two orders and two trades", data: testWebsocketUserChangesTwice, fillsFeed: true, expOrders: true, expFills: true, expChanges: true, added: 1},
 		{name: "three orders and three trades of two assets", data: testWebsocketUserChangesWithOption, fillsFeed: true, expOrders: true, expFills: true, expChanges: true, added: 2},
 		{name: "no orders or trades", data: `{"instrument_name":"BTC-PERPETUAL","orders":[],"trades":[],"positions":[]}`, fillsFeed: true, expChanges: true},
+		{name: "a partly filled quote", data: `{"instrument_name":"BTC-PERPETUAL","orders":[` + testPartlyFilledQuote + `],"trades":[],"positions":[]}`, quote: true, expChanges: true},
 		{name: "malformed", data: `[]`, fillsFeed: true, err: errMalformedNotification},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -219,6 +257,9 @@ func TestWebsocketHandleUserChanges(t *testing.T) {
 			if tc.expOrders {
 				exp := append(testUserChangesOrders(ex.Name), testUserChangesAddedOrders(ex.Name)[:tc.added]...)
 				assert.Equal(t, exp, relayed(t, ex), "wsHandleUserChanges should first relay the orders it converts, in order")
+			}
+			if tc.quote {
+				assert.Equal(t, []order.Detail{testPartlyFilledQuoteDetail(ex.Name)}, relayed(t, ex), "wsHandleUserChanges should first relay a quote with the amount Deribit gives it")
 			}
 			if tc.expFills {
 				exp := append(testUserChangesFills(ex.Name), testUserChangesAddedFills(ex.Name)[:tc.added]...)

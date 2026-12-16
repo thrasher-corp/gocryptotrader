@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency"
+	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 )
 
@@ -742,6 +743,19 @@ func TestWebsocketAPIGetOrderState(t *testing.T) {
 		assert.Equal(t, testOrderState(""), result, "WebsocketAPI.GetOrderState should decode every field")
 	})
 
+	t.Run("a quote's remaining amount", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests {
+			t.Skip("the mock websocket answers with the quote's order state in mock mode")
+		}
+		ex, venue := newWebsocketTestExchange(t)
+		venue.answerNext("private/get_order_state", `{"result":{"order_id":"146475","quote":true,"quote_id":"1","quote_set_id":"futures","order_state":"open","order_type":"limit","time_in_force":"good_til_cancelled","instrument_name":"BTC-PERPETUAL","direction":"buy","amount":40,"filled_amount":60,"price":3886.5,"average_price":3659.8,"label":"","post_only":false,"api":true,"creation_timestamp":1550661808761,"last_update_timestamp":1550661808761}}`)
+		quote, err := ex.WebsocketAPI().GetOrderState(t.Context(), "146475")
+		require.NoError(t, err, "WebsocketAPI.GetOrderState must not error for a quote")
+		assert.Equal(t, 40.0, quote.Amount, "WebsocketAPI.GetOrderState should return the amount Deribit reports still open for a quote")
+		assert.Equal(t, 60.0, quote.FilledAmount, "WebsocketAPI.GetOrderState should return a quote's filled amount")
+	})
+
 	_, err := newTestExchange(t).WebsocketAPI().GetOrderState(t.Context(), mockOrderStateID)
 	assert.ErrorIs(t, err, errWebsocketNotAuthenticated, "WebsocketAPI.GetOrderState should error without an authenticated connection")
 }
@@ -1057,6 +1071,21 @@ func TestWebsocketAPIMassQuote(t *testing.T) {
 		result, err := ex.WebsocketAPI().MassQuote(t.Context(), mockMassQuoteRequest())
 		require.NoError(t, err, "WebsocketAPI.MassQuote must not error")
 		assert.Equal(t, testMassQuoteResponse(), result, "WebsocketAPI.MassQuote should decode every field")
+	})
+
+	t.Run("a partly filled quote", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests {
+			t.Skip("the mock websocket answers with the partly filled quote in mock mode")
+		}
+		reply := `{"orders":[` + testPartlyFilledQuote + `],"trades":[]}`
+		var exp *MassQuoteResponse
+		require.NoError(t, json.Unmarshal([]byte(reply), &exp), "Unmarshal must not error")
+		ex, venue := newWebsocketTestExchange(t)
+		venue.answerNext("private/mass_quote", `{"result":`+reply+`}`)
+		result, err := ex.WebsocketAPI().MassQuote(t.Context(), mockMassQuoteRequest())
+		require.NoError(t, err, "WebsocketAPI.MassQuote must not error for a partly filled quote")
+		assert.Equal(t, exp, result, "WebsocketAPI.MassQuote should return a quote's amount as Deribit gives it")
 	})
 
 	_, err = newTestExchange(t).WebsocketAPI().MassQuote(t.Context(), mockMassQuoteRequest())

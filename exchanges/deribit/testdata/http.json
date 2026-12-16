@@ -3285,18 +3285,8 @@
      "data": {
       "jsonrpc": "2.0",
       "result": {
-       "count": 1,
-       "data": [
-        {
-         "address": "2N35qDKDY22zmJq9eSyiAerMD4enJ1xx6ax",
-         "amount": 5,
-         "currency": "BTC",
-         "received_timestamp": 1549295017670,
-         "state": "completed",
-         "transaction_id": "230669110fdaf0a0dbcdc079b6b8b43d5af29cc73683835b9bc6b3406c065fda",
-         "updated_timestamp": 1549295130159
-        }
-       ]
+       "count": 0,
+       "data": []
       }
      },
      "headers": {
@@ -3311,18 +3301,8 @@
      "data": {
       "jsonrpc": "2.0",
       "result": {
-       "count": 1,
-       "data": [
-        {
-         "address": "2N35qDKDY22zmJq9eSyiAerMD4enJ1xx6ax",
-         "amount": 5,
-         "currency": "BTC",
-         "received_timestamp": 1549295017670,
-         "state": "completed",
-         "transaction_id": "230669110fdaf0a0dbcdc079b6b8b43d5af29cc73683835b9bc6b3406c065fda",
-         "updated_timestamp": 1549295130159
-        }
-       ]
+       "count": 0,
+       "data": []
       }
      },
      "headers": {
@@ -5220,17 +5200,16 @@
        "count": 1,
        "data": [
         {
-         "address": "2NBqqD5GRJ8wHy1PYyCXTe9ke5226FhavBz",
+         "address": "0x742d35Cc6634C0532925a3b844Bc454e4438f44e",
          "amount": 0.5,
-         "confirmed_timestamp": null,
-         "created_timestamp": 1550571443070,
-         "currency": "BTC",
-         "fee": 0.0001,
-         "id": 1,
-         "priority": 0.15,
-         "state": "unconfirmed",
-         "transaction_id": null,
-         "updated_timestamp": 1550571443070
+         "created_timestamp": 1719993033041,
+         "currency": "ETH",
+         "id": "01912f4e-8b6a-7c1d-9e2f-3a4b5c6d7e8f",
+         "network": "networks/ethereum-mainnet",
+         "network_display_name": "Ethereum",
+         "note": "",
+         "state": "prepared",
+         "updated_timestamp": 1719993033041
         }
        ]
       }
@@ -5247,22 +5226,8 @@
      "data": {
       "jsonrpc": "2.0",
       "result": {
-       "count": 1,
-       "data": [
-        {
-         "address": "2NBqqD5GRJ8wHy1PYyCXTe9ke5226FhavBz",
-         "amount": 0.5,
-         "confirmed_timestamp": null,
-         "created_timestamp": 1550571443070,
-         "currency": "BTC",
-         "fee": 0.0001,
-         "id": 1,
-         "priority": 0.15,
-         "state": "unconfirmed",
-         "transaction_id": null,
-         "updated_timestamp": 1550571443070
-        }
-       ]
+       "count": 0,
+       "data": []
       }
      },
      "headers": {
