@@ -3,11 +3,15 @@ package websocket
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
+	mockws "github.com/thrasher-corp/gocryptotrader/internal/testing/websocket"
 )
 
 // TestToExpandedSubscriptions checks validation without an expander, expander precedence and the
@@ -169,4 +173,183 @@ func TestFlushChannelsDrivesTheExpandedBoundary(t *testing.T) {
 		err := m.FlushChannels(t.Context())
 		require.NotErrorIs(t, err, subscription.ErrNotExpanded, "FlushChannels must accept an expanded regenerated list")
 	})
+}
+
+// TestConnectRejectsUnexpandedSubscriptions ensures an unexpanded list cannot reach the subscriber on connect
+func TestConnectRejectsUnexpandedSubscriptions(t *testing.T) {
+	t.Parallel()
+	for _, multi := range []bool{false, true} {
+		t.Run(fmt.Sprintf("multi connection %t", multi), func(t *testing.T) {
+			t.Parallel()
+			ws, subscribed := newBoundaryManager(t, multi, nil, 0)
+			require.ErrorIs(t, ws.Connect(t.Context()), subscription.ErrNotExpanded, "Connect must reject an unexpanded list")
+			assert.Empty(t, *subscribed, "an unexpanded list should not reach the subscriber")
+		})
+	}
+}
+
+// TestConnectCountsCapacityAfterExpansion ensures connection capacity is allocated for the expanded
+// subscriptions rather than the template they came from
+func TestConnectCountsCapacityAfterExpansion(t *testing.T) {
+	t.Parallel()
+	expand := pairExpander(currency.NewBTCUSD(), currency.NewBTCUSDT())
+
+	t.Run("single connection", func(t *testing.T) {
+		t.Parallel()
+		ws, _ := newBoundaryManager(t, false, expand, 1)
+		require.ErrorIs(t, ws.Connect(t.Context()), errSubscriptionsExceedsLimit, "Connect must count both expanded subscriptions against the limit")
+	})
+
+	t.Run("multi connection", func(t *testing.T) {
+		t.Parallel()
+		ws, subscribed := newBoundaryManager(t, true, expand, 1)
+		require.NoError(t, ws.Connect(t.Context()), "Connect must not error")
+		assert.Len(t, ws.connectionManager[0].connections, 2, "each expanded subscription should get its own connection")
+		assert.Len(t, *subscribed, 2, "the subscriber should receive both expanded subscriptions")
+	})
+}
+
+// TestFlushChannelsExpandsAtBoundary ensures FlushChannels reconciles the expanded subscriptions and
+// rejects an unexpanded list
+func TestFlushChannelsExpandsAtBoundary(t *testing.T) {
+	t.Parallel()
+	for _, multi := range []bool{false, true} {
+		t.Run(fmt.Sprintf("multi connection %t", multi), func(t *testing.T) {
+			t.Parallel()
+			ws, _ := newBoundaryManager(t, multi, pairExpander(currency.NewBTCUSD()), 0)
+			require.NoError(t, ws.Connect(t.Context()), "Connect must not error")
+
+			setBoundaryExpander(ws, multi, pairExpander(currency.NewBTCUSD(), currency.NewBTCUSDT()))
+			require.NoError(t, ws.FlushChannels(t.Context()), "FlushChannels must not error")
+			subs := ws.GetSubscriptions()
+			require.Len(t, subs, 2, "FlushChannels must subscribe the expanded subscriptions")
+			for _, s := range subs {
+				assert.NotEmpty(t, s.QualifiedChannel, "FlushChannels should only store qualified subscriptions")
+			}
+
+			setBoundaryExpander(ws, multi, nil)
+			require.ErrorIs(t, ws.FlushChannels(t.Context()), subscription.ErrNotExpanded, "FlushChannels must reject an unexpanded list")
+		})
+	}
+}
+
+// newBoundaryManager returns a manager whose generator returns one unexpanded template, and the
+// list of subscriptions its subscriber receives
+func newBoundaryManager(t *testing.T, multi bool, expand func(subscription.List) (subscription.ExpandedList, error), maxSubs int) (*Manager, *subscription.List) {
+	t.Helper()
+	ws := NewManager()
+	t.Cleanup(func() { cleanupManagerMonitors(t, ws) })
+	subscribed := &subscription.List{}
+	generate := func(context.Context) (subscription.List, error) { return subscription.List{{Channel: "ticker"}}, nil }
+	setup := newDefaultSetup()
+	setup.ExchangeConfig.WebsocketTrafficTimeout = time.Minute
+	setup.MaxWebsocketSubscriptionsPerConnection = maxSubs
+	setup.UseMultiConnectionManagement = multi
+	setup.GenerateSubscriptions = generate
+	setup.Subscriber = func(l subscription.List) error {
+		*subscribed = append(*subscribed, l...)
+		return ws.AddSuccessfulSubscriptions(nil, l...)
+	}
+	setup.Unsubscriber = func(l subscription.List) error { return ws.RemoveSubscriptions(nil, l...) }
+	if !multi {
+		setup.ExpandSubscriptions = expand
+	}
+	require.NoError(t, ws.Setup(setup), "Setup must not error")
+	if !multi {
+		return ws, subscribed
+	}
+	mock, dialer := mockws.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mockws.WsMockUpgrader(t, w, r, mockws.EchoHandler)
+	}))
+	require.NoError(t, ws.SetupNewConnection(&ConnectionSetup{
+		URL:                   "ws" + mock.URL[len("http"):] + "/ws",
+		Connector:             func(ctx context.Context, conn Connection) error { return conn.Dial(ctx, dialer, nil, nil) },
+		GenerateSubscriptions: generate,
+		ExpandSubscriptions:   expand,
+		Subscriber: func(_ context.Context, conn Connection, l subscription.List) error {
+			*subscribed = append(*subscribed, l...)
+			return ws.AddSuccessfulSubscriptions(conn, l...)
+		},
+		Unsubscriber: func(_ context.Context, conn Connection, l subscription.List) error {
+			return ws.RemoveSubscriptions(conn, l...)
+		},
+		Handler: func(context.Context, Connection, []byte) error { return nil },
+	}), "SetupNewConnection must not error")
+	return ws, subscribed
+}
+
+// setBoundaryExpander replaces the expander the boundary uses for the manager's only generator
+func setBoundaryExpander(ws *Manager, multi bool, expand func(subscription.List) (subscription.ExpandedList, error)) {
+	if multi {
+		ws.connectionManager[0].setup.ExpandSubscriptions = expand
+		return
+	}
+	ws.expandSubscriptions = expand
+}
+
+// pairExpander returns an expander which, like template expansion, fans each template out to one
+// qualified subscription per pair, so every expanded subscription keeps its own key
+func pairExpander(pairs ...currency.Pair) func(subscription.List) (subscription.ExpandedList, error) {
+	return func(l subscription.List) (subscription.ExpandedList, error) {
+		expanded := make(subscription.List, 0, len(l)*len(pairs))
+		for _, s := range l {
+			for _, p := range pairs {
+				c := s.Clone()
+				c.Pairs = currency.Pairs{p}
+				c.QualifiedChannel = s.Channel + "." + p.String()
+				expanded = append(expanded, c)
+			}
+		}
+		return subscription.NewExpandedList(expanded)
+	}
+}
+
+// TestConnectExpandsPartialSubscriptions ensures a partial generator result still passes through
+// the boundary before the subscriber sees it
+func TestConnectExpandsPartialSubscriptions(t *testing.T) {
+	t.Parallel()
+	ws, subscribed := newBoundaryManager(t, true, pairExpander(currency.NewBTCUSD(), currency.NewBTCUSDT()), 0)
+	ws.connectionManager[0].setup.GenerateSubscriptions = func(context.Context) (subscription.List, error) {
+		return subscription.List{{Channel: "ticker"}}, fmt.Errorf("%w: partial", ErrSubscriptionPartial)
+	}
+	require.ErrorIs(t, ws.Connect(t.Context()), ErrSubscriptionPartial, "Connect must report the partial generation error")
+	require.Len(t, *subscribed, 2, "the subscriber must receive both expanded subscriptions")
+	for _, s := range *subscribed {
+		assert.NotEmpty(t, s.QualifiedChannel, "subscriptions reaching the subscriber should be qualified")
+	}
+}
+
+// TestFlushChannelsExpandsPartialSubscriptions ensures a partial generator result is expanded and
+// reconciled rather than replacing expanded subscriptions with the raw template
+func TestFlushChannelsExpandsPartialSubscriptions(t *testing.T) {
+	t.Parallel()
+	ws, _ := newBoundaryManager(t, true, pairExpander(currency.NewBTCUSD()), 0)
+	require.NoError(t, ws.Connect(t.Context()), "Connect must not error")
+	require.Len(t, ws.GetSubscriptions(), 1)
+
+	setBoundaryExpander(ws, true, pairExpander(currency.NewBTCUSD(), currency.NewBTCUSDT()))
+	ws.connectionManager[0].setup.GenerateSubscriptions = func(context.Context) (subscription.List, error) {
+		return subscription.List{{Channel: "ticker"}}, fmt.Errorf("%w: partial", ErrSubscriptionPartial)
+	}
+	require.ErrorIs(t, ws.FlushChannels(t.Context()), ErrSubscriptionPartial, "FlushChannels must carry the partial error")
+	subs := ws.GetSubscriptions()
+	require.Len(t, subs, 2, "FlushChannels must reconcile the expanded partial result")
+	for _, s := range subs {
+		assert.NotEmpty(t, s.QualifiedChannel, "FlushChannels should only store qualified subscriptions")
+	}
+}
+
+// TestFlushChannelsKeepsStoredSubscriptionsWhenExpansionFails ensures a failed expansion leaves the
+// connection's stored subscriptions untouched
+func TestFlushChannelsKeepsStoredSubscriptionsWhenExpansionFails(t *testing.T) {
+	t.Parallel()
+	ws, _ := newBoundaryManager(t, true, pairExpander(currency.NewBTCUSD()), 0)
+	require.NoError(t, ws.Connect(t.Context()), "Connect must not error")
+	require.Len(t, ws.GetSubscriptions(), 1)
+
+	setBoundaryExpander(ws, true, func(subscription.List) (subscription.ExpandedList, error) {
+		return subscription.ExpandedList{}, fmt.Errorf("%w: partial", ErrSubscriptionPartial)
+	})
+	require.ErrorIs(t, ws.FlushChannels(t.Context()), ErrSubscriptionPartial, "FlushChannels must report the partial expansion error")
+	require.Len(t, ws.GetSubscriptions(), 1, "an existing expanded subscription must survive a failed refresh")
 }

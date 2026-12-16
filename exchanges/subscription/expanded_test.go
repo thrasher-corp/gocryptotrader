@@ -28,6 +28,11 @@ func TestListExpand(t *testing.T) {
 	for _, s := range x.List() {
 		assert.NotEmpty(t, s.QualifiedChannel, "every expanded subscription should be qualified")
 	}
+
+	_, err = List{nil}.Expand(e)
+	require.ErrorIs(t, err, common.ErrNilPointer, "Expand must reject a nil entry")
+	_, err = List{{Channel: "ticker"}, nil}.Expand(e)
+	require.ErrorIs(t, err, common.ErrNilPointer, "Expand must reject a nil entry")
 }
 
 // TestNewExpandedList ensures the boundary invariant is enforced at construction
