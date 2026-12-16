@@ -281,19 +281,15 @@ func TestGetFuturesPrivateSubscription(t *testing.T) {
 		h := new(Exchange)
 		require.NoError(t, testexch.Setup(h), "exchange setup must succeed")
 		type testCase struct {
-			filter any
+			filter exchange.URL
 			asset  asset.Item
 		}
 		for _, tc := range []testCase{
 			{filter: exchange.WebsocketFuturesPrivate, asset: asset.Futures},
 			{filter: exchange.WebsocketCoinMarginedPrivate, asset: asset.CoinMarginedFutures},
 		} {
-			conn, err := h.Websocket.CreateTestConnection(tc.filter)
-			require.NoError(t, err, "private test connection must be created")
-			require.NoError(t, h.Websocket.TrackTestConnection(tc.filter, conn), "connection must belong to its setup")
 			sub := &subscription.Subscription{Key: "orders.*", QualifiedChannel: "orders.*", Asset: tc.asset, Channel: subscription.MyOrdersChannel, Authenticated: true}
-			sub.SetKey(wsSubscriptionKey{ExactKey: &subscription.ExactKey{Subscription: sub}, connection: conn})
-			require.NoError(t, h.Websocket.AddSubscriptions(conn, sub), "pending subscription must enter setup store")
+			conn := addTestSubscription(t, h, tc.filter, sub)
 			assert.Empty(t, conn.Subscriptions().List(), "local store should still await full batch completion")
 			assert.Same(t, sub, h.getFuturesPrivateSubscription(conn, "orders.BTC-USD"), "early notification should resolve its own setup wildcard")
 			assert.Same(t, sub, h.getFuturesPrivateSubscription(conn, "orders.*"), "exact topic should resolve its own setup")
