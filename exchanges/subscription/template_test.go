@@ -355,13 +355,13 @@ func TestIsExpanded(t *testing.T) {
 		{name: "unexpanded", list: List{{Channel: "a"}, {Channel: "b"}}},
 		{name: "expanded", list: List{{Channel: "a", QualifiedChannel: "a"}, {Channel: "b", QualifiedChannel: "b"}}, want: true},
 		{name: "mixed", list: List{{Channel: "a"}, {Channel: "b", QualifiedChannel: "b"}}, err: ErrMixedExpansion},
-		{name: "nil entry", list: List{nil}, err: common.ErrNilPointer},
+		{name: "nil entry", list: List{{Channel: "a", QualifiedChannel: "a"}, nil}, err: common.ErrNilPointer},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			got, err := tc.list.IsExpanded()
 			if tc.err != nil {
-				require.ErrorIs(t, err, tc.err, "IsExpanded must report the mixed list")
+				require.ErrorIs(t, err, tc.err, "IsExpanded must return the expected error")
 			} else {
 				require.NoError(t, err, "IsExpanded must not error")
 			}
