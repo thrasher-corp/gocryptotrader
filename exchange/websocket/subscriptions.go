@@ -428,10 +428,18 @@ func (m *Manager) flushChannels(ctx context.Context) error {
 			continue
 		}
 
+		// Removing a static channel also retires any still-wanted feeds sharing its socket.
+		var live subscription.List
+		if !m.features.Unsubscribe {
+			live = ws.subscriptions.Contained(newSubs)
+		}
 		recovering := ws.matchLostSubscriptions(newSubs)
 		scaleErr := m.scaleConnectionsToSubscriptions(ctx, ws, newSubs)
 		m.reportConnectionsRestored(ctx, ws, recovering, err != nil)
 		if scaleErr != nil {
+			if missing := ws.subscriptions.Missing(live); len(missing) > 0 {
+				scaleErr = common.AppendError(scaleErr, m.reportManagedConnectionLost(ctx, ws, ConnectionLost{Subscriptions: missing, Err: scaleErr}))
+			}
 			ws.retry = ws.retry || errors.Is(scaleErr, common.ErrFatal)
 			subscriptionError = common.AppendError(subscriptionError, fmt.Errorf("subscription error on [conn:%d] [URL:%s]: %w", i+1, ws.setup.URL, scaleErr))
 			continue

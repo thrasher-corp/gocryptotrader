@@ -752,21 +752,10 @@ func (m *Manager) repairManagedConnections(ctx context.Context, retryPending boo
 				held, err := m.retireConnection(ws, conn)
 				lost.Subscriptions = append(lost.Subscriptions, held...)
 				errs = common.AppendError(errs, err)
-				ws.retry = true
 				repair = true
 			}
 			if lost.Err != nil {
-				if ws.downSince.IsZero() {
-					ws.downSince = time.Now()
-					ws.lostSubscriptions = subscription.NewStore()
-				}
-				for _, sub := range ws.lostSubscriptions.Missing(lost.Subscriptions) {
-					errs = common.AppendError(errs, ws.lostSubscriptions.Add(sub))
-				}
-				lost.URL, lost.MessageFilter = ws.setup.URL, ws.setup.MessageFilter
-				if err := m.DataHandler.Send(ctx, lost); err != nil {
-					log.Errorf(log.WebsocketMgr, "%s websocket: reporting connection down: %s", m.exchangeName, err)
-				}
+				errs = common.AppendError(errs, m.reportManagedConnectionLost(ctx, ws, lost))
 			}
 			if repair {
 				pending[ws] = true
@@ -803,6 +792,24 @@ func (m *Manager) repairManagedConnections(ctx context.Context, retryPending boo
 		if empty {
 			return common.AppendError(errs, m.shutdown())
 		}
+	}
+	return errs
+}
+
+// reportManagedConnectionLost records the feeds to recover after a socket fails or cannot be replaced.
+func (m *Manager) reportManagedConnectionLost(ctx context.Context, ws *websocket, lost ConnectionLost) error {
+	ws.retry = true
+	var errs error
+	if ws.downSince.IsZero() {
+		ws.downSince = time.Now()
+		ws.lostSubscriptions = subscription.NewStore()
+	}
+	for _, sub := range ws.lostSubscriptions.Missing(lost.Subscriptions) {
+		errs = common.AppendError(errs, ws.lostSubscriptions.Add(sub))
+	}
+	lost.URL, lost.MessageFilter = ws.setup.URL, ws.setup.MessageFilter
+	if err := m.DataHandler.Send(ctx, lost); err != nil {
+		log.Errorf(log.WebsocketMgr, "%s websocket: reporting connection down: %s", m.exchangeName, err)
 	}
 	return errs
 }
@@ -866,6 +873,7 @@ func (m *Manager) reportConnectionsRestored(ctx context.Context, ws *websocket, 
 		if sub := ws.subscriptions.Get(replacement); sub != nil {
 			restored = append(restored, sub)
 		} else {
+			ws.retry = true
 			missing = append(missing, lost)
 		}
 	}

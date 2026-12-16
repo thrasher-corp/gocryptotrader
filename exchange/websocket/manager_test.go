@@ -102,6 +102,24 @@ func TestReportConnectionsLost(t *testing.T) {
 	})
 }
 
+func TestReportManagedConnectionLost(t *testing.T) {
+	t.Parallel()
+	m := NewManager()
+	ws := &websocket{setup: &ConnectionSetup{URL: "wss://example.com", MessageFilter: "private"}}
+	lost := ConnectionLost{Subscriptions: subscription.List{{Channel: "orders"}}, Err: errConnectionFault}
+	require.NoError(t, m.reportManagedConnectionLost(t.Context(), ws, lost), "the first loss must be recorded")
+	start := ws.downSince
+	require.False(t, start.IsZero(), "the outage must have a start time")
+	assert.True(t, ws.retry, "the monitor should retry the setup")
+	lost.URL, lost.MessageFilter = ws.setup.URL, ws.setup.MessageFilter
+	assert.Equal(t, lost, requireConnectionReport[ConnectionLost](t, m), "the report should identify the affected route")
+
+	lost.Subscriptions = subscription.List{{Channel: "orders"}, {Channel: "fills"}}
+	require.NoError(t, m.reportManagedConnectionLost(t.Context(), ws, lost), "overlapping losses must be combined")
+	assert.Equal(t, start, ws.downSince, "the first loss should determine the downtime")
+	assert.ElementsMatch(t, lost.Subscriptions, ws.lostSubscriptions.List(), "each missing feed should be tracked once")
+}
+
 func TestMatchLostSubscriptions(t *testing.T) {
 	t.Parallel()
 	ws := &websocket{setup: &ConnectionSetup{}, subscriptions: subscription.NewStore()}
@@ -1714,6 +1732,81 @@ func TestRetireConnection(t *testing.T) {
 
 func TestRepairManagedConnections(t *testing.T) {
 	t.Parallel()
+
+	for _, tc := range []struct {
+		name    string
+		refresh bool
+	}{
+		{name: "lost socket"},
+		{name: "static refresh removes a shared channel", refresh: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				url, dialer, _ := newConnectionCountingServer(t)
+				m := newRetryTestManager(t, true, url, dialer)
+				m.features.Subscribe, m.features.Unsubscribe = false, false
+				m.trafficTimeout = time.Hour
+				ws := m.connectionManager[0]
+				peer := *ws.setup
+				peer.MessageFilter = "private"
+				require.NoError(t, m.SetupNewConnection(&peer), "the private route must be configured")
+				desired := subscription.List{{Channel: "ticker"}, {Channel: "depth"}}
+				ws.setup.GenerateSubscriptions = func(context.Context) (subscription.List, error) { return desired.Clone(), nil }
+				var attempts int
+				ws.setup.Subscriber = func(_ context.Context, c Connection, subs subscription.List) error {
+					attempts++
+					switch attempts {
+					case 1:
+						return m.AddSuccessfulSubscriptions(c, subs...)
+					case 2:
+						return ErrSignatureTimeout
+					case 3:
+						return errSubscriptionRejected
+					case 4:
+						if err := m.AddSuccessfulSubscriptions(c, subs[0]); err != nil {
+							return err
+						}
+					}
+					return ErrSignatureTimeout
+				}
+				require.NoError(t, m.Connect(t.Context()), "the original feeds must connect")
+				private, err := m.GetConnection("private")
+				require.NoError(t, err, "the private connection must be available")
+				desired = subscription.List{{Channel: "ticker"}, {Channel: "new"}}
+				if tc.refresh {
+					require.ErrorIs(t, m.FlushChannels(t.Context()), ErrSignatureTimeout, "the first replacement must time out")
+				} else {
+					original := m.snapshotManagedConnections(ws)
+					require.Len(t, original, 1, "the feeds must initially share a socket")
+					require.NoError(t, original[0].Shutdown(), "the original socket must close")
+					m.ReadMessageErrors <- errConnectionFault
+				}
+				synctest.Wait()
+				require.Equal(t, 2, attempts, "the first replacement must have been attempted")
+				down := requireConnectionReport[ConnectionLost](t, m)
+				if tc.refresh {
+					require.ErrorIs(t, down.Err, ErrSignatureTimeout, "the failed refresh must explain the loss")
+					assert.Len(t, down.Subscriptions, 1, "only the still-wanted feed should be reported lost")
+				}
+				assert.Empty(t, drainReports(m), "a successful dial alone should not report restoration")
+				for range 4 {
+					time.Sleep(m.connectionMonitorDelay)
+					synctest.Wait()
+				}
+				assert.Equal(t, 4, attempts, "recovery should stop once only the new channel times out")
+				ticker := ws.subscriptions.Get(desired[0])
+				require.NotNil(t, ticker, "the ticker must return automatically")
+				up := requireConnectionReport[ConnectionRestored](t, m)
+				assert.Equal(t, subscription.List{ticker}, up.Subscriptions, "only the recovered ticker should be reported")
+				assert.Empty(t, drainReports(m), "the outage should be reported once")
+				assert.Nil(t, ws.subscriptions.Get(desired[1]), "the unconfirmed channel should stay absent")
+				current, err := m.GetConnection("private")
+				require.NoError(t, err, "the private route must remain available")
+				assert.Same(t, private, current, "the private connection should survive the public retries")
+			})
+		})
+	}
 
 	t.Run("a sibling fails while preparing recovery", func(t *testing.T) {
 		t.Parallel()
