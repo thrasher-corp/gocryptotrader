@@ -1166,8 +1166,8 @@ func TestFlushChannels(t *testing.T) {
 			m.features.Unsubscribe = true
 			m.SetCanUseAuthenticatedEndpoints(true)
 
-			failingSub := &subscription.Subscription{Channel: "failing"}
-			healthySub := &subscription.Subscription{Channel: "healthy"}
+			failingSub := &subscription.Subscription{Channel: "failing", QualifiedChannel: "failing"}
+			healthySub := &subscription.Subscription{Channel: "healthy", QualifiedChannel: "healthy"}
 
 			failingWS := &websocket{
 				setup: &ConnectionSetup{
