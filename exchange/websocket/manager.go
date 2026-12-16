@@ -148,10 +148,11 @@ type ManagerSetup struct {
 	Unsubscriber          func(subscription.List) error
 	GenerateSubscriptions func(context.Context) (subscription.List, error)
 	// ExpandSubscriptions converts a generated subscription list into an ExpandedList at the manager
-	// boundary. Exchanges which return configuration templates from GenerateSubscriptions must set
-	// this (for example func(l) { return l.Expand(e) }); when nil the generated list is expected to be
-	// already expanded and is validated as-is, which is the expansion point the maintainer prefers.
-	// Either way expansion happens once, before the subscribe call and before capacity allocation.
+	// boundary; a connection's own ExpandSubscriptions takes precedence. Exchanges which return
+	// configuration templates from GenerateSubscriptions must set one of them, for example to a
+	// function that calls List.Expand. With neither set, the generated list must already be expanded
+	// and is validated as-is. Either way expansion happens once, before the subscribe call and before
+	// capacity allocation.
 	ExpandSubscriptions func(subscription.List) (subscription.ExpandedList, error)
 	Features            *protocol.Features
 	// UseMultiConnectionManagement allows the connections to be managed by the
@@ -610,12 +611,12 @@ func (m *Manager) connect(ctx context.Context) error {
 
 			var err error
 			subs, err = ws.setup.GenerateSubscriptions(ctx) // regenerate state on new connection
-			if err == nil {
-				var expanded subscription.ExpandedList
-				if expanded, err = m.toExpandedSubscriptions(subs, ws.setup.ExpandSubscriptions); err == nil {
-					subs = expanded.List()
-				} else {
+			if err == nil || errors.Is(err, ErrSubscriptionPartial) {
+				if expanded, expandErr := m.toExpandedSubscriptions(subs, ws.setup.ExpandSubscriptions); expandErr != nil {
+					err = common.AppendError(err, expandErr)
 					subs = nil
+				} else {
+					subs = expanded.List()
 				}
 			}
 			var generationError error

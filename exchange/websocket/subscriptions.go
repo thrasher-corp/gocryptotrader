@@ -359,20 +359,27 @@ func (m *Manager) flushChannels(ctx context.Context) error {
 		}
 
 		newSubs, err := ws.setup.GenerateSubscriptions(ctx)
-		if err == nil {
-			// Expand at the boundary before capacity allocation. On expansion error keep the
-			// generator's list so removals during refresh stay authoritative (see ErrSubscriptionPartial).
+		var expandErr error
+		if err == nil || errors.Is(err, ErrSubscriptionPartial) {
+			// Expand at the boundary before capacity allocation, including a partial generator result.
 			var expanded subscription.ExpandedList
-			if expanded, err = m.toExpandedSubscriptions(newSubs, ws.setup.ExpandSubscriptions); err != nil {
-				err = fmt.Errorf("subscription expansion error on [URL:%s]: %w", ws.setup.URL, err)
+			if expanded, expandErr = m.toExpandedSubscriptions(newSubs, ws.setup.ExpandSubscriptions); expandErr != nil {
+				expandErr = fmt.Errorf("subscription expansion error on [URL:%s]: %w", ws.setup.URL, expandErr)
 			} else {
 				newSubs = expanded.List()
 			}
+		}
+		if expandErr != nil {
+			err = common.AppendError(err, expandErr)
 		}
 		var fatalErr error
 		subscriptionError, fatalErr = collectSubscriptionGenerationError(subscriptionError, err)
 		if fatalErr != nil {
 			return fatalErr
+		}
+		if expandErr != nil {
+			// Leave this connection's stored subscriptions as they are when the refresh cannot be expanded.
+			continue
 		}
 
 		// Case if there is nothing to unsubscribe from and the connection is nil
