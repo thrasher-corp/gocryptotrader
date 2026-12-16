@@ -215,8 +215,8 @@ func TestExpandTemplatesOwnership(t *testing.T) {
 
 		_, err := List{qualified, unexpanded}.ExpandTemplates(e)
 		require.ErrorIs(t, err, ErrMixedExpansion, "ExpandTemplates must reject a mixed list")
-		assert.Equal(t, "single-channel", unexpanded.Channel, "A rejected mixed list must not mutate its entries")
-		assert.Equal(t, "already qualified", qualified.QualifiedChannel, "A rejected mixed list must not mutate its entries")
+		assert.Equal(t, "single-channel", unexpanded.Channel, "A rejected mixed list should not mutate its entries")
+		assert.Equal(t, "already qualified", qualified.QualifiedChannel, "A rejected mixed list should not mutate its entries")
 	})
 
 	t.Run("DefaultKey", func(t *testing.T) {
