@@ -6,6 +6,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
 )
 
@@ -24,6 +25,8 @@ func TestGenerateLinearDefaultSubscriptions(t *testing.T) {
 	for i := range subs {
 		assert.Equal(t, asset.USDTMarginedFutures, subs[i].Asset, "Asset type should be USDTMarginedFutures")
 	}
+	_, err = subscription.NewExpandedList(subs)
+	assert.NoError(t, err, "GenerateLinearDefaultSubscriptions should return USDT-margined subscriptions the websocket manager accepts")
 
 	err = e.CurrencyPairs.SetAssetEnabled(asset.USDTMarginedFutures, false)
 	require.NoError(t, err, "SetAssetEnabled must not error")
@@ -38,6 +41,8 @@ func TestGenerateLinearDefaultSubscriptions(t *testing.T) {
 	for i := range subs {
 		assert.Equal(t, asset.USDCMarginedFutures, subs[i].Asset, "Asset type should be USDCMarginedFutures")
 	}
+	_, err = subscription.NewExpandedList(subs)
+	assert.NoError(t, err, "GenerateLinearDefaultSubscriptions should return USDC-margined subscriptions the websocket manager accepts")
 }
 
 func TestLinearSubscribe(t *testing.T) {

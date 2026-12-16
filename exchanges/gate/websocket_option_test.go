@@ -281,6 +281,8 @@ func TestGenerateOptionsDefaultSubscriptions(t *testing.T) {
 		}
 	}
 	assert.NotZero(t, userChannels, "GenerateOptionsDefaultSubscriptions should add the authenticated channels")
+	_, err = subscription.NewExpandedList(subs)
+	assert.NoError(t, err, "GenerateOptionsDefaultSubscriptions should return subscriptions the websocket manager accepts")
 
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
