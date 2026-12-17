@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"encoding/base64"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -16,6 +18,10 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 )
+
+// freshRecordingEnv names the request TestHTTPRecord records first in a process in which nothing has loaded the
+// exclusion list
+const freshRecordingEnv = "MOCK_TEST_FRESH_RECORDING"
 
 func TestGetFilteredHeader(t *testing.T) {
 	t.Parallel()
@@ -352,6 +358,12 @@ func TestGetFilteredURLVals(t *testing.T) {
 			"getFilteredURLVals should blank only the values of credential parameters")
 	})
 
+	t.Run("capitalised excluded name and refresh token", func(t *testing.T) {
+		t.Parallel()
+		vals := url.Values{"Name": {"placeholder-name"}, "refresh_token": {"placeholder-refresh-token"}}
+		assert.Equal(t, "Name=&refresh_token=", getFilteredURLVals(vals, items), "getFilteredURLVals should blank both values")
+	})
+
 	t.Run("names sent more than once", func(t *testing.T) {
 		t.Parallel()
 		vals := url.Values{"currency": {"btc", "eth"}, "sign": {"placeholder-sign-1", "placeholder-sign-2"}, "user": {"first", "second"}}
@@ -404,6 +416,11 @@ func TestCheckResponsePayload(t *testing.T) {
 			Balance:   1234.56,
 			RealName:  "sam",
 		}, exp: []byte("{\n \"bsb\": 0,\n \"data\": {},\n \"login\": 0,\n \"pass\": true,\n \"real_name\": \"\"\n}")},
+		{
+			name: "short and numeric values under filtered names",
+			in:   json.RawMessage(`{"client_id":381,"name":"Q","username":"24680"}`),
+			exp:  []byte("{\n \"client_id\": 0,\n \"name\": \"\",\n \"username\": \"\"\n}"),
+		},
 		{
 			name: "API key listing",
 			in:   json.RawMessage(`{"id":7,"jsonrpc":"2.0","result":[{"client_id":"placeholder-client-id","client_secret":"placeholder-client-secret","enabled":true,"id":3,"public_key":"placeholder-public-key"}]}`),
@@ -946,6 +963,197 @@ func TestHTTPRecord(t *testing.T) {
 	defer func() {
 		require.NoErrorf(t, os.RemoveAll(serviceDir), "Remove test exclusion dir %q must not error", serviceDir)
 	}()
+
+	if first := os.Getenv(freshRecordingEnv); first != "" {
+		// Serial, as the cases share the recording and unload the list. Each value to filter contains placeholder or is
+		// 70417, and login is a name only the exclusion file lists
+		type route struct{ name, path, reply, wantReply string }
+		type shape struct{ name, mediaType, query, wantQuery, body, wantBody string }
+		type state struct {
+			name                                 string
+			header                               http.Header
+			unload, again, withoutHeaders, twice bool
+		}
+		// The plain reply has listed names in a nested object, beside a currency and symbol, in the last element kept of a
+		// list past the limit, in JSON held in a string and, for user, only capitalised and over a number
+		listed := `{"currency":"BTC","symbol":"BTC","name":"placeholder one","chains":[{"name":"placeholder"}],"note":"{\"name\":\"placeholder\"}"}`
+		filtered := `{"currency":"BTC","symbol":"BTC","name":"","chains":[{"name":""}],"note":"{\"name\":\"\"}"}`
+		plain := route{
+			"plain", "/test/first",
+			`{"result":{"login":"[placeholder]"},"data":[` + strings.Repeat(listed+",", 4) + listed + `],"User":70417}`,
+			`{"result":{"login":""},"data":[` + strings.Repeat(filtered+",", 3) + filtered + `],"User":0}`,
+		}
+		record := func(t *testing.T, method string, r route, s shape, st state) {
+			t.Helper()
+			var stored VCRMock
+			if st.again {
+				// An entry keeping the request's query and body as sent, with a reply that names nothing. Unless it was saved
+				// without headers, as most entries in the repository's recordings were, it keeps the key header and the
+				// content type of a request with a body, as the recorder matches a stored body by its type
+				header := http.Header{}
+				if !st.withoutHeaders {
+					maps.Copy(header, st.header)
+					if s.body != "" && s.mediaType != "" {
+						header.Set(contentType, s.mediaType)
+					}
+				}
+				entry := HTTPResponse{Data: json.RawMessage(`{}`), QueryString: s.query, BodyParams: s.body, Headers: header}
+				stored.Routes = map[string]map[string][]HTTPResponse{r.path: {method: {entry}}}
+			}
+			recording, err := json.Marshal(stored)
+			require.NoError(t, err, "the recording must encode")
+			require.NoError(t, os.WriteFile(filePath, recording, 0o644), "the recording must be written")
+			var body io.Reader
+			if s.body != "" {
+				body = strings.NewReader(s.body)
+			}
+			req, err := http.NewRequestWithContext(t.Context(), method, r.path, body)
+			require.NoError(t, err, "the request must be built")
+			req.URL.RawQuery = s.query
+			maps.Copy(req.Header, st.header)
+			if s.mediaType != "" {
+				req.Header.Set(contentType, s.mediaType)
+			}
+			if st.unload {
+				m.Lock()
+				excludedList, set = Exclusion{}, false
+				m.Unlock()
+			}
+			if st.twice {
+				require.NoError(t, HTTPRecord(&http.Response{Request: req}, service, []byte(`{}`), 4), "HTTPRecord must succeed the first time")
+			}
+			require.NoError(t, HTTPRecord(&http.Response{Request: req}, service, []byte(r.reply), 4), "HTTPRecord must succeed")
+
+			raw, err := os.ReadFile(filePath)
+			require.NoError(t, err, "the recording must be readable")
+			assert.NotRegexp(t, "placeholder|70417", string(raw), "the recording should keep no filtered value as sent")
+			var recorded VCRMock
+			require.NoError(t, json.Unmarshal(raw, &recorded), "the recording must decode")
+			entries := recorded.Routes[r.path][method]
+			require.Len(t, entries, 1, "the recording must hold one entry for the request")
+			assert.Equal(t, s.wantQuery, entries[0].QueryString, "the query should blank only excluded and credential values")
+			assert.Equal(t, s.wantBody, entries[0].BodyParams, "the body should be filtered as its content type requires")
+			assert.JSONEq(t, r.wantReply, string(entries[0].Data), "the entry should hold the latest reply, filtered")
+		}
+
+		methods := []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete}
+		routes := []route{
+			plain,
+			{"Bitstamp token", "/api/v2/websockets_token/", `{"token":"placeholder","user_id":1}`, `{"token":"redacted","user_id":1}`},
+			{"LBank key", "/v2/subscribe/get_key.do", `{"result":"true","data":"placeholder","error_code":0}`, `{"result":"true","data":"redacted","error_code":0}`},
+			{"KuCoin token", "/api/v1/bullet-private", `{"code":"200000","data":{"token":"placeholder","instanceServers":[]}}`, `{"code":"200000","data":{"token":"redacted","instanceServers":[]}}`},
+			{"Kraken token", "/0/private/GetWebSocketsToken", `{"error":[],"result":{"expires":900,"token":"placeholder"}}`, `{"error":[],"result":{"expires":900,"token":"redacted"}}`},
+		}
+
+		if first == "form" {
+			// Each recording is the process's first for its path and method, the first of all a POST, and sends listed names
+			// in a form and in its query
+			s := shape{
+				mediaType: applicationURLEncoded,
+				query:     "name=placeholder+one",
+				wantQuery: "name=",
+				body:      "amount=1&login=placeholder&name=placeholder+one",
+				wantBody:  "amount=1&login=&name=",
+			}
+			for _, method := range []string{http.MethodPost, http.MethodGet, http.MethodPut, http.MethodPatch, http.MethodDelete} {
+				for _, r := range routes {
+					t.Run(strings.Join([]string{"form and query with listed names", method, r.name}, ", "), func(t *testing.T) {
+						record(t, method, r, s, state{})
+					})
+				}
+			}
+			return
+		}
+
+		// A run's first request can be a public one carrying nothing. Its reply here is a list with nothing to blank in its
+		// first 4 KB, nor before the last element kept
+		t.Run("bare GET with a list reply", func(t *testing.T) {
+			prefix := `[{"note":"` + strings.Repeat("-", 4096) + `"},{},{},`
+			list := route{path: plain.path, reply: prefix + plain.reply + "," + plain.reply + "]", wantReply: prefix + plain.wantReply + "]"}
+			record(t, http.MethodGet, list, shape{}, state{unload: true})
+		})
+		signedJSON := shape{
+			name:      "signed query and JSON object",
+			mediaType: applicationJSON,
+			query:     "recvWindow=5000&signature=placeholder%3D&timestamp=1",
+			wantQuery: "recvWindow=5000&signature=&timestamp=1",
+			body:      `{"apiKey":"placeholder","password":"placeholder","user":"desk"}`,
+			wantBody:  `{"apiKey":"redacted","password":"redacted","user":"desk"}`,
+		}
+		// Each method's next recording is keyed and sends JSON, as a signed sender's can be
+		for _, s := range []shape{
+			signedJSON,
+			{name: "no query or body"},
+			{
+				name:      "signed query",
+				query:     "instrument_name=BTC-PERPETUAL&listenKey=placeholder&login=placeholder&name=placeholder+one&signature=placeholder%3D",
+				wantQuery: "instrument_name=BTC-PERPETUAL&listenKey=&login=&name=&signature=",
+			},
+			{name: "JSON array", mediaType: applicationJSON, body: `[{"sign":"placeholder","user":"desk"}]`, wantBody: `[{"sign":"redacted","user":"desk"}]`},
+			{name: "JSON type without a body", mediaType: applicationJSON, query: "name=placeholder+one", wantQuery: "name="},
+			{
+				name:      "form",
+				mediaType: applicationURLEncoded,
+				body:      "amount=1&api_key=placeholder&login=placeholder&name=placeholder+one&sign=placeholder%3D",
+				wantBody:  "amount=1&api_key=&login=&name=&sign=",
+			},
+			{name: "form without a content type", body: "key=desk&nonce=1", wantBody: "key=desk&nonce=1"},
+		} {
+			for _, method := range methods {
+				for _, r := range routes {
+					for _, st := range []state{
+						{name: "listed header loading the list", header: http.Header{"Key": {"placeholder"}}, unload: true},
+						{name: "listed header recorded again", header: http.Header{"Key": {"placeholder"}}, again: true},
+						{name: "unlisted header loading the list", header: http.Header{"Kc-Api-Sign": {"placeholder"}}, unload: true},
+						{name: "unlisted header recorded again", header: http.Header{"Kc-Api-Sign": {"placeholder"}}, again: true},
+						{name: "no header loading the list recorded again", unload: true, again: true},
+						{name: "no header"},
+						{name: "listed header over an entry without headers", header: http.Header{"Key": {"placeholder"}}, again: true, withoutHeaders: true},
+					} {
+						t.Run(strings.Join([]string{s.name, method, r.name, st.name}, ", "), func(t *testing.T) {
+							record(t, method, r, s, st)
+						})
+					}
+				}
+			}
+		}
+		// The second recording of a request replaces the entry the first made, whose query no longer reads as sent
+		for _, s := range []shape{
+			signedJSON,
+			{
+				name:      "signed query and JSON array",
+				mediaType: applicationJSON,
+				query:     "signature=placeholder%3D&timestamp=1",
+				wantQuery: "signature=&timestamp=1",
+				body:      `[{"sign":"placeholder","user":"desk"}]`,
+				wantBody:  `[{"sign":"redacted","user":"desk"}]`,
+			},
+			{
+				name:      "signed query and form",
+				mediaType: applicationURLEncoded,
+				query:     "signature=placeholder%3D&timestamp=1",
+				wantQuery: "signature=&timestamp=1",
+				body:      "amount=1&api_key=placeholder&sign=placeholder%3D",
+				wantBody:  "amount=1&api_key=&sign=",
+			},
+		} {
+			for _, method := range methods {
+				t.Run(strings.Join([]string{s.name, method, "recorded twice"}, ", "), func(t *testing.T) {
+					record(t, method, plain, s, state{header: http.Header{"Key": {"placeholder"}}, twice: true})
+				})
+			}
+		}
+		// On their own, as a recorder could read a reply differently for an escape in it or a field beside its token
+		for _, r := range []route{
+			{"listed name written with an escape", plain.path, `{"user\u006eame":"placeholder"}`, `{"username":""}`},
+			{"listed name beside a token", "/api/v2/websockets_token/", `{"token":"placeholder","user":"placeholder"}`, `{"token":"redacted","user":""}`},
+		} {
+			t.Run(r.name, func(t *testing.T) {
+				record(t, http.MethodGet, r, shape{}, state{})
+			})
+		}
+		return
+	}
 
 	content, err := json.Marshal(testVal)
 	require.NoError(t, err, "Marshal must not error")
@@ -1588,6 +1796,34 @@ func TestHTTPRecord(t *testing.T) {
 				},
 				replay: `{"result":"ok"}`,
 			},
+			{
+				name:   "Bitfinex payload header without a body",
+				method: http.MethodPost,
+				path:   "/v1/balances",
+				header: map[string]string{
+					"X-Bfx-Apikey":    "CREDS-bitfinex-key",
+					"X-Bfx-Payload":   encode(`{"apiKey":"placeholder-key","nonce":"1700000000000","request":"/v1/balances"}`),
+					"X-Bfx-Signature": "CREDS-bitfinex-signature",
+				},
+				response: `[{"amount":"1","currency":"btc","type":"exchange"}]`,
+				wantHeader: http.Header{
+					"X-Bfx-Apikey":    {""},
+					"X-Bfx-Payload":   {encode(`{"apiKey":"redacted","nonce":"1700000000000","request":"/v1/balances"}`)},
+					"X-Bfx-Signature": {""},
+				},
+				replay: `[{"amount":"1","currency":"btc","type":"exchange"}]`,
+			},
+			{
+				name:       "JSON body credentials without a content type",
+				method:     http.MethodPost,
+				path:       "/v1/private/untyped-order",
+				header:     map[string]string{"Api-Key": "CREDS-untyped-key"},
+				body:       `{"amount":"1","file_key":"CREDS-file-key"}`,
+				response:   `{"code":0}`,
+				wantBody:   `{"amount":"1","file_key":"redacted"}`,
+				wantHeader: http.Header{"Api-Key": {""}},
+				replay:     `{"code":0}`,
+			},
 		}
 
 		for _, tc := range tcs {
@@ -1890,6 +2126,102 @@ func TestHTTPRecord(t *testing.T) {
 		assert.ElementsMatch(t, []orderStatus{{OrderID: 301, Status: "open"}, {OrderID: 302, Status: "open"}}, entries(), "recording another order should keep the entry whose payload header is blank")
 		record("301", "filled")
 		assert.ElementsMatch(t, []orderStatus{{OrderID: 301, Status: "filled"}, {OrderID: 302, Status: "open"}}, entries(), "recording the same order again should replace the entry whose payload header is blank")
+	})
+
+	// Cases write their own recording and run in order
+	t.Run("recording a request again over stored entries replaces only its own", func(t *testing.T) {
+		formHeader := map[string][]string{contentType: {applicationURLEncoded}}
+		for _, tc := range []struct {
+			name, method, path, query, mediaType, response string
+			stored, want                                   []HTTPResponse
+		}{
+			{
+				name:      "form-typed GET without a body among GETs differing by query",
+				method:    http.MethodGet,
+				path:      "/v5/sample/list",
+				query:     "category=linear",
+				mediaType: applicationURLEncoded,
+				response:  `{"category":"linear","page":2}`,
+				stored: []HTTPResponse{
+					{Headers: formHeader, QueryString: "category=spot", Data: json.RawMessage(`{"category":"spot"}`)},
+					{Headers: formHeader, QueryString: "category=linear", Data: json.RawMessage(`{"category":"linear"}`)},
+				},
+				want: []HTTPResponse{
+					{Headers: formHeader, QueryString: "category=spot", Data: json.RawMessage(`{"category":"spot"}`)},
+					{Headers: formHeader, QueryString: "category=linear", Data: json.RawMessage(`{"category":"linear","page":2}`)},
+				},
+			},
+			{
+				name:     "DELETE whose query another entry extends",
+				method:   http.MethodDelete,
+				path:     "/api/v4/sample/orders",
+				query:    "contract=BTC_USD&settle=usd",
+				response: `{"cancelled":3}`,
+				stored: []HTTPResponse{
+					{Headers: map[string][]string{}, QueryString: "contract=BTC_USD&settle=usd", Data: json.RawMessage(`{"cancelled":1}`)},
+					{Headers: map[string][]string{}, QueryString: "contract=BTC_USD&settle=usd&underlying=BTC_USD", Data: json.RawMessage(`{"cancelled":2}`)},
+				},
+				want: []HTTPResponse{
+					{Headers: map[string][]string{}, QueryString: "contract=BTC_USD&settle=usd&underlying=BTC_USD", Data: json.RawMessage(`{"cancelled":2}`)},
+					{Headers: map[string][]string{}, QueryString: "contract=BTC_USD&settle=usd", Data: json.RawMessage(`{"cancelled":3}`)},
+				},
+			},
+			{
+				name:     "session reply over one already redacted",
+				method:   http.MethodPost,
+				path:     "/api/v2/websockets_token/",
+				response: `{"token":"placeholder","user_id":2}`,
+				stored:   []HTTPResponse{{Headers: map[string][]string{}, Data: json.RawMessage(`{"token":"redacted","user_id":1}`)}},
+				want:     []HTTPResponse{{Headers: map[string][]string{}, Data: json.RawMessage(`{"token":"redacted","user_id":2}`)}},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				stored, err := json.Marshal(&VCRMock{Routes: map[string]map[string][]HTTPResponse{tc.path: {tc.method: tc.stored}}})
+				require.NoError(t, err, "Marshal must not error")
+				require.NoError(t, os.WriteFile(filePath, stored, 0o644), "WriteFile must not error")
+				parsed, err := url.Parse("https://api.example.com" + tc.path + "?" + tc.query)
+				require.NoError(t, err, "url.Parse must not error")
+				req := &http.Request{Method: tc.method, URL: parsed, Header: http.Header{}}
+				if tc.mediaType != "" {
+					req.Header.Set(contentType, tc.mediaType)
+				}
+				require.NoError(t, HTTPRecord(&http.Response{Request: req}, service, []byte(tc.response), 0), "HTTPRecord must not error")
+
+				recording, err := os.ReadFile(filePath)
+				require.NoError(t, err, "ReadFile must not error")
+				var vcr VCRMock
+				require.NoError(t, json.Unmarshal(recording, &vcr), "Unmarshal must not error")
+				entries := vcr.Routes[tc.path][tc.method]
+				require.Len(t, entries, len(tc.want), "recording a request again must replace one entry")
+				for i, want := range tc.want {
+					assert.Equal(t, want.QueryString, entries[i].QueryString, "each entry should keep its own query, in order")
+					assert.Empty(t, entries[i].BodyParams, "each entry should keep an empty body")
+					assert.Equal(t, want.Headers, entries[i].Headers, "each entry should keep its own headers")
+					assert.JSONEq(t, string(want.Data), string(entries[i].Data), "each entry should keep its own latest reply")
+				}
+			})
+		}
+	})
+
+	// Not last, so that the tests after this one follow a recording this process started
+	pattern := "-test.run=^" + t.Name() + "$"
+	t.Run("first recordings of a fresh process", func(t *testing.T) {
+		self, err := os.Executable()
+		require.NoError(t, err, "the test binary must be found")
+		for _, first := range []string{"bare GET", "form"} {
+			t.Run("starting with a "+first, func(t *testing.T) {
+				// It records in a tree of its own: this process is still using its recording, and other packages' tests walk
+				// the repository
+				dir := filepath.Join(t.TempDir(), "exchanges", "mock")
+				require.NoError(t, os.MkdirAll(dir, 0o755), "the process's directory must be created")
+				require.NoError(t, os.CopyFS(filepath.Join(dir, DefaultDirectory), os.DirFS(DefaultDirectory)), "the exclusion list must be copied")
+				cmd := exec.CommandContext(t.Context(), self, pattern, "-test.failfast", "-test.timeout=5m")
+				cmd.Dir = dir
+				cmd.Env = append(os.Environ(), freshRecordingEnv+"="+first)
+				out, err := cmd.CombinedOutput()
+				require.NoErrorf(t, err, "recording in a fresh process must succeed:\n%s", out)
+			})
+		}
 	})
 
 	// Cases share the recorded mock file and run in order
