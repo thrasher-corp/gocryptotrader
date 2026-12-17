@@ -48,9 +48,6 @@ type Exchange struct {
 	futuresLoginMu   sync.Mutex
 	futuresLoginConn websocket.Connection
 
-	// spotListenKeyRefused records that the venue refused a listen key, which only the private spot channels need,
-	// so that they are left out from then on while the private futures channels, which log in with the API key, are not
-	spotListenKeyRefused atomic.Bool
 	// pendingListenKey holds the listen key generatePrivateSubscriptions minted during a connect until wsDial dials the
 	// private connection with it
 	pendingListenKey atomic.Pointer[string]

@@ -3107,6 +3107,30 @@ func TestGetOrderHistory(t *testing.T) {
 		assert.ErrorIs(t, err, errIncompleteOrderHistory, "a full page without a window should be refused")
 	})
 
+	// MEXC lists an order for 7 days only, so orders on a full page can be gone by the time its windows are read
+	t.Run("orders only a full page lists returned after the windows', as listed", func(t *testing.T) {
+		t.Parallel()
+		start := time.UnixMilli(1793491200000)
+		end := start.Add(8 * time.Second)
+		v := &allOrdersVenue{t: t, placed: placedFrom(start, append(offsetsUpTo(1000), 7999)...), startIncluded: true, endIncluded: true, listedUntil: map[int]int{1: 1, 2: 1}}
+		ex := newPrivateTestExchange(t, v.serve)
+		pairFormat, err := ex.GetPairFormat(asset.Spot, true)
+		require.NoError(t, err, "GetPairFormat must not error")
+		v.symbol = spotTradablePair.Format(pairFormat).String()
+		orders, err := ex.GetOrderHistory(t.Context(), &order.MultiOrderRequest{
+			AssetType: asset.Spot, Pairs: currency.Pairs{spotTradablePair}, Side: order.AnySide, Type: order.AnyType, StartTime: start, EndTime: end,
+		})
+		require.NoError(t, err, "GetOrderHistory must not error")
+		ids := v.within(start.UnixMilli(), end.UnixMilli())
+		want := v.placedOrders(ex.Name, ids)
+		listed := func(id string) order.Detail { return want[slices.Index(ids, id)] }
+		wantListed := []order.Detail{listed("o0")}
+		for i := 3; i <= 1000; i++ {
+			wantListed = append(wantListed, listed("o"+strconv.Itoa(i)))
+		}
+		requireDetails(t, append(wantListed, listed("o1"), listed("o2")), orders)
+	})
+
 	// Pairs sharing a base or a quote, each listing an order with the same ID
 	t.Run("spot pairs listing the same order ID", func(t *testing.T) {
 		t.Parallel()
@@ -3360,9 +3384,15 @@ type allOrdersVenue struct {
 	refuses func(from, to int64) bool
 	// unreadable holds the indices of orders listed with a type no order maps to
 	unreadable map[int]bool
+	// unnamed holds the indices of orders listed without an order ID
+	unnamed map[int]bool
 	// revisions holds, by index, orders the venue updates between reads: the venue's nth request lists such an order in
 	// its nth revision, or its last once they run out
 	revisions map[int][]orderRevision
+	// listedUntil holds, by index, the last request listing an order, as MEXC stops listing an order 7 days after it
+	listedUntil map[int]int
+	// omitted holds, by index, the requests leaving an order out though their window holds it
+	omitted map[int][]int
 
 	mu      sync.Mutex
 	windows [][2]int64
@@ -3440,6 +3470,9 @@ func (v *allOrdersVenue) serve(w http.ResponseWriter, r *http.Request) {
 		if len(page) == spotOrderHistoryPageLimit {
 			break
 		}
+		if last, delisted := v.listedUntil[i]; delisted && nth > last || slices.Contains(v.omitted[i], nth) {
+			continue
+		}
 		if at := v.placed[i]; v.holds(at, from, to) {
 			orderType := "LIMIT"
 			if v.unreadable[i] {
@@ -3449,7 +3482,11 @@ func (v *allOrdersVenue) serve(w http.ResponseWriter, r *http.Request) {
 			if revisions := v.revisions[i]; len(revisions) != 0 {
 				state = revisions[min(nth, len(revisions))-1]
 			}
-			page = append(page, `{"symbol":"`+v.symbol+`","orderId":"o`+strconv.Itoa(i)+`","price":"1","origQty":"1","executedQty":"`+state.executed+`",`+
+			orderID := `"orderId":"o` + strconv.Itoa(i) + `",`
+			if v.unnamed[i] {
+				orderID = ""
+			}
+			page = append(page, `{"symbol":"`+v.symbol+`",`+orderID+`"price":"1","origQty":"1","executedQty":"`+state.executed+`",`+
 				`"cummulativeQuoteQty":"`+state.executed+`","type":"`+orderType+`","side":"BUY","status":"`+state.status+`",`+
 				`"time":`+strconv.FormatInt(at, 10)+`,"updateTime":`+strconv.FormatInt(state.updated, 10)+`}`)
 		}
@@ -3524,7 +3561,7 @@ func TestSpotOrderHistory(t *testing.T) {
 	t.Parallel()
 	start := time.UnixMilli(1793491200000)
 	end := start.Add(8 * time.Second)
-	read := func(t *testing.T, v *allOrdersVenue, from, to time.Time) (*Exchange, []order.Detail, error) {
+	readAsListed := func(t *testing.T, v *allOrdersVenue, from, to time.Time) (*Exchange, []order.Detail, error) {
 		t.Helper()
 		v.t = t
 		ex := newPrivateTestExchange(t, v.serve)
@@ -3534,7 +3571,13 @@ func TestSpotOrderHistory(t *testing.T) {
 		v.symbol = pair.String()
 		var details []order.Detail
 		err = ex.spotOrderHistory(t.Context(), pair, from, to, make(common.Seen[string]), &details)
-		slices.SortFunc(details, func(a, b order.Detail) int { return strings.Compare(a.OrderID, b.OrderID) })
+		return ex, details, err
+	}
+	byOrderID := func(a, b order.Detail) int { return strings.Compare(a.OrderID, b.OrderID) }
+	read := func(t *testing.T, v *allOrdersVenue, from, to time.Time) (*Exchange, []order.Detail, error) {
+		t.Helper()
+		ex, details, err := readAsListed(t, v, from, to)
+		slices.SortFunc(details, byOrderID)
 		return ex, details, err
 	}
 	requireDistinctWindows := func(t *testing.T, windows [][2]int64) {
@@ -3726,6 +3769,159 @@ func TestSpotOrderHistory(t *testing.T) {
 		partlyFilled.Status, partlyFilled.LastUpdated = order.PartiallyFilled, time.UnixMilli(middle+600)
 		partlyFilled.ExecutedAmount, partlyFilled.RemainingAmount, partlyFilled.AverageExecutedPrice = 0.5, 0.5, 1
 		partlyFilled.QuoteAmount, partlyFilled.Cost = 0.5, 0.5
+		requireDetails(t, want, details)
+	})
+
+	// MEXC lists an order for 7 days only, so an order on a full page can be gone by the time the page's windows are read
+	t.Run("an order the windows no longer list", func(t *testing.T) {
+		t.Parallel()
+		middle := start.UnixMilli() + (end.UnixMilli()-start.UnixMilli())/2
+		asked := [][2]int64{{start.UnixMilli(), end.UnixMilli()}, {start.UnixMilli(), middle + 1}, {middle, end.UnixMilli()}}
+		for _, ordering := range []struct {
+			name        string
+			newestFirst bool
+			// last holds the orders only the page lists, as they should end the details
+			last []string
+		}{{"oldest first", false, []string{"o1", "o2"}}, {"newest first", true, []string{"o2", "o1"}}} {
+			t.Run("is kept as the page read it, "+ordering.name, func(t *testing.T) {
+				t.Parallel()
+				v := &allOrdersVenue{
+					placed: placedFrom(start, append(offsetsUpTo(1000), 7999)...), newestFirst: ordering.newestFirst, startIncluded: true, endIncluded: true,
+					listedUntil: map[int]int{1: 1, 2: 1},
+				}
+				ex, details, err := readAsListed(t, v, start, end)
+				require.NoError(t, err, "spotOrderHistory must not error")
+				assert.Equal(t, asked, v.asked(), "the page should be asked for, then its earlier window and its later one")
+				require.GreaterOrEqual(t, len(details), len(ordering.last), "the orders only the page lists must be read")
+				assert.Equal(t, ordering.last, orderIDs(details[len(details)-len(ordering.last):]), "the orders only the page lists should follow the windows', as the page lists them")
+				slices.SortFunc(details, byOrderID)
+				v.requireOrdersRead(t, ex.Name, v.within(start.UnixMilli(), end.UnixMilli()), details)
+			})
+		}
+		// The page lists its orders oldest first, so the order at index 999 is the page's last
+		for _, tc := range []struct {
+			name  string
+			index int
+			venue *allOrdersVenue
+			err   error
+			asked [][2]int64
+		}{
+			{"without an ID is refused before the windows are asked for", 1, &allOrdersVenue{unnamed: map[int]bool{1: true}}, errOrderIDMissing, asked[:1]},
+			{"without an ID last on the page is refused before the windows are asked for", 999, &allOrdersVenue{unnamed: map[int]bool{999: true}}, errOrderIDMissing, asked[:1]},
+			{"which the listing cannot read is refused once the windows are read", 1, &allOrdersVenue{unreadable: map[int]bool{1: true}}, order.ErrUnsupportedOrderType, asked},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				v := tc.venue
+				v.placed, v.startIncluded, v.endIncluded = placedFrom(start, append(offsetsUpTo(1000), 7999)...), true, true
+				v.listedUntil = map[int]int{tc.index: 1}
+				_, _, err := read(t, v, start, end)
+				require.ErrorIs(t, err, tc.err, "spotOrderHistory must return why it cannot keep the page's order")
+				assert.Equal(t, tc.asked, v.asked(), "the windows asked for should be those read before the order is refused")
+			})
+		}
+	})
+
+	// Both windows are full pages, and the later one's earlier window too, each listing newest first, and so older orders
+	// than the page it splits. Of the orders no window of fewer than 1,000 orders lists, one is listed only by the first
+	// page, one only by the earlier window, one only by the later window's earlier window, and one by the first page
+	// and the later window, filled in part by the later window's read
+	t.Run("orders only full pages list follow the windows', each page's once both its windows are read", func(t *testing.T) {
+		t.Parallel()
+		ms := start.UnixMilli()
+		var offsets []int64
+		for _, group := range []struct{ from, n int64 }{{0, 600}, {2100, 450}, {4100, 600}, {5100, 450}, {7000, 10}} {
+			for i := range group.n {
+				offsets = append(offsets, group.from+i)
+			}
+		}
+		const firstPageOnly, earlierOnly, laterEarlierOnly, firstAndLater = 1700, 55, 1105, 2105
+		v := &allOrdersVenue{
+			placed: placedFrom(start, offsets...), newestFirst: true, startIncluded: true, endIncluded: true,
+			listedUntil: map[int]int{firstPageOnly: 1, earlierOnly: 2, firstAndLater: 5, laterEarlierOnly: 6},
+			revisions: map[int][]orderRevision{firstAndLater: {
+				{status: "NEW", executed: "0", updated: ms + offsets[firstAndLater]},
+				{status: "NEW", executed: "0", updated: ms + offsets[firstAndLater]},
+				{status: "NEW", executed: "0", updated: ms + offsets[firstAndLater]},
+				{status: "NEW", executed: "0", updated: ms + offsets[firstAndLater]},
+				{status: "PARTIALLY_FILLED", executed: "0.5", updated: ms + 7500},
+			}},
+		}
+		ex, details, err := readAsListed(t, v, start, end)
+		require.NoError(t, err, "spotOrderHistory must not error")
+		assert.Equal(t, [][2]int64{
+			{ms, ms + 8000},
+			{ms, ms + 4001},
+			{ms, ms + 2001},
+			{ms + 2000, ms + 4001},
+			{ms + 4000, ms + 8000},
+			{ms + 4000, ms + 6001},
+			{ms + 4000, ms + 5001},
+			{ms + 5000, ms + 6001},
+			{ms + 6000, ms + 8000},
+		}, v.asked(), "each full page should be asked for, then its earlier window and its later one")
+		newestFirst := func(from, to, unlisted int) []string {
+			var ids []string
+			for i := to; i >= from; i-- {
+				if i != unlisted {
+					ids = append(ids, "o"+strconv.Itoa(i))
+				}
+			}
+			return ids
+		}
+		want := slices.Concat(newestFirst(0, 599, earlierOnly), newestFirst(600, 1049, -1), newestFirst(1050, 1649, laterEarlierOnly),
+			newestFirst(1650, 2099, firstPageOnly), newestFirst(2100, 2109, firstAndLater), []string{
+				"o" + strconv.Itoa(earlierOnly), "o" + strconv.Itoa(laterEarlierOnly), "o" + strconv.Itoa(firstAndLater), "o" + strconv.Itoa(firstPageOnly),
+			})
+		require.Equal(t, want, orderIDs(details), "each window's orders must be read as listed, then each full page's others as it finished")
+		slices.SortFunc(details, byOrderID)
+		ids := v.within(ms, ms+8000)
+		wantDetails := v.placedOrders(ex.Name, ids)
+		partlyFilled := &wantDetails[slices.Index(ids, "o"+strconv.Itoa(firstAndLater))]
+		partlyFilled.Status, partlyFilled.LastUpdated = order.PartiallyFilled, time.UnixMilli(ms+7500)
+		partlyFilled.ExecutedAmount, partlyFilled.RemainingAmount, partlyFilled.AverageExecutedPrice = 0.5, 0.5, 1
+		partlyFilled.QuoteAmount, partlyFilled.Cost = 0.5, 0.5
+		requireDetails(t, wantDetails, details)
+	})
+
+	// The earlier window is a full page too, listing newest first an order at the middle which its own windows leave out
+	// and the later window then lists updated, so a full page's orders wait for every window rather than for its own
+	t.Run("an order a later window lists keeps that read over an earlier full page's", func(t *testing.T) {
+		t.Parallel()
+		middle := start.UnixMilli() + (end.UnixMilli()-start.UnixMilli())/2
+		earlierMiddle := start.UnixMilli() + (middle+1-start.UnixMilli())/2
+		offsets := offsetsUpTo(600)
+		for i := range int64(450) {
+			offsets = append(offsets, earlierMiddle-start.UnixMilli()+100+i)
+		}
+		updated := len(offsets)
+		offsets = append(offsets, middle-start.UnixMilli())
+		v := &allOrdersVenue{
+			placed: placedFrom(start, offsets...), newestFirst: true, startIncluded: true, endIncluded: true,
+			omitted: map[int][]int{updated: {4}},
+			revisions: map[int][]orderRevision{updated: {
+				{status: "NEW", executed: "0", updated: middle},
+				{status: "NEW", executed: "0", updated: middle},
+				{status: "NEW", executed: "0", updated: middle},
+				{status: "NEW", executed: "0", updated: middle},
+				{status: "FILLED", executed: "1", updated: middle + 700},
+			}},
+		}
+		ex, details, err := read(t, v, start, end)
+		require.NoError(t, err, "spotOrderHistory must not error")
+		assert.Equal(t, [][2]int64{
+			{start.UnixMilli(), end.UnixMilli()},
+			{start.UnixMilli(), middle + 1},
+			{start.UnixMilli(), earlierMiddle + 1},
+			{earlierMiddle, middle + 1},
+			{middle, end.UnixMilli()},
+		}, v.asked(), "each full page should be asked for, then its earlier window and its later one")
+		ids := v.within(start.UnixMilli(), end.UnixMilli())
+		want := v.placedOrders(ex.Name, ids)
+		filled := &want[slices.Index(ids, "o"+strconv.Itoa(updated))]
+		filled.Status, filled.LastUpdated = order.Filled, time.UnixMilli(middle+700)
+		filled.ExecutedAmount, filled.RemainingAmount, filled.AverageExecutedPrice = 1, 0, 1
+		filled.QuoteAmount, filled.Cost = 1, 1
 		requireDetails(t, want, details)
 	})
 }

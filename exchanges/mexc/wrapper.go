@@ -2016,19 +2016,13 @@ const spotOrderHistoryPageLimit = 1000
 
 // spotOrderHistory appends a pair's orders in a window to details. allOrders returns one page of orders and documents
 // neither their order nor whether its bounds are inclusive, so a full page is read again as two windows overlapping by
-// a millisecond, which misses no order between them whichever bounds the venue includes, and an order listed in both is
-// kept once
+// a millisecond, which misses no order between them whichever bounds the venue includes. Each order is kept once, as
+// the first page of fewer than 1,000 orders listing it read it. MEXC lists an order only for 7 days, so a full page can
+// list one that no shorter page does: such an order is kept, after every shorter page's orders, as the first full page
+// listing it to finish read it, which a nested page does before the page it splits
 func (e *Exchange) spotOrderHistory(ctx context.Context, pair currency.Pair, start, end time.Time, seen common.Seen[string], details *[]order.Detail) error {
-	orders, err := e.GetAllOrders(ctx, pair, start, end, spotOrderHistoryPageLimit)
-	if err != nil {
-		return err
-	}
-	if len(orders) < spotOrderHistoryPageLimit {
+	keep := func(orders []*OrderDetail) error {
 		for _, o := range orders {
-			// Orders are kept once by their IDs, so one listed without an ID could not be told from another
-			if o == nil || o.OrderID == "" {
-				return fmt.Errorf("%w: %s's history lists an order without one", errOrderIDMissing, pair)
-			}
 			if seen.CheckAndRecord(o.OrderID) {
 				continue
 			}
@@ -2040,21 +2034,48 @@ func (e *Exchange) spotOrderHistory(ctx context.Context, pair currency.Pair, sta
 		}
 		return nil
 	}
-	if start.IsZero() || end.IsZero() {
-		return fmt.Errorf("%w: %s has %d orders or more, and splitting them needs a start and an end time", errIncompleteOrderHistory, pair, spotOrderHistoryPageLimit)
+	var unlisted []*OrderDetail
+	var read func(start, end time.Time) error
+	read = func(start, end time.Time) error {
+		orders, err := e.GetAllOrders(ctx, pair, start, end, spotOrderHistoryPageLimit)
+		if err != nil {
+			return err
+		}
+		// Orders are kept once by their IDs, so one listed without an ID could not be told from another
+		if slices.ContainsFunc(orders, func(o *OrderDetail) bool { return o == nil || o.OrderID == "" }) {
+			return fmt.Errorf("%w: %s's history lists an order without one", errOrderIDMissing, pair)
+		}
+		if len(orders) < spotOrderHistoryPageLimit {
+			return keep(orders)
+		}
+		if start.IsZero() || end.IsZero() {
+			return fmt.Errorf("%w: %s has %d orders or more, and splitting them needs a start and an end time", errIncompleteOrderHistory, pair, spotOrderHistoryPageLimit)
+		}
+		from, to := start.UnixMilli(), end.UnixMilli()
+		if to-from < 3 {
+			return fmt.Errorf("%w: %s has %d orders or more between %s and %s", errIncompleteOrderHistory, pair, spotOrderHistoryPageLimit, start, end)
+		}
+		// The windows meet at the middle, or at now if that is earlier, as a window starting after now would be refused
+		// while the venue, whose clock times the orders, can list orders after now by this clock. They meet after the
+		// window starts, so that each is narrower than the window
+		middle := max(from+1, min(from+(to-from)/2, time.Now().UnixMilli()))
+		if err := read(start, time.UnixMilli(middle+1)); err != nil {
+			return err
+		}
+		if err := read(time.UnixMilli(middle), end); err != nil {
+			return err
+		}
+		for _, o := range orders {
+			if !seen[o.OrderID] {
+				unlisted = append(unlisted, o)
+			}
+		}
+		return nil
 	}
-	from, to := start.UnixMilli(), end.UnixMilli()
-	if to-from < 3 {
-		return fmt.Errorf("%w: %s has %d orders or more between %s and %s", errIncompleteOrderHistory, pair, spotOrderHistoryPageLimit, start, end)
-	}
-	// The windows meet at the middle, or at now if that is earlier, as a window starting after now would be refused
-	// while the venue, whose clock times the orders, can list orders after now by this clock. They meet after the window
-	// starts, so that each is narrower than the window
-	middle := max(from+1, min(from+(to-from)/2, time.Now().UnixMilli()))
-	if err := e.spotOrderHistory(ctx, pair, start, time.UnixMilli(middle+1), seen, details); err != nil {
+	if err := read(start, end); err != nil {
 		return err
 	}
-	return e.spotOrderHistory(ctx, pair, time.UnixMilli(middle), end, seen, details)
+	return keep(unlisted)
 }
 
 // futuresHistoryWindows splits a window into the 90 day windows the futures history endpoints serve. A window missing

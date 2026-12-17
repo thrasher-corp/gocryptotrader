@@ -448,15 +448,25 @@ func (e *Exchange) generateFuturesPublicSubscriptions(_ context.Context) (subscr
 
 // generateFuturesPrivateSubscriptions returns the configured subscriptions to the private futures channels, none
 // unless the authenticated websocket can be used, and reports the futures subscriptions with the Authenticated flag
-// which can't be expanded
+// which can't be expanded. A login has the venue push every private channel, whatever pairs, levels or interval a
+// subscription names, so each channel is subscribed once, as first configured but without levels or an interval:
+// the subscriptions then share one logged-in connection, whose pushes are relayed once, and the handler finds each
 func (e *Exchange) generateFuturesPrivateSubscriptions(_ context.Context) (subscription.List, error) {
 	if !e.Websocket.CanUseAuthenticatedEndpoints() {
 		return nil, nil
 	}
 	subs, err := e.generateSubscriptions(func(s *subscription.Subscription) bool { return s.Asset == asset.Futures && s.Authenticated })
-	return slices.DeleteFunc(subs, func(s *subscription.Subscription) bool {
-		return s.Asset != asset.Futures || !isFuturesPrivateChannel(s)
-	}), err
+	private := make(subscription.List, 0, len(futuresPrivateChannels))
+	channels := make(common.Seen[string], len(futuresPrivateChannels))
+	for _, s := range subs {
+		if s.Asset != asset.Futures || !isFuturesPrivateChannel(s) || channels.CheckAndRecord(s.Channel) {
+			continue
+		}
+		s = s.Clone()
+		s.Levels, s.Interval = 0, 0
+		private = append(private, s)
+	}
+	return private, err
 }
 
 // futuresQualifiedChannel returns a futures subscription's qualified channel for a pair, the venue's channel and

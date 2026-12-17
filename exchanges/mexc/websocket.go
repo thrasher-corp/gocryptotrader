@@ -82,9 +82,6 @@ func (e *Exchange) wsDial(ctx context.Context, conn websocket.Connection, privat
 	if private && listenKey == "" && e.Websocket.CanUseAuthenticatedEndpoints() {
 		// Dialled without a key, the connection would hold no subscription, and MEXC closes such a connection after 30
 		// seconds, which the manager answers by reconnecting every connection
-		if e.spotListenKeyRefused.Load() {
-			return errNoListenKey
-		}
 		var err error
 		if listenKey, err = e.mintListenKey(ctx); err != nil {
 			return err
@@ -133,12 +130,20 @@ func (e *Exchange) wsDial(ctx context.Context, conn websocket.Connection, privat
 	return nil
 }
 
-// Subscribe subscribes to a channel
+// Subscribe subscribes to spot channels. MEXC serves a private channel only over a connection dialled with a listen
+// key, which wsDial adds to the connection's URL, so a batch holding one is refused whole on a connection whose URL
+// carries none
 func (e *Exchange) Subscribe(ctx context.Context, conn websocket.Connection, channelsToSubscribe subscription.List) error {
-	if !e.spotPrivateChannelsUsable() && slices.ContainsFunc(channelsToSubscribe, isPrivateChannel) {
+	if slices.ContainsFunc(channelsToSubscribe, isPrivateChannel) && (!e.Websocket.CanUseAuthenticatedEndpoints() || !hasListenKey(conn)) {
 		return errNoListenKey
 	}
 	return e.handleSubscription(ctx, conn, "SUBSCRIPTION", channelsToSubscribe)
+}
+
+// hasListenKey reports whether a connection's URL carries a listen key, as wsDial adds the key it dials with to the URL
+func hasListenKey(conn websocket.Connection) bool {
+	u, err := url.Parse(conn.GetURL())
+	return err == nil && u.Query().Get("listenKey") != ""
 }
 
 // Unsubscribe unsubscribes to a channel
@@ -222,12 +227,6 @@ func (e *Exchange) generateSubscriptions(reports func(*subscription.Subscription
 	return subs, nil
 }
 
-// spotPrivateChannelsUsable reports whether the private spot channels can be used: the authenticated websocket can be,
-// and the venue hasn't refused a listen key
-func (e *Exchange) spotPrivateChannelsUsable() bool {
-	return e.Websocket.CanUseAuthenticatedEndpoints() && !e.spotListenKeyRefused.Load()
-}
-
 // isSpotSubscription reports whether a configured subscription is expanded with the spot template, as every one but a
 // futures one is, one for every asset included, so that the spot connections report its failure to expand
 func isSpotSubscription(s *subscription.Subscription) bool {
@@ -253,16 +252,22 @@ func (e *Exchange) generatePublicSubscriptions(_ context.Context) (subscription.
 	return slices.DeleteFunc(subs, func(s *subscription.Subscription) bool { return s.Asset != asset.Spot || isPrivateChannel(s) }), err
 }
 
-// generatePrivateSubscriptions returns the configured subscriptions to the private spot channels, none unless they can
-// be used, and reports the spot subscriptions with the Authenticated flag which can't be expanded. A connect dials the
-// private connection only for the subscriptions this returns, so during one it also mints the listen key that
-// connection needs, and a key MEXC refuses leaves the connection undialled rather than dialled without one
+// generatePrivateSubscriptions returns the configured subscriptions to the private spot channels, none unless the
+// authenticated websocket can be used, and reports the spot subscriptions with the Authenticated flag which can't be
+// expanded. A private channel is subscribed without the pairs, levels or interval a subscription names, so each is
+// subscribed once, as first configured: the subscriptions then share one connection and its listen key, whose pushes
+// are relayed once. A connect dials the private connection only for the subscriptions this returns, so during one it
+// also mints the listen key that connection needs, and a key it can't mint leaves the connection undialled for that
+// connect, with the reason, rather than dialled without one
 func (e *Exchange) generatePrivateSubscriptions(ctx context.Context) (subscription.List, error) {
-	if !e.spotPrivateChannelsUsable() {
+	if !e.Websocket.CanUseAuthenticatedEndpoints() {
 		return nil, nil
 	}
 	subs, err := e.generateSubscriptions(func(s *subscription.Subscription) bool { return isSpotSubscription(s) && s.Authenticated })
-	subs = slices.DeleteFunc(subs, func(s *subscription.Subscription) bool { return s.Asset != asset.Spot || !isPrivateChannel(s) })
+	channels := make(common.Seen[string])
+	subs = slices.DeleteFunc(subs, func(s *subscription.Subscription) bool {
+		return s.Asset != asset.Spot || !isPrivateChannel(s) || channels.CheckAndRecord(s.QualifiedChannel)
+	})
 	if len(subs) == 0 || !e.Websocket.IsConnecting() {
 		return subs, err
 	}

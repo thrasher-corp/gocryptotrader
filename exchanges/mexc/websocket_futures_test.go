@@ -2320,46 +2320,24 @@ func TestGenerateFuturesSubscriptions(t *testing.T) {
 		refusing.Features.Subscriptions = defaultSubscriptions.Clone()
 		refusing.API.AuthenticatedWebsocketSupport = true
 		refusing.Websocket.SetCanUseAuthenticatedEndpoints(true)
-		spotPublic, err := refusing.generatePublicSubscriptions(t.Context())
-		require.NoError(t, err, "generatePublicSubscriptions must not error")
-		require.NotEmpty(t, spotPublic, "the public spot channels must be generated")
 		spotPrivate, err := refusing.generatePrivateSubscriptions(t.Context())
 		require.NoError(t, err, "generatePrivateSubscriptions must not error")
 		require.NotEmpty(t, spotPrivate, "the private spot channels must be generated before a listen key is refused")
 
-		// The refusal holds across the public dials around it, and no private connection is dialled without a key
+		// Each private dial asks for a key, around the public dials, and no private connection is dialled without one
 		require.NoError(t, refusing.WebsocketConnect(t.Context(), &listenKeyTestConn{url: "wss://public"}), "WebsocketConnect must not error")
 		require.ErrorIs(t, refusing.wsConnectPrivate(t.Context(), &failingDialConn{url: "wss://private"}), errNoListenKey, "wsConnectPrivate must return the refusal before dialling")
 		require.NoError(t, refusing.WebsocketConnect(t.Context(), &listenKeyTestConn{url: "wss://public"}), "WebsocketConnect must not error")
 		privateConn := &listenKeyTestConn{url: "wss://private"}
 		require.ErrorIs(t, refusing.wsConnectPrivate(t.Context(), privateConn), errNoListenKey, "wsConnectPrivate must not dial without a listen key")
 		assert.Zero(t, privateConn.dials.Load(), "the private connection should not be dialled")
-		assert.Len(t, listenKeyRequests, 1, "a refused listen key should not be asked for again")
-
-		// The venue would accept every channel here, so a private one sent without a listen key would be stored
-		replies := map[string]string{spotPublic[0].QualifiedChannel: `{"id":0,"code":0,"msg":"` + spotPublic[0].QualifiedChannel + `"}`}
-		for _, s := range spotPrivate {
-			replies[s.QualifiedChannel] = `{"id":0,"code":0,"msg":"` + s.QualifiedChannel + `"}`
-		}
-		conn := &subscriptionTestConn{replies: replies}
-		assert.ErrorIs(t, refusing.Subscribe(t.Context(), conn, subscription.List{spotPublic[0], spotPrivate[0]}), errNoListenKey,
-			"a batch carrying a private spot channel should be refused whole")
-		assert.NoError(t, refusing.Subscribe(t.Context(), conn, spotPublic[:1]), "a public spot channel should still be subscribed")
-		assert.ErrorIs(t, refusing.Subscribe(t.Context(), conn, spotPrivate), errNoListenKey, "the private spot channels should be refused without a listen key")
-		unflagged := spotPrivate[0].Clone()
-		unflagged.Authenticated = false
-		assert.ErrorIs(t, refusing.Subscribe(t.Context(), conn, subscription.List{unflagged}), errNoListenKey,
-			"a private spot channel configured without the Authenticated flag should be refused too")
-		stored := refusing.Websocket.GetSubscriptions()
-		require.Len(t, stored, 1, "only the public spot channel must be subscribed")
-		assert.Equal(t, spotPublic[0].QualifiedChannel, stored[0].QualifiedChannel, "only the public spot channel should be subscribed")
+		assert.Len(t, listenKeyRequests, 2, "each private dial should ask for a listen key")
 		left, err := refusing.generatePrivateSubscriptions(t.Context())
 		require.NoError(t, err, "generatePrivateSubscriptions must not error")
-		assert.Empty(t, left, "the private spot channels should be left out once a listen key is refused")
-		refusing.Features.Subscriptions = append(defaultSubscriptions.Clone(), &subscription.Subscription{Enabled: true, Asset: asset.Spot, Channel: unflagged.Channel})
-		left, err = refusing.generatePrivateSubscriptions(t.Context())
-		require.NoError(t, err, "generatePrivateSubscriptions must not error")
-		assert.Empty(t, left, "a private spot channel configured without the Authenticated flag should be left out too")
+		require.Len(t, left, len(spotPrivate), "the private spot channels must be generated for the next connect")
+		for i := range left {
+			assert.Equal(t, spotPrivate[i].QualifiedChannel, left[i].QualifiedChannel, "the private spot channels should be generated for the next connect")
+		}
 
 		futuresPrivate, err := refusing.generateFuturesPrivateSubscriptions(t.Context())
 		require.NoError(t, err, "generateFuturesPrivateSubscriptions must not error")
@@ -2373,14 +2351,6 @@ func TestGenerateFuturesSubscriptions(t *testing.T) {
 		futuresConn := dialFuturesTestVenue(t, refusing, venue.handle)
 		require.NoError(t, refusing.websocketFuturesSubscribePrivate(t.Context(), futuresConn, futuresPrivate), "websocketFuturesSubscribePrivate must not error")
 		assert.Equal(t, []string{futuresMethodLogin}, venue.methods(), "the private futures connection should log in")
-
-		// Neither the futures login nor an unsubscription lifts the refusal
-		assert.NoError(t, refusing.Unsubscribe(t.Context(), conn, spotPublic[:1]), "the public spot channel should be unsubscribed")
-		left, err = refusing.generatePrivateSubscriptions(t.Context())
-		require.NoError(t, err, "generatePrivateSubscriptions must not error")
-		assert.Empty(t, left, "the private spot channels should stay left out")
-		require.ErrorIs(t, refusing.wsConnectPrivate(t.Context(), &listenKeyTestConn{url: "wss://private"}), errNoListenKey, "wsConnectPrivate must not dial without a listen key")
-		assert.Len(t, listenKeyRequests, 1, "a refused listen key should not be asked for again")
 	})
 
 	t.Run("private channels kept once a spot listen key request fails", func(t *testing.T) {
@@ -2421,7 +2391,7 @@ func TestGenerateFuturesSubscriptions(t *testing.T) {
 				assert.Zero(t, privateConn.dials.Load(), "the private connection should not be dialled")
 				left, err := failing.generatePrivateSubscriptions(t.Context())
 				require.NoError(t, err, "generatePrivateSubscriptions must not error")
-				assert.Empty(t, left, "the private spot channels should be left out once the listen key request fails")
+				assert.Len(t, left, 3, "the private spot channels should be generated for the next connect, which asks for a listen key again")
 				futuresPrivate, err := failing.generateFuturesPrivateSubscriptions(t.Context())
 				require.NoError(t, err, "generateFuturesPrivateSubscriptions must not error")
 				assert.Len(t, futuresPrivate, 4, "the private futures channels should be kept")
@@ -2463,8 +2433,10 @@ func TestGenerateFuturesSubscriptions(t *testing.T) {
 
 		// A flush reconnects under the manager's lock, where the connection monitor can't redial first as it can between a
 		// Shutdown and a Connect
-		require.NoError(t, ex.Websocket.FlushChannels(context.WithoutCancel(t.Context())), "FlushChannels must not error")
-		require.NoError(t, ex.Websocket.FlushChannels(context.WithoutCancel(t.Context())), "FlushChannels must not error")
+		for range 2 {
+			require.ErrorIs(t, ex.Websocket.FlushChannels(context.WithoutCancel(t.Context())), errNoListenKey,
+				"each flush must ask for a listen key again and report the private spot channel it couldn't subscribe")
+		}
 		var logins int
 		for _, m := range venue.methods() {
 			if m == futuresMethodLogin {
@@ -2480,7 +2452,131 @@ func TestGenerateFuturesSubscriptions(t *testing.T) {
 		}
 		assert.ElementsMatch(t, []string{"futures personal.asset", "futures personal.position"}, private,
 			"the private futures subscriptions should be kept, and the private spot one left out")
-		assert.Len(t, listenKeyRequests, 1, "a refused listen key should not be asked for again")
+		assert.Len(t, listenKeyRequests, 3, "each connect should ask for a listen key")
+	})
+}
+
+// futuresAccountRows returns n subscriptions to the futures account channel, each naming a contract of its own
+func futuresAccountRows(n int) subscription.List {
+	rows := make(subscription.List, 0, n)
+	for i := range n {
+		rows = append(rows, &subscription.Subscription{
+			Enabled: true, Asset: asset.Futures, Channel: subscription.MyAccountChannel, Authenticated: true,
+			Pairs: currency.Pairs{currency.NewPair(currency.NewCode("COIN"+strconv.Itoa(i)), currency.USDT)},
+		})
+	}
+	return rows
+}
+
+func TestGenerateFuturesPrivateSubscriptions(t *testing.T) {
+	t.Parallel()
+
+	// generated holds the fields the generator decides, which are compared rather than whole subscriptions with their
+	// lock and state
+	type generated struct {
+		Channel, QualifiedChannel string
+		Pairs                     currency.Pairs
+		Levels                    int
+		Interval                  kline.Interval
+	}
+	project := func(subs subscription.List) []generated {
+		got := make([]generated, 0, len(subs))
+		for _, s := range subs {
+			got = append(got, generated{s.Channel, s.QualifiedChannel, s.Pairs, s.Levels, s.Interval})
+		}
+		return got
+	}
+	privateDefaults := slices.DeleteFunc(defaultSubscriptions.Clone(), func(s *subscription.Subscription) bool {
+		return s.Asset != asset.Futures || !s.Authenticated
+	})
+	require.Len(t, privateDefaults, len(futuresPrivateChannels), "the defaults must hold each private futures channel once")
+	orders := &subscription.Subscription{Enabled: true, Asset: asset.Futures, Channel: subscription.MyOrdersChannel, Authenticated: true}
+	coin0 := currency.Pairs{currency.NewPair(currency.NewCode("COIN0"), currency.USDT)}
+	for _, tc := range []struct {
+		name string
+		subs subscription.List
+		// want holds the subscriptions expected as configured rows, expanded as the generator expands them
+		want subscription.List
+	}{
+		{name: "the defaults, which the v24 migration adds, as configured", subs: privateDefaults, want: privateDefaults},
+		{
+			name: "31 rows once per channel, as first configured",
+			subs: append(futuresAccountRows(30), orders),
+			want: append(futuresAccountRows(1), orders),
+		},
+		{
+			name: "levels and intervals left out",
+			subs: subscription.List{
+				{Enabled: true, Asset: asset.Futures, Channel: subscription.MyOrdersChannel, Authenticated: true, Interval: kline.FifteenMin, Pairs: coin0},
+				{Enabled: true, Asset: asset.Futures, Channel: subscription.MyOrdersChannel, Authenticated: true, Levels: 5},
+				{Enabled: true, Asset: asset.Futures, Channel: FuturesPositionsChannel, Authenticated: true, Levels: 20, Pairs: coin0},
+			},
+			want: subscription.List{
+				{Enabled: true, Asset: asset.Futures, Channel: subscription.MyOrdersChannel, Authenticated: true, Pairs: coin0},
+				{Enabled: true, Asset: asset.Futures, Channel: FuturesPositionsChannel, Authenticated: true, Pairs: coin0},
+			},
+		},
+		{
+			// A subscription already qualified is expanded as itself, so it is the configured one
+			name: "a qualified subscription's interval left out without changing it",
+			subs: subscription.List{
+				{Enabled: true, Asset: asset.Futures, Channel: subscription.MyOrdersChannel, Authenticated: true, Interval: kline.FifteenMin, QualifiedChannel: futuresChannelOrder},
+			},
+			want: subscription.List{
+				{Enabled: true, Asset: asset.Futures, Channel: subscription.MyOrdersChannel, Authenticated: true, QualifiedChannel: futuresChannelOrder},
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newFuturesWebsocketTestExchange(t)
+			ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+			ex.Features.Subscriptions = tc.subs.Clone()
+			want, err := tc.want.ExpandTemplates(ex)
+			require.NoError(t, err, "ExpandTemplates must not error")
+			got, err := ex.generateFuturesPrivateSubscriptions(t.Context())
+			require.NoError(t, err, "generateFuturesPrivateSubscriptions must not error")
+			assert.Equal(t, project(want), project(got), "each private channel should be subscribed once")
+			for i, s := range ex.Features.Subscriptions {
+				assert.Equalf(t, tc.subs[i].Levels, s.Levels, "configured subscription %d's levels should be kept", i)
+				assert.Equalf(t, tc.subs[i].Interval, s.Interval, "configured subscription %d's interval should be kept", i)
+			}
+		})
+	}
+
+	t.Run("31 rows share one logged-in connection, which relays each push once", func(t *testing.T) {
+		t.Parallel()
+		ex := newFuturesWebsocketTestExchange(t)
+		ex.SetCredentials(&accounts.Credentials{Key: "test-key", Secret: "test-secret"})
+		ex.API.AuthenticatedWebsocketSupport = true
+		ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+		venue := new(futuresVenue)
+		require.NoError(t, connectFuturesVenue(t, ex, venue, append(futuresAccountRows(30), orders.Clone())), "Connect must not error")
+		loggedIn := venue.loggedIn()
+		assert.Len(t, loggedIn, 1, "the private subscriptions should share one logged-in connection")
+		assert.Len(t, ex.Websocket.GetSubscriptions(), 2, "each private channel should be subscribed once")
+
+		// The venue pushes to every logged-in connection, and a frame the handler can't route follows the pushes, so
+		// once each connection's has been relayed, so have its pushes
+		for _, frame := range []string{futuresOrderFrame, futuresAssetFrame, `{"channel":"unrouted","data":"","ts":1760942212000}`} {
+			venue.pushLoggedIn(t, frame)
+		}
+		var orderRelays, balanceRelays int
+		for unrouted := 0; unrouted < len(loggedIn); {
+			switch p := relayed(t, ex).(type) {
+			case *order.Detail:
+				orderRelays++
+			case accounts.SubAccounts:
+				balanceRelays++
+			case websocket.UnhandledMessageWarning:
+				unrouted++
+			default:
+				require.Failf(t, "only the pushes must be relayed", "relayed %T: %+v", p, p)
+			}
+		}
+		assert.Equal(t, 1, orderRelays, "the order should be relayed once")
+		assert.Equal(t, 1, balanceRelays, "the balance should be relayed once")
+		requireNothingRelayed(t, ex)
 	})
 }
 
@@ -2947,6 +3043,15 @@ func TestMigratedSubscriptionsCoverFutures(t *testing.T) {
 		"deal@BTC_USDT", "deal@ETH_USDT",
 		"kline@BTC_USDT@Min15", "kline@ETH_USDT@Min15",
 	}, got, "the upgraded config should subscribe to every public futures channel for each enabled contract")
+	ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+	private, err := ex.generateFuturesPrivateSubscriptions(t.Context())
+	require.NoError(t, err, "generateFuturesPrivateSubscriptions must not error")
+	got = got[:0]
+	for _, s := range private {
+		got = append(got, s.QualifiedChannel)
+	}
+	assert.ElementsMatch(t, []string{futuresChannelOrder, futuresChannelOrderDeal, futuresChannelAsset, futuresChannelPosition}, got,
+		"the upgraded config should subscribe to every private futures channel once")
 	spot, err := ex.generatePublicSubscriptions(t.Context())
 	require.NoError(t, err, "generatePublicSubscriptions must not error")
 	for _, s := range spot {
@@ -2970,6 +3075,8 @@ type futuresVenue struct {
 	sent    []string
 	// requests holds each request's method and parameters as the venue reads them
 	requests []string
+	// loggedInConns holds each connection whose login was accepted, as the venue pushes the private channels to each
+	loggedInConns []*gws.Conn
 }
 
 // delist makes the venue refuse a contract from now on, as it does one it no longer lists
@@ -2999,6 +3106,24 @@ func (v *futuresVenue) push(t *testing.T, frame string) {
 	defer v.mu.Unlock()
 	require.NotNil(t, v.conn, "the venue must have a connection to push to")
 	require.NoError(t, v.conn.WriteMessage(gws.TextMessage, []byte(frame)), "the venue must push the frame")
+}
+
+// pushLoggedIn sends a frame to every logged-in connection, as the venue pushes the private channels to each
+func (v *futuresVenue) pushLoggedIn(t *testing.T, frame string) {
+	t.Helper()
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	require.NotEmpty(t, v.loggedInConns, "the venue must have a logged-in connection to push to")
+	for _, conn := range v.loggedInConns {
+		require.NoError(t, conn.WriteMessage(gws.TextMessage, []byte(frame)), "the venue must push the frame")
+	}
+}
+
+// loggedIn returns the connections whose login the venue accepted
+func (v *futuresVenue) loggedIn() []*gws.Conn {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return slices.Clone(v.loggedInConns)
 }
 
 // methods returns the methods the venue has been sent
@@ -3056,6 +3181,9 @@ func (v *futuresVenue) handle(_ testing.TB, msg []byte, conn *gws.Conn) error {
 		if v.atLogin != nil {
 			v.atLogin()
 		}
+		v.mu.Lock()
+		v.loggedInConns = append(v.loggedInConns, conn)
+		v.mu.Unlock()
 		if v.beforeLogin != "" {
 			if err := v.write(conn, v.beforeLogin); err != nil {
 				return err

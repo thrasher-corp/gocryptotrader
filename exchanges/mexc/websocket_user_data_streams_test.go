@@ -319,7 +319,6 @@ func TestMintListenKey(t *testing.T) {
 			assert.Equal(t, tc.listenKey, listenKey, "mintListenKey should return the minted key and nothing on a refusal")
 			if tc.err == nil {
 				require.NoError(t, err, "mintListenKey must not error")
-				assert.False(t, ex.spotListenKeyRefused.Load(), "a minted key should not be recorded as refused")
 				return
 			}
 			assert.ErrorIs(t, err, errNoListenKey, "the missing listen key should be named")
@@ -329,7 +328,6 @@ func TestMintListenKey(t *testing.T) {
 				assert.True(t, ok, "the venue's refusal should be returned")
 				assert.Equal(t, *tc.refusal, refusal, "the refusal should carry the venue's code and message")
 			}
-			assert.True(t, ex.spotListenKeyRefused.Load(), "the refusal should be recorded")
 		})
 	}
 }

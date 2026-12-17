@@ -101,15 +101,15 @@ func (e *Exchange) keepListenKeyAlive(ctx context.Context, conn websocket.Connec
 	}
 }
 
-// mintListenKey mints a listen key for the private spot connection. A refusal, or a reply without a key, is recorded so
-// that the private spot channels are left out from then on, and returned
+// mintListenKey mints a listen key for the private spot connection, or returns why it couldn't, such as a reply without
+// a key. A failure leaves the key out of the connect asking for it only, as MEXC refuses a key for reasons that pass,
+// such as the cap on an account's listen keys, and a request can fail without MEXC refusing it
 func (e *Exchange) mintListenKey(ctx context.Context) (string, error) {
 	listenKey, err := e.GenerateListenKey(ctx)
 	if err == nil && listenKey == "" {
 		err = errEmptyListenKey
 	}
 	if err != nil {
-		e.spotListenKeyRefused.Store(true)
 		return "", fmt.Errorf("%w: %w", errNoListenKey, err)
 	}
 	return listenKey, nil

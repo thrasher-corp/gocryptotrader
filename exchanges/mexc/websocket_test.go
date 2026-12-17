@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -451,7 +452,7 @@ func TestWebsocketDial(t *testing.T) {
 
 	// Dialled without a key, the private connection would hold no subscription, and MEXC closes such a connection after
 	// 30 seconds, which the manager answers by reconnecting every connection
-	t.Run("private connection not dialled once a listen key is refused", func(t *testing.T) {
+	t.Run("private connection not dialled while no listen key can be minted", func(t *testing.T) {
 		t.Parallel()
 		var listenKeyRequests atomic.Int64
 		ex := newSignedTestExchange(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -465,13 +466,14 @@ func TestWebsocketDial(t *testing.T) {
 		refusal, ok := tradeRefusal(err)
 		assert.True(t, ok, "the venue's refusal should be returned")
 		assert.Equal(t, tradeVenueRefusal{Code: 700003, Message: "listen key limit reached"}, refusal, "the refusal should carry the venue's code and message")
-		require.ErrorIs(t, ex.wsDial(t.Context(), second, true), errNoListenKey, "wsDial must refuse to dial the private connection once a listen key is refused")
+		err = ex.wsDial(t.Context(), second, true)
+		require.ErrorIs(t, err, errNoListenKey, "wsDial must refuse to dial the private connection without a listen key")
+		assert.ErrorIs(t, err, request.ErrBadStatus, "the next dial should ask for a key again and return the venue's refusal")
 		for _, conn := range []*listenKeyTestConn{first, second} {
 			assert.Zero(t, conn.dials.Load(), "the private connection should not be dialled")
 			assert.Equal(t, "wss://private", conn.url, "the private connection's URL should be left as it was")
 		}
-		assert.Equal(t, int64(1), listenKeyRequests.Load(), "a refused listen key should not be asked for again")
-		assert.True(t, ex.spotListenKeyRefused.Load(), "the refusal should be recorded")
+		assert.Equal(t, int64(2), listenKeyRequests.Load(), "each dial should ask for a listen key")
 		assert.True(t, ex.Websocket.CanUseAuthenticatedEndpoints(), "the authenticated websocket should stay usable, as the private futures channels log in with the API key")
 	})
 
@@ -793,47 +795,132 @@ func TestSubscribe(t *testing.T) {
 		assert.Same(t, subs[0], ex.Websocket.GetSubscription(subs[0]), "the subscribed channel should be stored")
 	})
 
-	for _, tc := range []struct {
+	// A batch holding a private channel is refused whole on a connection without a listen key, as the guard goes by the
+	// qualified channel: neither the Authenticated flag, nor the name a channel is configured by, nor where the channel
+	// sits in the batch lets a private one through, and a public channel's flag refuses nothing
+	type batchKind struct {
 		name    string
-		refused bool
+		private bool
+		batch   func(t *testing.T, public, private subscription.List) subscription.List
+	}
+	channels := []string{subscription.MyTradesChannel, subscription.MyOrdersChannel, subscription.MyAccountChannel}
+	kinds := make([]batchKind, 0, 3+3*len(channels))
+	kinds = append(kinds,
+		batchKind{"the private channels alone", true, func(_ *testing.T, _, private subscription.List) subscription.List { return private }},
+		batchKind{"the private channels behind a public one, the last without the Authenticated flag", true, func(_ *testing.T, public, private subscription.List) subscription.List {
+			private[len(private)-1].Authenticated = false
+			return append(subscription.List{public[1]}, private...)
+		}},
+		batchKind{"a public channel with the Authenticated flag", false, func(_ *testing.T, public, _ subscription.List) subscription.List {
+			public[1].Authenticated = true
+			return subscription.List{public[1]}
+		}},
+	)
+	pick := func(t *testing.T, private subscription.List, channel string) *subscription.Subscription {
+		t.Helper()
+		i := slices.IndexFunc(private, func(s *subscription.Subscription) bool { return s.Channel == channel })
+		require.NotEqualf(t, -1, i, "the private %s channel must be generated", channel)
+		return private[i]
+	}
+	for _, channel := range channels {
+		kinds = append(kinds,
+			batchKind{channel + " with the Authenticated flag between public ones", true, func(t *testing.T, public, private subscription.List) subscription.List {
+				t.Helper()
+				return subscription.List{public[1], pick(t, private, channel), public[2]}
+			}},
+			batchKind{channel + " without the Authenticated flag between public ones", true, func(t *testing.T, public, private subscription.List) subscription.List {
+				t.Helper()
+				s := pick(t, private, channel)
+				s.Authenticated = false
+				return subscription.List{public[1], s, public[2]}
+			}},
+			batchKind{channel + " named as the venue names it between public ones", true, func(t *testing.T, public, private subscription.List) subscription.List {
+				t.Helper()
+				s := pick(t, private, channel)
+				s.Channel = channelName(s)
+				return subscription.List{public[1], s, public[2]}
+			}},
+		)
+	}
+	for _, conn := range []struct {
+		name          string
+		authenticated bool
+		url           string
+		refuses       bool
 	}{
-		{name: "private channels subscribed while they can be used"},
-		{name: "private channels refused once a listen key is refused", refused: true},
+		{name: "on a connection with a listen key", authenticated: true, url: "wss://wbs-api.mexc.com/ws?listenKey=key-minted"},
+		{name: "while the authenticated websocket can't be used", url: "wss://wbs-api.mexc.com/ws?listenKey=key-minted", refuses: true},
+		{name: "on a connection without a listen key", authenticated: true, url: "wss://wbs-api.mexc.com/ws", refuses: true},
+		{name: "on a connection with an empty listen key", authenticated: true, url: "wss://wbs-api.mexc.com/ws?listenKey=", refuses: true},
+	} {
+		for _, kind := range kinds {
+			refused := conn.refuses && kind.private
+			outcome := " subscribed "
+			if refused {
+				outcome = " refused "
+			}
+			t.Run(kind.name+outcome+conn.name, func(t *testing.T) {
+				t.Parallel()
+				ex := newPrivateTestExchange(t, func(_ http.ResponseWriter, r *http.Request) {
+					t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+				})
+				ex.Features.Subscriptions = defaultSubscriptions.Clone()
+				ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+				public, err := ex.generatePublicSubscriptions(t.Context())
+				require.NoError(t, err, "generatePublicSubscriptions must not error")
+				require.GreaterOrEqual(t, len(public), 3, "the public spot channels must be generated")
+				private, err := ex.generatePrivateSubscriptions(t.Context())
+				require.NoError(t, err, "generatePrivateSubscriptions must not error")
+				require.NotEmpty(t, private, "the private spot channels must be generated")
+				require.False(t, slices.ContainsFunc(private, func(s *subscription.Subscription) bool { return !s.Authenticated }),
+					"the private spot channels must be generated with the Authenticated flag")
+				batch := kind.batch(t, public, private)
+				replies := make(map[string]string)
+				for _, s := range append(subscription.List{public[0]}, batch...) {
+					replies[s.QualifiedChannel] = `{"id":0,"code":0,"msg":"` + s.QualifiedChannel + `"}`
+				}
+				c := &subscriptionTestConn{replies: replies, url: conn.url}
+				ex.Websocket.SetCanUseAuthenticatedEndpoints(conn.authenticated)
+				require.NoError(t, ex.Subscribe(t.Context(), c, public[:1]), "Subscribe must subscribe a public spot channel")
+				err = ex.Subscribe(t.Context(), c, batch)
+				want := append(subscription.List{public[0]}, batch...)
+				if refused {
+					assert.ErrorIs(t, err, errNoListenKey, "a batch holding a private spot channel should be refused")
+					want = want[:1]
+				} else {
+					assert.NoError(t, err, "the batch should be subscribed")
+				}
+				sent := make([]string, 0, len(want))
+				for _, s := range want {
+					sent = append(sent, s.QualifiedChannel)
+				}
+				assert.ElementsMatch(t, sent, c.sent, "only the channels subscribed should be sent")
+				assert.ElementsMatch(t, want, ex.Websocket.GetSubscriptions(), "only the channels subscribed should be stored")
+			})
+		}
+	}
+}
+
+func TestHasListenKey(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, url string
+		want      bool
+	}{
+		{name: "a listen key", url: "wss://wbs-api.mexc.com/ws?listenKey=key-minted", want: true},
+		{name: "a listen key after another parameter", url: "wss://wbs-api.mexc.com/ws?region=1&listenKey=key-minted", want: true},
+		{name: "no query", url: "wss://wbs-api.mexc.com/ws"},
+		{name: "an empty listen key", url: "wss://wbs-api.mexc.com/ws?listenKey="},
+		{name: "a parameter named in another case", url: "wss://wbs-api.mexc.com/ws?listenkey=key-minted"},
+		{name: "a listen key in the fragment", url: "wss://wbs-api.mexc.com/ws#listenKey=key-minted"},
+		{name: "a URL that can't be parsed", url: "://wbs-api.mexc.com/ws?listenKey=key-minted"},
+		{name: "a listen key after an empty one", url: "wss://wbs-api.mexc.com/ws?listenKey=&listenKey=key-minted"},
+		{name: "a listen key beside a parameter that can't be decoded", url: "wss://wbs-api.mexc.com/ws?region=%QQ&listenKey=key-minted", want: true},
+		{name: "a listen key whose name is percent-encoded", url: "wss://wbs-api.mexc.com/ws?listen%4Bey=key-minted", want: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			ex := newPrivateTestExchange(t, func(_ http.ResponseWriter, r *http.Request) {
-				t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
-			})
-			ex.Features.Subscriptions = defaultSubscriptions.Clone()
-			ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
-			public, err := ex.generatePublicSubscriptions(t.Context())
-			require.NoError(t, err, "generatePublicSubscriptions must not error")
-			require.NotEmpty(t, public, "the public spot channels must be generated")
-			private, err := ex.generatePrivateSubscriptions(t.Context())
-			require.NoError(t, err, "generatePrivateSubscriptions must not error")
-			require.NotEmpty(t, private, "the private spot channels must be generated")
-			replies := make(map[string]string)
-			for _, s := range append(subscription.List{public[0]}, private...) {
-				replies[s.QualifiedChannel] = `{"id":0,"code":0,"msg":"` + s.QualifiedChannel + `"}`
-			}
-			conn := &subscriptionTestConn{replies: replies}
-			ex.spotListenKeyRefused.Store(tc.refused)
-			require.NoError(t, ex.Subscribe(t.Context(), conn, public[:1]), "Subscribe must subscribe a public spot channel")
-			err = ex.Subscribe(t.Context(), conn, private)
-			want := append(subscription.List{public[0]}, private...)
-			if tc.refused {
-				assert.ErrorIs(t, err, errNoListenKey, "the private spot channels should be refused without a listen key")
-				want = want[:1]
-			} else {
-				assert.NoError(t, err, "the private spot channels should be subscribed")
-			}
-			sent := make([]string, 0, len(want))
-			for _, s := range want {
-				sent = append(sent, s.QualifiedChannel)
-			}
-			assert.ElementsMatch(t, sent, conn.sent, "only the channels subscribed should be sent")
-			assert.ElementsMatch(t, want, ex.Websocket.GetSubscriptions(), "only the channels subscribed should be stored")
+			assert.Equal(t, tc.want, hasListenKey(&subscriptionTestConn{url: tc.url}), "hasListenKey should report whether the URL carries a listen key")
 		})
 	}
 }
@@ -870,101 +957,181 @@ func TestUnsubscribe(t *testing.T) {
 	assert.Empty(t, ex.Websocket.GetSubscriptions(), "the unsubscribed channels should be removed")
 }
 
-func TestSpotPrivateChannelsUsable(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name                   string
-		authenticated, refused bool
-		usable                 bool
-	}{
-		{name: "authenticated", authenticated: true, usable: true},
-		{name: "authenticated, listen key refused", authenticated: true, refused: true},
-		{name: "unauthenticated, listen key refused", refused: true},
-		{name: "unauthenticated"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			ex := &Exchange{Websocket: new(websocket.Manager)}
-			ex.Websocket.SetCanUseAuthenticatedEndpoints(tc.authenticated)
-			ex.spotListenKeyRefused.Store(tc.refused)
-			assert.Equal(t, tc.usable, ex.spotPrivateChannelsUsable(), "the private spot channels should be usable only with the authenticated websocket and no listen key refused")
+// spotPrivateRows returns n subscriptions to the private spot channels in turn, each naming a pair of its own
+func spotPrivateRows(n int) subscription.List {
+	channels := []string{subscription.MyAccountChannel, subscription.MyTradesChannel, subscription.MyOrdersChannel}
+	rows := make(subscription.List, 0, n)
+	for i := range n {
+		rows = append(rows, &subscription.Subscription{
+			Enabled: true, Asset: asset.Spot, Channel: channels[i%len(channels)], Authenticated: true,
+			Pairs: currency.Pairs{currency.NewPair(currency.NewCode("COIN"+strconv.Itoa(i)), currency.USDT)},
 		})
 	}
+	return rows
 }
 
 func TestGeneratePrivateSubscriptions(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name                   string
-		authenticated, refused bool
-		channels               []string
+		name          string
+		authenticated bool
+		// subs is nil for the defaults
+		subs     subscription.List
+		channels []string
+		// pairs holds the pairs each channel is generated with, when the case names them
+		pairs map[string]currency.Pairs
 	}{
 		{name: "authenticated", authenticated: true, channels: []string{channelAccountV3, channelPrivateDealsV3, channelPrivateOrdersAPI}},
-		{name: "listen key refused", authenticated: true, refused: true},
 		{name: "unauthenticated"},
+		{
+			name: "31 rows once per channel, as first configured", authenticated: true, subs: spotPrivateRows(31),
+			channels: []string{channelAccountV3, channelPrivateDealsV3, channelPrivateOrdersAPI},
+			pairs: map[string]currency.Pairs{
+				channelAccountV3:        {currency.NewPair(currency.NewCode("COIN0"), currency.USDT)},
+				channelPrivateDealsV3:   {currency.NewPair(currency.NewCode("COIN1"), currency.USDT)},
+				channelPrivateOrdersAPI: {currency.NewPair(currency.NewCode("COIN2"), currency.USDT)},
+			},
+		},
+		{
+			name: "a channel named both ways once, as first configured", authenticated: true,
+			subs: subscription.List{
+				{Enabled: true, Asset: asset.Spot, Channel: subscription.MyAccountChannel, Authenticated: true, Pairs: currency.Pairs{currency.NewPair(currency.NewCode("COIN0"), currency.USDT)}},
+				{Enabled: true, Asset: asset.Spot, Channel: channelAccountV3, Pairs: currency.Pairs{currency.NewPair(currency.NewCode("COIN1"), currency.USDT)}},
+				{Enabled: true, Asset: asset.Spot, Channel: channelAccountV3, Authenticated: true},
+			},
+			channels: []string{channelAccountV3},
+			pairs:    map[string]currency.Pairs{channelAccountV3: {currency.NewPair(currency.NewCode("COIN0"), currency.USDT)}},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			// Outside a connect nothing is dialled, so no listen key is asked for
 			ex := newUnsentTestExchange(t)
 			require.NoError(t, ex.setEnabledPairs(spotTradablePair), "setEnabledPairs must not error")
-			ex.Features.Subscriptions = defaultSubscriptions.Clone()
+			configured := tc.subs
+			if configured == nil {
+				configured = defaultSubscriptions
+			}
+			ex.Features.Subscriptions = configured.Clone()
 			ex.Websocket.SetCanUseAuthenticatedEndpoints(tc.authenticated)
-			ex.spotListenKeyRefused.Store(tc.refused)
 			subs, err := ex.generatePrivateSubscriptions(t.Context())
 			require.NoError(t, err, "generatePrivateSubscriptions must not error")
 			channels := make([]string, 0, len(subs))
 			for _, s := range subs {
 				assert.Equalf(t, asset.Spot, s.Asset, "%s should be a spot channel", s.QualifiedChannel)
-				channels = append(channels, wsChannelName(s.QualifiedChannel))
+				channel := wsChannelName(s.QualifiedChannel)
+				channels = append(channels, channel)
+				if tc.pairs != nil {
+					assert.Equalf(t, tc.pairs[channel], s.Pairs, "%s should be generated as first configured", s.QualifiedChannel)
+				}
 			}
-			assert.ElementsMatch(t, tc.channels, channels, "the private spot channels should be generated only while they can be used")
+			assert.ElementsMatch(t, tc.channels, channels, "each private spot channel should be generated once, only while the authenticated websocket can be used")
 			assert.Nil(t, ex.pendingListenKey.Load(), "no listen key should be minted outside a connect")
 		})
 	}
 
-	// Connects through the websocket manager to a local venue whose listen key endpoint refuses, as it does once an
-	// account holds its 60 keys. MEXC closes a connection holding no subscription after 30 seconds, and the manager then
-	// reconnects every connection, so the private connection must be left undialled rather than dialled without a key.
-	t.Run("market data kept when no listen key can be minted", func(t *testing.T) {
+	// MEXC pushes a private channel to each connection subscribed to it, so a second private connection would relay the
+	// channels it shares with the first twice, and hold a listen key of its own
+	t.Run("31 rows share one private connection and its listen key", func(t *testing.T) {
 		t.Parallel()
 		var listenKeyRequests atomic.Int64
-		ex, venue := newListenKeyVenueExchange(t, func(w http.ResponseWriter, _ *http.Request) {
+		ex, venue := newListenKeyVenueExchange(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodDelete {
+				_, _ = w.Write([]byte(`{}`))
+				return
+			}
 			listenKeyRequests.Add(1)
-			w.WriteHeader(http.StatusBadRequest)
-			_, _ = w.Write([]byte(`{"code":700003,"msg":"listen key limit reached"}`))
+			_, _ = w.Write([]byte(`{"listenKey":"key-minted"}`))
 		})
-		ex.Features.Subscriptions = subscription.List{
-			{Enabled: true, Asset: asset.Spot, Channel: channelMiniTickerV3},
-			{Enabled: true, Asset: asset.Spot, Channel: subscription.MyOrdersChannel, Authenticated: true},
-		}
-		err := ex.Websocket.Connect(t.Context())
-		assert.ErrorIs(t, err, websocket.ErrSubscriptionPartial, "the private channels should be reported as left out")
-		assert.ErrorIs(t, err, errNoListenKey, "the missing listen key should be named")
-		assert.ErrorIs(t, err, request.ErrBadStatus, "the venue's refusal should be returned")
-		assert.ErrorContains(t, err, `{"code":700003,"msg":"listen key limit reached"}`, "the refusal should carry the venue's code and message")
-		require.True(t, ex.Websocket.IsConnected(), "the websocket must stay connected for the market data")
-		assert.Equal(t, []string{""}, venue.dialled(), "only the public connection should be dialled")
-		_, err = ex.Websocket.GetConnection(privateConnection)
-		assert.ErrorIs(t, err, websocket.ErrNotConnected, "no private connection should be held")
-		public, err := ex.generatePublicSubscriptions(t.Context())
-		require.NoError(t, err, "generatePublicSubscriptions must not error")
-		require.NotEmpty(t, public, "the public channels must be generated")
-		publicChannels := make([]string, 0, len(public))
-		for _, s := range public {
-			publicChannels = append(publicChannels, s.QualifiedChannel)
-		}
-		assert.ElementsMatch(t, publicChannels, venue.subscribed(), "every public channel should be subscribed")
-		private, err := ex.generatePrivateSubscriptions(t.Context())
-		require.NoError(t, err, "generatePrivateSubscriptions must not error")
-		assert.Empty(t, private, "the private channels should be left out of later connects")
+		ex.Features.Subscriptions = spotPrivateRows(31)
+		require.NoError(t, ex.Websocket.Connect(t.Context()), "Connect must not error")
+		assert.Equal(t, []string{"key-minted"}, venue.dialled(), "one private connection should be dialled")
+		assert.Equal(t, int64(1), listenKeyRequests.Load(), "one listen key should be minted")
+		assert.ElementsMatch(t, []string{"spot@" + channelAccountV3, "spot@" + channelPrivateDealsV3, "spot@" + channelPrivateOrdersAPI}, venue.subscribed(),
+			"each private channel should be subscribed once")
+	})
 
-		// A flush reconnects under the manager's lock, where the connection monitor can't redial first as it can between a
-		// Shutdown and a Connect
-		require.NoError(t, ex.Websocket.FlushChannels(t.Context()), "FlushChannels must not error, as it leaves the private channels out")
-		assert.Equal(t, []string{"", ""}, venue.dialled(), "the flush should dial the public connection again, and the private one still not")
-		assert.ElementsMatch(t, append(slices.Clone(publicChannels), publicChannels...), venue.subscribed(), "every public channel should be subscribed again")
-		assert.Equal(t, int64(1), listenKeyRequests.Load(), "a refused listen key should not be asked for again")
+	// Connects through the websocket manager to a local venue whose listen key endpoint fails twice, refusing as it does
+	// once an account holds its 60 keys or failing otherwise, and then mints one. MEXC closes a connection holding no
+	// subscription after 30 seconds, and the manager then reconnects every connection, so the private connection must be
+	// left undialled rather than dialled without a key, and each connect asks for one again
+	t.Run("market data kept when no listen key can be minted", func(t *testing.T) {
+		t.Parallel()
+		for _, failure := range []struct {
+			name    string
+			respond func(http.ResponseWriter, *http.Request)
+			err     error
+		}{
+			{"refused", func(w http.ResponseWriter, _ *http.Request) {
+				http.Error(w, `{"code":700003,"msg":"listen key limit reached"}`, http.StatusBadRequest)
+			}, request.ErrBadStatus},
+			{"answered 503 without a body", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusServiceUnavailable) }, request.ErrBadStatus},
+			{"connection dropped", func(w http.ResponseWriter, _ *http.Request) {
+				hijacker, ok := w.(http.Hijacker)
+				if !assert.True(t, ok, "the test server should let a handler take its connection") {
+					return
+				}
+				if conn, _, err := hijacker.Hijack(); assert.NoError(t, err, "Hijack should not error") {
+					assert.NoError(t, conn.Close(), "Close should not error")
+				}
+			}, io.EOF},
+			{"timed out", func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() }, context.DeadlineExceeded},
+			{"answered without a key", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{}`)) }, errEmptyListenKey},
+		} {
+			t.Run(failure.name, func(t *testing.T) {
+				t.Parallel()
+				var listenKeyRequests atomic.Int64
+				ex, venue := newListenKeyVenueExchange(t, func(w http.ResponseWriter, r *http.Request) {
+					switch {
+					case r.Method == http.MethodDelete:
+						_, _ = w.Write([]byte(`{}`))
+					case listenKeyRequests.Add(1) <= 2:
+						failure.respond(w, r)
+					default:
+						_, _ = w.Write([]byte(`{"listenKey":"key-minted"}`))
+					}
+				})
+				if failure.err == context.DeadlineExceeded {
+					require.NoError(t, ex.Requester.SetHTTPClientTimeout(100*time.Millisecond), "SetHTTPClientTimeout must not error")
+				}
+				ex.Features.Subscriptions = subscription.List{
+					{Enabled: true, Asset: asset.Spot, Channel: channelMiniTickerV3},
+					{Enabled: true, Asset: asset.Spot, Channel: subscription.MyOrdersChannel, Authenticated: true},
+				}
+				err := ex.Websocket.Connect(t.Context())
+				assert.ErrorIs(t, err, websocket.ErrSubscriptionPartial, "the private channels should be reported as left out")
+				assert.ErrorIs(t, err, errNoListenKey, "the missing listen key should be named")
+				assert.ErrorIs(t, err, failure.err, "why the key couldn't be minted should be returned")
+				require.True(t, ex.Websocket.IsConnected(), "the websocket must stay connected for the market data")
+				assert.Equal(t, []string{""}, venue.dialled(), "only the public connection should be dialled")
+				_, err = ex.Websocket.GetConnection(privateConnection)
+				assert.ErrorIs(t, err, websocket.ErrNotConnected, "no private connection should be held")
+				public, err := ex.generatePublicSubscriptions(t.Context())
+				require.NoError(t, err, "generatePublicSubscriptions must not error")
+				require.NotEmpty(t, public, "the public channels must be generated")
+				publicChannels := make([]string, 0, len(public))
+				for _, s := range public {
+					publicChannels = append(publicChannels, s.QualifiedChannel)
+				}
+				assert.ElementsMatch(t, publicChannels, venue.subscribed(), "every public channel should be subscribed")
+				private, err := ex.generatePrivateSubscriptions(t.Context())
+				require.NoError(t, err, "generatePrivateSubscriptions must not error")
+				assert.NotEmpty(t, private, "the private channels should be generated for the next connect")
+
+				// A flush reconnects under the manager's lock, where the connection monitor can't redial first as it can
+				// between a Shutdown and a Connect
+				err = ex.Websocket.FlushChannels(t.Context())
+				assert.ErrorIs(t, err, errNoListenKey, "the flush should ask for a listen key again and report why it couldn't be minted")
+				assert.ErrorIs(t, err, failure.err, "why the key couldn't be minted should be returned")
+				assert.Equal(t, []string{"", ""}, venue.dialled(), "the flush should dial the public connection again, and the private one still not")
+				require.NoError(t, ex.Websocket.FlushChannels(t.Context()), "FlushChannels must not error once a listen key is minted")
+				assert.Equal(t, []string{"", "", "", "key-minted"}, venue.dialled(), "the flush should dial the private connection with the key minted")
+				want := append(slices.Clone(publicChannels), publicChannels...)
+				want = append(append(want, publicChannels...), "spot@"+channelPrivateOrdersAPI)
+				assert.ElementsMatch(t, want, venue.subscribed(), "every public channel should be subscribed at each connect, and the private channel once it has a key")
+				assert.Equal(t, int64(3), listenKeyRequests.Load(), "each connect should ask for a listen key until one is minted")
+			})
+		}
 	})
 
 	// A key minted for no private channel would never be dialled with
@@ -1434,9 +1601,14 @@ func (c *failingDialConn) Dial(context.Context, *gws.Dialer, http.Header, url.Va
 type subscriptionTestConn struct {
 	websocket.Connection
 	replies map[string]string
+	url     string
 	mu      sync.Mutex
 	methods []string
 	sent    []string
+}
+
+func (c *subscriptionTestConn) GetURL() string {
+	return c.url
 }
 
 func (c *subscriptionTestConn) SendMessageReturnResponse(_ context.Context, _ request.EndpointLimit, _, req any) ([]byte, error) {
