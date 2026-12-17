@@ -1233,7 +1233,7 @@ func (e *Exchange) WebsocketPlaceOneCancelsTheOtherOrderList(ctx context.Context
 func setWsOneCancelsTheOtherLegParams(params wsParams, leg string, arg *OneCancelsTheOtherOrderListLeg) {
 	params[leg+"Type"] = arg.Type
 	params.setString(leg+"ClientOrderId", arg.ClientOrderID)
-	params.setUint(leg+"IcebergQty", arg.IcebergQuantity)
+	params.setFloat(leg+"IcebergQty", arg.IcebergQuantity)
 	params.setFloat(leg+"Price", arg.Price)
 	params.setFloat(leg+"StopPrice", arg.StopPrice)
 	params.setUint(leg+"TrailingDelta", arg.TrailingDeltaInBasisPoints)

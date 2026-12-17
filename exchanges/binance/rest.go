@@ -793,7 +793,7 @@ func setOneCancelsTheOtherLegParams(params url.Values, leg string, arg *OneCance
 		params.Set(leg+"ClientOrderId", arg.ClientOrderID)
 	}
 	if arg.IcebergQuantity != 0 {
-		params.Set(leg+"IcebergQty", strconv.FormatUint(arg.IcebergQuantity, 10))
+		params.Set(leg+"IcebergQty", strconv.FormatFloat(arg.IcebergQuantity, 'f', -1, 64))
 	}
 	if arg.Price > 0 {
 		params.Set(leg+"Price", strconv.FormatFloat(arg.Price, 'f', -1, 64))

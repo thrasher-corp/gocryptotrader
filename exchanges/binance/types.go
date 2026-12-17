@@ -1362,7 +1362,7 @@ type OneCancelsTheOtherOrderListRequest struct {
 type OneCancelsTheOtherOrderListLeg struct {
 	Type                       OrderType
 	ClientOrderID              string
-	IcebergQuantity            uint64  // A whole number, usable only with the GTC time in force
+	IcebergQuantity            float64 // Usable only with the GTC time in force
 	Price                      float64 // Limit price of a LIMIT_MAKER, STOP_LOSS_LIMIT or TAKE_PROFIT_LIMIT order
 	StopPrice                  float64
 	TrailingDeltaInBasisPoints uint64

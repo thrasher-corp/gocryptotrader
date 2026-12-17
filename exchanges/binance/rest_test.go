@@ -2260,6 +2260,36 @@ func TestNewOneCancelsTheOtherOrderList(t *testing.T) {
 	assert.Len(t, result.Orders, 2, "NewOneCancelsTheOtherOrderList should return both orders")
 }
 
+func TestSetOneCancelsTheOtherLegParams(t *testing.T) {
+	t.Parallel()
+	for _, leg := range []string{"above", "below"} {
+		for _, tc := range []struct {
+			name    string
+			iceberg float64
+			exp     string
+		}{
+			{name: "fractional iceberg quantity", iceberg: 0.5, exp: "0.5"},
+			{name: "iceberg quantity with four decimal places", iceberg: 0.0001, exp: "0.0001"},
+			{name: "iceberg quantity with five decimal places", iceberg: 0.00013, exp: "0.00013"},
+			{name: "iceberg quantity with eight decimal places", iceberg: 0.00000001, exp: "0.00000001"},
+			{name: "iceberg quantity with nine decimal places", iceberg: 0.000000001, exp: "0.000000001"},
+			{name: "iceberg quantity with nine significant digits", iceberg: 1.23456789, exp: "1.23456789"},
+			{name: "iceberg quantity with ten significant digits", iceberg: 12345.12345, exp: "12345.12345"},
+			{name: "whole iceberg quantity", iceberg: 2, exp: "2"},
+			{name: "whole iceberg quantity ending in zero", iceberg: 10, exp: "10"},
+			{name: "no iceberg quantity", iceberg: 0},
+		} {
+			t.Run(leg+" leg "+tc.name, func(t *testing.T) {
+				t.Parallel()
+				params := url.Values{}
+				setOneCancelsTheOtherLegParams(params, leg, &OneCancelsTheOtherOrderListLeg{Type: "STOP_LOSS_LIMIT", IcebergQuantity: tc.iceberg, TimeInForce: TimeInForceGoodTillCancel})
+				assert.Equal(t, tc.exp, params.Get(leg+"IcebergQty"), "the iceberg quantity should be sent as a plain decimal")
+				assert.Equal(t, tc.exp != "", params.Has(leg+"IcebergQty"), "the iceberg quantity should be sent only when set")
+			})
+		}
+	}
+}
+
 func TestNewOrderTest(t *testing.T) {
 	t.Parallel()
 	_, err := e.NewOrderTest(t.Context(), nil, false)

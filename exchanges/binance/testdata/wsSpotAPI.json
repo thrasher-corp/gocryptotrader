@@ -1072,7 +1072,7 @@
     "listClientOrderId": "08985fedd9ea2cf6b28996",
     "aboveType": "TAKE_PROFIT_LIMIT",
     "aboveClientOrderId": "jLnZpj5enfMXTuhKB1d0us",
-    "aboveIcebergQty": 1,
+    "aboveIcebergQty": "0.001",
     "abovePrice": "23500",
     "aboveStopPrice": "23480",
     "aboveTimeInForce": "GTC",

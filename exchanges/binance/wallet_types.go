@@ -487,7 +487,7 @@ type WithdrawResponse struct {
 type WithdrawHistoryRequest struct {
 	Coin            currency.Code
 	WithdrawOrderID string
-	Status          *uint64 // 0 email sent, 2 awaiting approval, 3 rejected, 4 processing, 6 completed
+	Status          *uint64 // 0 email sent, 1 cancelled, 2 awaiting approval, 3 rejected, 4 processing, 6 completed, 7 pending top-up
 	Offset          uint64
 	Limit           uint64   // Up to 1000, default 1000
 	IDList          []string // Withdrawal IDs, up to 45

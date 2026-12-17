@@ -382,36 +382,6 @@ type BrokerUniversalTransferResponse struct {
 	ClientTransferID string `json:"clientTranId"`
 }
 
-// BrokerCoinFuturesCommissionResponse is a link sub-account's COIN-M futures commission on a pair, where 100 is 0.01%
-type BrokerCoinFuturesCommissionResponse struct {
-	SubAccountID    uint64 `json:"subAccountId"`
-	Pair            string `json:"pair"`
-	MakerCommission uint64 `json:"makerCommission"`
-	TakerCommission uint64 `json:"takerCommission"`
-}
-
-// BrokerCoinFuturesCommissionAdjustmentRequest holds a link sub-account's COIN-M futures commission adjustment, where 100 is
-// 0.01%
-type BrokerCoinFuturesCommissionAdjustmentRequest struct {
-	SubAccountID string
-	// Pair is a COIN-M pair such as BTCUSD
-	Pair string
-	// MakerAdjustment is between 0 and 100, and TakerAdjustment between 0 and 500; both are always sent
-	MakerAdjustment uint64
-	TakerAdjustment uint64
-}
-
-// BrokerCoinFuturesCommissionAdjustmentResponse is a link sub-account's COIN-M futures commission after an adjustment, where
-// 100 is 0.01%
-type BrokerCoinFuturesCommissionAdjustmentResponse struct {
-	SubAccountID    uint64 `json:"subAccountId"`
-	Pair            string `json:"pair"`
-	MakerAdjustment uint64 `json:"makerAdjustment"`
-	TakerAdjustment uint64 `json:"takerAdjustment"`
-	MakerCommission uint64 `json:"makerCommission"`
-	TakerCommission uint64 `json:"takerCommission"`
-}
-
 // BrokerCommissionRequest holds a link sub-account's spot and margin commissions as decimal fractions between
 // 0.001 and 0.002
 type BrokerCommissionRequest struct {
@@ -430,35 +400,6 @@ type BrokerCommissionResponse struct {
 	TakerCommission       float64 `json:"takerCommission"`
 	MarginMakerCommission float64 `json:"marginMakerCommission"`
 	MarginTakerCommission float64 `json:"marginTakerCommission"`
-}
-
-// BrokerUSDTFuturesCommissionResponse is a link sub-account's USDT-M futures commission on a symbol, where 100 is 0.01%
-type BrokerUSDTFuturesCommissionResponse struct {
-	SubAccountID    uint64 `json:"subAccountId"`
-	Symbol          string `json:"symbol"`
-	MakerCommission uint64 `json:"makerCommission"`
-	TakerCommission uint64 `json:"takerCommission"`
-}
-
-// BrokerUSDTFuturesCommissionAdjustmentRequest holds a link sub-account's USDT-M futures commission adjustment, where 100 is
-// 0.01%
-type BrokerUSDTFuturesCommissionAdjustmentRequest struct {
-	SubAccountID string
-	Symbol       currency.Pair
-	// MakerAdjustment is between 0 and 200, and TakerAdjustment between 0 and 400; both are always sent
-	MakerAdjustment uint64
-	TakerAdjustment uint64
-}
-
-// BrokerUSDTFuturesCommissionAdjustmentResponse is a link sub-account's USDT-M futures commission after an adjustment, where
-// 100 is 0.01%
-type BrokerUSDTFuturesCommissionAdjustmentResponse struct {
-	SubAccountID    uint64 `json:"subAccountId"`
-	Symbol          string `json:"symbol"`
-	MakerAdjustment uint64 `json:"makerAdjustment"`
-	TakerAdjustment uint64 `json:"takerAdjustment"`
-	MakerCommission uint64 `json:"makerCommission"`
-	TakerCommission uint64 `json:"takerCommission"`
 }
 
 // BrokerSpotCommissionRebateRequest holds the parameters of Query Spot Commission Rebate Recent Record

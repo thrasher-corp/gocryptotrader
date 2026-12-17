@@ -658,47 +658,6 @@ func TestUniversalTransferWithBroker(t *testing.T) {
 	assert.NotZero(t, result.TransactionID, "UniversalTransferWithBroker should return a transaction ID")
 }
 
-func TestGetSubAccountCoinMarginedFuturesCommissionAdjustment(t *testing.T) {
-	t.Parallel()
-	_, err := e.GetSubAccountCoinMarginedFuturesCommissionAdjustment(t.Context(), "", "BTCUSD")
-	require.ErrorIs(t, err, errSubAccountIDMissing, "GetSubAccountCoinMarginedFuturesCommissionAdjustment must reject an empty sub-account ID")
-	_, err = e.GetSubAccountCoinMarginedFuturesCommissionAdjustment(t.Context(), "1", "")
-	require.ErrorIs(t, err, currency.ErrCurrencyPairEmpty, "GetSubAccountCoinMarginedFuturesCommissionAdjustment must reject an empty pair")
-
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
-	result, err := e.GetSubAccountCoinMarginedFuturesCommissionAdjustment(t.Context(), "1", "BTCUSD")
-	require.NoError(t, err, "GetSubAccountCoinMarginedFuturesCommissionAdjustment must not error")
-	if mockTests && !e.HTTPRecording {
-		exp := []BrokerCoinFuturesCommissionResponse{{SubAccountID: 1, Pair: "BTCUSD", MakerCommission: 450, TakerCommission: 550}}
-		assert.Equal(t, exp, result, "GetSubAccountCoinMarginedFuturesCommissionAdjustment should decode every field")
-		return
-	}
-	assert.NotNil(t, result, "GetSubAccountCoinMarginedFuturesCommissionAdjustment should return a result")
-}
-
-func TestChangeSubAccountCoinMarginedFuturesCommissionAdjustment(t *testing.T) {
-	t.Parallel()
-	_, err := e.ChangeSubAccountCoinMarginedFuturesCommissionAdjustment(t.Context(), nil)
-	require.ErrorIs(t, err, common.ErrNilPointer, "ChangeSubAccountCoinMarginedFuturesCommissionAdjustment must reject a nil request")
-	arg := &BrokerCoinFuturesCommissionAdjustmentRequest{Pair: "BTCUSD", MakerAdjustment: 50, TakerAdjustment: 150}
-	_, err = e.ChangeSubAccountCoinMarginedFuturesCommissionAdjustment(t.Context(), arg)
-	require.ErrorIs(t, err, errSubAccountIDMissing, "ChangeSubAccountCoinMarginedFuturesCommissionAdjustment must reject an empty sub-account ID")
-	arg.SubAccountID, arg.Pair = "1", ""
-	_, err = e.ChangeSubAccountCoinMarginedFuturesCommissionAdjustment(t.Context(), arg)
-	require.ErrorIs(t, err, currency.ErrCurrencyPairEmpty, "ChangeSubAccountCoinMarginedFuturesCommissionAdjustment must reject an empty pair")
-
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-	arg.Pair = "BTCUSD"
-	result, err := e.ChangeSubAccountCoinMarginedFuturesCommissionAdjustment(t.Context(), arg)
-	require.NoError(t, err, "ChangeSubAccountCoinMarginedFuturesCommissionAdjustment must not error")
-	if mockTests && !e.HTTPRecording {
-		exp := &BrokerCoinFuturesCommissionAdjustmentResponse{SubAccountID: 1, Pair: "BTCUSD", MakerAdjustment: 50, TakerAdjustment: 150, MakerCommission: 250, TakerCommission: 650}
-		assert.Equal(t, exp, result, "ChangeSubAccountCoinMarginedFuturesCommissionAdjustment should decode every field")
-		return
-	}
-	assert.Equal(t, uint64(50), result.MakerAdjustment, "ChangeSubAccountCoinMarginedFuturesCommissionAdjustment should set the maker adjustment")
-}
-
 func TestChangeSubAccountCommission(t *testing.T) {
 	t.Parallel()
 	_, err := e.ChangeSubAccountCommission(t.Context(), nil)
@@ -723,47 +682,6 @@ func TestChangeSubAccountCommission(t *testing.T) {
 		return
 	}
 	assert.Equal(t, 0.001, result.MakerCommission, "ChangeSubAccountCommission should set the maker commission")
-}
-
-func TestGetSubAccountUSDTMarginedFuturesCommissionAdjustment(t *testing.T) {
-	t.Parallel()
-	_, err := e.GetSubAccountUSDTMarginedFuturesCommissionAdjustment(t.Context(), "", currency.NewBTCUSDT())
-	require.ErrorIs(t, err, errSubAccountIDMissing, "GetSubAccountUSDTMarginedFuturesCommissionAdjustment must reject an empty sub-account ID")
-	_, err = e.GetSubAccountUSDTMarginedFuturesCommissionAdjustment(t.Context(), "1", currency.EMPTYPAIR)
-	require.ErrorIs(t, err, currency.ErrCurrencyPairEmpty, "GetSubAccountUSDTMarginedFuturesCommissionAdjustment must reject an empty symbol")
-
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
-	result, err := e.GetSubAccountUSDTMarginedFuturesCommissionAdjustment(t.Context(), "1", currency.NewBTCUSDT())
-	require.NoError(t, err, "GetSubAccountUSDTMarginedFuturesCommissionAdjustment must not error")
-	if mockTests && !e.HTTPRecording {
-		exp := []BrokerUSDTFuturesCommissionResponse{{SubAccountID: 1, Symbol: "BTCUSDT", MakerCommission: 450, TakerCommission: 550}}
-		assert.Equal(t, exp, result, "GetSubAccountUSDTMarginedFuturesCommissionAdjustment should decode every field")
-		return
-	}
-	assert.NotNil(t, result, "GetSubAccountUSDTMarginedFuturesCommissionAdjustment should return a result")
-}
-
-func TestChangeSubAccountUSDTMarginedFuturesCommissionAdjustment(t *testing.T) {
-	t.Parallel()
-	_, err := e.ChangeSubAccountUSDTMarginedFuturesCommissionAdjustment(t.Context(), nil)
-	require.ErrorIs(t, err, common.ErrNilPointer, "ChangeSubAccountUSDTMarginedFuturesCommissionAdjustment must reject a nil request")
-	arg := &BrokerUSDTFuturesCommissionAdjustmentRequest{Symbol: currency.NewBTCUSDT(), MakerAdjustment: 1, TakerAdjustment: 10}
-	_, err = e.ChangeSubAccountUSDTMarginedFuturesCommissionAdjustment(t.Context(), arg)
-	require.ErrorIs(t, err, errSubAccountIDMissing, "ChangeSubAccountUSDTMarginedFuturesCommissionAdjustment must reject an empty sub-account ID")
-	arg.SubAccountID, arg.Symbol = "1", currency.EMPTYPAIR
-	_, err = e.ChangeSubAccountUSDTMarginedFuturesCommissionAdjustment(t.Context(), arg)
-	require.ErrorIs(t, err, currency.ErrCurrencyPairEmpty, "ChangeSubAccountUSDTMarginedFuturesCommissionAdjustment must reject an empty symbol")
-
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-	arg.Symbol = currency.NewBTCUSDT()
-	result, err := e.ChangeSubAccountUSDTMarginedFuturesCommissionAdjustment(t.Context(), arg)
-	require.NoError(t, err, "ChangeSubAccountUSDTMarginedFuturesCommissionAdjustment must not error")
-	if mockTests && !e.HTTPRecording {
-		exp := &BrokerUSDTFuturesCommissionAdjustmentResponse{SubAccountID: 1, Symbol: "BTCUSDT", MakerAdjustment: 1, TakerAdjustment: 10, MakerCommission: 201, TakerCommission: 510}
-		assert.Equal(t, exp, result, "ChangeSubAccountUSDTMarginedFuturesCommissionAdjustment should decode every field")
-		return
-	}
-	assert.Equal(t, uint64(1), result.MakerAdjustment, "ChangeSubAccountUSDTMarginedFuturesCommissionAdjustment should set the maker adjustment")
 }
 
 func TestGetSpotBrokerCommissionRebateRecentRecord(t *testing.T) {

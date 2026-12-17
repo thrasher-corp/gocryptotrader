@@ -2134,8 +2134,6 @@ func TestConnect(t *testing.T) {
 	})
 }
 
-// newConnectionCountingServer returns a mock server URL and dialer, along with the number of websocket connections the
-// server currently holds open, so that tests can tell whether a client socket was released
 // closeFailureConn closes the connection it wraps but reports err, as a transport can fail to release a connection
 type closeFailureConn struct {
 	net.Conn
@@ -2146,6 +2144,8 @@ func (c *closeFailureConn) Close() error {
 	return common.AppendError(c.Conn.Close(), c.err)
 }
 
+// newConnectionCountingServer returns a mock server URL and dialer, along with the number of websocket connections the
+// server currently holds open, so that tests can tell whether a client socket was released
 func newConnectionCountingServer(t *testing.T) (string, *gws.Dialer, *atomic.Int64) {
 	t.Helper()
 	var open atomic.Int64

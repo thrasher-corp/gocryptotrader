@@ -1674,36 +1674,115 @@ func TestGetOrderHistory(t *testing.T) {
 			path          string
 			clientOrderID string
 			reply         string
+			exp           order.Type
 		}{
 			{
 				name: "USDⓈ-M autoclose", a: asset.USDTMarginedFutures, pair: currency.NewBTCUSDT(), path: "/fapi/v1/allOrders",
 				clientOrderID: "autoclose-1791300000000",
 				reply:         `[{"orderId":8886780,"symbol":"BTCUSDT","status":"FILLED","clientOrderId":"autoclose-1791300000000","price":"84000","avgPrice":"84100","origQty":"0.1","executedQty":"0.1","cumBase":"0","cumQuote":"8410","timeInForce":"IOC","type":"LIMIT","origType":"LIMIT","reduceOnly":true,"closePosition":false,"side":"SELL","positionSide":"BOTH","stopPrice":"0","workingType":"CONTRACT_PRICE","priceProtect":false,"time":1791300000000,"updateTime":1791300000000}]`,
+				exp:           order.Liquidation,
 			},
 			{
 				name: "USDⓈ-M auto-deleverage", a: asset.USDTMarginedFutures, pair: currency.NewBTCUSDT(), path: "/fapi/v1/allOrders",
 				clientOrderID: "adl_autoclose",
 				reply:         `[{"orderId":8886781,"symbol":"BTCUSDT","status":"FILLED","clientOrderId":"adl_autoclose","price":"84000","avgPrice":"84100","origQty":"0.1","executedQty":"0.1","cumBase":"0","cumQuote":"8410","timeInForce":"IOC","type":"LIMIT","origType":"LIMIT","reduceOnly":true,"closePosition":false,"side":"SELL","positionSide":"BOTH","stopPrice":"0","workingType":"CONTRACT_PRICE","priceProtect":false,"time":1791300000000,"updateTime":1791300000000}]`,
+				exp:           order.Liquidation,
 			},
 			{
 				name: "COIN-M autoclose", a: asset.CoinMarginedFutures, pair: testCoinMarginedFuturesPair, path: "/dapi/v1/allOrders",
 				clientOrderID: "autoclose-1791300000000",
 				reply:         `[{"orderId":8886782,"symbol":"BTCUSD_PERP","pair":"BTCUSD","status":"FILLED","clientOrderId":"autoclose-1791300000000","price":"84000","avgPrice":"84100","origQty":"2","executedQty":"2","cumBase":"0.001","cumQuote":"168000","timeInForce":"IOC","type":"LIMIT","origType":"LIMIT","reduceOnly":true,"closePosition":false,"side":"SELL","positionSide":"BOTH","stopPrice":"0","workingType":"CONTRACT_PRICE","priceProtect":false,"time":1791300000000,"updateTime":1791300000000}]`,
+				exp:           order.Liquidation,
 			},
 			{
 				name: "COIN-M auto-deleverage", a: asset.CoinMarginedFutures, pair: testCoinMarginedFuturesPair, path: "/dapi/v1/allOrders",
 				clientOrderID: "adl_autoclose",
 				reply:         `[{"orderId":8886783,"symbol":"BTCUSD_PERP","pair":"BTCUSD","status":"FILLED","clientOrderId":"adl_autoclose","price":"84000","avgPrice":"84100","origQty":"2","executedQty":"2","cumBase":"0.001","cumQuote":"168000","timeInForce":"IOC","type":"LIMIT","origType":"LIMIT","reduceOnly":true,"closePosition":false,"side":"SELL","positionSide":"BOTH","stopPrice":"0","workingType":"CONTRACT_PRICE","priceProtect":false,"time":1791300000000,"updateTime":1791300000000}]`,
+				exp:           order.Liquidation,
 			},
 			{
 				name: "USDⓈ-M autoclose still open", a: asset.USDTMarginedFutures, pair: currency.NewBTCUSDT(), path: "/fapi/v1/allOrders",
 				clientOrderID: "autoclose-1791300000000",
 				reply:         `[{"orderId":8886784,"symbol":"BTCUSDT","status":"NEW","clientOrderId":"autoclose-1791300000000","price":"84000","avgPrice":"0","origQty":"0.1","executedQty":"0","cumBase":"0","cumQuote":"0","timeInForce":"IOC","type":"LIMIT","origType":"LIMIT","reduceOnly":true,"closePosition":false,"side":"SELL","positionSide":"BOTH","stopPrice":"0","workingType":"CONTRACT_PRICE","priceProtect":false,"time":1791300000000,"updateTime":1791300000000}]`,
+				exp:           order.Liquidation,
 			},
 			{
 				name: "COIN-M autoclose still open", a: asset.CoinMarginedFutures, pair: testCoinMarginedFuturesPair, path: "/dapi/v1/allOrders",
 				clientOrderID: "autoclose-1791300000000",
 				reply:         `[{"orderId":8886785,"symbol":"BTCUSD_PERP","pair":"BTCUSD","status":"NEW","clientOrderId":"autoclose-1791300000000","price":"84000","avgPrice":"0","origQty":"2","executedQty":"0","cumBase":"0","cumQuote":"0","timeInForce":"IOC","type":"LIMIT","origType":"LIMIT","reduceOnly":true,"closePosition":false,"side":"SELL","positionSide":"BOTH","stopPrice":"0","workingType":"CONTRACT_PRICE","priceProtect":false,"time":1791300000000,"updateTime":1791300000000}]`,
+				exp:           order.Liquidation,
+			},
+			{
+				name: "USDⓈ-M autoclose not reduce-only", a: asset.USDTMarginedFutures, pair: currency.NewBTCUSDT(), path: "/fapi/v1/allOrders",
+				clientOrderID: "autoclose-1791300000000",
+				reply:         `[{"orderId":8886786,"symbol":"BTCUSDT","status":"FILLED","clientOrderId":"autoclose-1791300000000","price":"84000","avgPrice":"84100","origQty":"0.1","executedQty":"0.1","cumBase":"0","cumQuote":"8410","timeInForce":"IOC","type":"LIMIT","origType":"LIMIT","reduceOnly":false,"closePosition":false,"side":"SELL","positionSide":"BOTH","stopPrice":"0","workingType":"CONTRACT_PRICE","priceProtect":false,"time":1791300000000,"updateTime":1791300000000}]`,
+				exp:           order.Liquidation,
+			},
+			{
+				name: "USDⓈ-M auto-deleverage not reduce-only", a: asset.USDTMarginedFutures, pair: currency.NewBTCUSDT(), path: "/fapi/v1/allOrders",
+				clientOrderID: "adl_autoclose",
+				reply:         `[{"orderId":8886787,"symbol":"BTCUSDT","status":"FILLED","clientOrderId":"adl_autoclose","price":"84000","avgPrice":"84100","origQty":"0.1","executedQty":"0.1","cumBase":"0","cumQuote":"8410","timeInForce":"IOC","type":"LIMIT","origType":"LIMIT","reduceOnly":false,"closePosition":false,"side":"SELL","positionSide":"BOTH","stopPrice":"0","workingType":"CONTRACT_PRICE","priceProtect":false,"time":1791300000000,"updateTime":1791300000000}]`,
+				exp:           order.Liquidation,
+			},
+			{
+				name: "COIN-M autoclose not reduce-only", a: asset.CoinMarginedFutures, pair: testCoinMarginedFuturesPair, path: "/dapi/v1/allOrders",
+				clientOrderID: "autoclose-1791300000000",
+				reply:         `[{"orderId":8886788,"symbol":"BTCUSD_PERP","pair":"BTCUSD","status":"FILLED","clientOrderId":"autoclose-1791300000000","price":"84000","avgPrice":"84100","origQty":"2","executedQty":"2","cumBase":"0.001","cumQuote":"168000","timeInForce":"IOC","type":"LIMIT","origType":"LIMIT","reduceOnly":false,"closePosition":false,"side":"SELL","positionSide":"BOTH","stopPrice":"0","workingType":"CONTRACT_PRICE","priceProtect":false,"time":1791300000000,"updateTime":1791300000000}]`,
+				exp:           order.Liquidation,
+			},
+			{
+				name: "COIN-M auto-deleverage not reduce-only", a: asset.CoinMarginedFutures, pair: testCoinMarginedFuturesPair, path: "/dapi/v1/allOrders",
+				clientOrderID: "adl_autoclose",
+				reply:         `[{"orderId":8886789,"symbol":"BTCUSD_PERP","pair":"BTCUSD","status":"FILLED","clientOrderId":"adl_autoclose","price":"84000","avgPrice":"84100","origQty":"2","executedQty":"2","cumBase":"0.001","cumQuote":"168000","timeInForce":"IOC","type":"LIMIT","origType":"LIMIT","reduceOnly":false,"closePosition":false,"side":"SELL","positionSide":"BOTH","stopPrice":"0","workingType":"CONTRACT_PRICE","priceProtect":false,"time":1791300000000,"updateTime":1791300000000}]`,
+				exp:           order.Liquidation,
+			},
+			{
+				name: "USDⓈ-M autoclose still open not reduce-only", a: asset.USDTMarginedFutures, pair: currency.NewBTCUSDT(), path: "/fapi/v1/allOrders",
+				clientOrderID: "autoclose-1791300000000",
+				reply:         `[{"orderId":8886790,"symbol":"BTCUSDT","status":"NEW","clientOrderId":"autoclose-1791300000000","price":"84000","avgPrice":"0","origQty":"0.1","executedQty":"0","cumBase":"0","cumQuote":"0","timeInForce":"IOC","type":"LIMIT","origType":"LIMIT","reduceOnly":false,"closePosition":false,"side":"SELL","positionSide":"BOTH","stopPrice":"0","workingType":"CONTRACT_PRICE","priceProtect":false,"time":1791300000000,"updateTime":1791300000000}]`,
+				exp:           order.Liquidation,
+			},
+			{
+				name: "COIN-M autoclose still open not reduce-only", a: asset.CoinMarginedFutures, pair: testCoinMarginedFuturesPair, path: "/dapi/v1/allOrders",
+				clientOrderID: "autoclose-1791300000000",
+				reply:         `[{"orderId":8886791,"symbol":"BTCUSD_PERP","pair":"BTCUSD","status":"NEW","clientOrderId":"autoclose-1791300000000","price":"84000","avgPrice":"0","origQty":"2","executedQty":"0","cumBase":"0","cumQuote":"0","timeInForce":"IOC","type":"LIMIT","origType":"LIMIT","reduceOnly":false,"closePosition":false,"side":"SELL","positionSide":"BOTH","stopPrice":"0","workingType":"CONTRACT_PRICE","priceProtect":false,"time":1791300000000,"updateTime":1791300000000}]`,
+				exp:           order.Liquidation,
+			},
+			{
+				name: "USDⓈ-M autoclose of a short position in Hedge Mode partly filled", a: asset.USDTMarginedFutures, pair: currency.NewBTCUSDT(), path: "/fapi/v1/allOrders",
+				clientOrderID: "autoclose-1596107620040000020",
+				reply:         `[{"orderId":8886792,"symbol":"BTCUSDT","status":"EXPIRED","clientOrderId":"autoclose-1596107620040000020","price":"84200","avgPrice":"84100","origQty":"0.1","executedQty":"0.05","cumBase":"0","cumQuote":"4205","timeInForce":"IOC","type":"LIMIT","origType":"LIMIT","reduceOnly":false,"closePosition":false,"side":"BUY","positionSide":"SHORT","stopPrice":"0","workingType":"CONTRACT_PRICE","priceProtect":false,"time":1791300000000,"updateTime":1791300000043}]`,
+				exp:           order.Liquidation,
+			},
+			{
+				name: "COIN-M autoclose of a short position in Hedge Mode partly filled", a: asset.CoinMarginedFutures, pair: testCoinMarginedFuturesPair, path: "/dapi/v1/allOrders",
+				clientOrderID: "autoclose-1596542005017000006",
+				reply:         `[{"orderId":8886793,"symbol":"BTCUSD_PERP","pair":"BTCUSD","status":"EXPIRED","clientOrderId":"autoclose-1596542005017000006","price":"84200","avgPrice":"84100","origQty":"2","executedQty":"1","cumBase":"0.00118906","timeInForce":"IOC","type":"LIMIT","origType":"LIMIT","reduceOnly":false,"closePosition":false,"side":"BUY","positionSide":"SHORT","stopPrice":"0","workingType":"CONTRACT_PRICE","priceProtect":false,"time":1791300000000,"updateTime":1791300000031}]`,
+				exp:           order.Liquidation,
+			},
+			{
+				name: "USDⓈ-M autoclose ID in upper case", a: asset.USDTMarginedFutures, pair: currency.NewBTCUSDT(), path: "/fapi/v1/allOrders",
+				clientOrderID: "AUTOCLOSE-1596107620040000020",
+				reply:         `[{"orderId":8886794,"symbol":"BTCUSDT","status":"NEW","clientOrderId":"AUTOCLOSE-1596107620040000020","price":"84000","avgPrice":"0","origQty":"0.1","executedQty":"0","cumBase":"0","cumQuote":"0","timeInForce":"IOC","type":"LIMIT","origType":"LIMIT","reduceOnly":false,"closePosition":false,"side":"SELL","positionSide":"BOTH","stopPrice":"0","workingType":"CONTRACT_PRICE","priceProtect":false,"time":1791300000000,"updateTime":1791300000000}]`,
+				exp:           order.Limit,
+			},
+			{
+				name: "COIN-M autoclose ID in upper case", a: asset.CoinMarginedFutures, pair: testCoinMarginedFuturesPair, path: "/dapi/v1/allOrders",
+				clientOrderID: "AUTOCLOSE-1596542005017000006",
+				reply:         `[{"orderId":8886795,"symbol":"BTCUSD_PERP","pair":"BTCUSD","status":"NEW","clientOrderId":"AUTOCLOSE-1596542005017000006","price":"84000","avgPrice":"0","origQty":"2","executedQty":"0","cumBase":"0","cumQuote":"0","timeInForce":"IOC","type":"LIMIT","origType":"LIMIT","reduceOnly":false,"closePosition":false,"side":"SELL","positionSide":"BOTH","stopPrice":"0","workingType":"CONTRACT_PRICE","priceProtect":false,"time":1791300000000,"updateTime":1791300000000}]`,
+				exp:           order.Limit,
+			},
+			{
+				name: "USDⓈ-M settlement autoclose", a: asset.USDTMarginedFutures, pair: currency.NewBTCUSDT(), path: "/fapi/v1/allOrders",
+				clientOrderID: "settlement_autoclose-1791300000000",
+				reply:         `[{"orderId":8886796,"symbol":"BTCUSDT","status":"NEW","clientOrderId":"settlement_autoclose-1791300000000","price":"84000","avgPrice":"0","origQty":"0.1","executedQty":"0","cumBase":"0","cumQuote":"0","timeInForce":"IOC","type":"LIMIT","origType":"LIMIT","reduceOnly":false,"closePosition":false,"side":"SELL","positionSide":"BOTH","stopPrice":"0","workingType":"CONTRACT_PRICE","priceProtect":false,"time":1791300000000,"updateTime":1791300000000}]`,
+				exp:           order.Limit,
+			},
+			{
+				name: "COIN-M settlement autoclose", a: asset.CoinMarginedFutures, pair: testCoinMarginedFuturesPair, path: "/dapi/v1/allOrders",
+				clientOrderID: "settlement_autoclose-1791300000000",
+				reply:         `[{"orderId":8886797,"symbol":"BTCUSD_PERP","pair":"BTCUSD","status":"NEW","clientOrderId":"settlement_autoclose-1791300000000","price":"84000","avgPrice":"0","origQty":"2","executedQty":"0","cumBase":"0","cumQuote":"0","timeInForce":"IOC","type":"LIMIT","origType":"LIMIT","reduceOnly":false,"closePosition":false,"side":"SELL","positionSide":"BOTH","stopPrice":"0","workingType":"CONTRACT_PRICE","priceProtect":false,"time":1791300000000,"updateTime":1791300000000}]`,
+				exp:           order.Limit,
 			},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
@@ -1722,8 +1801,8 @@ func TestGetOrderHistory(t *testing.T) {
 					EndTime:   time.UnixMilli(1791310000000),
 				})
 				require.NoError(t, err, "GetOrderHistory must not error")
-				require.Len(t, history, 1, "the order history must list the liquidation")
-				assert.Equal(t, order.Liquidation, history[0].Type, "the client order ID should mark the order as a liquidation")
+				require.Len(t, history, 1, "the order history must list the order")
+				assert.Equal(t, tc.exp, history[0].Type, "the client order ID alone should decide whether the order is a liquidation")
 				assert.Equal(t, tc.clientOrderID, history[0].ClientOrderID, "the order should keep its client order ID")
 				assert.Equal(t, tc.pair, history[0].Pair, "the order should keep its pair")
 			})
@@ -8407,7 +8486,7 @@ func TestDepositStatusString(t *testing.T) {
 
 func TestWithdrawalStatusString(t *testing.T) {
 	t.Parallel()
-	for status, exp := range map[uint64]string{0: "Email sent", 2: "Awaiting approval", 3: "Rejected", 4: "Processing", 6: "Completed", 9: "9"} {
+	for status, exp := range map[uint64]string{0: "Email sent", 1: "Cancelled", 2: "Awaiting approval", 3: "Rejected", 4: "Processing", 6: "Completed", 7: "Pending top-up", 9: "9"} {
 		t.Run("withdrawal "+strconv.FormatUint(status, 10), func(t *testing.T) {
 			t.Parallel()
 			assert.Equalf(t, exp, withdrawalStatusString(status), "withdrawalStatusString should name status %d", status)
@@ -11781,7 +11860,10 @@ func TestLiquidationOrderType(t *testing.T) {
 		exp           order.Type
 	}{
 		{name: "liquidation", clientOrderID: "autoclose-1791300000000", orderType: order.Limit, exp: order.Liquidation},
+		{name: "liquidation with a nineteen-digit suffix", clientOrderID: "autoclose-1596107620040000020", orderType: order.Limit, exp: order.Liquidation},
 		{name: "auto-deleverage", clientOrderID: "adl_autoclose", orderType: order.Limit, exp: order.Liquidation},
+		{name: "upper-case liquidation ID", clientOrderID: "AUTOCLOSE-1596107620040000020", orderType: order.Limit, exp: order.Limit},
+		{name: "upper-case auto-deleverage ID", clientOrderID: "ADL_AUTOCLOSE", orderType: order.Limit, exp: order.Limit},
 		{name: "settlement for delisting or delivery", clientOrderID: "settlement_autoclose-1791300000000", orderType: order.Limit, exp: order.Limit},
 		{name: "longer ID starting with the auto-deleverage ID", clientOrderID: "adl_autoclose-1", orderType: order.Limit, exp: order.Limit},
 		{name: "ID starting with the liquidation prefix without its hyphen", clientOrderID: "autocloseDesk", orderType: order.Limit, exp: order.Limit},

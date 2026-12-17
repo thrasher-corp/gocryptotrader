@@ -1,6 +1,7 @@
 package binance
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -7784,9 +7785,9 @@ func TestProcessFuturesOrderTradeUpdate(t *testing.T) {
 		t.Parallel()
 		// Liquidation and ADL orders can arrive as LIMIT, so their client order ID must mark them whatever the execution
 		const (
-			newOrder  = `"ap":"0","x":"NEW","X":"NEW","l":"0","z":"0","L":"0","n":"0","t":0`
-			fill      = `"ap":"84100","x":"CALCULATED","X":"FILLED","l":"0.1","z":"0.1","L":"84100","n":"42.05","t":10200`
-			tradeFill = `"ap":"84100","x":"TRADE","X":"FILLED","l":"0.1","z":"0.1","L":"84100","n":"42.05","t":10201`
+			newOrder  = `"ap":"0","x":"NEW","X":"NEW","l":"0","z":"0","L":"0","n":"0","t":0,"rp":"0"`
+			fill      = `"ap":"84100","x":"CALCULATED","X":"FILLED","l":"0.1","z":"0.1","L":"84100","n":"42.05","t":10200,"rp":"-190"`
+			tradeFill = `"ap":"84100","x":"TRADE","X":"FILLED","l":"0.1","z":"0.1","L":"84100","n":"42.05","t":10201,"rp":"-190"`
 		)
 		for _, p := range []struct {
 			a        asset.Item
@@ -7799,7 +7800,12 @@ func TestProcessFuturesOrderTradeUpdate(t *testing.T) {
 		} {
 			for _, tc := range []struct {
 				name          string
+				only          asset.Item
 				clientOrderID string
+				side          string
+				positionSide  string
+				quantity      string
+				price         string
 				event         string
 				exp           order.Type
 			}{
@@ -7810,12 +7816,27 @@ func TestProcessFuturesOrderTradeUpdate(t *testing.T) {
 				{name: "auto-deleverage trade", clientOrderID: "adl_autoclose", event: tradeFill, exp: order.Liquidation},
 				{name: "settlement new", clientOrderID: "settlement_autoclose-1791300000000", event: newOrder, exp: order.Limit},
 				{name: "longer auto-deleverage ID new", clientOrderID: "adl_autoclose-1", event: newOrder, exp: order.Limit},
+				{name: "upper-case liquidation ID new", only: asset.USDTMarginedFutures, clientOrderID: "AUTOCLOSE-1596107620040000020", event: newOrder, exp: order.Limit},
+				{name: "upper-case liquidation ID new", only: asset.CoinMarginedFutures, clientOrderID: "AUTOCLOSE-1596542005017000006", quantity: "2", event: newOrder, exp: order.Limit},
+				{
+					name: "liquidation partial fill of a short position in Hedge Mode", only: asset.USDTMarginedFutures, clientOrderID: "autoclose-1596107620040000020",
+					side: "BUY", positionSide: "SHORT", quantity: "0.1", price: "84200", exp: order.Liquidation,
+					event: `"ap":"84100","x":"CALCULATED","X":"PARTIALLY_FILLED","l":"0.05","z":"0.05","L":"84100","n":"21.025","t":10202,"rp":"-190"`,
+				},
+				{
+					name: "liquidation partial fill of a short position in Hedge Mode", only: asset.CoinMarginedFutures, clientOrderID: "autoclose-1596542005017000006",
+					side: "BUY", positionSide: "SHORT", quantity: "2", price: "84200", exp: order.Liquidation,
+					event: `"ap":"84100","x":"CALCULATED","X":"PARTIALLY_FILLED","l":"1","z":"1","L":"84100","n":"0.00000595","t":10202,"rp":"-0.00005627"`,
+				},
 			} {
+				if tc.only != asset.Empty && tc.only != p.a {
+					continue
+				}
 				t.Run(p.a.String()+" "+tc.name, func(t *testing.T) {
 					t.Parallel()
 					ex := newDerivativesTestExchange(t)
-					frame := fmt.Appendf(nil, `{"stream":%q,"data":{"e":"ORDER_TRADE_UPDATE","E":1791300000001,"T":1791300000000,"o":{"s":%q,"c":%q,"S":"SELL","o":"LIMIT","f":"IOC","q":"0.1","p":"84000","sp":"0",%s,"i":8886780,"N":%q,"T":1791300000000,"b":"0","a":"0","m":false,"R":false,"wt":"CONTRACT_PRICE","ot":"LIMIT","ps":"BOTH","cp":false,"rp":"-190","pP":false}}}`,
-						testListenKey, p.symbol, tc.clientOrderID, tc.event, p.feeAsset)
+					frame := fmt.Appendf(nil, `{"stream":%q,"data":{"e":"ORDER_TRADE_UPDATE","E":1791300000001,"T":1791300000000,"o":{"s":%q,"c":%q,"S":%q,"o":"LIMIT","f":"IOC","q":%q,"p":%q,"sp":"0",%s,"i":8886780,"N":%q,"T":1791300000000,"b":"0","a":"0","m":false,"R":false,"wt":"CONTRACT_PRICE","ot":"LIMIT","ps":%q,"cp":false,"pP":false}}}`,
+						testListenKey, p.symbol, tc.clientOrderID, cmp.Or(tc.side, "SELL"), cmp.Or(tc.quantity, "0.1"), cmp.Or(tc.price, "84000"), tc.event, p.feeAsset, cmp.Or(tc.positionSide, "BOTH"))
 					require.NoError(t, ex.handleFuturesUserData(t.Context(), nil, frame, p.a), "handleFuturesUserData must not error")
 					payloads := relayedPayloads(ex)
 					require.Len(t, payloads, 1, "the update must relay one order")

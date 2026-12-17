@@ -1038,6 +1038,8 @@ func withdrawalStatusString(status uint64) string {
 	switch status {
 	case 0:
 		return "Email sent"
+	case 1:
+		return "Cancelled"
 	case 2:
 		return "Awaiting approval"
 	case 3:
@@ -1046,6 +1048,8 @@ func withdrawalStatusString(status uint64) string {
 		return "Processing"
 	case 6:
 		return "Completed"
+	case 7:
+		return "Pending top-up"
 	default:
 		return strconv.FormatUint(status, 10)
 	}
@@ -3533,8 +3537,8 @@ func (e *Exchange) WithdrawFiatFundsToInternationalBank(_ context.Context, _ *wi
 
 // GetFeeByType returns an estimate of fee based on type of transaction
 func (e *Exchange) GetFeeByType(ctx context.Context, feeBuilder *exchange.FeeBuilder) (float64, error) {
-	if feeBuilder == nil {
-		return 0, fmt.Errorf("%T %w", feeBuilder, common.ErrNilPointer)
+	if err := common.NilGuard(feeBuilder); err != nil {
+		return 0, err
 	}
 	if !e.AreCredentialsValid(ctx) && feeBuilder.FeeType == exchange.CryptocurrencyTradeFee {
 		feeBuilder.FeeType = exchange.OfflineTradeFee
@@ -3854,8 +3858,8 @@ func openOrdersPairs(a asset.Item, pairs currency.Pairs) currency.Pairs {
 // GetFee returns an estimate of fee based on type of transaction. Trade fees are spot fees at the account's commission
 // rates, and withdrawal fees those of the coin's default network
 func (e *Exchange) GetFee(ctx context.Context, feeBuilder *exchange.FeeBuilder) (float64, error) {
-	if feeBuilder == nil {
-		return 0, fmt.Errorf("%T %w", feeBuilder, common.ErrNilPointer)
+	if err := common.NilGuard(feeBuilder); err != nil {
+		return 0, err
 	}
 	var fee float64
 	switch feeBuilder.FeeType {
@@ -5048,8 +5052,8 @@ const fundingRatePageLimit = 1000
 // GetLatestFundingRates returns the latest funding rate of a perpetual contract, or of every enabled perpetual contract
 // of the asset when the request has no pair
 func (e *Exchange) GetLatestFundingRates(ctx context.Context, r *fundingrate.LatestRateRequest) ([]fundingrate.LatestRateResponse, error) {
-	if r == nil {
-		return nil, fmt.Errorf("%w LatestRateRequest", common.ErrNilPointer)
+	if err := common.NilGuard(r); err != nil {
+		return nil, err
 	}
 	if r.IncludePredictedRate {
 		return nil, fmt.Errorf("%w IncludePredictedRate", common.ErrFunctionNotSupported)
@@ -5187,8 +5191,8 @@ func (e *Exchange) coinMarginedFuturesFundingIntervals(ctx context.Context) (map
 
 // GetHistoricalFundingRates returns funding rates for a given asset and currency for a time period
 func (e *Exchange) GetHistoricalFundingRates(ctx context.Context, r *fundingrate.HistoricalRatesRequest) (*fundingrate.HistoricalRates, error) {
-	if r == nil {
-		return nil, fmt.Errorf("%w HistoricalRatesRequest", common.ErrNilPointer)
+	if err := common.NilGuard(r); err != nil {
+		return nil, err
 	}
 	if r.IncludePredictedRate {
 		return nil, fmt.Errorf("%w IncludePredictedRate", common.ErrFunctionNotSupported)
@@ -5498,8 +5502,8 @@ func isMarginTypeAlreadySet(err error) bool {
 // between its original and its new allocated margin. MarginSide is the position side (BOTH, LONG or SHORT), which
 // Hedge Mode positions require
 func (e *Exchange) ChangePositionMargin(ctx context.Context, req *margin.PositionChangeRequest) (*margin.PositionChangeResponse, error) {
-	if req == nil {
-		return nil, fmt.Errorf("%w PositionChangeRequest", common.ErrNilPointer)
+	if err := common.NilGuard(req); err != nil {
+		return nil, err
 	}
 	if req.Pair.IsEmpty() {
 		return nil, currency.ErrCurrencyPairEmpty
@@ -5602,8 +5606,8 @@ func summaryPositionSide(direction order.Side, symbol string, sides map[Position
 // collateral is its margin asset: the underlying pair's base when the request has one, and the symbol's margin asset
 // from exchange information otherwise
 func (e *Exchange) GetFuturesPositionSummary(ctx context.Context, req *futures.PositionSummaryRequest) (*futures.PositionSummary, error) {
-	if req == nil {
-		return nil, fmt.Errorf("%w GetFuturesPositionSummary", common.ErrNilPointer)
+	if err := common.NilGuard(req); err != nil {
+		return nil, err
 	}
 	if req.CalculateOffline {
 		return nil, common.ErrCannotCalculateOffline
@@ -5864,8 +5868,8 @@ func futuresOrdersInWindow[T any](start, end time.Time, limit int, fetch func(st
 // exchange's maximum order history ago, to its end, now when unset. Every order of the window is collected (see
 // futuresOrdersInWindow), each with the position's leverage and margin type
 func (e *Exchange) GetFuturesPositionOrders(ctx context.Context, req *futures.PositionsRequest) ([]futures.PositionResponse, error) {
-	if req == nil {
-		return nil, fmt.Errorf("%w GetFuturesPositionOrders", common.ErrNilPointer)
+	if err := common.NilGuard(req); err != nil {
+		return nil, err
 	}
 	if len(req.Pairs) == 0 {
 		return nil, currency.ErrCurrencyPairsEmpty

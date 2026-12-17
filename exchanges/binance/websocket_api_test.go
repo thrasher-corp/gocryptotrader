@@ -1499,7 +1499,7 @@ func TestWebsocketPlaceOneCancelsTheOtherOrderList(t *testing.T) {
 		Above: OneCancelsTheOtherOrderListLeg{
 			Type:            "TAKE_PROFIT_LIMIT",
 			ClientOrderID:   "jLnZpj5enfMXTuhKB1d0us",
-			IcebergQuantity: 1,
+			IcebergQuantity: 0.001,
 			Price:           23500,
 			StopPrice:       23480,
 			TimeInForce:     "GTC",
@@ -1580,6 +1580,37 @@ func TestWebsocketPlaceOneCancelsTheOtherOrderList(t *testing.T) {
 			},
 		}
 		assert.Equal(t, exp, got, "WebsocketPlaceOneCancelsTheOtherOrderList should return the order list")
+	}
+}
+
+func TestSetWebsocketOneCancelsTheOtherLegParams(t *testing.T) {
+	t.Parallel()
+	for _, leg := range []string{"above", "below"} {
+		for _, tc := range []struct {
+			name    string
+			iceberg float64
+			exp     any
+		}{
+			{name: "fractional iceberg quantity", iceberg: 0.5, exp: "0.5"},
+			{name: "iceberg quantity with four decimal places", iceberg: 0.0001, exp: "0.0001"},
+			{name: "iceberg quantity with five decimal places", iceberg: 0.00013, exp: "0.00013"},
+			{name: "iceberg quantity with eight decimal places", iceberg: 0.00000001, exp: "0.00000001"},
+			{name: "iceberg quantity with nine decimal places", iceberg: 0.000000001, exp: "0.000000001"},
+			{name: "iceberg quantity with nine significant digits", iceberg: 1.23456789, exp: "1.23456789"},
+			{name: "iceberg quantity with ten significant digits", iceberg: 12345.12345, exp: "12345.12345"},
+			{name: "whole iceberg quantity", iceberg: 2, exp: "2"},
+			{name: "whole iceberg quantity ending in zero", iceberg: 10, exp: "10"},
+			{name: "no iceberg quantity", iceberg: 0},
+		} {
+			t.Run(leg+" leg "+tc.name, func(t *testing.T) {
+				t.Parallel()
+				params := wsParams{}
+				setWsOneCancelsTheOtherLegParams(params, leg, &OneCancelsTheOtherOrderListLeg{Type: "LIMIT_MAKER", IcebergQuantity: tc.iceberg, TimeInForce: TimeInForceGoodTillCancel})
+				got, ok := params[leg+"IcebergQty"]
+				assert.Equal(t, tc.exp, got, "the iceberg quantity should be sent as a plain decimal string")
+				assert.Equal(t, tc.exp != nil, ok, "the iceberg quantity should be sent only when set")
+			})
+		}
 	}
 }
 

@@ -14,7 +14,6 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/exchange/order/limits"
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
-	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 )
 
 // The Crypto-As-A-Service (CAAS) endpoints, formerly Binance Link "Exchange Link", manage a link master account's
@@ -366,43 +365,6 @@ func (e *Exchange) UniversalTransferWithBroker(ctx context.Context, arg *BrokerU
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpotSupplementary, http.MethodPost, "/sapi/v1/broker/universalTransfer", params, sapiDefaultRate, &resp)
 }
 
-// GetSubAccountCoinMarginedFuturesCommissionAdjustment calls Query Sub Account COIN-Ⓜ Futures Commission Adjustment
-// for a COIN-M pair such as BTCUSD; a symbol's commission is its fee tier's base commission plus the adjustment
-func (e *Exchange) GetSubAccountCoinMarginedFuturesCommissionAdjustment(ctx context.Context, subAccountID, pair string) ([]BrokerCoinFuturesCommissionResponse, error) {
-	if subAccountID == "" {
-		return nil, errSubAccountIDMissing
-	}
-	if pair == "" {
-		return nil, fmt.Errorf("%w: pair is required", currency.ErrCurrencyPairEmpty)
-	}
-	params := url.Values{}
-	params.Set("subAccountId", subAccountID)
-	params.Set("pair", pair)
-	var resp []BrokerCoinFuturesCommissionResponse
-	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpotSupplementary, http.MethodGet, "/sapi/v1/broker/subAccountApi/commission/coinFutures", params, sapiDefaultRate, &resp)
-}
-
-// ChangeSubAccountCoinMarginedFuturesCommissionAdjustment calls Change Sub Account COIN-Ⓜ Futures Commission
-// Adjustment; the sub-account needs futures enabled
-func (e *Exchange) ChangeSubAccountCoinMarginedFuturesCommissionAdjustment(ctx context.Context, arg *BrokerCoinFuturesCommissionAdjustmentRequest) (*BrokerCoinFuturesCommissionAdjustmentResponse, error) {
-	if err := common.NilGuard(arg); err != nil {
-		return nil, err
-	}
-	if arg.SubAccountID == "" {
-		return nil, errSubAccountIDMissing
-	}
-	if arg.Pair == "" {
-		return nil, fmt.Errorf("%w: pair is required", currency.ErrCurrencyPairEmpty)
-	}
-	params := url.Values{}
-	params.Set("subAccountId", arg.SubAccountID)
-	params.Set("pair", arg.Pair)
-	params.Set("makerAdjustment", strconv.FormatUint(arg.MakerAdjustment, 10))
-	params.Set("takerAdjustment", strconv.FormatUint(arg.TakerAdjustment, 10))
-	var resp *BrokerCoinFuturesCommissionAdjustmentResponse
-	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpotSupplementary, http.MethodPost, "/sapi/v1/broker/subAccountApi/commission/coinFutures", params, sapiDefaultRate, &resp)
-}
-
 // ChangeSubAccountCommission calls Change Sub Account Commission; the margin commissions default to the spot ones and
 // cannot be sent while margin is disabled
 func (e *Exchange) ChangeSubAccountCommission(ctx context.Context, arg *BrokerCommissionRequest) (*BrokerCommissionResponse, error) {
@@ -430,51 +392,6 @@ func (e *Exchange) ChangeSubAccountCommission(ctx context.Context, arg *BrokerCo
 	}
 	var resp *BrokerCommissionResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpotSupplementary, http.MethodPost, "/sapi/v1/broker/subAccountApi/commission", params, brokerSubAccountCommissionRate, &resp)
-}
-
-// GetSubAccountUSDTMarginedFuturesCommissionAdjustment calls Query Sub Account USDT-Ⓜ Futures Commission Adjustment;
-// a symbol's commission is its fee tier's base commission plus the adjustment
-func (e *Exchange) GetSubAccountUSDTMarginedFuturesCommissionAdjustment(ctx context.Context, subAccountID string, symbol currency.Pair) ([]BrokerUSDTFuturesCommissionResponse, error) {
-	if subAccountID == "" {
-		return nil, errSubAccountIDMissing
-	}
-	if symbol.IsEmpty() {
-		return nil, currency.ErrCurrencyPairEmpty
-	}
-	symbolValue, err := e.FormatSymbol(symbol, asset.USDTMarginedFutures)
-	if err != nil {
-		return nil, err
-	}
-	params := url.Values{}
-	params.Set("subAccountId", subAccountID)
-	params.Set("symbol", symbolValue)
-	var resp []BrokerUSDTFuturesCommissionResponse
-	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpotSupplementary, http.MethodGet, "/sapi/v1/broker/subAccountApi/commission/futures", params, sapiDefaultRate, &resp)
-}
-
-// ChangeSubAccountUSDTMarginedFuturesCommissionAdjustment calls Change Sub Account USDT-Ⓜ Futures Commission
-// Adjustment; the sub-account needs futures enabled
-func (e *Exchange) ChangeSubAccountUSDTMarginedFuturesCommissionAdjustment(ctx context.Context, arg *BrokerUSDTFuturesCommissionAdjustmentRequest) (*BrokerUSDTFuturesCommissionAdjustmentResponse, error) {
-	if err := common.NilGuard(arg); err != nil {
-		return nil, err
-	}
-	if arg.SubAccountID == "" {
-		return nil, errSubAccountIDMissing
-	}
-	if arg.Symbol.IsEmpty() {
-		return nil, currency.ErrCurrencyPairEmpty
-	}
-	symbolValue, err := e.FormatSymbol(arg.Symbol, asset.USDTMarginedFutures)
-	if err != nil {
-		return nil, err
-	}
-	params := url.Values{}
-	params.Set("subAccountId", arg.SubAccountID)
-	params.Set("symbol", symbolValue)
-	params.Set("makerAdjustment", strconv.FormatUint(arg.MakerAdjustment, 10))
-	params.Set("takerAdjustment", strconv.FormatUint(arg.TakerAdjustment, 10))
-	var resp *BrokerUSDTFuturesCommissionAdjustmentResponse
-	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpotSupplementary, http.MethodPost, "/sapi/v1/broker/subAccountApi/commission/futures", params, sapiDefaultRate, &resp)
 }
 
 // GetSpotBrokerCommissionRebateRecentRecord calls Query Spot Commission Rebate Recent Record for a window of at most
