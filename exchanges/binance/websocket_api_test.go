@@ -2316,11 +2316,8 @@ func TestWebsocketAPIOutageLeavesStreams(t *testing.T) {
 	// The WebSocket API is optional, so a WebSocket API host refusing connections leaves the market data streams up,
 	// with orders going over REST
 	ex := newTestExchange(t)
-	refusing := httptest.NewTestServer(t, http.NotFoundHandler())
-	refusing.Start()
-	refusedURL := "ws" + strings.TrimPrefix(refusing.URL, "http")
-	refusing.Close()
-	useAPIAndStreamWebsockets(t, ex, refusedURL)
+	// A closed server's port can go to the next listener, while port 1 is outside the ranges listeners get by default
+	useAPIAndStreamWebsockets(t, ex, "ws://127.0.0.1:1")
 
 	err := ex.Websocket.Connect(t.Context())
 	require.Error(t, err, "Connect must report the WebSocket API outage")
