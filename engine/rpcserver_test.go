@@ -2320,7 +2320,7 @@ func TestGetOrder(t *testing.T) {
 	})
 	assert.ErrorIs(t, err, exchange.ErrCredentialsAreEmpty)
 
-	t.Run("trades carry the order's asset type", func(t *testing.T) {
+	t.Run("order and trades carry the returned asset type", func(t *testing.T) {
 		t.Parallel()
 		em := NewExchangeManager()
 		exch, err := em.NewExchangeByName(testExchange)
@@ -2341,7 +2341,7 @@ func TestGetOrder(t *testing.T) {
 			Exchange:  b.Name,
 			OrderID:   "1234",
 			Pair:      pair,
-			AssetType: asset.Spot,
+			AssetType: asset.Margin,
 			Type:      order.Limit,
 			Side:      order.Buy,
 			Status:    order.Filled,
@@ -2361,8 +2361,9 @@ func TestGetOrder(t *testing.T) {
 			Asset:    asset.Spot.String(),
 		})
 		require.NoError(t, err, "GetOrder must not error")
+		assert.Equal(t, detail.AssetType.String(), resp.AssetType, "order asset type should match the returned asset type")
 		require.Len(t, resp.Trades, 1, "GetOrder must return the order's trade")
-		assert.Equal(t, asset.Spot.String(), resp.Trades[0].AssetType, "trade asset type should be the order's asset type")
+		assert.Equal(t, detail.AssetType.String(), resp.Trades[0].AssetType, "trade asset type should match the returned asset type")
 	})
 
 	for _, tc := range []struct {

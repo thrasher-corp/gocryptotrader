@@ -1061,7 +1061,9 @@ func (s *RPCServer) GetOrder(ctx context.Context, r *gctrpc.GetOrderRequest) (*g
 	if err != nil {
 		return nil, upstreamError{fmt.Errorf("error whilst trying to retrieve info for order %s: %w", r.OrderId, err)}
 	}
-	// The order ID can resolve to a different market than the request's.
+	// The request asset and pair guide the lookup. A wrapper can determine the
+	// order's asset from the exchange response, so use the returned asset for
+	// both the order and its fills.
 	trades := make([]*gctrpc.TradeHistory, len(result.Trades))
 	for i := range result.Trades {
 		trades[i] = &gctrpc.TradeHistory{
