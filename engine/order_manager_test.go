@@ -358,7 +358,7 @@ func TestExists(t *testing.T) {
 	}
 }
 
-func TestStore_modifyOrder(t *testing.T) {
+func TestStoreModifyExisting(t *testing.T) {
 	m := OrdersSetup(t)
 	pair := currency.Pair{
 		Base:  currency.NewCode("XXXXX"),
@@ -387,11 +387,9 @@ func TestStore_modifyOrder(t *testing.T) {
 		t.Error(err)
 	}
 
-	_, err = m.orderStore.getByExchangeAndID(testExchange, "fake_order_id")
-	if err == nil {
-		// Expected error, such an order should not exist anymore in the store.
-		t.Fatal("Expected error")
-	}
+	replaced, err := m.orderStore.getByExchangeAndID(testExchange, "fake_order_id")
+	require.NoError(t, err, "getByExchangeAndID must find the replaced order")
+	assert.Equal(t, order.PendingCancel, replaced.Status, "replaced order should be pending cancellation")
 
 	det, err := m.orderStore.getByExchangeAndID(testExchange, "another_fake_order_id")
 	if det == nil || err != nil { //nolint:staticcheck,nolintlint // SA5011 Ignore the nil warnings
@@ -404,6 +402,287 @@ func TestStore_modifyOrder(t *testing.T) {
 			"another_fake_order_id", 16., 256.,
 		)
 	}
+
+	// The subtests share m's order store, so they run serially
+	t.Run("replacement keeps the replaced order's fills", func(t *testing.T) {
+		for _, d := range []*order.Detail{
+			{
+				Exchange: testExchange, AssetType: asset.Spot, Pair: pair, OrderID: "replaced", Status: order.PartiallyFilled,
+				Price: 8, Amount: 10, ExecutedAmount: 3, RemainingAmount: 7, Trades: []order.TradeHistory{{TID: "t1", Amount: 3, Price: 8}},
+			},
+			{Exchange: testExchange, AssetType: asset.Spot, Pair: pair, OrderID: "sibling", Status: order.New, Price: 8, Amount: 1, RemainingAmount: 1},
+		} {
+			require.NoError(t, m.orderStore.add(d), "add must not error")
+		}
+		stored, err := m.orderStore.getByExchangeAndID(testExchange, "replaced")
+		require.NoError(t, err, "getByExchangeAndID must find the order to replace")
+		modifiedAt := time.Now()
+		require.NoError(t, m.orderStore.modifyExisting("replaced", &order.ModifyResponse{Exchange: testExchange, OrderID: "replacement", Price: 9, Amount: 7}), "modifyExisting must not error")
+		prior, err := m.orderStore.getByExchangeAndID(testExchange, "replaced")
+		require.NoError(t, err, "getByExchangeAndID must find the replaced order")
+		assert.Equal(t, order.PendingCancel, prior.Status, "replaced order should be pending cancellation")
+		assert.False(t, prior.LastUpdated.Before(modifiedAt), "replaced order should be marked updated, so the sync waits before looking it up")
+		assert.Equal(t, 3.0, prior.ExecutedAmount, "replaced order should keep its executed amount")
+		assert.Equal(t, stored.InternalOrderID, prior.InternalOrderID, "replaced order should keep its internal order ID")
+		replacement, err := m.orderStore.getByExchangeAndID(testExchange, "replacement")
+		require.NoError(t, err, "getByExchangeAndID must find the replacement")
+		assert.Equal(t, order.New, replacement.Status, "replacement should be a new order")
+		assert.Zero(t, replacement.ExecutedAmount, "replacement should start with nothing executed")
+		assert.Equal(t, 7.0, replacement.RemainingAmount, "replacement should have its whole amount to fill")
+		assert.Empty(t, replacement.Trades, "replacement should start with no trades")
+		assert.NotEqual(t, stored.InternalOrderID, replacement.InternalOrderID, "replacement should have its own internal order ID")
+		assert.True(t, m.orderStore.isReplaced(testExchange, "replaced"), "replaced order should be recorded as replaced")
+		assert.False(t, m.orderStore.isReplaced(testExchange, "replacement"), "replacement should not be recorded as replaced")
+		_, err = m.orderStore.getByExchangeAndID(testExchange, "sibling")
+		assert.NoError(t, err, "getByExchangeAndID should still find an order stored after the replaced one")
+
+		require.NoError(t, m.orderStore.updateExisting(&order.Detail{Exchange: testExchange, OrderID: "replacement", Trades: []order.TradeHistory{{TID: "t3", Amount: 1, Price: 9}}}), "updateExisting must not error")
+		prior, err = m.orderStore.getByExchangeAndID(testExchange, "replaced")
+		require.NoError(t, err, "getByExchangeAndID must find the replaced order")
+		require.Len(t, prior.Trades, 1, "replaced order must keep its trade")
+		assert.Equal(t, "t1", prior.Trades[0].TID, "replaced order should keep its own trade after a trade on the replacement")
+	})
+
+	for _, status := range []order.Status{order.Filled, order.PartiallyFilled} {
+		t.Run(status.String()+" order executed in full before its replacement keeps its status", func(t *testing.T) {
+			id := "executed " + status.String()
+			require.NoError(t, m.orderStore.add(&order.Detail{
+				Exchange: testExchange, AssetType: asset.Spot, Pair: pair, OrderID: id, Status: status,
+				Price: 8, Amount: 10, ExecutedAmount: 10, Trades: []order.TradeHistory{{TID: id, Amount: 10, Price: 8}},
+			}), "add must not error")
+			require.NoError(t, m.orderStore.modifyExisting(id, &order.ModifyResponse{Exchange: testExchange, OrderID: "placed after " + id, Price: 9, Amount: 7}), "modifyExisting must not error")
+			prior, err := m.orderStore.getByExchangeAndID(testExchange, id)
+			require.NoError(t, err, "getByExchangeAndID must find the executed order")
+			assert.Equal(t, status, prior.Status, "executed order should keep its status")
+			assert.Equal(t, 10.0, prior.ExecutedAmount, "executed order should keep its executed amount")
+			assert.True(t, m.orderStore.isReplaced(testExchange, id), "executed order should be recorded as replaced")
+		})
+	}
+
+	t.Run("an order a read reported cancelled before its replacement's reply keeps its status", func(t *testing.T) {
+		require.NoError(t, m.orderStore.add(&order.Detail{
+			Exchange: testExchange, AssetType: asset.Spot, Pair: pair, OrderID: "cancelled first", Status: order.Cancelled,
+			Price: 8, Amount: 10, ExecutedAmount: 3, RemainingAmount: 7,
+		}), "add must not error")
+		require.NoError(t, m.orderStore.modifyExisting("cancelled first", &order.ModifyResponse{Exchange: testExchange, OrderID: "placed after cancelled first", Price: 9, Amount: 7}), "modifyExisting must not error")
+		prior, err := m.orderStore.getByExchangeAndID(testExchange, "cancelled first")
+		require.NoError(t, err, "getByExchangeAndID must find the cancelled order")
+		assert.Equal(t, order.Cancelled, prior.Status, "an order a read reported cancelled should keep its status")
+		assert.Equal(t, 3.0, prior.ExecutedAmount, "an order a read reported cancelled should keep its executed amount")
+		assert.True(t, m.orderStore.isReplaced(testExchange, "cancelled first"), "an order a read reported cancelled should be recorded as replaced")
+	})
+
+	for name, amount := range map[string]float64{"zero": 0, "signed": -2.5} {
+		t.Run("active order with a "+name+" amount is pending cancellation once replaced", func(t *testing.T) {
+			id := "active with a " + name + " amount"
+			require.NoError(t, m.orderStore.add(&order.Detail{Exchange: testExchange, AssetType: asset.Spot, Pair: pair, OrderID: id, Status: order.Active, Price: 8, Amount: amount}), "add must not error")
+			require.NoError(t, m.orderStore.modifyExisting(id, &order.ModifyResponse{Exchange: testExchange, OrderID: "placed after " + id, Price: 9, Amount: amount}), "modifyExisting must not error")
+			prior, err := m.orderStore.getByExchangeAndID(testExchange, id)
+			require.NoError(t, err, "getByExchangeAndID must find the replaced order")
+			assert.Equal(t, order.PendingCancel, prior.Status, "a live order a venue reports with a zero or signed amount should be pending cancellation once replaced")
+			assert.True(t, m.orderStore.isReplaced(testExchange, id), "a live order a venue reports with a zero or signed amount should be recorded as replaced")
+		})
+	}
+
+	t.Run("a replacement the store already holds is kept", func(t *testing.T) {
+		require.NoError(t, m.orderStore.add(&order.Detail{Exchange: testExchange, AssetType: asset.Spot, Pair: pair, OrderID: "replaced first", Status: order.Active, Price: 8, Amount: 10, RemainingAmount: 10}), "add must not error")
+		require.NoError(t, m.orderStore.add(&order.Detail{Exchange: testExchange, AssetType: asset.Spot, Pair: pair, OrderID: "reported first", Status: order.Filled, Price: 9, Amount: 10, ExecutedAmount: 10}), "add must not error")
+		require.NoError(t, m.orderStore.modifyExisting("replaced first", &order.ModifyResponse{Exchange: testExchange, OrderID: "reported first", Price: 9, Amount: 10}), "modifyExisting must not error")
+		rows, err := m.orderStore.getFilteredOrders(&order.Filter{Exchange: testExchange, OrderID: "reported first"})
+		require.NoError(t, err, "getFilteredOrders must not error")
+		require.Len(t, rows, 1, "a replacement the venue reported first must not be stored twice")
+		assert.Equal(t, order.Filled, rows[0].Status, "the replacement should keep the state the venue reported")
+		assert.Equal(t, 10.0, rows[0].ExecutedAmount, "the replacement should keep its fills")
+		prior, err := m.orderStore.getByExchangeAndID(testExchange, "replaced first")
+		require.NoError(t, err, "getByExchangeAndID must find the replaced order")
+		assert.Equal(t, order.PendingCancel, prior.Status, "the replaced order should be pending cancellation")
+		assert.True(t, m.orderStore.isReplaced(testExchange, "replaced first"), "the replaced order should be recorded as replaced")
+	})
+
+	t.Run("a replacement the store already holds ahead of another order is kept", func(t *testing.T) {
+		for _, d := range []*order.Detail{
+			{Exchange: testExchange, AssetType: asset.Spot, Pair: pair, OrderID: "replaced before a later order", Status: order.Active, Price: 8, Amount: 5, RemainingAmount: 5},
+			{Exchange: testExchange, AssetType: asset.Spot, Pair: pair, OrderID: "reported before a later order", Status: order.PartiallyFilled, Price: 9, Amount: 5, ExecutedAmount: 2, RemainingAmount: 3},
+			{Exchange: testExchange, AssetType: asset.Spot, Pair: pair, OrderID: "reported after the replacement", Status: order.Active, Price: 7, Amount: 1, RemainingAmount: 1},
+		} {
+			require.NoError(t, m.orderStore.add(d), "add must not error")
+		}
+		require.NoError(t, m.orderStore.modifyExisting("replaced before a later order", &order.ModifyResponse{Exchange: testExchange, OrderID: "reported before a later order", Price: 9, Amount: 5}), "modifyExisting must not error")
+		rows, err := m.orderStore.getFilteredOrders(&order.Filter{Exchange: testExchange, OrderID: "reported before a later order"})
+		require.NoError(t, err, "getFilteredOrders must not error")
+		require.Len(t, rows, 1, "a replacement the venue reported before another order must not be stored twice")
+		assert.Equal(t, order.PartiallyFilled, rows[0].Status, "the replacement should keep the state the venue reported")
+		assert.Equal(t, 2.0, rows[0].ExecutedAmount, "the replacement should keep its fills")
+	})
+
+	t.Run("a replacement the store already holds takes the terms it lacks from the reply and the replaced order's identity", func(t *testing.T) {
+		name := strings.ToLower(testExchange)
+		s := &store{Orders: map[string][]*order.Detail{name: {
+			{
+				Exchange: testExchange, AssetType: asset.Spot, Pair: pair, OrderID: "850", Side: order.Buy, Type: order.Limit, TimeInForce: order.GoodTillCancel,
+				Status: order.Active, Price: 100, Amount: 4, RemainingAmount: 4, TriggerPrice: 99,
+			},
+			{Exchange: testExchange, OrderID: "851", Status: order.Active},
+		}}}
+		modifiedAt := time.Now()
+		require.NoError(t, s.modifyExisting("850", &order.ModifyResponse{Exchange: testExchange, OrderID: "851", Price: 105, Amount: 8, ExecutedAmount: 1, RemainingAmount: 7}), "modifyExisting must not error")
+		require.Len(t, s.Orders[name], 2, "a replacement the store holds must not be stored twice")
+		held := *s.Orders[name][1]
+		assert.False(t, held.LastUpdated.Before(modifiedAt), "the replacement should be marked updated")
+		assert.False(t, held.Date.Before(modifiedAt), "the replacement should be dated by the modification")
+		held.LastUpdated, held.Date = time.Time{}, time.Time{}
+		assert.Equal(t, order.Detail{
+			Exchange: testExchange, AssetType: asset.Spot, Pair: pair, OrderID: "851", Side: order.Buy, Type: order.Limit, TimeInForce: order.GoodTillCancel,
+			Status: order.Active, Price: 105, Amount: 8, ExecutedAmount: 1, RemainingAmount: 7, TriggerPrice: 99,
+		}, held, "the replacement should take the terms and fills it lacks from the reply, and the replaced order's identity it lacks, and keep its status")
+	})
+
+	t.Run("a replacement the store already holds keeps the status and remainder the venue reports, taking the fills the reply gives", func(t *testing.T) {
+		name := strings.ToLower(testExchange)
+		s := &store{Orders: map[string][]*order.Detail{name: {
+			{Exchange: testExchange, AssetType: asset.Spot, Pair: pair, OrderID: "850", Side: order.Buy, Type: order.Limit, Status: order.Active, Price: 100, Amount: 4},
+			{Exchange: testExchange, AssetType: asset.Spot, Pair: pair, OrderID: "851", Side: order.Buy, Type: order.Limit, Status: order.New, Price: 105, Amount: 8, RemainingAmount: 8},
+		}}}
+		require.NoError(t, s.modifyExisting("850", &order.ModifyResponse{Exchange: testExchange, OrderID: "851", Status: order.Filled, Price: 105, Amount: 8, ExecutedAmount: 8}), "modifyExisting must not error")
+		require.Len(t, s.Orders[name], 2, "a replacement the store holds must not be stored twice")
+		held := s.Orders[name][1]
+		assert.Equal(t, order.New, held.Status, "the replacement should keep the status the venue reports")
+		assert.Equal(t, 8.0, held.ExecutedAmount, "the replacement should take the fills the reply gives where the venue reports none")
+		assert.Equal(t, 8.0, held.RemainingAmount, "the replacement should keep the remainder the venue reports")
+	})
+
+	t.Run("a replacement the store already holds keeps the terms and fills the venue reports", func(t *testing.T) {
+		name := strings.ToLower(testExchange)
+		s := &store{Orders: map[string][]*order.Detail{name: {
+			{Exchange: testExchange, AssetType: asset.Spot, Pair: pair, OrderID: "850", Side: order.Buy, Type: order.Limit, Status: order.Active, Price: 100, Amount: 4, RemainingAmount: 4},
+			{Exchange: testExchange, AssetType: asset.Spot, Pair: pair, OrderID: "851", Side: order.Buy, Type: order.Limit, Status: order.Open, Price: 115, Amount: 14, ExecutedAmount: 2, RemainingAmount: 12},
+		}}}
+		require.NoError(t, s.modifyExisting("850", &order.ModifyResponse{Exchange: testExchange, OrderID: "851", Price: 105, Amount: 8}), "modifyExisting must not error")
+		require.Len(t, s.Orders[name], 2, "a replacement the store holds must not be stored twice")
+		held := s.Orders[name][1]
+		assert.Equal(t, 115.0, held.Price, "the replacement should keep the price the venue reports")
+		assert.Equal(t, 14.0, held.Amount, "the replacement should keep the amount the venue reports")
+		assert.Equal(t, 2.0, held.ExecutedAmount, "the replacement should keep its fills")
+		assert.Equal(t, 12.0, held.RemainingAmount, "the replacement should keep what remains of it")
+		assert.Equal(t, order.Open, held.Status, "the replacement should keep its status")
+	})
+
+	t.Run("a replacement and the order it replaced change in copies, leaving the orders a caller added alone", func(t *testing.T) {
+		name := strings.ToLower(testExchange)
+		original := &order.Detail{Exchange: testExchange, AssetType: asset.Spot, Pair: pair, OrderID: "850", Side: order.Buy, Type: order.Limit, Status: order.Active, Price: 100, Amount: 8, RemainingAmount: 8}
+		reported := &order.Detail{Exchange: testExchange, OrderID: "851", Status: order.Active, Price: 102}
+		s := &store{Orders: map[string][]*order.Detail{name: {original, reported}}}
+		require.NoError(t, s.modifyExisting("850", &order.ModifyResponse{Exchange: testExchange, OrderID: "851", Price: 105, Amount: 8}), "modifyExisting must not error")
+		require.Len(t, s.Orders[name], 2, "a replacement the store holds must not be stored twice")
+		assert.Equal(t, order.Active, original.Status, "the order a caller added should be left alone")
+		assert.Equal(t, &order.Detail{Exchange: testExchange, OrderID: "851", Status: order.Active, Price: 102}, reported, "the replacement a caller added should be left alone")
+		assert.Equal(t, order.PendingCancel, s.Orders[name][0].Status, "the store should hold the replaced order pending cancellation")
+		assert.Equal(t, 102.0, s.Orders[name][1].Price, "the store should hold the replacement at the price the venue reports")
+		assert.Equal(t, 8.0, s.Orders[name][1].Amount, "the store should hold the replacement with the amount the reply gives")
+	})
+
+	t.Run("a replacement another exchange holds an order of the same ID for is stored", func(t *testing.T) {
+		name := strings.ToLower(testExchange)
+		another := &order.Detail{Exchange: "another", AssetType: asset.Spot, Pair: pair, OrderID: "851", Status: order.Filled, Price: 7, Amount: 10, ExecutedAmount: 10}
+		s := &store{Orders: map[string][]*order.Detail{
+			"another": {another},
+			name:      {{Exchange: testExchange, AssetType: asset.Spot, Pair: pair, OrderID: "850", Status: order.Active, Price: 100, Amount: 4}},
+		}}
+		require.NoError(t, s.modifyExisting("850", &order.ModifyResponse{Exchange: testExchange, OrderID: "851", Price: 105, Amount: 8}), "modifyExisting must not error")
+		require.Len(t, s.Orders[name], 2, "the replacement must be stored at its own exchange")
+		assert.Equal(t, order.New, s.Orders[name][1].Status, "the replacement should be a new order")
+		assert.Equal(t, 105.0, s.Orders[name][1].Price, "the replacement should take the reply's price")
+		assert.Equal(t, &order.Detail{Exchange: "another", AssetType: asset.Spot, Pair: pair, OrderID: "851", Status: order.Filled, Price: 7, Amount: 10, ExecutedAmount: 10}, another, "another exchange's order of the same ID should be left alone")
+		assert.False(t, s.isReplaced("another", "850"), "another exchange's order should not be recorded as replaced")
+	})
+
+	t.Run("amendment keeping its order ID updates the order in place", func(t *testing.T) {
+		require.NoError(t, m.orderStore.add(&order.Detail{
+			Exchange: testExchange, AssetType: asset.Spot, Pair: pair, OrderID: "amended", Status: order.PartiallyFilled,
+			Price: 8, Amount: 10, ExecutedAmount: 3, RemainingAmount: 7,
+		}), "add must not error")
+		require.NoError(t, m.orderStore.modifyExisting("amended", &order.ModifyResponse{Exchange: testExchange, OrderID: "amended", Price: 9, Amount: 10}), "modifyExisting must not error")
+		rows, err := m.orderStore.getFilteredOrders(&order.Filter{Exchange: testExchange, OrderID: "amended"})
+		require.NoError(t, err, "getFilteredOrders must not error")
+		require.Len(t, rows, 1, "an amendment keeping its order ID must leave one stored order")
+		assert.Equal(t, order.PartiallyFilled, rows[0].Status, "amended order should keep its status")
+		assert.Equal(t, 9.0, rows[0].Price, "amended order should take the new price")
+		assert.Equal(t, 3.0, rows[0].ExecutedAmount, "amended order should keep its executed amount")
+		assert.False(t, m.orderStore.isReplaced(testExchange, "amended"), "an order amended in place should not be recorded as replaced")
+	})
+
+	t.Run("a futures order's replacement is tracked as its own order", func(t *testing.T) {
+		placed := time.UnixMilli(1700000000000)
+		s := &store{
+			Orders: map[string][]*order.Detail{strings.ToLower(testExchange): {{
+				Exchange: testExchange, AssetType: asset.Futures, Pair: currency.NewBTCUSDT(), OrderID: "futures-replaced", Side: order.Buy, Type: order.Limit,
+				Status: order.New, Price: 100, Amount: 2, RemainingAmount: 2, Date: placed, LastUpdated: placed,
+			}}},
+			futuresPositionController: futures.SetupPositionController(),
+		}
+		require.NoError(t, s.modifyExisting("futures-replaced", &order.ModifyResponse{Exchange: testExchange, OrderID: "futures-replacement", Price: 101, Amount: 2}), "modifyExisting must not error")
+		positions, err := s.futuresPositionController.GetPositionsForExchange(testExchange, asset.Futures, currency.NewBTCUSDT())
+		require.NoError(t, err, "GetPositionsForExchange must not error")
+		require.Len(t, positions, 1, "the replacement must open a tracked position")
+		require.Len(t, positions[0].Orders, 1, "the position must hold one order")
+		assert.Equal(t, "futures-replacement", positions[0].Orders[0].OrderID, "the position should track the replacement")
+		assert.Equal(t, 101.0, positions[0].Orders[0].Price, "the position should track the replacement's price")
+	})
+
+	t.Run("a futures replacement the store already holds without a date is dated by the modification and tracked", func(t *testing.T) {
+		placed := time.UnixMilli(1700000000000)
+		s := &store{
+			Orders: map[string][]*order.Detail{strings.ToLower(testExchange): {
+				{
+					Exchange: testExchange, AssetType: asset.Futures, Pair: currency.NewBTCUSDT(), OrderID: "futures-replaced", Side: order.Buy, Type: order.Limit,
+					Status: order.New, Price: 100, Amount: 2, RemainingAmount: 2, Date: placed, LastUpdated: placed,
+				},
+				{Exchange: testExchange, OrderID: "futures-replacement", Status: order.New, LastUpdated: placed},
+			}},
+			futuresPositionController: futures.SetupPositionController(),
+		}
+		modifiedAt := time.Now()
+		require.NoError(t, s.modifyExisting("futures-replaced", &order.ModifyResponse{Exchange: testExchange, OrderID: "futures-replacement", Price: 101, Amount: 2}), "modifyExisting must not error")
+		assert.False(t, s.Orders[strings.ToLower(testExchange)][1].Date.Before(modifiedAt), "the replacement should be dated by the modification")
+		positions, err := s.futuresPositionController.GetPositionsForExchange(testExchange, asset.Futures, currency.NewBTCUSDT())
+		require.NoError(t, err, "GetPositionsForExchange must not error")
+		require.Len(t, positions, 1, "the replacement must open a tracked position")
+		require.Len(t, positions[0].Orders, 1, "the position must hold one order")
+		assert.Equal(t, "futures-replacement", positions[0].Orders[0].OrderID, "the position should track the replacement")
+	})
+
+	t.Run("a replacement is dated by the time the reply gives, even the replaced order's last update time", func(t *testing.T) {
+		name := strings.ToLower(testExchange)
+		createdAt := time.UnixMilli(1700000000000)
+		s := &store{Orders: map[string][]*order.Detail{name: {
+			{Exchange: testExchange, AssetType: asset.Spot, Pair: pair, OrderID: "850", Status: order.Active, Price: 100, Amount: 4, Date: createdAt.Add(-time.Minute), LastUpdated: createdAt},
+		}}}
+		require.NoError(t, s.modifyExisting("850", &order.ModifyResponse{Exchange: testExchange, OrderID: "851", Price: 105, Amount: 4, LastUpdated: createdAt}), "modifyExisting must not error")
+		require.Len(t, s.Orders[name], 2, "the replacement must be stored")
+		assert.Equal(t, createdAt, s.Orders[name][1].Date, "the replacement should be dated by the time the reply gives")
+		assert.Equal(t, createdAt.Add(-time.Minute), s.Orders[name][0].Date, "the replaced order should keep its date")
+	})
+
+	t.Run("an amendment of an order stored without an order ID updates it in place, taking the ID the reply gives", func(t *testing.T) {
+		name := strings.ToLower(testExchange)
+		placed := time.UnixMilli(1700000000000)
+		stored := &order.Detail{
+			Exchange: testExchange, AssetType: asset.Spot, Pair: pair, ClientOrderID: "client-850", InternalOrderID: uuid.NewV4(), Status: order.PartiallyFilled,
+			Price: 100, Amount: 10, ExecutedAmount: 3, RemainingAmount: 7, Date: placed, LastUpdated: placed,
+		}
+		internalOrderID := stored.InternalOrderID
+		s := &store{Orders: map[string][]*order.Detail{name: {stored}}}
+		require.NoError(t, s.modifyExisting("", &order.ModifyResponse{Exchange: testExchange, OrderID: "venue-850", ClientOrderID: "client-850", Price: 101, Amount: 10}), "modifyExisting must not error")
+		require.Len(t, s.Orders[name], 1, "an order stored without an order ID must be updated in place")
+		held := s.Orders[name][0]
+		assert.Equal(t, "venue-850", held.OrderID, "the order should take the ID the reply gives")
+		assert.Equal(t, internalOrderID, held.InternalOrderID, "the order should keep its internal order ID")
+		assert.Equal(t, placed, held.Date, "the order should keep its date")
+		assert.Equal(t, order.PartiallyFilled, held.Status, "the order should keep its status")
+		assert.Equal(t, 3.0, held.ExecutedAmount, "the order should keep its fills")
+		assert.Equal(t, 101.0, held.Price, "the order should take the amended price")
+		assert.False(t, s.isReplaced(testExchange, ""), "the order should not be recorded as replaced")
+	})
 }
 
 func TestOrderManagerCancel(t *testing.T) {
@@ -754,6 +1033,7 @@ func TestSubmitOrderAlreadyInStore(t *testing.T) {
 }
 
 func TestOrderManager_Modify(t *testing.T) {
+	t.Parallel()
 	pair := currency.Pair{
 		Base:  currency.NewCode("XXXXX"),
 		Quote: currency.NewCode("YYYYY"),
@@ -840,6 +1120,139 @@ func TestOrderManager_Modify(t *testing.T) {
 	five.Price = 0
 	five.Amount = 0
 	f(five, false, 8, 128)
+
+	t.Run("an order a replacement left pending cancellation is not modified again", func(t *testing.T) {
+		t.Parallel()
+		m := OrdersSetup(t)
+		require.NoError(t, m.orderStore.add(&order.Detail{Exchange: testExchange, AssetType: asset.Spot, Pair: pair, OrderID: "fake_order_id", Price: 8, Amount: 128}), "add must not error")
+		retry := model
+		retry.Amount = 256
+		resp, err := m.Modify(t.Context(), &retry)
+		require.NoError(t, err, "Modify must not error")
+		require.Equal(t, "modified_order_id", resp.OrderID, "Modify must return the replacement's ID")
+		retry = model
+		retry.Amount = 512
+		_, err = m.Modify(t.Context(), &retry)
+		assert.ErrorIs(t, err, errOrderNotModifiable, "Modify should refuse the order the replacement left pending cancellation")
+		replacement, err := m.orderStore.getByExchangeAndID(testExchange, "modified_order_id")
+		require.NoError(t, err, "getByExchangeAndID must find the replacement")
+		assert.Equal(t, 256.0, replacement.Amount, "the replacement should keep the amount of the modification which placed it")
+	})
+
+	t.Run("an order pending cancellation is not modified", func(t *testing.T) {
+		t.Parallel()
+		m := OrdersSetup(t)
+		require.NoError(t, m.orderStore.add(&order.Detail{Exchange: testExchange, AssetType: asset.Spot, Pair: pair, OrderID: "fake_order_id", Price: 8, Amount: 128, Status: order.PendingCancel}), "add must not error")
+		mod := model
+		mod.Price = 16
+		_, err := m.Modify(t.Context(), &mod)
+		assert.ErrorIs(t, err, errOrderNotModifiable, "Modify should refuse an order pending cancellation")
+	})
+
+	t.Run("an inactive order is not modified", func(t *testing.T) {
+		t.Parallel()
+		m := OrdersSetup(t)
+		require.NoError(t, m.orderStore.add(&order.Detail{Exchange: testExchange, AssetType: asset.Spot, Pair: pair, OrderID: "fake_order_id", Price: 8, Amount: 128, ExecutedAmount: 128, Status: order.Filled}), "add must not error")
+		mod := model
+		_, err := m.Modify(t.Context(), &mod)
+		assert.ErrorIs(t, err, errOrderNotModifiable, "Modify should refuse a filled order")
+	})
+
+	t.Run("a cancelled order with an amount left to fill is not modified", func(t *testing.T) {
+		t.Parallel()
+		m := OrdersSetup(t)
+		require.NoError(t, m.orderStore.add(&order.Detail{Exchange: testExchange, AssetType: asset.Spot, Pair: pair, OrderID: "fake_order_id", Price: 8, Amount: 128, ExecutedAmount: 1, Status: order.Cancelled}), "add must not error")
+		mod := model
+		_, err := m.Modify(t.Context(), &mod)
+		assert.ErrorIs(t, err, errOrderNotModifiable, "Modify should refuse a cancelled order")
+	})
+
+	for name, executed := range map[string]float64{"reach": 128, "exceed": 130} {
+		t.Run("an order whose stored fills "+name+" its stored amount is modified once", func(t *testing.T) {
+			t.Parallel()
+			m := OrdersSetup(t)
+			require.NoError(t, m.orderStore.add(&order.Detail{Exchange: testExchange, AssetType: asset.Spot, Pair: pair, OrderID: "fake_order_id", Price: 8, Amount: 128, ExecutedAmount: executed, Status: order.PartiallyFilled}), "add must not error")
+			mod := model
+			mod.Price = 16
+			resp, err := m.Modify(t.Context(), &mod)
+			require.NoError(t, err, "Modify must leave the venue to judge an order whose stored quantities can lag its own")
+			assert.Equal(t, "modified_order_id", resp.OrderID, "Modify should return the replacement's ID")
+			stored, err := m.orderStore.getByExchangeAndID(testExchange, "fake_order_id")
+			require.NoError(t, err, "getByExchangeAndID must find the replaced order")
+			require.Equal(t, order.PartiallyFilled, stored.Status, "the replaced order its fills ended must keep its status")
+			mod = model
+			mod.Price = 32
+			_, err = m.Modify(t.Context(), &mod)
+			assert.ErrorIs(t, err, errOrderNotModifiable, "Modify should refuse the order the modification replaced")
+		})
+	}
+
+	t.Run("a partly filled order is modified", func(t *testing.T) {
+		t.Parallel()
+		m := OrdersSetup(t)
+		require.NoError(t, m.orderStore.add(&order.Detail{Exchange: testExchange, AssetType: asset.Spot, Pair: pair, OrderID: "fake_order_id", Price: 8, Amount: 128, ExecutedAmount: 127, Status: order.PartiallyFilled}), "add must not error")
+		mod := model
+		mod.Price = 16
+		resp, err := m.Modify(t.Context(), &mod)
+		require.NoError(t, err, "Modify must not refuse an order with an amount left to fill")
+		assert.Equal(t, "modified_order_id", resp.OrderID, "Modify should return the replacement's ID")
+	})
+
+	for name, amount := range map[string]float64{"zero": 0, "signed": -2.5} {
+		t.Run("an active order with a "+name+" amount is modified", func(t *testing.T) {
+			t.Parallel()
+			m := OrdersSetup(t)
+			require.NoError(t, m.orderStore.add(&order.Detail{Exchange: testExchange, AssetType: asset.Spot, Pair: pair, OrderID: "fake_order_id", Status: order.Active, Price: 8, Amount: amount}), "add must not error")
+			mod := model
+			mod.Price = 16
+			resp, err := m.Modify(t.Context(), &mod)
+			require.NoError(t, err, "Modify must not refuse a live order whatever amount the venue reports")
+			assert.Equal(t, "modified_order_id", resp.OrderID, "Modify should return the replacement's ID")
+			mod = model
+			mod.Price = 32
+			_, err = m.Modify(t.Context(), &mod)
+			assert.ErrorIs(t, err, errOrderNotModifiable, "Modify should refuse the order the replacement left pending cancellation")
+		})
+	}
+
+	t.Run("an order holding the internal order ID of an order a modification replaced is modified", func(t *testing.T) {
+		t.Parallel()
+		m := OrdersSetup(t)
+		require.NoError(t, m.orderStore.add(&order.Detail{Exchange: testExchange, AssetType: asset.Spot, Pair: pair, OrderID: "fake_order_id", Status: order.Active, Price: 8, Amount: 128}), "add must not error")
+		mod := model
+		mod.Price = 16
+		_, err := m.Modify(t.Context(), &mod)
+		require.NoError(t, err, "Modify must not error")
+		replaced, err := m.orderStore.getByExchangeAndID(testExchange, "fake_order_id")
+		require.NoError(t, err, "getByExchangeAndID must find the replaced order")
+		require.NoError(t, m.orderStore.add(&order.Detail{Exchange: testExchange, AssetType: asset.Spot, Pair: pair, OrderID: "another_order_id", InternalOrderID: replaced.InternalOrderID, Status: order.Active, Price: 8, Amount: 64}), "add must not error")
+		mod = model
+		mod.OrderID = "another_order_id"
+		mod.Price = 32
+		_, err = m.Modify(t.Context(), &mod)
+		assert.NoError(t, err, "Modify should modify an order a modification did not replace whatever its internal order ID")
+	})
+
+	for name, amount := range map[string]float64{"positive": 128, "zero": 0, "signed": -2.5} {
+		t.Run("an order with a "+name+" amount a modification replaced is not modified again whatever a later read reports", func(t *testing.T) {
+			t.Parallel()
+			m := OrdersSetup(t)
+			require.NoError(t, m.orderStore.add(&order.Detail{Exchange: testExchange, AssetType: asset.Spot, Pair: pair, OrderID: "fake_order_id", Status: order.Active, Price: 8, Amount: amount}), "add must not error")
+			mod := model
+			mod.Price = 16
+			_, err := m.Modify(t.Context(), &mod)
+			require.NoError(t, err, "Modify must not error")
+			_, err = m.orderStore.upsert(&order.Detail{Exchange: testExchange, AssetType: asset.Spot, Pair: pair, OrderID: "fake_order_id", Status: order.PartiallyFilled, Price: 8, Amount: amount, ExecutedAmount: 1})
+			require.NoError(t, err, "upsert must not error")
+			stored, err := m.orderStore.getByExchangeAndID(testExchange, "fake_order_id")
+			require.NoError(t, err, "getByExchangeAndID must find the replaced order")
+			require.Equal(t, order.PartiallyFilled, stored.Status, "the later read must replace the pending cancellation")
+			mod = model
+			mod.Price = 32
+			_, err = m.Modify(t.Context(), &mod)
+			assert.ErrorIs(t, err, errOrderNotModifiable, "Modify should refuse an order a modification replaced")
+		})
+	}
 }
 
 func TestProcessOrders(t *testing.T) {
@@ -1017,6 +1430,55 @@ func TestProcessOrders(t *testing.T) {
 	}
 	if res[0].Status != order.Active {
 		t.Errorf("Order 3 should be active, but status is %s", res[0].Status)
+	}
+
+	for name, amount := range map[string]float64{"zero": 0, "signed": -2.5} {
+		t.Run("an order pending cancellation with a "+name+" amount is looked up", func(t *testing.T) {
+			id := "pending-cancel-" + name
+			require.NoError(t, m.orderStore.add(&order.Detail{Exchange: testExchange, Pair: pairs[0], AssetType: asset.Spot, Amount: amount, Side: order.Buy, Status: order.PendingCancel, LastUpdated: time.Now().Add(-time.Hour), OrderID: id}), "add must not error")
+			m.processOrders(t.Context())
+			res, err := m.GetOrdersFiltered(&order.Filter{OrderID: id})
+			require.NoError(t, err, "GetOrdersFiltered must not error")
+			require.Len(t, res, 1, "GetOrdersFiltered must return the order")
+			assert.Equal(t, order.Cancelled, res[0].Status, "the sync should record the state the venue reports")
+		})
+
+		t.Run("an order a replacement left pending cancellation with a "+name+" amount is looked up", func(t *testing.T) {
+			id := "replaced-" + name
+			require.NoError(t, m.orderStore.add(&order.Detail{Exchange: testExchange, Pair: pairs[0], AssetType: asset.Spot, Price: 8, Amount: amount, Side: order.Buy, Status: order.Active, LastUpdated: time.Now().Add(-time.Hour), OrderID: id}), "add must not error")
+			_, err := m.Modify(t.Context(), &order.Modify{Exchange: testExchange, AssetType: asset.Spot, OrderID: id, Price: 16})
+			require.NoError(t, err, "Modify must not error")
+			var status order.Status
+			m.orderStore.m.Lock()
+			for _, d := range m.orderStore.Orders[strings.ToLower(testExchange)] {
+				if d.OrderID == id {
+					status = d.Status
+					d.LastUpdated = time.Now().Add(-time.Hour)
+				}
+			}
+			m.orderStore.m.Unlock()
+			require.Equal(t, order.PendingCancel, status, "Modify must leave the replaced order pending cancellation")
+			m.processOrders(t.Context())
+			res, err := m.GetOrdersFiltered(&order.Filter{OrderID: id})
+			require.NoError(t, err, "GetOrdersFiltered must not error")
+			require.Len(t, res, 1, "GetOrdersFiltered must return the replaced order")
+			assert.Equal(t, order.Cancelled, res[0].Status, "the sync should record the state the venue reports for the replaced order")
+		})
+
+		t.Run("an order a modification replaced that a read reports open again with a "+name+" amount is looked up", func(t *testing.T) {
+			id := "reopened-" + name
+			require.NoError(t, m.orderStore.add(&order.Detail{Exchange: testExchange, Pair: pairs[0], AssetType: asset.Spot, Price: 8, Amount: amount, Side: order.Buy, Status: order.Active, LastUpdated: time.Now().Add(-time.Hour), OrderID: id}), "add must not error")
+			_, err := m.Modify(t.Context(), &order.Modify{Exchange: testExchange, AssetType: asset.Spot, OrderID: id, Price: 16})
+			require.NoError(t, err, "Modify must not error")
+			upserted, err := m.orderStore.upsert(&order.Detail{Exchange: testExchange, Pair: pairs[0], AssetType: asset.Spot, Price: 8, Amount: amount, ExecutedAmount: 1, Side: order.Buy, Status: order.PartiallyFilled, LastUpdated: time.Now().Add(-time.Hour), OrderID: id})
+			require.NoError(t, err, "upsert must not error")
+			require.Equal(t, order.PartiallyFilled, upserted.OrderDetails.Status, "the read must replace the pending cancellation")
+			m.processOrders(t.Context())
+			res, err := m.GetOrdersFiltered(&order.Filter{OrderID: id})
+			require.NoError(t, err, "GetOrdersFiltered must not error")
+			require.Len(t, res, 1, "GetOrdersFiltered must return the replaced order")
+			assert.Equal(t, order.Cancelled, res[0].Status, "the sync should look up a replaced order a read reports open again")
+		})
 	}
 }
 
@@ -1247,6 +1709,283 @@ func TestGetActiveOrders(t *testing.T) {
 	}
 }
 
+func TestMergeReplacementReply(t *testing.T) {
+	t.Parallel()
+	pair := currency.NewPair(currency.NewCode("XXXXX"), currency.NewCode("YYYYY"))
+	placed, observed := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC), time.Date(2026, 11, 1, 0, 0, 1, 0, time.UTC)
+	storedID, derivedID := uuid.MustParse("2c065b5b-48b0-4f9b-bd00-21c47ee87cde"), uuid.MustParse("6f1c2d3e-4b5a-4c6d-8e7f-90a1b2c3d4e5")
+	replied := order.Detail{
+		Exchange: testExchange, AssetType: asset.Spot, Pair: pair, OrderID: "851", InternalOrderID: derivedID, ClientOrderID: "851-client", AccountID: "account", ClientID: "client",
+		Side: order.Buy, Type: order.Limit, TimeInForce: order.GoodTillCancel, Status: order.New, Price: 105, Amount: 8, TriggerPrice: 95, RemainingAmount: 8, Date: placed, LastUpdated: placed,
+	}
+	with := func(change func(*order.Detail)) order.Detail {
+		d := replied
+		change(&d)
+		return d
+	}
+	reported := func(change func(*order.Detail)) order.Detail {
+		d := order.Detail{Exchange: testExchange, OrderID: "851", InternalOrderID: storedID, LastUpdated: observed}
+		change(&d)
+		return d
+	}
+	for _, tc := range []struct {
+		name      string
+		reported  order.Detail
+		replied   order.Detail
+		exp       order.Detail
+		mergedNow bool
+	}{
+		{
+			name: "takes the terms, identity and status the venue reports, keeping the reply's date",
+			reported: reported(func(d *order.Detail) {
+				d.AssetType, d.Type, d.Status, d.Price, d.Amount, d.TriggerPrice, d.TimeInForce, d.RemainingAmount, d.Date = asset.Margin, order.Market, order.Active, 115, 14, 80, order.ImmediateOrCancel, 14, observed
+			}),
+			replied: replied,
+			exp: with(func(d *order.Detail) {
+				d.InternalOrderID, d.AssetType, d.Type, d.Status, d.Price, d.Amount, d.TriggerPrice, d.TimeInForce, d.RemainingAmount, d.LastUpdated = storedID, asset.Margin, order.Market, order.Active, 115, 14, 80, order.ImmediateOrCancel, 14, observed
+			}),
+		},
+		{
+			name: "takes the changes the venue reports at the reply's update time, dating them when merged",
+			reported: reported(func(d *order.Detail) {
+				d.Status, d.ExecutedAmount, d.RemainingAmount, d.LastUpdated = order.PartiallyFilled, 3, 5, placed
+			}),
+			replied: replied,
+			exp: with(func(d *order.Detail) {
+				d.InternalOrderID, d.Status, d.ExecutedAmount, d.RemainingAmount = storedID, order.PartiallyFilled, 3, 5
+			}),
+			mergedNow: true,
+		},
+		{
+			name:     "keeps the terms and update time of the reply when the venue's report changes nothing",
+			reported: reported(func(d *order.Detail) { d.Status = order.New }),
+			replied:  replied,
+			exp:      with(func(d *order.Detail) { d.InternalOrderID = storedID }),
+		},
+		{
+			name:     "takes the venue's quote amount over the reply's, keeping the amount the venue reports none of",
+			reported: reported(func(d *order.Detail) { d.Status, d.QuoteAmount = order.New, 150 }),
+			replied:  with(func(d *order.Detail) { d.QuoteAmount, d.Amount = 100, 150 }),
+			exp: with(func(d *order.Detail) {
+				d.InternalOrderID, d.QuoteAmount, d.Amount, d.LastUpdated = storedID, 150, 150, observed
+			}),
+		},
+		{
+			name: "takes the client order ID the venue reports and a pair the reply gives, whatever the venue's empty pair's format",
+			reported: reported(func(d *order.Detail) {
+				d.ClientOrderID, d.Pair, d.Status = "stored-client", currency.Pair{Delimiter: currency.DashDelimiter}, order.New
+			}),
+			replied: replied,
+			exp: with(func(d *order.Detail) {
+				d.InternalOrderID, d.ClientOrderID, d.LastUpdated = storedID, "stored-client", observed
+			}),
+		},
+		{
+			name:     "takes the status and remainder the venue reports over a reply's partial fill, keeping the executed amount the venue gives none of",
+			reported: reported(func(d *order.Detail) { d.Status, d.Amount, d.RemainingAmount = order.New, 8, 8 }),
+			replied:  with(func(d *order.Detail) { d.Status, d.ExecutedAmount, d.RemainingAmount = order.PartiallyFilled, 2, 6 }),
+			exp: with(func(d *order.Detail) {
+				d.InternalOrderID, d.Status, d.ExecutedAmount, d.RemainingAmount, d.LastUpdated = storedID, order.New, 2, 8, observed
+			}),
+		},
+		{
+			name: "takes the fills the venue reports over those of a reply executed further",
+			reported: reported(func(d *order.Detail) {
+				d.Status, d.Amount, d.ExecutedAmount, d.RemainingAmount = order.PartiallyFilled, 6, 2, 2
+			}),
+			replied: with(func(d *order.Detail) { d.Status, d.ExecutedAmount, d.RemainingAmount = order.PartiallyFilled, 3, 5 }),
+			exp: with(func(d *order.Detail) {
+				d.InternalOrderID, d.Status, d.Amount, d.ExecutedAmount, d.RemainingAmount, d.LastUpdated = storedID, order.PartiallyFilled, 6, 2, 2, observed
+			}),
+		},
+		{
+			name:     "keeps the venue's fills and status over a reply's larger amount",
+			reported: reported(func(d *order.Detail) { d.Status, d.ExecutedAmount, d.RemainingAmount = order.PartiallyFilled, 2, 6 }),
+			replied:  with(func(d *order.Detail) { d.Amount, d.RemainingAmount = 10, 8 }),
+			exp: with(func(d *order.Detail) {
+				d.InternalOrderID, d.Status, d.Amount, d.ExecutedAmount, d.RemainingAmount, d.LastUpdated = storedID, order.PartiallyFilled, 10, 2, 6, observed
+			}),
+		},
+		{
+			name:     "keeps the pending cancellation the venue reports over a reply's partial fill",
+			reported: reported(func(d *order.Detail) { d.Status, d.Amount, d.RemainingAmount = order.PendingCancel, 6, 6 }),
+			replied:  with(func(d *order.Detail) { d.Status, d.ExecutedAmount, d.RemainingAmount = order.PartiallyFilled, 2, 6 }),
+			exp: with(func(d *order.Detail) {
+				d.InternalOrderID, d.Status, d.Amount, d.ExecutedAmount, d.RemainingAmount, d.LastUpdated = storedID, order.PendingCancel, 6, 2, 6, observed
+			}),
+		},
+		{
+			name:     "takes the live status the venue reports over a pending cancellation the reply reports, as a cancellation can be rejected",
+			reported: reported(func(d *order.Detail) { d.Status, d.Amount, d.RemainingAmount = order.Active, 8, 8 }),
+			replied:  with(func(d *order.Detail) { d.Status = order.PendingCancel }),
+			exp:      with(func(d *order.Detail) { d.InternalOrderID, d.Status, d.LastUpdated = storedID, order.Active, observed }),
+		},
+		{
+			name:     "keeps the remainder the venue reports without a total or an executed amount",
+			reported: reported(func(d *order.Detail) { d.Status, d.RemainingAmount = order.PartiallyFilled, 2 }),
+			replied:  replied,
+			exp: with(func(d *order.Detail) {
+				d.InternalOrderID, d.Status, d.RemainingAmount, d.LastUpdated = storedID, order.PartiallyFilled, 2, observed
+			}),
+		},
+		{
+			name:     "takes the executed amount the reply gives where the venue gives none",
+			reported: reported(func(d *order.Detail) { d.Status, d.Amount, d.RemainingAmount = order.PartiallyFilled, 8, 2 }),
+			replied:  with(func(d *order.Detail) { d.ExecutedAmount, d.RemainingAmount = 2, 6 }),
+			exp: with(func(d *order.Detail) {
+				d.InternalOrderID, d.Status, d.ExecutedAmount, d.RemainingAmount, d.LastUpdated = storedID, order.PartiallyFilled, 2, 2, observed
+			}),
+		},
+		{
+			name:     "takes the remainder the reply gives where the venue gives none",
+			reported: reported(func(d *order.Detail) { d.Status, d.ExecutedAmount = order.PartiallyFilled, 3 }),
+			replied:  with(func(d *order.Detail) { d.ExecutedAmount, d.RemainingAmount = 2, 6 }),
+			exp: with(func(d *order.Detail) {
+				d.InternalOrderID, d.Status, d.ExecutedAmount, d.RemainingAmount, d.LastUpdated = storedID, order.PartiallyFilled, 3, 6, observed
+			}),
+		},
+		{
+			name: "takes only the positive fills the venue reports",
+			reported: reported(func(d *order.Detail) {
+				d.Side, d.Status, d.Amount, d.ExecutedAmount, d.RemainingAmount = order.Sell, order.PartiallyFilled, -8, -2, -6
+			}),
+			replied: replied,
+			exp: with(func(d *order.Detail) {
+				d.InternalOrderID, d.Side, d.Status, d.LastUpdated = storedID, order.Sell, order.PartiallyFilled, observed
+			}),
+		},
+		{
+			name:     "keeps the reply's executed amount over a negative one the venue's report derives without a total",
+			reported: reported(func(d *order.Detail) { d.Status, d.ExecutedAmount, d.RemainingAmount = order.PartiallyFilled, -6, 6 }),
+			replied:  with(func(d *order.Detail) { d.Status, d.ExecutedAmount, d.RemainingAmount = order.PartiallyFilled, 2, 6 }),
+			exp: with(func(d *order.Detail) {
+				d.InternalOrderID, d.Status, d.ExecutedAmount, d.RemainingAmount = storedID, order.PartiallyFilled, 2, 6
+			}),
+		},
+		{
+			name:     "leaves nothing remaining of an order the venue reports filled, taking the executed amount the reply gives",
+			reported: reported(func(d *order.Detail) { d.Status, d.Amount = order.Filled, 8 }),
+			replied:  with(func(d *order.Detail) { d.Status, d.ExecutedAmount, d.RemainingAmount = order.PartiallyFilled, 2, 6 }),
+			exp: with(func(d *order.Detail) {
+				d.InternalOrderID, d.Status, d.ExecutedAmount, d.RemainingAmount, d.LastUpdated = storedID, order.Filled, 2, 0, observed
+			}),
+		},
+		{
+			name:     "takes the live status and fills the venue reports over those of a filled reply",
+			reported: reported(func(d *order.Detail) { d.Status, d.ExecutedAmount, d.RemainingAmount = order.PartiallyFilled, 2, 6 }),
+			replied:  with(func(d *order.Detail) { d.Status, d.ExecutedAmount, d.RemainingAmount = order.Filled, 8, 0 }),
+			exp: with(func(d *order.Detail) {
+				d.InternalOrderID, d.Status, d.ExecutedAmount, d.RemainingAmount, d.LastUpdated = storedID, order.PartiallyFilled, 2, 6, observed
+			}),
+		},
+		{
+			name:     "takes the live status the venue reports over a final one the reply reports",
+			reported: reported(func(d *order.Detail) { d.Status = order.Active }),
+			replied:  with(func(d *order.Detail) { d.Status = order.Cancelled }),
+			exp:      with(func(d *order.Detail) { d.InternalOrderID, d.Status, d.LastUpdated = storedID, order.Active, observed }),
+		},
+		{
+			name:     "keeps the final status and fills the venue reports over the reply's final status",
+			reported: reported(func(d *order.Detail) { d.Status, d.Price, d.Amount, d.ExecutedAmount = order.Filled, 110, 8, 8 }),
+			replied:  with(func(d *order.Detail) { d.Status, d.ExecutedAmount, d.RemainingAmount = order.Cancelled, 2, 6 }),
+			exp: with(func(d *order.Detail) {
+				d.InternalOrderID, d.Status, d.Price, d.ExecutedAmount, d.RemainingAmount, d.LastUpdated = storedID, order.Filled, 110, 8, 0, observed
+			}),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			reported, replied := tc.reported, tc.replied
+			before := time.Now()
+			mergeReplacementReply(&reported, &replied)
+			exp := tc.exp
+			if tc.mergedNow {
+				assert.WithinRange(t, replied.LastUpdated, before, time.Now(), "mergeReplacementReply should date a change reported at the reply's update time when it merges it")
+				exp.LastUpdated = replied.LastUpdated
+			}
+			assert.Equal(t, exp, replied, "mergeReplacementReply should merge the venue's report into the replacement the reply derives as a report following the reply does")
+			assert.Equal(t, tc.reported, reported, "mergeReplacementReply should leave the venue's report alone")
+		})
+	}
+}
+
+func TestIsReplaced(t *testing.T) {
+	t.Parallel()
+	s := &store{replaced: map[replacedOrder]bool{{exchange: "bitfinex", orderID: "850"}: true}}
+	for _, tc := range []struct {
+		name     string
+		s        *store
+		exchange string
+		orderID  string
+		exp      bool
+	}{
+		{"a replaced order", s, "bitfinex", "850", true},
+		{"a replaced order of an exchange named in another case", s, "Bitfinex", "850", true},
+		{"another order", s, "bitfinex", "851", false},
+		{"another exchange's order of the same ID", s, "btc markets", "850", false},
+		{"no replacements", &store{}, "bitfinex", "850", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.exp, tc.s.isReplaced(tc.exchange, tc.orderID), "isReplaced should report whether a modification replaced the exchange's order")
+		})
+	}
+}
+
+func TestGetOrdersToSync(t *testing.T) {
+	t.Parallel()
+	m := OrdersSetup(t)
+	m.orderStore.replaced = make(map[replacedOrder]bool)
+	for _, d := range []order.Detail{
+		{OrderID: "active", Side: order.Buy, Status: order.Active, Amount: 1},
+		{OrderID: "unknown", Side: order.Sell, Status: order.UnknownStatus},
+		{OrderID: "pending-zero", Side: order.Buy, Status: order.PendingCancel},
+		{OrderID: "pending-signed", Side: order.Buy, Status: order.PendingCancel, Amount: -2.5},
+		{OrderID: "pending-filled", Side: order.Buy, Status: order.PendingCancel, Amount: 1, ExecutedAmount: 1},
+		{OrderID: "pending-sell", Side: order.Sell, Status: order.PendingCancel},
+		{OrderID: "active-zero", Side: order.Buy, Status: order.Active},
+		{OrderID: "cancelled", Side: order.Buy, Status: order.Cancelled, Amount: 1},
+		{OrderID: "replaced-open", Side: order.Buy, Status: order.PartiallyFilled},
+		{OrderID: "replaced-sell", Side: order.Sell, Status: order.Active, Amount: -2.5},
+		{OrderID: "replaced-final", Side: order.Buy, Status: order.Cancelled},
+	} {
+		d.Exchange = testExchange
+		require.NoError(t, m.orderStore.add(&d), "add must not error")
+		if strings.HasPrefix(d.OrderID, "replaced-") {
+			m.orderStore.replaced[replacedOrder{exchange: strings.ToLower(testExchange), orderID: d.OrderID}] = true
+		}
+	}
+	m.orderStore.Orders["another"] = []*order.Detail{
+		{Exchange: "another", OrderID: "another-pending", Side: order.Buy, Status: order.PendingCancel},
+		{Exchange: "another", OrderID: "another-unknown", Side: order.Sell, Status: order.UnknownStatus},
+		{Exchange: "another", OrderID: "replaced-open", Side: order.Buy, Status: order.PartiallyFilled},
+	}
+	m.orderStore.Orders[strings.ToLower("MİX")] = []*order.Detail{{Exchange: "MİX", OrderID: "dotted-active", Side: order.Buy, Status: order.Active, Amount: 1}}
+	m.orderStore.Orders["sandbox"] = []*order.Detail{{Exchange: "Sandbox", OrderID: "sandbox-active", Side: order.Buy, Status: order.Active, Amount: 1}}
+
+	for _, tc := range []struct {
+		name   string
+		filter *order.Filter
+		expIDs []string
+	}{
+		{"no filter", nil, []string{"active", "unknown", "pending-zero", "pending-signed", "pending-filled", "pending-sell", "replaced-open", "replaced-sell", "another-pending", "another-unknown", "dotted-active", "sandbox-active"}},
+		{"an exchange filter", &order.Filter{Exchange: testExchange}, []string{"active", "unknown", "pending-zero", "pending-signed", "pending-filled", "pending-sell", "replaced-open", "replaced-sell"}},
+		{"an exchange filter naming an exchange whose lower case is not its case folding", &order.Filter{Exchange: "MİX"}, []string{"dotted-active"}},
+		{"an exchange filter whose case folding names another exchange", &order.Filter{Exchange: "ſandbox"}, nil},
+		{"a side filter", &order.Filter{Side: order.Buy}, []string{"active", "unknown", "pending-zero", "pending-signed", "pending-filled", "replaced-open", "another-pending", "another-unknown", "dotted-active", "sandbox-active"}},
+		{"an exchange and side filter", &order.Filter{Exchange: testExchange, Side: order.Buy}, []string{"active", "unknown", "pending-zero", "pending-signed", "pending-filled", "replaced-open"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var ids []string
+			for _, d := range m.orderStore.getOrdersToSync(tc.filter) {
+				ids = append(ids, d.OrderID)
+			}
+			assert.ElementsMatch(t, tc.expIDs, ids, "getOrdersToSync should return active and unknown orders, and those pending cancellation or replaced until final whatever their quantities")
+		})
+	}
+}
+
 func TestGetFuturesPositionsForExchange(t *testing.T) {
 	t.Parallel()
 	o := &OrderManager{}
@@ -1472,6 +2211,29 @@ func TestUpdateExisting(t *testing.T) {
 	if len(pos) != 1 {
 		t.Error("expected 1")
 	}
+
+	t.Run("stores a spread order's negative price", func(t *testing.T) {
+		t.Parallel()
+		spreadPair := currency.NewPairWithDelimiter("BTC", "USDT_BTC-USDT-SWAP", currency.DashDelimiter)
+		placed, reportTime := time.UnixMilli(1700000000000), time.UnixMilli(1700000001000)
+		stored := &order.Detail{
+			Exchange: testExchange, OrderID: "spread-1", Pair: spreadPair, AssetType: asset.Spread, Side: order.Buy, Type: order.Limit,
+			Status: order.Active, Price: -5, Amount: 1, Date: placed, LastUpdated: placed,
+		}
+		s := &store{
+			Orders:                    map[string][]*order.Detail{strings.ToLower(testExchange): {stored}},
+			futuresPositionController: futures.SetupPositionController(),
+		}
+		require.NoError(t, s.updateExisting(&order.Detail{
+			Exchange: testExchange, OrderID: "spread-1", Status: order.Filled, Price: -7, ExecutedAmount: 1, AverageExecutedPrice: -7.5, LastUpdated: reportTime,
+		}), "updateExisting must not error")
+		// The position tracker, which tracks spread orders as futures, lower-cases the stored order's exchange name
+		exp := &order.Detail{
+			Exchange: strings.ToLower(testExchange), OrderID: "spread-1", Pair: spreadPair, AssetType: asset.Spread, Side: order.Buy, Type: order.Limit,
+			Status: order.Filled, Price: -7, Amount: 1, ExecutedAmount: 1, AverageExecutedPrice: -7.5, Date: placed, LastUpdated: reportTime,
+		}
+		assert.Equal(t, exp, s.Orders[strings.ToLower(testExchange)][0], "updateExisting should store the spread order's negative prices")
+	})
 }
 
 func TestOrderManagerExists(t *testing.T) {

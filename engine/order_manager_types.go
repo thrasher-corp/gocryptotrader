@@ -24,6 +24,7 @@ var (
 var (
 	errNilCommunicationsManager     = errors.New("cannot start with nil communications manager")
 	errNilOrder                     = errors.New("nil order received")
+	errOrderNotModifiable           = errors.New("order cannot be modified")
 	errFuturesTrackingDisabled      = errors.New("tracking futures positions disabled. enable it via config under orderManager activelyTrackFuturesPositions")
 	orderManagerInterval            = time.Second * 10
 	orderManagerGracefulStopTimeout = time.Minute
@@ -56,12 +57,21 @@ type OrderManager struct {
 
 // store holds all orders by exchange
 type store struct {
-	m                         sync.RWMutex
-	Orders                    map[string][]*order.Detail
+	m      sync.RWMutex
+	Orders map[string][]*order.Detail
+	// replaced holds the orders a modification replaced with an order of a new order ID
+	replaced                  map[replacedOrder]bool
 	commsManager              iCommsManager
 	exchangeManager           iExchangeManager
 	wg                        *sync.WaitGroup
 	futuresPositionController futures.PositionController
+}
+
+// replacedOrder identifies an order a modification replaced by its exchange's
+// lower case name, as the store holds its orders, and its order ID
+type replacedOrder struct {
+	exchange string
+	orderID  string
 }
 
 // OrderSubmitResponse contains the order response along with an internal order ID
