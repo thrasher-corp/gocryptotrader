@@ -3515,9 +3515,7 @@ type WsAlgoOrderDetail struct {
 	MaxChaseValue              types.Number  `json:"maxChaseVal"`
 	LastPrice                  types.Number  `json:"last"`
 	// ReduceOnly stays a string: the algo pushes send the quoted "true"
-	// and "false", and the advanced algo channel sends an empty string; the
-	// encoding/json ,string option and types.Boolean both reject the empty
-	// form, so there is no bool decoding that covers every documented value.
+	// and "false", and the advanced algo channel sends an empty string.
 	ReduceOnly         string              `json:"reduceOnly"`
 	FailCode           string              `json:"failCode"`
 	AttachedAlgoOrders []AttachedAlgoOrder `json:"attachAlgoOrds"`

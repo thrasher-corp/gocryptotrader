@@ -1141,7 +1141,7 @@ func TestUpdateAccountBalances(t *testing.T) {
 	})
 }
 
-func TestAccountBalances(t *testing.T) { //nolint:tparallel // the cases share ex and its server with the check that follows them
+func TestAccountBalances(t *testing.T) {
 	t.Parallel()
 	_, err := e.accountBalances(t.Context(), asset.Futures)
 	require.ErrorIs(t, err, asset.ErrNotSupported, "accountBalances must reject an unsupported asset")
@@ -1160,6 +1160,7 @@ func TestAccountBalances(t *testing.T) { //nolint:tparallel // the cases share e
 		{asset.USDTMarginedFutures, currency.USDT, accounts.Balance{Total: 194.8212, Hold: 1.0602, Free: 193.7609}},
 		{asset.CoinMarginedFutures, currency.BTC, accounts.Balance{Total: 0.14438227, Hold: 0.00110845, Free: 0.14317271}},
 	} {
+		// Serial: the cases share ex and its server with the check that follows them
 		t.Run(tc.a.String(), func(t *testing.T) {
 			subAccount, err := ex.accountBalances(t.Context(), tc.a)
 			require.NoErrorf(t, err, "accountBalances must not error for %s", tc.a)
@@ -1172,6 +1173,17 @@ func TestAccountBalances(t *testing.T) { //nolint:tparallel // the cases share e
 	}
 	_, err = ex.GetCachedCurrencyBalances(t.Context(), asset.Spot)
 	assert.Error(t, err, "accountBalances should not store the balances")
+
+	t.Run("USDT-M frozen margin under the developer portal's key", func(t *testing.T) {
+		t.Parallel()
+		portal, _ := wrapperTestServer(t, map[string][]string{
+			"GET /openApi/swap/v3/user/balance": {`{"code":0,"msg":"","data":[{"userId":"10000001","asset":"USDT","balance":"115.0075","equity":"74.2081","unrealizedProfit":"-40.7993","realizedProfit":"-1.041488398594653","availableMargin":"50.8608","usedMargin":"23.3473","frozenMargin":"1.25","shortUid":"10000001"}]}`},
+		})
+		subAccount, err := portal.accountBalances(t.Context(), asset.USDTMarginedFutures)
+		require.NoError(t, err, "accountBalances must not error")
+		exp := accounts.Balance{Currency: currency.USDT, Total: 115.0075, Hold: 24.5973, Free: 50.8608}
+		assert.Equal(t, exp, subAccount.Balances[currency.USDT], "accountBalances should hold the frozen margin the developer portal's key carries")
+	})
 }
 
 func TestAccountBalanceContext(t *testing.T) {

@@ -30,7 +30,7 @@ func TestGetActivityList(t *testing.T) {
 		require.NoError(t, err, "GetActivityList must not error")
 		require.NotNil(t, result, "GetActivityList must return a result")
 		if !mockTests {
-			assert.GreaterOrEqual(t, result.Total, uint64(len(result.ActivityCenterInfoValueObjects)), "Total should count at least the activities on the page")
+			assert.GreaterOrEqual(t, result.Total, uint64(len(result.ActivityCentreInfoValueObjects)), "Total should count at least the activities on the page")
 			return
 		}
 		begin, err := time.Parse(time.RFC3339, "2026-10-13T10:00:00.000+08:00")
@@ -39,7 +39,7 @@ func TestGetActivityList(t *testing.T) {
 		require.NoError(t, err, "time.Parse must not error")
 		exp := &ActivityListResponse{
 			Total: 1,
-			ActivityCenterInfoValueObjects: []Activity{{
+			ActivityCentreInfoValueObjects: []Activity{{
 				ActivityID:  12345,
 				ActivityURL: "https://bingx.com/en/events/",
 				Title:       "Trading Competition",
@@ -70,8 +70,8 @@ func TestGetPublicActivityList(t *testing.T) {
 		require.NoError(t, err, "GetPublicActivityList must not error")
 		require.NotNil(t, result, "GetPublicActivityList must return a result")
 		if !mockTests {
-			assert.LessOrEqual(t, len(result.ActivityCenterInfoValueObjects), 10, "GetPublicActivityList should return at most a page of activities")
-			assert.GreaterOrEqual(t, result.Total, uint64(len(result.ActivityCenterInfoValueObjects)), "Total should count at least the activities on the page")
+			assert.LessOrEqual(t, len(result.ActivityCentreInfoValueObjects), 10, "GetPublicActivityList should return at most a page of activities")
+			assert.GreaterOrEqual(t, result.Total, uint64(len(result.ActivityCentreInfoValueObjects)), "Total should count at least the activities on the page")
 			return
 		}
 		begin, err := time.Parse(time.RFC3339, "2026-11-11T10:00:00.000+08:00")
@@ -80,15 +80,15 @@ func TestGetPublicActivityList(t *testing.T) {
 		require.NoError(t, err, "time.Parse must not error")
 		exp := &ActivityListResponse{
 			Total: 1,
-			ActivityCenterInfoValueObjects: []Activity{{
+			ActivityCentreInfoValueObjects: []Activity{{
 				ActivityID:             154,
 				ActivityURL:            "https://bingx.com/zh-tc/activity/novsuperx?ch=bingx_Eventcenter",
 				Title:                  "Black Friday! Register for an airdrop and share $6,000,000!",
 				Tags:                   []ActivityTag{{Name: "Trading Tournament"}, {Name: "High Rewards"}},
 				BeginTime:              begin,
 				EndTime:                end,
-				ActivityCenterPCImage:  "https://static-app.bb-os.com/social_feed_pictures/20261106/ad33167ff8d0538cad2fbee57838ce494705f299952b8d959a16280b77e8ba61.png",
-				ActivityCenterAppImage: "https://static-app.bb-os.com/social_feed_pictures/20261106/a6a6fe4055340b773d5385e60b6915f82cc9d4cb2909c94a4d222fcc14bc5268.png",
+				ActivityCentrePCImage:  "https://static-app.bb-os.com/social_feed_pictures/20261106/ad33167ff8d0538cad2fbee57838ce494705f299952b8d959a16280b77e8ba61.png",
+				ActivityCentreAppImage: "https://static-app.bb-os.com/social_feed_pictures/20261106/a6a6fe4055340b773d5385e60b6915f82cc9d4cb2909c94a4d222fcc14bc5268.png",
 			}},
 		}
 		assert.Equal(t, exp, result, "GetPublicActivityList should decode the recorded reply")

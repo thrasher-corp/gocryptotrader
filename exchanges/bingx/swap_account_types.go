@@ -1,9 +1,11 @@
 package bingx
 
 import (
+	"fmt"
 	"time"
 
 	"github.com/thrasher-corp/gocryptotrader/currency"
+	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
@@ -18,7 +20,30 @@ type SwapAccountDataResponse struct {
 	RealisedProfit   types.Number  `json:"realisedProfit"`
 	AvailableMargin  types.Number  `json:"availableMargin"`
 	UsedMargin       types.Number  `json:"usedMargin"`
-	FreezedMargin    types.Number  `json:"freezedMargin"` // frozen margin
+	FrozenMargin     types.Number  `json:"freezedMargin"`
+}
+
+// UnmarshalJSON decodes the frozen margin and realised profit from docs-v3's freezedMargin and realisedProfit or from
+// BingX's developer portal's frozenMargin and realizedProfit, preferring the portal's keys when both arrive
+func (r *SwapAccountDataResponse) UnmarshalJSON(data []byte) error {
+	type asset SwapAccountDataResponse
+	type assetKeys struct {
+		*asset
+		PortalFrozenMargin   *types.Number `json:"frozenMargin"`
+		PortalRealisedProfit *types.Number `json:"realizedProfit"`
+	}
+	resp := assetKeys{asset: new(asset)}
+	if err := json.Unmarshal(data, &resp); err != nil {
+		return fmt.Errorf("error decoding the perpetual account asset: %w", err)
+	}
+	if resp.PortalFrozenMargin != nil {
+		resp.FrozenMargin = *resp.PortalFrozenMargin
+	}
+	if resp.PortalRealisedProfit != nil {
+		resp.RealisedProfit = *resp.PortalRealisedProfit
+	}
+	*r = SwapAccountDataResponse(*resp.asset)
+	return nil
 }
 
 // SwapPositionDataRequest holds the parameters of Query position data

@@ -1,11 +1,39 @@
 package bingx
 
 import (
+	"bytes"
+	"fmt"
 	"time"
 
 	"github.com/thrasher-corp/gocryptotrader/currency"
+	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
+
+// CopyTradingList holds the entries of a copy trading reply which docs-v3 shows as a bare list and BingX's developer
+// portal as a page of results beside a total
+type CopyTradingList[T any] []T
+
+// UnmarshalJSON decodes a bare list, or the results of a page, into new elements
+func (l *CopyTradingList[T]) UnmarshalJSON(data []byte) error {
+	if trimmed := bytes.TrimLeft(data, " \t\r\n"); len(trimmed) > 0 && trimmed[0] == '{' {
+		type page struct {
+			Result []T `json:"result"`
+		}
+		var resp page
+		if err := json.Unmarshal(trimmed, &resp); err != nil {
+			return fmt.Errorf("error decoding the copy trading page: %w", err)
+		}
+		*l = resp.Result
+		return nil
+	}
+	var entries []T
+	if err := json.Unmarshal(data, &entries); err != nil {
+		return fmt.Errorf("error decoding the copy trading list: %w", err)
+	}
+	*l = entries
+	return nil
+}
 
 // CopyTradingTakeProfitStopLossRequest holds the parameters of Traders set take profit and stop loss based on order
 // numbers; at least one of the mark prices is required

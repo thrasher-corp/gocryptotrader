@@ -1,15 +1,23 @@
 package bingx
 
 import (
+	"bytes"
+	"fmt"
 	"time"
 
 	"github.com/thrasher-corp/gocryptotrader/currency"
+	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
 // AssetBalancesResponse holds an account's balance of each asset
 type AssetBalancesResponse struct {
 	Balances []AssetBalance `json:"balances"`
+}
+
+// FundAccountAssetsResponse holds the fund account's balance of each asset
+type FundAccountAssetsResponse struct {
+	Assets []AssetBalance `json:"assets"`
 }
 
 // AssetBalance holds the available and locked balance of an asset
@@ -84,8 +92,8 @@ type TransferableCurrenciesResponse struct {
 
 // TransferableCoin holds the amount of a coin that can be transferred
 type TransferableCoin struct {
-	Asset  currency.Code `json:"asset"`
-	Amount types.Number  `json:"amount"`
+	Asset                   currency.Code `json:"asset"`
+	AvailableTransferAmount types.Number  `json:"availableTransferAmount"`
 }
 
 // AssetTransferRecordsNewRequest holds the parameters of an asset transfer records new query, which needs both accounts
@@ -152,6 +160,26 @@ type AssetOverviewResponse struct {
 	Result []AccountBalanceOverview `json:"result"`
 	PageID uint64                   `json:"pageId"`
 	Total  uint64                   `json:"total"`
+}
+
+// UnmarshalJSON decodes docs-v3's page, or the bare list BingX's developer portal documents, which leaves PageID and
+// Total zero
+func (r *AssetOverviewResponse) UnmarshalJSON(data []byte) error {
+	if trimmed := bytes.TrimLeft(data, " \t\r\n"); len(trimmed) > 0 && trimmed[0] == '[' {
+		var overviews []AccountBalanceOverview
+		if err := json.Unmarshal(trimmed, &overviews); err != nil {
+			return fmt.Errorf("error decoding the asset overview list: %w", err)
+		}
+		*r = AssetOverviewResponse{Result: overviews}
+		return nil
+	}
+	type page AssetOverviewResponse
+	var resp page
+	if err := json.Unmarshal(data, &resp); err != nil {
+		return fmt.Errorf("error decoding the asset overview page: %w", err)
+	}
+	*r = AssetOverviewResponse(resp)
+	return nil
 }
 
 // AccountBalanceOverview holds the USDT value of an account

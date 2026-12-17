@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency"
+	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
@@ -58,6 +59,23 @@ func TestGetAgentInvitedUsers(t *testing.T) {
 		require.NoError(t, err, "GetAgentInvitedUsers must not error")
 		assert.Equal(t, &AgentInvitedUsersResponse{List: []AgentInvitedUser{}}, result, "GetAgentInvitedUsers should decode an empty page")
 	})
+	t.Run("developer portal keys", func(t *testing.T) {
+		t.Parallel()
+		ex := newTestServerExchange(t, func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(w, `{"code":0,"timestamp":1797411174317,"data":{"list":[{"inviterSid":10000001,"uid":10000001,"inviteResult":true,"registerDateTime":1797169126000,"directInvitation":true,"deposit":false,"trade":false,"userLevel":1,"commissionRatio":10,"inviteCode":"DHNUNM6H","currentBenefit":0,"benefitRatio":0,"benefitExpiration":0,"kycResult":false,"balanceVolume":"0","ownInviteCode":"RKMQJ3"},{"inviterSid":10000002,"uid":10000002,"inviteResult":true,"registerDateTime":1797333607000,"directInvitation":false,"deposit":false,"trade":false,"userLevel":1,"commissionRatio":10,"inviteCode":"DCHSCQ","currentBenefit":0,"benefitRatio":0,"benefitExpiration":0,"kycResult":false,"balanceVolume":"0","ownInviteCode":"JC8NLT"}],"total":2,"currentAgentUid":10000001}}`)
+		})
+		result, err := ex.GetAgentInvitedUsers(t.Context(), &AgentInvitedUsersRequest{PageIndex: 1, PageSize: 2})
+		require.NoError(t, err, "GetAgentInvitedUsers must not error for the developer portal's keys")
+		exp := &AgentInvitedUsersResponse{
+			List: []AgentInvitedUser{
+				{UID: 10000001, OwnInviteCode: "RKMQJ3", SuperiorsUID: 10000001, InvitationCode: "DHNUNM6H", InviteResult: true, RegisterDateTime: types.Time(time.UnixMilli(1797169126000)), DirectInvitation: true, UserLevel: 1, CommissionRatio: 10},
+				{UID: 10000002, OwnInviteCode: "JC8NLT", SuperiorsUID: 10000002, InvitationCode: "DCHSCQ", InviteResult: true, RegisterDateTime: types.Time(time.UnixMilli(1797333607000)), UserLevel: 1, CommissionRatio: 10},
+			},
+			Total:           2,
+			CurrentAgentUID: 10000001,
+		}
+		assert.Equal(t, exp, result, "GetAgentInvitedUsers should decode the developer portal's keys")
+	})
 	t.Run("valid request", func(t *testing.T) {
 		t.Parallel()
 		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
@@ -81,6 +99,93 @@ func TestGetAgentInvitedUsers(t *testing.T) {
 		}
 		assert.Equal(t, exp, result, "GetAgentInvitedUsers should decode the documented example")
 	})
+}
+
+func TestAgentInvitedUserUnmarshalJSON(t *testing.T) {
+	t.Parallel()
+	exp := AgentInvitedUser{UID: 1, SuperiorsUID: 2, InvitationCode: "A2"}
+	for _, tc := range []struct {
+		name string
+		raw  string
+		exp  AgentInvitedUser
+		err  bool
+	}{
+		{name: "docs-v3 invited user with a quoted UID", raw: `{"uid":"24828902","ownInviteCode":"LYA1453","superiorsUid":2293934,"InvitationCode":"LYA2023","registerDateTime":1688992720000,"directInvitation":false,"kycResult":"false","deposit":false,"trade":false,"userLevel":0,"commissionRatio":3,"currentBenefit":0,"benefitRatio":0,"benefitExpiration":0}`, exp: AgentInvitedUser{UID: 24828902, OwnInviteCode: "LYA1453", SuperiorsUID: 2293934, InvitationCode: "LYA2023", RegisterDateTime: types.Time(time.UnixMilli(1688992720000)), CommissionRatio: 3}},
+		{name: "docs-v3 keys", raw: `{"uid":1,"superiorsUid":2,"InvitationCode":"A2"}`, exp: exp},
+		{name: "developer portal keys", raw: `{"uid":1,"inviterSid":2,"inviteCode":"A2"}`, exp: exp},
+		{name: "both keys, docs-v3's first", raw: `{"uid":1,"superiorsUid":3,"inviterSid":2,"InvitationCode":"A3","inviteCode":"A2"}`, exp: exp},
+		{name: "both keys, the developer portal's first", raw: `{"uid":1,"inviterSid":2,"superiorsUid":3,"inviteCode":"A2","InvitationCode":"A3"}`, exp: exp},
+		{name: "developer portal keys holding zero", raw: `{"uid":1,"superiorsUid":3,"inviterSid":0,"InvitationCode":"A3","inviteCode":""}`, exp: AgentInvitedUser{UID: 1}},
+		{name: "neither key", raw: `{"uid":1,"ownInviteCode":"A1"}`, exp: AgentInvitedUser{UID: 1, OwnInviteCode: "A1"}},
+		{name: "docs-v3 inviter UID beyond float64's exact integers", raw: `{"uid":1,"superiorsUid":1115195195666423800}`, exp: AgentInvitedUser{UID: 1, SuperiorsUID: 1115195195666423800}},
+		{name: "developer portal inviter UID beyond float64's exact integers", raw: `{"uid":1,"inviterSid":1115195195666423800}`, exp: AgentInvitedUser{UID: 1, SuperiorsUID: 1115195195666423800}},
+		{name: "invalid inviter UID", raw: `{"uid":1,"inviterSid":"x"}`, err: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var u AgentInvitedUser
+			var direct AgentInvitedUser
+			if tc.err {
+				assert.ErrorContains(t, json.Unmarshal([]byte(tc.raw), &u), "error decoding the invited user", "Unmarshal should give the decoding error context")
+				assert.ErrorContains(t, direct.UnmarshalJSON([]byte(tc.raw)), "error decoding the invited user", "UnmarshalJSON should give the decoding error context")
+				return
+			}
+			require.NoError(t, json.Unmarshal([]byte(tc.raw), &u), "Unmarshal must not error")
+			assert.Equal(t, tc.exp, u, "Unmarshal should decode either key")
+			require.NoError(t, direct.UnmarshalJSON([]byte(tc.raw)), "UnmarshalJSON must not error")
+			assert.Equal(t, tc.exp, direct, "UnmarshalJSON should decode either key")
+			reused := AgentInvitedUser{
+				UID: 9, OwnInviteCode: "B9", SuperiorsUID: 8, InvitationCode: "B8", InviteResult: true, RegisterDateTime: types.Time(time.UnixMilli(1688992720000)), DirectInvitation: true, KYCResult: true, Deposit: true,
+				BalanceVolume: 7, Trade: true, UserLevel: 6, CommissionRatio: 5, CurrentBenefit: AgentBenefitFeeCashback, BenefitRatio: 4, BenefitExpiration: types.Time(time.UnixMilli(1689426920000)),
+			}
+			require.NoError(t, json.Unmarshal([]byte(tc.raw), &reused), "Unmarshal must not error into a value that held a user")
+			assert.Equal(t, u, reused, "Unmarshal into a value that held a user should match a fresh decode")
+		})
+	}
+}
+
+func TestAgentUserInformationResponseUnmarshalJSON(t *testing.T) {
+	t.Parallel()
+	exp := AgentUserInformationResponse{UID: 1, SuperiorsUID: 2}
+	for _, tc := range []struct {
+		name string
+		raw  string
+		exp  AgentUserInformationResponse
+		err  bool
+	}{
+		{name: "developer portal confirms an inviter with the same UID", raw: `{"uid":10000001,"existInviter":true,"inviteResult":true,"registerDateTime":1656208955000.0,"directInvitation":false,"inviterSid":10000001,"deposit":true,"kycResult":false,"trade":true,"userLevel":2,"commissionRatio":20,"currentBenefit":0,"benefitRatio":0,"benefitExpiration":0}`, exp: AgentUserInformationResponse{UID: 10000001, ExistInviter: true, InviteResult: true, RegisterDateTime: types.Time(time.UnixMilli(1656208955000)), SuperiorsUID: 10000001, Deposit: true, Trade: true, UserLevel: 2, CommissionRatio: 20}},
+		{name: "docs-v3 key", raw: `{"uid":1,"superiorsUid":2}`, exp: exp},
+		{name: "developer portal key", raw: `{"uid":1,"inviterSid":2}`, exp: exp},
+		{name: "both keys, docs-v3's first", raw: `{"uid":1,"superiorsUid":3,"inviterSid":2}`, exp: exp},
+		{name: "both keys, the developer portal's first", raw: `{"uid":1,"inviterSid":2,"superiorsUid":3}`, exp: exp},
+		{name: "developer portal key holding zero", raw: `{"uid":1,"superiorsUid":3,"inviterSid":0}`, exp: AgentUserInformationResponse{UID: 1}},
+		{name: "neither key", raw: `{"uid":1,"inviteResult":true}`, exp: AgentUserInformationResponse{UID: 1, InviteResult: true}},
+		{name: "developer portal key equal to the user's UID", raw: `{"uid":10000001,"inviterSid":10000001}`, exp: AgentUserInformationResponse{UID: 10000001, SuperiorsUID: 10000001}},
+		{name: "docs-v3 inviter UID beyond float64's exact integers", raw: `{"uid":1,"superiorsUid":1115195195666423800}`, exp: AgentUserInformationResponse{UID: 1, SuperiorsUID: 1115195195666423800}},
+		{name: "developer portal inviter UID beyond float64's exact integers", raw: `{"uid":1,"inviterSid":1115195195666423800}`, exp: AgentUserInformationResponse{UID: 1, SuperiorsUID: 1115195195666423800}},
+		{name: "invalid inviter UID", raw: `{"uid":1,"inviterSid":"x"}`, err: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var r AgentUserInformationResponse
+			var direct AgentUserInformationResponse
+			if tc.err {
+				assert.ErrorContains(t, json.Unmarshal([]byte(tc.raw), &r), "error decoding the invited user's information", "Unmarshal should give the decoding error context")
+				assert.ErrorContains(t, direct.UnmarshalJSON([]byte(tc.raw)), "error decoding the invited user's information", "UnmarshalJSON should give the decoding error context")
+				return
+			}
+			require.NoError(t, json.Unmarshal([]byte(tc.raw), &r), "Unmarshal must not error")
+			assert.Equal(t, tc.exp, r, "Unmarshal should decode either key")
+			require.NoError(t, direct.UnmarshalJSON([]byte(tc.raw)), "UnmarshalJSON must not error")
+			assert.Equal(t, tc.exp, direct, "UnmarshalJSON should decode either key")
+			reused := AgentUserInformationResponse{
+				UID: 9, ExistInviter: true, InviteResult: true, RegisterDateTime: types.Time(time.UnixMilli(1688992720000)), DirectInvitation: true, SuperiorsUID: 8, Deposit: true, KYCResult: true,
+				BalanceVolume: 7, Trade: true, UserLevel: 3, CommissionRatio: 5, CurrentBenefit: AgentBenefitFeeCashback, BenefitRatio: 4, BenefitExpiration: types.Time(time.UnixMilli(1689426920000)),
+			}
+			require.NoError(t, json.Unmarshal([]byte(tc.raw), &reused), "Unmarshal must not error into a value that held information")
+			assert.Equal(t, r, reused, "Unmarshal into a value that held information should match a fresh decode")
+		})
+	}
 }
 
 func TestGetAgentDailyCommissionDetails(t *testing.T) {
@@ -147,6 +252,26 @@ func TestGetAgentUserInformation(t *testing.T) {
 		t.Parallel()
 		_, err := e.GetAgentUserInformation(t.Context(), 0)
 		assert.ErrorIs(t, err, errUIDRequired, "GetAgentUserInformation should reject a missing UID")
+	})
+	t.Run("developer portal keys", func(t *testing.T) {
+		t.Parallel()
+		ex := newTestServerExchange(t, func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(w, `{"code":0,"msg":"SUCCESS","timestamp":1689579799063,"data":{"uid":10000001,"existInviter":true,"inviteResult":true,"registerDateTime":1656208955000,"directInvitation":false,"inviterSid":10000002,"deposit":true,"kycResult":false,"trade":true,"userLevel":2,"commissionRatio":20,"currentBenefit":0,"benefitRatio":0,"benefitExpiration":0}}`)
+		})
+		result, err := ex.GetAgentUserInformation(t.Context(), 10000001)
+		require.NoError(t, err, "GetAgentUserInformation must not error for the developer portal's keys")
+		exp := &AgentUserInformationResponse{
+			UID:              10000001,
+			ExistInviter:     true,
+			InviteResult:     true,
+			RegisterDateTime: types.Time(time.UnixMilli(1656208955000)),
+			SuperiorsUID:     10000002,
+			Deposit:          true,
+			Trade:            true,
+			UserLevel:        2,
+			CommissionRatio:  20,
+		}
+		assert.Equal(t, exp, result, "GetAgentUserInformation should decode the developer portal's keys")
 	})
 	t.Run("valid request", func(t *testing.T) {
 		t.Parallel()

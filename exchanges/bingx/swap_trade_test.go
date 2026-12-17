@@ -191,6 +191,72 @@ func TestSwapTradeNewOrder(t *testing.T) {
 	})
 	_, err = ex.swapTradeNewOrder(t.Context(), "/openApi/swap/v2/trade/order", swapPlaceOrderRate, swapTradeMarketOrder())
 	assert.ErrorIs(t, err, common.ErrNoResponse, "swapTradeNewOrder should error when the reply holds no order")
+
+	t.Run("order sent as the data member", func(t *testing.T) {
+		t.Parallel()
+		flat := newTestServerExchange(t, func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(w, `{"code":0,"msg":"","debugMsg":"","data":{"orderId":"2075327764731486208","orderID":"2075327764731486208","symbol":"ETH-USDT","positionSide":"BOTH","side":"BUY","type":"LIMIT","price":"1000","quantity":"0.01","quoteOrderQty":"0","stopPrice":"0","workingType":"MARK_PRICE","clientOrderID":"","clientOrderId":"","timeInForce":"GTC","priceRate":"0","stopLoss":{"stopPrice":"900","workingType":"MARK_PRICE","type":"STOP","price":"890","quantity":"0.01"},"takeProfit":"","reduceOnly":false,"activationPrice":"0","closePosition":"","stopGuaranteed":"","status":"PENDING","avgPrice":"0.00","executedQty":"0.00"}}`)
+		})
+		placed, err := flat.swapTradeNewOrder(t.Context(), "/openApi/swap/v2/trade/order", swapPlaceOrderRate, &SwapOrderRequest{
+			Symbol:       currency.NewPair(currency.ETH, currency.USDT),
+			Type:         OrderTypeLimit,
+			Side:         SideBuy,
+			PositionSide: PositionSideBoth,
+			Price:        1000,
+			Quantity:     0.01,
+			StopLoss:     &SwapTakeProfitStopLossRequest{Type: OrderTypeStop, StopPrice: 900, Price: 890, Quantity: 0.01},
+		})
+		require.NoError(t, err, "swapTradeNewOrder must not error when the order is sent as the data member")
+		exp := &SwapNewOrderResponse{
+			Symbol:       "ETH-USDT",
+			OrderID:      2075327764731486208,
+			Side:         SideBuy,
+			PositionSide: PositionSideBoth,
+			Type:         OrderTypeLimit,
+			WorkingType:  WorkingTypeMarkPrice,
+			Status:       "PENDING",
+		}
+		assert.Equal(t, exp, placed, "swapTradeNewOrder should return the order sent as the data member")
+	})
+}
+
+func TestSwapNewOrderDataResponseUnmarshalJSON(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		raw  string
+		exp  *SwapNewOrderResponse
+		err  error
+	}{
+		{name: "order nested under order", raw: `{"order":{"symbol":"ETH-USDT","orderId":"1735950529123455001","status":"NEW"}}`, exp: &SwapNewOrderResponse{Symbol: "ETH-USDT", OrderID: 1735950529123455001, Status: "NEW"}},
+		{name: "order sent as the data member", raw: `{"orderId":"2075327764731486208","symbol":"ETH-USDT","stopLoss":{"stopPrice":"900","type":"STOP"},"status":"PENDING"}`, exp: &SwapNewOrderResponse{Symbol: "ETH-USDT", OrderID: 2075327764731486208, Status: "PENDING"}},
+		{name: "empty data", raw: `{}`},
+		{name: "null order", raw: `{"order":null}`},
+		{name: "order without a stop loss sent as the data member", raw: `{"orderId":"2075327764731486209","symbol":"ETH-USDT","status":"PENDING"}`, exp: &SwapNewOrderResponse{Symbol: "ETH-USDT", OrderID: 2075327764731486209, Status: "PENDING"}},
+		{name: "nested order beside an order ID in the data member", raw: `{"order":{"symbol":"ETH-USDT","orderId":"77","status":"NEW"},"orderId":"88"}`, exp: &SwapNewOrderResponse{Symbol: "ETH-USDT", OrderID: 77, Status: "NEW"}},
+		{name: "fields without an order ID", raw: `{"symbol":"ETH-USDT","status":"PENDING"}`},
+		{name: "client order ID without an order ID", raw: `{"symbol":"ETH-USDT","clientOrderId":"earlier","status":"PENDING"}`},
+		{name: "invalid nested order ID", raw: `{"order":{"orderId":"x"}}`, err: errInvalidNumericID},
+		{name: "invalid order ID in the data member", raw: `{"orderId":"x"}`, err: errInvalidNumericID},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var r SwapNewOrderDataResponse
+			var direct SwapNewOrderDataResponse
+			if tc.err != nil {
+				assert.ErrorIs(t, json.Unmarshal([]byte(tc.raw), &r), tc.err, "Unmarshal should reject an invalid order ID")
+				assert.ErrorIs(t, direct.UnmarshalJSON([]byte(tc.raw)), tc.err, "UnmarshalJSON should reject an invalid order ID")
+				return
+			}
+			require.NoError(t, json.Unmarshal([]byte(tc.raw), &r), "Unmarshal must not error")
+			assert.Equal(t, tc.exp, r.Order, "Unmarshal should decode the order wherever BingX puts it")
+			require.NoError(t, direct.UnmarshalJSON([]byte(tc.raw)), "UnmarshalJSON must not error")
+			assert.Equal(t, tc.exp, direct.Order, "UnmarshalJSON should decode the order wherever BingX puts it")
+			reused := SwapNewOrderDataResponse{Order: &SwapNewOrderResponse{Symbol: "BTC-USDT", OrderID: 1, Type: OrderTypeMarket, ClientOrderID: "earlier", Status: "FILLED"}}
+			require.NoError(t, json.Unmarshal([]byte(tc.raw), &reused), "Unmarshal must not error into a value that held an order")
+			assert.Equal(t, r, reused, "Unmarshal into a value that held an order should match a fresh decode")
+		})
+	}
 }
 
 func TestSwapTradeOrder(t *testing.T) {
@@ -779,15 +845,28 @@ func TestGetSwapOrderDetails(t *testing.T) {
 	_, err = e.GetSwapOrderDetails(t.Context(), currency.NewBTCUSDT(), 0, "")
 	require.ErrorIs(t, err, order.ErrOrderIDNotSet, "GetSwapOrderDetails must reject a missing order ID")
 
-	sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	result, err := e.GetSwapOrderDetails(t.Context(), currency.NewPair(currency.OP, currency.USDT), 1736012449498123456, "")
-	require.NoError(t, err, "GetSwapOrderDetails must not error")
-	if mockTests {
-		exp := swapTradeOrderExample("OP-USDT", 1736012449498123500)
-		exp.StopGuaranteed = StopGuaranteedFalse
-		exp.TriggerOrderID = 1736012449498123500
-		assert.Equal(t, &exp, result, "GetSwapOrderDetails should decode the documented example")
-	}
+	t.Run("empty closePosition", func(t *testing.T) {
+		t.Parallel()
+		ex := newTestServerExchange(t, func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(w, `{"code":0,"msg":"","data":{"order":{"symbol":"BTC-USDT","orderId":1,"status":"NEW","type":"STOP_MARKET","closePosition":""}}}`)
+		})
+		result, err := ex.GetSwapOrderDetails(t.Context(), currency.NewBTCUSDT(), 1, "")
+		require.NoError(t, err, "GetSwapOrderDetails must not error for an empty closePosition")
+		assert.False(t, result.ClosePosition.Bool(), "an empty closePosition should read as false")
+	})
+
+	t.Run("recorded", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
+		result, err := e.GetSwapOrderDetails(t.Context(), currency.NewPair(currency.OP, currency.USDT), 1736012449498123456, "")
+		require.NoError(t, err, "GetSwapOrderDetails must not error")
+		if mockTests {
+			exp := swapTradeOrderExample("OP-USDT", 1736012449498123500)
+			exp.StopGuaranteed = StopGuaranteedFalse
+			exp.TriggerOrderID = 1736012449498123500
+			assert.Equal(t, &exp, result, "GetSwapOrderDetails should decode the documented example")
+		}
+	})
 }
 
 func TestGetSwapMarginType(t *testing.T) {
@@ -1004,26 +1083,40 @@ func TestGetSwapHistoricalTransactionOrders(t *testing.T) {
 	require.ErrorIs(t, err, errAPIResponse, "GetSwapHistoricalTransactionOrders must return the request's error")
 	assert.Nil(t, result, "GetSwapHistoricalTransactionOrders should return no fills for a failed request")
 
-	sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	result, err = e.GetSwapHistoricalTransactionOrders(t.Context(), arg)
-	require.NoError(t, err, "GetSwapHistoricalTransactionOrders must not error")
-	if mockTests {
-		require.Len(t, result, 1, "GetSwapHistoricalTransactionOrders must return the documented fill")
-		// filledTime carries BingX's +08:00 offset, which a time.Time comparison sees as a different location
-		result[0].FilledTime = result[0].FilledTime.UTC()
-		exp := []SwapHistoricalTransactionOrderResponse{{
-			FilledTimeUTC: time.Date(2026, 8, 6, 15, 32, 23, 0, time.UTC),
-			Symbol:        "BTC-USDC",
-			Volume:        0.0001,
-			Price:         75586.05,
-			Amount:        7.5586,
-			Commission:    -0.003779,
-			Currency:      currency.USDC,
-			OrderID:       2085388523196895233,
-			FilledTime:    time.Date(2026, 8, 6, 15, 32, 23, 0, time.UTC),
-		}}
-		assert.Equal(t, exp, result, "GetSwapHistoricalTransactionOrders should decode the documented example")
-	}
+	t.Run("offset without a colon", func(t *testing.T) {
+		t.Parallel()
+		colonless := newTestServerExchange(t, func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(w, `{"code":0,"msg":"","data":{"fill_orders":[{"filledTm":"2024-01-06T21:19:45Z","orderId":"1743623387810590720","filledTime":"2024-01-06T21:19:45.000+0800","symbol":"LTC-USDT"}]}}`)
+		})
+		fills, err := colonless.GetSwapHistoricalTransactionOrders(t.Context(), &SwapHistoricalTransactionOrdersRequest{TradingUnit: TradingUnitCoin, StartTime: time.UnixMilli(1), EndTime: time.UnixMilli(2)})
+		require.NoError(t, err, "GetSwapHistoricalTransactionOrders must not error for an offset without a colon")
+		require.Len(t, fills, 1, "GetSwapHistoricalTransactionOrders must return the fill")
+		assert.True(t, time.Date(2024, 1, 6, 13, 19, 45, 0, time.UTC).Equal(fills[0].FilledTime.Time()), "filledTime should be read with its +0800 offset")
+	})
+
+	t.Run("recorded", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
+		result, err := e.GetSwapHistoricalTransactionOrders(t.Context(), arg)
+		require.NoError(t, err, "GetSwapHistoricalTransactionOrders must not error")
+		if mockTests {
+			require.Len(t, result, 1, "GetSwapHistoricalTransactionOrders must return the documented fill")
+			// filledTime carries BingX's +08:00 offset, which a time.Time comparison sees as a different location
+			result[0].FilledTime = types.ISO8601Time(result[0].FilledTime.Time().UTC())
+			exp := []SwapHistoricalTransactionOrderResponse{{
+				FilledTimeUTC: time.Date(2026, 8, 6, 15, 32, 23, 0, time.UTC),
+				Symbol:        "BTC-USDC",
+				Volume:        0.0001,
+				Price:         75586.05,
+				Amount:        7.5586,
+				Commission:    -0.003779,
+				Currency:      currency.USDC,
+				OrderID:       2085388523196895233,
+				FilledTime:    types.ISO8601Time(time.Date(2026, 8, 6, 15, 32, 23, 0, time.UTC)),
+			}}
+			assert.Equal(t, exp, result, "GetSwapHistoricalTransactionOrders should decode the documented example")
+		}
+	})
 }
 
 func TestSetSwapPositionMode(t *testing.T) {
@@ -1406,34 +1499,48 @@ func TestGetSwapHistoricalTransactionDetails(t *testing.T) {
 	require.NoError(t, err, "GetSwapHistoricalTransactionDetails must not error")
 	assert.Equal(t, &SwapHistoricalTransactionDetailsResponse{FillHistoryOrders: []SwapHistoricalTransactionDetailResponse{}}, result, "GetSwapHistoricalTransactionDetails should decode an empty page")
 
-	sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	result, err = e.GetSwapHistoricalTransactionDetails(t.Context(), &SwapHistoricalTransactionDetailsRequest{
-		Symbol: currency.NewPair(currency.BTC, currency.USDC), Currency: currency.USDC, PageIndex: 1, PageSize: 50, StartTime: time.UnixMilli(1785503622606), EndTime: time.UnixMilli(1786108422606),
+	t.Run("offset without a colon", func(t *testing.T) {
+		t.Parallel()
+		colonless := newTestServerExchange(t, func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(w, `{"code":0,"msg":"","data":{"fill_history_orders":[{"symbol":"BTC-USDC","orderId":"2085388523196895233","tradeId":"1110873278","filledTime":"2026-08-06T23:32:23.000+0800"}],"total":1}}`)
+		})
+		fills, err := colonless.GetSwapHistoricalTransactionDetails(t.Context(), &SwapHistoricalTransactionDetailsRequest{EndTime: time.UnixMilli(2), OrderID: 2085388523196895233})
+		require.NoError(t, err, "GetSwapHistoricalTransactionDetails must not error for an offset without a colon")
+		require.Len(t, fills.FillHistoryOrders, 1, "GetSwapHistoricalTransactionDetails must return the fill")
+		assert.True(t, time.Date(2026, 8, 6, 15, 32, 23, 0, time.UTC).Equal(fills.FillHistoryOrders[0].FilledTime.Time()), "filledTime should be read with its +0800 offset")
 	})
-	require.NoError(t, err, "GetSwapHistoricalTransactionDetails must not error")
-	if mockTests {
-		require.Len(t, result.FillHistoryOrders, 1, "GetSwapHistoricalTransactionDetails must return the documented fill")
-		// filledTime carries BingX's +08:00 offset, which a time.Time comparison sees as a different location
-		result.FillHistoryOrders[0].FilledTime = result.FillHistoryOrders[0].FilledTime.UTC()
-		exp := &SwapHistoricalTransactionDetailsResponse{
-			FillHistoryOrders: []SwapHistoricalTransactionDetailResponse{{
-				Symbol:          "BTC-USDC",
-				Quantity:        0.0001,
-				QuoteQuantity:   7.5586,
-				Role:            "taker",
-				Commission:      -0.003779,
-				CommissionAsset: currency.USDC,
-				Price:           75586.05,
-				OrderID:         2085388523196895233,
-				TradeID:         "1110873278",
-				FilledTime:      time.Date(2026, 8, 6, 15, 32, 23, 0, time.UTC),
-				Side:            SideBuy,
-				PositionSide:    PositionSideLong,
-			}},
-			Total: 17,
+
+	t.Run("recorded", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
+		result, err := e.GetSwapHistoricalTransactionDetails(t.Context(), &SwapHistoricalTransactionDetailsRequest{
+			Symbol: currency.NewPair(currency.BTC, currency.USDC), Currency: currency.USDC, PageIndex: 1, PageSize: 50, StartTime: time.UnixMilli(1785503622606), EndTime: time.UnixMilli(1786108422606),
+		})
+		require.NoError(t, err, "GetSwapHistoricalTransactionDetails must not error")
+		if mockTests {
+			require.Len(t, result.FillHistoryOrders, 1, "GetSwapHistoricalTransactionDetails must return the documented fill")
+			// filledTime carries BingX's +08:00 offset, which a time.Time comparison sees as a different location
+			result.FillHistoryOrders[0].FilledTime = types.ISO8601Time(result.FillHistoryOrders[0].FilledTime.Time().UTC())
+			exp := &SwapHistoricalTransactionDetailsResponse{
+				FillHistoryOrders: []SwapHistoricalTransactionDetailResponse{{
+					Symbol:          "BTC-USDC",
+					Quantity:        0.0001,
+					QuoteQuantity:   7.5586,
+					Role:            "taker",
+					Commission:      -0.003779,
+					CommissionAsset: currency.USDC,
+					Price:           75586.05,
+					OrderID:         2085388523196895233,
+					TradeID:         "1110873278",
+					FilledTime:      types.ISO8601Time(time.Date(2026, 8, 6, 15, 32, 23, 0, time.UTC)),
+					Side:            SideBuy,
+					PositionSide:    PositionSideLong,
+				}},
+				Total: 17,
+			}
+			assert.Equal(t, exp, result, "GetSwapHistoricalTransactionDetails should decode the documented example")
 		}
-		assert.Equal(t, exp, result, "GetSwapHistoricalTransactionDetails should decode the documented example")
-	}
+	})
 }
 
 func TestGetSwapPositionHistory(t *testing.T) {

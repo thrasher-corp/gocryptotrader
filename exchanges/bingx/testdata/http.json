@@ -514,11 +514,11 @@
        "coins": [
         {
          "asset": "USDT",
-         "amount": "566773.193402631"
+         "availableTransferAmount": "566773.193402631"
         },
         {
          "asset": "CHEEMS",
-         "amount": "24324.21"
+         "availableTransferAmount": "24324.21"
         }
        ]
       }
@@ -2065,7 +2065,7 @@
       "msg": "",
       "debugMsg": "",
       "data": {
-       "balances": [
+       "assets": [
         {
          "asset": "USDT",
          "free": "566773.193402631",
@@ -4179,7 +4179,7 @@
          "workingType": "MARK_PRICE",
          "stopGuaranteed": false,
          "triggerOrderId": 1736012449498123500,
-         "isTwap": true,
+         "is_twap": true,
          "mainOrderId": "21312431241234"
         }
        ]

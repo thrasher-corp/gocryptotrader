@@ -605,7 +605,7 @@ func (e *Exchange) accountBalances(ctx context.Context, a asset.Item) (*accounts
 			return nil, err
 		}
 		for i := range resp {
-			subAccount.Balances.Set(resp[i].Asset, perpetualBalance(resp[i].Balance, resp[i].UsedMargin, resp[i].FreezedMargin, resp[i].AvailableMargin))
+			subAccount.Balances.Set(resp[i].Asset, perpetualBalance(resp[i].Balance, resp[i].UsedMargin, resp[i].FrozenMargin, resp[i].AvailableMargin))
 		}
 	case asset.CoinMarginedFutures:
 		resp, err := e.GetCoinMarginedAccountAssets(ctx, currency.EMPTYPAIR)
@@ -613,7 +613,7 @@ func (e *Exchange) accountBalances(ctx context.Context, a asset.Item) (*accounts
 			return nil, err
 		}
 		for i := range resp {
-			subAccount.Balances.Set(resp[i].Asset, perpetualBalance(resp[i].Balance, resp[i].UsedMargin, resp[i].FreezedMargin, resp[i].AvailableMargin))
+			subAccount.Balances.Set(resp[i].Asset, perpetualBalance(resp[i].Balance, resp[i].UsedMargin, resp[i].FrozenMargin, resp[i].AvailableMargin))
 		}
 	default:
 		return nil, fmt.Errorf("%w: %s", asset.ErrNotSupported, a)

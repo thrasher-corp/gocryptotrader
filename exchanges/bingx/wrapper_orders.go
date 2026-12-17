@@ -971,7 +971,8 @@ func (e *Exchange) replaceSpotOrder(ctx context.Context, action *order.Modify, o
 // and an amount for a guaranteed stop, whose quantity BingX ignores. The order queries report a time in force only for
 // a post-only order or an open limit order, and the order manager hands every modification the time in force it stored,
 // so a time in force changes only such an order: timeInForce is the one the replacement would carry as BingX takes it,
-// the modification's or else the order's, and workingType the price type it would trigger on
+// the modification's or else the order's, and workingType the price type it would trigger on. BingX converts USDT-M
+// client order IDs to lower case, so a client order ID differing only in case changes nothing
 func swapModificationChanges(existing *SwapOrderResponse, action *order.Modify, timeInForce TimeInForce, workingType WorkingType) (amount, other bool) {
 	trails, triggers := orderTypeTrails(existing.Type), orderTypeTakesTrigger(existing.Type)
 	trigger, price := existing.StopPrice, existing.Price
@@ -985,7 +986,7 @@ func swapModificationChanges(existing *SwapOrderResponse, action *order.Modify, 
 	amount = !swapGuaranteedStop(existing) && action.Amount > 0 && action.Amount != existing.OriginalQuantity.Float64()
 	other = (orderTypeTakesPrice(existing.Type) || trails) && action.Price > 0 && action.Price != price.Float64() ||
 		(triggers || trails) && (action.TriggerPrice > 0 && action.TriggerPrice != trigger.Float64() || workingType != existing.WorkingType) ||
-		action.NewClientOrderID != "" && action.NewClientOrderID != existing.ClientOrderID
+		action.NewClientOrderID != "" && !strings.EqualFold(action.NewClientOrderID, existing.ClientOrderID)
 	if timeInForce != "" {
 		switch swapOrderTimeInForce(existing) {
 		case order.PostOnly:

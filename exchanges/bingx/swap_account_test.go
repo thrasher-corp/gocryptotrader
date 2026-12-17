@@ -10,32 +10,105 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency"
+	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
 func TestGetSwapAccountData(t *testing.T) {
 	t.Parallel()
-	sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-	result, err := e.GetSwapAccountData(t.Context())
-	require.NoError(t, err, "GetSwapAccountData must not error")
-	if mockTests {
-		exp := []SwapAccountDataResponse{
-			{
-				UserID:           "116***295",
-				Asset:            currency.USDT,
-				Balance:          194.8212,
-				Equity:           196.7431,
-				UnrealisedProfit: 1.9219,
-				RealisedProfit:   -109.2504,
-				AvailableMargin:  193.7609,
-				UsedMargin:       1.0602,
-			},
+	t.Run("developer portal keys", func(t *testing.T) {
+		t.Parallel()
+		ex := newTestServerExchange(t, func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(w, `{"code":0,"msg":"","data":[{"userId":"10000001","asset":"USDT","balance":"115.0075","equity":"74.2081","unrealizedProfit":"-40.7993","realizedProfit":"-1.041488398594653","availableMargin":"50.8608","usedMargin":"23.3473","frozenMargin":"1.25","shortUid":"10000001"}]}`)
+		})
+		result, err := ex.GetSwapAccountData(t.Context())
+		require.NoError(t, err, "GetSwapAccountData must not error for the developer portal's keys")
+		exp := []SwapAccountDataResponse{{
+			UserID:           "10000001",
+			ShortUID:         "10000001",
+			Asset:            currency.USDT,
+			Balance:          115.0075,
+			Equity:           74.2081,
+			UnrealisedProfit: -40.7993,
+			RealisedProfit:   -1.041488398594653,
+			AvailableMargin:  50.8608,
+			UsedMargin:       23.3473,
+			FrozenMargin:     1.25,
+		}}
+		assert.Equal(t, exp, result, "GetSwapAccountData should decode the developer portal's keys")
+	})
+
+	t.Run("recorded", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
+		result, err := e.GetSwapAccountData(t.Context())
+		require.NoError(t, err, "GetSwapAccountData must not error")
+		if mockTests {
+			exp := []SwapAccountDataResponse{
+				{
+					UserID:           "116***295",
+					Asset:            currency.USDT,
+					Balance:          194.8212,
+					Equity:           196.7431,
+					UnrealisedProfit: 1.9219,
+					RealisedProfit:   -109.2504,
+					AvailableMargin:  193.7609,
+					UsedMargin:       1.0602,
+				},
+			}
+			assert.Equal(t, exp, result, "GetSwapAccountData should decode every field")
+			return
 		}
-		assert.Equal(t, exp, result, "GetSwapAccountData should decode every field")
-		return
+		assert.NotEmpty(t, result, "GetSwapAccountData should return the account's assets")
+	})
+}
+
+func TestSwapAccountDataResponseUnmarshalJSON(t *testing.T) {
+	t.Parallel()
+	exp := SwapAccountDataResponse{Asset: currency.USDT, RealisedProfit: -1.5, FrozenMargin: 2.5}
+	for _, tc := range []struct {
+		name string
+		raw  string
+		exp  SwapAccountDataResponse
+		err  bool
+	}{
+		{name: "docs-v3 keys", raw: `{"asset":"USDT","realisedProfit":"-1.5","freezedMargin":"2.5"}`, exp: exp},
+		{name: "developer portal keys", raw: `{"asset":"USDT","realizedProfit":"-1.5","frozenMargin":"2.5"}`, exp: exp},
+		{name: "both keys, docs-v3's first", raw: `{"asset":"USDT","realisedProfit":"-1","realizedProfit":"-1.5","freezedMargin":"1","frozenMargin":"2.5"}`, exp: exp},
+		{name: "both keys, the developer portal's first", raw: `{"asset":"USDT","realizedProfit":"-1.5","realisedProfit":"-1","frozenMargin":"2.5","freezedMargin":"1"}`, exp: exp},
+		{name: "developer portal keys holding zero", raw: `{"asset":"USDT","realisedProfit":"-1","realizedProfit":"0","freezedMargin":"1","frozenMargin":"0"}`, exp: SwapAccountDataResponse{Asset: currency.USDT}},
+		{name: "neither key", raw: `{"asset":"USDT","balance":"3"}`, exp: SwapAccountDataResponse{Asset: currency.USDT, Balance: 3}},
+		{name: "developer portal frozen margin with a decimal fraction", raw: `{"asset":"USDT","frozenMargin":"0.1000"}`, exp: SwapAccountDataResponse{Asset: currency.USDT, FrozenMargin: 0.1}},
+		{name: "invalid developer portal frozen margin", raw: `{"asset":"USDT","frozenMargin":true}`, err: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var r SwapAccountDataResponse
+			var direct SwapAccountDataResponse
+			if tc.err {
+				assert.ErrorContains(t, json.Unmarshal([]byte(tc.raw), &r), "error decoding the perpetual account asset", "Unmarshal should give the decoding error context")
+				assert.ErrorContains(t, direct.UnmarshalJSON([]byte(tc.raw)), "error decoding the perpetual account asset", "UnmarshalJSON should give the decoding error context")
+				return
+			}
+			require.NoError(t, json.Unmarshal([]byte(tc.raw), &r), "Unmarshal must not error")
+			assert.Equal(t, tc.exp, r, "Unmarshal should decode either key")
+			require.NoError(t, direct.UnmarshalJSON([]byte(tc.raw)), "UnmarshalJSON must not error")
+			assert.Equal(t, tc.exp, direct, "UnmarshalJSON should decode either key")
+			reused := SwapAccountDataResponse{UserID: "1", ShortUID: "2", Asset: currency.BTC, Balance: 9, Equity: 8, UnrealisedProfit: 7, RealisedProfit: 6, AvailableMargin: 5, UsedMargin: 4, FrozenMargin: 3}
+			require.NoError(t, json.Unmarshal([]byte(tc.raw), &reused), "Unmarshal must not error into a value that held an asset")
+			assert.Equal(t, r, reused, "Unmarshal into a value that held an asset should match a fresh decode")
+		})
 	}
-	assert.NotEmpty(t, result, "GetSwapAccountData should return the account's assets")
+
+	t.Run("docs-v3 asset after a portal asset of the same currency", func(t *testing.T) {
+		t.Parallel()
+		var r SwapAccountDataResponse
+		require.NoError(t, json.Unmarshal([]byte(`{"userId":"10000001","asset":"USDT","balance":"115.0075","equity":"74.2081","unrealizedProfit":"-40.7993","realizedProfit":"-1.041488398594653","availableMargin":"50.8608","usedMargin":"23.3473","frozenMargin":"0.0000","shortUid":"10000001"}`), &r), "the portal asset must decode")
+		require.Equal(t, "10000001", r.ShortUID, "the portal asset must supply a short UID")
+		require.NoError(t, json.Unmarshal([]byte(`{"userId":"116***295","asset":"USDT","balance":"194.8212","equity":"196.7431","unrealizedProfit":"1.9219","realisedProfit":"-109.2504","availableMargin":"193.7609","usedMargin":"1.0602","freezedMargin":"0.0000"}`), &r), "the docs-v3 asset must decode")
+		assert.Empty(t, r.ShortUID, "an asset in the same currency should not inherit the previous short UID")
+	})
 }
 
 func TestGetSwapPositionData(t *testing.T) {

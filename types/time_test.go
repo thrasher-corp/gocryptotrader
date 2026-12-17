@@ -227,3 +227,68 @@ func TestDateTimeUnmarshalJSON(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(`"2018-08-20 19:20:46"`), &testTime))
 	assert.Equal(t, time.Date(2018, 8, 20, 19, 20, 46, 0, time.UTC), testTime.Time())
 }
+
+func TestISO8601TimeUnmarshalJSON(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		input  string
+		want   time.Time
+		offset int
+		err    error
+	}{
+		{name: "offset without a colon", input: `"2026-10-22T23:07:01+0000"`, want: time.Date(2026, 10, 22, 23, 7, 1, 0, time.UTC)},
+		{name: "RFC 3339 offset", input: `"2026-10-22T23:07:01+00:00"`, want: time.Date(2026, 10, 22, 23, 7, 1, 0, time.UTC)},
+		{name: "Z", input: `"2026-10-22T23:07:01Z"`, want: time.Date(2026, 10, 22, 23, 7, 1, 0, time.UTC)},
+		{name: "non-zero offset without a colon", input: `"2026-10-23T01:07:01+0200"`, want: time.Date(2026, 10, 22, 23, 7, 1, 0, time.UTC), offset: 7200},
+		{name: "milliseconds and an offset without a colon", input: `"2026-10-23T07:07:01.123+0800"`, want: time.Date(2026, 10, 22, 23, 7, 1, 123000000, time.UTC), offset: 28800},
+		{name: "null", input: `null`},
+		{name: "empty string", input: `""`},
+		{name: "unknown layout", input: `"22/10/2026"`, err: ErrInvalidTimestampFormat},
+		{name: "non-string", input: `1761174421`, err: ErrInvalidTimestampFormat},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var ts ISO8601Time
+			err := json.Unmarshal([]byte(tc.input), &ts)
+			if tc.err != nil {
+				assert.ErrorIs(t, err, tc.err, "Unmarshal should return the expected error")
+				return
+			}
+			require.NoError(t, err, "Unmarshal must not error")
+			assert.True(t, tc.want.Equal(ts.Time()), "Unmarshal should decode the instant")
+			_, offset := ts.Time().Zone()
+			assert.Equal(t, tc.offset, offset, "Unmarshal should keep the offset")
+		})
+	}
+}
+
+func TestISO8601TimeMarshalJSON(t *testing.T) {
+	t.Parallel()
+
+	t.Run("UTC", func(t *testing.T) {
+		t.Parallel()
+		var ts ISO8601Time
+		require.NoError(t, json.Unmarshal([]byte(`"2026-10-22T23:07:01+0000"`), &ts), "Unmarshal must not error")
+		data, err := json.Marshal(ts)
+		require.NoError(t, err, "Marshal must not error")
+		assert.Equal(t, `"2026-10-22T23:07:01Z"`, string(data), "Marshal should emit RFC 3339")
+
+		var roundTrip ISO8601Time
+		require.NoError(t, json.Unmarshal(data, &roundTrip), "Unmarshal must not error on marshalled output")
+		assert.True(t, ts.Time().Equal(roundTrip.Time()), "a marshalled time should round-trip")
+	})
+
+	t.Run("non-zero offset", func(t *testing.T) {
+		t.Parallel()
+		var ts ISO8601Time
+		require.NoError(t, json.Unmarshal([]byte(`"2026-10-23T01:07:01+0200"`), &ts), "Unmarshal must not error on a non-zero offset")
+		data, err := json.Marshal(ts)
+		require.NoError(t, err, "Marshal must not error on a non-zero offset")
+		assert.Equal(t, `"2026-10-23T01:07:01+02:00"`, string(data), "Marshal should emit the offset in RFC 3339")
+
+		var decoded time.Time
+		require.NoError(t, json.Unmarshal(data, &decoded), "time.Time must decode the marshalled output")
+		assert.True(t, ts.Time().Equal(decoded), "a marshalled time should decode to the same instant")
+	})
+}

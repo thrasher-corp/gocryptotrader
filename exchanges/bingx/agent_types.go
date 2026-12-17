@@ -1,9 +1,11 @@
 package bingx
 
 import (
+	"fmt"
 	"time"
 
 	"github.com/thrasher-corp/gocryptotrader/currency"
+	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
@@ -33,7 +35,9 @@ type AgentInvitedUser struct {
 	// SuperiorsUID is the inviter's UID
 	SuperiorsUID uint64 `json:"superiorsUid"`
 	// InvitationCode is the inviter's invitation code
-	InvitationCode   string     `json:"InvitationCode"`
+	InvitationCode string `json:"InvitationCode"`
+	// InviteResult is whether the user is in an invitation relationship with the agent
+	InviteResult     bool       `json:"inviteResult"`
 	RegisterDateTime types.Time `json:"registerDateTime"`
 	// DirectInvitation is false for a user invited through another invitee
 	DirectInvitation bool          `json:"directInvitation"`
@@ -50,6 +54,29 @@ type AgentInvitedUser struct {
 	// BenefitRatio is the fee reduction percentage
 	BenefitRatio      float64    `json:"benefitRatio"`
 	BenefitExpiration types.Time `json:"benefitExpiration"`
+}
+
+// UnmarshalJSON decodes the inviter's UID and invitation code from docs-v3's superiorsUid and InvitationCode or from
+// BingX's developer portal's inviterSid and inviteCode, preferring the portal's keys when both arrive
+func (u *AgentInvitedUser) UnmarshalJSON(data []byte) error {
+	type user AgentInvitedUser
+	type userKeys struct {
+		*user
+		PortalInviterUID     *uint64 `json:"inviterSid"`
+		PortalInvitationCode *string `json:"inviteCode"`
+	}
+	resp := userKeys{user: new(user)}
+	if err := json.Unmarshal(data, &resp); err != nil {
+		return fmt.Errorf("error decoding the invited user: %w", err)
+	}
+	if resp.PortalInviterUID != nil {
+		resp.SuperiorsUID = *resp.PortalInviterUID
+	}
+	if resp.PortalInvitationCode != nil {
+		resp.InvitationCode = *resp.PortalInvitationCode
+	}
+	*u = AgentInvitedUser(*resp.user)
+	return nil
 }
 
 // AgentDailyCommissionDetailsRequest holds the parameters of Daily commission details. The time window is required, may
@@ -116,6 +143,25 @@ type AgentUserInformationResponse struct {
 	// BenefitRatio is the fee reduction percentage
 	BenefitRatio      float64    `json:"benefitRatio"`
 	BenefitExpiration types.Time `json:"benefitExpiration"`
+}
+
+// UnmarshalJSON decodes the inviter's UID from docs-v3's superiorsUid or from BingX's developer portal's inviterSid,
+// preferring the portal's key when both arrive
+func (r *AgentUserInformationResponse) UnmarshalJSON(data []byte) error {
+	type information AgentUserInformationResponse
+	type informationKeys struct {
+		*information
+		PortalInviterUID *uint64 `json:"inviterSid"`
+	}
+	resp := informationKeys{information: new(information)}
+	if err := json.Unmarshal(data, &resp); err != nil {
+		return fmt.Errorf("error decoding the invited user's information: %w", err)
+	}
+	if resp.PortalInviterUID != nil {
+		resp.SuperiorsUID = *resp.PortalInviterUID
+	}
+	*r = AgentUserInformationResponse(*resp.information)
+	return nil
 }
 
 // AgentInvitedUserDepositDetailsRequest holds the parameters of Query the deposit details of invited users. Every

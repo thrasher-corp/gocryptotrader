@@ -258,8 +258,8 @@ func TestGetTransferableCurrencies(t *testing.T) {
 	if mockTests {
 		exp := &TransferableCurrenciesResponse{
 			Coins: []TransferableCoin{
-				{Asset: currency.USDT, Amount: 566773.193402631},
-				{Asset: currency.NewCode("CHEEMS"), Amount: 24324.21},
+				{Asset: currency.USDT, AvailableTransferAmount: 566773.193402631},
+				{Asset: currency.NewCode("CHEEMS"), AvailableTransferAmount: 24324.21},
 			},
 		}
 		assert.Equal(t, exp, result, "GetTransferableCurrencies should decode every field")
@@ -340,8 +340,8 @@ func TestGetFundAccountAssets(t *testing.T) {
 	require.NoError(t, err, "GetFundAccountAssets must not error")
 	require.NotNil(t, result, "GetFundAccountAssets must return a result")
 	if mockTests {
-		exp := &AssetBalancesResponse{
-			Balances: []AssetBalance{
+		exp := &FundAccountAssetsResponse{
+			Assets: []AssetBalance{
 				{Asset: currency.USDT, Free: 566773.193402631, Locked: 244.18616265388994},
 				{Asset: currency.NewCode("CHEEMS"), Free: 294854132046232, Locked: 18350553840},
 				{Asset: currency.NewCode("VST")},
@@ -451,6 +451,17 @@ func TestGetAssetOverview(t *testing.T) {
 		assert.Equal(t, &AssetOverviewResponse{Result: []AccountBalanceOverview{}, PageID: 1}, result, "GetAssetOverview should decode an empty page")
 	})
 
+	t.Run("developer portal list", func(t *testing.T) {
+		t.Parallel()
+		ex := newTestServerExchange(t, func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(w, `{"code":0,"timestamp":1707147866623,"data":[{"accountType":"fund","usdtBalance":"1024.50"},{"accountType":"USDTMPerp","usdtBalance":"5000.00"}]}`)
+		})
+		result, err := ex.GetAssetOverview(t.Context(), "")
+		require.NoError(t, err, "GetAssetOverview must not error for the developer portal's list")
+		exp := &AssetOverviewResponse{Result: []AccountBalanceOverview{{AccountType: "fund", USDTBalance: 1024.5}, {AccountType: AccountTypeUSDTMarginedPerpetual, USDTBalance: 5000}}}
+		assert.Equal(t, exp, result, "GetAssetOverview should decode the developer portal's list")
+	})
+
 	t.Run("recorded", func(t *testing.T) {
 		t.Parallel()
 		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
@@ -466,4 +477,47 @@ func TestGetAssetOverview(t *testing.T) {
 			assert.Equal(t, exp, result, "GetAssetOverview should decode every field")
 		}
 	})
+}
+
+func TestAssetOverviewResponseUnmarshalJSON(t *testing.T) {
+	t.Parallel()
+	overview := []AccountBalanceOverview{{AccountType: AccountTypeSpot, USDTBalance: 100}}
+	for _, tc := range []struct {
+		name string
+		raw  string
+		exp  AssetOverviewResponse
+		err  string
+	}{
+		{name: "developer portal list followed by a space", raw: `[{"accountType":"fund","usdtBalance":"1024.50"},{"accountType":"USDTMPerp","usdtBalance":"5000.00"}]` + " ", exp: AssetOverviewResponse{Result: []AccountBalanceOverview{{AccountType: "fund", USDTBalance: 1024.5}, {AccountType: AccountTypeUSDTMarginedPerpetual, USDTBalance: 5000}}}},
+		{name: "docs-v3 page", raw: `{"result":[{"accountType":"sopt","usdtBalance":"100"}],"pageId":1,"total":1}`, exp: AssetOverviewResponse{Result: overview, PageID: 1, Total: 1}},
+		{name: "page without its page ID or total", raw: `{"result":[{"accountType":"sopt","usdtBalance":"100"}]}`, exp: AssetOverviewResponse{Result: overview}},
+		{name: "developer portal list", raw: `[{"accountType":"sopt","usdtBalance":"100"}]`, exp: AssetOverviewResponse{Result: overview}},
+		{name: "list after whitespace", raw: " \n\t[{\"accountType\":\"sopt\",\"usdtBalance\":\"100\"}]", exp: AssetOverviewResponse{Result: overview}},
+		{name: "list after a carriage return", raw: " \r\n\t[{\"accountType\":\"sopt\",\"usdtBalance\":\"100\"}]", exp: AssetOverviewResponse{Result: overview}},
+		{name: "list with a space after its opening bracket", raw: "[ {\"accountType\":\"sopt\",\"usdtBalance\":\"100\"}]", exp: AssetOverviewResponse{Result: overview}},
+		{name: "list followed by CRLF", raw: "[{\"accountType\":\"sopt\",\"usdtBalance\":\"100\"}]\r\n", exp: AssetOverviewResponse{Result: overview}},
+		{name: "empty list", raw: `[]`, exp: AssetOverviewResponse{Result: []AccountBalanceOverview{}}},
+		{name: "invalid list", raw: `[{"usdtBalance":true}]`, err: "error decoding the asset overview list"},
+		{name: "invalid page", raw: `{"result":[{"usdtBalance":true}]}`, err: "error decoding the asset overview page"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var r AssetOverviewResponse
+			var direct AssetOverviewResponse
+			if tc.err != "" {
+				assert.ErrorContains(t, json.Unmarshal([]byte(tc.raw), &r), tc.err, "Unmarshal should give the decoding error context")
+				assert.ErrorContains(t, direct.UnmarshalJSON([]byte(tc.raw)), tc.err, "UnmarshalJSON should give the decoding error context")
+				return
+			}
+			require.NoError(t, json.Unmarshal([]byte(tc.raw), &r), "Unmarshal must not error")
+			assert.Equal(t, tc.exp, r, "Unmarshal should decode the page or the list")
+			require.NoError(t, direct.UnmarshalJSON([]byte(tc.raw)), "UnmarshalJSON must not error")
+			assert.Equal(t, tc.exp, direct, "UnmarshalJSON should decode the page or the list")
+			earlier := []AccountBalanceOverview{{AccountType: "fund", USDTBalance: 5}, {AccountType: AccountTypeSpot}}
+			reused := AssetOverviewResponse{Result: earlier, PageID: 2, Total: 9}
+			require.NoError(t, json.Unmarshal([]byte(tc.raw), &reused), "Unmarshal must not error into a value that held an overview")
+			assert.Equal(t, r, reused, "Unmarshal into a value that held an overview should match a fresh decode")
+			assert.Equal(t, []AccountBalanceOverview{{AccountType: "fund", USDTBalance: 5}, {AccountType: AccountTypeSpot}}, earlier, "Unmarshal should leave the overviews it replaced alone")
+		})
+	}
 }

@@ -2642,6 +2642,8 @@ func TestSwapModificationChanges(t *testing.T) {
 		{name: "limit order's own time in force", existing: limit, action: order.Modify{TimeInForce: order.GoodTillCancel}, timeInForce: TimeInForceGoodTillCancel},
 		{name: "limit order's client order ID", existing: limit, action: order.Modify{NewClientOrderID: "n22"}, timeInForce: TimeInForceGoodTillCancel, more: true},
 		{name: "limit order's own client order ID", existing: limit, action: order.Modify{NewClientOrderID: "c21"}, timeInForce: TimeInForceGoodTillCancel},
+		{name: "limit order's own client order ID in upper case", existing: limit, action: order.Modify{NewClientOrderID: "C21"}, timeInForce: TimeInForceGoodTillCancel},
+		{name: "limit order's amount with its own client order ID in upper case", existing: limit, action: order.Modify{Amount: 3, NewClientOrderID: "C21"}, timeInForce: TimeInForceGoodTillCancel, amount: true},
 		{name: "limit order reporting a guaranteed stop", existing: limitGuaranteed, action: order.Modify{Amount: 3}, timeInForce: TimeInForceGoodTillCancel, amount: true},
 		{name: "post-only order kept post-only", existing: postOnly, timeInForce: TimeInForcePostOnly},
 		{name: "post-only order made GTC", existing: postOnly, timeInForce: TimeInForceGoodTillCancel, more: true},
@@ -3392,6 +3394,11 @@ func TestAmendOrReplaceSwapOrder(t *testing.T) {
 			{
 				name: "trigger price of a guaranteed stop with an amount BingX ignores", existing: order29(`"side":"SELL","type":"STOP_MARKET","stopPrice":"90","workingType":"MARK_PRICE","stopGuaranteed":"true"`), action: order.Modify{Amount: 3, TriggerPrice: 91}, path: "/openApi/swap/v2/trade/order",
 				exp: url.Values{"symbol": {"BTC-USDT"}, "type": {"STOP_MARKET"}, "side": {"SELL"}, "positionSide": {"BOTH"}, "quantity": {"2"}, "stopPrice": {"91"}, "workingType": {"MARK_PRICE"}, "stopGuaranteed": {"true"}},
+			},
+			{name: "client order ID a limit order already has in upper case", existing: limit, action: order.Modify{NewClientOrderID: "C29"}},
+			{
+				name: "amount of a partly executed limit order with its client order ID in upper case", existing: strings.Replace(strings.Replace(limit, `"executedQty":"0"`, `"executedQty":"0.5"`, 1), `"NEW"`, `"PARTIALLY_FILLED"`, 1),
+				action: order.Modify{Amount: 3, NewClientOrderID: "C29"}, path: "/openApi/swap/v1/trade/amend", exp: url.Values{"symbol": {"BTC-USDT"}, "orderId": {"29"}, "quantity": {"3"}},
 			},
 			{
 				name: "client order ID alone of a limit order", existing: limit, action: order.Modify{NewClientOrderID: "n29"}, path: "/openApi/swap/v2/trade/order",

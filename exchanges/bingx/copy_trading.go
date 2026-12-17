@@ -74,7 +74,7 @@ func (e *Exchange) GetCopyTradingPerpetualProfitDetail(ctx context.Context, arg 
 	if err != nil {
 		return nil, err
 	}
-	var resp []CopyTradingPerpetualProfitDetailResponse
+	var resp CopyTradingList[CopyTradingPerpetualProfitDetailResponse]
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/openApi/copyTrading/v1/PFutures/profitDetail", params, copyTradingPerpetualProfitDetailRate, &resp)
 }
 
@@ -99,7 +99,7 @@ func (e *Exchange) GetCopyTradingPerpetualTradingPairs(ctx context.Context, cont
 	}
 	params := url.Values{}
 	params.Set("contractType", string(contractType))
-	var resp []CopyTradingPerpetualTradingPairResponse
+	var resp CopyTradingList[CopyTradingPerpetualTradingPairResponse]
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/openApi/copyTrading/v1/PFutures/tradingPairs", params, copyTradingPerpetualTradingPairsRate, &resp)
 }
 
@@ -138,7 +138,7 @@ func (e *Exchange) GetCopyTradingSpotProfitDetail(ctx context.Context, arg *Copy
 	if err != nil {
 		return nil, err
 	}
-	var resp []CopyTradingSpotProfitDetailResponse
+	var resp CopyTradingList[CopyTradingSpotProfitDetailResponse]
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/openApi/copyTrading/v1/spot/profitDetail", params, copyTradingSpotProfitDetailRate, &resp)
 }
 
@@ -159,7 +159,7 @@ func (e *Exchange) GetCopyTradingSpotOrderHistory(ctx context.Context, arg *Copy
 		}
 		params.Set("symbol", symbol)
 	}
-	var resp []CopyTradingSpotOrderHistoryResponse
+	var resp CopyTradingList[CopyTradingSpotOrderHistoryResponse]
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/openApi/copyTrading/v1/spot/historyOrder", params, copyTradingSpotOrderHistoryRate, &resp)
 }
 

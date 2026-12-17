@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency"
+	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	"github.com/thrasher-corp/gocryptotrader/types"
@@ -139,6 +140,19 @@ func TestGetCopyTradingPerpetualProfitDetail(t *testing.T) {
 			assert.ErrorIs(t, err, tc.err, "GetCopyTradingPerpetualProfitDetail should reject the request")
 		})
 	}
+	t.Run("developer portal page", func(t *testing.T) {
+		t.Parallel()
+		ex := newTestServerExchange(t, func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(w, `{"code":0,"msg":"success","timestamp":1711619555065,"data":{"result":[{"contractType":"PFUTURES","commissionTime":1711600000,"CopiersUid":"10000001","profitShare":"12.35"},{"contractType":"PFUTURES","commissionTime":1711500000,"CopiersUid":"10000002","profitShare":"8.77"}],"total":2}}`)
+		})
+		result, err := ex.GetCopyTradingPerpetualProfitDetail(t.Context(), &CopyTradingProfitDetailRequest{PageIndex: 1, PageSize: 20})
+		require.NoError(t, err, "GetCopyTradingPerpetualProfitDetail must not error for the developer portal's page")
+		exp := []CopyTradingPerpetualProfitDetailResponse{
+			{ContractType: CopyTradingContractTypePerpetualFutures, CommissionTime: types.Time(time.Unix(1711600000, 0)), CopiersUID: 10000001, ProfitShare: 12.35},
+			{ContractType: CopyTradingContractTypePerpetualFutures, CommissionTime: types.Time(time.Unix(1711500000, 0)), CopiersUID: 10000002, ProfitShare: 8.77},
+		}
+		assert.Equal(t, exp, result, "GetCopyTradingPerpetualProfitDetail should decode the developer portal's page")
+	})
 	t.Run("valid request", func(t *testing.T) {
 		t.Parallel()
 		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
@@ -197,6 +211,24 @@ func TestGetCopyTradingPerpetualTradingPairs(t *testing.T) {
 		t.Parallel()
 		_, err := e.GetCopyTradingPerpetualTradingPairs(t.Context(), "")
 		assert.ErrorIs(t, err, errCopyTradingContractTypeRequired, "GetCopyTradingPerpetualTradingPairs should reject a missing contract type")
+	})
+	t.Run("developer portal page", func(t *testing.T) {
+		t.Parallel()
+		ex := newTestServerExchange(t, func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(w, `{"code":0,"msg":"success","timestamp":1711619555065,"data":{"result":[{"contractType":"PFUTURES","symbol":"BTCUSDT","openTrader":"yes","minOpenCount":"1","maxLeverage":"125","stopSurplusRatio":"50","stopLossRatio":"30"}],"total":1}}`)
+		})
+		result, err := ex.GetCopyTradingPerpetualTradingPairs(t.Context(), CopyTradingContractTypePerpetualFutures)
+		require.NoError(t, err, "GetCopyTradingPerpetualTradingPairs must not error for the developer portal's page")
+		exp := []CopyTradingPerpetualTradingPairResponse{{
+			ContractType:     CopyTradingContractTypePerpetualFutures,
+			Symbol:           "BTCUSDT",
+			OpenTrader:       CopyTradingOpenTraderYes,
+			MinOpenCount:     1,
+			MaxLeverage:      125,
+			StopSurplusRatio: 50,
+			StopLossRatio:    30,
+		}}
+		assert.Equal(t, exp, result, "GetCopyTradingPerpetualTradingPairs should decode the developer portal's page")
 	})
 	t.Run("valid request", func(t *testing.T) {
 		t.Parallel()
@@ -306,6 +338,16 @@ func TestGetCopyTradingSpotProfitDetail(t *testing.T) {
 			assert.ErrorIs(t, err, tc.err, "GetCopyTradingSpotProfitDetail should reject the request")
 		})
 	}
+	t.Run("developer portal page", func(t *testing.T) {
+		t.Parallel()
+		ex := newTestServerExchange(t, func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(w, `{"code":0,"msg":"success","timestamp":1711619555065,"data":{"result":[{"commissionTime":1711619555,"CopiersUid":"10000001","profitShare":"10.0"}],"total":1}}`)
+		})
+		result, err := ex.GetCopyTradingSpotProfitDetail(t.Context(), &CopyTradingProfitDetailRequest{PageIndex: 1, PageSize: 20})
+		require.NoError(t, err, "GetCopyTradingSpotProfitDetail must not error for the developer portal's page")
+		exp := []CopyTradingSpotProfitDetailResponse{{CommissionTime: types.Time(time.Unix(1711619555, 0)), CopiersUID: 10000001, ProfitShare: 10}}
+		assert.Equal(t, exp, result, "GetCopyTradingSpotProfitDetail should decode the developer portal's page")
+	})
 	t.Run("valid request", func(t *testing.T) {
 		t.Parallel()
 		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
@@ -346,6 +388,26 @@ func TestGetCopyTradingSpotOrderHistory(t *testing.T) {
 		_, err := new(Exchange).GetCopyTradingSpotOrderHistory(t.Context(), &CopyTradingSpotOrderHistoryRequest{Symbol: currency.NewBTCUSDT(), PageIndex: 1, PageSize: 50})
 		assert.ErrorIs(t, err, currency.ErrPairManagerNotInitialised, "GetCopyTradingSpotOrderHistory should return the symbol formatting error")
 	})
+	t.Run("developer portal page", func(t *testing.T) {
+		t.Parallel()
+		ex := newTestServerExchange(t, func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(w, `{"code":0,"msg":"success","timestamp":1711619555065,"data":{"result":[{"openOrderId":"1800000000000000001","closeOrderId":"1800000000000000002","symbol":"BTCUSDT","quantity":"0.5","Amount":"35000","profit":"500","openPrice":"70000","closeTime":1711619555065,"closePrice":"71000"}],"total":1}}`)
+		})
+		result, err := ex.GetCopyTradingSpotOrderHistory(t.Context(), &CopyTradingSpotOrderHistoryRequest{PageIndex: 1, PageSize: 50})
+		require.NoError(t, err, "GetCopyTradingSpotOrderHistory must not error for the developer portal's page")
+		exp := []CopyTradingSpotOrderHistoryResponse{{
+			OpenOrderID:  1800000000000000001,
+			CloseOrderID: 1800000000000000002,
+			Symbol:       "BTCUSDT",
+			Quantity:     0.5,
+			Amount:       35000,
+			Profit:       500,
+			OpenPrice:    70000,
+			CloseTime:    types.Time(time.UnixMilli(1711619555065)),
+			ClosePrice:   71000,
+		}}
+		assert.Equal(t, exp, result, "GetCopyTradingSpotOrderHistory should decode the developer portal's page")
+	})
 	t.Run("valid request", func(t *testing.T) {
 		t.Parallel()
 		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
@@ -371,6 +433,50 @@ func TestGetCopyTradingSpotOrderHistory(t *testing.T) {
 		}}
 		assert.Equal(t, exp, result, "GetCopyTradingSpotOrderHistory should decode the documented example")
 	})
+}
+
+func TestCopyTradingListUnmarshalJSON(t *testing.T) {
+	t.Parallel()
+	shares := CopyTradingList[CopyTradingSpotProfitDetailResponse]{{CommissionTime: types.Time(time.Unix(1711619555, 0)), CopiersUID: 1, ProfitShare: 10}}
+	for _, tc := range []struct {
+		name string
+		raw  string
+		exp  CopyTradingList[CopyTradingSpotProfitDetailResponse]
+		err  string
+	}{
+		{name: "developer portal page with a space after its opening brace", raw: `{ "result":[{"commissionTime":1711619555,"CopiersUid":"10000001","profitShare":"10.0"}],"total":1}`, exp: CopyTradingList[CopyTradingSpotProfitDetailResponse]{{CommissionTime: types.Time(time.Unix(1711619555, 0)), CopiersUID: 10000001, ProfitShare: 10}}},
+		{name: "docs-v3 list", raw: `[{"commissionTime":1711619555,"CopiersUid":"1","profitShare":"10"}]`, exp: shares},
+		{name: "developer portal page", raw: `{"result":[{"commissionTime":1711619555,"CopiersUid":"1","profitShare":"10"}],"total":1}`, exp: shares},
+		{name: "page after whitespace", raw: " \n\t{\"result\":[{\"commissionTime\":1711619555,\"CopiersUid\":\"1\",\"profitShare\":\"10\"}],\"total\":1}", exp: shares},
+		{name: "page after a carriage return", raw: " \r\n\t{\"result\":[{\"commissionTime\":1711619555,\"CopiersUid\":\"1\",\"profitShare\":\"10\"}],\"total\":1}", exp: shares},
+		{name: "page followed by CRLF", raw: "{\"result\":[{\"commissionTime\":1711619555,\"CopiersUid\":\"1\",\"profitShare\":\"10\"}],\"total\":1}\r\n", exp: shares},
+		{name: "page holding part of the total", raw: `{"result":[{"commissionTime":1711619555,"CopiersUid":"1","profitShare":"10"}],"total":2}`, exp: shares},
+		{name: "empty list", raw: `[]`, exp: CopyTradingList[CopyTradingSpotProfitDetailResponse]{}},
+		{name: "empty page", raw: `{"result":[],"total":0}`, exp: CopyTradingList[CopyTradingSpotProfitDetailResponse]{}},
+		{name: "page without results", raw: `{"total":0}`},
+		{name: "invalid list", raw: `[{"profitShare":true}]`, err: "error decoding the copy trading list"},
+		{name: "invalid page", raw: `{"result":[{"profitShare":true}],"total":1}`, err: "error decoding the copy trading page"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var l CopyTradingList[CopyTradingSpotProfitDetailResponse]
+			var direct CopyTradingList[CopyTradingSpotProfitDetailResponse]
+			if tc.err != "" {
+				assert.ErrorContains(t, json.Unmarshal([]byte(tc.raw), &l), tc.err, "Unmarshal should give the decoding error context")
+				assert.ErrorContains(t, direct.UnmarshalJSON([]byte(tc.raw)), tc.err, "UnmarshalJSON should give the decoding error context")
+				return
+			}
+			require.NoError(t, json.Unmarshal([]byte(tc.raw), &l), "Unmarshal must not error")
+			assert.Equal(t, tc.exp, l, "Unmarshal should decode the list or the page's results")
+			require.NoError(t, direct.UnmarshalJSON([]byte(tc.raw)), "UnmarshalJSON must not error")
+			assert.Equal(t, tc.exp, direct, "UnmarshalJSON should decode the list or the page's results")
+			reused := CopyTradingList[CopyTradingSpotProfitDetailResponse]{{CopiersUID: 7, ProfitShare: 3}, {CopiersUID: 8}}
+			earlier := reused
+			require.NoError(t, json.Unmarshal([]byte(tc.raw), &reused), "Unmarshal must not error into a list that held entries")
+			assert.Equal(t, l, reused, "Unmarshal into a list that held entries should match a fresh decode")
+			assert.Equal(t, CopyTradingList[CopyTradingSpotProfitDetailResponse]{{CopiersUID: 7, ProfitShare: 3}, {CopiersUID: 8}}, earlier, "Unmarshal should leave the entries it replaced alone")
+		})
+	}
 }
 
 func TestCopyTradingPageParams(t *testing.T) {

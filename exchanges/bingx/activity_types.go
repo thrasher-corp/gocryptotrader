@@ -20,7 +20,7 @@ type ActivityListRequest struct {
 type ActivityListResponse struct {
 	// Total is the number of matching activities, not the number on the page
 	Total                          uint64     `json:"total"`
-	ActivityCenterInfoValueObjects []Activity `json:"activityCenterInfoVos"`
+	ActivityCentreInfoValueObjects []Activity `json:"activityCenterInfoVos"`
 }
 
 // Activity is a BingX activity, such as a trading competition; BingX sends null for an unavailable value
@@ -32,8 +32,8 @@ type Activity struct {
 	// BeginTime and EndTime carry the +08:00 offset BingX sends them in
 	BeginTime              time.Time `json:"beginTime"`
 	EndTime                time.Time `json:"endTime"`
-	ActivityCenterPCImage  string    `json:"activityCenterPcImg"`
-	ActivityCenterAppImage string    `json:"activityCenterAppImg"`
+	ActivityCentrePCImage  string    `json:"activityCenterPcImg"`
+	ActivityCentreAppImage string    `json:"activityCenterAppImg"`
 }
 
 // ActivityTag is an activity's display tag

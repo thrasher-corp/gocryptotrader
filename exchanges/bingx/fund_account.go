@@ -169,12 +169,12 @@ func (e *Exchange) GetAssetTransferRecordsNew(ctx context.Context, req *AssetTra
 }
 
 // GetFundAccountAssets returns the fund account's balance of each asset, or of ccy when it is set
-func (e *Exchange) GetFundAccountAssets(ctx context.Context, ccy currency.Code) (*AssetBalancesResponse, error) {
+func (e *Exchange) GetFundAccountAssets(ctx context.Context, ccy currency.Code) (*FundAccountAssetsResponse, error) {
 	params := url.Values{}
 	if !ccy.IsEmpty() {
 		params.Set("asset", ccy.Upper().String())
 	}
-	var resp *AssetBalancesResponse
+	var resp *FundAccountAssetsResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/openApi/fund/v1/account/balance", params, fundAccountBalanceRate, &resp)
 }
 

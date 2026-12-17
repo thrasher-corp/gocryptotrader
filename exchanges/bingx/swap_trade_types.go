@@ -1,6 +1,7 @@
 package bingx
 
 import (
+	"fmt"
 	"time"
 
 	"github.com/thrasher-corp/gocryptotrader/currency"
@@ -105,6 +106,27 @@ type SwapNewOrderDataResponse struct {
 	Order *SwapNewOrderResponse `json:"order"`
 }
 
+// UnmarshalJSON decodes the order BingX nests under order, or, for some orders placed with an attached stop loss, sends
+// as the data member itself
+func (r *SwapNewOrderDataResponse) UnmarshalJSON(data []byte) error {
+	type nested SwapNewOrderDataResponse
+	var resp nested
+	if err := json.Unmarshal(data, &resp); err != nil {
+		return fmt.Errorf("error decoding the order: %w", err)
+	}
+	if resp.Order == nil {
+		var flat SwapNewOrderResponse
+		if err := json.Unmarshal(data, &flat); err != nil {
+			return fmt.Errorf("error decoding the order sent as the data member: %w", err)
+		}
+		if flat.OrderID != 0 {
+			resp.Order = &flat
+		}
+	}
+	*r = SwapNewOrderDataResponse(resp)
+	return nil
+}
+
 // SwapNewOrdersDataResponse holds the data member of a Place Multiple Orders reply
 type SwapNewOrdersDataResponse struct {
 	Orders []SwapNewOrderResponse `json:"orders"`
@@ -169,7 +191,7 @@ type SwapOrderResponse struct {
 	WorkingType            WorkingType    `json:"workingType"`
 	StopGuaranteed         StopGuaranteed `json:"stopGuaranteed"`
 	TriggerOrderID         NumericID      `json:"triggerOrderId"`
-	IsTWAP                 bool           `json:"isTwap"`
+	IsTWAP                 bool           `json:"is_twap"`
 	// MainOrderID is the TWAP order the order belongs to
 	MainOrderID          string        `json:"mainOrderId"`
 	ReduceOnly           types.Boolean `json:"reduceOnly"`
@@ -306,23 +328,23 @@ type SwapHistoricalTransactionOrdersRequest struct {
 // SwapHistoricalTransactionOrderResponse holds a filled order from Query Historical Transaction Orders
 type SwapHistoricalTransactionOrderResponse struct {
 	// FilledTimeUTC is the fill time BingX sends as filledTm, in UTC
-	FilledTimeUTC         time.Time     `json:"filledTm"`
-	Symbol                string        `json:"symbol"`
-	Volume                types.Number  `json:"volume"`
-	Price                 types.Number  `json:"price"`
-	Amount                types.Number  `json:"amount"`
-	Commission            types.Number  `json:"commission"`
-	Currency              currency.Code `json:"currency"`
-	OrderID               NumericID     `json:"orderId"`
-	LiquidatedPrice       types.Number  `json:"liquidatedPrice"`       // liquidation orders only
-	LiquidatedMarginRatio types.Number  `json:"liquidatedMarginRatio"` // liquidation orders only
-	FilledTime            time.Time     `json:"filledTime"`
-	WorkingType           WorkingType   `json:"workingType"`
-	Side                  Side          `json:"side"`
-	Type                  OrderType     `json:"type"`
-	PositionSide          PositionSide  `json:"positionSide"`
-	ClientOrderID         string        `json:"clientOrderID"`
-	OnlyOnePosition       bool          `json:"onlyOnePosition"`
+	FilledTimeUTC         time.Time         `json:"filledTm"`
+	Symbol                string            `json:"symbol"`
+	Volume                types.Number      `json:"volume"`
+	Price                 types.Number      `json:"price"`
+	Amount                types.Number      `json:"amount"`
+	Commission            types.Number      `json:"commission"`
+	Currency              currency.Code     `json:"currency"`
+	OrderID               NumericID         `json:"orderId"`
+	LiquidatedPrice       types.Number      `json:"liquidatedPrice"`       // liquidation orders only
+	LiquidatedMarginRatio types.Number      `json:"liquidatedMarginRatio"` // liquidation orders only
+	FilledTime            types.ISO8601Time `json:"filledTime"`
+	WorkingType           WorkingType       `json:"workingType"`
+	Side                  Side              `json:"side"`
+	Type                  OrderType         `json:"type"`
+	PositionSide          PositionSide      `json:"positionSide"`
+	ClientOrderID         string            `json:"clientOrderID"`
+	OnlyOnePosition       bool              `json:"onlyOnePosition"`
 }
 
 // SwapHistoricalTransactionOrdersDataResponse holds the data member of a Query Historical Transaction Orders reply
@@ -463,20 +485,20 @@ type SwapHistoricalTransactionDetailsResponse struct {
 
 // SwapHistoricalTransactionDetailResponse holds a fill from Query Historical Transaction Details
 type SwapHistoricalTransactionDetailResponse struct {
-	Symbol          string        `json:"symbol"`
-	Quantity        types.Number  `json:"qty"`
-	QuoteQuantity   types.Number  `json:"quoteQty"`
-	Role            string        `json:"role"` // taker or maker
-	Commission      types.Number  `json:"commission"`
-	CommissionAsset currency.Code `json:"commissionAsset"`
-	Price           types.Number  `json:"price"`
-	OrderID         NumericID     `json:"orderId"`
-	TradeID         string        `json:"tradeId"`
-	FilledTime      time.Time     `json:"filledTime"`
-	ClientOrderID   string        `json:"clientOrderID"`
-	RealisedPNL     types.Number  `json:"realisedPNL"`
-	Side            Side          `json:"side"`
-	PositionSide    PositionSide  `json:"positionSide"`
+	Symbol          string            `json:"symbol"`
+	Quantity        types.Number      `json:"qty"`
+	QuoteQuantity   types.Number      `json:"quoteQty"`
+	Role            string            `json:"role"` // taker or maker
+	Commission      types.Number      `json:"commission"`
+	CommissionAsset currency.Code     `json:"commissionAsset"`
+	Price           types.Number      `json:"price"`
+	OrderID         NumericID         `json:"orderId"`
+	TradeID         string            `json:"tradeId"`
+	FilledTime      types.ISO8601Time `json:"filledTime"`
+	ClientOrderID   string            `json:"clientOrderID"`
+	RealisedPNL     types.Number      `json:"realisedPNL"`
+	Side            Side              `json:"side"`
+	PositionSide    PositionSide      `json:"positionSide"`
 }
 
 // SwapPositionHistoryRequest holds the filters of Query Position History, which spans at most 90 days

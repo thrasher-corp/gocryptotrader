@@ -129,7 +129,7 @@ type CoinMarginedAccountAssetResponse struct {
 	UnrealisedProfit types.Number  `json:"unrealizedProfit"`
 	AvailableMargin  types.Number  `json:"availableMargin"`
 	UsedMargin       types.Number  `json:"usedMargin"`
-	FreezedMargin    types.Number  `json:"freezedMargin"`
+	FrozenMargin     types.Number  `json:"freezedMargin"`
 	ShortUID         string        `json:"shortUid"`
 }
 
