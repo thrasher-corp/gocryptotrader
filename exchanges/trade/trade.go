@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"sync"
 	"time"
@@ -275,24 +276,19 @@ func getNearestInterval(t time.Time, interval kline.Interval) int64 {
 
 func classifyOHLCV(t time.Time, datas ...Data) (c kline.Candle) {
 	SortByDate(datas)
+	c.Open = datas[0].Price
+	c.High = datas[0].Price
+	c.Low = datas[0].Price
+	c.Close = datas[len(datas)-1].Price
 	for i := range datas {
-		// As in AddTradesToBuffer, only a multi-leg price is really negative; any other negative price marks a sell
-		if datas[i].Price < 0 && !datas[i].AssetType.IsMultiLeg() {
-			datas[i].Price *= -1
-		}
-		if datas[i].Amount < 0 {
-			datas[i].Amount *= -1
-		}
-		if i == 0 || datas[i].Price < c.Low {
+		if datas[i].Price < c.Low {
 			c.Low = datas[i].Price
 		}
-		if i == 0 || datas[i].Price > c.High {
+		if datas[i].Price > c.High {
 			c.High = datas[i].Price
 		}
-		c.Volume += datas[i].Amount
+		c.Volume += math.Abs(datas[i].Amount)
 	}
-	c.Open = datas[0].Price
-	c.Close = datas[len(datas)-1].Price
 	c.Time = t
 	return c
 }
