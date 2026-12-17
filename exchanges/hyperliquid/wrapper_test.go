@@ -371,6 +371,9 @@ func TestSetup(t *testing.T) {
 	require.Error(t, ex.Setup(cfg), "Setup must error when the websocket connection cannot be set up")
 
 	t.Run("websocket connections of every instance share one message budget", func(t *testing.T) {
+		if !mockTests {
+			t.Skip("Other live tests can leave a websocket pinging on the shared limiter")
+		}
 		// Serial, as other tests' messages draw on the same limiter and would shift these sends' timing. Each profile applies
 		// to every instance, as instances on one host must share a budget, whichever host it is
 		for _, profile := range []struct {
@@ -392,10 +395,11 @@ func TestSetup(t *testing.T) {
 				synctest.Test(t, func(t *testing.T) {
 					server, dialer := mockws.NewTestServer(t, mockws.CurryWsMockUpgrader(t, func(testing.TB, []byte, *gws.Conn) error { return nil }))
 					serverURL := "ws" + strings.TrimPrefix(server.URL, "http")
-					// The instances differ in authentication and the connection sending, so a budget split by either is caught
+					// The instances differ in authentication, vault use, the websocket being enabled at setup and the connection
+					// sending, none of which may give them a budget of their own
 					instances := []struct {
-						restAuthentication, websocketAuthentication bool
-						role                                        websocketConnectionRole
+						restAuthentication, websocketAuthentication, vault, websocketEnabled bool
+						role                                                                 websocketConnectionRole
 					}{
 						{role: websocketPublicConnection},
 						{restAuthentication: true, websocketAuthentication: true, role: websocketAccountConnection},
@@ -403,6 +407,8 @@ func TestSetup(t *testing.T) {
 						{websocketAuthentication: true, role: websocketAccountConnection},
 						{websocketAuthentication: true, role: websocketPublicConnection},
 						{restAuthentication: true, role: websocketPublicConnection},
+						{restAuthentication: true, websocketAuthentication: true, vault: true, role: websocketAccountConnection},
+						{websocketEnabled: true, role: websocketPublicConnection},
 					}
 					connections := make([]websocket.Connection, 0, len(instances))
 					for _, tc := range instances {
@@ -411,6 +417,12 @@ func TestSetup(t *testing.T) {
 						instanceConfig.API.AuthenticatedWebsocketSupport = tc.websocketAuthentication
 						if tc.restAuthentication || tc.websocketAuthentication {
 							instanceConfig.API.Credentials.Key = testOtherAddress
+						}
+						if tc.vault {
+							instanceConfig.API.Credentials.Subaccount = testVaultAddress
+						}
+						if tc.websocketEnabled {
+							instanceConfig.Features = &config.FeaturesConfig{Enabled: config.FeaturesEnabledConfig{Websocket: true}}
 						}
 						profile.configure(instanceConfig, serverURL)
 						require.NoError(t, instance.Setup(instanceConfig), "Setup must not error")
@@ -430,14 +442,20 @@ func TestSetup(t *testing.T) {
 					require.NoError(t, connections[0].SendRawMessage(t.Context(), request.Unset, gws.TextMessage, ping), "SendRawMessage must not error")
 					synctest.Sleep(2 * interval)
 					const rounds = 3
+					finished := make([]time.Duration, 0, rounds*len(connections))
 					start := time.Now()
 					for range rounds {
 						for _, conn := range connections {
 							require.NoError(t, conn.SendRawMessage(t.Context(), request.Unset, gws.TextMessage, ping), "SendRawMessage must not error")
+							finished = append(finished, time.Since(start))
 						}
 					}
-					messages := rounds * len(connections)
-					assert.Equalf(t, time.Duration(messages-1)*interval, time.Since(start), "%d messages should take exactly %d intervals at 2000 messages a minute", messages, messages-1)
+					expected := make([]time.Duration, rounds*len(connections))
+					for i := range expected {
+						expected[i] = time.Duration(i) * interval
+					}
+					// Each message is checked, as a budget split with a weight change can admit some messages early and others late
+					assert.Equal(t, expected, finished, "messages should finish one interval apart at 2000 messages a minute")
 				})
 			})
 		}
