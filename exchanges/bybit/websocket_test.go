@@ -14,6 +14,8 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"reflect"
+	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -347,7 +349,6 @@ func TestStreamOrigin(t *testing.T) {
 
 func TestAuxiliaryStreamURL(t *testing.T) {
 	t.Parallel()
-	// The regional hosts' loop calls auxiliaryStreamURL again, so these cases run in order before it
 	for _, tc := range []struct {
 		url string
 		exp string
@@ -364,7 +365,8 @@ func TestAuxiliaryStreamURL(t *testing.T) {
 		{url: "wss://stream.bybit.id/v5/public/spot", exp: mainnetStreamOrigin},
 		{url: "wss://stream.manepa.jp/v5/public/spot", exp: mainnetStreamOrigin},
 		{url: "wss://stream.spark-fintech.com/v5/public/spot", exp: mainnetStreamOrigin},
-		// The regional sites' testnet hosts lack most of the same streams, which Bybit's testnet serves
+		// The regional testnet hosts that resolve answer some or all of the three streams with 504 Gateway Timeout, and
+		// Bybit's testnet serves all three
 		{url: "wss://stream-testnet.spark-fintech.com/v5/public/spot", exp: "wss://stream-testnet.bybit.com"},
 		{url: "wss://stream-testnet.bybit.kz/v5/public/spot", exp: "wss://stream-testnet.bybit.com"},
 		{url: "wss://stream-testnet.bybit.eu/v5/public/spot", exp: "wss://stream-testnet.bybit.com"},
@@ -377,8 +379,10 @@ func TestAuxiliaryStreamURL(t *testing.T) {
 		{url: "/v5/public/spot", err: errNoStreamOrigin},
 	} {
 		t.Run(strconv.Quote(tc.url), func(t *testing.T) {
+			t.Parallel()
 			for _, path := range []string{advancedEarnPath, rfqPublicPath, eventPublicPath} {
 				t.Run(path, func(t *testing.T) {
+					t.Parallel()
 					got, err := auxiliaryStreamURL(tc.url, path)
 					if tc.err != nil {
 						assert.ErrorIsf(t, err, tc.err, "auxiliaryStreamURL should reject %q", tc.url)
@@ -1046,10 +1050,9 @@ func TestSpotOrderbookDepthFlush(t *testing.T) {
 	assert.Equal(t, []string{"orderbook.200.BTCUSDT"}, carried, "the stream should carry the held depth only")
 }
 
-// TestPublicConnectionArgsLimit checks through the websocket manager that spot topics beyond the per-connection args
-// limit are spread over connections holding at most that many, when connecting and when flushing, while the option
-// topics, which are left uncapped so that option subscriptions sharing a topic are never split, stay on one connection
-func TestPublicConnectionArgsLimit(t *testing.T) {
+// TestPublicConnectionsUncapped checks through the websocket manager that the spot and option public connections each
+// take every topic generated for them, when connecting and when flushing, in requests of at most ten topics
+func TestPublicConnectionsUncapped(t *testing.T) {
 	t.Parallel()
 	ex := new(Exchange)
 	require.NoError(t, testexch.Setup(ex), "Setup must not error")
@@ -1074,7 +1077,6 @@ func TestPublicConnectionArgsLimit(t *testing.T) {
 	optionSubs, err := ex.GenerateOptionsDefaultSubscriptions(t.Context())
 	require.NoError(t, err, "GenerateOptionsDefaultSubscriptions must not error")
 	optionTopics := optionSubs.QualifiedChannels()
-	require.Greater(t, len(optionTopics), publicConnectionArgsLimit, "the option topics must exceed the args limit")
 	isOption := func(topic string) bool { return slices.Contains(optionTopics, topic) }
 
 	var (
@@ -1134,7 +1136,7 @@ func TestPublicConnectionArgsLimit(t *testing.T) {
 	t.Cleanup(func() { stopWebsocket(t, ex) })
 	require.NoError(t, ex.Websocket.Connect(context.WithoutCancel(t.Context())), "Connect must not error")
 	spotLoads, optionLoads, requestSize, repeated := loads()
-	assert.Equal(t, []int{50, publicConnectionArgsLimit}, spotLoads, "Connect should spread the spot topics over connections of at most the args limit")
+	assert.Equal(t, []int{150}, spotLoads, "Connect should keep every spot topic on one connection")
 	assert.Equal(t, []int{len(optionTopics)}, optionLoads, "Connect should keep every option topic on one connection")
 	assert.LessOrEqual(t, requestSize, 10, "Connect should send at most the 10 topics a request that Bybit's spot stream accepts")
 	assert.Empty(t, repeated, "Connect should subscribe each topic on one connection only")
@@ -1142,19 +1144,18 @@ func TestPublicConnectionArgsLimit(t *testing.T) {
 	enable(asset.Spot, spot)
 	require.NoError(t, ex.Websocket.FlushChannels(t.Context()), "FlushChannels must not error")
 	spotLoads, optionLoads, requestSize, repeated = loads()
-	assert.Equal(t, []int{30, publicConnectionArgsLimit, publicConnectionArgsLimit}, spotLoads, "FlushChannels should fill the spot connections to the args limit before adding one")
+	assert.Equal(t, []int{len(spot)}, spotLoads, "FlushChannels should keep every spot topic on one connection")
 	assert.Equal(t, []int{len(optionTopics)}, optionLoads, "FlushChannels should keep every option topic on one connection")
 	assert.LessOrEqual(t, requestSize, 10, "FlushChannels should send at most the 10 topics a request that Bybit's spot stream accepts")
 	assert.Empty(t, repeated, "FlushChannels should subscribe each topic on one connection only")
 	assert.Len(t, ex.Websocket.GetSubscriptions(), len(spot)+len(optionTopics), "the websocket should store every spot and option subscription")
 }
 
-func TestSplitRejectedSubscriptions(t *testing.T) { //nolint:tparallel // cases share their subscriptions, so the subtests run in order
+func TestSplitRejectedSubscriptions(t *testing.T) {
 	t.Parallel()
 	a := &subscription.Subscription{QualifiedChannel: "orderbook.50.BTCUSDT"}
 	b := &subscription.Subscription{QualifiedChannel: "orderbook.50.ZZZQUSDT"}
 	c := &subscription.Subscription{QualifiedChannel: "orderbook.50.BTCUSD"}
-	// The cases share the subscriptions a, b and c, so they run in order
 	for _, tc := range []struct {
 		message      string
 		expRejected  subscription.List
@@ -1167,6 +1168,7 @@ func TestSplitRejectedSubscriptions(t *testing.T) { //nolint:tparallel // cases 
 		{message: "args size >10", expRejected: subscription.List{a, b, c}},
 	} {
 		t.Run(tc.message, func(t *testing.T) {
+			t.Parallel()
 			rejected, remaining := splitRejectedSubscriptions(subscription.List{a, b, c}, tc.message)
 			assert.Equalf(t, tc.expRejected, rejected, "splitRejectedSubscriptions should reject the named topics for %q", tc.message)
 			assert.Equalf(t, tc.expRemaining, remaining, "splitRejectedSubscriptions should keep the other topics for %q", tc.message)
@@ -2964,7 +2966,6 @@ func TestTopicBatches(t *testing.T) {
 
 func TestDedicatedConnectionChannel(t *testing.T) {
 	t.Parallel()
-	// The next loop calls dedicatedConnectionChannel again, so these cases run in order before it
 	for _, channel := range []string{
 		ChannelEventOrderbook, ChannelEventPublicTrade, ChannelEventPosition, ChannelEventExecution, ChannelEventOrder,
 		ChannelRFQPublicTrades, ChannelRFQQuotes, ChannelRFQTrades, ChannelRFQInquiries,
@@ -2972,6 +2973,7 @@ func TestDedicatedConnectionChannel(t *testing.T) {
 		AdvancedEarnDoubleWinOffersChannel,
 	} {
 		t.Run(channel, func(t *testing.T) {
+			t.Parallel()
 			assert.Truef(t, dedicatedConnectionChannel(channel), "dedicatedConnectionChannel should report %s as subscribed on a connection of its own", channel)
 		})
 	}
@@ -2983,7 +2985,7 @@ func TestDedicatedConnectionChannel(t *testing.T) {
 	}
 }
 
-func TestGetSubscriptionTemplate(t *testing.T) { //nolint:tparallel // cases share tpl, so the subtests run in order
+func TestGetSubscriptionTemplate(t *testing.T) {
 	t.Parallel()
 	tpl, err := e.GetSubscriptionTemplate(nil)
 	require.NoError(t, err, "GetSubscriptionTemplate must not error")
@@ -2997,7 +2999,6 @@ func TestGetSubscriptionTemplate(t *testing.T) { //nolint:tparallel // cases sha
 			"AssetSeparator": ";",
 		}
 	}
-	// The cases share tpl, which runs again after them, so they run in order
 	for _, tc := range []struct {
 		name string
 		sub  *subscription.Subscription
@@ -3012,6 +3013,7 @@ func TestGetSubscriptionTemplate(t *testing.T) { //nolint:tparallel // cases sha
 		{name: "wallet", sub: &subscription.Subscription{Channel: subscription.MyWalletChannel}, exp: ";"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			var buf bytes.Buffer
 			require.NoErrorf(t, tpl.Execute(&buf, templateContext(tc.sub)), "Execute must not error for %s", tc.sub.Channel)
 			assert.Equalf(t, tc.exp, strings.TrimSpace(buf.String()), "GetSubscriptionTemplate should expand %s into one topic per pair", tc.sub.Channel)
@@ -3072,9 +3074,8 @@ func TestIsSymbolChannel(t *testing.T) {
 	}
 }
 
-func TestSymbol(t *testing.T) { //nolint:tparallel // cases share e, so the subtests run in order
+func TestSymbol(t *testing.T) {
 	t.Parallel()
-	// The cases share e, so they run in order
 	for _, tc := range []struct {
 		pair  currency.Pair
 		asset asset.Item
@@ -3088,6 +3089,7 @@ func TestSymbol(t *testing.T) { //nolint:tparallel // cases share e, so the subt
 		{pair: currency.NewPair(currency.BTC, currency.NewCode("24SEP27-170000-P-USDT")), asset: asset.Options, exp: "BTC-24SEP27-170000-P-USDT"},
 	} {
 		t.Run(tc.exp, func(t *testing.T) {
+			t.Parallel()
 			symbol, err := e.symbol(tc.pair, tc.asset)
 			require.NoErrorf(t, err, "symbol must not error for %s", tc.asset)
 			assert.Equalf(t, tc.exp, symbol, "symbol should name %s as Bybit does", tc.asset)
@@ -3346,12 +3348,11 @@ func relayedFrames(ex *Exchange) []any {
 }
 
 // TestTopicConnectionSetups covers the connections whose subscriptions name a Bybit topic rather than an asset
-func TestTopicConnectionSetups(t *testing.T) { //nolint:tparallel // Subtests share ex, so they run one at a time
+func TestTopicConnectionSetups(t *testing.T) {
 	t.Parallel()
 	ex := testInstance(t)
 	cfg := &config.Exchange{WebsocketResponseCheckTimeout: time.Second, WebsocketResponseMaxLimit: 2 * time.Second}
 	eventURL, rfqURL := testnetStreamOrigin+eventPublicPath, testnetStreamOrigin+rfqPublicPath
-	// Cases generate subscriptions from the one ex, so they run one at a time
 	for name, tc := range map[string]struct {
 		setup     *websocket.ConnectionSetup
 		streamURL string
@@ -3360,6 +3361,7 @@ func TestTopicConnectionSetups(t *testing.T) { //nolint:tparallel // Subtests sh
 		"RFQPublicConnectionSetup":   {setup: ex.RFQPublicConnectionSetup(cfg, rfqURL), streamURL: rfqURL},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			setup := tc.setup
 			assert.Equalf(t, tc.streamURL, setup.URL, "%s should connect to the URL given", name)
 			assert.Equalf(t, time.Second, setup.ResponseCheckTimeout, "%s should use the configured response check timeout", name)
@@ -3380,6 +3382,9 @@ func TestTopicKey(t *testing.T) {
 	a := topicSubscription(&subscription.Subscription{Channel: ChannelEventPublicTrade}, "publicTrade."+eventTestTargetSymbol)
 	b := topicSubscription(&subscription.Subscription{Channel: ChannelEventPublicTrade}, "publicTrade."+eventTestRangeSymbol)
 	c := topicSubscription(&subscription.Subscription{Channel: ChannelEventPublicTrade}, "publicTrade."+eventTestTargetSymbol)
+	for _, s := range []*subscription.Subscription{a, b, c} {
+		require.NotNil(t, s, "topicSubscription must return a subscription")
+	}
 	key, ok := a.Key.(topicKey)
 	require.True(t, ok, "topicSubscription must key the subscription by its topic")
 	sameTopic, ok := c.Key.(topicKey)
@@ -3398,6 +3403,81 @@ func TestTopicKey(t *testing.T) {
 	require.NoError(t, store.Add(a), "Add must not error")
 	require.NoError(t, store.Add(b), "Add must store a second topic of the same channel")
 	assert.ErrorIs(t, store.Add(c), subscription.ErrDuplicate, "Add should reject a second subscription to the same topic")
+
+	t.Run("same topic on another channel", func(t *testing.T) {
+		t.Parallel()
+		trade := topicSubscription(&subscription.Subscription{Channel: ChannelEventPublicTrade}, "publicTrade."+eventTestTargetSymbol)
+		book := topicSubscription(&subscription.Subscription{Channel: ChannelEventOrderbook}, "publicTrade."+eventTestTargetSymbol)
+		require.NotNil(t, trade, "topicSubscription must return a subscription")
+		require.NotNil(t, book, "topicSubscription must return a subscription")
+		tradeKey, ok := trade.Key.(topicKey)
+		require.True(t, ok, "topicSubscription must key the subscription by its topic")
+		bookKey, ok := book.Key.(topicKey)
+		require.True(t, ok, "topicSubscription must key the subscription by its topic")
+		assert.False(t, tradeKey.Match(bookKey), "Match should not match a subscription to the same topic on another channel")
+		store := subscription.NewStore()
+		require.NoError(t, store.Add(trade), "Add must not error")
+		assert.NoError(t, store.Add(book), "Add should store a subscription to the same topic on another channel")
+	})
+}
+
+func TestTopicSubscription(t *testing.T) {
+	t.Parallel()
+	configured := func(levels int) *subscription.Subscription {
+		return &subscription.Subscription{
+			Enabled:       true,
+			Channel:       ChannelEventOrderbook,
+			Pairs:         currency.Pairs{currency.NewBTCUSDT()},
+			Asset:         asset.Spot,
+			Params:        map[string]any{"symbol": eventTestTargetSymbol, "label": "weekly"},
+			Interval:      kline.OneHour,
+			Levels:        levels,
+			Authenticated: true,
+		}
+	}
+	subscribed := func(t *testing.T) *subscription.Subscription {
+		t.Helper()
+		s := &subscription.Subscription{
+			Enabled:          true,
+			Channel:          ChannelEventOrderbook,
+			Pairs:            currency.Pairs{currency.NewBTCUSDT()},
+			Params:           map[string]any{"symbol": eventTestTargetSymbol},
+			Levels:           50,
+			QualifiedChannel: "orderbook.25." + eventTestRangeSymbol,
+		}
+		s.SetKey(topicKey{s})
+		require.NoError(t, s.SetState(subscription.SubscribedState), "SetState must not error")
+		return s
+	}
+	topic := "orderbook.25." + eventTestTargetSymbol
+	for _, tc := range []struct {
+		name   string
+		source func(*testing.T) *subscription.Subscription
+	}{
+		{name: "order book with explicit levels", source: func(*testing.T) *subscription.Subscription { return configured(25) }},
+		{name: "order book with default levels", source: func(*testing.T) *subscription.Subscription { return configured(0) }},
+		{name: "subscribed order book keyed by itself and an earlier topic", source: subscribed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			source := tc.source(t)
+			s := topicSubscription(source, topic)
+			require.NotNil(t, s, "topicSubscription must return a subscription")
+			require.NotSame(t, source, s, "topicSubscription must return a copy")
+			require.Equal(t, tc.source(t), source, "topicSubscription must leave the subscription it copies as it was")
+			key, ok := s.Key.(topicKey)
+			require.True(t, ok, "topicSubscription must key the copy by its topic")
+			assert.Same(t, s, key.Subscription, "topicSubscription should key the copy by the copy itself")
+			want := tc.source(t)
+			want.Key = s.Key
+			want.QualifiedChannel = topic
+			assert.Equal(t, want, s, "topicSubscription should copy every field and qualify the copy by its topic")
+
+			source.Params["symbol"] = eventTestRangeSymbol
+			source.Pairs[0] = currency.NewBTCUSD()
+			assert.Equal(t, want, s, "topicSubscription should give the copy params and pairs of its own")
+		})
+	}
 }
 
 func TestSubscriptionSymbol(t *testing.T) {
@@ -3423,7 +3503,7 @@ func TestSubscriptionSymbol(t *testing.T) {
 	}
 }
 
-func TestDisableUnusableSubscriptions(t *testing.T) { //nolint:tparallel // Subtests share the symbol params, so they run in order
+func TestDisableUnusableSubscriptions(t *testing.T) {
 	t.Parallel()
 	ex := testInstance(t)
 	symbol := map[string]any{"symbol": eventTestTargetSymbol}
@@ -3456,9 +3536,10 @@ func TestDisableUnusableSubscriptions(t *testing.T) { //nolint:tparallel // Subt
 	assert.Equal(t, usable[:1], ex.Features.Subscriptions, "disableUnusableSubscriptions should not take the subscriptions from the configuration again when it disables none")
 
 	// An authenticated subscription is disabled whether or not the websocket can authenticate, and alone is reason to
-	// take the enabled subscriptions from the configuration again. Cases share the symbol params, so they run in order
+	// take the enabled subscriptions from the configuration again
 	for _, wsAuth := range []bool{false, true} {
 		t.Run(fmt.Sprintf("websocket authentication %t", wsAuth), func(t *testing.T) {
+			t.Parallel()
 			authEx := testInstance(t)
 			authEx.API.AuthenticatedWebsocketSupport = wsAuth
 			public := &subscription.Subscription{Enabled: true, Channel: subscription.TickerChannel, Asset: asset.Spot}
@@ -3474,9 +3555,9 @@ func TestDisableUnusableSubscriptions(t *testing.T) { //nolint:tparallel // Subt
 
 func TestNeedsSymbol(t *testing.T) {
 	t.Parallel()
-	// The loop below calls needsSymbol again, so these cases run first, in order
 	for _, channel := range []string{ChannelEventOrderbook, ChannelEventPublicTrade} {
 		t.Run(channel, func(t *testing.T) {
+			t.Parallel()
 			assert.Truef(t, needsSymbol(channel), "needsSymbol should report that %s needs a symbol", channel)
 		})
 	}
@@ -3504,7 +3585,7 @@ func TestManageCommandSubscriptions(t *testing.T) {
 	require.ErrorIs(t, err, errTopicsRejected, "manageCommandSubscriptions must report the topics Bybit failed")
 	assert.ErrorContains(t, err, "subscribe publicTrade.FAILUSDT-6NOV26-2200-BELOW", "manageCommandSubscriptions should name the failed topic")
 	require.Len(t, conn.sent, 2, "manageCommandSubscriptions must send ten topics a request")
-	assert.Equal(t, subs[:10].QualifiedChannels(), conn.sent[0].Arguments, "manageCommandSubscriptions should send the first ten topics together")
+	assert.ElementsMatch(t, subs[:10].QualifiedChannels(), conn.sent[0].Arguments, "manageCommandSubscriptions should send the first ten topics together")
 	assert.Equal(t, []string{"publicTrade.AVAXUSDT-6NOV26-2200-BELOW"}, conn.sent[1].Arguments, "manageCommandSubscriptions should send the rest in another request")
 	for i, s := range subs {
 		if i == 2 {
@@ -3564,6 +3645,203 @@ func TestManageCommandSubscriptions(t *testing.T) {
 	require.Len(t, once.sent, 1, "manageCommandSubscriptions must send one request")
 	assert.Equal(t, []string{"orderbook.25." + eventTestTargetSymbol}, once.sent[0].Arguments, "manageCommandSubscriptions should name a repeated topic once")
 	assert.NotNil(t, ex.Websocket.GetSubscription(repeated[0]), "manageCommandSubscriptions should store a topic its batch names twice")
+
+	eventTrades := func(t *testing.T, symbols []string) subscription.List {
+		t.Helper()
+		subs := make(subscription.List, len(symbols))
+		for i, symbol := range symbols {
+			subs[i] = topicSubscription(&subscription.Subscription{Enabled: true, Channel: ChannelEventPublicTrade, Params: map[string]any{"symbol": symbol}}, "publicTrade."+symbol)
+			require.NotNilf(t, subs[i], "topicSubscription must return a subscription for %s", symbol)
+		}
+		return subs
+	}
+	for _, failure := range []struct {
+		name  string
+		reply func(*testing.T) func(*SubscriptionRequest) []byte
+		// routed replies reach the request through the connection's handler, as Bybit's do; a reply that does not
+		// decode cannot be routed, so the fixture returns it as is
+		routed bool
+	}{
+		{name: "unsuccessful reply", routed: true, reply: func(t *testing.T) func(*SubscriptionRequest) []byte {
+			t.Helper()
+			return func(req *SubscriptionRequest) []byte {
+				b, err := json.Marshal(&CommandResponse{ConnectionID: "dat42tru7geqm1secqg0-1k55h", Type: "COMMAND_RESP", Data: CommandResponseTopics{FailTopics: []string{}, SuccessTopics: req.Arguments}})
+				require.NoError(t, err, "Marshal must not error")
+				return b
+			}
+		}},
+		{name: "reply that does not decode", reply: func(*testing.T) func(*SubscriptionRequest) []byte {
+			return func(*SubscriptionRequest) []byte { return []byte(`{"success":`) }
+		}},
+	} {
+		t.Run(failure.name, func(t *testing.T) {
+			t.Parallel()
+			for _, lifecycle := range subscriptionLifecycles {
+				t.Run(lifecycle.name, func(t *testing.T) {
+					t.Parallel()
+					for _, size := range []struct {
+						name    string
+						symbols []string
+					}{
+						{name: "one topic", symbols: []string{eventTestTargetSymbol}},
+						{name: "two topics", symbols: []string{eventTestRangeSymbol, eventTestTargetSymbol}},
+					} {
+						t.Run(size.name, func(t *testing.T) {
+							t.Parallel()
+							ex := testInstance(t)
+							subs := eventTrades(t, size.symbols)
+							conn := &topicFixtureConnection{match: websocket.NewMatch(), reply: failure.reply(t)}
+							if failure.routed {
+								conn.handler = ex.wsHandleEventPublicData
+							}
+							lifecycle.prepare(t, ex, conn, subs)
+							before := recordBatch(subs)
+							err := ex.manageCommandSubscriptions(t.Context(), conn, lifecycle.operation, subs)
+							assertBatchFailed(t, ex, err, lifecycle, subs, before)
+							if failure.routed {
+								assert.ErrorIs(t, err, errTopicsRejected, "manageCommandSubscriptions should report the topics of an unsuccessful reply as rejected")
+							} else {
+								assertDecodeErrorKept(t, err, json.Unmarshal([]byte(`{"success":`), new(*CommandResponse)))
+							}
+						})
+					}
+				})
+			}
+		})
+	}
+
+	t.Run("reply that does not decode before a valid one", func(t *testing.T) {
+		t.Parallel()
+		ex := testInstance(t)
+		subs := eventTrades(t, []string{
+			"BTCUSDT-6NOV26-2200-BELOW", "ETHUSDT-6NOV26-2200-BELOW", "SOLUSDT-6NOV26-2200-BELOW", "XRPUSDT-6NOV26-2200-BELOW",
+			"DOGEUSDT-6NOV26-2200-BELOW", "ADAUSDT-6NOV26-2200-BELOW", "LTCUSDT-6NOV26-2200-BELOW", "DOTUSDT-6NOV26-2200-BELOW",
+			"LINKUSDT-6NOV26-2200-BELOW", "TRXUSDT-6NOV26-2200-BELOW", "AVAXUSDT-6NOV26-2200-BELOW",
+		})
+		var replies int
+		conn := &topicFixtureConnection{match: websocket.NewMatch(), reply: func(req *SubscriptionRequest) []byte {
+			replies++
+			if replies == 1 {
+				return []byte(`{"success":`)
+			}
+			b, err := json.Marshal(&CommandResponse{Success: true, ConnectionID: "dat42tru7geqm1secqg0-1k55h", Type: "COMMAND_RESP", Data: CommandResponseTopics{FailTopics: []string{}, SuccessTopics: req.Arguments}})
+			require.NoError(t, err, "Marshal must not error")
+			return b
+		}}
+		before := recordBatch(subs)
+		err := ex.manageCommandSubscriptions(t.Context(), conn, "subscribe", subs)
+		assert.Equal(t, before.topics[10:], ex.Websocket.GetSubscriptions().QualifiedChannels(), "manageCommandSubscriptions should store only the topic of the request after one whose reply does not decode")
+		assert.Equal(t, subscription.SubscribedState, subs[10].State(), "manageCommandSubscriptions should mark that topic subscribed")
+		assertBatchFailed(t, ex, err, subscriptionLifecycle{operation: "subscribe"}, subs[:10], batchState{topics: before.topics[:10], states: before.states[:10]})
+		assert.NotRegexp(t, wholeName(before.topics[10]), err.Error(), "manageCommandSubscriptions should not name the stored topic as failed")
+		assertDecodeErrorKept(t, err, json.Unmarshal([]byte(`{"success":`), new(*CommandResponse)))
+		require.Len(t, conn.sent, 2, "manageCommandSubscriptions must send the request after one whose reply does not decode")
+		assert.Equal(t, "subscribe", conn.sent[1].Operation, "manageCommandSubscriptions should send the operation in that request")
+		assert.Equal(t, before.topics[10:], conn.sent[1].Arguments, "manageCommandSubscriptions should send that batch's topic")
+	})
+}
+
+// subscriptionLifecycle is a state a request can find a batch of subscriptions in: prepare puts the batch in it, and
+// stored says whether that leaves the batch stored
+type subscriptionLifecycle struct {
+	name      string
+	operation string
+	stored    bool
+	prepare   func(*testing.T, *Exchange, websocket.Connection, subscription.List)
+}
+
+// subscriptionLifecycles are the states a batch of subscriptions can be in when a request for it fails: never
+// subscribed, subscribed and then unsubscribed, subscribed, or being resubscribed, which unsubscribes them first
+var subscriptionLifecycles = []subscriptionLifecycle{
+	{name: "subscribe", operation: "subscribe", prepare: func(*testing.T, *Exchange, websocket.Connection, subscription.List) {}},
+	{name: "subscribe again after unsubscribing", operation: "subscribe", prepare: func(t *testing.T, ex *Exchange, conn websocket.Connection, subs subscription.List) {
+		t.Helper()
+		require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, subs...), "AddSuccessfulSubscriptions must not error")
+		require.NoError(t, ex.Websocket.RemoveSubscriptions(conn, subs...), "RemoveSubscriptions must not error")
+	}},
+	{name: "unsubscribe", operation: "unsubscribe", stored: true, prepare: func(t *testing.T, ex *Exchange, conn websocket.Connection, subs subscription.List) {
+		t.Helper()
+		require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, subs...), "AddSuccessfulSubscriptions must not error")
+	}},
+	{name: "unsubscribe while resubscribing", operation: "unsubscribe", stored: true, prepare: func(t *testing.T, ex *Exchange, conn websocket.Connection, subs subscription.List) {
+		t.Helper()
+		require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, subs...), "AddSuccessfulSubscriptions must not error")
+		require.NoError(t, subs.SetStates(subscription.ResubscribingState), "SetStates must not error")
+	}},
+}
+
+// batchState holds the topic and state of each subscription of a batch
+type batchState struct {
+	topics []string
+	states []subscription.State
+}
+
+// recordBatch returns the topic and state of each subscription before a request, so that checks after a failed
+// request do not take them from subscriptions it may have changed
+func recordBatch(subs subscription.List) batchState {
+	b := batchState{topics: make([]string, len(subs)), states: make([]subscription.State, len(subs))}
+	for i, s := range subs {
+		b.topics[i], b.states[i] = s.QualifiedChannel, s.State()
+	}
+	return b
+}
+
+// assertBatchFailed checks that a failed request left the batch's subscriptions with the topics and states they had,
+// stored as they were, and that err names the operation and every topic of the batch in full
+func assertBatchFailed(t *testing.T, ex *Exchange, err error, lifecycle subscriptionLifecycle, subs subscription.List, before batchState) {
+	t.Helper()
+	for i, s := range subs {
+		assert.Equalf(t, before.topics[i], s.QualifiedChannel, "topic %s should keep its topic", before.topics[i])
+		assert.Equalf(t, before.states[i], s.State(), "topic %s should keep its state", before.topics[i])
+		stored := ex.Websocket.GetSubscription(topicSubscription(&subscription.Subscription{Channel: s.Channel}, before.topics[i]))
+		if lifecycle.stored {
+			assert.Samef(t, s, stored, "topic %s should stay stored", before.topics[i])
+		} else {
+			assert.Nilf(t, stored, "topic %s should not be stored", before.topics[i])
+		}
+	}
+	require.Error(t, err, "the request must error")
+	assert.Regexpf(t, wholeName(lifecycle.operation), err.Error(), "the error should name the operation %s", lifecycle.operation)
+	for _, topic := range before.topics {
+		assert.Regexpf(t, wholeName(topic), err.Error(), "the error should name topic %s", topic)
+	}
+}
+
+// wholeName matches name where no letter, digit, underscore, dot or dash adjoins it, so that subscribe is not found
+// in unsubscribe, nor a topic in a longer one it begins
+func wholeName(name string) *regexp.Regexp {
+	return regexp.MustCompile(`(?:^|[^\w.-])` + regexp.QuoteMeta(name) + `(?:$|[^\w.-])`)
+}
+
+// assertDecodeErrorKept checks that err holds decodeErr, matched by type and text, as each JSON backend returns its
+// own type for a reply that does not decode
+func assertDecodeErrorKept(t *testing.T, err, decodeErr error) {
+	t.Helper()
+	require.Error(t, decodeErr, "Unmarshal must error for a reply that does not decode")
+	assert.Truef(t, holdsError(err, decodeErr), "the error should hold the decode error %q", decodeErr)
+}
+
+// holdsError reports whether err or an error it wraps has the type and text of want, looking past a wrapped error of
+// that type with other text, which would stop errors.As, and past a nil pointer, whose Error method may panic
+func holdsError(err, want error) bool {
+	pending := []error{err}
+	for steps := 0; len(pending) != 0 && steps < 100; steps++ {
+		e := pending[len(pending)-1]
+		pending = pending[:len(pending)-1]
+		if v := reflect.ValueOf(e); !v.IsValid() || v.Kind() == reflect.Pointer && v.IsNil() {
+			continue
+		}
+		if reflect.TypeOf(e) == reflect.TypeOf(want) && e.Error() == want.Error() {
+			return true
+		}
+		switch e := e.(type) {
+		case interface{ Unwrap() error }:
+			pending = append(pending, e.Unwrap())
+		case interface{ Unwrap() []error }:
+			pending = append(pending, e.Unwrap()...)
+		}
+	}
+	return false
 }
 
 func TestApplyTopicResults(t *testing.T) {
@@ -3591,9 +3869,45 @@ func TestApplyTopicResults(t *testing.T) {
 
 	err = ex.applyTopicResults(conn, "subscribe", subscription.List{sol}, nil)
 	require.ErrorIs(t, err, subscription.ErrDuplicate, "applyTopicResults must return a store error")
+
+	t.Run("one of two topics failed", func(t *testing.T) {
+		t.Parallel()
+		const dogeTopic, xrpTopic = "publicTrade.DOGEUSDT-15MIN-DOWN", "publicTrade.XRPUSDT-15MIN-DOWN"
+		for _, tc := range []struct {
+			operation     string
+			storedBefore  bool
+			storedAfter   []string
+			acceptedState subscription.State
+			failedState   subscription.State
+		}{
+			{operation: "subscribe", storedAfter: []string{dogeTopic}, acceptedState: subscription.SubscribedState, failedState: subscription.InactiveState},
+			{operation: "unsubscribe", storedBefore: true, storedAfter: []string{xrpTopic}, acceptedState: subscription.UnsubscribedState, failedState: subscription.SubscribedState},
+		} {
+			t.Run(tc.operation, func(t *testing.T) {
+				t.Parallel()
+				ex := testInstance(t)
+				conn := &FixtureConnection{}
+				doge := topicSubscription(&subscription.Subscription{Enabled: true, Channel: ChannelEventPublicTrade}, dogeTopic)
+				xrp := topicSubscription(&subscription.Subscription{Enabled: true, Channel: ChannelEventPublicTrade}, xrpTopic)
+				require.NotNil(t, doge, "topicSubscription must return a subscription")
+				require.NotNil(t, xrp, "topicSubscription must return a subscription")
+				if tc.storedBefore {
+					require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, doge, xrp), "AddSuccessfulSubscriptions must not error")
+				}
+				err := ex.applyTopicResults(conn, tc.operation, subscription.List{doge, xrp}, []string{xrpTopic})
+				assert.Equal(t, tc.storedAfter, ex.Websocket.GetSubscriptions().QualifiedChannels(), "applyTopicResults should leave only the expected topic stored")
+				assert.Equal(t, tc.acceptedState, doge.State(), "applyTopicResults should update the state of the topic that did not fail")
+				assert.Equal(t, tc.failedState, xrp.State(), "applyTopicResults should leave the failed topic's state as it was")
+				require.ErrorIs(t, err, errTopicsRejected, "applyTopicResults must report the failed topic")
+				assert.Regexpf(t, wholeName(tc.operation), err.Error(), "applyTopicResults should name the operation %s", tc.operation)
+				assert.Regexp(t, wholeName(xrpTopic), err.Error(), "applyTopicResults should name the failed topic")
+				assert.NotRegexp(t, wholeName(dogeTopic), err.Error(), "applyTopicResults should not name the topic that did not fail")
+			})
+		}
+	})
 }
 
-func TestHandleCommandFrame(t *testing.T) { //nolint:tparallel // Subtests share conn, so they run in order
+func TestHandleCommandFrame(t *testing.T) {
 	t.Parallel()
 	conn := &FixtureConnection{match: websocket.NewMatch()}
 	replies, err := conn.match.Set(commandSignature([]string{"orderbook.25.BTCUSDT-15MIN-DOWN", "orderbook.25.FAILUSDT-15MIN-DOWN", "publicTrade.BTCUSDT-15MIN-DOWN"}), 1)
@@ -3604,7 +3918,6 @@ func TestHandleCommandFrame(t *testing.T) { //nolint:tparallel // Subtests share
 	require.Len(t, replies, 1, "handleCommandFrame must deliver the reply")
 	assert.Equal(t, reply, <-replies, "handleCommandFrame should deliver the reply unchanged, whatever the order of its topics")
 
-	// Cases share conn, which the call after the loop uses too, so they run in order
 	for _, tc := range []struct {
 		name  string
 		frame string
@@ -3612,10 +3925,12 @@ func TestHandleCommandFrame(t *testing.T) { //nolint:tparallel // Subtests share
 	}{
 		{name: "a pong", frame: `{"args":["1791534256294"],"op":"pong"}`},
 		{name: "a reply no request awaits", frame: `{"success":true,"conn_id":"dat42tru7geqm1secqg0-1k55h","data":{"failTopics":[],"successTopics":["publicTrade.ETHUSDT-15MIN-DOWN"]},"type":"COMMAND_RESP"}`, err: websocket.ErrSignatureNotMatched},
+		{name: "a reply naming no topics", frame: `{"success":true,"conn_id":"dcbq13l29sobmnkb91n0-114x8","data":{"failTopics":[],"successTopics":[]},"type":"COMMAND_RESP"}`, err: websocket.ErrSignatureNotMatched},
 		{name: "a frame that is not a command reply", frame: `{"success":true,"ret_msg":"","op":"auth","conn_id":"dat42tru7geqm1secqg0-1k55h"}`, err: errUnhandledStreamData},
 		{name: "a null frame", frame: `null`, err: errUnhandledStreamData},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			assert.ErrorIsf(t, handleCommandFrame(conn, []byte(tc.frame)), tc.err, "handleCommandFrame should handle %s", tc.name)
 		})
 	}

@@ -61,6 +61,78 @@ func TestGenerateEventPublicSubscriptions(t *testing.T) {
 	assert.NoError(t, err, "generateEventPublicSubscriptions should not error when generating again")
 	assert.Equal(t, []string{"publicTrade." + eventTestTargetSymbol}, subs.QualifiedChannels(), "generateEventPublicSubscriptions should generate the same subscriptions again")
 
+	for _, unusable := range []struct {
+		name   string
+		params map[string]any
+	}{
+		{name: "no params"},
+		{name: "empty params", params: map[string]any{}},
+		{name: "params without a symbol", params: map[string]any{"label": "weekly"}},
+		{name: "a null symbol", params: map[string]any{"symbol": nil}},
+		{name: "an empty symbol", params: map[string]any{"symbol": ""}},
+		{name: "an integer symbol", params: map[string]any{"symbol": 5001801}},
+		{name: "a symbol ID", params: map[string]any{"symbol": uint64(5001801)}},
+		{name: "a decoded number symbol", params: map[string]any{"symbol": 5001801.0}},
+	} {
+		for _, channel := range []string{ChannelEventOrderbook, ChannelEventPublicTrade} {
+			t.Run(channel+" with "+unusable.name+" before usable subscriptions", func(t *testing.T) {
+				t.Parallel()
+				ex := testInstance(t)
+				ex.Features.Subscriptions = subscription.List{
+					{Enabled: true, Channel: channel, Params: unusable.params},
+					{Enabled: true, Channel: ChannelEventOrderbook, Params: map[string]any{"symbol": eventTestTargetSymbol}},
+					{Enabled: true, Channel: channel, Params: unusable.params, Levels: 25},
+					{Enabled: true, Channel: ChannelEventPublicTrade, Params: map[string]any{"symbol": eventTestTargetSymbol}},
+				}
+				subs, err := ex.generateEventPublicSubscriptions(t.Context())
+				assert.NoError(t, err, "generateEventPublicSubscriptions should not error for subscriptions without a usable symbol")
+				assert.Equal(t, []string{"orderbook.25." + eventTestTargetSymbol, "publicTrade." + eventTestTargetSymbol}, subs.QualifiedChannels(), "generateEventPublicSubscriptions should generate each usable subscription listed after an unusable one")
+			})
+		}
+	}
+
+	for _, tc := range []struct {
+		name string
+		subs subscription.List
+		exp  []string
+	}{
+		{
+			name: "a book without a symbol at default levels after a usable book",
+			subs: subscription.List{
+				{Enabled: true, Channel: ChannelEventOrderbook, Params: map[string]any{"symbol": eventTestTargetSymbol}},
+				{Enabled: true, Channel: ChannelEventOrderbook},
+				{Enabled: true, Channel: ChannelEventPublicTrade, Params: map[string]any{"symbol": eventTestTargetSymbol}},
+			},
+			exp: []string{"orderbook.25." + eventTestTargetSymbol, "publicTrade." + eventTestTargetSymbol},
+		},
+		{
+			name: "two subscriptions without a symbol before a usable one",
+			subs: subscription.List{
+				{Enabled: true, Channel: ChannelEventOrderbook},
+				{Enabled: true, Channel: ChannelEventPublicTrade},
+				{Enabled: true, Channel: ChannelEventPublicTrade, Params: map[string]any{"symbol": eventTestTargetSymbol}},
+			},
+			exp: []string{"publicTrade." + eventTestTargetSymbol},
+		},
+		{
+			name: "a book without a symbol at 50 levels before a usable subscription",
+			subs: subscription.List{
+				{Enabled: true, Channel: ChannelEventOrderbook, Levels: 50},
+				{Enabled: true, Channel: ChannelEventPublicTrade, Params: map[string]any{"symbol": eventTestTargetSymbol}},
+			},
+			exp: []string{"publicTrade." + eventTestTargetSymbol},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := testInstance(t)
+			ex.Features.Subscriptions = tc.subs
+			subs, err := ex.generateEventPublicSubscriptions(t.Context())
+			assert.NoError(t, err, "generateEventPublicSubscriptions should not error for subscriptions without a usable symbol")
+			assert.Equal(t, tc.exp, subs.QualifiedChannels(), "generateEventPublicSubscriptions should generate each usable subscription")
+		})
+	}
+
 	t.Run("generating while the configuration is marshalled", func(t *testing.T) {
 		t.Parallel()
 		ex := testInstance(t)
@@ -230,6 +302,7 @@ func TestEventPublicSubscribe(t *testing.T) {
 	}
 
 	require.NoError(t, ex.eventPublicUnsubscribe(t.Context(), conn, subs), "eventPublicUnsubscribe must not error")
+	require.Len(t, conn.sent, 2, "eventPublicUnsubscribe must send one request after the subscribe request")
 	assert.Equal(t, "unsubscribe", conn.sent[1].Operation, "eventPublicUnsubscribe should send an unsubscribe request")
 	for _, s := range subs {
 		assert.Nilf(t, ex.Websocket.GetSubscription(s), "eventPublicUnsubscribe should remove subscription %s", s.QualifiedChannel)
@@ -286,6 +359,24 @@ func TestEventPublicSubscribe(t *testing.T) {
 
 		unrouted := &topicFixtureConnection{match: websocket.NewMatch(), reply: func(*SubscriptionRequest) []byte { return []byte(`{"success":`) }}
 		assert.Error(t, ex.eventPublicSubscribe(t.Context(), unrouted, subs[:1]), "eventPublicSubscribe should return a malformed reply's error")
+	})
+
+	t.Run("one subscription", func(t *testing.T) {
+		t.Parallel()
+		ex := testInstance(t)
+		ex.Features.Subscriptions = subscription.List{{Enabled: true, Channel: ChannelEventPublicTrade, Params: map[string]any{"symbol": eventTestTargetSymbol}}}
+		subs, err := ex.generateEventPublicSubscriptions(t.Context())
+		require.NoError(t, err, "generateEventPublicSubscriptions must not error")
+		require.Len(t, subs, 1, "generateEventPublicSubscriptions must generate the configured subscription")
+		conn := &topicFixtureConnection{match: websocket.NewMatch(), reply: commandReply(t), handler: ex.wsHandleEventPublicData}
+
+		require.NoError(t, ex.eventPublicSubscribe(t.Context(), conn, subs), "eventPublicSubscribe must not error")
+		require.NotNil(t, ex.Websocket.GetSubscription(subs[0]), "eventPublicSubscribe must store the subscription")
+		require.NoError(t, ex.eventPublicUnsubscribe(t.Context(), conn, subs), "eventPublicUnsubscribe must not error")
+		require.Len(t, conn.sent, 2, "eventPublicUnsubscribe must send one request after the subscribe request")
+		assert.Equal(t, "unsubscribe", conn.sent[1].Operation, "eventPublicUnsubscribe should send an unsubscribe request")
+		assert.Equal(t, []string{"publicTrade." + eventTestTargetSymbol}, conn.sent[1].Arguments, "eventPublicUnsubscribe should name the subscription's topic")
+		assert.Nil(t, ex.Websocket.GetSubscription(subs[0]), "eventPublicUnsubscribe should remove the subscription")
 	})
 }
 

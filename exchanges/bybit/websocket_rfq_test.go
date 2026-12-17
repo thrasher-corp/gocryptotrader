@@ -67,6 +67,7 @@ func TestRFQPublicSubscribe(t *testing.T) {
 	assert.Equal(t, subscription.SubscribedState, stored.State(), "the subscription should be subscribed")
 
 	require.NoError(t, ex.rfqPublicUnsubscribe(t.Context(), conn, subs), "rfqPublicUnsubscribe must not error")
+	require.Len(t, conn.sent, 2, "rfqPublicUnsubscribe must send one request after the subscribe request")
 	assert.Equal(t, "unsubscribe", conn.sent[1].Operation, "rfqPublicUnsubscribe should send an unsubscribe request")
 	assert.Nil(t, ex.Websocket.GetSubscription(subs[0]), "rfqPublicUnsubscribe should remove the subscription")
 
@@ -125,6 +126,7 @@ func TestManageRFQSubscriptions(t *testing.T) {
 
 	conn.sent = nil
 	require.NoError(t, ex.manageRFQSubscriptions(t.Context(), conn, "unsubscribe", subscription.List{trades}), "manageRFQSubscriptions must not error when unsubscribing")
+	require.Len(t, conn.sent, 1, "manageRFQSubscriptions must send one unsubscribe request")
 	assert.Equal(t, "unsubscribe", conn.sent[0].Operation, "manageRFQSubscriptions should send the operation")
 	assert.Nil(t, ex.Websocket.GetSubscription(trades), "manageRFQSubscriptions should remove an unsubscribed topic")
 
@@ -142,6 +144,74 @@ func TestManageRFQSubscriptions(t *testing.T) {
 	unrouted := &topicFixtureConnection{match: websocket.NewMatch(), reply: func(*SubscriptionRequest) []byte { return []byte(`{"success":`) }}
 	require.Error(t, ex.manageRFQSubscriptions(t.Context(), unrouted, "subscribe", subscription.List{trades}), "manageRFQSubscriptions must error for a reply that does not decode")
 	assert.Nil(t, ex.Websocket.GetSubscription(trades), "manageRFQSubscriptions should not store a topic whose reply does not decode")
+
+	t.Run("reply that does not decode", func(t *testing.T) {
+		t.Parallel()
+		for _, lifecycle := range subscriptionLifecycles {
+			t.Run(lifecycle.name, func(t *testing.T) {
+				t.Parallel()
+				for _, size := range []struct {
+					name   string
+					topics []string
+				}{
+					{name: "one topic", topics: []string{ChannelRFQPublicTrades}},
+					{name: "two topics", topics: []string{ChannelRFQPublicTrades, ChannelRFQPublicTrades + ".1"}},
+				} {
+					t.Run(size.name, func(t *testing.T) {
+						t.Parallel()
+						ex := testInstance(t)
+						subs := rfqTrades(t, size.topics)
+						conn := &topicFixtureConnection{match: websocket.NewMatch(), reply: func(*SubscriptionRequest) []byte { return []byte(`{"success":`) }}
+						lifecycle.prepare(t, ex, conn, subs)
+						before := recordBatch(subs)
+						err := ex.manageRFQSubscriptions(t.Context(), conn, lifecycle.operation, subs)
+						assertBatchFailed(t, ex, err, lifecycle, subs, before)
+						assertDecodeErrorKept(t, err, json.Unmarshal([]byte(`{"success":`), new(*SubscriptionResponse)))
+					})
+				}
+			})
+		}
+	})
+
+	t.Run("reply that does not decode before a valid one", func(t *testing.T) {
+		t.Parallel()
+		ex := testInstance(t)
+		topics := make([]string, 11)
+		for i := range topics {
+			topics[i] = ChannelRFQPublicTrades + "." + strconv.Itoa(i)
+		}
+		subs := rfqTrades(t, topics)
+		valid := rfqReply(t)
+		var replies int
+		conn := &topicFixtureConnection{match: websocket.NewMatch(), reply: func(req *SubscriptionRequest) []byte {
+			replies++
+			if replies == 1 {
+				return []byte(`{"success":`)
+			}
+			return valid(req)
+		}}
+		before := recordBatch(subs)
+		err := ex.manageRFQSubscriptions(t.Context(), conn, "subscribe", subs)
+		assert.Equal(t, before.topics[10:], ex.Websocket.GetSubscriptions().QualifiedChannels(), "manageRFQSubscriptions should store only the topic of the request after one whose reply does not decode")
+		assert.Equal(t, subscription.SubscribedState, subs[10].State(), "manageRFQSubscriptions should mark that topic subscribed")
+		assertBatchFailed(t, ex, err, subscriptionLifecycle{operation: "subscribe"}, subs[:10], batchState{topics: before.topics[:10], states: before.states[:10]})
+		assert.NotRegexp(t, wholeName(before.topics[10]), err.Error(), "manageRFQSubscriptions should not name the stored topic as failed")
+		assertDecodeErrorKept(t, err, json.Unmarshal([]byte(`{"success":`), new(*SubscriptionResponse)))
+		require.Len(t, conn.sent, 2, "manageRFQSubscriptions must send the request after one whose reply does not decode")
+		assert.Equal(t, "subscribe", conn.sent[1].Operation, "manageRFQSubscriptions should send the operation in that request")
+		assert.Equal(t, before.topics[10:], conn.sent[1].Arguments, "manageRFQSubscriptions should send that batch's topic")
+	})
+}
+
+// rfqTrades returns a public RFQ trade subscription for each topic
+func rfqTrades(t *testing.T, topics []string) subscription.List {
+	t.Helper()
+	subs := make(subscription.List, len(topics))
+	for i, topic := range topics {
+		subs[i] = topicSubscription(&subscription.Subscription{Enabled: true, Channel: ChannelRFQPublicTrades}, topic)
+		require.NotNilf(t, subs[i], "topicSubscription must return a subscription for %s", topic)
+	}
+	return subs
 }
 
 func TestWebsocketHandleRFQPublicData(t *testing.T) {

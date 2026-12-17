@@ -532,7 +532,10 @@ func advancedEarnTestProductID(t *testing.T, category, mockProductID string) str
 	switch category {
 	case AdvancedEarnCategoryDualAssets:
 		for i := range products.DualAssets {
-			listed = append(listed, products.DualAssets[i].ProductID)
+			// Bybit lists sold-out products too, in any order, and refuses their quotes with 180008 Invalid Product
+			if products.DualAssets[i].Status == "Available" {
+				listed = append(listed, products.DualAssets[i].ProductID)
+			}
 		}
 	case AdvancedEarnCategorySmartLeverage:
 		for i := range products.SmartLeverage {

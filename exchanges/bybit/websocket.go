@@ -37,18 +37,15 @@ const (
 	websocketPrivate = "wss://stream.bybit.com/v5/private"
 	websocketTrade   = "wss://stream.bybit.com/v5/trade"
 
-	// mainnetStreamOrigin serves the Advanced Earn, RFQ and event streams the regional hosts lack, and
-	// testnetStreamOrigin those their testnet hosts lack
+	// mainnetStreamOrigin serves the Advanced Earn, RFQ and event streams when the configured spot stream is on a regional
+	// host, as those that resolve refuse the first two and some the third, and testnetStreamOrigin when it is on one of
+	// their testnet hosts
 	mainnetStreamOrigin = "wss://stream.bybit.com"
 	testnetStreamOrigin = "wss://stream-testnet.bybit.com"
 
 	// subscriptionBatchSize is the most topics spot accepts in one request; the other streams accept more, but share the
 	// limit so a rejected request costs at most ten topics a resend
 	subscriptionBatchSize = 10
-
-	// publicConnectionArgsLimit is the most subscriptions GCT puts on one connection to the spot or futures public
-	// streams; Bybit limits a public connection's args to 21,000 characters, and an option connection's to 2000 args
-	publicConnectionArgsLimit = 100
 
 	subscribeOperation   = "subscribe"
 	unsubscribeOperation = "unsubscribe"
@@ -124,9 +121,9 @@ func streamOrigin(rawURL string) (string, error) {
 }
 
 // regionalStreamHosts are the stream hosts of Bybit's regional sites: those its docs give accounts registered with them,
-// and the UAE site's, whose REST host api.bybit.ae the docs name. They serve the spot, futures and option streams, but
-// answer 404 for the public streams without a configurable endpoint. Their stream-testnet hosts answer most of those
-// with 504 Gateway Timeout
+// and the UAE site's, whose REST host api.bybit.ae the docs name. Those that resolve answer 404 for the RFQ and
+// Advanced Earn streams, and stream.bybit.eu and stream.bybit.tr for the event stream too; their stream-testnet hosts
+// answer the same streams with 504 Gateway Timeout
 var regionalStreamHosts = []string{
 	"stream.bybit.ae", "stream.bybit.eu", "stream.bybit.id", "stream.bybit.kz", "stream.bybit.tr", "stream.bybitgeorgia.ge",
 	"stream.manepa.jp", "stream.spark-fintech.com",
@@ -784,8 +781,8 @@ func (e *Exchange) relayFrame(ctx context.Context, respRaw []byte, frame any) er
 	return e.Websocket.DataHandler.Send(ctx, frame)
 }
 
-// topicKey keys a subscription by the Bybit topic it subscribes to, for connections whose subscriptions name a Bybit
-// symbol rather than an asset and pairs
+// topicKey keys a subscription by its channel and the Bybit topic it subscribes to, for the event and RFQ connections,
+// whose subscriptions are told apart by topic rather than by asset and pairs
 type topicKey struct {
 	*subscription.Subscription
 }
@@ -888,7 +885,7 @@ func (e *Exchange) manageCommandSubscriptions(ctx context.Context, conn websocke
 		}
 		var reply *CommandResponse
 		if err := json.Unmarshal(resp, &reply); err != nil {
-			errs = common.AppendError(errs, err)
+			errs = common.AppendError(errs, fmt.Errorf("%s %s: %w", operation, strings.Join(topics, ", "), err))
 			continue
 		}
 		failTopics := topics

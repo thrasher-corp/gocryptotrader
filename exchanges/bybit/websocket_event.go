@@ -14,7 +14,6 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/log"
 )
 
-// eventPublicPath is the path of the event trading public stream; Bybit's docs omit it, and it was found by probing
 const eventPublicPath = "/v5/public/event"
 
 // Event trading websocket channels. The public channels are subscribed on the event connection, and a subscription

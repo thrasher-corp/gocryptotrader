@@ -1162,7 +1162,7 @@ func TestSetup(t *testing.T) {
 		}
 	})
 
-	t.Run("subscription caps", func(t *testing.T) {
+	t.Run("no subscription caps", func(t *testing.T) {
 		t.Parallel()
 		ex := new(Exchange)
 		ex.SetDefaults()
@@ -1177,21 +1177,21 @@ func TestSetup(t *testing.T) {
 			require.NoErrorf(t, err, "ConnectionSubscriptionCaps must not error for %s", u)
 		}
 		exp := map[string]map[any]int{
-			spotPublic:                             {nil: publicConnectionArgsLimit},
+			spotPublic:                             {nil: 0},
 			optionPublic:                           {nil: 0},
-			linearPublic:                           {asset.USDTMarginedFutures: publicConnectionArgsLimit, asset.USDCMarginedFutures: publicConnectionArgsLimit},
-			inversePublic:                          {nil: publicConnectionArgsLimit},
+			linearPublic:                           {asset.USDTMarginedFutures: 0, asset.USDCMarginedFutures: 0},
+			inversePublic:                          {nil: 0},
 			mainnetStreamOrigin + advancedEarnPath: {AdvancedEarnOffersConnection: 0},
 			mainnetStreamOrigin + rfqPublicPath:    {nil: 0},
 			mainnetStreamOrigin + eventPublicPath:  {nil: 0},
 			websocketTrade:                         {OutboundTradeConnection: 0},
 			websocketPrivate:                       {InboundPrivateConnection: 0},
 		}
-		assert.Equal(t, exp, caps, "Setup should cap the spot and futures public connections at the args limit and leave the others uncapped")
+		assert.Equal(t, exp, caps, "Setup should leave every connection uncapped")
 	})
 
 	// The streams without an endpoint of their own follow the configured spot stream to testnet or another host, but
-	// not to a regional host, which does not serve them
+	// not to a regional host
 	t.Run("spot stream origin", func(t *testing.T) {
 		t.Parallel()
 		for spotOrigin, origin := range map[string]string{

@@ -76,7 +76,7 @@ func (e *Exchange) manageRFQSubscriptions(ctx context.Context, conn websocket.Co
 		}
 		var reply *SubscriptionResponse
 		if err := json.Unmarshal(resp, &reply); err != nil {
-			errs = common.AppendError(errs, err)
+			errs = common.AppendError(errs, fmt.Errorf("%s %s: %w", operation, strings.Join(topics, ", "), err))
 			continue
 		}
 		if reply == nil {
