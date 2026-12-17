@@ -2495,6 +2495,13 @@ func TestGenerateFuturesPrivateSubscriptions(t *testing.T) {
 	require.Len(t, privateDefaults, len(futuresPrivateChannels), "the defaults must hold each private futures channel once")
 	orders := &subscription.Subscription{Enabled: true, Asset: asset.Futures, Channel: subscription.MyOrdersChannel, Authenticated: true}
 	coin0 := currency.Pairs{currency.NewPair(currency.NewCode("COIN0"), currency.USDT)}
+	// Written out rather than taken from futuresPrivateChannels, which the expected rows are expanded with
+	venueTopics := map[string]string{
+		subscription.MyOrdersChannel:  "personal.order",
+		subscription.MyTradesChannel:  "personal.order.deal",
+		subscription.MyAccountChannel: "personal.asset",
+		FuturesPositionsChannel:       "personal.position",
+	}
 	for _, tc := range []struct {
 		name    string
 		subs    subscription.List
@@ -2642,6 +2649,7 @@ func TestGenerateFuturesPrivateSubscriptions(t *testing.T) {
 			require.NoError(t, ex.Websocket.AddSubscriptions(nil, got...), "AddSubscriptions must not error")
 			for _, s := range got {
 				assert.Truef(t, ex.futuresPrivateChannelSubscribed(s.Channel), "the handler should find the %s subscription", s.Channel)
+				assert.Equalf(t, venueTopics[s.Channel], s.QualifiedChannel, "the %s subscription should use its venue topic", s.Channel)
 			}
 			for i, s := range ex.Features.Subscriptions {
 				assert.Equalf(t, tc.subs[i].Levels, s.Levels, "configured subscription %d's levels should be kept", i)
@@ -2780,6 +2788,145 @@ func TestGeneratePublicSubscriptions(t *testing.T) {
 		require.Len(t, spot, 1, "the other subscription must still be expanded")
 		assert.Equal(t, "spot@"+channelBookTicker+"@50ms@BTCUSDT", spot[0].QualifiedChannel, "the spot ticker should be subscribed at 50 ms")
 	})
+
+	miniTicker := func(symbol string) string { return "spot@public.miniTicker.v3.api.pb@" + symbol + "@UTC+8" }
+	btcUSDT := currency.Pairs{currency.NewBTCUSDT()}
+	ethUSDT := currency.Pairs{currency.NewPairWithDelimiter("eth", "usdt", currency.DashDelimiter)}
+	coins := make([]string, 0, 31)
+	for i := range 31 {
+		coins = append(coins, miniTicker("COIN"+strconv.Itoa(i)+"USDT"))
+	}
+	for _, tc := range []struct {
+		name                  string
+		enabled               currency.Pairs
+		withoutAuthentication bool
+		subs                  subscription.List
+		want                  []string
+	}{
+		{
+			name: "a row's own pairs subscribed rather than the enabled pair, in the venue's symbol format",
+			subs: subscription.List{{Enabled: true, Asset: asset.Spot, Channel: channelMiniTickerV3, Pairs: currency.Pairs{ethUSDT[0], currency.NewPairWithDelimiter("xrp", "usdt", currency.ForwardSlashDelimiter)}}},
+			want: []string{miniTicker("ETHUSDT"), miniTicker("XRPUSDT")},
+		},
+		{
+			name: "a row's pairs sharing a base each subscribed",
+			subs: subscription.List{{Enabled: true, Asset: asset.Spot, Channel: channelMiniTickerV3, Pairs: currency.Pairs{currency.NewBTCUSDT(), currency.NewPair(currency.BTC, currency.USDC)}}},
+			want: []string{miniTicker("BTCUSDT"), miniTicker("BTCUSDC")},
+		},
+		{
+			name: "rows for one channel with different pairs each subscribed",
+			subs: subscription.List{
+				{Enabled: true, Asset: asset.Spot, Channel: channelMiniTickerV3, Pairs: btcUSDT},
+				{Enabled: true, Asset: asset.Spot, Channel: channelMiniTickerV3, Pairs: ethUSDT},
+			},
+			want: []string{miniTicker("BTCUSDT"), miniTicker("ETHUSDT")},
+		},
+		{
+			name: "rows for one pair with different intervals each subscribed",
+			subs: subscription.List{
+				{Enabled: true, Asset: asset.Spot, Channel: subscription.CandlesChannel, Interval: kline.OneMin, Pairs: btcUSDT},
+				{Enabled: true, Asset: asset.Spot, Channel: subscription.CandlesChannel, Interval: kline.FifteenMin, Pairs: btcUSDT},
+				{Enabled: true, Asset: asset.Spot, Channel: subscription.AllTradesChannel, Interval: kline.TenMilliseconds, Pairs: btcUSDT},
+				{Enabled: true, Asset: asset.Spot, Channel: subscription.AllTradesChannel, Interval: kline.HundredMilliseconds, Pairs: btcUSDT},
+			},
+			want: []string{
+				"spot@public.kline.v3.api.pb@BTCUSDT@Min1",
+				"spot@public.kline.v3.api.pb@BTCUSDT@Min15",
+				"spot@public.aggre.deals.v3.api.pb@10ms@BTCUSDT",
+				"spot@public.aggre.deals.v3.api.pb@100ms@BTCUSDT",
+			},
+		},
+		{
+			name: "rows for one pair with different depths each subscribed",
+			subs: subscription.List{
+				{Enabled: true, Asset: asset.Spot, Channel: subscription.OrderbookChannel, Levels: 5, Pairs: btcUSDT},
+				{Enabled: true, Asset: asset.Spot, Channel: subscription.OrderbookChannel, Levels: 20, Pairs: btcUSDT},
+			},
+			want: []string{"spot@public.limit.depth.v3.api.pb@BTCUSDT@5", "spot@public.limit.depth.v3.api.pb@BTCUSDT@20"},
+		},
+		{
+			name: "a row without pairs subscribed for the enabled pair after a row with its own",
+			subs: subscription.List{
+				{Enabled: true, Asset: asset.Spot, Channel: channelMiniTickerV3, Pairs: ethUSDT},
+				{Enabled: true, Asset: asset.Spot, Channel: channelMiniTickerV3},
+			},
+			want: []string{miniTicker("ETHUSDT"), miniTicker("BTCUSDT")},
+		},
+		{
+			name: "a row with its own pair subscribed after a row without pairs",
+			subs: subscription.List{
+				{Enabled: true, Asset: asset.Spot, Channel: channelMiniTickerV3},
+				{Enabled: true, Asset: asset.Spot, Channel: channelMiniTickerV3, Pairs: ethUSDT},
+			},
+			want: []string{miniTicker("BTCUSDT"), miniTicker("ETHUSDT")},
+		},
+		{
+			name: "a flagged row subscribed before an unflagged row for its channel",
+			subs: subscription.List{
+				{Enabled: true, Asset: asset.Spot, Channel: channelMiniTickerV3, Authenticated: true, Pairs: ethUSDT},
+				{Enabled: true, Asset: asset.Spot, Channel: channelMiniTickerV3, Pairs: btcUSDT},
+			},
+			want: []string{miniTicker("ETHUSDT"), miniTicker("BTCUSDT")},
+		},
+		{
+			name: "a flagged row subscribed after an unflagged row for its channel",
+			subs: subscription.List{
+				{Enabled: true, Asset: asset.Spot, Channel: channelMiniTickerV3, Pairs: btcUSDT},
+				{Enabled: true, Asset: asset.Spot, Channel: channelMiniTickerV3, Authenticated: true, Pairs: ethUSDT},
+			},
+			want: []string{miniTicker("BTCUSDT"), miniTicker("ETHUSDT")},
+		},
+		{
+			name: "flagged rows for one channel with different pairs each subscribed",
+			subs: subscription.List{
+				{Enabled: true, Asset: asset.Spot, Channel: channelMiniTickerV3, Authenticated: true, Pairs: btcUSDT},
+				{Enabled: true, Asset: asset.Spot, Channel: channelMiniTickerV3, Authenticated: true, Pairs: ethUSDT},
+			},
+			want: []string{miniTicker("BTCUSDT"), miniTicker("ETHUSDT")},
+		},
+		{
+			name:                  "a flagged row left out without authentication",
+			withoutAuthentication: true,
+			subs: subscription.List{
+				{Enabled: true, Asset: asset.Spot, Channel: channelMiniTickerV3, Pairs: btcUSDT},
+				{Enabled: true, Asset: asset.Spot, Channel: channelMiniTickerV3, Authenticated: true, Pairs: ethUSDT},
+			},
+			want: []string{miniTicker("BTCUSDT")},
+		},
+		{
+			name: "a row with more pairs than one connection holds subscribed in full",
+			subs: subscription.List{{Enabled: true, Asset: asset.Spot, Channel: channelMiniTickerV3, Pairs: coinPairs(31)}},
+			want: coins,
+		},
+		{
+			name: "rows with more pairs between them than one connection holds subscribed in full",
+			subs: subscription.List{
+				{Enabled: true, Asset: asset.Spot, Channel: channelMiniTickerV3, Pairs: coinPairs(30)},
+				{Enabled: true, Asset: asset.Spot, Channel: channelMiniTickerV3, Pairs: coinPairs(31)[30:]},
+			},
+			want: coins,
+		},
+		{
+			name:    "a row without pairs subscribed for each of more enabled pairs than one connection holds",
+			enabled: coinPairs(31),
+			subs:    subscription.List{{Enabled: true, Asset: asset.Spot, Channel: channelMiniTickerV3}},
+			want:    coins,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newFuturesWebsocketTestExchange(t)
+			if tc.enabled != nil {
+				require.NoError(t, ex.CurrencyPairs.StorePairs(asset.Spot, tc.enabled, false), "storing the available spot pairs must not error")
+				require.NoError(t, ex.CurrencyPairs.StorePairs(asset.Spot, tc.enabled, true), "storing the enabled spot pairs must not error")
+			}
+			ex.Websocket.SetCanUseAuthenticatedEndpoints(!tc.withoutAuthentication)
+			ex.Features.Subscriptions = tc.subs.Clone()
+			spot, err := ex.generatePublicSubscriptions(t.Context())
+			require.NoError(t, err, "generatePublicSubscriptions must not error")
+			assert.ElementsMatch(t, tc.want, spot.QualifiedChannels(), "the public connection should be given the expected topics")
+		})
+	}
 }
 
 func TestGenerateSubscriptionsFailureReportedOnce(t *testing.T) {

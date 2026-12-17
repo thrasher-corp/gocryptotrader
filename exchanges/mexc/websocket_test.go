@@ -1133,15 +1133,19 @@ func TestGeneratePrivateSubscriptions(t *testing.T) {
 		})
 	}
 
+	// The mock echoes any topic, so using the generator for expectations would hide a missing pair or timezone suffix.
+	miniTickers := []string{
+		"spot@public.miniTicker.v3.api.pb@BTCUSDT@UTC+8",
+		"spot@public.miniTicker.v3.api.pb@ETHUSDT@UTC+8",
+	}
 	for _, tc := range []struct {
-		name    string
-		subs    subscription.List
-		refused bool
-		errs    []error
-		dialled []string
-		// private holds the private channels expected to be subscribed, beside every public one
-		private    []string
-		listenKeys int64
+		name            string
+		subs            subscription.List
+		refused         bool
+		errs            []error
+		dialled         []string
+		private, public []string
+		listenKeys      int64
 	}{
 		{
 			// MEXC pushes a private channel to each connection subscribed to it, so a second private connection would relay
@@ -1162,6 +1166,7 @@ func TestGeneratePrivateSubscriptions(t *testing.T) {
 			name:    "a flagged mini ticker alone subscribed without a listen key",
 			subs:    subscription.List{{Enabled: true, Asset: asset.Spot, Channel: channelMiniTickerV3, Authenticated: true}},
 			dialled: []string{""},
+			public:  miniTickers,
 		},
 		{
 			name: "unflagged orders for two portfolios subscribed once beside a flagged account",
@@ -1193,6 +1198,7 @@ func TestGeneratePrivateSubscriptions(t *testing.T) {
 			},
 			errs:    []error{websocket.ErrSubscriptionPartial, kline.ErrUnsupportedInterval},
 			dialled: []string{""},
+			public:  miniTickers,
 		},
 		{
 			name: "market data kept when a flagged interval is unsupported and the listen key is refused",
@@ -1204,6 +1210,7 @@ func TestGeneratePrivateSubscriptions(t *testing.T) {
 			refused:    true,
 			errs:       []error{websocket.ErrSubscriptionPartial, kline.ErrUnsupportedInterval, errNoListenKey, request.ErrBadStatus},
 			dialled:    []string{""},
+			public:     miniTickers,
 			listenKeys: 1,
 		},
 	} {
@@ -1237,12 +1244,9 @@ func TestGeneratePrivateSubscriptions(t *testing.T) {
 			assert.Zero(t, listenKeyReleases.Load(), "no listen key should be released during the connect")
 			public, err := ex.generatePublicSubscriptions(t.Context())
 			require.NoError(t, err, "generatePublicSubscriptions must not error")
-			publicChannels := make([]string, 0, len(public))
-			for _, s := range public {
-				publicChannels = append(publicChannels, s.QualifiedChannel)
-			}
-			assert.ElementsMatch(t, slices.Concat(tc.private, publicChannels), venue.subscribed(), "each public channel and each private channel kept should be subscribed once")
-			for filter, channels := range map[any][]string{asset.Spot: publicChannels, privateConnection: tc.private} {
+			assert.ElementsMatch(t, tc.public, public.QualifiedChannels(), "the public generator should keep the configured spot topics after connect")
+			assert.ElementsMatch(t, slices.Concat(tc.private, tc.public), venue.subscribed(), "each public channel and each private channel kept should be subscribed once")
+			for filter, channels := range map[any][]string{asset.Spot: tc.public, privateConnection: tc.private} {
 				if len(channels) == 0 {
 					continue
 				}
@@ -1266,24 +1270,28 @@ func TestGeneratePrivateSubscriptions(t *testing.T) {
 		t.Parallel()
 		for _, failure := range []struct {
 			name    string
-			respond func(http.ResponseWriter, *http.Request)
+			respond func(*testing.T, http.ResponseWriter, *http.Request)
 			err     error
 		}{
-			{"refused", func(w http.ResponseWriter, _ *http.Request) {
+			{"refused", func(_ *testing.T, w http.ResponseWriter, _ *http.Request) {
 				http.Error(w, `{"code":700003,"msg":"listen key limit reached"}`, http.StatusBadRequest)
 			}, request.ErrBadStatus},
-			{"answered 503 without a body", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusServiceUnavailable) }, request.ErrBadStatus},
-			{"connection dropped", func(w http.ResponseWriter, _ *http.Request) {
+			{"answered 503 without a body", func(_ *testing.T, w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusServiceUnavailable)
+			}, request.ErrBadStatus},
+			{"connection dropped", func(t *testing.T, w http.ResponseWriter, _ *http.Request) {
+				t.Helper()
 				hijacker, ok := w.(http.Hijacker)
 				if !assert.True(t, ok, "the test server should let a handler take its connection") {
 					return
 				}
 				if conn, _, err := hijacker.Hijack(); assert.NoError(t, err, "Hijack should not error") {
-					assert.NoError(t, conn.Close(), "Close should not error")
+					// Unchecked: the test server stops waiting on a hijacked connection, so a report here could outlive the case
+					_ = conn.Close()
 				}
 			}, io.EOF},
-			{"timed out", func(w http.ResponseWriter, r *http.Request) { holdUntilClientGivesUp(t, w, r) }, context.DeadlineExceeded},
-			{"answered without a key", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{}`)) }, errEmptyListenKey},
+			{"timed out", holdUntilClientGivesUp, context.DeadlineExceeded},
+			{"answered without a key", func(_ *testing.T, w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{}`)) }, errEmptyListenKey},
 		} {
 			t.Run(failure.name, func(t *testing.T) {
 				t.Parallel()
@@ -1293,7 +1301,7 @@ func TestGeneratePrivateSubscriptions(t *testing.T) {
 					case r.Method == http.MethodDelete:
 						_, _ = w.Write([]byte(`{}`))
 					case listenKeyRequests.Add(1) <= 2:
-						failure.respond(w, r)
+						failure.respond(t, w, r)
 					default:
 						_, _ = w.Write([]byte(`{"listenKey":"key-minted"}`))
 					}
@@ -1318,11 +1326,8 @@ func TestGeneratePrivateSubscriptions(t *testing.T) {
 				public, err := ex.generatePublicSubscriptions(t.Context())
 				require.NoError(t, err, "generatePublicSubscriptions must not error")
 				require.NotEmpty(t, public, "the public channels must be generated")
-				publicChannels := make([]string, 0, len(public))
-				for _, s := range public {
-					publicChannels = append(publicChannels, s.QualifiedChannel)
-				}
-				assert.ElementsMatch(t, publicChannels, venue.subscribed(), "every public channel should be subscribed")
+				assert.ElementsMatch(t, miniTickers, public.QualifiedChannels(), "the public generator should keep both mini tickers after a listen key failure")
+				assert.ElementsMatch(t, miniTickers, venue.subscribed(), "every public channel should be subscribed")
 				private, err := ex.generatePrivateSubscriptions(t.Context())
 				require.NoError(t, err, "generatePrivateSubscriptions must not error")
 				assert.NotEmpty(t, private, "the private channels should be generated for the next connect")
@@ -1333,10 +1338,11 @@ func TestGeneratePrivateSubscriptions(t *testing.T) {
 				assert.ErrorIs(t, err, errNoListenKey, "the flush should ask for a listen key again and report why it couldn't be minted")
 				assert.ErrorIs(t, err, failure.err, "why the key couldn't be minted should be returned")
 				assert.Equal(t, []string{"", ""}, venue.dialled(), "the flush should dial the public connection again, and the private one still not")
+				want := slices.Concat(miniTickers, miniTickers)
+				assert.ElementsMatch(t, want, venue.subscribed(), "both mini tickers should be subscribed again after the first flush")
 				require.NoError(t, ex.Websocket.FlushChannels(t.Context()), "FlushChannels must not error once a listen key is minted")
 				assert.Equal(t, []string{"", "", "", "key-minted"}, venue.dialled(), "the flush should dial the private connection with the key minted")
-				want := append(slices.Clone(publicChannels), publicChannels...)
-				want = append(append(want, publicChannels...), "spot@"+channelPrivateOrdersAPI)
+				want = append(append(want, miniTickers...), "spot@"+channelPrivateOrdersAPI)
 				assert.ElementsMatch(t, want, venue.subscribed(), "every public channel should be subscribed at each connect, and the private channel once it has a key")
 				assert.Equal(t, int64(3), listenKeyRequests.Load(), "each connect should ask for a listen key until one is minted")
 			})
