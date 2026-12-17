@@ -2364,7 +2364,7 @@ func TestGenerateFuturesSubscriptions(t *testing.T) {
 					}
 					switch failure {
 					case "timed out":
-						<-r.Context().Done()
+						holdUntilClientGivesUp(t, w, r)
 					case "connection dropped":
 						hijacker, ok := w.(http.Hijacker)
 						if !assert.True(t, ok, "the test server should let a handler take its connection") {
@@ -2478,11 +2478,14 @@ func TestGenerateFuturesPrivateSubscriptions(t *testing.T) {
 		Pairs                     currency.Pairs
 		Levels                    int
 		Interval                  kline.Interval
+		Asset                     asset.Item
+		Enabled, Authenticated    bool
+		Params                    map[string]any
 	}
 	project := func(subs subscription.List) []generated {
 		got := make([]generated, 0, len(subs))
 		for _, s := range subs {
-			got = append(got, generated{s.Channel, s.QualifiedChannel, s.Pairs, s.Levels, s.Interval})
+			got = append(got, generated{s.Channel, s.QualifiedChannel, s.Pairs, s.Levels, s.Interval, s.Asset, s.Enabled, s.Authenticated, s.Params})
 		}
 		return got
 	}
@@ -2493,8 +2496,9 @@ func TestGenerateFuturesPrivateSubscriptions(t *testing.T) {
 	orders := &subscription.Subscription{Enabled: true, Asset: asset.Futures, Channel: subscription.MyOrdersChannel, Authenticated: true}
 	coin0 := currency.Pairs{currency.NewPair(currency.NewCode("COIN0"), currency.USDT)}
 	for _, tc := range []struct {
-		name string
-		subs subscription.List
+		name    string
+		subs    subscription.List
+		wantErr error
 		// want holds the subscriptions expected as configured rows, expanded as the generator expands them
 		want subscription.List
 	}{
@@ -2503,6 +2507,99 @@ func TestGenerateFuturesPrivateSubscriptions(t *testing.T) {
 			name: "31 rows once per channel, as first configured",
 			subs: append(futuresAccountRows(30), orders),
 			want: append(futuresAccountRows(1), orders),
+		},
+		{
+			name: "31 rows once per channel, the 31st repeating one",
+			subs: append(subscription.List{orders}, futuresAccountRows(30)...),
+			want: append(subscription.List{orders}, futuresAccountRows(1)...),
+		},
+		{
+			name: "the first row for each channel kept with its flag and params, its levels and interval left out",
+			subs: subscription.List{
+				{Enabled: true, Asset: asset.Futures, Channel: subscription.MyOrdersChannel, Levels: -1, Interval: kline.FifteenMin, Pairs: coinPairs(2), Params: map[string]any{"row": 1, "scope": "contract"}},
+				{Enabled: true, Asset: asset.Futures, Channel: subscription.MyOrdersChannel, Authenticated: true, Pairs: coinPairs(1), Params: map[string]any{"row": 2, "scope": "contract", "book": "main"}},
+				{Enabled: true, Asset: asset.Futures, Channel: subscription.MyOrdersChannel, Authenticated: true, Pairs: coinPairs(3)},
+				{Enabled: true, Asset: asset.Futures, Channel: subscription.MyAccountChannel, Levels: 7, Interval: kline.Raw},
+				{Enabled: true, Asset: asset.Futures, Channel: FuturesPositionsChannel, Levels: 5},
+				{Enabled: true, Asset: asset.Futures, Channel: subscription.TickerChannel, Authenticated: true},
+			},
+			want: subscription.List{
+				{Enabled: true, Asset: asset.Futures, Channel: subscription.MyOrdersChannel, Pairs: coinPairs(2), Params: map[string]any{"row": 1, "scope": "contract"}},
+				{Enabled: true, Asset: asset.Futures, Channel: subscription.MyAccountChannel},
+				{Enabled: true, Asset: asset.Futures, Channel: FuturesPositionsChannel},
+			},
+		},
+		{
+			name: "rows for one channel apart kept once, as first configured",
+			subs: subscription.List{
+				{Enabled: true, Asset: asset.Futures, Channel: subscription.MyOrdersChannel, Authenticated: true, Pairs: currency.Pairs{futuresTradablePair, futuresTradablePair}},
+				{Enabled: true, Asset: asset.Futures, Channel: subscription.TickerChannel, Authenticated: true},
+				{Enabled: true, Asset: asset.Futures, Channel: subscription.MyOrdersChannel, Authenticated: true, Pairs: currency.Pairs{futuresInversePair}},
+				{Enabled: true, Asset: asset.Spot, Channel: subscription.MyOrdersChannel, Authenticated: true},
+				{Enabled: true, Asset: asset.Futures, Channel: subscription.MyOrdersChannel, Authenticated: true, Pairs: coinPairs(3)},
+			},
+			want: subscription.List{
+				{Enabled: true, Asset: asset.Futures, Channel: subscription.MyOrdersChannel, Authenticated: true, Pairs: currency.Pairs{futuresTradablePair, futuresTradablePair}},
+			},
+		},
+		{
+			name: "a row with positive levels and a positive interval kept without them",
+			subs: subscription.List{{Enabled: true, Asset: asset.Futures, Channel: subscription.MyTradesChannel, Levels: 3, Interval: kline.OneHour}},
+			want: subscription.List{{Enabled: true, Asset: asset.Futures, Channel: subscription.MyTradesChannel}},
+		},
+		{
+			name: "a 100 ms interval left out",
+			subs: subscription.List{{Enabled: true, Asset: asset.Futures, Channel: subscription.MyOrdersChannel, Authenticated: true, Interval: kline.HundredMilliseconds}},
+			want: subscription.List{orders},
+		},
+		{
+			name: "rows for one pair kept with the first one's params",
+			subs: subscription.List{
+				{Enabled: true, Asset: asset.Futures, Channel: subscription.MyOrdersChannel, Pairs: currency.Pairs{futuresTradablePair}, Params: map[string]any{"portfolio": "A"}},
+				{Enabled: true, Asset: asset.Futures, Channel: subscription.MyOrdersChannel, Pairs: currency.Pairs{futuresTradablePair}, Params: map[string]any{"portfolio": "B"}},
+			},
+			want: subscription.List{
+				{Enabled: true, Asset: asset.Futures, Channel: subscription.MyOrdersChannel, Pairs: currency.Pairs{futuresTradablePair}, Params: map[string]any{"portfolio": "A"}},
+			},
+		},
+		{
+			name: "unflagged trades and balances before a second trade row with params",
+			subs: subscription.List{
+				{Enabled: true, Asset: asset.Futures, Channel: subscription.MyTradesChannel, Levels: -1, Pairs: slices.Concat(coinPairs(2), coinPairs(1))},
+				{Enabled: true, Asset: asset.Futures, Channel: subscription.MyAccountChannel, Interval: kline.Raw},
+				{Enabled: true, Asset: asset.Futures, Channel: subscription.MyTradesChannel, Pairs: coinPairs(1), Params: map[string]any{"user": "123"}},
+			},
+			want: subscription.List{
+				{Enabled: true, Asset: asset.Futures, Channel: subscription.MyTradesChannel, Pairs: slices.Concat(coinPairs(2), coinPairs(1))},
+				{Enabled: true, Asset: asset.Futures, Channel: subscription.MyAccountChannel},
+			},
+		},
+		{
+			name: "an unflagged position row alone",
+			subs: subscription.List{{Enabled: true, Asset: asset.Futures, Channel: FuturesPositionsChannel}},
+			want: subscription.List{{Enabled: true, Asset: asset.Futures, Channel: FuturesPositionsChannel}},
+		},
+		{
+			name: "orders kept when a flagged interval is unsupported",
+			subs: subscription.List{
+				{Enabled: true, Asset: asset.Futures, Channel: subscription.CandlesChannel, Authenticated: true, Interval: kline.TenMin},
+				orders,
+			},
+			want:    subscription.List{orders},
+			wantErr: kline.ErrUnsupportedInterval,
+		},
+		{
+			name: "rows with and without the flag kept, levels and interval left out, when a flagged interval is unsupported",
+			subs: subscription.List{
+				{Enabled: true, Asset: asset.Futures, Channel: subscription.CandlesChannel, Authenticated: true, Interval: kline.TenMin},
+				{Enabled: true, Asset: asset.Futures, Channel: subscription.MyTradesChannel, Authenticated: true, Levels: 5, Interval: kline.OneHour},
+				{Enabled: true, Asset: asset.Futures, Channel: FuturesPositionsChannel},
+			},
+			want: subscription.List{
+				{Enabled: true, Asset: asset.Futures, Channel: subscription.MyTradesChannel, Authenticated: true},
+				{Enabled: true, Asset: asset.Futures, Channel: FuturesPositionsChannel},
+			},
+			wantErr: kline.ErrUnsupportedInterval,
 		},
 		{
 			name: "levels and intervals left out",
@@ -2535,14 +2632,40 @@ func TestGenerateFuturesPrivateSubscriptions(t *testing.T) {
 			want, err := tc.want.ExpandTemplates(ex)
 			require.NoError(t, err, "ExpandTemplates must not error")
 			got, err := ex.generateFuturesPrivateSubscriptions(t.Context())
-			require.NoError(t, err, "generateFuturesPrivateSubscriptions must not error")
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, websocket.ErrSubscriptionPartial, "the generator must report the partial subscription")
+				assert.ErrorIs(t, err, tc.wantErr, "the expansion failure should be reported")
+			} else {
+				require.NoError(t, err, "generateFuturesPrivateSubscriptions must not error")
+			}
 			assert.Equal(t, project(want), project(got), "each private channel should be subscribed once")
+			require.NoError(t, ex.Websocket.AddSubscriptions(nil, got...), "AddSubscriptions must not error")
+			for _, s := range got {
+				assert.Truef(t, ex.futuresPrivateChannelSubscribed(s.Channel), "the handler should find the %s subscription", s.Channel)
+			}
 			for i, s := range ex.Features.Subscriptions {
 				assert.Equalf(t, tc.subs[i].Levels, s.Levels, "configured subscription %d's levels should be kept", i)
 				assert.Equalf(t, tc.subs[i].Interval, s.Interval, "configured subscription %d's interval should be kept", i)
 			}
 		})
 	}
+
+	t.Run("orders subscribed on a logged-in connection beside a flagged interval the venue doesn't serve", func(t *testing.T) {
+		t.Parallel()
+		ex := newFuturesWebsocketTestExchange(t)
+		ex.SetCredentials(&accounts.Credentials{Key: "test-key", Secret: "test-secret"})
+		ex.API.AuthenticatedWebsocketSupport = true
+		ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+		venue := new(futuresVenue)
+		err := connectFuturesVenue(t, ex, venue, subscription.List{
+			{Enabled: true, Asset: asset.Futures, Channel: subscription.CandlesChannel, Authenticated: true, Interval: kline.TenMin},
+			orders.Clone(),
+		})
+		require.ErrorIs(t, err, websocket.ErrSubscriptionPartial, "Connect must report the partial subscription")
+		assert.ErrorIs(t, err, kline.ErrUnsupportedInterval, "Connect should report the unsupported interval")
+		assert.Len(t, venue.loggedIn(), 1, "the private connection should log in")
+		assert.True(t, ex.futuresPrivateChannelSubscribed(subscription.MyOrdersChannel), "the handler should find the order subscription")
+	})
 
 	t.Run("31 rows share one logged-in connection, which relays each push once", func(t *testing.T) {
 		t.Parallel()

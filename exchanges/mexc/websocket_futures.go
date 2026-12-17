@@ -450,7 +450,8 @@ func (e *Exchange) generateFuturesPublicSubscriptions(_ context.Context) (subscr
 // unless the authenticated websocket can be used, and reports the futures subscriptions with the Authenticated flag
 // which can't be expanded. A login has the venue push every private channel, whatever pairs, levels or interval a
 // subscription names, so each channel is subscribed once, as first configured but without levels or an interval:
-// the subscriptions then share one logged-in connection, whose pushes are relayed once, and the handler finds each
+// the subscriptions then share one logged-in connection, whose pushes are relayed once, and the handler, which looks
+// a channel up without levels or an interval, finds each
 func (e *Exchange) generateFuturesPrivateSubscriptions(_ context.Context) (subscription.List, error) {
 	if !e.Websocket.CanUseAuthenticatedEndpoints() {
 		return nil, nil

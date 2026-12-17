@@ -709,6 +709,26 @@ func (v *listenKeyVenue) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}()
 }
 
+// holdUntilClientGivesUp holds a request until its client gives up, failing the test if that takes 10 seconds. Go's
+// HTTP/1 server watches for the client going from the start of a request without a body, but on one with a body only
+// once the handler has read it to the end, so the body is read first, under a read deadline that, if the read fails,
+// also bounds any reading of the rest the server does after the handler. A read that succeeds lifts the deadline,
+// which could otherwise cancel a bodyless request as though the client had gone
+func holdUntilClientGivesUp(t *testing.T, w http.ResponseWriter, r *http.Request) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	controller := http.NewResponseController(w)
+	_ = controller.SetReadDeadline(deadline)
+	if _, err := io.Copy(io.Discard, r.Body); err == nil {
+		_ = controller.SetReadDeadline(time.Time{})
+	}
+	select {
+	case <-r.Context().Done():
+	case <-time.After(time.Until(deadline)):
+	}
+	assert.True(t, time.Now().Before(deadline), "the client should give up on a held request within 10 seconds")
+}
+
 // newListenKeyVenueExchange returns an exchange with credentials whose REST and websocket endpoints are a local
 // listenKeyVenue, its listen key requests answered by listenKeys. The futures REST URL is the venue's /futures path, so
 // that a request the venue records shows which REST URL it was sent to. The websocket is shut down and disabled once
@@ -970,6 +990,33 @@ func spotPrivateRows(n int) subscription.List {
 	return rows
 }
 
+func coinPairs(n int) currency.Pairs {
+	pairs := make(currency.Pairs, 0, n)
+	for i := range n {
+		pairs = append(pairs, currency.NewPair(currency.NewCode("COIN"+strconv.Itoa(i)), currency.USDT))
+	}
+	return pairs
+}
+
+// configuredFields holds the fields that tell which configured row a subscription was kept from, as the rows for one
+// channel share its topic
+type configuredFields struct {
+	Enabled, Authenticated bool
+	Channel                string
+	Pairs                  currency.Pairs
+	Levels                 int
+	Interval               kline.Interval
+	Params                 map[string]any
+}
+
+func keptAsConfigured(subs subscription.List) []configuredFields {
+	fields := make([]configuredFields, 0, len(subs))
+	for _, s := range subs {
+		fields = append(fields, configuredFields{s.Enabled, s.Authenticated, s.Channel, s.Pairs, s.Levels, s.Interval, s.Params})
+	}
+	return fields
+}
+
 func TestGeneratePrivateSubscriptions(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -980,6 +1027,7 @@ func TestGeneratePrivateSubscriptions(t *testing.T) {
 		channels []string
 		// pairs holds the pairs each channel is generated with, when the case names them
 		pairs map[string]currency.Pairs
+		want  subscription.List
 	}{
 		{name: "authenticated", authenticated: true, channels: []string{channelAccountV3, channelPrivateDealsV3, channelPrivateOrdersAPI}},
 		{name: "unauthenticated"},
@@ -990,6 +1038,57 @@ func TestGeneratePrivateSubscriptions(t *testing.T) {
 				channelAccountV3:        {currency.NewPair(currency.NewCode("COIN0"), currency.USDT)},
 				channelPrivateDealsV3:   {currency.NewPair(currency.NewCode("COIN1"), currency.USDT)},
 				channelPrivateOrdersAPI: {currency.NewPair(currency.NewCode("COIN2"), currency.USDT)},
+			},
+		},
+		{
+			name: "the first row for each channel kept as configured, whichever name and flag it has", authenticated: true,
+			subs: subscription.List{
+				{Enabled: true, Asset: asset.Spot, Channel: channelAccountV3, Pairs: coinPairs(2), Levels: 7, Interval: kline.FifteenMin, Params: map[string]any{"row": 1, "scope": "pair"}},
+				{Enabled: true, Asset: asset.Spot, Channel: subscription.MyAccountChannel, Authenticated: true, Pairs: coinPairs(1), Params: map[string]any{"row": 2, "scope": "pair", "book": "main"}},
+				{Enabled: true, Asset: asset.Spot, Channel: subscription.MyAccountChannel, Authenticated: true, Pairs: coinPairs(3)},
+				{Enabled: true, Asset: asset.Spot, Channel: subscription.MyOrdersChannel, Pairs: coinPairs(2)},
+				{Enabled: true, Asset: asset.Spot, Channel: subscription.MyTradesChannel, Authenticated: true, Pairs: slices.Concat(coinPairs(2), coinPairs(1))},
+				{Enabled: true, Asset: asset.Spot, Channel: channelPrivateDealsV3, Pairs: coinPairs(1), Params: map[string]any{"user": "123"}},
+				{Enabled: true, Asset: asset.Spot, Channel: channelMiniTickerV3, Authenticated: true},
+			},
+			channels: []string{channelAccountV3, channelPrivateOrdersAPI, channelPrivateDealsV3},
+			want: subscription.List{
+				{Enabled: true, Asset: asset.Spot, Channel: channelAccountV3, Pairs: coinPairs(2), Levels: 7, Interval: kline.FifteenMin, Params: map[string]any{"row": 1, "scope": "pair"}},
+				{Enabled: true, Asset: asset.Spot, Channel: subscription.MyOrdersChannel, Pairs: coinPairs(2)},
+				{Enabled: true, Asset: asset.Spot, Channel: subscription.MyTradesChannel, Authenticated: true, Pairs: slices.Concat(coinPairs(2), coinPairs(1))},
+			},
+		},
+		{
+			name: "rows for one channel apart kept once, as first configured", authenticated: true,
+			subs: subscription.List{
+				{Enabled: true, Asset: asset.Spot, Channel: subscription.MyAccountChannel, Authenticated: true, Pairs: slices.Concat(coinPairs(1), coinPairs(2))},
+				{Enabled: true, Asset: asset.Spot, Channel: channelMiniTickerV3, Authenticated: true},
+				{Enabled: true, Asset: asset.Spot, Channel: subscription.MyAccountChannel, Authenticated: true, Pairs: coinPairs(2), Levels: 10},
+				{Enabled: true, Asset: asset.Futures, Channel: subscription.MyAccountChannel, Authenticated: true},
+				{Enabled: true, Asset: asset.Spot, Channel: subscription.MyAccountChannel, Authenticated: true, Pairs: coinPairs(3)},
+			},
+			channels: []string{channelAccountV3},
+			want: subscription.List{
+				{Enabled: true, Asset: asset.Spot, Channel: subscription.MyAccountChannel, Authenticated: true, Pairs: slices.Concat(coinPairs(1), coinPairs(2))},
+			},
+		},
+		{
+			name: "an unflagged order row alone", authenticated: true,
+			subs:     subscription.List{{Enabled: true, Asset: asset.Spot, Channel: subscription.MyOrdersChannel, Pairs: coinPairs(1)}},
+			channels: []string{channelPrivateOrdersAPI},
+			want:     subscription.List{{Enabled: true, Asset: asset.Spot, Channel: subscription.MyOrdersChannel, Pairs: coinPairs(1)}},
+		},
+		{
+			name: "venue channel names kept as first configured", authenticated: true,
+			subs: subscription.List{
+				{Enabled: true, Asset: asset.Spot, Channel: channelPrivateOrdersAPI, Authenticated: true, Pairs: coinPairs(2)},
+				{Enabled: true, Asset: asset.Spot, Channel: channelPrivateDealsV3, Authenticated: true, Pairs: coinPairs(2)},
+				{Enabled: true, Asset: asset.Spot, Channel: subscription.MyOrdersChannel, Authenticated: true, Pairs: coinPairs(1)},
+			},
+			channels: []string{channelPrivateOrdersAPI, channelPrivateDealsV3},
+			want: subscription.List{
+				{Enabled: true, Asset: asset.Spot, Channel: channelPrivateOrdersAPI, Authenticated: true, Pairs: coinPairs(2)},
+				{Enabled: true, Asset: asset.Spot, Channel: channelPrivateDealsV3, Authenticated: true, Pairs: coinPairs(2)},
 			},
 		},
 		{
@@ -1019,6 +1118,7 @@ func TestGeneratePrivateSubscriptions(t *testing.T) {
 			channels := make([]string, 0, len(subs))
 			for _, s := range subs {
 				assert.Equalf(t, asset.Spot, s.Asset, "%s should be a spot channel", s.QualifiedChannel)
+				assert.Equalf(t, "spot@"+channelName(s), s.QualifiedChannel, "%s should use the bare private topic", s.Channel)
 				channel := wsChannelName(s.QualifiedChannel)
 				channels = append(channels, channel)
 				if tc.pairs != nil {
@@ -1026,30 +1126,137 @@ func TestGeneratePrivateSubscriptions(t *testing.T) {
 				}
 			}
 			assert.ElementsMatch(t, tc.channels, channels, "each private spot channel should be generated once, only while the authenticated websocket can be used")
+			if tc.want != nil {
+				assert.ElementsMatch(t, keptAsConfigured(tc.want), keptAsConfigured(subs), "the first row for each channel should be kept with its configured fields")
+			}
 			assert.Nil(t, ex.pendingListenKey.Load(), "no listen key should be minted outside a connect")
 		})
 	}
 
-	// MEXC pushes a private channel to each connection subscribed to it, so a second private connection would relay the
-	// channels it shares with the first twice, and hold a listen key of its own
-	t.Run("31 rows share one private connection and its listen key", func(t *testing.T) {
-		t.Parallel()
-		var listenKeyRequests atomic.Int64
-		ex, venue := newListenKeyVenueExchange(t, func(w http.ResponseWriter, r *http.Request) {
-			if r.Method == http.MethodDelete {
-				_, _ = w.Write([]byte(`{}`))
-				return
+	for _, tc := range []struct {
+		name    string
+		subs    subscription.List
+		refused bool
+		errs    []error
+		dialled []string
+		// private holds the private channels expected to be subscribed, beside every public one
+		private    []string
+		listenKeys int64
+	}{
+		{
+			// MEXC pushes a private channel to each connection subscribed to it, so a second private connection would relay
+			// the channels it shares with the first twice, and hold a listen key of its own
+			name: "31 rows share one private connection and its listen key", subs: spotPrivateRows(31),
+			dialled:    []string{"key-minted"},
+			private:    []string{"spot@" + channelAccountV3, "spot@" + channelPrivateDealsV3, "spot@" + channelPrivateOrdersAPI},
+			listenKeys: 1,
+		},
+		{
+			name:       "an unflagged order row alone subscribed with a listen key",
+			subs:       subscription.List{{Enabled: true, Asset: asset.Spot, Channel: subscription.MyOrdersChannel}},
+			dialled:    []string{"key-minted"},
+			private:    []string{"spot@" + channelPrivateOrdersAPI},
+			listenKeys: 1,
+		},
+		{
+			name:    "a flagged mini ticker alone subscribed without a listen key",
+			subs:    subscription.List{{Enabled: true, Asset: asset.Spot, Channel: channelMiniTickerV3, Authenticated: true}},
+			dialled: []string{""},
+		},
+		{
+			name: "unflagged orders for two portfolios subscribed once beside a flagged account",
+			subs: subscription.List{
+				{Enabled: true, Asset: asset.Spot, Channel: subscription.MyOrdersChannel, Pairs: currency.Pairs{spotTradablePair}, Params: map[string]any{"portfolio": "A"}},
+				{Enabled: true, Asset: asset.Spot, Channel: subscription.MyOrdersChannel, Pairs: currency.Pairs{currency.NewPair(currency.ETH, currency.USDT)}, Params: map[string]any{"portfolio": "B"}},
+				{Enabled: true, Asset: asset.Spot, Channel: subscription.MyAccountChannel, Authenticated: true},
+			},
+			dialled:    []string{"key-minted"},
+			private:    []string{"spot@" + channelPrivateOrdersAPI, "spot@" + channelAccountV3},
+			listenKeys: 1,
+		},
+		{
+			name: "an unflagged order channel subscribed with a listen key when a flagged interval is unsupported",
+			subs: subscription.List{
+				{Enabled: true, Asset: asset.Spot, Channel: subscription.CandlesChannel, Authenticated: true, Interval: kline.FiftyMilliseconds},
+				{Enabled: true, Asset: asset.Spot, Channel: subscription.MyOrdersChannel},
+			},
+			errs:       []error{websocket.ErrSubscriptionPartial, kline.ErrUnsupportedInterval},
+			dialled:    []string{"key-minted"},
+			private:    []string{"spot@" + channelPrivateOrdersAPI},
+			listenKeys: 1,
+		},
+		{
+			name: "no listen key requested when a flagged interval is unsupported and no private row is configured",
+			subs: subscription.List{
+				{Enabled: true, Asset: asset.Spot, Channel: channelMiniTickerV3},
+				{Enabled: true, Asset: asset.Spot, Channel: subscription.CandlesChannel, Authenticated: true, Interval: kline.FiftyMilliseconds},
+			},
+			errs:    []error{websocket.ErrSubscriptionPartial, kline.ErrUnsupportedInterval},
+			dialled: []string{""},
+		},
+		{
+			name: "market data kept when a flagged interval is unsupported and the listen key is refused",
+			subs: subscription.List{
+				{Enabled: true, Asset: asset.Spot, Channel: channelMiniTickerV3},
+				{Enabled: true, Asset: asset.Spot, Channel: subscription.CandlesChannel, Authenticated: true, Interval: kline.FiftyMilliseconds},
+				{Enabled: true, Asset: asset.Spot, Channel: subscription.MyOrdersChannel},
+			},
+			refused:    true,
+			errs:       []error{websocket.ErrSubscriptionPartial, kline.ErrUnsupportedInterval, errNoListenKey, request.ErrBadStatus},
+			dialled:    []string{""},
+			listenKeys: 1,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var listenKeyRequests, listenKeyReleases atomic.Int64
+			ex, venue := newListenKeyVenueExchange(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodDelete {
+					listenKeyReleases.Add(1)
+					_, _ = w.Write([]byte(`{}`))
+					return
+				}
+				listenKeyRequests.Add(1)
+				if tc.refused {
+					http.Error(w, `{"code":700003,"msg":"listen key limit reached"}`, http.StatusBadRequest)
+					return
+				}
+				_, _ = w.Write([]byte(`{"listenKey":"key-minted"}`))
+			})
+			ex.Features.Subscriptions = tc.subs
+			err := ex.Websocket.Connect(t.Context())
+			if len(tc.errs) == 0 {
+				require.NoError(t, err, "Connect must not error")
 			}
-			listenKeyRequests.Add(1)
-			_, _ = w.Write([]byte(`{"listenKey":"key-minted"}`))
+			for _, want := range tc.errs {
+				assert.ErrorIs(t, err, want, "Connect should report why a subscription was left out")
+			}
+			require.True(t, ex.Websocket.IsConnected(), "the websocket must stay connected")
+			assert.Equal(t, tc.dialled, venue.dialled(), "the private connection should be dialled only with a listen key")
+			assert.Equal(t, tc.listenKeys, listenKeyRequests.Load(), "a listen key should be requested once, only for private channels")
+			assert.Zero(t, listenKeyReleases.Load(), "no listen key should be released during the connect")
+			public, err := ex.generatePublicSubscriptions(t.Context())
+			require.NoError(t, err, "generatePublicSubscriptions must not error")
+			publicChannels := make([]string, 0, len(public))
+			for _, s := range public {
+				publicChannels = append(publicChannels, s.QualifiedChannel)
+			}
+			assert.ElementsMatch(t, slices.Concat(tc.private, publicChannels), venue.subscribed(), "each public channel and each private channel kept should be subscribed once")
+			for filter, channels := range map[any][]string{asset.Spot: publicChannels, privateConnection: tc.private} {
+				if len(channels) == 0 {
+					continue
+				}
+				conn, err := ex.Websocket.GetConnection(filter)
+				require.NoErrorf(t, err, "GetConnection must not error for the %v connection", filter)
+				assert.Truef(t, conn.IsConnected(), "the %v connection should stay open", filter)
+				held := make([]string, 0, len(channels))
+				for _, s := range conn.Subscriptions().List() {
+					held = append(held, s.QualifiedChannel)
+				}
+				assert.ElementsMatchf(t, channels, held, "the %v connection should hold each of its subscriptions", filter)
+			}
 		})
-		ex.Features.Subscriptions = spotPrivateRows(31)
-		require.NoError(t, ex.Websocket.Connect(t.Context()), "Connect must not error")
-		assert.Equal(t, []string{"key-minted"}, venue.dialled(), "one private connection should be dialled")
-		assert.Equal(t, int64(1), listenKeyRequests.Load(), "one listen key should be minted")
-		assert.ElementsMatch(t, []string{"spot@" + channelAccountV3, "spot@" + channelPrivateDealsV3, "spot@" + channelPrivateOrdersAPI}, venue.subscribed(),
-			"each private channel should be subscribed once")
-	})
+	}
 
 	// Connects through the websocket manager to a local venue whose listen key endpoint fails twice, refusing as it does
 	// once an account holds its 60 keys or failing otherwise, and then mints one. MEXC closes a connection holding no
@@ -1075,7 +1282,7 @@ func TestGeneratePrivateSubscriptions(t *testing.T) {
 					assert.NoError(t, conn.Close(), "Close should not error")
 				}
 			}, io.EOF},
-			{"timed out", func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() }, context.DeadlineExceeded},
+			{"timed out", func(w http.ResponseWriter, r *http.Request) { holdUntilClientGivesUp(t, w, r) }, context.DeadlineExceeded},
 			{"answered without a key", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{}`)) }, errEmptyListenKey},
 		} {
 			t.Run(failure.name, func(t *testing.T) {
@@ -1092,7 +1299,9 @@ func TestGeneratePrivateSubscriptions(t *testing.T) {
 					}
 				})
 				if failure.err == context.DeadlineExceeded {
-					require.NoError(t, ex.Requester.SetHTTPClientTimeout(100*time.Millisecond), "SetHTTPClientTimeout must not error")
+					// The venue holds the first two requests until the client gives up, so the timeout must leave time for each to
+					// reach it and for the third to be answered
+					require.NoError(t, ex.Requester.SetHTTPClientTimeout(2*time.Second), "SetHTTPClientTimeout must not error")
 				}
 				ex.Features.Subscriptions = subscription.List{
 					{Enabled: true, Asset: asset.Spot, Channel: channelMiniTickerV3},
