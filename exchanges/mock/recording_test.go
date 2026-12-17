@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -968,11 +969,15 @@ func TestHTTPRecord(t *testing.T) {
 		// Serial, as the cases share the recording and unload the list. Each value to filter contains placeholder or is
 		// 70417, and login is a name only the exclusion file lists
 		type route struct{ name, path, reply, wantReply string }
-		type shape struct{ name, mediaType, query, wantQuery, body, wantBody string }
+		type shape struct {
+			name, mediaType, query, wantQuery, body, wantBody string
+			emptyBody                                         bool
+		}
 		type state struct {
 			name                                 string
 			header                               http.Header
 			unload, again, withoutHeaders, twice bool
+			others                               map[string]map[string][]HTTPResponse
 		}
 		// The plain reply has listed names in a nested object, beside a currency and symbol, in the last element kept of a
 		// list past the limit, in JSON held in a string and, for user, only capitalised and over a number
@@ -983,13 +988,38 @@ func TestHTTPRecord(t *testing.T) {
 			`{"result":{"login":"[placeholder]"},"data":[` + strings.Repeat(listed+",", 4) + listed + `],"User":70417}`,
 			`{"result":{"login":""},"data":[` + strings.Repeat(filtered+",", 3) + filtered + `],"User":0}`,
 		}
+		// recordingText returns a recording followed by each of its header values that holds base64, decoded, so that a
+		// value kept as sent in a payload header is found too, whatever name the header is written under
+		recordingText := func(t *testing.T, raw []byte) string {
+			t.Helper()
+			var recorded VCRMock
+			require.NoError(t, json.Unmarshal(raw, &recorded), "the recording must decode")
+			var text strings.Builder
+			text.Write(raw)
+			for _, methods := range recorded.Routes {
+				for _, entries := range methods {
+					for _, entry := range entries {
+						for _, values := range entry.Headers {
+							for _, value := range values {
+								if payload, err := base64.StdEncoding.DecodeString(value); err == nil {
+									text.WriteByte('\n')
+									text.Write(payload)
+								}
+							}
+						}
+					}
+				}
+			}
+			return text.String()
+		}
 		record := func(t *testing.T, method string, r route, s shape, st state) {
 			t.Helper()
-			var stored VCRMock
+			stored := VCRMock{Routes: st.others}
 			if st.again {
-				// An entry keeping the request's query and body as sent, with a reply that names nothing. Unless it was saved
-				// without headers, as most entries in the repository's recordings were, it keeps the key header and the
-				// content type of a request with a body, as the recorder matches a stored body by its type
+				// An entry keeping the request's query and body as sent, with a reply that names nothing, after any others of
+				// its method. Unless it was saved without headers, as most entries in the repository's recordings were, it
+				// keeps the key header and the content type of a request with a body, as the recorder matches a stored body
+				// by its type
 				header := http.Header{}
 				if !st.withoutHeaders {
 					maps.Copy(header, st.header)
@@ -998,13 +1028,13 @@ func TestHTTPRecord(t *testing.T) {
 					}
 				}
 				entry := HTTPResponse{Data: json.RawMessage(`{}`), QueryString: s.query, BodyParams: s.body, Headers: header}
-				stored.Routes = map[string]map[string][]HTTPResponse{r.path: {method: {entry}}}
+				stored.Routes = map[string]map[string][]HTTPResponse{r.path: {method: append(slices.Clone(st.others[r.path][method]), entry)}}
 			}
 			recording, err := json.Marshal(stored)
 			require.NoError(t, err, "the recording must encode")
 			require.NoError(t, os.WriteFile(filePath, recording, 0o644), "the recording must be written")
 			var body io.Reader
-			if s.body != "" {
+			if s.body != "" || s.emptyBody {
 				body = strings.NewReader(s.body)
 			}
 			req, err := http.NewRequestWithContext(t.Context(), method, r.path, body)
@@ -1021,28 +1051,195 @@ func TestHTTPRecord(t *testing.T) {
 			}
 			if st.twice {
 				require.NoError(t, HTTPRecord(&http.Response{Request: req}, service, []byte(`{}`), 4), "HTTPRecord must succeed the first time")
+				firstWrite, err := os.ReadFile(filePath)
+				require.NoError(t, err, "the recording must be readable")
+				assert.NotRegexp(t, "placeholder|70417", recordingText(t, firstWrite), "the first recording should keep no filtered value as sent")
 			}
 			require.NoError(t, HTTPRecord(&http.Response{Request: req}, service, []byte(r.reply), 4), "HTTPRecord must succeed")
 
 			raw, err := os.ReadFile(filePath)
 			require.NoError(t, err, "the recording must be readable")
-			assert.NotRegexp(t, "placeholder|70417", string(raw), "the recording should keep no filtered value as sent")
+			assert.NotRegexp(t, "placeholder|70417", recordingText(t, raw), "the recording should keep no filtered value as sent")
 			var recorded VCRMock
 			require.NoError(t, json.Unmarshal(raw, &recorded), "the recording must decode")
 			entries := recorded.Routes[r.path][method]
-			require.Len(t, entries, 1, "the recording must hold one entry for the request")
-			assert.Equal(t, s.wantQuery, entries[0].QueryString, "the query should blank only excluded and credential values")
-			assert.Equal(t, s.wantBody, entries[0].BodyParams, "the body should be filtered as its content type requires")
-			assert.JSONEq(t, r.wantReply, string(entries[0].Data), "the entry should hold the latest reply, filtered")
+			require.Len(t, entries, len(st.others[r.path][method])+1, "the recording must hold the stored entries and one for the request")
+			for path, methods := range st.others {
+				for name, want := range methods {
+					got := recorded.Routes[path][name]
+					if path == r.path && name == method {
+						got = got[:len(got)-1]
+					}
+					assert.Equal(t, want, got, "the stored entries should be kept as they were")
+				}
+			}
+			entry := entries[len(entries)-1]
+			assert.Equal(t, s.wantQuery, entry.QueryString, "the query should blank only excluded and credential values")
+			assert.Equal(t, s.wantBody, entry.BodyParams, "the body should be filtered as its content type requires")
+			if s.mediaType == textPlain {
+				assert.Equal(t, []string{base64.StdEncoding.EncodeToString([]byte(s.wantBody))}, entry.Headers[geminiPayloadHeader], "the payload header should carry the filtered body")
+			}
+			assert.JSONEq(t, r.wantReply, string(entry.Data), "the entry should hold the latest reply, filtered")
 		}
 
 		methods := []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete}
-		routes := []route{
-			plain,
-			{"Bitstamp token", "/api/v2/websockets_token/", `{"token":"placeholder","user_id":1}`, `{"token":"redacted","user_id":1}`},
-			{"LBank key", "/v2/subscribe/get_key.do", `{"result":"true","data":"placeholder","error_code":0}`, `{"result":"true","data":"redacted","error_code":0}`},
-			{"KuCoin token", "/api/v1/bullet-private", `{"code":"200000","data":{"token":"placeholder","instanceServers":[]}}`, `{"code":"200000","data":{"token":"redacted","instanceServers":[]}}`},
-			{"Kraken token", "/0/private/GetWebSocketsToken", `{"error":[],"result":{"expires":900,"token":"placeholder"}}`, `{"error":[],"result":{"expires":900,"token":"redacted"}}`},
+		bitstamp := route{"Bitstamp token", "/api/v2/websockets_token/", `{"token":"placeholder","user_id":1}`, `{"token":"redacted","user_id":1}`}
+		lbank := route{"LBank key", "/v2/subscribe/get_key.do", `{"result":"true","data":"placeholder","error_code":0}`, `{"result":"true","data":"redacted","error_code":0}`}
+		kucoin := route{"KuCoin token", "/api/v1/bullet-private", `{"code":"200000","data":{"token":"placeholder","instanceServers":[]}}`, `{"code":"200000","data":{"token":"redacted","instanceServers":[]}}`}
+		kraken := route{"Kraken token", "/0/private/GetWebSocketsToken", `{"error":[],"result":{"expires":900,"token":"placeholder"}}`, `{"error":[],"result":{"expires":900,"token":"redacted"}}`}
+		routes := []route{plain, bitstamp, lbank, kucoin, kraken}
+
+		// Recording one sender's test on its own, as the README says, makes its first request the run's first
+		signedQuery := shape{
+			query:     "orderId=1&recvWindow=5000&symbol=BTCUSDT&timestamp=1700000000000&signature=placeholder",
+			wantQuery: "orderId=1&recvWindow=5000&signature=&symbol=BTCUSDT&timestamp=1700000000000",
+		}
+		plainAt := func(path string) route {
+			r := plain
+			r.path = path
+			return r
+		}
+		testOrder := shape{
+			query:     "quantity=1&recvWindow=5000&side=BUY&symbol=BTCUSDT&timestamp=1700000000000&type=MARKET&signature=placeholder",
+			wantQuery: "quantity=1&recvWindow=5000&side=BUY&signature=&symbol=BTCUSDT&timestamp=1700000000000&type=MARKET",
+		}
+		apiKey := http.Header{"X-Mbx-Apikey": {"placeholder"}}
+		keyed := http.Header{
+			"Accept":              {applicationJSON},
+			"Key":                 {"placeholder"},
+			"Sign":                {"placeholder"},
+			"Timestamp":           {"1700000000"},
+			"X-Gate-Size-Decimal": {"1"},
+		}
+		balances := `{"nonce":"1700000000000000000","request":"/v1/balances"}`
+		// A payload holding a key, as one of the table's payload rows does, is filtered, where one without a key is kept as
+		// sent
+		keyedBalances := `{"apiKey":"placeholder","nonce":"1700000000000000000","request":"/v1/balances"}`
+		filteredBalances := `{"apiKey":"redacted","nonce":"1700000000000000000","request":"/v1/balances"}`
+		const futuresOrder = `{"contract":"BTC_USDT","size":"1","iceberg":"0","price":"0","tif":"ioc"}`
+		const futuresAmendment = `{"size":"1"}`
+		const spotAmendment = `{"currency_pair":"BTC_USDT","amount":"1"}`
+		for _, c := range []struct {
+			name, method string
+			route        route
+			request      shape
+			header       http.Header
+		}{
+			{"POST to the Bitstamp token path", http.MethodPost, bitstamp, shape{}, http.Header{
+				"X-Auth":           {"BITSTAMP placeholder"},
+				"X-Auth-Nonce":     {"00000000-0000-4000-8000-000000000001"},
+				"X-Auth-Timestamp": {"1700000000000"},
+				"X-Auth-Version":   {"v2"},
+				"X-Auth-Signature": {"placeholder"},
+			}},
+			{"POST to the LBank key path", http.MethodPost, lbank, shape{mediaType: applicationURLEncoded, body: "api_key=placeholder&sign=placeholder", wantBody: "api_key=&sign="}, http.Header{
+				"Echostr":          {"ExampleEchoStringForOfflineTesting1"},
+				"Signature_method": {"HmacSHA256"},
+				"Timestamp":        {"1700000000000"},
+			}},
+			{"POST to the KuCoin token path", http.MethodPost, kucoin, shape{mediaType: applicationJSON}, http.Header{
+				"Kc-Api-Key":         {"placeholder"},
+				"Kc-Api-Passphrase":  {"placeholder"},
+				"Kc-Api-Key-Version": {"3"},
+				"Kc-Api-Timestamp":   {"1700000000000"},
+				"Kc-Api-Sign":        {"placeholder"},
+			}},
+			{"POST to the Kraken token path", http.MethodPost, kraken, shape{body: "nonce=1700000000000000000", wantBody: "nonce=1700000000000000000"}, http.Header{
+				"Api-Key":  {"placeholder"},
+				"Api-Sign": {"placeholder"},
+			}},
+			{"signed GET with a nil body", http.MethodGet, plainAt("/api/v3/order"), signedQuery, apiKey},
+			{"signed POST with a nil body", http.MethodPost, plainAt("/api/v3/order/test"), testOrder, apiKey},
+			{"signed DELETE with a nil body", http.MethodDelete, plainAt("/api/v3/order"), signedQuery, apiKey},
+			{"signed GET with a form type and an empty body", http.MethodGet, plainAt("/v1/order/openOrders"), shape{
+				mediaType: applicationURLEncoded,
+				query:     "AccessKeyId=placeholder&Signature=placeholder&SignatureMethod=HmacSHA256&SignatureVersion=2&Timestamp=2026-12-08T00%3A00%3A00&account-id=1234&size=10&symbol=btcusdt",
+				wantQuery: "AccessKeyId=&Signature=&SignatureMethod=HmacSHA256&SignatureVersion=2&Timestamp=2026-12-08T00%3A00%3A00&account-id=1234&size=10&symbol=btcusdt",
+				emptyBody: true,
+			}, nil},
+			{"keyed GET with a query", http.MethodGet, plainAt("/api/v4/futures/usdt/orders"), shape{mediaType: applicationJSON, query: "contract=BTC_USDT&status=open", wantQuery: "contract=BTC_USDT&status=open", emptyBody: true}, keyed},
+			{"keyed JSON POST", http.MethodPost, plainAt("/api/v4/futures/usdt/orders"), shape{mediaType: applicationJSON, body: futuresOrder, wantBody: futuresOrder}, keyed},
+			{"keyed JSON PUT", http.MethodPut, plainAt("/api/v4/futures/usdt/orders/123"), shape{mediaType: applicationJSON, body: futuresAmendment, wantBody: futuresAmendment}, keyed},
+			{"keyed JSON PATCH", http.MethodPatch, plainAt("/api/v4/spot/orders/123"), shape{mediaType: applicationJSON, body: spotAmendment, wantBody: spotAmendment}, keyed},
+			{"keyed DELETE with an empty body", http.MethodDelete, plainAt("/api/v4/futures/usdt/orders/123"), shape{mediaType: applicationJSON, emptyBody: true}, keyed},
+			{"signed JSON POST with an empty body", http.MethodPost, plainAt("/v1/order/orders/123/submitcancel"), shape{
+				mediaType: applicationJSON,
+				query:     "AccessKeyId=placeholder&Signature=placeholder&SignatureMethod=HmacSHA256&SignatureVersion=2&Timestamp=2026-12-08T00%3A00%3A00",
+				wantQuery: "AccessKeyId=&Signature=&SignatureMethod=HmacSHA256&SignatureVersion=2&Timestamp=2026-12-08T00%3A00%3A00",
+				emptyBody: true,
+			}, nil},
+			{"POST with a payload header", http.MethodPost, plainAt("/v1/balances"), shape{mediaType: textPlain, wantBody: balances}, http.Header{
+				"Content-Length":     {"0"},
+				"Cache-Control":      {"no-cache"},
+				geminiPayloadHeader:  {base64.StdEncoding.EncodeToString([]byte(balances))},
+				"X-Gemini-Apikey":    {"placeholder"},
+				"X-Gemini-Signature": {"placeholder"},
+			}},
+			{"POST with a key in its payload header", http.MethodPost, plainAt("/v1/balances"), shape{mediaType: textPlain, wantBody: filteredBalances}, http.Header{
+				"Content-Length":     {"0"},
+				"Cache-Control":      {"no-cache"},
+				geminiPayloadHeader:  {base64.StdEncoding.EncodeToString([]byte(keyedBalances))},
+				"X-Gemini-Apikey":    {"placeholder"},
+				"X-Gemini-Signature": {"placeholder"},
+			}},
+		} {
+			if first != c.name {
+				continue
+			}
+			t.Run(c.name, func(t *testing.T) {
+				record(t, c.method, c.route, c.request, state{header: c.header})
+			})
+			otherMethod := http.MethodPost
+			if c.method == http.MethodPost {
+				otherMethod = http.MethodGet
+			}
+			ofItsMethod := func(entries ...HTTPResponse) map[string]map[string][]HTTPResponse {
+				return map[string]map[string][]HTTPResponse{c.route.path: {c.method: entries}}
+			}
+			other := HTTPResponse{Data: json.RawMessage(`{}`), QueryString: "other=1"}
+			form := HTTPResponse{Data: json.RawMessage(`{}`), BodyParams: "other=1", Headers: http.Header{contentType: {applicationURLEncoded}}}
+			kinds := []HTTPResponse{other, form}
+			states := []state{
+				{name: "in another empty recording"},
+				{name: "beside another route", others: map[string]map[string][]HTTPResponse{"/test/other": {c.method: {other}}}},
+				{name: "beside another method", others: map[string]map[string][]HTTPResponse{c.route.path: {otherMethod: {other}}}},
+				{name: "beside another entry of its method", others: ofItsMethod(other)},
+				{name: "beside a form of its method", others: ofItsMethod(form)},
+			}
+			// A GET is compared with each stored entry of its method by query alone. Any other method is compared by the
+			// entry's content type, so it can be recorded beside a stored JSON object only when it sends one, and, with a
+			// JSON content type and no body, cannot be compared with the JSON-typed entry its first recording stores
+			if c.method == http.MethodGet || c.request.mediaType == textPlain || strings.HasPrefix(c.request.body, "{") {
+				objectType := applicationJSON
+				if c.request.mediaType == textPlain {
+					objectType = textPlain
+				}
+				object := HTTPResponse{Data: json.RawMessage(`{}`), BodyParams: `{"other":"1"}`, Headers: http.Header{contentType: {objectType}}}
+				kinds = append(kinds, object)
+				states = append(states, state{name: "beside a JSON object of its method", others: ofItsMethod(object)})
+			}
+			if c.request.query != "" {
+				noQuery := HTTPResponse{Data: json.RawMessage(`{}`)}
+				kinds = append(kinds, noQuery)
+				states = append(states, state{name: "beside an entry of its method without a query", others: ofItsMethod(noQuery)})
+			}
+			kinds = append(kinds, HTTPResponse{Data: json.RawMessage(`{}`), QueryString: "other=2"})
+			states = append(states,
+				state{name: "beside entries of its method of each kind", others: ofItsMethod(kinds...)},
+				state{name: "over its own entry as sent", again: true},
+				state{name: "over its own entry saved without headers", again: true, withoutHeaders: true},
+				state{name: "over its own entry after entries of its method of each kind", again: true, others: ofItsMethod(kinds...)},
+			)
+			if c.method == http.MethodGet || c.request.mediaType != applicationJSON || c.request.body != "" {
+				states = append(states, state{name: "recorded twice", twice: true})
+			}
+			for _, st := range states {
+				st.header = c.header
+				t.Run(c.name+", "+st.name, func(t *testing.T) {
+					record(t, c.method, c.route, c.request, st)
+				})
+			}
+			return
 		}
 
 		if first == "form" {
@@ -1065,6 +1262,7 @@ func TestHTTPRecord(t *testing.T) {
 			return
 		}
 
+		require.Equal(t, "bare GET", first, "the child must be launched with a case it records")
 		// A run's first request can be a public one carrying nothing. Its reply here is a list with nothing to blank in its
 		// first 4 KB, nor before the last element kept
 		t.Run("bare GET with a list reply", func(t *testing.T) {
@@ -1422,6 +1620,7 @@ func TestHTTPRecord(t *testing.T) {
 			wantBody   string
 			wantHeader http.Header
 			replay     string
+			emptyBody  bool
 		}{
 			{
 				name:   "query and header credentials",
@@ -1824,6 +2023,126 @@ func TestHTTPRecord(t *testing.T) {
 				wantHeader: http.Header{"Api-Key": {""}},
 				replay:     `{"code":0}`,
 			},
+			{
+				name:       "signed query on a GET",
+				method:     http.MethodGet,
+				path:       "/api/v3/order",
+				query:      "orderId=1&recvWindow=5000&symbol=BTCUSDT&timestamp=1700000000000&signature=CREDS-order-signature",
+				header:     map[string]string{"X-Mbx-Apikey": "CREDS-binance-key"},
+				response:   `{"orderId":1,"status":"NEW","symbol":"BTCUSDT"}`,
+				wantQuery:  "orderId=1&recvWindow=5000&signature=&symbol=BTCUSDT&timestamp=1700000000000",
+				wantHeader: http.Header{"X-Mbx-Apikey": {""}},
+				replay:     `{"orderId":1,"status":"NEW","symbol":"BTCUSDT"}`,
+			},
+			{
+				name:       "signed query on a DELETE to a path recorded for a GET",
+				method:     http.MethodDelete,
+				path:       "/api/v3/order",
+				query:      "orderId=1&recvWindow=5000&symbol=BTCUSDT&timestamp=1700000000000&signature=CREDS-cancel-signature",
+				header:     map[string]string{"X-Mbx-Apikey": "CREDS-binance-key"},
+				response:   `{"orderId":1,"status":"CANCELED","symbol":"BTCUSDT"}`,
+				wantQuery:  "orderId=1&recvWindow=5000&signature=&symbol=BTCUSDT&timestamp=1700000000000",
+				wantHeader: http.Header{"X-Mbx-Apikey": {""}},
+				replay:     `{"orderId":1,"status":"CANCELED","symbol":"BTCUSDT"}`,
+			},
+			{
+				name:       "signed query answered with an empty list",
+				method:     http.MethodGet,
+				path:       "/api/v3/openOrders",
+				query:      "recvWindow=5000&symbol=BTCUSDT&timestamp=1700000000000&signature=CREDS-open-orders-signature",
+				header:     map[string]string{"X-Mbx-Apikey": "CREDS-binance-key"},
+				response:   `[]`,
+				wantQuery:  "recvWindow=5000&signature=&symbol=BTCUSDT&timestamp=1700000000000",
+				wantHeader: http.Header{"X-Mbx-Apikey": {""}},
+				replay:     `[]`,
+			},
+			{
+				name:       "signed query answered with an empty object",
+				method:     http.MethodPost,
+				path:       "/api/v3/order/test",
+				query:      "quantity=1&recvWindow=5000&side=BUY&symbol=BTCUSDT&timestamp=1700000000000&type=MARKET&signature=CREDS-test-order-signature",
+				header:     map[string]string{"X-Mbx-Apikey": "CREDS-binance-key"},
+				response:   `{}`,
+				wantQuery:  "quantity=1&recvWindow=5000&side=BUY&signature=&symbol=BTCUSDT&timestamp=1700000000000&type=MARKET",
+				wantHeader: http.Header{"X-Mbx-Apikey": {""}},
+				replay:     `{}`,
+			},
+			{
+				name:       "signed query on a form-typed GET with an empty body",
+				method:     http.MethodGet,
+				path:       "/v1/order/openOrders",
+				query:      "AccessKeyId=CREDS-access-key-id&Signature=CREDS-query-signature&SignatureMethod=HmacSHA256&SignatureVersion=2&Timestamp=2026-12-08T00%3A00%3A00&account-id=1234&size=10&symbol=btcusdt",
+				header:     map[string]string{contentType: applicationURLEncoded},
+				response:   `{"data":[],"status":"ok"}`,
+				wantQuery:  "AccessKeyId=&Signature=&SignatureMethod=HmacSHA256&SignatureVersion=2&Timestamp=2026-12-08T00%3A00%3A00&account-id=1234&size=10&symbol=btcusdt",
+				wantHeader: http.Header{contentType: {applicationURLEncoded}},
+				replay:     `{"data":[],"status":"ok"}`,
+				emptyBody:  true,
+			},
+			{
+				name:   "header credentials on a GET with an empty body",
+				method: http.MethodGet,
+				path:   "/api/v4/futures/usdt/orders",
+				query:  "contract=BTC_USDT&status=open",
+				header: map[string]string{
+					"Accept":              applicationJSON,
+					contentType:           applicationJSON,
+					"Key":                 "CREDS-gate-key",
+					"Sign":                "CREDS-gate-signature",
+					"Timestamp":           "1700000000",
+					"X-Gate-Size-Decimal": "1",
+				},
+				response:  `[{"contract":"BTC_USDT","id":1}]`,
+				wantQuery: "contract=BTC_USDT&status=open",
+				wantHeader: http.Header{
+					"Accept":              {applicationJSON},
+					contentType:           {applicationJSON},
+					"Key":                 {""},
+					"Sign":                {""},
+					"Timestamp":           {"1700000000"},
+					"X-Gate-Size-Decimal": {"1"},
+				},
+				replay:    `[{"contract":"BTC_USDT","id":1}]`,
+				emptyBody: true,
+			},
+			{
+				name:   "header credentials on a form-typed GET with an empty body",
+				method: http.MethodGet,
+				path:   "/v5/account/wallet-balance",
+				query:  "accountType=UNIFIED&coin=USDT",
+				header: map[string]string{
+					contentType:          applicationURLEncoded,
+					"X-Bapi-Api-Key":     "CREDS-bybit-key",
+					"X-Bapi-Recv-Window": "5000",
+					"X-Bapi-Sign":        "CREDS-bybit-signature",
+					"X-Bapi-Timestamp":   "1700000000000",
+				},
+				response:  `{"result":{"list":[]},"retCode":0}`,
+				wantQuery: "accountType=UNIFIED&coin=USDT",
+				wantHeader: http.Header{
+					contentType:          {applicationURLEncoded},
+					"X-Bapi-Api-Key":     {""},
+					"X-Bapi-Recv-Window": {"5000"},
+					"X-Bapi-Sign":        {""},
+					"X-Bapi-Timestamp":   {"1700000000000"},
+				},
+				replay:    `{"result":{"list":[]},"retCode":0}`,
+				emptyBody: true,
+			},
+			{
+				name:   "query credential made only of digits",
+				method: http.MethodGet,
+				path:   "/api/v2/private/cancel_transfer_by_id",
+				query:  "currency=BTC&id=1&tfa=123456",
+				header: map[string]string{
+					"Authorization": "deri-hmac-sha256 id=CREDS-deribit-key,ts=1700000000000,sig=CREDS-deribit-signature,nonce=1",
+					contentType:     applicationJSON,
+				},
+				response:   `{"id":1,"jsonrpc":"2.0","result":{"id":1,"state":"cancelled"}}`,
+				wantQuery:  "currency=BTC&id=1&tfa=",
+				wantHeader: http.Header{"Authorization": {""}, contentType: {applicationJSON}},
+				replay:     `{"id":1,"jsonrpc":"2.0","result":{"id":1,"state":"cancelled"}}`,
+			},
 		}
 
 		for _, tc := range tcs {
@@ -1840,8 +2159,25 @@ func TestHTTPRecord(t *testing.T) {
 				if body := withCredentials(tc.body, label); body != "" {
 					req.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(strings.NewReader(body)), nil }
 				}
+				if tc.emptyBody {
+					req.Body = http.NoBody
+					req.GetBody = func() (io.ReadCloser, error) { return http.NoBody, nil }
+				}
 				err = HTTPRecord(&http.Response{Request: req}, service, []byte(withCredentials(tc.response, label)), 0)
 				require.NoErrorf(t, err, "HTTPRecord must not error for %s", tc.name)
+				// Checked before the next write, which could filter what this one stored
+				t.Run(tc.name+" when "+label, func(t *testing.T) {
+					written, err := os.ReadFile(filePath)
+					require.NoError(t, err, "ReadFile must not error")
+					assert.NotContainsf(t, string(written), "recorded-", "the recording should hold no credentials or session secrets once %s is %s", tc.name, label)
+					var current VCRMock
+					require.NoError(t, json.Unmarshal(written, &current), "Unmarshal must not error")
+					entries := current.Routes[tc.path][tc.method]
+					require.Lenf(t, entries, 1, "recording %s must leave one entry", tc.name)
+					assert.Equalf(t, tc.wantQuery, entries[0].QueryString, "the query string of %s should be filtered once it is %s", tc.name, label)
+					assert.Equalf(t, tc.wantBody, entries[0].BodyParams, "the body of %s should be filtered once it is %s", tc.name, label)
+					assert.Equalf(t, map[string][]string(tc.wantHeader), entries[0].Headers, "the headers of %s should be filtered once it is %s", tc.name, label)
+				})
 			}
 		}
 
@@ -2053,6 +2389,9 @@ func TestHTTPRecord(t *testing.T) {
 				require.NoError(t, err, "ReadFile must not error")
 				var vcr VCRMock
 				require.NoError(t, json.Unmarshal(recording, &vcr), "Unmarshal must not error")
+				pathEntries, err := json.Marshal(vcr.Routes[path])
+				require.NoError(t, err, "Marshal must not error")
+				assert.NotContains(t, string(pathEntries), "-credentials", "no method's entries should keep a credential as sent")
 				assert.Equal(t, before.Routes[path][otherMethod], vcr.Routes[path][otherMethod], "recording a request again should keep the route's entries for other methods as recorded")
 				assert.Equal(t, before.Routes[path][thirdMethod], vcr.Routes[path][thirdMethod], "recording a request again should keep another method's entries for the same requests")
 				assert.Equal(t, before.Routes[path][fourthMethod], vcr.Routes[path][fourthMethod], "recording a request again should keep another method's lone entry for the same request")
@@ -2208,8 +2547,28 @@ func TestHTTPRecord(t *testing.T) {
 	t.Run("first recordings of a fresh process", func(t *testing.T) {
 		self, err := os.Executable()
 		require.NoError(t, err, "the test binary must be found")
-		for _, first := range []string{"bare GET", "form"} {
+		for _, first := range []string{
+			"bare GET",
+			"form",
+			"POST to the Bitstamp token path",
+			"POST to the LBank key path",
+			"POST to the KuCoin token path",
+			"POST to the Kraken token path",
+			"signed GET with a nil body",
+			"signed POST with a nil body",
+			"signed DELETE with a nil body",
+			"signed GET with a form type and an empty body",
+			"keyed GET with a query",
+			"keyed JSON POST",
+			"keyed JSON PUT",
+			"keyed JSON PATCH",
+			"keyed DELETE with an empty body",
+			"signed JSON POST with an empty body",
+			"POST with a payload header",
+			"POST with a key in its payload header",
+		} {
 			t.Run("starting with a "+first, func(t *testing.T) {
+				t.Parallel()
 				// It records in a tree of its own: this process is still using its recording, and other packages' tests walk
 				// the repository
 				dir := filepath.Join(t.TempDir(), "exchanges", "mock")
