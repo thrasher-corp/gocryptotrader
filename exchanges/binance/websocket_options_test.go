@@ -379,6 +379,177 @@ func TestProcessOptionsOrderTradeUpdate(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("relays each execution with its own fill", func(t *testing.T) {
+		t.Parallel()
+		// Each row is an update of its own limit order of 0.3 at 3660. Taker fills are at better prices than the limit, and a
+		// sell's second or final fill follows 0.1 filled at 3680, so a fill taken from the order's limit, average price or
+		// cumulative quantity differs from the update's own
+		const sell = `"S":"SELL",`
+		for _, tc := range []struct {
+			name, event string
+			maker       bool
+			exp         order.Detail
+		}{
+			{
+				name:  "fill above the limit price",
+				event: sell + `"f":"GTC","x":"TRADE","X":"PARTIALLY_FILLED","l":"0.1","z":"0.1","L":"3670","ap":"3670","n":"-0.1101","t":470`,
+				exp: order.Detail{
+					AverageExecutedPrice: 3670, ExecutedAmount: 0.1, RemainingAmount: 0.2, Cost: 367, Side: order.Sell, Status: order.PartiallyFilled,
+					TimeInForce: order.GoodTillCancel, Trades: []order.TradeHistory{{Price: 3670, Amount: 0.1, Fee: 0.1101, TID: "470"}},
+				},
+			},
+			{
+				name:  "partial fill of an immediate-or-cancel order",
+				event: sell + `"f":"IOC","x":"TRADE","X":"PARTIALLY_FILLED","l":"0.1","z":"0.1","L":"3670","ap":"3670","n":"-0.1101","t":475`,
+				exp: order.Detail{
+					AverageExecutedPrice: 3670, ExecutedAmount: 0.1, RemainingAmount: 0.2, Cost: 367, Side: order.Sell, Status: order.PartiallyFilled,
+					TimeInForce: order.ImmediateOrCancel, Trades: []order.TradeHistory{{Price: 3670, Amount: 0.1, Fee: 0.1101, TID: "475"}},
+				},
+			},
+			{
+				name:  "second fill above the limit price",
+				event: sell + `"f":"GTC","x":"TRADE","X":"PARTIALLY_FILLED","l":"0.1","z":"0.2","L":"3670","ap":"3675","n":"-0.1101","t":471`,
+				exp: order.Detail{
+					AverageExecutedPrice: 3675, ExecutedAmount: 0.2, RemainingAmount: 0.1, Cost: 735, Side: order.Sell, Status: order.PartiallyFilled,
+					TimeInForce: order.GoodTillCancel, Trades: []order.TradeHistory{{Price: 3670, Amount: 0.1, Fee: 0.1101, TID: "471"}},
+				},
+			},
+			{
+				name:  "final fill above the limit price",
+				event: sell + `"f":"GTC","x":"TRADE","X":"FILLED","l":"0.2","z":"0.3","L":"3665","ap":"3670","n":"-0.2199","t":472`,
+				exp: order.Detail{
+					AverageExecutedPrice: 3670, ExecutedAmount: 0.3, Cost: 1101, Side: order.Sell, Status: order.Filled, TimeInForce: order.GoodTillCancel,
+					Trades: []order.TradeHistory{{Price: 3665, Amount: 0.2, Fee: 0.2199, TID: "472"}},
+				},
+			},
+			{
+				name:  "final fill of an immediate-or-cancel order",
+				event: sell + `"f":"IOC","x":"TRADE","X":"FILLED","l":"0.2","z":"0.3","L":"3665","ap":"3670","n":"-0.2199","t":473`,
+				exp: order.Detail{
+					AverageExecutedPrice: 3670, ExecutedAmount: 0.3, Cost: 1101, Side: order.Sell, Status: order.Filled, TimeInForce: order.ImmediateOrCancel,
+					Trades: []order.TradeHistory{{Price: 3665, Amount: 0.2, Fee: 0.2199, TID: "473"}},
+				},
+			},
+			{
+				name:  "final fill of a fill-or-kill order",
+				event: sell + `"f":"FOK","x":"TRADE","X":"FILLED","l":"0.2","z":"0.3","L":"3665","ap":"3670","n":"-0.2199","t":474`,
+				exp: order.Detail{
+					AverageExecutedPrice: 3670, ExecutedAmount: 0.3, Cost: 1101, Side: order.Sell, Status: order.Filled, TimeInForce: order.FillOrKill,
+					Trades: []order.TradeHistory{{Price: 3665, Amount: 0.2, Fee: 0.2199, TID: "474"}},
+				},
+			},
+			{
+				name:  "fill of a buy below the limit price",
+				event: `"S":"BUY","f":"GTC","x":"TRADE","X":"PARTIALLY_FILLED","l":"0.1","z":"0.1","L":"3650","ap":"3650","n":"-0.1095","t":476`,
+				exp: order.Detail{
+					AverageExecutedPrice: 3650, ExecutedAmount: 0.1, RemainingAmount: 0.2, Cost: 365, Side: order.Buy, Status: order.PartiallyFilled,
+					TimeInForce: order.GoodTillCancel, Trades: []order.TradeHistory{{Price: 3650, Amount: 0.1, Fee: 0.1095, TID: "476"}},
+				},
+			},
+			{
+				name:  "post-only order accepted",
+				event: sell + `"f":"GTX","x":"NEW","X":"NEW","l":"0","z":"0","L":"0","ap":"0","n":"0","t":0`,
+				exp:   order.Detail{RemainingAmount: 0.3, Side: order.Sell, Status: order.New, TimeInForce: order.PostOnly},
+			},
+			{
+				name:  "maker fill of a post-only order",
+				event: sell + `"f":"GTX","x":"TRADE","X":"PARTIALLY_FILLED","l":"0.1","z":"0.1","L":"3660","ap":"3660","n":"-0.0732","t":477`,
+				maker: true,
+				exp: order.Detail{
+					AverageExecutedPrice: 3660, ExecutedAmount: 0.1, RemainingAmount: 0.2, Cost: 366, Side: order.Sell, Status: order.PartiallyFilled,
+					TimeInForce: order.PostOnly, Trades: []order.TradeHistory{{Price: 3660, Amount: 0.1, Fee: 0.0732, TID: "477", IsMaker: true}},
+				},
+			},
+			{
+				name:  "cancelled before a fill",
+				event: sell + `"f":"GTC","x":"CANCELED","X":"CANCELED","l":"0","z":"0","L":"0","ap":"0","n":"0","t":0`,
+				exp:   order.Detail{Side: order.Sell, Status: order.Cancelled, TimeInForce: order.GoodTillCancel},
+			},
+			{
+				name:  "cancelled after a partial fill",
+				event: sell + `"f":"GTC","x":"CANCELED","X":"CANCELED","l":"0","z":"0.1","L":"0","ap":"3670","n":"0","t":0`,
+				exp: order.Detail{
+					AverageExecutedPrice: 3670, ExecutedAmount: 0.1, Cost: 367, Side: order.Sell, Status: order.Cancelled, TimeInForce: order.GoodTillCancel,
+				},
+			},
+			{
+				name:  "expired after a partial fill",
+				event: sell + `"f":"IOC","x":"EXPIRED","X":"EXPIRED","l":"0","z":"0.1","L":"0","ap":"3670","n":"0","t":0`,
+				exp: order.Detail{
+					AverageExecutedPrice: 3670, ExecutedAmount: 0.1, Cost: 367, Side: order.Sell, Status: order.Expired, TimeInForce: order.ImmediateOrCancel,
+				},
+			},
+			{
+				name:  "immediate-or-cancel order expired unfilled",
+				event: sell + `"f":"IOC","x":"EXPIRED","X":"EXPIRED","l":"0","z":"0","L":"0","ap":"0","n":"0","t":0`,
+				exp:   order.Detail{Side: order.Sell, Status: order.Expired, TimeInForce: order.ImmediateOrCancel},
+			},
+			{
+				name:  "fill-or-kill order expired unfilled",
+				event: sell + `"f":"FOK","x":"EXPIRED","X":"EXPIRED","l":"0","z":"0","L":"0","ap":"0","n":"0","t":0`,
+				exp:   order.Detail{Side: order.Sell, Status: order.Expired, TimeInForce: order.FillOrKill},
+			},
+			{
+				name:  "expired by self-trade prevention before a fill",
+				event: sell + `"f":"GTC","x":"EXPIRED","X":"EXPIRED_IN_MATCH","l":"0","z":"0","L":"0","ap":"0","n":"0","t":0`,
+				exp:   order.Detail{Side: order.Sell, Status: order.Expired, TimeInForce: order.GoodTillCancel},
+			},
+			{
+				name:  "expired by self-trade prevention after a partial fill",
+				event: sell + `"f":"GTC","x":"EXPIRED","X":"EXPIRED_IN_MATCH","l":"0","z":"0.1","L":"0","ap":"3670","n":"0","t":0`,
+				exp: order.Detail{
+					AverageExecutedPrice: 3670, ExecutedAmount: 0.1, Cost: 367, Side: order.Sell, Status: order.Expired, TimeInForce: order.GoodTillCancel,
+				},
+			},
+			{
+				name:  "buy expired by self-trade prevention after a partial fill",
+				event: `"S":"BUY","f":"GTC","x":"EXPIRED","X":"EXPIRED_IN_MATCH","l":"0","z":"0.1","L":"0","ap":"3650","n":"0","t":0`,
+				exp: order.Detail{
+					AverageExecutedPrice: 3650, ExecutedAmount: 0.1, Cost: 365, Side: order.Buy, Status: order.Expired, TimeInForce: order.GoodTillCancel,
+				},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				ex := newDerivativesTestExchange(t)
+				event := fmt.Appendf(nil, `{"e":"ORDER_TRADE_UPDATE","E":1791300000301,"T":1791300000300,"o":{"s":"BTC-261030-85000-C","c":"limit",%s,"o":"LIMIT","q":"0.3","p":"3660","i":4611869636869226550,"N":"USDT","T":1791300000300,"m":%t,"R":false,"ot":"LIMIT","rp":"0","V":"EXPIRE_TAKER"}}`, tc.event, tc.maker)
+				require.NoError(t, ex.processOptionsOrderTradeUpdate(t.Context(), event), "processOptionsOrderTradeUpdate must not error")
+				payloads := relayedPayloads(ex)
+				require.Len(t, payloads, 1, "processOptionsOrderTradeUpdate must relay the order")
+				d, ok := payloads[0].(*order.Detail)
+				require.True(t, ok, "the payload must be an order detail")
+				got := d.Copy()
+				if got.Status.IsInactive() {
+					// A closed order's unfilled quantity has no convention, so only an open order's is compared
+					got.RemainingAmount = 0
+				}
+				exp := tc.exp.Copy()
+				exp.Price = 3660
+				exp.Amount = 0.3
+				exp.FeeAsset = currency.USDT
+				exp.Exchange = ex.Name
+				exp.OrderID = "4611869636869226550"
+				exp.ClientOrderID = "limit"
+				exp.Type = order.Limit
+				exp.AssetType = asset.Options
+				exp.Date = time.UnixMilli(1791300000300)
+				exp.LastUpdated = exp.Date
+				if exp.Status.IsInactive() {
+					exp.CloseTime = exp.LastUpdated
+				}
+				exp.Pair = testOptionsPair
+				for i := range exp.Trades {
+					exp.Trades[i].Exchange = ex.Name
+					exp.Trades[i].Type = exp.Type
+					exp.Trades[i].Side = exp.Side
+					exp.Trades[i].Timestamp = exp.LastUpdated
+					exp.Trades[i].FeeAsset = "USDT"
+				}
+				assert.Equal(t, exp, got, "processOptionsOrderTradeUpdate should relay the update's order with its own fill")
+			})
+		}
+	})
 }
 
 func TestOptionsPayloadDecoding(t *testing.T) {

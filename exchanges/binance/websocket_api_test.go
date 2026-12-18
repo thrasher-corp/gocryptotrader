@@ -1,6 +1,7 @@
 package binance
 
 import (
+	"cmp"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -3711,6 +3712,225 @@ func TestProcessExecutionReport(t *testing.T) {
 		require.True(t, ok, "the payload must be an order detail")
 		assert.Equal(t, order.Filled, d.Status, "the order should carry the filled status")
 		assert.Equal(t, time.UnixMilli(1791285061000), d.CloseTime, "the order should close at the transaction time")
+	})
+
+	t.Run("relays each execution with its own fill", func(t *testing.T) {
+		t.Parallel()
+		// Each row is an update of its own order. Limit orders taking liquidity fill at better prices than their limits,
+		// triggered stop and take-profit orders above their stop prices, and a buy's second or final fill follows 0.1 filled
+		// at 3 and a sell's 0.1 filled at 3.3, so a fill taken from the order's limit, stop price, size, average price or
+		// cumulative quantity differs from the update's own
+		const (
+			limitBuy  = `"o":"LIMIT","S":"BUY","p":"3.1","P":"0","Q":"0",`
+			limitSell = `"o":"LIMIT","S":"SELL","p":"3.1","P":"0","Q":"0",`
+			noTrade   = `,"n":"0","N":null,"m":false`
+		)
+		for _, tc := range []struct {
+			name, event string
+			exp         order.Detail
+		}{
+			{
+				name:  "fill below the limit price",
+				event: limitBuy + `"f":"GTC","q":"0.3","x":"TRADE","X":"PARTIALLY_FILLED","l":"0.1","z":"0.1","L":"3","t":9,"Z":"0.3","Y":"0.3","n":"0.0001","N":"BTC","m":false`,
+				exp: order.Detail{
+					Price: 3.1, Amount: 0.3, AverageExecutedPrice: 3, ExecutedAmount: 0.1, RemainingAmount: 0.2, Cost: 0.3, FeeAsset: currency.BTC,
+					Type: order.Limit, Side: order.Buy, Status: order.PartiallyFilled, TimeInForce: order.GoodTillCancel,
+					Trades: []order.TradeHistory{{Price: 3, Amount: 0.1, Fee: 0.0001, FeeAsset: "BTC", TID: "9", Total: 0.3}},
+				},
+			},
+			{
+				name:  "final fill below the limit price",
+				event: limitBuy + `"f":"GTC","q":"0.3","x":"TRADE","X":"FILLED","l":"0.2","z":"0.3","L":"3.03","t":10,"Z":"0.906","Y":"0.606","n":"0.0002","N":"BTC","m":false`,
+				exp: order.Detail{
+					Price: 3.1, Amount: 0.3, AverageExecutedPrice: 3.02, ExecutedAmount: 0.3, Cost: 0.906, FeeAsset: currency.BTC, Type: order.Limit,
+					Side: order.Buy, Status: order.Filled, TimeInForce: order.GoodTillCancel,
+					Trades: []order.TradeHistory{{Price: 3.03, Amount: 0.2, Fee: 0.0002, FeeAsset: "BTC", TID: "10", Total: 0.606}},
+				},
+			},
+			{
+				name:  "second fill of a market order",
+				event: `"o":"MARKET","S":"BUY","p":"0","P":"0","Q":"0","f":"GTC","q":"0.3","x":"TRADE","X":"PARTIALLY_FILLED","l":"0.1","z":"0.2","L":"3.02","t":11,"Z":"0.602","Y":"0.302","n":"0.0001","N":"BTC","m":false`,
+				exp: order.Detail{
+					Amount: 0.3, AverageExecutedPrice: 3.01, ExecutedAmount: 0.2, RemainingAmount: 0.1, Cost: 0.602, FeeAsset: currency.BTC, Type: order.Market,
+					Side: order.Buy, Status: order.PartiallyFilled, TimeInForce: order.GoodTillCancel,
+					Trades: []order.TradeHistory{{Price: 3.02, Amount: 0.1, Fee: 0.0001, FeeAsset: "BTC", TID: "11", Total: 0.302}},
+				},
+			},
+			{
+				name:  "final fill of a market order sized in quote currency",
+				event: `"o":"MARKET","S":"BUY","p":"0","P":"0","Q":"0.906","f":"GTC","q":"0.3","x":"TRADE","X":"FILLED","l":"0.2","z":"0.3","L":"3.03","t":12,"Z":"0.906","Y":"0.606","n":"0.0002","N":"BTC","m":false`,
+				exp: order.Detail{
+					Amount: 0.3, QuoteAmount: 0.906, AverageExecutedPrice: 3.02, ExecutedAmount: 0.3, Cost: 0.906, FeeAsset: currency.BTC, Type: order.Market,
+					Side: order.Buy, Status: order.Filled, TimeInForce: order.GoodTillCancel,
+					Trades: []order.TradeHistory{{Price: 3.03, Amount: 0.2, Fee: 0.0002, FeeAsset: "BTC", TID: "12", Total: 0.606}},
+				},
+			},
+			{
+				name:  "second fill of an immediate-or-cancel order",
+				event: limitBuy + `"f":"IOC","q":"0.3","x":"TRADE","X":"PARTIALLY_FILLED","l":"0.1","z":"0.2","L":"3.02","t":13,"Z":"0.602","Y":"0.302","n":"0.0001","N":"BTC","m":false`,
+				exp: order.Detail{
+					Price: 3.1, Amount: 0.3, AverageExecutedPrice: 3.01, ExecutedAmount: 0.2, RemainingAmount: 0.1, Cost: 0.602, FeeAsset: currency.BTC,
+					Type: order.Limit, Side: order.Buy, Status: order.PartiallyFilled, TimeInForce: order.ImmediateOrCancel,
+					Trades: []order.TradeHistory{{Price: 3.02, Amount: 0.1, Fee: 0.0001, FeeAsset: "BTC", TID: "13", Total: 0.302}},
+				},
+			},
+			{
+				name:  "final fill of an immediate-or-cancel order",
+				event: limitBuy + `"f":"IOC","q":"0.3","x":"TRADE","X":"FILLED","l":"0.2","z":"0.3","L":"3.03","t":15,"Z":"0.906","Y":"0.606","n":"0.0002","N":"BTC","m":false`,
+				exp: order.Detail{
+					Price: 3.1, Amount: 0.3, AverageExecutedPrice: 3.02, ExecutedAmount: 0.3, Cost: 0.906, FeeAsset: currency.BTC, Type: order.Limit,
+					Side: order.Buy, Status: order.Filled, TimeInForce: order.ImmediateOrCancel,
+					Trades: []order.TradeHistory{{Price: 3.03, Amount: 0.2, Fee: 0.0002, FeeAsset: "BTC", TID: "15", Total: 0.606}},
+				},
+			},
+			{
+				name:  "final fill of a fill-or-kill order",
+				event: limitBuy + `"f":"FOK","q":"0.3","x":"TRADE","X":"FILLED","l":"0.2","z":"0.3","L":"3.03","t":14,"Z":"0.906","Y":"0.606","n":"0.0002","N":"BTC","m":false`,
+				exp: order.Detail{
+					Price: 3.1, Amount: 0.3, AverageExecutedPrice: 3.02, ExecutedAmount: 0.3, Cost: 0.906, FeeAsset: currency.BTC, Type: order.Limit,
+					Side: order.Buy, Status: order.Filled, TimeInForce: order.FillOrKill,
+					Trades: []order.TradeHistory{{Price: 3.03, Amount: 0.2, Fee: 0.0002, FeeAsset: "BTC", TID: "14", Total: 0.606}},
+				},
+			},
+			{
+				name:  "fill of a triggered stop-limit order",
+				event: `"o":"STOP_LOSS_LIMIT","S":"BUY","p":"3.1","P":"3","Q":"0","f":"GTC","q":"0.3","x":"TRADE","X":"PARTIALLY_FILLED","l":"0.1","z":"0.1","L":"3.03","t":16,"Z":"0.303","Y":"0.303","n":"0.0001","N":"BTC","m":false`,
+				exp: order.Detail{
+					Price: 3.1, Amount: 0.3, TriggerPrice: 3, AverageExecutedPrice: 3.03, ExecutedAmount: 0.1, RemainingAmount: 0.2, Cost: 0.303,
+					FeeAsset: currency.BTC, Type: order.StopLimit, Side: order.Buy, Status: order.PartiallyFilled, TimeInForce: order.GoodTillCancel,
+					Trades: []order.TradeHistory{{Price: 3.03, Amount: 0.1, Fee: 0.0001, FeeAsset: "BTC", TID: "16", Total: 0.303}},
+				},
+			},
+			{
+				name:  "maker fill of a post-only order",
+				event: `"o":"LIMIT_MAKER","S":"BUY","p":"3.1","P":"0","Q":"0","f":"GTC","q":"0.3","x":"TRADE","X":"PARTIALLY_FILLED","l":"0.1","z":"0.1","L":"3.1","t":17,"Z":"0.31","Y":"0.31","n":"0.0001","N":"BTC","m":true`,
+				exp: order.Detail{
+					Price: 3.1, Amount: 0.3, AverageExecutedPrice: 3.1, ExecutedAmount: 0.1, RemainingAmount: 0.2, Cost: 0.31, FeeAsset: currency.BTC,
+					Type: order.LimitMaker, Side: order.Buy, Status: order.PartiallyFilled, TimeInForce: order.PostOnly,
+					Trades: []order.TradeHistory{{Price: 3.1, Amount: 0.1, Fee: 0.0001, FeeAsset: "BTC", TID: "17", IsMaker: true, Total: 0.31}},
+				},
+			},
+			{
+				name:  "second fill of a sell above the limit price",
+				event: limitSell + `"f":"GTC","q":"0.3","x":"TRADE","X":"PARTIALLY_FILLED","l":"0.1","z":"0.2","L":"3.2","t":18,"Z":"0.65","Y":"0.32","n":"0.00032","N":"USDT","m":false`,
+				exp: order.Detail{
+					Price: 3.1, Amount: 0.3, AverageExecutedPrice: 3.25, ExecutedAmount: 0.2, RemainingAmount: 0.1, Cost: 0.65, FeeAsset: currency.USDT,
+					Type: order.Limit, Side: order.Sell, Status: order.PartiallyFilled, TimeInForce: order.GoodTillCancel,
+					Trades: []order.TradeHistory{{Price: 3.2, Amount: 0.1, Fee: 0.00032, FeeAsset: "USDT", TID: "18", Total: 0.32}},
+				},
+			},
+			{
+				name:  "fill of a triggered take-profit-limit sell",
+				event: `"o":"TAKE_PROFIT_LIMIT","S":"SELL","p":"3.1","P":"3.15","Q":"0","f":"GTC","q":"0.3","x":"TRADE","X":"PARTIALLY_FILLED","l":"0.1","z":"0.1","L":"3.17","t":19,"Z":"0.317","Y":"0.317","n":"0.000317","N":"USDT","m":false`,
+				exp: order.Detail{
+					Price: 3.1, Amount: 0.3, TriggerPrice: 3.15, AverageExecutedPrice: 3.17, ExecutedAmount: 0.1, RemainingAmount: 0.2, Cost: 0.317,
+					FeeAsset: currency.USDT, Type: order.TakeProfitLimit, Side: order.Sell, Status: order.PartiallyFilled, TimeInForce: order.GoodTillCancel,
+					Trades: []order.TradeHistory{{Price: 3.17, Amount: 0.1, Fee: 0.000317, FeeAsset: "USDT", TID: "19", Total: 0.317}},
+				},
+			},
+			{
+				name:  "amended before a fill",
+				event: limitBuy + `"f":"GTC","q":"0.2","x":"REPLACED","X":"NEW","l":"0","z":"0","L":"0","t":-1,"Z":"0","Y":"0"` + noTrade,
+				exp: order.Detail{
+					Price: 3.1, Amount: 0.2, RemainingAmount: 0.2, Type: order.Limit, Side: order.Buy, Status: order.New, TimeInForce: order.GoodTillCancel,
+				},
+			},
+			{
+				name:  "sell amended before a fill",
+				event: limitSell + `"f":"GTC","q":"0.2","x":"REPLACED","X":"NEW","l":"0","z":"0","L":"0","t":-1,"Z":"0","Y":"0"` + noTrade,
+				exp: order.Detail{
+					Price: 3.1, Amount: 0.2, RemainingAmount: 0.2, Type: order.Limit, Side: order.Sell, Status: order.New, TimeInForce: order.GoodTillCancel,
+				},
+			},
+			{
+				name:  "amended after a partial fill",
+				event: limitBuy + `"f":"GTC","q":"0.2","x":"REPLACED","X":"PARTIALLY_FILLED","l":"0","z":"0.1","L":"0","t":-1,"Z":"0.3","Y":"0"` + noTrade,
+				exp: order.Detail{
+					Price: 3.1, Amount: 0.2, AverageExecutedPrice: 3, ExecutedAmount: 0.1, RemainingAmount: 0.1, Cost: 0.3, Type: order.Limit, Side: order.Buy,
+					Status: order.PartiallyFilled, TimeInForce: order.GoodTillCancel,
+				},
+			},
+			{
+				name:  "pending order amended",
+				event: limitBuy + `"f":"GTC","q":"0.2","g":21,"x":"REPLACED","X":"PENDING_NEW","l":"0","z":"0","L":"0","t":-1,"Z":"0","Y":"0"` + noTrade,
+				exp: order.Detail{
+					Price: 3.1, Amount: 0.2, RemainingAmount: 0.2, Type: order.Limit, Side: order.Buy, Status: order.Pending, TimeInForce: order.GoodTillCancel,
+				},
+			},
+			{
+				name:  "cancelled after a partial fill",
+				event: limitBuy + `"f":"GTC","q":"0.3","C":"gct-placed","x":"CANCELED","X":"CANCELED","l":"0","z":"0.1","L":"0","t":-1,"Z":"0.3","Y":"0"` + noTrade,
+				exp: order.Detail{
+					Price: 3.1, Amount: 0.3, AverageExecutedPrice: 3, ExecutedAmount: 0.1, Cost: 0.3, ClientOrderID: "gct-placed", Type: order.Limit,
+					Side: order.Buy, Status: order.Cancelled, TimeInForce: order.GoodTillCancel,
+				},
+			},
+			{
+				name:  "expired after a partial fill",
+				event: limitBuy + `"f":"IOC","q":"0.3","x":"EXPIRED","X":"EXPIRED","l":"0","z":"0.1","L":"0","t":-1,"Z":"0.3","Y":"0","eR":"UNFILLED_IOC_QUANTITY_EXPIRED"` + noTrade,
+				exp: order.Detail{
+					Price: 3.1, Amount: 0.3, AverageExecutedPrice: 3, ExecutedAmount: 0.1, Cost: 0.3, Type: order.Limit, Side: order.Buy, Status: order.Expired,
+					TimeInForce: order.ImmediateOrCancel,
+				},
+			},
+			{
+				name:  "expired unfilled",
+				event: limitBuy + `"f":"FOK","q":"0.3","x":"EXPIRED","X":"EXPIRED","l":"0","z":"0","L":"0","t":-1,"Z":"0","Y":"0","eR":"UNFILLED_FOK_ORDER_EXPIRED"` + noTrade,
+				exp: order.Detail{
+					Price: 3.1, Amount: 0.3, Type: order.Limit, Side: order.Buy, Status: order.Expired, TimeInForce: order.FillOrKill,
+				},
+			},
+			{
+				name:  "market order expired after a partial fill",
+				event: `"o":"MARKET","S":"BUY","p":"0","P":"0","Q":"0","f":"GTC","q":"0.3","x":"EXPIRED","X":"EXPIRED","l":"0","z":"0.1","L":"0","t":-1,"Z":"0.3","Y":"0","eR":"INSUFFICIENT_LIQUIDITY"` + noTrade,
+				exp: order.Detail{
+					Amount: 0.3, AverageExecutedPrice: 3, ExecutedAmount: 0.1, Cost: 0.3, Type: order.Market, Side: order.Buy, Status: order.Expired,
+					TimeInForce: order.GoodTillCancel,
+				},
+			},
+			{
+				name:  "expired by self-trade prevention before a fill",
+				event: limitBuy + `"f":"GTC","q":"0.3","x":"TRADE_PREVENTION","X":"EXPIRED_IN_MATCH","l":"0","z":"0","L":"0","t":-1,"Z":"0","Y":"0","v":3,"A":"0.3","B":"0.3","u":1,"U":37,"Cs":"BTCUSDT","pl":"0.3","pL":"3","pY":"0.9"` + noTrade,
+				exp: order.Detail{
+					Price: 3.1, Amount: 0.3, Type: order.Limit, Side: order.Buy, Status: order.Expired, TimeInForce: order.GoodTillCancel,
+				},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				ex := newTestExchange(t)
+				event := []byte(`{"e":"executionReport","E":1791285062001,"s":"BTCUSDT","c":"gct-order",` + tc.event + `,"r":"NONE","i":3,"T":1791285062000,"O":1791285059000}`)
+				require.NoError(t, ex.processExecutionReport(t.Context(), asset.Spot, event), "processExecutionReport must not error")
+				payloads := relayedPayloads(ex)
+				require.Len(t, payloads, 1, "processExecutionReport must relay the order")
+				d, ok := payloads[0].(*order.Detail)
+				require.True(t, ok, "the payload must be an order detail")
+				got := d.Copy()
+				if got.Status.IsInactive() {
+					// A closed order's unfilled quantity has no convention, so only an open order's is compared
+					got.RemainingAmount = 0
+				}
+				exp := tc.exp.Copy()
+				exp.CostAsset = currency.USDT
+				exp.Exchange = ex.Name
+				exp.OrderID = "3"
+				exp.ClientOrderID = cmp.Or(exp.ClientOrderID, "gct-order")
+				exp.AssetType = asset.Spot
+				exp.Date = time.UnixMilli(1791285059000)
+				exp.LastUpdated = time.UnixMilli(1791285062000)
+				if exp.Status.IsInactive() {
+					exp.CloseTime = exp.LastUpdated
+				}
+				exp.Pair = currency.NewPairWithDelimiter("BTC", "USDT", "-")
+				for i := range exp.Trades {
+					exp.Trades[i].Exchange = ex.Name
+					exp.Trades[i].Type = exp.Type
+					exp.Trades[i].Side = exp.Side
+					exp.Trades[i].Timestamp = exp.LastUpdated
+				}
+				assert.Equal(t, exp, got, "processExecutionReport should relay the update's order with its own fill")
+			})
+		}
 	})
 }
 
