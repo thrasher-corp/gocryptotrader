@@ -29,7 +29,10 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
-const btcMarketsWSURL = "wss://socket.btcmarkets.net/v2"
+const (
+	btcMarketsWSURL = "wss://socket.btcmarkets.net/v2"
+	wsPingInterval  = 10 * time.Second
+)
 
 var defaultSubscriptions = subscription.List{
 	{Enabled: true, Asset: asset.Spot, Channel: subscription.TickerChannel},
@@ -53,7 +56,12 @@ func (e *Exchange) dialWebsocket(ctx context.Context, conn websocket.Connection)
 	if !e.Websocket.IsEnabled() || !e.IsEnabled() {
 		return websocket.ErrWebsocketNotEnabled
 	}
-	return conn.Dial(ctx, &gws.Dialer{}, http.Header{}, nil)
+	if err := conn.Dial(ctx, &gws.Dialer{}, http.Header{}, nil); err != nil {
+		return err
+	}
+	// Monitor silent sockets even when the heartbeat channel is disabled.
+	conn.SetupPingHandler(request.Unset, websocket.PingHandler{MessageType: gws.PingMessage, Delay: wsPingInterval})
+	return nil
 }
 
 // UnmarshalJSON implements the unmarshaler interface.
@@ -363,8 +371,8 @@ func (e *Exchange) Unsubscribe(ctx context.Context, conn websocket.Connection, s
 }
 
 func (e *Exchange) resubscribeOrderbookOnConnection(ctx context.Context, conn websocket.Connection, pair currency.Pair) error {
-	// The incoming frame identifies its connection before the manager has copied
-	// subscription ownership. Refresh that pair without changing grouped tracking.
+	// A frame can arrive before Subscribe records the connection's subscriptions.
+	// Refresh just that pair without changing grouped tracking.
 	req := &WsSubscribe{
 		MessageType: removeSubscription,
 		ClientType:  clientType,
