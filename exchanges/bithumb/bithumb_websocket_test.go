@@ -135,10 +135,15 @@ type migrationTestConnection struct {
 	websocket.Connection
 	err     error
 	payload []byte
+	ping    websocket.PingHandler
 }
 
 func (c *migrationTestConnection) Dial(context.Context, *gws.Dialer, http.Header, url.Values) error {
 	return c.err
+}
+
+func (c *migrationTestConnection) SetupPingHandler(_ request.EndpointLimit, handler websocket.PingHandler) {
+	c.ping = handler
 }
 
 func (c *migrationTestConnection) SendJSONMessage(_ context.Context, _ request.EndpointLimit, payload any) error {
@@ -199,11 +204,24 @@ func TestDialWebsocket(t *testing.T) {
 				cfg.Features.Enabled.Websocket = tc.websocketEnabled
 			}), "exchange setup must succeed")
 			ex.SetEnabled(tc.exchangeEnabled)
-			err := ex.dialWebsocket(t.Context(), &migrationTestConnection{err: errDial})
+			conn := &migrationTestConnection{err: errDial}
+			err := ex.dialWebsocket(t.Context(), conn)
 			assert.ErrorIs(t, err, tc.wantErr, "only an enabled exchange and websocket should reach the dialler")
 			assert.Nil(t, ex.obm.jobs, "failed dial should not start orderbook workers")
+			assert.Zero(t, conn.ping, "failed dial should not start a ping")
 		})
 	}
+
+	t.Run("successful dial configures a protocol ping", func(t *testing.T) {
+		t.Parallel()
+		ex := new(Exchange)
+		require.NoError(t, testexch.SetupWithConfig(ex, func(cfg *config.Exchange) {
+			cfg.Features.Enabled.Websocket = true
+		}), "exchange setup must succeed")
+		conn := new(migrationTestConnection)
+		require.NoError(t, ex.dialWebsocket(t.Context(), conn), "dial must succeed")
+		assert.Equal(t, websocket.PingHandler{MessageType: gws.PingMessage, Delay: 10 * time.Second}, conn.ping, "connector should send a protocol ping every 10 seconds")
+	})
 
 	t.Run("managed reconnect", func(t *testing.T) {
 		t.Parallel()
