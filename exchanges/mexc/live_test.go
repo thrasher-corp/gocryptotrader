@@ -5,14 +5,12 @@
 package mexc
 
 import (
-	"context"
 	"log"
 	"os"
 	"testing"
 
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
-	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
 )
 
@@ -37,36 +35,14 @@ func TestMain(m *testing.M) {
 		e.SetCredentials(&accounts.Credentials{Key: key, Secret: secret})
 		e.Websocket.SetCanUseAuthenticatedEndpoints(true)
 	}
-	if err := populateTradablePairs(); err != nil {
+	// The pair is pinned rather than read from the venue, so the tests start without an API call. An illiquid pair can
+	// hold no candles or trades in the windows the tests ask for, and the websocket tests are written against this one
+	var err error
+	if spotTradablePair, err = currency.NewPairFromString(wsTestSymbol); err != nil {
 		log.Fatal(err)
 	}
 	if err := e.setEnabledPairs(spotTradablePair); err != nil {
 		log.Fatal(err)
 	}
 	os.Exit(m.Run())
-}
-
-// populateTradablePairs pins the pair the live tests run against. It used to take whichever pair
-// happened to be first in the enabled set, which varies between runs: the candle tests ask for a
-// fixed historic window, and an illiquid pair has no candles in it, so they failed at random.
-func populateTradablePairs() error {
-	if err := e.UpdateTradablePairs(context.Background()); err != nil {
-		return err
-	}
-	// Availability, not the enabled set: the enabled set is whatever survived the last config
-	// reconciliation, and BTC-USDT is routinely dropped from it, which left the live run on an
-	// arbitrary pair while the websocket tests are written against wsTestSymbol.
-	tradablePairs, err := e.GetAvailablePairs(asset.Spot)
-	if err != nil {
-		return err
-	}
-	if len(tradablePairs) == 0 {
-		return currency.ErrCurrencyPairsEmpty
-	}
-	pair := tradablePairs[0]
-	if btc := currency.NewBTCUSDT(); tradablePairs.Contains(btc, true) {
-		pair = btc
-	}
-	spotTradablePair, err = e.FormatExchangeCurrency(pair, asset.Spot)
-	return err
 }

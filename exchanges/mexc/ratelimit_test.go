@@ -21,8 +21,8 @@ func TestRateLimit_LimitStatic(t *testing.T) {
 		"aggregatedTrades":                   aggregatedTradesEPL,
 		"candlestick":                        candlestickEPL,
 		"currentAveragePrice":                currentAveragePriceEPL,
-		"symbolTickerPriceChangeStat":        symbolTickerPriceChangeStatEPL,
-		"symbolsTickerPriceChangeStat":       symbolsTickerPriceChangeStatEPL,
+		"symbolTickerPriceChangeStat":        symbolTickerPriceChangeStatisticsEPL,
+		"symbolsTickerPriceChangeStat":       symbolsTickerPriceChangeStatisticsEPL,
 		"symbolPriceTicker":                  symbolPriceTickerEPL,
 		"symbolsPriceTicker":                 symbolsPriceTickerEPL,
 		"symbolOrderbookTicker":              symbolOrderbookTickerEPL,
@@ -37,6 +37,7 @@ func TestRateLimit_LimitStatic(t *testing.T) {
 		"getKYCStatus":                       getKYCStatusEPL,
 		"selfSymbols":                        selfSymbolsEPL,
 		"newOrder":                           newOrderEPL,
+		"testNewOrder":                       testNewOrderEPL,
 		"createBatchOrders":                  createBatchOrdersEPL,
 		"cancelTradeOrder":                   cancelTradeOrderEPL,
 		"cancelAllOpenOrdersBySymbol":        cancelAllOpenOrdersBySymbolEPL,
@@ -88,13 +89,11 @@ func TestRateLimit_LimitStatic(t *testing.T) {
 		"broker":                             brokerEPL,
 	}
 	rl, err := request.New("rateLimitTest2", &http.Client{}, request.WithLimiter(rateLimits))
-	require.NoError(t, err)
+	require.NoError(t, err, "request.New must not error")
 	for name, tt := range testTable {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			if err := rl.InitiateRateLimit(t.Context(), tt); err != nil {
-				t.Fatalf("error applying rate limit: %v", err)
-			}
+			require.NoError(t, rl.InitiateRateLimit(t.Context(), tt), "InitiateRateLimit must not error")
 		})
 	}
 }
@@ -113,12 +112,13 @@ func TestRateLimitWeightsMatchDocumentation(t *testing.T) {
 	}{
 		{"getSymbols", getSymbolsEPL, 25},
 		{"orderbooks", orderbooksEPL, 3},
-		{"symbolTickerPriceChangeStat", symbolTickerPriceChangeStatEPL, 25},
-		{"symbolsTickerPriceChangeStat", symbolsTickerPriceChangeStatEPL, 25},
+		{"symbolTickerPriceChangeStat", symbolTickerPriceChangeStatisticsEPL, 25},
+		{"symbolsTickerPriceChangeStat", symbolsTickerPriceChangeStatisticsEPL, 25},
 		{"symbolPriceTicker", symbolPriceTickerEPL, 10},
 		{"symbolsPriceTicker", symbolsPriceTickerEPL, 10},
 		{"symbolOrderbookTicker", symbolOrderbookTickerEPL, 10},
 		{"newOrder", newOrderEPL, 1},
+		{"testNewOrder", testNewOrderEPL, 1},
 		{"createBatchOrders", createBatchOrdersEPL, 1},
 		{"cancelTradeOrder", cancelTradeOrderEPL, 1},
 		{"cancelAllOpenOrdersBySymbol", cancelAllOpenOrdersBySymbolEPL, 1},
@@ -136,9 +136,12 @@ func TestRateLimitWeightsMatchDocumentation(t *testing.T) {
 		{"listenKey", listenKeyEPL, 1},
 		{"broker", brokerEPL, 1},
 	} {
-		limiter, ok := rl[tc.epl]
-		require.Truef(t, ok, "%s must have a rate limiter", tc.name)
-		assert.Equalf(t, tc.weight, limiter.Weight(), "%s weight should match the documentation", tc.name)
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			limiter, ok := rl[tc.epl]
+			require.Truef(t, ok, "%s must have a rate limiter", tc.name)
+			assert.Equalf(t, tc.weight, limiter.Weight(), "%s weight should match the documentation", tc.name)
+		})
 	}
 }
 
@@ -157,22 +160,33 @@ func TestRateLimitPoolBudgets(t *testing.T) {
 		{"shared order budget", newOrderEPL, 12},
 		{"announcements at 5 per 2 seconds", announcementsEPL, 2.5},
 	} {
-		assert.Equalf(t, tc.rate, rl[tc.epl].Limit(), "%s should draw on a budget of %v actions per second", tc.name, tc.rate)
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equalf(t, tc.rate, rl[tc.epl].Limit(), "%s should draw on a budget of %v actions per second", tc.name, tc.rate)
+		})
 	}
-	for _, epl := range []struct {
-		name string
-		epl  request.EndpointLimit
+	for _, tc := range []struct {
+		name   string
+		epl    request.EndpointLimit
+		pool   request.EndpointLimit
+		shares bool
 	}{
-		{"createBatchOrders", createBatchOrdersEPL},
-		{"cancelTradeOrder", cancelTradeOrderEPL},
-		{"cancelAllOpenOrdersBySymbol", cancelAllOpenOrdersBySymbolEPL},
-		{"cancelAllOrders", cancelAllOrdersEPL},
+		{"createBatchOrders shares the order budget", createBatchOrdersEPL, newOrderEPL, true},
+		{"cancelTradeOrder shares the order budget", cancelTradeOrderEPL, newOrderEPL, true},
+		{"cancelAllOpenOrdersBySymbol shares the order budget", cancelAllOpenOrdersBySymbolEPL, newOrderEPL, true},
+		{"cancelAllOrders shares the order budget", cancelAllOrdersEPL, newOrderEPL, true},
+		{"announcements are outside the IP pool", announcementsEPL, systemTimeEPL, false},
+		{"listenKey draws on the IP pool", listenKeyEPL, systemTimeEPL, true},
+		{"broker draws on the IP pool", brokerEPL, systemTimeEPL, true},
+		// A test order is only validated, so it is weighted on the IP pool and leaves the order budget to real orders
+		{"testNewOrder draws on the IP pool", testNewOrderEPL, systemTimeEPL, true},
+		{"testNewOrder is outside the order budget", testNewOrderEPL, newOrderEPL, false},
 	} {
-		assert.Truef(t, rl[epl.epl].SharesBudgetWith(rl[newOrderEPL]), "%s should draw on the same budget as newOrder, not an identical one of its own", epl.name)
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equalf(t, tc.shares, rl[tc.epl].SharesBudgetWith(rl[tc.pool]), "%s should be %t", tc.name, tc.shares)
+		})
 	}
-	assert.False(t, rl[announcementsEPL].SharesBudgetWith(rl[systemTimeEPL]), "announcements should be limited outside the weighted IP pool")
-	assert.True(t, rl[listenKeyEPL].SharesBudgetWith(rl[systemTimeEPL]), "the listen key endpoints should draw on the weighted IP pool")
-	assert.True(t, rl[brokerEPL].SharesBudgetWith(rl[systemTimeEPL]), "the broker endpoints should draw on the weighted IP pool")
 }
 
 // TestRateLimitsAreSharedAcrossInstances asserts two instances built by SetDefaults draw every endpoint on
@@ -188,5 +202,42 @@ func TestRateLimitsAreSharedAcrossInstances(t *testing.T) {
 	require.Len(t, secondLimits, len(firstLimits), "both instances must define the same endpoints")
 	for epl, limiter := range firstLimits {
 		assert.Truef(t, limiter.SharesBudgetWith(secondLimits[epl]), "endpoint %d should draw on the same budget in both instances", epl)
+	}
+}
+
+// TestFuturesRateLimitsMatchDocumentation pins the futures budgets to the documentation, which gives each endpoint a
+// budget of its own rather than a share of a weighted pool
+func TestFuturesRateLimitsMatchDocumentation(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		epl  request.EndpointLimit
+		rate rate.Limit
+	}{
+		{"server time at 20 per 2 seconds", futuresServerTimeEPL, 10},
+		{"contracts at 10 per 2 seconds", futuresContractsEPL, 5},
+		{"order book at 10 per 2 seconds", futuresOrderbookEPL, 5},
+		{"tickers at 10 per 2 seconds", futuresTickersEPL, 5},
+		{"open positions at 20 per 2 seconds", futuresOpenPositionsEPL, 10},
+		{"sub-account leverage at 20 per 2 seconds", futuresSubAccountLeverageEPL, 10},
+		{"leverage changes at 10 per 10 seconds", futuresChangeLeverageEPL, 1},
+		{"sub-account position mode at 20 per 2 seconds", futuresSubAccountPositionModeEPL, 10},
+		{"order placement at 4 per 2 seconds", futuresPlaceOrderEPL, 2},
+		{"order queries by ID at 5 per 2 seconds", futuresOrdersByIDEPL, 2.5},
+		{"take-profit and stop-loss placement at 5 per 2 seconds", futuresPlaceTakeProfitStopLossEPL, 2.5},
+		{"cancellations at 20 per 2 seconds", futuresCancelOrdersEPL, 10},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			limiter, ok := rateLimits[tc.epl]
+			require.Truef(t, ok, "%s must have a rate limiter", tc.name)
+			assert.Equalf(t, tc.rate, limiter.Limit(), "%s should be limited to %v requests per second", tc.name, tc.rate)
+			assert.Equalf(t, request.Weight(1), limiter.Weight(), "%s should count each request once", tc.name)
+			for epl, other := range rateLimits {
+				if epl != tc.epl {
+					assert.Falsef(t, limiter.SharesBudgetWith(other), "%s should not share its budget with endpoint %v", tc.name, epl)
+				}
+			}
+		})
 	}
 }

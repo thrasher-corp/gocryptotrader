@@ -1,0 +1,18 @@
+syntax = "proto3";
+
+package mexc.futures;
+
+import "DepthItem.proto";
+
+option go_package = "github.com/thrasher-corp/gocryptotrader/exchanges/mexc/futurespb";
+option java_multiple_files = true;
+option java_outer_classname = "DepthInfoProto";
+option java_package = "com.mxc.quotation.common.data.vo.pb";
+option optimize_for = SPEED;
+
+message DepthInfo {
+  repeated DepthItem asks = 1;
+  repeated DepthItem bids = 2;
+  int64 version = 3;
+  int64 cts = 4; // Matching time
+}

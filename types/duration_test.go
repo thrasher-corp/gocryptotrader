@@ -145,6 +145,49 @@ func TestDurationMillisecondsUnmarshalJSON(t *testing.T) {
 	}
 }
 
+func TestDurationMinutesUnmarshalJSON(t *testing.T) {
+	t.Parallel()
+	// Cases run in order, before the invalid inputs below call UnmarshalJSON again
+	for _, tc := range []struct {
+		input    string
+		expected time.Duration
+	}{
+		{`5`, 5 * time.Minute},
+		{`"5"`, 5 * time.Minute},
+		{`"1.5"`, 90 * time.Second},
+		{`-2`, -2 * time.Minute},
+		{`1e1`, 10 * time.Minute},
+		{`0.00000000002`, time.Nanosecond},
+		{`0.00000000001`, 0},
+		{`153722867.28091293012`, math.MaxInt64},
+		{`-153722867.28091293014`, math.MinInt64},
+		{`""`, 0},
+		{`null`, 0},
+	} {
+		t.Run(tc.input, func(t *testing.T) {
+			d := DurationMinutes(time.Hour)
+			require.NoErrorf(t, d.UnmarshalJSON([]byte(tc.input)), "UnmarshalJSON must not error for %s", tc.input)
+			assert.Equalf(t, tc.expected, d.Duration(), "UnmarshalJSON should read %s as %s", tc.input, tc.expected)
+		})
+	}
+	for _, tc := range []struct {
+		name, input string
+	}{
+		{"true", `true`},
+		{"minute unit", `"5m"`},
+		{"letters", `"abc"`},
+		{"a nanosecond above the maximum", `153722867.28091293014`},
+		{"minutes above the maximum", `153722868`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			d := DurationMinutes(time.Hour)
+			assert.ErrorIsf(t, d.UnmarshalJSON([]byte(tc.input)), errInvalidDurationValue, "UnmarshalJSON should error for %s", tc.input)
+			assert.Equalf(t, time.Hour, d.Duration(), "UnmarshalJSON should leave the value unchanged for %s", tc.input)
+		})
+	}
+}
+
 func TestDurationSecondsMarshalJSON(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -199,6 +242,35 @@ func TestDurationMillisecondsMarshalJSON(t *testing.T) {
 	}
 }
 
+func TestDurationMinutesMarshalJSON(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		duration time.Duration
+		minutes  string
+	}{
+		{0, `0`},
+		{5 * time.Minute, `5`},
+		{90 * time.Second, `1.5`},
+		{-90 * time.Second, `-1.5`},
+		{20 * time.Second, `0.33333333334`},
+		{10 * time.Second, `0.16666666667`},
+		{time.Nanosecond, `0.00000000002`},
+		{-time.Nanosecond, `-0.00000000002`},
+		{math.MinInt64, `-153722867.28091293014`},
+		{math.MaxInt64, `153722867.28091293012`},
+	} {
+		t.Run(tc.duration.String(), func(t *testing.T) {
+			t.Parallel()
+			got, err := DurationMinutes(tc.duration).MarshalJSON()
+			require.NoError(t, err, "DurationMinutes.MarshalJSON must not error")
+			assert.Equalf(t, tc.minutes, string(got), "DurationMinutes.MarshalJSON should write %s as minutes", tc.duration)
+			var minutes DurationMinutes
+			require.NoErrorf(t, json.Unmarshal(got, &minutes), "DurationMinutes must read back %s", got)
+			assert.Equalf(t, tc.duration, minutes.Duration(), "DurationMinutes should round trip %s", tc.duration)
+		})
+	}
+}
+
 func TestDurationSecondsDuration(t *testing.T) {
 	t.Parallel()
 	assert.Equal(t, -1500*time.Millisecond, DurationSeconds(-1500*time.Millisecond).Duration(), "DurationSeconds.Duration should return the underlying time.Duration")
@@ -209,6 +281,11 @@ func TestDurationMillisecondsDuration(t *testing.T) {
 	assert.Equal(t, -1500*time.Millisecond, DurationMilliseconds(-1500*time.Millisecond).Duration(), "DurationMilliseconds.Duration should return the underlying time.Duration")
 }
 
+func TestDurationMinutesDuration(t *testing.T) {
+	t.Parallel()
+	assert.Equal(t, -90*time.Second, DurationMinutes(-90*time.Second).Duration(), "DurationMinutes.Duration should return the underlying time.Duration")
+}
+
 func TestDurationSecondsString(t *testing.T) {
 	t.Parallel()
 	assert.Equal(t, "1m30s", DurationSeconds(90*time.Second).String(), "DurationSeconds.String should use time.Duration's format")
@@ -217,6 +294,11 @@ func TestDurationSecondsString(t *testing.T) {
 func TestDurationMillisecondsString(t *testing.T) {
 	t.Parallel()
 	assert.Equal(t, "1.5s", DurationMilliseconds(1500*time.Millisecond).String(), "DurationMilliseconds.String should use time.Duration's format")
+}
+
+func TestDurationMinutesString(t *testing.T) {
+	t.Parallel()
+	assert.Equal(t, "5m0s", DurationMinutes(5*time.Minute).String(), "DurationMinutes.String should use time.Duration's format")
 }
 
 func TestUnmarshalDuration(t *testing.T) {
@@ -235,6 +317,7 @@ func TestUnmarshalDuration(t *testing.T) {
 		{name: "unterminated string", input: `"30`, unit: time.Second, err: errInvalidDurationValue},
 		{name: "quoted seconds", input: `"1.5"`, unit: time.Second, expected: 1500 * time.Millisecond},
 		{name: "bare milliseconds", input: `1500`, unit: time.Millisecond, expected: 1500 * time.Millisecond},
+		{name: "quoted minutes", input: `"1.5"`, unit: time.Minute, expected: 90 * time.Second},
 		{name: "invalid number", input: `"1h"`, unit: time.Second, err: errInvalidDurationValue},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -251,7 +334,7 @@ func TestParseDuration(t *testing.T) {
 
 	t.Run("matches rational arithmetic", func(t *testing.T) {
 		t.Parallel()
-		for _, unit := range []time.Duration{time.Second, time.Millisecond} {
+		for _, unit := range []time.Duration{time.Second, time.Millisecond, time.Minute} {
 			t.Run(unit.String(), func(t *testing.T) {
 				t.Parallel()
 				r := rand.New(rand.NewPCG(1, 2)) //nolint:gosec // Test inputs need a fixed seed, not a strong random number
@@ -310,10 +393,91 @@ func TestFormatDuration(t *testing.T) {
 		{name: "negative fraction below one unit", duration: -time.Nanosecond, unit: time.Second, expected: `-0.000000001`},
 		{name: "minimum duration", duration: math.MinInt64, unit: time.Second, expected: `-9223372036.854775808`},
 		{name: "maximum duration", duration: math.MaxInt64, unit: time.Millisecond, expected: `9223372036854.775807`},
+		{name: "whole minutes", duration: 5 * time.Minute, unit: time.Minute, expected: `5`},
+		{name: "half a minute", duration: 30 * time.Second, unit: time.Minute, expected: `0.5`},
+		{name: "a third of a minute rounded up", duration: 20 * time.Second, unit: time.Minute, expected: `0.33333333334`},
+		{name: "a nanosecond in minutes rounded up", duration: time.Nanosecond, unit: time.Minute, expected: `0.00000000002`},
+		{name: "a negative nanosecond in minutes rounded away from zero", duration: -time.Nanosecond, unit: time.Minute, expected: `-0.00000000002`},
+		{name: "minimum duration in minutes", duration: math.MinInt64, unit: time.Minute, expected: `-153722867.28091293014`},
+		{name: "hours", duration: 20 * time.Minute, unit: time.Hour, expected: `0.3333333333334`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			assert.Equal(t, tc.expected, string(formatDuration(tc.duration, tc.unit)), "formatDuration should write the duration as an exact number of units")
+			assert.Equal(t, tc.expected, string(formatDuration(tc.duration, tc.unit)), "formatDuration should write the fewest decimal places of units that read back as the duration")
+		})
+	}
+
+	t.Run("reads back with the fewest decimal places", func(t *testing.T) {
+		t.Parallel()
+		for _, unit := range []time.Duration{time.Millisecond, time.Second, time.Minute, time.Hour} {
+			t.Run(unit.String(), func(t *testing.T) {
+				t.Parallel()
+				r := rand.New(rand.NewPCG(3, 4)) //nolint:gosec // Test inputs need a fixed seed, not a strong random number
+				for range 10000 {
+					d := time.Duration(r.Uint64() >> r.IntN(64)) //nolint:gosec // Any int64 is a duration to write, negative ones included
+					written := string(formatDuration(d, unit))
+					got, err := parseDuration(written, unit)
+					require.NoErrorf(t, err, "parseDuration must read %q, written for %d ns", written, int64(d))
+					require.Equalf(t, d, got, "%q in units of %s must read back as %d ns", written, unit, int64(d))
+					_, fraction, found := strings.Cut(written, ".")
+					if !found {
+						continue
+					}
+					// No number with one decimal place fewer may read back as d: the smallest at or beyond it, away from
+					// zero, must reach the next nanosecond
+					magnitude := new(big.Int).Abs(big.NewInt(int64(d)))
+					scale := new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(len(fraction)-1)), nil)
+					units := new(big.Int).Mul(magnitude, scale)
+					units.Add(units, big.NewInt(int64(unit)-1)).Quo(units, big.NewInt(int64(unit)))
+					reached := new(big.Int).Mul(units, big.NewInt(int64(unit)))
+					limit := new(big.Int).Mul(new(big.Int).Add(magnitude, big.NewInt(1)), scale)
+					require.GreaterOrEqualf(t, reached.Cmp(limit), 0, "%q in units of %s must have no decimal place to spare for %d ns", written, unit, int64(d))
+				}
+			})
+		}
+	})
+}
+
+func TestSplitUnit(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		unit       time.Duration
+		multiplier int64
+		places     int
+	}{
+		{time.Nanosecond, 1, 0},
+		{time.Millisecond, 1, 6},
+		{time.Second, 1, 9},
+		{time.Minute, 6, 10},
+		{time.Hour, 36, 11},
+	} {
+		t.Run(tc.unit.String(), func(t *testing.T) {
+			t.Parallel()
+			multiplier, places := splitUnit(tc.unit)
+			assert.Equal(t, tc.multiplier, multiplier, "splitUnit should return the unit's multiplier of a power of ten nanoseconds")
+			assert.Equal(t, tc.places, places, "splitUnit should return the unit's power of ten nanoseconds")
+		})
+	}
+}
+
+func TestMultiplyDigits(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		digits     string
+		multiplier int64
+		expected   string
+	}{
+		{"", 6, ""},
+		{"5", 1, "5"},
+		{"1", 6, "6"},
+		{"2", 6, "12"},
+		{"123", 6, "738"},
+		{"9999", 36, "359964"},
+		{"15372286728091293012", 6, "92233720368547758072"},
+	} {
+		t.Run(tc.digits+"x"+strconv.FormatInt(tc.multiplier, 10), func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.expected, string(multiplyDigits([]byte(tc.digits), tc.multiplier)), "multiplyDigits should return the product's decimal digits")
 		})
 	}
 }
@@ -323,13 +487,15 @@ func TestDurationInStruct(t *testing.T) {
 	type payload struct {
 		Timeout DurationSeconds      `json:"timeout"`
 		ValidMS DurationMilliseconds `json:"valid_ms"`
+		Window  DurationMinutes      `json:"window"`
 		Omitted DurationSeconds      `json:"omitted,omitempty"`
 	}
 	var p payload
-	require.NoError(t, json.Unmarshal([]byte(`{"timeout":"30","valid_ms":1500}`), &p), "Unmarshal must not error")
+	require.NoError(t, json.Unmarshal([]byte(`{"timeout":"30","valid_ms":1500,"window":"1.5"}`), &p), "Unmarshal must not error")
 	assert.Equal(t, 30*time.Second, p.Timeout.Duration(), "Timeout should read as seconds")
 	assert.Equal(t, 1500*time.Millisecond, p.ValidMS.Duration(), "ValidMS should read as milliseconds")
+	assert.Equal(t, 90*time.Second, p.Window.Duration(), "Window should read as minutes")
 	got, err := json.Marshal(p)
 	require.NoError(t, err, "Marshal must not error")
-	assert.JSONEq(t, `{"timeout":30,"valid_ms":1500}`, string(got), "Marshal should write bare numbers and omit an empty omitempty duration")
+	assert.JSONEq(t, `{"timeout":30,"valid_ms":1500,"window":1.5}`, string(got), "Marshal should write bare numbers and omit an empty omitempty duration")
 }

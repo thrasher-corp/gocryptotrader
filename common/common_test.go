@@ -209,6 +209,36 @@ func TestStringSliceContainsInsensitive(t *testing.T) {
 	assert.False(t, StringSliceContainsInsensitive(originalHaystack, "ning"), "Should not contain 'ning'")
 }
 
+func TestEqualFoldIgnoringDelimiters(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		a, b  string
+		equal bool
+	}{
+		{a: "BTC_USDT", b: "BTC_USDT", equal: true},
+		{a: "BTC_USDT", b: "btc_usdt", equal: true},
+		{a: "BTC_USDT", b: "BTCUSDT", equal: true},
+		{a: "BTC-USDT", b: "BTC/USDT", equal: true},
+		{a: "BTC__USDT", b: "BTC-/USDT", equal: true},
+		{a: " BTC_USDT ", b: "\tbtcusdt\n", equal: true},
+		{a: "", b: "", equal: true},
+		{a: "_-/", b: "", equal: true},
+		{a: "BTC_USDT", b: ""},
+		{a: "BTC_USDT", b: "ETH_USDT"},
+		{a: "BTC_USDT", b: "BTC_USDTX"},
+		{a: "BTC_USDT", b: "BTC_USD"},
+		{a: "BTC_USDT", b: "BTC.USDT"},
+		{a: "BTC_USDT", b: "BTC:USDT"},
+		{a: "BTC_USDT", b: "BTC USDT"},
+	} {
+		t.Run(strconv.Quote(tc.a)+" and "+strconv.Quote(tc.b), func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.equal, EqualFoldIgnoringDelimiters(tc.a, tc.b), "EqualFoldIgnoringDelimiters should match symbols differing only in case, surrounding spaces and underscore, hyphen or slash delimiters")
+			assert.Equal(t, tc.equal, EqualFoldIgnoringDelimiters(tc.b, tc.a), "EqualFoldIgnoringDelimiters should give the same answer with its arguments swapped")
+		})
+	}
+}
+
 func TestYesOrNo(t *testing.T) {
 	t.Parallel()
 	if !YesOrNo("y") {

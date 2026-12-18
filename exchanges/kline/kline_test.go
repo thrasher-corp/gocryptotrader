@@ -404,6 +404,10 @@ func TestKlineDuration(t *testing.T) {
 	if OneDay.Duration() != time.Hour*24 {
 		t.Fatalf("unexpected result: %v", OneDay.Duration())
 	}
+	t.Run("fifty milliseconds", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, 50*time.Millisecond, FiftyMilliseconds.Duration(), "FiftyMilliseconds should last 50 ms")
+	})
 }
 
 func TestKlineShort(t *testing.T) {
@@ -422,6 +426,7 @@ func TestDurationToWord(t *testing.T) {
 		{"raw", Raw},
 		{"tenmillisec", TenMilliseconds},
 		{"twentymillisec", TwentyMilliseconds},
+		{"fiftymillisec", FiftyMilliseconds},
 		{"hundredmillisec", HundredMilliseconds},
 		{"twohundredfiftymillisec", TwoHundredAndFiftyMilliseconds},
 		{"thousandmillisec", ThousandMilliseconds},
